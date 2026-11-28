@@ -6,6 +6,8 @@ import { importBilibiliHost } from './helpers/bilibiliQualitySource.mjs'
 const { createQqMediaRelayDeliveryPort, QQ_MEDIA_RELAY_SEND_TIMEOUT_MS } = await importBilibiliHost('adapters/qqMediaRelayDelivery.js')
 const { createOneBotConnection } = await importBilibiliHost('adapters/oneBotConnection.js')
 const { queuedDeliveryAllowed, withDeliveryGuard } = await importBilibiliHost('modules/messaging/infrastructure/deliveryScope.js')
+const { deliveryFailureEvidence, normalizeDeliveryReceipt } = await importBilibiliHost('modules/messaging/domain/deliveryReceipt.js')
+const { annotateAgentError } = await importBilibiliHost('modules/runtime/infrastructure/agentDiagnostics.js')
 
 const account = { platform: 'qq', namespace: 'global', id: '123456789' }
 const target = { account, kind: 'group', id: '315320' }
@@ -168,6 +170,24 @@ test('schema failures and transport pre-dispatch markers remain failed while ord
   assert.deepEqual(await direct(() => { throw Error('http://secret/private-path') }).sendMediaRelay(action()), { state: 'unknown' })
 })
 
+test('unknown receipts keep the safe native failure phase after normalization', async () => {
+  const secret = 'some-private-res-id'
+  for (const [native, code, step, status] of [
+    [{ status: 'ok', retcode: 0, data: { res_id: secret } }, 'qq_media_message_id_missing', 'qq_media_response', 0],
+    [resourceError(`发送转发消息（res_id：${secret} 失败`), 'qq_media_packet_uploaded_send_unconfirmed', 'qq_media_final_send', 1200],
+    [resourceError('other error private-body'), 'qq_media_handler_unconfirmed', 'qq_media_response', 1200],
+    [{ ...success(), group_id: '999999' }, 'qq_media_receipt_target_mismatch', 'qq_media_response', 0],
+  ]) {
+    const d = direct(native)
+    const receipt = await d.sendMediaRelay(action())
+    assert.deepEqual(receipt, { state: 'unknown' })
+    assert.equal(normalizeDeliveryReceipt(receipt), receipt)
+    assert.deepEqual(deliveryFailureEvidence(receipt), { code, details: { step, nativeCode: status, dispatched: true, result: 'confirmation_pending' } })
+    assert.doesNotMatch(JSON.stringify([receipt, deliveryFailureEvidence(receipt)]), /private-res-id|private-body|999999/u)
+    assert.equal(d.calls.length, 1)
+  }
+})
+
 test('only inspected NapCat packet resource AggregateError proves final forward was not sent', async () => {
   const d = direct(resourceError())
   assert.deepEqual(await d.sendMediaRelay(action()), { state: 'failed', code: 'media_resource_preprocessing_failed' })
@@ -254,13 +274,15 @@ for (const reason of ['signal', 'guard', 'target', 'binding', 'account', 'text-p
     const controller = new AbortController(), d = direct(() => new Promise(resolve => { finish = resolve }), { account: ownAccount, allowsText: () => textAllowed })
     const pending = d.sendMediaRelay(action({ target: ownTarget, binding: ownBinding }), { signal: controller.signal, isCurrent: () => current })
     await waitFor(() => finish)
-    if (reason === 'signal') controller.abort()
+    if (reason === 'signal') controller.abort(annotateAgentError(new Error('fixture revoked'), { cause: 'media_memory_authority_changed' }))
     else if (reason === 'guard') current = false
     else if (reason === 'target') ownTarget.id = '999999'
     else if (reason === 'binding') ownBinding.revision = 'r2'
     else if (reason === 'account') ownAccount.id = '999999'
     else textAllowed = false
-    assert.deepEqual(await Promise.race([pending, delay(500).then(() => 'timeout')]), { state: 'unknown' })
+    const receipt = await Promise.race([pending, delay(500).then(() => 'timeout')])
+    assert.deepEqual(receipt, { state: 'unknown' })
+    if (reason === 'signal') assert.equal(deliveryFailureEvidence(receipt)?.details.cause, 'media_memory_authority_changed')
     assert.ok(d.contexts.every(context => context.signal.aborted && !context.isCurrent()))
     assert.equal(d.released.length, 3)
     finish(success(9999)); await delay(5); assert.equal(d.calls.length, 1)

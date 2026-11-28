@@ -1,3 +1,4 @@
+import { isProxy } from 'node:util/types'
 import type { SimMemoryEntry, SimMessage, SimMoodState, SimSessionState, SimWakeConfig } from '../../../contracts/simulation.js'
 import type { MessageImage } from '../../../contracts/platformConnection.js'
 import { coerceStringArray, looksLikeToolArguments, normalizeMessageTextsInput, normalizeStringArrayInput } from '../domain/paramTolerance.js'
@@ -8,10 +9,10 @@ import { ensureWakeable, isQqSimulationUserId, normalizeSimWakeConfig } from '..
 import { activeMemories, applyAffinityDelta, capMemories, defaultAffinityEntry, dueMemories, normalizeSimMemoryEntry, SIM_MEMORY_LIMIT, SIM_SELF_MEMORY_LIMIT } from '../domain/simMemory.js'
 import { MOOD_AXES, type MoodAxis } from '../domain/mood.js'
 import type { SimWaitPlan } from '../domain/waitGate.js'
-import { AbstractTool } from '../../toolSupport/infrastructure/AbstractTool.js'
+import { AbstractTool, type ReportToolFailure, type ToolExecutionFailure } from '../../toolSupport/infrastructure/AbstractTool.js'
 import { redactInternalStatusLeaks } from '../../conversation/domain/internalStatusLeak.js'
 
-export type SimSendResult = { ok: true; sent: number; duplicatesSkipped?: number } | { ok: false; error: string; sent?: number; duplicatesSkipped?: number; unknown?: boolean }
+export type SimSendResult = { ok: true; sent: number; duplicatesSkipped?: number } | { ok: false; error: string; sent?: number; duplicatesSkipped?: number; unknown?: boolean; failure?: ToolExecutionFailure }
 export type SimPokeResult = { ok: boolean; error?: string; code?: string; unknown?: boolean }
 export interface SimWaitResult { hint: string; canSleepNow: boolean; newMessagesText: string; newCount: number; readThroughSeq: number; partial: boolean }
 
@@ -25,6 +26,7 @@ export interface SimToolContext {
   platformUserId?(value: string): boolean
   /** Production turns require a declared ordinary-chat continuation. */
   requireExplicitContinuation?: boolean
+  singleMessage?: boolean
   /** Only the runtime can set this after checking the triggering user's words. */
   proactiveSourceSeq?(): number | undefined
   noteVisibleMessages?(seqs: number[]): number
@@ -244,8 +246,8 @@ export function createSimTools(ctx: SimToolContext): AbstractTool[] {
       this.name = 'simSendMessage'
       this.description = [
         '在当前群发送中途普通聊天。continuation必填chat（普通聊天）或interest_only（仅感兴趣，不承诺后续）。保存记忆、拒绝选择、后续排期或完成说明请用simFinishTurn先保存再发送。',
-        'messages 是一层正文字符串数组，例如 {"continuation":"chat","messages":["你好"]}。每项直接写正文，不加子数组或对象。通常只放一条。',
-        '条与条之间系统会自动加间隔，不要自己写停顿标记。',
+        'messages 是一层正文字符串数组，例如 {"continuation":"chat","messages":["你好"]}。每项直接写正文，不加子数组或对象。',
+        ctx.singleMessage ? '本轮只允许发送一条消息，messages 只填一项。' : '通常只放一条。条与条之间系统会自动加间隔，不要自己写停顿标记。',
         '想引用某条消息就传 replyToSeq（视图里的 seq）；想 @ 人就传 atUserIds（消息中的成员 ID）。',
         '发送失败会返回 error，此时可换措辞重试或放弃，不要原样重试超过一次。',
       ].join('\n')
@@ -253,7 +255,8 @@ export function createSimTools(ctx: SimToolContext): AbstractTool[] {
         type: 'object',
         properties: {
           continuation: { type: 'string', enum: ['chat', 'interest_only'], description: '本次仅为普通聊天或兴趣表达，不声明尚未保存的后续安排/完成结果。' },
-          messages: { type: 'array', items: { type: 'string' }, description: '要发的内容，1-5 条，每条 ≤500 字。' },
+          messages: { type: 'array', items: { type: 'string' }, ...(ctx.singleMessage ? { maxItems: 1 } : {}),
+            description: ctx.singleMessage ? '要发的一条消息，≤500 字。' : '要发的内容，1-5 条，每条 ≤500 字。' },
           replyToSeq: { type: 'number', description: '可选：引用哪条消息（seq）。' },
           atUserIds: { type: 'array', items: { type: 'string' }, description: '可选：要 @ 的成员 ID，最多 3 个。' },
         },
@@ -264,22 +267,36 @@ export function createSimTools(ctx: SimToolContext): AbstractTool[] {
 
     override normalizeParameters(params: unknown) {
       const input = super.normalizeParameters(params)
-      if (Object.hasOwn(input, 'messages')) input.messages = normalizeMessageTextsInput(input.messages)
+      if (Object.hasOwn(input, 'messages')) {
+        const messages = normalizeMessageTextsInput(input.messages)
+        // A text-only wrapper has the same meaning as one message string.
+        input.messages = Array.isArray(messages) ? messages.map(item => {
+          if (!item || typeof item !== 'object' || isProxy(item) || Reflect.ownKeys(item).length !== 1) return item
+          const text = Object.getOwnPropertyDescriptor(item, 'text')?.value
+          return typeof text === 'string' ? text : item
+        }) : messages
+      }
       return input
     }
 
-    async func(opts: Record<string, unknown>) {
-      if ((ctx.requireExplicitContinuation || opts.continuation !== undefined) && !['chat', 'interest_only'].includes(String(opts.continuation))) return 'error: continuation 必须为 chat 或 interest_only；需要保存或安排时用 simFinishTurn'
+    async func(opts: Record<string, unknown>, _event: unknown, reportFailure?: ReportToolFailure) {
+      const reject = (code: string, field: string, message: string) => {
+        reportFailure?.({ code, details: { step: 'send_validation', field, dispatched: false, result: 'not_dispatched' } })
+        return `error: ${message}`
+      }
+      if ((ctx.requireExplicitContinuation || opts.continuation !== undefined) && !['chat', 'interest_only'].includes(String(opts.continuation))) {
+        return reject('sim_send_continuation_invalid', 'continuation', 'continuation 必须为 chat 或 interest_only；需要保存或安排时用 simFinishTurn')
+      }
       // Keep a complete protocol-sized batch for quota preflight. One extra item
       // detects overflow without silently sending only the prefix of a request.
       const messages = coerceStringArray(opts.messages, { maxLength: 6, itemMaxChars: SEND_TEXT_MAX_CHARS })
-      if (!messages || messages.length > 5) return 'error: messages 必须是非空字符串或字符串数组（最多 5 条）；本批未发送'
+      if (!messages || messages.length > 5) return reject('sim_send_messages_invalid', 'messages', 'messages 必须是非空字符串或字符串数组（最多 5 条）；本批未发送')
       // 硬拦截：模型想要本回合不存在的工具时会把参数 JSON 当聊天内容发（实测 sendLocalEmojiTool 案例）
       const cleaned = messages.map(m => stripAIFlavorPhrases(m)).filter(Boolean)
-      if (!cleaned.length) return 'error: 清理后没有可发送的内容（原内容是客服腔空话），请换成人话重说'
+      if (!cleaned.length) return reject('sim_send_messages_empty', 'messages', '清理后没有可发送的内容（原内容是客服腔空话），请换成人话重说')
       const toolArgsIndex = cleaned.findIndex(m => looksLikeToolArguments(m))
       if (toolArgsIndex >= 0) {
-        return 'error: 第 ' + (toolArgsIndex + 1) + ' 条内容是工具参数 JSON，不是聊天消息，群里看到的就是乱码。你想要的那个工具不在本回合的工具清单里；请直接用自然语言把想说的话说出来（例如把 leadText 的内容当消息发），不要输出任何工具的参数格式。'
+        return reject('sim_send_tool_arguments', 'messages', `第 ${toolArgsIndex + 1} 条内容是工具参数 JSON，不是聊天消息，群里看到的就是乱码。你想要的那个工具不在本回合的工具清单里；请直接用自然语言把想说的话说出来（例如把 leadText 的内容当消息发），不要输出任何工具的参数格式。`)
       }
       const replyToSeq = Math.floor(Number(opts.replyToSeq))
       const state = ctx.getState()
@@ -287,7 +304,7 @@ export function createSimTools(ctx: SimToolContext): AbstractTool[] {
         ? [...state.unread, ...state.recent].find(m => m.seq === replyToSeq)
         : undefined
       if (Number.isFinite(replyToSeq) && replyToSeq > 0 && !replyTarget) {
-        return `error: replyToSeq=${replyToSeq} 在近期消息里不存在，无法引用`
+        return reject('sim_send_reply_missing', 'replyToSeq', `replyToSeq=${replyToSeq} 在近期消息里不存在，无法引用`)
       }
       const atUserIds = Array.isArray(opts.atUserIds)
         ? opts.atUserIds.map(v => String(v)).filter(isUserId).slice(0, 3)
@@ -296,7 +313,11 @@ export function createSimTools(ctx: SimToolContext): AbstractTool[] {
         ...(replyTarget?.messageId ? { replyToMessageId: replyTarget.messageId } : {}),
         ...(atUserIds.length ? { atUserIds } : {}),
       })
-      if (!result.ok) return `error: ${JSON.stringify(result)}`
+      if (!result.ok) {
+        const { failure, ...reply } = result
+        if (failure) reportFailure?.(failure)
+        return `error: ${JSON.stringify(reply)}`
+      }
       return JSON.stringify({ ok: true, sent: result.sent, ...(result.duplicatesSkipped === undefined ? {} : { duplicatesSkipped: result.duplicatesSkipped }), note: '只确认 sent 条新消息，duplicatesSkipped 是本回合已经成功发出的相同正文；不要重复发送。' })
     }
   }

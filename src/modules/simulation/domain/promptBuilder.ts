@@ -12,10 +12,12 @@ export interface CharacterTurnContextInput {
   remainingToolRounds: number
   focusedGoalId?: string
   visibleEvidenceRefs: string[]
+  sentMessage?: boolean
+  sendBlockedReason?: string
   compact?: boolean
 }
 
-export const FINISH_CHOICE_GUIDANCE = 'simFinishTurn 的参数顶层必须填写 choice。普通回话示例 {"choice":"chat","messages":["实际回复"]}。messages 的每一项是正文字符串，没有正文就省略 messages。安静标读示例 {"choice":"silent","markRead":true}。'
+export const FINISH_CHOICE_GUIDANCE = 'simFinishTurn 的参数顶层必须填写 choice。普通回话示例 {"choice":"chat","messages":["实际回复"]}。messages 的每一项是正文字符串。replyToSeq 和 atUserIds 仅与本次 messages 一起使用。安静标读示例 {"choice":"silent","markRead":true}。'
 
 /** Keep per-request facts and the required closing arguments next to the tool call. */
 export function buildCharacterTurnContext(input: CharacterTurnContextInput): string {
@@ -24,7 +26,10 @@ export function buildCharacterTurnContext(input: CharacterTurnContextInput): str
     JSON.stringify({ phase: input.phase, remainingToolRounds: input.remainingToolRounds,
       focusedGoalId: input.focusedGoalId ?? null, visibleEvidenceRefs: input.visibleEvidenceRefs }),
     input.phase === 'closing' ? '当前允许动作仅 simFinishTurn。' : '结束时调用 simFinishTurn。',
-    ...(input.compact ? [] : [FINISH_CHOICE_GUIDANCE]),
+    // A blocked send still explains how to close; compact direct replies skip the generic finish guidance.
+    ...(input.sendBlockedReason ? [`当前发送额度为 0。${input.sendBlockedReason}。可保存获准的状态或用 {"choice":"silent","markRead":true} 安静收尾，省略 messages、replyToSeq、atUserIds。如果查询仅用于这次群回复，请延后查询。`]
+      : input.compact ? [] : [FINISH_CHOICE_GUIDANCE]),
+    ...(input.sentMessage ? ['本轮已有消息确认发送。只收尾时，例如 {"choice":"chat","markRead":true}，省略 messages、replyToSeq、atUserIds。'] : []),
   ].join('\n')
 }
 
@@ -271,8 +276,8 @@ export function buildWakePrompt(input: WakePromptInput): string {
     lines.push(input.focusSeq === undefined
       ? `【未读消息快照】以下是最早的未读消息（共 ${input.unreadTotal} 条未读，另有 at/ago 时间标注；快照里已有的不要重复查询）：`
       : input.focusMode === 'join'
-        ? `【旁听中的话题】#${input.focusSeq} 是可以考虑加入的话题。发言时用简短的话说明你在接什么，并贡献具体内容。也可以用 simFinishTurn choice=silent 继续旁听。`
-        : `【当前对话】回应 #${input.focusSeq}。其他消息仅在与这句同一话题时参考。明确问到群历史时再查相关发言。`)
+        ? `【旁听中的话题】#${input.focusSeq} 是可以考虑加入的话题。发言时只发一条，把具体内容放进 messages 的一项，省略 atUserIds。如需引用，只引用 #${input.focusSeq}。也可以用 simFinishTurn choice=silent 继续旁听。`
+        : `【当前对话】回应 #${input.focusSeq}。其他消息仅在与这句同一话题时参考。明确问到群历史时再查相关发言。${input.groupRouting && input.reason?.kind === 'continuation' ? '续话可省略 replyToSeq，首条消息由系统引用当前那句。' : ''}`)
     lines.push(input.snapshotText || '（没有未读消息）')
     if (input.priorTopicReply) lines.push('【这条话题里你已发送过的回复】\n' + JSON.stringify(input.priorTopicReply))
     const lastChat = state.lastConfirmedChat

@@ -9,10 +9,12 @@ import type { CommitmentRunOptions, CommitmentRunResult } from '../../../contrac
 import type { CoreCapabilityToolFactory } from '../../tools/infrastructure/agentCoreCapabilities.js'
 import type { ChatRequestData, ChatResponse } from '../../../contracts/modelGateway.js'
 import type { ExecutionOptions } from '../../../contracts/modelExecution.js'
+import { awaitModelRequestAuthority } from '../../../contracts/modelExecution.js'
 import type { AgentHistoryRecall, AgentHistoryRequestSource } from '../../../contracts/agentHistory.js'
 import type { ConversationTopicRecall } from '../../../contracts/conversationTopic.js'
 import type { CognitionConsolidator, CognitionGuard, CognitionRecall, CognitionTurnProjection } from '../../../contracts/agentCognition.js'
-import { cognitionConsolidationPrompt, parseCognitionProposals } from '../../memory/infrastructure/cognitionConsolidation.js'
+import { prepareCognitionModel } from '../../memory/infrastructure/cognitionConsolidation.js'
+import { CognitionProposalError } from '../../memory/domain/cognitionSelf.js'
 import type { AgentFileBytes, AgentFileListing, AgentFileRequest, ConversationFileCatalog, ConversationFileEntry, ConversationFileReadOptions, FileReadGuard, MessageFileReadOptions } from '../../../contracts/agentFiles.js'
 import type { AgentFileUpload, FileDeliveryReceipt } from '../../../contracts/agentFileDelivery.js'
 import type { AgentMessageVideo, AgentVideoInput, MessageVideoReadOptions } from '../../../contracts/agentVideo.js'
@@ -78,7 +80,7 @@ import { buildGroupWakeRouting, currentGroupReplies, isAddressedElsewhere, isImp
   type GroupWakeSelection } from '../domain/groupTurnRouting.js'
 import { buildSocialPermissionRequest, readSocialVerdict, type SocialAction } from '../domain/socialPermission.js'
 import { computeWaitOutcome, normalizeWaitPlan, type SimWaitPlan } from '../domain/waitGate.js'
-import { checkSendAllowance, checkWakeBudget, describeBudgetLimit, isDirectAddressKind, limitNoticeDue, shouldAnnounceBudgetLimit, invalidatePreSleepWaitByParticipation, markPreSleepSatisfied, recordSend, recordWake, recordWakeTokens, resetPreSleepWait, rollBudgetDay } from '../domain/budget.js'
+import { checkSendAllowance, checkWakeBudget, describeBudgetLimit, isDirectAddressKind, limitNoticeDue, shouldAnnounceBudgetLimit, invalidatePreSleepWaitByParticipation, markPreSleepSatisfied, recordSend, recordWake, recordWakeTokens, resetPreSleepWait, rollBudgetDay, type SendDenial } from '../domain/budget.js'
 import { buildCharacterTurnContext, buildSimSystemPrompt, buildWakePrompt, FINISH_CHOICE_GUIDANCE, isSimpleSimulationGreeting, trimAgentHistory } from '../domain/promptBuilder.js'
 import { selectDirectedToolSurface } from '../domain/simulationToolSurface.js'
 import { prepareEarlierSimulationRead, projectSimulationToolResult, type SimulationActionReceipt } from '../domain/toolContextExcerpt.js'
@@ -101,7 +103,7 @@ import { canReadUnattributedMemory, formatPersonMemoryFacts, personMemoryAddress
 import type { AgentSemanticMemoryRecall } from '../../../contracts/semanticMemory.js'
 import type { WebEvidenceQuestion, WebEvidenceRecall } from '../../../contracts/webEvidence.js'
 import { isPersonMemoryRedacted } from '../../memory/domain/personMemory.js'
-import { AbstractTool, type ToolParameters } from '../../toolSupport/infrastructure/AbstractTool.js'
+import { AbstractTool, type ReportToolFailure, type ToolExecutionFailure, type ToolParameters } from '../../toolSupport/infrastructure/AbstractTool.js'
 import { redactInternalStatusLeaks } from '../../conversation/domain/internalStatusLeak.js'
 import { sanitizeFinalReplyText, looksLikeToolArguments } from '../../conversation/domain/replySanitizer.js'
 import { normalizeDelegatedEntries, formatDelegatedSection } from '../../memory/domain/delegatedMemory.js'
@@ -139,7 +141,7 @@ interface NudgeIngressOptions extends MessageActionOptions {
 
 export interface SimulationRuntimePorts {
   coreCapabilityTool?: CoreCapabilityToolFactory
-  diagnostics?: Pick<AgentDiagnostics, 'emit' | 'traceId'> & Partial<Pick<AgentDiagnostics, 'withScope' | 'emitFailure'>>
+  diagnostics?: Pick<AgentDiagnostics, 'emit' | 'traceId'> & Partial<Pick<AgentDiagnostics, 'withScope' | 'emitFailure' | 'emitReceipt'>>
   /** Start a scope after resolving the actual wake owner; timers must not inherit an unrelated ingress. */
   withDiagnosticScope?<T>(scope: AgentDiagnosticScope, operation: string, run: () => Promise<T>): Promise<T>
   /** Optional trusted last-resort text when every explanation model is unavailable. */
@@ -285,7 +287,7 @@ export interface SimulationRuntimePorts {
     binding?: AgentBindingSnapshot; at?: number; messageIds?: string[]; replyIds?: string[]; isCurrent?: () => boolean }): void | Promise<void>
   /** 本群专属梗提取（侧路小模型，返回原始模型文本；runtime 负责容错解析） */
   memeExtract?(messages: { name: string; text: string }[], isCurrent?: () => boolean, context?: PersonProfileExtractionContext,
-    onPhase?: (phase: AgentSimulationWakePhase) => void): Promise<string>
+    onPhase?: (phase: AgentSimulationWakePhase) => void, repairField?: string): Promise<string>
   /** 令牌账本：仿真回合/梗提取的归组记录 */
   recordTokens?(input: { scope: string; stage: string; model?: string; usage?: unknown; ms?: number }): void
   /** 只读观察实际工具协议回复；返回值不参与执行，观察失败不影响业务。 */
@@ -372,7 +374,7 @@ interface SimTransportReceipt {
   unknown?: boolean
 }
 
-interface SimulationToolObservation { failureReported?: boolean; round?: number; receipt?: SimulationActionReceipt }
+interface SimulationToolObservation { failureReported?: boolean; round?: number; receipt?: SimulationActionReceipt; executionFailure?: ToolExecutionFailure }
 
 class CharacterBackgroundRevokedError extends Error {}
 
@@ -638,9 +640,10 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
     } catch { return [] }
   }
 
-  const diagnose = (event: Parameters<AgentDiagnostics['emit']>[0], fallback?: () => void) => {
+  const diagnose = (event: Parameters<AgentDiagnostics['emit']>[0], fallback?: () => void, causeReceipt?: ToolExecutionFailure) => {
     try {
-      if (ports.diagnostics) ports.diagnostics.emit(event)
+      if (causeReceipt && ports.diagnostics?.emitReceipt) ports.diagnostics.emitReceipt(event, causeReceipt)
+      else if (ports.diagnostics) ports.diagnostics.emit(event)
       else fallback?.()
     } catch { /* Diagnostics never affect execution. */ }
   }
@@ -724,18 +727,20 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
     }
     if (!tool.agentDiagnosesExecution) diagnose({ stage: 'tool', operation, outcome: 'started' })
     try {
-      let invalid: ToolParameterIssue | undefined, error: unknown
+      let invalid: ToolParameterIssue | undefined, error: unknown, returned: ToolExecutionFailure | undefined
       let reported: 'succeeded' | 'failed' | undefined
       const reporter = event.simulationReportOutcome
       const toolEvent = reporter ? { ...event, simulationReportOutcome(status: 'succeeded' | 'failed') { reported = status; reporter(status) } } : event
-      const result = await tool.execute(args, toolEvent, { invalid: issue => { invalid = issue }, failed: failure => { error = failure } })
+      const result = await tool.execute(args, toolEvent, { invalid: issue => { invalid = issue }, failed: failure => { error = failure },
+        returnedFailure: failure => { returned ??= failure } })
+      error = returned?.error ?? error
       const text = typeof result === 'string' ? result : JSON.stringify(result) ?? 'null'
       const classified = classifyCharacterResult(text)
-      const status = classified === 'unknown' && typeof result === 'string' && error === undefined
-        ? reported ?? (confirmedReadResult(tool.name, text) ? 'succeeded' : 'unknown') : classified
+      const status = returned?.outcome ?? (classified === 'unknown' && typeof result === 'string' && error === undefined
+        ? reported ?? (confirmedReadResult(tool.name, text) ? 'succeeded' : 'unknown') : classified)
       if (!tool.agentDiagnosesExecution) {
-        let code: string | undefined
-        let httpStatus: number | undefined
+        let code = returned?.code
+        let httpStatus = returned?.httpStatus
         if (status !== 'succeeded' && ['simGetMessageImages', 'simGetForward', 'simSendPoke'].includes(tool.name)) {
           try {
             const { code: resultCode, httpStatus: resultStatus } = record(JSON.parse(text))
@@ -745,24 +750,28 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
         }
         const imageStep = tool.name === 'simGetMessageImages' && code && Object.hasOwn(messageImageReadSteps, code)
           ? messageImageReadSteps[code as keyof typeof messageImageReadSteps] : undefined
-        const details: AgentDiagnosticDetails | undefined = invalid ? { ...invalid, result: 'not_dispatched' } :
+        const details: AgentDiagnosticDetails | undefined = invalid ? { ...invalid, result: 'not_dispatched' } : returned?.details ?? (
           status === 'unknown' ? { result: 'confirmation_pending' } :
           code === 'image_turn_limit' ? { limit: 2, result: 'not_dispatched' } :
           code === 'image_source_is_file' ? { step: 'image_attachment_select', result: 'not_dispatched' } :
           code === 'poke_rate_limit' ? { limit: 6, result: 'not_dispatched' } :
           imageStep ? { step: imageStep, result: 'discarded' } :
-          code === 'image_description_unavailable' ? { step: 'response_validation', result: 'discarded' } : undefined
-        diagnose({ stage: 'tool', operation, outcome: status, code: invalid ? 'tool_schema_invalid' : status === 'succeeded' ? 'completed' :
-          code ?? (error === undefined ? `returned_${status}` : 'tool_threw'),
+          code === 'image_description_unavailable' ? { step: 'response_validation', result: 'discarded' } : undefined)
+        const diagnosticCode = invalid ? 'tool_schema_invalid' : status === 'succeeded' ? 'completed' : code ?? (error === undefined ? `returned_${status}` : 'tool_threw')
+        const failure: ToolExecutionFailure | undefined = status === 'succeeded' ? undefined : returned ?? { code: diagnosticCode,
+          ...(status === 'unknown' ? { outcome: status } : {}), ...(details ? { details } : {}), ...(error === undefined ? {} : { error }) }
+        if (observed && failure) observed.executionFailure = failure
+        diagnose({ stage: 'tool', operation, outcome: status, code: diagnosticCode,
           durationMs: Date.now() - started, ...(error === undefined ? {} : { error }), ...(httpStatus === undefined ? {} : { httpStatus }),
-          ...(details ? { details } : {}) })
+          ...(details ? { details } : {}) }, undefined, failure?.causeReceipt ?? failure)
       }
       if (observed && status !== 'succeeded') observed.failureReported = true
       return text
     } catch (error) {
       const uncertain = error && typeof error === 'object' && 'uncertain' in error && error.uncertain === true
-      if (!tool.agentDiagnosesExecution) diagnose({ stage: 'tool', operation, outcome: uncertain ? 'unknown' : 'failed', code: 'tool_threw', error, durationMs: Date.now() - started })
-      if (observed) observed.failureReported = true
+      const failure: ToolExecutionFailure = { code: 'tool_threw', error, ...(uncertain ? { outcome: 'unknown' } : {}) }
+      if (!tool.agentDiagnosesExecution) diagnose({ stage: 'tool', operation, outcome: failure.outcome ?? 'failed', code: failure.code, error, durationMs: Date.now() - started }, undefined, failure)
+      if (observed) { observed.failureReported = true; observed.executionFailure = failure }
       if (uncertain) return JSON.stringify({ kind: 'tool_outcome', status: 'unknown', error: { message: safeToolErrorText(String(tool.name || ''), error) } })
       return safeToolErrorText(String(tool.name || ''), error)
     }
@@ -1880,6 +1889,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
           let sourceFailure: 'wake_gate_source_changed' | 'wake_gate_source_check_failed' | undefined
           let gateUsageRecorded = false, gateActive = true
           const gateTimeoutMs = 8_000, gateStarted = performance.now(), gateLoop = performance.eventLoopUtilization()
+          const backoffBeforeRequest = wakeGateRetryAt
           const providerChecksSources = wakeGateChecksSources(judgeWake)
           type GateStep = AgentSimulationWakePhase | 'provider_request'
           let gateStep: GateStep = 'wake_request_authorization'
@@ -1937,7 +1947,12 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
               }
               if (verdict === null) diagnose({ stage: 'model', operation: 'simulation_wake_gate', outcome: 'failed', code: 'wake_gate_unavailable',
                 durationMs: now() - started, details: { step: 'response_validation', result: 'discarded' } })
-              else diagnose({ stage: 'model', operation: 'simulation_wake_gate', outcome: 'succeeded', durationMs: now() - started })
+              else {
+                const recovered = backoffBeforeRequest > 0 && wakeGateRetryAt === backoffBeforeRequest
+                if (recovered) wakeGateRetryAt = 0
+                diagnose({ stage: 'model', operation: 'simulation_wake_gate', outcome: 'succeeded', durationMs: now() - started,
+                  ...(recovered ? { code: 'wake_gate_provider_recovered', details: { result: 'recovered' } } : {}) })
+              }
               return verdict
             } finally { gateActive = false }
           }
@@ -2293,26 +2308,26 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
             return ''
           }) ?? ''
         const assertGroupMemoryCurrent = async () => {
-          if (topic && !await topic.isCurrent()) throw new Error('续聊话题原文或承诺状态已改变')
-          for (const projection of historyProjections) if (!await projection.isCurrent()) throw new Error('显式历史来源已改变，停止使用旧上下文')
-          for (const projection of fileProjections) if (!await projection.isCurrent()) throw new Error('文件资料来源已改变，停止使用旧上下文')
-          if (semanticProjection?.text && !await semanticProjection.isCurrent()) throw new Error('语义记忆来源已改变，停止使用旧上下文')
-          if (webEvidence && !await webEvidence.isCurrent()) throw new Error('公开资料来源已改变，停止使用旧上下文')
-          if (cognitionProjection?.text && !await cognitionProjection.isCurrent()) throw new Error('统一自我来源已改变，停止使用旧上下文')
-          if (ports.isGroupMemoryCurrent && !await ports.isGroupMemoryCurrent(target, groupMemoryContext, actor.kind === 'user', canCallModel)) throw new Error('本群资料来源已改变，停止使用旧上下文')
+          if (topic && !await topic.isCurrent()) throw new SimulationSourceRevokedError('续聊话题原文或承诺状态已改变')
+          for (const projection of historyProjections) if (!await projection.isCurrent()) throw new SimulationSourceRevokedError('显式历史来源已改变，停止使用旧上下文')
+          for (const projection of fileProjections) if (!await projection.isCurrent()) throw new SimulationSourceRevokedError('文件资料来源已改变，停止使用旧上下文')
+          if (semanticProjection?.text && !await semanticProjection.isCurrent()) throw new SimulationSourceRevokedError('语义记忆来源已改变，停止使用旧上下文')
+          if (webEvidence && !await webEvidence.isCurrent()) throw new SimulationSourceRevokedError('公开资料来源已改变，停止使用旧上下文')
+          if (cognitionProjection?.text && !await cognitionProjection.isCurrent()) throw new SimulationSourceRevokedError('统一自我来源已改变，停止使用旧上下文')
+          if (ports.isGroupMemoryCurrent && !await ports.isGroupMemoryCurrent(target, groupMemoryContext, actor.kind === 'user', canCallModel)) throw new SimulationSourceRevokedError('本群资料来源已改变，停止使用旧上下文')
         }
         const ensureModelCurrent = async () => {
-          if (!canCallModel()) throw new Error('模型请求的来源或绑定已改变')
+          if (!canCallModel()) throw new SimulationSourceRevokedError('模型请求的来源或绑定已改变')
           await assertTriggerCurrent()
           await assertGroupMemoryCurrent()
           const sourceState = await characters.load(characterScope)
           if ((await personMemory.getSceneRedactions({ identity: characterScope, scene: memoryScene })).invalidatedAt !== memorySceneState.invalidatedAt ||
               await shared.fingerprint() !== sharedFingerprint ||
               [...sourceMemoryIds].some(id => !activeCharacterMemories(sourceState).some(memory => memory.id === id))) {
-            throw new Error('模型请求的记忆来源已改变')
+            throw new SimulationSourceRevokedError('模型请求的记忆来源已改变')
           }
-          if (await store.loadActivityVersion(groupId) !== activityVersion) throw new Error('角色活动已撤销，停止模型请求')
-          if (!canCallModel()) throw new Error('模型请求的来源或绑定已改变')
+          if (await store.loadActivityVersion(groupId) !== activityVersion) throw new SimulationSourceRevokedError('角色活动已撤销，停止模型请求')
+          if (!canCallModel()) throw new SimulationSourceRevokedError('模型请求的来源或绑定已改变')
         }
         if (!canCallModel()) return
         const casual = actor.kind === 'user' && isDirectAddressKind(reason.kind) && !!anchor && !anchor.quoteSource && !anchor.replyMessageId &&
@@ -2823,19 +2838,36 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
         ctx.proactiveSourceSeq = () => proactiveSourceSeq
         if (anchor && groupSelection?.mode !== 'join') ctx.waitMessageFilter = message => message.userId === anchor.userId &&
           (routedGroup ? message.atSelf || message.quoteToSelf : !isAddressedElsewhere(message))
+        const joiningTopic = groupSelection?.mode === 'join'
+        const singleMessageLimit = joiningTopic || followUpId ? 1 : undefined
+        const continuationMessageId = routedGroup && reason.kind === 'continuation' ? triggerMessage?.messageId : undefined
+        const checkSendRoute = (messageCount: number, replyToMessageId?: SimMessage['messageId'], mentions = false) => {
+          const reject = (code: string, error: string, field: string, rule: string, limit?: number) => ({ error,
+            failure: { code, details: { step: 'send_route', field, rule, dispatched: false, result: 'not_dispatched',
+              ...(limit === undefined ? {} : { limit }) } } satisfies ToolExecutionFailure,
+          })
+          if (singleMessageLimit && (sends > 0 || messageCount > singleMessageLimit)) {
+            return reject(joiningTopic ? 'sim_send_join_limit' : 'sim_send_follow_up_limit', sends > 0
+              ? '本轮已发过一条，请省略 messages 并直接收尾。' : '本轮只允许发一条消息，请将正文合为 messages 的一项后重提。',
+            'messages', messageCount > singleMessageLimit ? 'maxItems' : 'send_count', singleMessageLimit)
+          }
+          if (joiningTopic && mentions) {
+            return reject('sim_send_join_mentions', '主动加入话题请省略 atUserIds。', 'atUserIds', 'mentions_forbidden')
+          }
+          if (joiningTopic && replyToMessageId != null && String(replyToMessageId) !== String(anchor?.messageId)) {
+            return reject('sim_send_join_reply', '主动加入话题只可引用当前选中的消息。', 'replyToSeq', 'selected_message')
+          }
+          if (continuationMessageId && replyToMessageId != null && String(replyToMessageId) !== String(continuationMessageId)) {
+            return reject('sim_send_continuation_reply', '这条续话应引用当前那句，请省略 replyToSeq。', 'replyToSeq', 'selected_message')
+          }
+        }
         const sendMessage = ctx.sendMessage
         const confirmedExpressions: CognitionTurnProjection['expressions'][number][] = []
         ctx.sendMessage = async (messages, opts) => {
-          if (groupSelection?.mode === 'join' && (sends > 0 || messages.length > 1 || opts.atUserIds?.length ||
-              opts.replyToMessageId != null && String(opts.replyToMessageId) !== String(anchor?.messageId))) {
-            return { ok: false, sent: 0, error: '主动加入话题请只发一句，说明你在接什么。可引用选中的消息。' }
-          }
-          if (routedGroup && triggerMessage?.messageId && reason.kind === 'continuation') {
-            if (opts.replyToMessageId != null && String(opts.replyToMessageId) !== String(triggerMessage.messageId)) {
-              return { ok: false, sent: 0, error: '这条续话应引用当前那句，请去掉其他引用。' }
-            }
-            if (opts.replyToMessageId == null && sends === 0) opts = { ...opts, replyToMessageId: triggerMessage.messageId }
-          }
+          if (followUpId) opts = {}
+          const blocked = checkSendRoute(messages.length, opts.replyToMessageId, Boolean(opts.atUserIds?.length))
+          if (blocked) return { ok: false, sent: 0, ...blocked }
+          if (continuationMessageId && opts.replyToMessageId == null && sends === 0) opts = { ...opts, replyToMessageId: continuationMessageId }
           const beforeIds = new Set(state!.confirmedMessageIds ?? []), beforeTexts = memoryBox.sentTexts.length
           const result = await sendMessage(messages, opts)
           const ids = (state!.confirmedMessageIds ?? []).filter(id => !beforeIds.has(id)), texts = memoryBox.sentTexts.slice(beforeTexts)
@@ -2843,13 +2875,6 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
             participantIds: [...new Set([target.account.id, ...(opts.atUserIds ?? []).map(String), ...(opts.replyToMessageId ? ['quoted-source'] : [])])],
           }))
           return result
-        }
-        if (followUpId) {
-          const sendFollowUp = ctx.sendMessage
-          ctx.sendMessage = messages => {
-            if (sends > 0 || messages.length > 1) return Promise.resolve({ ok: false, error: '社交跟进只发一句；请安静收尾或合为一条' })
-            return sendFollowUp(messages, {})
-          }
         }
         const visibleCharacterRefs = new Set([
           ...characterMemoryVisibility(character, memorySceneState.invalidatedAt).memories.slice(-12).map(memory => `memory:${memory.id}`),
@@ -2907,14 +2932,16 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
           }),
         ]
         ctx.requireExplicitContinuation = true
+        ctx.singleMessage = singleMessageLimit === 1
         const simulationTools = createSimTools(ctx).filter(tool => !ownsQzone || tool.name !== 'simQzoneInteract')
         const finishTool = createCharacterTurnTool({
           now, read: () => characters.load(characterScope),
+          singleMessage: ctx.singleMessage,
           ...(ctx.platformUserId ? { platformUserId: ctx.platformUserId } : {}),
           update: updateCharacter,
           visibleEvidenceRefs, makeId: prefix => `${prefix}-${randomUUID()}`,
           sharedSourceIds: () => sharedIds,
-          memoryInvalidatedAt: () => memorySceneState.invalidatedAt, ensureActive: () => ensureExecution(), finish: result => finishTurn(result),
+          memoryInvalidatedAt: () => memorySceneState.invalidatedAt, ensureActive: () => ensureExecution(), finish: (result, reportFailure) => finishTurn(result, reportFailure),
           review: ({ candidate, state }) => reviewCandidate('simFinishTurn', candidate, state),
         })
         const finishToolInfo = finishTool.getToolInfo()
@@ -2947,9 +2974,10 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
           if (qqActionTerminal) throw new Error('QQ 动作已结束本回合，不再发送或调用')
           if (decision === 'silent' || decision === 'deferred') throw new Error('本轮已选择沉默或暂缓')
         }
+        const currentSendAllowance = () => checkSendAllowance(state!, cfg, now(), sends, isDirectAddressKind(reason?.kind))
         const assertToolSendAllowance = () => {
-          const allowance = checkSendAllowance(state!, cfg, now(), sends, isDirectAddressKind(reason?.kind))
-          if (!allowance.allowed) throw new Error(allowance.reason)
+          const allowance = currentSendAllowance()
+          if (!allowance.allowed) throw annotateAgentError(new Error(allowance.reason), { step: 'send_budget', cause: allowance.code, limit: allowance.limit })
         }
         const recordToolSend = async () => {
           sends += 1
@@ -3453,7 +3481,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
           if (!allowsConversationAI(target) || activityTurn?.isCurrent() === false) throw new Error('本会话 AI 活动已暂停')
         }
         let modelReadThroughSeq = 0
-        const finishTurn = async (result: CharacterTurnFinishResult) => {
+        const finishTurn = async (result: CharacterTurnFinishResult, reportFailure?: ReportToolFailure) => {
           turnClosed = true
           if (result.decision) decision = result.decision
           const committedGoal = result.state.goals.find(goal => goal.id === focusedGoalId)
@@ -3470,6 +3498,11 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
           const finishErrorText = (failure: unknown) => uncertainAction || memoryBox.deliveryUnknown
             ? '前序外部动作结果未知，已保存收尾状态；核实前不再发送公告'
             : safeToolErrorText('simFinishTurn', failure)
+          const finishEffectFailure = (stage: 'delivery' | 'runtime', operation: string, failure: ToolExecutionFailure) => {
+            const { outcome = 'failed', causeReceipt: _causeReceipt, ...evidence } = failure
+            diagnose({ stage, operation, outcome, ...evidence }, undefined, failure)
+            reportFailure?.({ ...failure, causeReceipt: failure })
+          }
           if (result.messages) {
             sendStatus = 'failed'
             const id = randomUUID()
@@ -3499,13 +3532,19 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
               pending = character.receipts.find(receipt => receipt.id === id)!
               announcement = permit
               step = 'finish_send'
-              const response = await runSimTool(sender, input, event)
+              const delivery: SimulationToolObservation = {}
+              const response = await runSimTool(sender, input, event, delivery)
               sendStatus = classifyCharacterResult(response) === 'succeeded' ? 'succeeded' : 'failed'
               try { duplicatesSkipped = Number(record(JSON.parse(response.replace(/^error: /, ''))).duplicatesSkipped) || 0 } catch { /* error response retains its own delivery evidence */ }
-              if (sendStatus === 'failed') error = response
+              if (sendStatus === 'failed') {
+                error = response
+                const cause = delivery.executionFailure
+                reportFailure?.(cause ? { ...cause, code: 'finish_send_failed', causeReceipt: cause,
+                  details: { ...cause.details, step, cause: cause.code } } : { code: 'finish_announcement_failed', details: { step, result: 'not_dispatched' } })
+              }
             } catch (failure) {
               error = finishErrorText(failure)
-              diagnose({ stage: 'delivery', operation: 'simulation_finish_send', outcome: 'failed', code: 'finish_announcement_failed', error: failure,
+              finishEffectFailure('delivery', 'simulation_finish_send', { code: 'finish_announcement_failed', error: failure,
                 details: { step, ...(step === 'finish_send' ? {} : { result: 'not_dispatched' }) } })
             }
             finally { announcement = undefined }
@@ -3519,7 +3558,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
                 permit.revision = character.revision
               } catch (failure) {
                 error ??= finishErrorText(failure)
-                diagnose({ stage: 'delivery', operation: 'simulation_finish_receipt', outcome: 'unknown', code: 'finish_receipt_not_saved', error: failure,
+                finishEffectFailure('delivery', 'simulation_finish_receipt', { outcome: 'unknown', code: 'finish_receipt_not_saved', error: failure,
                   details: { step: 'finish_receipt_save', result: 'confirmation_pending' } })
               }
             }
@@ -3544,7 +3583,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
                 readStatus = 'succeeded'
               } catch (failure) {
                 error ??= finishErrorText(failure)
-                diagnose({ stage: 'runtime', operation: 'simulation_finish_mark_read', outcome: step === 'finish_read_save' ? 'unknown' : 'failed',
+                finishEffectFailure('runtime', 'simulation_finish_mark_read', { ...(step === 'finish_read_save' ? { outcome: 'unknown' } : {}),
                   code: 'finish_mark_read_failed', error: failure,
                   details: { step, result: step === 'finish_read_save' ? 'confirmation_pending' : 'not_saved' } })
               }
@@ -3599,6 +3638,16 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
             if (tool === finishTool) requiresClosing = true
             return reject('tool_arguments_invalid', 'error: 工具参数必须是有效的 JSON 对象，未执行')
           }
+          // A quote attached to a finish-only call has no delivery effect once a text reply was confirmed.
+          if (tool === finishTool && memoryBox.sentTexts.length > 0 && !memoryBox.deliveryUnknown &&
+              !Object.hasOwn(args, 'messages') && !Object.hasOwn(args, 'atUserIds') &&
+              (args.choice === 'chat' || args.choice === 'interest_only' || args.choice === 'silent') &&
+              typeof args.replyToSeq === 'number' && Number.isSafeInteger(args.replyToSeq) && args.replyToSeq > 0) {
+            const { replyToSeq: _unused, ...finish } = args
+            args = finish
+            diagnose({ stage: 'tool', operation: tool.name, outcome: 'succeeded', code: 'finish_unused_reply_reference_removed',
+              details: { field: 'replyToSeq', step: 'normalization' } })
+          }
           const publicWebLookup = isPublicWebLookup(tool)
           const ephemeralTool = isEphemeralTool(tool)
           if (ephemeralRead) {
@@ -3632,6 +3681,11 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
             const input = prepareSimulationToolInput(tool, args, event, invalid => { issue = invalid }, tool === finishTool ? offered?.finish : undefined)
             if (typeof input === 'string') {
               if (tool === finishTool) requiresClosing = true
+              if (singleMessageLimit && (tool === finishTool || tool.name === 'simSendMessage') && issue?.field === 'messages' && issue.rule === 'maxItems') {
+                const messages = normalizeMessageTextsInput(args.messages)
+                const blocked = Array.isArray(messages) && checkSendRoute(messages.length)
+                if (blocked) return reject(blocked.failure.code, `error: ${blocked.error}`, undefined, blocked.failure.details)
+              }
               let repair = tool === finishTool && issue?.field === 'choice' && issue.rule === 'required' ? ` ${FINISH_CHOICE_GUIDANCE}` : ''
               let details: AgentDiagnosticDetails | undefined = issue
               if ((tool === finishTool || tool.name === 'simSendMessage') && issue?.field === 'messages' && issue.rule === 'type') {
@@ -3695,10 +3749,15 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
                   ...(firstUnseenSeq === undefined ? {} : { firstUnseenSeq }) })
             }
           }
-          if (tool === finishTool && Object.hasOwn(args, 'replyToSeq') &&
-              (typeof args.replyToSeq !== 'number' || !Number.isSafeInteger(args.replyToSeq) || args.replyToSeq < 1 || ![...state!.unread, ...state!.recent].some(message => message.seq === args.replyToSeq))) {
-            return reject('finish_reply_reference_invalid', 'error: replyToSeq 不是近期消息的有效序号，本次未保存',
+          if (tool === finishTool && Array.isArray(args.messages)) {
+            const quoteSeq = args.replyToSeq
+            const quote = typeof quoteSeq === 'number' && Number.isSafeInteger(quoteSeq) && quoteSeq > 0
+              ? state!.unread.find(message => message.seq === quoteSeq) ?? state!.recent.find(message => message.seq === quoteSeq)
+              : undefined
+            if (quoteSeq !== undefined && !quote) return reject('finish_reply_reference_invalid', 'error: replyToSeq 不是近期消息的有效序号，本次未保存',
               undefined, { field: 'replyToSeq', rule: 'visible_sequence' })
+            const blocked = checkSendRoute(args.messages.length, quote?.messageId, Array.isArray(args.atUserIds) && args.atUserIds.length > 0)
+            if (blocked) return reject(blocked.failure.code, `error: ${blocked.error} 本次未保存。`, undefined, blocked.failure.details)
           }
           const internal = tool === finishTool || characterTools.includes(tool) || ['simGetState', 'simGetUnreadMessages', 'simGetRecentMessages', 'simGetMessageDetail', 'simMarkRead', 'simWaitForMessages', 'simSetWakeConfig', 'simGetGroupMembers', 'simGetMessageImages', 'simGetForward'].includes(tool.name)
             || (['simRemember', 'simLifeThread'].includes(tool.name) && args.action === 'list')
@@ -3831,6 +3890,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
         type RawToolCall = NonNullable<SimHistoryMessage['tool_calls']>[number]
         let rounds = 0
         let failureStage: 'model' | 'tool' | 'runtime' | undefined
+        let responseAuthorizationFailed = false
         // 用户对话/正式托付的未外发文本兜底：自主回合的最终文本只留在内部历史。
         let nudgedForUnsent = false
         while (rounds < cfg.turn.maxToolRounds) {
@@ -3852,7 +3912,11 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
           const systemPrompt = buildSimSystemPrompt({ persona: persona.persona, systemContent: persona.systemContent, selfName, extraToolNames,
             availableToolNames: [...names], ...(promptMode ? { mode: promptMode } : {}) })
           const reviewInstructions = surface ? '用 simFinishTurn 提交最终选择及允许发送的消息。' : '将需要保存的观点、目标和最终消息合并进 simFinishTurn。'
-          const context = buildCharacterTurnContext({ phase: closing ? 'closing' : 'acting', remainingToolRounds: cfg.turn.maxToolRounds - rounds + 1, ...(focusedGoalId ? { focusedGoalId } : {}), visibleEvidenceRefs: visibleEvidenceRefs(), compact: !!surface }) +
+          const allowance = currentSendAllowance()
+          const context = buildCharacterTurnContext({ phase: closing ? 'closing' : 'acting', remainingToolRounds: cfg.turn.maxToolRounds - rounds + 1,
+            ...(allowance.allowed ? {} : { sendBlockedReason: allowance.reason }),
+            ...(focusedGoalId ? { focusedGoalId } : {}), visibleEvidenceRefs: visibleEvidenceRefs(),
+            sentMessage: memoryBox.sentTexts.length > 0, compact: !!surface }) +
             (anchor ? groupSelection?.mode === 'join' ? `\n可主动参与 #${anchor.seq} 的话题。你以自己身份参与，有具体贡献才发言。`
               : `\n当前只回应 #${anchor.seq} 的话题。前文仅在有关时用。` : '') +
             (reviewer ? `\n本轮剩余提交检查次数：${Math.max(0, 3 - reviewer.stats().checks)}。${reviewInstructions}检查退回后自行修正或安静放弃，检查提示不发到群里。` : '')
@@ -3930,7 +3994,18 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
             break
           }
           if (modelResponseFailure(response)) { executionError = '模型没有返回有效结果'; failureStage = 'model'; break }
-          await ensureModelCurrent()
+          try { await ensureModelCurrent() }
+          catch (error) {
+            responseAuthorizationFailed = true
+            const revoked = error instanceof SimulationSourceRevokedError
+            cancelled ||= revoked
+            executionError = revoked ? '模型返回时资料来源已改变' : '模型返回后未能核验资料来源'
+            diagnose({ stage: 'model', operation: 'simulation_turn_model', outcome: revoked ? 'cancelled' : 'failed',
+              code: revoked ? 'model_response_source_changed' : 'model_source_check_failed', ...(revoked ? {} : { error }),
+              details: { step: 'model_response_authorization', result: 'discarded' } },
+            revoked ? undefined : () => logger.warn('[仿真] 模型返回后未能核验资料来源'))
+            break
+          }
           noteModelSeen(state, [...stagedMessageSeqs])
           for (const seq of stagedMessageSeqs) visibleMessageSeqs.add(seq)
           stagedMessageSeqs.clear()
@@ -4122,12 +4197,12 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
           if (turnClosed) break
         }
 
-        if (!turnClosed && rounds >= cfg.turn.maxToolRounds) {
+        if (!responseAuthorizationFailed && !turnClosed && rounds >= cfg.turn.maxToolRounds) {
           failureStage ??= 'runtime'
           if (!executionError) executionError = '回合执行轮次已用尽，尚未完成收尾'
           diagnose({ stage: 'runtime', operation: 'simulation_turn', outcome: 'failed', code: 'tool_budget_exhausted' })
         }
-        if (failureStage && !turnClosed) {
+        if (failureStage && !responseAuthorizationFailed && !turnClosed) {
           const failureCurrent = async () => {
             if (!toolEnabled('simFinishTurn') || !toolEnabled('simSendMessage') || actor.kind !== 'user' || !actor.userId || !triggerMessage?.messageId || triggerMessage.userId !== actor.userId ||
                 sends > 0 || confirmedActions > 0 || uncertainAction || memoryBox.deliveryUnknown || decision === 'silent' || decision === 'deferred' ||
@@ -4162,16 +4237,13 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
         }
 
         recordWakeTokens(state, tokens)
-        const latestCharacter = await characters.load(characterScope)
-        const attachmentRevoked = attachmentSourceIds.size > 0 &&
-          (await Promise.all([...attachmentSourceIds].map(id => ports.isMessageRecalled?.(target, id)))).some(Boolean)
-        const semanticRevoked = semanticProjection?.text && !await semanticProjection.isCurrent()
-        const topicRevoked = topic && !await topic.isCurrent()
-        const webEvidenceRevoked = webEvidence && !await webEvidence.isCurrent()
-        const cognitionRevoked = cognitionProjection?.text && !await cognitionProjection.isCurrent()
-        const historyRevoked = !(await Promise.all(historyProjections.map(projection => projection.isCurrent()))).every(Boolean)
-        const filesRevoked = !(await Promise.all(fileProjections.map(projection => projection.isCurrent()))).every(Boolean)
-        const removedSource = attachmentRevoked || semanticRevoked || topicRevoked || webEvidenceRevoked || cognitionRevoked || historyRevoked || filesRevoked || memoryTurn?.isCurrent() === false ||
+        const latestCharacter = responseAuthorizationFailed ? character : await characters.load(characterScope)
+        const removedSource = responseAuthorizationFailed || memoryTurn?.isCurrent() === false ||
+          attachmentSourceIds.size > 0 && (await Promise.all([...attachmentSourceIds].map(id => ports.isMessageRecalled?.(target, id)))).some(Boolean) ||
+          semanticProjection?.text && !await semanticProjection.isCurrent() || topic && !await topic.isCurrent() ||
+          webEvidence && !await webEvidence.isCurrent() || cognitionProjection?.text && !await cognitionProjection.isCurrent() ||
+          !(await Promise.all(historyProjections.map(projection => projection.isCurrent()))).every(Boolean) ||
+          !(await Promise.all(fileProjections.map(projection => projection.isCurrent()))).every(Boolean) ||
           (await personMemory.getSceneRedactions({ identity: characterScope, scene: memoryScene })).invalidatedAt !== memorySceneState.invalidatedAt || revisedSources || [...sourceMemoryIds].some(id => !activeCharacterMemories(latestCharacter).some(memory => memory.id === id)) || await store.loadActivityVersion(groupId) !== activityVersion || await shared.fingerprint() !== sharedFingerprint || !isBindingCurrent()
         // Intermediate model output may echo ephemeral image or initial prompt material.
         const thisTurn = (semanticRecall || topic || cognitionProjection?.text || ephemeralRead || usedImageDescription || usedInitialPrompt || groupMemoryContext
@@ -4331,37 +4403,52 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
         return value
       },
       sendMessage: async (messages, opts): Promise<SimSendResult> => {
+        const notDispatched = { dispatched: false, result: 'not_dispatched' } as const
+        const budgetFailure = (allowance: SendDenial, sent = 0): ToolExecutionFailure => ({ code: allowance.code,
+          details: { step: 'send_budget', limit: allowance.limit, ...(sent ? { dispatched: true } : notDispatched) } })
         // B2 排队动作发送前重查：回合可能已持续数十秒，期间管理员可能关了仿真/切了群
         if (!groupActive(runtimeConfig(), groupId)) {
-          return { ok: false, error: '仿真模式已对本群关闭，本轮不再发送消息' }
+          return { ok: false, error: '仿真模式已对本群关闭，本轮不再发送消息',
+            failure: { code: 'sim_send_disabled', details: { step: 'send_authorization', ...notDispatched } } }
         }
-        if (memoryBox.deliveryUnknown) return { ok: false, sent: 0, unknown: true, error: '上次发送结果未知，本回合不再发送，请核对回执' }
+        if (memoryBox.deliveryUnknown) return { ok: false, sent: 0, unknown: true, error: '上次发送结果未知，本回合不再发送，请核对回执',
+          failure: { code: 'sim_send_prior_unconfirmed', outcome: 'unknown', details: { step: 'send_authorization', ...notDispatched } } }
         const cleaned: string[] = []
         for (let i = 0; i < messages.length; i++) {
           const redacted = redactInternalStatusLeaks(messages[i])
-          if (redacted.heavy) return { ok: false, sent: 0, error: `第 ${i + 1} 条包含大量内部状态特征，整批未发送，请换一句自然的说法` }
+          if (redacted.heavy) return { ok: false, sent: 0, error: `第 ${i + 1} 条包含大量内部状态特征，整批未发送，请换一句自然的说法`,
+            failure: { code: 'sim_send_content_blocked', details: { step: 'send_validation', field: 'messages', ...notDispatched } } }
           cleaned.push(redacted.text)
         }
         const plan = planMessageDelivery({ messages: cleaned, deliveredTexts: memoryBox.sentTexts, state, config: cfg, at: now(), sendsThisTurn: totalSends?.() ?? sendsThisTurn, directAddress })
-        if (!plan.ok) return { ok: false, sent: 0, error: plan.error, duplicatesSkipped: plan.duplicatesSkipped }
-        let sent = 0, inFlight = false
-        const failed = (error: string): SimSendResult => ({ ok: false, sent, duplicatesSkipped: plan.duplicatesSkipped, ...(memoryBox.deliveryUnknown ? { unknown: true } : {}), error })
+        if (!plan.ok) return { ok: false, sent: 0, error: plan.error, duplicatesSkipped: plan.duplicatesSkipped, failure: budgetFailure(plan.allowance) }
+        let sent = 0, inFlight = false, step = 'send_review'
+        const failed = (error: string, failure: ToolExecutionFailure): SimSendResult => ({ ok: false, sent, duplicatesSkipped: plan.duplicatesSkipped,
+          ...(memoryBox.deliveryUnknown ? { unknown: true } : {}), error, failure })
         try {
           if (plan.messages.length) await reviewSend?.(plan.messages)
           // Review may take time. Check the entire remaining batch again before its first send.
           const latest = planMessageDelivery({ messages: plan.messages, deliveredTexts: memoryBox.sentTexts, state, config: cfg, at: now(), sendsThisTurn: totalSends?.() ?? sendsThisTurn, directAddress })
-          if (!latest.ok) return failed(latest.error)
+          if (!latest.ok) return failed(latest.error, budgetFailure(latest.allowance))
           for (let i = 0; i < latest.messages.length; i++) {
+            step = 'send_authorization'
             await beforeSend?.()
             const itemAllowance = checkSendAllowance(state, cfg, now(), totalSends?.() ?? sendsThisTurn, directAddress)
-            if (!itemAllowance.allowed) return failed(itemAllowance.reason)
+            if (!itemAllowance.allowed) return failed(itemAllowance.reason, budgetFailure(itemAllowance, sent))
             const text = latest.messages[i]!
             const replyTo = i === 0 && opts.replyToMessageId != null ? String(opts.replyToMessageId) : undefined
+            step = 'send_dispatch'
             inFlight = true
             const receipt = await sendTextMessage(groupId, target.account.id, text, sendOptions, (opts.atUserIds || []).map(String), replyTo)
             inFlight = false
-            if (receipt.unknown) { memoryBox.deliveryUnknown = true; return failed(`第 ${sent + 1} 条回执未确认，是否送达未知，本回合不再发送（已确认 ${sent} 条）`) }
-            if (!receipt.ok) return failed(`第 ${sent + 1} 条发送失败：${receipt.error || '网关错误'}（已确认 ${sent} 条，不自动重发）`)
+            if (receipt.unknown) {
+              memoryBox.deliveryUnknown = true
+              return failed(`第 ${sent + 1} 条回执未确认，是否送达未知，本回合不再发送（已确认 ${sent} 条）`,
+                { code: 'sim_send_transport_unconfirmed', outcome: 'unknown', details: { step, result: 'confirmation_pending' } })
+            }
+            if (!receipt.ok) return failed(`第 ${sent + 1} 条发送失败：${receipt.error || '网关错误'}（已确认 ${sent} 条，不自动重发）`,
+              { code: 'sim_send_transport_rejected', details: { step } })
+            step = 'send_session_save'
             rememberDelivery(state, receipt)
             sent++
             sendsThisTurn++
@@ -4374,13 +4461,20 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
             invalidatePreSleepWaitByParticipation(state)
             // Confirmed delivery is durable before another network side effect.
             await store.save(groupId, state)
-            if (memeBumped) await store.saveMemories(groupId, memoryBox.list, sendOptions?.isCurrent)
+            if (memeBumped) {
+              step = 'send_memory_save'
+              await store.saveMemories(groupId, memoryBox.list, sendOptions?.isCurrent)
+            }
             if (i < latest.messages.length - 1) await sleep(boundedTimerDelay(cfg.turn.minSendGapMs + 400 + Math.floor(random() * 2600), 60_000))
           }
           return { ok: true, sent, duplicatesSkipped: plan.duplicatesSkipped }
         } catch (error) {
           if (inFlight) memoryBox.deliveryUnknown = true
-          return failed(`${inFlight ? '传输中断，是否送达未知，本回合不再发送' : error instanceof Error ? error.message : '发送中断'}（已确认 ${sent} 条，不自动重发）`)
+          const code = inFlight ? 'sim_send_transport_unconfirmed' : step === 'send_review' ? 'sim_send_review_failed' :
+            step === 'send_authorization' ? 'sim_send_authorization_failed' : 'sim_send_state_save_failed'
+          return failed(`${inFlight ? '传输中断，是否送达未知，本回合不再发送' : error instanceof Error ? error.message : '发送中断'}（已确认 ${sent} 条，不自动重发）`,
+            { code, error, ...(inFlight ? { outcome: 'unknown' } : {}), details: { step,
+              ...(inFlight ? { result: 'confirmation_pending' } : sent ? { dispatched: true } : notDispatched) } })
         }
       },
       waitForMessages: async (rawPlan: SimWaitPlan, filter?: (message: SimMessage) => boolean): Promise<SimWaitResult> => {
@@ -4846,6 +4940,23 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
       return bindingCurrent && groupActive(runtimeConfig(), groupId) && proactiveAllowed(groupId)
     }
     const canCallModel = () => ports.observeCurrent ? ports.observeCurrent(checkBackgroundAuthority) === true : checkBackgroundAuthority()
+    const reportFailure = (error: unknown, step?: string) => {
+      const timedOut = [error, controller.signal.reason].some(reason => reason instanceof DOMException && reason.name === 'TimeoutError')
+      const revoked = !timedOut && (error instanceof CharacterBackgroundRevokedError || controller.signal.aborted || memoryTurn?.signal.aborted)
+      const proposalIssue = error instanceof CognitionProposalError ? {
+        step: error.code === 'cognition_proposal_evidence_invalid' ? 'cognition_evidence_validation' : 'response_validation',
+        field: error.field, rule: error.rule, result: 'not_saved' as const, ...(error.limit === undefined ? {} : { limit: error.limit }),
+      } : undefined
+      const diagnostic = { stage: 'runtime', operation: 'simulation_character_background', outcome: revoked ? 'cancelled' : 'failed',
+        code: revoked ? 'character_background_revoked' : timedOut ? 'character_background_timeout' :
+          error instanceof CognitionProposalError ? error.code : `character_background_${phase}_failed`,
+        durationMs: now() - started, ...(revoked ? {} : { error }), ...(proposalIssue ? { details: proposalIssue } : step ? { details: { step } } : {}),
+      } satisfies Parameters<AgentDiagnostics['emit']>[0]
+      try {
+        if (!revoked && ports.diagnostics?.emitFailure) ports.diagnostics.emitFailure(diagnostic)
+        else diagnose(diagnostic, revoked ? undefined : () => logger.warn(`[仿真] 群 ${groupId} 后台活动停止`))
+      } catch { /* Diagnostics never affect execution. */ }
+    }
     const guard = async () => {
       await refreshGroupState(true)
       if (!canCallModel()) throw new CharacterBackgroundRevokedError('角色后台活动范围已改变')
@@ -4906,22 +5017,32 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
         if (binding && ports.projectCognition) await ports.projectCognition({ agentId: binding.agentId, conversation: target,
           character: await characters.load(scope), messageRefs: [...state.recent, ...state.unread].filter(message => message.messageId != null).map(message => ({ seq: message.seq, messageId: String(message.messageId) })), expressions: [],
         }, { isCurrent: canCallModel, signal: controller.signal, ensureCurrent: guard })
-        await reflection.run({ guard, memoryInvalidatedAt, sharedSources: ports.readCognition ? [] : (await shared.contextProjection()).map(item => item.id),
+        await reflection.run({ guard, onFailure: reportFailure, memoryInvalidatedAt, sharedSources: ports.readCognition ? [] : (await shared.contextProjection()).map(item => item.id),
           ...(binding && ports.consolidateCognition ? { consolidate: async () => {
             await ports.consolidateCognition!(binding, { isCurrent: canCallModel, signal: memoryTurn ? AbortSignal.any([controller.signal, memoryTurn.signal]) : controller.signal, ensureCurrent: guard }, async (input, sourceGuard) => {
               const timeout = AbortSignal.timeout(30_000)
               const signal = AbortSignal.any([timeout, controller.signal, ...(sourceGuard.signal ? [sourceGuard.signal] : [])])
-              await sourceGuard.ensureCurrent?.()
-              const response = await ports.reflectCharacter!({ messages: [{ role: 'system', content: cognitionConsolidationPrompt(input) }, { role: 'user', content: '只返回本次有依据的认知变更 JSON。' }], temperature: 0.3, max_tokens: 1600 }, ports.getExecutionConfig(), signal, sourceGuard.isCurrent, sourceGuard.ensureCurrent)
+              const ensureSources = async () => {
+                await awaitModelRequestAuthority(async () => sourceGuard.ensureCurrent?.(signal), signal)
+                signal.throwIfAborted()
+              }
+              await ensureSources()
+              const request = prepareCognitionModel(input)
+              const response = await ports.reflectCharacter!({
+                messages: [{ role: 'system', content: request.prompt }, { role: 'user', content: '只返回本次有依据的认知变更 JSON 对象。' }],
+                response_format: { type: 'json_object' }, temperature: 0.3, max_tokens: 1600,
+              }, ports.getExecutionConfig(), signal, sourceGuard.isCurrent, ensureSources)
               const usage = record(response.usage)
               recordWakeTokens(state, Number(usage.total_tokens) || 0)
               await store.save(groupId, state)
               ports.recordTokens?.({ scope: groupId, stage: 'cognition-consolidation', model: String(response.model || ''), usage })
-              await sourceGuard.ensureCurrent?.()
+              await ensureSources()
               if (response.error || signal.aborted) throw new Error('认知整理模型调用失败')
-              const content = response.choices?.[0]?.message?.content
-              if (typeof content !== 'string' || content.length > 16_000) throw new Error('认知整理未返回有效结构')
-              return parseCognitionProposals(JSON.parse(content.replace(/^```(?:json)?\s*/u, '').replace(/\s*```$/u, '')))
+              const reply = response.choices?.[0], content = reply?.message?.content
+              if (reply?.finish_reason === 'length') throw new CognitionProposalError('cognition_proposal_json_invalid', 'proposals', 'cognition_output_truncated', 1600)
+              if (typeof content !== 'string' || !content.trim()) throw new CognitionProposalError('cognition_proposal_schema_invalid', 'proposals', 'required')
+              if (content.length > 16_000) throw new CognitionProposalError('cognition_proposal_schema_invalid', 'proposals', 'maxLength', 16_000)
+              return request.parse(content.replace(/^```(?:json)?\s*/u, '').replace(/\s*```$/u, ''))
             })
           } } : {}),
           ...(ports.getSection().consistency?.enabled === true ? { review: async (candidate: Record<string, unknown>, before: CharacterState, evidence: unknown) => {
@@ -4978,17 +5099,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
         }
       }
     } catch (error) {
-      const timedOut = controller.signal.reason instanceof DOMException && controller.signal.reason.name === 'TimeoutError'
-      const revoked = !timedOut && error instanceof CharacterBackgroundRevokedError
-      const diagnostic = { stage: 'runtime', operation: 'simulation_character_background', outcome: revoked ? 'cancelled' : 'failed',
-        code: revoked ? 'character_background_revoked' : timedOut ? 'character_background_timeout' : `character_background_${phase}_failed`,
-        durationMs: now() - started, ...(revoked ? {} : { error }),
-        ...(phase === 'subscription' && subscriptionStep ? { details: { step: subscriptionStep } } : {}),
-      } satisfies Parameters<AgentDiagnostics['emit']>[0]
-      try {
-        if (!revoked && ports.diagnostics?.emitFailure) ports.diagnostics.emitFailure(diagnostic)
-        else diagnose(diagnostic, revoked ? undefined : () => logger.warn(`[仿真] 群 ${groupId} 后台活动停止`))
-      } catch { /* Diagnostics never affect execution. */ }
+      reportFailure(error, phase === 'subscription' ? subscriptionStep : undefined)
     }
     finally {
       memoryTurn?.release()
@@ -5097,7 +5208,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
       phase = 'model'
       const input = fresh.map(m => ({ name: m.name, text: m.text }))
       const requestSignal = memoryTurn ? AbortSignal.any([signal, memoryTurn.signal]) : signal
-      const extract = async () => {
+      const extract = async (repairField?: string) => {
         const started = now()
         let requestFinished = false, usageRecorded = false
         step = 'provider_request'; stepStarted = performance.now(); dispatched = false
@@ -5114,7 +5225,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
             if (requestFinished || requestSignal.aborted) return
             step = next; stepStarted = performance.now()
             if (next === 'response_headers') dispatched = true
-          }), requestSignal, isCurrent)
+          }, repairField), requestSignal, isCurrent)
           if (!usageRecorded) try { ports.recordTokens?.({ scope: groupId, stage: 'meme-extract', ms: now() - started }) } catch { /* 账本不可用 */ }
           return parseMemeCandidates(raw, { requireArray: true })
         } finally { requestFinished = true }
@@ -5123,10 +5234,11 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
       try { candidates = await extract() }
       catch (error) {
         if (!(error instanceof AgentSimulationModelError) || error.code !== 'meme_output_json_invalid' && error.code !== 'meme_output_schema_invalid') throw error
+        const evidence = agentErrorDetails(error)
         diagnose({ stage: 'model', operation: 'simulation_meme_extract_response', outcome: 'failed', code: error.code,
-          details: { step: 'response_validation', result: 'retry_scheduled', attempt: 1, maxAttempts: 2 } })
+          details: { ...evidence, step: 'response_validation', result: 'retry_scheduled', attempt: 1, maxAttempts: 2 } })
         await ensureCurrent()
-        candidates = await extract()
+        candidates = await extract(evidence?.field ?? 'meme_output')
         diagnose({ stage: 'model', operation: 'simulation_meme_extract_response', outcome: 'succeeded',
           code: error.code === 'meme_output_json_invalid' ? 'meme_output_json_recovered' : 'meme_output_schema_recovered',
           details: { result: 'recovered', attempt: 2, maxAttempts: 2 } })
