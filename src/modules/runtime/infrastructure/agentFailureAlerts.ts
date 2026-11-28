@@ -26,6 +26,8 @@ interface Alert {
 
 interface Group {
   nextAt: number
+  /** A notice that only awaits confirmation. It joins a message that is being sent anyway. */
+  quiet?: boolean
   pending?: Alert
 }
 
@@ -41,6 +43,9 @@ export interface AlertBatch {
 }
 
 type AlertDelivery = { state: 'confirmed' | 'unknown' } | { state: 'failed'; code: string }
+
+// QQ notices that only await confirmation stand alone after this delay.
+const quietDelayMs = 30 * 60_000
 
 /** Best-effort live notifications. The local operation journal remains the record of individual events. */
 export function createAgentFailureAlerts(options: {
@@ -68,13 +73,16 @@ export function createAgentFailureAlerts(options: {
   const label = (value: string) => /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(value) && allowed(value) ? value : 'redacted'
 
   function collect(force: boolean): Batch | undefined {
-    const rows: Batch['rows'] = [], now = Date.now()
+    const due: Batch['rows'] = [], riders: Batch['rows'] = [], now = Date.now()
     for (const group of groups.values()) {
-      if (!group.pending || (!force && group.nextAt > now)) continue
-      rows.push({ group, alert: group.pending })
+      if (!group.pending) continue
+      if (force || group.nextAt <= now) due.push({ group, alert: group.pending })
+      else if (group.quiet) riders.push({ group, alert: group.pending })
+    }
+    const rows = [...due, ...riders].slice(0, batchSize)
+    for (const { group } of rows) {
       delete group.pending
       group.nextAt = Infinity
-      if (rows.length === batchSize) break
     }
     return rows.length ? { id: randomUUID(), rows } : undefined
   }
@@ -128,6 +136,11 @@ export function createAgentFailureAlerts(options: {
 
   function report(event: AgentDiagnosticEvent): void {
     if (closing || (event.outcome !== 'failed' && event.outcome !== 'unknown')) return
+    // An attempt that is already scheduled again is not final: the last attempt reports itself.
+    const initial = event.details
+    if (options.channel === 'qq' && initial?.result === 'retry_scheduled' && initial.attempt !== undefined &&
+        initial.maxAttempts !== undefined && initial.attempt < initial.maxAttempts) return
+    const quiet = options.channel === 'qq' && (event.outcome === 'unknown' || initial?.result === 'fallback_used')
     const operation = label(event.operation), rawCode = event.code ?? event.delivery?.code
     const code = rawCode === undefined ? undefined : label(rawCode)
     const traceId = label(event.traceId)
@@ -157,7 +170,10 @@ export function createAgentFailureAlerts(options: {
       }
     }
     let group = groups.get(key)
-    if (!group) { group = { nextAt: 0 }; groups.set(key, group) }
+    if (!group) {
+      group = { nextAt: quiet ? Date.now() + quietDelayMs : 0, ...(quiet ? { quiet: true } : {}) }
+      groups.set(key, group)
+    }
     const previous = group.pending
     if (previous) {
       const firstTrace = previous.firstAt <= alert.firstAt ? previous.firstTraceId ?? previous.traceId : alert.traceId

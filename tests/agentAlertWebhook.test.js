@@ -226,6 +226,51 @@ test('QQ retries a definite failure, logs unknown delivery and does not replay i
   assert.match(logs[1], /qq_delivery_unknown batch=/)
 })
 
+test('QQ alerts leave out interim retries and merge notices that only await confirmation', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+  const batches = []
+  const queue = createAgentFailureAlerts({ channel: 'qq', logger: quiet,
+    async deliver(batch) { batches.push(batch); return { state: 'confirmed' } } })
+  t.after(() => queue.close())
+  const diagnostics = createAgentDiagnostics({ logger: quiet, onFailure: queue.report })
+  const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve)) }
+  const retry = { stage: 'host', operation: 'redis_command', outcome: 'failed', code: 'redis_command_queue_timeout',
+    details: { step: 'del', dispatched: false, result: 'retry_scheduled', attempt: 1, maxAttempts: 2 } }
+  const batchesByAlert = () => batches.map(batch => batch.alerts.map(alert => [alert.operation, alert.outcome]))
+  diagnostics.emit(retry)
+  diagnostics.emit({ stage: 'delivery', operation: 'media_forward', outcome: 'unknown', code: 'effect_unknown' })
+  t.mock.timers.tick(1)
+  await settle()
+  assert.deepEqual(batchesByAlert(), [])
+
+  diagnostics.emit(toolFailure)
+  t.mock.timers.tick(1)
+  await settle()
+  assert.deepEqual(batchesByAlert(), [[['lookupTool', 'failed'], ['media_forward', 'unknown']]])
+
+  diagnostics.emit({ ...retry, details: { ...retry.details, result: 'not_dispatched', attempt: 2 } })
+  t.mock.timers.tick(5_000)
+  await settle()
+  assert.deepEqual(batches[1].alerts.map(alert => [alert.code, alert.details.result, alert.details.attempt]),
+    [['redis_command_queue_timeout', 'not_dispatched', 2]])
+
+  // A retry without an attempt limit stays visible, and the next notice rides along with it.
+  diagnostics.emit({ ...retry, operation: 'semantic_memory_index', details: { step: 'embedding', result: 'retry_scheduled' } })
+  diagnostics.emit({ stage: 'runtime', operation: 'media_deliver', outcome: 'unknown', code: 'workflow_settled' })
+  t.mock.timers.tick(5_000)
+  await settle()
+  assert.deepEqual(batchesByAlert()[2], [['semantic_memory_index', 'failed'], ['media_deliver', 'unknown']])
+
+  // Left alone, a notice is summarized once its window has passed.
+  diagnostics.emit({ stage: 'host', operation: 'onebot.get_group_member_info', outcome: 'unknown', code: 'onebot_timeout' })
+  t.mock.timers.tick(29 * 60_000)
+  await settle()
+  assert.equal(batches.length, 3)
+  t.mock.timers.tick(60_000)
+  await settle()
+  assert.deepEqual(batchesByAlert()[3], [['onebot.get_group_member_info', 'unknown']])
+})
+
 test('QQ alerts explain known failures and handle unknown or redacted diagnostics in Chinese', () => {
   const common = { firstAt: 1000, lastAt: 1000, count: 1 }
   const text = formatQqOwnerAlerts({ version: 1, id: 'batch', alerts: [
