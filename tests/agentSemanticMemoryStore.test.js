@@ -237,11 +237,11 @@ test('unsent Redis commands report scheduler timing and retry once', redisTest, 
   const f = await fixture(t, 'redis-retry-test-fixture')
   const events = [], recoveries = []
   const schedule = globalThis.setImmediate
-  let holdNext = 0
+  let holdNext = 0, holdThrough = false
   const delayed = []
   const resumeWrite = () => { for (const release of delayed.splice(0)) release() }
   const redis = await openAgentRedis({ url: f.url, instance: 'redis-before-send-retry', onLost() {},
-    onCommandFailure(event) { events.push(event); resumeWrite() },
+    onCommandFailure(event) { events.push(event); if (!holdThrough) resumeWrite() },
     onRecovered(durationMs, step) { recoveries.push({ durationMs, step }) },
   })
   t.mock.method(globalThis, 'setImmediate', (callback, ...args) => {
@@ -291,16 +291,20 @@ test('unsent Redis commands report scheduler timing and retry once', redisTest, 
     assert.ok(Number.isSafeInteger(retriedActiveMs) && retriedActiveMs >= 0)
     assert.deepEqual(recoveries.map(event => event.step), ['get', 'get_many', 'set'])
 
-    // Two unsent attempts give up; nothing was written and the first failure stays on record.
-    holdNext = 4
+    // Node Redis merges the retried write into the flush that is still waiting. Keep that flush
+    // waiting so both attempts time out: nothing is written and the first failure stays on record.
+    holdThrough = true
+    holdNext = 1
     const dropped = redis.storage.set('probe', 'dropped')
-    assert.equal(delayed.length, 2)
+    assert.equal(delayed.length, 1)
     await assert.rejects(dropped)
+    holdThrough = false
+    resumeWrite()
     assert.equal(await redis.storage.get('probe'), 'unsent')
     assert.equal(events.length, 5)
     assert.deepEqual(events.slice(3).map(event => [event.details.step, event.details.attempt, event.details.maxAttempts,
       event.details.dispatched, event.details.result, event.details.dispatchTurnPending]), [
-      ['set', 1, 2, false, 'retry_scheduled', true], ['set', 2, 2, false, 'not_dispatched', true]])
+      ['set', 1, 2, false, 'retry_scheduled', false], ['set', 2, 2, false, 'not_dispatched', false]])
     const { dispatchTurnMs: pendingMs, timeoutOverrunMs: writeOverrunMs, loopActiveMs: writeActiveMs } = events[4].details
     assert.ok(Number.isSafeInteger(writeOverrunMs) && writeOverrunMs >= 0)
     assert.ok(Number.isSafeInteger(pendingMs) && pendingMs >= 0)
