@@ -227,9 +227,16 @@ function wakeSchemaFailure(details: AgentDiagnosticDetails) {
   return annotateAgentError(new AgentSimulationModelError('wake_output_schema_invalid'), details)
 }
 
+/**
+ * Shared by the model request and by the turn that waits for its verdict. The provider's first
+ * byte arrived after 8 seconds for about one gate in thirty, and each late verdict was discarded
+ * without a reply. Waiting longer turns most of those into late replies instead.
+ */
+export const WAKE_GATE_TIMEOUT_MS = 15_000
+
 /** Low-signal wake screening; the provider verifies sources at dispatch and response. */
 export function createAgentSimulationWakeGate(options: AgentSimulationModelOptions & { readonly throwOnFailure?: boolean }) {
-  const run = client(options, { deadlineMs: 8_000, temperature: 0.1, jsonObject: supportsSimulationJsonObject(options) })
+  const run = client(options, { deadlineMs: WAKE_GATE_TIMEOUT_MS, temperature: 0.1, jsonObject: supportsSimulationJsonObject(options) })
   const judge = async (input: AgentSimulationWakeInput, isCurrent?: () => boolean, context?: PersonProfileExtractionContext,
     onPhase?: (phase: AgentSimulationWakePhase, httpStatus?: number) => void): Promise<AgentSimulationWakeVerdict | null> => {
     try {

@@ -94,7 +94,7 @@ import { buildChatRequestData } from '../../models/domain/modelGateway.js'
 import { excerptContext, modelContextRequest, optionalContext } from '../../models/domain/requestContext.js'
 import { safeTruncateUnicode } from '../../models/domain/unicodeText.js'
 import { createSimSessionStore, simulationSessionKey, type SimGroupOverrides, type SimSessionStore } from './simSessionStore.js'
-import { AgentSimulationModelError, wakeGateChecksSources, type AgentSimulationWakeInput, type AgentSimulationWakePhase, type AgentSimulationWakeVerdict } from './agentSimulationModels.js'
+import { AgentSimulationModelError, WAKE_GATE_TIMEOUT_MS, wakeGateChecksSources, type AgentSimulationWakeInput, type AgentSimulationWakePhase, type AgentSimulationWakeVerdict } from './agentSimulationModels.js'
 import { createInitialPromptStore } from './simInitialPrompt.js'
 import { resolveSimulationGroupConfig, seedSimulationOverrides, simulationGroupOverride } from './simulationGroupPolicy.js'
 import { decodeSimulationAddressKey, isQqSimulationAddress, qqSimulationAddress, simulationAddressKey } from './simulationAddress.js'
@@ -1888,7 +1888,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
             ...previous.flatMap(({ reply }) => [reply.replyId, ...(reply.evidenceIds ?? [])])]
           let sourceFailure: 'wake_gate_source_changed' | 'wake_gate_source_check_failed' | undefined
           let gateUsageRecorded = false, gateActive = true
-          const gateTimeoutMs = 8_000, gateStarted = performance.now(), gateLoop = performance.eventLoopUtilization()
+          const gateTimeoutMs = WAKE_GATE_TIMEOUT_MS, gateStarted = performance.now(), gateLoop = performance.eventLoopUtilization()
           const backoffBeforeRequest = wakeGateRetryAt
           const providerChecksSources = wakeGateChecksSources(judgeWake)
           type GateStep = AgentSimulationWakePhase | 'provider_request'
