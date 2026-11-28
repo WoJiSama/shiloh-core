@@ -59,13 +59,13 @@ class SemanticRedisQueueFull extends Error {}
 class RedisInvalidReply extends Error {}
 class RedisLeaseLost extends Error {}
 
-export async function openAgentRedis({ url, instance, onLost, onCommandFailure, onReadRecovered, sampleConfigReadWork }: {
+export async function openAgentRedis({ url, instance, onLost, onCommandFailure, onRecovered, sampleConfigReadWork }: {
   url: string
   instance: string
   onLost(): void
   onCommandFailure?(event: { operation: RedisCommandOperation; outcome: 'failed' | 'unknown'; code: RedisFailureCode;
     durationMs: number; details: AgentDiagnosticDetails; error: unknown }): void
-  onReadRecovered?(durationMs: number, step: 'get' | 'get_many'): void
+  onRecovered?(durationMs: number, step: RedisCommandStep): void
   sampleConfigReadWork?(): { configReadCount: number; configReadMs: number }
 }) {
   const client = await connectAgentRedis(url)
@@ -133,7 +133,11 @@ export async function openAgentRedis({ url, instance, onLost, onCommandFailure, 
       else if (error instanceof RedisInvalidReply) code = 'redis_reply_invalid'
       else if (error instanceof RedisLeaseLost) code = 'redis_lease_lost'
       const waiting = code === 'redis_command_queue_full' || code === 'redis_command_queue_timeout'
-      const retryRead = readAttempt === 1 && (step === 'get' || step === 'get_many') && code === 'redis_command_queue_timeout' && isCurrent()
+      // Node Redis removes a command from its write queue when this timer fires, so the command never
+      // reached the socket. Re-issuing it once cannot repeat an effect, and keeps a stalled event loop
+      // from dropping fences such as a cleared busy marker.
+      const attempt = readAttempt ?? (operation === 'redis_command' ? 1 : undefined)
+      const retryUnsent = attempt === 1 && code === 'redis_command_queue_timeout' && isCurrent()
       const uncertain = code === 'redis_socket_idle_timeout' || error instanceof SocketClosedUnexpectedlyError
       const limit = code === 'redis_command_queue_full' ? semanticQueueLimit : code === 'redis_command_queue_timeout' ?
         commandTimeoutMs : code === 'redis_socket_idle_timeout' ? semanticSocketIdleMs : undefined
@@ -153,15 +157,15 @@ export async function openAgentRedis({ url, instance, onLost, onCommandFailure, 
       }
       const details: AgentDiagnosticDetails = { step, ...(limit === undefined ? {} : { limit }),
         ...dispatchTiming,
-        ...(readAttempt === undefined ? {} : { attempt: readAttempt, maxAttempts: 2 }),
-        ...(waiting ? { dispatched: false, result: retryRead ? 'retry_scheduled' : 'not_dispatched' }
+        ...(attempt === undefined ? {} : { attempt, maxAttempts: 2 }),
+        ...(waiting ? { dispatched: false, result: retryUnsent ? 'retry_scheduled' : 'not_dispatched' }
           : uncertain ? { result: 'confirmation_pending' } : {}) }
       annotateAgentError(error, { cause: code, ...details })
       if (running) try { onCommandFailure?.({ operation, code, outcome: uncertain ? 'unknown' : 'failed',
         details, durationMs, error }) } catch { /* Preserve the command error. */ }
-      if (retryRead && isCurrent()) {
+      if (retryUnsent && isCurrent()) {
         const recovered = await observe(operation, step, run, 2)
-        if (running) try { onReadRecovered?.(performance.now() - started, step) } catch { /* Preserve the read result. */ }
+        if (running) try { onRecovered?.(performance.now() - started, step) } catch { /* Preserve the command result. */ }
         return recovered
       }
       throw error
@@ -178,7 +182,7 @@ export async function openAgentRedis({ url, instance, onLost, onCommandFailure, 
 
   const primary = <T>(step: RedisCommandStep, run: () => Promise<T>) => observe('redis_command', step, run)
   const storage = {
-    // TimeoutError removes an unsent command. Retry this read once while the host still owns its lease.
+    // A queue timeout removes an unsent command. Send it once more while the host still owns its lease.
     get: (name: string) => observe('redis_command', 'get', () => client.get(key(name)), 1),
     async getMany(names: string[]): Promise<(string | null)[]> {
       if (!names.length) return []

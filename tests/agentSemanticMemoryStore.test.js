@@ -233,7 +233,7 @@ test('standalone semantic snapshot traffic cannot hold up the inbox socket or di
   } finally { socket.resume() }
 })
 
-test('unsent Redis commands report scheduler timing and only reads retry', redisTest, async t => {
+test('unsent Redis commands report scheduler timing and retry once', redisTest, async t => {
   const f = await fixture(t, 'redis-retry-test-fixture')
   const events = [], recoveries = []
   const schedule = globalThis.setImmediate
@@ -242,7 +242,7 @@ test('unsent Redis commands report scheduler timing and only reads retry', redis
   const resumeWrite = () => { for (const release of delayed.splice(0)) release() }
   const redis = await openAgentRedis({ url: f.url, instance: 'redis-before-send-retry', onLost() {},
     onCommandFailure(event) { events.push(event); resumeWrite() },
-    onReadRecovered(durationMs, step) { recoveries.push({ durationMs, step }) },
+    onRecovered(durationMs, step) { recoveries.push({ durationMs, step }) },
   })
   t.mock.method(globalThis, 'setImmediate', (callback, ...args) => {
     const handle = schedule(callback, ...args)
@@ -276,17 +276,36 @@ test('unsent Redis commands report scheduler timing and only reads retry', redis
     assert.equal(events[1].details.result, 'retry_scheduled')
     assert.deepEqual(recoveries.map(event => event.step), ['get', 'get_many'])
 
-    holdNext = 2
+    // A write that never left the process is sent again, so a stalled loop cannot drop it.
+    holdNext = 1
     const write = redis.storage.set('probe', 'unsent')
-    assert.equal(delayed.length, 2)
-    await assert.rejects(write)
-    assert.equal(await redis.storage.get('probe'), 'saved')
+    assert.equal(delayed.length, 1)
+    assert.equal(await write, 'OK')
+    assert.equal(await redis.storage.get('probe'), 'unsent')
     assert.equal(events.length, 3)
-    const { dispatchTurnMs: pendingMs, timeoutOverrunMs: writeOverrunMs, loopActiveMs: writeActiveMs, ...writeDetails } = events[2].details
-    assert.deepEqual(writeDetails, { step: 'set', limit: 2_000, dispatched: false, result: 'not_dispatched', dispatchTurnPending: true })
+    const { dispatchTurnMs: retriedMs, timeoutOverrunMs: retriedOverrunMs, loopActiveMs: retriedActiveMs, ...writeDetails } = events[2].details
+    assert.deepEqual(writeDetails, { step: 'set', limit: 2_000, attempt: 1, maxAttempts: 2, dispatched: false, result: 'retry_scheduled',
+      dispatchTurnPending: false })
+    assert.ok(Number.isSafeInteger(retriedMs) && retriedMs >= 0)
+    assert.ok(Number.isSafeInteger(retriedOverrunMs) && retriedOverrunMs >= 0)
+    assert.ok(Number.isSafeInteger(retriedActiveMs) && retriedActiveMs >= 0)
+    assert.deepEqual(recoveries.map(event => event.step), ['get', 'get_many', 'set'])
+
+    // Two unsent attempts give up; nothing was written and the first failure stays on record.
+    holdNext = 4
+    const dropped = redis.storage.set('probe', 'dropped')
+    assert.equal(delayed.length, 2)
+    await assert.rejects(dropped)
+    assert.equal(await redis.storage.get('probe'), 'unsent')
+    assert.equal(events.length, 5)
+    assert.deepEqual(events.slice(3).map(event => [event.details.step, event.details.attempt, event.details.maxAttempts,
+      event.details.dispatched, event.details.result, event.details.dispatchTurnPending]), [
+      ['set', 1, 2, false, 'retry_scheduled', true], ['set', 2, 2, false, 'not_dispatched', true]])
+    const { dispatchTurnMs: pendingMs, timeoutOverrunMs: writeOverrunMs, loopActiveMs: writeActiveMs } = events[4].details
     assert.ok(Number.isSafeInteger(writeOverrunMs) && writeOverrunMs >= 0)
     assert.ok(Number.isSafeInteger(pendingMs) && pendingMs >= 0)
     assert.ok(Number.isSafeInteger(writeActiveMs) && writeActiveMs >= 0)
+    assert.deepEqual(recoveries.map(event => event.step), ['get', 'get_many', 'set'])
   } finally {
     resumeWrite()
     await redis.close()

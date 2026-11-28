@@ -420,8 +420,9 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
       onLost: () => fail('[Agent] Redis 执行租约丢失，停止处理'),
       sampleConfigReadWork: standaloneConfigReadWork,
       onCommandFailure: event => diagnostics.emit({ stage: 'host', ...event }),
-      onReadRecovered: (durationMs, step) => diagnostics.emit({ stage: 'host', operation: 'redis_command', outcome: 'succeeded',
-        code: 'redis_read_recovered', durationMs, details: { step, result: 'recovered', attempt: 2, maxAttempts: 2 } }),
+      onRecovered: (durationMs, step) => diagnostics.emit({ stage: 'host', operation: 'redis_command', outcome: 'succeeded',
+        code: step === 'get' || step === 'get_many' ? 'redis_read_recovered' : 'redis_command_recovered',
+        durationMs, details: { step, result: 'recovered', attempt: 2, maxAttempts: 2 } }),
     })
     if (config.console.enabled) {
       traffic = createAgentTraffic(storage.storage)
