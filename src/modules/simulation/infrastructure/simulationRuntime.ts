@@ -74,7 +74,7 @@ import { mineUserCatchphrases } from '../domain/userStyle.js'
 import { boundedTimerDelay, safeSetTimeout, isDuplicateMessageId, sanitizeUntrustedText, safeToolErrorText, shouldSendErrorNotice } from '../domain/safety.js'
 import { directGroupAddress, evaluateWakeTrigger, formatWakeReason, hasExplicitGroupSalutation, mergeWakeReason, messageReasonStillPending, pushPendingReason, TIMER_WAKE_REASONS } from '../domain/wakeTrigger.js'
 import { resolveSimToolSurface } from '../domain/toolPolicy.js'
-import { acknowledgeMessages, noteModelSeen, readThroughSeq } from '../domain/watermark.js'
+import { acknowledgeMessages, expireStaleUnread, isStaleUnread, noteModelSeen, readThroughSeq, STALE_UNREAD_MS } from '../domain/watermark.js'
 import { buildWakeSnapshot, compactSimMessage } from '../domain/messageView.js'
 import { buildGroupWakeRouting, currentGroupReplies, isAddressedElsewhere, isImplicitGroupContinuation, rememberGroupReply, validateGroupWakeSelection,
   type GroupWakeSelection } from '../domain/groupTurnRouting.js'
@@ -1669,6 +1669,14 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
       state.personMemoryInvalidatedAt = memorySceneState.invalidatedAt
       state.recent = await redactSceneMessages(characterScope, state.recent)
       state.unread = await redactSceneMessages(characterScope, state.unread)
+      // A message that waited past the freshness window is closed here: it never reaches this turn's snapshot.
+      expireStaleUnread(state, now())
+      // A queued wake for such a message has nothing current to answer. A direct address keeps its turn.
+      if (triggerSource && !DIRECT_OR_SCHEDULED_WAKE_KINDS.has(reason.kind) &&
+          isStaleUnread({ at: triggerSource.at, atSelf: false, quoteToSelf: false }, now())) {
+        if (durableWake) await discardWake()
+        return
+      }
       const lostQuoteTrigger = reason.kind === 'atMention' && needsQuoteForWake(triggerSource) &&
         !state.recent.find(message => message.seq === reason.seq)?.quoteToSelf
       if (durableWake && (triggerRevoked || lostQuoteTrigger ||
@@ -1864,8 +1872,11 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
         if (!followUpId && cfg.wakeGate.enabled && judgeWake && now() >= wakeGateRetryAt &&
             (routedGroup ? screenGroup : !WAKE_GATE_BYPASS_KINDS.has(reason.kind))) {
           const gateReadThroughSeq = turnState.unread.reduce((max, message) => Math.max(max, message.seq), turnState.lastReadThroughSeq)
+          // A topic older than the freshness window has moved on; it is no longer a candidate to join.
+          const gateNow = now()
           const available = [...(routedGroup ? turnState.recent : turnState.unread)].sort((a, b) => a.seq - b.seq)
-            .filter(message => !resolvedPersona.binding || message.kind === 'text' && !!message.messageId && !message.forwardId && !message.textTruncated)
+            .filter(message => (!resolvedPersona.binding || message.kind === 'text' && !!message.messageId && !message.forwardId && !message.textTruncated) &&
+              (message.at <= 0 || gateNow - message.at <= STALE_UNREAD_MS))
           const gateSources = available.slice(-10)
           const focal = available.find(message => message.seq === reason.seq)
           if (routedGroup && focal && !gateSources.includes(focal)) gateSources.splice(0, 1, focal)

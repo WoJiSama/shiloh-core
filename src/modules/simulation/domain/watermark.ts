@@ -44,3 +44,29 @@ export function unreadSince(state: Pick<SimSessionState, 'unread'>, afterSeq: nu
 export function unreadCount(state: Pick<SimSessionState, 'unread'>): number {
   return state.unread.length
 }
+
+/** Unread messages that waited longer than this are closed without a reply. They stay in the recent history for explicit lookups. */
+export const STALE_UNREAD_MS = 30 * 60_000
+
+/** A message that addresses the bot keeps its turn until it is answered; other messages expire with time. */
+export function isStaleUnread(message: Pick<SimMessage, 'at' | 'atSelf' | 'quoteToSelf'>, now: number, staleMs = STALE_UNREAD_MS): boolean {
+  return message.at > 0 && message.at < now - staleMs && !message.atSelf && !message.quoteToSelf
+}
+
+/**
+ * Close the unread messages that waited too long. The cursor stops just below the first message
+ * that stays: everything before it is either read already or evicted and never shown again.
+ * Returns the number of closed messages.
+ */
+export function expireStaleUnread(state: Pick<SimSessionState, 'unread' | 'lastReadThroughSeq' | 'modelSeenSeqs'>, now: number,
+  staleMs = STALE_UNREAD_MS): number {
+  const before = state.unread.length
+  if (!before) return 0
+  const keep = state.unread.filter(message => !isStaleUnread(message, now, staleMs))
+  if (keep.length === before) return 0
+  const boundary = keep.length ? Math.min(...keep.map(message => message.seq)) - 1 : Math.max(...state.unread.map(message => message.seq))
+  state.unread = keep
+  state.lastReadThroughSeq = Math.max(state.lastReadThroughSeq, boundary)
+  noteModelSeen(state, [])
+  return before - keep.length
+}

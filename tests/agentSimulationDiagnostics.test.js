@@ -268,7 +268,7 @@ test('optional wake and memory read failures preserve one normal turn with fixed
       script: () => tools(toolCall('simFinishTurn', { choice: 'silent', reason: '本轮无需发言' })),
     })
     t.after(() => h.runtime.stop()); await h.ingest('普通群聊背景', '40000', { at: false })
-    h.clock.value += 2 * 60 * 60_000; await h.runtime.sweepOnce(); await settled(h)
+    h.clock.value += 10 * 60_000; await h.runtime.sweepOnce(); await settled(h)
     assert.equal(h.calls.length, 1, semanticReader); assert.equal(h.sent.length, 0, semanticReader)
     assert.deepEqual(reads.slice().sort(), ['wake', 'delegated', 'style', 'semantic', 'narrative', 'group'].sort())
     for (const [operation, code] of [
@@ -295,7 +295,7 @@ test('stopping during wake screening records cancellation and never starts the m
   })
   t.after(() => { h.runtime.stop(); verdict.resolve(null) })
   await h.ingest('普通群聊背景', '40000', { at: false })
-  h.clock.value += 2 * 60 * 60_000
+  h.clock.value += 10 * 60_000
   await h.runtime.sweepOnce()
   await started.promise
   h.runtime.stop()
@@ -323,13 +323,49 @@ test('the wake provider and injected judges each recheck sources once before and
     })
     t.after(() => h.runtime.stop())
     await h.ingest('普通群聊背景', '40000', { at: false })
-    h.clock.value += 2 * 60 * 60_000
+    h.clock.value += 10 * 60_000
     await h.runtime.sweepOnce()
     await waitFor(() => diagnostics.events.some(row => row.operation === 'simulation_wake_gate' && row.outcome === 'succeeded'), 'wake verdict')
     await settled(h, 0)
     assert.deepEqual(events, ['source', 'request', 'source'])
     assert.equal(h.calls.length, 0)
   })
+})
+
+test('unread that waited past the freshness window is closed at turn start and never reaches the model', async t => {
+  const h = fixture({ proactiveProbability: 1, script: () => tools(toolCall('simFinishTurn', { choice: 'silent', reason: '没有要接的话' })) })
+  t.after(() => h.runtime.stop())
+  await h.ingest('STALE-BACKGROUND 两小时前的普通聊天', '40000', { at: false })
+  h.clock.value += 110 * 60_000
+  await h.ingest('FRESH-BACKGROUND 十分钟前的普通聊天', '40001', { at: false })
+  h.clock.value += 10 * 60_000
+  await h.runtime.sweepOnce()
+  await settled(h)
+  assert.ok(h.calls.length >= 1)
+  for (const call of h.calls) assert.ok(!JSON.stringify(call).includes('STALE-BACKGROUND'), 'a stale message is not handed to the model')
+  assert.ok(h.calls.some(call => JSON.stringify(call).includes('FRESH-BACKGROUND')), 'the recent message is still context')
+  const state = JSON.parse(h.kv.get(sessionKey(GROUP)))
+  assert.equal(state.unread.length, 1)
+  assert.ok(state.unread[0].text.startsWith('FRESH-BACKGROUND'))
+  assert.ok(state.recent.some(message => message.text.startsWith('STALE-BACKGROUND')), 'history keeps it for explicit lookups')
+  assert.equal(state.lastReadThroughSeq, 1) // the cursor crossed the closed message and stopped before the fresh one
+  assert.equal(h.sent.length, 0)
+})
+
+test('a wake gate is not asked about messages that waited past the freshness window', async t => {
+  const judged = []
+  const h = fixture({ proactiveProbability: 1, wakeGateJudge: (...args) => { judged.push(args); return { engage: false } },
+    script: () => tools(toolCall('simFinishTurn', { choice: 'silent', reason: '没有要接的话' })) })
+  t.after(() => h.runtime.stop())
+  await h.ingest('STALE-BACKGROUND 两小时前的普通聊天', '40000', { at: false })
+  h.clock.value += 2 * 60 * 60_000
+  await h.runtime.sweepOnce()
+  await settled(h)
+  assert.equal(judged.length, 0)
+  assert.ok(!JSON.stringify(h.calls).includes('STALE-BACKGROUND'))
+  const state = JSON.parse(h.kv.get(sessionKey(GROUP)))
+  assert.equal(state.unread.length, 0)
+  assert.equal(state.lastReadThroughSeq, 1)
 })
 
 test('reply and episode record failures keep confirmed delivery without another model or send', async t => {

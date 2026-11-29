@@ -3,7 +3,7 @@ import test from 'node:test'
 
 import { DEFAULT_SIM_WAKE_CONFIG, createDefaultSimSession, defaultSimRuntimeConfig, ensureWakeable, normalizeSimWakeConfig } from '../../src/modules/simulation/domain/simConfig.js'
 import { evaluateWakeTrigger, mergeWakeReason, messageReasonStillPending, pushPendingReason, WAKE_PRIORITY } from '../../src/modules/simulation/domain/wakeTrigger.js'
-import { acknowledgeMessages, noteModelSeen, readThroughSeq, unreadSince } from '../../src/modules/simulation/domain/watermark.js'
+import { acknowledgeMessages, expireStaleUnread, noteModelSeen, readThroughSeq, unreadSince } from '../../src/modules/simulation/domain/watermark.js'
 import { agoText, atClock, buildWakeSnapshot, compactSimMessage } from '../../src/modules/simulation/domain/messageView.js'
 import { computeWaitOutcome, normalizeWaitPlan } from '../../src/modules/simulation/domain/waitGate.js'
 import { checkSendAllowance, checkWakeBudget, recordSend, recordWake, resetPreSleepWait } from '../../src/modules/simulation/domain/budget.js'
@@ -171,18 +171,59 @@ test('时间视图：agoText 分档与 atClock 北京时间', () => {
   assert.equal(agoText(now - 2 * 3600_000, now), '2.0小时前')
 })
 
-test('唤醒快照：最早优先、预算截断、partial 提示续读', () => {
+test('唤醒快照：装得下给全部；装不下取最新的，更早的只作背景', () => {
   const state = session()
   state.unread = Array.from({ length: 5 }, (_, i) => msg({ seq: i + 1, text: `消息${i + 1}`, at: i * 1000 }))
   const snapshot = buildWakeSnapshot(state, { limit: 3, maxChars: 10_000, now: 10_000 })
-  assert.equal(snapshot.included, 3)
+  assert.deepEqual(snapshot.includedSeqs, [3, 4, 5]) // 最新的三条
   assert.equal(snapshot.unreadTotal, 5)
   assert.equal(snapshot.partial, true)
-  assert.ok(snapshot.text.includes('消息1'))
-  assert.ok(snapshot.text.includes('未读共 5 条'))
+  assert.ok(snapshot.text.includes('消息5') && !snapshot.text.includes('消息1'))
+  assert.ok(snapshot.text.includes('未读共 5 条') && snapshot.text.includes('最近的 3 条') && snapshot.text.includes('只作背景'))
   const full = buildWakeSnapshot(state, { limit: 10, maxChars: 10_000, now: 10_000 })
   assert.equal(full.partial, false)
   assert.equal(full.included, 5)
+})
+
+test('唤醒快照：锚点只附同一发言人在时限内的前文', () => {
+  const now = 10 * 3600_000
+  const state = session()
+  state.recent = [msg({ seq: 1, at: now - 3 * 3600_000, text: '很久以前' }), msg({ seq: 2, at: now - 5 * 60_000, text: '刚才' }),
+    msg({ seq: 3, userId: '20000', at: now - 60_000, text: '别人' }), msg({ seq: 4, at: now - 30_000, text: '触发' })]
+  const snapshot = buildWakeSnapshot(state, { limit: 10, maxChars: 10_000, now, anchor: state.recent[3]! })
+  assert.deepEqual(snapshot.includedSeqs, [2, 4])
+  assert.ok(snapshot.text.includes('刚才') && !snapshot.text.includes('很久以前') && !snapshot.text.includes('别人'))
+})
+
+test('过期未读：超过时限且不是对机器人说的视为翻篇，点名和引用保留', () => {
+  const now = 10 * 3600_000
+  const state = session()
+  state.lastReadThroughSeq = 0
+  state.unread = [msg({ seq: 1, at: now - 2 * 3600_000 }), msg({ seq: 2, at: now - 2 * 3600_000, atSelf: true }),
+    msg({ seq: 3, at: now - 20 * 60_000 }), msg({ seq: 4, at: now - 5 * 60_000 }), msg({ seq: 5, at: now - 2 * 3600_000, quoteToSelf: true })]
+  assert.equal(expireStaleUnread(state, now), 1)
+  assert.deepEqual(state.unread.map(m => m.seq), [2, 3, 4, 5]) // 两条过期的里，被 @ 的那条和引用机器人的那条保留
+  assert.equal(state.lastReadThroughSeq, 1) // 停在第一条保留的消息之前
+  assert.equal(readThroughSeq(state), 1)
+  assert.equal(expireStaleUnread(state, now), 0)
+  assert.equal(state.lastReadThroughSeq, 1)
+})
+
+test('过期未读：全部过期时游标跨过它们；新鲜未读和没有时间戳的消息不动', () => {
+  const now = 10 * 3600_000
+  const state = session()
+  state.lastReadThroughSeq = 0
+  state.unread = [msg({ seq: 7, at: now - 3600_000 }), msg({ seq: 9, at: now - 3 * 3600_000 })]
+  assert.equal(expireStaleUnread(state, now), 2)
+  assert.deepEqual(state.unread, [])
+  assert.equal(state.lastReadThroughSeq, 9)
+  assert.equal(unreadSince(state, 0, 10).length, 0)
+  const fresh = session()
+  fresh.lastReadThroughSeq = 0
+  fresh.unread = [msg({ seq: 1, at: now - 10 * 60_000 }), msg({ seq: 2, at: 0 })]
+  assert.equal(expireStaleUnread(fresh, now), 0)
+  assert.deepEqual(fresh.unread.map(m => m.seq), [1, 2])
+  assert.equal(fresh.lastReadThroughSeq, 0)
 })
 
 test('wait 计划归一夹取', () => {
@@ -660,6 +701,8 @@ test('仿真协议区分等待、独立补话、表情和沉默', () => {
   assert.ok(text.includes('别机械补一句'), '问号开场限制')
   // A6 漏看自然化
   assert.ok(text.includes('别编自己刚才在忙什么') && !text.includes('刚没看手机'), '漏看自然化')
+  // A6b 过了时限的消息不补答
+  assert.ok(text.includes('超过半小时的消息就算翻篇') && !text.includes('漏看、迟到') && text.includes('不要回头补答'), '过期不补答')
   // A7 冷场技巧
   assert.ok(text.includes('主动分享从具体发现说起'), '冷场技巧')
   // A8 该说不该说

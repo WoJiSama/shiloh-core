@@ -1,5 +1,5 @@
 import type { SimMessage, SimSessionState } from '../../../contracts/simulation.js'
-import { readThroughSeq } from './watermark.js'
+import { STALE_UNREAD_MS, readThroughSeq } from './watermark.js'
 import { isAddressedElsewhere } from './groupTurnRouting.js'
 
 /** epoch → "HH:MM"（北京时间，与主链路 local_time 口径一致）。 */
@@ -45,33 +45,39 @@ export interface SimSnapshot {
 }
 
 /**
- * 唤醒快照：最早未读优先（最老的上下文最重要），超出条数/字符预算从最新的开始丢并标记 partial。
+ * 唤醒快照。装得下时给全部未读；装不下时从最新的一端取，因为还在继续的只有最近的对话，更早的只作背景。
+ * 带锚点时只附同一发言人在新鲜时限内的少量前文。
  * 快照即「已给模型」，调用方必须 noteModelSeen。
  */
 export function buildWakeSnapshot(state: SimSessionState, opts: { limit: number; maxChars: number; now: number; anchor?: SimMessage;
   relatedMessages?: SimMessage[]; mode?: 'reply' | 'join' }): SimSnapshot {
   const { anchor, relatedMessages } = opts
   const ordered = anchor
-    ? [anchor, ...(relatedMessages ?? [...state.recent].reverse().filter(m => m.seq !== anchor.seq && m.userId === anchor.userId && !isAddressedElsewhere(m)).slice(0, 4))]
+    ? [anchor, ...(relatedMessages ?? [...state.recent].reverse().filter(m => m.seq !== anchor.seq && m.userId === anchor.userId &&
+        !isAddressedElsewhere(m) && (m.at <= 0 || opts.now - m.at <= STALE_UNREAD_MS)).slice(0, 4))]
     : [...state.unread].sort((a, b) => a.seq - b.seq)
   const budget = Math.max(1, Math.floor(opts.limit))
+  const lines = ordered.map(message => compactSimMessage(message, opts.now))
+  const newestFirst = !anchor && (ordered.length > budget || lines.reduce((sum, line) => sum + line.length, 0) > opts.maxChars)
+  const order = ordered.map((_message, index) => index)
+  if (newestFirst) order.reverse()
   const chosen: SimMessage[] = []
   let chars = 0
-  for (const message of ordered) {
+  for (const index of order) {
     if (chosen.length >= budget) break
-    const line = compactSimMessage(message, opts.now)
+    const line = lines[index]!
     if (chars + line.length > opts.maxChars && chosen.length > 0) break
-    chosen.push(message)
+    chosen.push(ordered[index]!)
     chars += line.length
   }
-  const lines = chosen.sort((a, b) => a.seq - b.seq).map(m => compactSimMessage(m, opts.now))
+  const rendered = chosen.sort((a, b) => a.seq - b.seq).map(m => compactSimMessage(m, opts.now))
   const partial = chosen.length < ordered.length
-  if (anchor) lines.push(opts.mode === 'join' ? `（可主动参与 #${anchor.seq} 的话题。发言时点明你在接哪个话题。）` :
+  if (anchor) rendered.push(opts.mode === 'join' ? `（可主动参与 #${anchor.seq} 的话题。发言时点明你在接哪个话题。）` :
     relatedMessages ? `（当前要接的是 #${anchor.seq}。其余是这条话题的参考消息。）` :
-      `（当前要接的是 #${anchor.seq}。只附此人的少量前文。明确在问群里其他内容时，再查对应历史。）`)
-  else if (partial && lines.length) lines.push(`（未读共 ${ordered.length} 条，这里只给出最早的 ${chosen.length} 条；其余请用 simGetUnreadMessages 从 readThroughSeq 之后续读）`)
+      `（当前要接的是 #${anchor.seq}。只附此人的少量前文。明确在问群里其他内容时，再查相关历史。）`)
+  else if (partial && rendered.length) rendered.push(`（未读共 ${ordered.length} 条，这里只给出最近的 ${chosen.length} 条；更早的未读只作背景，不必续读，也不要逐条补答）`)
   return {
-    text: lines.join('\n'),
+    text: rendered.join('\n'),
     included: chosen.length,
     includedSeqs: chosen.map(message => message.seq),
     unreadTotal: state.unread.length,
