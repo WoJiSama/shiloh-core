@@ -45,6 +45,7 @@ const policies: Readonly<Record<string, { title: string; fields: readonly Settin
     intField('semanticMemory.retentionDays', '语义原文保留天数', 30, 1, 90),
     intField('semanticMemory.topK', '语义召回条数', 5, 1, 10),
     switchField('cognition.enabled', '启用统一认知'),
+    intField('cognition.retentionDays', '认知原始来源保留天数', 7, 1, 30),
   ] },
   pipeline: { title: '搬运与投递配置', fields: [
     switchField('mediaRelay.enabled', '自动搬运符合条件的链接'),
@@ -95,6 +96,8 @@ export function updateStandalonePolicy(host: Document, kind: string, values: Rea
     if (setting.value === '' && value === '') host.deleteIn(keys)
     else {
       if (keys[0] === 'mediaRelay' && keys.length > 2 && host.getIn(['mediaRelay']) === undefined) host.set('mediaRelay', { enabled: false })
+      // The cognition section is valid only with its explicit switch, so a lone retention edit creates both.
+      if (key === 'cognition.retentionDays' && host.getIn(['cognition']) === undefined) host.setIn(['cognition', 'enabled'], false)
       host.setIn(keys, value)
     }
     changed++

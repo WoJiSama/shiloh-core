@@ -71,6 +71,20 @@ test('cognition requires an explicit boolean rollout boundary and starts disable
   }
 })
 
+test('cognition retention accepts whole days from one to thirty and rejects anything else', async t => {
+  const f = await fixture(t)
+  for (const retentionDays of [1, 14, 30]) {
+    await writeFile(f.file, JSON.stringify(host({ cognition: { enabled: true, retentionDays } })))
+    assert.deepEqual(readStandaloneAgentConfig(f.file, { MAIN_KEY: 'private-key' }).cognition, { enabled: true, retentionDays })
+  }
+  for (const retentionDays of [0, 31, 1.5, '7', null, true]) {
+    await writeFile(f.file, JSON.stringify(host({ cognition: { enabled: true, retentionDays } })))
+    assert.throws(() => readStandaloneAgentConfig(f.file, { MAIN_KEY: 'private-key' }), /cognition\.retentionDays/)
+  }
+  await writeFile(f.file, JSON.stringify(host({ cognition: { enabled: false, retentionDays: 3 } })))
+  assert.deepEqual(readStandaloneAgentConfig(f.file, { MAIN_KEY: 'private-key' }).cognition, { enabled: false, retentionDays: 3 })
+})
+
 test('the personal follow provider can be disabled with a boolean', async t => {
   const f = await fixture(t, sources({ config: host({ personalFollow: { enabled: false } }) }))
   assert.equal(readStandaloneAgentConfig(f.file, { MAIN_KEY: 'private-key' }).personalFollow.enabled, false)

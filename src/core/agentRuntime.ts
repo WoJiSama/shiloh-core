@@ -105,8 +105,8 @@ import { createAgentCognition, cognitionCharacterReference } from '../modules/me
 import { createCharacterStore } from '../modules/simulation/infrastructure/characterStore.js'
 import { activeCharacterMemories } from '../modules/simulation/domain/characterState.js'
 import { cognitionSourceId } from '../modules/memory/domain/cognitionState.js'
-import { createCognitionStore } from '../modules/memory/infrastructure/cognitionStore.js'
-import type { AgentCognitionConfig, CognitionGuard, CognitionSource } from '../contracts/agentCognition.js'
+import { createCognitionStore, type CognitionRetentionSummary } from '../modules/memory/infrastructure/cognitionStore.js'
+import { COGNITION_RETENTION_DAYS, type AgentCognitionConfig, type CognitionGuard, type CognitionSource } from '../contracts/agentCognition.js'
 import { createGroupMemory } from '../modules/memory/infrastructure/groupMemory.js'
 import { createGroupMemoryManagement } from '../modules/memory/infrastructure/groupMemoryManagement.js'
 import { createGroupKnowledgeTool } from '../modules/memory/infrastructure/groupKnowledgeTool.js'
@@ -363,7 +363,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     throw new Error('启用独立语义记忆需要显式后端和有效的向量空间标识')
   }
   if (options.cognition !== undefined && (!options.cognition || typeof options.cognition !== 'object' ||
-      Object.keys(options.cognition).some(key => key !== 'enabled') || typeof options.cognition.enabled !== 'boolean')) {
+      Object.keys(options.cognition).some(key => key !== 'enabled' && key !== 'retentionDays') || typeof options.cognition.enabled !== 'boolean' ||
+      options.cognition.retentionDays !== undefined && (!Number.isSafeInteger(options.cognition.retentionDays) ||
+        options.cognition.retentionDays < COGNITION_RETENTION_DAYS.min || options.cognition.retentionDays > COGNITION_RETENTION_DAYS.max))) {
     throw new Error('统一认知需要显式布尔开关 cognition.enabled')
   }
   const connectionIds = new Set(options.adapters.map(adapter => adapter.id))
@@ -2879,8 +2881,26 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   })
   const cognitionCharacters = createCharacterStore({ redis: storage, ...(options.now ? { now: options.now } : {}) })
   const cognitionStore = createCognitionStore(storage)
+  // Retention stays observable without flooding the journal: the first pass reports at once,
+  // later ones at most once an hour, with the total retired since the previous report.
+  let retentionReport = { at: Number.NEGATIVE_INFINITY, retired: 0 }
+  const reportCognitionRetention = (summary: CognitionRetentionSummary) => {
+    try {
+      const at = options.now?.() ?? Date.now()
+      retentionReport.retired += summary.retired
+      if (at - retentionReport.at < 3_600_000) return
+      diagnostics.emit({ stage: 'memory', operation: 'cognition_retention', outcome: 'succeeded',
+        code: summary.pressure ? 'cognition_sources_retired_under_pressure' : 'cognition_sources_expired',
+        details: { retiredRecords: retentionReport.retired, remainingRecords: summary.remaining } })
+      retentionReport = { at, retired: 0 }
+    } catch { /* Diagnostics never affect execution. */ }
+  }
   const cognition = createAgentCognition({
     redis: storage,
+    ...(options.cognition?.enabled === true ? {
+      retention: { retentionMs: (options.cognition.retentionDays ?? COGNITION_RETENTION_DAYS.fallback) * 86_400_000 },
+      onRetired: reportCognitionRetention,
+    } : {}),
     async canUseNode(node, guard) {
       const reference = cognitionCharacterReference(node)
       if (!reference) return true

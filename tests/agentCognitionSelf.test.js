@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 
-const { cognitionSourceId, createEmptyCognitionState, recordCognitionSources, invalidateCognitionState, validateCognitionState } = await load('modules/memory/domain/cognitionState.js')
+const { cognitionKey, cognitionSourceId, createEmptyCognitionState, recordCognitionSources, invalidateCognitionState, validateCognitionState } = await load('modules/memory/domain/cognitionState.js')
 const { applyCognitionProposals, isCognitionSelfSource } = await load('modules/memory/domain/cognitionSelf.js')
 const { buildCognitionRecall } = await load('modules/memory/domain/cognitionRecall.js')
 const { createCognitionStore } = await load('modules/memory/infrastructure/cognitionStore.js')
@@ -319,6 +319,61 @@ test('bounded source batches do not skip overflow rows and unchanged completed b
   for (let i = 0; i < 5; i++) await createCognitionConsolidation(options).consolidate(agentId, scene(), guard())
   assert.equal(seen.length, rows.length)
   assert.equal(new Set(seen).size, rows.length)
+})
+
+test('a consolidation checkpoint records the scene position next to the input fingerprint', async () => {
+  const f = fixture(), own = source(), other = source('other', { conversation: scene('room-b') }), seen = []
+  await seed(f, own, other)
+  const options = { store: f.store, canUseSource: () => true, model: async input => { seen.push(...input.sources.map(row => row.nativeId)); return [] } }
+  await createCognitionConsolidation(options).consolidate(agentId, scene(), guard())
+  const processed = (await f.store.read(agentId)).processed
+  assert.equal(processed.length, 2)
+  const position = processed.find(entry => entry.startsWith('batch:v2:'))
+  assert.ok(position)
+  assert.equal(Buffer.from(position.split(':').at(-1), 'base64url').toString('utf8'), own.id)
+  assert.equal(processed.filter(entry => entry.startsWith('input:v1:')).length, 1)
+  // Positions are per scene: the other room still starts from its own oldest evidence.
+  await createCognitionConsolidation(options).consolidate(agentId, scene('room-b'), guard())
+  assert.deepEqual(seen, ['sent-1', 'other'])
+})
+
+test('retiring sources before a scene position never re-feeds an offered batch', async () => {
+  const minute = 60_000, day = 86_400_000, kv = new Map(), clock = { now: at + 100 * minute }, seen = []
+  const redis = { async get(key) { return kv.get(key) ?? null }, async set(key, value) { kv.set(key, value); return 'OK' } }
+  const store = createCognitionStore(redis, { now: () => clock.now, retention: { retentionMs: day } })
+  const rows = Array.from({ length: 96 }, (_, i) => source(`raw-${String(i).padStart(3, '0')}`,
+    { kind: 'message', authorId: 'user-a', participantIds: ['user-a'], occurredAt: at + i * minute }))
+  await store.update(agentId, state => recordCognitionSources(state, rows), guard())
+  const options = { store, canUseSource: () => true, model: async input => { seen.push(...input.sources.map(row => row.nativeId)); return [] } }
+  for (let run = 0; run < 2; run++) await createCognitionConsolidation(options).consolidate(agentId, scene(), guard())
+  assert.deepEqual(seen, rows.slice(0, 64).map(row => row.nativeId))
+  // Rows 0–40 now expire: a partial cut through the second offered batch.
+  clock.now = at + day + 40 * minute
+  for (let run = 0; run < 3; run++) await createCognitionConsolidation(options).consolidate(agentId, scene(), guard())
+  const saved = await store.read(agentId)
+  assert.equal(seen.length, rows.length); assert.equal(new Set(seen).size, rows.length)
+  assert.deepEqual(seen.slice(64), rows.slice(64, 96).map(row => row.nativeId))
+  assert.equal(saved.sources.length, 96 - 41)
+  assert.equal(saved.processed.filter(entry => entry.startsWith('batch:v2:')).length, 3)
+  assert.doesNotThrow(() => validateCognitionState(saved))
+})
+
+test('an input already covered by a pre-position checkpoint only advances the position', async () => {
+  const f = fixture(), own = source(); await seed(f, own)
+  let calls = 0
+  const options = { store: f.store, canUseSource: () => true, now: () => at, model: async () => { calls++; return [] } }
+  await createCognitionConsolidation(options).consolidate(agentId, scene(), guard())
+  assert.equal(calls, 1)
+  // A ledger last consolidated before positions: the same input fingerprint, no scene position.
+  const saved = await f.store.read(agentId), legacy = { ...saved, processed: saved.processed.filter(entry => entry.startsWith('input:v1:')) }
+  assert.equal(legacy.processed.length, 1)
+  f.kv.set(cognitionKey(agentId), JSON.stringify(legacy))
+  await createCognitionConsolidation(options).consolidate(agentId, scene(), guard())
+  assert.equal(calls, 1)
+  const advanced = await f.store.read(agentId)
+  assert.equal(advanced.processed.filter(entry => entry.startsWith('batch:v2:')).length, 1)
+  await createCognitionConsolidation(options).consolidate(agentId, scene(), guard())
+  assert.equal(calls, 1); assert.deepEqual(await f.store.read(agentId), advanced)
 })
 
 test('consolidation prompt treats hostile old messages as data and does not grant memory instruction authority', () => {

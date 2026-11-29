@@ -11,6 +11,7 @@ import type { GroupMemoryConfig } from '../contracts/groupMemory.js'
 import { readAgentGroupPolicy } from '../modules/groupAdmin/domain/agentGroupPolicy.js'
 import type { AgentSemanticMemoryConfig } from '../contracts/semanticMemory.js'
 import type { AgentHistoryConfig } from '../contracts/agentHistory.js'
+import { COGNITION_RETENTION_DAYS, type AgentCognitionConfig } from '../contracts/agentCognition.js'
 import type { AgentDiceConfig } from '../contracts/agentDice.js'
 import type { AgentImageBackend } from '../modules/tools/infrastructure/agentImageTools.js'
 import type { AgentRenderingConfig } from '../modules/tools/infrastructure/agentRenderingTools.js'
@@ -570,8 +571,11 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
     groupExtractMinIntervalMinutes: [0, 1440], groupExtractMaxBatchMessages: [1, 40],
   })
   const semanticMemory = readSemanticMemory(raw.semanticMemory, env, requireCredentials)
-  const cognition = raw.cognition === undefined ? { enabled: false } : object(raw.cognition)
-  if (Object.keys(cognition).some(key => key !== 'enabled') || typeof cognition.enabled !== 'boolean') throw new Error('cognition 仅支持布尔值 enabled')
+  const cognitionSection = raw.cognition === undefined ? undefined
+    : readMemorySection(raw.cognition, 'cognition', ['enabled'], { retentionDays: [COGNITION_RETENTION_DAYS.min, COGNITION_RETENTION_DAYS.max] })
+  if (cognitionSection !== undefined && typeof cognitionSection.enabled !== 'boolean') throw new Error('cognition 仅支持布尔值 enabled')
+  const cognition: AgentCognitionConfig = { enabled: cognitionSection?.enabled === true,
+    ...(typeof cognitionSection?.retentionDays === 'number' ? { retentionDays: cognitionSection.retentionDays } : {}) }
   const personalFollow = raw.personalFollow === undefined ? { enabled: true } : object(raw.personalFollow)
   if (Object.keys(personalFollow).some(key => key !== 'enabled') || typeof personalFollow.enabled !== 'boolean') {
     throw new Error('personalFollow 仅支持布尔值 enabled')
@@ -803,7 +807,8 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
     identity: String(library.detailById(personaId)!.persona.identity ?? '').replace(/\s+/gu, ' ').trim().slice(0, 1000),
   }))
   return { candidate, config: {
-    instance, dataDir, games, groupPolicy, operationLogging, simulation, memorySystem, midtermMemory, episodicMemory, groupMemory, semanticMemory, cognition: { enabled: cognition.enabled }, history, dice, diceEngineConfig, textTrigger, textTriggerModel, console: consoleConfig, musicExtraction, mediaRelay, bilibiliQuality, torrentDownload, groupLog, privateChatEnabled: privateChat.enabled === true, privateTextTools, execution, vision, tools, connections, dingtalkConnections, dingtalkMcp, memorySpaces, projectKnowledge, resolvePersona, checkBindings, forbiddenWords, featureSwitches,
+    instance, dataDir, games, groupPolicy, operationLogging, simulation, memorySystem, midtermMemory, episodicMemory, groupMemory, semanticMemory,
+    cognition: { enabled: cognition.enabled, ...(cognition.retentionDays === undefined ? {} : { retentionDays: cognition.retentionDays }) }, history, dice, diceEngineConfig, textTrigger, textTriggerModel, console: consoleConfig, musicExtraction, mediaRelay, bilibiliQuality, torrentDownload, groupLog, privateChatEnabled: privateChat.enabled === true, privateTextTools, execution, vision, tools, connections, dingtalkConnections, dingtalkMcp, memorySpaces, projectKnowledge, resolvePersona, checkBindings, forbiddenWords, featureSwitches,
     workspaceAgents,
     personalSeeds,
     personalSocial,

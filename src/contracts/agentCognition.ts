@@ -1,8 +1,11 @@
 import type { ConversationAddress, PlatformAccountRef } from './agentBinding.js'
 import type { CharacterEpistemic, CharacterState } from './character.js'
 
-/** A data/cost rollout boundary, intentionally off until the host opts in. */
-export interface AgentCognitionConfig { enabled: boolean }
+/** A data/cost rollout boundary, intentionally off until the host opts in.
+ * Retention bounds how long unreferenced raw evidence stays in the ledger; absent means the default. */
+export interface AgentCognitionConfig { enabled: boolean; retentionDays?: number }
+/** Both configuration parsers read the same bounds for `retentionDays`. */
+export const COGNITION_RETENTION_DAYS = Object.freeze({ fallback: 7, min: 1, max: 30 })
 
 /** Trusted Core evidence. The model never supplies ownership or audience. */
 export interface CognitionSource {

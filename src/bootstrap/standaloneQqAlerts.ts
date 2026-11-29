@@ -42,6 +42,7 @@ const operationNames = new Map(Object.entries({
   'diagnostic.redacted': '运行日志脱敏',
   simulation_ingest: '处理群消息',
   conversation_memory_source_revocation: '记录消息撤回并停止使用旧记忆来源',
+  cognition_capture: '写入入站认知来源', cognition_retention: '按保留策略整理认知账本',
   simulation_poke: '处理群戳一戳',
   simulation_sweep: '检查群聊调度',
   simulation_session_load: '读取群聊会话',
@@ -628,6 +629,7 @@ const failureReasons = new Map(Object.entries({
   cognition_source_text_blocked: '认知来源正文未通过出站内容检查。',
   cognition_source_unavailable: '认知来源未通过当前访问检查。',
   cognition_store_conflict: '认知账本版本持续冲突。',
+  cognition_capacity_exhausted: '认知账本已达到容量上限，且没有可按保留策略移除的来源。',
   diagnostic_metadata_redacted: '记录中的受保护字段已脱敏。',
   DIAGNOSTIC_REDACTED: '记录含受保护字段，已脱敏。',
   connection_refused: '目标服务拒绝连接。',
@@ -773,7 +775,7 @@ const stepNames = new Map(Object.entries({
   moderation_source_recheck: '重新读取待处置的原消息', moderation_role_recheck: '复核机器人和消息作者的群身份',
   moderation_dispatch: '执行群管理动作', moderation_receipt_save: '保存群管理回执', moderation_assessment: '审查群消息',
   cognition_authorization: '核验认知资料访问授权', cognition_source_check: '核验认知来源',
-  cognition_store_read: '读取认知账本', cognition_store_decode: '解码和验证已存认知账本',
+  cognition_store_read: '读取认知账本', cognition_store_decode: '解码和验证已存认知账本', cognition_store_retain: '按保留策略整理认知账本',
   cognition_store_validate: '验证本次认知变更', cognition_store_commit: '核对版本并保存认知变更',
   finish_authorization: '检查收尾执行权限', finish_state_read: '读取角色当前状态',
   finish_memory_draft: '校验收尾记忆草稿', finish_goal_draft: '校验收尾目标草稿', finish_decision_draft: '校验收尾决定',
@@ -843,7 +845,8 @@ export function describeAgentDiagnostic(event: DiagnosticDescriptionSource) {
     ? details.dispatchTurnPending ? 'Redis 命令尚未发出，超时时 Node.js 发送调度探针仍在等待。'
       : 'Node.js 已运行发送调度探针，Redis 命令到超时时仍留在客户端队列。'
     : undefined
-  const limitUnit = code === 'search_body_too_large' || details?.cause === 'bilibili_size_limit' || details?.cause === 'bilibili_length_mismatch' ? ' 字节' :
+  const limitUnit = details?.cause === 'cognition_capacity_exhausted' ? (details.field === 'bytes' ? ' 字节' : ' 条') :
+    code === 'search_body_too_large' || details?.cause === 'bilibili_size_limit' || details?.cause === 'bilibili_length_mismatch' ? ' 字节' :
     code === 'sim_send_turn_limit' || code === 'sim_send_minute_limit' || code === 'sim_send_hour_limit' ||
       code === 'sim_send_join_limit' || code === 'sim_send_follow_up_limit' ? ' 条' :
     code === 'model_response_truncated' || details?.cause === 'model_response_truncated' || details?.rule === 'cognition_output_truncated' ? ' token' :

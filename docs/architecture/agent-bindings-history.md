@@ -774,3 +774,23 @@ Uma运行适配已冻结源码，公开工厂createAgentUmaRaceHandler与agentUm
 独立宿主通过createStandaloneGroupGames仅装配显式启用的两个handler。海龟汤只使用固定主chat后端，generation/review只能覆写chatApiModel，不修改URL/key；useTools=false且forceChatBackend=true，合并宿主、原context与本次调用signal，45秒上限，每次实际provider dispatch及兼容重试前重新ensureCurrent。输入和输出均经过宿主秘密与禁词合并检查，provider错误只返回固定失败说明；返回usage同时记global/api和完整simulationAddressKey会话scope的turtle-soup，不以裸群号记账。Uma改分还要求真实qq/global的source.sender.id在显式operatorIds中，群admin/owner不提升；未注入renderReport时沿用原文字报表。宿主退休会取消在途模型并封闭两游戏的排队出站，背景动作必须重取原来源授权。
 
 宿主工厂及模型边界源码专项9/9、Delta专项10/10通过（`/tmp/bl-standalone-games-and-delta-source-20261119.log`）。覆盖固定主后端和模型覆写、禁工具、逐重试新鲜授权、双scope记账、45秒及三种原signal取消、秘密/禁词/工具响应/空响应/provider异常拒绝、真实Turtle问答链、QQ/global显式改分和完整Uma文字结果。首轮Uma全程fixture遗漏背景重授导致原开局授权被正确拒绝，补入原source映射后通过，未放宽产品边界；这些不代表付费模型或真实QQ已经验收。
+
+## 2026-11-29 认知账本写满与保留策略
+
+本节是源码与本地验证记录，生产尚未部署这一批。
+
+现象。生产 `shiloh` 的 `agent:cognition:v1` 来源在 11-29 15:00:23 写到 4,000 上限，15:06:44 起每次入站捕获记 `memory/cognition_capture failed cognition_capture_failed step=cognition_store_validate`，并逐条触发主人告警（15:06–15:42 共 19 条，此前 22 小时共 11 条）。服务未重启，回复与投递正常；写入被拒是 RULES 原有“容量满时拒绝新增”的既定行为。来源只增不减，11-25 前累计约 200 条，11-26 330、11-27 1,966、11-28 1,140。
+
+只读核对（服务器 Redis GET 与本地内存演算，仅计数）。4,000 来源中 3,358 条是未被节点或撤销规则引用的 `active` 来源，被节点引用 292，撤销墓碑 42。连带两个发现决定了方案形状：整理检查点按“整批内容哈希”计算，直接删除旧来源会让后续每批组合改变并全部重做；每次回复把最近 60 条消息连到自身表达上，只按“未被引用”判断会让可清理集合持续缩小。
+
+实现。`src/modules/memory/domain/cognitionRetention.ts` 计算保留闭包：节点、撤销墓碑、撤销规则、检查点及被引用来源永不移除，证据类连线只在其支撑的对象仍被保留时绑定上游。`cognitionStore.ts` 在读取之后、变更之前、同一 CAS 事务内整理；不带策略的 store（离线导入 CLI、既有用例）仍写满即拒绝。`validateCognitionTransition` 只对本次事务声明的退役来源放行，墓碑即使被声明也不放行。整理检查点改为按场景的来源位置 `batch:v2`，旧 `batch:v1` 保留不动；已有 `input:v1` 指纹的输入只推进位置。新增 `cognition.retentionDays`（1–30，缺省 7）及控制台字段；容量无法缓解时按 `cognition_capacity_exhausted` 拒绝。RULES、SECURITY_BASELINE、设计文档第 14 节和 agent-bindings 同步。
+
+本地验证（Windows，Node 24.14.0，合成数据）。类型检查与架构边界通过。认知存储、整理、运行时、导入、文字及控制台字段六个文件 103 通过、1 跳过（真实 Redis）、1 失败：`agentCognitionImport.test.js` 的“offline CLI previews…”在 `scripts/import-cognition.mjs:162` 对目录 `sync` 得到 `EPERM`，该文件不在本批改动内，属于 Windows 既有环境问题。新增 17 个用例，覆盖：到期与压力两条路径、被引用证据与墓碑保留、孤儿自身表达连同连线和上游消息一起退役、`related` 连线不绑定两端、无策略 store 仍拒绝、退役与撤销同事务、退役后重放、部分前缀被删后整理不重做、旧指纹只推进位置、仿生产形态的 4,000 条账本。
+
+全量后端。`npm run backend:test` 和 `npm run verify:phase` 在本机无法原样运行：运行器把 813 个测试文件路径一次传给 `node --test`，超过 Windows 命令行长度（`ENAMETOOLONG`）。改为对同一文件集合逐文件运行（`--test-timeout=60000`，每个文件 100 秒硬上限，6 路并行），共 8,971 项：6,281 通过、1,429 失败、1,257 跳过、4 取消；660 个文件全绿，145 个有失败，8 个被硬超时终止。为归因，用 `git archive HEAD`（`5b5c345`）导出干净基线，共用同一 `node_modules` 重新构建，对 160 个非全绿文件以相同方式重跑：退出码逐一相同，失败用例集合的唯一差异是本批新增的 `retentionDays` 配置用例（同样的 `unavailable`）。首轮有 10 个文件因构建产物早于一次注释修改而被产物守卫拒绝启动，重建后重跑与基线一致。其余步骤 `console:build`、`console:check`、`console:test`（34 文件 410 项通过）和 `migration:report` 通过。失败与跳过集中在需要隔离 Redis、本地 Chrome、B 站/抖音网络和 POSIX uid 的用例，不代表 Linux CI 的结果。逐文件日志与对比结果当时保留在本机 `/tmp/shiloh-verify/{mine,base-out,recheck,recheck-base}` 和 `compare-final.json`。
+
+未能在本机验证的部分。`standaloneAgentConfigCandidate.test.js`（含本批新增的 `retentionDays` 边界用例）在 Windows 上整体 `unavailable`：`standaloneAgentConfigSources.ts` 的 `rootFor` 依赖 `process.getuid`，与 `cognition` 无关的既有用例同样失败，需由 CI 或 Linux 环境确认。真实 Redis 用例因本机没有 `redis-server` 跳过。
+
+用生产账本副本演算（系统临时目录、仅计数、验证后删除，2,710,110 字节）。现有状态校验通过。缺省 7 天处于压力模式：移除最旧 800 条（797 条消息、3 条无人引用的自身表达）与 155 条连线，剩余 3,200，随后一次入站写入可提交；被节点引用的来源与墓碑各移除 0 条；状态校验与带退役集合的跃迁校验通过，不带集合时照旧拒绝；耗时 3 ms。保留 1 天时移除 2,971、剩余 1,029。按本次演算，被移除的最年轻来源为 2.27 天前。
+
+边界。节点仍只增不减（生产 300/4,000，以回执节点为主，约 15 条/天）；整理快照被并发写入打断的行为未改；每条消息全量校验账本的开销未改；`standaloneAgentConsolePolicies.ts` 中 `mediaRelay` 在文档缺该节时用普通对象占位的既有写法未动。部署前须备份该 Redis 键，移除不可回滚。

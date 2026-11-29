@@ -62,6 +62,9 @@ export interface AgentDiagnosticDetails {
   readonly firstUnseenSeq?: number
   readonly bytesWritten?: number
   readonly bytesExpected?: number
+  /** A retention pass removed this many records from a bounded store, leaving the second count. */
+  readonly retiredRecords?: number
+  readonly remainingRecords?: number
 }
 
 export type AgentDiagnosticScope =

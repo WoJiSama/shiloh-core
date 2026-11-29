@@ -2,9 +2,17 @@ import type { ConversationAddress, PlatformAccountRef } from '../../../contracts
 import type { CognitionInvalidation, CognitionLink, CognitionNode, CognitionSource, CognitionState } from '../../../contracts/agentCognition.js'
 import { conversationAddressKey, isConversationAddress, isPlatformAccount, isPlatformIdentifier } from '../../runtime/domain/agentBindings.js'
 
-/** Bounded storage fails closed; reaching a limit never discards evidence or tombstones. */
+/** Bounded storage fails closed. Only the retention pass (cognitionRetention.ts) relieves the source
+ * cap, and it never discards cited evidence, revocation tombstones, rules or checkpoints. */
 export const COGNITION_LIMITS = Object.freeze({ sources: 4_000, nodes: 4_000, links: 8_000,
   invalidations: 20_000, processed: 20_000, sourceText: 16_000, nodeText: 8_000, bytes: 16 * 1024 * 1024 })
+export type CognitionCapacityField = 'sources' | 'nodes' | 'links' | 'invalidations' | 'processed' | 'bytes'
+/** The one rejection a deployment may relieve by policy; it keeps the generic message so callers
+ * that only match text are unaffected. */
+export class CognitionCapacityError extends Error {
+  constructor(readonly field: CognitionCapacityField, readonly limit: number) { super('认知状态或证据无效，已停止读写') }
+}
+const capacity = (field: CognitionCapacityField): never => { throw new CognitionCapacityError(field, COGNITION_LIMITS[field]) }
 const nodeKinds = new Set(['experience', 'observation', 'interest', 'opinion', 'habit', 'procedure', 'page', 'goal', 'receipt', 'person'])
 const sourceKinds = new Set(['message', 'self-expression', 'receipt'])
 const relations = new Set(['supports', 'contradicts', 'refines', 'participates', 'motivates', 'result', 'related'])
@@ -105,9 +113,12 @@ function assertAcyclic(edges: Map<string, Set<string>>) {
 export function validateCognitionState(value: unknown, agentId?: string): CognitionState {
   const raw = object(value, ['version', 'agentId', 'revision', 'privacyRevision', 'sources', 'nodes', 'links', 'invalidations', 'processed'])
   if (raw.version !== 1 || !agent(raw.agentId) || (agentId !== undefined && raw.agentId !== agentId) ||
-      !integer(raw.revision) || !integer(raw.privacyRevision) || !strings(raw.processed, COGNITION_LIMITS.processed)) return fail()
+      !integer(raw.revision) || !integer(raw.privacyRevision) || !Array.isArray(raw.processed)) return fail()
+  if (raw.processed.length > COGNITION_LIMITS.processed) return capacity('processed')
+  if (!strings(raw.processed, COGNITION_LIMITS.processed)) return fail()
   for (const field of ['sources', 'nodes', 'links', 'invalidations'] as const) {
-    if (!Array.isArray(raw[field]) || raw[field].length > COGNITION_LIMITS[field]) return fail()
+    if (!Array.isArray(raw[field])) return fail()
+    if (raw[field].length > COGNITION_LIMITS[field]) return capacity(field)
   }
   const state = raw as unknown as CognitionState
   const sources = new Map<string, CognitionSource>(), nodes = new Map<string, CognitionNode>()
@@ -169,7 +180,7 @@ export function validateCognitionState(value: unknown, agentId?: string): Cognit
     }
   }
   assertAcyclic(edges)
-  if (Buffer.byteLength(JSON.stringify(state), 'utf8') > COGNITION_LIMITS.bytes) return fail()
+  if (Buffer.byteLength(JSON.stringify(state), 'utf8') > COGNITION_LIMITS.bytes) return capacity('bytes')
   return structuredClone(state)
 }
 
@@ -233,13 +244,15 @@ export function invalidateCognitionState(value: CognitionState, change: Cognitio
   return validateCognitionState(state)
 }
 
-/** Store mutations cannot remove the records that prevent replay or revive historical nodes. */
-export function validateCognitionTransition(previous: CognitionState, next: CognitionState): void {
+/** Store mutations cannot remove the records that prevent replay or revive historical nodes.
+ * Only sources named by the retention pass may be absent, and only while they were still active. */
+export function validateCognitionTransition(previous: CognitionState, next: CognitionState, retired?: ReadonlySet<string>): void {
   if (previous.agentId !== next.agentId || previous.revision !== next.revision || next.privacyRevision < previous.privacyRevision) fail()
   const sources = new Map(next.sources.map(s => [s.id, s])), nodes = new Map(next.nodes.map(n => [n.id, n]))
   for (const old of previous.sources) {
     const current = sources.get(old.id)
-    if (!current || !sameSourceIdentity(old, current) || current.revision < old.revision ||
+    if (!current) { if (retired?.has(old.id) && old.status === 'active') continue; return fail() }
+    if (!sameSourceIdentity(old, current) || current.revision < old.revision ||
         current.status === 'revoked' && current.content !== '' || old.status === 'revoked' && !same(old, current) ||
         old.status === 'active' && current.status === 'active' && old.revision === current.revision && !same(old, current)) fail()
   }
@@ -251,14 +264,16 @@ export function validateCognitionTransition(previous: CognitionState, next: Cogn
   }
   // Evaluate the previous graph as well: dropping an edge in the same mutation
   // cannot conceal the descendants of a corrected or revoked source/node.
+  // Retired sources left by policy rather than revocation, so they start no propagation.
   const changedSources = new Set(previous.sources.filter(old => {
-    const current = sources.get(old.id)!
-    return current.revision !== old.revision || current.status !== old.status
+    const current = sources.get(old.id)
+    return current !== undefined && (current.revision !== old.revision || current.status !== old.status)
   }).map(s => s.id))
   const changedNodes = new Set(previous.nodes.filter(old => old.status !== 'invalid' && nodes.get(old.id)!.status === 'invalid').map(n => n.id))
   if (changedSources.size || changedNodes.size) {
     const affected = structuredClone(previous)
-    affected.sources = affected.sources.map(s => structuredClone(sources.get(s.id)!))
+    // Retired sources support nothing that remains, so replaying the previous graph without them is exact.
+    affected.sources = previous.sources.filter(old => sources.has(old.id)).map(old => structuredClone(sources.get(old.id)!))
     for (const n of affected.nodes) if (changedNodes.has(n.id)) n.status = 'invalid'
     invalidateDependencies(affected, changedSources, changedNodes)
     for (const s of affected.sources) if (s.status === 'revoked' && (sources.get(s.id)?.status !== 'revoked' || sources.get(s.id)?.content !== '')) fail()

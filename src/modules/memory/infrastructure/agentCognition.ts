@@ -5,8 +5,9 @@ import { cognitionLinkIsDependency, cognitionSourceId, invalidateCognitionState,
 import { applyCognitionProposals, CognitionProposalError } from '../domain/cognitionSelf.js'
 import { buildCognitionRecall } from '../domain/cognitionRecall.js'
 import { annotateAgentError } from '../../runtime/infrastructure/agentDiagnostics.js'
-import { createCognitionStore } from './cognitionStore.js'
+import { createCognitionStore, type CognitionRetentionSummary } from './cognitionStore.js'
 import { createCognitionConsolidation } from './cognitionConsolidation.js'
+import type { CognitionRetentionPolicy } from '../domain/cognitionRetention.js'
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const current = (guard: CognitionGuard) => !guard.signal?.aborted && guard.isCurrent()
@@ -60,8 +61,12 @@ export function createAgentCognition(ports: {
   allowsText?(text: string): boolean
   model?: CognitionConsolidator
   now?(): number
+  /** Enables ledger retention; without it the ledger keeps rejecting writes at the cap. */
+  retention?: CognitionRetentionPolicy
+  onRetired?(summary: CognitionRetentionSummary): void
 }): AgentCognition & { projectTurn(input: CognitionTurnProjection, guard: CognitionGuard): Promise<void> } {
-  const store = createCognitionStore(ports.redis), now = ports.now ?? Date.now
+  const store = createCognitionStore(ports.redis, { ...(ports.now ? { now: ports.now } : {}),
+    ...(ports.retention ? { retention: ports.retention } : {}), ...(ports.onRetired ? { onRetired: ports.onRetired } : {}) }), now = ports.now ?? Date.now
   const allowed = async (state: CognitionState, ids: readonly string[], guard: CognitionGuard) => {
     await check(guard)
     const proof = evidence(state, ids)

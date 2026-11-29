@@ -45,6 +45,24 @@ function turn(selected, overrides = {}) {
 }
 const query = (conversation = a, overrides = {}) => ({ agentId, conversation, text: '合作游戏', ...overrides })
 
+test('retention runs inside service writes and reports what it retired', async () => {
+  const clock = { now: at }, reports = [], kv = new Map(), day = 86_400_000
+  const redis = { async get(key) { return kv.get(key) ?? null }, async set(key, value) { kv.set(key, value); return 'OK' } }
+  const cognition = createAgentCognition({ redis, now: () => clock.now, canUseSource: () => true,
+    retention: { retentionMs: day }, onRetired: summary => reports.push(summary) })
+  await cognition.record([source('old')], guard())
+  assert.deepEqual(reports, [])
+  clock.now = at + 2 * day
+  await cognition.record([source('new', a, { occurredAt: clock.now })], guard())
+  assert.deepEqual(reports, [{ retired: 1, remaining: 1, pressure: false }])
+  // Without a policy the same service keeps the ledger append-only.
+  const plain = createAgentCognition({ redis, now: () => clock.now, canUseSource: () => true })
+  await plain.record([source('older', a, { occurredAt: at })], guard())
+  const saved = await createCognitionStore(redis).read(agentId)
+  assert.deepEqual(saved.sources.map(row => row.nativeId), ['new', 'older']); assert.equal(saved.revision, 3)
+  assert.equal(reports.length, 1)
+})
+
 test('one agent keeps its own interests across groups and private chat while scene facts and other agents stay isolated', async () => {
   const f = fixture(), own = expression('own'), groupSecret = source('group-secret', a, { content: 'A群成员准备辞职' }),
     privateSecret = source('private-secret', privateScene, { content: '私聊提到一件秘密' })

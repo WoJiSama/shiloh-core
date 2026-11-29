@@ -75,14 +75,16 @@ export function parseAgentDiagnosticDetails(value: unknown): Readonly<AgentDiagn
     'retryInMs', 'attempt', 'maxAttempts', 'causeEventId', 'queueMs', 'stepMs', 'blockingStep', 'slowestCompletedStep', 'slowestCompletedStepMs',
     'dispatchTurnPending', 'dispatchTurnMs', 'loopActiveMs', 'configReadCount', 'configReadMs', 'timeoutOverrunMs', 'requestBytes', 'estimatedInputTokens', 'inputTokens',
     'compactedToolResults', 'savedToolResultBytes', 'contextPurpose', 'contextModel', 'contextRoute', 'contextRound', 'repeatedContextReads', 'inputLimitTokens', 'outputReserveTokens', 'trimmedContextMessages',
-    'savedContextBytes', 'systemBytes', 'toolSchemaBytes', 'cachedInputTokens', 'pricedCostMicroCny', 'outputTokens', 'reasoningTokens', 'requestedSeq', 'firstUnseenSeq', 'bytesWritten', 'bytesExpected'])
+    'savedContextBytes', 'systemBytes', 'toolSchemaBytes', 'cachedInputTokens', 'pricedCostMicroCny', 'outputTokens', 'reasoningTokens', 'requestedSeq', 'firstUnseenSeq', 'bytesWritten', 'bytesExpected',
+    'retiredRecords', 'remainingRecords'])
   for (const key of ['step', 'cause', 'field', 'rule', 'causeEventId', 'slowestCompletedStep']) if (row[key] !== undefined) token(row[key])
   for (const key of ['contextPurpose', 'contextModel', 'contextRoute']) if (row[key] !== undefined &&
       (typeof row[key] !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,119}$/u.test(row[key]))) throw failure()
   for (const key of ['limit', 'retryInMs', 'attempt', 'maxAttempts', 'queueMs', 'stepMs', 'slowestCompletedStepMs',
     'dispatchTurnMs', 'loopActiveMs', 'configReadCount', 'configReadMs', 'timeoutOverrunMs', 'requestBytes', 'estimatedInputTokens', 'inputTokens',
     'compactedToolResults', 'savedToolResultBytes', 'contextRound', 'repeatedContextReads', 'inputLimitTokens', 'outputReserveTokens', 'trimmedContextMessages', 'savedContextBytes', 'systemBytes', 'toolSchemaBytes',
-    'cachedInputTokens', 'pricedCostMicroCny', 'outputTokens', 'reasoningTokens', 'requestedSeq', 'firstUnseenSeq', 'bytesWritten', 'bytesExpected']) if (row[key] !== undefined &&
+    'cachedInputTokens', 'pricedCostMicroCny', 'outputTokens', 'reasoningTokens', 'requestedSeq', 'firstUnseenSeq', 'bytesWritten', 'bytesExpected',
+    'retiredRecords', 'remainingRecords']) if (row[key] !== undefined &&
       (!Number.isSafeInteger(row[key]) || Number(row[key]) < 0)) throw failure()
   if (row.blockingStep !== undefined && !agentJournalWriteSteps.some(step => step === row.blockingStep)) throw failure()
   if (row.nativeCode !== undefined && (!Number.isInteger(row.nativeCode) || Math.abs(Number(row.nativeCode)) > 2_147_483_647)) throw failure()

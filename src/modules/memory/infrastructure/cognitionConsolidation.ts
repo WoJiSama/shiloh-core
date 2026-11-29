@@ -4,7 +4,7 @@ import type { CognitionConsolidator, CognitionGuard, CognitionModelInput, Cognit
 import { conversationAddressKey, isConversationAddress } from '../../runtime/domain/agentBindings.js'
 import { buildCognitionRecall } from '../domain/cognitionRecall.js'
 import { applyCognitionProposals, COGNITION_PROPOSAL_LIMIT, CognitionProposalError, isCognitionSelfSource, isCognitionSuccessfulReceipt, validateCognitionProposals } from '../domain/cognitionSelf.js'
-import { cognitionSourceIsInvalidated } from '../domain/cognitionState.js'
+import { cognitionIdentity, cognitionSourceIsInvalidated } from '../domain/cognitionState.js'
 
 const SOURCE_BATCH = 32, INPUT_CHARACTERS = 48_000
 const current = (guard: CognitionGuard) => {
@@ -14,8 +14,22 @@ const current = (guard: CognitionGuard) => {
 async function check(guard: CognitionGuard): Promise<void> { current(guard); await guard.ensureCurrent?.(guard.signal); current(guard) }
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const sameScene = (left: ConversationAddress, right: ConversationAddress) => conversationAddressKey(left) === conversationAddressKey(right)
-const fingerprint = (agentId: string, scene: ConversationAddress, sources: readonly CognitionSource[]) =>
-  `batch:v1:${hash([agentId, conversationAddressKey(scene), sources])}`
+const order = (left: { occurredAt: number; id: string }, right: { occurredAt: number; id: string }) =>
+  left.occurredAt - right.occurredAt || left.id.localeCompare(right.id)
+/** Position of the last source offered for a scene. Unlike a hash over a window's full records it
+ * survives the removal of older evidence; earlier `batch:v1` entries stay in place and are ignored. */
+const watermarkPrefix = (agentId: string, scene: ConversationAddress) => `batch:v2:${cognitionIdentity([agentId, conversationAddressKey(scene)])}:`
+const watermark = (prefix: string, last: CognitionSource) => `${prefix}${last.occurredAt}:${Buffer.from(last.id, 'utf8').toString('base64url')}`
+function sceneWatermark(processed: readonly string[], prefix: string): { occurredAt: number; id: string } | undefined {
+  let mark: { occurredAt: number; id: string } | undefined
+  for (const entry of processed) {
+    if (!entry.startsWith(prefix)) continue
+    const [stamp, identity] = entry.slice(prefix.length).split(':')
+    const candidate = { occurredAt: Number(stamp), id: Buffer.from(identity ?? '', 'base64url').toString('utf8') }
+    if (Number.isSafeInteger(candidate.occurredAt) && candidate.id && (!mark || order(candidate, mark) > 0)) mark = candidate
+  }
+  return mark
+}
 
 function proposalRows(value: unknown): unknown {
   let parsed = value
@@ -130,26 +144,35 @@ export function createCognitionConsolidation(options: CognitionConsolidationOpti
     const allowed = await allowedSources(eligible, guard)
     await check(guard)
     const available = snapshot.sources.filter(source => allowed.has(source.id) && sameScene(source.conversation, conversation))
-      .sort((a, b) => a.occurredAt - b.occurredAt || a.id.localeCompare(b.id))
-    let sources: CognitionSource[] | undefined, batch = ''
-    for (let offset = 0; offset < available.length;) {
-      const candidate: CognitionSource[] = [], rows = available.slice(offset, offset + SOURCE_BATCH)
-      let size = 0
-      for (const row of rows) {
-        const length = JSON.stringify(row).length
-        if (size + length > INPUT_CHARACTERS && candidate.length) break
-        candidate.push(row); size += length
-      }
-      const candidateId = fingerprint(agentId, conversation, candidate)
-      if (!snapshot.processed.includes(candidateId)) { sources = candidate; batch = candidateId; break }
-      offset += candidate.length
+      .sort(order)
+    const prefix = watermarkPrefix(agentId, conversation), mark = sceneWatermark(snapshot.processed, prefix)
+    // Everything at or before the scene's watermark has already been offered to the model.
+    const pending = mark ? available.filter(source => order(source, mark) > 0) : available
+    const sources: CognitionSource[] = []
+    let size = 0
+    for (const row of pending.slice(0, SOURCE_BATCH)) {
+      const length = JSON.stringify(row).length
+      if (size + length > INPUT_CHARACTERS && sources.length) break
+      sources.push(row); size += length
     }
-    if (!sources?.length) return
+    if (!sources.length) return
+    const batch = watermark(prefix, sources[sources.length - 1]!)
     const query = { agentId, conversation, text: sources.map(source => source.content).join('\n').slice(0, 32_000), limit: 30 }
     const nodes = buildCognitionRecall(snapshot, query, allowed).nodes
     const input: CognitionModelInput = { sources: structuredClone(sources), current: structuredClone(nodes) }
     const inputFingerprint = `input:v1:${hash([agentId, conversationAddressKey(conversation), input])}`
-    if (snapshot.processed.includes(inputFingerprint)) return
+    // A window checkpoint from before watermarks may already cover this exact input. Only record
+    // the position; calling the model again would keep the scene on this batch forever.
+    if (snapshot.processed.includes(inputFingerprint)) {
+      await options.store.update(agentId, state => {
+        current(guard)
+        if (state.revision !== snapshot.revision || state.privacyRevision !== snapshot.privacyRevision) throw new Error('认知整理快照已过期')
+        if (!state.processed.includes(batch)) state.processed.push(batch)
+        return state
+      }, guard)
+      await check(guard)
+      return
+    }
     const usedIds = new Set([...sources.map(source => source.id), ...nodes.flatMap(node => node.sourceIds)])
     const usedSources = snapshot.sources.filter(source => usedIds.has(source.id))
     async function verifyUsed(active: CognitionGuard): Promise<void> {
@@ -185,9 +208,11 @@ export function createCognitionConsolidation(options: CognitionConsolidationOpti
     await options.store.update(agentId, state => {
       current(guard)
       if (state.revision !== snapshot.revision || state.privacyRevision !== snapshot.privacyRevision) throw new Error('认知整理快照已过期')
-      if (state.processed.includes(batch) || state.processed.includes(inputFingerprint)) return state
+      if (state.processed.includes(batch)) return state
+      // An input checkpointed elsewhere is not applied twice; the position still advances.
+      if (state.processed.includes(inputFingerprint)) { state.processed.push(batch); return state }
       const next = applyCognitionProposals(state, conversation, proposals, options.now?.() ?? Date.now())
-      next.processed.push(batch, inputFingerprint)
+      next.processed.push(inputFingerprint, batch)
       return next
     }, commitGuard)
     await check(guard)
