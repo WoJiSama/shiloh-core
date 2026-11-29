@@ -65,6 +65,8 @@ export interface AgentDiagnosticDetails {
   /** A retention pass removed this many records from a bounded store, leaving the second count. */
   readonly retiredRecords?: number
   readonly remainingRecords?: number
+  /** Model proposals whose claim was kept but whose label the host narrowed to what the evidence supports. */
+  readonly narrowedProposals?: number
 }
 
 export type AgentDiagnosticScope =

@@ -5053,7 +5053,11 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
               if (reply?.finish_reason === 'length') throw new CognitionProposalError('cognition_proposal_json_invalid', 'proposals', 'cognition_output_truncated', 1600)
               if (typeof content !== 'string' || !content.trim()) throw new CognitionProposalError('cognition_proposal_schema_invalid', 'proposals', 'required')
               if (content.length > 16_000) throw new CognitionProposalError('cognition_proposal_schema_invalid', 'proposals', 'maxLength', 16_000)
-              return request.parse(content.replace(/^```(?:json)?\s*/u, '').replace(/\s*```$/u, ''))
+              const proposals = request.parse(content.replace(/^```(?:json)?\s*/u, '').replace(/\s*```$/u, ''))
+              // A narrowed label is an ordinary outcome, not a failure; the count shows how often the prompt is misread.
+              if (request.narrowed() > 0) ports.diagnostics?.emit({ stage: 'memory', operation: 'cognition_consolidation', outcome: 'succeeded',
+                code: 'cognition_epistemic_narrowed', details: { narrowedProposals: request.narrowed() } })
+              return proposals
             })
           } } : {}),
           ...(ports.getSection().consistency?.enabled === true ? { review: async (candidate: Record<string, unknown>, before: CharacterState, evidence: unknown) => {

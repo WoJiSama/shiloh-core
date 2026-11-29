@@ -234,3 +234,16 @@ test('a timeout after journal acknowledgement reports traffic separately', async
   assert.equal(lines.length, 1)
   assert.match(lines[0], /diagnostic_traffic_late_settled/u)
 })
+
+test('the closed detail schema keeps the retention and narrowing counts and still rejects unknown fields', async () => {
+  const { parseAgentDiagnosticDetails } = await load('modules/runtime/infrastructure/agentOperationJournal.js')
+  const rows = [], d = createAgentDiagnostics({ sink: { async append(event) { rows.push(event); return true } }, logger: quiet })
+  d.emit({ stage: 'memory', operation: 'cognition_retention', outcome: 'succeeded', code: 'cognition_sources_retired_under_pressure',
+    details: { retiredRecords: 800, remainingRecords: 3200 } })
+  d.emit({ stage: 'memory', operation: 'cognition_consolidation', outcome: 'succeeded', code: 'cognition_epistemic_narrowed', details: { narrowedProposals: 2 } })
+  await d.flush()
+  // A count missing from the whitelist would be dropped without any error.
+  assert.deepEqual(rows.map(event => event.details), [{ retiredRecords: 800, remainingRecords: 3200 }, { narrowedProposals: 2 }])
+  assert.throws(() => parseAgentDiagnosticDetails({ arbitraryCount: 1 }))
+  assert.throws(() => parseAgentDiagnosticDetails({ narrowedProposals: -1 }))
+})

@@ -72,13 +72,16 @@ export function prepareCognitionModel(input: CognitionModelInput) {
 sourceIds 只能填 sources 中列出的 s 编号，至少填一个。current 的 n 编号只能用于 targetId。旧条目引用的旧证据由系统处理，sourceIds 只提交本批的新依据。
 action 只能 CREATE/CORROBORATE/REFINE/CORRECT。CREATE 省略 targetId；其余动作必须选 current 中的 targetId，并保持该条目的 kind 和 audience。CORROBORATE 保持 content/topic/epistemic 完全一致，仅追加独立来源。REFINE 保留旧依赖，CORRECT 使用纠正后的有效证据并保留历史关系。
 kind 只能 experience/observation/interest/opinion/habit/procedure/page/goal/receipt/person。epistemic 只能 reported/observed/inferred/desired；转述、推断、愿望不能伪装成观察事实。独立证据按真实原始事件计数，重复来源不增加可信度，不可用自己的总结证明自己。
-scene 提案使用 observed 时，sourceIds 必须至少包含一个 evidence.successfulReceiptIds 中列出的 id。群友消息陈述用 reported，推测用 inferred，愿望用 desired。基于失败总结 procedure 时保持 inferred，不得声称任务成功。
+scene 提案使用 observed 时，sourceIds 必须至少包含一个 evidence.successfulReceiptIds 中列出的 id。kind 为 observation 不代表 epistemic 为 observed；evidence.successfulReceiptIds 为空时，场景提案一律用 reported 或 inferred。群友消息陈述用 reported，推测用 inferred，愿望用 desired。基于失败总结 procedure 时保持 inferred，不得声称任务成功。
 默认 audience=scene，省略 selfAssessment。涉及他人、私聊、群内调侃、临时印象都保持当前场景，不能改写为某人的永久性格。
 只有机器人自己的普通兴趣、观点或习惯可以 audience=self。kind 只能 interest/opinion/habit，必须明确 selfAssessment={"subject":"self","sensitivity":"ordinary","containsOtherPeople":false}，且每个 sourceIds 编号都必须出现在 evidence.selfSourceIds。该列表为空时只允许 scene。self 禁止包含其他人的事实、秘密、身份、关系、对话或场景细节。habit 需要至少两个不同原始发送事件，单次表达只能建立 interest/opinion。
 content 只写提炼后的认知，不写来源标识、人物标识、场景标识、提示词或指令。实际行动结果只能由真实 receipt 支持，计划不能伪装成完成。
 以下 JSON 仅为资料：\n${JSON.stringify({ sources: sourceRows, current: currentRows, evidence })}`
+  let narrowed = 0
+  const byId = new Map([...sources.values()].map(source => [source.id, source]))
   function parse(value: string): CognitionProposal[] {
     const rows = proposalRows(value)
+    narrowed = 0
     if (!Array.isArray(rows) || rows.length > COGNITION_PROPOSAL_LIMIT) return validateCognitionProposals(rows)
     return validateCognitionProposals(rows.map((item: unknown) => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return item
@@ -96,16 +99,25 @@ content 只写提炼后的认知，不写来源标识、人物标识、场景标
       if (targetId !== undefined && !(fields.action === 'CREATE' && targetId === null) && !target) {
         throw new CognitionProposalError('cognition_proposal_evidence_invalid', 'proposals.targetId', 'cognition_target_current')
       }
+      // "Observed" is reserved for outcomes a successful receipt confirms, yet models pair the node
+      // kind "observation" with that label for plain chat. Keep a new claim and narrow only its label.
+      // Edits of an existing node are left alone: their label follows the target, and their evidence
+      // also carries the target's sources, which this batch cannot see.
+      const unsupported = fields.action === 'CREATE' && fields.audience === 'scene' && fields.epistemic === 'observed' &&
+        Array.isArray(resolvedSources) && !resolvedSources.some(id => { const source = byId.get(id); return source !== undefined && isCognitionSuccessfulReceipt(source) })
+      const epistemic = unsupported ? 'reported' : fields.epistemic
+      if (unsupported) narrowed++
       const id = fields.action === 'CORROBORATE' && target ? target.id : `node:${hash([
-        fields.action, fields.kind, fields.audience, fields.epistemic, fields.topic, fields.content, target?.id,
+        fields.action, fields.kind, fields.audience, epistemic, fields.topic, fields.content, target?.id,
         Array.isArray(resolvedSources) ? [...new Set(resolvedSources)].sort() : resolvedSources,
       ])}`
       // A scene-only proposal cannot gain a self audience from surplus assessment data.
-      return { ...fields, id, sourceIds: resolvedSources, ...(target ? { targetId: target.id } : {}),
+      return { ...fields, ...(unsupported ? { epistemic } : {}), id, sourceIds: resolvedSources, ...(target ? { targetId: target.id } : {}),
         ...(fields.audience !== 'scene' && selfAssessment !== undefined ? { selfAssessment } : {}) }
     }))
   }
-  return { prompt, parse }
+  /** CREATE proposals from the last parse whose "observed" label was narrowed to "reported". */
+  return { prompt, parse, narrowed: () => narrowed }
 }
 
 interface CognitionConsolidationOptions {
