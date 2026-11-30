@@ -817,7 +817,7 @@ Uma运行适配已冻结源码，公开工厂createAgentUmaRaceHandler与agentUm
 
 方法。在服务器私有工作副本 `/opt/bl-chat-agent/staging/ci-fix-work.Qmwi85`（`git archive HEAD` 加 Linux 重建的 `dist`）逐文件复现，真实 Redis、真实 CLI 进程；对只在 CI 失败的用例，用 CI 同版本的 Node 镜像（22.23.5、24.22.3）在一次性容器里复现。修完的 26 个文件在 22.23.5 加 Redis 的容器里全部通过。
 
-按根因分类（`ef4701f`、`69f5013`、`68b2e1a`、`e90ad5c`、`a900d52`、`1d174d8`、`c646a15`、`7e228a2`、`d1cbe99`、`82e278e`、`83eb936` 已推送；`ccc9edf` 记录时未推送）。
+按根因分类（`ef4701f`、`69f5013`、`68b2e1a`、`e90ad5c`、`a900d52`、`1d174d8`、`c646a15`、`7e228a2`、`d1cbe99`、`82e278e`、`83eb936` 已推送；`ccc9edf` 随后与记忆注入修法一同推送）。
 - 启动与队列：`02d3bb4` 启动时用 `getMany` 读钉钉回复策略、`601e82f` 流量计数用一条 `SET NX` 脚本，启动类夹具的假存储只认 `get` 和 `eval`；`6d20209` 后私聊按会话排队，七个套件仍在轮询不再写入的账号级队列。
 - 统一群聊（`0f66b13`、`73e6e50`）：独立宿主不再认 `textGroups`，群消息一律进仿真回合，模型须经 `simFinishTurn` 提交。被骰子栅栏拒绝的重投仍被入站并排空；普通隐私指令走优先控制通道，可能越过排在前面的入站。
 - 工具清单收窄（`d6b56c5`）：直接查询只提供读取与收尾工具，答案随 `simFinishTurn` 提交（Excel 仓库模式）；回放脚本先 `simExpandTools` 再保存修订或目标。
@@ -829,8 +829,8 @@ Uma运行适配已冻结源码，公开工厂createAgentUmaRaceHandler与agentUm
 - `7e228a2` `qqMediaRelayBridge.ts`：Node 22.23 与 24.22 在 HTTP 解析阶段就以 `HPE_HEADER_OVERFLOW` 拒绝超量请求头，不再进入处理函数，桥接的 `clientError` 只断开连接，客户端收到重置而不是处理函数里的 431；24.16 及更早版本仍会放行。现在头溢出回 431 后关闭，其余解析错误仍只断开。
 - `d1cbe99` `simulationRuntime.ts`：`4e47977` 之后，工具读到且未截断的消息先暂存，待模型下一次回复通过授权才进入可引用证据；而该轮上下文在授权之前构建，提示模型“不能引用”它在同一请求里刚读到的消息。可引用证据列表现在包含暂存的读取；已读水位仍只在回复授权后推进。同一提交把“模型请求期间删除来源记忆”的用例改为当前契约：回复在任何工具调用执行前被丢弃，不再有第四次模型调用。
 
-尚未处理、需要产品决定的发现。
-- 记忆注入。`081e97d` 规定锚定回合不注入群摘要、近期情节，也不做语义召回，由不锚定的会话唤醒负责；`73e6e50` 让每个 Core 群回合都锚定到选中的消息，且关闭预判闸时未点名的唤醒直接放弃，不锚定的路径不再可达。生产操作日志印证：语义召回最后一次在 11-26 下午，之后为零；11-28 至 11-30 仍保存 382 份摘要。生产配置中三项均开启。已验证的候选修法：把预判闸选中的 `join` 视为会话唤醒的继任，仅对记忆门控放开（四处条件），`standaloneConversationMemory` 与 `standaloneSemanticMemory` 两条用例在接上预判闸后通过。仓库未改。
+修复中确认的产品发现。
+- 记忆注入。`081e97d` 规定锚定回合不注入群摘要、近期情节，也不做语义召回，由不锚定的会话唤醒负责；`73e6e50` 让每个 Core 群回合都锚定到选中的消息，且关闭预判闸时未点名的唤醒直接放弃，不锚定的路径不再可达。生产操作日志印证：语义召回最后一次在 11-26 下午，之后为零；11-28 至 11-30 仍保存 382 份摘要。生产配置中三项均开启。修法（已采用）：把预判闸选中的 `join` 视为会话唤醒的继任，仅对记忆门控放开——`recallQuery`、`narrativeMemory`、`groupDigest`、`episodesText` 四处改用 `memoryAnchor`，针对真人的回合行为不变。`standaloneConversationMemory` 与 `standaloneSemanticMemory` 的恢复唤醒用例同时接上预判闸（人物提取后端承担，假预判闸对可加入的触发消息回 `join`），分别 4/4、3/3 通过。RULES 与 agent-bindings 同步。记录时尚未部署。
 - 文字群路径的测试。`standaloneAgentTextTriggerCli`（7 项）测的是文字群的触发闸，独立宿主已不可达；`standaloneAgentInteractionsCli`（9 项）与 `standaloneAgentQqActionsCli`（12 项）用 `textGroups.tools` 表达授权，该授权方式已被 `b2a2793` 的工具策略取代；`standalonePersonExtraction` 第二条的群部分依赖“确认回复后学习”，仿真回合不调用该路径，群聊人物由定时提取负责。`standaloneAgentVideoAttachmentCli` 3 项已改到统一回合（`ccc9edf`）。`standaloneQqAgent` 的恢复链第 1 关在重连后引用消息未入站，原因未查明。
 - Excel 仓库模式一个回合触发 59 次来源复核（每次取原消息加两次列目录），正确性无碍，是否有性能影响未评估。
 

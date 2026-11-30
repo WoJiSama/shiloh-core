@@ -28,6 +28,7 @@ const redisAvailable = spawnSync('redis-server', ['--version'], { stdio: 'ignore
 const botId = 19000021, groupId = 310201, userId = 330039
 const mainKey = 'standalone-summary-main-private-key'
 const summaryKey = 'standalone-summary-backend-private-key'
+const gateKey = 'standalone-summary-gate-private-key'
 const oneBotToken = 'standalone-summary-onebot-private-token'
 const digest = '周末展览正在筹备：小林负责折叠桌，小吴准备白色海报，大家等待确认场地。'
 const sourceTexts = ['周末展览安排在周六下午。', '小林负责准备折叠桌。', '小吴负责制作白色海报。', '场地还在等社区确认。']
@@ -63,13 +64,13 @@ function finishReply(text, callId) {
   ] } }], usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 } })
 }
 
-async function fixture(t, { instance, backend = true, enabled = true, cleanup = false, startupTimeoutMs = 8000 }) {
+async function fixture(t, { instance, backend = true, enabled = true, cleanup = false, startupTimeoutMs = 8000, gate = false }) {
   const directory = await mkdtemp(path.join(tmpdir(), 'standalone-conversation-memory-'))
   const socketPath = path.join(directory, 'redis.sock')
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' })
   const redisExit = once(redis, 'exit')
   const sockets = new WebSocketServer({ noServer: true })
-  const mainRequests = [], summaries = [], deliveries = [], fixtureErrors = [], unexpected = []
+  const mainRequests = [], summaries = [], gates = [], deliveries = [], fixtureErrors = [], unexpected = []
   let reader, child, childExit, websocket, epoch = 0, log = '', completeLog = '', unknownNext = false
   const server = createServer(async (request, response) => {
     try {
@@ -80,6 +81,13 @@ async function fixture(t, { instance, backend = true, enabled = true, cleanup = 
       if (request.url === '/summary/v1/chat/completions') {
         summaries.push({ epoch, at: Date.now(), auth: request.headers.authorization, body })
         response.end(completion(digest, { prompt_tokens: 26, completion_tokens: 11, total_tokens: 37 }))
+        return
+      }
+      if (request.url === '/gate/v1/chat/completions') {
+        // Since 73e6e50 a group wake that is not a direct address only runs when the wake gate selects a message to join or answer.
+        gates.push({ epoch, auth: request.headers.authorization, body })
+        const routing = JSON.parse(body.messages.at(-1).content), focal = routing.messages.find(row => row.seq === routing.triggerSeq)
+        response.end(completion(JSON.stringify(routing.allowJoin && focal?.joinable ? { engage: true, selection: { mode: 'join', seq: routing.triggerSeq } } : { engage: false })))
         return
       }
       if (request.url === '/main/v1/chat/completions') {
@@ -141,11 +149,13 @@ async function fixture(t, { instance, backend = true, enabled = true, cleanup = 
     version: 1, instance,
     model: { baseUrl: `http://127.0.0.1:${port}/main/v1`, name: 'standalone-summary-main', apiKeyEnv: 'TEST_SUMMARY_MAIN_KEY' },
     ...(backend ? { midtermSummary: { baseUrl: `http://127.0.0.1:${port}/summary/v1`, name: 'standalone-summary-backend', apiKeyEnv: 'TEST_SUMMARY_BACKEND_KEY' } } : {}),
+    // The wake gate runs on the person extraction backend; without one the host has no gate and declines every undirected group wake.
+    ...(gate ? { personMemoryExtraction: { baseUrl: `http://127.0.0.1:${port}/gate/v1`, name: 'standalone-summary-gate', apiKeyEnv: 'TEST_SUMMARY_GATE_KEY' } } : {}),
     midtermMemory: { enabled, minMessages: 4, debounceMs: 5000, maxSummaryChars: 500 },
     episodicMemory: { enabled: true, proactiveEnabled: true },
     textGroups: [groupId, ...(cleanup ? [groupId + 1] : [])].map(id => ({ connectionId: 'qq-summary', conversationId: String(id) })),
     connections: [{ id: 'qq-summary', url: `ws://127.0.0.1:${port}/onebot`, accessTokenEnv: 'TEST_SUMMARY_ONEBOT_TOKEN' }],
-    simulation: { wake: { probability: 0, proactiveProbability: 0, batchWindowMs: 1000, maxWakePerMinute: 10 }, wakeGate: { enabled: false }, reflection: { enabled: false },
+    simulation: { wake: { probability: 0, proactiveProbability: 0, batchWindowMs: 1000, maxWakePerMinute: 10 }, ...(gate ? {} : { wakeGate: { enabled: false } }), reflection: { enabled: false },
       rhythm: { enabled: false }, personProfile: { enabled: false }, turn: { minSendGapMs: 0 }, budget: { dailyCostCny: 0 } },
   }
   await writeFile(path.join(directory, 'agent-bindings.yaml'), JSON.stringify({
@@ -156,7 +166,7 @@ async function fixture(t, { instance, backend = true, enabled = true, cleanup = 
   const configFile = path.join(directory, 'agent-host.yaml')
   await writeFile(configFile, JSON.stringify(config))
   const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_SUMMARY_MAIN_KEY: mainKey,
-    TEST_SUMMARY_ONEBOT_TOKEN: oneBotToken, ...(backend ? { TEST_SUMMARY_BACKEND_KEY: summaryKey } : {}) }
+    TEST_SUMMARY_ONEBOT_TOKEN: oneBotToken, ...(backend ? { TEST_SUMMARY_BACKEND_KEY: summaryKey } : {}), ...(gate ? { TEST_SUMMARY_GATE_KEY: gateKey } : {}) }
   const prefix = `bl-agent:${instance}:`
   const memory = createConversationMemoryStore({
     get: key => reader.get(prefix + key),
@@ -252,20 +262,20 @@ async function fixture(t, { instance, backend = true, enabled = true, cleanup = 
     assert.deepEqual(fixtureErrors, [])
     assert.deepEqual(unexpected, [])
     for (const output of [completeLog, JSON.stringify(deliveries), ...summaries.map(row => JSON.stringify(row.body)), ...mainRequests.map(row => JSON.stringify(row.body))]) {
-      for (const secret of [mainKey, summaryKey, oneBotToken]) assert.ok(!output.includes(secret))
+      for (const secret of [mainKey, summaryKey, gateKey, oneBotToken]) assert.ok(!output.includes(secret))
     }
   }
   return { start, stop, send, sendPrivate, disableForPrivateCleanup, rawStates,
     diagnostics() { return { log: completeLog, summaries: summaries.length, mainRequests: mainRequests.length, errors: fixtureErrors } },
     async rawCatalog() { return JSON.parse(await reader.get(`${prefix}agent:conversation-memory:v1:catalog`)) },
-    feedSources, resumeWithSessionWake, state, check, ledgerRows, assertClean, mainRequests, summaries, deliveries,
+    feedSources, resumeWithSessionWake, state, check, ledgerRows, assertClean, mainRequests, summaries, gates, deliveries,
     unknownNext() { unknownNext = true } }
 }
 
 test('standalone uses its summary service after a real debounce, injects the result and recalls only confirmed episodes across restart', {
   skip: !redisAvailable, timeout: 35000,
 }, async t => {
-  const run = await fixture(t, { instance: 'standalone-conversation-memory' })
+  const run = await fixture(t, { instance: 'standalone-conversation-memory', gate: true })
   await run.start()
   const pending = await run.feedSources()
   assert.ok(pending.dueAt > Date.now())
@@ -317,6 +327,13 @@ test('standalone uses its summary service after a real debounce, injects the res
   const episodeSection = recalled.body.messages.find(row => row.content?.includes('【近期情节】'))
   assert.ok(episodeSection?.content.includes(confirmedReply), 'the session wake receives the persisted confirmed episode')
   assert.ok(!episodeSection.content.includes(unknownReply), 'an unconfirmed tool attempt is never promoted to an episode')
+  assert.equal(run.gates.length, 1, 'the restored undirected wake is screened once and joins its own message')
+  assert.equal(run.gates[0].epoch, 2); assert.equal(run.gates[0].auth, `Bearer ${gateKey}`)
+  assert.equal(run.gates[0].body.model, 'standalone-summary-gate'); assert.equal(run.gates[0].body.tools, undefined)
+  assert.deepEqual(run.gates[0].body.messages.map(row => row.role), ['system', 'user'])
+  const routing = JSON.parse(run.gates[0].body.messages[1].content)
+  assert.equal(routing.triggerSeq, (await run.state()).records.find(row => row.messageId === '86106').seq)
+  assert.doesNotMatch(JSON.stringify(run.gates[0].body), /agentId|personaId|connectionId|qq-summary|binding|namespace/u)
   await waitFor(() => run.deliveries.length === 3, 'post-restart reply')
   await run.stop()
   assert.equal(run.summaries.length, 1)

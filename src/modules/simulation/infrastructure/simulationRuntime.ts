@@ -2262,7 +2262,10 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
         const focusedGoal = character.goals.find(goal => goal.id === focusedGoalId)
         const topic = resolvedPersona.binding && anchor?.messageId && !anchor.textTruncated ? await ports.readTopicContext?.(resolvedPersona.binding,
           anchor.userId, String(anchor.messageId), anchor.text, snapshotIds, canCallModel, turnSignal).catch(() => undefined) : undefined
-        const recallQuery = anchor ? '' : [focusedGoal ? `${focusedGoal.title} ${focusedGoal.nextStep}` : '', ...[...state.unread].sort((a, b) => a.seq - b.seq).slice(-6).map(m => String(m.text || '').trim())].filter(Boolean).join(' ').slice(0, 160)
+        // A join is the successor of the unanchored session wake: it is anchored to a message for the prompt,
+        // but keeps that wake's narrative memory and semantic recall.
+        const memoryAnchor = anchor && groupSelection?.mode !== 'join' ? anchor : undefined
+        const recallQuery = memoryAnchor ? '' : [focusedGoal ? `${focusedGoal.title} ${focusedGoal.nextStep}` : '', ...[...state.unread].sort((a, b) => a.seq - b.seq).slice(-6).map(m => String(m.text || '').trim())].filter(Boolean).join(' ').slice(0, 160)
         let semanticRecall = ''
         let semanticRecallIncomplete = false
         let semanticProjection: AgentSemanticMemoryRecall | undefined
@@ -2300,7 +2303,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
           semanticRecallIncomplete = !outcome.ok
           if (!outcome.ok) diagnose({ stage: 'memory', operation: 'simulation_semantic_memory_read', outcome: 'failed', code: 'semantic_recall_unavailable' })
         }
-        const narrativeMemory = !anchor && allowRebuiltAggregates && ports.readConversationMemory
+        const narrativeMemory = !memoryAnchor && allowRebuiltAggregates && ports.readConversationMemory
           ? await ports.readConversationMemory(target, persona, canCallModel).catch(() => {
             diagnose({ stage: 'memory', operation: 'simulation_narrative_memory_read', outcome: 'failed', code: 'narrative_memory_unavailable' })
             return { digest: '', episodes: '' }
@@ -2364,8 +2367,8 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
           ...(staleNote ? { staleNote } : {}),
           ...(lifeThreadSection ? { lifeThreadSection } : {}),
           ...(delegatedSection ? { delegatedSection } : {}),
-          groupDigest: anchor || !allowRebuiltAggregates ? '' : narrativeMemory?.digest ?? safeText(() => ports.getGroupDigest?.(groupId, { after: memorySceneState.invalidatedAt })),
-          episodesText: anchor || !allowRebuiltAggregates ? '' : narrativeMemory?.episodes ?? safeText(() => ports.getRecentEpisodesText?.(groupId, { after: memorySceneState.invalidatedAt, viewer: persona })),
+          groupDigest: memoryAnchor || !allowRebuiltAggregates ? '' : narrativeMemory?.digest ?? safeText(() => ports.getGroupDigest?.(groupId, { after: memorySceneState.invalidatedAt })),
+          episodesText: memoryAnchor || !allowRebuiltAggregates ? '' : narrativeMemory?.episodes ?? safeText(() => ports.getRecentEpisodesText?.(groupId, { after: memorySceneState.invalidatedAt, viewer: persona })),
           styleDigest: '',
         }
         const wakePrompt = buildWakePrompt({ ...wakeInput, ...(casual ? { contextMode: 'greeting' } : {}) })

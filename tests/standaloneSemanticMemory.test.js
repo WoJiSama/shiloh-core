@@ -28,6 +28,7 @@ const redisAvailable = spawnSync('redis-server', ['--version'], { stdio: 'ignore
 const botId = 19000051, groupId = 310501, otherGroupId = 310502, authorId = 330059
 const mainKey = 'standalone-semantic-main-private-key'
 const embeddingKey = 'standalone-semantic-embedding-private-key'
+const gateKey = 'standalone-semantic-gate-private-key'
 const rerankKey = 'standalone-semantic-rerank-private-key'
 const oneBotToken = 'standalone-semantic-onebot-private-token'
 const source = '小林周六下午去攀岩馆练习抱石。'
@@ -61,13 +62,13 @@ function vector(text) {
   return [0, 1, 0]
 }
 
-async function fixture(t, { instance, enabled = true }) {
+async function fixture(t, { instance, enabled = true, gate = false }) {
   const directory = await mkdtemp(path.join(tmpdir(), 'standalone-semantic-memory-'))
   const socketPath = path.join(directory, 'redis.sock')
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' })
   const redisExit = once(redis, 'exit')
   const sockets = new WebSocketServer({ noServer: true })
-  const mainRequests = [], embeddings = [], rerankings = [], deliveries = [], fixtureErrors = [], unexpected = []
+  const mainRequests = [], gates = [], embeddings = [], rerankings = [], deliveries = [], fixtureErrors = [], unexpected = []
   let reader, child, childExit, websocket, epoch = 0, log = '', completeLog = ''
   const server = createServer(async (request, response) => {
     try {
@@ -85,6 +86,14 @@ async function fixture(t, { instance, enabled = true }) {
         rerankings.push(received)
         response.end(JSON.stringify({ results: body.documents.map((text, index) => ({ index,
           relevance_score: text === source ? 0.99 : text === distractor ? 0.4 : 0.1 })) }))
+        return
+      }
+      if (request.url === '/gate/v1/chat/completions') {
+        // Since 73e6e50 a group wake that is not a direct address only runs when the wake gate selects a message to join or answer.
+        gates.push(received)
+        const routing = JSON.parse(body.messages.at(-1).content), focal = routing.messages.find(row => row.seq === routing.triggerSeq)
+        response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(routing.allowJoin && focal?.joinable
+          ? { engage: true, selection: { mode: 'join', seq: routing.triggerSeq } } : { engage: false }) } }] }))
         return
       }
       if (request.url === '/main/v1/chat/completions') {
@@ -142,6 +151,8 @@ async function fixture(t, { instance, enabled = true }) {
   await writeFile(configFile, JSON.stringify({
     version: 1, instance,
     model: { baseUrl: `http://127.0.0.1:${port}/main/v1`, name: 'standalone-semantic-main', apiKeyEnv: 'TEST_SEMANTIC_MAIN_KEY' },
+    // The wake gate runs on the person extraction backend; without one the host has no gate and declines every undirected group wake.
+    ...(gate ? { personMemoryExtraction: { baseUrl: `http://127.0.0.1:${port}/gate/v1`, name: 'standalone-semantic-gate', apiKeyEnv: 'TEST_SEMANTIC_GATE_KEY' } } : {}),
     semanticMemory: { enabled, maxMessagesPerConversation: 50, topK: 1, minScore: 0.35, timeoutMs: 5000,
       embedding: { baseUrl: `http://127.0.0.1:${port}/embedding/custom/embeddings`, name: 'standalone-semantic-vector', apiKeyEnv: 'TEST_SEMANTIC_EMBEDDING_KEY' },
       rerank: { baseUrl: `http://127.0.0.1:${port}/ranking/independent/rerank`, name: 'standalone-semantic-rank', apiKeyEnv: 'TEST_SEMANTIC_RERANK_KEY' },
@@ -149,8 +160,9 @@ async function fixture(t, { instance, enabled = true }) {
     midtermMemory: { enabled: false }, episodicMemory: { enabled: false }, memorySystem: { enabled: false }, groupMemory: { enabled: false },
     textGroups: [groupId, otherGroupId].map(id => ({ connectionId: 'qq-semantic', conversationId: String(id) })),
     connections: [{ id: 'qq-semantic', url: `ws://127.0.0.1:${port}/onebot`, accessTokenEnv: 'TEST_SEMANTIC_ONEBOT_TOKEN' }],
-    simulation: { wake: { probability: 0, proactiveProbability: 0, batchWindowMs: 1000 }, wakeGate: { enabled: false },
+    simulation: { wake: { probability: 0, proactiveProbability: 0, batchWindowMs: 1000 }, ...(gate ? {} : { wakeGate: { enabled: false } }),
       reflection: { enabled: false }, rhythm: { enabled: false },
+      ...(gate ? { mood: { enabled: false }, userStyle: { enabled: false }, meme: { enabled: false }, lifeThreads: { enabled: false } } : {}),
       personProfile: { enabled: false }, turn: { minSendGapMs: 0 }, budget: { dailyCostCny: 0 } },
   }))
   await writeFile(path.join(directory, 'agent-bindings.yaml'), JSON.stringify({
@@ -159,7 +171,7 @@ async function fixture(t, { instance, enabled = true }) {
     bindings: [groupId, otherGroupId].map(id => ({ connectionId: 'qq-semantic', kind: 'group', conversationId: String(id), agentId: 'daily' })),
   }))
   const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_SEMANTIC_MAIN_KEY: mainKey,
-    TEST_SEMANTIC_ONEBOT_TOKEN: oneBotToken,
+    TEST_SEMANTIC_ONEBOT_TOKEN: oneBotToken, ...(gate ? { TEST_SEMANTIC_GATE_KEY: gateKey } : {}),
     ...(enabled ? { TEST_SEMANTIC_EMBEDDING_KEY: embeddingKey, TEST_SEMANTIC_RERANK_KEY: rerankKey } : {}) }
   // Disabled fixtures deliberately have no semantic-service credentials.
   if (!enabled) { delete env.TEST_SEMANTIC_EMBEDDING_KEY; delete env.TEST_SEMANTIC_RERANK_KEY }
@@ -251,11 +263,11 @@ async function fixture(t, { instance, enabled = true }) {
     assert.deepEqual(unexpected, [])
     for (const output of [completeLog, JSON.stringify(deliveries), ...mainRequests.map(row => JSON.stringify(row.body)),
       ...embeddings.map(row => JSON.stringify(row.body)), ...rerankings.map(row => JSON.stringify(row.body))]) {
-      for (const secret of [mainKey, embeddingKey, rerankKey, oneBotToken]) assert.ok(!output.includes(secret))
+      for (const secret of [mainKey, gateKey, embeddingKey, rerankKey, oneBotToken]) assert.ok(!output.includes(secret))
     }
   }
   return { start, stop, send, sendPrivate, disableForPrivateCleanup, sources, state, states, check, session, resumeWithUnreadQuery,
-    assertClean, mainRequests, embeddings, rerankings, deliveries,
+    assertClean, mainRequests, gates, embeddings, rerankings, deliveries,
     async catalog() { return JSON.parse(await reader.get(`${prefix}agent:semantic-memory:v1:catalog`) || '{"version":1,"entries":[]}') },
     diagnostics: async () => JSON.stringify({ entry, keys: await reader.keys(`${prefix}*`), states: await states(), inputs: embeddings.map(row => row.body.input), log: completeLog }) }
 }
@@ -263,7 +275,7 @@ async function fixture(t, { instance, enabled = true }) {
 test('standalone CLI indexes undirected originals, preserves quote/forward attribution and recalls same-group semantic history after restart', {
   skip: !redisAvailable, timeout: 30000,
 }, async t => {
-  const run = await fixture(t, { instance: 'standalone-semantic-memory' })
+  const run = await fixture(t, { instance: 'standalone-semantic-memory', gate: true })
   const checked = await run.check()
   assert.equal(checked.mode, 'check')
   assert.equal(checked.redis, 'reachable')
@@ -304,6 +316,11 @@ test('standalone CLI indexes undirected originals, preserves quote/forward attri
     row.body.messages.some(message => message.role === 'user' && message.content?.includes(query))), 'post-restart semantic recall in the main prompt')
   const section = requested.body.messages.find(row => row.content?.includes('【相关历史原文】'))
   assert.ok(section?.content.includes(source), 'the main model receives the original sentence for a synonym-only query')
+  assert.equal(run.gates.length, 1, 'the restored undirected wake is screened once and joins its own message')
+  assert.equal(run.gates[0].epoch, 2); assert.equal(run.gates[0].auth, `Bearer ${gateKey}`)
+  assert.equal(run.gates[0].body.model, 'standalone-semantic-gate')
+  const routing = JSON.parse(run.gates[0].body.messages[1].content)
+  assert.equal(routing.triggerSeq, (await run.session()).recent.find(row => row.messageId === '88107').seq)
   for (const excluded of [distractor, otherGroupSource, quotedText, forwardedText]) assert.ok(!JSON.stringify(requested.body.messages).includes(excluded))
   assert.ok(run.embeddings.some(row => row.epoch === 2 && row.body.input.includes(query)))
   const ranked = run.rerankings.find(row => row.epoch === 2 && row.body.query === query)
