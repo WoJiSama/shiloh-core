@@ -115,7 +115,11 @@ async function fixture(t, enabled = true) {
     const previous = connected, offset = launch(false)
     await waitFor(() => { if (child.exitCode !== null) assert.fail(`CLI exited before readiness: ${log}`); return connected >= previous + accounts.length && log.slice(offset).includes('[Agent] 已启动') }, 'standalone CLI readiness')
   }
-  return { dataDir, reader, prefix, consolePort, base, request, start,
+  // Since ef66ffd a committed configuration save retires the running execution and reloads the host in the same process.
+  async function reloaded(offset) {
+    await waitFor(() => { if (child.exitCode !== null) assert.fail(`CLI exited during the configuration reload: ${log}`); return log.slice(offset).includes('[Agent] 已启动') }, 'standalone CLI readiness after a configuration save', 30_000)
+  }
+  return { dataDir, reader, prefix, consolePort, base, request, start, reloaded, mark: () => log.length,
     async check() {
       const offset = launch(true); assert.deepEqual(await exited, [0, null], log)
       assert.equal(JSON.parse(log.slice(offset)).mode, 'check')
@@ -282,7 +286,7 @@ test('omitted standalone console configuration starts no HTTP listener or consol
   await f.stop()
 })
 
-test('group policy is scoped to its QQ account and survives a new Core process', { timeout: 30_000 }, async t => {
+test('group policy is scoped to its QQ account, applies after the host reloads itself and survives a new Core process', { timeout: 45_000 }, async t => {
   const f = await fixture(t)
   await f.start()
   const { data: workspace } = await f.request('/api/workspace')
@@ -292,24 +296,36 @@ test('group policy is scoped to its QQ account and survives a new Core process',
   const read = row => f.request(route + '?' + new URLSearchParams(args(row)))
   const view = await read(first)
   assert.equal(view.status, 200)
-  assert.equal(view.data.values.foldLongMessages, false)
+  const defaults = view.data.values
+  assert.equal(defaults.foldLongMessages, false)
   const stats = await f.request('/api/overview/stats?days=1')
   assert.equal(stats.status, 200)
   assert.equal(stats.data.rows.length, 2)
   assert.ok(stats.data.startedAt > 0)
+  const mark = f.mark()
   const saved = await f.request(route, { method: 'PUT', body: { ...args(first), revision: view.data.revision,
     values: { foldLongMessages: true, maxLength: 200 } } })
   assert.equal(saved.status, 200, saved.text)
   assert.equal(saved.data.requiresRestart, true)
   assert.equal(saved.data.view.values.maxLength, 200)
-  assert.equal((await read(first)).status, 409)
+  // The save retires the running execution; the same process then starts a new one that serves the saved policy.
+  await f.reloaded(mark)
+  const live = await f.request('/api/config-state')
+  assert.equal(live.status, 200, live.text); assert.equal(live.data.requiresRestart, false)
+  assert.notEqual(live.data.processEpoch, workspace.configState.processEpoch, 'the reload runs as a new execution epoch')
+  const expected = row => row.binding.target.account.id === accounts[0] ? { ...defaults, foldLongMessages: true, maxLength: 200 } : defaults
+  for (const row of workspace.agents.flatMap(agent => agent.conversations)) {
+    const result = await read(row)
+    assert.equal(result.status, 200, result.text)
+    assert.deepEqual(result.data.values, expected(row), 'the reloaded host serves the saved policy on its account only')
+  }
   await f.stop(); await f.start()
   const { data: current } = await f.request('/api/workspace')
-  assert.notEqual(current.configState.processEpoch, workspace.configState.processEpoch)
+  assert.notEqual(current.configState.processEpoch, live.data.processEpoch)
   for (const row of current.agents.flatMap(agent => agent.conversations)) {
     const result = await read(row)
     assert.equal(result.status, 200, result.text)
-    assert.equal(result.data.values.foldLongMessages, row.binding.target.account.id === accounts[0])
+    assert.deepEqual(result.data.values, expected(row))
   }
   await f.stop()
 })
