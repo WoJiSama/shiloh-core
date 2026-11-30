@@ -120,7 +120,8 @@ test('结构化收尾要求保存成功才发送，完成回执失败不能提�
   assert.match(protocol, /complete 必须引用本目标、本轮可见的真实成功行动回执/)
   assert.match(protocol, /原子保存失败不会发送提交消息/)
   assert.match(protocol, /发送失败也不抹去已经保存的真实状态/)
-  assert.match(protocol, /continuation 必须明确选 chat 或 interest_only/)
+  // 4e47977 reworded the rule and added that text written outside the tool is not visible to the group.
+  assert.match(protocol, /continuation 必须选 chat 或 interest_only；.*你直接写出来的文本群友看不到/u)
   assert.match(protocol, /silent\/deferred 不发送消息/)
   assert.doesNotMatch(protocol, /先分享需要分享的结果，再 complete|先自然表达打算.*再wait|普通最终正文.*兜底/)
 })

@@ -91,16 +91,18 @@ function hostFixture(t, count = 1) {
   return { read, directory }
 }
 
-test('host Pixiv tools require all connection bridges while automatic relay can stay disabled', t => {
+test('host Pixiv tools require a media bridge while automatic relay can stay disabled', t => {
   const { read } = hostFixture(t, 2)
   assert.deepEqual(read().tools, defaultTools)
   const env = Object.defineProperty({}, 'PIXIV_TOOLS_COOKIE', { get() { throw Error('disabled cookie read') } })
   assert.deepEqual(read({ tools: { pixiv: { enabled: false, cookieEnv: 'PIXIV_TOOLS_COOKIE' } } }, env).tools, defaultTools)
   const tools = { pixiv: { enabled: true } }, bridges = [bridge(), bridge('extra1', 31482)]
-  for (const mediaRelay of [undefined, { enabled: false }, { enabled: false, bridges: [bridge()] }]) {
+  for (const mediaRelay of [undefined, { enabled: false }]) {
     assert.throws(() => read({ tools, ...(mediaRelay ? { mediaRelay } : {}) }), /tools\.pixiv.*mediaRelay\.bridges/u)
     assert.throws(() => read({ tools, ...(mediaRelay ? { mediaRelay } : {}) }, {}, false), /tools\.pixiv.*mediaRelay\.bridges/u)
   }
+  // Since 601e82f one bridge on any connection is enough; it no longer has to cover every connection.
+  assert.deepEqual(read({ tools, mediaRelay: { enabled: false, bridges: [bridge()] } }).tools.pixiv, { enabled: true, allowRestricted: false })
   const config = read({ tools, mediaRelay: { enabled: false, bridges } })
   assert.equal(config.mediaRelay.enabled, false); assert.deepEqual(config.tools.pixiv, { enabled: true, allowRestricted: false })
   assert.deepEqual(config.mediaRelay.bridges, bridges); assert.equal(config.mediaRelay.pixiv, undefined)
