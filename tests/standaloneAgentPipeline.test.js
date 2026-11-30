@@ -159,9 +159,13 @@ test('queue observation bounds samples and removes unscoped, invalid and unexpec
   assert.equal(result.scanTruncated, true); assert.equal(result.records.length, 1)
   assert.equal(JSON.stringify(result).includes('PRIVATE-EXTRA-FIELD'), false)
   assert.equal(JSON.stringify(result).includes('PRIVATE-MESSAGE-TOKEN'), false)
-  assert.equal(calls.length, 5); assert.ok(calls.every(call => Number(call.arguments[0]) <= 201))
+  // Five queue kinds are scanned, plus one listing of the per-conversation private queues.
+  assert.equal(calls.length, 6); assert.ok(calls.every(call => Number(call.arguments[0]) <= 201))
   assert.ok(calls.every(call => call.keys[0] !== 'agent:inbox'))
-  const invalid = await createAgentInboxReader({ async eval() { return ['invalid-json', JSON.stringify({ ...entry, bindingToken: undefined })] } }).read([selected.target.account], guard)
+  // The index of per-conversation private queues lists nothing; every scanned queue answers with unusable rows.
+  const invalid = await createAgentInboxReader({ async eval(_script, options) {
+    return options.keys[0].includes(':private-active:') ? [] : ['invalid-json', JSON.stringify({ ...entry, bindingToken: undefined })]
+  } }).read([selected.target.account], guard)
   assert.equal(invalid.records.length, 0); assert.equal(invalid.scanTruncated, true)
 })
 

@@ -172,7 +172,9 @@ test('OneBot retains reply presence and rejects messages without a transport tim
   send(5, `[CQ:reply,id=42]${text}`, String(time))
   send(6, text, time)
   for (let attempt = 0; attempt < 100 && received.length < 4; attempt++) await delay(15)
-  assert.deepEqual(received.map(message => [message.messageId, message.text, message.quote]), [
+  // A plain privacy command (6) takes the prioritized control lane and may pass ordinary admissions still queued ahead of it.
+  const byId = [...received].sort((left, right) => Number(left.messageId) - Number(right.messageId))
+  assert.deepEqual(byId.map(message => [message.messageId, message.text, message.quote]), [
     ['3', text, { parts: [] }], ['4', text, { parts: [] }], ['5', text, { messageId: '42', parts: [] }], ['6', text, undefined],
   ])
 })

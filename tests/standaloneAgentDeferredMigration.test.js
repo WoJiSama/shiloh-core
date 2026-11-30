@@ -171,8 +171,9 @@ test('configured custom and MCP tool mappings preserve frozen parameters and sou
   }
 })
 
-test('text, disabled simulation and private destinations retain active extras but can archive frozen and terminal details', redisTest, async t => {
-  for (const options of [{ text: true }, { enabled: false }, { private: true }]) {
+// A QQ group cannot be a text destination any more: the standalone host runs every bound group in simulation.
+test('disabled simulation and private destinations retain active extras but can archive frozen and terminal details', redisTest, async t => {
+  for (const options of [{ enabled: false }, { private: true }]) {
     const f = await fixture(t, options), active = reminder(f, 'active'), frozen = reminder(f, 'frozen', { status: 'unknown' }), terminal = reminder(f, 'terminal', { status: 'cancelled' })
     await f.seed([active, frozen, terminal])
     const result = await f.migrate(true, [active.selection, { ...frozen.selection, freezeUncertain: true }, terminal.selection])

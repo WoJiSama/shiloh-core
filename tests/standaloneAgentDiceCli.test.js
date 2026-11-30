@@ -124,11 +124,11 @@ async function fixture(t, { enabled = true, logging = false, unknownAt = 0, miss
     get modelRequests() { return modelRequests },
     async rejectedDice(source) {
       // Disabled dice is fenced before the ordinary text command filter drops
-      // it. Rejection deliberately has no inbox admission receipt to drain.
+      // it. Unified group chat still admits the message for context, drains it and never answers it.
       const digest = hash(JSON.stringify([conversationKey, String(source.message_id)]))
       await waitFor(async () => await reader.hGet(prefix + 'agent:dice:v1:recalls', digest) === '1', 'disabled dice source fence')
-      assert.equal(await reader.exists(receipt(source)), 0)
-      assert.deepEqual(errors, [])
+      await drained(source)
+      assert.deepEqual(diceSends, []); assert.deepEqual(await records(), [])
     },
     async start() {
       launch(true); assert.deepEqual(await exited, [0, null], log); assert.equal(JSON.parse(log).mode, 'check')
@@ -157,8 +157,8 @@ async function fixture(t, { enabled = true, logging = false, unknownAt = 0, miss
     },
     async replayRevoked(source) {
       await reader.del(receipt(source)); websocket.send(JSON.stringify(source))
+      // The replay is admitted like any group message; the dice fence alone keeps it from rolling.
       await this.rejectedDice(source); await delay(900)
-      assert.equal(await reader.exists(receipt(source)), 0)
       assert.deepEqual(errors, [])
     },
     async revoke(source) {
