@@ -15,7 +15,7 @@ registerHooks({ load(url, context, next) {
   if (/\/modules\/runtime\/infrastructure\/agentRedis\.(?:ts|js)$/u.test(url)) return { format: 'module', shortCircuit: true,
     source: `export function agentRedisPrefix(instance) { return 'bl-agent:' + instance + ':' }
       export async function connectAgentRedis() { const g = ${state}; g.events.push('redis_check'); return { async ping() { return 'PONG' }, async close() { g.events.push('redis_check_close') } } }
-      export async function openAgentRedis() { const g = ${state}; g.events.push('redis_open'); return { storage: { async get() { throw Error('startup cannot read dice state') }, async eval() { throw Error('startup cannot write dice state') } }, isCurrent: () => true, async close() { g.events.push('redis_close') } } }` }
+      export async function openAgentRedis() { const g = ${state}; g.events.push('redis_open'); return { storage: { async get() { throw Error('startup cannot read dice state') }, async getMany(keys) { return keys.map(() => null) }, async eval() { throw Error('startup cannot write dice state') } }, isCurrent: () => true, async close() { g.events.push('redis_close') } } }` }
   if (!/\/adapters\/oneBotConnection\.(?:ts|js)$/u.test(url)) return next(url, context)
   const result = next(url, context), source = typeof result.source === 'string' ? result.source : Buffer.from(result.source ?? '').toString()
   return { ...result, source: source.replace('export function createOneBotConnection(', 'function realCreateOneBotConnection(')

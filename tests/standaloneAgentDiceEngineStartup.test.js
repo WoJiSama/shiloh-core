@@ -25,6 +25,11 @@ registerHooks({ load(url, context, next) {
   if (/\/modules\/runtime\/infrastructure\/agentRedis\.ts$/u.test(url)) return { format: 'module', shortCircuit: true,
     source: `function unexpected(method) { const g = ${state}; g.storageCalls.push(method); throw Error('startup must not access dice state: ' + method) }
       const storage = Object.fromEntries(['get', 'mGet', 'set', 'del', 'eval'].map(method => [method, async () => unexpected(method)]));
+      // Startup reads any saved DingTalk reply policies in one batch; none are stored here.
+      storage.getMany = async keys => keys.map(() => null);
+      // With the console on, startup only marks the traffic counter as started: one SET NX on its own key.
+      const trafficStart = "return redis.call('SET', KEYS[1], ARGV[1], 'NX')", rawEval = storage.eval;
+      storage.eval = async (script, request) => script === trafficStart && request.keys.length === 1 ? 1 : rawEval();
       export function agentRedisPrefix(instance) { return 'bl-agent:' + instance + ':' }
       export async function connectAgentRedis() { const g = ${state}; g.events.push('redis_check'); return { ...storage,
         async ping() { return 'PONG' }, async close() { g.events.push('redis_check_close') } } }
