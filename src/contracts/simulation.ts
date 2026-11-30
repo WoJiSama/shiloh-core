@@ -231,6 +231,8 @@ export interface SimSessionState {
   memeCursor?: { seq: number; at: number }
   /** 已失败的批次保留原游标，延后下次尝试。 */
   memeRetryAt?: number
+  /** Consecutive failed attempts for the batch behind the cursor. The third failure abandons that batch. */
+  memeFailures?: number
 }
 
 /** 情绪四轴状态（跨群全局，shiloh:sim:mood）：axes 为上次写入的瞬时值（1-10），读取侧按半衰期投影。 */

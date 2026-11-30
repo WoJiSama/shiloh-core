@@ -133,6 +133,8 @@ const FORWARD_READ_ERROR = '无法确认原群消息或转发已不可用'
  * 被@/开场/管理天然高价值；session(活跃档)是管理员明确要的参与；timeout/replyCheck 是已参与回合的收尾延伸。
  */
 const WAKE_GATE_BYPASS_KINDS = new Set<SimWakeReason['kind']>([...AT_ONLY_WAKE_KINDS, 'nameMention', 'session', 'characterGoal'])
+/** A meme batch that fails this many times in a row is left behind so that later chat is still read. */
+const MEME_EXTRACT_MAX_ATTEMPTS = 3
 
 interface NudgeIngressOptions extends MessageActionOptions {
   binding?: AgentBindingSnapshot
@@ -1101,6 +1103,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
     delete state.personProfileRetryAt
     state.memeCursor = {seq:state.seq, at:0}
     delete state.memeRetryAt
+    delete state.memeFailures
     return true
   }
 
@@ -5278,8 +5281,20 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
       if (!authorized()) {
         diagnose({ stage: 'memory', operation: 'simulation_meme_extract', outcome: 'cancelled', code: 'source_revoked' })
       } else {
+        // Only a batch that reached the model counts as an attempt: before any message is selected there is nothing to skip.
+        const attempt = (state.memeFailures ?? 0) + 1, counted = phase !== 'prepare' && fresh.length > 0
+        const exhausted = counted && attempt >= MEME_EXTRACT_MAX_ATTEMPTS
         const retryInMs = boundedTimerDelay(cfg.meme.extractCooldownMs, 86_400_000, 60_000)
-        state.memeRetryAt = now() + retryInMs
+        if (exhausted) {
+          // The same messages failed three times in a row, through a provider refusal, a timeout or a limit.
+          // Leave them behind so later chat is still read; the final attempt is the one that reports.
+          state.memeCursor = { seq: fresh.at(-1)!.seq, at: now() }
+          delete state.memeRetryAt
+          delete state.memeFailures
+        } else {
+          if (counted) state.memeFailures = attempt
+          state.memeRetryAt = now() + retryInMs
+        }
         const modelError = error instanceof AgentSimulationModelError ? error : undefined
         const code = deadline.aborted ? 'meme_extract_timeout' : modelError?.code ??
           (phase === 'model' ? 'meme_result_failed' : phase === 'save' ? 'meme_save_failed' : 'meme_prepare_failed')
@@ -5293,8 +5308,10 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
             ...(phase === 'model' && (step !== 'provider_request' || observed?.dispatched !== undefined) ? {
               dispatched: observed?.dispatched ?? dispatched, stepMs: Math.round(performance.now() - stepStarted),
             } : {}), ...(deadline.aborted ? { limit: 30_000 } : {}),
-            result: 'retry_scheduled', retryInMs } })
-        if (!ports.diagnostics) logger.warn(`[仿真] 群 ${groupId} 梗提取未完成，稍后重试`)
+            result: exhausted ? 'retry_exhausted' : 'retry_scheduled', ...(counted ? { attempt, maxAttempts: MEME_EXTRACT_MAX_ATTEMPTS } : {}), retryInMs } })
+        if (!ports.diagnostics) logger.warn(exhausted
+          ? `[仿真] 群 ${groupId} 梗提取连续 ${attempt} 次未完成，已跳过这批消息`
+          : `[仿真] 群 ${groupId} 梗提取未完成，稍后重试`)
       }
     } finally {
       let pending: SimWakeReason[] = [], finalSave: Promise<void> | undefined, cursorUpdated = false
@@ -5305,6 +5322,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
             await ensureCurrent()
             state.memeCursor = { seq: fresh.at(-1)!.seq, at: now() }
             delete state.memeRetryAt
+            delete state.memeFailures
             cursorUpdated = true
           }
           catch { /* Revoked results cannot advance the extraction cursor. */ }

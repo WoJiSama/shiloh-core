@@ -135,6 +135,29 @@ function parseOutput(text: string, opener: '{' | '['): unknown {
   }
   throw new Error(FAILURE)
 }
+const PROVIDER_ERROR_BYTES = 2048
+/** `provider_<code>` from a JSON error body such as {"error":{"code":"1301"}} or {"code":1113}; no other text is kept. */
+async function providerErrorCause(response: Response, signal: AbortSignal, secrets: readonly string[]): Promise<string | undefined> {
+  if (!response.body) return undefined
+  const reader = response.body.getReader(), chunks: Uint8Array[] = []
+  let size = 0
+  try {
+    for (;;) {
+      const { done, value } = await abortable(reader.read(), signal)
+      if (done) break
+      chunks.push(value.subarray(0, PROVIDER_ERROR_BYTES - size))
+      size += value.byteLength
+      if (size >= PROVIDER_ERROR_BYTES) break
+    }
+  } finally { void reader.cancel().catch(() => {}); reader.releaseLock() }
+  let data: Record<string, unknown>
+  try { data = object(JSON.parse(Buffer.concat(chunks).toString('utf8'))) } catch { return undefined }
+  const raw = data.code ?? object(data.error).code
+  const code = typeof raw === 'number' && Number.isSafeInteger(raw) ? String(raw)
+    : typeof raw === 'string' && /^[A-Za-z0-9_-]{1,32}$/u.test(raw) ? raw : undefined
+  return code === undefined || secrets.some(secret => code.includes(secret)) ? undefined : `provider_${code}`
+}
+
 function client(options: AgentSimulationModelOptions, { deadlineMs, temperature, maxTokens, jsonObject = false }: {
   deadlineMs: number
   temperature: number
@@ -178,7 +201,12 @@ function client(options: AgentSimulationModelOptions, { deadlineMs, temperature,
       response = received
       if (received.ok) onPhase?.('response_body', received.status)
       assertCurrent(context, signal, isCurrent)
-      if (!received.ok) throw new AgentSimulationModelError('http_error', received.status)
+      if (!received.ok) {
+        // Keep the provider's public error code, never its text: it tells a refused batch from a refused request.
+        const refusal = await providerErrorCause(received, requestSignal, secrets).catch(() => undefined)
+        throw refusal === undefined ? new AgentSimulationModelError('http_error', received.status)
+          : annotateAgentError(new AgentSimulationModelError('http_error', received.status), { cause: refusal })
+      }
       if (received.redirected) throw new AgentSimulationModelError('model_response_envelope_invalid')
       const result = await readResponse(received, signal).catch(() => {
         requestSignal.throwIfAborted()

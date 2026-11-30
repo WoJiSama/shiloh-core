@@ -200,11 +200,55 @@ test('a failed meme batch keeps its cursor, reports the HTTP failure once and re
     assert.deepEqual(events.filter(event => event.outcome === 'failed').map(event => [event.operation, event.code, event.httpStatus]), [
       ['simulation_meme_extract', 'http_error', 503],
     ])
+    // The first two attempts are not final: the QQ owner is told only when the third one fails too.
+    assert.deepEqual([events.find(event => event.outcome === 'failed').details.attempt, events.find(event => event.outcome === 'failed').details.maxAttempts,
+      events.find(event => event.outcome === 'failed').details.result], [1, 3, 'retry_scheduled'])
+    assert.equal(f.session().memeFailures, 1)
     f.clock.at++
     await f.runtime.sweepOnce()
     assert.equal(attempts, 2)
     assert.equal(f.session().memeCursor.seq, 20)
     assert.equal(f.session().memeRetryAt, undefined)
+    assert.equal(f.session().memeFailures, undefined, 'a saved batch clears its attempt count')
+  } finally { await f.runtime.stop() }
+})
+
+test('a meme batch that fails three times in a row is reported once at the end, left behind and never sent again', async () => {
+  const events = [], batches = []
+  const f = fixture({ meme: true, diagnostics: { emit: event => events.push(event) },
+    async memeExtract(messages) {
+      batches.push(messages.map(row => row.text))
+      if (batches.length <= 3 || batches.length === 5) throw new AgentSimulationModelError('http_error', 400)
+      return '[]'
+    } })
+  const failures = () => events.filter(event => event.operation === 'simulation_meme_extract' && event.outcome === 'failed')
+  try {
+    for (const [index, stamp] of [at, at + 600_000, at + 1_200_000].entries()) {
+      f.clock.at = stamp
+      await f.runtime.sweepOnce()
+      assert.equal(batches.length, index + 1)
+      assert.equal(failures().length, index + 1)
+      const { attempt, maxAttempts, result } = failures().at(-1).details
+      assert.deepEqual([attempt, maxAttempts, result], [index + 1, 3, index < 2 ? 'retry_scheduled' : 'retry_exhausted'])
+      if (index < 2) { assert.equal(f.session().memeCursor, undefined); assert.equal(f.session().memeFailures, index + 1) }
+    }
+    assert.deepEqual(f.session().memeCursor, { seq: 20, at: at + 1_200_000 }, 'the abandoned batch is left behind')
+    assert.equal(f.session().memeRetryAt, undefined); assert.equal(f.session().memeFailures, undefined)
+    f.clock.at = at + 1_800_000
+    await f.runtime.sweepOnce()
+    assert.equal(batches.length, 3, 'an abandoned batch is not sent again')
+    for (let index = 0; index < 20; index++) await f.emit(`later-${index + 1}`)
+    f.clock.at = at + 2_400_000
+    await f.runtime.sweepOnce()
+    assert.equal(batches.length, 4)
+    assert.deepEqual(batches[3], Array.from({ length: 20 }, (_, index) => `later-${index + 1}`), 'only chat after the abandoned batch is read')
+    assert.equal(f.session().memeCursor.seq, 40)
+    for (let index = 0; index < 20; index++) await f.emit(`latest-${index + 1}`)
+    f.clock.at = at + 3_000_000
+    await f.runtime.sweepOnce()
+    assert.deepEqual([failures().at(-1).details.attempt, failures().at(-1).details.maxAttempts, failures().at(-1).details.result],
+      [1, 3, 'retry_scheduled'], 'the next batch starts again from its first attempt')
+    assert.equal(f.session().memeFailures, 1)
   } finally { await f.runtime.stop() }
 })
 

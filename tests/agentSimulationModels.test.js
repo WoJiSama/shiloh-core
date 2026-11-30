@@ -79,6 +79,25 @@ test('official GLM flash side tasks request content without spending the JSON bu
   assert.equal(await empty(memes, undefined, context()), '[]')
 })
 
+test('a refused side-model request keeps the provider error code and nothing else from the response', async () => {
+  for (const [body, cause] of [
+    [JSON.stringify({ error: { code: '1301', message: 'private provider detail' } }), 'provider_1301'],
+    [JSON.stringify({ code: 1113, message: 'private provider detail' }), 'provider_1113'],
+    ['private upstream detail', undefined],
+    [JSON.stringify({ error: { message: 'private provider detail' } }), undefined],
+    [JSON.stringify({ error: { code: '1301 or private provider detail', message: 'private provider detail' } }), undefined],
+    [JSON.stringify({ error: { code: apiKey, message: 'private provider detail' } }), undefined],
+    [JSON.stringify({ error: { code: '1301' } }) + 'x'.repeat(4096), undefined],
+  ]) {
+    const config = { ...options, async fetchImpl() { return new Response(body, { status: 400 }) } }
+    await assert.rejects(createAgentSimulationMemeExtractor(config)(memes, undefined, context()), error => {
+      const kept = agentErrorDetails(error)
+      return error.code === 'http_error' && error.httpStatus === 400 && kept?.cause === cause && Object.keys(kept ?? {}).length === (cause ? 1 : 0) &&
+        !String(JSON.stringify(kept)).includes('private') && !error.message.includes('private')
+    })
+  }
+})
+
 test('the standalone wake judge can report a verified upstream error while callers default to fail-open', async () => {
   const config = { ...options, fetchImpl: async () => new Response('private upstream detail', { status: 429 }) }
   assert.equal(await createAgentSimulationWakeGate(config)(input, undefined, context()), null)
