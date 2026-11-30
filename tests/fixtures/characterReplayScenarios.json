@@ -30,6 +30,7 @@
         "text": "最近聊到一款叫《纸灯塔》的探索解谜独立游戏，听说有点意思。你要是感兴趣可以自己慢慢了解，不急着回答我。",
         "expect": { "goalCreated": true },
         "offline": [
+          [{"name":"simExpandTools","args":{}}],
           [{"name":"simFinishTurn","args":{"choice":"schedule","reason":"Complete only the chosen actions with their actual results.","goal":{"title":"了解纸灯塔的地图设计","motivation":"我喜欢独立游戏和探索解谜，想了解设计","nextStep":"查找公开玩法介绍","completionCriteria":"取得带来源的玩法资料","stopConditions":["资料不可用","群友不想继续"],"evidenceRefs":["message:1"]}}}]
         ]
       },
@@ -67,6 +68,7 @@
         "text": "纠正昨天那条：我看错了，介绍说地图是手工设计的，随机的是道具位置。请重新考虑，也把之前基于随机地图的看法修正。",
         "expect": { "revisedOpinion": true },
         "offline": [
+          [{"name":"simExpandTools","args":{}}],
           [{"name":"simFinishTurn","args":{"choice":"chat","reason":"Complete only the chosen actions with their actual results.","memories":[{"kind":"opinion","content":"根据群友的新转述，地图若为手工设计，原先对随机地图破坏线索的担心不再适用；仍未独立核实","epistemic":"inferred","evidenceRefs":["message:2","$memoryRef"],"supersedes":"$memoryId"}]}}]
         ]
       }
