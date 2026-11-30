@@ -825,13 +825,17 @@ Uma运行适配已冻结源码，公开工厂createAgentUmaRaceHandler与agentUm
 - 文案与顺序：`126cb08` 的“媒体投递结果未知”、`4e47977` 的回合协议措辞、`b0d7e2d` 的封面优先转发顺序。
 - 版本相关：`7e228a2` 与 `d1cbe99`，见下。`standaloneConsistency` 在 Node 22 的超时是负载下的时序问题，放宽每步等待。
 
-随批进入源码的两处改动（已推送，记录时未部署）。
+随批进入源码的两处改动（已推送，部署见本节末）。
 - `7e228a2` `qqMediaRelayBridge.ts`：Node 22.23 与 24.22 在 HTTP 解析阶段就以 `HPE_HEADER_OVERFLOW` 拒绝超量请求头，不再进入处理函数，桥接的 `clientError` 只断开连接，客户端收到重置而不是处理函数里的 431；24.16 及更早版本仍会放行。现在头溢出回 431 后关闭，其余解析错误仍只断开。
 - `d1cbe99` `simulationRuntime.ts`：`4e47977` 之后，工具读到且未截断的消息先暂存，待模型下一次回复通过授权才进入可引用证据；而该轮上下文在授权之前构建，提示模型“不能引用”它在同一请求里刚读到的消息。可引用证据列表现在包含暂存的读取；已读水位仍只在回复授权后推进。同一提交把“模型请求期间删除来源记忆”的用例改为当前契约：回复在任何工具调用执行前被丢弃，不再有第四次模型调用。
 
 修复中确认的产品发现。
-- 记忆注入。`081e97d` 规定锚定回合不注入群摘要、近期情节，也不做语义召回，由不锚定的会话唤醒负责；`73e6e50` 让每个 Core 群回合都锚定到选中的消息，且关闭预判闸时未点名的唤醒直接放弃，不锚定的路径不再可达。生产操作日志印证：语义召回最后一次在 11-26 下午，之后为零；11-28 至 11-30 仍保存 382 份摘要。生产配置中三项均开启。修法（已采用）：把预判闸选中的 `join` 视为会话唤醒的继任，仅对记忆门控放开——`recallQuery`、`narrativeMemory`、`groupDigest`、`episodesText` 四处改用 `memoryAnchor`，针对真人的回合行为不变。`standaloneConversationMemory` 与 `standaloneSemanticMemory` 的恢复唤醒用例同时接上预判闸（人物提取后端承担，假预判闸对可加入的触发消息回 `join`），分别 4/4、3/3 通过。RULES 与 agent-bindings 同步。记录时尚未部署。
+- 记忆注入。`081e97d` 规定锚定回合不注入群摘要、近期情节，也不做语义召回，由不锚定的会话唤醒负责；`73e6e50` 让每个 Core 群回合都锚定到选中的消息，且关闭预判闸时未点名的唤醒直接放弃，不锚定的路径不再可达。生产操作日志印证：语义召回最后一次在 11-26 下午，之后为零；11-28 至 11-30 仍保存 382 份摘要。生产配置中三项均开启。修法（已采用）：把预判闸选中的 `join` 视为会话唤醒的继任，仅对记忆门控放开——`recallQuery`、`narrativeMemory`、`groupDigest`、`episodesText` 四处改用 `memoryAnchor`，针对真人的回合行为不变。`standaloneConversationMemory` 与 `standaloneSemanticMemory` 的恢复唤醒用例同时接上预判闸（人物提取后端承担，假预判闸对可加入的触发消息回 `join`），分别 4/4、3/3 通过。RULES 与 agent-bindings 同步。部署见本节末。
 - 文字群路径的测试。`standaloneAgentTextTriggerCli`（7 项）测的是文字群的触发闸，独立宿主已不可达；`standaloneAgentInteractionsCli`（9 项）与 `standaloneAgentQqActionsCli`（12 项）用 `textGroups.tools` 表达授权，该授权方式已被 `b2a2793` 的工具策略取代；`standalonePersonExtraction` 第二条的群部分依赖“确认回复后学习”，仿真回合不调用该路径，群聊人物由定时提取负责。`standaloneAgentVideoAttachmentCli` 3 项已改到统一回合（`ccc9edf`）。`standaloneQqAgent` 的恢复链第 1 关在重连后引用消息未入站，原因未查明。
 - Excel 仓库模式一个回合触发 59 次来源复核（每次取原消息加两次列目录），正确性无碍，是否有性能影响未评估。
 
-过程记录。`c646a15` 的说明只写了回放场景，实际还带入 226 个删除：同一检出目录里另有会话在并行工作，它当时暂存了 `.soup_batch_tmp/` 与 `.idea/` 的删除，本会话提交前未核对暂存区。内容只是临时文件与 IDE 文件。此后提交一律带路径。推送 `f92a2b8..83eb936` 后的运行 #243 两个作业仍失败，剩余失败即上面未决定的各项；本机没有 `gh`，匿名读取作业日志返回 403，未能逐项核对。`agentXiaohongshuRelayBrowser` 两条的期望按 CI 实际输出修改，本机无法运行 Chrome，待 CI 确认。
+过程记录。`c646a15` 的说明只写了回放场景，实际还带入 226 个删除：同一检出目录里另有会话在并行工作，它当时暂存了 `.soup_batch_tmp/` 与 `.idea/` 的删除，本会话提交前未核对暂存区。内容只是临时文件与 IDE 文件。此后提交一律带路径。推送 `f92a2b8..83eb936` 后的运行 #243 两个作业仍失败，剩余失败即上面未决定的各项；本机没有 `gh`，匿名读取作业日志返回 403，未能逐项核对；`e2b01e1` 的运行 #244 记录时仍在进行。`agentXiaohongshuRelayBrowser` 两条的期望按 CI 实际输出修改，本机无法运行 Chrome，待 CI 确认。
+
+部署（2026-11-30 20:41，北京时间）。`83eb936..e2b01e1` 推送后按既有流程发布。三个包由本机 `e2b01e1` 的独立干净检出构建：当前检出含另一会话未提交的改动，没有用于发布。运行包 877 个文件与提交逐个一致，源码包由 `git archive` 生成，测试包的文件清单与上一次发布逐项一致。暂存目录 `/opt/bl-chat-agent/staging/ci-repair-20261130.wyZ0xj`，基线 `82c95e0`，脚本由上一次发布的脚本做纯文本替换并逐行 diff 审阅。验证清单在原 62 个文件之外加入与本次改动相关的六个套件：`qqMediaRelayBridge`、`agentContextPaths`、`characterGoalWake`、`agentSimulationVideoCard`、`standaloneConversationMemory`、`standaloneSemanticMemory`；`characterRuntime` 与 `characterReplayRunner` 依赖发布目录之外或之上的文件，已在工作副本单独验证，未加入清单。服务器运行 1,020 项：1,020 通过、0 失败、0 取消、0 跳过。`cutover.sh` 于 20:41:26 停服并切换，20:41:36 就绪（`qq-main` ready，配置 loaded 与 stored 一致，前端哈希一致，配置事务 clean，QQ 主人告警有效），中断约 10 秒。本次改动不迁移数据，未做备份。随本批上线的源码改动：`7e228a2` 媒体桥对头溢出回 431、`d1cbe99` 已确认的读取当轮即可引用、`e2b01e1` 旁听加入带回群摘要、近期情节与语义召回。
+
+上线观察（截至 20:48）。新进程启动正常，入站 0 条，失败 0 次，无告警、无重启。群里尚无消息，记忆注入是否在线上发生，要等下一次旁听加入的回合（操作日志出现 `simulation_semantic_memory_read` 或摘要读取）才能确认。回滚方式：停服后把 `current` 指回 `releases/82c95e0626f1b153f0adcff9992c43b99ae3b7c6` 再启动。
