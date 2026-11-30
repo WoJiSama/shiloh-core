@@ -1945,8 +1945,10 @@ test('standalone QQ sends verified group images only to the configured vision mo
     const hasImages = body.tools?.some(item => item.function.name === 'simGetMessageImages') ?? false
     modelRequests.push({ body, visible, result, hasImages })
     if (lastWake < 0) { sendModel(response, { content: '' }); return }
-    const command = [...visible.matchAll(/^#(\d+)[^\n]*(?:直接看图验收|引用看图验收|跨群看图验收|来源不符验收|来源禁词验收|撤回看图验收|换绑看图验收|认证失败看图验收|空内容看图验收)[^\n]*$/gmu)].at(-1)
-    const pureImage = visible.match(/^#(\d+)[^\n]*图源发送者:[ \t]+\[附图×1\]$/mu)
+    // Snapshot lines escape a leading hash, and a line that addresses the bot carries that mark after the speaker name.
+    const line = /^\\?#(\d+)[^\n]*/u
+    const command = [...visible.matchAll(new RegExp(line.source + '(?:直接看图验收|引用看图验收|跨群看图验收|来源不符验收|来源禁词验收|撤回看图验收|换绑看图验收|认证失败看图验收|空内容看图验收)[^\\n]*$', 'gmu'))].at(-1)
+    const pureImage = visible.match(new RegExp(line.source + '图源发送者(?:\\[@你\\])?: (?:@你 )?\\[附图×1\\]$', 'mu'))
     const seq = Number(command?.[1] ?? pureImage?.[1] ?? 0)
     const success = results.some(row => String(row.content).includes(text))
     const calls = result !== undefined || !hasImages || !seq
@@ -2036,12 +2038,13 @@ test('standalone QQ sends verified group images only to the configured vision mo
   assert.equal(readStandaloneAgentConfig(file, {}, { requireCredentials: false }).vision.model, 'local-vision')
   const active = await launch()
 
-  // A pure image is retained without turning it into user text.
-  publish(groups.direct, 90101, [image])
+  // A pure image is retained without turning it into user text. Since 73e6e50 an undirected group message without a
+  // wake gate never reaches a turn, so the image is addressed to the bot like every later case in this group.
+  publish(groups.direct, 90101, [mention, image])
   await waitUntil(() => visionRequests.length === 1, 'pure image reaches vision')
   await settled(groups.direct)
   const directImage = (await session(groups.direct)).recent.find(row => row.messageId === '90101')
-  assert.equal(directImage.text, '')
+  assert.equal(directImage.text, '@你', 'the mention is the only text; the image itself adds none')
   assert.equal(directImage.imageCount, 1)
   assert.deepEqual(lookups, [90101])
 
@@ -2128,7 +2131,8 @@ test('standalone QQ sends verified group images only to the configured vision mo
   const ledger = (await Promise.all((await fs.readdir(ledgerDir)).map(name => fs.readFile(path.join(ledgerDir, name), 'utf8'))))
     .join('').trim().split('\n').map(line => JSON.parse(line))
   const visionUsage = ledger.filter(entry => entry.stage === 'sim-vision')
-  assert.equal(visionUsage.length, visionRequests.filter(request => request.status === undefined).length)
+  // Every answered vision call records one row, including the answer with empty content; the rejected one records none.
+  assert.equal(visionUsage.length, visionRequests.filter(request => request.status === undefined || request.status === 200).length)
   assert.ok(visionUsage.every(entry => entry.model === 'local-vision' && entry.u.total === 15))
   assert.ok(![withoutVision, active].some(app => /vision-fixture|chat-fixture|base64:\/\//u.test(app.readLog())))
 
