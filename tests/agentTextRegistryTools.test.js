@@ -8,9 +8,10 @@ import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
 
 const [{ createAgentRuntime }, { createAgentBindingDirectory, conversationAddressKey, platformAccountKey },
-  { createAgentWebTools }, { createAgentFileTextTool }, { createAgentTools }, { readStandaloneAgentConfig }] = await Promise.all([
+  { createAgentWebTools }, { createAgentFileTextTool }, { createAgentTools }, { readStandaloneAgentConfig }, { agentInboxQueueKey }] = await Promise.all([
   load('core/agentRuntime.js'), load('modules/runtime/domain/agentBindings.js'), load('modules/tools/infrastructure/agentWebTools.js'),
   load('modules/content/infrastructure/agentFileTextTool.js'), load('modules/tools/infrastructure/agentTools.js'), load('bootstrap/standaloneAgentConfig.js'),
+  load('modules/runtime/infrastructure/agentInbox.js'),
 ])
 const account = { platform: 'qq', namespace: 'global', id: '19006701' }, actor = { ...account, id: '17006701' }
 const group = { account, kind: 'group', id: '31006701' }, friend = { account, kind: 'private', id: 'opaque-friend-session' }
@@ -78,7 +79,9 @@ async function fixture(t, options = {}) {
       occurredAt: ++now, text: '请处理本轮明确请求', parts: [{ kind: 'text', text: '请处理本轮明确请求' }], mentions: [], directedToAccount: true, ...extra } },
     async emit(message) { sources.set(key(message.conversation, message.messageId), structuredClone(message)); await receive({ kind: 'message', message: structuredClone(message) }) },
     async recall(message) { sources.delete(key(message.conversation, message.messageId)); await receive({ kind: 'recall', target: message.conversation, messageId: message.messageId }) },
-    async drained(target = group) { await waitFor(async () => Number(await redis.reader.lLen(redis.prefix + `agent:inbox:${target.kind === 'private' ? 'private' : 'group-text'}:${platformAccountKey(account)}`)) === 0, 'registry inbox did not settle'); await host.runtime.drain() },
+    // Friend text waits on its own per-conversation queue; the account-wide private list is only a legacy source.
+    async drained(target = group) { await waitFor(async () => Number(await redis.reader.lLen(redis.prefix + agentInboxQueueKey(target.kind === 'private'
+      ? { account, kind: 'private', conversationId: target.id } : { account, kind: target.kind }))) === 0, 'registry inbox did not settle'); await host.runtime.drain() },
     async send(target = group, extra) { const message = f.message(target, extra); await f.emit(message); await f.drained(target); return message },
     async restart() { await host.stop(); host = makeHost(); await host.start() },
     async raw() { const out = []; for (const name of await redis.reader.keys(redis.prefix + '*')) if (await redis.reader.type(name) === 'string') out.push(await redis.reader.get(name)); return out.join('\n') },

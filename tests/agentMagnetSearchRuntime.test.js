@@ -6,6 +6,7 @@ import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 
 const { createAgentRuntime } = await load('core/agentRuntime.js')
 const { createAgentDiagnostics } = await load('modules/runtime/infrastructure/agentDiagnostics.js')
+const { agentInboxQueueKey } = await load('modules/runtime/infrastructure/agentInbox.js')
 const { createAgentBindingDirectory, conversationAddressKey, platformAccountKey } = await load('modules/runtime/domain/agentBindings.js')
 const { createAgentMagnetSearchTools } = await load('modules/tools/infrastructure/agentMagnetSearchTools.js')
 const redisTest = { skip: !redisAvailable, timeout: 15_000 }
@@ -58,7 +59,9 @@ async function fixture(t, settings = {}) {
     },
   })
   await host.start()
-  const queueKeys = ['group-log', 'group-text', 'private', 'privacy', 'simulation'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)
+  // Private turns wait in one queue per conversation; the legacy account-wide private queue is never written and cannot witness a pending friend turn.
+  const queueKeys = [redis.prefix + agentInboxQueueKey({ account, kind: 'private', conversationId: privateTarget.id }),
+    ...['group-log', 'group-text', 'privacy', 'simulation'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)]
   const f = { host, group, other, privateTarget, searches, sends, models, diagnosticsRows,
     async emit(text, target = group) {
       const message = { version: 1, conversation: target, sender: user, messageId: `command-${++sequence}`, occurredAt: Date.now(),

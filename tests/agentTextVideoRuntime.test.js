@@ -9,6 +9,7 @@ const { createAgentVideoSearchTools } = await load('modules/media/infrastructure
 const { createAgentVideoSearchStore } = await load('modules/media/infrastructure/agentVideoSearchStore.js')
 const { createAgentBindingDirectory, conversationAddressKey, platformAccountKey } = await load('modules/runtime/domain/agentBindings.js')
 const { createAgentDiagnostics } = await load('modules/runtime/infrastructure/agentDiagnostics.js')
+const { agentInboxQueueKey } = await load('modules/runtime/infrastructure/agentInbox.js')
 const { createConversationMemoryStore, conversationMemoryId } = await load('modules/memory/infrastructure/conversationMemoryStore.js')
 const redisTest = { skip: !redisAvailable, timeout: 25_000 }
 const RESULT = '视频查询临时结果标记', DERIVED = '视频查询临时总结标记', SIGNED = 'https://media.invalid/video.mp4?token=PRIVATE_VIDEO_SIGNATURE'
@@ -61,7 +62,9 @@ async function fixture(t, settings = {}) {
     await settings.onStorageEval?.(script, options, result, f)
     return result
   } }
-  const queueKeys = ['group-text', 'private', 'privacy', 'simulation', 'group-log'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)
+  // Private turns wait in one queue per conversation; the legacy account-wide private queue is never written and cannot witness a pending friend turn.
+  const queueKeys = [redis.prefix + agentInboxQueueKey({ account, kind: 'private', conversationId: privateTarget.id }),
+    ...['group-text', 'privacy', 'simulation', 'group-log'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)]
   function makeHost() {
     return createAgentRuntime({ storage: runtimeStorage, isExecutionCurrent: redis.isCurrent, now: () => clock, diagnostics,
       privateChatEnabled: true, useTextGroup: target => target.kind === 'group', textGroupRevision: 'text-video-config',

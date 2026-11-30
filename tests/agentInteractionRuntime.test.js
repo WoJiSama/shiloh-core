@@ -7,6 +7,7 @@ import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 const { createAgentRuntime } = await load('core/agentRuntime.js')
 const { createAgentBindingDirectory, agentBindingToken, agentPersonaScopeId, conversationAddressKey, platformAccountKey } = await load('modules/runtime/domain/agentBindings.js')
 const { createAgentDiagnostics } = await load('modules/runtime/infrastructure/agentDiagnostics.js')
+const { agentInboxQueueKey } = await load('modules/runtime/infrastructure/agentInbox.js')
 const { createTextPersonMemoryStore } = await load('modules/memory/infrastructure/textPersonMemoryStore.js')
 const { createConversationMemoryStore, conversationMemoryId } = await load('modules/memory/infrastructure/conversationMemoryStore.js')
 const { createDefaultSimSession } = await load('modules/simulation/domain/simConfig.js')
@@ -45,7 +46,9 @@ async function fixture(t, settings = {}) {
   ]
   const logger = { info: line => logs.push(line), warn: line => logs.push(line), error: line => logs.push(line) }
   const diagnostics = createAgentDiagnostics({ logger, now: () => clock, sink: { async append(event) { events.push(event); return true } } })
-  const queueKeys = ['group-text', 'private', 'privacy', 'simulation', 'group-log'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)
+  // Private turns wait in one queue per conversation; the legacy account-wide private queue is never written and cannot witness a pending friend turn.
+  const queueKeys = [redis.prefix + agentInboxQueueKey({ account, kind: 'private', conversationId: privateTarget.id }),
+    ...['group-text', 'privacy', 'simulation', 'group-log'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)]
   if (settings.simulation) {
     const initial = createDefaultSimSession(clock), binding = directory.resolve(group)
     initial.bootstrapSent = true; initial.botId = account.id; initial.bindingToken = agentBindingToken(binding); initial.personaId = agentPersonaScopeId(binding.agentId)

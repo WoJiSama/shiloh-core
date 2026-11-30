@@ -17,7 +17,7 @@ const { simulationAddressKey } = await load('modules/simulation/infrastructure/s
 const { simulationSessionKey, simulationBusyKey } = await load('modules/simulation/infrastructure/simSessionStore.js')
 const { personMemoryCommandText: privacy } = await load('modules/memory/domain/personMemoryCommands.js')
 const { connectAgentRedis } = await load('modules/runtime/infrastructure/agentRedis.js')
-const { createAgentInbox } = await load('modules/runtime/infrastructure/agentInbox.js')
+const { agentInboxQueueKey, createAgentInbox } = await load('modules/runtime/infrastructure/agentInbox.js')
 
 const redisTest = { skip: !redisAvailable, timeout: 25_000 }
 const sourceKey = (target, id) => JSON.stringify([conversationAddressKey(target), id])
@@ -52,8 +52,9 @@ async function fixture(t, settings = {}) {
   let directory = createAgentBindingDirectory(config, 'dice-initial'), current = true, clock = Date.now(), sequence = 0, receiptSequence = 0
   const receives = new Map(), ready = new Map(), sources = new Map(), requests = [], attempts = [], sends = [], deliveries = [], reads = [], logs = []
   const store = createAgentGroupLogStore(redis.storage)
-  const queueKeys = accounts.flatMap(account => ['group-log', 'group-text', 'simulation', 'private', 'privacy']
-    .map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`))
+  // Private turns wait in one queue per conversation; the legacy account-wide private queue is never written and cannot witness a pending friend turn.
+  const queueKeys = [...accounts.flatMap(account => ['group-log', 'group-text', 'simulation', 'privacy'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)),
+    redis.prefix + agentInboxQueueKey({ account: privateTarget.account, kind: 'private', conversationId: privateTarget.id })]
   if (settings.simulation) {
     const initial = createDefaultSimSession(clock), binding = directory.resolve(group)
     initial.bootstrapSent = true; initial.botId = group.account.id; initial.bindingToken = agentBindingToken(binding); initial.personaId = agentPersonaScopeId(binding.agentId)

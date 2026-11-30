@@ -7,7 +7,7 @@ import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js
 const [{ createAgentBindingDirectory, createAgentRuntime }, { personMemoryCommandText: commands },
   { personMemoryAddress }, { createPersonMemoryStore }, { createTextPersonMemoryStore },
   { agentBindingToken, agentPersonaScopeId, conversationAddressKey, platformAccountKey }, { simulationAddressKey },
-  { createAgentInbox }, { createAgentDiagnostics }] = await Promise.all([
+  { agentInboxQueueKey, createAgentInbox }, { createAgentDiagnostics }] = await Promise.all([
   load('core/index.js'), load('modules/memory/domain/personMemoryCommands.js'),
   load('modules/memory/infrastructure/personMemoryContext.js'), load('modules/memory/infrastructure/personMemoryStore.js'),
   load('modules/memory/infrastructure/textPersonMemoryStore.js'), load('modules/runtime/domain/agentBindings.js'),
@@ -27,6 +27,9 @@ const privateRoom = { account: accounts[0], kind: 'private', id: 'room-with-inde
 const otherPrivateRoom = { ...privateRoom, id: 'another-private-room' }
 const otherAccountPrivate = { ...privateRoom, account: accounts[1] }
 const targets = [group, otherGroup, otherRoleGroup, otherAccountGroup, privateRoom, otherPrivateRoom, otherAccountPrivate]
+// Private messages are admitted to one queue per conversation; the account-wide private list is only a legacy source.
+const queueKey = (target, kind = target.kind) => agentInboxQueueKey(kind === 'private'
+  ? { account: target.account, kind, conversationId: target.id } : { account: target.account, kind })
 
 async function waitFor(probe, description) {
   const until = performance.now() + 6_000
@@ -81,7 +84,7 @@ async function withFixture(t, options, run) {
     ...redis, storage, clock, store, requests, deliveries, attempts, extractions, tokens, warnings, errors,
     retryScheduled: target => failures.some(event => event.stage === 'inbox' && event.operation === `consume_${target.kind}` &&
       event.code === 'inbox_retry_ingest' && event.details?.result === 'retry_scheduled'),
-    inbox: target => redis.reader.lRange(redis.prefix + `agent:inbox:${target.kind === 'group' ? 'group-text' : target.kind}:${platformAccountKey(target.account)}`, 0, -1),
+    inbox: target => redis.reader.lRange(redis.prefix + queueKey(target), 0, -1),
     replyConfirmed: (target, id) => inbox.isTextReplyConfirmed(target, id),
     history: target => inbox.loadTextHistory(target),
     pending: () => pending.list(),
@@ -93,8 +96,7 @@ async function withFixture(t, options, run) {
     },
     async texts(target, overrides) { return (await fixture.items(target, overrides)).map(item => item.text).sort() },
     async drained(target, kind = target.kind) {
-      const queue = kind === 'group' ? 'group-text' : kind
-      await waitFor(() => redis.reader.lLen(redis.prefix + `agent:inbox:${queue}:${platformAccountKey(target.account)}`).then(length => length === 0), `${kind} inbox drained`)
+      await waitFor(() => redis.reader.lLen(redis.prefix + queueKey(target, kind)).then(length => length === 0), `${kind} inbox drained`)
     },
     event(target, id, text, overrides = {}) {
       return { kind: 'message', message: {

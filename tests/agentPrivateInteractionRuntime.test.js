@@ -6,7 +6,7 @@ import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 
 const { createAgentRuntime } = await load('core/agentRuntime.js')
 const { createAgentBindingDirectory, agentBindingToken, agentPersonaScopeId, conversationAddressKey, platformAccountKey } = await load('modules/runtime/domain/agentBindings.js')
-const { createAgentInbox } = await load('modules/runtime/infrastructure/agentInbox.js')
+const { agentInboxQueueKey, createAgentInbox } = await load('modules/runtime/infrastructure/agentInbox.js')
 const { createAgentDiagnostics } = await load('modules/runtime/infrastructure/agentDiagnostics.js')
 const { createAgentOutboundMessages } = await load('modules/runtime/infrastructure/agentOutboundMessages.js')
 const { createDefaultSimSession } = await load('modules/simulation/domain/simConfig.js')
@@ -54,7 +54,9 @@ async function fixture(t, settings = {}) {
   const sources = new Map(), ownMessages = new Map(), requests = [], sends = [], confirmed = [], attempts = [], effects = [], reads = [], ownReads = [], events = [], logs = []
   const logger = { info: line => logs.push(line), warn: line => logs.push(line), error: line => logs.push(line) }
   const diagnostics = createAgentDiagnostics({ logger, now: () => clock, sink: { async append(event) { events.push(event); return true } } })
-  const queueKeys = ['private', 'privacy', 'simulation', 'group-text', 'group-log'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)
+  // Friend turns wait in one queue per conversation; the retired account-wide private queue stays empty and cannot witness a pending friend turn.
+  const queueKeys = [...[target, otherTarget].map(address => redis.prefix + agentInboxQueueKey({ account, kind: 'private', conversationId: address.id })),
+    ...['privacy', 'simulation', 'group-text', 'group-log'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)]
   if (settings.simulation) {
     const initial = createDefaultSimSession(clock), binding = directory.resolve(group)
     initial.bootstrapSent = true; initial.botId = account.id; initial.bindingToken = agentBindingToken(binding); initial.personaId = agentPersonaScopeId(binding.agentId)
