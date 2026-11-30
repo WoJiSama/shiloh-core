@@ -1976,11 +1976,11 @@ test('模型请求中删除来源记忆会清空历史，迟到 send/remember �
     assert.deepEqual(JSON.parse(h.kv.get(sessionKey(GROUP))).agentHistory, [], '删除操作立即清空持久化的旧上下文')
     assert.equal((await h.runtime.describeGroup(GROUP)).character.memories.length, 0)
     release()
-    await idle(h, 4)
+    await waitFor(async () => h.calls.length >= 3 && !(await h.runtime.describeGroup(GROUP)).running, `回合结束（迟到回复不再进入第 4 次模型调用）：${h.errors.join(' | ')}`)
+    // Since 4e47977 a response whose sources were deleted while the model was working is discarded before any of its tool calls runs.
+    assert.equal(h.calls.length, 3)
     assert.equal(h.sent.length, 0)
     assert.equal(h.events.length, 0)
-    assert.match(toolResult(h.calls[3], 'simSendMessage'), /^error:/)
-    assert.match(toolResult(h.calls[3], 'simCharacterMemory'), /^error:/)
     assert.equal((await h.runtime.describeGroup(GROUP)).character.memories.length, 0, '不得从已删除来源再造派生记忆')
     assert.deepEqual(JSON.parse(h.kv.get(sessionKey(GROUP))).agentHistory, [], '迟到的回合不能把本地旧 history 写回')
   } finally { release(); h.runtime.stop() }

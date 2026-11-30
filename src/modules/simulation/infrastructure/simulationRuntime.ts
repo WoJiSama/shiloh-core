@@ -2891,8 +2891,9 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
           ...characterMemoryVisibility(character, memorySceneState.invalidatedAt).memories.slice(-12).map(memory => `memory:${memory.id}`),
           ...characterMemoryVisibility(character, memorySceneState.invalidatedAt).receipts.slice(-8).map(receipt => `receipt:${receipt.id}`),
         ])
+        // A confirmed, untruncated read joins the next request, so its messages are citable from that request on.
         const visibleEvidenceRefs = () => [...new Set([
-          ...[...visibleMessageSeqs].filter(seq => state!.recent.some(message => message.seq === seq) || state!.unread.some(message => message.seq === seq)).map(seq => `message:${seq}`),
+          ...[...visibleMessageSeqs, ...stagedMessageSeqs].filter(seq => state!.recent.some(message => message.seq === seq) || state!.unread.some(message => message.seq === seq)).map(seq => `message:${seq}`),
           ...visibleCharacterRefs,
         ])]
         ctx.noteVisibleMessages = seqs => {
