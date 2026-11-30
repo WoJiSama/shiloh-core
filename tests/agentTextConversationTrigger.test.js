@@ -298,7 +298,8 @@ for (const stage of ['recordGroupReply', 'recordEpisode', 'confirm', 'learnConfi
     // Confirmed history is saved before learning admission, so admission failure
     // can retain the original inbox without losing the already-sent reply.
     assert.equal(f.history.length, stage === 'learnConfirmed' ? 1 : 0)
-    if (stage === 'learnConfirmed') assert.deepEqual(f.history[0].turns, [{ user: f.incoming.text,
+    // An ordinary reply turn also keeps its triggering message id for later source grounding.
+    if (stage === 'learnConfirmed') assert.deepEqual(f.history[0].turns, [{ user: f.incoming.text, messageId: f.incoming.messageId,
       reply: '一起去河边散步吧。', speakerId: f.incoming.sender.id, replyId: 'reply-1' }])
   })
 }
