@@ -90,7 +90,8 @@ test('real anonymous mobile Chrome resolves only the target note and aligned liv
       assert.equal(address.address, '8.8.8.8'); requests.push({ url: url.href, headers: policy.headers }); const request = http.get({ host: '127.0.0.1', port: server.address().port, path: url.pathname + url.search, signal, headers: { ...policy.headers } }, output => resolve({ status: output.statusCode, headers: { 'content-type': output.headers['content-type'] }, body: output, ...(output.headers['set-cookie'] ? { setCookies: output.headers['set-cookie'] } : {}), close() { output.destroy(); request.destroy() } })); request.on('error', reject)
     }), native: async (_command, args) => { await writeFile(args.at(-1), JPEG); return { stdout: '' } } })
   prepared = await provider.prepare({ provider: 'xiaohongshu', reference: { kind: 'note', id: ID } }, scope({ readSourceAccess: async () => ({ provider: 'xiaohongshu', xsecToken: TOKEN, xsecSource: 'app_share', mediaKind: 'image' }) }))
-  assert.equal(prepared.status, 'ready'); assert.deepEqual(prepared.plan.items.map(item => item.parts[0].kind), ['text', 'text', 'image', 'video', 'image'])
+  // Since b0d7e2d the forward is cover-first: the card or cover image leads and the note text closes the sequence.
+  assert.equal(prepared.status, 'ready'); assert.deepEqual(prepared.plan.items.map(item => item.parts[0].kind), ['image', 'image', 'video', 'image', 'text'])
   assert.equal(pages, 2); assert.ok(contentCookie.includes(`webId=${anon}`)); assert.ok(contentCookie.includes(`a1=${js}`)); assert.equal(contentCookie.includes(HOST_COOKIE), false)
   assert.ok(maximum <= 4); assert.equal(seen.some(value => /leak|private|forbidden/u.test(value.path)), false)
   assert.ok(requests.filter(value => new URL(value.url).hostname !== 'www.xiaohongshu.com').every(value => value.headers.Cookie === undefined && !value.url.includes('xsec_')))
@@ -142,7 +143,7 @@ test('real mobile Chrome posts the exact signed target feed with anonymous paren
       const request = http.request({ host: '127.0.0.1', port: server.address().port, path: url.pathname + url.search, signal, method: policy.method ?? 'GET', headers: { ...policy.headers } }, output => resolve({ status: output.statusCode, headers: { 'content-type': output.headers['content-type'], location: output.headers.location }, body: output, ...(output.headers['set-cookie'] ? { setCookies: output.headers['set-cookie'] } : {}), close() { output.destroy(); request.destroy() } })); request.on('error', reject); request.end(policy.body)
     }), native: async (_command, args) => { await writeFile(args.at(-1), JPEG); return { stdout: '' } } })
   prepared = await provider.prepare({ provider: 'xiaohongshu', reference: { kind: 'note', id: ID } }, scope({ readSourceAccess: async () => ({ provider: 'xiaohongshu', xsecToken: TOKEN, xsecSource: 'app_share', mediaKind: 'image' }) }))
-  assert.equal(prepared.status, 'ready'); assert.deepEqual(prepared.plan.items.map(item => item.parts[0].kind), ['text', 'text', 'image', 'video'])
+  assert.equal(prepared.status, 'ready'); assert.deepEqual(prepared.plan.items.map(item => item.parts[0].kind), ['image', 'image', 'video', 'text'])
   assert.equal(audit.some(value => value.path === '/api/poison'), false)
   const posts = audit.filter(value => value.method === 'POST'); assert.equal(posts.length, 1); assert.equal(posts[0].path, '/api/sns/web/v1/feed'); assert.equal(posts[0].body, body)
   assert.equal(posts[0].headers['x-s'], signature); assert.equal(posts[0].headers['x-t'], '1700000000123'); assert.equal(posts[0].headers['x-s-common'], 'COMMON_SYNTHETIC_SIGNATURE'); assert.equal(posts[0].headers['x-untrusted-native'], undefined)

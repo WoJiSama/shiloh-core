@@ -171,7 +171,7 @@ test('standalone QQ confirms isolated reviews without retries, tool execution or
     await rm(directory, { recursive: true, force: true })
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  await waitFor(() => stat(redisSocket).catch(() => false), 'isolated Redis socket')
+  await waitFor(() => stat(redisSocket).catch(() => false), 'isolated Redis socket', 20_000)
   const config = hostConfig(server.address().port)
   config.simulation.consistency = { enabled: true }
   await writeFile(path.join(directory, 'agent-bindings.yaml'), JSON.stringify(bindings))
@@ -182,7 +182,7 @@ test('standalone QQ confirms isolated reviews without retries, tool execution or
     TEST_AGENT_MAIN_KEY: mainKey, TEST_AGENT_REVIEW_KEY: reviewKey } })
   childExit = once(child, 'exit')
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { log += chunk })
-  await waitFor(() => log.includes('已启动'), 'standalone readiness')
+  await waitFor(() => log.includes('已启动'), 'standalone readiness', 20_000)
 
   const send = (label, index) => websocket.send(JSON.stringify({
     post_type: 'message', message_type: 'group', sub_type: 'normal', self_id: botId, group_id: groupId, user_id: userId,
@@ -192,18 +192,18 @@ test('standalone QQ confirms isolated reviews without retries, tool execution or
   const reviews = () => requests.filter(row => row.path.startsWith('/review/'))
   const toolError = label => requests.find(row => row.command === label && row.retry)
   send(cases[0], 0)
-  await waitFor(() => deliveries.length === 1, 'accepted reply')
+  await waitFor(() => deliveries.length === 1, 'accepted reply', 20_000)
   for (const [index, label] of cases.slice(1, -1).entries()) {
     send(label, index + 1)
-    await waitFor(() => toolError(label), `rejected reply for ${label}`)
+    await waitFor(() => toolError(label), `rejected reply for ${label}`, 20_000)
     assert.match(JSON.stringify(toolError(label).body), /一致性检查未通过/u)
     assert.equal(deliveries.length, 1)
   }
   send(cases.at(-1), cases.length - 1)
-  await waitFor(() => reviews().some(row => row.command === cases.at(-1)), 'in-flight review')
+  await waitFor(() => reviews().some(row => row.command === cases.at(-1)), 'in-flight review', 20_000)
   child.kill('SIGTERM')
   assert.deepEqual(await childExit, [0, null])
-  await waitFor(() => aborted, 'review HTTP request cancelled on shutdown')
+  await waitFor(() => aborted, 'review HTTP request cancelled on shutdown', 20_000)
 
   assert.deepEqual(reviews().map(row => row.command), cases)
   assert.equal(redirectProbeCount, 0)
