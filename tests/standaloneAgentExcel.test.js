@@ -62,7 +62,11 @@ for (const mode of ['recent', 'repository']) test(`actual CLI Excel ${mode}: tru
         assert.match(String(read.content), /公式: =2\+3/u)
         assert.match(String(read.content), /值: 5/u)
         assert.ok(String(read.content).includes(marker), 'actual workbook cells reached the model')
-        res.end(completion('simSendMessage', { continuation: 'chat', messages: [`${marker}，B2 的缓存结果为 5。`] }, 'send')); return
+        const answer = `${marker}，B2 的缓存结果为 5。`
+        // Since d6b56c5 a direct lookup offers only its reads and the finish tool: the answer leaves with the turn itself.
+        if (body.tools.some(tool => tool.function.name === 'simSendMessage')) res.end(completion('simSendMessage', { continuation: 'chat', messages: [answer] }, 'send'))
+        else { finished = true; res.end(completion('simFinishTurn', { choice: 'chat', messages: [answer] }, 'finish')) }
+        return
       }
       if (mode === 'repository' && !listed) { res.end(completion('excelWorkbookTool', { operation: 'list_group_excels' }, 'list')); return }
       if (listed) { assert.match(String(listed.content), /验收.xlsx/u); assert.match(String(listed.content), /资料/u) }

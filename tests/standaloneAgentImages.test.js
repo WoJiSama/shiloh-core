@@ -220,7 +220,8 @@ async function exerciseImageHost(t, { receipt = 'sent', edit = false, candidates
   assert.ok(results.length > 0)
   for (const result of results) {
     if (receipt === 'sent') assert.match(String(result.content), /已确认发送到当前会话/u)
-    else { assert.match(String(result.content), /尚未确认|没有确认|核实前/u); assert.doesNotMatch(String(result.content), /已确认发送|已发送到/u) }
+    // Since 126cb08 an unknown outcome is reported as unverified and asks to check before acting again.
+    else { assert.match(String(result.content), /尚未确认|没有确认|核实前|结果未知，请核实后/u); assert.doesNotMatch(String(result.content), /已确认发送|已发送到/u) }
     assert.ok(!String(result.content).includes(png))
     assert.ok(!String(result.content).includes(imageBaseUrl))
   }
