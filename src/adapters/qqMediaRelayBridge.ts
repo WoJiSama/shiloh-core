@@ -181,7 +181,12 @@ export async function openQqMediaRelayBridge(options: QqMediaRelayBridgeOptions)
     sockets.add(socket); socket.on('error', () => {}); socket.once('close', () => sockets.delete(socket))
     if (closed) socket.destroy()
   })
-  server.on('clientError', (_error, socket) => { socket.destroy() })
+  server.on('clientError', (error, socket) => {
+    // Current Node rejects an excessive header count or size before the request handler runs, so the
+    // 431 rule in serve() is never reached. Answer with that status; every other parser error only closes.
+    if ('code' in error && error.code === 'HPE_HEADER_OVERFLOW' && socket.writable) socket.end('HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n')
+    else socket.destroy()
+  })
   server.on('upgrade', (_request, socket) => { socket.destroy() })
   server.on('connect', (_request, socket) => { socket.destroy() })
   server.on('checkContinue', (_request, response) => { deny(response, 417) })
