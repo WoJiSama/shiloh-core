@@ -11,6 +11,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
+import { simulationAddressKey } from '../dist/backend/modules/simulation/infrastructure/simulationAddress.js'
+import { simulationBusyKey } from '../dist/backend/modules/simulation/infrastructure/simSessionStore.js'
 
 const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
 // The CLI, Redis, WebSocket and resource HTTP bridge really run. The preload
@@ -85,13 +87,20 @@ async function fixture(t, { unknown = false, attachments = true } = {}) {
       assert.equal(names.includes('searchVideoTool'), true); assert.equal(names.includes('videoShareTool'), true); assert.equal(names.includes('videoDownloadTool'), attachments)
       assert.ok(body.messages.some(row => row.role === 'user' && String(row.content).includes('群内隐私')))
       const found = body.messages.findLast(row => row.role === 'tool' && row.name === 'searchVideoTool')
-      if (!attachments) { res.end(JSON.stringify({ choices: [{ message: { content: '本轮没有启用视频附件。' } }], usage: { total_tokens: 1 } })); return }
+      // Since 0f66b13 the bound group runs unified turns: the model submits with simFinishTurn instead of plain text.
+      if (!attachments) { res.end(completion('simFinishTurn', { choice: 'chat', messages: ['本轮没有启用视频附件。'] }, 'attachment-finish')); return }
       if (!found) { assert.equal(forwards.length, 0); res.end(completion('searchVideoTool', { keyword: '完整合成视频' }, 'attachment-search')); return }
-      assert.match(found.content, /完整合成视频首选/u); assert.ok(found.content.includes(BV)); assert.equal(forwards.length, 0, 'metadata search never sends a native message')
-      // If the host incorrectly continues after an uncertain media send, this
-      // malicious next request would attempt to retry. The host must never call it.
-      assert.equal(models.length, 2, 'one search follow-up model call only')
-      res.end(completion('videoDownloadTool', { index: 1 }, 'attachment-download'))
+      const downloads = body.messages.filter(row => row.role === 'tool' && row.name === 'videoDownloadTool')
+      if (!downloads.length) {
+        assert.match(found.content, /完整合成视频首选/u); assert.ok(found.content.includes(BV)); assert.equal(forwards.length, 0, 'metadata search never sends a native message')
+        assert.equal(models.length, 2, 'one search follow-up model call only')
+        res.end(completion('videoDownloadTool', { index: 1 }, 'attachment-download')); return
+      }
+      // If the host incorrectly continued after a media send, this request would carry a
+      // second download. After the attachment it may only ask to close the turn, once.
+      assert.equal(downloads.length, 1, 'the attachment is never requested twice')
+      assert.equal(models.length, 3, 'one request to close the turn after the attachment')
+      res.end(completion('simFinishTurn', { choice: 'silent', reason: '视频附件已处理' }, 'attachment-finish'))
     } catch (error) { errors.push(String(error)); if (!res.destroyed) res.writeHead(500).end('{}') }
   })
   server.on('upgrade', (req, socket, head) => { if (req.url !== '/onebot' || req.headers.authorization !== `Bearer ${QQ_TOKEN}`) { socket.destroy(); return }; sockets.handleUpgrade(req, socket, head, peer => sockets.emit('connection', peer)) })
@@ -133,7 +142,6 @@ async function fixture(t, { unknown = false, attachments = true } = {}) {
   const configFile = path.join(directory, 'agent-host.yaml'), bindingsFile = path.join(directory, 'agent-bindings.yaml')
   const configText = JSON.stringify({ version: 1, instance, dataDir, model: { baseUrl: `http://127.0.0.1:${port}/model/v1`, name: 'video-attachment-fixture', apiKeyEnv: 'VIDEO_ATTACHMENT_MODEL_KEY' },
     connections: [{ id: 'main', url: `ws://127.0.0.1:${port}/onebot`, accessTokenEnv: 'VIDEO_ATTACHMENT_QQ_TOKEN' }], tools: { videoSearch: { enabled: true, ...(attachments ? { attachments: true } : {}) } },
-    textGroups: [{ connectionId: 'main', conversationId: String(GROUP), tools: ['searchVideoTool', 'videoShareTool', 'videoDownloadTool'] }],
     mediaRelay: { enabled: false, ...(attachments ? { bridges: [{ connectionId: 'main', listen: { host: '127.0.0.1', port: bridgePort }, advertisedOrigin: `http://127.0.0.1:${bridgePort}`, allowedPeers: ['127.0.0.1'] }] } : {}) },
     memorySystem: { enabled: false }, midtermMemory: { enabled: false }, episodicMemory: { enabled: false }, groupMemory: { enabled: false },
     simulation: { wake: { batchWindowMs: 1000, proactiveProbability: 0, probability: 0 }, rhythm: { enabled: false }, reflection: { enabled: false }, turn: { minSendGapMs: 0 } } })
@@ -143,7 +151,9 @@ async function fixture(t, { unknown = false, attachments = true } = {}) {
   const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, VIDEO_ATTACHMENT_MODEL_KEY: MODEL_KEY, VIDEO_ATTACHMENT_QQ_TOKEN: QQ_TOKEN, BILIBILI_QUALITY_AUDIT_URL: `http://127.0.0.1:${port}/bilibili-audit` }
   const launch = check => { child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, entry, '--config', configFile, ...(check ? ['--check'] : [])], { cwd: directory, env }); exited = once(child, 'exit'); for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { log += bytes }) }
   const records = async () => Promise.all((await reader.keys(prefix + 'agent:video-search:v1:share:*')).map(async key => JSON.parse(await reader.get(key))))
-  const queueEmpty = async () => (await Promise.all((await reader.keys(prefix + 'agent:inbox:group-text:*')).map(key => reader.lLen(key)))).every(count => count === 0)
+  const scope = simulationAddressKey({ account: { platform: 'qq', namespace: 'global', id: String(BOT) }, kind: 'group', id: String(GROUP) })
+  const queueEmpty = async () => !await reader.exists(prefix + simulationBusyKey(scope)) &&
+    (await Promise.all((await reader.keys(prefix + 'agent:inbox:simulation:*')).map(key => reader.lLen(key)))).every(count => count === 0)
   const source = { post_type: 'message', message_type: 'group', sub_type: 'normal', self_id: BOT, group_id: GROUP, user_id: USER, sender: { user_id: USER, nickname: '视频附件验收员' },
     message_id: 95001, time: Math.floor(Date.now() / 1000), message: [{ type: 'at', data: { qq: String(BOT) } }, { type: 'text', data: { text: '请搜索完整合成视频并下载第1项视频附件。群内隐私不要发送给外部。' } }] }
   sources.set(String(source.message_id), source)
@@ -173,9 +183,9 @@ async function fixture(t, { unknown = false, attachments = true } = {}) {
   }
 }
 
-test('actual CLI group text searches then sends one owned anonymous video attachment forward, without extra text and source replay', { timeout: 300000 }, async t => {
+test('actual CLI group turn searches then sends one owned anonymous video attachment forward, without extra text and source replay', { timeout: 300000 }, async t => {
   const f = await fixture(t); await f.start(); await f.run()
-  assert.equal(f.models.length, 2); assert.equal(f.forwards.length, 1); assert.deepEqual(f.resources.map(row => [row.kind, row.size]), [['image', PNG.length], ['video', MP4.length], ['thumbnail', JPEG.length], ['video', MP4_SECOND.length], ['thumbnail', JPEG.length]])
+  assert.equal(f.models.length, 3); assert.equal(f.forwards.length, 1); assert.deepEqual(f.resources.map(row => [row.kind, row.size]), [['image', PNG.length], ['video', MP4.length], ['thumbnail', JPEG.length], ['video', MP4_SECOND.length], ['thumbnail', JPEG.length]])
   assert.equal(f.external.filter(row => row.path.endsWith('/playurl')).length, 1); assert.equal(f.external.find(row => row.path.endsWith('/playurl')).qn, '16')
   const before = { requests: f.external.length, models: f.models.length }; await f.replay(); assert.equal(f.forwards.length, 1); assert.equal(f.external.length, before.requests); assert.equal(f.models.length, before.models)
   assert.equal(f.actions.filter(row => row.action.startsWith('send_')).length, 1); await f.stop(); await f.clean()
