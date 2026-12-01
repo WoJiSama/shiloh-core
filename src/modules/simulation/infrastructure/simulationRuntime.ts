@@ -5014,10 +5014,14 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
           })
           updates = update.updates
           subscriptionStep = 'subscription_receipt'
+          const pollStatus = update.unknowns ? 'unknown' : update.failures && !updates.length ? 'failed' : 'succeeded'
           await characters.update(scope, current => recordCharacterReceipt(current, {
-            id: pollReceiptId, toolName: 'simSubscriptionPoll', status: update.unknowns ? 'unknown' : update.failures && !updates.length ? 'failed' : 'succeeded',
+            id: pollReceiptId, toolName: 'simSubscriptionPoll', status: pollStatus,
             summary: (updates.length ? `取得公开订阅资料（未经事实核实）：${updates.slice(0,3).map(item => item.title).join('；')}${update.failures ? `；另有${update.failures}个订阅未取得结果` : ''}` : update.unknowns ? `${update.unknowns}个订阅超时，结果未知，未取得新资料` : update.failures ? `${update.failures}个订阅抓取失败，未取得新资料` : '订阅检查完成，没有新资料').slice(0,500), at: now(),
           }, now()))
+          diagnose({ stage: 'runtime', operation: 'simulation_subscription_poll', outcome: pollStatus,
+            code: pollStatus === 'succeeded' ? (updates.length ? 'updates_found' : 'no_updates') : `subscription_poll_${pollStatus}`,
+            durationMs: now() - started })
         } catch (error) {
           await characters.update(scope, current => recordCharacterReceipt(current, { id: pollReceiptId, toolName: 'simSubscriptionPoll', status: 'unknown', summary: '订阅检查中断，结果未知', at: now() }, now()))
           throw error
@@ -5032,6 +5036,8 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
       if (!updates.length && ports.reflectCharacter && ports.getSection().reflection?.enabled !== false) {
         phase = 'reflection'
         const reflection = reflectionFor(scope)
+        let cognitionReported = false
+        let reflectionRan = false
         if (binding && ports.projectCognition) await ports.projectCognition({ agentId: binding.agentId, conversation: target,
           character: await characters.load(scope), messageRefs: [...state.recent, ...state.unread].filter(message => message.messageId != null).map(message => ({ seq: message.seq, messageId: String(message.messageId) })), expressions: [],
         }, { isCurrent: canCallModel, signal: controller.signal, ensureCurrent: guard })
@@ -5062,8 +5068,12 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
               if (content.length > 16_000) throw new CognitionProposalError('cognition_proposal_schema_invalid', 'proposals', 'maxLength', 16_000)
               const proposals = request.parse(content.replace(/^```(?:json)?\s*/u, '').replace(/\s*```$/u, ''))
               // A narrowed label is an ordinary outcome, not a failure; the count shows how often the prompt is misread.
-              if (request.narrowed() > 0) ports.diagnostics?.emit({ stage: 'memory', operation: 'cognition_consolidation', outcome: 'succeeded',
-                code: 'cognition_epistemic_narrowed', details: { narrowedProposals: request.narrowed() } })
+              if (request.narrowed() > 0) {
+                cognitionReported = true
+                ports.diagnostics?.emit({ stage: 'memory', operation: 'cognition_consolidation', outcome: 'succeeded',
+                  code: 'cognition_epistemic_narrowed', details: { narrowedProposals: request.narrowed() } })
+              }
+              reflectionRan = true
               return proposals
             })
           } } : {}),
@@ -5108,10 +5118,15 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
               if (response.error) throw new Error('反思模型返回错误')
               const content = response.choices?.[0]?.message?.content
               if (typeof content !== 'string' || content.length > 12_000) throw new Error('反思未返回有效结构')
+              reflectionRan = true
               return content
             } finally { clearTimeout(timeout) }
           },
         })
+        if (reflectionRan && !cognitionReported) {
+          diagnose({ stage: 'memory', operation: binding && ports.consolidateCognition ? 'cognition_consolidation' : 'simulation_reflection',
+            outcome: 'succeeded', code: 'completed', durationMs: now() - started })
+        }
         const reflected = await characters.load(scope)
         const active = characterMemoryVisibility(reflected, memoryInvalidatedAt).memories
         if ([...sources].some(id => !active.some(memory => memory.id === id))) {
@@ -5563,7 +5578,11 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
         diagnose({ stage: 'runtime', operation: 'simulation_health_check', outcome: 'failed', code: 'health_snapshot_write_failed', error })
       }
       if (ports.diagnostics) {
-        for (const alert of alerts) diagnose({ stage: 'runtime', operation: 'simulation_health_check', outcome: 'failed', code: alert.code })
+        if (alerts.length) {
+          for (const alert of alerts) diagnose({ stage: 'runtime', operation: 'simulation_health_check', outcome: 'failed', code: alert.code })
+        } else {
+          diagnose({ stage: 'runtime', operation: 'simulation_health_check', outcome: 'succeeded', code: 'healthy' })
+        }
       } else if (alerts.length) logger.warn(`[健康哨兵] ${formatAlerts(alerts)}`)
     } catch (error) {
       diagnose({ stage: 'runtime', operation: 'simulation_health_check', outcome: 'failed', code: 'health_check_failed', error })

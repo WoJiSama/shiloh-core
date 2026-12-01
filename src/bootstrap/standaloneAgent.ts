@@ -96,6 +96,14 @@ import { createStandaloneAgentForgetOperations } from './standaloneAgentForgetOp
 import { createStandaloneAgentWorkspace } from './standaloneAgentWorkspace.js'
 import { AGENT_CONSOLE_SERVICES, AgentConsoleError, type AgentConsoleService } from '../contracts/agentConsole.js'
 import { createAgentTraffic } from '../modules/runtime/infrastructure/agentTraffic.js'
+import { createAgentInvocationStats } from '../modules/runtime/infrastructure/agentInvocationStats.js'
+import {
+  KNOWN_JOB_DEFINITIONS,
+  KNOWN_SIMULATION_TOOL_DEFINITIONS,
+  defaultInvocationLabel,
+  defaultToolCategory,
+  type InvocationCatalogEntry,
+} from '../modules/runtime/domain/invocationStats.js'
 import { createStandaloneAgentOperations } from './standaloneAgentOperations.js'
 import { createStandaloneAgentConsoleAccounts } from './standaloneAgentConsoleAccounts.js'
 import { createAgentManagementBindings } from '../modules/runtime/infrastructure/agentManagementBindings.js'
@@ -364,8 +372,14 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
   }
   let journal: Awaited<ReturnType<typeof openAgentOperationJournal>> | undefined
   let traffic: ReturnType<typeof createAgentTraffic> | undefined
+  let invocationStats: ReturnType<typeof createAgentInvocationStats> | undefined
   const diagnostics = createAgentDiagnostics({ sink: { async append(event, observe) {
-    const counters = traffic?.record(event).catch(() => {})
+    const counters = traffic || invocationStats
+      ? Promise.all([
+        traffic?.record(event).catch(() => {}),
+        invocationStats?.record(event).catch(() => {}),
+      ])
+      : undefined
     const saved = await journal?.append(event, observe) ?? false
     if (!saved) return false
     if (counters) {
@@ -427,6 +441,8 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
     if (config.console.enabled) {
       traffic = createAgentTraffic(storage.storage)
       await traffic.start().catch(error => diagnostics.emit({ stage: 'host', operation: 'traffic_start', outcome: 'failed', error }))
+      invocationStats = createAgentInvocationStats(storage.storage)
+      await invocationStats.start().catch(error => diagnostics.emit({ stage: 'host', operation: 'invocation_stats_start', outcome: 'failed', error }))
     }
     const forgetOperationsStore = createForgetOperationStore({ redis: storage.storage })
     // Console authentication outlives execution retirement, while the process keeps its Redis lease.
@@ -1043,7 +1059,77 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
           ...createStandaloneAgentConsoleGames(gamePorts),
           ...createStandaloneAgentConsoleQzone({ adapters, bindings, auth: consoleAuth, ledger: qzoneLedger, allowsText: allowsMediaText }),
           ...qqLogin.services,
-          ...createStandaloneAgentOperations({ directory, traffic: traffic!, dataDir: config.dataDir,
+          ...createStandaloneAgentOperations({ directory, traffic: traffic!, invocations: invocationStats!,
+            invocationCatalog: (): readonly InvocationCatalogEntry[] => {
+              const groups = host?.listRegisteredToolGroups() ?? { builtIn: [], custom: [], capabilities: [] }
+              const entries: InvocationCatalogEntry[] = []
+              const seenTools = new Set<string>()
+              const addTool = (name: string, category: string, enabled: boolean, label?: string) => {
+                if (seenTools.has(name)) return
+                seenTools.add(name)
+                entries.push({ kind: 'tool', name, label: label ?? defaultInvocationLabel('tool', name), category, enabled })
+              }
+              for (const name of groups.builtIn) addTool(name, defaultToolCategory(name), true)
+              for (const name of groups.custom) addTool(name, name.startsWith('mcp.') ? 'MCP 工具' : '自定义工具', true)
+              for (const cap of groups.capabilities) addTool(`cap.${cap}`, 'Core 能力', true)
+              for (const simTool of KNOWN_SIMULATION_TOOL_DEFINITIONS) {
+                const enabled = simTool.name === 'simWorkerTask' ? config.simulation.worker?.enabled === true
+                  : simTool.name === 'simLifeThread' ? config.simulation.lifeThreads?.enabled !== false
+                  : simTool.name === 'simSharedSelf' ? !config.cognition.enabled
+                  : true
+                addTool(simTool.name, '仿真工具', enabled, simTool.label)
+              }
+              const optionalTools: readonly [string, boolean][] = [
+                ['sendLocalEmojiTool', config.tools.localEmoji?.enabled === true],
+                ['pixivSearchTool', config.tools.pixiv?.enabled === true],
+                ['pixivDownloadTool', config.tools.pixiv?.enabled === true],
+                ['videoAnalysisTool', config.tools.videoAnalysis?.enabled === true],
+                ['searchVideoTool', config.tools.videoSearch?.enabled === true],
+                ['searchMagnetTool', config.tools.magnetSearch?.enabled === true],
+                ['searchMusicTool', config.tools.music?.enabled === true && Boolean(musicProvider)],
+                ['voiceTool', config.tools.voice?.enabled === true],
+                ['fileTextTool', config.tools.files?.enabled === true],
+                ['excelWorkbookTool', config.tools.excel?.enabled === true],
+                ['chatHistoryTool', config.history.enabled === true],
+                ['group_moderation', true],
+              ]
+              for (const [name, enabled] of optionalTools) addTool(name, defaultToolCategory(name), enabled)
+              const jobEnabled: Readonly<Record<string, boolean>> = {
+                simulation_turn: true,
+                simulation_subscription_poll: true,
+                simulation_reflection: config.simulation.reflection?.enabled !== false && !config.cognition.enabled,
+                cognition_consolidation: config.cognition.enabled && config.simulation.reflection?.enabled !== false,
+                simulation_health_check: true,
+                personal_work: true,
+                personal_review: true,
+                personal_follow: config.personalFollow.enabled,
+                personal_engineering: Boolean(codingWorker),
+                simulation_meme_extract: config.simulation.meme?.enabled !== false && Boolean(memeExtract),
+                simulation_person_profile_extract: Boolean(extractionBackend),
+                text_person_profile_extract: Boolean(extractionBackend),
+                semantic_memory_index: config.semanticMemory.enabled,
+                group_memory_extract: Boolean(groupMemoryModel),
+                conversation_summary: Boolean(summarizeConversation),
+                history_capture: config.history.enabled === true,
+                cognition_capture: config.cognition.enabled,
+                cognition_retention: config.cognition.enabled,
+                commitment_execute: true,
+                deferred_action_execute: true,
+                media_outbox_deliver: config.mediaRelay.enabled,
+                torrent_job: config.torrentDownload.enabled,
+                bilibili_quality: config.bilibiliQuality?.enabled === true,
+                magnet_search: config.tools.magnetSearch?.enabled === true,
+                dice_command: config.dice.enabled,
+                group_log: config.groupLog.enabled,
+                group_game: config.games.turtleSoup?.enabled === true || config.games.umaRace?.enabled === true,
+                red_packet_automatic: true,
+              }
+              for (const job of KNOWN_JOB_DEFINITIONS) {
+                entries.push({ kind: 'job', name: job.name, label: job.label, category: job.category, enabled: jobEnabled[job.name] ?? true })
+              }
+              return entries
+            },
+            dataDir: config.dataDir,
             readiness: host.readiness, journal: () => journal!.health(), apps: {
               '会话仿真': true, '好友私聊': config.privateChatEnabled, '历史记录': config.history.enabled === true,
               '语义记忆': config.semanticMemory.enabled, '统一认知': config.cognition.enabled, '兴趣跟进': config.personalFollow.enabled,

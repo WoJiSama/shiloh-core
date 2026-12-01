@@ -120,16 +120,24 @@ export function createAgentDeferredActionRuntime(ports:AgentDeferredActionRuntim
     let unsubscribe:()=>void=()=>{},captured:ReturnType<NonNullable<AgentDeferredActionRuntimePorts['capture']>>|undefined
     const controller=new AbortController();controllers.add(controller)
     const finish=async(status:CommitmentData['status'],code:string)=>{
+      const emitOutcome=()=>{
+        try{
+          const outcome=status==='completed'?'succeeded':status==='cancelled'?'cancelled':status==='unknown'?'unknown':'failed'
+          ports.diagnostics?.emit({stage:'runtime',operation:'deferred_action_execute',outcome,code})
+        }catch{/* Diagnostics never alter claim settlement. */}
+      }
       if(status==='unknown'&&deferred.state==='executing'){
         const next:AgentDeferredActionData={...deferred,state:'unknown',settledAt:now(),resultCode:code}
         if(await store.updateDeferredActionClaim(task,'executing',next,now())){
           deferred=next
           await store.appendFailLog({id:task.id,group_id:task.group_id,reason:code,at:now()})
+          emitOutcome()
           return
         }
       }
       const saved=await store.commitRunOutcome({...task,status,next_run_at:0,last_run_at:now(),last_result:code})
       if(saved&&(status==='unknown'||status==='failed'))await store.appendFailLog({id:task.id,group_id:task.group_id,reason:code,at:now()})
+      if(saved)emitOutcome()
     }
     try{
       if(!task.scope||!await store.refreshClaim(task,now()))return

@@ -219,6 +219,7 @@ export interface PersonalPorts {
   workSourceCurrent?(agentId: string, origin: CoreCapabilityOrigin, signal: AbortSignal, current: () => boolean): Promise<boolean>
   allowsText(value: string): boolean
   recordUsage?(agentId: string, stage: string, reply: ChatResponse): void
+  completed?(stage: string, outcome: 'succeeded' | 'failed' | 'unknown' | 'cancelled', durationMs?: number, code?: string): void
   failed(stage: string, error: unknown, code?: string, details?: AgentDiagnosticDetails): void
 }
 
@@ -530,6 +531,7 @@ export function createAgentPersonalRuntime(ports: PersonalPorts) {
         if (next) state.profiles = [...state.profiles, next].slice(-profileHistoryLimit)
       })
       reviewBackoff.delete(id)
+      try { ports.completed?.('personal_review', 'succeeded', undefined, next ? 'profile_updated' : 'no_change') } catch {}
     } catch (error) {
       if (!current()) return
       reviewBackoff.set(id, now() + reviewRetryInterval)
@@ -781,6 +783,8 @@ export function createAgentPersonalRuntime(ports: PersonalPorts) {
       }
       let status: 'confirmed' | 'failed' | 'unknown' = 'failed'
       let result: string | undefined
+      let failedReported = false
+      const runStartedAt = now()
       try {
         await ensureCurrent()
         started = true
@@ -793,12 +797,16 @@ export function createAgentPersonalRuntime(ports: PersonalPorts) {
       } catch (error) {
         if (!current()) return
         status = started ? 'unknown' : 'failed'
+        failedReported = true
         ports.failed('personal_engineering', error, started ? 'engineering_outcome_unknown' : 'engineering_source_unavailable')
       }
       await update(id, state => {
         const live = state.goals.find(item => item.id === goal.id)
         if (live?.engineering?.status === 'running') settleEngineering(live, status, result)
       })
+      if (!failedReported) {
+        try { ports.completed?.('personal_engineering', status === 'confirmed' ? 'succeeded' : status, now() - runStartedAt, work.mode) } catch {}
+      }
       if (work.mode === 'investigate') await coding.clearCheckpoint?.(id, goal.id, goal.draft).catch(() => {})
     } }
   }
@@ -1322,7 +1330,13 @@ export function createAgentPersonalRuntime(ports: PersonalPorts) {
     for (const [id, state] of states) {
       const share = state.receipts.find(item => item.state === 'pending' && item.followBody)
       if (share || state.follows.some(item => followDue(item, at))) yield {
-        kind: 'personal_follow', scope: id, run: () => share ? sendFollowShare(id, share) : pollFollow(id),
+        kind: 'personal_follow', scope: id,
+        async run() {
+          const startedAt = now()
+          if (share) await sendFollowShare(id, share)
+          else await pollFollow(id)
+          try { ports.completed?.('personal_follow', 'succeeded', now() - startedAt, share ? 'follow_share' : 'follow_poll') } catch {}
+        },
       }
     }
   }
@@ -1340,7 +1354,11 @@ export function createAgentPersonalRuntime(ports: PersonalPorts) {
       const task = (async () => {
         if (uncertain) await reconcile(id, uncertain)
         if (reviewDue && current()) await review(id)
-        if (workDue && current()) await work(id)
+        if (workDue && current()) {
+          const workStarted = now()
+          await work(id)
+          try { ports.completed?.('personal_work', 'succeeded', now() - workStarted, 'completed') } catch {}
+        }
       })().catch(error => { if (current()) ports.failed('personal_work', error) }).finally(() => pending.delete(id))
       pending.set(id, task)
       started.push(task)

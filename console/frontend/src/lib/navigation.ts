@@ -166,6 +166,13 @@ export const workspaceFeatures = {
     hint: '真实运行记录与失败原因',
     keywords: '观测 日志 轨迹 请求 调试 运行明细'
   },
+  invocations: {
+    label: '调用统计',
+    group: '/runtime',
+    operation: 'invocations.read',
+    hint: '工具与后台工作调用次数及静默失效检测',
+    keywords: '调用 次数 工具 后台 工作 静默失效 统计 频次'
+  },
   tokens: {
     label: '模型用量',
     group: '/runtime',

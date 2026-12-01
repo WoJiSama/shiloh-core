@@ -37,10 +37,10 @@ modelContext:
 
 控制台「运行观测 → 模型上下文」按平台、会话类型、用途、模型和渠道汇总已授权日志的首轮、后续与每条轨迹累计用量。面板同时显示延迟 P50/P95、系统提示和工具定义体积、压缩节省字节数、超限次数、重复读取次数、缓存输入占比及可估价样本的金额。
 
-离线回放通过实际运行入口调用本地模型和传输夹具。运行以下命令回归短群聊、多次读取、原群改期提醒、投递回执丢失、超限仅重试推理、只读工程调查续接，以及来源撤回和未读水位。
+离线回放通过实际运行入口调用本地模型和传输夹具。运行以下命令回归短群聊、多次读取、原群改期提醒、投递回执丢失、超限仅重试推理、只读工程调查续接、同阶段请求前缀稳定，以及来源撤回和未读水位。
 
 ```powershell
 npm run backend:build
-node --test tests/modelExecution.test.js tests/agentSimulationDiagnostics.test.js tests/agentContextPaths.test.js tests/agentUnifiedChat.test.js tests/agentTextFailures.test.js tests/agentExcelTool.test.js tests/agentFileTextTool.test.js
+node --test tests/modelExecution.test.js tests/agentSimulationDiagnostics.test.js tests/agentSimulationRequestPrefix.test.js tests/agentContextPaths.test.js tests/agentUnifiedChat.test.js tests/agentTextFailures.test.js tests/agentExcelTool.test.js tests/agentFileTextTool.test.js
 npm run console:check
 ```

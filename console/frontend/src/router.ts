@@ -69,6 +69,11 @@ export const router = createRouter({
       props: { feature: 'observe' }
     },
     {
+      path: '/invocations',
+      component: () => import('./pages/ConsoleFeaturePage.vue'),
+      props: { feature: 'invocations' }
+    },
+    {
       path: '/simulation',
       component: () => import('./pages/ConsoleFeaturePage.vue'),
       props: { feature: 'simulation' }

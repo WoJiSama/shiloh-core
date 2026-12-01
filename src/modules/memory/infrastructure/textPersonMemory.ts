@@ -194,6 +194,9 @@ export function createTextPersonMemory(ports: {
           dueAt: remaining.length >= maxBatch() ? now() : remaining.length ? saved.dueAt : now(),
           completedMessageIds: [...new Set([...(saved.completedMessageIds ?? []), ...completed])].slice(-60) }
       }, current)
+      try {
+        ports.diagnostics?.emit({ stage: 'memory', operation: 'text_person_profile_extract', outcome: 'succeeded', code: 'completed', durationMs: now() - startedAt })
+      } catch { /* Diagnostics never alter extraction completion. */ }
     } catch (error) {
       const canRecordFailure = () => current() || timedOut && scopeCurrent()
       if (canRecordFailure()) {

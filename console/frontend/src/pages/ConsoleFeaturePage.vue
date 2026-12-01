@@ -22,6 +22,7 @@ const components = {
   'person-profiles': defineAsyncComponent(() => import('./PersonProfilesPage.vue')),
   trusteeship: defineAsyncComponent(() => import('./TrusteeshipPage.vue')),
   observe: defineAsyncComponent(() => import('./ObservePage.vue')),
+  invocations: defineAsyncComponent(() => import('./InvocationsPage.vue')),
   tokens: defineAsyncComponent(() => import('./TokensPage.vue')),
   pipeline: defineAsyncComponent(() => import('./PipelinePage.vue')),
   life: defineAsyncComponent(() => import('./LifePage.vue')),

@@ -631,7 +631,8 @@ export function createCommitmentRuntime(ports:CommitmentPorts & CommitmentExecut
             externalStarted=true
           }
           const advanced=advanceCommitmentAfterRun(c,now())
-          await store.commitRunOutcome({...c,last_run_at:now(),retry_count:0,last_result:c.deliver==='agent'?'执行回合已确认动作':'sent',next_run_at:advanced.nextRunAt??0,status:advanced.status},messageId)
+          const committed=await store.commitRunOutcome({...c,last_run_at:now(),retry_count:0,last_result:c.deliver==='agent'?'执行回合已确认动作':'sent',next_run_at:advanced.nextRunAt??0,status:advanced.status},messageId)
+          if(committed)try{ports.diagnostics?.emit({stage:'runtime',operation:'commitment_execute',outcome:'succeeded',code:c.deliver==='agent'?'agent_completed':'static_sent'})}catch{}
         }catch(error){
           const reason=String(error instanceof Error?error.message:error).slice(0,160)
           ports.logger.error(`[承诺] 兑现 ${c.id} 失败:`,error)
@@ -647,18 +648,23 @@ export function createCommitmentRuntime(ports:CommitmentPorts & CommitmentExecut
           }
           if(metadata.bindingChanged===true&&!executionPaused){
             const cancelled=await store.commitRunOutcome({...c,status:'cancelled',next_run_at:0,last_result:reason})
+            if(cancelled)try{ports.diagnostics?.emit({stage:'runtime',operation:'commitment_execute',outcome:'cancelled',code:'binding_changed'})}catch{}
             if(cancelled&&c.privateRequest?.groupId)await sendGroupNotice(c,'你托付的定时群消息未发送，原消息或目标群权限已失效。')
             continue
           }
           const unknown=metadata.uncertain===true||(externalStarted&&metadata.safeToRetry!==true)
           if(unknown){
             if(await store.commitRunOutcome({...c,status:'unknown',next_run_at:0,last_run_at:now(),last_result:reason})){
+              try{ports.diagnostics?.emit({stage:'runtime',operation:'commitment_execute',outcome:'unknown',code:'commitment_result_unknown'})}catch{}
               await store.appendFailLog({id:c.id,intent:c.intent,group_id:c.group_id,reason:`结果未知，不自动重试：${reason}`,at:now()})
               if(c.privateRequest?.groupId)await sendGroupNotice(c,'你托付的定时群消息结果未确认。我会保留记录，避免重复发送。')
             }
           }else{
             const outcome=await store.requeueForRetry({...c,last_result:reason},now())
-            if(outcome==='failed')await finalizeFailure(c,reason,now())
+            if(outcome==='failed'){
+              try{ports.diagnostics?.emit({stage:'runtime',operation:'commitment_execute',outcome:'failed',code:'commitment_retry_exhausted'})}catch{}
+              await finalizeFailure(c,reason,now())
+            }
           }
         }finally{unsubscribe?.();executionGuard?.release();pending.delete(c.id)}
       }

@@ -240,9 +240,15 @@ export function createAgentTorrentWorkflow(options: {
             await entry.session.saveSelection({ magnet: fresh.magnet, metadata, selectableIndexes: [...produced.selectableIndexes], ttlSeconds: config.selectionTtlSeconds, listingParts: pages.length })
             for (const page of pages) {
               const delivered = await sendListing(entry, page)
-              if (delivered.state !== 'sent') { await entry.session.close('failed'); return }
+              if (delivered.state !== 'sent') {
+                await entry.session.close('failed')
+                diagnose({ stage: 'runtime', operation: 'torrent_job', outcome: 'failed',
+                  code: 'code' in delivered && delivered.code ? delivered.code : 'listing_send_failed' })
+                return
+              }
             }
             await entry.session.close('awaiting-selection')
+            diagnose({ stage: 'runtime', operation: 'torrent_job', outcome: 'succeeded', code: 'awaiting_selection' })
             return
           }
           const archive = produced.archive
@@ -254,10 +260,15 @@ export function createAgentTorrentWorkflow(options: {
           if (delivered.state === 'uploaded') {
             await entry.reservation?.commit()
             const confirmed = await text(entry, 'confirmation', `磁链内容已私发给发起人：${archive.name}。`)
-            await entry.session.close(confirmed.state === 'sent' ? 'completed' : 'failed')
+            const ok = confirmed.state === 'sent'
+            await entry.session.close(ok ? 'completed' : 'failed')
+            diagnose({ stage: 'runtime', operation: 'torrent_job', outcome: ok ? 'succeeded' : 'failed',
+              code: ok ? 'archive_delivered' : ('code' in confirmed && confirmed.code ? confirmed.code : 'confirmation_failed') })
           } else {
             await sendFailure(entry, 'ZIP私发被平台明确拒绝，未确认交付，没有改发到群内，当前请求未完成', 'ZIP 私发被平台明确拒绝，已停止；没有改发到群内。')
             await entry.session.close('failed')
+            diagnose({ stage: 'runtime', operation: 'torrent_job', outcome: 'failed',
+              code: 'code' in delivered && delivered.code ? delivered.code : 'archive_upload_failed' })
           }
         } finally { signal.removeEventListener('abort', cancel) }
       } catch (error) {

@@ -340,8 +340,14 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   }
   const { storage, logger, resolvePersona } = options
   let personal: ReturnType<typeof createAgentPersonalRuntime> | undefined
-  const coreCapabilities = createAgentCoreCapabilities(value =>
-    options.allowsToolInput?.(value) !== false && options.allowsText?.(value, 'outgoing') !== false)
+  const coreCapabilities = createAgentCoreCapabilities(
+    value => options.allowsToolInput?.(value) !== false && options.allowsText?.(value, 'outgoing') !== false,
+    {
+      onCall(name, outcome, durationMs) {
+        diagnostics.emit({ stage: 'tool', operation: `cap.${name}`, outcome, durationMs })
+      },
+    },
+  )
   if (options.groupLog !== undefined) {
     const config = options.groupLog
     if (!config || typeof config !== 'object' || Object.keys(config).some(key => !['enabled', 'maxBytes', 'masters'].includes(key)) ||
@@ -1235,7 +1241,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
         const consumed = await handler.handle(context)
         await context.ensureCurrent()
         await storage.set(key, consumed ? 'completed' : 'ignored', { PX: 30 * 86400_000 })
-        if (consumed) return true
+        if (consumed) {
+          diagnostics.emit({ stage: 'runtime', operation: 'group_game', outcome: 'succeeded', code: handler.id })
+          return true
+        }
       } catch (error) {
         diagnostics.emit({ stage: 'runtime', operation: 'group_game', outcome: 'failed', error })
         return true
@@ -1434,9 +1443,14 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
           },
         })
       }
-      return await diagnostics.withScope({ kind: 'conversation', binding, messageId: incoming.messageId }, 'dice_command', () => {
+      return await diagnostics.withScope({ kind: 'conversation', binding, messageId: incoming.messageId }, 'dice_command', async () => {
+        const started = (options.now ?? Date.now)()
         diagnostics.emit({ stage: 'runtime', operation: 'dice_command', outcome: 'started' })
-        return (diceBridge ?? diceWorkflow).handle(incoming, binding, context)
+        const handled = await (diceBridge ?? diceWorkflow).handle(incoming, binding, context)
+        if (handled) {
+          diagnostics.emit({ stage: 'runtime', operation: 'dice_command', outcome: 'succeeded', code: 'completed', durationMs: (options.now ?? Date.now)() - started })
+        }
+        return handled
       })
     } finally { memoryTurn.release() }
   }
@@ -2491,6 +2505,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       ...(options.personalFollowFeed ? { followFeed: (url: string, isCurrent: () => boolean, signal: AbortSignal) =>
         actionExecutor.run({ signal, isCurrent }, guard => options.personalFollowFeed!(url, guard.isCurrent, signal)) } : {}),
       recordUsage: (agentId, stage, reply) => options.recordTokens?.({ scope: 'agent:' + agentId, stage, model: String(reply.model ?? ''), usage: reply.usage }),
+      completed: (operation, outcome, durationMs, code) => diagnostics.emit({ stage: 'runtime', operation, outcome,
+        ...(durationMs === undefined ? {} : { durationMs }), ...(code ? { code } : {}) }),
       failed: (operation, error, code, details) => diagnostics.emit({ stage: 'runtime', operation, outcome: 'failed',
         ...(code ? { code } : {}), ...(details ? { details } : {}), error }),
     })
@@ -4580,6 +4596,15 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     runtime,
     management,
     listRegisteredToolNames: () => registeredTools.listRegistryToolNames().all,
+    listRegisteredToolGroups: () => {
+      const registry = registeredTools.listRegistryToolNames()
+      const builtInSet = new Set(registry.builtIn)
+      return {
+        builtIn: registry.builtIn,
+        custom: registry.all.filter(name => !builtInSet.has(name)),
+        capabilities: coreCapabilities.listNames(),
+      }
+    },
     selfProfiles: (id: string) => personal?.profiles(id) ?? [],
     personalWork: (id: string, visible: readonly AgentBindingSnapshot[]) =>
       personal?.workSummary(id, key => visible.some(binding => binding.agentId === id && personalTargetKey(binding) === key)),

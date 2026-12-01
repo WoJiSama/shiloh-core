@@ -281,7 +281,11 @@ export function createAgentMediaOutbox(options: {
         const card = intro.find(part => part.kind === 'image')
         if (value.linkOnly || !card) {
           const sent = await sendLink(entry, linkText(value))
-          await entry.session.close(sent.state === 'sent' ? 'completed' : 'failed'); return
+          const ok = sent.state === 'sent'
+          await entry.session.close(ok ? 'completed' : 'failed')
+          diagnose({ stage: 'runtime', operation: 'media_outbox_deliver', outcome: ok ? 'succeeded' : 'failed',
+            code: ok ? 'link_sent' : ('code' in sent && sent.code ? sent.code : 'link_failed') })
+          return
         }
         let forwardPlan = value.plan
         if (intro.length > 1) {
@@ -298,12 +302,22 @@ export function createAgentMediaOutbox(options: {
         } else if (result.state === 'failed' && result.code === 'media_resource_preprocessing_failed') {
           result = await relay('forwardRetry', forwardPlan)
         }
-        if (result.state === 'sent') { await entry.session.close('completed'); return }
+        if (result.state === 'sent') {
+          await entry.session.close('completed')
+          diagnose({ stage: 'runtime', operation: 'media_outbox_deliver', outcome: 'succeeded', code: 'forward_sent' })
+          return
+        }
         if (result.state !== 'failed' || record.source.share.provider !== 'bilibili' && !hasForwardVideo && result.code !== 'media_resource_preprocessing_failed') {
-          await entry.session.close('failed'); return
+          await entry.session.close('failed')
+          diagnose({ stage: 'runtime', operation: 'media_outbox_deliver', outcome: 'failed',
+            code: 'code' in result && result.code ? result.code : 'forward_failed' })
+          return
         }
         const linked = await sendLink(entry, linkText(value))
-        await entry.session.close(linked.state === 'sent' ? 'completed' : 'failed')
+        const linkOk = linked.state === 'sent'
+        await entry.session.close(linkOk ? 'completed' : 'failed')
+        diagnose({ stage: 'runtime', operation: 'media_outbox_deliver', outcome: linkOk ? 'succeeded' : 'failed',
+          code: linkOk ? 'fallback_link_sent' : ('code' in linked && linked.code ? linked.code : 'fallback_link_failed') })
       } catch (error) {
         // finish() already durably closed an unknown effect and released its
         // owner. A second close manufactures a ledger failure.

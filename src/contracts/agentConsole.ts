@@ -122,6 +122,7 @@ export const AGENT_CONSOLE_SERVICES: readonly AgentConsoleService[] = Object.fre
   ['GET', '/api/overview', 'overview.read'],
   ['GET', '/api/overview/accounts', 'accounts.read'],
   ['GET', '/api/overview/stats', 'stats.read'],
+  ['GET', '/api/runtime/invocations', 'invocations.read'],
   ['GET', '/api/sentinel', 'sentinel.read'],
   ['GET', '/api/apps', 'apps.read'],
   ['POST', '/api/accounts/action', 'accounts.action'],

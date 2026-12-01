@@ -6,6 +6,7 @@ import { api } from '../lib/api'
 import { capability, workspace } from '../lib/workspace'
 import { conversationLabel } from '../lib/workspaceNames'
 import { useOpsResource } from '../lib/operations'
+import { parseInvocationReport, type InvocationReport } from '../lib/standaloneInvocations'
 const route = useRoute()
 const accountId = computed(() => typeof route.query.qq === 'string' && /^[1-9]\d{4,11}$/u.test(route.query.qq) ? route.query.qq : '')
 const days = ref(7)
@@ -23,6 +24,10 @@ const sentinel = useOpsResource(signal => capability('sentinel.read').status ===
   ? api<{ availableMiB: number; alerts: { code: string; connectionId?: string }[] }>('/api/sentinel', { signal }) : Promise.resolve(null))
 const apps = useOpsResource(signal => capability('apps.read').status === 'available'
   ? api<{ apps: { name: string; enabled: boolean }[] }>('/api/apps', { signal }) : Promise.resolve(null))
+const invocations = useOpsResource<InvocationReport | null>(async signal => capability('invocations.read').status === 'available'
+  ? parseInvocationReport(await api('/api/runtime/invocations?days=7', { signal })) : null)
+const invocationAlerts = computed(() =>
+  (invocations.data.value?.items ?? []).filter(item => item.status === 'dropped' || item.status === 'failing').slice(0, 6))
 const names = computed(() => new Map(workspace.data.value?.agents.flatMap(agent =>
   agent.conversations.map(row => [row.scopeKey, conversationLabel(row)] as const))))
 const labels: Record<string, string> = { core_pending: 'Core 正在初始化', disk_low: '存储空间偏低',
@@ -31,6 +36,7 @@ const sum = (row: Row, key: 'received' | 'sent' | 'failed' | 'unknown') => row.d
 watch([days, accountId, () => capability(operation.value).status], () => traffic.reset())
 watch(() => capability('sentinel.read').status, () => sentinel.reset())
 watch(() => capability('apps.read').status, () => apps.reset())
+watch(() => capability('invocations.read').status, () => invocations.reset())
 </script>
 <template>
   <section v-if="sentinel.data.value" class="panel">
@@ -64,6 +70,25 @@ watch(() => capability('apps.read').status, () => apps.reset())
       </table>
     </div>
     <p v-else-if="traffic.data.value" class="empty-note">此范围没有接入会话。</p>
+  </section>
+  <section v-if="invocations.data.value" class="panel">
+    <div class="panel-heading">
+      <h2>工具与后台工作调用（近 7 天）</h2>
+      <div class="toolbar">
+        <RouterLink to="/invocations">查看全部调用统计 →</RouterLink>
+      </div>
+    </div>
+    <p class="field-help">
+      活跃工具 {{ invocations.data.value.summary.activeTools }}/{{ invocations.data.value.summary.enabledTools }}
+      · 活跃工作 {{ invocations.data.value.summary.activeJobs }}/{{ invocations.data.value.summary.enabledJobs }}
+      · 疑似静默失效 {{ invocations.data.value.summary.droppedTools + invocations.data.value.summary.droppedJobs }}
+      · 失败异常 {{ invocations.data.value.summary.failingTools + invocations.data.value.summary.failingJobs }}
+    </p>
+    <div v-if="invocationAlerts.length" class="tag-list">
+      <NTag v-for="item in invocationAlerts" :key="item.kind + ':' + item.name" :type="item.status === 'dropped' ? 'error' : 'warning'">
+        {{ item.label }} · {{ item.status === 'dropped' ? '近 7 天归零' : `失败 ${item.window.failed + item.window.unknown}` }}
+      </NTag>
+    </div>
   </section>
   <NAlert v-if="apps.error.value" type="warning">暂时无法读取已配置功能。</NAlert>
   <section v-if="apps.data.value" class="panel">

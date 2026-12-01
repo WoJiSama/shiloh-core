@@ -30,7 +30,11 @@ export type CoreCapabilityToolFactory = (binding: AgentBindingSnapshot, source: 
 
 export const coreCapabilityToolName = 'coreCapabilities'
 
-export function createAgentCoreCapabilities(allowsInput: (text: string) => boolean) {
+export interface CoreCapabilitiesHooks {
+  readonly onCall?: (name: string, outcome: 'succeeded' | 'failed' | 'unknown' | 'cancelled', durationMs: number) => void
+}
+
+export function createAgentCoreCapabilities(allowsInput: (text: string) => boolean, hooks?: CoreCapabilitiesHooks) {
   const registry = new Map<string, CoreCapability>()
   const available = (context: CoreCapabilityContext) =>
     context.isCurrent() && !context.signal.aborted ? [...registry.values()].filter(capability =>
@@ -44,7 +48,17 @@ export function createAgentCoreCapabilities(allowsInput: (text: string) => boole
     const capability = available(context).find(item => item.name === name)
     if (!capability) return failed('当前任务或会话未获此能力授权')
     if (!validateAgentToolInput(capability, input) || !allowsInput(JSON.stringify(input))) return failed('能力参数无效')
-    return capability.execute(input, context)
+    const started = Date.now()
+    try {
+      const result = await capability.execute(input, context)
+      const outcome = result.status === 'succeeded' || result.status === 'failed' || result.status === 'unknown' ? result.status : 'unknown'
+      try { hooks?.onCall?.(capability.name, outcome, Date.now() - started) } catch { /* Observability never alters capability results. */ }
+      return result
+    } catch (error) {
+      const cancelled = context.signal.aborted || (error instanceof Error && error.name === 'AbortError')
+      try { hooks?.onCall?.(capability.name, cancelled ? 'cancelled' : 'failed', Date.now() - started) } catch { /* Observability never alters capability results. */ }
+      throw error
+    }
   }
 
   return {
@@ -54,6 +68,7 @@ export function createAgentCoreCapabilities(allowsInput: (text: string) => boole
         registry.set(capability.name, capability)
       }
     },
+    listNames: () => [...registry.keys()],
     list: (context: CoreCapabilityContext) => available(context).map(describe),
     call,
     tool(context: Omit<CoreCapabilityContext, 'signal'>): AgentTool | undefined {
