@@ -859,3 +859,16 @@ Uma运行适配已冻结源码，公开工厂createAgentUmaRaceHandler与agentUm
 验证。提交前工作树已有近三小时没有改动：后端类型检查、架构边界、控制台类型检查与 35 个文件 413 项前端测试通过。服务器工作副本上两个新套件 6/6、2/2，受影响的 24 个套件 0 失败。发布包由 `7b255f0` 的独立干净检出构建，882 个文件与提交一致。暂存目录 `/opt/bl-chat-agent/staging/invocations-20261201.lOyCfY`，基线 `3cedeb4`；验证清单加入调用统计、请求前缀和三个独立控制台套件。首轮 1,093 项中 `consoleRuntimeRead` 无法加载，它引用发布包之外的旧插件控制台文件，本不属于发布验证；移出清单后 1,092 项全部通过。
 
 部署（2026-12-01 18:03，北京时间）。`cutover.sh` 于 18:03:26 停服并切换，18:03:36 就绪（`qq-main` ready，配置 loaded 与 stored 一致，前端哈希一致，QQ 主人告警有效），中断约 10 秒。观察至 18:06：入站 5 条、回合 1 个，无失败、无告警；`/api/runtime/invocations` 返回 200 与 93 条目录项，Redis 已开始写入 `agent:invocations:v1:*`。本次不迁移数据，未做备份。回滚方式：停服后把 `current` 指回 `releases/3cedeb4fc20ffe1a0ad23e5e19030800946b3e50` 再启动。
+
+## 2026-12-01 告警降噪与第三次上线
+
+现象与原因。第二次上线前后继续收到的主人告警主要分两类：一是模型调用 `simFinishTurn` / `simSendMessage` 时偶发参数格式、条数或引用范围有误，运行时会向模型说明错误并让它在同一回合的后续轮次改正（实际核对到的三次被拒调用均在下一轮改正并正常发出回复），但旧逻辑在每次被拒时立即告警；二是 `character_background_reflection_failed` 后台反思失败未记录具体原因（线上账本未满），仅能看到泛化报错。此外，模型把 `messages` 数组元素写成对象而非字符串时，日志只记 `actualType=object`，无法判断对象具体长什么样，也就无法评估是否应放宽容错。
+
+改动（`6fce271`）。
+- 可改正的工具拒绝不再当场告警：`simulationRuntime.ts` 列出可由模型在后续轮次自行改正的拒绝码集合（`CORRECTABLE_TOOL_REJECTIONS`）；当剩余工具轮次允许时，被拒先记 `result: 'retry_scheduled'` 与 `maxAttempts`，同一工具随后成功则清掉待报状态、不发 QQ 告警，回合结束仍未改正才补记一次 `result: 'retry_exhausted'` 并告警。宿主禁止外发的内容（`tool_content_blocked`）仍立即告警。
+- 对象形态诊断字段：`messages` 收到意外对象时计算仅含键名、不含任何值的 `actualShape`（如 `text`、`atUserIds.text`），加入 `AgentDiagnosticDetails` 契约与 `agentOperationJournal.ts` 白名单及字符校验。待线上日志采到实际键名后再决定是否做兼容转换。
+- 后台反思固定原因代号：`agentCognition.ts` 整理路径的 9 处拒绝、`simulationRuntime.ts` 的模型调用失败（`cognition_model_call_failed`）、账本容量超限（`cognition_capacity_exhausted`）及 JSON 解析异常（`response_json_invalid`）均通过 `annotateAgentError` / 原因映射写入固定 `cause`（不保留错误正文）；`standaloneQqAlerts.ts` 补齐 11 条对应中文说明。`docs/SECURITY_BASELINE.md` 同步。
+
+验证。后端类型检查通过；6 个直接相关套件（`agentSimulationDiagnostics`、`characterActivitiesRuntime`、`agentDiagnostics`、`agentCognitionRuntime`、`agentGroupTurnRouting`、`agentSimulationSidePaths`）与 54 套件回归在服务器工作副本全绿。发布包由 `6fce271` 的独立干净检出构建（`agent-P7y1Uc`），882 个文件与提交逐个一致。暂存目录 `/opt/bl-chat-agent/staging/alerts-20261201.V0xZ25`，基线 `7b255f0`，沿用上一次发布的验证清单，服务器运行 1,096 项全部通过（0 失败、0 取消、0 跳过）。
+
+部署（2026-12-01 20:08，北京时间）。`cutover.sh` 于 20:08:19 停服并切换，20:08:26 就绪（`qq-main` ready，配置 loaded 与 stored 一致，前端哈希一致，QQ 主人告警有效），中断约 7 秒。观察至 20:15：入站 7 条、回合 2 个，无失败、无告警、无重启。本次不迁移数据，未做备份。回滚方式：停服后把 `current` 指回 `releases/7b255f09f223253a4a17305e2416c287e6f8005b` 再启动。待后续观察：对象参数的具体形态需等线上再次触发 `tool_schema_invalid` 后由 `actualShape` 确认，再决定是否放宽；后台反思的具体原因需等下次触发失败后由新 `cause` 确认。
