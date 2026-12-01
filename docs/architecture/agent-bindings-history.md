@@ -839,3 +839,15 @@ Uma运行适配已冻结源码，公开工厂createAgentUmaRaceHandler与agentUm
 部署（2026-11-30 20:41，北京时间）。`83eb936..e2b01e1` 推送后按既有流程发布。三个包由本机 `e2b01e1` 的独立干净检出构建：当前检出含另一会话未提交的改动，没有用于发布。运行包 877 个文件与提交逐个一致，源码包由 `git archive` 生成，测试包的文件清单与上一次发布逐项一致。暂存目录 `/opt/bl-chat-agent/staging/ci-repair-20261130.wyZ0xj`，基线 `82c95e0`，脚本由上一次发布的脚本做纯文本替换并逐行 diff 审阅。验证清单在原 62 个文件之外加入与本次改动相关的六个套件：`qqMediaRelayBridge`、`agentContextPaths`、`characterGoalWake`、`agentSimulationVideoCard`、`standaloneConversationMemory`、`standaloneSemanticMemory`；`characterRuntime` 与 `characterReplayRunner` 依赖发布目录之外或之上的文件，已在工作副本单独验证，未加入清单。服务器运行 1,020 项：1,020 通过、0 失败、0 取消、0 跳过。`cutover.sh` 于 20:41:26 停服并切换，20:41:36 就绪（`qq-main` ready，配置 loaded 与 stored 一致，前端哈希一致，配置事务 clean，QQ 主人告警有效），中断约 10 秒。本次改动不迁移数据，未做备份。随本批上线的源码改动：`7e228a2` 媒体桥对头溢出回 431、`d1cbe99` 已确认的读取当轮即可引用、`e2b01e1` 旁听加入带回群摘要、近期情节与语义召回。
 
 上线观察（截至 20:48）。新进程启动正常，入站 0 条，失败 0 次，无告警、无重启。群里尚无消息，记忆注入是否在线上发生，要等下一次旁听加入的回合（操作日志出现 `simulation_semantic_memory_read` 或摘要读取）才能确认。回滚方式：停服后把 `current` 指回 `releases/82c95e0626f1b153f0adcff9992c43b99ae3b7c6` 再启动。
+
+## 2026-12-01 群梗提取的重试上限与上线
+
+现象与原因。11-30 的 18 次 `simulation_meme_extract failed` 中，12 次是下午限流的 429，2 次是 HTTP 400（群 953676639，20:53 与 21:04），同一批消息第三次（21:14）成功。用发布目录里的同一段代码和生产的人物提取后端（`glm-5.3-flash`）只发合成内容做了一次诊断请求，返回 200：400 与内容相关，判断为服务商对生成内容的拒绝，未能取得错误正文。旧逻辑每次失败立即告警，并每 10 分钟原样重试。
+
+改动（`3cedeb4`）。群梗提取为一批消息计数：前两次失败记为 `retry_scheduled` 并带 `attempt` 与 `maxAttempts`，QQ 主人通道不转发非最终尝试；第三次失败记为 `retry_exhausted`，告警一次，游标移过这一批，之后的聊天照常读取。会话状态新增 `memeFailures`。侧路模型客户端在 HTTP 失败时读取至多 2 KiB 的错误响应，只保留服务商错误码作为 `cause`（如 `provider_1301`），不保留其它文字。SECURITY_BASELINE 同步。
+
+验证。类型检查通过；`agentSimulationSidePaths` 与 `agentSimulationModels` 各 11/11，相关 23 个套件 0 失败。发布包由 `3cedeb4` 的独立干净检出构建，877 个文件与提交一致。暂存目录 `/opt/bl-chat-agent/staging/meme-retry-20261130.vaMPSo`，基线 `e2b01e1`，脚本由上一次发布做文本替换；验证清单加入 `agentPersonExtractor`，服务器运行 1,037 项全部通过。推送后 CI #246 两个作业仍失败，未能读取日志。
+
+同日线上事件（与发布无关）。06:11:41 QQ 将机器人账号置为离线，NapCat 快速登录失败（ErrCode 3）后等待扫码；其间机器人收发均停，掉线告警因同一连接不可用而重试 476 次。14:25:45 扫码确认，14:25:51 `onebot_recovery succeeded`，积压的告警于 14:25:57 送达。告警目前只有 QQ 主人一条通道，QQ 离线时无法送达。
+
+部署（2026-12-01 14:49，北京时间）。`cutover.sh` 于 14:49:28 停服并切换，14:49:41 就绪（`qq-main` ready，配置 loaded 与 stored 一致，前端哈希一致，QQ 主人告警有效），中断约 13 秒。观察至 14:52：入站 12 条、回合 2 个，无失败、无告警。本次不迁移数据，未做备份。回滚方式：停服后把 `current` 指回 `releases/e2b01e1fa20b451cdfc146bda60f88325578bfcd` 再启动。
