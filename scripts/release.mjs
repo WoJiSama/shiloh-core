@@ -8,7 +8,6 @@ const protectedRoots = new Set(['.git', 'node_modules', 'config', 'data', 'datab
 export function selectRuntimeFiles(tracked) {
   return tracked.filter(name =>
     (!/^(?:tests|docs|src|\.github)\//.test(name) || name.startsWith('docs/dice-rules/')) &&
-    !['task_plan.md', 'progress.md', 'findings.md'].includes(name) &&
     !name.startsWith('console/frontend/') && !protectedRoots.has(name.split('/')[0]))
 }
 export function safePath(base, relative) {

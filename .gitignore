@@ -30,3 +30,4 @@ console/frontend/.vite/
 /.test-build/
 /.build-*/
 /.release/
+/.soup_batch_tmp/
