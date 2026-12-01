@@ -76,10 +76,11 @@ export function parseAgentDiagnosticDetails(value: unknown): Readonly<AgentDiagn
     'dispatchTurnPending', 'dispatchTurnMs', 'loopActiveMs', 'configReadCount', 'configReadMs', 'timeoutOverrunMs', 'requestBytes', 'estimatedInputTokens', 'inputTokens',
     'compactedToolResults', 'savedToolResultBytes', 'contextPurpose', 'contextModel', 'contextRoute', 'contextRound', 'repeatedContextReads', 'inputLimitTokens', 'outputReserveTokens', 'trimmedContextMessages',
     'savedContextBytes', 'systemBytes', 'toolSchemaBytes', 'cachedInputTokens', 'pricedCostMicroCny', 'outputTokens', 'reasoningTokens', 'requestedSeq', 'firstUnseenSeq', 'bytesWritten', 'bytesExpected',
-    'retiredRecords', 'remainingRecords', 'narrowedProposals'])
+    'retiredRecords', 'remainingRecords', 'narrowedProposals', 'actualShape'])
   for (const key of ['step', 'cause', 'field', 'rule', 'causeEventId', 'slowestCompletedStep']) if (row[key] !== undefined) token(row[key])
   for (const key of ['contextPurpose', 'contextModel', 'contextRoute']) if (row[key] !== undefined &&
       (typeof row[key] !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,119}$/u.test(row[key]))) throw failure()
+  if (row.actualShape !== undefined && (typeof row.actualShape !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_.{}]{0,118}$/u.test(row.actualShape))) throw failure()
   for (const key of ['limit', 'retryInMs', 'attempt', 'maxAttempts', 'queueMs', 'stepMs', 'slowestCompletedStepMs',
     'dispatchTurnMs', 'loopActiveMs', 'configReadCount', 'configReadMs', 'timeoutOverrunMs', 'requestBytes', 'estimatedInputTokens', 'inputTokens',
     'compactedToolResults', 'savedToolResultBytes', 'contextRound', 'repeatedContextReads', 'inputLimitTokens', 'outputReserveTokens', 'trimmedContextMessages', 'savedContextBytes', 'systemBytes', 'toolSchemaBytes',

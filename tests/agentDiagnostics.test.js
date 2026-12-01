@@ -247,3 +247,17 @@ test('the closed detail schema keeps the retention and narrowing counts and stil
   assert.throws(() => parseAgentDiagnosticDetails({ arbitraryCount: 1 }))
   assert.throws(() => parseAgentDiagnosticDetails({ narrowedProposals: -1 }))
 })
+
+test('the detail schema keeps the key names of an unexpected argument and refuses anything that is not a shape', async () => {
+  const { parseAgentDiagnosticDetails } = await load('modules/runtime/infrastructure/agentOperationJournal.js')
+  const rows = [], lines = [], d = createAgentDiagnostics({ sink: { async append(event) { rows.push(event); return true } },
+    logger: { info() {}, warn() {}, error(line) { lines.push(line) } } })
+  d.emit({ stage: 'tool', operation: 'simFinishTurn', outcome: 'failed', code: 'tool_schema_invalid',
+    details: { field: 'messages.items', actualShape: 'data{text}.type' } })
+  await d.flush()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(rows.map(event => event.details), [{ field: 'messages.items', actualShape: 'data{text}.type' }])
+  assert.match(lines.join('\n'), /actualShape=data\{text\}\.type/u)
+  assert.deepEqual({ ...parseAgentDiagnosticDetails({ actualShape: 'array_2_object' }) }, { actualShape: 'array_2_object' })
+  for (const shape of ['', 'a b', 'text:PRIVATE VALUE', 'a'.repeat(120), 42, '{']) assert.throws(() => parseAgentDiagnosticDetails({ actualShape: shape }))
+})

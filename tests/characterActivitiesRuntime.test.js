@@ -5,6 +5,8 @@ import { createDefaultSimSession } from '../dist/backend/modules/simulation/doma
 import { addCharacterMemory, characterKey, createCharacterGoal, createEmptyCharacterState } from '../dist/backend/modules/simulation/domain/characterState.js'
 import { createCharacterStore } from '../dist/backend/modules/simulation/infrastructure/characterStore.js'
 import { CognitionProposalError } from '../dist/backend/modules/memory/domain/cognitionSelf.js'
+import { CognitionCapacityError } from '../dist/backend/modules/memory/domain/cognitionState.js'
+import { annotateAgentError } from '../dist/backend/modules/runtime/infrastructure/agentDiagnostics.js'
 import { createCharacterSharedSelf } from '../dist/backend/modules/simulation/infrastructure/characterSharedSelf.js'
 import { decodeQqIncomingMessage } from '../dist/backend/adapters/qqMessage.js'
 
@@ -390,6 +392,28 @@ test('background cognition validation reports the rejected field and evidence ru
   assert.equal(event.code, 'cognition_proposal_evidence_invalid')
   assert.deepEqual(event.details, { step: 'cognition_evidence_validation', field: 'proposals.epistemic', rule: 'cognition_successful_receipt', result: 'not_saved' })
   assert.equal(h.sent.length, 0)
+})
+
+test('a background failure names its cause token and keeps the error text out of the report', async t => {
+  for (const [thrown, details] of [
+    [annotateAgentError(new Error('PRIVATE-ERROR-TEXT'), { cause: 'cognition_model_call_failed' }),
+      { step: 'provider_request', cause: 'cognition_model_call_failed' }],
+    [new CognitionCapacityError('sources', 4000), { step: 'provider_request', cause: 'cognition_capacity_exhausted' }],
+    [new Error('PRIVATE-ERROR-TEXT'), { step: 'provider_request' }],
+  ]) {
+    const events = []
+    const h = fixture({ diagnostics: { emit: event => events.push(event), traceId: () => 'reflection-test' }, async reflectCharacter() { throw thrown } })
+    t.after(() => h.runtime.stop())
+    await h.memory('source-a', '我喜欢探索')
+    await h.memory('source-b', '我喜欢有线索的谜题')
+    h.clock.value = (await h.runtime.describeGroup(GROUP)).activities.reflection.nextRunAt
+    await h.runtime.sweepOnce()
+    const failures = events.filter(event => event.operation === 'simulation_character_background' && event.outcome === 'failed')
+    assert.deepEqual(failures.map(event => [event.code, event.details]), [['character_background_reflection_failed', details]])
+    assert.equal(failures[0].error, thrown)
+    assert.doesNotMatch(JSON.stringify(failures[0].details), /PRIVATE-ERROR-TEXT/u)
+    assert.equal(h.sent.length, 0)
+  }
 })
 
 test('共享只投影已批自我偏好；模型等待时撤销会拦截迟到发送并防止旧历史复活', async () => {

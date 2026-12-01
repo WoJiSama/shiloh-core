@@ -30,15 +30,15 @@ function evidence(state: CognitionState, ids: readonly string[]) {
     const id = queue[index]!
     if (visited.has(id)) continue
     visited.add(id)
-    if (visited.size > 256) throw new Error('认知证据展开超过上限')
+    if (visited.size > 256) throw annotateAgentError(new Error('认知证据展开超过上限'), { cause: 'cognition_evidence_limit' })
     const source = sources.get(id), node = nodes.get(id)
     if (source) {
-      if (source.status !== 'active') throw new Error('认知来源已撤销')
+      if (source.status !== 'active') throw annotateAgentError(new Error('认知来源已撤销'), { cause: 'cognition_source_revoked' })
       result.push(source)
     } else if (node) {
-      if (node.status === 'invalid') throw new Error('认知节点已改变')
+      if (node.status === 'invalid') throw annotateAgentError(new Error('认知节点已改变'), { cause: 'cognition_node_changed' })
       queue.push(...node.sourceIds)
-    } else throw new Error('认知证据缺失')
+    } else throw annotateAgentError(new Error('认知证据缺失'), { cause: 'cognition_evidence_missing' })
     for (const link of state.links) if (link.to === id && cognitionLinkIsDependency(link, nodes)) queue.push(link.from, ...link.sourceIds)
   }
   return { sources: result, nodes: state.nodes.filter(node => visited.has(node.id)), ids: visited }
@@ -94,16 +94,16 @@ export function createAgentCognition(ports: {
     },
     async propose(agentId, conversation, proposals, guard) {
       const snapshot = await store.read(agentId), sourceIds = [...new Set(proposals.flatMap(proposal => [...proposal.sourceIds, ...(proposal.targetId ? [proposal.targetId] : [])]))]
-      if (!await allowed(snapshot, sourceIds, guard) || proposals.some(proposal => ports.allowsText?.(proposal.content) === false)) throw new Error('认知提案来源不可用')
+      if (!await allowed(snapshot, sourceIds, guard) || proposals.some(proposal => ports.allowsText?.(proposal.content) === false)) throw annotateAgentError(new Error('认知提案来源不可用'), { cause: 'cognition_proposal_source_unavailable' })
       const stamp = fingerprint(snapshot, evidence(snapshot, sourceIds).ids)
       const originalSources = evidence(snapshot, sourceIds).sources
       const admitted = { ...guard, ensureCurrent: async () => {
         await check(guard)
         const fresh = await store.read(agentId)
-        if (fresh.privacyRevision !== snapshot.privacyRevision || originalSources.some(source => JSON.stringify(fresh.sources.find(item => item.id === source.id)) !== JSON.stringify(source)) || !await allowed(fresh, sourceIds, guard)) throw new Error('认知提案来源已改变')
+        if (fresh.privacyRevision !== snapshot.privacyRevision || originalSources.some(source => JSON.stringify(fresh.sources.find(item => item.id === source.id)) !== JSON.stringify(source)) || !await allowed(fresh, sourceIds, guard)) throw annotateAgentError(new Error('认知提案来源已改变'), { cause: 'cognition_proposal_source_changed' })
       } }
       await store.update(agentId, state => {
-        if (fingerprint(state, evidence(state, sourceIds).ids) !== stamp) throw new Error('认知提案快照已改变')
+        if (fingerprint(state, evidence(state, sourceIds).ids) !== stamp) throw annotateAgentError(new Error('认知提案快照已改变'), { cause: 'cognition_proposal_snapshot_changed' })
         return applyCognitionProposals(state, conversation, proposals, now())
       }, admitted)
     },
@@ -143,7 +143,7 @@ export function createAgentCognition(ports: {
       const consolidationGuard: CognitionGuard = { ...guard, ensureCurrent: async signal => {
         await check(guard)
         const authority = proofGuard(guard, signal)
-        for (const node of usedNodes) if (!await allowed(proofState, [node.id], authority)) throw new Error('认知整理的当前条目已不可用')
+        for (const node of usedNodes) if (!await allowed(proofState, [node.id], authority)) throw annotateAgentError(new Error('认知整理的当前条目已不可用'), { cause: 'cognition_entry_unavailable' })
         await check(guard)
       } }
       const consolidation = createCognitionConsolidation({ store,
@@ -155,7 +155,7 @@ export function createAgentCognition(ports: {
           await check(modelGuard)
           const proposals = await model({ sources: input.sources, current: currentNodes }, modelGuard)
           await check(modelGuard)
-          if (proposals.some(proposal => ports.allowsText?.(proposal.content) === false)) throw new Error('认知整理内容不可用')
+          if (proposals.some(proposal => ports.allowsText?.(proposal.content) === false)) throw annotateAgentError(new Error('认知整理内容不可用'), { cause: 'cognition_content_unavailable' })
           for (const proposal of proposals) if (proposal.targetId && !currentNodes.some(node => node.id === proposal.targetId))
             throw new CognitionProposalError('cognition_proposal_evidence_invalid', 'proposals.targetId', 'cognition_target_current')
           return proposals

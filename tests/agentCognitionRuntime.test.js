@@ -301,6 +301,21 @@ test('experience, interest, goal and actual outcome consolidate into a revocable
   })
 })
 
+test('a refused consolidation names its fixed cause without relying on the error text', async () => {
+  const { agentErrorDetails } = await load('modules/runtime/infrastructure/agentDiagnostics.js')
+  const f = fixture()
+  const rows = [source('cause-source-a'), source('cause-source-b')]
+  await f.cognition.record(rows, guard())
+  f.control.blockedText = 'PRIVATE-BLOCKED-CONTENT'
+  await assert.rejects(f.cognition.consolidate(agentId, a, guard(), async () => [
+    proposal('blocked-proposal', rows, { content: 'PRIVATE-BLOCKED-CONTENT' }),
+  ]), error => {
+    assert.equal(error.message, '认知整理内容不可用')
+    assert.equal(agentErrorDetails(error)?.cause, 'cognition_content_unavailable')
+    return true
+  })
+})
+
 test('a consolidation checkpoint checks each batch source without repeating all projected node checks per source', async () => {
   const f = fixture()
   const rows = Array.from({ length: 28 }, (_, index) => source('consolidation-source-' + index))

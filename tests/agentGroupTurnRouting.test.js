@@ -173,8 +173,11 @@ test('a join turn rejects excess finish messages before saving and accepts a cor
   assert.equal(events.filter(row => row.operation === 'simFinishTurn' && row.outcome === 'started').length, 1)
   assert.equal(events.filter(row => row.operation === 'simSendMessage' && row.outcome === 'started').length, 1)
   const failure = events.find(row => row.operation === 'simFinishTurn' && row.code === 'sim_send_join_limit')
+  // The model was told and corrected the call: the refusal is a scheduled retry, not a report, and nothing follows it.
   assert.deepEqual(failure?.details, { attempt: 1, step: 'send_route', field: 'messages', rule: 'maxItems', limit: 1,
-    dispatched: false, result: 'not_dispatched' })
+    dispatched: false, result: 'retry_scheduled', maxAttempts: failure?.details.maxAttempts })
+  assert.ok(failure.details.maxAttempts > 1)
+  assert.equal(events.filter(row => row.code === 'sim_send_join_limit').length, 1)
 })
 
 test('a delayed refusal from the gate keeps a later direct message queued', async t => {

@@ -20,6 +20,8 @@ export interface AgentDiagnosticDetails {
   readonly expectedType?: AgentDiagnosticValueType
   readonly actualType?: AgentDiagnosticValueType
   readonly limit?: number
+  /** Key names of an unexpected object argument, without any value. */
+  readonly actualShape?: string
   readonly nativeCode?: number
   readonly dispatched?: boolean
   readonly result?: AgentDiagnosticResult

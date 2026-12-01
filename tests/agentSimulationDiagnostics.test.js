@@ -783,7 +783,7 @@ test('identical successful page evidence keeps a single body and both original a
   assert.equal(h.events.length, 2)
 })
 
-test('finish preflight reports fixed rejection reasons to QQ and allows a corrected call', async t => {
+test('a refused finish call is explained to the model, corrected quietly and described without its content', async t => {
   const params = { choice: 'chat', reason: '群聊收尾', messages: ['修改后成功发送'] }
   const invalidJson = toolCall('simFinishTurn', params)
   invalidJson.function.arguments = '{"reason":'
@@ -835,18 +835,54 @@ test('finish preflight reports fixed rejection reasons to QQ and allows a correc
       assert.ok(JSON.stringify(h.sent[0]).includes(params.messages[0]))
       const finishRows = rows.filter(row => row.operation === 'simFinishTurn')
       assert.deepEqual(finishRows.map(row => [row.outcome, row.code]), [['failed', code], ['started', undefined], ['succeeded', 'completed']])
-      if (field) assert.deepEqual([finishRows[0].details.field, finishRows[0].details.rule, finishRows[0].details.result], [field, rule, 'not_dispatched'])
+      const refusal = finishRows[0]
+      if (field) assert.deepEqual([refusal.details.field, refusal.details.rule], [field, rule])
+      if (code === 'finish_read_range_invalid') assert.equal(refusal.details.limit, 0)
+      // A message written as an object leaves its key names only.
+      assert.equal(refusal.details.actualShape, field === 'messages.items' ? 'text' : undefined)
       const text = batches.map(formatQqOwnerAlerts).join('\n')
-      assert.match(text, cause)
-      if (code === 'finish_read_range_invalid') {
-        assert.equal(finishRows[0].details.limit, 0)
-        assert.match(text, /提交的已读序号 999.*最早未展示序号 1/u)
+      if (code === 'tool_content_blocked') {
+        // Host-forbidden content is reported at once: the model must not try to send it again.
+        assert.equal(refusal.details.result, 'not_dispatched')
+        assert.match(text, cause)
+        assert.ok(text.includes(`错误码 ${code}`))
+        assert.ok(text.includes(`追踪编号 ${refusal.traceId}`))
+      } else {
+        // The model was told why and corrected the call, so the QQ owner is not told.
+        assert.equal(refusal.details.result, 'retry_scheduled')
+        assert.equal(refusal.details.attempt, 1); assert.ok(refusal.details.maxAttempts > 1)
+        assert.deepEqual(batches, [])
       }
-      assert.ok(text.includes(`错误码 ${code}`))
-      assert.ok(text.includes(`追踪编号 ${finishRows[0].traceId}`))
       assert.doesNotMatch(JSON.stringify({ rows, batches, text }), /fixture-private-value|PRIVATE-SHAPE-CONTENT|这一段正文在工具参数外|修改后成功发送/u)
     })
   }
+})
+
+test('a refusal the model never corrects is reported once when the turn ends', async t => {
+  const rows = [], batches = []
+  const alerts = createAgentFailureAlerts({ channel: 'qq', logger: { error() {} },
+    async deliver(batch) { batches.push(batch); return { state: 'confirmed' } } })
+  const diagnostics = createAgentDiagnostics({ sink: { async append(row) { rows.push(row); return true } },
+    logger: { info() {}, warn() {}, error() {} }, onFailure: alerts.report })
+  const h = fixture({ diagnostics, logger: diagnostics.logger,
+    script: (_request, index) => index === 0
+      ? tools(toolCall('simFinishTurn', { choice: 'chat', reason: '群聊收尾', messages: [{ text: 'PRIVATE-SHAPE-CONTENT' }] })) : quiet() })
+  t.after(async () => { h.runtime.stop(); await diagnostics.flush(); await alerts.close() })
+  await h.ingest()
+  await settled(h, 2)
+  await diagnostics.flush()
+  await alerts.close()
+  assert.equal(h.sent.length, 0)
+  const refusals = rows.filter(row => row.operation === 'simFinishTurn' && row.outcome === 'failed')
+  assert.deepEqual(refusals.map(row => [row.code, row.details.field, row.details.actualShape, row.details.result]), [
+    ['tool_schema_invalid', 'messages.items', 'text', 'retry_scheduled'],
+    ['tool_schema_invalid', 'messages.items', 'text', 'retry_exhausted']])
+  assert.deepEqual([refusals[1].details.attempt, refusals[1].details.maxAttempts], [2, 8])
+  const text = batches.map(formatQqOwnerAlerts).join('\n')
+  assert.match(text, /要求 字符串，收到 对象/u)
+  assert.ok(text.includes('错误码 tool_schema_invalid'))
+  assert.ok(text.includes(`追踪编号 ${refusals[1].traceId}`))
+  assert.doesNotMatch(JSON.stringify({ rows, batches, text }), /PRIVATE-SHAPE-CONTENT|群聊收尾/u)
 })
 
 test('finish accepts the serialized string array on the first call and sends only its text', async t => {
@@ -938,7 +974,8 @@ test('simSendMessage reports unsupported objects and can unwrap a plain text mes
   await h.ingest()
   await settled(h, 3)
   const failed = diagnostics.events.find(row => row.operation === 'simSendMessage' && row.code === 'tool_schema_invalid')
-  assert.deepEqual(failed.details, { field: 'messages.items', rule: 'type', expectedType: 'string', actualType: 'object', result: 'not_dispatched', attempt: 1 })
+  assert.deepEqual(failed.details, { field: 'messages.items', rule: 'type', expectedType: 'string', actualType: 'object', actualShape: 'atUserIds.text',
+    result: 'retry_scheduled', attempt: 1, maxAttempts: 8 })
   assert.doesNotMatch(JSON.stringify(failed), /PRIVATE-TOOL-VALUE/u)
   assert.match(h.calls[1].messages.find(row => row.role === 'tool').content, /"messages":\["你好"\]/u)
   assert.equal(h.sent.length, 1)
@@ -1003,7 +1040,9 @@ test('failed closing validation or review cannot be bypassed by a later failure 
     t.after(() => h.runtime.stop()); await h.ingest(); await settled(h, 2)
     assert.equal(h.calls.length, 2, mode); assert.equal(h.sent.length, 0, mode)
     assert.ok(diagnostics.events.some(row => row.operation === 'simulation_failure_notice' && row.code === 'notice_not_authorized'))
-    assert.equal(diagnostics.events.filter(row => row.stage === 'tool' && row.operation === 'simFinishTurn' && row.outcome === 'failed').length, 1, mode)
+    // A refused closing that is never corrected is recorded as a scheduled retry and once more as the final report.
+    const refused = diagnostics.events.filter(row => row.stage === 'tool' && row.operation === 'simFinishTurn' && row.outcome === 'failed')
+    assert.deepEqual(refused.map(row => row.details?.result), mode === 'parameters' ? ['retry_scheduled', 'retry_exhausted'] : [undefined])
   }
 })
 

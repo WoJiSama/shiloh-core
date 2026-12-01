@@ -15,6 +15,7 @@ import type { ConversationTopicRecall } from '../../../contracts/conversationTop
 import type { CognitionConsolidator, CognitionGuard, CognitionRecall, CognitionTurnProjection } from '../../../contracts/agentCognition.js'
 import { prepareCognitionModel } from '../../memory/infrastructure/cognitionConsolidation.js'
 import { CognitionProposalError } from '../../memory/domain/cognitionSelf.js'
+import { CognitionCapacityError } from '../../memory/domain/cognitionState.js'
 import type { AgentFileBytes, AgentFileListing, AgentFileRequest, ConversationFileCatalog, ConversationFileEntry, ConversationFileReadOptions, FileReadGuard, MessageFileReadOptions } from '../../../contracts/agentFiles.js'
 import type { AgentFileUpload, FileDeliveryReceipt } from '../../../contracts/agentFileDelivery.js'
 import type { AgentMessageVideo, AgentVideoInput, MessageVideoReadOptions } from '../../../contracts/agentVideo.js'
@@ -135,6 +136,22 @@ const FORWARD_READ_ERROR = '无法确认原群消息或转发已不可用'
 const WAKE_GATE_BYPASS_KINDS = new Set<SimWakeReason['kind']>([...AT_ONLY_WAKE_KINDS, 'nameMention', 'session', 'characterGoal'])
 /** A meme batch that fails this many times in a row is left behind so that later chat is still read. */
 const MEME_EXTRACT_MAX_ATTEMPTS = 3
+/** Refusals that tell the model what was wrong with its call; it may still correct the call in a later round. */
+const CORRECTABLE_TOOL_REJECTIONS = new Set(['tool_arguments_invalid', 'tool_schema_invalid', 'finish_messages_missing', 'finish_read_range_invalid',
+  'finish_reply_reference_invalid', 'finish_social_memory_requires_remember', 'sim_send_join_limit', 'sim_send_follow_up_limit',
+  'sim_send_join_reply', 'sim_send_join_mentions', 'sim_send_continuation_reply'])
+/** Key names of an unexpected object argument and never its values: enough to tell which shape the model sent. */
+function argumentShape(value: unknown): string | undefined {
+  const name = (key: string) => key.replace(/[^A-Za-z0-9_-]/gu, '_').slice(0, 24) || '_'
+  if (Array.isArray(value)) return `array_${value.length}_${value.length ? typeof value[0] : 'empty'}`
+  if (value === null || typeof value !== 'object') return undefined
+  const shape = Object.keys(value).sort().slice(0, 8).map(key => {
+    const child = (value as Record<string, unknown>)[key]
+    return child !== null && typeof child === 'object' && !Array.isArray(child)
+      ? `${name(key)}{${Object.keys(child).sort().slice(0, 6).map(name).join('.')}}` : name(key)
+  }).join('.')
+  return shape ? shape.slice(0, 119) : 'object'
+}
 
 interface NudgeIngressOptions extends MessageActionOptions {
   binding?: AgentBindingSnapshot
@@ -3646,7 +3663,13 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
           ['chatHistoryTool', 'excelWorkbookTool', 'simSendMessage', 'simGetState', 'simGetUnreadMessages', 'simGetRecentMessages', 'simGetMessageDetail', 'simMarkRead'].includes(tool.name)
         const executeTool = async (tool: AbstractTool, args: Record<string, unknown> | undefined, observed?: SimulationToolObservation, textOutsideTool = false,
           offered?: { names: ReadonlySet<string>; finish?: ToolParameters }) => {
-          const reject = (code: string, reply: string, error?: unknown, details?: AgentDiagnosticDetails) => rejectToolCall(tool.name, code, reply, observed, error, details)
+          const reject = (code: string, reply: string, error?: unknown, details?: AgentDiagnosticDetails) => {
+          // A refusal that explains the mistake may still be corrected in a later round; an uncorrected one reports at the end.
+          const retryable = !!observed && CORRECTABLE_TOOL_REJECTIONS.has(code) && rounds < cfg.turn.maxToolRounds
+          if (retryable) pendingRejection = { name: tool.name, code, details, round: rounds }
+          return rejectToolCall(tool.name, code, reply, observed, error,
+            retryable ? { ...details, result: 'retry_scheduled', maxAttempts: cfg.turn.maxToolRounds } : details)
+        }
           const executionUnavailable = (error: unknown) => reject('tool_execution_guard_failed', safeToolErrorText(tool.name, error), error)
           const resultUnavailable = (error: unknown) => reject('tool_result_guard_failed', safeToolErrorText(tool.name, error), error, { result: 'discarded' })
           if (turnClosed) return reject('tool_turn_closed', 'error: 回合已结束，未执行')
@@ -3710,8 +3733,9 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
                 const messages = normalizeMessageTextsInput(args.messages)
                 const array = Array.isArray(messages)
                 const rejected = array ? messages.find(value => typeof value !== 'string') : messages
+                const shape = argumentShape(rejected)
                 details = { ...issue, field: array ? 'messages.items' : 'messages', expectedType: array ? 'string' : 'array',
-                  actualType: diagnosticValueType(rejected) }
+                  actualType: diagnosticValueType(rejected), ...(shape === undefined ? {} : { actualShape: shape }) }
                 repair = tool === finishTool
                   ? ` ${FINISH_CHOICE_GUIDANCE}`
                   : ' 请把消息正文写成字符串数组，例如 {"continuation":"chat","messages":["你好"]}。'
@@ -3907,6 +3931,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
         }
         type RawToolCall = NonNullable<SimHistoryMessage['tool_calls']>[number]
         let rounds = 0
+        let pendingRejection: { name: string; code: string; details: AgentDiagnosticDetails | undefined; round: number } | undefined
         let failureStage: 'model' | 'tool' | 'runtime' | undefined
         let responseAuthorizationFailed = false
         // 用户对话/正式托付的未外发文本兜底：自主回合的最终文本只留在内部历史。
@@ -4203,6 +4228,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
             if (earlier) readContext.note(history.length, rounds, projected.content, earlier, String(callRecord.id || ''))
             if (observed.receipt && !ephemeralRead) sourceResults.set(observed.receipt.evidenceRef, { toolName: name, ...projected })
             appendToolReply(String(callRecord.id || ''), name, projected.content)
+            if (pendingRejection?.name === name && !resultText.startsWith('error:') && !projected.content.startsWith('error:')) pendingRejection = undefined
             if (managementTerminal || qqActionTerminal) { turnClosed = true; decision = 'silent'; break }
             if (resultText.startsWith('error:') || projected.content.startsWith('error:')) {
               executionError = '回合包含未完成的工具操作'; failureStage = 'tool'
@@ -4219,6 +4245,11 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
           failureStage ??= 'runtime'
           if (!executionError) executionError = '回合执行轮次已用尽，尚未完成收尾'
           diagnose({ stage: 'runtime', operation: 'simulation_turn', outcome: 'failed', code: 'tool_budget_exhausted' })
+        }
+        if (pendingRejection && !responseAuthorizationFailed) {
+          diagnose({ stage: 'tool', operation: toolOperation(pendingRejection.name), outcome: 'failed', code: pendingRejection.code,
+            details: { ...pendingRejection.details, result: 'retry_exhausted', attempt: rounds, maxAttempts: cfg.turn.maxToolRounds } })
+          pendingRejection = undefined
         }
         if (failureStage && !responseAuthorizationFailed && !turnClosed) {
           const failureCurrent = async () => {
@@ -4965,10 +4996,14 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
         step: error.code === 'cognition_proposal_evidence_invalid' ? 'cognition_evidence_validation' : 'response_validation',
         field: error.field, rule: error.rule, result: 'not_saved' as const, ...(error.limit === undefined ? {} : { limit: error.limit }),
       } : undefined
+      // Why it failed is a fixed token, never the error text: the store, the proposal checks and the model call each name theirs.
+      const failureCause = revoked || error instanceof CognitionProposalError ? undefined : error instanceof CognitionCapacityError ? 'cognition_capacity_exhausted'
+        : agentErrorDetails(error)?.cause ?? (error instanceof SyntaxError ? 'response_json_invalid' : undefined)
       const diagnostic = { stage: 'runtime', operation: 'simulation_character_background', outcome: revoked ? 'cancelled' : 'failed',
         code: revoked ? 'character_background_revoked' : timedOut ? 'character_background_timeout' :
           error instanceof CognitionProposalError ? error.code : `character_background_${phase}_failed`,
-        durationMs: now() - started, ...(revoked ? {} : { error }), ...(proposalIssue ? { details: proposalIssue } : step ? { details: { step } } : {}),
+        durationMs: now() - started, ...(revoked ? {} : { error }),
+        ...(proposalIssue ? { details: proposalIssue } : step || failureCause ? { details: { ...(step ? { step } : {}), ...(failureCause ? { cause: failureCause } : {}) } } : {}),
       } satisfies Parameters<AgentDiagnostics['emit']>[0]
       try {
         if (!revoked && ports.diagnostics?.emitFailure) ports.diagnostics.emitFailure(diagnostic)
@@ -5061,7 +5096,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
               await store.save(groupId, state)
               ports.recordTokens?.({ scope: groupId, stage: 'cognition-consolidation', model: String(response.model || ''), usage })
               await ensureSources()
-              if (response.error || signal.aborted) throw new Error('认知整理模型调用失败')
+              if (response.error || signal.aborted) throw annotateAgentError(new Error('认知整理模型调用失败'), { cause: 'cognition_model_call_failed', step: 'provider_request' })
               const reply = response.choices?.[0], content = reply?.message?.content
               if (reply?.finish_reason === 'length') throw new CognitionProposalError('cognition_proposal_json_invalid', 'proposals', 'cognition_output_truncated', 1600)
               if (typeof content !== 'string' || !content.trim()) throw new CognitionProposalError('cognition_proposal_schema_invalid', 'proposals', 'required')
