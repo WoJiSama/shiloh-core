@@ -1,7 +1,7 @@
 import type { AgentBindingSnapshot } from '../../../contracts/agentBinding.js'
 import { configuredConversationKey } from './conversationIdentity.js'
 
-export interface ForbiddenConfig { words?: unknown[]; enabled?: boolean; blockOutput?: boolean }
+export interface ForbiddenConfig { words?: unknown[]; enabled?: boolean; blockOutput?: boolean; replyText?: string }
 export interface ForbiddenEvent {
   group_id?: unknown
   user_id?: unknown

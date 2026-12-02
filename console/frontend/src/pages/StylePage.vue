@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { NAlert, NButton, NDataTable, NTabPane, NTabs, NTag, type DataTableColumns } from 'naive-ui'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { NAlert, NButton, NDataTable, NSelect, NTabPane, NTabs, NTag, type DataTableColumns } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
 import PageState from '../components/PageState.vue'
 import { api } from '../lib/api'
-import { namedId, scopedConversationLabel } from '../lib/workspaceNames'
+import { conversationLabel, namedId, scopedConversationLabel } from '../lib/workspaceNames'
+import { capability, workspace } from '../lib/workspace'
 
 interface RuleRow { key: string; label: string; rule: string; confidence: number }
 interface WordRow { word: string; count: number }
@@ -31,6 +32,36 @@ const overview = ref<StyleOverview | null>(null)
 const loading = ref(false)
 const error = ref('')
 const acting = ref('')
+const liveGroups = computed(() => workspace.data.value?.agents.flatMap(agent => agent.conversations)
+  .filter(row => capability('style.live-read', row.scopeKey).status === 'available') ?? [])
+const liveChoices = computed(() => liveGroups.value.map(row => ({ value: row.scopeKey, label: conversationLabel(row) })))
+const liveScope = ref('')
+const liveGroup = computed(() => liveGroups.value.find(row => row.scopeKey === liveScope.value))
+const liveState = ref<{ enabled: boolean; words: WordRow[]; directions: string[]; samples: number; feedbackCount: number }>()
+const canEditLive = computed(() => !!liveGroup.value && capability('style.live-write', liveGroup.value.scopeKey).status === 'available')
+const livePath = (row: NonNullable<typeof liveGroup.value>) => '/api/groups/' + encodeURIComponent(row.binding.target.id) + '/style'
+const liveBinding = (row: NonNullable<typeof liveGroup.value>) => ({ scopeKey: row.scopeKey, bindingToken: row.bindingToken })
+async function loadLive() {
+  const row = liveGroup.value
+  if (!row) return
+  try {
+    const result = await api<NonNullable<typeof liveState.value>>(livePath(row) + '?' + new URLSearchParams(liveBinding(row)))
+    if (row.scopeKey === liveScope.value) liveState.value = result
+  } catch (cause) { error.value = (cause as Error).message }
+}
+async function editLive(change: { enabled: boolean } | { word: string }) {
+  const row = liveGroup.value
+  if (!row || !canEditLive.value || acting.value) return
+  acting.value = 'live'
+  error.value = ''
+  try {
+    await api(livePath(row), { method: 'POST', body: JSON.stringify({ ...liveBinding(row), ...change }) })
+    await loadLive()
+  } catch (cause) { error.value = (cause as Error).message }
+  finally { acting.value = '' }
+}
+watch(liveChoices, rows => { if (!rows.some(row => row.value === liveScope.value)) liveScope.value = rows[0]?.value ?? '' }, { immediate: true })
+watch(liveScope, () => { liveState.value = undefined; void loadLive() }, { immediate: true })
 let timer: number | null = null
 
 async function load() {
@@ -125,6 +156,21 @@ import { h } from 'vue'
   <div class="page">
     <PageHeader title="风格学习" subtitle="表达学习系统学到了什么：全局策略规则（可修剪）与各群常用词（可屏蔽）" />
     <PageState :loading="loading && !overview" :error="error" @retry="load" />
+    <section v-if="liveChoices.length" class="card">
+      <h4>运行中的表达学习</h4>
+      <NSelect v-model:value="liveScope" :options="liveChoices" aria-label="表达学习群" />
+      <template v-if="liveState">
+        <p>可用样本 {{ liveState.samples }} 条 · 反馈 {{ liveState.feedbackCount }} 条</p>
+        <NButton v-if="canEditLive" size="small" :loading="acting === 'live'" @click="editLive({ enabled: !liveState.enabled })">
+          {{ liveState.enabled ? '暂停本群学习' : '开启本群学习' }}
+        </NButton>
+        <div v-for="row in liveState.words" :key="row.word" class="line">
+          {{ row.word }} × {{ row.count }}
+          <NButton v-if="canEditLive" size="tiny" quaternary :disabled="!!acting" @click="editLive({ word: row.word })">屏蔽</NButton>
+        </div>
+        <div v-for="direction in liveState.directions" :key="direction" class="line">{{ direction }}</div>
+      </template>
+    </section>
     <template v-if="overview">
       <NAlert v-if="overview.archive" type="info" style="margin-bottom: 12px">
         {{ overview.imported ? '已导入的旧版表达策略与群词库。这里的修剪和屏蔽适用于归档视图。' : '等待导入旧版表达学习资料。' }}

@@ -68,8 +68,10 @@ test('offline candidate preserves metadata and safety flags, clears embeddings, 
   }
   assert.equal(result.outputIndexSha256, sha(index)); assert.equal(result.provenanceSha256, sha(provenanceBytes))
   assert.deepEqual(JSON.parse(fs.readFileSync(f.options.receipt)), result)
-  for (const name of ['emoji-packs.ndjson', 'legacy-provenance.json']) assert.equal(fs.statSync(path.join(f.partition(), name)).mode & 0o777, 0o600)
-  assert.equal(fs.statSync(f.options.dataDir).mode & 0o777, 0o700)
+  if (process.platform !== 'win32') {
+    for (const name of ['emoji-packs.ndjson', 'legacy-provenance.json']) assert.equal(fs.statSync(path.join(f.partition(), name)).mode & 0o777, 0o600)
+    assert.equal(fs.statSync(f.options.dataDir).mode & 0o777, 0o700)
+  }
   assertNoTemporary(f)
 })
 
@@ -117,12 +119,18 @@ test('image symlinks and hardlinks are not read and unknown source text cannot e
   const linked = record(bytes, { source: 'private-source-body-fixture' }), hardlinked = record(other)
   const outside = path.join(f.directory, 'outside.png'), outsideHard = path.join(f.directory, 'outside-hard.png')
   fs.writeFileSync(outside, bytes); fs.writeFileSync(outsideHard, other)
-  fs.symlinkSync(outside, path.join(f.images, path.basename(linked.file)))
+  let symlink = true
+  try { fs.symlinkSync(outside, path.join(f.images, path.basename(linked.file))) }
+  catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+    symlink = false
+    t.diagnostic('File symlink privilege unavailable. Hardlink and provenance assertions still run.')
+  }
   fs.linkSync(outsideHard, path.join(f.images, path.basename(hardlinked.file)))
   fs.writeFileSync(path.join(f.images, 'free-path.txt'), 'private-extra-file-fixture')
   f.index([linked, hardlinked])
   const result = await migrateAgentEmoji(f.options)
-  assert.equal(result.counts.invalidFiles, 3); assert.equal(result.counts.invalidImages, 2)
+  assert.equal(result.counts.invalidFiles, symlink ? 3 : 2); assert.equal(result.counts.invalidImages, symlink ? 2 : 1)
   assert.equal(result.counts.copiedImages, 0)
   const provenance = fs.readFileSync(path.join(f.partition(), 'legacy-provenance.json'), 'utf8')
   assert.doesNotMatch(provenance, /private-source-body-fixture|private-extra-file-fixture/u)
@@ -136,13 +144,24 @@ test('index identity, path authority, and existing outputs are checked before wr
       const f = fixture(child), bytes = await png(40), row = record(bytes)
       f.index([row]); f.image(row, bytes)
       if (scenario === 'digest') f.options.indexSha256 = 'b'.repeat(64)
-      if (scenario === 'source-link') { const alias = path.join(f.directory, 'alias'); fs.symlinkSync(f.source, alias); f.options.source = alias }
+      if (scenario === 'source-link') {
+        const alias = path.join(f.directory, 'alias')
+        fs.symlinkSync(f.source, alias, process.platform === 'win32' ? 'junction' : 'dir')
+        f.options.source = alias
+      }
       if (scenario === 'index-link') {
         const original = path.join(f.directory, 'original.ndjson'); fs.renameSync(path.join(f.source, 'emoji-packs.ndjson'), original)
-        fs.symlinkSync(original, path.join(f.source, 'emoji-packs.ndjson'))
+        try { fs.symlinkSync(original, path.join(f.source, 'emoji-packs.ndjson')) }
+        catch (error) {
+          if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+          child.skip('File symlink privilege unavailable')
+          return
+        }
       }
       if (scenario === 'images-link') {
-        const original = path.join(f.directory, 'original-images'); fs.renameSync(f.images, original); fs.symlinkSync(original, f.images)
+        const original = path.join(f.directory, 'original-images')
+        fs.renameSync(f.images, original)
+        fs.symlinkSync(original, f.images, process.platform === 'win32' ? 'junction' : 'dir')
       }
       if (scenario === 'target') { fs.mkdirSync(f.options.dataDir); fs.writeFileSync(path.join(f.options.dataDir, 'untouched'), 'original') }
       if (scenario === 'receipt') fs.writeFileSync(f.options.receipt, 'original-receipt')
@@ -182,7 +201,7 @@ test('CLI runs from a source-free release layout and another cwd with sanitized 
     const destination = path.join(release, name); fs.mkdirSync(path.dirname(destination), { recursive: true }); fs.copyFileSync(path.join(root, name), destination)
   }
   fs.writeFileSync(path.join(release, 'package.json'), '{"type":"module"}')
-  fs.symlinkSync(path.join(root, 'node_modules'), path.join(release, 'node_modules'))
+  fs.symlinkSync(path.join(root, 'node_modules'), path.join(release, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
   const script = path.join(release, 'scripts/migrate-agent-emoji.mjs')
   const child = spawnSync(process.execPath, [script, ...cliArgs(f.options)], { cwd: f.directory, encoding: 'utf8' })
   assert.equal(child.status, 0, child.stderr); assert.equal(child.stderr, '')

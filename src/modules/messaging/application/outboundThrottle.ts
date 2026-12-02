@@ -8,47 +8,6 @@ interface Monitor { notifyCensorBlock?(botId:string,groupId:string,excerpt?:stri
 interface Logger { warn?(message:string):void;info?(message:string):void }
 interface ThrottlePorts { readUserSettings():unknown; getBotRoot(): { bots?: Record<string,Adapter> } | undefined; logger?: Logger; signalMonitor:Monitor;recordCode(botId:string,groupId:string,code:string):void;queuedDeliveryAllowed?():boolean }
 function record(value:unknown):Record<string,unknown> {return value&&typeof value==='object'?value as Record<string,unknown>:{} }
-export function createOutboundThrottleModule(ports:ThrottlePorts) {
-const { readUserSettings, recordCode } = ports
-const riskSignalMonitor=ports.signalMonitor
-// 出站风控闸门:在 OneBot sendApi 层对"发消息类动作"统一三道工序,
-// 对标豹骰(sealdice-core)与青骰(OlivaDiceCore)的行为防护:
-//   1. 内容审查(青骰路线,双级词表):拦截级词命中→整条丢弃(失败码 censored_dropped);
-//      替换级词命中→替换为脱敏符后照发(失败码 censor_hit)。仅处理文本,CQ 码/媒体段零影响
-//   2. 随机延迟(豹骰路线):每条消息发出前随机睡 [下限,上限] ms,模拟打字
-//   3. 令牌桶限速:群/私聊独立桶,排队超时丢弃(失败码 throttled_dropped)
-// 叠加风控信号感知:每次 send 响应喂给 riskSignalMonitor 识别疑似风控;
-// 低调模式期间(被判定疑似风控的号),延迟与令牌间隔自动加倍。
-// 非消息类 API(get_group_info/get_credentials 等)零影响直通。
-// 配置经控制台"风控管理"页保存,10 秒内热生效,无需重启。
-
-const SEND_ACTIONS = new Set([
-  "send_msg",
-  "send_group_msg",
-  "send_private_msg",
-  "send_group_forward_msg",
-  "send_private_forward_msg"
-])
-
-const SETTINGS_TTL_MS = 10_000
-const REPATCH_INTERVAL_MS = 30_000
-const ACQUIRE_POLL_MS = 50
-
-function isSendAction(action = "") {
-  return SEND_ACTIONS.has(String(action || ""))
-}
-
-function computeDelayMs({ delayMinMs = 0, delayMaxMs = 400 } = {}, random = Math.random) {
-  const min = Math.max(0, Number(delayMinMs) || 0)
-  const max = Math.max(min, Number(delayMaxMs) || 0)
-  if (max <= 0) return 0
-  return Math.round(min + random() * (max - min))
-}
-
-function sleep(ms:number) {
-  return new Promise(resolve => setTimeout(resolve, ms))
-}
-
 // ---------- 词表编译(普通词 + /正则/,与 forbiddenWords 同语法) ----------
 let wordListCache: {key:string;compiled:Words|null} = { key: "", compiled: null }
 
@@ -115,7 +74,7 @@ function replaceInText(text:unknown, { plains, regexes }:Words, mark:string) {
 // ---------- 文本提取与替换:兼容 CQ 字符串与 segment 数组,只动文本部分 ----------
 const CQ_SPLIT = /(\[[^\]]*CQ:[^\]]*\])/g
 
-function censorOutbound({ censorReplaceWords, censorBlockWords, censorMark }:CensorConfig, params:Params = {}) {
+export function censorOutbound({ censorReplaceWords, censorBlockWords, censorMark }:CensorConfig, params:Params = {}) {
   const message = params?.message
   if (message === undefined || message === null) return { dropped: false, replaced: 0, params }
   const blockList = compileWordList(censorBlockWords)
@@ -167,6 +126,70 @@ function censorOutbound({ censorReplaceWords, censorBlockWords, censorMark }:Cen
   }
   return { dropped: false, replaced, params: { ...params, message: nextMessage } }
 }
+
+/** Apply the same rules to flat OneBot messages and the text of each forwarded node. */
+export function reviewOneBotDelivery(config: CensorConfig, params: Readonly<Params>, allowsText: (text: string) => boolean) {
+  const nodes = Array.isArray(params.messages) ? params.messages : undefined
+  const messages: unknown[] = nodes ? nodes.map(node => record(record(node).data).content) : [params.message]
+  const allText = (items: readonly unknown[]) => items.flatMap(item => Array.isArray(item) ? item : [item]).flatMap(part => {
+    if (typeof part === 'string') return [part]
+    if (record(part).type !== 'text') return []
+    const text = record(record(part).data).text ?? record(part).text
+    return typeof text === 'string' ? [text] : []
+  })
+  const joined = (items: readonly unknown[]) => allText(items).join('\n')
+  const raw = joined(messages)
+  if (raw && (!allowsText(raw) || hitWord(raw, compileWordList(config.censorBlockWords)))) return undefined
+  const results = messages.map(message => censorOutbound(config, { message }))
+  if (results.some(result => result.dropped)) return undefined
+  if (!results.some(result => result.replaced)) return { ...params }
+  const updated = results.map(result => result.params.message)
+  if (!allowsText(joined(updated))) return undefined
+  return nodes ? { ...params, messages: nodes.map((node, index) => results[index]!.replaced ?
+    { ...record(node), data: { ...record(record(node).data), content: updated[index] } } : node) } : { ...params, message: updated[0] }
+}
+
+export function createOutboundThrottleModule(ports:ThrottlePorts) {
+const { readUserSettings, recordCode } = ports
+const riskSignalMonitor=ports.signalMonitor
+// 出站风控闸门:在 OneBot sendApi 层对"发消息类动作"统一三道工序,
+// 对标豹骰(sealdice-core)与青骰(OlivaDiceCore)的行为防护:
+//   1. 内容审查(青骰路线,双级词表):拦截级词命中→整条丢弃(失败码 censored_dropped);
+//      替换级词命中→替换为脱敏符后照发(失败码 censor_hit)。仅处理文本,CQ 码/媒体段零影响
+//   2. 随机延迟(豹骰路线):每条消息发出前随机睡 [下限,上限] ms,模拟打字
+//   3. 令牌桶限速:群/私聊独立桶,排队超时丢弃(失败码 throttled_dropped)
+// 叠加风控信号感知:每次 send 响应喂给 riskSignalMonitor 识别疑似风控;
+// 低调模式期间(被判定疑似风控的号),延迟与令牌间隔自动加倍。
+// 非消息类 API(get_group_info/get_credentials 等)零影响直通。
+// 配置经控制台"风控管理"页保存,10 秒内热生效,无需重启。
+
+const SEND_ACTIONS = new Set([
+  "send_msg",
+  "send_group_msg",
+  "send_private_msg",
+  "send_group_forward_msg",
+  "send_private_forward_msg"
+])
+
+const SETTINGS_TTL_MS = 10_000
+const REPATCH_INTERVAL_MS = 30_000
+const ACQUIRE_POLL_MS = 50
+
+function isSendAction(action = "") {
+  return SEND_ACTIONS.has(String(action || ""))
+}
+
+function computeDelayMs({ delayMinMs = 0, delayMaxMs = 400 } = {}, random = Math.random) {
+  const min = Math.max(0, Number(delayMinMs) || 0)
+  const max = Math.max(min, Number(delayMaxMs) || 0)
+  if (max <= 0) return 0
+  return Math.round(min + random() * (max - min))
+}
+
+function sleep(ms:number) {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
 
 // ---------- 令牌桶 ----------
 /**

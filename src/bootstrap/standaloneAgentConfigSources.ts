@@ -53,10 +53,12 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 const missing = (error: unknown) => !!error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'
 const identity = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino
 const stat = (name: string) => fs.lstatSync(name, { bigint: true })
-function rootFor(hostFile: string): Root {
+function rootFor(hostFile: string, allowCompanionFile = false): Root {
   const absolute = path.resolve(hostFile), root = fs.realpathSync(path.dirname(absolute)), pins: Pin[] = []
   const uid = process.getuid?.()
-  if (uid === undefined || /[\u0000-\u001f\u007f]/u.test(absolute) || ['persona-library.yaml', 'agent-bindings.yaml'].includes(path.basename(absolute)) || path.basename(absolute).startsWith('.agent-config.')) return fail('unavailable')
+  if (uid === undefined || /[\u0000-\u001f\u007f]/u.test(absolute) ||
+      !allowCompanionFile && ['persona-library.yaml', 'agent-bindings.yaml'].includes(path.basename(absolute)) ||
+      path.basename(absolute).startsWith('.agent-config.')) return fail('unavailable')
   for (let name = root; ; name = path.dirname(name)) {
     const current = stat(name)
     if (!current.isDirectory() || current.isSymbolicLink() || current.uid !== BigInt(uid) && current.uid !== 0n ||
@@ -380,8 +382,8 @@ export function checkStandaloneAgentConfigDatabaseDestination(file: string): str
   return root.hostFile
 }
 
-export function readStandaloneAgentConfigImportFile(file: string): { readonly source: string; readonly isCurrent: () => boolean } {
-  const root = rootFor(file)
+export function readStandaloneAgentConfigImportFile(file: string, allowCompanionFile = false): { readonly source: string; readonly isCurrent: () => boolean } {
+  const root = rootFor(file, allowCompanionFile)
   const input = readFile(root.hostFile, false, undefined, 8 * 1024 * 1024)
   return { source: input.source!, isCurrent: () => {
     checkRoot(root)

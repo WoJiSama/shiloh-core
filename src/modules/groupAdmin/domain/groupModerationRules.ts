@@ -146,9 +146,10 @@ function buildCharNgrams(text = "", size = 2) {
 
 function jaccardSimilarity(a:Set<string>, b:Set<string>) {
   if (!a.size || !b.size) return 0
+  const [smaller, larger] = a.size <= b.size ? [a, b] : [b, a]
   let intersection = 0
-  for (const item of a) {
-    if (b.has(item)) intersection++
+  for (const item of smaller) {
+    if (larger.has(item)) intersection++
   }
   return intersection / (a.size + b.size - intersection)
 }

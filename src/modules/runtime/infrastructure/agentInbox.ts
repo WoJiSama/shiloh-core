@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { ConversationAddress, PlatformAccountRef } from '../../../contracts/agentBinding.js'
-import type { PlatformConversationEvent, PlatformNudgeEvent } from '../../../contracts/platformConnection.js'
+import type { PlatformConversationEvent, PlatformMembershipEvent, PlatformNudgeEvent } from '../../../contracts/platformConnection.js'
 import type { PersonMemoryCommand } from '../../memory/domain/personMemoryCommands.js'
 import { conversationAddressKey, decodeConversationAddressKey, isConversationAddress, isPlatformAccount, platformAccountKey } from '../domain/agentBindings.js'
 
@@ -29,7 +29,7 @@ export interface AgentInboxRedis {
 }
 
 export type AgentInboxEntry = {
-  event: Exclude<PlatformConversationEvent, PlatformNudgeEvent | { readonly kind: 'red-packet' }>
+  event: Exclude<PlatformConversationEvent, PlatformNudgeEvent | PlatformMembershipEvent | { readonly kind: 'red-packet' }>
   bindingToken?: string
   privacyCommand?: PersonMemoryCommand
   groupLog?: AgentInboxGroupLog
@@ -133,6 +133,7 @@ export function inboxEventTarget(event: PlatformConversationEvent | undefined): 
   switch (event?.kind) {
     case 'message': return event.message?.conversation
     case 'recall':
+    case 'membership':
     case 'red-packet':
     case 'nudge': return event.target
   }
@@ -431,7 +432,7 @@ export function createAgentInbox(client: AgentInboxRedis) {
     async accept(entry: { event: PlatformConversationEvent; bindingToken?: string; privacyCommand?: PersonMemoryCommand; privacyOwner?: AgentInboxPrivacyOwner }, text?: TextInbox,
       setPrivacyPending?: (pending: boolean) => void, ingress?: AgentInboxGroupLogIngress): Promise<AgentInboxQueue | undefined> {
       const { event } = entry
-      if (event.kind === 'red-packet') throw new Error('红包凭证不能进入普通消息收件队列')
+      if (event.kind === 'red-packet' || event.kind === 'membership') throw new Error('平台业务通知不能进入普通消息收件队列')
       const target = inboxEventTarget(event)
       if (!isConversationAddress(target)) throw new Error('平台事件缺少有效会话地址')
       if (text && (text.kind !== target.kind || platformAccountKey(text.account) !== platformAccountKey(target.account))) {

@@ -71,6 +71,12 @@ test('real stdio MCP tools remain custom, preserve aliases, filter lists and nev
   assert.equal((await f.calls('lookup')).length, 0)
   assert.equal((await f.get('lookup').execute(valid(), context())).status, 'succeeded')
   assert.equal((await f.calls('lookup')).length, 1)
+  const retired = f.get('lookup')
+  await Promise.all([f.handle.reload(), f.handle.reload()])
+  assert.deepEqual(f.handle.status(), [{ name: 'server', state: 'ready', tools: ['mcp_server_external_instructions', 'mcp_server_lookup'] }])
+  assert.equal((await retired.execute(valid(), context())).status, 'failed')
+  assert.equal((await f.calls('lookup')).length, 1)
+  assert.equal((await f.get('lookup').execute(valid(), context())).status, 'succeeded')
 })
 
 test('original remote JSON schema enforces range, pattern, enum, arrays and nested additionalProperties before dispatch', { timeout: 8000 }, async t => {

@@ -116,10 +116,10 @@ local function hashCounter(key, field)
   if not decimal(value) then error('invalid group log epoch') end
   return value
 end
-local function state()
+local function state(defaultAi)
   expect(base .. ':state', 'string')
   local raw = redis.call('GET', base .. ':state')
-  if not raw then return {active=false, aiEnabled=false} end
+  if not raw then return {active=false, aiEnabled=defaultAi == '1'} end
   local value = cjson.decode(raw)
   if type(value) ~= 'table' or type(value.active) ~= 'boolean' or type(value.aiEnabled) ~= 'boolean'
     or (value.currentId ~= nil and type(value.currentId) ~= 'string')
@@ -202,7 +202,7 @@ return 1
 `
 const READ = COMMON + `
 registered(ARGV[4]); expect(base .. ':logs', 'list')
-local result = {cjson.encode(state())}
+local result = {cjson.encode(state(ARGV[5]))}
 for _, id in ipairs(redis.call('LRANGE', base .. ':logs', 0, -1)) do table.insert(result, cjson.encode(metadata(id))) end
 return result
 `
@@ -221,7 +221,7 @@ expect(root .. ':recalls:' .. scene, 'hash')
 if redis.call('HGET', root .. ':recalls:' .. scene, ARGV[5]) == '1' then error('group log command source revoked') end
 if ARGV[11] ~= '' and (hashCounter(root .. ':globalEpochs', ARGV[11]) ~= ARGV[13]
   or hashCounter(root .. ':sceneEpochs', ARGV[12]) ~= ARGV[14]) then error('group log command privacy epoch changed') end
-local current, command = state(), cjson.decode(ARGV[6])
+local current, command = state(ARGV[15]), cjson.decode(ARGV[6])
 local effect = {commandId=ARGV[5], kind=command.kind, changed=false, delivery='ready'}
 local selected, newMeta, endedMeta = nil, nil, nil
 if command.kind == 'start' and not current.active then
@@ -281,7 +281,7 @@ if old then
     or (saved.state ~= 'confirmed' and saved.state ~= 'failed') then error('invalid dice group log control receipt') end
   return old
 end
-local current, operation = state(), ARGV[7]
+local current, operation = state(ARGV[17]), ARGV[7]
 local owned = redis.call('HGET', base .. ':diceLogOwners', ARGV[8])
 if owned then metadata(owned) end
 for _, id in ipairs(redis.call('LRANGE', base .. ':logs', 0, -1)) do metadata(id) end
@@ -439,14 +439,15 @@ return changed
 `
 
 /** One externally leased host owns mutations; Redis retains each row and every terminal receipt without TTL. */
-export function createAgentGroupLogStore(redis: Redis, options: { maxRows?: number; maxBytes?: number } = {}) {
+export function createAgentGroupLogStore(redis: Redis, options: { maxRows?: number; maxBytes?: number; defaultAi?(owner: AgentGroupLogOwner): boolean } = {}) {
   const maxRows = options.maxRows ?? HARD_ROWS, maxBytes = options.maxBytes ?? HARD_BYTES
   if (!Number.isSafeInteger(maxRows) || maxRows < 1 || maxRows > HARD_ROWS ||
       !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > HARD_BYTES) throw invalid()
   const args = (value: AgentGroupLogOwner) => [ownerId(value), accountAgent(value), sceneId(value.target), JSON.stringify(value)]
+  const defaultAi = (value: AgentGroupLogOwner) => options.defaultAi?.(value) ? '1' : '0'
   const evaluate = (script: string, values: string[]) => redis.eval(script, { keys: [ROOT], arguments: values })
   async function read(input: AgentGroupLogOwner): Promise<AgentGroupLogState> {
-    const value = owner(input), result = await evaluate(READ, args(value))
+    const value = owner(input), result = await evaluate(READ, [...args(value), defaultAi(value)])
     if (!Array.isArray(result) || !result.length) throw invalid()
     const saved = parsed<{ active: boolean; aiEnabled: boolean; currentId?: string }>(result[0])
     const logs = result.slice(1).map(row => parsed<AgentGroupLogMetadata>(row))
@@ -517,7 +518,7 @@ export function createAgentGroupLogStore(redis: Redis, options: { maxRows?: numb
       const effect = parsed<Omit<AgentGroupLogCommandEffect, 'state'>>(await evaluate(COMMAND,
         [...args(value), commandId, JSON.stringify(normalized), iso, randomUUID(), '', PROCESS_OWNER,
           fence ? globalSubject(value, fence.subjectId) : '', fence ? sceneSubject(value, fence.subjectId) : '',
-          fence?.epochs.globalEpoch ?? '', fence?.epochs.sceneEpoch ?? '']))
+          fence?.epochs.globalEpoch ?? '', fence?.epochs.sceneEpoch ?? '', defaultAi(value)]))
       return { ...effect, state: await read(value) }
     },
     /** An automatic session can stop only the exact log it atomically created. */
@@ -535,7 +536,7 @@ export function createAgentGroupLogStore(redis: Redis, options: { maxRows?: numb
         request.operation, request.ownershipId, title, epochs.globalEpoch, epochs.sceneEpoch]))
       const result = parsed<{ requestHash: string; state: 'confirmed' | 'failed'; logId?: string }>(await evaluate(DICE_CONTROL, [...args(value),
         hash(JSON.stringify([request.operationId, request.index])), request.sourceMessageId, request.operation, request.ownershipId, title,
-        randomUUID(), globalSubject(value, request.subjectId), sceneSubject(value, request.subjectId), epochs.globalEpoch, epochs.sceneEpoch, requestHash, iso]))
+        randomUUID(), globalSubject(value, request.subjectId), sceneSubject(value, request.subjectId), epochs.globalEpoch, epochs.sceneEpoch, requestHash, iso, defaultAi(value)]))
       if (result.requestHash !== requestHash || !['confirmed', 'failed'].includes(result.state) ||
           result.logId !== undefined && !scalar(result.logId)) throw invalid()
       return { state: result.state, ...(result.logId === undefined ? {} : { logId: result.logId }) }

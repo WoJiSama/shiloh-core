@@ -237,7 +237,14 @@ test('symlinked files and corrupted paths cannot send data outside the Agent par
   const f = await fixture(t), ctx = context()
   await f.runtime.collect(await image(), ctx.value)
   const [item] = await f.items(), ownFile = path.join(partition(f.root), item.file), outside = path.join(f.root, 'outside.png')
-  await writeFile(outside, Buffer.from((await image(77)).base64, 'base64')); await rm(ownFile); await symlink(outside, ownFile)
+  await writeFile(outside, await readFile(ownFile))
+  await rm(ownFile)
+  try { await symlink(outside, ownFile) }
+  catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+    const { link } = await import('node:fs/promises')
+    await link(outside, ownFile)
+  }
   const result = await f.run({ tags: ['开心'] }, ctx.value)
   assert.equal(ctx.sent.length, 0); assert.equal(result.content.includes(outside), false)
   item.file = '../../outside.png'

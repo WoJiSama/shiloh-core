@@ -24,3 +24,34 @@
 生产版本 0feb17a 的服务器回执保存在 staging/console-resources-0feb17a-zi8ru7lm/production-verification.log。已校验 789 个发行文件，Linux 定向测试整批 86 项通过，另有真实 CLI 图片认证回归通过，并从 Chrome 打开资源库及四个资源页。完整控制台 CLI 的一个旧用例在候选和前一个生产版本都存在同一断言失败，单独保留旧基线证据。
 
 生产版本 70cebd4 的服务器回执位于 staging/legacy-history-70cebd4-J285XDhZ。历史导入、隐私清理及控制台合并回归 150 项全部通过，797 个发行文件通过清单校验。应用前在 backups/core-history-20261120T181404Z-70cebd4 保存了配置及 254 个相关 Redis 键。服务停止到启动用时约 28 秒，首次新进程退出后由 systemd 重试一次，后续回读主 QQ 已连接、20 个绑定、18 个群，四个资源功能及模型探测可用。当前历史库回读为 6,148 条，语义来源库回读为 2,143 条。
+
+## 2026-12-02 代码接续
+
+| 旧入口或能力 | 独立 Core 的对应操作 |
+| --- | --- |
+| 群管菜单和配置 | `.群管`、`。群管`、`#群管`、`＃群管`，文本帮助及可用时 PNG 面板。群命令和独立控制台共用按连接和群存放的实时策略。全局默认与已保存的配置覆盖由宿主配置维护。 |
+| 广告、重复刷屏、连发折叠和复合规则 | 保存独立开关、动作阈值、通知人、白名单与样本。正文、转发和图像段类型可用于规则判定。已绑定群在普通对话关闭或团录静默时仍检查审核。广告和样本匹配优先于原文折叠。 |
+| 一键处置与事件 | 真实角色允许时可提醒、撤回和短时禁言。OneBot 进退群事件支持自定义欢迎、离开通知和限时数学验证。失败与超时通过提示处理。所有群管入口沿用禁止移出群成员的规则。 |
+| 骰子 | 恢复 `.骰娘`、`.bot on/off`、`.reply on/off`、`.骰规则`、`.help`、`.stat`、`.find`、`.send`、团录紧凑别名和牌堆查询。规则与牌堆变更从独立控制台保存。可信 JS/Seal 包沿用受控发布。机器人自身退群入口用控制台解除会话绑定接管。 |
+| 历史及记忆 | QQ 可管理本会话历史和当前人物/群资料，语义原文可列出、查询、忘记、强化及重建索引。强化只影响有界容量整理，原保留期照常生效。语义评估继续使用离线 Core v2 工具。 |
+| 表达与反馈 | 启用 `chatCommands.styleLearning` 后，群内从获准历史提取常用表达。`.全局表达学习` 支持查看、候选、手动总结和清空，`chatCommands.styleRoleSummary` 打开定期汇总与通用语气投影。原反馈保留在来源会话。旧规则与群词库可在控制台查看与修剪。 |
+| 静态知识与表情 | 负责人可从 QQ 维护静态知识。经绑定显式打开 `dialogue` 后，主回复可读取本会话的相关条目。表情库接续导入、列表、标签、禁用、解禁、预览、巡检及删除。预览通过已绑定的负责人私聊发送。 |
+| 其他管理 | 统一命令目录含 Markdown 导出。三角洲查询和本群 QQ 成员卡复用 Core 能力。`#mcp 列表/状态/重载`、`#tool`、`#观测日志` 和 `#希洛调试` 可用。人设、凭据、绑定、已审查扩展和发布由认证控制台接管。运行中心保留追踪明细，定期异常健康报告由绑定的管理群接收。 |
+| 消息治理 | QQ 黑名单按接收账号维护。命中违禁词可中断正在进行的群对话并发送配置提示。每个 QQ 账号可启用分钟投递限额，适配器处理原生禁言通知，并可应用拦截和替换两级出站词表。 |
+| 可信工作器 | 可通过 `simulation.worker.enabled`、`endpoint`、`tokenEnv` 启用原固定协议。依赖网关部署权限及当前会话授权，单次派发，结果未知留待核实。 |
+
+旧群管策略、广告样本及文本知识支持离线生成 SQLite 配置候选。工具从指定的旧绑定读出原接收账号及会话，并选择目标配置中与它匹配的绑定。候选保留现有单群覆盖字段，携带目标配置版本，后续用现有导入事务验证和应用。已有 Redis 实时值优先于候选配置的初始值。导入的静态条目默认只供管理查询；启用对话需要在目标会话显式授权。
+
+```sh
+node scripts/start-agent.mjs --config /private/agent-config.sqlite \
+  --plan-legacy-controls --source-config /backup/message.yaml \
+  --source-bindings /backup/agent-bindings.yaml --connection qq-main \
+  --legacy-ad-samples /backup/ad_corpus.jsonl --legacy-dice-state /backup/state.json \
+  --candidate /private/legacy-controls.json
+node scripts/start-agent.mjs --config /private/agent-config.sqlite \
+  --import-config /private/legacy-controls.json
+```
+
+可选的 `--legacy-knowledge-text` 接受逐条换行的文本，须同时指定 `--knowledge-binding` 为完整绑定键 `["qq","global","接收账号","group","群号"]`，并验证同一旧角色。生成文件位于调用者指定的私有目录。命令只输出数量、来源摘要和配置版本，应用使用现有导入事务的 `--apply`。
+
+旧骰娘可接续同账号、会话、Agent 和人设的开关与房规，实时配置优先。人物卡和团录须有对应用户、原接收账号以及会话证据。账号登录和生产回执须另从真实已认证的控制台读取，隔离测试使用合成 OneBot 事件。

@@ -7,6 +7,7 @@ import type {AgentDiagnostics} from '../../runtime/infrastructure/agentDiagnosti
 import {agentBindingToken,agentConversationKey,conversationAddressKey,isPlatformIdentifier} from '../../runtime/domain/agentBindings.js'
 import {KeyedSerialQueue} from '../../messaging/infrastructure/keyedSerialQueue.js'
 import {createAgentDiceBuiltin,type AgentDiceBuiltinConfig,type AgentDiceBuiltinState} from './agentDiceBuiltin.js'
+import type { DiceGroup } from '../../../contracts/dice.js'
 import {createAgentDiceRules,type AgentDiceRulesState,type AgentDiceRuleCards} from './agentDiceRules.js'
 import type {AgentDiceCompiledRulePackage} from './agentDiceRulePackages.js'
 import type {createAgentDiceLedger} from './agentDiceLedger.js'
@@ -64,6 +65,8 @@ export interface AgentDiceEnginePorts {
   authorizePrivateOrigin?(request:{readonly binding:AgentBindingSnapshot;readonly source:IncomingMessage;readonly origin:AgentDicePrivateOrigin;readonly recipientId:string;readonly requiredPermission?:'player'|'gm'},guard:AgentDiceStateGuard):Promise<boolean>
   deliver(request:{readonly binding:AgentBindingSnapshot;readonly source:IncomingMessage;readonly effect:AgentDiceEngineEffect;readonly operationId:string;readonly index:number},guard:AgentDiceStateGuard):Promise<AgentDiceEffectReceipt>
   allowsText(text:string):boolean
+  ruleEnabled?(binding:AgentBindingSnapshot, packId:string):boolean
+  sceneDefaults?(binding: AgentBindingSnapshot): Pick<DiceGroup, 'defaultDiceSides' | 'rule' | 'system'> | undefined
   readonly diagnostics?:Pick<AgentDiagnostics,'emit'>
 }
 interface BusinessState {version:1;builtin:AgentDiceBuiltinState|null;rules:AgentDiceRulesState|null}
@@ -241,6 +244,12 @@ export function createAgentDiceEngine(config:AgentDiceEngineConfig,ports:AgentDi
     isCandidate:(message:IncomingMessage)=>enabled&&message.conversation.kind==='group'&&commands(message.text).some(candidate),
     async handle(message:IncomingMessage,binding:AgentBindingSnapshot,context:AgentDiceEngineContext):Promise<boolean> {
       if(!enabled||message.conversation.kind!=='group'||!commands(message.text).some(candidate))return false
+      const packs=commands(message.text).flatMap(command=>{
+        const id=builtin.isCandidate(command)?undefined:rules.packageFor(command)
+        return id?[id]:[]
+      })
+      const rulesCurrent=()=>packs.every(id=>ports.ruleEnabled?.(binding,id)!==false)
+      if(!rulesCurrent())return true
       const started=performance.now()
       let step='queue',stepStarted=started
       const advance=(next:string)=>{step=next;stepStarted=performance.now()}
@@ -255,7 +264,7 @@ export function createAgentDiceEngine(config:AgentDiceEngineConfig,ports:AgentDi
       const immutableBinding=JSON.parse(JSON.stringify(binding)) as AgentBindingSnapshot
       return queue.run(agentConversationKey(binding),async()=>{
         const controller=new AbortController(),signal=AbortSignal.any([context.signal,controller.signal])
-        const current=()=>{try{return !signal.aborted&&context.isCurrent()}catch{return false}}
+        const current=()=>{try{return !signal.aborted&&context.isCurrent()&&rulesCurrent()}catch{return false}}
         const basicGuard=(activeSignal:AbortSignal):AgentDiceStateGuard=>{
           const isCurrent=()=>!activeSignal.aborted&&current()
           return {signal:activeSignal,isCurrent,async ensureCurrent(){
@@ -323,6 +332,10 @@ export function createAgentDiceEngine(config:AgentDiceEngineConfig,ports:AgentDi
             advance('dice_evaluate')
             let draft=business(begun.snapshot?.state),effects:AgentDiceEngineEffect[]=[],events:AgentDiceEngineEvent[]=[],subjects=new Set([auth.actor.id])
             const original=structuredClone(draft),random=frozenRandom(begun.claim.seed)
+            const defaults = ports.sceneDefaults?.(immutableBinding)
+            if (defaults && Object.keys(defaults).length) draft = { ...draft, builtin: {
+              version: 1, users: draft.builtin?.users ?? {}, scene: { ...defaults, ...draft.builtin?.scene },
+            } }
             const ctx={source:{messageId:source.messageId,authorId:source.authorId,at:source.occurredAt},actor:auth.actor,members:auth.members,
               privateOrigin:origin,
               groupId:immutableBinding.target.id,...(auth.botUserId===undefined?{}:{botUserId:auth.botUserId}),

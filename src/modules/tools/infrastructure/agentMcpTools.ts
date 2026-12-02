@@ -42,6 +42,8 @@ export interface AgentMcpTools {
   readonly registry: AgentToolRegistry
   /** Dedicated definitions still require an exact deferred-action policy grant; they do not enter the human registry. */
   getDeferredDefinitions(): readonly AgentDeferredActionDefinition[]
+  status(): readonly { name: string; state: 'ready' | 'connecting' | 'retrying' | 'unavailable'; tools: readonly string[] }[]
+  reload(): Promise<void>
   close(): Promise<void>
 }
 
@@ -174,6 +176,7 @@ interface Session {
   readonly transport: Transport
   readonly abort: AbortController
   generation: AbortController
+  listed: boolean
   tools: readonly AgentTool[]
   deferred: readonly AgentDeferredActionDefinition[]
 }
@@ -194,14 +197,15 @@ export async function openAgentMcpTools(options: AgentMcpToolsOptions = {}): Pro
   const closingSessions = new WeakMap<Session, Promise<void>>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   const aliases = new Map<string, string>()
-  let closed = false, closing: Promise<void> | undefined, currentTimer: ReturnType<typeof setInterval> | undefined
+  let closed = false, closing: Promise<void> | undefined, reloading: Promise<void> | undefined
+  let currentTimer: ReturnType<typeof setInterval> | undefined
   const active = () => { try { return !closed && !signal.aborted && options.isCurrent?.() !== false } catch { return false } }
   function reportConnectionFailure(name: string, code: 'mcp_connection_lost' | 'mcp_connection_failed'): void {
     if (!options.onConnectionFailure || !active()) return
     try { options.onConnectionFailure(name, code) } catch { /* Observers do not affect MCP sessions. */ }
   }
   const sessionCurrent = (name: string, session: Session) => active() && sessions.get(name) === session && !session.abort.signal.aborted
-  function invalidate(session: Session) { session.tools = []; session.deferred = []; session.generation.abort(); session.generation = new AbortController() }
+  function invalidate(session: Session) { session.listed = false; session.tools = []; session.deferred = []; session.generation.abort(); session.generation = new AbortController() }
   function closeSession(session: Session): Promise<void> {
     const existing = closingSessions.get(session)
     if (existing) return existing
@@ -216,6 +220,29 @@ export async function openAgentMcpTools(options: AgentMcpToolsOptions = {}): Pro
   const handle: AgentMcpTools = {
     registry: { get custom() { return active() ? [...sessions.values()].flatMap(session => session.tools) : [] } },
     getDeferredDefinitions() { return Object.freeze(active() ? [...sessions.values()].flatMap(session => session.deferred) : []) },
+    status() { return servers.map(([name]) => {
+      const session = active() ? sessions.get(name) : undefined
+      const state = session?.listed ? 'ready' : session ? 'connecting' : active() && timers.has(name) ? 'retrying' : 'unavailable'
+      return { name, state, tools: session?.tools.map(tool => tool.name) ?? [] }
+    }) },
+    reload() {
+      if (!active()) return Promise.reject(new Error('MCP 宿主已停止'))
+      reloading ??= Promise.allSettled(servers.map(async ([name, config]) => {
+        const session = sessions.get(name), timer = timers.get(name)
+        if (timer) { clearTimeout(timer); timers.delete(name) }
+        if (!session) { await connect(name, config); return }
+        if (!session.listed) return
+        const retry = refresh(name, config, session), generation = session.generation
+        try { await retry } catch {
+          if (!sessionCurrent(name, session) || session.generation !== generation) return
+          reportConnectionFailure(name, 'mcp_connection_failed')
+          sessions.delete(name)
+          await closeSession(session)
+          if (active() && !sessions.has(name)) scheduleRetry(name, config, 0)
+        }
+      })).then(() => {}).finally(() => { reloading = undefined })
+      return reloading
+    },
     close() {
       if (closing) return closing
       closed = true
@@ -314,7 +341,7 @@ export async function openAgentMcpTools(options: AgentMcpToolsOptions = {}): Pro
         },
       })
     }
-    if (current()) { session.tools = definitions; session.deferred = Object.freeze(deferred) }
+    if (current()) { session.tools = definitions; session.deferred = Object.freeze(deferred); session.listed = true }
   }
 
   function scheduleRetry(name: string, config: AgentMcpServerConfig, attempt: number) {
@@ -349,7 +376,7 @@ export async function openAgentMcpTools(options: AgentMcpToolsOptions = {}): Pro
     const closeTransport = transport.close.bind(transport)
     let transportClosing: Promise<void> | undefined
     transport.close = () => transportClosing ??= Promise.resolve().then(closeTransport)
-    const session: Session = { client, transport, abort, generation: new AbortController(), tools: [], deferred: [] }
+    const session: Session = { client, transport, abort, generation: new AbortController(), listed: false, tools: [], deferred: [] }
     allSessions.add(session)
     sessions.set(name, session)
     function reconnect() {

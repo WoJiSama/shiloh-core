@@ -21,6 +21,17 @@ const ownerKey = value => createHash('sha256').update(JSON.stringify([value.agen
 const start = (store, owner = owned, command = 'start', title = '测试团录') => store.command(owner, command, { kind: 'start', title }, now)
 async function append(store, owner, value) { return store.append(owner, value, await store.capture(owner, value.authorId)) }
 
+test('legacy AI default is scoped to an empty owner and explicit Core settings take precedence', redisTest, async t => {
+  const { storage } = await createAgentRedisFixture(t, 'legacy-group-log-default')
+  const store = createAgentGroupLogStore(storage, { defaultAi: owner => owner.target.account.id === account.id })
+  const other = { ...owned, target: { ...target, account: otherAccount } }
+  assert.equal((await store.read(owned)).aiEnabled, true)
+  assert.equal((await store.read(other)).aiEnabled, false)
+  assert.equal((await start(store)).state.aiEnabled, true)
+  assert.equal((await store.command(owned, 'disable', { kind: 'ai', enabled: false }, now)).state.aiEnabled, false)
+  assert.equal((await store.read(owned)).aiEnabled, false)
+})
+
 test('derived event fields reject fake source substitutes, ordinary-message metadata and unsafe identifiers before Redis', async () => {
   let calls = 0
   const store = createAgentGroupLogStore({ async eval() { calls++; throw new Error('unexpected Redis mutation') } })

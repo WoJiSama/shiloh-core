@@ -11,6 +11,7 @@ export interface AgentSemanticMemoryRow {
   name: string
   text: string
   at: number
+  priorityUntil?: number
   peerId?: string
   vector?: number[]
   providerId?: string
@@ -151,10 +152,11 @@ function parseState(value: string | null, id: string): AgentSemanticMemoryState 
       !validScope(parsed.scope) || agentSemanticMemoryId(parsed.scope) !== id || !Array.isArray(parsed.rows) || parsed.rows.length > MAX_ROWS) fail()
   const { target } = parsed.scope
   for (const row of parsed.rows) {
-    if (!object(row) || !keys(row, ['messageId', 'authorId', 'name', 'text', 'at', 'peerId', 'vector', 'providerId']) ||
+    if (!object(row) || !keys(row, ['messageId', 'authorId', 'name', 'text', 'at', 'peerId', 'priorityUntil', 'vector', 'providerId']) ||
         !sourceId(row.messageId) || !sourceId(row.authorId) || typeof row.name !== 'string' || row.name.length > 24 ||
         typeof row.text !== 'string' || !row.text.trim() || row.text.length > 1600 ||
         typeof row.at !== 'number' || !Number.isSafeInteger(row.at) || row.at <= 0 ||
+        row.priorityUntil !== undefined && (!Number.isSafeInteger(row.priorityUntil) || Number(row.priorityUntil) <= 0) ||
         (row.peerId !== undefined && !sourceId(row.peerId))) fail()
     if (target.kind === 'private' ? row.authorId !== (row.peerId ?? target.id) : row.peerId !== undefined) fail()
     if (row.vector !== undefined || row.providerId !== undefined) {

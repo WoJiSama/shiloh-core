@@ -29,6 +29,8 @@ export interface AgentDiceHostBridgePorts {
   setGroupCard?(request:EffectRequest & {readonly subject:PlatformUserRef;readonly name:string},guard:AgentDiceStateGuard):Promise<AgentDiceEffectReceipt>
   controlLog?(request:EffectRequest & {readonly operation:'start'|'stop';readonly ownershipId:string;readonly title?:string},guard:AgentDiceStateGuard):Promise<AgentDiceEffectReceipt>
   allowsText(text:string):boolean
+  ruleEnabled?(binding:AgentBindingSnapshot, packId:string):boolean
+  sceneDefaults?: NonNullable<AgentDiceEnginePorts['sceneDefaults']>
   readonly now?:()=>number
   readonly maxEvidenceAgeMs?:number
   readonly diagnostics?:AgentDiceEnginePorts['diagnostics']
@@ -149,6 +151,8 @@ export function createAgentDiceHostBridge(config:AgentDiceEngineConfig,ports:Age
   }
   const engine=createAgentDiceEngine(config,{
     state:ports.state,legacyLedger:ports.legacyLedger,allowsText:ports.allowsText,...(ports.diagnostics?{diagnostics:ports.diagnostics}:{}),authorize,authorizePrivateOrigin,
+    ...(ports.ruleEnabled?{ruleEnabled:ports.ruleEnabled}:{}),
+    ...(ports.sceneDefaults ? { sceneDefaults: ports.sceneDefaults } : {}),
     async deliver(request,guard){
       const {binding,source,effect,operationId,index}=request
       await ensure(evidenceGuard(guard))

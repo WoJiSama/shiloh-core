@@ -118,6 +118,7 @@ export function createAgentHistory(ports: {
   isRunning(): boolean
   observeCurrent?(check: () => boolean): boolean
   allowsText(text: string): boolean
+  allowsAuthor?(binding: AgentBindingSnapshot, userId: string): boolean
   logger: { warn(message: string, error?: unknown): void }
   diagnostics?: Pick<AgentDiagnostics, 'emit'>
   now?(): number
@@ -171,6 +172,7 @@ export function createAgentHistory(ports: {
   }
   async function permitted(binding: AgentBindingSnapshot, row: AgentHistoryRow, boundedAge = true, afterRecall?: () => boolean) {
     if (boundedAge && row.at < now() - retention() || row.at > now() + 60_000 || !ports.allowsText(row.text) ||
+        ports.allowsAuthor?.(binding, row.authorId) === false ||
         binding.target.kind === 'private' && ports.privatePeer(binding.target) !== row.authorId || await ports.isRecalled(binding.target, row.messageId)) return false
     if (afterRecall?.() === false) return false
     return !isPersonMemoryRedacted(sourceOf(binding, row), row.text, await ports.memory.getRedactions({ identity: identity(binding), subjectId: row.authorId }))
@@ -222,8 +224,9 @@ export function createAgentHistory(ports: {
           advance('register_source')
           if (!await ports.memory.registerSource({ identity: identity(binding), subjectId: row.authorId, source: sourceOf(binding, row) }, context.isCurrent)) return false
           const saved = await store.update(agentHistoryId(binding), saved => {
-            if (saved?.rows.some(item => item.messageId === row.messageId)) return saved
+            if (row.at <= (saved?.clearedAt ?? 0) || saved?.rows.some(item => item.messageId === row.messageId)) return saved
             return { version: 1, id: agentHistoryId(binding), scope: { agentId: binding.agentId, target: structuredClone(binding.target) },
+              ...(saved?.clearedAt === undefined ? {} : { clearedAt: saved.clearedAt }),
               rows: [...(saved?.rows ?? []).filter(item => item.at >= now() - retention()), row].slice(-maxRows()),
             }
           }, context.isCurrent, advance)
@@ -275,7 +278,8 @@ export function createAgentHistory(ports: {
   }
 
   /** Background style extraction consumes only this group's already captured originals. */
-  async function readStyleSources(binding: AgentBindingSnapshot, days: number, guard: () => boolean, signal?: AbortSignal): Promise<AgentHistoryStyleSources> {
+  async function readStyleSources(binding: AgentBindingSnapshot, days: number, guard: () => boolean, signal?: AbortSignal,
+    maximum = 3000, after = 0): Promise<AgentHistoryStyleSources> {
     const unavailable = (): AgentHistoryStyleSources => ({ messages: [], isCurrent: async () => false })
     if (binding.source !== 'configured' || binding.target.kind !== 'group' || !Number.isSafeInteger(days) || days < 1 || days > 14 || signal?.aborted) return unavailable()
     const selected = structuredClone(binding), invalidation = styleInvalidation, window = days * DAY
@@ -292,7 +296,7 @@ export function createAgentHistory(ports: {
       if (!allowed) invalidated = true
       return allowed
     }
-    const eligible = (row: AgentHistoryRow) => row.authorId !== selected.target.account.id && row.at >= now() - window &&
+    const eligible = (row: AgentHistoryRow) => row.authorId !== selected.target.account.id && row.at > after && row.at >= now() - window &&
       row.at <= now() && !row.peerId && !/^[#＃.!！/。]|\[CQ:(?:forward|node)[,\]]/iu.test(row.text.trim())
     const check = async (context: PersonProfileExtractionContext): Promise<boolean> => {
       await context.ensureCurrent()
@@ -313,7 +317,7 @@ export function createAgentHistory(ports: {
       await withContext(selected, isCurrent, signal, async context => {
         const saved = await store.read(agentHistoryId(selected))
         await context.ensureCurrent()
-        for (const row of (saved?.rows ?? []).slice(-Math.min(3000, maxRows()))) {
+        for (const row of (saved?.rows ?? []).slice(-Math.min(maximum, maxRows()))) {
           if (!eligible(row) || !await permitted(selected, row)) continue
           await context.ensureCurrent()
           const privacy = await ports.memory.getRedactions({ identity: identity(selected), subjectId: row.authorId })
@@ -378,7 +382,8 @@ export function createAgentHistory(ports: {
         const fresh = await ports.memory.read({ ...memoryQuery, query: '', limit: 50, offset: 0, ids: selectedMemories.map(item => item.entry.id) })
         for (const selected of selectedMemories) {
           const entry = fresh.items.find(item => item.id === selected.entry.id)
-          if (!entry || JSON.stringify(entry) !== JSON.stringify(selected.entry) || !ports.allowsText(entry.text) || !ports.allowsText(entry.source.excerpt)) return false
+          if (!entry || JSON.stringify(entry) !== JSON.stringify(selected.entry) || !ports.allowsText(entry.text) || !ports.allowsText(entry.source.excerpt) ||
+              ports.allowsAuthor?.(selected.binding ?? binding, entry.source.authorId) === false) return false
           if (selected.binding) {
             if (!await authorize(selected.binding, context, related) || await ports.isRecalled(selected.binding.target, entry.source.messageId)) return false
           } else if (samePersonMemoryScene(entry.source.scene, memoryQuery.scene) && await ports.isRecalled(binding.target, entry.source.messageId)) return false
@@ -438,7 +443,8 @@ export function createAgentHistory(ports: {
           await context.ensureCurrent()
           let unknown = 0
           for (const entry of result.items) {
-            if (query.start !== null && entry.source.at < query.start || query.end !== null && entry.source.at > query.end || !ports.allowsText(entry.text) || !ports.allowsText(entry.source.excerpt)) continue
+            if (query.start !== null && entry.source.at < query.start || query.end !== null && entry.source.at > query.end || !ports.allowsText(entry.text) ||
+                !ports.allowsText(entry.source.excerpt) || ports.allowsAuthor?.(binding, entry.source.authorId) === false) continue
             let sourceBinding: AgentBindingSnapshot | undefined
             if (privateChat && entry.source.scene.kind === 'group') {
               sourceBinding = resolveMemoryBinding(entry, scopes)
@@ -532,5 +538,20 @@ export function createAgentHistory(ports: {
     }).finally(() => { sweep = undefined })
     return sweep
   }
-  return { capture, read, readStyleSources, invalidate, tick, purgeSubject: store.purgeSubject, async stop() { lifecycle.abort(); for (const request of requests) request.controller.abort(); await sweep } }
+  async function clear(binding: AgentBindingSnapshot, guard: { isCurrent(): boolean; ensureCurrent(): Promise<void> }) {
+    if (!enabled() || !guard.isCurrent()) return undefined
+    const id = agentHistoryId(binding), scope = { agentId: binding.agentId, target: structuredClone(binding.target) }, at = now()
+    let count = 0
+    await guard.ensureCurrent()
+    const saved = await store.update(id, previous => {
+      const clearedAt = Math.max(at, previous?.clearedAt ?? 0), rows = (previous?.rows ?? []).filter(row => row.at > clearedAt)
+      count = (previous?.rows.length ?? 0) - rows.length
+      return { version: 1, id, scope, rows, clearedAt }
+    }, guard.isCurrent)
+    if (!saved) return undefined
+    invalidate(binding.target)
+    return count
+  }
+
+  return { capture, read, readStyleSources, clear, invalidate, tick, purgeSubject: store.purgeSubject, async stop() { lifecycle.abort(); for (const request of requests) request.controller.abort(); await sweep } }
 }

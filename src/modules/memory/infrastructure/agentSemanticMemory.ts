@@ -63,6 +63,7 @@ export function createAgentSemanticMemory(ports: {
   isRunning(): boolean
   observeCurrent?(check: () => boolean): boolean
   allowsText(text: string): boolean
+  allowsAuthor?(binding: AgentBindingSnapshot, userId: string): boolean
   logger: { warn(message: string, error?: unknown): void }
   diagnostics?: Pick<AgentDiagnostics, 'emit'> & Partial<Pick<AgentDiagnostics, 'emitFailure' | 'withScope'>>
   now?(): number
@@ -83,6 +84,14 @@ export function createAgentSemanticMemory(ports: {
   const scopeAllowed = (binding: AgentBindingSnapshot) => ports.config()?.groupOnly !== true || binding.target.kind === 'group'
   const retention = () => bounded(ports.config()?.retentionDays, 30, 1, 90) * DAY
   const limit = () => Math.floor(bounded(ports.config()?.maxMessagesPerConversation, 1000, 50, 2000))
+  function retain(rows: AgentSemanticMemoryRow[]) {
+    const at = now(), eligible = rows.filter(row => row.at >= at - retention())
+    const excess = eligible.length - limit()
+    if (excess <= 0) return eligible
+    const oldestUnprotected = eligible.filter(row => (row.priorityUntil ?? 0) <= at)
+    const evicted = new Set([...oldestUnprotected, ...eligible.filter(row => (row.priorityUntil ?? 0) > at)].slice(0, excess))
+    return eligible.filter(row => !evicted.has(row))
+  }
   const identity = (binding: AgentBindingSnapshot) => ({ botId: personMemoryAddress(binding.target).botId, personaId: agentPersonaScopeId(binding.agentId) })
   const source = (binding: AgentBindingSnapshot, row: AgentSemanticMemoryRow) => ({
     scene: personMemoryAddress(binding.target, row.peerId).scene, authorId: row.authorId, messageId: row.messageId, at: row.at, excerpt: row.text,
@@ -100,7 +109,7 @@ export function createAgentSemanticMemory(ports: {
     if (!rows.length) return []
     const cutoff = now() - retention(), latest = now() + 60_000
     const peer = binding.target.kind === 'private' ? ports.privatePeer(binding.target) : undefined
-    const candidates = rows.filter(row => row.at >= cutoff && row.at <= latest &&
+    const candidates = rows.filter(row => row.at >= cutoff && row.at <= latest && ports.allowsAuthor?.(binding, row.authorId) !== false &&
       (binding.target.kind !== 'private' || peer === row.authorId) && ports.allowsText(row.text))
     signal.throwIfAborted()
     observe?.('semantic_recall_fence')
@@ -201,7 +210,7 @@ export function createAgentSemanticMemory(ports: {
       const saved = await store.updateSources(id, saved => {
         if (saved?.rows.some(item => item.messageId === row.messageId)) return saved
         return { version: 1, id, scope: { agentId: binding.agentId, target: structuredClone(binding.target) },
-          rows: [...(saved?.rows ?? []).filter(item => item.at >= now() - retention()), row].slice(-limit()) }
+          rows: retain([...(saved?.rows ?? []), row]) }
       }, context.isCurrent, progress)
       if (saved) dirty.add(id)
     }, [], undefined, () => phase)
@@ -214,13 +223,14 @@ export function createAgentSemanticMemory(ports: {
       const saved = observed.state
       if (!saved) return
       step('source_check')
-      const allowed = (await permitted(binding, saved.rows, context.signal, true)).slice(-limit())
+      const allowed = retain(await permitted(binding, saved.rows, context.signal, true))
       if (allowed.length !== saved.rows.length) {
-        const allowedIds = new Set(allowed.map(row => row.messageId))
+        const allowedIds = new Set([...allowed, ...saved.rows.filter(row => ports.allowsAuthor?.(binding, row.authorId) === false)]
+          .map(row => row.messageId))
         const savedIds = new Set(saved.rows.map(row => row.messageId))
         step('save')
         await store.updateSources(id, state => state && ({ ...state,
-          rows: state.rows.filter(row => allowedIds.has(row.messageId) || !savedIds.has(row.messageId)).slice(-limit()) }), context.isCurrent)
+          rows: retain(state.rows.filter(row => allowedIds.has(row.messageId) || !savedIds.has(row.messageId))) }), context.isCurrent)
       }
       const batch = allowed.filter(row => !row.vector || row.providerId !== ports.backend!.id).slice(0, 8)
       if (!batch.length || !context.isCurrent()) return
@@ -571,7 +581,7 @@ export function createAgentSemanticMemory(ports: {
         observed.state.rows.some(row => row.at < cutoff))) {
       await store.updateSources(id, saved => {
         if (!saved) return saved
-        const rows = saved.rows.filter(row => row.at >= cutoff).slice(-limit())
+        const rows = retain(saved.rows)
         return rows.length ? { ...saved, rows } : undefined
       }, () => enabled() && ports.isRunning())
       observed = await store.observe(id)
@@ -604,6 +614,13 @@ export function createAgentSemanticMemory(ports: {
     await ensureSemanticCleanup(guard)
     return receipt
   }
+  function invalidate(target: ConversationAddress) {
+    const key = conversationAddressKey(target)
+    for (const request of requests) {
+      if (conversationAddressKey(request.target) === key || request.related.some(binding => conversationAddressKey(binding.target) === key)) request.controller.abort()
+    }
+  }
+
   const administration = {
     async cutoff(binding: AgentBindingSnapshot, isCurrent: () => boolean): Promise<number> {
       if (!isCurrent() || binding.target.kind !== 'group') throw new Error('语义资料会话已失效')
@@ -638,12 +655,49 @@ export function createAgentSemanticMemory(ports: {
       if (!isCurrent() || !await result.isCurrent()) throw new Error('语义资料来源已变化')
       return { text: result.text }
     },
-  }
-  return { capture, read, tick, purgeSubject, administration,
-    invalidate(target: ConversationAddress) {
-      const key = conversationAddressKey(target)
-      for (const request of requests) if (conversationAddressKey(request.target) === key || request.related.some(binding => conversationAddressKey(binding.target) === key)) request.controller.abort()
+    async command(binding: AgentBindingSnapshot, action: string, selector: string, authority: AgentSemanticMemoryCleanupGuard) {
+      if (!current(binding) || binding.target.kind !== 'group') return '本群语义记忆未启用。'
+      const id = agentSemanticMemoryId(binding)
+      const isCurrent = () => !authority.signal.aborted && authority.isCurrent() && current(binding)
+      if (['重建', '回填', 'rebuild'].includes(action)) {
+        if (selector) return '用法 .语义记忆 重建。请在要重建的群内操作。'
+        await authority.ensureCurrent()
+        invalidate(binding.target)
+        const saved = await store.update(id, state => state && ({ ...state, rows: state.rows.map(row => {
+          delete row.vector
+          delete row.providerId
+          return row
+        }) }), isCurrent)
+        if (!saved) return '语义索引重建暂未受理。'
+        retryAt.delete(id)
+        dirty.add(id)
+        void tick()
+        return '本群语义索引已排队重建。'
+      }
+      if (!isPlatformIdentifier(selector) || selector === '0') return '请用 .语义记忆 列表 查看当前群的原文编号。'
+      const row = (await store.read(id))?.rows.find(item => item.messageId === selector)
+      if (!row || !(await permitted(binding, [row], authority.signal)).length) return '本群没有可管理的这条原文。'
+      await authority.ensureCurrent()
+      if (!await present(binding, [row], authority.signal) || !isCurrent()) return '原文已经失效。'
+      if (action === '忘记' || action === 'forget') {
+        const receipt = await purgeSubject({ account: binding.target.account, target: binding.target,
+          agentId: binding.agentId, subjectId: row.authorId, messageId: row.messageId, through: row.at }, authority)
+        return receipt.cleanup === 'completed' ? '已从本群语义记忆移除这条原文。' : '已停止使用该原文，存储清理待确认。'
+      }
+      let found = false
+      const priorityUntil = now() + 7 * DAY
+      const saved = await store.updateSources(id, state => {
+        found = false
+        return state && { ...state, rows: state.rows.map(item => {
+          if (!sameSemanticMemorySource(item, row)) return item
+          found = true
+          return { ...item, priorityUntil }
+        }) }
+      }, isCurrent)
+      return saved && found ? '已在本群容量整理中优先保留这条原文七天，仍受原保留期限限制。' : '原文已经失效。'
     },
+  }
+  return { capture, read, tick, purgeSubject, administration, invalidate,
     async stop() { lifecycle.abort(); await sweep; await Promise.allSettled([...indexing.values()]) },
   }
 }

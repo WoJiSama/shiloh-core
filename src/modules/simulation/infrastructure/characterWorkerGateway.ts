@@ -1,12 +1,19 @@
 import type { CharacterScope } from '../../../contracts/character.js'
 import type { CharacterWorkerTask, CharacterWorkerResult } from './characterWorker.js'
 
+export function parseCharacterWorkerEndpoint(endpoint: string): URL {
+  const base = new URL(endpoint)
+  if (base.username || base.password || base.search || base.hash || (base.protocol !== 'https:' &&
+      !(base.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(base.hostname)))) {
+    throw new Error('工作器网关须为 HTTPS 或本机 HTTP，且地址不能包含凭据、查询参数或片段')
+  }
+  if (!base.pathname.endsWith('/')) base.pathname += '/'
+  return base
+}
+
 /** Trusted administrator configured bridge, not the stock OpenClaw API. */
 export function createCharacterWorkerGateway({ endpoint, token = '', fetch: request = globalThis.fetch }: { endpoint: string; token?: string; fetch?: typeof fetch }) {
-  const base = new URL(endpoint)
-  if (base.username || base.password || (base.protocol !== 'https:' && !(base.protocol === 'http:' && ['127.0.0.1','[::1]','localhost'].includes(base.hostname)))) throw new Error('工作器网关须为HTTPS或本机HTTP，不接受URL凭据')
-  base.search = ''; base.hash = ''
-  if (!base.pathname.endsWith('/')) base.pathname += '/'
+  const base = parseCharacterWorkerEndpoint(endpoint)
   return async function run(task: CharacterWorkerTask, scope: CharacterScope, signal: AbortSignal): Promise<CharacterWorkerResult> {
     signal.throwIfAborted()
     const headers = { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }

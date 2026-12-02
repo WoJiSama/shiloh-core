@@ -70,7 +70,9 @@ function writeExclusive(location, bytes) {
 
 function syncDirectory(location) {
   const fd = fs.openSync(location, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW)
-  try { fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
+  try { fs.fsyncSync(fd) }
+  catch (error) { if (process.platform !== 'win32' || error.code !== 'EPERM') throw error }
+  finally { fs.closeSync(fd) }
 }
 
 function metadata(raw) {

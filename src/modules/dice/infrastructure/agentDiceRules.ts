@@ -2018,6 +2018,7 @@ export function createAgentDiceRules(options:{packages?:readonly AgentDiceCompil
     return undefined
   }
   return Object.freeze({definitionId:catalog.definitionId,
+    packageFor(command:string){return invocation(command)?.pkg.id},
     isCandidate(command:string){return invocation(command)!==undefined},
     async evaluate(input:{state?:unknown;command:string;context:AgentDiceRuleContext;random:()=>number;cards?:AgentDiceRuleCards}):Promise<AgentDiceRulesResult>{
       const found=invocation(input.command),state=checkedState(input.state)

@@ -1,5 +1,6 @@
 import { AgentConsoleError } from '../contracts/agentConsole.js'
 import { isSeq, type Document } from 'yaml'
+import { defaultAgentGroupRules, type AgentGroupRules } from '../modules/groupAdmin/domain/agentGroupPolicy.js'
 
 type Setting = Readonly<{
   field: string
@@ -11,8 +12,15 @@ type Setting = Readonly<{
 const switchField = (field: string, label: string, value = false): Setting => ({ field, label, value })
 const intField = (field: string, label: string, value: number, min: number, max: number): Setting => ({ field, label, value, range: [min, max] })
 const note = (field: string, label: string): Setting => ({ field, label, value: '' })
+const groupRulesPath = 'groupAdmin.rules.'
+function keysFor(field: string) {
+  return field.startsWith(groupRulesPath) ? ['groupAdmin', 'rules', field.slice(groupRulesPath.length)] : field.split('.')
+}
+function groupRuleSwitch(key: keyof AgentGroupRules, label: string) {
+  return switchField(groupRulesPath + key, label, defaultAgentGroupRules[key] === true)
+}
 function readValue(host: Document, setting: Setting) {
-  const value = host.getIn(setting.field.split('.'))
+  const value = host.getIn(keysFor(setting.field))
   return (isSeq(value) ? value.toJSON() : value) ?? setting.value
 }
 
@@ -34,6 +42,8 @@ const policies: Readonly<Record<string, { title: string; fields: readonly Settin
   ] },
   memory: { title: '记忆与学习策略', fields: [
     switchField('history.enabled', '保存会话历史'),
+    switchField('chatCommands.styleLearning', '按会话学习表达与处理反馈'),
+    switchField('chatCommands.styleRoleSummary', '汇总同一 QQ 账号和角色的通用语气反馈'),
     intField('history.retentionDays', '历史保留天数', 30, 1, 90),
     intField('history.maxMessagesPerConversation', '每个会话保留的历史条数', 1000, 50, 2000),
     switchField('memorySystem.enabled', '提取人物记忆'),
@@ -57,18 +67,42 @@ const policies: Readonly<Record<string, { title: string; fields: readonly Settin
     switchField('bilibiliQuality.enabled', 'B 站高清搬运与授权'),
     switchField('torrentDownload.enabled', '磁链下载与投递'),
     switchField('groupLog.enabled', '团录'),
+    switchField('healthReport.enabled', '向已绑定的管理群发送异常健康报告'),
+    note('healthReport.connectionId', '健康报告的 QQ 连接标识'),
+    note('healthReport.groupId', '接收健康报告的管理群号'),
+    intField('healthReport.intervalHours', '健康报告检查间隔（小时）', 24, 1, 168),
   ] },
   riskControl: { title: '消息与安全边界', fields: [
+    { field: 'chatCommands.operators', label: 'QQ 负责人账号', value: [] },
+    switchField('userBlacklist.enabled', '启用 QQ 用户黑名单'),
+    { field: 'userBlacklist.users', label: '禁止处理的 QQ 账号', value: [] },
+    switchField('riskControl.enabled', '限制每个 QQ 连接的消息和文件投递频次'),
+    intField('riskControl.maxSendsPerMinute', '每个 QQ 连接每分钟最多投递次数', 24, 5, 300),
+    switchField('riskControl.signalMonitorEnabled', '接收机器人自身的群禁言状态', true),
+    switchField('riskControl.censorEnabled', '启用独立的 QQ 出站拦截及替换词表'),
+    { field: 'riskControl.censorBlockWords', label: 'QQ 出站拦截词', value: [] },
+    { field: 'riskControl.censorReplaceWords', label: 'QQ 出站替换词', value: [] },
+    { field: 'riskControl.censorMark', label: 'QQ 出站替换符', value: '*' },
     switchField('forbiddenWords.enabled', '检查词表', true),
     switchField('forbiddenWords.blockOutput', '拦截命中词表的输出', true),
     { field: 'forbiddenWords.words', label: '词表', value: [] },
+    note('forbiddenWords.replyText', '群内命中词表的提示文字，留空静默'),
   ] },
   groupAdmin: { title: '群审核默认策略', fields: [
-    switchField('groupAdmin.enabled', '审核明显广告与刷屏', true),
+    { field: 'groupAdmin.operators', label: '群管负责人 QQ 账号', value: [] },
+    switchField('groupAdmin.enabled', '自动识别广告', true),
     switchField('groupAdmin.foldLongMessages', '折叠超长纯文字消息'),
     intField('groupAdmin.maxLength', '超长判定字数', 1500, 100, 20000),
     intField('groupAdmin.maxLines', '超长判定行数，0 为关闭', 0, 0, 2000),
     switchField('groupAdmin.forwardFolded', '撤回后发送合并转发', true),
+    groupRuleSwitch('groupModeration.enabled', '默认启用群审核模块'),
+    groupRuleSwitch('groupModeration.floodEnabled', '默认启用刷屏检测'),
+    groupRuleSwitch('groupModeration.actions.recallEnabled', '默认允许广告审核自动撤回'),
+    groupRuleSwitch('groupModeration.actions.muteEnabled', '默认允许广告审核自动禁言'),
+    groupRuleSwitch('groupModeration.modelReviewEnabled', '默认开启模型复核'),
+    groupRuleSwitch('groupModeration.publicReportEnabled', '默认发送群内审核提示'),
+    groupRuleSwitch('groupGuard.enabled', '默认开启入群答题'),
+    groupRuleSwitch('groupNotice.enabled', '默认开启欢迎和退群通知'),
   ] },
 }
 
@@ -91,7 +125,7 @@ export function updateStandalonePolicy(host: Document, kind: string, values: Rea
   for (const [key, value] of Object.entries(values)) {
     const setting = policy.fields.find(item => item.field === key)
     if (!setting || !valid(setting, value)) throw new AgentConsoleError('invalid_request')
-    const keys = key.split('.')
+    const keys = keysFor(key)
     if (JSON.stringify(readValue(host, setting)) === JSON.stringify(value)) continue
     if (setting.value === '' && value === '') host.deleteIn(keys)
     else {

@@ -5,6 +5,7 @@ import { neutralAgentPersona, neutralAgentPersonaId } from '../contracts/agentBi
 import type { ExecutionConfig } from '../contracts/modelExecution.js'
 import { decodeModelContextLimits } from '../modules/models/domain/requestContext.js'
 import type { SimulationSection } from '../contracts/simulation.js'
+import { parseCharacterWorkerEndpoint } from '../modules/simulation/infrastructure/characterWorkerGateway.js'
 import type { TextPersonMemoryConfig } from '../contracts/textPersonMemory.js'
 import type { MidtermMemoryConfig, EpisodicMemoryConfig } from '../contracts/conversationMemory.js'
 import type { GroupMemoryConfig } from '../contracts/groupMemory.js'
@@ -26,7 +27,7 @@ import { normalizePersonaEntry, PERSONA_ENTRY_FIELDS } from '../modules/conversa
 import { decodeHostConfig } from '../modules/host/infrastructure/hostConfig.js'
 import type { ForbiddenConfig } from '../modules/conversation/domain/forbiddenWordGuard.js'
 import { resolveConfiguredAgentPersona } from '../modules/runtime/application/agentPersona.js'
-import { conversationAddressKey, createAgentBindingDirectory } from '../modules/runtime/domain/agentBindings.js'
+import { agentConversationKey, conversationAddressKey, createAgentBindingDirectory } from '../modules/runtime/domain/agentBindings.js'
 import { groupTextToolNames, isTextRegistryToolName, type GroupTextToolName } from '../modules/conversation/infrastructure/groupTextTools.js'
 import { readStandaloneVoiceConfig } from './standaloneVoiceConfig.js'
 import { readStandaloneDeltaForceConfig } from './standaloneDeltaForce.js'
@@ -527,7 +528,9 @@ function parsedPersonaLibrary(source: string | undefined, base: { name?: string;
     }
   }
   if (raw.privateBinding !== undefined) exists(raw.privateBinding, true)
-  return { detailById(id: string) {
+  return { list: () => [{ id: 'default', name: base.name || '默认人设' },
+    ...[...byId].map(([id, persona]) => ({ id, name: String(persona.name ?? id) }))],
+  detailById(id: string) {
     if (id === 'default') return { id, source: 'default', persona: { ...base } }
     if (id === neutralAgentPersonaId) return { id, source: 'default', persona: { ...neutralAgentPersona } }
     const entry = byId.get(id)
@@ -548,6 +551,35 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
   const dataDir = path.resolve(directory, typeof raw.dataDir === 'string' && raw.dataDir ? raw.dataDir : `data/${instance}`)
   const games = readStandaloneGamesConfig(raw.games, { dataDir })
   const groupPolicy = readAgentGroupPolicy(raw.groupAdmin)
+  const userBlacklist = raw.userBlacklist === undefined ? {} : object(raw.userBlacklist)
+  const blockedUsers = userBlacklist.users ?? []
+  if (Object.keys(userBlacklist).some(key => !['enabled', 'users', 'accounts'].includes(key)) ||
+      (userBlacklist.enabled !== undefined && typeof userBlacklist.enabled !== 'boolean') ||
+      !Array.isArray(blockedUsers) || blockedUsers.length > 200 ||
+      blockedUsers.some(id => typeof id !== 'string' || !/^[1-9]\d{4,11}$/u.test(id))) throw new Error('用户黑名单配置无效')
+  const blockedQqUsers = new Set<string>(userBlacklist.enabled === true ? blockedUsers : [])
+  const riskControl = raw.riskControl === undefined ? {} : object(raw.riskControl)
+  if (Object.keys(riskControl).some(key => !['enabled', 'signalMonitorEnabled', 'maxSendsPerMinute', 'censorEnabled', 'censorMark', 'censorReplaceWords', 'censorBlockWords'].includes(key)) ||
+      ['enabled', 'signalMonitorEnabled', 'censorEnabled'].some(key => riskControl[key] !== undefined && typeof riskControl[key] !== 'boolean') ||
+      riskControl.maxSendsPerMinute !== undefined && (!Number.isSafeInteger(riskControl.maxSendsPerMinute) ||
+        Number(riskControl.maxSendsPerMinute) < 5 || Number(riskControl.maxSendsPerMinute) > 300)) throw new Error('QQ 出站约束配置无效')
+  const censorLists = ['censorReplaceWords', 'censorBlockWords'].map(key => {
+    const value = riskControl[key] ?? []
+    if (!Array.isArray(value) || value.length > 200 || value.some(word => typeof word !== 'string' ||
+      !word.trim() || word.length > 128 || /[\u0000-\u001f\u007f]/u.test(word))) throw new Error('QQ 出站词表无效')
+    return value as string[]
+  })
+  const censorMark = riskControl.censorMark ?? '*'
+  if (typeof censorMark !== 'string' || !censorMark.trim() || censorMark.length > 8 || /[\u0000-\u001f\u007f]/u.test(censorMark)) throw new Error('QQ 出站替换符无效')
+  const qqOutbound = { enabled: riskControl.enabled === true, maxSendsPerMinute: Number(riskControl.maxSendsPerMinute ?? 24),
+    signalMonitorEnabled: riskControl.signalMonitorEnabled !== false,
+    ...(riskControl.censorEnabled === true ? { censor: { censorMark, censorReplaceWords: censorLists[0]!, censorBlockWords: censorLists[1]! } } : {}) }
+  const chatCommands = raw.chatCommands === undefined ? {} : object(raw.chatCommands)
+  if (Object.keys(chatCommands).some(key => !['operators', 'knowledge', 'styleLearning', 'styleRoleSummary', 'styleAccounts', 'diceScenes'].includes(key)) ||
+      ['styleLearning', 'styleRoleSummary'].some(key => chatCommands[key] !== undefined && typeof chatCommands[key] !== 'boolean')) throw new Error('QQ 管理命令配置无效')
+  const chatCommandOperators = chatCommands.operators ?? []
+  if (!Array.isArray(chatCommandOperators) || chatCommandOperators.length > 100 ||
+      chatCommandOperators.some(id => typeof id !== 'string' || !/^[1-9]\d{4,11}$/u.test(id))) throw new Error('QQ 管理命令负责人名单无效')
   const logging = raw.logging === undefined ? {} : object(raw.logging)
   if (Object.keys(logging).some(key => !['maxFileBytes', 'maxFiles', 'retentionDays'].includes(key)) ||
       (['maxFileBytes', 'maxFiles', 'retentionDays'] as const).some((key, index) => logging[key] !== undefined &&
@@ -618,6 +650,16 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
         personaGuard.badPatterns !== undefined && (!Array.isArray(personaGuard.badPatterns) || personaGuard.badPatterns.length > 100 || personaGuard.badPatterns.some(value => typeof value !== 'string' || value.length > 300))) throw new Error('personaGuard 包含不支持的字段或无效的守卫设置')
   }
   const simulation: SimulationSection = hostConfig.simulation ?? {}
+  const worker = simulation.worker === undefined ? {} : object(simulation.worker)
+  if (Object.keys(worker).some(key => !['enabled', 'endpoint', 'tokenEnv'].includes(key)) ||
+      worker.enabled !== undefined && typeof worker.enabled !== 'boolean' ||
+      worker.endpoint !== undefined && typeof worker.endpoint !== 'string') throw new Error('simulation.worker 配置无效')
+  const workerEndpoint = typeof worker.endpoint === 'string' ? parseCharacterWorkerEndpoint(worker.endpoint).href : undefined
+  const workerTokenEnv = worker.tokenEnv === undefined ? undefined : envName(worker.tokenEnv)
+  const workerToken = workerTokenEnv ? env[workerTokenEnv]?.trim() || '' : ''
+  if (worker.enabled === true && (!workerEndpoint || requireCredentials && workerTokenEnv && !workerToken) ||
+      workerToken.length > 4096 || /[^\x21-\x7e]/u.test(workerToken)) throw new Error('工作器需要有效的网关和已声明的环境凭据')
+  const characterWorker = worker.enabled === true && workerEndpoint ? { endpoint: workerEndpoint, token: workerToken } : undefined
   const reviewEnabled = simulation.consistency?.enabled === true
   if (reviewEnabled && raw.characterConsistency === undefined) throw new Error('启用 simulation.consistency.enabled 需要配置 characterConsistency')
   const reviewModel = raw.characterConsistency === undefined ? undefined
@@ -655,6 +697,72 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
     hostIds.add(connection.id)
     return { item, connection }
   })
+  const styleAccounts = chatCommands.styleAccounts
+  if (styleAccounts !== undefined && (!Array.isArray(styleAccounts) || new Set(styleAccounts).size !== styleAccounts.length ||
+      styleAccounts.some(id => !hostConnections.some(({ connection }) => connection.account.platform === 'qq' &&
+        connection.account.namespace === 'global' && connection.account.id === id)))) throw new Error('表达学习范围需对应已配置的 QQ 账号')
+  const configuredDiceScenes = new Map<string, { dice?: boolean; diceReplies?: boolean; logAi?: boolean; defaultDiceSides?: number; rule?: string; system?: string }>()
+  const diceScenes = chatCommands.diceScenes ?? []
+  if (!Array.isArray(diceScenes) || diceScenes.length > 256) throw new Error('骰娘旧群设置数量无效')
+  for (const row of diceScenes) {
+    const item = object(row), binding = bindings.listBindings().find(value => value.id === item.bindingId)
+    if (!binding || binding.target.kind !== 'group' || binding.target.account.platform !== 'qq' || binding.target.account.id !== item.account ||
+        binding.agentId !== item.agentId || binding.personaId !== item.personaId || !hostIds.has(binding.connectionId) ||
+        configuredDiceScenes.has(agentConversationKey(binding)) ||
+        Object.keys(item).some(key => !['bindingId', 'account', 'agentId', 'personaId', 'dice', 'diceReplies', 'logAi', 'defaultDiceSides', 'rule', 'system'].includes(key)) ||
+        ['dice', 'diceReplies', 'logAi'].some(key => item[key] !== undefined && typeof item[key] !== 'boolean') ||
+        item.defaultDiceSides !== undefined && (!Number.isSafeInteger(item.defaultDiceSides) || Number(item.defaultDiceSides) < 2 || Number(item.defaultDiceSides) > 10_000) ||
+        item.rule !== undefined && (typeof item.rule !== 'string' || !/^(?:[0-5]|coc7|nofumble|crit1)$/u.test(item.rule)) ||
+        item.system !== undefined && item.system !== 'dnd5e' && item.system !== 'coc7') throw new Error('骰娘旧群设置与当前绑定或房规不一致')
+    const { dice, diceReplies, logAi, defaultDiceSides, rule, system } = item
+    configuredDiceScenes.set(agentConversationKey(binding), {
+      ...(typeof dice === 'boolean' ? { dice } : {}), ...(typeof diceReplies === 'boolean' ? { diceReplies } : {}),
+      ...(typeof logAi === 'boolean' ? { logAi } : {}), ...(typeof defaultDiceSides === 'number' ? { defaultDiceSides } : {}),
+      ...(typeof rule === 'string' ? { rule } : {}), ...(typeof system === 'string' ? { system } : {}),
+    })
+  }
+  const accountBlacklist = new Map<string, readonly string[]>()
+  for (const [id, value] of Object.entries(userBlacklist.accounts === undefined ? {} : object(userBlacklist.accounts))) {
+    if (!hostConnections.some(({ connection }) => connection.account.platform === 'qq' && connection.account.namespace === 'global' &&
+        connection.account.id === id) || !Array.isArray(value) || value.length > 200 ||
+        value.some(user => typeof user !== 'string' || !/^[1-9]\d{4,11}$/u.test(user))) throw new Error('账号级黑名单需对应已配置的 QQ 账号')
+    accountBlacklist.set(id, Object.freeze([...new Set<string>(value)]))
+  }
+  const report = raw.healthReport === undefined ? {} : object(raw.healthReport)
+  if (Object.keys(report).some(key => !['enabled', 'connectionId', 'groupId', 'intervalHours'].includes(key)) ||
+      report.enabled !== undefined && typeof report.enabled !== 'boolean' ||
+      ['connectionId', 'groupId'].some(key => report[key] !== undefined && typeof report[key] !== 'string') ||
+      report.intervalHours !== undefined && (!Number.isSafeInteger(report.intervalHours) || Number(report.intervalHours) < 1 || Number(report.intervalHours) > 168)) {
+    throw new Error('定期健康报告的目标或周期格式无效')
+  }
+  const reportBinding = report.enabled === true ? bindings.listBindings().find(row => row.connectionId === report.connectionId &&
+    row.target.account.platform === 'qq' && row.target.account.namespace === 'global' && row.target.kind === 'group' && row.target.id === report.groupId) : undefined
+  if (report.enabled === true && (!reportBinding || !hostIds.has(reportBinding.connectionId))) throw new Error('定期健康报告需指定已绑定的管理群和接收账号')
+  const healthReport = reportBinding ? { binding: reportBinding, intervalHours: Number(report.intervalHours ?? 24) } : undefined
+  const configuredKnowledge = new Map<string, { entries: readonly string[]; dialogue: boolean }>()
+  const knowledgeRows = chatCommands.knowledge ?? []
+  if (!Array.isArray(knowledgeRows) || knowledgeRows.length > 256) throw new Error('静态知识接续项数量无效')
+  for (const row of knowledgeRows) {
+    const item = object(row)
+    const binding = bindings.listBindings().find(binding => binding.id === item.bindingId)
+    if (Object.keys(item).some(key => !['bindingId', 'account', 'agentId', 'entries', 'dialogue'].includes(key)) ||
+        !binding || binding.target.account.platform !== 'qq' || binding.target.account.id !== item.account ||
+        binding.agentId !== item.agentId || !hostIds.has(binding.connectionId) ||
+        item.dialogue !== undefined && typeof item.dialogue !== 'boolean') throw new Error('静态知识条目必须对应已绑定的 QQ 账号和角色')
+    const entries = item.entries ?? [], scope = agentConversationKey(binding)
+    if (configuredKnowledge.has(scope) || !Array.isArray(entries) || entries.length > 1000 ||
+        entries.some(entry => typeof entry !== 'string' || !entry.trim() || entry.length > 2000 ||
+          /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(entry))) throw new Error('静态知识条目重复或内容超限')
+    configuredKnowledge.set(scope, { entries: Object.freeze([...entries]), dialogue: item.dialogue === true })
+  }
+  for (const scope of groupPolicy.samples.keys()) {
+    const [connectionId, accountId, groupId] = JSON.parse(scope) as [string, string, string]
+    const source = bindings.resolve({ account: { platform: 'qq', namespace: 'global', id: accountId }, kind: 'group', id: groupId })
+    if (!source || source.connectionId !== connectionId || !hostIds.has(connectionId)) throw new Error('旧广告样本与目标群绑定不一致')
+  }
+  const commandHelp = raw.commandHelp === undefined ? {} : object(raw.commandHelp)
+  const commandMarkdown = commandHelp.markdown
+  if (commandMarkdown !== undefined && (typeof commandMarkdown !== 'string' || commandMarkdown.length > 8000)) throw new Error('命令说明超限')
   const dingtalkConnections = hostConnections.filter(row => row.connection.account.platform === 'dingtalk')
     .map(({ item, connection }) => readStandaloneDingTalkConnection(item, connection, env, requireCredentials))
   const dingtalkMcp = readStandaloneDingTalkMcp(raw.dingtalkMcp, directory, dingtalkConnections.map(row => row.connection), target => !!bindings.resolve(target))
@@ -790,6 +898,8 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
     return counts
   }
   const forbiddenWords: ForbiddenConfig = hostConfig.forbiddenWords ?? {}
+  if (forbiddenWords.replyText !== undefined && (forbiddenWords.replyText.length > 500 ||
+      /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(forbiddenWords.replyText))) throw new Error('违禁词提示文字超限')
   const models: Partial<Record<ConsoleModelSlot, ConsoleModelView>> = {}
   for (const [slot, selected] of [['model', mainModel], ['developmentModel', developmentModel], ['vision', vision], ['personMemoryExtraction', personMemoryExtraction],
     ['midtermSummary', midtermSummary], ['groupMemoryExtraction', groupMemoryExtraction], ['textTriggerModel', textTriggerModel]] as const) {
@@ -807,7 +917,11 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
     identity: String(library.detailById(personaId)!.persona.identity ?? '').replace(/\s+/gu, ' ').trim().slice(0, 1000),
   }))
   return { candidate, config: {
-    instance, dataDir, games, groupPolicy, operationLogging, simulation, memorySystem, midtermMemory, episodicMemory, groupMemory, semanticMemory,
+    instance, dataDir, games, groupPolicy, blockedQqUsers, operationLogging, simulation, memorySystem, midtermMemory, episodicMemory, groupMemory, semanticMemory,
+    chatCommandOperators: Object.freeze([...new Set<string>(chatCommandOperators)]), listPersonas: library.list,
+    configuredKnowledge, configuredDiceScenes, commandMarkdown, styleLearning: chatCommands.styleLearning === true,
+    styleAccounts: typeof styleAccounts === 'undefined' ? undefined : new Set<string>(styleAccounts),
+    styleRoleSummary: chatCommands.styleRoleSummary === true, qqOutbound, accountBlacklist, characterWorker, healthReport,
     cognition: { enabled: cognition.enabled, ...(cognition.retentionDays === undefined ? {} : { retentionDays: cognition.retentionDays }) }, history, dice, diceEngineConfig, textTrigger, textTriggerModel, console: consoleConfig, musicExtraction, mediaRelay, bilibiliQuality, torrentDownload, groupLog, privateChatEnabled: privateChat.enabled === true, privateTextTools, execution, vision, tools, connections, dingtalkConnections, dingtalkMcp, memorySpaces, projectKnowledge, resolvePersona, checkBindings, forbiddenWords, featureSwitches,
     workspaceAgents,
     personalSeeds,

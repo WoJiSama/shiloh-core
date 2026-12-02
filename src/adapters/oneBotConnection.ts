@@ -164,6 +164,16 @@ function decodeEvent(payload: Record<string, unknown>, accountId: string): Platf
     } }
   }
   if (payload.post_type !== 'notice') return null
+  if (payload.notice_type === 'group_increase' || payload.notice_type === 'group_decrease') {
+    const target = resolveQqConversationAddress(payload), id = qqId(payload.user_id), time = payload.time
+    const timestamp = typeof time === 'number' || typeof time === 'string' && /^\d+$/u.test(time) ? Number(time) * 1000 : NaN
+    const join = payload.notice_type === 'group_increase'
+    const acceptedSubtype = join ? ['approve', 'invite'] : ['leave', 'kick']
+    if (target?.kind !== 'group' || !id || id === accountId || !Number.isSafeInteger(timestamp) || timestamp <= 0 ||
+        typeof payload.sub_type !== 'string' || !acceptedSubtype.includes(payload.sub_type)) return null
+    return { kind: 'membership', action: join ? 'join' : 'leave', target, member: { ...target.account, id },
+      occurredAt: timestamp, invited: join && payload.sub_type === 'invite' }
+  }
   const recallKind = payload.notice_type === 'group_recall' ? 'group' : payload.notice_type === 'friend_recall' ? 'private' : null
   if (!recallKind) return decodeQqNudge(payload, { requireRecipient: true })
   const target = resolveQqConversationAddress(payload)
@@ -171,7 +181,7 @@ function decodeEvent(payload: Record<string, unknown>, accountId: string): Platf
   return target?.kind === recallKind && messageId ? { kind: 'recall', target, messageId } : null
 }
 
-function decodeGroupMessage(response: unknown, target: ConversationAddress, messageId: string) {
+function decodeGroupMessage(response: unknown, target: ConversationAddress, messageId: string, maxTextLength = 4000) {
   const result = record(response)
   const data = record(result.data)
   const authorId = qqId(record(data.sender).user_id ?? data.user_id)
@@ -187,7 +197,7 @@ function decodeGroupMessage(response: unknown, target: ConversationAddress, mess
     user_id: authorId, sender: data.sender, message_id: messageId, message: segments, time: data.time })
   // Keep the original text intact for downstream forgetting checks. Do not
   // accept a truncated source that could omit a deleted excerpt.
-  if (message && message.text.length > 4_000) return undefined
+  if (message && message.text.length > maxTextLength) return undefined
   return message ?? undefined
 }
 
@@ -331,6 +341,9 @@ const admissionLimit = { count: 1024, bytes: 32 * 1024 * 1024 }
 const controlAdmissionLimit = { count: 128, bytes: 2 * 1024 * 1024 }
 
 interface OneBotConnectionOptions extends OneBotEndpoint {
+  readonly monitorOwnMutes?: boolean
+  readonly reviewDelivery?: (params: Readonly<Record<string, unknown>>) => Record<string, unknown> | undefined
+  reserveDelivery?(isCurrent: () => boolean): Promise<boolean>
   /** A running host keeps its reverse listener available until an authenticated peer arrives. */
   keepReverseListenerWaiting?: boolean
   /** Start the transport without making the rest of the host wait for QQ authentication. */
@@ -380,6 +393,7 @@ function createOneBotSession(options: OneBotConnectionOptions) {
   let messages = makeLane(), controls = makeLane()
   let underPressure = false, pausedSocket: WebSocket | undefined, resumeTimer: ReturnType<typeof setTimeout> | undefined
   const pending = new Map<string, PendingRequest>()
+  const ownMutes = new Map<string, { at: number; until: number }>()
   const qqActions = options.qqActions?.driver === 'napcat' ? options.qqActions : undefined
   let redPacketPort: QqRedPacketPort | undefined
   const recalledWalletSources = new Set<string>()
@@ -482,6 +496,32 @@ function createOneBotSession(options: OneBotConnectionOptions) {
     }
     if (signal?.aborted) return { state: 'unknown' }
     if (guard?.() === false) return { state: 'failed', code: 'binding_changed' }
+    if (/^(?:send_(?:(?:group|private)_)?(?:forward_)?msg|upload_(?:group|private)_file)$/u.test(action)) {
+      if (options.reviewDelivery) {
+        const safe = options.reviewDelivery(params)
+        if (!safe) { report('failed', 'onebot_outbound_censored'); return { state: 'failed', code: 'onebot_outbound_censored' } }
+        params = safe
+      }
+      const group = qqId(params.group_id)
+      if (group && (ownMutes.get(group)?.until ?? 0) > Date.now()) {
+        report('failed', 'onebot_bot_muted')
+        return { state: 'failed', code: 'onebot_bot_muted' }
+      }
+      if (options.reserveDelivery) {
+        const current = () => socket === client && client.readyState === WebSocket.OPEN && !signal?.aborted && guard?.() !== false &&
+          (!group || (ownMutes.get(group)?.until ?? 0) <= Date.now())
+        let accepted = false
+        try { accepted = await options.reserveDelivery(current) } catch {
+          report('failed', 'onebot_outbound_budget_unavailable')
+          return { state: 'failed', code: 'onebot_outbound_budget_unavailable' }
+        }
+        if (!current()) return { state: 'failed', code: 'binding_changed' }
+        if (!accepted) {
+          report('failed', 'onebot_outbound_rate_limited')
+          return { state: 'failed', code: 'onebot_outbound_rate_limited' }
+        }
+      }
+    }
     if (pending.size >= 128) {
       report('failed', 'onebot_busy', { dispatched: false, limit: 128, result: 'not_dispatched' })
       return { state: 'failed', code: 'onebot_busy' }
@@ -611,6 +651,20 @@ function createOneBotSession(options: OneBotConnectionOptions) {
         try { payload = record(JSON.parse(String(frame))) } catch { return }
         if (typeof payload.echo === 'string') { pending.get(payload.echo)?.finish(payload); return }
         if (!authenticated || !accept) return
+        if (options.monitorOwnMutes && payload.post_type === 'notice' && payload.notice_type === 'group_ban' &&
+            qqId(payload.self_id) === connection.account.id && qqId(payload.user_id) === connection.account.id) {
+          const integer = (value: unknown) => typeof value === 'number' || typeof value === 'string' && /^\d+$/u.test(value)
+            ? Number(value) : NaN
+          const id = qqId(payload.group_id), at = integer(payload.time) * 1000, duration = integer(payload.duration)
+          if (id && Number.isSafeInteger(at) && Math.abs(Date.now() - at) <= 300_000 &&
+              (payload.sub_type === 'lift_ban' || payload.sub_type === 'ban' && Number.isSafeInteger(duration) && duration > 0 && duration <= 2_592_000) &&
+              (ownMutes.get(id)?.at ?? 0) <= at) {
+            ownMutes.delete(id)
+            ownMutes.set(id, { at, until: payload.sub_type === 'lift_ban' ? 0 : at + duration * 1000 })
+            if (ownMutes.size > 256) ownMutes.delete(ownMutes.keys().next().value!)
+          }
+          return
+        }
         const event = decodeEvent(payload, connection.account.id)
         if (!event) return
         if (event.kind === 'recall') {
@@ -1021,7 +1075,7 @@ function createOneBotSession(options: OneBotConnectionOptions) {
       return { target: scope.target, observedAt: Date.now(), members: Object.freeze([...members.values()]), complete: true as const }
     } catch { return undefined }
   }
-  async function readMessage(target: ConversationAddress, messageId: string, guard?: MessageActionOptions & { signal?: AbortSignal }) {
+  async function readMessage(target: ConversationAddress, messageId: string, guard?: MessageActionOptions & { signal?: AbortSignal }, groupTextLimit = 4000) {
     if (target.kind === 'private') {
       try {
         const client = socket, id = Number(messageId), signal = guard?.signal
@@ -1051,7 +1105,7 @@ function createOneBotSession(options: OneBotConnectionOptions) {
         !/^-?[1-9][0-9]{0,9}$/u.test(messageId) || id < -2_147_483_648 || id > 2_147_483_647) return undefined
     const response = await call(client, 'get_msg', { message_id: id }, guard?.isCurrent, 1_500, guard?.signal)
     if (guard?.signal?.aborted || socket !== client || !verified || guard?.isCurrent?.() === false) return undefined
-    return decodeGroupMessage(response, target, messageId)
+    return decodeGroupMessage(response, target, messageId, groupTextLimit)
   }
   async function readOwnMessage(target: ConversationAddress, messageId: string, guard: MessageActionOptions & { signal?: AbortSignal } = {}) {
     let cancel: AbortController | undefined, timer: ReturnType<typeof setTimeout> | undefined, watch: ReturnType<typeof setInterval> | undefined
@@ -1212,18 +1266,19 @@ function createOneBotSession(options: OneBotConnectionOptions) {
       }
       return current() ? match : undefined
     },
-    async moderateMessage(source, action, guard) {
+    async moderateMessage(source, action, guard, muteSeconds = 120) {
       const { conversation, sender, messageId } = source
       const scope = memberReadScope(conversation, guard, sender)
       if (!scope || !messageId || source.sender.id === connection.account.id ||
-          !['recall', 'mute', 'unmute'].includes(action)) return { state: 'failed', code: 'moderation_scope_invalid' }
+          !['recall', 'mute', 'unmute'].includes(action) || !Number.isSafeInteger(muteSeconds) ||
+          muteSeconds < 1 || muteSeconds > 120) return { state: 'failed', code: 'moderation_scope_invalid' }
       let dispatched = false
       try {
         await guard.ensureCurrent()
         const bot = (await readConversationMembers(conversation, guard, connection.account))?.members[0]
         const member = (await readConversationMembers(conversation, guard, sender))?.members[0]
         if (!bot || !['owner', 'admin'].includes(bot.role) || member?.role !== 'member') return { state: 'failed', code: 'moderation_role_changed' }
-        const observed = action === 'unmute' ? source : await readMessage(conversation, messageId, guard)
+        const observed = await readMessage(conversation, messageId, guard, 22_000)
         if (!observed || observed.messageId !== messageId || observed.occurredAt !== source.occurredAt ||
             platformAccountKey(observed.sender) !== platformAccountKey(sender) || observed.text !== source.text) {
           return { state: 'failed', code: 'moderation_source_changed' }
@@ -1231,7 +1286,7 @@ function createOneBotSession(options: OneBotConnectionOptions) {
         await guard.ensureCurrent()
         if (!scope.isCurrent()) return { state: 'failed', code: 'moderation_scope_changed' }
         const result = record(await call(scope.client, action === 'recall' ? 'delete_msg' : 'set_group_ban',
-          action === 'recall' ? { message_id: messageId } : { group_id: conversation.id, user_id: sender.id, duration: action === 'mute' ? 120 : 0 },
+          action === 'recall' ? { message_id: messageId } : { group_id: conversation.id, user_id: sender.id, duration: action === 'mute' ? muteSeconds : 0 },
           scope.isCurrent, 8000, scope.signal, () => { dispatched = true }))
         if (result.status === 'ok' && result.retcode === 0) return { state: 'confirmed' }
         if (!dispatched || result.status === 'failed' || typeof result.retcode === 'number' && result.retcode !== 0) {
@@ -1242,7 +1297,12 @@ function createOneBotSession(options: OneBotConnectionOptions) {
         return dispatched ? { state: 'unknown' } : { state: 'failed', code: 'moderation_preflight_failed' }
       }
     },
-    readMessage,
+    readMessage(target, messageId, guard) {
+      return readMessage(target, messageId, guard)
+    },
+    readModerationMessage(target, messageId, guard) {
+      return target.kind === 'group' ? readMessage(target, messageId, guard, 22_000) : Promise.resolve(undefined)
+    },
     readOwnMessage,
     readMusicShare(target, messageId, guard) {
       const client = socket, check = guard?.isCurrent

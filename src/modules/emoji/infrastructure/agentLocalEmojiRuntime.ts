@@ -2,9 +2,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
+import { platform } from 'node:os'
 import { types } from 'node:util'
 import sharp from 'sharp'
-import type { AgentLocalEmojiCollectionContext, AgentLocalEmojiModel, AgentLocalEmojiRuntime, AgentLocalEmojiCleanupGuard, AgentLocalEmojiCleanupReceipt, AgentLocalEmojiRevokeSource, AgentLocalEmojiPurgeSubject } from '../../../contracts/agentLocalEmoji.js'
+import type { AgentLocalEmojiAdminContext, AgentLocalEmojiAdminRequest, AgentLocalEmojiCollectionContext, AgentLocalEmojiModel, AgentLocalEmojiRuntime, AgentLocalEmojiCleanupGuard, AgentLocalEmojiCleanupReceipt, AgentLocalEmojiRevokeSource, AgentLocalEmojiPurgeSubject } from '../../../contracts/agentLocalEmoji.js'
 import type { AgentToolContext, AgentToolResult } from '../../../contracts/agentTool.js'
 import type { EmojiItem, EmojiStoragePort } from '../../../contracts/emoji.js'
 import { agentBindingToken, conversationAddressKey, isConversationAddress, isPlatformAccount, isPlatformIdentifier, platformAccountKey, samePlatformNamespace } from '../../runtime/domain/agentBindings.js'
@@ -39,7 +40,7 @@ interface Operation {
   readonly lifetime: AbortController
   readonly partition?: string
   readonly source?: EmojiSourceProof
-  selected?: { readonly partition: string; readonly hash: string; readonly file: string }
+  selected?: { readonly partition: string; readonly hash: string; readonly file: string; readonly allowBanned?: boolean }
 }
 const fail = () => new Error('本地表情来源、权限或存储不可用')
 const filename = /^[a-f0-9]{64}\.(?:jpg|png|gif|webp|bmp)$/u
@@ -174,15 +175,21 @@ export function createAgentLocalEmojiRuntime(options: AgentLocalEmojiRuntimeOpti
       current(); fd = fs.openSync(temporary, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600)
       fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); fs.closeSync(fd); fd = undefined
       current(); directory(path.dirname(location)); fs.renameSync(temporary, location)
-      const parent = fs.openSync(path.dirname(location), fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW)
-      try { fs.fsyncSync(parent) } finally { fs.closeSync(parent) }
+      syncDirectory(path.dirname(location))
     } finally { if (fd !== undefined) fs.closeSync(fd); if (fs.existsSync(temporary)) fs.unlinkSync(temporary) }
   }
+  function syncDirectory(location: string) {
+    const dir = fs.openSync(location, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW)
+    try { fs.fsyncSync(dir) }
+    catch (error) {
+      if (platform() !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error
+    } finally { fs.closeSync(dir) }
+  }
   const archive = (item: EmojiItem) => /^legacy-archive:[a-f0-9]{64}$/u.test(item.source ?? '')
-  function imageCurrent(partition: string, imageHash: string, file: string): boolean {
+  function imageCurrent(partition: string, imageHash: string, file: string, allowBanned = false): boolean {
     if (globalFault || revocations.overflow || badPartitions.has(partition)) return false
     const item = catalogs.get(partition)?.find(row => row.hash === imageHash && path.basename(row.file) === file)
-    if (!item) return false
+    if (!item || item.isBanned && !allowBanned) return false
     if (archive(item)) return true
     const proof = sourceLedgers.get(partition)?.images[imageHash]
     return !!proof && proof.file === file && !proof.pendingDelete && proof.sources.some(source => !emojiSourceRevoked(revocations, partition, source))
@@ -247,7 +254,7 @@ export function createAgentLocalEmojiRuntime(options: AgentLocalEmojiRuntimeOpti
   }
   function invalidateSources() {
     for (const row of active) if (row.source && row.partition && emojiSourceRevoked(revocations, row.partition, row.source) ||
-        row.selected && !imageCurrent(row.selected.partition, row.selected.hash, row.selected.file)) row.lifetime.abort()
+        row.selected && !imageCurrent(row.selected.partition, row.selected.hash, row.selected.file, row.selected.allowBanned)) row.lifetime.abort()
   }
   async function safeFetch(input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> {
     await ensure()
@@ -302,9 +309,9 @@ export function createAgentLocalEmojiRuntime(options: AgentLocalEmojiRuntimeOpti
       },
       async writeImage(name, bytes) { await ensure(); if (!filename.test(name)) throw fail(); current().removals.delete(name); current().images.set(name, Buffer.from(bytes)) },
       async removeImage(name) { await ensure(); if (!filename.test(name)) throw fail(); const operation = current(); if (!operation.images.delete(name)) operation.removals.add(name) },
-      fileAvailable(name) { current(); if (!filename.test(name) || !imageCurrent(owner, name.slice(0, 64), name)) return false; try { return !!readFile(path.join(images, name), 5 * 1024 * 1024) } catch { return false } },
+      fileAvailable(name) { current(); if (!filename.test(name) || !imageCurrent(owner, name.slice(0, 64), name, true)) return false; try { return !!readFile(path.join(images, name), 5 * 1024 * 1024) } catch { return false } },
       async listImages() { await ensure(); directory(images); const names = fs.readdirSync(images); if (names.length > 20_128) throw fail(); return names.filter(name => filename.test(name) && storage.fileAvailable(name)) },
-      allowsMaintenance(item) { current(); return imageCurrent(owner, item.hash, path.basename(item.file)) },
+      allowsMaintenance(item) { current(); return imageCurrent(owner, item.hash, path.basename(item.file), true) },
     }
     selected = new EmojiPackManager({ storage, ensureCurrent: ensure, assertCurrent: () => { current() }, fetch: safeFetch,
       standalone: { rootDirectory: partition, config,
@@ -323,7 +330,7 @@ export function createAgentLocalEmojiRuntime(options: AgentLocalEmojiRuntimeOpti
     let row: Operation
     const guard: Guard = { signal, isCurrent() { try { return !signal.aborted && identity === identify() && context.isCurrent() &&
         (!metadata || !globalFault && !emojiSourceRevoked(revocations, metadata.partition, metadata.source)) &&
-        (!row?.selected || imageCurrent(row.selected.partition, row.selected.hash, row.selected.file)) } catch { return false } },
+        (!row?.selected || imageCurrent(row.selected.partition, row.selected.hash, row.selected.file, row.selected.allowBanned)) } catch { return false } },
       async ensureCurrent() { if (!this.isCurrent()) throw fail(); await context.ensureCurrent?.(); if (!this.isCurrent()) throw fail() } }
     row = { guard, identity, images: new Map(), removals: new Set(), lifetime, ...metadata }
     active.add(row)
@@ -430,8 +437,7 @@ export function createAgentLocalEmojiRuntime(options: AgentLocalEmojiRuntimeOpti
                 try {
                   const bytes = readFile(location, 5 * 1024 * 1024)
                   if (bytes) { current(); fs.unlinkSync(location) }
-                  const fd = fs.openSync(directory(images), fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW)
-                  try { fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
+                  syncDirectory(directory(images))
                   current(); delete ledger.images[imageHash]
                   if (bytes || byHash.has(imageHash)) removedImages++
                 } catch { uncertain = true }
@@ -447,7 +453,97 @@ export function createAgentLocalEmojiRuntime(options: AgentLocalEmojiRuntimeOpti
   }
   const failure = (): AgentToolResult => ({ status: 'failed', content: '本地表情未完成，本轮没有确认表情送达。' })
   const unknown = (): AgentToolResult => ({ status: 'unknown', content: '表情投递结果未知，请核对当前会话；不会自动重发或补发。' })
+  async function admin(request: AgentLocalEmojiAdminRequest, context: AgentLocalEmojiAdminContext) {
+    if (!options.enabled) return '本地表情库尚未启用。'
+    const { binding } = context, owner = hash(binding.agentId)
+    return operation(context, () => bindingIdentity(binding), () => serial(owner, async () => {
+      loadRevocations()
+      const ledger = readSources(owner), items = readCatalog(owner)
+      const selected = manager(binding.agentId)
+      const available = (item: EmojiItem) => imageCurrent(owner, item.hash, path.basename(item.file), true) && !item.noFileFlag
+      if (request.kind === 'stats' || request.kind === 'reload') {
+        return '表情共 ' + items.length + ' 张，可用 ' + items.filter(item => !item.isBanned && available(item)).length +
+          ' 张，封禁 ' + items.filter(item => item.isBanned).length + ' 张。'
+      }
+      if (request.kind === 'list') {
+        const start = (request.page - 1) * 15
+        return ['表情共 ' + items.length + ' 张，第 ' + request.page + ' 页。',
+          ...items.slice(start, start + 15).map(item => item.hash.slice(0, 12) + '　' +
+            (item.isBanned ? '封禁　' : available(item) ? '' : '不可用　') + item.tags.slice(0, 5).join('、'))].join('\n')
+      }
+      if (request.kind === 'maintenance') {
+        const report = await selected.runMaintenance()
+        return report.skipped ? '表情巡检暂未运行。' : '表情巡检完成，检查 ' + report.total + ' 张，缺失 ' + report.markedMissing +
+          ' 张，恢复 ' + report.unmarkedRestored + ' 张，清理 ' + ((report.cleanedUntagged ?? 0) + (report.prunedStale ?? 0)) + ' 张。'
+      }
+      if (request.kind === 'clear' || request.kind === 'delete') {
+        if (request.kind === 'delete' && !/^[a-f0-9]{8,64}$/u.test(request.id)) return '请提供 8 位以上的表情档案编号。'
+        const id = 'id' in request ? request.id : ''
+        const matches = request.kind === 'clear' ? items : items.filter(row => row.hash.startsWith(id))
+        if (request.kind === 'delete' && matches.length !== 1) return '请提供唯一的表情档案编号。'
+        if (!matches.length) return '表情库为空。'
+        await ensure()
+        for (const item of matches) {
+          const proof = ledger.images[item.hash] ?? { file: path.basename(item.file), sources: [] }
+          ledger.images[item.hash] = { file: proof.file, sources: [], pendingDelete: true }
+        }
+        saveSources(owner, ledger)
+        const ids = new Set(matches.map(item => item.hash))
+        saveCatalog(owner, items.filter(row => !ids.has(row.hash)))
+        invalidateSources()
+        let removed = 0
+        for (const item of matches) {
+          const location = selected.getAbsoluteFilePath(item)
+          try {
+            const bytes = readFile(location, 5 * 1024 * 1024)
+            if (bytes) { current(); fs.unlinkSync(location) }
+            delete ledger.images[item.hash]
+            removed++
+          } catch { current() }
+        }
+        syncDirectory(directory(path.join(root, owner, 'emoji_files')))
+        saveSources(owner, ledger)
+        return '已从表情库移除 ' + matches.length + ' 张，确认完成文件清理 ' + removed + ' 张。'
+      }
+      if (!('id' in request) || !/^[a-f0-9]{8,64}$/u.test(request.id)) return '请提供 8 位以上的表情档案编号。'
+      const matches = items.filter(row => row.hash.startsWith(request.id))
+      if (matches.length !== 1) return '请提供唯一的表情档案编号。'
+      const item = matches[0]!
+      if (request.kind === 'ban' || request.kind === 'unban') {
+        await ensure()
+        item.isBanned = request.kind === 'ban'
+        saveCatalog(owner, items)
+        invalidateSources()
+        return item.isBanned ? '已封禁该表情。' : '已解除该表情封禁。'
+      }
+      if (!available(item)) return '表情图片当前不可读取。'
+      const file = path.basename(item.file), bytes = readFile(selected.getAbsoluteFilePath(item), 5 * 1024 * 1024)
+      if (!bytes || hash(bytes) !== item.hash) return '表情图片校验失败。'
+      current().selected = { partition: owner, hash: item.hash, file, allowBanned: true }
+      if (request.kind === 'peek') {
+        if (!context.sendImage) return '请在已绑定的负责人私聊中预览。'
+        const image = validateAgentToolImageBytes(bytes, selected.detectMimeFromExt(path.extname(file)))
+        await ensure()
+        const guard = current().guard
+        const receipt = await context.sendImage(image, { ...guard, ensureCurrent: ensure })
+        return receipt.state === 'sent' ? undefined : receipt.state === 'unknown' ? '表情预览发送状态待确认。' : '表情预览没有送达。'
+      }
+      if (request.kind !== 'tag') return undefined
+      if (request.tags.length > 12 || request.tags.some(tag => !tag || tag.length > 32 || !allowed(tag))) return '请提供有效的表情标签。'
+      if (request.tags.length) item.tags = [...new Set(request.tags)]
+      else {
+        if (!analysis) return '请在编号后输入标签，或先配置表情分析模型。'
+        const tagged = await selected.tagWithVLM(bytes, path.extname(file))
+        item.tags = tagged.tags; item.useCases = tagged.useCases; item.description = tagged.description
+      }
+      item.embedding = []
+      await ensure()
+      saveCatalog(owner, items)
+      return '已更新表情标签。'
+    }))
+  }
   return Object.freeze({
+    admin,
     builtIn: options.enabled ? [{ name: 'sendLocalEmojiTool', timeoutMs: 90_000,
       description: '从本人自己的表情库选择符合情绪和使用场景的一张图片发送到当前会话。配文可放在图片前后，一轮最多使用一次；没有匹配时用文字回复。',
       parameters: { type: 'object' as const, additionalProperties: false, required: ['tags'], properties: {

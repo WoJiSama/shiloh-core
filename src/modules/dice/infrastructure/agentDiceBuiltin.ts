@@ -1761,7 +1761,15 @@ export function createAgentDiceBuiltin(input:AgentDiceBuiltinConfig={}) {
    switch(match.fnc){
     case 'drawCard': {
      const name=strip('(draw|抽牌)').trim()
-     if (deck && visibleDecks.includes(name)) {
+     const action=/^(keys|list|search|desc|reload)(?:\s+(.+))?$/iu.exec(name)
+     if (action) {
+      const filter=action[2]?.toLowerCase()
+      const matched=visibleDecks.filter(key=>!filter||key.toLowerCase().includes(filter))
+      if (action[1]?.toLowerCase()==='reload') output='牌堆来自受控配置。请在控制台「命令 / 骰子」保存牌堆，然后重载该配置。'
+      else if (action[1]?.toLowerCase()==='desc') output=filter&&visibleDecks.includes(action[2]!)?
+       action[2]+' · '+(decks[action[2]!]?.length??0)+' 张牌。发送 .draw '+action[2]+' 抽取。':'请提供牌堆名称，可用 .draw keys 查看。'
+      else output=matched.length?'可用牌堆：'+matched.map(key=>key+'（'+decks[key]!.length+'）').join('、'):'没有符合条件的牌堆。'
+     } else if (deck && visibleDecks.includes(name)) {
       try {
        output=name+' · '+executeDiceDeck(deck,name,true,{playerName:context.actor.name,
         maxDepth:8,maxDraws:32,maxTextLength:1800},0,runtime.rollInt.bind(runtime))

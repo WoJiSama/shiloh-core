@@ -80,7 +80,7 @@ export { createAgentMagnetSearchTools } from '../modules/tools/infrastructure/ag
 export type { ChatRequestData, ChatResponse } from '../contracts/modelGateway.js'
 export type {
   ForwardContent, ForwardReference, MessageImage, MessageImageReadOptions,
-  PlatformConnectionAdapter, PlatformConversationEvent, PlatformNudgeEvent,
+  PlatformConnectionAdapter, PlatformConversationEvent, PlatformMembershipEvent, PlatformNudgeEvent,
   ConversationMember, ConversationMemberProfile, ConversationMemberSnapshot, ConversationMembersSnapshot, ConversationMemberReadOptions, MusicShareReadOptions, MediaShareReadOptions, OwnMessageSnapshot,
 } from '../contracts/platformConnection.js'
 export type {

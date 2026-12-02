@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createQqMessageActionPort } from "../dist/backend/adapters/qqMessageDelivery.js"
+import { reviewOneBotDelivery } from "../dist/backend/modules/messaging/application/outboundThrottle.js"
 import {
   bucketKeyForHelper,
   censorOutbound,
@@ -10,6 +11,17 @@ import {
   installOutboundThrottle,
   readRiskControlConfig
 } from "../utils/messagePipeline/outboundThrottle.js"
+
+test('Core QQ policy checks aggregate forwarded text and preserves media while masking permitted words', () => {
+  const text = text => ({ type: 'text', data: { text } })
+  const image = { type: 'image', data: { file: 'base64://example' } }
+  const packet = content => ({ type: 'node', data: { name: 'Agent', content } })
+  const review = (...messages) => reviewOneBotDelivery({ censorReplaceWords: ['mask'], censorBlockWords: ['stop'], censorMark: '**' },
+    { group_id: 12345, messages }, value => !value.includes('secret'))
+  assert.equal(review(packet([text('STOP')]), packet([image])), undefined)
+  assert.equal(review(packet([text('secret')])), undefined)
+  assert.deepEqual(review(packet([text('Mask this'), image])), { group_id: 12345, messages: [packet([text('** this'), image])] })
+})
 
 test("仅消息类动作进闸,查询类 API 直通", () => {
   assert.equal(isSendAction("send_group_msg"), true)

@@ -21,7 +21,11 @@ test('stop, status, list and end retain their distinct legacy command semantics'
   for (const action of ['status', '状态', 'STATUS']) assert.deepEqual(parse(`.log ${action}`), { kind: 'status' })
   for (const action of ['list', '列表', '历史', '团录', 'LIST']) assert.deepEqual(parse(`.log ${action}`), { kind: 'list' })
   for (const text of ['.log end', '.LOG END 3 html', '.log 结束并导出 至死方休 网页版']) assert.deepEqual(parse(text), { kind: 'end' }, 'end never selects a history entry or HTML')
-  assert.deepEqual(parse('.log'), { kind: 'invalid' }, 'the host owns the empty-command help text')
+  assert.deepEqual(parse('.log'), { kind: 'status' })
+  assert.deepEqual(parse('.logon title'), { kind: 'start', title: 'title' })
+  assert.deepEqual(parse('。logoff'), { kind: 'stop' })
+  assert.deepEqual(parse('.loglist'), { kind: 'list' })
+  assert.deepEqual(parse('.logexport 1 html'), { kind: 'export', selector: '1', format: 'html' })
 })
 
 test('export leaves current, historical numeric and exact-title selectors intact without coercion', () => {
@@ -55,7 +59,7 @@ test('group-log AI accepts explicit toggles or status without taking unrelated d
 })
 
 test('only complete anchored command words are consumed and URL-looking text remains inert local data', () => {
-  for (const text of ['', '普通聊天 .log on', '.logics', '.logger off', '.logon title', 'https://example.com/.log', 'https://example.com/.log export html', '.骰娘跑团AI 开']) assert.equal(parse(text), undefined)
+  for (const text of ['', '普通聊天 .log on', '.logics', '.logger off', '.logonward title', 'https://example.com/.log', 'https://example.com/.log export html', '.骰娘跑团AI 开']) assert.equal(parse(text), undefined)
   for (const text of ['.log newish', '.log exportable', '.log onnow', '.log status extra', '.log list extra', '.log unknown', '.log /tmp/private']) assert.deepEqual(parse(text), { kind: 'invalid' })
   assert.deepEqual(parse('.log export https://example.com/private?token=opaque'),
     { kind: 'export', selector: 'https://example.com/private?token=opaque', format: 'txt' }, 'a selector is never interpreted as an external URL')

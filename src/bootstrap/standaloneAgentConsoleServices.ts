@@ -2,12 +2,16 @@ import type { AgentBindingSnapshot, ConversationAddress } from '../contracts/age
 import { AGENT_CONSOLE_SERVICES, AgentConsoleError } from '../contracts/agentConsole.js'
 import type { AgentConsoleAuthPort, AgentConsoleCommittedResponse, AgentConsoleCommitPort, AgentConsoleContext, AgentConsoleJson, AgentConsoleRequest, AgentConsoleService } from '../contracts/agentConsole.js'
 import type { CharacterActivityOperation } from '../contracts/characterActivities.js'
+import type { AgentLocalEmojiRuntime } from '../contracts/agentLocalEmoji.js'
 import type { TokenLedger } from '../modules/models/infrastructure/tokenLedger.js'
 import { agentBindingToken, agentConversationKey, decodeAgentConversationKey, isConversationAddress } from '../modules/runtime/domain/agentBindings.js'
 import { createSynchronousGuard } from '../modules/runtime/domain/synchronousGuard.js'
 import { decodeSimulationAddressKey } from '../modules/simulation/infrastructure/simulationAddress.js'
 import { PERSON_MEMORY_CATEGORIES } from '../modules/memory/domain/personMemory.js'
 import type { StandaloneAgentForgetOperations } from './standaloneAgentForgetOperations.js'
+import type { createAgentGroupControl } from '../modules/groupAdmin/infrastructure/agentGroupControl.js'
+import type { createAgentExpressionLearning } from '../modules/memory/infrastructure/agentExpressionLearning.js'
+import { defaultAgentGroupRules, readAgentGroupPolicyValues } from '../modules/groupAdmin/domain/agentGroupPolicy.js'
 
 type Data = Record<string, unknown>
 type Awaitable<T> = T | Promise<T>
@@ -104,6 +108,9 @@ export interface StandaloneAgentConsoleServicesPorts {
     read(context: AgentConsoleContext): Data
     write(payload: Readonly<Data>, context: AgentConsoleContext): Promise<Data | AgentConsoleCommittedResponse>
   }
+  readonly liveGroupAdmin?: Pick<ReturnType<typeof createAgentGroupControl>, 'read' | 'update' | 'corpus' | 'removeSample'>
+  readonly liveStyle?: ReturnType<typeof createAgentExpressionLearning>
+  readonly liveEmoji?: NonNullable<AgentLocalEmojiRuntime['admin']>
 }
 
 const fail = (code: ConstructorParameters<typeof AgentConsoleError>[0]): never => { throw new AgentConsoleError(code) }
@@ -179,6 +186,13 @@ export function createStandaloneAgentConsoleServices(ports: StandaloneAgentConso
     const binding = context.binding
     if (binding?.source !== 'configured' || !current(binding)) return fail('conflict')
     return { key: agentConversationKey(binding), binding }
+  }
+  function qqGroup(request: AgentConsoleRequest, context: AgentConsoleContext) {
+    const { binding } = scoped(context)
+    if (binding.target.kind !== 'group' || binding.target.account.platform !== 'qq' || binding.target.id !== request.params.groupId) {
+      return fail('invalid_request')
+    }
+    return binding
   }
   function group(context: AgentConsoleContext): { key: string; binding: AgentBindingSnapshot } {
     const selected = scoped(context)
@@ -338,6 +352,92 @@ export function createStandaloneAgentConsoleServices(ports: StandaloneAgentConso
       const body = data(request.body)
       revision(body)
       return invokeWrite(context, () => groupAdmin.write(body, context))
+    })
+  }
+  const liveGroupAdmin = ports.liveGroupAdmin
+  if (liveGroupAdmin) {
+    function group(request: AgentConsoleRequest, context: AgentConsoleContext) {
+      if (Object.keys(request.query).length) return fail('invalid_request')
+      return qqGroup(request, context)
+    }
+    function liveView({ revision, overrides, values }: Awaited<ReturnType<NonNullable<StandaloneAgentConsoleServicesPorts['liveGroupAdmin']>['read']>>) {
+      return { revision, overrides, values: { ...values, rules: { ...defaultAgentGroupRules, ...values.rules } } }
+    }
+    install('group-admin.live-read', async (request, context) => {
+      const binding = group(request, context)
+      return json(liveView(await invoke(context, () => liveGroupAdmin.read(binding))))
+    })
+    install('group-admin.live-write', async (request, context) => {
+      const binding = group(request, context), body = data(request.body)
+      fields(body, ['revision', 'values', 'reset'])
+      revision(body)
+      const reset = body.reset === true
+      if (body.reset !== undefined && body.reset !== true || reset && body.values !== undefined || !reset && !body.values) return fail('invalid_request')
+      let validated
+      try { validated = readAgentGroupPolicyValues(body.values ?? {}) }
+      catch { return fail('invalid_request') }
+      const result = await invoke(context, () => liveGroupAdmin.update(binding, body.revision as string, validated, reset, context))
+      if (!result) return fail('conflict')
+      return json({ view: liveView(result) })
+    })
+    install('group-admin.samples-read', async (request, context) => {
+      const binding = group(request, context), samples = await invoke(context, () => liveGroupAdmin.corpus(binding))
+      return json({ total: samples.length, samples: samples.slice(-100).reverse().map(({ id, source, addedAt }) => ({ id, source, addedAt })) })
+    })
+    install('group-admin.samples-delete', async (request, context) => {
+      const binding = group(request, context), id = request.params.sample
+      if (!id || !/^[a-f\d]{16}$/u.test(id) || Object.keys(data(request.body)).length) return fail('invalid_request')
+      return json({ removed: await invoke(context, () => liveGroupAdmin.removeSample(binding, id, context)) })
+    })
+  }
+  if (ports.liveStyle) {
+    const style = ports.liveStyle
+    install('style.live-read', async (request, context) => {
+      const binding = qqGroup(request, context)
+      if (Object.keys(request.query).length) return fail('invalid_request')
+      if (!style.isAllowed(binding)) return fail('forbidden')
+      const guard = () => context.isCurrent() && current(binding)
+      const state = await invoke(context, () => style.summarize(binding, guard, context.signal))
+      if (!await state.isCurrent()) return fail('conflict')
+      const { enabled, words, directions, samples, feedbackCount } = state
+      return json({ enabled, words, directions, samples, feedbackCount })
+    })
+    install('style.live-write', async (request, context) => {
+      const binding = qqGroup(request, context), body = data(request.body)
+      if (!style.isAllowed(binding)) return fail('forbidden')
+      fields(body, ['enabled', 'word'])
+      if (Object.keys(body).length !== 1) return fail('invalid_request')
+      const changed = await invoke(context, () => typeof body.enabled === 'boolean'
+        ? style.setEnabled(binding, body.enabled, false, context)
+        : style.blockWord(binding, identifier(body.word, 20), context))
+      return changed ? json({ ok: true }) : fail('conflict')
+    })
+  }
+  if (ports.liveEmoji) {
+    const emoji = ports.liveEmoji
+    const authority = (binding: AgentBindingSnapshot, context: AgentConsoleContext) => ({
+      binding, signal: context.signal, isCurrent: () => context.isCurrent() && current(binding),
+      async ensureCurrent() { context.ensureCurrent(); if (!current(binding)) fail('conflict') },
+    })
+    install('emoji.live-read', async (request, context) => {
+      const binding = qqGroup(request, context)
+      if (Object.keys(request.query).some(key => key !== 'page')) return fail('invalid_request')
+      const page = queryNumber(request.query.page, 1, 1, 667)
+      return json({ text: await invoke(context, () => emoji({ kind: 'list', page }, authority(binding, context))) })
+    })
+    install('emoji.live-write', async (request, context) => {
+      const binding = qqGroup(request, context), body = data(request.body), guard = authority(binding, context)
+      fields(body, ['kind', 'id', 'tags'])
+      const id = identifier(body.id, 64)
+      if (!/^[a-f0-9]{8,64}$/u.test(id)) return fail('invalid_request')
+      if (body.kind === 'tag') {
+        if (!Array.isArray(body.tags) || !body.tags.length || body.tags.length > 12) return fail('invalid_request')
+        const tags = body.tags.map(tag => identifier(tag, 32))
+        return json({ text: await invoke(context, () => emoji({ kind: 'tag', id, tags }, guard)) })
+      }
+      const kind = body.kind
+      if (kind !== 'ban' && kind !== 'unban' && kind !== 'delete' || body.tags !== undefined) return fail('invalid_request')
+      return json({ text: await invoke(context, () => emoji({ kind, id }, guard)) })
     })
   }
   if (config?.read) install('config.read', async (request, context) => {

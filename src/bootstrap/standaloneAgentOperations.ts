@@ -8,13 +8,31 @@ import type { createAgentTraffic } from '../modules/runtime/infrastructure/agent
 import type { createStandaloneAgentConsoleDirectory } from './standaloneAgentConsoleDirectory.js'
 
 const json = (value: unknown) => ({ kind: 'json' as const, value: JSON.parse(JSON.stringify(value)) as AgentConsoleJson })
+type Readiness = { ready: boolean; accounts: readonly { connectionId: string; state: string }[] }
+type Journal = { degraded: boolean; written: number; failed: number }
+
+export async function readStandaloneAgentHealth(dataDir: string, state: Readiness, journal: Journal, visible?: ReadonlySet<string>) {
+  const disk = await statfs(dataDir)
+  const availableMiB = Math.floor(disk.bavail * disk.bsize / 1048576)
+  const accounts = state.accounts.filter(row => !visible || visible.has(row.connectionId))
+  const alerts = [
+    ...(!state.ready ? [{ code: 'core_pending' }] : []),
+    ...(journal.degraded ? [{ code: 'journal_degraded' }] : []),
+    ...(availableMiB < 2048 || disk.blocks > 0 && disk.bavail / disk.blocks < 0.05 ? [{ code: 'disk_low' }] : []),
+    ...accounts.filter(row => row.state !== 'ready').map(row => ({
+      code: row.state === 'disconnected' ? 'qq_disconnected' : 'account_recovery', connectionId: row.connectionId,
+    })),
+  ]
+  return { status: alerts.length ? 'degraded' : 'ready', alerts, availableMiB, journal, accounts }
+}
+
 export function createStandaloneAgentOperations(options: {
   readonly directory: ReturnType<typeof createStandaloneAgentConsoleDirectory>
   readonly traffic: ReturnType<typeof createAgentTraffic>
   readonly invocations?: AgentInvocationStats
   readonly invocationCatalog?: () => readonly InvocationCatalogEntry[]
-  readonly readiness: () => { ready: boolean; accounts: readonly { connectionId: string; state: string }[] }
-  readonly journal: () => { degraded: boolean; written: number; failed: number }
+  readonly readiness: () => Readiness
+  readonly journal: () => Journal
   readonly dataDir: string
   readonly apps: Readonly<Record<string, boolean>>
 }): AgentConsoleService[] {
@@ -66,20 +84,12 @@ export function createStandaloneAgentOperations(options: {
       },
     } : {}),
     async 'sentinel.read'(_request, context) {
-      const [accounts, disk] = await Promise.all([options.directory.accounts(context), statfs(options.dataDir)])
+      const accounts = await options.directory.accounts(context)
       context.ensureCurrent()
       const visible = new Set(accounts.map(row => row.connectionId))
-      const state = options.readiness(), journal = options.journal()
-      const availableMiB = Math.floor(disk.bavail * disk.bsize / 1048576)
-      const alerts = [
-        ...(!state.ready ? [{ code: 'core_pending' }] : []),
-        ...(journal.degraded ? [{ code: 'journal_degraded' }] : []),
-        ...(availableMiB < 2048 || disk.blocks > 0 && disk.bavail / disk.blocks < 0.05 ? [{ code: 'disk_low' }] : []),
-        ...state.accounts.filter(row => visible.has(row.connectionId) && row.state !== 'ready').map(row => ({
-          code: row.state === 'disconnected' ? 'qq_disconnected' : 'account_recovery', connectionId: row.connectionId,
-        })),
-      ]
-      return json({ status: alerts.length ? 'degraded' : 'ready', alerts, availableMiB, journal })
+      const { status, alerts, availableMiB, journal } = await readStandaloneAgentHealth(options.dataDir, options.readiness(), options.journal(), visible)
+      context.ensureCurrent()
+      return json({ status, alerts, availableMiB, journal })
     },
     async 'apps.read'(_request, context) {
       context.ensureCurrent()

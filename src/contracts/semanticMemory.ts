@@ -14,6 +14,8 @@ export interface AgentSemanticMemoryPurgeSubject {
   readonly subjectId: string
   /** Omitted only for the person's own account-wide private privacy command. */
   readonly target?: ConversationAddress
+  /** For removal of a single verified source in the current conversation. */
+  readonly messageId?: string
   /** Stable inclusive source timestamp; retries must not replace this with the current time. */
   readonly through: number
 }

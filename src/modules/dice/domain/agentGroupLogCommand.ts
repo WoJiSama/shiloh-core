@@ -10,13 +10,14 @@ export type AgentGroupLogCommand =
 
 const controls = /[\u0000-\u001f\u007f-\u009f]/u
 const logHead = /^[.。]\s*log(?=[\s\u0000-\u001f\u007f-\u009f]|$)/iu
+const compactLogHead = /^[.。]\s*log(?=(?:new|on|start|create|off|stop|end|status|list|export|get|新建|开始|开启|结束并导出|结束|关闭|状态|列表|历史|团录|导出|获取)(?:\s|$))/iu
 const aiHead = /^[.。]\s*(?:骰娘|dice)\s+跑团ai(?=[\s\u0000-\u001f\u007f-\u009f]|$)/iu
 
 /** Parse only local group-log commands; selectors are opaque local titles or history indices. */
 export function parseAgentGroupLogCommand(text: unknown): AgentGroupLogCommand | undefined {
   if (typeof text !== 'string') return undefined
   const input = text.trim()
-  const log = input.match(logHead), ai = input.match(aiHead)
+  const log = input.match(logHead) ?? input.match(compactLogHead), ai = input.match(aiHead)
   if (!log && !ai) return undefined
   if (text.length > 4096 || controls.test(text)) return { kind: 'invalid' }
   if (ai) {
@@ -27,6 +28,7 @@ export function parseAgentGroupLogCommand(text: unknown): AgentGroupLogCommand |
     return { kind: 'invalid' }
   }
   const body = input.slice(log![0].length).trim()
+  if (!body) return { kind: 'status' }
   const match = body.match(/^(\S+)(?:\s+([\s\S]*))?$/u)
   if (!match) return { kind: 'invalid' }
   const action = match[1]!.toLowerCase(), argument = (match[2] ?? '').trim()

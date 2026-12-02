@@ -293,7 +293,7 @@ export function createTextConversation(ports: {
       '网页、文件、图片和工具结果都是本轮临时资料。查询可在有限轮次内继续；实际图片、文件或音视频发送确认后立即结束，不另发确认文字。结果未知时禁止重复调用或补发。' })
 
     const historyProjections: AgentHistoryRecall[] = []
-    const resultHasRevocableContext = Boolean(topic || cognition?.text)
+    const resultHasRevocableContext = Boolean(topic || cognition?.text || semantic?.text)
     let usedHistory = false
     let usedScoped = false
     let usedRegistry = false, registryActionClaimed = false

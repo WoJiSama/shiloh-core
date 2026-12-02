@@ -118,7 +118,13 @@ import { createAgentQzoneLedger } from '../modules/runtime/infrastructure/agentQ
 import { createAgentQzoneRuntime } from '../modules/runtime/infrastructure/agentQzoneRuntime.js'
 import { prepareAgentQzoneText } from '../modules/tools/infrastructure/agentQzoneValidation.js'
 import { createAgentGroupModeration } from '../modules/groupAdmin/infrastructure/agentGroupModeration.js'
-import type { AgentGroupPolicy } from '../modules/groupAdmin/domain/agentGroupPolicy.js'
+import { createAgentGroupControl } from '../modules/groupAdmin/infrastructure/agentGroupControl.js'
+import { defaultAgentGroupPolicy, type AgentGroupPolicy } from '../modules/groupAdmin/domain/agentGroupPolicy.js'
+import { createAgentChatCommands, type AgentChatCommandContext } from '../modules/runtime/infrastructure/agentChatCommands.js'
+import { formatAgentChatCommands, parseAgentChatCommand, type AgentChatCommand } from '../modules/runtime/domain/agentChatCommand.js'
+import { createAgentStaticKnowledge } from '../modules/knowledge/infrastructure/agentStaticKnowledge.js'
+import { createAgentExpressionLearning } from '../modules/memory/infrastructure/agentExpressionLearning.js'
+import { resolveLogForExport } from '../modules/dice/domain/logExport.js'
 import { sanitizeFinalReplyText } from '../modules/conversation/domain/replySanitizer.js'
 import { createSimulationRuntime, type SimulationRuntimePorts } from '../modules/simulation/infrastructure/simulationRuntime.js'
 import { dayKey } from '../modules/simulation/domain/simConfig.js'
@@ -145,7 +151,7 @@ import type { AgentDiceAuthorizationGrant } from '../modules/dice/infrastructure
 import { createAgentDiceHostBridge } from '../modules/dice/infrastructure/agentDiceHostBridge.js'
 import { agentDiceSourceFingerprint } from '../modules/dice/infrastructure/agentDiceSource.js'
 import { createAgentGroupLogRenderer, validateAgentGroupLogArtifact } from '../modules/dice/infrastructure/agentGroupLog.js'
-import { createAgentGroupLogStore } from '../modules/dice/infrastructure/agentGroupLogStore.js'
+import { createAgentGroupLogStore, type AgentGroupLogOwner, type AgentGroupLogRow } from '../modules/dice/infrastructure/agentGroupLogStore.js'
 import { createAgentGroupLogWorkflow } from '../modules/dice/infrastructure/agentGroupLogWorkflow.js'
 import { parseAgentGroupLogCommand } from '../modules/dice/domain/agentGroupLogCommand.js'
 import { createAgentConversationActivity } from '../modules/runtime/infrastructure/agentConversationActivity.js'
@@ -188,9 +194,37 @@ export interface AgentRuntimeOptions extends RuntimePorts {
   useTextGroup?(target: ConversationAddress): boolean
   unifiedGroupChat?: boolean
   groupPolicy?(binding: AgentBindingSnapshot): AgentGroupPolicy
+  groupControl?: {
+    readonly operators?: readonly string[]
+    seedSamples?(binding: AgentBindingSnapshot): readonly import('../contracts/groupAdmin.js').CorpusEntry[]
+    render?(text: string, guard: { signal: AbortSignal; isCurrent(): boolean; ensureCurrent(): Promise<void> }): Promise<MessageBundleItem>
+  }
+  blocksSender?(user: PlatformAccountRef): boolean
+  forbiddenInput?: { readonly replyText: string }
+  chatCommands?: {
+    readonly operators: readonly string[]
+    readonly blocked: readonly string[]
+    readonly accountBlocked?: ReadonlyMap<string, readonly string[]>
+    readonly knowledgeSeed?: (binding: AgentBindingSnapshot) => readonly string[]
+    readonly knowledgeInDialogue?: (binding: AgentBindingSnapshot) => boolean
+    readonly styleLearning?: boolean
+    readonly styleRoleSummary?: boolean
+    readonly styleAllowed?: (binding: AgentBindingSnapshot) => boolean
+    readonly diceScene?: (binding: AgentBindingSnapshot) => Readonly<{
+      dice?: boolean; diceReplies?: boolean; logAi?: boolean; defaultDiceSides?: number; rule?: string; system?: string
+    }> | undefined
+    readonly emojiAdmin?: NonNullable<AgentLocalEmojiRuntime['admin']>
+    readonly forbiddenWords?: () => readonly string[]
+    readonly configuredPersonas?: () => readonly { id: string; name: string }[]
+    readonly findGlossary?: (query: string) => readonly string[]
+    readonly commandMarkdown?: string
+    handle?(command: AgentChatCommand, context: AgentChatCommandContext): Promise<string | undefined>
+  }
   personalSeeds?: readonly AgentPersonalSeed[]
   personalSocial?: readonly AgentPersonalSocialGrant[]
   codingWorker?: PersonalPorts['coding']
+  runCharacterWorker?: NonNullable<import('../modules/simulation/infrastructure/simulationRuntime.js').SimulationRuntimePorts['runCharacterWorker']>
+  characterWorkerAvailable?(): boolean
   personalToolAuthor?: NonNullable<PersonalPorts['publishTool']>
   personalFollowFeed?: NonNullable<PersonalPorts['followFeed']>
   migratedGroupToolNames?(target: ConversationAddress): readonly string[] | undefined
@@ -291,6 +325,9 @@ function quoteReference(quote: IncomingMessage['quote']): Pick<IncomingMessage, 
 
 function hasValidInboundEvent(event: PlatformConversationEvent, adapter: PlatformConnectionAdapter): boolean {
   if (event.kind === 'recall') return isMessageId(event.messageId)
+  if (event.kind === 'membership') return event.target.kind === 'group' &&
+    (event.action === 'join' || event.action === 'leave') && typeof event.invited === 'boolean' &&
+    isInboundUser(event.member, adapter) && Number.isSafeInteger(event.occurredAt) && event.occurredAt > 0
   if (event.kind === 'nudge') return isInboundUser(event.sender, adapter) &&
     Number.isSafeInteger(event.occurredAt) && event.occurredAt > 0
   if (event.kind === 'red-packet') {
@@ -339,6 +376,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     throw new TypeError('启用媒体搬运必须配置 Core 媒体提供器')
   }
   const { storage, logger, resolvePersona } = options
+  let chatCommands: ReturnType<typeof createAgentChatCommands> | undefined
+  const isSenderBlocked = (user: PlatformUserRef, account: PlatformAccountRef) => chatCommands ? chatCommands.isBlocked(user, account) : options.blocksSender?.(user) === true
+  const allowedAuthor = (binding: AgentBindingSnapshot, id: string) => !isSenderBlocked({ ...binding.target.account, id }, binding.target.account)
   let personal: ReturnType<typeof createAgentPersonalRuntime> | undefined
   const coreCapabilities = createAgentCoreCapabilities(
     value => options.allowsToolInput?.(value) !== false && options.allowsText?.(value, 'outgoing') !== false,
@@ -414,7 +454,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   const pendingTools = new Map<string, Set<() => void>>()
   const memoryTurns = new Map<string, Map<() => void, { agentId: string; targetKey: string; requiresAI: boolean }>>()
   const activity = createAgentConversationActivity()
-  const groupLogs = createAgentGroupLogStore(storage)
+  const groupLogs = createAgentGroupLogStore(storage, { defaultAi(owner) {
+    const binding = options.managementBindings?.resolve(owner.target)
+    return !!binding && owner.agentId === binding.agentId && options.chatCommands?.diceScene?.(binding)?.logAi === true
+  } })
   const groupLogEnabled = options.groupLog?.enabled === true
   const groupLogCurrent = (target: ConversationAddress) => groupLogEnabled && switches.feature('groupLog', target)
   const recoveredAccounts = new Set<string>()
@@ -495,8 +538,12 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     return options.getSection().enabled !== false && (target.kind !== 'private' || options.privateChatEnabled === true)
   }
   function diceCurrent(target: ConversationAddress): boolean {
-    try { return switches.feature('dice', target) && isRunning() && (diceConfig.enabled || options.diceEngine?.enabled === true) && options.isDiceCurrent?.() !== false &&
-      JSON.stringify(resolveAgentDiceConfig(options.dice)) === diceConfigKey && JSON.stringify(options.diceEngine ?? null) === diceEngineConfigKey }
+    try {
+      const binding = chatCommands && bindingFor(target)?.binding
+      return switches.feature('dice', target) && isRunning() && (diceConfig.enabled || options.diceEngine?.enabled === true) &&
+        (!binding || chatCommands?.state(binding).dice !== false && chatCommands?.state(binding).diceReplies !== false) && options.isDiceCurrent?.() !== false &&
+        JSON.stringify(resolveAgentDiceConfig(options.dice)) === diceConfigKey && JSON.stringify(options.diceEngine ?? null) === diceEngineConfigKey
+    }
     catch { return false }
   }
   function allowsConversationAI(target: ConversationAddress): boolean {
@@ -1031,12 +1078,15 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       const text = items.map(item => item.parts.flatMap(part => part.kind === 'text' ? [part.text] : []).join('')).join('\n')
       if (options.allowsText?.(text, 'outgoing') === false) return { state: 'failed', code: 'forbidden_text' }
       const expected = agentBindingToken(binding)
-      const send = guardPendingSend(targetKey, () => isRunning() && adapter.isReady() && adapterFor(target) === adapter &&
+      const send = guardPendingSend(targetKey, () => !guard?.signal?.aborted && isRunning() && adapter.isReady() && adapterFor(target) === adapter &&
         conversationAddressKey(target) === targetKey && conversationEnabled(target) && guard?.isCurrent?.() !== false && bindingIsCurrent(target, expected))
       try {
         if (!send.isCurrent()) return { state: 'failed', code: 'binding_changed' }
         try {
-          const receipt = await adapter.actions.sendBundle({ ...action, items, binding }, { isCurrent: send.isCurrent, ...(guard?.ensureCurrent ? { ensureCurrent: guard.ensureCurrent } : {}) })
+          const receipt = await adapter.actions.sendBundle({ ...action, items, binding }, {
+            isCurrent: send.isCurrent, ...(guard?.signal ? { signal: guard.signal } : {}),
+            ...(guard?.ensureCurrent ? { ensureCurrent: guard.ensureCurrent } : {}),
+          })
           if (receipt.state === 'failed') return receipt
           if (receipt.state === 'sent' && isMessageId(receipt.messageId)) return receipt
         } catch { /* A bundle may already have been accepted by the transport. */ }
@@ -1271,6 +1321,13 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     const observed = await readGroupMember(binding.target, message.sender.id, signal, guard)
     return guard() && !signal.aborted && !!observed && (observed.member.role === 'owner' || observed.member.role === 'admin')
   }
+  async function groupLogSourceAllowed(row: AgentGroupLogRow, owner: AgentGroupLogOwner) {
+    if (isSenderBlocked({ ...owner.target.account, id: row.authorId }, owner.target.account)) return false
+    const { botId, scene } = personMemoryAddress(owner.target)
+    const redactions = await personMemory.getRedactions({ identity: { botId, personaId: agentPersonaScopeId(owner.agentId) }, subjectId: row.authorId })
+    return options.allowsText?.(row.content, 'incoming') !== false && options.allowsText?.(row.name, 'incoming') !== false &&
+      !isPersonMemoryRedacted({ scene, messageId: row.messageId, authorId: row.authorId, at: row.occurredAt, excerpt: row.content.slice(0, 4000) }, row.content, redactions)
+  }
   const groupLogWorkflow = createAgentGroupLogWorkflow({
     store: groupLogs, render: createAgentGroupLogRenderer({ ...(options.groupLog?.maxBytes ? { maxBytes: options.groupLog.maxBytes } : {}),
       allowsText: text => options.allowsText?.(text, 'outgoing') !== false }),
@@ -1278,12 +1335,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     isBindingCurrent: binding => groupLogCurrent(binding.target) && !privacyBlocked(platformAccountKey(binding.target.account)) && bindingIsCurrent(binding.target, agentBindingToken(binding)),
     authorized: groupLogAuthorized, canReply: inbox.canReply,
     allowsText: text => options.allowsText?.(text, 'incoming') !== false && options.allowsText?.(text, 'outgoing') !== false,
-    async sourceAllowed(row, owner) {
-      const { botId, scene } = personMemoryAddress(owner.target)
-      const redactions = await personMemory.getRedactions({ identity: { botId, personaId: agentPersonaScopeId(owner.agentId) }, subjectId: row.authorId })
-      return options.allowsText?.(row.content, 'incoming') !== false && options.allowsText?.(row.name, 'incoming') !== false &&
-        !isPersonMemoryRedacted({ scene, messageId: row.messageId, authorId: row.authorId, at: row.occurredAt, excerpt: row.content.slice(0, 4000) }, row.content, redactions)
-    },
+    sourceAllowed: groupLogSourceAllowed,
     actions: controlMessageActions, setAI: setConversationAI,
     async failureNotice(input) {
       if (!allowsConversationAI(input.target)) return undefined
@@ -1297,6 +1349,12 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   const diceWorkflow = createAgentDiceWorkflow(diceConfig, { ledger: diceLedger, actions: controlMessageActions, diagnostics,
     allowsText: text => options.allowsText?.(text, 'outgoing') !== false && options.allowsToolInput?.(text) !== false })
   const diceBridge = options.diceEngine?.enabled ? createAgentDiceHostBridge(options.diceEngine, {
+    ruleEnabled: (binding, id) => !chatCommands?.state(binding).disabledRules?.includes(id),
+    sceneDefaults(binding) {
+      const row = options.chatCommands?.diceScene?.(binding)
+      return row ? { ...(row.defaultDiceSides === undefined ? {} : { defaultDiceSides: row.defaultDiceSides }),
+        ...(row.rule ? { rule: row.rule } : {}), ...(row.system ? { system: row.system } : {}) } : undefined
+    },
     state: diceState, legacyLedger: diceLedger, diagnostics,
     allowsText: text => options.allowsText?.(text, 'outgoing') !== false && options.allowsToolInput?.(text) !== false,
     async readGrant(request, guard) { return options.readDiceGrant?.(request, guard) },
@@ -1920,7 +1978,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     isAccountReady: account => isRunning() && adapters.get(platformAccountKey(account))?.isReady() === true,
     async readSemanticMemory(target, query, guard, signal, excludeMessageIds) {
       const selected = bindingFor(target)
-      return selected ? semanticMemory.read(selected.binding, query, guard, signal, excludeMessageIds) : undefined
+      return selected ? readDialogueMemory(selected.binding, query, guard, signal, excludeMessageIds) : undefined
     },
     ...(options.history?.enabled === true ? { async readHistory(target: ConversationAddress, input: Record<string, unknown>, source: AgentHistoryRequestSource, guard: () => boolean, signal?: AbortSignal) {
       const selected = bindingFor(target)
@@ -2528,24 +2586,174 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     return true
   }
 
+  const groupControlCurrent = (binding: AgentBindingSnapshot) => {
+    const { target } = binding
+    return isRunning() && target.kind === 'group' && adapterFor(target)?.isReady() === true &&
+      bindingIsCurrent(target, agentBindingToken(binding)) && !privacyBlocked(platformAccountKey(target.account))
+  }
+  async function groupControlSource(target: ConversationAddress, id: string, guard: { signal: AbortSignal; isCurrent(): boolean }, nativeText = false) {
+      if (!isMessageId(id) || await inbox.isRecalled(target, id) || !guard.isCurrent()) return undefined
+      const adapter = adapterFor(target)
+      const source = nativeText && adapter?.readModerationMessage
+        ? await adapter.readModerationMessage(target, id, guard) : await adapter?.readMessage?.(target, id, guard)
+      const binding = bindingFor(target)?.binding
+      if (!source || !binding || source.messageId !== id || conversationAddressKey(source.conversation) !== conversationAddressKey(target) ||
+          isSenderBlocked(source.sender, target.account) || options.allowsText?.(source.text, 'incoming') === false || options.allowsToolInput?.(source.text) === false) return undefined
+      const { botId, scene } = personMemoryAddress(target, privatePeerFor(target, adapter))
+      const redactions = await personMemory.getRedactions({ identity: { botId, personaId: agentPersonaScopeId(binding.agentId) }, subjectId: source.sender.id })
+      const excerpt = source.text.trim() || '[非文字消息]'
+      return guard.isCurrent() && !await inbox.isRecalled(target, id) &&
+        !isPersonMemoryRedacted({ scene, messageId: id, authorId: source.sender.id, at: source.occurredAt, excerpt }, excerpt, redactions) ? source : undefined
+  }
+  async function interruptForbiddenInput(adapter: PlatformConnectionAdapter, source: IncomingMessage) {
+    const target = source.conversation, binding = bindingFor(target)?.binding
+    if (!options.forbiddenInput || target.kind !== 'group' || !binding || !groupControlCurrent(binding) ||
+        source.binding && !isSameBinding(source.binding, binding)) return
+    const key = conversationAddressKey(target), account = platformAccountKey(target.account)
+    runtime.invalidateConversation(target)
+    textConversation.invalidate(target)
+    textTrigger.invalidate(target)
+    for (const invalidate of pendingSends.get(key) ?? []) if (!controlPendingSends.has(invalidate)) invalidate()
+    for (const invalidate of pendingTools.get(key) ?? []) invalidate()
+    for (const [invalidate, entry] of memoryTurns.get(account) ?? []) if (entry.targetKey === key && entry.requiresAI) invalidate()
+    const text = sanitizeFinalReplyText(options.forbiddenInput.replyText)
+    const id = source.messageId
+    if (!text || !id || options.allowsText?.(text, 'outgoing') === false || options.allowsToolInput?.(text) === false) return
+    const signal = AbortSignal.any([toolCancellation.signal, AbortSignal.timeout(15_000)])
+    const isCurrent = () => !signal.aborted && groupControlCurrent(binding) && !isSenderBlocked(source.sender, binding.target.account)
+    const ensureCurrent = async () => {
+      if (!isCurrent() || await inbox.isRecalled(target, id)) throw new Error('受限消息来源已撤回')
+      const observed = await adapter.readMessage?.(target, id, { signal, isCurrent })
+      if (!observed || observed.messageId !== id || observed.text !== source.text ||
+          platformAccountKey(observed.sender) !== platformAccountKey(source.sender) || observed.occurredAt !== source.occurredAt ||
+          options.allowsText?.(observed.text, 'incoming') !== false || !isCurrent()) throw new Error('受限消息来源已改变')
+    }
+    await ensureCurrent()
+    const receipt = 'agent:forbidden-input:v1:' + gameHash([agentBindingIdentity(binding), id])
+    if (await storage.set(receipt, '1', { NX: true, PX: 86_400_000 }) !== 'OK') return
+    await controlMessageActions.send({ version: 1, kind: 'message.send', target, binding, parts: [{ kind: 'text', text }] },
+      { signal, isCurrent, ensureCurrent })
+  }
+  const groupControl = options.groupControl && createAgentGroupControl({
+    store: storage, ...(options.now ? { now: options.now } : {}),
+    base: binding => options.groupPolicy?.(binding) ?? defaultAgentGroupPolicy,
+    ...(options.groupControl.seedSamples ? { seedSamples: options.groupControl.seedSamples } : {}),
+    current: groupControlCurrent,
+    policyCurrent: binding => isRunning() && bindingIsCurrent(binding.target, agentBindingToken(binding)),
+    async manager(binding, actor, policy, guard) {
+      if (binding.target.account.platform !== 'qq' || binding.target.account.namespace !== 'global') return false
+      const observed = await readGroupMember(binding.target, actor, guard.signal, guard.isCurrent)
+      return !!observed && observed.member.role !== 'unknown' && (['admin', 'owner'].includes(observed.member.role) ||
+        options.groupControl?.operators?.includes(actor) === true ||
+        (policy.rules?.['groupModeration.admins'] ?? []).includes(actor) ||
+        (policy.rules?.['groupModeration.globalAdmins'] ?? []).includes(actor))
+    },
+    async readyMember(binding, member, guard) {
+      const observed = await readGroupMember(binding.target, member, guard.signal, guard.isCurrent)
+      return !!observed && observed.member.role !== 'unknown'
+    },
+    async noticeValues(binding, member, guard, joined) {
+      const observed = joined ? await readGroupMember(binding.target, member, guard.signal, guard.isCurrent) : undefined
+      const groupName = adapterFor(binding.target)?.conversationName?.(binding.target) ?? binding.target.id
+      const profile = observed?.member.profile
+      return {
+        groupName, nickname: profile?.nickname ?? '',
+        card: profile?.conversationName ?? '', displayName: observed?.member.displayName ?? member,
+      }
+    },
+    source: (target, id, guard) => groupControlSource(target, id, guard, true),
+    async send(binding, parts, guard, replyTo) {
+      const clean = parts.flatMap<(typeof parts)[number]>(part => {
+        if (part.kind !== 'text') return [part]
+        const text = sanitizeFinalReplyText(part.text)
+        return text && options.allowsToolInput?.(text) !== false ? [{ kind: 'text' as const, text }] : []
+      })
+      if (!clean.length) return { state: 'failed', code: 'forbidden_text' }
+      const quote = replyTo && await inbox.canReply(binding.target, replyTo) ? replyTo : undefined
+      return controlMessageActions.send({ version: 1, kind: 'message.send', target: binding.target, binding, parts: clean,
+        ...(quote ? { replyTo: quote } : {}) }, guard)
+    },
+    ...(options.groupControl.render ? { render: options.groupControl.render } : {}),
+    async bundle(binding, items, guard) {
+      return await controlMessageActions.sendBundle?.({ version: 1, kind: 'message.bundle.send', target: binding.target, binding, items }, guard) ??
+        { state: 'failed', code: 'bundle_delivery_unavailable' }
+    },
+    allowsText: text => options.allowsToolInput?.(text) !== false && options.allowsText?.(text, 'outgoing') !== false,
+    report: error => diagnostics.emitFailure({ stage: 'runtime', operation: 'group_control', outcome: 'failed', code: 'group_control_failed', error }),
+  })
+  async function forwardModeration(binding: AgentBindingSnapshot, sources: readonly IncomingMessage[], guard: { signal: AbortSignal; isCurrent(): boolean; ensureCurrent(): Promise<void> }) {
+    const chunks = sources.flatMap(source => {
+      const safe = sanitizeFinalReplyText(source.text)
+      if (!safe || options.allowsText?.(safe, 'outgoing') === false || options.allowsToolInput?.(safe) === false) return []
+      const points = Array.from(safe)
+      const text = []
+      for (let index = 0; index < points.length; index += 2000) {
+        const part = points.slice(index, index + 2000).join('')
+        if (part.trim()) text.push(part)
+      }
+      return text
+    })
+    if (!chunks.length) return
+    const digest = gameHash([agentBindingIdentity(binding), sources.map(source => [source.sender.id, source.messageId])])
+    for (let index = 0; index < chunks.length; index += 10) {
+      const texts = ['本群折叠消息原文', ...chunks.slice(index, index + 10)]
+      const items = texts.map(text => ({ parts: [{ kind: 'text' as const, text }] }))
+      const key = 'agent:group-control:v1:fold-forward:' + digest + ':' + index
+      await guard.ensureCurrent()
+      if (await storage.set(key, 'pending', { NX: true, PX: 7 * 86_400_000 }) !== 'OK') return
+      const receipt = await controlMessageActions.sendBundle?.({ version: 1, kind: 'message.bundle.send', target: binding.target, binding, items }, guard) ??
+        { state: 'failed' as const }
+      await storage.set(key, receipt.state, { PX: 7 * 86_400_000 })
+      if (receipt?.state !== 'sent') {
+        diagnostics.emitFailure({ stage: 'delivery', operation: 'moderation_fold_forward',
+          outcome: receipt?.state === 'unknown' ? 'unknown' : 'failed',
+          code: receipt?.state === 'unknown' ? 'moderation_fold_forward_unconfirmed' : 'moderation_fold_forward_rejected' })
+        return
+      }
+    }
+    diagnostics.emit({ stage: 'delivery', operation: 'moderation_fold_forward', outcome: 'succeeded', code: 'moderation_fold_forward_confirmed' })
+  }
   const moderation = options.unifiedGroupChat && options.adapters.some(adapter => adapter.moderateMessage) ? createAgentGroupModeration({
     redis: storage, ...(options.now ? { now: options.now } : {}),
     ...(options.groupPolicy ? { policy: options.groupPolicy } : {}),
-    isCurrent(binding) {
-      const { target } = binding
-      return isRunning() && adapterFor(target)?.isReady() === true && bindingIsCurrent(target, agentBindingToken(binding)) &&
-        !privacyBlocked(platformAccountKey(target.account))
+    ...(groupControl ? { loadPolicy: groupControl.read, samples: groupControl.corpus,
+      addSample: (binding, source, guard) => groupControl.addSample(binding, source, 'auto', guard) } : {}),
+    isCurrent: groupControlCurrent,
+    source: groupControlSource,
+    forward: forwardModeration,
+    async memberLevel(source, guard) {
+      const member = await readGroupMember(source.conversation, source.sender.id, guard.signal, guard.isCurrent)
+      const level = member?.member.profile?.level
+      return level && /^\d{1,3}$/u.test(level) ? Number(level) : undefined
     },
-    async source(target, id, guard) {
-      if (!isMessageId(id) || await inbox.isRecalled(target, id) || !guard.isCurrent()) return undefined
-      const source = await adapterFor(target)?.readMessage?.(target, id, guard)
-      const binding = bindingFor(target)?.binding
-      if (!source || !binding || source.messageId !== id || conversationAddressKey(source.conversation) !== conversationAddressKey(target) ||
-          options.allowsText?.(source.text, 'incoming') === false || options.allowsToolInput?.(source.text) === false) return undefined
-      const { botId, scene } = personMemoryAddress(target)
-      const redactions = await personMemory.getRedactions({ identity: { botId, personaId: agentPersonaScopeId(binding.agentId) }, subjectId: source.sender.id })
-      return guard.isCurrent() && !await inbox.isRecalled(target, id) &&
-        !isPersonMemoryRedacted({ scene, messageId: id, authorId: source.sender.id, at: source.occurredAt, excerpt: source.text }, source.text, redactions) ? source : undefined
+    async notify(binding, source, admins, text, guard) {
+      const adapter = adapterFor(binding.target)
+      const safe = sanitizeFinalReplyText(text)
+      if (!safe || !adapter?.verifyPrivateFriend || options.allowsText?.(safe, 'outgoing') === false || options.allowsToolInput?.(safe) === false) return false
+      let sent = false
+      for (const id of admins.filter(id => id !== source.sender.id && id !== adapter.botUserId)) {
+        const target = { kind: 'private' as const, account: binding.target.account, id }
+        const receiver = bindingFor(target)?.binding
+        if (!receiver || receiver.connectionId !== binding.connectionId || isSenderBlocked({ ...target.account, id }, target.account)) continue
+        const ensureCurrent = async () => {
+          await guard.ensureCurrent()
+          const admin = await readGroupMember(binding.target, id, guard.signal, guard.isCurrent)
+          if (!admin || admin.member.role === 'unknown' || !await adapter.verifyPrivateFriend!(target, guard)) throw new Error('审核证据接收者权限已改变')
+          const fresh = source.messageId && await groupControlSource(binding.target, source.messageId, guard, true)
+          if (!fresh || fresh.text !== source.text || fresh.sender.id !== source.sender.id || fresh.occurredAt !== source.occurredAt) {
+            throw new Error('审核原文已改变')
+          }
+        }
+        try { await ensureCurrent() } catch { continue }
+        const key = 'agent:group-control:v1:evidence:' + gameHash([agentBindingIdentity(binding), source.messageId, id])
+        if (await storage.set(key, 'pending', { NX: true, PX: 7 * 86_400_000 }) !== 'OK') continue
+        const receipt = await controlMessageActions.send({ version: 1, kind: 'message.send', target, binding: receiver,
+          parts: [{ kind: 'text', text: '群 ' + binding.target.id + ' 审核证据\n' + safe }] }, { ...guard, ensureCurrent })
+        await storage.set(key, receipt.state, { PX: 7 * 86_400_000 })
+        if (receipt.state === 'sent') sent = true
+        if (receipt.state === 'unknown') break
+      }
+      return sent
     },
     async canModerate(source, guard) {
       const { conversation: target, sender } = source, adapter = adapterFor(target)
@@ -2562,33 +2770,33 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       return member.member.role === 'member' ? true : 'moderation_member_protected'
     },
     model: (request, guard) => options.YTapi(request, options.getExecutionConfig(), guard.signal, guard.isCurrent, guard.ensureCurrent),
-    async dispatch(binding, source, action, guard) {
+    async dispatch(binding, source, action, guard, effect) {
       const target = binding.target, adapter = adapterFor(target)
       const ensureCurrent = async () => {
         await guard.ensureCurrent()
         if (!source.messageId || await inbox.isRecalled(target, source.messageId) || !guard.isCurrent()) throw new Error('群管理来源已失效')
       }
       if (action === 'warn') {
+        const replyTo = source.messageId && await inbox.canReply(target, source.messageId) ? source.messageId : undefined
+        const notice = sanitizeFinalReplyText(effect?.notice || '请留意群聊秩序，避免重复刷屏或发送广告。')
+        const mentions = []
+        for (const id of effect?.mentions ?? []) {
+          const member = await readGroupMember(target, id, guard.signal, guard.isCurrent)
+          if (member && member.member.role !== 'unknown') mentions.push({ kind: 'mention' as const, user: member.member.user })
+        }
         const result = await controlMessageActions.send({ version: 1, kind: 'message.send', target, binding,
-          ...(source.messageId ? { replyTo: source.messageId } : {}), parts: [{ kind: 'text', text: '请留意群聊秩序，避免重复刷屏或发送广告。' }] },
+          ...(replyTo ? { replyTo } : {}), parts: [...mentions, { kind: 'text', text: notice }] },
           { ...guard, ensureCurrent })
         if (result.state === 'sent') return { state: 'confirmed' }
         if (result.state === 'unknown') return result
         return { state: 'failed', code: result.code ?? 'moderation_rejected' }
       }
       if (!adapter?.moderateMessage) return { state: 'failed', code: 'moderation_unavailable' }
-      const result = await adapter.moderateMessage(source, action === 'fold' ? 'recall' : action, { ...guard, ensureCurrent })
+      const result = await adapter.moderateMessage(source, action === 'fold' ? 'recall' : action, { ...guard, ensureCurrent }, effect?.muteSeconds)
       if (result.state === 'confirmed' && (action === 'recall' || action === 'fold') && source.messageId && guard.isCurrent()) {
         try {
-          if (action === 'fold' && options.groupPolicy?.(binding).forwardFolded) {
-            const points = Array.from(source.text)
-            const items: MessageBundleItem[] = [{ parts: [{ kind: 'text', text: '已折叠本群一条超长消息，原文如下。' }] }]
-            for (let index = 0; index < points.length; index += 2000) {
-              const text = points.slice(index, index + 2000).join('')
-              if (text.trim()) items.push({ parts: [{ kind: 'text', text }] })
-            }
-            await controlMessageActions.sendBundle?.({ version: 1, kind: 'message.bundle.send', target, binding, items }, guard)
-          }
+          if (action === 'fold' && (effect?.forward ?? options.groupPolicy?.(binding).forwardFolded))
+            await forwardModeration(binding, [source], guard)
         } catch (error) {
           diagnostics.emitFailure({ stage: 'delivery', operation: 'moderation_fold_forward', outcome: 'unknown', code: 'moderation_fold_forward_unconfirmed', error })
         } finally {
@@ -2864,6 +3072,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   }
   const history = createAgentHistory({
     redis: storage, memory: personMemory, config: () => options.history,
+    allowsAuthor: allowedAuthor,
     resolve: target => isRunning() && conversationEnabled(target) ? bindingFor(target) : undefined,
     available: target => allowsConversationAI(target) && adapterFor(target)?.isReady() === true && !privacyBlocked(platformAccountKey(target.account)),
     privatePeer: privatePeerFor, isRecalled: inbox.isRecalled, begin: beginMemoryTurn, isRunning, authorizePrivateSource,
@@ -2873,6 +3082,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   })
   const semanticMemory = createAgentSemanticMemory({
     redis: options.semanticRedis ?? storage, memory: personMemory, config: () => options.semanticMemory,
+    allowsAuthor: allowedAuthor,
     ...(options.semanticMemoryBackend ? { backend: options.semanticMemoryBackend } : {}),
     resolve: target => isRunning() && conversationEnabled(target) ? bindingFor(target) : undefined,
     available: target => allowsConversationAI(target) && adapterFor(target)?.isReady() === true && !privacyBlocked(platformAccountKey(target.account)),
@@ -3001,9 +3211,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     allowsText: text => options.allowsText?.(text, 'incoming') !== false && options.allowsText?.(text, 'outgoing') !== false,
     logger, diagnostics, ...(options.recordTokens ? { recordUsage: options.recordTokens } : {}), ...(options.now ? { now: options.now } : {}),
   })
+  const groupMemoryManagement = createGroupMemoryManagement({ redis: storage, memory: personMemory, adapter: adapterFor,
+    resolve: bindingFor, isRecalled: inbox.isRecalled, ...(options.now ? { now: options.now } : {}) })
   const groupKnowledge = createGroupKnowledgeTool({
-    management: createGroupMemoryManagement({ redis: storage, memory: personMemory, adapter: adapterFor,
-      resolve: bindingFor, isRecalled: inbox.isRecalled, ...(options.now ? { now: options.now } : {}) }),
+    management: groupMemoryManagement,
     member: readGroupMember, actions: messageActions,
   })
   // Tool and failure-notice scopes share one source pin, even after an
@@ -3234,7 +3445,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     async readSemanticMemory(incoming, isCurrent, signal, excludeMessageIds) {
       const selected = bindingFor(incoming.conversation)
       const query = incoming.parts.filter(part => part.kind === 'text').map(part => part.text).join('')
-      return selected ? semanticMemory.read(selected.binding, query, isCurrent, signal, [...new Set([...(excludeMessageIds ?? []), ...(incoming.messageId ? [incoming.messageId] : [])])],
+      return selected ? readDialogueMemory(selected.binding, query, isCurrent, signal, [...new Set([...(excludeMessageIds ?? []), ...(incoming.messageId ? [incoming.messageId] : [])])],
         incoming.conversation.kind === 'private' && incoming.messageId ? {
           messageId: incoming.messageId, authorId: incoming.sender.id, at: incoming.occurredAt,
         } : undefined) : undefined
@@ -3390,6 +3601,540 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   const privateConcurrencyPerAccount = 4
   const inboxDispatch = createAgentInboxDispatch({ games: handleGames, bilibiliQuality: handleBilibiliQuality,
     magnetSearch: handleMagnetSearch, torrent: handleTorrent, mediaRelay: handleMediaRelay, musicExtraction: handleMusicExtraction })
+  const staticKnowledge = options.chatCommands && createAgentStaticKnowledge({ store: storage,
+    ...(options.chatCommands.knowledgeSeed ? { seed: options.chatCommands.knowledgeSeed } : {}),
+    allowsText: text => options.allowsText?.(text, 'outgoing') !== false && options.allowsToolInput?.(text) !== false })
+  const styleLearning = options.chatCommands?.styleLearning && createAgentExpressionLearning({
+    store: storage, ...(options.now ? { now: options.now } : {}),
+    allowed: text => options.allowsText?.(text, 'outgoing') !== false && options.allowsToolInput?.(text) !== false,
+    ...(options.chatCommands.styleAllowed ? { allowedScope: options.chatCommands.styleAllowed } : {}),
+    history: (binding, after, guard, signal) => history.readStyleSources(binding, 7, guard, signal, 48, after),
+    ...(options.chatCommands.styleRoleSummary ? {
+      roleSources: () => options.managementBindings?.list() ?? [],
+      bindingCurrent: (binding: AgentBindingSnapshot) => isRunning() && bindingIsCurrent(binding.target, agentBindingToken(binding)),
+    } : {}),
+    async feedbackAllowed(binding, row) {
+      const { target } = binding
+      if (!allowedAuthor(binding, row.authorId) || await inbox.isRecalled(target, row.id)) return false
+      const { botId, scene } = personMemoryAddress(target, privatePeerFor(target))
+      const redactions = await personMemory.getRedactions({ identity: { botId, personaId: agentPersonaScopeId(binding.agentId) }, subjectId: row.authorId })
+      return bindingIsCurrent(target, agentBindingToken(binding)) && !isPersonMemoryRedacted({
+        scene, authorId: row.authorId, messageId: row.id, at: row.at, excerpt: row.text,
+      }, row.text, redactions)
+    },
+  })
+  async function readDialogueMemory(binding: AgentBindingSnapshot, query: string, guard: () => boolean, signal?: AbortSignal,
+    excludeMessageIds?: readonly string[], querySource?: import('../contracts/semanticMemory.js').AgentSemanticMemoryQuerySource) {
+    const semantic = await semanticMemory.read(binding, query, guard, signal, excludeMessageIds, querySource)
+    if (binding.target.account.platform !== 'qq') return semantic
+    const current = () => guard() && !signal?.aborted && bindingIsCurrent(binding.target, agentBindingToken(binding))
+    const knowledgeCurrent = () => current() && options.chatCommands?.knowledgeInDialogue?.(binding) === true
+    const [knowledge, expressions] = await Promise.all([
+      knowledgeCurrent() ? staticKnowledge?.project(binding, query, knowledgeCurrent).catch(error => {
+        diagnostics.emitFailure({ stage: 'memory', operation: 'static_knowledge_read', outcome: 'failed', code: 'static_knowledge_unavailable', error })
+        return undefined
+      }) : undefined,
+      styleLearning ? styleLearning.project(binding, current, signal).catch(error => {
+        diagnostics.emitFailure({ stage: 'memory', operation: 'expression_learning_read', outcome: 'failed', code: 'expression_learning_unavailable', error })
+        return undefined
+      }) : undefined,
+    ])
+    const projections = [knowledge, expressions].filter(item => !!item)
+    if (!projections.length) return semantic
+    return {
+      ...semantic, text: [...projections.map(item => item.text), semantic.text].filter(Boolean).join('\n\n'),
+      async isCurrent() {
+        const live = await Promise.all(projections.map(item => item.isCurrent()))
+        return live.every(Boolean) && (!semantic.text || await semantic.isCurrent())
+      },
+    }
+  }
+  const managementDenied = '此操作需要当前群管理权限。'
+  const ownerDenied = '此操作仅限配置中授权的负责人。'
+  const commandLabels = new Map([
+    ['密码', 'daily_keyword'], ['今日密码', 'daily_keyword'], ['每日密码', 'daily_keyword'],
+    ['物品价值', 'object_value'], ['价值搜索', 'object_value'], ['查价值', 'object_value'],
+    ['价格历史', 'price_history'], ['价格走势', 'price_history'], ['历史价格', 'price_history'], ['价格曲线', 'price_history'], ['折线图', 'price_history'],
+    ['改枪码', 'solution_list'], ['改枪方案', 'solution_list'], ['方案码', 'solution_list'],
+    ['特勤处利润', 'place_profit'], ['制造利润', 'place_profit'], ['利润排行', 'profit_rank'],
+  ])
+  const isCurrentCommand = (binding: AgentBindingSnapshot) => isRunning() && adapterFor(binding.target)?.isReady() === true &&
+    (binding.target.kind === 'group' || binding.target.kind === 'private' && options.privateChatEnabled === true) &&
+    bindingIsCurrent(binding.target, agentBindingToken(binding)) && !privacyBlocked(platformAccountKey(binding.target.account))
+  async function importCommandEmoji(context: AgentChatCommandContext) {
+    const { binding, message, signal } = context, { target } = binding, adapter = adapterFor(target)
+    if (!options.collectMessageSticker || target.kind !== 'group' || !adapter?.readMessageImages ||
+        options.isLocalEmojiCurrent?.() === false || !switches.feature('localEmojiCollection', target)) return '请在已启用表情收藏的绑定群内导入。'
+    const id = message.quote?.messageId ?? message.messageId
+    const isCurrent = () => context.isCurrent() && options.isLocalEmojiCurrent?.() !== false &&
+      switches.feature('localEmojiCollection', target) && adapterFor(target) === adapter
+    const source = id && await groupControlSource(target, id, { signal, isCurrent })
+    if (!id || !source || !source.parts.some(part => part.kind === 'image')) return '请随命令发送图片，或引用本群的一条图片消息。'
+    const same = (fresh: IncomingMessage) => fresh.messageId === id && fresh.sender.id === source.sender.id &&
+      fresh.occurredAt === source.occurredAt && fresh.text === source.text &&
+      conversationAddressKey(fresh.conversation) === conversationAddressKey(target)
+    const ensureCurrent = async () => {
+      await context.ensureCurrent()
+      const fresh = await groupControlSource(target, id, { signal, isCurrent })
+      if (!fresh || !same(fresh) || !isCurrent()) throw new Error('表情来源已改变')
+    }
+    const images = await adapter.readMessageImages(target, id, { signal, isCurrent, ensureCurrent, async allowsSource(fresh) {
+      await ensureCurrent()
+      return same(fresh)
+    } })
+    let collected = 0
+    for (const image of images?.slice(0, 2) ?? []) {
+      await ensureCurrent()
+      const receipt = await options.collectMessageSticker(image, { binding, isCurrent, ensureCurrent, signal,
+        source: { messageId: id, author: source.sender, occurredAt: source.occurredAt },
+      })
+      if (receipt.ok) collected++
+    }
+    return collected ? '已接收 ' + collected + ' 张图片，重复图片沿用同一条目。' : '图片未通过收藏条件。'
+  }
+  function recheckCommandManager(context: AgentChatCommandContext) {
+    return context.isManager().then(allowed => {
+      if (allowed) context.protect(context.isManager)
+      return allowed
+    })
+  }
+  async function sendCommandText(value: string, context: AgentChatCommandContext) {
+    const text = sanitizeFinalReplyText(value)
+    const points = Array.from(text)
+    const { binding } = context
+    if (!text || options.allowsText?.(text, 'outgoing') === false || options.allowsToolInput?.(text) === false) return
+    if (points.length > 2500 && binding.target.kind === 'group' && adapterFor(binding.target)?.actions.sendBundle) {
+      const items = []
+      for (let index = 0; index < Math.min(points.length, 20_000); index += 1900) {
+        const body = points.slice(index, index + 1900).join('')
+        if (body.trim()) items.push({ parts: [{ kind: 'text' as const, text: body }] })
+      }
+      const receipt = await controlMessageActions.sendBundle?.({ version: 1, kind: 'message.bundle.send', target: binding.target, binding, items }, context)
+      if (receipt?.state === 'sent' || receipt?.state === 'unknown') return
+    }
+    for (let index = 0; index < Math.min(points.length, 12_000); index += 2500) {
+      const body = points.slice(index, index + 2500).join('')
+      if (!body.trim()) continue
+      const receipt = await controlMessageActions.send({ version: 1, kind: 'message.send', target: binding.target, binding,
+        parts: [{ kind: 'text', text: body }] }, context)
+      if (receipt.state !== 'sent') break
+    }
+  }
+  async function diceStats(selector: string, context: AgentChatCommandContext) {
+    const { target, agentId } = context.binding
+    if (target.kind !== 'group' || !groupLogCurrent(target)) return '本群尚未启用团录。'
+    const owner = { target, agentId }, state = await groupLogs.read(owner)
+    const active = resolveLogForExport(state, /^(?:log|最近)$/iu.test(selector) ? '' : selector) || (!selector ? state.logs.at(-1) : undefined)
+    if (!active) return '没有找到这份团录，可用 .log list 查看。'
+    const snapshot = await groupLogs.snapshot(owner, active.id)
+    const counts = new Map<string, { total: number; success: number; critical: number; fumble: number }>()
+    for (const row of snapshot.sourceRows) {
+      if (row.type !== 'dice_result' || await inbox.isRecalled(target, row.messageId) || !await groupLogSourceAllowed(row, owner) || !context.isCurrent()) continue
+      const name = row.name || row.authorId, entry = counts.get(name) ?? { total: 0, success: 0, critical: 0, fumble: 0 }
+      entry.total++
+      if (/成功/u.test(row.content) && !/失败/u.test(row.content)) entry.success++
+      if (/大成功/u.test(row.content)) entry.critical++
+      if (/大失败/u.test(row.content)) entry.fumble++
+      counts.set(name, entry)
+    }
+    context.protect(() => groupLogs.isCurrent(owner, snapshot.revision))
+    return counts.size ? ['团录「' + active.title + '」检定统计', ...[...counts].sort((a, b) => b[1].total - a[1].total).slice(0, 30)
+      .map(([name, row]) => name + '　检定 ' + row.total + '，成功 ' + row.success + '，大成功 ' + row.critical + '，大失败 ' + row.fumble)].join('\n')
+      : '这份团录没有可用的骰点记录。'
+  }
+  async function executeChatCommand(command: AgentChatCommand, context: AgentChatCommandContext): Promise<string | undefined> {
+    const { binding, message, signal } = context, { target } = binding, { id, name, argument } = command
+    const subject = message.sender.id
+    const address = simulationAddressKey(target)
+    const operator = context.isOperator()
+    const group = target.kind === 'group'
+    const query = /^(\S+)(?:\s+([\s\S]+))?$/u.exec(argument)
+    const head = (query?.[1] ?? '').toLowerCase(), detail = query?.[2]?.trim() ?? ''
+    const identity = { botId: personMemoryAddress(target, privatePeerFor(target)).botId, personaId: agentPersonaScopeId(binding.agentId) }
+    const scene = personMemoryAddress(target, privatePeerFor(target)).scene
+    switch (id) {
+      case 'help': {
+        const exportRequested = /^(?:导出|export)$/iu.test(argument)
+        const catalog = formatAgentChatCommands(argument, exportRequested)
+        if (!exportRequested) return catalog
+        const markdown = [catalog, options.chatCommands?.commandMarkdown].filter(Boolean).join('\n\n')
+        const text = sanitizeFinalReplyText(markdown)
+        if (!text || options.allowsToolInput?.(text) === false || options.allowsText?.(text, 'outgoing') === false) return catalog
+        const receipt = await controlMessageActions.sendFile?.({ version: 1, kind: 'file.upload', target, binding,
+          file: { name: 'shiloh-commands.md', mime: 'text/markdown', base64: Buffer.from(text, 'utf8').toString('base64') },
+        }, context)
+        if (receipt?.state === 'uploaded') return undefined
+        return receipt?.state === 'unknown' ? '命令目录上传状态待确认。' : text
+      }
+      case 'dice': {
+        if (['bye', 'dismiss'].includes(name) || name === 'bot' && /^(?:bye|dismiss|退出)$/u.test(head)) return '可在控制台解除会话绑定。'
+        if (!group && (name === 'reply' || name === 'bot' || ['开', '关', '开启', '关闭', 'on', 'off'].includes(head))) {
+          return '骰娘群管理命令请在已绑定群中使用。'
+        }
+        if (['开', '开启', 'on', '关', '关闭', 'off'].includes(head)) {
+          if (!await recheckCommandManager(context)) return managementDenied
+          if (['开', '开启', 'on'].includes(head) && (!switches.feature('dice', target) ||
+              !(diceConfig.enabled || options.diceEngine?.enabled === true) || options.isDiceCurrent?.() === false)) return '请先在控制台启用本群骰子功能。'
+          const enabled = ['开', '开启', 'on'].includes(head)
+          const replies = name === 'reply'
+          const saved = await chatCommands!.editState(binding, context, value => ({
+            ...value, ...(replies ? { diceReplies: enabled } : { dice: enabled }),
+          }))
+          return saved ? '本群骰娘' + (replies ? '回复' : '') + '已' + (enabled ? '开启。' : '关闭。') : '骰娘状态刚刚变化，请重试。'
+        }
+        if (name === 'reply') return '本群骰娘回复' + (chatCommands!.state(binding).diceReplies === false ? '已关闭。' : '已开启。')
+        if (head === '状态' || head === 'status') return '本群骰娘' + (diceCurrent(target) ? '已开启。' : '未开启。')
+        if (name === 'dice' && ['import', '导入', '教程'].includes(head)) return '在控制台「命令 / 骰子」的「骰子回复与资产」中添加 YAML 规则包或牌堆。'
+        return (group ? '本群骰娘' + (diceCurrent(target) ? '已开启' : '未开启') + '。\n' : '') + formatAgentChatCommands('骰子') +
+          '\n.r 掷骰，.ra 检定，.rh 暗骰，.sc 理智，.st 修改属性，.pc 人物卡，.ri 先攻，.log 团录。'
+      }
+      case 'diceRules': {
+        if (!group) return '规则包管理请在群聊中使用。'
+        const packs = options.diceEngine?.rulePackages ?? []
+        const disabled = chatCommands!.state(binding).disabledRules ?? []
+        const mode = name.endsWith('启用') ? '启用' : name.endsWith('禁用') ? '禁用' : name.endsWith('列表') ? '列表' : head
+        const selector = name.endsWith('启用') || name.endsWith('禁用') ? argument : detail
+        if (mode === '启用' || mode === '禁用') {
+          if (!await recheckCommandManager(context)) return managementDenied
+          const pack = packs.find(item => item.id === selector)
+          if (!pack) return '规则包未安装。可用 .骰规则列表 查看。'
+          const saved = await chatCommands!.editState(binding, context, value => {
+            const next = (value.disabledRules ?? []).filter(item => item !== pack.id)
+            if (mode === '禁用') next.push(pack.id)
+            return { ...value, disabledRules: next }
+          })
+          return saved ? '本群已' + mode + '规则包 ' + pack.id + '。' : '规则包状态刚刚变化，请重试。'
+        }
+        if (mode === '导入' || mode === '确认') return '请在控制台导入配置并核对规则包内容。'
+        return (packs.length ? packs.map(pack => pack.id + '　' + (disabled.includes(pack.id) ? '停用' : '启用')).join('\n') : '当前无已安装的规则包。') +
+          '\n.骰规则 启用 <名称> 或 .骰规则 禁用 <名称>'
+      }
+      case 'diceStat':
+        return diceStats(argument, context)
+      case 'sendOwner': {
+        if (!argument || argument.length > 500) return '用法：.send <500 字以内的留言>'
+        if (!options.privateChatEnabled) return '请先启用已绑定的负责人好友私聊。'
+        const adapter = adapterFor(target)
+        for (const user of options.chatCommands?.operators ?? []) {
+          if (user === subject || !adapter?.verifyPrivateFriend) continue
+          const privateTarget: ConversationAddress = { kind: 'private', account: target.account, id: user }
+          const recipient = bindingFor(privateTarget)?.binding
+          if (!recipient || recipient.connectionId !== binding.connectionId || !await adapter.verifyPrivateFriend(privateTarget, context)) continue
+          const content = sanitizeFinalReplyText('QQ ' + subject + ' 留言\n' + argument)
+          const receipt = await controlMessageActions.send({ version: 1, kind: 'message.send', target: privateTarget, binding: recipient,
+            parts: [{ kind: 'text', text: content }] }, context)
+          if (receipt.state === 'sent') return '已给主人留言。'
+          return receipt.state === 'unknown' ? '留言送达状态待确认。' : '这条留言没有送达。'
+        }
+        return '没有本账号下可验证的负责人好友会话。'
+      }
+      case 'simulation': {
+        if (!group) return '仿真群管理命令请在群聊中使用。'
+        if (!head || ['状态', 'status'].includes(head)) return runtime.groupStatus(address)
+        if (head === '记忆') return await recheckCommandManager(context) ? runtime.listMemories(address) : managementDenied
+        if (!await recheckCommandManager(context)) return managementDenied
+        await context.ensureCurrent()
+        if (head === '重置') return detail === '确认' ? runtime.resetGroup(address) : '发送 .仿真 重置 确认 以重置本群仿真会话。'
+        const mode = head === '模式' ? detail : head
+        if (['仅@', '仅被@', '关', '关闭', 'off'].includes(mode)) return runtime.setGroupReplyMode(address, 'atOnly')
+        if (['自主', '开', '开启', 'on'].includes(mode)) return runtime.setGroupReplyMode(address, 'auto')
+        if (mode === '活跃') return runtime.setGroupReplyMode(address, 'active')
+        return '用法：.仿真 状态｜记忆｜模式 仅@/自主/活跃｜重置 确认'
+      }
+      case 'affinity': return group ? runtime.listAffinity(address, subject) : '请在群里查看自己的互动关系。'
+      case 'myMemory': {
+        const request = { identity, subjectId: subject, scene, viewerUserId: subject, limit: 30 }
+        if (!options.memorySystem?.enabled && options.getSection().enabled === false) return '本会话尚未启用记忆。'
+        if (name === '删除记忆') {
+          if (!isPlatformIdentifier(argument)) return '用法：#删除记忆 <编号>'
+          const found = await personMemory.read({ ...request, ids: [argument] })
+          if (!found.items.length) return '没有可用于删除的本人记忆。'
+          await context.ensureCurrent()
+          const count = await personMemory.forget({ identity, subjectId: subject, id: argument, scene }, context.isCurrent)
+          return count ? '已删去这条记忆。' : '这条记忆已失效。'
+        }
+        const result = await personMemory.query({ ...request, ...(name === '搜索记忆' && argument ? { query: argument } : {}) })
+        if (name === '记忆状态' || name === '记忆统计') {
+          const privacy = await personMemory.getRedactions({ identity, subjectId: subject })
+          return '当前可查看本人记忆 ' + result.items.length + (result.hasMore ? ' 条以上' : ' 条') + '。个人学习' +
+            (privacy.disabled || privacy.scenes.some(row => row.scene.kind === scene.kind && row.scene.id === scene.id && row.disabled) ? '已禁用。' : '未禁用。')
+        }
+        context.protect(async () => (await personMemory.query(request)).revision === result.revision)
+        return result.items.length ? result.items.map(row => row.id + '　' + row.text.slice(0, 180)).join('\n') : '没有找到可展示的本人记忆。'
+      }
+      case 'groupMemory': {
+        if (!group) return '群记忆只在当前绑定群内查看。'
+        const messageId = message.messageId!
+        const operation = { ...context, requestMessageId: messageId, actor: { kind: 'user' as const, user: message.sender } }
+        if (name.startsWith('清')) {
+          const result = await groupMemoryManagement.clear(argument ? { confirmationId: argument.replace(/^确认\s*/u, '') } : {}, operation)
+          if (result.status === 'confirmation_required') return '请在 30 秒内发送 #清空群记忆 确认 ' + result.confirmationId
+          return result.status === 'cleared' ? '已清空本角色本群可管理资料，共 ' + result.deleted + ' 条。' : '清空未完成，请核对权限与确认码。'
+        }
+        if (name.startsWith('删除')) {
+          if (!isPlatformIdentifier(argument)) return '请提供可见的群资料编号。'
+          const result = await groupMemoryManagement.delete({ id: argument }, operation)
+          return result.status === 'deleted' ? '已删除本群资料 ' + result.deleted + ' 条。' : '没有可由你删除的这条群资料。'
+        }
+        const result = await groupMemoryManagement.list(operation)
+        if (result.status !== 'listed') return '本群资料暂时不可读取。'
+        const entries = result.entries.filter(entry => name === '群工作流' ? entry.kind === 'workflow' : name !== '群知识' || entry.kind !== 'workflow')
+        const sample = entries.slice(0, 20)
+        context.protect(async () => {
+          const fresh = await groupMemoryManagement.list({ ...operation, async ensureCurrent() {
+            if (!operation.isCurrent()) throw new Error('群资料会话已改变')
+          } })
+          return fresh.status === 'listed' && sample.every(entry => fresh.entries.some(row => row.id === entry.id && row.source.messageId === entry.source.messageId))
+        })
+        return sample.length ? sample.map(row => row.id + '　' + (row.text ?? row.subject ?? row.condition ?? '').slice(0, 180)).join('\n') : '本群暂无可见资料。'
+      }
+      case 'semantic': {
+        if (!group || !await recheckCommandManager(context)) return managementDenied
+        if (['评估', 'eval'].includes(head)) return 'Core v2 离线评估可用 scripts/semantic-memory-eval.mjs 运行，控制台可查看历史评估。'
+        if (['查询', 'search'].includes(head)) {
+          if (!detail) return '用法：.语义记忆 查询 <问题>'
+          const recall = await semanticMemory.read(binding, detail, context.isCurrent, signal)
+          context.protect(recall.isCurrent)
+          return recall.text || '没有匹配的本群资料。'
+        }
+        if (['忘记', 'forget', '想起', '强化', 'reinforce', '重建', '回填', 'rebuild'].includes(head))
+          return semanticMemory.administration.command(binding, head, detail, context)
+        if (['列表', 'list'].includes(head)) {
+          const records = async () => (await semanticMemory.administration.records(binding, context.isCurrent, detail, 0, signal)).rows
+          const rows = await records()
+          context.protect(async () => {
+            const fresh = await records()
+            return rows.every(row => fresh.some(item => item.id === row.id && item.text === row.text))
+          })
+          return rows.length ? rows.map(row => row.id + '　' + row.text.slice(0, 100)).join('\n') : '本群没有匹配的可见原文。'
+        }
+        const state = await semanticMemory.administration.records(binding, context.isCurrent, '', 0, signal)
+        return state.enabled ? '当前语义原文 ' + state.total + ' 条，已索引 ' + state.indexed + ' 条。' : '本群语义记忆未启用。'
+      }
+      case 'history': {
+        if (!options.history?.enabled) return '会话历史未启用。'
+        if (name.includes('群聊') && !group || name.includes('私聊') && group) return '此命令只在要查询的会话中可用。'
+        const administrator = /^(?:管理员)?(添加|删除)\s+([1-9]\d{4,11})$/u.exec(argument)
+        if (name === '聊天记录管理员' || name === '群聊天记录' && administrator) {
+          if (!group || !operator) return ownerDenied
+          if (!administrator) return '用法：.群聊天记录 管理员添加/删除 <QQ>'
+          const [, action, user] = administrator
+          const saved = await chatCommands!.editState(binding, context, value => {
+            const next = (value.historyReaders ?? []).filter(id => id !== user)
+            if (action === '添加') next.push(user!)
+            return { ...value, historyReaders: next }
+          })
+          return saved ? '已更新本群历史查询名单。' : '历史查询名单刚刚变化，请重试。'
+        }
+        const canRead = async () => !group || operator || chatCommands!.state(binding).historyReaders?.includes(subject) === true || context.isManager()
+        if (!await canRead()) return '你没有本群历史查询权限。'
+        context.protect(canRead)
+        if (name.startsWith('清除')) {
+          if (!operator && group) return ownerDenied
+          if (argument !== '确认') return '请发送 #' + name + ' 确认。'
+          const cleared = await history.clear(binding, context)
+          return cleared === undefined ? '历史暂未清除。' : '已清除本会话历史 ' + cleared + ' 条。'
+        }
+        const limit = name.startsWith('查看') ? Math.min(30, Math.max(1, Number(argument) || 10)) : 15
+        const term = name.startsWith('查看') ? '' : argument
+        if (!term && !name.startsWith('查看')) return '请提供关键词。'
+        const result = await history.read(binding, { question: term || '最近聊天记录', source: 'recent', limit,
+          ...(term ? { keywords: [term.slice(0, 100)] } : {}) }, {
+          messageId: message.messageId!, authorId: subject, text: message.text, at: message.occurredAt, mentions: message.mentions,
+        }, context.isCurrent, signal)
+        context.protect(result.isCurrent)
+        const rows = JSON.parse(result.text) as { messages?: { name?: string; user_id?: string; text?: string; at?: string }[] }
+        return rows.messages?.length ? rows.messages.map(row => [row.name ?? row.user_id, row.text].filter(Boolean).join('　')).join('\n')
+          : '当前会话没有匹配的可见历史。'
+      }
+      case 'blacklist': {
+        if (!operator) return ownerDenied
+        if (name === '拉黑列表') {
+          const rows = chatCommands!.membership(target.account)
+          return rows.length ? '已拦截 QQ 账号 ' + rows.length + ' 个\n' + rows.join('、') : 'QQ 黑名单为空。'
+        }
+        const targetId = argument || message.mentions[0]?.id
+        if (!targetId || !/^[1-9]\d{4,11}$/u.test(targetId) || targetId === subject ||
+            options.chatCommands?.operators.includes(targetId)) return '请提供可管理的 QQ 号或实际 @。'
+        const saved = await chatCommands!.editBlacklist(target.account, targetId, name === '拉黑', context)
+        if (saved) {
+          for (const adapter of adapters.values()) {
+            for (const invalidate of memoryTurns.get(platformAccountKey(adapter.account))?.keys() ?? []) invalidate()
+            adapter.invalidateRedPacketSources?.()
+          }
+          for (const selected of options.managementBindings?.list() ?? [binding]) {
+            if (selected.target.account.platform !== 'qq') continue
+            runtime.invalidateConversation(selected.target)
+            textTrigger.invalidate(selected.target)
+          }
+        }
+        return saved ? name === '拉黑' ? '已加入 QQ 黑名单。' : '已移出 QQ 黑名单。' : '黑名单刚刚变化，请重试。'
+      }
+      case 'qqInfo': {
+        if (!group || !/^[1-9]\d{4,11}$/u.test(argument || message.mentions[0]?.id || '')) return '请在群内提供群成员的 QQ 号或 @。'
+        const user = await readGroupMember(target, argument || message.mentions[0]!.id, signal, context.isCurrent)
+        if (!user) return '没有找到该 QQ 在本群的可核验成员资料。'
+        const profile = user.member
+        context.protect(async () => {
+          const live = await readGroupMember(target, profile.user.id, signal, context.isCurrent)
+          return live?.member.role === profile.role && live.member.displayName === profile.displayName &&
+            live.member.profile?.title === profile.profile?.title
+        })
+        const text = [profile.displayName, 'QQ ' + profile.user.id, '本群角色 ' + ({ owner: '群主', admin: '管理员', member: '成员', unknown: '未核验' })[profile.role],
+          ...(profile.profile?.title ? ['头衔 ' + profile.profile.title] : [])].join('\n')
+        if (options.groupControl?.render && options.allowsToolInput?.(text) !== false && options.allowsText?.(text, 'outgoing') !== false) {
+          const item = await options.groupControl.render(text, context).catch(() => undefined)
+          if (item) {
+            const receipt = await controlMessageActions.sendBundle?.({ version: 1, kind: 'message.bundle.send', target, binding, items: [item] }, context)
+            if (receipt?.state === 'sent') return undefined
+            if (receipt?.state === 'unknown') return '群成员卡片的投递状态待确认。'
+          }
+        }
+        return text
+      }
+      case 'style': {
+        if (!styleLearning || !styleLearning.isAllowed(binding)) return '表达学习尚未在本账号启用。'
+        if (name === '希洛反馈') return await styleLearning.feedback(binding, message, argument, context)
+          ? '已保存本会话的表达反馈。' : '请提供 240 字以内的反馈。'
+        const roleWide = name === '全局表达学习'
+        if (roleWide ? !operator : !group || !await recheckCommandManager(context)) return roleWide ? ownerDenied : managementDenied
+        const enabled = ['开', '开启', 'on'].includes(head)
+        if (enabled || ['关', '关闭', 'off'].includes(head)) return await styleLearning.setEnabled(binding, enabled, roleWide, context)
+          ? '表达学习已' + (enabled ? '开启。' : '关闭。') : '表达学习状态刚刚变化。'
+        if (head === '清空') return detail === '确认' && await styleLearning.clear(binding, context, roleWide)
+          ? (roleWide ? '已清空当前角色的通用表达汇总。' : '已清空本群表达样本。') : '请发送 .' + name + ' 清空 确认。'
+        if (!roleWide && ['屏蔽', '屏蔽词'].includes(head)) return await styleLearning.blockWord(binding, detail, context)
+          ? '已从本群表达参考中屏蔽该词。' : '请提供 20 字以内的词。'
+        if (roleWide) {
+          if (head && !['状态', '报告', '总结', '候选', '自主'].includes(head)) return '用法：.全局表达学习 状态｜报告｜总结｜候选｜开/关'
+          const report = await styleLearning.summarizeRole(binding, context.isCurrent, head === '总结' || head === '候选')
+          if (!report) return '表达来源刚刚变化，请再查询。'
+          context.protect(report.isCurrent)
+          if (!report.enabled) return '当前账号与角色的通用表达汇总已关闭。'
+          if (head === '候选') return report.candidates.map(row => row.label + '　' + row.scenes + ' 个群，' + row.authors + ' 位反馈者').join('\n') || '暂没有可核验的候选语气反馈。'
+          return ['当前角色的通用表达汇总已启用。', ...report.directions, ...(!report.directions.length ? ['暂没有多个群共同支持的反馈。'] : [])].join('\n')
+        }
+        const report = await styleLearning.summarize(binding, context.isCurrent, signal)
+        context.protect(report.isCurrent)
+        const state = '表达学习' + (report.enabled ? '已开启。' : '已关闭。')
+        return [state, '本群近期核验样本 ' + report.samples + ' 条，表达反馈 ' + report.feedbackCount + ' 条。',
+          ...report.words.map(row => row.word + '　' + row.count + ' 次'), ...report.directions].join('\n')
+      }
+      case 'emoji': {
+        if (!operator) return ownerDenied
+        const admin = options.chatCommands?.emojiAdmin
+        if (!admin) return '本地表情库尚未启用。'
+        if (name === '表情包导入') return importCommandEmoji(context)
+        const mode = name.slice('表情包'.length)
+        if (mode === '列表') return admin({ kind: 'list', page: Math.min(667, Math.max(1, Math.floor(Number(argument) || 1))) }, context)
+        if (mode === '统计') return admin({ kind: 'stats' }, context)
+        if (mode === '重载') return admin({ kind: 'reload' }, context)
+        if (mode === '巡检') return admin({ kind: 'maintenance' }, context)
+        if (mode === '清空') return argument === '确认' ? admin({ kind: 'clear' }, context) : '请发送 #表情包清空 确认。'
+        if (!/^[a-f0-9]{8,64}$/u.test(head)) return '请提供表情档案编号，可用 #表情包列表 查看。'
+        if (mode === '打标') return admin({ kind: 'tag', id: head, tags: detail.split(/[\s，、,]+/u).filter(Boolean) }, context)
+        if (mode === '删除') return admin({ kind: 'delete', id: head }, context)
+        if (mode === '封禁' || mode === '解封') return admin({ kind: mode === '封禁' ? 'ban' : 'unban', id: head }, context)
+        return admin({ kind: 'peek', id: head }, {
+          ...context, ...(target.kind === 'private' ? { sendImage: (image: { mime: string; base64: string }, guard: Parameters<typeof controlMessageActions.send>[1]) =>
+            controlMessageActions.send({ version: 1, kind: 'message.send', target, binding,
+              parts: [{ kind: 'image', resource: { kind: 'reference', value: 'base64://' + image.base64 } }] }, guard) } : {}),
+        })
+      }
+      case 'observe': {
+        if (name !== '消息管道状态' && !operator) return ownerDenied
+        return ['接收连接 ' + binding.connectionId, '会话 ' + target.id, '收件 ' + (activityRecovered(target.account) ? '就绪' : '恢复中'),
+          '团录 ' + (group && groupLogCurrent(target) ? '启用' : '关闭'), '历史 ' + (options.history?.enabled ? '启用' : '关闭'),
+          '详细时间线和调用状态见独立控制台运行中心。'].join('\n')
+      }
+      case 'knowledge': {
+        if (name === 'find') {
+          if (!argument || argument.length > 100) return '用法 .find <100 字以内的关键词>。'
+          const hits = options.chatCommands?.findGlossary?.(argument) ?? []
+          if (hits.length) return hits.join('\n').slice(0, 4500)
+          if (!staticKnowledge || !operator && options.chatCommands?.knowledgeInDialogue?.(binding) !== true) return '没有找到相关词条。'
+        }
+        if (!staticKnowledge || !operator && (name !== 'find' || options.chatCommands?.knowledgeInDialogue?.(binding) !== true)) return ownerDenied
+        if (name === '知识库添加') {
+          const saved = await staticKnowledge.add(binding, argument, context)
+          return saved ? '已保存静态知识，编号 ' + saved + '。' : '请提供 2000 字以内的有效条目。'
+        }
+        if (name === '知识库删除') return /^[a-f\d]{16}$/u.test(argument) && await staticKnowledge.remove(binding, argument, context)
+          ? '已提交删除。' : '请提供有效条目编号。'
+        if (name === '知识库清空') return argument === '确认' && await staticKnowledge.clear(binding, context)
+          ? '已清空本会话的静态知识库。' : '请发送 #知识库清空 确认。'
+        const selected = name === '知识库搜索' || name === 'find' ? await staticKnowledge.search(binding, argument)
+          : await staticKnowledge.list(binding)
+        if (name === '知识库统计') return '本会话静态知识库共 ' + selected.rows.length + ' 条。'
+        const page = name === '知识库列表' ? Math.max(0, (Number(argument) || 1) - 1) : 0
+        const sample = selected.rows.slice(page * 12, page * 12 + 12)
+        context.protect(async () => (await staticKnowledge.list(binding)).revision === selected.revision)
+        return sample.length ? sample.map(row => row.id + '　' + row.text.slice(0, 300)).join('\n') : '没有找到静态知识条目。'
+      }
+      case 'deltaForce': {
+        const operation = argument ? commandLabels.get(head) : 'help'
+        if (!operation) return '发送 .三角洲 查看可用查询。'
+        const tool = options.toolRegistry?.builtIn?.find(item => item.name === 'deltaForceTool')
+        if (!tool || !switches.tool(tool.name, target)) return '本会话未启用三角洲查询。'
+        const input = { operation, ...(detail ? { [operation === 'place_profit' ? 'place' : 'keyword']: detail } : {}), output: 'text' }
+        const result = await tool.execute(input, { binding, actor: { kind: 'user', user: message.sender }, signal,
+          isCurrent: context.isCurrent, ensureCurrent: context.ensureCurrent })
+        return result.content
+      }
+      case 'persona': {
+        if (name === '当前人设') return '当前人设 ' + (options.chatCommands?.configuredPersonas?.().find(row => row.id === binding.personaId)?.name ?? binding.personaId) + '。'
+        if (!operator) return ownerDenied
+        const personas = options.chatCommands?.configuredPersonas?.() ?? []
+        if (name === '人设列表') return personas.map(persona => persona.id + '　' + persona.name).join('\n') || '没有配置可查看的人设。'
+        if (name === '人设绑定列表') {
+          const rows = options.managementBindings?.list() ?? []
+          return rows.filter(row => platformAccountKey(row.target.account) === platformAccountKey(target.account)).slice(0, 40)
+            .map(row => row.target.id + '　' + row.personaId).join('\n') || '本账号暂无绑定。'
+        }
+        if (name === '人设详情') {
+          const found = personas.find(persona => persona.name === argument || persona.id === argument)
+          return found ? found.name + '　' + found.id : '没有找到这个人设。'
+        }
+        return '请在控制台「机器人 → 人设」变更模板或会话绑定。'
+      }
+      case 'rules':
+        if (!operator) return ownerDenied
+        if (name === '群白名单') return (options.managementBindings?.list() ?? [])
+          .filter(row => row.target.kind === 'group' && platformAccountKey(row.target.account) === platformAccountKey(target.account))
+          .map(row => row.target.id).join('、') || '本账号暂无群聊绑定。'
+        if (name === '违禁词列表') return options.chatCommands?.forbiddenWords?.().join('、') || '未配置违禁词。'
+        return '请在控制台保存消息边界和会话绑定。'
+      case 'mcp':
+        if (!operator) return ownerDenied
+        if (options.chatCommands?.handle) {
+          const result = await options.chatCommands.handle(command, context)
+          if (result !== undefined) return result
+        }
+        if (name === 'mcp' && ['列表', '状态', ''].includes(head)) {
+          const tools = options.toolRegistry?.custom ?? []
+          return tools.length ? tools.map(item => item.name).slice(0, 50).join('\n') : '当前未注册自定义 MCP 工具。'
+        }
+        return '请在控制台维护已授权的工具配置。'
+      default:
+        return await options.chatCommands?.handle?.(command, context) ?? '此功能当前未装配。'
+    }
+  }
+  if (options.chatCommands) chatCommands = createAgentChatCommands({
+    store: storage, baseBlocked: options.chatCommands.blocked, operators: options.chatCommands.operators,
+    ...(options.chatCommands.accountBlocked ? { accountBlocked: options.chatCommands.accountBlocked } : {}),
+    ...(options.chatCommands.diceScene ? { defaults: options.chatCommands.diceScene } : {}),
+    ...(options.now ? { now: options.now } : {}),
+    ready: isCurrentCommand, read: groupControlSource, send: sendCommandText, execute: executeChatCommand,
+    async isManager(binding, user, context) {
+      const member = await readGroupMember(binding.target, user, context.signal, context.isCurrent)
+      return member?.member.role === 'owner' || member?.member.role === 'admin'
+    },
+    report(error, binding, messageId) {
+      void diagnostics.withScope({ kind: 'conversation', binding, messageId }, 'chat_command', async () => {
+        diagnostics.emitFailure({ stage: 'runtime', operation: 'chat_command', outcome: 'failed', code: 'chat_command_failed', error })
+      })
+    },
+  })
   let maintenance: ReturnType<typeof setInterval> | undefined
   let shuttingDown: Promise<void> | undefined
   let started = false
@@ -3398,8 +4143,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     // Admission order is assigned before any member/storage await, so later messages
     // cannot overtake an on/off/export command from this receiving account.
     const key = platformAccountKey(adapter.account)
+    const command = event.kind === 'message' && chatCommands ? parseAgentChatCommand(event.message.text) : undefined
+    const orderedDiceCommand = command && (command.id === 'dice' || command.id === 'diceRules')
     const ordered = event.kind === 'message' && event.message.conversation.kind === 'group' && !personMemoryCommand(event.message) &&
-      (groupLogCurrent(event.message.conversation) || diceCandidate(event.message) || gameCandidate(event.message))
+      (groupLogCurrent(event.message.conversation) || orderedDiceCommand || diceCandidate(event.message) || gameCandidate(event.message))
     const previous = ordered ? admissions.get(key) ?? Promise.resolve() : undefined
     const task = (previous ? previous.catch(() => {}).then(() => acceptEvent(adapter, event)) : acceptEvent(adapter, event)).catch(error => {
       diagnostics.emit({ stage: 'inbox', operation: 'admit_event', outcome: 'failed', code: 'admission_not_confirmed', error })
@@ -3415,6 +4162,12 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     const target = inboxEventTarget(event)
     if (!isConversationAddress(target) || adapterFor(target) !== adapter || !adapter.isReady() || !hasValidInboundEvent(event, adapter)) return
     if (event.kind === 'message' && adapter.allowsReply?.(event.message) === false) return
+    if (event.kind === 'membership') {
+      const binding = target.account.platform === 'qq' && bindingFor(target)?.binding
+      if (groupControl && binding && groupControlCurrent(binding)) void groupControl.handleMembership(event, binding).catch(error =>
+        diagnostics.emitFailure({ stage: 'inbox', operation: 'group_membership', outcome: 'failed', code: 'membership_not_processed', error }))
+      return
+    }
     if (event.kind === 'message' && options.managementBindings) {
       const binding = bindingFor(target)?.binding
       if (binding) void diagnostics.run({ kind: 'conversation', binding, ...(event.message.messageId ? { messageId: event.message.messageId } : {}) },
@@ -3423,7 +4176,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     const privateChat = target.kind === 'private'
     if (event.kind === 'red-packet') {
       const binding = bindingFor(target)?.binding
-      if (!switches.feature('automaticRedPackets', target) || !binding || !adapter.redPackets || !qqActionsCurrent(binding) || !options.qqActions?.redPackets?.automatic?.enabled) return
+      if (!switches.feature('automaticRedPackets', target) || isSenderBlocked(event.packet.source.author, target.account) || !binding || !adapter.redPackets || !qqActionsCurrent(binding) || !options.qqActions?.redPackets?.automatic?.enabled) return
       const epochs = await groupLogs.capture({ target, agentId: binding.agentId }, event.packet.source.author.id)
       const memory = await beginMemoryTurn(binding), key = conversationAddressKey(target), packet = structuredClone(event.packet)
       const previous = automaticQqWork.get(key) ?? Promise.resolve()
@@ -3538,7 +4291,43 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
         }
         return
       }
+      if (isSenderBlocked(event.message.sender, target.account)) return
+      if (options.allowsText?.(event.message.text, 'incoming') === false) {
+        void interruptForbiddenInput(adapter, event.message).catch(error => diagnostics.emitFailure({
+          stage: 'inbox', operation: 'forbidden_input', outcome: 'failed', code: 'forbidden_input_notice_unavailable', error,
+        }))
+        return
+      }
+      if (target.kind === 'group' && (groupControl || moderation)) {
+        const binding = bindingFor(target)?.binding
+        if (binding && groupControlCurrent(binding) &&
+            (!event.message.binding || isSameBinding(binding, event.message.binding)) &&
+            options.allowsText?.(event.message.text, 'incoming') !== false && allowsFileNames(event.message)) {
+          if (groupControl && target.account.platform === 'qq') {
+            if (groupControl.isCommand(event.message)) {
+              void groupControl.handleCommand(event.message, binding).catch(error => diagnostics.emitFailure({
+                stage: 'inbox', operation: 'group_command', outcome: 'failed', code: 'group_command_not_processed', error,
+              }))
+              return
+            }
+            if (await groupControl.tryVerification(event.message, binding)) return
+          }
+          await moderation?.observe(mediaSafeMessage(event.message), binding)
+        }
+      }
+      if (chatCommands && target.account.platform === 'qq' && options.allowsText?.(event.message.text, 'incoming') !== false && allowsFileNames(event.message)) {
+        const command = parseAgentChatCommand(event.message.text)
+        if (command) {
+          const binding = bindingFor(target)?.binding
+          if (binding && (!event.message.binding || isSameBinding(binding, event.message.binding))) {
+            const job = chatCommands.handle(command, event.message, binding)
+            if (command.id === 'dice' || command.id === 'diceRules') await job
+          }
+          return
+        }
+      }
     }
+    if (event.kind === 'nudge' && isSenderBlocked(event.sender, target.account)) return
     if (target.kind === 'group' && event.kind === 'message' && (groupLogCurrent(target) || diceCandidate(event.message) || gameCandidate(event.message))) {
       const persona = bindingFor(target), message = event.message
       if (!persona || !message.messageId || message.binding && !isSameBinding(message.binding, persona.binding) ||
@@ -4102,7 +4891,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     const turn = await beginMemoryTurn(persona.binding)
     const signal = AbortSignal.any([turn.signal, AbortSignal.timeout(95_000)])
     const current = () => observeCurrent(() => !signal.aborted && turn.isCurrent() && isRunning() && adapter.isReady() && adapterFor(target) === adapter &&
-      conversationEnabled(target) && allowsConversationAI(target) && bindingIsCurrent(target, token) && adapter.allowsReply?.(incoming) !== false)
+      conversationEnabled(target) && allowsConversationAI(target) && bindingIsCurrent(target, token) && !isSenderBlocked(incoming.sender, target.account) &&
+      adapter.allowsReply?.(incoming) !== false)
     const ensure = async () => {
       if (!current() || !await inbox.canReply(target, messageId) || await inbox.textRecallVersion(target) !== recall) throw new Error('仓库问题来源已失效')
       const { botId, scene } = personMemoryAddress(target, privatePeerFor(target, adapter)), excerpt = incoming.text
@@ -4202,6 +4992,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
           if (event.kind === 'message' && request?.standalone && 'privacyCommand' in item.entry && request.command === item.entry.privacyCommand &&
               !await applyPrivacyCommand(event.message, request.command, bindingToken, item.raw, adapter,
                 'privacyOwner' in item.entry ? item.entry.privacyOwner : undefined)) return
+        } else if (event.kind === 'message' && isSenderBlocked(event.message.sender, target.account) ||
+                   event.kind === 'nudge' && isSenderBlocked(event.sender, target.account)) {
+          // Retire queued ordinary work for identities blocked after the original admission.
         } else if (queue.kind === 'group-log') {
           const capture = 'groupLog' in item.entry ? item.entry.groupLog : undefined
           const selected = target.kind === 'group' ? bindingFor(target) : undefined
@@ -4256,7 +5049,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
               (event.kind !== 'message' || !event.message.binding || isSameBinding(event.message.binding, persona.binding))) {
             const messageId = event.kind === 'message' ? event.message.messageId : undefined
             attempt.scope = { kind: 'conversation', binding: persona.binding, ...(messageId ? { messageId } : {}) }
-            if (event.kind === 'message' && target.kind === 'group') moderation?.observe(event.message, persona.binding)
             if (event.kind === 'message' && (isMusicExtractionCandidate(event.message) || isMediaRelayCandidate(event.message) || isTorrentCandidate(event.message) || magnetSearchCurrent(target) && parseAgentMagnetSearchCommand(event.message.text)) && !adapter.isReady()) return
             const claimed = event.kind === 'message' && (await contactPreference(event.message, persona.binding)
               ? 'contact' : await inboxDispatch.claim(event.message, persona.binding))
@@ -4529,6 +5321,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       if (!isRunning()) { await stop(); return }
       await bilibiliQuality?.start()
       await personal?.load()
+      await chatCommands?.load(options.managementBindings?.list() ?? [])
       await runtime.start()
       if (!isRunning()) { runtime.stop(); await stop(); return }
       await Promise.all([...adapters.values()].map(adapter => adapter.start(event => accept(adapter, event))))
@@ -4537,6 +5330,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       if (mediaRelayConfig.enabled) await mediaOutbox.start()
       if (torrentConfig.enabled) await torrent.start()
       const recovered = kickInboxes()
+      let nextGroupControl = 0
+      let nextStyleSummary = Date.now() + 5_000
+      let groupControlMaintenance: Promise<void> | undefined
       maintenance = setInterval(() => {
         kickInboxes()
         void taskScheduler.tick(scheduledWork())
@@ -4547,6 +5343,18 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
         void runMaintenance('semantic_memory_tick', () => semanticMemory.tick())
         void runMaintenance('history_tick', () => history.tick())
         void runMaintenance('group_memory_tick', () => groupMemory.tick())
+        if (styleLearning && options.chatCommands?.styleRoleSummary && Date.now() >= nextStyleSummary) {
+          nextStyleSummary = Date.now() + 3_600_000
+          void runMaintenance('expression_summary_tick', () => styleLearning.tick(options.managementBindings?.list() ?? [], isRunning))
+        }
+        if ((groupControl || moderation) && !groupControlMaintenance && Date.now() >= nextGroupControl) {
+          nextGroupControl = Date.now() + 15_000
+          groupControlMaintenance = runMaintenance('group_control_tick', async () => {
+            const bindings = options.managementBindings?.list() ?? []
+            await moderation?.recover(bindings)
+            await groupControl?.tick(bindings)
+          }).finally(() => { groupControlMaintenance = undefined })
+        }
         if (personal) void runMaintenance('personal_tick', () => personal!.tick())
       }, 1_000)
       maintenance.unref()
@@ -4573,6 +5381,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     const deferredDrained = deferredActions.drain()
     const personalDrained = personal?.stop()
     const moderationDrained = moderation?.stop()
+    const groupControlDrained = groupControl?.stop()
+    const chatCommandsDrained = chatCommands?.close()
     activity.close()
     for (const state of activityStates.values()) groupLogWorkflow.invalidate(state.target)
     toolCancellation.abort()
@@ -4583,7 +5393,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     privacyWaiters.clear()
     for (const adapter of adapters.values()) adapter.stop()
     runtime.stop()
-    shuttingDown = Promise.allSettled([textDrained, deferredDrained, personalDrained, moderationDrained, localEmojiIngress?.stop(), taskScheduler.drain(), ...pendingAdmissions, ...automaticQqWork.values(), ...recoveringAccounts.values(), ...privateDiscovery.values(), ...gameHandlers.map(handler => Promise.resolve().then(() => handler.stop())), ...consumers.values(), ...(bilibiliQuality ? [bilibiliQuality.stop()] : []), torrent.stop(), mediaOutbox.stop(), commitments.drainCommitmentTicks(), runtime.drain(), textPersonMemory.stop(), conversationMemory.stop(), semanticMemory.stop(), history.stop(), groupMemory.stop()]).then(async results => {
+    shuttingDown = Promise.allSettled([textDrained, deferredDrained, personalDrained, moderationDrained, groupControlDrained, chatCommandsDrained, localEmojiIngress?.stop(), taskScheduler.drain(), ...pendingAdmissions, ...automaticQqWork.values(), ...recoveringAccounts.values(), ...privateDiscovery.values(), ...gameHandlers.map(handler => Promise.resolve().then(() => handler.stop())), ...consumers.values(), ...(bilibiliQuality ? [bilibiliQuality.stop()] : []), torrent.stop(), mediaOutbox.stop(), commitments.drainCommitmentTicks(), runtime.drain(), textPersonMemory.stop(), conversationMemory.stop(), semanticMemory.stop(), history.stop(), groupMemory.stop()]).then(async results => {
       for (const result of results) if (result.status === 'rejected') diagnostics.emit({ stage: 'runtime', operation: 'shutdown', outcome: 'failed', error: result.reason })
       await diagnostics.flush()
     })
@@ -4595,6 +5405,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   return {
     runtime,
     management,
+    ...(groupControl ? { groupControl: { read: groupControl.read, update: groupControl.update, corpus: groupControl.corpus, removeSample: groupControl.removeSample } } : {}),
+    ...(styleLearning ? { styleLearning } : {}),
     listRegisteredToolNames: () => registeredTools.listRegistryToolNames().all,
     listRegisteredToolGroups: () => {
       const registry = registeredTools.listRegistryToolNames()

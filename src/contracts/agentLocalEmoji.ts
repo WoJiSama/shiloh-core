@@ -1,5 +1,6 @@
 import type { AgentBindingSnapshot, ConversationAddress, PlatformAccountRef, PlatformUserRef } from './agentBinding.js'
 import type { AgentToolRegistry } from './agentTool.js'
+import type { DeliveryReceipt } from './delivery.js'
 
 export interface AgentLocalEmojiCollectionContext {
   readonly binding: AgentBindingSnapshot
@@ -51,9 +52,21 @@ export interface AgentLocalEmojiCleanupReceipt {
   readonly unattributedImages: number
 }
 
+export type AgentLocalEmojiAdminRequest =
+  | { readonly kind: 'list'; readonly page: number }
+  | { readonly kind: 'stats' | 'maintenance' | 'reload' | 'clear' }
+  | { readonly kind: 'peek' | 'delete' | 'ban' | 'unban'; readonly id: string }
+  | { readonly kind: 'tag'; readonly id: string; readonly tags: readonly string[] }
+
+export interface AgentLocalEmojiAdminContext extends AgentLocalEmojiCleanupGuard {
+  readonly binding: AgentBindingSnapshot
+  sendImage?(image: { mime: string; base64: string }, guard: AgentLocalEmojiCleanupGuard): Promise<DeliveryReceipt>
+}
+
 export interface AgentLocalEmojiRuntime {
   readonly builtIn: NonNullable<AgentToolRegistry['builtIn']>
   collect(image: { readonly mime: string; readonly base64: string }, context: AgentLocalEmojiCollectionContext): Promise<{ readonly ok: boolean; readonly error?: string }>
+  admin?(request: AgentLocalEmojiAdminRequest, context: AgentLocalEmojiAdminContext): Promise<string | undefined>
   revokeSource(input: AgentLocalEmojiRevokeSource, guard: AgentLocalEmojiCleanupGuard): Promise<AgentLocalEmojiCleanupReceipt>
   purgeSubject(input: AgentLocalEmojiPurgeSubject, guard: AgentLocalEmojiCleanupGuard): Promise<AgentLocalEmojiCleanupReceipt>
   close(): Promise<void>

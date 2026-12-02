@@ -13,7 +13,17 @@ export type PlatformConversationEvent =
   | { kind: 'message'; message: IncomingMessage }
   | { kind: 'recall'; target: ConversationAddress; messageId: string }
   | PlatformNudgeEvent
+  | PlatformMembershipEvent
   | { readonly kind: 'red-packet'; readonly target: ConversationAddress; readonly packet: AgentRedPacketSnapshot }
+
+export interface PlatformMembershipEvent {
+  readonly kind: 'membership'
+  readonly action: 'join' | 'leave'
+  readonly target: ConversationAddress
+  readonly member: PlatformUserRef
+  readonly occurredAt: number
+  readonly invited: boolean
+}
 
 /** An interaction directed to this account with no replyable message. */
 export interface PlatformNudgeEvent {
@@ -162,7 +172,9 @@ export interface PlatformConnectionAdapter extends PlatformConnection {
   verifyPrivateFriend?(target: ConversationAddress, options: ConversationMemberReadOptions): Promise<boolean>
   /** The adapter verifies the bot's and member's current roles and the original source. */
   moderateMessage?(source: IncomingMessage, action: 'recall' | 'mute' | 'unmute',
-    guard: { signal: AbortSignal; isCurrent(): boolean; ensureCurrent(): Promise<void> }): Promise<InteractionReceipt>
+    guard: { signal: AbortSignal; isCurrent(): boolean; ensureCurrent(): Promise<void> }, muteSeconds?: number): Promise<InteractionReceipt>
+  /** Read fully bounded text for a moderation decision. The ordinary history read retains its own smaller limit. */
+  readModerationMessage?(target: ConversationAddress, messageId: string, guard: ConversationMemberReadOptions): Promise<IncomingMessage | undefined>
   /** Optional read of one already referenced message. The adapter must verify its full conversation address. */
   readMessage?(target: ConversationAddress, messageId: string, options?: MessageActionOptions & { readonly signal?: AbortSignal }): Promise<IncomingMessage | undefined>
   /** Verify an already referenced self-authored message in this exact conversation. */

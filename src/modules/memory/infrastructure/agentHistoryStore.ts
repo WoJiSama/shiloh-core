@@ -20,6 +20,7 @@ export interface AgentHistoryState {
   id: string
   scope: AgentConversationScope
   rows: AgentHistoryRow[]
+  clearedAt?: number
 }
 
 export interface AgentHistoryScope {
@@ -104,8 +105,9 @@ function parseCatalog(value: string | null): AgentHistoryScope[] {
 function parseState(value: string | null, id: string): AgentHistoryState | undefined {
   if (value === null) return undefined
   const parsed: unknown = JSON.parse(value)
-  if (!object(parsed) || !keys(parsed, ['version', 'id', 'scope', 'rows']) || parsed.version !== 1 || parsed.id !== id ||
-      !validScope(parsed.scope) || agentHistoryId(parsed.scope) !== id || !Array.isArray(parsed.rows) || parsed.rows.length > MAX_ROWS) fail()
+  if (!object(parsed) || !keys(parsed, ['version', 'id', 'scope', 'rows', 'clearedAt']) || parsed.version !== 1 || parsed.id !== id ||
+      !validScope(parsed.scope) || agentHistoryId(parsed.scope) !== id || !Array.isArray(parsed.rows) || parsed.rows.length > MAX_ROWS ||
+      parsed.clearedAt !== undefined && (!Number.isSafeInteger(parsed.clearedAt) || Number(parsed.clearedAt) < 0)) fail()
   const { target } = parsed.scope
   for (const row of parsed.rows) {
     if (!object(row) || !keys(row, ['messageId', 'authorId', 'name', 'text', 'at', 'peerId']) ||
@@ -116,7 +118,8 @@ function parseState(value: string | null, id: string): AgentHistoryState | undef
     if (target.kind === 'private' ? row.authorId !== (row.peerId ?? target.id) : row.peerId !== undefined) fail()
 
   }
-  if (new Set(parsed.rows.map(row => row.messageId)).size !== parsed.rows.length) fail()
+  if (new Set(parsed.rows.map(row => row.messageId)).size !== parsed.rows.length ||
+      parsed.clearedAt !== undefined && parsed.rows.some(row => row.at <= Number(parsed.clearedAt))) fail()
   return parsed as unknown as AgentHistoryState
 }
 
@@ -144,7 +147,7 @@ export function createAgentHistoryStore(redis: AgentHistoryRedis) {
   function filtered(state: AgentHistoryState | undefined, fences: ReturnType<typeof parseConversationCleanup>) {
     if (!state) return undefined
     const rows = filterConversationCleanupRows(state.scope, state.rows, fences)
-    return rows.length || !fences.entries.some(entry => conversationCleanupMatchesScope(state.scope, entry)) ? { ...state, rows } : undefined
+    return rows.length || state.clearedAt || !fences.entries.some(entry => conversationCleanupMatchesScope(state.scope, entry)) ? { ...state, rows } : undefined
   }
   async function commit(id: string, saved: Awaited<ReturnType<typeof snapshot>>, next: AgentHistoryState | undefined,
     nextRaw = next ? JSON.stringify(next) : null) {

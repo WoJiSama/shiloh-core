@@ -3,20 +3,13 @@ import YAML, { isMap, isSeq, type Document } from 'yaml'
 import { DEFAULT_TEMPLATES } from '../modules/dice/domain/diceReplyCatalog.js'
 import { validateDiceRulePack } from '../modules/dice/infrastructure/DiceRuleSchema.js'
 import { AgentConsoleError } from '../contracts/agentConsole.js'
+import { formatAgentChatCommands } from '../modules/runtime/domain/agentChatCommand.js'
 
 const templates = ['dice', 'engine', 'builtin', 'templates']
 const decks = ['dice', 'engine', 'builtin', 'decks']
 const packages = ['dice', 'engine', 'rulePackages']
 const help = ['commandHelp', 'markdown']
-const builtInHelp = [
-  '# 希洛指令', '',
-  '## 骰子与跑团', '',
-  '- `.r 1d100` 掷骰',
-  '- `.ra 侦查` 检定',
-  '- `.pc` 查看人物卡操作',
-  '- `.draw` 查看牌堆，`.draw 牌堆名` 抽牌',
-  '- `.log on` 开始团录，`.log end` 结束并导出',
-].join('\n')
+const builtInHelp = formatAgentChatCommands(undefined, true)
 const field = (field: string, label: string, value: string) => ({ field, label, value, component: 'InputTextArea', secret: false })
 const json = (value: unknown) => JSON.stringify(value, null, 2)
 const fail = (): never => { throw new AgentConsoleError('invalid_request') }

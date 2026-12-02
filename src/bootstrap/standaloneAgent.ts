@@ -1,9 +1,12 @@
 import { parseArgs } from 'node:util'
+import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { createOneBotConnection, verifyOneBotLogin } from '../adapters/oneBotConnection.js'
 import { createDingTalkConnection } from '../adapters/dingTalkConnection.js'
 import type { PlatformConnectionAdapter } from '../contracts/platformConnection.js'
+import { agentBindingToken, agentConversationKey, platformAccountKey } from '../modules/runtime/domain/agentBindings.js'
+import { createSynchronousGuard } from '../modules/runtime/domain/synchronousGuard.js'
 import { createRepositoryGit } from './repositoryGit.js'
 import { openRepositoryKnowledge } from '../modules/knowledge/infrastructure/repositoryKnowledge.js'
 import { createStandaloneRepositoryConsole } from './standaloneRepositoryConsole.js'
@@ -58,6 +61,7 @@ import { createAgentMagnetSearchTools } from '../modules/tools/infrastructure/ag
 import { createAgentPixivSearchProvider } from '../modules/media/infrastructure/agentPixivSearchProvider.js'
 import { openAgentMusicCookieStore } from './agentMusicCookieStore.js'
 import { createAgentSecretTextCheck } from '../modules/messaging/infrastructure/agentSecretText.js'
+import { reviewOneBotDelivery } from '../modules/messaging/application/outboundThrottle.js'
 import { createAgentRenderingTools } from '../modules/tools/infrastructure/agentRenderingTools.js'
 import { createAgentTextImageRenderer } from '../modules/media/infrastructure/agentTextImageRenderer.js'
 import { createAgentMindMapRenderer } from '../modules/media/infrastructure/agentMindMapRenderer.js'
@@ -104,13 +108,14 @@ import {
   defaultToolCategory,
   type InvocationCatalogEntry,
 } from '../modules/runtime/domain/invocationStats.js'
-import { createStandaloneAgentOperations } from './standaloneAgentOperations.js'
+import { createStandaloneAgentOperations, readStandaloneAgentHealth } from './standaloneAgentOperations.js'
 import { createStandaloneAgentConsoleAccounts } from './standaloneAgentConsoleAccounts.js'
 import { createAgentManagementBindings } from '../modules/runtime/infrastructure/agentManagementBindings.js'
 import { createForgetOperationStore } from '../modules/runtime/infrastructure/forgetOperationStore.js'
 import { createStandaloneAgentCodingWorker, resolveStandaloneAgentCodingSnapshot } from './standaloneAgentCodingWorker.js'
 import { createStandaloneAgentToolAuthor } from './standaloneAgentToolAuthor.js'
 import { readPersonalFollowFeed } from '../modules/simulation/infrastructure/agentPersonalFollow.js'
+import { createCharacterWorkerGateway } from '../modules/simulation/infrastructure/characterWorkerGateway.js'
 import type { AgentBindingSnapshot } from '../contracts/agentBinding.js'
 
 const logger = {
@@ -152,6 +157,9 @@ export async function main(argv: string[], options?: { readonly restartOnConfigS
     'migrate-qq-state': { type: 'boolean' }, 'source-bindings': { type: 'string' }, 'source-config': { type: 'string' },
     'migrate-legacy-qq-memory': { type: 'boolean' }, 'source-root': { type: 'string' }, 'backup-dir': { type: 'string' },
     'migrate-legacy-group-archive': { type: 'boolean' },
+    'plan-legacy-controls': { type: 'boolean' }, 'candidate': { type: 'string' }, 'legacy-ad-samples': { type: 'string' },
+    'legacy-knowledge-text': { type: 'string' }, 'knowledge-binding': { type: 'string' },
+    'legacy-dice-state': { type: 'string' },
     'source-data-dir': { type: 'string' }, 'include-agent-commitments': { type: 'boolean' },
     'include-character-state': { type: 'boolean' }, 'include-group-teaching': { type: 'boolean' }, connection: { type: 'string' },
     group: { type: 'string' }, friend: { type: 'string' }, apply: { type: 'boolean' }, 'deferred-reminders': { type: 'string' },
@@ -173,9 +181,30 @@ export async function main(argv: string[], options?: { readonly restartOnConfigS
     console.log('用 --include-message-archive 接续有完整账号、角色和隐私证据的群或私聊原文；缺来源角色证据继续留源，可用 --source-archive-dir 显式覆盖旧归档目录')
     console.log('旧默认人格长期记忆  node scripts/start-agent.mjs --config /path/to/agent-config.sqlite --migrate-legacy-qq-memory --source-root /path/to/plugin --backup-dir /path/to/verified-cutover-backup --connection qq-main --group 111111 [--apply]；只接续来源闭包可核验的记忆及已结回执，不迁移执行状态')
     console.log('旧群原文  node scripts/start-agent.mjs --config /path/to/agent-config.sqlite --migrate-legacy-group-archive --backup-dir /path/to/verified-cutover-backup --connection qq-main [--apply]；写入前停止 Core')
+    console.log('旧群管预演  node scripts/start-agent.mjs --config /path/to/agent-config.sqlite --plan-legacy-controls --source-config /path/to/message.yaml --source-bindings /path/to/agent-bindings.yaml --connection qq-main --candidate /path/to/candidate.json [--legacy-ad-samples /path/to/ad_corpus.jsonl]')
     return
   }
   const configPath = path.resolve(values.config ?? 'config/agent-config.sqlite')
+  if (values['plan-legacy-controls']) {
+    const flags = ['config', 'plan-legacy-controls', 'source-config', 'source-bindings', 'connection', 'candidate',
+      'legacy-ad-samples', 'legacy-knowledge-text', 'knowledge-binding', 'legacy-dice-state']
+    const sourceConfig = values['source-config'], sourceBindings = values['source-bindings'], { connection, candidate } = values
+    if (!sourceConfig || !sourceBindings || !connection || !candidate ||
+        Object.entries(values).some(([key, value]) => !flags.includes(key) && value !== undefined && value !== false)) {
+      throw new Error('旧群管预演需要源配置、源绑定、目标连接及候选文件，须分别运行')
+    }
+    const { planStandaloneLegacyControls } = await import('./standaloneAgentLegacyControls.js')
+    console.log(JSON.stringify(planStandaloneLegacyControls({ configPath, sourceConfig, sourceBindings, connection, candidate, env: process.env,
+      ...(values['legacy-ad-samples'] ? { samples: values['legacy-ad-samples'] } : {}),
+      ...(values['legacy-knowledge-text'] ? { knowledge: values['legacy-knowledge-text'] } : {}),
+      ...(values['legacy-dice-state'] ? { dice: values['legacy-dice-state'] } : {}),
+      ...(values['knowledge-binding'] ? { knowledgeBinding: values['knowledge-binding'] } : {}),
+    })))
+    return
+  }
+  if (values.candidate || values['legacy-ad-samples'] || values['legacy-knowledge-text'] || values['knowledge-binding'] || values['legacy-dice-state']) {
+    throw new Error('旧群管候选参数需要 --plan-legacy-controls')
+  }
   const sourceConfigPackage = values['import-config'], exportConfigPackage = values['export-config']
   if (sourceConfigPackage !== undefined || exportConfigPackage !== undefined) {
     const allowed = sourceConfigPackage === undefined ? ['config', 'export-config'] : ['config', 'import-config', 'apply']
@@ -413,6 +442,8 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
   let mcp: Awaited<ReturnType<typeof openAgentMcpTools>> | undefined
   let semanticBackend: ReturnType<typeof createAgentSemanticBackend> | undefined
   let musicTimer: ReturnType<typeof setInterval> | undefined
+  let healthTimer: ReturnType<typeof setInterval> | undefined
+  let healthCheck: Promise<void> | undefined
   let mediaRelayHost: Awaited<ReturnType<typeof openStandaloneMediaRelay>> | undefined
   let bilibiliAuthService: Awaited<ReturnType<typeof openStandaloneBilibiliAuth>>
   let torrentHost: Awaited<ReturnType<typeof openStandaloneTorrent>> | undefined
@@ -616,13 +647,32 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
     if (config.groupLog.enabled) groupLogHost = await openStandaloneGroupLog({ config: config.groupLog,
       dataDir: config.dataDir, instance: config.instance, isLeaseCurrent: storage.isCurrent })
     const qzoneLedger = createAgentQzoneLedger(storage.storage)
+    const glossary = await readFile(new URL('../../../database_default/knowledge-base.txt', import.meta.url), 'utf8')
+      .then(text => text.length <= 600_000 ? text.split(/\r?\n/u) : [], () => [])
+    const reserveDelivery = `
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - 60000)
+if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[1]) then return 0 end
+redis.call('ZADD', KEYS[1], now, ARGV[2])
+redis.call('PEXPIRE', KEYS[1], 60000)
+return 1`
     adapters = config.connections.map(options => {
       const bridge = mediaRelayHost?.bridgeFor(options.connection.id)
       const archiveBridge = torrentHost?.bridgeFor(options.connection.id)
       const groupLogBridge = groupLogHost?.bridgeFor(options.connection.id)
       const alertOwner = options.connection.id === qqAlertConnection ? qqAlertOwner : undefined
+      const censor = config.qqOutbound.censor
       const adapter = createOneBotConnection({ ...options, ...(bridge ? { mediaRelay: { bridge, allowsText: allowsMediaText } } : {}),
         startOffline: !reloading,
+        monitorOwnMutes: config.qqOutbound.signalMonitorEnabled,
+        ...(censor ? { reviewDelivery: params => reviewOneBotDelivery(censor, params, text => allowsSecretText(text) &&
+          (config.forbiddenWords.blockOutput === false || !words.findForbiddenWord(text, config.forbiddenWords))) } : {}),
+        ...(config.qqOutbound.enabled ? { async reserveDelivery(current: () => boolean) {
+          if (!current() || storage?.isCurrent() !== true || !config.isConfigCurrent()) return false
+          return await storage.storage.eval(reserveDelivery, { keys: ['agent:qq-outbound:v1:' + options.connection.account.id],
+            arguments: [String(config.qqOutbound.maxSendsPerMinute), randomUUID()] }) === 1
+        } } : {}),
         ...(config.console.enabled ? { conversationNameTargets: config.loadedBindings.filter(binding => binding.connectionId === options.connection.id).map(binding => binding.target) } : {}),
         ...(alertOwner ? { alertOwner } : {}),
         dicePrivate: { allowsText: allowsMediaText },
@@ -886,6 +936,8 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
       recordTokens: input => ledger.record({ ...input, usage: input.usage }), logger: safeLogger,
     }
     const webReuse = config.tools.web?.reuse
+    const characterWorker = config.characterWorker && createCharacterWorkerGateway(config.characterWorker)
+    const characterWorkerAvailable = () => storage?.isCurrent() === true && !executionSignal.aborted && config.isConfigCurrent()
     host = createAgentRuntime({
       storage: storage.storage, adapters, logger: safeLogger, diagnostics,
       ...(repositories ? { repositoryKnowledge: repositories.knowledge } : {}),
@@ -913,6 +965,7 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
       signal: executionSignal,
       allowsText: (text, direction) => (direction !== 'outgoing' || allowsSecretText(text)) &&
         (direction === 'outgoing' && config.forbiddenWords.blockOutput === false || !words.findForbiddenWord(text, config.forbiddenWords)),
+      forbiddenInput: { replyText: config.forbiddenWords.replyText ?? '' },
       allowsToolInput: allowsSecretText,
       resolvePersona: config.resolvePersona,
       getSection: () => config.simulation,
@@ -972,12 +1025,82 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
       privateTextTools: config.privateTextTools,
       unifiedGroupChat: true,
       groupPolicy: binding => config.groupPolicy.effective(binding.connectionId, binding.target.id),
+      groupControl: { operators: [...config.groupPolicy.operators, ...config.chatCommandOperators],
+        seedSamples: binding => config.groupPolicy.samples.get(JSON.stringify([binding.connectionId, binding.target.account.id, binding.target.id])) ?? [],
+        async render(text, guard) {
+        const image = await createAgentTextImageRenderer().render({ text, template: 'document' }, {
+          ...guard, assertText(value) { if (!allowsMediaText(value)) throw new Error('群管面板含受限文字') },
+        })
+        return { parts: [{ kind: 'image', mime: image.mime, base64: image.base64 }] }
+      } },
+      chatCommands: { operators: config.chatCommandOperators, blocked: [...config.blockedQqUsers],
+        accountBlocked: config.accountBlacklist,
+        findGlossary: query => glossary.filter(line => line.length <= 1500 && line.toLowerCase().includes(query.toLowerCase()) &&
+          allowsMediaText(line)).slice(0, 5),
+        knowledgeSeed: binding => config.configuredKnowledge.get(agentConversationKey(binding))?.entries ?? [],
+        knowledgeInDialogue: binding => config.configuredKnowledge.get(agentConversationKey(binding))?.dialogue === true,
+        styleLearning: config.styleLearning,
+        styleRoleSummary: config.styleRoleSummary,
+        styleAllowed: binding => !config.styleAccounts || config.styleAccounts.has(binding.target.account.id),
+        diceScene: binding => config.configuredDiceScenes.get(agentConversationKey(binding)),
+        async handle(command, context) {
+          if (command.id === 'operations') {
+            if (!context.isOperator()) return '此命令需要 QQ 负责人权限。'
+            const scope = context.binding, account = platformAccountKey(scope.target.account)
+            if (command.name === '希洛调试') {
+              if (scope.target.kind !== 'private') return '请在已绑定的负责人私聊查看账号和运行状态。'
+              const readiness = host?.readiness()
+              const state = readiness?.accounts.find(row => row.connectionId === scope.connectionId)?.state ?? 'unavailable'
+              return [`Core ${readiness?.ready ? '已就绪' : '准备中'}`, `当前 QQ 连接 ${state}`, `日志 ${journal?.health().degraded ? '写入异常' : '正常'}`].join('\n')
+            }
+            const selected = command.argument, failed = selected === '失败'
+            const traceId = selected && !failed ? selected : undefined
+            if (traceId && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(traceId)) return '用法：#观测日志 [失败|查询编号]'
+            await context.ensureCurrent()
+            const result = await readAgentOperationJournal({ dataDir: config.dataDir, maxFiles: config.operationLogging.maxFiles,
+              guard: createSynchronousGuard(context.signal, () => { if (!context.isCurrent()) throw new Error('观测日志读取权限已变化') },
+                () => { throw new Error('观测日志读取权限已变化') }),
+              allowsText: allowsSecretText, ...(traceId ? { traceId } : {}), maxEvents: 1000 })
+            await context.ensureCurrent()
+            const rows = result.events.filter(row => (!failed || row.outcome === 'failed' || row.outcome === 'unknown') &&
+              (row.scope.kind === 'conversation' && agentBindingToken(row.scope.binding) === agentBindingToken(scope) ||
+                scope.target.kind === 'private' && row.scope.kind === 'account' && platformAccountKey(row.scope.account) === account)).slice(0, 12)
+            const header = result.truncated ? '近期操作（有界扫描）' : '近期操作'
+            return rows.length ? [header, ...rows.map(row => [new Date(row.at).toISOString(), row.operation, row.outcome, row.code, row.traceId].filter(Boolean).join(' '))].join('\n') : '当前范围没有匹配的操作回执。'
+          }
+          if (command.id !== 'mcp') return undefined
+          if (!context.isOperator()) return undefined
+          const action = command.argument.toLowerCase()
+          if (command.name === 'tool') {
+            const tools = host?.listRegisteredToolGroups().custom ?? []
+            if (!['', 'list', '列表', 'status', '状态'].includes(action)) return '请在认证控制台审核、授权和发布自定义工具。'
+            return tools.length ? '已注册的自定义工具\n' + tools.slice(0, 50).join('\n') : '当前没有已注册的自定义工具。'
+          }
+          if (!['', 'list', '列表', 'status', '状态', 'reload', '重载'].includes(action)) return '用法：#mcp 列表｜状态｜重载'
+          if (!mcp?.status().length) return '当前未启用 MCP 服务。'
+          if (action === 'reload' || action === '重载') { await context.ensureCurrent(); await mcp.reload(); await context.ensureCurrent() }
+          const states = { ready: '可用', connecting: '连接中', retrying: '等待重连', unavailable: '不可用' }
+          return mcp.status().map(row => row.name + '　' + states[row.state] + '　' + row.tools.length + ' 项' +
+            (['', 'list', '列表'].includes(action) && row.tools.length ? '\n  ' + row.tools.slice(0, 12).join('、') : '')).join('\n')
+        },
+        ...(config.tools.localEmoji.enabled && localEmoji?.admin ? { emojiAdmin: localEmoji.admin } : {}),
+        ...(config.commandMarkdown ? { commandMarkdown: config.commandMarkdown } : {}),
+        configuredPersonas: config.listPersonas, forbiddenWords: () => (config.forbiddenWords.words ?? [])
+          .filter((word): word is string => typeof word === 'string') },
       personalSeeds: config.personalSeeds,
       personalSocial: config.personalSocial,
       personalToolAuthor,
       ...(config.personalFollow.enabled ? { personalFollowFeed: (url: string, current: () => boolean, signal: AbortSignal) =>
         readPersonalFollowFeed(url, current, { signal }) } : {}),
       ...(codingWorker ? { codingWorker } : {}),
+      ...(characterWorker ? { characterWorkerAvailable, runCharacterWorker: async (task, scope, signal) => {
+        if (!characterWorkerAvailable() || signal.aborted || !allowsMediaText(JSON.stringify({ task, scope }))) {
+          return { status: 'failed', summary: '工作器请求权限已失效或含受限内容。' }
+        }
+        const result = await characterWorker(task, scope, AbortSignal.any([signal, executionSignal]))
+        if (!characterWorkerAvailable() || !allowsSecretText(JSON.stringify(result))) return { status: 'unknown', summary: '工作器回执无法验证。' }
+        return result
+      } } : {}),
       ...(config.migratedGroupToolNames ? { migratedGroupToolNames: config.migratedGroupToolNames, groupTextTools: config.groupTextTools, textGroupRevision: config.textGroupRevision } : {}),
       getExecutionConfig: () => config.execution,
       YTapi: (request, _config, signal, isCurrent, ensureCurrent) => runModel(request, { ...(signal ? { signal } : {}), ...(isCurrent ? { isCurrent } : {}), ...(ensureCurrent ? { ensureCurrent } : {}) }),
@@ -1047,7 +1170,10 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
         ...(process.env.BL_AGENT_NAPCAT_IMAGE ? { image: process.env.BL_AGENT_NAPCAT_IMAGE } : {}),
         ...(process.env.BL_AGENT_MANAGED_QQ_TOKEN ? { token: process.env.BL_AGENT_MANAGED_QQ_TOKEN } : {}) })
       const installed = createStandaloneAgentConsoleServices({ bindings, auth: consoleAuth, runtime, ledger, ...management, ...(forgetting ? { forgetting } : {}),
-        config: persistence.config, groupAdmin: persistence.groupAdmin, persona: { ...persistence.persona, accounts: directory.accounts },
+        config: persistence.config, groupAdmin: persistence.groupAdmin, ...(host.groupControl ? { liveGroupAdmin: host.groupControl } : {}),
+        ...(host.styleLearning ? { liveStyle: host.styleLearning } : {}),
+        ...(config.tools.localEmoji.enabled && localEmoji?.admin ? { liveEmoji: localEmoji.admin } : {}),
+        persona: { ...persistence.persona, accounts: directory.accounts },
         providers: persistence.providers, identities: directory,
         assignments: persistence.assignments, configuration: persistence.configuration, configState: persistence.state, commits: persistence.commits,
         extra: [
@@ -1070,10 +1196,10 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
                 entries.push({ kind: 'tool', name, label: label ?? defaultInvocationLabel('tool', name), category, enabled })
               }
               for (const name of groups.builtIn) addTool(name, defaultToolCategory(name), true)
-              for (const name of groups.custom) addTool(name, name.startsWith('mcp.') ? 'MCP 工具' : '自定义工具', true)
+              for (const name of groups.custom) addTool(name, /^mcp[._]/u.test(name) ? 'MCP 工具' : '自定义工具', true)
               for (const cap of groups.capabilities) addTool(`cap.${cap}`, 'Core 能力', true)
               for (const simTool of KNOWN_SIMULATION_TOOL_DEFINITIONS) {
-                const enabled = simTool.name === 'simWorkerTask' ? config.simulation.worker?.enabled === true
+                const enabled = simTool.name === 'simWorkerTask' ? characterWorker !== undefined
                   : simTool.name === 'simLifeThread' ? config.simulation.lifeThreads?.enabled !== false
                   : simTool.name === 'simSharedSelf' ? !config.cognition.enabled
                   : true
@@ -1272,6 +1398,54 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
       musicTimer = setInterval(refresh, 10 * 60_000)
       musicTimer.unref?.()
     }
+    if (!executionSignal.aborted && config.healthReport) {
+      const { binding, intervalHours } = config.healthReport
+      const adapter = adapters.find(row => row.id === binding.connectionId)!
+      const reportKey = 'agent:health-report:v1:' + createHash('sha256').update(agentConversationKey(binding) + ':' + intervalHours).digest('hex')
+      const interval = intervalHours * 3_600_000
+      const check = async () => {
+        const current = () => {
+          if (executionSignal.aborted || storage?.isCurrent() !== true || !config.isConfigCurrent() || !adapter.isReady()) return false
+          const active = managementBindings.resolve(binding.target)
+          return !!active && agentBindingToken(active) === agentBindingToken(binding)
+        }
+        if (!current()) return
+        const due = await storage!.storage.eval(`
+          local now = tonumber(ARGV[1])
+          local interval = tonumber(ARGV[2])
+          local deadline = tonumber(redis.call('GET', KEYS[1]) or '')
+          if deadline and deadline > now then return 0 end
+          redis.call('SET', KEYS[1], tostring(now + interval), 'PX', interval * 4)
+          if deadline then return 1 end
+          return 0`, { keys: [reportKey], arguments: [String(Date.now()), String(interval)] })
+        if (due !== 1 || !current()) return
+        const signal = AbortSignal.any([executionSignal, AbortSignal.timeout(30_000)])
+        const isCurrent = () => !signal.aborted && current()
+        const ensureCurrent = async () => { if (!isCurrent()) throw new Error('健康报告的管理群已改变') }
+        const health = await readStandaloneAgentHealth(config.dataDir, host!.readiness(), journal!.health())
+        await ensureCurrent()
+        if (health.status === 'ready') return
+        const text = ['Core 运行健康报告', `QQ 连接就绪 ${health.accounts.filter(row => row.state === 'ready').length}/${health.accounts.length}`,
+          `可用磁盘 ${health.availableMiB} MiB`, `操作日志写入失败 ${health.journal.failed} 次（自本进程启动）`,
+          ...new Set(health.alerts.map(row => ({ core_pending: 'Core 正在准备', journal_degraded: '操作日志写入异常', disk_low: '可用磁盘不足',
+            qq_disconnected: '存在未连接的 QQ 账号', account_recovery: '存在恢复中的 QQ 连接' })[row.code]))].filter(Boolean).join('\n')
+        if (!allowsMediaText(text)) return
+        const guard = { signal, isCurrent, ensureCurrent }
+        const image = adapter.actions.sendBundle && await createAgentTextImageRenderer().render({ text, template: 'document' }, {
+          ...guard, assertText(value) { if (!allowsMediaText(value)) throw new Error('报告文字受限') },
+        }).catch(() => undefined)
+        await ensureCurrent()
+        const receipt = image && adapter.actions.sendBundle ? await adapter.actions.sendBundle({ version: 1, kind: 'message.bundle.send',
+          target: binding.target, binding, items: [{ parts: [{ kind: 'image', mime: image.mime, base64: image.base64 }] }] }, guard)
+          : await adapter.actions.send({ version: 1, kind: 'message.send', target: binding.target, binding, parts: [{ kind: 'text', text }] }, guard)
+        diagnostics.emit({ stage: 'delivery', operation: 'health_report', outcome: receipt.state === 'sent' ? 'succeeded' : receipt.state === 'unknown' ? 'unknown' : 'failed' })
+      }
+      const tick = () => { healthCheck ??= check().catch(error => diagnostics.emitFailure({ stage: 'runtime', operation: 'health_report', outcome: 'failed', error }))
+        .finally(() => { healthCheck = undefined }) }
+      healthTimer = setInterval(tick, 30_000)
+      healthTimer.unref?.()
+      tick()
+    }
     if (!executionSignal.aborted) {
       ready = true
       diagnostics.emit({ stage: 'host', operation: 'host_start', outcome: 'succeeded' })
@@ -1285,6 +1459,7 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
   } finally {
     stop()
     if (musicTimer) clearInterval(musicTimer)
+    if (healthTimer) clearInterval(healthTimer)
     let clean = true
     const cleanup = async (operation: string, run: () => unknown | Promise<unknown>) => {
       try { await run() } catch (error) { clean = false; process.exitCode = 1; diagnostics.emit({ stage: 'host', operation, outcome: 'failed', code: 'shutdown_cleanup_failed', error }) }
@@ -1293,6 +1468,7 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
       await cleanup('console_close', () => consoleHost?.close())
       await cleanup('console_auth_close', () => consoleAuth?.close())
       await cleanup('core_stop', () => host?.stop())
+      await cleanup('health_report_close', () => healthCheck)
       await cleanup('adapters_stop', () => { for (const adapter of adapters) adapter.stop() })
       await cleanup('bilibili_auth_close', () => bilibiliAuthService?.close())
       await Promise.all([

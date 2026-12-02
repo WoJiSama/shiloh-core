@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
 import SchemaPage from './SchemaPage.vue'
+import StandaloneEmojiPage from './StandaloneEmojiPage.vue'
 import { api } from '../lib/api'
+import { capability, workspace } from '../lib/workspace'
 
-const section = ref<'dice' | 'commands' | 'diceAssets'>('dice')
+const section = ref<'dice' | 'commands' | 'diceAssets' | 'emoji'>('dice')
 const visited = ref(new Set(['dice']))
 const sections = [{ id: 'dice', label: '骰子基础' }, { id: 'commands', label: '命令目录' }, { id: 'diceAssets', label: '骰子回复与资产' }] as const
+const canManageEmoji = computed(() => workspace.data.value?.agents.some(agent => agent.conversations.some(row =>
+  capability('emoji.live-read', row.scopeKey).status === 'available')))
 const error = ref('')
 function select(id: typeof section.value) {
   visited.value.add(id)
@@ -36,10 +40,12 @@ async function download() {
     </PageHeader>
     <nav class="task-tabs" role="tablist" aria-label="命令与骰子">
       <button v-for="item in sections" :key="item.id" role="tab" :aria-selected="section === item.id" @click="select(item.id)">{{ item.label }}</button>
+      <button v-if="canManageEmoji" role="tab" :aria-selected="section === 'emoji'" @click="select('emoji')">表情库</button>
     </nav>
     <NAlert v-if="error" type="error">{{ error }}</NAlert>
     <template v-for="item in sections" :key="item.id">
       <SchemaPage v-if="visited.has(item.id)" v-show="section === item.id" :kind="item.id" embedded />
     </template>
+    <StandaloneEmojiPage v-if="section === 'emoji' && canManageEmoji" />
   </div>
 </template>
