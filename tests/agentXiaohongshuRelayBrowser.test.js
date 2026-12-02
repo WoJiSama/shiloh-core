@@ -35,12 +35,16 @@ test('XHS production launcher blocks native WebRTC outside HTTP interception and
   socket.on('message', data => packets.push(data.length)); socket.bind(0, '127.0.0.1'); await once(socket, 'listening'); t.after(() => socket.close())
   const guard = xiaohongshuGuard(scope(), 12000), session = await openAgentXiaohongshuBrowserSession(guard, root)
   t.after(async () => { guard.close(); await session.close(); await rm(root, { recursive: true, force: true }) })
-  assert.equal((await lstat(path.join(root, 'browser-profile'))).mode & 0o077, 0)
+  const profileArgument = session.browser.process()?.spawnargs.find(arg => arg.startsWith('--user-data-dir='))
+  assert.ok(profileArgument)
+  const profile = profileArgument.slice('--user-data-dir='.length)
+  assert.equal((await lstat(profile)).mode & 0o077, 0)
   const page = await session.browser.newPage(); let intercepted = 0
   await page.setRequestInterception(true); page.on('request', request => { intercepted++; void request.abort().catch(() => {}) })
   await page.evaluate(async port => { const peer = new RTCPeerConnection({ iceServers: [{ urls: `stun:127.0.0.1:${port}` }] }); globalThis.fixturePeer = peer; peer.createDataChannel('xhs-isolation'); await peer.setLocalDescription(await peer.createOffer()) }, socket.address().port)
   await delay(1200); await page.evaluate(() => globalThis.fixturePeer.close()); assert.deepEqual(packets, []); assert.equal(intercepted, 0)
   await session.close(); assert.deepEqual(await readdir(root), [])
+  await assert.rejects(lstat(profile), { code: 'ENOENT' })
 })
 
 test('real anonymous mobile Chrome resolves only the target note and aligned live slots through pinned HTTP without host cookies or access exfiltration', { timeout: 35000 }, async t => {

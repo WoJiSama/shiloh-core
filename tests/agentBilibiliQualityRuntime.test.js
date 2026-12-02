@@ -8,6 +8,7 @@ import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 // Default/release runs use built files. Explicit source checks do not modify dist.
 const { createAgentRuntime } = await load('core/agentRuntime.js')
 const { createAgentBindingDirectory, conversationAddressKey, platformAccountKey } = await load('modules/runtime/domain/agentBindings.js')
+const { agentInboxQueueKey } = await load('modules/runtime/infrastructure/agentInbox.js')
 const redisTest = { skip: !redisAvailable, timeout: 25_000 }
 const PNG = { mime: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aR9sAAAAASUVORK5CYII=' }
 const share = { provider: 'bilibili', reference: { kind: 'video', id: 'BV1xx411c7mD' } }
@@ -38,7 +39,9 @@ async function fixture(t, settings = {}) {
   const account = { platform: 'fixture', namespace: `quality-core-${++fixtureId}`, id: 'robot' }
   const master = { ...account, id: 'master' }, player = { ...account, id: 'player' }, admin = { ...account, id: 'admin' }
   const group = { account, kind: 'group', id: 'room' }, otherGroup = { ...group, id: 'other-room' }, privateTarget = { account, kind: 'private', id: master.id }
-  const targets = [group, otherGroup, privateTarget], queueKeys = ['group-log', 'group-text', 'private', 'privacy', 'simulation'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)
+  const targets = [group, otherGroup, privateTarget]
+  const queueKeys = ['group-log', 'group-text', 'private', 'privacy', 'simulation'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)
+  queueKeys.push(redis.prefix + agentInboxQueueKey({ account, kind: 'private', conversationId: privateTarget.id }))
   const config = { version: 1, agents: [{ id: 'role', personaId: 'default' }, { id: 'replacement', personaId: 'default' }],
     connections: [{ id: 'connection', platform: account.platform, namespace: account.namespace, accountId: account.id }],
     bindings: targets.map(target => ({ connectionId: 'connection', kind: target.kind, conversationId: target.id, agentId: 'role' })) }
