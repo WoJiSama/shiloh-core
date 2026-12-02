@@ -884,3 +884,16 @@ Uma运行适配已冻结源码，公开工厂createAgentUmaRaceHandler与agentUm
 验证。后端类型检查与架构边界通过；本机与服务器工作副本跑完相关 9 个套件共 220 项（含真实 Redis 的 `agentSimulationInteractions` 7/7、`agentInteractionRuntime` 30/30、`agentCognitionSelf` 28/28、`characterActivitiesRuntime` 18/18）及 `characterDeliveryRuntime`、`agentSimulationSidePaths`、`agentAlertWebhook` 全部通过。发布包由 `7663370` 的独立干净检出构建（`agent-qLt5yh`），882 个文件与提交一致。暂存目录 `/opt/bl-chat-agent/staging/poke-refl-20261202.82HhtG`，基线 `6fce271`，沿用既有验证清单，服务器运行 1,099 项全部通过（0 失败、0 取消、0 跳过）。
 
 部署（2026-12-02 15:20，北京时间）。`cutover.sh` 于 15:20:21 停服并切换，15:20:27 就绪（`qq-main` ready，配置 loaded 与 stored 一致，前端哈希一致，QQ 主人告警有效），中断约 6 秒。观察至 15:21：健康检查通过、个人自主任务与入站消化正常，无失败、无告警、无重启。本次不迁移数据，未做备份。回滚方式：停服后把 `current` 指回 `releases/6fce271688169ec530f698c3a60dbf948ef30b78` 再启动。
+
+## 2026-12-02 QQ 空间写诊断、自主工程结果分类与收尾对象规范化
+
+现象与原因。15:20 上线 `7663370` 至 19:30 的 4 小时内 QQ 主人告警为 0（期间 3 次模型参数/路由拒绝均自动改正并静默）；此前 12-01 23:21 至 12-02 12:33 共产生 6 条告警，其中 2 条为上线前的后台认知整理快照冲突，其余 4 条暴露三处可改进点：一是 02:01 点赞与 06:31 评论同一好友说说均落入 `qzone_outcome_unknown`，核对 `qqQzoneProvider.ts` 发现 `status()` 要求 `ret`/`code`/`subcode` 全非零才判拒绝（`subcode: 0` 配非零主状态码会被误判为 `invalid`→`unknown`），且写操作落入 `unknown` 时未保留 HTTP 状态与解析失败原因；二是 12:33 `xingcai` 自主工程调查跑满 32 轮未得出结论，`agentPersonalRuntime.ts` 把 `work.mode`（`investigate`）作为失败码发出且 `standaloneQqAlerts.ts` 缺少对应翻译；三是 08:00 认知整理模型偶发漏写必填 `topic`，以及通过 `actualShape` 采到两次线上模型将单条消息写成 `{ message, replyToSeq }`（12:45）与 `{ atUserIds, message }`（19:26）的对象。
+
+改动（`98df86b`）。
+- QQ 空间写回执：`qqQzoneProvider.ts` 的 `status()` 改为以主状态码（`ret`/`code`）全非零判明确拒绝（`subcode: 0` 不再误判为矛盾，并取首个非零值作为 `nativeCode`），矛盾主状态码或不可解析响应继续保持 `unknown`；通过 `agentQzoneValidation.ts` 模块内 `WeakMap` 为 `unknown` 回执附加白名单安全诊断（`code`、`httpStatus`、`nativeCode`，新增 `qzone_callback_mismatch`、`qzone_json_invalid`、`qzone_status_ambiguous`），不向公开回执对象增加可枚举字段；`agentQzoneRuntime.ts` 将其透传为 `cause`、`step` 与 `httpStatus`。
+- 自主工程结果分类：`agentPersonalRuntime.ts` 区分耗尽轮次/预算无结果（`outcome: 'cancelled', code: 'engineering_no_result'`，记入日志与调用统计但不误发故障告警）与出站检查拦截（`outcome: 'failed', code: 'engineering_output_blocked'`），不再把 `work.mode` 作为失败码；`standaloneQqAlerts.ts` 补齐 `personal_engineering` 操作名及 QQ 空间/工程相关中文说明。
+- 收尾对象与认知整理提示：`characterTurn.ts` 在工具描述中明确 `messages` 仅填纯字符串、`replyToSeq`/`atUserIds` 放顶层，并在 `normalizeParameters` 对无冲突的单条 `{ message, replyToSeq?, atUserIds? }` 提升至顶层后继续走原 Schema 与路由复核；`cognitionConsolidation.ts` 提示词明确每条提案必填的七个字段。`docs/SECURITY_BASELINE.md` 同步。
+
+验证。因本机工作树含另一会话的并行未提交修改，按精确 12 文件路径同步到干净的服务器工作副本做后端类型检查、架构边界与 14 个套件验证（含真实 Redis 的 5 个 QQ 空间套件 73/73、`agentPersonalWork`、`agentSimulationDiagnostics` 58/58、`agentCognitionSelf` 28/28、`agentAlertWebhook` 16/16）全部通过。发布包由 `98df86b` 的独立干净检出构建（`agent-imgFsU`），882 个文件与提交一致。暂存目录 `/opt/bl-chat-agent/staging/qzone-eng-20261202.U69TA4`，基线 `7663370`，沿用既有验证清单，服务器运行 1,102 项全部通过（0 失败、0 取消、0 跳过）。
+
+部署（2026-12-02 20:32，北京时间）。`cutover.sh` 于 20:31:57 停服并切换，20:32:04 就绪（`qq-main` ready，配置 loaded 与 stored 一致，前端哈希一致，QQ 主人告警有效），中断约 7 秒。观察至 20:34：健康检查通过，无失败、无告警、无重启。本次不迁移数据，未做备份。回滚方式：停服后把 `current` 指回 `releases/7663370175e884c9fa27e7ccebfa93a14a4f60c9` 再启动。
