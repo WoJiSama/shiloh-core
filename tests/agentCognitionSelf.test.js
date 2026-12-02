@@ -7,6 +7,7 @@ const { applyCognitionProposals, isCognitionSelfSource } = await load('modules/m
 const { buildCognitionRecall } = await load('modules/memory/domain/cognitionRecall.js')
 const { createCognitionStore } = await load('modules/memory/infrastructure/cognitionStore.js')
 const { createCognitionConsolidation, prepareCognitionModel, parseCognitionProposals } = await load('modules/memory/infrastructure/cognitionConsolidation.js')
+const { agentErrorDetails } = await load('modules/runtime/infrastructure/agentDiagnostics.js')
 
 const agentId = 'daily', at = 1_800_000_000_000
 const scene = (id = 'room-a', kind = 'group') => ({ account: { platform: 'qq', namespace: 'global', id: 'bot-a' }, kind, id })
@@ -276,6 +277,12 @@ test('model failure, invalid output, invented source or hidden target never adva
 })
 
 test('external erasure, snapshot conflict and binding revocation during model prevent commit', async () => {
+  const expectedCauses = {
+    external: 'cognition_source_unavailable',
+    snapshot: 'cognition_snapshot_expired',
+    privacy: 'cognition_privacy_changed',
+    binding: 'cognition_authority_changed',
+  }
   for (const mode of ['external', 'snapshot', 'privacy', 'binding', 'abort']) {
     const f = fixture(), s = source(), selected = guard(); await seed(f, s)
     let usable = true
@@ -287,7 +294,10 @@ test('external erasure, snapshot conflict and binding revocation during model pr
       if (mode === 'abort') selected.abort()
       return [proposal('late', [s])]
     } })
-    await assert.rejects(consolidator.consolidate(agentId, scene(), selected), mode)
+    await assert.rejects(consolidator.consolidate(agentId, scene(), selected), error => {
+      if (expectedCauses[mode]) assert.equal(agentErrorDetails(error)?.cause, expectedCauses[mode], mode)
+      return true
+    })
     const state = await f.store.read(agentId)
     assert.equal(state.nodes.length, 0, mode)
     assert.equal(state.processed.length, 0, mode)
@@ -305,7 +315,10 @@ test('model guard rechecks external evidence and snapshot immediately before pro
       providerCalled = true
       return []
     } })
-    await assert.rejects(consolidator.consolidate(agentId, scene(), guard()))
+    await assert.rejects(consolidator.consolidate(agentId, scene(), guard()), error => {
+      assert.equal(agentErrorDetails(error)?.cause, mode === 'external' ? 'cognition_source_unavailable' : 'cognition_snapshot_expired', mode)
+      return true
+    })
     assert.equal(providerCalled, false)
     assert.equal((await f.store.read(agentId)).processed.length, 0)
   }

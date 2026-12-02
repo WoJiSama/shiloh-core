@@ -35,7 +35,7 @@ export function createCharacterReflection({ redis, scope, now = Date.now, retain
     guard(): Promise<void>; infer(prompt: string): Promise<string>; reserve(): Promise<void>; sharedSources?: string[]; memoryInvalidatedAt?: number
     review?(candidate: Record<string, unknown>, before: CharacterState, evidence: unknown): Promise<void>
     consolidate?(): Promise<void>
-    onFailure?(error: unknown, step: ReflectionStep): void
+    onFailure?(error: unknown, step: ReflectionStep): { retryInMs?: number } | void
   }): Promise<boolean> {
     const at = now(), day = new Date(at).toISOString().slice(0,10)
     const state = await initialize(), before = await characters.load(scope), evidence = inputs(before, state, memoryInvalidatedAt)
@@ -93,8 +93,19 @@ export function createCharacterReflection({ redis, scope, now = Date.now, retain
       const outcome = String(parsed.summary || '没有值得更新的内容')
       await store.update(current => ({ ...current, lastOutcome: outcome, processed: [...new Set([...current.processed, ...evidence.refs])].slice(-512) }))
     } catch (error) {
-      try { onFailure?.(error, step) } catch { /* Preserve the reflection outcome. */ }
-      await store.update(current => ({ ...current, lastOutcome: `未应用反思：${error instanceof Error ? error.message : '调用失败'}`.slice(0,600) }))
+      let retryInMs: number | undefined
+      try {
+        const outcome = onFailure?.(error, step)
+        if (outcome && typeof outcome.retryInMs === 'number' && Number.isSafeInteger(outcome.retryInMs) && outcome.retryInMs > 0 && outcome.retryInMs < INTERVAL) {
+          retryInMs = outcome.retryInMs
+        }
+      } catch { /* Preserve the reflection outcome. */ }
+      await store.update(current => retryInMs !== undefined ? {
+        ...current,
+        nextRunAt: Math.min(current.nextRunAt, at + retryInMs),
+        runsToday: current.day === day ? Math.max(0, current.runsToday - 1) : current.runsToday,
+        lastOutcome: '认知整理期间有新消息写入，将在稍后重试',
+      } : { ...current, lastOutcome: `未应用反思：${error instanceof Error ? error.message : '调用失败'}`.slice(0,600) })
     }
     return true
   }

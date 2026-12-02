@@ -136,6 +136,9 @@ const FORWARD_READ_ERROR = '无法确认原群消息或转发已不可用'
 const WAKE_GATE_BYPASS_KINDS = new Set<SimWakeReason['kind']>([...AT_ONLY_WAKE_KINDS, 'nameMention', 'session', 'characterGoal'])
 /** A meme batch that fails this many times in a row is left behind so that later chat is still read. */
 const MEME_EXTRACT_MAX_ATTEMPTS = 3
+/** Background cognition consolidation may collide with ordinary chat appends; retry quietly a few times before alerting. */
+const REFLECTION_SNAPSHOT_MAX_ATTEMPTS = 3
+const REFLECTION_SNAPSHOT_RETRY_MS = 10 * 60_000
 /** Refusals that tell the model what was wrong with its call; it may still correct the call in a later round. */
 const CORRECTABLE_TOOL_REJECTIONS = new Set(['tool_arguments_invalid', 'tool_schema_invalid', 'finish_messages_missing', 'finish_read_range_invalid',
   'finish_reply_reference_invalid', 'finish_social_memory_requires_remember', 'sim_send_join_limit', 'sim_send_follow_up_limit',
@@ -828,6 +831,8 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
   const emojiLastSentAt = new Map<string, number>()
   /** 戳人频率护栏：群 → 历史戳的时间戳（每小时上限 6 次，防骚扰） */
   const pokeTimes = new Map<string, number[]>()
+  /** 后台认知整理遇并发写入冲突时的本进程重试计数（成功、非冲突失败或重置时清空） */
+  const reflectionSnapshotRetries = new Map<string, number>()
   let sweeper: ReturnType<typeof setInterval> | null = null
   let overridesCache: SimGroupOverrides | null = null
   // 每日限额触发时的群内提示:同群 30 分钟最多一条,避免刷屏
@@ -2548,7 +2553,8 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
         let usedImageDescription = false
         const scopedInteractions = () => !!ports.performInteractions && ports.supportsInteractions?.(target) !== false
         const ctx = buildToolContext(groupId, state, cfg, delta => { sends += delta }, memoryBox, affinityBox, selfMemoryBox, moodBox, moodAnchor, characterScope, async () => { await ensureExecution(announcement); if (qqActionTerminal) throw new Error('QQ 动作已结束本回合'); if (decision === 'silent' || decision === 'deferred') throw new Error('本轮已选择沉默或暂缓') }, () => sends, async messages => { if (!announcement) await reviewCandidate('simSendMessage', { choice: 'chat', messages }) }, isDirectAddressKind(reason?.kind), () => [...new Map([...state!.recent, ...state!.unread].filter(message => visibleMessageSeqs.has(message.seq)).map(message => [message.seq, message])).values()], sendOptions, () => !failureNoticeTurn, scopedInteractions() ? async (userId: string) => {
-          const result = await sendAgentToolInteraction({ version: 1, kind: 'poke', operations: [{ kind: 'poke', user: { ...target.account, id: userId } }] });
+          const result = await sendAgentToolInteraction({ version: 1, kind: 'poke', operations: [{ kind: 'poke', user: { ...target.account, id: userId } }] },
+            undefined, undefined, undefined, true);
           return result.state === 'confirmed' ? { ok: true } : result.state === 'unknown' ?
             { ok: false, unknown: true, code: 'poke_unconfirmed', error: '互动结果未知，禁止重试' } :
             { ok: false, code: 'poke_rejected', error: '本次未戳' }
@@ -3059,7 +3065,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
           return result
         })
         const sendAgentToolInteraction = (input: AgentInteractionPlan, isCurrent: () => boolean = () => true, signal: AbortSignal = turnSignal,
-          ensureCurrent?: () => Promise<void>): Promise<AgentInteractionResult> => {
+          ensureCurrent?: () => Promise<void>, allowNudgePoke = false): Promise<AgentInteractionResult> => {
           const plan = validateAgentInteractionPlan(input, target.account)
           return queueToolSend(async () => {
             const combined = AbortSignal.any([signal, turnSignal])
@@ -3067,13 +3073,20 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
               decision !== 'silent' && decision !== 'deferred' && !memoryBox.deliveryUnknown
             const ensure = async () => { if (!current()) throw new Error('互动回合已失效'); await ensureToolSend(); await ensureCurrent?.(); if (!current()) throw new Error('互动回合已失效') }
             const failed: AgentInteractionResult = { state: 'failed', completed: 0, requested: plan.operations.length }
+            // A poke notice has no platform message ID, so it never authorizes message-backed tools,
+            // yet simSendPoke may still return one poke bound to the nudge/turn identity.
+            const pokeNudge = allowNudgePoke && actor.kind === 'user' && plan.kind === 'poke' && plan.operations.length === 1 &&
+              triggerSource?.kind === 'poke' && triggerSource.messageId == null &&
+              state!.recent.some(message => message.seq === triggerSource.seq && message.kind === 'poke')
+            const hasHumanMessage = actor.kind === 'user' && !!triggerSource?.messageId && !triggerSource.textTruncated
             if (!ports.performInteractions || !sendOptions.binding || ephemeralRead || target.kind !== 'group' || actor.kind === 'commitment' ||
-                actor.kind === 'autonomous' && plan.kind !== 'poke' || actor.kind === 'user' && (!triggerSource?.messageId || triggerSource.textTruncated)) return failed
+                actor.kind === 'autonomous' && plan.kind !== 'poke' || actor.kind === 'user' && !hasHumanMessage && !pokeNudge) return failed
             await ensure()
             assertToolSendAllowance()
             const result = normalizeAgentInteractionResult(await ports.performInteractions({ target, binding: sendOptions.binding, plan,
-              identity: actor.kind === 'user' ? 'human:' + triggerSource!.messageId : 'turn:' + videoCardTurnIdentity,
-              ...(actor.kind === 'user' ? { source: { messageId: String(triggerSource!.messageId), author: { ...target.account, id: triggerSource!.userId }, occurredAt: triggerSource!.at, text: triggerSource!.text } } : {}),
+              identity: hasHumanMessage ? 'human:' + triggerSource!.messageId
+                : pokeNudge && triggerSource!.ingressId ? 'nudge:' + triggerSource!.ingressId : 'turn:' + videoCardTurnIdentity,
+              ...(hasHumanMessage ? { source: { messageId: String(triggerSource!.messageId), author: { ...target.account, id: triggerSource!.userId }, occurredAt: triggerSource!.at, text: triggerSource!.text } } : {}),
               signal: combined, isCurrent: current, ensureCurrent: ensure }), plan.operations.length)
             // Confirmed management effects finish the human request themselves.
             // Partial and uncertain plans also fence the rest of this turn.
@@ -4989,7 +5002,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
       return bindingCurrent && groupActive(runtimeConfig(), groupId) && proactiveAllowed(groupId)
     }
     const canCallModel = () => ports.observeCurrent ? ports.observeCurrent(checkBackgroundAuthority) === true : checkBackgroundAuthority()
-    const reportFailure = (error: unknown, step?: string) => {
+    const reportFailure = (error: unknown, step?: string): { retryInMs?: number } | void => {
       const timedOut = [error, controller.signal.reason].some(reason => reason instanceof DOMException && reason.name === 'TimeoutError')
       const revoked = !timedOut && (error instanceof CharacterBackgroundRevokedError || controller.signal.aborted || memoryTurn?.signal.aborted)
       const proposalIssue = error instanceof CognitionProposalError ? {
@@ -4999,16 +5012,37 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
       // Why it failed is a fixed token, never the error text: the store, the proposal checks and the model call each name theirs.
       const failureCause = revoked || error instanceof CognitionProposalError ? undefined : error instanceof CognitionCapacityError ? 'cognition_capacity_exhausted'
         : agentErrorDetails(error)?.cause ?? (error instanceof SyntaxError ? 'response_json_invalid' : undefined)
+      // Ordinary concurrent writes advance the shared ledger revision while the consolidation model runs;
+      // reschedule quietly a few times instead of alerting or spending the daily reflection quota.
+      const snapshotConflict = !revoked && !timedOut && phase === 'reflection' && step === 'cognition_consolidation' && failureCause === 'cognition_snapshot_expired'
+      let retryInMs: number | undefined
+      let retryDetails: Pick<AgentDiagnosticDetails, 'result' | 'attempt' | 'maxAttempts' | 'retryInMs'> | undefined
+      if (snapshotConflict) {
+        const attempt = (reflectionSnapshotRetries.get(groupId) ?? 0) + 1
+        if (attempt < REFLECTION_SNAPSHOT_MAX_ATTEMPTS) {
+          reflectionSnapshotRetries.set(groupId, attempt)
+          retryInMs = REFLECTION_SNAPSHOT_RETRY_MS
+          retryDetails = { result: 'retry_scheduled', attempt, maxAttempts: REFLECTION_SNAPSHOT_MAX_ATTEMPTS, retryInMs }
+        } else {
+          reflectionSnapshotRetries.delete(groupId)
+          retryDetails = { result: 'retry_exhausted', attempt, maxAttempts: REFLECTION_SNAPSHOT_MAX_ATTEMPTS }
+        }
+      } else if (phase === 'reflection') {
+        reflectionSnapshotRetries.delete(groupId)
+      }
+      const details: AgentDiagnosticDetails | undefined = proposalIssue ? proposalIssue
+        : step || failureCause || retryDetails ? { ...(step ? { step } : {}), ...(failureCause ? { cause: failureCause } : {}), ...retryDetails } : undefined
       const diagnostic = { stage: 'runtime', operation: 'simulation_character_background', outcome: revoked ? 'cancelled' : 'failed',
         code: revoked ? 'character_background_revoked' : timedOut ? 'character_background_timeout' :
           error instanceof CognitionProposalError ? error.code : `character_background_${phase}_failed`,
         durationMs: now() - started, ...(revoked ? {} : { error }),
-        ...(proposalIssue ? { details: proposalIssue } : step || failureCause ? { details: { ...(step ? { step } : {}), ...(failureCause ? { cause: failureCause } : {}) } } : {}),
+        ...(details ? { details } : {}),
       } satisfies Parameters<AgentDiagnostics['emit']>[0]
       try {
         if (!revoked && ports.diagnostics?.emitFailure) ports.diagnostics.emitFailure(diagnostic)
         else diagnose(diagnostic, revoked ? undefined : () => logger.warn(`[仿真] 群 ${groupId} 后台活动停止`))
       } catch { /* Diagnostics never affect execution. */ }
+      if (retryInMs !== undefined) return { retryInMs }
     }
     const guard = async () => {
       await refreshGroupState(true)
@@ -5078,6 +5112,8 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
         }, { isCurrent: canCallModel, signal: controller.signal, ensureCurrent: guard })
         await reflection.run({ guard, onFailure: reportFailure, memoryInvalidatedAt, sharedSources: ports.readCognition ? [] : (await shared.contextProjection()).map(item => item.id),
           ...(binding && ports.consolidateCognition ? { consolidate: async () => {
+            let modelCalled = false
+            let narrowedCount = 0
             await ports.consolidateCognition!(binding, { isCurrent: canCallModel, signal: memoryTurn ? AbortSignal.any([controller.signal, memoryTurn.signal]) : controller.signal, ensureCurrent: guard }, async (input, sourceGuard) => {
               const timeout = AbortSignal.timeout(30_000)
               const signal = AbortSignal.any([timeout, controller.signal, ...(sourceGuard.signal ? [sourceGuard.signal] : [])])
@@ -5102,15 +5138,18 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
               if (typeof content !== 'string' || !content.trim()) throw new CognitionProposalError('cognition_proposal_schema_invalid', 'proposals', 'required')
               if (content.length > 16_000) throw new CognitionProposalError('cognition_proposal_schema_invalid', 'proposals', 'maxLength', 16_000)
               const proposals = request.parse(content.replace(/^```(?:json)?\s*/u, '').replace(/\s*```$/u, ''))
-              // A narrowed label is an ordinary outcome, not a failure; the count shows how often the prompt is misread.
-              if (request.narrowed() > 0) {
-                cognitionReported = true
-                ports.diagnostics?.emit({ stage: 'memory', operation: 'cognition_consolidation', outcome: 'succeeded',
-                  code: 'cognition_epistemic_narrowed', details: { narrowedProposals: request.narrowed() } })
-              }
-              reflectionRan = true
+              narrowedCount = request.narrowed()
+              modelCalled = true
               return proposals
             })
+            reflectionSnapshotRetries.delete(groupId)
+            // A narrowed label is an ordinary outcome, not a failure; the count shows how often the prompt is misread.
+            if (narrowedCount > 0) {
+              cognitionReported = true
+              ports.diagnostics?.emit({ stage: 'memory', operation: 'cognition_consolidation', outcome: 'succeeded',
+                code: 'cognition_epistemic_narrowed', details: { narrowedProposals: narrowedCount } })
+            }
+            if (modelCalled) reflectionRan = true
           } } : {}),
           ...(ports.getSection().consistency?.enabled === true ? { review: async (candidate: Record<string, unknown>, before: CharacterState, evidence: unknown) => {
             await guard()
@@ -6206,7 +6245,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
     else if (action === 'subscription-remove') await subscriptions.remove(id!)
     else if (action === 'shared-approve') await shared.approve(id!)
     else if (action === 'shared-delete') await shared.remove(id!)
-    else if (action === 'reflection-reset') await reflectionFor(scope).reset()
+    else if (action === 'reflection-reset') { reflectionSnapshotRetries.delete(groupId); await reflectionFor(scope).reset() }
     else throw new Error('未知角色活动操作')
     // Do not save the console's session snapshot here: its runtime may be a
     // separate process. The shared version clears stale history on next use.

@@ -6,8 +6,11 @@ import { addCharacterMemory, characterKey, createCharacterGoal, createEmptyChara
 import { createCharacterStore } from '../dist/backend/modules/simulation/infrastructure/characterStore.js'
 import { CognitionProposalError } from '../dist/backend/modules/memory/domain/cognitionSelf.js'
 import { CognitionCapacityError } from '../dist/backend/modules/memory/domain/cognitionState.js'
-import { annotateAgentError } from '../dist/backend/modules/runtime/infrastructure/agentDiagnostics.js'
+import { annotateAgentError, createAgentDiagnostics } from '../dist/backend/modules/runtime/infrastructure/agentDiagnostics.js'
+import { createAgentFailureAlerts } from '../dist/backend/modules/runtime/infrastructure/agentFailureAlerts.js'
+import { formatQqOwnerAlerts } from '../dist/backend/bootstrap/standaloneQqAlerts.js'
 import { createCharacterSharedSelf } from '../dist/backend/modules/simulation/infrastructure/characterSharedSelf.js'
+import { agentBindingToken, agentPersonaScopeId } from '../dist/backend/modules/runtime/domain/agentBindings.js'
 import { decodeQqIncomingMessage } from '../dist/backend/adapters/qqMessage.js'
 
 const BOT = '3094088525'
@@ -33,7 +36,7 @@ async function waitFor(check, description) {
 }
 
 /** Compiled production runtime, with isolated persistence, model and adapter ports. */
-function fixture({ groups = [GROUP], script = () => quiet(), fetchCharacterFeed, reflectCharacter, runCharacterWorker, characterWorkerAvailable, beforeGet, beforeSet, diagnostics, observeCurrent } = {}) {
+function fixture({ groups = [GROUP], script = () => quiet(), fetchCharacterFeed, reflectCharacter, consolidateCognition, binding, runCharacterWorker, characterWorkerAvailable, beforeGet, beforeSet, diagnostics, observeCurrent } = {}) {
   const kv = new Map(), clock = { value: BASE }, calls = [], events = [], sent = [], errors = []
   const redis = {
     async get(key) { await beforeGet?.(key); return kv.get(key) ?? null },
@@ -44,6 +47,7 @@ function fixture({ groups = [GROUP], script = () => quiet(), fetchCharacterFeed,
   for (const group of groups) {
     const state = createDefaultSimSession(clock.value)
     state.botId = BOT; state.bootstrapSent = true; state.wakeConfig.triggers.probability = 0
+    if (binding) state.bindingToken = agentBindingToken(binding)
     state.nextProactiveCheckAt = BASE + 365 * 24 * HOUR
     kv.set(sessionKey(group), JSON.stringify(state))
   }
@@ -57,7 +61,7 @@ function fixture({ groups = [GROUP], script = () => quiet(), fetchCharacterFeed,
     ...(observeCurrent ? { observeCurrent } : {}),
     logger: { info() {}, warn(...args) { errors.push(args.join(' ')) }, error(...args) { errors.push(args.map(String).join(' ')) } },
     getSelf: () => ({ id: BOT, name: '希洛' }),
-    getPersona: () => ({ personaId: 'shiloh', persona: { name: '希洛' }, systemContent: '喜欢探索与解谜' }),
+    getPersona: () => ({ personaId: 'shiloh', persona: { name: '希洛' }, systemContent: '喜欢探索与解谜', ...(binding ? { binding } : {}) }),
     getSection: () => ({
       enabled: true, allGroups: false, groups, extraTools: [extra.name], toolPolicy: { mode: 'legacy' },
       wake: { probability: 0, batchWindowMs: 1000, maxWakePerMinute: 100, maxWakePerHour: 100, proactiveProbability: 0 },
@@ -72,10 +76,11 @@ function fixture({ groups = [GROUP], script = () => quiet(), fetchCharacterFeed,
     },
     async sendGroupMessage(groupId, segments) { sent.push({ groupId, segments }); return { ok: true, messageId: `sent-${sent.length}` } },
     ...(fetchCharacterFeed ? { fetchCharacterFeed } : {}), ...(reflectCharacter ? { reflectCharacter } : {}),
+    ...(consolidateCognition ? { consolidateCognition } : {}),
     ...(runCharacterWorker ? { runCharacterWorker } : {}), ...(characterWorkerAvailable ? { characterWorkerAvailable } : {}),
   }
   const runtime = createSimulationRuntime(runtimePorts)
-  const scope = (groupId = GROUP) => ({ botId: BOT, personaId: 'shiloh', groupId })
+  const scope = (groupId = GROUP) => ({ botId: BOT, personaId: binding?.source === 'configured' ? agentPersonaScopeId(binding.agentId) : 'shiloh', groupId })
   const characters = createCharacterStore({ redis, now: () => clock.value })
   return {
     runtime, kv, clock, calls, events, sent, errors, scope, redis, characters,
@@ -414,6 +419,127 @@ test('a background failure names its cause token and keeps the error text out of
     assert.doesNotMatch(JSON.stringify(failures[0].details), /PRIVATE-ERROR-TEXT/u)
     assert.equal(h.sent.length, 0)
   }
+})
+
+test('a consolidation snapshot conflict retries quietly up to three times before alerting once and does not emit a false success', async t => {
+  const rows = [], batches = []
+  const alerts = createAgentFailureAlerts({ channel: 'qq', logger: { error() {} },
+    async deliver(batch) { batches.push(batch); return { state: 'confirmed' } } })
+  const diagnostics = createAgentDiagnostics({ sink: { async append(row) { rows.push(row); return true } },
+    logger: { info() {}, warn() {}, error() {} }, onFailure: alerts.report })
+  const target = { account: { platform: 'qq', namespace: 'global', id: BOT }, kind: 'group', id: GROUP }
+  const binding = { source: 'configured', id: 'reflection-binding', revision: 'rev-1', agentId: 'shiloh', personaId: 'shiloh', connectionId: 'main', target }
+  let attempts = 0
+  const h = fixture({ binding, diagnostics,
+    async reflectCharacter() {
+      return { choices: [{ message: { content: JSON.stringify({ proposals: [{
+        action: 'CREATE', kind: 'observation', content: '大家聊到了解谜游戏', topic: '游戏',
+        sourceIds: ['s1'], epistemic: 'observed', audience: 'scene',
+      }] }) } }], usage: { total_tokens: 15 }, model: 'offline-cognition' }
+    },
+    async consolidateCognition(_binding, guard, model) {
+      attempts++
+      await model({ sources: [{ id: 'src-1', agentId: 'shiloh', conversation: target, kind: 'message', nativeId: 'm1',
+        authorId: '40000', occurredAt: BASE, content: '一起玩解谜游戏吧', revision: 1, participantIds: ['40000'], status: 'active' }], current: [] }, guard)
+      throw annotateAgentError(new Error('认知整理快照已过期'), { cause: 'cognition_snapshot_expired' })
+    },
+  })
+  t.after(async () => { h.runtime.stop(); await diagnostics.flush(); await alerts.close() })
+  await h.memory('source-a', '我喜欢探索')
+  await h.memory('source-b', '我喜欢有线索的谜题')
+
+  // Attempts 1 and 2: quiet 10-minute retry, daily quota preserved, no QQ alert, no false consolidation success.
+  for (const expectedAttempt of [1, 2]) {
+    const due = (await h.runtime.describeGroup(GROUP)).activities.reflection.nextRunAt
+    h.clock.value = due
+    await h.runtime.sweepOnce()
+    await diagnostics.flush()
+    assert.equal(attempts, expectedAttempt)
+    const reflection = (await h.runtime.describeGroup(GROUP)).activities.reflection
+    assert.equal(reflection.runsToday, 0)
+    assert.equal(reflection.nextRunAt, due + 10 * 60_000)
+    assert.equal(batches.length, 0)
+  }
+  assert.equal(rows.some(row => row.operation === 'cognition_consolidation' && row.outcome === 'succeeded'), false)
+
+  // Attempt 3: retries exhausted, falls back to the 6-hour interval, consumes the daily slot and alerts once.
+  const finalAt = (await h.runtime.describeGroup(GROUP)).activities.reflection.nextRunAt
+  h.clock.value = finalAt
+  await h.runtime.sweepOnce()
+  await diagnostics.flush()
+  await alerts.close()
+  assert.equal(attempts, 3)
+  const finalReflection = (await h.runtime.describeGroup(GROUP)).activities.reflection
+  assert.equal(finalReflection.runsToday, 1)
+  assert.equal(finalReflection.nextRunAt, finalAt + 6 * HOUR)
+  const failures = rows.filter(row => row.operation === 'simulation_character_background' && row.outcome === 'failed')
+  assert.deepEqual(failures.map(row => [row.details.cause, row.details.result, row.details.attempt, row.details.maxAttempts]), [
+    ['cognition_snapshot_expired', 'retry_scheduled', 1, 3],
+    ['cognition_snapshot_expired', 'retry_scheduled', 2, 3],
+    ['cognition_snapshot_expired', 'retry_exhausted', 3, 3],
+  ])
+  assert.equal(batches.length, 1)
+  assert.match(formatQqOwnerAlerts(batches[0]), /快照版本已前进/u)
+})
+
+test('a consolidation retry clears on success and a privacy change alerts immediately without early retry', async t => {
+  const rows = [], batches = []
+  const alerts = createAgentFailureAlerts({ channel: 'qq', logger: { error() {} },
+    async deliver(batch) { batches.push(batch); return { state: 'confirmed' } } })
+  const diagnostics = createAgentDiagnostics({ sink: { async append(row) { rows.push(row); return true } },
+    logger: { info() {}, warn() {}, error() {} }, onFailure: alerts.report })
+  const target = { account: { platform: 'qq', namespace: 'global', id: BOT }, kind: 'group', id: GROUP }
+  const binding = { source: 'configured', id: 'reflection-binding', revision: 'rev-1', agentId: 'shiloh', personaId: 'shiloh', connectionId: 'main', target }
+  let call = 0
+  const h = fixture({ binding, diagnostics,
+    async reflectCharacter() {
+      return { choices: [{ message: { content: JSON.stringify({ proposals: [] }) } }], usage: { total_tokens: 10 }, model: 'offline-cognition' }
+    },
+    async consolidateCognition(_binding, guard, model) {
+      call++
+      if (call === 1) throw annotateAgentError(new Error('认知整理快照已过期'), { cause: 'cognition_snapshot_expired' })
+      if (call === 2) {
+        await model({ sources: [{ id: 'src-2', agentId: 'shiloh', conversation: target, kind: 'message', nativeId: 'm2',
+          authorId: '40000', occurredAt: BASE, content: '一起玩合作游戏', revision: 1, participantIds: ['40000'], status: 'active' }], current: [] }, guard)
+        return
+      }
+      throw annotateAgentError(new Error('认知整理快照已过期'), { cause: 'cognition_privacy_changed' })
+    },
+  })
+  t.after(async () => { h.runtime.stop(); await diagnostics.flush(); await alerts.close() })
+  await h.memory('source-a', '我喜欢探索')
+  await h.memory('source-b', '我喜欢有线索的谜题')
+
+  const t1 = (await h.runtime.describeGroup(GROUP)).activities.reflection.nextRunAt
+  h.clock.value = t1
+  await h.runtime.sweepOnce()
+  await diagnostics.flush()
+  assert.equal((await h.runtime.describeGroup(GROUP)).activities.reflection.nextRunAt, t1 + 10 * 60_000)
+  assert.equal(batches.length, 0)
+
+  const t2 = t1 + 10 * 60_000
+  h.clock.value = t2
+  await h.runtime.sweepOnce()
+  await diagnostics.flush()
+  const afterSuccess = (await h.runtime.describeGroup(GROUP)).activities.reflection
+  assert.equal(afterSuccess.runsToday, 1)
+  assert.equal(afterSuccess.nextRunAt, t2 + 6 * HOUR)
+  assert.equal(batches.length, 0)
+  assert.equal(rows.some(row => row.operation === 'cognition_consolidation' && row.outcome === 'succeeded'), true)
+
+  // Add new evidence and trigger a privacy change on the next reflection: must alert immediately and keep the 6-hour interval.
+  await h.memory('source-c', '我喜欢慢慢梳理线索')
+  await h.memory('source-d', '我也喜欢安静讨论')
+  const t3 = afterSuccess.nextRunAt
+  h.clock.value = t3
+  await h.runtime.sweepOnce()
+  await diagnostics.flush()
+  await alerts.close()
+  const afterPrivacy = (await h.runtime.describeGroup(GROUP)).activities.reflection
+  assert.equal(afterPrivacy.runsToday, 2)
+  assert.equal(afterPrivacy.nextRunAt, t3 + 6 * HOUR)
+  assert.equal(batches.length, 1)
+  assert.match(formatQqOwnerAlerts(batches[0]), /隐私或撤销规则发生变化/u)
 })
 
 test('共享只投影已批自我偏好；模型等待时撤销会拦截迟到发送并防止旧历史复活', async () => {

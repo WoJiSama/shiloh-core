@@ -5,11 +5,16 @@ import { conversationAddressKey, isConversationAddress } from '../../runtime/dom
 import { buildCognitionRecall } from '../domain/cognitionRecall.js'
 import { applyCognitionProposals, COGNITION_PROPOSAL_LIMIT, CognitionProposalError, isCognitionSelfSource, isCognitionSuccessfulReceipt, validateCognitionProposals } from '../domain/cognitionSelf.js'
 import { cognitionIdentity, cognitionSourceIsInvalidated } from '../domain/cognitionState.js'
+import { annotateAgentError } from '../../runtime/infrastructure/agentDiagnostics.js'
 
 const SOURCE_BATCH = 32, INPUT_CHARACTERS = 48_000
 const current = (guard: CognitionGuard) => {
   guard?.signal?.throwIfAborted()
-  if (!guard || guard.isCurrent() !== true) throw new Error('认知整理已失效')
+  if (!guard || guard.isCurrent() !== true) throw annotateAgentError(new Error('认知整理已失效'), { cause: 'cognition_authority_changed' })
+}
+const snapshotExpired = (latest: Pick<CognitionState, 'revision' | 'privacyRevision'>, snapshot: Pick<CognitionState, 'revision' | 'privacyRevision'>): void => {
+  if (latest.privacyRevision !== snapshot.privacyRevision) throw annotateAgentError(new Error('认知整理快照已过期'), { cause: 'cognition_privacy_changed' })
+  if (latest.revision !== snapshot.revision) throw annotateAgentError(new Error('认知整理快照已过期'), { cause: 'cognition_snapshot_expired' })
 }
 async function check(guard: CognitionGuard): Promise<void> { current(guard); await guard.ensureCurrent?.(guard.signal); current(guard) }
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -146,11 +151,11 @@ export function createCognitionConsolidation(options: CognitionConsolidationOpti
   }
   async function consolidate(agentId: string, conversation: ConversationAddress, guard: CognitionGuard): Promise<void> {
     await check(guard)
-    if (!isConversationAddress(conversation)) throw new Error('认知整理场景无效')
+    if (!isConversationAddress(conversation)) throw annotateAgentError(new Error('认知整理场景无效'), { cause: 'cognition_scene_invalid' })
     if (!options.model) return
     const snapshot = await options.store.read(agentId)
     await check(guard)
-    if (snapshot.agentId !== agentId) throw new Error('认知整理归属错误')
+    if (snapshot.agentId !== agentId) throw annotateAgentError(new Error('认知整理归属错误'), { cause: 'cognition_agent_mismatch' })
     const eligible = snapshot.sources.filter(source => source.status === 'active' && !cognitionSourceIsInvalidated(source, snapshot.invalidations) &&
       (sameScene(source.conversation, conversation) || isCognitionSelfSource(source)))
     const allowed = await allowedSources(eligible, guard)
@@ -178,7 +183,7 @@ export function createCognitionConsolidation(options: CognitionConsolidationOpti
     if (snapshot.processed.includes(inputFingerprint)) {
       await options.store.update(agentId, state => {
         current(guard)
-        if (state.revision !== snapshot.revision || state.privacyRevision !== snapshot.privacyRevision) throw new Error('认知整理快照已过期')
+        snapshotExpired(state, snapshot)
         if (!state.processed.includes(batch)) state.processed.push(batch)
         return state
       }, guard)
@@ -189,7 +194,7 @@ export function createCognitionConsolidation(options: CognitionConsolidationOpti
     const usedSources = snapshot.sources.filter(source => usedIds.has(source.id))
     async function verifyUsed(active: CognitionGuard): Promise<void> {
       const verified = await allowedSources(usedSources, active)
-      if (verified.size !== usedSources.length) throw new Error('认知整理的来源已不可用')
+      if (verified.size !== usedSources.length) throw annotateAgentError(new Error('认知整理的来源已不可用'), { cause: 'cognition_source_unavailable' })
     }
     const ensureSources = async () => {
       await verifyUsed(guard)
@@ -200,7 +205,7 @@ export function createCognitionConsolidation(options: CognitionConsolidationOpti
       await verifyUsed(active)
       const latest = await options.store.read(agentId)
       await check(active)
-      if (latest.revision !== snapshot.revision || latest.privacyRevision !== snapshot.privacyRevision) throw new Error('认知整理快照已过期')
+      snapshotExpired(latest, snapshot)
     }
     const modelGuard: CognitionGuard = { ...guard, isCurrent: () => !guard.signal?.aborted && guard.isCurrent(), ensureCurrent: ensureSnapshot }
     if (guard.signal) modelGuard.signal = guard.signal
@@ -219,7 +224,7 @@ export function createCognitionConsolidation(options: CognitionConsolidationOpti
     const commitGuard: CognitionGuard = { ...guard, ensureCurrent: ensureSources }
     await options.store.update(agentId, state => {
       current(guard)
-      if (state.revision !== snapshot.revision || state.privacyRevision !== snapshot.privacyRevision) throw new Error('认知整理快照已过期')
+      snapshotExpired(state, snapshot)
       if (state.processed.includes(batch)) return state
       // An input checkpointed elsewhere is not applied twice; the position still advances.
       if (state.processed.includes(inputFingerprint)) { state.processed.push(batch); return state }

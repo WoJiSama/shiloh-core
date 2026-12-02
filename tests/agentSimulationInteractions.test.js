@@ -71,6 +71,12 @@ async function fixture(t, settings = {}) {
       await waitFor(async () => requests.length > before && !(await runtime.describeGroup(key)).running, () => `interaction autonomous turn did not settle: ${errors.join('|')}`)
       await runtime.drain()
     },
+    async nudge(ingressId = `nudge-source-${++sequence}`) {
+      round = 0; const before = requests.length
+      await runtime.ingestNudge({ kind: 'nudge', target, sender: actor, senderName: '来源作者', occurredAt: clock.value }, { binding, ingressId })
+      await waitFor(async () => requests.length > before && !(await runtime.describeGroup(key)).running, () => `interaction nudge turn did not settle: ${errors.join('|')}`)
+      await runtime.drain(); return ingressId
+    },
   }
   runtime = createSimulationRuntime({
     redis: redis.storage, now: () => clock.value, random: () => 0.99, durableIngress: true,
@@ -128,6 +134,31 @@ test('autonomous neutral poke retains six per hour while never borrowing human l
   assert.match(JSON.stringify(f.requests.at(-1)), /本小时.*6|上限/u)
   f.clock.value += 3_600_001; await f.background(); f.phase = 'after-hour'; await f.sweep(); assert.equal(f.interactions.length, 7)
   assert.deepEqual(f.sends, []); assert.deepEqual(f.episodes, []); assert.deepEqual((await f.session()).confirmedMessageIds ?? [], [])
+})
+
+test('a poke notice lets simSendPoke poke back with its nudge identity while keeping message-backed interactions refused', redisTest, async t => {
+  const probeResults = [], probe = { name: 'nudgeInteractProbe', description: '戳一戳回合直调互动验证', parameters: schema, async execute(_input, context) {
+    probeResults.push(await context.interact({ version: 1, kind: 'poke', operations: [{ kind: 'poke', user: context.actor.user }] }))
+    return { status: 'succeeded', content: '探测完成' }
+  } }
+  const f = await fixture(t, { tools: [probe], script(round, f) {
+    if (round === 0) return response(
+      call('simSendPoke', { userId: f.actor.id }),
+      call('likeTool', { count: 1 }),
+      call('pokeTool', { times: 1 }),
+      call(probe.name),
+    )
+    return response(finish())
+  } })
+  const ingressId = await f.nudge('nudge-poke-back-1')
+  assert.equal(f.interactions.length, 1, JSON.stringify({ errors: f.errors, interactions: f.interactions.length }))
+  assert.equal(f.interactions[0].identity, 'nudge:' + ingressId)
+  assert.equal(f.interactions[0].source, undefined)
+  assert.deepEqual(f.interactions[0].plan, { version: 1, kind: 'poke', operations: [{ kind: 'poke', user: f.actor }] })
+  assert.deepEqual(probeResults, [{ state: 'failed', completed: 0, requested: 1 }])
+  const toolMessages = f.requests.at(-1).messages.filter(message => message.role === 'tool')
+  assert.match(toolMessages.find(message => message.name === 'simSendPoke')?.content ?? '', /"ok":true/u)
+  assert.equal(f.sends.length, 0)
 })
 
 test('unknown simulation interaction blocks later native and text actions without manufacturing a message confirmation', redisTest, async t => {
