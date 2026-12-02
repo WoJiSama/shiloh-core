@@ -85,6 +85,21 @@ test('receipts require operation-specific evidence; no invented message ID confi
   assert.deepEqual(receipt({ state: 'confirmed', feeds: [] }, visit), { state: 'confirmed', feeds: [] })
   for (const raw of [{ state: 'confirmed' }, { state: 'confirmed', feeds: [{ ...feed, userId: 'other' }] }, { state: 'confirmed', feeds: [feed, feed] }, { state: 'confirmed', feeds: [, feed] }]) assert.equal(receipt(raw, visit).state, 'failed')
   assert.deepEqual(receipt({ state: 'failed', code: 'provider_secret_token' }, publish), { state: 'failed', code: 'qzone_rejected' })
+  const annotated = validation.annotateQzoneUnknownReceipt({ state: 'unknown' }, { code: 'qzone_callback_mismatch', httpStatus: 200 })
+  const normalized = receipt(annotated, publish)
+  assert.deepEqual(normalized, { state: 'unknown' })
+  assert.deepEqual(validation.qzoneUnknownReceiptDetails(normalized), { code: 'qzone_callback_mismatch', httpStatus: 200 })
+  const stripped = validation.annotateQzoneUnknownReceipt({ state: 'unknown' }, { code: 'provider_secret_token', httpStatus: 999 })
+  assert.equal(validation.qzoneUnknownReceiptDetails(receipt(stripped, publish)), undefined)
+})
+
+test('unknown qzone receipts forward whitelisted cause, step and httpStatus into diagnostics', async () => {
+  const f = fixture({ provider: { async execute() { return validation.annotateQzoneUnknownReceipt({ state: 'unknown' }, { code: 'qzone_callback_mismatch', httpStatus: 200 }) } } })
+  assert.deepEqual(await f.run(), { state: 'unknown', kind: 'publish', code: 'qzone_outcome_unknown', terminal: true })
+  const [event] = f.diagnostics.filter(row => row.operation === 'qzone' && row.outcome === 'unknown')
+  assert.equal(event.code, 'qzone_outcome_unknown')
+  assert.equal(event.httpStatus, 200)
+  assert.deepEqual(event.details, { field: 'qzone_publish', step: 'response_validation', cause: 'qzone_callback_mismatch', result: 'confirmation_pending' })
 })
 
 test('only current host-authorized human actors can perform qzone operations', async () => {

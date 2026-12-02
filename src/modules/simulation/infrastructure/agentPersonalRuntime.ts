@@ -784,15 +784,20 @@ export function createAgentPersonalRuntime(ports: PersonalPorts) {
       let status: 'confirmed' | 'failed' | 'unknown' = 'failed'
       let result: string | undefined
       let failedReported = false
+      let blockedOutput = false
       const runStartedAt = now()
       try {
         await ensureCurrent()
         started = true
         const response = await coding(id, goal.draft, signal, { mode: work.mode, jobId: goal.id, ensureCurrent })
         await ensureCurrent()
-        if (response && ports.allowsText(response)) {
-          result = text(response.replace(/\s+/gu, ' ').slice(0, 1200), 1200)
-          status = 'confirmed'
+        if (response) {
+          if (ports.allowsText(response)) {
+            result = text(response.replace(/\s+/gu, ' ').slice(0, 1200), 1200)
+            status = 'confirmed'
+          } else {
+            blockedOutput = true
+          }
         }
       } catch (error) {
         if (!current()) return
@@ -805,7 +810,10 @@ export function createAgentPersonalRuntime(ports: PersonalPorts) {
         if (live?.engineering?.status === 'running') settleEngineering(live, status, result)
       })
       if (!failedReported) {
-        try { ports.completed?.('personal_engineering', status === 'confirmed' ? 'succeeded' : status, now() - runStartedAt, work.mode) } catch {}
+        // Reaching the autonomous round or context limit without a conclusion is a bounded stop, not a host outage.
+        const outcome = status === 'confirmed' ? 'succeeded' : blockedOutput ? 'failed' : 'cancelled'
+        const code = status === 'confirmed' ? work.mode : blockedOutput ? 'engineering_output_blocked' : 'engineering_no_result'
+        try { ports.completed?.('personal_engineering', outcome, now() - runStartedAt, code) } catch {}
       }
       if (work.mode === 'investigate') await coding.clearCheckpoint?.(id, goal.id, goal.draft).catch(() => {})
     } }

@@ -982,6 +982,44 @@ test('simSendMessage reports unsupported objects and can unwrap a plain text mes
   assert.match(JSON.stringify(h.sent[0]), /已通过纯文本对象发送/u)
 })
 
+test('simFinishTurn lifts a single message/reply/mention object cleanly while keeping routing checks and rejecting conflicts', async t => {
+  const diagnostics = spy()
+  const h = fixture({ diagnostics, script(_request, index) {
+    if (index === 0) return tools(toolCall('simFinishTurn', {
+      choice: 'chat',
+      messages: [{ message: '引用回复的正文', replyToSeq: 1, atUserIds: ['40000'] }],
+    }))
+    return quiet()
+  } })
+  t.after(() => h.runtime.stop())
+  await h.ingest()
+  await settled(h, 1)
+  assert.equal(h.calls.length, 1)
+  assert.equal(h.sent.length, 1)
+  assert.match(JSON.stringify(h.sent[0]), /引用回复的正文/u)
+  assert.ok(!diagnostics.events.some(row => row.operation === 'simFinishTurn' && row.code === 'tool_schema_invalid'))
+
+  // A conflict with an existing top-level field still fails schema validation with actualShape.
+  const diagnostics2 = spy()
+  const h2 = fixture({ diagnostics: diagnostics2, script(_request, index) {
+    if (index === 0) return tools(toolCall('simFinishTurn', {
+      choice: 'chat',
+      replyToSeq: 1,
+      messages: [{ message: 'PRIVATE-CONFLICT', replyToSeq: 1 }],
+    }))
+    if (index === 1) return tools(toolCall('simFinishTurn', { choice: 'chat', messages: ['改正后的正文'] }))
+    return quiet()
+  } })
+  t.after(() => h2.runtime.stop())
+  await h2.ingest()
+  await settled(h2, 2)
+  const failed = diagnostics2.events.find(row => row.operation === 'simFinishTurn' && row.code === 'tool_schema_invalid')
+  assert.equal(failed.details.actualShape, 'message.replyToSeq')
+  assert.doesNotMatch(JSON.stringify(failed), /PRIVATE-CONFLICT/u)
+  assert.equal(h2.sent.length, 1)
+  assert.match(JSON.stringify(h2.sent[0]), /改正后的正文/u)
+})
+
 test('a quote left over after a confirmed send is removed from a finish-only call', async t => {
   const diagnostics = spy()
   const h = fixture({ diagnostics, script(request, index) {

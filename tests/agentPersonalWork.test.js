@@ -10,6 +10,9 @@ import test from 'node:test'
 import { createAgentBindingDirectory, createAgentRuntime } from '../dist/backend/core/index.js'
 import { createStandaloneAgentToolAuthor } from '../dist/backend/bootstrap/standaloneAgentToolAuthor.js'
 import { resolveStandaloneAgentCodingSnapshot } from '../dist/backend/bootstrap/standaloneAgentCodingWorker.js'
+import { formatQqOwnerAlerts } from '../dist/backend/bootstrap/standaloneQqAlerts.js'
+import { createAgentDiagnostics } from '../dist/backend/modules/runtime/infrastructure/agentDiagnostics.js'
+import { createAgentFailureAlerts } from '../dist/backend/modules/runtime/infrastructure/agentFailureAlerts.js'
 import { createAgentPersonalRuntime } from '../dist/backend/modules/simulation/infrastructure/agentPersonalRuntime.js'
 import { createAgentCoreCapabilities } from '../dist/backend/modules/tools/infrastructure/agentCoreCapabilities.js'
 import { createCommitmentStore } from '../dist/backend/modules/commitments/infrastructure/commitmentStore.js'
@@ -421,4 +424,64 @@ test('coding snapshot resolves the running release and rejects an unrelated sour
   await assert.rejects(resolveStandaloneAgentCodingSnapshot(folder, pathToFileURL(manifest)), /不一致/u)
   await writeFile(path.join(source, 'source-commit'), commit + '\n')
   assert.equal((await resolveStandaloneAgentCodingSnapshot(folder, pathToFileURL(manifest))).baseCommit, commit)
+})
+
+test('personal engineering distinguishes bounded no-result cancellation from blocked output and execution errors', async t => {
+  for (const scenario of ['no-result', 'blocked', 'threw']) {
+    const values = new Map(), rows = [], batches = []
+    let clock = Date.UTC(2026, 10, 22)
+    values.set(personalKey, JSON.stringify({
+      profiles: [{ revision: 1, name: seed.name, aliases: [], introduction: seed.identity, identity: seed.identity, reason: '初始设定', changedAt: clock }],
+      goals: [{
+        id: 'eng-goal-' + scenario, title: '源码调查', draft: '核对模块边界', nextAt: clock, state: 'active',
+        engineering: { mode: 'investigate', status: 'queued' },
+      }],
+      receipts: [], tools: [], publishedTools: [], follows: [],
+      nextReviewAt: clock + 24 * 60 * minute, nextWorkAt: clock + 24 * 60 * minute,
+    }))
+    const alerts = createAgentFailureAlerts({ channel: 'qq', logger: { error() {} },
+      async deliver(batch) { batches.push(batch); return { state: 'confirmed' } } })
+    const diagnostics = createAgentDiagnostics({ sink: { async append(row) { rows.push(row); return true } },
+      logger: { info() {}, warn() {}, error() {} }, onFailure: alerts.report })
+    const runtime = createAgentPersonalRuntime({
+      redis: { async get(key) { return values.get(key) ?? null }, async set(key, value) { values.set(key, value); return 'OK' } },
+      seeds: [seed], now: () => clock, isCurrent: () => true,
+      allowsText: value => scenario !== 'blocked' || !value.includes('BLOCKED_OUTPUT'),
+      targets: async () => [], contact: async () => assert.fail('not a contact'),
+      model: async () => assert.fail('no personal model call expected'),
+      async coding() {
+        if (scenario === 'no-result') return undefined
+        if (scenario === 'blocked') return 'BLOCKED_OUTPUT'
+        throw new Error('PRIVATE_CODING_ERROR')
+      },
+      completed: (operation, outcome, durationMs, code) => diagnostics.emit({ stage: 'runtime', operation, outcome,
+        ...(durationMs === undefined ? {} : { durationMs }), ...(code ? { code } : {}) }),
+      failed: (operation, error, code, details) => diagnostics.emit({ stage: 'runtime', operation, outcome: 'failed',
+        ...(code ? { code } : {}), ...(details ? { details } : {}), error }),
+    })
+    t.after(async () => { runtime.stop(); await diagnostics.flush(); await alerts.close() })
+    await runtime.load()
+    const jobs = [...runtime.dueEngineeringWork()]
+    assert.equal(jobs.length, 1)
+    await jobs[0].run()
+    await diagnostics.flush()
+    await alerts.close()
+    const [event] = rows.filter(row => row.operation === 'personal_engineering')
+    if (scenario === 'no-result') {
+      assert.equal(event.outcome, 'cancelled')
+      assert.equal(event.code, 'engineering_no_result')
+      assert.deepEqual(batches, [])
+    } else if (scenario === 'blocked') {
+      assert.equal(event.outcome, 'failed')
+      assert.equal(event.code, 'engineering_output_blocked')
+      assert.equal(batches.length, 1)
+      assert.match(formatQqOwnerAlerts(batches[0]), /执行自主工程任务[\s\S]*未通过出站内容检查/u)
+    } else {
+      assert.equal(event.outcome, 'failed')
+      assert.equal(event.code, 'engineering_outcome_unknown')
+      assert.equal(batches.length, 1)
+      assert.match(formatQqOwnerAlerts(batches[0]), /执行自主工程任务[\s\S]*执行中断，结果待确认/u)
+      assert.doesNotMatch(formatQqOwnerAlerts(batches[0]), /PRIVATE_CODING_ERROR/u)
+    }
+  }
 })

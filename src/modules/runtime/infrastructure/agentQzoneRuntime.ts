@@ -4,7 +4,7 @@ import type { AgentBindingSnapshot } from '../../../contracts/agentBinding.js'
 import type { AgentDiagnosticDetails } from '../../../contracts/agentDiagnostics.js'
 import type { AgentQzoneAction, AgentQzoneExecution, AgentQzoneGuard, AgentQzoneLedger, AgentQzoneLimits, AgentQzoneProvider, AgentQzoneReceipt, AgentQzoneResult } from '../../../contracts/agentQzone.js'
 import { createAgentDiagnostics, type AgentDiagnostics } from './agentDiagnostics.js'
-import { normalizeAgentQzoneCode, normalizeAgentQzoneLimits, normalizeAgentQzoneReceipt, qzoneData, qzoneReceiptFailureStep, qzoneToken, validateAgentQzoneAccount, validateAgentQzoneAction, validateAgentQzoneBinding, validateAgentQzoneOwnPost, validateAgentQzoneVisit } from '../../tools/infrastructure/agentQzoneValidation.js'
+import { normalizeAgentQzoneCode, normalizeAgentQzoneLimits, normalizeAgentQzoneReceipt, qzoneData, qzoneReceiptFailureStep, qzoneToken, qzoneUnknownReceiptDetails, validateAgentQzoneAccount, validateAgentQzoneAction, validateAgentQzoneBinding, validateAgentQzoneOwnPost, validateAgentQzoneVisit } from '../../tools/infrastructure/agentQzoneValidation.js'
 
 const invalid = () => new Error('qzone_source_unavailable')
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
@@ -206,12 +206,17 @@ export function createAgentQzoneRuntime(options: AgentQzoneRuntimeOptions) {
           return { state: 'unknown', kind, code: 'qzone_settlement_failed', terminal: true }
         }
         if (receipt.state !== 'confirmed') {
+          const unknownDetails = receipt.state === 'unknown' ? qzoneUnknownReceiptDetails(receipt) : undefined
           const code = receipt.state === 'unknown' ? 'qzone_outcome_unknown' : receipt.code
-          const step = qzoneReceiptFailureStep(code)
+          const cause = unknownDetails?.code
+          const step = qzoneReceiptFailureStep(cause ?? code)
+          const nativeCode = receipt.state === 'failed' ? receipt.nativeCode : unknownDetails?.nativeCode
+          const httpStatus = receipt.state === 'failed' ? receipt.httpStatus : unknownDetails?.httpStatus
           emit(code, receipt.state, { field: 'qzone_' + kind, ...(step ? { step } : {}),
-            ...(receipt.state === 'failed' && receipt.nativeCode !== undefined ? { nativeCode: receipt.nativeCode } : {}),
+            ...(cause ? { cause } : {}),
+            ...(nativeCode !== undefined ? { nativeCode } : {}),
             ...(receipt.state === 'unknown' ? { result: 'confirmation_pending' } : {}) },
-          receipt.state === 'failed' ? receipt.httpStatus : undefined)
+          httpStatus)
           return { state: receipt.state, kind, code, terminal: dispatched && !readsFeed || receipt.state === 'unknown' }
         }
         if (readsFeed) {

@@ -2,6 +2,7 @@ import { types } from 'node:util'
 import type { AgentBindingSnapshot, PlatformAccountRef } from '../contracts/agentBinding.js'
 import type { AgentQzoneAction, AgentQzoneFeed, AgentQzoneGuard, AgentQzoneOperation, AgentQzoneOwnPost, AgentQzoneProvider, AgentQzoneReceipt } from '../contracts/agentQzone.js'
 import { withDeliveryGuard } from '../modules/messaging/infrastructure/deliveryScope.js'
+import { annotateQzoneUnknownReceipt } from '../modules/tools/infrastructure/agentQzoneValidation.js'
 
 export type QqQzoneApiAction = 'send_qzone_msg' | 'delete_qzone_msg' | 'get_credentials'
 export interface QqQzoneApiOptions extends AgentQzoneGuard { readonly timeoutMs: number }
@@ -27,9 +28,13 @@ const endpoints = {
 } as const
 const invalid = () => Error('Invalid QQ Qzone request')
 class QzoneFeedOwnerMismatch extends Error {}
+class QzoneResponseError extends Error {
+  constructor(readonly code: 'qzone_callback_mismatch' | 'qzone_json_invalid' | 'qzone_status_ambiguous') { super(code) }
+}
 const failed = (code: string, evidence: { httpStatus?: number; nativeCode?: number } = {}): AgentQzoneReceipt =>
   ({ state: 'failed', code, ...evidence })
-const unknown = (): AgentQzoneReceipt => ({ state: 'unknown' })
+const unknown = (code?: string, evidence: { httpStatus?: number; nativeCode?: number } = {}): AgentQzoneReceipt =>
+  annotateQzoneUnknownReceipt(Object.freeze({ state: 'unknown' as const }), { ...(code ? { code } : {}), ...evidence })
 const platformCode = (input: unknown): input is number =>
   typeof input === 'number' && Number.isInteger(input) && Math.abs(input) <= 2_147_483_647
 const timedOut = (signal: AbortSignal) => signal.reason instanceof DOMException && signal.reason.name === 'TimeoutError'
@@ -117,13 +122,13 @@ function nativeReceipt(input: unknown, selected: AgentQzoneAction): AgentQzoneRe
     const row = envelope(input, selected)
     if (row.status === 'failed' && typeof row.retcode === 'number' && Number.isSafeInteger(row.retcode) && row.retcode !== 0)
       return failed('qzone_native_rejected', platformCode(row.retcode) ? { nativeCode: row.retcode } : undefined)
-    if (row.status !== 'ok' || row.retcode !== 0) return unknown()
+    if (row.status !== 'ok' || row.retcode !== 0) return unknown('qzone_native_rejected', platformCode(row.retcode) ? { nativeCode: row.retcode } : {})
     if (selected.operation.kind === 'publish') {
       const detail = data(row.data, ['tid'])
       return { state: 'confirmed', postId: postId(detail.tid) }
     }
-    return Object.hasOwn(row, 'data') && row.data === null ? { state: 'confirmed' } : unknown()
-  } catch { return unknown() }
+    return Object.hasOwn(row, 'data') && row.data === null ? { state: 'confirmed' } : unknown('qzone_invalid_response')
+  } catch { return unknown('qzone_invalid_response') }
 }
 function credentials(row: Record<string, unknown>): { cookies: string; token: string } {
   const detail = data(row.data, ['cookies', 'token'])
@@ -143,19 +148,23 @@ function ownPost(input: unknown, selected: AgentQzoneAction): boolean {
   } catch { return false }
 }
 function status(row: Record<string, unknown>): 'confirmed' | 'rejected' | 'invalid' {
-  const codes = ['ret', 'code', 'subcode'].filter(key => Object.hasOwn(row, key)).map(key => row[key])
+  const primary = ['ret', 'code'].filter(key => Object.hasOwn(row, key)).map(key => row[key])
+  const sub = Object.hasOwn(row, 'subcode') ? [row.subcode] : []
+  const codes = [...primary, ...sub]
   if (!codes.length || codes.some(value => typeof value !== 'number' || !Number.isSafeInteger(value))) return 'invalid'
   if (codes.every(value => value === 0)) return 'confirmed'
-  return codes.every(value => value !== 0) ? 'rejected' : 'invalid'
+  // Qzone frequently pairs a non-zero primary code/ret with subcode: 0; conflicting primary codes stay invalid.
+  if (primary.length ? primary.every(value => value !== 0) : sub.every(value => value !== 0)) return 'rejected'
+  return 'invalid'
 }
 function jsonBody(body: string, callback = false): Record<string, unknown> {
   let json = body.trim()
   if (callback) {
     const match = /^sharrpCallback\s*\(\s*(\{[\s\S]*\})\s*\)\s*;?$/u.exec(json)
-    if (!match) throw invalid()
+    if (!match) throw new QzoneResponseError('qzone_callback_mismatch')
     json = match[1]!
   }
-  return data(JSON.parse(json))
+  try { return data(JSON.parse(json)) } catch { throw new QzoneResponseError('qzone_json_invalid') }
 }
 function feeds(input: unknown, userId: string): readonly AgentQzoneFeed[] {
   if (!Array.isArray(input) || types.isProxy(input) || Object.getPrototypeOf(input) !== Array.prototype || input.length > 8 ||
@@ -183,16 +192,17 @@ function httpReceipt(body: string, httpStatus: number, op: Extract<AgentQzoneOpe
   const readsFeed = op.kind === 'visit' || op.kind === 'read'
   try {
     const row = jsonBody(body, op.kind === 'comment'), decoded = status(row)
-    if (Object.hasOwn(row, 'messageId') || Object.hasOwn(row, 'message_id')) throw invalid()
+    if (Object.hasOwn(row, 'messageId') || Object.hasOwn(row, 'message_id')) throw new QzoneResponseError('qzone_status_ambiguous')
     if (decoded === 'rejected') {
-      const nativeCode = [row.code, row.ret, row.subcode].find(platformCode)
+      const nativeCode = [row.code, row.ret, row.subcode].find((value): value is number => platformCode(value) && value !== 0)
       return failed('qzone_remote_rejected', { httpStatus, ...(nativeCode === undefined ? {} : { nativeCode }) })
     }
-    if (decoded !== 'confirmed') throw invalid()
+    if (decoded !== 'confirmed') throw new QzoneResponseError('qzone_status_ambiguous')
     if (readsFeed) return { state: 'confirmed', feeds: feeds(row.msglist, op.userId) }
     return { state: 'confirmed' }
   } catch (error) {
-    return readsFeed ? failed(error instanceof QzoneFeedOwnerMismatch ? 'qzone_feed_owner_mismatch' : 'qzone_invalid_feed', { httpStatus }) : unknown()
+    if (readsFeed) return failed(error instanceof QzoneFeedOwnerMismatch ? 'qzone_feed_owner_mismatch' : 'qzone_invalid_feed', { httpStatus })
+    return unknown(error instanceof QzoneResponseError ? error.code : 'qzone_invalid_response', { httpStatus })
   }
 }
 function checkSignal(input: unknown): AbortSignal {
@@ -321,21 +331,22 @@ export function createQqQzoneProvider(options: QqQzoneProviderOptions): AgentQzo
           }), httpSignal)
           if (response.redirected || !response.ok) {
             void response.body?.cancel().catch(() => {})
-            return readsFeed ? failed(response.redirected ? 'qzone_http_redirected' : 'qzone_http_rejected', { httpStatus: response.status }) : unknown()
+            const code = response.redirected ? 'qzone_http_redirected' : 'qzone_http_rejected'
+            return readsFeed ? failed(code, { httpStatus: response.status }) : unknown(code, { httpStatus: response.status })
           }
           body = await boundedBody(response, httpSignal)
         } catch (error) {
-          if (dispatched) return unknown()
           const timeout = timedOut(httpSignal) || error instanceof DOMException && error.name === 'TimeoutError'
-          if (signal.aborted && !timeout) return failed('qzone_cancelled')
+          if (signal.aborted && !timeout) return dispatched ? unknown('qzone_cancelled', response ? { httpStatus: response.status } : {}) : failed('qzone_cancelled')
           const code = response ? timeout ? 'qzone_http_body_timeout' : 'qzone_http_body_failed'
             : timeout ? 'qzone_http_headers_timeout' : 'qzone_http_transport_error'
-          return failed(code, response ? { httpStatus: response.status } : undefined)
+          return dispatched ? unknown(code, response ? { httpStatus: response.status } : {}) : failed(code, response ? { httpStatus: response.status } : undefined)
         }
         if (readsFeed) await ensureCurrent()
         return httpReceipt(body, response.status, op)
       } catch {
-        return dispatched ? unknown() : failed(timedOut(signal) ? 'qzone_provider_timeout' : signal.aborted ? 'qzone_cancelled' : 'qzone_provider_unavailable')
+        const code = timedOut(signal) ? 'qzone_provider_timeout' : signal.aborted ? 'qzone_cancelled' : 'qzone_provider_unavailable'
+        return dispatched ? unknown(code) : failed(code)
       }
       finally { clearTimeout(timer); clearInterval(watch); cancel.abort() }
     },

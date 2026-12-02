@@ -214,6 +214,26 @@ test('QQ Qzone fs comment callback is strict JSON and rejects strings, alternate
   assert.deepEqual(await ret.execute('comment'), { state: 'confirmed' })
 })
 
+test('QQ Qzone treats non-zero primary status with subcode 0 as explicit rejection and tags unknown writes safely', async () => {
+  const { qzoneUnknownReceiptDetails } = await importBilibiliHost('modules/tools/infrastructure/agentQzoneValidation.js')
+  const likeRejected = fixture({ async fetch() { return json({ ret: -3000, subcode: 0, message: 'PRIVATE_QZONE_MSG' }) } })
+  assert.deepEqual(await likeRejected.execute('like'), { state: 'failed', code: 'qzone_remote_rejected', httpStatus: 200, nativeCode: -3000 })
+  const commentRejected = fixture({ async fetch() { return new Response('sharrpCallback({"code":-3000,"subcode":0,"message":"PRIVATE_QZONE_MSG"})') } })
+  assert.deepEqual(await commentRejected.execute('comment'), { state: 'failed', code: 'qzone_remote_rejected', httpStatus: 200, nativeCode: -3000 })
+  for (const [kind, response, expected] of [
+    ['like', () => json({ ret: 0, code: 1 }), { code: 'qzone_status_ambiguous', httpStatus: 200 }],
+    ['like', () => json({ ret: 0, subcode: -5 }), { code: 'qzone_status_ambiguous', httpStatus: 200 }],
+    ['comment', () => new Response('<script>frameElement.callback({"code":0})</script>'), { code: 'qzone_callback_mismatch', httpStatus: 200 }],
+    ['like', () => new Response('<html>PRIVATE_HTML</html>'), { code: 'qzone_json_invalid', httpStatus: 200 }],
+    ['like', () => new Response('PRIVATE_ERR', { status: 302 }), { code: 'qzone_http_rejected', httpStatus: 302 }],
+  ]) {
+    const f = fixture({ async fetch() { return response() } })
+    const result = await f.execute(kind)
+    assert.deepEqual(result, { state: 'unknown' })
+    assert.deepEqual(qzoneUnknownReceiptDetails(result), expected)
+  }
+})
+
 test('QQ Qzone credentials must be a strictly valid envelope and never reach HTTP when invalid', async () => {
   const invalid = [ok({ cookies: '', token: 1 }), ok({ cookies: 'skey=x\r\nInjected: yes', token: 1 }), ok({ cookies: 'safe', token: -1 }),
     ok({ cookies: 'safe', token: 'invalid' }), ok({ cookies: 'safe', token: 2147483648 }), ok({ cookies: 'safe', token: 1 }, { self_id: '999' }),

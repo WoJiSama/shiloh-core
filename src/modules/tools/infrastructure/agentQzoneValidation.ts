@@ -18,6 +18,9 @@ const receiptFailureSteps = new Map(Object.entries({
   qzone_http_body_timeout: 'response_body',
   qzone_http_body_failed: 'response_body',
   qzone_remote_rejected: 'response_validation',
+  qzone_callback_mismatch: 'response_validation',
+  qzone_json_invalid: 'response_validation',
+  qzone_status_ambiguous: 'response_validation',
   qzone_invalid_feed: 'response_validation',
   qzone_feed_owner_mismatch: 'response_validation',
   qzone_invalid_response: 'response_validation',
@@ -26,6 +29,29 @@ const receiptFailureSteps = new Map(Object.entries({
   qzone_provider_unavailable: 'qzone_provider',
 }))
 export const qzoneReceiptFailureStep = (code: string) => receiptFailureSteps.get(code)
+export interface QzoneUnknownReceiptDetails {
+  readonly code?: string
+  readonly httpStatus?: number
+  readonly nativeCode?: number
+}
+const unknownReceiptDetails = new WeakMap<object, Readonly<QzoneUnknownReceiptDetails>>()
+/** Attach validated diagnostic metadata to an unknown receipt without exposing extra fields on the receipt object. */
+export function annotateQzoneUnknownReceipt<T extends AgentQzoneReceipt>(receipt: T, details: QzoneUnknownReceiptDetails): T {
+  const code = typeof details.code === 'string' && receiptFailureSteps.has(details.code) ? details.code : undefined
+  const httpStatus = typeof details.httpStatus === 'number' && Number.isInteger(details.httpStatus) && details.httpStatus >= 100 && details.httpStatus <= 599 ? details.httpStatus : undefined
+  const nativeCode = typeof details.nativeCode === 'number' && Number.isInteger(details.nativeCode) && Math.abs(details.nativeCode) <= 2_147_483_647 ? details.nativeCode : undefined
+  if (code !== undefined || httpStatus !== undefined || nativeCode !== undefined) {
+    unknownReceiptDetails.set(receipt, Object.freeze({
+      ...(code === undefined ? {} : { code }),
+      ...(httpStatus === undefined ? {} : { httpStatus }),
+      ...(nativeCode === undefined ? {} : { nativeCode }),
+    }))
+  }
+  return receipt
+}
+export function qzoneUnknownReceiptDetails(receipt: unknown): Readonly<QzoneUnknownReceiptDetails> | undefined {
+  return receipt && typeof receipt === 'object' ? unknownReceiptDetails.get(receipt) : undefined
+}
 const safeResultCodes = new Set(['qzone_invalid_request', 'qzone_source_unavailable', 'qzone_claim_failed', 'qzone_already_claimed',
   'qzone_disabled', 'qzone_daily_limit', 'qzone_visit_cooldown', 'qzone_claim_conflict', 'qzone_already_unknown', 'qzone_already_confirmed',
   'qzone_already_failed', 'qzone_ledger_unavailable', 'qzone_outcome_unknown', 'qzone_settlement_failed', 'qzone_rejected', 'qzone_invalid_result'])
@@ -125,9 +151,13 @@ export function validateAgentQzoneVisit(input: unknown): Readonly<AgentQzoneVisi
 }
 export function normalizeAgentQzoneReceipt(input: unknown, operation: AgentQzoneOperation): AgentQzoneReceipt {
   const readsFeed = operation.kind === 'visit' || operation.kind === 'read'
+  const inherited = qzoneUnknownReceiptDetails(input)
   try {
     const row = qzoneData(input, ['state', 'postId', 'feeds', 'code', 'httpStatus', 'nativeCode'])
-    if (row.state === 'unknown' && Object.keys(row).length === 1) return Object.freeze({ state: 'unknown' })
+    if (row.state === 'unknown' && Object.keys(row).length === 1) {
+      const result: AgentQzoneReceipt = Object.freeze({ state: 'unknown' })
+      return inherited ? annotateQzoneUnknownReceipt(result, inherited) : result
+    }
     if (row.state === 'failed' && !Object.hasOwn(row, 'postId') && !Object.hasOwn(row, 'feeds') &&
         typeof row.code === 'string' && /^[a-z][a-z0-9_]{0,79}$/u.test(row.code)) {
       if (!receiptFailureSteps.has(row.code)) return Object.freeze({ state: 'failed', code: 'qzone_rejected' })
