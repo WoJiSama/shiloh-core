@@ -148,11 +148,15 @@ export function planStandaloneLegacyControls(options: {
     knowledge.push({ bindingId: binding.id, account: accountId, agentId: binding.agentId, dialogue: false, entries })
   }
   const diceSource = options.dice ? readStandaloneAgentConfigImportFile(options.dice) : undefined
-  const diceReport = { scenes: 0, unmappedScenes: 0, existingScenes: 0, archivedUserRecords: 0, archivedLogReferences: 0 }
+  const diceReport = { scenes: 0, unmappedScenes: 0, existingScenes: 0, mappedScenesWithoutSettings: 0,
+    archivedUserRecords: 0, otherUserKeys: 0, archivedLogReferences: 0 }
   if (diceSource) {
     const source = adminRecord(JSON.parse(diceSource.source))
-    if (source.version !== 1 || !Object.keys(adminRecord(source.users)).every(id => !!qq(id))) throw new Error('旧骰娘数据格式无效')
-    diceReport.archivedUserRecords = Object.keys(adminRecord(source.users)).length
+    if (source.version !== 1 || !source.users || typeof source.users !== 'object' || Array.isArray(source.users) ||
+        !source.groups || typeof source.groups !== 'object' || Array.isArray(source.groups)) throw new Error('旧骰娘数据格式无效')
+    const users = Object.keys(adminRecord(source.users))
+    diceReport.archivedUserRecords = users.length
+    diceReport.otherUserKeys = users.filter(id => !qq(id)).length
     for (const [id, data] of Object.entries(adminRecord(source.groups))) {
       const row = adminRecord(data)
       diceReport.archivedLogReferences += Array.isArray(row.logs) && row.logs.length ? row.logs.length : row.log ? 1 : 0
@@ -168,7 +172,7 @@ export function planStandaloneLegacyControls(options: {
         ...(typeof row.rule === 'string' && /^(?:[0-5]|coc7|nofumble|crit1)$/u.test(row.rule) ? { rule: row.rule } : {}),
         ...(row.system === 'dnd5e' || row.system === 'coc7' ? { system: row.system } : {}),
       }
-      if (!Object.keys(values).length) continue
+      if (!Object.keys(values).length) { diceReport.mappedScenesWithoutSettings++; continue }
       diceScenes.push({ bindingId: binding.id, account: accountId, agentId: binding.agentId, personaId: binding.personaId, ...values })
       diceReport.scenes++
     }

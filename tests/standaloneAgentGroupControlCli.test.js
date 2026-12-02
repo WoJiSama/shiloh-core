@@ -17,6 +17,44 @@ const bot = 19000631, admin = 330631, member = 330632, newcomer = 330633, group 
 const instance = 'group-control-cli'
 const modelKey = 'synthetic-group-control-model-key', token = 'synthetic-group-control-onebot-token'
 
+test('legacy controls preview preserves account scope and treats non-QQ dice records as archive-only', {
+  skip: typeof process.getuid !== 'function' && 'private SQLite files require Unix ownership checks',
+}, async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-legacy-controls-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const load = name => import(pathToFileURL(path.join(release, 'dist/backend/bootstrap', name)).href)
+  const { importStandaloneAgentConfig } = await load('standaloneAgentConfigImport.js')
+  const { planStandaloneLegacyControls } = await load('standaloneAgentLegacyControls.js')
+  const bindings = { version: 1, agents: [{ id: 'daily', personaId: 'default' }],
+    connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: String(bot) }],
+    bindings: [{ connectionId: 'main', kind: 'group', conversationId: String(group), agentId: 'daily' }] }
+  const candidate = path.join(directory, 'candidate.json'), config = path.join(directory, 'agent-config.sqlite')
+  const oldSettings = path.join(directory, 'message.yaml'), oldBindings = path.join(directory, 'agent-bindings.yaml'), dice = path.join(directory, 'state.json')
+  const host = { version: 1, instance, model: { baseUrl: 'http://127.0.0.1:1/v1', name: 'fixture', apiKeyEnv: 'CORE_MODEL_KEY' },
+    connections: [{ id: 'main', url: 'ws://127.0.0.1:1/onebot', accessTokenEnv: 'CORE_ONEBOT_TOKEN' },
+      { id: 'second', url: 'ws://127.0.0.1:2/onebot', accessTokenEnv: 'CORE_SECOND_TOKEN' }] }
+  const source = path.join(directory, 'target.json')
+  const write = (file, value) => writeFile(file, JSON.stringify(value), { mode: 0o600 })
+  await Promise.all([write(source, { host, bindings: { ...bindings, connections: [...bindings.connections,
+    { id: 'second', platform: 'qq', namespace: 'global', accountId: String(bot + 1) }] } }), write(oldBindings, bindings),
+  write(oldSettings, { pluginSettings: { userBlacklist: { enabled: true, users: [member] } } }),
+  write(dice, { version: 1, users: { [member]: { cards: {} }, 'external:user': { cards: {} } },
+    groups: { [group]: { enabled: false, logAiSilent: false, defaultDiceSides: 12 }, 'external:group': { enabled: true } } })])
+  await importStandaloneAgentConfig(source, config, { env: {}, apply: true, signal: new AbortController().signal })
+  const result = planStandaloneLegacyControls({ configPath: config, sourceConfig: oldSettings, sourceBindings: oldBindings,
+    connection: 'main', candidate, dice, env: {} })
+  assert.equal(result.dice.archivedUserRecords, 2)
+  assert.equal(result.dice.otherUserKeys, 1)
+  assert.equal(result.dice.scenes, 1)
+  const projected = JSON.parse(await readFile(candidate, 'utf8')).host
+  assert.deepEqual(projected.userBlacklist.accounts, { [bot]: [String(member)] })
+  assert.equal(projected.chatCommands.diceScenes.length, 1)
+  assert.equal(projected.chatCommands.diceScenes[0].dice, false)
+  assert.equal(projected.chatCommands.diceScenes[0].logAi, true)
+  assert.equal(projected.chatCommands.diceScenes[0].defaultDiceSides, 12)
+  assert.equal(projected.chatCommands.diceScenes[0].account, String(bot))
+})
+
 async function waitFor(predicate, label) {
   const until = Date.now() + 15_000
   while (Date.now() < until) {
