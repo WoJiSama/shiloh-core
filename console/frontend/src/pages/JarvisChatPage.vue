@@ -11,6 +11,7 @@ import {
 } from 'vue'
 import {
   NAlert,
+  NBadge,
   NButton,
   NDrawer,
   NDrawerContent,
@@ -44,6 +45,8 @@ import {
   Unplug,
   X
 } from 'lucide-vue-next'
+import JarvisSettingsPanel from '../components/JarvisSettingsPanel.vue'
+import JarvisVoiceBar from '../components/JarvisVoiceBar.vue'
 import { ApiError } from '../lib/api'
 import { clientId } from '../lib/clientId'
 import { errorText, useOpsResource } from '../lib/operations'
@@ -66,13 +69,19 @@ import {
   type JarvisChatMessageDto,
   type JarvisDevicePairing,
   type JarvisDeviceSummary,
+  type JarvisEvent,
   type JarvisSseFrame,
   type KernelTurnClassification,
   type PendingApprovalSummary
 } from '../lib/jarvisApi'
 import { parseMarkdownBlocks, type MarkdownBlock } from '../lib/jarvisMarkdown'
+import {
+  streamJarvisLiveEvents,
+  type JarvisLiveStreamEvent,
+  type VoiceSessionEvent
+} from '../lib/jarvisPhase5Api'
 
-type DrawerTab = 'approvals' | 'devices' | 'events'
+type DrawerTab = 'approvals' | 'devices' | 'events' | 'settings'
 type ApprovalAction = 'approve' | 'reject'
 type ApprovalPreview = Omit<PendingApprovalSummary, 'argumentsJson'> & { argumentsJson?: string }
 type ApprovalQueueItem = Pick<JarvisApprovalItem, 'id' | 'title' | 'status' | 'riskTier'> & {
@@ -107,6 +116,22 @@ interface TimelineMessage {
   turn?: AssistantTurn
 }
 
+type AssistantMessage = TimelineMessage & { turn: AssistantTurn }
+type EventListItem = Pick<
+  JarvisEvent,
+  'id' | 'category' | 'severity' | 'title' | 'summary' | 'source' | 'occurredAt'
+>
+
+interface VoiceTimeline {
+  transcript: string
+  interrupted: boolean
+  messages?: {
+    user: TimelineMessage
+    assistant: AssistantMessage
+    applyFrame: (frame: JarvisSseFrame) => void
+  }
+}
+
 interface SessionView {
   draft: string
   files: File[]
@@ -127,6 +152,7 @@ interface ApprovalDecision {
 const defaultSession = 'default'
 const maxMessageLength = 32000
 const maxRequestBytes = 2 * 1024 * 1024
+const eventLimit = 50
 const prompts = ['检查服务器状态', '查看 NAS 磁盘', '查看待审批操作']
 const toolStatuses = {
   running: { label: '运行中', type: 'info' },
@@ -173,7 +199,7 @@ const toast = useMessage()
 const sessions = useOpsResource((signal) => fetchJarvisSessions({ signal }), 30000)
 const approvals = useOpsResource((signal) => fetchJarvisApprovals(true, { signal }), 8000)
 const devices = useOpsResource((signal) => fetchJarvisDevices({ signal }), 10000)
-const events = useOpsResource((signal) => fetchJarvisEvents(50, { signal }), 10000)
+const events = useOpsResource((signal) => fetchJarvisEvents(eventLimit, { signal }), 10000)
 
 const sessionViews = reactive(new Map([[defaultSession, createSessionView()]]))
 const activeSessionId = ref(defaultSession)
@@ -199,6 +225,14 @@ const composerError = ref('')
 const composer = ref<InstanceType<typeof NInput> | null>(null)
 const attachmentInput = ref<HTMLInputElement | null>(null)
 const timelineElement = ref<HTMLElement | null>(null)
+let voiceTimeline: VoiceTimeline | undefined
+const voiceListeners = computed(() => {
+  const id = activeSessionId.value
+  return {
+    'voice-event': (event: VoiceSessionEvent) => applyVoiceEvent(id, event),
+    'turn-finished': () => finishVoiceTimeline(id)
+  }
+})
 let followTimeline = true
 let leaving = false
 
@@ -240,9 +274,22 @@ const connectedDevices = computed(() =>
     (device) => revokedDevices.get(device.deviceId) !== device.connectedAt
   )
 )
-const recentEvents = computed(() =>
-  [...(events.data.value ?? [])].sort((a, b) => b.occurredAt - a.occurredAt)
-)
+const liveEventController = new AbortController()
+const liveEvents = shallowRef<EventListItem[]>([])
+const eventSnapshot = shallowRef<EventListItem[]>([])
+const liveStreamDisconnected = ref(false)
+const unreadEvents = ref(0)
+const recentEvents = computed(() => {
+  const history = [...eventSnapshot.value, ...(events.data.value ?? [])]
+  const eventsById = new Map<string, EventListItem>()
+  if (liveStreamDisconnected.value) history.push(...liveEvents.value)
+  else for (const event of liveEvents.value) eventsById.set(event.id, event)
+  for (const event of history.sort((a, b) => b.occurredAt - a.occurredAt)) {
+    if (!eventsById.has(event.id)) eventsById.set(event.id, event)
+  }
+  return [...eventsById.values()].slice(0, eventLimit)
+})
+let approvalsRefreshQueued = false
 const pairingOpen = ref(false)
 const pairingBusy = ref(false)
 const pairingError = ref('')
@@ -308,6 +355,7 @@ async function loadHistory(id: string) {
 
 function selectSession(id: string, isNew = false) {
   const changed = activeSessionId.value !== id
+  if (changed) finishVoiceTimeline(activeSessionId.value, true)
   if (!sessionViews.has(id)) sessionViews.set(id, createSessionView())
   activeSessionId.value = id
   sessionsExpanded.value = false
@@ -332,8 +380,54 @@ watch([drawerOpen, drawerTab], ([open, tab]) => {
   if (!open) return
   if (tab === 'approvals') void approvals.refresh()
   if (tab === 'devices') void devices.refresh()
-  if (tab === 'events') void events.refresh()
+  if (tab === 'events') {
+    unreadEvents.value = 0
+    void events.refresh()
+  }
 })
+
+function isEventListItem(value: unknown): value is EventListItem {
+  if (value === null || typeof value !== 'object') return false
+  const event = value as Partial<EventListItem>
+  return (
+    typeof event.id === 'string' &&
+    Boolean(event.id) &&
+    typeof event.category === 'string' &&
+    (event.severity === 'info' || event.severity === 'warn' || event.severity === 'critical') &&
+    typeof event.title === 'string' &&
+    typeof event.summary === 'string' &&
+    typeof event.source === 'string' &&
+    typeof event.occurredAt === 'number' &&
+    Number.isFinite(new Date(event.occurredAt).getTime())
+  )
+}
+
+function refreshLiveApprovals() {
+  approvalsRefreshQueued = approvals.loading.value
+  if (!approvalsRefreshQueued) void approvals.refresh()
+}
+
+watch(approvals.loading, (loading) => {
+  if (!loading && approvalsRefreshQueued && !leaving) refreshLiveApprovals()
+})
+
+function applyLiveEvent(frame: JarvisLiveStreamEvent) {
+  if (frame.type === 'snapshot' && Array.isArray(frame.data.events)) {
+    eventSnapshot.value = frame.data.events.filter(isEventListItem).slice(0, eventLimit)
+  }
+  if (frame.type !== 'jarvis_event') return
+  const event = frame.data.event ?? frame.data
+  if (!isEventListItem(event) || liveEvents.value.some((item) => item.id === event.id)) return
+  liveEvents.value = [event, ...liveEvents.value].slice(0, eventLimit)
+  if (!drawerOpen.value || drawerTab.value !== 'events') unreadEvents.value += 1
+  if (event.category === 'approval_update') refreshLiveApprovals()
+}
+
+async function connectLiveEvents() {
+  const { signal } = liveEventController
+  await streamJarvisLiveEvents({ onEvent: applyLiveEvent }, { signal }).catch(() => {})
+  if (!signal.aborted) liveStreamDisconnected.value = true
+}
 
 function canReview(item: JarvisApprovalItem) {
   return item.status === 'awaiting_approval' || item.status === 'unknown'
@@ -514,6 +608,150 @@ function saveApproval(turn: AssistantTurn, approval: ApprovalPreview) {
   }
 }
 
+function createAssistantMessage(createdAt: number) {
+  return reactive<AssistantMessage>({
+    id: clientId(),
+    role: 'assistant',
+    name: '贾维斯',
+    createdAt,
+    blocks: [],
+    turn: { reasoning: '', tools: [], approvals: [], status: 'streaming', note: '' }
+  })
+}
+
+function createFrameHandler(view: SessionView, id: string, assistant: AssistantMessage) {
+  const response = assistant.turn
+  let reply = ''
+  return (frame: JarvisSseFrame) => {
+    switch (frame.type) {
+      case 'turn_classified':
+        view.classification = frame.classification
+        break
+      case 'reasoning_delta':
+        response.reasoning += frame.delta
+        break
+      case 'text_delta':
+        reply += frame.delta
+        assistant.blocks = parseMarkdownBlocks(reply)
+        break
+      case 'tool_call_start':
+        response.tools.push({
+          id: frame.callId,
+          name: frame.name,
+          riskTier: frame.riskTier,
+          status: 'running'
+        })
+        break
+      case 'tool_call_result': {
+        const tool = response.tools.find((item) => item.id === frame.callId)
+        if (tool) {
+          tool.status = frame.status
+          tool.output = frame.content
+        } else {
+          response.tools.push({
+            id: frame.callId,
+            name: frame.name,
+            status: frame.status,
+            output: frame.content
+          })
+        }
+        break
+      }
+      case 'approval_required':
+        saveApproval(response, {
+          commitmentId: frame.commitmentId,
+          callId: frame.callId,
+          toolName: frame.toolName,
+          summary: frame.summary
+        })
+        void approvals.refresh()
+        break
+      case 'error':
+        response.note = frame.message
+        break
+      case 'skipped':
+        response.note = frame.reason
+        break
+      case 'turn_complete':
+        response.status =
+          frame.result.status === 'aborted'
+            ? 'stopped'
+            : frame.result.status === 'failed'
+              ? 'failed'
+              : 'finished'
+        response.note ||= frame.result.errorMessage ?? ''
+        if (frame.result.replyText !== reply) {
+          assistant.blocks = parseMarkdownBlocks(frame.result.replyText)
+        }
+        for (const approval of frame.result.pendingApprovals) saveApproval(response, approval)
+        break
+    }
+    if (id === activeSessionId.value) void scrollToLatest()
+  }
+}
+
+function finishAssistantTurn(turn: AssistantTurn, stopped: boolean, incompleteNote: string) {
+  if (turn.status === 'streaming') {
+    turn.status = stopped ? 'stopped' : 'failed'
+    if (turn.status === 'failed') turn.note ||= incompleteNote
+  }
+  for (const tool of turn.tools) {
+    if (tool.status === 'running') tool.status = 'unknown'
+  }
+}
+
+function createVoiceMessages(id: string, transcript: string, createdAt: number) {
+  const view = sessionViews.get(id)!
+  const user = reactive<TimelineMessage>({
+    id: clientId(),
+    role: 'user',
+    name: '你',
+    createdAt,
+    blocks: parseMarkdownBlocks(transcript)
+  })
+  const assistant = createAssistantMessage(createdAt)
+  view.live.push(user, assistant)
+  void scrollToLatest(true)
+  return { user, assistant, applyFrame: createFrameHandler(view, id, assistant) }
+}
+
+function applyVoiceEvent(id: string, event: VoiceSessionEvent) {
+  if (leaving || id !== activeSessionId.value) return
+  const current = (voiceTimeline ??= { transcript: '', interrupted: false })
+  if (event.type === 'asr_final') current.transcript = event.text
+  if (event.type === 'barge_in' || (event.type === 'state_changed' && event.to === 'interrupted')) {
+    current.interrupted = true
+  }
+  if (event.type === 'error') current.messages?.applyFrame(event)
+  if (event.type === 'kernel_event' || event.type === 'turn_complete') {
+    if (event.type === 'turn_complete') current.transcript = event.transcript
+    const messages = (current.messages ??= createVoiceMessages(id, current.transcript, event.at))
+    if (event.type === 'kernel_event') {
+      messages.applyFrame(event.event)
+    } else {
+      messages.user.blocks = parseMarkdownBlocks(event.transcript)
+      messages.applyFrame({ type: 'turn_complete', result: event.result })
+    }
+  }
+}
+
+function finishVoiceTimeline(id: string, interrupted = false) {
+  const current = voiceTimeline
+  if (!current || id !== activeSessionId.value) return
+  voiceTimeline = undefined
+  if (current.messages) {
+    finishAssistantTurn(
+      current.messages.assistant.turn,
+      interrupted || current.interrupted,
+      '语音流已断开，未收到完成回执'
+    )
+  }
+  if (!leaving) {
+    void sessions.refresh()
+    refreshLiveApprovals()
+  }
+}
+
 async function send() {
   const view = session.value
   const id = activeSessionId.value
@@ -529,23 +767,14 @@ async function send() {
   stream.value = { sessionId: id, controller }
   composerError.value = ''
   let turn: AssistantTurn | undefined
-  let reply = ''
   try {
     const attachments = await Promise.all(
       files.map((file) => encodeAttachment(file, controller.signal))
     )
     if (controller.signal.aborted) return
     const time = Date.now()
-    const assistant = reactive<TimelineMessage>({
-      id: clientId(),
-      role: 'assistant',
-      name: '贾维斯',
-      createdAt: time,
-      blocks: [],
-      turn: { reasoning: '', tools: [], approvals: [], status: 'streaming', note: '' }
-    })
-    const response = assistant.turn!
-    turn = response
+    const assistant = createAssistantMessage(time)
+    turn = assistant.turn
     view.live.push(
       {
         id: clientId(),
@@ -561,76 +790,9 @@ async function send() {
     view.files = []
     if (id === activeSessionId.value) void scrollToLatest(true)
 
-    function applyFrame(frame: JarvisSseFrame) {
-      switch (frame.type) {
-        case 'turn_classified':
-          view.classification = frame.classification
-          break
-        case 'reasoning_delta':
-          response.reasoning += frame.delta
-          break
-        case 'text_delta':
-          reply += frame.delta
-          assistant.blocks = parseMarkdownBlocks(reply)
-          break
-        case 'tool_call_start':
-          response.tools.push({
-            id: frame.callId,
-            name: frame.name,
-            riskTier: frame.riskTier,
-            status: 'running'
-          })
-          break
-        case 'tool_call_result': {
-          const tool = response.tools.find((item) => item.id === frame.callId)
-          if (tool) {
-            tool.status = frame.status
-            tool.output = frame.content
-          } else {
-            response.tools.push({
-              id: frame.callId,
-              name: frame.name,
-              status: frame.status,
-              output: frame.content
-            })
-          }
-          break
-        }
-        case 'approval_required':
-          saveApproval(response, {
-            commitmentId: frame.commitmentId,
-            callId: frame.callId,
-            toolName: frame.toolName,
-            summary: frame.summary
-          })
-          void approvals.refresh()
-          break
-        case 'error':
-          response.note = frame.message
-          break
-        case 'skipped':
-          response.note = frame.reason
-          break
-        case 'turn_complete':
-          response.status =
-            frame.result.status === 'aborted'
-              ? 'stopped'
-              : frame.result.status === 'failed'
-                ? 'failed'
-                : 'finished'
-          response.note ||= frame.result.errorMessage ?? ''
-          if (frame.result.replyText !== reply) {
-            assistant.blocks = parseMarkdownBlocks(frame.result.replyText)
-          }
-          for (const approval of frame.result.pendingApprovals) saveApproval(response, approval)
-          break
-      }
-      if (id === activeSessionId.value) void scrollToLatest()
-    }
-
     await streamJarvisChat(
       { sessionId: id, text, ...(attachments.length ? { attachments } : {}) },
-      { onEvent: applyFrame },
+      { onEvent: createFrameHandler(view, id, assistant) },
       { signal: controller.signal }
     )
   } catch (error) {
@@ -646,15 +808,7 @@ async function send() {
       }
     }
   } finally {
-    if (turn) {
-      if (turn.status === 'streaming') {
-        turn.status = controller.signal.aborted ? 'stopped' : 'failed'
-        if (turn.status === 'failed') turn.note ||= '对话流已断开，未收到完成回执'
-      }
-      for (const tool of turn.tools) {
-        if (tool.status === 'running') tool.status = 'unknown'
-      }
-    }
+    if (turn) finishAssistantTurn(turn, controller.signal.aborted, '对话流已断开，未收到完成回执')
     stream.value = undefined
     if (!leaving) {
       void sessions.refresh()
@@ -672,9 +826,13 @@ function handleEnter(event: KeyboardEvent) {
   void send()
 }
 
-onMounted(() => void loadHistory(defaultSession))
+onMounted(() => {
+  void loadHistory(defaultSession)
+  void connectLiveEvents()
+})
 onBeforeUnmount(() => {
   leaving = true
+  liveEventController.abort()
   stream.value?.controller.abort()
   for (const controller of historyControllers.values()) controller.abort()
 })
@@ -697,10 +855,17 @@ onBeforeUnmount(() => {
         <NTag v-if="session.classification?.mode === 'owner_direct'" size="small"
           >Owner Direct</NTag
         >
-        <NButton secondary :aria-expanded="drawerOpen" @click="drawerOpen = !drawerOpen">
-          <template #icon><PanelRight :size="17" /></template>
-          控制面板
-        </NButton>
+        <NBadge :value="unreadEvents" :max="99" type="info">
+          <NButton
+            secondary
+            :aria-expanded="drawerOpen"
+            :aria-label="unreadEvents ? `控制面板，${unreadEvents} 条未读事件` : undefined"
+            @click="drawerOpen = !drawerOpen"
+          >
+            <template #icon><PanelRight :size="17" /></template>
+            控制面板
+          </NButton>
+        </NBadge>
       </div>
     </header>
 
@@ -950,6 +1115,12 @@ onBeforeUnmount(() => {
         </div>
 
         <form class="composer" @submit.prevent="send">
+          <JarvisVoiceBar
+            :key="activeSessionId"
+            :session-id="activeSessionId"
+            :disabled="Boolean(stream) || session.loading"
+            v-on="voiceListeners"
+          />
           <div class="prompts">
             <NButton
               v-for="prompt in prompts"
@@ -1141,8 +1312,11 @@ onBeforeUnmount(() => {
             </div>
           </NTabPane>
 
-          <NTabPane name="events" tab="事件流">
+          <NTabPane name="events" :tab="unreadEvents ? `事件流 (${unreadEvents})` : '事件流'">
             <div class="drawer-list">
+              <NAlert v-if="liveStreamDisconnected" type="info"
+                >实时事件流已断开，事件列表会定时刷新。</NAlert
+              >
               <NAlert v-if="events.error.value" type="warning">{{ events.error.value }}</NAlert>
               <NSpin
                 v-if="events.loading.value && !events.data.value"
@@ -1159,6 +1333,10 @@ onBeforeUnmount(() => {
                 <small class="muted">{{ event.source }} · {{ formatTime(event.occurredAt) }}</small>
               </article>
             </div>
+          </NTabPane>
+
+          <NTabPane name="settings" tab="设置" display-directive="show:lazy">
+            <JarvisSettingsPanel />
           </NTabPane>
         </NTabs>
       </NDrawerContent>

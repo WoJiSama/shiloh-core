@@ -1,0 +1,326 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import test, { type TestContext } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import type { JarvisEventInput } from '../../src/contracts/eventBus.js'
+import type { MobilePushPayload } from '../../src/contracts/mobileCompanion.js'
+import type { UnifiedScopeKey, UnifiedStoragePort } from '../../src/contracts/unifiedStorage.js'
+import { createJarvisEventBus } from '../../src/modules/events/infrastructure/jarvisEventBus.js'
+import { createJarvisOwnerBridge } from '../../src/modules/events/infrastructure/jarvisOwnerBridge.js'
+import { createProactiveScheduler } from '../../src/modules/events/infrastructure/proactiveScheduler.js'
+import { createMobilePushRouter } from '../../src/modules/mobile/infrastructure/mobilePushRouter.js'
+import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+
+const agentId = 'shiloh'
+const ownerUserId = 'owner-qq'
+const webScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: 'web:default' }
+const qqScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'private', scopeId: `qq:${ownerUserId}` }
+const timestamp = Date.UTC(2026, 11, 3, 4)
+const now = () => timestamp
+const alert = {
+  id: 'disk-warning', category: 'ops_metric', severity: 'warn', source: 'server-ops',
+  title: '磁盘空间不足', summary: '备份卷使用率已达 90%。', trustDomain: 'owner', agentId, dedupeKey: 'disk-usage',
+} satisfies JarvisEventInput
+
+function openStorage(t: TestContext): UnifiedStoragePort {
+  const storage = createSqliteUnifiedStorage({ filename: ':memory:', now: timestamp })
+  t.after(() => storage.close())
+  return storage
+}
+
+async function createReminder(storage: UnifiedStoragePort, payloadJson: string, title = '检查备份') {
+  const { record } = await storage.commitments.create({
+    agentId, trustDomain: 'owner', target: webScope, createdBy: ownerUserId,
+    kind: 'reminder', riskTier: 'L1_SAFE_WRITE', title, payloadJson, scheduleAt: timestamp, now: timestamp,
+  })
+  return record
+}
+
+test('Owner events reach QQ and mobile targets and write one Web timeline entry per event', async t => {
+  const storage = openStorage(t)
+  const signal = new AbortController().signal
+  const qqTexts: string[] = []
+  const pushPayloads: MobilePushPayload[] = []
+  const pushRouter = createMobilePushRouter({
+    now,
+    providers: [
+      {
+        channel: 'webhook', targetId: 'owner-phone', async send(payload, options) {
+          assert.equal(options?.signal, signal)
+          pushPayloads.push(payload)
+          return { ok: true }
+        },
+      },
+      { channel: 'webhook', targetId: 'owner-tablet', async send() { return { ok: false } } },
+    ],
+  })
+  const bridge = createJarvisOwnerBridge({
+    storage, agentId, ownerUserId, now, getPushRouter: () => pushRouter,
+    async sendQqOwnerText(text, receivedSignal) {
+      assert.equal(receivedSignal, signal)
+      qqTexts.push(text)
+    },
+  })
+  const { event } = await createJarvisEventBus({ now }).publish({ ...alert, payload: { internal: 'metadata' } })
+  assert.deepEqual(await bridge.deliverOwnerEvent(event, signal), {
+    deliveredChannels: ['webhook:owner-phone', 'qq_owner'], failedChannels: ['webhook:owner-tablet'], recordedInTimeline: true,
+  })
+  assert.deepEqual(await bridge.deliverOwnerEvent(event, signal), {
+    deliveredChannels: ['qq_owner'], failedChannels: [], recordedInTimeline: true,
+  })
+
+  const text = `[警告] ${alert.title}\n${alert.summary}`
+  assert.deepEqual(qqTexts, [text, text])
+  assert.deepEqual(pushPayloads, [{
+    title: alert.title, body: alert.summary, severity: alert.severity, category: alert.category,
+    deepLink: '/#/jarvis', dedupeKey: alert.dedupeKey, occurredAt: timestamp,
+  }])
+  const timeline = await storage.working.listRecentMessages(webScope)
+  assert.deepEqual(timeline.map(entry => [entry.role, entry.text, entry.platformMessageId]), [
+    ['assistant', text, `jarvis-event:${alert.id}`],
+  ])
+})
+
+test('a throwing QQ sender leaves mobile delivery and the Web timeline available', async t => {
+  const storage = openStorage(t)
+  const pushRouter = createMobilePushRouter({ now, providers: [
+    { channel: 'ntfy', targetId: 'owner', async send() { return { ok: true } } },
+  ] })
+  const bridge = createJarvisOwnerBridge({
+    storage, agentId, ownerUserId, now, getPushRouter: () => pushRouter,
+    sendQqOwnerText() { throw new Error('QQ unavailable') },
+  })
+  const { event } = await createJarvisEventBus({ now }).publish({ ...alert, summary: '🌙'.repeat(900) })
+  assert.deepEqual(await bridge.deliverOwnerEvent(event), {
+    deliveredChannels: ['ntfy:owner'], failedChannels: ['qq_owner'], recordedInTimeline: true,
+  })
+  const [entry] = await storage.working.listRecentMessages(webScope)
+  assert.ok(entry)
+  assert.ok(entry.text.length <= 1_200)
+  assert.doesNotMatch(entry.text, /[\uD800-\uDFFF]/u)
+})
+
+test('the scheduler dispatches a quiet-hours event to the Owner at 07:00', async t => {
+  const storage = openStorage(t)
+  let currentTime = Date.UTC(2026, 11, 3, 17, 30) // 01:30 at UTC+8
+  const clock = () => currentTime
+  const wakeAt = Date.UTC(2026, 11, 3, 23)
+  const quietHours = { sleepFrom: 23, sleepTo: 7, timezoneOffsetHours: 8 }
+  const qqTexts: string[] = []
+  const pushPayloads: MobilePushPayload[] = []
+  const pushRouter = createMobilePushRouter({ now: clock, quietHours, providers: [
+    { channel: 'webhook', targetId: 'owner', async send(payload) { pushPayloads.push(payload); return { ok: true } } },
+  ] })
+  const bridge = createJarvisOwnerBridge({
+    storage, agentId, ownerUserId, now: clock, getPushRouter: () => pushRouter,
+    async sendQqOwnerText(text) { qqTexts.push(text); return true },
+  })
+  const eventBus = createJarvisEventBus({
+    storage, now: clock, getQuietHours: () => quietHours,
+    initialRules: [{ id: 'owner-notify', action: 'notify_owner' }],
+    async onNotifyOwner(event) { await bridge.deliverOwnerEvent(event) },
+  })
+  const scheduler = createProactiveScheduler({
+    storage, eventBus, agentId, leaseOwner: 'owner-bridge-test', now: clock, dispatchCommitment: bridge.dispatchScheduledCommitment,
+  })
+
+  const receipt = await eventBus.publish(alert)
+  assert.equal(receipt.deferredForQuietHours, true)
+  const [queued] = await storage.commitments.list({ agentId })
+  assert.ok(queued)
+  assert.equal(queued.scheduleAt, wakeAt)
+  currentTime = wakeAt - 1
+  assert.equal((await scheduler.tick()).claimedCount, 0)
+  assert.deepEqual(qqTexts, [])
+  assert.deepEqual(pushPayloads, [])
+  assert.deepEqual(await storage.working.listRecentMessages(webScope), [])
+
+  currentTime = wakeAt
+  assert.equal((await scheduler.tick()).completedCount, 1)
+  const text = `【日程提醒】${alert.title}\n${alert.summary}`
+  assert.deepEqual(qqTexts, [text])
+  assert.deepEqual(pushPayloads, [{
+    title: alert.title, body: alert.summary, severity: alert.severity, category: alert.category,
+    deepLink: '/#/jarvis', dedupeKey: alert.dedupeKey, occurredAt: receipt.event.occurredAt,
+  }])
+  const timeline = await storage.working.listRecentMessages(webScope)
+  assert.deepEqual(timeline.map(entry => [entry.text, entry.platformMessageId, entry.createdAt]), [
+    [text, `jarvis-commitment:${queued.id}:${wakeAt}`, wakeAt],
+  ])
+  const settled = await storage.commitments.get(queued.id)
+  assert.equal(settled?.status, 'completed')
+  assert.deepEqual(JSON.parse(settled?.resultJson ?? 'null'), {
+    deliveredChannels: ['webhook:owner', 'qq_owner'], failedChannels: [], recordedInTimeline: true,
+  })
+})
+
+test('scheduled reminders accept a note or malformed payload and can complete via Web alone', async t => {
+  const storage = openStorage(t)
+  const bridge = createJarvisOwnerBridge({ storage, agentId, ownerUserId, now, defaultWebSessionId: 'ops' })
+  const reminder = await createReminder(storage, JSON.stringify({ title: '检查备份', note: '确认昨晚的快照。' }), '')
+  const malformed = await createReminder(storage, '{invalid JSON', '检查磁盘')
+  for (const record of [reminder, reminder, { ...reminder, scheduleAt: timestamp + 60_000 }, malformed]) {
+    const outcome = await bridge.dispatchScheduledCommitment(record)
+    assert.equal(outcome.status, 'completed')
+    assert.deepEqual(JSON.parse(outcome.resultJson ?? 'null'), {
+      deliveredChannels: [], failedChannels: [], recordedInTimeline: true,
+    })
+  }
+  const timeline = await storage.working.listRecentMessages({ ...webScope, scopeId: 'web:ops' })
+  assert.deepEqual(timeline.map(entry => [entry.text, entry.platformMessageId]), [
+    ['【日程提醒】检查备份\n确认昨晚的快照。', `jarvis-commitment:${reminder.id}:${timestamp}`],
+    ['【日程提醒】检查备份\n确认昨晚的快照。', `jarvis-commitment:${reminder.id}:${timestamp + 60_000}`],
+    ['【日程提醒】检查磁盘', `jarvis-commitment:${malformed.id}:${timestamp}`],
+  ])
+})
+
+test('commitment outcome reflects the surviving channels when the push router and SQLite fail', async t => {
+  const storage = openStorage(t)
+  const record = await createReminder(storage, '')
+  await storage.close()
+  let qqAvailable = false
+  const bridge = createJarvisOwnerBridge({
+    storage, agentId, ownerUserId, now,
+    getPushRouter() { throw new Error('Push configuration unavailable') },
+    async sendQqOwnerText() { return qqAvailable },
+  })
+  assert.deepEqual(await bridge.dispatchScheduledCommitment(record), { status: 'failed', reason: 'owner_delivery_failed' })
+  qqAvailable = true
+  const outcome = await bridge.dispatchScheduledCommitment(record)
+  assert.equal(outcome.status, 'completed')
+  assert.deepEqual(JSON.parse(outcome.resultJson ?? 'null'), {
+    deliveredChannels: ['qq_owner'], failedChannels: ['mobile_push'], recordedInTimeline: false,
+  })
+})
+
+test('QQ mirroring deduplicates private turns and exposes searchable episodes to Owner Web', async t => {
+  const storage = openStorage(t)
+  let enabled = true
+  const bridge = createJarvisOwnerBridge({ storage, agentId, ownerUserId, now, isQqMemorySyncEnabled: () => enabled })
+  const userTurn = {
+    role: 'user', text: '  蓝鲸计划移到周五。  ', senderName: '主人', platformMessageId: 'qq-1', createdAt: timestamp - 1,
+  } as const
+  assert.deepEqual(await bridge.mirrorQqOwnerMessage(userTurn), { mirrored: true })
+  assert.deepEqual(await bridge.mirrorQqOwnerMessage({ ...userTurn, text: '重复投递' }), { mirrored: true })
+  assert.deepEqual(await bridge.mirrorQqOwnerMessage({
+    role: 'assistant', text: '好'.repeat(8_100), platformMessageId: 'qq-2',
+  }), { mirrored: true })
+  assert.deepEqual(await bridge.mirrorQqOwnerMessage({ role: 'user', text: '\n  ' }), { mirrored: false })
+
+  const recent = await bridge.getRecentQqOwnerContext()
+  assert.deepEqual(recent, await storage.working.listRecentMessages(qqScope))
+  assert.deepEqual(recent.map(entry => [entry.role, entry.senderId, entry.senderName, entry.platformMessageId, entry.createdAt]), [
+    ['user', ownerUserId, '主人', 'qq-1', timestamp - 1],
+    ['assistant', agentId, 'Jarvis', 'qq-2', timestamp],
+  ])
+  assert.equal(recent[0]?.text, '蓝鲸计划移到周五。')
+  assert.equal(recent[1]?.text.length, 8_000)
+  assert.deepEqual(await bridge.getRecentQqOwnerContext(1), recent.slice(-1))
+
+  const episodes = await storage.longTerm.listEntries({ viewerScope: webScope, kinds: ['episode'] })
+  assert.equal(episodes.length, 2)
+  assert.ok(episodes.every(entry => entry.scope.scopeId === qqScope.scopeId && !entry.portable && entry.content.length <= 1_200))
+  const queryText = '蓝鲸计划'
+  const hits = await storage.longTerm.hybridSearch({ viewerScope: webScope, queryText })
+  assert.deepEqual(hits.map(hit => hit.entry.provenance.messageId), [recent[0]?.id])
+  const publicScope: UnifiedScopeKey = { trustDomain: 'public', agentId, scopeKind: 'private', scopeId: qqScope.scopeId }
+  assert.deepEqual(await storage.longTerm.hybridSearch({ viewerScope: publicScope, queryText, includePortableCrossScope: true }), [])
+
+  enabled = false
+  assert.deepEqual(await bridge.mirrorQqOwnerMessage({ role: 'user', text: '同步已关闭' }), { mirrored: false })
+  assert.deepEqual(await bridge.getRecentQqOwnerContext(), [])
+  assert.deepEqual(await storage.working.listRecentMessages(qqScope), recent)
+})
+
+test('QQ mirroring handles storage failures and repairs a missing episode on retry', async t => {
+  const storage = openStorage(t)
+  let failUpsert = true
+  const bridge = createJarvisOwnerBridge({
+    storage: { ...storage, longTerm: { ...storage.longTerm, async upsertEntry(input) {
+      if (failUpsert) throw new Error('Episode storage unavailable')
+      return storage.longTerm.upsertEntry(input)
+    } } },
+    agentId, ownerUserId, now,
+  })
+  const turn = { role: 'user', text: '下一次备份在周五。', platformMessageId: 'qq-retry' } as const
+  assert.deepEqual(await bridge.mirrorQqOwnerMessage(turn), { mirrored: false })
+  failUpsert = false
+  assert.deepEqual(await bridge.mirrorQqOwnerMessage(turn), { mirrored: true })
+  assert.equal((await bridge.getRecentQqOwnerContext()).length, 1)
+  assert.equal((await storage.longTerm.listEntries({ viewerScope: webScope, kinds: ['episode'] })).length, 1)
+
+  await storage.close()
+  assert.deepEqual(await bridge.mirrorQqOwnerMessage(turn), { mirrored: false })
+  assert.deepEqual(await bridge.getRecentQqOwnerContext(), [])
+})
+
+const installer = fileURLToPath(new URL('../../../scripts/install-local-ops-node.mjs', import.meta.url))
+const installerOptions = { url: 'wss://jarvis.example.test/device', 'device-id': 'nas-prod', 'token-env': 'OPS_PAIR_TOKEN' }
+const installerSecret = 'fixture-token-value'
+
+function runInstaller(...args: string[]) {
+  return spawnSync(process.execPath, [installer, ...args], {
+    encoding: 'utf8', timeout: 5_000, env: { ...process.env, OPS_PAIR_TOKEN: installerSecret },
+  })
+}
+
+function asFlags(options: Record<string, string>): string[] {
+  return Object.entries(options).flatMap(([flag, value]) => [`--${flag}`, value])
+}
+
+test('local ops installer prints help and pairing steps', () => {
+  const help = runInstaller('--help')
+  assert.equal(help.status, 0, help.stderr)
+  assert.match(help.stdout, /Usage[\s\S]*--render-systemd/u)
+  const pairing = runInstaller(...asFlags(installerOptions))
+  assert.equal(pairing.status, 0, pairing.stderr)
+  assert.match(pairing.stdout, /^\[Unit\]/u)
+  assert.match(pairing.stderr, /pair device nas-prod with platform linux_server/u)
+  assert.match(pairing.stderr, /OPS_PAIR_TOKEN=<pairing code>/u)
+  assert.doesNotMatch(pairing.stderr, new RegExp(installerSecret, 'u'))
+})
+
+test('local ops installer renders a hardened systemd unit with an environment file', () => {
+  const rendered = runInstaller('--render-systemd', ...asFlags({
+    ...installerOptions, platform: 'nas', 'node-bin': '/usr/local/bin/node', 'release-dir': '/opt/shiloh/current',
+    'allowed-units': 'nginx.service,backup@nightly.service', 'allowed-containers': 'jellyfin,redis-cache',
+    'backup-dirs': '/srv/backups,/mnt/nas/snapshots',
+  }))
+  assert.equal(rendered.status, 0, rendered.stderr)
+  assert.equal(rendered.stderr, '')
+  assert.match(rendered.stdout, /^EnvironmentFile=\/etc\/bl-chat-server-ops\.env$/mu)
+  assert.match(rendered.stdout, /^User=bl-chat-server-ops$/mu)
+  assert.match(rendered.stdout, /^NoNewPrivileges=true$/mu)
+  assert.match(rendered.stdout, /^ProtectSystem=strict$/mu)
+  assert.match(rendered.stdout, /^Restart=always$/mu)
+  assert.match(rendered.stdout, /^WantedBy=multi-user\.target$/mu)
+  assert.ok(rendered.stdout.split('\n').includes(`ExecStart=/usr/local/bin/node /opt/shiloh/current/scripts/run-server-ops-node.mjs ${[
+    '--url wss://jarvis.example.test/device', '--device-id nas-prod', '--token-env OPS_PAIR_TOKEN', '--platform nas',
+    '--allowed-units nginx.service,backup@nightly.service', '--allowed-containers jellyfin,redis-cache',
+    '--backup-dirs /srv/backups,/mnt/nas/snapshots',
+  ].join(' ')}`))
+  assert.doesNotMatch(rendered.stdout, new RegExp(installerSecret, 'u'))
+})
+
+test('local ops installer rejects unsafe values and unexpected flags before rendering', () => {
+  const invalid: ReadonlyArray<readonly [string, string]> = [
+    ['allowed-units', 'nginx.service\nUser=root'], ['allowed-units', 'nginx.service"'],
+    ['device-id', 'nas-prod\n'], ['device-id', 'nas-prod$OTHER'],
+    ['token-env', 'OPS_TOKEN\n'], ['token-env', '1TOKEN'], ['token-env', 'OPS_TOKEN;OTHER'],
+    ['allowed-containers', 'jellyfin,,redis'], ['backup-dirs', '/tmp/../srv/backups'],
+    ['node-bin', '/usr/bin/%n'], ['release-dir', '/opt/shiloh\\release'],
+    ['url', 'wss://jarvis.example.test/device?token=other'], ['platform', 'windows_pc'],
+  ]
+  for (const [name, value] of invalid) {
+    const result = runInstaller('--render-systemd', ...asFlags({ ...installerOptions, [name]: value }))
+    assert.equal(result.status, 1, name)
+    assert.equal(result.stdout, '', name)
+    assert.match(result.stderr, new RegExp(`--${name}\\b`, 'u'))
+  }
+  for (const flags of [['--unknown'], ['--device-id', 'duplicate']]) {
+    const result = runInstaller('--render-systemd', ...asFlags(installerOptions), ...flags)
+    assert.equal(result.status, 1)
+    assert.equal(result.stdout, '')
+  }
+})

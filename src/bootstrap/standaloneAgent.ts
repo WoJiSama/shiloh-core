@@ -693,7 +693,44 @@ return 1`
         onApiFailure: (action, outcome, code, details) => diagnostics.emit({ stage: 'host', operation: `onebot.${action}`, outcome, code, details }),
       })
       if (alertOwner) qqAlertAdapter = adapter
-      return adapter
+      const ownerMasterId = config.bilibiliQuality.masters[0] ? String(config.bilibiliQuality.masters[0]) : undefined
+      if (!ownerMasterId) return adapter
+      const rawStart = adapter.start
+      const rawSend = adapter.actions.send
+      return {
+        ...adapter,
+        start(accept) {
+          return rawStart(async event => {
+            if (event.kind === 'message' && event.message.conversation.kind === 'private' && event.message.sender.id === ownerMasterId) {
+              void jarvisRuntime?.ownerBridge.mirrorQqOwnerMessage({
+                role: 'user',
+                text: event.message.text,
+                ...(event.message.senderName ? { senderName: event.message.senderName } : {}),
+                ...(event.message.messageId ? { platformMessageId: event.message.messageId } : {}),
+                createdAt: event.message.occurredAt,
+              })
+            }
+            return accept(event)
+          })
+        },
+        actions: {
+          ...adapter.actions,
+          async send(action, guard) {
+            const receipt = await rawSend(action, guard)
+            if (receipt.state === 'sent' && action.target.kind === 'private' && action.target.id === ownerMasterId) {
+              const replyText = action.parts.filter(part => part.kind === 'text').map(part => part.text).join('').trim()
+              if (replyText) {
+                void jarvisRuntime?.ownerBridge.mirrorQqOwnerMessage({
+                  role: 'assistant',
+                  text: replyText,
+                  ...(receipt.messageId ? { platformMessageId: receipt.messageId } : {}),
+                })
+              }
+            }
+            return receipt
+          },
+        },
+      }
     })
     const dingTalkReplyPolicies = await openStandaloneDingTalkReplyPolicies({ storage: storage.storage,
       connections: config.dingtalkConnections, privateChatEnabled: config.privateChatEnabled, allowsText: allowsSecretText,
@@ -1376,10 +1413,12 @@ return 1`
         services: () => services, configState: persistence.state }))
       const jarvisAgentId = config.workspaceAgents[0]?.id ?? config.instance ?? 'shiloh'
       const jarvisOwnerId = String(config.bilibiliQuality.masters[0] ?? 'owner')
+      const webSearchTool = builtInTools.find(tool => tool.name === 'searchInformationTool')
       jarvisRuntime = createStandaloneJarvisRuntime({
         dataDir: config.dataDir,
         agentId: jarvisAgentId,
         ownerUserId: jarvisOwnerId,
+        env: process.env,
         resolveChatBackend: () => {
           const rawKey = config.execution.chatAiConfig?.chatApiKey
           const apiKey = Array.isArray(rawKey) ? rawKey.find(k => typeof k === 'string' && k.trim()) : rawKey
@@ -1390,6 +1429,43 @@ return 1`
           }
         },
         fetch: (url, init) => providerFetch(url, { ...init, redirect: 'error' }),
+        ...(qqAlertAdapter?.sendOwnerAlert ? {
+          sendQqOwnerText: async (text, signal) => {
+            if (!qqAlertAdapter?.sendOwnerAlert || !allowsSecretText(text)) return false
+            const combined = signal ? AbortSignal.any([executionSignal, signal]) : executionSignal
+            const receipt = await qqAlertAdapter.sendOwnerAlert(text, {
+              signal: combined,
+              isCurrent: () => !combined.aborted && storage?.isCurrent() === true && config.isConfigCurrent(),
+            })
+            return receipt.state === 'sent'
+          },
+        } : {}),
+        ...(webSearchTool ? {
+          webSearch: async (query, signal) => {
+            const combined = AbortSignal.any([executionSignal, signal])
+            const ownerBinding: AgentBindingSnapshot = {
+              source: 'configured',
+              id: `jarvis-web:${jarvisAgentId}`,
+              revision: config.sourceSnapshot.revision,
+              agentId: jarvisAgentId,
+              personaId: 'default',
+              connectionId: 'jarvis-web',
+              target: {
+                account: { platform: 'web', namespace: 'owner', id: jarvisAgentId },
+                kind: 'private',
+                id: jarvisOwnerId,
+              },
+            }
+            const result = await webSearchTool.execute({ query }, {
+              binding: ownerBinding,
+              actor: { kind: 'user', user: { platform: 'web', namespace: 'owner', id: jarvisOwnerId } },
+              signal: combined,
+              isCurrent: () => !combined.aborted && storage?.isCurrent() === true && config.isConfigCurrent(),
+              ensureCurrent: async () => { if (combined.aborted || storage?.isCurrent() !== true || !config.isConfigCurrent()) throw new Error('搜索授权已失效') },
+            })
+            return result.content
+          },
+        } : {}),
       })
       services.push(...jarvisRuntime.services)
       jarvisRuntime.start()
@@ -1399,6 +1475,7 @@ return 1`
         allowsResponse: body => allowsSecretText(typeof body === 'string' ? body : Buffer.from(body).toString('utf8')),
         onRequestFailure: (httpStatus, code) => diagnostics.emit({ stage: 'host', operation: 'console_request',
           outcome: code === 'commit_outcome_unknown' ? 'unknown' : 'failed', httpStatus, code }) })
+      jarvisRuntime.wsDeviceServer.attachToHttpServer(consoleHost.server)
       startupStep = 'start_console'
       await consoleHost.listen()
       diagnostics.emit({ stage: 'host', operation: 'console_start', outcome: 'succeeded' })

@@ -238,3 +238,12 @@ export {
   createMobilePushRouter, createWebhookPushProvider,
   type MobilePushRouter, type MobilePushRouterOptions,
 } from '../modules/mobile/infrastructure/mobilePushRouter.js'
+
+// Phase 5 Jarvis Live Operations: Built-in Core Tools, Owner Proactive Bridge & Live Settings Contracts
+export type {
+  JarvisLiveStreamEvent, JarvisOwnerBridgeDeliveryReport, JarvisPersonaExtensionSettings,
+  JarvisPushChannelSettings, JarvisQuietHoursSettings, JarvisSettingsData, JarvisSettingsSnapshot,
+  JarvisSettingsStore, JarvisVoiceSettings,
+} from '../contracts/jarvisSettings.js'
+export { createJarvisBuiltinTools, type JarvisBuiltinToolsOptions } from '../modules/kernel/infrastructure/jarvisBuiltinTools.js'
+export { createJarvisOwnerBridge, type JarvisOwnerBridge, type JarvisOwnerBridgeOptions } from '../modules/events/infrastructure/jarvisOwnerBridge.js'

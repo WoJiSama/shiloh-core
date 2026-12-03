@@ -1,0 +1,170 @@
+import type { JarvisEvent, JarvisEventSeverity } from '../../../contracts/eventBus.js'
+import type { JarvisOwnerBridgeDeliveryReport } from '../../../contracts/jarvisSettings.js'
+import type { MobilePushPayload } from '../../../contracts/mobileCompanion.js'
+import type { CommitmentRecord, UnifiedScopeKey, UnifiedStoragePort, WorkingMessageRecord } from '../../../contracts/unifiedStorage.js'
+import type { MobilePushRouter } from '../../mobile/infrastructure/mobilePushRouter.js'
+import type { CommitmentDispatchOutcome } from './proactiveScheduler.js'
+
+export interface JarvisOwnerBridgeOptions {
+  readonly storage: UnifiedStoragePort
+  readonly agentId: string
+  readonly ownerUserId: string
+  readonly defaultWebSessionId?: string
+  readonly sendQqOwnerText?: (text: string, signal?: AbortSignal) => Promise<boolean | void>
+  readonly getPushRouter?: () => MobilePushRouter | undefined
+  readonly isQqMemorySyncEnabled?: () => boolean
+  readonly now?: () => number
+}
+
+export interface JarvisOwnerBridge {
+  deliverOwnerEvent(event: JarvisEvent, signal?: AbortSignal): Promise<JarvisOwnerBridgeDeliveryReport>
+  dispatchScheduledCommitment(record: CommitmentRecord, signal?: AbortSignal): Promise<CommitmentDispatchOutcome>
+  mirrorQqOwnerMessage(input: {
+    readonly role: 'user' | 'assistant'
+    readonly text: string
+    readonly senderName?: string
+    readonly platformMessageId?: string
+    readonly createdAt?: number
+  }): Promise<{ readonly mirrored: boolean }>
+  getRecentQqOwnerContext(limit?: number): Promise<readonly WorkingMessageRecord[]>
+}
+
+const severityLabels: Readonly<Record<JarvisEventSeverity, string>> = { info: '信息', warn: '警告', critical: '紧急' }
+const notificationLimit = 1_200
+const deepLink = '/#/jarvis'
+
+function clipText(text: string, limit: number): string {
+  return text.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, '')
+}
+
+function cleanTitle(value: unknown): string {
+  return typeof value === 'string' ? value.trim().replace(/\s+/gu, ' ') : ''
+}
+
+function notificationText(heading: string, body: string): string {
+  return clipText(body ? `${heading}\n${body}` : heading, notificationLimit)
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
+function parsePayload(payloadJson: string): Record<string, unknown> | undefined {
+  try { return asRecord(JSON.parse(payloadJson)) } catch { return undefined }
+}
+
+export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): JarvisOwnerBridge {
+  const {
+    storage, agentId, ownerUserId, defaultWebSessionId = 'default', sendQqOwnerText,
+    getPushRouter, isQqMemorySyncEnabled, now = Date.now,
+  } = options
+  const webScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: `web:${defaultWebSessionId}` }
+  const qqScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'private', scopeId: `qq:${ownerUserId}` }
+
+  async function deliver(text: string, payload: MobilePushPayload, platformMessageId: string, signal?: AbortSignal): Promise<JarvisOwnerBridgeDeliveryReport> {
+    const [push, qq, timeline] = await Promise.allSettled([
+      Promise.resolve().then(() => getPushRouter?.()?.send(payload, signal === undefined ? {} : { signal })),
+      Promise.resolve().then(() => sendQqOwnerText?.(text, signal)),
+      Promise.resolve().then(() => storage.working.appendMessage({
+        scope: webScope, senderId: agentId, senderName: 'Jarvis', role: 'assistant', text, platformMessageId, createdAt: now(),
+      })),
+    ])
+
+    const deliveredChannels: string[] = []
+    const failedChannels: string[] = []
+    if (push.status === 'rejected') {
+      failedChannels.push('mobile_push')
+    } else {
+      for (const receipt of push.value ?? []) {
+        if (receipt.deduplicated || receipt.deferredForQuietHours) continue
+        const channels = receipt.delivered ? deliveredChannels : failedChannels
+        channels.push(`${receipt.channel}:${receipt.targetId}`)
+      }
+    }
+    if (sendQqOwnerText) {
+      const channels = qq.status === 'fulfilled' && qq.value !== false ? deliveredChannels : failedChannels
+      channels.push('qq_owner')
+    }
+    return { deliveredChannels, failedChannels, recordedInTimeline: timeline.status === 'fulfilled' }
+  }
+
+  return {
+    async deliverOwnerEvent(event, signal) {
+      if (event.agentId !== agentId) return { deliveredChannels: [], failedChannels: [], recordedInTimeline: false }
+
+      const title = cleanTitle(event.title) || 'Jarvis 通知'
+      const text = notificationText(`[${severityLabels[event.severity]}] ${title}`, event.summary.trim())
+      return deliver(text, {
+        title: event.title, body: event.summary, severity: event.severity, category: event.category, deepLink,
+        ...(event.dedupeKey ? { dedupeKey: event.dedupeKey } : {}), occurredAt: event.occurredAt,
+      }, `jarvis-event:${event.id}`, signal)
+    },
+
+    async dispatchScheduledCommitment(record, signal) {
+      if (record.agentId !== agentId || record.target.agentId !== agentId) {
+        return { status: 'failed', reason: 'owner_delivery_failed' }
+      }
+
+      const payload = parsePayload(record.payloadJson)
+      const event = asRecord(payload?.event)
+      const title = cleanTitle(record.title) || cleanTitle(payload?.title) || cleanTitle(event?.title) || '待办事项'
+      const summary = typeof event?.summary === 'string' ? event.summary.trim() : ''
+      const note = summary || (typeof payload?.note === 'string' ? payload.note.trim() : '')
+      const heading = `【日程提醒】${title}`
+      const severity = event?.severity === 'warn' || event?.severity === 'critical' ? event.severity : 'info'
+      const category = typeof event?.category === 'string' ? event.category : 'schedule'
+      const occurredAt = typeof event?.occurredAt === 'number' && Number.isInteger(event.occurredAt) ? event.occurredAt : record.scheduleAt
+      const dedupeKey = typeof event?.dedupeKey === 'string' && event.dedupeKey.trim() ? event.dedupeKey : undefined
+      const report = await deliver(notificationText(heading, note), {
+        title: clipText(title, 160), body: clipText(note || heading, 2_000), severity, category, deepLink, occurredAt,
+        ...(dedupeKey === undefined ? {} : { dedupeKey }),
+      }, `jarvis-commitment:${record.id}:${record.scheduleAt}`, signal)
+      return report.recordedInTimeline || report.deliveredChannels.length > 0
+        ? { status: 'completed', resultJson: JSON.stringify(report) }
+        : { status: 'failed', reason: 'owner_delivery_failed' }
+    },
+
+    async mirrorQqOwnerMessage(input) {
+      try {
+        if (isQqMemorySyncEnabled?.() === false) return { mirrored: false }
+        const text = clipText(input.text.trim(), 8_000)
+        if (!text) return { mirrored: false }
+
+        const isUser = input.role === 'user'
+        const { record, inserted } = await storage.working.appendMessage({
+          scope: qqScope, senderId: isUser ? ownerUserId : agentId,
+          senderName: input.senderName?.trim() || (isUser ? 'Owner' : 'Jarvis'), role: input.role, text,
+          ...(input.platformMessageId === undefined ? {} : { platformMessageId: input.platformMessageId }),
+          createdAt: input.createdAt ?? now(),
+        })
+
+        // Use the stored message so a retry can repair a missing episode without changing the original turn.
+        const episodeId = `qq-owner-message:${record.id}`
+        if (record.recalledAt === null && (inserted || await storage.longTerm.getEntry(episodeId) === null)) {
+          await storage.longTerm.upsertEntry({
+            id: episodeId, scope: qqScope, kind: 'episode', subjectId: ownerUserId,
+            content: clipText(record.text, notificationLimit), epistemic: 'reported', portable: false,
+            provenance: {
+              sourceScopeKey: record.scopeKey, authorId: record.senderId, messageId: record.id, occurredAt: record.createdAt,
+            },
+            tags: ['qq-owner', record.role], now: record.createdAt,
+          })
+        }
+        return { mirrored: true }
+      } catch {
+        return { mirrored: false }
+      }
+    },
+
+    async getRecentQqOwnerContext(limit = 30) {
+      try {
+        if (isQqMemorySyncEnabled?.() === false) return []
+        return await storage.working.listRecentMessages(qqScope, { limit })
+      } catch {
+        return []
+      }
+    },
+  }
+}

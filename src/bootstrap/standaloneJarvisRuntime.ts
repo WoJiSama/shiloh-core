@@ -4,23 +4,36 @@ import type { AgentConsoleService } from '../contracts/agentConsole.js'
 import type { AgentKernel, StreamingModelProvider } from '../contracts/agentKernel.js'
 import type { DeviceNodeGateway } from '../contracts/deviceGateway.js'
 import type { JarvisEventBus } from '../contracts/eventBus.js'
+import type { JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore } from '../contracts/jarvisSettings.js'
+import type { MobilePushProvider } from '../contracts/mobileCompanion.js'
 import type { UnifiedStoragePort } from '../contracts/unifiedStorage.js'
+import type { StreamingAsrProvider, StreamingTtsProvider, VoiceSessionController } from '../contracts/voiceSession.js'
 import {
   createAgentKernel,
   createDeviceNodeGateway,
+  createJarvisBuiltinTools,
   createJarvisEventBus,
+  createJarvisOwnerBridge,
   createMobilePushRouter,
   createOpenAiStreamingProvider,
+  createOpenAiVoiceProviders,
+  createPersonaExtensionPipeline,
   createProactiveScheduler,
+  createRhythmPersonaExtension,
   createVoiceSessionController,
+  createWebhookPushProvider,
+  type JarvisOwnerBridge,
   type MobilePushRouter,
   type ProactiveScheduler,
-  type VoiceSessionController,
 } from '../core/index.js'
+import { createWsDeviceServer, type WsDeviceServer } from '../modules/devices/infrastructure/wsDeviceServer.js'
 import { resolveChatCompletionUrl } from '../modules/models/domain/chatCompletionUrl.js'
+import { createFileJarvisSettingsStore, DEFAULT_JARVIS_SETTINGS } from '../modules/storage/infrastructure/jarvisSettingsStore.js'
 import { createSqliteUnifiedStorage } from '../modules/storage/infrastructure/sqliteUnifiedStorage.js'
+import { createStandaloneJarvisEventStreamService } from './standaloneAgentConsoleEvents.js'
 import { createStandaloneJarvisConsoleServices } from './standaloneAgentConsoleJarvis.js'
 import { createStandalonePhase4ConsoleServices } from './standaloneAgentConsolePhase4.js'
+import { createStandaloneJarvisSettingsServices } from './standaloneAgentConsoleSettings.js'
 
 export interface StandaloneJarvisBackendConfig {
   readonly apiUrl?: string | undefined
@@ -35,17 +48,25 @@ export interface StandaloneJarvisRuntimeOptions {
   readonly baseSystemPrompt?: string
   readonly resolveChatBackend: () => StandaloneJarvisBackendConfig
   readonly fetch: typeof fetch
+  readonly env?: Readonly<Record<string, string | undefined>>
+  readonly sendQqOwnerText?: (text: string, signal?: AbortSignal) => Promise<boolean | void>
+  readonly webSearch?: (query: string, signal: AbortSignal) => Promise<string>
+  readonly wsDevicePath?: string
   readonly now?: () => number
 }
 
 export interface StandaloneJarvisRuntime {
   readonly storage: UnifiedStoragePort
+  readonly settingsStore: JarvisSettingsStore
   readonly deviceGateway: DeviceNodeGateway
+  readonly wsDeviceServer: WsDeviceServer
   readonly eventBus: JarvisEventBus
+  readonly ownerBridge: JarvisOwnerBridge
   readonly kernel: AgentKernel
   readonly scheduler: ProactiveScheduler
   readonly voiceController: VoiceSessionController
-  readonly pushRouter: MobilePushRouter
+  readonly getPushRouter: () => MobilePushRouter
+  readonly getSettings: () => JarvisSettingsSnapshot
   readonly services: readonly AgentConsoleService[]
   start(): void
   close(): Promise<void>
@@ -54,16 +75,111 @@ export interface StandaloneJarvisRuntime {
 const DEFAULT_JARVIS_PROMPT = [
   '你是希洛（Jarvis 模式），主人的专属个人管家与技术协作伙伴。',
   '在主人私域对话中保持自然、简洁、可靠；办正事、查询设备与执行任务时直接高效，不掺杂无意义寒暄。',
-  '涉及 L2 高危设备操作前务必等待主人明确审批。',
+  '你可以使用内置工具查询时间、读写长期记忆、安排定时/周期提醒、搜索资料并操控已配对设备；涉及 L2 高危设备操作前务必等待主人明确审批。',
 ].join('\n')
+
+function deriveOpenAiBaseUrl(apiUrl: string): string {
+  const trimmed = apiUrl.trim().replace(/\/+$/u, '')
+  if (/\/chat\/completions$/iu.test(trimmed)) return trimmed.replace(/\/chat\/completions$/iu, '')
+  if (/\/v[0-9]+$/iu.test(trimmed)) return trimmed
+  return `${trimmed}/v1`
+}
 
 export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOptions): StandaloneJarvisRuntime {
   const now = options.now ?? Date.now
+  const env = options.env ?? process.env
   const dbDir = path.resolve(options.dataDir)
   mkdirSync(dbDir, { recursive: true })
+
   const storage = createSqliteUnifiedStorage({ filename: path.join(dbDir, 'jarvis-unified.sqlite'), now: now() })
+  const settingsStore = createFileJarvisSettingsStore({ filePath: path.join(dbDir, 'jarvis-settings.json'), now })
   const deviceGateway = createDeviceNodeGateway({ now })
-  const eventBus = createJarvisEventBus({ storage, now })
+  const wsDeviceServer = createWsDeviceServer({
+    gateway: deviceGateway,
+    path: options.wsDevicePath ?? '/ws/devices',
+    now,
+  })
+
+  let currentSettings: JarvisSettingsSnapshot = {
+    schema: 1,
+    version: 0,
+    updatedAt: 0,
+    ...DEFAULT_JARVIS_SETTINGS,
+  }
+
+  function buildPushRouter(settings: JarvisSettingsData): MobilePushRouter {
+    const providers: MobilePushProvider[] = []
+    for (const channel of settings.pushChannels) {
+      if (!channel.enabled) continue
+      const token = channel.tokenEnv ? env[channel.tokenEnv]?.trim() : undefined
+      const headers: Record<string, string> = {}
+      if (token) {
+        const headerName = channel.headerName?.trim() || 'Authorization'
+        headers[headerName] = headerName.toLowerCase() === 'authorization' && !/^bearer\s+/iu.test(token)
+          ? `Bearer ${token}`
+          : token
+      }
+      providers.push(createWebhookPushProvider({
+        targetId: channel.targetId,
+        url: channel.url,
+        channel: channel.channel,
+        headers,
+        fetch: options.fetch,
+      }))
+    }
+    return createMobilePushRouter({
+      providers,
+      quietHours: settings.quietHours.enabled
+        ? {
+          sleepFrom: settings.quietHours.sleepFrom,
+          sleepTo: settings.quietHours.sleepTo,
+          timezoneOffsetHours: settings.quietHours.timezoneOffsetHours,
+        }
+        : null,
+      now,
+    })
+  }
+
+  let pushRouter: MobilePushRouter = buildPushRouter(currentSettings)
+
+  function applySettings(snapshot: JarvisSettingsSnapshot): void {
+    currentSettings = snapshot
+    pushRouter = buildPushRouter(snapshot)
+  }
+
+  const ownerBridge = createJarvisOwnerBridge({
+    storage,
+    agentId: options.agentId,
+    ownerUserId: options.ownerUserId,
+    ...(options.sendQqOwnerText ? { sendQqOwnerText: options.sendQqOwnerText } : {}),
+    getPushRouter: () => pushRouter,
+    isQqMemorySyncEnabled: () => currentSettings.qqOwnerMemorySync,
+    now,
+  })
+
+  const eventBus = createJarvisEventBus({
+    storage,
+    now,
+    getQuietHours: () => currentSettings.quietHours.enabled
+      ? {
+        sleepFrom: currentSettings.quietHours.sleepFrom,
+        sleepTo: currentSettings.quietHours.sleepTo,
+        timezoneOffsetHours: currentSettings.quietHours.timezoneOffsetHours,
+      }
+      : null,
+    onNotifyOwner: async event => {
+      await ownerBridge.deliverOwnerEvent(event)
+    },
+    initialRules: [
+      {
+        id: 'owner-alerts-default',
+        categories: ['device_alert', 'ops_metric', 'webhook'],
+        minSeverity: 'warn',
+        action: 'notify_owner',
+        respectQuietHours: true,
+      },
+    ],
+  })
 
   const modelProvider: StreamingModelProvider = {
     async *streamCompletion(request, callOptions) {
@@ -85,15 +201,36 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     },
   }
 
+  const builtinTools = createJarvisBuiltinTools({
+    storage,
+    agentId: options.agentId,
+    ownerUserId: options.ownerUserId,
+    timezoneOffsetHours: () => currentSettings.quietHours.timezoneOffsetHours,
+    ...(options.webSearch ? { webSearch: options.webSearch } : {}),
+    now,
+  })
+
+  const personaPipeline = createPersonaExtensionPipeline({
+    initialExtensions: [
+      createRhythmPersonaExtension({
+        getRhythm: () => currentSettings.personaExtensions.rhythm && currentSettings.quietHours.enabled
+          ? { sleepFrom: currentSettings.quietHours.sleepFrom, sleepTo: currentSettings.quietHours.sleepTo }
+          : null,
+        timezoneOffsetHours: currentSettings.quietHours.timezoneOffsetHours,
+      }),
+    ],
+  })
+
   const kernel = createAgentKernel({
     storage,
     modelProvider,
+    personaPipeline,
     defaultModel: options.resolveChatBackend().model?.trim() || 'gpt-4o-mini',
     baseSystemPrompt: options.baseSystemPrompt?.trim() || DEFAULT_JARVIS_PROMPT,
     now,
     toolResolver: ({ scope }) => scope.trustDomain === 'owner'
-      ? deviceGateway.projectKernelTools({ ownerUserId: options.ownerUserId, now })
-      : [],
+      ? [...builtinTools, ...deviceGateway.projectKernelTools({ ownerUserId: options.ownerUserId, now })]
+      : builtinTools.filter(tool => tool.readOnly === true),
   })
 
   const scheduler = createProactiveScheduler({
@@ -103,14 +240,53 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     agentId: options.agentId,
     pollIntervalMs: 15_000,
     now,
-    dispatchCommitment: async record => ({
-      status: 'completed',
-      resultJson: JSON.stringify({ dispatchedAt: now(), title: record.title, kind: record.kind }),
-    }),
+    dispatchCommitment: record => ownerBridge.dispatchScheduledCommitment(record),
   })
 
-  const voiceController = createVoiceSessionController({ kernel, now })
-  const pushRouter = createMobilePushRouter({ providers: [], now })
+  function resolveLiveVoiceProviders() {
+    const voice = currentSettings.voice
+    if (!voice.enabled) return undefined
+    const backend = options.resolveChatBackend()
+    const rawUrl = voice.apiUrl?.trim() || backend.apiUrl?.trim()
+    const apiKey = (voice.apiKeyEnv ? env[voice.apiKeyEnv]?.trim() : undefined) || backend.apiKey?.trim()
+    if (!rawUrl || !apiKey) return undefined
+    return createOpenAiVoiceProviders({
+      apiKey,
+      baseUrl: deriveOpenAiBaseUrl(rawUrl),
+      ...(voice.asrModel ? { asrModel: voice.asrModel } : {}),
+      ...(voice.ttsModel ? { ttsModel: voice.ttsModel } : {}),
+      ...(voice.ttsVoice ? { defaultVoice: voice.ttsVoice } : {}),
+      fetch: options.fetch,
+    })
+  }
+
+  const dynamicAsr: StreamingAsrProvider = {
+    async *transcribeStream(audio, callOptions) {
+      const live = resolveLiveVoiceProviders()
+      if (!live) throw new Error('语音识别尚未启用或缺少模型接口凭证，请在「设置 -> 全双工语音」中开启并配置。')
+      yield* live.asr.transcribeStream(audio, callOptions)
+    },
+    async transcribeBuffer(audio, callOptions) {
+      const live = resolveLiveVoiceProviders()
+      if (!live?.asr.transcribeBuffer) throw new Error('语音识别尚未启用或缺少模型接口凭证，请在「设置 -> 全双工语音」中开启并配置。')
+      return live.asr.transcribeBuffer(audio, callOptions)
+    },
+  }
+
+  const dynamicTts: StreamingTtsProvider = {
+    async *synthesizeStream(text, callOptions) {
+      const live = resolveLiveVoiceProviders()
+      if (!live) return
+      yield* live.tts.synthesizeStream(text, callOptions)
+    },
+  }
+
+  const voiceController = createVoiceSessionController({
+    kernel,
+    asrProvider: dynamicAsr,
+    ttsProvider: dynamicTts,
+    now,
+  })
 
   const services: readonly AgentConsoleService[] = [
     ...createStandaloneJarvisConsoleServices({
@@ -138,9 +314,21 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       agentId: options.agentId,
       ownerUserId: options.ownerUserId,
       voiceController,
-      zones: [],
+      getZones: () => currentSettings.zones,
       eventBus,
-      pushRouter,
+      getPushRouter: () => pushRouter,
+      now,
+    }),
+    createStandaloneJarvisEventStreamService({
+      agentId: options.agentId,
+      eventBus,
+      deviceGateway,
+      ownerUserId: options.ownerUserId,
+      now,
+    }),
+    ...createStandaloneJarvisSettingsServices({
+      store: settingsStore,
+      onSaved: snapshot => { applySettings(snapshot) },
       now,
     }),
   ]
@@ -148,21 +336,30 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   let closed = false
   return {
     storage,
+    settingsStore,
     deviceGateway,
+    wsDeviceServer,
     eventBus,
+    ownerBridge,
     kernel,
     scheduler,
     voiceController,
-    pushRouter,
+    getPushRouter: () => pushRouter,
+    getSettings: () => currentSettings,
     services,
     start() {
-      if (!closed) scheduler.start()
+      if (closed) return
+      void settingsStore.load().then(snapshot => {
+        if (!closed) applySettings(snapshot)
+      }).catch(() => { /* Keep safe defaults if settings file cannot be read on startup. */ })
+      scheduler.start()
     },
     async close() {
       if (closed) return
       closed = true
       voiceController.close()
       scheduler.stop()
+      await wsDeviceServer.close()
       for (const device of deviceGateway.listConnectedDevices()) {
         deviceGateway.disconnectDevice(device.deviceId, 'host_shutdown')
       }

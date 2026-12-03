@@ -1,0 +1,263 @@
+import type { KernelToolContext, KernelToolDefinition, KernelToolExecutionResult } from '../../../contracts/agentKernel.js'
+import type { CommitmentRecord, UnifiedCommitmentStatus, UnifiedScopeKey, UnifiedStoragePort } from '../../../contracts/unifiedStorage.js'
+import { computeNextRecurringSchedule } from '../../events/domain/eventPolicy.js'
+import { canScopeReadLongTermEntry, serializeUnifiedScopeKey } from '../../storage/domain/unifiedStorageDomain.js'
+
+export interface JarvisBuiltinToolsOptions {
+  readonly storage: UnifiedStoragePort
+  readonly agentId: string
+  readonly ownerUserId: string
+  readonly timezoneOffsetHours?: () => number
+  readonly webSearch?: (query: string, signal: AbortSignal) => Promise<string>
+  readonly now?: () => number
+}
+
+const memoryKinds = ['person_fact', 'preference', 'self_note', 'knowledge'] as const
+const activeCommitmentStatuses: readonly UnifiedCommitmentStatus[] = ['pending', 'awaiting_approval', 'claimed', 'executing']
+const maxMemoryLength = 1000
+const maxQueryLength = 400
+const maxIdLength = 160
+const maxTitleLength = 160
+const maxCronLength = 128
+const maxResults = 20
+const maxWebResultLength = 8000
+const hourMs = 3_600_000
+const maxDateMs = 8_640_000_000_000_000
+const weekdayFormatter = new Intl.DateTimeFormat('en', { weekday: 'long', timeZone: 'UTC' })
+const isoDateTime = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u
+
+function objectParameters(properties: Record<string, unknown> = {}, required: readonly string[] = []) {
+  return { type: 'object', additionalProperties: false, properties, required }
+}
+
+function textParameter(maxLength: number) {
+  return { type: 'string', minLength: 1, maxLength }
+}
+
+const limitParameter = { type: 'integer', minimum: 1, maximum: maxResults }
+
+function readText(value: unknown, field: string, maxLength: number): string {
+  if (typeof value !== 'string' || value.length > maxLength || !value.trim()) throw new TypeError(`Invalid ${field}`)
+  return value.trim()
+}
+
+function readLimit(value: unknown, fallback: number): number {
+  if (value === undefined) return fallback
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new TypeError('Invalid limit')
+  return Math.min(value, maxResults)
+}
+
+function readScheduleAtIso(value: unknown): number {
+  const text = readText(value, 'scheduleAtIso', 40)
+  const date = isoDateTime.exec(text)?.[1]
+  if (!date) throw new TypeError('Invalid scheduleAtIso')
+  const midnight = new Date(`${date}T00:00:00Z`)
+  if (!Number.isFinite(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== date) {
+    throw new TypeError('Invalid scheduleAtIso')
+  }
+  return Date.parse(text)
+}
+
+function isValidScheduleAt(value: number | undefined, at: number): value is number {
+  return value !== undefined && Number.isSafeInteger(value) && value >= at && value <= maxDateMs
+}
+
+function canWriteOwnerScope(context: KernelToolContext, agentId: string): boolean {
+  return context.scope.trustDomain === 'owner' && context.scope.agentId === agentId
+}
+
+function succeeded(data: Record<string, unknown>): KernelToolExecutionResult {
+  return { status: 'succeeded', content: JSON.stringify(data), data }
+}
+
+function failed(content: string): KernelToolExecutionResult {
+  return { status: 'failed', content }
+}
+
+function commitmentSummary({ id, title, kind, status, scheduleAt, cronExpr }: CommitmentRecord) {
+  return { id, title: title.slice(0, maxTitleLength), kind, status, scheduleAt, cronExpr }
+}
+
+export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): readonly KernelToolDefinition[] {
+  const { storage: { longTerm, commitments }, agentId, ownerUserId, timezoneOffsetHours, webSearch, now = Date.now } = options
+  const ownerTarget: UnifiedScopeKey = { agentId, trustDomain: 'owner', scopeKind: 'owner', scopeId: ownerUserId }
+  const tools: KernelToolDefinition[] = [
+    {
+      name: 'jarvis_current_time',
+      description: 'Read the current UTC time and the local time and weekday in the configured timezone.',
+      parameters: objectParameters(),
+      riskTier: 'L0_READ',
+      readOnly: true,
+      async execute() {
+        const timestampMs = now()
+        const offset = timezoneOffsetHours?.() ?? 8
+        const local = new Date(timestampMs + offset * hourMs)
+        return succeeded({ utcIso: new Date(timestampMs).toISOString(),
+          localTime: local.toISOString().slice(0, 19).replace('T', ' '), weekday: weekdayFormatter.format(local),
+          timestampMs, timezoneOffsetHours: offset })
+      },
+    },
+    {
+      name: 'jarvis_memory_search',
+      description: 'Search long-term memories visible in the current trust domain.',
+      parameters: objectParameters({ query: textParameter(maxQueryLength), limit: limitParameter }, ['query']),
+      riskTier: 'L0_READ',
+      readOnly: true,
+      async execute(input, context) {
+        const { scope } = context
+        if (scope.agentId !== agentId) return failed('Permission denied for this agent')
+        const queryText = readText(input.query, 'query', maxQueryLength)
+        const limit = readLimit(input.limit, 10)
+        const at = now()
+        await context.ensureCurrent()
+        // Owner storage searches can also rank Public entries. Retrieve the full search window before filtering.
+        const hits = await longTerm.hybridSearch({ viewerScope: scope, queryText, limit: scope.trustDomain === 'owner' ? 100 : limit, now: at })
+        return succeeded({ hits: hits.filter(({ entry }) => entry.scope.trustDomain === scope.trustDomain &&
+          canScopeReadLongTermEntry(scope, entry, { now: at })).slice(0, limit).map(({ entry, rrfScore }) => ({
+          id: entry.id, kind: entry.kind, content: entry.content.slice(0, maxMemoryLength), score: rrfScore, confidence: entry.confidence,
+        })) })
+      },
+    },
+    {
+      name: 'jarvis_memory_remember',
+      description: 'Save a confirmed Owner memory. Defaults to a self note when no kind is specified.',
+      parameters: objectParameters({ content: textParameter(maxMemoryLength), kind: { type: 'string', enum: memoryKinds },
+        subjectId: textParameter(maxIdLength) }, ['content']),
+      riskTier: 'L1_SAFE_WRITE',
+      async execute(input, context) {
+        if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
+        const content = readText(input.content, 'content', maxMemoryLength)
+        const kind = input.kind === undefined ? 'self_note' : memoryKinds.find(candidate => candidate === input.kind)
+        if (!kind) throw new TypeError('Invalid memory kind')
+        const subjectId = input.subjectId === undefined ? undefined : readText(input.subjectId, 'subjectId', maxIdLength)
+        const at = now()
+        const provenance = { sourceScopeKey: serializeUnifiedScopeKey(context.scope), authorId: context.senderId, occurredAt: at }
+        await context.ensureCurrent()
+        const entry = await longTerm.upsertEntry({ scope: context.scope, kind, content, epistemic: 'confirmed', provenance, now: at,
+          ...(subjectId === undefined ? {} : { subjectId }) })
+        return succeeded({ id: entry.id, kind: entry.kind })
+      },
+    },
+    {
+      name: 'jarvis_memory_forget',
+      description: 'Forget an Owner memory by ID. A matching subject ID also hides older memories for that subject in the same scope.',
+      parameters: objectParameters({ memoryId: textParameter(maxIdLength), subjectId: textParameter(maxIdLength) }, ['memoryId']),
+      riskTier: 'L1_SAFE_WRITE',
+      async execute(input, context) {
+        if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
+        const memoryId = readText(input.memoryId, 'memoryId', maxIdLength)
+        const subjectId = input.subjectId === undefined ? undefined : readText(input.subjectId, 'subjectId', maxIdLength)
+        const entry = await longTerm.getEntry(memoryId)
+        if (!entry || entry.scope.agentId !== agentId || entry.scope.trustDomain !== 'owner') return failed('Memory not found')
+        const at = now()
+        if (subjectId !== undefined) {
+          if (entry.subjectId !== subjectId) return failed('Subject ID does not match the memory')
+          const previous = (await longTerm.getRedactions(agentId, subjectId)).find(rule => rule.scopeKey === entry.scopeKey)
+          await context.ensureCurrent()
+          await longTerm.recordRedaction({ agentId, subjectId, scopeKey: entry.scopeKey, disabled: previous?.disabled ?? false,
+            erasedBeforeAt: Math.max(1, at, entry.createdAt), updatedAt: Math.max(at, previous?.updatedAt ?? at) })
+        } else if (entry.status !== 'superseded' && entry.status !== 'redacted') {
+          // The store marks the original superseded in the same transaction that inserts the expired replacement.
+          await context.ensureCurrent()
+          await longTerm.upsertEntry({ scope: entry.scope, kind: entry.kind, content: 'Forgotten memory', supersedesId: memoryId,
+            epistemic: 'confirmed', provenance: { sourceScopeKey: entry.scopeKey, occurredAt: at }, now: at, expiresAt: 0 })
+        }
+        return succeeded({ memoryId, forgotten: true })
+      },
+    },
+    {
+      name: 'jarvis_reminder_create',
+      description: 'Create an Owner reminder or recurring task. An ISO time or delay can set the first run of a recurring task.',
+      parameters: objectParameters({ title: textParameter(maxTitleLength), note: textParameter(maxMemoryLength),
+        delaySeconds: { type: 'number', minimum: 0 }, scheduleAtIso: { type: 'string', format: 'date-time' },
+        cronExpr: textParameter(maxCronLength) }, ['title']),
+      riskTier: 'L1_SAFE_WRITE',
+      async execute(input, context) {
+        if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
+        const title = readText(input.title, 'title', maxTitleLength)
+        const note = input.note === undefined ? undefined : readText(input.note, 'note', maxMemoryLength)
+        const at = now()
+        let scheduleAt: number | undefined
+        if (input.delaySeconds !== undefined) {
+          const { delaySeconds } = input
+          if (typeof delaySeconds !== 'number' || !Number.isFinite(delaySeconds) || delaySeconds < 0) throw new TypeError('Invalid delaySeconds')
+          scheduleAt = at + Math.round(delaySeconds * 1000)
+          if (!isValidScheduleAt(scheduleAt, at)) throw new TypeError('Invalid delaySeconds')
+        }
+        if (input.scheduleAtIso !== undefined) {
+          scheduleAt = readScheduleAtIso(input.scheduleAtIso)
+          if (!isValidScheduleAt(scheduleAt, at)) throw new TypeError('scheduleAtIso must be current or future')
+        }
+        const cronExpr = input.cronExpr === undefined ? undefined : readText(input.cronExpr, 'cronExpr', maxCronLength)
+        if (cronExpr !== undefined) {
+          const next = computeNextRecurringSchedule(cronExpr, at)
+          if (!isValidScheduleAt(next, at)) throw new TypeError('Invalid cronExpr')
+          scheduleAt ??= next
+        }
+        if (scheduleAt === undefined) throw new TypeError('A reminder schedule is required')
+        await context.ensureCurrent()
+        const { record } = await commitments.create({ agentId, trustDomain: 'owner', target: ownerTarget, createdBy: context.senderId,
+          kind: cronExpr === undefined ? 'reminder' : 'recurring_task', riskTier: 'L1_SAFE_WRITE', title,
+          payloadJson: JSON.stringify({ note }), scheduleAt, ...(cronExpr === undefined ? {} : { cronExpr }), now: at })
+        return succeeded(commitmentSummary(record))
+      },
+    },
+    {
+      name: 'jarvis_reminder_list',
+      description: 'List pending, awaiting approval, claimed, and executing commitments visible in the current trust domain.',
+      parameters: objectParameters({ limit: limitParameter }),
+      riskTier: 'L0_READ',
+      readOnly: true,
+      async execute(input, context) {
+        const { scope } = context
+        if (scope.agentId !== agentId) return failed('Permission denied for this agent')
+        const limit = readLimit(input.limit, maxResults)
+        await context.ensureCurrent()
+        const records = await commitments.list({ agentId, statuses: activeCommitmentStatuses,
+          ...(scope.trustDomain === 'public' ? { target: scope, limit } : {}) })
+        return succeeded({ commitments: records.filter(record => record.agentId === agentId && record.trustDomain === scope.trustDomain)
+          .slice(0, limit).map(commitmentSummary) })
+      },
+    },
+    {
+      name: 'jarvis_reminder_cancel',
+      description: 'Cancel an Owner commitment by ID.',
+      parameters: objectParameters({ id: textParameter(maxIdLength) }, ['id']),
+      riskTier: 'L1_SAFE_WRITE',
+      async execute(input, context) {
+        if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
+        const id = readText(input.id, 'id', maxIdLength)
+        const record = await commitments.get(id)
+        if (!record || record.agentId !== agentId || record.trustDomain !== 'owner') return failed('Commitment not found')
+        await context.ensureCurrent()
+        const cancelled = await commitments.cancel(id, 'cancelled_by_owner', now())
+        return cancelled ? succeeded(commitmentSummary(cancelled)) : failed('Commitment cannot be cancelled')
+      },
+    },
+  ]
+
+  if (webSearch) {
+    tools.push({
+      name: 'jarvis_web_search',
+      description: 'Search the web using the configured provider.',
+      parameters: objectParameters({ query: textParameter(maxQueryLength) }, ['query']),
+      riskTier: 'L0_READ',
+      readOnly: true,
+      async execute(input, context) {
+        const query = readText(input.query, 'query', maxQueryLength)
+        const signal = context.signal ?? new AbortController().signal
+        await context.ensureCurrent()
+        signal.throwIfAborted()
+        try {
+          const result = await webSearch(query, signal)
+          signal.throwIfAborted()
+          return { status: 'succeeded', content: result.slice(0, maxWebResultLength) }
+        } catch {
+          signal.throwIfAborted()
+          return failed('Web search failed')
+        }
+      },
+    })
+  }
+  return tools
+}
