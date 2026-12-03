@@ -88,6 +88,11 @@ export interface AgentConsoleCommitPort {
   close(context: AgentConsoleContext): void
 }
 
+export interface AgentConsoleSseEvent {
+  readonly event?: string
+  readonly data: AgentConsoleJson
+}
+
 export type AgentConsoleResponse = AgentConsoleCommittedResponse | {
   readonly kind: 'json'
   readonly value: AgentConsoleJson
@@ -96,6 +101,10 @@ export type AgentConsoleResponse = AgentConsoleCommittedResponse | {
   readonly kind: 'bytes'
   readonly value: Uint8Array
   readonly contentType: string
+  readonly status?: number
+} | {
+  readonly kind: 'sse'
+  readonly stream: AsyncIterable<AgentConsoleSseEvent>
   readonly status?: number
 }
 
@@ -209,6 +218,18 @@ export const AGENT_CONSOLE_SERVICES: readonly AgentConsoleService[] = Object.fre
   // These API shapes are retained; the standalone host must supply its own account/policy services.
   ['GET', '/api/qzone/bots', 'qzone.accounts'],
   ['POST', '/api/qzone/publish', 'qzone.publish'],
+  // Phase 3 Jarvis Web/PWA streaming chat center, L2 approvals, device nodes & event bus.
+  ['GET', '/api/jarvis/sessions', 'jarvis.sessions.read'],
+  ['GET', '/api/jarvis/sessions/:sessionId/messages', 'jarvis.messages.read'],
+  ['POST', '/api/jarvis/chat/stream', 'jarvis.chat.stream'],
+  ['GET', '/api/jarvis/approvals', 'jarvis.approvals.read'],
+  ['POST', '/api/jarvis/approvals/:id/approve', 'jarvis.approvals.approve'],
+  ['POST', '/api/jarvis/approvals/:id/reject', 'jarvis.approvals.reject'],
+  ['GET', '/api/jarvis/devices', 'jarvis.devices.read'],
+  ['POST', '/api/jarvis/devices/pair', 'jarvis.devices.pair'],
+  ['POST', '/api/jarvis/devices/:deviceId/revoke', 'jarvis.devices.revoke'],
+  ['GET', '/api/jarvis/events', 'jarvis.events.read'],
+  ['POST', '/api/jarvis/events/webhook/:source', 'jarvis.events.ingest'],
 ].map(([method, servicePath, operation, scope, body]) => Object.freeze({
   method: method as AgentConsoleMethod, path: servicePath!, operation: operation!, scope: (scope ?? 'global') as 'global' | 'conversation',
   ...(body ? { body: body as 'bytes', maxBodyBytes: 60 * 1024 * 1024 } : {}),
