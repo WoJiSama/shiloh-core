@@ -235,6 +235,10 @@ export const AGENT_CONSOLE_SERVICES: readonly AgentConsoleService[] = Object.fre
   ['GET', '/api/jarvis/mobile/zones', 'jarvis.mobile.zones.read'],
   ['POST', '/api/jarvis/mobile/location', 'jarvis.mobile.location.ingest'],
   ['POST', '/api/jarvis/mobile/push/test', 'jarvis.mobile.push.test'],
+  // Phase 5 Jarvis Live Operations: real-time SSE event stream & persisted settings.
+  ['GET', '/api/jarvis/events/stream', 'jarvis.events.stream'],
+  ['GET', '/api/jarvis/settings', 'jarvis.settings.read'],
+  ['PUT', '/api/jarvis/settings', 'jarvis.settings.write'],
 ].map(([method, servicePath, operation, scope, body]) => Object.freeze({
   method: method as AgentConsoleMethod, path: servicePath!, operation: operation!, scope: (scope ?? 'global') as 'global' | 'conversation',
   ...(body ? { body: body as 'bytes', maxBodyBytes: 60 * 1024 * 1024 } : {}),
