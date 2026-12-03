@@ -72,6 +72,7 @@ export interface WorkingMemoryStore {
   markRecalled(scope: UnifiedScopeKey, platformMessageId: string, recalledAt: number): Promise<boolean>
   listRecentMessages(scope: UnifiedScopeKey, options?: { limit?: number; beforeSeq?: number; includeRecalled?: boolean; now?: number }): Promise<WorkingMessageRecord[]>
   getSession(scope: UnifiedScopeKey): Promise<WorkingSessionRecord | null>
+  listSessions?(filter: { readonly trustDomain: TrustDomain; readonly agentId: string; readonly scopeKind?: UnifiedScopeKind; readonly limit?: number }): Promise<WorkingSessionRecord[]>
   saveSummary(input: {
     readonly scope: UnifiedScopeKey
     readonly activeSummary: string

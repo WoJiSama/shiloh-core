@@ -120,6 +120,26 @@ export function createSqliteWorkingMemoryStore(db: DatabaseSync): WorkingMemoryS
       return readSession(serializeUnifiedScopeKey(scope))
     },
 
+    async listSessions(filter) {
+      const conditions = ['trust_domain = ?', 'agent_id = ?']
+      const params: SQLInputValue[] = [filter.trustDomain, filter.agentId]
+      if (filter.scopeKind !== undefined) {
+        conditions.push('scope_kind = ?')
+        params.push(filter.scopeKind)
+      }
+      const requestedLimit = filter.limit ?? 50
+      const limit = Number.isNaN(requestedLimit) ? 50 : Math.max(1, Math.min(200, Math.trunc(requestedLimit)))
+      const rows = db.prepare(`
+        SELECT scope_key AS "scopeKey", active_summary AS "activeSummary",
+               summary_through_seq AS "summaryThroughSeq", last_seq AS "lastSeq",
+               metadata_json AS "metadataJson", version, created_at AS "createdAt", updated_at AS "updatedAt"
+        FROM working_sessions
+        WHERE ${conditions.join(' AND ')}
+        ORDER BY updated_at DESC LIMIT ?
+      `).all(...params, limit) as WorkingSessionRow[]
+      return rows.map(row => ({ ...row, scope: parseUnifiedScopeKey(row.scopeKey) }))
+    },
+
     async saveSummary(input) {
       const scope = assertValidUnifiedScopeKey(input.scope)
       const scopeKey = serializeUnifiedScopeKey(scope)

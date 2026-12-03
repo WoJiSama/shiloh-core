@@ -98,6 +98,7 @@ import { inspectStandaloneAgentConfigTransaction, isStandaloneAgentSourceSnapsho
 import { createStandaloneAgentConsoleManagement } from './standaloneAgentConsoleManagement.js'
 import { createStandaloneAgentForgetOperations } from './standaloneAgentForgetOperations.js'
 import { createStandaloneAgentWorkspace } from './standaloneAgentWorkspace.js'
+import { createStandaloneJarvisRuntime, type StandaloneJarvisRuntime } from './standaloneJarvisRuntime.js'
 import { AGENT_CONSOLE_SERVICES, AgentConsoleError, type AgentConsoleService } from '../contracts/agentConsole.js'
 import { createAgentTraffic } from '../modules/runtime/infrastructure/agentTraffic.js'
 import { createAgentInvocationStats } from '../modules/runtime/infrastructure/agentInvocationStats.js'
@@ -453,6 +454,7 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
   let consoleAuth: Awaited<ReturnType<typeof openStandaloneAgentConsoleAuth>> | undefined
   let consoleHost: ReturnType<typeof createStandaloneAgentConsole> | undefined
   let consolePersistence: ReturnType<typeof createStandaloneAgentConsolePersistence> | undefined
+  let jarvisRuntime: StandaloneJarvisRuntime | undefined
   let adapters: PlatformConnectionAdapter[] = []
   let repositories: Awaited<ReturnType<typeof openRepositoryKnowledge>> | undefined
   const ledger = createTokenLedger({ dataDir: config.dataDir, diagnostics })
@@ -1372,6 +1374,25 @@ return 1`
           }
         }), sharedGroup: binding => binding.target.kind === 'group' && config.memorySpaces.available(binding.target),
         services: () => services, configState: persistence.state }))
+      const jarvisAgentId = config.workspaceAgents[0]?.id ?? config.instance ?? 'shiloh'
+      const jarvisOwnerId = String(config.bilibiliQuality.masters[0] ?? 'owner')
+      jarvisRuntime = createStandaloneJarvisRuntime({
+        dataDir: config.dataDir,
+        agentId: jarvisAgentId,
+        ownerUserId: jarvisOwnerId,
+        resolveChatBackend: () => {
+          const rawKey = config.execution.chatAiConfig?.chatApiKey
+          const apiKey = Array.isArray(rawKey) ? rawKey.find(k => typeof k === 'string' && k.trim()) : rawKey
+          return {
+            apiUrl: config.execution.chatAiConfig?.chatApiUrl,
+            apiKey,
+            model: config.execution.chatAiConfig?.chatApiModel,
+          }
+        },
+        fetch: (url, init) => providerFetch(url, { ...init, redirect: 'error' }),
+      })
+      services.push(...jarvisRuntime.services)
+      jarvisRuntime.start()
       consoleHost = createStandaloneAgentConsole({ frontendDir: config.console.frontendDir, host: config.console.host, port: config.console.port,
         authority, bindings, auth: consoleAuth, services, execution: persistence.execution, commits: persistence.commits,
         ...(managedRestart ? { requestRestart } : {}),
@@ -1466,6 +1487,7 @@ return 1`
     }
     try {
       await cleanup('console_close', () => consoleHost?.close())
+      await cleanup('jarvis_close', () => jarvisRuntime?.close())
       await cleanup('console_auth_close', () => consoleAuth?.close())
       await cleanup('core_stop', () => host?.stop())
       await cleanup('health_report_close', () => healthCheck)

@@ -5,6 +5,7 @@ import path from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { createStandaloneAgentConsole } from '../../src/bootstrap/standaloneAgentConsole.js'
 import { createStandaloneJarvisConsoleServices } from '../../src/bootstrap/standaloneAgentConsoleJarvis.js'
+import { createStandaloneJarvisRuntime } from '../../src/bootstrap/standaloneJarvisRuntime.js'
 import type { AgentConsoleAuthPort } from '../../src/contracts/agentConsole.js'
 import type { KernelStreamEvent, StreamingModelProvider } from '../../src/contracts/agentKernel.js'
 import type { JarvisEvent } from '../../src/contracts/eventBus.js'
@@ -334,4 +335,79 @@ test('Phase 3 E2E: Proactive quiet-hours deferral, critical alert bypass, webhoo
     body: JSON.stringify({ title: 'x'.repeat(161), summary: 'too long title' }),
   })
   assert.equal(oversized.status, 400)
+})
+
+test('Phase 3 E2E: StandaloneJarvisRuntime mounts live services and restores SQLite sessions across restarts', { timeout: 15_000 }, async t => {
+  const dataDir = mkdtempSync(path.join(tmpdir(), 'shiloh-p3-jarvis-runtime-'))
+  try {
+    const runtime1 = createStandaloneJarvisRuntime({
+      dataDir,
+      agentId,
+      ownerUserId,
+      resolveChatBackend: () => ({}),
+      fetch: globalThis.fetch,
+    })
+    const authority1 = new AbortController()
+    const app1 = createStandaloneAgentConsole({
+      frontendDir: createDistFixture(t),
+      host: '127.0.0.1',
+      port: 0,
+      auth: createAuthPort(),
+      services: runtime1.services,
+      bindings: { list: () => [], resolve: () => undefined },
+      authority: { signal: authority1.signal, isCurrent: () => !authority1.signal.aborted },
+      allowsResponse: () => true,
+    })
+    const addr1 = await app1.listen()
+    try {
+      // Without configured chatApiUrl, streams a helpful guidance reply without crashing
+      const res = await fetch(`http://127.0.0.1:${addr1.port}/api/jarvis/chat/stream`, {
+        method: 'POST',
+        headers: { 'x-console-token': consoleToken, 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: 'persisted-ops', text: '测试持久化会话' }),
+      })
+      const events: KernelStreamEvent[] = []
+      for await (const event of readSse(res)) events.push(event)
+      const complete = events.at(-1)
+      assert.equal(complete?.type, 'turn_complete')
+      assert.match(complete.result.replyText, /配置/u)
+    } finally {
+      await app1.close()
+      await runtime1.close()
+    }
+
+    // Reopen runtime against the same SQLite dataDir and confirm persisted-ops appears in GET /api/jarvis/sessions
+    const runtime2 = createStandaloneJarvisRuntime({
+      dataDir,
+      agentId,
+      ownerUserId,
+      resolveChatBackend: () => ({}),
+      fetch: globalThis.fetch,
+    })
+    const authority2 = new AbortController()
+    const app2 = createStandaloneAgentConsole({
+      frontendDir: createDistFixture(t),
+      host: '127.0.0.1',
+      port: 0,
+      auth: createAuthPort(),
+      services: runtime2.services,
+      bindings: { list: () => [], resolve: () => undefined },
+      authority: { signal: authority2.signal, isCurrent: () => !authority2.signal.aborted },
+      allowsResponse: () => true,
+    })
+    try {
+      const addr2 = await app2.listen()
+      const sessionsRes = await fetch(`http://127.0.0.1:${addr2.port}/api/jarvis/sessions`, {
+        headers: { 'x-console-token': consoleToken },
+      })
+      assert.equal(sessionsRes.status, 200)
+      const sessionsJson = await sessionsRes.json() as { sessions: Array<{ sessionId: string; lastSeq: number }> }
+      assert.deepEqual(sessionsJson.sessions.map(s => ({ id: s.sessionId, seq: s.lastSeq })), [{ id: 'persisted-ops', seq: 2 }])
+    } finally {
+      await app2.close()
+      await runtime2.close()
+    }
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
 })

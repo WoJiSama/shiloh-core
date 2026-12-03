@@ -135,6 +135,7 @@ export function createProactiveScheduler(options: ProactiveSchedulerOptions): Pr
           // The next interval can retry after a failed poll.
         })
       }, pollIntervalMs)
+      timer.unref?.()
     },
     stop() {
       clearInterval(timer)
