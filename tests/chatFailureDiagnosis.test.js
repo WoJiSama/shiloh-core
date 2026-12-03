@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { probeChatBackend, runChatFailureDiagnosis, getCachedDiagnosisLine } from "../utils/chatFailureDiagnosis.js"
+import { probeChatBackend, runChatFailureDiagnosis, getCachedDiagnosisLine } from "./helpers/runtime/chatFailureDiagnosis.js"
 
 const okFetch = async () => ({ ok: true, status: 200 })
 const timeoutFetch = async (url, init) => {

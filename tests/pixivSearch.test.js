@@ -8,7 +8,7 @@ import {
   loadPixivSearchSession,
   searchPixivArtworks,
   listPixivArtistRecentWorks
-} from "../utils/pixivSearch.js"
+} from "./helpers/runtime/pixivSearch.js"
 
 const searchPayload = {
   error: false,
@@ -108,7 +108,7 @@ test("新搜索覆盖旧会话,单槽只保留最近一次", async () => {
 
 test("下载成功后续期:5 分钟窗口从当前时刻重新起算", async () => {
   const e = { group_id: 888 }
-  const { touchPixivSearchSession } = await import("../utils/pixivSearch.js")
+  const { touchPixivSearchSession } = await import("./helpers/runtime/pixivSearch.js")
   // 已过 4 分钟的会话仍在有效期内
   await savePixivSearchSession(e, { keyword: "wlop", items: [{ id: "1", title: "t" }] }, { redis: null, savedAt: Date.now() - 4 * 60 * 1000 })
   const nearExpiry = await loadPixivSearchSession(e, { redis: null })

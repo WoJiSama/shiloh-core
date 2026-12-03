@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { sanitizeVoiceText, selectVoiceStyle } from '../utils/qqVoiceAudio.js'
-import { parseVolcengineAudioPayload, VolcengineVoiceProvider } from '../utils/VolcengineVoiceProvider.js'
+import { sanitizeVoiceText, selectVoiceStyle } from '../dist/backend/modules/platform/infrastructure/qqVoiceAudio.js'
+import { parseVolcengineAudioPayload, VolcengineVoiceProvider } from '../dist/backend/modules/media/infrastructure/VolcengineVoiceProvider.js'
 
 test('sanitizeVoiceText removes markup and limits spoken text', () => {
   const text = sanitizeVoiceText('[CQ:at,qq=1] **希洛** `console.log(1)` ![图](http://x) 你好呀', 12)

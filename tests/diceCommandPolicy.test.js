@@ -5,7 +5,7 @@ import {
   matchDiceCommand,
   normalizeDiceCommandText,
   stripDiceCommand
-} from "../domains/dice/diceCommandPolicy.js"
+} from "../dist/backend/modules/dice/infrastructure/diceCommandPolicy.js"
 
 function route(message) {
   return DICE_COMMAND_RULES.find(rule => new RegExp(rule.reg).test(message))?.fnc || null
@@ -145,7 +145,7 @@ test(".骰娘 跑团AI 开/关/状态 路由到跑团AI开关", () => {
 })
 
 test(".dice import 文档与示例文件在仓库内真实存在", async () => {
-  const { resolveDiceDocPath } = await import("../domains/dice/diceCommandPolicy.js")
+  const { resolveDiceDocPath } = await import("../dist/backend/modules/dice/infrastructure/diceCommandPolicy.js")
   const { existsSync } = await import("node:fs")
   for (const name of ["JS规则包教程.md", "骰娘自定义规则接入指南.md", "examples/bishou-zhixin.cjs"]) {
     assert.ok(existsSync(resolveDiceDocPath(name)), name)

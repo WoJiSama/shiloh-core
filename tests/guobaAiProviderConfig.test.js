@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {
   normalizeAiProviderUpdates,
   withAiProviderPanelDefaults
-} from '../utils/guobaAiProviderConfig.js'
+} from '../dist/backend/modules/config/domain/aiProviderConfig.js'
 
 test('AI provider defaults convert legacy config fields into provider lists', () => {
   const settings = withAiProviderPanelDefaults({

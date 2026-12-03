@@ -8,7 +8,7 @@ import {
   classifyLongTaskFeedback,
   resolveLongTaskFeedbackPolicy,
   sendLongTaskOpening
-} from "../utils/longTaskFeedbackPolicy.js"
+} from "./helpers/runtime/longTaskFeedbackPolicy.js"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 

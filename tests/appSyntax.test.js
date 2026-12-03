@@ -1,20 +1,16 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import fs from "node:fs"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
+import { filesUnder, root } from "../scripts/lib/build-support.mjs"
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
-const dirs = ["apps", "apps/lib", "utils", "console", "functions/functions_tools"]
-const files = dirs.flatMap(dir => {
-  const base = path.join(root, dir)
-  if (!fs.existsSync(base)) return []
-  return fs.readdirSync(base).filter(name => name.endsWith(".js")).map(name => path.join(base, name))
-})
-assert.ok(files.length > 60, `扫描范围异常: ${files.length}`)
-
-test("宿主垫片与应用入口全部通过 node 语法检查(重复声明等低级错误在门禁拦下)", () => {
+test("Node.js validates the runtime and tooling entries", async () => {
+  const directories = ["scripts", "utils", "console/lib"]
+  const files = (await Promise.all(directories.map(dir => filesUnder(path.join(root, dir)))))
+    .flat().filter(file => /\.[cm]?js$/.test(file))
+  files.push(path.join(root, "console/server.js"))
+  assert.ok(files.includes(path.join(root, "scripts", "start-agent.mjs")))
+  assert.ok(files.includes(path.join(root, "utils", "backendArtifactGuard.js")))
   const broken = []
   for (const file of files) {
     try { execFileSync(process.execPath, ["--check", file], { stdio: "pipe" }) }

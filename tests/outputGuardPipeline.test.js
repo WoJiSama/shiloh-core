@@ -2,7 +2,7 @@
 // 的链式行为与顺序,以及与原分散实现等价的清理效果。
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { applyOutputPersonaGuards, getOutputGuardStats, resetOutputGuardStats } from "../utils/outputGuardPipeline.js"
+import { applyOutputPersonaGuards, getOutputGuardStats, resetOutputGuardStats } from "./helpers/runtime/outputGuardPipeline.js"
 
 function buildRecordingManager() {
   const calls = []

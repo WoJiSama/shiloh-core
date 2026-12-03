@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { MediaOutbox } from "../utils/messagePipeline/mediaOutbox.js"
-import { RedisJobStore } from "../utils/messagePipeline/redisJobStore.js"
+import { MediaOutbox } from "./helpers/runtime/mediaOutbox.js"
+import { RedisJobStore } from "./helpers/runtime/redisJobStore.js"
 import { createFakeRedis } from "./helpers/fakeRedis.js"
-import { extractFromDomPayload } from "../utils/xiaohongshuBrowserResolver.js"
-import { extractXiaohongshuShareFromText } from "../utils/xiaohongshuMessage.js"
+import { extractFromDomPayload } from "../dist/backend/modules/media/infrastructure/xiaohongshuBrowserResolver.js"
+import { extractXiaohongshuShareFromText } from "./helpers/runtime/xiaohongshuMessage.js"
 
 function dummyGateway() {
   return { sendGroupForward: async () => ({}), sendGroupText: async () => ({}) }

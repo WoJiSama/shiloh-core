@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {createImageService} from '../dist/backend/modules/image/application/imageService.js'
 import sharp from 'sharp'
-import { pluginBridge } from '../utils/pluginBridge.js'
+import { pluginBridge } from '../dist/backend/modules/platform/infrastructure/admin/pluginBridge.js'
 
 function response(ok, body, status = 200) {
   return {

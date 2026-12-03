@@ -5,7 +5,7 @@ import assert from "node:assert/strict"
 // 期望值按 sealdice dice/ext_coc7.go:1517-1676 的逻辑手工推导。
 
 async function getManager() {
-  const { diceManager } = await import("../domains/dice/DiceManager.js")
+  const { diceManager } = await import("./helpers/runtime/DiceManager.js")
   return diceManager
 }
 

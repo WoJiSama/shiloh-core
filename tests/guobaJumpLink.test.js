@@ -17,7 +17,7 @@ function makeFakeGuoba() {
 }
 
 test("守卫注入：自动补按钮、幂等、升级重写后再次补回", async () => {
-  const { ensureGuobaJumpLink } = await import("../utils/guobaJumpLink.js")
+  const { ensureGuobaJumpLink } = await import("./helpers/runtime/guobaJumpLink.js")
   const { pluginRoot, index } = makeFakeGuoba()
   try {
     const r1 = ensureGuobaJumpLink({ pluginRoot })

@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { JinyanTool } from '../functions/functions_tools/JinyanTool.js'
-import { PokeTool } from '../functions/functions_tools/PokeTool.js'
-import { LikeTool } from '../functions/functions_tools/LikeTool.js'
-import { ChangeCardTool } from '../functions/functions_tools/ChangeCardTool.js'
-import { SendGiftTool } from '../functions/functions_tools/SendGiftTool.js'
-import { GrabRedBagTool } from '../functions/functions_tools/GrabRedBagTool.js'
+import { JinyanTool } from './helpers/runtime/JinyanTool.js'
+import { PokeTool } from './helpers/runtime/PokeTool.js'
+import { LikeTool } from './helpers/runtime/LikeTool.js'
+import { ChangeCardTool } from './helpers/runtime/ChangeCardTool.js'
+import { SendGiftTool } from './helpers/runtime/SendGiftTool.js'
+import { GrabRedBagTool } from './helpers/runtime/GrabRedBagTool.js'
 
 function fixture(sendApi = async()=>({status:'ok',retcode:0})) {
   const operations=[]

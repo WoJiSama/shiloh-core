@@ -8,7 +8,7 @@ import {
   hasExcelWorkbookContext,
   shouldBypassMergeForExcel,
   shouldUseExcelWorkbookTool
-} from "../utils/excelRequestPolicy.js"
+} from "../dist/backend/modules/content/infrastructure/excelRequestPolicy.js"
 
 test("parses ordinal and named worksheet references", () => {
   assert.equal(extractExcelSheetReference("第二个tab里面有什么"), "2")

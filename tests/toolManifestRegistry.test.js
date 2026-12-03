@@ -7,7 +7,7 @@ import {
   registerToolManifest,
   registerToolManifests,
   resetToolManifestRegistry
-} from "../utils/toolManifestRegistry.js"
+} from "./helpers/runtime/toolManifestRegistry.js"
 
 test("manifest 声明 terminal 后终态集合立即可见,重置后恢复默认", () => {
   resetToolManifestRegistry()
@@ -35,7 +35,7 @@ test("manifest 的触发词/披露/确定性解析器进入意图清单合并视
   assert.deepEqual(registered.demoTool.triggers, [/demo/i])
 
   // toolIntentManifests 的合并视图能看到注册清单
-  const { selectToolIntentCandidates, buildToolIntentDisclosure } = await import("../utils/toolIntentManifests.js")
+  const { selectToolIntentCandidates, buildToolIntentDisclosure } = await import("./helpers/runtime/toolIntentManifests.js")
   assert.deepEqual(selectToolIntentCandidates("来个demo", ["demoTool"]), ["demoTool"])
   assert.match(buildToolIntentDisclosure(["demoTool"]), /DEMO RULES/)
   resetToolManifestRegistry()
@@ -43,7 +43,7 @@ test("manifest 的触发词/披露/确定性解析器进入意图清单合并视
 })
 
 test("Pixiv 的 manifest 声明完整(终态/触发词/披露/下载解析器)", async () => {
-  const { PIXIV_SEARCH_TOOL_MANIFEST, PIXIV_DOWNLOAD_TOOL_MANIFEST } = await import("../utils/pixivIntent.js")
+  const { PIXIV_SEARCH_TOOL_MANIFEST, PIXIV_DOWNLOAD_TOOL_MANIFEST } = await import("../dist/backend/modules/media/domain/pixivIntent.js")
   registerToolManifests([PIXIV_SEARCH_TOOL_MANIFEST, PIXIV_DOWNLOAD_TOOL_MANIFEST])
   assert.equal(isTerminalTool("pixivSearchTool"), true)
   assert.equal(isTerminalTool("pixivDownloadTool"), true)

@@ -10,7 +10,7 @@ test("mixed visual wording keeps the explicit edit action as the primary intent"
 })
 
 test("recognizes natural visual inspection and verb-first continuation wording", async () => {
-  const { classifyImageTaskPolicy, hasExplicitImageEditAction } = await import("../utils/imageTaskPolicy.js")
+  const { classifyImageTaskPolicy, hasExplicitImageEditAction } = await import("../dist/backend/modules/image/domain/imageTaskPolicy.js")
   assert.equal(classifyImageTaskPolicy({ text: "看一下这张图片", hasImages: true }), "image_analysis")
   assert.equal(classifyImageTaskPolicy({ text: "继续改上一张图", hasRecentBotImage: true }), "image_edit")
   assert.equal(hasExplicitImageEditAction("希洛帮我把maela的头像换成男人"), true)
@@ -21,7 +21,7 @@ test("explicit from-scratch generation outranks edit-like wording about the futu
     classifyImageTaskPolicy,
     isStandaloneImageGenerationRequest,
     shouldRequireImageEditBase
-  } = await import("../utils/imageTaskPolicy.js")
+  } = await import("../dist/backend/modules/image/domain/imageTaskPolicy.js")
   const text = [
     "希洛,帮我生成图片：拍摄手法使用高角度近距离广角俯拍角度，",
     "将图中人物的姿势变成蹲姿，右手拿着图中人物自己的拍立得照片。",
@@ -34,7 +34,7 @@ test("explicit from-scratch generation outranks edit-like wording about the futu
 })
 
 test("a drawing request with a prompt label is not mistaken for an edit because it says 融合", async () => {
-  const { classifyImageTaskPolicy, shouldRequireImageEditBase } = await import("../utils/imageTaskPolicy.js")
+  const { classifyImageTaskPolicy, shouldRequireImageEditBase } = await import("../dist/backend/modules/image/domain/imageTaskPolicy.js")
   const text = "希洛帮我画画，提示词为：整体风格融合水墨速写、赛璐璐与半厚涂质感。画面采用低机位仰视构图，人物占据画面主体。"
 
   assert.equal(shouldRequireImageEditBase(text), false)
@@ -42,7 +42,7 @@ test("a drawing request with a prompt label is not mistaken for an edit because 
 })
 
 test("natural long-form drawing requests are explicit generation intents", async () => {
-  const { hasExplicitImageGenerationRequest, classifyImageTaskPolicy } = await import("../utils/imageTaskPolicy.js")
+  const { hasExplicitImageGenerationRequest, classifyImageTaskPolicy } = await import("../dist/backend/modules/image/domain/imageTaskPolicy.js")
   const cases = [
     "希洛画一个龙族里面的绘梨衣和蔚蓝档案里面的小鸟游星野拥抱的画",
     "希洛，画一个明日方舟中的阿米娅帮博士整理文件的画面"
@@ -58,7 +58,7 @@ test("real references to an existing image still require an edit base", async ()
     classifyImageTaskPolicy,
     isStandaloneImageGenerationRequest,
     shouldRequireImageEditBase
-  } = await import("../utils/imageTaskPolicy.js")
+  } = await import("../dist/backend/modules/image/domain/imageTaskPolicy.js")
   const cases = [
     "帮我生成图片，把这张图里的人物姿势变成蹲姿",
     "生成一张图，参考我刚才发的照片，五官要认得出本人",
@@ -74,14 +74,14 @@ test("real references to an existing image still require an edit base", async ()
 })
 
 test("unanchored edit-like prose is left for semantic tool selection instead of demanding a base image", async () => {
-  const { shouldRequireImageEditBase } = await import("../utils/imageTaskPolicy.js")
+  const { shouldRequireImageEditBase } = await import("../dist/backend/modules/image/domain/imageTaskPolicy.js")
 
   assert.equal(shouldRequireImageEditBase("帮我把人物衣服换成黑色，画面要有电影感"), false)
   assert.equal(shouldRequireImageEditBase("把原图人物的衣服换成黑色"), true)
 })
 
 test("empty image failures use natural wording without internal upstream terms", async () => {
-  const { buildImageFailureReply } = await import("../utils/imageFailurePolicy.js")
+  const { buildImageFailureReply } = await import("../dist/backend/modules/image/domain/imageFailurePolicy.js")
   const reply = buildImageFailureReply("未接收到有效图片")
   assert.match(reply, /没有返回成图/)
   assert.doesNotMatch(reply, /上游|API|模型/)
@@ -89,7 +89,7 @@ test("empty image failures use natural wording without internal upstream terms",
 })
 
 test("provider errors are not mislabeled as empty image results", async () => {
-  const { classifyImageFailure, buildImageFailureReply } = await import("../utils/imageFailurePolicy.js")
+  const { classifyImageFailure, buildImageFailureReply } = await import("../dist/backend/modules/image/domain/imageFailurePolicy.js")
   const error = "图片编辑服务错误: bad_response_status_code: openai_error"
   assert.equal(classifyImageFailure(error), "provider_error")
   assert.match(buildImageFailureReply(error), /通道现在不可用/)
@@ -97,7 +97,7 @@ test("provider errors are not mislabeled as empty image results", async () => {
 })
 
 test("503 no-channel failures are attributed to the provider, not the user's wording", async () => {
-  const { classifyImageFailure, buildImageFailureReply } = await import("../utils/imageFailurePolicy.js")
+  const { classifyImageFailure, buildImageFailureReply } = await import("../dist/backend/modules/image/domain/imageFailurePolicy.js")
   const error = "503 No available channel for model gpt-image-2 under group codex (distributor)"
   const reply = buildImageFailureReply(error, { operation: "edit" })
 
@@ -109,7 +109,7 @@ test("503 no-channel failures are attributed to the provider, not the user's wor
 })
 
 test("observed Grok generation 400 is not mislabeled as image editing or a transient retry", async () => {
-  const { classifyImageFailure, buildImageFailureReply, inferImageFailureOperation } = await import("../utils/imageFailurePolicy.js")
+  const { classifyImageFailure, buildImageFailureReply, inferImageFailureOperation } = await import("../dist/backend/modules/image/domain/imageFailurePolicy.js")
   const error = "图片生成失败: 所有文生图模型都失败了：grok(grok-imagine-image): API请求失败: 400 Invalid request format."
   const reply = buildImageFailureReply(error, { operation: "edit" })
 
@@ -121,7 +121,7 @@ test("observed Grok generation 400 is not mislabeled as image editing or a trans
 })
 
 test("image edit failures remain editing failures after automatic operation inference", async () => {
-  const { buildImageFailureReply, inferImageFailureOperation } = await import("../utils/imageFailurePolicy.js")
+  const { buildImageFailureReply, inferImageFailureOperation } = await import("../dist/backend/modules/image/domain/imageFailurePolicy.js")
   const error = "图片编辑失败: 所有图片编辑通道都失败了：Krill: 400 Invalid request format."
 
   assert.equal(inferImageFailureOperation(error, "generate"), "edit")
@@ -129,7 +129,7 @@ test("image edit failures remain editing failures after automatic operation infe
 })
 
 test("safety failures report the upstream decision without rewriting the prompt", async () => {
-  const { buildImageFailureReply } = await import("../utils/imageFailurePolicy.js")
+  const { buildImageFailureReply } = await import("../dist/backend/modules/image/domain/imageFailurePolicy.js")
   const reply = buildImageFailureReply("content policy blocked")
 
   assert.match(reply, /没有改你的原话/)
@@ -137,7 +137,7 @@ test("safety failures report the upstream decision without rewriting the prompt"
 })
 
 test("requested provider failures preserve the name and confirm no fallback", async () => {
-  const { buildImageFailureReply } = await import("../utils/imageFailurePolicy.js")
+  const { buildImageFailureReply } = await import("../dist/backend/modules/image/domain/imageFailurePolicy.js")
   const unavailable = buildImageFailureReply("图片生成失败: 未找到可用于图片编辑的指定图片渠道“Grok”，不会自动改用其他渠道")
   const ambiguous = buildImageFailureReply("指定的图片模型“gpt-image-2”同时匹配多个渠道（Krill、Sou），请明确说渠道名称")
 

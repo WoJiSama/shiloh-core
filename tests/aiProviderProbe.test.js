@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import http from "node:http"
-import { classifyConfigKind, maskSecrets, probeProvider, probeProviders, summarizeProbes } from "../utils/aiProviderProbe.js"
+import { classifyConfigKind, maskSecrets, probeProvider, probeProviders, summarizeProbes } from "./helpers/runtime/aiProviderProbe.js"
 
 function startServer(handler) {
   return new Promise(resolve => {

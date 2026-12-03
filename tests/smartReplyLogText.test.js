@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { sendSmartReply } from "../utils/SmartReply.js"
+import { sendSmartReply } from "./helpers/runtime/SmartReply.js"
 
 test("forceText keeps long structured dice output recordable instead of rendering a card", async () => {
   const replies = []

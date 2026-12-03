@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { MessageArchiveManager } from '../utils/MessageArchiveManager.js'
-import { sendForwardBatches } from '../utils/forwardBatches.js'
+import { MessageArchiveManager } from './helpers/runtime/MessageArchiveManager.js'
+import { sendForwardBatches } from '../dist/backend/modules/messaging/domain/forwardBatches.js'
 
 test('typed archive preserves 400 records, ignores invalid lines, and batches added headings within 100 nodes', async t => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'typed-archive-'))

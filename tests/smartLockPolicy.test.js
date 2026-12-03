@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { armSmartLockWatchdog, clearSmartLockWatchdog, isLongRunningTaskLinkRequest } from "../utils/smartLockPolicy.js"
+import { armSmartLockWatchdog, clearSmartLockWatchdog, isLongRunningTaskLinkRequest } from "./helpers/runtime/smartLockPolicy.js"
 
 function freshState(token = 1) {
   return {

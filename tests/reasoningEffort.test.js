@@ -6,7 +6,7 @@ import { readPluginSources, readSource } from "./helpers/pluginSources.js"
 import assert from "node:assert/strict"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { createTurnPlan, deriveTurnPlanRequest, needsDeliberateReasoning } from "../utils/turnPlan.js"
+import { createTurnPlan, deriveTurnPlanRequest, needsDeliberateReasoning } from "../dist/backend/modules/conversation/infrastructure/turnPlan.js"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -95,7 +95,7 @@ test("其他档位不受升档影响", () => {
 })
 
 test("主链路已把配置传入 deriveTurnPlanRequest", () => {
-  const src = readSource("apps/lib/chatTurn.js")
+  const src = readSource("src/modules/tools/infrastructure/chatTurn.ts")
   assert.ok(
     src.includes("deriveTurnPlanRequest(turnPlan, host.config)"),
     "主链路需传 config,否则 complexReasoningEffort 配置不生效"

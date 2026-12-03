@@ -11,8 +11,8 @@ import {
   removeBotAnchors,
   formatMemberDisplayName,
   buildQqAvatarUrl
-} from "../utils/messageContext.js"
-import { sanitizePseudoToolLine, sanitizeFinalReplyText, stripCqMarkup } from "../utils/replySanitizer.js"
+} from "../dist/backend/modules/conversation/domain/messageContext.js"
+import { sanitizePseudoToolLine, sanitizeFinalReplyText, stripCqMarkup } from "../dist/backend/modules/conversation/domain/replySanitizer.js"
 
 test("提及识别:bot 名与前缀锚点", () => {
   assert.equal(hasBotTextAnchor("希洛 在吗", "希洛", []), true)
@@ -96,7 +96,7 @@ test("伪工具清理:可读文本被剥出或丢弃,普通文本原样保留", 
 })
 
 test("伪工具调用泄漏清洗:<tool_call>块与特殊token不透传", async () => {
-  const { sanitizeFinalReplyText } = await import("../utils/replySanitizer.js")
+  const { sanitizeFinalReplyText } = await import("../dist/backend/modules/conversation/domain/replySanitizer.js")
   // 线上事故样本形态:模型把工具调用写进正文(grok 的 <tool_call> 语法 + <|eos|>)
   const leak = "先看你发的图和这条视频在说什么。\n<tool_call>\nanalyzeImageByUrl(image_urls=[\"https://multimedia.nt.qq.com/x.jpg\"])\ngetBilibiliVideoSummary(bvid=\"BV1jGeh6NEzC\")\n</tool_call>\n\n<|eos|>"
   assert.equal(sanitizeFinalReplyText(leak), "先看你发的图和这条视频在说什么。")

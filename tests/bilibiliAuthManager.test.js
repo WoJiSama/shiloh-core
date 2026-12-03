@@ -3,7 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
-import { BilibiliAuthManager } from "../utils/BilibiliAuthManager.js"
+import { BilibiliAuthManager } from "./helpers/runtime/BilibiliAuthManager.js"
 
 test("B站二维码未扫码状态保持等待，只有过期码结束会话", async () => {
   const states = [86101, 86090, 86038]

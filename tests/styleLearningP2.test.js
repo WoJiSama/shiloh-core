@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { collectBotStyleIds, isBotStyleSource } from '../dist/backend/modules/conversation/domain/styleSourceFilter.js'
-import { GlobalStyleLearnerManager } from '../domains/memory/GlobalStyleLearnerManager.js'
+import { GlobalStyleLearnerManager } from './helpers/runtime/GlobalStyleLearnerManager.js'
 
 test('机器人名单合并配置外部 bot 与自家全部账号', () => {
   const ids = collectBotStyleIds(['111', 222, 'bad', ''], { uin: 333, bots: { '444': {}, 'not-id': {} } })

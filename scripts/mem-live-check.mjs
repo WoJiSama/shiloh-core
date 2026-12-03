@@ -1,18 +1,16 @@
 // 一次性上线验证：用真实 node-redis 客户端连生产 Redis，对临时测试群跑
 // applyOps → 读回 prompt → 原始键核对 → 清理。不污染真实群数据。
 // 用法（在插件根目录）：node scripts/mem-live-check.mjs
-import { createClient } from 'redis'
-
-globalThis.logger = new Proxy({}, { get: () => () => {} })
+import { createClient } from '@redis/client'
+import { createMemoryCheckManager } from './lib/memory-check-runtime.mjs'
 
 const client = createClient({ url: 'redis://127.0.0.1:6379' })
 client.on('error', () => {})
 await client.connect()
 
-const { MemoryManager } = await import('../domains/memory/MemoryManager.js')
 const G = '__mem_deploy_check__'
 const now = Date.now()
-const m = new MemoryManager({ enabled: true }, { redis: client })
+const m = createMemoryCheckManager({ enabled: true }, client)
 
 // 先清一次，保证干净起点
 await m.clearGroupRedis(G)

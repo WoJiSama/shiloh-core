@@ -4,8 +4,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { DiceManager } from "../domains/dice/DiceManager.js"
-import { DiceRulePackManager, resolveDiceRuleImportSource } from "../domains/dice/DiceRulePackManager.js"
+import { DiceManager } from "./helpers/runtime/DiceManager.js"
+import { DiceRulePackManager, resolveDiceRuleImportSource } from "../dist/backend/modules/dice/infrastructure/DiceRulePackManager.js"
 
 const examplesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../docs/dice-rules/examples")
 

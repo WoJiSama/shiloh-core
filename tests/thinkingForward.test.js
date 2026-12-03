@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { collectThinking, sendThinkingForward } from '../utils/thinkingForward.js'
+import { collectThinking, sendThinkingForward } from './helpers/runtime/thinkingForward.js'
 
 const enabled = () => true
 function fixture() {

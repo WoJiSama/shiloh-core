@@ -4,9 +4,9 @@ import { createToolExecution } from '../dist/backend/modules/tools/infrastructur
 import { createSemanticToolIntent } from '../dist/backend/modules/tools/infrastructure/semanticToolIntent.js'
 import {buildTurnInteractionContext} from '../dist/backend/modules/conversation/domain/turnInteractionContext.js'
 import {buildDiagnosticContext} from '../dist/backend/modules/conversation/domain/diagnosticContext.js'
-import {createTurnSessionStore} from '../utils/turnSession.js'
+import {createTurnSessionStore} from '../dist/backend/modules/runtime/domain/turnSession.js'
 import {createChatHistoryTool} from '../dist/backend/modules/qqTools/infrastructure/ChatHistoryTool.js'
-import {classifyToolResult} from '../utils/toolResultGrounding.js'
+import {classifyToolResult} from '../dist/backend/modules/tools/domain/toolResultGrounding.js'
 const logger={info(){},warn(){},error(){}}
 
 test('compiled executor dispatches MCP and retries explicitly safe local execution once',async()=>{

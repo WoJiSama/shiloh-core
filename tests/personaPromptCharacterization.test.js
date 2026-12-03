@@ -7,10 +7,10 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { buildPersonaStyleOverride, resolvePersonaName, renderPersonaTemplate } from "../utils/personaSource.js"
-import { buildPersonaTonePrompt } from "../utils/personaTonePolicy.js"
-import { FULL_PROMPT_LAYERS, CHAT_PROMPT_LAYERS, resolvePromptLayerProfile, applyPromptLayerProfile } from "../utils/promptLayers.js"
-import { PersonaFeedbackManager, DEFAULT_BAD_PATTERNS } from "../domains/memory/PersonaFeedbackManager.js"
+import { buildPersonaStyleOverride, resolvePersonaName, renderPersonaTemplate } from "../dist/backend/modules/conversation/domain/personaSource.js"
+import { buildPersonaTonePrompt } from "../dist/backend/modules/conversation/domain/personaTonePolicy.js"
+import { FULL_PROMPT_LAYERS, CHAT_PROMPT_LAYERS, resolvePromptLayerProfile, applyPromptLayerProfile } from "../dist/backend/modules/conversation/domain/promptLayers.js"
+import { PersonaFeedbackManager, DEFAULT_BAD_PATTERNS } from "./helpers/runtime/PersonaFeedbackManager.js"
 
 const DEFAULT_PERSONA = { name: "希洛" }
 

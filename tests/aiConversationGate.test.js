@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { isAiConversationEnabled } from "../utils/aiConversationGate.js"
+import { isAiConversationEnabled } from "../dist/backend/modules/conversation/domain/aiConversationGate.js"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -19,7 +19,7 @@ test("plugin master switch treats false-like values as off", () => {
 
 test("AI conversation host delegates to guarded compiled entries", async () => {
   const {readSource}=await import('./helpers/pluginSources.js')
-  const source=readSource('apps/test.js')
+  const source=readSource('src/modules/host/infrastructure/chatPlugin.ts')
   assert.match(source,/handleRandomReplySmartFn\(this,/)
   assert.match(source,/handleToolInnerFn\(this,/)
 })

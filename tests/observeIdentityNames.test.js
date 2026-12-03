@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
-import { registerObserveWebApp } from '../utils/observeWebApp.js'
+import { registerObserveWebApp } from './helpers/runtime/observeWebApp.js'
 
 test('observe retains full group IDs and escapes group names in initial HTML and rendered tables', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'observe-names-'))

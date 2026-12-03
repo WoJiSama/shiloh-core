@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { MemoryManager } from '../../domains/memory/MemoryManager.js'
-import { findGroupKnowledgeDeletionCandidates, parseSemanticGroupKnowledgeOutput, parseSemanticGroupMemoryOutput } from '../../domains/memory/engine/groupKnowledge.js'
+import { MemoryManager } from '../helpers/runtime/MemoryManager.js'
+import { findGroupKnowledgeDeletionCandidates, parseSemanticGroupKnowledgeOutput, parseSemanticGroupMemoryOutput } from '../../dist/backend/modules/memory/infrastructure/engine/groupKnowledge.js'
 import { createFakeRedis } from './helpers/fakeRedis.js'
 
 function memberMap() {

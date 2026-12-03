@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { createSingleFlightResolver } from "../utils/singleFlightResolver.js"
+import { createSingleFlightResolver } from "../dist/backend/modules/foundation/infrastructure/singleFlightResolver.js"
 
 function deferred() {
   let resolve

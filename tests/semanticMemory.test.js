@@ -7,11 +7,11 @@ import { test } from "node:test"
 async function loadModules() {
   globalThis.logger ||= { info() {}, warn() {}, error() {}, debug() {} }
   try {
-    const store = await import("../domains/semanticMemory/SemanticMemoryStore.js")
-    const indexer = await import("../domains/semanticMemory/SemanticMemoryIndexer.js")
-    const retriever = await import("../domains/semanticMemory/SemanticMemoryRetriever.js")
-    const runtime = await import("../domains/semanticMemory/runtime.js")
-    const archive = await import("../utils/MessageArchiveManager.js")
+    const store = await import("../dist/backend/modules/memory/infrastructure/SemanticMemoryStore.js")
+    const indexer = await import("../dist/backend/modules/memory/infrastructure/SemanticMemoryIndexer.js")
+    const retriever = await import("../dist/backend/modules/memory/infrastructure/SemanticMemoryRetriever.js")
+    const runtime = await import("./helpers/runtime/runtime.js")
+    const archive = await import("./helpers/runtime/MessageArchiveManager.js")
     return { store, indexer, retriever, runtime, archive }
   } catch (error) {
     if (error?.code === "ERR_MODULE_NOT_FOUND") return null
@@ -316,7 +316,7 @@ test("重排:RRF 靠后的候选可被重排提到首位,失败时回落 RRF 顺
   if (!loaded) return t.skip("module not found")
   const { SemanticMemoryStore } = loaded.store
   const { SemanticMemoryRetriever } = loaded.retriever
-  const { RerankGateway, rerankUrlFromEmbeddingUrl } = await import("../domains/semanticMemory/RerankGateway.js")
+  const { RerankGateway, rerankUrlFromEmbeddingUrl } = await import("../dist/backend/modules/memory/infrastructure/RerankGateway.js")
 
   // URL 推导
   assert.equal(rerankUrlFromEmbeddingUrl("https://api.siliconflow.cn/v1/embeddings"), "https://api.siliconflow.cn/v1/rerank")
@@ -364,7 +364,7 @@ test("重排:RRF 靠后的候选可被重排提到首位,失败时回落 RRF 顺
 })
 
 test("RerankGateway:请求体形状与未配置时的短路", async t => {
-  const { RerankGateway } = await import("../domains/semanticMemory/RerankGateway.js")
+  const { RerankGateway } = await import("../dist/backend/modules/memory/infrastructure/RerankGateway.js")
   let captured = null
   const fetchFn = async (url, options) => {
     captured = { url, body: JSON.parse(options.body) }

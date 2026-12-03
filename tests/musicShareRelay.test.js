@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
 import { test } from "node:test"
-import { downloadOfficialMusicShare, extractNeteaseMusicShare, resolveNeteaseTextShare } from "../utils/musicShareRelay.js"
+import { downloadOfficialMusicShare, extractNeteaseMusicShare, resolveNeteaseTextShare } from "../dist/backend/modules/media/infrastructure/musicShareRelay.js"
 
 const card = {
   message: [{
@@ -52,9 +54,11 @@ test("resolves a plain Netease DJ link to its official audio source", async () =
   })
 })
 
-test("downloads only audio returned by an official music redirect", async () => {
+test("downloads only audio returned by an official music redirect", async t => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "shiloh-plugin-music-share-"))
+  t.after(() => fs.rm(tempDir, { recursive: true, force: true }))
   const result = await downloadOfficialMusicShare({ title: "测试", artist: "歌手", sourceUrl: "https://music.163.com/song/media/outer/url?id=1" }, {
-    tempDir: "/tmp/shiloh-plugin-music-share-test",
+    tempDir,
     fetchImpl: async () => new Response(Buffer.from("audio"), {
       status: 200,
       headers: { "content-type": "audio/mpeg", "content-length": "5" }
@@ -62,7 +66,6 @@ test("downloads only audio returned by an official music redirect", async () => 
   })
   assert.equal(result.size, 5)
   assert.match(result.fileName, /^测试-歌手-/)
-  await fs.unlink(result.filePath)
 })
 
 test("rejects a music redirect that leaves the official CDN", async () => {

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url"
 import {
   recordEmojiOnlySend, emojiCooldownActive, suppressEmojiByCooldown,
   filterToolsForEmojiExposure, resetEmojiCooldownForTests
-} from "../utils/emojiToolPolicy.js"
+} from "../dist/backend/modules/conversation/domain/emojiToolPolicy.js"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 

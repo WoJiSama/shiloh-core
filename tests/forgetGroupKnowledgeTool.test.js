@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ForgetGroupKnowledgeTool } from '../functions/functions_tools/ForgetGroupKnowledgeTool.js'
-import { extractGroupKnowledgeForgetTarget, isExplicitGroupKnowledgeForgetRequest } from '../utils/groupKnowledgeForgetPolicy.js'
+import { ForgetGroupKnowledgeTool } from '../dist/backend/modules/knowledge/infrastructure/ForgetGroupKnowledgeTool.js'
+import { extractGroupKnowledgeForgetTarget, isExplicitGroupKnowledgeForgetRequest } from '../dist/backend/modules/knowledge/domain/groupKnowledgeForgetPolicy.js'
 
 test('extracts a natural group-knowledge forget request without accepting ordinary forgetfulness', () => {
   assert.equal(isExplicitGroupKnowledgeForgetRequest('希洛，忘掉我的旧群梗'), true)

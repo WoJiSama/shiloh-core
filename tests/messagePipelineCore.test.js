@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { createEventEnvelope, envelopeToRuntimeEvent } from "../utils/messagePipeline/eventEnvelope.js"
-import { KeyedSerialQueue } from "../utils/messagePipeline/keyedSerialQueue.js"
-import { getMissingRedisJobCapabilities, RedisJobStore } from "../utils/messagePipeline/redisJobStore.js"
-import { DeliveryError, DeliveryGateway } from "../utils/messagePipeline/deliveryGateway.js"
+import { createEventEnvelope, envelopeToRuntimeEvent } from "./helpers/runtime/eventEnvelope.js"
+import { KeyedSerialQueue } from "../dist/backend/modules/messaging/infrastructure/keyedSerialQueue.js"
+import { getMissingRedisJobCapabilities, RedisJobStore } from "./helpers/runtime/redisJobStore.js"
+import { DeliveryError, DeliveryGateway } from "./helpers/runtime/deliveryGateway.js"
 import { createFakeRedis } from "./helpers/fakeRedis.js"
 
 test("event envelope keeps same content in different groups as distinct events", () => {
@@ -149,7 +149,7 @@ test("delivery gateway emits the shared delivery receipt log", async () => {
 })
 
 test('lease heartbeat refuses completion after lease owner changes', async () => {
-  const { startLeaseHeartbeat, LeaseLostError } = await import('../utils/messagePipeline/leaseHeartbeat.js')
+  const { startLeaseHeartbeat, LeaseLostError } = await import('../dist/backend/modules/messaging/infrastructure/leaseHeartbeat.js')
   const store = new RedisJobStore({redis:createFakeRedis()})
   const token = await store.acquireLock('event','lease-fixture',30000)
   const heartbeat = startLeaseHeartbeat({store,kind:'event',id:'lease-fixture',token,leaseMs:30000})

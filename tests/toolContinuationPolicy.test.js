@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { decideToolContinuation } from "../utils/toolContinuationPolicy.js"
+import { decideToolContinuation } from "../dist/backend/modules/tools/domain/toolContinuationPolicy.js"
 
 test("returns exact Excel results directly", () => {
   assert.equal(decideToolContinuation([{ toolName: "excelWorkbookTool" }]), "direct_result")

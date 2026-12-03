@@ -4,7 +4,7 @@ import {
   buildChatRequestRecovery,
   classifyChatRequestFailure,
   executeChatRequestWithRecovery
-} from "../utils/chatRequestRecovery.js"
+} from "../dist/backend/modules/models/application/chatRequestRecovery.js"
 
 const excelTool = { type: "function", function: { name: "excelWorkbookTool", parameters: { type: "object" } } }
 

@@ -5,7 +5,7 @@ import {
   generateContextualProgressReply,
   inventsImageProgressDetail,
   normalizeContextualProgressReply
-} from "../utils/contextualProgressReply.js"
+} from "./helpers/runtime/contextualProgressReply.js"
 
 const CONFIG = {
   persona: {

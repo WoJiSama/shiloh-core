@@ -1,4 +1,4 @@
-import { classifyEmojiToolExposure } from "../utils/emojiToolPolicy.js"
+import { classifyEmojiToolExposure } from "../dist/backend/modules/conversation/domain/emojiToolPolicy.js"
 
 const scenarios = [
   // 笑与接梗：表情足以承担整句反应

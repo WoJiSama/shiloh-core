@@ -5,13 +5,13 @@ import {
   resolveDeterministicToolIntent,
   resolveToolRequestMergeMs,
   selectToolIntentCandidates
-} from "../utils/toolIntentManifests.js"
+} from "./helpers/runtime/toolIntentManifests.js"
 import {
   classifyEmojiToolExposure,
   filterToolsForEmojiExposure,
   resolveForcedReactionEmoji,
   shouldExposeEmojiToolForMessage
-} from "../utils/emojiToolPolicy.js"
+} from "../dist/backend/modules/conversation/domain/emojiToolPolicy.js"
 
 test("selects delta force manifest for natural delta force requests", () => {
   const available = ["searchInformationTool", "deltaForceTool", "bananaTool"]

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import fs from "fs"
 import { Readable } from "stream"
 import { test } from "node:test"
-import { buildDouyinArchiveRelaySegments, cleanupDouyinArchiveRelayFiles } from "../utils/douyinMediaRelay.js"
+import { buildDouyinArchiveRelaySegments, cleanupDouyinArchiveRelayFiles } from "./helpers/runtime/douyinMediaRelay.js"
 
 test("short Douyin videos attach cover and a local video segment", async () => {
   const previousFetch = globalThis.fetch

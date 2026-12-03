@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { planEmojiReplySequence, planTextReplyMessages } from '../utils/replyRhythm.js'
+import { planEmojiReplySequence, planTextReplyMessages } from '../dist/backend/modules/conversation/domain/replyRhythm.js'
 
 test('keeps ordinary and formal replies in one visible message', () => {
   assert.deepEqual(planTextReplyMessages('这个我知道，直接说就行。').messages, ['这个我知道，直接说就行。'])

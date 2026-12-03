@@ -7,7 +7,7 @@ import { test } from "node:test"
 async function loadArchiveManager() {
   globalThis.logger ||= { info() {}, warn() {}, error() {}, debug() {} }
   try {
-    return await import("../utils/MessageArchiveManager.js")
+    return await import("./helpers/runtime/MessageArchiveManager.js")
   } catch (error) {
     if (error?.code === "ERR_MODULE_NOT_FOUND") return null
     throw error

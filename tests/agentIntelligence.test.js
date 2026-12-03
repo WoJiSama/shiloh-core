@@ -9,7 +9,7 @@ import {
   selectRelevantGroupHistory,
   shouldAcceptPlannerTextResponse,
   summarizeToolResultForAgent
-} from '../utils/agentIntelligence.js'
+} from '../dist/backend/modules/conversation/domain/agentIntelligence.js'
 
 function history(id, content, userId = id) {
   return { role: 'user', messageId: String(id), userId: String(userId), content }

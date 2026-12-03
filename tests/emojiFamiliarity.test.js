@@ -1,7 +1,7 @@
 // 表情包认识感单测:认识度推导/选择偏置/首用标记
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { emojiFamiliarity } from "../domains/emoji/EmojiPackManager.js"
+import { emojiFamiliarity } from "../dist/backend/modules/emoji/infrastructure/EmojiPackManager.js"
 
 test("emojiFamiliarity:0 次=新表情,用过即脱离新,5 次封顶", () => {
   assert.equal(emojiFamiliarity({ usedCount: 0 }), 0)
@@ -14,7 +14,7 @@ test("emojiFamiliarity:0 次=新表情,用过即脱离新,5 次封顶", () => {
 })
 
 test("选择偏置:bias=1 时真实抽样几乎只选熟悉图,bias=0 回到纯多样性(统计验证)", async () => {
-  const { EmojiPackManager } = await import("../domains/emoji/EmojiPackManager.js")
+  const { EmojiPackManager } = await import("./helpers/runtime/EmojiPackManager.js")
   const manager = Object.create(EmojiPackManager.prototype)
   const pool = [
     { item: { hash: "familiar", usedCount: 6, lastUsedAt: null }, score: 0.8 },
@@ -40,7 +40,7 @@ test("选择偏置:bias=1 时真实抽样几乎只选熟悉图,bias=0 回到纯�
 })
 
 test("withFamiliarity:选择结果带 firstUse 与认识度", async () => {
-  const { EmojiPackManager } = await import("../domains/emoji/EmojiPackManager.js")
+  const { EmojiPackManager } = await import("./helpers/runtime/EmojiPackManager.js")
   const manager = Object.create(EmojiPackManager.prototype)
   const fresh = manager.withFamiliarity({ item: { usedCount: 0 }, strategy: "tag_scene" })
   assert.equal(fresh.firstUse, true)

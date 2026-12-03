@@ -8,7 +8,7 @@ import {
   readObservabilityTail,
   resetObservabilityForTest,
   getObservabilityState
-} from "../utils/obsLog.js"
+} from "./helpers/runtime/obsLog.js"
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 

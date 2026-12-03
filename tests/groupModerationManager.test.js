@@ -5,8 +5,8 @@ import {
   analyzeModerationRules,
   buildModerationReport,
   normalizeGroupModerationConfig
-} from "../domains/group-admin/groupModerationRules.js"
-import { GroupModerationManager, getSegmentText, isIgnoredBotUser } from "../domains/group-admin/GroupModerationManager.js"
+} from "../dist/backend/modules/groupAdmin/domain/groupModerationRules.js"
+import { GroupModerationManager, getSegmentText, isIgnoredBotUser } from "./helpers/runtime/GroupModerationManager.js"
 
 test("刷屏检测：窗口内满条数触发，窗口外过期不计", () => {
   const manager = new GroupModerationManager()
@@ -163,7 +163,7 @@ test("renders natural-language moderation report instead of json object", () => 
 })
 
 test("group guard schema exposes composite moderation settings", async () => {
-  const { default: groupGuardSchema } = await import("../models/configSchemas/groupGuard.js")
+  const { default: groupGuardSchema } = await import("../dist/backend/modules/config/domain/schemas/shared/groupGuard.js")
   const fields = groupGuardSchema.map(item => item.field).filter(Boolean)
   const labels = groupGuardSchema.map(item => item.label).filter(Boolean)
 

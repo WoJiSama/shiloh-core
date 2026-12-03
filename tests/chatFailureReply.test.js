@@ -5,7 +5,7 @@ import {
   buildVisibleChatFailureDetail,
   hasMeaningfulUserText,
   isToneCorrectionMessage
-} from "../utils/chatFailureReply.js"
+} from "./helpers/runtime/chatFailureReply.js"
 
 test("tone criticism gets the actual reason when answer generation fails", () => {
   const text = "你跟哪学的,怎么感觉阴阳怪气的"

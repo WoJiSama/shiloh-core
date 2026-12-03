@@ -8,8 +8,8 @@ import {
   collectExpressionReferences,
   evaluateDiceRuleExpression,
   parseDiceRuleExpression
-} from "../domains/dice/DiceRuleExpression.js"
-import { validateDiceRulePack } from "../domains/dice/DiceRuleSchema.js"
+} from "../dist/backend/modules/dice/infrastructure/DiceRuleExpression.js"
+import { validateDiceRulePack } from "../dist/backend/modules/dice/infrastructure/DiceRuleSchema.js"
 
 const examplesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../docs/dice-rules/examples")
 

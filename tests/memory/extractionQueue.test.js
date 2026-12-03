@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {MemoryManager} from '../../domains/memory/MemoryManager.js'
+import {MemoryManager} from '../helpers/runtime/MemoryManager.js'
 import {createFakeRedis} from './helpers/fakeRedis.js'
 
 const SCOPE={botId:'b1',personaId:'p1',personaVersion:'v1',personaName:'希洛'}

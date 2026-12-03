@@ -1,0 +1,3 @@
+import {createPromptContext} from '../../../dist/backend/modules/conversation/infrastructure/promptContext.js'
+import {formatAvatarDrawReferencePrompt} from './avatarReference.js'
+export const {getQuotedPromptContextText,getRecentPromptContextText,getRecentDrawContextText,resolveContextualDrawGeneration,getUnderstandingEnhancementConfig,shouldInjectUnderstandingContext,extractForwardContextFromUserContent,gatherUnderstandingMaterials,resolveUnderstandingPrompt,buildUnderstandingContextPrompt,buildImageGenerationPrompt,getImageGenerationReferenceImages,buildImageEditPrompt}=createPromptContext({formatAvatarDrawReferencePrompt,info:message=>globalThis.logger?.info?.(message)})

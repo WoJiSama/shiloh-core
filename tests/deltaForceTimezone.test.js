@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 
 test('Delta Force timestamps remain Beijing time across host timezones', () => {
-  const moduleUrl = new URL('../domains/games/deltaforce/DeltaForceClient.js', import.meta.url).href
+  const moduleUrl = new URL('../dist/backend/modules/games/infrastructure/DeltaForceClient.js', import.meta.url).href
   const script = `import { buildObjectValueReportData } from ${JSON.stringify(moduleUrl)};
     const report = buildObjectValueReportData({data:{items:[{objectName:'fixture',lastUpdated:1782745027}],pagination:{total:1}}});
     console.log(report.rows[0].updateTime);`

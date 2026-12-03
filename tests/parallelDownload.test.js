@@ -7,7 +7,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import crypto from "node:crypto"
-import { fetchDownloadToFile } from "../utils/parallelDownload.js"
+import { fetchDownloadToFile } from "./helpers/runtime/parallelDownload.js"
 
 function startServer({ supportRange = true, body }) {
   const server = http.createServer((request, response) => {

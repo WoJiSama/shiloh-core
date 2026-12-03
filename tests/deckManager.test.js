@@ -31,7 +31,7 @@ const SAMPLE_YAML = [
 ].join("\n")
 
 test("牌堆加载：元数据解析、隐藏牌组、YAML 支持", async () => {
-  const { DeckManager } = await import("../domains/dice/DeckManager.js")
+  const { DeckManager } = await import("./helpers/runtime/DeckManager.js")
   const dir = makeDecksDir({ "sample.json": SAMPLE_JSON, "sample.yaml": SAMPLE_YAML })
   const manager = new DeckManager({ decksDir: dir })
   const count = manager.reload()
@@ -49,7 +49,7 @@ test("牌堆加载：元数据解析、隐藏牌组、YAML 支持", async () => 
 })
 
 test("抽取语义：{牌组}不放回（单命令内）、{%牌组}放回、::权重、[方括号]嵌套", async () => {
-  const { DeckManager } = await import("../domains/dice/DeckManager.js")
+  const { DeckManager } = await import("./helpers/runtime/DeckManager.js")
   const dir = makeDecksDir({ "sample.json": SAMPLE_JSON })
   const manager = new DeckManager({ decksDir: dir })
   manager.reload()
@@ -87,7 +87,7 @@ test("抽取语义：{牌组}不放回（单命令内）、{%牌组}放回、::�
 })
 
 test("特殊变量与死循环保护", async () => {
-  const { DeckManager } = await import("../domains/dice/DeckManager.js")
+  const { DeckManager } = await import("./helpers/runtime/DeckManager.js")
   const dir = makeDecksDir({
     "loop.json": JSON.stringify({
       循环: ["{循环A}"],
@@ -108,7 +108,7 @@ test("特殊变量与死循环保护", async () => {
 })
 
 test("search 与 desc", async () => {
-  const { DeckManager } = await import("../domains/dice/DeckManager.js")
+  const { DeckManager } = await import("./helpers/runtime/DeckManager.js")
   const dir = makeDecksDir({ "sample.json": SAMPLE_JSON })
   const manager = new DeckManager({ decksDir: dir })
   manager.reload()

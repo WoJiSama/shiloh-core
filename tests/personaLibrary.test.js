@@ -5,8 +5,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import YAML from "yaml"
-import { createPersonaLibrary, normalizePersonaEntry } from "../utils/personaLibrary.js"
-import { renderPersonaTemplate, buildPersonaStyleOverride, resolvePersonaName } from "../utils/personaSource.js"
+import { createPersonaLibrary, normalizePersonaEntry } from "./helpers/runtime/personaLibrary.js"
+import { renderPersonaTemplate, buildPersonaStyleOverride, resolvePersonaName } from "../dist/backend/modules/conversation/domain/personaSource.js"
 
 
 const BASE_PERSONA = {

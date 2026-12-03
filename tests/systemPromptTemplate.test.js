@@ -2,7 +2,7 @@
 // 钉住段落顺序与关键内容,防止喂给模型的系统提示被静默改坏。
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { buildMainSystemPrompt } from "../utils/systemPromptTemplate.js"
+import { buildMainSystemPrompt } from "../dist/backend/modules/conversation/domain/systemPromptTemplate.js"
 
 const BASE = "你是QQ群里的群友小白。"
 const OVERRIDE = "【小白口吻优先规则】\n- 测试覆盖段"
@@ -70,7 +70,7 @@ test("自述与操作前置条件不从人设示例推断，认真任务先给�
 })
 
 test('system prompt carries platform capability self-knowledge (auto media relay / commands)', async () => {
-  const { buildMainSystemPrompt } = await import('../utils/systemPromptTemplate.js')
+  const { buildMainSystemPrompt } = await import('../dist/backend/modules/conversation/domain/systemPromptTemplate.js')
   const prompt = buildMainSystemPrompt({ baseIdentity: '', personaOverride: 'test persona' })
   assert.ok(prompt.includes('平台能力自我认知'), '能力清单必须在主链路 system prompt 里')
   assert.ok(prompt.includes('.高清搬运'), '必须提到高清搬运命令')

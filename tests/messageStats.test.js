@@ -32,7 +32,7 @@ class FakeRedis {
 }
 
 test("recordReceive 写入天桶与小时桶,含群维度", async () => {
-  const { MessageStatsEmitter, statsDayKey } = await import("../utils/messageStats.js")
+  const { MessageStatsEmitter, statsDayKey } = await import("./helpers/runtime/messageStats.js")
   const redis = new FakeRedis()
   const stats = new MessageStatsEmitter({ redis, logger: null })
   await stats.recordReceive({ postType: "message", botId: "3094088525", groupId: "1079789636", userId: "123" })
@@ -48,7 +48,7 @@ test("recordReceive 写入天桶与小时桶,含群维度", async () => {
 })
 
 test("非 message 事件与 bot 自身消息不计收信", async () => {
-  const { MessageStatsEmitter, statsDayKey } = await import("../utils/messageStats.js")
+  const { MessageStatsEmitter, statsDayKey } = await import("./helpers/runtime/messageStats.js")
   const redis = new FakeRedis()
   const stats = new MessageStatsEmitter({ redis, logger: null })
   await stats.recordReceive({ postType: "notice", botId: "1", groupId: "2", userId: "3" })
@@ -57,7 +57,7 @@ test("非 message 事件与 bot 自身消息不计收信", async () => {
 })
 
 test("recordSend / recordFailure 字段正确", async () => {
-  const { MessageStatsEmitter, statsDayKey } = await import("../utils/messageStats.js")
+  const { MessageStatsEmitter, statsDayKey } = await import("./helpers/runtime/messageStats.js")
   const redis = new FakeRedis()
   const stats = new MessageStatsEmitter({ redis, logger: null })
   await stats.recordSend({ botId: "A", groupId: "111", channel: "chat" })
@@ -74,7 +74,7 @@ test("recordSend / recordFailure 字段正确", async () => {
 })
 
 test("enabled=false 或 redis 缺 eval 时不产生任何写入", async () => {
-  const { MessageStatsEmitter } = await import("../utils/messageStats.js")
+  const { MessageStatsEmitter } = await import("./helpers/runtime/messageStats.js")
   const redis = new FakeRedis()
   const stats = new MessageStatsEmitter({ redis, enabled: false })
   await stats.recordSend({ botId: "A", channel: "chat" })
@@ -85,7 +85,7 @@ test("enabled=false 或 redis 缺 eval 时不产生任何写入", async () => {
 })
 
 test("redis 故障时 fail-open 不抛异常", async () => {
-  const { MessageStatsEmitter } = await import("../utils/messageStats.js")
+  const { MessageStatsEmitter } = await import("./helpers/runtime/messageStats.js")
   const redis = new FakeRedis()
   redis.failMode = true
   const stats = new MessageStatsEmitter({ redis, logger: null })
@@ -93,7 +93,7 @@ test("redis 故障时 fail-open 不抛异常", async () => {
 })
 
 test("readDailyStats 按号聚合群/通道/失败码(HGETALL 回落路径)", async () => {
-  const { readDailyStats } = await import("../utils/messageStats.js")
+  const { readDailyStats } = await import("./helpers/runtime/messageStats.js")
   const redis = new FakeRedis()
   const seed = {
     "recv:A": 10,
@@ -121,7 +121,7 @@ test("readDailyStats 按号聚合群/通道/失败码(HGETALL 回落路径)", as
 })
 
 test("readDailyStats 原生 hgetall 可用时直用", async () => {
-  const { readDailyStats } = await import("../utils/messageStats.js")
+  const { readDailyStats } = await import("./helpers/runtime/messageStats.js")
   const redis = new FakeRedis({ hasHgetall: true })
   redis.data.set("shiloh:stats:d:20261007", { "recv:A": 7 })
   const summary = await readDailyStats(redis, { day: "20261007" })
@@ -129,7 +129,7 @@ test("readDailyStats 原生 hgetall 可用时直用", async () => {
 })
 
 test("createStatsEmitterFromSettings 读取 message.yaml stats 段", async () => {
-  const { createStatsEmitterFromSettings, MessageStatsEmitter } = await import("../utils/messageStats.js")
+  const { createStatsEmitterFromSettings, MessageStatsEmitter } = await import("./helpers/runtime/messageStats.js")
   const stats = createStatsEmitterFromSettings({ redis: new FakeRedis(), settings: { stats: { enabled: true, retentionDays: 30 } } })
   assert.ok(stats instanceof MessageStatsEmitter)
   assert.equal(stats.retentionDays, 30)
@@ -137,7 +137,7 @@ test("createStatsEmitterFromSettings 读取 message.yaml stats 段", async () =>
   assert.equal(disabled.enabled, false)
 })
 test('statistics scripts retain actual Redis Lua API calls', async () => {
- const {MessageStatsEmitter} = await import('../utils/messageStats.js')
+ const {MessageStatsEmitter} = await import('./helpers/runtime/messageStats.js')
  const scripts = []
  const stats = new MessageStatsEmitter({redis:{eval:async script=>{scripts.push(script);return 1}}})
  await stats.recordSend({botId:'fixture'})

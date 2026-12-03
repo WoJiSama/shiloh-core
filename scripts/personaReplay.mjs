@@ -13,12 +13,12 @@ import fs from "node:fs"
 import path from "node:path"
 import YAML from "yaml"
 import { fileURLToPath } from "node:url"
-import { buildMainSystemPrompt } from "../utils/systemPromptTemplate.js"
-import { buildPersonaStyleOverride, renderPersonaTemplate, resolvePersonaName } from "../utils/personaSource.js"
+import { buildMainSystemPrompt } from "../dist/backend/modules/conversation/domain/systemPromptTemplate.js"
+import { buildPersonaStyleOverride, renderPersonaTemplate, resolvePersonaName } from "../dist/backend/modules/conversation/domain/personaSource.js"
 import { resolveSystemContentSource } from "../dist/backend/modules/conversation/domain/systemContentSource.js"
-import { buildPersonaTonePrompt } from "../utils/personaTonePolicy.js"
-import { fetchWithTimeout } from "../utils/modelGateway.js"
-import { normalizeScenarios, runAutoChecks, compareWithBaseline, renderConsoleReport } from "../utils/personaReplayCore.js"
+import { buildPersonaTonePrompt } from "../dist/backend/modules/conversation/domain/personaTonePolicy.js"
+import { fetchWithTimeout } from "../dist/backend/adapters/modelFetch.js"
+import { normalizeScenarios, runAutoChecks, compareWithBaseline, renderConsoleReport } from "../dist/backend/modules/conversation/domain/personaReplayCore.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(here, "..")

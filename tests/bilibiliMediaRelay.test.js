@@ -2,8 +2,8 @@ import assert from "node:assert/strict"
 import fs from "fs"
 import { Readable } from "stream"
 import { test } from "node:test"
-import { buildBilibiliArchiveRelaySegments, cleanupBilibiliArchiveRelayFiles } from "../utils/bilibiliMediaRelay.js"
-import { MediaArtifactStore } from "../utils/messagePipeline/mediaArtifactStore.js"
+import { buildBilibiliArchiveRelaySegments, cleanupBilibiliArchiveRelayFiles } from "./helpers/runtime/bilibiliMediaRelay.js"
+import { MediaArtifactStore } from "./helpers/runtime/mediaArtifactStore.js"
 
 test("短视频搬运下载为本地文件并返回视频段", async () => {
   const previousFetch = globalThis.fetch

@@ -3,8 +3,8 @@ import { readPluginSources, readSource } from "./helpers/pluginSources.js"
 import assert from "node:assert/strict"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { computeAddresseeSignal, buildAddresseePrompt } from "../utils/addresseeSignals.js"
-import { recordTurnContinuity, loadTurnContinuity, buildTurnContinuityPrompt } from "../utils/turnContinuity.js"
+import { computeAddresseeSignal, buildAddresseePrompt } from "../dist/backend/modules/conversation/domain/addresseeSignals.js"
+import { recordTurnContinuity, loadTurnContinuity, buildTurnContinuityPrompt } from "../dist/backend/modules/conversation/application/turnContinuity.js"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -234,10 +234,9 @@ test("persona-scoped local fallback preserves revisions and snapshots the suppli
 
 test("gate and main path share the addressee signal module", () => {
   const src = readPluginSources()
-  // gate 已拆到 apps/lib/timingGate.js(P 重构),两处必须 import 同一 addresseeSignals 模块
+  // gate 已拆到 src/modules/conversation/infrastructure/timingGate.ts(P 重构),两处必须 import 同一 addresseeSignals 模块
   const gateSrc = readSource("src/modules/conversation/infrastructure/timingGate.ts")
   assert.ok(gateSrc.includes("const addresseeSignal = computeAddresseeSignal({"), "Gate 使用共享信号")
-  assert.match(readSource("apps/lib/timingGate.js"), /import \{ computeAddresseeSignal \} from ['"]\.\.\/\.\.\/utils\/addresseeSignals\.js['"]/, "Gate 注入共享信号实现")
   assert.ok(src.includes("session.addresseeSignal = computeAddresseeSignal({"), "主链路使用共享信号")
   assert.ok(src.includes("buildAddresseePrompt(session.addresseeSignal)"), "对象指认进入主 prompt")
 })

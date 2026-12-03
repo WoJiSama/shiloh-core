@@ -2,7 +2,8 @@
 // 模型名解析的原语义(oneapi 之外返回 undefined)、fetch 超时的错误转换。
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { buildChatRequestData, resolveChatModel, fetchWithTimeout } from "../utils/modelGateway.js"
+import { buildChatRequestData, resolveChatModel } from "../dist/backend/modules/models/domain/modelGateway.js"
+import { fetchWithTimeout } from "../dist/backend/adapters/modelFetch.js"
 
 const CONFIG = {
   providers: "oneapi",

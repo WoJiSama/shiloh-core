@@ -1,8 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { generateImageEditWithFallbacks, generateImageWithFallbacks } from '../dist/backend/modules/image/application/legacyImageGeneration.js'
 import {
-  generateImageEditWithFallbacks,
-  generateImageWithFallbacks,
   isImageToolContractError,
   normalizeImageProviderParameter,
   resolveRequestedImageProvider,
@@ -12,7 +11,7 @@ import {
   shouldRetryWithoutUrlResponseFormat,
   toImageEditUrl,
   toImageGenerationUrl
-} from '../utils/imageGenerationFallback.js'
+} from '../dist/backend/modules/image/domain/providerConfig.js'
 
 function response(ok, body, status = 200) {
   return {

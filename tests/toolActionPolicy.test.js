@@ -2,9 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { importBilibiliHost } from './helpers/bilibiliQualitySource.mjs'
 const { isExplicitNoToolAction, isToolActionDenied, hasReminderActionIntent, hasRecallActionIntent, groupManagementActionClauses } = await importBilibiliHost('modules/conversation/domain/toolActionPolicy.js')
-import {filterToolsForMessageIntent} from '../apps/lib/conversationUtils.js'
-import {resolveDeterministicToolIntent} from '../utils/toolIntentManifests.js'
-import {resolveNaturalDeltaForceToolCall} from '../utils/deltaForceIntent.js'
+import {filterToolsForMessageIntent} from './helpers/runtime/conversationUtils.js'
+import {resolveDeterministicToolIntent} from './helpers/runtime/toolIntentManifests.js'
+import {resolveNaturalDeltaForceToolCall} from './helpers/runtime/deltaForceIntent.js'
 
 test('refusals, examples and quotations do not authorize fallback tool calls', () => {
   const tools=['reminderTool','githubRepoTool','deltaForceTool','searchInformationTool'].map(name=>({function:{name}}))

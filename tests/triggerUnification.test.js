@@ -3,7 +3,7 @@ import { readPluginSources, readSource } from "./helpers/pluginSources.js"
 import assert from "node:assert/strict"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { createTurnTrace } from "../utils/turnTrace.js"
+import { createTurnTrace } from "../dist/backend/modules/conversation/infrastructure/turnTrace.js"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 

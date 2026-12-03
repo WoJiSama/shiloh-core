@@ -6,7 +6,7 @@ async function loadTool(t) {
     globalThis.logger = { info() {}, warn() {}, error() {}, debug() {}, mark() {} }
   }
   try {
-    return (await import("../functions/functions_tools/GoogleImageEditTool.js")).GoogleImageEditTool
+    return (await import("./helpers/runtime/GoogleImageEditTool.js")).GoogleImageEditTool
   } catch (error) {
     if (error?.code === "ERR_MODULE_NOT_FOUND") {
       t.skip(`runtime dependency is not installed in this checkout: ${error.message}`)

@@ -5,7 +5,7 @@ import {
   buildUnavailableToolReply,
   classifyToolResult,
   hasUsableToolResult
-} from "../utils/toolResultGrounding.js"
+} from "../dist/backend/modules/tools/domain/toolResultGrounding.js"
 
 test("classifies empty structured tool payloads as unusable", () => {
   for (const result of ["", "{}", "[]", "null", '{"analysis":null}', '{"analysis":""}', { success: true }]) {
@@ -86,7 +86,7 @@ test("allows mixed tool rounds to continue only from their usable results", () =
 })
 
 test("识图失败提示按故障类别给建议:渠道趴了不让用户白重发", async () => {
-  const { buildUnavailableToolReply } = await import("../utils/toolResultGrounding.js")
+  const { buildUnavailableToolReply } = await import("../dist/backend/modules/tools/domain/toolResultGrounding.js")
   const make = (code, status, attempts) => ({
     toolName: "googleImageAnalysisTool",
     result: JSON.stringify({ kind: "tool_outcome", status: "error", error: { code, ...(status ? { status } : {}), message: "图片识别没有返回可用内容" }, evidence: { attempts } })

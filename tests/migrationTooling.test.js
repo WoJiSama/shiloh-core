@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { classify, codeLines, verifyCompatibility, discoveredDebt, verifyRetirements, bootstrapEntries } from '../scripts/migration-report.mjs';
+import { classify, codeLines, verifyCompatibility, discoveredDebt, verifyRetirements, bootstrapEntries, report } from '../scripts/migration-report.mjs';
 import { checkSource, checkTree } from '../scripts/check-boundaries.mjs';
 
 const path = 'src/modules/example/domain/policy.ts';
@@ -92,7 +92,7 @@ test('explicitly renamed injected capability keys are not ambient globals', () =
 });
 
 // Deletion is not migration: only documented baseline retirements may close debt.
-test('retirements require absence, a business JS baseline, and explicit evidence', () => {
+test('retirements require absence, a known JavaScript path, and explicit evidence', () => {
   const baseline = [{ path: 'utils/unused.js', category: 'business', language: 'js' }];
   const item = { legacy: 'utils/unused.js', reason: 'No runtime callers', evidence: 'docs/audit.md' };
   assert.equal(verifyRetirements([item], [], baseline)[0].verifiedAbsent, true);
@@ -100,11 +100,34 @@ test('retirements require absence, a business JS baseline, and explicit evidence
   assert.equal(verifyRetirements([item], [], [])[0].verifiedAbsent, false);
   assert.equal(verifyRetirements([{ ...item, evidence: '' }], [], baseline)[0].verifiedAbsent, false);
   assert.equal(verifyRetirements([{ ...item, reason: '' }], [], baseline)[0].verifiedAbsent, false);
+  const entry = { ...item, legacy: 'index.js' };
+  assert.equal(verifyRetirements([entry], [], [{ path: entry.legacy, category: 'entry', language: 'js' }])[0].verifiedAbsent, true);
 });
 
-test('all explicitly registered JS host bootstraps retain their reviewed source', () => {
+test('the standalone bootstrap retains its reviewed source', () => {
+  assert.deepEqual(bootstrapEntries.map(entry => entry.legacy), ['scripts/start-agent.mjs']);
   for (const entry of bootstrapEntries) {
     assert.ok(entry.reason, entry.legacy);
     assert.equal(verifyCompatibility(entry, readFileSync(entry.legacy, 'utf8')), true, entry.legacy);
   }
+});
+
+test('Phase 1 retires the archived Yunzai entries and keeps the backend artifact guard verified', () => {
+  const state = report();
+  const reason = 'Retired legacy Yunzai plugin shell in Phase 1; archived at git tag archive/legacy-yunzai-final';
+  const phase1 = state.retiredModules.filter(entry => entry.reason === reason);
+  assert.equal(phase1.length, 395);
+  assert.equal(new Set(phase1.map(entry => entry.legacy)).size, phase1.length);
+  assert.ok(phase1.every(entry => entry.evidence === 'docs/roadmap/jarvis-evolution-roadmap.md' &&
+    entry.evidencePresent && entry.verifiedAbsent));
+  for (const path of ['index.js', 'guoba.support.js', 'dependence/dependencies.js', 'utils/simulationRuntime.js']) {
+    assert.ok(phase1.some(entry => entry.legacy === path), path);
+  }
+  assert.equal(phase1.filter(entry => /^standalone\/bl-[^/]+-plugin\/index\.js$/.test(entry.legacy)).length, 7);
+  assert.ok(state.retiredModules.some(entry => entry.legacy === 'functions/functions_tools/WaitTool.js' && entry.verifiedAbsent));
+  const guard = 'utils/backendArtifactGuard.js';
+  assert.ok(state.compatibilityEntries.some(entry => entry.path === guard));
+  assert.equal(state.retiredModules.some(entry => entry.legacy === guard), false);
+  assert.deepEqual(state.registeredMigrations.filter(entry => !entry.thinWrapper || !entry.present), []);
+  assert.deepEqual(state.unregisteredMissingBaseline, []);
 });

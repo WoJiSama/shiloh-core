@@ -8,7 +8,7 @@ import {
   isPromptLayerCacheEnabled,
   promptLayerCacheStats,
   LAYER_CACHE_TTL_MS
-} from "../utils/promptLayerCache.js"
+} from "../dist/backend/modules/conversation/application/promptLayerCache.js"
 
 test("TTL 内命中缓存,过期后重新加载", async () => {
   clearPromptLayerCache()

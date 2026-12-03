@@ -2,8 +2,17 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 import { test } from "node:test"
-import { sendCompleteLocalFile } from "../utils/messagePipeline/deliveryGateway.js"
+import { createMessageRecordPlugin } from "../dist/backend/modules/host/infrastructure/MessageRecordPlugin.js"
+import { sendCompleteLocalFile } from "./helpers/runtime/deliveryGateway.js"
+
+const MessageRecordPlugin = createMessageRecordPlugin(class {}, {
+  sendCompleteLocalFile,
+  getBot: () => ({ uin: 3094088525, nickname: "fixture bot" }),
+  logger: { info() {}, warn() {}, error() {} },
+  segment: { record: file => ({ type: "record", data: { file } }) },
+})
 
 test("complete music files use OneBot group-file upload with intact downloadable bytes", async () => {
   const filePath = path.join(os.tmpdir(), `music-upload-${Date.now()}.mp3`)
@@ -52,7 +61,7 @@ test("complete music file delivery falls back to the adapter file API", async ()
     }, filePath, { fileName: "后备音乐.mp3" })
 
     assert.equal(result.channel, "sendFile")
-    assert.deepEqual(sent, [{ file: pathToFileUrl(filePath), name: "后备音乐.mp3" }])
+    assert.deepEqual(sent, [{ file: pathToFileURL(filePath).href, name: "后备音乐.mp3" }])
   } finally {
     await fs.unlink(filePath).catch(() => {})
   }
@@ -75,23 +84,7 @@ test("music delivery never treats a rejected file upload as success", async () =
   }
 })
 
-test("music share sends a real file before its merged metadata and playable record", async t => {
-  globalThis.plugin ||= class {}
-  globalThis.logger ||= { info() {}, warn() {}, error() {}, debug() {}, mark() {} }
-  globalThis.Bot ||= { uin: 3094088525, nickname: "希洛" }
-  globalThis.segment = { record: file => ({ type: "record", data: { file } }) }
-
-  let MessageRecordPlugin
-  try {
-    ;({ MessageRecordPlugin } = await import("../apps/MessageManager.js"))
-  } catch (error) {
-    if (error?.code === "ERR_MODULE_NOT_FOUND") {
-      t.diagnostic(`本机缺少既有 TRSS 运行依赖，音乐完整交付集成测试留给线上: ${error.message}`)
-      return
-    }
-    throw error
-  }
-
+test("music share sends a real file before its merged metadata and playable record", async () => {
   const originalFetch = globalThis.fetch
   const order = []
   const replies = []
@@ -149,22 +142,7 @@ test("music share sends a real file before its merged metadata and playable reco
   }
 })
 
-test("automatic music relay stays silent when the source has no audio", async t => {
-  globalThis.plugin ||= class {}
-  globalThis.logger ||= { info() {}, warn() {}, error() {}, debug() {}, mark() {} }
-  globalThis.Bot ||= { uin: 3094088525, nickname: "希洛" }
-
-  let MessageRecordPlugin
-  try {
-    ;({ MessageRecordPlugin } = await import("../apps/MessageManager.js"))
-  } catch (error) {
-    if (error?.code === "ERR_MODULE_NOT_FOUND") {
-      t.diagnostic(`本机缺少既有 TRSS 运行依赖，音乐完整交付集成测试留给线上: ${error.message}`)
-      return
-    }
-    throw error
-  }
-
+test("automatic music relay stays silent when the source has no audio", async () => {
   const originalFetch = globalThis.fetch
   const replies = []
   try {
@@ -192,9 +170,6 @@ test("automatic music relay stays silent when the source has no audio", async t 
   }
 })
 
-function pathToFileUrl(filePath) {
-  return new URL(`file://${filePath}`).href
-}
 
 test('missing upload receipt is uncertain and cannot trigger duplicate fallback upload', async () => {
  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'uncertain-file-'))

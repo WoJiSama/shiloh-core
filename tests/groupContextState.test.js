@@ -8,7 +8,7 @@ import {
   updateGroupTopic, getGroupTopicPrompt, detectAttentionHook,
   updateGroupSocial, getGroupSocialPrompt,
   resetGroupContextStateForTests, sweepGroupContextState
-} from "../utils/groupContextState.js"
+} from "../dist/backend/modules/conversation/application/groupContextState.js"
 
 test("话题关键词滚动更新并过期淘汰", () => {
   resetGroupContextStateForTests()

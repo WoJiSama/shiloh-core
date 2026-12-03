@@ -7,8 +7,8 @@ import {
   extractYoutubeShareFromText,
   formatYoutubeHistoryText,
   shouldAttachYoutubeVideo
-} from "../utils/youtubeMessage.js"
-import { buildYoutubeArchiveRelaySegments, cleanupYoutubeArchiveRelayFiles, downloadYoutubeArchiveVideo } from "../utils/youtubeMediaRelay.js"
+} from "../dist/backend/modules/media/infrastructure/youtubeMessage.js"
+import { buildYoutubeArchiveRelaySegments, cleanupYoutubeArchiveRelayFiles, downloadYoutubeArchiveVideo } from "./helpers/runtime/youtubeMediaRelay.js"
 
 test("recognizes trusted YouTube watch, short and Shorts links", () => {
   assert.equal(extractYoutubeShareFromText("https://youtu.be/AbC_123-xYz?t=4").video_id, "AbC_123-xYz")

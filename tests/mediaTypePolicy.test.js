@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { classifyMessageSegmentMedia, getMessageFileName } from "../utils/mediaTypePolicy.js"
+import { classifyMessageSegmentMedia, getMessageFileName } from "../dist/backend/modules/image/infrastructure/mediaTypePolicy.js"
 
 test("never treats Excel and document file segments as images", () => {
   assert.equal(classifyMessageSegmentMedia({ type: "file", file: "人物卡.xlsx", url: "https://example.com/download?fname=" }), "non_image_file")

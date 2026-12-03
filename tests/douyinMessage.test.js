@@ -7,7 +7,7 @@ import {
   extractDouyinShareFromText,
   formatDouyinHistoryLinks,
   formatDouyinHistoryText
-} from "../utils/douyinMessage.js"
+} from "./helpers/runtime/douyinMessage.js"
 
 const item = {
   aweme_id: "7661206883327471737",
@@ -148,7 +148,7 @@ test("outbox 预刷新与消息富化并发时只触发一次解析", async () =
 })
 
 test("extractPlayUrlFromJson 深找各版本 detail 响应结构", async () => {
-  const { extractPlayUrlFromJson } = await import("../utils/douyinBrowserResolver.js")
+  const { extractPlayUrlFromJson } = await import("./helpers/runtime/douyinBrowserResolver.js")
   assert.equal(
     extractPlayUrlFromJson({ aweme_detail: { video: { play_addr: { url_list: ["https://a.douyinvod.com/x.mp4"] } } } }),
     "https://a.douyinvod.com/x.mp4"

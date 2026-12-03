@@ -3,8 +3,8 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { DiceManager } from "../domains/dice/DiceManager.js"
-import { executeDiceCommand, getDiceCommandGate } from "../domains/dice/diceCommandGateway.js"
+import { DiceManager } from "./helpers/runtime/DiceManager.js"
+import { executeDiceCommand, getDiceCommandGate } from "./helpers/runtime/diceCommandGateway.js"
 
 function createRuntime() {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "dice-extras-test-"))

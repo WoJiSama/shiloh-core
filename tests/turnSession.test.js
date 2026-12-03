@@ -11,7 +11,7 @@ import {
   TURN_SESSION_FIELDS,
   TURN_SESSION_TTL_MS,
   TURN_SESSION_MAX
-} from "../utils/turnSession.js"
+} from "../dist/backend/modules/runtime/domain/turnSession.js"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -82,16 +82,7 @@ test("默认上限与 TTL 是有限值", () => {
 })
 
 test("漂移防护:主链路与 utils 里所有 session.X 字段访问都已登记注册表", () => {
-  const sources = [
-    path.join(root, "apps/test.js"),
-    ...fs.readdirSync(path.join(root, "utils"))
-      .filter(file => file.endsWith(".js"))
-      .map(file => path.join(root, "utils", file))
-      .filter(file => path.basename(file) !== "turnSession.js"),
-    ...fs.readdirSync(path.join(root, "apps/lib"))
-      .filter(file => file.endsWith(".js"))
-      .map(file => path.join(root, "apps/lib", file))
-  ]
+  const sources = []
   // Typed business modules now own most session accesses; contracts/declarations are excluded.
   function collectTyped(dir) {for(const item of fs.readdirSync(dir,{withFileTypes:true})) {const file=path.join(dir,item.name);if(item.isDirectory()) collectTyped(file);else if(item.name.endsWith('.ts') && !item.name.endsWith('.d.ts')) sources.push(file)}}
   collectTyped(path.join(root,'src/modules/conversation'))
@@ -117,7 +108,7 @@ test("漂移防护:主链路与 utils 里所有 session.X 字段访问都已登�
   assert.deepEqual(
     unregistered.sort(),
     [],
-    `访问了未登记的 session 字段;请先在 utils/turnSession.js 的 TURN_SESSION_FIELDS 补充归属说明: ${unregistered.join(", ")}`
+    `访问了未登记的 session 字段;请先在 src/modules/runtime/domain/turnSession.ts 的 TURN_SESSION_FIELDS 补充归属说明: ${unregistered.join(", ")}`
   )
   // 注册表不允许出现从未被访问的死字段(防止注册表自身腐化)
   const deadFields = TURN_SESSION_FIELDS.filter(field => !accessed.has(field.name)).map(field => field.name)

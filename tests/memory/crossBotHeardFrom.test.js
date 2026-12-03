@@ -1,9 +1,9 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { makeFact } from "../../domains/memory/engine/entityModel.js"
-import { buildGroupFactsPrompt, buildContextualPrompt } from "../../domains/memory/engine/retriever.js"
+import { makeFact } from "../../dist/backend/modules/memory/infrastructure/engine/entityModel.js"
+import { buildGroupFactsPrompt, buildContextualPrompt } from "../../dist/backend/modules/memory/infrastructure/engine/retriever.js"
 import { createFakeRedis } from "./helpers/fakeRedis.js"
-import { MemoryManager } from "../../domains/memory/MemoryManager.js"
+import { MemoryManager } from "../helpers/runtime/MemoryManager.js"
 
 function mgrWithExtract(ops) {
   const m = new MemoryManager({ enabled: true, userExtractMaxBatchMessages: 1, groupExtractMinIntervalMinutes: 0 }, { redis: createFakeRedis() })

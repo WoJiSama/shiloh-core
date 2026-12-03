@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { ModrinthTool } from "../functions/functions_tools/ModrinthTool.js"
+import { ModrinthTool } from "../dist/backend/modules/toolSupport/infrastructure/ModrinthTool.js"
 import {
   buildModrinthForwardItemsFromData,
   buildModrinthBilingualReplyInstruction,
@@ -20,7 +20,7 @@ import {
   shouldKeepModrinthReplyAsText,
   stripModrinthForwardMarkers,
   wrapModrinthForwardItems
-} from "../utils/modrinth.js"
+} from "../dist/backend/modules/media/infrastructure/modrinth.js"
 
 const payload = {
   total_hits: 2,
@@ -137,7 +137,7 @@ test("tool queries Modrinth once and reuses the bounded in-memory cache", async 
 test("Modrinth networking accepts a scoped IPv4 dispatcher", async () => {
   const dispatcher = { name: "ipv4" }
   let requestOptions
-  const client = new (await import("../utils/modrinth.js")).ModrinthClient({
+  const client = new (await import("../dist/backend/modules/media/infrastructure/modrinth.js")).ModrinthClient({
     fetchImpl: async (url, options) => {
       requestOptions = options
       return { ok: true, async json() { return payload } }
@@ -152,7 +152,7 @@ test("Modrinth networking accepts a scoped IPv4 dispatcher", async () => {
 test("Modrinth networking falls back to the default path after an IPv4 transport failure", async () => {
   const dispatcher = { name: "ipv4" }
   const attempts = []
-  const { ModrinthClient } = await import("../utils/modrinth.js")
+  const { ModrinthClient } = await import("../dist/backend/modules/media/infrastructure/modrinth.js")
   const client = new ModrinthClient({
     fetchImpl: async (url, options) => {
       attempts.push(options.dispatcher || null)

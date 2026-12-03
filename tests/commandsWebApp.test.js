@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url"
 const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 test("命令表校验：非法输入被拒绝", async () => {
-  const { validateRegistryInput } = await import("../utils/commandRegistry.js")
+  const { validateRegistryInput } = await import("../dist/backend/modules/platform/infrastructure/commandRegistry.js")
   assert.ok(validateRegistryInput({}).errors.length >= 1)
 
   const dup = validateRegistryInput({
@@ -26,7 +26,7 @@ test("命令表校验：非法输入被拒绝", async () => {
 })
 
 test("命令表写入与热加载 roundtrip", async () => {
-  const { getCommandRegistry, writeRegistryConfig } = await import("../utils/commandRegistry.js")
+  const { getCommandRegistry, writeRegistryConfig } = await import("../dist/backend/modules/platform/infrastructure/commandRegistry.js")
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "commands-web-"))
   try {
     const target = writeRegistryConfig({
@@ -58,7 +58,7 @@ test("命令表写入与热加载 roundtrip", async () => {
 
 test("管理页 HTML 包含核心交互元素", async () => {
   const {readSource}=await import("./helpers/pluginSources.js")
-  const src = readSource("utils/commandsWebApp.js")
+  const src = readSource("src/modules/platform/infrastructure/console/commandsWebApp.ts")
   const htmlMatch = src.match(/return `<!doctype html>[\s\S]*?<\/html>`/)
   assert.ok(htmlMatch, "页面模板存在")
   const html = htmlMatch[0]
@@ -69,7 +69,7 @@ test("管理页 HTML 包含核心交互元素", async () => {
 
 test("骰子面板按命令展示 .st 和失败/大失败发送文案", async () => {
   const {readSource}=await import("./helpers/pluginSources.js")
-  const src = readSource("utils/commandsWebApp.js")
+  const src = readSource("src/modules/platform/infrastructure/console/commandsWebApp.ts")
   assert.ok(src.includes("buildDiceReplyPayload"), "管理页应从回复目录加载内置规则")
   assert.ok(src.includes("await loadDiceExtras()"), "骰子数据必须在渲染前加载完")
   assert.ok(src.includes("cmd-group"), "卡片内应按命令分组")

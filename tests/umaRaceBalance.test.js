@@ -1,10 +1,10 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-globalThis.logger ||= { error() {}, warn() {}, info() {}, debug() {}, mark() {} }
-globalThis.segment ||= { image: file => ({ type: "image", file }) }
+import { createUmaRaceManager } from "../dist/backend/modules/games/infrastructure/uma/UmaRaceManager.js"
 
-const { UmaRaceManager } = await import("../domains/games/uma/UmaRaceManager.js")
+const unexpectedDelivery = () => { throw new Error("Unexpected race report delivery in a balance test") }
+const { UmaRaceManager } = createUmaRaceManager({ sendSmartReply: unexpectedDelivery, renderReport: unexpectedDelivery })
 const manager = new UmaRaceManager({ logger: null })
 
 function attrs(value) {

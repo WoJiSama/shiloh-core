@@ -11,7 +11,7 @@ import {
   resolveBilibiliPlaybackResult,
   resolveBilibiliPlaybackResources,
   shouldAttachBilibiliVideo
-} from "../utils/bilibiliMessage.js"
+} from "../dist/backend/modules/media/infrastructure/bilibiliMessage.js"
 
 const cardPayload = {
   ver: "1.0.0.19",
@@ -181,7 +181,7 @@ test("renders searchable chat history with video and cover links", async t => {
 
   let MessageArchiveManager
   try {
-    ;({ MessageArchiveManager } = await import("../utils/MessageArchiveManager.js"))
+    ;({ MessageArchiveManager } = await import("./helpers/runtime/MessageArchiveManager.js"))
   } catch (error) {
     if (error?.code === "ERR_MODULE_NOT_FOUND" && /yaml/.test(error.message)) {
       t.diagnostic("本机缺少既有 yaml 运行依赖，归档集成断言留给线上完整依赖环境")

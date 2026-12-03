@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { appendVisibleFailureDetail, buildVisibleFailureDetail } from "../utils/visibleFailure.js"
+import { appendVisibleFailureDetail, buildVisibleFailureDetail } from "../dist/backend/modules/models/domain/visibleFailure.js"
 
 test("shows actionable authentication and route failures", () => {
   assert.equal(

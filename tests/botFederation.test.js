@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { isResponsibleBot, isFederationSibling, markBotOnline, onlineBotList } from "../utils/botFederation.js"
+import { isResponsibleBot, isFederationSibling, markBotOnline, onlineBotList } from "./helpers/runtime/botFederation.js"
 
 const BOTS = ["10001", "20002", "30003"]
 

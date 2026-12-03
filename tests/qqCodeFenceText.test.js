@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { containsCodeFence, flattenCodeFences } from "../utils/qqCodeFenceText.js"
+import { containsCodeFence, flattenCodeFences } from "../dist/backend/modules/conversation/domain/qqCodeFenceText.js"
 
 test("bash 围栏代码块压平为逐行行内代码", () => {
   const input = "安装完成后输入：\n\n```bash\ngit --version\n```\n\n能看到版本号就装好了。"

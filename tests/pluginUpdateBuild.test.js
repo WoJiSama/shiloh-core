@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { explainCompiledPluginUpdate } from '../utils/pluginUpdateBuild.js'
+import { explainCompiledPluginUpdate } from '../dist/backend/modules/platform/infrastructure/admin/pluginUpdateBuild.js'
 
 test('compiled release gate does not elevate non-master users', async () => {
   let replies = 0
@@ -13,7 +13,7 @@ test('compiled release gate does not elevate non-master users', async () => {
 for (const command of ['#bl更新', '#bl强制更新']) {
   test(`${command} reports the build requirement without invoking host update`, async () => {
     globalThis.plugin = class { constructor(options) { this.options = options } }
-    const { BlChatUpdate } = await import('../apps/update.js')
+    const { BlChatUpdate } = await import('./helpers/runtime/update.js')
     const replies = []
     const event = { isMaster: true, msg: command, reply: async text => replies.push(text) }
     const handler = new BlChatUpdate()

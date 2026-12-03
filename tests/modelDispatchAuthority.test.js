@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createModelExecutor } from '../dist/backend/modules/models/application/modelExecution.js'
-import { hostSimulationModel } from './helpers/simulationHostSender.mjs'
 
 const config = {
   providers: 'oneapi',
@@ -182,46 +181,4 @@ test('a late successful authority result cannot dispatch after caller cancellati
   grant.resolve()
   await delay(0)
   assert.equal(calls, 0)
-})
-
-test('actual legacy Simulation model wrappers preserve the fifth authority callback through compatibility dispatch and denial', async () => {
-  for (const property of ['YTapi', 'reviewCharacter', 'reflectCharacter', 'judgeSocialPermission']) for (const denyRetry of [false, true]) {
-    let allowed = true, granted = 0, checks = 0
-    const calls = []
-    const controller = new AbortController()
-    const { YTapi } = executor(async (url, init) => {
-      calls.push({ url, payload: JSON.parse(init.body), granted })
-      assert.equal(init.signal, controller.signal)
-      if (calls.length === 1) {
-        allowed = !denyRetry
-        return new Response('unsupported max_tokens', { status: 400 })
-      }
-      return completion()
-    })
-    let routeCalls = 0
-    const model = hostSimulationModel(YTapi, { property, resolveCharacterConsistencyRoute: current => {
-      routeCalls++
-      return { config: current, taskBackend: 'memory' }
-    } })
-    const modelConfig = { ...config, taskAiConfig: { memory: {
-      apiUrl: 'https://memory.invalid/v1', model: 'memory', apiKey: 'fixture-memory',
-    } } }
-    const result = await model({ ...request, max_tokens: 30 }, modelConfig, controller.signal, () => true, async () => {
-      checks++
-      await delay(0)
-      if (!allowed) throw new Error('host source authorization revoked')
-      granted++
-    })
-    assert.equal(routeCalls, property === 'reviewCharacter' ? 1 : 0)
-    assert.ok(checks >= 2, `${property} must revalidate each actual request`)
-    assert.ok(calls[0].granted > 0, `${property} dispatched before async authorization`)
-    if (denyRetry) {
-      rejected(result)
-      assert.equal(calls.length, 1)
-    } else {
-      assert.equal(result.choices[0].message.content, 'authorized answer')
-      assert.equal(calls.length, 2)
-      assert.ok(calls[1].granted > calls[0].granted)
-    }
-  }
 })

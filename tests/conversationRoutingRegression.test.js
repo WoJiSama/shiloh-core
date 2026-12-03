@@ -30,7 +30,7 @@ test("knowledge replies use TurnPlan instead of optional emoji capability routin
 })
 
 test("card replies acknowledge before generation and keep the card body free of process text", () => {
-  const composerSrc = readSource("utils/turnPromptComposer.js")
+  const composerSrc = readSource("src/modules/conversation/infrastructure/turnPromptComposer.ts")
   assert.match(source, /session\.cardPresentation = resolveCardPresentation/)
   assert.match(source, /const cardRequestText = \[args, msg, userContent\]/)
   assert.doesNotMatch(source, /isEducationalExplanationRequest\(currentIntentText\) \? "knowledge" : "chat"\n\s*\)\n\s*\? \[/)

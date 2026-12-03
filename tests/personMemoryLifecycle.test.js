@@ -1,16 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import ts from 'typescript'
 import { decodeQqRecall } from '../dist/backend/adapters/qqMessage.js'
-import { resolveQqConversationAddress } from '../dist/backend/adapters/qqIdentity.js'
 import { createPersonMemoryStore } from '../dist/backend/modules/memory/infrastructure/personMemoryStore.js'
 import { revokePersonMemoryNotice } from '../dist/backend/modules/memory/infrastructure/personMemoryLifecycle.js'
 import { createMessagePipelineClass } from '../dist/backend/modules/messaging/infrastructure/messagePipeline.js'
 import { createEventEnvelope } from '../dist/backend/modules/messaging/infrastructure/eventEnvelope.js'
-import { createEventEnvelope as createQqPipelineEnvelope } from '../utils/messagePipeline/eventEnvelope.js'
+import { createEventEnvelope as createQqPipelineEnvelope } from './helpers/runtime/eventEnvelope.js'
 import { readScopedPersonProfile, filterScopedProfileMessages } from '../dist/backend/modules/memory/infrastructure/personProfileRuntime.js'
 import { createPersonProfileClass } from '../dist/backend/modules/memory/application/personProfileInjector.js'
 import { Reflector } from '../dist/backend/modules/memory/infrastructure/engine/reflector.js'
@@ -35,23 +33,14 @@ function fixture() {
   return { store, source, write, read, redis, now: () => now, advance(ms = 1000) { now += ms } }
 }
 
-test('the QQ simulation entry recognizes the same legacy recall notices as the message pipeline', async () => {
-  const source = ts.createSourceFile('Simulation.js', readFileSync(new URL('../apps/Simulation.js', import.meta.url), 'utf8'),
-    ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
-  const pluginClass = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SimulationRecallPlugin')
-  const method = pluginClass?.members.find(node => ts.isMethodDeclaration(node) && node.name.getText(source) === 'handleRecall')
-  assert.ok(method)
-  const recalled = []
-  const handler = new Function('decodeQqRecall', 'resolveQqConversationAddress', 'simulationRuntime',
-    `return ({ ${method.getText(source)} }).handleRecall`)(decodeQqRecall, resolveQqConversationAddress, {
-    async handleRecall(event, target) { recalled.push({ event, target }) },
-  })
+test('QQ recall decoding and pipeline envelopes agree on the receiving account', () => {
   const common = { post_type: 'notice', self_id: identity.botId, group_id: sceneA.id, user_id: person, message_id: '00042' }
-  await handler({ ...common, notice_type: 'group', sub_type: 'recall' })
-  await handler({ ...common, notice_type: 'friend', sub_type: 'recall' })
-  await handler({ ...common, notice_type: 'group_recall', bot: { uin: '90002' } })
-  assert.deepEqual(recalled, [{ event: { message_id: '00042' },
-    target: { account: { platform: 'qq', namespace: 'global', id: identity.botId }, kind: 'group', id: sceneA.id } }])
+  const notice = { ...common, notice_type: 'group', sub_type: 'recall' }
+  const target = { account: { platform: 'qq', namespace: 'global', id: identity.botId }, kind: 'group', id: sceneA.id }
+  assert.deepEqual(decodeQqRecall(notice), { kind: 'recall', target, messageId: '00042' })
+  assert.equal(createQqPipelineEnvelope(notice).botId, identity.botId)
+  assert.equal(decodeQqRecall({ ...common, notice_type: 'friend', sub_type: 'recall' }), null)
+  assert.equal(decodeQqRecall({ ...common, notice_type: 'group_recall', bot: { uin: '90002' } }), null)
 })
 
 test('pipeline revokes both Yunzai and OneBot evidence before deciding whether notices are archived', async () => {
@@ -88,8 +77,8 @@ test('pipeline revokes both Yunzai and OneBot evidence before deciding whether n
 test('legacy recall revokes an existing QQ source when the current binding file is invalid', async t => {
   const f = fixture()
   await f.write('需要撤回的历史事实', { source: f.source('original-id', '需要撤回的历史事实') })
-  const { MessagePipeline } = await import('../utils/messagePipeline/messagePipeline.js')
-  const { pluginBridge } = await import('../utils/pluginBridge.js')
+  const { MessagePipeline } = await import('./helpers/runtime/messagePipeline.js')
+  const { pluginBridge } = await import('../dist/backend/modules/platform/infrastructure/admin/pluginBridge.js')
   const previousRedis = globalThis.redis
   const previousHost = pluginBridge.instance
   t.after(() => { if (previousRedis === undefined) delete globalThis.redis; else globalThis.redis = previousRedis; pluginBridge.instance = previousHost })

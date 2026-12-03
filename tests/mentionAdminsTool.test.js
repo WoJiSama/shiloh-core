@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { MentionAdminsTool } from "../functions/functions_tools/MentionAdminsTool.js"
+import { MentionAdminsTool } from "./helpers/runtime/MentionAdminsTool.js"
 
 function event() {
   const sent = []

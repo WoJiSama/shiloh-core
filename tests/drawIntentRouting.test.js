@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 test("画一个+角色名（句中无“图”字）是显式生图请求", async () => {
-  const { hasExplicitImageGenerationRequest, classifyImageTaskPolicy, shouldPreferImageGeneration } = await import("../utils/imageTaskPolicy.js")
+  const { hasExplicitImageGenerationRequest, classifyImageTaskPolicy, shouldPreferImageGeneration } = await import("../dist/backend/modules/image/domain/imageTaskPolicy.js")
   const cases = [
     "希洛画一个惨兮兮的上学回不了玩游戏的星野",
     "画个委屈巴巴的星野",
@@ -18,14 +18,14 @@ test("画一个+角色名（句中无“图”字）是显式生图请求", asyn
 })
 
 test("画图请求不会被降级成表情包闲聊", async () => {
-  const { classifyEmojiToolExposure, filterToolsForEmojiExposure } = await import("../utils/emojiToolPolicy.js")
+  const { classifyEmojiToolExposure, filterToolsForEmojiExposure } = await import("../dist/backend/modules/conversation/domain/emojiToolPolicy.js")
   const text = "希洛画一个惨兮兮的上学回不了玩游戏的星野"
   assert.equal(classifyEmojiToolExposure(text), "none")
   assert.equal(filterToolsForEmojiExposure([{ function: { name: "bananaTool" } }, { function: { name: "sendLocalEmojiTool" } }], text), null)
 })
 
 test("含“画”字的普通词不误判为生图请求", async () => {
-  const { hasExplicitImageGenerationRequest } = await import("../utils/imageTaskPolicy.js")
+  const { hasExplicitImageGenerationRequest } = await import("../dist/backend/modules/image/domain/imageTaskPolicy.js")
   const cases = [
     "这个字笔画一个比一个复杂",
     "计划一个周末出行方案",
@@ -39,7 +39,7 @@ test("含“画”字的普通词不误判为生图请求", async () => {
 })
 
 test("画图失败标记：记录、消费、过期与清理", async () => {
-  const { recordDrawTextFallback, takeDrawFailureNote, clearDrawFailureNote, buildDrawFailureNoteMessage, isImageDeliveryToolName } = await import("../utils/drawFailureNote.js")
+  const { recordDrawTextFallback, takeDrawFailureNote, clearDrawFailureNote, buildDrawFailureNoteMessage, isImageDeliveryToolName } = await import("../dist/backend/modules/conversation/domain/drawFailureNote.js")
   const now = Date.now()
   recordDrawTextFallback(953676639, "希洛画一个星野")
   const note = takeDrawFailureNote(953676639, { now })
@@ -64,7 +64,7 @@ test("画图失败标记：记录、消费、过期与清理", async () => {
 })
 
 test("findRecentBotImage 不依赖续改话术即可扫到机器人近期图片", async () => {
-  const { findRecentBotImage } = await import("../utils/recentImageContinuation.js")
+  const { findRecentBotImage } = await import("./helpers/runtime/recentImageContinuation.js")
   const now = Date.now()
   const event = {
     group: {

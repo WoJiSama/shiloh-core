@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
-import { createVideoThumbnail } from '../utils/messagePipeline/videoThumbnail.js'
-import { DeliveryGateway } from '../utils/messagePipeline/deliveryGateway.js'
+import { createVideoThumbnail } from '../dist/backend/modules/messaging/infrastructure/videoThumbnail.js'
+import { DeliveryGateway } from './helpers/runtime/deliveryGateway.js'
 
 test('generated thumbnail lives until delivery cleanup', async () => {
   const thumbnail = await createVideoThumbnail('/tmp/input.mp4', { runner: async (exe,args,opts) => {

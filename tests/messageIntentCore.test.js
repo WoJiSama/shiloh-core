@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 test("意图层核心模块：分类函数行为锁定（从 apps/test.js 迁出后的回归锚点）", async () => {
-  const intent = await import("../core/intent/messageIntent.js")
+  const intent = await import("./helpers/runtime/messageIntent.js")
 
   // 生图意图
   assert.equal(intent.isImageGenerationRequest("希洛画一个惨兮兮的上学回不了玩游戏的星野"), true)

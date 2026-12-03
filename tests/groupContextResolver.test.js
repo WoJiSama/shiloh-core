@@ -4,7 +4,7 @@ import {
   collectForwardContext,
   formatGroupContextImagePrompt,
   resolveGroupContextAssets
-} from "../utils/groupContextResolver.js"
+} from "../dist/backend/modules/conversation/infrastructure/groupContextResolver.js"
 
 function image(url) {
   return { type: "image", url }

@@ -1,57 +1,85 @@
 #!/usr/bin/env node
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { ensureBackendArtifacts } from "../utils/backendArtifactGuard.js"
 await ensureBackendArtifacts()
 const { createConsoleServer } = await import("../dist/backend/modules/platform/infrastructure/console/consoleServer.js")
 const { buildTurnTraceReport } = await import("../dist/backend/scripts/turnTraceReport.js")
-const pluginRoot = process.env.CONSOLE_PLUGIN_ROOT || new URL("..", import.meta.url).pathname.replace(/\/$/, "")
-// 尽早固定插件根:令牌账本/仿真 shim 都按此环境变量解析数据目录,独立进程 cwd 不可靠
-process.env.CONSOLE_PLUGIN_ROOT = pluginRoot
-// 可选装配：令牌账本与仿真运行时依赖 Yunzai 运行环境（model/config 等），
-// 在测试夹具/独立部署目录下可能不可用——降级为不接（对应控制台路由返回 503）。
-let tokens = null
-let simulation = null
-try {
-  const { tokenLedger } = await import("../utils/tokenLedger.js")
-  tokens = {
-    summary: () => tokenLedger.summary(),
-    series: (hours) => tokenLedger.series(hours),
-    recent: (limit) => tokenLedger.recent(limit),
-  }
-} catch (error) {
-  console.warn?.(`[console] 令牌账本不可用（相关页面将显示未启用）：${error?.message || error}`)
+const { createConfigRepository } = await import("../dist/backend/modules/config/infrastructure/configRepository.js")
+const { createTokenLedger } = await import("../dist/backend/modules/models/infrastructure/tokenLedger.js")
+const { connectAgentRedis } = await import("../dist/backend/modules/runtime/infrastructure/agentRedis.js")
+const { createSimulationRuntime } = await import("../dist/backend/modules/simulation/infrastructure/simulationRuntime.js")
+const { createPersonaLibrary } = await import("../dist/backend/modules/conversation/infrastructure/personaLibrary.js")
+const { resolveQqAgentBinding } = await import("../dist/backend/adapters/qqAgentBinding.js")
+
+const pluginRoot = process.env.CONSOLE_PLUGIN_ROOT || fileURLToPath(new URL("..", import.meta.url))
+const defaults = createConfigRepository({ file: path.join(pluginRoot, "config_default/message.yaml") })
+const userConfig = createConfigRepository({ file: path.join(pluginRoot, "config/message.yaml") })
+function readPluginSettings() {
+  try { return { ...defaults.read().settings, ...userConfig.read().settings } }
+  catch { return {} }
 }
-try {
-  const { simulationRuntime } = await import("../utils/simulationRuntime.js")
-  simulation = {
-    overview: () => simulationRuntime.overview(),
-    describeGroup: groupId => simulationRuntime.describeGroup(groupId),
-    setGroup: (groupId, action) => action === "enable" ? simulationRuntime.enableGroup(groupId)
-      : action === "disable" ? simulationRuntime.disableGroup(groupId)
-        : simulationRuntime.resetGroup(groupId),
-    setInitialPrompt: (groupId, text) => simulationRuntime.setInitialPrompt(groupId, text),
-    setGroupBudget: (groupId, cap) => simulationRuntime.setGroupBudget(groupId, cap),
-    setGroupTurnsCap: (groupId, cap) => simulationRuntime.setGroupTurnsCap(groupId, cap),
-    setReplyMode: (groupId, mode) => simulationRuntime.setGroupReplyMode(groupId, mode),
-    controlCharacter: (groupId, operation, id) => simulationRuntime.controlCharacter(groupId, operation, id),
-    controlActivity: (groupId, operation, id, payload) => simulationRuntime.controlActivity(groupId, operation, id, payload),
-    setDefaultBudget: (cny) => simulationRuntime.setDefaultBudget(cny),
-    listPersonProfiles: () => simulationRuntime.listPersonProfiles(),
-    deletePersonProfile: (userId) => simulationRuntime.deletePersonProfile(userId),
-    deletePersonProfileField: (userId, field, value) => simulationRuntime.deletePersonProfileField(userId, field, value),
-    lifeOverview: () => simulationRuntime.lifeOverview(),
-    getHealthAlerts: () => simulationRuntime.getHealthAlerts?.() ?? { alerts: [], checkedAt: 0 },
-    setLifeRhythm: (from, to) => simulationRuntime.setLifeRhythm?.(from, to) ?? '未接入',
-  }
-} catch (error) {
-  console.warn?.(`[console] 仿真运行时不可用（相关页面将显示未启用）：${error?.message || error}`)
+
+const tokens = createTokenLedger({
+  dataDir: path.join(pluginRoot, "data"),
+  priceOverrides: readPluginSettings().pricing?.models,
+})
+
+let redisClient
+let connectingRedis
+async function getRedisClient() {
+  if (redisClient?.isReady) return redisClient
+  connectingRedis ??= connectAgentRedis(process.env.CONSOLE_SIM_REDIS_URL || "redis://127.0.0.1:6379")
+    .then(client => {
+      redisClient = client
+      return client
+    })
+    .finally(() => { connectingRedis = undefined })
+  return connectingRedis
 }
+const redis = globalThis.redis ?? new Proxy({}, {
+  get(_target, method) {
+    if (typeof method !== "string" || method === "then") return undefined
+    return async (...args) => {
+      const client = await getRedisClient()
+      return client[method](...args)
+    }
+  },
+})
+
+const personaLibrary = createPersonaLibrary({
+  libraryPath: path.join(pluginRoot, "config/persona-library.yaml"),
+  getBasePersona: () => readPluginSettings().persona || {},
+  logger: console,
+})
+const simulationRuntime = createSimulationRuntime({
+  redis,
+  logger: console,
+  getSection: () => readPluginSettings().simulation || {},
+  getExecutionConfig: readPluginSettings,
+  getSelf: selfId => ({ id: String(selfId ?? ""), name: readPluginSettings().persona?.name || "" }),
+  getPersona(groupId, selfId) {
+    const resolved = resolveQqAgentBinding(personaLibrary, { message_type: "group", group_id: groupId, self_id: selfId })
+    return {
+      personaId: resolved.scopeId,
+      persona: resolved.selected.persona,
+      binding: resolved.binding,
+      systemContent: String(readPluginSettings().systemContent || ""),
+    }
+  },
+  async YTapi() { throw new Error("仿真模型调用由 Agent 进程处理") },
+})
+const simulation = {
+  ...simulationRuntime,
+  setGroup: (groupId, action) => action === "enable" ? simulationRuntime.enableGroup(groupId)
+    : action === "disable" ? simulationRuntime.disableGroup(groupId)
+      : simulationRuntime.resetGroup(groupId),
+  setReplyMode: simulationRuntime.setGroupReplyMode,
+}
+
 // 托付数据（承诺账本+委托记忆）：直连本机 redis 读同一份键（与 bot 进程共享状态），只读+删除，数据不出机
 let trusteeship = null
 try {
-  const { lazyRedis, readPluginSettings } = await import("../utils/simulationRuntime.js")
-  if (!globalThis.redis) globalThis.redis = lazyRedis()
-  const redis = lazyRedis()
   const { createCommitmentStore } = await import("../dist/backend/modules/commitments/infrastructure/commitmentStore.js")
   const { createDelegatedMemoryStore, delegatedMemoryScopeFromKey } = await import("../dist/backend/modules/memory/infrastructure/delegatedMemoryStore.js")
   const { agentConversationKey, decodeAgentConversationKey } = await import("../dist/backend/modules/runtime/domain/agentBindings.js")
@@ -126,13 +154,11 @@ try {
 }
 let style = null
 try {
-  const { GlobalStyleLearnerManager } = await import("../domains/memory/GlobalStyleLearnerManager.js")
-  const { ExpressionLearner } = await import("../domains/memory/ExpressionLearner.js")
-  const { readPluginSettings, lazyRedis } = await import("../utils/simulationRuntime.js")
-  // 控制台是独立进程，cwd 是插件目录：
-  // 1) 全局风格学习的文件路径按「cwd/plugins/shiloh-plugin/...」拼接——必须用云崽根构造实例才能与 bot 进程读写同一文件
-  // 2) ExpressionLearner 走 globalThis.redis——独立进程没有，按需自建本机连接（与仿真端口同款惰性代理）
-  if (!globalThis.redis) globalThis.redis = lazyRedis()
+  const { createGlobalStyleLearnerClass } = await import("../dist/backend/modules/memory/infrastructure/globalStyleLearner.js")
+  const { createExpressionLearnerClass } = await import("../dist/backend/modules/memory/application/expressionLearner.js")
+  const { buildExpressionObservation } = await import("../dist/backend/modules/memory/domain/expressionSequence.js")
+  const GlobalStyleLearnerManager = createGlobalStyleLearnerClass({ buildExpressionObservation, botId: () => undefined })
+  const ExpressionLearner = createExpressionLearnerClass({ store: redis, fetch: globalThis.fetch })
   const styleLearner = new GlobalStyleLearnerManager({ cwd: path.resolve(pluginRoot, "..", "..") })
   const expressionLearner = new ExpressionLearner()
   style = {

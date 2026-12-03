@@ -10,7 +10,7 @@ import {
   buildBriefMessages,
   requestUnderstandingBrief,
   composeModelBriefCard
-} from "../utils/understandingBrief.js"
+} from "../dist/backend/modules/conversation/infrastructure/understandingBrief.js"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 

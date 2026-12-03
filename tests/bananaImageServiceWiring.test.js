@@ -2,19 +2,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 
-test('real BananaTool entry executes compiled image service with only host modules stubbed', () => {
+test('BananaTool executes the compiled image service with injected host ports', () => {
  const script = `
- import { registerHooks } from 'node:module';
  import assert from 'node:assert/strict';
  import sharp from 'sharp';
- registerHooks({resolve(specifier,context,next){
-   if (/lib\\/(config\\/config|puppeteer\\/puppeteer|common\\/common)\\.js$/.test(specifier)) return {url:'data:text/javascript,export default {}',shortCircuit:true};
-   return next(specifier,context);
- }});
+ import { BananaTool } from './tests/helpers/bananaFixture.js';
  const png = await sharp({create:{width:9,height:16,channels:3,background:'red'}}).png().toBuffer();
  let calls=0;
  globalThis.fetch=async (_url,options)=>{calls++; const body=JSON.parse(options.body); assert.equal(body.prompt,'fixture'); return new Response(JSON.stringify({data:[{b64_json:png.toString('base64')}]}));};
- const {BananaTool}=await import('./functions/functions_tools/BananaTool.js');
  const tool=new BananaTool();
  const image=await tool.generateImage([{apiUrl:'https://fixture.invalid',apiKey:'fixture',model:'gpt-image-2'}],'fixture');
  assert.equal(calls,1);assert.ok(Buffer.isBuffer(image));assert.deepEqual(image,png);

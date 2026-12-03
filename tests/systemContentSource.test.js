@@ -2,14 +2,14 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {resolveSystemContentSource} from '../dist/backend/modules/conversation/domain/systemContentSource.js'
-import {buildPersonaStyleOverride, renderPersonaTemplate} from '../utils/personaSource.js'
+import {buildPersonaStyleOverride, renderPersonaTemplate} from '../dist/backend/modules/conversation/domain/personaSource.js'
 import {createTurnPromptComposer} from '../dist/backend/modules/conversation/infrastructure/turnPromptComposer.js'
-import {buildMainSystemPrompt} from '../utils/systemPromptTemplate.js'
-import {resolvePromptLayerProfile} from '../utils/promptLayers.js'
+import {buildMainSystemPrompt} from '../dist/backend/modules/conversation/domain/systemPromptTemplate.js'
+import {resolvePromptLayerProfile} from '../dist/backend/modules/conversation/domain/promptLayers.js'
 import {buildStructuredHistoryMessage} from '../dist/backend/modules/conversation/domain/agentIntelligence.js'
 import {createPersonProfileClass} from '../dist/backend/modules/memory/application/personProfileInjector.js'
 
-const legacy = fs.readFileSync(new URL('./fixtures/legacyBuiltinSystemContent.txt', import.meta.url), 'utf8')
+const legacy = fs.readFileSync(new URL('./fixtures/legacyBuiltinSystemContent.txt', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 
 test('已登记官方模板仅完整匹配时不再重复注入，空配置走内置规则', () => {
   assert.deepEqual(resolveSystemContentSource(undefined), {text:'', source:'builtin'})

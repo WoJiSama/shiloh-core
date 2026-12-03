@@ -22,8 +22,8 @@ import {
   parseTorrentMetadata,
   selectTorrentFiles,
   verifyDownloadedFiles
-} from "../utils/torrentDownload.js"
-import { TorrentDownloadTool } from "../functions/functions_tools/TorrentDownloadTool.js"
+} from "../dist/backend/modules/media/infrastructure/torrentDownload.js"
+import { TorrentDownloadTool } from "./helpers/runtime/TorrentDownloadTool.js"
 
 const MAGNET = "magnet:?xt=urn:btih:AF4B684892182408E4AE9DF0C8FFE9E49CCBF171&dn=fixture"
 const unavailableCacheFetch = async () => { throw new Error("metadata cache disabled in unit test") }
@@ -522,7 +522,7 @@ test("uses the actual current magnet instead of a model-supplied replacement", (
 })
 
 test("老中文种子的 GBK 文件名回退解码,不再是 U+FFFD 乱码", async () => {
-  const { decodeTorrentTextBytes } = await import("../utils/torrentDownload.js")
+  const { decodeTorrentTextBytes } = await import("../dist/backend/modules/media/infrastructure/torrentDownload.js")
   // "中文电影" 的 GBK 字节
   const gbkBytes = Buffer.from([0xD6, 0xD0, 0xCE, 0xC4, 0xB5, 0xE7, 0xD3, 0xB0])
   assert.equal(decodeTorrentTextBytes(gbkBytes), "中文电影")
@@ -534,7 +534,7 @@ test("老中文种子的 GBK 文件名回退解码,不再是 U+FFFD 乱码", asy
 })
 
 test("GBK 种子元数据端到端解析出正常文件名", async () => {
-  const { parseTorrentMetadata } = await import("../utils/torrentDownload.js")
+  const { parseTorrentMetadata } = await import("../dist/backend/modules/media/infrastructure/torrentDownload.js")
   // Buffer 不支持 gbk 编码方向,这里用硬编码的 GBK 字节(py: "星球大战…".encode("gbk"))
   const nameGbk = Buffer.from("d0c7c7f2b4f3d5bd342d4456445269702d4d4b56", "hex")
   const fileGbk = Buffer.from("d0c7c7f2b4f3d5bdd5fdb4ab2d4456445269702d4d4b562dd3a2d3efd6d0d7d62e4d4b56", "hex")
@@ -555,7 +555,7 @@ test("GBK 种子元数据端到端解析出正常文件名", async () => {
 })
 
 test("磁链清单卡面数据：行徽章、截断与可下载摘要", async () => {
-  const { buildTorrentListCardData } = await import("../utils/torrentListCard.js")
+  const { buildTorrentListCardData } = await import("./helpers/runtime/torrentListCard.js")
   const metadata = {
     name: "钢铁侠",
     totalBytes: 40_600_000_000,
@@ -581,7 +581,7 @@ test("磁链清单卡面数据：行徽章、截断与可下载摘要", async ()
 })
 
 test("卡面数据:短清单不截断,无 reason 时不生成说明行", async () => {
-  const { buildTorrentListCardData } = await import("../utils/torrentListCard.js")
+  const { buildTorrentListCardData } = await import("./helpers/runtime/torrentListCard.js")
   const data = buildTorrentListCardData({
     name: "小种子",
     totalBytes: 1024,

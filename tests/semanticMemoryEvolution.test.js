@@ -5,8 +5,8 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { SemanticMemoryStore, effectiveStrength, normalizeEvolutionConfig } from "../domains/semanticMemory/SemanticMemoryStore.js"
-import { SemanticMemoryRetriever, rrfFuse } from "../domains/semanticMemory/SemanticMemoryRetriever.js"
+import { SemanticMemoryStore, effectiveStrength, normalizeEvolutionConfig } from "../dist/backend/modules/memory/infrastructure/SemanticMemoryStore.js"
+import { SemanticMemoryRetriever, rrfFuse } from "../dist/backend/modules/memory/infrastructure/SemanticMemoryRetriever.js"
 
 const DAY = 24 * 3600 * 1000
 const DIM = 4

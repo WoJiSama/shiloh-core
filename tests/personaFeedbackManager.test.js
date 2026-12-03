@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { PersonaFeedbackManager, DEFAULT_BAD_PATTERNS } from '../domains/memory/PersonaFeedbackManager.js'
+import { PersonaFeedbackManager, DEFAULT_BAD_PATTERNS } from './helpers/runtime/PersonaFeedbackManager.js'
 import { createOutputGuardPipeline } from '../dist/backend/modules/conversation/application/outputGuardPipeline.js'
 import { buildTurnInteractionContext } from '../dist/backend/modules/conversation/domain/turnInteractionContext.js'
 import fs from 'node:fs'

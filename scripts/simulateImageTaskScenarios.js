@@ -2,8 +2,8 @@ import fs from "node:fs"
 import {
   classifyImageTaskPolicy,
   shouldRenderImageAnalysisAsDocument
-} from "../utils/imageTaskPolicy.js"
-import { prepareImageEditAssets } from "../utils/editReferencePipeline.js"
+} from "../dist/backend/modules/image/domain/imageTaskPolicy.js"
+import { prepareImageEditAssets } from "../dist/backend/modules/conversation/domain/editReferencePipeline.js"
 
 const members = new Map([
   [3188163302, { user_id: 3188163302, card: "maela", nickname: "霜落" }],

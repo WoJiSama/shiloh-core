@@ -9,8 +9,8 @@ async function loadRuntime(t) {
   }
   try {
     const [{ SendLocalEmojiTool }, { emojiPackManager }] = await Promise.all([
-      import("../functions/functions_tools/SendLocalEmojiTool.js"),
-      import("../domains/emoji/EmojiPackManager.js")
+      import("./helpers/runtime/SendLocalEmojiTool.js"),
+      import("./helpers/runtime/EmojiPackManager.js")
     ])
     return { SendLocalEmojiTool, emojiPackManager }
   } catch (error) {

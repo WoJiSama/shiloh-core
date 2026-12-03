@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { cleanImageGenerationAddress, compileImagePrompt } from "../utils/promptCompiler.js"
-import { buildImageGenerationPrompt } from "../apps/lib/promptContext.js"
+import { cleanImageGenerationAddress, compileImagePrompt } from "../dist/backend/modules/conversation/domain/promptCompiler.js"
+import { buildImageGenerationPrompt } from "./helpers/runtime/promptContext.js"
 const names = ["希洛", "哈基米", "A+B"]
 test("removes only leading bot addresses and drawing request wrappers", () => {
   for (const input of ["希洛画只小洛包", "希洛，帮我画一只小洛包", "@希洛 请画只小洛包"]) assert.equal(cleanImageGenerationAddress(input, names), "小洛包")

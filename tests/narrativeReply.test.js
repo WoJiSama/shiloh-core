@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { isNarrativeWritingRequest, splitNarrativeReply } from "../utils/narrativeReply.js"
+import { isNarrativeWritingRequest, splitNarrativeReply } from "../dist/backend/modules/conversation/domain/narrativeReply.js"
 
 test("recognizes natural-language fiction requests", () => {
   assert.equal(isNarrativeWritingRequest("写一个校园爱情故事"), true)

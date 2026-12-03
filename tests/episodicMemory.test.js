@@ -6,7 +6,7 @@ import path from "node:path"
 import {
   recordEpisode, recallEpisodes, recallUserEpisodes, buildEpisodicPrompt, buildUserCallbackPrompt, hasTemporalDeixis,
   resetEpisodicMemoryForTests
-} from "../utils/episodicMemory.js"
+} from "../dist/backend/modules/memory/infrastructure/episodicMemory.js"
 
 const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "episodic-test-"))
 

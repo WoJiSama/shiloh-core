@@ -5,8 +5,8 @@ import {
   compileWordList,
   installOutboundThrottle,
   readRiskControlConfig
-} from "../utils/messagePipeline/outboundThrottle.js"
-import { createRiskSignalMonitor, matchRiskResponse } from "../utils/messagePipeline/riskSignalMonitor.js"
+} from "./helpers/runtime/outboundThrottle.js"
+import { createRiskSignalMonitor, matchRiskResponse } from "./helpers/runtime/riskSignalMonitor.js"
 
 const REPLACE_CFG = { censorMark: "*", censorReplaceWords: ["秘密", "/\\d{4}年/"], censorBlockWords: [] }
 

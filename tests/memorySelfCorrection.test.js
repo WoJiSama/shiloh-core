@@ -11,8 +11,8 @@ import {
   getInjectedChunks,
   detectAndPenalize,
   __resetMemorySelfCorrectionForTest
-} from "../utils/memorySelfCorrection.js"
-import { SemanticMemoryStore } from "../domains/semanticMemory/SemanticMemoryStore.js"
+} from "./helpers/runtime/memorySelfCorrection.js"
+import { SemanticMemoryStore } from "../dist/backend/modules/memory/infrastructure/SemanticMemoryStore.js"
 
 const silentLogger = { info: () => {}, warn: () => {}, mark: () => {}, error: () => {} }
 

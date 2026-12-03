@@ -1,8 +1,8 @@
 // tests/memory/embeddings.test.js
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Embeddings, cosineSimilarity } from '../../domains/memory/engine/embeddings.js'
-import { memStats } from '../../domains/memory/engine/stats.js'
+import { Embeddings, cosineSimilarity } from '../../dist/backend/modules/memory/infrastructure/engine/embeddings.js'
+import { memStats } from '../../dist/backend/modules/memory/infrastructure/engine/stats.js'
 
 const enabledConfig = {
   semanticRecallEnabled: true,
@@ -121,15 +121,9 @@ test('stats: _callEmbed throw counts embed.fail and logs only status/textLen', a
   memStats.reset()
   const secret = '机密内容不应入日志'
   const warnings = []
-  const prevLogger = globalThis.logger
-  globalThis.logger = { warn: msg => warnings.push(String(msg)) }
-  try {
-    const e = new Embeddings(enabledConfig)
-    e._callEmbed = async () => { throw new Error('embedding API 请求失败：503') }
-    assert.equal(await e.embed(secret), null)
-  } finally {
-    globalThis.logger = prevLogger
-  }
+  const e = new Embeddings(enabledConfig, { warn: msg => warnings.push(String(msg)) })
+  e._callEmbed = async () => { throw new Error('embedding API 请求失败：503') }
+  assert.equal(await e.embed(secret), null)
 
   const { counters } = memStats.snapshot()
   assert.equal(counters['embed.fail'], 1)

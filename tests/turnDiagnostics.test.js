@@ -6,8 +6,8 @@ import {
   getRecentTurns,
   formatTurnDiagnosticsText,
   clearTurnDiagnostics
-} from "../utils/turnDiagnostics.js"
-import { resetOutputGuardStats, getOutputGuardStats } from "../utils/outputGuardPipeline.js"
+} from "./helpers/runtime/turnDiagnostics.js"
+import { resetOutputGuardStats, getOutputGuardStats } from "./helpers/runtime/outputGuardPipeline.js"
 
 beforeEach(() => {
   clearTurnDiagnostics()
@@ -82,7 +82,7 @@ test("无回合时给出可行动的提示;无命中回合的路由显示模型�
 })
 
 test("守卫统计快照随回合留存:后续增长不影响历史回合的数字", async () => {
-  const { applyOutputPersonaGuards } = await import("../utils/outputGuardPipeline.js")
+  const { applyOutputPersonaGuards } = await import("./helpers/runtime/outputGuardPipeline.js")
   recordTurnDiagnostics({ groupId: "1", userId: "1", promptLayerReport: buildReport() })
   const before = getRecentTurns()[0].guardStats.applications
 

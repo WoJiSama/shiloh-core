@@ -3,8 +3,8 @@ import assert from "node:assert/strict"
 import fs from "fs"
 import os from "os"
 import path from "path"
-import { AdCorpusStore } from "../domains/group-admin/adCorpusStore.js"
-import { analyzeModerationRules, findAdTemplateMatch, normalizeGroupModerationConfig } from "../domains/group-admin/groupModerationRules.js"
+import { AdCorpusStore } from "./helpers/runtime/adCorpusStore.js"
+import { analyzeModerationRules, findAdTemplateMatch, normalizeGroupModerationConfig } from "../dist/backend/modules/groupAdmin/domain/groupModerationRules.js"
 
 function tempStore({ maxEntries } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ad-corpus-"))

@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { collectMentionTargetIds, getMentionTargetId, messageMentionsUser, replaceCqMentions, stripCqMentions } from "../utils/mentionTargets.js"
+import { collectMentionTargetIds, getMentionTargetId, messageMentionsUser, replaceCqMentions, stripCqMentions } from "./helpers/runtime/mentionTargets.js"
 
 test("collects mentioned users across adapter segment shapes", () => {
   const event = {

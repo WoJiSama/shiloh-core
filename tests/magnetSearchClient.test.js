@@ -9,7 +9,7 @@ import {
   getMagnetSearchHelp,
   normalizeSearchLimit,
   parseBitsearchHtml
-} from "../domains/media/magnetsearch/MagnetSearchClient.js"
+} from "../dist/backend/modules/media/infrastructure/MagnetSearchClient.js"
 
 test("buildMagnetSearchUrl encodes keyword and asks for enough rows", () => {
   assert.equal(
@@ -95,7 +95,7 @@ test("help includes magnet search command", () => {
 })
 
 test("Guoba schema exposes magnet search config", async () => {
-  const { default: magnetSearchSchema } = await import("../models/Guoba/schemas/magnetSearch.js")
+  const { default: magnetSearchSchema } = await import("../dist/backend/modules/config/domain/schemas/guoba/magnetSearch.js")
   const fields = magnetSearchSchema.map(item => item.field).filter(Boolean)
   assert.ok(fields.includes("magnetSearchSystem.enabled"))
   assert.ok(fields.includes("magnetSearchSystem.searchUrl"))
@@ -174,7 +174,7 @@ test("MagnetSearchClient uses proxy only for blocked sources", async () => {
 })
 
 test("Guoba schema exposes magnet search proxy config", async () => {
-  const { default: magnetSearchSchema } = await import("../models/Guoba/schemas/magnetSearch.js")
+  const { default: magnetSearchSchema } = await import("../dist/backend/modules/config/domain/schemas/guoba/magnetSearch.js")
   const fields = magnetSearchSchema.map(item => item.field).filter(Boolean)
   assert.ok(fields.includes("magnetSearchSystem.proxyUrl"))
 })

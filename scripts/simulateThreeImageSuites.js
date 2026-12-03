@@ -1,10 +1,26 @@
 import fs from "node:fs"
-import { classifyImageTaskPolicy } from "../utils/imageTaskPolicy.js"
-import { selectToolIntentCandidates } from "../utils/toolIntentManifests.js"
-import { selectImageEditBase, canUseRecentImage } from "../utils/imageSourcePolicy.js"
-import { extractImageResult } from "../utils/imageResult.js"
-import { classifyImageFailure, buildImageFailureReply } from "../utils/imageFailurePolicy.js"
-import { isMessageSendFailed } from "../utils/reliableImageSender.js"
+import { classifyImageTaskPolicy } from "../dist/backend/modules/image/domain/imageTaskPolicy.js"
+import { createToolIntentManifests } from "../dist/backend/modules/tools/domain/toolIntentManifests.js"
+import { createBuiltinToolManifests } from "../dist/backend/modules/tools/domain/builtinToolManifests.js"
+import { initializeBuiltinToolManifests } from "../dist/backend/modules/tools/domain/toolManifestRegistry.js"
+import { classifyEmojiToolExposure, getEmojiToolIntentPatterns } from "../dist/backend/modules/conversation/domain/emojiToolPolicy.js"
+import { buildExcelToolParams } from "../dist/backend/modules/content/infrastructure/excelRequestPolicy.js"
+import { parseModrinthRequestOptions } from "../dist/backend/modules/media/infrastructure/modrinth.js"
+import { extractGroupKnowledgeForgetTarget } from "../dist/backend/modules/knowledge/domain/groupKnowledgeForgetPolicy.js"
+import { extractValidBtihMagnetUri } from "../dist/backend/modules/media/infrastructure/torrentDownload.js"
+import { PIXIV_DOWNLOAD_TOOL_MANIFEST, PIXIV_SEARCH_TOOL_MANIFEST } from "../dist/backend/modules/media/domain/pixivIntent.js"
+import { selectImageEditBase, canUseRecentImage } from "../dist/backend/modules/image/domain/imageSourcePolicy.js"
+import { extractImageResult } from "../dist/backend/modules/image/domain/imageResult.js"
+import { classifyImageFailure, buildImageFailureReply } from "../dist/backend/modules/image/domain/imageFailurePolicy.js"
+import { isMessageSendFailed } from "../dist/backend/modules/image/infrastructure/reliableImageSender.js"
+
+const { BUILTIN_TOOL_MANIFESTS } = createBuiltinToolManifests({
+  getEmojiToolIntentPatterns, buildExcelToolParams, parseModrinthRequestOptions,
+  extractGroupKnowledgeForgetTarget, extractValidBtihMagnetUri,
+  PIXIV_DOWNLOAD_TOOL_MANIFEST, PIXIV_SEARCH_TOOL_MANIFEST,
+})
+initializeBuiltinToolManifests(BUILTIN_TOOL_MANIFESTS)
+const { selectToolIntentCandidates } = createToolIntentManifests(classifyEmojiToolExposure)
 
 const repeatTo100 = (templates, mapper) => Array.from({ length: 100 }, (_, index) => mapper(templates[index % templates.length], index))
 const routeTemplates = [

@@ -1,9 +1,9 @@
 // tests/memory/reflector.test.js
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Reflector } from '../../domains/memory/engine/reflector.js'
-import { makeEntity, makeFact } from '../../domains/memory/engine/entityModel.js'
-import { memStats } from '../../domains/memory/engine/stats.js'
+import { Reflector } from '../helpers/runtime/reflector.js'
+import { makeEntity, makeFact } from '../../dist/backend/modules/memory/infrastructure/engine/entityModel.js'
+import { memStats } from '../../dist/backend/modules/memory/infrastructure/engine/stats.js'
 
 const AI = { memoryAiConfig: { memoryAiUrl: 'u', memoryAiApikey: 'k' } }
 

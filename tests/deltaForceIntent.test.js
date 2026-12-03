@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { resolveNaturalDeltaForceToolCall } from "../utils/deltaForceIntent.js"
-import { joinIntentParts } from "../utils/messageContext.js"
+import { resolveNaturalDeltaForceToolCall } from "./helpers/runtime/deltaForceIntent.js"
+import { joinIntentParts } from "../dist/backend/modules/conversation/domain/messageContext.js"
 
 test("三角洲自然语言解析:指令词清洗后 keyword 只留物品名", () => {
   const call = resolveNaturalDeltaForceToolCall("希洛告诉我三角洲里面 非洲之心 的价格走向", { botName: "希洛" })

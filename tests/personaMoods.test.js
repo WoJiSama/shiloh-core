@@ -7,7 +7,7 @@ import {
   normalizeMoods,
   getMoodCooldownState,
   __resetPersonaMoodsForTest
-} from "../utils/personaMoods.js"
+} from "../dist/backend/modules/conversation/domain/personaMoods.js"
 
 beforeEach(() => __resetPersonaMoodsForTest())
 
@@ -65,7 +65,7 @@ test("formatMoodPrompt:三行结构,空条目返回空", () => {
 })
 
 test("composer 接入:moodHint 拼进 personaTone 层,未命中不拼", async () => {
-  const { composeTurnPromptLayers } = await import("../utils/turnPromptComposer.js")
+  const { composeTurnPromptLayers } = await import("./helpers/runtime/turnPromptComposer.js")
   const base = {
     config: { persona: { name: "希洛" } },
     turn: { groupId: "g1", userId: "u1", messageText: "哈哈", toneText: "哈哈" },
@@ -81,7 +81,7 @@ test("composer 接入:moodHint 拼进 personaTone 层,未命中不拼", async ()
 })
 
 test("人设库透传 moods(库内人设可带自己的心情时刻)", async () => {
-  const { createPersonaLibrary } = await import("../utils/personaLibrary.js")
+  const { createPersonaLibrary } = await import("./helpers/runtime/personaLibrary.js")
   const fs = await import("node:fs")
   const os = await import("node:os")
   const path = await import("node:path")

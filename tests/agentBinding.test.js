@@ -21,7 +21,7 @@ import {
   buildChatTurnKey,
   rebuildChatTurnEvent,
   serializeChatTurnEnvelope,
-} from '../utils/chatTurnDurability.js'
+} from './helpers/runtime/chatTurnDurability.js'
 
 function config() {
   return {

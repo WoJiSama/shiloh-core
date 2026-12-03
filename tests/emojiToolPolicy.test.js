@@ -1,5 +1,5 @@
 import test from "node:test"
-import {ROUTE_RULES} from "../utils/routeDecision.js"
+import {ROUTE_RULES} from "./helpers/runtime/routeDecision.js"
 import { readPluginSources, readSource } from "./helpers/pluginSources.js"
 import assert from "node:assert/strict"
 import fs from "node:fs"
@@ -10,7 +10,7 @@ import {
   adaptForcedReplyTextRate,
   classifyEmojiToolExposure,
   pickForcedReplyLayout,
-  resolveForcedReactionEmoji, looksLikeDirectPersonalQuestion, resolveEmojiTurnSkips } from "../utils/emojiToolPolicy.js"
+  resolveForcedReactionEmoji, looksLikeDirectPersonalQuestion, resolveEmojiTurnSkips } from "../dist/backend/modules/conversation/domain/emojiToolPolicy.js"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 

@@ -4,8 +4,8 @@ import assert from "node:assert/strict"
 import fs from "fs"
 import { Readable } from "stream"
 import { test } from "node:test"
-import { extractNoteImagesFromJson } from "../utils/douyinBrowserResolver.js"
-import { buildDouyinArchiveRelaySegments, cleanupDouyinArchiveRelayFiles } from "../utils/douyinMediaRelay.js"
+import { extractNoteImagesFromJson } from "../dist/backend/modules/media/infrastructure/douyinBrowserResolver.js"
+import { buildDouyinArchiveRelaySegments, cleanupDouyinArchiveRelayFiles } from "./helpers/runtime/douyinMediaRelay.js"
 
 test("extractNoteImagesFromJson 从 detail 响应深挖图集 url 列表并去重", () => {
   const json = {
@@ -184,7 +184,7 @@ test("视频作品行为不变:时长有效时走视频路径,无图集节点", 
 })
 
 test("extractDouyinMusicFromJson 深找图文作品的背景音乐直链", async () => {
-  const { extractDouyinMusicFromJson } = await import("../utils/douyinBrowserResolver.js")
+  const { extractDouyinMusicFromJson } = await import("./helpers/runtime/douyinBrowserResolver.js")
   const detail = { aweme_detail: { aweme_id: "123", music: { play_url: { url_list: ["http://sf3-cdn-tos.douyinstatic.com/obj/ies-music/abc.mp3"] } } } }
   assert.equal(extractDouyinMusicFromJson(detail), "https://sf3-cdn-tos.douyinstatic.com/obj/ies-music/abc.mp3")
   assert.equal(extractDouyinMusicFromJson({ no: "music" }), "")

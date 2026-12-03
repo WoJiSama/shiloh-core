@@ -29,7 +29,7 @@ export async function verifyRelease(directory) {
   const actual = await digestFiles(directory, contentFiles)
   if (JSON.stringify(actual) !== JSON.stringify(manifest.files)) throw new Error('Release contents differ from manifest')
   await verifyBackend(path.join(directory, 'dist/backend'))
-  for (const file of ['index.js', 'console/server.js', 'console/frontend/dist/index.html', 'package-lock.json']) {
+  for (const file of ['scripts/start-agent.mjs', 'utils/backendArtifactGuard.js', 'console/server.js', 'console/frontend/dist/index.html', 'package-lock.json']) {
     if (!manifest.files[file]) throw new Error(`Missing release entry: ${file}`)
   }
   return manifest

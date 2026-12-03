@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { parsePixivDownloadRequest, parsePixivSearchRequest } from "../utils/pixivIntent.js"
-import { buildToolIntentDisclosure, resolveDeterministicToolIntent, selectToolIntentCandidates } from "../utils/toolIntentManifests.js"
-import { hasRecentPixivSearch, savePixivSearchSession } from "../utils/pixivSearch.js"
+import { parsePixivDownloadRequest, parsePixivSearchRequest } from "../dist/backend/modules/media/domain/pixivIntent.js"
+import { buildToolIntentDisclosure, resolveDeterministicToolIntent, selectToolIntentCandidates } from "./helpers/runtime/toolIntentManifests.js"
+import { hasRecentPixivSearch, savePixivSearchSession } from "./helpers/runtime/pixivSearch.js"
 
 const AVAILABLE = ["pixivSearchTool", "pixivDownloadTool", "torrentDownloadTool", "searchInformationTool"]
 
@@ -96,7 +96,7 @@ test("普通聊天不误触发 Pixiv 工具", () => {
 })
 
 test("Pixiv 两个工具是终态工具:卡面/图片即回复,不进入 LLM 续轮", async () => {
-  const { TERMINAL_TOOL_NAMES } = await import("../core/intent/messageIntent.js")
+  const { TERMINAL_TOOL_NAMES } = await import("./helpers/runtime/messageIntent.js")
   assert.equal(TERMINAL_TOOL_NAMES.has("pixivSearchTool"), true, "搜索卡面发出后不应再让模型续轮(否则会二次调用工具)")
   assert.equal(TERMINAL_TOOL_NAMES.has("pixivDownloadTool"), true)
 })
@@ -122,7 +122,7 @@ test("Redis 会话 TTL 写入:对象形式 PX 优先,不支持时回退 pExpire"
 })
 
 test("工具参数归一化:低模型的自然语言枚举值映射到合法值", async () => {
-  const { normalizePixivSearchType, normalizePixivOrderBy, normalizePixivKeyword } = await import("../utils/pixivIntent.js")
+  const { normalizePixivSearchType, normalizePixivOrderBy, normalizePixivKeyword } = await import("../dist/backend/modules/media/domain/pixivIntent.js")
   assert.equal(normalizePixivSearchType("插画"), "artworks")
   assert.equal(normalizePixivSearchType("图片"), "artworks")
   assert.equal(normalizePixivSearchType("画师"), "artist")
@@ -134,7 +134,7 @@ test("工具参数归一化:低模型的自然语言枚举值映射到合法值"
   assert.equal(normalizePixivOrderBy("最早"), "oldest")
   assert.equal(normalizePixivKeyword("跟翠月有关"), "翠月", "关键词框架词应被剥离")
 
-  const { PixivSearchTool } = await import("../functions/functions_tools/PixivSearchTool.js")
+  const { PixivSearchTool } = await import("./helpers/runtime/PixivSearchTool.js")
   const tool = new PixivSearchTool()
   const normalized = tool.normalizeParameters({ keyword: "跟翠月有关", searchType: "插画", orderBy: "相关度" })
   assert.deepEqual(normalized, { keyword: "翠月", searchType: "artworks", orderBy: "newest" })

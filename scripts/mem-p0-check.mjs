@@ -1,14 +1,12 @@
 // 一次性验证 P0 修复(真实 Redis,临时测试群,跑完清理)。
-import { createClient } from 'redis'
-import { factShortId } from '../domains/memory/engine/entityModel.js'
-globalThis.logger = new Proxy({}, { get: () => () => {} })
-
+import { createClient } from '@redis/client'
+import { createMemoryCheckManager } from './lib/memory-check-runtime.mjs'
+import { factShortId } from '../dist/backend/modules/memory/infrastructure/engine/entityModel.js'
 const client = createClient({ url: 'redis://127.0.0.1:6379' }); client.on('error', () => {})
 await client.connect()
-const { MemoryManager } = await import('../domains/memory/MemoryManager.js')
 const G = '__mem_p0_check__'
 const now = Date.now()
-const m = new MemoryManager({ enabled: true }, { redis: client })
+const m = createMemoryCheckManager({ enabled: true }, client)
 await m.clearGroupRedis(G)
 
 // 准备:用户A、用户B 各有事实 + 一条群事实 + 一个别名

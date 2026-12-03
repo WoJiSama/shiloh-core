@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import fs from "fs"
 import { Readable } from "stream"
 import { test } from "node:test"
-import { buildXiaohongshuRelaySegments, cleanupXiaohongshuRelayFiles } from "../utils/xiaohongshuMediaRelay.js"
+import { buildXiaohongshuRelaySegments, cleanupXiaohongshuRelayFiles } from "./helpers/runtime/xiaohongshuMediaRelay.js"
 
 const IMAGE_URL = "http://sns-webpic-qc.xhscdn.com/202610192230/sig/1040g2sg326fbqndbk4e05q0i05bji0mff371lb8!h5_1080jpg"
 

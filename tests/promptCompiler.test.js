@@ -5,7 +5,7 @@ import {
   resolveImageContextMode,
   selectLatestDrawContextLines,
   selectMergedImagePromptTexts
-} from '../utils/promptCompiler.js'
+} from '../dist/backend/modules/conversation/domain/promptCompiler.js'
 
 const AUTO_REWRITE_MARKERS = /安全改写|内容适配|服装安全适配|清爽夏装|全年龄|画面主体清晰|高质量|光影自然|含蓄表达/
 

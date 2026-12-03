@@ -4,7 +4,7 @@
 // 生图无渠道中止分支,以及"模型识图意图压制生图正则"的行为级验证。
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { ROUTE_RULES, resolveToolRoute } from "../utils/routeDecision.js"
+import { ROUTE_RULES, resolveToolRoute } from "./helpers/runtime/routeDecision.js"
 
 const EXPECTED_ORDER = [
   "singularOwnerMention",

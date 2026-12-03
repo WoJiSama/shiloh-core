@@ -2,7 +2,7 @@
 // 标准 markdown 语法不认,渲染层统一补空格;围栏代码块不受影响。
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { normalizeMarkdownHeadings, shouldUseDocumentTemplateForTextImage, markdownToDocumentHtml } from "../functions/functions_tools/TextImageTool.js"
+import { normalizeMarkdownHeadings, shouldUseDocumentTemplateForTextImage, markdownToDocumentHtml } from "../dist/backend/modules/rendering/infrastructure/TextImageTool.js"
 
 test("normalizeMarkdownHeadings: ##/### 后无空格时补一个空格", () => {
   assert.equal(normalizeMarkdownHeadings("##2工艺流程设计"), "## 2工艺流程设计")

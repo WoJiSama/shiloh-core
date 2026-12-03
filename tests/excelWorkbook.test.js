@@ -8,9 +8,9 @@ import {
   normalizeExcelCellAddress,
   readExcelCell,
   readExcelRange
-} from "../utils/excelWorkbook.js"
-import { downloadExcelBuffer, listGroupExcelFiles, resolveExcelFileContext } from "../utils/excelFileContext.js"
-import { ExcelWorkbookTool } from "../functions/functions_tools/ExcelWorkbookTool.js"
+} from "../dist/backend/modules/content/infrastructure/excelWorkbook.js"
+import { downloadExcelBuffer, listGroupExcelFiles, resolveExcelFileContext } from "../dist/backend/modules/content/infrastructure/excelFileContext.js"
+import { ExcelWorkbookTool } from "./helpers/runtime/ExcelWorkbookTool.js"
 
 async function createFixtureBuffer() {
   const workbook = new ExcelJS.Workbook()

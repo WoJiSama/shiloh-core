@@ -4,7 +4,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 test("isPacedChannel:仅 agent_* 通道参与节流", async () => {
-  const { isPacedChannel } = await import("../utils/sendPacing.js")
+  const { isPacedChannel } = await import("../dist/backend/modules/conversation/domain/sendPacing.js")
   assert.equal(isPacedChannel("agent_text"), true)
   assert.equal(isPacedChannel("agent_text_fallback"), true)
   assert.equal(isPacedChannel("agent_forward"), true)
@@ -14,7 +14,7 @@ test("isPacedChannel:仅 agent_* 通道参与节流", async () => {
 })
 
 test("computePacingDelayMs:耗时感知与抖动区间", async () => {
-  const { computePacingDelayMs, DEFAULT_SEND_PACING_CONFIG } = await import("../utils/sendPacing.js")
+  const { computePacingDelayMs, DEFAULT_SEND_PACING_CONFIG } = await import("../dist/backend/modules/conversation/domain/sendPacing.js")
   const config = { enabled: true, minIntervalMs: 3000, jitterMs: 4000, maxWaitMs: 15000 }
 
   // 首条(无记录)零延迟
@@ -35,7 +35,7 @@ test("computePacingDelayMs:耗时感知与抖动区间", async () => {
 })
 
 test("SendPacer:同会话连发被拉开,不同会话互不影响,命令发送不占间隔", async () => {
-  const { SendPacer } = await import("../utils/sendPacing.js")
+  const { SendPacer } = await import("../dist/backend/modules/conversation/domain/sendPacing.js")
   let clock = 100000
   const sleeps = []
   const pacer = new SendPacer({ minIntervalMs: 3000, jitterMs: 0 }, {
@@ -61,7 +61,7 @@ test("SendPacer:同会话连发被拉开,不同会话互不影响,命令发送�
 })
 
 test("单号覆盖配置:byBot 优先于全局", async () => {
-  const { SendPacer } = await import("../utils/sendPacing.js")
+  const { SendPacer } = await import("../dist/backend/modules/conversation/domain/sendPacing.js")
   let clock = 1000
   const sleeps = []
   const pacer = new SendPacer({
@@ -80,7 +80,7 @@ test("单号覆盖配置:byBot 优先于全局", async () => {
 })
 
 test("节流异常不外抛(fail-open 由调用方兜底)", async () => {
-  const { SendPacer } = await import("../utils/sendPacing.js")
+  const { SendPacer } = await import("../dist/backend/modules/conversation/domain/sendPacing.js")
   const pacer = new SendPacer({ minIntervalMs: 3000 }, {
     now: () => { throw new Error("clock broken") },
     sleep: async () => {}

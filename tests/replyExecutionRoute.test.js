@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { resolveInitialReplyExecutionRoute } from "../utils/replyExecutionRoute.js"
+import { resolveInitialReplyExecutionRoute } from "../dist/backend/modules/conversation/domain/replyExecutionRoute.js"
 
 test("knowledge replies bypass an optional emoji-only tool route", () => {
   assert.deepEqual(resolveInitialReplyExecutionRoute({

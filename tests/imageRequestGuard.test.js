@@ -6,7 +6,7 @@ import {
   looksLikeImageVerificationRequest,
   looksLikeVisualInspectionRequest,
   shouldAskForMissingImageForVisualRequest
-} from '../utils/imageRequestGuard.js'
+} from '../dist/backend/modules/image/domain/imageRequestGuard.js'
 
 test('detects visual inspection requests without explicit image word', () => {
   assert.equal(looksLikeVisualInspectionRequest('@这里是希洛! 看看腿'), true)

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildMentionMembersFailureReply } from '../utils/mentionFailureReply.js'
+import { buildMentionMembersFailureReply } from '../dist/backend/modules/conversation/domain/mentionFailureReply.js'
 
 test('missing mention target is explained naturally instead of blaming the answer service', () => {
   const reply = buildMentionMembersFailureReply('error: 当前群未找到要艾特的成员: 绘梨衣的星怒')

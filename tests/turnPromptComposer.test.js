@@ -3,11 +3,11 @@
 // 以及 report 观测输出的正确性。
 import { test, beforeEach } from "node:test"
 import assert from "node:assert/strict"
-import { composeTurnPromptLayers } from "../utils/turnPromptComposer.js"
-import { FULL_PROMPT_LAYERS, CHAT_PROMPT_LAYERS, resolvePromptLayerProfile } from "../utils/promptLayers.js"
-import { clearPromptLayerCache } from "../utils/promptLayerCache.js"
+import { composeTurnPromptLayers } from "./helpers/runtime/turnPromptComposer.js"
+import { FULL_PROMPT_LAYERS, CHAT_PROMPT_LAYERS, resolvePromptLayerProfile } from "../dist/backend/modules/conversation/domain/promptLayers.js"
+import { clearPromptLayerCache } from "../dist/backend/modules/conversation/application/promptLayerCache.js"
 import {buildTurnInteractionContext} from '../dist/backend/modules/conversation/domain/turnInteractionContext.js'
-import {PersonaFeedbackManager} from '../domains/memory/PersonaFeedbackManager.js'
+import {PersonaFeedbackManager} from './helpers/runtime/PersonaFeedbackManager.js'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'

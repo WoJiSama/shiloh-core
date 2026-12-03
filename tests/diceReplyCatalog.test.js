@@ -5,7 +5,7 @@ import {
   buildDiceReplyPayload,
   pickCheckTemplate,
   mergeDiceReplyConfig
-} from "../domains/dice/diceReplyCatalog.js"
+} from "../dist/backend/modules/dice/domain/diceReplyCatalog.js"
 
 test("COC card lists .st inside as an editable command group", () => {
   const coc = BUILTIN_RULES.find(item => item.id === "coc7")
@@ -51,7 +51,7 @@ test("custom level names still map to the matching outcome template", () => {
 })
 
 test("jrrp 分数段:落段边界与自定义覆盖", async () => {
-  const { pickJrrpComment, DEFAULT_JRRP_COMMENTS, mergeDiceReplyConfig } = await import("../domains/dice/diceReplyCatalog.js")
+  const { pickJrrpComment, DEFAULT_JRRP_COMMENTS, mergeDiceReplyConfig } = await import("../dist/backend/modules/dice/domain/diceReplyCatalog.js")
   assert.equal(DEFAULT_JRRP_COMMENTS.length, 6)
   assert.equal(pickJrrpComment(1, ["a", "b", "c", "d", "e", "f"]), "a")
   assert.equal(pickJrrpComment(10, ["a", "b", "c", "d", "e", "f"]), "a")

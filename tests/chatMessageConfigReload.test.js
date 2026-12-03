@@ -1,9 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import moment from "moment"
 import { createMessageManagerClass } from "../dist/backend/modules/messaging/application/recentMessages.js"
 import {createHostSharedState} from "../dist/backend/modules/host/infrastructure/hostSharedState.js"
-import { KeyedSerialQueue } from "../utils/messagePipeline/keyedSerialQueue.js"
+import { KeyedSerialQueue } from "../dist/backend/modules/messaging/infrastructure/keyedSerialQueue.js"
 
 // Execute the actual manager and shared-state reload functions, isolating the
 // unrelated TRSS/media imports that are unavailable in a standalone checkout.
@@ -14,7 +13,7 @@ function createRuntime() {
   const redis={async get(key){return stored.get(key)||null},async set(key,value,options){stored.set(key,value);writes.push({key,options})}}
   const MessageManager=createMessageManagerClass({
     redis,bot:{uin:3094088525,nickname:'bot'},logger,queue:new KeyedSerialQueue(),
-    scheduleJob(){},getUrl:async()=>({headers:{}}),formatTime:time=>moment(time).format('YYYY-MM-DD HH:mm:ss'),parseTime:time=>Number(moment(time,'YYYY-MM-DD HH:mm:ss')),
+    scheduleJob(){},getUrl:async()=>({headers:{}}),formatTime:time=>new Date(time).toISOString(),parseTime:Date.parse,
     refreshTencentImageUrl:async url=>url,enrichBilibiliMessageSegments:async value=>value||[],enrichDouyinMessageSegments:async value=>value||[],
     formatBilibiliHistoryText:()=>'',formatBilibiliHistoryLinks:()=>'',formatDouyinHistoryText:()=>'',formatDouyinHistoryLinks:()=>''
   })

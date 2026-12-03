@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { extractImageResult } from "../utils/imageResult.js"
+import { extractImageResult } from "../dist/backend/modules/image/domain/imageResult.js"
 
 test("keeps normalized base64 image results", () => {
   assert.equal(extractImageResult("base64://aW1hZ2U="), "base64://aW1hZ2U=")

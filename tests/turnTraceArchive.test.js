@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { createTurnTrace, pruneTurnTraceArchive, resolveTurnTraceArchiveDir } from "../utils/turnTrace.js"
+import { createTurnTrace, pruneTurnTraceArchive, resolveTurnTraceArchiveDir } from "../dist/backend/modules/conversation/infrastructure/turnTrace.js"
 import { buildTurnTraceReport, formatTurnTraceReport } from "../scripts/turn-trace-report.mjs"
 
 test("finished turns are archived as one NDJSON line per day file", async () => {

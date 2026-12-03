@@ -19,7 +19,7 @@ function makeRoot() {
 }
 
 test("深合并：用户层覆盖标量、补齐缺省并保留未知用户键", async () => {
-  const { mergeDeepConfig } = await import("../core/config/configStore.js")
+  const { mergeDeepConfig } = await import("../dist/backend/modules/config/infrastructure/configStore.js")
   const merged = mergeDeepConfig(
     { enabled: true, nested: { a: 1, b: 2 }, list: [1, 2] },
     { enabled: false, nested: { b: 99, c: 3 } }
@@ -30,7 +30,7 @@ test("深合并：用户层覆盖标量、补齐缺省并保留未知用户键",
 })
 
 test("加载与回写：缺字段自动合并写回用户层", async () => {
-  const { createConfigStore } = await import("../core/config/configStore.js")
+  const { createConfigStore } = await import("../dist/backend/modules/config/infrastructure/configStore.js")
   const root = makeRoot()
   try {
     fs.mkdirSync(path.join(root, "config"), { recursive: true })
@@ -47,7 +47,7 @@ test("加载与回写：缺字段自动合并写回用户层", async () => {
 })
 
 test("热更新回调：变更防抖后 onChange 收到新 settings", async () => {
-  const { createConfigStore } = await import("../core/config/configStore.js")
+  const { createConfigStore } = await import("../dist/backend/modules/config/infrastructure/configStore.js")
   const root = makeRoot()
   const callbacks = []
   let fireChange = null

@@ -4,7 +4,7 @@ import {
   buildPersonaTonePrompt,
   enforcePersonaToneBoundary,
   resolvePersonaReplyMode
-} from "../utils/personaTonePolicy.js"
+} from "../dist/backend/modules/conversation/domain/personaTonePolicy.js"
 import {buildTurnInteractionContext} from '../dist/backend/modules/conversation/domain/turnInteractionContext.js'
 
 test("uses a precise mode for explanations and technical questions", () => {

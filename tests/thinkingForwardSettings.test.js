@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createThinkingForwardSettings, parseThinkingForwardCommand, handleThinkingForwardCommand } from '../utils/thinkingForwardSettings.js'
+import { createThinkingForwardSettings, parseThinkingForwardCommand, handleThinkingForwardCommand } from './helpers/runtime/thinkingForwardSettings.js'
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'thinking-forward-'))

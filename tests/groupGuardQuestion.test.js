@@ -4,7 +4,7 @@ import {
   generateMathQuestion,
   normalizeQuestionMaxNumber,
   normalizeQuestionOperators
-} from '../domains/group-admin/groupGuardQuestion.js'
+} from '../dist/backend/modules/groupAdmin/domain/groupGuardQuestion.js'
 
 function sequenceRandom(values) {
   let index = 0
@@ -52,7 +52,7 @@ test('generates subtraction question with non-negative answer', () => {
 })
 
 test('group guard schema exposes join audit question settings', async () => {
-  const { default: groupGuardSchema } = await import('../models/configSchemas/groupGuard.js')
+  const { default: groupGuardSchema } = await import('../dist/backend/modules/config/domain/schemas/shared/groupGuard.js')
   const fields = groupGuardSchema.map(item => item.field).filter(Boolean)
   const labels = groupGuardSchema.map(item => item.label).filter(Boolean)
 

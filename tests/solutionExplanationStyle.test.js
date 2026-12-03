@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import {
   buildSolutionExplanationStylePrompt,
   classifySolutionExplanationRequest
-} from "../utils/solutionExplanationStyle.js"
+} from "../dist/backend/modules/conversation/domain/solutionExplanationStyle.js"
 
 test("technical architecture requests receive a deliverable-first explanation style", () => {
   const request = "帮我搭一个 WPF 工业视觉检测系统，要接 S7 PLC、SQL Server 和机械臂，架构怎么设计？"

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import { test } from "node:test"
-import { MessagePipeline } from "../utils/messagePipeline/messagePipeline.js"
-import { RedisJobStore } from "../utils/messagePipeline/redisJobStore.js"
-import { createEventEnvelope } from "../utils/messagePipeline/eventEnvelope.js"
+import { MessagePipeline } from "./helpers/runtime/messagePipeline.js"
+import { RedisJobStore } from "./helpers/runtime/redisJobStore.js"
+import { createEventEnvelope } from "./helpers/runtime/eventEnvelope.js"
 import { createFakeRedis } from "./helpers/fakeRedis.js"
 
 function rawEvent(groupId, messageId) {

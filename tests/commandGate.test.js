@@ -23,14 +23,14 @@ function privateEvent({ userId = "42", botId = "A", isMaster = false } = {}) {
 }
 
 test("perm=master:isMaster 或 masters 白名单命中才放行", async () => {
-  const { evaluateCommandGate } = await import("../utils/commandGate.js")
+  const { evaluateCommandGate } = await import("./helpers/runtime/commandGate.js")
   assert.equal(evaluateCommandGate(SETTINGS, groupEvent({ isMaster: true }), { perm: "master" }).allowed, true)
   assert.equal(evaluateCommandGate(SETTINGS, groupEvent({ userId: "925640859" }), { perm: "master" }).allowed, true)
   assert.equal(evaluateCommandGate(SETTINGS, groupEvent(), { perm: "master" }).reason, "not_master")
 })
 
 test("perm=admin:群管理/群主/主人放行,普通成员与私聊拒绝", async () => {
-  const { evaluateCommandGate } = await import("../utils/commandGate.js")
+  const { evaluateCommandGate } = await import("./helpers/runtime/commandGate.js")
   assert.equal(evaluateCommandGate(SETTINGS, groupEvent({ role: "admin" }), { perm: "admin" }).allowed, true)
   assert.equal(evaluateCommandGate(SETTINGS, groupEvent({ role: "owner" }), { perm: "admin" }).allowed, true)
   assert.equal(evaluateCommandGate(SETTINGS, groupEvent(), { perm: "admin" }).reason, "not_admin")
@@ -39,7 +39,7 @@ test("perm=admin:群管理/群主/主人放行,普通成员与私聊拒绝", asy
 })
 
 test("scope:group/private 互斥,both 都放", async () => {
-  const { evaluateCommandGate } = await import("../utils/commandGate.js")
+  const { evaluateCommandGate } = await import("./helpers/runtime/commandGate.js")
   assert.equal(evaluateCommandGate(SETTINGS, groupEvent(), { scope: "private" }).reason, "wrong_scope")
   assert.equal(evaluateCommandGate(SETTINGS, privateEvent(), { scope: "group" }).reason, "wrong_scope")
   assert.equal(evaluateCommandGate(SETTINGS, groupEvent(), { scope: "both" }).allowed, true)
@@ -47,14 +47,14 @@ test("scope:group/private 互斥,both 都放", async () => {
 })
 
 test("账号绑定:绑定的群只放行绑定的号,未绑定群放行所有号", async () => {
-  const { evaluateCommandGate } = await import("../utils/commandGate.js")
+  const { evaluateCommandGate } = await import("./helpers/runtime/commandGate.js")
   assert.equal(evaluateCommandGate(SETTINGS, groupEvent({ botId: "B" }), {}).reason, "wrong_bot")
   assert.equal(evaluateCommandGate(SETTINGS, groupEvent({ botId: "A" }), {}).allowed, true)
   assert.equal(evaluateCommandGate(SETTINGS, groupEvent({ groupId: "999", botId: "B" }), {}).allowed, true)
 })
 
 test("defaultBot 兜底:未精确绑定的群也只放行兜底号,私聊不受绑定限制", async () => {
-  const { evaluateCommandGate } = await import("../utils/commandGate.js")
+  const { evaluateCommandGate } = await import("./helpers/runtime/commandGate.js")
   const settings = { ...SETTINGS, defaultBot: "A" }
   assert.equal(evaluateCommandGate(settings, groupEvent({ groupId: "999", botId: "B" }), {}).reason, "wrong_bot")
   assert.equal(evaluateCommandGate(settings, groupEvent({ groupId: "999", botId: "A" }), {}).allowed, true)
@@ -62,14 +62,14 @@ test("defaultBot 兜底:未精确绑定的群也只放行兜底号,私聊不受�
 })
 
 test("无任何绑定时(单号模式)所有事件放行", async () => {
-  const { evaluateCommandGate } = await import("../utils/commandGate.js")
+  const { evaluateCommandGate } = await import("./helpers/runtime/commandGate.js")
   const empty = { defaultBot: "", groups: {}, masters: [] }
   assert.equal(evaluateCommandGate(empty, groupEvent({ botId: "whatever" }), {}).allowed, true)
   assert.equal(evaluateCommandGate(empty, privateEvent({ botId: "whatever" }), {}).allowed, true)
 })
 
 test("guardCommand 语义:wrong_bot 放过(consume=false),权限拒绝吞掉(consume=true)", async () => {
-  const { guardCommand } = await import("../utils/commandGate.js")
+  const { guardCommand } = await import("./helpers/runtime/commandGate.js")
   const pass = guardCommand(groupEvent({ botId: "A" }), { perm: "all" }, { pluginRoot })
   assert.deepEqual({ proceed: pass.proceed, consume: pass.consume }, { proceed: true, consume: false })
 
@@ -81,7 +81,7 @@ test("guardCommand 语义:wrong_bot 放过(consume=false),权限拒绝吞掉(con
 })
 
 test("config_default/commandGate.yaml 默认为空绑定(单号零影响)", async () => {
-  const { getCommandGateSettings } = await import("../utils/commandGate.js")
+  const { getCommandGateSettings } = await import("./helpers/runtime/commandGate.js")
   const settings = getCommandGateSettings(pluginRoot, { force: true })
   assert.equal(settings.defaultBot, "")
   assert.deepEqual(settings.groups, {})
@@ -89,7 +89,7 @@ test("config_default/commandGate.yaml 默认为空绑定(单号零影响)", asyn
 })
 
 test("命令门禁已接入 CommandHelp 应用", async () => {
-  const source = readSource("apps/CommandHelp.js")
+  const source = readSource("src/modules/host/infrastructure/CommandHelp.ts")
   assert.match(source, /guardCommand\(/)
 })
 

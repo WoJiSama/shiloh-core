@@ -3,7 +3,7 @@ import { test } from "node:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { collectBotGroupNames, collectBotIdentities, readCachedGroupNames, mergeGroupNames } from "../utils/groupNames.js"
+import { collectBotGroupNames, collectBotIdentities, readCachedGroupNames, mergeGroupNames } from "./helpers/runtime/groupNames.js"
 
 test("group names come from every bot membership cache without depending on today's activity", () => {
   const directory = collectBotGroupNames({

@@ -1,18 +1,16 @@
 // 一次性上线验证（智能层）：真实 node-redis 客户端 → 临时测试群跑
 // applyOps（说话人事实 + 被提及人别名/事实 + 第三方 refs + 待回扣事件）
 // → getContextualMemoryPrompt 断言各段就位 → 清理。不污染真实群数据。
-import { createClient } from 'redis'
-
-globalThis.logger = new Proxy({}, { get: () => () => {} })
+import { createClient } from '@redis/client'
+import { createMemoryCheckManager } from './lib/memory-check-runtime.mjs'
 
 const client = createClient({ url: 'redis://127.0.0.1:6379' })
 client.on('error', () => {})
 await client.connect()
 
-const { MemoryManager } = await import('../domains/memory/MemoryManager.js')
 const G = '__mem_intel_check__'
 const now = Date.now()
-const m = new MemoryManager({ enabled: true }, { redis: client })
+const m = createMemoryCheckManager({ enabled: true }, client)
 await m.clearGroupRedis(G)
 
 await m.applyOps(G, [

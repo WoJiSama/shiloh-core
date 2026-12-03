@@ -2,7 +2,7 @@ import test from "node:test"
 import { readPluginSources } from "./helpers/pluginSources.js"
 import assert from "node:assert/strict"
 import {replyRenderingFixture} from "./helpers/replyRenderingFixture.js"
-import { decideToolContinuation, formatDirectToolResult } from "../utils/toolContinuationPolicy.js"
+import { decideToolContinuation, formatDirectToolResult } from "../dist/backend/modules/tools/domain/toolContinuationPolicy.js"
 
 
 

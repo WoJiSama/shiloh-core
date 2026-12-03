@@ -45,7 +45,7 @@ function tmpStatePath() {
 }
 
 test("海豹扩展识别与元数据提取", async () => {
-  const { looksLikeSealExtensionSource, extractUserScriptMeta } = await import("../domains/dice/SealExtRuntime.js")
+  const { looksLikeSealExtensionSource, extractUserScriptMeta } = await import("./helpers/runtime/SealExtRuntime.js")
   assert.equal(looksLikeSealExtensionSource(FIXTURE), true)
   assert.equal(looksLikeSealExtensionSource("module.exports = { commands: [] }"), false)
   const meta = extractUserScriptMeta(FIXTURE)
@@ -54,7 +54,7 @@ test("海豹扩展识别与元数据提取", async () => {
 })
 
 test("沙箱运行：命令注册、vars 读写、format 掷骰、storage 持久、代骰代理", async () => {
-  const { SealExtRuntime } = await import("../domains/dice/SealExtRuntime.js")
+  const { SealExtRuntime } = await import("./helpers/runtime/SealExtRuntime.js")
   const statePath = tmpStatePath()
   const cardStore = { "g1:u1:希望": 5, "g1:u2:希望": 9 }  // 模拟 varsAdapter
   const runtime = new SealExtRuntime({
@@ -100,7 +100,7 @@ test("沙箱运行：命令注册、vars 读写、format 掷骰、storage 持久
 })
 
 test("沙箱安全：无 require/fs，脚本崩了不伤宿主", async () => {
-  const { SealExtRuntime } = await import("../domains/dice/SealExtRuntime.js")
+  const { SealExtRuntime } = await import("./helpers/runtime/SealExtRuntime.js")
   const runtime = new SealExtRuntime({ packId: "evil", statePath: tmpStatePath() })
   assert.throws(() => runtime.run("require('fs')"), /require is not defined/)
   assert.throws(() => runtime.run("process.exit(1)"), /process is not defined/)
@@ -121,7 +121,7 @@ test("沙箱安全：无 require/fs，脚本崩了不伤宿主", async () => {
 })
 
 test("群名片模板：变量渲染 + set_group_card 调用 + 无群权限静默", async () => {
-  const { SealExtRuntime } = await import("../domains/dice/SealExtRuntime.js")
+  const { SealExtRuntime } = await import("./helpers/runtime/SealExtRuntime.js")
   const runtime = new SealExtRuntime({ packId: "cardtest", statePath: tmpStatePath() })
   const cardStore = { "g1:u1:希望": 3, "g1:u1:希望上限": 6 }
   runtime.varsAdapter = {
@@ -145,7 +145,7 @@ test("群名片模板：变量渲染 + set_group_card 调用 + 无群权限静�
 })
 
 test("真实 Daggerheart 扩展可加载并注册全部命令", async () => {
-  const { SealExtRuntime } = await import("../domains/dice/SealExtRuntime.js")
+  const { SealExtRuntime } = await import("./helpers/runtime/SealExtRuntime.js")
   const source = fs.readFileSync(new URL("../docs/dice-rules/examples/daggerheart-seal-ext.js", import.meta.url), "utf-8")
   const runtime = new SealExtRuntime({ packId: "daggerheart", statePath: tmpStatePath() })
   const runResult = runtime.run(source)
@@ -163,7 +163,7 @@ test("真实 Daggerheart 扩展可加载并注册全部命令", async () => {
 })
 
 test("海豹约定:命令后跟 help/帮助 直接显示帮助,不进入 solve", async () => {
-  const { SealExtRuntime } = await import("../domains/dice/SealExtRuntime.js")
+  const { SealExtRuntime } = await import("./helpers/runtime/SealExtRuntime.js")
   const statePath = tmpStatePath()
   const runtime = new SealExtRuntime({ packId: "helpconv", statePath })
   runtime.run(`
@@ -192,7 +192,7 @@ test("海豹约定:命令后跟 help/帮助 直接显示帮助,不进入 solve",
 })
 
 test("名片模板记忆:.dd 应用后 .st 变更可按记忆重渲染", async () => {
-  const { SealExtRuntime } = await import("../domains/dice/SealExtRuntime.js")
+  const { SealExtRuntime } = await import("./helpers/runtime/SealExtRuntime.js")
   const statePath = tmpStatePath()
   const runtime = new SealExtRuntime({ packId: "cardmem", statePath })
   runtime.run(`
@@ -225,7 +225,7 @@ test("名片模板记忆:.dd 应用后 .st 变更可按记忆重渲染", async (
 })
 
 test("setConfig 收割:newTemplate JSON 声明的规则键进 ruleRegistry", async () => {
-  const { SealExtRuntime } = await import("../domains/dice/SealExtRuntime.js")
+  const { SealExtRuntime } = await import("./helpers/runtime/SealExtRuntime.js")
   const runtime = new SealExtRuntime({ packId: "setcfg", statePath: tmpStatePath() })
   runtime.run(`
     let ext = seal.ext.find('setcfg')
@@ -246,7 +246,7 @@ test("setConfig 收割:newTemplate JSON 声明的规则键进 ruleRegistry", asy
 })
 
 test("兼容性审计:API 使用提取与分类(支持/降级/未实现)", async () => {
-  const { SealExtRuntime } = await import("../domains/dice/SealExtRuntime.js")
+  const { SealExtRuntime } = await import("./helpers/runtime/SealExtRuntime.js")
   const runtime = new SealExtRuntime({ packId: "audit", statePath: tmpStatePath() })
   const source = `
     seal.replyToSender(ctx, msg, 'hi')

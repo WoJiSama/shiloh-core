@@ -6,8 +6,8 @@ import {
   enrichPixivShare,
   extractPixivShareFromText,
   isTrustedPixivImageUrl
-} from "../utils/pixivMessage.js"
-import { buildPixivArchiveRelaySegments, cleanupPixivArchiveRelayFiles } from "../utils/pixivMediaRelay.js"
+} from "../dist/backend/modules/media/infrastructure/pixivMessage.js"
+import { buildPixivArchiveRelaySegments, cleanupPixivArchiveRelayFiles } from "./helpers/runtime/pixivMediaRelay.js"
 
 test("recognizes Pixiv artwork links and only trusts pximg image hosts", () => {
   assert.equal(extractPixivShareFromText("https://www.pixiv.net/artworks/12345678").artwork_id, "12345678")
@@ -66,7 +66,7 @@ test("outbox 预刷新与消息富化并发时只发一次 Pixiv 请求", async 
 })
 
 test("MediaOutbox 的 Pixiv 适配器把代理配置传给元数据刷新", async () => {
-  const { MediaOutbox } = await import("../utils/messagePipeline/mediaOutbox.js")
+  const { MediaOutbox } = await import("./helpers/runtime/mediaOutbox.js")
   const outbox = new MediaOutbox({ store: {}, gateway: {}, logger: null, pixivRelay: { proxyUrl: "http://127.0.0.1:7890" } })
   const adapter = outbox.platformAdapter("pixiv")
   assert.equal(adapter.enrichOptions.proxyUrl, "http://127.0.0.1:7890")

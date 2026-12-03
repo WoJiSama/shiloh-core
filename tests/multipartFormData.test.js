@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { serializeMultipartFormData } from "../utils/multipartFormData.js"
+import { serializeMultipartFormData } from "../dist/backend/modules/image/infrastructure/multipartFormData.js"
 
 test("serializes multipart form with an explicit complete body length", async () => {
   const form = new FormData()

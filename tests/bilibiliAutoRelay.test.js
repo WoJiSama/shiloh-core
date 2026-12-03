@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { MessagePipeline } from '../utils/messagePipeline/messagePipeline.js'
-import { RedisJobStore } from '../utils/messagePipeline/redisJobStore.js'
+import { MessagePipeline } from './helpers/runtime/messagePipeline.js'
+import { RedisJobStore } from './helpers/runtime/redisJobStore.js'
 import { createFakeRedis } from './helpers/fakeRedis.js'
 
 // The old MessageArchiveRecorder and MessageRecordPlugin.autoRelayArchivedMedia

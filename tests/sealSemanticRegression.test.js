@@ -12,12 +12,12 @@ function tmpStatePath() {
 }
 
 function makeRuntime(statePath) {
-  const { SealExtRuntime } = require("../domains/dice/SealExtRuntime.js")
+  const { SealExtRuntime } = require("./helpers/runtime/SealExtRuntime.js")
   return new SealExtRuntime({ packId: "semtest", statePath })
 }
 
 async function importRuntime() {
-  return await import("../domains/dice/SealExtRuntime.js")
+  return await import("./helpers/runtime/SealExtRuntime.js")
 }
 
 test("语义:玩家名走 resolver(.nn 昵称)而非调用方硬传的 sender 名", async () => {

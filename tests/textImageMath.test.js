@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 
 async function loadTextImageModule() {
   try {
-    return await import('../functions/functions_tools/TextImageTool.js')
+    return await import('./helpers/runtime/TextImageTool.js')
   } catch (error) {
     if (error?.code === 'ERR_MODULE_NOT_FOUND') return null
     throw error

@@ -1,7 +1,7 @@
 import {createMessageRecordPlugin} from '../dist/backend/modules/host/infrastructure/MessageRecordPlugin.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { sendForwardBatches } from '../utils/forwardBatches.js'
+import { sendForwardBatches } from '../dist/backend/modules/messaging/domain/forwardBatches.js'
 for (const [count,sizes] of [[0,[]],[100,[100]],[101,[100,1]],[200,[100,100]],[205,[100,100,5]],[400,[100,100,100,100]]]) {
  test(`${count} nodes split without loss in order`, async()=>{
   const nodes=Array.from({length:count},(_,i)=>i);const sent=[]
@@ -29,7 +29,7 @@ test('actual archive command parser preserves QQ 前后=200 for two forwards', a
 test('archive parser and query support 400 instead of truncating to 200', async()=>{
  const parse = createMessageRecordPlugin(class {}, {}).prototype.parseArchiveSearch
  for(const command of ['#查聊天记录 qq=123456 前后=400','#查聊天记录 数量=400']) assert.equal(parse(command,{group_id:123}).limit,400)
- const { MessageArchiveManager } = await import('../utils/MessageArchiveManager.js')
+ const { MessageArchiveManager } = await import('./helpers/runtime/MessageArchiveManager.js')
  const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path')
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'archive-limit-'))
  try {

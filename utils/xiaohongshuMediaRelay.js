@@ -1,7 +1,0 @@
-import {createXiaohongshuMediaRelay} from '../dist/backend/modules/media/infrastructure/xiaohongshuMediaRelay.js'
-const runtime=createXiaohongshuMediaRelay({segmentApi:globalThis.segment,logger:globalThis.logger})
-export const downloadXiaohongshuImage=runtime.downloadXiaohongshuImage
-export const downloadXiaohongshuVideo=runtime.downloadXiaohongshuVideo
-export const shouldAttachXiaohongshuVideo=runtime.shouldAttachXiaohongshuVideo
-export const buildXiaohongshuRelaySegments=runtime.buildXiaohongshuRelaySegments
-export const cleanupXiaohongshuRelayFiles=runtime.cleanupXiaohongshuRelayFiles

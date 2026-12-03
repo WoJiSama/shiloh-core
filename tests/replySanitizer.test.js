@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { looksLikeToolArguments, stripChatLogSpeakerPrefix, stripChatLogSpeakerPrefixes, sanitizeFinalReplyText } from '../utils/replySanitizer.js'
+import { looksLikeToolArguments, stripChatLogSpeakerPrefix, stripChatLogSpeakerPrefixes, sanitizeFinalReplyText } from '../dist/backend/modules/conversation/domain/replySanitizer.js'
 
 test('strips copied chat-log prefix and keeps reply text', () => {
   const input = '[2026-06-23 19:00:43] 某机器人(QQ号:3094088525): 啊？可视化...你现在让我变个进度条出来吗？'

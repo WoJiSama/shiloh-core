@@ -7,7 +7,7 @@ import path from "node:path"
 import jwt from "jsonwebtoken"
 
 test("checkGuobaLoginToken: redis 命中且 JWT 验签通过 → 信任", async () => {
-  const { checkGuobaLoginToken, resetGuobaJwtSecretCache } = await import("../utils/guobaLoginTrust.js")
+  const { checkGuobaLoginToken, resetGuobaJwtSecretCache } = await import("./helpers/runtime/guobaLoginTrust.js")
   const secret = "s".repeat(32)
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "guoba-auth-"))
   const pluginRoot = path.join(dir, "shiloh-plugin")

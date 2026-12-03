@@ -5,8 +5,8 @@ import {
   applyImageAspectRatioToConfigs,
   resolveImageAspectRatioIntent,
   resolveImageProviderSize
-} from "../utils/imageAspectRatio.js"
-import { getImageBufferMetadata } from "../utils/reliableImageSender.js"
+} from "../dist/backend/modules/image/domain/imageAspectRatio.js"
+import { getImageBufferMetadata } from "../dist/backend/modules/image/infrastructure/reliableImageSender.js"
 
 test("extracts numeric and natural-language image aspect ratio intent", () => {
   assert.equal(resolveImageAspectRatioIntent("比例9:16").orientation, "portrait")
@@ -85,7 +85,7 @@ test("reads actual output dimensions from image bytes", async () => {
 })
 
 test('Grok quality variants receive exact aspect_ratio without conflicting square size', async () => {
- const {isGrokImageModel,assertGrokImageRatio}=await import('../utils/imageAspectRatio.js')
+ const {isGrokImageModel,assertGrokImageRatio}=await import('../dist/backend/modules/image/domain/imageAspectRatio.js')
  for(const model of ['grok-imagine-image','grok-imagine-image-quality','grok-imagine-image-edit']) {
   assert.equal(isGrokImageModel(model),true)
   const [config]=applyImageAspectRatioToConfigs([{model,size:'1024x1024'}],resolveImageAspectRatioIntent('', '9:16'))
@@ -104,7 +104,7 @@ test('console payload sends Grok aspect_ratio and supports prompt-only ratios', 
 })
 
 test('dimension reader supports PNG, JPEG, WebP and GIF output', async()=>{
- const {readImageDimensions}=await import('../utils/imageDimensions.js')
+ const {readImageDimensions}=await import('../dist/backend/modules/image/domain/imageDimensions.js')
  for(const format of ['png','jpeg','webp','gif']) {
   const buffer=await sharp({create:{width:72,height:128,channels:3,background:'#123456'}}).toFormat(format).toBuffer()
   assert.deepEqual(readImageDimensions(buffer),{width:72,height:128},format)

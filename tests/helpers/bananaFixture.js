@@ -1,5 +1,5 @@
 import {BananaTool as CompiledBananaTool} from '../../dist/backend/modules/toolSupport/infrastructure/BananaTool.js'
-import {pluginBridge} from '../../utils/pluginBridge.js'
+import {pluginBridge} from '../../dist/backend/modules/platform/infrastructure/admin/pluginBridge.js'
 import {getImageBufferMetadata,resolveImageBuffer,isMessageSendFailed,formatMessageSendFailure} from '../../dist/backend/modules/image/infrastructure/reliableImageSender.js'
 import {createImageResource} from '../../dist/backend/modules/image/infrastructure/imageResource.js'
 import {serializeMultipartFormData} from '../../dist/backend/modules/image/infrastructure/multipartFormData.js'

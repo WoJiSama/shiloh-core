@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { createTurnPlan, deriveTurnPlanRequest } from "../utils/turnPlan.js"
+import { createTurnPlan, deriveTurnPlanRequest } from "../dist/backend/modules/conversation/infrastructure/turnPlan.js"
 
 test("short casual turns retain local emoji as an optional tool", () => {
   const plan = createTurnPlan({

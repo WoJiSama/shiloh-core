@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { resolveMessageCacheTtlSeconds } from "../utils/messageCacheTtl.js"
+import { resolveMessageCacheTtlSeconds } from "../dist/backend/modules/messaging/domain/messageCacheTtl.js"
 
 test("近期消息 Redis TTL 默认使用一小时", () => {
   assert.equal(resolveMessageCacheTtlSeconds(), 60 * 60)

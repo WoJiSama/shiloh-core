@@ -1,4 +1,4 @@
-import { resolveChatCompletionUrl } from '../../utils/chatCompletionUrl.js'
+import { resolveChatCompletionUrl } from '../../dist/backend/modules/models/domain/chatCompletionUrl.js'
 
 const TIMEOUT_MS = 25_000
 const MAX_HTTP_CALLS = 30

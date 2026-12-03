@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { SearchInformationTool } from "../functions/functions_tools/SearchInformationTool.js"
+import { SearchInformationTool } from "./helpers/runtime/SearchInformationTool.js"
 
 const CONFIG = {
   searchAiConfig: {

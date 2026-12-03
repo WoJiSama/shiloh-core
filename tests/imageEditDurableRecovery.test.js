@@ -7,7 +7,7 @@ test("image edit durable job is recovered after process restart", async t => {
   }
   let GoogleImageEditTool
   try {
-    GoogleImageEditTool = (await import("../functions/functions_tools/GoogleImageEditTool.js")).GoogleImageEditTool
+    GoogleImageEditTool = (await import("./helpers/runtime/GoogleImageEditTool.js")).GoogleImageEditTool
   } catch (error) {
     if (error?.code === "ERR_MODULE_NOT_FOUND") {
       t.skip(`runtime dependency is not installed in this checkout: ${error.message}`)

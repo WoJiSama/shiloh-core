@@ -13,7 +13,7 @@ import {
   healthReportImageMessage,
   renderHealthReportCard,
   shouldPushHealthReport
-} from "../utils/messagePipeline/mediaRelayAdminReport.js"
+} from "./helpers/runtime/mediaRelayAdminReport.js"
 
 const NOW = new Date("2026-10-10T15:00:00+08:00").getTime()
 const HOUR = 60 * 60 * 1000
@@ -226,7 +226,7 @@ test("资源失败用明确说明，降级记录保留时间且不增加失败�
   assert.match(view.sendAggregatesHtml, /消息发送接口失败 ×1/)
 })
 test('uncertain delivery is visible in report and marked for manual inspection', async () => {
- const {extractRelayFailures,buildHealthReportView} = await import('../utils/messagePipeline/mediaRelayAdminReport.js')
+ const {extractRelayFailures,buildHealthReportView} = await import('./helpers/runtime/mediaRelayAdminReport.js')
  const failures = extractRelayFailures([{state:'uncertain',updatedAt:10000,groupId:'42',lastError:'missing receipt'}], {now:10001})
  assert.equal(failures.length,1)
  assert.equal(failures[0].uncertain,true)

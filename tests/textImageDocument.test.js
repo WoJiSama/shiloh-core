@@ -5,7 +5,7 @@ import fs from 'node:fs/promises'
 test('code and markdown default to document card rendering', async (t) => {
   let shouldUseDocumentTemplateForTextImage
   try {
-    shouldUseDocumentTemplateForTextImage = (await import('../functions/functions_tools/TextImageTool.js')).shouldUseDocumentTemplateForTextImage
+    shouldUseDocumentTemplateForTextImage = (await import('./helpers/runtime/TextImageTool.js')).shouldUseDocumentTemplateForTextImage
   } catch (error) {
     if (error?.code === 'ERR_MODULE_NOT_FOUND') {
       t.skip('render dependencies are not installed in this checkout')
@@ -24,7 +24,7 @@ test('an unfenced Java section in mixed prose renders as a code block', async (t
   let markdownToDocumentHtml
   let markdownToKnowledgeHtml
   try {
-    ({ shouldUseDocumentTemplateForTextImage, markdownToDocumentHtml, markdownToKnowledgeHtml } = await import('../functions/functions_tools/TextImageTool.js'))
+    ({ shouldUseDocumentTemplateForTextImage, markdownToDocumentHtml, markdownToKnowledgeHtml } = await import('./helpers/runtime/TextImageTool.js'))
   } catch (error) {
     if (error?.code === 'ERR_MODULE_NOT_FOUND') {
       t.skip('render dependencies are not installed in this checkout')
@@ -66,7 +66,7 @@ test('an unfenced Java section in mixed prose renders as a code block', async (t
 test('document markdown keeps blank lines as distinct prose paragraphs', async (t) => {
   let markdownToDocumentHtml
   try {
-    ({ markdownToDocumentHtml } = await import('../functions/functions_tools/TextImageTool.js'))
+    ({ markdownToDocumentHtml } = await import('./helpers/runtime/TextImageTool.js'))
   } catch (error) {
     if (error?.code === 'ERR_MODULE_NOT_FOUND') {
       t.skip('render dependencies are not installed in this checkout')
@@ -86,7 +86,7 @@ test('document template renders a readable html screenshot', async (t) => {
   let TextImageTool
   try {
     sharp = (await import('sharp')).default
-    TextImageTool = (await import('../functions/functions_tools/TextImageTool.js')).TextImageTool
+    TextImageTool = (await import('./helpers/runtime/TextImageTool.js')).TextImageTool
   } catch (error) {
     if (error?.code === 'ERR_MODULE_NOT_FOUND') {
       t.skip('render dependencies are not installed in this checkout')
@@ -136,7 +136,7 @@ test('knowledge template turns structured markdown into distinct knowledge secti
   let sharp
   let TextImageTool
   try {
-    ({ markdownToKnowledgeHtml, TextImageTool } = await import('../functions/functions_tools/TextImageTool.js'))
+    ({ markdownToKnowledgeHtml, TextImageTool } = await import('./helpers/runtime/TextImageTool.js'))
     sharp = (await import('sharp')).default
   } catch (error) {
     if (error?.code === 'ERR_MODULE_NOT_FOUND') {

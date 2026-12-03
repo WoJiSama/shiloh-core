@@ -22,7 +22,8 @@ async function release(directory, extra = {}) {
   await fs.mkdir(directory, { recursive: true })
   await fs.cp(path.join(root, 'dist/backend'), path.join(directory, 'dist/backend'), { recursive: true })
   for (const [name, content] of Object.entries({
-    'index.js': 'export const fixture = true\n',
+    'scripts/start-agent.mjs': 'export const fixture = true\n',
+    'utils/backendArtifactGuard.js': 'export const guard = true\n',
     'console/server.js': 'export const server = true\n',
     'console/frontend/dist/index.html': '<html>fixture</html>',
     'package-lock.json': '{}', ...extra
@@ -32,31 +33,28 @@ async function release(directory, extra = {}) {
   return manifest
 }
 
-test('legacy wrappers expose identical compiled functions', async () => {
-  const legacyForward = await import('../utils/forwardBatches.js')
-  const compiledForward = await import('../dist/backend/modules/messaging/domain/forwardBatches.js')
-  const legacyLoader = await import('../utils/pluginExportLoader.js')
-  const compiledLoader = await import('../dist/backend/modules/platform/domain/pluginExportLoader.js')
-  assert.equal(legacyForward.sendForwardBatches, compiledForward.sendForwardBatches)
-  assert.equal(legacyForward.QQ_FORWARD_NODE_LIMIT, 100)
-  assert.equal(legacyLoader.collectPluginExports, compiledLoader.collectPluginExports)
+test('the project main entry exposes the compiled Core runtime', async () => {
+  const { main } = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'))
+  const entry = await import(pathToFileURL(path.join(root, main)))
+  const compiled = await import('../dist/backend/core/agentRuntime.js')
+  assert.equal(entry.createAgentRuntime, compiled.createAgentRuntime)
 })
 
-test('compiled wrappers load under a host-shaped directory from another cwd; JS module formats remain loadable', async t => {
+test('compiled modules load from a relocated directory and support custom JS module formats', async t => {
   const temp = await temporary(t)
   const plugin = path.join(temp, 'host/plugins/shiloh-plugin')
   await fs.cp(path.join(root, 'dist/backend'), path.join(plugin, 'dist/backend'), { recursive: true })
   await write(plugin, 'package.json', '{"type":"module"}')
-  for (const name of ['forwardBatches.js', 'pluginExportLoader.js']) await write(plugin, `utils/${name}`, await fs.readFile(path.join(root, 'utils', name)))
   await write(plugin, 'custom/example.js', 'export default "js"')
   await write(plugin, 'custom/example.mjs', 'export default "mjs"')
   await write(plugin, 'custom/example.cjs', 'module.exports = "cjs"')
   await write(plugin, 'smoke.mjs', `
     import assert from 'node:assert/strict'
-    import { sendForwardBatches } from './utils/forwardBatches.js'
-    import { collectPluginExports } from './utils/pluginExportLoader.js'
+    import { sendForwardBatches, QQ_FORWARD_NODE_LIMIT } from './dist/backend/modules/messaging/domain/forwardBatches.js'
+    import { collectPluginExports } from './dist/backend/modules/platform/domain/pluginExportLoader.js'
     class Base {}; class Plugin extends Base {}
     assert.equal(collectPluginExports({default: Plugin}, Base)[0].PluginClass, Plugin)
+    assert.equal(QQ_FORWARD_NODE_LIMIT, 100)
     assert.equal(await sendForwardBatches([1], {makeForward: n => n, send: () => ({message_id:1})}), 1)
     for (const format of ['js', 'mjs', 'cjs']) assert.equal((await import('./custom/example.' + format)).default, format)
   `)
@@ -112,6 +110,7 @@ test('release install removes only manifest-owned stale files and rollback resto
   await installRelease(source, target, backup)
   assert.equal(await fs.readFile(path.join(target, 'new-runtime.js'), 'utf8'), 'new')
   await assert.rejects(fs.access(path.join(target, 'old-runtime.js')), { code: 'ENOENT' })
+  await assert.rejects(fs.access(path.join(target, 'index.js')), { code: 'ENOENT' })
   for (const [name, value] of [['config/local.yaml', 'secret config'], ['data/messages.json', 'local messages'], ['unmanaged.js', 'keep me']]) assert.equal(await fs.readFile(path.join(target, name), 'utf8'), value)
   await rollbackRelease(target, backup)
   assert.equal(await fs.readFile(path.join(target, 'index.js'), 'utf8'), 'old entry')
@@ -158,18 +157,18 @@ test('first manifestless install cleans stale generated files and rollback resto
   assert.equal(await fs.readFile(path.join(target, 'config/message.yaml'), 'utf8'), 'keep config')
 })
 
-test('phase two session and runtime wrappers execute compiled services', async () => {
-  const legacy = await import('../utils/turnSession.js')
-  const compiled = await import('../dist/backend/modules/runtime/domain/turnSession.js')
-  assert.equal(legacy.createTurnSessionStore, compiled.createTurnSessionStore)
-  const store = legacy.createTurnSessionStore({ now: () => 0, ttlMs: 100 })
+test('compiled session and runtime services compose independently', async () => {
+  const { createTurnSessionStore } = await import('../dist/backend/modules/runtime/domain/turnSession.js')
+  const store = createTurnSessionStore({ now: () => 0, ttlMs: 100 })
   store.getOrCreate('artifact', [])
   assert.equal(store.sweep(101), 1)
-  const shared = await import('../core/runtime/sharedRuntime.js')
+  const { createLegacySharedRuntime } = await import('../dist/backend/adapters/sharedRuntime.js')
+  const shared = createLegacySharedRuntime()
   shared.setSharedRuntime({ getConfig: () => ({ artifact: true }) })
   assert.deepEqual(shared.getSharedConfig(), { artifact: true })
   shared.setSharedRuntime(null)
-  const group = await import('../core/runtime/groupRuntime.js')
+  const { createGroupRuntime } = await import('../dist/backend/modules/runtime/application/groupRuntime.js')
+  const group = createGroupRuntime({ now: () => 0, cancelTimer: clearTimeout, peekTopic: () => null, peekSocial: () => null })
   assert.equal(group.getSmartRuntimeState('artifact').pendingCount, 0)
   assert.equal(group.deleteSmartRuntimeState('artifact'), true)
 })

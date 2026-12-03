@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { isMessageSendFailed, resolveImageBuffer, sendImageReliably } from "../utils/reliableImageSender.js"
+import { isMessageSendFailed, resolveImageBuffer, sendImageReliably } from "./helpers/runtime/reliableImageSender.js"
 
 test("downloads remote images before sending them", async () => {
   const imageBytes = Buffer.from("image-content")
@@ -49,7 +49,7 @@ test('unknown send receipt is rejected without retry', async () => {
 })
 test('image download rejects oversized response and preserves metadata decoding', async()=>{
  await assert.rejects(resolveImageBuffer('https://example.com/image',{maxBytes:2,fetchImpl:async()=>new Response(Buffer.from('large'),{headers:{'content-type':'image/png'}})}),/图片过大/)
- const {getImageBufferMetadata}=await import('../utils/reliableImageSender.js')
+ const {getImageBufferMetadata}=await import('./helpers/runtime/reliableImageSender.js')
  assert.equal(await getImageBufferMetadata(Buffer.from('invalid')),null)
  const {default:sharp}=await import('sharp')
  const png=await sharp({create:{width:9,height:16,channels:3,background:'#fff'}}).png().toBuffer()

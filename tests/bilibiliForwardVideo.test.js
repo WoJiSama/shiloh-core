@@ -9,7 +9,7 @@ test("merged-forward video nodes inline a local MP4 as base64", async t => {
   globalThis.logger ||= { info() {}, warn() {}, error() {}, debug() {}, mark() {} }
   let inlineForwardVideoSegment
   try {
-    ;({ inlineForwardVideoSegment } = await import("../utils/messagePipeline/deliveryGateway.js"))
+    ;({ inlineForwardVideoSegment } = await import("./helpers/runtime/deliveryGateway.js"))
   } catch (error) {
     if (error?.code === "ERR_MODULE_NOT_FOUND") {
       t.diagnostic(`本机缺少既有运行依赖，合并转发视频测试留给线上: ${error.message}`)
@@ -29,7 +29,7 @@ test("merged-forward video nodes inline a local MP4 as base64", async t => {
 })
 
 test("merged-forward video nodes can stage a local MP4 into a configured container share", async () => {
-  const { inlineForwardVideoSegment } = await import("../utils/messagePipeline/deliveryGateway.js")
+  const { inlineForwardVideoSegment } = await import("./helpers/runtime/deliveryGateway.js")
   const source = path.join(os.tmpdir(), `bilibili-forward-source-${Date.now()}.mp4`)
   const hostDir = path.join(os.tmpdir(), `bilibili-forward-share-${Date.now()}`)
   const staged = []

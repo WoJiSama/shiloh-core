@@ -5,9 +5,9 @@ import os from "node:os"
 import path from "node:path"
 import { importBilibiliHost } from "./helpers/bilibiliQualitySource.mjs"
 const sourceTest = process.env.BL_CHAT_AGENT_SOURCE_TEST === "1"
-const { DiceManager } = await (sourceTest ? importBilibiliHost("modules/dice/infrastructure/DiceManager.js") : import("../domains/dice/DiceManager.js"))
-const { executeDiceCommand, getCustomDiceCommandGate, getDiceCommandGate, startsWithMentionOfOtherMember } = await (sourceTest ? importBilibiliHost("modules/dice/domain/diceCommandGateway.js") : import("../domains/dice/diceCommandGateway.js"))
-const { secureDiceInt, secureDiceRandom } = await (sourceTest ? importBilibiliHost("modules/dice/infrastructure/diceRandom.js") : import("../utils/diceRandom.js"))
+const { DiceManager } = await (sourceTest ? importBilibiliHost("modules/dice/infrastructure/DiceManager.js") : import("./helpers/runtime/DiceManager.js"))
+const { executeDiceCommand, getCustomDiceCommandGate, getDiceCommandGate, startsWithMentionOfOtherMember } = await (sourceTest ? importBilibiliHost("modules/dice/domain/diceCommandGateway.js") : import("./helpers/runtime/diceCommandGateway.js"))
+const { secureDiceInt, secureDiceRandom } = await (sourceTest ? importBilibiliHost("modules/dice/infrastructure/diceRandom.js") : import("../dist/backend/modules/dice/infrastructure/diceRandom.js"))
 
 function createRuntime(overrides = {}) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "dice-core-test-"))

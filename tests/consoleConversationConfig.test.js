@@ -6,21 +6,21 @@ import path from "node:path"
 import { spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import YAML from "yaml"
-import basic from "../models/configSchemas/basic.js"
-import permission from "../models/configSchemas/permission.js"
-import aiCore from "../models/configSchemas/aiCore.js"
-import reasoning from "../models/configSchemas/reasoning.js"
-import triggers from "../models/configSchemas/triggers.js"
-import conversation from "../models/configSchemas/conversation.js"
-import persona from "../models/configSchemas/persona.js"
-import pipeline from "../models/configSchemas/messagePipeline.js"
-import riskControl from "../models/configSchemas/riskControl.js"
-import groupGuard from "../models/configSchemas/groupGuard.js"
-import groupNotice from "../models/configSchemas/groupNotice.js"
-import dice from "../models/configSchemas/dice.js"
-import tracking from "../models/configSchemas/tracking.js"
-import memory from "../models/configSchemas/memory.js"
-import { AI_PROVIDER_DEFINITIONS } from "../utils/guobaAiProviderConfig.js"
+import basic from "../dist/backend/modules/config/domain/schemas/shared/basic.js"
+import permission from "../dist/backend/modules/config/domain/schemas/shared/permission.js"
+import aiCore from "../dist/backend/modules/config/domain/schemas/shared/aiCore.js"
+import reasoning from "../dist/backend/modules/config/domain/schemas/shared/reasoning.js"
+import triggers from "../dist/backend/modules/config/domain/schemas/shared/triggers.js"
+import conversation from "../dist/backend/modules/config/domain/schemas/shared/conversation.js"
+import persona from "../dist/backend/modules/config/domain/schemas/shared/persona.js"
+import pipeline from "../dist/backend/modules/config/domain/schemas/shared/messagePipeline.js"
+import riskControl from "../dist/backend/modules/config/domain/schemas/shared/riskControl.js"
+import groupGuard from "../dist/backend/modules/config/domain/schemas/shared/groupGuard.js"
+import groupNotice from "../dist/backend/modules/config/domain/schemas/shared/groupNotice.js"
+import dice from "../dist/backend/modules/config/domain/schemas/shared/dice.js"
+import tracking from "../dist/backend/modules/config/domain/schemas/shared/tracking.js"
+import memory from "../dist/backend/modules/config/domain/schemas/shared/memory.js"
+import { AI_PROVIDER_DEFINITIONS } from "../dist/backend/modules/config/domain/aiProviderConfig.js"
 import { buildSchemaConfigView, getIn, prepareSchemaUpdates, schemaFieldGroups, validateSchemaValue } from "../console/lib/schemaConfig.js"
 
 const entry = { title: "对话与权限", schema: conversation }
@@ -36,8 +36,8 @@ test("conversation composes shared controls once and leaves dedicated page field
 })
 
 test("Guoba aggregate excludes migrated console controls while retaining remaining settings", async () => {
-  const { schemas: guoba } = await import("../models/Guoba/schemas/index.js")
-  const { default: remainingAiCore } = await import("../models/Guoba/schemas/aiCore.js")
+  const { schemas: guoba } = await import("../dist/backend/modules/config/domain/schemas/guoba/index.js")
+  const { default: remainingAiCore } = await import("../dist/backend/modules/config/domain/schemas/guoba/aiCore.js")
   const migrated = new Set([
     ...conversation, ...reasoning, ...persona, ...pipeline, ...riskControl, ...groupGuard, ...groupNotice,
     ...dice, ...tracking, ...memory

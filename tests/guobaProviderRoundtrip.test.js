@@ -2,20 +2,10 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { pathToFileURL } from "node:url"
 import { test } from "node:test"
 
-// configWriter 在模块加载时以 process.cwd() 定位配置文件,
-// 所以每个用例必须先 chdir 到临时工程再用带 query 的动态导入拿新实例
-const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..")
-let importSeq = 0
-async function importFresh() {
-  globalThis.logger ||= { info() {}, warn() {}, error() {}, debug() {} }
-  const stamp = `?roundtrip=${++importSeq}`
-  const writer = await import(pathToFileURL(path.join(REPO_ROOT, "utils/configWriter.js")).href + stamp)
-  const providers = await import(pathToFileURL(path.join(REPO_ROOT, "utils/guobaAiProviderConfig.js")).href + stamp)
-  return { writer, providers }
-}
+import { createConfigRepository } from "../dist/backend/modules/config/infrastructure/configRepository.js"
+import * as providers from "../dist/backend/modules/config/domain/aiProviderConfig.js"
 
 function makeTmpProject() {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "guoba-provider-roundtrip-"))
@@ -43,12 +33,10 @@ function makeTmpProject() {
 
 async function withTmpProject(fn) {
   const cwd = makeTmpProject()
-  const previousCwd = process.cwd()
-  process.chdir(cwd)
   try {
-    return await fn(await importFresh())
+    const writer = createConfigRepository({ file: path.join(cwd, "plugins/shiloh-plugin/config/message.yaml") })
+    return await fn({ writer, providers })
   } finally {
-    process.chdir(previousCwd)
     fs.rmSync(cwd, { recursive: true, force: true })
   }
 }
@@ -61,8 +49,8 @@ test("有效载荷:两行都保留,优先级与 autoResolve 原样落盘", async
         { name: "grok", apiUrl: "https://www.souimagery.fun/v1/images/generations", autoResolve: false, model: "grok-imagine", apiKey: "sk-key", priority: 2 }
       ]
     })
-    writer.applyFlatUpdates(payload)
-    const cfg = writer.readUserSettings().imageGenerationAiConfig
+    writer.updateFlat(payload)
+    const cfg = writer.read().settings.imageGenerationAiConfig
     assert.equal(cfg.providers.length, 2)
     assert.deepEqual(cfg.providers.map(item => item.priority).sort(), [2, 4])
     assert.equal(cfg.providers.find(item => item.name === "krill").autoResolve, true)
@@ -80,19 +68,19 @@ test("空载荷不再抹掉已保存渠道:undefined / 空数组 / 全空行一�
         "imageGenerationAiConfig.providers": emptyValue,
         "chatAiConfig.chatReasoningEffort": "low"
       })
-      writer.applyFlatUpdates(payload)
-      const cfg = writer.readUserSettings().imageGenerationAiConfig
+      writer.updateFlat(payload)
+      const cfg = writer.read().settings.imageGenerationAiConfig
       assert.equal(cfg.providers?.length, 2, `载荷 ${JSON.stringify(emptyValue)} 不应清空渠道`)
       assert.equal(cfg.providers[0].priority, 4)
-      assert.equal(writer.readUserSettings().chatAiConfig.chatReasoningEffort, "low", "其余字段正常写入")
+      assert.equal(writer.read().settings.chatAiConfig.chatReasoningEffort, "low", "其余字段正常写入")
     })
   }
 })
 
 test("applyFlatUpdates 直接防御:undefined/null 值不落盘", async t => {
   await withTmpProject(async ({ writer }) => {
-    writer.applyFlatUpdates({ "imageGenerationAiConfig.providers": undefined, "imageGenerationAiConfig.name": null })
-    const cfg = writer.readUserSettings().imageGenerationAiConfig
+    writer.updateFlat({ "imageGenerationAiConfig.providers": undefined, "imageGenerationAiConfig.name": null })
+    const cfg = writer.read().settings.imageGenerationAiConfig
     assert.equal(cfg.providers.length, 2)
     assert.equal(cfg.name, undefined)
   })
@@ -100,7 +88,7 @@ test("applyFlatUpdates 直接防御:undefined/null 值不落盘", async t => {
 
 test("面板默认值迁移:legacy 扁平单渠道转 providers 后 priority 不丢", async t => {
   await withTmpProject(async ({ writer, providers }) => {
-    const settings = writer.readUserSettings()
+    const settings = writer.read().settings
     // 模拟 imageEditAiConfig 只有扁平字段(服务器现状),读面板时迁移
     settings.imageEditAiConfig = {
       imageEditApiUrl: "https://www.souimagery.fun/v1/images/generations",

@@ -5,8 +5,8 @@ import {
   isExplicitAdminCollectionMentionRequest,
   isSingularOwnerMentionRequest,
   resolveSingularOwnerMention
-} from "../utils/mentionRoleRouting.js"
-import { selectToolIntentCandidates } from "../utils/toolIntentManifests.js"
+} from "../dist/backend/modules/conversation/domain/mentionRoleRouting.js"
+import { selectToolIntentCandidates } from "./helpers/runtime/toolIntentManifests.js"
 
 const members = new Map([
   [1, { user_id: 1, role: "admin" }],

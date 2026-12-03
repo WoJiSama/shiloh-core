@@ -13,7 +13,7 @@ test("image edit fallback preserves the exact user prompt instead of building a 
   }
   let GoogleImageEditTool
   try {
-    GoogleImageEditTool = (await import("../functions/functions_tools/GoogleImageEditTool.js")).GoogleImageEditTool
+    GoogleImageEditTool = (await import("./helpers/runtime/GoogleImageEditTool.js")).GoogleImageEditTool
   } catch (error) {
     if (error?.code === "ERR_MODULE_NOT_FOUND") {
       t.skip(`runtime dependency is not installed in this checkout: ${error.message}`)
@@ -60,7 +60,7 @@ test("explicit image edit provider bypasses higher-priority and differently name
   if (!globalThis.logger) globalThis.logger = { info() {}, warn() {}, error() {}, debug() {}, mark() {} }
   let GoogleImageEditTool
   try {
-    GoogleImageEditTool = (await import("../functions/functions_tools/GoogleImageEditTool.js")).GoogleImageEditTool
+    GoogleImageEditTool = (await import("./helpers/runtime/GoogleImageEditTool.js")).GoogleImageEditTool
   } catch (error) {
     if (error?.code === "ERR_MODULE_NOT_FOUND") {
       t.skip(`runtime dependency is not installed in this checkout: ${error.message}`)
@@ -100,7 +100,7 @@ test("explicit chat image provider uses only the named primary channel", async t
   if (!globalThis.logger) globalThis.logger = { info() {}, warn() {}, error() {}, debug() {}, mark() {} }
   let GoogleImageEditTool
   try {
-    GoogleImageEditTool = (await import("../functions/functions_tools/GoogleImageEditTool.js")).GoogleImageEditTool
+    GoogleImageEditTool = (await import("./helpers/runtime/GoogleImageEditTool.js")).GoogleImageEditTool
   } catch (error) {
     if (error?.code === "ERR_MODULE_NOT_FOUND") {
       t.skip(`runtime dependency is not installed in this checkout: ${error.message}`)

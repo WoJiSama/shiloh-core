@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { MentionMembersTool } from '../functions/functions_tools/MentionMembersTool.js'
+import { MentionMembersTool } from './helpers/runtime/MentionMembersTool.js'
 
 function event() {
   const sent = []

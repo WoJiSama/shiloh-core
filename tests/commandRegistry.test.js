@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url"
 const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 test("命令总表加载并覆盖核心模块", async () => {
-  const { getCommandRegistry } = await import("../utils/commandRegistry.js")
+  const { getCommandRegistry } = await import("../dist/backend/modules/platform/infrastructure/commandRegistry.js")
   const registry = getCommandRegistry(pluginRoot, { force: true })
   assert.ok(!registry.loadError, `yaml 解析失败: ${registry.loadError}`)
   assert.ok(registry.commandCount >= 70, `命令数量异常: ${registry.commandCount}`)
@@ -17,7 +17,7 @@ test("命令总表加载并覆盖核心模块", async () => {
 })
 
 test("帮助菜单与分模块渲染", async () => {
-  const { getCommandRegistry, findCommandDomain, renderHelpMenu, renderDomainHelp } = await import("../utils/commandRegistry.js")
+  const { getCommandRegistry, findCommandDomain, renderHelpMenu, renderDomainHelp } = await import("../dist/backend/modules/platform/infrastructure/commandRegistry.js")
   const registry = getCommandRegistry(pluginRoot)
   const menu = renderHelpMenu(registry)
   assert.match(menu, /命令总表/)
@@ -33,7 +33,7 @@ test("帮助菜单与分模块渲染", async () => {
 })
 
 test("markdown 快照生成", async () => {
-  const { getCommandRegistry, renderCommandsMarkdown } = await import("../utils/commandRegistry.js")
+  const { getCommandRegistry, renderCommandsMarkdown } = await import("../dist/backend/modules/platform/infrastructure/commandRegistry.js")
   const registry = getCommandRegistry(pluginRoot)
   const markdown = renderCommandsMarkdown(registry)
   assert.match(markdown, /# 命令总表/)
@@ -42,7 +42,7 @@ test("markdown 快照生成", async () => {
 })
 
 test("骰娘命令总表覆盖 log 家族与常用命令", async () => {
-  const { getCommandRegistry } = await import("../utils/commandRegistry.js")
+  const { getCommandRegistry } = await import("../dist/backend/modules/platform/infrastructure/commandRegistry.js")
   const registry = getCommandRegistry(pluginRoot)
   const usages = new Set(registry.domains.flatMap(domain => domain.commands.map(command => command.usage)))
   // .log 命令曾整族缺失：开启提示让用户发 .log off，命令管理页里却查不到
@@ -63,7 +63,7 @@ test("骰娘命令总表覆盖 log 家族与常用命令", async () => {
 })
 
 test("renderTopicHelp: 模块别名/命令前缀/中文主题/未知主题", async () => {
-  const { renderTopicHelp } = await import("../utils/commandRegistry.js")
+  const { renderTopicHelp } = await import("../dist/backend/modules/platform/infrastructure/commandRegistry.js")
   const fixture = {
     domains: [
       {
@@ -99,7 +99,7 @@ test("renderTopicHelp: 模块别名/命令前缀/中文主题/未知主题", asy
 })
 
 test("命令总表 desc 不被 YAML # 注释截断（.ra 描述完整）", async () => {
-  const { getCommandRegistry } = await import("../utils/commandRegistry.js")
+  const { getCommandRegistry } = await import("../dist/backend/modules/platform/infrastructure/commandRegistry.js")
   const registry = getCommandRegistry(pluginRoot)
   const ra = registry.domains.flatMap(d => d.commands).find(c => c.usage.startsWith(".ra "))
   assert.ok(ra, "应存在 .ra 命令")

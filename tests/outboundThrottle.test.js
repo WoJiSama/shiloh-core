@@ -10,7 +10,7 @@ import {
   isSendAction,
   installOutboundThrottle,
   readRiskControlConfig
-} from "../utils/messagePipeline/outboundThrottle.js"
+} from "./helpers/runtime/outboundThrottle.js"
 
 test('Core QQ policy checks aggregate forwarded text and preserves media while masking permitted words', () => {
   const text = text => ({ type: 'text', data: { text } })

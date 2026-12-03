@@ -4,8 +4,8 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { createOutboundArbiter } from "../utils/messagePipeline/outboundArbiter.js"
-import { createTurnTrace } from "../utils/turnTrace.js"
+import { createOutboundArbiter } from "../dist/backend/modules/messaging/application/outboundArbiter.js"
+import { createTurnTrace } from "../dist/backend/modules/conversation/infrastructure/turnTrace.js"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 

@@ -10,8 +10,8 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { resolveSealSkillName, SEAL_SKILL_ALIASES } from "../domains/dice/sealSkillAliases.js"
-import { DiceManager } from "../domains/dice/DiceManager.js"
+import { resolveSealSkillName, SEAL_SKILL_ALIASES } from "../dist/backend/modules/dice/domain/sealSkillAliases.js"
+import { DiceManager } from "./helpers/runtime/DiceManager.js"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const sealAliases = JSON.parse(fs.readFileSync(path.join(root, "tests/fixtures_seal_alias.json"), "utf8"))

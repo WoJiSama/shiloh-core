@@ -8,8 +8,8 @@ import {
   MidtermSummaryManager,
   normalizeMidtermConfig,
   __resetMidtermMemoryForTest
-} from "../domains/midtermMemory/MidtermSummaryManager.js"
-import { CHAT_PROMPT_LAYERS, FULL_PROMPT_LAYERS } from "../utils/promptLayers.js"
+} from "./helpers/runtime/MidtermSummaryManager.js"
+import { CHAT_PROMPT_LAYERS, FULL_PROMPT_LAYERS } from "../dist/backend/modules/conversation/domain/promptLayers.js"
 
 const AI = { memoryAiUrl: "http://mock/v1/chat/completions", memoryAiApikey: "k", memoryAiModel: "mock-mini" }
 const silentLogger = { info: () => {}, warn: () => {}, error: () => {} }
@@ -146,7 +146,7 @@ test("提示词层注册:chat 与 task 层都包含 midtermMemory", () => {
 })
 
 test("composer 集成:注入 midtermSummaryManager 后层有值", async () => {
-  const { composeTurnPromptLayers } = await import("../utils/turnPromptComposer.js")
+  const { composeTurnPromptLayers } = await import("./helpers/runtime/turnPromptComposer.js")
   const manager = makeManager({ config: { minMessages: 1 } })
   manager.onArchivedRecord(record(1))
   await manager.updateGroup("g1")

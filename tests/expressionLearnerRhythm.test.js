@@ -1,8 +1,8 @@
 import test from 'node:test'
 import { readPluginSources } from "./helpers/pluginSources.js"
 import assert from 'node:assert/strict'
-import { ExpressionLearner, normalizeExpressionData } from '../domains/memory/ExpressionLearner.js'
-import { buildExpressionObservation, isLikelyEmojiPackSegment } from '../utils/expressionSequence.js'
+import { ExpressionLearner, normalizeExpressionData } from './helpers/runtime/ExpressionLearner.js'
+import { buildExpressionObservation, isLikelyEmojiPackSegment } from '../dist/backend/modules/memory/domain/expressionSequence.js'
 import fs from 'node:fs'
 
 function installRuntime(initial = {}) {

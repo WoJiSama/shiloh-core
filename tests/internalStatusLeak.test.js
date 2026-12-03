@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { containsInternalStatusLeak, detectInternalStatusLeaks, redactInternalStatusLeaks } from "../utils/internalStatusLeak.js"
+import { containsInternalStatusLeak, detectInternalStatusLeaks, redactInternalStatusLeaks } from "../dist/backend/modules/conversation/domain/internalStatusLeak.js"
 
 test("技术讨论与教学回复完全不命中(实锤误杀回归用例)", () => {
   const goodReplies = [

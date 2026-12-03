@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import {TextImageTool} from '../functions/functions_tools/TextImageTool.js'
-import {pluginBridge} from '../utils/pluginBridge.js'
+import {TextImageTool} from './helpers/runtime/TextImageTool.js'
+import {pluginBridge} from '../dist/backend/modules/platform/infrastructure/admin/pluginBridge.js'
 import {createPersonaSnapshot} from '../dist/backend/modules/conversation/infrastructure/personaSnapshot.js'
 
 test('actual card adapter uses the captured persona and guard with inherited conversation identity',async t=>{

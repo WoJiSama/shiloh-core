@@ -1,2 +1,0 @@
-import {createAvatarReference} from '../../dist/backend/modules/conversation/infrastructure/avatarReference.js'
-export const {extractAvatarLookupTerms,resolveAvatarInspectionTargets,findUniqueGroupMemberMention,resolveAvatarDrawReference,formatAvatarDrawReferencePrompt,resolveMemberAvatarReferences,assembleReferenceImages}=createAvatarReference({botId:()=>globalThis.Bot?.uin,info:message=>globalThis.logger?.info?.(message)})

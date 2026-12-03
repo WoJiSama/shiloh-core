@@ -6,7 +6,7 @@ import {
   prepareImageEditAssets,
   resolveAvatarEditBase,
   resolveEditReferenceAssets
-} from "../utils/editReferencePipeline.js"
+} from "../dist/backend/modules/conversation/domain/editReferencePipeline.js"
 
 function memberMap(members) {
   return new Map(members.map(member => [Number(member.user_id), member]))

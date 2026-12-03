@@ -6,7 +6,7 @@ import {
   serializeChatTurnEnvelope,
   rebuildChatTurnEvent,
   createChatTurnDurability
-} from "../utils/chatTurnDurability.js"
+} from "./helpers/runtime/chatTurnDurability.js"
 
 function createFakeRedis() {
   const data = new Map()

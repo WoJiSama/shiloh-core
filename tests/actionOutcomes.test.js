@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { buildCommittedActionReply, recordActionOutcomes } from "../utils/actionOutcomes.js"
+import { buildCommittedActionReply, recordActionOutcomes } from "../dist/backend/modules/conversation/domain/actionOutcomes.js"
 
 test("reports committed group knowledge even when the later chat request fails", () => {
   const session = {}

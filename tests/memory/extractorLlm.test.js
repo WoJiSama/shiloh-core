@@ -1,7 +1,7 @@
 // tests/memory/extractorLlm.test.js
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { MemoryExtractor } from '../../domains/memory/engine/extractor.js'
+import { MemoryExtractor } from '../helpers/runtime/extractor.js'
 
 test('extract reports unconfigured separately from successful empty extraction', async () => {
   const ex = new MemoryExtractor({ memoryAiConfig: null })

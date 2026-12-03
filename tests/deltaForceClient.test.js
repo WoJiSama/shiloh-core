@@ -17,7 +17,7 @@ import {
   normalizeHistoryDays,
   normalizeDeltaForcePlace,
   normalizeRankLimit
-} from "../domains/games/deltaforce/DeltaForceClient.js"
+} from "../dist/backend/modules/games/infrastructure/DeltaForceClient.js"
 
 test("buildDeltaForceUrl joins base url and api path", () => {
   assert.equal(
@@ -496,7 +496,7 @@ test("help includes current delta force commands", () => {
 })
 
 test("Guoba schema exposes delta force api key config", async () => {
-  const { default: deltaForceSchema } = await import("../models/Guoba/schemas/deltaForce.js")
+  const { default: deltaForceSchema } = await import("../dist/backend/modules/config/domain/schemas/guoba/deltaForce.js")
   const fields = deltaForceSchema.map(item => item.field).filter(Boolean)
   assert.ok(fields.includes("deltaForceSystem.enabled"))
   assert.ok(fields.includes("deltaForceSystem.apiBaseUrl"))

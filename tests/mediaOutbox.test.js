@@ -3,9 +3,9 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
-import { MediaOutbox } from "../utils/messagePipeline/mediaOutbox.js"
-import { MediaArtifactStore } from "../utils/messagePipeline/mediaArtifactStore.js"
-import { RedisJobStore } from "../utils/messagePipeline/redisJobStore.js"
+import { MediaOutbox } from "./helpers/runtime/mediaOutbox.js"
+import { MediaArtifactStore } from "./helpers/runtime/mediaArtifactStore.js"
+import { RedisJobStore } from "./helpers/runtime/redisJobStore.js"
 import { createFakeRedis } from "./helpers/fakeRedis.js"
 
 function envelope(groupId, messageId) {

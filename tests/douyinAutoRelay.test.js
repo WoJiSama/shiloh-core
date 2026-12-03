@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import {Readable} from 'node:stream'
 import {test} from 'node:test'
-import {MediaOutbox} from '../utils/messagePipeline/mediaOutbox.js'
-import {RedisJobStore} from '../utils/messagePipeline/redisJobStore.js'
-import {buildDouyinArchiveRelaySegments} from '../utils/douyinMediaRelay.js'
+import {MediaOutbox} from './helpers/runtime/mediaOutbox.js'
+import {RedisJobStore} from './helpers/runtime/redisJobStore.js'
+import {buildDouyinArchiveRelaySegments} from './helpers/runtime/douyinMediaRelay.js'
 import {createFakeRedis} from './helpers/fakeRedis.js'
 
 test('a short Douyin share passes the current outbox and relays as one merged forward',async()=>{

@@ -9,7 +9,7 @@ import {
   runAutoChecks,
   compareWithBaseline,
   renderConsoleReport
-} from "../utils/personaReplayCore.js"
+} from "../dist/backend/modules/conversation/domain/personaReplayCore.js"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 

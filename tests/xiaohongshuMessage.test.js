@@ -12,7 +12,7 @@ import {
   extractXiaohongshuVideo,
   extractXiaohongshuDescription,
   extractXiaohongshuGallery
-} from "../utils/xiaohongshuMessage.js"
+} from "./helpers/runtime/xiaohongshuMessage.js"
 
 // 生产归档里的真实 QQ 分享卡片 raw_message(群 763694201, 2026-10-19):
 // CQ 码内逗号被转义为 &#44;、& 转义为 &amp;,链接在 meta.news.jumpUrl 且带 xsec_token。

@@ -2,13 +2,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createSemanticToolIntent} from '../dist/backend/modules/tools/infrastructure/semanticToolIntent.js'
-import {buildToolSkillCatalog, normalizeToolSkillParams} from '../utils/toolSkills.js'
-import {selectToolIntentCandidates} from '../utils/toolIntentManifests.js'
-import {hasSemanticPlannerCandidate, shouldRunSemanticToolPlanner} from '../utils/semanticToolPolicy.js'
-import {isExplicitAdminCollectionMentionRequest} from '../utils/mentionRoleRouting.js'
+import {buildToolSkillCatalog, normalizeToolSkillParams} from '../dist/backend/modules/tools/domain/toolSkills.js'
+import {selectToolIntentCandidates} from './helpers/runtime/toolIntentManifests.js'
+import {hasSemanticPlannerCandidate, shouldRunSemanticToolPlanner} from '../dist/backend/modules/tools/domain/semanticToolPolicy.js'
+import {isExplicitAdminCollectionMentionRequest} from '../dist/backend/modules/conversation/domain/mentionRoleRouting.js'
 import {createStrictConversation} from '../dist/backend/modules/conversation/infrastructure/strictConversation.js'
 import {createConversationUtils} from '../dist/backend/modules/conversation/infrastructure/conversationUtils.js'
-import {getRedBagType, isExclusiveForUser} from '../utils/redBagUtils.js'
+import {getRedBagType, isExclusiveForUser} from '../dist/backend/modules/platform/domain/redBagUtils.js'
 
 const definition = name => ({type: 'function', function: {name, description: `Execute ${name}`, parameters: {type: 'object', properties: {query: {type: 'string'}}}}})
 function fixture(decision = {intent: 'chat', confidence: 0.99}) {

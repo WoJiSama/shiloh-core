@@ -1,3 +1,0 @@
-import {Embeddings as TypedEmbeddings} from '../../../dist/backend/modules/memory/infrastructure/engine/embeddings.js'
-export {cosineSimilarity} from '../../../dist/backend/modules/memory/infrastructure/engine/embeddings.js'
-export class Embeddings extends TypedEmbeddings {constructor(config={}){super(config,globalThis.logger)}}

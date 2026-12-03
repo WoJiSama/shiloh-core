@@ -1,7 +1,7 @@
 // 重新生成 docs/commands.md：node scripts/gen-commands-doc.mjs
 import path from "path"
 import process from "process"
-import { getCommandRegistry, writeCommandsMarkdown } from "../utils/commandRegistry.js"
+import { getCommandRegistry, writeCommandsMarkdown } from "../dist/backend/modules/platform/infrastructure/commandRegistry.js"
 
 const pluginRoot = path.resolve(process.argv[2] || process.cwd())
 const registry = getCommandRegistry(pluginRoot, { force: true })

@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { isRecentImageContinuationRequest, resolveRecentBotImage, resolveRecentUserImage } from "../utils/recentImageContinuation.js"
+import { isRecentImageContinuationRequest, resolveRecentBotImage, resolveRecentUserImage } from "./helpers/runtime/recentImageContinuation.js"
 
 test("detects explicit follow-up image edits", () => {
   assert.equal(isRecentImageContinuationRequest("希洛在旁边再加上一个一百级的邪神"), true)

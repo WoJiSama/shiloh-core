@@ -77,7 +77,7 @@ test("NDJSON archive appends one line for the same durable event", async t => {
     return await originalReadFile.call(fs.promises, file, ...args)
   }
   try {
-    ;({ MessageArchiveManager } = await import("../utils/MessageArchiveManager.js"))
+    ;({ MessageArchiveManager } = await import("./helpers/runtime/MessageArchiveManager.js"))
   } catch (error) {
     if (error?.code === "ERR_MODULE_NOT_FOUND") return t.skip(error.message)
     throw error

@@ -1,14 +1,12 @@
 // 一次性：验证语义召回是否真的生效。读运行时 config → 实调 embedding 接口 →
 // 验证 applyOps 写入的 fact 真的带上了 embedding 向量。临时测试群,跑完清理。
 import fs from 'node:fs'
-import { createClient } from 'redis'
-import { Embeddings, cosineSimilarity } from '../domains/memory/engine/embeddings.js'
-import { MemoryManager } from '../domains/memory/MemoryManager.js'
+import { parse } from 'yaml'
+import { createClient } from '@redis/client'
+import { createMemoryCheckManager } from './lib/memory-check-runtime.mjs'
+import { Embeddings, cosineSimilarity } from '../dist/backend/modules/memory/infrastructure/engine/embeddings.js'
 
-globalThis.logger = new Proxy({}, { get: () => () => {} })
-
-const yaml = (await import('js-yaml')).default
-const doc = yaml.load(fs.readFileSync('config/message.yaml', 'utf8'))
+const doc = parse(fs.readFileSync('config/message.yaml', 'utf8'))
 const ps = doc.pluginSettings || doc
 const ms = ps.memorySystem || {}
 const ec = ps.embeddingAiConfig || {}
@@ -40,7 +38,7 @@ console.log('\n--- 写入即带向量(端到端) ---')
 const client = createClient({ url: 'redis://127.0.0.1:6379' }); client.on('error', () => {})
 await client.connect()
 const G = '__emb_check__'
-const m = new MemoryManager(cfg, { redis: client })
+const m = createMemoryCheckManager(cfg, client)
 await m.clearGroupRedis(G)
 await m.applyOps(G, [{ stream: 'entityFact', qq: '1', authority: 'self', fact: { text: '喜欢在周末爬山', authority: 'self', confidence: 0.9, at: Date.now() } }])
 const ents = await m.store.getEntities(G)

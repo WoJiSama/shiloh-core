@@ -9,14 +9,14 @@ import {
   normalizePrivateChatConfig,
   getPrivateChatCooldownState,
   __resetPrivateChatForTest
-} from "../apps/lib/privateChat.js"
+} from "../dist/backend/modules/conversation/domain/privateChat.js"
 import {
   chatScopeKey,
   markConversationInterrupted,
   getConversationInterruptedAt,
   anchorEventConversation,
   isConversationInterrupted
-} from "../utils/forbiddenWordGuard.js"
+} from "./helpers/runtime/forbiddenWordGuard.js"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const PRIVATE_EVENT = { message_type: "private", user_id: 12345 }

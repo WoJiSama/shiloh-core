@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { markProactiveReply, shouldCancelProactiveReply } from "../utils/proactiveReplyFreshness.js"
+import { markProactiveReply, shouldCancelProactiveReply } from "../dist/backend/modules/conversation/domain/proactiveReplyFreshness.js"
 
 test("cancels a proactive reply when a newer group message has arrived", () => {
   const event = markProactiveReply({}, 100)

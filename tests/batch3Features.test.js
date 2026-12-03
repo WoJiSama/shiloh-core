@@ -2,7 +2,7 @@
 // apps 模块依赖 Yunzai 全局类,按家规在测试体内垫桩后动态 import
 import { test, beforeEach } from "node:test"
 import assert from "node:assert/strict"
-import { detectAttentionHook, updateGroupTopic, resetGroupContextStateForTests } from "../utils/groupContextState.js"
+import { detectAttentionHook, updateGroupTopic, resetGroupContextStateForTests } from "../dist/backend/modules/conversation/application/groupContextState.js"
 
 beforeEach(() => resetGroupContextStateForTests())
 
@@ -27,7 +27,7 @@ test("detectAttentionHook:新词+爆发命中,旧词/单次提及不命中", () 
 test("formatAttentionHint:三档措辞与空钩子", async () => {
   globalThis.plugin ||= class {}
   globalThis.logger ||= { info() {}, warn() {}, error() {}, mark() {} }
-  const { formatAttentionHint } = await import("../apps/lib/timingGate.js")
+  const { formatAttentionHint } = await import("./helpers/runtime/timingGate.js")
   const hook = { word: "新梗", count: 3 }
   assert.ok(formatAttentionHint(hook, "subtle").includes("可以留意"))
   assert.ok(formatAttentionHint(hook, "normal").includes("更容易被它吸引"))
@@ -42,7 +42,7 @@ test("formatAttentionHint:三档措辞与空钩子", async () => {
 test("resolveForgetTarget:无缓存/原始 id/空参三路径", async () => {
   globalThis.plugin ||= class {}
   globalThis.logger ||= { info() {}, warn() {}, error() {}, mark() {} }
-  const { resolveForgetTarget } = await import("../apps/SemanticMemory.js")
+  const { resolveForgetTarget } = await import("./helpers/runtime/SemanticMemory.js")
   const noCache = resolveForgetTarget("第1条", "gx")
   assert.ok(noCache.error && noCache.error.includes("查询"))
   assert.deepEqual(resolveForgetTarget("abc:123", "gx"), { id: "abc:123" })
@@ -52,7 +52,7 @@ test("resolveForgetTarget:无缓存/原始 id/空参三路径", async () => {
 test("纠错闭环集成:查询带序号与提示 → 忘记 第N条 → 越界报错", async () => {
   globalThis.plugin ||= class {}
   globalThis.logger ||= { info() {}, warn() {}, error() {}, mark() {} }
-  const { SemanticMemoryPlugin } = await import("../apps/SemanticMemory.js")
+  const { SemanticMemoryPlugin } = await import("./helpers/runtime/SemanticMemory.js")
   const replies = []
   const e = {
     group_id: "gy",
@@ -94,8 +94,8 @@ test("纠错闭环集成:查询带序号与提示 → 忘记 第N条 → 越界�
 test("resolveTalkValue:按群覆盖兼容数组(锅巴表单)与对象(手写 yaml)两种形态", async () => {
   globalThis.plugin ||= class {}
   globalThis.logger ||= { info() {}, warn() {}, error() {}, mark() {} }
-  const { default: init } = await import("../apps/lib/smartDynamics.js").catch(() => ({}))
-  const mod = await import("../apps/lib/smartDynamics.js")
+  const { default: init } = await import("./helpers/runtime/smartDynamics.js").catch(() => ({}))
+  const mod = await import("./helpers/runtime/smartDynamics.js")
   assert.equal(typeof mod.resolveTalkValue, "function", "smartDynamics 应导出 resolveTalkValue")
   const host = config => ({ config })
   // 数组形态

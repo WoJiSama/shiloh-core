@@ -12,7 +12,7 @@ test("video analysis sees current, quoted and forwarded group videos", async t =
   }
   let VideoAnalysisTool
   try {
-    ;({ VideoAnalysisTool } = await import("../functions/functions_tools/VideoAnalysisTool.js"))
+    ;({ VideoAnalysisTool } = await import("./helpers/runtime/VideoAnalysisTool.js"))
   } catch (error) {
     globalThis.logger = previousLogger
     t.skip(`runtime dependency is not installed in this checkout: ${error.message}`)

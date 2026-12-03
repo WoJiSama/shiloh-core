@@ -12,7 +12,7 @@ import {
   anchorEventConversation,
   isConversationInterrupted,
   extractReplyText
-} from "../utils/forbiddenWordGuard.js"
+} from "./helpers/runtime/forbiddenWordGuard.js"
 
 // replyRendering 引用 Yunzai 全局 logger/Bot,测试环境先垫桩
 globalThis.logger = globalThis.logger || { info: () => {}, warn: () => {}, mark: () => {}, error: () => {}, debug: () => {} }
@@ -92,7 +92,7 @@ test("extractReplyText:字符串/CQ段数组/对象", () => {
 })
 
 test("出站咽喉:中断后丢弃发送;出站含违禁词拦截并中断后续", async () => {
-  const { sendSegmentedMessage, sendObservedReply } = await import("../apps/lib/replyRendering.js")
+  const { sendSegmentedMessage, sendObservedReply } = await import("./helpers/runtime/replyRendering.js")
   const cfg = { enabled: true, words: ["傻逼"], blockOutput: true }
   const sent = []
   const makeHost = () => ({

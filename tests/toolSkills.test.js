@@ -1,8 +1,8 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { AbstractTool } from "../functions/functions_tools/AbstractTool.js"
-import { ModrinthTool } from "../functions/functions_tools/ModrinthTool.js"
-import { buildToolSkillCatalog, resolveToolSkill } from "../utils/toolSkills.js"
+import { AbstractTool } from "../dist/backend/modules/toolSupport/infrastructure/AbstractTool.js"
+import { ModrinthTool } from "../dist/backend/modules/toolSupport/infrastructure/ModrinthTool.js"
+import { buildToolSkillCatalog, resolveToolSkill } from "../dist/backend/modules/tools/domain/toolSkills.js"
 
 class EnumTool extends AbstractTool {
   constructor() {

@@ -9,7 +9,7 @@
 // - 模型只会看到 name、description、parameters，不会看到你的代码注释
 // - func(opts, e) 里的 opts 是模型传入的参数，e 是当前 Yunzai 消息事件
 
-import { AbstractTool } from "../functions/functions_tools/AbstractTool.js"
+import { AbstractTool } from "../dist/backend/modules/toolSupport/infrastructure/AbstractTool.js"
 
 export class CustomExampleTool extends AbstractTool {
   constructor() {
