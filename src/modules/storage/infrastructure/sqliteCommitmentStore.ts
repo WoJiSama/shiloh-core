@@ -124,11 +124,20 @@ export function createSqliteCommitmentStore(db: DatabaseSync): UnifiedCommitment
       const limit = Number.isNaN(requestedLimit) ? 20 : Math.max(0, Math.min(100, Math.trunc(requestedLimit)))
       const leaseUntil = input.now + input.leaseDurationMs
       return runSqliteTransaction(db, () => {
-        const params = input.agentId === undefined ? [input.now, limit] : [input.now, input.agentId, limit]
+        const conditions = ["status = 'pending'", 'schedule_at <= ?']
+        const params: SQLInputValue[] = [input.now]
+        if (input.agentId !== undefined) {
+          conditions.push('agent_id = ?')
+          params.push(input.agentId)
+        }
+        if (input.id !== undefined) {
+          conditions.push('id = ?')
+          params.push(input.id)
+        }
+        params.push(limit)
         const due = db.prepare(`
           SELECT id FROM unified_commitments
-          WHERE status = 'pending' AND schedule_at <= ?
-                ${input.agentId === undefined ? '' : 'AND agent_id = ?'}
+          WHERE ${conditions.join(' AND ')}
           ORDER BY schedule_at ASC, created_at ASC, id ASC LIMIT ?
         `).all(...params) as { id: string }[]
 

@@ -44,7 +44,6 @@ const fail = (code: ConstructorParameters<typeof AgentConsoleError>[0]): never =
 const missing = (error: unknown) => !!error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 const sameInode = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino
-const sameStat = (a: Stats, b: Stats) => sameInode(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.mode === b.mode && a.nlink === b.nlink
 function plain(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || types.isProxy(value) || Array.isArray(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return fail('invalid_request')
   const result: Record<string, unknown> = Object.create(null)
@@ -110,10 +109,18 @@ function hashPassword(value: string, salt: string): Promise<string> {
 /** Local files and explicit environment references only; errors contain fixed public codes. */
 export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentConsoleAuthOptions, previous?: unknown): Promise<StandaloneAgentConsoleAuth> {
   try {
-    const file = absolute(options.userFile), directory = path.dirname(file), uid = process.getuid?.()
-    if (uid === undefined || directory === file || !options.authority || !(options.authority.signal instanceof AbortSignal) ||
+    const isPosix = process.platform !== 'win32' && typeof process.getuid === 'function'
+    const file = absolute(options.userFile), directory = path.dirname(file), uid = isPosix ? process.getuid!() : undefined
+    if ((isPosix && uid === undefined) || directory === file || !options.authority || !(options.authority.signal instanceof AbortSignal) ||
         typeof options.authority.isCurrent !== 'function' || options.allowSetup !== undefined && typeof options.allowSetup !== 'boolean' ||
         options.secureCookies !== undefined && typeof options.secureCookies !== 'boolean') return fail('invalid_request')
+    const samePath = (left: string, right: string) => isPosix ? left === right : path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase()
+    const canonical = (name: string) => samePath(realpathSync(name), name)
+    const readFlags = constants.O_RDONLY | (isPosix ? constants.O_NOFOLLOW | constants.O_NONBLOCK : 0)
+    const createFlags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (isPosix ? constants.O_NOFOLLOW : 0)
+    // NTFS can advance ctime on read handle close. The store comparison also checks its raw contents.
+    const sameStat = (a: Stats, b: Stats) => sameInode(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs &&
+      (!isPosix || a.ctimeMs === b.ctimeMs) && a.mode === b.mode && a.nlink === b.nlink
     const tokenEnv = options.tokenEnv
     if (tokenEnv !== undefined && !/^[A-Z_][A-Z0-9_]{0,127}$/u.test(tokenEnv)) return fail('invalid_request')
     const environment = options.env ?? process.env, authority = options.authority, allowSetup = options.allowSetup === true
@@ -147,8 +154,8 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
       const result: { name: string; stat: Stats }[] = []
       for (let current = leaf; ; current = path.dirname(current)) {
         const stat = lstatSync(current)
-        if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== uid && stat.uid !== 0 ||
-            (stat.mode & 0o022) !== 0 && !(stat.uid === 0 && (stat.mode & 0o1000) !== 0) || realpathSync(current) !== current) return fail('unavailable')
+        if (!stat.isDirectory() || stat.isSymbolicLink() || isPosix && (stat.uid !== uid && stat.uid !== 0 ||
+            (stat.mode & 0o022) !== 0 && !(stat.uid === 0 && (stat.mode & 0o1000) !== 0)) || !canonical(current)) return fail('unavailable')
         result.push({ name: current, stat })
         if (path.dirname(current) === current) break
       }
@@ -161,22 +168,25 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
     checkLease()
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     const directories = pinDirectories(directory)
-    if ((directories[0]!.stat.mode & 0o7777) !== 0o700 || directories[0]!.stat.uid !== uid ||
+    if (isPosix && ((directories[0]!.stat.mode & 0o7777) !== 0o700 || directories[0]!.stat.uid !== uid) ||
         ancestors.some(item => !sameInode(item.stat, lstatSync(item.name)))) return fail('unavailable')
     const checkDirectories = () => {
       for (const pinned of directories) {
         const live = lstatSync(pinned.name)
-        if (!sameInode(pinned.stat, live) || !live.isDirectory() || live.isSymbolicLink() || live.uid !== pinned.stat.uid || live.mode !== pinned.stat.mode) return fail('conflict')
+        if (!sameInode(pinned.stat, live) || !live.isDirectory() || live.isSymbolicLink() ||
+            (isPosix ? live.uid !== pinned.stat.uid || live.mode !== pinned.stat.mode : !canonical(pinned.name))) return fail('conflict')
       }
     }
     const read = (name: string, legacy = false): Snapshot | undefined => {
       let descriptor: number | undefined
       try {
-        descriptor = openSync(name, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+        const safe = (stat: Stats) => stat.isFile() && stat.nlink === 1 && stat.size > 0 && stat.size <= maxStoreBytes &&
+          (!isPosix || stat.uid === uid && (legacy ? (stat.mode & 0o022) === 0 : (stat.mode & 0o7777) === 0o600))
+        const pinned = isPosix ? undefined : lstatSync(name)
+        if (pinned && (!safe(pinned) || pinned.isSymbolicLink() || !canonical(name))) return fail('unavailable')
+        descriptor = openSync(name, readFlags)
         const before = fstatSync(descriptor)
-        const safe = (stat: Stats) => stat.isFile() && stat.nlink === 1 && stat.uid === uid && stat.size > 0 && stat.size <= maxStoreBytes &&
-          (legacy ? (stat.mode & 0o022) === 0 : (stat.mode & 0o7777) === 0o600)
-        if (!safe(before) || !sameStat(before, lstatSync(name))) return fail('unavailable')
+        if (!safe(before) || pinned && !sameStat(pinned, before) || !sameStat(before, lstatSync(name))) return fail('unavailable')
         const raw = readFileSync(descriptor, 'utf8'), after = fstatSync(descriptor)
         if (!safe(after) || !sameStat(before, after) || !sameStat(after, lstatSync(name))) return fail('conflict')
         return { stat: after, raw }
@@ -204,25 +214,27 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
       const lockFile = file + '.lock', temporaryFile = path.join(directory, '.' + randomUUID() + '.tmp')
       try {
         check(guard); verifySnapshot()
-        try { lock = openSync(lockFile, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600) }
+        try { lock = openSync(lockFile, createFlags, 0o600) }
         catch { return fail('conflict') }
         writeFileSync(lock, randomUUID()); fsyncSync(lock); lockStat = fstatSync(lock)
         check(guard); verifySnapshot(); verifySource?.()
-        temporary = openSync(temporaryFile, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
+        temporary = openSync(temporaryFile, createFlags, 0o600)
         const raw = JSON.stringify({ users: next }) + '\n'
         if (Buffer.byteLength(raw) > maxStoreBytes) return fail('unavailable')
         writeFileSync(temporary, raw); fsyncSync(temporary); temporaryStat = fstatSync(temporary)
-        if (temporaryStat.nlink !== 1 || (temporaryStat.mode & 0o7777) !== 0o600 || !sameStat(temporaryStat, lstatSync(temporaryFile))) return fail('conflict')
+        if (temporaryStat.nlink !== 1 || isPosix && (temporaryStat.mode & 0o7777) !== 0o600 || !sameStat(temporaryStat, lstatSync(temporaryFile))) return fail('conflict')
         check(guard); verifySnapshot(); verifySource?.()
-        if (!sameStat(lockStat, lstatSync(lockFile)) || lockStat.nlink !== 1 || (lockStat.mode & 0o7777) !== 0o600) return fail('conflict')
+        if (!sameStat(lockStat, lstatSync(lockFile)) || lockStat.nlink !== 1 || isPosix && (lockStat.mode & 0o7777) !== 0o600) return fail('conflict')
         // No await separates the final snapshot/guard CAS from the atomic commit.
         check(guard); verifySnapshot()
         if (!sameStat(lockStat, lstatSync(lockFile))) return fail('conflict')
         if (snapshot) renameSync(temporaryFile, file)
         else { linkSync(temporaryFile, file); unlinkSync(temporaryFile) }
-        const descriptor = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
-        try { if (!sameInode(directories[0]!.stat, fstatSync(descriptor))) return fail('conflict'); fsyncSync(descriptor) }
-        finally { closeSync(descriptor) }
+        if (isPosix) {
+          const descriptor = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+          try { if (!sameInode(directories[0]!.stat, fstatSync(descriptor))) return fail('conflict'); fsyncSync(descriptor) }
+          finally { closeSync(descriptor) }
+        } else checkDirectories()
         snapshot = read(file)
         if (!snapshot || snapshot.raw !== raw) return fail('conflict')
         store = users(raw); generation++
@@ -239,7 +251,7 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
     }
     if (!snapshot && options.legacyUserFile !== undefined) {
       const legacyFile = absolute(options.legacyUserFile)
-      if (legacyFile === file) return fail('invalid_request')
+      if (samePath(legacyFile, file)) return fail('invalid_request')
       const sourceDirectories = pinDirectories(path.dirname(legacyFile)), source = read(legacyFile, true)
       if (!source) return fail('unavailable')
       const imported = users(source.raw)
@@ -265,7 +277,7 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
     const transfer = previous && typeof previous === 'object' ? restartSessions.get(previous) : undefined
     if (transfer) {
       restartSessions.delete(previous as object)
-      if (transfer.file === file && transfer.secure === secure && transfer.ttl === ttl && snapshot &&
+      if (samePath(transfer.file, file) && transfer.secure === secure && transfer.ttl === ttl && snapshot &&
           sameStat(transfer.snapshot.stat, snapshot.stat) && transfer.snapshot.raw === snapshot.raw) {
         for (const record of transfer.sessions) if (record.sidHash && record.expiresAt > now()) {
           // A new principal must authorize each request under the new host lease.

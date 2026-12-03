@@ -275,6 +275,7 @@ export interface UnifiedCommitmentStore {
    * Increments `attempts` and sets `leaseOwner` / `leaseUntil`.
    */
   claimDue(input: {
+    readonly id?: string
     readonly now: number
     readonly leaseOwner: string
     readonly leaseDurationMs: number

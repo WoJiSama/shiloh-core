@@ -115,3 +115,51 @@ export { captureAgentDiceScriptRunner, validateAgentDiceScriptRunner, createLinu
 export type { AgentVideoCard, SendVideoCardAction, AgentVideoSearchProvider } from '../contracts/agentVideoCard.js'
 export type { AgentBilibiliQualityConfig, AgentBilibiliQualityRequest, AgentPreparedBilibiliQuality, AgentBilibiliQualityProvider } from '../contracts/agentBilibiliQuality.js'
 export type { AgentBilibiliAuthSource, AgentBilibiliAuthSession, AgentBilibiliAuthService, SendRequesterBilibiliAuthAction } from '../contracts/agentBilibiliAuth.js'
+
+// Phase 2 Jarvis Kernel: single-loop streaming ReAct, pluggable Persona Extensions, Capability Extensions, Device Gateway & Unified Storage Contracts
+export type {
+  ActionRiskTier, CommitmentCreateInput, CommitmentKind, CommitmentRecord, HybridSearchHit, HybridSearchQuery,
+  LongTermMemoryEntry, LongTermMemoryInput, LongTermMemoryKind, LongTermMemoryStore, MemoryEpistemic,
+  MemoryLifecycleStatus, MemoryProvenance, MemoryRedactionRule, MemoryRetentionPolicy, SqlDialect, TrustDomain,
+  UnifiedCommitmentStatus, UnifiedCommitmentStore, UnifiedScopeKey, UnifiedScopeKind, UnifiedStorageHealth,
+  UnifiedStoragePort, WorkingMemoryStore, WorkingMessageInput, WorkingMessageRecord, WorkingMessageRole, WorkingSessionRecord,
+} from '../contracts/unifiedStorage.js'
+export type {
+  AgentKernel, AgentKernelDependencies, KernelMessageAttachment, KernelModelMessage, KernelModelRequest,
+  KernelModelUsage, KernelStreamEvent, KernelToolCall, KernelToolContext, KernelToolDefinition,
+  KernelToolExecutionResult, KernelTurnClassification, KernelTurnInput, KernelTurnIntent, KernelTurnMode,
+  KernelTurnResult, ModelStreamChunk, ParticipationPreCheck, ParticipationPreCheckInput,
+  ParticipationPreCheckResult, PendingApprovalSummary, StreamingModelCallOptions, StreamingModelProvider,
+} from '../contracts/agentKernel.js'
+export type {
+  GenericLifeInterest, LifeInterestKind, PersonaExtension, PersonaExtensionAuditItem, PersonaExtensionContext,
+  PersonaExtensionKind, PersonaExtensionPipeline, PersonaPipelineResult, PersonaPromptContribution,
+} from '../contracts/personaExtension.js'
+export type {
+  CapabilityCategory, CapabilityExtension, CapabilityExtensionManifest, CapabilityExtensionRegistry,
+  CapabilityResolutionContext, CapabilityResolutionResult, CapabilityScopePolicy,
+} from '../contracts/capabilityExtension.js'
+export type {
+  ActionRiskDecision, ActionRiskEvaluationInput, ActionRiskPolicy, DeviceGatewayFrame, DeviceNodeGateway,
+  DeviceNodeIdentity, DevicePairingRequest, DevicePairingTicket, DevicePlatformKind, DeviceToolDescriptor,
+  DeviceTransportConnection,
+} from '../contracts/deviceGateway.js'
+export { classifyKernelTurn, composeKernelSystemPrompt } from '../modules/kernel/domain/turnClassifier.js'
+export { createSseStreamParser, createToolCallAccumulator, decodeOpenAiModelChunks } from '../modules/kernel/domain/sseStreamParser.js'
+export { createOpenAiStreamingProvider } from '../modules/kernel/infrastructure/openaiStreamingProvider.js'
+export { createAgentKernel, type AgentKernelOptions } from '../modules/kernel/infrastructure/agentKernel.js'
+export { assemblePersonaContributions, shouldAllowPersonaExtension } from '../modules/persona/domain/personaArbiter.js'
+export { formatGenericLifeInterestsPrompt, mergeLifeInterestUpdate, normalizeGenericLifeInterests } from '../modules/persona/domain/genericLifeInterests.js'
+export {
+  createGroupCulturePersonaExtension, createLifeInterestsPersonaExtension, createMoodPersonaExtension,
+  createQzonePersonaExtension, createRhythmPersonaExtension,
+} from '../modules/persona/infrastructure/builtinPersonaExtensions.js'
+export { createPersonaExtensionPipeline } from '../modules/persona/infrastructure/personaExtensionPipeline.js'
+export { evaluateExtensionAvailability, filterExtensionTools, validateExtensionManifest } from '../modules/extensions/domain/extensionPolicy.js'
+export { adaptLegacyAgentToolsToExtension, createCapabilityExtensionRegistry } from '../modules/extensions/infrastructure/capabilityExtensionRegistry.js'
+export { mountQqVerticalExtensions, QQ_VERTICAL_MANIFESTS, type QqVerticalId } from '../modules/extensions/infrastructure/qqVerticalCatalog.js'
+export { createDefaultActionRiskPolicy } from '../modules/devices/domain/actionRiskPolicy.js'
+export { buildDeviceKernelToolName, parseDeviceGatewayFrame, sanitizeDeviceCapabilities, validateDeviceId, validateDeviceToolDescriptor } from '../modules/devices/domain/deviceProtocol.js'
+export { createDeviceNodeGateway } from '../modules/devices/infrastructure/deviceNodeGateway.js'
+export { createUnifiedCommitmentBridge, createUnifiedPersonMemoryBridge, toUnifiedScopeKeyFromLegacy } from '../modules/storage/infrastructure/unifiedStorageAdapters.js'
+export { createUnifiedStorageShadowWriter } from '../modules/storage/infrastructure/unifiedStorageShadowWriter.js'

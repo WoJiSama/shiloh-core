@@ -1,0 +1,147 @@
+import type { DeviceGatewayFrame, DeviceToolDescriptor } from '../../../contracts/deviceGateway.js'
+
+const deviceIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{1,63}$/u
+const toolNamePattern = /^[a-zA-Z_][a-zA-Z0-9_.-]{1,63}$/u
+
+export function validateDeviceId(id: string): string {
+  if (typeof id !== 'string' || !deviceIdPattern.test(id)) throw new TypeError('Invalid device ID')
+  return id
+}
+
+function validateToolName(name: unknown): string {
+  if (typeof name !== 'string' || !toolNamePattern.test(name)) throw new TypeError('Invalid device tool name')
+  return name
+}
+
+function plainRecord(value: unknown, label: string): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+    throw new TypeError(`Invalid ${label}`)
+  }
+  const fields: Record<string, unknown> = Object.create(null)
+  for (const key of Reflect.ownKeys(value)) {
+    const field = Object.getOwnPropertyDescriptor(value, key)
+    if (typeof key !== 'string' || !field?.enumerable || !Object.hasOwn(field, 'value')) {
+      throw new TypeError(`Invalid ${label} field`)
+    }
+    fields[key] = field.value
+  }
+  return fields
+}
+
+function checkFields(fields: Record<string, unknown>, names: readonly string[]): void {
+  if (Object.keys(fields).some(name => !names.includes(name))) throw new TypeError('Unexpected device protocol field')
+}
+
+function copyJson(value: unknown, ancestors: Set<object>): unknown {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value !== 'object' || ancestors.has(value)) throw new TypeError('Invalid JSON in device tool parameters')
+  ancestors.add(value)
+  const copy = Array.isArray(value)
+    ? Object.freeze(Array.from(value, item => copyJson(item, ancestors)))
+    : copyParameters(value, ancestors)
+  ancestors.delete(value)
+  return copy
+}
+
+function copyParameters(value: unknown, ancestors: Set<object>): Readonly<Record<string, unknown>> {
+  const fields = plainRecord(value, 'device tool parameters')
+  return Object.freeze(Object.fromEntries(Object.entries(fields).map(([key, item]) => [key, copyJson(item, ancestors)])))
+}
+
+export function validateDeviceToolDescriptor(descriptor: DeviceToolDescriptor): DeviceToolDescriptor {
+  const fields = plainRecord(descriptor, 'device tool descriptor')
+  checkFields(fields, ['name', 'description', 'parameters', 'declaredRiskTier', 'readOnly', 'reversible', 'timeoutMs'])
+  const name = validateToolName(fields.name)
+  const { description, declaredRiskTier, readOnly, reversible, timeoutMs } = fields
+  if (typeof description !== 'string' || !description.trim() || description.length > 512) {
+    throw new TypeError('Invalid device tool description')
+  }
+  if (declaredRiskTier !== undefined && declaredRiskTier !== 'L0_READ' && declaredRiskTier !== 'L1_SAFE_WRITE' &&
+      declaredRiskTier !== 'L2_CONFIRM_REQUIRED') {
+    throw new TypeError('Invalid device tool risk tier')
+  }
+  if (readOnly !== undefined && typeof readOnly !== 'boolean' || reversible !== undefined && typeof reversible !== 'boolean') {
+    throw new TypeError('Invalid device tool risk flags')
+  }
+  if (timeoutMs !== undefined &&
+      (typeof timeoutMs !== 'number' || !Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 120_000)) {
+    throw new TypeError('Invalid device tool timeout')
+  }
+  return Object.freeze({
+    name,
+    description,
+    parameters: copyParameters(fields.parameters, new Set()),
+    ...(declaredRiskTier === undefined ? {} : { declaredRiskTier }),
+    ...(readOnly === undefined ? {} : { readOnly }),
+    ...(reversible === undefined ? {} : { reversible }),
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+  })
+}
+
+export function sanitizeDeviceCapabilities(list: readonly DeviceToolDescriptor[], maxTools = 64): DeviceToolDescriptor[] {
+  if (!Array.isArray(list) || !Number.isSafeInteger(maxTools) || maxTools < 0 || list.length > maxTools) {
+    throw new TypeError('Invalid device capability list or tool count')
+  }
+  const names = new Set<string>()
+  const capabilities: DeviceToolDescriptor[] = []
+  for (const descriptor of list) {
+    const tool = validateDeviceToolDescriptor(descriptor)
+    if (names.has(tool.name)) throw new TypeError('Duplicate device tool name')
+    names.add(tool.name)
+    capabilities.push(tool)
+  }
+  return capabilities
+}
+
+export function buildDeviceKernelToolName(deviceId: string, toolName: string): string {
+  // Escape underscores inside both components so the separator stays unambiguous.
+  const encode = (value: string) => value.replace(/[._:]/gu, character => '_' + character.charCodeAt(0).toString(16))
+  return `device__${encode(validateDeviceId(deviceId))}__${encode(validateToolName(toolName))}`
+}
+
+function readText(value: unknown, maxLength: number, label: string): string {
+  if (typeof value !== 'string' || !value.trim() || value.length > maxLength || /[\u0000-\u001f\u007f]/u.test(value)) {
+    throw new TypeError(`Invalid ${label}`)
+  }
+  return value
+}
+
+export function parseDeviceGatewayFrame(raw: unknown): DeviceGatewayFrame {
+  let value = raw
+  if (typeof raw === 'string') {
+    try { value = JSON.parse(raw) } catch { throw new TypeError('Invalid device frame JSON') }
+  }
+  const fields = plainRecord(value, 'device frame')
+  switch (fields.type) {
+    case 'auth_hello':
+      checkFields(fields, ['type', 'deviceId', 'token', 'version', 'capabilities'])
+      if (typeof fields.deviceId !== 'string' || !Array.isArray(fields.capabilities)) throw new TypeError('Invalid device hello')
+      return {
+        type: 'auth_hello',
+        deviceId: validateDeviceId(fields.deviceId),
+        token: readText(fields.token, 256, 'device token'),
+        version: readText(fields.version, 128, 'device version'),
+        capabilities: sanitizeDeviceCapabilities(fields.capabilities),
+      }
+    case 'register_capabilities':
+      checkFields(fields, ['type', 'capabilities'])
+      if (!Array.isArray(fields.capabilities)) throw new TypeError('Invalid device capabilities')
+      return { type: 'register_capabilities', capabilities: sanitizeDeviceCapabilities(fields.capabilities) }
+    case 'heartbeat_ping':
+    case 'heartbeat_pong':
+      checkFields(fields, ['type', 'ts'])
+      if (typeof fields.ts !== 'number' || !Number.isSafeInteger(fields.ts) || fields.ts < 0) throw new TypeError('Invalid heartbeat timestamp')
+      return { type: fields.type, ts: fields.ts }
+    case 'tool_result': {
+      checkFields(fields, ['type', 'requestId', 'status', 'content'])
+      const { status, content } = fields
+      if (status !== 'succeeded' && status !== 'failed' && status !== 'unknown' || typeof content !== 'string') {
+        throw new TypeError('Invalid device tool result')
+      }
+      return { type: 'tool_result', requestId: readText(fields.requestId, 128, 'device request ID'), status, content }
+    }
+    default:
+      throw new TypeError('Unsupported incoming device frame type')
+  }
+}

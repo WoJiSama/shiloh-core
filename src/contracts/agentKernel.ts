@@ -97,6 +97,8 @@ export interface KernelToolDefinition {
   /** True when this tool targets a connected physical/remote device node. */
   readonly deviceTool?: boolean
   readonly deviceId?: string
+  readonly readOnly?: boolean
+  readonly reversible?: boolean
   readonly timeoutMs?: number
   execute(input: Record<string, unknown>, context: KernelToolContext): Promise<KernelToolExecutionResult>
 }
