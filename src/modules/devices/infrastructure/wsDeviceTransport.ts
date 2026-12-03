@@ -1,5 +1,7 @@
 import type { DeviceGatewayFrame, DeviceNodeGateway, DeviceTransportConnection } from '../../../contracts/deviceGateway.js'
-import { parseDeviceGatewayFrame, validateDeviceId } from '../domain/deviceProtocol.js'
+import {
+  parseDeviceGatewayFrame, readDeviceFrameIdentifier, readDeviceFrameInteger, validateDeviceId,
+} from '../domain/deviceProtocol.js'
 
 type SocketLike = {
   send(data: string): void
@@ -12,8 +14,9 @@ function decodeFrame(data: unknown): unknown {
   return JSON.parse(data) as unknown
 }
 
-function checkFields(fields: Record<string, unknown>, keys: readonly string[]): void {
-  if (Object.keys(fields).length !== keys.length || !keys.every(key => Object.hasOwn(fields, key))) {
+function checkFields(fields: Record<string, unknown>, required: readonly string[], optional: readonly string[] = []): void {
+  if (!required.every(key => Object.hasOwn(fields, key)) ||
+      Object.keys(fields).some(key => !required.includes(key) && !optional.includes(key))) {
     throw new TypeError('Invalid gateway frame fields')
   }
 }
@@ -23,6 +26,19 @@ function readIdentifier(value: unknown, label: string, maxLength = 256): string 
     throw new TypeError(`Invalid ${label}`)
   }
   return value
+}
+
+function readOtaRelease(fields: Record<string, unknown>) {
+  const { targetVersion, releaseId, sha256, downloadPath, sizeBytes } = fields
+  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(sha256)) throw new TypeError('Invalid OTA SHA-256')
+  if (typeof downloadPath !== 'string' || !downloadPath.startsWith('/')) throw new TypeError('Invalid OTA download path')
+  return {
+    targetVersion: readDeviceFrameIdentifier(targetVersion, 'target version'),
+    releaseId: readDeviceFrameIdentifier(releaseId, 'release ID'),
+    sha256,
+    downloadPath,
+    sizeBytes: readDeviceFrameInteger(sizeBytes, 'OTA size', 1),
+  }
 }
 
 function parseGatewayFrame(data: unknown): DeviceGatewayFrame {
@@ -70,6 +86,71 @@ function parseGatewayFrame(data: unknown): DeviceGatewayFrame {
         timeoutMs,
       }
     }
+    case 'ui_notify': {
+      checkFields(fields, ['type', 'notificationId', 'title', 'message', 'severity'], ['mood', 'ttlMs'])
+      const { notificationId, title, message, severity, mood, ttlMs } = fields
+      if (typeof title !== 'string' || typeof message !== 'string' ||
+          severity !== 'info' && severity !== 'warn' && severity !== 'critical') {
+        throw new TypeError('Invalid device notification')
+      }
+      if (mood !== undefined && mood !== 'neutral' && mood !== 'happy' && mood !== 'busy' && mood !== 'alert') {
+        throw new TypeError('Invalid notification mood')
+      }
+      return {
+        type: fields.type,
+        notificationId: readDeviceFrameIdentifier(notificationId, 'notification ID'),
+        title,
+        message,
+        severity,
+        ...(mood === undefined ? {} : { mood }),
+        ...(ttlMs === undefined ? {} : { ttlMs: readDeviceFrameInteger(ttlMs, 'notification TTL') }),
+      }
+    }
+    case 'task_progress': {
+      checkFields(fields, ['type', 'taskId', 'status', 'summary', 'updatedAt'], ['targetDeviceId', 'sourceDeviceId'])
+      const { taskId, status, summary, targetDeviceId, sourceDeviceId, updatedAt } = fields
+      if (typeof summary !== 'string' || status !== 'queued' && status !== 'running' &&
+          status !== 'awaiting_approval' && status !== 'completed' && status !== 'failed') {
+        throw new TypeError('Invalid device task progress')
+      }
+      return {
+        type: fields.type,
+        taskId: readDeviceFrameIdentifier(taskId, 'task ID'),
+        status,
+        summary,
+        ...(targetDeviceId === undefined ? {} : { targetDeviceId: validateDeviceId(targetDeviceId) }),
+        ...(sourceDeviceId === undefined ? {} : { sourceDeviceId: validateDeviceId(sourceDeviceId) }),
+        updatedAt: readDeviceFrameInteger(updatedAt, 'task timestamp'),
+      }
+    }
+    case 'presence_hint': {
+      checkFields(fields, ['type', 'state', 'ts'], ['detail'])
+      const { state, detail, ts } = fields
+      if (state !== 'idle' && state !== 'listening' && state !== 'thinking' && state !== 'working' && state !== 'alert') {
+        throw new TypeError('Invalid device presence state')
+      }
+      if (detail !== undefined && typeof detail !== 'string') throw new TypeError('Invalid device presence detail')
+      return {
+        type: fields.type,
+        state,
+        ...(detail === undefined ? {} : { detail }),
+        ts: readDeviceFrameInteger(ts, 'presence timestamp'),
+      }
+    }
+    case 'update_available': {
+      checkFields(fields, ['type', 'targetVersion', 'releaseId', 'sha256', 'downloadPath', 'sizeBytes'], ['mandatory'])
+      const { mandatory } = fields
+      if (mandatory !== undefined && typeof mandatory !== 'boolean') throw new TypeError('Invalid mandatory OTA flag')
+      return { type: fields.type, ...readOtaRelease(fields), ...(mandatory === undefined ? {} : { mandatory }) }
+    }
+    case 'update_command':
+      checkFields(fields, ['type', 'updateId', 'targetVersion', 'releaseId', 'sha256', 'downloadPath', 'otaToken', 'sizeBytes'])
+      return {
+        type: fields.type,
+        updateId: readDeviceFrameIdentifier(fields.updateId, 'update ID'),
+        ...readOtaRelease(fields),
+        otaToken: readDeviceFrameIdentifier(fields.otaToken, 'OTA token', 256),
+      }
     default: throw new TypeError('Unsupported gateway frame type')
   }
 }

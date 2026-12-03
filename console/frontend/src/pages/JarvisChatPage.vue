@@ -16,10 +16,7 @@ import {
   NDrawer,
   NDrawerContent,
   NEmpty,
-  NFormItem,
   NInput,
-  NModal,
-  NSelect,
   NSpin,
   NTabs,
   NTabPane,
@@ -47,6 +44,7 @@ import {
 } from 'lucide-vue-next'
 import JarvisSettingsPanel from '../components/JarvisSettingsPanel.vue'
 import JarvisVoiceBar from '../components/JarvisVoiceBar.vue'
+import ShilohDevicePanel from '../components/ShilohDevicePanel.vue'
 import { ApiError } from '../lib/api'
 import { clientId } from '../lib/clientId'
 import { errorText, useOpsResource } from '../lib/operations'
@@ -57,17 +55,14 @@ import {
   fetchJarvisEvents,
   fetchJarvisMessages,
   fetchJarvisSessions,
-  pairJarvisDevice,
   rejectJarvisAction,
   revokeJarvisDevice,
   streamJarvisChat,
   type ActionRiskTier,
-  type DevicePlatformKind,
   type JarvisApprovalItem,
   type JarvisApprovalReceipt,
   type JarvisChatAttachment,
   type JarvisChatMessageDto,
-  type JarvisDevicePairing,
   type JarvisDeviceSummary,
   type JarvisEvent,
   type JarvisSseFrame,
@@ -177,16 +172,6 @@ const approvalStatuses = {
   executed: '已执行'
 } as const
 const eventTypes = { info: 'info', warn: 'warning', critical: 'error' } as const
-const platforms: { value: DevicePlatformKind; label: string }[] = [
-  { value: 'linux_server', label: 'Linux 服务器' },
-  { value: 'nas', label: 'NAS' },
-  { value: 'windows_pc', label: 'Windows' },
-  { value: 'macos_pc', label: 'macOS' },
-  { value: 'android', label: 'Android' },
-  { value: 'ios', label: 'iOS' },
-  { value: 'smart_home', label: '智能家居' },
-  { value: 'custom', label: '自定义' }
-]
 const timeFormat = new Intl.DateTimeFormat('zh-CN', {
   month: '2-digit',
   day: '2-digit',
@@ -269,11 +254,21 @@ const pendingCount = computed(
 
 const revokedDevices = reactive(new Map<string, number>())
 const revoking = reactive(new Set<string>())
-const connectedDevices = computed(() =>
+const visibleDevices = computed(() =>
   (devices.data.value ?? []).filter(
     (device) => revokedDevices.get(device.deviceId) !== device.connectedAt
   )
 )
+const onlineDeviceCount = computed(
+  () => visibleDevices.value.filter((device) => device.online !== false).length
+)
+watch(devices.data, (items) => {
+  for (const [id, connectedAt] of revokedDevices) {
+    if (!items?.some((device) => device.deviceId === id && device.connectedAt === connectedAt)) {
+      revokedDevices.delete(id)
+    }
+  }
+})
 const liveEventController = new AbortController()
 const liveEvents = shallowRef<EventListItem[]>([])
 const eventSnapshot = shallowRef<EventListItem[]>([])
@@ -290,15 +285,6 @@ const recentEvents = computed(() => {
   return [...eventsById.values()].slice(0, eventLimit)
 })
 let approvalsRefreshQueued = false
-const pairingOpen = ref(false)
-const pairingBusy = ref(false)
-const pairingError = ref('')
-const pairingTicket = shallowRef<JarvisDevicePairing>()
-const pairingForm = reactive({
-  deviceId: '',
-  name: '',
-  platform: 'linux_server' as DevicePlatformKind
-})
 
 function createSessionView(): SessionView {
   return { draft: '', files: [], history: [], live: [], loading: false, error: '' }
@@ -488,34 +474,6 @@ async function decideApproval(id: string, action: ApprovalAction) {
     decision.pending = false
     void approvals.refresh()
     void events.refresh()
-  }
-}
-
-function openPairing() {
-  pairingForm.deviceId = ''
-  pairingForm.name = ''
-  pairingForm.platform = 'linux_server'
-  pairingError.value = ''
-  pairingOpen.value = true
-}
-
-watch(pairingOpen, (open) => {
-  if (!open) pairingTicket.value = undefined
-})
-
-async function pairDevice() {
-  const deviceId = pairingForm.deviceId.trim()
-  const name = pairingForm.name.trim()
-  if (!deviceId || !name || pairingBusy.value || pairingTicket.value) return
-  pairingBusy.value = true
-  pairingError.value = ''
-  try {
-    pairingTicket.value = await pairJarvisDevice({ deviceId, name, platform: pairingForm.platform })
-    void events.refresh()
-  } catch (error) {
-    pairingError.value = errorText(error)
-  } finally {
-    pairingBusy.value = false
   }
 }
 
@@ -915,7 +873,7 @@ onBeforeUnmount(() => {
             <button type="button" @click="openDrawer('devices')">
               <Unplug :size="15" /> 在线设备
               <NTag size="small" type="success">{{
-                devices.data.value ? connectedDevices.length : '—'
+                devices.data.value ? onlineDeviceCount : '—'
               }}</NTag>
             </button>
             <button type="button" @click="openDrawer('approvals')">
@@ -1253,63 +1211,16 @@ onBeforeUnmount(() => {
             </div>
           </NTabPane>
 
-          <NTabPane name="devices" tab="设备节点">
-            <div class="drawer-list">
-              <NButton type="primary" secondary block @click="openPairing">
-                <template #icon><Plus :size="17" /></template>
-                配对新设备
-              </NButton>
-              <NAlert v-if="devices.error.value" type="warning">{{ devices.error.value }}</NAlert>
-              <NSpin
-                v-if="devices.loading.value && !devices.data.value"
-                class="timeline-state"
-                size="small"
-              />
-              <NEmpty v-else-if="!connectedDevices.length" description="暂无在线设备" />
-              <article
-                v-for="device in connectedDevices"
-                :key="device.deviceId"
-                class="drawer-card"
-              >
-                <header class="card-heading">
-                  <strong>{{ device.name }}</strong>
-                  <NTag size="small" type="success">在线</NTag>
-                </header>
-                <p class="muted">
-                  {{
-                    platforms.find((item) => item.value === device.platform)?.label ??
-                    device.platform
-                  }}
-                  · {{ device.deviceId }}
-                </p>
-                <small class="muted">最近心跳 {{ formatTime(device.lastHeartbeatAt) }}</small>
-                <ul v-if="device.capabilities.length" class="capabilities">
-                  <li
-                    v-for="capability in device.capabilities"
-                    :key="capability.name"
-                    :title="capability.description"
-                  >
-                    <span>{{ capability.name }}</span>
-                    <NTag
-                      size="small"
-                      :type="riskTiers[capability.declaredRiskTier ?? 'L2_CONFIRM_REQUIRED'].type"
-                      >{{
-                        riskTiers[capability.declaredRiskTier ?? 'L2_CONFIRM_REQUIRED'].label
-                      }}</NTag
-                    >
-                  </li>
-                </ul>
-                <NButton
-                  size="small"
-                  type="error"
-                  secondary
-                  :loading="revoking.has(device.deviceId)"
-                  @click="revokeDevice(device)"
-                >
-                  一键吊销
-                </NButton>
-              </article>
-            </div>
+          <NTabPane name="devices" tab="设备">
+            <ShilohDevicePanel
+              :devices="visibleDevices"
+              :devices-loading="devices.loading.value && !devices.data.value"
+              :devices-error="devices.error.value"
+              :revoking-device-ids="revoking"
+              @revoke="revokeDevice"
+              @paired="events.refresh()"
+              @copy-pairing-code="copyText($event, '已复制配对码')"
+            />
           </NTabPane>
 
           <NTabPane name="events" :tab="unreadEvents ? `事件流 (${unreadEvents})` : '事件流'">
@@ -1341,57 +1252,6 @@ onBeforeUnmount(() => {
         </NTabs>
       </NDrawerContent>
     </NDrawer>
-
-    <NModal
-      v-model:show="pairingOpen"
-      preset="card"
-      title="配对新设备"
-      class="pairing-modal"
-      :closable="!pairingBusy"
-      :close-on-esc="!pairingBusy"
-      :mask-closable="!pairingBusy"
-    >
-      <div v-if="pairingTicket" class="pairing-result">
-        <p>一次性配对码</p>
-        <code>{{ pairingTicket.pairingCode }}</code>
-        <small class="muted">{{ formatTime(pairingTicket.expiresAt) }} 到期</small>
-        <NButton secondary @click="copyText(pairingTicket.pairingCode, '已复制配对码')">
-          <template #icon><Copy :size="15" /></template>
-          复制配对码
-        </NButton>
-      </div>
-      <form v-else @submit.prevent="pairDevice">
-        <NFormItem label="设备 ID">
-          <NInput
-            v-model:value="pairingForm.deviceId"
-            placeholder="例如 nas-home"
-            :disabled="pairingBusy"
-          />
-        </NFormItem>
-        <NFormItem label="设备名称">
-          <NInput
-            v-model:value="pairingForm.name"
-            placeholder="例如 家庭 NAS"
-            :disabled="pairingBusy"
-          />
-        </NFormItem>
-        <NFormItem label="平台">
-          <NSelect
-            v-model:value="pairingForm.platform"
-            :options="platforms"
-            :disabled="pairingBusy"
-          />
-        </NFormItem>
-        <NAlert v-if="pairingError" type="error">{{ pairingError }}</NAlert>
-        <NButton
-          type="primary"
-          attr-type="submit"
-          :disabled="!pairingForm.name.trim() || !pairingForm.deviceId.trim()"
-          :loading="pairingBusy"
-          >生成配对码</NButton
-        >
-      </form>
-    </NModal>
   </section>
 </template>
 
@@ -1464,8 +1324,7 @@ onBeforeUnmount(() => {
   height: 100%;
   padding: 13px;
 }
-.session-list,
-.capabilities {
+.session-list {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -1725,36 +1584,10 @@ summary {
 .remove-attachment:hover {
   color: var(--c-text);
 }
-.drawer-list,
-.pairing-result {
+.drawer-list {
   display: grid;
   gap: 12px;
   padding-top: 6px;
-}
-.drawer-card > .n-button,
-.pairing-result > .n-button {
-  justify-self: start;
-}
-.capabilities li {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 0;
-}
-.pairing-modal {
-  width: min(420px, calc(100vw - 28px));
-}
-.pairing-modal :is(form > .n-alert, form > .n-button) {
-  margin-top: 8px;
-}
-.pairing-result code {
-  padding: 9px 12px;
-  border: 1px solid var(--c-border);
-  border-radius: 8px;
-  background: var(--c-soft);
-  overflow-wrap: anywhere;
-  user-select: all;
 }
 @media (max-width: 720px) {
   .jarvis-workspace {

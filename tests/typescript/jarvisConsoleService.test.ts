@@ -300,7 +300,7 @@ test('Jarvis pairs, lists and revokes an authenticated device', { timeout: 10_00
   assert.equal(listed.status, 200)
   const result = await listed.json() as { available: boolean; devices: JarvisDeviceSummary[] }
   assert.deepEqual(result, { available: true, devices: [{ deviceId: ticket.deviceId, name: 'Home NAS', platform: 'nas', ownerUserId,
-    version: '1.0', connectedAt: timestamp, lastHeartbeatAt: timestamp, capabilities: [capability] }] })
+    version: '1.0', online: true, connectedAt: timestamp, lastHeartbeatAt: timestamp, lastSeenAt: timestamp, capabilities: [capability] }] })
 
   assert.equal((await f.request('/devices/nas-other/revoke', { body: {} })).status, 404)
   const revoked = await f.request('/devices/nas-home/revoke', { body: { reason: 'Owner revoked the device' } })

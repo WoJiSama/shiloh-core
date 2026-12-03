@@ -215,7 +215,7 @@ test('file-backed WAL preserves working memory and dispatch state across reopen'
 
     const reopened = openUnifiedSqliteDatabase({ filename })
     try {
-      assert.equal(applyUnifiedSqliteMigrations(reopened, 1), 1)
+      assert.equal(applyUnifiedSqliteMigrations(reopened, 1), 2)
       assert.equal(reopened.prepare('PRAGMA journal_mode').get()?.journal_mode, 'wal')
       const working = createSqliteWorkingMemoryStore(reopened)
       const commitments = createSqliteCommitmentStore(reopened)

@@ -112,7 +112,12 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
   }
 
   function ensureDeviceOwner(gateway: DeviceNodeGateway, id: string) {
-    if (gateway.listConnectedDevices().some(device => device.deviceId === id && device.ownerUserId !== ownerUserId)) {
+    const connected = gateway.listConnectedDevices().find(device => device.deviceId === id)
+    if (connected && connected.ownerUserId !== ownerUserId) {
+      throw new AgentConsoleError('not_found')
+    }
+    const known = gateway.listKnownDevices?.().find(device => device.deviceId === id)
+    if (known && known.ownerUserId !== ownerUserId) {
       throw new AgentConsoleError('not_found')
     }
   }
@@ -199,14 +204,28 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
 
     async 'jarvis.devices.read'() {
       if (!deviceGateway) return { kind: 'json', value: { available: false, devices: [] } }
-      const devices = deviceGateway.listConnectedDevices().filter(device => device.ownerUserId === ownerUserId)
-        .map(({ deviceId, name, platform, version, connectedAt, lastHeartbeatAt, capabilities }) => ({
-          deviceId, name, platform, ownerUserId, version, connectedAt, lastHeartbeatAt,
+      const known = deviceGateway.listKnownDevices?.(ownerUserId)
+      const devices = known
+        ? known.filter(device => device.ownerUserId === ownerUserId).map(({
+          deviceId, name, platform, version, online, connectedAt, lastHeartbeatAt, lastSeenAt, capabilities,
+        }) => ({
+          deviceId, name, platform, ownerUserId, version, online,
+          connectedAt: connectedAt ?? lastSeenAt,
+          lastHeartbeatAt: lastHeartbeatAt ?? lastSeenAt,
+          lastSeenAt,
           capabilities: capabilities.map(({ name, description, declaredRiskTier, readOnly, reversible }) => ({
             name, description, ...(declaredRiskTier === undefined ? {} : { declaredRiskTier }),
             ...(readOnly === undefined ? {} : { readOnly }), ...(reversible === undefined ? {} : { reversible }),
           })),
         } satisfies JarvisDeviceSummary))
+        : deviceGateway.listConnectedDevices().filter(device => device.ownerUserId === ownerUserId)
+          .map(({ deviceId, name, platform, version, connectedAt, lastHeartbeatAt, capabilities }) => ({
+            deviceId, name, platform, ownerUserId, version, online: true, connectedAt, lastHeartbeatAt, lastSeenAt: lastHeartbeatAt,
+            capabilities: capabilities.map(({ name, description, declaredRiskTier, readOnly, reversible }) => ({
+              name, description, ...(declaredRiskTier === undefined ? {} : { declaredRiskTier }),
+              ...(readOnly === undefined ? {} : { readOnly }), ...(reversible === undefined ? {} : { reversible }),
+            })),
+          } satisfies JarvisDeviceSummary))
       return { kind: 'json', value: { available: true, devices } }
     },
 

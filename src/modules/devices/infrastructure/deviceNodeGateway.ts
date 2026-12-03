@@ -1,9 +1,10 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { KernelToolContext, KernelToolDefinition, KernelToolExecutionResult } from '../../../contracts/agentKernel.js'
 import type {
-  ActionRiskPolicy, DeviceNodeGateway, DeviceGatewayFrame, DeviceNodeIdentity, DevicePlatformKind,
-  DeviceToolDescriptor, DeviceTransportConnection,
+  ActionRiskPolicy, DeviceInteractiveInboundFrame, DeviceNodeGateway, DeviceGatewayFrame, DeviceNodeIdentity,
+  DevicePlatformKind, DeviceToolDescriptor, DeviceTransportConnection, KnownDeviceSummary,
 } from '../../../contracts/deviceGateway.js'
+import type { DeviceRegistryStore } from '../../../contracts/deviceOta.js'
 import { createDefaultActionRiskPolicy } from '../domain/actionRiskPolicy.js'
 import { buildDeviceKernelToolName, parseDeviceGatewayFrame, validateDeviceId } from '../domain/deviceProtocol.js'
 
@@ -22,6 +23,8 @@ interface ConnectedDevice {
   readonly transport: DeviceTransportConnection
   readonly pending: Map<string, (result: KernelToolExecutionResult) => void>
 }
+
+type InteractiveFrameListener = (device: DeviceNodeIdentity, frame: DeviceInteractiveInboundFrame) => void | Promise<void>
 
 const platforms: ReadonlySet<DevicePlatformKind> = new Set([
   'linux_server', 'nas', 'windows_pc', 'macos_pc', 'android', 'ios', 'smart_home', 'custom',
@@ -57,9 +60,11 @@ export function createDeviceNodeGateway(options?: {
   heartbeatIntervalMs?: number
   defaultInvokeTimeoutMs?: number
   now?: () => number
-}): DeviceNodeGateway {
+  registryStore?: DeviceRegistryStore
+}): DeviceNodeGateway & Required<Pick<DeviceNodeGateway, 'listKnownDevices' | 'sendToDevice' | 'onInteractiveFrame'>> {
   const riskPolicy = options?.riskPolicy ?? createDefaultActionRiskPolicy()
   const now = options?.now ?? Date.now
+  const registryStore = options?.registryStore
   const heartbeatIntervalMs = positiveMilliseconds(options?.heartbeatIntervalMs ?? 30_000, 'heartbeat interval')
   const invokeTimeoutMs = positiveMilliseconds(options?.defaultInvokeTimeoutMs ?? 30_000, 'invocation timeout')
   if (invokeTimeoutMs > 120_000) throw new TypeError('Invalid invocation timeout')
@@ -67,6 +72,19 @@ export function createDeviceNodeGateway(options?: {
   const pairing = new Map<string, PairingCredential>()
   const sessions = new Map<string, DeviceCredential>()
   const connected = new Map<string, ConnectedDevice>()
+  const interactiveListeners = new Set<InteractiveFrameListener>()
+
+  for (const { deviceId, name, platform, ownerUserId, sessionTokenHashHex } of registryStore?.listActive() ?? []) {
+    if (!/^[0-9a-f]{64}$/iu.test(sessionTokenHashHex)) continue
+    sessions.set(deviceId, {
+      metadata: { deviceId, name, platform, ownerUserId },
+      tokenHash: Buffer.from(sessionTokenHashHex, 'hex'),
+    })
+  }
+
+  function listConnectedDevices(): readonly DeviceNodeIdentity[] {
+    return [...connected.values()].filter(device => device.authenticated).map(device => device.identity)
+  }
 
   const settleDisconnected = (device: ConnectedDevice) => {
     for (const settle of device.pending.values()) {
@@ -176,6 +194,7 @@ export function createDeviceNodeGateway(options?: {
       if (!credential) return rejectAuthentication(transport, 'invalid_device_credentials', 'Device credentials are invalid or expired')
 
       const sessionToken = newToken()
+      const sessionTokenHash = tokenHash(sessionToken)
       const identity: DeviceNodeIdentity = Object.freeze({
         ...credential.metadata, version: frame.version, connectedAt: at, lastHeartbeatAt: at,
         capabilities: Object.freeze(frame.capabilities),
@@ -183,8 +202,23 @@ export function createDeviceNodeGateway(options?: {
       const device: ConnectedDevice = { identity, transport, pending: new Map(), authenticated: false }
       const previous = connected.get(deviceId)
       // Consume and rotate credentials synchronously before calling the transport.
+      if (registryStore) {
+        try {
+          registryStore.upsert({
+            ...credential.metadata,
+            sessionTokenHashHex: sessionTokenHash.toString('hex'),
+            version: frame.version,
+            lastSeenAt: at,
+            createdAt: registryStore.get(deviceId)?.createdAt ?? at,
+            updatedAt: at,
+            revokedAt: null,
+          })
+        } catch {
+          return rejectAuthentication(transport, 'device_registry_error', 'Device session could not be saved')
+        }
+      }
       if (matchedTicket) pairing.delete(deviceId)
-      sessions.set(deviceId, { metadata: credential.metadata, tokenHash: tokenHash(sessionToken) })
+      sessions.set(deviceId, { metadata: credential.metadata, tokenHash: sessionTokenHash })
       connected.set(deviceId, device)
       if (previous) {
         settleDisconnected(previous)
@@ -211,8 +245,10 @@ export function createDeviceNodeGateway(options?: {
       const frame = parseDeviceGatewayFrame(incoming)
       switch (frame.type) {
         case 'heartbeat_ping':
-        case 'heartbeat_pong':
-          device.identity = Object.freeze({ ...device.identity, lastHeartbeatAt: timestamp(at) })
+        case 'heartbeat_pong': {
+          const lastHeartbeatAt = timestamp(at)
+          registryStore?.updateLastSeen(deviceId, device.identity.version, lastHeartbeatAt)
+          device.identity = Object.freeze({ ...device.identity, lastHeartbeatAt })
           if (frame.type === 'heartbeat_ping') {
             const reply = async () => {
               try { await device.transport.send({ type: 'heartbeat_pong', ts: at }) }
@@ -221,22 +257,31 @@ export function createDeviceNodeGateway(options?: {
             void reply()
           }
           break
+        }
         case 'register_capabilities':
           device.identity = Object.freeze({ ...device.identity, capabilities: Object.freeze(frame.capabilities) })
           break
         case 'tool_result':
           device.pending.get(frame.requestId)?.({ status: frame.status, content: frame.content })
           break
+        case 'client_prompt':
+        case 'task_submit':
+        case 'update_status': {
+          const { identity } = device
+          void Promise.allSettled([...interactiveListeners].map(async listener => listener(identity, frame)))
+          break
+        }
       }
     },
 
     disconnectDevice,
 
     revokeDevice(deviceId, reason = 'device_revoked') {
+      const persistedRevoked = registryStore?.markRevoked(deviceId, now()) ?? false
       const ticketRemoved = pairing.delete(deviceId)
       const sessionRemoved = sessions.delete(deviceId)
       const device = connected.get(deviceId)
-      if (!device) return ticketRemoved || sessionRemoved
+      if (!device) return ticketRemoved || sessionRemoved || persistedRevoked
       connected.delete(deviceId)
       settleDisconnected(device)
       try {
@@ -246,8 +291,39 @@ export function createDeviceNodeGateway(options?: {
       return true
     },
 
-    listConnectedDevices() {
-      return [...connected.values()].filter(device => device.authenticated).map(device => device.identity)
+    listConnectedDevices,
+
+    listKnownDevices(ownerUserId) {
+      const devices = new Map<string, KnownDeviceSummary>()
+      for (const identity of listConnectedDevices()) {
+        if (ownerUserId !== undefined && identity.ownerUserId !== ownerUserId) continue
+        devices.set(identity.deviceId, { ...identity, online: true, lastSeenAt: identity.lastHeartbeatAt })
+      }
+      for (const record of registryStore?.listActive(ownerUserId) ?? []) {
+        const { deviceId, name, platform, ownerUserId, version, lastSeenAt } = record
+        if (devices.has(deviceId)) continue
+        devices.set(deviceId, {
+          deviceId, name, platform, ownerUserId, version, lastSeenAt,
+          online: false, capabilities: [], connectedAt: null, lastHeartbeatAt: null,
+        })
+      }
+      return [...devices.values()]
+    },
+
+    async sendToDevice(deviceId, frame) {
+      const device = connected.get(deviceId)
+      if (!device?.authenticated) return false
+      try {
+        await device.transport.send(frame)
+        return true
+      } catch {
+        return false
+      }
+    },
+
+    onInteractiveFrame(listener) {
+      interactiveListeners.add(listener)
+      return () => { interactiveListeners.delete(listener) }
     },
 
     reapStaleDevices(at, maxSilentMs = 90_000) {

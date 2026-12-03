@@ -167,6 +167,62 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
         ON unified_commitments (agent_id, created_by, target_scope_key);
     `,
   },
+  {
+    version: 2,
+    name: 'phase6b_device_registry_ota_and_tasks',
+    sql: `
+      CREATE TABLE IF NOT EXISTS device_registry (
+        device_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        owner_user_id TEXT NOT NULL,
+        session_token_hash_hex TEXT NOT NULL,
+        version TEXT NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        revoked_at INTEGER
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_device_registry_owner_revoked
+        ON device_registry (owner_user_id, revoked_at);
+
+      CREATE TABLE IF NOT EXISTS device_ota_updates (
+        update_id TEXT PRIMARY KEY,
+        device_id TEXT NOT NULL,
+        owner_user_id TEXT NOT NULL,
+        from_version TEXT NOT NULL,
+        target_version TEXT NOT NULL,
+        release_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        detail TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_device_ota_updates_owner_updated
+        ON device_ota_updates (owner_user_id, updated_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_device_ota_updates_device_updated
+        ON device_ota_updates (device_id, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS cross_device_tasks (
+        task_id TEXT PRIMARY KEY,
+        owner_user_id TEXT NOT NULL,
+        source_device_id TEXT NOT NULL,
+        target_device_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        instruction TEXT NOT NULL,
+        status TEXT NOT NULL,
+        result_summary TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_cross_device_tasks_owner_updated
+        ON cross_device_tasks (owner_user_id, updated_at DESC);
+    `,
+  },
 ]
 
 export function applyUnifiedSqliteMigrations(db: DatabaseSync, now = Date.now()): number {
@@ -180,10 +236,13 @@ export function applyUnifiedSqliteMigrations(db: DatabaseSync, now = Date.now())
   const applied = new Set<number>(
     (db.prepare('SELECT version FROM schema_migrations').all() as { version: number }[]).map(row => row.version),
   )
+  const findMigration = db.prepare('SELECT version FROM schema_migrations WHERE version = ?')
   let currentVersion = applied.size ? Math.max(...applied) : 0
   for (const migration of UNIFIED_SQLITE_MIGRATIONS) {
     if (applied.has(migration.version)) continue
     runSqliteTransaction(db, () => {
+      // Another connection may have applied this migration before we acquired the write lock.
+      if (findMigration.get(migration.version)) return
       db.exec(migration.sql)
       db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(
         migration.version,

@@ -3,7 +3,7 @@ import type { DeviceGatewayFrame, DeviceToolDescriptor } from '../../../contract
 const deviceIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{1,63}$/u
 const toolNamePattern = /^[a-zA-Z_][a-zA-Z0-9_.-]{1,63}$/u
 
-export function validateDeviceId(id: string): string {
+export function validateDeviceId(id: unknown): string {
   if (typeof id !== 'string' || !deviceIdPattern.test(id)) throw new TypeError('Invalid device ID')
   return id
 }
@@ -107,6 +107,27 @@ function readText(value: unknown, maxLength: number, label: string): string {
   return value
 }
 
+export function readDeviceFrameIdentifier(value: unknown, label: string, maxLength = 128): string {
+  if (typeof value !== 'string' || !value.trim() || value.length > maxLength || /\p{Cc}/u.test(value)) {
+    throw new TypeError(`Invalid ${label}`)
+  }
+  return value
+}
+
+export function readDeviceFrameInteger(value: unknown, label: string, minimum = 0): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum) {
+    throw new TypeError(`Invalid ${label}`)
+  }
+  return value
+}
+
+function readBoundedText(value: unknown, label: string, maxLength: number, minLength = 1): string {
+  if (typeof value !== 'string' || value.length < minLength || value.length > maxLength) {
+    throw new TypeError(`Invalid ${label}`)
+  }
+  return value
+}
+
 export function parseDeviceGatewayFrame(raw: unknown): DeviceGatewayFrame {
   let value = raw
   if (typeof raw === 'string') {
@@ -140,6 +161,48 @@ export function parseDeviceGatewayFrame(raw: unknown): DeviceGatewayFrame {
         throw new TypeError('Invalid device tool result')
       }
       return { type: 'tool_result', requestId: readText(fields.requestId, 128, 'device request ID'), status, content }
+    }
+    case 'client_prompt': {
+      checkFields(fields, ['type', 'requestId', 'prompt', 'sessionId', 'targetDeviceId'])
+      const { requestId, prompt, sessionId, targetDeviceId } = fields
+      return {
+        type: fields.type,
+        requestId: readDeviceFrameIdentifier(requestId, 'device request ID'),
+        prompt: readBoundedText(prompt, 'client prompt', 16_000),
+        ...(sessionId === undefined ? {} : { sessionId: readDeviceFrameIdentifier(sessionId, 'session ID') }),
+        ...(targetDeviceId === undefined ? {} : { targetDeviceId: validateDeviceId(targetDeviceId) }),
+      }
+    }
+    case 'task_submit': {
+      checkFields(fields, ['type', 'taskId', 'title', 'targetDeviceId', 'instruction', 'priority'])
+      const { taskId, title, targetDeviceId, instruction, priority } = fields
+      if (priority !== undefined && priority !== 'low' && priority !== 'normal' && priority !== 'high') {
+        throw new TypeError('Invalid task priority')
+      }
+      return {
+        type: fields.type,
+        taskId: readDeviceFrameIdentifier(taskId, 'task ID'),
+        title: readBoundedText(title, 'task title', 160),
+        targetDeviceId: validateDeviceId(targetDeviceId),
+        instruction: readBoundedText(instruction, 'task instruction', 8_000),
+        ...(priority === undefined ? {} : { priority }),
+      }
+    }
+    case 'update_status': {
+      checkFields(fields, ['type', 'updateId', 'phase', 'version', 'detail', 'ts'])
+      const { updateId, phase, version, detail, ts } = fields
+      if (phase !== 'downloading' && phase !== 'verifying' && phase !== 'applying' && phase !== 'restarting' &&
+          phase !== 'succeeded' && phase !== 'rolled_back' && phase !== 'failed') {
+        throw new TypeError('Invalid device update phase')
+      }
+      return {
+        type: fields.type,
+        updateId: readDeviceFrameIdentifier(updateId, 'update ID'),
+        phase,
+        version: readDeviceFrameIdentifier(version, 'update version'),
+        ...(detail === undefined ? {} : { detail: readBoundedText(detail, 'update detail', 1_000, 0) }),
+        ts: readDeviceFrameInteger(ts, 'update timestamp'),
+      }
     }
     default:
       throw new TypeError('Unsupported incoming device frame type')

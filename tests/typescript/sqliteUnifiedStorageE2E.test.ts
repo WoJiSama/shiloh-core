@@ -34,7 +34,7 @@ test('createSqliteUnifiedStorage integrates all 3 layers, bridges, tombstone gua
       assert.deepEqual(initialHealth, {
         ok: true,
         dialect: 'sqlite',
-        schemaVersion: 1,
+        schemaVersion: 2,
         workingMessages: 0,
         longTermActiveEntries: 0,
         pendingCommitments: 0,
@@ -157,7 +157,7 @@ test('createSqliteUnifiedStorage integrates all 3 layers, bridges, tombstone gua
       assert.deepEqual(liveHealth, {
         ok: true,
         dialect: 'sqlite',
-        schemaVersion: 1,
+        schemaVersion: 2,
         workingMessages: 1,
         longTermActiveEntries: 1,
         pendingCommitments: 1,
@@ -306,7 +306,7 @@ test('migrate-to-unified-sqlite CLI preview rejects unreceipted observed memory 
       assert.deepEqual(health, {
         ok: true,
         dialect: 'sqlite',
-        schemaVersion: 1,
+        schemaVersion: 2,
         workingMessages: 1,
         longTermActiveEntries: 2,
         pendingCommitments: 1,

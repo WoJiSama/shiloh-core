@@ -1476,6 +1476,7 @@ return 1`
         onRequestFailure: (httpStatus, code) => diagnostics.emit({ stage: 'host', operation: 'console_request',
           outcome: code === 'commit_outcome_unknown' ? 'unknown' : 'failed', httpStatus, code }) })
       jarvisRuntime.wsDeviceServer.attachToHttpServer(consoleHost.server)
+      jarvisRuntime.deviceOtaService.attachHttpDownloadRoute(consoleHost.server)
       startupStep = 'start_console'
       await consoleHost.listen()
       diagnostics.emit({ stage: 'host', operation: 'console_start', outcome: 'succeeded' })

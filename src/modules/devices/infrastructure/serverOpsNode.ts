@@ -8,7 +8,7 @@ import type {
   ServerOpsAllowlistConfig,
   ServerOpsAlertThresholds,
   ServerOpsHealthSnapshot,
-  ServerOpsNode,
+  ServerOpsNode as ServerOpsNodeContract,
   ServerOpsToolName,
 } from '../../../contracts/serverOpsNode.js'
 import type { JarvisEventInput } from '../../../contracts/eventBus.js'
@@ -21,6 +21,10 @@ import {
   validateContainerName,
   validateUnitName,
 } from '../domain/serverOpsPolicy.js'
+import { createWsDeviceClientTransport } from './wsDeviceTransport.js'
+
+export { createDeviceAutoUpdater, deriveHubHttpBaseUrl } from './deviceAutoUpdater.js'
+export { loadDeviceCredential, saveDeviceCredential } from './deviceCredentialFile.js'
 
 const execFileAsync = promisify(execFile)
 const commandTimeoutMs = 30_000
@@ -52,11 +56,16 @@ type TransportHandlers = {
   onClose(reason?: string): void
 }
 
+type Frame<Type extends DeviceGatewayFrame['type']> = Extract<DeviceGatewayFrame, { type: Type }>
+type FramePayload<Type extends DeviceGatewayFrame['type']> = Omit<Frame<Type>, 'type'>
+type InteractiveHubFrame = Frame<'update_command' | 'update_available' | 'ui_notify' | 'task_progress' | 'presence_hint'>
+
 type ConnectionAttempt = {
   readonly ready: Promise<boolean>
   readonly resolve: (connected: boolean) => void
   authenticated: boolean
   helloDelivered: boolean
+  tokenSaved?: Promise<void>
   transport?: DeviceTransportConnection
   authTimeout?: NodeJS.Timeout
   heartbeat?: NodeJS.Timeout
@@ -175,6 +184,15 @@ async function closeTransport(transport: DeviceTransportConnection, reason?: str
   try { await transport.close(reason) } catch { /* Transport cleanup is best effort. */ }
 }
 
+async function notify<T>(callback: ((value: T) => void | Promise<void>) | undefined, value: T): Promise<void> {
+  try { await callback?.(value) } catch { /* Observer failures leave the connection usable. */ }
+}
+
+function reconnectDelay(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback
+  return Math.max(1, Math.min(Math.trunc(value), 2_147_483_647))
+}
+
 export interface ServerOpsNodeOptions {
   readonly deviceId: string
   readonly name: string
@@ -190,6 +208,20 @@ export interface ServerOpsNodeOptions {
   readonly inspectBackupDir?: (dir: string) => Promise<BackupStatus>
   readonly onEvent?: (event: JarvisEventInput) => void | Promise<void>
   readonly now?: () => number
+  readonly onSessionTokenRotated?: (sessionToken: string) => void | Promise<void>
+  readonly autoReconnect?: { readonly enabled: boolean; readonly initialDelayMs?: number; readonly maxDelayMs?: number }
+  readonly onUpdateCommand?: (frame: Frame<'update_command'>) => void | Promise<void>
+  readonly onUpdateAvailable?: (frame: Frame<'update_available'>) => void | Promise<void>
+  readonly onUiNotify?: (frame: Frame<'ui_notify'>) => void | Promise<void>
+  readonly onTaskProgress?: (frame: Frame<'task_progress'>) => void | Promise<void>
+  readonly onPresenceHint?: (frame: Frame<'presence_hint'>) => void | Promise<void>
+}
+
+export interface ServerOpsNode extends ServerOpsNodeContract {
+  sendFrame(frame: DeviceGatewayFrame): Promise<boolean>
+  sendClientPrompt(input: FramePayload<'client_prompt'>): Promise<boolean>
+  submitCrossDeviceTask(input: FramePayload<'task_submit'>): Promise<boolean>
+  reportUpdateStatus(status: FramePayload<'update_status'>): Promise<boolean>
 }
 
 export function createServerOpsNode(options: ServerOpsNodeOptions): ServerOpsNode {
@@ -203,9 +235,15 @@ export function createServerOpsNode(options: ServerOpsNodeOptions): ServerOpsNod
   const inspectBackupDir = options.inspectBackupDir ?? (dir => defaultInspectBackupDir(dir, allowedBackupDirs))
   const now = options.now ?? Date.now
   const version = options.version ?? '1.0.0'
+  const maxReconnectDelay = reconnectDelay(options.autoReconnect?.maxDelayMs, 30_000)
+  const initialReconnectDelay = Math.min(maxReconnectDelay, reconnectDelay(options.autoReconnect?.initialDelayMs, 2_000))
   let token = options.token
+  let tokenWrites = Promise.resolve()
   let active: ConnectionAttempt | undefined
   let revoked = false
+  let wantsConnection = false
+  let reconnectTimer: NodeJS.Timeout | undefined
+  let nextReconnectDelay = initialReconnectDelay
 
   async function diskUsage(timeoutMs: number) {
     const { stdout } = await runCommand('df', ['-P', '-k'], timeoutMs)
@@ -266,18 +304,45 @@ export function createServerOpsNode(options: ServerOpsNodeOptions): ServerOpsNod
     clearInterval(attempt.heartbeat)
     attempt.resolve(false)
     if (close && attempt.transport) void closeTransport(attempt.transport, reason)
+    scheduleReconnect()
+  }
+
+  function scheduleReconnect(): void {
+    if (!options.autoReconnect?.enabled || !wantsConnection || revoked || active || reconnectTimer) return
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = undefined
+      void startConnection()
+    }, nextReconnectDelay)
+    nextReconnectDelay = Math.min(maxReconnectDelay, nextReconnectDelay * 2)
+  }
+
+  function cancelReconnect(): void {
+    clearTimeout(reconnectTimer)
+    reconnectTimer = undefined
   }
 
   function completeAuthentication(attempt: ConnectionAttempt): void {
-    if (!attempt.authenticated || !attempt.helloDelivered) return
+    if (active !== attempt || !attempt.authenticated || !attempt.helloDelivered) return
     clearTimeout(attempt.authTimeout)
-    attempt.resolve(true)
+    nextReconnectDelay = initialReconnectDelay
+    if (attempt.tokenSaved) void attempt.tokenSaved.then(() => attempt.resolve(active === attempt))
+    else attempt.resolve(true)
   }
 
-  async function send(attempt: ConnectionAttempt, frame: DeviceGatewayFrame): Promise<void> {
-    if (active !== attempt || !attempt.transport) return
-    try { await attempt.transport.send(frame) }
-    catch { endAttempt(attempt, 'device_transport_error') }
+  async function send(attempt: ConnectionAttempt, frame: DeviceGatewayFrame): Promise<boolean> {
+    if (active !== attempt || !attempt.transport) return false
+    try {
+      await attempt.transport.send(frame)
+      return true
+    } catch {
+      endAttempt(attempt, 'device_transport_error')
+      return false
+    }
+  }
+
+  async function sendFrame(frame: DeviceGatewayFrame): Promise<boolean> {
+    const attempt = active
+    return attempt?.authenticated && attempt.helloDelivered ? send(attempt, frame) : false
   }
 
   async function invoke(attempt: ConnectionAttempt, frame: Extract<DeviceGatewayFrame, { type: 'invoke_tool' }>): Promise<void> {
@@ -303,6 +368,10 @@ export function createServerOpsNode(options: ServerOpsNodeOptions): ServerOpsNod
           endAttempt(attempt, 'invalid_auth_response')
           return
         }
+        if (token !== frame.sessionToken && options.onSessionTokenRotated) {
+          tokenWrites = tokenWrites.then(() => notify(options.onSessionTokenRotated, frame.sessionToken))
+          attempt.tokenSaved = tokenWrites
+        }
         token = frame.sessionToken
         attempt.authenticated = true
         attempt.heartbeat = setInterval(() => {
@@ -313,6 +382,10 @@ export function createServerOpsNode(options: ServerOpsNodeOptions): ServerOpsNod
         break
       }
       case 'auth_error':
+        if (frame.code === 'device_revoked') {
+          revoked = true
+          token = ''
+        }
         endAttempt(attempt, 'device_authentication_rejected')
         break
       case 'revoke':
@@ -325,6 +398,21 @@ export function createServerOpsNode(options: ServerOpsNodeOptions): ServerOpsNod
         break
       case 'invoke_tool':
         if (attempt.authenticated) void invoke(attempt, frame)
+        break
+      case 'update_command':
+        if (attempt.authenticated) void notify(options.onUpdateCommand, frame)
+        break
+      case 'update_available':
+        if (attempt.authenticated) void notify(options.onUpdateAvailable, frame)
+        break
+      case 'ui_notify':
+        if (attempt.authenticated) void notify(options.onUiNotify, frame)
+        break
+      case 'task_progress':
+        if (attempt.authenticated) void notify(options.onTaskProgress, frame)
+        break
+      case 'presence_hint':
+        if (attempt.authenticated) void notify(options.onPresenceHint, frame)
         break
     }
   }
@@ -348,21 +436,34 @@ export function createServerOpsNode(options: ServerOpsNodeOptions): ServerOpsNod
     }
   }
 
+  function startConnection(): Promise<boolean> {
+    if (active) return active.ready
+    let resolve!: ConnectionAttempt['resolve']
+    const ready = new Promise<boolean>(settle => { resolve = settle })
+    const attempt: ConnectionAttempt = { ready, resolve, authenticated: false, helloDelivered: false }
+    active = attempt
+    attempt.authTimeout = setTimeout(() => endAttempt(attempt, 'device_authentication_timeout'), authTimeoutMs)
+    void openConnection(attempt)
+    return ready
+  }
+
   return {
     connect() {
       if (revoked) return Promise.resolve(false)
-      if (active) return active.ready
-      let resolve!: ConnectionAttempt['resolve']
-      const ready = new Promise<boolean>(settle => { resolve = settle })
-      const attempt: ConnectionAttempt = { ready, resolve, authenticated: false, helloDelivered: false }
-      active = attempt
-      attempt.authTimeout = setTimeout(() => endAttempt(attempt, 'device_authentication_timeout'), authTimeoutMs)
-      void openConnection(attempt)
-      return ready
+      wantsConnection = true
+      cancelReconnect()
+      return startConnection()
     },
     disconnect(reason = 'node_disconnected') {
+      wantsConnection = false
+      cancelReconnect()
+      nextReconnectDelay = initialReconnectDelay
       if (active) endAttempt(active, reason)
     },
+    sendFrame,
+    sendClientPrompt: input => sendFrame({ ...input, type: 'client_prompt' }),
+    submitCrossDeviceTask: input => sendFrame({ ...input, type: 'task_submit' }),
+    reportUpdateStatus: status => sendFrame({ ...status, type: 'update_status' }),
     getStatus() {
       return {
         deviceId,
@@ -384,6 +485,58 @@ export function createServerOpsNode(options: ServerOpsNodeOptions): ServerOpsNod
       }
       return { snapshot, alerts }
     },
+  }
+}
+
+function isInteractiveHubFrame(value: unknown): value is InteractiveHubFrame {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const fields = value as Record<string, unknown>
+  const hasText = (value: unknown) => typeof value === 'string' && value.trim().length > 0
+  const optionalText = (value: unknown) => value === undefined || typeof value === 'string'
+  const validTimestamp = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+  switch (fields.type) {
+    case 'update_command':
+    case 'update_available':
+      return hasText(fields.targetVersion) && hasText(fields.releaseId) && hasText(fields.downloadPath) &&
+        typeof fields.sha256 === 'string' && /^[a-f0-9]{64}$/iu.test(fields.sha256) &&
+        typeof fields.sizeBytes === 'number' && Number.isSafeInteger(fields.sizeBytes) && fields.sizeBytes > 0 &&
+        (fields.type === 'update_command'
+          ? hasText(fields.updateId) && hasText(fields.otaToken)
+          : fields.mandatory === undefined || typeof fields.mandatory === 'boolean')
+    case 'ui_notify':
+      return hasText(fields.notificationId) && typeof fields.title === 'string' && typeof fields.message === 'string' &&
+        ['info', 'warn', 'critical'].some(severity => severity === fields.severity) &&
+        (fields.mood === undefined || ['neutral', 'happy', 'busy', 'alert'].some(mood => mood === fields.mood)) &&
+        (fields.ttlMs === undefined || validTimestamp(fields.ttlMs))
+    case 'task_progress':
+      return hasText(fields.taskId) && typeof fields.summary === 'string' && validTimestamp(fields.updatedAt) &&
+        optionalText(fields.targetDeviceId) && optionalText(fields.sourceDeviceId) &&
+        ['queued', 'running', 'awaiting_approval', 'completed', 'failed'].some(status => status === fields.status)
+    case 'presence_hint':
+      return validTimestamp(fields.ts) && optionalText(fields.detail) &&
+        ['idle', 'listening', 'thinking', 'working', 'alert'].some(state => state === fields.state)
+    default:
+      return false
+  }
+}
+
+export function createServerOpsWsConnector(url: string): ServerOpsNodeOptions['connectTransport'] {
+  return handlers => {
+    // The shared transport owns connection lifecycle and authentication frames.
+    class ServerOpsWebSocket extends WebSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols)
+        this.addEventListener('message', event => {
+          if (typeof event.data !== 'string') return
+          let frame: unknown
+          try { frame = JSON.parse(event.data) } catch { return }
+          if (!isInteractiveHubFrame(frame)) return
+          event.stopImmediatePropagation()
+          handlers.onFrame(frame)
+        })
+      }
+    }
+    return createWsDeviceClientTransport({ url, ...handlers, WebSocketImpl: ServerOpsWebSocket })
   }
 }
 

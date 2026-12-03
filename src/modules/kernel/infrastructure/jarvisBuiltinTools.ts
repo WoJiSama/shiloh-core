@@ -1,4 +1,6 @@
 import type { KernelToolContext, KernelToolDefinition, KernelToolExecutionResult } from '../../../contracts/agentKernel.js'
+import type { DeviceNodeGateway } from '../../../contracts/deviceGateway.js'
+import type { CrossDeviceOrchestratorPort, DeviceOtaServicePort } from '../../../contracts/deviceOta.js'
 import type { CommitmentRecord, UnifiedCommitmentStatus, UnifiedScopeKey, UnifiedStoragePort } from '../../../contracts/unifiedStorage.js'
 import { computeNextRecurringSchedule } from '../../events/domain/eventPolicy.js'
 import { canScopeReadLongTermEntry, serializeUnifiedScopeKey } from '../../storage/domain/unifiedStorageDomain.js'
@@ -9,6 +11,9 @@ export interface JarvisBuiltinToolsOptions {
   readonly ownerUserId: string
   readonly timezoneOffsetHours?: () => number
   readonly webSearch?: (query: string, signal: AbortSignal) => Promise<string>
+  readonly deviceGateway?: DeviceNodeGateway
+  readonly getOtaService?: () => DeviceOtaServicePort | undefined
+  readonly getCrossDeviceOrchestrator?: () => CrossDeviceOrchestratorPort | undefined
   readonly now?: () => number
 }
 
@@ -79,7 +84,10 @@ function commitmentSummary({ id, title, kind, status, scheduleAt, cronExpr }: Co
 }
 
 export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): readonly KernelToolDefinition[] {
-  const { storage: { longTerm, commitments }, agentId, ownerUserId, timezoneOffsetHours, webSearch, now = Date.now } = options
+  const {
+    storage: { longTerm, commitments }, agentId, ownerUserId, timezoneOffsetHours, webSearch,
+    deviceGateway, getOtaService, getCrossDeviceOrchestrator, now = Date.now,
+  } = options
   const ownerTarget: UnifiedScopeKey = { agentId, trustDomain: 'owner', scopeKind: 'owner', scopeId: ownerUserId }
   const tools: KernelToolDefinition[] = [
     {
@@ -259,5 +267,112 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
       },
     })
   }
+
+  if (deviceGateway) {
+    tools.push({
+      name: 'jarvis_device_list',
+      description: 'List paired Owner devices (online and offline), versions, capabilities, and available OTA update version.',
+      parameters: objectParameters(),
+      riskTier: 'L0_READ',
+      readOnly: true,
+      async execute(_input, context) {
+        if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
+        await context.ensureCurrent()
+        const latestRelease = getOtaService?.()?.getLatestRelease() ?? null
+        const devices = (deviceGateway.listKnownDevices?.(ownerUserId)
+          ?? deviceGateway.listConnectedDevices().filter(d => d.ownerUserId === ownerUserId).map(d => ({
+            ...d, online: true, lastSeenAt: d.lastHeartbeatAt,
+          }))).map(d => ({
+          deviceId: d.deviceId,
+          name: d.name,
+          platform: d.platform,
+          version: d.version,
+          online: d.online,
+          outdated: Boolean(latestRelease && d.version !== latestRelease.version),
+          lastSeenAt: d.lastSeenAt,
+          capabilities: d.capabilities.map(c => c.name),
+        }))
+        return succeeded({
+          latestNodeVersion: latestRelease?.version ?? null,
+          devices,
+        })
+      },
+    })
+  }
+
+  if (getCrossDeviceOrchestrator) {
+    tools.push({
+      name: 'jarvis_device_dispatch_task',
+      description: 'Dispatch an Owner task to a paired target device and track its cross-device progress.',
+      parameters: objectParameters({
+        targetDeviceId: textParameter(64),
+        title: textParameter(maxTitleLength),
+        instruction: textParameter(4000),
+      }, ['targetDeviceId', 'title', 'instruction']),
+      riskTier: 'L1_SAFE_WRITE',
+      async execute(input, context) {
+        if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
+        const orchestrator = getCrossDeviceOrchestrator()
+        if (!orchestrator) return failed('Cross-device orchestrator is unavailable')
+        const targetDeviceId = readText(input.targetDeviceId, 'targetDeviceId', 64)
+        const title = readText(input.title, 'title', maxTitleLength)
+        const instruction = readText(input.instruction, 'instruction', 4000)
+        await context.ensureCurrent()
+        try {
+          const task = await orchestrator.submitTask({
+            ownerUserId,
+            sourceDeviceId: context.scope.scopeId.startsWith('device:') ? context.scope.scopeId.slice(7) : 'hub',
+            targetDeviceId,
+            title,
+            instruction,
+            now: now(),
+          })
+          return succeeded({ taskId: task.taskId, status: task.status, targetDeviceId: task.targetDeviceId, resultSummary: task.resultSummary ?? '' })
+        } catch (error) {
+          return failed(error instanceof Error ? error.message : 'Cross-device task failed')
+        }
+      },
+    })
+  }
+
+  if (getOtaService) {
+    tools.push({
+      name: 'jarvis_device_update',
+      description: 'Trigger a controlled SHA-256 verified OTA update on one or all outdated Owner devices (requires Owner L2 approval).',
+      parameters: objectParameters({
+        deviceIds: { type: 'array', items: textParameter(64), maxItems: 64 },
+        allOutdated: { type: 'boolean' },
+      }),
+      riskTier: 'L2_CONFIRM_REQUIRED',
+      reversible: true,
+      async execute(input, context) {
+        if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
+        const ota = getOtaService()
+        if (!ota) return failed('Device OTA service is unavailable')
+        const rawIds = input.deviceIds
+        const deviceIds = Array.isArray(rawIds) ? rawIds.map(id => readText(id, 'deviceId', 64)) : undefined
+        const allOutdated = typeof input.allOutdated === 'boolean' ? input.allOutdated : (!deviceIds || deviceIds.length === 0)
+        await context.ensureCurrent()
+        try {
+          const result = await ota.triggerUpdate({
+            ownerUserId,
+            ...(deviceIds?.length ? { deviceIds } : {}),
+            allOutdated,
+            confirmed: true,
+            now: now(),
+          })
+          return succeeded({
+            releaseId: result.releaseId,
+            targetVersion: result.targetVersion,
+            dispatchedCount: result.dispatched.length,
+            skipped: result.skipped,
+          })
+        } catch (error) {
+          return failed(error instanceof Error ? error.message : 'Device update failed')
+        }
+      },
+    })
+  }
+
   return tools
 }

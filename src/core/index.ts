@@ -247,3 +247,14 @@ export type {
 } from '../contracts/jarvisSettings.js'
 export { createJarvisBuiltinTools, type JarvisBuiltinToolsOptions } from '../modules/kernel/infrastructure/jarvisBuiltinTools.js'
 export { createJarvisOwnerBridge, type JarvisOwnerBridge, type JarvisOwnerBridgeOptions } from '../modules/events/infrastructure/jarvisOwnerBridge.js'
+
+// Phase 6B Persistent Device Registry, Controlled OTA Updates & Dual-Role Cross-Device Orchestration
+export type {
+  CrossDeviceOrchestratorPort, CrossDeviceTaskRecord, CrossDeviceTaskStatus, CrossDeviceTaskStore,
+  CrossDeviceTaskSubmitInput, DeviceOtaServicePort, DeviceOtaTriggerRequest, DeviceOtaTriggerResult,
+  DeviceRegistryStore, DeviceUpdateRecord, DeviceUpdateStatus, DeviceUpdateStore, NodeReleaseManifest,
+  PersistedDeviceRecord,
+} from '../contracts/deviceOta.js'
+export { createDeviceOtaService, type DeviceOtaServiceOptions } from '../modules/devices/infrastructure/deviceOtaService.js'
+export { createCrossDeviceOrchestrator, type CrossDeviceOrchestratorOptions } from '../modules/devices/infrastructure/crossDeviceOrchestrator.js'
+export { loadDeviceCredential, saveDeviceCredential } from '../modules/devices/infrastructure/deviceCredentialFile.js'

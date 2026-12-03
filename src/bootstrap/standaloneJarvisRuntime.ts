@@ -1,8 +1,10 @@
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { AgentConsoleService } from '../contracts/agentConsole.js'
 import type { AgentKernel, StreamingModelProvider } from '../contracts/agentKernel.js'
 import type { DeviceNodeGateway } from '../contracts/deviceGateway.js'
+import type { CrossDeviceOrchestratorPort, DeviceOtaServicePort } from '../contracts/deviceOta.js'
 import type { JarvisEventBus } from '../contracts/eventBus.js'
 import type { JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore } from '../contracts/jarvisSettings.js'
 import type { MobilePushProvider } from '../contracts/mobileCompanion.js'
@@ -10,7 +12,9 @@ import type { UnifiedStoragePort } from '../contracts/unifiedStorage.js'
 import type { StreamingAsrProvider, StreamingTtsProvider, VoiceSessionController } from '../contracts/voiceSession.js'
 import {
   createAgentKernel,
+  createCrossDeviceOrchestrator,
   createDeviceNodeGateway,
+  createDeviceOtaService,
   createJarvisBuiltinTools,
   createJarvisEventBus,
   createJarvisOwnerBridge,
@@ -29,10 +33,12 @@ import {
 import { createWsDeviceServer, type WsDeviceServer } from '../modules/devices/infrastructure/wsDeviceServer.js'
 import { resolveChatCompletionUrl } from '../modules/models/domain/chatCompletionUrl.js'
 import { createFileJarvisSettingsStore, DEFAULT_JARVIS_SETTINGS } from '../modules/storage/infrastructure/jarvisSettingsStore.js'
+import { openSqliteDeviceStores } from '../modules/storage/infrastructure/sqliteDeviceStore.js'
 import { createSqliteUnifiedStorage } from '../modules/storage/infrastructure/sqliteUnifiedStorage.js'
 import { createStandaloneJarvisEventStreamService } from './standaloneAgentConsoleEvents.js'
 import { createStandaloneJarvisConsoleServices } from './standaloneAgentConsoleJarvis.js'
 import { createStandalonePhase4ConsoleServices } from './standaloneAgentConsolePhase4.js'
+import { createStandalonePhase6BConsoleServices } from './standaloneAgentConsolePhase6B.js'
 import { createStandaloneJarvisSettingsServices } from './standaloneAgentConsoleSettings.js'
 
 export interface StandaloneJarvisBackendConfig {
@@ -52,6 +58,7 @@ export interface StandaloneJarvisRuntimeOptions {
   readonly sendQqOwnerText?: (text: string, signal?: AbortSignal) => Promise<boolean | void>
   readonly webSearch?: (query: string, signal: AbortSignal) => Promise<string>
   readonly wsDevicePath?: string
+  readonly nodeReleaseDir?: string
   readonly now?: () => number
 }
 
@@ -59,6 +66,8 @@ export interface StandaloneJarvisRuntime {
   readonly storage: UnifiedStoragePort
   readonly settingsStore: JarvisSettingsStore
   readonly deviceGateway: DeviceNodeGateway
+  readonly deviceOtaService: DeviceOtaServicePort & { attachHttpDownloadRoute(server: import('node:http').Server): () => void }
+  readonly crossDeviceOrchestrator: CrossDeviceOrchestratorPort
   readonly wsDeviceServer: WsDeviceServer
   readonly eventBus: JarvisEventBus
   readonly ownerBridge: JarvisOwnerBridge
@@ -91,9 +100,11 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const dbDir = path.resolve(options.dataDir)
   mkdirSync(dbDir, { recursive: true })
 
-  const storage = createSqliteUnifiedStorage({ filename: path.join(dbDir, 'jarvis-unified.sqlite'), now: now() })
+  const unifiedDbPath = path.join(dbDir, 'jarvis-unified.sqlite')
+  const storage = createSqliteUnifiedStorage({ filename: unifiedDbPath, now: now() })
+  const deviceStores = openSqliteDeviceStores({ filename: unifiedDbPath, now: now() })
   const settingsStore = createFileJarvisSettingsStore({ filePath: path.join(dbDir, 'jarvis-settings.json'), now })
-  const deviceGateway = createDeviceNodeGateway({ now })
+  const deviceGateway = createDeviceNodeGateway({ registryStore: deviceStores.registry, now })
   const wsDeviceServer = createWsDeviceServer({
     gateway: deviceGateway,
     path: options.wsDevicePath ?? '/ws/devices',
@@ -201,12 +212,26 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     },
   }
 
+  const defaultNodeReleaseDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../node-release')
+  const deviceOtaService = createDeviceOtaService({
+    releaseDir: options.nodeReleaseDir ?? defaultNodeReleaseDir,
+    gateway: deviceGateway,
+    updateStore: deviceStores.updates,
+    eventBus,
+    agentId: options.agentId,
+    now,
+  })
+  let crossDeviceOrchestratorRef: CrossDeviceOrchestratorPort | undefined
+
   const builtinTools = createJarvisBuiltinTools({
     storage,
     agentId: options.agentId,
     ownerUserId: options.ownerUserId,
     timezoneOffsetHours: () => currentSettings.quietHours.timezoneOffsetHours,
     ...(options.webSearch ? { webSearch: options.webSearch } : {}),
+    deviceGateway,
+    getOtaService: () => deviceOtaService,
+    getCrossDeviceOrchestrator: () => crossDeviceOrchestratorRef,
     now,
   })
 
@@ -230,7 +255,36 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     now,
     toolResolver: ({ scope }) => scope.trustDomain === 'owner'
       ? [...builtinTools, ...deviceGateway.projectKernelTools({ ownerUserId: options.ownerUserId, now })]
-      : builtinTools.filter(tool => tool.readOnly === true),
+      : builtinTools.filter(tool => tool.readOnly === true && !tool.name.startsWith('jarvis_device_')),
+  })
+
+  const crossDeviceOrchestrator = createCrossDeviceOrchestrator({
+    agentId: options.agentId,
+    ownerUserId: options.ownerUserId,
+    kernel,
+    gateway: deviceGateway,
+    taskStore: deviceStores.tasks,
+    eventBus,
+    now,
+  })
+  crossDeviceOrchestratorRef = crossDeviceOrchestrator
+
+  const detachInteractive = deviceGateway.onInteractiveFrame?.((device, frame) => {
+    if (frame.type === 'update_status') {
+      deviceOtaService.handleUpdateStatus(device.deviceId, frame)
+    } else if (frame.type === 'client_prompt') {
+      void crossDeviceOrchestrator.handleClientPrompt(device.deviceId, frame).catch(() => {})
+    } else if (frame.type === 'task_submit') {
+      void crossDeviceOrchestrator.submitTask({
+        ownerUserId: device.ownerUserId,
+        sourceDeviceId: device.deviceId,
+        targetDeviceId: frame.targetDeviceId,
+        title: frame.title,
+        instruction: frame.instruction,
+        taskId: frame.taskId,
+        now: now(),
+      }).catch(() => {})
+    }
   })
 
   const scheduler = createProactiveScheduler({
@@ -331,6 +385,12 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       onSaved: snapshot => { applySettings(snapshot) },
       now,
     }),
+    ...createStandalonePhase6BConsoleServices({
+      ownerUserId: options.ownerUserId,
+      otaService: deviceOtaService,
+      orchestrator: crossDeviceOrchestrator,
+      gateway: deviceGateway,
+    }),
   ]
 
   let closed = false
@@ -338,6 +398,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     storage,
     settingsStore,
     deviceGateway,
+    deviceOtaService,
+    crossDeviceOrchestrator,
     wsDeviceServer,
     eventBus,
     ownerBridge,
@@ -357,12 +419,14 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     async close() {
       if (closed) return
       closed = true
+      detachInteractive?.()
       voiceController.close()
       scheduler.stop()
       await wsDeviceServer.close()
       for (const device of deviceGateway.listConnectedDevices()) {
         deviceGateway.disconnectDevice(device.deviceId, 'host_shutdown')
       }
+      deviceStores.close()
       await storage.close()
     },
   }
