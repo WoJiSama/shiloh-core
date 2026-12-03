@@ -1,8 +1,42 @@
 import { execFileSync } from 'node:child_process'
-import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { digestFiles, filesUnder, hash, root } from './lib/build-support.mjs'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const hash = data => createHash('sha256').update(data).digest('hex')
+
+async function filesUnder(dir) {
+  const result = []
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) result.push(...await filesUnder(full))
+    else if (entry.isFile()) result.push(full)
+  }
+  return result.sort()
+}
+
+async function digestFiles(base, files) {
+  const entries = await Promise.all(files.map(async file => [
+    path.relative(base, file).replaceAll('\\', '/'),
+    hash(await readFile(file)),
+  ]))
+  return Object.fromEntries(entries.sort((a, b) => a[0].localeCompare(b[0])))
+}
+
+async function resolveCommit() {
+  try {
+    const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, shell: false, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    if (/^[0-9a-f]{40}$/iu.test(sha)) return sha
+  } catch { /* Installed release directories are not Git checkouts. */ }
+  try {
+    const manifest = JSON.parse(await readFile(path.join(root, 'release-manifest.json'), 'utf8'))
+    if (typeof manifest.commit === 'string' && manifest.commit.trim()) return manifest.commit.trim()
+  } catch { /* Fallback to unknown when no release manifest exists. */ }
+  return '0000000000000000000000000000000000000000'
+}
 
 const runners = [
   'scripts/run-server-ops-node.mjs',
@@ -26,7 +60,7 @@ async function main(args) {
 
   const outDir = path.resolve(values['out-dir'] ?? path.join(root, '.release/shiloh-node'))
   const { version } = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
-  const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, shell: false, encoding: 'utf8' }).trim()
+  const commit = await resolveCommit()
   const createdAt = Date.now()
   const releaseId = `${commit.slice(0, 12)}-${createdAt}`
   const tarballFile = `shiloh-node-${releaseId}.tar.gz`
@@ -64,6 +98,6 @@ async function main(args) {
 
 try { await main(process.argv.slice(2)) }
 catch (error) {
-  console.error(error.code === 'ENOENT' ? 'Node build output is missing. Run npm run backend:build.' : error.message)
+  console.error(error instanceof Error ? error.message : 'Node packaging failed.')
   process.exitCode = 1
 }
