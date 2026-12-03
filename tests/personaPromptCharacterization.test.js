@@ -127,8 +127,5 @@ test("漂移防护:personaGuard 坏模式表 yaml 与代码默认值一致", () 
   // 粗解析 personaGuard.badPatterns 列表(避免引入 yaml 依赖差异)
   const section = yamlText.split("personaGuard:")[1]?.split("globalStyleLearning:")[0] || ""
   const patterns = [...section.matchAll(/^\s*-\s*(.+)$/gm)].map(match => match[1].trim())
-  assert.ok(patterns.length >= DEFAULT_BAD_PATTERNS.length, "yaml 坏模式表不应少于代码默认值")
-  for (const pattern of DEFAULT_BAD_PATTERNS) {
-    assert.ok(patterns.includes(pattern), `yaml personaGuard.badPatterns 缺少代码默认项: ${pattern}`)
-  }
+  assert.deepEqual(patterns, DEFAULT_BAD_PATTERNS)
 })

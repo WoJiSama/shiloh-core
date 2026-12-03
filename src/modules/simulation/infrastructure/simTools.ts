@@ -8,6 +8,7 @@ import { acknowledgeMessages, readThroughSeq, noteModelSeen, unreadSince } from 
 import { ensureWakeable, isQqSimulationUserId, normalizeSimWakeConfig } from '../domain/simConfig.js'
 import { activeMemories, applyAffinityDelta, capMemories, defaultAffinityEntry, dueMemories, normalizeSimMemoryEntry, SIM_MEMORY_LIMIT, SIM_SELF_MEMORY_LIMIT } from '../domain/simMemory.js'
 import { MOOD_AXES, type MoodAxis } from '../domain/mood.js'
+import { isValidRhythmWindow } from '../domain/rhythm.js'
 import type { SimWaitPlan } from '../domain/waitGate.js'
 import { AbstractTool, type ReportToolFailure, type ToolExecutionFailure } from '../../toolSupport/infrastructure/AbstractTool.js'
 import { redactInternalStatusLeaks } from '../../conversation/domain/internalStatusLeak.js'
@@ -64,7 +65,7 @@ export interface SimToolContext {
   getMood?(): { summary: string } | null
   /** 情绪四轴有界更新：运行时负责半衰期投影/单步上限/回合包络并落盘 */
   updateMood?(deltas: Partial<Record<MoodAxis, number>>, reason: string): { mood: SimMoodState; applied: Partial<Record<MoodAxis, number>>; capped: boolean } | { error: string } | Promise<{ mood: SimMoodState; applied: Partial<Record<MoodAxis, number>>; capped: boolean } | { error: string }>
-  /** 自设作息（全局）：sleepFrom/sleepTo 小时，如 1-8 */
+  /** 自设本群角色作息，小时制，支持跨午夜。 */
   setRhythm?(sleepFrom: number, sleepTo: number): Promise<string>
   /** 生活线管理：follow（真实搜索定位）/list/drop */
   lifeThreadFollow?(title: string): Promise<{ ok: boolean; error?: string; title?: string }>
@@ -691,17 +692,17 @@ export function createSimTools(ctx: SimToolContext): AbstractTool[] {
     }
   }
 
-  // 自设作息：AI 给自己定睡眠窗口（全局生效，页面可改）
+  // 自设本群角色的睡眠窗口。
   class SimSetRhythmTool extends AbstractTool {
     constructor() {
       super()
       this.name = 'simSetRhythm'
-      this.description = '设置你自己的睡眠时间（几点睡到几点起）。这是你的个人作息，会在所有群生效：睡觉时你不主动说话、被@才醒且回复带困意。像真人一样有自己的生物钟，别设定得不像人（凌晨2点睡早上9点起比晚9早5更像年轻人）。设置时会立即生效。'
+      this.description = '设置你在本群的睡眠时间，立即生效。支持跨午夜，例如 23:00 睡到次日 7:00。睡眠时减少主动发言，明确的请求和任务照常处理。'
       this.parameters = {
         type: 'object',
         properties: {
-          sleepFrom: { type: 'number', description: '几点开始睡（0-23 的整数，如 1 表示凌晨1点）' },
-          sleepTo: { type: 'number', description: '几点醒来（1-24 的整数，如 8 表示早上8点）' },
+          sleepFrom: { type: 'integer', description: '几点开始睡（0-23 的整数，如 1 表示凌晨1点）' },
+          sleepTo: { type: 'integer', description: '几点醒来（0-24 的整数，0 和 24 均表示午夜。须与入睡时刻不同）' },
         },
         required: ['sleepFrom', 'sleepTo'],
         additionalProperties: false,
@@ -709,13 +710,11 @@ export function createSimTools(ctx: SimToolContext): AbstractTool[] {
     }
     async func(opts: Record<string, unknown>) {
       if (typeof ctx.setRhythm !== 'function') return 'error: 当前环境不支持自设作息'
-      const from = Math.floor(Number(opts.sleepFrom))
-      const to = Math.floor(Number(opts.sleepTo))
-      if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || from > 23 || to < 1 || to > 24 || to <= from) {
-        return 'error: sleepFrom 需要 0-23、sleepTo 需要 1-24 且必须晚于 sleepFrom（如 1→8 表示凌晨1点睡到早上8点）'
+      const rhythm = { sleepFrom: opts.sleepFrom, sleepTo: opts.sleepTo }
+      if (!isValidRhythmWindow(rhythm)) {
+        return 'error: sleepFrom 需要 0-23 的整数，sleepTo 需要 0-24 的整数。入睡和醒来的时刻须不同（0 和 24 均表示午夜）。'
       }
-      const msg = await ctx.setRhythm(from, to)
-      return msg
+      return ctx.setRhythm(rhythm.sleepFrom, rhythm.sleepTo)
     }
   }
 

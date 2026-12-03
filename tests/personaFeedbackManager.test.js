@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { PersonaFeedbackManager, DEFAULT_BAD_PATTERNS, IDENTITY_DEFLECTION_POOL } from '../domains/memory/PersonaFeedbackManager.js'
+import { PersonaFeedbackManager, DEFAULT_BAD_PATTERNS } from '../domains/memory/PersonaFeedbackManager.js'
 import { createOutputGuardPipeline } from '../dist/backend/modules/conversation/application/outputGuardPipeline.js'
 import { buildTurnInteractionContext } from '../dist/backend/modules/conversation/domain/turnInteractionContext.js'
 import fs from 'node:fs'
@@ -142,10 +142,8 @@ test('handles hard denial variants only for bot identity challenges', () => {
   const manager = new PersonaFeedbackManager({ logger: null })
   const context = { userText: '希洛你不会是 AI 吧', botNames: ['希洛'] }
 
-  // 整条只剩否认 → 从轮换池取一句，且不含否认措辞
   const collapsed = manager.guardReply('我才不是AI呢，真人一个。', { enabled: true }, context)
-  assert.ok(IDENTITY_DEFLECTION_POOL.some(line => collapsed === `${line}。`), `unexpected: ${collapsed}`)
-  assert.doesNotMatch(collapsed, /不是|活人|真人|扣帽子/)
+  assert.equal(collapsed, '我是机器人。')
 
   // 部分否认 → 只删否认片段，保留其余自然内容
   assert.equal(
@@ -154,14 +152,13 @@ test('handles hard denial variants only for bot identity challenges', () => {
   )
 })
 
-test('collapses to rotated deflections instead of one fixed line', () => {
+test('answers directly when removing a denial leaves only filler', () => {
   const manager = new PersonaFeedbackManager({ logger: null })
   const context = { userText: '你是机器人吗', botNames: ['希洛'] }
 
-  const replies = Array.from({ length: IDENTITY_DEFLECTION_POOL.length }, () =>
-    manager.guardReply('我才不是机器人！', { enabled: true }, context)
-  )
-  assert.equal(new Set(replies).size, replies.length, '连续多次被问不应重复同一句')
+  for (const text of ['我才不是机器人！', '嗯，我不是机器人啦……', '活人一个。', '我不是机器人啦💗']) {
+    assert.equal(manager.guardReply(text, { enabled: true }, context), '我是机器人。')
+  }
 })
 
 test('strips canned marker phrase regurgitated from history', () => {
@@ -192,7 +189,7 @@ test('deescalates replies when the user criticizes the tone', () => {
 
   assert.equal(
     manager.guardReply('嘿嘿，别气嘛…我那不也是一时嘴快嘛😋', { enabled: true }, context),
-    '你说得对，刚才那几句有点顶着你说了，听着确实不舒服。我收一下。'
+    '嘿嘿，别气嘛…我那不也是一时嘴快嘛'
   )
   assert.equal(
     manager.guardReply('你说得对，刚才语气没收住，听着确实不舒服。我改。❤', { enabled: true }, context),

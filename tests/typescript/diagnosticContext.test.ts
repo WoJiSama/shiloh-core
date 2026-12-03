@@ -474,6 +474,34 @@ test('unrelated chat does not keep injecting an old incident', () => {
   }
 })
 
+test('everyday troubleshooting words and weather readings do not activate device diagnostics', () => {
+  for (const rawUserText of [
+    '作业没写完怎么办？',
+    '这段剧情怎么处理？',
+    '明天博物馆能开吗？',
+    '今天温度30℃能穿短袖吗？',
+    '我该怎么检查作文的错别字？',
+  ]) {
+    assert.equal(buildDiagnosticContext({rawUserText, speakerId}), undefined, rawUserText)
+    assert.equal(buildDiagnosticContext({rawUserText, speakerId, history}), undefined, rawUserText)
+  }
+})
+
+test('weather readings in history are excluded from hardware temperature evidence', () => {
+  const context = buildDiagnosticContext({rawUserText: 'CPU现在温度82℃，怎么排查？', speakerId, history: [
+    ...history, {role: 'user', userId: speakerId, text: '今天温度30℃能穿短袖吗？'}
+  ]})!
+  assert.deepEqual(context.evidenceAssessment?.temperature?.readings, ['92℃', '82℃'])
+})
+
+test('electrical symptoms and hardware model numbers can identify device troubleshooting', () => {
+  const electrical = buildDiagnosticContext({rawUserText: '刚才有电火花，还能继续用吗？', speakerId})!
+  assert.deepEqual(electrical.incident.signals, ['electrical_fault'])
+  assert.deepEqual(electrical.allowedChecks, ['static_observation'])
+  const thermal = buildDiagnosticContext({rawUserText: 'i7-13700K满载92℃，温度正常吗？', speakerId})!
+  assert.equal(thermal.evidenceAssessment?.temperature?.componentModel, 'i7-13700K')
+})
+
 test('short follow-ups keep unresolved diagnostic prerequisites without inventing execution', () => {
   for (const rawUserText of ['下一步呢？', '那我现在该怎么做？', '能试试了吗？', '然后呢？', '那现在怎么办？', '我现在应该做什么？']) {
     const context = buildDiagnosticContext({rawUserText, speakerId, history})!

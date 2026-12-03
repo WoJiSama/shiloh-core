@@ -82,7 +82,7 @@ const identifier = (value: unknown): value is string => isPlatformIdentifier(val
 const time = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15
 const hashed = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value)
 const sizeOf = (row: RecordRow) => Buffer.byteLength(JSON.stringify(row))
-const ignored = new Set(['希洛', '一下', '哪里', '在哪', '什么', '怎么', '如何', '请问', '帮我', '给我', '这个', '那个', '上次', '之前', '现在', '今天', '链接', '网址', '网页', '网站', '页面', 'the', 'https', 'http', 'www', 'html'])
+const ignored = new Set(['一下', '哪里', '在哪', '什么', '怎么', '如何', '请问', '帮我', '给我', '这个', '那个', '上次', '之前', '现在', '今天', '链接', '网址', '网页', '网站', '页面', 'the', 'https', 'http', 'www', 'html'])
 const currentWords = ['现在', '目前', '今天', '最新', '重查', '重新查', '重新读', '再查一遍', '有没有改', '有没有变', '有更新吗']
 
 function keywords(text: string): Set<string> {

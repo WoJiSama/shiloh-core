@@ -1,7 +1,6 @@
 export interface PersonaReplyGuardContext { userText?: string; botNames?: string[]; onPatternHit?(pattern: string): void }
 type Context = PersonaReplyGuardContext
 
-/** One owner per host/tool keeps identity deflection rotation without filesystem state. */
 export function createPersonaReplyGuard(ports: { isToneCorrectionMessage(text: string | undefined): boolean }) {
 const { isToneCorrectionMessage } = ports
 // 代码侧兜底坏模式表;config_default/message.yaml 的 personaGuard.badPatterns
@@ -13,19 +12,17 @@ const DEFAULT_BAD_PATTERNS = [
   "扯远了",
   "作为AI",
   "作为一个AI",
-  "我是AI",
-  "我是一个AI",
-  "很抱歉",
   "抱歉，我不能",
   "我无法满足",
   "我不能满足",
   "我不能帮你",
   "无法协助"
 ]
-// 旧配置仍可能带着这些条目；删除否定片段会把能力边界改成承诺。
-const LEGACY_REFUSAL_PATTERNS = new Set(["抱歉，我不能", "我无法满足", "我不能满足", "我不能帮你", "无法协助"])
+// 旧配置中的这些条目会删掉身份说明、道歉或能力边界。
+const LEGACY_BAD_PATTERNS = new Set(["我是AI", "我是一个AI", "很抱歉", "抱歉，我不能", "我无法满足", "我不能满足", "我不能帮你", "无法协助"])
+const CUSTOMER_TONE_PREFIX_RE = /(?<=^|[。！？!?\n])[ \t]*作为(?:一个)?(?:AI|人工智能|机器人|语言模型|助手)[，,、][ \t]*/gi
 
-const HARD_BOT_IDENTITY_DENIAL_RE = /(?:^|[，,。.!！?？；;\s])(?:(?:我)?(?:才|又|可|真)?(?:不是|不是什么)|我怎么可能是|谁是|哪是|哪有什么).{0,10}(?:机器人|AI|人工智能|bot)(?:啦|啊|呀|诶|哦|嘛|呢)?/gi
+const HARD_BOT_IDENTITY_DENIAL_RE = /(?:^|[，,。.!！?？；;\s])(?:(?:我)?(?:才|又|可|真)?(?:不是|不是什么)|我怎么可能是|谁是|哪是|哪有什么)[^，,。.!！?？；;\n]{0,10}(?:机器人|AI\b|人工智能|bot\b)(?:啦|啊|呀|诶|哦|嘛|呢)?/gi
 const HARD_HUMAN_IDENTITY_CLAIM_RE = /(?:我(?:可|就|当然)?是(?:个)?)?(?:活人|真人)(?:一个|一枚|本人)(?:啦|啊|呀|诶|哦|嘛|呢)?[😂🤣😅]*/g
 const FIRST_PERSON_HUMAN_CLAIM_RE = /我(?:可|就|当然)?是(?:个)?(?:活人|真人)(?:啦|啊|呀|诶|哦|嘛|呢)?/g
 // 模型可能从聊天历史里复读出旧版固定句式；被问身份时一并清掉，避免永远同一句
@@ -45,53 +42,29 @@ function looksLikeBotIdentityChallenge(text = "", { botNames = [] }: { botNames?
     new RegExp(`(?:${identity}).{0,8}(?:味|感).{0,8}(?:重|浓|足)|(?:${target}).{0,12}(?:${identity})(?:味|感)`, "i").test(content)
 }
 
-// 整条回复删掉否认后只剩语气词时，轮换取一句"轻巧带过、不硬辩"的话。
-// 轮换（而非固定单句）保证连续多次被问也不会重复。
-const IDENTITY_DEFLECTION_POOL = [
-  "欸，怎么突然开始审我啦",
-  "哈哈，被你这么一问我还真愣了一下",
-  "你说是就是啦，聊天嘛",
-  "打住打住，换个话题聊",
-  "嗯？突然这么认真，搞得我怪紧张的",
-  "这个问题先欠着，你猜猜看嘛"
-]
-
-let identityDeflectionCursor = 0
-
-function nextIdentityDeflection() {
-  const line = IDENTITY_DEFLECTION_POOL[identityDeflectionCursor]
-  identityDeflectionCursor = (identityDeflectionCursor + 1) % IDENTITY_DEFLECTION_POOL.length
-  return `${line}。`
-}
+// 兼容旧 PersonaFeedbackManager 的导出。
+const IDENTITY_DEFLECTION_POOL: readonly string[] = []
 
 const LEAD_NOISE_RE = /^[，,。.!！?？；;、~～\s…😂🤣😅😋❤]+/u
 
 function isFillerOnlyText(text = "") {
   const stripped = String(text || "")
     .replace(/(?:哈+|嘻+|嘿+|呵+|嗯+|哼+|啊+|呀+|哦+|噢+|额+|呃+|欸+|诶+|emm+)+/gi, "")
-    .replace(/[，,。.!！?？；;、~～\s…😂🤣😅😋❤]+/gu, "")
-  return stripped.length < 2
+    .replace(/[，,。.!！?？；;、~～\s…\p{Extended_Pictographic}\uFE0E\uFE0F]+/gu, "")
+  return stripped.length === 0
 }
 
 function softenIdentityDenial(text = "", context: Context = {}) {
-  let output = String(text || "")
+  const output = String(text || "")
   if (!looksLikeBotIdentityChallenge(context.userText, context)) return output
-  if (!HARD_BOT_IDENTITY_DENIAL_RE.test(output) &&
-    !HARD_HUMAN_IDENTITY_CLAIM_RE.test(output) &&
-    !FIRST_PERSON_HUMAN_CLAIM_RE.test(output) &&
-    !CANNED_IDENTITY_MARKER_RE.test(output)) return output
-
-  HARD_BOT_IDENTITY_DENIAL_RE.lastIndex = 0
-  HARD_HUMAN_IDENTITY_CLAIM_RE.lastIndex = 0
-  FIRST_PERSON_HUMAN_CLAIM_RE.lastIndex = 0
-  CANNED_IDENTITY_MARKER_RE.lastIndex = 0
-  output = output
-    // 只删"硬否认/活人宣称/旧固定句"片段，其余自然内容原样保留——
-    // 回复的多样性来自模型本身，而不是这里再塞一句固定话术
+  const stripped = output
     .replace(HARD_BOT_IDENTITY_DENIAL_RE, " ")
     .replace(HARD_HUMAN_IDENTITY_CLAIM_RE, " ")
     .replace(FIRST_PERSON_HUMAN_CLAIM_RE, " ")
     .replace(CANNED_IDENTITY_MARKER_RE, " ")
+  if (stripped === output) return output
+
+  const cleaned = stripped
     .replace(/([，,、;；])[，,、;；\s]*([。.!！?？…])/g, "$2")
     .replace(/[，,、;；]{2,}/g, "，")
     .replace(/[ \t]{2,}/g, " ")
@@ -99,23 +72,12 @@ function softenIdentityDenial(text = "", context: Context = {}) {
     .replace(/[，,、;；~～\s]+$/g, "")
     .trim()
 
-  if (output && !isFillerOnlyText(output)) return output
-  return nextIdentityDeflection()
+  return isFillerOnlyText(cleaned) ? "我是机器人。" : cleaned
 }
 
 function deescalateToneCorrection(text = "", context: Context = {}) {
-  if (!isToneCorrectionMessage(context.userText)) return String(text || "")
-
-  const cleaned = String(text || "")
-    .replace(/[😋❤♥💗💕💞😘🥰]+/gu, "")
-    .replace(/[ \t]{2,}/g, " ")
-    .trim()
-  const sincerelyAcknowledges = /(?:你说得对|你说的对|确实|刚才).{0,30}(?:不对|过了|不舒服|顶着|收一下|改|注意)/.test(cleaned) ||
-    /(?:我收一下|我改|我注意|不该这样|听着确实不舒服)/.test(cleaned)
-  const keepsProvoking = /(?:你别教我做事|别气嘛|不跟你犟|你舍得嘛|凭啥|想得美|自己来|我又不是你保姆|你少来|嘿嘿|嘴快|急什么|开不起玩笑)/.test(cleaned)
-
-  if (sincerelyAcknowledges && !keepsProvoking) return cleaned
-  return "你说得对，刚才那几句有点顶着你说了，听着确实不舒服。我收一下。"
+  const output = String(text || "")
+  return isToneCorrectionMessage(context.userText) ? output.replace(/[😋❤♥💗💕💞😘🥰][\uFE0E\uFE0F]?/gu, "").trim() : output
 }
 
 function removeUnpromptedIntimacy(text = "", context: Context = {}) {
@@ -174,12 +136,8 @@ function guardReply(text = "", config: Record<string, unknown> = {}, context: Co
 
     if (guard.stripCustomerTone) {
       output = output
-        .replace(/作为(?:一个)?(?:AI|人工智能|机器人|助手)[，,、\s]*/gi, "")
-        .replace(/很抱歉[，,、\s]*/g, "")
-        .replace(/抱歉[，,、\s]*/g, "")
-        .replace(/请您/g, "你")
-        .replace(/建议您/g, "可以")
-        .replace(/希望(?:以上|这些|这).*?(?:帮到你|有帮助)[。.!！]*/g, "")
+        .replace(CUSTOMER_TONE_PREFIX_RE, "")
+        .replace(/(?<=^|[。！？!?\n])[ \t]*希望(?:以上|这些)(?:的)?(?:内容|信息|建议|回答)?(?:能(?:够)?帮到你|对你有帮助|有帮助)(?:[。！？!?]+|(?=$|\n))/g, "")
         .trim()
     }
 
@@ -189,7 +147,7 @@ function guardReply(text = "", config: Record<string, unknown> = {}, context: Co
 
     for (const pattern of guard.badPatterns) {
       const needle = String(pattern || "").trim()
-      if (!needle || LEGACY_REFUSAL_PATTERNS.has(needle)) continue
+      if (!needle || LEGACY_BAD_PATTERNS.has(needle) || needle === "作为AI" || needle === "作为一个AI") continue
       if (output.includes(needle)) {
         output = output.split(needle).join("")
         // 可选命中回调:输出守卫管线用它做逐模式触发统计,作为规则退役依据;不传则零开销

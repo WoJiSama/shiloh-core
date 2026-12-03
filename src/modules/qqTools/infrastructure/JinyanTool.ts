@@ -143,6 +143,9 @@ class JinyanTool extends AbstractTool {
       return '该群员不是群主或管理员，无权命令我执行禁言操作';
     }
 
+    const targets = (typeof target === 'string' ? [target] : target ?? []).filter(value => value.trim());
+    if (!random && !targets.length) return 'error: 请指定要禁言或解禁的目标用户（target）';
+
     try {
       const scope = captureQqToolScope(e);
       const bot = requireQqToolBot(scope, ports);
@@ -171,12 +174,11 @@ class JinyanTool extends AbstractTool {
       }
 
       // 处理随机操作
-      if (!target || random) {
+      if (random) {
         return await this.handleRandomOperation(e, group, members, muteTime, scope, bot);
       }
 
       // 处理指定目标操作
-      const targets = Array.isArray(target) ? target : [target];
       const results = await this.handleBatchOperation(targets, group, members, muteTime, scope, bot);
 
       // 统计成功和失败数量

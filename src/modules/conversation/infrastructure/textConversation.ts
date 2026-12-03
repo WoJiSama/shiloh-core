@@ -32,7 +32,7 @@ import { buildTurnInteractionContext } from '../domain/turnInteractionContext.js
 import { createPersonaSnapshot } from './personaSnapshot.js'
 import type { createGroupTextTools, GroupTextToolName } from './groupTextTools.js'
 import { groupTextScopedToolNames, groupTextInteractionToolNames, groupTextQqActionToolNames } from './groupTextTools.js'
-import { isToolActionDenied } from '../domain/toolActionPolicy.js'
+import { hasReminderActionIntent, isToolActionDenied } from '../domain/toolActionPolicy.js'
 import type { AgentDiagnostics } from '../../runtime/infrastructure/agentDiagnostics.js'
 import { generateAgentFailureNotice } from './agentFailureNotice.js'
 import { agentTextToolPorts, type AgentTextToolContext, type AgentTextToolPorts } from './agentTextRegistryTools.js'
@@ -694,7 +694,11 @@ export function createTextConversation(ports: {
     if (!sanitized) return
     const interactionContext = buildTurnInteractionContext({ rawUserText: user, addressee: {targetKind: 'bot'} })
     const candidate = toolReply !== undefined ? sanitized : enforcePersonaToneBoundary(sanitized, { interactionContext })
-    const grounded = toolReply !== undefined ? candidate : (await groundFinalReply({ candidate, context: interactionContext })).text
+    const hasActionContext = usedHistory || usedScoped || usedRegistry || interactionContext.actionFacts ||
+      interactionContext.kind === 'delivery' || hasReminderActionIntent(user)
+    const grounded = toolReply === undefined && hasActionContext
+      ? (await groundFinalReply({ candidate, context: interactionContext })).text
+      : candidate
     const text = safeTruncateUnicode(sanitizeFinalReplyText(grounded, { aiFlavorPhrases }), maxMessageLength)
     if (!text) return
 
@@ -731,9 +735,10 @@ export function createTextConversation(ports: {
       personaVersion: snapshot.personaVersion,
       personMemoryInvalidatedAt: invalidatedAt,
       ...(historyPeerId === undefined ? {} : { privatePeerId: historyPeerId }),
-      turns: mergedSources.length || groupMemory || semantic?.text || topic || cognition?.text || usedHistory || usedScoped ? [] : [...turns, { user: toolReply === undefined ? user : '', reply: toolReply ===undefined ? text : '',
+      // These replies can depend on revocable sources. Keep the previous validated turns.
+      turns: (mergedSources.length || groupMemory || resultHasRevocableContext || usedHistory || usedScoped ? turns : [...turns, { user: toolReply === undefined ? user : '', reply: toolReply === undefined ? text : '',
         ...(toolReply === undefined ? { messageId } : {}),
-        ...(!isPrivateChat ? {speakerId: incoming.sender.id, replyId: receipt.messageId} : {}) }].slice(-maxHistoryTurns),
+        ...(!isPrivateChat ? {speakerId: incoming.sender.id, replyId: receipt.messageId} : {}) }]).slice(-maxHistoryTurns),
     }) } catch (error) { log('runtime', 'text_save_history', 'failed', 'post_send_record_failed', error) }
     // Preserve sent history before admission failure retains the inbox source.
     // Privacy and source revocations return normally instead of requesting a retry.

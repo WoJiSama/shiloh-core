@@ -129,7 +129,7 @@ test('split text segments cannot bypass outgoing phrase policy or tool-argument 
   const run = await fixture(t, async context => {
     const fragmentedWord = [{ parts: [{ kind: 'text', text: 'Mod' }, { kind: 'text', text: 'rinth' }] }]
     assert.deepEqual(await context.sendBundle(fragmentedWord), { state: 'failed', code: 'forbidden_text' })
-    const fragmentedArguments = [{ parts: [{ kind: 'text', text: '{"query":' }, { kind: 'text', text: '"x","limit":5}' }] }]
+    const fragmentedArguments = [{ parts: [{ kind: 'text', text: '{"replyToSeq":' }, { kind: 'text', text: '42,"atUserIds":["123"]}' }] }]
     await assert.rejects(context.sendBundle(fragmentedArguments), /参数/u)
   }, { forbidden: true })
   await run.emit()

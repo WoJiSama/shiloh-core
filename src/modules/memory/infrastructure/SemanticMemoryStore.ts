@@ -104,6 +104,13 @@ function decodeVector(base64:unknown, dimension:number) {
 
 const GROUP_STATE_LRU_LIMIT = 32
 
+export function normalizeSemanticMemoryGroupId(groupId:unknown) {
+  const id = typeof groupId === "number" && Number.isSafeInteger(groupId) ? String(groupId) : groupId
+  if (typeof id !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(id) || id === "." || id.includes("..")) return null
+  if (path.sep === "\\" && /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(id)) return null
+  return id
+}
+
 const DEFAULT_EVOLUTION = {
   enabled: true,
   halfLifeDays: 7,
@@ -160,8 +167,25 @@ export class SemanticMemoryStore {
     return path.join(this.baseDir, "group")
   }
 
-  groupFile(groupId:string) {
-    return path.join(this.groupDir(), `${groupId}.ndjson`)
+  groupFile(groupId:string|number) {
+    const id = normalizeSemanticMemoryGroupId(groupId)
+    if (!id) throw new Error("无效的 group 参数")
+    // Windows treats colons in filenames as alternate data stream separators.
+    const fileId = path.sep === "\\" ? encodeURIComponent(id) : id
+    return path.join(this.groupDir(), `${fileId}.ndjson`)
+  }
+
+  private listGroupIds() {
+    const groupIds = []
+    try {
+      for (const entry of fs.readdirSync(this.groupDir(), { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith(".ndjson")) continue
+        const fileId = entry.name.slice(0, -".ndjson".length)
+        const groupId = path.sep === "\\" ? fileId.replace(/%3A/g, ":") : fileId
+        if (normalizeSemanticMemoryGroupId(groupId)) groupIds.push(groupId)
+      }
+    } catch {}
+    return groupIds
   }
 
   /** Manual forgetting survives reindexing and process restarts. */
@@ -399,14 +423,7 @@ export class SemanticMemoryStore {
   // 记忆演化启用时,强度衰减到冻结阈值以下的分块一并遗忘(半衰期模型代替硬保留期)。
   async sweepAll() {
     if(this.disposed)return {groups:0,compactedGroups:0,droppedChunks:0,frozenChunks:0}
-    const groupIds = []
-    try {
-      for (const entry of fs.readdirSync(this.groupDir(), { withFileTypes: true })) {
-        if (entry.isFile() && entry.name.endsWith(".ndjson")) groupIds.push(entry.name.replace(/\.ndjson$/, ""))
-      }
-    } catch {
-      return { groups: 0, compactedGroups: 0, droppedChunks: 0, frozenChunks: 0 }
-    }
+    const groupIds = this.listGroupIds()
     const now = Date.now()
     const evolutionOn = this.evolution.enabled && this.evolution.freezeThreshold > 0
     let compactedGroups = 0
@@ -518,13 +535,8 @@ export class SemanticMemoryStore {
   }
 
   stats() {
-    const groupIds = []
+    const groupIds = this.listGroupIds()
     let chunkCount = 0
-    try {
-      for (const entry of fs.readdirSync(this.groupDir(), { withFileTypes: true })) {
-        if (entry.isFile() && entry.name.endsWith(".ndjson")) groupIds.push(entry.name.replace(/\.ndjson$/, ""))
-      }
-    } catch {}
     for (const groupId of groupIds) chunkCount += this.loadGroup(groupId).chunks.size
     const loaded = [...this.groups.values()].map(state => ({
       groupId: state.groupId,

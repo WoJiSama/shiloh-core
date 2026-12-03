@@ -2,6 +2,12 @@
 
 export interface RhythmWindow { sleepFrom: number; sleepTo: number }
 
+export function isValidRhythmWindow(rhythm: { sleepFrom: unknown; sleepTo: unknown }): rhythm is RhythmWindow {
+  const { sleepFrom, sleepTo } = rhythm
+  return typeof sleepFrom === 'number' && Number.isInteger(sleepFrom) && sleepFrom >= 0 && sleepFrom < 24 &&
+    typeof sleepTo === 'number' && Number.isInteger(sleepTo) && sleepTo >= 0 && sleepTo <= 24 && sleepTo % 24 !== sleepFrom
+}
+
 /** 当前是否在睡眠窗口（小时，支持跨午夜：from 23 to 7） */
 export function isSleeping(hour: number, rhythm: RhythmWindow): boolean {
   if (rhythm.sleepFrom < rhythm.sleepTo) return hour >= rhythm.sleepFrom && hour < rhythm.sleepTo
@@ -19,10 +25,10 @@ export function activityFactor(hour: number): number {
   return 0.7 // 23-1 收尾时段
 }
 
-/** 深夜被强行唤醒（@）时的语气提示；白天返回空 */
+/** 睡眠时间内的语气提示。 */
 export function sleepinessNote(hour: number, rhythm: RhythmWindow): string {
   return isSleeping(hour, rhythm)
-    ? `（现在是你的睡眠时间（${rhythm.sleepFrom}:00-${rhythm.sleepTo}:00），你被点名吵醒了——可以回应，但带点困意：话更短、反应更慢，困了就直说想睡）`
+    ? `（现在是你的睡眠时间（${rhythm.sleepFrom}:00-${rhythm.sleepTo}:00）。闲聊时语气可以轻松安静些。遇到明确的问题、请求或任务，照常清楚回答、可靠处理。无需装困，也不要因作息推托。）`
     : ''
 }
 

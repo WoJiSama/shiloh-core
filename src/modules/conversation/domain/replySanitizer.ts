@@ -2,63 +2,69 @@
 // [tool_code]/print(...)/JSON 片段,这组函数负责识别并剥出其中真正要发给用户的文本。
 import { PSEUDO_TOOL_MARKER_SET, PSEUDO_TOOL_TEXT_KEYS, isPseudoToolMarker } from "./messageIntent.js"
 import { ThinkingProcessor } from "../../models/domain/thinkingProcessor.js"
-import { redactInternalStatusLeaks } from "./internalStatusLeak.js"
+import { detectInternalStatusLeaks, redactInternalStatusLeaks } from "./internalStatusLeak.js"
 
 const CHAT_LOG_TIME_PREFIX_RE = /^[\[【]\s*(?:\d{4}-\d{2}-\d{2}\s+)?\d{1,2}:\d{2}(?::\d{2})?\s*[\]】]\s*/
 const CHAT_LOG_SPEAKER_PREFIX_RE = /^.{1,80}?\((?:QQ号|qq号|QQ|qq)[:：]\s*\d{4,12}\)\s*(?:\[[^\]\n]{1,40}\]\s*)*[:：]\s*(?:在群里说[:：]\s*)?/i
 const CHAT_LOG_SPEAKER_WITH_TIME_RE = /^(?:\d{4}-\d{2}-\d{2}\s+)?\d{1,2}:\d{2}(?::\d{2})?\s+.{1,80}?\((?:QQ号|qq号|QQ|qq)[:：]\s*\d{4,12}\)\s*(?:\[[^\]\n]{1,40}\]\s*)*[:：]\s*(?:在群里说[:：]\s*)?/i
+const CQ_MARKUP_RE = /\[CQ:[^\]]+\]/gi
+const CODE_BLOCK_RE = /^(?<opening>[ \t]{0,3}(?<fence>(?<marker>`|~)\k<marker>{2,})[^\n]*\n)(?<body>[\s\S]*?)(?<closing>^[ \t]{0,3}\k<fence>\k<marker>*[ \t]*(?=\r?$)|(?![\s\S]))/gm
+
+function mapReplySections(text: string, prose: (text: string) => string,
+  code: (opening: string, body: string, closing: string) => string = (opening, body, closing) => opening + body + closing): string {
+  function mapProseSection(section: string): string {
+    const trimmed = section.trim()
+    if (!trimmed) return section
+    const start = section.indexOf(trimmed)
+    return section.slice(0, start) + prose(trimmed) + section.slice(start + trimmed.length)
+  }
+
+  let start = 0
+  let output = ""
+  for (const block of text.matchAll(CODE_BLOCK_RE)) {
+    const { opening, body, closing } = block.groups!
+    output += mapProseSection(text.slice(start, block.index)) + code(opening!, body!, closing!)
+    start = block.index + block[0].length
+  }
+  return output + mapProseSection(text.slice(start))
+}
 
 /**
  * 工具参数形状识别（唯一权威实现；仿真侧 paramTolerance 由此再导出）：
  * 模型想要一个当前回合不存在的工具时，会把该工具的参数 JSON 当正文/聊天内容发出
  * （实测案例：sendLocalEmojiTool 的 tags/useCases/leadText/followUpText 整包外发）。
- * 命中词表 ≥2 键（或 ≥1 键且总键数 ≥3）判定为工具参数。
+ * 用工具专用字段和已知参数组合识别；通用 JSON 字段不计入命中。
  */
 const TOOL_ARG_VOCAB = new Set([
-  'tags', 'useCases', 'leadText', 'followUpText', 'query', 'messages', 'purpose', 'quietMs', 'timeoutMs',
-  'minNewMessages', 'minQuietAfterNewMs', 'throughSeq', 'action', 'kind', 'content', 'dueInMinutes', 'aboutUser',
-  'id', 'delta', 'reason', 'userId', 'mode', 'sleepMinutes', 'keywords', 'speakerIds', 'probability', 'atMention',
-  'nameMention', 'question', 'anyMessage', 'poke', 'replyToSeq', 'atUserIds', 'limit', 'afterSeq', 'offset', 'seq',
-  'config', 'triggers', 'batchWindowMs', 'steps', 'images', 'prompt', 'replyToMessageId',
+  'useCases', 'leadText', 'followUpText', 'quietMs', 'minNewMessages', 'minQuietAfterNewMs', 'batchWindowMs',
+  'throughSeq', 'afterSeq', 'replyToSeq', 'replyToMessageId', 'atUserIds', 'dueInMinutes', 'aboutUser',
+  'sourceSeq', 'sourceQuote', 'sleepMinutes', 'speakerIds', 'atMention', 'nameMention', 'anyMessage',
 ])
 
 /**
  * AI 味短语黑名单（借鉴 qq-bridge 人格卡"出现即失败"词表，落到出站确定性过滤）：
- * 客服腔整句删除；句首论述标记（首先/其次/综上）剥掉标记保留正文。
- * persona.blacklist 的自定义词句同样整句删除（出站时由调用方合并传入）。
+ * 仅清理独立的套话和身份套话前缀；自定义黑名单由调用方传入。
  */
 const AI_FLAVOR_SENTENCE_RES: RegExp[] = [
-  /(?:希望|希望这些)(?:这个)?(?:回答|内容|信息|整理)[^\n。！？!?]{0,12}(?:对你有帮助|对你有用|能帮到你|有所帮助)[。！？!?~～]*/g,
-  /(?:还)?有(?:什么|任何)(?:可以|需要|随时)(?:帮(?:您|你)|帮忙|找我|吩咐)[。！？!?~～吗呀呢]*/g,
-  /(?:作为)(?:一个)?(?:AI|人工智能|语言模型|助手)[，,。！？!?]?[^\n。！？!?]{0,30}[。！？!?]?/g,
-  /这(?:真|是)?(?:个)?(?:好|不错的)问题[，,。！？!?][^\n。！？!?]{0,20}[。！？!?]?/g,
-  /我(?:很)?理解(?:你|您)的(?:感受|心情)[，,。！？!?][^\n。！？!?]{0,20}[。！？!?]?/g,
-  /(?:综上(?:所述)?|总而言之)[，,：:]?/g,
-  /值得(?:注意的是|注意的是)[，,：:]/g,
-  /(?:随时|欢迎)(?:找我|联系我|问我)[。！？!?~～]*/g,
-]
-
-const AI_FLAVOR_LINE_START_RES: RegExp[] = [
-  // 行首或句末标点之后的论述标记（带分隔符才算，"最后一次机会"这类正常用语不受影响）
-  /(?<=[。！？!?\n]|^)\s*(?:首先|其次|再次|最后|然后|接下来)[，,、：:]+/gm,
+  /(?<=^|[。！？!?\n])[ \t]*希望(?:这个|这些|以上)?(?:回答|内容|信息|整理)(?:能(?:够)?)?(?:对(?:你|您)有帮助|对你有用|帮到(?:你|您)|有所帮助)(?:[。！？!?~～]+|(?=$|\n))/g,
+  /(?<=^|[。！？!?\n])[ \t]*(?:还)?有(?:什么|任何)(?:可以|需要)(?:我)?(?:帮(?:您|你)|帮忙)[吗呀呢]?(?:[。！？!?~～]+|(?=$|\n))/g,
+  /(?<=^|[。！？!?\n])[ \t]*作为(?:一个)?(?:AI|人工智能|语言模型|助手)[，,、][ \t]*/gi,
+  /(?<=^|[。！？!?\n])[ \t]*这(?:真是|是)?(?:一?个)?(?:好|不错的)问题(?:[。！？!?~～]+|(?=$|\n))/g,
+  /(?<=^|[。！？!?\n])[ \t]*我很理解您的感受(?:[。！？!?~～]+|(?=$|\n))/g,
 ]
 
 export function stripAIFlavorPhrases(text = "", extraPhrases: string[] = []): string {
-  let output = String(text || "")
-  for (const re of AI_FLAVOR_SENTENCE_RES) {
-    re.lastIndex = 0
-    output = output.replace(re, "")
-  }
-  for (const re of AI_FLAVOR_LINE_START_RES) {
-    re.lastIndex = 0
-    output = output.replace(re, "")
-  }
+  let output = mapReplySections(String(text || ""), prose => {
+    let output = prose
+    for (const re of AI_FLAVOR_SENTENCE_RES) output = output.replace(re, "")
+    return output
+  })
   for (const phrase of extraPhrases) {
     const trimmed = String(phrase || "").trim()
     if (trimmed.length < 2) continue
     output = output.replace(new RegExp(escapeRegExpForFlavor(trimmed), 'g'), "")
   }
-  return output.replace(/[ \t]*\n[ \t]*\n+/g, "\n").trim()
+  return output.trim()
 }
 
 function escapeRegExpForFlavor(text: string): string {
@@ -71,10 +77,15 @@ export function looksLikeToolArguments(text: string): boolean {
   let parsed: unknown
   try { parsed = JSON.parse(trimmed) } catch { return false }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
-  const keys = Object.keys(parsed as Record<string, unknown>)
-  if (!keys.length || keys.length > 8) return false
+  const args = parsed as Record<string, unknown>
+  const keys = Object.keys(args)
   const hits = keys.filter(key => TOOL_ARG_VOCAB.has(key)).length
-  return hits >= 2 || (hits >= 1 && keys.length >= 3)
+  return hits >= 2 ||
+    (keys.length === 1 && typeof args.throughSeq === 'number') ||
+    (keys.length === 2 && typeof args.afterSeq === 'number' && typeof args.limit === 'number') ||
+    (typeof args.quietMs === 'number' && typeof args.timeoutMs === 'number') ||
+    (Array.isArray(args.tags) && (hits >= 1 || keys.length === 2 && typeof args.query === 'string')) ||
+    (Array.isArray(args.messages) && (hits >= 1 || args.purpose === 'reply' || args.purpose === 'messages'))
 }
 
 export function stripChatLogSpeakerPrefix(text = "") {
@@ -101,30 +112,21 @@ export function stripChatLogSpeakerPrefixes(text = "") {
     .join("\n")
 }
 
-// 从 apps/test.js 原样迁出:模型回复的拟人化润色(去舞台指示、去自我审稿收尾)。
+// 去舞台指示、去自我审稿收尾。
 export function polishHumanReplyText(text = "") {
-  let output = String(text || "").trim()
-  if (!output) return ""
-
-  output = output
-    .replace(/（\s*(小声|思考|认真|挠头|歪头|偷笑|眨眼|叹气|扶额|托腮|点头|摇头|沉思|笑)\s*）/g, "")
-    .replace(/\(\s*(小声|思考|认真|挠头|歪头|偷笑|眨眼|叹气|扶额|托腮|点头|摇头|沉思|笑)\s*\)/gi, "")
-    .replace(/(?:整理一下思绪|整理思绪|准备动笔|开始动笔|开始画|提示词优化|整理描述|我先琢磨一下|我先把.*整理好|我来把.*整理好)/g, "")
-    .trim()
-
-  output = output
+  return mapReplySections(String(text || ""), prose => prose
+    .replace(/（[ \t]*(小声|思考|认真|挠头|歪头|偷笑|眨眼|叹气|扶额|托腮|点头|摇头|沉思|笑)[ \t]*）/g, "")
+    .replace(/\([ \t]*(小声|思考|认真|挠头|歪头|偷笑|眨眼|叹气|扶额|托腮|点头|摇头|沉思|笑)[ \t]*\)/g, "")
     .replace(/(?:^|[\n。！？!?；;])\s*(?:唔|呜|嗯|诶|欸|啊|呃|哎呀?|嘛|那个)?[，,、\s]*(?:我)?(?:是不是|好像|感觉)?(?:说(?:得|的)?有点多了|说多了|讲多了|说太多了|有点啰嗦|太啰嗦了?|有点话多|太话多了?|扯远了|跑题了)[。！？!?~～…\s]*$/g, "")
     .replace(/(?:唔|呜|嗯|诶|欸|啊|呃|哎呀?|嘛|那个)[，,、\s]*(?:我)?(?:是不是|好像|感觉)?(?:说(?:得|的)?有点多了|说多了|讲多了|说太多了|有点啰嗦|太啰嗦了?|有点话多|太话多了?|扯远了|跑题了)[。！？!?~～…\s]*$/g, "")
-    .trim()
-
-  output = output.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim()
-  return output
+    .replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim()
+  ).trim()
 }
 
 
 export function stripCqMarkup(text = "") {
   return String(text || "")
-    .replace(/\[CQ:[^\]]+\]/gi, "")
+    .replace(CQ_MARKUP_RE, "")
     .replace(/\s{2,}/g, " ")
     .trim()
 }
@@ -163,7 +165,11 @@ export function extractReadableTextFromPseudoCall(args = "") {
   return ""
 }
 
-export function sanitizePseudoToolLine(line: unknown): string | null {
+function isNamedTool(name: string): boolean {
+  return /^(?:mcp_|sendMessage$|analyzeImageByUrl$|getBilibiliVideoSummary$)|tool$/i.test(name)
+}
+
+export function sanitizePseudoToolLine(line: unknown, inCodeBlock = false): string | null {
   const rawLine = String(line || "")
   let current = rawLine.trim()
   if (!current) return ""
@@ -196,8 +202,7 @@ export function sanitizePseudoToolLine(line: unknown): string | null {
   try {
     const input: unknown = JSON.parse(current)
     const parsed = input && typeof input === "object" ? input as Record<string,unknown> : null
-    const hasToolShape = parsed && typeof parsed === "object" &&
-      (parsed.tool || parsed.tool_name || parsed.name || parsed.function || parsed.arguments || parsed.args)
+    const hasToolShape = parsed && (parsed.tool || parsed.tool_name || parsed.function || parsed.arguments || parsed.args)
     if (hasToolShape) {
       const readable = extractReadableTextFromObject(parsed)
       return readable ? sanitizePseudoToolLine(readable) : null
@@ -208,20 +213,21 @@ export function sanitizePseudoToolLine(line: unknown): string | null {
   if (functionCall) {
     const functionName = functionCall[1]!
     const lowerName = functionName.toLowerCase()
-    const looksLikeToolCall =
-      lowerName === "print" ||
-      lowerName === "console.log" ||
-      lowerName.startsWith("mcp_") ||
-      lowerName.includes("tool") ||
-      lowerName.endsWith("tool") ||
-      PSEUDO_TOOL_MARKER_SET.has(lowerName) ||
-      isPseudoToolMarker(functionName) ||
-      // 名单外的真实工具形态（analyzeImageByUrl(image_urls=[...])、getBilibiliVideoSummary(bvid="...")），
-      // 按参数形态拦：键值参数(=后接引号/数组)或 URL——正常人话里不会出现这种括号内容
-      (/=\s*["'[]/.test(functionCall[2]!) || /https?:\/\//.test(functionCall[2]!))
+    const args = functionCall[2]!
+    const looksLikeToolCall = isNamedTool(functionName) || (inCodeBlock
+      ? (lowerName === "print" || lowerName === "console.log") && isNamedTool(args.match(/^\s*([\w.-]+)\s*\(/)?.[1] || "")
+      : (
+        lowerName === "print" ||
+        lowerName === "console.log" ||
+        lowerName.includes("tool") ||
+        PSEUDO_TOOL_MARKER_SET.has(lowerName) ||
+        isPseudoToolMarker(functionName) ||
+        // 裸露的伪工具调用还可通过关键字参数或 URL 识别。
+        /=\s*["'[]/.test(args) || /https?:\/\//.test(args)
+      ))
 
     if (looksLikeToolCall) {
-      const readable = extractReadableTextFromPseudoCall(functionCall[2]!)
+      const readable = extractReadableTextFromPseudoCall(args)
       return readable ? sanitizePseudoToolLine(readable) : null
     }
   }
@@ -243,37 +249,23 @@ function expandLiteralNewlines(text: string) {
     .replace(/\$\$([\s\S]+?)\$\$/g, stashSegment)
     .replace(/\\\(([\s\S]+?)\\\)/g, stashSegment)
   out = out.replace(/\\n(?![a-zA-Z])/g, "\n")
-  out = out.replace(/(?<!\w)\/n(?!\w)/g, "\n")
   if (masked.length) out = out.replace(/\ue004(\d+)\ue005/g, (_:string, index:string) => masked[Number(index)] ?? "")
   return out
 }
 
-export function sanitizeFinalReplyText(content: unknown, options: { aiFlavorPhrases?: string[] } = {}) {
-  let output = String(content || "").replace(/\r\n/g, "\n")
-  output = expandLiteralNewlines(output).trim()
-  if (!output) return ""
-
-  output = ThinkingProcessor.removeThinking(output).trim()
-  // 模型把工具调用写成正文的泄漏（grok/glm 系的 <tool_call> 块与特殊 token）：整块剥离
-  output = output.replace(/<tool[_\s]?call>[\s\S]*?<\/tool[_\s]?call>/gi, "\n")
-  output = output.replace(/<\/?tool[_\s]?call>/gi, "\n")
-  output = output.replace(/<\|[a-z_]+\|>/gi, "\n")
-  output = output.replace(/^\s*```[a-zA-Z0-9_-]*\s*\n?([\s\S]*?)\n?```\s*$/g, "$1").trim()
-  output = output.replace(/^\s*`([^`]+)`\s*$/g, "$1").trim()
-  output = stripCqMarkup(output)
-  output = stripChatLogSpeakerPrefixes(output)
-
-  const lines = output.split("\n")
+function sanitizeReplyProse(text: string): string {
+  const prose = text.replace(CQ_MARKUP_RE, "")
+  if (looksLikeToolArguments(prose)) return ""
   const sanitizedLines = []
   let previousWasBlank = true
-  for (const line of lines) {
-    const cleaned = sanitizePseudoToolLine(line)
+  for (const line of prose.split("\n")) {
+    const cleaned = sanitizePseudoToolLine(stripChatLogSpeakerPrefix(line))
     if (cleaned === null) continue
     // 整行是工具参数形状 JSON（模型把不存在工具的调用参数当正文）→ 丢弃该行；
     // 整条回复只有这一行时结果为空，调用方按"无可发送内容"自然跳过。
     if (looksLikeToolArguments(cleaned)) continue
     const stripped = stripChatLogSpeakerPrefix(cleaned)
-    if (!String(stripped).trim()) {
+    if (!stripped) {
       if (!previousWasBlank) sanitizedLines.push("")
       previousWasBlank = true
       continue
@@ -281,10 +273,41 @@ export function sanitizeFinalReplyText(content: unknown, options: { aiFlavorPhra
     sanitizedLines.push(stripped)
     previousWasBlank = false
   }
+  return redactInternalStatusLeaks(sanitizedLines.join("\n").trim()).text
+}
 
-  // 内部状态与凭据形状脱敏（与 finalReply 同源；在所有回复路径的统一出口执行，幂等）
-  const redacted = redactInternalStatusLeaks(sanitizedLines.join("\n").replace(/\n{3,}/g, "\n").trim())
+function redactCodeLeaks(code: string): string {
+  let offset = 0
+  let clean = ""
+  for (const { start, end } of detectInternalStatusLeaks(code)) {
+    clean += code.slice(offset, start)
+    offset = end
+  }
+  return clean + code.slice(offset)
+}
+
+function sanitizeFencedCode(opening: string, body: string, closing: string): string {
+  const code = body.replace(CQ_MARKUP_RE, "")
+  if (!code.trim() || looksLikeToolArguments(code) || sanitizePseudoToolLine(code, true) !== code) return ""
+  const lines = code.split("\n").filter(line =>
+    !line.trim() || (!looksLikeToolArguments(line) && sanitizePseudoToolLine(line, true) === line))
+  // 脱敏只删命中片段，保留代码缩进和标点。
+  const cleaned = redactCodeLeaks(lines.join("\n"))
+  return cleaned.trim() ? redactCodeLeaks(opening.replace(CQ_MARKUP_RE, "")) + cleaned + closing : ""
+}
+
+export function sanitizeFinalReplyText(content: unknown, options: { aiFlavorPhrases?: string[] } = {}) {
+  const source = String(content || "").replace(/\r\n/g, "\n").trim()
+  if (!source) return ""
+
+  const expanded = mapReplySections(source, expandLiteralNewlines)
+  const output = ThinkingProcessor.removeThinking(expanded)
+    // 模型把工具调用写成正文的泄漏（grok/glm 系的 <tool_call> 块与特殊 token）：整块剥离
+    .replace(/<tool[_\s]?call>[\s\S]*?<\/tool[_\s]?call>/gi, "\n")
+    .replace(/<\/?tool[_\s]?call>/gi, "\n")
+    .replace(/<\|[a-z_]+\|>/gi, "\n")
+    .replace(/^\s*`([^`]+)`\s*$/g, "$1")
+  const sanitized = mapReplySections(output, sanitizeReplyProse, sanitizeFencedCode)
   // AI 味黑名单（默认词表 + persona.blacklist）：确定性出站过滤
-  const deFlavored = redacted.text ? stripAIFlavorPhrases(redacted.text, options.aiFlavorPhrases || []) : redacted.text
-  return polishHumanReplyText(deFlavored)
+  return polishHumanReplyText(stripAIFlavorPhrases(sanitized, options.aiFlavorPhrases))
 }

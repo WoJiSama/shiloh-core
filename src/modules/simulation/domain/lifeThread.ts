@@ -52,7 +52,9 @@ export function formatLifeThreads(threads: LifeThread[], commonTopicLines: strin
   const active = threads.filter(t => t.status === 'active')
   if (!active.length) return ''
   const lines = active.slice(0, 3).map(t => {
-    const head = `- 《${t.title}》（${t.kind === 'anime' ? `在追${t.lastEpisode ? `，看到第 ${t.lastEpisode} 集` : ''}` : '在玩'}）分享链接：https://www.bilibili.com/bangumi/play/ss${t.sourceId}`
+    const head = t.kind === 'anime'
+      ? `- 《${t.title}》（在追${t.lastEpisode ? `，看到第 ${t.lastEpisode} 集` : ''}）分享链接：https://www.bilibili.com/bangumi/play/ss${t.sourceId}`
+      : `- 《${t.title}》（在玩）`
     const notes = t.notes.slice(0, 4).map(n => `  · ${n}`).join('\n')
     return notes ? `${head}\n${notes}` : head
   })

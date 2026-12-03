@@ -1,7 +1,8 @@
 import fs from "fs"
 import path from "path"
+import { timingSafeEqual } from "node:crypto"
 import type { SemanticRuntime } from "./semanticRuntime.js"
-import { effectiveStrength } from "./SemanticMemoryStore.js"
+import { effectiveStrength, normalizeSemanticMemoryGroupId } from "./SemanticMemoryStore.js"
 import { LEGACY_RETRIEVAL_EVAL_WARNING, RETRIEVAL_EVAL_COMMAND } from "./retrievalEval.js"
 
 // 语义记忆后台页:索引总览(量化数据)、检索游乐场、分块浏览器、评估历史。
@@ -9,6 +10,8 @@ import { LEGACY_RETRIEVAL_EVAL_WARNING, RETRIEVAL_EVAL_COMMAND } from "./retriev
 // 记忆演化落地后支持:强度展示、单条"想起(强化)/忘记"。
 
 const MOUNT_PATH = "/bl-chat/semantic-memory"
+// 检索游乐场会强化召回分块。
+const READ_ONLY_APIS = new Set(["/api/stats", "/api/eval-history", "/api/chunks"])
 interface Request {path:string;method:string;query:Record<string,unknown>;headers:Record<string,unknown>;body?:Record<string,unknown>}
 interface Response {set(name:string,value:string):Response;status(code:number):Response;json(value:unknown):void;type(value:string):Response;send(value:string):void}
 interface ExpressApp {use(path:string,handler:(request:Request,response:Response,next:()=>void)=>Promise<void>):void}
@@ -41,9 +44,17 @@ function pct(value:unknown) {
   return value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value)) ? `${Math.round(Number(value) * 100)}%` : "-"
 }
 
-function checkToken(req:Request, token:Tokens|string) {
-  const provided = String(req?.query?.token || req?.headers?.["x-commands-token"] || "")
-  return Boolean(provided) && (provided === (typeof token === "string" ? token : token.token) || provided === (typeof token === "string" ? token : token.observeToken) || provided === token)
+function checkToken(req:Request, tokens:Tokens) {
+  const provided = req.query?.token || req.headers?.["x-commands-token"]
+  if (typeof provided !== "string" || !provided) return false
+  const candidate = Buffer.from(provided)
+  const matches = (expected?:string) => {
+    if (!expected) return false
+    const buffer = Buffer.from(expected)
+    return candidate.length === buffer.length && timingSafeEqual(candidate, buffer)
+  }
+  if (matches(tokens.observeToken)) return req.method === "GET" && READ_ONLY_APIS.has(req.path)
+  return matches(tokens.token)
 }
 
 function buildStats(runtime:SemanticRuntime|null) {
@@ -129,7 +140,7 @@ function buildPageHtml() {
 <div id="app">加载中…</div>
 <script>
 (function () {
-  var TOKEN = window.__BL_AUTO_TOKEN__ || new URLSearchParams(location.search).get("token") || "";
+  var TOKEN = new URLSearchParams(location.search).get("token") || "";
   function api(name, params) {
     var url = "/bl-chat/semantic-memory/api/" + name + "?token=" + encodeURIComponent(TOKEN);
     if (params) url += "&" + new URLSearchParams(params).toString();
@@ -260,17 +271,14 @@ function registerSemanticMemoryWebApp(expressApp:ExpressApp, pluginRoot:string, 
   expressApp.use(MOUNT_PATH, async (req, res, next) => {
     if (req.path === "/" || req.path === "" || req.path === "/index.html") {
       res.set("Cache-Control", "no-cache, no-store, must-revalidate, max-age=0")
-      let initial = "{}"
-      try {
-        initial = JSON.stringify(buildStats(getSemanticMemoryRuntime()))
-      } catch {}
-      const html = buildPageHtml().replace(
-        '<div id="app">加载中…</div>',
-        '<div id="app">加载中…</div><script>window.__SM_SSR__=' + initial + '</script>'
-      ).replace(
-        "</head>",
-        `<script>window.__BL_AUTO_TOKEN__=${JSON.stringify(String((typeof token === "string" ? token : token.token) || ""))};</script>\n</head>`
-      )
+      let html = buildPageHtml()
+      if (checkToken(req, token)) {
+        try {
+          const initial = JSON.stringify(buildStats(getSemanticMemoryRuntime())).replace(/</g, "\\u003c")
+          html = html.replace('<div id="app">加载中…</div>',
+            marker => marker + '<script>window.__SM_SSR__=' + initial + '</script>')
+        } catch {}
+      }
       res.type("html").send(html)
       return
     }
@@ -294,10 +302,10 @@ function registerSemanticMemoryWebApp(expressApp:ExpressApp, pluginRoot:string, 
           return
         }
         if (req.path === "/api/playground") {
-          const group = String(req.query.group || "").trim()
+          const group = normalizeSemanticMemoryGroupId(req.query.group)
           const query = String(req.query.q || "").trim()
           if (!group || !query) {
-            res.status(400).json({ error: "缺少 group 或 q 参数" })
+            res.status(400).json({ error: "group 参数无效或缺少 q 参数" })
             return
           }
           const rerank = req.query.rerank === "1" && runtime.config.rerankEnabled
@@ -326,10 +334,10 @@ function registerSemanticMemoryWebApp(expressApp:ExpressApp, pluginRoot:string, 
           return
         }
         if (req.path === "/api/forget" && req.method === "POST") {
-          const group = String(req.body?.group || "").trim()
+          const group = normalizeSemanticMemoryGroupId(req.body?.group)
           const id = String(req.body?.id || "").trim()
           if (!group || !id) {
-            res.status(400).json({ error: "缺少 group 或 id" })
+            res.status(400).json({ error: "group 参数无效或缺少 id" })
             return
           }
           const ok = await runtime.store.forgetChunk(group, id)
@@ -338,10 +346,10 @@ function registerSemanticMemoryWebApp(expressApp:ExpressApp, pluginRoot:string, 
           return
         }
         if (req.path === "/api/reinforce" && req.method === "POST") {
-          const group = String(req.body?.group || "").trim()
+          const group = normalizeSemanticMemoryGroupId(req.body?.group)
           const id = String(req.body?.id || "").trim()
           if (!group || !id) {
-            res.status(400).json({ error: "缺少 group 或 id" })
+            res.status(400).json({ error: "group 参数无效或缺少 id" })
             return
           }
           const updated = runtime.store.reinforceChunks(group, [id])
@@ -351,11 +359,11 @@ function registerSemanticMemoryWebApp(expressApp:ExpressApp, pluginRoot:string, 
           return
         }
         if (req.path === "/api/chunks") {
-          const group = String(req.query.group || "").trim()
+          const group = normalizeSemanticMemoryGroupId(req.query.group)
           const offset = Math.max(0, Number(req.query.offset) || 0)
           const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20))
           if (!group) {
-            res.status(400).json({ error: "缺少 group 参数" })
+            res.status(400).json({ error: "group 参数无效" })
             return
           }
           const state = runtime.store.loadGroup(group)

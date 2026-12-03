@@ -6,15 +6,12 @@ import { isAgentBindingCurrent, type AgentBindingTurn } from "../../../contracts
 
 
 
-import { sanitizeFinalReplyText, stripChatLogSpeakerPrefixes } from "../domain/replySanitizer.js"
+import { sanitizeFinalReplyText } from "../domain/replySanitizer.js"
 import { containsCodeFence, flattenCodeFences } from "../domain/qqCodeFenceText.js"
 import { extractChatKeywords } from "../domain/messageIntent.js"
 import { planTextReplyMessages } from "../domain/replyRhythm.js"
 import { withPersonaSnapshot } from "../domain/personaSnapshotConfig.js"
 import type { PersonaSnapshot } from "../../../contracts/persona.js"
-
-import { ThinkingProcessor } from "../../models/domain/thinkingProcessor.js"
-
 
 // 统计埋点经全局 runtime 符号读取(与 utils/messagePipeline/runtime.js 的 RUNTIME_KEY 约定一致)。
 // 不静态 import runtime.js:那会拖入 Yunzai 专属依赖链,破坏本模块在测试环境的独立加载。
@@ -353,7 +350,7 @@ function splitLongMessageByPunctuation(host:unknown, text:string, maxChars = 900
     const cqCodes:string[] = [], emojis:string[] = []
     let processed = text
 
-    processed = processed.replace(/$$CQ:[^$$]+$$/g, m => { cqCodes.push(m); return `{{CQ${cqCodes.length - 1}}}` })
+    processed = processed.replace(/\[CQ:[^\]]+\]/g, m => { cqCodes.push(m); return `{{CQ${cqCodes.length - 1}}}` })
     processed = processed.replace(/[\u{1F300}-\u{1F9FF}]|[\u{2600}-\u{26FF}]/gu, m => { emojis.push(m); return `{{E${emojis.length - 1}}}` })
     processed = processed.replace(/\.{3,}|…+/g, "{{...}}")
 
@@ -457,29 +454,15 @@ function findMember(host:unknown, target:string, members:Map<number,Member>) {
   }
 
 function processToolSpecificMessage(host:unknown, content:string, toolName:string) {
-    let output = sanitizeFinalReplyText(content.replace(/\n/g, "\n"))
-
     // 模型有时会照抄上下文里的聊天记录前缀；这里只剥掉前缀，保留真正回复内容。
-    output = stripChatLogSpeakerPrefixes(output)
-
-    // 清理模式
-    const patterns = [
-      /$$图片$$/g,
-      /[\s\S]在群里说[:：]\s/g,
-      /\[(?:\d{4}-\d{2}-\d{2}\s+|\d{2}-\d{2}\s+)?\d{2}:\d{2}:\d{2}\]\s*.?[:：]\s/g,
-      /[\s\S]*?/g
-    ]
-
-    for (const p of patterns) output = output.replace(p, "").trim()
-    // 提取消息内容
-    const match = /$$群身份: .+?$$[:：]\s*(.)/i.exec(output)
-    if (match) output = match[1] ?? ""
-    output = output.replace(/^[说說][:：]\s/, "")
-
-    output = ThinkingProcessor.removeThinking(output)
-    output = output.replace(/!?$$(.*?)$$(.∗?)(.∗?)/g, "$1\n- $2")
-    // 清理多余空行
-    output = output.replace(/\n{3,}/g, '\n').trim()
+    const output = sanitizeFinalReplyText(content.replace(
+      /^[ \t]*\[(?:(?:\d{4}-)?\d{2}-\d{2}[ \t]+)?\d{2}:\d{2}:\d{2}\][ \t]*[^\[(:：\r\n]+?[:：][ \t]*/gm,
+      ""
+    ))
+      .replace(/^[^\[\r\n]*?\[群身份[:：][^\]\r\n]+\][ \t]*[:：][ \t]*/gm, "")
+      .replace(/^[ \t]*(?:在群里说|[说說])[:：][ \t]*/gm, "")
+      .replace(/!?\[([^\]\r\n]*)\]\(([^)\r\n]+)\)/g, "$1\n- $2")
+      .replace(/\[图片\]/g, "")
     return sanitizeFinalReplyText(output)
   }
 

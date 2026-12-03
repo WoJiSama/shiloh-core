@@ -13,7 +13,7 @@ export class ForgetGroupKnowledgeTool extends AbstractTool {
     this.parameters = {
       type: 'object',
       properties: {
-        memory: { type: 'string', description: '用户要求忘掉的知识称呼，保留“我的”这一归属词，例如“我的星怒”或“地图”。' }
+        memory: { type: 'string', description: '用户要求忘掉的知识称呼，保留“我的”这一归属词，例如“我的旧群梗”或“地图”。' }
       },
       required: ['memory']
     }
@@ -24,7 +24,7 @@ export class ForgetGroupKnowledgeTool extends AbstractTool {
       boundaries: '只操作当前群的结构化共享状态。普通成员只能删除自己创建的内容；群主、管理员和主人可处理其他人的精确条目。找不到或匹配多条时绝不删除。不能用于聊天记录、群文件本体或任何普通数据。',
       instructions: 'memory 只填写用户要忘掉的称呼，不要编造 ID。含“我的”时必须原样保留，以便按当前发言者限定。工具返回歧义时请让用户明确哪一条，不要自行挑选。',
       examples: [
-        '“忘掉我的星怒” -> {"memory":"我的星怒"}',
+        '“忘掉我的旧群梗” -> {"memory":"我的旧群梗"}',
         '“把我之前教你的地图删掉” -> {"memory":"地图"}'
       ]
     }

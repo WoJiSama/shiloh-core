@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { stripChatLogSpeakerPrefix, stripChatLogSpeakerPrefixes, sanitizeFinalReplyText } from '../utils/replySanitizer.js'
+import { looksLikeToolArguments, stripChatLogSpeakerPrefix, stripChatLogSpeakerPrefixes, sanitizeFinalReplyText } from '../utils/replySanitizer.js'
 
 test('strips copied chat-log prefix and keeps reply text', () => {
   const input = '[2026-06-23 19:00:43] 某机器人(QQ号:3094088525): 啊？可视化...你现在让我变个进度条出来吗？'
@@ -38,6 +38,27 @@ test('literal \\n still expands to newlines in plain prose', () => {
   )
 })
 
+test('forward-slash n survives in flags, paths and math', () => {
+  const text = '开关 /n，路径 /n/tmp，表达式 (/n)。'
+  assert.equal(sanitizeFinalReplyText(text), text)
+})
+
+test('preserves fenced code, indentation and escapes', () => {
+  const block = [
+    '```python',
+    'def greet():',
+    '    print("早上好\\n请坐（小声）")',
+    '',
+    '    return True',
+    '```',
+  ].join('\n')
+  assert.equal(sanitizeFinalReplyText(block), block)
+  const mixed = '下面是代码。\n\n' + block + '\n\n然后，调用这个函数。'
+  assert.equal(sanitizeFinalReplyText(mixed), mixed)
+  const js = '```js\nconsole.log("hello")\n```'
+  assert.equal(sanitizeFinalReplyText(js), js)
+})
+
 test('latex commands starting with n survive literal-newline expansion', () => {
   const input = '光线方程:\\[ \\frac{d}{ds}\\left(n\\frac{d\\mathbf r}{ds}\\right)=\\nabla n \\]\\n其中 \\(\\nu\\)、\\(\\neq\\) 不受影响'
   const output = sanitizeFinalReplyText(input)
@@ -64,12 +85,43 @@ test('tool-argument JSON line inside a multi-line reply is dropped, normal lines
 })
 
 test('code-fenced tool-argument JSON is also dropped', () => {
-  const input = '```json\n{"messages":["在吗"],"purpose":"reply","quietMs":8000}\n```'
-  assert.equal(sanitizeFinalReplyText(input), '')
+  for (const indent of [0, 2]) {
+    const payload = JSON.stringify({ messages: ['在吗'], purpose: 'reply', quietMs: 8000 }, null, indent)
+    assert.equal(sanitizeFinalReplyText('```json\n' + payload + '\n```'), '')
+  }
+  assert.equal(sanitizeFinalReplyText('```python\nprint(sendMessage(text="在吗"))\n```'), '')
+  assert.equal(sanitizeFinalReplyText('```text\n<tool_call>\nsearchInformationTool(query="猫猫")\n</tool_call>\n```'), '')
 })
 
-test('normal JSON-ish chat content is not affected', () => {
+test('tool-specific parameter combinations are recognized', () => {
+  for (const payload of [
+    { throughSeq: 42 },
+    { afterSeq: 20, limit: 5 },
+    { afterSeq: 20, replyToSeq: 21, atUserIds: ['42'] },
+    { quietMs: 8000, timeoutMs: 30000 },
+    { quietMs: 8000, minNewMessages: 2, batchWindowMs: 15000 },
+    { dueInMinutes: 30, aboutUser: '42' },
+    { sleepMinutes: 30, speakerIds: ['42'], atMention: true },
+  ]) {
+    const json = JSON.stringify(payload)
+    assert.equal(looksLikeToolArguments(json), true, json)
+    assert.equal(sanitizeFinalReplyText(json), '', json)
+  }
+})
+
+test('normal JSON examples with ordinary field names survive', () => {
   assert.equal(sanitizeFinalReplyText('今晚菜单：红烧肉、鱼香肉丝'), '今晚菜单：红烧肉、鱼香肉丝')
+  for (const json of [
+    '{"id": 1, "name": "foo", "config": {}}',
+    '{"id": 2, "name": "stool", "config": {}}',
+    '{"id": 1, "action": "edit", "mode": "draft", "content": "notes"}',
+    '{"query": "cats", "limit": 5, "timeoutMs": 1000}',
+  ]) {
+    assert.equal(looksLikeToolArguments(json), false, json)
+    assert.equal(sanitizeFinalReplyText(json), json)
+  }
+  const block = '```json\n{\n  "id": 1,\n  "name": "foo",\n  "config": {}\n}\n```'
+  assert.equal(sanitizeFinalReplyText(block), block)
 })
 
 test('credential-shaped content is redacted, hashes are not', () => {
@@ -86,21 +138,34 @@ test('credential-shaped content is redacted, hashes are not', () => {
   assert.ok(sanitizeFinalReplyText('这张图的md5是 3f2b8a9c4d5e6f7a8b9c0d1e2f3a4b5c 呢').includes('3f2b8a9c'), '32-hex 不误伤')
   const jwt = 'token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4'
   assert.ok(!sanitizeFinalReplyText(jwt).includes('eyJhbGciOiJIUz'), 'JWT 形状必须被脱敏')
+  const code = '```js\nconst key = "sk-abc123def456ghi789jkl012";\nconsole.log("ready");\n```'
+  const cleanedCode = sanitizeFinalReplyText(code)
+  assert.doesNotMatch(cleanedCode, /sk-abc123/)
+  assert.match(cleanedCode, /console\.log\("ready"\);/)
 })
 
-test('AI-flavor phrases are stripped deterministically', () => {
+test('robotic boilerplate is stripped at sentence boundaries', () => {
   assert.equal(sanitizeFinalReplyText('希望这个回答对你有帮助！还有什么可以帮您吗'), '')
+  assert.equal(sanitizeFinalReplyText('这是一个好问题。作为一个AI，我不能替你提交。'), '我不能替你提交。')
+  assert.equal(sanitizeFinalReplyText('我很理解您的感受。先休息一下吧。'), '先休息一下吧。')
+})
+
+test('keeps discourse markers, natural invitations and empathy', () => {
   assert.equal(
-    sanitizeFinalReplyText('首先，这个方案分两步。其次，要测试。最后，上线'),
-    '这个方案分两步。要测试。上线'
+    sanitizeFinalReplyText('首先，备份。然后，测试。最后，上线。'),
+    '首先，备份。然后，测试。最后，上线。'
   )
-  // 无分隔符的"最后一次机会"这类正常用语不受影响
-  assert.equal(sanitizeFinalReplyText('最后一次机会，好好把握'), '最后一次机会，好好把握')
-  const mixed = '综上，今天是周五。作为一个AI，我理解你的感受。但下班还是要下的'
-  const out = sanitizeFinalReplyText(mixed)
-  assert.ok(!out.includes('作为'), 'AI 自称必须删除')
-  assert.ok(!out.includes('综上'), '论述标记必须删除')
-  assert.ok(out.includes('下班还是要下的'), '正文保留')
+  for (const text of [
+    '综上，先测试再上线。总而言之，值得注意的是，数据得先备份。',
+    '有空随时找我玩，欢迎找我聊新游戏。',
+    '我很理解你的感受，换谁遇到这种事都不好受。',
+    '最后一次机会，好好把握。',
+  ]) assert.equal(sanitizeFinalReplyText(text), text)
+})
+
+test('polishes stage directions without deleting actual plans or clauses', () => {
+  const text = '我先把桌子擦干净，再把今天的材料整理好。下一步，开始画草图。'
+  assert.equal(sanitizeFinalReplyText('（小声）(思考)' + text), text)
 })
 
 test('persona blacklist phrases are stripped when provided', () => {

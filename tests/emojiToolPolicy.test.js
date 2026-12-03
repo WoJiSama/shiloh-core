@@ -19,7 +19,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const LEGACY_CASUAL_PHRASES = [
   "笑死", "笑不活了", "绷不住", "蚌埠住了", "太逗了", "会谢", "绝了", "真行啊", "还真敢",
   "太离谱了", "无语", "好怪", "有点尴尬", "社死了", "破防了", "认怂", "装无辜", "害羞",
-  "有点得意", "救命", "乐死我了", "乐疯了", "哈哈哈哈", "嘿嘿嘿", "卧槽", "我超", "666",
+  "有点得意", "乐死我了", "乐疯了", "哈哈哈哈", "嘿嘿嘿", "卧槽", "我超", "666",
   "寄了", "急了", "典中典", "好好好", "不是吧", "真的假的", "逆天", "我服了", "什么鬼",
   "看傻了", "傻眼了", "看懵了", "懵了", "困死", "累死", "不想动", "烦死", "气死", "裂开",
   "崩溃了", "委屈死", "可怜巴巴", "好耶", "太好了", "牛啊", "哼，", "草了", "摸摸我",
@@ -48,6 +48,14 @@ test("forced rules only fire for tag-bearing rules", () => {
   assert.ok(forced?.tags.includes("笑死"))
   assert.deepEqual(resolveForcedReactionEmoji("绝了"), null, "识别型规则（无 tags）不得走强制路径")
   assert.deepEqual(resolveForcedReactionEmoji("来个表情包"), null, "explicit 不走强制路径")
+})
+
+test("help requests bypass emoji reactions even when they contain a reaction phrase", () => {
+  for (const text of ["救命", "救命！", "救命，厨房起火了", "救命，太离谱了"]) {
+    assert.equal(classifyEmojiToolExposure(text), "none", text)
+    assert.equal(resolveForcedReactionEmoji(text), null, text)
+  }
+  assert.ok(resolveForcedReactionEmoji("我认怂了")?.tags.includes("认怂"))
 })
 
 test("every forced rule carries a reply pool for the fast path", () => {

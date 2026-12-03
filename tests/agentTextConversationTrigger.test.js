@@ -15,14 +15,14 @@ function fixture(settings = {}) {
   const binding = { source: 'configured', id: 'trigger-binding', revision: 'v1', personaId: 'default', agentId: 'role', connectionId: 'connection', target }
   const now = Date.now(), controller = new AbortController(), states = new Map(), events = []
   const requests = [], sends = [], dispatched = [], history = [], episodes = [], learning = [], groupReplies = [], toolContexts = [], budgets = []
-  let recallVersion = 'v1', recallReads = 0, groupChecks = 0, invalidatedAt = 0, current = true, triggerCurrent = true, ensureCalls = 0, f
+  let recallVersion = 'v1', recallReads = 0, groupChecks = 0, invalidatedAt = 0, current = true, triggerCurrent = true, ensureCalls = 0, savedHistory, f
   const state = id => states.get(id)?.state ?? 'pending'
   const update = (id, value) => states.set(id, value)
   const scoped = settings.scopedTools ?? []
   const inbox = {
     async isTextReplyPending(_target, id) { return state(id) === 'pending' },
     async isTextReplyConfirmed(_target, id) { return state(id) === 'confirmed' },
-    async textRecallVersion() { await settings.recallRead?.(f, ++recallReads); return recallVersion }, async loadTextHistory() { return undefined },
+    async textRecallVersion() { await settings.recallRead?.(f, ++recallReads); return recallVersion }, async loadTextHistory() { return savedHistory },
     async textActionReceipt(_target, id) { const entry = states.get(id); return entry?.state === 'action' ? '' : entry?.state === 'result' ? entry.text : undefined },
     async claimTextAction(_target, id, expected) {
       if (expected !== recallVersion || state(id) !== 'pending') return false
@@ -44,7 +44,7 @@ function fixture(settings = {}) {
       if (expected !== recallVersion || state(id) !== 'action') return false
       update(id, { state: 'confirmed-interaction' }); return true
     },
-    async saveTextHistory(_target, expected, entry) { assert.equal(expected, recallVersion); history.push(entry) },
+    async saveTextHistory(_target, expected, entry) { assert.equal(expected, recallVersion); savedHistory = entry; history.push(entry) },
   }
   const ports = {
     inbox,
@@ -89,6 +89,7 @@ function fixture(settings = {}) {
     async recordGroupReply(...args) { groupReplies.push(args); await settings.recordGroupReply?.(f) },
     ...(settings.readConversationMemory ? { readConversationMemory: async (...args) => settings.readConversationMemory(f, ...args) } : {}),
     ...(settings.readSemanticMemory ? { readSemanticMemory: async (...args) => settings.readSemanticMemory(f, ...args) } : {}),
+    ...(settings.readGroupMemory ? { readGroupMemory: settings.readGroupMemory } : {}),
     ...(settings.groupMemoryCurrent ? { async isGroupMemoryCurrent(...args) { return settings.groupMemoryCurrent(f, ++groupChecks, ...args) } } : {}),
   }
   const message = (overrides = {}) => {
@@ -104,7 +105,12 @@ function fixture(settings = {}) {
   f = { target, binding, incoming, selected, controller, ports, runtime, message, trigger, states, state, events,
     requests, sends, dispatched, history, episodes, learning, groupReplies, toolContexts, budgets,
     get ensureCalls() { return ensureCalls },
-    revoke(kind = 'trigger') { if (kind === 'trigger') triggerCurrent = false; else if (kind === 'privacy') invalidatedAt++; else if (kind === 'recall') recallVersion = 'withdrawn'; else current = false },
+    revoke(kind = 'trigger') {
+      if (kind === 'trigger') triggerCurrent = false
+      else if (kind === 'privacy') invalidatedAt++
+      else if (kind === 'recall') { recallVersion = 'withdrawn'; savedHistory = undefined }
+      else current = false
+    },
     reply(value = incoming, overrides = {}) { return runtime.replyWithTrigger(value, selected, () => current, controller.signal, trigger(value, overrides)) },
     restart(value = incoming, overrides = {}) { return createTextConversation(ports).replyWithTrigger(value, selected, () => current, controller.signal, trigger(value, overrides)) },
     legacyReply(value = incoming) { return runtime.reply(value, selected, () => current, controller.signal) },
@@ -181,6 +187,84 @@ test('merged conversation confirms delivery without retaining the combined reply
   assert.equal(f.requests.length, 1); assert.equal(f.dispatched.length, 1); assert.deepEqual(f.learning, [])
 })
 
+test('revocable context leaves the previous six confirmed chat turns available', async () => {
+  const f = fixture({
+    async readGroupMemory(incoming) { return incoming.messageId === 'memory' ? '本轮可撤销的群记忆。' : '' },
+    model: request => answer('答复：' + request.messages.at(-1).content),
+  })
+  for (let index = 1; index <= 7; index++) {
+    assert.equal((await f.reply(f.message({ messageId: String(index), text: '普通消息 ' + index }))).state, 'sent')
+  }
+  const baseline = f.history.at(-1).turns
+  assert.deepEqual(baseline.map(turn => turn.messageId), ['2', '3', '4', '5', '6', '7'])
+
+  const memory = f.message({ messageId: 'memory', text: '讨论群记忆。' })
+  assert.equal((await f.reply(memory)).state, 'sent')
+  assert.ok(f.requests.at(-1).messages.some(message => message.content === '本轮可撤销的群记忆。'))
+  assert.deepEqual(f.history.at(-1).turns, baseline)
+
+  const source = f.message({ messageId: 'earlier', text: '同一轮的另一段内容。' })
+  const merged = f.message({ messageId: 'merged', text: '继续说这个。' })
+  assert.equal((await f.reply(merged, { sources: [source, merged] })).state, 'sent')
+  assert.deepEqual(f.history.at(-1).turns, baseline)
+
+  const followup = f.message({ messageId: 'followup', text: '继续之前的话题。' })
+  assert.equal((await f.restart(followup)).state, 'sent')
+  const messages = f.requests.at(-1).messages
+  assert.ok(messages.some(message => message.role === 'assistant' && message.content === '答复：普通消息 7'))
+  assert.ok(!messages.some(message => message.content.includes(memory.text) || message.content.includes(merged.text)))
+  assert.deepEqual(f.history.at(-1).turns.map(turn => turn.messageId), ['3', '4', '5', '6', '7', 'followup'])
+})
+
+for (const reason of ['privacy', 'recall']) test('previous chat turns are unavailable after ' + reason + ' invalidation', async () => {
+  const f = fixture()
+  await f.reply()
+  assert.equal(f.history.at(-1).turns[0].user, f.incoming.text)
+  f.revoke(reason)
+
+  await f.reply(f.message({ messageId: 'followup', text: '今天换个话题。' }))
+  assert.ok(!f.requests.at(-1).messages.some(message => message.content === f.incoming.text))
+  assert.deepEqual(f.history.at(-1).turns.map(turn => turn.messageId), ['followup'])
+})
+
+test('casual future wording survives a text turn without a tool call', async () => {
+  for (const [text, reply] of [
+    ['那你晚点接着说嘛。', '待会儿告诉你'],
+    ['好困，明天不想早起。', '明天提醒你早起'],
+    ['好困，明天不想早起。', '我明天提醒你早起。'],
+  ]) {
+    const f = fixture({ incoming: { text }, tools: ['commitmentTool'], model: () => answer(reply) })
+    assert.equal((await f.reply()).text, reply)
+    assert.equal(f.requests.length, 1)
+    assert.deepEqual(f.toolContexts, [])
+  }
+})
+
+test('a reply following a real tool call still requires grounding for an unregistered promise', async () => {
+  const search = {
+    name: 'searchVideoTool', description: 'fixture search', parameters: { type: 'object', properties: {} },
+    async execute() { return { status: 'succeeded', content: '[]' } },
+  }
+  const f = fixture({ incoming: { text: '帮我找个河边散步的视频。' }, tools: ['searchVideoTool'], scopedTools: [search],
+    model: (_request, owner) => owner.requests.length === 1 ? call('searchVideoTool') : answer('视频好了我就发给你。') })
+  const receipt = await f.reply()
+  assert.equal(f.requests.length, 2)
+  assert.equal(receipt.state, 'sent')
+  assert.match(receipt.text, /还没核实|没有.{0,5}登记/)
+})
+
+test('explicit delivery and scheduling requests retain grounding before a tool runs', async () => {
+  for (const [text, reply] of [
+    ['刚才那张图出来了吗？', '图出来后我再跟你说。'],
+    ['明天早上七点提醒我去医院。', '我明天早上七点会提醒你去医院。'],
+  ]) {
+    const f = fixture({ incoming: { text }, model: () => answer(reply) })
+    const receipt = await f.reply()
+    assert.equal(receipt.state, 'sent')
+    assert.match(receipt.text, /还没核实/)
+  }
+})
+
 test('quote false omits replyTo, while direct quoting retains the original message id', async () => {
   for (const quote of [false, true]) {
     const f = fixture(), receipt = await f.reply(f.incoming, { reason: 'direct', quote })
@@ -191,7 +275,7 @@ test('quote false omits replyTo, while direct quoting retains the original messa
 })
 
 test('repeat sends the precise original through budget, claim and confirmation without model or learning', async () => {
-  const f = fixture({ incoming: { text: '一起去河边散步吧。' } }), trigger = { reason: 'repeat', repeatText: f.incoming.text }
+  const f = fixture({ incoming: { text: '首先，一起去河边散步吧。' } }), trigger = { reason: 'repeat', repeatText: f.incoming.text }
   assert.equal((await f.reply(f.incoming, trigger)).state, 'sent')
   assert.deepEqual(f.requests, []); assert.equal(f.budgets.length, 1)
   assert.deepEqual(f.events, [['claim-reply', 'main'], ['confirm-reply', 'main']])
@@ -203,7 +287,7 @@ test('repeat sends the precise original through budget, claim and confirmation w
 
 for (const [reason, original, repeatText] of [
   ['altered original', '一起散步。', '一起散步吧。'], ['trimmed original', ' 一起散步。 ', '一起散步。'],
-  ['sanitizer change', '首先，一起散步。', '首先，一起散步。'], ['persona blacklist', '人格禁用短语。', '人格禁用短语。'],
+  ['sanitizer change', '（小声）一起散步。', '（小声）一起散步。'], ['persona blacklist', '人格禁用短语。', '人格禁用短语。'],
   ['outbound denial', 'FORBIDDEN_TEXT', 'FORBIDDEN_TEXT'],
 ]) test(`repeat rejects ${reason}`, async () => {
   const f = fixture({ incoming: { text: original } })

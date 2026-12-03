@@ -23,9 +23,6 @@ export function hasMeaningfulUserText(text = "") {
 export const buildVisibleChatFailureDetail = buildVisibleFailureDetail
 
 function buildGenericChatFailureReplyInner(userText = "", { isGreeting = false, failureKind = "unknown", failureDetail = "" } = {}) {
-  if (isToneCorrectionMessage(userText)) {
-    return "你说得对，刚才那几句有点顶着你说了，听着确实不舒服。我收一下。"
-  }
   if (!hasMeaningfulUserText(userText)) {
     return "这条消息里没有读到可处理的文字内容。你补一句具体要我做什么，我再处理。"
   }
@@ -38,7 +35,10 @@ function buildGenericChatFailureReplyInner(userText = "", { isGreeting = false, 
   if (failureKind === "rate_limit") {
     return `这次请求被限流了，问题我看到了，但没能生成答案。${failureDetail ? ` 原因：${failureDetail}` : ""}`
   }
-  if (failureKind === "timeout" || failureKind === "network") {
+  if (failureKind === "network") {
+    return `这次没连上回答服务。消息没丢，不用重发。${failureDetail ? ` 原因：${failureDetail}` : ""}`
+  }
+  if (failureKind === "timeout") {
     return `这次回答超时了。消息没丢，不用重发。${failureDetail ? ` 原因：${failureDetail}` : ""}`
   }
   if (failureKind === "upstream") {

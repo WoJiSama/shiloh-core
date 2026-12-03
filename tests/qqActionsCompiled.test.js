@@ -22,6 +22,17 @@ test('mute uses event bot membership and executes authorized target once',async(
   const f=fixture();const result=await new JinyanTool().func({target:['20'],time:60},f.event)
   assert.equal(result.summary.success,1);assert.deepEqual(f.operations,[[20,60]])
 })
+test('mute requires a target unless random selection is explicitly enabled', async () => {
+  const f = fixture()
+  const tool = new JinyanTool()
+  for (const args of [{}, { random: false }, { target: [] }, { target: [' '] }]) {
+    assert.match(await tool.execute(args, f.event), /请指定.*目标用户/)
+  }
+  assert.deepEqual(f.operations, [])
+  const result = await tool.execute({ random: true, time: 60 }, f.event)
+  assert.equal(result.isRandom, true)
+  assert.deepEqual(f.operations, [[20, 60]])
+})
 test('change card rejects unauthorized edits to another member',async()=>{
   let sends=0;const f=fixture(async()=>{sends++;return {status:'ok'}});f.event.sender.role='member'
   const result=await new ChangeCardTool().func({target:'20',cardName:'新名',senderRole:'owner'},f.event)

@@ -10,6 +10,7 @@ import { checkSendAllowance, checkWakeBudget, recordSend, recordWake, resetPreSl
 import { costOfUsage, normalizeUsage } from '../../src/modules/models/domain/modelPrices.js'
 import { buildSimSystemPrompt, buildSimulationProtocol, buildWakePrompt, trimAgentHistory } from '../../src/modules/simulation/domain/promptBuilder.js'
 import { coerceStringArray, looksLikeToolArguments, unquoteJsonString } from '../../src/modules/simulation/domain/paramTolerance.js'
+import { isSleeping, sleepinessNote } from '../../src/modules/simulation/domain/rhythm.js'
 import {
   activeMemories, affinityLevel, affinityStyleHint, applyAffinityDelta, bumpMemeUsage, buildMemeExtractionPrompt, capMemories,
   defaultAffinityEntry, dueMemories, formatAffinitySection, formatMemeSection, formatMemorySections,
@@ -78,6 +79,16 @@ test('defaultSimRuntimeConfig 默认值与夹取', () => {
   assert.equal(defaultSimRuntimeConfig().enabled, true)
   assert.equal(defaultSimRuntimeConfig().allGroups, true)
   assert.equal(defaultSimRuntimeConfig({ enabled: false, allGroups: false }).allGroups, false)
+})
+
+test('overnight sleep permits a quiet chat tone and keeps explicit requests actionable', () => {
+  const rhythm = { sleepFrom: 23, sleepTo: 7 }
+  for (const hour of [23, 0, 6]) assert.equal(isSleeping(hour, rhythm), true)
+  for (const hour of [7, 22]) assert.equal(isSleeping(hour, rhythm), false)
+  const note = sleepinessNote(0, rhythm)
+  assert.match(note, /闲聊时语气可以轻松安静些/u)
+  assert.match(note, /明确的问题、请求或任务，照常清楚回答、可靠处理/u)
+  assert.equal(sleepinessNote(7, rhythm), '')
 })
 
 test('触发判定优先级：anyMessage > atMention > nameMention > keyword', () => {
@@ -947,10 +958,21 @@ test('formatLifeThreads：共同话题行追加，且行间用真换行（不再
   const { formatLifeThreads } = await import('../../src/modules/simulation/domain/lifeThread.js')
   const threads = [{ id: 'lt1', kind: 'anime' as const, title: '葬送的芙莉莲', sourceId: '123', status: 'active' as const, addedAt: 0, lastSyncAt: 0, notes: ['第8话节奏封神'] }]
   const text = formatLifeThreads(threads, ['《葬送的芙莉莲》：小鱼、阿明也喜欢——你们有天然共同话题'])
+  assert.ok(text.includes('分享链接：https://www.bilibili.com/bangumi/play/ss123'))
   assert.ok(text.includes('共同话题'), '共同话题提示')
   assert.ok(text.includes('小鱼、阿明也喜欢'))
   assert.ok(text.includes('\n'), '真实换行分隔')
   assert.ok(!text.includes('\\n'), '不再出现字面反斜杠n')
+})
+
+test('formatLifeThreads shows game notes without a Bilibili URL', async () => {
+  const { formatLifeThreads } = await import('../../src/modules/simulation/domain/lifeThread.js')
+  const text = formatLifeThreads([{
+    id: 'lt-game', kind: 'game', title: '星露谷物语', sourceId: 'stardew-valley', status: 'active',
+    addedAt: 0, lastSyncAt: 0, notes: ['版本更新了节日活动'],
+  }])
+  assert.ok(text.includes('- 《星露谷物语》（在玩）\n  · 版本更新了节日活动'))
+  assert.doesNotMatch(text, /www\.bilibili\.com\/bangumi\/play/u)
 })
 
 // ── P2/P3/P4/P5：自我沉淀、长程召回、关系近况、档案新陈代谢 ──

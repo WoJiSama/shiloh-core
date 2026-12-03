@@ -5,12 +5,8 @@ const {getEmojiToolIntentPatterns,buildExcelToolParams,parseModrinthRequestOptio
 // 确定性快路解析器(措辞无歧义才提供;搜索类交给语义规划器的低模型)
 function resolveTorrentDownloadIntent(text: string) {
   const magnet = extractValidBtihMagnetUri(text)
-  if (magnet) return { magnet }
-  const selectionText = String(text || "").match(/(?:下载|下|选择|选)\s*([\s\S]{1,80})$/i)?.[1] || ""
-  const indexes = [...selectionText.matchAll(/(?:^|[,，、\s])(?:第\s*)?(\d+)(?:个|项|号)?/g)]
-    .map(match => Number(match[1]))
-    .filter(value => Number.isSafeInteger(value) && value >= 1)
-  return indexes.length ? { selection: indexes } : null
+  // Numbered selections are candidate hints. The model checks whether they refer to a torrent file list.
+  return magnet ? { magnet } : null
 }
 
 function resolveForgetKnowledgeIntent(text: string) {
@@ -233,11 +229,11 @@ const FORGET_GROUP_KNOWLEDGE_TOOL_MANIFEST: ToolManifest = {
       "用途：删除当前群由语义教学提交的某一条群知识、别名或通知规则。",
       "调用边界：",
       "- 只有用户明确说忘掉、删除、清除自己之前教会的群知识时调用。",
-      "- memory 填用户要忘掉的称呼；‘我的星怒’里的‘我的’必须保留。",
+      "- memory 填用户要忘掉的称呼，保留‘我的旧群梗’里的‘我的’。",
       "- 普通成员只删除自己创建的唯一匹配项；群主、管理员或主人可处理其他人的精确条目。找不到或多条候选时不会删除。",
       "- 不能用于聊天记录、群文件本体、其他人的记忆或泛泛的‘忘了吧’。",
       "等价例子：",
-      "- ‘忘掉我的星怒’ -> {\"memory\":\"我的星怒\"}",
+      "- ‘忘掉我的旧群梗’ -> {\"memory\":\"我的旧群梗\"}",
       "- ‘把我之前教你的地图删掉’ -> {\"memory\":\"地图\"}"
     ].join("\n")
 }
@@ -380,7 +376,7 @@ const EXCEL_WORKBOOK_TOOL_MANIFEST: ToolManifest = {
       "- “这个 Excel 有哪些 tab” -> {\"operation\":\"list_sheets\"}",
       "- “群文件里有哪些 Excel” -> {\"operation\":\"list_group_excels\"}",
       "- “第二个 tab 里找跟 .st 有关的内容” -> {\"operation\":\"find\",\"sheetName\":\"2\",\"query\":\".st\",\"relatedTerms\":[\"属性\",\"技能\",\"STR\",\"CON\",\"DEX\",\"POW\",\"EDU\",\"SAN\"]}",
-      "- 上一轮刚查过 B40，用户接着说‘看附近有没有一个是尚虹叙开头的，告诉我单元格’ -> {\"operation\":\"find\",\"query\":\"尚虹叙\",\"matchMode\":\"starts_with\",\"anchorCell\":\"B40\",\"rowRadius\":10,\"columnRadius\":5}",
+      "- 上一轮刚查过 B40，用户接着说‘看附近有没有一个是小明开头的，告诉我单元格’ -> {\"operation\":\"find\",\"query\":\"小明\",\"matchMode\":\"starts_with\",\"anchorCell\":\"B40\",\"rowRadius\":10,\"columnRadius\":5}",
       "- “查群文件预算.xlsx里预算表的 C12” -> {\"operation\":\"read_cell\",\"fileName\":\"预算.xlsx\",\"sheetName\":\"预算表\",\"cell\":\"C12\"}"
     ].join("\n")
 }
@@ -406,7 +402,7 @@ const MODRINTH_TOOL_MANIFEST: ToolManifest = {
       "- 默认 sort=downloads、limit=5。用户说下载量最高/热门前几 -> sort=downloads；关注最多 -> follows；最新发布 -> newest；最近更新 -> updated；带关键词找模组 -> relevance + query。",
       "- 用户给出 MC 版本时填写 gameVersion，例如 1.21.1；给出 Fabric/Forge/NeoForge/Quilt 时填写 loader。",
       "- 用户要求优化、冒险、装饰等分类时填写 Modrinth category slug，例如 optimization/adventure/decoration。",
-      "- 工具返回的是英文官方简介。最终每个项目必须同时展示英文简介和‘中文翻译（希洛）’，中文只能忠实翻译英文，不能自行补充功能或兼容结论。",
+      "- 工具返回的是英文官方简介。最终每个项目必须同时展示英文简介和‘中文翻译’，中文只能忠实翻译英文，不能自行补充功能或兼容结论。",
       "- 只发项目页，绝不自动下载或发送 jar 文件。",
       "等价例子：",
       "- ‘查一下 Modrinth 1.21.1 Fabric 下载量前五的优化模组’ -> {\"sort\":\"downloads\",\"limit\":5,\"gameVersion\":\"1.21.1\",\"loader\":\"fabric\",\"category\":\"optimization\"}",

@@ -43,15 +43,15 @@ class EmotionManager {
 
     // 正面词汇
     this.positiveWords = [
-      '谢谢', '感谢', '厉害', '棒', '好棒', '牛', '强', '优秀', '可爱',
-      '喜欢', '爱你', '好人', '帮大忙', '太好了', '真棒', 'nb', 'nice',
-      '赞', '666', '很好', '不错', '聪明', '机智'
+      '谢谢', '感谢', '厉害', '太棒了', '太牛了', '太强了', '优秀', '可爱',
+      '喜欢', '爱你', '好人', '帮大忙', '太好了', 'nb', 'nice',
+      '太赞了', '赞一个', '666', '很好', '不错', '聪明', '机智'
     ]
 
     // 负面词汇
     this.negativeWords = [
-      '傻', '笨', '蠢', '废物', '垃圾', '滚', '闭嘴', '烦', '讨厌',
-      '无聊', '没用', '菜', '差劲', '恶心', '丑', '弱智', '智障'
+      '傻瓜', '傻子', '笨蛋', '蠢货', '废物', '垃圾',
+      '闭嘴', '别烦我', '烦死我了', '讨厌', '无聊', '没用', '差劲', '恶心', '弱智', '智障'
     ]
   }
 
@@ -143,18 +143,17 @@ class EmotionManager {
 
     const lowerContent = content.toLowerCase()
 
-    // 检测正面词汇
-    for (const word of this.positiveWords) {
-      if (lowerContent.includes(word)) {
-        return 'praised'
-      }
+    // 先检查带上下文的辱骂，避免同一句里的夸奖掩盖它。
+    if (this.negativeWords.some(word => lowerContent.includes(word))
+        || /你(?:也太|真|太|好|很)?[傻笨蠢烦菜丑](?:死了|啊|呀|吧|了)?(?=$|[\s\p{P}])/u.test(lowerContent)
+        || /(?:^|[\s\p{P}]|你)(?:给我)?滚(?:吧|开|出去|远点)?(?=$|[\s\p{P}])/u.test(lowerContent)) {
+      return 'scolded'
     }
 
-    // 检测负面词汇
-    for (const word of this.negativeWords) {
-      if (lowerContent.includes(word)) {
-        return 'scolded'
-      }
+    if (this.positiveWords.some(word => lowerContent.includes(word))
+        || /(?:真|好|很)[棒牛强](?:啊|呀|哦|了)?(?=$|[\s\p{P}])/u.test(lowerContent)
+        || /(?:^|[\s\p{P}])[棒牛强](?:啊|呀|哦)(?=$|[\s\p{P}])/u.test(lowerContent)) {
+      return 'praised'
     }
 
     // 被@
@@ -229,20 +228,18 @@ class EmotionManager {
       prompts.push('你现在心情非常好，回复充满热情和活力')
     } else if (state.mood >= 0.7) {
       prompts.push('你现在心情不错，回复积极友好')
-    } else if (state.mood <= 0.2) {
-      prompts.push('你现在心情很低落，回复简短冷淡')
     } else if (state.mood <= 0.35) {
-      prompts.push('你现在有点不开心，回复比较敷衍')
+      prompts.push('日常闲聊时语气可以平和一些')
     }
 
     // 精力描述
-    if (state.energy <= 0.2) {
-      prompts.push('你现在很累，想尽快结束对话')
-    } else if (state.energy <= 0.4) {
-      prompts.push('你现在有点疲惫，回复简洁')
+    if (state.energy <= 0.4) {
+      prompts.push('日常闲聊时表达可以简洁一些')
     }
 
-    return prompts.length > 0 ? prompts.join('，') : ''
+    if (!prompts.length) return ''
+    prompts.push('始终提供有帮助、准确的回答，充分回应用户的实际请求')
+    return prompts.join('。') + '。'
   }
 
   /**

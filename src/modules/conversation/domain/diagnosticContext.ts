@@ -33,8 +33,9 @@ function historyTimestamp(message: DiagnosticHistoryMessage): number | undefined
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
-const DEVICE = /电脑|台式机|主机|机箱|电源|插排|插座|主板|显卡|CPU|GPU|服务器|笔记本|风扇|水泵|散热器|机器|设备/iu
-const DIAGNOSIS = /排查|故障|维修|检修|修好|散热|降温|温度|满载|℃|°C|开机|通电|断电|电源线|拔.{0,3}插头|怎么办|怎么处理|怎么检查|能继续用|能用了吗|能开吗|风扇|水泵/iu
+const DEVICE = /电脑|台式机|主机|机箱|电源|插排|插座|主板|显卡|硬盘|硬件|处理器|CPU|GPU|服务器|笔记本|风扇|水泵|散热器|机器|设备|手机|充电器|电池|线缆|电线/iu
+const DIAGNOSIS = /排查|故障|维修|检修|损坏|受损|修好|散热|过热|降温|温度|满载|℃|°C|开机|关机|怎么办|怎么处理|怎么检查|能继续用|能用了吗|能开吗|风扇|水泵/iu
+const HARDWARE_SYMPTOM = /通电|上电|断电|电源线|插头|拔(?:掉|下)?(?:了)?电(?=$|了|[，。！？!?\s])|电.{0,3}没拔|漏电|短路|电火花|(?:电气|电路|供电)(?:故障|损坏|问题)|烧(?:塑料|橡胶)味|关机|开机(?:试|测|失败)|开不了机|无法开机|蓝屏|死机|烤机|结温|温度墙|TjMax|Tcase/iu
 const FIGURATIVE = /梗图|接.{0,2}梗|(?:只是|(?:真的?|其实|就)?是)(?:个|一个)?梗|玩笑|比喻|吐槽|虚构|小说|台词|表情包|电子体香|赛博香水|笑得.{0,5}冒烟/u
 const HYPOTHETICAL = /如果|假如|假设|要是|倘若|万一|假想|假定|若是/u
 const REPORT_CORRECTION = /刚才.{0,5}(?:说错|误报|不是事实|只是(?:个)?(?:玩笑|梗|比喻))|(?:其实|原来).{0,5}(?:是(?:个)?(?:玩笑|梗|比喻)|并没有|根本没)|并没有真的/u
@@ -201,7 +202,18 @@ function explicitlyNonDeviceTopic(text: string): boolean {
 
 function isDiagnosticContinuation(text: string): boolean {
   const compact = text.replace(/[，。！？!?\s]/gu, '')
-  return /^(?:那|然后|接下来|下一步)(?:呢|怎么办|怎么做)$|^(?:那)?(?:我)?(?:现在)?(?:该|应该|要)?(?:怎么做|怎么办)$|^(?:那)?(?:我)?(?:现在)?(?:可以|能)(?:再)?(?:试试|试一下|试一试|检查一下)(?:了)?(?:吗|么)$|^(?:那)?(?:我)?(?:现在)?(?:该|应该|要)(?:做什么|干什么)$/u.test(compact)
+  return /^(?:那|然后|接下来|下一步)(?:呢|怎么办|怎么做|怎么检查|怎么处理)$|^(?:那)?(?:我)?(?:现在)?(?:该|应该|要)?(?:怎么做|怎么办|怎么检查|怎么处理)$|^(?:那)?(?:我)?(?:现在)?(?:可以|能)(?:再)?(?:试试|试一下|试一试|检查一下|开|(?:继续)?用)(?:了)?(?:吗|么)$|^(?:那)?(?:我)?(?:现在)?(?:该|应该|要)(?:做什么|干什么)$/u.test(compact)
+}
+
+function hasDeviceDiagnosticTopic(text: string): boolean {
+  return HARDWARE_SYMPTOM.test(text) ||
+    ((DEVICE.test(text) || MODEL.test(text)) && (DIAGNOSIS.test(text) || observations(text).length > 0))
+}
+
+function followsDeviceDiagnosticTopic(text: string): boolean {
+  return isDiagnosticContinuation(text) || /开机|烧痕/u.test(text) ||
+    (TEMPERATURE.test(text) && /型号|测点|传感器|满载/u.test(text)) ||
+    (!hasFigurativeFrame(text) && observations(text).length > 0)
 }
 
 function hasFigurativeFrame(text: string): boolean {
@@ -329,35 +341,38 @@ function parseSource(source: Omit<DiagnosticSource, 'incidentStatus' | 'signals'
 /** Narrow precondition projection. Ambiguous wording never grants electrical clearance. */
 export function buildDiagnosticContext(input: DiagnosticContextInput): DiagnosticContext | undefined {
   const raw = input.rawUserText.trim()
-  if (explicitlyNonDeviceTopic(raw) || /换个?话题|说点别的|先不聊这个|不说这个|别聊这个|这事先不说|先不说这事/u.test(raw)) return undefined
-  const now = typeof input.now === 'number' && Number.isFinite(input.now) ? input.now : Date.now()
+  const ownText = separateQuotedText(raw).text
+  if (explicitlyNonDeviceTopic(ownText) || /换个?话题|说点别的|先不聊这个|不说这个|别聊这个|这事先不说|先不说这事/u.test(ownText)) return undefined
   const userHistory = (input.history || []).filter(item => item.role === 'user' && (!input.speakerId || item.userId === input.speakerId)).slice(-12)
-  const historyRelevant = userHistory.some(item => DEVICE.test(item.text) && (DIAGNOSIS.test(item.text) || observations(item.text).length > 0))
-  const currentSignals = observations(raw)
-  const topical = DIAGNOSIS.test(raw) || currentSignals.length > 0 || (historyRelevant && isDiagnosticContinuation(raw))
-  if (!topical) return undefined
-  if (!DIAGNOSIS.test(raw) && currentSignals.length === 0 && !historyRelevant) return undefined
+    .map(item => ({item, ownText: separateQuotedText(item.text).text}))
+    .filter(item => !explicitlyNonDeviceTopic(item.ownText))
+  const historyRelevant = userHistory.some(item => hasDeviceDiagnosticTopic(item.ownText))
+  const currentExplicitSubject = explicitSubject(ownText, input.speakerId)
+  const refersToQuote = /引用|转发|朋友|同事|室友|群友|他|她|这段|这句|上面/u.test(ownText)
+  const attributableQuotes = refersToQuote && !currentExplicitSubject
+    ? (input.evidence || []).filter(item => (item.origin === 'quote' || item.origin === 'forward') &&
+      item.state === 'readable' && item.kind === 'text' && item.text && item.speaker?.userId &&
+      hasDeviceDiagnosticTopic(separateQuotedText(item.text).text))
+    : []
+  if (!hasDeviceDiagnosticTopic(ownText) && !(historyRelevant && followsDeviceDiagnosticTopic(ownText)) &&
+      !(attributableQuotes.length && (DIAGNOSIS.test(ownText) || isDiagnosticContinuation(ownText)))) return undefined
 
+  const now = typeof input.now === 'number' && Number.isFinite(input.now) ? input.now : Date.now()
   let inherited = ownSubject(input.speakerId)
   const parsed: ParsedSource[] = []
-  for (const item of userHistory) {
-    if (!DEVICE.test(item.text) && !DIAGNOSIS.test(item.text) && observations(item.text).length === 0) continue
-    inherited = explicitSubject(item.text, input.speakerId) || inherited
+  for (const {item, ownText: historyText} of userHistory) {
+    if (!hasDeviceDiagnosticTopic(historyText) && !(parsed.length && followsDeviceDiagnosticTopic(historyText))) continue
+    inherited = explicitSubject(historyText, input.speakerId) || inherited
     const at = historyTimestamp(item)
     const transientFactsFresh = at !== undefined && at <= now + SOURCE_CLOCK_TOLERANCE_MS && now - at <= TRANSIENT_FACT_FRESHNESS_MS
     parsed.push(parseSource({origin: 'history', text: safeTruncateUnicode(item.text, 1200), subject: inherited, transientFactsFresh, ...(at !== undefined ? {at} : {}), ...(item.userId ? {userId: item.userId} : {}), ...(item.messageId ? {messageId: item.messageId} : {})}))
   }
 
-  const currentExplicitSubject = explicitSubject(raw, input.speakerId)
-  const refersToQuote = /引用|转发|朋友|同事|室友|群友|他|她|这段|这句|上面/u.test(raw)
-  const attributableQuotes = (input.evidence || []).filter(item => (item.origin === 'quote' || item.origin === 'forward') && item.state === 'readable' && item.kind === 'text' && item.text && item.speaker?.userId)
   let quoteSubject: DiagnosticSubject | undefined
-  if (refersToQuote && !currentExplicitSubject) {
-    for (const item of attributableQuotes) {
-      const userId = item.speaker!.userId!
-      quoteSubject = userId === input.speakerId ? inherited : {kind: 'third_party_device', key: `quote:${userId}`, label: `${item.speaker?.name || userId}所说的设备`, userId}
-      parsed.push(parseSource({origin: item.origin as 'quote' | 'forward', text: safeTruncateUnicode(item.text!, 1200), subject: quoteSubject, userId, transientFactsFresh: false, ...(item.messageId ? {messageId: item.messageId} : {})}))
-    }
+  for (const item of attributableQuotes) {
+    const userId = item.speaker!.userId!
+    quoteSubject = userId === input.speakerId ? inherited : {kind: 'third_party_device', key: `quote:${userId}`, label: `${item.speaker?.name || userId}所说的设备`, userId}
+    parsed.push(parseSource({origin: item.origin as 'quote' | 'forward', text: safeTruncateUnicode(item.text!, 1200), subject: quoteSubject, userId, transientFactsFresh: false, ...(item.messageId ? {messageId: item.messageId} : {})}))
   }
   const subject = currentExplicitSubject || quoteSubject || inherited
   const current = parseSource({origin: 'current', text: safeTruncateUnicode(raw, 1600), subject, at: now, transientFactsFresh: true, ...(input.speakerId ? {userId: input.speakerId} : {})})

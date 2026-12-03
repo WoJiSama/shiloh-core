@@ -19,6 +19,8 @@ test('inventory separates tests, declarations, frontend, tooling and legacy busi
   assert.equal(classify('utils/forwardBatches.js'), 'business');
   assert.equal(classify('scripts/build.mjs'), 'tooling');
   assert.equal(classify('standalone/chat/index.js'), 'entry');
+  assert.equal(classify('docs/replays/phase/replay.mjs'), 'vendor-generated-data');
+  assert.equal(classify('reports/phase/runner.mjs'), 'vendor-generated-data');
 });
 test('boundaries reject external, legacy and infrastructure imports in pure layers', () => {
   for (const source of ['import fs from "node:fs";', 'export * from "../../../../utils/legacy.js";', 'import x from "../infrastructure/client.js";', 'type T = import("node:fs").PathLike;', 'import(somePath);']) {
@@ -59,10 +61,11 @@ test('migration wrappers must contain only real re-exports to their registered i
   assert.equal(verifyCompatibility(item, "// export { foo } from '../dist/backend/modules/example.js';"), false);
   assert.equal(verifyCompatibility(item, "export const logic = 1; export { foo } from '../dist/backend/modules/example.js';"), false);
 });
-test('reviewed composition registration rejects every unreviewed source change', () => {
+test('composition hashes accept Windows checkout line endings and require reviewed source', () => {
   const source = "import { create } from '../dist/backend/adapters/example.js';\nexport const runtime = create();";
   const item = { kind: 'composition', reviewedSha256: createHash('sha256').update(source).digest('hex') };
   assert.equal(verifyCompatibility(item, source), true);
+  assert.equal(verifyCompatibility(item, source.replace(/\n/g, '\r\n')), true);
   assert.equal(verifyCompatibility(item, source + '\nexport const hiddenBusiness = 1;'), false);
   assert.equal(verifyCompatibility({ ...item, reviewedSha256: undefined }, source), false);
 });

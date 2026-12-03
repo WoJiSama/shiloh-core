@@ -1824,7 +1824,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
               const hasAudience = (!routedGroup || actor.kind === 'user') && shouldAnnounceBudgetLimit(String(reason.kind), Number(turnState.lastIncomingAt) || 0, now())
               if (hasAudience && limitNoticeDue(limitNoticeAt.get(groupId) || 0, now())) {
                 limitNoticeAt.set(groupId, now())
-                void sendText(`（${limitText}，调用已限额，明天自动恢复喵）`)
+                void sendText(`（${limitText}，调用已限额，明天自动恢复）`)
                   .then(receipt => {
                     if (!receipt.ok) diagnose({ stage: 'delivery', operation: 'simulation_budget_notice',
                       outcome: receipt.unknown ? 'unknown' : 'failed', code: 'budget_notice_not_confirmed' },
@@ -2282,15 +2282,20 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
         const moodAnchor = projectMood(moodCurrent, now(), cfg.mood.halfLifeMs)
         const moodBox = { current: moodCurrent }
         const moodSection = formatMoodSection(moodCurrent, now(), cfg.mood.halfLifeMs)
-        // 长程语义召回：未读末尾消息做查询，检索"两天情节窗之外"的相关片段（1s 预算）。
-        // 失败/超时不注入内容，但必须与"检索无结果"区分开——注入未完成提示，防止模型把"没召回到"当"没发生过"。
+        // 长程语义召回失败时提示检索未完成，避免把未返回资料当作事情没发生过。
         const focusedGoal = character.goals.find(goal => goal.id === focusedGoalId)
         const topic = resolvedPersona.binding && anchor?.messageId && !anchor.textTruncated ? await ports.readTopicContext?.(resolvedPersona.binding,
           anchor.userId, String(anchor.messageId), anchor.text, snapshotIds, canCallModel, turnSignal).catch(() => undefined) : undefined
         // A join is the successor of the unanchored session wake: it is anchored to a message for the prompt,
         // but keeps that wake's narrative memory and semantic recall.
         const memoryAnchor = anchor && groupSelection?.mode !== 'join' ? anchor : undefined
-        const recallQuery = memoryAnchor ? '' : [focusedGoal ? `${focusedGoal.title} ${focusedGoal.nextStep}` : '', ...[...state.unread].sort((a, b) => a.seq - b.seq).slice(-6).map(m => String(m.text || '').trim())].filter(Boolean).join(' ').slice(0, 160)
+        // A targeted turn omits group aggregates. Query only with the current speaker's own request.
+        const anchorText = memoryAnchor?.messageId && !memoryAnchor.textTruncated && actor.kind === 'user' && actor.userId === memoryAnchor.userId
+          ? memoryAnchor.text.trim() : ''
+        const recallQuery = (memoryAnchor
+          ? (anchorText === '@你' || isSimpleSimulationGreeting(anchorText) ? '' : anchorText)
+          : [focusedGoal ? `${focusedGoal.title} ${focusedGoal.nextStep}` : '',
+            ...[...state.unread].sort((a, b) => a.seq - b.seq).slice(-6).map(m => String(m.text || '').trim())].filter(Boolean).join(' ')).slice(0, 160)
         let semanticRecall = ''
         let semanticRecallIncomplete = false
         let semanticProjection: AgentSemanticMemoryRecall | undefined
@@ -2300,6 +2305,10 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
         } catch (error) { diagnose({ stage: 'memory', operation: 'cognition_read', outcome: 'failed', code: 'cognition_read_failed', error }) }
         if (recallQuery && ports.readSemanticMemory) {
           try {
+            if (memoryAnchor && !await sideModelSourcesCurrent(characterScope, target, [memoryAnchor], canCallModel, turnSignal)) {
+              if (durableWake) await declineGroupWake([])
+              return
+            }
             semanticProjection = await ports.readSemanticMemory(target, recallQuery, canCallModel, memoryTurn?.signal,
               [...snapshotIds, ...(topic?.messageIds ?? [])])
             semanticRecall = semanticProjection?.text ?? ''
@@ -2309,7 +2318,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
               code: semanticMemoryFailureCode(error, 'recall') ?? 'semantic_recall_unavailable', error })
             semanticRecallIncomplete = true
           }
-        } else if (recallQuery && typeof ports.getSemanticRecall === 'function') {
+        } else if (!memoryAnchor && recallQuery && typeof ports.getSemanticRecall === 'function') {
           type RecallOutcome = { ok: boolean; value: string }
           const redactions = new Map<string, Awaited<ReturnType<typeof personMemory.getRedactions>>>()
           const filterSource = Object.assign(async (source: PersonMemorySource, text: string) => {
@@ -5791,6 +5800,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
   const ACTIVE_FOREVER_MS = 4102444800000
 
   let rhythmCache: { at: number; win: RhythmWindow } | null = null
+
   async function loadRhythmWindow(cfg: SimRuntimeConfig, scope?: CharacterScope): Promise<RhythmWindow> {
     if (!scope && rhythmCache && now() - rhythmCache.at < 60_000) return rhythmCache.win
     const stored = await (scope ? scopedStore(scope) : store).loadRhythm().catch(() => null)

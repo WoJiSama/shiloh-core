@@ -4041,8 +4041,13 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
               parts: [{ kind: 'image', resource: { kind: 'reference', value: 'base64://' + image.base64 } }] }, guard) } : {}),
         })
       }
+      case 'operations':
       case 'observe': {
         if (name !== '消息管道状态' && !operator) return ownerDenied
+        if (id === 'operations') {
+          const result = await options.chatCommands?.handle?.(command, context)
+          if (result !== undefined) return result
+        }
         return ['接收连接 ' + binding.connectionId, '会话 ' + target.id, '收件 ' + (activityRecovered(target.account) ? '就绪' : '恢复中'),
           '团录 ' + (group && groupLogCurrent(target) ? '启用' : '关闭'), '历史 ' + (options.history?.enabled ? '启用' : '关闭'),
           '详细时间线和调用状态见独立控制台运行中心。'].join('\n')

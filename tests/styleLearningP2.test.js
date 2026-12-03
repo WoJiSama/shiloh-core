@@ -74,3 +74,37 @@ test('buildPrompt 注入实战验证有效的话术', () => {
     cleanup()
   }
 })
+
+test('buildPrompt keeps active strategies within the saved persona and version', t => {
+  const { manager, config, cleanup } = buildManager()
+  t.after(cleanup)
+  const alice = { botId: 'bot-a', personaId: 'role-a', personaVersion: 'v1', personaName: 'Alice' }
+  const bea = { ...alice, personaId: 'role-b', personaName: 'Bea' }
+  const candidate = (key, strategy, personaSource) => ({
+    key, sceneKey: 'greeting', scene: '打招呼', replyStyle: key, strategy, personaSource,
+    positive: 9, negative: 1, speakers: ['a', 'b'], status: 'active', createdAt: '', lastSeenAt: '',
+  })
+  const memory = manager.readMemory(config)
+  memory.totalSamples = 100
+  memory.autoEvolution.candidates = [
+    candidate('a', '甲角色话术', alice),
+    candidate('b', '乙角色话术', bea),
+    candidate('legacy', '默认旧话术'),
+    candidate('incomplete', '归属不完整的话术', { personaId: alice.personaId }),
+  ]
+  manager.writeMemory(config)
+
+  const reloaded = new GlobalStyleLearnerManager({ cwd: path.dirname(config.baseDir) })
+  const promptA = reloaded.buildPrompt(config, { source: { ...alice, personaName: 'Renamed Alice' } })
+  const promptB = reloaded.buildPrompt(config, { source: bea })
+  assert.match(promptA, /甲角色话术/)
+  assert.doesNotMatch(promptA, /乙角色话术|默认旧话术/)
+  assert.match(promptB, /乙角色话术/)
+  assert.doesNotMatch(promptB, /甲角色话术|默认旧话术/)
+  for (const source of [{ ...alice, botId: 'bot-b' }, { ...alice, personaVersion: 'v2' }]) {
+    assert.equal(reloaded.buildPrompt(config, { source }), '')
+  }
+  const shared = reloaded.buildPrompt(config)
+  assert.match(shared, /默认旧话术/)
+  assert.doesNotMatch(shared, /甲角色话术|乙角色话术|归属不完整的话术/)
+})

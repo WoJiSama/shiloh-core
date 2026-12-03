@@ -12,7 +12,7 @@ export const agentChatCommandCatalog = [
   { id: 'history', aliases: ['查看群聊记录', '查看私聊记录', '搜索聊天记录', '查聊天记录', '查群聊记录', '搜索群聊记录', '清除记录', '清除群聊记录', '清除私聊记录', '群聊天记录', '聊天记录管理员'], usage: '#查看群聊记录、#搜索聊天记录 关键词、.群聊天记录 关键词', module: '历史', description: '查询和管理授权范围内的聊天记录' },
   { id: 'blacklist', aliases: ['拉黑', '取消拉黑', '拉黑列表'], usage: '#拉黑 QQ、#取消拉黑 QQ、#拉黑列表', module: '管理', description: '管理本实例的 QQ 用户黑名单' },
   { id: 'qqInfo', aliases: ['查询qq'], usage: '#查询qq <QQ>', module: '管理', description: '查看当前群内可核验的成员资料' },
-  { id: 'observe', aliases: ['消息管道状态', '观测日志', '观测日志状态', '希洛调试'], usage: '.消息管道状态、#观测日志、#希洛调试', module: '管理', description: '查看当前 Core 会话状态' },
+  { id: 'observe', aliases: ['消息管道状态', '观测日志状态'], usage: '.消息管道状态、#观测日志状态', module: '管理', description: '查看当前 Core 会话状态' },
   { id: 'knowledge', aliases: ['知识库添加', '知识库删除', '知识库列表', '知识库搜索', '知识库统计', '知识库清空', 'find'], usage: '#知识库添加/删除/列表/搜索/统计/清空、.find 关键词', module: '知识库', description: '检索和维护静态知识条目' },
   { id: 'deltaForce', aliases: ['三角洲'], usage: '.三角洲 [密码|物品价值|价格历史|改枪码|特勤处利润|利润排行]', module: '游戏', description: '查询三角洲行动资料' },
   { id: 'persona', aliases: ['当前人设', '人设列表', '人设详情', '人设绑定列表', '切换人设', '人设重置', '保存人设', '删除人设', '人设重载'], usage: '#当前人设、#人设列表、#人设详情', module: '管理', description: '查看人设与会话绑定' },

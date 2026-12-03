@@ -5,7 +5,7 @@ import { safeTruncateUnicode } from '../../models/domain/unicodeText.js'
 import { platformAccountKey } from '../../runtime/domain/agentBindings.js'
 import { sanitizeUntrustedText } from '../../simulation/domain/safety.js'
 import { isQqSimulationAddress, simulationAddressKey } from '../../simulation/infrastructure/simulationAddress.js'
-import { isPersonMemoryRedacted } from '../domain/personMemory.js'
+import { isPersonMemoryRedacted, samePersonMemoryScene } from '../domain/personMemory.js'
 
 export function personMemoryAddress(target: ConversationAddress, privatePeerId?: string): { botId: string; scene: PersonMemoryScene } {
   const digest = (value: string) => createHash('sha256').update(value).digest('hex')
@@ -41,17 +41,26 @@ export function createPersonMemorySourceFilter(store:PersonMemoryStore,identity:
   return Object.assign(filter,{refresh:() => {snapshots.clear()}})
 }
 
+/**
+ * Scene opt-outs follow the exact scene. A global opt-out covers all
+ * unattributed content in the bot/persona because it can include that person.
+ * Callers check the erasure watermark on old aggregates separately.
+ */
 export async function canReadUnattributedMemory(store:PersonMemoryStore,identity:PersonMemoryIdentity,scene:PersonMemoryScene,signal?:AbortSignal) {
   const allowed = (state: Awaited<ReturnType<PersonMemoryStore['getRedactions']>>) => !state.disabled &&
-    !state.scenes.some(rule => rule.disabled && rule.scene.kind === scene.kind && rule.scene.id === scene.id)
+    !state.scenes.some(rule => rule.disabled && samePersonMemoryScene(rule.scene, scene))
   signal?.throwIfAborted()
-  if (signal && store.getRedactionsBatch) {
-    const states = await store.getRedactionsBatch(identity, undefined, signal)
+  if (store.getRedactionsBatch) {
+    const states = await store.getRedactionsBatch(identity, undefined, signal ?? new AbortController().signal)
+    signal?.throwIfAborted()
     return [...states.values()].every(allowed)
   }
-  for (const subject of await store.listSubjects(identity)) {
+  const subjects = await store.listSubjects(identity)
+  signal?.throwIfAborted()
+  for (const subject of subjects) {
+    const state = await store.getRedactions(subject)
     signal?.throwIfAborted()
-    if (!allowed(await store.getRedactions(subject))) return false
+    if (!allowed(state)) return false
   }
   return true
 }

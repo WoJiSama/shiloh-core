@@ -561,6 +561,7 @@ export function verifyRetirements(registry, currentPaths, baselineFiles) {
   return registry.map(item => ({ ...item, verifiedAbsent: !present.has(item.legacy) && baselineBusiness.has(item.legacy) && Boolean(item.reason?.trim()) && Boolean(item.evidence?.trim()) }));
 }
 export function classify(path) {
+  if (/^(?:docs\/replays|reports)\//.test(path)) return 'vendor-generated-data';
   if (/(?:^|\/)(?:node_modules|vendor|dist|coverage|data)(?:\/|$)/.test(path)) return 'vendor-generated-data';
   if (/\.d\.(?:ts|mts|cts)$/.test(path)) return 'type-declaration';
   if (/(?:^|\/)(?:tests?|__tests__|fixtures)(?:\/|$)|\.(?:test|spec)\./.test(path)) return 'tests';
@@ -604,7 +605,7 @@ function structure(files) {
   return { hostMemberCount: hostMembers.size, hostReferences, globalPropertyAccesses: globalAccesses, pluginBridgePropertyReferences: bridgeReferences, method: 'AST direct named receiver references; alias and computed accesses are not inferred' };
 }
 export function verifyCompatibility(item, source) {
-  if (item.kind === 'composition') return createHash('sha256').update(source).digest('hex') === item.reviewedSha256;
+  if (item.kind === 'composition') return createHash('sha256').update(source.replace(/\r\n/g, '\n')).digest('hex') === item.reviewedSha256;
   const file = ts.createSourceFile(item.legacy, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   const emitted = [item.implementation, ...(item.additionalImplementations || [])].map(path => resolve(path.replace(/^src\//, 'dist/backend/').replace(/\.ts$/, '.js')));
   return file.parseDiagnostics.length === 0 && file.statements.length > 0 && file.statements.every(statement =>

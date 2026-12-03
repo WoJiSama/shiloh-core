@@ -12,7 +12,7 @@ import { createCommitmentRuntime } from '../dist/backend/modules/commitments/inf
 import { createDefaultSimSession } from '../dist/backend/modules/simulation/domain/simConfig.js'
 import { CHARACTER_MIN_WAKE_MS, addCharacterMemory, beginCharacterGoalAttempt, characterKey, createCharacterGoal, createEmptyCharacterState, deleteCharacterMemory } from '../dist/backend/modules/simulation/domain/characterState.js'
 import { simulationAddressKey } from '../dist/backend/modules/simulation/infrastructure/simulationAddress.js'
-import { SIMULATION_KNOWN_GROUPS_KEY } from '../dist/backend/modules/simulation/infrastructure/simSessionStore.js'
+import { SIMULATION_KNOWN_GROUPS_KEY, simulationRhythmKey } from '../dist/backend/modules/simulation/infrastructure/simSessionStore.js'
 import { agentBindingToken, agentConversationKey, createAgentBindingDirectory } from '../dist/backend/modules/runtime/domain/agentBindings.js'
 import { decodeQqIncomingMessage } from '../dist/backend/adapters/qqMessage.js'
 import { commitmentRedis } from './helpers/commitmentRedis.js'
@@ -54,7 +54,7 @@ function fixture({
   kv = new Map(), clock = { value: BASE_AT }, botId = BOT,
   identity = { id: 'shiloh', name: '希洛', systemContent: '喜欢独立游戏' },
   groups = [GROUP], script = () => quiet(), execute, writeFault, onSave, send, review, recordTokens,
-  proactiveProbability = 0, seed = true, maxToolRounds = 8, maxSendsPerTurn, consistencyEnabled,
+  proactiveProbability = 0, seed = true, maxToolRounds = 8, maxSendsPerTurn, consistencyEnabled, rhythm = { enabled: false },
   runCharacterWorker, recordToolResult, judgeSocialPermission, getPersona, loadDelegatedMemories,
   getStyleDigest, readSemanticMemory, getSemanticRecall, readConversationMemory, readGroupMemory, wakeGateJudge, recalledMessageIds,
   recordGroupReply, recordEpisode,
@@ -99,7 +99,7 @@ function fixture({
       extraTools: toolDefinitions.map(tool => tool.name), toolPolicy: { mode: 'legacy' },
       wake: { probability: 0, batchWindowMs: 1000, maxWakePerMinute: 100, maxWakePerHour: 100, proactiveProbability, proactiveIdleMs: 60_000 },
       turn: { maxToolRounds, minSendGapMs: 0, maxTurnsPerDay: 100, ...(maxSendsPerTurn === undefined ? {} : { maxSendsPerTurn }) },
-      rhythm: { enabled: false }, mood: { enabled: false }, wakeGate: { enabled: Boolean(wakeGateJudge) }, userStyle: { enabled: false },
+      rhythm, mood: { enabled: false }, wakeGate: { enabled: Boolean(wakeGateJudge) }, userStyle: { enabled: false },
     }),
     getExecutionConfig: () => ({ useTools: true }),
     async recordGroupReply(...args) { groupReplyRecords.push(args); await recordGroupReply?.(...args) },
@@ -286,6 +286,88 @@ test('optional wake and memory read failures preserve one normal turn with fixed
     assert.equal(character.decision.kind, 'silent')
     assert.equal(character.decision.reason, '本轮无需发言')
   }
+})
+
+test('a direct mention queries semantic memory with only the anchored request', async t => {
+  const question = '还记得上周群里定的活动地点吗？'
+  const recalled = '活动地点定在社区图书馆。'
+  const reply = '上周定的是社区图书馆。'
+  const queries = []
+  let aggregateReads = 0
+  const h = fixture({
+    async readSemanticMemory(target, query, isCurrent, _signal, excludeMessageIds) {
+      queries.push({ target, query, current: isCurrent(), excludeMessageIds })
+      return { text: recalled, isCurrent: async () => true }
+    },
+    async readConversationMemory() { aggregateReads++; return { digest: '群聊摘要标记', episodes: '近期情节标记' } },
+    script: () => tools(toolCall('simFinishTurn', { choice: 'chat', messages: [reply] })),
+  })
+  t.after(() => h.runtime.stop())
+  await h.ingest('旁人的新话题', '40001', { at: false })
+  await h.ingest(question)
+  await settled(h)
+  const state = JSON.parse(h.kv.get(sessionKey(GROUP)))
+  const source = state.recent.find(message => message.text === question)
+  assert.deepEqual(queries, [{ target: { kind: 'group', id: GROUP, account: { platform: 'qq', namespace: 'global', id: BOT } },
+    query: question, current: true, excludeMessageIds: [String(source.messageId)] }])
+  assert.equal(aggregateReads, 0)
+  const messages = JSON.stringify(h.calls[0].messages)
+  assert.ok(messages.includes(recalled))
+  assert.doesNotMatch(messages, /群聊摘要标记|近期情节标记|旁人的新话题/u)
+  assert.match(JSON.stringify(h.sent), /上周定的是社区图书馆/u)
+  assert.doesNotMatch(JSON.stringify(state.agentHistory), /社区图书馆/u)
+  assert.equal(state.lastConfirmedChat, undefined)
+  assert.deepEqual(h.groupReplyRecords, [])
+  assert.deepEqual(h.episodeRecords, [])
+})
+
+test('a recalled direct mention cannot be used as a semantic query', async t => {
+  let sourceChecks = 0, queries = 0
+  const h = fixture({
+    async recalledMessageIds(_target, ids) { sourceChecks++; return new Set(ids) },
+    async readSemanticMemory() { queries++ },
+  })
+  t.after(() => h.runtime.stop())
+  await h.ingest('还记得上周群里定的活动地点吗？')
+  await waitFor(() => sourceChecks > 0, 'semantic query source check')
+  await settled(h, 0)
+  assert.equal(queries, 0)
+  assert.deepEqual(h.calls, [])
+  assert.deepEqual(h.sent, [])
+})
+
+test('a stored overnight rhythm applies after the simulation runtime restarts', async t => {
+  const rhythm = { enabled: true, sleepFrom: 1, sleepTo: 8 }
+  const first = fixture({ rhythm, clock: { value: Date.parse('2026-11-27T22:00:00+08:00') },
+    script: (_request, round) => round === 0
+      ? tools(toolCall('simSetRhythm', { sleepFrom: 23, sleepTo: 7 }))
+      : tools(toolCall('simFinishTurn', { choice: 'silent' })),
+  })
+  t.after(() => first.runtime.stop())
+  await first.ingest('把你的作息设为晚上十一点到早上七点。')
+  await settled(first, 2)
+  const saved = JSON.parse(first.kv.get(simulationRhythmKey(first.scope())))
+  assert.equal(saved.sleepFrom, 23)
+  assert.equal(saved.sleepTo, 7)
+  first.runtime.stop()
+  await first.runtime.drain()
+
+  const later = fixture({ kv: first.kv, rhythm, clock: { value: Date.parse('2026-11-28T00:30:00+08:00') } })
+  t.after(() => later.runtime.stop())
+  await later.ingest('请帮我整理一下今天的安排。')
+  await settled(later)
+  const messages = JSON.stringify(later.calls[0].messages)
+  assert.match(messages, /睡眠时间（23:00-7:00）/u)
+  assert.match(messages, /遇到明确的问题、请求或任务，照常清楚回答、可靠处理/u)
+})
+
+test('the daily cost limit sends neutral wording for a direct mention', async t => {
+  const h = fixture({ getTodaySpendCny: () => 100 })
+  t.after(() => h.runtime.stop())
+  await h.ingest()
+  await waitFor(() => h.sent.length === 1, 'budget limit notice')
+  assert.match(JSON.stringify(h.sent[0]), /（今日消耗额度已达上限，调用已限额，明天自动恢复）/u)
+  assert.equal(h.calls.length, 0)
 })
 
 test('stopping during wake screening records cancellation and never starts the main model', { timeout: 10000 }, async t => {
@@ -627,11 +709,14 @@ test('routine closing can omit its reason and confirmed read payloads succeed', 
 })
 
 test('direct greetings send and finish in one compact request while composite tasks keep their tools', async t => {
-  const h = fixture({ script: (_request, round) => tools(toolCall('simFinishTurn', round === 0
+  const recallQueries = []
+  const h = fixture({ readSemanticMemory: async (_target, query) => { recallQueries.push(query) },
+    script: (_request, round) => tools(toolCall('simFinishTurn', round === 0
     ? { choice: 'chat', messages: ['你好呀！'], markRead: true } : { choice: 'silent' })) })
   t.after(() => h.runtime.stop())
   await h.ingest('你好！')
   await settled(h, 1)
+  assert.deepEqual(recallQueries, [])
   h.clock.value += 60_000
   await h.ingest('按我们最后定的时间，帮我查清楚，然后提前十分钟提醒。')
   await settled(h, 2)

@@ -68,10 +68,11 @@ test("selects common tool manifests from natural language", () => {
     ["excelWorkbookTool"]
   )
   assert.deepEqual(
-    selectToolIntentCandidates("看附近的单元格，有没有一个是尚虹叙开头的", ["excelWorkbookTool", "searchInformationTool"]),
+    selectToolIntentCandidates("看附近的单元格，有没有一个是小明开头的", ["excelWorkbookTool", "searchInformationTool"]),
     ["excelWorkbookTool"]
   )
   assert.match(buildToolIntentDisclosure(["excelWorkbookTool"]), /matchMode=starts_with/)
+  assert.match(buildToolIntentDisclosure(["excelWorkbookTool"]), /"query":"小明"/)
 
   assert.deepEqual(
     selectToolIntentCandidates(
@@ -94,7 +95,7 @@ test("selects common tool manifests from natural language", () => {
     ),
     ["modrinthTool"]
   )
-  assert.match(buildToolIntentDisclosure(["modrinthTool"]), /中文翻译（希洛）/)
+  assert.match(buildToolIntentDisclosure(["modrinthTool"]), /‘中文翻译’/)
   assert.deepEqual(
     selectToolIntentCandidates(
       "看看 https://modrinth.com/mod/sodium 这个 Modrinth 模组下载量排名",
@@ -125,15 +126,6 @@ test("uses deterministic fast paths only when one safe tool has complete paramet
     }
   )
   assert.deepEqual(
-    resolveDeterministicToolIntent("下载第2个, 3", ["torrentDownloadTool"]),
-    {
-      intent: "tool",
-      toolName: "torrentDownloadTool",
-      params: { selection: [2, 3] },
-      reason: "deterministic_manifest"
-    }
-  )
-  assert.deepEqual(
     resolveDeterministicToolIntent(
       "查一下 Modrinth 1.21.1 Fabric 下载量前五的优化模组",
       ["modrinthTool", "searchInformationTool"]
@@ -151,7 +143,7 @@ test("uses deterministic fast paths only when one safe tool has complete paramet
   )
   assert.deepEqual(
     resolveDeterministicToolIntent(
-      "忘掉我的星怒",
+      "忘掉我的旧群梗",
       ["forgetGroupKnowledgeTool"]
     ),
     null
@@ -182,7 +174,15 @@ test("uses deterministic fast paths only when one safe tool has complete paramet
     }
   )
   assert.equal(resolveDeterministicToolIntent("禁言小明一分钟", ["jinyanTool"]), null)
-  assert.equal(resolveDeterministicToolIntent("看附近有没有尚虹叙开头的单元格", ["excelWorkbookTool"], { hasExcelContext: true }), null)
+  assert.equal(resolveDeterministicToolIntent("看附近有没有小明开头的单元格", ["excelWorkbookTool"], { hasExcelContext: true }), null)
+})
+
+test("numbered torrent selections are hints for the model", () => {
+  const available = ["torrentDownloadTool"]
+  for (const text of ["选第2个", "我选1", "下100", "下载第2个, 3"]) {
+    assert.deepEqual(selectToolIntentCandidates(text, available), available, text)
+    assert.equal(resolveDeterministicToolIntent(text, available), null, text)
+  }
 })
 
 test("shortens only deterministic tool merge windows", () => {

@@ -29,6 +29,25 @@ test('malformed persisted memory is ignored and valid provenance survives reload
   assert.equal(manager.loadSummary('200'),null)
  } finally {fs.rmSync(dir,{recursive:true,force:true})}
 })
+
+test('semantic store validates file identifiers and reloads colon-delimited scopes', async t => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'semantic-scope-'))
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }))
+  const store = new SemanticMemoryStore({ baseDir, dimension: 2 })
+  for (const id of ['', '.', '..', 'two..dots', 'one/two', 'one\\two', 'group\n', 'group\u0000', 'x'.repeat(129)]) {
+    assert.throws(() => store.groupFile(id), /group/)
+  }
+  assert.equal(store.groupFile(100), store.groupFile('100'))
+  const group = 'bot:99:group.5_test'
+  assert.equal(path.dirname(store.groupFile(group)), store.groupDir())
+  await store.appendChunks(group, [{ id: 'chunk', text: 'fixture', end_ts: Date.now(), vector: [1, 0] }])
+  fs.writeFileSync(path.join(store.groupDir(), 'invalid group.ndjson'), '')
+  const reloaded = new SemanticMemoryStore({ baseDir, dimension: 2 })
+  const { groups, loaded } = reloaded.stats()
+  assert.equal(groups, 1)
+  assert.deepEqual(loaded.map(state => [state.groupId, state.chunks]), [[group, 1]])
+  assert.equal((await reloaded.sweepAll()).groups, 1)
+})
 test('episodic caches isolate equal group ids in different data roots', () => {
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'episode-contract-'))
  try {

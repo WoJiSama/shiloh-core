@@ -56,6 +56,54 @@ test('consolidateEntity merges facts, stamps origin reflection, keeps strongest 
   assert.ok(fact.refs.includes('9'))
 })
 
+const sourceScene = { kind: 'group', id: 'room-a' }
+const sourceFact = (input = {}) => makeFact({
+  text: '住在上海', authority: 'self', at: 200, refs: ['person'],
+  memorySource: { scene: sourceScene, authorId: 'person', messageId: 'message-a', at: 200, excerpt: '我家在上海。' },
+  memoryCategory: 'fact', memorySensitivity: 'personal', ...input,
+})
+
+test('consolidation deduplicates distinct messages while keeping a complete original source', async () => {
+  const r = new Reflector(AI)
+  const first = sourceFact({ confidence: 0.7, personMemoryId: 'id-a', tags: ['first'] })
+  const second = sourceFact({ confidence: 0.9, at: 300, personMemoryId: 'id-b', tags: ['second'],
+    memorySource: { ...first.memorySource, messageId: 'message-b', at: 300, excerpt: '我住上海。' },
+  })
+  trackCalls(r, '[{"text":"住在上海","sources":[1,2],"tags":["model-tag"]}]')
+  const result = await r.consolidateEntity(makeEntity({ qq: 'person', facts: [first, second] }))
+  assert.deepEqual(result, { changed: true, facts: [second] })
+})
+
+test('same-scene consolidation can keep an existing claim but cannot attach a cross-message synthesis to one source', async () => {
+  const r = new Reflector(AI)
+  const first = sourceFact()
+  const second = sourceFact({ text: '住在苏州', at: 300,
+    memorySource: { ...first.memorySource, messageId: 'message-b', at: 300, excerpt: '我已经搬到苏州。' },
+  })
+  const entity = makeEntity({ qq: 'person', facts: [first, second] })
+  trackCalls(r, '[{"text":"住在苏州","sources":[1,2]}]')
+  assert.deepEqual(await r.consolidateEntity(entity), { changed: true, facts: [second] })
+
+  trackCalls(r, '[{"text":"从上海搬到了苏州","sources":[1,2]}]')
+  assert.deepEqual(await r.consolidateEntity(entity), { changed: false, facts: entity.facts })
+  assert.deepEqual(await r.reflectGroup({ facts: entity.facts }), { insights: [] })
+})
+
+test('consolidation retains separate facts with different authors, categories or related people', async () => {
+  const r = new Reflector(AI)
+  const first = sourceFact()
+  trackCalls(r, '[{"text":"住在上海","sources":[1,2]}]')
+  for (const change of [
+    { memorySource: { ...first.memorySource, authorId: 'other-person' } },
+    { memoryCategory: 'event' },
+    { refs: ['other-person'] },
+  ]) {
+    const second = sourceFact({ memorySource: { ...first.memorySource, messageId: 'message-b' }, ...change })
+    const entity = makeEntity({ qq: 'person', facts: [first, second] })
+    assert.deepEqual(await r.consolidateEntity(entity), { changed: false, facts: entity.facts })
+  }
+})
+
 test('consolidateEntity never touches origin:config facts and never fabricates config authority', async () => {
   const r = new Reflector(AI)
   const calls = trackCalls(r, '[{"text":"巩固后的事实","sources":[1]}]')

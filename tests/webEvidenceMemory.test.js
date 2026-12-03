@@ -85,6 +85,13 @@ test('a different speaker reuses a relevant excerpt after restart, with no other
   assert.equal(await hit.isCurrent(), false)
 })
 
+test('a name can match the relevant excerpt in public evidence', async () => {
+  const f = fixture()
+  const text = '档案收录了几个角色。\n希洛是档案中的角色名。'
+  await f.memory.observe(binding(), question('character', '请问希洛'), page({ text }), turn(), current)
+  assert.equal(f.rows[0].excerpt, '希洛是档案中的角色名。')
+})
+
 test('live questions get a lead, expiry never renews on a hit, and observed changes replace the old excerpt', async () => {
   const f = fixture()
   await f.memory.observe(binding(), question('q1'), page({ freshForMs: 60_000 }), turn(), current)

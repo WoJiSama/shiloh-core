@@ -2,6 +2,7 @@
 import { authorityRank, clamp, compactText } from './constants.js'
 import {memoryRecord} from '../../../../contracts/memoryEngine.js'
 import type {MemoryLlmConfig,MemoryLlmPorts,MemoryFact,MemoryEntity,MemoryId} from '../../../../contracts/memoryEngine.js'
+import { privateScenePeer, samePersonMemoryScene } from '../../domain/personMemory.js'
 import { makeFact,normalizePersonaSource,personaSourceKey } from './entityModel.js'
 import { memStats } from './stats.js'
 import {finiteTimestamp,memoryDate} from './temporalContext.js'
@@ -64,10 +65,41 @@ function sourceIndices(value:unknown,count:number):number[] {
   return [...new Set(value.map(n => Number(n) - 1))]
 }
 
-function sameFactContext(sources:MemoryFact[]) {
-  return new Set(sources.map(fact => fact.eventAt ?? null)).size === 1
-    && new Set(sources.map(fact => JSON.stringify([personaSourceKey(fact.personaSource),fact.heardFrom || '']))).size === 1
-    && new Set(sources.map(fact => JSON.stringify([fact.memorySource,fact.memoryCategory,fact.memorySensitivity,fact.portable,fact.personMemoryId]))).size === 1
+function sameSourceAudience(left: MemoryFact['memorySource'], right: MemoryFact['memorySource']) {
+  if (!left || !right) return left === right
+  return left.authorId === right.authorId && samePersonMemoryScene(left.scene, right.scene)
+    && privateScenePeer(left.scene) === privateScenePeer(right.scene)
+}
+
+function sameFactContext(sources: MemoryFact[]) {
+  const first = sources[0]!
+  const persona = personaSourceKey(first.personaSource)
+  return sources.every(fact => (fact.eventAt ?? null) === (first.eventAt ?? null)
+    && personaSourceKey(fact.personaSource) === persona && (fact.heardFrom || '') === (first.heardFrom || '')
+    && sameSourceAudience(fact.memorySource, first.memorySource)
+    && fact.memoryCategory === first.memoryCategory && fact.memorySensitivity === first.memorySensitivity
+    && fact.portable === first.portable)
+}
+
+function factEvidenceKey({ memorySource: source, personMemoryId }: MemoryFact) {
+  return JSON.stringify([source?.scene.kind, source?.scene.id, source && privateScenePeer(source.scene),
+    source?.authorId, source?.messageId, source?.at, source?.excerpt, personMemoryId])
+}
+
+function sameFactEvidence(sources: MemoryFact[]) {
+  const key = factEvidenceKey(sources[0]!)
+  return sources.every(fact => factEvidenceKey(fact) === key)
+}
+
+function independentlySupportedFact(sources: MemoryFact[], text: string) {
+  const retained = sources.filter(fact => fact.text === text).sort((a, b) =>
+    authorityRank(b.authority) - authorityRank(a.authority) || b.confidence - a.confidence || b.at - a.at
+  )[0]
+  if (!retained) return
+  const refs = new Set(retained.refs)
+  if (sources.some(fact => (fact.personMemoryId !== retained.personMemoryId && fact.text !== text)
+      || fact.refs.length !== refs.size || fact.refs.some(ref => !refs.has(ref)))) return
+  return retained
 }
 
 function sourceMetadata(sources:MemoryFact[]) {
@@ -76,10 +108,16 @@ function sourceMetadata(sources:MemoryFact[]) {
   return {eventAt:first?.eventAt,refs:mergeRefs(sources),...(personaSource ? {personaSource} : {}),...(first?.heardFrom ? {heardFrom:first.heardFrom} : {}),...(first?.memorySource ? {memorySource:first.memorySource,memoryCategory:first.memoryCategory,memorySensitivity:first.memorySensitivity,portable:first.portable,personMemoryId:first.personMemoryId} : {})}
 }
 
-function describeFact(fact:MemoryFact,index:number) {
-  const eventAt = finiteTimestamp(fact.eventAt)
-  const source = normalizePersonaSource(fact.personaSource)
-  return `${index + 1}. ${fact.text} [事件日期：${eventAt !== undefined ? memoryDate(eventAt) : '未记录'}；来源：${source ? JSON.stringify(source) : fact.heardFrom || '未记录'}]`
+function describeFacts(facts: MemoryFact[]) {
+  const evidenceNumbers = new Map<string, number>()
+  return facts.map((fact, index) => {
+    const eventAt = finiteTimestamp(fact.eventAt)
+    const source = normalizePersonaSource(fact.personaSource)
+    const key = factEvidenceKey(fact)
+    const evidence = evidenceNumbers.get(key) ?? evidenceNumbers.size + 1
+    evidenceNumbers.set(key, evidence)
+    return `${index + 1}. ${fact.text} [事件日期：${eventAt !== undefined ? memoryDate(eventAt) : '未记录'}；来源：${source ? JSON.stringify(source) : fact.heardFrom || '未记录'}；证据组：${evidence}]`
+  }).join('\n')
 }
 
 const CONSOLIDATE_PROMPT = `你是长期记忆巩固器。给你某个用户的若干条零散事实（带编号），请合并语义重复、消解矛盾（保留更可信/更新的说法），输出更紧凑的事实列表。只输出 JSON 数组，不要解释。
@@ -89,7 +127,8 @@ const CONSOLIDATE_PROMPT = `你是长期记忆巩固器。给你某个用户的�
 - tags: 可选标签数组
 规则：
 - 同一事实只保留一条；矛盾时保留更可信的一方并丢弃另一方。
-- 只能合并来源与事件日期一致的事实；保留原有日期，不要把“明天”等相对日期重新解释成执行时的日期。
+- 只整理同一场景、发言人、人格来源和事件日期的事实；保留原有日期。
+- 引用不同证据组去重或处理矛盾时，须逐字保留其中一条事实。同一证据组内才可以综合改写。
 - 不要凭空发明事实；不要输出与输入无关的内容。
 - 无需合并时可原样返回；无可保留内容时输出 []。`
 
@@ -100,7 +139,7 @@ const GROUP_REFLECT_PROMPT = `你是群聊记忆反思器。根据群内已沉�
 - tags: 可选标签数组
 规则：
 - 最多 3 条；没有可靠洞察时输出 []。
-- 不合并不同事件日期或不同人格来源；近期发言只辅助理解，不能代替有编号事实的证据，也不能把旧事件说成现在发生。
+- 每条洞察引用同一证据组内的事实，保留原有事件日期和人格来源。近期发言只辅助理解，不能代替有编号事实的证据。
 - 只做概括，不要复述单条事实，不要发明未出现的信息。`
 
 export class Reflector {
@@ -154,7 +193,7 @@ export class Reflector {
       return { facts: allFacts, changed: false }
     }
 
-    const listing = reflectable.map(describeFact).join('\n')
+    const listing = describeFacts(reflectable)
     const userPrompt = `用户的零散事实：\n${listing}\n\n请输出合并后的 JSON 数组。`
 
     let content
@@ -177,20 +216,26 @@ export class Reflector {
       const sourceIdx = sourceIndices(item.sources,reflectable.length)
       if (!sourceIdx.length) continue
       const sources = sourceIdx.map(i => reflectable[i]!)
-      // A merged fact must not erase a schedule or turn several observers into
-      // one persona's experience. Keep the original facts when metadata differs.
       if (!sameFactContext(sources)) continue
-      const { authority, confidence } = pickStrongest(sources)
-      const tags = [...new Set([...(Array.isArray(item.tags) ? item.tags : []), ...mergeTags(sources)])]
-      merged.push(makeFact({
-        text,
-        tags,
-        authority,
-        confidence,
-        at: latestAt(sources),
-        ...sourceMetadata(sources),
-        origin: 'reflection'
-      }))
+      if (sameFactEvidence(sources)) {
+        const { authority, confidence } = pickStrongest(sources)
+        const tags = [...new Set([...(Array.isArray(item.tags) ? item.tags : []), ...mergeTags(sources)])]
+        merged.push(makeFact({
+          text,
+          tags,
+          authority,
+          confidence,
+          at: latestAt(sources),
+          ...sourceMetadata(sources),
+          origin: 'reflection'
+        }))
+      } else {
+        // Stored facts have one evidence slot. Retaining an original fact keeps
+        // its text, authority and erasure dependencies tied to its own source.
+        const retained = independentlySupportedFact(sources, text)
+        if (!retained) continue
+        merged.push(retained)
+      }
       for (const index of sourceIdx) covered.add(index)
     }
 
@@ -208,7 +253,7 @@ export class Reflector {
 
     const activeFacts = (Array.isArray(facts) ? facts : []).filter(isActiveFact)
     if (!activeFacts.length) return {insights:[]}
-    const factListing = activeFacts.map(describeFact).join('\n') || '无'
+    const factListing = describeFacts(activeFacts)
     const textListing = (Array.isArray(recentTexts) ? recentTexts : [])
       .map((t, i) => `${i + 1}. ${compactText(t, 200)}`)
       .filter(line => line.replace(/^\d+\.\s*$/, '') !== '')
@@ -233,7 +278,7 @@ export class Reflector {
       const indexes = sourceIndices(item.sources,activeFacts.length)
       if (!indexes.length) continue
       const sources = indexes.map(index => activeFacts[index]!)
-      if (!sameFactContext(sources)) continue
+      if (!sameFactContext(sources) || !sameFactEvidence(sources)) continue
       const tags = [...new Set(['洞察', ...(Array.isArray(item.tags) ? item.tags : []),...mergeTags(sources)])]
       insights.push(makeFact({
         text,

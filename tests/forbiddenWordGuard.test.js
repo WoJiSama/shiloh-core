@@ -36,6 +36,20 @@ test("findForbiddenWord:/正则/ 形式按正则处理,非法正则降级普通�
   assert.equal(findForbiddenWord("傻逼", cfg), null) // 单个傻逼不满足傻{2,}
 })
 
+test("findForbiddenWord:支持正则标志并保持重复匹配一致", () => {
+  const cfg = { words: ["/abc/i", "/傻{2,}逼/iu", "/^xyz/g"] }
+  assert.equal(findForbiddenWord("ABC", cfg), "/abc/i")
+  assert.equal(findForbiddenWord("傻傻逼", cfg), "/傻{2,}逼/iu")
+  assert.equal(findForbiddenWord("xyz", cfg), "/^xyz/g")
+  assert.equal(findForbiddenWord("xyz", cfg), "/^xyz/g")
+})
+
+test("findForbiddenWord:无效标志和正则语法按完整普通词匹配", () => {
+  const cfg = { words: ["/abc/z", "/[abc/i", "/abc/ii"] }
+  assert.equal(findForbiddenWord("ABC", cfg), null)
+  for (const word of cfg.words) assert.equal(findForbiddenWord(word.toUpperCase(), cfg), word)
+})
+
 test("findForbiddenWord:关闭/空表/空文本直接放行", () => {
   assert.equal(findForbiddenWord("傻逼", { enabled: false, words: ["傻逼"] }), null)
   assert.equal(findForbiddenWord("傻逼", { words: [] }), null)

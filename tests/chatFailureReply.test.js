@@ -7,14 +7,12 @@ import {
   isToneCorrectionMessage
 } from "../utils/chatFailureReply.js"
 
-test("tone criticism gets an acknowledgement instead of a greeting fallback", () => {
+test("tone criticism gets the actual reason when answer generation fails", () => {
   const text = "你跟哪学的,怎么感觉阴阳怪气的"
 
   assert.equal(isToneCorrectionMessage(text), true)
-  assert.equal(
-    buildGenericChatFailureReply(text, { isGreeting: false }),
-    "你说得对，刚才那几句有点顶着你说了，听着确实不舒服。我收一下。"
-  )
+  assert.match(buildGenericChatFailureReply(text, { failureKind: "network" }), /^这次没连上回答服务。消息没丢/)
+  assert.match(buildGenericChatFailureReply(text, { failureKind: "upstream" }), /^回答服务现在有点忙/)
 })
 
 test("a complete request is never described as missing or asks the user to repeat it", () => {

@@ -35,6 +35,20 @@ test('simulation tool declarations follow implemented context methods independen
   assert.ok(!createSimTools({ lifeThreadFollow: async () => ({ ok: true }) }).some(tool => tool.name === 'simLifeThread'))
 })
 
+test('simSetRhythm accepts overnight integer windows with either spelling of midnight', async () => {
+  const saved = []
+  const tool = createSimTools({ setRhythm: async (...hours) => { saved.push(hours); return '已设定' } })
+    .find(tool => tool.name === 'simSetRhythm')
+  const valid = [[23, 7], [23, 0], [23, 24], [0, 7], [1, 8]]
+  for (const [sleepFrom, sleepTo] of valid) {
+    assert.equal(await tool.execute({ sleepFrom, sleepTo }, {}), '已设定')
+  }
+  for (const [sleepFrom, sleepTo] of [[0, 0], [0, 24], [7, 7], [-1, 7], [24, 7], [23, -1], [23, 25], [23.5, 7], [23, 7.5]]) {
+    assert.match(await tool.execute({ sleepFrom, sleepTo }, {}), /^error:/, `${sleepFrom} → ${sleepTo}`)
+  }
+  assert.deepEqual(saved, valid)
+})
+
 async function captureRuntimeTools(t, extraPorts = {}) {
   const bot = '3094088525', group = '10086', at = 1_790_000_000_000
   const state = createDefaultSimSession(at)

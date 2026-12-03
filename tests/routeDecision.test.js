@@ -195,19 +195,15 @@ test("无命中时一切保持初始:auto + 无强制调用 + 规划器被调一
   assert.equal(ctx.classifierCalls.length, 1, "语义规划器在无人锁定时按位执行")
 })
 
-test("确定性解析兜底:规划器返回 null 后按清单解析并锁定", async () => {
-  const ctx = buildCtx()
-  ctx.intentText = "下载第2个" // toolIntentManifests 确定性样例
-  ctx.helpers.buildToolCallFromDecision = decision => ({
-    tools: [{ type: "function", function: { name: decision.toolName } }],
-    toolName: decision.toolName,
-    toolCall: { type: "function", function: { name: decision.toolName, arguments: JSON.stringify(decision.params || {}) } },
-    intent: decision.intent || ""
-  })
-  // 让 deterministicManifest 命中:注入一个总是可解析的假清单判定
-  const route = await resolveToolRoute(ctx).catch(() => null)
-  // 该样例若无清单命中则为空路由——只要不抛错且协议完整即可;规则顺序由上一个测试钉住
-  assert.ok(route === null || typeof route.toolChoice !== "undefined")
+test("bare numeric selections reach the semantic planner with torrent downloads available", async () => {
+  const torrent = { type: "function", function: { name: "torrentDownloadTool" } }
+  for (const text of ["选第2个", "我选1", "下100"]) {
+    const ctx = buildCtx({ session: { tools: [torrent] }, ctx: { intentText: text, availableTools: [torrent.function.name] } })
+    const route = await resolveToolRoute(ctx)
+    assert.equal(route.forcedToolCall, null, text)
+    assert.equal(route.toolChoice, "auto", text)
+    assert.equal(ctx.classifierCalls.length, 1, text)
+  }
 })
 
 test("确定性快路先于语义规划器:命中即锁定且不发起语义分类", async () => {

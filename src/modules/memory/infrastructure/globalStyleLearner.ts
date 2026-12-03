@@ -485,7 +485,16 @@ function parsePersistedMemory(value: unknown): Memory {
   const evolution=object(row.autoEvolution)
   for(const key of ['promoted','demoted','shadowed','observedOutcomes','policyVersion'] as const) result.autoEvolution[key]=num(evolution[key],result.autoEvolution[key])
   result.autoEvolution.recentReplies=rows(evolution.recentReplies).map(r=>({at:num(r.at),groupHash:str(r.groupHash),speakerHash:str(r.speakerHash),sceneKey:str(r.sceneKey),scene:str(r.scene),replyStyle:str(r.replyStyle),...(normalizePersonaSource(r.personaSource)?{personaSource:normalizePersonaSource(r.personaSource)!}:{})}))
-  result.autoEvolution.candidates=rows(evolution.candidates).map(r=>({key:str(r.key),sceneKey:str(r.sceneKey),scene:str(r.scene),replyStyle:str(r.replyStyle),strategy:str(r.strategy),positive:num(r.positive),negative:num(r.negative),speakers:strings(r.speakers),status:str(r.status),createdAt:str(r.createdAt),lastSeenAt:str(r.lastSeenAt),shadowAt:str(r.shadowAt),promotedAt:str(r.promotedAt),demotedAt:str(r.demotedAt),...(normalizePersonaSource(r.personaSource)?{personaSource:normalizePersonaSource(r.personaSource)!}:{})}))
+  result.autoEvolution.candidates = rows(evolution.candidates).flatMap(row => {
+    const personaSource = normalizePersonaSource(row.personaSource)
+    if (row.personaSource != null && !personaSource) return []
+    return [{
+      key: str(row.key), sceneKey: str(row.sceneKey), scene: str(row.scene), replyStyle: str(row.replyStyle),
+      strategy: str(row.strategy), positive: num(row.positive), negative: num(row.negative), speakers: strings(row.speakers),
+      status: str(row.status), createdAt: str(row.createdAt), lastSeenAt: str(row.lastSeenAt), shadowAt: str(row.shadowAt),
+      promotedAt: str(row.promotedAt), demotedAt: str(row.demotedAt), ...(personaSource ? { personaSource } : {})
+    }]
+  })
   result.autoEvolution.history=rows(evolution.history).map(r=>({at:str(r.at),action:str(r.action),scene:str(r.scene),style:str(r.style),version:num(r.version)}))
   const rules=object(row.aiRules)
   for(const key of ['absorb','avoid'] as const) result.aiRules[key]=rows(rules[key]).map(r=>({key:str(r.key),label:str(r.label),rule:str(r.rule),confidence:num(r.confidence,0.6),reason:str(r.reason),weight:num(r.weight),createdAt:str(r.createdAt),lastSeen:str(r.lastSeen)}))
@@ -1830,7 +1839,7 @@ return class GlobalStyleLearnerManager {
     }
   }
 
-  buildPrompt(config: ConfigInput = {}) {
+  buildPrompt(config: ConfigInput = {}, { source }: {source?:PersonaScope} = {}) {
     const cfg = normalizeConfig(config)
     if (!cfg.enabled || !cfg.promptInjectionEnabled) return ""
     const memory = this.readMemory(cfg)
@@ -1838,9 +1847,12 @@ return class GlobalStyleLearnerManager {
     const essence = this.getEssenceRules(memory, cfg.maxPromptRules)
     const dross = this.getDrossRules(memory, Math.min(4, cfg.maxPromptRules))
     const aiRules = this.getAiRules(memory, cfg.maxAiRules)
-    // P2：实战验证有效的话术（autoEvolution 转正的候选）——「这么说群里真的会接」
+    // 共享提示词只读取无归属的旧策略。带人设的策略按账号、人设和版本隔离。
+    const viewerKey = personaSourceKey(source)
     const activeEvolution = (memory.autoEvolution?.candidates || [])
-      .filter(item => item.status === "active")
+      .filter(item => item.status === "active" && (source === undefined
+        ? item.personaSource === undefined
+        : viewerKey !== "unattributed" && personaSourceKey(item.personaSource) === viewerKey))
       .sort((a, b) => (b.positive - b.negative) - (a.positive - a.negative))
       .slice(0, 3)
     if (!essence.length && !dross.length && !aiRules.absorb.length && !aiRules.avoid.length && !activeEvolution.length) return ""

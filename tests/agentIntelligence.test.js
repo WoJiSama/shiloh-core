@@ -66,6 +66,17 @@ test('builds structured history without a fake assistant acknowledgement', () =>
   assert.doesNotMatch(context.content, /收到，我会根据历史记录/)
 })
 
+test('includes older and recent messages in structured private chat history', () => {
+  const context = buildStructuredHistoryMessage([
+    { ...history(1, '昨天约好了八点见'), contextSection: 'relevant' },
+    { role: 'assistant', content: '到时候见', contextSection: 'recent' }
+  ], { isPrivateChat: true })
+
+  assert.equal(context.role, 'user')
+  assert.match(context.content, /^【私聊上下文】/)
+  assert.match(context.content, /较早但与当前问题相关：\n昨天约好了八点见\n\n最近连续对话：\n\[当前机器人回复\] 到时候见$/)
+})
+
 test('uses a bounded history budget for independent short chat only', () => {
   assert.deepEqual(
     resolveHistorySelectionBudget({ shortChatRecentHistoryMessages: 7, shortChatRelevantHistoryMessages: 1, shortChatMaxSelectedHistoryMessages: 8 }, { compact: true }),

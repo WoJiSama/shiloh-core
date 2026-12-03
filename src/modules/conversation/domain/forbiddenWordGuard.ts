@@ -34,17 +34,17 @@ function compileForbiddenWords(cfg: ForbiddenConfig = {}) {
   for (const raw of words) {
     const text = String(raw ?? "").trim()
     if (!text) continue
-    if (text.length > 2 && text.startsWith("/") && text.endsWith("/")) {
+    const lastSlash = text.lastIndexOf("/")
+    const flags = text.slice(lastSlash + 1)
+    if (text.length > 2 && text.startsWith("/") && lastSlash > 0 && /^[dgimsuvy]*$/.test(flags)) {
       try {
-        const lastSlash = text.lastIndexOf("/")
-        regexes.push({ source: text, re: new RegExp(text.slice(1, lastSlash), text.slice(lastSlash + 1).replace(/[^gimsuy]/g, "")) })
+        regexes.push({ source: text, re: new RegExp(text.slice(1, lastSlash), flags) })
+        continue
       } catch {
         ports.warn(`[违禁词] 正则无效,按普通词处理: ${text}`)
-        plains.push(text.toLowerCase())
       }
-    } else {
-      plains.push(text.toLowerCase())
     }
+    plains.push(text.toLowerCase())
   }
   compiledCache = { plains, regexes }
   compiledSource = words
@@ -62,6 +62,7 @@ function findForbiddenWord(text: unknown, cfg: ForbiddenConfig = {}) {
     if (word && lower.includes(word)) return word
   }
   for (const { source, re } of regexes) {
+    re.lastIndex = 0
     if (re.test(haystack)) return source
   }
   return null

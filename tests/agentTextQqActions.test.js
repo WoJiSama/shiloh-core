@@ -192,7 +192,8 @@ for (const name of names) test(`undispatched ${name} failure uses one tool-free 
 
 test('qzone outbound review accepts only unchanged safe text and never treats a grounding replacement as approval', async () => {
   const cases = [
-    ['今天沿河散步，晚风很舒服。', true], ['首先，今天沿河散步。', false], ['人格禁用短语今天出现。', false],
+    ['今天沿河散步，晚风很舒服。', true], ['首先，今天沿河散步。', true],
+    ['（小声）今天沿河散步。', false], ['人格禁用短语今天出现。', false],
     ['FORBIDDEN_TEXT', false], ['PRIVATE_CREDENTIAL', false], ['我会在完成后主动发给你。', false],
     [' 今天沿河散步。 ', false], ['长'.repeat(4001), false],
   ]

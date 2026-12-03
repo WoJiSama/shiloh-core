@@ -15,6 +15,7 @@ import { SIM_INITIAL_PROMPT_MAX_CHARS, simulationInitialPromptKey } from './simI
 import { normalizeSimulationMessageFiles } from './simulationAgentFiles.js'
 import { normalizeSimulationMessageVideo } from './simulationAgentVideo.js'
 import { GROUP_REPLY_EVIDENCE_LIMIT, GROUP_REPLY_LIMIT } from '../domain/groupTurnRouting.js'
+import { isValidRhythmWindow } from '../domain/rhythm.js'
 
 /** Redis 形状约束：TRSS 包装层支持 get/set/del/eval，Set 用 JSON 数组模拟（避免依赖 sadd 族）。 */
 export interface SimRedisLike {
@@ -77,8 +78,7 @@ export function simulationRhythmKey(scope?: CharacterScope): string {
 export function decodeSimulationRhythm(raw: string) {
   const parsed = record(JSON.parse(raw))
   const sleepFrom = Number(parsed.sleepFrom), sleepTo = Number(parsed.sleepTo)
-  if (!Number.isFinite(sleepFrom) || !Number.isFinite(sleepTo) || sleepFrom < 0 || sleepFrom > 23 ||
-      sleepTo < 1 || sleepTo > 24 || sleepTo <= sleepFrom) throw new Error('仿真作息状态无效')
+  if (!isValidRhythmWindow({ sleepFrom, sleepTo })) throw new Error('仿真作息状态无效')
   const updatedAt = typeof parsed.updatedAt === 'number' && Number.isSafeInteger(parsed.updatedAt) && parsed.updatedAt > 0
     ? parsed.updatedAt : undefined
   return { sleepFrom, sleepTo, ...(typeof parsed.setBy === 'string' ? { setBy: parsed.setBy } : {}),

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createPersonMemoryStore } from '../dist/backend/modules/memory/infrastructure/personMemoryStore.js'
 import { isPersonMemoryRedacted, filterRedacted } from '../dist/backend/modules/memory/domain/personMemory.js'
+import { canReadUnattributedMemory } from '../dist/backend/modules/memory/infrastructure/personMemoryContext.js'
 
 const identity = { botId: '90001', personaId: 'shiloh' }
 const person = '10001'
@@ -9,14 +10,15 @@ const sceneA = { kind: 'group', id: '20001' }
 const sceneB = { kind: 'group', id: '20002' }
 const privateScene = { kind: 'private', id: person }
 const epoch = 1_790_000_000_000
-function fixture() {
+function fixture({ batch = false } = {}) {
   let clock = epoch
   const values = new Map()
   const reads = []
   const redis = {
     async get(key) { reads.push(key); return values.get(key) ?? null },
     async set(key, value) { values.set(key, value); return 'OK' },
-    async del(key) { return Number(values.delete(key)) }
+    async del(key) { return Number(values.delete(key)) },
+    ...(batch ? { async getMany(keys) { return keys.map(key => values.get(key) ?? null) } } : {}),
   }
   const store = createPersonMemoryStore({ redis, now: () => clock })
   const source = (messageId, excerpt, scene = sceneA, authorId = person, at = clock) => ({ scene, authorId, messageId, at, excerpt })
@@ -226,6 +228,35 @@ test('scene opt-out blocks mentions and late writes; re-enable starts from fresh
   f.advance()
   assert.equal((await f.write('重新开始')).saved, true)
   assert.deepEqual(texts(await f.view(sceneA)), ['重新开始'])
+})
+
+for (const batch of [false, true]) {
+  test(`unattributed memory applies scene and global opt-outs with ${batch ? 'batched' : 'individual'} reads`, async t => {
+    const f = fixture({ batch })
+    if (batch) t.mock.method(f.store, 'listSubjects', () => assert.fail('use a fenced batch even without a caller signal'))
+    const read = (scene, owner = identity, signal) => canReadUnattributedMemory(f.store, owner, scene, signal)
+    const sameIdPrivate = { kind: 'private', id: sceneA.id, peerId: person }
+    const signal = new AbortController().signal
+    await f.store.setEnabled({ identity, subjectId: person, scene: sceneA, enabled: false })
+    assert.equal(await read(sceneA), false)
+    assert.equal(await read(sceneB, identity, signal), true)
+    assert.equal(await read(sameIdPrivate), true)
+    assert.equal((await f.store.getSceneRedactions({ identity, scene: sceneB })).invalidatedAt, f.now())
+
+    f.advance()
+    await f.store.setEnabled({ identity, subjectId: person, scene: sceneA, enabled: true })
+    assert.equal(await read(sceneA), true)
+
+    await f.store.setEnabled({ identity, subjectId: person, enabled: false })
+    for (const scene of [sceneA, sceneB, sameIdPrivate]) assert.equal(await read(scene), false)
+    assert.equal(await read(sceneA, { ...identity, personaId: 'other' }), true)
+  })
+}
+
+test('an aborted unattributed memory read cannot return a late grant', async () => {
+  const controller = new AbortController()
+  const store = { async listSubjects() { controller.abort(); return [] } }
+  await assert.rejects(canReadUnattributedMemory(store, identity, sceneA, controller.signal), { name: 'AbortError' })
 })
 
 test('fresh facts expire independently of their truth confidence', async () => {
