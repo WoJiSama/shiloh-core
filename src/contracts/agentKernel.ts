@@ -7,6 +7,7 @@
  * 3. Unified 3-layer relational storage (`UnifiedStoragePort`)
  * 4. Pluggable Persona Extensions governed by the Task-First iron rule
  */
+import type { UnifiedEmbeddingPort } from './butlerBrain.js'
 import type { ActionRiskTier, TrustDomain, UnifiedScopeKey, UnifiedStoragePort } from './unifiedStorage.js'
 
 export type KernelTurnMode = 'owner_direct' | 'public_addressed' | 'public_ambient'
@@ -106,6 +107,7 @@ export interface KernelToolDefinition {
 export interface KernelModelMessage {
   readonly role: 'system' | 'user' | 'assistant' | 'tool'
   readonly content: string | null
+  readonly attachments?: readonly KernelMessageAttachment[]
   readonly name?: string
   readonly toolCallId?: string
   readonly toolCalls?: readonly KernelToolCall[]
@@ -225,4 +227,5 @@ export interface AgentKernelDependencies {
   readonly modelProvider: StreamingModelProvider
   readonly defaultModel: string
   readonly baseSystemPrompt: string
+  readonly embeddingPort?: UnifiedEmbeddingPort
 }

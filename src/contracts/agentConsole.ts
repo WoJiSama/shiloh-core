@@ -248,6 +248,14 @@ export const AGENT_CONSOLE_SERVICES: readonly AgentConsoleService[] = Object.fre
   ['POST', '/api/jarvis/devices/:deviceId/notify', 'jarvis.devices.notify'],
   // Phase 7 QQ Channel AgentKernel & Pluggable Capability Extensions.
   ['GET', '/api/jarvis/extensions', 'jarvis.extensions.read'],
+  // Phase 8 True-Butler Brain: Memory Manager, Consolidation, Briefings & MCP Ecosystem.
+  ['GET', '/api/jarvis/memories', 'jarvis.memories.read'],
+  ['PUT', '/api/jarvis/memories/:id', 'jarvis.memories.write'],
+  ['DELETE', '/api/jarvis/memories/:id', 'jarvis.memories.delete'],
+  ['POST', '/api/jarvis/memories/consolidate', 'jarvis.memories.consolidate'],
+  ['GET', '/api/jarvis/mcp/servers', 'jarvis.mcp.read'],
+  ['POST', '/api/jarvis/mcp/servers/:name/probe', 'jarvis.mcp.probe'],
+  ['POST', '/api/jarvis/briefing/run', 'jarvis.briefing.run'],
 ].map(([method, servicePath, operation, scope, body]) => Object.freeze({
   method: method as AgentConsoleMethod, path: servicePath!, operation: operation!, scope: (scope ?? 'global') as 'global' | 'conversation',
   ...(body ? { body: body as 'bytes', maxBodyBytes: 60 * 1024 * 1024 } : {}),

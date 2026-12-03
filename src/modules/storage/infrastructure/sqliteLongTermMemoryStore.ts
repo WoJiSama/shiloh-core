@@ -357,5 +357,19 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
         return { redactedEntries }
       })
     },
+
+    async redactEntry(id, { agentId, now = Date.now() }) {
+      return runSqliteTransaction(db, () => {
+        const row = findEntryById.get(id) as MemoryRow | undefined
+        if (!row || row.agent_id !== agentId || row.status === 'redacted') return false
+        const { excerpt: _excerpt, ...provenance } = JSON.parse(row.provenance_json) as MemoryProvenance
+        const result = db.prepare(`
+          UPDATE long_term_memories SET status = 'redacted', content = '', embedding_json = NULL, embedding_model = NULL,
+            tags_json = '[]', provenance_json = ?, updated_at = ?, version = version + 1
+          WHERE id = ? AND agent_id = ? AND status != 'redacted'
+        `).run(JSON.stringify(provenance), now, id, agentId)
+        return Number(result.changes) === 1
+      })
+    },
   }
 }

@@ -203,6 +203,7 @@ export interface LongTermMemoryStore {
   getRedactions(agentId: string, subjectId?: string): Promise<MemoryRedactionRule[]>
   applyRetention(scope: UnifiedScopeKey, policy: MemoryRetentionPolicy, now: number): Promise<{ archived: number; purged: number }>
   purgeSubject(agentId: string, subjectId: string, scope?: UnifiedScopeKey, now?: number): Promise<{ redactedEntries: number }>
+  redactEntry?(id: string, options: { readonly agentId: string; readonly now?: number }): Promise<boolean>
 }
 
 export type ActionRiskTier = 'L0_READ' | 'L1_SAFE_WRITE' | 'L2_CONFIRM_REQUIRED'
