@@ -52,8 +52,10 @@ export interface JarvisDeviceSummary {
   readonly platform: DevicePlatformKind
   readonly ownerUserId: string
   readonly version: string
+  readonly online?: boolean
   readonly connectedAt: number
   readonly lastHeartbeatAt: number
+  readonly lastSeenAt?: number
   readonly capabilities: readonly {
     readonly name: string
     readonly description: string

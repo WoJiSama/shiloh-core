@@ -239,6 +239,13 @@ export const AGENT_CONSOLE_SERVICES: readonly AgentConsoleService[] = Object.fre
   ['GET', '/api/jarvis/events/stream', 'jarvis.events.stream'],
   ['GET', '/api/jarvis/settings', 'jarvis.settings.read'],
   ['PUT', '/api/jarvis/settings', 'jarvis.settings.write'],
+  // Phase 6B Device Persistence, One-Click Controlled OTA & Cross-Device Orchestration.
+  ['GET', '/api/jarvis/devices/releases/latest', 'jarvis.devices.release.read'],
+  ['POST', '/api/jarvis/devices/update', 'jarvis.devices.update'],
+  ['GET', '/api/jarvis/devices/updates', 'jarvis.devices.updates.read'],
+  ['GET', '/api/jarvis/devices/tasks', 'jarvis.devices.tasks.read'],
+  ['POST', '/api/jarvis/devices/tasks', 'jarvis.devices.tasks.create'],
+  ['POST', '/api/jarvis/devices/:deviceId/notify', 'jarvis.devices.notify'],
 ].map(([method, servicePath, operation, scope, body]) => Object.freeze({
   method: method as AgentConsoleMethod, path: servicePath!, operation: operation!, scope: (scope ?? 'global') as 'global' | 'conversation',
   ...(body ? { body: body as 'bytes', maxBodyBytes: 60 * 1024 * 1024 } : {}),

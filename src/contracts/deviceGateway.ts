@@ -74,6 +74,92 @@ export type DeviceGatewayFrame =
   | { readonly type: 'invoke_tool'; readonly requestId: string; readonly toolName: string; readonly argumentsJson: string; readonly timeoutMs: number }
   | { readonly type: 'tool_result'; readonly requestId: string; readonly status: 'succeeded' | 'failed' | 'unknown'; readonly content: string }
   | { readonly type: 'revoke'; readonly reason: string }
+  // Phase 6B Dual-Role Interactive Client & Cross-Device Orchestration frames
+  | {
+      readonly type: 'client_prompt'
+      readonly requestId: string
+      readonly prompt: string
+      readonly sessionId?: string
+      readonly targetDeviceId?: string
+    }
+  | {
+      readonly type: 'task_submit'
+      readonly taskId: string
+      readonly title: string
+      readonly targetDeviceId: string
+      readonly instruction: string
+      readonly priority?: 'low' | 'normal' | 'high'
+    }
+  | {
+      readonly type: 'ui_notify'
+      readonly notificationId: string
+      readonly title: string
+      readonly message: string
+      readonly severity: 'info' | 'warn' | 'critical'
+      readonly mood?: 'neutral' | 'happy' | 'busy' | 'alert'
+      readonly ttlMs?: number
+    }
+  | {
+      readonly type: 'task_progress'
+      readonly taskId: string
+      readonly status: 'queued' | 'running' | 'awaiting_approval' | 'completed' | 'failed'
+      readonly summary: string
+      readonly targetDeviceId?: string
+      readonly sourceDeviceId?: string
+      readonly updatedAt: number
+    }
+  | {
+      readonly type: 'presence_hint'
+      readonly state: 'idle' | 'listening' | 'thinking' | 'working' | 'alert'
+      readonly detail?: string
+      readonly ts: number
+    }
+  // Phase 6B Controlled OTA Update frames
+  | {
+      readonly type: 'update_available'
+      readonly targetVersion: string
+      readonly releaseId: string
+      readonly sha256: string
+      readonly downloadPath: string
+      readonly sizeBytes: number
+      readonly mandatory?: boolean
+    }
+  | {
+      readonly type: 'update_command'
+      readonly updateId: string
+      readonly targetVersion: string
+      readonly releaseId: string
+      readonly sha256: string
+      readonly downloadPath: string
+      readonly otaToken: string
+      readonly sizeBytes: number
+    }
+  | {
+      readonly type: 'update_status'
+      readonly updateId: string
+      readonly phase: 'downloading' | 'verifying' | 'applying' | 'restarting' | 'succeeded' | 'rolled_back' | 'failed'
+      readonly version: string
+      readonly detail?: string
+      readonly ts: number
+    }
+
+export type DeviceInteractiveInboundFrame = Extract<
+  DeviceGatewayFrame,
+  { readonly type: 'client_prompt' | 'task_submit' | 'update_status' }
+>
+
+export interface KnownDeviceSummary {
+  readonly deviceId: string
+  readonly name: string
+  readonly platform: DevicePlatformKind
+  readonly ownerUserId: string
+  readonly version: string
+  readonly online: boolean
+  readonly connectedAt: number | null
+  readonly lastHeartbeatAt: number | null
+  readonly lastSeenAt: number
+  readonly capabilities: readonly DeviceToolDescriptor[]
+}
 
 export interface DeviceTransportConnection {
   send(frame: DeviceGatewayFrame): void | Promise<void>
@@ -112,6 +198,9 @@ export interface DeviceNodeGateway {
   disconnectDevice(deviceId: string, reason?: string): void
   revokeDevice(deviceId: string, reason?: string): boolean
   listConnectedDevices(): readonly DeviceNodeIdentity[]
+  listKnownDevices?(ownerUserId?: string): readonly KnownDeviceSummary[]
+  sendToDevice?(deviceId: string, frame: DeviceGatewayFrame): Promise<boolean>
+  onInteractiveFrame?(listener: (device: DeviceNodeIdentity, frame: DeviceInteractiveInboundFrame) => void | Promise<void>): () => void
   reapStaleDevices(now: number, maxSilentMs?: number): readonly string[]
   /** Projects all currently connected devices' capabilities as risk-tagged `KernelToolDefinition`s for Owner turns. */
   projectKernelTools(options: { readonly ownerUserId: string; readonly now?: () => number }): readonly KernelToolDefinition[]
