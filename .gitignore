@@ -31,3 +31,5 @@ console/frontend/.vite/
 /.build-*/
 /.release/
 /.soup_batch_tmp/
+
+docs/replays/

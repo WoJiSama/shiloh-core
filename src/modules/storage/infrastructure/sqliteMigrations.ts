@@ -1,0 +1,202 @@
+import type { DatabaseSync } from 'node:sqlite'
+import { runSqliteTransaction } from './sqliteDatabase.js'
+
+export interface SqliteSchemaMigration {
+  readonly version: number
+  readonly name: string
+  readonly sql: string
+}
+
+/**
+ * Standard relational DDL designed for SQLite today and direct translation
+ * to PostgreSQL (TEXT/BIGINT/DOUBLE PRECISION/JSONB + pgvector) or MySQL tomorrow.
+ */
+export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
+  {
+    version: 1,
+    name: 'init_three_layer_unified_storage',
+    sql: `
+      -- Layer 1: Working Memory (cross-device unified session stream + rolling summary)
+      CREATE TABLE IF NOT EXISTS working_sessions (
+        scope_key TEXT PRIMARY KEY,
+        trust_domain TEXT NOT NULL CHECK (trust_domain IN ('owner', 'public')),
+        agent_id TEXT NOT NULL,
+        scope_kind TEXT NOT NULL CHECK (scope_kind IN ('owner', 'private', 'group', 'channel', 'device')),
+        scope_id TEXT NOT NULL,
+        active_summary TEXT NOT NULL DEFAULT '',
+        summary_through_seq INTEGER NOT NULL DEFAULT 0,
+        last_seq INTEGER NOT NULL DEFAULT 0,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        version INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_working_sessions_agent
+        ON working_sessions (agent_id, trust_domain, updated_at);
+
+      CREATE TABLE IF NOT EXISTS working_messages (
+        id TEXT PRIMARY KEY,
+        scope_key TEXT NOT NULL REFERENCES working_sessions(scope_key) ON DELETE CASCADE,
+        trust_domain TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        scope_kind TEXT NOT NULL,
+        scope_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        sender_id TEXT NOT NULL,
+        sender_name TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system', 'tool')),
+        text TEXT NOT NULL,
+        attachments_json TEXT,
+        platform_message_id TEXT,
+        reply_to_message_id TEXT,
+        created_at INTEGER NOT NULL,
+        recalled_at INTEGER,
+        expires_at INTEGER,
+        UNIQUE (scope_key, seq)
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_working_messages_platform_id
+        ON working_messages (scope_key, platform_message_id)
+        WHERE platform_message_id IS NOT NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_working_messages_scope_seq
+        ON working_messages (scope_key, seq DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_working_messages_sender
+        ON working_messages (agent_id, sender_id, scope_key);
+
+      CREATE INDEX IF NOT EXISTS idx_working_messages_expires
+        ON working_messages (expires_at)
+        WHERE expires_at IS NOT NULL;
+
+      -- Layer 2: Unified Long-Term Memory (facts, knowledge, episodes, semantic chunks, provenance, redactions)
+      CREATE TABLE IF NOT EXISTS long_term_memories (
+        id TEXT PRIMARY KEY,
+        scope_key TEXT NOT NULL,
+        trust_domain TEXT NOT NULL CHECK (trust_domain IN ('owner', 'public')),
+        agent_id TEXT NOT NULL,
+        scope_kind TEXT NOT NULL CHECK (scope_kind IN ('owner', 'private', 'group', 'channel', 'device')),
+        scope_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        subject_id TEXT,
+        content TEXT NOT NULL,
+        epistemic TEXT NOT NULL CHECK (epistemic IN ('reported', 'observed', 'inferred', 'confirmed')),
+        portable INTEGER NOT NULL DEFAULT 0 CHECK (portable IN (0, 1)),
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'superseded', 'archived', 'redacted')),
+        confidence REAL NOT NULL DEFAULT 0.8,
+        importance REAL NOT NULL DEFAULT 0.5,
+        provenance_json TEXT NOT NULL,
+        supersedes_id TEXT,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        embedding_json TEXT,
+        embedding_model TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        last_accessed_at INTEGER,
+        expires_at INTEGER,
+        version INTEGER NOT NULL DEFAULT 1
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_ltm_agent_scope_status
+        ON long_term_memories (agent_id, scope_key, status, updated_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_ltm_agent_subject
+        ON long_term_memories (agent_id, subject_id, status)
+        WHERE subject_id IS NOT NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_ltm_portable
+        ON long_term_memories (agent_id, trust_domain, portable, status)
+        WHERE portable = 1;
+
+      CREATE TABLE IF NOT EXISTS memory_redactions (
+        agent_id TEXT NOT NULL,
+        subject_id TEXT NOT NULL,
+        scope_key TEXT NOT NULL DEFAULT '',
+        disabled INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1)),
+        erased_before_at INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (agent_id, subject_id, scope_key)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_memory_redactions_agent_subject
+        ON memory_redactions (agent_id, subject_id);
+
+      -- Layer 3: Unified Commitments & Deferred Tasks (cross-scope, two-phase lease + unknown safety + risk tiers)
+      CREATE TABLE IF NOT EXISTS unified_commitments (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        trust_domain TEXT NOT NULL CHECK (trust_domain IN ('owner', 'public')),
+        target_scope_key TEXT NOT NULL,
+        target_scope_kind TEXT NOT NULL CHECK (target_scope_kind IN ('owner', 'private', 'group', 'channel', 'device')),
+        target_scope_id TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('reminder', 'delegated_note', 'deferred_action', 'recurring_task')),
+        risk_tier TEXT NOT NULL CHECK (risk_tier IN ('L0_READ', 'L1_SAFE_WRITE', 'L2_CONFIRM_REQUIRED')),
+        title TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        idempotency_key TEXT,
+        schedule_at INTEGER NOT NULL,
+        cron_expr TEXT,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'awaiting_approval', 'claimed', 'executing', 'completed', 'failed', 'unknown', 'cancelled')),
+        lease_owner TEXT,
+        lease_until INTEGER,
+        pre_dispatch_proof_sha256 TEXT,
+        result_json TEXT,
+        failure_reason TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 3,
+        version INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_commitments_idempotency
+        ON unified_commitments (agent_id, idempotency_key)
+        WHERE idempotency_key IS NOT NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_commitments_due
+        ON unified_commitments (status, schedule_at)
+        WHERE status = 'pending';
+
+      CREATE INDEX IF NOT EXISTS idx_commitments_lease
+        ON unified_commitments (status, lease_until)
+        WHERE status IN ('claimed', 'executing');
+
+      CREATE INDEX IF NOT EXISTS idx_commitments_creator
+        ON unified_commitments (agent_id, created_by, target_scope_key);
+    `,
+  },
+]
+
+export function applyUnifiedSqliteMigrations(db: DatabaseSync, now = Date.now()): number {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at INTEGER NOT NULL
+    )
+  `)
+  const applied = new Set<number>(
+    (db.prepare('SELECT version FROM schema_migrations').all() as { version: number }[]).map(row => row.version),
+  )
+  let currentVersion = applied.size ? Math.max(...applied) : 0
+  for (const migration of UNIFIED_SQLITE_MIGRATIONS) {
+    if (applied.has(migration.version)) continue
+    runSqliteTransaction(db, () => {
+      db.exec(migration.sql)
+      db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(
+        migration.version,
+        migration.name,
+        now,
+      )
+    })
+    currentVersion = Math.max(currentVersion, migration.version)
+  }
+  return currentVersion
+}
+
+export function getUnifiedSqliteSchemaVersion(db: DatabaseSync): number {
+  const row = db.prepare('SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations').get() as { version: number } | undefined
+  return Number(row?.version ?? 0)
+}

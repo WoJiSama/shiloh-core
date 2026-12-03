@@ -1,0 +1,51 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
+
+export interface SqliteOpenOptions {
+  /** File path or `:memory:` for in-memory test databases. */
+  readonly filename: string
+  readonly readOnly?: boolean
+  /** Synchronous pragma (`NORMAL` recommended with WAL; `FULL`/`EXTRA` for strict durability). */
+  readonly synchronous?: 'NORMAL' | 'FULL' | 'EXTRA'
+  readonly busyTimeoutMs?: number
+}
+
+export function openUnifiedSqliteDatabase(options: SqliteOpenOptions): DatabaseSync {
+  const sqlite = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite') | undefined
+  if (!sqlite) {
+    throw new Error('Unified SQLite storage requires Node.js >= 22.13 with built-in node:sqlite')
+  }
+  const isMemory = options.filename === ':memory:'
+  if (!isMemory && !options.readOnly) {
+    fs.mkdirSync(path.dirname(options.filename), { recursive: true })
+  }
+  const db = new sqlite.DatabaseSync(options.filename, { readOnly: options.readOnly === true })
+  try {
+    db.exec('PRAGMA trusted_schema = OFF')
+    db.exec('PRAGMA foreign_keys = ON')
+    const busyMs = Math.max(0, Math.floor(options.busyTimeoutMs ?? 5000))
+    db.exec(`PRAGMA busy_timeout = ${busyMs}`)
+    if (!options.readOnly) {
+      if (!isMemory) db.exec('PRAGMA journal_mode = WAL')
+      const syncMode = options.synchronous ?? 'NORMAL'
+      db.exec(`PRAGMA synchronous = ${syncMode}`)
+    }
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
+export function runSqliteTransaction<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const result = fn()
+    db.exec('COMMIT')
+    return result
+  } catch (error) {
+    try { db.exec('ROLLBACK') } catch { /* ignore rollback error after failed statement */ }
+    throw error
+  }
+}

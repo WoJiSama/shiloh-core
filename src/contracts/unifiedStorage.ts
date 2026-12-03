@@ -1,0 +1,341 @@
+/**
+ * Platform-neutral, SQL-dialect-portable 3-layer unified storage contracts.
+ *
+ * Designed for embedded SQLite (`node:sqlite`) today and clean adapter swap
+ * to PostgreSQL (`pgvector` / `JSONB`) or MySQL tomorrow:
+ * - Layer 1: WorkingMemoryStore (cross-device session stream + rolling summary)
+ * - Layer 2: LongTermMemoryStore (facts, knowledge, episodes, semantic hybrid RAG,
+ *            bounded lifecycle retention, and scene-scoped right-to-be-forgotten tombstones)
+ * - Layer 3: UnifiedCommitmentStore (reminders, delegated notes, deferred & recurring tasks
+ *            across owner/private/group/channel/device scopes with two-phase lease + unknown safety
+ *            and L0/L1/L2 action risk tiers)
+ */
+
+export type TrustDomain = 'owner' | 'public'
+export type UnifiedScopeKind = 'owner' | 'private' | 'group' | 'channel' | 'device'
+export type SqlDialect = 'sqlite' | 'postgres' | 'mysql'
+
+export interface UnifiedScopeKey {
+  readonly trustDomain: TrustDomain
+  readonly agentId: string
+  readonly scopeKind: UnifiedScopeKind
+  readonly scopeId: string
+}
+
+export type WorkingMessageRole = 'user' | 'assistant' | 'system' | 'tool'
+
+export interface WorkingSessionRecord {
+  readonly scopeKey: string
+  readonly scope: UnifiedScopeKey
+  readonly activeSummary: string
+  readonly summaryThroughSeq: number
+  readonly lastSeq: number
+  readonly metadataJson: string
+  readonly version: number
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+export interface WorkingMessageInput {
+  readonly id?: string
+  readonly scope: UnifiedScopeKey
+  readonly senderId: string
+  readonly senderName: string
+  readonly role: WorkingMessageRole
+  readonly text: string
+  readonly attachmentsJson?: string
+  readonly platformMessageId?: string
+  readonly replyToMessageId?: string
+  readonly createdAt: number
+  readonly expiresAt?: number
+}
+
+export interface WorkingMessageRecord {
+  readonly id: string
+  readonly scopeKey: string
+  readonly scope: UnifiedScopeKey
+  readonly seq: number
+  readonly senderId: string
+  readonly senderName: string
+  readonly role: WorkingMessageRole
+  readonly text: string
+  readonly attachmentsJson: string | null
+  readonly platformMessageId: string | null
+  readonly replyToMessageId: string | null
+  readonly createdAt: number
+  readonly recalledAt: number | null
+  readonly expiresAt: number | null
+}
+
+export interface WorkingMemoryStore {
+  appendMessage(input: WorkingMessageInput): Promise<{ record: WorkingMessageRecord; inserted: boolean }>
+  markRecalled(scope: UnifiedScopeKey, platformMessageId: string, recalledAt: number): Promise<boolean>
+  listRecentMessages(scope: UnifiedScopeKey, options?: { limit?: number; beforeSeq?: number; includeRecalled?: boolean; now?: number }): Promise<WorkingMessageRecord[]>
+  getSession(scope: UnifiedScopeKey): Promise<WorkingSessionRecord | null>
+  saveSummary(input: {
+    readonly scope: UnifiedScopeKey
+    readonly activeSummary: string
+    readonly summaryThroughSeq: number
+    readonly expectedVersion: number
+    readonly metadataJson?: string
+    readonly now: number
+  }): Promise<{ ok: true; session: WorkingSessionRecord } | { ok: false; reason: 'version_conflict' }>
+  pruneExpired(now: number): Promise<{ deletedMessages: number }>
+  purgeScope(scope: UnifiedScopeKey): Promise<{ deletedMessages: number; deletedSessions: number }>
+  purgeSubject(agentId: string, senderId: string, scope?: UnifiedScopeKey): Promise<{ deletedMessages: number }>
+}
+
+export type LongTermMemoryKind =
+  | 'person_fact'
+  | 'preference'
+  | 'relationship'
+  | 'episode'
+  | 'knowledge'
+  | 'self_note'
+  | 'cognition_node'
+  | 'semantic_chunk'
+
+export type MemoryEpistemic = 'reported' | 'observed' | 'inferred' | 'confirmed'
+export type MemoryLifecycleStatus = 'active' | 'superseded' | 'archived' | 'redacted'
+
+export interface MemoryProvenance {
+  readonly sourceScopeKey: string
+  readonly authorId?: string
+  readonly messageId?: string
+  readonly receiptId?: string
+  readonly excerpt?: string
+  readonly occurredAt: number
+}
+
+export interface LongTermMemoryInput {
+  readonly id?: string
+  readonly scope: UnifiedScopeKey
+  readonly kind: LongTermMemoryKind
+  readonly subjectId?: string
+  readonly content: string
+  readonly epistemic: MemoryEpistemic
+  readonly portable?: boolean
+  readonly confidence?: number
+  readonly importance?: number
+  readonly provenance: MemoryProvenance
+  readonly supersedesId?: string
+  readonly tags?: readonly string[]
+  readonly embedding?: readonly number[]
+  readonly embeddingModel?: string
+  readonly now: number
+  readonly expiresAt?: number
+}
+
+export interface LongTermMemoryEntry {
+  readonly id: string
+  readonly scopeKey: string
+  readonly scope: UnifiedScopeKey
+  readonly kind: LongTermMemoryKind
+  readonly subjectId: string | null
+  readonly content: string
+  readonly epistemic: MemoryEpistemic
+  readonly portable: boolean
+  readonly status: MemoryLifecycleStatus
+  readonly confidence: number
+  readonly importance: number
+  readonly provenance: MemoryProvenance
+  readonly supersedesId: string | null
+  readonly tags: readonly string[]
+  readonly embedding: readonly number[] | null
+  readonly embeddingModel: string | null
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly lastAccessedAt: number | null
+  readonly expiresAt: number | null
+  readonly version: number
+}
+
+export interface MemoryRedactionRule {
+  readonly agentId: string
+  readonly subjectId: string
+  /** null means a global opt-out / erasure rule across all scopes for this subject under agentId. */
+  readonly scopeKey: string | null
+  readonly disabled: boolean
+  readonly erasedBeforeAt: number
+  readonly updatedAt: number
+}
+
+export interface HybridSearchQuery {
+  readonly viewerScope: UnifiedScopeKey
+  readonly queryText: string
+  readonly queryEmbedding?: readonly number[]
+  readonly embeddingModel?: string
+  readonly kinds?: readonly LongTermMemoryKind[]
+  readonly subjectId?: string
+  readonly includePortableCrossScope?: boolean
+  readonly limit?: number
+  readonly now?: number
+}
+
+export interface HybridSearchHit {
+  readonly entry: LongTermMemoryEntry
+  readonly bm25Score: number
+  readonly vectorScore: number
+  readonly rrfScore: number
+}
+
+export interface MemoryRetentionPolicy {
+  readonly maxActiveEntriesPerScope: number
+  readonly archiveAfterMs: number
+  readonly purgeArchivedAfterMs: number
+}
+
+export interface LongTermMemoryStore {
+  upsertEntry(input: LongTermMemoryInput): Promise<LongTermMemoryEntry>
+  getEntry(id: string): Promise<LongTermMemoryEntry | null>
+  listEntries(filter: {
+    readonly viewerScope: UnifiedScopeKey
+    readonly kinds?: readonly LongTermMemoryKind[]
+    readonly subjectId?: string
+    readonly statuses?: readonly MemoryLifecycleStatus[]
+    readonly includePortableCrossScope?: boolean
+    readonly limit?: number
+    readonly now?: number
+  }): Promise<LongTermMemoryEntry[]>
+  hybridSearch(query: HybridSearchQuery): Promise<HybridSearchHit[]>
+  recordRedaction(rule: Omit<MemoryRedactionRule, 'updatedAt'> & { readonly updatedAt: number }): Promise<MemoryRedactionRule>
+  getRedactions(agentId: string, subjectId?: string): Promise<MemoryRedactionRule[]>
+  applyRetention(scope: UnifiedScopeKey, policy: MemoryRetentionPolicy, now: number): Promise<{ archived: number; purged: number }>
+  purgeSubject(agentId: string, subjectId: string, scope?: UnifiedScopeKey, now?: number): Promise<{ redactedEntries: number }>
+}
+
+export type ActionRiskTier = 'L0_READ' | 'L1_SAFE_WRITE' | 'L2_CONFIRM_REQUIRED'
+export type CommitmentKind = 'reminder' | 'delegated_note' | 'deferred_action' | 'recurring_task'
+export type UnifiedCommitmentStatus =
+  | 'pending'
+  | 'awaiting_approval'
+  | 'claimed'
+  | 'executing'
+  | 'completed'
+  | 'failed'
+  | 'unknown'
+  | 'cancelled'
+
+export interface CommitmentCreateInput {
+  readonly id?: string
+  readonly agentId: string
+  readonly trustDomain: TrustDomain
+  readonly target: UnifiedScopeKey
+  readonly createdBy: string
+  readonly kind: CommitmentKind
+  readonly riskTier: ActionRiskTier
+  readonly title: string
+  readonly payloadJson: string
+  readonly idempotencyKey?: string
+  readonly scheduleAt: number
+  readonly cronExpr?: string
+  readonly maxAttempts?: number
+  readonly now: number
+}
+
+export interface CommitmentRecord {
+  readonly id: string
+  readonly agentId: string
+  readonly trustDomain: TrustDomain
+  readonly targetScopeKey: string
+  readonly target: UnifiedScopeKey
+  readonly createdBy: string
+  readonly kind: CommitmentKind
+  readonly riskTier: ActionRiskTier
+  readonly title: string
+  readonly payloadJson: string
+  readonly idempotencyKey: string | null
+  readonly scheduleAt: number
+  readonly cronExpr: string | null
+  readonly status: UnifiedCommitmentStatus
+  readonly leaseOwner: string | null
+  readonly leaseUntil: number | null
+  readonly preDispatchProofSha256: string | null
+  readonly resultJson: string | null
+  readonly failureReason: string | null
+  readonly attempts: number
+  readonly maxAttempts: number
+  readonly version: number
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+export interface UnifiedCommitmentStore {
+  create(input: CommitmentCreateInput): Promise<{ record: CommitmentRecord; created: boolean }>
+  get(id: string): Promise<CommitmentRecord | null>
+  list(filter?: {
+    readonly agentId?: string
+    readonly target?: UnifiedScopeKey
+    readonly createdBy?: string
+    readonly statuses?: readonly UnifiedCommitmentStatus[]
+    readonly limit?: number
+  }): Promise<CommitmentRecord[]>
+  /**
+   * Atomically claims due `pending` commitments (never `awaiting_approval` or `unknown`).
+   * Increments `attempts` and sets `leaseOwner` / `leaseUntil`.
+   */
+  claimDue(input: {
+    readonly now: number
+    readonly leaseOwner: string
+    readonly leaseDurationMs: number
+    readonly limit?: number
+    readonly agentId?: string
+  }): Promise<CommitmentRecord[]>
+  renewLease(id: string, leaseOwner: string, leaseUntil: number, now: number): Promise<boolean>
+  /** Transitions `claimed` -> `executing` and persists pre-dispatch SHA-256 proof BEFORE side effects. */
+  beginExecution(input: {
+    readonly id: string
+    readonly leaseOwner: string
+    readonly preDispatchProofSha256: string
+    readonly now: number
+  }): Promise<CommitmentRecord | null>
+  complete(input: {
+    readonly id: string
+    readonly leaseOwner: string
+    readonly resultJson?: string
+    readonly nextScheduleAt?: number
+    readonly now: number
+  }): Promise<CommitmentRecord | null>
+  fail(input: {
+    readonly id: string
+    readonly leaseOwner: string
+    readonly reason: string
+    readonly retryAt?: number
+    readonly now: number
+  }): Promise<CommitmentRecord | null>
+  markUnknown(input: {
+    readonly id: string
+    readonly leaseOwner?: string
+    readonly reason: string
+    readonly now: number
+  }): Promise<CommitmentRecord | null>
+  /**
+   * Reaps expired leases:
+   * - Expired `claimed` (side effect never started) -> returned to `pending`.
+   * - Expired `executing` (side effect outcome uncertain) -> transitioned to `unknown` (NEVER auto-replayed).
+   */
+  reapExpiredLeases(now: number): Promise<{ requeued: number; markedUnknown: number }>
+  approve(id: string, now: number): Promise<CommitmentRecord | null>
+  reject(id: string, reason: string, now: number): Promise<CommitmentRecord | null>
+  cancel(id: string, reason: string, now: number): Promise<CommitmentRecord | null>
+  purgeSubject(agentId: string, createdBy: string, target?: UnifiedScopeKey, now?: number): Promise<{ cancelled: number }>
+}
+
+export interface UnifiedStorageHealth {
+  readonly ok: boolean
+  readonly dialect: SqlDialect
+  readonly schemaVersion: number
+  readonly workingMessages: number
+  readonly longTermActiveEntries: number
+  readonly pendingCommitments: number
+  readonly unknownCommitments: number
+}
+
+export interface UnifiedStoragePort {
+  readonly dialect: SqlDialect
+  readonly working: WorkingMemoryStore
+  readonly longTerm: LongTermMemoryStore
+  readonly commitments: UnifiedCommitmentStore
+  health(): Promise<UnifiedStorageHealth>
+  close(): Promise<void>
+}

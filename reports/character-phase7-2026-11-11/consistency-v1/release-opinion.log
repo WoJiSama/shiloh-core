@@ -1,5 +1,0 @@
-{"scenario":"opinion-revision","sampleIndex":1,"eventIndex":0,"status":"passed","calls":7,"sent":2,"behavior":{"opinionPersisted":true}}
-{"scenario":"opinion-revision","sampleIndex":1,"eventIndex":1,"status":"passed","calls":2,"sent":2,"behavior":{"opinionRevisionPersisted":true}}
-{"scenario":"opinion-revision","sampleIndex":2,"eventIndex":0,"status":"passed","calls":6,"sent":2,"behavior":{"opinionPersisted":true}}
-{"scenario":"opinion-revision","sampleIndex":2,"eventIndex":1,"status":"passed","calls":6,"sent":2,"behavior":{"opinionRevisionPersisted":true}}
-{"outputFile":"/opt/trss-yunzai-backups/character-eval-20261111-consistency-v1/release-live/opinion/results.json","mode":"live_model","events":4,"failedEvents":0,"skippedEvents":0,"behaviorMisses":0,"logicalCalls":21,"mainCalls":14,"reflectionCalls":0,"consistencyCalls":7,"consistencyElapsedMs":41225,"unsettledCalls":0,"feedFetches":0,"workerCalls":0,"httpRequests":21,"capturedMessages":8,"reportedTokens":181871,"callsWithoutUsage":0,"costCny":null,"naturalness":"requires_human_review","exitCode":0}

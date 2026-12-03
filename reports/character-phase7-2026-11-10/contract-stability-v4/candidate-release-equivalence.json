@@ -1,9 +1,0 @@
-{
-  "runtimeCommit": "08bed3eee22259d9e76c5e95ccf2e7ea75407e75",
-  "candidateSourcesSha256": "8cf79d3ed5513b3354dfea444bf6b252bd575a099ae0cc8086b2854380bed0b0",
-  "releaseSourcesSha256": "8cf79d3ed5513b3354dfea444bf6b252bd575a099ae0cc8086b2854380bed0b0",
-  "candidateFilesSha256": "5fdb2983711b3e0aea8ea8ab98a45120dd54308f6e9b7f255b4e7c51d425c17c",
-  "releaseFilesSha256": "5fdb2983711b3e0aea8ea8ab98a45120dd54308f6e9b7f255b4e7c51d425c17c",
-  "sameSources": true,
-  "sameCompiledFiles": true
-}

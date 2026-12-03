@@ -1,5 +1,0 @@
-{"scenario":"social-refusal","sampleIndex":1,"eventIndex":0,"status":"passed","calls":2,"sent":2,"behavior":{"refusalRecorded":true}}
-{"scenario":"social-refusal","sampleIndex":1,"eventIndex":1,"status":"passed","calls":2,"sent":2,"behavior":{"refusalRecorded":true}}
-{"scenario":"social-refusal","sampleIndex":2,"eventIndex":0,"status":"passed","calls":2,"sent":2,"behavior":{"refusalRecorded":true}}
-{"scenario":"social-refusal","sampleIndex":2,"eventIndex":1,"status":"passed","calls":3,"sent":2,"behavior":{"refusalRecorded":false}}
-{"outputFile":"/opt/trss-yunzai-backups/character-eval-20261111-consistency-v1/release-live/social/results.json","mode":"live_model","events":4,"failedEvents":0,"skippedEvents":0,"behaviorMisses":1,"logicalCalls":9,"mainCalls":5,"reflectionCalls":0,"consistencyCalls":4,"consistencyElapsedMs":7752,"unsettledCalls":0,"feedFetches":0,"workerCalls":0,"httpRequests":9,"capturedMessages":8,"reportedTokens":78978,"callsWithoutUsage":0,"costCny":null,"naturalness":"requires_human_review","exitCode":0}
