@@ -246,6 +246,8 @@ export const AGENT_CONSOLE_SERVICES: readonly AgentConsoleService[] = Object.fre
   ['GET', '/api/jarvis/devices/tasks', 'jarvis.devices.tasks.read'],
   ['POST', '/api/jarvis/devices/tasks', 'jarvis.devices.tasks.create'],
   ['POST', '/api/jarvis/devices/:deviceId/notify', 'jarvis.devices.notify'],
+  // Phase 7 QQ Channel AgentKernel & Pluggable Capability Extensions.
+  ['GET', '/api/jarvis/extensions', 'jarvis.extensions.read'],
 ].map(([method, servicePath, operation, scope, body]) => Object.freeze({
   method: method as AgentConsoleMethod, path: servicePath!, operation: operation!, scope: (scope ?? 'global') as 'global' | 'conversation',
   ...(body ? { body: body as 'bytes', maxBodyBytes: 60 * 1024 * 1024 } : {}),

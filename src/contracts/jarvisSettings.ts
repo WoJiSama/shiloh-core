@@ -5,6 +5,7 @@
  * (credentials are always referenced by environment variable name or inherited from host config).
  */
 import type { GeofenceZone, MobilePushChannelKind } from './mobileCompanion.js'
+import type { QqKernelSettings } from './qqKernelChannel.js'
 import type { VoiceAudioFormat } from './voiceSession.js'
 
 export interface JarvisQuietHoursSettings {
@@ -53,6 +54,7 @@ export interface JarvisSettingsData {
   readonly pushChannels: readonly JarvisPushChannelSettings[]
   readonly personaExtensions: JarvisPersonaExtensionSettings
   readonly qqOwnerMemorySync: boolean
+  readonly qqKernel?: QqKernelSettings
 }
 
 export interface JarvisSettingsSnapshot extends JarvisSettingsData {
