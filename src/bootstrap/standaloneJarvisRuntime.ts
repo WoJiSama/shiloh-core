@@ -3,14 +3,17 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AgentConsoleService } from '../contracts/agentConsole.js'
 import type { AgentKernel, StreamingModelProvider } from '../contracts/agentKernel.js'
+import type { CapabilityExtensionRegistry } from '../contracts/capabilityExtension.js'
 import type { DeviceNodeGateway } from '../contracts/deviceGateway.js'
 import type { CrossDeviceOrchestratorPort, DeviceOtaServicePort } from '../contracts/deviceOta.js'
 import type { JarvisEventBus } from '../contracts/eventBus.js'
 import type { JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore } from '../contracts/jarvisSettings.js'
 import type { MobilePushProvider } from '../contracts/mobileCompanion.js'
+import type { QqKernelRouterPort } from '../contracts/qqKernelChannel.js'
 import type { UnifiedStoragePort } from '../contracts/unifiedStorage.js'
 import type { StreamingAsrProvider, StreamingTtsProvider, VoiceSessionController } from '../contracts/voiceSession.js'
 import {
+  DEFAULT_QQ_KERNEL_SETTINGS,
   createAgentKernel,
   createCrossDeviceOrchestrator,
   createDeviceNodeGateway,
@@ -23,9 +26,11 @@ import {
   createOpenAiVoiceProviders,
   createPersonaExtensionPipeline,
   createProactiveScheduler,
+  createQqAgentKernelRouter,
   createRhythmPersonaExtension,
   createVoiceSessionController,
   createWebhookPushProvider,
+  resolveQqExtensionScopePolicy,
   type JarvisOwnerBridge,
   type MobilePushRouter,
   type ProactiveScheduler,
@@ -57,6 +62,7 @@ export interface StandaloneJarvisRuntimeOptions {
   readonly env?: Readonly<Record<string, string | undefined>>
   readonly sendQqOwnerText?: (text: string, signal?: AbortSignal) => Promise<boolean | void>
   readonly webSearch?: (query: string, signal: AbortSignal) => Promise<string>
+  readonly extensionRegistry?: CapabilityExtensionRegistry
   readonly wsDevicePath?: string
   readonly nodeReleaseDir?: string
   readonly now?: () => number
@@ -68,6 +74,8 @@ export interface StandaloneJarvisRuntime {
   readonly deviceGateway: DeviceNodeGateway
   readonly deviceOtaService: DeviceOtaServicePort & { attachHttpDownloadRoute(server: import('node:http').Server): () => void }
   readonly crossDeviceOrchestrator: CrossDeviceOrchestratorPort
+  readonly extensionRegistry?: CapabilityExtensionRegistry
+  readonly qqRouter: QqKernelRouterPort
   readonly wsDeviceServer: WsDeviceServer
   readonly eventBus: JarvisEventBus
   readonly ownerBridge: JarvisOwnerBridge
@@ -253,9 +261,33 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     defaultModel: options.resolveChatBackend().model?.trim() || 'gpt-4o-mini',
     baseSystemPrompt: options.baseSystemPrompt?.trim() || DEFAULT_JARVIS_PROMPT,
     now,
-    toolResolver: ({ scope }) => scope.trustDomain === 'owner'
-      ? [...builtinTools, ...deviceGateway.projectKernelTools({ ownerUserId: options.ownerUserId, now })]
-      : builtinTools.filter(tool => tool.readOnly === true && !tool.name.startsWith('jarvis_device_')),
+    toolResolver: ({ scope, platform }) => {
+      const qqSettings = currentSettings.qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS
+      const extTools = options.extensionRegistry
+        ? options.extensionRegistry.resolveTools({
+          platform,
+          scope,
+          policy: resolveQqExtensionScopePolicy(qqSettings, scope),
+        }).tools
+        : []
+      if (scope.trustDomain === 'owner') {
+        return [...builtinTools, ...deviceGateway.projectKernelTools({ ownerUserId: options.ownerUserId, now }), ...extTools]
+      }
+      return [
+        ...builtinTools.filter(tool => tool.readOnly === true && !tool.name.startsWith('jarvis_device_')),
+        ...extTools.filter(tool => !tool.deviceTool),
+      ]
+    },
+  })
+
+  const qqRouter = createQqAgentKernelRouter({
+    agentId: options.agentId,
+    ownerUserId: options.ownerUserId,
+    kernel,
+    storage,
+    eventBus,
+    getSettings: () => currentSettings.qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS,
+    now,
   })
 
   const crossDeviceOrchestrator = createCrossDeviceOrchestrator({
@@ -382,6 +414,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     }),
     ...createStandaloneJarvisSettingsServices({
       store: settingsStore,
+      ...(options.extensionRegistry ? { extensionRegistry: options.extensionRegistry } : {}),
       onSaved: snapshot => { applySettings(snapshot) },
       now,
     }),
@@ -400,6 +433,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     deviceGateway,
     deviceOtaService,
     crossDeviceOrchestrator,
+    ...(options.extensionRegistry ? { extensionRegistry: options.extensionRegistry } : {}),
+    qqRouter,
     wsDeviceServer,
     eventBus,
     ownerBridge,

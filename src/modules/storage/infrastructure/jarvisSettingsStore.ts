@@ -5,8 +5,21 @@ import type {
   JarvisPushChannelSettings, JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore, JarvisVoiceSettings,
 } from '../../../contracts/jarvisSettings.js'
 import type { GeofenceZone } from '../../../contracts/mobileCompanion.js'
+import type { QqGroupExtensionPolicy, QqKernelSettings } from '../../../contracts/qqKernelChannel.js'
 import { validateGeofenceZone } from '../../mobile/domain/mobilePolicy.js'
 import { DEFAULT_WAKE_WORDS } from '../../voice/domain/voiceTurnPolicy.js'
+
+export const DEFAULT_QQ_KERNEL_SETTINGS: QqKernelSettings = Object.freeze({
+  enabled: true,
+  ownerPrivateEnabled: true,
+  groupChatEnabled: true,
+  retireLegacyPersonaLoop: true,
+  defaultGroupParticipation: 'addressed_only',
+  groupCooldownMs: 15_000,
+  wakeAliases: Object.freeze(['希洛', 'shiloh']),
+  defaultGroupExtensions: Object.freeze(['qq-media-relay', 'qq-dice']),
+  groupPolicies: Object.freeze([]),
+})
 
 export const DEFAULT_JARVIS_SETTINGS: JarvisSettingsData = Object.freeze({
   quietHours: Object.freeze({ enabled: true, sleepFrom: 23, sleepTo: 7, timezoneOffsetHours: 8 }),
@@ -16,12 +29,21 @@ export const DEFAULT_JARVIS_SETTINGS: JarvisSettingsData = Object.freeze({
   pushChannels: Object.freeze([]),
   personaExtensions: Object.freeze({ mood: true, rhythm: true, lifeInterests: true }),
   qqOwnerMemorySync: true,
+  qqKernel: DEFAULT_QQ_KERNEL_SETTINGS,
 })
 
-const settingsFields = ['quietHours', 'voice', 'zones', 'pushChannels', 'personaExtensions', 'qqOwnerMemorySync']
+const settingsFields = ['quietHours', 'voice', 'zones', 'pushChannels', 'personaExtensions', 'qqOwnerMemorySync', 'qqKernel']
 const voiceFields = ['enabled', 'apiUrl', 'apiKeyEnv', 'asrModel', 'ttsModel', 'ttsVoice', 'ttsFormat', 'wakeWords', 'requireWakeWord', 'bargeInEnabled']
 const zoneFields = ['id', 'name', 'kind', 'latitude', 'longitude', 'radiusMeters', 'exitHysteresisMeters']
 const pushFields = ['id', 'name', 'channel', 'targetId', 'url', 'headerName', 'tokenEnv', 'enabled']
+const qqKernelFields = [
+  'enabled', 'ownerPrivateEnabled', 'groupChatEnabled', 'retireLegacyPersonaLoop', 'defaultGroupParticipation',
+  'groupCooldownMs', 'wakeAliases', 'defaultGroupExtensions', 'groupPolicies',
+]
+const qqGroupPolicyFields = ['groupId', 'enabled', 'participationMode', 'cooldownMs', 'enabledExtensions', 'disabledExtensions']
+const qqParticipationModes = ['addressed_only', 'lightweight_natural'] as const
+const maxGroupCooldownMs = 3_600_000
+const extensionIdPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/u
 const pushKinds = ['web_push', 'apns', 'fcm', 'bark', 'ntfy', 'webhook'] as const
 const audioFormats = ['pcm16_16k', 'opus', 'mp3', 'wav'] as const
 const controlCharacters = /[\u0000-\u001f\u007f-\u009f]/u
@@ -89,8 +111,8 @@ function readArray<T>(value: unknown, field: string, maxLength: number, validate
   return items
 }
 
-function requireUniqueIds<T extends { readonly id: string }>(values: T[], field: string): T[] {
-  if (new Set(values.map(value => value.id)).size !== values.length) return invalid(field)
+function requireUniqueIds<T>(values: T[], field: string, idOf: (value: T) => string): T[] {
+  if (new Set(values.map(idOf)).size !== values.length) return invalid(field)
   return values
 }
 
@@ -132,6 +154,40 @@ function readPushChannel(input: unknown): JarvisPushChannelSettings {
   }
 }
 
+function readExtensionIds(value: unknown, field: string): string[] {
+  return readArray(value, field, 32, id => readPattern(id, field, 64, extensionIdPattern))
+}
+
+function readQqGroupPolicy(input: unknown): QqGroupExtensionPolicy {
+  const field = 'qqKernel.groupPolicies'
+  const policy = readObject(input, field, qqGroupPolicyFields)
+  const { cooldownMs, enabledExtensions, disabledExtensions } = policy
+  return {
+    groupId: readText(policy.groupId, `${field}.groupId`, 160),
+    enabled: readBoolean(policy.enabled, `${field}.enabled`),
+    participationMode: readChoice(policy.participationMode, `${field}.participationMode`, qqParticipationModes),
+    ...(cooldownMs === undefined ? {} : { cooldownMs: readInteger(cooldownMs, `${field}.cooldownMs`, 0, maxGroupCooldownMs) }),
+    ...(enabledExtensions === undefined ? {} : { enabledExtensions: readExtensionIds(enabledExtensions, `${field}.enabledExtensions`) }),
+    ...(disabledExtensions === undefined ? {} : { disabledExtensions: readExtensionIds(disabledExtensions, `${field}.disabledExtensions`) }),
+  }
+}
+
+function readQqKernelSettings(input: unknown): QqKernelSettings {
+  const settings = readObject(input, 'qqKernel', qqKernelFields)
+  const groupPolicies = readArray(settings.groupPolicies, 'qqKernel.groupPolicies', 200, readQqGroupPolicy)
+  return {
+    enabled: readBoolean(settings.enabled, 'qqKernel.enabled'),
+    ownerPrivateEnabled: readBoolean(settings.ownerPrivateEnabled, 'qqKernel.ownerPrivateEnabled'),
+    groupChatEnabled: readBoolean(settings.groupChatEnabled, 'qqKernel.groupChatEnabled'),
+    retireLegacyPersonaLoop: readBoolean(settings.retireLegacyPersonaLoop, 'qqKernel.retireLegacyPersonaLoop'),
+    defaultGroupParticipation: readChoice(settings.defaultGroupParticipation, 'qqKernel.defaultGroupParticipation', qqParticipationModes),
+    groupCooldownMs: readInteger(settings.groupCooldownMs, 'qqKernel.groupCooldownMs', 0, maxGroupCooldownMs),
+    wakeAliases: readArray(settings.wakeAliases, 'qqKernel.wakeAliases', 16, alias => readText(alias, 'qqKernel.wakeAliases', 64)),
+    defaultGroupExtensions: readExtensionIds(settings.defaultGroupExtensions, 'qqKernel.defaultGroupExtensions'),
+    groupPolicies: requireUniqueIds(groupPolicies, 'qqKernel.groupPolicies.groupId', policy => policy.groupId),
+  }
+}
+
 export function validateJarvisSettingsData(input: unknown): JarvisSettingsData {
   const data = readObject(input, 'settings', settingsFields)
   const quietHours = readObject(data.quietHours, 'quietHours', ['enabled', 'sleepFrom', 'sleepTo', 'timezoneOffsetHours'])
@@ -148,14 +204,15 @@ export function validateJarvisSettingsData(input: unknown): JarvisSettingsData {
       timezoneOffsetHours,
     },
     voice: readVoice(data.voice),
-    zones: requireUniqueIds(readArray(data.zones, 'zones', 32, readZone), 'zones'),
-    pushChannels: requireUniqueIds(readArray(data.pushChannels, 'pushChannels', 16, readPushChannel), 'pushChannels'),
+    zones: requireUniqueIds(readArray(data.zones, 'zones', 32, readZone), 'zones', zone => zone.id),
+    pushChannels: requireUniqueIds(readArray(data.pushChannels, 'pushChannels', 16, readPushChannel), 'pushChannels', channel => channel.id),
     personaExtensions: {
       mood: readBoolean(persona.mood, 'personaExtensions.mood'),
       rhythm: readBoolean(persona.rhythm, 'personaExtensions.rhythm'),
       lifeInterests: readBoolean(persona.lifeInterests, 'personaExtensions.lifeInterests'),
     },
     qqOwnerMemorySync: readBoolean(data.qqOwnerMemorySync, 'qqOwnerMemorySync'),
+    qqKernel: readQqKernelSettings(data.qqKernel === undefined ? DEFAULT_QQ_KERNEL_SETTINGS : data.qqKernel),
   }
 }
 

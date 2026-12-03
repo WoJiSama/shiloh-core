@@ -1,25 +1,32 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   NAlert,
   NButton,
+  NCheckbox,
   NForm,
   NFormItem,
   NInput,
   NInputNumber,
   NSelect,
   NSpin,
-  NSwitch
+  NSwitch,
+  NTag
 } from 'naive-ui'
 import { ApiError } from '../lib/api'
 import {
   fetchJarvisSettings,
+  fetchMountedExtensions,
   saveJarvisSettings,
   testJarvisMobilePush,
+  type CapabilityExtensionManifest,
   type GeofenceZone,
   type JarvisSettingsData,
   type JarvisSettingsSnapshot,
-  type MobilePushDeliveryReceipt
+  type MobilePushDeliveryReceipt,
+  type QqGroupExtensionPolicy,
+  type QqGroupParticipationMode,
+  type QqKernelSettings
 } from '../lib/jarvisPhase5Api'
 import { errorText } from '../lib/operations'
 
@@ -27,6 +34,19 @@ type Editable<T> = { -readonly [K in keyof T]: T[K] }
 type NumberFields<T> = { -readonly [K in keyof T]: T[K] extends number ? T[K] | null : T[K] }
 type ZoneDraft = NumberFields<GeofenceZone> & { rowKey: number }
 type ChannelDraft = Editable<JarvisSettingsData['pushChannels'][number]> & { rowKey: number }
+type GroupPolicyDraft = Omit<
+  Editable<QqGroupExtensionPolicy>,
+  'enabledExtensions' | 'disabledExtensions'
+> & {
+  rowKey: number
+  enabledExtensions?: string[]
+  disabledExtensions?: string[]
+}
+type QqKernelDraft = Omit<Editable<QqKernelSettings>, 'groupCooldownMs' | 'groupPolicies'> & {
+  groupCooldownSeconds: number | null
+  wakeAliasesText: string
+  groupPolicies: GroupPolicyDraft[]
+}
 
 interface SettingsDraft {
   quietHours: NumberFields<JarvisSettingsData['quietHours']>
@@ -35,6 +55,7 @@ interface SettingsDraft {
   pushChannels: ChannelDraft[]
   personaExtensions: Editable<JarvisSettingsData['personaExtensions']>
   qqOwnerMemorySync: boolean
+  qqKernel: QqKernelDraft
 }
 
 const personaOptions = [
@@ -42,6 +63,32 @@ const personaOptions = [
   { key: 'rhythm', label: '作息节律' },
   { key: 'lifeInterests', label: '生活兴趣' }
 ] as const
+const defaultQqKernel: QqKernelSettings = {
+  enabled: true,
+  ownerPrivateEnabled: true,
+  groupChatEnabled: true,
+  retireLegacyPersonaLoop: true,
+  defaultGroupParticipation: 'addressed_only',
+  groupCooldownMs: 15000,
+  wakeAliases: ['希洛', 'shiloh'],
+  defaultGroupExtensions: ['qq-media-relay', 'qq-dice'],
+  groupPolicies: []
+}
+const qqKernelToggles = [
+  { key: 'enabled', label: '启用 QQ 渠道 AgentKernel 接管' },
+  { key: 'ownerPrivateEnabled', label: 'QQ 主人私聊管家（共享记忆 / 控设备 / QQ 内审批）' },
+  { key: 'groupChatEnabled', label: 'QQ 群聊安全隔离接入（public 域）' },
+  { key: 'retireLegacyPersonaLoop', label: '彻底退役旧拟人硬编码循环' }
+] as const
+const groupParticipationOptions: { value: QqGroupParticipationMode; label: string }[] = [
+  { value: 'addressed_only', label: '仅 @ / 回复 / 唤醒词触发（推荐）' },
+  { value: 'lightweight_natural', label: '轻度自然参与（带冷却防刷屏）' }
+]
+const riskTagTypes = {
+  L0_READ: 'info',
+  L1_SAFE_WRITE: 'warning',
+  L2_CONFIRM_REQUIRED: 'error'
+} as const
 const zoneKinds: { value: GeofenceZone['kind']; label: string }[] = [
   { value: 'home', label: '家' },
   { value: 'work', label: '工作地点' },
@@ -69,11 +116,29 @@ const problem = ref('')
 const saved = ref(false)
 const pushReceipts = shallowRef<readonly MobilePushDeliveryReceipt[]>()
 const pushError = ref('')
+const mountedExtensions = shallowRef<CapabilityExtensionManifest[]>([])
+const extensionIds = computed(() => mountedExtensions.value.map(({ id }) => id))
+const defaultExtensionIds = computed(() => new Set(draft.value?.qqKernel.defaultGroupExtensions))
+const extensionOptions = computed(() =>
+  mountedExtensions.value.map(({ id, name }) => ({ value: id, label: name }))
+)
+const loadingExtensions = ref(false)
 let loadController: AbortController | undefined
+let extensionsController: AbortController | undefined
+let includeQqKernel = false
 let nextRowKey = 0
 let leaving = false
 
+watch(
+  () => draft.value?.qqKernel,
+  () => {
+    includeQqKernel = true
+  },
+  { deep: true, flush: 'sync' }
+)
+
 function applySnapshot(snapshot: JarvisSettingsSnapshot) {
+  const { groupCooldownMs, ...qqKernel } = snapshot.qqKernel ?? defaultQqKernel
   version.value = snapshot.version
   draft.value = {
     quietHours: { ...snapshot.quietHours },
@@ -81,7 +146,53 @@ function applySnapshot(snapshot: JarvisSettingsSnapshot) {
     zones: snapshot.zones.map((zone) => ({ ...zone, rowKey: ++nextRowKey })),
     pushChannels: snapshot.pushChannels.map((channel) => ({ ...channel, rowKey: ++nextRowKey })),
     personaExtensions: { ...snapshot.personaExtensions },
-    qqOwnerMemorySync: snapshot.qqOwnerMemorySync
+    qqOwnerMemorySync: snapshot.qqOwnerMemorySync,
+    qqKernel: {
+      ...qqKernel,
+      groupCooldownSeconds: groupCooldownMs / 1000,
+      wakeAliasesText: qqKernel.wakeAliases.join(', '),
+      groupPolicies: qqKernel.groupPolicies.map((policy) => ({
+        ...policy,
+        rowKey: ++nextRowKey,
+        enabledExtensions: policy.enabledExtensions && [...policy.enabledExtensions],
+        disabledExtensions: policy.disabledExtensions && [...policy.disabledExtensions]
+      }))
+    }
+  }
+  includeQqKernel = snapshot.qqKernel !== undefined
+}
+
+function setDefaultGroupExtensions(ids: readonly string[], enabled: boolean) {
+  const qqKernel = draft.value?.qqKernel
+  if (!qqKernel) return
+  const current = qqKernel.defaultGroupExtensions
+  qqKernel.defaultGroupExtensions = enabled
+    ? [...new Set([...current, ...ids])]
+    : current.filter((id) => !ids.includes(id))
+}
+
+function addGroupPolicy() {
+  const qqKernel = draft.value?.qqKernel
+  if (!qqKernel) return
+  qqKernel.groupPolicies.push({
+    rowKey: ++nextRowKey,
+    groupId: '',
+    enabled: true,
+    participationMode: qqKernel.defaultGroupParticipation
+  })
+}
+
+function setGroupExtensionOverride(
+  policy: GroupPolicyDraft,
+  field: 'enabledExtensions' | 'disabledExtensions',
+  ids: string[]
+) {
+  policy[field] = ids.length ? ids : undefined
+  const oppositeField = field === 'enabledExtensions' ? 'disabledExtensions' : 'enabledExtensions'
+  const oppositeIds = policy[oppositeField]
+  if (oppositeIds?.some((id) => ids.includes(id))) {
+    const remaining = oppositeIds.filter((id) => !ids.includes(id))
+    policy[oppositeField] = remaining.length ? remaining : undefined
   }
 }
 
@@ -130,6 +241,32 @@ function endpoint(value: string, label: string) {
     // A missing or malformed URL uses the same field message.
   }
   throw new Error(`${label}需要填写 HTTP 或 HTTPS 地址，凭据使用环境变量`)
+}
+
+function qqKernelFrom(form: QqKernelDraft): QqKernelSettings {
+  const { groupCooldownSeconds, wakeAliasesText, groupPolicies, ...settings } = form
+  const groupCooldownMs = Math.round(numberField(groupCooldownSeconds, '群聊冷却时间') * 1000)
+  if (!Number.isSafeInteger(groupCooldownMs) || groupCooldownMs < 0) {
+    throw new Error('请填写有效的群聊冷却时间')
+  }
+  const groupIds = new Set<string>()
+  return {
+    ...settings,
+    groupCooldownMs,
+    wakeAliases:
+      wakeAliasesText === settings.wakeAliases.join(', ')
+        ? settings.wakeAliases
+        : wakeAliasesText
+            .split(/[,，]/u)
+            .map((alias) => alias.trim())
+            .filter(Boolean),
+    groupPolicies: groupPolicies.map(({ rowKey, groupId, ...policy }) => {
+      const id = groupId.trim()
+      if (!id || groupIds.has(id)) throw new Error('请为每条群策略填写唯一的群号')
+      groupIds.add(id)
+      return { ...policy, groupId: id }
+    })
+  }
 }
 
 function settingsFrom(form: SettingsDraft): JarvisSettingsData {
@@ -199,7 +336,24 @@ function settingsFrom(form: SettingsDraft): JarvisSettingsData {
       }
     }),
     personaExtensions: { ...personaExtensions },
-    qqOwnerMemorySync
+    qqOwnerMemorySync,
+    ...(includeQqKernel ? { qqKernel: qqKernelFrom(form.qqKernel) } : {})
+  }
+}
+
+async function loadMountedExtensions() {
+  if (extensionsController) return
+  const controller = new AbortController()
+  extensionsController = controller
+  loadingExtensions.value = true
+  try {
+    const { available, extensions } = await fetchMountedExtensions({ signal: controller.signal })
+    if (!controller.signal.aborted) mountedExtensions.value = available ? extensions : []
+  } catch {
+    if (!controller.signal.aborted) mountedExtensions.value = []
+  } finally {
+    extensionsController = undefined
+    loadingExtensions.value = false
   }
 }
 
@@ -215,6 +369,8 @@ async function load() {
     if (controller.signal.aborted) return
     applySnapshot(snapshot)
     conflict.value = false
+    // Settings with QQ kernel support can load the catalog in the background.
+    if (snapshot.qqKernel) void loadMountedExtensions()
   } catch (cause) {
     if (!controller.signal.aborted) problem.value = errorText(cause)
   } finally {
@@ -281,6 +437,7 @@ onMounted(load)
 onBeforeUnmount(() => {
   leaving = true
   loadController?.abort()
+  extensionsController?.abort()
 })
 </script>
 
@@ -337,6 +494,154 @@ onBeforeUnmount(() => {
           <NFormItem label="QQ 主人私聊记忆同步">
             <NSwitch v-model:value="draft.qqOwnerMemorySync" aria-label="QQ 主人私聊记忆同步" />
           </NFormItem>
+        </div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="qq-kernel-title">
+        <h3 id="qq-kernel-title">QQ 新内核与群聊扩展</h3>
+        <div class="settings-grid">
+          <NFormItem v-for="item in qqKernelToggles" :key="item.key" :label="item.label">
+            <NSwitch v-model:value="draft.qqKernel[item.key]" :aria-label="item.label" />
+          </NFormItem>
+        </div>
+        <NFormItem label="默认群聊参与模式">
+          <NSelect
+            v-model:value="draft.qqKernel.defaultGroupParticipation"
+            :options="groupParticipationOptions"
+            :virtual-scroll="false"
+            aria-label="默认群聊参与模式"
+          />
+        </NFormItem>
+        <div class="settings-grid">
+          <NFormItem label="群聊冷却时间（秒）">
+            <NInputNumber
+              v-model:value="draft.qqKernel.groupCooldownSeconds"
+              :min="0"
+              :input-props="{ 'aria-label': '群聊冷却时间（秒）' }"
+            />
+          </NFormItem>
+          <NFormItem label="唤醒别名（逗号分隔）">
+            <NInput
+              v-model:value="draft.qqKernel.wakeAliasesText"
+              placeholder="希洛, shiloh"
+              :input-props="{ 'aria-label': '唤醒别名（逗号分隔）' }"
+            />
+          </NFormItem>
+        </div>
+
+        <header class="settings-heading">
+          <h4 id="default-group-extensions-title">默认群聊扩展包</h4>
+          <div v-if="mountedExtensions.length" class="settings-actions">
+            <NButton
+              size="tiny"
+              secondary
+              :disabled="busy || extensionIds.every((id) => defaultExtensionIds.has(id))"
+              @click="setDefaultGroupExtensions(extensionIds, true)"
+              >全部启用</NButton
+            >
+            <NButton
+              size="tiny"
+              secondary
+              :disabled="busy || !extensionIds.some((id) => defaultExtensionIds.has(id))"
+              @click="setDefaultGroupExtensions(extensionIds, false)"
+              >全部停用</NButton
+            >
+          </div>
+          <NButton
+            v-else
+            size="tiny"
+            secondary
+            :disabled="busy"
+            :loading="loadingExtensions"
+            @click="loadMountedExtensions"
+            >加载扩展包</NButton
+          >
+        </header>
+        <div
+          v-if="mountedExtensions.length"
+          class="qq-extension-list"
+          role="group"
+          aria-labelledby="default-group-extensions-title"
+        >
+          <div v-for="extension in mountedExtensions" :key="extension.id" class="qq-extension-row">
+            <NCheckbox
+              :aria-label="extension.name"
+              :aria-description="extension.defaultRiskTier"
+              :checked="defaultExtensionIds.has(extension.id)"
+              :disabled="busy"
+              @update:checked="setDefaultGroupExtensions([extension.id], $event)"
+            >
+              {{ extension.name }}
+            </NCheckbox>
+            <NTag size="small" :bordered="false" :type="riskTagTypes[extension.defaultRiskTier]">
+              {{ extension.defaultRiskTier }}
+            </NTag>
+          </div>
+        </div>
+        <p v-else-if="!loadingExtensions" class="muted">暂无可用的扩展包</p>
+
+        <header class="settings-heading">
+          <h4>单独群策略</h4>
+          <NButton size="tiny" secondary :disabled="busy" @click="addGroupPolicy"
+            >新增群策略</NButton
+          >
+        </header>
+        <div
+          v-for="(policy, index) in draft.qqKernel.groupPolicies"
+          :key="policy.rowKey"
+          class="settings-entry"
+          role="group"
+          :aria-label="`群策略 ${index + 1}`"
+        >
+          <div class="settings-grid">
+            <NFormItem label="群号">
+              <NInput
+                v-model:value="policy.groupId"
+                :input-props="{ 'aria-label': '群号', inputmode: 'numeric' }"
+              />
+            </NFormItem>
+            <NFormItem label="启用群策略">
+              <NSwitch v-model:value="policy.enabled" aria-label="启用群策略" />
+            </NFormItem>
+          </div>
+          <NFormItem label="群参与模式">
+            <NSelect
+              v-model:value="policy.participationMode"
+              :options="groupParticipationOptions"
+              :virtual-scroll="false"
+              aria-label="群参与模式"
+            />
+          </NFormItem>
+          <NFormItem label="为本群启用的扩展">
+            <NSelect
+              multiple
+              :value="policy.enabledExtensions ?? null"
+              :options="extensionOptions"
+              :virtual-scroll="false"
+              placeholder="选择扩展包"
+              aria-label="为本群启用的扩展"
+              @update:value="setGroupExtensionOverride(policy, 'enabledExtensions', $event)"
+            />
+          </NFormItem>
+          <NFormItem label="为本群停用的扩展">
+            <NSelect
+              multiple
+              :value="policy.disabledExtensions ?? null"
+              :options="extensionOptions"
+              :virtual-scroll="false"
+              placeholder="选择扩展包"
+              aria-label="为本群停用的扩展"
+              @update:value="setGroupExtensionOverride(policy, 'disabledExtensions', $event)"
+            />
+          </NFormItem>
+          <NButton
+            size="tiny"
+            secondary
+            type="error"
+            :disabled="busy"
+            @click="draft.qqKernel.groupPolicies.splice(index, 1)"
+            >删除群策略</NButton
+          >
         </div>
       </section>
 
@@ -577,13 +882,26 @@ onBeforeUnmount(() => {
   padding: 4px 0 14px;
   border-bottom: 1px solid var(--c-border);
 }
-.settings-section h3 {
+.settings-section h3,
+.settings-section h4 {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
 }
 .settings-section p {
   margin: 0;
+}
+.qq-extension-list {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+.qq-extension-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
 }
 .settings-grid {
   display: grid;

@@ -258,3 +258,22 @@ export type {
 export { createDeviceOtaService, type DeviceOtaServiceOptions } from '../modules/devices/infrastructure/deviceOtaService.js'
 export { createCrossDeviceOrchestrator, type CrossDeviceOrchestratorOptions } from '../modules/devices/infrastructure/crossDeviceOrchestrator.js'
 export { loadDeviceCredential, saveDeviceCredential } from '../modules/devices/infrastructure/deviceCredentialFile.js'
+
+// Phase 7 QQ Channel Full Migration to AgentKernel & Legacy Persona Retirement
+export type {
+  QqApprovalCommand, QqGroupExtensionPolicy, QqGroupParticipationMode, QqIncomingTurnInput,
+  QqKernelRouteOutcome, QqKernelRouterPort, QqKernelRouterStats, QqKernelSettings, QqParticipationDecision,
+} from '../contracts/qqKernelChannel.js'
+export {
+  DEFAULT_QQ_KERNEL_SETTINGS, evaluateQqParticipation, isHostAdminCommand, parseQqApprovalCommand, resolveGroupPolicy,
+} from '../modules/qqChannel/domain/qqParticipationPolicy.js'
+export { createQqAgentKernelRouter, type QqAgentKernelRouterOptions } from '../modules/qqChannel/infrastructure/qqAgentKernelRouter.js'
+export {
+  categorizeLegacyQqTool, createQqExtensionRegistryFromLegacyTools, resolveQqExtensionScopePolicy,
+} from '../modules/extensions/infrastructure/qqExtensionBridge.js'
+export {
+  isLegacyAutonomousOutreachAllowed, resolveLegacySimulationPolicy, type LegacySimulationJobFlags,
+} from '../modules/simulation/domain/legacySimulationRetirement.js'
+export {
+  RETIRED_LEGACY_PERSONA_BEHAVIORS, evaluateLegacyConversationBypass,
+} from '../modules/conversation/domain/legacyPersonaRetirement.js'

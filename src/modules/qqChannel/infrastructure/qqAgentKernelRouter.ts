@@ -1,0 +1,214 @@
+import { randomUUID } from 'node:crypto'
+
+import type { AgentKernel } from '../../../contracts/agentKernel.js'
+import type { JarvisEventBus } from '../../../contracts/eventBus.js'
+import type {
+  QqApprovalCommand,
+  QqIncomingTurnInput,
+  QqKernelRouteOutcome,
+  QqKernelRouterPort,
+  QqKernelSettings,
+  QqParticipationDecision,
+} from '../../../contracts/qqKernelChannel.js'
+import type { CommitmentRecord, UnifiedScopeKey, UnifiedStoragePort } from '../../../contracts/unifiedStorage.js'
+import { sanitizeFinalReplyText } from '../../conversation/domain/replySanitizer.js'
+import { serializeUnifiedScopeKey } from '../../storage/domain/unifiedStorageDomain.js'
+import { evaluateQqParticipation, parseQqApprovalCommand } from '../domain/qqParticipationPolicy.js'
+
+export interface QqAgentKernelRouterOptions {
+  readonly agentId: string
+  readonly ownerUserId: string
+  readonly ownerSessionId?: string
+  readonly kernel: AgentKernel
+  readonly storage: UnifiedStoragePort
+  readonly eventBus?: JarvisEventBus
+  readonly getSettings: () => QqKernelSettings
+  readonly now?: () => number
+}
+
+const approvalStatusText = {
+  executed: '已批准并执行',
+  not_found: '未找到操作',
+  not_awaiting_approval: '操作已不在待审批列表中',
+  unknown: '执行结果未确认',
+  failed: '执行失败',
+} as const
+
+function truncateText(text: string, limit: number): string {
+  const characters = Array.from(text)
+  return characters.length <= limit ? text : `${characters.slice(0, limit - 1).join('')}…`
+}
+
+function approvalTitle(title: string): string {
+  return truncateText(sanitizeFinalReplyText(title).replace(/\s+/gu, ' ').trim(), 80)
+}
+
+function matchingApprovals(pending: readonly CommitmentRecord[], commitmentId: string | undefined): readonly CommitmentRecord[] {
+  if (commitmentId === undefined) return pending
+  const exact = pending.find(record => record.id === commitmentId)
+  if (exact) return [exact]
+  return commitmentId.length >= 6 ? pending.filter(record => record.id.startsWith(commitmentId)) : []
+}
+
+async function sendReply(input: QqIncomingTurnInput, text: string): Promise<boolean> {
+  if (!text || input.signal?.aborted) return false
+  await input.sendReply(text)
+  return true
+}
+
+export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): QqKernelRouterPort {
+  const { agentId, ownerUserId, ownerSessionId = 'default', kernel, storage, eventBus, getSettings, now = Date.now } = options
+  const ownerScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: `web:${ownerSessionId}` }
+  const queues = new Map<string, Promise<void>>()
+  const groupReplyTimes = new Map<string, number>()
+  const stats = { ownerTurns: 0, groupTurns: 0, ambientRecorded: 0, approvalsHandled: 0, bypassedAdminCommands: 0 }
+
+  function evaluate(input: QqIncomingTurnInput): QqParticipationDecision {
+    const lastGroupReplyAt = input.conversationKind === 'group' ? groupReplyTimes.get(input.conversationId.trim()) : undefined
+    return evaluateQqParticipation({
+      ...input,
+      ownerUserId,
+      settings: getSettings(),
+      ...(lastGroupReplyAt === undefined ? {} : { lastGroupReplyAt }),
+      now: now(),
+    })
+  }
+
+  async function publishApprovalUpdate(id: string, status: string, at: number): Promise<void> {
+    await eventBus?.publish({
+      category: 'approval_update',
+      source: 'qq',
+      severity: status === 'unknown' || status === 'failed' ? 'warn' : 'info',
+      title: '审批状态更新',
+      summary: `操作 ${id} 的审批状态为 ${status}。`,
+      payload: { id, status },
+      trustDomain: 'owner',
+      agentId,
+      scope: ownerScope,
+      occurredAt: at,
+    })
+  }
+
+  async function approvalReply(command: QqApprovalCommand, signal: AbortSignal | undefined): Promise<string> {
+    const pending = await storage.commitments.list({ agentId, statuses: ['awaiting_approval'] })
+    if (pending.length === 0) return '当前没有待审批操作。'
+    if (command.kind === 'list') {
+      return [`待审批操作（${pending.length} 项）`, ...pending.map(({ id, title }) => `${id} ${approvalTitle(title)}`)].join('\n')
+    }
+
+    const [target, other] = matchingApprovals(pending, command.commitmentId)
+    if (!target) return '未找到指定的待审批操作。请回复「待审批」查看操作编号。'
+    if (other) return '有多项待审批操作。请回复「待审批」查看列表，再附上完整操作编号。'
+    if (signal?.aborted) return ''
+
+    const { id } = target
+    const at = now()
+    if (command.kind === 'reject') {
+      const rejected = await storage.commitments.reject(id, command.reason, at)
+      if (!rejected) return `操作 ${id} 已不在待审批列表中。`
+      await publishApprovalUpdate(id, rejected.status, at)
+      return `已拒绝操作 ${id}。`
+    }
+
+    const { status, output } = await kernel.approvePendingAction(id, { approvedBy: `qq:${ownerUserId}`, now: at })
+    if (status !== 'not_found' && status !== 'not_awaiting_approval') await publishApprovalUpdate(id, status, at)
+    const receipt = `${approvalStatusText[status]}（${id}）。`
+    const detail = truncateText(sanitizeFinalReplyText(output).trim(), 500)
+    return detail ? `${receipt}\n${detail}` : receipt
+  }
+
+  async function routeTurn(
+    input: QqIncomingTurnInput,
+    scope: UnifiedScopeKey,
+    decision: QqParticipationDecision,
+  ): Promise<QqKernelRouteOutcome> {
+    const { reason, trustDomain, participate, directlyAddressed } = decision
+    if (reason === 'qq_kernel_disabled') return { handled: false, replied: false, reason }
+    if (!participate && (scope.scopeKind !== 'group' || reason === 'group_disabled')) {
+      return { handled: false, replied: false, reason, trustDomain }
+    }
+
+    const outcome = { handled: true, replied: false, reason, trustDomain }
+    const { signal, senderId, senderName, text, attachments, platformMessageId, occurredAt } = input
+    if (signal?.aborted) return outcome
+    const attachmentFields = attachments?.length ? { attachments } : {}
+    const messageIdFields = platformMessageId === undefined ? {} : { platformMessageId }
+    if (!participate) {
+      const { inserted } = await storage.working.appendMessage({
+        scope, senderId, senderName, role: 'user', text, createdAt: occurredAt,
+        ...(attachments?.length ? { attachmentsJson: JSON.stringify(attachments) } : {}),
+        ...messageIdFields,
+      })
+      if (inserted) stats.ambientRecorded++
+      return outcome
+    }
+
+    if (trustDomain === 'owner') {
+      const command = parseQqApprovalCommand(text)
+      if (command) {
+        const reply = await approvalReply(command, signal)
+        stats.approvalsHandled++
+        return { ...outcome, replied: await sendReply(input, reply), reason: `approval_${command.kind}`, approvalAction: command.kind }
+      }
+    }
+
+    let replyText = ''
+    const approvalInstructions: string[] = []
+    for await (const event of kernel.streamTurn({
+      turnId: randomUUID(), platform: 'qq', scope, senderId, senderName, text, directlyAddressed, occurredAt,
+      ...attachmentFields,
+      ...messageIdFields,
+      ...(signal === undefined ? {} : { signal }),
+      isCurrent: () => !signal?.aborted,
+      ensureCurrent: async () => { signal?.throwIfAborted() },
+    })) {
+      if (event.type === 'text_delta') replyText += event.delta
+      if (event.type === 'approval_required' && trustDomain === 'owner') {
+        const { commitmentId, toolName } = event
+        approvalInstructions.push(`[待确认操作 ${commitmentId}] ${approvalTitle(toolName)}\n回复「批准 ${commitmentId}」或「拒绝 ${commitmentId}」`)
+      }
+    }
+
+    const finalReply = [sanitizeFinalReplyText(replyText).trim(), ...approvalInstructions].filter(Boolean).join('\n\n')
+    const replied = await sendReply(input, finalReply)
+    if (trustDomain === 'owner') stats.ownerTurns++
+    if (scope.scopeKind === 'group') {
+      stats.groupTurns++
+      if (replied) groupReplyTimes.set(input.conversationId.trim(), now())
+    }
+    return { ...outcome, replied }
+  }
+
+  return {
+    async handleIncomingMessage(input) {
+      const decision = evaluate(input)
+      if (decision.bypassToHostAdmin) {
+        stats.bypassedAdminCommands++
+        return { handled: false, replied: false, reason: decision.reason, trustDomain: decision.trustDomain }
+      }
+      if (decision.reason === 'qq_kernel_disabled') return { handled: false, replied: false, reason: decision.reason }
+
+      const scope: UnifiedScopeKey = decision.trustDomain === 'owner' ? ownerScope : {
+        trustDomain: 'public',
+        agentId,
+        scopeKind: input.conversationKind,
+        scopeId: input.conversationKind === 'group' ? input.conversationId : input.senderId,
+      }
+      const scopeKey = serializeUnifiedScopeKey(scope)
+      const previous = queues.get(scopeKey)
+      // A queued group message must see any cooldown started by the previous turn.
+      const turn = (previous ?? Promise.resolve()).then(() => routeTurn(input, scope, previous ? evaluate(input) : decision))
+      const tail = turn.then(() => {}, () => {})
+      queues.set(scopeKey, tail)
+      try {
+        return await turn
+      } finally {
+        if (queues.get(scopeKey) === tail) queues.delete(scopeKey)
+      }
+    },
+
+    getStats() {
+      return { ...stats }
+    },
+  }
+}

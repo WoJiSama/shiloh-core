@@ -1,0 +1,67 @@
+import type { KernelToolContext } from '../../../contracts/agentKernel.js'
+import type { AgentTool, AgentToolContext } from '../../../contracts/agentTool.js'
+import type { CapabilityExtensionRegistry, CapabilityScopePolicy } from '../../../contracts/capabilityExtension.js'
+import type { QqKernelSettings } from '../../../contracts/qqKernelChannel.js'
+import type { UnifiedScopeKey } from '../../../contracts/unifiedStorage.js'
+import { adaptLegacyAgentToolsToExtension, createCapabilityExtensionRegistry } from './capabilityExtensionRegistry.js'
+import { QQ_VERTICAL_MANIFESTS, type QqVerticalId } from './qqVerticalCatalog.js'
+
+// Prefer moderation and social matches when a name also contains a broader media or game term.
+const verticalToolPatterns: readonly [QqVerticalId, RegExp][] = [
+  ['qq-group-admin', /\b(?:group ?admin|moderation|(?:un)?mute|kick|group ?log|jinyan|change ?card|recall)\b/u],
+  ['qq-social-qzone', /\b(?:qq? ?zone|gift|red ?packet|red ?bag|poke|like ?profile)\b|^like(?: tool)?$/u],
+  ['qq-torrent-magnet', /\b(?:torrent|magnet)\b/u],
+  ['qq-dice', /\b(?:dice|roll|tarot|deck)\b/u],
+  ['qq-games', /\b(?:turtle ?soup|games?|uma|delta ?force)\b/u],
+  ['qq-media-relay', /\b(?:bili ?bili|dou ?yin|xiao ?hong ?shu|you ?tube|pixiv|video|music|image ?search|local ?emoji|emoji|media ?relay)\b/u],
+]
+
+const publicOnlyExtensionIds = new Set<string>(QQ_VERTICAL_MANIFESTS
+  .filter(manifest => !manifest.allowedTrustDomains.some(domain => domain === 'owner'))
+  .map(manifest => manifest.id))
+
+export function categorizeLegacyQqTool(toolName: string): QqVerticalId | null {
+  const name = toolName
+    .replace(/([a-z0-9])([A-Z])/gu, '$1 $2')
+    .replace(/([A-Z])([A-Z][a-z])/gu, '$1 $2')
+    .replace(/[_-]+/gu, ' ')
+    .toLowerCase()
+  return verticalToolPatterns.find(([, pattern]) => pattern.test(name))?.[0] ?? null
+}
+
+export function createQqExtensionRegistryFromLegacyTools(options: {
+  tools: readonly AgentTool[]
+  buildLegacyContext: (ctx: KernelToolContext) => AgentToolContext
+}): CapabilityExtensionRegistry {
+  const toolsByVertical = new Map<QqVerticalId, AgentTool[]>()
+  for (const tool of options.tools) {
+    const id = categorizeLegacyQqTool(tool.name)
+    if (id === null) continue
+    const tools = toolsByVertical.get(id)
+    if (tools) tools.push(tool)
+    else toolsByVertical.set(id, [tool])
+  }
+
+  const registry = createCapabilityExtensionRegistry()
+  for (const manifest of QQ_VERTICAL_MANIFESTS) {
+    const tools = toolsByVertical.get(manifest.id)
+    if (tools) registry.mount(adaptLegacyAgentToolsToExtension({ manifest, tools, buildLegacyContext: options.buildLegacyContext }))
+  }
+  return registry
+}
+
+export function resolveQqExtensionScopePolicy(settings: QqKernelSettings, scope: UnifiedScopeKey): CapabilityScopePolicy {
+  if (scope.trustDomain === 'owner') {
+    return {
+      enabledExtensions: settings.defaultGroupExtensions.filter(id => !publicOnlyExtensionIds.has(id)),
+      disabledExtensions: [],
+    }
+  }
+  if (scope.scopeKind !== 'group') return {}
+
+  const group = settings.groupPolicies.find(policy => policy.groupId === scope.scopeId)
+  return {
+    enabledExtensions: group?.enabledExtensions ?? settings.defaultGroupExtensions,
+    disabledExtensions: group?.disabledExtensions ?? [],
+  }
+}

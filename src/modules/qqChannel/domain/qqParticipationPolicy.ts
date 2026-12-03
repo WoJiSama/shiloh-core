@@ -1,0 +1,113 @@
+import type {
+  QqApprovalCommand,
+  QqGroupExtensionPolicy,
+  QqKernelSettings,
+  QqParticipationDecision,
+} from '../../../contracts/qqKernelChannel.js'
+import { agentChatCommandCatalog } from '../../runtime/domain/agentChatCommand.js'
+
+export const DEFAULT_QQ_KERNEL_SETTINGS: QqKernelSettings = {
+  enabled: true,
+  ownerPrivateEnabled: true,
+  groupChatEnabled: true,
+  retireLegacyPersonaLoop: true,
+  defaultGroupParticipation: 'addressed_only',
+  groupCooldownMs: 15_000,
+  wakeAliases: ['希洛', 'shiloh'],
+  defaultGroupExtensions: ['qq-media-relay', 'qq-dice'],
+  groupPolicies: [],
+}
+
+const hostAdminCommands = new Set([
+  '检查', '更新', '强制更新', '状态',
+  '希洛更新', '希洛强制更新', 'shiloh更新', 'shiloh强制更新', '对话插件更新', '对话插件强制更新',
+  ...agentChatCommandCatalog.filter(command => command.module === '管理').flatMap(command => command.aliases),
+])
+
+export function isHostAdminCommand(text: string): boolean {
+  const command = /^#(\S+)/u.exec(text.trim())?.[1]
+  return command !== undefined && hostAdminCommands.has(command.toLowerCase())
+}
+
+export function parseQqApprovalCommand(text: string): QqApprovalCommand | null {
+  const message = text.trim()
+  if (/^(?:待审批|审批列表|\/approvals)$/u.test(message)) return { kind: 'list' }
+
+  const approval = /^(?:批准|同意|通过|\/approve)(?:[ \t\u3000]+([A-Za-z0-9._:-]{1,128}))?$/u.exec(message)
+  if (approval) {
+    const [, commitmentId] = approval
+    return commitmentId === undefined ? { kind: 'approve' } : { kind: 'approve', commitmentId }
+  }
+
+  // A colon directly after the command marks a reason when the ID is omitted.
+  const rejection = /^(?:拒绝|驳回|\/reject)(?:[ \t\u3000]+([A-Za-z0-9._:-]{1,128})(?:[ \t\u3000]+(.+))?|[:：](.+))?$/u.exec(message)
+  if (!rejection) return null
+  const [, commitmentId, reasonWithId, reasonWithoutId] = rejection
+  return {
+    kind: 'reject',
+    ...(commitmentId === undefined ? {} : { commitmentId }),
+    reason: (reasonWithId ?? reasonWithoutId)?.trim() ?? 'rejected_by_owner_in_qq',
+  }
+}
+
+export function resolveGroupPolicy(settings: QqKernelSettings, groupId: string): QqGroupExtensionPolicy {
+  return settings.groupPolicies.find(policy => policy.groupId === groupId) ?? {
+    groupId,
+    enabled: settings.groupChatEnabled,
+    participationMode: settings.defaultGroupParticipation,
+    cooldownMs: settings.groupCooldownMs,
+    enabledExtensions: settings.defaultGroupExtensions,
+    disabledExtensions: [],
+  }
+}
+
+function startsWithWakeAlias(text: string, wakeAliases: readonly string[]): boolean {
+  const addressedText = text.replace(/^[@＠]\s*/u, '').toLowerCase()
+  return wakeAliases.some(value => {
+    const alias = value.trim().toLowerCase()
+    if (!alias || !addressedText.startsWith(alias)) return false
+    // Chinese names can be followed immediately by the message. Latin aliases need a word boundary.
+    return !/[\p{Script=Latin}\p{N}]$/u.test(alias) || !/^[\p{Script=Latin}\p{N}_]/u.test(addressedText.slice(alias.length))
+  })
+}
+
+export function evaluateQqParticipation(input: {
+  conversationKind: 'private' | 'group'
+  conversationId: string
+  senderId: string
+  ownerUserId: string
+  text: string
+  mentionedBot?: boolean
+  repliedToBot?: boolean
+  settings: QqKernelSettings
+  lastGroupReplyAt?: number
+  now: number
+}): QqParticipationDecision {
+  const { settings } = input
+  const trustDomain = input.conversationKind === 'private' && input.senderId === input.ownerUserId ? 'owner' : 'public'
+  const skip = (reason: string): QqParticipationDecision => ({ participate: false, directlyAddressed: false, reason, trustDomain })
+  const addressed = (reason: string): QqParticipationDecision => ({ participate: true, directlyAddressed: true, reason, trustDomain })
+
+  if (isHostAdminCommand(input.text)) return { ...skip('host_admin_command'), bypassToHostAdmin: true }
+  if (!settings.enabled) return skip('qq_kernel_disabled')
+
+  if (input.conversationKind === 'private') {
+    if (trustDomain === 'public') return addressed('public_private_direct')
+    return settings.ownerPrivateEnabled ? addressed('owner_private_direct') : skip('owner_private_disabled')
+  }
+
+  const groupPolicy = resolveGroupPolicy(settings, input.conversationId)
+  if (!settings.groupChatEnabled || !groupPolicy.enabled) return skip('group_disabled')
+
+  const message = input.text.trim()
+  if (input.mentionedBot === true || input.repliedToBot === true || startsWithWakeAlias(message, settings.wakeAliases)) {
+    return addressed('group_addressed')
+  }
+  if (groupPolicy.participationMode === 'addressed_only') return skip('group_addressed_only_ambient')
+
+  const cooldownMs = groupPolicy.cooldownMs ?? settings.groupCooldownMs
+  if (input.lastGroupReplyAt !== undefined && input.now - input.lastGroupReplyAt < cooldownMs) return skip('group_cooldown')
+  if (message.length < 6 || !/[?？]|怎么|为什么|帮我|推荐|查一下|请问/u.test(message)) return skip('group_ambient_not_relevant')
+
+  return { participate: true, directlyAddressed: false, reason: 'group_ambient_relevant', trustDomain }
+}

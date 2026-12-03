@@ -1,0 +1,428 @@
+import assert from 'node:assert/strict'
+import test, { type TestContext } from 'node:test'
+
+import { createStandaloneJarvisConsoleServices } from '../../src/bootstrap/standaloneAgentConsoleJarvis.js'
+import type { KernelModelRequest, KernelToolDefinition, StreamingModelProvider } from '../../src/contracts/agentKernel.js'
+import type { JarvisEvent } from '../../src/contracts/eventBus.js'
+import type { QqIncomingTurnInput, QqKernelSettings } from '../../src/contracts/qqKernelChannel.js'
+import type { UnifiedScopeKey, UnifiedStoragePort } from '../../src/contracts/unifiedStorage.js'
+import { createJarvisEventBus } from '../../src/modules/events/infrastructure/jarvisEventBus.js'
+import { createAgentKernel, type AgentKernelOptions } from '../../src/modules/kernel/infrastructure/agentKernel.js'
+import {
+  DEFAULT_QQ_KERNEL_SETTINGS,
+  evaluateQqParticipation,
+  isHostAdminCommand,
+  parseQqApprovalCommand,
+  resolveGroupPolicy,
+} from '../../src/modules/qqChannel/domain/qqParticipationPolicy.js'
+import { createQqAgentKernelRouter } from '../../src/modules/qqChannel/infrastructure/qqAgentKernelRouter.js'
+import { serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
+import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+
+const agentId = 'shiloh-test'
+const ownerUserId = 'qq-owner'
+const timestamp = 1_700_000_000_000
+const ownerScope = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: 'web:default' } satisfies UnifiedScopeKey
+const groupScope = { trustDomain: 'public', agentId, scopeKind: 'group', scopeId: 'group-1' } satisfies UnifiedScopeKey
+const group = { conversationKind: 'group', conversationId: groupScope.scopeId } as const
+const defaults = DEFAULT_QQ_KERNEL_SETTINGS
+const naturalSettings = { ...defaults, defaultGroupParticipation: 'lightweight_natural' } satisfies QqKernelSettings
+
+function evaluate(overrides: Partial<Parameters<typeof evaluateQqParticipation>[0]> = {}) {
+  return evaluateQqParticipation({
+    ...group, senderId: ownerUserId, ownerUserId, text: '请问会议几点开始？', settings: defaults, now: timestamp,
+    ...overrides,
+  })
+}
+
+function fixture(t: TestContext, options: {
+  settings?: QqKernelSettings
+  ownerSessionId?: string
+  toolResolver?: AgentKernelOptions['toolResolver']
+  streamCompletion?: StreamingModelProvider['streamCompletion']
+} = {}) {
+  let clock = timestamp
+  const now = () => clock
+  const storage = createSqliteUnifiedStorage({ now: now() })
+  t.after(() => storage.close())
+  const eventBus = createJarvisEventBus({ now })
+  const requests: KernelModelRequest[] = []
+  const kernel = createAgentKernel({
+    storage, defaultModel: 'test-model', baseSystemPrompt: 'You are Shiloh.', now,
+    ...(options.toolResolver === undefined ? {} : { toolResolver: options.toolResolver }),
+    modelProvider: {
+      async *streamCompletion(request, callOptions) {
+        requests.push(request)
+        if (options.streamCompletion) yield* options.streamCompletion(request, callOptions)
+        else yield { type: 'text_delta', delta: '收到。' }
+      },
+    },
+  })
+  const router = createQqAgentKernelRouter({
+    agentId, ownerUserId, kernel, storage, eventBus, now, getSettings: () => options.settings ?? defaults,
+    ...(options.ownerSessionId === undefined ? {} : { ownerSessionId: options.ownerSessionId }),
+  })
+
+  async function receive(text: string, overrides: Partial<QqIncomingTurnInput> = {}) {
+    const replies: string[] = []
+    const outcome = await router.handleIncomingMessage({
+      conversationKind: 'private', conversationId: 'qq-conversation', senderId: ownerUserId, senderName: 'QQ Owner',
+      text, occurredAt: now(), async sendReply(reply) { replies.push(reply) },
+      ...overrides,
+    })
+    return { outcome, replies }
+  }
+
+  async function sendWeb(text: string, sessionId?: string) {
+    const chat = createStandaloneJarvisConsoleServices({ agentId, ownerUserId, kernel, storage, now })
+      .find(service => service.operation === 'jarvis.chat.stream')
+    assert.ok(chat?.handle)
+    const response = await chat.handle({
+      method: 'POST', pathname: chat.path, params: {}, query: {}, body: { text, ...(sessionId === undefined ? {} : { sessionId }) },
+    }, {
+      principal: { id: 'web-owner', username: 'Web Owner', via: 'token' }, signal: new AbortController().signal,
+      isCurrent: () => true, ensureCurrent: () => {},
+    })
+    assert.ok('kind' in response && response.kind === 'sse')
+    const events: Array<string | undefined> = []
+    for await (const event of response.stream) events.push(event.event)
+    assert.deepEqual(events, ['turn_classified', 'text_delta', 'turn_complete'])
+  }
+
+  return { storage, eventBus, router, requests, receive, sendWeb, advanceTime(ms: number) { clock += ms } }
+}
+
+function createPending(storage: UnifiedStoragePort, id: string, target: UnifiedScopeKey = ownerScope) {
+  return storage.commitments.create({
+    id, agentId: target.agentId, trustDomain: target.trustDomain, target, createdBy: ownerUserId,
+    kind: 'deferred_action', riskTier: 'L2_CONFIRM_REQUIRED', title: '测试操作', payloadJson: '{}',
+    scheduleAt: timestamp, now: timestamp,
+  })
+}
+
+test('parses whole-message approval lists and approval commands', () => {
+  for (const command of ['待审批', '审批列表', '/approvals']) {
+    assert.deepEqual(parseQqApprovalCommand(`  ${command}\n`), { kind: 'list' })
+  }
+  const fullId = 'action:abc123.some_id-01'
+  assert.deepEqual(parseQqApprovalCommand(`批准 ${fullId}`), { kind: 'approve', commitmentId: fullId })
+  assert.deepEqual(parseQqApprovalCommand('同意 abc123'), { kind: 'approve', commitmentId: 'abc123' })
+  assert.deepEqual(parseQqApprovalCommand('通过'), { kind: 'approve' })
+  assert.deepEqual(parseQqApprovalCommand('/approve a'), { kind: 'approve', commitmentId: 'a' })
+  assert.deepEqual(parseQqApprovalCommand(`/approve ${'x'.repeat(128)}`), { kind: 'approve', commitmentId: 'x'.repeat(128) })
+})
+
+test('parses rejection with a full ID, prefix, or omitted ID and supports a reason', () => {
+  assert.deepEqual(parseQqApprovalCommand('拒绝 action-abc123 不再需要执行'), {
+    kind: 'reject', commitmentId: 'action-abc123', reason: '不再需要执行',
+  })
+  assert.deepEqual(parseQqApprovalCommand('驳回 abc123'), {
+    kind: 'reject', commitmentId: 'abc123', reason: 'rejected_by_owner_in_qq',
+  })
+  assert.deepEqual(parseQqApprovalCommand('/reject'), { kind: 'reject', reason: 'rejected_by_owner_in_qq' })
+  assert.deepEqual(parseQqApprovalCommand('拒绝：安排已取消'), { kind: 'reject', reason: '安排已取消' })
+})
+
+test('ordinary sentences and malformed approval messages stay in chat', () => {
+  for (const text of [
+    '我同意', '通过以后告诉我', '批准这个方案吧', '同意 这个方案', '拒绝 这个提案', '拒绝合作',
+    '看看待审批操作', '审批列表 请发一下', '批准！', '/approve action now', '批准\naction-id',
+    `批准 ${'x'.repeat(129)}`, '拒绝 abc123\n请重新讨论', '批准 bad/id', ' /approvals extra',
+  ]) assert.equal(parseQqApprovalCommand(text), null, text)
+})
+
+test('private participation uses sender identity and honors the Owner and channel settings', () => {
+  assert.deepEqual(evaluate({ conversationKind: 'private' }), {
+    participate: true, directlyAddressed: true, reason: 'owner_private_direct', trustDomain: 'owner',
+  })
+  const settings = { ...defaults, ownerPrivateEnabled: false }
+  assert.deepEqual(evaluate({ conversationKind: 'private', senderId: 'visitor', settings }), {
+    participate: true, directlyAddressed: true, reason: 'public_private_direct', trustDomain: 'public',
+  })
+  assert.deepEqual(evaluate({ conversationKind: 'private', settings }), {
+    participate: false, directlyAddressed: false, reason: 'owner_private_disabled', trustDomain: 'owner',
+  })
+  assert.deepEqual(evaluate({ settings: { ...defaults, enabled: false } }), {
+    participate: false, directlyAddressed: false, reason: 'qq_kernel_disabled', trustDomain: 'public',
+  })
+})
+
+test('addressed-only groups accept mentions, replies, and wake aliases', () => {
+  const ambient = { participate: false, directlyAddressed: false, reason: 'group_addressed_only_ambient', trustDomain: 'public' }
+  assert.deepEqual(evaluate(), ambient)
+  assert.deepEqual(evaluate({ text: 'shilohfan 有人见过吗？' }), ambient)
+  for (const input of [
+    { mentionedBot: true }, { repliedToBot: true }, { text: ' 希洛，帮我查一下 ' },
+    { text: '希洛帮我查一下' }, { text: 'SHILOH please help' }, { text: '@Shiloh: 请帮忙' },
+  ]) {
+    assert.deepEqual(evaluate(input), {
+      participate: true, directlyAddressed: true, reason: 'group_addressed', trustDomain: 'public',
+    })
+  }
+})
+
+test('group policy overrides and the global group switch govern natural participation', () => {
+  assert.deepEqual(resolveGroupPolicy(defaults, 'unknown-group'), {
+    groupId: 'unknown-group', enabled: true, participationMode: 'addressed_only', cooldownMs: 15_000,
+    enabledExtensions: ['qq-media-relay', 'qq-dice'], disabledExtensions: [],
+  })
+  const groupPolicy = {
+    groupId: groupScope.scopeId, enabled: true, participationMode: 'lightweight_natural', cooldownMs: 500,
+    enabledExtensions: ['qq-dice'], disabledExtensions: ['qq-media-relay'],
+  } as const
+  const settings = { ...defaults, groupPolicies: [groupPolicy] }
+  assert.deepEqual(resolveGroupPolicy(settings, groupScope.scopeId), groupPolicy)
+  assert.deepEqual(evaluate({ settings, lastGroupReplyAt: timestamp - 500 }), {
+    participate: true, directlyAddressed: false, reason: 'group_ambient_relevant', trustDomain: 'public',
+  })
+  assert.equal(evaluate({ settings, lastGroupReplyAt: timestamp - 499 }).reason, 'group_cooldown')
+  assert.equal(evaluate({ settings: { ...settings, groupChatEnabled: false }, mentionedBot: true }).reason, 'group_disabled')
+  assert.equal(evaluate({ settings: { ...settings, groupPolicies: [{ ...groupPolicy, enabled: false }] } }).reason, 'group_disabled')
+})
+
+test('natural participation checks cooldown and meaningful requests before joining', () => {
+  const settings = naturalSettings
+  const lastGroupReplyAt = timestamp - 1
+  assert.equal(evaluate({ settings, lastGroupReplyAt }).reason, 'group_cooldown')
+  assert.equal(evaluate({ settings, lastGroupReplyAt, mentionedBot: true }).reason, 'group_addressed')
+  assert.equal(evaluate({ settings, lastGroupReplyAt: timestamp - defaults.groupCooldownMs }).participate, true)
+  assert.equal(evaluate({ settings, text: '明天帮我查一下天气' }).participate, true)
+  assert.equal(evaluate({ settings, text: '几点可以见面？' }).participate, true)
+  for (const text of ['在吗？', '   ？？？？ ', '大家今天到得很早']) {
+    assert.equal(evaluate({ settings, text }).reason, 'group_ambient_not_relevant')
+  }
+})
+
+test('explicit host commands bypass even when the QQ kernel is disabled', () => {
+  for (const command of ['#观测日志 20', '#观测日志状态', '#检查', '#更新', '#状态', '#帮助', '#mcp 状态']) {
+    assert.equal(isHostAdminCommand(` ${command}`), true, command)
+  }
+  for (const text of ['观测日志', '说一下 #观测日志', '#观测日志相关讨论', '#旅行日记', '#']) {
+    assert.equal(isHostAdminCommand(text), false, text)
+  }
+  assert.deepEqual(evaluate({ text: '#观测日志', settings: { ...defaults, enabled: false }, mentionedBot: true }), {
+    participate: false, directlyAddressed: false, bypassToHostAdmin: true, reason: 'host_admin_command', trustDomain: 'public',
+  })
+})
+
+test('Owner Web and QQ share the default scope and working history in both directions', async t => {
+  const f = fixture(t)
+  await f.sendWeb('这是网页会话中的第一条消息。')
+  const attachments = [{ kind: 'image', url: 'https://example.test/image.png' }] as const
+  const { outcome, replies } = await f.receive('这是 QQ 私聊中的第二条消息。', { platformMessageId: 'qq-owner-1', attachments })
+  await f.sendWeb('请继续网页会话。')
+
+  assert.deepEqual(outcome, { handled: true, replied: true, reason: 'owner_private_direct', trustDomain: 'owner' })
+  assert.deepEqual(replies, ['收到。'])
+  assert.ok(f.requests[1]?.messages.some(message => message.content === '这是网页会话中的第一条消息。'))
+  assert.ok(f.requests[2]?.messages.some(message => message.content === '这是 QQ 私聊中的第二条消息。'))
+  const records = await f.storage.working.listRecentMessages(ownerScope)
+  assert.deepEqual(records.filter(record => record.role === 'user').map(({ scope, senderName, platformMessageId, attachmentsJson }) =>
+    ({ scope, senderName, platformMessageId, attachmentsJson })), [
+    { scope: ownerScope, senderName: 'Web Owner', platformMessageId: null, attachmentsJson: null },
+    { scope: ownerScope, senderName: 'QQ Owner', platformMessageId: 'qq-owner-1', attachmentsJson: JSON.stringify(attachments) },
+    { scope: ownerScope, senderName: 'Web Owner', platformMessageId: null, attachmentsJson: null },
+  ])
+  assert.equal(f.router.getStats().ownerTurns, 1)
+})
+
+test('Owner QQ uses the configured Web session when provided', async t => {
+  const f = fixture(t, { ownerSessionId: 'planning' })
+  await f.sendWeb('这条网页消息保存在项目会话。', 'planning')
+  await f.receive('接着讨论这个项目。')
+  assert.ok(f.requests[1]?.messages.some(message => message.content === '这条网页消息保存在项目会话。'))
+  assert.equal(await f.storage.working.getSession(ownerScope), null)
+  assert.equal((await f.storage.working.getSession({ ...ownerScope, scopeId: 'web:planning' }))?.lastSeq, 4)
+})
+
+test('Owner QQ approval executes an L2 tool once, emits updates, and can reject a later action', async t => {
+  let executions = 0
+  const tool: KernelToolDefinition = {
+    name: 'confirm_fixture', description: 'Test a confirmation.', parameters: { type: 'object' },
+    riskTier: 'L2_CONFIRM_REQUIRED',
+    async execute(_arguments, context) {
+      assert.equal(context.senderId, `qq:${ownerUserId}`)
+      assert.equal(context.platform, 'qq')
+      assert.deepEqual(context.scope, ownerScope)
+      executions++
+      return { status: 'succeeded', content: `测试执行完成${'🙂'.repeat(600)}尾部内容` }
+    },
+  }
+  const f = fixture(t, {
+    toolResolver: () => [tool],
+    async *streamCompletion(request) {
+      if (request.tools?.length) {
+        yield { type: 'tool_call_delta', index: 0, id: 'test-call', name: tool.name, argumentsDelta: '{}' }
+      } else {
+        yield { type: 'text_delta', delta: '操作正在' }
+        yield { type: 'text_delta', delta: '等待确认。' }
+      }
+    },
+  })
+  const events: JarvisEvent[] = []
+  t.after(f.eventBus.subscribe(event => { events.push(event) }))
+
+  async function requestApproval() {
+    const { replies } = await f.receive('执行一次测试操作。')
+    const [pending] = await f.storage.commitments.list({ agentId, statuses: ['awaiting_approval'] })
+    assert.ok(pending)
+    assert.deepEqual(replies, [
+      `操作正在等待确认。\n\n[待确认操作 ${pending.id}] ${tool.name}\n回复「批准 ${pending.id}」或「拒绝 ${pending.id}」`,
+    ])
+    return pending.id
+  }
+
+  const firstId = await requestApproval()
+  assert.equal(executions, 0)
+  const listed = await f.receive('待审批')
+  assert.deepEqual(listed.outcome, { handled: true, replied: true, reason: 'approval_list', trustDomain: 'owner', approvalAction: 'list' })
+  assert.ok(listed.replies[0]?.includes(`${firstId} ${tool.name}`))
+  const [approved, repeated] = await Promise.all([f.receive(`批准 ${firstId}`), f.receive(`批准 ${firstId}`)])
+  assert.equal(approved.outcome.approvalAction, 'approve')
+  assert.deepEqual(approved.replies, [`已批准并执行（${firstId}）。\n测试执行完成${'🙂'.repeat(493)}…`])
+  assert.deepEqual(repeated.replies, ['当前没有待审批操作。'])
+  assert.equal((await f.storage.commitments.get(firstId))?.status, 'completed')
+  assert.equal(executions, 1)
+
+  const secondId = await requestApproval()
+  const rejected = await f.receive('拒绝')
+  assert.equal(rejected.outcome.approvalAction, 'reject')
+  assert.deepEqual(rejected.replies, [`已拒绝操作 ${secondId}。`])
+  const cancelled = await f.storage.commitments.get(secondId)
+  assert.equal(cancelled?.status, 'cancelled')
+  assert.equal(cancelled?.failureReason, 'rejected_by_owner_in_qq')
+  assert.deepEqual((await f.receive('/approvals')).replies, ['当前没有待审批操作。'])
+  assert.deepEqual(events.map(({ category, source, trustDomain, scope, payload }) => ({ category, source, trustDomain, scope, payload })), [
+    { category: 'approval_update', source: 'qq', trustDomain: 'owner', scope: ownerScope, payload: { id: firstId, status: 'executed' } },
+    { category: 'approval_update', source: 'qq', trustDomain: 'owner', scope: ownerScope, payload: { id: secondId, status: 'cancelled' } },
+  ])
+  assert.equal(executions, 1)
+  assert.equal(f.requests.length, 4)
+  assert.equal(f.router.getStats().approvalsHandled, 5)
+})
+
+test('approval resolution favors exact IDs and asks for an ID when several actions match', async t => {
+  const f = fixture(t)
+  const exact = 'a1b2c3'
+  const first = `${exact}-first`
+  const second = `${exact}-second`
+  const foreign = `${exact}-foreign`
+  for (const id of [exact, first, second]) await createPending(f.storage, id)
+  await createPending(f.storage, foreign, { ...ownerScope, agentId: 'other-agent' })
+
+  const list = (await f.receive('审批列表')).replies[0] ?? ''
+  assert.match(list, /待审批操作（3 项）/u)
+  assert.ok(!list.includes(foreign))
+  assert.match((await f.receive('批准')).replies[0] ?? '', /操作编号/u)
+  assert.match((await f.receive('拒绝 a1b2c')).replies[0] ?? '', /未找到/u)
+  assert.deepEqual((await f.receive(`拒绝 ${exact}`)).replies, [`已拒绝操作 ${exact}。`])
+  assert.match((await f.receive(`拒绝 ${exact}`)).replies[0] ?? '', /多项/u)
+  assert.deepEqual((await f.receive(`拒绝 ${exact}-f 不再需要`)).replies, [`已拒绝操作 ${first}。`])
+  assert.equal((await f.storage.commitments.get(first))?.failureReason, '不再需要')
+  assert.match((await f.receive(`拒绝 ${foreign}`)).replies[0] ?? '', /未找到/u)
+  assert.equal((await f.storage.commitments.get(foreign))?.status, 'awaiting_approval')
+  assert.equal((await f.storage.commitments.get(second))?.status, 'awaiting_approval')
+  assert.equal(f.requests.length, 0)
+})
+
+test('ambient group messages are recorded once in public memory without a model call', async t => {
+  const f = fixture(t)
+  const attachments = [{ kind: 'file', name: 'agenda.txt' }] as const
+  const input = { ...group, platformMessageId: 'qq-group-ambient-1', attachments }
+  const text = '会议安排在下午三点。'
+  const deliveries = await Promise.all([f.receive(text, input), f.receive(text, input)])
+  for (const { outcome, replies } of deliveries) {
+    assert.deepEqual(outcome, { handled: true, replied: false, reason: 'group_addressed_only_ambient', trustDomain: 'public' })
+    assert.deepEqual(replies, [])
+  }
+  const messages = await f.storage.working.listRecentMessages(groupScope)
+  assert.deepEqual(messages.map(({ role, scope, text, platformMessageId, attachmentsJson, createdAt }) => ({
+    role, scope, text, platformMessageId, attachmentsJson, createdAt,
+  })), [{ role: 'user', scope: groupScope, text, platformMessageId: input.platformMessageId, attachmentsJson: JSON.stringify(attachments), createdAt: timestamp }])
+  assert.equal(await f.storage.working.getSession(ownerScope), null)
+  assert.equal(f.requests.length, 0)
+  assert.equal(f.router.getStats().ambientRecorded, 1)
+
+  await f.receive('希洛，会议几点开始？', group)
+  assert.ok(f.requests[0]?.messages.some(message => message.content === text))
+})
+
+test('addressed group prompts and tools stay within the public trust domain', async t => {
+  const device: KernelToolDefinition = {
+    name: 'fixture_device_status', description: 'Read device status.', parameters: { type: 'object' },
+    riskTier: 'L0_READ', deviceTool: true, readOnly: true,
+    async execute() { assert.fail('No tool call is expected') },
+  }
+  const f = fixture(t, { toolResolver: ({ scope }) => scope.trustDomain === 'owner' ? [device] : [] })
+  await f.storage.longTerm.upsertEntry({
+    scope: ownerScope, kind: 'preference', content: 'projectledger owner-long-term-note', epistemic: 'confirmed',
+    provenance: { sourceScopeKey: serializeUnifiedScopeKey(ownerScope), occurredAt: timestamp }, now: timestamp,
+  })
+  await f.sendWeb('projectledger 网页私聊内容')
+  assert.ok(f.requests[0]?.messages.some(message => message.content?.includes('owner-long-term-note')))
+  assert.deepEqual(f.requests[0]?.tools?.map(tool => tool.function.name), [device.name])
+
+  const { outcome, replies } = await f.receive('希洛，projectledger 是什么？', group)
+  assert.deepEqual(outcome, { handled: true, replied: true, reason: 'group_addressed', trustDomain: 'public' })
+  assert.deepEqual(replies, ['收到。'])
+  const request = f.requests[1]
+  assert.ok(request)
+  assert.equal(request.tools, undefined)
+  assert.ok(request.messages.every(message => !/owner-long-term-note|网页私聊内容/u.test(message.content ?? '')))
+  assert.deepEqual((await f.storage.working.listRecentMessages(groupScope)).map(record => record.scope), [groupScope, groupScope])
+  assert.equal(f.router.getStats().groupTurns, 1)
+})
+
+test('approval commands require an Owner private message', async t => {
+  const f = fixture(t)
+  const id = 'test-pending-action'
+  await createPending(f.storage, id)
+  const visitor = { trustDomain: 'public', agentId, scopeKind: 'private', scopeId: 'visitor' } satisfies UnifiedScopeKey
+  const privateChat = await f.receive(`拒绝 ${id}`, { senderId: visitor.scopeId })
+  assert.deepEqual(privateChat.outcome, { handled: true, replied: true, reason: 'public_private_direct', trustDomain: 'public' })
+  const groupChat = await f.receive(`批准 ${id}`, { ...group, mentionedBot: true })
+  assert.deepEqual(groupChat.outcome, { handled: true, replied: true, reason: 'group_addressed', trustDomain: 'public' })
+  assert.equal((await f.storage.commitments.get(id))?.status, 'awaiting_approval')
+  assert.equal((await f.storage.working.getSession(visitor))?.lastSeq, 2)
+  assert.equal(await f.storage.working.getSession(ownerScope), null)
+  assert.equal(f.router.getStats().approvalsHandled, 0)
+  assert.equal(f.requests.length, 2)
+})
+
+test('queued natural turns observe the previous reply cooldown per group', async t => {
+  const f = fixture(t, { settings: naturalSettings })
+  const [first, second, otherGroup] = await Promise.all([
+    f.receive('请问会议几点开始？', group),
+    f.receive('怎么报名参加这个会议？', group),
+    f.receive('为什么改到周五开会？', { ...group, conversationId: 'group-2' }),
+  ])
+  assert.equal(first.outcome.replied, true)
+  assert.equal(otherGroup.outcome.replied, true)
+  assert.deepEqual(second.outcome, { handled: true, replied: false, reason: 'group_cooldown', trustDomain: 'public' })
+  assert.equal((await f.storage.working.listRecentMessages(groupScope)).at(-1)?.text, '怎么报名参加这个会议？')
+  assert.equal(f.requests.length, 2)
+  f.advanceTime(defaults.groupCooldownMs)
+  assert.equal((await f.receive('请问可以线上参加吗？', group)).outcome.replied, true)
+  assert.equal(f.requests.length, 3)
+})
+
+test('a failed reply leaves the next turn on the same scope runnable', async t => {
+  const f = fixture(t, { settings: naturalSettings })
+  const failure = new Error('QQ reply failed')
+  const first = f.receive('请问会议已经开始了吗？', { ...group, async sendReply() { throw failure } })
+  const second = f.receive('请问会议安排在哪里？', group)
+  await assert.rejects(first, failure)
+  assert.equal((await second).outcome.replied, true)
+  assert.equal(f.requests.length, 2)
+})
+
+test('the router leaves host commands unhandled and acknowledges the disabled channel', async t => {
+  const f = fixture(t, { settings: { ...defaults, enabled: false } })
+  const { outcome, replies } = await f.receive('#观测日志')
+  assert.deepEqual(outcome, { handled: false, replied: false, reason: 'host_admin_command', trustDomain: 'owner' })
+  assert.deepEqual(replies, [])
+  assert.deepEqual((await f.receive('希洛，今天好。', group)).outcome, { handled: false, replied: false, reason: 'qq_kernel_disabled' })
+  assert.equal(f.router.getStats().bypassedAdminCommands, 1)
+  assert.equal(f.requests.length, 0)
+  assert.equal((await f.storage.health()).workingMessages, 0)
+})

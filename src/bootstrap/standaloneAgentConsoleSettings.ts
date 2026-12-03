@@ -1,5 +1,6 @@
 import { AGENT_CONSOLE_SERVICES, AgentConsoleError } from '../contracts/agentConsole.js'
 import type { AgentConsoleJson, AgentConsoleResponse, AgentConsoleService } from '../contracts/agentConsole.js'
+import type { CapabilityExtensionRegistry } from '../contracts/capabilityExtension.js'
 import type { JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore } from '../contracts/jarvisSettings.js'
 import { validateJarvisSettingsData } from '../modules/storage/infrastructure/jarvisSettingsStore.js'
 
@@ -20,10 +21,11 @@ function readSettingsWrite(input: AgentConsoleJson): { expectedVersion: number; 
 
 export function createStandaloneJarvisSettingsServices(options: {
   store: JarvisSettingsStore
+  extensionRegistry?: CapabilityExtensionRegistry
   onSaved?: (snapshot: JarvisSettingsSnapshot) => void | Promise<void>
   now?: () => number
 }): readonly AgentConsoleService[] {
-  const { store, onSaved, now } = options
+  const { store, extensionRegistry, onSaved, now } = options
   let pendingWrite = Promise.resolve()
   const handlers: Record<string, NonNullable<AgentConsoleService['handle']>> = {
     async 'jarvis.settings.read'() {
@@ -44,6 +46,13 @@ export function createStandaloneJarvisSettingsServices(options: {
       })
       pendingWrite = write.then(() => undefined, () => undefined)
       return write
+    },
+
+    async 'jarvis.extensions.read'() {
+      return { kind: 'json', value: {
+        available: Boolean(extensionRegistry),
+        extensions: extensionRegistry?.listManifests().map(manifest => ({ ...manifest })) ?? [],
+      } }
     },
   }
 

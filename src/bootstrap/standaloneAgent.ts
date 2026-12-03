@@ -16,7 +16,16 @@ import { exportStandaloneAgentConfig, importStandaloneAgentConfig } from './stan
 import { createAgentQzoneLedger } from '../modules/runtime/infrastructure/agentQzoneLedger.js'
 import { sideLLMCall } from '../adapters/sideLLM.js'
 import { normalizeUsage } from '../modules/models/domain/modelPrices.js'
-import { createAgentRuntime, createLinuxSystemdAgentDiceScriptRunner } from '../core/index.js'
+import {
+  DEFAULT_QQ_KERNEL_SETTINGS,
+  createAgentRuntime,
+  createLinuxSystemdAgentDiceScriptRunner,
+  createQqExtensionRegistryFromLegacyTools,
+  evaluateLegacyConversationBypass,
+  isHostAdminCommand,
+  resolveLegacySimulationPolicy,
+} from '../core/index.js'
+import type { KernelMessageAttachment } from '../contracts/agentKernel.js'
 import { openStandaloneTorrent } from './standaloneTorrent.js'
 import { openStandaloneGroupLog } from './standaloneGroupLog.js'
 import { createStandaloneDiceRuntime } from './standaloneDice.js'
@@ -694,21 +703,86 @@ return 1`
       })
       if (alertOwner) qqAlertAdapter = adapter
       const ownerMasterId = config.bilibiliQuality.masters[0] ? String(config.bilibiliQuality.masters[0]) : undefined
-      if (!ownerMasterId) return adapter
       const rawStart = adapter.start
       const rawSend = adapter.actions.send
       return {
         ...adapter,
         start(accept) {
           return rawStart(async event => {
-            if (event.kind === 'message' && event.message.conversation.kind === 'private' && event.message.sender.id === ownerMasterId) {
-              void jarvisRuntime?.ownerBridge.mirrorQqOwnerMessage({
-                role: 'user',
-                text: event.message.text,
-                ...(event.message.senderName ? { senderName: event.message.senderName } : {}),
-                ...(event.message.messageId ? { platformMessageId: event.message.messageId } : {}),
-                createdAt: event.message.occurredAt,
-              })
+            if (event.kind === 'message') {
+              const msg = event.message
+              const isOwner = Boolean(ownerMasterId && msg.sender.id === ownerMasterId)
+              const qqSettings = jarvisRuntime?.getSettings().qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS
+              const conversationKind = msg.conversation.kind
+              if (conversationKind === 'private' || conversationKind === 'group') {
+                const routing = evaluateLegacyConversationBypass({
+                  platform: 'qq',
+                  qqKernelEnabled: Boolean(jarvisRuntime && qqSettings.enabled),
+                  ownerPrivateEnabled: qqSettings.ownerPrivateEnabled,
+                  groupChatEnabled: qqSettings.groupChatEnabled,
+                  conversationKind,
+                  isOwner,
+                  isHostAdminCommand: isHostAdminCommand(msg.text),
+                })
+                if (routing.routeToAgentKernel && jarvisRuntime) {
+                  const attachments: KernelMessageAttachment[] = []
+                  for (const part of msg.parts) {
+                    if ((part.kind === 'image' || part.kind === 'audio' || part.kind === 'video' || part.kind === 'file') &&
+                        part.resource?.kind === 'url') {
+                      attachments.push({
+                        kind: part.kind,
+                        url: part.resource.value,
+                        ...(part.name ? { name: part.name } : {}),
+                      })
+                    }
+                  }
+                  const mentionedBot = msg.directedToAccount || msg.mentions.some(user => user.id === adapter.account.id)
+                  const repliedToBot = msg.quote?.author?.id === adapter.account.id
+                  const outcome = await jarvisRuntime.qqRouter.handleIncomingMessage({
+                    conversationKind,
+                    conversationId: msg.conversation.id,
+                    senderId: msg.sender.id,
+                    senderName: msg.senderName ?? msg.sender.id,
+                    text: msg.text,
+                    ...(attachments.length ? { attachments } : {}),
+                    mentionedBot,
+                    repliedToBot,
+                    ...(msg.messageId ? { platformMessageId: msg.messageId } : {}),
+                    occurredAt: msg.occurredAt,
+                    signal: executionSignal,
+                    sendReply: async replyText => {
+                      const clean = replyText.trim()
+                      if (!clean || !allowsSecretText(clean)) return
+                      const guard = {
+                        signal: executionSignal,
+                        isCurrent: () => !executionSignal.aborted && storage?.isCurrent() === true && config.isConfigCurrent(),
+                        ensureCurrent: async () => {
+                          if (executionSignal.aborted || storage?.isCurrent() !== true || !config.isConfigCurrent()) {
+                            throw new Error('QQ 回复授权已失效')
+                          }
+                        },
+                      }
+                      await rawSend({
+                        version: 1,
+                        kind: 'message.send',
+                        target: msg.conversation,
+                        parts: [{ kind: 'text', text: clean }],
+                        ...(msg.messageId && conversationKind === 'group' ? { replyTo: msg.messageId } : {}),
+                      }, guard)
+                    },
+                  })
+                  if (outcome.handled) return
+                }
+              }
+              if (ownerMasterId && msg.conversation.kind === 'private' && msg.sender.id === ownerMasterId) {
+                void jarvisRuntime?.ownerBridge.mirrorQqOwnerMessage({
+                  role: 'user',
+                  text: msg.text,
+                  ...(msg.senderName ? { senderName: msg.senderName } : {}),
+                  ...(msg.messageId ? { platformMessageId: msg.messageId } : {}),
+                  createdAt: msg.occurredAt,
+                })
+              }
             }
             return accept(event)
           })
@@ -717,7 +791,8 @@ return 1`
           ...adapter.actions,
           async send(action, guard) {
             const receipt = await rawSend(action, guard)
-            if (receipt.state === 'sent' && action.target.kind === 'private' && action.target.id === ownerMasterId) {
+            const qqSettings = jarvisRuntime?.getSettings().qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS
+            if (ownerMasterId && !qqSettings.enabled && receipt.state === 'sent' && action.target.kind === 'private' && action.target.id === ownerMasterId) {
               const replyText = action.parts.filter(part => part.kind === 'text').map(part => part.text).join('').trim()
               if (replyText) {
                 void jarvisRuntime?.ownerBridge.mirrorQqOwnerMessage({
@@ -1007,7 +1082,10 @@ return 1`
       forbiddenInput: { replyText: config.forbiddenWords.replyText ?? '' },
       allowsToolInput: allowsSecretText,
       resolvePersona: config.resolvePersona,
-      getSection: () => config.simulation,
+      getSection: () => {
+        const retire = jarvisRuntime?.getSettings().qqKernel?.retireLegacyPersonaLoop ?? DEFAULT_QQ_KERNEL_SETTINGS.retireLegacyPersonaLoop
+        return retire ? { ...config.simulation, enabled: false } : config.simulation
+      },
       createGroupGames: ({ authorizeBackground }) => createStandaloneGroupGames({ ...gamePorts, authorizeBackground }),
       memorySystem: config.memorySystem,
       midtermMemory: config.midtermMemory,
@@ -1259,18 +1337,25 @@ return 1`
                 ['group_moderation', true],
               ]
               for (const [name, enabled] of optionalTools) addTool(name, defaultToolCategory(name), enabled)
+              const legacySimPolicy = resolveLegacySimulationPolicy({
+                retireLegacyPersonaLoop: jarvisRuntime?.getSettings().qqKernel?.retireLegacyPersonaLoop ?? DEFAULT_QQ_KERNEL_SETTINGS.retireLegacyPersonaLoop,
+                ...(config.simulation.enabled === undefined ? {} : { simulationEnabled: config.simulation.enabled }),
+                requestedJobs: {
+                  simulation_turn: true,
+                  simulation_subscription_poll: true,
+                  simulation_reflection: config.simulation.reflection?.enabled !== false && !config.cognition.enabled,
+                  cognition_consolidation: config.cognition.enabled && config.simulation.reflection?.enabled !== false,
+                  simulation_health_check: true,
+                  simulation_meme_extract: config.simulation.meme?.enabled !== false && Boolean(memeExtract),
+                  simulation_person_profile_extract: Boolean(extractionBackend),
+                },
+              })
               const jobEnabled: Readonly<Record<string, boolean>> = {
-                simulation_turn: true,
-                simulation_subscription_poll: true,
-                simulation_reflection: config.simulation.reflection?.enabled !== false && !config.cognition.enabled,
-                cognition_consolidation: config.cognition.enabled && config.simulation.reflection?.enabled !== false,
-                simulation_health_check: true,
+                ...legacySimPolicy.jobs,
                 personal_work: true,
                 personal_review: true,
                 personal_follow: config.personalFollow.enabled,
                 personal_engineering: Boolean(codingWorker),
-                simulation_meme_extract: config.simulation.meme?.enabled !== false && Boolean(memeExtract),
-                simulation_person_profile_extract: Boolean(extractionBackend),
                 text_person_profile_extract: Boolean(extractionBackend),
                 semantic_memory_index: config.semanticMemory.enabled,
                 group_memory_extract: Boolean(groupMemoryModel),
@@ -1414,10 +1499,41 @@ return 1`
       const jarvisAgentId = config.workspaceAgents[0]?.id ?? config.instance ?? 'shiloh'
       const jarvisOwnerId = String(config.bilibiliQuality.masters[0] ?? 'owner')
       const webSearchTool = builtInTools.find(tool => tool.name === 'searchInformationTool')
+      const qqExtensionRegistry = createQqExtensionRegistryFromLegacyTools({
+        tools: builtInTools,
+        buildLegacyContext: kernelCtx => {
+          const isGroup = kernelCtx.scope.scopeKind === 'group'
+          const syntheticBinding: AgentBindingSnapshot = {
+            source: 'configured',
+            id: `shiloh-ext:${jarvisAgentId}:${kernelCtx.scope.scopeId}`,
+            revision: config.sourceSnapshot.revision,
+            agentId: jarvisAgentId,
+            personaId: 'default',
+            connectionId: 'shiloh-ext',
+            target: {
+              account: { platform: 'qq', namespace: 'global', id: jarvisAgentId },
+              kind: isGroup ? 'group' : 'private',
+              id: kernelCtx.scope.scopeId,
+            },
+          }
+          const combined = kernelCtx.signal ? AbortSignal.any([executionSignal, kernelCtx.signal]) : executionSignal
+          return {
+            binding: syntheticBinding,
+            actor: { kind: 'user', user: { platform: 'qq', namespace: 'global', id: kernelCtx.senderId } },
+            signal: combined,
+            isCurrent: () => !combined.aborted && storage?.isCurrent() === true && config.isConfigCurrent() && kernelCtx.isCurrent(),
+            ensureCurrent: async () => {
+              if (combined.aborted || storage?.isCurrent() !== true || !config.isConfigCurrent()) throw new Error('扩展工具授权已失效')
+              await kernelCtx.ensureCurrent()
+            },
+          }
+        },
+      })
       jarvisRuntime = createStandaloneJarvisRuntime({
         dataDir: config.dataDir,
         agentId: jarvisAgentId,
         ownerUserId: jarvisOwnerId,
+        extensionRegistry: qqExtensionRegistry,
         env: process.env,
         resolveChatBackend: () => {
           const rawKey = config.execution.chatAiConfig?.chatApiKey

@@ -1,3 +1,4 @@
+import type { CapabilityExtensionManifest } from '../../../../src/contracts/capabilityExtension'
 import type {
   JarvisLiveStreamEvent,
   JarvisSettingsData,
@@ -7,6 +8,7 @@ import type { MobilePushDeliveryReceipt } from '../../../../src/contracts/mobile
 import type { VoiceAudioFormat, VoiceSessionEvent } from '../../../../src/contracts/voiceSession'
 import { ApiError } from './api'
 
+export type { CapabilityExtensionManifest } from '../../../../src/contracts/capabilityExtension'
 export type {
   JarvisLiveStreamEvent,
   JarvisSettingsData,
@@ -16,6 +18,11 @@ export type {
   GeofenceZone,
   MobilePushDeliveryReceipt
 } from '../../../../src/contracts/mobileCompanion'
+export type {
+  QqGroupExtensionPolicy,
+  QqGroupParticipationMode,
+  QqKernelSettings
+} from '../../../../src/contracts/qqKernelChannel'
 export type { VoiceSessionEvent, VoiceSessionState } from '../../../../src/contracts/voiceSession'
 
 interface RequestOptions {
@@ -92,6 +99,28 @@ export async function fetchJarvisSettings(
     options
   )
   return data.settings
+}
+
+export async function fetchMountedExtensions(options?: RequestOptions): Promise<{
+  available: boolean
+  extensions: CapabilityExtensionManifest[]
+}> {
+  const data = await requestJson<unknown>('/api/jarvis/extensions', { method: 'GET' }, options)
+  if (
+    !isRecord(data) ||
+    typeof data.available !== 'boolean' ||
+    !Array.isArray(data.extensions) ||
+    data.extensions.some(
+      (extension: unknown) =>
+        !isRecord(extension) ||
+        typeof extension.id !== 'string' ||
+        typeof extension.name !== 'string' ||
+        typeof extension.defaultRiskTier !== 'string'
+    )
+  ) {
+    throw new Error('扩展包接口返回格式无效')
+  }
+  return { available: data.available, extensions: data.extensions as CapabilityExtensionManifest[] }
 }
 
 export async function saveJarvisSettings(input: {
