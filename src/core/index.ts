@@ -277,3 +277,17 @@ export {
 export {
   RETIRED_LEGACY_PERSONA_BEHAVIORS, evaluateLegacyConversationBypass,
 } from '../modules/conversation/domain/legacyPersonaRetirement.js'
+
+// Phase 8 True-Butler Brain: Auto Memory Consolidation, Vector Hybrid Recall, Restrained Briefings & MCP Ecosystem
+export type {
+  ButlerBriefingKind, ButlerBriefingReport, ButlerBriefingServicePort, ButlerBriefingSettings, ButlerBriefingStats,
+  ButlerConsolidationRunResult, ButlerMemoryConsolidationSettings, ButlerMemoryConsolidatorPort,
+  JarvisMcpServerSetting, JarvisMemoryDto, McpKernelBridgePort, McpKernelServerStatus,
+  UnifiedEmbeddingPort, UnifiedEmbeddingResult,
+} from '../contracts/butlerBrain.js'
+export {
+  createButlerMemoryConsolidator, type ButlerMemoryConsolidatorOptions,
+} from '../modules/memory/infrastructure/butlerMemoryConsolidator.js'
+export {
+  createButlerBriefingService, type ButlerBriefingServiceOptions,
+} from '../modules/events/infrastructure/butlerBriefingService.js'

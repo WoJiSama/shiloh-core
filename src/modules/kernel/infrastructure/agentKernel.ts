@@ -1,8 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto'
-
 import type {
   AgentKernel,
   AgentKernelDependencies,
+  KernelMessageAttachment,
   KernelModelMessage,
   KernelModelUsage,
   KernelStreamEvent,
@@ -50,6 +49,25 @@ function parseJsonObject(json: string): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
+function parseWorkingAttachments(json: string | null): KernelMessageAttachment[] | undefined {
+  if (!json) return undefined
+  try {
+    const value: unknown = JSON.parse(json)
+    if (!Array.isArray(value) || !value.length) return undefined
+    const valid = value.every((item: unknown): item is KernelMessageAttachment => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+      const attachment = item as Record<string, unknown>
+      const { kind } = attachment
+      return (kind === 'image' || kind === 'audio' || kind === 'video' || kind === 'file') &&
+        Object.keys(attachment).every(key => key === 'kind' ||
+          (key === 'mime' || key === 'name' || key === 'url' || key === 'base64') && typeof attachment[key] === 'string')
+    })
+    return valid ? value : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function addUsage(total: KernelModelUsage | undefined, round: KernelModelUsage): KernelModelUsage {
   const sums: Partial<Record<keyof KernelModelUsage, number>> = { ...total }
   for (const key of usageFields) {
@@ -90,7 +108,7 @@ async function claimApprovedAction(
 }
 
 export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
-  const { storage } = options
+  const { storage, embeddingPort } = options
   const now = options.now ?? Date.now
   const configuredRounds = options.maxToolRounds ?? 6
   const maxToolRounds = Number.isNaN(configuredRounds) ? 6 : Math.min(12, Math.max(1, Math.trunc(configuredRounds)))
@@ -216,8 +234,15 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
 
       await ensureCurrent()
       assertCurrent()
+      let embedded = null
+      if (embeddingPort?.configured && input.text.trim()) {
+        embedded = await embeddingPort.embed(input.text, callOptions).catch(() => null)
+        await ensureCurrent()
+        assertCurrent()
+      }
       const memories = await storage.longTerm.hybridSearch({
         viewerScope: scope, queryText: input.text, limit: options.longTermRecallLimit ?? 6, now: now(),
+        ...(embedded ? { queryEmbedding: embedded.vector, embeddingModel: embedded.model } : {}),
       })
       await ensureCurrent()
       assertCurrent()
@@ -254,9 +279,22 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
           longTermMemoryLines: memories.map(({ entry }) => entry.content),
         }),
       }]
-      for (const { role, text } of recentMessages) {
-        if (role === 'user' || role === 'assistant') messages.push({ role, content: text })
+      const history: KernelModelMessage[] = []
+      let attachmentMessages = 0
+      for (const record of [...recentMessages].reverse()) {
+        const { role, text } = record
+        if (role !== 'user' && role !== 'assistant') continue
+        const attachments = role === 'user' && attachmentMessages < 3
+          ? (record.seq === incoming.seq ? input.attachments : undefined) ?? parseWorkingAttachments(record.attachmentsJson)
+          : undefined
+        if (attachments?.length) {
+          attachmentMessages++
+          history.push({ role, content: text, attachments })
+        } else {
+          history.push({ role, content: text })
+        }
       }
+      messages.push(...history.reverse())
 
       const toolContext: KernelToolContext = {
         turnId: input.turnId,
@@ -428,7 +466,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     if (!approval.approvedBy.trim()) return { status: 'failed', output: 'An approving identity is required' }
 
     const clock = () => approval.now ?? now()
-    const leaseOwner = approval.leaseOwner ?? `kernel-approval:${randomUUID()}`
+    const leaseOwner = approval.leaseOwner ?? `kernel-approval:${crypto.randomUUID()}`
     const claim = approvalClaims.then(async () => {
       const timestamp = clock()
       if (record.scheduleAt > timestamp) return { status: 'failed', output: 'Commitment is not due' } as const
@@ -442,10 +480,11 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     if (claimed.status !== 'claimed') return claimed
 
     const { action } = claimed
-    const proof = createHash('sha256').update(JSON.stringify({
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify({
       commitmentId, version: action.version, targetScopeKey: action.targetScopeKey,
       approvedBy: approval.approvedBy, leaseOwner, payloadJson: action.payloadJson,
-    })).digest('hex')
+    })))
+    const proof = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
     const execution = await store.beginExecution({ id: commitmentId, leaseOwner, preDispatchProofSha256: proof, now: clock() })
     if (!execution) return { status: 'failed', output: 'Could not begin execution of the approved action' }
 

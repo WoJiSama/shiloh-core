@@ -1,0 +1,172 @@
+import type {
+  ButlerBriefingKind,
+  ButlerBriefingReport,
+  ButlerBriefingServicePort,
+  ButlerBriefingSettings,
+} from '../../../contracts/butlerBrain.js'
+import type { DeviceNodeGateway } from '../../../contracts/deviceGateway.js'
+import type { CrossDeviceOrchestratorPort } from '../../../contracts/deviceOta.js'
+import type { UnifiedStoragePort } from '../../../contracts/unifiedStorage.js'
+import { isSleeping, isValidRhythmWindow } from '../../simulation/domain/rhythm.js'
+
+interface QuietHours {
+  readonly enabled: boolean
+  readonly sleepFrom: number
+  readonly sleepTo: number
+  readonly timezoneOffsetHours: number
+}
+
+export interface ButlerBriefingServiceOptions {
+  readonly storage: UnifiedStoragePort
+  readonly agentId: string
+  readonly ownerUserId: string
+  readonly deviceGateway: DeviceNodeGateway
+  readonly getCrossDeviceOrchestrator?: () => CrossDeviceOrchestratorPort | undefined
+  readonly getSettings: () => ButlerBriefingSettings
+  readonly getQuietHours: () => QuietHours
+  readonly deliverBriefing?: (report: ButlerBriefingReport, signal?: AbortSignal) => Promise<boolean>
+  readonly pollIntervalMs?: number
+  readonly now?: () => number
+}
+
+type GenerateOptions = NonNullable<Parameters<ButlerBriefingServicePort['generateBriefing']>[1]>
+type TickOptions = NonNullable<Parameters<ButlerBriefingServicePort['tick']>[0]>
+
+const HOUR_MS = 3_600_000
+const TITLES: Record<ButlerBriefingKind, string> = {
+  morning: '希洛晨报',
+  evening: '希洛晚间复盘',
+  manual: '希洛即时简报',
+}
+
+function localTime(now: number, timezoneOffsetHours: number): { dayKey: string; hour: number } {
+  const date = new Date(now + timezoneOffsetHours * HOUR_MS)
+  const year = String(date.getUTCFullYear()).padStart(4, '0')
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(date.getUTCDate()).padStart(2, '0')
+  return { dayKey: `${year}-${month}-${day}`, hour: date.getUTCHours() }
+}
+
+function itemTitles(items: readonly { readonly title: string }[]): string {
+  const titles = items.slice(0, 3).map(item => item.title.trim().replace(/\s+/g, ' ').slice(0, 60)).filter(Boolean)
+  return titles.length ? `（${titles.join('、')}${items.length > 3 ? '等' : ''}）` : ''
+}
+
+export function createButlerBriefingService(options: ButlerBriefingServiceOptions): ButlerBriefingServicePort {
+  const {
+    storage: { commitments }, agentId, ownerUserId, deviceGateway, getCrossDeviceOrchestrator,
+    getSettings, getQuietHours, deliverBriefing, pollIntervalMs = 60_000, now = Date.now,
+  } = options
+  const scheduledDays = { morning: new Set<string>(), evening: new Set<string>() }
+  let lastReport: ButlerBriefingReport | null = null
+  let timer: ReturnType<typeof setInterval> | undefined
+
+  async function generateReport(
+    kind: ButlerBriefingKind,
+    at: number,
+    settings: ButlerBriefingSettings,
+    quietHours: QuietHours,
+    { deliver = true, force, signal }: GenerateOptions = {},
+  ): Promise<ButlerBriefingReport> {
+    const records = await commitments.list({ agentId, statuses: ['pending', 'awaiting_approval', 'unknown'], limit: 100 })
+    const upcoming = records.filter(item => item.status === 'pending' && item.scheduleAt >= at && item.scheduleAt <= at + 24 * HOUR_MS)
+    const approvals = records.filter(item => item.status === 'awaiting_approval')
+    const unknown = records.filter(item => item.status === 'unknown')
+
+    const devices = (deviceGateway.listKnownDevices?.() ?? deviceGateway.listConnectedDevices().map(device => ({
+      ownerUserId: device.ownerUserId,
+      online: true,
+    }))).filter(device => device.ownerUserId === ownerUserId)
+    const onlineDevices = devices.filter(device => device.online).length
+    const offlineDevices = devices.length - onlineDevices
+    const tasks = (getCrossDeviceOrchestrator?.()?.listTasks({ ownerUserId, limit: 10 }) ?? [])
+      .filter(task => task.ownerUserId === ownerUserId)
+
+    const bullets: string[] = []
+    if (settings.includeCommitments) {
+      if (upcoming.length) bullets.push(`- 未来 24 小时有 ${upcoming.length} 项提醒与承诺${itemTitles(upcoming)}。`)
+      if (approvals.length) bullets.push(`- 待审批 ${approvals.length} 项${itemTitles(approvals)}。`)
+      if (unknown.length) bullets.push(`- 待核实 ${unknown.length} 项${itemTitles(unknown)}。`)
+    }
+    if (settings.includeDevices && devices.length) {
+      bullets.push(`- 设备有 ${onlineDevices} 台在线，${offlineDevices} 台离线。`)
+    }
+    if (settings.includeTasks && tasks.length) {
+      bullets.push(`- 近期跨设备任务 ${tasks.length} 项${itemTitles(tasks)}。`)
+    }
+
+    const title = TITLES[kind]
+    const suppressedByQuietHours = deliver && !force && settings.respectQuietHours && quietHours.enabled
+      && isValidRhythmWindow(quietHours) && isSleeping(localTime(at, quietHours.timezoneOffsetHours).hour, quietHours)
+    const report: ButlerBriefingReport = {
+      kind,
+      generatedAt: at,
+      title,
+      content: `${title}\n\n${bullets.length ? bullets.join('\n') : '目前暂无需要留意的事项。'}`,
+      delivered: false,
+      suppressedByQuietHours,
+      stats: {
+        upcomingCommitments: upcoming.length,
+        pendingApprovals: approvals.length + unknown.length,
+        onlineDevices,
+        offlineDevices,
+        recentTasks: tasks.length,
+      },
+    }
+
+    let delivered = false
+    if (deliver && !suppressedByQuietHours && deliverBriefing && !signal?.aborted) {
+      try {
+        delivered = await deliverBriefing(report, signal)
+      } catch {
+        // Keep the report available if delivery fails.
+      }
+    }
+    lastReport = delivered ? { ...report, delivered } : report
+    return lastReport
+  }
+
+  async function tick(runOptions?: TickOptions): Promise<ButlerBriefingReport | null> {
+    const settings = getSettings()
+    if (!settings.enabled || runOptions?.signal?.aborted) return null
+
+    const at = runOptions?.now ?? now()
+    const quietHours = getQuietHours()
+    const { dayKey, hour } = localTime(at, quietHours.timezoneOffsetHours)
+    let kind: 'morning' | 'evening'
+    if (settings.morningEnabled && hour === settings.morningHour && !scheduledDays.morning.has(dayKey)) {
+      kind = 'morning'
+    } else if (settings.eveningEnabled && hour === settings.eveningHour && !scheduledDays.evening.has(dayKey)) {
+      kind = 'evening'
+    } else {
+      return null
+    }
+
+    // Reserve the slot before generating the report, including during quiet hours.
+    scheduledDays[kind].add(dayKey)
+    return generateReport(kind, at, settings, quietHours, runOptions)
+  }
+
+  return {
+    generateBriefing(kind, runOptions) {
+      return generateReport(kind, runOptions?.now ?? now(), getSettings(), getQuietHours(), runOptions)
+    },
+    tick,
+    getLastReport() {
+      return lastReport
+    },
+    start() {
+      if (timer !== undefined) return
+      timer = setInterval(() => {
+        void tick().catch(() => {
+          // A failed report should leave later scheduled briefings available.
+        })
+      }, pollIntervalMs)
+      timer.unref()
+    },
+    stop() {
+      clearInterval(timer)
+      timer = undefined
+    },
+  }
+}

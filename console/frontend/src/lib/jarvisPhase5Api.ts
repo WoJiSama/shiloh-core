@@ -1,19 +1,20 @@
 import type { CapabilityExtensionManifest } from '../../../../src/contracts/capabilityExtension'
 import type {
   JarvisLiveStreamEvent,
-  JarvisSettingsData,
-  JarvisSettingsSnapshot
+  JarvisSettingsData as ContractSettingsData,
+  JarvisSettingsSnapshot as ContractSettingsSnapshot
 } from '../../../../src/contracts/jarvisSettings'
 import type { MobilePushDeliveryReceipt } from '../../../../src/contracts/mobileCompanion'
 import type { VoiceAudioFormat, VoiceSessionEvent } from '../../../../src/contracts/voiceSession'
 import { ApiError } from './api'
+import type {
+  ButlerBriefingSettings,
+  ButlerMemoryConsolidationSettings,
+  JarvisMcpServerSetting
+} from './jarvisPhase8Api'
 
 export type { CapabilityExtensionManifest } from '../../../../src/contracts/capabilityExtension'
-export type {
-  JarvisLiveStreamEvent,
-  JarvisSettingsData,
-  JarvisSettingsSnapshot
-} from '../../../../src/contracts/jarvisSettings'
+export type { JarvisLiveStreamEvent } from '../../../../src/contracts/jarvisSettings'
 export type {
   GeofenceZone,
   MobilePushDeliveryReceipt
@@ -24,6 +25,20 @@ export type {
   QqKernelSettings
 } from '../../../../src/contracts/qqKernelChannel'
 export type { VoiceSessionEvent, VoiceSessionState } from '../../../../src/contracts/voiceSession'
+export type {
+  ButlerBriefingSettings,
+  ButlerMemoryConsolidationSettings,
+  JarvisMcpServerSetting
+} from './jarvisPhase8Api'
+
+export interface JarvisSettingsData extends ContractSettingsData {
+  readonly memoryConsolidation?: ButlerMemoryConsolidationSettings
+  readonly briefing?: ButlerBriefingSettings
+  readonly mcpServers?: JarvisMcpServerSetting[]
+}
+
+export type JarvisSettingsSnapshot = JarvisSettingsData &
+  Pick<ContractSettingsSnapshot, 'schema' | 'version' | 'updatedAt'>
 
 interface RequestOptions {
   signal?: AbortSignal

@@ -19,8 +19,11 @@ import {
   fetchMountedExtensions,
   saveJarvisSettings,
   testJarvisMobilePush,
+  type ButlerBriefingSettings,
+  type ButlerMemoryConsolidationSettings,
   type CapabilityExtensionManifest,
   type GeofenceZone,
+  type JarvisMcpServerSetting,
   type JarvisSettingsData,
   type JarvisSettingsSnapshot,
   type MobilePushDeliveryReceipt,
@@ -28,6 +31,13 @@ import {
   type QqGroupParticipationMode,
   type QqKernelSettings
 } from '../lib/jarvisPhase5Api'
+import {
+  fetchJarvisMcpServers,
+  probeJarvisMcpServer,
+  runJarvisBriefing,
+  type ButlerBriefingReport,
+  type McpKernelServerStatus
+} from '../lib/jarvisPhase8Api'
 import { errorText } from '../lib/operations'
 
 type Editable<T> = { -readonly [K in keyof T]: T[K] }
@@ -47,6 +57,17 @@ type QqKernelDraft = Omit<Editable<QqKernelSettings>, 'groupCooldownMs' | 'group
   wakeAliasesText: string
   groupPolicies: GroupPolicyDraft[]
 }
+type MemoryConsolidationDraft = Omit<
+  NumberFields<ButlerMemoryConsolidationSettings>,
+  'idleThresholdMs'
+> & {
+  idleThresholdMinutes: number | null
+}
+type McpServerDraft = Omit<Editable<JarvisMcpServerSetting>, 'args' | 'envNames'> & {
+  rowKey: number
+  argsText: string
+  envNamesText: string
+}
 
 interface SettingsDraft {
   quietHours: NumberFields<JarvisSettingsData['quietHours']>
@@ -56,6 +77,9 @@ interface SettingsDraft {
   personaExtensions: Editable<JarvisSettingsData['personaExtensions']>
   qqOwnerMemorySync: boolean
   qqKernel: QqKernelDraft
+  memoryConsolidation: MemoryConsolidationDraft
+  briefing: NumberFields<ButlerBriefingSettings>
+  mcpServers: McpServerDraft[]
 }
 
 const personaOptions = [
@@ -74,6 +98,38 @@ const defaultQqKernel: QqKernelSettings = {
   defaultGroupExtensions: ['qq-media-relay', 'qq-dice'],
   groupPolicies: []
 }
+const millisecondsPerMinute = 60_000
+const defaultMemoryConsolidation: ButlerMemoryConsolidationSettings = {
+  enabled: true,
+  idleThresholdMs: 600_000,
+  minMessagesToConsolidate: 6,
+  maxMessagesPerPass: 40,
+  updateRollingSummary: true,
+  extractFacts: true,
+  embedNewMemories: true
+}
+const defaultBriefing: ButlerBriefingSettings = {
+  enabled: false,
+  morningEnabled: true,
+  morningHour: 8,
+  eveningEnabled: true,
+  eveningHour: 21,
+  includeDevices: true,
+  includeCommitments: true,
+  includeTasks: true,
+  respectQuietHours: true
+}
+const memoryToggles = [
+  { key: 'updateRollingSummary', label: '更新滚动摘要' },
+  { key: 'extractFacts', label: '提取长期事实' },
+  { key: 'embedNewMemories', label: '为新记忆生成向量' }
+] as const
+const briefingToggles = [
+  { key: 'includeDevices', label: '包含设备状态' },
+  { key: 'includeCommitments', label: '包含待办与提醒' },
+  { key: 'includeTasks', label: '包含近期任务' },
+  { key: 'respectQuietHours', label: '遵守安静时段' }
+] as const
 const qqKernelToggles = [
   { key: 'enabled', label: '启用 QQ 渠道 AgentKernel 接管' },
   { key: 'ownerPrivateEnabled', label: 'QQ 主人私聊管家（共享记忆 / 控设备 / QQ 内审批）' },
@@ -88,6 +144,20 @@ const riskTagTypes = {
   L0_READ: 'info',
   L1_SAFE_WRITE: 'warning',
   L2_CONFIRM_REQUIRED: 'error'
+} as const
+const mcpTransportOptions = (['http', 'sse', 'stdio'] as const).map((value) => ({
+  value,
+  label: value
+}))
+const mcpRiskOptions = Object.keys(riskTagTypes).map((value) => ({ value, label: value }))
+const mcpTrustLabels = { owner: '主人私域', public: '公开群聊' } as const
+const mcpTrustOptions = Object.entries(mcpTrustLabels).map(([value, label]) => ({ value, label }))
+const mcpStates = {
+  ready: { label: '就绪', type: 'success' },
+  connecting: { label: '连接中', type: 'info' },
+  retrying: { label: '重试中', type: 'warning' },
+  unavailable: { label: '不可用', type: 'error' },
+  disabled: { label: '已停用', type: 'default' }
 } as const
 const zoneKinds: { value: GeofenceZone['kind']; label: string }[] = [
   { value: 'home', label: '家' },
@@ -123,9 +193,18 @@ const extensionOptions = computed(() =>
   mountedExtensions.value.map(({ id, name }) => ({ value: id, label: name }))
 )
 const loadingExtensions = ref(false)
+const briefingReport = shallowRef<ButlerBriefingReport>()
+const briefingError = ref('')
+const generatingBriefing = ref(false)
+const mcpStatuses = shallowRef<readonly McpKernelServerStatus[]>()
+const mcpStatusError = ref('')
+const loadingMcpServers = ref(false)
+const probingMcpServer = ref<string>()
 let loadController: AbortController | undefined
 let extensionsController: AbortController | undefined
+let mcpController: AbortController | undefined
 let includeQqKernel = false
+let includePhase8 = false
 let nextRowKey = 0
 let leaving = false
 
@@ -136,9 +215,18 @@ watch(
   },
   { deep: true, flush: 'sync' }
 )
+watch(
+  () => [draft.value?.memoryConsolidation, draft.value?.briefing, draft.value?.mcpServers],
+  () => {
+    includePhase8 = true
+  },
+  { deep: true, flush: 'sync' }
+)
 
 function applySnapshot(snapshot: JarvisSettingsSnapshot) {
   const { groupCooldownMs, ...qqKernel } = snapshot.qqKernel ?? defaultQqKernel
+  const { idleThresholdMs, ...memoryConsolidation } =
+    snapshot.memoryConsolidation ?? defaultMemoryConsolidation
   version.value = snapshot.version
   draft.value = {
     quietHours: { ...snapshot.quietHours },
@@ -157,9 +245,26 @@ function applySnapshot(snapshot: JarvisSettingsSnapshot) {
         enabledExtensions: policy.enabledExtensions && [...policy.enabledExtensions],
         disabledExtensions: policy.disabledExtensions && [...policy.disabledExtensions]
       }))
-    }
+    },
+    memoryConsolidation: {
+      ...memoryConsolidation,
+      idleThresholdMinutes: idleThresholdMs / millisecondsPerMinute
+    },
+    briefing: { ...(snapshot.briefing ?? defaultBriefing) },
+    mcpServers: (snapshot.mcpServers ?? []).map(({ args, envNames, ...server }) => ({
+      ...server,
+      rowKey: ++nextRowKey,
+      argsText: (args ?? [])
+        .map((arg) => (arg && !/[\s"]/u.test(arg) ? arg : `"${arg.replace(/["\\]/gu, '\\$&')}"`))
+        .join('\n'),
+      envNamesText: (envNames ?? []).join(', ')
+    }))
   }
   includeQqKernel = snapshot.qqKernel !== undefined
+  includePhase8 =
+    snapshot.memoryConsolidation !== undefined ||
+    snapshot.briefing !== undefined ||
+    snapshot.mcpServers !== undefined
 }
 
 function setDefaultGroupExtensions(ids: readonly string[], enabled: boolean) {
@@ -220,6 +325,19 @@ function addChannel() {
   })
 }
 
+function addMcpServer() {
+  draft.value?.mcpServers.push({
+    rowKey: ++nextRowKey,
+    name: '',
+    enabled: false,
+    transport: 'http',
+    argsText: '',
+    envNamesText: '',
+    trustDomain: 'owner',
+    defaultRiskTier: 'L2_CONFIRM_REQUIRED'
+  })
+}
+
 function numberField(value: number | null, label: string) {
   if (value === null || !Number.isFinite(value)) throw new Error(`请填写${label}`)
   return value
@@ -241,6 +359,105 @@ function endpoint(value: string, label: string) {
     // A missing or malformed URL uses the same field message.
   }
   throw new Error(`${label}需要填写 HTTP 或 HTTPS 地址，凭据使用环境变量`)
+}
+
+function boundedInteger(value: number | null, min: number, max: number, label: string) {
+  const number = numberField(value, label)
+  if (!Number.isInteger(number) || number < min || number > max) {
+    throw new Error(`${label}须为 ${min} 到 ${max} 的整数`)
+  }
+  return number
+}
+
+function mcpEnvName(name: string) {
+  if (!/^[A-Z_][A-Z0-9_]{0,127}$/u.test(name)) {
+    throw new Error('MCP 凭据请填写大写环境变量名，例如 MCP_GITHUB_TOKEN')
+  }
+  return name
+}
+
+function mcpServersFrom(servers: McpServerDraft[]): JarvisMcpServerSetting[] {
+  const names = new Set<string>()
+  return servers.map((server) => {
+    const {
+      rowKey,
+      name,
+      baseUrl,
+      authHeaderName,
+      authTokenEnv,
+      command,
+      cwd,
+      argsText,
+      envNamesText,
+      ...settings
+    } = server
+    const serverName = name.trim()
+    if (!/^[A-Za-z_][A-Za-z0-9_-]{0,39}$/u.test(serverName) || names.has(serverName)) {
+      throw new Error('MCP 服务名称须唯一，以字母或下划线开头，可包含数字和连字符，最多 40 个字符')
+    }
+    names.add(serverName)
+    if (settings.transport === 'stdio') {
+      if (!command?.trim()) throw new Error('请填写 MCP 启动命令')
+      const args = Array.from(
+        argsText.matchAll(/"((?:[^"\\]|\\.)*)"(?=\s|$)|\S+/gu),
+        ([arg, quoted]) => (quoted === undefined ? arg : quoted.replace(/\\(["\\])/gu, '$1'))
+      )
+      const envNames = [
+        ...new Set(
+          envNamesText
+            .split(/[,，]/u)
+            .map((value) => value.trim())
+            .filter(Boolean)
+        )
+      ].map(mcpEnvName)
+      return {
+        ...settings,
+        name: serverName,
+        command: command.trim(),
+        cwd,
+        args: args.length ? args : undefined,
+        envNames: envNames.length ? envNames : undefined
+      }
+    }
+    const url = endpoint(baseUrl ?? '', 'MCP 服务地址')
+    if (url.includes('#')) throw new Error('请移除 MCP 服务地址中的片段标识')
+    const tokenEnv = authTokenEnv?.trim()
+    return {
+      ...settings,
+      name: serverName,
+      baseUrl: url,
+      authHeaderName: authHeaderName?.trim() || undefined,
+      authTokenEnv: tokenEnv ? mcpEnvName(tokenEnv) : undefined
+    }
+  })
+}
+
+function phase8SettingsFrom(form: SettingsDraft) {
+  const {
+    idleThresholdMinutes,
+    minMessagesToConsolidate,
+    maxMessagesPerPass,
+    ...memoryConsolidation
+  } = form.memoryConsolidation
+  const minutes = numberField(idleThresholdMinutes, '空闲阈值')
+  if (minutes < 1 || minutes > 1440) throw new Error('空闲阈值须为 1 到 1440 分钟')
+  const minMessages = boundedInteger(minMessagesToConsolidate, 2, 100, '整理所需最少消息数')
+  const maxMessages = boundedInteger(maxMessagesPerPass, 4, 200, '单次处理消息上限')
+  if (maxMessages < minMessages) throw new Error('单次处理消息上限须大于或等于最少消息数')
+  return {
+    memoryConsolidation: {
+      ...memoryConsolidation,
+      idleThresholdMs: Math.round(minutes * millisecondsPerMinute),
+      minMessagesToConsolidate: minMessages,
+      maxMessagesPerPass: maxMessages
+    },
+    briefing: {
+      ...form.briefing,
+      morningHour: boundedInteger(form.briefing.morningHour, 0, 23, '晨报小时'),
+      eveningHour: boundedInteger(form.briefing.eveningHour, 0, 23, '复盘小时')
+    },
+    mcpServers: mcpServersFrom(form.mcpServers)
+  }
 }
 
 function qqKernelFrom(form: QqKernelDraft): QqKernelSettings {
@@ -337,7 +554,8 @@ function settingsFrom(form: SettingsDraft): JarvisSettingsData {
     }),
     personaExtensions: { ...personaExtensions },
     qqOwnerMemorySync,
-    ...(includeQqKernel ? { qqKernel: qqKernelFrom(form.qqKernel) } : {})
+    ...(includeQqKernel ? { qqKernel: qqKernelFrom(form.qqKernel) } : {}),
+    ...(includePhase8 ? phase8SettingsFrom(form) : {})
   }
 }
 
@@ -357,6 +575,54 @@ async function loadMountedExtensions() {
   }
 }
 
+async function loadMcpServers() {
+  mcpController?.abort()
+  const controller = new AbortController()
+  mcpController = controller
+  loadingMcpServers.value = true
+  mcpStatusError.value = ''
+  try {
+    const { servers } = await fetchJarvisMcpServers({ signal: controller.signal })
+    if (!controller.signal.aborted) mcpStatuses.value = servers
+  } catch (cause) {
+    if (!controller.signal.aborted) mcpStatusError.value = errorText(cause)
+  } finally {
+    if (mcpController === controller) {
+      mcpController = undefined
+      loadingMcpServers.value = false
+    }
+  }
+}
+
+async function probeMcpServer(name: string) {
+  if (probingMcpServer.value || loadingMcpServers.value) return
+  probingMcpServer.value = name
+  mcpStatusError.value = ''
+  try {
+    await probeJarvisMcpServer(name)
+    if (!leaving) await loadMcpServers()
+  } catch (cause) {
+    if (!leaving) mcpStatusError.value = errorText(cause)
+  } finally {
+    probingMcpServer.value = undefined
+  }
+}
+
+async function generateBriefing() {
+  if (generatingBriefing.value) return
+  generatingBriefing.value = true
+  briefingReport.value = undefined
+  briefingError.value = ''
+  try {
+    const { report } = await runJarvisBriefing({ kind: 'manual', deliver: false, force: true })
+    if (!leaving) briefingReport.value = report
+  } catch (cause) {
+    if (!leaving) briefingError.value = errorText(cause)
+  } finally {
+    generatingBriefing.value = false
+  }
+}
+
 async function load() {
   if (busy.value) return
   const controller = new AbortController()
@@ -371,6 +637,7 @@ async function load() {
     conflict.value = false
     // Settings with QQ kernel support can load the catalog in the background.
     if (snapshot.qqKernel) void loadMountedExtensions()
+    if (includePhase8) void loadMcpServers()
   } catch (cause) {
     if (!controller.signal.aborted) problem.value = errorText(cause)
   } finally {
@@ -392,6 +659,7 @@ async function save() {
     if (leaving) return
     applySnapshot(snapshot)
     saved.value = true
+    if (includePhase8) void loadMcpServers()
   } catch (cause) {
     if (leaving) return
     if (
@@ -438,6 +706,7 @@ onBeforeUnmount(() => {
   leaving = true
   loadController?.abort()
   extensionsController?.abort()
+  mcpController?.abort()
 })
 </script>
 
@@ -642,6 +911,276 @@ onBeforeUnmount(() => {
             @click="draft.qqKernel.groupPolicies.splice(index, 1)"
             >删除群策略</NButton
           >
+        </div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="memory-consolidation-title">
+        <h3 id="memory-consolidation-title">自动记忆沉淀</h3>
+        <NFormItem label="启用空闲自动整理与事实沉淀">
+          <NSwitch
+            v-model:value="draft.memoryConsolidation.enabled"
+            aria-label="启用空闲自动整理与事实沉淀"
+          />
+        </NFormItem>
+        <NFormItem label="空闲阈值（分钟）">
+          <NInputNumber
+            v-model:value="draft.memoryConsolidation.idleThresholdMinutes"
+            :min="1"
+            :max="1440"
+            :input-props="{ 'aria-label': '空闲阈值（分钟）' }"
+          />
+        </NFormItem>
+        <div class="settings-grid">
+          <NFormItem label="整理所需最少消息数">
+            <NInputNumber
+              v-model:value="draft.memoryConsolidation.minMessagesToConsolidate"
+              :min="2"
+              :max="100"
+              :validator="Number.isInteger"
+              :input-props="{ 'aria-label': '整理所需最少消息数' }"
+            />
+          </NFormItem>
+          <NFormItem label="单次处理消息上限">
+            <NInputNumber
+              v-model:value="draft.memoryConsolidation.maxMessagesPerPass"
+              :min="4"
+              :max="200"
+              :validator="Number.isInteger"
+              :input-props="{ 'aria-label': '单次处理消息上限' }"
+            />
+          </NFormItem>
+          <NFormItem v-for="item in memoryToggles" :key="item.key" :label="item.label">
+            <NSwitch v-model:value="draft.memoryConsolidation[item.key]" :aria-label="item.label" />
+          </NFormItem>
+        </div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="briefing-settings-title">
+        <h3 id="briefing-settings-title">管家晨报与晚间复盘</h3>
+        <NFormItem label="启用每日自动简报推送">
+          <NSwitch v-model:value="draft.briefing.enabled" aria-label="启用每日自动简报推送" />
+        </NFormItem>
+        <div class="settings-grid">
+          <NFormItem label="启用晨报">
+            <NSwitch v-model:value="draft.briefing.morningEnabled" aria-label="启用晨报" />
+          </NFormItem>
+          <NFormItem label="晨报小时">
+            <NInputNumber
+              v-model:value="draft.briefing.morningHour"
+              :min="0"
+              :max="23"
+              :validator="Number.isInteger"
+              :input-props="{ 'aria-label': '晨报小时' }"
+            />
+          </NFormItem>
+          <NFormItem label="启用晚间复盘">
+            <NSwitch v-model:value="draft.briefing.eveningEnabled" aria-label="启用晚间复盘" />
+          </NFormItem>
+          <NFormItem label="复盘小时">
+            <NInputNumber
+              v-model:value="draft.briefing.eveningHour"
+              :min="0"
+              :max="23"
+              :validator="Number.isInteger"
+              :input-props="{ 'aria-label': '复盘小时' }"
+            />
+          </NFormItem>
+          <NFormItem v-for="item in briefingToggles" :key="item.key" :label="item.label">
+            <NSwitch v-model:value="draft.briefing[item.key]" :aria-label="item.label" />
+          </NFormItem>
+        </div>
+        <div class="settings-heading">
+          <small class="muted">预览使用已保存的简报设置。</small>
+          <NButton
+            size="small"
+            secondary
+            :loading="generatingBriefing"
+            :disabled="busy"
+            @click="generateBriefing"
+          >
+            立即生成简报预览
+          </NButton>
+        </div>
+        <NAlert v-if="briefingError" type="error">{{ briefingError }}</NAlert>
+        <div v-if="briefingReport" class="briefing-preview" aria-live="polite">
+          <strong>{{ briefingReport.title }}</strong>
+          <pre>{{ briefingReport.content }}</pre>
+        </div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="mcp-settings-title">
+        <h3 id="mcp-settings-title">MCP 工具生态</h3>
+        <header class="settings-heading">
+          <h4>运行状态</h4>
+          <NButton
+            size="small"
+            secondary
+            :loading="loadingMcpServers"
+            :disabled="busy || Boolean(probingMcpServer)"
+            @click="loadMcpServers"
+          >
+            刷新状态
+          </NButton>
+        </header>
+        <NAlert v-if="mcpStatusError" type="error">{{ mcpStatusError }}</NAlert>
+        <p v-else-if="mcpStatuses && !mcpStatuses.length && !loadingMcpServers" class="muted">
+          暂无 MCP 服务
+        </p>
+        <ul v-if="mcpStatuses?.length" class="mcp-status-list">
+          <li v-for="server in mcpStatuses" :key="server.name" class="settings-entry mcp-status">
+            <header class="settings-heading">
+              <strong>{{ server.name }}</strong>
+              <NButton
+                size="tiny"
+                secondary
+                :loading="probingMcpServer === server.name"
+                :disabled="busy || loadingMcpServers || Boolean(probingMcpServer)"
+                @click="probeMcpServer(server.name)"
+                >探活</NButton
+              >
+            </header>
+            <div class="settings-actions">
+              <NTag size="small" :bordered="false">{{
+                server.source === 'host' ? '宿主' : '配置'
+              }}</NTag>
+              <NTag size="small" :type="mcpStates[server.state].type">{{
+                mcpStates[server.state].label
+              }}</NTag>
+              <small class="muted">{{ mcpTrustLabels[server.trustDomain] }}</small>
+              <NTag size="small" :bordered="false" :type="riskTagTypes[server.defaultRiskTier]">{{
+                server.defaultRiskTier
+              }}</NTag>
+              <small class="muted">{{ server.toolCount }} 个工具</small>
+            </div>
+          </li>
+        </ul>
+
+        <header class="settings-heading">
+          <h4>服务配置</h4>
+          <NButton
+            size="small"
+            secondary
+            :disabled="busy || draft.mcpServers.length >= 8"
+            @click="addMcpServer"
+          >
+            添加 MCP 服务
+          </NButton>
+        </header>
+        <div
+          v-for="(server, index) in draft.mcpServers"
+          :key="server.rowKey"
+          class="settings-entry"
+          role="group"
+          :aria-label="`MCP 服务 ${index + 1}`"
+        >
+          <div class="settings-grid">
+            <NFormItem label="服务名称">
+              <NInput
+                v-model:value="server.name"
+                :maxlength="40"
+                placeholder="例如 github"
+                :input-props="{ 'aria-label': '服务名称' }"
+              />
+            </NFormItem>
+            <NFormItem label="启用 MCP 服务">
+              <NSwitch v-model:value="server.enabled" aria-label="启用 MCP 服务" />
+            </NFormItem>
+          </div>
+          <NFormItem label="传输方式">
+            <NSelect
+              v-model:value="server.transport"
+              :options="mcpTransportOptions"
+              aria-label="传输方式"
+              :virtual-scroll="false"
+            />
+          </NFormItem>
+          <template v-if="server.transport === 'stdio'">
+            <NFormItem label="启动命令">
+              <NInput
+                v-model:value="server.command"
+                :maxlength="512"
+                :input-props="{ 'aria-label': '启动命令' }"
+              />
+            </NFormItem>
+            <NFormItem label="命令参数">
+              <NInput
+                v-model:value="server.argsText"
+                type="textarea"
+                :autosize="{ minRows: 2, maxRows: 5 }"
+                placeholder="空格或换行分隔，含空格的参数用双引号包住"
+                :input-props="{ 'aria-label': '命令参数' }"
+              />
+            </NFormItem>
+            <NFormItem label="转发的环境变量名">
+              <NInput
+                v-model:value="server.envNamesText"
+                placeholder="例如 OPENAI_API_KEY, MCP_GITHUB_TOKEN"
+                :input-props="{
+                  'aria-label': '转发的环境变量名',
+                  autocomplete: 'off',
+                  spellcheck: false
+                }"
+              />
+            </NFormItem>
+            <small class="muted">多个变量名用逗号分隔。密钥值由服务端读取。</small>
+          </template>
+          <template v-else>
+            <NFormItem label="服务地址">
+              <NInput
+                v-model:value="server.baseUrl"
+                placeholder="输入 HTTP 或 HTTPS 地址"
+                :input-props="{ 'aria-label': '服务地址' }"
+              />
+            </NFormItem>
+            <NFormItem label="认证请求头名称">
+              <NInput
+                v-model:value="server.authHeaderName"
+                :maxlength="128"
+                placeholder="例如 Authorization"
+                :input-props="{ 'aria-label': '认证请求头名称' }"
+              />
+            </NFormItem>
+            <NFormItem label="认证令牌环境变量名">
+              <NInput
+                v-model:value="server.authTokenEnv"
+                :maxlength="128"
+                placeholder="例如 MCP_GITHUB_TOKEN"
+                :input-props="{
+                  'aria-label': '认证令牌环境变量名',
+                  autocomplete: 'off',
+                  spellcheck: false
+                }"
+              />
+            </NFormItem>
+            <small class="muted">请填写服务端环境变量名。设置仅保存变量名。</small>
+          </template>
+          <div class="settings-grid">
+            <NFormItem label="信任域">
+              <NSelect
+                v-model:value="server.trustDomain"
+                :options="mcpTrustOptions"
+                aria-label="信任域"
+                :virtual-scroll="false"
+              />
+            </NFormItem>
+            <NFormItem label="默认风险等级">
+              <NSelect
+                v-model:value="server.defaultRiskTier"
+                :options="mcpRiskOptions"
+                aria-label="默认风险等级"
+                :virtual-scroll="false"
+              />
+            </NFormItem>
+          </div>
+          <NButton
+            size="tiny"
+            secondary
+            type="error"
+            :disabled="busy"
+            @click="draft.mcpServers.splice(index, 1)"
+          >
+            删除
+          </NButton>
         </div>
       </section>
 
@@ -940,6 +1479,32 @@ onBeforeUnmount(() => {
 .push-receipts {
   margin: 0;
   padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+.briefing-preview {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  background: var(--c-soft);
+  overflow-wrap: anywhere;
+}
+.briefing-preview pre {
+  max-height: 260px;
+  margin: 8px 0 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  font: inherit;
+}
+.mcp-status-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mcp-status > .settings-heading {
+  width: 100%;
   overflow-wrap: anywhere;
 }
 </style>

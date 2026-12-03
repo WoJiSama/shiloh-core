@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { dirname, resolve, sep } from 'node:path'
+import type { ButlerBriefingSettings, ButlerMemoryConsolidationSettings, JarvisMcpServerSetting } from '../../../contracts/butlerBrain.js'
 import type {
   JarvisPushChannelSettings, JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore, JarvisVoiceSettings,
 } from '../../../contracts/jarvisSettings.js'
@@ -21,6 +22,30 @@ export const DEFAULT_QQ_KERNEL_SETTINGS: QqKernelSettings = Object.freeze({
   groupPolicies: Object.freeze([]),
 })
 
+export const DEFAULT_BUTLER_MEMORY_SETTINGS: ButlerMemoryConsolidationSettings = Object.freeze({
+  enabled: true,
+  idleThresholdMs: 600_000,
+  minMessagesToConsolidate: 6,
+  maxMessagesPerPass: 40,
+  extractFacts: true,
+  updateRollingSummary: true,
+  embedNewMemories: true,
+})
+
+export const DEFAULT_BUTLER_BRIEFING_SETTINGS: ButlerBriefingSettings = Object.freeze({
+  enabled: false,
+  morningEnabled: true,
+  morningHour: 8,
+  eveningEnabled: true,
+  eveningHour: 21,
+  includeDevices: true,
+  includeCommitments: true,
+  includeTasks: true,
+  respectQuietHours: true,
+})
+
+export const DEFAULT_JARVIS_MCP_SERVERS: readonly JarvisMcpServerSetting[] = Object.freeze([])
+
 export const DEFAULT_JARVIS_SETTINGS: JarvisSettingsData = Object.freeze({
   quietHours: Object.freeze({ enabled: true, sleepFrom: 23, sleepTo: 7, timezoneOffsetHours: 8 }),
   voice: Object.freeze({ enabled: false, asrModel: 'whisper-1', ttsModel: 'tts-1', ttsVoice: 'alloy', ttsFormat: 'mp3',
@@ -30,9 +55,15 @@ export const DEFAULT_JARVIS_SETTINGS: JarvisSettingsData = Object.freeze({
   personaExtensions: Object.freeze({ mood: true, rhythm: true, lifeInterests: true }),
   qqOwnerMemorySync: true,
   qqKernel: DEFAULT_QQ_KERNEL_SETTINGS,
+  memoryConsolidation: DEFAULT_BUTLER_MEMORY_SETTINGS,
+  briefing: DEFAULT_BUTLER_BRIEFING_SETTINGS,
+  mcpServers: DEFAULT_JARVIS_MCP_SERVERS,
 })
 
-const settingsFields = ['quietHours', 'voice', 'zones', 'pushChannels', 'personaExtensions', 'qqOwnerMemorySync', 'qqKernel']
+const settingsFields = [
+  'quietHours', 'voice', 'zones', 'pushChannels', 'personaExtensions', 'qqOwnerMemorySync', 'qqKernel',
+  'memoryConsolidation', 'briefing', 'mcpServers',
+]
 const voiceFields = ['enabled', 'apiUrl', 'apiKeyEnv', 'asrModel', 'ttsModel', 'ttsVoice', 'ttsFormat', 'wakeWords', 'requireWakeWord', 'bargeInEnabled']
 const zoneFields = ['id', 'name', 'kind', 'latitude', 'longitude', 'radiusMeters', 'exitHysteresisMeters']
 const pushFields = ['id', 'name', 'channel', 'targetId', 'url', 'headerName', 'tokenEnv', 'enabled']
@@ -41,6 +72,18 @@ const qqKernelFields = [
   'groupCooldownMs', 'wakeAliases', 'defaultGroupExtensions', 'groupPolicies',
 ]
 const qqGroupPolicyFields = ['groupId', 'enabled', 'participationMode', 'cooldownMs', 'enabledExtensions', 'disabledExtensions']
+const memoryConsolidationFields = [
+  'enabled', 'idleThresholdMs', 'minMessagesToConsolidate', 'maxMessagesPerPass',
+  'extractFacts', 'updateRollingSummary', 'embedNewMemories',
+]
+const briefingFields = [
+  'enabled', 'morningEnabled', 'morningHour', 'eveningEnabled', 'eveningHour',
+  'includeDevices', 'includeCommitments', 'includeTasks', 'respectQuietHours',
+]
+const mcpServerFields = [
+  'name', 'enabled', 'transport', 'baseUrl', 'authHeaderName', 'authTokenEnv', 'command', 'args', 'cwd', 'envNames',
+  'trustDomain', 'defaultRiskTier', 'includeTools', 'excludeTools',
+]
 const qqParticipationModes = ['addressed_only', 'lightweight_natural'] as const
 const maxGroupCooldownMs = 3_600_000
 const extensionIdPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/u
@@ -50,6 +93,8 @@ const controlCharacters = /[\u0000-\u001f\u007f-\u009f]/u
 const envNamePattern = /^[A-Z_][A-Z0-9_]{0,127}$/u
 const identifierPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u
 const headerNamePattern = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u
+const mcpServerNamePattern = /^[A-Za-z_][A-Za-z0-9_-]{0,39}$/u
+const forbiddenMcpHeaderNamePattern = /^(?:host|cookie|set-cookie|content-length|content-type|accept|connection|transfer-encoding|te|trailer|upgrade|expect|forwarded|sec-.*|x-forwarded-.*|proxy-.*|mcp-.*|last-event-id)$/iu
 const pendingSaves = new Map<string, Promise<void>>()
 
 function invalid(field: string): never {
@@ -78,8 +123,8 @@ function readInteger(value: unknown, field: string, min = 0, max = Number.MAX_SA
   return value
 }
 
-function readText(value: unknown, field: string, maxLength: number): string {
-  if (typeof value !== 'string' || value.length > maxLength || !value.trim() || controlCharacters.test(value)) return invalid(field)
+function readText(value: unknown, field: string, maxLength: number, allowEmpty = false): string {
+  if (typeof value !== 'string' || value.length > maxLength || (!allowEmpty && !value.trim()) || controlCharacters.test(value)) return invalid(field)
   return value
 }
 
@@ -188,6 +233,83 @@ function readQqKernelSettings(input: unknown): QqKernelSettings {
   }
 }
 
+function readMemoryConsolidation(input: unknown): ButlerMemoryConsolidationSettings {
+  if (input === undefined) return DEFAULT_BUTLER_MEMORY_SETTINGS
+  const settings = readObject(input, 'memoryConsolidation', memoryConsolidationFields)
+  const minMessagesToConsolidate = readInteger(settings.minMessagesToConsolidate, 'memoryConsolidation.minMessagesToConsolidate', 2, 100)
+  return {
+    enabled: readBoolean(settings.enabled, 'memoryConsolidation.enabled'),
+    idleThresholdMs: readInteger(settings.idleThresholdMs, 'memoryConsolidation.idleThresholdMs', 60_000, 86_400_000),
+    minMessagesToConsolidate,
+    maxMessagesPerPass: readInteger(settings.maxMessagesPerPass, 'memoryConsolidation.maxMessagesPerPass', Math.max(4, minMessagesToConsolidate), 200),
+    extractFacts: readBoolean(settings.extractFacts, 'memoryConsolidation.extractFacts'),
+    updateRollingSummary: readBoolean(settings.updateRollingSummary, 'memoryConsolidation.updateRollingSummary'),
+    embedNewMemories: readBoolean(settings.embedNewMemories, 'memoryConsolidation.embedNewMemories'),
+  }
+}
+
+function readBriefing(input: unknown): ButlerBriefingSettings {
+  if (input === undefined) return DEFAULT_BUTLER_BRIEFING_SETTINGS
+  const settings = readObject(input, 'briefing', briefingFields)
+  return {
+    enabled: readBoolean(settings.enabled, 'briefing.enabled'),
+    morningEnabled: readBoolean(settings.morningEnabled, 'briefing.morningEnabled'),
+    morningHour: readInteger(settings.morningHour, 'briefing.morningHour', 0, 23),
+    eveningEnabled: readBoolean(settings.eveningEnabled, 'briefing.eveningEnabled'),
+    eveningHour: readInteger(settings.eveningHour, 'briefing.eveningHour', 0, 23),
+    includeDevices: readBoolean(settings.includeDevices, 'briefing.includeDevices'),
+    includeCommitments: readBoolean(settings.includeCommitments, 'briefing.includeCommitments'),
+    includeTasks: readBoolean(settings.includeTasks, 'briefing.includeTasks'),
+    respectQuietHours: readBoolean(settings.respectQuietHours, 'briefing.respectQuietHours'),
+  }
+}
+
+function readMcpToolNames(value: unknown, field: string): string[] {
+  return requireUniqueIds(readArray(value, field, 64, name => readText(name, field, 128)), field, name => name)
+}
+
+function readMcpServer(input: unknown): JarvisMcpServerSetting {
+  const server = readObject(input, 'mcpServers', mcpServerFields)
+  const { baseUrl, authHeaderName, authTokenEnv, command, args, cwd, envNames, includeTools, excludeTools } = server
+  const common = {
+    name: readPattern(server.name, 'mcpServers.name', 40, mcpServerNamePattern),
+    enabled: readBoolean(server.enabled, 'mcpServers.enabled'),
+    transport: readChoice(server.transport, 'mcpServers.transport', ['http', 'sse', 'stdio']),
+    trustDomain: readChoice(server.trustDomain, 'mcpServers.trustDomain', ['owner', 'public']),
+    defaultRiskTier: readChoice(server.defaultRiskTier, 'mcpServers.defaultRiskTier', ['L0_READ', 'L1_SAFE_WRITE', 'L2_CONFIRM_REQUIRED']),
+    ...(includeTools === undefined ? {} : { includeTools: readMcpToolNames(includeTools, 'mcpServers.includeTools') }),
+    ...(excludeTools === undefined ? {} : { excludeTools: readMcpToolNames(excludeTools, 'mcpServers.excludeTools') }),
+  }
+
+  if (common.transport === 'stdio') {
+    if (baseUrl !== undefined || authHeaderName !== undefined || authTokenEnv !== undefined) return invalid('mcpServers.transport')
+    return {
+      ...common,
+      command: readText(command, 'mcpServers.command', 512),
+      ...(args === undefined ? {} : {
+        args: readArray(args, 'mcpServers.args', 64, arg => readText(arg, 'mcpServers.args', 1024, true)),
+      }),
+      ...(cwd === undefined ? {} : { cwd: readText(cwd, 'mcpServers.cwd', 512) }),
+      ...(envNames === undefined ? {} : {
+        envNames: requireUniqueIds(
+          readArray(envNames, 'mcpServers.envNames', 32, name => readPattern(name, 'mcpServers.envNames', 128, envNamePattern)),
+          'mcpServers.envNames', name => name,
+        ),
+      }),
+    }
+  }
+
+  if (command !== undefined || args !== undefined || cwd !== undefined || envNames !== undefined) return invalid('mcpServers.transport')
+  const headerName = authHeaderName === undefined ? undefined : readPattern(authHeaderName, 'mcpServers.authHeaderName', 128, headerNamePattern)
+  if (headerName !== undefined && forbiddenMcpHeaderNamePattern.test(headerName)) return invalid('mcpServers.authHeaderName')
+  return {
+    ...common,
+    baseUrl: readUrl(baseUrl, 'mcpServers.baseUrl', false),
+    ...(headerName === undefined ? {} : { authHeaderName: headerName }),
+    ...(authTokenEnv === undefined ? {} : { authTokenEnv: readPattern(authTokenEnv, 'mcpServers.authTokenEnv', 128, envNamePattern) }),
+  }
+}
+
 export function validateJarvisSettingsData(input: unknown): JarvisSettingsData {
   const data = readObject(input, 'settings', settingsFields)
   const quietHours = readObject(data.quietHours, 'quietHours', ['enabled', 'sleepFrom', 'sleepTo', 'timezoneOffsetHours'])
@@ -213,6 +335,10 @@ export function validateJarvisSettingsData(input: unknown): JarvisSettingsData {
     },
     qqOwnerMemorySync: readBoolean(data.qqOwnerMemorySync, 'qqOwnerMemorySync'),
     qqKernel: readQqKernelSettings(data.qqKernel === undefined ? DEFAULT_QQ_KERNEL_SETTINGS : data.qqKernel),
+    memoryConsolidation: readMemoryConsolidation(data.memoryConsolidation),
+    briefing: readBriefing(data.briefing),
+    mcpServers: data.mcpServers === undefined ? DEFAULT_JARVIS_MCP_SERVERS :
+      requireUniqueIds(readArray(data.mcpServers, 'mcpServers', 8, readMcpServer), 'mcpServers.name', server => server.name),
   }
 }
 

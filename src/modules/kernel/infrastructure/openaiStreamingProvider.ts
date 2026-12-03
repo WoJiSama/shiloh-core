@@ -1,12 +1,49 @@
-import type { KernelModelMessage, ModelStreamChunk, StreamingModelProvider } from '../../../contracts/agentKernel.js'
+import type { KernelMessageAttachment, KernelModelMessage, ModelStreamChunk, StreamingModelProvider } from '../../../contracts/agentKernel.js'
 import { createSseStreamParser, decodeOpenAiModelChunks } from '../domain/sseStreamParser.js'
 
 const maxErrorBodyBytes = 1024
+const maxFileExcerptChars = 16_384
+const textFileMime = /^(?:text\/|application\/(?:json|xml|javascript|x-yaml)(?:\s*;|$))/iu
+const textFileExtension = /\.(?:txt|md|json|csv|yaml|yml|log|ts|js|py|sh|xml|html|css)$/iu
+
+function decodeFileExcerpt(base64: string): string | undefined {
+  try {
+    // Four Base64 characters carry up to three bytes per UTF-16 code unit.
+    const encoded = base64.replace(/[\t\n\f\r ]/gu, '').slice(0, maxFileExcerptChars * 4)
+    const bytes = Uint8Array.from(atob(encoded), byte => byte.charCodeAt(0))
+    return new TextDecoder().decode(bytes).slice(0, maxFileExcerptChars).replace(/[\uD800-\uDBFF]$/u, '')
+  } catch {
+    return undefined
+  }
+}
+
+function toUserParts(content: string | null, attachments: readonly KernelMessageAttachment[]): unknown[] {
+  const parts: unknown[] = [{ type: 'text', text: content?.trim() ? content : '请查看用户发送的附件。' }]
+  for (const attachment of attachments.slice(0, 8)) {
+    const { kind, name, mime = '', base64, url } = attachment
+    if (kind === 'image') {
+      if (base64) {
+        const safeMime = /^image\/[a-z0-9.+-]+$/iu.test(mime) ? mime : 'image/png'
+        parts.push({ type: 'image_url', image_url: { url: `data:${safeMime};base64,${base64}` } })
+      } else if (url && /^(?:https?:\/\/|data:image\/)/u.test(url)) {
+        parts.push({ type: 'image_url', image_url: { url } })
+      }
+    } else if (kind === 'file') {
+      const filename = name || 'file'
+      const excerpt = base64 && (textFileMime.test(mime) || textFileExtension.test(filename)) ? decodeFileExcerpt(base64) : undefined
+      const text = excerpt === undefined ? `[附件文件: ${filename} (${mime || 'binary'})]` : `[附件文件: ${filename}]\n${excerpt}`
+      parts.push({ type: 'text', text })
+    } else {
+      parts.push({ type: 'text', text: `[附件(${kind}): ${name || url || 'media'}]` })
+    }
+  }
+  return parts
+}
 
 function toWireMessage(message: KernelModelMessage) {
   return {
     role: message.role,
-    content: message.content,
+    content: message.role === 'user' && message.attachments?.length ? toUserParts(message.content, message.attachments) : message.content,
     name: message.name,
     tool_call_id: message.toolCallId,
     tool_calls: message.toolCalls?.map(call => ({

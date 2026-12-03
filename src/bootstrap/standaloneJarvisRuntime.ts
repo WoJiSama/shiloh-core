@@ -3,6 +3,12 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AgentConsoleService } from '../contracts/agentConsole.js'
 import type { AgentKernel, StreamingModelProvider } from '../contracts/agentKernel.js'
+import type {
+  ButlerBriefingServicePort,
+  ButlerMemoryConsolidatorPort,
+  McpKernelBridgePort,
+  UnifiedEmbeddingPort,
+} from '../contracts/butlerBrain.js'
 import type { CapabilityExtensionRegistry } from '../contracts/capabilityExtension.js'
 import type { DeviceNodeGateway } from '../contracts/deviceGateway.js'
 import type { CrossDeviceOrchestratorPort, DeviceOtaServicePort } from '../contracts/deviceOta.js'
@@ -15,6 +21,8 @@ import type { StreamingAsrProvider, StreamingTtsProvider, VoiceSessionController
 import {
   DEFAULT_QQ_KERNEL_SETTINGS,
   createAgentKernel,
+  createButlerBriefingService,
+  createButlerMemoryConsolidator,
   createCrossDeviceOrchestrator,
   createDeviceNodeGateway,
   createDeviceOtaService,
@@ -36,14 +44,23 @@ import {
   type ProactiveScheduler,
 } from '../core/index.js'
 import { createWsDeviceServer, type WsDeviceServer } from '../modules/devices/infrastructure/wsDeviceServer.js'
+import { createMcpKernelBridge } from '../modules/extensions/infrastructure/mcpKernelBridge.js'
+import { createUnifiedEmbeddingAdapter, type UnifiedEmbeddingConfig } from '../modules/memory/infrastructure/unifiedEmbeddingAdapter.js'
 import { resolveChatCompletionUrl } from '../modules/models/domain/chatCompletionUrl.js'
-import { createFileJarvisSettingsStore, DEFAULT_JARVIS_SETTINGS } from '../modules/storage/infrastructure/jarvisSettingsStore.js'
+import {
+  createFileJarvisSettingsStore,
+  DEFAULT_BUTLER_BRIEFING_SETTINGS,
+  DEFAULT_BUTLER_MEMORY_SETTINGS,
+  DEFAULT_JARVIS_SETTINGS,
+} from '../modules/storage/infrastructure/jarvisSettingsStore.js'
 import { openSqliteDeviceStores } from '../modules/storage/infrastructure/sqliteDeviceStore.js'
 import { createSqliteUnifiedStorage } from '../modules/storage/infrastructure/sqliteUnifiedStorage.js'
+import type { AgentMcpTools, openAgentMcpTools } from '../modules/tools/infrastructure/agentMcpTools.js'
 import { createStandaloneJarvisEventStreamService } from './standaloneAgentConsoleEvents.js'
 import { createStandaloneJarvisConsoleServices } from './standaloneAgentConsoleJarvis.js'
 import { createStandalonePhase4ConsoleServices } from './standaloneAgentConsolePhase4.js'
 import { createStandalonePhase6BConsoleServices } from './standaloneAgentConsolePhase6B.js'
+import { createStandalonePhase8ConsoleServices } from './standaloneAgentConsolePhase8.js'
 import { createStandaloneJarvisSettingsServices } from './standaloneAgentConsoleSettings.js'
 
 export interface StandaloneJarvisBackendConfig {
@@ -58,6 +75,9 @@ export interface StandaloneJarvisRuntimeOptions {
   readonly ownerUserId: string
   readonly baseSystemPrompt?: string
   readonly resolveChatBackend: () => StandaloneJarvisBackendConfig
+  readonly resolveEmbeddingBackend?: () => UnifiedEmbeddingConfig | null | undefined
+  readonly hostMcp?: AgentMcpTools
+  readonly openMcpTools?: typeof openAgentMcpTools
   readonly fetch: typeof fetch
   readonly env?: Readonly<Record<string, string | undefined>>
   readonly sendQqOwnerText?: (text: string, signal?: AbortSignal) => Promise<boolean | void>
@@ -75,6 +95,10 @@ export interface StandaloneJarvisRuntime {
   readonly deviceOtaService: DeviceOtaServicePort & { attachHttpDownloadRoute(server: import('node:http').Server): () => void }
   readonly crossDeviceOrchestrator: CrossDeviceOrchestratorPort
   readonly extensionRegistry?: CapabilityExtensionRegistry
+  readonly embeddingPort: UnifiedEmbeddingPort
+  readonly memoryConsolidator: ButlerMemoryConsolidatorPort
+  readonly briefingService: ButlerBriefingServicePort
+  readonly mcpBridge: McpKernelBridgePort
   readonly qqRouter: QqKernelRouterPort
   readonly wsDeviceServer: WsDeviceServer
   readonly eventBus: JarvisEventBus
@@ -159,11 +183,26 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     })
   }
 
+  const embeddingAdapter = createUnifiedEmbeddingAdapter({
+    resolveConfig: () => options.resolveEmbeddingBackend?.() ?? null,
+    fetch: options.fetch,
+  })
+  const mcpBridge = createMcpKernelBridge({
+    ...(options.hostMcp ? { hostMcp: options.hostMcp } : {}),
+    env,
+    fetchImpl: options.fetch,
+    ...(options.openMcpTools ? { openMcpTools: options.openMcpTools } : {}),
+    now,
+  })
+
   let pushRouter: MobilePushRouter = buildPushRouter(currentSettings)
 
   function applySettings(snapshot: JarvisSettingsSnapshot): void {
     currentSettings = snapshot
     pushRouter = buildPushRouter(snapshot)
+    void mcpBridge.syncSettingsServers(snapshot.mcpServers ?? []).catch(() => {
+      /* Keep other settings live even if an MCP server endpoint is unreachable. */
+    })
   }
 
   const ownerBridge = createJarvisOwnerBridge({
@@ -257,6 +296,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const kernel = createAgentKernel({
     storage,
     modelProvider,
+    embeddingPort: embeddingAdapter,
     personaPipeline,
     defaultModel: options.resolveChatBackend().model?.trim() || 'gpt-4o-mini',
     baseSystemPrompt: options.baseSystemPrompt?.trim() || DEFAULT_JARVIS_PROMPT,
@@ -270,14 +310,52 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
           policy: resolveQqExtensionScopePolicy(qqSettings, scope),
         }).tools
         : []
+      const mcpTools = mcpBridge.resolveKernelTools(scope)
       if (scope.trustDomain === 'owner') {
-        return [...builtinTools, ...deviceGateway.projectKernelTools({ ownerUserId: options.ownerUserId, now }), ...extTools]
+        return [...builtinTools, ...deviceGateway.projectKernelTools({ ownerUserId: options.ownerUserId, now }), ...extTools, ...mcpTools]
       }
       return [
         ...builtinTools.filter(tool => tool.readOnly === true && !tool.name.startsWith('jarvis_device_')),
         ...extTools.filter(tool => !tool.deviceTool),
+        ...mcpTools,
       ]
     },
+  })
+
+  const memoryConsolidator = createButlerMemoryConsolidator({
+    storage,
+    agentId: options.agentId,
+    getSettings: () => currentSettings.memoryConsolidation ?? DEFAULT_BUTLER_MEMORY_SETTINGS,
+    modelProvider,
+    resolveModel: () => options.resolveChatBackend().model?.trim() || 'gpt-4o-mini',
+    embeddingPort: embeddingAdapter,
+    now,
+  })
+
+  const briefingService = createButlerBriefingService({
+    storage,
+    agentId: options.agentId,
+    ownerUserId: options.ownerUserId,
+    deviceGateway,
+    getCrossDeviceOrchestrator: () => crossDeviceOrchestratorRef,
+    getSettings: () => currentSettings.briefing ?? DEFAULT_BUTLER_BRIEFING_SETTINGS,
+    getQuietHours: () => currentSettings.quietHours,
+    deliverBriefing: async (report, signal) => {
+      const receipt = await ownerBridge.deliverOwnerEvent({
+        id: `briefing-${report.kind}-${report.generatedAt}`,
+        category: 'schedule',
+        source: 'butler_briefing',
+        severity: 'info',
+        title: report.title,
+        summary: report.content,
+        payload: { kind: report.kind, stats: report.stats },
+        trustDomain: 'owner',
+        agentId: options.agentId,
+        occurredAt: report.generatedAt,
+      }, signal)
+      return receipt.deliveredChannels.length > 0 || receipt.recordedInTimeline
+    },
+    now,
   })
 
   const qqRouter = createQqAgentKernelRouter({
@@ -424,6 +502,16 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       orchestrator: crossDeviceOrchestrator,
       gateway: deviceGateway,
     }),
+    ...createStandalonePhase8ConsoleServices({
+      agentId: options.agentId,
+      ownerUserId: options.ownerUserId,
+      storage,
+      embeddingPort: embeddingAdapter,
+      consolidator: memoryConsolidator,
+      briefingService,
+      mcpBridge,
+      now,
+    }),
   ]
 
   let closed = false
@@ -434,6 +522,10 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     deviceOtaService,
     crossDeviceOrchestrator,
     ...(options.extensionRegistry ? { extensionRegistry: options.extensionRegistry } : {}),
+    embeddingPort: embeddingAdapter,
+    memoryConsolidator,
+    briefingService,
+    mcpBridge,
     qqRouter,
     wsDeviceServer,
     eventBus,
@@ -450,13 +542,19 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         if (!closed) applySettings(snapshot)
       }).catch(() => { /* Keep safe defaults if settings file cannot be read on startup. */ })
       scheduler.start()
+      memoryConsolidator.start()
+      briefingService.start()
     },
     async close() {
       if (closed) return
       closed = true
       detachInteractive?.()
       voiceController.close()
+      briefingService.stop()
+      memoryConsolidator.stop()
       scheduler.stop()
+      embeddingAdapter.dispose()
+      await mcpBridge.close()
       await wsDeviceServer.close()
       for (const device of deviceGateway.listConnectedDevices()) {
         deviceGateway.disconnectDevice(device.deviceId, 'host_shutdown')

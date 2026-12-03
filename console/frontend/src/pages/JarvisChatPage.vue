@@ -45,6 +45,7 @@ import {
 import JarvisSettingsPanel from '../components/JarvisSettingsPanel.vue'
 import JarvisVoiceBar from '../components/JarvisVoiceBar.vue'
 import ShilohDevicePanel from '../components/ShilohDevicePanel.vue'
+import ShilohMemoryPanel from '../components/ShilohMemoryPanel.vue'
 import { ApiError } from '../lib/api'
 import { clientId } from '../lib/clientId'
 import { errorText, useOpsResource } from '../lib/operations'
@@ -76,7 +77,7 @@ import {
   type VoiceSessionEvent
 } from '../lib/jarvisPhase5Api'
 
-type DrawerTab = 'approvals' | 'devices' | 'events' | 'settings'
+type DrawerTab = 'approvals' | 'devices' | 'memories' | 'events' | 'settings'
 type ApprovalAction = 'approve' | 'reject'
 type ApprovalPreview = Omit<PendingApprovalSummary, 'argumentsJson'> & { argumentsJson?: string }
 type ApprovalQueueItem = Pick<JarvisApprovalItem, 'id' | 'title' | 'status' | 'riskTier'> & {
@@ -713,9 +714,10 @@ function finishVoiceTimeline(id: string, interrupted = false) {
 async function send() {
   const view = session.value
   const id = activeSessionId.value
-  const text = view.draft.trim()
+  const draft = view.draft.trim()
   const files = [...view.files]
-  if (stream.value || view.loading || !text) return
+  if (stream.value || view.loading || (!draft && !files.length)) return
+  const text = draft || '请查看附件'
   if (files.reduce((bytes, file) => bytes + 4 * Math.ceil(file.size / 3), 0) > maxRequestBytes) {
     composerError.value = '附件超出控制台上传限制'
     return
@@ -1116,7 +1118,7 @@ onBeforeUnmount(() => {
             :autosize="{ minRows: 2, maxRows: 5 }"
             :disabled="stream?.sessionId === activeSessionId"
             :input-props="{ 'aria-label': '对话消息' }"
-            :placeholder="session.files.length ? '输入消息以发送附件' : '输入消息'"
+            :placeholder="session.files.length ? '可添加说明，也可直接发送附件' : '输入消息'"
             @keydown="handleEnter"
           />
           <p v-if="composerError" class="danger-text" role="alert">{{ composerError }}</p>
@@ -1139,7 +1141,7 @@ onBeforeUnmount(() => {
               v-else
               attr-type="submit"
               type="primary"
-              :disabled="session.loading || !session.draft.trim()"
+              :disabled="session.loading || !Boolean(session.draft.trim() || session.files.length)"
             >
               <template #icon><Send :size="16" /></template>
               发送
@@ -1150,7 +1152,7 @@ onBeforeUnmount(() => {
     </div>
 
     <NDrawer v-model:show="drawerOpen" placement="right" width="min(460px, 100vw)">
-      <NDrawerContent title="贾维斯控制面板" closable>
+      <NDrawerContent title="希洛控制面板" closable>
         <NTabs v-model:value="drawerTab" type="line" animated>
           <NTabPane name="approvals" tab="待审批">
             <div class="drawer-list">
@@ -1221,6 +1223,10 @@ onBeforeUnmount(() => {
               @paired="events.refresh()"
               @copy-pairing-code="copyText($event, '已复制配对码')"
             />
+          </NTabPane>
+
+          <NTabPane name="memories" tab="记忆">
+            <ShilohMemoryPanel :session-id="activeSessionId" />
           </NTabPane>
 
           <NTabPane name="events" :tab="unreadEvents ? `事件流 (${unreadEvents})` : '事件流'">

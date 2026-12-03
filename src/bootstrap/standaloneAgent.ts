@@ -1534,6 +1534,7 @@ return 1`
         agentId: jarvisAgentId,
         ownerUserId: jarvisOwnerId,
         extensionRegistry: qqExtensionRegistry,
+        ...(mcp ? { hostMcp: mcp } : {}),
         env: process.env,
         resolveChatBackend: () => {
           const rawKey = config.execution.chatAiConfig?.chatApiKey
@@ -1543,6 +1544,10 @@ return 1`
             apiKey,
             model: config.execution.chatAiConfig?.chatApiModel,
           }
+        },
+        resolveEmbeddingBackend: () => {
+          const emb = config.semanticMemory.embedding
+          return emb ? { apiUrl: emb.baseUrl, apiKey: emb.apiKey, model: emb.name } : null
         },
         fetch: (url, init) => providerFetch(url, { ...init, redirect: 'error' }),
         ...(qqAlertAdapter?.sendOwnerAlert ? {
