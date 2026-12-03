@@ -317,7 +317,7 @@ test('console auth on the current OS persists scrypt users and supports cookie l
   const setup = await auth.run('setup', account, empty, guard)
   assert.equal(setup.username, account.username)
   const login = await auth.run('login', account, empty, guard)
-  assert.match(login.cookie ?? '', /^bl_console_sid=[a-f0-9]{64}; HttpOnly; SameSite=Lax; Path=\/; Max-Age=1$/u)
+  assert.match(login.cookie ?? '', /^shiloh_console_sid=[a-f0-9]{64}; HttpOnly; SameSite=Lax; Path=\/; Max-Age=1$/u)
   const credentials = cookieCredentials(login.cookie)
   const principal = await auth.authenticate(credentials, guard)
   assert.ok(principal)

@@ -16,7 +16,7 @@ export type AgentTorrentRequest = (url: URL, address: LookupAddress, signal: Abo
 export type AgentTorrentLookup = (hostname: string) => Promise<readonly LookupAddress[]>
 export const nativeAgentTorrentRequest: AgentTorrentRequest = (url, address, signal) => new Promise((resolve, reject) => {
   const request = https.request(url, { method: 'GET', agent: false, signal, family: address.family, maxHeaderSize: 16_384,
-    headers: { Accept: 'application/x-bittorrent', 'Accept-Encoding': 'identity', 'User-Agent': 'bl-chat-agent' },
+    headers: { Accept: 'application/x-bittorrent', 'Accept-Encoding': 'identity', 'User-Agent': 'shiloh-agent' },
     lookup: (_host, _options, callback) => callback(null, address.address, address.family) }, response => {
     response.on('error', () => {})
     resolve({ status: response.statusCode ?? 0, headers: { 'content-length': response.headers['content-length'], 'content-encoding': response.headers['content-encoding'], location: response.headers.location },

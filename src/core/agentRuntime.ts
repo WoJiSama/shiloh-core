@@ -2247,7 +2247,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     ...(options.now ? { now: options.now } : {}),
   })
   const personalContactKey = (binding: AgentBindingSnapshot) =>
-    'bl-chat:personal-contact:v1:' + createHash('sha256').update(agentConversationKey(binding)).digest('hex')
+    'shiloh:personal-contact:v1:' + createHash('sha256').update(agentConversationKey(binding)).digest('hex')
   const personalTargetList = (agentId: string) => (options.managementBindings?.list() ?? [])
     .filter(binding => binding.agentId === agentId && binding.source === 'configured')
   const personalTargetKey = (binding: AgentBindingSnapshot) =>
@@ -2420,7 +2420,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     if (!recipient || !await recipient.authorize()) return 'failed'
     const { userId, current, authorize } = recipient
     const user = { ...target.account, id: userId }
-    const cooldownKey = 'bl-chat:personal-profile-like:v1:' + createHash('sha256').update(JSON.stringify([platformAccountKey(target.account), userId])).digest('hex')
+    const cooldownKey = 'shiloh:personal-profile-like:v1:' + createHash('sha256').update(JSON.stringify([platformAccountKey(target.account), userId])).digest('hex')
     if (await storage.set(cooldownKey, '1', { NX: true, PX: 86_400_000 }) !== 'OK') return 'failed'
     const result = await interactionWorkflow.execute({ binding, identity: 'personal:profile-like:' + attempt,
       plan: { version: 1, kind: 'profile-like', operations: [{ kind: 'profile-like', user, count: 1 }] }, signal, isCurrent: current,

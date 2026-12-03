@@ -7,7 +7,7 @@ import { imageUrl } from '../lib/api'
 import { workspace } from '../lib/workspace'
 import PageHeader from '../components/PageHeader.vue'
 const router = useRouter(),
-  src = ref(imageUrl('/bl-chat/observe/')),
+  src = ref(imageUrl('/shiloh/observe/')),
   loading = ref(true),
   failed = ref(false)
 const standalone = computed(() => workspace.mode.value === 'standalone')

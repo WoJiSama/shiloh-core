@@ -16,7 +16,7 @@ describe('upstream authentication failures', () => {
         .mockResolvedValueOnce(new Response('{"username":"admin","tokenWorks":false}'))
     )
     try {
-      await expect(api('/bl-chat/semantic-memory/api/stats')).rejects.toMatchObject({ status: 401 })
+      await expect(api('/shiloh/semantic-memory/api/stats')).rejects.toMatchObject({ status: 401 })
       expect(unauthorized).not.toHaveBeenCalled()
       expect(fetch).toHaveBeenLastCalledWith(
         '/api/auth/state',
@@ -37,7 +37,7 @@ describe('upstream authentication failures', () => {
         .mockResolvedValueOnce(new Response('{"username":null,"tokenWorks":false}'))
     )
     try {
-      await expect(api('/bl-chat/commands/api/list')).rejects.toMatchObject({ status: 401 })
+      await expect(api('/shiloh/commands/api/list')).rejects.toMatchObject({ status: 401 })
       expect(unauthorized).toHaveBeenCalledOnce()
     } finally {
       window.removeEventListener('console:unauthorized', unauthorized)

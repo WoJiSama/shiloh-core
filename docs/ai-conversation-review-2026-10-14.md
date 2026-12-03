@@ -12,17 +12,17 @@
 
 小馒头值得参考的是理解互动动作、延续共同笑点、保持自己的态度，并能在认真场景收住玩笑。5 字的回复中位数只是样本特征，不应成为我们机器人的统一长度目标。
 
-后续已按用户补充要求读取最新三个转发的22个归档节点，并核对“电子体香”原图，见[新样本分析与方案修正](/Users/shiqi/IdeaProjects/bl-chat-plugin/docs/ai-conversation-samples-2026-10-14.md)。体验侧优先验证当前证据能否支持有态度的接话，再按多轮需要扩充社交状态；不将状态复杂度本身当作智能提升。
+后续已按用户补充要求读取最新三个转发的22个归档节点，并核对“电子体香”原图，见[新样本分析与方案修正](/Users/shiqi/IdeaProjects/shiloh-plugin/docs/ai-conversation-samples-2026-10-14.md)。体验侧优先验证当前证据能否支持有态度的接话，再按多轮需要扩充社交状态；不将状态复杂度本身当作智能提升。
 
 ## 已经解决或明显改善的部分
 
 | 项目 | 本轮确认 | 后续处理 |
 | --- | --- | --- |
-| `skipIntentModel` 常量重赋值 | [chatTurn.ts:258](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/tools/infrastructure/chatTurn.ts:258) 已改为 `let` | 撤销上次针对这一错误的修复建议 |
+| `skipIntentModel` 常量重赋值 | [chatTurn.ts:258](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/tools/infrastructure/chatTurn.ts:258) 已改为 `let` | 撤销上次针对这一错误的修复建议 |
 | 回合与最终回复测试入口 | `createChatTurn`、`createTurnPromptComposer`、`createFinalReply` 等工厂可注入依赖 | 直接用来构建真实链路回放 |
-| 未确认发送被登记为成功 | [finalReply.ts:121](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/conversation/application/finalReply.ts:121) 在无确认回执时返回 | 保留，确保新增社交状态也遵守这一提交条件 |
-| 会话调度与回复跟踪的账号身份 | 已有 [ConversationContext](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/contracts/conversation.ts:1)，部分状态和跟踪已经按 bot 隔离 | 将这个身份继续传到缓存、续聊和情节端口 |
-| 情节缓存跨数据目录串用 | [episodicMemory.ts:35](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/memory/infrastructure/episodicMemory.ts:35) 以文件路径区分缓存 | 保留；这还没有解决同目录里的多 bot 来源问题 |
+| 未确认发送被登记为成功 | [finalReply.ts:121](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/conversation/application/finalReply.ts:121) 在无确认回执时返回 | 保留，确保新增社交状态也遵守这一提交条件 |
+| 会话调度与回复跟踪的账号身份 | 已有 [ConversationContext](/Users/shiqi/IdeaProjects/shiloh-plugin/src/contracts/conversation.ts:1)，部分状态和跟踪已经按 bot 隔离 | 将这个身份继续传到缓存、续聊和情节端口 |
+| 情节缓存跨数据目录串用 | [episodicMemory.ts:35](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/memory/infrastructure/episodicMemory.ts:35) 以文件路径区分缓存 | 保留；这还没有解决同目录里的多 bot 来源问题 |
 
 迁移报告记录的全量通过结果属于迁移会话；本轮验证结果单列在文末，避免把两次验证混在一起。
 
@@ -30,9 +30,9 @@
 
 ### 1. 稳定人设必须每轮生效，并且一轮只解析一次
 
-[promptLayers.ts:29](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/conversation/domain/promptLayers.ts:29) 的普通闲聊仍只保留六层，排除了 `expression`、`globalStyle`、`semanticStyle` 和 `personProfile`。机器人自身的 `tone/speechStyle/notes` 恰好主要由 [personProfileInjector.ts:118](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/memory/application/personProfileInjector.ts:118) 写入最后这一层。合成验证中，闲聊会读取画像后再丢弃，最终 system 不含这三个字段的测试标记。
+[promptLayers.ts:29](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/conversation/domain/promptLayers.ts:29) 的普通闲聊仍只保留六层，排除了 `expression`、`globalStyle`、`semanticStyle` 和 `personProfile`。机器人自身的 `tone/speechStyle/notes` 恰好主要由 [personProfileInjector.ts:118](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/memory/application/personProfileInjector.ts:118) 写入最后这一层。合成验证中，闲聊会读取画像后再丢弃，最终 system 不含这三个字段的测试标记。
 
-同时，[personaSource.ts:35](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/conversation/domain/personaSource.ts:35) 仍给不同人设附加共同的慵懒、软和、必须大方承认善意等具体性格规则。这会压过另一套人设自己的态度。
+同时，[personaSource.ts:35](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/conversation/domain/personaSource.ts:35) 仍给不同人设附加共同的慵懒、软和、必须大方承认善意等具体性格规则。这会压过另一套人设自己的态度。
 
 建议：
 
@@ -42,13 +42,13 @@
 - 公共规则负责事实准确、尊重纠正和可靠执行；“温柔是否直说”“被夸是否嘴硬”等交给具体人格。
 - 表达学习按相关性与预算取少量样例，先实现字段必达，不要简单把全部历史风格层重新打开。
 
-基础 system 仍来自 [chatTurn.ts:516](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/tools/infrastructure/chatTurn.ts:516) 的公共 `systemContent`。当前支持名字占位符，但旧配置写死身份时不会自动替换。应增加旧配置冲突检测与显式迁移说明；本轮没有确认生产是否仍存在昨天的写死配置。
+基础 system 仍来自 [chatTurn.ts:516](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/tools/infrastructure/chatTurn.ts:516) 的公共 `systemContent`。当前支持名字占位符，但旧配置写死身份时不会自动替换。应增加旧配置冲突检测与显式迁移说明；本轮没有确认生产是否仍存在昨天的写死配置。
 
-还有一个当前可触发的身份残留：[agentIntelligence.ts:139](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/conversation/domain/agentIntelligence.ts:139) 把所有 assistant 历史标为“希洛回复”。[messageFormatting.ts:222](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/conversation/application/messageFormatting.ts:222) 无条件调用此格式化，关闭智能历史筛选也不能绕开。宜改成“本账号历史回复”，或使用该条历史真实的人设元数据，不能用现在的人设给过去重新冠名。
+还有一个当前可触发的身份残留：[agentIntelligence.ts:139](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/conversation/domain/agentIntelligence.ts:139) 把所有 assistant 历史标为“希洛回复”。[messageFormatting.ts:222](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/conversation/application/messageFormatting.ts:222) 无条件调用此格式化，关闭智能历史筛选也不能绕开。宜改成“本账号历史回复”，或使用该条历史真实的人设元数据，不能用现在的人设给过去重新冠名。
 
 ### 2. 风格守卫不能靠全局换词改写语义
 
-[personaFeedbackManager.ts:147](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/memory/infrastructure/personaFeedbackManager.ts:147) 仍对家庭称谓、害羞表达做全局替换，默认坏模式表还会删除部分 AI 身份表达。当前编译代码复现：
+[personaFeedbackManager.ts:147](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/memory/infrastructure/personaFeedbackManager.ts:147) 仍对家庭称谓、害羞表达做全局替换，默认坏模式表还会删除部分 AI 身份表达。当前编译代码复现：
 
 | 模型原文 | 守卫结果 |
 | --- | --- |
@@ -58,7 +58,7 @@
 
 建议将出口检查分为明确的处理结果：可定位的协议或内部信息清理、需要重新生成的语义问题、可直接发送。风格建议主要进入生成前约束；发现真实的冒犯、身份混乱时，有预算才针对问题重生成一次，不能把任意词命中当作改写依据。正常的道歉、人物称谓和 AI 自嘲应保留。
 
-保留现有内部状态泄漏处理和工具结果真实性限制。仅关闭 `personaGuard.enabled` 不足以解决所有误改，因为 [outputGuardPipeline.ts:93](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/conversation/application/outputGuardPipeline.ts:93) 的润色和语气边界还会独立执行。验收必须经过完整最终出口。
+保留现有内部状态泄漏处理和工具结果真实性限制。仅关闭 `personaGuard.enabled` 不足以解决所有误改，因为 [outputGuardPipeline.ts:93](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/conversation/application/outputGuardPipeline.ts:93) 的润色和语气边界还会独立执行。验收必须经过完整最终出口。
 
 ### 3. 补齐多 bot、多人格的缓存与第一人称记忆范围
 
@@ -66,13 +66,13 @@
 
 | 路径 | 当前范围与结果 |
 | --- | --- |
-| 人物画像缓存 | [turnPromptComposer.ts:184](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/conversation/infrastructure/turnPromptComposer.ts:184) 只含群＋用户；不同 bot 或切换人格后，task 回合可能仍带上一个人格的画像 |
-| 人设反馈缓存 | [turnPromptComposer.ts:238](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/conversation/infrastructure/turnPromptComposer.ts:238) 使用常量键；有非空反馈时，chat 回合也会带入前一个人格的反馈文字 |
-| 续聊与情节 | [turnContinuity.ts:14](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/conversation/application/turnContinuity.ts:14) 只按群＋用户；[Episode](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/memory/infrastructure/episodicMemory.ts:1) 没有 bot/persona 来源，召回却写成“你当时回” |
+| 人物画像缓存 | [turnPromptComposer.ts:184](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/conversation/infrastructure/turnPromptComposer.ts:184) 只含群＋用户；不同 bot 或切换人格后，task 回合可能仍带上一个人格的画像 |
+| 人设反馈缓存 | [turnPromptComposer.ts:238](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/conversation/infrastructure/turnPromptComposer.ts:238) 使用常量键；有非空反馈时，chat 回合也会带入前一个人格的反馈文字 |
+| 续聊与情节 | [turnContinuity.ts:14](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/conversation/application/turnContinuity.ts:14) 只按群＋用户；[Episode](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/memory/infrastructure/episodicMemory.ts:1) 没有 bot/persona 来源，召回却写成“你当时回” |
 
 离线模拟同群同用户先找甲 bot 再找乙 bot：第二轮语气层已经是乙，画像和反馈仍属于甲；两个 bot 的合成情节也被一起召回成两条“你当时回”。新的会话上下文不会自动修复这些旧接口。
 
-建议复用现有 `ConversationContext`：续聊按 `conversationId + userId` 保存，并校验人格快照；缓存按各层真实依赖加 `botId/personaId/revision`，切换或热更新时失效。将 [chatTurn.ts 契约中的 context](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/contracts/chatTurn.ts:17) 与解析端口的 `unknown` 收窄为实际类型，让漏传身份在编译阶段暴露。
+建议复用现有 `ConversationContext`：续聊按 `conversationId + userId` 保存，并校验人格快照；缓存按各层真实依赖加 `botId/personaId/revision`，切换或热更新时失效。将 [chatTurn.ts 契约中的 context](/Users/shiqi/IdeaProjects/shiloh-plugin/src/contracts/chatTurn.ts:17) 与解析端口的 `unknown` 收窄为实际类型，让漏传身份在编译阶段暴露。
 
 不要把所有群记忆都拆成每个 bot 一份。群里公开事实可以共享并标来源；机器人自己的发言、行为、承诺和对某人的态度需要保留 `authorBotId/personaId`。别人经历的事应写成“甲当时说过”，旧数据来源不明时不能默认归为“我经历过”。
 
@@ -80,7 +80,7 @@
 
 ### 4. 原始话语与模型上下文必须分开
 
-[finalReply.ts:149](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/conversation/application/finalReply.ts:149) 仍截取 `session.userContent` 的前 120 字；这个字段已经带时间、名字、群身份和引用。用真实格式化函数拼接一个长引用，再走真实 finalReply，得到的摘要完全不含当前“我明天考试”。
+[finalReply.ts:149](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/conversation/application/finalReply.ts:149) 仍截取 `session.userContent` 的前 120 字；这个字段已经带时间、名字、群身份和引用。用真实格式化函数拼接一个长引用，再走真实 finalReply，得到的摘要完全不含当前“我明天考试”。
 
 建议 session 明确保留 `rawUserText/sourceMessageId/occurredAt/quotedMessageIds` 与单独的模型上下文。情节输入从原始话语、实际动作结果和确认送达的回复生成，先提取事件再压缩，不截格式化 prompt。情节再增加来源 bot/persona 与实际发生时间，避免生成内容、工具未完成承诺被当成既成经历。
 
@@ -88,17 +88,17 @@
 
 ### 5. 消除时间字段与抽取结果的语义歧义
 
-[extractor.ts:25](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/memory/infrastructure/engine/extractor.ts:25) 计算事件时间需要 `ctx.now`，但 [extractor.ts:162](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/memory/infrastructure/engine/extractor.ts:162) 只传 `at`。注入成功的 `eventInDays:1` 后，实际 `extract()` 仍产出 `eventAt:null`。
+[extractor.ts:25](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/memory/infrastructure/engine/extractor.ts:25) 计算事件时间需要 `ctx.now`，但 [extractor.ts:162](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/memory/infrastructure/engine/extractor.ts:162) 只传 `at`。注入成功的 `eventInDays:1` 后，实际 `extract()` 仍产出 `eventAt:null`。
 
-同一入口在 [159 行](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/memory/infrastructure/engine/extractor.ts:159) 把模型异常转为 `[]`，随后 [memoryManager.ts:1005](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/memory/infrastructure/memoryManager.ts:1005) 记成功。合成 timeout 会把已有 `failureCount:3` 清成 0，并更新 `lastExtractAt`。
+同一入口在 [159 行](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/memory/infrastructure/engine/extractor.ts:159) 把模型异常转为 `[]`，随后 [memoryManager.ts:1005](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/memory/infrastructure/memoryManager.ts:1005) 记成功。合成 timeout 会把已有 `failureCount:3` 清成 0，并更新 `lastExtractAt`。
 
 建议先补齐时间传递，再统一为明确的消息发生时间与时区。缓冲抽取跨午夜时，“明天”应相对消息发生日计算，而不是后台 flush 时刻。抽取结果改成判别联合，例如 `success(ops)/skipped(reason)/failed(error)`；`success([])` 才表示成功且没有可记事实。失败分支应保留失败状态与有界重试所需材料，不能清空失败计数。
 
 ### 6. 转发采集与喂给模型的预算应分开
 
-[groupContextResolver.ts:245](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/conversation/infrastructure/groupContextResolver.ts:245) 默认 80，且原始节点快照也受同一上限限制；[pipelineForwardContext.ts:18](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/adapters/pipelineForwardContext.ts:18) 又显式传入 80。合成 100 节点得到 80 行文本、80 个快照节点，返回值没有完整性标记。
+[groupContextResolver.ts:245](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/conversation/infrastructure/groupContextResolver.ts:245) 默认 80，且原始节点快照也受同一上限限制；[pipelineForwardContext.ts:18](/Users/shiqi/IdeaProjects/shiloh-plugin/src/adapters/pipelineForwardContext.ts:18) 又显式传入 80。合成 100 节点得到 80 行文本、80 个快照节点，返回值没有完整性标记。
 
-建议归档保存独立采集预算内实际取得的证据，提示选择再按当前问题选窗口、尾部与引用命中；采集仍保留深度、字节和耗时上限。给 [ForwardContext](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/contracts/pipeline.ts:13) 增加采集是否完整、实际取得数量、裁剪原因与本轮选中节点 ID。上游总数未知时保持未知，不捏造总数。
+建议归档保存独立采集预算内实际取得的证据，提示选择再按当前问题选窗口、尾部与引用命中；采集仍保留深度、字节和耗时上限。给 [ForwardContext](/Users/shiqi/IdeaProjects/shiloh-plugin/src/contracts/pipeline.ts:13) 增加采集是否完整、实际取得数量、裁剪原因与本轮选中节点 ID。上游总数未知时保持未知，不捏造总数。
 
 不能只把 80 改成 100：那样会继续静默丢失更长的转发。已有 `raw_truncated` 表示外层原文字符串裁剪，不代表合并转发节点完整。
 
@@ -108,9 +108,9 @@
 
 目前已有意图模型、语义记忆和理解简报，问题是它们没有形成同一份社交判断。不能把建议概括成“再加一个 Agent”或“做一个向量库”。
 
-- [personaTonePolicy.ts:6](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/conversation/domain/personaTonePolicy.ts:6) 用“为什么/多少/怎么回事”等词决定严肃解释；“你为什么不理我呀”“你今天怎么回事哈哈”“你喜欢我多少”在当前代码里都被判成 `precise`。
-- [emotionManager.ts:141](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/memory/application/emotionManager.ts:141) 不识别对象和否定；“别人骂我笨”被判为 bot 遭骂，“你一点也不可爱”被判为 bot 获夸。其情绪存储已按 bot＋群隔离，问题是观察语义与关系粒度。
-- [groupContextState.ts:1](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/conversation/application/groupContextState.ts:1) 目前主要是词频、最近发言人和 @ 关系；[chatTurn.ts:614](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/tools/infrastructure/chatTurn.ts:614) 又把普通闲聊的理解简报整体跳过。
+- [personaTonePolicy.ts:6](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/conversation/domain/personaTonePolicy.ts:6) 用“为什么/多少/怎么回事”等词决定严肃解释；“你为什么不理我呀”“你今天怎么回事哈哈”“你喜欢我多少”在当前代码里都被判成 `precise`。
+- [emotionManager.ts:141](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/memory/application/emotionManager.ts:141) 不识别对象和否定；“别人骂我笨”被判为 bot 遭骂，“你一点也不可爱”被判为 bot 获夸。其情绪存储已按 bot＋群隔离，问题是观察语义与关系粒度。
+- [groupContextState.ts:1](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/conversation/application/groupContextState.ts:1) 目前主要是词频、最近发言人和 @ 关系；[chatTurn.ts:614](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/tools/infrastructure/chatTurn.ts:614) 又把普通闲聊的理解简报整体跳过。
 
 建议在已有契约旁增加一份小型 `TurnUnderstanding/SocialState`，而不是复制一套编排：
 
@@ -143,7 +143,7 @@ flowchart LR
 
 ### 8. 精简冲突规则，让人设形成可辨认的态度
 
-当前空主模板为 3,113 字符，公共人设覆盖另有 1,273 字符，尚未计配置、记忆和语气层。长度本身不证明效果差，但说明闲聊仍携带大量固定规则。[personaSource.ts:47](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/conversation/domain/personaSource.ts:47) 不许说模型/API，而 [systemPromptTemplate.ts:60](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/conversation/domain/systemPromptTemplate.ts:60) 又允许正常技术说明，优先级容易冲突。
+当前空主模板为 3,113 字符，公共人设覆盖另有 1,273 字符，尚未计配置、记忆和语气层。长度本身不证明效果差，但说明闲聊仍携带大量固定规则。[personaSource.ts:47](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/conversation/domain/personaSource.ts:47) 不许说模型/API，而 [systemPromptTemplate.ts:60](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/conversation/domain/systemPromptTemplate.ts:60) 又允许正常技术说明，优先级容易冲突。
 
 建议保留简短公共原则，按本轮能力加入工具或任务规则；具体态度与表达来自人设快照，再加两三条相关的情境示例。“AI/token”可以成为诚实的自嘲素材，不应靠删除技术身份来表现自然。人格的稳定偏好和边界应允许产生有趣、不过度迎合的回应；遇到真正低落或认真求助时，自然切换。
 
@@ -151,7 +151,7 @@ flowchart LR
 
 ## 第四批：把验收从“没禁语”升级为“连续接得住”
 
-[personaReplay.mjs:39](/Users/shiqi/IdeaProjects/bl-chat-plugin/scripts/personaReplay.mjs:39) 目前只手工拼基础模板与语气提示，没有走完整 composer、记忆、门控及最终出口；[personaReplayCore.ts:33](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/conversation/domain/personaReplayCore.ts:33) 的自动检查只验证禁语、长度和非空。已有 characterization 测试锁住旧规则，是迁移一致性证据，不能作为聊天质量得分。
+[personaReplay.mjs:39](/Users/shiqi/IdeaProjects/shiloh-plugin/scripts/personaReplay.mjs:39) 目前只手工拼基础模板与语气提示，没有走完整 composer、记忆、门控及最终出口；[personaReplayCore.ts:33](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/conversation/domain/personaReplayCore.ts:33) 的自动检查只验证禁语、长度和非空。已有 characterization 测试锁住旧规则，是迁移一致性证据，不能作为聊天质量得分。
 
 利用本次重构的工厂和 ports 增加两类验收：
 
@@ -179,6 +179,6 @@ flowchart LR
 - `npm run backend:typecheck` 通过，包含源代码与 TS 测试的严格检查。
 - `npm run test:boundaries` 通过；此检查约束基础设施/平台依赖，不能据此声称全部业务职责已细分完毕。
 - 源码和本地编译产物哈希校验通过；产物 manifest 的 commit 元数据仍是 `85b51d2`，内容哈希匹配当前源码，因此本轮没有把旧 commit 字段误判为旧代码。
-- 合成离线证据：[人设脚本](/tmp/bl-chat-review-20261014/persona-audit.mjs)、[人设结果](/tmp/bl-chat-review-20261014/persona-audit-results.jsonl)、[社交记忆脚本](/tmp/bl-chat-review-20261014/offline-social-memory-audit.mjs)、[社交记忆结果](/tmp/bl-chat-review-20261014/offline-social-memory-results.json)。均未使用真实模型请求，临时目录中的情节为合成资料。
-- [现有测试日志](/tmp/bl-chat-review-20261014/focused-tests.log)。合成问题复现与现有 98 项测试是两组证据；后者通过不代表前者的问题已修复。
+- 合成离线证据：[人设脚本](/tmp/shiloh-review-20261014/persona-audit.mjs)、[人设结果](/tmp/shiloh-review-20261014/persona-audit-results.jsonl)、[社交记忆脚本](/tmp/shiloh-review-20261014/offline-social-memory-audit.mjs)、[社交记忆结果](/tmp/shiloh-review-20261014/offline-social-memory-results.json)。均未使用真实模型请求，临时目录中的情节为合成资料。
+- [现有测试日志](/tmp/shiloh-review-20261014/focused-tests.log)。合成问题复现与现有 98 项测试是两组证据；后者通过不代表前者的问题已修复。
 - 本轮只新增审查文档和更新规划笔记，没有修改业务代码、生产配置或部署状态，也未发送 QQ 消息。尚未实施上述改进、运行真实模型 A/B 或验证生产运行态。

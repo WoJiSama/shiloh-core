@@ -38,11 +38,11 @@ test('dice is independently disabled by default with bounded immutable defaults 
     assert.deepEqual(config.tools, defaultTools); assert.equal(config.groupLog.enabled, false)
   }
   const reads = [], env = new Proxy({ MAIN_KEY: 'private-model-key' }, { get(target, key) {
-    reads.push(key); assert.ok(['MAIN_KEY', 'BL_AGENT_REDIS_URL'].includes(key)); return target[key]
+    reads.push(key); assert.ok(['MAIN_KEY', 'SHILOH_AGENT_REDIS_URL'].includes(key)); return target[key]
   } })
   const config = await f.read({ dice: { enabled: true } }, env)
   assert.deepEqual(config.dice, { ...defaults, enabled: true }); assert.ok(Object.isFrozen(config.dice))
-  assert.ok(reads.every(key => ['MAIN_KEY', 'BL_AGENT_REDIS_URL'].includes(key)))
+  assert.ok(reads.every(key => ['MAIN_KEY', 'SHILOH_AGENT_REDIS_URL'].includes(key)))
   assert.deepEqual((await f.read({ dice: { enabled: true } }, {}, { requireCredentials: false })).dice, config.dice)
   await assert.rejects(lstat(path.join(f.directory, 'untouched-data')), { code: 'ENOENT' })
 })

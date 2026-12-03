@@ -12,7 +12,7 @@ import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const entry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+const entry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
 const redisAvailable = spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0
 const botId = 19000091, groupId = 310901, userId = 330099
 const mainKey = 'standalone-modrinth-main-private-key'
@@ -202,11 +202,11 @@ async function fixture(t, { instance, enabled = true, held = '', receipt = 'sent
   await bind()
   const preload = path.join(directory, 'modrinth-preload.mjs')
   await writeFile(preload, `await (${installSyntheticModrinthFetch.toString()})();\n`)
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_MODRINTH_MAIN_KEY: mainKey,
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_MODRINTH_MAIN_KEY: mainKey,
     TEST_MODRINTH_TRANSLATION_KEY: translationKey, TEST_MODRINTH_ONEBOT_TOKEN: oneBotToken,
     MODRINTH_FIXTURE_AUDIT_URL: `http://127.0.0.1:${port}/modrinth-audit`, MODRINTH_FIXTURE_HELD: held,
     PUPPETEER_EXECUTABLE_PATH: path.join(directory, 'nonexistent-chromium') }
-  const prefix = `bl-agent:${instance}:`
+  const prefix = `shiloh-agent:${instance}:`
   async function session() {
     for (const key of await reader.keys(`${prefix}shiloh:sim:g:*`)) {
       if (!/shiloh:sim:g:v2\.[A-Za-z0-9_-]+$/u.test(key)) continue

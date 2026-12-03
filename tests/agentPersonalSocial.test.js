@@ -9,7 +9,7 @@ import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js
 const account = { platform: 'qq', namespace: 'global', id: '985300001' }
 const peer = { kind: 'private', account, id: '985300002' }
 const seed = { id: 'shiloh', name: '希洛', identity: '我喜欢做拼图。' }
-const personalKey = 'bl-chat:agent-personal:v1:shiloh'
+const personalKey = 'shiloh:agent-personal:v1:shiloh'
 const friendText = '我把朋友送的旧车票夹在了书里。'
 const ownPost = '今天忽然想找一副没有盒盖的拼图，拼到最后才知道画的是什么。'
 const response = data => ({ choices: [{ message: { content: JSON.stringify(data) } }] })

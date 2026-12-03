@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { archive, download, sha, waitFor, zip } from './helpers/requesterArchiveFixture.mjs'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const { openQqRequesterArchiveBridge, QQ_REQUESTER_ARCHIVE_TIMEOUT_MS } = await import(pathToFileURL(path.join(release, 'dist/backend/adapters/qqRequesterArchiveBridge.js')).href)
 const context = extra => ({ signal: new AbortController().signal, isCurrent: () => true, ...extra })
 async function fixture(t, options = {}) {

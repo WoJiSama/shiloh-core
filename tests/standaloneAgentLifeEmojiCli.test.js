@@ -14,7 +14,7 @@ import sharp from 'sharp'
 import { WebSocketServer } from 'ws'
 import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const preload = fileURLToPath(new URL('./helpers/lifeEmojiPreload.mjs', import.meta.url))
 const sourceLoader = new URL('./helpers/bilibiliQualitySource.mjs', import.meta.url).href
 const { simulationAddressKey } = await load('modules/simulation/infrastructure/simulationAddress.js')
@@ -32,7 +32,7 @@ async function waitFor(probe, label, timeout = 15000) {
 async function fixture(t, { emoji = false } = {}) {
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0)
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-life-emoji-cli-')), socketPath = path.join(directory, 'redis.sock')
-  const instance = 'life-emoji-cli', prefix = `bl-agent:${instance}:`, dataDir = path.join(directory, 'data')
+  const instance = 'life-emoji-cli', prefix = `shiloh-agent:${instance}:`, dataDir = path.join(directory, 'data')
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' }), redisExit = once(redis, 'exit')
   const sockets = new WebSocketServer({ noServer: true }), sources = new Map(), external = [], models = [], emojiModels = [], results = [], deliveries = [], reads = [], errors = []
   const pixels = Buffer.from(Array.from({ length: 128 * 128 * 3 }, (_, index) => (index * 73 + Math.floor(index / 97) * 31) % 256))
@@ -146,14 +146,14 @@ async function fixture(t, { emoji = false } = {}) {
     connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: String(BOT) }],
     bindings: [GROUP, OTHER_GROUP].map(group => ({ connectionId: 'main', kind: 'group', conversationId: String(group), agentId: 'daily' })) })
   await writeFile(configFile, configText); await writeFile(bindingsFile, bindingsText)
-  const source = process.env.BL_CHAT_AGENT_SOURCE_TEST === '1'
+  const source = process.env.SHILOH_AGENT_SOURCE_TEST === '1'
   const entry = source ? ['--input-type=module', '--eval', `const {importBilibiliHost:load}=await import(${JSON.stringify(sourceLoader)});const {main}=await load('bootstrap/standaloneAgent.js');await main(process.argv.slice(1));`, '--']
     : [path.join(release, 'scripts/start-agent.mjs')]
   async function start() {
     peer = undefined
     const logStart = log.length
     child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, ...entry, '--config', configFile], { cwd: directory,
-      env: { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, LIFE_EMOJI_MODEL_KEY: KEY, LIFE_EMOJI_QQ_TOKEN: TOKEN,
+      env: { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, LIFE_EMOJI_MODEL_KEY: KEY, LIFE_EMOJI_QQ_TOKEN: TOKEN,
         LIFE_EMOJI_AUDIT_ORIGIN: `http://127.0.0.1:${port}`, LIFE_EMOJI_AUDIT_TRACE: '1' } })
     exited = once(child, 'exit'); for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { log += bytes })
     await waitFor(() => { if (child.exitCode !== null) assert.fail('CLI exited early: ' + log); return peer && log.slice(logStart).includes('已启动') }, 'CLI readiness')

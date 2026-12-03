@@ -3,7 +3,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const { parseAgentGroupLogCommand: parse } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/dice/domain/agentGroupLogCommand.js')).href)
 
 test('group-log start preserves bounded title data across legacy aliases, case and multiple spaces', () => {

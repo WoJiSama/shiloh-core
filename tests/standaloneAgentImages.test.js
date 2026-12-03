@@ -14,7 +14,7 @@ import { simulationAddressKey } from '../dist/backend/modules/simulation/infrast
 import { simulationBusyKey, simulationSessionKey } from '../dist/backend/modules/simulation/infrastructure/simSessionStore.js'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const entry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+const entry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
 const redisAvailable = spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII='
 const botId = 19000002, groupId = 310002, userId = 330029
@@ -48,7 +48,7 @@ function call(name, input) {
 async function exerciseImageHost(t, { receipt = 'sent', edit = false, candidates = false } = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), 'standalone-agent-images-'))
   const instance = `images-${edit ? 'edit' : 'generation'}-${receipt}${candidates ? '-candidates' : ''}`
-  const prefix = `bl-agent:${instance}:`
+  const prefix = `shiloh-agent:${instance}:`
   const socketPath = path.join(directory, 'redis.sock')
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' })
   const redisExit = once(redis, 'exit')
@@ -175,7 +175,7 @@ async function exerciseImageHost(t, { receipt = 'sent', edit = false, candidates
   const configFile = path.join(directory, 'agent-host.yaml')
   await writeFile(configFile, JSON.stringify(config))
   child = spawn(process.execPath, [entry, '--config', configFile], { cwd: directory,
-    env: { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_AGENT_IMAGES_MAIN_KEY: mainKey,
+    env: { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_AGENT_IMAGES_MAIN_KEY: mainKey,
       TEST_AGENT_IMAGES_PROVIDER_KEY: imageKey, TEST_AGENT_IMAGES_FALLBACK_KEY: imageFallbackKey, TEST_AGENT_IMAGES_ONEBOT_TOKEN: oneBotToken },
   })
   exited = once(child, 'exit')

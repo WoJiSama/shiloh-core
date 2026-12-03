@@ -3,7 +3,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const load = name => import(pathToFileURL(path.join(release, 'dist/backend', name)).href)
 const { createAgentPixivTools } = await load('modules/media/infrastructure/agentPixivTools.js')
 const { createAgentPixivSessionStore } = await load('modules/media/infrastructure/agentPixivSessionStore.js')

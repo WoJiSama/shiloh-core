@@ -30,7 +30,7 @@ export async function openAgentDouyinBrowserSession(guard: ReturnType<typeof dou
   if (!stat.isDirectory() || stat.isSymbolicLink() || stat.mode & 0o077) throw douyinFailure()
   const executablePath = process.env.PUPPETEER_EXECUTABLE_PATH
   const privilegedLauncher = process.platform === 'linux' && process.getuid?.() === 0 &&
-    !!executablePath && process.env.BL_AGENT_CHROMIUM_UID !== undefined
+    !!executablePath && process.env.SHILOH_AGENT_CHROMIUM_UID !== undefined
   const profile = privilegedLauncher ? undefined : path.join(directory, 'browser-profile')
   if (profile) await mkdir(profile, { mode: 0o700 })
   let pending: Promise<Browser> | undefined, closing: Promise<void> | undefined
@@ -60,7 +60,7 @@ export async function openAgentDouyinBrowserSession(guard: ReturnType<typeof dou
       args: ['--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-dev-shm-usage', '--no-first-run',
         '--disable-features=MediaRouter,OptimizationHints,DnsOverHttps', '--disable-quic',
         '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
-        ...(privilegedLauncher ? ['--bl-agent-douyin-profile'] : []),
+        ...(privilegedLauncher ? ['--shiloh-agent-douyin-profile'] : []),
         '--proxy-server=http://127.0.0.1:9', '--proxy-bypass-list=<-loopback>', '--host-resolver-rules=MAP * ~NOTFOUND'] })
     const browser = await guard.wait(pending)
     await guard.ensure()

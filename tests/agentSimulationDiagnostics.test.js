@@ -181,7 +181,7 @@ test('session read failures, invalid stored state and health findings produce di
   await h.runtime.describeGroup(GROUP)
   h.kv.set(sessionKey(GROUP), valid)
   h.kv.set(SIMULATION_KNOWN_GROUPS_KEY, JSON.stringify([GROUP]))
-  h.kv.set('bl-chat:commitment:faillog', JSON.stringify([{ id: 'private-task-id', intent: 'private-task-text', group_id: GROUP }]))
+  h.kv.set('shiloh:commitment:faillog', JSON.stringify([{ id: 'private-task-id', intent: 'private-task-text', group_id: GROUP }]))
   await h.runtime.sweepOnce()
   await waitFor(() => rows.some(row => row.code === 'commitment_terminal_failure'), 'health classification is written')
   await diagnostics.flush()

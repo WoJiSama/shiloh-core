@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const { validateAgentVideoCard } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/media/infrastructure/agentVideoCard.js')).href)
 const card = (overrides = {}) => ({ provider: 'bilibili', id: 'BV1xx411c7mD', title: '公开视频', author: '作者', durationSeconds: 60,
   pageUrl: 'https://www.bilibili.com/video/BV1xx411c7mD', ...overrides })

@@ -42,7 +42,7 @@ function watchedEnvironment(values, allowed) {
 test('omitted and empty text-trigger configuration preserve immutable strict defaults', async t => {
   const f = await fixture(t)
   for (const changes of [{}, { textTrigger: {} }]) {
-    const { env, reads } = watchedEnvironment({ MAIN_KEY: 'private-model-key' }, ['MAIN_KEY', 'BL_AGENT_REDIS_URL'])
+    const { env, reads } = watchedEnvironment({ MAIN_KEY: 'private-model-key' }, ['MAIN_KEY', 'SHILOH_AGENT_REDIS_URL'])
     const config = await f.read(changes, env), trigger = config.textTrigger
     assert.equal(trigger.mode, 'strict')
     assert.deepEqual(trigger.triggerPrefixes, [])
@@ -66,7 +66,7 @@ test('omitted and empty text-trigger configuration preserve immutable strict def
     for (const value of [trigger, trigger.triggerPrefixes, trigger.tracking, trigger.smart, trigger.smart.attentionDrift,
       trigger.smart.groupTalkValues, trigger.smart.talkValueRules, ...trigger.smart.talkValueRules]) assert.ok(Object.isFrozen(value))
     assert.equal(config.textTriggerModel, undefined)
-    assert.deepEqual(reads, ['MAIN_KEY', 'BL_AGENT_REDIS_URL'])
+    assert.deepEqual(reads, ['MAIN_KEY', 'SHILOH_AGENT_REDIS_URL'])
   }
   await assert.rejects(lstat(path.join(f.directory, 'untouched-data')), { code: 'ENOENT' })
 })
@@ -142,30 +142,30 @@ test('group talk-value overrides reject legacy naked groups, incomplete addresse
 test('an explicit side model resolves its declared key independently from main execution settings', async t => {
   const f = await fixture(t)
   const { env, reads } = watchedEnvironment({ MAIN_KEY: ' private-model-key ', TRIGGER_KEY: ' private-trigger-key ' },
-    ['MAIN_KEY', 'TRIGGER_KEY', 'BL_AGENT_REDIS_URL'])
+    ['MAIN_KEY', 'TRIGGER_KEY', 'SHILOH_AGENT_REDIS_URL'])
   const config = await f.read({ textTrigger: { mode: 'smart' }, textTriggerModel: { ...sideModel, name: ' compact-gate ' } }, env)
   assert.deepEqual(config.textTriggerModel, { apiUrl: sideModel.baseUrl, model: 'compact-gate', apiKey: 'private-trigger-key', apiKeyEnv: 'TRIGGER_KEY' })
   assert.deepEqual(config.execution.chatAiConfig, { chatApiUrl: 'https://main.example/v1', chatApiModel: 'main-model', chatApiKey: 'private-model-key' })
   assert.deepEqual(config.execution.toolsAiConfig, { toolsAiUrl: 'https://main.example/v1', toolsAiModel: 'main-model', toolsAiApikey: 'private-model-key' })
-  assert.deepEqual(reads, ['MAIN_KEY', 'TRIGGER_KEY', 'BL_AGENT_REDIS_URL'])
+  assert.deepEqual(reads, ['MAIN_KEY', 'TRIGGER_KEY', 'SHILOH_AGENT_REDIS_URL'])
 })
 
 test('declared side-model credentials are required for startup while credential-free inspection performs no storage writes', async t => {
   const f = await fixture(t)
   await assert.rejects(f.read({ textTriggerModel: sideModel }), /TRIGGER_KEY/u)
   await assert.rejects(f.read({ textTriggerModel: sideModel }, { MAIN_KEY: 'main', TRIGGER_KEY: '  ' }), /TRIGGER_KEY/u)
-  const { env, reads } = watchedEnvironment({}, ['MAIN_KEY', 'TRIGGER_KEY', 'BL_AGENT_REDIS_URL'])
+  const { env, reads } = watchedEnvironment({}, ['MAIN_KEY', 'TRIGGER_KEY', 'SHILOH_AGENT_REDIS_URL'])
   const config = await f.read({ textTrigger: { mode: 'smart' }, textTriggerModel: sideModel }, env, { requireCredentials: false })
   assert.equal(config.textTriggerModel.apiKey, '')
   assert.equal(config.execution.chatAiConfig.chatApiKey, '')
-  assert.deepEqual(reads, ['MAIN_KEY', 'TRIGGER_KEY', 'BL_AGENT_REDIS_URL'])
+  assert.deepEqual(reads, ['MAIN_KEY', 'TRIGGER_KEY', 'SHILOH_AGENT_REDIS_URL'])
   await assert.rejects(lstat(path.join(f.directory, 'untouched-data')), { code: 'ENOENT' })
 })
 
 test('strict and smart direct text-group configuration remain available without a side model or empty-key lookup', async t => {
   const f = await fixture(t)
   for (const mode of ['strict', 'smart']) {
-    const { env, reads } = watchedEnvironment({ MAIN_KEY: 'private-model-key' }, ['MAIN_KEY', 'BL_AGENT_REDIS_URL'])
+    const { env, reads } = watchedEnvironment({ MAIN_KEY: 'private-model-key' }, ['MAIN_KEY', 'SHILOH_AGENT_REDIS_URL'])
     const config = await f.read({ textTrigger: { mode, triggerPrefixes: ['小白'] },
       textGroups: [{ connectionId: 'main', conversationId: target.id }] }, env)
     assert.equal(config.textTrigger.mode, mode)
@@ -174,7 +174,7 @@ test('strict and smart direct text-group configuration remain available without 
     assert.deepEqual(config.migratedGroupToolNames(target), [])
     assert.ok(config.resolvePersona(target)?.binding)
     assert.equal(config.checkBindings().get('main').simulationGroups, 1)
-    assert.deepEqual(reads, ['MAIN_KEY', 'BL_AGENT_REDIS_URL'])
+    assert.deepEqual(reads, ['MAIN_KEY', 'SHILOH_AGENT_REDIS_URL'])
     assert.equal(reads.includes(''), false)
   }
 })

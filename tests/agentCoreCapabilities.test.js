@@ -8,7 +8,7 @@ import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js
 
 const logger = { info() {}, warn() {}, error() {} }
 const seed = { id: 'shiloh', name: '希洛', identity: '对自己的工程感兴趣。' }
-const personalKey = 'bl-chat:agent-personal:v1:shiloh'
+const personalKey = 'shiloh:agent-personal:v1:shiloh'
 const start = Date.UTC(2026, 10, 22, 8)
 const card = { title: '调查 B 站搬运卡面', task: '核对简介是在哪个步骤被渲染成图片的，给出代码依据。', mode: 'investigate' }
 const proof = { messageId: '870010001', authorId: '984220099', at: start }

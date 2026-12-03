@@ -8,15 +8,15 @@ import { importBilibiliHost } from './helpers/bilibiliQualitySource.mjs'
 
 // Exercise the actual host composition with isolated service boundaries. Provider,
 // vault and bridge behavior are covered by their own real resource tests.
-const key = Symbol.for('bl-chat-test.bilibili-quality-startup')
-const state = 'globalThis[Symbol.for("bl-chat-test.bilibili-quality-startup")]'
+const key = Symbol.for('shiloh-test.bilibili-quality-startup')
+const state = 'globalThis[Symbol.for("shiloh-test.bilibili-quality-startup")]'
 registerHooks({ load(url, context, next) {
   if (/\/(?:src|dist\/backend)\/core\/index\.(?:ts|js)$/u.test(url)) return { format: 'module', shortCircuit: true,
     source: `export { createLinuxSystemdAgentDiceScriptRunner } from '../modules/dice/infrastructure/agentDiceScriptProcess.js'
       export function createAgentRuntime(options) { const g = ${state}; g.core = options; g.events.push('core_create'); return {
       async start() { g.events.push('core_start'); g.onStart(options); process.emit('SIGTERM') }, async stop() { g.events.push('core_stop') } } }` }
   if (/\/modules\/runtime\/infrastructure\/agentRedis\.(?:ts|js)$/u.test(url)) return { format: 'module', shortCircuit: true,
-    source: `export function agentRedisPrefix(instance) { return 'bl-agent:' + instance + ':' }
+    source: `export function agentRedisPrefix(instance) { return 'shiloh-agent:' + instance + ':' }
       export async function connectAgentRedis() { const g = ${state}; g.events.push('redis_check'); return { async ping() { return 'PONG' }, async close() { g.events.push('redis_check_close') } } }
       export async function openAgentRedis() { const g = ${state}; g.events.push('redis_open'); return { storage: { async get() { throw Error('startup cannot read state') }, async getMany(keys) { return keys.map(() => null) }, async eval() { throw Error('startup cannot write state') } }, isCurrent: () => true, async close() { g.events.push('redis_close') } } }` }
   const result = next(url, context)

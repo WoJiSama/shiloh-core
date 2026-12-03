@@ -149,8 +149,8 @@ export function createAgentGroupModeration(ports: Ports) {
 
   async function perform(binding: AgentBindingSnapshot, source: IncomingMessage, action: Disposition, guard: Guard, effect?: Effect) {
     const group = binding.target, sourceId = source.messageId!
-    const receiptKey = 'bl-chat:moderation-receipt:v1:' + hash([agentBindingIdentity(binding), sourceId, action])
-    const muteKey = 'bl-chat:moderation-mute:v1:' + hash([agentBindingIdentity(binding), source.sender.id])
+    const receiptKey = 'shiloh:moderation-receipt:v1:' + hash([agentBindingIdentity(binding), sourceId, action])
+    const muteKey = 'shiloh:moderation-mute:v1:' + hash([agentBindingIdentity(binding), source.sender.id])
     const receipt = (state: string) => JSON.stringify({ state, at: now(), action, source: sourceId })
     if (await ports.redis.set(receiptKey, receipt('pending'), { NX: true, EX: receiptSeconds }) !== 'OK') return false
     let outcome: InteractionReceipt = { state: 'failed', code: 'moderation_source_changed' }
@@ -241,7 +241,7 @@ export function createAgentGroupModeration(ports: Ports) {
     if (await ports.canModerate(source, guard) !== true || !isCurrent()) return
     const level = config && (config.inspectLowLevelOnly || floodCandidate) ? await ports.memberLevel?.(source, guard) : undefined
     if (config?.inspectLowLevelOnly && level !== undefined && level > config.minActiveLevel) return
-    const muteKey = 'bl-chat:moderation-mute:v1:' + hash([agentBindingIdentity(binding), source.sender.id])
+    const muteKey = 'shiloh:moderation-mute:v1:' + hash([agentBindingIdentity(binding), source.sender.id])
     const mayUnmute = quoted && !!await ports.redis.get(muteKey)
     const fold = !quoted && shouldFold(source, policy)
     let result: ModerationResult | undefined

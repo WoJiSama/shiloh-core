@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs'), preload = fileURLToPath(new URL('./helpers/videoSearchPreload.mjs', import.meta.url))
 const { simulationAddressKey } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/simulation/infrastructure/simulationAddress.js')).href)
 const { simulationBusyKey, simulationSessionKey } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/simulation/infrastructure/simSessionStore.js')).href)
@@ -25,7 +25,7 @@ async function redisText(reader, prefix) { const result = []; for (const key of 
 async function fixture(t, enabled, { holdSearch = false } = {}) {
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0, 'video search CLI requires real Redis')
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-video-search-cli-')), dataDir = path.join(directory, 'data'), socketPath = path.join(directory, 'redis.sock')
-  const instance = 'video-search-cli-' + (enabled ? 'on' : 'off'), prefix = `bl-agent:${instance}:`
+  const instance = 'video-search-cli-' + (enabled ? 'on' : 'off'), prefix = `shiloh-agent:${instance}:`
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' }), redisExit = once(redis, 'exit')
   const sockets = new WebSocketServer({ noServer: true }), external = [], sources = new Map(), lookups = [], deliveries = [], models = [], toolResults = [], errors = []
   let child, exited, reader, websocket, log = '', phase = 'check', epoch = 0, turn, finished = false, configCurrent = true, cancelledSearches = 0
@@ -97,7 +97,7 @@ async function fixture(t, enabled, { holdSearch = false } = {}) {
     memorySystem: { enabled: false }, midtermMemory: { enabled: false }, episodicMemory: { enabled: false }, groupMemory: { enabled: false }, simulation: { wake: { batchWindowMs: 1000, proactiveProbability: 0, probability: 0 }, rhythm: { enabled: false }, reflection: { enabled: false }, turn: { minSendGapMs: 0 } } })
   const bindingsText = JSON.stringify({ version: 1, agents: [{ id: 'daily', personaId: 'default' }], connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: String(BOT) }], bindings: [GROUP, UNKNOWN_GROUP].map(group => ({ connectionId: 'main', kind: 'group', conversationId: String(group), agentId: 'daily' })) })
   await writeFile(configFile, configText); await writeFile(bindingsFile, bindingsText)
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, VIDEO_SEARCH_MODEL_KEY: KEY, VIDEO_SEARCH_QQ_TOKEN: TOKEN, VIDEO_SEARCH_AUDIT_URL: `http://127.0.0.1:${port}/audit` }
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, VIDEO_SEARCH_MODEL_KEY: KEY, VIDEO_SEARCH_QQ_TOKEN: TOKEN, VIDEO_SEARCH_AUDIT_URL: `http://127.0.0.1:${port}/audit` }
   const launch = check => { child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, entry, '--config', configFile, ...(check ? ['--check'] : [])], { cwd: directory, env }); exited = once(child, 'exit'); for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { log += bytes }) }
   const drained = async () => { const scope = scopeFor(turn?.group ?? GROUP), state = JSON.parse(await reader.get(prefix + simulationSessionKey(scope)) || 'null'); return state?.lastWakeAt && !state.queuedIngressWake && !await reader.exists(prefix + simulationBusyKey(scope)) }
   const ingress = next => { epoch++; turn = next; finished = false; const source = { post_type: 'message', message_type: 'group', sub_type: 'normal', self_id: BOT, group_id: next.group ?? GROUP, user_id: USER, sender: { user_id: USER, nickname: '视频搜索验收员' }, message_id: 98100 + epoch, time: Math.floor(Date.now() / 1000), message: [{ type: 'at', data: { qq: String(BOT) } }, { type: 'text', data: { text: next.text } }], raw_message: next.text }; sources.set(String(source.message_id), source); websocket.send(JSON.stringify(source)); return source }

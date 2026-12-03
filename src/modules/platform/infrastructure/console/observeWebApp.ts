@@ -4,9 +4,9 @@ import { resolveTurnTraceArchiveDir } from "../../../conversation/infrastructure
 import { readCachedGroupNames, collectBotGroupNames, mergeGroupNames } from "../groupNames.js"
 
 // 运行观测页：聚合 TurnTrace NDJSON 归档，回答"bot 今天干了什么、哪里不对劲"。
-// 挂在 /bl-chat/observe，与命令管理页共用同一份令牌。
+// 挂在 /shiloh/observe，与命令管理页共用同一份令牌。
 
-const MOUNT_PATH = "/bl-chat/observe"
+const MOUNT_PATH = "/shiloh/observe"
 interface Request {path:string;query?:Record<string,unknown>;headers?:Record<string,unknown>}
 interface Response {set(name:string,value:string):Response;type(value:string):Response;send(value:unknown):unknown;status(code:number):Response;json(value:unknown):unknown}
 interface App {use(path:string,handler:(req:Request,res:Response,next:()=>void)=>unknown):unknown}
@@ -297,7 +297,7 @@ function buildPageHtml(observeToken = "") {
 <body>
 <header>
   <h1>📈 运行观测</h1>
-  <a href="/bl-chat/commands/">← 命令管理</a>
+  <a href="/shiloh/commands/">← 命令管理</a>
   <span class="spacer"></span>
   <button id="reload">刷新</button>
 </header>

@@ -19,7 +19,7 @@ export interface HealthCheckInput {
   styleMemory?: { aiSummary?: { autoFailureCount?: number; lastAutoAt?: string; lastAutoFailureAt?: string } } | null
   /** 表达学习近期错误（从日志或状态提取） */
   expressionErrors?: number | null
-  /** 承诺账本终态失败日志（读 bl-chat:commitment:faillog，失约明说消息可能也没送达） */
+  /** 承诺账本终态失败日志（读 shiloh:commitment:faillog，失约明说消息可能也没送达） */
   commitmentFailures?: { id?: string; intent?: string; group_id?: string; reason?: string; at?: number }[] | null
 }
 

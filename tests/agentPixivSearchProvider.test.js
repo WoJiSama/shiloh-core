@@ -3,7 +3,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath,pathToFileURL } from 'node:url'
-const repo=fileURLToPath(new URL('../',import.meta.url)),release=path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR||repo),at=file=>import(pathToFileURL(path.join(release,`dist/backend/modules/media/infrastructure/${file}.js`)).href)
+const repo=fileURLToPath(new URL('../',import.meta.url)),release=path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR||repo),at=file=>import(pathToFileURL(path.join(release,`dist/backend/modules/media/infrastructure/${file}.js`)).href)
 const {createAgentPixivSearchProvider}=await at('agentPixivSearchProvider')
 const BASE=123456700,USER='987654321',COOKIE='PIXIV_SEARCH_SESSION_12345',MiB=1024*1024
 const scope=overrides=>({signal:new AbortController().signal,isCurrent:()=>true,...overrides}),thumb=id=>`https://i.pximg.net/c/250x250_80_a2/img-master/img/2026/11/16/${id}_p0_square1200.jpg`

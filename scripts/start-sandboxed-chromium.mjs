@@ -6,7 +6,7 @@ import path from 'node:path'
 // Existing root-owned Core installations can drop only the browser identity.
 // execve preserves the browser PID, pipes and Puppeteer's process cleanup.
 const fail = () => { throw new Error('chromium-launch-refused') }
-const douyinProfileFlag = '--bl-agent-douyin-profile'
+const douyinProfileFlag = '--shiloh-agent-douyin-profile'
 function identity(value) {
   if (typeof value !== 'string' || !/^[1-9][0-9]{0,9}$/u.test(value)) fail()
   const result = Number(value)
@@ -22,8 +22,8 @@ function same(left, right) { return left.dev === right.dev && left.ino === right
 
 try {
   if (process.platform !== 'linux' || process.getuid?.() !== 0 || typeof process.execve !== 'function') fail()
-  const uid = identity(process.env.BL_AGENT_CHROMIUM_UID), gid = identity(process.env.BL_AGENT_CHROMIUM_GID)
-  const executable = process.env.BL_AGENT_CHROMIUM_EXECUTABLE, home = process.env.BL_AGENT_CHROMIUM_HOME
+  const uid = identity(process.env.SHILOH_AGENT_CHROMIUM_UID), gid = identity(process.env.SHILOH_AGENT_CHROMIUM_GID)
+  const executable = process.env.SHILOH_AGENT_CHROMIUM_EXECUTABLE, home = process.env.SHILOH_AGENT_CHROMIUM_HOME
   if (typeof executable !== 'string' || !path.isAbsolute(executable) || path.resolve(executable) !== executable ||
       typeof home !== 'string' || !path.isAbsolute(home) || path.resolve(home) !== home || process.env.PUPPETEER_DANGEROUS_NO_SANDBOX === 'true') fail()
   const binary = fs.statSync(executable)

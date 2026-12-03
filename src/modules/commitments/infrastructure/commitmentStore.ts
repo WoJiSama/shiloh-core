@@ -11,7 +11,7 @@ import {cleanupExpected,createSubjectMemoryCleanup} from '../../memory/infrastru
 import {createAgentTaskClaim,hasLiveTaskClaim} from '../../runtime/infrastructure/agentTaskScheduler.js'
 import {isOneTimeGroupReminder} from '../domain/commitments.js'
 
-const REDIS_KEY_PREFIX='bl-chat:commitment:'
+const REDIS_KEY_PREFIX='shiloh:commitment:'
 export const COMMITMENT_PENDING_KEY=`${REDIS_KEY_PREFIX}pending:list`
 const FAILLOG_KEY=`${REDIS_KEY_PREFIX}faillog`
 const FAILLOG_LIMIT=20

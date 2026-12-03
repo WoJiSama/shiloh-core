@@ -4,7 +4,7 @@ import path from 'node:path'
 import test from 'node:test'
 import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath,pathToFileURL} from 'node:url'
-const repo=fileURLToPath(new URL('../',import.meta.url)),release=path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR||repo)
+const repo=fileURLToPath(new URL('../',import.meta.url)),release=path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR||repo)
 const {createAgentVideoAnalysisTool,validateAgentBigmodelUploadUrl,validateAgentVideoUploadHosts}=await import(pathToFileURL(path.join(release,'dist/backend/modules/media/infrastructure/agentVideoAnalysis.js')).href)
 const KEY='VIDEO_PROVIDER_PRIVATE_KEY_12345',SECRET='OTHER_HOST_CREDENTIAL_12345',UPLOAD='https://www.bigmodel.cn/api/biz/file/uploadTemporaryImage',TEMP='https://www.bigmodel.cn/temporary/video-fixture.mp4'
 const mp4=()=>{const bytes=Buffer.alloc(24);bytes.writeUInt32BE(24);bytes.write('ftyp',4);bytes.write('isom',8);bytes.write('isom',16);bytes.write('mp42',20);return bytes},video=()=>({mime:'video/mp4',base64:mp4().toString('base64')})

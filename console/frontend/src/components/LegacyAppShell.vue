@@ -133,7 +133,7 @@ watch(
   () => route.fullPath,
   () => {
     menuOpen.value = false
-    document.title = `${route.path.startsWith('/bot/') ? '机器人详情' : active.value?.label || '控制台'} · bl-chat`
+    document.title = `${route.path.startsWith('/bot/') ? '机器人详情' : active.value?.label || '控制台'} · Shiloh`
   },
   { immediate: true }
 )
@@ -148,7 +148,7 @@ onBeforeUnmount(() => {
     <aside class="desktop-sidebar">
       <RouterLink to="/" class="brand"
         ><span class="brand-mark"><MessagesSquare :size="21" /></span
-        ><span>bl-chat<small>控制台</small></span></RouterLink
+        ><span>Shiloh<small>控制台</small></span></RouterLink
       >
       <nav class="navigation" aria-label="主导航">
         <section v-for="group in navigation" :key="group.label">
@@ -232,7 +232,7 @@ onBeforeUnmount(() => {
       </main>
     </div>
     <NDrawer v-model:show="menuOpen" placement="left" :width="260"
-      ><NDrawerContent title="bl-chat 控制台" closable
+      ><NDrawerContent title="Shiloh 控制台" closable
         ><nav class="navigation" aria-label="移动主导航">
           <section v-for="group in navigation" :key="group.label">
             <div class="nav-section">{{ group.label }}</div>

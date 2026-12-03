@@ -15,8 +15,8 @@ import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js
 
 // Source mode checks coordinated port changes without mutating shared dist.
 // Release verification always imports the installed package's built modules.
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
-const sourceMode = process.env.BL_CHAT_AGENT_SOURCE_TEST === '1', sourceUrls = new Map()
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
+const sourceMode = process.env.SHILOH_AGENT_SOURCE_TEST === '1', sourceUrls = new Map()
 const ts = sourceMode ? (await import('typescript')).default : undefined
 const fresh = new Set(['agentRuntime', 'agentTools', 'simulationRuntime', 'groupTextTools', 'textConversation'])
 function sourceUrl(relative) {

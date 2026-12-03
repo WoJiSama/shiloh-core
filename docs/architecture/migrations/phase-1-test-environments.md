@@ -5,7 +5,7 @@
 ## 运行环境
 
 - 本机已记录 Node `v24.14.1`。
-- 2026-10-13 经 SSH 只读查询，线上 Node `v24.16.0`。`trss-yunzai` 与 `bl-console` 均使用 `/usr/bin/node`，分别执行宿主 `app.js start` 和插件 `console/server.js`。
+- 2026-10-13 经 SSH 只读查询，线上 Node `v24.16.0`。`trss-yunzai` 与 `shiloh-console` 均使用 `/usr/bin/node`，分别执行宿主 `app.js start` 和插件 `console/server.js`。
 - 当前 standalone 脚本默认同步到同一 `/opt/trss-yunzai` 宿主；其他 standalone 安装的 Node 版本没有核验，应遵守本仓 engines/CI 声明的范围。
 - 线上 Yunzai 配置 `PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium`；这不等于本地截图测试已通过。
 - 本次只读查询，没有部署或重启。

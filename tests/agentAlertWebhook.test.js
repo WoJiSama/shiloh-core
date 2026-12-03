@@ -187,7 +187,7 @@ test('distinct alert overflow remains visible and graceful shutdown drains bound
 
 test('invalid destinations reject with a safe message', () => {
   for (const url of ['https://user:PRIVATE@example.test', 'ftp://PRIVATE', 'http://PRIVATE.example.test', 'https://example.test/#PRIVATE']) {
-    assert.throws(() => parseAgentAlertWebhookUrl(url), error => /BL_AGENT_ALERT_WEBHOOK_URL/.test(error.message) && !error.message.includes('PRIVATE'))
+    assert.throws(() => parseAgentAlertWebhookUrl(url), error => /SHILOH_AGENT_ALERT_WEBHOOK_URL/.test(error.message) && !error.message.includes('PRIVATE'))
   }
 })
 
@@ -336,9 +336,9 @@ test('standalone startup sends a configuration error before Redis opens, and che
   const { requests, url } = await receiver(t)
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-alert-startup-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
-  const previous = process.env.BL_AGENT_ALERT_WEBHOOK_URL
-  process.env.BL_AGENT_ALERT_WEBHOOK_URL = url.href
-  t.after(() => { if (previous === undefined) delete process.env.BL_AGENT_ALERT_WEBHOOK_URL; else process.env.BL_AGENT_ALERT_WEBHOOK_URL = previous })
+  const previous = process.env.SHILOH_AGENT_ALERT_WEBHOOK_URL
+  process.env.SHILOH_AGENT_ALERT_WEBHOOK_URL = url.href
+  t.after(() => { if (previous === undefined) delete process.env.SHILOH_AGENT_ALERT_WEBHOOK_URL; else process.env.SHILOH_AGENT_ALERT_WEBHOOK_URL = previous })
   const { main } = await load('bootstrap/standaloneAgent.js')
   const args = ['--config', path.join(directory, 'PRIVATE_MISSING_CONFIGURATION.yaml')]
   await assert.rejects(main(args))

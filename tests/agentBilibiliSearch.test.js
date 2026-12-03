@@ -6,8 +6,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 // Verify built/installed code by default; opt into isolated source validation
 // without touching the shared build output while this batch is in progress.
-const root = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || root), urls = new Map()
-const ts = process.env.BL_CHAT_AGENT_SOURCE_TEST === '1' ? (await import('typescript')).default : undefined
+const root = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || root), urls = new Map()
+const ts = process.env.SHILOH_AGENT_SOURCE_TEST === '1' ? (await import('typescript')).default : undefined
 function sourceUrl(relative) {
   if (!ts) return pathToFileURL(path.join(release, relative.replace(/^src\//u, 'dist/backend/').replace(/\.ts$/u, '.js'))).href
   if (urls.has(relative)) return urls.get(relative)

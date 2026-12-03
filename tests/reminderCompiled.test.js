@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createReminderRuntime} from '../dist/backend/modules/qqTools/infrastructure/ReminderTool.js'
-const prefix='bl-chat:reminder:'
+const prefix='shiloh:reminder:'
 function setup(send=async()=>({message_id:'1'})){
  const data=new Map(),calls=[],logger={warn(){},error(){},info(){},debug(){}}
  const redis={get:async k=>data.get(k)||null,set:async(k,v,opts)=>{if(opts?.NX&&data.has(k))return null;data.set(k,v);return 'OK'},del:async k=>data.delete(k),eval:async(_s,{keys,arguments:args})=>{if(data.get(keys[0])===args[0])data.delete(keys[0])}}

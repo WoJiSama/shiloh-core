@@ -387,7 +387,7 @@ function personalState(value: unknown): PersonalState {
 export function createAgentPersonalRuntime(ports: PersonalPorts) {
   const now = ports.now ?? Date.now
   const stores = new Map(ports.seeds.map(seed => [seed.id, createScopedStateStore({
-    redis: ports.redis, key: 'bl-chat:agent-personal:v1:' + encodeURIComponent(seed.id), validate: personalState,
+    redis: ports.redis, key: 'shiloh:agent-personal:v1:' + encodeURIComponent(seed.id), validate: personalState,
     empty: () => personalState({
       profiles: [{ revision: 0, changedAt: 0, name: seed.name, aliases: [], introduction: '', identity: seed.identity || '你的初始身份来自绑定的人设。', reason: '初始人设' }],
       goals: [], receipts: [], tools: [], nextReviewAt: 0, nextWorkAt: 0, lastWorkAt: 0,

@@ -12,7 +12,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {createClient} from '@redis/client'
 import {commitmentRedis} from './helpers/commitmentRedis.js'
 
-const root=fileURLToPath(new URL('../',import.meta.url)),source=process.env.BL_CHAT_AGENT_SOURCE_TEST==='1'
+const root=fileURLToPath(new URL('../',import.meta.url)),source=process.env.SHILOH_AGENT_SOURCE_TEST==='1'
 if(source){
   const ts=(await import('typescript')).default,sourceRoot=pathToFileURL(path.join(root,'src')+path.sep).href
   registerHooks({
@@ -26,7 +26,7 @@ if(source){
     },
   })
 }
-const host=relative=>import(pathToFileURL(path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR||root,source?'src':'dist/backend',relative.replace(/\.js$/u,source?'.ts':'.js'))).href)
+const host=relative=>import(pathToFileURL(path.join(process.env.SHILOH_AGENT_RELEASE_DIR||root,source?'src':'dist/backend',relative.replace(/\.js$/u,source?'.ts':'.js'))).href)
 const {createAgentDeferredActionRuntime,createAgentDeferredReminderSender}=await host('modules/runtime/infrastructure/agentDeferredActionRuntime.js')
 const {createAgentDeferredActionExecutor,createAgentDeferredToolDefinition,createAgentDeferredMcpDefinition}=await host('modules/tools/infrastructure/agentDeferredActionExecutor.js')
 const {createAgentDeferredActionPolicy}=await host('modules/tools/infrastructure/agentDeferredActionPolicy.js')

@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs'), preload = fileURLToPath(new URL('./helpers/torrentPreload.mjs', import.meta.url))
 const botId = 19000941, userId = 330941, groupId = 319401, modelKey = 'torrent-cli-model-private-key', qqToken = 'torrent-cli-onebot-private-token'
 const payload = Buffer.from('Synthetic aria2 payload for CLI acceptance. This is not a real peer download.\n'.repeat(64))
@@ -56,7 +56,7 @@ test('actual CLI checks without torrent effects, then uses fixed metadata, synth
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' }), redisExit = once(redis, 'exit')
   const sockets = new WebSocketServer({ noServer: true }), requests = [], metadataRequests = [], commands = [], uploads = [], groupReplies = [], errors = []
   let child, exited, reader, websocket, log = '', modelRequests = 0, messageSequence = 94200, nativeUrl
-  const instance = 'torrent-cli', prefix = `bl-agent:${instance}:`, now = Math.floor(Date.now() / 1000)
+  const instance = 'torrent-cli', prefix = `shiloh-agent:${instance}:`, now = Math.floor(Date.now() / 1000)
   const source = { post_type: 'message', message_type: 'group', self_id: botId, group_id: groupId, user_id: userId,
     sender: { user_id: userId, nickname: '磁链合成验收员' }, message_id: 94101, time: now,
     message: [{ type: 'text', data: { text: magnet } }], raw_message: magnet }
@@ -132,7 +132,7 @@ test('actual CLI checks without torrent effects, then uses fixed metadata, synth
   const bindingsText = JSON.stringify({ version: 1, agents: [{ id: 'daily', personaId: 'default' }], connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: String(botId) }],
     bindings: [{ connectionId: 'main', kind: 'group', conversationId: String(groupId), agentId: 'daily' }] })
   await writeFile(configFile, configText); await writeFile(path.join(directory, 'agent-bindings.yaml'), bindingsText)
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, TORRENT_MODEL_KEY: modelKey, TORRENT_QQ_TOKEN: qqToken,
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, TORRENT_MODEL_KEY: modelKey, TORRENT_QQ_TOKEN: qqToken,
     TORRENT_CLI_AUDIT_URL: `http://127.0.0.1:${apiPort}/audit`, TORRENT_CLI_PAYLOAD_BASE64: payload.toString('base64') }
   const launch = check => {
     child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, entry, '--config', configFile, ...(check ? ['--check'] : [])], { cwd: directory, env })

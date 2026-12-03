@@ -4,7 +4,7 @@ import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { importBilibiliHost } from './helpers/bilibiliQualitySource.mjs'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const load = name => import(pathToFileURL(path.join(release, 'dist/backend', name)).href)
 const { createAgentVideoSearchTools } = await importBilibiliHost('modules/media/infrastructure/agentVideoSearchTools.js')
 const { createAgentVideoSearchStore } = await importBilibiliHost('modules/media/infrastructure/agentVideoSearchStore.js')

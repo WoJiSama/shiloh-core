@@ -14,7 +14,7 @@ import { simulationAddressKey } from '../dist/backend/modules/simulation/infrast
 import { simulationBusyKey, simulationSessionKey } from '../dist/backend/modules/simulation/infrastructure/simSessionStore.js'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const entry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+const entry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
 const botId = 19000171, userId = 330171, groupId = 311701
 const mainKey = 'excel-fixture-model-key', oneBotToken = 'excel-fixture-onebot-key'
 const fileId = 'EXCEL-PLATFORM-REFERENCE-DO-NOT-DISCLOSE'
@@ -32,7 +32,7 @@ for (const mode of ['recent', 'repository']) test(`actual CLI Excel ${mode}: tru
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0, 'this acceptance needs real Redis')
   const directory = await mkdtemp(path.join(tmpdir(), `agent-excel-${mode}-`))
   const socketPath = path.join(directory, 'redis.sock')
-  const instance = `excel-${mode}`, prefix = `bl-agent:${instance}:`
+  const instance = `excel-${mode}`, prefix = `shiloh-agent:${instance}:`
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' })
   const redisExit = once(redis, 'exit')
   const sockets = new WebSocketServer({ noServer: true })
@@ -115,7 +115,7 @@ for (const mode of ['recent', 'repository']) test(`actual CLI Excel ${mode}: tru
   const configFile = path.join(directory, 'agent-host.yaml')
   await writeFile(configFile, JSON.stringify({ version: 1, instance, model: { baseUrl: `http://127.0.0.1:${port}/main/v1`, name: 'excel-fixture-model', apiKeyEnv: 'EXCEL_MODEL_KEY' }, tools: { excel: { enabled: true } }, memorySystem: { enabled: false }, midtermMemory: { enabled: false }, episodicMemory: { enabled: false }, groupMemory: { enabled: false },
     connections: [{ id: 'qq-excel', url: `ws://127.0.0.1:${port}/onebot`, accessTokenEnv: 'EXCEL_ONEBOT_KEY' }], simulation: { wake: { batchWindowMs: 1000, proactiveProbability: 0, probability: 0 }, rhythm: { enabled: false }, reflection: { enabled: false }, turn: { minSendGapMs: 0 } } }))
-  child = spawn(process.execPath, ['--import', preload, entry, '--config', configFile], { cwd: directory, env: { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, EXCEL_MODEL_KEY: mainKey, EXCEL_ONEBOT_KEY: oneBotToken } })
+  child = spawn(process.execPath, ['--import', preload, entry, '--config', configFile], { cwd: directory, env: { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, EXCEL_MODEL_KEY: mainKey, EXCEL_ONEBOT_KEY: oneBotToken } })
   exited = once(child, 'exit'); for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { log += bytes })
   await waitFor(() => log.includes('已启动'), 'CLI readiness')
   if (mode === 'recent') {

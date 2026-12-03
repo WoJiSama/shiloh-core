@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs'), preload = fileURLToPath(new URL('./helpers/bilibiliQualityPreload.mjs', import.meta.url))
 const BOT = 19000317, MASTER = 330317, GROUP = 310317, BV = 'BV1H7Gq6zEiC'
 const MODEL_KEY = 'BILIBILI_HQ_MODEL_PRIVATE_123456', QQ_TOKEN = 'BILIBILI_HQ_QQ_PRIVATE_123456', QR_KEY = 'BILIBILI_HQ_QR_PRIVATE_123456789012345'
@@ -43,7 +43,7 @@ async function redisText(reader, prefix) {
 async function fixture(t, { qrUnknown = false, mediaUnknown = false, holdQr = false, privateSource = false } = {}) {
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0, 'Bilibili HQ CLI requires real Redis')
   const directory = await realpath(await mkdtemp(path.join(tmpdir(), 'bilibili-hq-cli-'))), dataDir = path.join(directory, 'data'), socketPath = path.join(directory, 'redis.sock')
-  const instance = 'bilibili-hq-cli', prefix = `bl-agent:${instance}:`, sources = new Map(), external = [], actions = [], forwards = [], resources = [], modelBodies = [], errors = [], qrImages = []
+  const instance = 'bilibili-hq-cli', prefix = `shiloh-agent:${instance}:`, sources = new Map(), external = [], actions = [], forwards = [], resources = [], modelBodies = [], errors = [], qrImages = []
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' }), redisExit = once(redis, 'exit')
   const sockets = new WebSocketServer({ noServer: true })
   let child, exited, reader, websocket, log = '', phase = 'check', epoch = 0, qrConfirmed = false, groupConfirmed = false, polls = 0, releaseQr
@@ -132,7 +132,7 @@ async function fixture(t, { qrUnknown = false, mediaUnknown = false, holdQr = fa
     simulation: { wake: { batchWindowMs: 1000, proactiveProbability: 0, probability: 0 }, rhythm: { enabled: false }, reflection: { enabled: false }, turn: { minSendGapMs: 0 } } })
   const bindingsText = JSON.stringify({ version: 1, agents: [{ id: 'daily', personaId: 'default' }], connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: String(BOT) }], bindings: [{ connectionId: 'main', kind: privateSource ? 'private' : 'group', conversationId: String(privateSource ? MASTER : GROUP), agentId: 'daily' }] })
   await writeFile(configFile, configText); await writeFile(bindingsFile, bindingsText)
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, BILIBILI_QUALITY_MODEL_KEY: MODEL_KEY, BILIBILI_QUALITY_QQ_TOKEN: QQ_TOKEN, BILIBILI_QUALITY_AUDIT_URL: `http://127.0.0.1:${port}/bilibili-audit` }
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, BILIBILI_QUALITY_MODEL_KEY: MODEL_KEY, BILIBILI_QUALITY_QQ_TOKEN: QQ_TOKEN, BILIBILI_QUALITY_AUDIT_URL: `http://127.0.0.1:${port}/bilibili-audit` }
   const launch = check => { child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, entry, '--config', configFile, ...(check ? ['--check'] : [])], { cwd: directory, env }); exited = once(child, 'exit'); for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { log += bytes }) }
   const records = async () => Promise.all((await reader.keys(prefix + 'agent:bilibili-quality:v1:command:*')).map(async key => JSON.parse(await reader.get(key))))
   const ingress = (text, sender = MASTER) => { epoch++; const source = { post_type: 'message', message_type: privateSource ? 'private' : 'group', sub_type: privateSource ? 'friend' : 'normal', self_id: BOT,

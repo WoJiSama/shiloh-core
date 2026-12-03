@@ -6,11 +6,11 @@
 
 - 已上线提交：`d398a4a2633e558cddf61917e5aa9c8091970fb1`，提交说明 `deploy: interaction context replay improvements`。
 - 服务器插件路径：`/opt/trss-yunzai/plugins/shiloh-plugin`。
-- 部署隔离工作区：`/tmp/bl-chat-plugin-deploy-20261014-a`。原工作区既有脏改动保留，未重置或覆盖。
+- 部署隔离工作区：`/tmp/shiloh-plugin-deploy-20261014-a`。原工作区既有脏改动保留，未重置或覆盖。
 - 回滚快照：`/opt/trss-yunzai-backups/deploy-snapshots/20261014-220937`。
 - 发布脚本完整门禁通过：后端类型、边界、构建及测试，前端类型、测试与构建，迁移报告和发布包验证。后端 1,908 项，1,906 通过、2 宿主依赖集成跳过、0 失败。
 - 现场核对发布 manifest commit 正确；`chatTurn.js`、`turnInteractionContext.js`、`turnPromptComposer.js`、`finalReply.js` 的 SHA-256 均与 manifest 一致。
-- 最后健康复查：`trss-yunzai`、`bl-console` 均 active，NRestarts 均为 0；命令页 `2536/bl-chat/commands`、控制台 `8787/` 均 HTTP 200；消息管线已启动，启动后的载入/ReferenceError/SyntaxError/unhandled 错误 0。
+- 最后健康复查：`trss-yunzai`、`shiloh-console` 均 active，NRestarts 均为 0；命令页 `2536/shiloh/commands`、控制台 `8787/` 均 HTTP 200；消息管线已启动，启动后的载入/ReferenceError/SyntaxError/unhandled 错误 0。
 
 ## 回放分层与证据边界
 
@@ -23,7 +23,7 @@
 
 常规人设回放运行线上 `scripts/personaReplay.mjs --config config/message.yaml`。全量第一次长 SSH 输出未保留终报，另跑一次写入服务器 `/tmp/persona-replay-20261014.log` 并确认退出码 0；不会把第一次仅有启动输出作为通过证据。脚本没有 `--help` 实现，先前默认配置检查在请求前失败，没有发模型请求。
 
-影子脚本位于服务器和本机 `/tmp/bl-chat-shadow-20261014/replay.mjs`，固定六个脱敏 fixture，先以桩完成 6/6 dry-run，再跑真实单场景与全量。它只读 YAML，使用默认值深合并与 decodeHostConfig，不调用会补写默认项的 configStore.load。实际人设经 personaLibrary.resolve 按目标群和账号选择，结果为默认希洛。凭据仅在服务器读取，未复制到本地。
+影子脚本位于服务器和本机 `/tmp/shiloh-shadow-20261014/replay.mjs`，固定六个脱敏 fixture，先以桩完成 6/6 dry-run，再跑真实单场景与全量。它只读 YAML，使用默认值深合并与 decodeHostConfig，不调用会补写默认项的 configStore.load。实际人设经 personaLibrary.resolve 按目标群和账号选择，结果为默认希洛。凭据仅在服务器读取，未复制到本地。
 
 真实模型均为 `glm-5.3`；影子请求均使用实际网关生成参数 temperature=0.7、top_p=0.9、reasoning_effort=low，未出现重试或渠道回退日志。每个场景为独立的一轮，交付场景的上一轮状态使用内存确认记录，不是真实重新生图。
 

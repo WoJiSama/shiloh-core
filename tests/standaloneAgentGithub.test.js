@@ -12,7 +12,7 @@ import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const entry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+const entry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
 const redisAvailable = spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0
 const botId = 19000071, groupId = 310701, userId = 330079
 const mainKey = 'standalone-github-main-private-key'
@@ -196,11 +196,11 @@ async function fixture(t, { instance, configured = true, enabled = true, denied 
   await bind()
   const preload = path.join(directory, 'github-preload.mjs')
   await writeFile(preload, `await (${installSyntheticGithubFetch.toString()})();\n`)
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_GITHUB_MAIN_KEY: mainKey, TEST_GITHUB_ONEBOT_TOKEN: oneBotToken,
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_GITHUB_MAIN_KEY: mainKey, TEST_GITHUB_ONEBOT_TOKEN: oneBotToken,
     GITHUB_FIXTURE_AUDIT_URL: `http://127.0.0.1:${port}/github-audit`, GITHUB_FIXTURE_IGNORE_ABORT: held ? '1' : '0' }
   delete env.TEST_GITHUB_TOKEN
   if (token) env.TEST_GITHUB_TOKEN = githubToken
-  const prefix = `bl-agent:${instance}:`
+  const prefix = `shiloh-agent:${instance}:`
   async function session() {
     const keys = await reader.keys(`${prefix}shiloh:sim:g:*`)
     for (const key of keys) {

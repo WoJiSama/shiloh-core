@@ -30,7 +30,7 @@ async function setup(t, options = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'qq-policy-cutover-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const instance = 'qq-policy-cutover'
-  const prefix = `bl-agent:${instance}:`
+  const prefix = `shiloh-agent:${instance}:`
   const sourceBindings = join(dir, 'source-bindings.yaml')
   const configPath = join(dir, 'agent-host.yaml')
   await Promise.all([
@@ -41,7 +41,7 @@ async function setup(t, options = {}) {
       connections: [{ id: 'qq-main', url: 'ws://127.0.0.1:9' }],
     })),
   ])
-  const config = readStandaloneAgentConfig(configPath, { BL_AGENT_REDIS_URL: url }, { requireCredentials: false })
+  const config = readStandaloneAgentConfig(configPath, { SHILOH_AGENT_REDIS_URL: url }, { requireCredentials: false })
   if (options.sourcePolicy) await reader.set(SIMULATION_OVERRIDES_KEY, overrides(options.sourcePolicy))
   if (options.targetPolicy) await reader.set(prefix + SIMULATION_OVERRIDES_KEY, overrides(options.targetPolicy))
   const now = Date.now()

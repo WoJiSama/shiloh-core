@@ -1,6 +1,6 @@
 # 最新三个合并转发：机灵感来自什么
 
-日期：2026-10-14。接续[重构后审查](/Users/shiqi/IdeaProjects/bl-chat-plugin/docs/ai-conversation-review-2026-10-14.md)，只做样本阅读与建议修正，不实施业务变更。
+日期：2026-10-14。接续[重构后审查](/Users/shiqi/IdeaProjects/shiloh-plugin/docs/ai-conversation-review-2026-10-14.md)，只做样本阅读与建议修正，不实施业务变更。
 
 ## 取证范围
 
@@ -18,7 +18,7 @@
 
 已查看第三条关键图片，图像 MD5 与归档记录一致，字节数 66,746。图上写的是“本地连续运行 Deepseek 两个小时，散热器吹出来的热风是不是大肥鱼的电子体香？”。图片仅在检查工具中显示，未复制到仓库。第一条中的视频及两个馒头表情图未成功核验，不据此补充视觉结论。
 
-私有原始归档、逐条文字和接口响应仅保存在 `/tmp/bl-chat-latest-three-20261014/`；本文只摘录说明互动机制所需的小段。
+私有原始归档、逐条文字和接口响应仅保存在 `/tmp/shiloh-latest-three-20261014/`；本文只摘录说明互动机制所需的小段。
 
 ## 最强的证据：把图片设定变成自己的反应
 
@@ -78,9 +78,9 @@
 
 上一轮人设、输出与记忆正确性修复仍有必要。新样本让体验改进的中心更明确：先识别当前话语的互动作用，再组织有依据、有态度的反应。
 
-1. **把参与用途和执行任务分成两个维度。** 现有 [TurnPlan](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/contracts/turnPlan.ts:3) 侧重工具与模型路由；补入“反打、附和、澄清、交付”等本轮互动用途。视觉工具处理素材，主回复仍可接梗。不能仅凭含图、技术词或问号决定严肃口吻。
+1. **把参与用途和执行任务分成两个维度。** 现有 [TurnPlan](/Users/shiqi/IdeaProjects/shiloh-plugin/src/contracts/turnPlan.ts:3) 侧重工具与模型路由；补入“反打、附和、澄清、交付”等本轮互动用途。视觉工具处理素材，主回复仍可接梗。不能仅凭含图、技术词或问号决定严肃口吻。
 2. **先用好当前证据，再增加状态复杂度。** 这几段只需要原图内容、最近对话、被回应对象、自己上一句态度和缺失素材。先确保这些信息准确到达最终生成；多轮梗确有需要时，再保存带来源与过期时间的局部状态，不必先建设复杂关系模型。
-3. **给人格选择空间，减少共同性格指令。** [personaSource.ts:43](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/conversation/domain/personaSource.ts:43) 和 [personaTonePolicy.ts:36](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/conversation/domain/personaTonePolicy.ts:36) 对软和、害羞、承认善意等仍有公共规定。保留事实与互动边界，把具体反应方式交给当前人格；尊重普通拒绝，允许诚实的 AI 自嘲。
+3. **给人格选择空间，减少共同性格指令。** [personaSource.ts:43](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/conversation/domain/personaSource.ts:43) 和 [personaTonePolicy.ts:36](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/conversation/domain/personaTonePolicy.ts:36) 对软和、害羞、承认善意等仍有公共规定。保留事实与互动边界，把具体反应方式交给当前人格；尊重普通拒绝，允许诚实的 AI 自嘲。
 4. **第二句话必须有新的作用。** “回答＋补问”“反转＋吐槽”“成果＋具体提醒”都可自然拆成两句；只有重复情绪就应结束。不要机械增加气泡或随机等待。
 5. **在人设中给情境例子，少写抽象口号。** 用“看见什么、对方想做什么、人格如何回应”的短例子说明表达原则。留出变体，测试时更换图片与措辞，避免背下“硅脂”“两小时”等答案。
 

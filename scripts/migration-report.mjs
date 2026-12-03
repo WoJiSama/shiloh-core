@@ -16,7 +16,7 @@ export const migrations = [
   { legacy: 'scripts/turn-trace-report.mjs', implementation: 'src/scripts/turnTraceReport.ts', kind: 'composition', reviewedSha256: '05f9162c9022ebd16c881ccef8b87dabcea45a526f165aaae05066a3ddef7e14' },
   {"legacy": "console/lib/frontendStatic.js", "implementation": "src/modules/platform/infrastructure/console/frontendStatic.ts", "kind": "composition", "reviewedSha256": "e19a94ad28815bdd157e667dec8d1299fa5793adee90eae85a816b07a0635f9d"},
   {"legacy": "console/lib/redisClient.js", "implementation": "src/modules/platform/infrastructure/console/redisClient.ts", "kind": "composition", "reviewedSha256": "20c0b28b75c83c35a2cca3de0154ebaa2c8a51a8dfbe3c749ba185df43474804"},
-  {"legacy": "console/server.js", "implementation": "src/modules/platform/infrastructure/console/consoleServer.ts", "kind": "composition", "reviewedSha256": "264c65fe2d414060085b61c2c7aef62821f33a82ad9895a0d4c4289ef2f12e66"},
+  {"legacy": "console/server.js", "implementation": "src/modules/platform/infrastructure/console/consoleServer.ts", "kind": "composition", "reviewedSha256": "c82ecec5cf0491b70d5b56c24d2c9707654c1f8ec8a1ad2cf80a0d5d09205e56"},
   {"legacy": "utils/backendArtifactGuard.js", "implementation": "src/modules/platform/infrastructure/admin/backendArtifactGuard.ts", "kind": "composition", "reviewedSha256": "11d149fcad5907b551152e705f1a13900be5a661022675f7c3a34069a035b632"},
   // Reviewed composition only: capability injection belongs to adapters, business to application TS.
   // A changed shim must be reviewed and registered again; a matching filename is not sufficient.

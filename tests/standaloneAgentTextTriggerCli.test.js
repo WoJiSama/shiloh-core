@@ -14,7 +14,7 @@ import { WebSocketServer } from 'ws'
 
 // These tests launch the actual release CLI with real isolated Redis, HTTP and
 // OneBot WebSocket transports. QQ effects and model decisions are local fixtures.
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs')
 const BOT = 19001117, USER = 331117, OTHER = 331118, GROUP = 311117, ANOTHER = 311118
 const MAIN_KEY = 'TEXT_TRIGGER_MAIN_PRIVATE_123456', SIDE_KEY = 'TEXT_TRIGGER_SIDE_PRIVATE_123456', QQ_TOKEN = 'TEXT_TRIGGER_QQ_PRIVATE_123456'
@@ -32,7 +32,7 @@ async function waitFor(probe, label, timeout = 25_000) {
 async function fixture(t, { mode = 'smart', side = true, unknown = false, holdSide = false, tracking = false, mergeMs = 0 } = {}) {
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0, 'text-trigger CLI requires actual Redis')
   const directory = await realpath(await mkdtemp(path.join(tmpdir(), 'text-trigger-cli-'))), dataDir = path.join(directory, 'data'), socketPath = path.join(directory, 'redis.sock')
-  const prefix = 'bl-agent:text-trigger-cli:', sources = new Map(), actions = [], main = [], gate = [], errors = [], sends = [], order = [], children = [], held = []
+  const prefix = 'shiloh-agent:text-trigger-cli:', sources = new Map(), actions = [], main = [], gate = [], errors = [], sends = [], order = [], children = [], held = []
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' }), redisExit = once(redis, 'exit')
   const sockets = new WebSocketServer({ noServer: true })
   let reader, child, exited, websocket, log = '', phase = 'check', sourceSequence = 971100, configText
@@ -109,7 +109,7 @@ async function fixture(t, { mode = 'smart', side = true, unknown = false, holdSi
     connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: String(BOT) }],
     bindings: [GROUP, ANOTHER].map(id => ({ connectionId: 'main', kind: 'group', conversationId: String(id), agentId: 'daily' })) })
   await writeFile(configFile, configText); await writeFile(bindingsFile, bindingsText)
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, TEXT_TRIGGER_MAIN_KEY: MAIN_KEY, TEXT_TRIGGER_SIDE_KEY: SIDE_KEY, TEXT_TRIGGER_QQ_TOKEN: QQ_TOKEN }
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, TEXT_TRIGGER_MAIN_KEY: MAIN_KEY, TEXT_TRIGGER_SIDE_KEY: SIDE_KEY, TEXT_TRIGGER_QQ_TOKEN: QQ_TOKEN }
   const launch = check => {
     child = spawn(process.execPath, [entry, '--config', configFile, ...(check ? ['--check'] : [])], { cwd: directory, env })
     exited = once(child, 'exit'); children.push({ child, exited }); for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { log += bytes })

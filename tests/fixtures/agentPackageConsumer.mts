@@ -42,7 +42,7 @@ import {
   createAgentDeferredActionTool, createAgentDeferredPokeDefinition, AGENT_DEFERRED_POKE_DEFINITION_ID,
   convertLegacyDeferredReminder, stageLegacyDeferredReminders, applyLegacyDeferredReminderTransfer,
   type LegacyDeferredToolMapping, type LegacyDeferredReminderMigrationOptions, type LegacyDeferredReminderStageOptions,
-} from 'bl-chat-agent'
+} from 'shiloh-agent'
 import { createOneBotConnection, openQqMediaRelayBridge, createQqMediaRelayDeliveryPort, type QqMediaRelayBridge,
   openQqRequesterArchiveBridge, createQqRequesterArchiveDeliveryPort, type QqRequesterArchiveBridge,
   openQqGroupLogBridge, createQqGroupLogDeliveryPort, type QqGroupLogBridge,
@@ -50,42 +50,42 @@ import { createOneBotConnection, openQqMediaRelayBridge, createQqMediaRelayDeliv
   createQqGiftDeliveryPort, type QqGiftDeliveryOptions,
   createQqQzoneProvider, type QqQzoneProviderOptions,
   createQqRedPacketPort, type QqRedPacketOptions, type QqRedPacketPort,
-  createQqInteractionDeliveryPort, type QqInteractionApiAction, type QqInteractionApiOptions } from 'bl-chat-agent/qq'
-import { createAgentWebTools } from 'bl-chat-agent/web'
-import { createAgentImageTools, type AgentImageBackend } from 'bl-chat-agent/images'
-import { openAgentMcpTools, type AgentMcpServerConfig } from 'bl-chat-agent/mcp'
-import { createAgentSemanticBackend } from 'bl-chat-agent/semantic'
-import { createAgentRepositoryTools, type AgentRepositoryToolsOptions, type AgentGithubOptions } from 'bl-chat-agent/repositories'
-import { createAgentModrinthTools, type AgentModrinthOptions, type AgentModrinthToolsOptions } from 'bl-chat-agent/modrinth'
-import { createAgentModrinthCardRenderer, buildAgentModrinthCardHtml } from 'bl-chat-agent/modrinth-cards'
-import { createAgentRenderingTools, type AgentRenderingConfig, type AgentRenderingToolsOptions, type AgentRenderingContext } from 'bl-chat-agent/rendering'
-import { createAgentExcelTool } from 'bl-chat-agent/excel'
-import { createAgentFileTextTool } from 'bl-chat-agent/files'
-import { createAgentVoiceTool, type AgentVoiceConfig } from 'bl-chat-agent/voice'
-import { createAgentMusicTool, createAgentMusicProvider, type AgentMusicConfig } from 'bl-chat-agent/music'
-import { createAgentMusicExtractionProvider, parseNeteaseMusicLink } from 'bl-chat-agent/music-extraction'
+  createQqInteractionDeliveryPort, type QqInteractionApiAction, type QqInteractionApiOptions } from 'shiloh-agent/qq'
+import { createAgentWebTools } from 'shiloh-agent/web'
+import { createAgentImageTools, type AgentImageBackend } from 'shiloh-agent/images'
+import { openAgentMcpTools, type AgentMcpServerConfig } from 'shiloh-agent/mcp'
+import { createAgentSemanticBackend } from 'shiloh-agent/semantic'
+import { createAgentRepositoryTools, type AgentRepositoryToolsOptions, type AgentGithubOptions } from 'shiloh-agent/repositories'
+import { createAgentModrinthTools, type AgentModrinthOptions, type AgentModrinthToolsOptions } from 'shiloh-agent/modrinth'
+import { createAgentModrinthCardRenderer, buildAgentModrinthCardHtml } from 'shiloh-agent/modrinth-cards'
+import { createAgentRenderingTools, type AgentRenderingConfig, type AgentRenderingToolsOptions, type AgentRenderingContext } from 'shiloh-agent/rendering'
+import { createAgentExcelTool } from 'shiloh-agent/excel'
+import { createAgentFileTextTool } from 'shiloh-agent/files'
+import { createAgentVoiceTool, type AgentVoiceConfig } from 'shiloh-agent/voice'
+import { createAgentMusicTool, createAgentMusicProvider, type AgentMusicConfig } from 'shiloh-agent/music'
+import { createAgentMusicExtractionProvider, parseNeteaseMusicLink } from 'shiloh-agent/music-extraction'
 import { createAgentPixivTools, createAgentPixivSearchProvider, type AgentPixivSearchInput, type AgentPixivSearchResult,
-  type AgentPixivSearchProvider, type AgentPixivToolsConfig } from 'bl-chat-agent/pixiv'
-import { createAgentVideoAnalysisTool, type AgentVideoAnalysisConfig, validateAgentVideoUploadHosts } from 'bl-chat-agent/video-analysis'
+  type AgentPixivSearchProvider, type AgentPixivToolsConfig } from 'shiloh-agent/pixiv'
+import { createAgentVideoAnalysisTool, type AgentVideoAnalysisConfig, validateAgentVideoUploadHosts } from 'shiloh-agent/video-analysis'
 import { createAgentBilibiliSearchProvider, createAgentVideoSearchTools, validateAgentVideoCard, type AgentVideoCard,
-  type AgentVideoSearchProvider, type AgentVideoSearchToolsConfig, type AgentBilibiliSearchProviderOptions, type SendVideoCardAction } from 'bl-chat-agent/video-search'
+  type AgentVideoSearchProvider, type AgentVideoSearchToolsConfig, type AgentBilibiliSearchProviderOptions, type SendVideoCardAction } from 'shiloh-agent/video-search'
 import { createAgentBilibiliQualityProvider, createAgentBilibiliSearchAttachmentProvider, openAgentBilibiliAuthService, validateAgentBilibiliQualityConfig,
-  type AgentBilibiliQualityProviderOptions, type AgentBilibiliSearchAttachmentProviderOptions, type AgentBilibiliAuthServiceOptions } from 'bl-chat-agent/bilibili-quality'
-import { createAgentGroupLogRenderer, validateAgentGroupLogArtifact, type AgentGroupLogDocument } from 'bl-chat-agent/group-logs'
+  type AgentBilibiliQualityProviderOptions, type AgentBilibiliSearchAttachmentProviderOptions, type AgentBilibiliAuthServiceOptions } from 'shiloh-agent/bilibili-quality'
+import { createAgentGroupLogRenderer, validateAgentGroupLogArtifact, type AgentGroupLogDocument } from 'shiloh-agent/group-logs'
 import { createAgentMediaArtifactStore, validateAgentMediaRelayPlan, createAgentBilibiliRelayProvider, createAgentDouyinRelayProvider,
   createAgentXiaohongshuRelayProvider, parseAgentXiaohongshuReference, readAgentXiaohongshuAccess, xiaohongshuAccessPageUrl,
   createAgentYoutubeRelayProvider, parseAgentYoutubeReference, type AgentYoutubeNative, type AgentYoutubeRequestPolicy,
   createAgentPixivRelayProvider, parseAgentPixivReference, type AgentPixivRelayProviderOptions, type AgentPixivRequestPolicy,
   type AgentMediaRelayPrepareContext, type AgentMediaShareAccess, type AgentXiaohongshuRequestPolicy,
-  parseAgentBilibiliReference, parseAgentDouyinReference, validateAgentMediaRelayConfig, validateAgentMediaShare } from 'bl-chat-agent/media-relay'
-import { createAgentTorrentProvider, validateAgentTorrentArchive, validateAgentTorrentConfig, parseAgentTorrentMagnet } from 'bl-chat-agent/torrent'
-import { createAgentTextImageRenderer } from 'bl-chat-agent/text-images'
-import { createAgentMindMapRenderer } from 'bl-chat-agent/mindmaps'
-import { createAgentPersonExtractor, createAgentConversationSummary, createAgentGroupMemoryModel } from 'bl-chat-agent/memory'
-import { openAgentRedis } from 'bl-chat-agent/redis'
-import { openAgentOperationJournal } from 'bl-chat-agent/logging'
-import { createAgentInteractionTools, validateAgentInteractionPlan, normalizeInteractionReceipt } from 'bl-chat-agent/interactions'
-import type { AgentInteractionPlan, AgentInteractionResult, InteractionReceipt, SendInteractionAction } from 'bl-chat-agent'
+  parseAgentBilibiliReference, parseAgentDouyinReference, validateAgentMediaRelayConfig, validateAgentMediaShare } from 'shiloh-agent/media-relay'
+import { createAgentTorrentProvider, validateAgentTorrentArchive, validateAgentTorrentConfig, parseAgentTorrentMagnet } from 'shiloh-agent/torrent'
+import { createAgentTextImageRenderer } from 'shiloh-agent/text-images'
+import { createAgentMindMapRenderer } from 'shiloh-agent/mindmaps'
+import { createAgentPersonExtractor, createAgentConversationSummary, createAgentGroupMemoryModel } from 'shiloh-agent/memory'
+import { openAgentRedis } from 'shiloh-agent/redis'
+import { openAgentOperationJournal } from 'shiloh-agent/logging'
+import { createAgentInteractionTools, validateAgentInteractionPlan, normalizeInteractionReceipt } from 'shiloh-agent/interactions'
+import type { AgentInteractionPlan, AgentInteractionResult, InteractionReceipt, SendInteractionAction } from 'shiloh-agent'
 
 const interactionConfiguration: Pick<AgentRuntimeOptions, 'interactions' | 'isInteractionsCurrent' | 'privateTextTools'> = {
   interactions: { enabled: true }, isInteractionsCurrent: () => true, privateTextTools: ['likeTool', 'recallTool'],
@@ -784,7 +784,7 @@ assert.ok(JSON.stringify(modrinthBundles).includes('一个公开示例。'))
 const bundleTypeCheck: SendMessageBundleAction = { version: 1, kind: 'message.bundle.send', target, items: modrinthBundles[0]! }
 assert.equal(bundleTypeCheck.target, target)
 const redis = await openAgentRedis({
-  url: process.env.BL_AGENT_CONSUMER_REDIS_URL!, instance: 'external-consumer', onLost() {},
+  url: process.env.SHILOH_AGENT_CONSUMER_REDIS_URL!, instance: 'external-consumer', onLost() {},
 })
 let accept: ((event: PlatformConversationEvent) => Promise<void>) | undefined
 const sent: SendMessageAction[] = []

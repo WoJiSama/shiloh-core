@@ -117,7 +117,7 @@ function jsonBody(bytes: Buffer, contentType: string): Record<string, AgentConso
 
 function compile(service: AgentConsoleService) {
   if (!/^[a-z][a-z0-9.-]{0,127}$/u.test(service.operation) || !methods.has(service.method) ||
-      !['global', 'conversation'].includes(service.scope) || !/^\/(?:api|bl-chat|img)\//u.test(service.path) ||
+      !['global', 'conversation'].includes(service.scope) || !/^\/(?:api|shiloh|img)\//u.test(service.path) ||
       /[?#\\\u0000-\u0020]/u.test(service.path) || service.path === '/api/auth' || service.path.startsWith('/api/auth/') ||
       service.path === '/api/bindings' || service.path.startsWith('/api/bindings/') || service.path.endsWith('/') ||
       service.body !== undefined && !['json', 'bytes'].includes(service.body) ||

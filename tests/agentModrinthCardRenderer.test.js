@@ -201,9 +201,9 @@ test('failed or stalled DevTools cleanup also terminates the owned browser proce
   assert.equal(killed, 2)
 })
 
-const browserPath = process.env.BL_AGENT_TEST_CHROMIUM || (existsSync(puppeteer.executablePath()) ? puppeteer.executablePath() : '')
+const browserPath = process.env.SHILOH_AGENT_TEST_CHROMIUM || (existsSync(puppeteer.executablePath()) ? puppeteer.executablePath() : '')
 test('real Chromium renders complete bilingual PNG with literal untrusted text and no external resources', {
-  skip: browserPath ? false : 'Chromium unavailable; set BL_AGENT_TEST_CHROMIUM to verify real rendering',
+  skip: browserPath ? false : 'Chromium unavailable; set SHILOH_AGENT_TEST_CHROMIUM to verify real rendering',
 }, async () => {
   const observed = { requests: [], browserClosed: false }
   const original = 'A & B <img src="http://127.0.0.1:1/icon">\r\n  Exact English spacing.\n<script>fetch("file:///etc/passwd")</script>'
@@ -245,5 +245,5 @@ test('real Chromium renders complete bilingual PNG with literal untrusted text a
   assert.ok(observed.document.height <= 8192)
   assert.deepEqual(observed.requests, [])
   assert.equal(observed.browserClosed, true)
-  if (process.env.BL_AGENT_TEST_CARD_PNG) await writeFile(process.env.BL_AGENT_TEST_CARD_PNG, bytes)
+  if (process.env.SHILOH_AGENT_TEST_CARD_PNG) await writeFile(process.env.SHILOH_AGENT_TEST_CARD_PNG, bytes)
 })

@@ -35,7 +35,7 @@ const PLATFORM_LABELS = Object.freeze<Record<string,string>>({
   pixiv: "Pixiv"
 })
 
-// napcat 登录态判定:按时间顺序找最后一条命中的日志特征(与 bl-console 总览页同源)
+// napcat 登录态判定:按时间顺序找最后一条命中的日志特征(与 shiloh-console 总览页同源)
 const LOGIN_MARKERS = [
   { re: /请扫描下面的二维码|二维码已保存到|二维码解码URL/, state: "待扫码" },
   { re: /KickedOffLine|登录已失效|账号已离线|下线通知/, state: "掉线" },

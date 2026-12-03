@@ -5,7 +5,7 @@ import {createDelegateMemoryRuntime} from '../dist/backend/modules/memory/infras
 import {createAgentBindingDirectory} from '../dist/backend/modules/runtime/domain/agentBindings.js'
 import {createDelegatedMemoryRedis} from './helpers/delegatedMemoryRedis.js'
 
-const key='bl-chat:delegated:20'
+const key='shiloh:delegated:20'
 function setup(){
   const data=new Map(),logs=[]
   const redis=createDelegatedMemoryRedis(data)
@@ -89,7 +89,7 @@ test('委托记忆按角色和完整会话地址分区，兼容群仍读取原�
   const revised={...ev,_agentBinding:binding(targets[0],'a','second')}
   assert.match(await r.tool.execute({action:'list'},revised),/QQ 角色 A 的报告/)
   assert.equal((await r.store.load('20')).length,1)
-  assert.equal([...r.data.keys()].filter(key=>key.startsWith('bl-chat:delegated:v2:')).length,3)
+  assert.equal([...r.data.keys()].filter(key=>key.startsWith('shiloh:delegated:v2:')).length,3)
 })
 
 test('绑定在等待 Redis 期间撤销后，委托记忆不读取或提交旧结果', async () => {

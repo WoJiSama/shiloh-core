@@ -13,7 +13,7 @@ import { deflateSync } from 'node:zlib'
 import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs'), preload = fileURLToPath(new URL('./helpers/youtubeRelayPreload.mjs', import.meta.url))
 const botId = 19000971, userId = 330971, groupId = 319701, workId = 'dQw4w9WgXcQ'
 const modelKey = 'youtube-cli-model-private-key', qqToken = 'youtube-cli-onebot-private-token'
@@ -70,7 +70,7 @@ for (const scenario of [{ kind: 'video', unknown: false }, { kind: 'metadata-onl
     const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' }), redisExit = once(redis, 'exit')
     const sockets = new WebSocketServer({ noServer: true }), requests = [], downloads = [], native = [], deliveries = [], resources = [], capabilities = [], errors = [], events = []
     let child, exited, reader, websocket, log = '', modelRequests = 0
-    const now = Math.floor(Date.now() / 1000), instance = 'youtube-cli', prefix = `bl-agent:${instance}:`
+    const now = Math.floor(Date.now() / 1000), instance = 'youtube-cli', prefix = `shiloh-agent:${instance}:`
     const description = 'YouTube actual CLI synthetic metadata.\nThe source belongs to this exact video.'
     const metadata = { id: workId, _type: 'video', extractor_key: 'Youtube', webpage_url: pageUrl, original_url: pageUrl,
       title: 'CLI合成YouTube视频', channel: '合成频道', description, duration: scenario.kind === 'metadata-only' ? 1801 : 16,
@@ -166,7 +166,7 @@ for (const scenario of [{ kind: 'video', unknown: false }, { kind: 'metadata-onl
     const bindingsText = JSON.stringify({ version: 1, agents: [{ id: 'daily', personaId: 'default' }], connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: String(botId) }],
       bindings: [{ connectionId: 'main', kind: 'group', conversationId: String(groupId), agentId: 'daily' }] })
     await writeFile(configFile, configText); await writeFile(path.join(directory, 'agent-bindings.yaml'), bindingsText)
-    const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, YOUTUBE_MODEL_KEY: modelKey, YOUTUBE_QQ_TOKEN: qqToken,
+    const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, YOUTUBE_MODEL_KEY: modelKey, YOUTUBE_QQ_TOKEN: qqToken,
       YOUTUBE_COOKIE: authCookie, YOUTUBE_PO_TOKEN: poToken, YOUTUBE_RELAY_AUDIT_URL: `http://127.0.0.1:${apiPort}/audit` }
     const launch = check => {
       child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, entry, '--config', configFile, ...(check ? ['--check'] : [])], { cwd: directory, env })

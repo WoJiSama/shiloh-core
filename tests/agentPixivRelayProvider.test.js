@@ -6,7 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-const repo=fileURLToPath(new URL('../',import.meta.url)),release=path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR||repo),at=file=>import(pathToFileURL(path.join(release,`dist/backend/modules/media/infrastructure/${file}.js`)).href)
+const repo=fileURLToPath(new URL('../',import.meta.url)),release=path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR||repo),at=file=>import(pathToFileURL(path.join(release,`dist/backend/modules/media/infrastructure/${file}.js`)).href)
 const {createAgentPixivRelayProvider}=await at('agentPixivRelayProvider'),{createAgentMediaArtifactStore}=await at('agentMediaArtifactStore'),{createPixivHttp,pixivBody,pixivGuard,pixivOfficialUrl}=await at('agentPixivRelayHttp')
 const ID='123456789',OTHER='123456790',MiB=1024*1024,COOKIE='PIXIV_HOST_SESSION_12345'
 const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6d8AAAAASUVORK5CYII=','base64')

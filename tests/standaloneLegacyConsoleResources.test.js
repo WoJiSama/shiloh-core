@@ -26,7 +26,7 @@ function context(selected) {
   }
 }
 function temp(t) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bl-core-legacy-console-'))
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'shiloh-core-legacy-console-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
   return directory
 }

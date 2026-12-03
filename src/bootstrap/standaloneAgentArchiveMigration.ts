@@ -187,7 +187,7 @@ export async function stageStandaloneAgentArchiveMigration(options: StandaloneAg
     Number.isSafeInteger(legacyGroup.roleEffectiveAt) && legacyGroup.roleEffectiveAt > 0 &&
     Number.isSafeInteger(legacyGroup.frozenAt) && legacyGroup.frozenAt >= legacyGroup.roleEffectiveAt &&
     legacyGroup.frozenAt <= now
-  if (!/^bl-agent:[A-Za-z0-9][A-Za-z0-9._-]{0,63}:$/u.test(prefix) || !Number.isSafeInteger(now) || now <= 0 ||
+  if (!/^shiloh-agent:[A-Za-z0-9][A-Za-z0-9._-]{0,63}:$/u.test(prefix) || !Number.isSafeInteger(now) || now <= 0 ||
       !object(binding) || (legacyGroup ? !supportedLegacy || sourceBinding !== undefined : !object(sourceBinding)) ||
       !object(options.history) || options.history.enabled !== true ||
       !destinationKey || !sourceKey || binding.target.kind !== 'group' && binding.target.kind !== 'private' ||

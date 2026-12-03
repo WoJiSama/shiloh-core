@@ -42,7 +42,7 @@ test('enabled history requires no vector backend or additional credential reads'
   const credentials = new Proxy({ TEST_MODEL_KEY: 'main-secret-value' }, {
     get(target, key) {
       credentialReads.push(key)
-      assert.ok(['TEST_MODEL_KEY', 'BL_AGENT_REDIS_URL'].includes(key), `unexpected credential read: ${String(key)}`)
+      assert.ok(['TEST_MODEL_KEY', 'SHILOH_AGENT_REDIS_URL'].includes(key), `unexpected credential read: ${String(key)}`)
       return Reflect.get(target, key)
     },
   })
@@ -51,7 +51,7 @@ test('enabled history requires no vector backend or additional credential reads'
   assert.equal(configured.semanticMemory.enabled, false)
   assert.equal(Object.hasOwn(configured.semanticMemory, 'embedding'), false)
   assert.equal(Object.hasOwn(configured.semanticMemory, 'rerank'), false)
-  assert.deepEqual(credentialReads, ['TEST_MODEL_KEY', 'BL_AGENT_REDIS_URL'])
+  assert.deepEqual(credentialReads, ['TEST_MODEL_KEY', 'SHILOH_AGENT_REDIS_URL'])
 })
 
 test('history preview works without credentials or vector configuration', t => {

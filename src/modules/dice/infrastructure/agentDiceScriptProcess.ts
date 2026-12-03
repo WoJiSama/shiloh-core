@@ -428,7 +428,7 @@ async function reapSystemdUnit(unit: string): Promise<void> {
 export function createLinuxSystemdAgentDiceScriptRunner(): AgentDiceScriptRunner {
   if (runtimeProcess.platform !== 'linux' || !runtimeProcess.allowedNodeEnvironmentFlags.has('--permission')) throw unavailable()
   let node: string, proof: string
-  const probe = 'bl-agent-dice-probe-' + randomUUID() + '.service'
+  const probe = 'shiloh-agent-dice-probe-' + randomUUID() + '.service'
   try {
     node = realpathSync(runtimeProcess.execPath)
     if (!node.startsWith('/') || /[\u0000-\u001f\u007f]/u.test(node) || !readFileSync('/sys/fs/cgroup/cgroup.controllers', 'utf8').split(/\s+/u).includes('memory')) throw unavailable()
@@ -461,7 +461,7 @@ export function createLinuxSystemdAgentDiceScriptRunner(): AgentDiceScriptRunner
   finally { reapSystemdUnitSync(probe) }
   const executeSync = (input: AgentDiceScriptInput, options: AgentDiceScriptRunOptions = {}): AgentDiceScriptResult => {
     if (options.signal?.aborted) throw cancelled()
-    const request = prepared(input), unit = 'bl-agent-dice-' + randomUUID() + '.service'
+    const request = prepared(input), unit = 'shiloh-agent-dice-' + randomUUID() + '.service'
     try {
       const result = spawnSync(SYSTEMD_RUN, systemdArguments(unit, node, WORKER, true), { cwd: '/', env: environment, input: request.raw,
         stdio: ['pipe', 'pipe', 'pipe'], timeout: MAX_WALL_MS, killSignal: 'SIGKILL', maxBuffer: MAX_OUTPUT, windowsHide: true })
@@ -474,7 +474,7 @@ export function createLinuxSystemdAgentDiceScriptRunner(): AgentDiceScriptRunner
   }
   const execute = async (input: AgentDiceScriptInput, options: AgentDiceScriptRunOptions = {}): Promise<AgentDiceScriptResult> => {
     if (options.signal?.aborted) throw cancelled()
-    const request = prepared(input), unit = 'bl-agent-dice-' + randomUUID() + '.service'
+    const request = prepared(input), unit = 'shiloh-agent-dice-' + randomUUID() + '.service'
     try {
       return await new Promise<AgentDiceScriptResult>((resolve, reject) => {
         let child: ReturnType<typeof spawn>

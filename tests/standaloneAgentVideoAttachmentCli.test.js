@@ -14,7 +14,7 @@ import { WebSocketServer } from 'ws'
 import { simulationAddressKey } from '../dist/backend/modules/simulation/infrastructure/simulationAddress.js'
 import { simulationBusyKey } from '../dist/backend/modules/simulation/infrastructure/simSessionStore.js'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 // The CLI, Redis, WebSocket and resource HTTP bridge really run. The preload
 // substitutes official TLS sockets and ffmpeg, so these checks prove bounded
 // container/byte delivery rather than external availability or video playback.
@@ -49,7 +49,7 @@ async function redisText(reader, prefix) {
 async function fixture(t, { unknown = false, attachments = true } = {}) {
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0, 'attachment CLI requires actual Redis')
   const directory = await realpath(await mkdtemp(path.join(tmpdir(), 'video-attachment-cli-'))), dataDir = path.join(directory, 'data'), socketPath = path.join(directory, 'redis.sock')
-  const instance = 'video-attachment-cli', prefix = `bl-agent:${instance}:`, sources = new Map(), external = [], actions = [], forwards = [], resources = [], models = [], errors = []
+  const instance = 'video-attachment-cli', prefix = `shiloh-agent:${instance}:`, sources = new Map(), external = [], actions = [], forwards = [], resources = [], models = [], errors = []
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' }), redisExit = once(redis, 'exit')
   const sockets = new WebSocketServer({ noServer: true })
   let child, exited, reader, websocket, log = '', phase = 'check'
@@ -148,7 +148,7 @@ async function fixture(t, { unknown = false, attachments = true } = {}) {
   const bindingsText = JSON.stringify({ version: 1, agents: [{ id: 'daily', personaId: 'default' }], connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: String(BOT) }],
     bindings: [{ connectionId: 'main', kind: 'group', conversationId: String(GROUP), agentId: 'daily' }] })
   await writeFile(configFile, configText); await writeFile(bindingsFile, bindingsText)
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, VIDEO_ATTACHMENT_MODEL_KEY: MODEL_KEY, VIDEO_ATTACHMENT_QQ_TOKEN: QQ_TOKEN, BILIBILI_QUALITY_AUDIT_URL: `http://127.0.0.1:${port}/bilibili-audit` }
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, VIDEO_ATTACHMENT_MODEL_KEY: MODEL_KEY, VIDEO_ATTACHMENT_QQ_TOKEN: QQ_TOKEN, BILIBILI_QUALITY_AUDIT_URL: `http://127.0.0.1:${port}/bilibili-audit` }
   const launch = check => { child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, entry, '--config', configFile, ...(check ? ['--check'] : [])], { cwd: directory, env }); exited = once(child, 'exit'); for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { log += bytes }) }
   const records = async () => Promise.all((await reader.keys(prefix + 'agent:video-search:v1:share:*')).map(async key => JSON.parse(await reader.get(key))))
   const scope = simulationAddressKey({ account: { platform: 'qq', namespace: 'global', id: String(BOT) }, kind: 'group', id: String(GROUP) })

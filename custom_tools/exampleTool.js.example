@@ -1,7 +1,7 @@
 // 使用方法：
 // 1. 复制本文件，并改名为 customEchoTool.js 这类 .js 文件
 // 2. 修改下面的类名、this.name、this.description、this.parameters
-// 3. 在 plugins/bl-chat-plugin/config/message.yaml 的 oneapi_tools 里加入 this.name
+// 3. 在 plugins/shiloh-plugin/config/message.yaml 的 oneapi_tools 里加入 this.name
 //
 // 注意：
 // - 自定义工具文件放在 custom_tools 目录，默认不会被 git 跟踪，插件更新不会覆盖

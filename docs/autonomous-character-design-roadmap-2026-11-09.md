@@ -1,6 +1,6 @@
 # 自主角色机器人：设计总览与实施路线
 
-日期：2026-11-09。适用项目：bl-chat-plugin / shiloh-plugin。
+日期：2026-11-09。适用项目：shiloh-plugin / shiloh-plugin。
 
 2026-11-18 统一认知首版实现与本地工程验证：[希洛统一认知系统施工方案第 14 节](architecture/ai-brain-construction-2026-11-17.md#14-2026-11-18-首版实现与交接)。借鉴 Hindsight、Letta、ReMe，自研统一来源与关系、自我修订、低频整理、行动结果回流和离线历史导入；三个项目仅作设计参考，不接入其服务/SDK。基于迁移完成后的 `4a9b336` 在独立工作树并行开发，文字/仿真已接统一入口，构建/严格 TypeScript/分层边界及专项回归已通过。默认关闭，未部署及导入生产历史；2026-11-20 与工具、控制台和检索改动归并主线。实模/跨天/模型升级体验验收、完整长期页面、容量及对照评测仍待后续，不改写下文历史发布结论。
 
@@ -734,7 +734,7 @@ worker:
 
 #### 12.7.1 模型配置的位置
 
-“配置目录”是回放脚本读取 `config/message.yaml` 时使用的根文件夹。本地现有文件是 `/Users/shiqi/IdeaProjects/bl-chat-plugin/config/message.yaml`，对应 `--config-root /Users/shiqi/IdeaProjects/bl-chat-plugin`。如果配置放在 `/srv/character-eval/config/message.yaml`，则参数为 `--config-root /srv/character-eval`，并须在能访问该文件和模型的环境中执行。
+“配置目录”是回放脚本读取 `config/message.yaml` 时使用的根文件夹。本地现有文件是 `/Users/shiqi/IdeaProjects/shiloh-plugin/config/message.yaml`，对应 `--config-root /Users/shiqi/IdeaProjects/shiloh-plugin`。如果配置放在 `/srv/character-eval/config/message.yaml`，则参数为 `--config-root /srv/character-eval`，并须在能访问该文件和模型的环境中执行。
 
 该文件中的 `pluginSettings.toolsAiConfig` 保存模型地址、模型名称和凭据；`simulation.turnModel` 可覆盖回合模型名。无需在聊天里发送密钥。离线回放不读取私有配置；隔离实模回放使用合成群、独立内存和捕获发送，不向测试群发消息。提供测试群号本身不代表机器人已登录、入群或部署。
 
@@ -817,7 +817,7 @@ node scripts/characterAcceptance.mjs --candidate /tmp/character-offline-v3-next/
 #### 已执行与证据
 
 - 读取本地现有 `config/message.yaml`，确认主回合仍配置为 `mini-track`、`http://127.0.0.1:18901/v1/chat/completions`。TCP 检查未监听；项目脚本、测试与本机 LaunchAgents/LaunchDaemons 的已检查文件中未找到该端口/模型的启动入口。已询问用户启动服务，或提供代启动所需的命令/服务项目路径；不要求在聊天中发送密钥。
-- 通过既有部署入口对应的 SSH 目标进行只读检查：`trss-yunzai.service` 与 `bl-console.service` 均为 active；实际插件目录是 `/opt/trss-yunzai/plugins/shiloh-plugin`，发布 manifest 的 commit 为 `b2437f3514143a1ffd726acaf3d3167d08736b2b`。线上缺少本批 `characterStore` 编译入口，不能声称这批能力已经部署。
+- 通过既有部署入口对应的 SSH 目标进行只读检查：`trss-yunzai.service` 与 `shiloh-console.service` 均为 active；实际插件目录是 `/opt/trss-yunzai/plugins/shiloh-plugin`，发布 manifest 的 commit 为 `b2437f3514143a1ffd726acaf3d3167d08736b2b`。线上缺少本批 `characterStore` 编译入口，不能声称这批能力已经部署。
 - 服务器群白名单已包含 **609235590**，其旧仿真会话存在，但没有绑定 bot/persona 标识。此结果只证明配置与历史记录存在，**不证明当前机器人在线、仍在该群或已绑定本次人设**。线上目前是全白名单群仿真范围；不能为试运行直接把整个生产实例的白名单替换成一个测试群。
 - 校验当前本地源码与编译产物：554 个源码文件、1647 个编译文件一致。使用当前汇总器重新检查 2026-11-09 的 56 事件离线证据，完整性/工程/行为均通过，runner 与场景指纹仍匹配。该结果是旧证据的当前一致性复核，不是新增实模样本或本轮全量测试结果。
 - 准备了独立私有试运行配置，位于本轮 preparation 目录的 `trial-config/config/message.yaml`；从本地配置及默认值生成并用生产 `decodeHostConfig` 校验。仅白名单群 **609235590**，每日 12 回合/¥1、每回合最多 2 条、工作器关闭、额外与自主外部工具授权为空，`simulation.enabled: false`。目录权限 700、配置文件 600；模型凭据仅复制到这个本地私有文件，没有写入文档或日志。原私有配置未改动，没有连接该配置到真实 Redis，也没有应用到服务器。
@@ -836,7 +836,7 @@ node scripts/characterAcceptance.mjs --candidate /tmp/character-offline-v3-next/
 
 **本批执行依据：** 用户已明确提供服务器并要求“直接把线上的替换了就行”，据此沿用服务器现有模型/人格/私有配置发布本次能力，不再等待本地 `18901`。这改变了先前等待本地模型的执行条件；不改变实模、人工与跨天证据需要如实记录的原则。登录信息不进入源码、文档或日志。
 
-发布目标为既有 `/opt/trss-yunzai/plugins/shiloh-plugin`，预期线上基线 `b2437f3514143a1ffd726acaf3d3167d08736b2b`；既有 `trss-yunzai`、`bl-console` 及模型配置已核对。线上主模型为 `glm-5.3`，记忆/轻量渠道为 `glm-5.3-flash`，已配置 provider；本批不将其替换成本地私有配置。外部工作器保持原有未启用状态。
+发布目标为既有 `/opt/trss-yunzai/plugins/shiloh-plugin`，预期线上基线 `b2437f3514143a1ffd726acaf3d3167d08736b2b`；既有 `trss-yunzai`、`shiloh-console` 及模型配置已核对。线上主模型为 `glm-5.3`，记忆/轻量渠道为 `glm-5.3-flash`，已配置 provider；本批不将其替换成本地私有配置。外部工作器保持原有未启用状态。
 
 执行顺序：复核任务改动归属并建立可追溯提交 → 运行 `scripts/deploy.sh` 的完整 `verify:phase` 与产物校验 → 暂存依赖与回滚快照 → 校验线上基线未变化 → 停服务安装并启动健康检查。失败按现有发布脚本回退；不跳过发布门禁，不覆盖生产私有配置、数据库或群历史。服务器旁路目录进行真实模型影子回放，仍使用独立内存与捕获发送；它不证明真实 QQ 群发送已验收。
 
@@ -883,7 +883,7 @@ node scripts/characterAcceptance.mjs --candidate /tmp/character-offline-v3-next/
 
 **最终线上版本：`e8d1e1c5215486eaafb8139cecc604673eaaee7e`。** 按 `scripts/deploy.sh` 完整发布，最终后端 3185 项：3183 通过、2 跳过、0 失败；前端 17 文件/73 项通过，类型、边界、前端构建和迁移检查成功。两项跳过仍为原有模板截图缺 Chromium 的自检测条件，不冒充通过。最终[门禁日志](../reports/character-phase7-2026-11-10/verify-phase-final.log)、[发布日志](../reports/character-phase7-2026-11-10/deploy-final.log)和[线上回读](../reports/character-phase7-2026-11-10/postdeploy-final-verification.json)已保存。
 
-- **运行与回退：** `trss-yunzai`、`bl-console` 均 active，本次启动插件载入错误 0，MessagePipeline 已启动，命令页/控制台页 HTTP 200。最终 manifest 的 2410 个文件逐项 SHA256 匹配，无缺失或改写。最新快照 `/opt/trss-yunzai-backups/deploy-snapshots/20261110-110819` 保存前一修复版；首次快照及回退记录仍保留，未重置群历史/预算。最终文档后续提交只记录证据，不改变此运行 commit。
+- **运行与回退：** `trss-yunzai`、`shiloh-console` 均 active，本次启动插件载入错误 0，MessagePipeline 已启动，命令页/控制台页 HTTP 200。最终 manifest 的 2410 个文件逐项 SHA256 匹配，无缺失或改写。最新快照 `/opt/trss-yunzai-backups/deploy-snapshots/20261110-110819` 保存前一修复版；首次快照及回退记录仍保留，未重置群历史/预算。最终文档后续提交只记录证据，不改变此运行 commit。
 - **API 实测：** 真实旧会话群详情、仿真总览（12 群）、生活页、健康告警均返回 HTTP 200 和有效 JSON；未认证群详情返回 401。生活页独立控制台回归覆盖了实际入口进程，不能再用根页 200 替代接口验证。
 - **配置保留：** 原私有配置 SHA256 `6253ce49f53962517f8dd53163578b2b09836fd01a37569b51572e6923f33eee`，当前 `9d2847c565b7f1e117e5cfd09a08ebf5d47330b3eb609df7467bfc0e00262128`；差量只新增前述三个默认节，旧值修改/删除均为 0。线上继续用 `glm-5.3` 主模型、`glm-5.3-flash` 轻量/记忆模型，外部工作器未启用。私有值及原配置备份未进入本地报告或提交。
 - **测试群设置：** 仅 **609235590** 的 Redis 按群覆盖更新为 `atOnly`、每日 12 回合、¥1，回读一致；[准备前后记录](../reports/character-phase7-2026-11-10/trial-preparation.json)保留旧值。累计当天 3 回合、108682 token、账本费用 ¥0.2176 是既有实际账本回读，并非本批实模回放或代理主动群发送产生；回放存储隔离。其他群覆盖未调整。金额为检查时账本值，不承诺后续单次在途调用绝不超过余额。
@@ -963,7 +963,7 @@ node scripts/characterAcceptance.mjs --candidate /tmp/character-offline-v3-next/
 
 最终运行提交 **`51f3527142e7b32c8da326e273d40fb75658d2de`**，已按原授权执行 `scripts/deploy.sh` 完整门禁：后端 **3204 项，3202 通过、2 跳过、0 失败**；前端 **17 文件、73 项通过**，类型、边界、前端构建、迁移与发布包校验通过。两项跳过仍为原模板截图环境条件；不是新增失败。最终全量门禁包含 runner 31 项与 acceptance 22 项。[完整门禁](../reports/character-phase7-2026-11-10/verify-phase-silence-delivery.log)、[发布日志](../reports/character-phase7-2026-11-10/deploy-silence-delivery.log)保存；本次快照 `/opt/trss-yunzai-backups/deploy-snapshots/20261110-122634`。
 
-[上线独立回读](../reports/character-phase7-2026-11-10/silence-release-after.json)确认 2410 个 manifest 文件逐项哈希全部匹配，`trss-yunzai`/`bl-console` active、加载错误 0、MessagePipeline 启动，命令页与控制台根页 200；认证群详情、总览、生活页、健康告警均返回正常 JSON，未认证 401。私有配置 SHA256 与本批发布前完全相同；群绑定、未暂停、仅@、12 回合及估算金额阈值保持，独立 Redis 与 API 角色完整状态一致，记忆/目标仍各 0。验证器只读，没有伪造 QQ 入站或向生产注入模拟记录；部署会正常重启已有服务。
+[上线独立回读](../reports/character-phase7-2026-11-10/silence-release-after.json)确认 2410 个 manifest 文件逐项哈希全部匹配，`trss-yunzai`/`shiloh-console` active、加载错误 0、MessagePipeline 启动，命令页与控制台根页 200；认证群详情、总览、生活页、健康告警均返回正常 JSON，未认证 401。私有配置 SHA256 与本批发布前完全相同；群绑定、未暂停、仅@、12 回合及估算金额阈值保持，独立 Redis 与 API 角色完整状态一致，记忆/目标仍各 0。验证器只读，没有伪造 QQ 入站或向生产注入模拟记录；部署会正常重启已有服务。
 
 **已交付：** 用户自行模拟要求所需的完整隔离回放、非空记忆纠错/目标重启与模拟跨天状态验证；自主沉默催发修复；末轮结果与调用归属证据修复；正式发布及线上回读。生产非空记忆未验证，不能把模拟记忆当成真实群已记住用户偏好。
 
@@ -1005,7 +1005,7 @@ node scripts/characterAcceptance.mjs --candidate /tmp/character-offline-v3-next/
 
 运行提交 **`08bed3eee22259d9e76c5e95ccf2e7ea75407e75`** 已按原授权通过`scripts/deploy.sh`正式发布。后端 **3209项，3207通过、2项原有截图条件跳过、0失败**；前端 **17文件、73项通过**，类型、模块边界、前端构建、迁移及产物校验均通过。[全量门禁](../reports/character-phase7-2026-11-10/contract-stability-v4/verify-phase.log)、[发布日志](../reports/character-phase7-2026-11-10/contract-stability-v4/deploy.log)保留，回退快照为`/opt/trss-yunzai-backups/deploy-snapshots/20261110-132153`。候选实模是在提交前构建执行；[发布对应性校验](../reports/character-phase7-2026-11-10/contract-stability-v4/candidate-release-equivalence.json)确认所有后端源码哈希及编译文件哈希与正式发布包完全相同，只有构建记录的commit不同，不能省略这一步直接混用证据。
 
-[上线只读回读](../reports/character-phase7-2026-11-10/contract-stability-v4/production-after.json)确认2482个manifest文件全部匹配，`trss-yunzai`与`bl-console` active，加载错误0、MessagePipeline启动，命令页/控制台页200；认证群详情、12群总览、生活页和健康告警均可用，未认证401。[发布前后比较](../reports/character-phase7-2026-11-10/contract-stability-v4/production-preservation.json)确认私有配置哈希完全相同，测试群绑定/未暂停/仅@/12回合/¥1保持，角色revision仍37，记忆/目标各0，独立Redis与API状态一致。验证器QQ发送与生产状态写入均0；不把隔离非空记忆当成生产长期记忆验证。
+[上线只读回读](../reports/character-phase7-2026-11-10/contract-stability-v4/production-after.json)确认2482个manifest文件全部匹配，`trss-yunzai`与`shiloh-console` active，加载错误0、MessagePipeline启动，命令页/控制台页200；认证群详情、12群总览、生活页和健康告警均可用，未认证401。[发布前后比较](../reports/character-phase7-2026-11-10/contract-stability-v4/production-preservation.json)确认私有配置哈希完全相同，测试群绑定/未暂停/仅@/12回合/¥1保持，角色revision仍37，记忆/目标各0，独立Redis与API状态一致。验证器QQ发送与生产状态写入均0；不把隔离非空记忆当成生产长期记忆验证。
 
 **已交付：** 工作器实际正文可见与序列化预算修复、角色记忆/目标/拒绝工具说明、修订旧来源硬校验、收尾顺序回归、保留失败的同runner对照与最终实模、正式部署及线上回读。后续文档提交仅记录证据，不改变本运行版本。
 

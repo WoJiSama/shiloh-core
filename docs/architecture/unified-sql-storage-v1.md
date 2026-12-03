@@ -11,7 +11,7 @@ Phase 1 以 `UnifiedStoragePort` 固定工作记忆、长期记忆和承诺账�
 | 1 | 文本对话历史 | `group_user_message_history:<group>:<user>`、`data/AItools/user_history/<group>_<user>.json` | `working_messages`，Redis 和文件副本按来源去重 |
 | 2 | Core 会话历史 | `agent:history:v1:{catalog,state:<id>,cleanup}` | `working_sessions` + `working_messages`，按绑定保留平台消息 ID 和撤回约束 |
 | 3 | QQ 原始消息归档 | `data/message_archive/{group,private}/<id>/<date>.ndjson` | `working_messages`，只提取可验证且仍可用的消息，完整归档留作核验 |
-| 4 | 回合连续性 | `blchat:turn_continuity:<group>:<user>[:<bot>]`、`blchat:turn_continuity_v2:*`、`blchat:turn_continuity_v3:*` | `working_sessions.metadata_json`，从当前绑定的有效消息重建 |
+| 4 | 回合连续性 | `shiloh:turn_continuity:<group>:<user>[:<bot>]`、`shiloh:turn_continuity_v2:*`、`shiloh:turn_continuity_v3:*` | `working_sessions.metadata_json`，从当前绑定的有效消息重建 |
 | 5 | Core 会话主线 | `agent:conversation-memory:v1:{catalog,state:<id>,cleanup}` | `working_sessions.active_summary`、`summary_through_seq`，用 `version` 提交 |
 | 6 | 旧群中期摘要 | `data/midterm_memory/group/<group>.json` | `working_sessions.active_summary`，按来源消息和覆盖水位重算 |
 | 7 | 人物事实和隐私规则 | `shiloh:person-memory:v1:identities`、`shiloh:person-memory:v1:<bot>:<persona>:{scope,person:<user>[:entry:<id>]}` | `long_term_memories` 的 `person_fact`、`preference`、`relationship` 与 `memory_redactions` |
@@ -30,9 +30,9 @@ Phase 1 以 `UnifiedStoragePort` 固定工作记忆、长期记忆和承诺账�
 | 20 | 全局风格学习 | `plugins/shiloh-plugin/data/global_style_learning/style_memory.json` | Persona Extension 的 `long_term_memories(self_note)` 接缝，按可信角色和来源选取 |
 | 21 | 场景表达学习 | `ytbot:expression:<group>`、`agent:expression:v1:{scene,role}:<hash>` | Persona Extension 的 `long_term_memories(self_note)`，区分场景和角色规则 |
 | 22 | 人格反馈 | `plugins/shiloh-plugin/data/persona_feedback/[scoped/<hash>/]{feedback.jsonl,summary.json}` | Persona Extension 的 `long_term_memories(self_note)`，摘要由可核验反馈重建 |
-| 23 | 群承诺和延期动作 | `bl-chat:commitment:{detail:<id>,pending:list,faillog,lock,cleanup:*}`，详情内含 `deferredAction` | `unified_commitments` 的 `reminder`、`recurring_task` 或 `deferred_action`，保留绑定证明，重建到期索引 |
-| 24 | 委托记忆 | `bl-chat:delegated:<group>`、`bl-chat:delegated:v2:<encoded-scope>`、`bl-chat:delegated:v2:cleanup` | `unified_commitments(delegated_note)`，保留托付原话和创建者。无到期时间使用 `Number.MAX_SAFE_INTEGER` |
-| 25 | QQ 提醒 | `bl-chat:reminder:{detail:<id>,pending:list,lock,facts:*}` | `unified_commitments(reminder)`，独立核验带 `extra_action` 的记录后映射为 `deferred_action` |
+| 23 | 群承诺和延期动作 | `shiloh:commitment:{detail:<id>,pending:list,faillog,lock,cleanup:*}`，详情内含 `deferredAction` | `unified_commitments` 的 `reminder`、`recurring_task` 或 `deferred_action`，保留绑定证明，重建到期索引 |
+| 24 | 委托记忆 | `shiloh:delegated:<group>`、`shiloh:delegated:v2:<encoded-scope>`、`shiloh:delegated:v2:cleanup` | `unified_commitments(delegated_note)`，保留托付原话和创建者。无到期时间使用 `Number.MAX_SAFE_INTEGER` |
+| 25 | QQ 提醒 | `shiloh:reminder:{detail:<id>,pending:list,lock,facts:*}` | `unified_commitments(reminder)`，独立核验带 `extra_action` 的记录后映射为 `deferred_action` |
 
 ## Owner 与 Public 隔离
 

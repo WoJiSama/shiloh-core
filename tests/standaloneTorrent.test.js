@@ -8,7 +8,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const { openStandaloneTorrent, readStandaloneTorrentConfig } = await import(pathToFileURL(path.join(release, 'dist/backend/bootstrap/standaloneTorrent.js')).href)
 const account = { platform: 'qq', namespace: 'global', id: '123456001' }, connections = [{ id: 'main', account }]
 const declaration = { connectionId: 'main', listen: { host: '127.0.0.1', port: 31581 }, advertisedOrigin: 'http://127.0.0.1:31581', allowedPeers: ['127.0.0.1'] }

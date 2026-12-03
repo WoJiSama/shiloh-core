@@ -15,7 +15,7 @@ import { WebSocketServer } from 'ws'
 // Actual release CLI, isolated Redis, WebSocket and HTTP. Native QQ and model
 // responses are local fixtures; this does not establish live extension support.
 // Run only after the coordinating session freezes/builds the current sources.
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs'), BOT = 19000425, USER = 330425, GROUP = 310425, WALLET = 95425
 const MODEL_KEY = 'QQ_ACTIONS_MODEL_PRIVATE_123456', QQ_TOKEN = 'QQ_ACTIONS_SOCKET_PRIVATE_123456'
 const PC_BODY = 'QQ_ACTIONS_PC_BODY_PRIVATE_123456', PACKET_INDEX = 'QQ_ACTIONS_INDEX_PRIVATE_123456'
@@ -48,7 +48,7 @@ async function files(directory) {
 async function fixture(t, { enabled = true, declared = true, flags = true, grant = true, explicit = true, unknown = false, revokeModel = false } = {}) {
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0, 'QQ action CLI verification requires actual Redis')
   const directory = await realpath(await mkdtemp(path.join(tmpdir(), 'qqa-'))), dataDir = path.join(directory, 'data'), socketPath = path.join(directory, 'r.sock')
-  const prefix = 'bl-agent:qq-actions-cli:', conversationKey = JSON.stringify(['qq', 'global', String(BOT), 'group', String(GROUP)])
+  const prefix = 'shiloh-agent:qq-actions-cli:', conversationKey = JSON.stringify(['qq', 'global', String(BOT), 'group', String(GROUP)])
   const sources = new Map(), actions = [], models = [], errors = [], sockets = new WebSocketServer({ noServer: true })
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' }), redisExit = once(redis, 'exit')
   let reader, child, exited, websocket, log = '', phase = 'check', active = 'gift', confirm, held, source, sequence = 96425, caseModels = 0, configText
@@ -137,7 +137,7 @@ async function fixture(t, { enabled = true, declared = true, flags = true, grant
     connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: String(BOT) }],
     bindings: [{ connectionId: 'main', kind: 'group', conversationId: String(GROUP), agentId: 'daily' }] })
   configText = JSON.stringify(raw); await writeFile(file, configText); await writeFile(bindingsFile, bindingsText)
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, QQ_ACTIONS_MODEL_KEY: MODEL_KEY, QQ_ACTIONS_TOKEN: QQ_TOKEN }
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, QQ_ACTIONS_MODEL_KEY: MODEL_KEY, QQ_ACTIONS_TOKEN: QQ_TOKEN }
   const launch = check => {
     child = spawn(process.execPath, [entry, '--config', file, ...(check ? ['--check'] : [])], { cwd: directory, env }); exited = once(child, 'exit')
     for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { log += bytes })

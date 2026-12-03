@@ -25,7 +25,7 @@ const bindings = {
 }
 const redisAvailable = spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0
 const builtAgent = fileURLToPath(new URL('../dist/backend/bootstrap/standaloneAgent.js', import.meta.url))
-const releaseAgent = process.env.BL_CHAT_AGENT_RELEASE_DIR && path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR, 'scripts/start-agent.mjs')
+const releaseAgent = process.env.SHILOH_AGENT_RELEASE_DIR && path.join(process.env.SHILOH_AGENT_RELEASE_DIR, 'scripts/start-agent.mjs')
 
 function hostConfig(port = 9999) {
   return {
@@ -178,7 +178,7 @@ test('standalone QQ confirms isolated reviews without retries, tool execution or
   const configFile = await writeConfig(directory, config)
   const args = releaseAgent ? [releaseAgent, '--config', configFile] : ['--input-type=module', '-e',
     `import { main } from ${JSON.stringify(builtAgent)}; await main(['--config', process.argv[1]])`, configFile]
-  child = spawn(process.execPath, args, { env: { ...process.env, BL_AGENT_REDIS_URL: `unix://${redisSocket}`,
+  child = spawn(process.execPath, args, { env: { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${redisSocket}`,
     TEST_AGENT_MAIN_KEY: mainKey, TEST_AGENT_REVIEW_KEY: reviewKey } })
   childExit = once(child, 'exit')
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { log += chunk })

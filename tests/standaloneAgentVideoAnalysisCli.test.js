@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs'), preload = fileURLToPath(new URL('./helpers/videoAnalysisPreload.mjs', import.meta.url))
 const { simulationAddressKey } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/simulation/infrastructure/simulationAddress.js')).href)
 const { simulationBusyKey, simulationSessionKey } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/simulation/infrastructure/simSessionStore.js')).href)
@@ -63,7 +63,7 @@ async function filesText(directory) {
 async function fixture(t, { enabled = true, hold = '' } = {}) {
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0, 'video CLI verification requires real Redis')
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-video-cli-')), socketPath = path.join(directory, 'redis.sock'), dataDir = path.join(directory, 'data')
-  const instance = 'video-cli', prefix = `bl-agent:${instance}:`, sources = new Map()
+  const instance = 'video-cli', prefix = `shiloh-agent:${instance}:`, sources = new Map()
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' }), redisExit = once(redis, 'exit')
   const sockets = new WebSocketServer({ noServer: true }), models = [], videos = [], downloads = [], actions = [], deliveries = [], errors = [], results = []
   let child, exited, reader, websocket, log = '', epoch = 0, turn, finished = false, phase = 'check', videoAborted = 0, mainAborted = 0, releaseVideo, releaseMain
@@ -170,7 +170,7 @@ async function fixture(t, { enabled = true, hold = '' } = {}) {
     bindings: [{ connectionId: 'main', kind: 'group', conversationId: String(GROUP), agentId: 'daily' }] })
   await writeFile(configFile, configText); await writeFile(bindingsFile, bindingsText)
   let currentConfigText = configText
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, VIDEO_MAIN_KEY: MODEL_KEY, VIDEO_QQ_TOKEN: QQ_TOKEN,
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, VIDEO_MAIN_KEY: MODEL_KEY, VIDEO_QQ_TOKEN: QQ_TOKEN,
     VIDEO_ANALYSIS_AUDIT_URL: `http://127.0.0.1:${port}/native-video`, ...(enabled ? { VIDEO_KEY } : {}) }
   delete env.MISSING_VIDEO_KEY; if (!enabled) delete env.VIDEO_KEY
   const launch = check => {

@@ -74,14 +74,14 @@ const schema: ConfigSchemaItem[] = [
     label: "共享媒体宿主目录",
     component: "Input",
     bottomHelpMessage: "NapCat 等容器可见的宿主目录；配置后视频以文件路径发送，不再以大 Base64 穿过 OneBot WebSocket。多账号自动按 /opt/napcat-<QQ>/config 探测，此项为主号/默认目录",
-    componentProps: { placeholder: "如 /opt/napcat/config/bl-chat-media，留空走 Base64" }
+    componentProps: { placeholder: "如 /opt/napcat/config/shiloh-media，留空走 Base64" }
   },
   {
     field: "messagePipeline.mediaSharedContainerDir",
     label: "共享媒体容器内目录",
     component: "Input",
     bottomHelpMessage: "同一目录在 NapCat 容器内的路径，各 napcat 容器一致",
-    componentProps: { placeholder: "如 /app/napcat/config/bl-chat-media，留空走 Base64" }
+    componentProps: { placeholder: "如 /app/napcat/config/shiloh-media，留空走 Base64" }
   },
   { component: "SOFT_GROUP_BEGIN", label: "B站高清搬运授权" },
   {

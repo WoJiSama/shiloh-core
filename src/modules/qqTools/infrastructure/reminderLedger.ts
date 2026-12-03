@@ -1,6 +1,6 @@
 import type { ReminderAction, ReminderData, ReminderPending } from '../../../contracts/reminder.js'
 
-export const REMINDER_KEY_PREFIX = 'bl-chat:reminder:'
+export const REMINDER_KEY_PREFIX = 'shiloh:reminder:'
 export const REMINDER_PENDING_KEY = `${REMINDER_KEY_PREFIX}pending:list`
 export const REMINDER_LOCK_KEY = `${REMINDER_KEY_PREFIX}lock`
 

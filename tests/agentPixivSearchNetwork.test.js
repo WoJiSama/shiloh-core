@@ -4,7 +4,7 @@ import path from 'node:path'
 import test from 'node:test'
 import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath,pathToFileURL} from 'node:url'
-const repo=fileURLToPath(new URL('../',import.meta.url)),release=path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR||repo)
+const repo=fileURLToPath(new URL('../',import.meta.url)),release=path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR||repo)
 const {createPixivSearchHttp,pixivSearchMetadataUrl,pixivSearchOfficialUrl,pixivSearchGuard}=await import(pathToFileURL(path.join(release,'dist/backend/modules/media/infrastructure/agentPixivSearchHttp.js')).href)
 const ID='123456789',OTHER='123456790',USER='987654321',MiB=1024*1024,COOKIE='PIXIV_SEARCH_COOKIE_12345',IMAGE=`https://i.pximg.net/c/250x250_80_a2/img-master/img/2026/11/16/${ID}_p0_square1200.jpg`
 const scope=overrides=>({signal:new AbortController().signal,isCurrent:()=>true,...overrides}),lookup=async()=>[{address:'8.8.8.8',family:4}],response=(body='{}',extra={})=>({status:200,headers:{'content-type':'application/json'},body,...extra})

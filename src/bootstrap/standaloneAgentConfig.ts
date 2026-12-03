@@ -946,7 +946,7 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
       groupTextTools: (target: ConversationAddress) => textGroups.get(conversationAddressKey(target)) ?? [],
       textGroupRevision,
     } : {}),
-    redisUrl: env.BL_AGENT_REDIS_URL || 'redis://127.0.0.1:6379',
+    redisUrl: env.SHILOH_AGENT_REDIS_URL || 'redis://127.0.0.1:6379',
   } }
 }
 

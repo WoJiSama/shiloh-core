@@ -13,7 +13,7 @@ import { deflateSync } from 'node:zlib'
 import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs'), preload = fileURLToPath(new URL('./helpers/xiaohongshuRelayPreload.mjs', import.meta.url))
 const botId = 19000961, userId = 330961, groupId = 319601, workId = '6ad4a9c200000000290162d4'
 const modelKey = 'xiaohongshu-cli-model-private-key', qqToken = 'xiaohongshu-cli-onebot-private-token'
@@ -71,7 +71,7 @@ for (const scenario of [{ kind: 'video', unknown: false }, { kind: 'note', unkno
     const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' }), redisExit = once(redis, 'exit')
     const sockets = new WebSocketServer({ noServer: true }), requests = [], downloads = [], native = [], deliveries = [], resources = [], capabilities = [], errors = [], events = []
     let child, exited, reader, websocket, log = '', modelRequests = 0
-    const now = Math.floor(Date.now() / 1000), instance = 'xiaohongshu-cli', prefix = `bl-agent:${instance}:`, pageUrl = `https://www.xiaohongshu.com/explore/${workId}`
+    const now = Math.floor(Date.now() / 1000), instance = 'xiaohongshu-cli', prefix = `shiloh-agent:${instance}:`, pageUrl = `https://www.xiaohongshu.com/explore/${workId}`
     const accessPage = `${pageUrl}?xsec_token=${encodeURIComponent(shareToken)}&xsec_source=app_share&type=${scenario.kind === 'video' ? 'video' : 'normal'}`
     const description = `完整正文第一段：小红书实际CLI合成验收。\n第二段：保留段落、统计和图片对应的实况。`
     const source = { post_type: 'message', message_type: 'group', self_id: botId, group_id: groupId, user_id: userId,
@@ -189,7 +189,7 @@ for (const scenario of [{ kind: 'video', unknown: false }, { kind: 'note', unkno
     const bindingsText = JSON.stringify({ version: 1, agents: [{ id: 'daily', personaId: 'default' }], connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: String(botId) }],
       bindings: [{ connectionId: 'main', kind: 'group', conversationId: String(groupId), agentId: 'daily' }] })
     await writeFile(configFile, configText); await writeFile(path.join(directory, 'agent-bindings.yaml'), bindingsText)
-    const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, XIAOHONGSHU_MODEL_KEY: modelKey, XIAOHONGSHU_QQ_TOKEN: qqToken, XIAOHONGSHU_COOKIE: authCookie,
+    const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, XIAOHONGSHU_MODEL_KEY: modelKey, XIAOHONGSHU_QQ_TOKEN: qqToken, XIAOHONGSHU_COOKIE: authCookie,
       XIAOHONGSHU_RELAY_AUDIT_URL: `http://127.0.0.1:${apiPort}/audit` }
     const launch = check => {
       child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, entry, '--config', configFile, ...(check ? ['--check'] : [])], { cwd: directory, env })

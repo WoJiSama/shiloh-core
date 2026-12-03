@@ -29,12 +29,12 @@ test('配置暂存端口时，视频段先改写为 NapCat 可见路径再发送
   const ctx = fixture({
     stageSegment: async segment => {
       staged.push(segment)
-      return { type: 'video', data: { file: 'file:///app/napcat/config/bl-chat-media/123.mp4' } }
+      return { type: 'video', data: { file: 'file:///app/napcat/config/shiloh-media/123.mp4' } }
     },
   })
   await ctx.sendvideos('看这个 https://www.bilibili.com/video/BV1', ctx)
   assert.equal(ctx.replies.length, 1, '应发送一条')
-  assert.ok(String(ctx.replies[0].data.file).includes('/app/napcat/config/bl-chat-media'), '发送的是暂存后的段')
+  assert.ok(String(ctx.replies[0].data.file).includes('/app/napcat/config/shiloh-media'), '发送的是暂存后的段')
   assert.ok(staged[0].data.file.startsWith(`file://${path.join(os.tmpdir(), 'shiloh-plugin-sendvideos-')}`), '暂存端口收到原始本地路径段')
   assert.equal(ctx.logs.length, 0, '无错误日志')
 })

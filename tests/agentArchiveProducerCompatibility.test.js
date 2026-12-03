@@ -49,7 +49,7 @@ async function fixture(t, name, room = target) {
   t.after(() => rm(directory, { recursive: true, force: true }))
   const selectedBinding = { ...structuredClone(binding), target: structuredClone(room) }
   const sourceArchiveDir = path.join(directory, 'custom-originals'), groupDir = path.join(sourceArchiveDir, room.kind, room.id)
-  const prefix = `bl-agent:archive-target-${name}:`, storage = scoped(reader, prefix), checks = new Map()
+  const prefix = `shiloh-agent:archive-target-${name}:`, storage = scoped(reader, prefix), checks = new Map()
   await mkdir(groupDir, { recursive: true })
   let current = true
   const options = { redis: reader, prefix, binding: selectedBinding, sourceBinding: { ...structuredClone(selectedBinding), revision: 'source' },

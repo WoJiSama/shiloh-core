@@ -18,10 +18,10 @@ const [{ createConversationMemoryStore }, { simulationAddressKey }, { simulation
 ])
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const entry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+const entry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
 const sourceLoader = new URL('./helpers/bilibiliQualitySource.mjs', import.meta.url).href
 function cliArgs(args) {
-  return process.env.BL_CHAT_AGENT_SOURCE_TEST === '1' ? ['--import', sourceLoader, '--input-type=module', '-e',
+  return process.env.SHILOH_AGENT_SOURCE_TEST === '1' ? ['--import', sourceLoader, '--input-type=module', '-e',
     `const {main}=await import(${JSON.stringify(agentHostModuleUrl('bootstrap/standaloneAgent.js').href)}); await main(process.argv.slice(1))`, '--', ...args] : [entry, ...args]
 }
 const redisAvailable = spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0
@@ -165,9 +165,9 @@ async function fixture(t, { instance, backend = true, enabled = true, cleanup = 
   }))
   const configFile = path.join(directory, 'agent-host.yaml')
   await writeFile(configFile, JSON.stringify(config))
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_SUMMARY_MAIN_KEY: mainKey,
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_SUMMARY_MAIN_KEY: mainKey,
     TEST_SUMMARY_ONEBOT_TOKEN: oneBotToken, ...(backend ? { TEST_SUMMARY_BACKEND_KEY: summaryKey } : {}), ...(gate ? { TEST_SUMMARY_GATE_KEY: gateKey } : {}) }
-  const prefix = `bl-agent:${instance}:`
+  const prefix = `shiloh-agent:${instance}:`
   const memory = createConversationMemoryStore({
     get: key => reader.get(prefix + key),
     eval: (script, options) => reader.eval(script, { keys: options.keys.map(key => prefix + key), arguments: options.arguments }),

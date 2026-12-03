@@ -9,7 +9,7 @@ const helper = new URL('./helpers/bilibiliQualitySource.mjs', import.meta.url).h
 const entry = `const { importBilibiliHost: load } = await import(${JSON.stringify(helper)}); const { main } = await load('bootstrap/standaloneAgent.js'); try { await main(process.argv.slice(1)) } catch { console.error('fixed-recovery-rejection'); process.exitCode = 1 }`
 async function run(root, file, args) {
   const child = spawn(process.execPath, ['--input-type=module', '-e', entry, '--', '--config', file, ...args], {
-    cwd: root, env: { ...process.env, BL_AGENT_REDIS_URL: 'redis://127.0.0.1:1' },
+    cwd: root, env: { ...process.env, SHILOH_AGENT_REDIS_URL: 'redis://127.0.0.1:1' },
   })
   let stdout = '', stderr = ''
   child.stdout.on('data', bytes => { stdout += bytes })

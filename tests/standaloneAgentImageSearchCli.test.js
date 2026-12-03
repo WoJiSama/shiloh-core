@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const preload = fileURLToPath(new URL('./helpers/imageSearchPreload.mjs', import.meta.url))
 const { simulationAddressKey } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/simulation/infrastructure/simulationAddress.js')).href)
 const { simulationBusyKey, simulationSessionKey } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/simulation/infrastructure/simSessionStore.js')).href)
@@ -29,7 +29,7 @@ async function waitFor(probe, label, timeout = 15000) {
 test('real CLI searches fixed image sources and delivers one bound image or one unknown bundle without retry', { timeout: 90000 }, async t => {
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0)
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-image-search-cli-')), socketPath = path.join(directory, 'redis.sock')
-  const instance = 'image-search-cli', prefix = `bl-agent:${instance}:`
+  const instance = 'image-search-cli', prefix = `shiloh-agent:${instance}:`
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' }), redisExit = once(redis, 'exit')
   const sockets = new WebSocketServer({ noServer: true }), sources = new Map(), external = [], models = [], results = [], deliveries = [], errors = []
   let child, exited, reader, peer, log = '', epoch = 0, turn, finished = false
@@ -115,7 +115,7 @@ test('real CLI searches fixed image sources and delivers one bound image or one 
   })
   await writeFile(configFile, configText); await writeFile(bindingsFile, bindingsText)
   child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, path.join(release, 'scripts/start-agent.mjs'), '--config', configFile], {
-    cwd: directory, env: { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, IMAGE_SEARCH_MODEL_KEY: KEY, IMAGE_SEARCH_QQ_TOKEN: TOKEN,
+    cwd: directory, env: { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, IMAGE_SEARCH_MODEL_KEY: KEY, IMAGE_SEARCH_QQ_TOKEN: TOKEN,
       IMAGE_SEARCH_AUDIT_ORIGIN: `http://127.0.0.1:${port}` },
   })
   exited = once(child, 'exit'); for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { log += bytes })

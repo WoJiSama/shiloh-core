@@ -80,7 +80,7 @@
 
 **发布包并非与候选所有文件逐字节相同。** Vite注入版本和构建时间 `__CONSOLE_BUILD__`，重新构建会改变前端chunk文件名、内容及index引用；backend manifest仅改变commit字段。候选与发布清单的并集有40个路径差异，包括旧、新生成文件名，不是40个业务源文件变更。全部470个后端运行JS、backend manifest的files与sources，以及除前端生成物和backend manifest外的受管内容均与候选一致。未为测试提交重新抽样模型；前端由最终构建、测试和页面检查独立验证。
 
-上线后核验时：1919个受管文件全部匹配最终发布manifest，完整后端运行树和runner匹配冻结候选；`trss-yunzai`、`bl-console`均active、`NRestarts=0`，本次启动加载错误0、MessagePipeline启动1次，两页面HTTP200。审计时间为2026年10月15日12:51:45（北京时间），这是当次运行态快照。
+上线后核验时：1919个受管文件全部匹配最终发布manifest，完整后端运行树和runner匹配冻结候选；`trss-yunzai`、`shiloh-console`均active、`NRestarts=0`，本次启动加载错误0、MessagePipeline启动1次，两页面HTTP200。审计时间为2026年10月15日12:51:45（北京时间），这是当次运行态快照。
 
 回滚快照：`/opt/trss-yunzai-backups/deploy-snapshots/20261015-124852`，对应发布前运行版本 `a00fdd3`。本次没有修改私有配置。后续文档证据提交不重新部署，不改变线上运行版本。
 

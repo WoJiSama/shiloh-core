@@ -156,7 +156,7 @@ function getButton(wrapper: VueWrapper, label: string) {
 
 afterEach(() => {
   vi.unstubAllGlobals()
-  localStorage.removeItem('bl-console-token')
+  localStorage.removeItem('shiloh-console-token')
 })
 
 describe('Phase 5 SSE', () => {
@@ -190,7 +190,7 @@ describe('Phase 5 SSE', () => {
     )
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(response)
     const onEvent = vi.fn()
-    localStorage.setItem('bl-console-token', 'test-token')
+    localStorage.setItem('shiloh-console-token', 'test-token')
 
     await streamJarvisVoiceTurn(voiceInput, { onEvent }, { fetchImpl })
 
@@ -273,7 +273,7 @@ describe('Phase 5 JSON requests', () => {
       .mockResolvedValueOnce(Response.json({ settings: settingsSnapshot }))
       .mockResolvedValueOnce(Response.json({ settings: saved }))
       .mockResolvedValueOnce(Response.json({ ok: true, receipts: [pushReceipt] }))
-    localStorage.setItem('bl-console-token', 'test-token')
+    localStorage.setItem('shiloh-console-token', 'test-token')
     vi.stubGlobal('fetch', fetchImpl)
     const controller = new AbortController()
     const saveInput = { settings, expectedVersion: version }
@@ -281,7 +281,7 @@ describe('Phase 5 JSON requests', () => {
       title: '测试',
       body: '测试内容',
       severity: 'warn',
-      deepLink: '/jarvis'
+      deepLink: '/shiloh'
     } as const
 
     await expect(fetchJarvisSettings({ signal: controller.signal })).resolves.toEqual(

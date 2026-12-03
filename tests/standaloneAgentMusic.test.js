@@ -13,7 +13,7 @@ import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs')
 const { simulationAddressKey } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/simulation/infrastructure/simulationAddress.js')).href)
 const { simulationBusyKey, simulationSessionKey } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/simulation/infrastructure/simSessionStore.js')).href)
@@ -92,7 +92,7 @@ async function persistedRedis(reader, prefix) {
 async function fixture(t, mode) {
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0, 'music CLI acceptance needs real Redis')
   const directory = await mkdtemp(path.join(tmpdir(), `agent-music-${mode}-`)), socketPath = path.join(directory, 'redis.sock')
-  const instance = `music-${mode}`, prefix = `bl-agent:${instance}:`
+  const instance = `music-${mode}`, prefix = `shiloh-agent:${instance}:`
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' })
   const redisExit = once(redis, 'exit'), sockets = new WebSocketServer({ noServer: true })
   const requests = [], musicRequests = [], actions = [], deliveries = [], errors = [], toolResults = [], pending = [], unexpectedFetches = []
@@ -217,7 +217,7 @@ async function fixture(t, mode) {
     requests, musicRequests, actions, deliveries, errors, toolResults, session, settled, release, unexpectedFetches,
     get finished() { return finished }, get aborted() { return aborted },
     async start() {
-      const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, MUSIC_MODEL_KEY: mainKey, MUSIC_ONEBOT_KEY: oneBotToken,
+      const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, MUSIC_MODEL_KEY: mainKey, MUSIC_ONEBOT_KEY: oneBotToken,
         QQ_MUSIC_COOKIE: seedCookie, MUSIC_FIXTURE_AUDIT_URL: `http://127.0.0.1:${port}/music-audit` }
       delete env.MUSIC_MISSING_COOKIE
       child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, entry, '--config', configFile], { cwd: directory, env })

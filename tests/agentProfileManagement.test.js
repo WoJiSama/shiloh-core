@@ -97,8 +97,8 @@ test('a binding directory may synchronously audit a profile guard with a paired 
 
 test('management lists actual Core source entries with account/Agent isolation and no legacy profile ownership', settings, async t => {
   const f = await fixture(t)
-  await f.storage.set('bl-chat:profile:' + userId, JSON.stringify({ name: 'unowned legacy profile', facts: ['legacy secret'] }))
-  await f.storage.set('bl-chat:globalAffinity:' + userId, '99')
+  await f.storage.set('shiloh:profile:' + userId, JSON.stringify({ name: 'unowned legacy profile', facts: ['legacy secret'] }))
+  await f.storage.set('shiloh:globalAffinity:' + userId, '99')
   await f.storage.set('person-profile:' + userId, JSON.stringify({ traits: ['unscoped'] }))
   const originals = await Promise.all(targets.slice(0, 5).map((target, index) => f.remember(target, 'source-' + index)))
   const rows = await f.management.list(f.context().context)
@@ -295,8 +295,8 @@ test('mutation reauthorizes while Store prepares tombstones and preserves data o
 
 test('no-source legacy profiles are neither exposed nor physically deleted by management', settings, async t => {
   const f = await fixture(t)
-  await f.storage.set('bl-chat:profile:' + userId, JSON.stringify({ userId, name: 'Legacy name' }))
-  await f.storage.set('bl-chat:globalAffinity:' + userId, JSON.stringify({ value: 100 }))
+  await f.storage.set('shiloh:profile:' + userId, JSON.stringify({ userId, name: 'Legacy name' }))
+  await f.storage.set('shiloh:globalAffinity:' + userId, JSON.stringify({ value: 100 }))
   const before = await f.snapshot()
   assert.deepEqual(await f.management.list(f.context().context), [])
   assert.equal(await f.management.remove(userId, f.context(group).context), false)

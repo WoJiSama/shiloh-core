@@ -38,7 +38,7 @@ interface Issued { readonly principal: AgentConsolePrincipal; readonly username:
 const restartSessions = new WeakMap<object, { readonly file: string; readonly secure: boolean; readonly ttl: number;
   readonly snapshot: Snapshot; readonly sessions: readonly Issued[]; readonly attempts: readonly [string, Attempts][]; readonly globalAttempts: Attempts }>()
 interface Attempts { count: number; firstAt: number; lockedUntil: number }
-const cookieName = 'bl_console_sid', maxStoreBytes = 1024 * 1024
+const cookieName = 'shiloh_console_sid', maxStoreBytes = 1024 * 1024
 const windowMs = 15 * 60_000, lockMs = 10 * 60_000, maxFails = 5
 const fail = (code: ConstructorParameters<typeof AgentConsoleError>[0]): never => { throw new AgentConsoleError(code) }
 const missing = (error: unknown) => !!error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'

@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { importBilibiliHost } from "./helpers/bilibiliQualitySource.mjs"
-const sourceTest = process.env.BL_CHAT_AGENT_SOURCE_TEST === "1"
+const sourceTest = process.env.SHILOH_AGENT_SOURCE_TEST === "1"
 const { DiceManager } = await (sourceTest ? importBilibiliHost("modules/dice/infrastructure/DiceManager.js") : import("./helpers/runtime/DiceManager.js"))
 const { executeDiceCommand, getCustomDiceCommandGate, getDiceCommandGate, startsWithMentionOfOtherMember } = await (sourceTest ? importBilibiliHost("modules/dice/domain/diceCommandGateway.js") : import("./helpers/runtime/diceCommandGateway.js"))
 const { secureDiceInt, secureDiceRandom } = await (sourceTest ? importBilibiliHost("modules/dice/infrastructure/diceRandom.js") : import("../dist/backend/modules/dice/infrastructure/diceRandom.js"))

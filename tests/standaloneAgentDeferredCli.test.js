@@ -13,7 +13,7 @@ import { WebSocketServer } from 'ws'
 
 // The actual CLI and its built output run against real isolated Redis plus
 // local OneBot/model servers. No external QQ or model service is exercised.
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs')
 const { createAgentBindingDirectory, agentBindingIdentity, agentConversationKey } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/runtime/domain/agentBindings.js')).href)
 const { simulationAddressKey } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/simulation/infrastructure/simulationAddress.js')).href)
@@ -40,7 +40,7 @@ async function files(directory) {
 async function fixture(t, { enabled = true, grant = true, unknown = false } = {}) {
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0, 'deferred CLI requires actual Redis')
   const directory = await realpath(await mkdtemp(path.join(tmpdir(), 'deferred-cli-'))), dataDir = path.join(directory, 'data'), socketPath = path.join(directory, 'redis.sock')
-  const prefix = 'bl-agent:deferred-cli:', sources = new Map(), actions = [], models = [], toolResults = [], errors = [], pokes = [], texts = [], order = []
+  const prefix = 'shiloh-agent:deferred-cli:', sources = new Map(), actions = [], models = [], toolResults = [], errors = [], pokes = [], texts = [], order = []
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' }), redisExit = once(redis, 'exit')
   const sockets = new WebSocketServer({ noServer: true })
   let reader, child, exited, websocket, log = '', phase = 'check', dueAt = 0, finished = false, source, configText
@@ -126,12 +126,12 @@ async function fixture(t, { enabled = true, grant = true, unknown = false } = {}
       consistency: { enabled: false }, turn: { minSendGapMs: 0 }, toolPolicy: { mode: 'open', allowTools: ['reminderTool', 'pokeTool'] } } }
   configText = JSON.stringify(raw); const bindingsText = JSON.stringify(bindingDocument)
   await writeFile(configFile, configText); await writeFile(bindingsFile, bindingsText)
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, DEFERRED_MODEL_KEY: MODEL_KEY, DEFERRED_QQ_TOKEN: QQ_TOKEN }
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, DEFERRED_MODEL_KEY: MODEL_KEY, DEFERRED_QQ_TOKEN: QQ_TOKEN }
   const launch = check => {
     child = spawn(process.execPath, [entry, '--config', configFile, ...(check ? ['--check'] : [])], { cwd: directory, env }); exited = once(child, 'exit')
     for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { log += bytes })
   }
-  const records = async () => Promise.all((await reader.keys(prefix + 'bl-chat:commitment:detail:dfr_*')).map(async key => JSON.parse(await reader.get(key))))
+  const records = async () => Promise.all((await reader.keys(prefix + 'shiloh:commitment:detail:dfr_*')).map(async key => JSON.parse(await reader.get(key))))
   const drained = async () => {
     const state = JSON.parse(await reader.get(prefix + simulationSessionKey(scope)) || 'null')
     return !!state?.lastWakeAt && !state.queuedIngressWake && !await reader.exists(prefix + simulationBusyKey(scope))

@@ -20,7 +20,7 @@ const loading = ref(true),
   error = ref('')
 let savedAppearance = 'dark'
 try {
-  savedAppearance = localStorage.getItem('bl-console-theme') === 'light' ? 'light' : 'dark'
+  savedAppearance = localStorage.getItem('shiloh-console-theme') === 'light' ? 'light' : 'dark'
 } catch {}
 const appearance = ref(savedAppearance)
 const theme = computed(() => (appearance.value === 'dark' ? darkTheme : null))
@@ -67,7 +67,7 @@ function expired() {
 function toggleTheme() {
   appearance.value = appearance.value === 'dark' ? 'light' : 'dark'
   try {
-    localStorage.setItem('bl-console-theme', appearance.value)
+    localStorage.setItem('shiloh-console-theme', appearance.value)
   } catch {}
   document.documentElement.dataset.theme = appearance.value
 }

@@ -71,8 +71,8 @@ async function fixture(t, name, options = {}) {
     connections: [{ id: connectionId, url: 'ws://127.0.0.1:9' }] }
   await Promise.all([writeFile(sourceBindings, JSON.stringify(bindings)), writeFile(destinationBindings, JSON.stringify(bindings)),
     writeFile(sourceConfig, JSON.stringify(sourceDocument)), writeFile(configFile, JSON.stringify(hostDocument))])
-  const config = readStandaloneAgentConfig(configFile, { BL_AGENT_REDIS_URL: `unix://${socket}` }, { requireCredentials: false })
-  const binding = config.resolvePersona(room).binding, prefix = `bl-agent:${config.instance}:`, storage = scoped(reader, prefix)
+  const config = readStandaloneAgentConfig(configFile, { SHILOH_AGENT_REDIS_URL: `unix://${socket}` }, { requireCredentials: false })
+  const binding = config.resolvePersona(room).binding, prefix = `shiloh-agent:${config.instance}:`, storage = scoped(reader, prefix)
   const sourceMemory = createPersonMemoryStore({ redis: reader }), targetMemory = createPersonMemoryStore({ redis: storage })
   const at = Math.floor(Date.now() / 1000) * 1000 - 60_000, file = path.join(groupDir, '2026-11-17.ndjson')
   const migrationOptions = { sourceBindings, sourceConfig, ...(options.private ? {} : { sourceDataDir }), connectionId, kind: room.kind, conversationId: room.id }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import path from 'node:path'
 import {fileURLToPath,pathToFileURL} from 'node:url'
-const repo=fileURLToPath(new URL('../',import.meta.url)),release=path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR||repo)
+const repo=fileURLToPath(new URL('../',import.meta.url)),release=path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR||repo)
 const {validateAgentVideoInput,validateAgentVideoInputBytes,MAX_AGENT_VIDEO_INPUT_BYTES}=await import(pathToFileURL(path.join(release,'dist/backend/modules/media/domain/agentVideoInput.js')).href)
 const mp4=(brand='isom')=>{const bytes=Buffer.alloc(24);bytes.writeUInt32BE(24);bytes.write('ftyp',4);bytes.write(brand,8);bytes.write(brand,16);bytes.write('mp42',20);return bytes}
 // Header/container fixtures only. They do not represent codec or playback acceptance.

@@ -26,7 +26,7 @@ function selectSection(value: string) {
   if (value === 'policy') policyVisited.value = true
   section.value = value
 }
-const base = '/bl-chat/semantic-memory/api/',
+const base = '/shiloh/semantic-memory/api/',
   stats = ref<any>(null),
   loading = ref(true),
   error = ref(''),

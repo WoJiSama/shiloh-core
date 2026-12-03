@@ -2,8 +2,8 @@ import { explainCompiledPluginUpdate } from "./pluginUpdateBuild.js"
 
 interface AdminEvent {msg?:string;isMaster?:boolean;reply(message:string):Promise<unknown>}
 type PluginBase=new(options:{name:string;dsc:string;event:string;priority:number;rule:{reg:string|RegExp;fnc:string;permission:string}[]})=>{e:AdminEvent}
-export function createBlChatUpdate(plugin:PluginBase){
-class BlChatUpdate extends plugin {
+export function createShilohUpdate(plugin:PluginBase){
+class ShilohUpdate extends plugin {
   constructor() {
     super({
       name: "shiloh-plugin更新（#希洛更新/#shiloh更新）",
@@ -21,5 +21,5 @@ class BlChatUpdate extends plugin {
   }
 }
 
-return BlChatUpdate
+return ShilohUpdate
 }

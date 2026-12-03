@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import WebSocket, { WebSocketServer } from 'ws'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const { createOneBotConnection, openQqMediaRelayBridge } = await import(pathToFileURL(path.join(release, 'dist/backend/adapters/oneBotConnection.js')).href)
 const { createAgentMediaArtifactStore } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/media/infrastructure/agentMediaArtifactStore.js')).href)
 const { withDeliveryGuard } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/messaging/infrastructure/deliveryScope.js')).href)

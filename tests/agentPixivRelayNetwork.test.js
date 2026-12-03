@@ -5,7 +5,7 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const repo=fileURLToPath(new URL('../',import.meta.url)),release=path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR||repo)
+const repo=fileURLToPath(new URL('../',import.meta.url)),release=path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR||repo)
 const {createPixivHttp,normalizePixivCookie,pixivBody,pixivGuard,pixivOfficialUrl,PIXIV_USER_AGENT}=await import(pathToFileURL(path.join(release,'dist/backend/modules/media/infrastructure/agentPixivRelayHttp.js')).href)
 const ID='123456789',OTHER='123456790',META=`https://www.pixiv.net/ajax/illust/${ID}`,IMAGE=`https://i.pximg.net/img-master/img/2026/11/16/${ID}_p0_master1200.png`,COOKIE='HOST_PIXIV_COOKIE_123456'
 const scope=overrides=>({signal:new AbortController().signal,isCurrent:()=>true,...overrides}),lookup=async()=>[{address:'8.8.8.8',family:4}]

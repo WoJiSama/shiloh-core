@@ -34,7 +34,7 @@ import { createSimSessionStore, SIMULATION_KNOWN_GROUPS_KEY, SIMULATION_OVERRIDE
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
 const runNode = promisify(execFile)
-const agentEntry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+const agentEntry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
 const redisAvailable = spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0
 const BOT = 3094088525
 const USER = 40001
@@ -43,7 +43,7 @@ const FIRST = 71501
 const SECOND = 71502
 const REMOVED = 71503
 const auth = 'local-onebot-fixture'
-const prefix = 'bl-agent:standalone-test:'
+const prefix = 'shiloh-agent:standalone-test:'
 const forwardText = '修订后的公开活动流程'
 const recalledForwardText = '读取时撤回的转发正文'
 const fixturePng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII='
@@ -281,7 +281,7 @@ describe('standalone QQ recovery and migration checkpoints', { skip: redisAvaila
     ],
   }
   before(async () => {
-    directory = await fs.mkdtemp(path.join(os.tmpdir(), 'bl-agent-qq-'))
+    directory = await fs.mkdtemp(path.join(os.tmpdir(), 'shiloh-agent-qq-'))
     socket = path.join(directory, 'redis.sock')
     redisProcess = spawn('redis-server', ['--port', '0', '--unixsocket', socket, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' })
     await waitUntil(() => fs.stat(socket).then(() => true, () => false), 'fixture Redis socket')
@@ -303,7 +303,7 @@ describe('standalone QQ recovery and migration checkpoints', { skip: redisAvaila
     }
     await fs.writeFile(config, YAML.stringify(hostConfig))
     await fs.writeFile(bindingFile, YAML.stringify(bindingConfig))
-    env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socket}`, TEST_AGENT_MODEL_KEY: 'isolated-key', TEST_AGENT_ONEBOT_TOKEN: auth }
+    env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socket}`, TEST_AGENT_MODEL_KEY: 'isolated-key', TEST_AGENT_ONEBOT_TOKEN: auth }
   })
   function launch() {
     const startedAt = performance.now()
@@ -760,9 +760,9 @@ describe('standalone QQ recovery and migration checkpoints', { skip: redisAvaila
     const reminderAt = new Date(Date.now() + 60 * 60_000).toISOString()
     const reminderArgs = { action: 'create', schedule_kind: 'once', schedule_time: reminderAt, static_message: reminderText }
     assert.match(await callGroup(97001, reminderRequest, 'commitmentTool', reminderArgs), /已登记.*文字提醒/)
-    const pendingKey = prefix + 'bl-chat:commitment:pending:list'
+    const pendingKey = prefix + 'shiloh:commitment:pending:list'
     const [scheduled] = JSON.parse(await redis.get(pendingKey))
-    const taskKey = prefix + `bl-chat:commitment:detail:${scheduled.id}`
+    const taskKey = prefix + `shiloh:commitment:detail:${scheduled.id}`
     const task = JSON.parse(await redis.get(taskKey))
     assert.equal(task.creator_id, String(USER))
     assert.equal(task.bot_id, String(BOT))
@@ -777,7 +777,7 @@ describe('standalone QQ recovery and migration checkpoints', { skip: redisAvaila
 
     const memory = '周五带一份纸质签字报告'
     assert.match(await callGroup(97002, `帮我记住${memory}`, 'delegateMemoryTool', { action: 'remember', content: memory }), /记下了/)
-    const [memoryKey] = await redis.keys(prefix + 'bl-chat:delegated:v2:*')
+    const [memoryKey] = await redis.keys(prefix + 'shiloh:delegated:v2:*')
     const [entry] = JSON.parse(await redis.get(memoryKey))
     assert.equal(entry.owner, String(USER))
     assert.equal(entry.content, memory)
@@ -812,7 +812,7 @@ describe('standalone QQ recovery and migration checkpoints', { skip: redisAvaila
     await waitUntil(async () => await redis.lLen(groupTextQueue) === 0, 'old tool call is retired after rebinding')
     assert.equal(deliveries.length, beforePrivateDelivery + 1)
     assert.equal(JSON.parse(await redis.get(memoryKey)).length, 1)
-    assert.equal((await redis.keys(prefix + 'bl-chat:delegated:v2:*')).length, 1)
+    assert.equal((await redis.keys(prefix + 'shiloh:delegated:v2:*')).length, 1)
 
     const retryText = '换绑时停止文字模型的兼容重试'
     const retryProbe = { calls: [], complete: Promise.withResolvers() }
@@ -872,7 +872,7 @@ describe('standalone QQ recovery and migration checkpoints', { skip: redisAvaila
     const pluginBindings = path.join(directory, 'yunzai-bindings.yaml')
     await fs.writeFile(pluginBindings, YAML.stringify(bindingConfig))
     const migrationInstance = 'standalone-cutover'
-    const migrationPrefix = `bl-agent:${migrationInstance}:`
+    const migrationPrefix = `shiloh-agent:${migrationInstance}:`
     const migrationConfig = { ...hostConfig, instance: migrationInstance, dataDir: 'cutover-data' }
     await fs.writeFile(config, YAML.stringify(migrationConfig))
     const sourceBinding = createAgentBindingConfig(pluginBindings)().resolve(groupTarget)
@@ -929,13 +929,13 @@ describe('standalone QQ recovery and migration checkpoints', { skip: redisAvaila
     const originalScheduler = new originalCommitments.CommitmentTool()
     assert.match(await originalScheduler.func({ ...reminderArgs, deliver: 'static', static_message: migratedReminder, intent: '开会前提醒我核对议程' }, sourceEvent), /已记下/)
     const [originalTask] = await originalCommitments.store.listActiveCommitments()
-    const originalTaskKey = `bl-chat:commitment:detail:${originalTask.id}`
-    const originalPendingKey = 'bl-chat:commitment:pending:list'
-    const originalMemoryKey = `bl-chat:delegated:v2:${encodeURIComponent(agentConversationKey(sourceBinding))}`
+    const originalTaskKey = `shiloh:commitment:detail:${originalTask.id}`
+    const originalPendingKey = 'shiloh:commitment:pending:list'
+    const originalMemoryKey = `shiloh:delegated:v2:${encodeURIComponent(agentConversationKey(sourceBinding))}`
     const originalMemory = await redis.get(originalMemoryKey)
     const otherScope = { ...sourceBinding, agentId: 'another-agent' }
     const otherAddress = { ...sourceBinding, target: { ...groupTarget, account: { ...groupTarget.account, id: String(BOT + 1) } } }
-    const untouchedMemoryKeys = [`bl-chat:delegated:${GROUP}`, ...[otherScope, otherAddress].map(scope => `bl-chat:delegated:v2:${encodeURIComponent(agentConversationKey(scope))}`)]
+    const untouchedMemoryKeys = [`shiloh:delegated:${GROUP}`, ...[otherScope, otherAddress].map(scope => `shiloh:delegated:v2:${encodeURIComponent(agentConversationKey(scope))}`)]
     await Promise.all(untouchedMemoryKeys.map(name => redis.set(name, originalMemory)))
     const unchanged = ['legacy', 'other-role', 'other-account', 'changed-identity', 'in-flight', 'requires-tools'].map(id => ({ id, next_run_at: originalTask.next_run_at }))
     const originalData = JSON.parse(await redis.get(originalTaskKey))
@@ -948,7 +948,7 @@ describe('standalone QQ recovery and migration checkpoints', { skip: redisAvaila
     blockedTask['changed-identity'].bindingIdentity = agentBindingIdentity({ ...sourceBinding, personaId: 'old-persona' })
     Object.assign(blockedTask['in-flight'], { run_id: 'pending-result', lease_until: originalTask.next_run_at, execution_state: 'executing' })
     blockedTask['requires-tools'].deliver = 'agent'
-    await Promise.all(Object.entries(blockedTask).map(([id, data]) => redis.set(`bl-chat:commitment:detail:${id}`, JSON.stringify(data))))
+    await Promise.all(Object.entries(blockedTask).map(([id, data]) => redis.set(`shiloh:commitment:detail:${id}`, JSON.stringify(data))))
     const dueBeforeCutover = Date.now() - 1_000
     const dueOriginalTask = { ...originalData, next_run_at: dueBeforeCutover }
     const originalPending = JSON.stringify([{ id: originalTask.id, next_run_at: dueBeforeCutover }, ...unchanged])
@@ -958,8 +958,8 @@ describe('standalone QQ recovery and migration checkpoints', { skip: redisAvaila
     const privateSourceBinding = readStandaloneAgentConfig(config, env).resolvePersona({ ...groupTarget, kind: 'private', id: String(USER) }).binding
     const privateSourceEvent = { ...sourceEvent, group_id: null, _agentBinding: privateSourceBinding, message_id: '440002' }
     const reminderTool = new originalReminders.ReminderTool()
-    const legacyPendingKey = 'bl-chat:reminder:pending:list'
-    const legacyDetailKey = id => `bl-chat:reminder:detail:${id}`
+    const legacyPendingKey = 'shiloh:reminder:pending:list'
+    const legacyDetailKey = id => `shiloh:reminder:detail:${id}`
     const legacyGroupText = '提醒你：迁来的群提醒'
     const legacyFriendText = '迁来的好友提醒不会被群看到'
     async function seedReminder(event, content, text = '', extra = null) {
@@ -1092,7 +1092,7 @@ describe('standalone QQ recovery and migration checkpoints', { skip: redisAvaila
     assert.equal(await redis.get(originalMemoryKey), originalMemory)
     assert.equal(await redis.get(migrationPrefix + originalMemoryKey), null)
     assert.equal(await redis.get(migrationPrefix + originalTaskKey), null)
-    assert.equal(await redis.get(migrationPrefix + `bl-chat:commitment:detail:${legacyGroup}`), null)
+    assert.equal(await redis.get(migrationPrefix + `shiloh:commitment:detail:${legacyGroup}`), null)
     assert.equal(await redis.get(migrationPrefix + notebookKey), null)
     assert.ok(await redis.get(personDetailKey(currentFact)))
     assert.equal(await redis.get(migrationPrefix + personDetailKey(currentFact)), null)
@@ -1233,7 +1233,7 @@ describe('standalone QQ recovery and migration checkpoints', { skip: redisAvaila
     const unmovedReminders = new Set([attached, unscoped, ambiguous, oldBinding])
     assert.deepEqual(JSON.parse(await redis.get(legacyPendingKey)), originalReminderIndex.filter(item => unmovedReminders.has(item.id)))
     for (const id of [...unmovedReminders, orphan]) assert.ok(await redis.get(legacyDetailKey(id)))
-    const migratedTaskKey = id => migrationPrefix + `bl-chat:commitment:detail:${id}`
+    const migratedTaskKey = id => migrationPrefix + `shiloh:commitment:detail:${id}`
     const migratedPrivateTask = JSON.parse(await redis.get(migratedTaskKey(legacyFriend)))
     assert.equal(migratedPrivateTask.static_message, legacyFriendText)
     assert.equal(migratedPrivateTask.group_id, '')
@@ -1451,7 +1451,7 @@ describe('standalone QQ recovery and migration checkpoints', { skip: redisAvaila
     assert.equal(await redis.get(scheduledNotebook), null)
     await redis.set(migrationPrefix + scheduledNotebook, '[]')
     const scheduledId = 'cutover-agent-commitment'
-    const scheduledSource = `bl-chat:commitment:detail:${scheduledId}`
+    const scheduledSource = `shiloh:commitment:detail:${scheduledId}`
     const scheduledDestination = migratedTaskKey(scheduledId)
     const scheduledAt = Date.now() - 1000
     const scheduledTask = { ...originalData, id: scheduledId, group_id: scheduledGroup, deliver: 'agent', static_message: null,
@@ -1847,7 +1847,7 @@ describe('standalone QQ recovery and migration checkpoints', { skip: redisAvaila
 test('standalone QQ sends verified group images only to the configured vision model', {
   skip: redisAvailable ? false : 'redis-server unavailable', timeout: 45_000,
 }, async t => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'bl-agent-vision-'))
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'shiloh-agent-vision-'))
   const socket = path.join(directory, 'redis.sock')
   const redisProcess = spawn('redis-server', ['--port', '0', '--unixsocket', socket, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' })
   const backend = createServer()
@@ -1986,7 +1986,7 @@ test('standalone QQ sends verified group images only to the configured vision mo
     forbiddenWords: { words: [forbidden] },
     connections: [{ id: 'qq-local', url: `ws://127.0.0.1:${port}` }],
   }
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socket}`, TEST_AGENT_CHAT_KEY: 'chat-fixture', TEST_AGENT_VISION_KEY: 'vision-fixture' }
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socket}`, TEST_AGENT_CHAT_KEY: 'chat-fixture', TEST_AGENT_VISION_KEY: 'vision-fixture' }
   async function launch() {
     const child = spawn(process.execPath, [agentEntry, '--config', file], { cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe'] })
     children.push(child)
@@ -2002,7 +2002,7 @@ test('standalone QQ sends verified group images only to the configured vision mo
     assert.deepEqual(await exited, [0, null])
   }
   const groupAddress = group => simulationAddressKey({ account: { platform: 'qq', namespace: 'global', id: String(BOT) }, kind: 'group', id: String(group) })
-  const keyOf = key => `bl-agent:${config.instance}:${key}`
+  const keyOf = key => `shiloh-agent:${config.instance}:${key}`
   const session = async group => JSON.parse(await redis.get(keyOf(simulationSessionKey(groupAddress(group)))) ?? 'null')
   const emit = payload => websocket.send(JSON.stringify(payload))
   const record = (group, id, message, overrides = {}) => ({

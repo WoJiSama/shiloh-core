@@ -54,7 +54,7 @@ test("turn continuity records and rebuilds the last-turn summary", async () => {
   const record = await loadTurnContinuity({ redis: redisLike, groupId: "g1", userId: "u1" })
   assert.equal(record.intent, "search")
   assert.equal(record.botId, undefined)
-  assert.ok(fakeRedis.has("blchat:turn_continuity:g1:u1"), "旧调用保留原存储键")
+  assert.ok(fakeRedis.has("shiloh:turn_continuity:g1:u1"), "旧调用保留原存储键")
   const prompt = buildTurnContinuityPrompt(record)
   assert.ok(prompt.includes("searchInformationTool(成功)"))
   assert.ok(prompt.includes("答案是 42"))
@@ -80,8 +80,8 @@ test("turn continuity isolates two bots replying to the same group user", async 
   assert.equal(second.botId, "202")
   assert.equal(second.lastReply, "这个比喻我接住了。")
   assert.equal(records.size, 2)
-  assert.ok(records.has("blchat:turn_continuity:shared-group:shared-user:101"))
-  assert.ok(records.has("blchat:turn_continuity:shared-group:shared-user:202"))
+  assert.ok(records.has("shiloh:turn_continuity:shared-group:shared-user:101"))
+  assert.ok(records.has("shiloh:turn_continuity:shared-group:shared-user:202"))
   assert.equal(await loadTurnContinuity(scope), null, "旧调用也不借用某个 bot 的摘要")
 })
 
@@ -104,9 +104,9 @@ test("bot-scoped continuity never borrows legacy or unverifiable records", async
   const scope = { redis: redisLike, groupId: "legacy-group", userId: "legacy-user" }
   await recordTurnContinuity({ ...scope, lastReply: "无法确认是哪只机器人说的" })
   assert.equal(await loadTurnContinuity({ ...scope, botId: "new-bot" }), null)
-  assert.deepEqual(reads, ["blchat:turn_continuity:legacy-group:legacy-user:new-bot"])
+  assert.deepEqual(reads, ["shiloh:turn_continuity:legacy-group:legacy-user:new-bot"])
 
-  const botKey = "blchat:turn_continuity:legacy-group:legacy-user:new-bot"
+  const botKey = "shiloh:turn_continuity:legacy-group:legacy-user:new-bot"
   const record = { intent: "chat", route: "chat", tools: [], lastReply: "不要借用", at: Date.now() }
   for (const botId of [undefined, "another-bot", 123]) {
     records.set(botKey, JSON.stringify({ ...record, ...(botId === undefined ? {} : { botId }) }))
@@ -187,7 +187,7 @@ test("persona continuity has unambiguous group/private and identifier boundaries
   for (const [index, scope] of scopes.entries()) await recordTurnContinuity({...scope, redis: redisLike, lastReply: `独立回复 ${index}`})
   assert.equal(records.size, scopes.length)
   for (const [index, scope] of scopes.entries()) assert.equal((await loadTurnContinuity({...scope, redis: redisLike})).lastReply, `独立回复 ${index}`)
-  assert.ok([...records.keys()].every(key => key.startsWith("blchat:turn_continuity_v2:")))
+  assert.ok([...records.keys()].every(key => key.startsWith("shiloh:turn_continuity_v2:")))
 })
 
 test("persona continuity never adopts legacy or mismatched source identities", async () => {
@@ -202,7 +202,7 @@ test("persona continuity never adopts legacy or mismatched source identities", a
   await recordTurnContinuity({...scope, lastReply: "没有人格来源的旧回复"})
   assert.equal(await loadTurnContinuity({...scope, persona}), null)
   const scopedKey = reads.at(-1)
-  assert.ok(scopedKey.startsWith("blchat:turn_continuity_v2:"))
+  assert.ok(scopedKey.startsWith("shiloh:turn_continuity_v2:"))
   const base = {intent: "chat", route: "chat", tools: [], lastReply: "来源不匹配", at: Date.now(), botId: "99"}
   for (const wrong of [
     {...base},
@@ -213,7 +213,7 @@ test("persona continuity never adopts legacy or mismatched source identities", a
     records.set(scopedKey, JSON.stringify(wrong))
     assert.equal(await loadTurnContinuity({...scope, persona}), null)
   }
-  const legacyKey = "blchat:turn_continuity:persona-provenance-group:persona-provenance-user:99"
+  const legacyKey = "shiloh:turn_continuity:persona-provenance-group:persona-provenance-user:99"
   records.set(legacyKey, JSON.stringify({...base, persona}))
   assert.equal(await loadTurnContinuity(scope), null, "旧key中的新scope来源也不能被旧API读取")
 })

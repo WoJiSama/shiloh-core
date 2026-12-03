@@ -1,4 +1,4 @@
-const cachePrefix = 'shiloh-jarvis-shell-'
+const cachePrefix = 'shiloh-shell-'
 const cacheName = cachePrefix + 'v1'
 const appShell = new URL('./', self.location.href)
 

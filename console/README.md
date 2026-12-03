@@ -1,8 +1,8 @@
-# bl-chat 控制台
+# shiloh 控制台
 
 本文负责控制台使用与配置操作。当前实现、部署快照及待验收项统一见[项目当前状态](../docs/project-status.md)；阶段候选与验证证据见[历史记录](../docs/architecture/agent-bindings-history.md)。
 
-控制台前端采用 Vue 3、TypeScript、Vite、Vue Router 和 Naive UI。当前生产由独立 Core 宿主内置的 HTTP 服务提供控制台，与聊天共同运行在 `bl-chat-agent.service`。旧 `bl-console.service` 已退役并移除；`console/server.js` 仅保留兼容插件入口。
+控制台前端采用 Vue 3、TypeScript、Vite、Vue Router 和 Naive UI。当前生产由独立 Core 宿主内置的 HTTP 服务提供控制台，与聊天共同运行在 `shiloh-agent.service`。旧 `shiloh-console.service` 已退役并移除；`console/server.js` 仅保留兼容插件入口。
 
 独立 Agent 的内置 HTTP 宿主复用这份前端，通过认证的 `/api/workspace` 返回已加载的机器人本人、连接、版本化会话及真实管理能力。工作区有总览、机器人、连接、功能、资源库、运行中心和系统七个入口，机器人详情有主页、会话、自我与记忆、行动、能力与边界五个标签。插件模式继续走原导航。接口错误不会切换成空工作区。
 
@@ -24,7 +24,7 @@ console:
     - connectionId: qq-main
       accountId: "123456789"
       port: 6099
-      tokenEnv: BL_AGENT_NAPCAT_WEBUI_TOKEN
+      tokenEnv: SHILOH_AGENT_NAPCAT_WEBUI_TOKEN
 ```
 
 ## 功能与资源库
@@ -83,9 +83,9 @@ npm run agent:pack
 node scripts/start-agent.mjs --config /path/to/agent-config.sqlite
 ```
 
-宿主配置须显式开启 `console.enabled`，默认监听 `127.0.0.1:8787`；认证及初始化按 [独立 QQ 宿主](../docs/architecture/agent-bindings.md#独立-qq-宿主) 配置。
+宿主配置须显式开启 `console.enabled`，默认监听 `127.0.0.1:8787`。希洛对话的默认地址为 `http://127.0.0.1:8787/#/shiloh`。认证及初始化按 [独立 QQ 宿主](../docs/architecture/agent-bindings.md#独立-qq-宿主) 配置。
 
-生产更新先交付完整独立包，再切换 `/opt/bl-chat-agent/current`，最后运行 `sudo systemctl restart bl-chat-agent`。宿主与控制台共同加载新版本，无需单独控制台服务。旧 `scripts/deploy.sh` 只返回退役说明，不再操作服务器。
+生产更新先交付完整独立包，再切换 `/opt/shiloh-agent/current`，最后运行 `sudo systemctl restart shiloh-agent`。宿主与控制台共同加载新版本，无需单独控制台服务。旧 `scripts/deploy.sh` 只返回退役说明，不再操作服务器。
 
 构建产物不存在或首页不可读时，首页返回 HTTP 503，并提示安装、构建命令。服务不会回退到旧模板；配置 API 与鉴权仍可用。HTML 使用 `no-store`，带内容哈希的资源使用长期 immutable 缓存。
 
@@ -93,7 +93,7 @@ node scripts/start-agent.mjs --config /path/to/agent-config.sqlite
 
 | 命令 | 用途 |
 | --- | --- |
-| `npm run console:dev` | 启动 Vite 开发服务，`/api`、`/img`、`/bl-chat` 代理至本机 8787 |
+| `npm run console:dev` | 启动 Vite 开发服务，`/api`、`/img`、`/shiloh` 代理至本机 8787 |
 | `npm run console:build` | 类型检查并构建前端 |
 | `npm run console:check` | 仅运行前端 TypeScript 检查 |
 | `npm run console:test` | 运行前端 Vitest 测试 |
@@ -101,13 +101,13 @@ node scripts/start-agent.mjs --config /path/to/agent-config.sqlite
 | `npm run agent:start -- --config /path/to/agent-config.sqlite` | 启动独立宿主及内置控制台 |
 | `npm run console:start` | 兼容插件模式的旧 Node 服务入口 |
 
-开发模式下分别启动配置了控制台的 `agent:start` 和 `console:dev`，Vite 默认代理到本机 8787。
+开发模式下分别启动配置了控制台的 `agent:start` 和 `console:dev`，Vite 默认代理到本机 8787，开发环境的希洛对话地址为 `http://127.0.0.1:5173/#/shiloh`。
 
 ## 兼容插件模式的页面和地址
 
-继续使用 hash 路由，原 `#/`、`#/persona`、`#/ai`、`#/draw`、`#/commands`、`#/observe`、`#/semantic` 地址保持可用。新增 `#/conversation`（对话设置）、`#/groups`、`#/group-admin`（群管理）、`#/pipeline`、`#/risk` 和 `#/bot/<QQ>` 等页面。
+继续使用 hash 路由。希洛对话入口为 `/#/shiloh`，原 `/#/jarvis` 会重定向到该入口。原 `#/`、`#/persona`、`#/ai`、`#/draw`、`#/commands`、`#/observe`、`#/semantic` 地址保持可用。新增 `#/conversation`（对话设置）、`#/groups`、`#/group-admin`（群管理）、`#/pipeline`、`#/risk` 和 `#/bot/<QQ>` 等页面。
 
-命令 / 骰子与语义记忆已经使用原生 Vue 页面，通过现有 `/bl-chat/*` API 代理访问 Yunzai；命令表、骰子回复、牌堆规则和表情包等能力沿用已有后端。骰子基础设置、对话追踪和记忆策略使用独立控制台配置 API，不依赖这些运营 API。运行观测 `#/observe` 展示聚合概览，`#/observe/details` 保留原工具的完整运行明细入口，可在嵌入页查看或在新窗口打开。
+命令 / 骰子与语义记忆已经使用原生 Vue 页面，通过现有 `/shiloh/*` API 代理访问 Yunzai；命令表、骰子回复、牌堆规则和表情包等能力沿用已有后端。骰子基础设置、对话追踪和记忆策略使用独立控制台配置 API，不依赖这些运营 API。运行观测 `#/observe` 展示聚合概览，`#/observe/details` 保留原工具的完整运行明细入口，可在嵌入页查看或在新窗口打开。
 
 `#/observe/details` 在独立宿主中归属运行中心；当前独立宿主尚未提供完整明细服务，页面明确提示可用性，不请求插件模式的 Yunzai iframe。其他模块也按当前宿主实际报告的能力显示可用状态。
 
@@ -119,7 +119,7 @@ node scripts/start-agent.mjs --config /path/to/agent-config.sqlite
 
 账密登录使用服务端 scrypt 密码哈希和 HttpOnly、SameSite=Lax 的会话 Cookie；现有控制台令牌仍支持查询参数 `token` 和 `x-console-token`，方便脚本和受保护图片访问。浏览器进入带令牌链接后会移除地址栏中的查询参数。首次创建管理员、修改密码、退出登录沿用现有认证 API。
 
-已认证的 `/bl-chat/*` 请求由控制台在服务端装配对应 Yunzai 页面凭据，不需要前端读取 `commands-web.json`。向 Yunzai 转发时剔除控制台令牌头、会话 Cookie 和 referer；`/api/apps` 返回不含页面令牌的路径。独立原工具使用自身页面令牌的访问方式仍兼容。
+已认证的 `/shiloh/*` 请求由控制台在服务端装配对应 Yunzai 页面凭据，不需要前端读取 `commands-web.json`。向 Yunzai 转发时剔除控制台令牌头、会话 Cookie 和 referer；`/api/apps` 返回不含页面令牌的路径。独立原工具使用自身页面令牌的访问方式仍兼容。
 
 通用配置页以 `src/modules/config/domain/schemas/shared/` 为字段声明源，`models/configSchemas/` 提供独立导出，`message.yaml` 为持久化配置源。控制台已完整覆盖的对话、权限、模型、人设、管道、群管、骰子基础、追踪和记忆策略配置已从锅巴移除，清理台账见 `docs/console-guoba-migration.md`。锅巴只保留尚无控制台编辑入口的设置；其读取和保存也限定于剩余字段，旧页面提交已迁移字段时会拒绝保存并提示刷新。
 
@@ -151,7 +151,7 @@ AI 渠道提供不含凭据的稳定 `_consoleId`，按 ID 保留各行原 API K
 | `CONSOLE_PORT` | `8787`，监听端口 |
 | `CONSOLE_YUNZAI_HOST` | `127.0.0.1`，Yunzai 页面服务地址 |
 | `CONSOLE_YUNZAI_PORT` | `2536`，Yunzai 页面服务端口 |
-| `CONSOLE_DRAW_DIR` | `/var/lib/bl-console/draw`，生图历史文件目录 |
+| `CONSOLE_DRAW_DIR` | `/var/lib/shiloh-console/draw`，生图历史文件目录 |
 | `CONSOLE_PLUGIN_ROOT` | 当前代码的插件根目录；用于部署根目录覆盖或隔离测试 fixture |
 
 ## 后端定向验证
@@ -162,7 +162,7 @@ AI 渠道提供不含凭据的稳定 `_consoleId`，按 ID 保留各行原 API K
 node --test tests/consolePolicyConfig.test.js tests/consoleConversationConfig.test.js tests/groupAdminPolicy.test.js tests/groupAdminConsole.test.js tests/consoleSchemaConfig.test.js tests/consoleProviderCredentials.test.js tests/consoleRuntimeRead.test.js tests/consoleFrontendStatic.test.js tests/consoleServerIntegration.test.js tests/guobaAiProviderConfig.test.js tests/aiProviderProbe.test.js tests/personaLibrary.test.js tests/diceRulePackManager.test.js tests/commandsWebApp.test.js
 ```
 
-浏览器回归先执行 `npm run console:build`，再运行 `npm run console:smoke`。默认使用系统 Google Chrome（macOS 路径），其他环境可通过 `CHROME_PATH` 指定可执行文件；输出报告与截图写入 `/tmp/bl-console-vue-review`，可通过 `CONSOLE_SMOKE_OUTPUT` 覆盖。夹具只读取默认 schema 与非密默认配置，不连接真实控制台、Redis、Docker 或外部模型。测试覆盖的界面行为不能代替实际服务联调。
+浏览器回归先执行 `npm run console:build`，再运行 `npm run console:smoke`。默认使用系统 Google Chrome（macOS 路径），其他环境可通过 `CHROME_PATH` 指定可执行文件；输出报告与截图写入 `/tmp/shiloh-console-vue-review`，可通过 `CONSOLE_SMOKE_OUTPUT` 覆盖。夹具只读取默认 schema 与非密默认配置，不连接真实控制台、Redis、Docker 或外部模型。测试覆盖的界面行为不能代替实际服务联调。
 
 前端使用 `npm --prefix console/frontend run format` 与 `format:check` 统一源码格式。桌面侧栏底部显示构建 Git revision 和日期，鼠标悬停显示完整 UTC 构建时间。
 

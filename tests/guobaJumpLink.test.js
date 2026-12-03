@@ -22,8 +22,8 @@ test("守卫注入：自动补按钮、幂等、升级重写后再次补回", as
   try {
     const r1 = ensureGuobaJumpLink({ pluginRoot })
     assert.equal(r1.injected, true, "首次注入")
-    assert.ok(fs.readFileSync(index, "utf8").includes("blchat-cmd-jump"))
-    assert.ok(fs.existsSync(index + ".bak-blchat-jump"), "留有纯净备份")
+    assert.ok(fs.readFileSync(index, "utf8").includes("shiloh-cmd-jump"))
+    assert.ok(fs.existsSync(index + ".bak-shiloh-jump"), "留有纯净备份")
 
     const r2 = ensureGuobaJumpLink({ pluginRoot })
     assert.equal(r2.already, true, "已存在时不重复注入")
@@ -32,7 +32,7 @@ test("守卫注入：自动补按钮、幂等、升级重写后再次补回", as
     fs.writeFileSync(index, FAKE_PAGE.replace('<div id="app"></div>', '<div id="app-new"></div>'))
     const r3 = ensureGuobaJumpLink({ pluginRoot })
     assert.equal(r3.injected, true, "升级后自动补回")
-    assert.ok(fs.readFileSync(index, "utf8").includes("blchat-cmd-jump"))
+    assert.ok(fs.readFileSync(index, "utf8").includes("shiloh-cmd-jump"))
     assert.ok(fs.readFileSync(index, "utf8").includes("app-new"), "保留锅巴新版本内容")
 
     // 没装锅巴时不报错

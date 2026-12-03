@@ -105,10 +105,10 @@ export function createConfigStore({ pluginRoot, configFiles = ["message.yaml"], 
                 try {
                     const { settings } = load();
                     await onChange?.(settings);
-                    logger?.mark?.(`[bl-chat-plugin][热更新] ${mainFile} 配置已重新加载`);
+                    logger?.mark?.(`[shiloh-plugin][热更新] ${mainFile} 配置已重新加载`);
                 }
                 catch (err) {
-                    logger?.error?.(`[bl-chat-plugin][热更新] 重新加载配置失败: ${err}`);
+                    logger?.error?.(`[shiloh-plugin][热更新] 重新加载配置失败: ${err}`);
                 }
             }, 500);
         });

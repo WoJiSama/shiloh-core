@@ -467,13 +467,13 @@ test('a standalone QQ process keeps commands out of model requests and aborts a 
   await ownerStorage.close()
   ownerStorage = undefined
   const compiled = fileURLToPath(agentHostModuleUrl('bootstrap/standaloneAgent.js'))
-  const release = process.env.BL_CHAT_AGENT_RELEASE_DIR
+  const release = process.env.SHILOH_AGENT_RELEASE_DIR
   const args = release ? [join(release, 'scripts/start-agent.mjs'), '--config', configFile] : [
-    ...(process.env.BL_CHAT_AGENT_SOURCE_TEST === '1'
+    ...(process.env.SHILOH_AGENT_SOURCE_TEST === '1'
       ? ['--import', fileURLToPath(new URL('./helpers/bilibiliQualitySource.mjs', import.meta.url))] : []),
     '--input-type=module', '-e', `import { main } from ${JSON.stringify(compiled)}; await main(['--config', process.argv[1]])`, configFile,
   ]
-  child = spawn(process.execPath, args, { env: { ...process.env, BL_AGENT_REDIS_URL: url, FIXTURE_PRIVACY_MODEL_KEY: 'fake' } })
+  child = spawn(process.execPath, args, { env: { ...process.env, SHILOH_AGENT_REDIS_URL: url, FIXTURE_PRIVACY_MODEL_KEY: 'fake' } })
   childExit = once(child, 'exit')
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { log += chunk })
   await waitFor(() => log.includes('已启动') || child.exitCode !== null, 'standalone QQ startup', 12_000)
@@ -504,7 +504,7 @@ test('a standalone QQ process keeps commands out of model requests and aborts a 
   await waitFor(() => deliveries.length >= 4 || child.exitCode !== null, 'one response per accepted new command')
   assert.equal(modelRequests.length, 0)
 
-  const redactionInspector = createPersonMemoryStore({ redis: { get: key => reader.get('bl-agent:privacy-process:' + key) } })
+  const redactionInspector = createPersonMemoryStore({ redis: { get: key => reader.get('shiloh-agent:privacy-process:' + key) } })
   beforeProviderRedactions = await redactionInspector.getRedactions(memoryAt(textGroup))
   const cutoff = Math.max(beforeProviderRedactions.forgottenBefore,
     ...beforeProviderRedactions.scenes.filter(rule => rule.scene.kind === 'group' && rule.scene.id === textGroup.id).map(rule => rule.forgottenBefore))

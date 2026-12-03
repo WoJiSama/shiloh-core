@@ -298,7 +298,7 @@ class MediaOutbox {
     if (!/^\d{4,12}$/.test(qq)) return base
     try {
       if (fs.existsSync(`/opt/napcat-${qq}/config`)) {
-        return { hostDir: `/opt/napcat-${qq}/config/bl-chat-media`, containerDir: base.containerDir }
+        return { hostDir: `/opt/napcat-${qq}/config/shiloh-media`, containerDir: base.containerDir }
       }
     } catch {}
     return base

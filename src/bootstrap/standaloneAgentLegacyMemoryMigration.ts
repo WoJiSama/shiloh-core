@@ -250,7 +250,7 @@ async function archiveMember(archive: string, name: string): Promise<string> {
 }
 export async function withFrozenLegacyRedis<T>(rdbFile: string, expectedHash: string,
   run: (client: NonNullable<ReturnType<typeof createClient>>) => Promise<T>): Promise<T> {
-  const directory = await realpath(await mkdtemp(path.join(tmpdir(), 'bl-legacy-'))), socket = path.join(directory, 's'), file = path.join(directory, 'snapshot.rdb')
+  const directory = await realpath(await mkdtemp(path.join(tmpdir(), 'shiloh-legacy-'))), socket = path.join(directory, 's'), file = path.join(directory, 'snapshot.rdb')
   let child: ReturnType<typeof spawn> | undefined, client: ReturnType<typeof createClient> | undefined, exited: Promise<unknown> | undefined
   try {
     await chmod(directory, 0o700); await copyFile(rdbFile, file); await chmod(file, 0o600)

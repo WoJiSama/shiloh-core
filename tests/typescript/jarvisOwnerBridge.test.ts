@@ -283,19 +283,19 @@ test('local ops installer prints help and pairing steps', () => {
 
 test('local ops installer renders a hardened systemd unit with an environment file', () => {
   const rendered = runInstaller('--render-systemd', ...asFlags({
-    ...installerOptions, platform: 'nas', 'node-bin': '/usr/local/bin/node', 'release-dir': '/opt/shiloh/current',
+    ...installerOptions, platform: 'nas', 'node-bin': '/usr/local/bin/node', 'release-dir': '/opt/shiloh-agent/current',
     'allowed-units': 'nginx.service,backup@nightly.service', 'allowed-containers': 'jellyfin,redis-cache',
     'backup-dirs': '/srv/backups,/mnt/nas/snapshots',
   }))
   assert.equal(rendered.status, 0, rendered.stderr)
   assert.equal(rendered.stderr, '')
-  assert.match(rendered.stdout, /^EnvironmentFile=\/etc\/bl-chat-server-ops\.env$/mu)
-  assert.match(rendered.stdout, /^User=bl-chat-server-ops$/mu)
+  assert.match(rendered.stdout, /^EnvironmentFile=\/etc\/shiloh-server-ops\.env$/mu)
+  assert.match(rendered.stdout, /^User=shiloh-server-ops$/mu)
   assert.match(rendered.stdout, /^NoNewPrivileges=true$/mu)
   assert.match(rendered.stdout, /^ProtectSystem=strict$/mu)
   assert.match(rendered.stdout, /^Restart=always$/mu)
   assert.match(rendered.stdout, /^WantedBy=multi-user\.target$/mu)
-  assert.ok(rendered.stdout.split('\n').includes(`ExecStart=/usr/local/bin/node /opt/shiloh/current/scripts/run-server-ops-node.mjs ${[
+  assert.ok(rendered.stdout.split('\n').includes(`ExecStart=/usr/local/bin/node /opt/shiloh-agent/current/scripts/run-server-ops-node.mjs ${[
     '--url wss://jarvis.example.test/device', '--device-id nas-prod', '--token-env OPS_PAIR_TOKEN', '--platform nas',
     '--allowed-units nginx.service,backup@nightly.service', '--allowed-containers jellyfin,redis-cache',
     '--backup-dirs /srv/backups,/mnt/nas/snapshots',

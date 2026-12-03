@@ -4,7 +4,7 @@ import path from 'node:path'
 import test from 'node:test'
 import sharp from 'sharp'
 import { fileURLToPath,pathToFileURL } from 'node:url'
-const repo=fileURLToPath(new URL('../',import.meta.url)),release=path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR||repo),at=file=>import(pathToFileURL(path.join(release,`dist/backend/modules/media/infrastructure/${file}.js`)).href)
+const repo=fileURLToPath(new URL('../',import.meta.url)),release=path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR||repo),at=file=>import(pathToFileURL(path.join(release,`dist/backend/modules/media/infrastructure/${file}.js`)).href)
 const {renderAgentPixivList,buildAgentPixivListSvg}=await at('agentPixivListRenderer'),{createAgentPixivSearchProvider}=await at('agentPixivSearchProvider')
 const ID='123456789',OTHER='123456790',MiB=1024*1024,THUMBNAIL=`https://i.pximg.net/c/250x250_80_a2/img-master/img/2026/11/16/${ID}_p0_square1200.jpg`
 const scope=overrides=>({signal:new AbortController().signal,isCurrent:()=>true,...overrides}),entry=(extra={})=>({id:ID,title:'示例作品 <测试> & 风景',userName:'示例画师',userId:'987654321',pageCount:3,xRestrict:0,bookmarkCount:12345,thumbUrl:THUMBNAIL,...extra}),result=(extra={})=>({keyword:'初音未来',mode:'artworks',order:'newest',orderSource:'native',total:20,items:[entry()],...extra})
@@ -14,7 +14,7 @@ test('self-contained sharp card emits a bounded decoded JPEG and composites the 
  const rendered=await renderAgentPixivList(result(),scope(),options()),bytes=Buffer.from(rendered.base64,'base64'),metadata=await sharp(bytes).metadata()
  assert.equal(rendered.mime,'image/jpeg');assert.equal(metadata.format,'jpeg');assert.equal(metadata.width,1000);assert.equal(metadata.height,388);assert.ok(bytes.length<3*MiB)
  const pixel=await sharp(bytes).extract({left:150,top:200,width:1,height:1}).raw().toBuffer();assert.ok(pixel[0]>220);assert.ok(pixel[1]<20);assert.ok(pixel[2]<20)
- await writeFile('/tmp/bl-core-pixiv-search-card.jpg',bytes)
+ await writeFile('/tmp/shiloh-core-pixiv-search-card.jpg',bytes)
 })
 
 test('SVG escapes every untrusted field, contains no external resource elements and visibly labels order evidence and five-minute download behavior',()=>{

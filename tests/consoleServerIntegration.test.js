@@ -75,7 +75,7 @@ test("isolated console HTTP saves safely, preserves YAML and credentials, and pr
     observedAuthorization = req.headers.authorization || ""
     req.resume()
     req.on("end", () => {
-      if (req.url === "/bl-chat/commands/api/identities") {
+      if (req.url === "/shiloh/commands/api/identities") {
         identityRequests++
         assert.equal(req.headers["x-commands-token"], pageToken)
         res.writeHead(groupMetadataAvailable ? 200 : 503, { "content-type": "application/json" })
@@ -85,7 +85,7 @@ test("isolated console HTTP saves safely, preserves YAML and credentials, and pr
         return
       }
       res.writeHead(200, { "content-type": "application/json" })
-      res.end(JSON.stringify(req.url.startsWith("/bl-chat/")
+      res.end(JSON.stringify(req.url.startsWith("/shiloh/")
         ? { path: req.url, headers: req.headers }
         : { choices: [{ message: { content: "pong" } }], usage: { total_tokens: 2 } }))
     })
@@ -131,28 +131,28 @@ test("isolated console HTTP saves safely, preserves YAML and credentials, and pr
   assert.equal(JSON.stringify(apps).includes(pageToken), false)
   assert.equal(JSON.stringify(apps).includes(observeToken), false)
   assert.equal(JSON.stringify(apps).includes("?token="), false)
-  const nativeProxy = await request("/bl-chat/semantic-memory/api/stats")
+  const nativeProxy = await request("/shiloh/semantic-memory/api/stats")
   assert.equal(nativeProxy.status, 200)
   assert.equal(nativeProxy.data.headers["x-commands-token"], observeToken)
   assert.equal(nativeProxy.data.headers["x-console-token"], undefined)
-  const commandProxy = await request("/bl-chat/commands/api/settings")
+  const commandProxy = await request("/shiloh/commands/api/settings")
   assert.equal(commandProxy.data.headers["x-commands-token"], pageToken)
   const setup = await request("/api/auth/setup", { method: "POST", body: { username: "fixture", password: "fixture-password-only" } })
   assert.equal(setup.status, 200)
   const cookie = setup.cookie.split(";")[0]
-  const cookieProxy = await fetch(`${base}/bl-chat/semantic-memory/api/stats`, { headers: { cookie } })
+  const cookieProxy = await fetch(`${base}/shiloh/semantic-memory/api/stats`, { headers: { cookie } })
   assert.equal(cookieProxy.status, 200)
   const cookieProxyData = await cookieProxy.json()
   assert.equal(cookieProxyData.headers["x-commands-token"], observeToken)
   assert.equal(cookieProxyData.headers.cookie, undefined)
-  const queryConsoleProxy = await fetch(`${base}/bl-chat/semantic-memory/api/stats?token=${token}`)
+  const queryConsoleProxy = await fetch(`${base}/shiloh/semantic-memory/api/stats?token=${token}`)
   const queryConsoleData = await queryConsoleProxy.json()
   assert.equal(queryConsoleData.path.includes(token), false)
   assert.equal(queryConsoleData.headers["x-commands-token"], observeToken)
-  const legacyProxy = await fetch(`${base}/bl-chat/commands/api/settings?token=${pageToken}`)
+  const legacyProxy = await fetch(`${base}/shiloh/commands/api/settings?token=${pageToken}`)
   assert.equal(legacyProxy.status, 200)
   assert.equal((await legacyProxy.json()).path.includes(pageToken), true)
-  assert.equal((await fetch(`${base}/bl-chat/commands/api/settings?token=invalid-fixture`)).status, 401)
+  assert.equal((await fetch(`${base}/shiloh/commands/api/settings?token=invalid-fixture`)).status, 401)
   const schema = (await request("/api/config/pipeline")).data
   assert.equal(JSON.stringify(schema).includes("fixture-cookie"), false)
   const invalid = await request("/api/config/pipeline", { method: "PUT", body: { revision: schema.revision, values: { "messagePipeline.eventConcurrency": "" } } })
@@ -294,7 +294,7 @@ test('standalone HTTP boundary survives malformed cookies and invalid request au
   fs.mkdirSync(path.join(root, 'config'), {recursive:true})
   fs.writeFileSync(path.join(root, 'config/console.json'), JSON.stringify({token:'isolated-http-boundary-token'}))
   const base = await startFixtureServer(root, t)
-  const malformed = await fetch(`${base}/api/auth/state`, {headers:{cookie:'unrelated=%; bl_console_sid=%E0%A4%A'}})
+  const malformed = await fetch(`${base}/api/auth/state`, {headers:{cookie:'unrelated=%; shiloh_console_sid=%E0%A4%A'}})
   assert.equal(malformed.status, 200)
   assert.equal((await malformed.json()).username, null)
   const denied = await fetch(`${base}/api/simulation/overview`, {headers:{cookie:'unrelated=%'}})
@@ -319,9 +319,9 @@ test('standalone trusteeship scans lazy Promise iterators and Redis key batches'
   fs.writeFileSync(preload, `
     const entry = group => JSON.stringify([{id:'dlg_1794400000000_10001_abcdef',owner:'10001',content:'saved-'+group,createdAt:1794400000000,status:'active'}]);
     globalThis.redis = {
-      get: async key => key.startsWith('bl-chat:delegated:') ? entry(key.slice('bl-chat:delegated:'.length)) : null,
+      get: async key => key.startsWith('shiloh:delegated:') ? entry(key.slice('shiloh:delegated:'.length)) : null,
       set: async () => 'OK', del: async () => 0,
-      scanIterator: async () => (async function* () { yield 'bl-chat:delegated:100001'; yield ['bl-chat:delegated:200002', 'bl-chat:delegated:100001']; })()
+      scanIterator: async () => (async function* () { yield 'shiloh:delegated:100001'; yield ['shiloh:delegated:200002', 'shiloh:delegated:100001']; })()
     };
   `)
   const base = await startFixtureServer(root, t, {NODE_OPTIONS:`--import=${pathToFileURL(preload).href}`})
@@ -347,7 +347,7 @@ test('standalone trusteeship lists and deletes exactly one scoped memory with an
   const redisFixture = new URL('./helpers/delegatedMemoryRedis.js', import.meta.url).href
   fs.writeFileSync(preload, `
     import { createDelegatedMemoryRedis } from ${JSON.stringify(redisFixture)}
-    const keys = ${JSON.stringify(scopeKeys.map(scope => `bl-chat:delegated:v2:${encodeURIComponent(scope)}`))}
+    const keys = ${JSON.stringify(scopeKeys.map(scope => `shiloh:delegated:v2:${encodeURIComponent(scope)}`))}
     const entry = suffix => JSON.stringify([{ id:${JSON.stringify(entryId)}, owner:'ou_opaque', ownerName:'fixture owner',
       content:'saved-'+suffix, createdAt:1794400000000, updatedAt:1794400000000, dueAt:0, status:'active' }])
     const data = new Map(keys.map((key,index) => [key,entry(index)]))

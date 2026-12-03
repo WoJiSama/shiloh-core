@@ -445,9 +445,9 @@ test('reverse OneBot CLI preflight validates login and exits without event, mode
     bindings: [{ connectionId: 'reverse', kind: 'group', conversationId: '315320', agentId: 'role' }],
   }))
   const repo = fileURLToPath(new URL('../', import.meta.url))
-  const entry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+  const entry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
   const check = promisify(execFile)(process.execPath, [entry, '--config', path.join(directory, 'agent-host.yaml'), '--check'], {
-    env: { ...process.env, BL_AGENT_REDIS_URL: redisUrl, REVERSE_MODEL_KEY: 'fake-key', REVERSE_QQ_TOKEN: token },
+    env: { ...process.env, SHILOH_AGENT_REDIS_URL: redisUrl, REVERSE_MODEL_KEY: 'fake-key', REVERSE_QQ_TOKEN: token },
     cwd: directory, timeout: 20_000,
   })
   void check.catch(() => {})
@@ -499,9 +499,9 @@ test('standalone Core starts with two offline listeners and carries a verified a
     bindings: [{ connectionId: 'reverse', kind: 'private', conversationId: '324152', agentId: 'role' }],
   }))
   const repo = fileURLToPath(new URL('../', import.meta.url))
-  const entry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+  const entry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
   const child = spawn(process.execPath, [entry, '--config', path.join(directory, 'agent-host.yaml')], {
-    env: { ...process.env, BL_AGENT_REDIS_URL: redisUrl, REVERSE_MODEL_KEY: 'fake-key', REVERSE_QQ_TOKEN: token },
+    env: { ...process.env, SHILOH_AGENT_REDIS_URL: redisUrl, REVERSE_MODEL_KEY: 'fake-key', REVERSE_QQ_TOKEN: token },
     cwd: directory, stdio: ['ignore', 'pipe', 'pipe'],
   })
   const exited = once(child, 'exit')
@@ -527,7 +527,7 @@ test('standalone Core starts with two offline listeners and carries a verified a
     assert.equal(String(deliveries[0].params.user_id), '324152')
     assert.ok(JSON.stringify(deliveries[0].params.message).includes('反向宿主已收到'))
     await waitFor(async () => {
-      const [key] = await reader.keys('bl-agent:reverse-turn:agent:private-history:*')
+      const [key] = await reader.keys('shiloh-agent:reverse-turn:agent:private-history:*')
       const history = key && JSON.parse(await reader.get(key))
       return history?.turns.some(turn => turn.user.includes('反向独立回合') && turn.reply.includes('反向宿主已收到'))
     }, 'confirmed private history saved')

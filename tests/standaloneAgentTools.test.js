@@ -14,7 +14,7 @@ import { simulationAddressKey } from '../dist/backend/modules/simulation/infrast
 import { simulationBusyKey, simulationSessionKey } from '../dist/backend/modules/simulation/infrastructure/simSessionStore.js'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const entry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+const entry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
 const redisAvailable = spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0
 const botId = 19000001
 const groupId = 310001
@@ -28,7 +28,7 @@ const material = '公开活动在周六上午十点开始'
 const reply = `查到公开资料：${material}。`
 const target = { account: { platform: 'qq', namespace: 'global', id: String(botId) }, kind: 'group', id: String(groupId) }
 const address = simulationAddressKey(target)
-const prefix = `bl-agent:${instance}:`
+const prefix = `shiloh-agent:${instance}:`
 
 async function waitFor(probe, description, timeoutMs = 8_000) {
   const deadline = Date.now() + timeoutMs
@@ -149,7 +149,7 @@ test('standalone QQ uses configured search and web tools through the installed h
   const configFile = path.join(directory, 'agent-host.yaml')
   await writeFile(configFile, JSON.stringify(config))
   child = spawn(process.execPath, [entry, '--config', configFile], { cwd: directory,
-    env: { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_AGENT_TOOLS_MAIN_KEY: mainKey,
+    env: { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_AGENT_TOOLS_MAIN_KEY: mainKey,
       TEST_AGENT_TOOLS_SEARCH_KEY: searchKey, TEST_AGENT_TOOLS_ONEBOT_TOKEN: oneBotToken },
   })
   exited = once(child, 'exit')

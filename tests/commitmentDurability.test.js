@@ -5,7 +5,7 @@ const {createCommitmentRuntime}=await load('modules/commitments/infrastructure/c
 const {createCommitmentStore, COMMITMENT_LEASE_MS}=await load('modules/commitments/infrastructure/commitmentStore.js')
 import {commitmentRedis} from './helpers/commitmentRedis.js'
 const {createAgentBindingDirectory}=await load('modules/runtime/domain/agentBindings.js')
-const prefix='bl-chat:commitment:'
+const prefix='shiloh:commitment:'
 const at=Date.parse('2026-11-11T12:00:00+08:00')
 const event={group_id:'20',user_id:'10',self_id:'200',sender:{nickname:'tester'}}
 function setup(options={}){

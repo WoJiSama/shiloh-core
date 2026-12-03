@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import {importBilibiliHost as load} from './helpers/bilibiliQualitySource.mjs'
 const {createCommitmentRuntime}=await load('modules/commitments/infrastructure/commitmentTool.js')
 
-const prefix='bl-chat:commitment:'
+const prefix='shiloh:commitment:'
 function setup({ simGroups=['20'] } = {}) {
   const clock={value:Date.parse('2026-11-09T20:00:00+08:00')}
   const data=new Map(),botCalls=[],wakeCalls=[],logs=[]

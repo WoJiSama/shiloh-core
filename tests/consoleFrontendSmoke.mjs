@@ -24,7 +24,7 @@ import { buildDiceReplyPayload } from '../dist/backend/modules/dice/domain/diceR
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const dist = path.join(root, 'console/frontend/dist')
 assert(fs.existsSync(path.join(dist, 'index.html')), 'Build console/frontend before running browser QA')
-const screenshotDir = process.env.CONSOLE_SMOKE_OUTPUT || '/tmp/bl-console-vue-review'
+const screenshotDir = process.env.CONSOLE_SMOKE_OUTPUT || '/tmp/shiloh-console-vue-review'
 fs.mkdirSync(screenshotDir, { recursive: true })
 const defaults = YAML.parse(fs.readFileSync(path.join(root, 'config_default/message.yaml'), 'utf8')).pluginSettings || {}
 const schemas = { conversation: conversationSchema, reasoning: reasoningSchema, pipeline: pipelineSchema, persona: personaSchema, riskControl: riskSchema, dice: diceSchema, tracking: trackingSchema, memory: memorySchema }
@@ -179,7 +179,7 @@ const server = http.createServer(async (req, res) => {
   if (pathname === '/api/image/history') return json(res, [])
   if (pathname === '/api/pipeline/jobs') return json(res, { returned: 1, scanTruncated: false, retention: { eventMinutes: 360, deliveryHours: 24 }, jobs: [{ id: 'fixture-job', kind: 'delivery', state: 'failed', platform: 'bilibili', botId: '100001', groupId: '100001', lastError: '下载请求超时，将按策略重试', updatedAt: Date.now(), createdAt: Date.now() - 10000, attempts: 2 }] })
   if (pathname === '/api/qzone/bots') return json(res, { bots: [{ qq: '100001', nickname: '示例账号' }] })
-  if (pathname.startsWith('/bl-chat/commands/api/')) {
+  if (pathname.startsWith('/shiloh/commands/api/')) {
     const endpoint = pathname.split('/api/')[1]
     if (endpoint === 'data') return json(res, { domains, commandCount: 3, loadError: '' })
     if (endpoint === 'dice-data') return json(res, dice)
@@ -187,7 +187,7 @@ const server = http.createServer(async (req, res) => {
     if (endpoint === 'emoji-admission') return json(res, { allow: ['夸张的拟人反应'], reject: ['聊天记录截图'] })
     if (endpoint.startsWith('emoji-file/')) { res.writeHead(200, { 'content-type': 'image/png' }); res.end(pixel); return }
   }
-  if (pathname.startsWith('/bl-chat/semantic-memory/api/')) {
+  if (pathname.startsWith('/shiloh/semantic-memory/api/')) {
     const endpoint = pathname.split('/api/')[1]
     if (endpoint === 'stats') return json(res, { enabled: true, store: { groups: 2, chunks: 42, diskMb: 1.2 }, config: { rerankEnabled: true, topK: 6 }, embedding: { model: 'fixture-embedding' }, retriever: { searches: 32 }, indexer: { indexed: 42 } })
     if (endpoint === 'eval-history') return json(res, { history: [{ at: '2026-10-12 10:00', samples: 20, recall: .85 }] })
@@ -195,7 +195,7 @@ const server = http.createServer(async (req, res) => {
     if (endpoint === 'chunks') { const offset = Number(url.searchParams.get('offset') || 0); semanticRequests.push({ method: 'GET', endpoint, group: url.searchParams.get('group'), offset }); return json(res, { chunks: Array.from({ length: 20 }, (_, i) => memory(`chunk-${offset + i}`)), total: 42 }) }
     if (req.method === 'POST' && ['forget', 'reinforce'].includes(endpoint)) { const chunks = []; for await (const chunk of req) chunks.push(chunk); const body = JSON.parse(Buffer.concat(chunks).toString()); semanticRequests.push({ method: 'POST', endpoint, ...body }); return json(res, { ok: true, message: 'fixture更新成功' }) }
   }
-  if (pathname === '/bl-chat/observe/') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<!doctype html><html lang="zh"><body style="font:14px sans-serif;color:#8796ac;background:#191f29">本地运行明细 fixture</body></html>'); return }
+  if (pathname === '/shiloh/observe/') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<!doctype html><html lang="zh"><body style="font:14px sans-serif;color:#8796ac;background:#191f29">本地运行明细 fixture</body></html>'); return }
   if (pathname.startsWith('/api/') || pathname.includes('/api/')) { missingApis.push(`${req.method} ${req.url}`); return json(res, { error: `Unmocked API ${pathname}` }, 404) }
   const relative = pathname === '/' ? 'index.html' : pathname.slice(1), target = path.resolve(dist, relative)
   if (!target.startsWith(dist + path.sep) && target !== path.join(dist, 'index.html')) { res.writeHead(403); res.end(); return }
@@ -252,7 +252,7 @@ try {
     console.log(`Checking built console: ${width}px ${theme}`)
     await page.setViewport({ width, height: 900, deviceScaleFactor: 1 })
     await page.goto(origin, { waitUntil: 'networkidle0' })
-    await page.evaluate(value => localStorage.setItem('bl-console-theme', value), theme)
+    await page.evaluate(value => localStorage.setItem('shiloh-console-theme', value), theme)
     await page.reload({ waitUntil: 'networkidle0' })
     assert.equal(await page.$eval('html', element => element.dataset.theme), theme)
     for (const [route, title] of routes) {

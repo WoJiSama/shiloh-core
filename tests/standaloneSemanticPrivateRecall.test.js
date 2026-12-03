@@ -13,7 +13,7 @@ import { WebSocketServer } from 'ws'
 import { readPersistedSemanticState } from './helpers/semanticMemoryStorage.js'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const entry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+const entry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
 const redisAvailable = spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0
 const botId = 19000061, authorId = 330069, otherAuthorId = 330070
 const groups = [310601, 310602, 310603, 310604]
@@ -163,9 +163,9 @@ async function fixture(t, instance) {
       { connectionId: 'qq-private-recall', kind: 'private', conversationId: String(authorId), agentId: 'daily' },
     ],
   }))
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_PRIVATE_RECALL_MAIN_KEY: mainKey,
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_PRIVATE_RECALL_MAIN_KEY: mainKey,
     TEST_PRIVATE_RECALL_VECTOR_KEY: embeddingKey, TEST_PRIVATE_RECALL_RANK_KEY: rerankKey, TEST_PRIVATE_RECALL_ONEBOT_TOKEN: oneBotToken }
-  const prefix = `bl-agent:${instance}:`
+  const prefix = `shiloh-agent:${instance}:`
   async function states() {
     const keys = await reader.keys(`${prefix}agent:semantic-memory:v1:state:*`)
     return (await Promise.all(keys.map(key => readPersistedSemanticState(reader, prefix, key.split(':').at(-1))))).filter(Boolean)

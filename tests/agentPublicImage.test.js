@@ -111,7 +111,7 @@ test('native image transport pins the public IP, keeps identity encoding and sen
   assert.equal(captured.options.method, 'GET')
   assert.equal(captured.options.family, 4)
   assert.deepEqual(captured.options.headers, { Accept: 'image/png, image/jpeg, image/webp, image/gif',
-    'Accept-Encoding': 'identity', 'User-Agent': 'BL-Agent-Public-Web/1.0' })
+    'Accept-Encoding': 'identity', 'User-Agent': 'Shiloh-Agent-Public-Web/1.0' })
   captured.options.lookup('images.example.com', {}, (error, address, family) => {
     assert.equal(error, null)
     assert.equal(address, publicAddress.address)

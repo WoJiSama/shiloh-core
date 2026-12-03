@@ -5645,7 +5645,7 @@ export function createSimulationRuntime(ports: SimulationRuntimePorts): Simulati
         diagnose({ stage: 'runtime', operation: 'simulation_health_check', outcome: 'failed', code: 'health_style_read_failed', error })
       }
       try {
-        const raw = await ports.redis.get('bl-chat:commitment:faillog')
+        const raw = await ports.redis.get('shiloh:commitment:faillog')
         if (raw) {
           const parsed: unknown = JSON.parse(raw)
           if (Array.isArray(parsed)) commitmentFailures = parsed.filter(v => v !== null && typeof v === 'object')

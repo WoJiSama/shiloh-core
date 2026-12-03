@@ -481,8 +481,8 @@ test('QQ reminders stay with the registering owner across restart and stop on a 
     assert.match(reply,/提醒已创建/)
     return reply.match(/提醒ID: (.+)$/)[1]
   }
-  const pendingKey='bl-chat:reminder:pending:list'
-  const detailKey=id=>`bl-chat:reminder:detail:${id}`
+  const pendingKey='shiloh:reminder:pending:list'
+  const detailKey=id=>`shiloh:reminder:detail:${id}`
   const makeDue=id=>{
     const pending=JSON.parse(rows.get(pendingKey))
     pending.find(entry=>entry.id===id).trigger_time=1

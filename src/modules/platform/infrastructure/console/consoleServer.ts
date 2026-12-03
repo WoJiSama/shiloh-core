@@ -1,4 +1,4 @@
-// bl-chat 控制台: Vue 前端静态服务 + 配置与运营 API + 账密登录。
+// shiloh 控制台: Vue 前端静态服务 + 配置与运营 API + 账密登录。
 // 零外部新增依赖:
 //   - 自带迷你 Redis 客户端(RESP,只读 SCAN/GET/HGETALL，支持嵌套 RESP 数组与查询超时)
 //   - docker CLI / nsenter 取容器状态、内存与出口 IP
@@ -9,7 +9,7 @@
 //     写入用 YAML 定点更新(不改排整份文件),保存前自动备份,各配置按初始化/热读/调度周期读取，保存不执行重启
 //   - 登录:账密(scrypt 哈希,Cookie 会话)+ 原令牌并存(令牌供 curl/脚本自动化)
 // yaml 包复用插件自身 node_modules,不新增安装项。
-// 部署:systemd 独立服务(见 console/bl-console.service),与 Yunzai 进程解耦。
+// 部署:systemd 独立服务(见 console/shiloh-console.service),与 Yunzai 进程解耦。
 import { createImageService } from '../../../image/application/imageService.js'
 import type { CharacterActivityOperation } from '../../../../contracts/characterActivities.js'
 import type { PlatformAccountRef } from '../../../../contracts/agentBinding.js'
@@ -159,7 +159,7 @@ const TOKEN = loadOrCreateToken()
 
 // ---------- 账密登录 ----------
 const USERS_FILE = path.join(PLUGIN_ROOT, "config", "console-users.json")
-const SESSION_COOKIE = "bl_console_sid"
+const SESSION_COOKIE = "shiloh_console_sid"
 const SESSION_TTL_MS = 7 * 24 * 3600 * 1000
 const LOGIN_MAX_FAILS = 5
 const LOGIN_WINDOW_MS = 15 * 60 * 1000
@@ -803,7 +803,7 @@ async function readContainerQrcode(container:string) {
 // ---------- 生图工作台(文生图/图生图) ----------
 // 渠道解析与 fallback 语义完全复用 utils/imageGenerationFallback.js,请求构造对齐
 // BananaTool(grok-imagine 走 quality 载荷、edits 走 multipart、b64_json 不支持时退回默认格式)。
-const DRAW_DIR = process.env.CONSOLE_DRAW_DIR || "/var/lib/bl-console/draw"
+const DRAW_DIR = process.env.CONSOLE_DRAW_DIR || "/var/lib/shiloh-console/draw"
 const DRAW_HISTORY_KEEP = 100
 const DRAW_HISTORY_LIST = 24
 const MAX_CONCURRENT_IMAGE_JOBS = 2
@@ -1196,7 +1196,7 @@ async function probeAiProvider(value:unknown, provider:unknown = {}) {
 
 // ---------- 应用页代理(命令/骰子管理、运行观测、语义记忆) ----------
 // 这三个页面挂在 Yunzai 的 express(2536)上,内部用绝对路径互相调用,
-// 因此在原路径 /bl-chat/* 透传代理;控制台会话统一鉴权,入口页自动注入
+// 因此在原路径 /shiloh/* 透传代理;控制台会话统一鉴权,入口页自动注入
 // 页面自身令牌(config/commands-web.json),令牌不暴露给浏览器。
 const YUNZAI_HOST = process.env.CONSOLE_YUNZAI_HOST || "127.0.0.1"
 const YUNZAI_PORT = Number(process.env.CONSOLE_YUNZAI_PORT || 2536)
@@ -1220,7 +1220,7 @@ async function collectIdentityDirectory():Promise<IdentityDirectory> {
     try {
       const token = readAppPageTokens().token
       if (token) {
-        const response = await fetch(`http://${YUNZAI_HOST}:${YUNZAI_PORT}/bl-chat/commands/api/identities`, {
+        const response = await fetch(`http://${YUNZAI_HOST}:${YUNZAI_PORT}/shiloh/commands/api/identities`, {
           headers: { "x-commands-token": token }, signal: AbortSignal.timeout(2500)
         })
         if (response.ok) {
@@ -1241,13 +1241,13 @@ async function collectIdentityDirectory():Promise<IdentityDirectory> {
   return identityInFlight
 }
 
-// ---------- QQ空间说说(Yunzai 侧 /bl-chat/qzone API 的转发) ----------
+// ---------- QQ空间说说(Yunzai 侧 /shiloh/qzone API 的转发) ----------
 // 发布要用各 bot 的登录态 Cookie,只有 Yunzai 进程里的 Bot 拿得到,
 // 控制台后端带主令牌转发;浏览器只见本机 /api/qzone/*,令牌不出境。
 async function proxyQzoneApi(pathname:string, { method = "GET", body }: {method?:string;body?:unknown} = {}) {
   const tokens = readAppPageTokens()
   if (!tokens.token) throw new Error("命令页令牌未配置(config/commands-web.json)")
-  const response = await fetch(`http://${YUNZAI_HOST}:${YUNZAI_PORT}/bl-chat/qzone${pathname}`, {
+  const response = await fetch(`http://${YUNZAI_HOST}:${YUNZAI_PORT}/shiloh/qzone${pathname}`, {
     method,
     headers: {
       "x-commands-token": tokens.token,
@@ -1263,7 +1263,7 @@ async function proxyQzoneApi(pathname:string, { method = "GET", body }: {method?
 
 // 嵌入态注入:深色化(对齐控制台配色) + 隐藏跨页导航(返回锅巴/互跳链接/页内大标题)
 // 目标页是浅色独立页(#f3f5f9/#fff/#e5e9f0/#4c6ef5),这里按选择器覆盖到控制台色板
-const EMBED_INJECT_CSS = `<style id="bl-console-embed">
+const EMBED_INJECT_CSS = `<style id="shiloh-console-embed">
 body{background:#111418!important;color:#dfe6ee!important}
 header,#domains,.meta,table,.card,.import-panel,.save-bar,.lock,#lock,section,pre{background:#1a2027!important;border-color:#2a3440!important}
 th{background:#161c23!important;color:#8fa3b8!important;border-color:#242d38!important}
@@ -1274,7 +1274,7 @@ button.ghost{background:transparent!important;color:#8ec5ff!important}
 button.danger{background:transparent!important;color:#ff9d9d!important;border-color:#5a2a2a!important}
 a{color:#7ec3f5!important}
 header h1{display:none!important}
-a[href^="/guoba"],a[href^="/bl-chat/"]{display:none!important}
+a[href^="/guoba"],a[href^="/shiloh/"]{display:none!important}
 #domains .item:hover,.card-head:hover,.card.open .card-head{background:#202832!important}
 #domains .item.active{background:#1f3a52!important;color:#cfe6ff!important}
 .chip{background:#16324a!important;color:#8ec5ff!important}
@@ -1329,9 +1329,9 @@ function proxyToYunzai(req:http.IncomingMessage, res:http.ServerResponse, target
 
 function appPageEntryList() {
   return [
-    { key: "commands", label: "命令 / 骰子管理", src: "/bl-chat/commands/" },
-    { key: "observe", label: "运行观测", src: "/bl-chat/observe/" },
-    { key: "semantic", label: "语义记忆", src: "/bl-chat/semantic-memory/" }
+    { key: "commands", label: "命令 / 骰子管理", src: "/shiloh/commands/" },
+    { key: "observe", label: "运行观测", src: "/shiloh/observe/" },
+    { key: "semantic", label: "语义记忆", src: "/shiloh/semantic-memory/" }
   ]
 }
 
@@ -1349,7 +1349,7 @@ function handleAppPageProxy(req:http.IncomingMessage, res:http.ServerResponse, u
   if (consoleAuthorized) {
     // Native pages call these APIs directly; authenticate all their requests, not only HTML entries.
     forwarded.searchParams.delete("token")
-    pageToken = /^\/bl-chat\/commands(?:\/|$)/.test(url.pathname) ? tokens.token : (tokens.observeToken || tokens.token)
+    pageToken = /^\/shiloh\/commands(?:\/|$)/.test(url.pathname) ? tokens.token : (tokens.observeToken || tokens.token)
   }
   return proxyToYunzai(req, res, forwarded.pathname + forwarded.search, { injectEmbed: url.searchParams.get("embed") === "1", pageToken })
 }
@@ -1667,7 +1667,7 @@ async function handleRequest(req:http.IncomingMessage, res:http.ServerResponse) 
   }
 
   // 应用页代理有自己的三选一鉴权(会话/控制台令牌/页面令牌),先于统一登录门
-  if (url.pathname.startsWith("/bl-chat/")) {
+  if (url.pathname.startsWith("/shiloh/")) {
     return handleAppPageProxy(req, res, url, session)
   }
 
@@ -1795,7 +1795,7 @@ async function handleRequest(req:http.IncomingMessage, res:http.ServerResponse) 
       if (shortages.length && !soupGenerationJob.running) {
         const [shortDifficulty, needed] = shortages[0]!
         const shortageCount = Math.min(needed - (difficultyFresh[shortDifficulty] || 0), 5)
-        console.log(`[bl-console] 海龟汤自动补货: ${shortDifficulty} 缺 ${shortageCount} 道`)
+        console.log(`[shiloh-console] 海龟汤自动补货: ${shortDifficulty} 缺 ${shortageCount} 道`)
         void fetch(`http://127.0.0.1:${PORT}/api/games/turtle-soup/generate`, {
           method: "POST",
           headers: {"Content-Type": "application/json", "x-console-token": loadOrCreateToken()},
@@ -2288,8 +2288,8 @@ const server = http.createServer((req, res) => {
 })
 
 function listen() { server.listen(PORT, HOST, () => {
-  console.log(`[bl-console] listening on http://${HOST}:${(server.address() as import("node:net").AddressInfo).port} (token: ${TOKEN.slice(0, 4)}****, users: ${loadUserStore().users.length})`)
-  console.log(`[bl-console] draw dir: ${DRAW_DIR}`)
+  console.log(`[shiloh-console] listening on http://${HOST}:${(server.address() as import("node:net").AddressInfo).port} (token: ${TOKEN.slice(0, 4)}****, users: ${loadUserStore().users.length})`)
+  console.log(`[shiloh-console] draw dir: ${DRAW_DIR}`)
 })
 }
 return {server,listen}

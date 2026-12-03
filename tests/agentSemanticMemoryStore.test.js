@@ -227,7 +227,7 @@ test('standalone semantic snapshot traffic cannot hold up the inbox socket or di
     assert.equal(await write, 0)
     assert.deepEqual(await Promise.all(remaining), Array(6).fill('ready'))
     assert.equal(await redis.storage.get('revoked'), null)
-    await f.reader.lPush('bl-agent:isolated-semantic-owner:wrong-type', 'sample')
+    await f.reader.lPush('shiloh-agent:isolated-semantic-owner:wrong-type', 'sample')
     await assert.rejects(redis.semanticStorage.getSnapshot(['wrong-type']))
     assert.equal(events.at(-1).code, 'redis_command_rejected')
   } finally { socket.resume() }

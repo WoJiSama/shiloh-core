@@ -14,7 +14,7 @@ import { WebSocketServer } from 'ws'
 
 // Actual packaged CLI, Redis and WebSocket transport; OneBot and the model are
 // local fixtures. These checks establish host wiring, not real QQ display.
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs'), BOT = 19000421, USER = 330421, GROUP = 310421
 const MODEL_KEY = 'DICE_MODEL_PRIVATE_123456', QQ_TOKEN = 'DICE_QQ_PRIVATE_123456', NAME = '骰子合成验收员'
 const hash = value => createHash('sha256').update(value).digest('hex')
@@ -39,7 +39,7 @@ async function files(directory) {
 async function fixture(t, { enabled = true, logging = false, unknownAt = 0, missingId = false, revoke = false } = {}) {
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0, 'dice CLI verification requires actual Redis')
   const directory = await realpath(await mkdtemp(path.join(tmpdir(), 'dice-cli-'))), dataDir = path.join(directory, 'data'), socketPath = path.join(directory, 'redis.sock')
-  const prefix = 'bl-agent:dice-cli:', conversationKey = JSON.stringify(['qq', 'global', String(BOT), 'group', String(GROUP)])
+  const prefix = 'shiloh-agent:dice-cli:', conversationKey = JSON.stringify(['qq', 'global', String(BOT), 'group', String(GROUP)])
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' }), redisExit = once(redis, 'exit')
   const sockets = new WebSocketServer({ noServer: true }), actions = [], replies = [], diceSends = [], sources = new Map(), errors = []
   let child, exited, reader, websocket, log = '', modelRequests = 0, sequence = 96420, held, configText, phase = 'check'
@@ -100,7 +100,7 @@ async function fixture(t, { enabled = true, logging = false, unknownAt = 0, miss
     connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: String(BOT) }],
     bindings: [{ connectionId: 'main', kind: 'group', conversationId: String(GROUP), agentId: 'daily' }] })
   configText = JSON.stringify(raw); await writeFile(file, configText); await writeFile(bindingsFile, bindingsText)
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, DICE_MODEL_KEY: MODEL_KEY, DICE_QQ_TOKEN: QQ_TOKEN }
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, DICE_MODEL_KEY: MODEL_KEY, DICE_QQ_TOKEN: QQ_TOKEN }
   const launch = check => {
     child = spawn(process.execPath, [entry, '--config', file, ...(check ? ['--check'] : [])], { cwd: directory, env }); exited = once(child, 'exit')
     for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { log += bytes })

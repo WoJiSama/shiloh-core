@@ -4,7 +4,7 @@ import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const { validateAgentMediaArtifact, validateAgentMediaRelayPlan } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/media/domain/agentMediaRelayPlan.js')).href)
 const { validateAgentMediaRelayConfig } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/media/domain/agentMediaRelayConfig.js')).href)
 const MiB = 1024 * 1024

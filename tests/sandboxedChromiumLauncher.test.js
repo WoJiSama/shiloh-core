@@ -43,8 +43,8 @@ if (process.argv.includes('--hold-for-test')) setInterval(() => {}, 1000)
 `, { mode: 0o755 })
   await chmod(executable, 0o755); await chown(executable, 0, 0)
   const env = { PATH: '/usr/bin:/bin', TMPDIR: temporary, HOME: '/root', LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8', TZ: 'Asia/Shanghai',
-    BL_AGENT_CHROMIUM_UID: String(uid), BL_AGENT_CHROMIUM_GID: String(gid), BL_AGENT_CHROMIUM_HOME: home, BL_AGENT_CHROMIUM_EXECUTABLE: executable,
-    BL_AGENT_MODEL_KEY: secret, QQ_TOKEN: secret, NODE_OPTIONS: '--stack-trace-limit=7', LD_LIBRARY_PATH: path.join(directory, 'unused-libraries'),
+    SHILOH_AGENT_CHROMIUM_UID: String(uid), SHILOH_AGENT_CHROMIUM_GID: String(gid), SHILOH_AGENT_CHROMIUM_HOME: home, SHILOH_AGENT_CHROMIUM_EXECUTABLE: executable,
+    SHILOH_AGENT_MODEL_KEY: secret, QQ_TOKEN: secret, NODE_OPTIONS: '--stack-trace-limit=7', LD_LIBRARY_PATH: path.join(directory, 'unused-libraries'),
     HTTP_PROXY: 'http://fixture.invalid:9999', PUPPETEER_EXECUTABLE_PATH: launcher }
   const args = ['--headless=new', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${profile}`]
   const run = (options = {}) => {
@@ -89,7 +89,7 @@ test('Linux root launcher execve preserves PID, drops every identity and strips 
 
 test('Linux root launcher gives Douyin a private profile with direct WebRTC UDP disabled', { skip, timeout: 10000 }, async t => {
   const f = await fixture(t)
-  const outcome = await f.run({ args: [...f.args, '--bl-agent-douyin-profile'] }).result
+  const outcome = await f.run({ args: [...f.args, '--shiloh-agent-douyin-profile'] }).result
   assert.equal(outcome.code, 0, outcome.stderr)
   const report = JSON.parse(outcome.stdout)
   assert.deepEqual(report.args, f.args)
@@ -115,9 +115,9 @@ test('Linux root launcher keeps the browser directly killable under the original
 })
 
 const rejected = [
-  ['root browser UID', f => ({ env: { BL_AGENT_CHROMIUM_UID: '0' } })],
-  ['root browser GID', f => ({ env: { BL_AGENT_CHROMIUM_GID: '0' } })],
-  ['unsafe numeric identity', f => ({ env: { BL_AGENT_CHROMIUM_UID: '-1' } })],
+  ['root browser UID', f => ({ env: { SHILOH_AGENT_CHROMIUM_UID: '0' } })],
+  ['root browser GID', f => ({ env: { SHILOH_AGENT_CHROMIUM_GID: '0' } })],
+  ['unsafe numeric identity', f => ({ env: { SHILOH_AGENT_CHROMIUM_UID: '-1' } })],
   ['no sandbox', f => ({ args: [...f.args, '--no-sandbox'] })],
   ['no sandbox assignment', f => ({ args: [...f.args, '--no-sandbox=true'] })],
   ['setuid sandbox disabled', f => ({ args: [...f.args, '--disable-setuid-sandbox'] })],
@@ -135,7 +135,7 @@ const rejected = [
   ['occupied profile', async f => { await writeFile(path.join(f.profile, 'existing'), 'preserve existing profile'); return {} }],
   ['occupied Douyin profile', async f => {
     await mkdir(path.join(f.profile, 'Default'), { mode: 0o700 })
-    return { args: [...f.args, '--bl-agent-douyin-profile'] }
+    return { args: [...f.args, '--shiloh-agent-douyin-profile'] }
   }],
   ['non-private profile', async f => { await chmod(f.profile, 0o755); return {} }],
   ['non-root profile', async f => { await chown(f.profile, uid, gid); return {} }],
@@ -148,7 +148,7 @@ const rejected = [
   ['root-owned home', async f => { await chown(f.home, 0, 0); return {} }],
   ['symbolic-link home', async f => {
     const link = path.join(f.directory, 'home-link'); await symlink(f.home, link)
-    return { env: { BL_AGENT_CHROMIUM_HOME: link } }
+    return { env: { SHILOH_AGENT_CHROMIUM_HOME: link } }
   }],
   ['non-private runtime', async f => {
     const runtime = path.join(f.home, 'runtime')

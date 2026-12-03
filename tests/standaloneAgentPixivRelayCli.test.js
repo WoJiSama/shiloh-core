@@ -13,7 +13,7 @@ import { deflateSync } from 'node:zlib'
 import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs'), preload = fileURLToPath(new URL('./helpers/pixivRelayPreload.mjs', import.meta.url))
 const botId = 19000981, userId = 330981, groupId = 319801, workId = '123456789'
 const modelKey = 'pixiv-cli-model-private-key', qqToken = 'pixiv-cli-onebot-private-token'
@@ -68,7 +68,7 @@ for (const scenario of [{ kind: 'gallery', unknown: false }, { kind: 'partial', 
     const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' }), redisExit = once(redis, 'exit')
     const sockets = new WebSocketServer({ noServer: true }), requests = [], downloads = [], deliveries = [], resources = [], capabilities = [], errors = [], events = []
     let child, exited, reader, websocket, log = '', modelRequests = 0
-    const now = Math.floor(Date.now() / 1000), instance = 'pixiv-cli', prefix = `bl-agent:${instance}:`
+    const now = Math.floor(Date.now() / 1000), instance = 'pixiv-cli', prefix = `shiloh-agent:${instance}:`
     const description = 'Pixiv actual CLI synthetic metadata.<br>Each page keeps its original index.'
     const metadata = { id: workId, title: 'CLI合成Pixiv多页作品', description, userName: '合成画师', pageCount: 3,
       xRestrict: scenario.kind === 'restricted' ? 1 : 0, width: 1024, height: 1536, tags: { tags: [{ tag: '合成标签' }] },
@@ -164,7 +164,7 @@ for (const scenario of [{ kind: 'gallery', unknown: false }, { kind: 'partial', 
     const bindingsText = JSON.stringify({ version: 1, agents: [{ id: 'daily', personaId: 'default' }], connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: String(botId) }],
       bindings: [{ connectionId: 'main', kind: 'group', conversationId: String(groupId), agentId: 'daily' }] })
     await writeFile(configFile, configText); await writeFile(path.join(directory, 'agent-bindings.yaml'), bindingsText)
-    const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, PIXIV_MODEL_KEY: modelKey, PIXIV_QQ_TOKEN: qqToken,
+    const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, PIXIV_MODEL_KEY: modelKey, PIXIV_QQ_TOKEN: qqToken,
       PIXIV_COOKIE: authCookie, PIXIV_RELAY_AUDIT_URL: `http://127.0.0.1:${apiPort}/audit` }
     const launch = check => {
       child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, entry, '--config', configFile, ...(check ? ['--check'] : [])], { cwd: directory, env })

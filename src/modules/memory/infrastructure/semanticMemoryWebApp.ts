@@ -6,10 +6,10 @@ import { effectiveStrength, normalizeSemanticMemoryGroupId } from "./SemanticMem
 import { LEGACY_RETRIEVAL_EVAL_WARNING, RETRIEVAL_EVAL_COMMAND } from "./retrievalEval.js"
 
 // 语义记忆后台页:索引总览(量化数据)、检索游乐场、分块浏览器、评估历史。
-// 挂在 /bl-chat/semantic-memory,与命令/观测页共用同一份令牌。
+// 挂在 /shiloh/semantic-memory,与命令/观测页共用同一份令牌。
 // 记忆演化落地后支持:强度展示、单条"想起(强化)/忘记"。
 
-const MOUNT_PATH = "/bl-chat/semantic-memory"
+const MOUNT_PATH = "/shiloh/semantic-memory"
 // 检索游乐场会强化召回分块。
 const READ_ONLY_APIS = new Set(["/api/stats", "/api/eval-history", "/api/chunks"])
 interface Request {path:string;method:string;query:Record<string,unknown>;headers:Record<string,unknown>;body?:Record<string,unknown>}
@@ -142,7 +142,7 @@ function buildPageHtml() {
 (function () {
   var TOKEN = new URLSearchParams(location.search).get("token") || "";
   function api(name, params) {
-    var url = "/bl-chat/semantic-memory/api/" + name + "?token=" + encodeURIComponent(TOKEN);
+    var url = "/shiloh/semantic-memory/api/" + name + "?token=" + encodeURIComponent(TOKEN);
     if (params) url += "&" + new URLSearchParams(params).toString();
     return fetch(url).then(function (r) {
       return r.json().catch(function () { return { error: "响应解析失败 HTTP " + r.status }; });
@@ -152,7 +152,7 @@ function buildPageHtml() {
     });
   }
   function apiPost(name, body) {
-    var url = "/bl-chat/semantic-memory/api/" + name + "?token=" + encodeURIComponent(TOKEN);
+    var url = "/shiloh/semantic-memory/api/" + name + "?token=" + encodeURIComponent(TOKEN);
     return fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) }).then(function (r) {
       return r.json().catch(function () { return { error: "响应解析失败 HTTP " + r.status }; });
     });

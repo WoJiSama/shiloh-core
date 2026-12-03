@@ -8,7 +8,7 @@ import type {AgentSourceMemoryCleanupGuard,AgentSourceMemoryPurgeSubject} from '
 import {conversationCleanupMatchesScope,filterConversationCleanupRows,parseConversationCleanup} from './conversationMemoryCleanup.js'
 import {cleanupExpected,createSubjectMemoryCleanup} from './subjectMemoryCleanup.js'
 
-const KEY_PREFIX='bl-chat:delegated:'
+const KEY_PREFIX='shiloh:delegated:'
 const SCOPED_KEY_PREFIX=`${KEY_PREFIX}v2:`
 const CLEANUP_KEY=`${KEY_PREFIX}v2:cleanup`
 const COMPARE_AND_SET=`local current=redis.call('GET',KEYS[1]); if (current or '')~=ARGV[1] then return 0 end; redis.call('SET',KEYS[1],ARGV[2]); return 1`

@@ -12,9 +12,9 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 let providerUrl = pathToFileURL(path.join(release, 'dist/backend/modules/media/infrastructure/agentBilibiliRelayProvider.js')).href
-if (process.env.BL_CHAT_AGENT_SOURCE_TEST === '1') {
+if (process.env.SHILOH_AGENT_SOURCE_TEST === '1') {
   const ts = (await import('typescript')).default
   const code = ts.transpileModule(await readFile(path.join(repo, 'src/modules/media/infrastructure/agentBilibiliRelayProvider.ts'), 'utf8'),
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText

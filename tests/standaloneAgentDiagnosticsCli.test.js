@@ -12,7 +12,7 @@ import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
 import { parseAgentDiagnosticEvent } from '../dist/backend/modules/runtime/infrastructure/agentOperationJournal.js'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs')
 const BOT = 19000241, USER = 330241, MESSAGE = 974101
 const MODEL_KEY = 'diagnostics-cli-model-private-key', QQ_TOKEN = 'diagnostics-cli-onebot-private-token'
@@ -30,7 +30,7 @@ async function waitFor(probe, label, timeout = 15000) {
 async function fixture(t, mode) {
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0, 'diagnostics CLI verification requires real Redis')
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-diagnostics-cli-')), socketPath = path.join(directory, 'redis.sock')
-  const dataDir = path.join(directory, 'data'), instance = 'diagnostics-cli', prefix = `bl-agent:${instance}:`
+  const dataDir = path.join(directory, 'data'), instance = 'diagnostics-cli', prefix = `shiloh-agent:${instance}:`
   const queueKey = `${prefix}agent:inbox:private-conversation:${JSON.stringify(['qq', 'global', String(BOT), 'private', String(USER)])}`
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' })
   const redisExit = once(redis, 'exit'), sockets = new WebSocketServer({ noServer: true })
@@ -101,7 +101,7 @@ async function fixture(t, mode) {
   await writeFile(path.join(directory, 'agent-bindings.yaml'), JSON.stringify({ version: 1,
     agents: [{ id: 'daily', personaId: 'default' }], connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: String(BOT) }],
     bindings: [{ connectionId: 'main', kind: 'private', conversationId: String(USER), agentId: 'daily' }] }))
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, DIAGNOSTICS_MODEL_KEY: MODEL_KEY, DIAGNOSTICS_QQ_TOKEN: QQ_TOKEN }
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, DIAGNOSTICS_MODEL_KEY: MODEL_KEY, DIAGNOSTICS_QQ_TOKEN: QQ_TOKEN }
   const launch = check => {
     child = spawn(process.execPath, [entry, '--config', configFile, ...(check ? ['--check'] : [])], { cwd: directory, env })
     exited = once(child, 'exit'); children.push({ child, exited })

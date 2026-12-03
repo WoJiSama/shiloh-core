@@ -12,7 +12,7 @@ import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs')
 const { simulationAddressKey } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/simulation/infrastructure/simulationAddress.js')).href)
 const { simulationBusyKey, simulationSessionKey } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/simulation/infrastructure/simSessionStore.js')).href)
@@ -77,7 +77,7 @@ async function fixture(t, mode) {
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0, 'this CLI acceptance needs real Redis')
   const directory = await mkdtemp(path.join(tmpdir(), `agent-voice-${mode}-`))
   const socketPath = path.join(directory, 'redis.sock')
-  const instance = `voice-${mode}`, prefix = `bl-agent:${instance}:`
+  const instance = `voice-${mode}`, prefix = `shiloh-agent:${instance}:`
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' })
   const redisExit = once(redis, 'exit')
   const sockets = new WebSocketServer({ noServer: true })
@@ -187,7 +187,7 @@ async function fixture(t, mode) {
     get finished() { return finished }, get ttsAborted() { return ttsAborted },
     async start() {
       child = spawn(process.execPath, [entry, '--config', configFile], { cwd: directory,
-        env: { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, VOICE_MODEL_KEY: mainKey, VOICE_ONEBOT_KEY: oneBotToken,
+        env: { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, VOICE_MODEL_KEY: mainKey, VOICE_ONEBOT_KEY: oneBotToken,
           ...(enabled ? { VOICE_KEY: voiceKey, VOICE_AUTHORIZATION: authorization } : { VOICE_KEY: '', VOICE_AUTHORIZATION: '' }) } })
       exited = once(child, 'exit'); for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { log += chunk })
       await waitFor(() => log.includes('已启动'), 'CLI readiness')

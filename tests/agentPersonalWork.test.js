@@ -26,7 +26,7 @@ const group = { account, kind: 'group', id: '984220001' }
 const sibling = { account, kind: 'group', id: '984220002' }
 const author = { ...account, id: '984220099' }
 const seed = { id: 'shiloh', name: '希洛', identity: '我会主动跟进自己的小队活动安排。' }
-const personalKey = 'bl-chat:agent-personal:v1:shiloh'
+const personalKey = 'shiloh:agent-personal:v1:shiloh'
 const minute = 60_000
 const response = value => ({ model: 'fixture', choices: [{ message: { content: JSON.stringify(value) } }] })
 const digest = value => createHash('sha256').update(value).digest('hex')
@@ -43,8 +43,8 @@ async function waitFor(probe, description, timeout = 8000) {
 
 function askOnline(request, signal) {
   return new Promise((resolve, reject) => {
-    const child = execFile(process.execPath, [process.env.BL_AGENT_PERSONAL_MODEL_BRIDGE], {
-      cwd: process.env.BL_CHAT_AGENT_RELEASE_DIR || process.cwd(), signal, timeout: 40_000,
+    const child = execFile(process.execPath, [process.env.SHILOH_AGENT_PERSONAL_MODEL_BRIDGE], {
+      cwd: process.env.SHILOH_AGENT_RELEASE_DIR || process.cwd(), signal, timeout: 40_000,
     }, (error, stdout, stderr) => {
       if (error) {
         const diagnostic = stderr.match(/provider_http_[0-9]{3}|no_model_text|provider_timeout|model_transport_or_configuration_error/u)?.[0]
@@ -69,7 +69,7 @@ function askOnline(request, signal) {
 }
 
 for (const online of [false, true]) test(online ? 'online model continues an XL roster booking across days' : 'XL roster booking uses group evidence and survives a Core restart', {
-  skip: !redisAvailable || online && !process.env.BL_AGENT_PERSONAL_MODEL_BRIDGE, timeout: online ? 115_000 : 28_000,
+  skip: !redisAvailable || online && !process.env.SHILOH_AGENT_PERSONAL_MODEL_BRIDGE, timeout: online ? 115_000 : 28_000,
 }, async t => {
   const { storage, isCurrent } = await createAgentRedisFixture(t, 'agent-personal-xl')
   const directory = createAgentBindingDirectory({ version: 1, agents: [{ id: seed.id, personaId: 'default' }],

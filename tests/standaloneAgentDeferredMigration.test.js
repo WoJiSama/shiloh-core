@@ -20,8 +20,8 @@ const available = spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).
 const redisTest = { skip: !available, timeout: 20_000 }
 const account = { platform: 'qq', namespace: 'global', id: '23000091' }, connectionId = 'qq-main', creator = '330091'
 const target = { account, kind: 'group', id: '310901' }, peer = { account, kind: 'private', id: creator }
-const sourceIndex = 'bl-chat:reminder:pending:list', commitmentIndex = 'bl-chat:commitment:pending:list'
-const detail = id => `bl-chat:reminder:detail:${id}`, commitment = id => `bl-chat:commitment:detail:${id}`
+const sourceIndex = 'shiloh:reminder:pending:list', commitmentIndex = 'shiloh:commitment:pending:list'
+const detail = id => `shiloh:reminder:detail:${id}`, commitment = id => `shiloh:commitment:detail:${id}`
 const hash = raw => createHash('sha256').update(raw).digest('hex')
 const defaultMapping = { from: 'pokeTool', to: 'simSendPoke', definitionId: 'poke-fixture-v1', executor: 'builtin' }
 
@@ -51,9 +51,9 @@ async function fixture(t, options = {}) {
   await mkdir(sourceDataDir)
   await Promise.all([writeFile(sourceBindings, JSON.stringify(bindings)), writeFile(path.join(directory, 'agent-bindings.yaml'), JSON.stringify(bindings)),
     writeFile(configFile, JSON.stringify(document)), writeFile(sourceConfig, JSON.stringify({ pluginSettings: { simulation: { enabled: true, allGroups: true } } }))])
-  const config = readStandaloneAgentConfig(configFile, { BL_AGENT_REDIS_URL: `unix://${socket}` }, { requireCredentials: false })
+  const config = readStandaloneAgentConfig(configFile, { SHILOH_AGENT_REDIS_URL: `unix://${socket}` }, { requireCredentials: false })
   const selectedTarget = options.private ? peer : target, binding = config.resolvePersona(selectedTarget).binding
-  const prefix = 'bl-agent:deferred-migration:', at = Date.now()
+  const prefix = 'shiloh-agent:deferred-migration:', at = Date.now()
   const migration = { sourceBindings, sourceConfig, sourceDataDir, connectionId, kind: selectedTarget.kind, conversationId: selectedTarget.id }
   const snapshot = async () => {
     const keys = (await reader.keys('*')).sort()
@@ -213,8 +213,8 @@ test('destination collision, corrupt index or active host/ledger locks reject th
     if (scenario === 'detail') await f.reader.set(f.prefix + commitment(row.old.id), 'existing-destination')
     if (scenario === 'pending') await f.reader.set(f.prefix + commitmentIndex, JSON.stringify([{ id: row.old.id, next_run_at: row.old.trigger_time }]))
     if (scenario === 'corrupt') await f.reader.set(sourceIndex, '[{"id":"broken","trigger_time":"tomorrow"}]')
-    if (scenario === 'source-lock') await f.reader.set('bl-chat:reminder:lock', 'locked')
-    if (scenario === 'target-lock') await f.reader.set(f.prefix + 'bl-chat:commitment:lock', 'locked')
+    if (scenario === 'source-lock') await f.reader.set('shiloh:reminder:lock', 'locked')
+    if (scenario === 'target-lock') await f.reader.set(f.prefix + 'shiloh:commitment:lock', 'locked')
     if (scenario === 'host') await f.reader.set(f.prefix + 'agent:host-lease', 'running')
     const before = await f.snapshot()
     await assert.rejects(f.migrate(true, [row.selection]), /目标已有|索引|停止|解锁/u)

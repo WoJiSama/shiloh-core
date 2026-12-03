@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { archive } from './helpers/requesterArchiveFixture.mjs'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const load = name => import(pathToFileURL(path.join(release, 'dist/backend', name)).href)
 const { createAgentRuntime, createAgentBindingDirectory } = await load('core/index.js')
 const { conversationAddressKey } = await load('modules/runtime/domain/agentBindings.js')

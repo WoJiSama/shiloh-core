@@ -7,7 +7,7 @@ import type { AgentConsoleContext } from '../contracts/agentConsole.js'
 import type { StandaloneQqLoginConfig } from './standaloneAgentConsoleConfig.js'
 
 const exec = promisify(execFile)
-const tokenEnv = 'BL_AGENT_MANAGED_QQ_TOKEN'
+const tokenEnv = 'SHILOH_AGENT_MANAGED_QQ_TOKEN'
 const accountPattern = /^[1-9]\d{4,11}$/u
 const imagePattern = /^mlikiowa\/napcat-docker@sha256:[a-f0-9]{64}$/u
 const label = 'shiloh.qq.account'

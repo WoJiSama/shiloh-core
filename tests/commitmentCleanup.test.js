@@ -37,11 +37,11 @@ test('whole-person cleanup physically removes matching commitments, pending IDs 
   for (const item of [a, old]) { assert.equal(await storage.get(commitmentDetailKey(item.id)), null); assert.equal(await store.getCommitment(item.id), null) }
   const pending = JSON.parse(await storage.get(COMMITMENT_PENDING_KEY))
   assert.deepEqual(pending.map(row => row.id).sort(), retained.map(row => row.id).sort())
-  const failures = await storage.get('bl-chat:commitment:faillog')
+  const failures = await storage.get('shiloh:commitment:faillog')
   assert.equal(failures.includes('forgotten message selected'), false); assert.equal(failures.includes('forgotten message disabled-scope'), false)
   for (const item of retained) assert.equal((await store.getCommitment(item.id)).id, item.id)
   await store.appendFailLog({ id: a.id, intent: a.intent, group_id: a.group_id, reason: 'late forgotten body', at })
-  assert.equal((await storage.get('bl-chat:commitment:faillog')).includes('late forgotten body'), false)
+  assert.equal((await storage.get('shiloh:commitment:faillog')).includes('late forgotten body'), false)
   const restarted = createCommitmentStore({ redis: storage, logger })
   assert.equal((await restarted.purgeSubject(selector(), guard())).cleanup, 'completed')
   await assert.rejects(restarted.createCommitment({ ...a, id: 'late-old-source', created_at: at + 10_000, sourceAt: at }))

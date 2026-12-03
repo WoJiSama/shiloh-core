@@ -36,10 +36,10 @@ test("merged-forward video nodes can stage a local MP4 into a configured contain
   await fs.promises.writeFile(source, Buffer.from("mp4-data"))
   try {
     const video = await inlineForwardVideoSegment({ type: "video", file: source }, {
-      sharedMedia: { hostDir, containerDir: "/app/napcat/config/bl-chat-media" },
+      sharedMedia: { hostDir, containerDir: "/app/napcat/config/shiloh-media" },
       sharedMediaFiles: staged
     })
-    assert.match(video.file, /^file:\/\/\/app\/napcat\/config\/bl-chat-media\//)
+    assert.match(video.file, /^file:\/\/\/app\/napcat\/config\/shiloh-media\//)
     assert.equal(staged.length, 1)
     assert.equal(await fs.promises.readFile(staged[0], "utf8"), "mp4-data")
   } finally {

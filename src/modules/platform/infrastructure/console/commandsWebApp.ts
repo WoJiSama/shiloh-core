@@ -43,7 +43,7 @@ const {deckManager,diceManager,emojiPackManager,readUserSettings,applyFlatUpdate
 // 命令管理页：挂在 Yunzai 自带 express（cfg.server.port，默认 2536）上。
 // 2536 端口可能无 Yunzai 层鉴权，因此本页强制自带令牌校验。
 
-const MOUNT_PATH = "/bl-chat/commands"
+const MOUNT_PATH = "/shiloh/commands"
 const TOKEN_FILE = "commands-web.json"
 let registered = false
 
@@ -222,7 +222,7 @@ function buildPageHtml() {
 <header>
   <h1>📖 命令管理</h1>
   <a href="/guoba/" target="_blank" style="color:#4c6ef5;text-decoration:none;font-size:14px">返回锅巴 →</a>
-  <a href="/bl-chat/observe/" target="_blank" style="color:#4c6ef5;text-decoration:none;font-size:14px">📈 运行观测 →</a>
+  <a href="/shiloh/observe/" target="_blank" style="color:#4c6ef5;text-decoration:none;font-size:14px">📈 运行观测 →</a>
   <span id="summary" style="color:#8a93a5;font-size:13px"></span>
   <div class="spacer"></div>
   <input id="token" type="password" placeholder="访问令牌">
@@ -244,7 +244,7 @@ function buildPageHtml() {
 <div id="status"></div>
 <div id="drop-overlay">📎 松开导入：牌堆(.json/.yaml) · 规则包(.yaml/.js/.cjs)</div>
 <script>
-const state = { token: window.__BL_AUTO_TOKEN__ || localStorage.getItem("bl-commands-token") || "", domains: [], activeKey: null, dirty: false, diceTemplates: {}, dicePacks: [], diceCheckLevels: {}, diceInsanity: {}, diceJrrp: [], diceBuiltin: [], diceLevelMeta: [], diceDecks: [], emojiItems: [], emojiStats: null, emojiSelection: {}, emojiAdmission: null, persona: null, forbidden: null }
+const state = { token: window.__SHILOH_AUTO_TOKEN__ || localStorage.getItem("shiloh-commands-token") || "", domains: [], activeKey: null, dirty: false, diceTemplates: {}, dicePacks: [], diceCheckLevels: {}, diceInsanity: {}, diceJrrp: [], diceBuiltin: [], diceLevelMeta: [], diceDecks: [], emojiItems: [], emojiStats: null, emojiSelection: {}, emojiAdmission: null, persona: null, forbidden: null }
 
 const $ = id => document.getElementById(id)
 function toast(msg, isErr = false) {
@@ -1277,12 +1277,12 @@ $("unlock").onclick = async () => {
   $("unlock").textContent = "正在加载..."
   try {
     await load()
-    localStorage.setItem("bl-commands-token", state.token)
+    localStorage.setItem("shiloh-commands-token", state.token)
   } catch {}
   $("unlock").disabled = false
   $("unlock").textContent = "进入管理"
 }
-$("token").onchange = () => { state.token = $("token").value.trim(); localStorage.setItem("bl-commands-token", state.token); load() }
+$("token").onchange = () => { state.token = $("token").value.trim(); localStorage.setItem("shiloh-commands-token", state.token); load() }
 $("reload").onclick = () => { if (state.dirty && !confirm("有未保存修改，重新加载将丢弃，确定？")) return; load() }
 $("save").onclick = async () => {
   try {
@@ -1326,28 +1326,28 @@ document.addEventListener("drop", async e => {
 const urlToken = new URLSearchParams(location.search).get("token")
 if (urlToken) {
   state.token = urlToken
-  localStorage.setItem("bl-commands-token", urlToken)
+  localStorage.setItem("shiloh-commands-token", urlToken)
   $("token").value = urlToken
   history.replaceState(null, "", location.pathname)
 }
 const urlGuobaToken = new URLSearchParams(location.search).get("guoba_token")
 if (urlGuobaToken) {
   state.guobaToken = urlGuobaToken
-  localStorage.setItem("bl-guoba-token", urlGuobaToken)
+  localStorage.setItem("shiloh-guoba-token", urlGuobaToken)
   history.replaceState(null, "", location.pathname)
 }
-if (!state.guobaToken) state.guobaToken = localStorage.getItem("bl-guoba-token") || ""
-if (window.__BL_AUTO_TOKEN__) {
-  state.token = window.__BL_AUTO_TOKEN__
-  localStorage.setItem("bl-commands-token", state.token)
+if (!state.guobaToken) state.guobaToken = localStorage.getItem("shiloh-guoba-token") || ""
+if (window.__SHILOH_AUTO_TOKEN__) {
+  state.token = window.__SHILOH_AUTO_TOKEN__
+  localStorage.setItem("shiloh-commands-token", state.token)
 }
 if (state.token) load(); else if (state.guobaToken) tryGuobaEntry(); else showLock()
 
 async function tryGuobaEntry() {
   try {
-    const res = await fetch("/bl-chat/commands/api/data", { headers: guobaHeaders() })
+    const res = await fetch("/shiloh/commands/api/data", { headers: guobaHeaders() })
     if (res.ok) { load(); return }
-    localStorage.removeItem("bl-guoba-token")
+    localStorage.removeItem("shiloh-guoba-token")
     state.guobaToken = ""
   } catch {}
   showLock()
@@ -1363,7 +1363,7 @@ function buildPageHtmlWithToken(token = "") {
   if (!token) return html
   return html.replace(
     "</head>",
-    `<script>window.__BL_AUTO_TOKEN__=${JSON.stringify(String(token))};</script>\n</head>`
+    `<script>window.__SHILOH_AUTO_TOKEN__=${JSON.stringify(String(token))};</script>\n</head>`
   )
 }
 

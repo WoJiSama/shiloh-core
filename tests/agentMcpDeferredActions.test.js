@@ -12,8 +12,8 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
-const sourceTest = process.env.BL_CHAT_AGENT_SOURCE_TEST === '1'
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
+const sourceTest = process.env.SHILOH_AGENT_SOURCE_TEST === '1'
 if (sourceTest) {
   const ts = (await import('typescript')).default, sourceRoot = path.join(repo, 'src') + path.sep
   registerHooks({

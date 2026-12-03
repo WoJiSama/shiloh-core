@@ -11,7 +11,7 @@ const {freezeDeferredAction}=await load('modules/commitments/infrastructure/agen
 const {createAgentDeferredActionPolicy}=await load('modules/tools/infrastructure/agentDeferredActionPolicy.js')
 const {createAgentManagementBindings}=await load('modules/runtime/infrastructure/agentManagementBindings.js')
 
-const at=Date.parse('2026-11-18T12:00:00Z'),FAILLOG='bl-chat:commitment:faillog'
+const at=Date.parse('2026-11-18T12:00:00Z'),FAILLOG='shiloh:commitment:faillog'
 const logger={info(){},warn(){},error(){}}
 const options={skip:!qzoneRedisAvailable,timeout:20_000}
 function binding(agentId='agent-a',accountId='900001',kind='group',id='300001'){

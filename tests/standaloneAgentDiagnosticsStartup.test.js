@@ -7,7 +7,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 const run = promisify(execFile)
-const root = process.env.BL_CHAT_AGENT_RELEASE_DIR || fileURLToPath(new URL('../', import.meta.url))
+const root = process.env.SHILOH_AGENT_RELEASE_DIR || fileURLToPath(new URL('../', import.meta.url))
 test('invalid startup config never echoes parser exception contents, file names or credentials', async t => {
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-startup-log-'))
   t.after(() => rm(directory, { recursive: true, force: true }))

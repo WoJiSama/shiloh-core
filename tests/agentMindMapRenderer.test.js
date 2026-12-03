@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import puppeteer from 'puppeteer'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const { createAgentMindMapRenderer } = await import(pathToFileURL(path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo,
+const { createAgentMindMapRenderer } = await import(pathToFileURL(path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo,
   'dist/backend/modules/media/infrastructure/agentMindMapRenderer.js')).href)
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII='
 const pngBytes = Buffer.from(png, 'base64')
@@ -168,13 +168,13 @@ test('failed or stalled DevTools cleanup force-kills the owned Chromium process'
   assert.equal(killed, 2)
 })
 
-const browserPath = [process.env.BL_AGENT_TEST_CHROMIUM, puppeteer.executablePath(),
+const browserPath = [process.env.SHILOH_AGENT_TEST_CHROMIUM, puppeteer.executablePath(),
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(value => value && existsSync(value))
 
 test('real Chromium renders local Markmap nodes, safe inline formatting and hostile entity text with zero network requests', {
   timeout: 30000,
 }, async t => {
-  assert.ok(browserPath, 'Chromium is required; set BL_AGENT_TEST_CHROMIUM rather than skipping real rendering')
+  assert.ok(browserPath, 'Chromium is required; set SHILOH_AGENT_TEST_CHROMIUM rather than skipping real rendering')
   const observed = { requests: [], closed: false }
   const markdown = '# 思维导图 **Plan**\n## a < b & c\n### 行内 `code` 与 *强调*\n## &lt;img src="http://127.0.0.1/private" onerror="alert(1)"&gt;\n## [链接](https://evil.example/steal)\n## ![图片](file:///etc/passwd)\n## &lt;/script&gt;&lt;script&gt;fetch("https://evil.example")&lt;/script&gt;'
   const renderer = createAgentMindMapRenderer({ launch: async options => {
@@ -235,7 +235,7 @@ test('real Chromium renders local Markmap nodes, safe inline formatting and host
     unsafeElements: observed.document.unsafeElements, unsafeAttributes: observed.document.unsafeAttributes,
     viewport: observed.document.viewport, withinCanvas: observed.document.withinCanvas, ready: observed.document.ready,
     externalRequests: observed.requests.length, browserClosed: observed.closed }))
-  if (process.env.BL_AGENT_TEST_MINDMAP_PNG) await writeFile(process.env.BL_AGENT_TEST_MINDMAP_PNG, bytes)
+  if (process.env.SHILOH_AGENT_TEST_MINDMAP_PNG) await writeFile(process.env.SHILOH_AGENT_TEST_MINDMAP_PNG, bytes)
 })
 
 test('real Chromium cancellation during page admission closes its page and browser without a screenshot', {

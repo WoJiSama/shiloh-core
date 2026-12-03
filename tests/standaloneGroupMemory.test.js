@@ -14,7 +14,7 @@ import { createGroupMemoryStore, groupMemoryId } from '../dist/backend/modules/m
 import { simulationAddressKey } from '../dist/backend/modules/simulation/infrastructure/simulationAddress.js'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const entry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+const entry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
 const redisAvailable = spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0
 const botId = 19000031, groupId = 310301, authorId = 330049, memberId = 330050
 const mainKey = 'standalone-group-main-private-key'
@@ -144,9 +144,9 @@ async function fixture(t, { instance, enabled = true, backend = true, beforeTeac
   await bind()
   const configFile = path.join(directory, 'agent-host.yaml')
   await writeFile(configFile, JSON.stringify(config))
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_GROUP_MAIN_KEY: mainKey,
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_GROUP_MAIN_KEY: mainKey,
     TEST_GROUP_ONEBOT_TOKEN: oneBotToken, ...(backend ? { TEST_GROUP_BACKEND_KEY: groupKey } : {}) }
-  const prefix = `bl-agent:${instance}:`
+  const prefix = `shiloh-agent:${instance}:`
   const store = createGroupMemoryStore({ get: key => reader.get(prefix + key),
     eval: (script, options) => reader.eval(script, { keys: options.keys.map(key => prefix + key), arguments: options.arguments }) })
   async function start() {

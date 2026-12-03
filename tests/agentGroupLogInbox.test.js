@@ -4,7 +4,7 @@ import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const { createAgentInbox } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/runtime/infrastructure/agentInbox.js')).href)
 const account = { platform: 'fixture', namespace: 'group-log-inbox', id: 'bot' }
 const target = { account, kind: 'group', id: 'room' }

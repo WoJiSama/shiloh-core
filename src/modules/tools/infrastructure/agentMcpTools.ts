@@ -357,7 +357,7 @@ export async function openAgentMcpTools(options: AgentMcpToolsOptions = {}): Pro
     if (!active()) throw new Error('MCP 宿主已停止')
     const abort = new AbortController()
     const sessionSignal = AbortSignal.any([signal, abort.signal])
-    const client = new Client({ name: 'bl-chat-agent', version: '1.0.0' }, { capabilities: {} })
+    const client = new Client({ name: 'shiloh-agent', version: '1.0.0' }, { capabilities: {} })
     let transport: Transport
     if (config.type === 'stdio') transport = new StdioClientTransport({ command: config.command!, args: [...(config.args ?? [])],
       ...(config.cwd ? { cwd: config.cwd } : {}), env: { ...config.env }, stderr: 'pipe' })

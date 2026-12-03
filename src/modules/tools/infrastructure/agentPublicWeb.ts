@@ -138,7 +138,7 @@ function nativePublicWebRequest(url: URL, address: LookupAddress, signal: AbortS
     const request = (url.protocol === 'https:' ? https : http).request(url, {
       method: 'GET', agent: false, family: address.family, signal,
       lookup: (_hostname, _options, callback) => callback(null, address.address, address.family),
-      headers: { Accept: policy.accept, 'Accept-Encoding': 'identity', 'User-Agent': 'BL-Agent-Public-Web/1.0' },
+      headers: { Accept: policy.accept, 'Accept-Encoding': 'identity', 'User-Agent': 'Shiloh-Agent-Public-Web/1.0' },
     }, response => {
       const headers = {
         'content-type': response.headers['content-type'], 'content-length': response.headers['content-length'],

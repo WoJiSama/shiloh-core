@@ -165,7 +165,7 @@ test('two verified OneBot accounts in the same host settle reminders in the same
     model: { baseUrl: `http://${base}/v1`, name: 'fixture', apiKeyEnv: 'FIXTURE_QQ_ACCOUNTS_MODEL' },
     connections: connections.map(({ id }) => ({ id, url: `ws://${base}/${id}` })),
   }))
-  const env = { ...process.env, BL_AGENT_REDIS_URL: url, FIXTURE_QQ_ACCOUNTS_MODEL: 'fixture-key' }
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: url, FIXTURE_QQ_ACCOUNTS_MODEL: 'fixture-key' }
   const config = readStandaloneAgentConfig(file, env)
   const at = Date.now() - 1_000
   const pending = []
@@ -183,7 +183,7 @@ test('two verified OneBot accounts in the same host settle reminders in the same
     pending.push({ id, next_run_at: next })
   }
   await reader.set(childPrefix + COMMITMENT_PENDING_KEY, JSON.stringify(pending))
-  const root = process.env.BL_CHAT_AGENT_RELEASE_DIR || fileURLToPath(new URL('../', import.meta.url))
+  const root = process.env.SHILOH_AGENT_RELEASE_DIR || fileURLToPath(new URL('../', import.meta.url))
   child = spawn(process.execPath, [path.join(root, 'scripts/start-agent.mjs'), '--config', file], { cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe'] })
   exited = once(child, 'exit')
   let log = ''

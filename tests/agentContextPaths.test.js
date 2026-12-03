@@ -150,7 +150,7 @@ test('an investigation resumes from source references after interruption and sum
   const file = (await readdir(jobs)).find(name => name.endsWith('.checkpoint'))
   assert.doesNotMatch(await readFile(path.join(jobs, file), 'utf8'), /真实资料|只读检查/u)
   const origin = { key: 'room-source', revision: 'v1', message: { messageId: 'engineering-request', authorId: 'lan', at: clock } }
-  const candidateId = randomUUID(), key = 'bl-chat:agent-personal:v1:shiloh'
+  const candidateId = randomUUID(), key = 'shiloh:agent-personal:v1:shiloh'
   const storage = new Map([[key, JSON.stringify({
     profiles: [{ revision: 0, changedAt: 0, name: '希洛', aliases: [], introduction: '', identity: '测试角色', reason: '初始' }],
     goals: [[jobId, 'investigate'], [candidateId, 'candidate']].map(([id, mode]) => ({ id, title: '工程任务', draft: input,

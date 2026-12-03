@@ -17,7 +17,7 @@ const { createForgetOperationStore } = await load('modules/runtime/infrastructur
 
 // Real packaged CLI, HTTP, Redis and OneBot transport; every endpoint is local.
 // No human messages, provider completions or native outbound QQ actions are used.
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs')
 const MODEL_KEY = 'CONSOLE_CLI_MODEL_PRIVATE_20261117', QQ_TOKEN = 'CONSOLE_CLI_QQ_PRIVATE_20261117', CONSOLE_TOKEN = 'CONSOLE_CLI_ADMIN_PRIVATE_20261117'
 const GROUP = '310911', accounts = ['19000911', '19000912'], names = ['main', 'extra']
@@ -40,7 +40,7 @@ async function readTree(directory) {
 async function fixture(t, enabled = true) {
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0, 'console CLI verification requires actual Redis')
   const directory = await realpath(await mkdtemp(path.join(tmpdir(), 'agent-console-cli-')))
-  const dataDir = path.join(directory, 'data'), socketPath = path.join(directory, 'redis.sock'), instance = 'console-cli', prefix = `bl-agent:${instance}:`
+  const dataDir = path.join(directory, 'data'), socketPath = path.join(directory, 'redis.sock'), instance = 'console-cli', prefix = `shiloh-agent:${instance}:`
   const consolePort = await freePort(), base = `http://127.0.0.1:${consolePort}`, errors = [], actions = [], responses = [], children = []
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' })
   const redisExit = once(redis, 'exit'), sockets = new WebSocketServer({ noServer: true })
@@ -96,7 +96,7 @@ async function fixture(t, enabled = true) {
     ...(enabled ? { console: { enabled: true, port: consolePort, tokenEnv: 'CONSOLE_CLI_TOKEN' } } : {}),
     connections: names.map(id => ({ id, url: `ws://127.0.0.1:${port}/onebot/${id}`, accessTokenEnv: 'CONSOLE_CLI_QQ_TOKEN' })),
   }))
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, CONSOLE_CLI_MODEL_KEY: MODEL_KEY, CONSOLE_CLI_QQ_TOKEN: QQ_TOKEN, CONSOLE_CLI_TOKEN: CONSOLE_TOKEN }
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, CONSOLE_CLI_MODEL_KEY: MODEL_KEY, CONSOLE_CLI_QQ_TOKEN: QQ_TOKEN, CONSOLE_CLI_TOKEN: CONSOLE_TOKEN }
   function launch(check) {
     const offset = log.length
     child = spawn(process.execPath, [entry, '--config', configFile, ...(check ? ['--check'] : [])], { cwd: directory, env })

@@ -24,7 +24,7 @@ import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js
 const redisTest = { skip: !redisAvailable, timeout: 20_000 }
 const runNode = promisify(execFile)
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const cliEntry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+const cliEntry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
 const account = { platform: 'qq', namespace: 'global', id: '19000071' }
 const target = { account, kind: 'group', id: '310701' }
 const otherTarget = { ...target, id: '310702' }
@@ -66,7 +66,7 @@ async function fixture(t, name, options = {}) {
   const { reader, url } = await createAgentRedisFixture(t, `source-${name}`)
   const directory = await mkdtemp(path.join(tmpdir(), 'group-teaching-migration-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
-  const instance = `teaching-${name}`, prefix = `bl-agent:${instance}:`, sourceBindings = path.join(directory, 'source-bindings.yaml')
+  const instance = `teaching-${name}`, prefix = `shiloh-agent:${instance}:`, sourceBindings = path.join(directory, 'source-bindings.yaml')
   const configFile = path.join(directory, 'agent-host.yaml'), sourceDataDir = path.join(directory, 'data')
   const archiveDir = path.join(sourceDataDir, 'message_archive', 'group', target.id)
   await mkdir(archiveDir, { recursive: true })
@@ -83,7 +83,7 @@ async function fixture(t, name, options = {}) {
       simulation: { enabled: false },
     })),
   ])
-  const config = readStandaloneAgentConfig(configFile, { BL_AGENT_REDIS_URL: url }, { requireCredentials: false })
+  const config = readStandaloneAgentConfig(configFile, { SHILOH_AGENT_REDIS_URL: url }, { requireCredentials: false })
   const binding = config.resolvePersona(target).binding, storage = scopedRedis(reader, prefix)
   const store = createGroupMemoryStore(storage), address = personMemoryAddress(target)
   const identity = { botId: address.botId, personaId: agentPersonaScopeId(binding.agentId) }
@@ -440,7 +440,7 @@ test('a malformed recall notice aborts the entire handover without copying other
 test('CLI include-group-teaching previews, applies and repeats without credentials or removing source keys', redisTest, async t => {
   const f = await fixture(t, 'cli'), original = archive()
   await f.seed({ knowledge: [knowledge(original)] }, [original])
-  const environment = { ...process.env, BL_AGENT_REDIS_URL: f.url }
+  const environment = { ...process.env, SHILOH_AGENT_REDIS_URL: f.url }
   delete environment.UNUSED_MIGRATION_KEY
   const run = async apply => {
     const result = await runNode(process.execPath, [cliEntry, '--config', f.configFile, '--migrate-qq-state',

@@ -79,7 +79,7 @@ runner、场景、私有配置快照固定。配置与私有人设仅保存在�
 
 ## 发布与剩余边界
 
-已通过scripts/deploy.sh完整流程发布a00fdd3。发布前再次确认线上99fc867、1907受管文件全匹配、配置与冻结快照一致；部署后1919/1919受管文件匹配，55个回放依赖和完整编译JS运行树均与最终补充回放一致。trss-yunzai与bl-console均active、NRestarts=0；本次启动后加载错误0、消息管线启动1次，命令页与控制台均HTTP200。私有人设和消息配置保持冻结快照原值，未发QQ测试消息或写生产记忆。详见[部署核验](replays/2026-10-15-stability/post-deploy-audit.json)。
+已通过scripts/deploy.sh完整流程发布a00fdd3。发布前再次确认线上99fc867、1907受管文件全匹配、配置与冻结快照一致；部署后1919/1919受管文件匹配，55个回放依赖和完整编译JS运行树均与最终补充回放一致。trss-yunzai与shiloh-console均active、NRestarts=0；本次启动后加载错误0、消息管线启动1次，命令页与控制台均HTTP200。私有人设和消息配置保持冻结快照原值，未发QQ测试消息或写生产记忆。详见[部署核验](replays/2026-10-15-stability/post-deploy-audit.json)。
 
 发布前版本99fc867及依赖备份：`/opt/trss-yunzai-backups/deploy-snapshots/20261015-113929`。如需回滚，先停止两服务，使用scripts/release.mjs rollback恢复受管文件，再恢复该快照node_modules并重启；配置未改变。安装器保护config/data等目录。
 

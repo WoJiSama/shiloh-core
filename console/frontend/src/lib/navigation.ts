@@ -86,7 +86,7 @@ export const workspaceNavigation = [
     icon: Database,
     hint: '人设、模型与创作资源'
   },
-  { path: '/jarvis', label: '贾维斯', icon: Sparkles, hint: '实时流式对话、L2审批与设备节点' },
+  { path: '/shiloh', label: '希洛', icon: Sparkles, hint: '实时流式对话、L2审批与设备节点' },
   { path: '/project-knowledge', label: '项目知识库', icon: Database, hint: '代码仓库与会话授权' },
   {
     path: '/runtime',

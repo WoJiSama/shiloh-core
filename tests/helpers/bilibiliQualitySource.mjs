@@ -3,8 +3,8 @@ import { registerHooks } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const repo = fileURLToPath(new URL('../../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
-const sourceTest = process.env.BL_CHAT_AGENT_SOURCE_TEST === '1'
+const repo = fileURLToPath(new URL('../../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
+const sourceTest = process.env.SHILOH_AGENT_SOURCE_TEST === '1'
 if (sourceTest) {
   const ts = (await import('typescript')).default, sourceRoot = path.join(repo, 'src') + path.sep
   registerHooks({

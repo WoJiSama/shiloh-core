@@ -238,7 +238,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
     <aside class="desktop-sidebar">
       <RouterLink to="/" class="brand"
         ><span class="brand-mark"><Bot :size="22" /></span
-        ><span>bl-chat<small>机器人控制台</small></span></RouterLink
+        ><span>Shiloh<small>机器人控制台</small></span></RouterLink
       >
       <WorkspaceNavigation
         v-model:expanded="expandedSection"

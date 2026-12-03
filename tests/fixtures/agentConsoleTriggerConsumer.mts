@@ -21,19 +21,19 @@ import {
   type AgentTextTriggerReceipt, type AgentTextTriggerReply, type AgentTextTriggerRun,
   type AgentTextTriggerSelected, type AgentTextTriggerSmartConfig, type AgentTextTriggerStats,
   type AgentTextTriggerTalkOverride, type IncomingMessage, type ResolvedAgentTextTriggerConfig,
-} from 'bl-chat-agent'
-import { createStandaloneAgentConsole } from 'bl-chat-agent/console'
+} from 'shiloh-agent'
+import { createStandaloneAgentConsole } from 'shiloh-agent/console'
 import {
   createStandaloneAgentConsoleAuth, openStandaloneAgentConsoleAuth,
   type StandaloneAgentConsoleAuth, type StandaloneAgentConsoleAuthOptions,
-} from 'bl-chat-agent/console-auth'
+} from 'shiloh-agent/console-auth'
 import {
   createStandaloneAgentConsoleServices, type StandaloneAgentConsoleRuntime,
   type StandaloneAgentConsoleServicesPorts,
-} from 'bl-chat-agent/console-services'
+} from 'shiloh-agent/console-services'
 import {
   createStandaloneAgentConsoleRuntime, type StandaloneAgentConsoleRuntimePorts,
-} from 'bl-chat-agent/console-runtime'
+} from 'shiloh-agent/console-runtime'
 
 // Copy this file into a package consumer and compile with strict,
 // exactOptionalPropertyTypes and noUncheckedIndexedAccess. No repository imports,

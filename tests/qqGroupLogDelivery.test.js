@@ -12,7 +12,7 @@ import { download, sha, waitFor } from './helpers/requesterArchiveFixture.mjs'
 const logBytes = (size = 128) => Buffer.alloc(size, 'a')
 const artifact = (bytes = logBytes()) => ({ name: '跑团记录.txt', mime: 'text/plain', base64: bytes.toString('base64') })
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const compiled = name => pathToFileURL(path.join(release, 'dist/backend', name)).href
 const { createQqGroupLogDeliveryPort } = await import(compiled('adapters/qqGroupLogDelivery.js'))
 const { createOneBotConnection, openQqGroupLogBridge } = await import(compiled('adapters/oneBotConnection.js'))

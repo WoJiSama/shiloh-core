@@ -5,14 +5,14 @@ import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 
 const { createLinuxSystemdAgentDiceScriptRunner: create, AGENT_DICE_SCRIPT_LIMITS } = await load('modules/dice/infrastructure/agentDiceScriptProcess.js')
 const request = source => ({ source, kind: 'js', operation: 'execute', at: 1_800_000_000_000, randomValues: [0.25], expression: 'output' })
-const linux = process.platform === 'linux' && process.env.BL_CHAT_DICE_LINUX_CONFORMANCE === '1'
+const linux = process.platform === 'linux' && process.env.SHILOH_DICE_LINUX_CONFORMANCE === '1'
 
 test('Linux systemd runner refuses Darwin and never promotes its diagnostic into verified metadata', { skip: process.platform === 'linux' }, () => {
   assert.throws(() => create(), /骰子脚本隔离环境不可用/u)
 })
 
 test('actual Linux transient units verify kernel quotas, deny ambient access and reap success, limits and cancellation', { skip: !linux, timeout: 60_000 }, async () => {
-  const cgroups = () => readdirSync('/sys/fs/cgroup/system.slice').filter(name => name.startsWith('bl-agent-dice-')).sort()
+  const cgroups = () => readdirSync('/sys/fs/cgroup/system.slice').filter(name => name.startsWith('shiloh-agent-dice-')).sort()
   const before = cgroups()
   const runner = create(), evidence = JSON.parse(runner.isolation.evidence)
   assert.equal(evidence.boundary, 'linux-systemd-cgroup-v2'); assert.equal(evidence.memoryMax, '134217728'); assert.equal(evidence.swapMax, '0')

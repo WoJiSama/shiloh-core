@@ -82,13 +82,13 @@
 
 发布后逐项核对 **1942 个受管文件，零漂移**。477 个后端 JS、后端 source/output manifest 和回放业务候选一致；backend manifest 只变 commit，前端随构建版本信息产生新的 chunk 文件，不能声称两次完整发布包完全相同。私有 `message.yaml`、`persona-library.yaml` 与冻结快照哈希未变。
 
-`trss-yunzai`、`bl-console` 均 active，NRestarts=0；本次启动载入错误 0、消息管线启动 1，命令页与控制台页均 HTTP 200。回滚快照：`/opt/trss-yunzai-backups/deploy-snapshots/20261015-192650`。
+`trss-yunzai`、`shiloh-console` 均 active，NRestarts=0；本次启动载入错误 0、消息管线启动 1，命令页与控制台页均 HTTP 200。回滚快照：`/opt/trss-yunzai-backups/deploy-snapshots/20261015-192650`。
 
 部署前审计曾错误地要求基线自带旧 runner 等于两臂共同使用的新冻结 runner，只有该断言失败；基线业务 JS、1942 之前的 1928 个文件、配置、服务和页面均一致。已修正证据审计为同时核外部冻结 harness，并要求最终发布版原生 runner 一致，保留原失败，不修改旧回放。见 [audit-method-notes.json](replays/2026-10-15-memory-social/audit-method-notes.json)。
 
 ## 原工作区与证据
 
-原工作区 `/Users/shiqi/IdeaProjects/bl-chat-plugin` 已备份并写回本轮 62 个业务/测试目标，所有 `src/**/*.ts` 与最终隔离版本一致。原 HEAD `de03521`、index 和 196 个非本轮起始 dirty 文件哈希均未改动；planning 只追加本轮结果。写回后后端重新构建、typed tests 编译及 350 项定向测试全部通过、0 跳过；后端 source/output manifest 和隔离候选完全一致。原工作区仍保留此前未提交修改，不把它称为干净分支。详细记录见 [writeback-audit.json](replays/2026-10-15-memory-social/writeback-audit.json) 和 [writeback-validation.json](replays/2026-10-15-memory-social/writeback-validation.json)。
+原工作区 `/Users/shiqi/IdeaProjects/shiloh-plugin` 已备份并写回本轮 62 个业务/测试目标，所有 `src/**/*.ts` 与最终隔离版本一致。原 HEAD `de03521`、index 和 196 个非本轮起始 dirty 文件哈希均未改动；planning 只追加本轮结果。写回后后端重新构建、typed tests 编译及 350 项定向测试全部通过、0 跳过；后端 source/output manifest 和隔离候选完全一致。原工作区仍保留此前未提交修改，不把它称为干净分支。详细记录见 [writeback-audit.json](replays/2026-10-15-memory-social/writeback-audit.json) 和 [writeback-validation.json](replays/2026-10-15-memory-social/writeback-validation.json)。
 
 证据仅使用合成场景；私有配置全文、密钥和真实群转发原始记录不入库。导出时进一步替换配置初始化的 QQ 标识及别名，保留原始与脱敏文件哈希及转换说明。服务器私有配置和受限原件保留原位。
 

@@ -13,7 +13,7 @@ import {createClient} from '@redis/client'
 import sharp from 'sharp'
 import {WebSocketServer} from 'ws'
 
-const repo=fileURLToPath(new URL('../',import.meta.url)),release=path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR||repo),entry=path.join(release,'scripts/start-agent.mjs'),preload=fileURLToPath(new URL('./helpers/pixivRelayPreload.mjs',import.meta.url))
+const repo=fileURLToPath(new URL('../',import.meta.url)),release=path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR||repo),entry=path.join(release,'scripts/start-agent.mjs'),preload=fileURLToPath(new URL('./helpers/pixivRelayPreload.mjs',import.meta.url))
 const {simulationAddressKey}=await import(pathToFileURL(path.join(release,'dist/backend/modules/simulation/infrastructure/simulationAddress.js')).href)
 const {simulationBusyKey,simulationSessionKey}=await import(pathToFileURL(path.join(release,'dist/backend/modules/simulation/infrastructure/simSessionStore.js')).href)
 const BOT=19000991,USER=330991,GROUP=319901,A='123456789',B='123456790',KEY='PIXIV_TOOLS_MODEL_PRIVATE_12345',TOKEN='PIXIV_TOOLS_ONEBOT_PRIVATE_12345',COOKIE_VALUE='PIXIV_TOOLS_COOKIE_PRIVATE_12345',COOKIE=`PHPSESSID=${COOKIE_VALUE}`
@@ -29,7 +29,7 @@ async function files(directory){const rows=[];for(const item of await readdir(di
 
 async function fixture(t,enabled,{holdSearch=false}={}){
  assert.equal(spawnSync('redis-server',['--version'],{stdio:'ignore'}).status,0,'Pixiv tool CLI acceptance requires real Redis')
- const directory=await mkdtemp(path.join(tmpdir(),'agent-pixiv-tools-cli-')),socketPath=path.join(directory,'redis.sock'),instance=`pixiv-tools-${enabled?'enabled':'disabled'}`,prefix=`bl-agent:${instance}:`,dataDir=path.join(directory,'data')
+ const directory=await mkdtemp(path.join(tmpdir(),'agent-pixiv-tools-cli-')),socketPath=path.join(directory,'redis.sock'),instance=`pixiv-tools-${enabled?'enabled':'disabled'}`,prefix=`shiloh-agent:${instance}:`,dataDir=path.join(directory,'data')
  const redis=spawn('redis-server',['--port','0','--unixsocket',socketPath,'--save','','--appendonly','no'],{stdio:'ignore'}),redisExit=once(redis,'exit'),sockets=new WebSocketServer({noServer:true})
  const requests=[],external=[],deliveries=[],lookups=[],errors=[],models=[],toolResults=[],sources=new Map(),capabilities=[]
  let child,exited,reader,websocket,log='',epoch=0,turn,finished=false,bridgePort,phase='check',abortedSearch=0,configCurrent=true
@@ -105,7 +105,7 @@ async function fixture(t,enabled,{holdSearch=false}={}){
  const configText=JSON.stringify({version:1,instance,dataDir,model:{baseUrl:`http://127.0.0.1:${port}/model/v1`,name:'pixiv-tool-fixture',apiKeyEnv:'PIXIV_TOOLS_MODEL_KEY'},connections:[{id:'main',url:`ws://127.0.0.1:${port}/onebot`,accessTokenEnv:'PIXIV_TOOLS_QQ_TOKEN'}],tools:{pixiv:{enabled,cookieEnv:enabled?'PIXIV_TOOLS_COOKIE':'PIXIV_MISSING_COOKIE'}},mediaRelay:{enabled:false,bridges:[{connectionId:'main',listen:{host:'127.0.0.1',port:bridgePort},advertisedOrigin:`http://127.0.0.1:${bridgePort}`,allowedPeers:['127.0.0.1']}]},memorySystem:{enabled:false},midtermMemory:{enabled:false},episodicMemory:{enabled:false},groupMemory:{enabled:false},simulation:{wake:{batchWindowMs:1000,proactiveProbability:0,probability:0},rhythm:{enabled:false},reflection:{enabled:false},turn:{minSendGapMs:0}}})
  const bindingsText=JSON.stringify({version:1,agents:[{id:'daily',personaId:'default'}],connections:[{id:'main',platform:'qq',namespace:'global',accountId:String(BOT)}],bindings:[{connectionId:'main',kind:'group',conversationId:String(GROUP),agentId:'daily'}]})
  await writeFile(configFile,configText);await writeFile(bindingsFile,bindingsText)
- const env={...process.env,BL_AGENT_REDIS_URL:`unix://${socketPath}`,PIXIV_TOOLS_MODEL_KEY:KEY,PIXIV_TOOLS_QQ_TOKEN:TOKEN,PIXIV_TOOLS_COOKIE:COOKIE,PIXIV_RELAY_AUDIT_URL:`http://127.0.0.1:${port}/audit`};delete env.PIXIV_MISSING_COOKIE
+ const env={...process.env,SHILOH_AGENT_REDIS_URL:`unix://${socketPath}`,PIXIV_TOOLS_MODEL_KEY:KEY,PIXIV_TOOLS_QQ_TOKEN:TOKEN,PIXIV_TOOLS_COOKIE:COOKIE,PIXIV_RELAY_AUDIT_URL:`http://127.0.0.1:${port}/audit`};delete env.PIXIV_MISSING_COOKIE
  const launch=check=>{child=spawn(process.execPath,['--import',pathToFileURL(preload).href,entry,'--config',configFile,...check?['--check']:[]],{cwd:directory,env});exited=once(child,'exit');for(const stream of[child.stdout,child.stderr])stream.on('data',chunk=>{log+=chunk})}
  const drained=async()=>{const state=JSON.parse(await reader.get(prefix+simulationSessionKey(scope))||'null');return state?.lastWakeAt&&!state.queuedIngressWake&&!await reader.exists(prefix+simulationBusyKey(scope))}
  const ingress=next=>{epoch++;turn=next;finished=false;const source={post_type:'message',message_type:'group',sub_type:'normal',self_id:BOT,group_id:GROUP,user_id:USER,sender:{user_id:USER,nickname:'Pixiv工具验收员'},message_id:98100+epoch,time:Math.floor(Date.now()/1000),message:[{type:'at',data:{qq:String(BOT)}},{type:'text',data:{text:next.text}}],raw_message:next.text};sources.set(String(source.message_id),source);websocket.send(JSON.stringify(source));return source}

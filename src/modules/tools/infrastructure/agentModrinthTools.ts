@@ -239,7 +239,7 @@ export function createAgentModrinthTools(options: AgentModrinthToolsOptions = {}
       }
       let sending = false
       try {
-        const data = ranking(await request(searchUrl(query), { method: 'GET', headers: { Accept: 'application/json', 'User-Agent': 'BL-Agent-Modrinth/1.0' } }), query.limit)
+        const data = ranking(await request(searchUrl(query), { method: 'GET', headers: { Accept: 'application/json', 'User-Agent': 'Shiloh-Agent-Modrinth/1.0' } }), query.limit)
         const translated = new Map<string, string>(), missing = data.items.filter(item => item.descriptionEn.trim())
         let translationUnavailable = false
         if (missing.length) {

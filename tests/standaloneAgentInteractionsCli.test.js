@@ -14,7 +14,7 @@ import { WebSocketServer } from 'ws'
 
 // Actual CLI, Redis, WebSocket and HTTP model transport; native QQ and model
 // behavior are local fixtures. This does not prove real QQ effects or display.
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs'), BOT = 19000417, USER = 330417, GROUP = 310417, QUOTED = 95417, OWN = 98417, MANAGED = 330419
 const MODEL_KEY = 'INTERACTION_MODEL_PRIVATE_123456', QQ_TOKEN = 'INTERACTION_QQ_PRIVATE_123456'
 const tools = ['pokeTool', 'likeTool', 'reactionTool'], nativeNames = ['send_group_poke', 'send_like', 'set_msg_emoji_like']
@@ -37,7 +37,7 @@ async function files(directory) {
 async function fixture(t, { enabled = true, unknown = false, revoke = false, grant = true, privateMode = false, friendRevoke = false, management = false, roleRevoke = false } = {}) {
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0, 'interaction CLI requires actual Redis')
   const directory = await realpath(await mkdtemp(path.join(tmpdir(), 'interaction-cli-'))), dataDir = path.join(directory, 'data'), socketPath = path.join(directory, 'redis.sock')
-  const prefix = 'bl-agent:interaction-cli:', sources = new Map(), actions = [], models = [], errors = [], sockets = new WebSocketServer({ noServer: true })
+  const prefix = 'shiloh-agent:interaction-cli:', sources = new Map(), actions = [], models = [], errors = [], sockets = new WebSocketServer({ noServer: true })
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' }), redisExit = once(redis, 'exit')
   let reader, child, exited, websocket, log = '', phase = 'check', active = 'poke', caseModels = 0, held, source, configText, friendCurrent = true, requesterCurrent = true
   const grantedTools = management ? [...tools, 'jinyanTool', 'changeCardTool'] : tools
@@ -127,7 +127,7 @@ async function fixture(t, { enabled = true, unknown = false, revoke = false, gra
     bindings: [{ connectionId: 'main', kind: 'group', conversationId: String(GROUP), agentId: 'daily' },
       ...(privateMode ? [{ connectionId: 'main', kind: 'private', conversationId: String(USER), agentId: 'daily' }] : [])] })
   await writeFile(file, configText); await writeFile(bindingsFile, bindingsText)
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, INTERACTION_MODEL_KEY: MODEL_KEY, INTERACTION_QQ_TOKEN: QQ_TOKEN }
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, INTERACTION_MODEL_KEY: MODEL_KEY, INTERACTION_QQ_TOKEN: QQ_TOKEN }
   const launch = check => { child = spawn(process.execPath, [entry, '--config', file, ...(check ? ['--check'] : [])], { cwd: directory, env }); exited = once(child, 'exit'); for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { log += bytes }) }
   const recordKeys = () => reader.keys(prefix + 'agent:interaction:v1:*')
   const records = async (keys) => Promise.all((keys ?? await recordKeys()).map(async key => JSON.parse(await reader.get(key))))

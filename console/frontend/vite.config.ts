@@ -11,7 +11,7 @@ export default defineConfig({
   define: { __CONSOLE_BUILD__: JSON.stringify(build) },
   server: {
     proxy: Object.fromEntries(
-      ['/api', '/img', '/bl-chat'].map((path) => [path, 'http://127.0.0.1:8787'])
+      ['/api', '/img', '/shiloh'].map((path) => [path, 'http://127.0.0.1:8787'])
     )
   },
   build: {

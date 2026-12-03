@@ -3,7 +3,7 @@ import test from 'node:test'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const load = relative => import(pathToFileURL(path.join(release, 'dist/backend', relative)).href)
 const { createTextConversation } = await load('modules/conversation/infrastructure/textConversation.js')
 const { createGroupTextTools } = await load('modules/conversation/infrastructure/groupTextTools.js')

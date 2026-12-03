@@ -222,7 +222,7 @@ test('ending an interest invalidates a simultaneously claimed public check', { t
 
 test('restart resumes a saved interest share that had only reached the queue', async () => {
   const body = `Vite 发布了新版本。\n${repo}/releases/tag/v2`, sends = []
-  const key = 'bl-chat:agent-personal:v1:' + seed.id
+  const key = 'shiloh:agent-personal:v1:' + seed.id
   const h = harness({
     model() { assert.fail('the saved decision does not need another model call') },
     async followFeed() { assert.fail('the saved update does not need to be read again') },

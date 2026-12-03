@@ -3,7 +3,7 @@ import { ConsoleBindingError, createConsoleBindings } from './consoleBindings'
 import { consoleRestart, isConfigurationRead, isConfigurationWrite } from './consoleRestart'
 import { parseWorkspace } from './workspaceModel'
 import { parseConfigurationCommitResult } from './workspaceChangeModel'
-const TOKEN_KEY = 'bl-console-token'
+const TOKEN_KEY = 'shiloh-console-token'
 let storedToken = ''
 try {
   storedToken = localStorage.getItem(TOKEN_KEY) || ''
@@ -60,7 +60,7 @@ async function request<T = any>(path: string, options: RequestInit = {}): Promis
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
     if (response.status === 401 && !path.startsWith('/api/auth/')) {
-      if (path.startsWith('/bl-chat/')) await checkSession(headers)
+      if (path.startsWith('/shiloh/')) await checkSession(headers)
       else window.dispatchEvent(new CustomEvent('console:unauthorized'))
     }
     throw new ApiError(response.status, data)
@@ -125,7 +125,7 @@ export function imageUrl(path: string): string {
   if (!path || /^(data:|blob:)/.test(path)) return path
   const url = new URL(path, location.origin)
   if (url.origin !== location.origin) return path
-  if (storedToken && (url.pathname.startsWith('/img/') || url.pathname.startsWith('/bl-chat/')))
+  if (storedToken && (url.pathname.startsWith('/img/') || url.pathname.startsWith('/shiloh/')))
     url.searchParams.set('token', storedToken)
   return `${url.pathname}${url.search}${url.hash}`
 }

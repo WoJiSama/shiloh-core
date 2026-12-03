@@ -1,8 +1,8 @@
 {
-  "name": "希洛 · Jarvis 控制台",
-  "short_name": "Jarvis",
+  "name": "希洛 · Shiloh",
+  "short_name": "Shiloh",
   "lang": "zh-CN",
-  "start_url": "./#/jarvis",
+  "start_url": "./#/shiloh",
   "scope": "./",
   "display": "standalone",
   "background_color": "#11151c",

@@ -8,13 +8,13 @@ import test from 'node:test'
 import YAML from 'yaml'
 
 // This suite deliberately loads source main, never a previously built release.
-const previousSourceTest = process.env.BL_CHAT_AGENT_SOURCE_TEST
-process.env.BL_CHAT_AGENT_SOURCE_TEST = '1'
+const previousSourceTest = process.env.SHILOH_AGENT_SOURCE_TEST
+process.env.SHILOH_AGENT_SOURCE_TEST = '1'
 const { importBilibiliHost } = await import('./helpers/bilibiliQualitySource.mjs')
-if (previousSourceTest === undefined) delete process.env.BL_CHAT_AGENT_SOURCE_TEST
-else process.env.BL_CHAT_AGENT_SOURCE_TEST = previousSourceTest
+if (previousSourceTest === undefined) delete process.env.SHILOH_AGENT_SOURCE_TEST
+else process.env.SHILOH_AGENT_SOURCE_TEST = previousSourceTest
 
-const key = Symbol.for('bl-chat-test.dice-engine-startup'), state = 'globalThis[Symbol.for("bl-chat-test.dice-engine-startup")]'
+const key = Symbol.for('shiloh-test.dice-engine-startup'), state = 'globalThis[Symbol.for("shiloh-test.dice-engine-startup")]'
 registerHooks({ load(url, context, next) {
   if (/\/src\/core\/index\.ts$/u.test(url)) return { format: 'module', shortCircuit: true,
     source: `export { createLinuxSystemdAgentDiceScriptRunner } from '../modules/dice/infrastructure/agentDiceScriptProcess.js'
@@ -30,7 +30,7 @@ registerHooks({ load(url, context, next) {
       // With the console on, startup only marks the traffic counter as started: one SET NX on its own key.
       const trafficStart = "return redis.call('SET', KEYS[1], ARGV[1], 'NX')", rawEval = storage.eval;
       storage.eval = async (script, request) => script === trafficStart && request.keys.length === 1 ? 1 : rawEval();
-      export function agentRedisPrefix(instance) { return 'bl-agent:' + instance + ':' }
+      export function agentRedisPrefix(instance) { return 'shiloh-agent:' + instance + ':' }
       export async function connectAgentRedis() { const g = ${state}; g.events.push('redis_check'); return { ...storage,
         async ping() { return 'PONG' }, async close() { g.events.push('redis_check_close') } } }
       export async function openAgentRedis() { const g = ${state}; g.events.push('redis_open'); return {

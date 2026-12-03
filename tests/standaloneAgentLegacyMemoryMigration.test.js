@@ -125,7 +125,7 @@ test('an original unknown receipt remains uncertain audit and only its actual me
 })
 
 async function redisFixture(t) {
-  const f = fixture(), { storage } = await createQzoneRedis(t), prefix = 'bl-agent:legacy-proof:', targetKey = prefix + characterKey(newScope)
+  const f = fixture(), { storage } = await createQzoneRedis(t), prefix = 'shiloh-agent:legacy-proof:', targetKey = prefix + characterKey(newScope)
   await storage.set(f.evidence.sourceKey, f.evidence.sourceRaw)
   const input = { evidence: f.evidence, binding: f.binding, redis: storage, instance: 'legacy-proof', apply: false, now, isCurrent: () => true, allowsText: () => true }
   return { ...f, storage, prefix, targetKey, input, markerKey: prefix + 'agent:migration:qq-legacy-memory:v1:' + encodeURIComponent(agentConversationKey(binding)) }

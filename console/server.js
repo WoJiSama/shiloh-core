@@ -96,11 +96,11 @@ try {
     }
     if (typeof redis.scanIterator === "function") {
       // lazyRedis returns a Promise of the iterator; Redis 5 emits key batches.
-      for await (const keys of await redis.scanIterator({ MATCH: "bl-chat:delegated:*", COUNT: 100 })) {
+      for await (const keys of await redis.scanIterator({ MATCH: "shiloh:delegated:*", COUNT: 100 })) {
         for (const key of Array.isArray(keys) ? keys : [keys]) collect(key)
       }
     } else {
-      for (const key of await redis.keys("bl-chat:delegated:*")) collect(key)
+      for (const key of await redis.keys("shiloh:delegated:*")) collect(key)
     }
     return scopes.values()
   }

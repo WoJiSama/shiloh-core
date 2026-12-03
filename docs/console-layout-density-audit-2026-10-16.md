@@ -65,7 +65,7 @@
 
 `SchemaPage` 常驻“配置状态”卡，再展示分区 tabs、分区提示、面板标题和字段；外层任务页还会增加任务 tabs。全局每层默认有 22px 间距。1440px 下，单张同步状态卡约 83px，连同前后间距占据了可观高度，却主要重复“已同步”和保存说明。
 
-证据：[SchemaPage.vue:393](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/SchemaPage.vue:393)、[ConversationPage.vue:24](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/ConversationPage.vue:24)、[style.css:109](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/style.css:109)。
+证据：[SchemaPage.vue:393](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/SchemaPage.vue:393)、[ConversationPage.vue:24](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/ConversationPage.vue:24)、[style.css:109](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/style.css:109)。
 
 **建议**：同步/草稿状态并入页头；每个页面保留一个明确主标题；内嵌编辑器取消重复的状态大卡；分区说明贴近标题，用简短文字表达。保存冲突、服务重装等会影响操作判断的提醒继续明确展示。
 
@@ -73,7 +73,7 @@
 
 思考程度外面有一个大面板，里面嵌入完整 `SchemaPage`，再次出现状态、单项 tab、同名标题和四个字段。能力分组随后才开始。1440px 下，思考面板从 Y=216 到 878；能力 tabs 在 Y=1008，首个渠道卡从 Y=1191 开始。
 
-证据：[AiPage.vue:352](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/AiPage.vue:352)。
+证据：[AiPage.vue:352](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/AiPage.vue:352)。
 
 **建议**：模型渠道作为默认主工作区；思考程度放入同级任务分区或紧凑折叠区，解除双层卡片和同名标题。能力切换、渠道状态与添加入口集中在同一工作区头部。
 
@@ -85,7 +85,7 @@
 
 另外，每个继承字段都展示继承工具栏、完整控件与帮助；自定义后又追加默认值预览。大量沿用默认值的字段也处于完整编辑布局。
 
-证据：[GroupAdminPage.vue:147](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/GroupAdminPage.vue:147)、[GroupAdminEditor.vue:326](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/components/GroupAdminEditor.vue:326)、[GroupAdminEditor.vue:425](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/components/GroupAdminEditor.vue:425)。
+证据：[GroupAdminPage.vue:147](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/GroupAdminPage.vue:147)、[GroupAdminEditor.vue:326](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/components/GroupAdminEditor.vue:326)、[GroupAdminEditor.vue:425](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/components/GroupAdminEditor.vue:425)。
 
 **建议**：未选群时保留完整选择区；选群后改为一行搜索切换器，将群名、状态、刷新和详情入口合并。继承态使用“名称、当前值、继承标记、自定义”紧凑行，展开或自定义时显示完整编辑控件。总开关关闭等关键提醒保留。
 
@@ -98,7 +98,7 @@
 - 同一行中，一个账号有二维码区、另一个没有，账号网格将两张卡都撑到约 418px。正常卡底部总空白约 181px，其中约 158px 来自额外伸展。
 - 左侧展示八种意图、右侧无失败时，两张分布卡都高约 484px。右侧内容结束后约 346px 为空，其中约 321px 为同行伸展产生。
 
-证据：[BotsPage.vue:541](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/BotsPage.vue:541)、[AccountCard.vue:98](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/components/AccountCard.vue:98)、[ObservePage.vue:210](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/ObservePage.vue:210)、[ObservePage.vue:505](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/ObservePage.vue:505)。
+证据：[BotsPage.vue:541](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/BotsPage.vue:541)、[AccountCard.vue:98](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/components/AccountCard.vue:98)、[ObservePage.vue:210](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/ObservePage.vue:210)、[ObservePage.vue:505](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/ObservePage.vue:505)。
 
 **建议**：卡片按内容高度顶对齐；二维码按需展开或使用独立登录区；“无失败”压成紧凑健康状态。若还希望后续内容填补两列高度差，需要调整区块流向，单加顶对齐只能消除卡片内部的假高度。
 
@@ -110,7 +110,7 @@
 
 左侧全部控件、右侧本次作品同处一个 grid 行，“最近生成”则在整个 grid 之后。因此右侧内容较短时，也必须等左侧结束才出现历史。初始空结果卡还有上下各 90px 的 padding；手机虽然降为各 55px，仍排在完整控件之后。
 
-证据：[DrawPage.vue:266](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/DrawPage.vue:266)、[DrawPage.vue:422](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/DrawPage.vue:422)、[DrawPage.vue:456](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/DrawPage.vue:456)、[DrawPage.vue:521](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/DrawPage.vue:521)。该 grid 已有 `align-items:start`，空区来自内容分组。
+证据：[DrawPage.vue:266](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/DrawPage.vue:266)、[DrawPage.vue:422](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/DrawPage.vue:422)、[DrawPage.vue:456](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/DrawPage.vue:456)、[DrawPage.vue:521](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/DrawPage.vue:521)。该 grid 已有 `align-items:start`，空区来自内容分组。
 
 **建议**：桌面右侧连续排列本次结果与历史；初始引导收为紧凑提示，生成后由作品尺寸决定展示空间。手机先展示提示词、必要选项和生成按钮，再展示结果与历史，次要参数保持折叠。
 
@@ -120,7 +120,7 @@
 
 ≤736px 时，左右栏变为上下排列，全部人设选项用可换行 flex 展示，列表没有收起状态。390px 下通常每行一个选项。14 套自定义人设加默认入口时，列表约 1163px 高，编辑器从 Y=1581 才开始。
 
-证据：[PersonaPage.vue:1022](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/PersonaPage.vue:1022)。
+证据：[PersonaPage.vue:1022](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/PersonaPage.vue:1022)。
 
 **建议**：手机使用可搜索选择器或可收起的人设列表；选中后编辑区直接跟随选择器。桌面侧栏可保留列表，针对数量增长再设置合适的滚动范围。
 
@@ -137,7 +137,7 @@
 
 长短帮助文案同行时，下一行仍按较高字段的位置开始。参与频率中的“注意力漂移”字段实测底部空高约 100px。每个字段还重复展示生效说明和数值限制，长技术说明经常占据多行。
 
-证据：[SchemaField.vue:89](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/components/SchemaField.vue:89)、[style.css:163](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/style.css:163)、[SchemaField.vue:210](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/components/SchemaField.vue:210)、[schemaState.ts:196](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/lib/schemaState.ts:196)。
+证据：[SchemaField.vue:89](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/components/SchemaField.vue:89)、[style.css:163](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/style.css:163)、[SchemaField.vue:210](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/components/SchemaField.vue:210)、[schemaState.ts:196](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/lib/schemaState.ts:196)。
 
 **建议**：为开关、短数值、常规输入、长文、子表单定义内容尺寸；模块开关可放标题行。按语义组织字段，避免“单个半宽项 → 全宽项”的固定顺序。共同生效说明放到分区，仅有差异的字段单独说明；复杂帮助按需展开。仅调整 `align-items` 不能消除 grid 的空单元格和共享行高。
 
@@ -147,7 +147,7 @@
 
 每条命令默认展开用法、权限、说明、实现位置四个字段，外加序号和删除入口。样例中一条短命令在桌面占约 219px，手机约 376px；手机第一条命令到 Y=1189 才出现，前面是模块选择和模块编辑。
 
-证据：[CommandsPage.vue:339](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/CommandsPage.vue:339)、[CommandsPage.vue:498](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/CommandsPage.vue:498)。
+证据：[CommandsPage.vue:339](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/CommandsPage.vue:339)、[CommandsPage.vue:498](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/CommandsPage.vue:498)。
 
 **建议**：默认以紧凑摘要行显示命令、说明和权限，选中后展开编辑；模块元信息放折叠区。保留现有草稿和保存语义，避免切换展示方式时丢失编辑。
 
@@ -155,7 +155,7 @@
 
 短回复模板也统一使用至少两行的全宽 textarea，且每项额外有 16px 上间距。牌堆/规则区域同时使用父级 22px gap 与规则区 30px margin，实测区块间隔 52px。空数据时空网格仍参与父级间距计算。
 
-证据：[DiceSettings.vue:175](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/components/DiceSettings.vue:175)、[DiceSettings.vue:306](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/components/DiceSettings.vue:306)、[DiceAssets.vue:477](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/components/DiceAssets.vue:477)、[DiceAssets.vue:680](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/components/DiceAssets.vue:680)。
+证据：[DiceSettings.vue:175](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/components/DiceSettings.vue:175)、[DiceSettings.vue:306](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/components/DiceSettings.vue:306)、[DiceAssets.vue:477](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/components/DiceAssets.vue:477)、[DiceAssets.vue:680](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/components/DiceAssets.vue:680)。
 
 **建议**：短回复采用紧凑字段，长回复可展开；桌面可按回复类别组织双列。素材分区统一使用一个间距来源；无条目时不输出空网格，把引导与导入入口放在一起。
 
@@ -163,7 +163,7 @@
 
 外层工作区最大 1390px，内部还分别限制配置/AI/对话为 1120px、人设/群管为 1180px。1920px 下，工作区扣除 padding 后有 1322px 可用，1120px 页右边仍剩约 202px；内层未居中，形成不对称空区。宽屏没有增加更多有效配置内容。
 
-证据：[style.css:398](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/style.css:398)、[SchemaPage.vue:463](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/SchemaPage.vue:463)、[AiPage.vue:595](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/AiPage.vue:595)、[ConversationPage.vue:64](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/ConversationPage.vue:64)。
+证据：[style.css:398](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/style.css:398)、[SchemaPage.vue:463](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/SchemaPage.vue:463)、[AiPage.vue:595](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/AiPage.vue:595)、[ConversationPage.vue:64](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/ConversationPage.vue:64)。
 
 **建议**：统一列表/数据页、设置页、创作页的宽度规则。运营数据利用工作区；短数值密集分区在足够宽时可使用三列；长文本维持可读宽度。容器限宽若要保留，应明确对齐或居中方式。
 
@@ -171,7 +171,7 @@
 
 1440px 下实际表格宽 1215px，而容器只有 1100px，横向溢出 115px；页面文档本身没有溢出，所以前序页面溢出检查无法发现末列需要横滚。手机容器只有约 324px，查看完整一行需要较多横移。
 
-证据：[GroupsPage.vue:63](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/GroupsPage.vue:63)、[GroupsPage.vue:247](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/GroupsPage.vue:247)。
+证据：[GroupsPage.vue:63](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/GroupsPage.vue:63)、[GroupsPage.vue:247](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/GroupsPage.vue:247)。
 
 **建议**：重分群身份、状态、统计和操作的列宽；群号与群名纵排，短状态使用紧凑列，次要操作收起。手机提供群摘要列表与详情入口，保留真正需要横向比较的数据表场景。
 
@@ -179,7 +179,7 @@
 
 索引配置、向量模型、重排模型、检索器、索引器统一两列排布。字段数差异较大，未启用的重排模块也占一个完整位置，最后一行只有半宽内容。数据量增大时，短块会等待长块的行高。
 
-证据：[SemanticPage.vue:414](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/SemanticPage.vue:414)。
+证据：[SemanticPage.vue:414](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/SemanticPage.vue:414)。
 
 **建议**：未启用模块使用状态行，常用指标合并成摘要，详细配置按需展开；根据内容量分配列宽和所在分区。
 
@@ -187,7 +187,7 @@
 
 iframe 同时设置 `height:calc(100vh - 230px)` 与 `min-height:700px`。1440×720 下仍为 700px，起点 Y=189、底部 Y=889，外层需要滚动。明细内部若有长内容，还需单独验证内外滚动关系；当前 fixture 不能证明真实明细内部的表现。
 
-证据：[EmbeddedPage.vue:40](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/EmbeddedPage.vue:40)。
+证据：[EmbeddedPage.vue:40](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/EmbeddedPage.vue:40)。
 
 **建议**：按实际剩余视口高度控制 iframe，统一内外滚动策略；保留现有“新窗口打开”入口。
 
@@ -196,7 +196,7 @@ iframe 同时设置 `height:calc(100vh - 230px)` 与 `min-height:700px`。1440×
 - 图片预览比例、二维码可扫描尺寸、说说创作文本区、长提示词和人设长文编辑区都有明确用途；通过展开与内容尺寸调整，不机械缩小。
 - 表情包的图片容器和 `object-fit:contain` 需要保留预览空间。45 条示例素材下没有发现上述卡片撑高级别的异常，先统一标题、筛选和区块间距即可。
 - 首次使用的空态应提供下一步操作；加载骨架的临时高度与稳定页面的空白分开评价。
-- 保存栏在没有草稿、保存过程或成功提示时不渲染，没有固定空栏占位（[SaveBar.vue:8](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/components/SaveBar.vue:8)）。
+- 保存栏在没有草稿、保存过程或成功提示时不渲染，没有固定空栏占位（[SaveBar.vue:8](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/components/SaveBar.vue:8)）。
 - 人设左右栏、机器人详情已经使用顶对齐。机器人详情右列仅有今日统计时仍偏空，可将统计并入紧凑摘要，再安排详情内容；不要为了齐底再加固定高度。
 - 登录页的介绍区与认证卡具有单一任务，可保留较宽松的布局。
 
@@ -215,9 +215,9 @@ iframe 同时设置 `height:calc(100vh - 230px)` 与 `min-height:700px`。1440×
 
 ## 证据与验证边界
 
-- 基础几何与截图：[geometry.json](/tmp/bl-console-density-audit-20261016/browser/geometry.json)。
-- 数据/认证/深色变体：[geometry.json](/tmp/bl-console-density-audit-20261016/variants/geometry.json)。
-- 卡片、真实表宽、首次空素材、低高度明细复核：[geometry.json](/tmp/bl-console-density-audit-20261016/targeted/geometry.json)。
-- 临时审查脚本与完整截图在 `/tmp/bl-console-density-audit-20261016/`；本报告旁保留 7 张关键截图，便于后续实现对照。
+- 基础几何与截图：[geometry.json](/tmp/shiloh-console-density-audit-20261016/browser/geometry.json)。
+- 数据/认证/深色变体：[geometry.json](/tmp/shiloh-console-density-audit-20261016/variants/geometry.json)。
+- 卡片、真实表宽、首次空素材、低高度明细复核：[geometry.json](/tmp/shiloh-console-density-audit-20261016/targeted/geometry.json)。
+- 临时审查脚本与完整截图在 `/tmp/shiloh-console-density-audit-20261016/`；本报告旁保留 7 张关键截图，便于后续实现对照。
 - 228 个基础状态与 23 个变体记录中，浏览器错误、缺失 API、外部请求均为空；5 个定点复核无脚本失败、缺失 API 或外部请求。这里验证的是本地页面布局，实际实例数据仍需在调整实现后验收。
 - 没有为审查新增产品测试或修改业务代码；本轮交付为审查报告。

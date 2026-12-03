@@ -13,7 +13,7 @@ import { readStandaloneAgentConfig } from '../dist/backend/bootstrap/standaloneA
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const entry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+const entry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
 const runNode = promisify(execFile)
 
 function fixture(t) {
@@ -157,7 +157,7 @@ test('standalone group memory --check validates the declared key and makes no mo
     groupMemory: { enabled: true, groupExtractMinIntervalMinutes: 0, groupExtractMaxBatchMessages: 1 },
     connections: [{ id: 'main', url: `ws://127.0.0.1:${port}/onebot`, accessTokenEnv: 'TEST_GROUP_ONEBOT_TOKEN' }],
   }, { credentials: { TEST_GROUP_MAIN_KEY: 'main-key', TEST_GROUP_MEMORY_KEY: 'group-key', TEST_GROUP_ONEBOT_TOKEN: 'group-onebot-token' } })
-  const credentials = { ...process.env, BL_AGENT_REDIS_URL: redisUrl, TEST_GROUP_MAIN_KEY: 'main-key', TEST_GROUP_ONEBOT_TOKEN: 'group-onebot-token' }
+  const credentials = { ...process.env, SHILOH_AGENT_REDIS_URL: redisUrl, TEST_GROUP_MAIN_KEY: 'main-key', TEST_GROUP_ONEBOT_TOKEN: 'group-onebot-token' }
   delete credentials.TEST_GROUP_MEMORY_KEY
   await assert.rejects(runNode(process.execPath, [entry, '--config', file, '--check'], { cwd: directory, env: credentials, timeout: 8000 }),
     error => error.code === 1 && /独立宿主启动或检查失败/u.test(error.stderr) && !/group-onebot-token|main-key|group-key/u.test(error.stderr))

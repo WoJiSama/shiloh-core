@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs')
 const BOT = 19000731, USER = 330731, GROUP = 310731
 const MODEL_KEY = 'group-log-cli-private-model-key', QQ_TOKEN = 'group-log-cli-private-onebot-key'
@@ -48,7 +48,7 @@ async function redisText(reader, prefix) {
 test('actual CLI checks group-log bridges without writes, then trusted host master starts, records and uploads complete TXT and HTML to the original group', { timeout: 90000 }, async t => {
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0, 'group-log CLI acceptance requires real Redis')
   const directory = await mkdtemp(path.join(tmpdir(), 'agent-group-log-cli-')), socketPath = path.join(directory, 'redis.sock'), dataDir = path.join(directory, 'data')
-  const instance = 'group-log-cli', prefix = `bl-agent:${instance}:`, bridgePort = await freePort()
+  const instance = 'group-log-cli', prefix = `shiloh-agent:${instance}:`, bridgePort = await freePort()
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' }), redisExit = once(redis, 'exit')
   const sockets = new WebSocketServer({ noServer: true }), sources = new Map(), actions = [], replies = [], uploads = [], errors = [], children = []
   let child, exited, reader, websocket, log = '', modelRequests = 0, sequence = 73100
@@ -108,7 +108,7 @@ test('actual CLI checks group-log bridges without writes, then trusted host mast
   await writeFile(path.join(directory, 'agent-bindings.yaml'), JSON.stringify({ version: 1,
     agents: [{ id: 'daily', personaId: 'default' }], connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: String(BOT) }],
     bindings: [{ connectionId: 'main', kind: 'group', conversationId: String(GROUP), agentId: 'daily' }] }))
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, GROUP_LOG_MODEL_KEY: MODEL_KEY, GROUP_LOG_QQ_TOKEN: QQ_TOKEN }
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, GROUP_LOG_MODEL_KEY: MODEL_KEY, GROUP_LOG_QQ_TOKEN: QQ_TOKEN }
   const launch = check => {
     child = spawn(process.execPath, [entry, '--config', configFile, ...(check ? ['--check'] : [])], { cwd: directory, env })
     exited = once(child, 'exit'); children.push({ child, exited }); for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { log += chunk })

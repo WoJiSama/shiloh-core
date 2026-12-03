@@ -8,7 +8,7 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const modules = path.join(release, 'dist/backend/modules/media/infrastructure')
 const { douyinGuard, createDouyinHttp } = await import(pathToFileURL(path.join(modules, 'agentDouyinRelayHttp.js')).href)
 const { nativeAgentDouyinBrowser, openAgentDouyinBrowserSession } = await import(pathToFileURL(path.join(modules, 'agentDouyinRelayBrowser.js')).href)

@@ -13,7 +13,7 @@ import { WebSocketServer } from 'ws'
 
 // Exercise only the public CLI, including an extracted/installed agent release.
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const entry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+const entry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
 const redisAvailable = spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0
 const botId = 19000161, otherBotId = 19000162, authorId = 330161, otherAuthorId = 330162
 const groupA = 311601, groupB = 311602, deniedGroup = 311603, otherAgentGroup = 311604
@@ -173,8 +173,8 @@ async function fixture(t, { instance, revokeOnEvidence = false }) {
       { connectionId: 'qq-history-other', kind: 'group', conversationId: String(groupA), agentId: 'daily' },
     ],
   }))
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_HISTORY_MAIN_KEY: mainKey, TEST_HISTORY_ONEBOT_TOKEN: oneBotToken }
-  const prefix = `bl-agent:${instance}:`
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_HISTORY_MAIN_KEY: mainKey, TEST_HISTORY_ONEBOT_TOKEN: oneBotToken }
+  const prefix = `shiloh-agent:${instance}:`
   async function rawStates() {
     const keys = await reader.keys(`${prefix}agent:history:v1:state:*`)
     return await Promise.all(keys.map(async key => JSON.parse(await reader.get(key))))

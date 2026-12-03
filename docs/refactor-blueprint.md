@@ -81,7 +81,7 @@ shiloh-plugin/                      # 仓库根（保持一个 git 仓库）
 - ✅ 单测：`tests/commandRegistry.test.js`
 - ✅ P2 切片一（2026-09-16）：`core/intent/messageIntent.js`——31 组意图模式常量 + 24 个纯分类函数从 apps/test.js 迁出（325 行），test.js 8688→8363 行；行为由 `tests/messageIntentCore.test.js` 锁定；已部署线上观察无回归
 - ⏸ core/config 抽取：推迟到 P3 拆第一个功能域时一并做（现在只有 test.js 一个消费方，提前抽只会多一层无意义转发）
-- ✅ 命令管理页（2026-09-16）：`utils/commandsWebApp.js` 挂载在 Yunzai express 上（`/bl-chat/commands`），网页表格化增删改查命令表，令牌鉴权（`config/commands-web.json`），保存即热生效并同步 docs/commands.md；端到端验证（改/读/还原/非法拒绝）通过
+- ✅ 命令管理页（2026-09-16）：`utils/commandsWebApp.js` 挂载在 Yunzai express 上（`/shiloh/commands`），网页表格化增删改查命令表，令牌鉴权（`config/commands-web.json`），保存即热生效并同步 docs/commands.md；端到端验证（改/读/还原/非法拒绝）通过
 - ✅ 锅巴跳转（2026-09-16）：锅巴页面右下角常驻「📖 命令管理」悬浮按钮（注入 Guoba index.html，升级锅巴后需重新注入，备份在 Guoba 目录）；管理页顶栏有「返回锅巴」
 - ✅ P3 切片一（2026-09-16）：core/config/configStore.js（配置加载/深合并/热更内核，onChange 解耦）+ knowledge 域迁至 `domains/knowledge/`（app/Searcher/Expander，apps/knowledge.js 变加载入口）；线上热更与插件加载验证通过
 - ✅ P3 切片二（2026-09-16）：emoji 域迁至 `domains/emoji/`（app/EmojiPackManager/emojiSelection，apps/EmojiPackImport.js 变加载入口；根 index.js 的表情收集器与 SendLocalEmojiTool 改引域路径）；线上零报错验证通过

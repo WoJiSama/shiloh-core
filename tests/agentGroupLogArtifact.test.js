@@ -3,7 +3,7 @@ import test from 'node:test'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const { validateAgentGroupLogArtifact, MAX_AGENT_GROUP_LOG_BYTES } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/media/infrastructure/agentGroupLogArtifact.js')).href)
 const artifact = (text = '团录\n甲：你好\t世界\r\n', name = '团录.txt', mime = 'text/plain') => ({ name, mime, base64: Buffer.from(text).toString('base64') })
 

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-const repo=fileURLToPath(new URL('../',import.meta.url)),release=path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR||repo),at=file=>import(pathToFileURL(path.join(release,`dist/backend/modules/media/infrastructure/${file}.js`)).href)
+const repo=fileURLToPath(new URL('../',import.meta.url)),release=path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR||repo),at=file=>import(pathToFileURL(path.join(release,`dist/backend/modules/media/infrastructure/${file}.js`)).href)
 const {createYoutubeHttp,youtubeBody,youtubeGuard,youtubeOfficialUrl,nativeAgentYoutubeConnect,YOUTUBE_USER_AGENT}=await at('agentYoutubeRelayHttp')
 const {runAgentYoutubeMetadata,openAgentYoutubeMetadataProxy,nativeAgentYoutubeCommand}=await at('agentYoutubeRelayNative')
 const ID='dQw4w9WgXcQ',PAGE=`https://www.youtube.com/watch?v=${ID}`,COOKIE='CHANNEL_AUTH_COOKIE_12345',TOKEN='VALID_PO_TOKEN_+/.=12345'

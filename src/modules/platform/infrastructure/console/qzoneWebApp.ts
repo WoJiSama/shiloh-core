@@ -1,8 +1,8 @@
-// QQ空间说说发布 API:挂在 Yunzai express /bl-chat/qzone,与命令管理页共用主令牌。
-// 控制台"说说"页经 bl-console 后端转发调用;每个 bot 各自走 get_credentials 取
+// QQ空间说说发布 API:挂在 Yunzai express /shiloh/qzone,与命令管理页共用主令牌。
+// 控制台"说说"页经 shiloh-console 后端转发调用;每个 bot 各自走 get_credentials 取
 // qzone.qq.com 的 Cookie,互不串号。发布接口为 qzone 官方 emotion_cgi_publish_v6。
 
-const MOUNT_PATH = "/bl-chat/qzone"
+const MOUNT_PATH = "/shiloh/qzone"
 const CONTENT_MAX = 2000
 interface Request {path:string;method:string;query?:Record<string,unknown>;headers?:Record<string,unknown>;body?:{botIds?:unknown;content?:unknown}}
 interface Response {status(code:number):Response;json(value:unknown):unknown}
@@ -133,7 +133,7 @@ function registerQzoneWebApp(expressApp:App|null|undefined, tokens:{token?:strin
     }
     next()
   })
-  logger?.info?.("[说说发布] /bl-chat/qzone API 已挂载（控制台\"说说\"页调用）")
+  logger?.info?.("[说说发布] /shiloh/qzone API 已挂载（控制台\"说说\"页调用）")
 }
 
 return {listQzoneBots,publishShuoshuo,registerQzoneWebApp}

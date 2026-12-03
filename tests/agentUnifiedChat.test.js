@@ -129,7 +129,7 @@ test('自我修订和计划跟随个人，重启后仍使用新名字且保留�
   t.after(() => restarted.stop())
   await restarted.load()
   assert.equal(restarted.profile('shiloh').introduction, '我喜欢解谜')
-  const saved = JSON.parse(map.get('bl-chat:agent-personal:v1:shiloh'))
+  const saved = JSON.parse(map.get('shiloh:agent-personal:v1:shiloh'))
   assert.equal(saved.goals[0].draft, '写完了一半')
 })
 

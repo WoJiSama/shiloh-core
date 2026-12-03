@@ -8,7 +8,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const { readStandaloneGroupLogConfig, openStandaloneGroupLog } = await import(pathToFileURL(path.join(release, 'dist/backend/bootstrap/standaloneGroupLog.js')).href)
 const { readStandaloneAgentConfig } = await import(pathToFileURL(path.join(release, 'dist/backend/bootstrap/standaloneAgentConfig.js')).href)
 const account = { platform: 'qq', namespace: 'global', id: '19000731' }, connections = [{ id: 'main', account }]

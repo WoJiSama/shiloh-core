@@ -12,7 +12,7 @@ import { WebSocketServer } from 'ws'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const bot = 19000631, admin = 330631, member = 330632, newcomer = 330633, group = 310631
 const instance = 'group-control-cli'
 const modelKey = 'synthetic-group-control-model-key', token = 'synthetic-group-control-onebot-token'
@@ -150,9 +150,9 @@ test('standalone Core uses native QQ member roles, verifies membership and folds
   const load = name => import(pathToFileURL(path.join(release, 'dist/backend', name)).href)
   if (process.getuid) {
     await writeFile(path.join(directory, 'agent-bindings.yaml'), JSON.stringify(bindings))
-    const env = { ...process.env, BL_AGENT_REDIS_URL: redis.url, GROUP_CONTROL_MODEL_KEY: modelKey, GROUP_CONTROL_ONEBOT_TOKEN: token }
-    delete env.BL_AGENT_ALERT_WEBHOOK_URL
-    delete env.BL_AGENT_ALERT_QQ_OWNER_CONNECTION
+    const env = { ...process.env, SHILOH_AGENT_REDIS_URL: redis.url, GROUP_CONTROL_MODEL_KEY: modelKey, GROUP_CONTROL_ONEBOT_TOKEN: token }
+    delete env.SHILOH_AGENT_ALERT_WEBHOOK_URL
+    delete env.SHILOH_AGENT_ALERT_QQ_OWNER_CONNECTION
     const { readStandaloneAgentConfig } = await load('bootstrap/standaloneAgentConfig.js')
     readStandaloneAgentConfig(config, env).checkBindings()
     const child = spawn(process.execPath, [path.join(release, 'scripts/start-agent.mjs'), '--config', config], { cwd: directory, env })

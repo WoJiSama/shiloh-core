@@ -41,13 +41,13 @@ async function submit() {
 <template>
   <main class="auth-page">
     <section class="auth-intro">
-      <div class="auth-brand"><MessagesSquare :size="30" />bl-chat</div>
+      <div class="auth-brand"><MessagesSquare :size="30" />Shiloh</div>
       <div>
         <div class="eyebrow">ROBOT OPERATIONS</div>
         <h1>让每一个机器人，<br />都在掌握之中。</h1>
         <p>账号、人设、模型与消息，在一个工作空间里管理。</p>
       </div>
-      <span class="muted">bl-chat 控制台</span>
+      <span class="muted">Shiloh 控制台</span>
     </section>
     <section class="auth-card">
       <div class="auth-icon"><LockKeyhole :size="22" /></div>

@@ -45,9 +45,9 @@ async function fixture(t) {
       model: { baseUrl: 'http://127.0.0.1:8999', name: 'fixture-text', apiKeyEnv: 'WORKSPACE_TEST_KEY' },
       connections: [{ id: 'qq-local', url: 'ws://127.0.0.1:8989' }] })),
   ])
-  const config = readStandaloneAgentConfig(configFile, { BL_AGENT_REDIS_URL: url }, { requireCredentials: false })
+  const config = readStandaloneAgentConfig(configFile, { SHILOH_AGENT_REDIS_URL: url }, { requireCredentials: false })
   const oldBinding = createAgentBindingConfig(source)().resolve(target)
-  const prefix = 'bl-agent:draft-target:'
+  const prefix = 'shiloh-agent:draft-target:'
   const workKey = characterWorkspaceKey(scope)
   const roleKey = characterKey(scope)
   const at = Date.now() - 30_000

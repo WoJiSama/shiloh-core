@@ -40,7 +40,7 @@ async function readTree(directory) {
 async function fixture(t, enabled = true, { holdLogin = false, automaticRestart = false } = {}) {
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0, 'source persistence startup requires real Redis')
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'agent-persist-start-'))), dataDir = path.join(root, 'data'), socketPath = path.join(root, 'redis.sock')
-  const port = await freePort(), base = `http://127.0.0.1:${port}`, instance = 'persist-startup', prefix = `bl-agent:${instance}:`
+  const port = await freePort(), base = `http://127.0.0.1:${port}`, instance = 'persist-startup', prefix = `shiloh-agent:${instance}:`
   const children = [], peers = new WebSocketServer({ noServer: true }), actions = [], errors = [], responses = [], heldLogins = []
   let child, exited, reader, connected = 0, modelRequests = 0, log = '', cookie = ''
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' })
@@ -97,7 +97,7 @@ async function fixture(t, enabled = true, { holdLogin = false, automaticRestart 
     ...(enabled ? { console: { enabled: true, port, frontendDir, tokenEnv: 'PERSIST_ADMIN_TOKEN', allowSetup: true } } : {}),
     connections: [{ id: 'main', url: `ws://127.0.0.1:${upstreamPort}/onebot`, accessTokenEnv: 'PERSIST_QQ_TOKEN' }],
   }))
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, PERSIST_MODEL_KEY: MODEL_KEY, PERSIST_SECOND_MODEL_KEY: SECOND_KEY,
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, PERSIST_MODEL_KEY: MODEL_KEY, PERSIST_SECOND_MODEL_KEY: SECOND_KEY,
     PERSIST_QQ_TOKEN: QQ_TOKEN, PERSIST_ADMIN_TOKEN: ADMIN_TOKEN }
   function launch(check = false) {
     const offset = log.length

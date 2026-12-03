@@ -45,9 +45,9 @@ function parseRecord(value:unknown):Continuity|null {
  return {intent:typeof r.intent==='string'?r.intent:'',route:typeof r.route==='string'?r.route:'',tools:Array.isArray(r.tools)?r.tools.filter((x):x is string=>typeof x==='string'):[],lastReply,at:r.at,...(typeof r.botId==='string'?{botId:r.botId}:{}),...(persona ? {persona} : {}),...(social ? {social} : {})}
 }
 const TURN_CONTINUITY_TTL_MS = 10 * 60 * 1000
-const KEY_PREFIX = "blchat:turn_continuity:"
-const PERSONA_KEY_PREFIX = "blchat:turn_continuity_v2:"
-const BINDING_KEY_PREFIX = "blchat:turn_continuity_v3:"
+const KEY_PREFIX = "shiloh:turn_continuity:"
+const PERSONA_KEY_PREFIX = "shiloh:turn_continuity_v2:"
+const BINDING_KEY_PREFIX = "shiloh:turn_continuity_v3:"
 const memoryFallback = new Map<string,Continuity>()
 
 function scopeKey(groupId:string|number, userId:string|number, botId?:string|number, persona?:PersonaIdentity, binding?:AgentBindingSnapshot) {

@@ -13,10 +13,10 @@ test('compiled release gate does not elevate non-master users', async () => {
 for (const command of ['#bl更新', '#bl强制更新']) {
   test(`${command} reports the build requirement without invoking host update`, async () => {
     globalThis.plugin = class { constructor(options) { this.options = options } }
-    const { BlChatUpdate } = await import('./helpers/runtime/update.js')
+    const { ShilohUpdate } = await import('./helpers/runtime/update.js')
     const replies = []
     const event = { isMaster: true, msg: command, reply: async text => replies.push(text) }
-    const handler = new BlChatUpdate()
+    const handler = new ShilohUpdate()
     assert.equal(handler.options.rule[0].permission, 'master')
     assert.equal(await handler.update(event), true)
     assert.equal(event.msg, command)

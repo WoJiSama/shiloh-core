@@ -1,5 +1,5 @@
 import { api } from './api'
-export const COMMANDS_API = '/bl-chat/commands/api'
+export const COMMANDS_API = '/shiloh/commands/api'
 export function commandsApi<T = any>(path: string, options: RequestInit = {}) {
   return api<T>(`${COMMANDS_API}/${path}`, options)
 }

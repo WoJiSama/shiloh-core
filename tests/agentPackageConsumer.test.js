@@ -10,7 +10,7 @@ import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js
 
 const run = promisify(execFile)
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const release = process.env.BL_CHAT_AGENT_RELEASE_DIR
+const release = process.env.SHILOH_AGENT_RELEASE_DIR
 
 test('npm archive supports an external TypeScript host using only public Agent exports', {
   skip: !release || !redisAvailable, timeout: 60_000,
@@ -63,7 +63,7 @@ test('npm archive supports an external TypeScript host using only public Agent e
   ])
   const { url } = await createAgentRedisFixture(t)
   const result = await execute(process.execPath, ['consumer.mjs'], {
-    env: { ...process.env, BL_AGENT_CONSUMER_REDIS_URL: url },
+    env: { ...process.env, SHILOH_AGENT_CONSUMER_REDIS_URL: url },
   })
   assert.match(result.stdout, /external Agent host confirmed delivery/)
 

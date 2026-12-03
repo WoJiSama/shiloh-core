@@ -94,7 +94,7 @@ function sseResponse(body: ReadableStream<Uint8Array>) {
 }
 
 describe('streamJarvisChat', () => {
-  afterEach(() => localStorage.removeItem('bl-console-token'))
+  afterEach(() => localStorage.removeItem('shiloh-console-token'))
 
   it('decodes named frames one byte at a time, sends auth, and joins data lines', async () => {
     const summary = {
@@ -161,7 +161,7 @@ describe('streamJarvisChat', () => {
     )
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(response)
     const received: JarvisSseFrame[] = []
-    localStorage.setItem('bl-console-token', 'test-token')
+    localStorage.setItem('shiloh-console-token', 'test-token')
 
     await streamJarvisChat(input, { onEvent: (frame) => received.push(frame) }, { fetchImpl })
 

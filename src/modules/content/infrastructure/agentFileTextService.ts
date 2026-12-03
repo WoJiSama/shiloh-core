@@ -66,7 +66,7 @@ async function stopChild(child: ChildProcess, closed: Promise<void>) {
   await closed
 }
 async function createLocalTemporaryDirectory(): Promise<AgentFileTextTemporaryDirectory> {
-  const directory = await mkdtemp(path.join(tmpdir(), 'bl-agent-file-'))
+  const directory = await mkdtemp(path.join(tmpdir(), 'shiloh-agent-file-'))
   return { path: directory, remove: () => rm(directory, { recursive: true, force: true, maxRetries: 2 }) }
 }
 /** A single detached parser process group, four bounded waiters, and no cross-turn text or file caches. */

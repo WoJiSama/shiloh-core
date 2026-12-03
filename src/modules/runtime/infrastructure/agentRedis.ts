@@ -29,7 +29,7 @@ end
 return 1`
 
 export function agentRedisPrefix(instance: string): string {
-  return `bl-agent:${instance}:`
+  return `shiloh-agent:${instance}:`
 }
 
 export async function connectAgentRedis(url: string) {

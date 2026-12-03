@@ -1,0 +1,29 @@
+[Unit]
+Description=Standalone QQ Agent Core
+After=network-online.target redis-server.service docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=shiloh-agent
+Group=shiloh-agent
+WorkingDirectory=/opt/shiloh-agent/current
+EnvironmentFile=/opt/shiloh-agent/config/agent.env
+Environment=HOME=/var/lib/shiloh-agent
+Environment=XDG_CONFIG_HOME=/var/lib/shiloh-agent/config
+Environment=XDG_CACHE_HOME=/var/lib/shiloh-agent/cache
+Environment=XDG_RUNTIME_DIR=/run/shiloh-agent
+StateDirectory=shiloh-agent
+StateDirectoryMode=0700
+RuntimeDirectory=shiloh-agent
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/node scripts/start-agent.mjs --config /opt/shiloh-agent/config/agent-config.sqlite
+Restart=on-failure
+RestartForceExitStatus=75
+Environment=SHILOH_AGENT_MANAGED_RESTART=1
+RestartSec=5
+TimeoutStopSec=45
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

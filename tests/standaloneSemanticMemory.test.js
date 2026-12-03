@@ -14,14 +14,14 @@ import { agentHostModuleUrl } from './helpers/bilibiliQualitySource.mjs'
 import { readPersistedSemanticState } from './helpers/semanticMemoryStorage.js'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const entry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+const entry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
 const sourceLoader = new URL('./helpers/bilibiliQualitySource.mjs', import.meta.url).href
 const [{ simulationAddressKey }, { simulationSessionKey, SIMULATION_OVERRIDES_KEY }] = await Promise.all([
   import(agentHostModuleUrl('modules/simulation/infrastructure/simulationAddress.js').href),
   import(agentHostModuleUrl('modules/simulation/infrastructure/simSessionStore.js').href),
 ])
 function cliArgs(args) {
-  return process.env.BL_CHAT_AGENT_SOURCE_TEST === '1' ? ['--import', sourceLoader, '--input-type=module', '-e',
+  return process.env.SHILOH_AGENT_SOURCE_TEST === '1' ? ['--import', sourceLoader, '--input-type=module', '-e',
     `const {main}=await import(${JSON.stringify(agentHostModuleUrl('bootstrap/standaloneAgent.js').href)}); await main(process.argv.slice(1))`, '--', ...args] : [entry, ...args]
 }
 const redisAvailable = spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0
@@ -170,12 +170,12 @@ async function fixture(t, { instance, enabled = true, gate = false }) {
     connections: [{ id: 'qq-semantic', platform: 'qq', namespace: 'global', accountId: String(botId) }],
     bindings: [groupId, otherGroupId].map(id => ({ connectionId: 'qq-semantic', kind: 'group', conversationId: String(id), agentId: 'daily' })),
   }))
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_SEMANTIC_MAIN_KEY: mainKey,
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_SEMANTIC_MAIN_KEY: mainKey,
     TEST_SEMANTIC_ONEBOT_TOKEN: oneBotToken, ...(gate ? { TEST_SEMANTIC_GATE_KEY: gateKey } : {}),
     ...(enabled ? { TEST_SEMANTIC_EMBEDDING_KEY: embeddingKey, TEST_SEMANTIC_RERANK_KEY: rerankKey } : {}) }
   // Disabled fixtures deliberately have no semantic-service credentials.
   if (!enabled) { delete env.TEST_SEMANTIC_EMBEDDING_KEY; delete env.TEST_SEMANTIC_RERANK_KEY }
-  const prefix = `bl-agent:${instance}:`
+  const prefix = `shiloh-agent:${instance}:`
   const groupAddress = simulationAddressKey({ account: { platform: 'qq', namespace: 'global', id: String(botId) },
     kind: 'group', id: String(groupId) })
   const sessionKey = prefix + simulationSessionKey(groupAddress)

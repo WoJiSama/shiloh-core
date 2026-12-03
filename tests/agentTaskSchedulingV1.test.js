@@ -11,7 +11,7 @@ const account = { platform: 'qq', namespace: 'global', id: '985302001' }
 const target = { account, kind: 'group', id: '984222001' }
 const author = { ...account, id: '984222002' }
 const logger = { info() {}, warn() {}, error() {} }
-const personalKey = 'bl-chat:agent-personal:v1:shiloh'
+const personalKey = 'shiloh:agent-personal:v1:shiloh'
 const followUrl = 'https://github.com/example/game'
 const hash = text => createHash('sha256').update(text).digest('hex')
 const response = (content, tool) => ({

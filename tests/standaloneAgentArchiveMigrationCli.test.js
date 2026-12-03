@@ -13,7 +13,7 @@ import { createQzoneRedis, qzoneRedisAvailable } from './helpers/agentQzoneRedis
 
 // Run the unmodified CLI from the coordinator's frozen, verified release.
 // This file never builds artifacts or imports the repository's source loader.
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs'), runNode = promisify(execFile)
 const settings = { timeout: 30_000 }, connectionId = 'qq-main', author = '3308827'
 const account = { platform: 'qq', namespace: 'global', id: '19008827' }, target = { account, kind: 'group', id: '3108827' }
@@ -64,7 +64,7 @@ async function fixture(t, name, privateRoom = false) {
   const configuredArchive = path.join(sourceRoot, 'custom/old-archive'), selectedArchive = path.join(sourceRoot, 'operator-selected-archive')
   const sourceDataDir = path.join(sourceRoot, 'unrelated-data'), dataDir = path.join(destinationRoot, 'runtime-data')
   const sourceBindings = path.join(configRoot, 'agent-bindings.yaml'), sourceConfig = path.join(configRoot, 'message.yaml')
-  const configFile = path.join(destinationRoot, 'agent-host.yaml'), instance = `archive-cli-${name}`, prefix = `bl-agent:${instance}:`
+  const configFile = path.join(destinationRoot, 'agent-host.yaml'), instance = `archive-cli-${name}`, prefix = `shiloh-agent:${instance}:`
   const actions = [], errors = [], sockets = new WebSocketServer({ host: '127.0.0.1', port: 0 })
   sockets.on('connection', peer => peer.on('message', raw => {
     let echo
@@ -92,8 +92,8 @@ async function fixture(t, name, privateRoom = false) {
       simulation: { enabled: false }, groupMemory: { enabled: false }, textGroups: [{ connectionId, conversationId: target.id }],
       model: { baseUrl: 'http://127.0.0.1:9/v1', name: 'unused', apiKeyEnv: 'ARCHIVE_CLI_MODEL_KEY' },
       connections: [{ id: connectionId, url: `ws://127.0.0.1:${sockets.address().port}` }] }))])
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${reader.options.socket.path}`, ARCHIVE_CLI_MODEL_KEY: 'synthetic-local-cli-check-key' }
-  delete env.BL_CHAT_AGENT_SOURCE_TEST
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${reader.options.socket.path}`, ARCHIVE_CLI_MODEL_KEY: 'synthetic-local-cli-check-key' }
+  delete env.SHILOH_AGENT_SOURCE_TEST
   const offlineEnv = { ...env }; delete offlineEnv.ARCHIVE_CLI_MODEL_KEY
   const common = ['--config', configFile, '--migrate-qq-state', '--source-bindings', sourceBindings, '--connection', connectionId]
   const group = [...common, '--group', target.id, '--source-config', sourceConfig, '--source-data-dir', sourceDataDir]
@@ -231,7 +231,7 @@ test('actual release CLI rejects an archive directory without inclusion and priv
 })
 
 test('actual release CLI previews without writes and applies the explicit archive with one CAS, source retention and idempotence', settings, async t => {
-  const f = await fixture(t, 'apply'), delegatedKey = 'bl-chat:delegated:v2:' + encodeURIComponent(scopeKey)
+  const f = await fixture(t, 'apply'), delegatedKey = 'shiloh:delegated:v2:' + encodeURIComponent(scopeKey)
   const delegatedRaw = JSON.stringify([{ id: 'archive-cli-delegated', owner: author, ownerName: 'CLI原文作者', content: '一并交接的托付',
     dueAt: 0, status: 'active', createdAt: f.selected.timestamp, updatedAt: f.selected.timestamp }])
   await f.reader.set(delegatedKey, delegatedRaw)

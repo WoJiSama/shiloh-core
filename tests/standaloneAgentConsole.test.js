@@ -83,7 +83,7 @@ test('the standalone HTTP boundary serves existing static assets and exposes kno
     assert.equal((await f.request(pathname)).status, 503)
   }
   assert.equal((await f.request('/api/not-an-operation')).status, 404)
-  assert.equal((await f.request('/bl-chat/commands/api/config')).status, 404)
+  assert.equal((await f.request('/shiloh/commands/api/config')).status, 404)
   assert.equal((await f.request('/api/tokens/summary', { method: 'POST' })).status, 405)
   assert.equal((await f.request('/src/contracts/agentConsole.ts')).status, 404)
 })

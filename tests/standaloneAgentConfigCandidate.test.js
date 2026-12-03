@@ -154,7 +154,7 @@ test('explicit model slots project only environment references and configured fl
     env[`KEY_${index}`] = `PRIVATE_CANDIDATE_KEY_${index}_20261117`
     declared[slot] = { baseUrl: `https://provider-${index}.example/v1`, name: `model-${index}`, apiKeyEnv: `KEY_${index}` }
   }
-  const watched = new Proxy(env, { get(object, key) { reads.push(key); assert.ok([...Object.keys(env), 'BL_AGENT_REDIS_URL'].includes(key)); return object[key] } })
+  const watched = new Proxy(env, { get(object, key) { reads.push(key); assert.ok([...Object.keys(env), 'SHILOH_AGENT_REDIS_URL'].includes(key)); return object[key] } })
   const result = createStandaloneAgentCandidateValidator('/uncreated/candidate/host.yaml', watched)(sources({ config: host({ ...declared, personaGuard: { enabled: true, badPatterns: ['坏模式'] } }) }))
   assert.deepEqual(Object.keys(result.models), slots)
   for (const slot of slots) assert.deepEqual(result.models[slot], { ...declared[slot], apiKeyConfigured: true })

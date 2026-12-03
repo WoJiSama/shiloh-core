@@ -44,12 +44,12 @@ test('QQ state handover restores the reflection deadline, used evidence and actu
     connections: [{ id: 'qq-main', url: 'ws://127.0.0.1:9' }],
     simulation: { rhythm: { enabled: true, sleepFrom: 10, sleepTo: 11 }, wake: { probability: 0, proactiveProbability: 0 } },
   }))
-  const config = readStandaloneAgentConfig(configPath, { BL_AGENT_REDIS_URL: url }, { requireCredentials: false })
+  const config = readStandaloneAgentConfig(configPath, { SHILOH_AGENT_REDIS_URL: url }, { requireCredentials: false })
   const scope = { botId: account.id, personaId: agentPersonaScopeId('daily'), groupId: target.id }
   const otherScope = { ...scope, groupId: other.id }
   const source = createAgentBindingConfig(sourceBindings)().resolve(target)
   const address = simulationAddressKey(target)
-  const destination = `bl-agent:${instance}:`
+  const destination = `shiloh-agent:${instance}:`
   const schedule = {
     schemaVersion: 1, lastRunAt: 0, nextRunAt: 0, lastOutcome: '旧反思正文留在原端', runsToday: 0, day: '', processed: [],
   }

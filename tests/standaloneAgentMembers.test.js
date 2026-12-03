@@ -14,7 +14,7 @@ import { WebSocketServer } from 'ws'
 // All behavior crosses the real CLI boundary. No repository dist imports are
 // needed, so the same fixture can verify an installed/extracted release.
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const entry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+const entry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
 const redisAvailable = spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0
 const botId = 19000151, groupId = 311501, userId = 330151
 const targetId = 330152, guessedId = 330159, secondAdminId = 330153
@@ -150,16 +150,16 @@ async function fixture(t, { instance, receipt = 'sent', adminCollection = false 
     bindings: [{ connectionId: 'qq-members', kind: 'group', conversationId: String(groupId), agentId: 'daily' }],
   }))
   async function session() {
-    for (const key of await reader.keys(`bl-agent:${instance}:shiloh:sim:g:*`)) {
+    for (const key of await reader.keys(`shiloh-agent:${instance}:shiloh:sim:g:*`)) {
       if (!/shiloh:sim:g:v2\.[A-Za-z0-9_-]+$/u.test(key)) continue
       const value = JSON.parse(await reader.get(key) || 'null')
       if (value && Array.isArray(value.sendTimes) && typeof value.seq === 'number') return value
     }
   }
-  async function settled() { return (await reader.keys(`bl-agent:${instance}:shiloh:sim:busy:*`)).length === 0 }
+  async function settled() { return (await reader.keys(`shiloh-agent:${instance}:shiloh:sim:busy:*`)).length === 0 }
   async function start() {
     child = spawn(process.execPath, [entry, '--config', configFile], { cwd: directory,
-      env: { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_MEMBERS_MAIN_KEY: mainKey, TEST_MEMBERS_ONEBOT_TOKEN: oneBotToken },
+      env: { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_MEMBERS_MAIN_KEY: mainKey, TEST_MEMBERS_ONEBOT_TOKEN: oneBotToken },
     })
     childExit = once(child, 'exit')
     for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { log += chunk })

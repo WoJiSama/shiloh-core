@@ -132,6 +132,6 @@ test('asynchronous authorization rejection never publishes a fence or reports un
   const f = await fixture(t, 'source-denied'), state = history(); await f.history.update(state.id, () => state)
   const denied = { ...guard(), async ensureCurrent() { throw Error('denied') } }
   for (const owner of [f.history, f.text, f.delegated]) await assert.rejects(owner.purgeSubject(subject(), denied), /denied/)
-  for (const key of ['agent:history:v1:cleanup', 'agent:person-memory:text:v1:cleanup', 'bl-chat:delegated:v2:cleanup']) assert.equal(await f.raw(key), null)
+  for (const key of ['agent:history:v1:cleanup', 'agent:person-memory:text:v1:cleanup', 'shiloh:delegated:v2:cleanup']) assert.equal(await f.raw(key), null)
   assert.deepEqual(await f.history.read(state.id), state)
 })

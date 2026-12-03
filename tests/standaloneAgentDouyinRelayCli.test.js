@@ -13,7 +13,7 @@ import { deflateSync } from 'node:zlib'
 import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs'), preload = fileURLToPath(new URL('./helpers/douyinRelayPreload.mjs', import.meta.url))
 const botId = 19000951, userId = 330951, groupId = 319501, workId = '7661206883327471737'
 const modelKey = 'douyin-cli-model-private-key', qqToken = 'douyin-cli-onebot-private-token'
@@ -68,7 +68,7 @@ for (const scenario of [{ kind: 'video', unknown: false }, { kind: 'note', unkno
     const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' }), redisExit = once(redis, 'exit')
     const sockets = new WebSocketServer({ noServer: true }), requests = [], downloads = [], native = [], deliveries = [], resources = [], capabilities = [], errors = [], events = []
     let child, exited, reader, websocket, log = '', modelRequests = 0
-    const now = Math.floor(Date.now() / 1000), instance = 'douyin-cli', prefix = `bl-agent:${instance}:`, pageUrl = `https://www.douyin.com/${scenario.kind}/${workId}`
+    const now = Math.floor(Date.now() / 1000), instance = 'douyin-cli', prefix = `shiloh-agent:${instance}:`, pageUrl = `https://www.douyin.com/${scenario.kind}/${workId}`
     const source = { post_type: 'message', message_type: 'group', self_id: botId, group_id: groupId, user_id: userId,
       sender: { user_id: userId, nickname: '抖音合成验收员' }, message_id: 95101, time: now,
       message: scenario.kind === 'video' ? [{ type: 'text', data: { text: `复制打开抖音 ${pageUrl}?share_source=qq` } }]
@@ -176,7 +176,7 @@ for (const scenario of [{ kind: 'video', unknown: false }, { kind: 'note', unkno
     const bindingsText = JSON.stringify({ version: 1, agents: [{ id: 'daily', personaId: 'default' }], connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: String(botId) }],
       bindings: [{ connectionId: 'main', kind: 'group', conversationId: String(groupId), agentId: 'daily' }] })
     await writeFile(configFile, configText); await writeFile(path.join(directory, 'agent-bindings.yaml'), bindingsText)
-    const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, DOUYIN_MODEL_KEY: modelKey, DOUYIN_QQ_TOKEN: qqToken,
+    const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, DOUYIN_MODEL_KEY: modelKey, DOUYIN_QQ_TOKEN: qqToken,
       DOUYIN_RELAY_AUDIT_URL: `http://127.0.0.1:${apiPort}/audit` }
     const launch = check => {
       child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, entry, '--config', configFile, ...(check ? ['--check'] : [])], { cwd: directory, env })

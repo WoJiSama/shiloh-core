@@ -11,7 +11,7 @@ import { agentBindingToken, agentPersonaScopeId } from '../dist/backend/modules/
 // Build/package verification uses dist by default. Source mode is explicit and
 // never writes shared build output.
 const root = fileURLToPath(new URL('../', import.meta.url)), urls = new Map()
-const sourceTest = process.env.BL_CHAT_AGENT_SOURCE_TEST === '1'
+const sourceTest = process.env.SHILOH_AGENT_SOURCE_TEST === '1'
 const ts = sourceTest ? (await import('typescript')).default : undefined
 const moduleUrl = relative => sourceTest ? sourceUrl(relative) : pathToFileURL(path.join(root, relative.replace(/^src\//u, 'dist/backend/').replace(/\.ts$/u, '.js'))).href
 const fresh = new Set(['simulationRuntime', 'simulationVideoCardLedger', 'agentVideoCard', 'simTools'])

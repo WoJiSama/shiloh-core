@@ -12,7 +12,7 @@ import { WebSocketServer } from 'ws'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
 import { agentRedisPrefix } from '../dist/backend/modules/runtime/infrastructure/agentRedis.js'
 
-const root = process.env.BL_CHAT_AGENT_RELEASE_DIR || fileURLToPath(new URL('../', import.meta.url))
+const root = process.env.SHILOH_AGENT_RELEASE_DIR || fileURLToPath(new URL('../', import.meta.url))
 const users = ['coder', 'author']
 const accountId = '985300001'
 const developerKey = 'fixture-development-key'
@@ -94,14 +94,14 @@ test('standalone coding and tool author use the development slot with a main-mod
       ...(configured ? { developmentModel: development } : {}), connections: [{ id: 'qq', url: 'ws://' + address }],
     }))
     const now = Date.now()
-    for (const id of users) await reader.set(prefix + 'bl-chat:agent-personal:v1:' + id, JSON.stringify({
+    for (const id of users) await reader.set(prefix + 'shiloh:agent-personal:v1:' + id, JSON.stringify({
       profiles: [{ name: '测试', aliases: [], introduction: '', identity: '测试角色', reason: '初始', revision: 0, changedAt: 0 }],
       goals: [{ id, title: '工作', draft: '', nextAt: now + 900_000, state: 'active' }], receipts: [], tools: [],
       nextReviewAt: now + 900_000, nextWorkAt: now - 1,
     }))
     const child = spawn(process.execPath, [path.join(root, 'scripts/start-agent.mjs'), '--config', file], {
       cwd: directory, stdio: ['ignore', 'pipe', 'pipe'], env: {
-        ...process.env, BL_AGENT_REDIS_URL: url, BL_AGENT_CODING_SOURCE: source,
+        ...process.env, SHILOH_AGENT_REDIS_URL: url, SHILOH_AGENT_CODING_SOURCE: source,
         FIXTURE_MAIN_MODEL_KEY: mainKey, FIXTURE_DEVELOPMENT_MODEL_KEY: developerKey,
       },
     })
@@ -112,7 +112,7 @@ test('standalone coding and tool author use the development slot with a main-mod
       const deadline = Date.now() + 12_000
       let saved
       while (child.exitCode === null && Date.now() < deadline) {
-        const state = JSON.parse(await reader.get(prefix + 'bl-chat:agent-personal:v1:coder'))
+        const state = JSON.parse(await reader.get(prefix + 'shiloh:agent-personal:v1:coder'))
         saved = state.goals.find(goal => goal.engineering?.status === 'confirmed')
         if (cases.length >= 6 && saved) break
         await delay(25)

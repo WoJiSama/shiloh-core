@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import WebSocket, { WebSocketServer } from 'ws'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const compiled = name => pathToFileURL(path.join(release, 'dist/backend', name)).href
 const { createQqMediaShareReader, extractQqMediaShare, QQ_MEDIA_SHARE_READ_TIMEOUT_MS, QQ_MEDIA_SHARE_GET_MESSAGE_TIMEOUT_MS } =
   await import(compiled('adapters/qqMediaShare.js'))

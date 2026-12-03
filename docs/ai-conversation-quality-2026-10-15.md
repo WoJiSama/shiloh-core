@@ -57,7 +57,7 @@
 
 运行版本为 `89650bde93c20c71e38242180da61c8ce12d39fe`，由 scripts/deploy.sh 从干净提交重新执行完整门禁、打包、服务器暂存校验、依赖安装和服务切换。最后门禁：后端1926项，1924通过、0失败、2项宿主音乐集成跳过；前端34项通过，类型、边界和前后端构建通过。
 
-代码发布及配置修订后均通过健康检查：trss-yunzai/bl-console active、载入错误0、MessagePipeline已启动、2536/bl-chat/commands及8787/均HTTP200。部署后1907个托管文件与发布manifest逐项一致，回放记录的运行模块及runner hash全部一致。线上persona、补充提示与已审副本一致，人设库hash未变。
+代码发布及配置修订后均通过健康检查：trss-yunzai/shiloh-console active、载入错误0、MessagePipeline已启动、2536/shiloh/commands及8787/均HTTP200。部署后1907个托管文件与发布manifest逐项一致，回放记录的运行模块及runner hash全部一致。线上persona、补充提示与已审副本一致，人设库hash未变。
 
 代码回滚快照：`/opt/trss-yunzai-backups/deploy-snapshots/20261015-015205`。配置独立备份：`/opt/trss-yunzai-backups/conversation-config-2026-10-14T17-54-46-631Z/message.yaml`。发布安装器不覆盖或恢复config；配置修订另有原值比较、原子写入和失败恢复，不能只回滚代码却误以为配置已回滚。
 

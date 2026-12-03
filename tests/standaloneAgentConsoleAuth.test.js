@@ -178,7 +178,7 @@ test('first setup requires host permission or current token, writes 0600 hashes 
   for (const hostSetup of [false, true]) {
     const f = await fixture(t), port = await f.open({ allowSetup: hostSetup, secureCookies: true })
     const result = await f.setup(port, hostSetup ? empty : { ...empty, token })
-    assert.equal(result.username, 'admin'); assert.match(result.cookie, /; HttpOnly; SameSite=Lax; Path=\/; Max-Age=604800; Secure$/u)
+    assert.equal(result.username, 'admin'); assert.match(result.cookie, /^shiloh_console_sid=[a-f0-9]{64}; HttpOnly; SameSite=Lax; Path=\/; Max-Age=604800; Secure$/u)
     const raw = await readFile(f.file, 'utf8'), saved = JSON.parse(raw).users[0]
     assert.equal(saved.username, 'admin'); assert.equal(saved.hash.length, 128); assert.equal(raw.includes(secret), false); assert.equal(raw.includes(token), false)
     assert.equal((await lstat(f.file)).mode & 0o777, 0o600); assert.equal((await lstat(f.file)).nlink, 1)

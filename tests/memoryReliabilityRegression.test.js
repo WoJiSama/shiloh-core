@@ -155,9 +155,9 @@ test('independent bot and console stores serialize remember/remove and preserve 
 
 test('delegated mutations fail closed on malformed documents or missing atomic Redis support',async()=>{
  const {ports,data}=delegated(),store=createDelegatedMemoryStore(ports)
- data.set('bl-chat:delegated:20','[{"unexpected":true}]')
+ data.set('shiloh:delegated:20','[{"unexpected":true}]')
  await assert.rejects(store.remove('20','missing'),/数据损坏/)
- assert.equal(data.get('bl-chat:delegated:20'),'[{"unexpected":true}]')
+ assert.equal(data.get('shiloh:delegated:20'),'[{"unexpected":true}]')
  const noAtomic=createDelegatedMemoryStore({...ports,redis:{get:ports.redis.get,set:ports.redis.set}})
  await assert.rejects(noAtomic.remove('20','missing'),/原子更新/)
  assert.equal('save' in store,false,'do not expose a stale whole-document replacement API')

@@ -17,11 +17,11 @@ import { simulationAddressKey } from '../dist/backend/modules/simulation/infrast
 import { SIMULATION_OVERRIDES_KEY, simulationBusyKey, simulationSessionKey } from '../dist/backend/modules/simulation/infrastructure/simSessionStore.js'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const entry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+const entry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
 const redisAvailable = spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0
 const botId = 19000011, sourceGroup = 310101, sharedGroup = 310102, isolatedGroup = 310103, userId = 330029
 const instance = 'standalone-person-extraction-test'
-const prefix = `bl-agent:${instance}:`
+const prefix = `shiloh-agent:${instance}:`
 const mainKey = 'standalone-person-main-private-key'
 const extractionKey = 'standalone-person-extract-private-key'
 const oneBotToken = 'standalone-person-onebot-private-token'
@@ -139,7 +139,7 @@ test('standalone extracts real inbound sources, persists them across restart and
   async function start() {
     epoch++; log = ''; websocket = undefined
     child = spawn(process.execPath, [entry, '--config', configFile], { cwd: directory,
-      env: { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_PERSON_MAIN_KEY: mainKey,
+      env: { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_PERSON_MAIN_KEY: mainKey,
         TEST_PERSON_EXTRACTION_KEY: extractionKey, TEST_PERSON_ONEBOT_TOKEN: oneBotToken },
     })
     childExit = once(child, 'exit')
@@ -245,7 +245,7 @@ test('standalone learns confirmed private and group text utterances through its 
   const sockets = new WebSocketServer({ noServer: true })
   const mainRequests = [], extractions = [], deliveries = [], fixtureErrors = [], unexpected = []
   const textInstance = 'standalone-text-person-test'
-  const textPrefix = `bl-agent:${textInstance}:`
+  const textPrefix = `shiloh-agent:${textInstance}:`
   const privateTarget = { account: target(sourceGroup).account, kind: 'private', id: String(userId) }
   const privateText = '我一直喜欢用周末时间拼木质模型。'
   const privateFact = '喜欢拼木质模型'
@@ -336,7 +336,7 @@ test('standalone learns confirmed private and group text utterances through its 
   async function start() {
     epoch++; log = ''; websocket = undefined
     child = spawn(process.execPath, [entry, '--config', configFile], { cwd: directory,
-      env: { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_PERSON_MAIN_KEY: mainKey,
+      env: { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, TEST_PERSON_MAIN_KEY: mainKey,
         TEST_PERSON_EXTRACTION_KEY: extractionKey, TEST_PERSON_ONEBOT_TOKEN: oneBotToken },
     })
     childExit = once(child, 'exit')

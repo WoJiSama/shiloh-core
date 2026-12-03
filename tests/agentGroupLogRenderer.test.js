@@ -3,7 +3,7 @@ import test from 'node:test'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const { createAgentGroupLogRenderer, renderLogText, renderLogHtml, MAX_AGENT_GROUP_LOG_BYTES } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/dice/infrastructure/agentGroupLog.js')).href)
 const MiB = 1024 * 1024
 const document = { title: '团录 <script> &', startedAt: '2026-11-16T12:00:00Z', endedAt: '2026-11-16T13:00:00Z' }

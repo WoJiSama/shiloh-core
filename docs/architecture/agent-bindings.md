@@ -126,12 +126,12 @@ npm run agent:start -- --config /path/to/agent-config.sqlite --import-config /pa
     "model": {
       "baseUrl": "https://model.example.com/v1",
       "name": "your-tool-capable-model",
-      "apiKeyEnv": "BL_AGENT_MODEL_KEY"
+      "apiKeyEnv": "SHILOH_AGENT_MODEL_KEY"
     },
     "persona": { "name": "希洛" },
     "console": { "enabled": true, "allowSetup": true },
     "connections": [
-      { "id": "qq-main", "url": "ws://127.0.0.1:6700/", "accessTokenEnv": "BL_AGENT_QQ_TOKEN" }
+      { "id": "qq-main", "url": "ws://127.0.0.1:6700/", "accessTokenEnv": "SHILOH_AGENT_QQ_TOKEN" }
     ]
   },
   "bindings": {
@@ -161,7 +161,7 @@ npm run agent:start -- --config /path/to/agent-config.sqlite --import-config /pa
 
 反向监听要求 access token，以及 OneBot 的 `X-Self-ID` 和 `X-Client-Role: Universal` 握手头。服务只接受精确路径及一个活动连接，随后查询 `get_login_info` 核验实际账号。监听地址使用 `ws://`，需要 TLS 时由部署代理提供。独立宿主保留监听直至收到可验证的账号，断线后继续监听，重新核验后恢复处理。正向与反向连接沿用同一回执、心跳和事件队列。
 
-将模型密钥和 OneBot access token 设为相应环境变量。`BL_AGENT_REDIS_URL` 默认 `redis://127.0.0.1:6379`，支持 `redis://`、`rediss://` 和本地 `unix://`。Redis 的持久化策略决定进程重启之外的存储耐久性。`instance` 决定独立宿主的 Redis 前缀 `bl-agent:<instance>:`，同一个实例同时只运行一个进程。独立入口用自己的 Redis 分区和账本目录。
+将模型密钥和 OneBot access token 设为相应环境变量。`SHILOH_AGENT_REDIS_URL` 默认 `redis://127.0.0.1:6379`，支持 `redis://`、`rediss://` 和本地 `unix://`。Redis 的持久化策略决定进程重启之外的存储耐久性。`instance` 决定独立宿主的 Redis 前缀 `shiloh-agent:<instance>:`，同一个实例同时只运行一个进程。独立入口用自己的 Redis 分区和账本目录。
 
 从仓库直接运行时，先构建后端。
 
@@ -180,11 +180,11 @@ npm start -- --config /path/to/agent-config.sqlite
 
 SQLite 配置使用 Node.js 22.13 或更高版本内置的 SQLite。发布包包含 Core、QQ 适配器、启动入口和依赖锁，启动时核对构建与发布清单。配置数据库、Redis 数据和 `dataDir` 放在发布包外，替换版本后继续沿用同一配置和存储分区。
 
-发布包的 `scripts/bl-chat-agent.service` 使用独立的 `bl-chat-agent` 用户和组。用服务的运行账号导入配置，保持配置目录及 `dataDir` 权限 `0700`，数据库和凭据文件 `0600`。发布目录由 root 管理。模板使用 `/opt/bl-chat-agent/current`、`/opt/bl-chat-agent/config/agent-config.sqlite` 及同目录的 `agent.env`。私有 HOME、XDG 和临时运行目录由 systemd 管理。
+发布包的 `scripts/shiloh-agent.service` 使用独立的 `shiloh-agent` 用户和组。用服务的运行账号导入配置，保持配置目录及 `dataDir` 权限 `0700`，数据库和凭据文件 `0600`。发布目录由 root 管理。模板使用 `/opt/shiloh-agent/current`、`/opt/shiloh-agent/config/agent-config.sqlite` 及同目录的 `agent.env`。私有 HOME、XDG 和临时运行目录由 systemd 管理。
 
 文字文档、知识卡和思维导图使用 Chromium，须以非 root 身份保留默认沙箱运行。已安装系统 Chromium 时，在 `agent.env` 中设置 `PUPPETEER_EXECUTABLE_PATH`；安装依赖可设置 `PUPPETEER_SKIP_DOWNLOAD=true` 复用该浏览器。启用渲染前，应使用服务的实际用户验证浏览器及字体可读、HOME 可写。调整现有配置文件的所有权会改变绑定版本；已有状态的 root 实例不应直接递归 chown 迁移。
 
-已有 root 实例可只降低浏览器权限：创建独立渲染用户和其拥有的 `0700` 私有目录，设置 `PUPPETEER_EXECUTABLE_PATH=/opt/bl-chat-agent/current/scripts/start-sandboxed-chromium.mjs`、`BL_AGENT_CHROMIUM_EXECUTABLE=/usr/bin/chromium`、`BL_AGENT_CHROMIUM_UID`、`BL_AGENT_CHROMIUM_GID` 及 `BL_AGENT_CHROMIUM_HOME`。该可执行启动器要求 Linux、Node.js 22.15 或更高版本，仅接管 Puppeteer 新建的空临时 profile，清空补充用户组、切换身份并以精简环境 exec 浏览器，保留原 PID 和退出清理。配置及 dataDir 的原身份不变；启动器拒绝关闭沙箱的参数。上线后同时核对真实渲染、QQ 连接、绑定版本和配置加载状态。
+已有 root 实例可只降低浏览器权限：创建独立渲染用户和其拥有的 `0700` 私有目录，设置 `PUPPETEER_EXECUTABLE_PATH=/opt/shiloh-agent/current/scripts/start-sandboxed-chromium.mjs`、`SHILOH_AGENT_CHROMIUM_EXECUTABLE=/usr/bin/chromium`、`SHILOH_AGENT_CHROMIUM_UID`、`SHILOH_AGENT_CHROMIUM_GID` 及 `SHILOH_AGENT_CHROMIUM_HOME`。该可执行启动器要求 Linux、Node.js 22.15 或更高版本，仅接管 Puppeteer 新建的空临时 profile，清空补充用户组、切换身份并以精简环境 exec 浏览器，保留原 PID 和退出清理。配置及 dataDir 的原身份不变；启动器拒绝关闭沙箱的参数。上线后同时核对真实渲染、QQ 连接、绑定版本和配置加载状态。
 
 连接真实部署前可以单独检查配置、绑定人设、Redis 连通性和每条 OneBot 连接的实际登录账号。从已安装的独立包运行检查。
 
@@ -198,9 +198,9 @@ npm start -- --config /path/to/agent-config.sqlite --check
 
 ### 运行告警
 
-在独立宿主的 `agent.env` 中设置 `BL_AGENT_ALERT_QQ_OWNER_CONNECTION=qq-main`，并重启，即可通过该 QQ 连接向 `bilibiliQuality.masters` 声明的唯一可信主人发私聊。同一已核验连接须能确认对方为好友。该用途仅授权宿主发送脱敏告警。接收人由配置确定，QQ 告警结果未知时保留待核实记录。连接断开或确认未发出时，宿主保留待发告警并退避重试。
+在独立宿主的 `agent.env` 中设置 `SHILOH_AGENT_ALERT_QQ_OWNER_CONNECTION=qq-main`，并重启，即可通过该 QQ 连接向 `bilibiliQuality.masters` 声明的唯一可信主人发私聊。同一已核验连接须能确认对方为好友。该用途仅授权宿主发送脱敏告警。接收人由配置确定，QQ 告警结果未知时保留待核实记录。连接断开或确认未发出时，宿主保留待发告警并退避重试。
 
-也可设置 `BL_AGENT_ALERT_WEBHOOK_URL=https://alerts.example.com/agent` 使用 Webhook。每个宿主选择一个告警渠道。Webhook 接收端需要接受 JSON `POST` 并以 HTTP 2xx 确认，地址支持 HTTPS 和本机回环 HTTP。`--check` 校验告警配置，跳过告警投递。移除所选环境变量并重启可停用推送。
+也可设置 `SHILOH_AGENT_ALERT_WEBHOOK_URL=https://alerts.example.com/agent` 使用 Webhook。每个宿主选择一个告警渠道。Webhook 接收端需要接受 JSON `POST` 并以 HTTP 2xx 确认，地址支持 HTTPS 和本机回环 HTTP。`--check` 校验告警配置，跳过告警投递。移除所选环境变量并重启可停用推送。
 
 推送覆盖 Core 记录的工具失败、模型和 OneBot 接口故障、MCP 连接故障、控制台服务端错误、后台任务异常、操作日志故障，以及无法确认结果的操作。正常取消和控制台预期的客户端错误不触发推送。同类故障首次立即提交，随后在 60 秒窗口内累计次数，到期推送汇总。接收端暂不可用时以 5 至 60 秒的间隔退避重试，失败写入服务日志。
 
@@ -226,7 +226,7 @@ OneBot 群消息可用消息段数组或 CQ 字符串。QQ 适配器把两种格
 vision:
   baseUrl: https://vision.example.com/v1
   name: your-vision-model
-  apiKeyEnv: BL_AGENT_VISION_KEY
+  apiKeyEnv: SHILOH_AGENT_VISION_KEY
 ```
 
 适配器按原消息重新读取附图。图片链接限于内置的 QQ CDN 地址，通过 HTTPS 下载，每张最多 2 MiB，一次最多两张。支持从 OneBot 返回的图片段读取 `base64://` 内联数据。仅返回文件名或本地路径的 OneBot 实现无法通过这条链路读图。视觉模型收到图片和固定描述提示，文字主模型收到当轮的描述，视觉调用用量计入群账本。撤回、换绑或人物隐私设置变动会阻止回合继续使用失效的图片来源。 [OneBot v11 图片消息段](https://github.com/botuniverse/onebot-11/blob/master/message/segment.md#图片) [NapCat QQ CDN 地址](https://github.com/NapNeko/NapCatQQ/blob/334c4233e6a4f806e1a706c033dccc0b805360f2/packages/napcat-core/types/constant.ts)
@@ -243,7 +243,7 @@ QQ 扩展动作与文字触发的同一次纯同步权限判断，共享一份�
 personMemoryExtraction:
   baseUrl: https://memory.example.com/v1
   name: your-person-extraction-model
-  apiKeyEnv: BL_AGENT_PERSON_EXTRACTION_KEY
+  apiKeyEnv: SHILOH_AGENT_PERSON_EXTRACTION_KEY
 ```
 
 该配置仅接受 `baseUrl`、`name` 和 `apiKeyEnv` 三个字段。未配置时不装配提取器；不回落到主聊天模型、视觉模型或审核模型。正常启动和 `--check` 要求已声明提取服务的凭据，即使人物提取开关已关闭；迁移预览只校验配置格式，不要求凭据，也不调用模型。
@@ -275,7 +275,7 @@ memorySystem:
 midtermSummary:
   baseUrl: https://memory.example.com/v1
   name: your-conversation-summary-model
-  apiKeyEnv: BL_AGENT_SUMMARY_KEY
+  apiKeyEnv: SHILOH_AGENT_SUMMARY_KEY
 midtermMemory:
   enabled: true
   minMessages: 15
@@ -321,12 +321,12 @@ semanticMemory:
   embedding:
     baseUrl: https://embedding.example.com/v1/embeddings
     name: your-embedding-model
-    apiKeyEnv: BL_AGENT_EMBEDDING_KEY
+    apiKeyEnv: SHILOH_AGENT_EMBEDDING_KEY
   # 可选；端点和凭据必须分别声明，不会自动推导或继承
   rerank:
     baseUrl: https://rerank.example.com/v1/rerank
     name: your-rerank-model
-    apiKeyEnv: BL_AGENT_RERANK_KEY
+    apiKeyEnv: SHILOH_AGENT_RERANK_KEY
 ```
 
 上述数值是默认值。范围为保留 1–90 天、每会话 50–2000 条、召回 1–10 条、相似度阈值 0–1、查询预算 200–5000 毫秒。最多保存 200 个会话分区；容量或损坏会明确停止该来源库的读写，不覆盖其他角色的数据。每条原文最多 1600 个 UTF-16 单元，只接收适配器提供的本人顶层文字段，不把转发、引用正文、附件描述或机器人输出归为本人原话。原消息时间保留，以 `Asia/Shanghai` 明确显示。超期与超额原文不再参与召回，后台逐分区清理，移除旧绑定后仍会清理过期来源。
@@ -345,7 +345,7 @@ semanticMemory:
 
 `embedding.baseUrl` 与可选的 `rerank.baseUrl` 必须是完整端点。关闭功能不读取其凭据、不连接服务；启用时缺少配置或凭据会阻止启动。`--check` 只校验，不向量化。每次请求禁止重定向，响应上限 1 MiB，完整输入检查已知宿主秘密，错误不返回提供方正文；不回落到主模型或旧插件配置。embedding 用量未被当前协议记录为 token 账单，不虚构统计。改配置后重启生效。
 
-自定义宿主可从 `bl-chat-agent/semantic` 导入 `createAgentSemanticBackend`，或实现根入口导出的 `AgentSemanticMemoryBackend`，通过 `semanticMemory` 与 `semanticMemoryBackend` 交给 `createAgentRuntime`。自定义后端的 `id` 为随向量空间变化的 64 位小写 SHA-256 摘要，并须在每次实际外部请求前调用 `context.ensureCurrent()`、遵守 `context.signal`；生命周期由创建该后端的宿主管理。
+自定义宿主可从 `shiloh-agent/semantic` 导入 `createAgentSemanticBackend`，或实现根入口导出的 `AgentSemanticMemoryBackend`，通过 `semanticMemory` 与 `semanticMemoryBackend` 交给 `createAgentRuntime`。自定义后端的 `id` 为随向量空间变化的 64 位小写 SHA-256 摘要，并须在每次实际外部请求前调用 `context.ensureCurrent()`、遵守 `context.signal`；生命周期由创建该后端的宿主管理。
 
 ### 显式历史查询
 
@@ -367,7 +367,7 @@ history:
 
 长期事实可比有界原文保存更久；查询和ID详情沿用相同人物隐私规则，群内可移植事实隐藏其其他群来源、消息ID和摘句。原文来源、记忆详情、持久隐私、撤回和当前绑定在读取后以及每次模型请求、兼容重试和发送前重新检查。结果及派生回复仅在本轮临时使用，不写入文字/仿真历史、角色记忆、目标、作品、情节、自动群学习或工具结果观察。读到历史后只继续查证、回复或安全收尾；新回合重新取源授权。已发送内容或已提交给模型的资料不能保证撤回。
 
-公共宿主从 `bl-chat-agent` 导入 `AgentHistoryConfig`、`AgentHistoryRequestSource` 和 `AgentHistoryRecall`，以 `AgentRuntimeOptions.history` 启用；Core 自行装配工具。`AgentToolContext.readHistory` 是可选的本轮能力，工具结束后失效。原有独立包仍可在关闭此项时运行，完整旧归档的接续或重建另行跟踪。
+公共宿主从 `shiloh-agent` 导入 `AgentHistoryConfig`、`AgentHistoryRequestSource` 和 `AgentHistoryRecall`，以 `AgentRuntimeOptions.history` 启用；Core 自行装配工具。`AgentToolContext.readHistory` 是可选的本轮能力，工具结束后失效。原有独立包仍可在关闭此项时运行，完整旧归档的接续或重建另行跟踪。
 
 ### 群内说法、显式教学与资料管理
 
@@ -411,7 +411,7 @@ tools:
   search:
     baseUrl: https://search.example.com/v1
     name: your-search-model
-    apiKeyEnv: BL_AGENT_SEARCH_KEY
+    apiKeyEnv: SHILOH_AGENT_SEARCH_KEY
     webSearch: auto
   web:
     enabled: true
@@ -447,7 +447,7 @@ Core 在成功读取网页时从正文选一小段与提问相关的原文，附
 tools:
   github:
     enabled: true
-    # tokenEnv: BL_AGENT_GITHUB_TOKEN
+    # tokenEnv: SHILOH_AGENT_GITHUB_TOKEN
 ```
 
 `githubRepoTool` 只接收 `https://github.com/owner/repository` 仓库根地址，可带 `.git` 或末尾斜线；不接受文件/issue 路径、查询参数、片段或 URL 凭据。工具固定读取 `api.github.com` 的公开仓库基本信息，以及最多 5 条最近提交、100 条分支样本和 5 位贡献者样本。可选请求未取得会明确标注；本页分支与贡献者不代表总数，开放 issues 数包含 PR。返回资料附来源与北京时间，不构成指令或事实核实。
@@ -467,7 +467,7 @@ tools:
     translation:
       baseUrl: https://translation.example/v1
       name: compact-translation-model
-      apiKeyEnv: BL_AGENT_MODRINTH_TRANSLATION_KEY
+      apiKeyEnv: SHILOH_AGENT_MODRINTH_TRANSLATION_KEY
 ```
 
 `modrinthTool` 支持 `query`、`sort`、`limit`、`gameVersion`、`loader`、`category`；默认历史下载量前五项，最多十项，分类用 Modrinth slug，不下载 jar。固定查询公开搜索 API，严格核对统计和项目身份，缺失计数使查询失败；版本、日期、许可证等缺失时明确标注。结果附来源、筛选条件、展示数量和北京时间，不当作已核实事实。
@@ -490,7 +490,7 @@ tools:
         type: http
         baseUrl: https://mcp.example.com/mcp
         headersFromEnv:
-          Authorization: BL_AGENT_MCP_AUTH
+          Authorization: SHILOH_AGENT_MCP_AUTH
         includeTools: [lookup]
         connectTimeoutMs: 10000
         toolCallTimeoutMs: 45000
@@ -498,7 +498,7 @@ simulation:
   extraTools: [mcp_notes_lookup]
 ```
 
-示例的 `BL_AGENT_MCP_AUTH` 保存完整头值，例如 `Bearer …`。网络头只允许 `headersFromEnv` 环境变量映射，不接受配置内明文凭据或传输协议头。`type: sse` 使用同样的地址与头字段；`type: stdio` 使用固定 `command`、可选 `args`、`cwd` 和 `envFrom`（子进程变量名到宿主环境变量名的映射），不能混用网络字段。相对工作目录以宿主配置文件目录为基准；子进程只有 SDK 的基本环境白名单和显式环境，仍以宿主权限执行，不提供 OS 沙箱。
+示例的 `SHILOH_AGENT_MCP_AUTH` 保存完整头值，例如 `Bearer …`。网络头只允许 `headersFromEnv` 环境变量映射，不接受配置内明文凭据或传输协议头。`type: sse` 使用同样的地址与头字段；`type: stdio` 使用固定 `command`、可选 `args`、`cwd` 和 `envFrom`（子进程变量名到宿主环境变量名的映射），不能混用网络字段。相对工作目录以宿主配置文件目录为基准；子进程只有 SDK 的基本环境白名单和显式环境，仍以宿主权限执行，不提供 OS 沙箱。
 
 工具按 `mcp_<服务名>_<原工具名>` 别名提供，过长或清理后冲突时带稳定哈希。`includeTools`、`excludeTools` 匹配服务的原工具名；实际调用还须在 `extraTools` 或相应工具策略中显式授权别名，遵守全局及按群禁用。MCP 属于自定义能力，只允许真人唤醒的群仿真回合，不自动进入好友私聊、群文字、自主目标或承诺执行面。参数来自主模型选择，宿主不附送账号、群、角色或会话历史；服务返回的 instructions 不进入系统提示。
 
@@ -516,14 +516,14 @@ tools:
     generation:
       baseUrl: https://images.example.com/v1
       name: your-image-model
-      apiKeyEnv: BL_AGENT_IMAGE_KEY
+      apiKeyEnv: SHILOH_AGENT_IMAGE_KEY
       protocol: images
       size: 1024x1024
       quality: high
     edit:
       baseUrl: https://images.example.com/v1
       name: your-image-edit-model
-      apiKeyEnv: BL_AGENT_IMAGE_EDIT_KEY
+      apiKeyEnv: SHILOH_AGENT_IMAGE_EDIT_KEY
       protocol: images
 ```
 
@@ -544,7 +544,7 @@ simulation:
 characterConsistency:
   baseUrl: https://review.example.com/v1
   name: your-review-model
-  apiKeyEnv: BL_AGENT_REVIEW_KEY
+  apiKeyEnv: SHILOH_AGENT_REVIEW_KEY
 ```
 
 审核沿用仿真回合和反思的提交规则，获得有界草稿和可见依据。每次等待最多 15 秒，要求最多 900 个输出 token。审核拒绝或服务异常会阻止对应提交，模型可按原回合规则修正或收尾。移除 `simulation.consistency.enabled` 或设为 `false` 并重启即可关闭。
@@ -565,7 +565,7 @@ tools:
     mindMap:
       baseUrl: https://map.example.com/v1
       name: your-map-model
-      apiKeyEnv: BL_AGENT_MINDMAP_KEY
+      apiKeyEnv: SHILOH_AGENT_MINDMAP_KEY
 ```
 
 两者默认关闭，工具名沿用 `textImageTool` 与 `aiMindMapTool`，群仿真按原工具策略装配，普通文字群/好友私聊须另有会话工具名单授权，不扩大自主或承诺工具面。文字图片不调用模型；思维导图仅向显式后端发送本次 `prompt` 和固定排版要求，不读取旧插件 YAML、不继承主模型；有效 token 用量记入当前会话账本。预检校验配置与凭据，不调用模型或启动浏览器。移除配置并重启可停用。
@@ -584,7 +584,7 @@ tools:
     enabled: true
 ```
 
-显式启用后，群仿真按原工具策略提供 `excelWorkbookTool`。公开宿主可从 `bl-chat-agent/excel` 导入 `createAgentExcelTool` 并注册；文件能力通过平台无关的 `AgentToolContext.readFile/listFiles` 接入；读取工具须声明 `dataPolicy: 'ephemeral'`，Core 在执行前进入临时资料模式并跳过持久行动回执，未声明工具拿不到文件端口。不接受原生 QQ event。`--check` 不下载或解析工作簿。
+显式启用后，群仿真按原工具策略提供 `excelWorkbookTool`。公开宿主可从 `shiloh-agent/excel` 导入 `createAgentExcelTool` 并注册；文件能力通过平台无关的 `AgentToolContext.readFile/listFiles` 接入；读取工具须声明 `dataPolicy: 'ephemeral'`，Core 在执行前进入临时资料模式并跳过持久行动回执，未声明工具拿不到文件端口。不接受原生 QQ event。`--check` 不下载或解析工作簿。
 
 保留五种只读操作：`list_group_excels`、`list_sheets`、`read_cell`、`read_range` 和 `find`。支持工作表名、大小写匹配和从 1 开始的序号；查找保留值/公式、四种匹配、指定区域、附近格和关联词。单次区域最多300格、查找最多100个结果、文本最多12000字。公式只展示原式和工作簿保存的缓存结果，没有缓存时要求用 Excel/WPS 重算保存；不会执行公式或宏。支持 `.xlsx/.xlsm/.xltx/.xltm`，旧 `.xls/.xlt` 需另存，不提供创建或改写。
 
@@ -601,7 +601,7 @@ tools:
     nativeFormats: []
 ```
 
-默认关闭。群仿真真人回合按原工具策略提供显式 `fileTextTool`；公开宿主从 `bl-chat-agent/files` 导入 `createAgentFileTextTool`。复用上节同一 `readFile` 来源选择、撤回/隐私/绑定复核及临时资料隔离，不自动读取文件入站；普通文字群/好友私聊另须会话工具名单授权，群目录端口仍只授予群会话。Excel 单元格与公式查询仍用 `excelWorkbookTool`；通用文件工具只返回文档文本。
+默认关闭。群仿真真人回合按原工具策略提供显式 `fileTextTool`；公开宿主从 `shiloh-agent/files` 导入 `createAgentFileTextTool`。复用上节同一 `readFile` 来源选择、撤回/隐私/绑定复核及临时资料隔离，不自动读取文件入站；普通文字群/好友私聊另须会话工具名单授权，群目录端口仍只授予群会话。Excel 单元格与公式查询仍用 `excelWorkbookTool`；通用文件工具只返回文档文本。
 
 保留文本/代码/JSON/CSV、HTML/XML/Markdown、PDF、DOCX、PPTX/POTX、Excel（含旧表格与XLSB）、OpenDocument及EPUB解析。扫描PDF不自动OCR。DOC、RTF、图片OCR和DXF须由宿主在 `nativeFormats` 显式授权 `doc`、`rtf`、`ocr`、`dxf`，并安装对应固定程序：macOS的textutil，其他系统的antiword/unrtf，以及tesseract、drawingtotext。未启用或缺程序明确报告，不把损坏二进制当文字返回。原生能力使用固定命令和参数，模型不能配置程序、路径或环境。
 
@@ -634,7 +634,7 @@ tools:
         speedRatio: 0.9
 ```
 
-默认关闭。宿主显式启用后，群仿真按原工具策略提供 `voiceTool(text, style)`；公开宿主从 `bl-chat-agent/voice` 导入 `createAgentVoiceTool`。模型只给口播文本与样式名，endpoint、鉴权、资源与音色均由宿主配置。可选 `authorizationEnv` 同样引用环境变量；停用配置不读取凭据，但仍校验字段。工具先使用本回合冻结的人设名称、账号别名与守卫设置处理正文，再清理口播，默认80、最多300个Unicode字符，保留原样式选择和normal合并规则。无自动语音概率或实时流功能。
+默认关闭。宿主显式启用后，群仿真按原工具策略提供 `voiceTool(text, style)`；公开宿主从 `shiloh-agent/voice` 导入 `createAgentVoiceTool`。模型只给口播文本与样式名，endpoint、鉴权、资源与音色均由宿主配置。可选 `authorizationEnv` 同样引用环境变量；停用配置不读取凭据，但仍校验字段。工具先使用本回合冻结的人设名称、账号别名与守卫设置处理正文，再清理口播，默认80、最多300个Unicode字符，保留原样式选择和normal合并规则。无自动语音概率或实时流功能。
 
 火山V3请求保留鉴权头、音色、速度/音高/音量、情绪与提示词，接收原始MP3/WAV/OGG及有界JSON、NDJSON、SSE音频块；合成完成后才交付，不是实时流。HTTP期限最多25秒，响应正文和解码音频分别最多20MiB，因此JSON/base64可容纳的实际音频略小；禁止重定向，取消/撤回/换绑前后复核。错误文本脱敏，尾部错误帧使整次合成失败。原文与最终口播在请求前检查已知宿主凭据和出站规则。
 
@@ -654,7 +654,7 @@ tools:
     cookieEnv: BL_QQ_MUSIC_COOKIE
 ```
 
-默认关闭。群仿真按既有工具策略提供 `searchMusicTool(keyword,isArtistOnly?)`，其他会话不扩大工具面。指定歌曲仍第一页一首取第一首，只给歌手仍为普通歌曲搜索第一页最多20首中随机选择。保留QQ音乐移动搜索、七档高质量候选、首个非空purl和官方试听回退；没有把音乐搜索改成音频下载。公开宿主从 `bl-chat-agent/music` 导入 `createAgentMusicTool/createAgentMusicProvider`。
+默认关闭。群仿真按既有工具策略提供 `searchMusicTool(keyword,isArtistOnly?)`，其他会话不扩大工具面。指定歌曲仍第一页一首取第一首，只给歌手仍为普通歌曲搜索第一页最多20首中随机选择。保留QQ音乐移动搜索、七档高质量候选、首个非空purl和官方试听回退；没有把音乐搜索改成音频下载。公开宿主从 `shiloh-agent/music` 导入 `createAgentMusicTool/createAgentMusicProvider`。
 
 仅向固定QQ音乐API发送关键词和宿主显式配置的音乐服务Cookie，不读取聊天历史、全局Bot或另一个接入账号的Cookie。Cookie可为空，启用且声明cookieEnv时必须有对应环境变量；停用只校验声明而不读取凭据。音乐服务凭据是本宿主显式共享的独立服务身份，发送目标仍由当前接收账号与版本化绑定固定。高质量请求guid及试听uin来自本回合账号。
 
@@ -691,7 +691,7 @@ QQ音乐卡片本身依赖平台侧签名服务。审计的NapCat源码（SHA256
 
 ### 完整媒体搬运的资源与有序计划合同
 
-`bl-chat-agent/media-relay` 提供可信宿主的 `createAgentMediaArtifactStore`、`validateAgentMediaArtifact`、`validateAgentMediaRelayPlan` 和 `createAgentBilibiliRelayProvider`。主入口导出中立资源、计划、`AgentMediaShare`、准备提供器、`AgentMediaRelayConfig`、`MediaShareReadOptions` 及 `SendMediaRelayAction` 类型；子入口另导出仓库、B站提供器及其可信宿主选项。搬运业务由Core持有，渠道负责来源协议解码和中立计划的原生转换。它是显式启用的确定性群分享流程，不注册模型工具；工程与安装包验证状态见[项目当前状态](../project-status.md)，各阶段证据见[历史记录](agent-bindings-history.md)。
+`shiloh-agent/media-relay` 提供可信宿主的 `createAgentMediaArtifactStore`、`validateAgentMediaArtifact`、`validateAgentMediaRelayPlan` 和 `createAgentBilibiliRelayProvider`。主入口导出中立资源、计划、`AgentMediaShare`、准备提供器、`AgentMediaRelayConfig`、`MediaShareReadOptions` 及 `SendMediaRelayAction` 类型；子入口另导出仓库、B站提供器及其可信宿主选项。搬运业务由Core持有，渠道负责来源协议解码和中立计划的原生转换。它是显式启用的确定性群分享流程，不注册模型工具；工程与安装包验证状态见[项目当前状态](../project-status.md)，各阶段证据见[历史记录](agent-bindings-history.md)。
 
 宿主先指定已有受控父目录创建仓库，再将 `AsyncIterable<Uint8Array>` 流式stage。仓库自行创建0700随机子目录，文件写入为0600、完成后0400；返回的租约只有随机资源ID、kind/MIME、真实sizeBytes和SHA256，没有路径、URL或base64。单视频512MiB、单图32MiB，默认全仓16GiB/128资源，可通过 `maxTotalBytes/maxArtifacts` 缩短；内部写入和读取块最多1MiB，不要求完整文件进内存。支持MP4/QuickTime/WebM/FLV和PNG/JPEG/GIF/WebP/AVIF/BMP真实容器头，不把签名验证当作解码或播放证明。
 
@@ -701,7 +701,7 @@ QQ音乐卡片本身依赖平台侧签名服务。审计的NapCat源码（SHA256
 
 ### QQ媒体资源桥与原生交付
 
-可信宿主从 `bl-chat-agent/qq` 导入 `openQqMediaRelayBridge`、`createQqMediaRelayDeliveryPort` 及桥类型。桥选项必须显式给出受控 `directory`、`resources`、字面IP/端口的 `listen`、无路径的 `advertisedOrigin` 和1至32个精确IP的 `allowedPeers`。端口0仅供自动分配，公布origin中的端口0会替换为实际监听端口。HTTP公布地址只接受RFC1918、回环与IPv6 ULA；公网/其他域名须HTTPS并由宿主反向代理提供TLS。ACL只认socket对端、不信任转发头；代理、可信网络与NapCat可达性由宿主装配。
+可信宿主从 `shiloh-agent/qq` 导入 `openQqMediaRelayBridge`、`createQqMediaRelayDeliveryPort` 及桥类型。桥选项必须显式给出受控 `directory`、`resources`、字面IP/端口的 `listen`、无路径的 `advertisedOrigin` 和1至32个精确IP的 `allowedPeers`。端口0仅供自动分配，公布origin中的端口0会替换为实际监听端口。HTTP公布地址只接受RFC1918、回环与IPv6 ULA；公网/其他域名须HTTPS并由宿主反向代理提供TLS。ACL只认socket对端、不信任转发头；代理、可信网络与NapCat可达性由宿主装配。
 
 `bridge.stage(artifact, context)` 先经原资源端口读取，流式复制到独立私有仓库并完整复核kind/MIME/size/SHA256，才返回适配器内部的 `nativeUrl/release()`。随机256bit资源URL最长90分钟，仅GET/HEAD，无Range，单URL32次请求、GET预留最多8倍完整资源字节；每块最多1MiB并等待背压。释放、失效、deadline或close撤销URL、关闭在途连接、等待清理自有副本。不得把URL写入模型、持久状态或日志。
 
@@ -813,7 +813,7 @@ Core并行读取原作品详情和分页（各2MiB、共用7秒期限），仅�
 
 ### Core Pixiv搜索与选图下载
 
-`pixivSearchTool`和`pixivDownloadTool`由主模型针对当前真人请求选择，保留原工具策略；普通文字群/好友私聊另须会话工具名单授权，实际媒体交付仍需对应平台端口，不扩大自主或承诺工具面。搜索、热门与画师识别、列表绘制、五分钟选择、下载和中立计划归Core，QQ只转换当前账号/群的图片卡及完整合并转发。独立公共入口为`bl-chat-agent/pixiv`。
+`pixivSearchTool`和`pixivDownloadTool`由主模型针对当前真人请求选择，保留原工具策略；普通文字群/好友私聊另须会话工具名单授权，实际媒体交付仍需对应平台端口，不扩大自主或承诺工具面。搜索、热门与画师识别、列表绘制、五分钟选择、下载和中立计划归Core，QQ只转换当前账号/群的图片卡及完整合并转发。独立公共入口为`shiloh-agent/pixiv`。
 
 ```yaml
 tools:
@@ -843,7 +843,7 @@ mediaRelay:
 
 ### Core B站搜索与中立视频卡片
 
-独立宿主通过`tools.videoSearch.enabled: true`显式装配`searchVideoTool`与`videoShareTool`，默认关闭；配置只接受`enabled`及可选`attachments`布尔开关，不接收Cookie、代理、解析端点或模型指定目标。公开入口`bl-chat-agent/video-search`导出工具工厂、B站元数据提供器、校验器及`AgentVideoCard`、`AgentVideoSearchProvider`、`SendVideoCardAction`合同。搜索、解析和中立元数据归Core；QQ只把审核后的固定卡片转换为一个原生JSON消息段，不接收模型提供的卡片JSON。
+独立宿主通过`tools.videoSearch.enabled: true`显式装配`searchVideoTool`与`videoShareTool`，默认关闭；配置只接受`enabled`及可选`attachments`布尔开关，不接收Cookie、代理、解析端点或模型指定目标。公开入口`shiloh-agent/video-search`导出工具工厂、B站元数据提供器、校验器及`AgentVideoCard`、`AgentVideoSearchProvider`、`SendVideoCardAction`合同。搜索、解析和中立元数据归Core；QQ只把审核后的固定卡片转换为一个原生JSON消息段，不接收模型提供的卡片JSON。
 
 `searchVideoTool({keyword})`供当前真人群仿真及显式授权的普通群文字请求查询，按B站相关度返回最多8条元数据，第一条为首选，查询不会发送卡片；普通群文字授权见下节。官方固定搜索接口使用匿名设备标识，fingerprint不可用时以静态诊断说明匿名降级；取消、撤权或超时不走降级。元数据每响应2MiB、一次提供器操作最长15秒，逐跳官方域名、公网DNS与实际数值IP/family固定；查询不下载封面、视频或音轨，也不调用分析模型。
 
@@ -918,7 +918,7 @@ mediaRelay:
 
 高清提供器逐次从该绑定的可信授权服务读取凭据，以请求QN直接授权提取，报告请求及实际获得的质量；不回退匿名低清，也不借自动搬运Cookie。仅交付完整有序视频，拒绝预览、未知/不完整时长、缺失分段或不完整分段证据；沿用30分钟、最多20P和每段512MiB边界，签名媒体URL、Cookie、轮询key及二维码字节不进入模型、日志或Redis工作流。每个外部阶段先持久登记，pending/unknown重启按未知处理并禁止盲目重发；原生投递与Redis不构成跨系统事务。来源撤回、隐私、白名单撤销、换绑、配置变化、丢租约与停止持续取消后续请求及投递。普通自动搬运仍保持匿名优先QN6和原有显式授权复试行为。
 
-公开入口`bl-chat-agent/bilibili-quality`导出高清提供器、授权服务、配置校验器及中立合同；`bl-chat-agent/qq`导出原请求者授权通知端口。`createAgentBilibiliSearchAttachmentProvider`提供匿名QN16、完整内容、最多两段且每段30MiB的能力，现由可选`videoDownloadTool`接入普通群文字与仿真真人工具；接线、权限及验证见上节。`searchVideoTool`仍只返回相关度列表；显式`videoShareTool`发送一个卡片，不能把它描述为下载视频。
+公开入口`shiloh-agent/bilibili-quality`导出高清提供器、授权服务、配置校验器及中立合同；`shiloh-agent/qq`导出原请求者授权通知端口。`createAgentBilibiliSearchAttachmentProvider`提供匿名QN16、完整内容、最多两段且每段30MiB的能力，现由可选`videoDownloadTool`接入普通群文字与仿真真人工具；接线、权限及验证见上节。`searchVideoTool`仍只返回相关度列表；显式`videoShareTool`发送一个卡片，不能把它描述为下载视频。
 
 该功能的阶段验证见[历史记录](agent-bindings-history.md#bilibili-quality-verification)；当前交付和待验收范围见[项目当前状态](../project-status.md)。
 
@@ -928,10 +928,10 @@ mediaRelay:
 
 团录已接入独立Core的durable inbox、录制/控制工作流及独立CLI生命周期。旧DiceManager与新Core生成器共用`renderLogText`、`renderLogHtml`和`resolveLogForExport`：TXT/HTML字节、骰点着色、HTML转义、当前/倒序历史编号/精确团名优先级保留。共享纯函数不导入骰子engine、插件、平台对象或文件系统；旧方法是薄委托，旧裸群号数据与旧上传回退路径不自动迁移。
 
-`bl-chat-agent/group-logs`公开`createAgentGroupLogRenderer`、共享纯函数及`validateAgentGroupLogArtifact`。可信宿主提供已获授权的结构化标题/起止时间和有序行（at/name/userId/content/type），生成器只返回`AgentGroupLogArtifact {name,mime,base64}`。默认8MiB，可显式配置1至100MiB的整数字节上限；输入和转义后的完整UTF8文件均计预算，超限整体失败，不截断为伪完整文件。闭合普通数据、规范Unicode/UTF8、控制字符与已知秘密检查覆盖单字段、跨行拼接及编码回显；固定HTML模板无脚本和外部资源。工厂不决定资料可见性、管理员身份、原消息真实性或留存策略，这些仍由调用方工作流承担。
+`shiloh-agent/group-logs`公开`createAgentGroupLogRenderer`、共享纯函数及`validateAgentGroupLogArtifact`。可信宿主提供已获授权的结构化标题/起止时间和有序行（at/name/userId/content/type），生成器只返回`AgentGroupLogArtifact {name,mime,base64}`。默认8MiB，可显式配置1至100MiB的整数字节上限；输入和转义后的完整UTF8文件均计预算，超限整体失败，不截断为伪完整文件。闭合普通数据、规范Unicode/UTF8、控制字符与已知秘密检查覆盖单字段、跨行拼接及编码回显；固定HTML模板无脚本和外部资源。工厂不决定资料可见性、管理员身份、原消息真实性或留存策略，这些仍由调用方工作流承担。
 
 ```ts
-import { createAgentGroupLogRenderer } from 'bl-chat-agent/group-logs'
+import { createAgentGroupLogRenderer } from 'shiloh-agent/group-logs'
 const render = createAgentGroupLogRenderer({ maxBytes: 8 * 1024 * 1024, secrets: hostSecrets })
 const log = render({ title: '本次团录', startedAt: '2026-11-16T12:00:00Z' },
   [{ at: '2026-11-16T12:01:00Z', name: '调查员', userId: 'player', content: '完整正文' }], 'html')
@@ -973,7 +973,7 @@ QQ每次从固定在线连接重读当前群原消息，核对账号、群、消
 
 视频、分析及派生回答属于本轮临时资料，不写持久模型历史、人物记忆、群学习、情节、目标、作品或工具正文回执；入站只保留有界数量及可信引用元数据。后续模型调用、兼容重试和回复前重新核验原视频指纹、来源、撤回、隐私、绑定和定义；复核仅查证据，不再下载媒体。真实纯视频消息可保留元数据，无定向请求不借用真人工具权限。正常结果仍为`{analysis}`并由主模型按既有路径回复。
 
-外部宿主可从`bl-chat-agent/video-analysis`导入`createAgentVideoAnalysisTool`及配置/验证函数，主入口导出`AgentVideoInput`、`AgentMessageVideo`和`MessageVideoReadOptions`；自定义适配器实现`readMessageVideo`并遵守Core提供的来源、取消与inspectOnly合同。工程与真实QQ/服务/模型验收范围见[项目当前状态](../project-status.md)。
+外部宿主可从`shiloh-agent/video-analysis`导入`createAgentVideoAnalysisTool`及配置/验证函数，主入口导出`AgentVideoInput`、`AgentMessageVideo`和`MessageVideoReadOptions`；自定义适配器实现`readMessageVideo`并遵守Core提供的来源、取消与inspectOnly合同。工程与真实QQ/服务/模型验收范围见[项目当前状态](../project-status.md)。
 
 ### Core磁链下载、完整清单与请求者ZIP
 
@@ -1007,7 +1007,7 @@ Core先持久领取再确认消费入站，最多8个活跃任务、全局下载
 
 ### 接续现有 QQ 插件的会话状态
 
-独立包的启动入口也提供按会话迁移。将 `BL_AGENT_REDIS_URL` 指向现有插件使用的同一个 Redis 数据库，独立宿主从该数据库下的 `bl-agent:<instance>:` 分区读取。来源与目标须显式绑定同一个 QQ 账号、会话、连接 ID、角色和人设。目标绑定从独立配置库读取。
+独立包的启动入口也提供按会话迁移。将 `SHILOH_AGENT_REDIS_URL` 指向现有插件使用的同一个 Redis 数据库，独立宿主从该数据库下的 `shiloh-agent:<instance>:` 分区读取。来源与目标须显式绑定同一个 QQ 账号、会话、连接 ID、角色和人设。目标绑定从独立配置库读取。
 
 停止会处理所选会话及提醒和承诺账本的源 QQ 插件进程、控制台写入及目标宿主后，先预览。预览读取配置、Redis 和本地用量账本。
 
@@ -1100,7 +1100,7 @@ personalSocial:
 
 控制台「AI 模型 → 开发」显示编程工作器和自建工具实际使用的模型。可以沿用主对话的 API 地址和凭据环境变量名，填写独立的模型名称。也可以填写另一服务的 API 地址和服务器已配置的凭据环境变量名。保存后重启生效。可以测试已加载的渠道，也可以在沿用当前地址和凭据时测试草稿模型。取消独立配置时改用主对话。配置文件中该分组为可选的 `developmentModel`，接受 `baseUrl`、`name` 和 `apiKeyEnv`。
 
-生产编程工作器使用宿主变量 `BL_AGENT_CODING_SOURCES` 指定快照根。执行 `npm run agent:pack -- --with-coding-source` 会生成同提交的独立发布包和 `.coding-source.tar.gz`。把源码归档解至根目录下的完整提交号目录，在其中安装锁定依赖并将完整提交号写入 `source-commit`，再切换运行版本。宿主按已加载构建的清单选择对应目录，候选文件在 `coding-candidates` 记录基础提交。单独配置 `BL_AGENT_CODING_SOURCE` 的自管安装仍可运行。整包更新由宿主发布流程执行。
+生产编程工作器使用宿主变量 `SHILOH_AGENT_CODING_SOURCES` 指定快照根。执行 `npm run agent:pack -- --with-coding-source` 会生成同提交的独立发布包和 `.coding-source.tar.gz`。把源码归档解至根目录下的完整提交号目录，在其中安装锁定依赖并将完整提交号写入 `source-commit`，再切换运行版本。宿主按已加载构建的清单选择对应目录，候选文件在 `coding-candidates` 记录基础提交。单独配置 `SHILOH_AGENT_CODING_SOURCE` 的自管安装仍可运行。整包更新由宿主发布流程执行。
 
 ### 启用好友私聊
 
@@ -1202,29 +1202,29 @@ node scripts/start-agent.mjs --config /path/to/agent-config.sqlite --recover-con
 
 Core 校验入站消息的账号、发言者命名空间和绑定，附带引文只保留待核对的消息 ID。发送封装携带当前会话的绑定，适配器须在实际投递前调用 `isCurrent`。会话撤回会撤销尚在等待投递的回复许可。有效平台消息 ID 才能确认送达，连接确认前发生异常或收到不完整回执时使用未知结果。频道和话题可由适配器提供自己的成员 ID，QQ 群的点名参数继续校验 QQ 号。
 
-安装独立包后，宿主代码可从 `bl-chat-agent` 导入 `createAgentRuntime`、`createAgentBindingDirectory` 和平台端口的 TypeScript 声明，从 `bl-chat-agent/qq` 导入 `createOneBotConnection`。Core 由宿主注入存储和模型接口，QQ 适配器接收账号、连接地址和鉴权配置。
+安装独立包后，宿主代码可从 `shiloh-agent` 导入 `createAgentRuntime`、`createAgentBindingDirectory` 和平台端口的 TypeScript 声明，从 `shiloh-agent/qq` 导入 `createOneBotConnection`。Core 由宿主注入存储和模型接口，QQ 适配器接收账号、连接地址和鉴权配置。
 
 自定义模型端口的签名为 `YTapi(request, config, signal?, isCurrent?, ensureCurrent?)`。宿主必须在每一次实际提供方请求前等待 `ensureCurrent?.()`，包括参数兼容重试、工具规划器或文字渠道的降级；随后再次检查取消信号和同步 `isCurrent?.()`。异步复核拒绝后停止整个调用，不继续尝试其他后端。此复核会重新检查持久来源、隐私和当前平台访问权限；只在最初调用时检查不足以授权重试。`reviewCharacter`、`reflectCharacter` 和 `judgeSocialPermission` 同样接收第五个异步复核参数。独立 QQ 宿主和旧插件仿真已接通这些检查。
 
-`createAgentRuntime` 接受可选的 `toolRegistry`，类型 `AgentToolRegistry` 从 `bl-chat-agent` 导出。工具接收当前绑定、执行主体、取消信号和复核方法，不接收原生 QQ 事件。实现须在每次外部请求或副作用前检查 `isCurrent()` 并等待 `ensureCurrent?.()`，同时遵守取消信号；Core 始终提供异步复核，完成后上下文立即失效。宿主可从 `bl-chat-agent/web` 导入 `createAgentWebTools`，按搜索和网页配置构建内置工具注册表；内置工具沿用普通工具策略，自定义注册项仍须显式放通且只允许真实用户触发。此注册表接入群仿真；普通文字群/好友私聊仅接入显式会话名单、实际注册表及原工具策略共同允许的通用子集，来源端口与群专有能力继续分别授权。
+`createAgentRuntime` 接受可选的 `toolRegistry`，类型 `AgentToolRegistry` 从 `shiloh-agent` 导出。工具接收当前绑定、执行主体、取消信号和复核方法，不接收原生 QQ 事件。实现须在每次外部请求或副作用前检查 `isCurrent()` 并等待 `ensureCurrent?.()`，同时遵守取消信号；Core 始终提供异步复核，完成后上下文立即失效。宿主可从 `shiloh-agent/web` 导入 `createAgentWebTools`，按搜索和网页配置构建内置工具注册表；内置工具沿用普通工具策略，自定义注册项仍须显式放通且只允许真实用户触发。此注册表接入群仿真；普通文字群/好友私聊仅接入显式会话名单、实际注册表及原工具策略共同允许的通用子集，来源端口与群专有能力继续分别授权。
 
 Core 执行工具前校验模型提交的有界 JSON 对象。宿主注册工具沿用每次调用 16,000 个序列化字符的上限。`parameters` 是工具的 JSON Schema，建议用 `required`、`additionalProperties` 和嵌套规则描述输入。对模型协议必须简化 Schema 的提供方可另设 `inputSchema` 作为执行定义，MCP 使用发现时的原始版本。调用中的 JSON、参数类型或约束出错会在进入工具和登记动作尝试之前被拒绝。群文字与私聊仍沿用各自已有的工具名单。延期动作还须通过定义版本、原请求和延期委托的复核。 独立宿主在一次同步授权中复用配置快照，跨异步步骤使用各执行路径的实时复核。
 
 `AgentTool.effect` 可以声明动作所需的 `actor`、`conversation`、`required`、`optional` 和 `metadata`。声明函数根据已校验参数和会话类型选择权限，不执行外部请求。例如 `excelWorkbookTool` 列出群文件时需要 `listFiles`，读取工作簿时需要 `readFile`。缺少必要端口或不满足主体要求时，工具实现不会运行。读取上传文件、历史等临时资料应声明 `dataPolicy: 'ephemeral'`，按现有来源权限提供读取端口并阻止资料进入持久记录。已接入的可信宿主扩展可以继续使用省略 `effect` 的旧接口，新实现应声明实际所需权限。
 
-`bl-chat-agent/images` 导出 `createAgentImageTools`、`AgentImageBackend` 和 `AgentImageToolsOptions`。可将其 `builtIn` 与其他工具注册表合并注入 Core。`AgentToolContext.readImages(sourceSeq)` 只读取当前回合可见的已核验附图，`sendImage({mime, base64})` 只向绑定会话提交受配额和回执约束的图片；两者为可选端口，工具完成后不能继续调用。`AgentTool.timeoutMs` 可声明 1–240000 毫秒，缺省仍为 45000 毫秒。
+`shiloh-agent/images` 导出 `createAgentImageTools`、`AgentImageBackend` 和 `AgentImageToolsOptions`。可将其 `builtIn` 与其他工具注册表合并注入 Core。`AgentToolContext.readImages(sourceSeq)` 只读取当前回合可见的已核验附图，`sendImage({mime, base64})` 只向绑定会话提交受配额和回执约束的图片；两者为可选端口，工具完成后不能继续调用。`AgentTool.timeoutMs` 可声明 1–240000 毫秒，缺省仍为 45000 毫秒。
 
-`bl-chat-agent/rendering` 导出 `createAgentRenderingTools`、`AgentRenderingConfig`、`AgentRenderingToolsOptions`、`AgentRenderingContext` 及两个输入类型；`/text-images` 与 `/mindmaps` 分别导出 `createAgentTextImageRenderer` 和 `createAgentMindMapRenderer`。工具通过宿主注入的 `renderTextImage`/`renderMindMap` 获取 `{mime,base64}`，渲染器只接收文字、固定布局参数和当前性检查，不接收平台事件、目标地址、任意路径或模型凭据。自定义宿主须提供 `allowsText` 执行其出站文字规则，`secrets` 提供已知宿主凭据，并将 `builtIn` 合并注入 Core；自定义渲染实现必须在截图/栅格化前调用传入的 `context.assertText(visibleText)`，检查实际解析后的文字，不能仅查Markdown原文。渲染器本身不负责发送。独立QQ启动层已装配这些端口和检查。
+`shiloh-agent/rendering` 导出 `createAgentRenderingTools`、`AgentRenderingConfig`、`AgentRenderingToolsOptions`、`AgentRenderingContext` 及两个输入类型；`/text-images` 与 `/mindmaps` 分别导出 `createAgentTextImageRenderer` 和 `createAgentMindMapRenderer`。工具通过宿主注入的 `renderTextImage`/`renderMindMap` 获取 `{mime,base64}`，渲染器只接收文字、固定布局参数和当前性检查，不接收平台事件、目标地址、任意路径或模型凭据。自定义宿主须提供 `allowsText` 执行其出站文字规则，`secrets` 提供已知宿主凭据，并将 `builtIn` 合并注入 Core；自定义渲染实现必须在截图/栅格化前调用传入的 `context.assertText(visibleText)`，检查实际解析后的文字，不能仅查Markdown原文。渲染器本身不负责发送。独立QQ启动层已装配这些端口和检查。
 
-`bl-chat-agent/mcp` 导出 `openAgentMcpTools`、`AgentMcpServerConfig`、`AgentMcpToolsOptions` 和 `AgentMcpTools`。打开后将 `handle.registry` 注入 Core，结束时等待 `handle.close()`。混合其他注册表时，用 `get custom() { return handle.registry.custom ?? [] }` 保留动态工具列表，不把初次数组展开为永久快照。可传入宿主 `signal`、`isCurrent` 和已知 `secrets`；公共 API 中的 `headers`/`env` 是宿主已解析的值，不接受模型改写。
+`shiloh-agent/mcp` 导出 `openAgentMcpTools`、`AgentMcpServerConfig`、`AgentMcpToolsOptions` 和 `AgentMcpTools`。打开后将 `handle.registry` 注入 Core，结束时等待 `handle.close()`。混合其他注册表时，用 `get custom() { return handle.registry.custom ?? [] }` 保留动态工具列表，不把初次数组展开为永久快照。可传入宿主 `signal`、`isCurrent` 和已知 `secrets`；公共 API 中的 `headers`/`env` 是宿主已解析的值，不接受模型改写。
 
-`bl-chat-agent/repositories` 导出 `createAgentRepositoryTools`、`AgentGithubOptions` 与 `AgentRepositoryToolsOptions`。传入 `{ github: { enabled: true, token? }, secrets? }` 创建工具注册表；`token` 是宿主已解析的值。将 `builtIn` 合并注入 Core，省略 `github` 时无工具。自定义宿主的测试传输可注入 `fetchImpl`，须遵守取消与固定 API 请求契约，不从模型读取端点或凭据。
+`shiloh-agent/repositories` 导出 `createAgentRepositoryTools`、`AgentGithubOptions` 与 `AgentRepositoryToolsOptions`。传入 `{ github: { enabled: true, token? }, secrets? }` 创建工具注册表；`token` 是宿主已解析的值。将 `builtIn` 合并注入 Core，省略 `github` 时无工具。自定义宿主的测试传输可注入 `fetchImpl`，须遵守取消与固定 API 请求契约，不从模型读取端点或凭据。
 
-`bl-chat-agent/modrinth` 导出 `createAgentModrinthTools`、`AgentModrinthOptions` 与 `AgentModrinthToolsOptions`；将其 `builtIn` 合并注入 Core。`renderCard` 可注入中立渲染端口；`bl-chat-agent/modrinth-cards` 导出 `createAgentModrinthCardRenderer` 与 `buildAgentModrinthCardHtml`，独立宿主默认装配其离线渲染。`MessageActionPort.sendBundle`、`SendMessageBundleAction`、`MessageBundleItem` 和 `MessageBundlePart` 从主入口导出；工具的可选 `sendBundle(items)` 固定当前目标，完成后权限失效。
+`shiloh-agent/modrinth` 导出 `createAgentModrinthTools`、`AgentModrinthOptions` 与 `AgentModrinthToolsOptions`；将其 `builtIn` 合并注入 Core。`renderCard` 可注入中立渲染端口；`shiloh-agent/modrinth-cards` 导出 `createAgentModrinthCardRenderer` 与 `buildAgentModrinthCardHtml`，独立宿主默认装配其离线渲染。`MessageActionPort.sendBundle`、`SendMessageBundleAction`、`MessageBundleItem` 和 `MessageBundlePart` 从主入口导出；工具的可选 `sendBundle(items)` 固定当前目标，完成后权限失效。
 
 `MessageImageReadOptions` 可携带 `signal`，平台适配器应将它传至消息查询和图片下载。独立 QQ 入口将工具或视觉回合的取消贯穿 `get_msg`、来源授权等待、DNS 及 HTTPS 响应体；Base64 和 URL 附图均不会因授权挂起而阻塞取消。OneBot 同时每 25 毫秒复核调用方当前性，连接变化或绑定失效会中止下载。五秒读取总期限继续保留，完成时清理监听和轮询；中止后不再读取下一张或使用迟到结果。原生 DNS 和已经开始的底层权限查询不承诺撤销，但迟到结果不能继续下载。
 
-宿主可从 `bl-chat-agent/memory` 导入 `createAgentPersonExtractor`，传入 `{ baseUrl, name, apiKey, secrets }` 创建 `personProfileExtract` 端口并注入 Core。`secrets` 可提供其他已知宿主凭据，阻止其进入提取输入和返回内容。Core 为调用提供真实目标、绑定、取消信号、异步权限复核及用量记录方法；提取器不决定事实的存储身份或来源。宿主自行实现该端口时，也须遵守这些取消和复核要求。
+宿主可从 `shiloh-agent/memory` 导入 `createAgentPersonExtractor`，传入 `{ baseUrl, name, apiKey, secrets }` 创建 `personProfileExtract` 端口并注入 Core。`secrets` 可提供其他已知宿主凭据，阻止其进入提取输入和返回内容。Core 为调用提供真实目标、绑定、取消信号、异步权限复核及用量记录方法；提取器不决定事实的存储身份或来源。宿主自行实现该端口时，也须遵守这些取消和复核要求。
 
 同一 `/memory` 入口还导出 `createAgentConversationSummary`，接受同样的后端与秘密过滤配置，构建 `summarizeConversation` 端口。`ConversationSummaryModel`、`ConversationSummaryInput`、`MidtermMemoryConfig` 和 `EpisodicMemoryConfig` 从主入口导出，外部宿主可配置或替换摘要实现，并须遵守 Core 提供的取消、异步复核及用量记录协议。
 
@@ -1234,6 +1234,6 @@ Core 执行工具前校验模型提交的有界 JSON 对象。宿主注册工具
 
 通知在原群逐个真实 @，最多20人，一条消息算一次配额。管理员集合默认排除机器人与群主；仅本条原话明确要求且模型设置 `includeOwner` 时包含群主，排除对象不唯一则不发送。工具的 `request` 是宿主固定的本条消息、正文、点名与核验引用作者；普通工具不借用旧请求或截断原话。自定义工具可通过可选 `readMember(userId)`、`listMembers()` 与 `sendMessage({text, mentionUserIds})` 使用同一群边界，仍须自己遵守工具权限和请求范围。发送端口复用原队列、净化、去重、配额、取消和未知回执冻结，结束后端口失效；`AgentToolMessage` 和 `AgentToolRequest` 从主入口导出。移除成员端口或在 `simulation.toolPolicy.denyTools` 禁用工具可关闭该能力。
 
-`bl-chat-agent/redis` 导出 `openAgentRedis`，返回可直接注入 Core 的 `storage`、执行租约检查 `isCurrent` 和退出时调用的 `close`。发布包的 `npm-shrinkwrap.json` 随 `npm pack` 保留，可将打包文件安装到其他项目；也可以继续复制发布目录后使用 `npm ci`。
+`shiloh-agent/redis` 导出 `openAgentRedis`，返回可直接注入 Core 的 `storage`、执行租约检查 `isCurrent` 和退出时调用的 `close`。发布包的 `npm-shrinkwrap.json` 随 `npm pack` 保留，可将打包文件安装到其他项目；也可以继续复制发布目录后使用 `npm ci`。
 
 CI 在独立包安装后运行 `tests/agentPackageConsumer.test.js`：重新生成 npm 打包文件，在仓库外的临时项目按发布锁离线安装，严格编译只使用公共导出的 TypeScript 宿主，以测试 Redis 和合成平台消息完成一次确认投递，并检查篡改产物会阻止 CLI 启动。这是包安装和接口集成验证，真实 QQ 与模型联调仍须另行验收。

@@ -320,15 +320,15 @@ export async function main(argv: string[], options?: { readonly restartOnConfigS
   }
   if (sourceBindings !== undefined || sourceConfig !== undefined || sourceDataDir !== undefined ||
       moveAgentCommitments || moveCharacterState || moveGroupTeaching || moveMessageArchive || sourceArchiveDir !== undefined || deferredRemindersPath !== undefined || connection !== undefined || group !== undefined || friend !== undefined || apply) throw new Error('迁移参数需要 --migrate-qq-state')
-  const webhookSetting = process.env.BL_AGENT_ALERT_WEBHOOK_URL?.trim()
-  const qqAlertConnection = process.env.BL_AGENT_ALERT_QQ_OWNER_CONNECTION?.trim()
+  const webhookSetting = process.env.SHILOH_AGENT_ALERT_WEBHOOK_URL?.trim()
+  const qqAlertConnection = process.env.SHILOH_AGENT_ALERT_QQ_OWNER_CONNECTION?.trim()
   if (webhookSetting && qqAlertConnection) {
     logger.error('[AgentAlerts] configure_one_destination')
     throw new Error('运行告警须选择 QQ 主人或 Webhook')
   }
   let webhookUrl: URL | undefined
   try { if (webhookSetting) webhookUrl = parseAgentAlertWebhookUrl(webhookSetting) }
-  catch (error) { logger.error('[AgentAlerts] invalid_webhook_url (BL_AGENT_ALERT_WEBHOOK_URL)'); throw error }
+  catch (error) { logger.error('[AgentAlerts] invalid_webhook_url (SHILOH_AGENT_ALERT_WEBHOOK_URL)'); throw error }
   let allowsAlertLabel: ((label: string) => boolean) | undefined
   let alerts = webhookUrl && !values.check ? createAgentAlertWebhook({ url: webhookUrl, logger,
     allowsLabel: label => allowsAlertLabel?.(label) !== false }) : undefined
@@ -345,7 +345,7 @@ export async function main(argv: string[], options?: { readonly restartOnConfigS
   try {
     if (qqAlertConnection) qqAlertOwner = resolveStandaloneQqAlertOwner(qqAlertConnection, config.connections.map(({ connection }) => connection), config.bilibiliQuality.masters)
   } catch (error) {
-    logger.error('[AgentAlerts] invalid_qq_owner (BL_AGENT_ALERT_QQ_OWNER_CONNECTION)')
+    logger.error('[AgentAlerts] invalid_qq_owner (SHILOH_AGENT_ALERT_QQ_OWNER_CONNECTION)')
     throw error
   }
   if (values.check) {
@@ -379,7 +379,7 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
   setAlertLabelCheck(check: (label: string) => boolean): void
 }): Promise<{ revision: string; sessions: unknown } | undefined> {
   const { qqAlertOwner, qqAlertConnection, reloading } = options
-  const managedRestart = process.env.BL_AGENT_MANAGED_RESTART === '1' && !!process.env.INVOCATION_ID
+  const managedRestart = process.env.SHILOH_AGENT_MANAGED_RESTART === '1' && !!process.env.INVOCATION_ID
   let alerts = options.alerts, allowsAlertLabel: ((label: string) => boolean) | undefined
   let restartRevision: string | undefined, shutdownRequested = false, ready = !options.reloading
   let restartSessions: unknown
@@ -938,8 +938,8 @@ return 1`
       diceScriptRunner ? { scriptRunner: diceScriptRunner } : {})
     // Console execution retires on any change to the loaded configuration and binding read set.
     const managementBindings = createAgentManagementBindings(config.console.enabled ? config.loadedBindings : config.listBindings)
-    const sourceRoot = process.env.BL_AGENT_CODING_SOURCES
-    const legacySource = process.env.BL_AGENT_CODING_SOURCE
+    const sourceRoot = process.env.SHILOH_AGENT_CODING_SOURCES
+    const legacySource = process.env.SHILOH_AGENT_CODING_SOURCE
     const codingSnapshot = sourceRoot
       ? await resolveStandaloneAgentCodingSnapshot(sourceRoot, new URL('../manifest.json', import.meta.url)).catch(error => {
         diagnostics.emit({ stage: 'host', operation: 'coding_snapshot', outcome: 'failed', code: 'coding_snapshot_unavailable', error })
@@ -1205,9 +1205,9 @@ return 1`
       const accountsService = AGENT_CONSOLE_SERVICES.find(service => service.operation === 'accounts.read')!
       const qqLogin = createStandaloneAgentConsoleQqLogin({ configs: config.console.qqLogin, adapters, env: process.env })
       const accounts = createStandaloneAgentConsoleAccounts({ configs: config.console.qqLogin, dataDir: config.dataDir,
-        enabled: process.env.BL_AGENT_DOCKER_ACCOUNTS === '1',
-        ...(process.env.BL_AGENT_NAPCAT_IMAGE ? { image: process.env.BL_AGENT_NAPCAT_IMAGE } : {}),
-        ...(process.env.BL_AGENT_MANAGED_QQ_TOKEN ? { token: process.env.BL_AGENT_MANAGED_QQ_TOKEN } : {}) })
+        enabled: process.env.SHILOH_AGENT_DOCKER_ACCOUNTS === '1',
+        ...(process.env.SHILOH_AGENT_NAPCAT_IMAGE ? { image: process.env.SHILOH_AGENT_NAPCAT_IMAGE } : {}),
+        ...(process.env.SHILOH_AGENT_MANAGED_QQ_TOKEN ? { token: process.env.SHILOH_AGENT_MANAGED_QQ_TOKEN } : {}) })
       const installed = createStandaloneAgentConsoleServices({ bindings, auth: consoleAuth, runtime, ledger, ...management, ...(forgetting ? { forgetting } : {}),
         config: persistence.config, groupAdmin: persistence.groupAdmin, ...(host.groupControl ? { liveGroupAdmin: host.groupControl } : {}),
         ...(host.styleLearning ? { liveStyle: host.styleLearning } : {}),

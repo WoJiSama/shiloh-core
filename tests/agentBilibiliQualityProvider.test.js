@@ -8,8 +8,8 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
-const ts = process.env.BL_CHAT_AGENT_SOURCE_TEST === '1' ? (await import('typescript')).default : undefined
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
+const ts = process.env.SHILOH_AGENT_SOURCE_TEST === '1' ? (await import('typescript')).default : undefined
 const sourceModules = new Set(['agentBilibiliQualityProvider', 'agentBilibiliRelayProvider', 'agentBilibiliRelayHttp', 'agentBilibiliRelayThumbnail']), urls = new Map()
 async function moduleUrl(name) {
   const compiledUrl = pathToFileURL(path.join(release, 'dist/backend/modules/media/infrastructure', name + '.js')).href

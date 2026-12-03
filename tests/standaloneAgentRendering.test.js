@@ -14,12 +14,12 @@ import { WebSocketServer } from 'ws'
 import puppeteer from 'puppeteer'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const entry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+const entry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
 const redisAvailable = spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status === 0
-const chromium = [process.env.BL_AGENT_TEST_CHROMIUM, process.env.PUPPETEER_EXECUTABLE_PATH, puppeteer.executablePath(),
+const chromium = [process.env.SHILOH_AGENT_TEST_CHROMIUM, process.env.PUPPETEER_EXECUTABLE_PATH, puppeteer.executablePath(),
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome']
   .find(value => value && existsSync(value))
-const browserTest = { skip: !redisAvailable ? 'Redis unavailable' : !chromium ? 'Chromium unavailable; set BL_AGENT_TEST_CHROMIUM' : false, timeout: 60_000 }
+const browserTest = { skip: !redisAvailable ? 'Redis unavailable' : !chromium ? 'Chromium unavailable; set SHILOH_AGENT_TEST_CHROMIUM' : false, timeout: 60_000 }
 const botId = 19000131, userId = 330139, groups = [311301, 311302], unboundGroup = 311399
 const mainKey = 'rendering-fixture-main-private-key'
 const auxiliaryKey = 'rendering-fixture-mindmap-private-key'
@@ -167,7 +167,7 @@ async function fixture(t, { kind, receipt = 'sent', twoTargets = false }) {
       personProfile: { enabled: false }, turn: { minSendGapMs: 0 } },
   }))
   child = spawn(process.execPath, [entry, '--config', configFile], { cwd: directory, env: { ...process.env,
-    BL_AGENT_REDIS_URL: `unix://${socketPath}`, PUPPETEER_EXECUTABLE_PATH: chromium,
+    SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, PUPPETEER_EXECUTABLE_PATH: chromium,
     TEST_RENDERING_MAIN_KEY: mainKey, TEST_RENDERING_AUXILIARY_KEY: auxiliaryKey, TEST_RENDERING_ONEBOT_TOKEN: oneBotToken },
   })
   childExit = once(child, 'exit')
@@ -180,7 +180,7 @@ async function fixture(t, { kind, receipt = 'sent', twoTargets = false }) {
     group_id: id, user_id: userId, message_id: messageId, time: Math.floor(Date.now() / 1000), sender: { user_id: userId, nickname: 'PRIVATE-RENDERING-USER' },
     message: [{ type: 'at', data: { qq: String(botId) } }, { type: 'text', data: { text: `${marker}：请使用渲染工具完成本轮请求。本群线索 PRIVATE-GROUP-ONLY 不交给导图模型。` } }],
   }))
-  const prefix = `bl-agent:${instance}:`
+  const prefix = `shiloh-agent:${instance}:`
   const settled = async () => (await reader.keys(`${prefix}shiloh:sim:busy:*`)).length === 0
   // An incoming message in an unbound target cannot acquire either a model or a renderer.
   send(unboundGroup, 'UNBOUND-RENDER-TARGET', 91300)
@@ -208,9 +208,9 @@ async function fixture(t, { kind, receipt = 'sent', twoTargets = false }) {
     else { assert.ok(image.width >= 640 && image.width <= 4096); assert.ok(image.height >= 320 && image.height <= 8192) }
   }
   if (twoTargets) assert.notDeepEqual(images[0].bytes, images[1].bytes, 'each target renders its own requested document')
-  if (process.env.BL_AGENT_RENDERING_PROOF_DIR) {
-    await mkdir(process.env.BL_AGENT_RENDERING_PROOF_DIR, { recursive: true })
-    for (const [index, image] of images.entries()) await writeFile(path.join(process.env.BL_AGENT_RENDERING_PROOF_DIR, `${instance}-${index ? 'B' : 'A'}.png`), image.bytes)
+  if (process.env.SHILOH_AGENT_RENDERING_PROOF_DIR) {
+    await mkdir(process.env.SHILOH_AGENT_RENDERING_PROOF_DIR, { recursive: true })
+    for (const [index, image] of images.entries()) await writeFile(path.join(process.env.SHILOH_AGENT_RENDERING_PROOF_DIR, `${instance}-${index ? 'B' : 'A'}.png`), image.bytes)
   }
   const toolResults = mainRequests.flatMap(item => item.body.messages.filter(row => row.role === 'tool' && row.name === toolName))
   assert.ok(toolResults.length > 0, 'the model consumes the actual host rendering tool result')

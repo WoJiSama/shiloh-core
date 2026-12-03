@@ -1,11 +1,11 @@
 import { posix } from 'node:path'
 import { parseArgs } from 'node:util'
 
-const serviceName = 'bl-chat-server-ops'
+const serviceName = 'shiloh-server-ops'
 const unitName = `${serviceName}.service`
 const environmentFile = `/etc/${serviceName}.env`
 const defaultNodeBin = '/usr/bin/node'
-const defaultReleaseDir = '/opt/bl-chat-agent/current'
+const defaultReleaseDir = '/opt/shiloh-agent/current'
 
 const usage = `Usage
   node scripts/install-local-ops-node.mjs --url <wss://...> --device-id <id> --token-env <ENV_VAR> [options]

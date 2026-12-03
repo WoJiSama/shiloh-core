@@ -17,7 +17,7 @@ const account = { platform: 'qq', namespace: 'global', id: '123456001' }
 const modelKey = 'preflight-local-model-key'
 const qqToken = 'preflight-local-onebot-key'
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const agentEntry = path.join(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
+const agentEntry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
 const runNode = promisify(execFile)
 
 async function createOneBotServer(t) {
@@ -98,7 +98,7 @@ test('standalone preflight checks hosted bindings and QQ login without starting 
     personas: [{ id: 'unused', name: '未托管账号的人设' }],
   }))
   await writeFile(file, JSON.stringify(config))
-  const options = { env: { ...process.env, BL_AGENT_REDIS_URL: url, TEST_PREFLIGHT_MODEL_KEY: modelKey, TEST_PREFLIGHT_QQ_TOKEN: qqToken }, timeout: 9_000 }
+  const options = { env: { ...process.env, SHILOH_AGENT_REDIS_URL: url, TEST_PREFLIGHT_MODEL_KEY: modelKey, TEST_PREFLIGHT_QQ_TOKEN: qqToken }, timeout: 9_000 }
   const check = (...args) => runNode(process.execPath, [agentEntry, '--config', file, '--check', ...args], options)
   const lease = await reader.get(`${prefix}agent:host-lease`)
   assert.ok(lease)
@@ -122,7 +122,7 @@ test('standalone preflight checks hosted bindings and QQ login without starting 
 
   await assert.rejects(check('--migrate-qq-state'), { stderr: /须分别运行/u })
   await assert.rejects(runNode(process.execPath, [agentEntry, '--config', file, '--check'], {
-    ...options, env: { ...options.env, BL_AGENT_REDIS_URL: `unix://${path.join(directory, 'missing.sock')}` },
+    ...options, env: { ...options.env, SHILOH_AGENT_REDIS_URL: `unix://${path.join(directory, 'missing.sock')}` },
   }), { stderr: /独立宿主无法连接 Redis/u })
   bindings.agents[1].personaId = 'missing'
   await writeBindings()

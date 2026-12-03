@@ -12,7 +12,7 @@ import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
 import sharp from 'sharp'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.BL_CHAT_AGENT_RELEASE_DIR || repo)
+const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs'), preload = fileURLToPath(new URL('./helpers/mediaRelayPreload.mjs', import.meta.url))
 const botId = 19000931, userId = 330931, groupId = 319301, BV = 'BV1H7Gq6zEiC'
 const modelKey = 'media-cli-model-private-key', qqToken = 'media-cli-onebot-private-token', biliCookie = 'SESSDATA=MEDIA_CLI_PRIVATE_SESSION; bili_jct=MEDIA_CLI_PRIVATE_JCT'
@@ -57,7 +57,7 @@ for (const provider of ['bilibili', 'douyin']) test(`actual CLI relays ${provide
   const redisExit = once(redis, 'exit'), sockets = new WebSocketServer({ noServer: true })
   const requests = [], downloads = [], deliveries = [], resources = [], errors = []
   let child, exited, reader, websocket, log = '', modelRequests = 0
-  const now = Math.floor(Date.now() / 1000), instance = 'media-cli', prefix = `bl-agent:${instance}:`
+  const now = Math.floor(Date.now() / 1000), instance = 'media-cli', prefix = `shiloh-agent:${instance}:`
   const source = { post_type: 'message', message_type: 'group', self_id: botId, group_id: groupId, user_id: userId,
     sender: { user_id: userId, nickname: '媒体合成验收员' }, message_id: 93101, time: now,
     message: bili ? [{ type: 'json', data: { data: JSON.stringify({ app: 'com.tencent.miniapp_01', meta: { detail_1: {
@@ -173,7 +173,7 @@ for (const provider of ['bilibili', 'douyin']) test(`actual CLI relays ${provide
     connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: String(botId) }],
     bindings: [{ connectionId: 'main', kind: 'group', conversationId: String(groupId), agentId: 'daily' }] })
   await writeFile(configFile, configText); await writeFile(path.join(directory, 'agent-bindings.yaml'), bindingsText)
-  const env = { ...process.env, BL_AGENT_REDIS_URL: `unix://${socketPath}`, MEDIA_MODEL_KEY: modelKey, MEDIA_QQ_TOKEN: qqToken,
+  const env = { ...process.env, SHILOH_AGENT_REDIS_URL: `unix://${socketPath}`, MEDIA_MODEL_KEY: modelKey, MEDIA_QQ_TOKEN: qqToken,
     MEDIA_BILI_COOKIE: biliCookie, MEDIA_RELAY_AUDIT_URL: `http://127.0.0.1:${apiPort}/bili-audit` }
   const launch = check => {
     child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, entry, '--config', configFile, ...(check ? ['--check'] : [])], { cwd: directory, env })

@@ -58,10 +58,10 @@ jobs:
             printf '%s\n' "$agent_artifact"
             exit 1
           fi
-          agent_test_root=$(mktemp -d "$RUNNER_TEMP/bl-chat-agent.XXXXXX")
+          agent_test_root=$(mktemp -d "$RUNNER_TEMP/shiloh-agent.XXXXXX")
           cp -R "$agent_artifact/." "$agent_test_root/"
           npm ci --prefix "$agent_test_root" --omit=dev --ignore-scripts
-          BL_CHAT_AGENT_RELEASE_DIR="$agent_test_root" node --test \
+          SHILOH_AGENT_RELEASE_DIR="$agent_test_root" node --test \
             tests/standaloneQqAgent.test.js tests/standaloneConsistency.test.js tests/standaloneQqCheck.test.js \
             tests/agentMemoryPrivacy.test.js tests/agentCommitmentAccounts.test.js tests/agentPackageConsumer.test.js \
             tests/oneBotReverseConnection.test.js tests/standaloneAgentTools.test.js tests/standalonePersonExtraction.test.js \
@@ -83,20 +83,20 @@ jobs:
             tests/agentVideoInput.test.js tests/agentVideoAnalysis.test.js tests/qqMessageVideo.test.js tests/agentVideoSourceRuntime.test.js tests/standaloneAgentVideoAnalysisConfig.test.js tests/standaloneAgentVideoAnalysisCli.test.js \
             tests/agentMediaRelayRuntime.test.js tests/qqMediaShare.test.js tests/standaloneAgentMediaRelayConfig.test.js tests/standaloneAgentMediaRelay.test.js \
             tests/standaloneAgentMediaRelayCli.test.js tests/standaloneAgentDouyinRelayCli.test.js tests/standaloneAgentXiaohongshuRelayCli.test.js tests/standaloneAgentYoutubeRelayCli.test.js tests/standaloneAgentPixivRelayCli.test.js
-          BL_CHAT_AGENT_RELEASE_DIR="$agent_test_root" node --test --test-concurrency=1 \
+          SHILOH_AGENT_RELEASE_DIR="$agent_test_root" node --test --test-concurrency=1 \
             tests/agentGroupLogArtifact.test.js tests/agentGroupLogRenderer.test.js tests/qqGroupLogBridge.test.js tests/qqGroupLogDelivery.test.js
-          BL_CHAT_AGENT_RELEASE_DIR="$agent_test_root" node --test --test-concurrency=1 \
+          SHILOH_AGENT_RELEASE_DIR="$agent_test_root" node --test --test-concurrency=1 \
             tests/agentDiagnostics.test.js tests/agentOperationJournal.test.js tests/agentTextFailures.test.js \
             tests/agentWorkflowDiagnostics.test.js \
             tests/standaloneAgentDiagnosticsConfig.test.js tests/standaloneAgentDiagnosticsCli.test.js tests/standaloneAgentDiagnosticsStartup.test.js \
             tests/agentGroupLogCommand.test.js tests/agentGroupLogInbox.test.js tests/agentGroupLogStore.test.js tests/agentGroupLogWorkflow.test.js tests/agentGroupLogRuntime.test.js \
             tests/standaloneGroupLog.test.js tests/standaloneAgentGroupLogCli.test.js
-          BL_CHAT_AGENT_RELEASE_DIR="$agent_test_root" node --test --test-concurrency=1 \
+          SHILOH_AGENT_RELEASE_DIR="$agent_test_root" node --test --test-concurrency=1 \
             tests/agentBilibiliAuthService.test.js tests/agentBilibiliQualityProvider.test.js \
             tests/agentBilibiliQualityStore.test.js tests/agentBilibiliQualityWorkflow.test.js tests/qqBilibiliAuthDelivery.test.js \
             tests/standaloneAgentBilibiliQuality.test.js tests/standaloneAgentBilibiliQualityStartup.test.js \
             tests/agentBilibiliQualityRuntime.test.js tests/standaloneAgentBilibiliQualityCli.test.js
-          BL_CHAT_AGENT_RELEASE_DIR="$agent_test_root" node --test --test-concurrency=1 \
+          SHILOH_AGENT_RELEASE_DIR="$agent_test_root" node --test --test-concurrency=1 \
             tests/agentInteractions.test.js tests/agentInteractionTools.test.js tests/qqInteractionDelivery.test.js \
             tests/agentInteractionRuntime.test.js tests/agentSimulationInteractions.test.js tests/agentConversationSummary.test.js \
             tests/standaloneAgentInteractionsConfig.test.js tests/standaloneAgentInteractionsStartup.test.js tests/standaloneAgentInteractionsCli.test.js

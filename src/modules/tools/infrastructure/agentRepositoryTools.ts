@@ -126,7 +126,7 @@ export function createAgentRepositoryTools(options: AgentRepositoryToolsOptions 
           const url = base + suffix
           response = await abortableAgentWeb<Response>((options.fetchImpl ?? fetch)(url, {
             method: 'GET', redirect: 'error', signal,
-            headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'BL-Agent-Repositories/1.0',
+            headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'Shiloh-Agent-Repositories/1.0',
               ...(token ? { Authorization: `Bearer ${token}` } : {}) },
           }).then(result => {
             try { assertAgentWebCurrent(context, signal) }

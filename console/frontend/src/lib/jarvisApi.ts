@@ -57,7 +57,7 @@ interface QueryOptions {
 
 function consoleToken(): string {
   try {
-    return localStorage.getItem('bl-console-token') || ''
+    return localStorage.getItem('shiloh-console-token') || ''
   } catch {
     return ''
   }

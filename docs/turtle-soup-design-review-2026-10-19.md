@@ -17,11 +17,11 @@
 
 因此，当前具备的是“当次逻辑修复”和“下一次生成参考批评”，还不具备完整的“历史坏题回收再加工”。
 
-依据：[生成器](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupGenerator.ts:97)、[退役规则](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/domain/turtleSoup/turtleSoupRules.ts:143)、[被拒记录接口](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/platform/infrastructure/console/consoleServer.ts:1609)、[原样恢复入口](/Users/shiqi/IdeaProjects/bl-chat-plugin/console/frontend/src/pages/GamesPage.vue:139)。
+依据：[生成器](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupGenerator.ts:97)、[退役规则](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/domain/turtleSoup/turtleSoupRules.ts:143)、[被拒记录接口](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/platform/infrastructure/console/consoleServer.ts:1609)、[原样恢复入口](/Users/shiqi/IdeaProjects/shiloh-plugin/console/frontend/src/pages/GamesPage.vue:139)。
 
 **2. 本地样本揭示了哪些质量标准缺口**
 
-[本地题库快照](/Users/shiqi/IdeaProjects/bl-chat-plugin/.soup_batch_tmp/current.json) 文件时间为 2026-10-19 18:03:15（北京时间），有六题，五题 active、一题 retired，三题有评分。这不是当前线上状态；样本没有完整审核记录，不能据此证明当前新版三道审核放行了这些问题。
+[本地题库快照](/Users/shiqi/IdeaProjects/shiloh-plugin/.soup_batch_tmp/current.json) 文件时间为 2026-10-19 18:03:15（北京时间），有六题，五题 active、一题 retired，三题有评分。这不是当前线上状态；样本没有完整审核记录，不能据此证明当前新版三道审核放行了这些问题。
 
 | 样本 | 具体观察 | 应如何处理 |
 | --- | --- | --- |
@@ -42,7 +42,7 @@
 
 应让所有最终候选共用准入管线，并把每条审核绑定到内容版本或内容哈希。
 
-依据：[修复链路](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupGenerator.ts:141)、[入库](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupGenerator.ts:173)。
+依据：[修复链路](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupGenerator.ts:141)、[入库](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupGenerator.ts:173)。
 
 **3.2 连续修复会把稿件与漏洞错配。**
 
@@ -50,13 +50,13 @@
 
 每次合法修稿都应形成版本，后续审核和修复必须引用同一版本。修复输出格式错误时应单独处理，避免一次解析失败就中止剩余修复机会。
 
-依据：[候选更新和漏洞更新](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupGenerator.ts:137)。
+依据：[候选更新和漏洞更新](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupGenerator.ts:137)。
 
 **3.3 审核结果自身缺少一致性校验。**
 
 `{pass:true, holes:["存在矛盾"]}` 会被解析为通过，生成器只看 pass。通过结果应无阻断问题；字段缺失、相互矛盾属于审核响应异常，需要重新判定。
 
-依据：[逻辑审核解析](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/domain/turtleSoup/turtleSoupPrompts.ts:211)。
+依据：[逻辑审核解析](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/domain/turtleSoup/turtleSoupPrompts.ts:211)。
 
 **3.4 可修复问题能否被修，取决于在哪道审核被发现。**
 
@@ -64,7 +64,7 @@
 
 应由审核输出问题类别、严重度与可修复性，再统一决定补全、修稿、重出或淘汰。
 
-依据：[可玩性审核要求](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/domain/turtleSoup/turtleSoupPrompts.ts:55)、[失败处理](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupGenerator.ts:128)。
+依据：[可玩性审核要求](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/domain/turtleSoup/turtleSoupPrompts.ts:55)、[失败处理](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupGenerator.ts:128)。
 
 **3.5 主持与判胜会破坏玩家的推理依据。**
 
@@ -75,7 +75,7 @@
 
 应提供汤面与固定事实表，明确真、假、未知和无关的语义；判胜核对必需事实和矛盾。关键点使用稳定 ID，并区分核心因果与解释性细节。字面分数可以辅助判断，但不能绕过事实核验。
 
-依据：[主持输入](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupManager.ts:539)、[主持规则](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/domain/turtleSoup/turtleSoupPrompts.ts:120)、[直接判胜](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupManager.ts:293)、[覆盖校验](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupModelHost.ts:29)。主持实际误答频率没有真实模型验证；输入缺失、规则和判胜分支是已核实的代码事实。
+依据：[主持输入](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupManager.ts:539)、[主持规则](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/domain/turtleSoup/turtleSoupPrompts.ts:120)、[直接判胜](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupManager.ts:293)、[覆盖校验](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupModelHost.ts:29)。主持实际误答频率没有真实模型验证；输入缺失、规则和判胜分支是已核实的代码事实。
 
 **3.6 并发会丢题、丢评分，慢模型结果还能覆盖新局。**
 
@@ -85,7 +85,7 @@
 
 应优先建立可靠的更新事务、版本比较和局次标识。可选单一写入服务或 SQLite；完整更新必须串行/事务化，仅给文件替换加锁不够。异步结果只能落到原局次，过期结果应失效。
 
-依据：[Store 更新](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupStore.ts:53)、[文件写队列](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/infrastructure/gameFiles.ts:19)、[评分保存](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupManager.ts:451)、[重审保存](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/platform/infrastructure/console/consoleServer.ts:1606)、[问答返回落地](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupManager.ts:539)。
+依据：[Store 更新](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupStore.ts:53)、[文件写队列](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/infrastructure/gameFiles.ts:19)、[评分保存](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupManager.ts:451)、[重审保存](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/platform/infrastructure/console/consoleServer.ts:1606)、[问答返回落地](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupManager.ts:539)。
 
 **3.7 后台配置和运行时读取不一致。**
 
@@ -93,7 +93,7 @@
 
 管理端多个接口固定访问 data/turtle_soup，也没有统一使用可配置 baseDir。修复这些契约后，配置调优与后台观察才有可靠依据。
 
-依据：[表单字段](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/config/domain/schemas/shared/games.ts:6)、[配置适配器](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/adapters/config/schemaConfig.ts:163)、[运行读取](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/infrastructure/gameFiles.ts:39)、[控制台读取](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/platform/infrastructure/console/consoleServer.ts:1671)。
+依据：[表单字段](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/config/domain/schemas/shared/games.ts:6)、[配置适配器](/Users/shiqi/IdeaProjects/shiloh-plugin/src/adapters/config/schemaConfig.ts:163)、[运行读取](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/infrastructure/gameFiles.ts:39)、[控制台读取](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/platform/infrastructure/console/consoleServer.ts:1671)。
 
 **4. 坏汤与生成失败应该怎样再利用**
 
@@ -121,7 +121,7 @@
 
 库存目前把 active 未玩题和全部 pending 相加。复现“可玩鲜汤零、待审二、目标二”时补库停止，这是控制生成成本的取舍，需要分别显示可玩库存与待审积压，并安排审核处理。正常三选一又直接从全部候选随机抽取，绕过已有的鲜汤优先、最少游玩策略，应共用同一套候选排序。
 
-依据：[换汤](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupManager.ts:356)、[评分窗口](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupManager.ts:444)、[反馈选择](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupGenerator.ts:79)、[反馈提示](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/domain/turtleSoup/turtleSoupPrompts.ts:24)、[库存口径](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupGenerator.ts:40)、[三选一](/Users/shiqi/IdeaProjects/bl-chat-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupManager.ts:192)。
+依据：[换汤](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupManager.ts:356)、[评分窗口](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupManager.ts:444)、[反馈选择](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupGenerator.ts:79)、[反馈提示](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/domain/turtleSoup/turtleSoupPrompts.ts:24)、[库存口径](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupGenerator.ts:40)、[三选一](/Users/shiqi/IdeaProjects/shiloh-plugin/src/modules/games/infrastructure/turtleSoup/TurtleSoupManager.ts:192)。
 
 **6. 游戏设计上最值得调整的方向**
 

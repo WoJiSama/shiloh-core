@@ -1,6 +1,6 @@
 # 希洛统一认知系统施工方案：借鉴 Hindsight、Letta、ReMe
 
-日期：2026-11-17；工程进度更新：2026-11-18。适用项目：bl-chat-plugin 独立 Agent Core。
+日期：2026-11-17；工程进度更新：2026-11-18。适用项目：shiloh-plugin 独立 Agent Core。
 
 **交付状态：首版统一认知链路及记忆评估回放已实现，2026-11-20 归并主线；默认关闭，未部署、未导入生产历史、未运行实模对照评测。** 实际落地、验证及剩余工作见第 14 节。本文承接[自主角色总路线](../autonomous-character-design-roadmap-2026-11-09.md)及本次会话确认的产品要求。历史实现和验收记录仍以原文及其证据为准。
 
@@ -463,7 +463,7 @@ P0–P4 可在迁移以外准备；P5 依赖身份、完整会话地址、存储
 
 ### 14.1 实际落地
 
-首版开发基线为 `4a9b336d248158f78e1510e58885bff5a5a70f92`，原工作树 `/Users/shiqi/.codex/worktrees/unified-cognition/bl-chat-plugin`，分支 `codex/unified-cognition-20261118`。沿用 Core 实例的 `bl-agent:<instance>:` 前缀；其中新键为 `agent:cognition:v1:<agentId>`。没有连接生产、部署或导入真实用户历史。
+首版开发基线为 `4a9b336d248158f78e1510e58885bff5a5a70f92`，原工作树 `/Users/shiqi/.codex/worktrees/unified-cognition/shiloh-plugin`，分支 `codex/unified-cognition-20261118`。沿用 Core 实例的 `shiloh-agent:<instance>:` 前缀；其中新键为 `agent:cognition:v1:<agentId>`。没有连接生产、部署或导入真实用户历史。
 
 | 范围 | 已实现 | 本轮工程证据 |
 | --- | --- | --- |
@@ -523,7 +523,7 @@ node scripts/import-cognition.mjs --input /tmp/legacy-cognition.json --output /t
 
 ### 14.4 验证状态与下一步
 
-本轮采用无外部模型/平台请求的专项回归、真实临时 Redis、编译后的仿真运行时以及 TypeScript/分层边界检查。验证命令与证据如下，源测试通过 `BL_CHAT_AGENT_SOURCE_TEST=1` 明确读取当前 TypeScript 实现：
+本轮采用无外部模型/平台请求的专项回归、真实临时 Redis、编译后的仿真运行时以及 TypeScript/分层边界检查。验证命令与证据如下，源测试通过 `SHILOH_AGENT_SOURCE_TEST=1` 明确读取当前 TypeScript 实现：
 
 | 命令/范围 | 当前结果 |
 | --- | --- |
