@@ -4,13 +4,16 @@ import path from "node:path"
 const MIME:Record<string,string> = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
   ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg", ".webp": "image/webp", ".ico": "image/x-icon",
   ".woff": "font/woff", ".woff2": "font/woff2", ".map": "application/json; charset=utf-8"
 }
+const ROOT_PWA_FILES = new Set(["/manifest.webmanifest", "/sw.js"])
 
 export function serveFrontend(req:import("node:http").IncomingMessage, res:import("node:http").ServerResponse, pathname:string, distDirectory:string) {
-  if (pathname !== "/" && !pathname.startsWith("/assets/")) return false
+  const isRootPwa = ROOT_PWA_FILES.has(pathname)
+  if (pathname !== "/" && !isRootPwa && !pathname.startsWith("/assets/")) return false
   if (!["GET", "HEAD"].includes(req.method || "")) {
     res.writeHead(405, { allow: "GET, HEAD", "content-type": "text/plain; charset=utf-8" })
     res.end("method not allowed")
@@ -34,7 +37,7 @@ export function serveFrontend(req:import("node:http").IncomingMessage, res:impor
       "content-type": MIME[path.extname(realFile).toLowerCase()] || "application/octet-stream",
       "content-length": content.length,
       "x-content-type-options": "nosniff",
-      "cache-control": pathname === "/" ? "no-store" : "public, max-age=31536000, immutable"
+      "cache-control": pathname === "/" || isRootPwa ? "no-store" : "public, max-age=31536000, immutable"
     })
     res.end(req.method === "HEAD" ? undefined : content)
   } catch {

@@ -6,6 +6,7 @@ const frontend = path.join(root, 'console/frontend')
 async function sources() {
   return digestFiles(frontend, [
     ...await filesUnder(path.join(frontend, 'src')),
+    ...await filesUnder(path.join(frontend, 'public')),
     ...['index.html', 'package.json', 'package-lock.json', 'vite.config.ts', 'tsconfig.json']
       .map(name => path.join(frontend, name)),
   ])

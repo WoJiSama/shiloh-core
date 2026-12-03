@@ -1,0 +1,337 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import test, { type TestContext } from 'node:test'
+import { createStandaloneAgentConsole } from '../../src/bootstrap/standaloneAgentConsole.js'
+import { createStandaloneJarvisConsoleServices } from '../../src/bootstrap/standaloneAgentConsoleJarvis.js'
+import type { AgentConsoleAuthPort } from '../../src/contracts/agentConsole.js'
+import type { KernelStreamEvent, StreamingModelProvider } from '../../src/contracts/agentKernel.js'
+import type { JarvisEvent } from '../../src/contracts/eventBus.js'
+import type { JarvisApprovalItem, JarvisDeviceSummary } from '../../src/contracts/jarvisWeb.js'
+import {
+  buildDeviceKernelToolName,
+  createAgentKernel,
+  createDeviceNodeGateway,
+  createJarvisEventBus,
+  createProactiveScheduler,
+} from '../../src/core/index.js'
+import { createLoopbackDeviceConnector, createServerOpsNode } from '../../src/modules/devices/infrastructure/serverOpsNode.js'
+import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+
+const consoleToken = 'phase3-e2e-bearer-token'
+const agentId = 'shiloh-jarvis'
+const ownerUserId = 'owner-1'
+
+async function* readSse(response: Response): AsyncGenerator<KernelStreamEvent> {
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('content-type'), 'text/event-stream; charset=utf-8')
+  assert.ok(response.body)
+  const decoder = new TextDecoder()
+  const reader = response.body.getReader()
+  let buf = ''
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      for (let end = buf.indexOf('\n\n'); end !== -1; end = buf.indexOf('\n\n')) {
+        const match = /^event: (.+)\ndata: (.+)$/u.exec(buf.slice(0, end))
+        assert.ok(match?.[2], 'Expected SSE frame')
+        buf = buf.slice(end + 2)
+        yield JSON.parse(match[2]) as KernelStreamEvent
+      }
+    }
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+function createAuthPort(): AgentConsoleAuthPort {
+  return {
+    async state(credentials, guard) {
+      guard.ensureCurrent()
+      const ok = credentials.token === consoleToken
+      return { hasUser: true, username: null, tokenWorks: ok, via: ok ? 'token' : null }
+    },
+    async authenticate(credentials, guard) {
+      guard.ensureCurrent()
+      return credentials.token === consoleToken ? { id: 'console-owner', username: 'Owner', via: 'token' } : undefined
+    },
+    async run() { return {} },
+    async authorize(_principal, operation, _binding, guard) {
+      guard.ensureCurrent()
+      return operation.startsWith('jarvis.') ? 'allowed' : 'denied'
+    },
+    isCurrent: () => true,
+  }
+}
+
+function createDistFixture(t: TestContext): string {
+  const dir = mkdtempSync(path.join(tmpdir(), 'shiloh-p3-dist-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(path.join(dir, 'index.html'), '<!doctype html><html><body>Jarvis</body></html>', 'utf8')
+  writeFileSync(path.join(dir, 'manifest.webmanifest'), JSON.stringify({ name: 'Jarvis', start_url: './#/jarvis' }), 'utf8')
+  writeFileSync(path.join(dir, 'sw.js'), 'self.addEventListener("install", () => {});\n', 'utf8')
+  return dir
+}
+
+test('Phase 3 E2E: HTTP SSE -> L0 ServerOpsNode read + L2 one-click approval -> EventBus audit', { timeout: 15_000 }, async t => {
+  let currentTime = Date.UTC(2026, 11, 3, 4, 0, 0) // 12:00 UTC+8 (daytime)
+  const now = () => currentTime
+  const storage = createSqliteUnifiedStorage({ filename: ':memory:', now: currentTime })
+  const deviceGateway = createDeviceNodeGateway({ now })
+  const eventBus = createJarvisEventBus({ storage, now })
+  const executedCommands: Array<{ command: string; args: readonly string[] }> = []
+
+  const diskToolName = buildDeviceKernelToolName('nas-prod', 'disk_usage')
+  const restartToolName = buildDeviceKernelToolName('nas-prod', 'docker_restart')
+
+  const modelProvider: StreamingModelProvider = {
+    async *streamCompletion(request) {
+      const last = request.messages.at(-1)
+      if (last?.role === 'tool') {
+        yield { type: 'text_delta', delta: `NAS 磁盘检查完成：${last.content}` }
+        yield { type: 'done', finishReason: 'stop' }
+        return
+      }
+      if (last?.content?.includes('磁盘')) {
+        yield { type: 'tool_call_delta', index: 0, id: 'call-disk', name: diskToolName, argumentsDelta: '{}' }
+        yield { type: 'done', finishReason: 'tool_calls' }
+        return
+      }
+      if (last?.content?.includes('重启')) {
+        yield { type: 'tool_call_delta', index: 0, id: 'call-restart', name: restartToolName, argumentsDelta: '{"name":"jellyfin"}' }
+        yield { type: 'done', finishReason: 'tool_calls' }
+        return
+      }
+      yield { type: 'text_delta', delta: '收到。' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  }
+
+  const kernel = createAgentKernel({
+    storage,
+    modelProvider,
+    defaultModel: 'jarvis-e2e',
+    baseSystemPrompt: '你是希洛 Jarvis 管家。',
+    now,
+    toolResolver: ({ scope }) => scope.trustDomain === 'owner'
+      ? deviceGateway.projectKernelTools({ ownerUserId, now })
+      : [],
+  })
+
+  const authority = new AbortController()
+  const app = createStandaloneAgentConsole({
+    frontendDir: createDistFixture(t),
+    host: '127.0.0.1',
+    port: 0,
+    auth: createAuthPort(),
+    services: createStandaloneJarvisConsoleServices({ agentId, ownerUserId, storage, kernel, deviceGateway, eventBus, now }),
+    bindings: { list: () => [], resolve: () => undefined },
+    authority: { signal: authority.signal, isCurrent: () => !authority.signal.aborted },
+    allowsResponse: () => true,
+  })
+  t.after(async () => {
+    try { await app.close() } finally { await storage.close() }
+  })
+  const address = await app.listen()
+  const baseUrl = `http://127.0.0.1:${address.port}`
+  const api = (pathname: string, body?: Record<string, unknown>) => fetch(`${baseUrl}/api/jarvis${pathname}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'x-console-token': consoleToken, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  })
+
+  // 1. Pair & connect real ServerOpsNode over loopback gateway transport
+  const pairRes = await api('/devices/pair', { deviceId: 'nas-prod', name: 'Prod NAS', platform: 'nas' })
+  assert.equal(pairRes.status, 200)
+  const { pairingCode } = await pairRes.json() as { pairingCode: string }
+
+  const opsNode = createServerOpsNode({
+    deviceId: 'nas-prod',
+    name: 'Prod NAS',
+    platform: 'nas',
+    agentId,
+    token: pairingCode,
+    allowlist: { allowedContainers: ['jellyfin'], allowedUnits: ['nginx.service'] },
+    connectTransport: createLoopbackDeviceConnector(deviceGateway, 'nas-prod'),
+    runCommand: async (command, args) => {
+      executedCommands.push({ command, args })
+      if (command === 'df') {
+        return {
+          stdout: 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/nvme0n1p1 100000 42000 58000 42% /data\n',
+          stderr: '',
+        }
+      }
+      if (command === 'docker' && args[0] === 'restart') {
+        return { stdout: 'jellyfin\n', stderr: '' }
+      }
+      return { stdout: '', stderr: '' }
+    },
+    now,
+  })
+  t.after(() => opsNode.disconnect('test_done'))
+  assert.equal(await opsNode.connect(), true)
+
+  const devicesBody = await (await api('/devices')).json() as { available: boolean; devices: JarvisDeviceSummary[] }
+  assert.equal(devicesBody.available, true)
+  assert.equal(devicesBody.devices.length, 1)
+  assert.equal(devicesBody.devices[0]?.deviceId, 'nas-prod')
+  assert.equal(devicesBody.devices[0]?.capabilities.length, 7)
+
+  // 2. Stream L0 read-only disk_usage request (executes directly without approval gate)
+  const l0Res = await api('/chat/stream', { sessionId: 'ops', text: '检查 NAS 磁盘空间' })
+  const l0Events: KernelStreamEvent[] = []
+  for await (const event of readSse(l0Res)) l0Events.push(event)
+  const l0Complete = l0Events.at(-1)
+  assert.equal(l0Complete?.type, 'turn_complete')
+  assert.equal(l0Complete.result.status, 'completed')
+  assert.match(l0Complete.result.replyText, /\/data/u)
+  assert.match(l0Complete.result.replyText, /42/u)
+  assert.deepEqual(executedCommands, [{ command: 'df', args: ['-P', '-k'] }])
+
+  // 3. Stream L2 docker_restart request (pauses with approval_required; command NOT executed yet)
+  currentTime += 1_000
+  const l2Res = await api('/chat/stream', { sessionId: 'ops', text: '帮我重启容器 jellyfin' })
+  let commitmentId: string | undefined
+  for await (const event of readSse(l2Res)) {
+    if (event.type === 'approval_required') commitmentId = event.commitmentId
+  }
+  assert.ok(commitmentId, 'Expected L2 approval_required SSE event')
+  assert.equal(executedCommands.length, 1, 'L2 command must not execute before Owner approval')
+
+  const pendingApprovals = await (await api('/approvals')).json() as { approvals: JarvisApprovalItem[] }
+  assert.deepEqual(pendingApprovals.approvals.map(a => ({ id: a.id, status: a.status })), [
+    { id: commitmentId, status: 'awaiting_approval' },
+  ])
+
+  // 4. Owner clicks one-click approve over HTTP -> executes allowlisted docker restart + records EventBus audit
+  currentTime += 1_000
+  const approveRes = await api(`/approvals/${commitmentId}/approve`, {})
+  assert.equal(approveRes.status, 200)
+  const approved = await approveRes.json() as { ok: boolean; status: string; output: string }
+  assert.equal(approved.ok, true)
+  assert.equal(approved.status, 'executed')
+  assert.match(approved.output, /jellyfin/u)
+  assert.deepEqual(executedCommands[1], { command: 'docker', args: ['restart', '--', 'jellyfin'] })
+
+  const eventsRes = await (await api('/events?category=approval_update')).json() as { events: JarvisEvent[] }
+  assert.equal(eventsRes.events.length, 1)
+  assert.deepEqual(eventsRes.events[0]?.payload, { id: commitmentId, status: 'executed' })
+})
+
+test('Phase 3 E2E: Proactive quiet-hours deferral, critical alert bypass, webhook bounds, and PWA static files', { timeout: 15_000 }, async t => {
+  // 01:00 Asia/Shanghai (UTC+8) -> 17:00 UTC previous day, inside quiet hours 23:00-07:00
+  const nightTime = Date.UTC(2026, 11, 2, 17, 0, 0)
+  const morningTime = Date.UTC(2026, 11, 2, 23, 0, 0) // 07:00 Asia/Shanghai
+  let currentTime = nightTime
+  const now = () => currentTime
+
+  const storage = createSqliteUnifiedStorage({ filename: ':memory:', now: currentTime })
+  const deviceGateway = createDeviceNodeGateway({ now })
+  const immediateAlerts: JarvisEvent[] = []
+  const morningDelivered: string[] = []
+
+  const eventBus = createJarvisEventBus({
+    storage,
+    now,
+    getQuietHours: () => ({ sleepFrom: 23, sleepTo: 7, timezoneOffsetHours: 8 }),
+    onNotifyOwner: event => { immediateAlerts.push(event) },
+    initialRules: [{ id: 'ops-notify', categories: ['device_alert'], minSeverity: 'warn', action: 'notify_owner', respectQuietHours: true }],
+  })
+
+  const scheduler = createProactiveScheduler({
+    storage,
+    eventBus,
+    leaseOwner: 'jarvis-e2e-worker',
+    agentId,
+    now,
+    dispatchCommitment: async record => {
+      morningDelivered.push(record.title)
+      return { status: 'completed', resultJson: JSON.stringify({ delivered: true }) }
+    },
+  })
+
+  const opsNode = createServerOpsNode({
+    deviceId: 'nas-night',
+    name: 'Night NAS',
+    platform: 'nas',
+    agentId,
+    token: 'unused-for-health-check',
+    connectTransport: createLoopbackDeviceConnector(deviceGateway, 'nas-night'),
+    readSystemInfo: () => ({
+      hostname: 'nas-night', platform: 'linux', uptimeSeconds: 86_400, cpuCount: 4, loadAvg1m: 1.2,
+      memoryTotalBytes: 1000, memoryFreeBytes: 100, // 90% memory -> warn (deferred during quiet hours)
+    }),
+    runCommand: async command => {
+      if (command === 'df') {
+        return {
+          stdout: 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100000 96000 4000 96% /data\n',
+          stderr: '',
+        }
+      }
+      return { stdout: '', stderr: '' }
+    },
+    onEvent: async event => { await eventBus.publish(event) },
+    now,
+  })
+
+  // 1. Run health check at 01:00 local: critical disk (96%) bypasses quiet hours, warn memory (90%) deferred to 07:00
+  const health = await opsNode.runHealthCheck(nightTime)
+  assert.equal(health.alerts.length, 2)
+  assert.equal(immediateAlerts.length, 1)
+  assert.equal(immediateAlerts[0]?.severity, 'critical')
+  assert.match(immediateAlerts[0]?.title ?? '', /\/data/u)
+  assert.equal(eventBus.getStats().deferred, 1)
+
+  // Before 07:00, scheduler claims nothing; at 07:00, morning reminder dispatches cleanly
+  const earlyTick = await scheduler.tick(nightTime + 60_000)
+  assert.equal(earlyTick.claimedCount, 0)
+  currentTime = morningTime
+  const morningTick = await scheduler.tick(morningTime)
+  assert.equal(morningTick.completedCount, 1)
+  assert.deepEqual(morningDelivered, ['High memory usage'])
+
+  // 2. Verify HTTP console PWA static serving (/manifest.webmanifest, /sw.js) & webhook max-length validation (HTTP 400)
+  const kernel = createAgentKernel({
+    storage,
+    modelProvider: { async *streamCompletion() { yield { type: 'done', finishReason: 'stop' } } },
+    defaultModel: 'unused',
+    baseSystemPrompt: 'Jarvis',
+    now,
+  })
+  const authority = new AbortController()
+  const app = createStandaloneAgentConsole({
+    frontendDir: createDistFixture(t),
+    host: '127.0.0.1',
+    port: 0,
+    auth: createAuthPort(),
+    services: createStandaloneJarvisConsoleServices({ agentId, ownerUserId, storage, kernel, deviceGateway, eventBus, now }),
+    bindings: { list: () => [], resolve: () => undefined },
+    authority: { signal: authority.signal, isCurrent: () => !authority.signal.aborted },
+    allowsResponse: () => true,
+  })
+  t.after(async () => {
+    try { await app.close() } finally { await storage.close() }
+  })
+  const address = await app.listen()
+  const baseUrl = `http://127.0.0.1:${address.port}`
+
+  const manifestRes = await fetch(`${baseUrl}/manifest.webmanifest`)
+  assert.equal(manifestRes.status, 200)
+  assert.equal(manifestRes.headers.get('content-type'), 'application/manifest+json; charset=utf-8')
+  assert.equal(manifestRes.headers.get('cache-control'), 'no-store')
+
+  const swRes = await fetch(`${baseUrl}/sw.js`)
+  assert.equal(swRes.status, 200)
+  assert.equal(swRes.headers.get('content-type'), 'text/javascript; charset=utf-8')
+  assert.equal(swRes.headers.get('cache-control'), 'no-store')
+
+  const oversized = await fetch(`${baseUrl}/api/jarvis/events/webhook/github`, {
+    method: 'POST',
+    headers: { 'x-console-token': consoleToken, 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'x'.repeat(161), summary: 'too long title' }),
+  })
+  assert.equal(oversized.status, 400)
+})

@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
@@ -17,6 +18,8 @@ const statuses = { unauthorized: 401, forbidden: 403, invalid_request: 400, conf
 const methods = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
 const authActions = new Set(['setup', 'login', 'logout', 'password'])
 const selectors = new Set(['scopeKey', 'bindingToken'])
+const securityHeaders = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' }
+const sseEventName = /^[a-zA-Z0-9_.:-]{1,64}$/u
 const maximumBody = 20 * 1024 * 1024
 const maximumRequestBody = 60 * 1024 * 1024
 const fail = (code: ConstructorParameters<typeof AgentConsoleError>[0]): never => { throw new AgentConsoleError(code) }
@@ -181,8 +184,8 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
     if (status >= 500 && failureCode) {
       try { options.onRequestFailure?.(status, failureCode) } catch { /* Diagnostics do not affect the response. */ }
     }
-    res.writeHead(status, { 'content-type': contentType, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
-      'referrer-policy': 'no-referrer', 'content-length': Buffer.byteLength(body) })
+    res.writeHead(status, { 'content-type': contentType, 'cache-control': 'no-store', ...securityHeaders,
+      'content-length': Buffer.byteLength(body) })
     res.end(body)
   }
   function json(res: http.ServerResponse, value: AgentConsoleJson, status = 200, credentials?: AgentConsoleCredentials, guard?: AgentConsoleGuard, submitted?: readonly string[]) {
@@ -361,6 +364,63 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
         return send(res, verified.status, verified.body, 'application/json; charset=utf-8')
       }
       context.ensureCurrent()
+      if (result.kind === 'sse') {
+        const status = result.status === undefined ? 200 : result.status
+        if (!Number.isInteger(status) || status < 200 || status > 299 ||
+            typeof result.stream?.[Symbol.asyncIterator] !== 'function') return fail('request_failed')
+        const iterator = result.stream[Symbol.asyncIterator]()
+        if (typeof iterator?.next !== 'function') return fail('request_failed')
+
+        const canWrite = () => !res.destroyed && !res.writableEnded && context.isCurrent()
+        const abort = () => controller.abort()
+        const executionSignal = stateRequest ? undefined : options.execution?.signal
+        let finishOnAbort!: () => void
+        const aborted = new Promise<void>(resolve => { finishOnAbort = resolve })
+        context.signal.addEventListener('abort', finishOnAbort, { once: true })
+        res.once('close', abort)
+        executionSignal?.addEventListener('abort', abort, { once: true })
+
+        async function writeFrames() {
+          // Close the original iterator once in finally, including after normal exhaustion.
+          const frames = { [Symbol.asyncIterator]: () => ({ next: () => iterator.next() }) }
+          for await (const frame of frames) {
+            if (!canWrite()) { abort(); break }
+            const { event, data } = frame
+            if (event !== undefined && (typeof event !== 'string' || !sseEventName.test(event))) return fail('request_failed')
+            const serialized = JSON.stringify(data)
+            if (serialized === undefined) return fail('request_failed')
+            checkResponse(serialized)
+            if (event !== undefined) checkResponse(JSON.stringify(event))
+            if (!canWrite()) { abort(); break }
+            const name = event === undefined ? '' : `event: ${event}\n`
+            if (!res.write(`${name}data: ${serialized}\n\n`)) await once(res, 'drain', { signal: context.signal })
+          }
+        }
+
+        try {
+          req.setTimeout(0)
+          res.setTimeout?.(0)
+          context.ensureCurrent()
+          res.writeHead(status, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform',
+            connection: 'keep-alive', 'x-accel-buffering': 'no', ...securityHeaders })
+          res.flushHeaders?.()
+          await Promise.race([writeFrames(), aborted])
+        } catch (error) {
+          if (!res.headersSent) throw error
+          if (canWrite()) res.write('event: error\ndata: {"error":"request_failed"}\n\n')
+          abort()
+        } finally {
+          context.signal.removeEventListener('abort', finishOnAbort)
+          res.off('close', abort)
+          executionSignal?.removeEventListener('abort', abort)
+          if (res.headersSent && !res.writableEnded && !res.destroyed) res.end()
+          try {
+            const cleanup = Promise.resolve(iterator.return?.()).catch(() => {})
+            if (!context.signal.aborted) await cleanup
+          } catch { /* Iterator cleanup cannot change the response. */ }
+        }
+        return
+      }
       const status = result.status ?? 200
       if (!Number.isInteger(status) || status < 200 || status > 599 || [204, 205, 304].includes(status)) return fail('request_failed')
       if (result.kind === 'json') {

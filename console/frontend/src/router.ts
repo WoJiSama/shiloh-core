@@ -13,6 +13,7 @@ export const router = createRouter({
       component: () => import('./pages/WorkspaceHub.vue'),
       props: { section }
     })),
+    { path: '/jarvis', component: () => import('./pages/JarvisChatPage.vue') },
     {
       path: '/bot/:qq(\\d{4,12})',
       component: () => import('./pages/LegacyBotRoute.vue'),

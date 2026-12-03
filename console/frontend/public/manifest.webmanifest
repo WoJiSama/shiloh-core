@@ -1,0 +1,17 @@
+{
+  "name": "希洛 · Jarvis 控制台",
+  "short_name": "Jarvis",
+  "lang": "zh-CN",
+  "start_url": "./#/jarvis",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#11151c",
+  "theme_color": "#11151c",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='44' fill='%2311151c'/%3E%3Cpath d='M55 48h82a13 13 0 0 1 13 13v54a13 13 0 0 1-13 13h-37l-22 16v-16H55a13 13 0 0 1-13-13V61a13 13 0 0 1 13-13Z' fill='%23253650' stroke='%238aacf1' stroke-width='6' stroke-linejoin='round'/%3E%3Cpath d='M96 65c0 15 8 23 23 23-15 0-23 8-23 23 0-15-8-23-23-23 15 0 23-8 23-23Z' fill='%238aacf1'/%3E%3C/svg%3E",
+      "type": "image/svg+xml",
+      "sizes": "192x192 512x512 any"
+    }
+  ]
+}

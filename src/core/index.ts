@@ -163,3 +163,31 @@ export { buildDeviceKernelToolName, parseDeviceGatewayFrame, sanitizeDeviceCapab
 export { createDeviceNodeGateway } from '../modules/devices/infrastructure/deviceNodeGateway.js'
 export { createUnifiedCommitmentBridge, createUnifiedPersonMemoryBridge, toUnifiedScopeKeyFromLegacy } from '../modules/storage/infrastructure/unifiedStorageAdapters.js'
 export { createUnifiedStorageShadowWriter } from '../modules/storage/infrastructure/unifiedStorageShadowWriter.js'
+
+// Phase 3 Jarvis MVP: Unified Event Bus, Proactive Scheduler, Server/NAS Ops Policy & WebSocket Device Transport
+export type {
+  JarvisEvent, JarvisEventBus, JarvisEventCategory, JarvisEventFilter, JarvisEventInput,
+  JarvisEventPublishReceipt, JarvisEventRule, JarvisEventRuleAction, JarvisEventSeverity,
+} from '../contracts/eventBus.js'
+export type {
+  ServerOpsAlertThresholds, ServerOpsAllowlistConfig, ServerOpsContainerEntry, ServerOpsDiskEntry,
+  ServerOpsHealthSnapshot, ServerOpsNode, ServerOpsNodeStatus, ServerOpsToolName,
+} from '../contracts/serverOpsNode.js'
+export type {
+  JarvisApprovalItem, JarvisChatMessageDto, JarvisChatStreamRequest, JarvisDeviceSummary,
+  JarvisSessionSummary, JarvisWebServicePorts,
+} from '../contracts/jarvisWeb.js'
+export {
+  SEVERITY_RANK, computeNextRecurringSchedule, matchesEventRule, shouldDeferForQuietHours,
+  validateJarvisEventInput, type QuietHours,
+} from '../modules/events/domain/eventPolicy.js'
+export { createJarvisEventBus, type JarvisEventBusOptions } from '../modules/events/infrastructure/jarvisEventBus.js'
+export {
+  createProactiveScheduler, type CommitmentDispatchOutcome, type ProactiveScheduler,
+  type ProactiveSchedulerOptions, type ProactiveSchedulerTickReport,
+} from '../modules/events/infrastructure/proactiveScheduler.js'
+export {
+  clampJournalLines, evaluateServerHealthAlerts, parseDfPosixOutput, parseDockerPsOutput,
+  validateContainerName, validateUnitName,
+} from '../modules/devices/domain/serverOpsPolicy.js'
+export { attachWsSocketToGateway, createWsDeviceClientTransport } from '../modules/devices/infrastructure/wsDeviceTransport.js'
