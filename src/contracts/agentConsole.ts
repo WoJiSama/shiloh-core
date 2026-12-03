@@ -230,6 +230,11 @@ export const AGENT_CONSOLE_SERVICES: readonly AgentConsoleService[] = Object.fre
   ['POST', '/api/jarvis/devices/:deviceId/revoke', 'jarvis.devices.revoke'],
   ['GET', '/api/jarvis/events', 'jarvis.events.read'],
   ['POST', '/api/jarvis/events/webhook/:source', 'jarvis.events.ingest'],
+  // Phase 4 Jarvis Omni-Device Ecosystem: full-duplex voice turns, mobile geofences & push routing.
+  ['POST', '/api/jarvis/voice/turn', 'jarvis.voice.turn'],
+  ['GET', '/api/jarvis/mobile/zones', 'jarvis.mobile.zones.read'],
+  ['POST', '/api/jarvis/mobile/location', 'jarvis.mobile.location.ingest'],
+  ['POST', '/api/jarvis/mobile/push/test', 'jarvis.mobile.push.test'],
 ].map(([method, servicePath, operation, scope, body]) => Object.freeze({
   method: method as AgentConsoleMethod, path: servicePath!, operation: operation!, scope: (scope ?? 'global') as 'global' | 'conversation',
   ...(body ? { body: body as 'bytes', maxBodyBytes: 60 * 1024 * 1024 } : {}),
