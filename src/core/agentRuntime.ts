@@ -182,6 +182,8 @@ export interface AgentRuntimeOptions extends RuntimePorts {
   observeExecutionCurrent?(check: () => boolean): boolean
   /** Share the host configuration observation for one synchronous tool permission check. */
   checkToolCurrent?(check: () => boolean): boolean
+  /** When true, legacy background autonomy/memory/simulation loops stay dormant while Shiloh v2 AgentKernel owns runtime execution. */
+  isLegacyAutonomyRetired?(): boolean
   signal?: AbortSignal
   allowsText?(text: string, direction: 'incoming' | 'outgoing'): boolean
   /** Host credentials, including newly refreshed values, cannot become model-selected tool inputs. */
@@ -5325,9 +5327,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       }
       if (!isRunning()) { await stop(); return }
       await bilibiliQuality?.start()
+      const legacyRetired = () => options.isLegacyAutonomyRetired?.() === true
       await personal?.load()
       await chatCommands?.load(options.managementBindings?.list() ?? [])
-      await runtime.start()
+      if (!legacyRetired()) await runtime.start()
       if (!isRunning()) { runtime.stop(); await stop(); return }
       await Promise.all([...adapters.values()].map(adapter => adapter.start(event => accept(adapter, event))))
       options.signal?.throwIfAborted()
@@ -5339,39 +5342,46 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       let nextStyleSummary = Date.now() + 5_000
       let groupControlMaintenance: Promise<void> | undefined
       maintenance = setInterval(() => {
+        const retired = legacyRetired()
         kickInboxes()
         void taskScheduler.tick(scheduledWork())
         if (mediaRelayConfig.enabled) void runMaintenance('media_outbox_tick', () => mediaOutbox.tick())
         if (torrentConfig.enabled) void runMaintenance('torrent_tick', () => torrent.tick())
-        void runMaintenance('person_memory_tick', () => textPersonMemory.tick())
-        void runMaintenance('conversation_memory_tick', () => conversationMemory.tick())
-        void runMaintenance('semantic_memory_tick', () => semanticMemory.tick())
-        void runMaintenance('history_tick', () => history.tick())
-        void runMaintenance('group_memory_tick', () => groupMemory.tick())
-        if (styleLearning && options.chatCommands?.styleRoleSummary && Date.now() >= nextStyleSummary) {
-          nextStyleSummary = Date.now() + 3_600_000
-          void runMaintenance('expression_summary_tick', () => styleLearning.tick(options.managementBindings?.list() ?? [], isRunning))
+        if (!retired) {
+          void runMaintenance('person_memory_tick', () => textPersonMemory.tick())
+          void runMaintenance('conversation_memory_tick', () => conversationMemory.tick())
+          void runMaintenance('semantic_memory_tick', () => semanticMemory.tick())
+          void runMaintenance('history_tick', () => history.tick())
+          void runMaintenance('group_memory_tick', () => groupMemory.tick())
+          if (styleLearning && options.chatCommands?.styleRoleSummary && Date.now() >= nextStyleSummary) {
+            nextStyleSummary = Date.now() + 3_600_000
+            void runMaintenance('expression_summary_tick', () => styleLearning.tick(options.managementBindings?.list() ?? [], isRunning))
+          }
+          if (personal) void runMaintenance('personal_tick', () => personal!.tick())
         }
         if ((groupControl || moderation) && !groupControlMaintenance && Date.now() >= nextGroupControl) {
-          nextGroupControl = Date.now() + 15_000
           groupControlMaintenance = runMaintenance('group_control_tick', async () => {
             const bindings = options.managementBindings?.list() ?? []
             await moderation?.recover(bindings)
             await groupControl?.tick(bindings)
-          }).finally(() => { groupControlMaintenance = undefined })
+          }).finally(() => {
+            nextGroupControl = Date.now() + 60_000
+            groupControlMaintenance = undefined
+          })
         }
-        if (personal) void runMaintenance('personal_tick', () => personal!.tick())
       }, 1_000)
       maintenance.unref()
       await Promise.all(recovered)
       await Promise.all(kickInboxes())
       if (!isRunning()) return
-      await runtime.sweepOnce()
-      await textPersonMemory.tick()
-      await conversationMemory.tick()
-      await semanticMemory.tick()
-      await history.tick()
-      await groupMemory.tick()
+      if (!legacyRetired()) {
+        await runtime.sweepOnce()
+        await textPersonMemory.tick()
+        await conversationMemory.tick()
+        await semanticMemory.tick()
+        await history.tick()
+        await groupMemory.tick()
+      }
       if (isRunning()) void taskScheduler.tick(scheduledWork())
     } catch (error) {
       await stop()
@@ -5446,10 +5456,12 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
         kickInboxes()
         void taskScheduler.tick(scheduledWork())
         if (torrentConfig.enabled) await torrent.tick()
-        await runtime.sweepOnce()
-        await textPersonMemory.tick()
-        await conversationMemory.tick()
-        await groupMemory.tick()
+        if (options.isLegacyAutonomyRetired?.() !== true) {
+          await runtime.sweepOnce()
+          await textPersonMemory.tick()
+          await conversationMemory.tick()
+          await groupMemory.tick()
+        }
       }
     },
   }

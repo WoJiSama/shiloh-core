@@ -16,4 +16,16 @@
 - **Phase 6B**：设备永久重连 + 受控一键 OTA 更新 + 跨设备双身份协议底座 + 本机 `shiloh-server-ops.service` 实装
 - **Phase 7**：QQ 私聊与群聊全面切入 `AgentKernel` + 彻底退役旧拟人硬编码栈
 - **Phase 8**：后台自动记忆沉淀 + Embedding 混合召回 + 晨报/复盘 + MCP Client 生态 + 多模态 + 记忆与跨设备面板
-- **Phase 9+（远期）**：基于双身份协议的跨平台桌宠/常驻交互终端 + 可选域名 HTTPS/`wss://`
+- **Phase 9+（远期）**：基于双身份协议的跨平台桌宠/常驻交互终端 + 原生目标驱动自主代理（重做旧自主探索与周度自省）+ 可选域名 HTTPS/`wss://`
+
+## 三、旧后台能力的设计意图 → Shiloh v2 新架构承接清单
+
+> 原则：**设计上重视每一项旧能力的真实目的，实现上彻底告别旧栈的高耗能轮询与隐式状态，在新内核上以更克制、可观测、低成本的方式重构。**
+
+| 旧后台模块（现已随 `retireLegacyPersonaLoop` 停跑） | 原始设计意图（值得重视的价值） | Shiloh v2 新架构承接状态与后续方向 |
+| --- | --- | --- |
+| `personal_work` / `personal_follow` | 让 AI 不只被动问答，而能持续跟进主人关心的话题/项目并主动产出进展 | **Phase 9 规划**：基于 SQLite `UnifiedCommitmentStore` + `AgentKernel` + 显式主人主题订阅，受预算/静默期/L0–L2 门控约束的异步探索任务，成果写入统一记忆并在简报/桌面端汇报 |
+| `personal_review` / `simulation_reflection` / `cognition_consolidation` | 定期复盘自身表现、修正认知偏差、沉淀长期经验与偏好 | **Phase 8 已承接第一层**（`ButlerMemoryConsolidator` 空闲自动摘要 + 事实/偏好沉淀 + `BAAI/bge-m3` 向量化）；**Phase 9 规划第二层**（基于工具回执与记忆的周度管家自省报告，供 Web「记忆」页审阅） |
+| `simulation_health_check` / `health_report` | 主动巡检连接、磁盘、错误率并在异常时及时告警 | **已由 Phase 3/6B/8 全面升级替代**：`EventBus` + `shiloh-server-ops.service` + `OwnerBridge`（静默分级 + critical 穿透）+ `ButlerBriefingService` |
+| `person_memory` / `conversation_memory` / `semantic_memory` / `group_memory` / `style_learning` | 多维度记人记事、跨轮语义检索、自然贴合上下文 | **已由 Phase 1/2/8 全面升级替代**：统一 3 层 SQLite 存储（工作摘要 + FTS5/向量混合长期记忆 + 承诺）+ `owner`/`public` 严格信任域隔离 + 可插拔 `PersonaExtensionPipeline` |
+| `group_control_tick`（旧 15s 全库 `SCAN COUNT 30`） | 群入群验证超时清理与群风控治理 | **已立刻止血**：无群启用入群验证时 0 次 `SCAN`、启用时合并为单次 `COUNT 500` 且 60s 退避；未来群治理按群 opt-in 做成事件驱动扩展包 |

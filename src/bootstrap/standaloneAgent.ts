@@ -1076,6 +1076,7 @@ return 1`
       isExecutionCurrent: () => storage?.isCurrent() === true && config.isConfigCurrent(),
       observeExecutionCurrent: check => config.observeConfigCurrent(check),
       checkToolCurrent: check => config.observeConfigCurrent(check),
+      isLegacyAutonomyRetired: () => jarvisRuntime?.getSettings().qqKernel?.retireLegacyPersonaLoop ?? DEFAULT_QQ_KERNEL_SETTINGS.retireLegacyPersonaLoop,
       signal: executionSignal,
       allowsText: (text, direction) => (direction !== 'outgoing' || allowsSecretText(text)) &&
         (direction === 'outgoing' && config.forbiddenWords.blockOutput === false || !words.findForbiddenWord(text, config.forbiddenWords)),
@@ -1337,32 +1338,33 @@ return 1`
                 ['group_moderation', true],
               ]
               for (const [name, enabled] of optionalTools) addTool(name, defaultToolCategory(name), enabled)
+              const retireLegacy = jarvisRuntime?.getSettings().qqKernel?.retireLegacyPersonaLoop ?? DEFAULT_QQ_KERNEL_SETTINGS.retireLegacyPersonaLoop
               const legacySimPolicy = resolveLegacySimulationPolicy({
-                retireLegacyPersonaLoop: jarvisRuntime?.getSettings().qqKernel?.retireLegacyPersonaLoop ?? DEFAULT_QQ_KERNEL_SETTINGS.retireLegacyPersonaLoop,
+                retireLegacyPersonaLoop: retireLegacy,
                 ...(config.simulation.enabled === undefined ? {} : { simulationEnabled: config.simulation.enabled }),
                 requestedJobs: {
                   simulation_turn: true,
                   simulation_subscription_poll: true,
                   simulation_reflection: config.simulation.reflection?.enabled !== false && !config.cognition.enabled,
                   cognition_consolidation: config.cognition.enabled && config.simulation.reflection?.enabled !== false,
-                  simulation_health_check: true,
+                  simulation_health_check: !retireLegacy,
                   simulation_meme_extract: config.simulation.meme?.enabled !== false && Boolean(memeExtract),
                   simulation_person_profile_extract: Boolean(extractionBackend),
                 },
               })
               const jobEnabled: Readonly<Record<string, boolean>> = {
                 ...legacySimPolicy.jobs,
-                personal_work: true,
-                personal_review: true,
-                personal_follow: config.personalFollow.enabled,
-                personal_engineering: Boolean(codingWorker),
-                text_person_profile_extract: Boolean(extractionBackend),
-                semantic_memory_index: config.semanticMemory.enabled,
-                group_memory_extract: Boolean(groupMemoryModel),
-                conversation_summary: Boolean(summarizeConversation),
-                history_capture: config.history.enabled === true,
-                cognition_capture: config.cognition.enabled,
-                cognition_retention: config.cognition.enabled,
+                personal_work: !retireLegacy,
+                personal_review: !retireLegacy,
+                personal_follow: !retireLegacy && config.personalFollow.enabled,
+                personal_engineering: !retireLegacy && Boolean(codingWorker),
+                text_person_profile_extract: !retireLegacy && Boolean(extractionBackend),
+                semantic_memory_index: !retireLegacy && config.semanticMemory.enabled,
+                group_memory_extract: !retireLegacy && Boolean(groupMemoryModel),
+                conversation_summary: !retireLegacy && Boolean(summarizeConversation),
+                history_capture: !retireLegacy && config.history.enabled === true,
+                cognition_capture: !retireLegacy && config.cognition.enabled,
+                cognition_retention: !retireLegacy && config.cognition.enabled,
                 commitment_execute: true,
                 deferred_action_execute: true,
                 media_outbox_deliver: config.mediaRelay.enabled,
@@ -1624,6 +1626,8 @@ return 1`
       const reportKey = 'agent:health-report:v1:' + createHash('sha256').update(agentConversationKey(binding) + ':' + intervalHours).digest('hex')
       const interval = intervalHours * 3_600_000
       const check = async () => {
+        const retireLegacy = jarvisRuntime?.getSettings().qqKernel?.retireLegacyPersonaLoop ?? DEFAULT_QQ_KERNEL_SETTINGS.retireLegacyPersonaLoop
+        if (retireLegacy) return
         const current = () => {
           if (executionSignal.aborted || storage?.isCurrent() !== true || !config.isConfigCurrent() || !adapter.isReady()) return false
           const active = managementBindings.resolve(binding.target)

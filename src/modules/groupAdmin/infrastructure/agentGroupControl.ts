@@ -415,23 +415,31 @@ export function createAgentGroupControl(ports: {
 
   async function tick(bindings: readonly AgentBindingSnapshot[]) {
     if (!ports.store.scanIterator) return
+    const activeByPrefix = new Map<string, AgentBindingSnapshot>()
     for (const binding of bindings.filter(row => row.target.kind === 'group' && ports.current(row))) {
-      const prefix = eventKey(binding, 'guard') + ':'
-      const iterator = await ports.store.scanIterator({ MATCH: prefix + '*', COUNT: 30 })
-      for await (const batch of iterator) {
-        for (const id of typeof batch === 'string' ? [batch] : batch) {
-          if (!id.startsWith(prefix) || !qqId.test(id.slice(prefix.length)) || !ports.current(binding)) continue
-          const raw = await ports.store.get(id), pending = entry(raw)
-          if (!pending || now() < pending.deadline) continue
-          await enqueue(binding, async guard => {
-            const rules = { ...defaultAgentGroupRules, ...(await read(binding)).values.rules }
-            const allowed = rules['groupGuard.enabled'] && now() - pending.deadline < 5 * 60_000 &&
-              await ports.readyMember(binding, pending.id, guard)
-            await guard.ensureCurrent()
-            if (await ports.store.eval(compare, { keys: [id], arguments: [raw!, ''] }) === 1 && allowed)
-              await ports.send(binding, textParts(rules['groupGuard.timeoutMessage'], binding, pending.id), guard)
-          })
-        }
+      const rules = { ...defaultAgentGroupRules, ...(await read(binding)).values.rules }
+      if (rules['groupGuard.enabled'] !== true) continue
+      activeByPrefix.set(eventKey(binding, 'guard') + ':', binding)
+    }
+    if (!activeByPrefix.size) return
+    const iterator = await ports.store.scanIterator({ MATCH: 'agent:group-control:v1:guard:*', COUNT: 500 })
+    for await (const batch of iterator) {
+      for (const id of typeof batch === 'string' ? [batch] : batch) {
+        const lastColon = id.lastIndexOf(':')
+        if (lastColon <= 0) continue
+        const prefix = id.slice(0, lastColon + 1)
+        const binding = activeByPrefix.get(prefix)
+        if (!binding || !qqId.test(id.slice(prefix.length)) || !ports.current(binding)) continue
+        const raw = await ports.store.get(id), pending = entry(raw)
+        if (!pending || now() < pending.deadline) continue
+        await enqueue(binding, async guard => {
+          const rules = { ...defaultAgentGroupRules, ...(await read(binding)).values.rules }
+          const allowed = rules['groupGuard.enabled'] && now() - pending.deadline < 5 * 60_000 &&
+            await ports.readyMember(binding, pending.id, guard)
+          await guard.ensureCurrent()
+          if (await ports.store.eval(compare, { keys: [id], arguments: [raw!, ''] }) === 1 && allowed)
+            await ports.send(binding, textParts(rules['groupGuard.timeoutMessage'], binding, pending.id), guard)
+        })
       }
     }
   }
