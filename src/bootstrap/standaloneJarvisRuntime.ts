@@ -9,13 +9,18 @@ import {
   createAgentKernel,
   createDeviceNodeGateway,
   createJarvisEventBus,
+  createMobilePushRouter,
   createOpenAiStreamingProvider,
   createProactiveScheduler,
+  createVoiceSessionController,
+  type MobilePushRouter,
   type ProactiveScheduler,
+  type VoiceSessionController,
 } from '../core/index.js'
 import { resolveChatCompletionUrl } from '../modules/models/domain/chatCompletionUrl.js'
 import { createSqliteUnifiedStorage } from '../modules/storage/infrastructure/sqliteUnifiedStorage.js'
 import { createStandaloneJarvisConsoleServices } from './standaloneAgentConsoleJarvis.js'
+import { createStandalonePhase4ConsoleServices } from './standaloneAgentConsolePhase4.js'
 
 export interface StandaloneJarvisBackendConfig {
   readonly apiUrl?: string | undefined
@@ -39,6 +44,8 @@ export interface StandaloneJarvisRuntime {
   readonly eventBus: JarvisEventBus
   readonly kernel: AgentKernel
   readonly scheduler: ProactiveScheduler
+  readonly voiceController: VoiceSessionController
+  readonly pushRouter: MobilePushRouter
   readonly services: readonly AgentConsoleService[]
   start(): void
   close(): Promise<void>
@@ -102,27 +109,41 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     }),
   })
 
-  const services = createStandaloneJarvisConsoleServices({
-    agentId: options.agentId,
-    ownerUserId: options.ownerUserId,
-    storage,
-    kernel,
-    deviceGateway,
-    eventBus,
-    now,
-    listSessionIds: async () => {
-      const sessions = await storage.working.listSessions?.({
-        trustDomain: 'owner',
-        agentId: options.agentId,
-        scopeKind: 'owner',
-        limit: 50,
-      }) ?? []
-      return sessions
-        .map(session => session.scope.scopeId)
-        .filter(scopeId => scopeId.startsWith('web:'))
-        .map(scopeId => scopeId.slice(4))
-    },
-  })
+  const voiceController = createVoiceSessionController({ kernel, now })
+  const pushRouter = createMobilePushRouter({ providers: [], now })
+
+  const services: readonly AgentConsoleService[] = [
+    ...createStandaloneJarvisConsoleServices({
+      agentId: options.agentId,
+      ownerUserId: options.ownerUserId,
+      storage,
+      kernel,
+      deviceGateway,
+      eventBus,
+      now,
+      listSessionIds: async () => {
+        const sessions = await storage.working.listSessions?.({
+          trustDomain: 'owner',
+          agentId: options.agentId,
+          scopeKind: 'owner',
+          limit: 50,
+        }) ?? []
+        return sessions
+          .map(session => session.scope.scopeId)
+          .filter(scopeId => scopeId.startsWith('web:'))
+          .map(scopeId => scopeId.slice(4))
+      },
+    }),
+    ...createStandalonePhase4ConsoleServices({
+      agentId: options.agentId,
+      ownerUserId: options.ownerUserId,
+      voiceController,
+      zones: [],
+      eventBus,
+      pushRouter,
+      now,
+    }),
+  ]
 
   let closed = false
   return {
@@ -131,6 +152,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     eventBus,
     kernel,
     scheduler,
+    voiceController,
+    pushRouter,
     services,
     start() {
       if (!closed) scheduler.start()
@@ -138,6 +161,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     async close() {
       if (closed) return
       closed = true
+      voiceController.close()
       scheduler.stop()
       for (const device of deviceGateway.listConnectedDevices()) {
         deviceGateway.disconnectDevice(device.deviceId, 'host_shutdown')

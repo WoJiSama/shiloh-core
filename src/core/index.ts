@@ -191,3 +191,50 @@ export {
   validateContainerName, validateUnitName,
 } from '../modules/devices/domain/serverOpsPolicy.js'
 export { attachWsSocketToGateway, createWsDeviceClientTransport } from '../modules/devices/infrastructure/wsDeviceTransport.js'
+
+// Phase 4 Omni-Device Jarvis Ecosystem: PC Desktop Policy, Full-Duplex Voice, Smart Home Bridge & Mobile Companion
+export type {
+  PcDesktopAllowedCommand, PcDesktopAllowlistConfig, PcDesktopFileEntry, PcDesktopNode,
+  PcDesktopNodeStatus, PcDesktopPlatform, PcDesktopScreenCapture, PcDesktopToolName, PcDesktopWindowInfo,
+} from '../contracts/pcDesktopNode.js'
+export type {
+  AsrTranscriptChunk, StreamingAsrProvider, StreamingTtsProvider, TtsAudioChunk, VoiceAudioFormat,
+  VoiceAudioFrame, VoiceSessionController, VoiceSessionEvent, VoiceSessionState, VoiceTurnConfig, VoiceTurnInput,
+} from '../contracts/voiceSession.js'
+export type {
+  SmartHomeAdapter, SmartHomeBridgeNode, SmartHomeBridgeStatus, SmartHomeDomain, SmartHomeEntity,
+  SmartHomeRiskAssessment, SmartHomeSensorRule, SmartHomeServiceCall, SmartHomeServiceResult, SmartHomeToolName,
+} from '../contracts/smartHomeNode.js'
+export type {
+  GeofenceTransition, GeofenceZone, MobileCalendarEvent, MobileCompanionNode, MobileCompanionNodeStatus,
+  MobileCompanionToolName, MobileDeviceSnapshot, MobileLocationSample, MobilePlatform, MobilePushChannelKind,
+  MobilePushDeliveryReceipt, MobilePushPayload, MobilePushProvider,
+} from '../contracts/mobileCompanion.js'
+export {
+  PC_DESKTOP_TOOL_RISK, clampPcDirEntries, clampPcFileBytes, isPathWithinCanonicalRoots,
+  resolveAllowedCommand, validateAppLaunchName,
+} from '../modules/devices/domain/pcDesktopPolicy.js'
+export {
+  DEFAULT_WAKE_WORDS, createSentenceSpeechChunker, detectWakeWord, estimatePcm16RmsEnergy,
+  sanitizeTextForSpeech, validateVoiceAudioFrame,
+} from '../modules/voice/domain/voiceTurnPolicy.js'
+export { createVoiceSessionController, type VoiceSessionControllerOptions } from '../modules/voice/infrastructure/voiceSessionController.js'
+export { createOpenAiVoiceProviders, type OpenAiVoiceProviderOptions } from '../modules/voice/infrastructure/openaiVoiceProviders.js'
+export {
+  assessSmartHomeActionRisk, evaluateSmartHomeSensorRules, validateEntityId,
+  validateServiceIdentifier, validateSmartHomeServiceCall,
+} from '../modules/smarthome/domain/smartHomePolicy.js'
+export { createHomeAssistantAdapter, type HomeAssistantAdapterOptions } from '../modules/smarthome/infrastructure/homeAssistantAdapter.js'
+export { createSmartHomeBridgeNode, type SmartHomeBridgeNodeOptions } from '../modules/smarthome/infrastructure/smartHomeBridgeNode.js'
+export {
+  buildGeofenceEventInput, evaluateGeofenceTransitions, haversineDistanceMeters,
+  validateGeofenceZone, validateLocationSample, validateMobilePushPayload,
+} from '../modules/mobile/domain/mobilePolicy.js'
+export {
+  createMobileCompanionNode, createMobileGeofenceTracker,
+  type MobileCompanionAdapters, type MobileCompanionNodeOptions,
+} from '../modules/mobile/infrastructure/mobileCompanionNode.js'
+export {
+  createMobilePushRouter, createWebhookPushProvider,
+  type MobilePushRouter, type MobilePushRouterOptions,
+} from '../modules/mobile/infrastructure/mobilePushRouter.js'
