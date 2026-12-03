@@ -46,6 +46,9 @@ const exports = {
   './console-runtime': 'bootstrap/standaloneAgentConsoleRuntime.js',
   './console-management': 'bootstrap/standaloneAgentConsoleManagement.js',
   './console-workspace': 'bootstrap/standaloneAgentWorkspace.js',
+  './console-jarvis': 'bootstrap/standaloneAgentConsoleJarvis.js',
+  './server-ops-node': 'modules/devices/infrastructure/serverOpsNode.js',
+  './unified-sqlite': 'modules/storage/infrastructure/sqliteUnifiedStorage.js',
   './video-analysis': 'modules/media/infrastructure/agentVideoAnalysis.js',
   './group-logs': 'modules/dice/infrastructure/agentGroupLog.js',
   './torrent': 'modules/media/infrastructure/agentTorrent.js',
@@ -116,7 +119,7 @@ const [project, projectLock] = await Promise.all(['package.json', 'package-lock.
 const packageJson = {
   name: 'bl-chat-agent', version: project.version, private: true, type: 'module', license: project.license, engines: project.engines,
   scripts: { start: 'node scripts/start-agent.mjs', 'eval:memory': 'node scripts/semantic-memory-eval.mjs' },
-  files: ['dist/backend', 'console/frontend/dist', 'console/README.md', 'docs', 'scripts/start-agent.mjs', 'scripts/bl-chat-agent.service', 'scripts/start-sandboxed-chromium.mjs', 'scripts/migrate-agent-emoji.mjs', 'scripts/import-cognition.mjs', 'scripts/import-legacy-console-resources.py', 'scripts/import-legacy-token-usage.py', 'scripts/archive-legacy-data.py', 'scripts/semantic-memory-eval.mjs', 'scripts/examples/semantic-evaluation-backend.mjs', 'tests/fixtures/semantic-retrieval-benchmark.v2.json', 'database_default/knowledge-base.txt', 'utils/backendArtifactGuard.js', 'release-manifest.json', 'npm-shrinkwrap.json'],
+  files: ['dist/backend', 'console/frontend/dist', 'console/README.md', 'docs', 'scripts/start-agent.mjs', 'scripts/bl-chat-agent.service', 'scripts/start-sandboxed-chromium.mjs', 'scripts/migrate-agent-emoji.mjs', 'scripts/migrate-to-unified-sqlite.mjs', 'scripts/run-server-ops-node.mjs', 'scripts/import-cognition.mjs', 'scripts/import-legacy-console-resources.py', 'scripts/import-legacy-token-usage.py', 'scripts/archive-legacy-data.py', 'scripts/semantic-memory-eval.mjs', 'scripts/examples/semantic-evaluation-backend.mjs', 'tests/fixtures/semantic-retrieval-benchmark.v2.json', 'database_default/knowledge-base.txt', 'utils/backendArtifactGuard.js', 'release-manifest.json', 'npm-shrinkwrap.json'],
   exports: Object.fromEntries(Object.entries(exports).map(([key, name]) => [key, {
     types: `./dist/backend/${name.replace(/\.js$/, '.d.ts')}`, import: `./dist/backend/${name}`,
   }])),
@@ -170,6 +173,7 @@ try {
   const frontendManifest = JSON.parse(await fs.readFile(path.join(frontendOutput, 'build-manifest.json'), 'utf8'))
   const frontendSources = await digestFiles(frontend, [
     ...await filesUnder(path.join(frontend, 'src')),
+    ...await filesUnder(path.join(frontend, 'public')),
     ...['index.html', 'package.json', 'package-lock.json', 'vite.config.ts', 'tsconfig.json'].map(name => path.join(frontend, name)),
   ])
   const frontendFiles = await filesUnder(frontendOutput)
@@ -181,7 +185,7 @@ try {
   for (const name of frontendFiles) await copy(name, path.posix.join('console/frontend/dist', path.relative(frontendOutput, name)))
   const files = Object.fromEntries([...new Set([...runtimeFiles, ...declarations])].sort().map(file => [file, manifest.files[file]]))
   for (const name of Object.keys(files)) await copy(path.join(backend, name), `dist/backend/${name}`)
-  for (const name of ['scripts/start-agent.mjs', 'scripts/bl-chat-agent.service', 'scripts/start-sandboxed-chromium.mjs', 'scripts/migrate-agent-emoji.mjs', 'scripts/import-cognition.mjs', 'scripts/import-legacy-console-resources.py', 'scripts/import-legacy-token-usage.py', 'scripts/archive-legacy-data.py', 'scripts/semantic-memory-eval.mjs', 'scripts/examples/semantic-evaluation-backend.mjs', 'tests/fixtures/semantic-retrieval-benchmark.v2.json', 'database_default/knowledge-base.txt', 'utils/backendArtifactGuard.js', 'LICENSE']) await copy(path.join(root, name), name)
+  for (const name of ['scripts/start-agent.mjs', 'scripts/bl-chat-agent.service', 'scripts/start-sandboxed-chromium.mjs', 'scripts/migrate-agent-emoji.mjs', 'scripts/migrate-to-unified-sqlite.mjs', 'scripts/run-server-ops-node.mjs', 'scripts/import-cognition.mjs', 'scripts/import-legacy-console-resources.py', 'scripts/import-legacy-token-usage.py', 'scripts/archive-legacy-data.py', 'scripts/semantic-memory-eval.mjs', 'scripts/examples/semantic-evaluation-backend.mjs', 'tests/fixtures/semantic-retrieval-benchmark.v2.json', 'database_default/knowledge-base.txt', 'utils/backendArtifactGuard.js', 'LICENSE']) await copy(path.join(root, name), name)
   // Linux must execute this shebang even when the package is built from a Windows checkout.
   const chromiumLauncher = path.join(output, chromiumLauncherName)
   const launcherSource = await fs.readFile(chromiumLauncher, 'utf8')
