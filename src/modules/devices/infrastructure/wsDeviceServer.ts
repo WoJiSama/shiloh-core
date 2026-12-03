@@ -94,7 +94,17 @@ export function createWsDeviceServer(options: WsDeviceServerOptions): WsDeviceSe
         wss.close(error => { if (error) reject(error); else resolve() })
       })
       for (const detach of attachments.values()) detach()
-      for (const ws of wss.clients) ws.close(1001, 'server_shutdown')
+      for (const ws of wss.clients) {
+        try { ws.close(1001, 'server_shutdown') } catch { /* Ignore already-closing sockets. */ }
+      }
+      if (wss.clients.size > 0) {
+        const forceTimer = setTimeout(() => {
+          for (const ws of wss.clients) {
+            try { ws.terminate() } catch { /* Best effort socket termination on shutdown. */ }
+          }
+        }, 500)
+        forceTimer.unref?.()
+      }
       return closing
     },
   }

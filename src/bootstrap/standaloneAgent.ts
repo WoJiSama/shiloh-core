@@ -1564,8 +1564,10 @@ return 1`
       try { await run() } catch (error) { clean = false; process.exitCode = 1; diagnostics.emit({ stage: 'host', operation, outcome: 'failed', code: 'shutdown_cleanup_failed', error }) }
     }
     try {
-      await cleanup('console_close', () => consoleHost?.close())
+      // Close Jarvis WebSocket device sockets and SSE streams BEFORE consoleHost.close(),
+      // otherwise server.close() blocks waiting for active upgraded WS connections to end.
       await cleanup('jarvis_close', () => jarvisRuntime?.close())
+      await cleanup('console_close', () => consoleHost?.close())
       await cleanup('console_auth_close', () => consoleAuth?.close())
       await cleanup('core_stop', () => host?.stop())
       await cleanup('health_report_close', () => healthCheck)
