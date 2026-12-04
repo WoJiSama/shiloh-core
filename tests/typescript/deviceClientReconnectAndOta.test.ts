@@ -15,7 +15,9 @@ import type { DeviceGatewayFrame } from '../../src/contracts/deviceGateway.js'
 import type { NodeReleaseManifest } from '../../src/contracts/deviceOta.js'
 import { createDeviceAutoUpdater, deriveHubHttpBaseUrl } from '../../src/modules/devices/infrastructure/deviceAutoUpdater.js'
 import { loadDeviceCredential, saveDeviceCredential } from '../../src/modules/devices/infrastructure/deviceCredentialFile.js'
+import { createPcDesktopNode } from '../../src/modules/devices/infrastructure/pcDesktopNode.js'
 import { createServerOpsNode, createServerOpsWsConnector } from '../../src/modules/devices/infrastructure/serverOpsNode.js'
+import { createWsDeviceClientTransport } from '../../src/modules/devices/infrastructure/wsDeviceTransport.js'
 
 const deviceId = 'backup-nas'
 const pairingToken = 'fixture-pairing-token'
@@ -315,6 +317,84 @@ test('PC desktop runner saves the rotated credential and prefers it on restart',
     assert.equal((await loadDeviceCredential(stateFile, deviceId))?.sessionToken, sessionToken)
   }
   assert.deepEqual(tokens, [pairingToken, sessionToken])
+})
+
+test('PC desktop node auto-reconnects with rotated token and exchanges interactive frames', { timeout: 10_000 }, async t => {
+  const pcDeviceId = 'win-pc-test'
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await once(server, 'listening')
+  const sockets: WsSocket[] = []
+  const received: DeviceGatewayFrame[] = []
+  const tokens: string[] = []
+  const reconnectedToken = 'pc-reconnected-token'
+  server.on('connection', socket => {
+    sockets.push(socket)
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString()) as DeviceGatewayFrame
+      if (frame.type === 'auth_hello') {
+        tokens.push(frame.token)
+        socket.send(JSON.stringify({
+          type: 'auth_ok', deviceId: pcDeviceId, sessionToken: tokens.length === 1 ? sessionToken : reconnectedToken,
+          heartbeatIntervalMs: 30_000,
+        }))
+      } else received.push(frame)
+    })
+  })
+
+  const rotated: string[] = []
+  const unsolicited: DeviceGatewayFrame[] = []
+  const onFrame = (frame: DeviceGatewayFrame) => { unsolicited.push(frame) }
+  const node = createPcDesktopNode({
+    deviceId: pcDeviceId, name: 'Test Windows PC', platform: 'windows_pc', token: pairingToken,
+    connectTransport: handlers => createWsDeviceClientTransport({
+      url: `ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws/devices`,
+      ...handlers,
+    }),
+    autoReconnect: { enabled: true, initialDelayMs: 10, maxDelayMs: 40 },
+    async onSessionTokenRotated(nextToken) {
+      await delay(5)
+      rotated.push(nextToken)
+    },
+    onUiNotify: onFrame, onTaskProgress: onFrame, onPresenceHint: onFrame,
+    onUpdateAvailable: onFrame, onUpdateCommand: onFrame,
+  })
+  t.after(async () => {
+    node.disconnect()
+    for (const socket of server.clients) socket.terminate()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  })
+
+  assert.equal(await node.connect(), true)
+  assert.deepEqual(rotated, [sessionToken])
+  sockets[0]!.terminate()
+  await waitFor(() => tokens.length === 2 && rotated.length === 2 && node.getStatus().connected)
+  assert.deepEqual(tokens, [pairingToken, sessionToken])
+  assert.deepEqual(rotated, [sessionToken, reconnectedToken])
+
+  const release = { releaseId: 'node-2', targetVersion: '2.0.0', downloadPath: '/release.tar.gz', sha256: 'a'.repeat(64), sizeBytes: 100 }
+  const pushed = [
+    { type: 'ui_notify', notificationId: 'notify-pc-1', title: '希洛提醒', message: '任务已完成', severity: 'info' },
+    { type: 'task_progress', taskId: 'task-pc-1', status: 'running', summary: '执行中', updatedAt: 100 },
+    { type: 'presence_hint', state: 'working', ts: 100 },
+    { type: 'update_available', ...release },
+    { type: 'update_command', ...release, updateId: 'update-pc-1', otaToken },
+  ] satisfies DeviceGatewayFrame[]
+  for (const frame of pushed) sockets[1]!.send(JSON.stringify(frame))
+  const prompt = { requestId: 'pc-prompt-1', prompt: '查看服务器状态' }
+  const task = { taskId: 'task-pc-2', title: '检查磁盘', targetDeviceId: 'prod-shiloh-hub', instruction: 'df -h' }
+  const status = { updateId: 'update-pc-1', phase: 'downloading', version: '2.0.0', ts: 101 } as const
+  assert.equal(await node.sendClientPrompt(prompt), true)
+  assert.equal(await node.submitCrossDeviceTask(task), true)
+  assert.equal(await node.reportUpdateStatus(status), true)
+  await waitFor(() => received.length === 3 && unsolicited.length === 5)
+  assert.deepEqual(unsolicited, pushed)
+  assert.deepEqual(received, [{ type: 'client_prompt', ...prompt }, { type: 'task_submit', ...task }, { type: 'update_status', ...status }])
+
+  sockets[1]!.send(JSON.stringify({ type: 'revoke', reason: 'revoked by owner' }))
+  await waitFor(() => !node.getStatus().connected)
+  assert.equal(await node.connect(), false)
+  await delay(60)
+  assert.equal(sockets.length, 2)
 })
 
 test('pack-node builds a standalone tarball and a manifest covering every bundled file', async t => {

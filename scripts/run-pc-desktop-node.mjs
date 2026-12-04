@@ -1,4 +1,9 @@
-import { parseArgs } from 'node:util'
+import { execFile } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
+import { parseArgs, promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
 
 const usage = `Usage
   node scripts/run-pc-desktop-node.mjs --url <wss://...> --device-id <id> [options]
@@ -8,9 +13,13 @@ Options
   --platform <windows_pc|macos_pc> Device platform (defaults to the host platform)
   --token-env <ENV_VAR>           Variable holding the initial pairing credential
   --state-file <path>             Load and save the rotated session credential
+  --install-root <dir>            Enable OTA updates under this installation root
+  --version <ver>                 Advertised version (defaults to the package version)
+  --reconnect                     Enable automatic reconnection with exponential backoff
   --allowed-roots <r1,r2>         Directories allowed for file tools
-  --allowed-apps <a1,a2>           Applications allowed for launch
+  --allowed-apps <a1,a2>          Applications allowed for launch
   --allow-screen-capture          Enable desktop screen capture
+  --show-ui-notifications         Show Hub ui_notify frames as desktop notifications
   --help                          Show usage
 `
 
@@ -22,14 +31,54 @@ function fail(message) {
   process.exitCode = 1
 }
 
+async function showDesktopNotification(platform, title, message) {
+  try {
+    if (platform === 'windows_pc') {
+      const executable = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+      const script = [
+        "$ErrorActionPreference = 'Stop'",
+        '[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)',
+        'Add-Type -AssemblyName System.Windows.Forms, System.Drawing',
+        '$payload = ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())',
+        '$icon = New-Object System.Windows.Forms.NotifyIcon',
+        '$icon.Icon = [System.Drawing.SystemIcons]::Information',
+        '$icon.BalloonTipTitle = [string]$payload.title',
+        '$icon.BalloonTipText = [string]$payload.message',
+        '$icon.Visible = $true',
+        '$icon.ShowBalloonTip(5000)',
+        'Start-Sleep -Milliseconds 1500',
+        '$icon.Dispose()',
+      ].join('\n')
+      const encoded = Buffer.from(script, 'utf16le').toString('base64')
+      const execution = execFileAsync(executable, [
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', encoded,
+      ], { shell: false, encoding: 'utf8', timeout: 10_000, windowsHide: true })
+      execution.child.stdin?.on('error', () => {})
+      execution.child.stdin?.end(JSON.stringify({ title, message }))
+      await execution
+    } else if (platform === 'macos_pc') {
+      await execFileAsync('/usr/bin/osascript', [
+        '-e', 'on run argv',
+        '-e', 'display notification (item 2 of argv) with title (item 1 of argv)',
+        '-e', 'end run', '--', title, message,
+      ], { shell: false, timeout: 10_000 })
+    }
+  } catch {
+    // Desktop toast delivery is best effort and must not affect the gateway connection.
+  }
+}
+
 async function main(args) {
   let parsed
   try {
     const options = Object.fromEntries(
-      ['url', 'device-id', 'name', 'platform', 'token-env', 'state-file', 'allowed-roots', 'allowed-apps']
+      ['url', 'device-id', 'name', 'platform', 'token-env', 'state-file', 'install-root', 'version',
+        'allowed-roots', 'allowed-apps']
         .map(flag => [flag, { type: 'string' }]),
     )
     options['allow-screen-capture'] = { type: 'boolean' }
+    options.reconnect = { type: 'boolean' }
+    options['show-ui-notifications'] = { type: 'boolean' }
     parsed = parseArgs({ args, options })
   } catch {
     return fail('Invalid PC desktop options. Use --help for usage.')
@@ -38,29 +87,70 @@ async function main(args) {
   const { values } = parsed
   const {
     url, 'device-id': deviceId, name = deviceId, platform = hostPlatforms[process.platform], 'token-env': tokenEnv,
-    'state-file': stateFile,
+    'state-file': stateFile = process.env.SHILOH_PC_NODE_STATE_FILE,
+    'install-root': installRoot, version, reconnect = false,
+    'show-ui-notifications': showUiNotifications = false,
   } = values
   if (!url || !deviceId || !name?.trim()) return fail('Provide --url and --device-id.')
   if (tokenEnv !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(tokenEnv)) {
     return fail('Provide an environment variable name for --token-env.')
   }
   if (platform !== 'windows_pc' && platform !== 'macos_pc') return fail('Use windows_pc or macos_pc for --platform.')
-  if (stateFile === '') return fail('Provide a path for --state-file.')
+  if (stateFile === '' || installRoot === '' || version === '') {
+    return fail('Provide a path for --state-file, --install-root, or --version.')
+  }
 
-  const credentialFile = stateFile && await import('../dist/backend/modules/devices/infrastructure/deviceCredentialFile.js')
+  const [
+    { createPcDesktopNode },
+    { createWsDeviceClientTransport },
+    credentialFile,
+    autoUpdaterModule,
+  ] = await Promise.all([
+    import('../dist/backend/modules/devices/infrastructure/pcDesktopNode.js'),
+    import('../dist/backend/modules/devices/infrastructure/wsDeviceTransport.js'),
+    stateFile ? import('../dist/backend/modules/devices/infrastructure/deviceCredentialFile.js') : Promise.resolve(null),
+    installRoot ? import('../dist/backend/modules/devices/infrastructure/deviceAutoUpdater.js') : Promise.resolve(null),
+  ])
+
   const credential = credentialFile ? await credentialFile.loadDeviceCredential(stateFile, deviceId) : null
   const token = credential?.sessionToken ?? (tokenEnv && process.env[tokenEnv])
   if (!token?.trim()) return fail('Provide a pairing credential through --token-env or a saved credential through --state-file.')
 
-  const [{ createPcDesktopNode }, { createWsDeviceClientTransport }] = await Promise.all([
-    import('../dist/backend/modules/devices/infrastructure/pcDesktopNode.js'),
-    import('../dist/backend/modules/devices/infrastructure/wsDeviceTransport.js'),
-  ])
+  const currentVersion = version ?? JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version
+  let credentialWrite = Promise.resolve()
+
+  const updater = installRoot && autoUpdaterModule ? autoUpdaterModule.createDeviceAutoUpdater({
+    installRoot,
+    hubBaseUrl: autoUpdaterModule.deriveHubHttpBaseUrl(url),
+    currentVersion,
+    async onStatus(status) { await node.reportUpdateStatus(status) },
+    async onRestartRequested() {
+      await credentialWrite
+      node.disconnect('node_update')
+    },
+  }) : undefined
+
   const node = createPcDesktopNode({
     deviceId,
     name,
     platform,
+    version: currentVersion,
     token,
+    autoReconnect: { enabled: reconnect, initialDelayMs: 2_000, maxDelayMs: 30_000 },
+    onSessionTokenRotated: credentialFile ? sessionToken => {
+      credentialWrite = credentialFile.saveDeviceCredential(stateFile, { deviceId, sessionToken })
+      return credentialWrite.catch(() => console.error('Could not save the PC desktop device credential.'))
+    } : undefined,
+    onUpdateCommand: updater ? async frame => { await updater.applyUpdate(frame) } : undefined,
+    onUiNotify: frame => {
+      console.log(`[ui_notify] [${frame.severity}] ${frame.title}: ${frame.message}`)
+      if (showUiNotifications) {
+        void showDesktopNotification(platform, frame.title, frame.message)
+      }
+    },
+    onTaskProgress: frame => {
+      console.log(`[task_progress] ${frame.taskId} (${frame.status}): ${frame.summary}`)
+    },
     allowlist: {
       allowedRoots: splitList(values['allowed-roots']),
       allowedApps: splitList(values['allowed-apps']),
@@ -69,20 +159,14 @@ async function main(args) {
     connectTransport: handlers => createWsDeviceClientTransport({
       url,
       ...handlers,
-      onFrame(frame) {
-        handlers.onFrame(frame)
-        if (credentialFile && frame.type === 'auth_ok' && frame.sessionToken !== token && node.getStatus().connected) {
-          void credentialFile.saveDeviceCredential(stateFile, { deviceId, sessionToken: frame.sessionToken })
-            .catch(() => console.error('Could not save the PC desktop device credential.'))
-        }
-      },
     }),
   })
   const shutdown = () => node.disconnect('node_shutdown')
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)
   if (await node.connect()) console.log('PC desktop node connected.')
-  else fail('PC desktop node could not connect or authenticate.')
+  else if (!reconnect) fail('PC desktop node could not connect or authenticate.')
+  else console.warn('The initial PC desktop connection failed. Reconnection is enabled.')
 }
 
 const args = process.argv.slice(2)

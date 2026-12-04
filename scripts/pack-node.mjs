@@ -43,6 +43,7 @@ const runners = [
   'scripts/run-pc-desktop-node.mjs',
   'scripts/run-smarthome-bridge.mjs',
   'scripts/install-local-ops-node.mjs',
+  'scripts/install-windows-pc-node.mjs',
 ]
 const compiledDirs = ['dist/backend/contracts', 'dist/backend/modules/devices']
 const smartHomeRuntime = [
