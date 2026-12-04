@@ -85,7 +85,7 @@ const backLabel = computed(() =>
 </script>
 <template>
   <template v-if="mode === 'standalone'"
-    ><div class="feature-breadcrumb">
+    ><div v-if="route.path !== backTarget.path" class="feature-breadcrumb">
       <RouterLink :to="backTarget">← 返回{{ backLabel }}</RouterLink>
     </div>
     <WorkspaceConnections v-if="props.feature === 'groups'" /><CapabilityGate

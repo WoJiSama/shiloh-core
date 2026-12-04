@@ -15,7 +15,7 @@ const now = () => timestamp
 
 const phase8Defaults = {
   personaBindings: {
-    defaultPersonaId: 'default', devicePersonas: {}, groupPersonas: {},
+    defaultPersonaId: 'default', devicePersonas: {}, groupPersonas: {}, sessionPersonas: {},
   },
   memoryConsolidation: {
     enabled: true, idleThresholdMs: 600_000, minMessagesToConsolidate: 6, maxMessagesPerPass: 40,
@@ -92,11 +92,48 @@ test('Phase 5 and Phase 7 files load Phase 8 defaults and can be saved', async t
   }
 })
 
+test('Legacy persona bindings load with an empty Web session map', async t => {
+  const filePath = await settingsPath(t)
+  const previous = {
+    schema: 1, version: 8, updatedAt: timestamp - 1,
+    ...DEFAULT_JARVIS_SETTINGS,
+    personaBindings: {
+      defaultPersonaId: 'ruanxi', devicePersonas: { 'win-pc': 'pgtw2wf' }, groupPersonas: { '888888': 'default' },
+    },
+  }
+  await writeFile(filePath, JSON.stringify(previous), 'utf8')
+
+  const store = createFileJarvisSettingsStore({ filePath, now })
+  assert.deepEqual(await store.load(), {
+    ...previous, personaBindings: { ...previous.personaBindings, sessionPersonas: {} },
+  })
+})
+
+test('Web session persona bindings reject invalid session IDs and oversized maps', async t => {
+  const store = createFileJarvisSettingsStore({ filePath: await settingsPath(t), now })
+  const invalidMaps: Record<string, string>[] = [
+    { 'web:workbench': 'ruanxi' },
+    { ['x'.repeat(65)]: 'ruanxi' },
+    Object.fromEntries(Array.from({ length: 129 }, (_, i) => [`session-${i}`, 'ruanxi'])),
+  ]
+  for (const sessionPersonas of invalidMaps) {
+    const settings = {
+      ...DEFAULT_JARVIS_SETTINGS,
+      personaBindings: { ...phase8Defaults.personaBindings, sessionPersonas },
+    }
+    await assert.rejects(store.save(settings, { expectedVersion: 0 }), invalidField('personaBindings.sessionPersonas'))
+  }
+})
+
 test('Phase 8 settings round-trip across HTTP, SSE and stdio with version checks', async t => {
   const filePath = await settingsPath(t)
   const store = createFileJarvisSettingsStore({ filePath, now })
   const settings: JarvisSettingsData = {
     ...DEFAULT_JARVIS_SETTINGS,
+    personaBindings: {
+      ...phase8Defaults.personaBindings,
+      sessionPersonas: { 'workbench-1': 'pgtw2wf', 'workbench-2': 'ruanxi' },
+    },
     memoryConsolidation: {
       enabled: false, idleThresholdMs: 60_000, minMessagesToConsolidate: 100, maxMessagesPerPass: 100,
       extractFacts: false, updateRollingSummary: false, embedNewMemories: false,

@@ -17,6 +17,7 @@ import {
   NDrawerContent,
   NEmpty,
   NInput,
+  NSelect,
   NSpin,
   NTabs,
   NTabPane,
@@ -25,13 +26,14 @@ import {
 } from 'naive-ui'
 import {
   Bot,
-  ChevronDown,
+  Activity,
   Copy,
   File,
   Image,
-  List,
   MessageSquare,
-  PanelRight,
+  Mic,
+  MonitorSmartphone,
+  PanelLeft,
   Paperclip,
   Plus,
   Send,
@@ -39,32 +41,26 @@ import {
   Sparkles,
   Square,
   Terminal,
-  Unplug,
   X
 } from 'lucide-vue-next'
-import JarvisSettingsPanel from '../components/JarvisSettingsPanel.vue'
+import { RouterLink } from 'vue-router'
 import JarvisVoiceBar from '../components/JarvisVoiceBar.vue'
-import ShilohDevicePanel from '../components/ShilohDevicePanel.vue'
-import ShilohMemoryPanel from '../components/ShilohMemoryPanel.vue'
 import { ApiError } from '../lib/api'
 import { clientId } from '../lib/clientId'
 import { errorText, useOpsResource } from '../lib/operations'
 import {
   approveJarvisAction,
   fetchJarvisApprovals,
-  fetchJarvisDevices,
   fetchJarvisEvents,
   fetchJarvisMessages,
   fetchJarvisSessions,
   rejectJarvisAction,
-  revokeJarvisDevice,
   streamJarvisChat,
   type ActionRiskTier,
   type JarvisApprovalItem,
   type JarvisApprovalReceipt,
   type JarvisChatAttachment,
   type JarvisChatMessageDto,
-  type JarvisDeviceSummary,
   type JarvisEvent,
   type JarvisSseFrame,
   type KernelTurnClassification,
@@ -72,12 +68,16 @@ import {
 } from '../lib/jarvisApi'
 import { parseMarkdownBlocks, type MarkdownBlock } from '../lib/jarvisMarkdown'
 import {
+  fetchJarvisPersonas,
+  fetchJarvisSettings,
+  saveJarvisSettings,
   streamJarvisLiveEvents,
   type JarvisLiveStreamEvent,
+  type JarvisSettingsSnapshot,
   type VoiceSessionEvent
 } from '../lib/jarvisPhase5Api'
 
-type DrawerTab = 'approvals' | 'devices' | 'memories' | 'events' | 'settings'
+type DrawerTab = 'approvals' | 'events'
 type ApprovalAction = 'approve' | 'reject'
 type ApprovalPreview = Omit<PendingApprovalSummary, 'argumentsJson'> & { argumentsJson?: string }
 type ApprovalQueueItem = Pick<JarvisApprovalItem, 'id' | 'title' | 'status' | 'riskTier'> & {
@@ -121,6 +121,7 @@ type EventListItem = Pick<
 interface VoiceTimeline {
   transcript: string
   interrupted: boolean
+  personaName: string
   messages?: {
     user: TimelineMessage
     assistant: AssistantMessage
@@ -184,11 +185,41 @@ const timeFormat = new Intl.DateTimeFormat('zh-CN', {
 const toast = useMessage()
 const sessions = useOpsResource((signal) => fetchJarvisSessions({ signal }), 30000)
 const approvals = useOpsResource((signal) => fetchJarvisApprovals(true, { signal }), 8000)
-const devices = useOpsResource((signal) => fetchJarvisDevices({ signal }), 10000)
 const events = useOpsResource((signal) => fetchJarvisEvents(eventLimit, { signal }), 10000)
+const settings = useOpsResource((signal) => fetchJarvisSettings({ signal }))
+const catalog = useOpsResource((signal) => fetchJarvisPersonas({ signal }))
+const personaSettings = shallowRef<JarvisSettingsSnapshot>()
+const savingPersona = ref(false)
+const personaNames = computed(
+  () => new Map(catalog.data.value?.personas.map(({ id, name }) => [id, name]))
+)
+const globalPersonaId = computed(
+  () => personaSettings.value?.personaBindings?.defaultPersonaId || 'default'
+)
+const globalPersonaName = computed(() => {
+  const id = globalPersonaId.value
+  if (catalog.data.value?.available) {
+    return personaNames.value.get(id) ?? personaNames.value.get('default') ?? '希洛'
+  }
+  return id === 'default' ? '希洛' : id
+})
+const personaOptions = computed(() => [
+  { value: '', label: `跟随全局默认（${globalPersonaName.value}）` },
+  ...Array.from(personaNames.value, ([value, label]) => ({ value, label }))
+])
+
+watch(settings.data, (snapshot) => {
+  if (snapshot && snapshot.version >= (personaSettings.value?.version ?? 0)) {
+    personaSettings.value = snapshot
+  }
+})
 
 const sessionViews = reactive(new Map([[defaultSession, createSessionView()]]))
 const activeSessionId = ref(defaultSession)
+const sessionTitle = computed(() =>
+  activeSessionId.value === defaultSession ? '默认会话' : activeSessionId.value
+)
+const selectedPersonaId = computed(() => sessionPersonaId(activeSessionId.value))
 const session = computed(() => sessionViews.get(activeSessionId.value)!)
 const timeline = computed(() => [...session.value.history, ...session.value.live])
 const sessionList = computed(() => {
@@ -204,7 +235,9 @@ const sessionList = computed(() => {
     return (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
   })
 })
-const sessionsExpanded = ref(false)
+const compactViewport = window.matchMedia('(max-width: 768px)')
+const sessionsExpanded = ref(!compactViewport.matches)
+const voiceOpen = ref(false)
 const historyControllers = new Map<string, AbortController>()
 const stream = shallowRef<{ sessionId: string; controller: AbortController }>()
 const composerError = ref('')
@@ -253,24 +286,7 @@ const pendingCount = computed(
     ).length
 )
 
-const revokedDevices = reactive(new Map<string, number>())
-const revoking = reactive(new Set<string>())
-const visibleDevices = computed(() =>
-  (devices.data.value ?? []).filter(
-    (device) => revokedDevices.get(device.deviceId) !== device.connectedAt
-  )
-)
-const onlineDeviceCount = computed(
-  () => visibleDevices.value.filter((device) => device.online !== false).length
-)
-watch(devices.data, (items) => {
-  for (const [id, connectedAt] of revokedDevices) {
-    if (!items?.some((device) => device.deviceId === id && device.connectedAt === connectedAt)) {
-      revokedDevices.delete(id)
-    }
-  }
-})
-const liveEventController = new AbortController()
+const pageRequests = new AbortController()
 const liveEvents = shallowRef<EventListItem[]>([])
 const eventSnapshot = shallowRef<EventListItem[]>([])
 const liveStreamDisconnected = ref(false)
@@ -286,6 +302,77 @@ const recentEvents = computed(() => {
   return [...eventsById.values()].slice(0, eventLimit)
 })
 let approvalsRefreshQueued = false
+
+function sessionPersonaId(sessionId: string) {
+  const bindings = personaSettings.value?.personaBindings?.sessionPersonas
+  return bindings && Object.hasOwn(bindings, sessionId) ? bindings[sessionId] : ''
+}
+
+function sessionPersonaName(sessionId: string) {
+  return personaNames.value.get(sessionPersonaId(sessionId)) ?? globalPersonaName.value
+}
+
+function saveSessionPersona(
+  snapshot: JarvisSettingsSnapshot,
+  sessionId: string,
+  personaId: string
+) {
+  const { version, schema, updatedAt, personaBindings, ...settings } = snapshot
+  const sessionPersonas = { ...personaBindings?.sessionPersonas }
+  if (personaId) sessionPersonas[sessionId] = personaId
+  else delete sessionPersonas[sessionId]
+  return saveJarvisSettings({
+    expectedVersion: version,
+    settings: {
+      ...settings,
+      personaBindings: {
+        defaultPersonaId: 'default',
+        devicePersonas: {},
+        groupPersonas: {},
+        ...personaBindings,
+        sessionPersonas
+      }
+    }
+  })
+}
+
+async function switchSessionPersona(personaId: string) {
+  const snapshot = personaSettings.value
+  const id = activeSessionId.value
+  if (!snapshot || savingPersona.value || stream.value || personaId === selectedPersonaId.value)
+    return
+  savingPersona.value = true
+  try {
+    try {
+      personaSettings.value = await saveSessionPersona(snapshot, id, personaId)
+    } catch (cause) {
+      if (!(cause instanceof ApiError) || cause.status !== 409 || leaving) throw cause
+      const latest = await fetchJarvisSettings({ signal: pageRequests.signal })
+      if (leaving) return
+      personaSettings.value = latest
+      personaSettings.value = await saveSessionPersona(latest, id, personaId)
+    }
+    if (!leaving) toast.success(personaId ? '会话人设已更新' : '会话已跟随全局默认人设')
+  } catch (cause) {
+    if (!leaving && cause instanceof ApiError && cause.status === 409) {
+      toast.error('设置已再次更新，请重试切换人设。')
+      void settings.refresh()
+    } else if (!leaving) {
+      toast.error(`保存会话人设失败。${errorText(cause)}`)
+    }
+  } finally {
+    savingPersona.value = false
+  }
+}
+
+function syncSessionSidebar(event: MediaQueryListEvent) {
+  sessionsExpanded.value = !event.matches
+}
+
+function toggleVoice() {
+  if (voiceOpen.value) finishVoiceTimeline(activeSessionId.value, true)
+  voiceOpen.value = !voiceOpen.value
+}
 
 function createSessionView(): SessionView {
   return { draft: '', files: [], history: [], live: [], loading: false, error: '' }
@@ -325,9 +412,7 @@ async function loadHistory(id: string) {
         name:
           message.role === 'user'
             ? '你'
-            : message.role === 'assistant'
-              ? '贾维斯'
-              : message.senderName,
+            : message.senderName || (message.role === 'assistant' ? sessionPersonaName(id) : ''),
         createdAt: message.createdAt,
         blocks: parseMarkdownBlocks(message.text)
       }))
@@ -345,7 +430,7 @@ function selectSession(id: string, isNew = false) {
   if (changed) finishVoiceTimeline(activeSessionId.value, true)
   if (!sessionViews.has(id)) sessionViews.set(id, createSessionView())
   activeSessionId.value = id
-  sessionsExpanded.value = false
+  if (compactViewport.matches) sessionsExpanded.value = false
   if (changed) {
     composerError.value = ''
     void scrollToLatest(true)
@@ -366,7 +451,6 @@ function openDrawer(tab: DrawerTab) {
 watch([drawerOpen, drawerTab], ([open, tab]) => {
   if (!open) return
   if (tab === 'approvals') void approvals.refresh()
-  if (tab === 'devices') void devices.refresh()
   if (tab === 'events') {
     unreadEvents.value = 0
     void events.refresh()
@@ -411,7 +495,7 @@ function applyLiveEvent(frame: JarvisLiveStreamEvent) {
 }
 
 async function connectLiveEvents() {
-  const { signal } = liveEventController
+  const { signal } = pageRequests
   await streamJarvisLiveEvents({ onEvent: applyLiveEvent }, { signal }).catch(() => {})
   if (!signal.aborted) liveStreamDisconnected.value = true
 }
@@ -474,23 +558,6 @@ async function decideApproval(id: string, action: ApprovalAction) {
   } finally {
     decision.pending = false
     void approvals.refresh()
-    void events.refresh()
-  }
-}
-
-async function revokeDevice(device: JarvisDeviceSummary) {
-  if (revoking.has(device.deviceId)) return
-  revoking.add(device.deviceId)
-  try {
-    const result = await revokeJarvisDevice(device.deviceId)
-    if (!result.revoked) throw new Error('设备已断开或已吊销')
-    revokedDevices.set(device.deviceId, device.connectedAt)
-    toast.success('已吊销设备')
-  } catch (error) {
-    toast.error(errorText(error))
-  } finally {
-    revoking.delete(device.deviceId)
-    void devices.refresh()
     void events.refresh()
   }
 }
@@ -567,11 +634,11 @@ function saveApproval(turn: AssistantTurn, approval: ApprovalPreview) {
   }
 }
 
-function createAssistantMessage(createdAt: number) {
+function createAssistantMessage(createdAt: number, name: string) {
   return reactive<AssistantMessage>({
     id: clientId(),
     role: 'assistant',
-    name: '贾维斯',
+    name,
     createdAt,
     blocks: [],
     turn: { reasoning: '', tools: [], approvals: [], status: 'streaming', note: '' }
@@ -659,7 +726,12 @@ function finishAssistantTurn(turn: AssistantTurn, stopped: boolean, incompleteNo
   }
 }
 
-function createVoiceMessages(id: string, transcript: string, createdAt: number) {
+function createVoiceMessages(
+  id: string,
+  transcript: string,
+  createdAt: number,
+  personaName: string
+) {
   const view = sessionViews.get(id)!
   const user = reactive<TimelineMessage>({
     id: clientId(),
@@ -668,7 +740,7 @@ function createVoiceMessages(id: string, transcript: string, createdAt: number) 
     createdAt,
     blocks: parseMarkdownBlocks(transcript)
   })
-  const assistant = createAssistantMessage(createdAt)
+  const assistant = createAssistantMessage(createdAt, personaName)
   view.live.push(user, assistant)
   void scrollToLatest(true)
   return { user, assistant, applyFrame: createFrameHandler(view, id, assistant) }
@@ -676,7 +748,11 @@ function createVoiceMessages(id: string, transcript: string, createdAt: number) 
 
 function applyVoiceEvent(id: string, event: VoiceSessionEvent) {
   if (leaving || id !== activeSessionId.value) return
-  const current = (voiceTimeline ??= { transcript: '', interrupted: false })
+  const current = (voiceTimeline ??= {
+    transcript: '',
+    interrupted: false,
+    personaName: sessionPersonaName(id)
+  })
   if (event.type === 'asr_final') current.transcript = event.text
   if (event.type === 'barge_in' || (event.type === 'state_changed' && event.to === 'interrupted')) {
     current.interrupted = true
@@ -684,7 +760,12 @@ function applyVoiceEvent(id: string, event: VoiceSessionEvent) {
   if (event.type === 'error') current.messages?.applyFrame(event)
   if (event.type === 'kernel_event' || event.type === 'turn_complete') {
     if (event.type === 'turn_complete') current.transcript = event.transcript
-    const messages = (current.messages ??= createVoiceMessages(id, current.transcript, event.at))
+    const messages = (current.messages ??= createVoiceMessages(
+      id,
+      current.transcript,
+      event.at,
+      current.personaName
+    ))
     if (event.type === 'kernel_event') {
       messages.applyFrame(event.event)
     } else {
@@ -716,7 +797,7 @@ async function send() {
   const id = activeSessionId.value
   const draft = view.draft.trim()
   const files = [...view.files]
-  if (stream.value || view.loading || (!draft && !files.length)) return
+  if (stream.value || savingPersona.value || view.loading || (!draft && !files.length)) return
   const text = draft || '请查看附件'
   if (files.reduce((bytes, file) => bytes + 4 * Math.ceil(file.size / 3), 0) > maxRequestBytes) {
     composerError.value = '附件超出控制台上传限制'
@@ -733,7 +814,7 @@ async function send() {
     )
     if (controller.signal.aborted) return
     const time = Date.now()
-    const assistant = createAssistantMessage(time)
+    const assistant = createAssistantMessage(time, sessionPersonaName(id))
     turn = assistant.turn
     view.live.push(
       {
@@ -773,7 +854,6 @@ async function send() {
     if (!leaving) {
       void sessions.refresh()
       void approvals.refresh()
-      void devices.refresh()
       void events.refresh()
       if (id === activeSessionId.value) void scrollToLatest()
     }
@@ -787,62 +867,92 @@ function handleEnter(event: KeyboardEvent) {
 }
 
 onMounted(() => {
+  compactViewport.addEventListener('change', syncSessionSidebar)
   void loadHistory(defaultSession)
   void connectLiveEvents()
 })
 onBeforeUnmount(() => {
   leaving = true
-  liveEventController.abort()
+  compactViewport.removeEventListener('change', syncSessionSidebar)
+  pageRequests.abort()
   stream.value?.controller.abort()
   for (const controller of historyControllers.values()) controller.abort()
 })
 </script>
 
 <template>
-  <section class="jarvis" aria-labelledby="jarvis-title">
-    <header class="jarvis-header">
-      <div class="jarvis-heading">
-        <span class="jarvis-mark"><Sparkles :size="23" /></span>
-        <div class="heading-text">
-          <h1 id="jarvis-title">贾维斯</h1>
-          <p :title="activeSessionId">
-            当前会话 <strong>{{ activeSessionId }}</strong>
-          </p>
-        </div>
-      </div>
-      <div class="header-actions">
-        <NTag v-if="session.classification?.taskFirst" type="info" size="small">Task-First</NTag>
-        <NTag v-if="session.classification?.mode === 'owner_direct'" size="small"
-          >Owner Direct</NTag
+  <section class="jarvis" aria-label="对话工作台">
+    <header class="jarvis-toolbar">
+      <div class="toolbar-session">
+        <NButton
+          class="sessions-toggle"
+          size="small"
+          circle
+          quaternary
+          aria-controls="jarvis-sessions"
+          :aria-expanded="sessionsExpanded"
+          :aria-label="sessionsExpanded ? '收起会话列表' : '展开会话列表'"
+          :title="sessionsExpanded ? '收起会话列表' : '展开会话列表'"
+          @click="sessionsExpanded = !sessionsExpanded"
         >
-        <NBadge :value="unreadEvents" :max="99" type="info">
+          <template #icon><PanelLeft :size="17" /></template>
+        </NButton>
+        <h1 class="session-title" :title="activeSessionId">{{ sessionTitle }}</h1>
+        <NSelect
+          class="session-persona"
+          size="small"
+          aria-label="当前会话人设"
+          :value="selectedPersonaId"
+          :options="personaOptions"
+          :loading="settings.loading.value || savingPersona"
+          :disabled="!personaSettings || savingPersona || Boolean(stream)"
+          :title="settings.error.value || undefined"
+          :consistent-menu-width="false"
+          @update:value="switchSessionPersona"
+        />
+      </div>
+      <div class="toolbar-actions">
+        <RouterLink to="/personas" class="toolbar-link" aria-label="人设与绑定" title="人设与绑定">
+          <Sparkles :size="15" aria-hidden="true" /><span>人设</span>
+        </RouterLink>
+        <RouterLink to="/devices" class="toolbar-link" aria-label="设备与任务" title="设备与任务">
+          <MonitorSmartphone :size="15" aria-hidden="true" /><span>设备</span>
+        </RouterLink>
+        <NBadge :value="pendingCount" :max="99" :offset="[-10, 0]" type="warning" show-zero>
           <NButton
+            size="small"
             secondary
-            :aria-expanded="drawerOpen"
-            :aria-label="unreadEvents ? `控制面板，${unreadEvents} 条未读事件` : undefined"
-            @click="drawerOpen = !drawerOpen"
+            :aria-expanded="drawerOpen && drawerTab === 'approvals'"
+            :aria-label="`L2 待审批，${pendingCount} 项`"
+            @click="openDrawer('approvals')"
           >
-            <template #icon><PanelRight :size="17" /></template>
-            控制面板
+            <ShieldAlert :size="15" class="toolbar-action-icon" aria-hidden="true" />
+            L2 待审批
+          </NButton>
+        </NBadge>
+        <NBadge :value="unreadEvents" :max="99" :offset="[-10, 0]" type="info">
+          <NButton
+            size="small"
+            secondary
+            :aria-expanded="drawerOpen && drawerTab === 'events'"
+            :aria-label="unreadEvents ? `事件流，${unreadEvents} 条未读事件` : '事件流'"
+            @click="openDrawer('events')"
+          >
+            <Activity :size="15" class="toolbar-action-icon" aria-hidden="true" />
+            事件流
           </NButton>
         </NBadge>
       </div>
     </header>
 
     <div class="jarvis-workspace">
-      <aside class="sessions-panel" aria-label="贾维斯会话">
-        <button
-          class="sessions-toggle"
-          type="button"
-          aria-controls="jarvis-sessions"
-          :aria-expanded="sessionsExpanded"
-          @click="sessionsExpanded = !sessionsExpanded"
-        >
-          <List :size="17" />
-          会话
-          <ChevronDown :size="16" :class="{ expanded: sessionsExpanded }" />
-        </button>
-        <div id="jarvis-sessions" class="sessions-content" :class="{ expanded: sessionsExpanded }">
+      <aside
+        v-show="sessionsExpanded"
+        id="jarvis-sessions"
+        class="sessions-panel"
+        aria-label="会话列表"
+      >
+        <div class="sessions-content">
           <NButton type="primary" secondary block @click="newSession">
             <template #icon><Plus :size="17" /></template>
             新会话
@@ -871,29 +981,21 @@ onBeforeUnmount(() => {
               </button>
             </li>
           </ul>
-          <div class="session-metrics">
-            <button type="button" @click="openDrawer('devices')">
-              <Unplug :size="15" /> 在线设备
-              <NTag size="small" type="success">{{
-                devices.data.value ? onlineDeviceCount : '—'
-              }}</NTag>
-            </button>
-            <button type="button" @click="openDrawer('approvals')">
-              <ShieldAlert :size="15" /> L2 待审批
-              <NTag size="small" type="warning">{{
-                approvals.data.value || pendingCount ? pendingCount : '—'
-              }}</NTag>
-            </button>
-          </div>
         </div>
       </aside>
 
-      <section class="chat-panel" aria-label="贾维斯对话">
+      <section class="chat-panel" aria-label="对话时间线与输入">
         <div
           ref="timelineElement"
           class="timeline"
           @scroll.passive="followTimeline = isNearTimelineEnd()"
         >
+          <div v-if="session.classification" class="turn-classification">
+            <NTag v-if="session.classification.taskFirst" type="info" size="small">Task-First</NTag>
+            <NTag v-if="session.classification.mode === 'owner_direct'" size="small"
+              >Owner Direct</NTag
+            >
+          </div>
           <NSpin v-if="session.loading" class="timeline-state" size="small" />
           <NAlert v-if="session.error" type="warning" title="无法读取对话记录">
             {{ session.error }}
@@ -1075,13 +1177,19 @@ onBeforeUnmount(() => {
         </div>
 
         <form class="composer" @submit.prevent="send">
-          <JarvisVoiceBar
-            :key="activeSessionId"
-            :session-id="activeSessionId"
-            :disabled="Boolean(stream) || session.loading"
-            v-on="voiceListeners"
-          />
-          <div class="prompts">
+          <Transition name="voice">
+            <div v-if="voiceOpen" id="jarvis-voice" class="composer-voice">
+              <div class="composer-voice-content">
+                <JarvisVoiceBar
+                  :key="activeSessionId"
+                  :session-id="activeSessionId"
+                  :disabled="Boolean(stream) || session.loading || savingPersona"
+                  v-on="voiceListeners"
+                />
+              </div>
+            </div>
+          </Transition>
+          <div v-if="!session.loading && !timeline.length" class="prompts">
             <NButton
               v-for="prompt in prompts"
               :key="prompt"
@@ -1125,6 +1233,7 @@ onBeforeUnmount(() => {
           <div class="composer-actions">
             <input ref="attachmentInput" type="file" multiple hidden @change="addFiles" />
             <NButton
+              size="small"
               quaternary
               :disabled="stream?.sessionId === activeSessionId"
               @click="attachmentInput?.click()"
@@ -1132,16 +1241,40 @@ onBeforeUnmount(() => {
               <template #icon><Paperclip :size="16" /></template>
               添加附件
             </NButton>
+            <NButton
+              size="small"
+              :secondary="voiceOpen"
+              :quaternary="!voiceOpen"
+              aria-controls="jarvis-voice"
+              :aria-expanded="voiceOpen"
+              @click="toggleVoice"
+            >
+              <template #icon><Mic :size="16" /></template>
+              语音输入
+            </NButton>
             <small class="composer-shortcut">Enter 发送 · Shift + Enter 换行</small>
-            <NButton v-if="stream" secondary type="warning" @click="stream.controller.abort()">
+            <NButton
+              v-if="stream"
+              size="small"
+              class="composer-send"
+              secondary
+              type="warning"
+              @click="stream.controller.abort()"
+            >
               <template #icon><Square :size="14" /></template>
               停止生成
             </NButton>
             <NButton
               v-else
+              size="small"
+              class="composer-send"
               attr-type="submit"
               type="primary"
-              :disabled="session.loading || !Boolean(session.draft.trim() || session.files.length)"
+              :disabled="
+                session.loading ||
+                savingPersona ||
+                !Boolean(session.draft.trim() || session.files.length)
+              "
             >
               <template #icon><Send :size="16" /></template>
               发送
@@ -1151,8 +1284,8 @@ onBeforeUnmount(() => {
       </section>
     </div>
 
-    <NDrawer v-model:show="drawerOpen" placement="right" width="min(460px, 100vw)">
-      <NDrawerContent title="希洛控制面板" closable>
+    <NDrawer v-model:show="drawerOpen" placement="right" width="min(440px, 100vw)">
+      <NDrawerContent title="实时态势与审批" closable>
         <NTabs v-model:value="drawerTab" type="line" animated>
           <NTabPane name="approvals" tab="待审批">
             <div class="drawer-list">
@@ -1213,23 +1346,7 @@ onBeforeUnmount(() => {
             </div>
           </NTabPane>
 
-          <NTabPane name="devices" tab="设备">
-            <ShilohDevicePanel
-              :devices="visibleDevices"
-              :devices-loading="devices.loading.value && !devices.data.value"
-              :devices-error="devices.error.value"
-              :revoking-device-ids="revoking"
-              @revoke="revokeDevice"
-              @paired="events.refresh()"
-              @copy-pairing-code="copyText($event, '已复制配对码')"
-            />
-          </NTabPane>
-
-          <NTabPane name="memories" tab="记忆">
-            <ShilohMemoryPanel :session-id="activeSessionId" />
-          </NTabPane>
-
-          <NTabPane name="events" :tab="unreadEvents ? `事件流 (${unreadEvents})` : '事件流'">
+          <NTabPane name="events" tab="事件流">
             <div class="drawer-list">
               <NAlert v-if="liveStreamDisconnected" type="info"
                 >实时事件流已断开，事件列表会定时刷新。</NAlert
@@ -1251,11 +1368,15 @@ onBeforeUnmount(() => {
               </article>
             </div>
           </NTabPane>
-
-          <NTabPane name="settings" tab="设置" display-directive="show:lazy">
-            <JarvisSettingsPanel />
-          </NTabPane>
         </NTabs>
+        <template #footer>
+          <nav class="drawer-links" aria-label="工作区页面">
+            <RouterLink to="/devices">设备</RouterLink>
+            <RouterLink to="/memory">记忆</RouterLink>
+            <RouterLink to="/personas">人设</RouterLink>
+            <RouterLink to="/system">系统</RouterLink>
+          </nav>
+        </template>
       </NDrawerContent>
     </NDrawer>
   </section>
@@ -1263,106 +1384,123 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .jarvis {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
-.jarvis-header,
-.jarvis-heading,
-.header-actions {
+.jarvis-toolbar,
+.toolbar-session,
+.toolbar-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--sp-3);
 }
-.jarvis-header {
+.jarvis-toolbar {
+  flex: none;
+  height: 52px;
   justify-content: space-between;
-  margin-bottom: 18px;
+  padding-inline: var(--sp-4);
+  border-bottom: 1px solid var(--c-border);
+  background: var(--c-surface);
 }
-.jarvis-heading,
-.heading-text {
+.toolbar-session {
+  flex: 1;
   min-width: 0;
 }
-.jarvis-mark,
-.assistant-icon {
-  display: grid;
+.sessions-toggle,
+.toolbar-actions {
   flex: none;
-  place-items: center;
-  width: 46px;
-  height: 46px;
-  border: 1px solid var(--c-border);
-  border-radius: 13px;
-  background: var(--c-selected);
-  color: var(--c-accent);
 }
-.heading-text p {
-  max-width: min(46ch, 50vw);
+.toolbar-actions :deep(.n-badge-sup) {
+  pointer-events: none;
+}
+.session-title {
+  min-width: 0;
+  flex: 0 1 auto;
   overflow: hidden;
-  color: var(--c-muted);
-  font-size: 12px;
+  margin: 0;
+  font-size: 14px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.heading-text strong {
-  color: var(--c-text);
-  font-weight: 500;
+.session-persona {
+  width: 206px;
+  flex: none;
 }
-.header-actions {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
+.toolbar-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1);
+  border-radius: var(--radius-sm);
+  color: var(--c-muted);
+  font-size: 13px;
+}
+.toolbar-link:hover {
+  color: var(--c-text);
+  background: var(--c-soft);
+}
+.toolbar-action-icon {
+  margin-inline-end: var(--sp-1);
 }
 .jarvis-workspace {
-  display: grid;
-  grid-template-columns: minmax(180px, 220px) minmax(0, 1fr);
-  gap: 14px;
-  height: max(530px, calc(100dvh - 190px));
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  height: auto;
 }
 .sessions-panel,
 .chat-panel {
   min-width: 0;
   min-height: 0;
-  border: 1px solid var(--c-border);
-  border-radius: 13px;
+}
+.sessions-panel {
+  display: flex;
+  flex: 0 0 clamp(190px, 22%, 240px);
+  border-inline-end: 1px solid var(--c-border);
+  background: var(--c-surface);
+}
+.chat-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   background: var(--c-panel);
 }
 .sessions-content {
   display: flex;
+  flex: 1;
   flex-direction: column;
-  gap: 12px;
-  height: 100%;
-  padding: 13px;
+  gap: var(--sp-3);
+  min-width: 0;
+  padding: var(--sp-3);
 }
 .session-list {
   margin: 0;
   padding: 0;
   list-style: none;
-}
-.session-list {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: thin;
 }
-.session-list button,
-.session-metrics button,
-.sessions-toggle {
+.session-list button {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   width: 100%;
-  padding: 8px;
+  padding: var(--sp-2);
   color: var(--c-text);
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: transparent;
   text-align: left;
+  margin-bottom: var(--sp-1);
 }
-.session-list button {
-  margin-bottom: 3px;
-}
-.sessions-toggle {
-  display: none;
-}
-.session-list button:hover,
-.session-metrics button:hover {
+.session-list button:hover {
   background: var(--c-soft);
 }
 .session-list button.selected {
@@ -1370,7 +1508,6 @@ onBeforeUnmount(() => {
   background: var(--c-selected);
 }
 .session-list svg,
-.session-metrics svg,
 .execution-card svg {
   color: var(--c-accent);
 }
@@ -1390,22 +1527,10 @@ onBeforeUnmount(() => {
   color: var(--c-muted);
   font-size: 11px;
 }
-.session-metrics {
-  padding-top: 8px;
-  border-top: 1px solid var(--c-border);
-}
-.session-metrics button {
-  font-size: 12px;
-}
-.session-metrics .n-tag {
-  margin-left: auto;
-}
-.chat-panel {
-  display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
-}
 .timeline {
-  padding: clamp(13px, 2.3vw, 26px);
+  flex: 1;
+  min-height: 0;
+  padding: var(--sp-4) clamp(var(--sp-3), 3vw, var(--sp-6));
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -1418,17 +1543,23 @@ onBeforeUnmount(() => {
 .timeline-message {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  margin: 0 auto 22px;
+  gap: var(--sp-3);
+  margin: 0 auto var(--sp-5);
   max-width: 920px;
 }
 .timeline-message:last-child {
   margin-bottom: 0;
 }
 .assistant-icon {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--sp-8);
+  height: var(--sp-8);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+  background: var(--c-selected);
+  color: var(--c-accent);
 }
 .message-body {
   display: grid;
@@ -1442,11 +1573,16 @@ onBeforeUnmount(() => {
 .card-actions,
 .prompts,
 .composer-actions,
-.attachment-list {
+.attachment-list,
+.turn-classification {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--sp-2);
+}
+.turn-classification {
+  max-width: 920px;
+  margin: 0 auto var(--sp-3);
 }
 .message-meta {
   min-height: 30px;
@@ -1559,16 +1695,43 @@ summary {
 }
 .composer {
   display: grid;
-  gap: 9px;
-  padding: 12px clamp(10px, 2vw, 22px);
+  flex: none;
+  gap: var(--sp-2);
+  padding: var(--sp-3) max(var(--sp-3), calc((100% - 920px) / 2));
   border-top: 1px solid var(--c-border);
 }
-.composer-actions {
-  justify-content: space-between;
+.composer-voice {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+.composer-voice-content {
+  min-height: 0;
+  overflow: hidden;
+}
+.voice-enter-active,
+.voice-leave-active {
+  transition:
+    grid-template-rows 160ms ease,
+    opacity 160ms ease;
+}
+.voice-enter-from,
+.voice-leave-to {
+  grid-template-rows: 0fr;
+  opacity: 0;
 }
 .composer-shortcut {
-  margin-right: auto;
   color: var(--c-muted);
+}
+.composer-send {
+  margin-inline-start: auto;
+}
+.attachment-list {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.attachment-list > .n-tag {
+  flex: none;
 }
 .attachment-name {
   display: inline-block;
@@ -1592,60 +1755,71 @@ summary {
 }
 .drawer-list {
   display: grid;
-  gap: 12px;
-  padding-top: 6px;
+  gap: var(--sp-3);
 }
-@media (max-width: 720px) {
-  .jarvis-workspace {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-    gap: 9px;
-    height: max(480px, calc(100dvh - 175px));
+.drawer-links {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  width: 100%;
+  font-size: 13px;
+}
+.drawer-links a {
+  color: var(--c-muted);
+}
+.drawer-links a:hover {
+  color: var(--c-accent);
+}
+@media (max-width: 1024px) {
+  .session-persona {
+    width: 172px;
   }
-  .sessions-toggle {
-    display: flex;
-    padding: 9px 12px;
+}
+@media (max-width: 768px) {
+  .jarvis-toolbar {
+    padding-inline: var(--sp-2);
   }
-  .sessions-toggle svg:last-child {
-    margin-left: auto;
+  .jarvis-toolbar,
+  .toolbar-actions {
+    gap: var(--sp-2);
   }
-  .sessions-toggle .expanded {
-    rotate: 180deg;
+  .toolbar-session {
+    gap: var(--sp-1);
   }
-  .sessions-content:not(.expanded) {
+  .session-persona {
+    width: clamp(78px, 25vw, 172px);
+  }
+  .session-title {
+    font-size: 13px;
+  }
+  .toolbar-link span,
+  .toolbar-action-icon {
     display: none;
   }
-  .sessions-content {
-    height: auto;
-    padding-top: 5px;
+  .toolbar-actions .n-button {
+    padding-inline: var(--sp-1);
+    font-size: 12px;
   }
-  .session-list {
-    max-height: 140px;
+  .jarvis-workspace {
+    flex-direction: column;
   }
-  .session-metrics {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
+  .sessions-panel {
+    flex: 0 1 auto;
+    max-height: min(220px, 34%);
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--c-border);
+  }
+  .composer {
+    padding-block: var(--sp-2);
+  }
+  .prompts {
+    gap: var(--sp-1);
+  }
+  .prompts > .n-button {
+    padding-inline: var(--sp-2);
   }
   .composer-shortcut {
     display: none;
-  }
-}
-@media (max-width: 450px) {
-  .jarvis-header {
-    flex-wrap: wrap;
-    gap: 9px;
-    margin-bottom: 12px;
-  }
-  .header-actions {
-    justify-content: flex-start;
-  }
-  .jarvis-mark {
-    width: 38px;
-    height: 38px;
-  }
-  .heading-text p {
-    max-width: calc(100vw - 86px);
   }
 }
 </style>

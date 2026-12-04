@@ -1,4 +1,4 @@
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
 import { NMessageProvider } from 'naive-ui'
 import { h } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -336,6 +336,8 @@ describe('JarvisVoiceBar', () => {
     try {
       expect(wrapper.text()).toContain('浏览器麦克风需要 HTTPS 或 localhost')
       expect(getButton(wrapper, '按住说话').attributes('disabled')).toBeDefined()
+      expect(wrapper.find('input[aria-label="语音测试文本"]').exists()).toBe(false)
+      await getButton(wrapper, '调试模拟').trigger('click')
       await wrapper.get('input[aria-label="语音测试文本"]').setValue(voiceInput.transcript)
       await getButton(wrapper, '语音播报模拟').trigger('click')
       sse.write(sseText(listening))
@@ -432,6 +434,7 @@ describe('JarvisVoiceBar', () => {
     vi.stubGlobal('fetch', fetchImpl)
     const wrapper = mount(JarvisVoiceBar, { props: { sessionId: 'default' } })
     try {
+      await getButton(wrapper, '调试模拟').trigger('click')
       await wrapper.get('input').setValue('测试播报')
       await getButton(wrapper, '语音播报模拟').trigger('click')
       sse.write([audioChunk(1), audioChunk(2), audioChunk(3), completed].map(sseText).join(''))
@@ -506,7 +509,14 @@ describe('JarvisSettingsPanel', () => {
       await flushPromises()
       expect(fetchImpl).toHaveBeenCalledWith(
         '/api/jarvis/mobile/push/test',
-        expect.objectContaining({ method: 'POST' })
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            title: 'Shiloh Hub 测试推送',
+            body: '这是一条推送渠道测试消息。',
+            severity: 'info'
+          })
+        })
       )
       expect(wrapper.text()).toContain('ntfy · owner-phone · 已送达')
     } finally {
@@ -527,7 +537,7 @@ describe('JarvisSettingsPanel', () => {
       .mockResolvedValueOnce(Response.json({ settings: current }))
       .mockResolvedValueOnce(Response.json({ settings: { ...current, version: 9 } }))
     vi.stubGlobal('fetch', fetchImpl)
-    const wrapper = mount(JarvisSettingsPanel)
+    const wrapper = mount(JarvisSettingsPanel, { props: { section: 'runtime' } })
     try {
       await flushPromises()
       const startHour = wrapper.get<HTMLInputElement>('input[aria-label="起始小时"]')
@@ -579,7 +589,7 @@ it('updates the conversation and the drawer from voice and live events', async (
   vi.stubGlobal('fetch', fetchImpl)
   const wrapper = mount(NMessageProvider, {
     slots: { default: () => h(JarvisChatPage) },
-    global: { stubs: { teleport: true } }
+    global: { stubs: { teleport: true, RouterLink: RouterLinkStub } }
   })
   try {
     await flushPromises()
@@ -597,8 +607,11 @@ it('updates the conversation and the drawer from voice and live events', async (
     }
     live.write(sseText(update) + sseText(update))
     await vi.waitFor(() => expect(approvalReads).toBe(2))
-    expect(wrapper.find('button[aria-label="控制面板，1 条未读事件"]').exists()).toBe(true)
+    expect(wrapper.find('button[aria-label="事件流，1 条未读事件"]').exists()).toBe(true)
 
+    expect(wrapper.find('.voice-bar').exists()).toBe(false)
+    await getButton(wrapper, '语音输入').trigger('click')
+    await getButton(wrapper, '调试模拟').trigger('click')
     await wrapper.get('input[aria-label="语音测试文本"]').setValue(voiceInput.transcript)
     await getButton(wrapper, '语音播报模拟').trigger('click')
     const voiceEvents: VoiceSessionEvent[] = [
@@ -615,21 +628,25 @@ it('updates the conversation and the drawer from voice and live events', async (
       ])
     )
 
-    await getButton(wrapper, '控制面板').trigger('click')
+    await getButton(wrapper, '事件流').trigger('click')
     await flushPromises()
-    const eventsTab = wrapper.get('.n-tabs-tab[data-name="events"]')
-    expect(eventsTab.text()).toBe('事件流 (1)')
-    await eventsTab.trigger('click')
-    await flushPromises()
+    expect(wrapper.text()).toContain('实时态势与审批')
+    expect(wrapper.findAll('.n-tabs-tab').map((item) => item.attributes('data-name'))).toEqual([
+      'approvals',
+      'events'
+    ])
     expect(wrapper.findAll('.drawer-card strong').map((item) => item.text())).toEqual([
       approvalEvent.title,
       snapshotEvent.title
     ])
     expect(wrapper.find('button[aria-label*="未读事件"]').exists()).toBe(false)
 
-    await wrapper.get('.n-tabs-tab[data-name="settings"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.getComponent(JarvisSettingsPanel).text()).toContain('安静时段')
+    expect(
+      wrapper
+        .findAllComponents(RouterLinkStub)
+        .filter((link) => link.element.closest('.drawer-links'))
+        .map((link) => link.props('to'))
+    ).toEqual(['/devices', '/memory', '/personas', '/system'])
   } finally {
     wrapper.unmount()
   }

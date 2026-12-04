@@ -50,6 +50,7 @@ export const DEFAULT_PERSONA_BINDING_SETTINGS: JarvisPersonaBindingSettings = Ob
   defaultPersonaId: 'default',
   devicePersonas: Object.freeze({}),
   groupPersonas: Object.freeze({}),
+  sessionPersonas: Object.freeze({}),
 })
 
 export const DEFAULT_JARVIS_SETTINGS: JarvisSettingsData = Object.freeze({
@@ -71,7 +72,7 @@ const settingsFields = [
   'quietHours', 'voice', 'zones', 'pushChannels', 'personaExtensions', 'personaBindings', 'qqOwnerMemorySync', 'qqKernel',
   'memoryConsolidation', 'briefing', 'mcpServers',
 ]
-const personaBindingFields = ['defaultPersonaId', 'devicePersonas', 'groupPersonas']
+const personaBindingFields = ['defaultPersonaId', 'devicePersonas', 'groupPersonas', 'sessionPersonas']
 const voiceFields = ['enabled', 'apiUrl', 'apiKeyEnv', 'asrModel', 'ttsModel', 'ttsVoice', 'ttsFormat', 'wakeWords', 'requireWakeWord', 'bargeInEnabled']
 const zoneFields = ['id', 'name', 'kind', 'latitude', 'longitude', 'radiusMeters', 'exitHysteresisMeters']
 const pushFields = ['id', 'name', 'channel', 'targetId', 'url', 'headerName', 'tokenEnv', 'enabled']
@@ -340,6 +341,8 @@ function readPersonaBindings(input: unknown): JarvisPersonaBindingSettings {
     defaultPersonaId: readText(bindings.defaultPersonaId, 'personaBindings.defaultPersonaId', 128),
     devicePersonas: readPersonaBindingMap(bindings.devicePersonas, 'personaBindings.devicePersonas', 64, identifierPattern),
     groupPersonas: readPersonaBindingMap(bindings.groupPersonas, 'personaBindings.groupPersonas', 200),
+    sessionPersonas: bindings.sessionPersonas === undefined ? {}
+      : readPersonaBindingMap(bindings.sessionPersonas, 'personaBindings.sessionPersonas', 128, identifierPattern),
   }
 }
 

@@ -8,7 +8,8 @@ import {
   NGlobalStyle,
   darkTheme,
   zhCN,
-  dateZhCN
+  dateZhCN,
+  type GlobalThemeOverrides
 } from 'naive-ui'
 import { api, authState } from './lib/api'
 import AppShell from './components/AppShell.vue'
@@ -24,27 +25,59 @@ try {
 } catch {}
 const appearance = ref(savedAppearance)
 const theme = computed(() => (appearance.value === 'dark' ? darkTheme : null))
-const overrides = computed(() => ({
+const sharedTheme = {
+  borderRadius: '8px',
+  borderRadiusSmall: '6px',
+  fontFamily:
+    '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif'
+}
+const darkOverrides: GlobalThemeOverrides = {
   common: {
-    primaryColor: appearance.value === 'dark' ? '#86aaf1' : '#3467c0',
-    primaryColorHover: appearance.value === 'dark' ? '#a5bff4' : '#4779cf',
-    primaryColorPressed: '#507ed3',
-    borderRadius: '8px',
-    fontFamily:
-      '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
-    ...(appearance.value === 'dark'
-      ? {
-          bodyColor: '#11151c',
-          cardColor: '#191f29',
-          modalColor: '#191f29',
-          popoverColor: '#202735',
-          inputColor: '#121720',
-          borderColor: '#2c3645',
-          textColorBase: '#e6ecf4'
-        }
-      : {})
+    ...sharedTheme,
+    primaryColor: '#7c9cf5',
+    primaryColorHover: '#9ab3ff',
+    primaryColorPressed: '#6785db',
+    primaryColorSuppl: '#9ab3ff',
+    bodyColor: '#0b0d11',
+    cardColor: '#151922',
+    modalColor: '#151922',
+    popoverColor: '#1b202c',
+    inputColor: '#11141b',
+    tableColor: '#151922',
+    borderColor: 'rgba(255, 255, 255, 0.08)',
+    dividerColor: 'rgba(255, 255, 255, 0.08)',
+    textColorBase: '#e9ecf2',
+    textColor1: '#e9ecf2',
+    textColor2: '#c4cbd7',
+    textColor3: '#9aa4b4'
   }
-}))
+}
+const lightOverrides: GlobalThemeOverrides = {
+  common: {
+    ...sharedTheme,
+    primaryColor: '#3b66d4',
+    primaryColorHover: '#416bd5',
+    primaryColorPressed: '#2e53b4',
+    primaryColorSuppl: '#416bd5',
+    bodyColor: '#f6f7f9',
+    cardColor: '#ffffff',
+    modalColor: '#ffffff',
+    popoverColor: '#ffffff',
+    inputColor: '#eef1f6',
+    tableColor: '#ffffff',
+    borderColor: 'rgba(15, 23, 42, 0.09)',
+    dividerColor: 'rgba(15, 23, 42, 0.09)',
+    textColorBase: '#171d2a',
+    textColor1: '#171d2a',
+    textColor2: '#384457',
+    textColor3: '#596579'
+  },
+  Tag: {
+    textColorSuccess: '#1d674f',
+    textColorWarning: '#805318'
+  }
+}
+const overrides = computed(() => (appearance.value === 'dark' ? darkOverrides : lightOverrides))
 async function boot() {
   loading.value = true
   error.value = ''

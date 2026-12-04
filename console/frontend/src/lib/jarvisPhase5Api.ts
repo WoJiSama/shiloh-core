@@ -256,9 +256,9 @@ async function streamSse(
     )
     reader = response.body?.getReader()
     if (signal?.aborted) return
-    if (!reader) throw new Error('贾维斯接口未返回事件流')
+  if (!reader) throw new Error('接口未返回事件流')
     const mime = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase()
-    if (mime && mime !== 'text/event-stream') throw new Error('贾维斯接口未返回 SSE 响应')
+  if (mime && mime !== 'text/event-stream') throw new Error('接口未返回 SSE 响应')
 
     signal?.addEventListener('abort', cancel, { once: true })
     while (!signal?.aborted) {
@@ -316,7 +316,7 @@ export function streamJarvisVoiceTurn(
         callbacks.onEvent({
           type,
           code: payload.error,
-          message: '贾维斯语音请求失败',
+        message: '语音请求失败',
           at: Date.now()
         })
         return
@@ -336,7 +336,7 @@ export function streamJarvisLiveEvents(
     { method: 'GET' },
     (name, payload) => {
       const type = frameType(name, payload)
-      if (type === 'error') throw new Error('贾维斯实时事件流请求失败')
+      if (type === 'error') throw new Error('实时事件流请求失败')
       if (type !== 'snapshot' && type !== 'jarvis_event' && type !== 'heartbeat') return
       const { at, data, type: _type, ...fields } = payload
       callbacks.onEvent({

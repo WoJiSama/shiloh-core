@@ -1,44 +1,117 @@
 import { describe, expect, it } from 'vitest'
 import {
+  navigation,
   workspaceFeatureEntries,
   workspaceFeaturePath,
   workspaceFeatures,
-  workspaceNavigation
+  workspaceNavigation,
+  workspaceNavigationGroups,
+  workspaceSecondaryNavigation,
+  type WorkspaceFeature
 } from './navigation'
 
 describe('standalone workspace navigation', () => {
-  it('keeps every feature discoverable from exactly one visible section', () => {
-    const sections = new Set(workspaceNavigation.map((item) => item.path))
-    const entries = Object.entries(workspaceFeatures)
-
-    expect(entries.every(([, item]) => sections.has(item.group))).toBe(true)
-    expect(workspaceFeatureEntries('/system').map(([key]) => key)).toContain('feature-switches')
-    expect(workspaceFeatureEntries('/connections').map(([key]) => key)).toEqual([
-      'groups',
-      'group-admin'
+  it('orders the direct pages under the two workspace groups', () => {
+    expect(
+      workspaceNavigationGroups.map(({ label, items }) => [label, items.map((item) => item.path)])
+    ).toEqual([
+      ['核心中枢', ['/', '/shiloh', '/personas', '/devices', '/memory']],
+      ['渠道与运维', ['/channels', '/models', '/runtime', '/system']]
+    ])
+    expect(workspaceNavigation.map((item) => item.label)).toEqual([
+      '总览',
+      '对话工作台',
+      '人设与绑定',
+      '设备与任务',
+      '记忆与知识',
+      '渠道与群聊',
+      '模型与工具',
+      '运行观测',
+      '系统设置'
     ])
   })
 
-  it('places dice and games together near the top of the sidebar', () => {
-    expect(workspaceNavigation.map((item) => item.path).slice(0, 5)).toEqual([
-      '/',
+  it('assigns all features to their domain and keeps retired features under system', () => {
+    const groups = Object.fromEntries(
+      ['/channels', '/personas', '/models', '/runtime', '/system'].map((group) => [
+        group,
+        workspaceFeatureEntries(group)
+          .map(([key]) => key)
+          .sort()
+      ])
+    )
+    expect(groups).toEqual({
+      '/channels': ['commands', 'conversation', 'games', 'group-admin', 'groups', 'pipeline'],
+      '/personas': ['persona'],
+      '/models': ['ai', 'draw'],
+      '/runtime': ['invocations', 'observe', 'tokens'],
+      '/system': [
+        'feature-switches',
+        'life',
+        'person-profiles',
+        'risk',
+        'semantic',
+        'simulation',
+        'style',
+        'trusteeship'
+      ]
+    })
+    expect(
+      Object.entries(workspaceFeatures)
+        .filter(([, item]) => 'legacy' in item && item.legacy)
+        .map(([key, item]) => [key, item.group])
+    ).toEqual([
+      ['simulation', '/system'],
+      ['person-profiles', '/system'],
+      ['trusteeship', '/system'],
+      ['life', '/system'],
+      ['style', '/system'],
+      ['semantic', '/system']
+    ])
+  })
+
+  it('preserves the URL of every feature and keeps compatibility pages discoverable', () => {
+    for (const feature of Object.keys(workspaceFeatures) as WorkspaceFeature[]) {
+      expect(workspaceFeaturePath(feature)).toBe(
+        feature === 'groups' ? '/connections' : '/' + feature
+      )
+    }
+    expect(workspaceSecondaryNavigation.map((item) => item.path)).toEqual([
       '/robots',
       '/connections',
       '/features',
-      '/resources'
-    ])
-    expect(workspaceFeatureEntries('/features').map(([key, item]) => [key, item.label])).toEqual([
-      ['commands', '骰子'],
-      ['games', '游戏']
+      '/resources',
+      '/project-knowledge'
     ])
   })
 
-  it('keeps legacy module paths available for the secondary navigation', () => {
-    expect(workspaceFeaturePath('semantic')).toBe('/semantic')
-    expect(workspaceFeaturePath('draw')).toBe('/draw')
-    expect(workspaceFeaturePath('group-admin')).toBe('/group-admin')
-    expect(workspaceFeaturePath('groups')).toBe('/connections')
-    expect(workspaceFeaturePath('commands')).toBe('/commands')
-    expect(workspaceFeaturePath('games')).toBe('/games')
+  it('retains the plugin-mode sections and links', () => {
+    expect(navigation.map((section) => section.label)).toEqual([
+      '日常运营',
+      '机器人能力',
+      '消息与运行',
+      '创作工具'
+    ])
+    expect(navigation.flatMap((section) => section.items.map((item) => item.path))).toEqual([
+      '/',
+      '/groups',
+      '/group-admin',
+      '/conversation',
+      '/persona',
+      '/ai',
+      '/commands',
+      '/semantic',
+      '/simulation',
+      '/person-profiles',
+      '/trusteeship',
+      '/life',
+      '/games',
+      '/pipeline',
+      '/risk',
+      '/observe',
+      '/tokens',
+      '/style',
+      '/draw'
+    ])
   })
 })

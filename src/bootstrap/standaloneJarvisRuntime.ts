@@ -334,7 +334,12 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
           ?? catalog.resolvePersonaById('default')
       }
     } else {
-      selected = catalog.resolvePersonaById(defaultPersonaId) ?? catalog.resolvePersonaById('default')
+      if (input.scope.scopeKind === 'owner' && input.scope.scopeId.startsWith('web:')) {
+        const sessionId = input.scope.scopeId.slice('web:'.length)
+        const sessionPersonaId = bindings.sessionPersonas?.[sessionId]
+        if (typeof sessionPersonaId === 'string' && sessionPersonaId) selected = catalog.resolvePersonaById(sessionPersonaId)
+      }
+      selected ??= catalog.resolvePersonaById(defaultPersonaId) ?? catalog.resolvePersonaById('default')
     }
 
     if (!selected) return undefined

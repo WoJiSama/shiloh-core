@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import type { AgentConsoleAuthPort, AgentConsolePrincipal } from '../../src/contracts/agentConsole.js'
+import type { JarvisSettingsSnapshot } from '../../src/contracts/jarvisSettings.js'
 import { createStandaloneAgentConsole } from '../../src/bootstrap/standaloneAgentConsole.js'
 import { createStandaloneJarvisRuntime } from '../../src/bootstrap/standaloneJarvisRuntime.js'
 import {
@@ -180,55 +181,54 @@ test('Unified Persona Binding E2E: repairs legacy [object Object] device ownersh
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
-    return { status: res.status, json: await res.json() }
+    return { status: res.status, text: await res.text() }
+  }
+
+  const webTaskPrompt = async (sessionId: string) => {
+    const modelCall = capturedSystems.length
+    const chat = await api('POST', '/api/jarvis/chat/stream', { sessionId, text: '帮我查一下服务器状态' })
+    assert.equal(chat.status, 200)
+    assert.match(chat.text, /收到啦，哥哥！/)
+    const prompt = capturedSystems[modelCall]
+    assert.ok(prompt, `Missing model prompt for Web session ${sessionId}`)
+    assert.match(prompt, /当前为明确任务\/指令/)
+    return prompt
   }
 
   try {
     // 1. Verify legacy "[object Object]" ownerUserId was automatically repaired to '925640859'
     const devicesRes = await api('GET', '/api/jarvis/devices')
     assert.equal(devicesRes.status, 200)
-    const hub = (devicesRes.json as { devices: Array<{ deviceId: string; ownerUserId: string }> }).devices.find(
-      d => d.deviceId === 'prod-shiloh-hub',
-    )
+    const { devices } = JSON.parse(devicesRes.text) as { devices: Array<{ deviceId: string; ownerUserId: string }> }
+    const hub = devices.find(d => d.deviceId === 'prod-shiloh-hub')
     assert.ok(hub, 'repaired prod-shiloh-hub must be visible to real owner 925640859')
     assert.equal(hub.ownerUserId, '925640859')
 
     // 2. Verify GET /api/jarvis/personas lists all 3 personas
     const personasRes = await api('GET', '/api/jarvis/personas')
     assert.equal(personasRes.status, 200)
-    assert.equal((personasRes.json as { available: boolean; personas: unknown[] }).available, true)
-    assert.equal((personasRes.json as { personas: unknown[] }).personas.length, 3)
+    const { available, personas } = JSON.parse(personasRes.text) as { available: boolean; personas: unknown[] }
+    assert.equal(available, true)
+    assert.equal(personas.length, 3)
 
-    // 3. Save per-device and per-group persona bindings via PUT /api/jarvis/settings
+    // 3. Save Web session, device, and group persona bindings via PUT /api/jarvis/settings
     const loaded = await api('GET', '/api/jarvis/settings')
-    const snap = (loaded.json as { settings: Record<string, unknown> & { version: number } }).settings
-    const { schema: _s, version, updatedAt: _u, ...settingsData } = snap
+    const { settings } = JSON.parse(loaded.text) as { settings: JarvisSettingsSnapshot }
+    const { schema: _s, version, updatedAt: _u, ...settingsData } = settings
+    const personaBindings = {
+      defaultPersonaId: 'missing-default',
+      devicePersonas: { 'win-pc': 'pgtw2wf' },
+      groupPersonas: { '888888': 'ruanxi' },
+      sessionPersonas: { workbench: 'pgtw2wf', retired: 'removed-persona' },
+    }
     const saved = await api('PUT', '/api/jarvis/settings', {
       expectedVersion: version,
-      settings: {
-        ...settingsData,
-        personaBindings: {
-          defaultPersonaId: 'default',
-          devicePersonas: { 'win-pc': 'pgtw2wf' },
-          groupPersonas: { '888888': 'ruanxi' },
-        },
-      },
+      settings: { ...settingsData, personaBindings },
     })
     assert.equal(saved.status, 200)
 
-    // 4. Turn A: Web owner explicit task -> keeps 希洛 persona (with 哥哥) even when taskFirst=true!
-    await runtime.kernel.runTurn({
-      turnId: 't-web-task',
-      platform: 'web',
-      scope: { trustDomain: 'owner', agentId: 'shiloh', scopeKind: 'owner', scopeId: 'web:default' },
-      senderId: '925640859',
-      senderName: 'wj归尘',
-      text: '帮我查一下服务器状态',
-      directlyAddressed: true,
-      occurredAt: Date.now(),
-    })
-    assert.match(capturedSystems[0]!, /沃基（群里名片 wj归尘）是你的哥哥/)
-    assert.match(capturedSystems[0]!, /当前为明确任务\/指令/)
+    // 4. An unavailable Web binding and configured default fall back to 希洛 during a task.
+    assert.match(await webTaskPrompt('retired'), /沃基（群里名片 wj归尘）是你的哥哥/)
 
     // 5. Turn B: QQ group 609235590 (inherits host binding -> 希洛) with verified brother speaker prefix!
     await runtime.qqRouter.handleIncomingMessage({
@@ -273,6 +273,26 @@ test('Unified Persona Binding E2E: repairs legacy [object Object] device ownersh
       occurredAt: Date.now(),
     })
     assert.match(capturedSystems[3]!, /沉稳干练的姐姐星彩/)
+
+    assert.match(await webTaskPrompt('workbench'), /沉稳干练的姐姐星彩/)
+
+    const { settings: savedSettings } = JSON.parse(saved.text) as { settings: JarvisSettingsSnapshot }
+    const updated = await api('PUT', '/api/jarvis/settings', {
+      expectedVersion: savedSettings.version,
+      settings: {
+        ...settingsData,
+        personaBindings: {
+          ...personaBindings,
+          defaultPersonaId: 'ruanxi',
+          sessionPersonas: { ...personaBindings.sessionPersonas, workbench: 'default' },
+        },
+      },
+    })
+    assert.equal(updated.status, 200)
+    assert.match(await webTaskPrompt('workbench'), /沃基（群里名片 wj归尘）是你的哥哥/)
+    for (const sessionId of ['default', 'retired', 'constructor']) {
+      assert.match(await webTaskPrompt(sessionId), /温和知性的阮溪/, sessionId)
+    }
   } finally {
     authority.abort()
     await runtime.close()

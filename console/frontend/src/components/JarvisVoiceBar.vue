@@ -43,6 +43,7 @@ const turn = shallowRef<VoiceTurn>()
 const holding = ref(false)
 const playing = ref(false)
 const transcript = ref('')
+const debugOpen = ref(false)
 const error = ref('')
 const active = computed(() => Boolean(turn.value) || playing.value)
 const visibleState = computed(() => (playing.value ? 'speaking' : state.value))
@@ -197,7 +198,7 @@ async function captureClip(current: VoiceTurn) {
       signal.addEventListener('abort', abortRecording, { once: true })
       recorder.ondataavailable = ({ data }) => chunks.push(data)
       recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType }))
-      recorder.onerror = () => reject(new Error('录音失败，请重试或使用语音播报模拟。'))
+      recorder.onerror = () => reject(new Error('录音失败，请重试。'))
       recorder.start()
     })
     return { clip, mime }
@@ -342,7 +343,7 @@ onBeforeUnmount(() => stopVoice(false))
 </script>
 
 <template>
-  <section class="voice-bar" aria-label="贾维斯语音">
+  <section class="voice-bar" aria-label="语音输入">
     <div class="voice-controls">
       <NTag size="small" round :type="badge.type" role="status">{{ badge.label }}</NTag>
       <NButton
@@ -368,28 +369,38 @@ onBeforeUnmount(() => stopVoice(false))
         <template #icon><Square :size="13" /></template>
         打断
       </NButton>
-      <div class="voice-test">
-        <NInput
-          v-model:value="transcript"
-          size="small"
-          :maxlength="32000"
-          :disabled="disabled || active"
-          :input-props="{ 'aria-label': '语音测试文本' }"
-          placeholder="输入语音测试文本"
-          @keydown="transcriptKey"
-        />
-        <NButton
-          size="small"
-          tertiary
-          :disabled="disabled || active || !transcript.trim()"
-          @click="submitTranscript"
-        >
-          语音播报模拟
-        </NButton>
-      </div>
+      <NButton
+        class="voice-debug"
+        size="tiny"
+        quaternary
+        aria-controls="voice-debug-controls"
+        :aria-expanded="debugOpen"
+        @click="debugOpen = !debugOpen"
+      >
+        调试模拟
+      </NButton>
+    </div>
+    <div v-if="debugOpen" id="voice-debug-controls" class="voice-test">
+      <NInput
+        v-model:value="transcript"
+        size="small"
+        :maxlength="32000"
+        :disabled="disabled || active"
+        :input-props="{ 'aria-label': '语音测试文本' }"
+        placeholder="输入语音测试文本"
+        @keydown="transcriptKey"
+      />
+      <NButton
+        size="small"
+        tertiary
+        :disabled="disabled || active || !transcript.trim()"
+        @click="submitTranscript"
+      >
+        语音播报模拟
+      </NButton>
     </div>
     <small v-if="!microphoneSupported" class="voice-hint">
-      浏览器麦克风需要 HTTPS 或 localhost 和录音支持。可用「语音播报模拟」测试全双工语音流。
+      浏览器麦克风需要 HTTPS 或 localhost 和录音支持。
     </small>
     <small v-if="error" class="danger-text" role="alert">{{ error }}</small>
   </section>
@@ -398,25 +409,27 @@ onBeforeUnmount(() => stopVoice(false))
 <style scoped>
 .voice-bar {
   display: grid;
-  gap: 6px;
+  gap: var(--sp-2);
   min-width: 0;
-  padding: 8px;
+  padding: var(--sp-2) var(--sp-3);
   border: 1px solid var(--c-border);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--c-soft);
 }
 .voice-controls,
 .voice-test {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-2);
 }
 .voice-controls {
   flex-wrap: wrap;
 }
 .voice-test {
-  flex: 1 1 225px;
   min-width: 0;
+}
+.voice-debug {
+  margin-inline-start: auto;
 }
 .push-to-talk {
   touch-action: none;

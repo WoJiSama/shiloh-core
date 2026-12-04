@@ -1,5 +1,12 @@
-import { enableAutoUnmount, flushPromises, mount, type DOMWrapper } from '@vue/test-utils'
+import {
+  enableAutoUnmount,
+  flushPromises,
+  mount,
+  RouterLinkStub,
+  type DOMWrapper
+} from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { NSelect } from 'naive-ui'
 import ShilohDevicePanel from '../components/ShilohDevicePanel.vue'
 import devicePanelSource from '../components/ShilohDevicePanel.vue?raw'
 import chatPageSource from '../pages/JarvisChatPage.vue?raw'
@@ -290,7 +297,7 @@ function mockPanelApi(
 function mountPanel() {
   return mount(ShilohDevicePanel, {
     props: { devices: [onlineDevice, offlineDevice, legacyDevice] },
-    global: { stubs: { teleport: true } }
+    global: { stubs: { teleport: true, RouterLink: RouterLinkStub } }
   })
 }
 
@@ -396,17 +403,19 @@ describe('Shiloh device panel', () => {
     await flushPromises()
 
     const form = panel.get('form.task-form')
-    expect(form.findAll('option').map((item) => item.element.value)).toEqual([
-      '',
-      onlineDevice.deviceId,
-      legacyDevice.deviceId
-    ])
+    expect(panel.findAll('select')).toHaveLength(0)
     expect(button(form, '下发任务').element.disabled).toBe(true)
     expect(panel.text()).toContain('暂无任务记录')
 
-    await form.get('select').setValue(onlineDevice.deviceId)
-    await form.get('input').setValue(` ${taskInput.title} `)
-    await form.get('textarea').setValue(` ${taskInput.instruction} `)
+    const target = panel.getComponent(NSelect)
+    expect(target.attributes('aria-label')).toBe('目标设备')
+    expect(target.props('options')?.map((option) => option.value)).toEqual([
+      onlineDevice.deviceId,
+      legacyDevice.deviceId
+    ])
+    target.vm.$emit('update:value', onlineDevice.deviceId)
+    await form.get('input[aria-label="任务标题"]').setValue(` ${taskInput.title} `)
+    await form.get('textarea[aria-label="任务指令"]').setValue(` ${taskInput.instruction} `)
     expect(button(form, '下发任务').element.disabled).toBe(false)
     await form.trigger('submit')
     await flushPromises()
@@ -420,7 +429,22 @@ describe('Shiloh device panel', () => {
     expect(panel.text()).toContain('已完成')
     expect(panel.text()).toContain(task.resultSummary)
     expect(panel.find('[data-task-result]').exists()).toBe(false)
-    expect(form.get('input').element.value).toBe('')
+    expect(form.get<HTMLInputElement>('input[aria-label="任务标题"]').element.value).toBe('')
+  })
+
+  it('links device overrides and the inherited default persona to the bindings page', async () => {
+    mockPanelApi()
+    const panel = mountPanel()
+    await panel.setProps({
+      devicePersonaLabels: { [onlineDevice.deviceId]: '星彩' },
+      defaultPersonaLabel: '希洛'
+    })
+    const links = panel.findAllComponents(RouterLinkStub)
+    expect(links.map((link) => [link.props('to'), link.text()])).toEqual([
+      ['/personas', '人设：星彩'],
+      ['/personas', '人设：希洛'],
+      ['/personas', '人设：希洛']
+    ])
   })
 
   it('sends a test bubble to an online device and emits revocation for an offline device', async () => {

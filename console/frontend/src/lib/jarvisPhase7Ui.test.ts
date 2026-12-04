@@ -1,4 +1,5 @@
 import { enableAutoUnmount, flushPromises, mount, type DOMWrapper } from '@vue/test-utils'
+import { NAutoComplete } from 'naive-ui'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import JarvisSettingsPanel from '../components/JarvisSettingsPanel.vue'
 import settingsPanelSource from '../components/JarvisSettingsPanel.vue?raw'
@@ -80,6 +81,12 @@ const qqKernel = {
   ]
 } satisfies QqKernelSettings
 const settingsSnapshot = { ...legacySettings, qqKernel }
+const personaBindings = {
+  defaultPersonaId: 'default',
+  devicePersonas: { 'prod-shiloh-hub': 'xingcai' },
+  groupPersonas: { '10001': 'ruanxi' },
+  sessionPersonas: { 'web-123': 'xingcai' }
+}
 
 function mockSettings(
   snapshot: JarvisSettingsSnapshot,
@@ -87,6 +94,20 @@ function mockSettings(
 ) {
   const fetchImpl = vi.fn<typeof fetch>(async (path, init) => {
     if (path === '/api/jarvis/extensions' && init?.method === 'GET') return getCatalog()
+    if (path === '/api/jarvis/devices') {
+      return Response.json({ devices: [{ deviceId: 'win-pc-main', name: '主力电脑' }] })
+    }
+    if (path === '/api/jarvis/personas') {
+      return Response.json({
+        available: true,
+        personas: [
+          { id: 'default', name: '希洛' },
+          { id: 'xingcai', name: '星彩' },
+          { id: 'ruanxi', name: '阮溪' }
+        ]
+      })
+    }
+    if (path === '/api/jarvis/mcp/servers') return Response.json({ servers: [] })
     if (path === '/api/jarvis/settings' && init?.method === 'GET') {
       return Response.json({ settings: snapshot })
     }
@@ -186,7 +207,7 @@ describe('QQ kernel settings', () => {
         .map((entry) => [entry.attributes('aria-label'), entry.attributes('aria-checked')])
     ).toEqual([
       ['启用 QQ 渠道 AgentKernel 接管', 'true'],
-      ['QQ 主人私聊管家（共享记忆 / 控设备 / QQ 内审批）', 'false'],
+      ['QQ 本人私聊管家（共享记忆 / 控设备 / QQ 内审批）', 'false'],
       ['QQ 群聊安全隔离接入（public 域）', 'true'],
       ['彻底退役旧拟人硬编码循环', 'true']
     ])
@@ -288,7 +309,7 @@ describe('QQ kernel settings', () => {
     const wrapper = mount(JarvisSettingsPanel)
     await flushPromises()
 
-    expect(fetchImpl).toHaveBeenCalledOnce()
+    expect(fetchImpl.mock.calls.some(([path]) => path === '/api/jarvis/extensions')).toBe(false)
     await button(wrapper, '加载扩展包').trigger('click')
     await flushPromises()
     expect(
@@ -312,6 +333,107 @@ describe('QQ kernel settings', () => {
       defaultGroupExtensions: ['qq-media-relay', 'qq-dice'],
       groupPolicies: []
     })
+  })
+})
+
+it.each([
+  ['personas', ['persona-bindings-title']],
+  ['qq', ['qq-kernel-title']],
+  ['memory', ['memory-consolidation-title']],
+  ['mcp', ['mcp-settings-title']],
+  [
+    'runtime',
+    [
+      'quiet-hours-title',
+      'persona-title',
+      'briefing-settings-title',
+      'voice-settings-title',
+      'zones-title',
+      'push-channels-title'
+    ]
+  ],
+  ['all', null]
+] as const)('preserves session bindings when saving section %s', async (section, blockIds) => {
+  const fetchImpl = mockSettings({ ...settingsSnapshot, personaBindings })
+  const wrapper = mount(JarvisSettingsPanel, { props: { section } })
+  await flushPromises()
+
+  if (blockIds) {
+    expect(
+      wrapper.findAll('.settings-section').map((block) => block.attributes('aria-labelledby'))
+    ).toEqual(blockIds)
+  } else {
+    expect(wrapper.findAll('.settings-section')).toHaveLength(10)
+  }
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+
+  expect(savedPayload(fetchImpl)).toEqual({
+    expectedVersion: legacySettings.version,
+    settings: { ...existingSettings, personaBindings, qqKernel }
+  })
+})
+
+it('edits a session binding and suggests paired device IDs while accepting a custom ID', async () => {
+  const fetchImpl = mockSettings({ ...settingsSnapshot, personaBindings })
+  const wrapper = mount(JarvisSettingsPanel, {
+    attachTo: document.body,
+    props: { section: 'personas' },
+    global: { stubs: { teleport: true } }
+  })
+  await flushPromises()
+
+  expect(wrapper.get<HTMLInputElement>('input[aria-label="会话 ID 1"]').element.value).toBe(
+    'web-123'
+  )
+  await button(wrapper, '添加会话绑定').trigger('click')
+  await wrapper.get('input[aria-label="会话 ID 2"]').setValue('web-new')
+  await selectOption(wrapper, '会话绑定人设 2', '阮溪 (ruanxi)')
+  await wrapper.get('button[aria-label="移除Web 会话绑定 1"]').trigger('click')
+
+  await button(wrapper, '添加设备绑定').trigger('click')
+  const device = wrapper.findAllComponents(NAutoComplete)[1]
+  expect(device.props('options')).toContainEqual({
+    value: 'win-pc-main',
+    label: 'win-pc-main',
+    displayLabel: '主力电脑（win-pc-main）'
+  })
+  await device.get('input').setValue('win-pc-main')
+  await button(wrapper, '添加设备绑定').trigger('click')
+  await wrapper.get('input[aria-label="设备 ID 3"]').setValue('custom-node')
+
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(savedPayload(fetchImpl).settings.personaBindings).toEqual({
+    ...personaBindings,
+    devicePersonas: {
+      ...personaBindings.devicePersonas,
+      'win-pc-main': 'default',
+      'custom-node': 'default'
+    },
+    sessionPersonas: { 'web-new': 'ruanxi' }
+  })
+})
+
+it('keeps edits when switching categories in the runtime form', async () => {
+  const fetchImpl = mockSettings({ ...settingsSnapshot, personaBindings })
+  const wrapper = mount(JarvisSettingsPanel, {
+    props: { section: 'runtime', layout: 'categorized' }
+  })
+  await flushPromises()
+
+  await wrapper.get('input[aria-label="起始小时"]').setValue('22')
+  await button(wrapper, '语音与唤醒').trigger('click')
+  expect(wrapper.find('#quiet-hours-title').exists()).toBe(false)
+  expect(wrapper.find('#voice-settings-title').exists()).toBe(true)
+  await wrapper.get('[role="switch"][aria-label="启用打断"]').trigger('click')
+
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(savedPayload(fetchImpl).settings).toMatchObject({
+    personaBindings,
+    quietHours: { sleepFrom: 22 },
+    voice: { bargeInEnabled: false }
   })
 })
 

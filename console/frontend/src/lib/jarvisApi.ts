@@ -105,7 +105,7 @@ function postJson<T>(path: string, input: object) {
 async function requestList<T>(path: string, key: string, options?: QueryOptions): Promise<T[]> {
   const data = await requestJson<unknown>(path, options)
   const items = isRecord(data) ? data[key] : data
-  if (!Array.isArray(items)) throw new Error('贾维斯接口返回了无效的列表')
+  if (!Array.isArray(items)) throw new Error('Shiloh Hub 接口返回了无效的列表')
   return items as T[]
 }
 
@@ -185,7 +185,7 @@ function decodeFrame(eventName: string, data: string): JarvisSseFrame | undefine
   if (typeof type !== 'string' || !frameTypes.has(type)) return undefined
   if (payload.type !== undefined && payload.type !== type) return undefined
   if (type === 'error' && typeof payload.error === 'string' && payload.message === undefined) {
-    return { type, code: payload.error, message: '贾维斯对话请求失败' }
+    return { type, code: payload.error, message: '对话请求失败' }
   }
   return { ...payload, type } as JarvisSseFrame
 }
@@ -251,9 +251,9 @@ export async function streamJarvisChat(
       fetchImpl
     )
     reader = response.body?.getReader()
-    if (!reader) throw new Error('贾维斯接口未返回对话流')
+    if (!reader) throw new Error('接口未返回对话流')
     const mime = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase()
-    if (mime && mime !== 'text/event-stream') throw new Error('贾维斯接口未返回 SSE 响应')
+    if (mime && mime !== 'text/event-stream') throw new Error('接口未返回 SSE 响应')
 
     signal?.addEventListener('abort', cancel, { once: true })
     while (!signal?.aborted) {

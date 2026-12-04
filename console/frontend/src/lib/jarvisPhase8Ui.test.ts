@@ -1,13 +1,17 @@
-import { enableAutoUnmount, flushPromises, mount, type DOMWrapper } from '@vue/test-utils'
+import {
+  enableAutoUnmount,
+  flushPromises,
+  mount,
+  RouterLinkStub,
+  type DOMWrapper
+} from '@vue/test-utils'
 import { NMessageProvider } from 'naive-ui'
 import { h } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import JarvisSettingsPanel from '../components/JarvisSettingsPanel.vue'
-import settingsSource from '../components/JarvisSettingsPanel.vue?raw'
-import memorySource from '../components/ShilohMemoryPanel.vue?raw'
 import JarvisChatPage from '../pages/JarvisChatPage.vue'
-import chatSource from '../pages/JarvisChatPage.vue?raw'
-import type { JarvisSettingsSnapshot } from './jarvisPhase5Api'
+import ShilohMemoryPage from '../pages/ShilohMemoryPage.vue'
+import type { JarvisSettingsData, JarvisSettingsSnapshot } from './jarvisPhase5Api'
 import {
   consolidateJarvisMemories,
   deleteJarvisMemory,
@@ -226,14 +230,21 @@ describe('Phase 8 API', () => {
   })
 })
 
-it.each([
-  ['memory panel', memorySource],
-  ['settings panel', settingsSource],
-  ['chat page', chatSource]
-])('keeps the %s free of raw HTML directives and legacy names', (_name, source) => {
-  expect(source).not.toMatch(/\bv-html\b/iu)
-  expect(source).not.toMatch(/bl[-_](?:chat|agent)/iu)
-})
+const changedSources = import.meta.glob<string>(
+  [
+    '../components/{JarvisSettingsPanel,JarvisVoiceBar,ShilohDevicePanel,ShilohMemoryPanel}.vue',
+    '../pages/{JarvisChatPage,ShilohPersonasPage,ShilohDevicesPage,ShilohMemoryPage,ShilohChannelsPage,ShilohModelsPage,WorkspaceHub,ConsoleFeaturePage}.vue',
+    './{jarvisApi,jarvisPhase5Api}.ts'
+  ],
+  { eager: true, query: '?raw', import: 'default' }
+)
+
+it.each(Object.entries(changedSources))(
+  'keeps %s free of raw HTML directives and legacy names',
+  (_path, source) => {
+    expect(source).not.toMatch(/\bv-html\b|bl[-_](?:chat|agent)|贾维斯/iu)
+  }
+)
 
 it('opens the memory tab and reloads after editing, forgetting or consolidating a memory', async () => {
   let memories: JarvisMemoryDto[] = [memory]
@@ -250,23 +261,25 @@ it('opens the memory tab and reloads after editing, forgetting or consolidating 
     }
     const route = String(path).split('?')[0]
     if (route === '/api/jarvis/memories') return Response.json({ ...list, memories })
-    return chatLists[route] ? Response.json(chatLists[route]) : new Response(null, { status: 404 })
+    throw new Error(`Unexpected memory request for ${route}`)
   })
   vi.stubGlobal('fetch', fetchImpl)
   const wrapper = mount(NMessageProvider, {
-    slots: { default: () => h(JarvisChatPage) },
+    slots: { default: () => h(ShilohMemoryPage) },
     global: { stubs: { teleport: true } }
   })
   await flushPromises()
-  await wrapper.get('.session-list strong[title="web-123"]').trigger('click')
-  await button(wrapper, '控制面板').trigger('click')
-  await flushPromises()
-  expect(wrapper.text()).toContain('希洛控制面板')
-  await wrapper.get('.n-tabs-tab[data-name="memories"]').trigger('click')
-  await flushPromises()
+  expect(wrapper.findAll('.n-tabs-tab').map((tab) => tab.text())).toEqual([
+    '长期记忆',
+    '自动沉淀策略',
+    '项目知识库'
+  ])
+  expect(fetchImpl).toHaveBeenCalledOnce()
 
   expect(wrapper.get('.memory-text').text()).toBe(memory.content)
   expect(wrapper.get('.memory-text').find('strong').exists()).toBe(false)
+  expect(wrapper.get('.memory-card').text()).toContain('本人私域')
+  expect(wrapper.get('[aria-label="记忆信任域"]').text()).toContain('本人私域记忆')
   expect(wrapper.text()).toContain('向量混合召回已启用 (text-embedding-3-small)')
   await wrapper.get('input[aria-label="搜索长期记忆"]').setValue('茉莉 & 茶')
   await wrapper.get('form[role="search"]').trigger('submit')
@@ -304,7 +317,7 @@ it('opens the memory tab and reloads after editing, forgetting or consolidating 
   await flushPromises()
   expect(fetchImpl).toHaveBeenCalledWith(
     '/api/jarvis/memories/consolidate',
-    expect.objectContaining({ method: 'POST', body: '{"sessionId":"web-123","force":true}' })
+    expect.objectContaining({ method: 'POST', body: '{"sessionId":"default","force":true}' })
   )
   expect(fetchImpl).toHaveBeenLastCalledWith(
     filteredPath,
@@ -439,7 +452,10 @@ it('sends an attachment with the fallback message when the draft is blank', asyn
     return chatLists[path] ? Response.json(chatLists[path]) : new Response(null, { status: 404 })
   })
   vi.stubGlobal('fetch', fetchImpl)
-  const wrapper = mount(NMessageProvider, { slots: { default: () => h(JarvisChatPage) } })
+  const wrapper = mount(NMessageProvider, {
+    slots: { default: () => h(JarvisChatPage) },
+    global: { stubs: { RouterLink: RouterLinkStub } }
+  })
   await flushPromises()
 
   await wrapper.get('textarea[aria-label="对话消息"]').setValue('   ')
@@ -459,4 +475,121 @@ it('sends an attachment with the fallback message when the draft is blank', asyn
     text: '请查看附件',
     attachments: [{ kind: 'file', name: 'note.txt', mime: 'text/plain', base64: 'aGVsbG8=' }]
   })
+})
+
+it('rebases a session persona switch on conflict and clears only that override on reset', async () => {
+  const path = '/api/jarvis/settings'
+  const originalBindings = {
+    defaultPersonaId: 'default',
+    devicePersonas: { 'win-pc-main': 'ruanxi' },
+    groupPersonas: { '10001': 'ruanxi' },
+    sessionPersonas: { 'web-other': 'xingcai' }
+  }
+  let snapshot: JarvisSettingsSnapshot = {
+    schema: 1,
+    version: 7,
+    updatedAt: 100,
+    quietHours: { enabled: true, sleepFrom: 23, sleepTo: 7, timezoneOffsetHours: 8 },
+    voice: { enabled: false, wakeWords: [], requireWakeWord: false, bargeInEnabled: true },
+    zones: [],
+    pushChannels: [],
+    personaExtensions: { mood: true, rhythm: true, lifeInterests: true },
+    personaBindings: originalBindings,
+    qqOwnerMemorySync: true
+  }
+  const writes: { expectedVersion: number; settings: JarvisSettingsData }[] = []
+  const fetchImpl = vi.fn<typeof fetch>(async (request, init) => {
+    const route = String(request).split('?')[0]
+    if (route === path && init?.method === 'PUT') {
+      const write = JSON.parse(String(init.body)) as (typeof writes)[number]
+      writes.push(write)
+      if (writes.length === 1) {
+        snapshot = {
+          ...snapshot,
+          version: 8,
+          qqOwnerMemorySync: false,
+          personaBindings: { ...originalBindings, sessionPersonas: { 'web-other': 'ruanxi' } }
+        }
+        return Response.json({ error: 'conflict' }, { status: 409 })
+      }
+      snapshot = { ...snapshot, ...write.settings, version: write.expectedVersion + 1 }
+      return Response.json({ settings: snapshot })
+    }
+    if (route === path) return Response.json({ settings: snapshot })
+    if (route === '/api/jarvis/personas') {
+      return Response.json({
+        available: true,
+        personas: [
+          { id: 'default', name: '希洛' },
+          { id: 'xingcai', name: '星彩' },
+          { id: 'ruanxi', name: '阮溪' }
+        ]
+      })
+    }
+    if (route === '/api/jarvis/chat/stream') {
+      const frame = {
+        type: 'turn_complete',
+        result: { status: 'completed', replyText: '你好', pendingApprovals: [] }
+      }
+      return new Response(`data: ${JSON.stringify(frame)}\n\n`, {
+        headers: { 'content-type': 'text/event-stream' }
+      })
+    }
+    return chatLists[route] ? Response.json(chatLists[route]) : new Response(null, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchImpl)
+  const wrapper = mount(NMessageProvider, {
+    attachTo: document.body,
+    slots: { default: () => h(JarvisChatPage) },
+    global: { stubs: { teleport: true, RouterLink: RouterLinkStub } }
+  })
+  await flushPromises()
+  await wrapper.get('.session-list strong[title="web-123"]').trigger('click')
+  await flushPromises()
+  const select = wrapper.get('[aria-label="当前会话人设"]')
+
+  async function switchPersona(label: string) {
+    await select.get('.n-base-selection').trigger('click')
+    await flushPromises()
+    const options = select.findAll('.n-base-select-option')
+    expect(options.map((option) => option.text())).toEqual([
+      '跟随全局默认（希洛）',
+      '希洛',
+      '星彩',
+      '阮溪'
+    ])
+    await options.find((option) => option.text() === label)!.trigger('click')
+    await flushPromises()
+  }
+
+  await switchPersona('星彩')
+  expect(writes.map((write) => write.expectedVersion)).toEqual([7, 8])
+  expect(writes[1].settings).toMatchObject({
+    qqOwnerMemorySync: false,
+    personaBindings: {
+      ...originalBindings,
+      sessionPersonas: { 'web-other': 'ruanxi', 'web-123': 'xingcai' }
+    }
+  })
+  expect(select.get('.n-base-selection-label').text()).toContain('星彩')
+  expect(wrapper.find('.prompts').exists()).toBe(true)
+
+  await wrapper.get('textarea[aria-label="对话消息"]').setValue('你好')
+  await wrapper.get('form.composer').trigger('submit')
+  await flushPromises()
+  expect(wrapper.get('.timeline-message:not(.user-message) .message-meta strong').text()).toBe(
+    '星彩'
+  )
+  expect(wrapper.find('.prompts').exists()).toBe(false)
+
+  await switchPersona('跟随全局默认（希洛）')
+  expect(writes.map((write) => write.expectedVersion)).toEqual([7, 8, 9])
+  expect(writes[2].settings.personaBindings).toEqual({
+    ...originalBindings,
+    sessionPersonas: { 'web-other': 'ruanxi' }
+  })
+  expect(select.get('.n-base-selection-label').text()).toContain('跟随全局默认（希洛）')
+  expect(wrapper.get('.timeline-message:not(.user-message) .message-meta strong').text()).toBe(
+    '星彩'
+  )
 })

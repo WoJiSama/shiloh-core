@@ -3,7 +3,7 @@ import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterView, useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { NButton, NInput, NModal, NDrawer, NDrawerContent, NAlert, useMessage } from 'naive-ui'
 import {
-  Bot,
+  Layers3,
   Search,
   Menu,
   Moon,
@@ -20,6 +20,7 @@ import {
   workspaceFeaturePath,
   workspaceFeatures,
   workspaceNavigation,
+  workspaceSecondaryNavigation,
   type WorkspaceFeature
 } from '../lib/navigation'
 import { robotLabel, robotLocation } from '../lib/workspaceModel'
@@ -38,7 +39,6 @@ const data = workspace.data,
   workspaceError = workspace.error,
   loading = workspace.loading
 const menuOpen = ref(false),
-  expandedSection = ref<string | null>(null),
   searchOpen = ref(false),
   query = ref(''),
   passwordOpen = ref(false),
@@ -47,11 +47,17 @@ const menuOpen = ref(false),
   newPassword = ref(''),
   passwordError = ref('')
 const searchInput = ref<InstanceType<typeof NInput> | null>(null)
+const mainContent = ref<HTMLElement | null>(null)
 const build = __CONSOLE_BUILD__
 installUnsavedDialog()
 useOpsResource((signal) => workspace.load(signal), 30000)
 const sectionLabels = Object.fromEntries(workspaceNavigation.map((item) => [item.path, item.label]))
 const currentPath = computed(() => route.path.replace(/\/$/, '') || '/')
+const secondaryPage = computed(() =>
+  workspaceSecondaryNavigation.find(
+    (item) => currentPath.value === item.path || currentPath.value.startsWith(item.path + '/')
+  )
+)
 const activeFeature = computed<WorkspaceFeature | undefined>(() => {
   const path = currentPath.value
   if (path.startsWith('/robots/')) {
@@ -59,20 +65,15 @@ const activeFeature = computed<WorkspaceFeature | undefined>(() => {
       return 'person-profiles'
     if (route.params.tab === 'actions' && route.query.panel === 'trusteeship') return 'trusteeship'
   }
-  if (path === '/connections' || path.startsWith('/connections/')) return 'groups'
   if (path === '/observe/details') return 'observe'
   const feature = path.slice(1)
   if (Object.hasOwn(workspaceFeatures, feature)) return feature as WorkspaceFeature
 })
-const active = computed(() => {
-  const path = activeFeature.value
+const activeSection = computed(() =>
+  activeFeature.value
     ? workspaceFeatures[activeFeature.value].group
-    : currentPath.value
-  return (
-    workspaceNavigation.find((item) => path === item.path || path.startsWith(item.path + '/')) ??
-    workspaceNavigation[0]!
-  )
-})
+    : (secondaryPage.value?.group ?? currentPath.value)
+)
 const selectedAgent = computed(() =>
   route.path.startsWith('/robots/')
     ? data.value?.agents.find((item) => item.id === route.params.id)
@@ -84,9 +85,12 @@ const selectedConnection = computed(() =>
     : undefined
 )
 const breadcrumbs = computed(() => [
-  active.value.label,
+  sectionLabels[activeSection.value] ?? '总览',
+  ...(secondaryPage.value && !activeFeature.value ? [secondaryPage.value.label] : []),
   ...(selectedAgent.value ? [robotLabel(selectedAgent.value, data.value?.agents ?? [])] : []),
-  ...(selectedConnection.value ? [namedId(selectedConnection.value.id, selectedConnection.value.name)] : []),
+  ...(selectedConnection.value
+    ? [namedId(selectedConnection.value.id, selectedConnection.value.name)]
+    : []),
   ...(activeFeature.value ? [workspaceFeatures[activeFeature.value].label] : [])
 ])
 function featureTarget(feature: WorkspaceFeature) {
@@ -100,7 +104,7 @@ function featureTarget(feature: WorkspaceFeature) {
 }
 const results = computed(() => {
   const choices = [
-    ...workspaceNavigation.map((item) => ({
+    ...[...workspaceNavigation, ...workspaceSecondaryNavigation].map((item) => ({
       label: item.label,
       hint: item.hint,
       keywords: '',
@@ -134,14 +138,18 @@ const results = computed(() => {
     )
   ]
   const q = query.value.trim().toLocaleLowerCase()
+  if (!q) return choices.slice(0, 60)
+  const labelScore = (label: string) => {
+    const normalized = label.toLocaleLowerCase()
+    return normalized === q ? 2 : Number(normalized.includes(q))
+  }
   return choices
-    .filter(
-      (item) =>
-        !q ||
-        `${item.label} ${item.hint} ${item.keywords} ${JSON.stringify(item.to)}`
-          .toLocaleLowerCase()
-          .includes(q)
+    .filter((item) =>
+      `${item.label} ${item.hint} ${item.keywords} ${JSON.stringify(item.to)}`
+        .toLocaleLowerCase()
+        .includes(q)
     )
+    .sort((a, b) => labelScore(b.label) - labelScore(a.label))
     .slice(0, 60)
 })
 function choose(target: RouteLocationRaw) {
@@ -155,7 +163,9 @@ function closeMenuOnCurrentLink(event: MouseEvent) {
   if (href === router.resolve(route.fullPath).href) menuOpen.value = false
 }
 function keydown(event: KeyboardEvent) {
-  const editing = (event.target as HTMLElement)?.closest('input,textarea,[contenteditable="true"]')
+  const editing =
+    event.target instanceof Element &&
+    event.target.closest('input,textarea,[contenteditable="true"]')
   if (
     ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') ||
     (event.key === '/' && !editing)
@@ -206,13 +216,6 @@ async function changePassword() {
   }
 }
 watch(
-  [currentPath, activeFeature],
-  () => {
-    expandedSection.value = active.value.path === '/' ? null : active.value.path
-  },
-  { immediate: true }
-)
-watch(
   () => route.fullPath,
   () => {
     menuOpen.value = false
@@ -221,7 +224,8 @@ watch(
 watch(
   breadcrumbs,
   (labels) => {
-    document.title = [...labels, '机器人控制台'].join(' · ')
+    const brand = 'Shiloh Hub · 全局控制中枢'
+    document.title = currentPath.value === '/' ? brand : [...labels, brand].join(' · ')
   },
   { immediate: true }
 )
@@ -233,20 +237,20 @@ onMounted(() => window.addEventListener('keydown', keydown))
 onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
 </script>
 <template>
-  <div class="console-shell robot-console">
-    <a class="skip-link" href="#main-content">跳到内容</a>
+  <div
+    class="console-shell workspace-console"
+    :class="{ 'workspace-console--flush': route.meta.flush === true }"
+  >
+    <a class="skip-link" href="#main-content" @click.prevent="mainContent?.focus()">跳到内容</a>
     <aside class="desktop-sidebar">
-      <RouterLink to="/" class="brand"
-        ><span class="brand-mark"><Bot :size="22" /></span
-        ><span>Shiloh<small>机器人控制台</small></span></RouterLink
-      >
+      <RouterLink to="/" class="brand">
+        <span class="brand-mark"><Layers3 :size="18" aria-hidden="true" /></span>
+        <span>Shiloh Hub<small>全局控制中枢</small></span>
+      </RouterLink>
       <WorkspaceNavigation
-        v-model:expanded="expandedSection"
         label="主导航"
         :current-path="currentPath"
-        :active-section="active.path"
-        :active-feature="activeFeature"
-        :feature-target="featureTarget"
+        :active-section="activeSection"
       />
       <div class="sidebar-user">
         <span class="avatar">{{ (authState?.username || 'T').slice(0, 1).toUpperCase() }}</span>
@@ -282,10 +286,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
         <div class="topbar-tools">
           <button
             class="search-trigger"
+            type="button"
             aria-label="搜索模块、机器人、连接或会话"
+            aria-keyshortcuts="Meta+K Control+K /"
             @click="searchOpen = true"
           >
-            <Search :size="15" /><span>搜索模块、机器人、连接或会话</span><kbd>⌘ K</kbd></button
+            <Search :size="15" aria-hidden="true" /><span>搜索</span><kbd>⌘K</kbd></button
           ><NButton quaternary circle aria-label="刷新工作区" :loading="loading" @click="refresh"
             ><template #icon><RefreshCw :size="17" /></template></NButton
           ><NButton
@@ -308,7 +314,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
           ></NButton>
         </div>
       </header>
-      <main id="main-content" class="workspace-content">
+      <main
+        id="main-content"
+        ref="mainContent"
+        class="workspace-content"
+        :class="{ 'workspace-content--flush': route.meta.flush === true }"
+        tabindex="-1"
+      >
         <NAlert v-if="workspaceError" type="warning" title="工作区刷新失败" class="workspace-error"
           >{{ workspaceError }}。下方保留上次读取内容，请刷新后再操作。</NAlert
         >
@@ -319,15 +331,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
         </RouterView>
       </main>
     </div>
-    <NDrawer v-model:show="menuOpen" placement="left" :width="260"
-      ><NDrawerContent title="机器人控制台" closable
+    <NDrawer v-model:show="menuOpen" placement="left" :width="240"
+      ><NDrawerContent title="Shiloh Hub" closable
         ><WorkspaceNavigation
-          v-model:expanded="expandedSection"
           label="移动主导航"
           :current-path="currentPath"
-          :active-section="active.path"
-          :active-feature="activeFeature"
-          :feature-target="featureTarget"
+          :active-section="activeSection"
           @click="closeMenuOnCurrentLink"
         />
         <NButton class="workspace-drawer-logout" @click="logout">退出登录</NButton></NDrawerContent
@@ -371,17 +380,3 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
     >
   </div>
 </template>
-
-<style scoped>
-.workspace-page {
-  min-width: 0;
-  animation: workspace-page-enter 180ms ease-out;
-}
-
-@keyframes workspace-page-enter {
-  from {
-    opacity: 0.65;
-    transform: translateY(4px);
-  }
-}
-</style>

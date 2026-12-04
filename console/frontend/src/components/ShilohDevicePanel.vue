@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { NAlert, NButton, NFormItem, NInput, NModal, NSelect, NSpin, NTag } from 'naive-ui'
+import { RouterLink } from 'vue-router'
 import {
   pairJarvisDevice,
   type DevicePlatformKind,
@@ -25,6 +26,8 @@ const props = defineProps<{
   devicesLoading?: boolean
   devicesError?: string
   revokingDeviceIds?: ReadonlySet<string>
+  devicePersonaLabels?: Readonly<Record<string, string>>
+  defaultPersonaLabel?: string
 }>()
 
 const emit = defineEmits<{
@@ -87,6 +90,12 @@ const release = computed(() =>
   releaseInfo.data.value?.available ? releaseInfo.data.value.release : null
 )
 const onlineDevices = computed(() => props.devices.filter((device) => device.online !== false))
+const targetDeviceOptions = computed(() =>
+  onlineDevices.value.map(({ deviceId, name }) => ({
+    value: deviceId,
+    label: `${name} · ${deviceId}`
+  }))
+)
 const deviceNames = computed(
   () => new Map(props.devices.map((device) => [device.deviceId, device.name]))
 )
@@ -118,7 +127,7 @@ const pairingForm = reactive({
   platform: 'linux_server' as DevicePlatformKind
 })
 
-const taskForm = reactive({ targetDeviceId: '', title: '', instruction: '' })
+const taskForm = reactive({ targetDeviceId: null as string | null, title: '', instruction: '' })
 const taskBusy = ref(false)
 const taskFeedback = ref<Feedback>()
 const canSubmitTask = computed(
@@ -134,7 +143,7 @@ watch([release, outdatedOnlineIds], () => {
 })
 watch(onlineDevices, (devices) => {
   if (!devices.some((device) => device.deviceId === taskForm.targetDeviceId)) {
-    taskForm.targetDeviceId = ''
+    taskForm.targetDeviceId = null
   }
 })
 watch(pairingOpen, (open) => {
@@ -149,6 +158,11 @@ function canUpdate(target: UpdateConfirmation) {
       : outdatedOnlineIds.value.has(target.deviceId) &&
         !props.revokingDeviceIds?.has(target.deviceId))
   )
+}
+
+function personaLabel(deviceId: string) {
+  const labels = props.devicePersonaLabels
+  return labels && Object.hasOwn(labels, deviceId) ? labels[deviceId] : props.defaultPersonaLabel
 }
 
 function chooseUpdate(deviceId?: string) {
@@ -239,12 +253,13 @@ async function pairDevice() {
 }
 
 async function submitTask() {
-  if (!canSubmitTask.value) return
+  const { targetDeviceId } = taskForm
+  if (!targetDeviceId || !canSubmitTask.value) return
   taskBusy.value = true
   taskFeedback.value = undefined
   try {
     await submitCrossDeviceTask({
-      targetDeviceId: taskForm.targetDeviceId,
+      targetDeviceId,
       title: taskForm.title.trim(),
       instruction: taskForm.instruction.trim()
     })
@@ -262,135 +277,34 @@ async function submitTask() {
 
 <template>
   <div class="device-panel">
-    <section class="release-banner">
-      <h3>shiloh-node 更新</h3>
-      <p v-if="release">
-        最新版本 <strong>{{ release.version }}</strong>
-      </p>
-      <p v-else-if="releaseInfo.loading.value && !releaseInfo.data.value">正在检查节点更新…</p>
-      <p v-else-if="!releaseInfo.error.value">暂无节点更新包</p>
-      <NAlert v-if="releaseInfo.error.value" type="warning">
-        {{ releaseInfo.error.value }}
-      </NAlert>
-      <NButton
-        v-if="outdatedOnlineIds.size && !confirmingAll"
-        type="primary"
-        :disabled="updating"
-        @click="chooseUpdate()"
-      >
-        一键更新全部落后设备 ({{ outdatedOnlineIds.size }})
-      </NButton>
-      <div v-if="confirmingAll" class="update-confirmation" role="group" aria-label="确认批量升级">
-        <p>将 {{ outdatedOnlineIds.size }} 台在线设备升级至 {{ release?.version }}。</p>
-        <div class="actions">
-          <NButton size="small" type="warning" :loading="updating" @click="confirmUpdate"
-            >确认升级</NButton
-          >
-          <NButton size="small" :disabled="updating" @click="confirmation = undefined"
-            >取消</NButton
-          >
-        </div>
-      </div>
-      <NAlert
-        v-if="updateFeedback && updateFeedback.deviceId === undefined"
-        :type="updateFeedback.type"
-      >
-        {{ updateFeedback.text }}
-      </NAlert>
-    </section>
-
-    <section class="panel-section">
-      <header class="heading-row">
-        <h3>设备列表</h3>
-        <NButton size="small" type="primary" secondary @click="openPairing">配对新设备</NButton>
-      </header>
-      <NAlert v-if="devicesError" type="warning">{{ devicesError }}</NAlert>
-      <NSpin v-if="devicesLoading && !devices.length" size="small" />
-      <p v-else-if="!devices.length && !devicesError" class="muted">暂无已配对设备</p>
-      <article v-for="device in devices" :key="device.deviceId" class="device-card">
-        <header class="actions">
-          <strong>{{ device.name }}</strong>
-          <NTag size="small" round :type="device.online === false ? 'default' : 'success'">
-            {{ device.online === false ? '离线' : '在线' }}
-          </NTag>
-          <NTag size="small" round>{{ device.version || '版本未知' }}</NTag>
-          <NTag
-            v-if="isDeviceOutdated(device.version, release?.version)"
-            size="small"
-            round
-            type="warning"
-          >
-            可升级
-          </NTag>
-        </header>
-        <small class="muted"
-          >{{ platformLabels[device.platform] }} · <code>{{ device.deviceId }}</code></small
+    <div class="device-column">
+      <section class="release-banner">
+        <h3>shiloh-node 更新</h3>
+        <p v-if="release">
+          最新版本 <strong>{{ release.version }}</strong>
+        </p>
+        <p v-else-if="releaseInfo.loading.value && !releaseInfo.data.value">正在检查节点更新…</p>
+        <p v-else-if="!releaseInfo.error.value">暂无节点更新包</p>
+        <NAlert v-if="releaseInfo.error.value" type="warning">
+          {{ releaseInfo.error.value }}
+        </NAlert>
+        <NButton
+          v-if="outdatedOnlineIds.size && !confirmingAll"
+          type="primary"
+          :disabled="updating"
+          @click="chooseUpdate()"
         >
-        <small v-if="device.lastSeenAt || device.lastHeartbeatAt" class="muted">
-          {{ device.online === false ? '最近在线' : '最近心跳' }}
-          {{ timeFormat.format(device.lastSeenAt || device.lastHeartbeatAt) }}
-        </small>
-        <details v-if="device.capabilities.length">
-          <summary>设备能力</summary>
-          <ul class="capabilities">
-            <li
-              v-for="capability in device.capabilities"
-              :key="capability.name"
-              :title="capability.description"
-            >
-              <span>{{ capability.name }}</span>
-              <NTag
-                size="small"
-                :type="capabilityRisks[capability.declaredRiskTier ?? 'L2_CONFIRM_REQUIRED'].type"
-              >
-                {{ capabilityRisks[capability.declaredRiskTier ?? 'L2_CONFIRM_REQUIRED'].label }}
-              </NTag>
-            </li>
-          </ul>
-        </details>
-        <div class="actions">
-          <NButton
-            v-if="
-              outdatedOnlineIds.has(device.deviceId) && confirmation?.deviceId !== device.deviceId
-            "
-            size="small"
-            type="primary"
-            secondary
-            :disabled="updating || revokingDeviceIds?.has(device.deviceId)"
-            @click="chooseUpdate(device.deviceId)"
-            >一键升级</NButton
-          >
-          <NButton
-            size="small"
-            secondary
-            :disabled="device.online === false || revokingDeviceIds?.has(device.deviceId)"
-            :loading="notifying.has(device.deviceId)"
-            @click="sendTestBubble(device.deviceId)"
-            >发送测试气泡</NButton
-          >
-          <NButton
-            size="small"
-            type="error"
-            secondary
-            :loading="revokingDeviceIds?.has(device.deviceId)"
-            @click="emit('revoke', device)"
-            >吊销</NButton
-          >
-        </div>
+          一键更新全部落后设备 ({{ outdatedOnlineIds.size }})
+        </NButton>
         <div
-          v-if="confirmation?.deviceId === device.deviceId"
+          v-if="confirmingAll"
           class="update-confirmation"
           role="group"
-          aria-label="确认设备升级"
+          aria-label="确认批量升级"
         >
-          <p>将 {{ device.name }} 升级至 {{ release?.version }}。</p>
+          <p>将 {{ outdatedOnlineIds.size }} 台在线设备升级至 {{ release?.version }}。</p>
           <div class="actions">
-            <NButton
-              size="small"
-              type="warning"
-              :loading="updating"
-              :disabled="revokingDeviceIds?.has(device.deviceId)"
-              @click="confirmUpdate"
+            <NButton size="small" type="warning" :loading="updating" @click="confirmUpdate"
               >确认升级</NButton
             >
             <NButton size="small" :disabled="updating" @click="confirmation = undefined"
@@ -398,113 +312,229 @@ async function submitTask() {
             >
           </div>
         </div>
-        <NAlert v-if="updateFeedback?.deviceId === device.deviceId" :type="updateFeedback.type">
+        <NAlert
+          v-if="updateFeedback && updateFeedback.deviceId === undefined"
+          :type="updateFeedback.type"
+        >
           {{ updateFeedback.text }}
         </NAlert>
-        <NAlert
-          v-if="notifyFeedback.has(device.deviceId)"
-          :type="notifyFeedback.get(device.deviceId)?.type"
-        >
-          {{ notifyFeedback.get(device.deviceId)?.text }}
-        </NAlert>
-      </article>
-    </section>
+      </section>
 
-    <section class="panel-section">
-      <h3>跨设备任务</h3>
-      <form class="task-form" @submit.prevent="submitTask">
-        <label>
-          目标设备
-          <select v-model="taskForm.targetDeviceId" :disabled="taskBusy || !onlineDevices.length">
-            <option disabled value="">
-              {{ onlineDevices.length ? '请选择在线设备' : '暂无在线设备' }}
-            </option>
-            <option v-for="device in onlineDevices" :key="device.deviceId" :value="device.deviceId">
-              {{ device.name }} · {{ device.deviceId }}
-            </option>
-          </select>
-        </label>
-        <label>
-          任务标题
-          <NInput
-            v-model:value="taskForm.title"
-            size="small"
-            :maxlength="160"
-            :disabled="taskBusy"
-          />
-        </label>
-        <label>
-          任务指令
-          <NInput
-            v-model:value="taskForm.instruction"
-            type="textarea"
-            size="small"
-            :rows="3"
-            :maxlength="8000"
-            :disabled="taskBusy"
-          />
-        </label>
-        <NButton
-          size="small"
-          type="primary"
-          attr-type="submit"
-          :loading="taskBusy"
-          :disabled="!canSubmitTask"
-        >
-          下发任务
-        </NButton>
-        <NAlert v-if="taskFeedback" :type="taskFeedback.type">{{ taskFeedback.text }}</NAlert>
-      </form>
-      <h4>最近任务</h4>
-      <NAlert v-if="taskHistory.error.value" type="warning">{{ taskHistory.error.value }}</NAlert>
-      <p v-else-if="taskHistory.data.value?.available === false" class="muted">
-        跨设备任务服务不可用
-      </p>
-      <NSpin v-else-if="!taskHistory.data.value && taskHistory.loading.value" size="small" />
-      <p v-else-if="!taskHistory.data.value?.tasks.length" class="muted">暂无任务记录</p>
-      <ul v-if="taskHistory.data.value?.tasks.length" class="history-list">
-        <li v-for="task in taskHistory.data.value.tasks" :key="task.taskId">
-          <header class="heading-row">
-            <strong>{{ task.title }}</strong>
-            <NTag round size="small" :type="taskStatuses[task.status].type">{{
-              taskStatuses[task.status].label
-            }}</NTag>
+      <section class="fleet">
+        <header class="heading-row">
+          <h3>设备列表</h3>
+          <NButton size="small" type="primary" secondary @click="openPairing">配对新设备</NButton>
+        </header>
+        <NAlert v-if="devicesError" type="warning">{{ devicesError }}</NAlert>
+        <NSpin v-if="devicesLoading && !devices.length" size="small" />
+        <p v-else-if="!devices.length && !devicesError" class="muted">暂无已配对设备</p>
+        <article v-for="device in devices" :key="device.deviceId" class="device-card">
+          <header class="actions">
+            <strong>{{ device.name }}</strong>
+            <NTag size="small" round :type="device.online === false ? 'default' : 'success'">
+              {{ device.online === false ? '离线' : '在线' }}
+            </NTag>
+            <NTag size="small" round>{{ device.version || '版本未知' }}</NTag>
+            <NTag
+              v-if="isDeviceOutdated(device.version, release?.version)"
+              size="small"
+              round
+              type="warning"
+            >
+              可升级
+            </NTag>
+            <RouterLink v-if="personaLabel(device.deviceId)" to="/personas" class="device-persona">
+              <NTag size="small" :bordered="false" type="info"
+                >人设：{{ personaLabel(device.deviceId) }}</NTag
+              >
+            </RouterLink>
           </header>
           <small class="muted"
-            >{{ deviceNames.get(task.targetDeviceId) ?? task.targetDeviceId }} ·
-            {{ timeFormat.format(task.updatedAt) }}</small
+            >{{ platformLabels[device.platform] }} · <code>{{ device.deviceId }}</code></small
           >
-          <p v-if="task.resultSummary" class="history-detail">{{ task.resultSummary }}</p>
-        </li>
-      </ul>
-    </section>
+          <small v-if="device.lastSeenAt || device.lastHeartbeatAt" class="muted">
+            {{ device.online === false ? '最近在线' : '最近心跳' }}
+            {{ timeFormat.format(device.lastSeenAt || device.lastHeartbeatAt) }}
+          </small>
+          <details v-if="device.capabilities.length">
+            <summary>设备能力</summary>
+            <ul class="capabilities">
+              <li
+                v-for="capability in device.capabilities"
+                :key="capability.name"
+                :title="capability.description"
+              >
+                <span>{{ capability.name }}</span>
+                <NTag
+                  size="small"
+                  :type="capabilityRisks[capability.declaredRiskTier ?? 'L2_CONFIRM_REQUIRED'].type"
+                >
+                  {{ capabilityRisks[capability.declaredRiskTier ?? 'L2_CONFIRM_REQUIRED'].label }}
+                </NTag>
+              </li>
+            </ul>
+          </details>
+          <div class="actions">
+            <NButton
+              v-if="
+                outdatedOnlineIds.has(device.deviceId) && confirmation?.deviceId !== device.deviceId
+              "
+              size="small"
+              type="primary"
+              secondary
+              :disabled="updating || revokingDeviceIds?.has(device.deviceId)"
+              @click="chooseUpdate(device.deviceId)"
+              >一键升级</NButton
+            >
+            <NButton
+              size="small"
+              secondary
+              :disabled="device.online === false || revokingDeviceIds?.has(device.deviceId)"
+              :loading="notifying.has(device.deviceId)"
+              @click="sendTestBubble(device.deviceId)"
+              >发送测试气泡</NButton
+            >
+            <NButton
+              size="small"
+              type="error"
+              secondary
+              :loading="revokingDeviceIds?.has(device.deviceId)"
+              @click="emit('revoke', device)"
+              >吊销</NButton
+            >
+          </div>
+          <div
+            v-if="confirmation?.deviceId === device.deviceId"
+            class="update-confirmation"
+            role="group"
+            aria-label="确认设备升级"
+          >
+            <p>将 {{ device.name }} 升级至 {{ release?.version }}。</p>
+            <div class="actions">
+              <NButton
+                size="small"
+                type="warning"
+                :loading="updating"
+                :disabled="revokingDeviceIds?.has(device.deviceId)"
+                @click="confirmUpdate"
+                >确认升级</NButton
+              >
+              <NButton size="small" :disabled="updating" @click="confirmation = undefined"
+                >取消</NButton
+              >
+            </div>
+          </div>
+          <NAlert v-if="updateFeedback?.deviceId === device.deviceId" :type="updateFeedback.type">
+            {{ updateFeedback.text }}
+          </NAlert>
+          <NAlert
+            v-if="notifyFeedback.has(device.deviceId)"
+            :type="notifyFeedback.get(device.deviceId)?.type"
+          >
+            {{ notifyFeedback.get(device.deviceId)?.text }}
+          </NAlert>
+        </article>
+      </section>
+    </div>
 
-    <section class="panel-section">
-      <h3>最近升级记录</h3>
-      <NAlert v-if="updateHistory.error.value" type="warning">{{
-        updateHistory.error.value
-      }}</NAlert>
-      <p v-else-if="updateHistory.data.value?.available === false" class="muted">
-        设备升级服务不可用
-      </p>
-      <NSpin v-else-if="!updateHistory.data.value && updateHistory.loading.value" size="small" />
-      <p v-else-if="!updateHistory.data.value?.updates.length" class="muted">暂无升级记录</p>
-      <ul v-if="updateHistory.data.value?.updates.length" class="history-list">
-        <li v-for="update in updateHistory.data.value.updates" :key="update.updateId">
-          <header class="heading-row">
-            <strong>{{ deviceNames.get(update.deviceId) ?? update.deviceId }}</strong>
-            <NTag round size="small" :type="updateStatuses[update.status].type">{{
-              updateStatuses[update.status].label
-            }}</NTag>
-          </header>
-          <small class="muted"
-            >{{ update.fromVersion || '未知版本' }} → {{ update.targetVersion }} ·
-            {{ timeFormat.format(update.updatedAt) }}</small
+    <div class="device-column">
+      <section class="panel-section">
+        <h3>跨设备任务</h3>
+        <form class="task-form" @submit.prevent="submitTask">
+          <NFormItem label="目标设备" :show-feedback="false">
+            <NSelect
+              v-model:value="taskForm.targetDeviceId"
+              :options="targetDeviceOptions"
+              :disabled="taskBusy || !onlineDevices.length"
+              :placeholder="onlineDevices.length ? '请选择在线设备' : '暂无在线设备'"
+              size="small"
+              aria-label="目标设备"
+            />
+          </NFormItem>
+          <label>
+            任务标题
+            <NInput
+              v-model:value="taskForm.title"
+              size="small"
+              :maxlength="160"
+              :disabled="taskBusy"
+              :input-props="{ 'aria-label': '任务标题' }"
+            />
+          </label>
+          <label>
+            任务指令
+            <NInput
+              v-model:value="taskForm.instruction"
+              type="textarea"
+              size="small"
+              :rows="3"
+              :maxlength="8000"
+              :disabled="taskBusy"
+              :input-props="{ 'aria-label': '任务指令' }"
+            />
+          </label>
+          <NButton
+            size="small"
+            type="primary"
+            attr-type="submit"
+            :loading="taskBusy"
+            :disabled="!canSubmitTask"
           >
-          <p v-if="update.detail" class="history-detail">{{ update.detail }}</p>
-        </li>
-      </ul>
-    </section>
+            下发任务
+          </NButton>
+          <NAlert v-if="taskFeedback" :type="taskFeedback.type">{{ taskFeedback.text }}</NAlert>
+        </form>
+        <h4>最近任务</h4>
+        <NAlert v-if="taskHistory.error.value" type="warning">{{ taskHistory.error.value }}</NAlert>
+        <p v-else-if="taskHistory.data.value?.available === false" class="muted">
+          跨设备任务服务不可用
+        </p>
+        <NSpin v-else-if="!taskHistory.data.value && taskHistory.loading.value" size="small" />
+        <p v-else-if="!taskHistory.data.value?.tasks.length" class="muted">暂无任务记录</p>
+        <ul v-if="taskHistory.data.value?.tasks.length" class="history-list">
+          <li v-for="task in taskHistory.data.value.tasks" :key="task.taskId">
+            <header class="heading-row">
+              <strong>{{ task.title }}</strong>
+              <NTag round size="small" :type="taskStatuses[task.status].type">{{
+                taskStatuses[task.status].label
+              }}</NTag>
+            </header>
+            <small class="muted"
+              >{{ deviceNames.get(task.targetDeviceId) ?? task.targetDeviceId }} ·
+              {{ timeFormat.format(task.updatedAt) }}</small
+            >
+            <p v-if="task.resultSummary" class="history-detail">{{ task.resultSummary }}</p>
+          </li>
+        </ul>
+      </section>
+
+      <section class="panel-section">
+        <h3>最近升级记录</h3>
+        <NAlert v-if="updateHistory.error.value" type="warning">{{
+          updateHistory.error.value
+        }}</NAlert>
+        <p v-else-if="updateHistory.data.value?.available === false" class="muted">
+          设备升级服务不可用
+        </p>
+        <NSpin v-else-if="!updateHistory.data.value && updateHistory.loading.value" size="small" />
+        <p v-else-if="!updateHistory.data.value?.updates.length" class="muted">暂无升级记录</p>
+        <ul v-if="updateHistory.data.value?.updates.length" class="history-list">
+          <li v-for="update in updateHistory.data.value.updates" :key="update.updateId">
+            <header class="heading-row">
+              <strong>{{ deviceNames.get(update.deviceId) ?? update.deviceId }}</strong>
+              <NTag round size="small" :type="updateStatuses[update.status].type">{{
+                updateStatuses[update.status].label
+              }}</NTag>
+            </header>
+            <small class="muted"
+              >{{ update.fromVersion || '未知版本' }} → {{ update.targetVersion }} ·
+              {{ timeFormat.format(update.updatedAt) }}</small
+            >
+            <p v-if="update.detail" class="history-detail">{{ update.detail }}</p>
+          </li>
+        </ul>
+      </section>
+    </div>
 
     <NModal
       v-model:show="pairingOpen"
@@ -560,6 +590,8 @@ async function submitTask() {
 
 <style scoped>
 .device-panel,
+.device-column,
+.fleet,
 .panel-section,
 .task-form,
 .release-banner,
@@ -568,24 +600,37 @@ async function submitTask() {
 .history-list,
 .pairing-result {
   display: grid;
-  gap: 9px;
+  gap: var(--sp-3);
   min-width: 0;
   overflow-wrap: anywhere;
 }
 .device-panel {
-  gap: 18px;
-  padding-top: 6px;
+  grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.9fr);
+  gap: var(--sp-5);
+  align-items: start;
+}
+.device-column {
+  gap: var(--sp-5);
 }
 .release-banner,
 .device-card,
-.task-form {
-  padding: 12px;
+.panel-section {
+  padding: var(--sp-4);
   border: 1px solid var(--c-border);
-  border-radius: 9px;
-  background: var(--c-soft);
+  border-radius: var(--radius-md);
+  background: var(--c-panel);
 }
 .release-banner {
   background: var(--c-selected);
+  border-color: var(--c-border-accent);
+  justify-items: start;
+}
+.device-persona {
+  display: inline-flex;
+  border-radius: var(--radius-sm);
+}
+.device-persona:hover {
+  text-decoration: underline;
 }
 .heading-row,
 .actions,
@@ -593,7 +638,7 @@ async function submitTask() {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px 9px;
+  gap: var(--sp-2);
 }
 .heading-row,
 .capabilities li {
@@ -605,24 +650,11 @@ async function submitTask() {
 }
 .task-form label {
   display: grid;
-  gap: 4px;
+  gap: var(--sp-1);
   font-size: 13px;
 }
-.task-form select {
-  width: 100%;
-  min-width: 0;
-  padding: 5px 8px;
-  color: var(--c-text);
-  border: 1px solid var(--c-border);
-  border-radius: 4px;
-  background: var(--c-panel);
-}
-.task-form select:focus-visible {
-  outline: 2px solid var(--c-accent);
-  outline-offset: 1px;
-}
 .device-panel h4 {
-  margin: 2px 0 0;
+  margin: var(--sp-3) 0 0;
   font-size: 13px;
 }
 .capabilities,
@@ -632,10 +664,10 @@ async function submitTask() {
   list-style: none;
 }
 .capabilities li {
-  padding: 4px 0;
+  padding-block: var(--sp-1);
 }
 .history-list li {
-  padding: 8px 0;
+  padding-block: var(--sp-2);
   border-top: 1px solid var(--c-border);
 }
 .history-detail {
@@ -645,13 +677,18 @@ async function submitTask() {
   width: min(420px, calc(100vw - 28px));
 }
 .pairing-modal :is(form > .n-alert, form > .n-button) {
-  margin-top: 8px;
+  margin-top: var(--sp-2);
 }
 .pairing-result code {
-  padding: 9px 12px;
+  padding: var(--sp-2) var(--sp-3);
   border: 1px solid var(--c-border);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--c-soft);
   user-select: all;
+}
+@media (max-width: 1024px) {
+  .device-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

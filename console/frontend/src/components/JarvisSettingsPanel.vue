@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   NAlert,
+  NAutoComplete,
   NButton,
   NCheckbox,
   NForm,
@@ -11,9 +12,11 @@ import {
   NSelect,
   NSpin,
   NSwitch,
-  NTag
+  NTag,
+  type AutoCompleteOption
 } from 'naive-ui'
 import { ApiError } from '../lib/api'
+import { fetchJarvisDevices } from '../lib/jarvisApi'
 import {
   fetchJarvisPersonas,
   fetchJarvisSettings,
@@ -41,7 +44,35 @@ import {
   type ButlerBriefingReport,
   type McpKernelServerStatus
 } from '../lib/jarvisPhase8Api'
-import { errorText } from '../lib/operations'
+import { errorText, useOpsResource } from '../lib/operations'
+import { workspace } from '../lib/workspace'
+import { namedId, qqGroupName } from '../lib/workspaceNames'
+
+type SettingsSection = 'all' | 'personas' | 'qq' | 'memory' | 'mcp' | 'runtime'
+
+const props = withDefaults(
+  defineProps<{ section?: SettingsSection; layout?: 'stacked' | 'categorized' }>(),
+  { section: 'all', layout: 'stacked' }
+)
+
+const runtimeCategories = [
+  { value: 'schedule', label: '安静时段与晨报' },
+  { value: 'persona', label: '人格拓展与同步' },
+  { value: 'voice', label: '语音与唤醒' },
+  { value: 'zones', label: '地理围栏' },
+  { value: 'push', label: '主动推送渠道' }
+] as const
+type RuntimeCategory = (typeof runtimeCategories)[number]['value']
+const runtimeCategory = ref<RuntimeCategory>('schedule')
+const categorized = computed(() => props.section === 'runtime' && props.layout === 'categorized')
+
+function showsSection(section: Exclude<SettingsSection, 'all'>) {
+  return props.section === 'all' || props.section === section
+}
+
+function showsRuntime(category: RuntimeCategory) {
+  return showsSection('runtime') && (!categorized.value || runtimeCategory.value === category)
+}
 
 type Editable<T> = { -readonly [K in keyof T]: T[K] }
 type NumberFields<T> = { -readonly [K in keyof T]: T[K] extends number ? T[K] | null : T[K] }
@@ -73,6 +104,7 @@ type McpServerDraft = Omit<Editable<JarvisMcpServerSetting>, 'args' | 'envNames'
 }
 
 type PersonaBindingRow = { rowKey: number; targetId: string; personaId: string }
+type PersonaBindingKind = 'devicePersonas' | 'groupPersonas' | 'sessionPersonas'
 
 interface SettingsDraft {
   quietHours: NumberFields<JarvisSettingsData['quietHours']>
@@ -84,6 +116,7 @@ interface SettingsDraft {
     defaultPersonaId: string
     devicePersonas: PersonaBindingRow[]
     groupPersonas: PersonaBindingRow[]
+    sessionPersonas: PersonaBindingRow[]
   }
   qqOwnerMemorySync: boolean
   qqKernel: QqKernelDraft
@@ -91,6 +124,36 @@ interface SettingsDraft {
   briefing: NumberFields<ButlerBriefingSettings>
   mcpServers: McpServerDraft[]
 }
+
+const bindingSections = [
+  {
+    kind: 'devicePersonas',
+    title: '设备节点绑定',
+    add: '添加设备绑定',
+    target: '设备 ID',
+    persona: '设备绑定人设',
+    placeholder: '选择已配对设备，或输入设备 ID',
+    empty: '暂无设备绑定'
+  },
+  {
+    kind: 'groupPersonas',
+    title: 'QQ 群聊绑定',
+    add: '添加群绑定',
+    target: 'QQ 群号',
+    persona: '群绑定人设',
+    placeholder: '选择已接入群聊，或输入 QQ 群号',
+    empty: '暂无群聊绑定'
+  },
+  {
+    kind: 'sessionPersonas',
+    title: 'Web 会话绑定',
+    add: '添加会话绑定',
+    target: '会话 ID',
+    persona: '会话绑定人设',
+    placeholder: '例如 default 或工作台中的 web-… 会话 ID',
+    empty: '暂无会话绑定，会话跟随全局默认'
+  }
+] as const
 
 const personaOptions = [
   { key: 'mood', label: '情绪底色' },
@@ -142,7 +205,7 @@ const briefingToggles = [
 ] as const
 const qqKernelToggles = [
   { key: 'enabled', label: '启用 QQ 渠道 AgentKernel 接管' },
-  { key: 'ownerPrivateEnabled', label: 'QQ 主人私聊管家（共享记忆 / 控设备 / QQ 内审批）' },
+  { key: 'ownerPrivateEnabled', label: 'QQ 本人私聊管家（共享记忆 / 控设备 / QQ 内审批）' },
   { key: 'groupChatEnabled', label: 'QQ 群聊安全隔离接入（public 域）' },
   { key: 'retireLegacyPersonaLoop', label: '彻底退役旧拟人硬编码循环' }
 ] as const
@@ -160,7 +223,7 @@ const mcpTransportOptions = (['http', 'sse', 'stdio'] as const).map((value) => (
   label: value
 }))
 const mcpRiskOptions = Object.keys(riskTagTypes).map((value) => ({ value, label: value }))
-const mcpTrustLabels = { owner: '主人私域', public: '公开群聊' } as const
+const mcpTrustLabels = { owner: '本人私域', public: '公开群聊' } as const
 const mcpTrustOptions = Object.entries(mcpTrustLabels).map(([value, label]) => ({ value, label }))
 const mcpStates = {
   ready: { label: '就绪', type: 'success' },
@@ -186,7 +249,7 @@ const channelKinds: ChannelDraft['channel'][] = [
 const channelOptions = channelKinds.map((value) => ({ value, label: value }))
 
 const draft = ref<SettingsDraft>()
-const version = ref(0)
+const settingsSnapshot = shallowRef<JarvisSettingsSnapshot>()
 const loading = ref(false)
 const saving = ref(false)
 const testingPush = ref(false)
@@ -203,8 +266,40 @@ const extensionOptions = computed(() =>
   mountedExtensions.value.map(({ id, name }) => ({ value: id, label: name }))
 )
 const availablePersonas = shallowRef<readonly JarvisPersonaOption[]>([
-  { id: 'default', name: '默认人设（希洛）' }
+  { id: 'default', name: '希洛' }
 ])
+const knownDevices = useOpsResource((signal) =>
+  showsSection('personas') ? fetchJarvisDevices({ signal }) : Promise.resolve([])
+)
+const groupIds = computed(() => {
+  const ids = new Set<string>()
+  for (const agent of workspace.data.value?.agents ?? []) {
+    for (const {
+      binding: { target }
+    } of agent.conversations) {
+      if (target.kind === 'group' && target.account.platform === 'qq') ids.add(target.id)
+    }
+  }
+  return [...ids]
+})
+const deviceOptions = computed(() =>
+  (knownDevices.data.value ?? []).map(({ deviceId, name }) => ({
+    value: deviceId,
+    label: deviceId,
+    displayLabel: namedId(deviceId, name)
+  }))
+)
+const groupOptions = computed(() =>
+  groupIds.value.map((id) => ({ value: id, label: id, displayLabel: namedId(id, qqGroupName(id)) }))
+)
+function targetOptions(kind: 'devicePersonas' | 'groupPersonas', value: string) {
+  const query = value.trim().toLocaleLowerCase()
+  const options = kind === 'devicePersonas' ? deviceOptions.value : groupOptions.value
+  return options.filter(({ displayLabel }) => displayLabel.toLocaleLowerCase().includes(query))
+}
+function renderTargetLabel(option: AutoCompleteOption) {
+  return String(option.displayLabel ?? option.label)
+}
 const personaSelectOptions = computed(() => {
   const map = new Map<string, string>()
   for (const item of availablePersonas.value) map.set(item.id, `${item.name} (${item.id})`)
@@ -213,7 +308,11 @@ const personaSelectOptions = computed(() => {
     if (bindings.defaultPersonaId && !map.has(bindings.defaultPersonaId)) {
       map.set(bindings.defaultPersonaId, bindings.defaultPersonaId)
     }
-    for (const row of [...bindings.devicePersonas, ...bindings.groupPersonas]) {
+    for (const row of [
+      ...bindings.devicePersonas,
+      ...bindings.groupPersonas,
+      ...bindings.sessionPersonas
+    ]) {
       if (row.personaId && !map.has(row.personaId)) map.set(row.personaId, row.personaId)
     }
   }
@@ -263,7 +362,7 @@ function applySnapshot(snapshot: JarvisSettingsSnapshot) {
   const { groupCooldownMs, ...qqKernel } = snapshot.qqKernel ?? defaultQqKernel
   const { idleThresholdMs, ...memoryConsolidation } =
     snapshot.memoryConsolidation ?? defaultMemoryConsolidation
-  version.value = snapshot.version
+  settingsSnapshot.value = snapshot
   draft.value = {
     quietHours: { ...snapshot.quietHours },
     voice: { ...snapshot.voice, wakeWords: snapshot.voice.wakeWords.join('\n') },
@@ -276,6 +375,9 @@ function applySnapshot(snapshot: JarvisSettingsSnapshot) {
         ([targetId, personaId]) => ({ rowKey: ++nextRowKey, targetId, personaId })
       ),
       groupPersonas: Object.entries(snapshot.personaBindings?.groupPersonas ?? {}).map(
+        ([targetId, personaId]) => ({ rowKey: ++nextRowKey, targetId, personaId })
+      ),
+      sessionPersonas: Object.entries(snapshot.personaBindings?.sessionPersonas ?? {}).map(
         ([targetId, personaId]) => ({ rowKey: ++nextRowKey, targetId, personaId })
       )
     },
@@ -313,7 +415,7 @@ function applySnapshot(snapshot: JarvisSettingsSnapshot) {
   includePersonaBindings = snapshot.personaBindings !== undefined
 }
 
-function addPersonaBindingRow(kind: 'devicePersonas' | 'groupPersonas') {
+function addPersonaBindingRow(kind: PersonaBindingKind) {
   const bindings = draft.value?.personaBindings
   if (!bindings) return
   bindings[kind].push({
@@ -326,27 +428,26 @@ function addPersonaBindingRow(kind: 'devicePersonas' | 'groupPersonas') {
 function personaBindingsFrom(
   bindings: SettingsDraft['personaBindings']
 ): JarvisPersonaBindingSettings {
-  const defaultPersonaId = bindings.defaultPersonaId.trim() || 'default'
-  const devicePersonas: Record<string, string> = {}
-  for (const row of bindings.devicePersonas) {
-    const id = row.targetId.trim()
-    const personaId = row.personaId.trim()
-    if (!id) throw new Error('请填写要绑定人设的设备 ID')
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u.test(id)) {
-      throw new Error('设备 ID 须以字母或数字开头，可包含点、下划线和连字符')
+  function bindingMap(kind: PersonaBindingKind, label: string) {
+    const rows = new Map<string, string>()
+    for (const row of bindings[kind]) {
+      const id = row.targetId.trim()
+      const personaId = row.personaId.trim()
+      if (!id || rows.has(id)) throw new Error(`请为每条绑定填写唯一的${label}`)
+      if (kind !== 'groupPersonas' && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u.test(id)) {
+        throw new Error(`${label}须以字母或数字开头，可包含点、下划线和连字符`)
+      }
+      if (!personaId) throw new Error(`请为 ${id} 选择人设`)
+      rows.set(id, personaId)
     }
-    if (!personaId) throw new Error('请为设备选择人设')
-    devicePersonas[id] = personaId
+    return Object.fromEntries(rows)
   }
-  const groupPersonas: Record<string, string> = {}
-  for (const row of bindings.groupPersonas) {
-    const id = row.targetId.trim()
-    const personaId = row.personaId.trim()
-    if (!id) throw new Error('请填写要绑定人设的群号')
-    if (!personaId) throw new Error('请为群聊选择人设')
-    groupPersonas[id] = personaId
+  return {
+    defaultPersonaId: bindings.defaultPersonaId.trim() || 'default',
+    devicePersonas: bindingMap('devicePersonas', '设备 ID'),
+    groupPersonas: bindingMap('groupPersonas', 'QQ 群号'),
+    sessionPersonas: bindingMap('sessionPersonas', '会话 ID')
   }
-  return { defaultPersonaId, devicePersonas, groupPersonas }
 }
 
 function setDefaultGroupExtensions(ids: readonly string[], enabled: boolean) {
@@ -514,31 +615,31 @@ function mcpServersFrom(servers: McpServerDraft[]): JarvisMcpServerSetting[] {
   })
 }
 
-function phase8SettingsFrom(form: SettingsDraft) {
+function memorySettingsFrom(form: MemoryConsolidationDraft): ButlerMemoryConsolidationSettings {
   const {
     idleThresholdMinutes,
     minMessagesToConsolidate,
     maxMessagesPerPass,
     ...memoryConsolidation
-  } = form.memoryConsolidation
+  } = form
   const minutes = numberField(idleThresholdMinutes, '空闲阈值')
   if (minutes < 1 || minutes > 1440) throw new Error('空闲阈值须为 1 到 1440 分钟')
   const minMessages = boundedInteger(minMessagesToConsolidate, 2, 100, '整理所需最少消息数')
   const maxMessages = boundedInteger(maxMessagesPerPass, 4, 200, '单次处理消息上限')
   if (maxMessages < minMessages) throw new Error('单次处理消息上限须大于或等于最少消息数')
   return {
-    memoryConsolidation: {
-      ...memoryConsolidation,
-      idleThresholdMs: Math.round(minutes * millisecondsPerMinute),
-      minMessagesToConsolidate: minMessages,
-      maxMessagesPerPass: maxMessages
-    },
-    briefing: {
-      ...form.briefing,
-      morningHour: boundedInteger(form.briefing.morningHour, 0, 23, '晨报小时'),
-      eveningHour: boundedInteger(form.briefing.eveningHour, 0, 23, '复盘小时')
-    },
-    mcpServers: mcpServersFrom(form.mcpServers)
+    ...memoryConsolidation,
+    idleThresholdMs: Math.round(minutes * millisecondsPerMinute),
+    minMessagesToConsolidate: minMessages,
+    maxMessagesPerPass: maxMessages
+  }
+}
+
+function briefingSettingsFrom(form: SettingsDraft['briefing']): ButlerBriefingSettings {
+  return {
+    ...form,
+    morningHour: boundedInteger(form.morningHour, 0, 23, '晨报小时'),
+    eveningHour: boundedInteger(form.eveningHour, 0, 23, '复盘小时')
   }
 }
 
@@ -568,7 +669,7 @@ function qqKernelFrom(form: QqKernelDraft): QqKernelSettings {
   }
 }
 
-function settingsFrom(form: SettingsDraft): JarvisSettingsData {
+function runtimeSettingsFrom(form: SettingsDraft) {
   const { quietHours, voice, zones, pushChannels, personaExtensions, qqOwnerMemorySync } = form
   const sleepFrom = numberField(quietHours.sleepFrom, '起始小时')
   const sleepTo = numberField(quietHours.sleepTo, '结束小时')
@@ -635,10 +736,24 @@ function settingsFrom(form: SettingsDraft): JarvisSettingsData {
       }
     }),
     personaExtensions: { ...personaExtensions },
-    ...(includePersonaBindings ? { personaBindings: personaBindingsFrom(form.personaBindings) } : {}),
     qqOwnerMemorySync,
-    ...(includeQqKernel ? { qqKernel: qqKernelFrom(form.qqKernel) } : {}),
-    ...(includePhase8 ? phase8SettingsFrom(form) : {})
+    ...(includePhase8 ? { briefing: briefingSettingsFrom(form.briefing) } : {})
+  }
+}
+
+function settingsFrom(form: SettingsDraft, snapshot: JarvisSettingsSnapshot): JarvisSettingsData {
+  const { schema, version, updatedAt, ...settings } = snapshot
+  return {
+    ...settings,
+    ...(showsSection('runtime') ? runtimeSettingsFrom(form) : {}),
+    ...(showsSection('personas') && includePersonaBindings
+      ? { personaBindings: personaBindingsFrom(form.personaBindings) }
+      : {}),
+    ...(showsSection('qq') && includeQqKernel ? { qqKernel: qqKernelFrom(form.qqKernel) } : {}),
+    ...(showsSection('memory') && includePhase8
+      ? { memoryConsolidation: memorySettingsFrom(form.memoryConsolidation) }
+      : {}),
+    ...(showsSection('mcp') && includePhase8 ? { mcpServers: mcpServersFrom(form.mcpServers) } : {})
   }
 }
 
@@ -673,6 +788,8 @@ async function loadPersonas() {
     if (personasController === controller) personasController = undefined
   }
 }
+
+defineExpose({ refreshPersonas: loadPersonas })
 
 async function loadMcpServers() {
   mcpController?.abort()
@@ -734,10 +851,15 @@ async function load() {
     if (controller.signal.aborted) return
     applySnapshot(snapshot)
     conflict.value = false
-    // Settings with QQ kernel support can load the catalog in the background.
-    if (snapshot.qqKernel) void loadMountedExtensions()
-    if (snapshot.personaBindings) void loadPersonas()
-    if (includePhase8) void loadMcpServers()
+    if (showsSection('qq') && (snapshot.qqKernel || props.section === 'qq')) {
+      void loadMountedExtensions()
+    }
+    if (showsSection('personas') && (snapshot.personaBindings || props.section === 'personas')) {
+      void loadPersonas()
+    }
+    if (showsSection('mcp') && (snapshot.mcpServers || props.section === 'mcp')) {
+      void loadMcpServers()
+    }
   } catch (cause) {
     if (!controller.signal.aborted) problem.value = errorText(cause)
   } finally {
@@ -747,19 +869,22 @@ async function load() {
 }
 
 async function save() {
-  if (!draft.value || busy.value || conflict.value) return
+  const current = settingsSnapshot.value
+  if (!current || !draft.value || busy.value || conflict.value) return
   saving.value = true
   saved.value = false
   problem.value = ''
   try {
     const snapshot = await saveJarvisSettings({
-      expectedVersion: version.value,
-      settings: settingsFrom(draft.value)
+      expectedVersion: current.version,
+      settings: settingsFrom(draft.value, current)
     })
     if (leaving) return
     applySnapshot(snapshot)
     saved.value = true
-    if (includePhase8) void loadMcpServers()
+    if (showsSection('mcp') && (snapshot.mcpServers || props.section === 'mcp')) {
+      void loadMcpServers()
+    }
   } catch (cause) {
     if (leaving) return
     if (
@@ -782,7 +907,7 @@ async function sendTestPush() {
   pushError.value = ''
   try {
     const receipts = await testJarvisMobilePush({
-      title: '贾维斯测试推送',
+      title: 'Shiloh Hub 测试推送',
       body: '这是一条推送渠道测试消息。',
       severity: 'info'
     })
@@ -819,771 +944,807 @@ onBeforeUnmount(() => {
     :disabled="busy"
     @submit.prevent="save"
   >
+    <slot
+      name="summary"
+      :bindings="settingsSnapshot?.personaBindings"
+      :personas="availablePersonas"
+      :loaded="Boolean(settingsSnapshot)"
+    />
     <NSpin v-if="loading && !draft" size="small" class="settings-loading" />
-    <template v-if="draft">
-      <section class="settings-section" aria-labelledby="quiet-hours-title">
-        <h3 id="quiet-hours-title">安静时段</h3>
-        <NFormItem label="启用安静时段">
-          <NSwitch v-model:value="draft.quietHours.enabled" aria-label="启用安静时段" />
-        </NFormItem>
-        <div class="settings-grid hours-grid">
-          <NFormItem label="起始小时">
-            <NInputNumber
-              v-model:value="draft.quietHours.sleepFrom"
-              :min="0"
-              :max="23"
-              :validator="Number.isInteger"
-              :input-props="{ 'aria-label': '起始小时' }"
-            />
-          </NFormItem>
-          <NFormItem label="结束小时">
-            <NInputNumber
-              v-model:value="draft.quietHours.sleepTo"
-              :min="0"
-              :max="24"
-              :validator="Number.isInteger"
-              :input-props="{ 'aria-label': '结束小时' }"
-            />
-          </NFormItem>
-          <NFormItem label="时区偏移（小时）">
-            <NInputNumber
-              v-model:value="draft.quietHours.timezoneOffsetHours"
-              :step="0.25"
-              :input-props="{ 'aria-label': '时区偏移（小时）' }"
-            />
-          </NFormItem>
-        </div>
-      </section>
-
-      <section class="settings-section" aria-labelledby="persona-title">
-        <h3 id="persona-title">人格扩展（正事自动让路）</h3>
-        <div class="settings-grid">
-          <NFormItem v-for="item in personaOptions" :key="item.key" :label="item.label">
-            <NSwitch v-model:value="draft.personaExtensions[item.key]" :aria-label="item.label" />
-          </NFormItem>
-          <NFormItem label="QQ 主人私聊记忆同步">
-            <NSwitch v-model:value="draft.qqOwnerMemorySync" aria-label="QQ 主人私聊记忆同步" />
-          </NFormItem>
-        </div>
-      </section>
-
-      <section class="settings-section" aria-labelledby="qq-kernel-title">
-        <h3 id="qq-kernel-title">QQ 新内核与群聊扩展</h3>
-        <div class="settings-grid">
-          <NFormItem v-for="item in qqKernelToggles" :key="item.key" :label="item.label">
-            <NSwitch v-model:value="draft.qqKernel[item.key]" :aria-label="item.label" />
-          </NFormItem>
-        </div>
-        <NFormItem label="默认群聊参与模式">
-          <NSelect
-            v-model:value="draft.qqKernel.defaultGroupParticipation"
-            :options="groupParticipationOptions"
-            :virtual-scroll="false"
-            aria-label="默认群聊参与模式"
-          />
-        </NFormItem>
-        <div class="settings-grid">
-          <NFormItem label="群聊冷却时间（秒）">
-            <NInputNumber
-              v-model:value="draft.qqKernel.groupCooldownSeconds"
-              :min="0"
-              :input-props="{ 'aria-label': '群聊冷却时间（秒）' }"
-            />
-          </NFormItem>
-          <NFormItem label="唤醒别名（逗号分隔）">
-            <NInput
-              v-model:value="draft.qqKernel.wakeAliasesText"
-              placeholder="希洛, shiloh"
-              :input-props="{ 'aria-label': '唤醒别名（逗号分隔）' }"
-            />
-          </NFormItem>
-        </div>
-
-        <header class="settings-heading">
-          <h4 id="default-group-extensions-title">默认群聊扩展包</h4>
-          <div v-if="mountedExtensions.length" class="settings-actions">
-            <NButton
-              size="tiny"
-              secondary
-              :disabled="busy || extensionIds.every((id) => defaultExtensionIds.has(id))"
-              @click="setDefaultGroupExtensions(extensionIds, true)"
-              >全部启用</NButton
-            >
-            <NButton
-              size="tiny"
-              secondary
-              :disabled="busy || !extensionIds.some((id) => defaultExtensionIds.has(id))"
-              @click="setDefaultGroupExtensions(extensionIds, false)"
-              >全部停用</NButton
-            >
-          </div>
-          <NButton
-            v-else
-            size="tiny"
-            secondary
-            :disabled="busy"
-            :loading="loadingExtensions"
-            @click="loadMountedExtensions"
-            >加载扩展包</NButton
-          >
-        </header>
-        <div
-          v-if="mountedExtensions.length"
-          class="qq-extension-list"
-          role="group"
-          aria-labelledby="default-group-extensions-title"
+    <div v-if="draft" class="settings-body" :class="{ categorized }">
+      <nav v-if="categorized" class="settings-categories" aria-label="运行策略类别">
+        <button
+          v-for="category in runtimeCategories"
+          :key="category.value"
+          type="button"
+          :aria-pressed="runtimeCategory === category.value"
+          @click="runtimeCategory = category.value"
         >
-          <div v-for="extension in mountedExtensions" :key="extension.id" class="qq-extension-row">
-            <NCheckbox
-              :aria-label="extension.name"
-              :aria-description="extension.defaultRiskTier"
-              :checked="defaultExtensionIds.has(extension.id)"
-              :disabled="busy"
-              @update:checked="setDefaultGroupExtensions([extension.id], $event)"
-            >
-              {{ extension.name }}
-            </NCheckbox>
-            <NTag size="small" :bordered="false" :type="riskTagTypes[extension.defaultRiskTier]">
-              {{ extension.defaultRiskTier }}
-            </NTag>
-          </div>
-        </div>
-        <p v-else-if="!loadingExtensions" class="muted">暂无可用的扩展包</p>
-
-        <header class="settings-heading">
-          <h4>单独群策略</h4>
-          <NButton size="tiny" secondary :disabled="busy" @click="addGroupPolicy"
-            >新增群策略</NButton
-          >
-        </header>
-        <div
-          v-for="(policy, index) in draft.qqKernel.groupPolicies"
-          :key="policy.rowKey"
-          class="settings-entry"
-          role="group"
-          :aria-label="`群策略 ${index + 1}`"
+          {{ category.label }}
+        </button>
+      </nav>
+      <div class="settings-blocks">
+        <section
+          v-if="showsRuntime('schedule')"
+          class="settings-section"
+          aria-labelledby="quiet-hours-title"
         >
+          <h3 id="quiet-hours-title">安静时段</h3>
+          <NFormItem label="启用安静时段">
+            <NSwitch v-model:value="draft.quietHours.enabled" aria-label="启用安静时段" />
+          </NFormItem>
           <div class="settings-grid">
-            <NFormItem label="群号">
-              <NInput
-                v-model:value="policy.groupId"
-                :input-props="{ 'aria-label': '群号', inputmode: 'numeric' }"
+            <NFormItem label="起始小时">
+              <NInputNumber
+                v-model:value="draft.quietHours.sleepFrom"
+                :min="0"
+                :max="23"
+                :validator="Number.isInteger"
+                :input-props="{ 'aria-label': '起始小时' }"
               />
             </NFormItem>
-            <NFormItem label="启用群策略">
-              <NSwitch v-model:value="policy.enabled" aria-label="启用群策略" />
+            <NFormItem label="结束小时">
+              <NInputNumber
+                v-model:value="draft.quietHours.sleepTo"
+                :min="0"
+                :max="24"
+                :validator="Number.isInteger"
+                :input-props="{ 'aria-label': '结束小时' }"
+              />
+            </NFormItem>
+            <NFormItem label="时区偏移（小时）">
+              <NInputNumber
+                v-model:value="draft.quietHours.timezoneOffsetHours"
+                :step="0.25"
+                :input-props="{ 'aria-label': '时区偏移（小时）' }"
+              />
             </NFormItem>
           </div>
-          <NFormItem label="群参与模式">
+        </section>
+
+        <section
+          v-if="showsRuntime('persona')"
+          class="settings-section"
+          aria-labelledby="persona-title"
+        >
+          <h3 id="persona-title">人格扩展（正事自动让路）</h3>
+          <div class="settings-grid">
+            <NFormItem v-for="item in personaOptions" :key="item.key" :label="item.label">
+              <NSwitch v-model:value="draft.personaExtensions[item.key]" :aria-label="item.label" />
+            </NFormItem>
+            <NFormItem label="QQ 本人私聊记忆同步">
+              <NSwitch v-model:value="draft.qqOwnerMemorySync" aria-label="QQ 本人私聊记忆同步" />
+            </NFormItem>
+          </div>
+        </section>
+
+        <section
+          v-if="showsSection('qq')"
+          class="settings-section"
+          aria-labelledby="qq-kernel-title"
+        >
+          <h3 id="qq-kernel-title">QQ 新内核与群聊扩展</h3>
+          <div class="settings-grid">
+            <NFormItem v-for="item in qqKernelToggles" :key="item.key" :label="item.label">
+              <NSwitch v-model:value="draft.qqKernel[item.key]" :aria-label="item.label" />
+            </NFormItem>
+          </div>
+          <NFormItem label="默认群聊参与模式">
             <NSelect
-              v-model:value="policy.participationMode"
+              v-model:value="draft.qqKernel.defaultGroupParticipation"
               :options="groupParticipationOptions"
               :virtual-scroll="false"
-              aria-label="群参与模式"
+              aria-label="默认群聊参与模式"
             />
           </NFormItem>
-          <NFormItem label="为本群启用的扩展">
-            <NSelect
-              multiple
-              :value="policy.enabledExtensions ?? null"
-              :options="extensionOptions"
-              :virtual-scroll="false"
-              placeholder="选择扩展包"
-              aria-label="为本群启用的扩展"
-              @update:value="setGroupExtensionOverride(policy, 'enabledExtensions', $event)"
-            />
-          </NFormItem>
-          <NFormItem label="为本群停用的扩展">
-            <NSelect
-              multiple
-              :value="policy.disabledExtensions ?? null"
-              :options="extensionOptions"
-              :virtual-scroll="false"
-              placeholder="选择扩展包"
-              aria-label="为本群停用的扩展"
-              @update:value="setGroupExtensionOverride(policy, 'disabledExtensions', $event)"
-            />
-          </NFormItem>
-          <NButton
-            size="tiny"
-            secondary
-            type="error"
-            :disabled="busy"
-            @click="draft.qqKernel.groupPolicies.splice(index, 1)"
-            >删除群策略</NButton
-          >
-        </div>
-      </section>
-
-      <section class="settings-section" aria-labelledby="persona-bindings-title">
-        <h3 id="persona-bindings-title">人设绑定（默认 / 按设备 / 按群聊）</h3>
-        <p class="muted">
-          绑定后无论闲聊、查资料还是执行工具/设备任务，都会统一保持该人设的身份、称呼与说话方式。未单独指定的
-          QQ 群会自动沿用群配置里原本绑定的人设。
-        </p>
-        <NFormItem label="默认对话人设（Web / 私聊 / 未指定设备）">
-          <NSelect
-            v-model:value="draft.personaBindings.defaultPersonaId"
-            :options="personaSelectOptions"
-            :virtual-scroll="false"
-            aria-label="默认对话人设"
-          />
-        </NFormItem>
-
-        <header class="settings-heading">
-          <h4>按设备绑定人设</h4>
-          <NButton
-            size="tiny"
-            secondary
-            :disabled="busy"
-            @click="addPersonaBindingRow('devicePersonas')"
-            >添加设备绑定</NButton
-          >
-        </header>
-        <div
-          v-for="(row, index) in draft.personaBindings.devicePersonas"
-          :key="row.rowKey"
-          class="settings-entry"
-        >
           <div class="settings-grid">
-            <NFormItem label="设备 ID">
-              <NInput
-                v-model:value="row.targetId"
-                placeholder="例如 prod-shiloh-hub 或 win-pc"
-                :input-props="{ 'aria-label': `设备 ID ${index + 1}` }"
+            <NFormItem label="群聊冷却时间（秒）">
+              <NInputNumber
+                v-model:value="draft.qqKernel.groupCooldownSeconds"
+                :min="0"
+                :input-props="{ 'aria-label': '群聊冷却时间（秒）' }"
               />
             </NFormItem>
-            <NFormItem label="绑定人设">
-              <NSelect
-                v-model:value="row.personaId"
-                :options="personaSelectOptions"
-                :virtual-scroll="false"
-                :aria-label="`设备绑定人设 ${index + 1}`"
+            <NFormItem label="唤醒别名（逗号分隔）">
+              <NInput
+                v-model:value="draft.qqKernel.wakeAliasesText"
+                placeholder="希洛, shiloh"
+                :input-props="{ 'aria-label': '唤醒别名（逗号分隔）' }"
               />
             </NFormItem>
           </div>
-          <NButton
-            size="tiny"
-            secondary
-            type="error"
-            :disabled="busy"
-            @click="draft.personaBindings.devicePersonas.splice(index, 1)"
-            >移除</NButton
-          >
-        </div>
 
-        <header class="settings-heading">
-          <h4>按 QQ 群覆盖人设</h4>
-          <NButton
-            size="tiny"
-            secondary
-            :disabled="busy"
-            @click="addPersonaBindingRow('groupPersonas')"
-            >添加群绑定</NButton
-          >
-        </header>
-        <div
-          v-for="(row, index) in draft.personaBindings.groupPersonas"
-          :key="row.rowKey"
-          class="settings-entry"
-        >
-          <div class="settings-grid">
-            <NFormItem label="QQ 群号">
-              <NInput
-                v-model:value="row.targetId"
-                placeholder="例如 609235590"
-                :input-props="{ 'aria-label': `人设绑定群号 ${index + 1}`, inputmode: 'numeric' }"
-              />
-            </NFormItem>
-            <NFormItem label="绑定人设">
-              <NSelect
-                v-model:value="row.personaId"
-                :options="personaSelectOptions"
-                :virtual-scroll="false"
-                :aria-label="`群绑定人设 ${index + 1}`"
-              />
-            </NFormItem>
-          </div>
-          <NButton
-            size="tiny"
-            secondary
-            type="error"
-            :disabled="busy"
-            @click="draft.personaBindings.groupPersonas.splice(index, 1)"
-            >移除</NButton
-          >
-        </div>
-      </section>
-
-      <section class="settings-section" aria-labelledby="memory-consolidation-title">
-        <h3 id="memory-consolidation-title">自动记忆沉淀</h3>
-        <NFormItem label="启用空闲自动整理与事实沉淀">
-          <NSwitch
-            v-model:value="draft.memoryConsolidation.enabled"
-            aria-label="启用空闲自动整理与事实沉淀"
-          />
-        </NFormItem>
-        <NFormItem label="空闲阈值（分钟）">
-          <NInputNumber
-            v-model:value="draft.memoryConsolidation.idleThresholdMinutes"
-            :min="1"
-            :max="1440"
-            :input-props="{ 'aria-label': '空闲阈值（分钟）' }"
-          />
-        </NFormItem>
-        <div class="settings-grid">
-          <NFormItem label="整理所需最少消息数">
-            <NInputNumber
-              v-model:value="draft.memoryConsolidation.minMessagesToConsolidate"
-              :min="2"
-              :max="100"
-              :validator="Number.isInteger"
-              :input-props="{ 'aria-label': '整理所需最少消息数' }"
-            />
-          </NFormItem>
-          <NFormItem label="单次处理消息上限">
-            <NInputNumber
-              v-model:value="draft.memoryConsolidation.maxMessagesPerPass"
-              :min="4"
-              :max="200"
-              :validator="Number.isInteger"
-              :input-props="{ 'aria-label': '单次处理消息上限' }"
-            />
-          </NFormItem>
-          <NFormItem v-for="item in memoryToggles" :key="item.key" :label="item.label">
-            <NSwitch v-model:value="draft.memoryConsolidation[item.key]" :aria-label="item.label" />
-          </NFormItem>
-        </div>
-      </section>
-
-      <section class="settings-section" aria-labelledby="briefing-settings-title">
-        <h3 id="briefing-settings-title">管家晨报与晚间复盘</h3>
-        <NFormItem label="启用每日自动简报推送">
-          <NSwitch v-model:value="draft.briefing.enabled" aria-label="启用每日自动简报推送" />
-        </NFormItem>
-        <div class="settings-grid">
-          <NFormItem label="启用晨报">
-            <NSwitch v-model:value="draft.briefing.morningEnabled" aria-label="启用晨报" />
-          </NFormItem>
-          <NFormItem label="晨报小时">
-            <NInputNumber
-              v-model:value="draft.briefing.morningHour"
-              :min="0"
-              :max="23"
-              :validator="Number.isInteger"
-              :input-props="{ 'aria-label': '晨报小时' }"
-            />
-          </NFormItem>
-          <NFormItem label="启用晚间复盘">
-            <NSwitch v-model:value="draft.briefing.eveningEnabled" aria-label="启用晚间复盘" />
-          </NFormItem>
-          <NFormItem label="复盘小时">
-            <NInputNumber
-              v-model:value="draft.briefing.eveningHour"
-              :min="0"
-              :max="23"
-              :validator="Number.isInteger"
-              :input-props="{ 'aria-label': '复盘小时' }"
-            />
-          </NFormItem>
-          <NFormItem v-for="item in briefingToggles" :key="item.key" :label="item.label">
-            <NSwitch v-model:value="draft.briefing[item.key]" :aria-label="item.label" />
-          </NFormItem>
-        </div>
-        <div class="settings-heading">
-          <small class="muted">预览使用已保存的简报设置。</small>
-          <NButton
-            size="small"
-            secondary
-            :loading="generatingBriefing"
-            :disabled="busy"
-            @click="generateBriefing"
-          >
-            立即生成简报预览
-          </NButton>
-        </div>
-        <NAlert v-if="briefingError" type="error">{{ briefingError }}</NAlert>
-        <div v-if="briefingReport" class="briefing-preview" aria-live="polite">
-          <strong>{{ briefingReport.title }}</strong>
-          <pre>{{ briefingReport.content }}</pre>
-        </div>
-      </section>
-
-      <section class="settings-section" aria-labelledby="mcp-settings-title">
-        <h3 id="mcp-settings-title">MCP 工具生态</h3>
-        <header class="settings-heading">
-          <h4>运行状态</h4>
-          <NButton
-            size="small"
-            secondary
-            :loading="loadingMcpServers"
-            :disabled="busy || Boolean(probingMcpServer)"
-            @click="loadMcpServers"
-          >
-            刷新状态
-          </NButton>
-        </header>
-        <NAlert v-if="mcpStatusError" type="error">{{ mcpStatusError }}</NAlert>
-        <p v-else-if="mcpStatuses && !mcpStatuses.length && !loadingMcpServers" class="muted">
-          暂无 MCP 服务
-        </p>
-        <ul v-if="mcpStatuses?.length" class="mcp-status-list">
-          <li v-for="server in mcpStatuses" :key="server.name" class="settings-entry mcp-status">
-            <header class="settings-heading">
-              <strong>{{ server.name }}</strong>
+          <header class="settings-heading">
+            <h4 id="default-group-extensions-title">默认群聊扩展包</h4>
+            <div v-if="mountedExtensions.length" class="settings-actions">
               <NButton
                 size="tiny"
                 secondary
-                :loading="probingMcpServer === server.name"
-                :disabled="busy || loadingMcpServers || Boolean(probingMcpServer)"
-                @click="probeMcpServer(server.name)"
-                >探活</NButton
+                :disabled="busy || extensionIds.every((id) => defaultExtensionIds.has(id))"
+                @click="setDefaultGroupExtensions(extensionIds, true)"
+                >全部启用</NButton
               >
-            </header>
-            <div class="settings-actions">
-              <NTag size="small" :bordered="false">{{
-                server.source === 'host' ? '宿主' : '配置'
-              }}</NTag>
-              <NTag size="small" :type="mcpStates[server.state].type">{{
-                mcpStates[server.state].label
-              }}</NTag>
-              <small class="muted">{{ mcpTrustLabels[server.trustDomain] }}</small>
-              <NTag size="small" :bordered="false" :type="riskTagTypes[server.defaultRiskTier]">{{
-                server.defaultRiskTier
-              }}</NTag>
-              <small class="muted">{{ server.toolCount }} 个工具</small>
+              <NButton
+                size="tiny"
+                secondary
+                :disabled="busy || !extensionIds.some((id) => defaultExtensionIds.has(id))"
+                @click="setDefaultGroupExtensions(extensionIds, false)"
+                >全部停用</NButton
+              >
             </div>
-          </li>
-        </ul>
-
-        <header class="settings-heading">
-          <h4>服务配置</h4>
-          <NButton
-            size="small"
-            secondary
-            :disabled="busy || draft.mcpServers.length >= 8"
-            @click="addMcpServer"
+            <NButton
+              v-else
+              size="tiny"
+              secondary
+              :disabled="busy"
+              :loading="loadingExtensions"
+              @click="loadMountedExtensions"
+              >加载扩展包</NButton
+            >
+          </header>
+          <div
+            v-if="mountedExtensions.length"
+            class="qq-extension-list"
+            role="group"
+            aria-labelledby="default-group-extensions-title"
           >
-            添加 MCP 服务
-          </NButton>
-        </header>
-        <div
-          v-for="(server, index) in draft.mcpServers"
-          :key="server.rowKey"
-          class="settings-entry"
-          role="group"
-          :aria-label="`MCP 服务 ${index + 1}`"
-        >
-          <div class="settings-grid">
-            <NFormItem label="服务名称">
-              <NInput
-                v-model:value="server.name"
-                :maxlength="40"
-                placeholder="例如 github"
-                :input-props="{ 'aria-label': '服务名称' }"
+            <div
+              v-for="extension in mountedExtensions"
+              :key="extension.id"
+              class="qq-extension-row"
+            >
+              <NCheckbox
+                :aria-label="extension.name"
+                :aria-description="extension.defaultRiskTier"
+                :checked="defaultExtensionIds.has(extension.id)"
+                :disabled="busy"
+                @update:checked="setDefaultGroupExtensions([extension.id], $event)"
+              >
+                {{ extension.name }}
+              </NCheckbox>
+              <NTag size="small" :bordered="false" :type="riskTagTypes[extension.defaultRiskTier]">
+                {{ extension.defaultRiskTier }}
+              </NTag>
+            </div>
+          </div>
+          <p v-else-if="!loadingExtensions" class="muted">暂无可用的扩展包</p>
+
+          <header class="settings-heading">
+            <h4>单独群策略</h4>
+            <NButton size="tiny" secondary :disabled="busy" @click="addGroupPolicy"
+              >新增群策略</NButton
+            >
+          </header>
+          <div
+            v-for="(policy, index) in draft.qqKernel.groupPolicies"
+            :key="policy.rowKey"
+            class="settings-entry"
+            role="group"
+            :aria-label="`群策略 ${index + 1}`"
+          >
+            <div class="settings-grid">
+              <NFormItem label="群号">
+                <NInput
+                  v-model:value="policy.groupId"
+                  :input-props="{ 'aria-label': '群号', inputmode: 'numeric' }"
+                />
+              </NFormItem>
+              <NFormItem label="启用群策略">
+                <NSwitch v-model:value="policy.enabled" aria-label="启用群策略" />
+              </NFormItem>
+            </div>
+            <NFormItem label="群参与模式">
+              <NSelect
+                v-model:value="policy.participationMode"
+                :options="groupParticipationOptions"
+                :virtual-scroll="false"
+                aria-label="群参与模式"
               />
             </NFormItem>
-            <NFormItem label="启用 MCP 服务">
-              <NSwitch v-model:value="server.enabled" aria-label="启用 MCP 服务" />
+            <NFormItem label="为本群启用的扩展">
+              <NSelect
+                multiple
+                :value="policy.enabledExtensions ?? null"
+                :options="extensionOptions"
+                :virtual-scroll="false"
+                placeholder="选择扩展包"
+                aria-label="为本群启用的扩展"
+                @update:value="setGroupExtensionOverride(policy, 'enabledExtensions', $event)"
+              />
             </NFormItem>
+            <NFormItem label="为本群停用的扩展">
+              <NSelect
+                multiple
+                :value="policy.disabledExtensions ?? null"
+                :options="extensionOptions"
+                :virtual-scroll="false"
+                placeholder="选择扩展包"
+                aria-label="为本群停用的扩展"
+                @update:value="setGroupExtensionOverride(policy, 'disabledExtensions', $event)"
+              />
+            </NFormItem>
+            <NButton
+              size="tiny"
+              secondary
+              type="error"
+              :disabled="busy"
+              @click="draft.qqKernel.groupPolicies.splice(index, 1)"
+              >删除群策略</NButton
+            >
           </div>
-          <NFormItem label="传输方式">
+        </section>
+
+        <section
+          v-if="showsSection('personas')"
+          class="settings-section"
+          aria-labelledby="persona-bindings-title"
+        >
+          <h3 id="persona-bindings-title">人设绑定</h3>
+          <NFormItem class="default-persona" label="全局默认人设">
             <NSelect
-              v-model:value="server.transport"
-              :options="mcpTransportOptions"
-              aria-label="传输方式"
+              v-model:value="draft.personaBindings.defaultPersonaId"
+              :options="personaSelectOptions"
               :virtual-scroll="false"
+              aria-label="全局默认人设"
             />
           </NFormItem>
-          <template v-if="server.transport === 'stdio'">
-            <NFormItem label="启动命令">
-              <NInput
-                v-model:value="server.command"
-                :maxlength="512"
-                :input-props="{ 'aria-label': '启动命令' }"
-              />
-            </NFormItem>
-            <NFormItem label="命令参数">
-              <NInput
-                v-model:value="server.argsText"
-                type="textarea"
-                :autosize="{ minRows: 2, maxRows: 5 }"
-                placeholder="空格或换行分隔，含空格的参数用双引号包住"
-                :input-props="{ 'aria-label': '命令参数' }"
-              />
-            </NFormItem>
-            <NFormItem label="转发的环境变量名">
-              <NInput
-                v-model:value="server.envNamesText"
-                placeholder="例如 OPENAI_API_KEY, MCP_GITHUB_TOKEN"
-                :input-props="{
-                  'aria-label': '转发的环境变量名',
-                  autocomplete: 'off',
-                  spellcheck: false
-                }"
-              />
-            </NFormItem>
-            <small class="muted">多个变量名用逗号分隔。密钥值由服务端读取。</small>
-          </template>
-          <template v-else>
-            <NFormItem label="服务地址">
-              <NInput
-                v-model:value="server.baseUrl"
-                placeholder="输入 HTTP 或 HTTPS 地址"
-                :input-props="{ 'aria-label': '服务地址' }"
-              />
-            </NFormItem>
-            <NFormItem label="认证请求头名称">
-              <NInput
-                v-model:value="server.authHeaderName"
-                :maxlength="128"
-                placeholder="例如 Authorization"
-                :input-props="{ 'aria-label': '认证请求头名称' }"
-              />
-            </NFormItem>
-            <NFormItem label="认证令牌环境变量名">
-              <NInput
-                v-model:value="server.authTokenEnv"
-                :maxlength="128"
-                placeholder="例如 MCP_GITHUB_TOKEN"
-                :input-props="{
-                  'aria-label': '认证令牌环境变量名',
-                  autocomplete: 'off',
-                  spellcheck: false
-                }"
-              />
-            </NFormItem>
-            <small class="muted">请填写服务端环境变量名。设置仅保存变量名。</small>
-          </template>
-          <div class="settings-grid">
-            <NFormItem label="信任域">
-              <NSelect
-                v-model:value="server.trustDomain"
-                :options="mcpTrustOptions"
-                aria-label="信任域"
-                :virtual-scroll="false"
-              />
-            </NFormItem>
-            <NFormItem label="默认风险等级">
-              <NSelect
-                v-model:value="server.defaultRiskTier"
-                :options="mcpRiskOptions"
-                aria-label="默认风险等级"
-                :virtual-scroll="false"
-              />
-            </NFormItem>
+          <div v-for="binding in bindingSections" :key="binding.kind" class="binding-section">
+            <header class="settings-heading">
+              <h4>{{ binding.title }}</h4>
+              <NButton
+                size="small"
+                secondary
+                :disabled="busy"
+                @click="addPersonaBindingRow(binding.kind)"
+              >
+                {{ binding.add }}
+              </NButton>
+            </header>
+            <p v-if="!draft.personaBindings[binding.kind].length" class="muted">
+              {{ binding.empty }}
+            </p>
+            <div
+              v-for="(row, index) in draft.personaBindings[binding.kind]"
+              :key="row.rowKey"
+              class="settings-entry"
+            >
+              <div class="settings-grid">
+                <NFormItem :label="binding.target">
+                  <NInput
+                    v-if="binding.kind === 'sessionPersonas'"
+                    v-model:value="row.targetId"
+                    :placeholder="binding.placeholder"
+                    :input-props="{ 'aria-label': `${binding.target} ${index + 1}` }"
+                  />
+                  <NAutoComplete
+                    v-else
+                    v-model:value="row.targetId"
+                    :options="targetOptions(binding.kind, row.targetId)"
+                    :render-label="renderTargetLabel"
+                    :get-show="() => true"
+                    :placeholder="binding.placeholder"
+                    :input-props="{ 'aria-label': `${binding.target} ${index + 1}` }"
+                  />
+                </NFormItem>
+                <NFormItem label="绑定人设">
+                  <NSelect
+                    v-model:value="row.personaId"
+                    :options="personaSelectOptions"
+                    :virtual-scroll="false"
+                    :aria-label="`${binding.persona} ${index + 1}`"
+                  />
+                </NFormItem>
+              </div>
+              <NButton
+                size="small"
+                tertiary
+                type="error"
+                :aria-label="`移除${binding.title} ${index + 1}`"
+                :disabled="busy"
+                @click="draft.personaBindings[binding.kind].splice(index, 1)"
+                >移除</NButton
+              >
+            </div>
           </div>
-          <NButton
-            size="tiny"
-            secondary
-            type="error"
-            :disabled="busy"
-            @click="draft.mcpServers.splice(index, 1)"
-          >
-            删除
-          </NButton>
-        </div>
-      </section>
+        </section>
 
-      <section class="settings-section" aria-labelledby="voice-settings-title">
-        <h3 id="voice-settings-title">全双工语音设置</h3>
-        <NFormItem label="启用全双工语音">
-          <NSwitch v-model:value="draft.voice.enabled" aria-label="启用全双工语音" />
-        </NFormItem>
-        <NFormItem label="语音接口地址">
-          <NInput
-            v-model:value="draft.voice.apiUrl"
-            :input-props="{ 'aria-label': '语音接口地址' }"
-          />
-        </NFormItem>
-        <NFormItem label="语音密钥环境变量名">
-          <NInput
-            v-model:value="draft.voice.apiKeyEnv"
-            placeholder="例如 JARVIS_VOICE_API_KEY"
-            :input-props="{
-              'aria-label': '语音密钥环境变量名',
-              autocomplete: 'off',
-              spellcheck: false
-            }"
-          />
-        </NFormItem>
-        <small class="muted">请填写服务端环境变量名。设置仅保存变量名。</small>
-        <div class="settings-grid">
-          <NFormItem label="ASR 模型">
-            <NInput
-              v-model:value="draft.voice.asrModel"
-              :input-props="{ 'aria-label': 'ASR 模型' }"
-            />
-          </NFormItem>
-          <NFormItem label="TTS 模型">
-            <NInput
-              v-model:value="draft.voice.ttsModel"
-              :input-props="{ 'aria-label': 'TTS 模型' }"
-            />
-          </NFormItem>
-        </div>
-        <NFormItem label="TTS 音色">
-          <NInput
-            v-model:value="draft.voice.ttsVoice"
-            :input-props="{ 'aria-label': 'TTS 音色' }"
-          />
-        </NFormItem>
-        <NFormItem label="唤醒词">
-          <NInput
-            v-model:value="draft.voice.wakeWords"
-            type="textarea"
-            placeholder="每行一个唤醒词"
-            :autosize="{ minRows: 2, maxRows: 5 }"
-            :input-props="{ 'aria-label': '唤醒词' }"
-          />
-        </NFormItem>
-        <div class="settings-grid">
-          <NFormItem label="强制唤醒词">
-            <NSwitch v-model:value="draft.voice.requireWakeWord" aria-label="强制唤醒词" />
-          </NFormItem>
-          <NFormItem label="启用打断">
-            <NSwitch v-model:value="draft.voice.bargeInEnabled" aria-label="启用打断" />
-          </NFormItem>
-        </div>
-      </section>
-
-      <section class="settings-section" aria-labelledby="zones-title">
-        <header class="settings-heading">
-          <h3 id="zones-title">地理围栏</h3>
-          <NButton size="small" secondary :disabled="busy" @click="addZone">新增围栏</NButton>
-        </header>
-        <p v-if="!draft.zones.length" class="muted">暂无围栏</p>
-        <div v-for="(zone, index) in draft.zones" :key="zone.rowKey" class="settings-entry">
-          <div class="settings-grid">
-            <NFormItem label="围栏 ID">
-              <NInput
-                v-model:value="zone.id"
-                :maxlength="64"
-                :input-props="{ 'aria-label': '围栏 ID' }"
-              />
-            </NFormItem>
-            <NFormItem label="名称">
-              <NInput
-                v-model:value="zone.name"
-                :maxlength="80"
-                :input-props="{ 'aria-label': '围栏名称' }"
-              />
-            </NFormItem>
-            <NFormItem label="类型">
-              <NSelect v-model:value="zone.kind" :options="zoneKinds" aria-label="围栏类型" />
-            </NFormItem>
-            <NFormItem label="半径（米）">
-              <NInputNumber
-                v-model:value="zone.radiusMeters"
-                :min="20"
-                :max="50000"
-                :input-props="{ 'aria-label': '半径（米）' }"
-              />
-            </NFormItem>
-            <NFormItem label="纬度">
-              <NInputNumber
-                v-model:value="zone.latitude"
-                :min="-90"
-                :max="90"
-                :show-button="false"
-                :input-props="{ 'aria-label': '纬度' }"
-              />
-            </NFormItem>
-            <NFormItem label="经度">
-              <NInputNumber
-                v-model:value="zone.longitude"
-                :min="-180"
-                :max="180"
-                :show-button="false"
-                :input-props="{ 'aria-label': '经度' }"
-              />
-            </NFormItem>
-          </div>
-          <NButton
-            size="tiny"
-            secondary
-            type="error"
-            :disabled="busy"
-            @click="draft.zones.splice(index, 1)"
-            >删除围栏</NButton
-          >
-        </div>
-      </section>
-
-      <section class="settings-section" aria-labelledby="push-channels-title">
-        <header class="settings-heading">
-          <h3 id="push-channels-title">手机推送渠道</h3>
-          <NButton size="small" secondary :disabled="busy" @click="addChannel">新增渠道</NButton>
-        </header>
-        <p v-if="!draft.pushChannels.length" class="muted">暂无推送渠道</p>
-        <div
-          v-for="(channel, index) in draft.pushChannels"
-          :key="channel.rowKey"
-          class="settings-entry"
+        <section
+          v-if="showsSection('memory')"
+          class="settings-section"
+          aria-labelledby="memory-consolidation-title"
         >
+          <h3 id="memory-consolidation-title">自动记忆沉淀</h3>
+          <NFormItem label="启用空闲自动整理与事实沉淀">
+            <NSwitch
+              v-model:value="draft.memoryConsolidation.enabled"
+              aria-label="启用空闲自动整理与事实沉淀"
+            />
+          </NFormItem>
+          <NFormItem label="空闲阈值（分钟）">
+            <NInputNumber
+              v-model:value="draft.memoryConsolidation.idleThresholdMinutes"
+              :min="1"
+              :max="1440"
+              :input-props="{ 'aria-label': '空闲阈值（分钟）' }"
+            />
+          </NFormItem>
           <div class="settings-grid">
-            <NFormItem label="渠道 ID">
-              <NInput v-model:value="channel.id" :input-props="{ 'aria-label': '渠道 ID' }" />
-            </NFormItem>
-            <NFormItem label="名称">
-              <NInput v-model:value="channel.name" :input-props="{ 'aria-label': '渠道名称' }" />
-            </NFormItem>
-            <NFormItem label="类型">
-              <NSelect
-                v-model:value="channel.channel"
-                :options="channelOptions"
-                aria-label="渠道类型"
+            <NFormItem label="整理所需最少消息数">
+              <NInputNumber
+                v-model:value="draft.memoryConsolidation.minMessagesToConsolidate"
+                :min="2"
+                :max="100"
+                :validator="Number.isInteger"
+                :input-props="{ 'aria-label': '整理所需最少消息数' }"
               />
             </NFormItem>
-            <NFormItem label="启用渠道">
-              <NSwitch v-model:value="channel.enabled" aria-label="启用渠道" />
+            <NFormItem label="单次处理消息上限">
+              <NInputNumber
+                v-model:value="draft.memoryConsolidation.maxMessagesPerPass"
+                :min="4"
+                :max="200"
+                :validator="Number.isInteger"
+                :input-props="{ 'aria-label': '单次处理消息上限' }"
+              />
+            </NFormItem>
+            <NFormItem v-for="item in memoryToggles" :key="item.key" :label="item.label">
+              <NSwitch
+                v-model:value="draft.memoryConsolidation[item.key]"
+                :aria-label="item.label"
+              />
             </NFormItem>
           </div>
-          <NFormItem label="推送 URL">
-            <NInput v-model:value="channel.url" :input-props="{ 'aria-label': '推送 URL' }" />
+        </section>
+
+        <section
+          v-if="showsRuntime('schedule')"
+          class="settings-section"
+          aria-labelledby="briefing-settings-title"
+        >
+          <h3 id="briefing-settings-title">管家晨报与晚间复盘</h3>
+          <NFormItem label="启用每日自动简报推送">
+            <NSwitch v-model:value="draft.briefing.enabled" aria-label="启用每日自动简报推送" />
           </NFormItem>
-          <NFormItem label="Token 环境变量名">
+          <div class="settings-grid">
+            <NFormItem label="启用晨报">
+              <NSwitch v-model:value="draft.briefing.morningEnabled" aria-label="启用晨报" />
+            </NFormItem>
+            <NFormItem label="晨报小时">
+              <NInputNumber
+                v-model:value="draft.briefing.morningHour"
+                :min="0"
+                :max="23"
+                :validator="Number.isInteger"
+                :input-props="{ 'aria-label': '晨报小时' }"
+              />
+            </NFormItem>
+            <NFormItem label="启用晚间复盘">
+              <NSwitch v-model:value="draft.briefing.eveningEnabled" aria-label="启用晚间复盘" />
+            </NFormItem>
+            <NFormItem label="复盘小时">
+              <NInputNumber
+                v-model:value="draft.briefing.eveningHour"
+                :min="0"
+                :max="23"
+                :validator="Number.isInteger"
+                :input-props="{ 'aria-label': '复盘小时' }"
+              />
+            </NFormItem>
+            <NFormItem v-for="item in briefingToggles" :key="item.key" :label="item.label">
+              <NSwitch v-model:value="draft.briefing[item.key]" :aria-label="item.label" />
+            </NFormItem>
+          </div>
+          <div class="settings-heading">
+            <small class="muted">预览使用已保存的简报设置。</small>
+            <NButton
+              size="small"
+              secondary
+              :loading="generatingBriefing"
+              :disabled="busy"
+              @click="generateBriefing"
+            >
+              立即生成简报预览
+            </NButton>
+          </div>
+          <NAlert v-if="briefingError" type="error">{{ briefingError }}</NAlert>
+          <div v-if="briefingReport" class="briefing-preview" aria-live="polite">
+            <strong>{{ briefingReport.title }}</strong>
+            <pre>{{ briefingReport.content }}</pre>
+          </div>
+        </section>
+
+        <section
+          v-if="showsSection('mcp')"
+          class="settings-section"
+          aria-labelledby="mcp-settings-title"
+        >
+          <h3 id="mcp-settings-title">MCP 工具生态</h3>
+          <header class="settings-heading">
+            <h4>运行状态</h4>
+            <NButton
+              size="small"
+              secondary
+              :loading="loadingMcpServers"
+              :disabled="busy || Boolean(probingMcpServer)"
+              @click="loadMcpServers"
+            >
+              刷新状态
+            </NButton>
+          </header>
+          <NAlert v-if="mcpStatusError" type="error">{{ mcpStatusError }}</NAlert>
+          <p v-else-if="mcpStatuses && !mcpStatuses.length && !loadingMcpServers" class="muted">
+            暂无 MCP 服务
+          </p>
+          <ul v-if="mcpStatuses?.length" class="mcp-status-list">
+            <li v-for="server in mcpStatuses" :key="server.name" class="settings-entry mcp-status">
+              <header class="settings-heading">
+                <strong>{{ server.name }}</strong>
+                <NButton
+                  size="tiny"
+                  secondary
+                  :loading="probingMcpServer === server.name"
+                  :disabled="busy || loadingMcpServers || Boolean(probingMcpServer)"
+                  @click="probeMcpServer(server.name)"
+                  >探活</NButton
+                >
+              </header>
+              <div class="settings-actions">
+                <NTag size="small" :bordered="false">{{
+                  server.source === 'host' ? '宿主' : '配置'
+                }}</NTag>
+                <NTag size="small" :type="mcpStates[server.state].type">{{
+                  mcpStates[server.state].label
+                }}</NTag>
+                <small class="muted">{{ mcpTrustLabels[server.trustDomain] }}</small>
+                <NTag size="small" :bordered="false" :type="riskTagTypes[server.defaultRiskTier]">{{
+                  server.defaultRiskTier
+                }}</NTag>
+                <small class="muted">{{ server.toolCount }} 个工具</small>
+              </div>
+            </li>
+          </ul>
+
+          <header class="settings-heading">
+            <h4>服务配置</h4>
+            <NButton
+              size="small"
+              secondary
+              :disabled="busy || draft.mcpServers.length >= 8"
+              @click="addMcpServer"
+            >
+              添加 MCP 服务
+            </NButton>
+          </header>
+          <div
+            v-for="(server, index) in draft.mcpServers"
+            :key="server.rowKey"
+            class="settings-entry"
+            role="group"
+            :aria-label="`MCP 服务 ${index + 1}`"
+          >
+            <div class="settings-grid">
+              <NFormItem label="服务名称">
+                <NInput
+                  v-model:value="server.name"
+                  :maxlength="40"
+                  placeholder="例如 github"
+                  :input-props="{ 'aria-label': '服务名称' }"
+                />
+              </NFormItem>
+              <NFormItem label="启用 MCP 服务">
+                <NSwitch v-model:value="server.enabled" aria-label="启用 MCP 服务" />
+              </NFormItem>
+            </div>
+            <NFormItem label="传输方式">
+              <NSelect
+                v-model:value="server.transport"
+                :options="mcpTransportOptions"
+                aria-label="传输方式"
+                :virtual-scroll="false"
+              />
+            </NFormItem>
+            <template v-if="server.transport === 'stdio'">
+              <NFormItem label="启动命令">
+                <NInput
+                  v-model:value="server.command"
+                  :maxlength="512"
+                  :input-props="{ 'aria-label': '启动命令' }"
+                />
+              </NFormItem>
+              <NFormItem label="命令参数">
+                <NInput
+                  v-model:value="server.argsText"
+                  type="textarea"
+                  :autosize="{ minRows: 2, maxRows: 5 }"
+                  placeholder="空格或换行分隔，含空格的参数用双引号包住"
+                  :input-props="{ 'aria-label': '命令参数' }"
+                />
+              </NFormItem>
+              <NFormItem label="转发的环境变量名">
+                <NInput
+                  v-model:value="server.envNamesText"
+                  placeholder="例如 OPENAI_API_KEY, MCP_GITHUB_TOKEN"
+                  :input-props="{
+                    'aria-label': '转发的环境变量名',
+                    autocomplete: 'off',
+                    spellcheck: false
+                  }"
+                />
+              </NFormItem>
+              <small class="muted">多个变量名用逗号分隔。密钥值由服务端读取。</small>
+            </template>
+            <template v-else>
+              <NFormItem label="服务地址">
+                <NInput
+                  v-model:value="server.baseUrl"
+                  placeholder="输入 HTTP 或 HTTPS 地址"
+                  :input-props="{ 'aria-label': '服务地址' }"
+                />
+              </NFormItem>
+              <NFormItem label="认证请求头名称">
+                <NInput
+                  v-model:value="server.authHeaderName"
+                  :maxlength="128"
+                  placeholder="例如 Authorization"
+                  :input-props="{ 'aria-label': '认证请求头名称' }"
+                />
+              </NFormItem>
+              <NFormItem label="认证令牌环境变量名">
+                <NInput
+                  v-model:value="server.authTokenEnv"
+                  :maxlength="128"
+                  placeholder="例如 MCP_GITHUB_TOKEN"
+                  :input-props="{
+                    'aria-label': '认证令牌环境变量名',
+                    autocomplete: 'off',
+                    spellcheck: false
+                  }"
+                />
+              </NFormItem>
+              <small class="muted">请填写服务端环境变量名。设置仅保存变量名。</small>
+            </template>
+            <div class="settings-grid">
+              <NFormItem label="信任域">
+                <NSelect
+                  v-model:value="server.trustDomain"
+                  :options="mcpTrustOptions"
+                  aria-label="信任域"
+                  :virtual-scroll="false"
+                />
+              </NFormItem>
+              <NFormItem label="默认风险等级">
+                <NSelect
+                  v-model:value="server.defaultRiskTier"
+                  :options="mcpRiskOptions"
+                  aria-label="默认风险等级"
+                  :virtual-scroll="false"
+                />
+              </NFormItem>
+            </div>
+            <NButton
+              size="tiny"
+              secondary
+              type="error"
+              :disabled="busy"
+              @click="draft.mcpServers.splice(index, 1)"
+            >
+              删除
+            </NButton>
+          </div>
+        </section>
+
+        <section
+          v-if="showsRuntime('voice')"
+          class="settings-section"
+          aria-labelledby="voice-settings-title"
+        >
+          <h3 id="voice-settings-title">全双工语音设置</h3>
+          <NFormItem label="启用全双工语音">
+            <NSwitch v-model:value="draft.voice.enabled" aria-label="启用全双工语音" />
+          </NFormItem>
+          <NFormItem label="语音接口地址">
             <NInput
-              v-model:value="channel.tokenEnv"
-              placeholder="例如 JARVIS_PUSH_TOKEN"
+              v-model:value="draft.voice.apiUrl"
+              :input-props="{ 'aria-label': '语音接口地址' }"
+            />
+          </NFormItem>
+          <NFormItem label="语音密钥环境变量名">
+            <NInput
+              v-model:value="draft.voice.apiKeyEnv"
+              placeholder="例如 JARVIS_VOICE_API_KEY"
               :input-props="{
-                'aria-label': 'Token 环境变量名',
+                'aria-label': '语音密钥环境变量名',
                 autocomplete: 'off',
                 spellcheck: false
               }"
             />
           </NFormItem>
-          <NButton
-            size="tiny"
-            secondary
-            type="error"
-            :disabled="busy"
-            @click="draft.pushChannels.splice(index, 1)"
-            >删除渠道</NButton
+          <small class="muted">请填写服务端环境变量名。设置仅保存变量名。</small>
+          <div class="settings-grid">
+            <NFormItem label="ASR 模型">
+              <NInput
+                v-model:value="draft.voice.asrModel"
+                :input-props="{ 'aria-label': 'ASR 模型' }"
+              />
+            </NFormItem>
+            <NFormItem label="TTS 模型">
+              <NInput
+                v-model:value="draft.voice.ttsModel"
+                :input-props="{ 'aria-label': 'TTS 模型' }"
+              />
+            </NFormItem>
+          </div>
+          <NFormItem label="TTS 音色">
+            <NInput
+              v-model:value="draft.voice.ttsVoice"
+              :input-props="{ 'aria-label': 'TTS 音色' }"
+            />
+          </NFormItem>
+          <NFormItem label="唤醒词">
+            <NInput
+              v-model:value="draft.voice.wakeWords"
+              type="textarea"
+              placeholder="每行一个唤醒词"
+              :autosize="{ minRows: 2, maxRows: 5 }"
+              :input-props="{ 'aria-label': '唤醒词' }"
+            />
+          </NFormItem>
+          <div class="settings-grid">
+            <NFormItem label="强制唤醒词">
+              <NSwitch v-model:value="draft.voice.requireWakeWord" aria-label="强制唤醒词" />
+            </NFormItem>
+            <NFormItem label="启用打断">
+              <NSwitch v-model:value="draft.voice.bargeInEnabled" aria-label="启用打断" />
+            </NFormItem>
+          </div>
+        </section>
+
+        <section
+          v-if="showsRuntime('zones')"
+          class="settings-section"
+          aria-labelledby="zones-title"
+        >
+          <header class="settings-heading">
+            <h3 id="zones-title">地理围栏</h3>
+            <NButton size="small" secondary :disabled="busy" @click="addZone">新增围栏</NButton>
+          </header>
+          <p v-if="!draft.zones.length" class="muted">暂无围栏</p>
+          <div v-for="(zone, index) in draft.zones" :key="zone.rowKey" class="settings-entry">
+            <div class="settings-grid">
+              <NFormItem label="围栏 ID">
+                <NInput
+                  v-model:value="zone.id"
+                  :maxlength="64"
+                  :input-props="{ 'aria-label': '围栏 ID' }"
+                />
+              </NFormItem>
+              <NFormItem label="名称">
+                <NInput
+                  v-model:value="zone.name"
+                  :maxlength="80"
+                  :input-props="{ 'aria-label': '围栏名称' }"
+                />
+              </NFormItem>
+              <NFormItem label="类型">
+                <NSelect v-model:value="zone.kind" :options="zoneKinds" aria-label="围栏类型" />
+              </NFormItem>
+              <NFormItem label="半径（米）">
+                <NInputNumber
+                  v-model:value="zone.radiusMeters"
+                  :min="20"
+                  :max="50000"
+                  :input-props="{ 'aria-label': '半径（米）' }"
+                />
+              </NFormItem>
+              <NFormItem label="纬度">
+                <NInputNumber
+                  v-model:value="zone.latitude"
+                  :min="-90"
+                  :max="90"
+                  :show-button="false"
+                  :input-props="{ 'aria-label': '纬度' }"
+                />
+              </NFormItem>
+              <NFormItem label="经度">
+                <NInputNumber
+                  v-model:value="zone.longitude"
+                  :min="-180"
+                  :max="180"
+                  :show-button="false"
+                  :input-props="{ 'aria-label': '经度' }"
+                />
+              </NFormItem>
+            </div>
+            <NButton
+              size="tiny"
+              secondary
+              type="error"
+              :disabled="busy"
+              @click="draft.zones.splice(index, 1)"
+              >删除围栏</NButton
+            >
+          </div>
+        </section>
+
+        <section
+          v-if="showsRuntime('push')"
+          class="settings-section"
+          aria-labelledby="push-channels-title"
+        >
+          <header class="settings-heading">
+            <h3 id="push-channels-title">手机推送渠道</h3>
+            <NButton size="small" secondary :disabled="busy" @click="addChannel">新增渠道</NButton>
+          </header>
+          <p v-if="!draft.pushChannels.length" class="muted">暂无推送渠道</p>
+          <div
+            v-for="(channel, index) in draft.pushChannels"
+            :key="channel.rowKey"
+            class="settings-entry"
           >
-        </div>
-        <div class="settings-heading">
-          <small class="muted">测试使用已保存的推送渠道。</small>
-          <NButton
-            size="small"
-            secondary
-            :loading="testingPush"
-            :disabled="busy"
-            @click="sendTestPush"
-            >发送测试推送</NButton
-          >
-        </div>
-        <NAlert v-if="pushError" type="error">{{ pushError }}</NAlert>
-        <div v-if="pushReceipts" role="status">
-          <small v-if="!pushReceipts.length" class="muted">没有渠道返回测试回执。</small>
-          <ul v-else class="push-receipts">
-            <li v-for="(receipt, index) in pushReceipts" :key="index">
-              {{ receipt.channel }} · {{ receipt.targetId }} · {{ receiptStatus(receipt) }}
-            </li>
-          </ul>
-        </div>
-      </section>
-    </template>
+            <div class="settings-grid">
+              <NFormItem label="渠道 ID">
+                <NInput v-model:value="channel.id" :input-props="{ 'aria-label': '渠道 ID' }" />
+              </NFormItem>
+              <NFormItem label="名称">
+                <NInput v-model:value="channel.name" :input-props="{ 'aria-label': '渠道名称' }" />
+              </NFormItem>
+              <NFormItem label="类型">
+                <NSelect
+                  v-model:value="channel.channel"
+                  :options="channelOptions"
+                  aria-label="渠道类型"
+                />
+              </NFormItem>
+              <NFormItem label="启用渠道">
+                <NSwitch v-model:value="channel.enabled" aria-label="启用渠道" />
+              </NFormItem>
+            </div>
+            <NFormItem label="推送 URL">
+              <NInput v-model:value="channel.url" :input-props="{ 'aria-label': '推送 URL' }" />
+            </NFormItem>
+            <NFormItem label="Token 环境变量名">
+              <NInput
+                v-model:value="channel.tokenEnv"
+                placeholder="例如 JARVIS_PUSH_TOKEN"
+                :input-props="{
+                  'aria-label': 'Token 环境变量名',
+                  autocomplete: 'off',
+                  spellcheck: false
+                }"
+              />
+            </NFormItem>
+            <NButton
+              size="tiny"
+              secondary
+              type="error"
+              :disabled="busy"
+              @click="draft.pushChannels.splice(index, 1)"
+              >删除渠道</NButton
+            >
+          </div>
+          <div class="settings-heading">
+            <small class="muted">测试使用已保存的推送渠道。</small>
+            <NButton
+              size="small"
+              secondary
+              :loading="testingPush"
+              :disabled="busy"
+              @click="sendTestPush"
+              >发送测试推送</NButton
+            >
+          </div>
+          <NAlert v-if="pushError" type="error">{{ pushError }}</NAlert>
+          <div v-if="pushReceipts" role="status">
+            <small v-if="!pushReceipts.length" class="muted">没有渠道返回测试回执。</small>
+            <ul v-else class="push-receipts">
+              <li v-for="(receipt, index) in pushReceipts" :key="index">
+                {{ receipt.channel }} · {{ receipt.targetId }} · {{ receiptStatus(receipt) }}
+              </li>
+            </ul>
+          </div>
+        </section>
+      </div>
+    </div>
 
     <div class="settings-footer">
       <NAlert v-if="conflict" type="warning"
@@ -1608,21 +1769,67 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .jarvis-settings,
+.settings-body,
+.settings-blocks,
 .settings-section,
+.binding-section,
 .settings-entry,
 .settings-footer {
   display: grid;
-  gap: 10px;
+  gap: var(--sp-4);
   min-width: 0;
 }
 .jarvis-settings {
-  padding-top: 6px;
+  --runtime-menu-width: 190px;
+  gap: var(--sp-6);
+}
+.settings-blocks {
+  gap: var(--sp-6);
+}
+.categorized {
+  grid-template-columns: var(--runtime-menu-width) minmax(0, 1fr);
+  gap: var(--sp-6);
+  align-items: start;
+}
+.settings-categories {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2);
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-md);
+}
+.settings-categories button {
+  padding: var(--sp-2) var(--sp-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--c-muted);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  text-align: start;
+}
+.settings-categories button:hover {
+  background: var(--c-soft);
+  color: var(--c-text);
+}
+.settings-categories button[aria-pressed='true'] {
+  background: var(--c-selected);
+  color: var(--c-accent);
+}
+.categorized + .settings-footer {
+  margin-inline-start: calc(var(--runtime-menu-width) + var(--sp-6));
 }
 .settings-section {
-  padding: 4px 0 14px;
+  padding-bottom: var(--sp-5);
   border-bottom: 1px solid var(--c-border);
 }
-.settings-section h3,
+.settings-section h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+}
 .settings-section h4 {
   margin: 0;
   font-size: 14px;
@@ -1633,25 +1840,25 @@ onBeforeUnmount(() => {
 }
 .qq-extension-list {
   display: grid;
-  gap: 6px;
+  gap: var(--sp-2);
   justify-items: start;
 }
 .qq-extension-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-2);
   overflow-wrap: anywhere;
 }
 .settings-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: var(--sp-3) var(--sp-5);
 }
-.hours-grid {
-  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+.default-persona {
+  max-width: 400px;
 }
-.settings-grid :deep(.n-input-number) {
+.settings-section :deep(.n-input-number) {
   width: 100%;
 }
 .settings-heading,
@@ -1659,17 +1866,17 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 .settings-heading {
   justify-content: space-between;
 }
 .settings-entry {
   justify-items: start;
-  padding: 10px;
+  padding: var(--sp-4);
   border: 1px solid var(--c-border);
-  border-radius: 8px;
-  background: var(--c-soft);
+  border-radius: var(--radius-md);
+  background: var(--c-surface);
 }
 .settings-entry > :is(.settings-grid, .n-form-item) {
   width: 100%;
@@ -1679,27 +1886,27 @@ onBeforeUnmount(() => {
 }
 .push-receipts {
   margin: 0;
-  padding-left: 18px;
+  padding-inline-start: var(--sp-5);
   overflow-wrap: anywhere;
 }
 .briefing-preview {
   min-width: 0;
-  padding: 10px;
+  padding: var(--sp-3);
   border: 1px solid var(--c-border);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--c-soft);
   overflow-wrap: anywhere;
 }
 .briefing-preview pre {
   max-height: 260px;
-  margin: 8px 0 0;
+  margin: var(--sp-2) 0 0;
   overflow: auto;
   white-space: pre-wrap;
   font: inherit;
 }
 .mcp-status-list {
   display: grid;
-  gap: 8px;
+  gap: var(--sp-2);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -1707,5 +1914,32 @@ onBeforeUnmount(() => {
 .mcp-status > .settings-heading {
   width: 100%;
   overflow-wrap: anywhere;
+}
+@media (max-width: 1024px) {
+  .categorized {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .settings-categories {
+    flex-direction: row;
+    flex-wrap: wrap;
+    padding: 0;
+    background: transparent;
+    border: 0;
+  }
+  .settings-categories button {
+    border-radius: 999px;
+    border: 1px solid var(--c-border);
+  }
+  .categorized + .settings-footer {
+    margin-inline-start: 0;
+  }
+}
+@media (max-width: 768px) {
+  .settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .settings-entry {
+    padding: var(--sp-3);
+  }
 }
 </style>

@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { NMessageProvider } from 'naive-ui'
 import { h } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -226,7 +226,7 @@ describe('streamJarvisChat', () => {
         {
           type: 'error',
           code: 'request_failed',
-          message: '贾维斯对话请求失败'
+          message: '对话请求失败'
         }
       ]
     ])
@@ -326,7 +326,10 @@ it('renders streamed Markdown as safe DOM and keeps the inline approval receipt 
   })
 
   vi.stubGlobal('fetch', fetchImpl)
-  const wrapper = mount(NMessageProvider, { slots: { default: () => h(JarvisChatPage) } })
+  const wrapper = mount(NMessageProvider, {
+    slots: { default: () => h(JarvisChatPage) },
+    global: { stubs: { RouterLink: RouterLinkStub } }
+  })
   try {
     await flushPromises()
     const composer = wrapper.get('textarea')

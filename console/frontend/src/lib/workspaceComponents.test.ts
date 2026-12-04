@@ -124,6 +124,7 @@ function page(component: any, props = {}, plugins: any[] = []) {
 }
 
 it('makes an offline QQ sign-in visible on the overview and updates when OneBot connects', async () => {
+  vi.stubGlobal('fetch', undefined)
   const snapshot = data()
   const selected = snapshot.connections[0]
   selected.state = 'disconnected'
@@ -138,6 +139,7 @@ it('makes an offline QQ sign-in visible on the overview and updates when OneBot 
   vi.mocked(api).mockImplementation(async (route, options) => {
     if (route === '/api/workspace') return { ...snapshot, connections: snapshot.connections.map(
       connection => connection === selected ? { ...connection, state: 'connected' } : connection) }
+    if (route.startsWith('/api/jarvis/')) throw new Error('接口不可用')
     expect(route).toBe(path)
     if (options?.method === 'POST') state = 'awaiting-scan'
     return { accountId: selected.account.id, state, ...(state === 'awaiting-scan'
@@ -162,6 +164,86 @@ it('makes an offline QQ sign-in visible on the overview and updates when OneBot 
     expect(workspace.data.value?.connections[0]?.state).toBe('connected')
     expect(wrapper.text()).not.toContain('QQ 连接已断开')
   } finally { vi.useRealTimers() }
+})
+
+it('shows live devices, L2 approvals, vector index status and the resolved persona matrix', async () => {
+  const snapshot = data()
+  snapshot.connections[0]!.state = 'connected'
+  workspace.data.value = snapshot
+  const fetchSummary = vi.fn(async (path: string) => {
+    const responses: Record<string, unknown> = {
+      '/api/jarvis/approvals': {
+        approvals: [
+          { id: 'a1', title: '确认跨设备任务', status: 'awaiting_approval', riskTier: 'L2_CONFIRM_REQUIRED' },
+          { id: 'a2', title: '已处理任务', status: 'executed', riskTier: 'L2_CONFIRM_REQUIRED' }
+        ]
+      },
+      '/api/jarvis/settings': {
+        settings: { version: 4, personaBindings: {
+          defaultPersonaId: 'default',
+          devicePersonas: { laptop: 'work' },
+          groupPersonas: { '33001111': 'work' }
+        } }
+      },
+      '/api/jarvis/personas': {
+        available: true, personas: [{ id: 'default', name: '默认档案' }, { id: 'work', name: '工作档案' }]
+      }
+    }
+    return new Response(JSON.stringify(responses[path]), { status: Object.hasOwn(responses, path) ? 200 : 404 })
+  })
+  vi.stubGlobal('fetch', fetchSummary)
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/api/jarvis/devices') return {
+      available: true,
+      devices: [
+        { deviceId: 'laptop', name: '办公电脑', platform: 'windows_pc', version: '2.4.0', online: true, capabilities: [{}, {}] },
+        { deviceId: 'phone', name: '手机', platform: 'android', version: '2.3.0', online: false, capabilities: [] }
+      ]
+    }
+    expect(path).toBe('/api/jarvis/memories?limit=1')
+    return { memories: [{ id: 'm1' }], total: 1, embeddingConfigured: true }
+  })
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }]
+  })
+  await router.push('/')
+  const overview = page(WorkspaceOverview, {}, [router])
+  await flushPromises()
+  expect(overview.get('h1').text()).toBe('全局态势总览')
+  expect(overview.get('time').attributes('datetime')).toBe('1970-01-01T00:00:00.001Z')
+  expect(overview.get('a.n-button').attributes('href')).toBe('/shiloh')
+  expect(overview.findAll('.workspace-metric').map((card) => [
+    card.attributes('href'), card.get('strong').text()
+  ])).toEqual([['/devices', '1'], ['/channels', '2'], ['/shiloh', '1'], ['/memory', '≥1']])
+  expect(overview.get('.matrix-preview').text()).toContain('默认档案')
+  expect(overview.get('.matrix-preview').text()).toContain('办公电脑')
+  expect(overview.get('.matrix-preview').text()).toContain('工作档案')
+  expect(overview.get('.matrix-preview').text()).toContain('33001111')
+  expect(overview.get('a[href="/memory"]').text()).toContain('向量索引已启用')
+  expect(overview.text()).toContain('windows_pc · 2.4.0 · 2 项能力')
+  expect(overview.findAll('.status-dot[data-state="online"]')).toHaveLength(1)
+  expect(overview.findAll('.status-dot[data-state="offline"]')).toHaveLength(1)
+  expect(overview.text()).toContain('确认跨设备任务')
+  expect(overview.text()).not.toContain('已处理任务')
+  expect(overview.text()).toContain('控制中枢设置版本 4')
+})
+
+it('keeps workspace data visible when Jarvis summary requests fail', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })))
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path === '/api/jarvis/devices') return { available: false, devices: [] }
+    throw new TypeError('network unavailable')
+  })
+  const overview = page(WorkspaceOverview)
+  await flushPromises()
+  expect(overview.findAll('.workspace-metric strong').map((value) => value.text())).toEqual([
+    '—', '2', '—', '—'
+  ])
+  expect(overview.text()).toContain('暂时无法读取人设绑定')
+  expect(overview.text()).toContain('暂时无法读取设备状态')
+  expect(overview.text()).toContain('暂时无法读取审批状态')
+  expect(overview.text()).toContain('已加载')
 })
 
 beforeEach(() => {
@@ -227,15 +309,18 @@ describe('robot workspace components', () => {
     expect(wrapper.text()).not.toContain('在线')
     expect(api).not.toHaveBeenCalled()
   })
-  it('visibly distinguishes same-name people in cards, overview, detail, breadcrumb and search', async () => {
+  it('distinguishes same-name people and preserves connection identity on the overview', async () => {
+    vi.stubGlobal('fetch', undefined)
     const snapshot = data()
     snapshot.agents.forEach((agent) => (agent.name = '本地联调角色'))
+    snapshot.connections.forEach((connection) => (connection.name = '同名连接'))
     workspace.data.value = snapshot
     const labels = ['本地联调角色（本人标识 · alice）', '本地联调角色（本人标识 · bob）']
     const cards = page(WorkspaceRobots)
     expect(cards.findAll('h2').map((heading) => heading.text())).toEqual(labels)
     const overview = page(WorkspaceOverview)
-    labels.forEach((label) => expect(overview.text()).toContain(label))
+    expect(overview.text()).toContain('同名连接（19001111）')
+    expect(overview.text()).toContain('同名连接（19002222）')
     cards.unmount()
     overview.unmount()
     const router = createRouter({
@@ -633,7 +718,7 @@ describe('robot workspace components', () => {
     })
     await flushPromises()
     expect((wrapper.findComponent(RouterLink).props('to') as { path: string }).path).toBe(
-      '/resources'
+      '/personas'
     )
   })
   it('opens the linked robot persona instead of the first template in the library', () => {
@@ -657,22 +742,22 @@ describe('robot workspace components', () => {
     wrappers.push(wrapper)
     expect(wrapper.find('.template-editor h2').text()).toBe('当前机器人的模板')
   })
-  it('links the dice and game pages back to both entries on the feature overview', async () => {
+  it('links dice and games to channels and preserves their compatibility overview', async () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }]
     })
     await router.push('/commands')
     const dice = page(ConsoleFeaturePage, { feature: 'commands' }, [router])
-    expect(dice.get('.feature-breadcrumb a').attributes('href')).toBe('/features')
-    expect(dice.get('.feature-breadcrumb a').text()).toContain('返回功能')
+    expect(dice.get('.feature-breadcrumb a').attributes('href')).toBe('/channels')
+    expect(dice.get('.feature-breadcrumb a').text()).toContain('返回渠道与群聊')
 
     await router.push('/games')
     const games = page(ConsoleFeaturePage, { feature: 'games' }, [router])
-    expect(games.get('.feature-breadcrumb a').attributes('href')).toBe('/features')
+    expect(games.get('.feature-breadcrumb a').attributes('href')).toBe('/channels')
     await games.get('.feature-breadcrumb a').trigger('click')
     await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/features')
+    expect(router.currentRoute.value.path).toBe('/channels')
 
     const hub = page(WorkspaceHub, { section: 'features' }, [router])
     expect(hub.findAll('a.resource-card').map((link) => ({
@@ -683,13 +768,32 @@ describe('robot workspace components', () => {
       { name: '游戏', path: '/games' }
     ])
   })
-  it('opens one section in the sidebar, follows routes, and keeps module search available', async () => {
+  it('keeps compatibility modules in a collapsed section below active system features', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }]
+    })
+    await router.push('/system')
+    const hub = page(WorkspaceHub, { section: 'system' }, [router])
+    expect(hub.findAll('a.resource-card').map((link) => link.attributes('href'))).toEqual([
+      '/feature-switches', '/risk'
+    ])
+    const legacy = hub.get('details.legacy-modules')
+    expect(legacy.get('summary').text()).toBe('遗留模块（已停用/兼容入口）')
+    expect((legacy.element as HTMLDetailsElement).open).toBe(false)
+    expect(legacy.findAll('a').map((link) => link.attributes('href'))).toEqual([
+      '/robots', '/simulation', '/person-profiles', '/trusteeship', '/life', '/style', '/semantic'
+    ])
+    expect(hub.get('.page-stack').element.lastElementChild).toBe(legacy.element)
+  })
+  it('follows flat navigation, applies the chat layout and finds active and legacy modules', async () => {
     const snapshot = data()
     vi.mocked(api).mockResolvedValue(snapshot)
     vi.stubGlobal('__CONSOLE_BUILD__', { revision: 'test', at: '2026-11-18T00:00:00Z' })
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
+        { path: '/shiloh', component: { template: '<div />' }, meta: { flush: true } },
         { path: '/robots/:id/:tab?', component: { template: '<div />' } },
         { path: '/:pathMatch(.*)*', component: { template: '<div />' } }
       ]
@@ -704,66 +808,71 @@ describe('robot workspace components', () => {
     wrappers.push(shell)
     await flushPromises()
     const nav = shell.get('nav[aria-label="主导航"]')
-    const heading = (label: string) =>
-      nav.findAll('button').find((button) => button.text() === label)!
-    const links = (label: string) => nav.get('#' + heading(label).attributes('aria-controls'))
-    const collapsed = (label: string) => links(label).element.hasAttribute('inert')
-    const current = () => nav.get('a[aria-current="page"]').text()
-    expect(heading('运行中心').attributes('aria-expanded')).toBe('true')
+    const current = () => nav.get('a.active').text()
+    expect(nav.findAll('h2').map((heading) => heading.text())).toEqual(['核心中枢', '渠道与运维'])
+    expect(nav.findAll('a').map((link) => link.attributes('href'))).toEqual([
+      '/', '/shiloh', '/personas', '/devices', '/memory', '/channels', '/models', '/runtime', '/system'
+    ])
+    expect(nav.findAll('button')).toHaveLength(0)
+    expect(shell.get('.brand').text()).toContain('Shiloh Hub')
+    expect(shell.get('.brand small').text()).toBe('全局控制中枢')
+    expect(document.title).toContain('Shiloh Hub · 全局控制中枢')
     expect(current()).toBe('运行观测')
-    expect(collapsed('运行中心')).toBe(false)
-    expect(collapsed('资源库')).toBe(true)
-    await heading('功能').trigger('click')
-    expect(router.currentRoute.value.path).toBe('/observe/details')
-    expect(collapsed('运行中心')).toBe(true)
-    expect(collapsed('功能')).toBe(false)
-    expect(links('功能').findAll('a').map((link) => link.text())).toEqual(['骰子', '游戏'])
-    await links('功能').get('a[href="/commands"]').trigger('click')
+
+    await nav.get('a[href="/shiloh"]').trigger('click')
     await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/commands')
-    expect(current()).toBe('骰子')
-    expect(shell.get('.breadcrumbs').text()).toContain('功能')
-    await links('功能').get('a[href="/games"]').trigger('click')
+    expect(router.currentRoute.value.path).toBe('/shiloh')
+    expect(nav.get('a[href="/shiloh"]').attributes('aria-current')).toBe('page')
+    expect(shell.get('main').classes()).toContain('workspace-content--flush')
+
+    await router.push('/commands')
     await flushPromises()
-    expect(current()).toBe('游戏')
-    await heading('功能').trigger('click')
-    expect(collapsed('功能')).toBe(true)
-    expect(router.currentRoute.value.path).toBe('/games')
+    expect(shell.get('main').classes()).not.toContain('workspace-content--flush')
+    expect(current()).toBe('渠道与群聊')
+    expect(shell.get('.breadcrumbs').text()).toContain('骰子')
+
     await router.push('/ai/')
     await flushPromises()
-    expect(current()).toBe('模型资源')
-    expect(collapsed('资源库')).toBe(false)
-    expect(links('资源库').text()).toContain('记忆检索')
-    expect(shell.find('.workspace-subnav').exists()).toBe(false)
-    await shell.find('.search-trigger').trigger('click')
-    await flushPromises()
-    shell
-      .findAllComponents(NInput)
-      .find((input) => input.props('placeholder') === '模块、名字、连接或完整会话标识')!
-      .vm.$emit('update:value', '费用')
-    await flushPromises()
-    expect(document.querySelector('.search-results')?.textContent).toContain('模型用量')
-    ;(document.querySelector('.search-results button') as HTMLButtonElement).click()
+    expect(current()).toBe('模型与工具')
+    expect(shell.get('.breadcrumbs').text()).toContain('模型资源')
+    const search = async (query: string) => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))
+      await flushPromises()
+      shell
+        .findAllComponents(NInput)
+        .find((input) => input.props('placeholder') === '模块、名字、连接或完整会话标识')!
+        .vm.$emit('update:value', query)
+      await flushPromises()
+      return document.querySelector('.search-results')!
+    }
+    const usage = await search('费用')
+    expect(usage.textContent).toContain('模型用量')
+    usage.querySelector('button')!.click()
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/tokens')
-    expect(current()).toBe('模型用量')
-    expect(collapsed('运行中心')).toBe(false)
+    expect(current()).toBe('运行观测')
+    expect(shell.get('.breadcrumbs').text()).toContain('模型用量')
+
     await router.push('/robots/alice/self?connection=19001111&panel=person-profiles')
     await flushPromises()
-    expect(current()).toBe('人物记忆')
-    await heading('运行中心').trigger('click')
-    const trusteeship = links('运行中心')
-      .findAll('a')
-      .find((link) => link.text() === '托付与承诺')!
-    await trusteeship.trigger('click')
+    expect(current()).toBe('系统设置')
+    expect(shell.get('.breadcrumbs').text()).toContain('人物记忆')
+    const legacy = await search('托付')
+    expect(legacy.textContent).toContain('托付与承诺')
+    legacy.querySelector('button')!.click()
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/robots/alice/actions')
     expect(router.currentRoute.value.query).toEqual({
       connection: '19001111',
       panel: 'trusteeship'
     })
-    expect(current()).toBe('托付与承诺')
-    expect(collapsed('运行中心')).toBe(false)
+    expect(current()).toBe('系统设置')
+    expect(shell.get('.breadcrumbs').text()).toContain('托付与承诺')
+    const knowledge = await search('项目知识库')
+    knowledge.querySelector('button')!.click()
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/project-knowledge')
+    expect(current()).toBe('记忆与知识')
     const details = page(EmbeddedPage, {}, [router])
     expect(details.find('iframe').exists()).toBe(false)
     expect(details.text()).toContain('尚未提供完整运行明细')
@@ -774,11 +883,11 @@ describe('robot workspace components', () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
-        { path: '/commands', component: { template: '<div />' } },
+        { path: '/channels', component: { template: '<div />' } },
         { path: '/:pathMatch(.*)*', component: { template: '<div />' } }
       ]
     })
-    await router.push('/commands')
+    await router.push('/channels')
     const shell = mount(WorkspaceShell, {
       props: { appearance: 'light' },
       attachTo: document.body,
@@ -788,13 +897,14 @@ describe('robot workspace components', () => {
     await shell.get('[aria-label="打开导航"]').trigger('click')
     await flushPromises()
     expect(shell.getComponent(NDrawer).props('show')).toBe(true)
+    expect(document.body.textContent).toContain('Shiloh Hub')
     const link = document.querySelector<HTMLAnchorElement>(
-      'nav[aria-label="移动主导航"] a[href="/commands"]'
+      'nav[aria-label="移动主导航"] a[href="/channels"]'
     )!
     link.click()
     await flushPromises()
     expect(shell.getComponent(NDrawer).props('show')).toBe(false)
-    expect(router.currentRoute.value.path).toBe('/commands')
+    expect(router.currentRoute.value.path).toBe('/channels')
   })
 })
 function profile(row = scene(), text = '喜欢天文') {

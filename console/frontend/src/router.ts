@@ -13,8 +13,17 @@ export const router = createRouter({
       component: () => import('./pages/WorkspaceHub.vue'),
       props: { section }
     })),
-    { path: '/shiloh', component: () => import('./pages/JarvisChatPage.vue') },
+    {
+      path: '/shiloh',
+      component: () => import('./pages/JarvisChatPage.vue'),
+      meta: { flush: true }
+    },
     { path: '/jarvis', redirect: '/shiloh' },
+    { path: '/personas', component: () => import('./pages/ShilohPersonasPage.vue') },
+    { path: '/devices', component: () => import('./pages/ShilohDevicesPage.vue') },
+    { path: '/memory', component: () => import('./pages/ShilohMemoryPage.vue') },
+    { path: '/channels', component: () => import('./pages/ShilohChannelsPage.vue') },
+    { path: '/models', component: () => import('./pages/ShilohModelsPage.vue') },
     {
       path: '/bot/:qq(\\d{4,12})',
       component: () => import('./pages/LegacyBotRoute.vue'),

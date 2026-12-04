@@ -55,6 +55,8 @@ export interface JarvisPersonaBindingSettings {
   readonly devicePersonas: Readonly<Record<string, string>>
   /** Explicit persona overrides per QQ groupId (`groupId -> personaId`), overriding host defaults. */
   readonly groupPersonas: Readonly<Record<string, string>>
+  /** Explicit persona bindings per Web sessionId (`sessionId -> personaId`). */
+  readonly sessionPersonas?: Readonly<Record<string, string>>
 }
 
 export interface JarvisSettingsData {
