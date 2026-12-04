@@ -14,6 +14,9 @@ const timestamp = Date.parse('2026-01-02T20:03:04.000Z')
 const now = () => timestamp
 
 const phase8Defaults = {
+  personaBindings: {
+    defaultPersonaId: 'default', devicePersonas: {}, groupPersonas: {},
+  },
   memoryConsolidation: {
     enabled: true, idleThresholdMs: 600_000, minMessagesToConsolidate: 6, maxMessagesPerPass: 40,
     extractFacts: true, updateRollingSummary: true, embedNewMemories: true,

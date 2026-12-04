@@ -918,7 +918,7 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
   }))
   return { candidate, config: {
     instance, dataDir, games, groupPolicy, blockedQqUsers, operationLogging, simulation, memorySystem, midtermMemory, episodicMemory, groupMemory, semanticMemory,
-    chatCommandOperators: Object.freeze([...new Set<string>(chatCommandOperators)]), listPersonas: library.list,
+    chatCommandOperators: Object.freeze([...new Set<string>(chatCommandOperators)]), listPersonas: library.list, resolvePersonaById: library.detailById,
     configuredKnowledge, configuredDiceScenes, commandMarkdown, styleLearning: chatCommands.styleLearning === true,
     styleAccounts: typeof styleAccounts === 'undefined' ? undefined : new Set<string>(styleAccounts),
     styleRoleSummary: chatCommands.styleRoleSummary === true, qqOutbound, accountBlacklist, characterWorker, healthReport,

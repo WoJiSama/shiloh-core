@@ -3,7 +3,7 @@ import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { dirname, resolve, sep } from 'node:path'
 import type { ButlerBriefingSettings, ButlerMemoryConsolidationSettings, JarvisMcpServerSetting } from '../../../contracts/butlerBrain.js'
 import type {
-  JarvisPushChannelSettings, JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore, JarvisVoiceSettings,
+  JarvisPersonaBindingSettings, JarvisPushChannelSettings, JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore, JarvisVoiceSettings,
 } from '../../../contracts/jarvisSettings.js'
 import type { GeofenceZone } from '../../../contracts/mobileCompanion.js'
 import type { QqGroupExtensionPolicy, QqKernelSettings } from '../../../contracts/qqKernelChannel.js'
@@ -46,6 +46,12 @@ export const DEFAULT_BUTLER_BRIEFING_SETTINGS: ButlerBriefingSettings = Object.f
 
 export const DEFAULT_JARVIS_MCP_SERVERS: readonly JarvisMcpServerSetting[] = Object.freeze([])
 
+export const DEFAULT_PERSONA_BINDING_SETTINGS: JarvisPersonaBindingSettings = Object.freeze({
+  defaultPersonaId: 'default',
+  devicePersonas: Object.freeze({}),
+  groupPersonas: Object.freeze({}),
+})
+
 export const DEFAULT_JARVIS_SETTINGS: JarvisSettingsData = Object.freeze({
   quietHours: Object.freeze({ enabled: true, sleepFrom: 23, sleepTo: 7, timezoneOffsetHours: 8 }),
   voice: Object.freeze({ enabled: false, asrModel: 'whisper-1', ttsModel: 'tts-1', ttsVoice: 'alloy', ttsFormat: 'mp3',
@@ -53,6 +59,7 @@ export const DEFAULT_JARVIS_SETTINGS: JarvisSettingsData = Object.freeze({
   zones: Object.freeze([]),
   pushChannels: Object.freeze([]),
   personaExtensions: Object.freeze({ mood: true, rhythm: true, lifeInterests: true }),
+  personaBindings: DEFAULT_PERSONA_BINDING_SETTINGS,
   qqOwnerMemorySync: true,
   qqKernel: DEFAULT_QQ_KERNEL_SETTINGS,
   memoryConsolidation: DEFAULT_BUTLER_MEMORY_SETTINGS,
@@ -61,9 +68,10 @@ export const DEFAULT_JARVIS_SETTINGS: JarvisSettingsData = Object.freeze({
 })
 
 const settingsFields = [
-  'quietHours', 'voice', 'zones', 'pushChannels', 'personaExtensions', 'qqOwnerMemorySync', 'qqKernel',
+  'quietHours', 'voice', 'zones', 'pushChannels', 'personaExtensions', 'personaBindings', 'qqOwnerMemorySync', 'qqKernel',
   'memoryConsolidation', 'briefing', 'mcpServers',
 ]
+const personaBindingFields = ['defaultPersonaId', 'devicePersonas', 'groupPersonas']
 const voiceFields = ['enabled', 'apiUrl', 'apiKeyEnv', 'asrModel', 'ttsModel', 'ttsVoice', 'ttsFormat', 'wakeWords', 'requireWakeWord', 'bargeInEnabled']
 const zoneFields = ['id', 'name', 'kind', 'latitude', 'longitude', 'radiusMeters', 'exitHysteresisMeters']
 const pushFields = ['id', 'name', 'channel', 'targetId', 'url', 'headerName', 'tokenEnv', 'enabled']
@@ -310,6 +318,31 @@ function readMcpServer(input: unknown): JarvisMcpServerSetting {
   }
 }
 
+function readPersonaBindingMap(input: unknown, field: string, maxEntries: number, keyPattern?: RegExp): Record<string, string> {
+  if (!input || typeof input !== 'object' || Array.isArray(input) ||
+      ![Object.prototype, null].includes(Object.getPrototypeOf(input))) return invalid(field)
+  const keys = Reflect.ownKeys(input)
+  if (keys.length > maxEntries) return invalid(field)
+  const output: Record<string, string> = {}
+  for (const key of keys) {
+    const property = Object.getOwnPropertyDescriptor(input, key)
+    if (typeof key !== 'string' || !property || !Object.hasOwn(property, 'value')) return invalid(field)
+    const cleanKey = keyPattern ? readPattern(key, field, 128, keyPattern) : readText(key, field, 160)
+    output[cleanKey] = readText(property.value, `${field}.${cleanKey}`, 128)
+  }
+  return output
+}
+
+function readPersonaBindings(input: unknown): JarvisPersonaBindingSettings {
+  if (input === undefined) return DEFAULT_PERSONA_BINDING_SETTINGS
+  const bindings = readObject(input, 'personaBindings', personaBindingFields)
+  return {
+    defaultPersonaId: readText(bindings.defaultPersonaId, 'personaBindings.defaultPersonaId', 128),
+    devicePersonas: readPersonaBindingMap(bindings.devicePersonas, 'personaBindings.devicePersonas', 64, identifierPattern),
+    groupPersonas: readPersonaBindingMap(bindings.groupPersonas, 'personaBindings.groupPersonas', 200),
+  }
+}
+
 export function validateJarvisSettingsData(input: unknown): JarvisSettingsData {
   const data = readObject(input, 'settings', settingsFields)
   const quietHours = readObject(data.quietHours, 'quietHours', ['enabled', 'sleepFrom', 'sleepTo', 'timezoneOffsetHours'])
@@ -333,6 +366,7 @@ export function validateJarvisSettingsData(input: unknown): JarvisSettingsData {
       rhythm: readBoolean(persona.rhythm, 'personaExtensions.rhythm'),
       lifeInterests: readBoolean(persona.lifeInterests, 'personaExtensions.lifeInterests'),
     },
+    personaBindings: readPersonaBindings(data.personaBindings),
     qqOwnerMemorySync: readBoolean(data.qqOwnerMemorySync, 'qqOwnerMemorySync'),
     qqKernel: readQqKernelSettings(data.qqKernel === undefined ? DEFAULT_QQ_KERNEL_SETTINGS : data.qqKernel),
     memoryConsolidation: readMemoryConsolidation(data.memoryConsolidation),

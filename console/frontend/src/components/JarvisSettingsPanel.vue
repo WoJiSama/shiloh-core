@@ -15,6 +15,7 @@ import {
 } from 'naive-ui'
 import { ApiError } from '../lib/api'
 import {
+  fetchJarvisPersonas,
   fetchJarvisSettings,
   fetchMountedExtensions,
   saveJarvisSettings,
@@ -24,6 +25,8 @@ import {
   type CapabilityExtensionManifest,
   type GeofenceZone,
   type JarvisMcpServerSetting,
+  type JarvisPersonaBindingSettings,
+  type JarvisPersonaOption,
   type JarvisSettingsData,
   type JarvisSettingsSnapshot,
   type MobilePushDeliveryReceipt,
@@ -69,12 +72,19 @@ type McpServerDraft = Omit<Editable<JarvisMcpServerSetting>, 'args' | 'envNames'
   envNamesText: string
 }
 
+type PersonaBindingRow = { rowKey: number; targetId: string; personaId: string }
+
 interface SettingsDraft {
   quietHours: NumberFields<JarvisSettingsData['quietHours']>
   voice: Omit<Editable<JarvisSettingsData['voice']>, 'wakeWords'> & { wakeWords: string }
   zones: ZoneDraft[]
   pushChannels: ChannelDraft[]
   personaExtensions: Editable<JarvisSettingsData['personaExtensions']>
+  personaBindings: {
+    defaultPersonaId: string
+    devicePersonas: PersonaBindingRow[]
+    groupPersonas: PersonaBindingRow[]
+  }
   qqOwnerMemorySync: boolean
   qqKernel: QqKernelDraft
   memoryConsolidation: MemoryConsolidationDraft
@@ -192,6 +202,23 @@ const defaultExtensionIds = computed(() => new Set(draft.value?.qqKernel.default
 const extensionOptions = computed(() =>
   mountedExtensions.value.map(({ id, name }) => ({ value: id, label: name }))
 )
+const availablePersonas = shallowRef<readonly JarvisPersonaOption[]>([
+  { id: 'default', name: '默认人设（希洛）' }
+])
+const personaSelectOptions = computed(() => {
+  const map = new Map<string, string>()
+  for (const item of availablePersonas.value) map.set(item.id, `${item.name} (${item.id})`)
+  const bindings = draft.value?.personaBindings
+  if (bindings) {
+    if (bindings.defaultPersonaId && !map.has(bindings.defaultPersonaId)) {
+      map.set(bindings.defaultPersonaId, bindings.defaultPersonaId)
+    }
+    for (const row of [...bindings.devicePersonas, ...bindings.groupPersonas]) {
+      if (row.personaId && !map.has(row.personaId)) map.set(row.personaId, row.personaId)
+    }
+  }
+  return Array.from(map, ([value, label]) => ({ value, label }))
+})
 const loadingExtensions = ref(false)
 const briefingReport = shallowRef<ButlerBriefingReport>()
 const briefingError = ref('')
@@ -202,9 +229,11 @@ const loadingMcpServers = ref(false)
 const probingMcpServer = ref<string>()
 let loadController: AbortController | undefined
 let extensionsController: AbortController | undefined
+let personasController: AbortController | undefined
 let mcpController: AbortController | undefined
 let includeQqKernel = false
 let includePhase8 = false
+let includePersonaBindings = false
 let nextRowKey = 0
 let leaving = false
 
@@ -222,6 +251,13 @@ watch(
   },
   { deep: true, flush: 'sync' }
 )
+watch(
+  () => draft.value?.personaBindings,
+  () => {
+    includePersonaBindings = true
+  },
+  { deep: true, flush: 'sync' }
+)
 
 function applySnapshot(snapshot: JarvisSettingsSnapshot) {
   const { groupCooldownMs, ...qqKernel } = snapshot.qqKernel ?? defaultQqKernel
@@ -234,6 +270,15 @@ function applySnapshot(snapshot: JarvisSettingsSnapshot) {
     zones: snapshot.zones.map((zone) => ({ ...zone, rowKey: ++nextRowKey })),
     pushChannels: snapshot.pushChannels.map((channel) => ({ ...channel, rowKey: ++nextRowKey })),
     personaExtensions: { ...snapshot.personaExtensions },
+    personaBindings: {
+      defaultPersonaId: snapshot.personaBindings?.defaultPersonaId ?? 'default',
+      devicePersonas: Object.entries(snapshot.personaBindings?.devicePersonas ?? {}).map(
+        ([targetId, personaId]) => ({ rowKey: ++nextRowKey, targetId, personaId })
+      ),
+      groupPersonas: Object.entries(snapshot.personaBindings?.groupPersonas ?? {}).map(
+        ([targetId, personaId]) => ({ rowKey: ++nextRowKey, targetId, personaId })
+      )
+    },
     qqOwnerMemorySync: snapshot.qqOwnerMemorySync,
     qqKernel: {
       ...qqKernel,
@@ -265,6 +310,43 @@ function applySnapshot(snapshot: JarvisSettingsSnapshot) {
     snapshot.memoryConsolidation !== undefined ||
     snapshot.briefing !== undefined ||
     snapshot.mcpServers !== undefined
+  includePersonaBindings = snapshot.personaBindings !== undefined
+}
+
+function addPersonaBindingRow(kind: 'devicePersonas' | 'groupPersonas') {
+  const bindings = draft.value?.personaBindings
+  if (!bindings) return
+  bindings[kind].push({
+    rowKey: ++nextRowKey,
+    targetId: '',
+    personaId: bindings.defaultPersonaId || 'default'
+  })
+}
+
+function personaBindingsFrom(
+  bindings: SettingsDraft['personaBindings']
+): JarvisPersonaBindingSettings {
+  const defaultPersonaId = bindings.defaultPersonaId.trim() || 'default'
+  const devicePersonas: Record<string, string> = {}
+  for (const row of bindings.devicePersonas) {
+    const id = row.targetId.trim()
+    const personaId = row.personaId.trim()
+    if (!id) throw new Error('请填写要绑定人设的设备 ID')
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u.test(id)) {
+      throw new Error('设备 ID 须以字母或数字开头，可包含点、下划线和连字符')
+    }
+    if (!personaId) throw new Error('请为设备选择人设')
+    devicePersonas[id] = personaId
+  }
+  const groupPersonas: Record<string, string> = {}
+  for (const row of bindings.groupPersonas) {
+    const id = row.targetId.trim()
+    const personaId = row.personaId.trim()
+    if (!id) throw new Error('请填写要绑定人设的群号')
+    if (!personaId) throw new Error('请为群聊选择人设')
+    groupPersonas[id] = personaId
+  }
+  return { defaultPersonaId, devicePersonas, groupPersonas }
 }
 
 function setDefaultGroupExtensions(ids: readonly string[], enabled: boolean) {
@@ -553,6 +635,7 @@ function settingsFrom(form: SettingsDraft): JarvisSettingsData {
       }
     }),
     personaExtensions: { ...personaExtensions },
+    ...(includePersonaBindings ? { personaBindings: personaBindingsFrom(form.personaBindings) } : {}),
     qqOwnerMemorySync,
     ...(includeQqKernel ? { qqKernel: qqKernelFrom(form.qqKernel) } : {}),
     ...(includePhase8 ? phase8SettingsFrom(form) : {})
@@ -572,6 +655,22 @@ async function loadMountedExtensions() {
   } finally {
     extensionsController = undefined
     loadingExtensions.value = false
+  }
+}
+
+async function loadPersonas() {
+  personasController?.abort()
+  const controller = new AbortController()
+  personasController = controller
+  try {
+    const { available, personas } = await fetchJarvisPersonas({ signal: controller.signal })
+    if (!controller.signal.aborted && available && personas.length) {
+      availablePersonas.value = personas
+    }
+  } catch {
+    // Keep fallback default persona option if catalog is unavailable.
+  } finally {
+    if (personasController === controller) personasController = undefined
   }
 }
 
@@ -637,6 +736,7 @@ async function load() {
     conflict.value = false
     // Settings with QQ kernel support can load the catalog in the background.
     if (snapshot.qqKernel) void loadMountedExtensions()
+    if (snapshot.personaBindings) void loadPersonas()
     if (includePhase8) void loadMcpServers()
   } catch (cause) {
     if (!controller.signal.aborted) problem.value = errorText(cause)
@@ -706,6 +806,7 @@ onBeforeUnmount(() => {
   leaving = true
   loadController?.abort()
   extensionsController?.abort()
+  personasController?.abort()
   mcpController?.abort()
 })
 </script>
@@ -910,6 +1011,106 @@ onBeforeUnmount(() => {
             :disabled="busy"
             @click="draft.qqKernel.groupPolicies.splice(index, 1)"
             >删除群策略</NButton
+          >
+        </div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="persona-bindings-title">
+        <h3 id="persona-bindings-title">人设绑定（默认 / 按设备 / 按群聊）</h3>
+        <p class="muted">
+          绑定后无论闲聊、查资料还是执行工具/设备任务，都会统一保持该人设的身份、称呼与说话方式。未单独指定的
+          QQ 群会自动沿用群配置里原本绑定的人设。
+        </p>
+        <NFormItem label="默认对话人设（Web / 私聊 / 未指定设备）">
+          <NSelect
+            v-model:value="draft.personaBindings.defaultPersonaId"
+            :options="personaSelectOptions"
+            :virtual-scroll="false"
+            aria-label="默认对话人设"
+          />
+        </NFormItem>
+
+        <header class="settings-heading">
+          <h4>按设备绑定人设</h4>
+          <NButton
+            size="tiny"
+            secondary
+            :disabled="busy"
+            @click="addPersonaBindingRow('devicePersonas')"
+            >添加设备绑定</NButton
+          >
+        </header>
+        <div
+          v-for="(row, index) in draft.personaBindings.devicePersonas"
+          :key="row.rowKey"
+          class="settings-entry"
+        >
+          <div class="settings-grid">
+            <NFormItem label="设备 ID">
+              <NInput
+                v-model:value="row.targetId"
+                placeholder="例如 prod-shiloh-hub 或 win-pc"
+                :input-props="{ 'aria-label': `设备 ID ${index + 1}` }"
+              />
+            </NFormItem>
+            <NFormItem label="绑定人设">
+              <NSelect
+                v-model:value="row.personaId"
+                :options="personaSelectOptions"
+                :virtual-scroll="false"
+                :aria-label="`设备绑定人设 ${index + 1}`"
+              />
+            </NFormItem>
+          </div>
+          <NButton
+            size="tiny"
+            secondary
+            type="error"
+            :disabled="busy"
+            @click="draft.personaBindings.devicePersonas.splice(index, 1)"
+            >移除</NButton
+          >
+        </div>
+
+        <header class="settings-heading">
+          <h4>按 QQ 群覆盖人设</h4>
+          <NButton
+            size="tiny"
+            secondary
+            :disabled="busy"
+            @click="addPersonaBindingRow('groupPersonas')"
+            >添加群绑定</NButton
+          >
+        </header>
+        <div
+          v-for="(row, index) in draft.personaBindings.groupPersonas"
+          :key="row.rowKey"
+          class="settings-entry"
+        >
+          <div class="settings-grid">
+            <NFormItem label="QQ 群号">
+              <NInput
+                v-model:value="row.targetId"
+                placeholder="例如 609235590"
+                :input-props="{ 'aria-label': `人设绑定群号 ${index + 1}`, inputmode: 'numeric' }"
+              />
+            </NFormItem>
+            <NFormItem label="绑定人设">
+              <NSelect
+                v-model:value="row.personaId"
+                :options="personaSelectOptions"
+                :virtual-scroll="false"
+                :aria-label="`群绑定人设 ${index + 1}`"
+              />
+            </NFormItem>
+          </div>
+          <NButton
+            size="tiny"
+            secondary
+            type="error"
+            :disabled="busy"
+            @click="draft.personaBindings.groupPersonas.splice(index, 1)"
+            >移除</NButton
           >
         </div>
       </section>

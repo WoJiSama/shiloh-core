@@ -186,6 +186,16 @@ export function openSqliteDeviceStores({ filename = ':memory:', now }: { filenam
     let closed = false
     return {
       ...stores,
+      repairCorruptedOwnerUserId(validOwnerUserId: string): number {
+        const clean = validOwnerUserId.trim()
+        if (closed || !clean || clean === '[object Object]') return 0
+        let repaired = 0
+        repaired += Number(db.prepare("UPDATE device_registry SET owner_user_id = ? WHERE owner_user_id = '[object Object]'").run(clean).changes)
+        repaired += Number(db.prepare("UPDATE device_ota_updates SET owner_user_id = ? WHERE owner_user_id = '[object Object]'").run(clean).changes)
+        repaired += Number(db.prepare("UPDATE cross_device_tasks SET owner_user_id = ? WHERE owner_user_id = '[object Object]'").run(clean).changes)
+        repaired += Number(db.prepare("UPDATE unified_commitments SET created_by = ? WHERE created_by = '[object Object]'").run(clean).changes)
+        return repaired
+      },
       close() {
         if (closed) return
         db.close()

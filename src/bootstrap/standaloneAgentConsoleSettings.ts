@@ -22,10 +22,11 @@ function readSettingsWrite(input: AgentConsoleJson): { expectedVersion: number; 
 export function createStandaloneJarvisSettingsServices(options: {
   store: JarvisSettingsStore
   extensionRegistry?: CapabilityExtensionRegistry
+  listPersonas?: () => readonly { readonly id: string; readonly name: string }[]
   onSaved?: (snapshot: JarvisSettingsSnapshot) => void | Promise<void>
   now?: () => number
 }): readonly AgentConsoleService[] {
-  const { store, extensionRegistry, onSaved, now } = options
+  const { store, extensionRegistry, listPersonas, onSaved, now } = options
   let pendingWrite = Promise.resolve()
   const handlers: Record<string, NonNullable<AgentConsoleService['handle']>> = {
     async 'jarvis.settings.read'() {
@@ -52,6 +53,13 @@ export function createStandaloneJarvisSettingsServices(options: {
       return { kind: 'json', value: {
         available: Boolean(extensionRegistry),
         extensions: extensionRegistry?.listManifests().map(manifest => ({ ...manifest })) ?? [],
+      } }
+    },
+
+    async 'jarvis.personas.read'() {
+      return { kind: 'json', value: {
+        available: Boolean(listPersonas),
+        personas: listPersonas?.().map(item => ({ id: item.id, name: item.name })) ?? [],
       } }
     },
   }

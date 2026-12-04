@@ -20,6 +20,7 @@ import type { UnifiedStoragePort } from '../contracts/unifiedStorage.js'
 import type { StreamingAsrProvider, StreamingTtsProvider, VoiceSessionController } from '../contracts/voiceSession.js'
 import {
   DEFAULT_QQ_KERNEL_SETTINGS,
+  buildKernelPersonaSystemPrompt,
   createAgentKernel,
   createButlerBriefingService,
   createButlerMemoryConsolidator,
@@ -38,11 +39,13 @@ import {
   createRhythmPersonaExtension,
   createVoiceSessionController,
   createWebhookPushProvider,
+  formatKernelGroupUserMessage,
   resolveQqExtensionScopePolicy,
   type JarvisOwnerBridge,
   type MobilePushRouter,
   type ProactiveScheduler,
 } from '../core/index.js'
+import type { PersonaText } from '../modules/conversation/domain/personaSource.js'
 import { createWsDeviceServer, type WsDeviceServer } from '../modules/devices/infrastructure/wsDeviceServer.js'
 import { createMcpKernelBridge } from '../modules/extensions/infrastructure/mcpKernelBridge.js'
 import { createUnifiedEmbeddingAdapter, type UnifiedEmbeddingConfig } from '../modules/memory/infrastructure/unifiedEmbeddingAdapter.js'
@@ -52,6 +55,7 @@ import {
   DEFAULT_BUTLER_BRIEFING_SETTINGS,
   DEFAULT_BUTLER_MEMORY_SETTINGS,
   DEFAULT_JARVIS_SETTINGS,
+  DEFAULT_PERSONA_BINDING_SETTINGS,
 } from '../modules/storage/infrastructure/jarvisSettingsStore.js'
 import { openSqliteDeviceStores } from '../modules/storage/infrastructure/sqliteDeviceStore.js'
 import { createSqliteUnifiedStorage } from '../modules/storage/infrastructure/sqliteUnifiedStorage.js'
@@ -69,11 +73,18 @@ export interface StandaloneJarvisBackendConfig {
   readonly model?: string | undefined
 }
 
+export interface StandaloneJarvisPersonaCatalog {
+  listPersonas(): readonly { readonly id: string; readonly name: string }[]
+  resolvePersonaById(id: string): { readonly id: string; readonly persona: PersonaText; readonly systemContent?: string } | null | undefined
+  resolveQqGroupPersona?(groupId: string): { readonly personaId?: string; readonly persona: PersonaText; readonly systemContent?: string } | undefined
+}
+
 export interface StandaloneJarvisRuntimeOptions {
   readonly dataDir: string
   readonly agentId: string
   readonly ownerUserId: string
   readonly baseSystemPrompt?: string
+  readonly personaCatalog?: StandaloneJarvisPersonaCatalog
   readonly resolveChatBackend: () => StandaloneJarvisBackendConfig
   readonly resolveEmbeddingBackend?: () => UnifiedEmbeddingConfig | null | undefined
   readonly hostMcp?: AgentMcpTools
@@ -114,9 +125,8 @@ export interface StandaloneJarvisRuntime {
 }
 
 const DEFAULT_JARVIS_PROMPT = [
-  '你是希洛（Jarvis 模式），主人的专属个人管家与技术协作伙伴。',
-  '在主人私域对话中保持自然、简洁、可靠；办正事、查询设备与执行任务时直接高效，不掺杂无意义寒暄。',
-  '你可以使用内置工具查询时间、读写长期记忆、安排定时/周期提醒、搜索资料并操控已配对设备；涉及 L2 高危设备操作前务必等待主人明确审批。',
+  '你是希洛，自然、简洁、可靠的个人协作伙伴。',
+  '无论闲聊还是办正事、查询设备与执行任务，都始终保持统一的人格与称呼，收到明确任务时直接高效完成；涉及 L2 高危设备操作前务必等待对方明确确认。',
 ].join('\n')
 
 function deriveOpenAiBaseUrl(apiUrl: string): string {
@@ -135,6 +145,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const unifiedDbPath = path.join(dbDir, 'jarvis-unified.sqlite')
   const storage = createSqliteUnifiedStorage({ filename: unifiedDbPath, now: now() })
   const deviceStores = openSqliteDeviceStores({ filename: unifiedDbPath, now: now() })
+  deviceStores.repairCorruptedOwnerUserId(options.ownerUserId)
   const settingsStore = createFileJarvisSettingsStore({ filePath: path.join(dbDir, 'jarvis-settings.json'), now })
   const deviceGateway = createDeviceNodeGateway({ registryStore: deviceStores.registry, now })
   const wsDeviceServer = createWsDeviceServer({
@@ -293,6 +304,50 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     ],
   })
 
+  function resolveTurnPersonaPrompt(input: {
+    readonly platform: string
+    readonly scope: import('../contracts/unifiedStorage.js').UnifiedScopeKey
+    readonly classification: import('../contracts/agentKernel.js').KernelTurnClassification
+  }): string | undefined {
+    const catalog = options.personaCatalog
+    if (!catalog) return undefined
+    const bindings = currentSettings.personaBindings ?? DEFAULT_PERSONA_BINDING_SETTINGS
+    const defaultPersonaId = bindings.defaultPersonaId || 'default'
+
+    let selected: { readonly persona: PersonaText; readonly systemContent?: string } | null | undefined
+    const deviceId = input.scope.scopeKind === 'device'
+      ? input.scope.scopeId
+      : input.scope.scopeId.startsWith('device:')
+        ? input.scope.scopeId.slice('device:'.length)
+        : undefined
+
+    if (deviceId) {
+      const boundId = bindings.devicePersonas[deviceId] ?? defaultPersonaId
+      selected = catalog.resolvePersonaById(boundId) ?? catalog.resolvePersonaById(defaultPersonaId) ?? catalog.resolvePersonaById('default')
+    } else if (input.scope.scopeKind === 'group') {
+      const explicitId = bindings.groupPersonas[input.scope.scopeId]
+      if (explicitId) {
+        selected = catalog.resolvePersonaById(explicitId) ?? catalog.resolvePersonaById(defaultPersonaId) ?? catalog.resolvePersonaById('default')
+      } else {
+        selected = catalog.resolveQqGroupPersona?.(input.scope.scopeId)
+          ?? catalog.resolvePersonaById(defaultPersonaId)
+          ?? catalog.resolvePersonaById('default')
+      }
+    } else {
+      selected = catalog.resolvePersonaById(defaultPersonaId) ?? catalog.resolvePersonaById('default')
+    }
+
+    if (!selected) return undefined
+    return buildKernelPersonaSystemPrompt({
+      persona: selected.persona,
+      ...(selected.systemContent ? { systemContent: selected.systemContent } : {}),
+      trustDomain: input.scope.trustDomain,
+      scopeKind: input.scope.scopeKind,
+      platform: input.platform,
+      taskFirst: input.classification.taskFirst,
+    })
+  }
+
   const kernel = createAgentKernel({
     storage,
     modelProvider,
@@ -300,6 +355,10 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     personaPipeline,
     defaultModel: options.resolveChatBackend().model?.trim() || 'gpt-4o-mini',
     baseSystemPrompt: options.baseSystemPrompt?.trim() || DEFAULT_JARVIS_PROMPT,
+    ...(options.personaCatalog ? { resolveBaseSystemPrompt: resolveTurnPersonaPrompt } : {}),
+    formatUserMessage: ({ scope, senderId, senderName, text }) => scope.scopeKind === 'group'
+      ? formatKernelGroupUserMessage({ senderId, senderName, text, ownerUserId: options.ownerUserId })
+      : text,
     now,
     toolResolver: ({ scope, platform }) => {
       const qqSettings = currentSettings.qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS
@@ -493,6 +552,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     ...createStandaloneJarvisSettingsServices({
       store: settingsStore,
       ...(options.extensionRegistry ? { extensionRegistry: options.extensionRegistry } : {}),
+      ...(options.personaCatalog ? { listPersonas: () => options.personaCatalog!.listPersonas() } : {}),
       onSaved: snapshot => { applySettings(snapshot) },
       now,
     }),

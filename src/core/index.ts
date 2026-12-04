@@ -291,3 +291,7 @@ export {
 export {
   createButlerBriefingService, type ButlerBriefingServiceOptions,
 } from '../modules/events/infrastructure/butlerBriefingService.js'
+export {
+  buildKernelPersonaSystemPrompt, formatKernelGroupUserMessage, resolveOwnerAccountId,
+  type KernelPersonaPromptInput,
+} from '../modules/persona/domain/kernelPersonaPrompt.js'

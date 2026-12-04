@@ -24,6 +24,7 @@ import {
   evaluateLegacyConversationBypass,
   isHostAdminCommand,
   resolveLegacySimulationPolicy,
+  resolveOwnerAccountId,
 } from '../core/index.js'
 import type { KernelMessageAttachment } from '../contracts/agentKernel.js'
 import { openStandaloneTorrent } from './standaloneTorrent.js'
@@ -702,7 +703,8 @@ return 1`
         onApiFailure: (action, outcome, code, details) => diagnostics.emit({ stage: 'host', operation: `onebot.${action}`, outcome, code, details }),
       })
       if (alertOwner) qqAlertAdapter = adapter
-      const ownerMasterId = config.bilibiliQuality.masters[0] ? String(config.bilibiliQuality.masters[0]) : undefined
+      const resolvedOwnerId = resolveOwnerAccountId(config.bilibiliQuality.masters, '')
+      const ownerMasterId = resolvedOwnerId || undefined
       const rawStart = adapter.start
       const rawSend = adapter.actions.send
       return {
@@ -1499,7 +1501,7 @@ return 1`
         }), sharedGroup: binding => binding.target.kind === 'group' && config.memorySpaces.available(binding.target),
         services: () => services, configState: persistence.state }))
       const jarvisAgentId = config.workspaceAgents[0]?.id ?? config.instance ?? 'shiloh'
-      const jarvisOwnerId = String(config.bilibiliQuality.masters[0] ?? 'owner')
+      const jarvisOwnerId = resolveOwnerAccountId(config.bilibiliQuality.masters, 'owner')
       const webSearchTool = builtInTools.find(tool => tool.name === 'searchInformationTool')
       const qqExtensionRegistry = createQqExtensionRegistryFromLegacyTools({
         tools: builtInTools,
@@ -1535,6 +1537,26 @@ return 1`
         dataDir: config.dataDir,
         agentId: jarvisAgentId,
         ownerUserId: jarvisOwnerId,
+        personaCatalog: {
+          listPersonas: () => config.listPersonas(),
+          resolvePersonaById: id => {
+            const detail = config.resolvePersonaById(id)
+            return detail ? { id: detail.id, persona: detail.persona } : null
+          },
+          resolveQqGroupPersona: groupId => {
+            const match = config.loadedBindings.find(
+              binding => binding.target.account.platform === 'qq' && binding.target.kind === 'group' && binding.target.id === groupId,
+            )
+            if (!match) return undefined
+            const resolved = config.resolvePersona(match.target)
+            if (!resolved) return undefined
+            return {
+              personaId: match.personaId,
+              persona: resolved.persona,
+              ...(resolved.systemContent ? { systemContent: resolved.systemContent } : {}),
+            }
+          },
+        },
         extensionRegistry: qqExtensionRegistry,
         ...(mcp ? { hostMcp: mcp } : {}),
         env: process.env,

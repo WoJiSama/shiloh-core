@@ -48,12 +48,22 @@ export interface JarvisPersonaExtensionSettings {
   readonly lifeInterests: boolean
 }
 
+export interface JarvisPersonaBindingSettings {
+  /** Default persona ID for Web / Owner direct chats (e.g. 'default' -> 希洛). */
+  readonly defaultPersonaId: string
+  /** Explicit persona bindings per paired deviceId (`deviceId -> personaId`). */
+  readonly devicePersonas: Readonly<Record<string, string>>
+  /** Explicit persona overrides per QQ groupId (`groupId -> personaId`), overriding host defaults. */
+  readonly groupPersonas: Readonly<Record<string, string>>
+}
+
 export interface JarvisSettingsData {
   readonly quietHours: JarvisQuietHoursSettings
   readonly voice: JarvisVoiceSettings
   readonly zones: readonly GeofenceZone[]
   readonly pushChannels: readonly JarvisPushChannelSettings[]
   readonly personaExtensions: JarvisPersonaExtensionSettings
+  readonly personaBindings?: JarvisPersonaBindingSettings
   readonly qqOwnerMemorySync: boolean
   readonly qqKernel?: QqKernelSettings
   readonly memoryConsolidation?: ButlerMemoryConsolidationSettings

@@ -14,7 +14,10 @@ import type {
 } from './jarvisPhase8Api'
 
 export type { CapabilityExtensionManifest } from '../../../../src/contracts/capabilityExtension'
-export type { JarvisLiveStreamEvent } from '../../../../src/contracts/jarvisSettings'
+export type {
+  JarvisLiveStreamEvent,
+  JarvisPersonaBindingSettings
+} from '../../../../src/contracts/jarvisSettings'
 export type {
   GeofenceZone,
   MobilePushDeliveryReceipt
@@ -136,6 +139,30 @@ export async function fetchMountedExtensions(options?: RequestOptions): Promise<
     throw new Error('扩展包接口返回格式无效')
   }
   return { available: data.available, extensions: data.extensions as CapabilityExtensionManifest[] }
+}
+
+export interface JarvisPersonaOption {
+  readonly id: string
+  readonly name: string
+}
+
+export async function fetchJarvisPersonas(options?: RequestOptions): Promise<{
+  available: boolean
+  personas: JarvisPersonaOption[]
+}> {
+  const data = await requestJson<unknown>('/api/jarvis/personas', { method: 'GET' }, options)
+  if (
+    !isRecord(data) ||
+    typeof data.available !== 'boolean' ||
+    !Array.isArray(data.personas) ||
+    data.personas.some(
+      (item: unknown) =>
+        !isRecord(item) || typeof item.id !== 'string' || typeof item.name !== 'string'
+    )
+  ) {
+    throw new Error('人设列表接口返回格式无效')
+  }
+  return { available: data.available, personas: data.personas as JarvisPersonaOption[] }
 }
 
 export async function saveJarvisSettings(input: {

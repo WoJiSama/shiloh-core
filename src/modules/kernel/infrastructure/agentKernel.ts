@@ -23,6 +23,19 @@ import { classifyKernelTurn, composeKernelSystemPrompt } from '../domain/turnCla
 
 export interface AgentKernelOptions extends AgentKernelDependencies {
   readonly personaPipeline?: PersonaExtensionPipeline
+  readonly resolveBaseSystemPrompt?: (input: {
+    readonly platform: string
+    readonly scope: UnifiedScopeKey
+    readonly senderId: string
+    readonly senderName: string
+    readonly classification: KernelTurnClassification
+  }) => string | undefined
+  readonly formatUserMessage?: (input: {
+    readonly scope: UnifiedScopeKey
+    readonly senderId: string
+    readonly senderName: string
+    readonly text: string
+  }) => string
   readonly toolResolver?: (input: {
     platform: string
     scope: UnifiedScopeKey
@@ -269,10 +282,17 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       const modelTools = Array.from(toolsByName.values(), ({ name, description, parameters }) => ({
         type: 'function' as const, function: { name, description, parameters },
       }))
+      const resolvedBaseSystemPrompt = options.resolveBaseSystemPrompt?.({
+        platform: input.platform,
+        scope,
+        senderId: input.senderId,
+        senderName: input.senderName,
+        classification,
+      })?.trim() || options.baseSystemPrompt
       const messages: KernelModelMessage[] = [{
         role: 'system',
         content: composeKernelSystemPrompt({
-          baseSystemPrompt: options.baseSystemPrompt,
+          baseSystemPrompt: resolvedBaseSystemPrompt,
           classification,
           ...(persona ? { personaPromptBlock: persona.promptBlock } : {}),
           ...(session ? { workingSummary: session.activeSummary } : {}),
@@ -284,14 +304,17 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       for (const record of [...recentMessages].reverse()) {
         const { role, text } = record
         if (role !== 'user' && role !== 'assistant') continue
+        const content = role === 'user' && options.formatUserMessage
+          ? options.formatUserMessage({ scope, senderId: record.senderId, senderName: record.senderName, text })
+          : text
         const attachments = role === 'user' && attachmentMessages < 3
           ? (record.seq === incoming.seq ? input.attachments : undefined) ?? parseWorkingAttachments(record.attachmentsJson)
           : undefined
         if (attachments?.length) {
           attachmentMessages++
-          history.push({ role, content: text, attachments })
+          history.push({ role, content, attachments })
         } else {
-          history.push({ role, content: text })
+          history.push({ role, content })
         }
       }
       messages.push(...history.reverse())

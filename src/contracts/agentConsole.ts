@@ -248,6 +248,7 @@ export const AGENT_CONSOLE_SERVICES: readonly AgentConsoleService[] = Object.fre
   ['POST', '/api/jarvis/devices/:deviceId/notify', 'jarvis.devices.notify'],
   // Phase 7 QQ Channel AgentKernel & Pluggable Capability Extensions.
   ['GET', '/api/jarvis/extensions', 'jarvis.extensions.read'],
+  ['GET', '/api/jarvis/personas', 'jarvis.personas.read'],
   // Phase 8 True-Butler Brain: Memory Manager, Consolidation, Briefings & MCP Ecosystem.
   ['GET', '/api/jarvis/memories', 'jarvis.memories.read'],
   ['PUT', '/api/jarvis/memories/:id', 'jarvis.memories.write'],
