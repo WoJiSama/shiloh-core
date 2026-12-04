@@ -200,6 +200,7 @@ function lockWindowsDirectoryAcl(targetDir) {
     execFileSync('icacls', [targetDir, '/inheritance:r', '/grant:r', `${principal}:(OI)(CI)F`], {
       shell: false,
       stdio: 'ignore',
+      timeout: 5_000,
     })
     return true
   } catch {
@@ -210,16 +211,31 @@ function lockWindowsDirectoryAcl(targetDir) {
 async function registerWindowsLogon(taskName, vbsPath) {
   if (process.platform !== 'win32') return { method: 'skipped', detail: 'Non-Windows host' }
   const wscriptPath = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'wscript.exe')
+  const command = `"${wscriptPath}" "${vbsPath}"`
   try {
     execFileSync('schtasks', [
       '/Create',
       '/TN', taskName,
       '/SC', 'ONLOGON',
-      '/TR', `"${wscriptPath}" "${vbsPath}"`,
+      '/TR', command,
       '/F',
-    ], { shell: false, stdio: 'pipe' })
+    ], { shell: false, stdio: ['ignore', 'pipe', 'pipe'], timeout: 5_000 })
     return { method: 'scheduled_task', detail: taskName }
-  } catch {
+  } catch { /* Fall back to current-user Run registry key when not elevated. */ }
+
+  const runKey = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'
+  try {
+    execFileSync('reg', [
+      'add', runKey,
+      '/v', taskName,
+      '/t', 'REG_SZ',
+      '/d', command,
+      '/f',
+    ], { shell: false, stdio: ['ignore', 'pipe', 'pipe'], timeout: 5_000 })
+    return { method: 'hkcu_run', detail: `${runKey}\\${taskName}` }
+  } catch { /* Fall back to user Startup folder. */ }
+
+  try {
     const appData = process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming')
     const startupDir = path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup')
     await mkdir(startupDir, { recursive: true })
@@ -232,6 +248,8 @@ async function registerWindowsLogon(taskName, vbsPath) {
       'ascii',
     )
     return { method: 'startup_folder', detail: startupVbs }
+  } catch {
+    return { method: 'manual', detail: vbsPath }
   }
 }
 
