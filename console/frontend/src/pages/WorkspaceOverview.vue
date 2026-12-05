@@ -13,6 +13,7 @@ import { api } from '../lib/api'
 import { fetchJarvisApprovals, type JarvisDeviceSummary } from '../lib/jarvisApi'
 import { fetchJarvisPersonas, fetchJarvisSettings } from '../lib/jarvisPhase5Api'
 import { fetchJarvisMemories } from '../lib/jarvisPhase8Api'
+import { fetchJarvisGoals, fetchJarvisReflections } from '../lib/jarvisPhase9Api'
 import { count, useOpsResource } from '../lib/operations'
 import { workspace, configurationLabel, canInspectQqLogin } from '../lib/workspace'
 import { connectionStateLabel } from '../lib/workspaceModel'
@@ -49,15 +50,18 @@ async function readSummary<T>(read: () => Promise<T>): Promise<T | null> {
 
 const summary = useOpsResource(async (signal) => {
   const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) }
-  const [nodes, approvals, memories, settings, personas] = await Promise.all([
+  const [nodes, approvals, memories, settings, personas, goals, reflections] = await Promise.all([
     readSummary(() =>
       api<{ available?: boolean; devices: JarvisDeviceSummary[] }>('/api/jarvis/devices', options)
     ),
     readSummary(() => fetchJarvisApprovals(false, options)),
     readSummary(() => fetchJarvisMemories({ limit: 1 }, options)),
     readSummary(() => fetchJarvisSettings(options)),
-    readSummary(() => fetchJarvisPersonas(options))
+    readSummary(() => fetchJarvisPersonas(options)),
+    readSummary(() => fetchJarvisGoals(options)),
+    readSummary(() => fetchJarvisReflections(1, options))
   ])
+  const latestReport = Array.isArray(reflections?.reports) ? reflections.reports[0] : undefined
   return {
     devices:
       nodes?.available !== false && Array.isArray(nodes?.devices)
@@ -69,7 +73,17 @@ const summary = useOpsResource(async (signal) => {
       ) ?? null,
     memories: Array.isArray(memories?.memories) ? memories : null,
     settings,
-    personas: personas?.available ? personas.personas : []
+    personas: personas?.available ? personas.personas : [],
+    goals: Array.isArray(goals?.goals)
+      ? {
+          active: goals.goals.filter((goal) => goal?.status === 'active').length,
+          runsToday: goals.runsToday,
+          maxRunsPerDay: goals.maxRunsPerDay
+        }
+      : null,
+    pendingSuggestions: Array.isArray(latestReport?.suggestions)
+      ? latestReport.suggestions.filter((item) => item?.status === 'pending').length
+      : null
   }
 })
 watch(
@@ -79,6 +93,8 @@ watch(
 
 const devices = computed(() => summary.data.value?.devices ?? null)
 const approvals = computed(() => summary.data.value?.approvals ?? null)
+const goalSummary = computed(() => summary.data.value?.goals ?? null)
+const pendingSuggestions = computed(() => summary.data.value?.pendingSuggestions ?? null)
 const bindings = computed(() => summary.data.value?.settings?.personaBindings)
 const personaNames = computed(
   () => new Map(summary.data.value?.personas.map(({ id, name }) => [id, name]))
@@ -260,6 +276,35 @@ const readingSummary = computed(() => summary.loading.value && !summary.data.val
       </div>
 
       <div class="page-stack">
+        <section class="panel" aria-labelledby="overview-autonomy-title">
+          <h2 id="overview-autonomy-title">主动智能与自省</h2>
+          <RouterLink to="/memory?tab=goals" class="workspace-list-row">
+            <span class="row-main">
+              <strong>追踪中目标</strong>
+              <small class="tabular">
+                今日巡检
+                {{
+                  goalSummary
+                    ? `${count(goalSummary.runsToday)} / ${count(goalSummary.maxRunsPerDay)}`
+                    : '—'
+                }}
+              </small>
+            </span>
+            <strong class="tabular">{{ goalSummary ? count(goalSummary.active) : '—' }}</strong>
+            <ArrowUpRight :size="14" aria-hidden="true" />
+          </RouterLink>
+          <RouterLink to="/memory?tab=reflections" class="workspace-list-row">
+            <span class="row-main">
+              <strong>最新自省报告</strong>
+              <small>待审阅建议</small>
+            </span>
+            <strong class="tabular">{{
+              pendingSuggestions === null ? '—' : count(pendingSuggestions)
+            }}</strong>
+            <ArrowUpRight :size="14" aria-hidden="true" />
+          </RouterLink>
+        </section>
+
         <section class="panel">
           <div class="panel-heading">
             <h2>设备节点态势</h2>

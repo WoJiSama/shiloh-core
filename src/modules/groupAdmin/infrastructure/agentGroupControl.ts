@@ -111,6 +111,7 @@ export function createAgentGroupControl(ports: {
   base(binding: AgentBindingSnapshot): AgentGroupPolicy
   seedSamples?(binding: AgentBindingSnapshot): readonly CorpusEntry[]
   current(binding: AgentBindingSnapshot): boolean
+  usesLegacyGovernance?(binding: AgentBindingSnapshot): boolean
   policyCurrent(binding: AgentBindingSnapshot): boolean
   manager(binding: AgentBindingSnapshot, actor: string, policy: AgentGroupPolicy, guard: Guard): Promise<boolean>
   readyMember(binding: AgentBindingSnapshot, member: string, guard: Guard): Promise<boolean>
@@ -125,19 +126,19 @@ export function createAgentGroupControl(ports: {
   const lifecycle = new AbortController(), now = ports.now ?? Date.now
   const tasks = new Map<string, { depth: number; work: Promise<void> }>()
 
-  function guardFor(binding: AgentBindingSnapshot, milliseconds = 20_000): Guard {
-    const signal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(milliseconds)])
-    const isCurrent = () => !signal.aborted && ports.current(binding)
+  function guardFor(binding: AgentBindingSnapshot, automatic: boolean): Guard {
+    const signal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(20_000)])
+    const isCurrent = () => !signal.aborted && (!automatic || ports.usesLegacyGovernance?.(binding) !== false) && ports.current(binding)
     return { signal, isCurrent, async ensureCurrent() { if (!isCurrent()) throw new Error('群管理会话已变更') } }
   }
 
-  function enqueue(binding: AgentBindingSnapshot, run: (guard: Guard) => Promise<void>) {
+  function enqueue(binding: AgentBindingSnapshot, run: (guard: Guard) => Promise<void>, automatic = false) {
     const scope = eventKey(binding, 'queue'), selected = tasks.get(scope)
     if (lifecycle.signal.aborted || (selected?.depth ?? 0) >= 48 || !selected && tasks.size >= 256) {
       return Promise.reject(new Error('群管理收件队列已满'))
     }
     const work = (selected?.work ?? Promise.resolve()).catch(() => {}).then(async () => {
-      const guard = guardFor(binding)
+      const guard = guardFor(binding, automatic)
       await guard.ensureCurrent()
       await run(guard)
     })
@@ -331,7 +332,7 @@ export function createAgentGroupControl(ports: {
   }
 
   function pendingId(binding: AgentBindingSnapshot, id: string) { return eventKey(binding, 'guard') + ':' + id }
-  const pendingTtl = (deadline: number, at: number) => String(Math.max(1000, deadline - at + 5 * 60_000))
+  const pendingTtl = (deadline: number, at: number) => String(Math.max(1000, deadline - at))
   function entry(raw: string | null): Pending | undefined {
     if (!raw) return undefined
     const value = JSON.parse(raw) as Pending
@@ -413,39 +414,8 @@ export function createAgentGroupControl(ports: {
       await ports.send(binding, textParts(rules['groupNotice.welcomeMessage'], binding, id, await templateValues()), policyGuard)
   }
 
-  async function tick(bindings: readonly AgentBindingSnapshot[]) {
-    if (!ports.store.scanIterator) return
-    const activeByPrefix = new Map<string, AgentBindingSnapshot>()
-    for (const binding of bindings.filter(row => row.target.kind === 'group' && ports.current(row))) {
-      const rules = { ...defaultAgentGroupRules, ...(await read(binding)).values.rules }
-      if (rules['groupGuard.enabled'] !== true) continue
-      activeByPrefix.set(eventKey(binding, 'guard') + ':', binding)
-    }
-    if (!activeByPrefix.size) return
-    const iterator = await ports.store.scanIterator({ MATCH: 'agent:group-control:v1:guard:*', COUNT: 500 })
-    for await (const batch of iterator) {
-      for (const id of typeof batch === 'string' ? [batch] : batch) {
-        const lastColon = id.lastIndexOf(':')
-        if (lastColon <= 0) continue
-        const prefix = id.slice(0, lastColon + 1)
-        const binding = activeByPrefix.get(prefix)
-        if (!binding || !qqId.test(id.slice(prefix.length)) || !ports.current(binding)) continue
-        const raw = await ports.store.get(id), pending = entry(raw)
-        if (!pending || now() < pending.deadline) continue
-        await enqueue(binding, async guard => {
-          const rules = { ...defaultAgentGroupRules, ...(await read(binding)).values.rules }
-          const allowed = rules['groupGuard.enabled'] && now() - pending.deadline < 5 * 60_000 &&
-            await ports.readyMember(binding, pending.id, guard)
-          await guard.ensureCurrent()
-          if (await ports.store.eval(compare, { keys: [id], arguments: [raw!, ''] }) === 1 && allowed)
-            await ports.send(binding, textParts(rules['groupGuard.timeoutMessage'], binding, pending.id), guard)
-        })
-      }
-    }
-  }
-
   return {
-    read, update, corpus, addSample, tick,
+    read, update, corpus, addSample,
     async removeSample(binding: AgentBindingSnapshot, sample: string, guard: EditContext) {
       let removed = false
       await changeCorpus(binding, guard, rows => {
@@ -456,13 +426,15 @@ export function createAgentGroupControl(ports: {
     },
     isCommand(message: IncomingMessage) { const input = message.text.trim(); return groupHead.test(input) || corpusHead.test(input) },
     handleCommand(message: IncomingMessage, binding: AgentBindingSnapshot) { return enqueue(binding, guard => command(message, binding, guard)) },
-    handleMembership(event: PlatformMembershipEvent, binding: AgentBindingSnapshot) { return enqueue(binding, guard => membership(event, binding, guard)) },
+    handleMembership(event: PlatformMembershipEvent, binding: AgentBindingSnapshot) {
+      return enqueue(binding, guard => membership(event, binding, guard), true)
+    },
     async tryVerification(message: IncomingMessage, binding: AgentBindingSnapshot) {
       const answer = /^(?:验证\s+)?(\d{1,3})$/u.exec(message.text.trim())?.[1]
       if (!answer || message.text.length > 20 || !message.parts.every(part => part.kind === 'text') || !qqId.test(message.sender.id) ||
           (await read(binding)).values.rules?.['groupGuard.enabled'] !== true) return false
       let consumed = false
-      await enqueue(binding, async guard => { consumed = await verification(message, binding, guard, answer) })
+      await enqueue(binding, async guard => { consumed = await verification(message, binding, guard, answer) }, true)
       return consumed
     },
     async stop() { lifecycle.abort(); await Promise.allSettled([...tasks.values()].map(item => item.work)) },

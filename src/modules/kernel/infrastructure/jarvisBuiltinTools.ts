@@ -4,6 +4,8 @@ import type { CrossDeviceOrchestratorPort, DeviceOtaServicePort } from '../../..
 import type { CommitmentRecord, UnifiedCommitmentStatus, UnifiedScopeKey, UnifiedStoragePort } from '../../../contracts/unifiedStorage.js'
 import { computeNextRecurringSchedule } from '../../events/domain/eventPolicy.js'
 import { canScopeReadLongTermEntry, serializeUnifiedScopeKey } from '../../storage/domain/unifiedStorageDomain.js'
+import { GOAL_INTERVAL_LIMIT, GOAL_OBJECTIVE_LIMIT, GOAL_TITLE_LIMIT, validateGoalInput } from '../domain/goalTrackerPolicy.js'
+import type { ButlerGoalTracker } from './butlerGoalTracker.js'
 
 export interface JarvisBuiltinToolsOptions {
   readonly storage: UnifiedStoragePort
@@ -14,6 +16,7 @@ export interface JarvisBuiltinToolsOptions {
   readonly deviceGateway?: DeviceNodeGateway
   readonly getOtaService?: () => DeviceOtaServicePort | undefined
   readonly getCrossDeviceOrchestrator?: () => CrossDeviceOrchestratorPort | undefined
+  readonly goalTracker?: Pick<ButlerGoalTracker, 'createGoal' | 'listGoals'>
   readonly now?: () => number
 }
 
@@ -86,7 +89,7 @@ function commitmentSummary({ id, title, kind, status, scheduleAt, cronExpr }: Co
 export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): readonly KernelToolDefinition[] {
   const {
     storage: { longTerm, commitments }, agentId, ownerUserId, timezoneOffsetHours, webSearch,
-    deviceGateway, getOtaService, getCrossDeviceOrchestrator, now = Date.now,
+    deviceGateway, getOtaService, getCrossDeviceOrchestrator, goalTracker, now = Date.now,
   } = options
   const ownerTarget: UnifiedScopeKey = { agentId, trustDomain: 'owner', scopeKind: 'owner', scopeId: ownerUserId }
   const tools: KernelToolDefinition[] = [
@@ -243,6 +246,44 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
       },
     },
   ]
+
+  if (goalTracker) {
+    tools.push({
+      name: 'shiloh_list_goals',
+      description: 'List the Owner’s tracked goals, latest findings, and daily goal tracking budget.',
+      parameters: objectParameters(),
+      riskTier: 'L0_READ',
+      readOnly: true,
+      async execute(input, context) {
+        if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
+        if (Object.keys(input).length) throw new TypeError('Unexpected list goals arguments')
+        await context.ensureCurrent()
+        return succeeded(await goalTracker.listGoals())
+      },
+    }, {
+      name: 'shiloh_track_goal',
+      description: 'Create a recurring Owner goal to monitor a topic for developments. Use when the Owner asks to keep tracking something, such as “帮我持续追踪”.',
+      parameters: objectParameters({ title: textParameter(GOAL_TITLE_LIMIT),
+        objective: { ...textParameter(GOAL_OBJECTIVE_LIMIT), minLength: 4 },
+        intervalHours: { type: 'integer', minimum: 1, maximum: GOAL_INTERVAL_LIMIT },
+        notifyOnChange: { type: 'boolean' },
+      }, ['title', 'objective']),
+      riskTier: 'L1_SAFE_WRITE',
+      async execute(input, context) {
+        if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
+        if (Object.keys(input).some(key => !['title', 'objective', 'intervalHours', 'notifyOnChange'].includes(key))) {
+          throw new TypeError('Unexpected track goal arguments')
+        }
+        const goal = validateGoalInput({ title: input.title, objective: input.objective, intervalHours: input.intervalHours,
+          notifyOnChange: input.notifyOnChange })
+        await context.ensureCurrent()
+        return succeeded({ goal: await goalTracker.createGoal({ ...goal, now: now(), ensureCurrent: () => {
+          context.signal?.throwIfAborted()
+          if (!context.isCurrent()) throw new Error('Goal creation authority expired')
+        } }) })
+      },
+    })
+  }
 
   if (webSearch) {
     tools.push({

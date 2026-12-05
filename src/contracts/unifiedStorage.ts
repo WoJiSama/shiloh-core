@@ -203,7 +203,15 @@ export interface LongTermMemoryStore {
   getRedactions(agentId: string, subjectId?: string): Promise<MemoryRedactionRule[]>
   applyRetention(scope: UnifiedScopeKey, policy: MemoryRetentionPolicy, now: number): Promise<{ archived: number; purged: number }>
   purgeSubject(agentId: string, subjectId: string, scope?: UnifiedScopeKey, now?: number): Promise<{ redactedEntries: number }>
-  redactEntry?(id: string, options: { readonly agentId: string; readonly now?: number }): Promise<boolean>
+  redactEntry?(id: string, options: { readonly agentId: string; readonly now?: number; readonly expectedVersion?: number }): Promise<boolean>
+  /** Adds a missing vector to the reviewed version without changing the memory content or lineage. */
+  addEntryEmbedding?(id: string, options: {
+    readonly agentId: string
+    readonly expectedVersion: number
+    readonly embedding: readonly number[]
+    readonly embeddingModel: string
+    readonly now: number
+  }): Promise<boolean>
 }
 
 export type ActionRiskTier = 'L0_READ' | 'L1_SAFE_WRITE' | 'L2_CONFIRM_REQUIRED'

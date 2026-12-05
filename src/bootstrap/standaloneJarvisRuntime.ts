@@ -3,6 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AgentConsoleService } from '../contracts/agentConsole.js'
 import type { AgentKernel, StreamingModelProvider } from '../contracts/agentKernel.js'
+import type { ButlerGoalTrackerPort, ButlerReflectionServicePort, QqGroupGovernanceEnginePort } from '../contracts/butlerAutonomy.js'
 import type {
   ButlerBriefingServicePort,
   ButlerMemoryConsolidatorPort,
@@ -48,14 +49,21 @@ import {
 import type { PersonaText } from '../modules/conversation/domain/personaSource.js'
 import { createWsDeviceServer, type WsDeviceServer } from '../modules/devices/infrastructure/wsDeviceServer.js'
 import { createMcpKernelBridge } from '../modules/extensions/infrastructure/mcpKernelBridge.js'
+import { createButlerGoalTracker } from '../modules/kernel/infrastructure/butlerGoalTracker.js'
+import { createButlerReflectionService } from '../modules/memory/infrastructure/butlerReflectionService.js'
 import { createUnifiedEmbeddingAdapter, type UnifiedEmbeddingConfig } from '../modules/memory/infrastructure/unifiedEmbeddingAdapter.js'
+import { createAgentSecretTextCheck } from '../modules/messaging/infrastructure/agentSecretText.js'
 import { resolveChatCompletionUrl } from '../modules/models/domain/chatCompletionUrl.js'
+import { createQqGroupGovernanceEngine } from '../modules/qqChannel/infrastructure/qqGroupGovernanceEngine.js'
 import {
   createFileJarvisSettingsStore,
   DEFAULT_BUTLER_BRIEFING_SETTINGS,
   DEFAULT_BUTLER_MEMORY_SETTINGS,
+  DEFAULT_GOAL_TRACKING_SETTINGS,
+  DEFAULT_GROUP_GOVERNANCE_SETTINGS,
   DEFAULT_JARVIS_SETTINGS,
   DEFAULT_PERSONA_BINDING_SETTINGS,
+  DEFAULT_WEEKLY_REFLECTION_SETTINGS,
 } from '../modules/storage/infrastructure/jarvisSettingsStore.js'
 import { openSqliteDeviceStores } from '../modules/storage/infrastructure/sqliteDeviceStore.js'
 import { createSqliteUnifiedStorage } from '../modules/storage/infrastructure/sqliteUnifiedStorage.js'
@@ -65,6 +73,7 @@ import { createStandaloneJarvisConsoleServices } from './standaloneAgentConsoleJ
 import { createStandalonePhase4ConsoleServices } from './standaloneAgentConsolePhase4.js'
 import { createStandalonePhase6BConsoleServices } from './standaloneAgentConsolePhase6B.js'
 import { createStandalonePhase8ConsoleServices } from './standaloneAgentConsolePhase8.js'
+import { createStandalonePhase9ConsoleServices } from './standaloneAgentConsolePhase9.js'
 import { createStandaloneJarvisSettingsServices } from './standaloneAgentConsoleSettings.js'
 
 export interface StandaloneJarvisBackendConfig {
@@ -93,6 +102,7 @@ export interface StandaloneJarvisRuntimeOptions {
   readonly env?: Readonly<Record<string, string | undefined>>
   readonly sendQqOwnerText?: (text: string, signal?: AbortSignal) => Promise<boolean | void>
   readonly webSearch?: (query: string, signal: AbortSignal) => Promise<string>
+  readonly allowsText?: (text: string) => boolean
   readonly extensionRegistry?: CapabilityExtensionRegistry
   readonly wsDevicePath?: string
   readonly nodeReleaseDir?: string
@@ -109,6 +119,9 @@ export interface StandaloneJarvisRuntime {
   readonly embeddingPort: UnifiedEmbeddingPort
   readonly memoryConsolidator: ButlerMemoryConsolidatorPort
   readonly briefingService: ButlerBriefingServicePort
+  readonly goalTracker: ButlerGoalTrackerPort
+  readonly reflectionService: ButlerReflectionServicePort
+  readonly groupGovernanceEngine: QqGroupGovernanceEnginePort
   readonly mcpBridge: McpKernelBridgePort
   readonly qqRouter: QqKernelRouterPort
   readonly wsDeviceServer: WsDeviceServer
@@ -146,7 +159,6 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const storage = createSqliteUnifiedStorage({ filename: unifiedDbPath, now: now() })
   const deviceStores = openSqliteDeviceStores({ filename: unifiedDbPath, now: now() })
   deviceStores.repairCorruptedOwnerUserId(options.ownerUserId)
-  const settingsStore = createFileJarvisSettingsStore({ filePath: path.join(dbDir, 'jarvis-settings.json'), now })
   const deviceGateway = createDeviceNodeGateway({ registryStore: deviceStores.registry, now })
   const wsDeviceServer = createWsDeviceServer({
     gateway: deviceGateway,
@@ -160,6 +172,17 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     updatedAt: 0,
     ...DEFAULT_JARVIS_SETTINGS,
   }
+
+  function allowsText(text: string): boolean {
+    if (options.allowsText?.(text) === false) return false
+    const secretEnvNames = [currentSettings.voice.apiKeyEnv, ...currentSettings.pushChannels.map(channel => channel.tokenEnv),
+      ...(currentSettings.mcpServers ?? []).flatMap(server => [server.authTokenEnv, ...(server.envNames ?? [])])]
+    const secrets = [options.resolveChatBackend().apiKey, options.resolveEmbeddingBackend?.()?.apiKey,
+      ...secretEnvNames.map(name => name ? env[name] : undefined)].filter((value): value is string => Boolean(value))
+    return createAgentSecretTextCheck(secrets)(text)
+  }
+
+  const settingsStore = createFileJarvisSettingsStore({ filePath: path.join(dbDir, 'jarvis-settings.json'), now, allowsText })
 
   function buildPushRouter(settings: JarvisSettingsData): MobilePushRouter {
     const providers: MobilePushProvider[] = []
@@ -209,7 +232,9 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   let pushRouter: MobilePushRouter = buildPushRouter(currentSettings)
 
   function applySettings(snapshot: JarvisSettingsSnapshot): void {
+    if (snapshot.version < currentSettings.version) return
     currentSettings = snapshot
+    groupGovernanceEngine.refreshSettings()
     pushRouter = buildPushRouter(snapshot)
     void mcpBridge.syncSettingsServers(snapshot.mcpServers ?? []).catch(() => {
       /* Keep other settings live even if an MCP server endpoint is unreachable. */
@@ -250,6 +275,12 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     ],
   })
 
+  const groupGovernanceEngine = createQqGroupGovernanceEngine({
+    agentId: options.agentId, ownerUserId: options.ownerUserId, eventBus,
+    getSettings: () => currentSettings.groupGovernance ?? DEFAULT_GROUP_GOVERNANCE_SETTINGS,
+    now,
+  })
+
   const modelProvider: StreamingModelProvider = {
     async *streamCompletion(request, callOptions) {
       const backend = options.resolveChatBackend()
@@ -281,6 +312,27 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   })
   let crossDeviceOrchestratorRef: CrossDeviceOrchestratorPort | undefined
 
+  function resolveAutonomyModel(): string {
+    const backend = options.resolveChatBackend()
+    return backend.apiUrl?.trim() ? backend.model?.trim() || 'gpt-4o-mini' : ''
+  }
+
+  const goalTracker = createButlerGoalTracker({
+    filePath: path.join(dbDir, 'butler-goals.json'),
+    storage,
+    agentId: options.agentId,
+    getSettings: () => currentSettings.goalTracking ?? DEFAULT_GOAL_TRACKING_SETTINGS,
+    getQuietHours: () => currentSettings.quietHours,
+    modelProvider,
+    resolveModel: resolveAutonomyModel,
+    embeddingPort: embeddingAdapter,
+    eventBus,
+    ...(options.webSearch ? { searchWeb: (query, signal) => options.webSearch!(query, signal ?? new AbortController().signal) } : {}),
+    deliverFinding: (event, signal) => ownerBridge.deliverOwnerEvent(event, signal),
+    allowsText,
+    now,
+  })
+
   const builtinTools = createJarvisBuiltinTools({
     storage,
     agentId: options.agentId,
@@ -290,6 +342,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     deviceGateway,
     getOtaService: () => deviceOtaService,
     getCrossDeviceOrchestrator: () => crossDeviceOrchestratorRef,
+    goalTracker,
     now,
   })
 
@@ -379,7 +432,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         return [...builtinTools, ...deviceGateway.projectKernelTools({ ownerUserId: options.ownerUserId, now }), ...extTools, ...mcpTools]
       }
       return [
-        ...builtinTools.filter(tool => tool.readOnly === true && !tool.name.startsWith('jarvis_device_')),
+        ...builtinTools.filter(tool => tool.readOnly === true && !tool.name.startsWith('jarvis_device_') && tool.name !== 'shiloh_list_goals'),
         ...extTools.filter(tool => !tool.deviceTool),
         ...mcpTools,
       ]
@@ -404,6 +457,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     getCrossDeviceOrchestrator: () => crossDeviceOrchestratorRef,
     getSettings: () => currentSettings.briefing ?? DEFAULT_BUTLER_BRIEFING_SETTINGS,
     getQuietHours: () => currentSettings.quietHours,
+    listRecentGoalFindings: () => goalTracker.listRecentGoalFindings(),
     deliverBriefing: async (report, signal) => {
       const receipt = await ownerBridge.deliverOwnerEvent({
         id: `briefing-${report.kind}-${report.generatedAt}`,
@@ -419,6 +473,29 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       }, signal)
       return receipt.deliveredChannels.length > 0 || receipt.recordedInTimeline
     },
+    now,
+  })
+
+  const reflectionService = createButlerReflectionService({
+    filePath: path.join(dbDir, 'butler-reflections.json'),
+    storage,
+    agentId: options.agentId,
+    ownerUserId: options.ownerUserId,
+    getCrossDeviceOrchestrator: () => crossDeviceOrchestratorRef,
+    getSettings: () => currentSettings.weeklyReflection ?? DEFAULT_WEEKLY_REFLECTION_SETTINGS,
+    getQuietHours: () => currentSettings.quietHours,
+    modelProvider,
+    resolveModel: resolveAutonomyModel,
+    embeddingPort: embeddingAdapter,
+    deliverReflection: async (report, signal) => {
+      const receipt = await ownerBridge.deliverOwnerEvent({
+        id: report.id, category: 'schedule', source: 'butler_reflection', severity: 'info',
+        title: '希洛管家自省', summary: report.summary, payload: { kind: report.kind }, trustDomain: 'owner',
+        agentId: options.agentId, occurredAt: report.generatedAt,
+      }, signal)
+      return receipt.deliveredChannels.length > 0 || receipt.recordedInTimeline
+    },
+    allowsText,
     now,
   })
 
@@ -556,6 +633,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     }),
     ...createStandaloneJarvisSettingsServices({
       store: settingsStore,
+      allowsText,
       ...(options.extensionRegistry ? { extensionRegistry: options.extensionRegistry } : {}),
       ...(options.personaCatalog ? { listPersonas: () => options.personaCatalog!.listPersonas() } : {}),
       onSaved: snapshot => { applySettings(snapshot) },
@@ -577,6 +655,9 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       mcpBridge,
       now,
     }),
+    ...createStandalonePhase9ConsoleServices({
+      goalTracker, reflectionService, getGovernanceStatus: () => groupGovernanceEngine.getStatus(), allowsText, now,
+    }),
   ]
 
   let closed = false
@@ -590,6 +671,9 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     embeddingPort: embeddingAdapter,
     memoryConsolidator,
     briefingService,
+    goalTracker,
+    reflectionService,
+    groupGovernanceEngine,
     mcpBridge,
     qqRouter,
     wsDeviceServer,
@@ -609,15 +693,21 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       scheduler.start()
       memoryConsolidator.start()
       briefingService.start()
+      goalTracker.start()
+      reflectionService.start()
     },
     async close() {
       if (closed) return
       closed = true
+      groupGovernanceEngine.close()
       detachInteractive?.()
       voiceController.close()
       briefingService.stop()
+      goalTracker.stop()
+      reflectionService.stop()
       memoryConsolidator.stop()
       scheduler.stop()
+      await Promise.all([goalTracker.waitForIdle(), reflectionService.waitForIdle()])
       embeddingAdapter.dispose()
       await mcpBridge.close()
       await wsDeviceServer.close()

@@ -9,7 +9,7 @@ import type { ConversationAddress, PlatformConnection, PlatformUserRef } from '.
 import { QQ_OWNER_ALERT_MAX_LENGTH, type AgentDiagnosticDetails } from '../contracts/agentDiagnostics.js'
 import type { DeliveryReceipt } from '../contracts/delivery.js'
 import type { ConversationMember, ConversationMemberProfile, ConversationMemberReadOptions, ForwardContent, MessageImageReadOptions, PlatformConnectionAdapter, PlatformConversationEvent } from '../contracts/platformConnection.js'
-import type { MessageActionOptions } from '../contracts/platformMessage.js'
+import type { IncomingMessage, MessageActionOptions } from '../contracts/platformMessage.js'
 import type { FileReadGuard, ConversationFileEntry } from '../contracts/agentFiles.js'
 import type { AgentQzoneGuard, AgentQzoneLedger } from '../contracts/agentQzone.js'
 import { createQqGiftDeliveryPort } from './qqGiftDelivery.js'
@@ -343,6 +343,8 @@ const controlAdmissionLimit = { count: 128, bytes: 2 * 1024 * 1024 }
 interface OneBotConnectionOptions extends OneBotEndpoint {
   readonly monitorOwnMutes?: boolean
   readonly reviewDelivery?: (params: Readonly<Record<string, unknown>>) => Record<string, unknown> | undefined
+  /** Standalone governance may authorize its configured duration for this verified message. */
+  allowsGovernanceMute?(source: IncomingMessage, seconds: number): boolean
   reserveDelivery?(isCurrent: () => boolean): Promise<boolean>
   /** A running host keeps its reverse listener available until an authenticated peer arrives. */
   keepReverseListenerWaiting?: boolean
@@ -1271,9 +1273,12 @@ function createOneBotSession(options: OneBotConnectionOptions) {
       const scope = memberReadScope(conversation, guard, sender)
       if (!scope || !messageId || source.sender.id === connection.account.id ||
           !['recall', 'mute', 'unmute'].includes(action) || !Number.isSafeInteger(muteSeconds) ||
-          muteSeconds < 1 || muteSeconds > 120) return { state: 'failed', code: 'moderation_scope_invalid' }
+          muteSeconds < 1 || muteSeconds > 86_400) return { state: 'failed', code: 'moderation_scope_invalid' }
+      const allowsDuration = () => muteSeconds <= 120 || action === 'mute' && options.allowsGovernanceMute?.(source, muteSeconds) === true
+      const isCurrent = () => scope.isCurrent() && allowsDuration()
       let dispatched = false
       try {
+        if (!allowsDuration()) return { state: 'failed', code: 'moderation_scope_invalid' }
         await guard.ensureCurrent()
         const bot = (await readConversationMembers(conversation, guard, connection.account))?.members[0]
         const member = (await readConversationMembers(conversation, guard, sender))?.members[0]
@@ -1284,10 +1289,10 @@ function createOneBotSession(options: OneBotConnectionOptions) {
           return { state: 'failed', code: 'moderation_source_changed' }
         }
         await guard.ensureCurrent()
-        if (!scope.isCurrent()) return { state: 'failed', code: 'moderation_scope_changed' }
+        if (!isCurrent()) return { state: 'failed', code: 'moderation_scope_changed' }
         const result = record(await call(scope.client, action === 'recall' ? 'delete_msg' : 'set_group_ban',
           action === 'recall' ? { message_id: messageId } : { group_id: conversation.id, user_id: sender.id, duration: action === 'mute' ? muteSeconds : 0 },
-          scope.isCurrent, 8000, scope.signal, () => { dispatched = true }))
+          isCurrent, 8000, scope.signal, () => { dispatched = true }))
         if (result.status === 'ok' && result.retcode === 0) return { state: 'confirmed' }
         if (!dispatched || result.status === 'failed' || typeof result.retcode === 'number' && result.retcode !== 0) {
           return { state: 'failed', code: 'moderation_rejected' }

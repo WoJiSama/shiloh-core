@@ -196,6 +196,7 @@ export interface AgentRuntimeOptions extends RuntimePorts {
   useTextGroup?(target: ConversationAddress): boolean
   unifiedGroupChat?: boolean
   groupPolicy?(binding: AgentBindingSnapshot): AgentGroupPolicy
+  usesEventDrivenGroupGovernance?(groupId: string): boolean
   groupControl?: {
     readonly operators?: readonly string[]
     seedSamples?(binding: AgentBindingSnapshot): readonly import('../contracts/groupAdmin.js').CorpusEntry[]
@@ -2593,6 +2594,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     return isRunning() && target.kind === 'group' && adapterFor(target)?.isReady() === true &&
       bindingIsCurrent(target, agentBindingToken(binding)) && !privacyBlocked(platformAccountKey(target.account))
   }
+  const usesEventDrivenGroupGovernance = (target: ConversationAddress) => target.kind === 'group' && target.account.platform === 'qq' &&
+    options.usesEventDrivenGroupGovernance?.(target.id) === true
   async function groupControlSource(target: ConversationAddress, id: string, guard: { signal: AbortSignal; isCurrent(): boolean }, nativeText = false) {
       if (!isMessageId(id) || await inbox.isRecalled(target, id) || !guard.isCurrent()) return undefined
       const adapter = adapterFor(target)
@@ -2641,6 +2644,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     base: binding => options.groupPolicy?.(binding) ?? defaultAgentGroupPolicy,
     ...(options.groupControl.seedSamples ? { seedSamples: options.groupControl.seedSamples } : {}),
     current: groupControlCurrent,
+    usesLegacyGovernance: binding => !usesEventDrivenGroupGovernance(binding.target),
     policyCurrent: binding => isRunning() && bindingIsCurrent(binding.target, agentBindingToken(binding)),
     async manager(binding, actor, policy, guard) {
       if (binding.target.account.platform !== 'qq' || binding.target.account.namespace !== 'global') return false
@@ -2720,7 +2724,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     ...(options.groupPolicy ? { policy: options.groupPolicy } : {}),
     ...(groupControl ? { loadPolicy: groupControl.read, samples: groupControl.corpus,
       addSample: (binding, source, guard) => groupControl.addSample(binding, source, 'auto', guard) } : {}),
-    isCurrent: groupControlCurrent,
+    isCurrent: binding => !usesEventDrivenGroupGovernance(binding.target) && groupControlCurrent(binding),
     source: groupControlSource,
     forward: forwardModeration,
     async memberLevel(source, guard) {
@@ -4171,7 +4175,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     if (event.kind === 'message' && adapter.allowsReply?.(event.message) === false) return
     if (event.kind === 'membership') {
       const binding = target.account.platform === 'qq' && bindingFor(target)?.binding
-      if (groupControl && binding && groupControlCurrent(binding)) void groupControl.handleMembership(event, binding).catch(error =>
+      if (groupControl && binding && !usesEventDrivenGroupGovernance(target) && groupControlCurrent(binding)) void groupControl.handleMembership(event, binding).catch(error =>
         diagnostics.emitFailure({ stage: 'inbox', operation: 'group_membership', outcome: 'failed', code: 'membership_not_processed', error }))
       return
     }
@@ -4310,6 +4314,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
         if (binding && groupControlCurrent(binding) &&
             (!event.message.binding || isSameBinding(binding, event.message.binding)) &&
             options.allowsText?.(event.message.text, 'incoming') !== false && allowsFileNames(event.message)) {
+          const eventDriven = usesEventDrivenGroupGovernance(target)
           if (groupControl && target.account.platform === 'qq') {
             if (groupControl.isCommand(event.message)) {
               void groupControl.handleCommand(event.message, binding).catch(error => diagnostics.emitFailure({
@@ -4317,9 +4322,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
               }))
               return
             }
-            if (await groupControl.tryVerification(event.message, binding)) return
+            if (!eventDriven && await groupControl.tryVerification(event.message, binding)) return
           }
-          await moderation?.observe(mediaSafeMessage(event.message), binding)
+          if (!eventDriven) await moderation?.observe(mediaSafeMessage(event.message), binding)
         }
       }
       if (chatCommands && target.account.platform === 'qq' && options.allowsText?.(event.message.text, 'incoming') !== false && allowsFileNames(event.message)) {
@@ -5305,6 +5310,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     })
   }
 
+  function recoverModeration(): Promise<void> | undefined {
+    if (moderation) return runMaintenance('group_moderation_recovery', () => moderation.recover(options.managementBindings?.list() ?? []))
+  }
+
   async function start(): Promise<void> {
     if (started || stopping) return
     started = true
@@ -5338,9 +5347,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       if (mediaRelayConfig.enabled) await mediaOutbox.start()
       if (torrentConfig.enabled) await torrent.start()
       const recovered = kickInboxes()
-      let nextGroupControl = 0
+      void recoverModeration()
       let nextStyleSummary = Date.now() + 5_000
-      let groupControlMaintenance: Promise<void> | undefined
       maintenance = setInterval(() => {
         const retired = legacyRetired()
         kickInboxes()
@@ -5358,16 +5366,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
             void runMaintenance('expression_summary_tick', () => styleLearning.tick(options.managementBindings?.list() ?? [], isRunning))
           }
           if (personal) void runMaintenance('personal_tick', () => personal!.tick())
-        }
-        if ((groupControl || moderation) && !groupControlMaintenance && Date.now() >= nextGroupControl) {
-          groupControlMaintenance = runMaintenance('group_control_tick', async () => {
-            const bindings = options.managementBindings?.list() ?? []
-            await moderation?.recover(bindings)
-            await groupControl?.tick(bindings)
-          }).finally(() => {
-            nextGroupControl = Date.now() + 60_000
-            groupControlMaintenance = undefined
-          })
         }
       }, 1_000)
       maintenance.unref()
@@ -5454,6 +5452,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     async resumePendingWork() {
       if (maintenance && isRunning()) {
         kickInboxes()
+        void recoverModeration()
         void taskScheduler.tick(scheduledWork())
         if (torrentConfig.enabled) await torrent.tick()
         if (options.isLegacyAutonomyRetired?.() !== true) {

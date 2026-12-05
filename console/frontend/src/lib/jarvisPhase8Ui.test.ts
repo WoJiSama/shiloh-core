@@ -7,6 +7,7 @@ import {
 } from '@vue/test-utils'
 import { NMessageProvider } from 'naive-ui'
 import { h } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import JarvisSettingsPanel from '../components/JarvisSettingsPanel.vue'
 import JarvisChatPage from '../pages/JarvisChatPage.vue'
@@ -264,13 +265,21 @@ it('opens the memory tab and reloads after editing, forgetting or consolidating 
     throw new Error(`Unexpected memory request for ${route}`)
   })
   vi.stubGlobal('fetch', fetchImpl)
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/memory', component: ShilohMemoryPage }]
+  })
+  await router.push('/memory')
   const wrapper = mount(NMessageProvider, {
+    props: { duration: 0 },
     slots: { default: () => h(ShilohMemoryPage) },
-    global: { stubs: { teleport: true } }
+    global: { plugins: [router], stubs: { teleport: true } }
   })
   await flushPromises()
   expect(wrapper.findAll('.n-tabs-tab').map((tab) => tab.text())).toEqual([
     '长期记忆',
+    '主动追踪',
+    '周度自省',
     '自动沉淀策略',
     '项目知识库'
   ])
@@ -453,6 +462,7 @@ it('sends an attachment with the fallback message when the draft is blank', asyn
   })
   vi.stubGlobal('fetch', fetchImpl)
   const wrapper = mount(NMessageProvider, {
+    props: { duration: 0 },
     slots: { default: () => h(JarvisChatPage) },
     global: { stubs: { RouterLink: RouterLinkStub } }
   })
@@ -539,6 +549,7 @@ it('rebases a session persona switch on conflict and clears only that override o
   })
   vi.stubGlobal('fetch', fetchImpl)
   const wrapper = mount(NMessageProvider, {
+    props: { duration: 0 },
     attachTo: document.body,
     slots: { default: () => h(JarvisChatPage) },
     global: { stubs: { teleport: true, RouterLink: RouterLinkStub } }

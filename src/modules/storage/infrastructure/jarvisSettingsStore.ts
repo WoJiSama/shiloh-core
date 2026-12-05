@@ -1,6 +1,4 @@
-import { randomUUID } from 'node:crypto'
-import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
-import { dirname, resolve, sep } from 'node:path'
+import type { GoalTrackingSettings, GroupGovernanceRule, GroupGovernanceSettings, WeeklyReflectionSettings } from '../../../contracts/butlerAutonomy.js'
 import type { ButlerBriefingSettings, ButlerMemoryConsolidationSettings, JarvisMcpServerSetting } from '../../../contracts/butlerBrain.js'
 import type {
   JarvisPersonaBindingSettings, JarvisPushChannelSettings, JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore, JarvisVoiceSettings,
@@ -9,6 +7,7 @@ import type { GeofenceZone } from '../../../contracts/mobileCompanion.js'
 import type { QqGroupExtensionPolicy, QqKernelSettings } from '../../../contracts/qqKernelChannel.js'
 import { validateGeofenceZone } from '../../mobile/domain/mobilePolicy.js'
 import { DEFAULT_WAKE_WORDS } from '../../voice/domain/voiceTurnPolicy.js'
+import { createAtomicJsonFile } from './atomicJsonFile.js'
 
 export const DEFAULT_QQ_KERNEL_SETTINGS: QqKernelSettings = Object.freeze({
   enabled: true,
@@ -46,6 +45,27 @@ export const DEFAULT_BUTLER_BRIEFING_SETTINGS: ButlerBriefingSettings = Object.f
 
 export const DEFAULT_JARVIS_MCP_SERVERS: readonly JarvisMcpServerSetting[] = Object.freeze([])
 
+export const DEFAULT_GOAL_TRACKING_SETTINGS: GoalTrackingSettings = Object.freeze({
+  enabled: false,
+  maxRunsPerDay: 4,
+  defaultIntervalHours: 12,
+  respectQuietHours: true,
+  notifyOnFindings: true,
+})
+
+export const DEFAULT_WEEKLY_REFLECTION_SETTINGS: WeeklyReflectionSettings = Object.freeze({
+  enabled: false,
+  dayOfWeek: 0,
+  hour: 20,
+  respectQuietHours: true,
+  deliverReport: true,
+})
+
+export const DEFAULT_GROUP_GOVERNANCE_SETTINGS: GroupGovernanceSettings = Object.freeze({
+  enabled: false,
+  rules: Object.freeze([]),
+})
+
 export const DEFAULT_PERSONA_BINDING_SETTINGS: JarvisPersonaBindingSettings = Object.freeze({
   defaultPersonaId: 'default',
   devicePersonas: Object.freeze({}),
@@ -66,11 +86,14 @@ export const DEFAULT_JARVIS_SETTINGS: JarvisSettingsData = Object.freeze({
   memoryConsolidation: DEFAULT_BUTLER_MEMORY_SETTINGS,
   briefing: DEFAULT_BUTLER_BRIEFING_SETTINGS,
   mcpServers: DEFAULT_JARVIS_MCP_SERVERS,
+  goalTracking: DEFAULT_GOAL_TRACKING_SETTINGS,
+  weeklyReflection: DEFAULT_WEEKLY_REFLECTION_SETTINGS,
+  groupGovernance: DEFAULT_GROUP_GOVERNANCE_SETTINGS,
 })
 
 const settingsFields = [
   'quietHours', 'voice', 'zones', 'pushChannels', 'personaExtensions', 'personaBindings', 'qqOwnerMemorySync', 'qqKernel',
-  'memoryConsolidation', 'briefing', 'mcpServers',
+  'memoryConsolidation', 'briefing', 'mcpServers', 'goalTracking', 'weeklyReflection', 'groupGovernance',
 ]
 const personaBindingFields = ['defaultPersonaId', 'devicePersonas', 'groupPersonas', 'sessionPersonas']
 const voiceFields = ['enabled', 'apiUrl', 'apiKeyEnv', 'asrModel', 'ttsModel', 'ttsVoice', 'ttsFormat', 'wakeWords', 'requireWakeWord', 'bargeInEnabled']
@@ -89,6 +112,12 @@ const briefingFields = [
   'enabled', 'morningEnabled', 'morningHour', 'eveningEnabled', 'eveningHour',
   'includeDevices', 'includeCommitments', 'includeTasks', 'respectQuietHours',
 ]
+const goalTrackingFields = ['enabled', 'maxRunsPerDay', 'defaultIntervalHours', 'respectQuietHours', 'notifyOnFindings']
+const weeklyReflectionFields = ['enabled', 'dayOfWeek', 'hour', 'respectQuietHours', 'deliverReport']
+const governanceRuleFields = [
+  'groupId', 'enabled', 'joinVerificationEnabled', 'joinTimeoutSeconds', 'burstEnabled', 'burstMaxMessages',
+  'burstWindowSeconds', 'adGuardEnabled', 'adKeywords', 'actionMode', 'muteDurationSeconds', 'dryRun',
+]
 const mcpServerFields = [
   'name', 'enabled', 'transport', 'baseUrl', 'authHeaderName', 'authTokenEnv', 'command', 'args', 'cwd', 'envNames',
   'trustDomain', 'defaultRiskTier', 'includeTools', 'excludeTools',
@@ -104,7 +133,6 @@ const identifierPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u
 const headerNamePattern = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u
 const mcpServerNamePattern = /^[A-Za-z_][A-Za-z0-9_-]{0,39}$/u
 const forbiddenMcpHeaderNamePattern = /^(?:host|cookie|set-cookie|content-length|content-type|accept|connection|transfer-encoding|te|trailer|upgrade|expect|forwarded|sec-.*|x-forwarded-.*|proxy-.*|mcp-.*|last-event-id)$/iu
-const pendingSaves = new Map<string, Promise<void>>()
 
 function invalid(field: string): never {
   throw new TypeError(`Invalid Jarvis settings field ${field}`)
@@ -273,6 +301,64 @@ function readBriefing(input: unknown): ButlerBriefingSettings {
   }
 }
 
+function readGoalTracking(input: unknown): GoalTrackingSettings {
+  if (input === undefined) return DEFAULT_GOAL_TRACKING_SETTINGS
+  const settings = readObject(input, 'goalTracking', goalTrackingFields)
+  return {
+    enabled: readBoolean(settings.enabled, 'goalTracking.enabled'),
+    maxRunsPerDay: readInteger(settings.maxRunsPerDay, 'goalTracking.maxRunsPerDay', 1, 12),
+    defaultIntervalHours: readInteger(settings.defaultIntervalHours, 'goalTracking.defaultIntervalHours', 1, 168),
+    respectQuietHours: readBoolean(settings.respectQuietHours, 'goalTracking.respectQuietHours'),
+    notifyOnFindings: readBoolean(settings.notifyOnFindings, 'goalTracking.notifyOnFindings'),
+  }
+}
+
+function readWeeklyReflection(input: unknown): WeeklyReflectionSettings {
+  if (input === undefined) return DEFAULT_WEEKLY_REFLECTION_SETTINGS
+  const settings = readObject(input, 'weeklyReflection', weeklyReflectionFields)
+  return {
+    enabled: readBoolean(settings.enabled, 'weeklyReflection.enabled'),
+    dayOfWeek: readInteger(settings.dayOfWeek, 'weeklyReflection.dayOfWeek', 0, 6),
+    hour: readInteger(settings.hour, 'weeklyReflection.hour', 0, 23),
+    respectQuietHours: readBoolean(settings.respectQuietHours, 'weeklyReflection.respectQuietHours'),
+    deliverReport: readBoolean(settings.deliverReport, 'weeklyReflection.deliverReport'),
+  }
+}
+
+function readGovernanceRule(input: unknown): GroupGovernanceRule {
+  const field = 'groupGovernance.rules'
+  const rule = readObject(input, field, governanceRuleFields)
+  const { joinTimeoutSeconds = 180, burstMaxMessages = 6, burstWindowSeconds = 10, actionMode = 'warn',
+    muteDurationSeconds = 600, dryRun = true } = rule
+  return {
+    groupId: readText(rule.groupId, `${field}.groupId`, 160),
+    enabled: readBoolean(rule.enabled, `${field}.enabled`),
+    joinVerificationEnabled: readBoolean(rule.joinVerificationEnabled, `${field}.joinVerificationEnabled`),
+    joinTimeoutSeconds: readInteger(joinTimeoutSeconds, `${field}.joinTimeoutSeconds`, 30, 1800),
+    burstEnabled: readBoolean(rule.burstEnabled, `${field}.burstEnabled`),
+    burstMaxMessages: readInteger(burstMaxMessages, `${field}.burstMaxMessages`, 3, 30),
+    burstWindowSeconds: readInteger(burstWindowSeconds, `${field}.burstWindowSeconds`, 3, 120),
+    adGuardEnabled: readBoolean(rule.adGuardEnabled, `${field}.adGuardEnabled`),
+    adKeywords: readArray(rule.adKeywords, `${field}.adKeywords`, 64, keyword => readText(keyword, `${field}.adKeywords`, 160)),
+    actionMode: readChoice(actionMode, `${field}.actionMode`, ['warn', 'mute', 'kick']),
+    muteDurationSeconds: readInteger(muteDurationSeconds, `${field}.muteDurationSeconds`, 60, 86_400),
+    dryRun: readBoolean(dryRun, `${field}.dryRun`),
+  }
+}
+
+function readGroupGovernance(input: unknown, allowsText?: (text: string) => boolean): GroupGovernanceSettings {
+  if (input === undefined) return DEFAULT_GROUP_GOVERNANCE_SETTINGS
+  const settings = readObject(input, 'groupGovernance', ['enabled', 'rules'])
+  const rules = readArray(settings.rules, 'groupGovernance.rules', 200, readGovernanceRule)
+  if (allowsText && rules.some(rule => !allowsText(rule.groupId) || rule.adKeywords.some(keyword => !allowsText(keyword)))) {
+    return invalid('groupGovernance.rules')
+  }
+  return {
+    enabled: readBoolean(settings.enabled, 'groupGovernance.enabled'),
+    rules: requireUniqueIds(rules, 'groupGovernance.rules.groupId', rule => rule.groupId),
+  }
+}
+
 function readMcpToolNames(value: unknown, field: string): string[] {
   return requireUniqueIds(readArray(value, field, 64, name => readText(name, field, 128)), field, name => name)
 }
@@ -346,7 +432,7 @@ function readPersonaBindings(input: unknown): JarvisPersonaBindingSettings {
   }
 }
 
-export function validateJarvisSettingsData(input: unknown): JarvisSettingsData {
+export function validateJarvisSettingsData(input: unknown, allowsText?: (text: string) => boolean): JarvisSettingsData {
   const data = readObject(input, 'settings', settingsFields)
   const quietHours = readObject(data.quietHours, 'quietHours', ['enabled', 'sleepFrom', 'sleepTo', 'timezoneOffsetHours'])
   const persona = readObject(data.personaExtensions, 'personaExtensions', ['mood', 'rhythm', 'lifeInterests'])
@@ -376,66 +462,39 @@ export function validateJarvisSettingsData(input: unknown): JarvisSettingsData {
     briefing: readBriefing(data.briefing),
     mcpServers: data.mcpServers === undefined ? DEFAULT_JARVIS_MCP_SERVERS :
       requireUniqueIds(readArray(data.mcpServers, 'mcpServers', 8, readMcpServer), 'mcpServers.name', server => server.name),
+    goalTracking: readGoalTracking(data.goalTracking),
+    weeklyReflection: readWeeklyReflection(data.weeklyReflection),
+    groupGovernance: readGroupGovernance(data.groupGovernance, allowsText),
   }
 }
 
-export function createFileJarvisSettingsStore(options: { filePath: string; now?: () => number }): JarvisSettingsStore {
-  const filePath = resolve(options.filePath)
+export function createFileJarvisSettingsStore(options: {
+  filePath: string
+  now?: () => number
+  allowsText?: (text: string) => boolean
+}): JarvisSettingsStore {
   const now = options.now ?? Date.now
-  const saveKey = sep === '\\' ? filePath.toLowerCase() : filePath
-
-  async function load(): Promise<JarvisSettingsSnapshot> {
-    let contents: string
-    try {
-      contents = await readFile(filePath, 'utf8')
-    } catch (error) {
-      if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
-        return { schema: 1, version: 0, updatedAt: 0, ...validateJarvisSettingsData(DEFAULT_JARVIS_SETTINGS) }
-      }
-      throw error
-    }
-    const { schema, version, updatedAt, ...data } = readObject(JSON.parse(contents), 'snapshot', ['schema', 'version', 'updatedAt', ...settingsFields])
+  const file = createAtomicJsonFile<JarvisSettingsSnapshot>(options.filePath, (input) => {
+    const { schema, version, updatedAt, ...data } = readObject(input, 'snapshot', ['schema', 'version', 'updatedAt', ...settingsFields])
     if (schema !== 1) return invalid('schema')
     return { schema, version: readInteger(version, 'version'), updatedAt: readInteger(updatedAt, 'updatedAt'),
       ...validateJarvisSettingsData(data) }
-  }
+  }, () => ({ schema: 1, version: 0, updatedAt: 0, ...validateJarvisSettingsData(DEFAULT_JARVIS_SETTINGS) }))
 
   return {
-    load,
+    load: file.load,
     async save(next, { expectedVersion, now: updatedAt }) {
-      const settings = validateJarvisSettingsData(next)
+      const settings = validateJarvisSettingsData(next, options.allowsText)
       readInteger(expectedVersion, 'expectedVersion')
-      // Serialize the version check and rename for all store instances using this path in the process.
-      const operation = (pendingSaves.get(saveKey) ?? Promise.resolve()).then(async (): ReturnType<JarvisSettingsStore['save']> => {
-        const current = await load()
+      return file.serialize(async () => {
+        const current = await file.load()
         if (current.version !== expectedVersion) return { ok: false, reason: 'version_conflict' }
         const snapshot: JarvisSettingsSnapshot = { schema: 1, version: readInteger(current.version + 1, 'version'),
           updatedAt: readInteger(updatedAt ?? now(), 'updatedAt'), ...settings }
 
-        await mkdir(dirname(filePath), { recursive: true })
-        const temporary = `${filePath}.${randomUUID()}.tmp`
-        const file = await open(temporary, 'wx', 0o600)
-        try {
-          try {
-            await file.writeFile(`${JSON.stringify(snapshot, null, 2)}\n`, 'utf8')
-            await file.sync()
-          } finally {
-            await file.close()
-          }
-          await rename(temporary, filePath)
-        } catch (error) {
-          await rm(temporary, { force: true }).catch(() => {})
-          throw error
-        }
+        await file.replace(snapshot)
         return { ok: true, snapshot }
       })
-      const tail = operation.then(() => undefined, () => undefined)
-      pendingSaves.set(saveKey, tail)
-      try {
-        return await operation
-      } finally {
-        if (pendingSaves.get(saveKey) === tail) pendingSaves.delete(saveKey)
-      }
     },
   }
 }

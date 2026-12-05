@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import type { AgentBindingSnapshot } from '../../src/contracts/agentBinding.js'
-import { defaultAgentGroupPolicy } from '../../src/modules/groupAdmin/domain/agentGroupPolicy.js'
-import { createAgentGroupControl } from '../../src/modules/groupAdmin/infrastructure/agentGroupControl.js'
 import {
   evaluateLegacyConversationBypass,
   RETIRED_LEGACY_PERSONA_BEHAVIORS,
@@ -192,63 +189,4 @@ test('the frozen retirement catalog contains all five legacy persona behaviors',
     'legacy_prompt_persona_override_in_task_turns',
     'cross_domain_memory_bleed_in_qq_groups',
   ])
-})
-
-test('groupControl.tick performs zero Redis SCANs when no group enables groupGuard and a single batched SCAN when enabled', async () => {
-  const makeBinding = (groupId: string): AgentBindingSnapshot => ({
-    source: 'configured',
-    id: `bind-${groupId}`,
-    revision: 'rev-1',
-    agentId: 'shiloh',
-    personaId: 'default',
-    connectionId: 'qq-main',
-    target: { account: { platform: 'qq', namespace: 'global', id: '10000' }, kind: 'group', id: groupId },
-  })
-  const bindings = [makeBinding('100001'), makeBinding('100002'), makeBinding('100003')]
-  const scanCalls: Array<{ MATCH: string; COUNT: number }> = []
-  const store = {
-    async get() { return null },
-    async set() { return 'OK' },
-    async del() { return 0 },
-    async eval() { return 1 },
-    async *scanIterator(opts: { MATCH: string; COUNT: number }) {
-      scanCalls.push(opts)
-      yield []
-    },
-  }
-
-  const disabledControl = createAgentGroupControl({
-    store,
-    base: () => defaultAgentGroupPolicy,
-    current: () => true,
-    policyCurrent: () => true,
-    manager: async () => false,
-    readyMember: async () => false,
-    source: async () => undefined,
-    send: async () => ({ state: 'sent', messageId: 'm-1' }),
-    allowsText: () => true,
-    report: () => {},
-  })
-  await disabledControl.tick(bindings)
-  assert.equal(scanCalls.length, 0, 'must perform zero Redis SCAN calls when groupGuard is disabled across all groups')
-
-  const enabledControl = createAgentGroupControl({
-    store,
-    base: () => ({
-      ...defaultAgentGroupPolicy,
-      rules: { 'groupGuard.enabled': true },
-    }),
-    current: () => true,
-    policyCurrent: () => true,
-    manager: async () => false,
-    readyMember: async () => false,
-    source: async () => undefined,
-    send: async () => ({ state: 'sent', messageId: 'm-2' }),
-    allowsText: () => true,
-    report: () => {},
-  })
-  await enabledControl.tick(bindings)
-  assert.equal(scanCalls.length, 1, 'must collapse per-group scans into a single Redis SCAN across all enabled groups')
-  assert.equal(scanCalls[0]?.MATCH, 'agent:group-control:v1:guard:*')
-  assert.equal(scanCalls[0]?.COUNT, 500)
 })

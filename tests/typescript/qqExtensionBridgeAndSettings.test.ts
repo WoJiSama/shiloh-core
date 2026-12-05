@@ -25,7 +25,7 @@ const publicScope = { agentId: 'jarvis-test', trustDomain: 'public', scopeKind: 
 const ownerScope = { ...publicScope, trustDomain: 'owner', scopeKind: 'private', scopeId: 'owner' } satisfies UnifiedScopeKey
 const qqGroup = { platform: 'qq', scope: publicScope }
 
-const namesByVertical: Readonly<Record<QqVerticalId, readonly string[]>> = {
+const namesByVertical: Readonly<Record<Exclude<QqVerticalId, 'qq-group-governance'>, readonly string[]>> = {
   'qq-dice': ['diceTool', 'rollDiceTool', 'drawTarot', 'draw_from_deck'],
   'qq-games': ['turtleSoupTool', 'groupGameTool', 'umaRaceTool', 'deltaForceTool'],
   'qq-media-relay': [
@@ -95,6 +95,10 @@ test('the QQ bridge mounts each populated pack and passes kernel context to the 
   assert.deepEqual(registry.listManifests().map(manifest => manifest.id), Object.keys(namesByVertical).sort())
   for (const manifest of QQ_VERTICAL_MANIFESTS) {
     const extension = registry.get(manifest.id)
+    if (manifest.id === 'qq-group-governance') {
+      assert.equal(extension, null)
+      continue
+    }
     assert.deepEqual(extension?.manifest, manifest)
     assert.deepEqual(extension?.tools.map(tool => tool.name), [...namesByVertical[manifest.id]].sort())
   }

@@ -41,19 +41,23 @@ async function submit() {
 <template>
   <main class="auth-page">
     <section class="auth-intro">
-      <div class="auth-brand"><MessagesSquare :size="30" />Shiloh</div>
+      <div class="auth-brand"><MessagesSquare :size="30" />Shiloh Hub</div>
       <div>
-        <div class="eyebrow">ROBOT OPERATIONS</div>
-        <h1>让每一个机器人，<br />都在掌握之中。</h1>
-        <p>账号、人设、模型与消息，在一个工作空间里管理。</p>
+        <div class="eyebrow">SHILOH HUB · GLOBAL CONTROL PLANE</div>
+        <h1>全局中枢，一切井然有序。</h1>
+        <p>统一编排多场景人设、跨设备节点、长期记忆与消息渠道。</p>
       </div>
-      <span class="muted">Shiloh 控制台</span>
+      <span class="muted">Shiloh Hub · 全局控制中枢</span>
     </section>
     <section class="auth-card">
       <div class="auth-icon"><LockKeyhole :size="22" /></div>
       <h2>{{ setup ? '设置管理员' : '欢迎回来' }}</h2>
       <p class="muted">
-        {{ setup ? '创建管理员账号，开始管理你的机器人。' : '登录你的控制台，继续管理机器人。' }}
+        {{
+          setup
+            ? '创建管理员账号，初始化你的 Shiloh Hub 控制中枢。'
+            : '登录 Shiloh Hub，管理人设、设备与渠道。'
+        }}
       </p>
       <form @submit.prevent="submit">
         <label class="form-field"

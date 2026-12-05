@@ -22,6 +22,7 @@ export interface ButlerBriefingServiceOptions {
   readonly ownerUserId: string
   readonly deviceGateway: DeviceNodeGateway
   readonly getCrossDeviceOrchestrator?: () => CrossDeviceOrchestratorPort | undefined
+  readonly listRecentGoalFindings?: () => Promise<readonly { readonly title: string; readonly summary: string; readonly ranAt: number }[]>
   readonly getSettings: () => ButlerBriefingSettings
   readonly getQuietHours: () => QuietHours
   readonly deliverBriefing?: (report: ButlerBriefingReport, signal?: AbortSignal) => Promise<boolean>
@@ -55,7 +56,7 @@ function itemTitles(items: readonly { readonly title: string }[]): string {
 export function createButlerBriefingService(options: ButlerBriefingServiceOptions): ButlerBriefingServicePort {
   const {
     storage: { commitments }, agentId, ownerUserId, deviceGateway, getCrossDeviceOrchestrator,
-    getSettings, getQuietHours, deliverBriefing, pollIntervalMs = 60_000, now = Date.now,
+    getSettings, getQuietHours, deliverBriefing, listRecentGoalFindings, pollIntervalMs = 60_000, now = Date.now,
   } = options
   const scheduledDays = { morning: new Set<string>(), evening: new Set<string>() }
   let lastReport: ButlerBriefingReport | null = null
@@ -93,6 +94,14 @@ export function createButlerBriefingService(options: ButlerBriefingServiceOption
     }
     if (settings.includeTasks && tasks.length) {
       bullets.push(`- 近期跨设备任务 ${tasks.length} 项${itemTitles(tasks)}。`)
+    }
+    const findings = await listRecentGoalFindings?.().catch(() => []) ?? []
+    const latestFinding = findings.filter(item => item.ranAt >= at - 24 * HOUR_MS && item.ranAt <= at && item.summary.trim())
+      .sort((a, b) => b.ranAt - a.ranAt)[0]
+    if (latestFinding) {
+      const title = latestFinding.title.trim().replace(/\s+/gu, ' ').slice(0, 60)
+      const summary = latestFinding.summary.trim().replace(/\s+/gu, ' ').slice(0, 180)
+      bullets.push(`- 目标进展「${title}」：${summary}`)
     }
 
     const title = TITLES[kind]

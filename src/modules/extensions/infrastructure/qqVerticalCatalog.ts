@@ -62,6 +62,17 @@ export const QQ_VERTICAL_MANIFESTS = Object.freeze(([
     enabledByDefault: false,
   },
   {
+    id: 'qq-group-governance',
+    name: 'QQ Event-Driven Group Governance',
+    version: '1.0.0',
+    category: 'channel_vertical',
+    description: 'Join verification, flood detection, and ad guard for opted-in QQ groups.',
+    allowedPlatforms: QQ_ONLY,
+    allowedTrustDomains: PUBLIC_ONLY,
+    defaultRiskTier: 'L1_SAFE_WRITE',
+    enabledByDefault: false,
+  },
+  {
     id: 'qq-social-qzone',
     name: 'QQ Social and Qzone',
     version: '1.0.0',

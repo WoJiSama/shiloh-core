@@ -23,6 +23,7 @@ import {
   createQqExtensionRegistryFromLegacyTools,
   evaluateLegacyConversationBypass,
   isHostAdminCommand,
+  mountQqVerticalExtensions,
   resolveLegacySimulationPolicy,
   resolveOwnerAccountId,
 } from '../core/index.js'
@@ -40,6 +41,7 @@ import { removeToolPromptsFromMessages } from '../modules/foundation/domain/text
 import { createAgentPersonExtractor } from '../modules/memory/infrastructure/agentPersonExtractor.js'
 import { createAgentConversationSummary } from '../modules/memory/infrastructure/agentConversationSummary.js'
 import { createAgentGroupMemoryModel } from '../modules/memory/infrastructure/agentGroupMemoryModel.js'
+import { personMemoryCommand } from '../modules/memory/domain/personMemoryCommands.js'
 import { createAgentSimulationWakeGate, createAgentSimulationMemeExtractor } from '../modules/simulation/infrastructure/agentSimulationModels.js'
 import { createAgentSemanticBackend } from '../modules/memory/infrastructure/agentSemanticBackend.js'
 import { createModelExecutor } from '../modules/models/application/modelExecution.js'
@@ -127,7 +129,9 @@ import { createStandaloneAgentCodingWorker, resolveStandaloneAgentCodingSnapshot
 import { createStandaloneAgentToolAuthor } from './standaloneAgentToolAuthor.js'
 import { readPersonalFollowFeed } from '../modules/simulation/infrastructure/agentPersonalFollow.js'
 import { createCharacterWorkerGateway } from '../modules/simulation/infrastructure/characterWorkerGateway.js'
-import type { AgentBindingSnapshot } from '../contracts/agentBinding.js'
+import { findEnabledGovernanceRule } from '../modules/qqChannel/domain/qqGroupGovernancePolicy.js'
+import type { AgentBindingSnapshot, ConversationAddress, PlatformUserRef } from '../contracts/agentBinding.js'
+import type { GroupGovernanceRule } from '../contracts/butlerAutonomy.js'
 
 const logger = {
   info: (message: string) => console.info(message),
@@ -515,7 +519,8 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
       execution.signal.addEventListener('abort', () => {
         if (musicTimer) clearInterval(musicTimer)
         // stop() revokes admission, tool cancellation and queued sends synchronously before its drain awaits.
-        const draining = [() => host?.stop(), () => localEmoji?.close(), () => mcp?.close(), () => bilibiliAuthService?.close(),
+        const draining = [() => jarvisRuntime?.groupGovernanceEngine.close(), () => host?.stop(), () => localEmoji?.close(),
+          () => mcp?.close(), () => bilibiliAuthService?.close(),
           () => mediaRelayHost?.close(), () => torrentHost?.close(), () => groupLogHost?.close()]
         for (const close of draining) {
           try { void Promise.resolve(close()).catch(() => diagnostics.emit({ stage: 'host', operation: 'config_retire', outcome: 'failed', code: 'execution_cleanup_failed' })) }
@@ -669,6 +674,11 @@ if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[1]) then return 0 end
 redis.call('ZADD', KEYS[1], now, ARGV[2])
 redis.call('PEXPIRE', KEYS[1], 60000)
 return 1`
+    const ownerMasterId = resolveOwnerAccountId(config.bilibiliQuality.masters, '') || undefined
+    const governanceRuleFor = (groupId: string) => {
+      const settings = jarvisRuntime?.getSettings().groupGovernance
+      return settings && findEnabledGovernanceRule(settings, groupId)
+    }
     adapters = config.connections.map(options => {
       const bridge = mediaRelayHost?.bridgeFor(options.connection.id)
       const archiveBridge = torrentHost?.bridgeFor(options.connection.id)
@@ -678,6 +688,11 @@ return 1`
       const adapter = createOneBotConnection({ ...options, ...(bridge ? { mediaRelay: { bridge, allowsText: allowsMediaText } } : {}),
         startOffline: !reloading,
         monitorOwnMutes: config.qqOutbound.signalMonitorEnabled,
+        allowsGovernanceMute(source, seconds) {
+          const rule = governanceRuleFor(source.conversation.id)
+          return source.conversation.kind === 'group' && source.sender.id !== ownerMasterId && !!rule && !rule.dryRun &&
+            rule.actionMode !== 'warn' && seconds === rule.muteDurationSeconds
+        },
         ...(censor ? { reviewDelivery: params => reviewOneBotDelivery(censor, params, text => allowsSecretText(text) &&
           (config.forbiddenWords.blockOutput === false || !words.findForbiddenWord(text, config.forbiddenWords))) } : {}),
         ...(config.qqOutbound.enabled ? { async reserveDelivery(current: () => boolean) {
@@ -703,19 +718,63 @@ return 1`
         onApiFailure: (action, outcome, code, details) => diagnostics.emit({ stage: 'host', operation: `onebot.${action}`, outcome, code, details }),
       })
       if (alertOwner) qqAlertAdapter = adapter
-      const resolvedOwnerId = resolveOwnerAccountId(config.bilibiliQuality.masters, '')
-      const ownerMasterId = resolvedOwnerId || undefined
       const rawStart = adapter.start
       const rawSend = adapter.actions.send
+      function governanceActions(target: ConversationAddress, user: PlatformUserRef, rule: GroupGovernanceRule) {
+        const isCurrent = () => !executionSignal.aborted && adapter.isReady() && storage?.isCurrent() === true &&
+          governanceRuleFor(target.id) === rule && config.observeConfigCurrent(() =>
+            config.resolvePersona(target)?.binding.connectionId === adapter.id)
+        const guard = { signal: executionSignal, isCurrent, async ensureCurrent() {
+          if (!isCurrent()) throw new Error('QQ 群治理授权已失效')
+        } }
+        return { guard, async sendGroupText(text: string) {
+          if (!allowsMediaText(text)) return { state: 'failed', code: 'forbidden_text' } as const
+          return rawSend({ version: 1, kind: 'message.send', target,
+            parts: [{ kind: 'mention', user }, { kind: 'text', text: ` ${text}` }],
+          }, guard)
+        } }
+      }
       return {
         ...adapter,
         start(accept) {
           return rawStart(async event => {
+            if (event.kind === 'membership' && event.target.kind === 'group') {
+              const rule = governanceRuleFor(event.target.id)
+              if (rule && jarvisRuntime) {
+                const { guard, sendGroupText } = governanceActions(event.target, event.member, rule)
+                if (guard.isCurrent()) {
+                  const engine = jarvisRuntime.groupGovernanceEngine
+                  if (event.action === 'join') {
+                    await engine.handleMemberJoin({ groupId: event.target.id, userId: event.member.id, occurredAt: event.occurredAt, sendGroupText })
+                  } else {
+                    engine.handleMemberLeave(event.target.id, event.member.id, event.occurredAt)
+                  }
+                }
+              }
+            }
             if (event.kind === 'message') {
               const msg = event.message
               const isOwner = Boolean(ownerMasterId && msg.sender.id === ownerMasterId)
-              const qqSettings = jarvisRuntime?.getSettings().qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS
               const conversationKind = msg.conversation.kind
+              if (conversationKind === 'group') {
+                const rule = governanceRuleFor(msg.conversation.id)
+                if (rule && jarvisRuntime) {
+                  // Standalone privacy commands have their own admission and revocation path.
+                  if (personMemoryCommand(msg)?.standalone) return accept(event)
+                  const { guard, sendGroupText } = governanceActions(msg.conversation, msg.sender, rule)
+                  if (guard.isCurrent()) {
+                    const outcome = await jarvisRuntime.groupGovernanceEngine.handleGroupMessage({
+                      groupId: msg.conversation.id, senderId: msg.sender.id, text: msg.text, occurredAt: msg.occurredAt, isOwner,
+                      ...(msg.senderName && allowsSecretText(msg.senderName) ? { senderName: msg.senderName } : {}),
+                      sendGroupText,
+                      ...(adapter.moderateMessage ? { moderateMessage: (action, muteSeconds) =>
+                        adapter.moderateMessage!(msg, action, guard, muteSeconds) } : {}),
+                    })
+                    if (outcome.shortCircuitLlm) return
+                  }
+                }
+              }
+              const qqSettings = jarvisRuntime?.getSettings().qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS
               if (conversationKind === 'private' || conversationKind === 'group') {
                 const routing = evaluateLegacyConversationBypass({
                   platform: 'qq',
@@ -1145,6 +1204,7 @@ return 1`
       privateTextTools: config.privateTextTools,
       unifiedGroupChat: true,
       groupPolicy: binding => config.groupPolicy.effective(binding.connectionId, binding.target.id),
+      usesEventDrivenGroupGovernance: groupId => governanceRuleFor(groupId) !== undefined,
       groupControl: { operators: [...config.groupPolicy.operators, ...config.chatCommandOperators],
         seedSamples: binding => config.groupPolicy.samples.get(JSON.stringify([binding.connectionId, binding.target.account.id, binding.target.id])) ?? [],
         async render(text, guard) {
@@ -1533,10 +1593,12 @@ return 1`
           }
         },
       })
+      mountQqVerticalExtensions(qqExtensionRegistry, { 'qq-group-governance': [] })
       jarvisRuntime = createStandaloneJarvisRuntime({
         dataDir: config.dataDir,
         agentId: jarvisAgentId,
         ownerUserId: jarvisOwnerId,
+        allowsText: allowsSecretText,
         personaCatalog: {
           listPersonas: () => config.listPersonas(),
           resolvePersonaById: id => {

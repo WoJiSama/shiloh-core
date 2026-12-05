@@ -7,7 +7,8 @@ import type { JarvisMcpServerSetting } from '../../src/contracts/butlerBrain.js'
 import type { JarvisSettingsData } from '../../src/contracts/jarvisSettings.js'
 import {
   createFileJarvisSettingsStore, DEFAULT_BUTLER_BRIEFING_SETTINGS, DEFAULT_BUTLER_MEMORY_SETTINGS,
-  DEFAULT_JARVIS_MCP_SERVERS, DEFAULT_JARVIS_SETTINGS, DEFAULT_QQ_KERNEL_SETTINGS, validateJarvisSettingsData,
+  DEFAULT_GOAL_TRACKING_SETTINGS, DEFAULT_GROUP_GOVERNANCE_SETTINGS, DEFAULT_JARVIS_MCP_SERVERS, DEFAULT_JARVIS_SETTINGS,
+  DEFAULT_QQ_KERNEL_SETTINGS, DEFAULT_WEEKLY_REFLECTION_SETTINGS, validateJarvisSettingsData,
 } from '../../src/modules/storage/infrastructure/jarvisSettingsStore.js'
 
 const timestamp = Date.parse('2026-01-02T20:03:04.000Z')
@@ -82,7 +83,9 @@ test('Phase 5 and Phase 7 files load Phase 8 defaults and can be saved', async t
       await writeFile(filePath, JSON.stringify(previous), 'utf8')
 
       const store = createFileJarvisSettingsStore({ filePath, now })
-      const expected = { ...previous, qqKernel: settings.qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS, ...phase8Defaults }
+      const expected = { ...previous, qqKernel: settings.qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS, ...phase8Defaults,
+        goalTracking: DEFAULT_GOAL_TRACKING_SETTINGS, weeklyReflection: DEFAULT_WEEKLY_REFLECTION_SETTINGS,
+        groupGovernance: DEFAULT_GROUP_GOVERNANCE_SETTINGS }
       assert.deepEqual(await store.load(), expected)
 
       const snapshot = { ...expected, version: version + 1, updatedAt: timestamp }

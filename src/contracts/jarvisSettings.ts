@@ -4,6 +4,7 @@
  * Designed for safe browser configuration without ever persisting plaintext secrets
  * (credentials are always referenced by environment variable name or inherited from host config).
  */
+import type { GoalTrackingSettings, GroupGovernanceSettings, WeeklyReflectionSettings } from './butlerAutonomy.js'
 import type { ButlerBriefingSettings, ButlerMemoryConsolidationSettings, JarvisMcpServerSetting } from './butlerBrain.js'
 import type { GeofenceZone, MobilePushChannelKind } from './mobileCompanion.js'
 import type { QqKernelSettings } from './qqKernelChannel.js'
@@ -71,6 +72,9 @@ export interface JarvisSettingsData {
   readonly memoryConsolidation?: ButlerMemoryConsolidationSettings
   readonly briefing?: ButlerBriefingSettings
   readonly mcpServers?: readonly JarvisMcpServerSetting[]
+  readonly goalTracking?: GoalTrackingSettings
+  readonly weeklyReflection?: WeeklyReflectionSettings
+  readonly groupGovernance?: GroupGovernanceSettings
 }
 
 export interface JarvisSettingsSnapshot extends JarvisSettingsData {

@@ -4,7 +4,7 @@ import type { CapabilityExtensionRegistry } from '../contracts/capabilityExtensi
 import type { JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore } from '../contracts/jarvisSettings.js'
 import { validateJarvisSettingsData } from '../modules/storage/infrastructure/jarvisSettingsStore.js'
 
-function readSettingsWrite(input: AgentConsoleJson): { expectedVersion: number; settings: JarvisSettingsData } {
+function readSettingsWrite(input: AgentConsoleJson, allowsText?: (text: string) => boolean): { expectedVersion: number; settings: JarvisSettingsData } {
   if (!input || typeof input !== 'object' || Array.isArray(input) ||
       Object.keys(input).some(key => key !== 'expectedVersion' && key !== 'settings')) throw new AgentConsoleError('invalid_request')
   const { expectedVersion, settings } = input as Readonly<Record<string, AgentConsoleJson>>
@@ -12,7 +12,7 @@ function readSettingsWrite(input: AgentConsoleJson): { expectedVersion: number; 
     throw new AgentConsoleError('invalid_request')
   }
   try {
-    return { expectedVersion, settings: validateJarvisSettingsData(settings) }
+    return { expectedVersion, settings: validateJarvisSettingsData(settings, allowsText) }
   } catch (error) {
     if (error instanceof TypeError) throw new AgentConsoleError('invalid_request')
     throw error
@@ -24,9 +24,10 @@ export function createStandaloneJarvisSettingsServices(options: {
   extensionRegistry?: CapabilityExtensionRegistry
   listPersonas?: () => readonly { readonly id: string; readonly name: string }[]
   onSaved?: (snapshot: JarvisSettingsSnapshot) => void | Promise<void>
+  allowsText?: (text: string) => boolean
   now?: () => number
 }): readonly AgentConsoleService[] {
-  const { store, extensionRegistry, listPersonas, onSaved, now } = options
+  const { store, extensionRegistry, listPersonas, onSaved, allowsText, now } = options
   let pendingWrite = Promise.resolve()
   const handlers: Record<string, NonNullable<AgentConsoleService['handle']>> = {
     async 'jarvis.settings.read'() {
@@ -35,7 +36,7 @@ export function createStandaloneJarvisSettingsServices(options: {
     },
 
     async 'jarvis.settings.write'({ body }, context) {
-      const { expectedVersion, settings } = readSettingsWrite(body)
+      const { expectedVersion, settings } = readSettingsWrite(body, allowsText)
       // Apply the saved versions in order, including when the callback does asynchronous work.
       const write = pendingWrite.then(async (): Promise<AgentConsoleResponse> => {
         const at = now?.()

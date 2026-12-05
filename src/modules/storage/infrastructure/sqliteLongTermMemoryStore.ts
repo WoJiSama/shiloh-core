@@ -358,16 +358,32 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
       })
     },
 
-    async redactEntry(id, { agentId, now = Date.now() }) {
+    async redactEntry(id, { agentId, now = Date.now(), expectedVersion }) {
       return runSqliteTransaction(db, () => {
         const row = findEntryById.get(id) as MemoryRow | undefined
-        if (!row || row.agent_id !== agentId || row.status === 'redacted') return false
+        if (!row || row.agent_id !== agentId || row.status === 'redacted' ||
+            (expectedVersion !== undefined && row.version !== expectedVersion)) return false
         const { excerpt: _excerpt, ...provenance } = JSON.parse(row.provenance_json) as MemoryProvenance
         const result = db.prepare(`
           UPDATE long_term_memories SET status = 'redacted', content = '', embedding_json = NULL, embedding_model = NULL,
             tags_json = '[]', provenance_json = ?, updated_at = ?, version = version + 1
           WHERE id = ? AND agent_id = ? AND status != 'redacted'
         `).run(JSON.stringify(provenance), now, id, agentId)
+        return Number(result.changes) === 1
+      })
+    },
+
+    async addEntryEmbedding(id, { agentId, expectedVersion, embedding, embeddingModel, now }) {
+      if (!embedding.length || !embedding.every(Number.isFinite) || !embeddingModel.trim()) return false
+      return runSqliteTransaction(db, () => {
+        const row = findEntryById.get(id) as MemoryRow | undefined
+        if (!row || row.agent_id !== agentId || row.status !== 'active' || row.version !== expectedVersion ||
+            (row.expires_at !== null && row.expires_at <= now)) return false
+        const entry = toEntry(row)
+        if (entry.embedding?.length || isEntryRedactedByRules(entry, readRedactions(agentId))) return false
+        const result = db.prepare(`
+          UPDATE long_term_memories SET embedding_json = ?, embedding_model = ?, version = version + 1 WHERE id = ?
+        `).run(JSON.stringify(embedding), embeddingModel, id)
         return Number(result.changes) === 1
       })
     },

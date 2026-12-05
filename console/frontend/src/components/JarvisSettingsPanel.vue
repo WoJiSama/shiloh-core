@@ -44,16 +44,24 @@ import {
   type ButlerBriefingReport,
   type McpKernelServerStatus
 } from '../lib/jarvisPhase8Api'
+import type {
+  GoalTrackingSettings,
+  GroupGovernanceRule,
+  GroupGovernanceSettings,
+  WeeklyReflectionSettings
+} from '../lib/jarvisPhase9Api'
 import { errorText, useOpsResource } from '../lib/operations'
 import { workspace } from '../lib/workspace'
 import { namedId, qqGroupName } from '../lib/workspaceNames'
 
-type SettingsSection = 'all' | 'personas' | 'qq' | 'memory' | 'mcp' | 'runtime'
+type SettingsSection =
+  'all' | 'personas' | 'qq' | 'memory' | 'mcp' | 'runtime' | 'goals' | 'reflection' | 'governance'
 
 const props = withDefaults(
   defineProps<{ section?: SettingsSection; layout?: 'stacked' | 'categorized' }>(),
   { section: 'all', layout: 'stacked' }
 )
+const emit = defineEmits<{ saved: [] }>()
 
 const runtimeCategories = [
   { value: 'schedule', label: '安静时段与晨报' },
@@ -102,6 +110,10 @@ type McpServerDraft = Omit<Editable<JarvisMcpServerSetting>, 'args' | 'envNames'
   argsText: string
   envNamesText: string
 }
+type GovernanceRuleDraft = NumberFields<GroupGovernanceRule> & {
+  rowKey: number
+  adKeywordsText: string
+}
 
 type PersonaBindingRow = { rowKey: number; targetId: string; personaId: string }
 type PersonaBindingKind = 'devicePersonas' | 'groupPersonas' | 'sessionPersonas'
@@ -123,7 +135,47 @@ interface SettingsDraft {
   memoryConsolidation: MemoryConsolidationDraft
   briefing: NumberFields<ButlerBriefingSettings>
   mcpServers: McpServerDraft[]
+  goalTracking: NumberFields<GoalTrackingSettings>
+  weeklyReflection: NumberFields<WeeklyReflectionSettings>
+  groupGovernance: { enabled: boolean; rules: GovernanceRuleDraft[] }
 }
+
+const defaultGoalTracking: GoalTrackingSettings = {
+  enabled: false,
+  maxRunsPerDay: 4,
+  defaultIntervalHours: 12,
+  respectQuietHours: true,
+  notifyOnFindings: true
+}
+const defaultWeeklyReflection: WeeklyReflectionSettings = {
+  enabled: false,
+  dayOfWeek: 0,
+  hour: 20,
+  respectQuietHours: true,
+  deliverReport: true
+}
+const defaultGovernanceRule: GroupGovernanceRule = {
+  groupId: '',
+  enabled: true,
+  dryRun: true,
+  joinVerificationEnabled: false,
+  joinTimeoutSeconds: 180,
+  burstEnabled: false,
+  burstMaxMessages: 6,
+  burstWindowSeconds: 10,
+  adGuardEnabled: false,
+  adKeywords: [],
+  actionMode: 'warn',
+  muteDurationSeconds: 600
+}
+const weekdayOptions = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'].map(
+  (label, value) => ({ label, value })
+)
+const governanceActionOptions: { value: GroupGovernanceRule['actionMode']; label: string }[] = [
+  { value: 'warn', label: '警告提示' },
+  { value: 'mute', label: '禁言/撤回' },
+  { value: 'kick', label: '移出升级（禁言+提醒本人）' }
+]
 
 const bindingSections = [
   {
@@ -250,6 +302,15 @@ const channelOptions = channelKinds.map((value) => ({ value, label: value }))
 
 const draft = ref<SettingsDraft>()
 const settingsSnapshot = shallowRef<JarvisSettingsSnapshot>()
+const includeGoalTracking = computed(
+  () => settingsSnapshot.value?.goalTracking !== undefined || props.section === 'goals'
+)
+const includeWeeklyReflection = computed(
+  () => settingsSnapshot.value?.weeklyReflection !== undefined || props.section === 'reflection'
+)
+const includeGroupGovernance = computed(
+  () => settingsSnapshot.value?.groupGovernance !== undefined || props.section === 'governance'
+)
 const loading = ref(false)
 const saving = ref(false)
 const testingPush = ref(false)
@@ -405,7 +466,13 @@ function applySnapshot(snapshot: JarvisSettingsSnapshot) {
         .map((arg) => (arg && !/[\s"]/u.test(arg) ? arg : `"${arg.replace(/["\\]/gu, '\\$&')}"`))
         .join('\n'),
       envNamesText: (envNames ?? []).join(', ')
-    }))
+    })),
+    goalTracking: { ...(snapshot.goalTracking ?? defaultGoalTracking) },
+    weeklyReflection: { ...(snapshot.weeklyReflection ?? defaultWeeklyReflection) },
+    groupGovernance: {
+      enabled: snapshot.groupGovernance?.enabled ?? false,
+      rules: (snapshot.groupGovernance?.rules ?? []).map(governanceRuleDraft)
+    }
   }
   includeQqKernel = snapshot.qqKernel !== undefined
   includePhase8 =
@@ -413,6 +480,14 @@ function applySnapshot(snapshot: JarvisSettingsSnapshot) {
     snapshot.briefing !== undefined ||
     snapshot.mcpServers !== undefined
   includePersonaBindings = snapshot.personaBindings !== undefined
+}
+
+function governanceRuleDraft(rule: GroupGovernanceRule): GovernanceRuleDraft {
+  return { ...rule, rowKey: ++nextRowKey, adKeywordsText: rule.adKeywords.join(', ') }
+}
+
+function addGovernanceRule() {
+  draft.value?.groupGovernance.rules.push(governanceRuleDraft(defaultGovernanceRule))
 }
 
 function addPersonaBindingRow(kind: PersonaBindingKind) {
@@ -550,6 +625,51 @@ function boundedInteger(value: number | null, min: number, max: number, label: s
     throw new Error(`${label}须为 ${min} 到 ${max} 的整数`)
   }
   return number
+}
+
+function goalTrackingFrom(settings: SettingsDraft['goalTracking']): GoalTrackingSettings {
+  return {
+    ...settings,
+    maxRunsPerDay: boundedInteger(settings.maxRunsPerDay, 1, 12, '每日最多巡检次数'),
+    defaultIntervalHours: boundedInteger(settings.defaultIntervalHours, 1, 168, '默认巡检间隔')
+  }
+}
+
+function weeklyReflectionFrom(
+  settings: SettingsDraft['weeklyReflection']
+): WeeklyReflectionSettings {
+  return {
+    ...settings,
+    dayOfWeek: boundedInteger(settings.dayOfWeek, 0, 6, '每周复盘日'),
+    hour: boundedInteger(settings.hour, 0, 23, '复盘触发小时')
+  }
+}
+
+function groupGovernanceFrom(settings: SettingsDraft['groupGovernance']): GroupGovernanceSettings {
+  const ids = new Set<string>()
+  return {
+    enabled: settings.enabled,
+    rules: settings.rules.map(({ rowKey, groupId, adKeywordsText, ...rule }) => {
+      const id = groupId.trim()
+      if (!id || ids.has(id)) throw new Error('请为每条群治理规则填写唯一的群号')
+      ids.add(id)
+      return {
+        ...rule,
+        groupId: id,
+        joinTimeoutSeconds: boundedInteger(rule.joinTimeoutSeconds, 30, 1800, '入群验证超时'),
+        burstMaxMessages: boundedInteger(rule.burstMaxMessages, 3, 30, '窗口内最多消息数'),
+        burstWindowSeconds: boundedInteger(rule.burstWindowSeconds, 3, 120, '刷屏统计窗口'),
+        muteDurationSeconds: boundedInteger(rule.muteDurationSeconds, 60, 86400, '禁言时长'),
+        adKeywords:
+          adKeywordsText === rule.adKeywords.join(', ')
+            ? rule.adKeywords
+            : adKeywordsText
+                .split(/[,，]/u)
+                .map((keyword) => keyword.trim())
+                .filter(Boolean)
+      }
+    })
+  }
 }
 
 function mcpEnvName(name: string) {
@@ -741,7 +861,10 @@ function runtimeSettingsFrom(form: SettingsDraft) {
   }
 }
 
-function settingsFrom(form: SettingsDraft, snapshot: JarvisSettingsSnapshot): JarvisSettingsData {
+function settingsFromDraft(
+  form: SettingsDraft,
+  snapshot: JarvisSettingsSnapshot
+): JarvisSettingsData {
   const { schema, version, updatedAt, ...settings } = snapshot
   return {
     ...settings,
@@ -753,7 +876,31 @@ function settingsFrom(form: SettingsDraft, snapshot: JarvisSettingsSnapshot): Ja
     ...(showsSection('memory') && includePhase8
       ? { memoryConsolidation: memorySettingsFrom(form.memoryConsolidation) }
       : {}),
-    ...(showsSection('mcp') && includePhase8 ? { mcpServers: mcpServersFrom(form.mcpServers) } : {})
+    ...(showsSection('mcp') && includePhase8
+      ? { mcpServers: mcpServersFrom(form.mcpServers) }
+      : {}),
+    ...(includeGoalTracking.value
+      ? {
+          goalTracking:
+            props.section === 'goals' ? goalTrackingFrom(form.goalTracking) : snapshot.goalTracking
+        }
+      : {}),
+    ...(includeWeeklyReflection.value
+      ? {
+          weeklyReflection:
+            props.section === 'reflection'
+              ? weeklyReflectionFrom(form.weeklyReflection)
+              : snapshot.weeklyReflection
+        }
+      : {}),
+    ...(includeGroupGovernance.value
+      ? {
+          groupGovernance:
+            props.section === 'governance'
+              ? groupGovernanceFrom(form.groupGovernance)
+              : snapshot.groupGovernance
+        }
+      : {})
   }
 }
 
@@ -877,11 +1024,12 @@ async function save() {
   try {
     const snapshot = await saveJarvisSettings({
       expectedVersion: current.version,
-      settings: settingsFrom(draft.value, current)
+      settings: settingsFromDraft(draft.value, current)
     })
     if (leaving) return
     applySnapshot(snapshot)
     saved.value = true
+    emit('saved')
     if (showsSection('mcp') && (snapshot.mcpServers || props.section === 'mcp')) {
       void loadMcpServers()
     }
@@ -964,6 +1112,187 @@ onBeforeUnmount(() => {
         </button>
       </nav>
       <div class="settings-blocks">
+        <div v-if="section === 'goals'" class="settings-section settings-grid">
+          <NFormItem label="启用目标主动追踪">
+            <NSwitch v-model:value="draft.goalTracking.enabled" aria-label="启用目标主动追踪" />
+          </NFormItem>
+          <NFormItem label="遵守安静时段">
+            <NSwitch
+              v-model:value="draft.goalTracking.respectQuietHours"
+              aria-label="遵守安静时段"
+            />
+          </NFormItem>
+          <NFormItem label="每日最多巡检次数">
+            <NInputNumber
+              v-model:value="draft.goalTracking.maxRunsPerDay"
+              :min="1"
+              :max="12"
+              :precision="0"
+              :input-props="{ 'aria-label': '每日最多巡检次数' }"
+            />
+          </NFormItem>
+          <NFormItem label="默认巡检间隔（小时）">
+            <NInputNumber
+              v-model:value="draft.goalTracking.defaultIntervalHours"
+              :min="1"
+              :max="168"
+              :precision="0"
+              :input-props="{ 'aria-label': '默认巡检间隔（小时）' }"
+            />
+          </NFormItem>
+          <NFormItem label="有新进展时主动通知">
+            <NSwitch
+              v-model:value="draft.goalTracking.notifyOnFindings"
+              aria-label="有新进展时主动通知"
+            />
+          </NFormItem>
+        </div>
+        <div v-if="section === 'reflection'" class="settings-section settings-grid">
+          <NFormItem label="启用周度管家自省">
+            <NSwitch v-model:value="draft.weeklyReflection.enabled" aria-label="启用周度管家自省" />
+          </NFormItem>
+          <NFormItem label="遵守安静时段">
+            <NSwitch
+              v-model:value="draft.weeklyReflection.respectQuietHours"
+              aria-label="遵守安静时段"
+            />
+          </NFormItem>
+          <NFormItem label="每周复盘日">
+            <NSelect
+              v-model:value="draft.weeklyReflection.dayOfWeek"
+              :options="weekdayOptions"
+              :virtual-scroll="false"
+              aria-label="每周复盘日"
+            />
+          </NFormItem>
+          <NFormItem label="复盘触发小时">
+            <NInputNumber
+              v-model:value="draft.weeklyReflection.hour"
+              :min="0"
+              :max="23"
+              :precision="0"
+              :input-props="{ 'aria-label': '复盘触发小时' }"
+            />
+          </NFormItem>
+          <NFormItem label="自动推送周报摘要">
+            <NSwitch
+              v-model:value="draft.weeklyReflection.deliverReport"
+              aria-label="自动推送周报摘要"
+            />
+          </NFormItem>
+        </div>
+        <div v-if="section === 'governance'" class="settings-section">
+          <div class="settings-heading">
+            <NFormItem label="启用事件驱动群治理">
+              <NSwitch
+                v-model:value="draft.groupGovernance.enabled"
+                aria-label="启用事件驱动群治理"
+              />
+            </NFormItem>
+            <NButton size="small" secondary :disabled="busy" @click="addGovernanceRule">
+              新增群治理规则
+            </NButton>
+          </div>
+          <p v-if="!draft.groupGovernance.rules.length" class="muted">暂无群治理规则</p>
+          <div
+            v-for="(rule, index) in draft.groupGovernance.rules"
+            :key="rule.rowKey"
+            class="settings-entry"
+            role="group"
+            :aria-label="`群治理规则 ${index + 1}`"
+          >
+            <div class="settings-grid">
+              <NFormItem label="群号">
+                <NAutoComplete
+                  v-model:value="rule.groupId"
+                  :options="targetOptions('groupPersonas', rule.groupId)"
+                  :render-label="renderTargetLabel"
+                  :get-show="() => true"
+                  :input-props="{ 'aria-label': '群号', inputmode: 'numeric', maxlength: 160 }"
+                  placeholder="选择已接入群聊，或输入 QQ 群号"
+                />
+              </NFormItem>
+              <NFormItem label="启用群治理规则">
+                <NSwitch v-model:value="rule.enabled" aria-label="启用群治理规则" />
+              </NFormItem>
+            </div>
+            <NFormItem label="安全演练模式（仅记录审计日志，不执行禁言/撤回）">
+              <NSwitch v-model:value="rule.dryRun" aria-label="安全演练模式" />
+            </NFormItem>
+            <div class="settings-grid">
+              <NFormItem label="入群验证">
+                <NSwitch v-model:value="rule.joinVerificationEnabled" aria-label="入群验证" />
+              </NFormItem>
+              <NFormItem label="入群验证超时（秒）">
+                <NInputNumber
+                  v-model:value="rule.joinTimeoutSeconds"
+                  :min="30"
+                  :max="1800"
+                  :precision="0"
+                  :input-props="{ 'aria-label': '入群验证超时（秒）' }"
+                />
+              </NFormItem>
+              <NFormItem label="刷屏防护">
+                <NSwitch v-model:value="rule.burstEnabled" aria-label="刷屏防护" />
+              </NFormItem>
+              <div class="settings-grid governance-thresholds">
+                <NFormItem label="窗口内最多消息数">
+                  <NInputNumber
+                    v-model:value="rule.burstMaxMessages"
+                    :min="3"
+                    :max="30"
+                    :precision="0"
+                    :input-props="{ 'aria-label': '窗口内最多消息数' }"
+                  />
+                </NFormItem>
+                <NFormItem label="刷屏统计窗口（秒）">
+                  <NInputNumber
+                    v-model:value="rule.burstWindowSeconds"
+                    :min="3"
+                    :max="120"
+                    :precision="0"
+                    :input-props="{ 'aria-label': '刷屏统计窗口（秒）' }"
+                  />
+                </NFormItem>
+              </div>
+              <NFormItem label="广告拦截">
+                <NSwitch v-model:value="rule.adGuardEnabled" aria-label="广告拦截" />
+              </NFormItem>
+              <NFormItem label="广告关键词（逗号分隔）">
+                <NInput
+                  v-model:value="rule.adKeywordsText"
+                  :input-props="{ 'aria-label': '广告关键词（逗号分隔）' }"
+                />
+              </NFormItem>
+              <NFormItem label="处置模式">
+                <NSelect
+                  v-model:value="rule.actionMode"
+                  :options="governanceActionOptions"
+                  :virtual-scroll="false"
+                  aria-label="处置模式"
+                />
+              </NFormItem>
+              <NFormItem label="禁言时长（秒）">
+                <NInputNumber
+                  v-model:value="rule.muteDurationSeconds"
+                  :min="60"
+                  :max="86400"
+                  :precision="0"
+                  :input-props="{ 'aria-label': '禁言时长（秒）' }"
+                />
+              </NFormItem>
+            </div>
+            <NButton
+              size="small"
+              tertiary
+              type="error"
+              :disabled="busy"
+              @click="draft.groupGovernance.rules.splice(index, 1)"
+            >
+              删除规则
+            </NButton>
+          </div>
+        </div>
         <section
           v-if="showsRuntime('schedule')"
           class="settings-section"
@@ -1916,6 +2245,9 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 @media (max-width: 1024px) {
+  .governance-thresholds {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .categorized {
     grid-template-columns: minmax(0, 1fr);
   }

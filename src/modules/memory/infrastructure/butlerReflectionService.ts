@@ -1,0 +1,317 @@
+import { randomUUID } from 'node:crypto'
+import type { StreamingModelProvider } from '../../../contracts/agentKernel.js'
+import type {
+  ButlerReflectionReport, ButlerReflectionServicePort, ExecutionHealthMetrics, MemoryHealthMetrics,
+  ReflectionSuggestion, WeeklyReflectionSettings,
+} from '../../../contracts/butlerAutonomy.js'
+import type { UnifiedEmbeddingPort, UnifiedEmbeddingResult } from '../../../contracts/butlerBrain.js'
+import type { CrossDeviceOrchestratorPort, CrossDeviceTaskRecord } from '../../../contracts/deviceOta.js'
+import type { JarvisQuietHoursSettings } from '../../../contracts/jarvisSettings.js'
+import type { CommitmentRecord, LongTermMemoryEntry, UnifiedScopeKey, UnifiedStoragePort } from '../../../contracts/unifiedStorage.js'
+import { DAY_MS, HOUR_MS, isWithinOwnerQuietHours } from '../../kernel/domain/goalTrackerPolicy.js'
+import { cleanButlerText, generateButlerText } from '../../kernel/infrastructure/butlerModelText.js'
+import { isEntryRedactedByRules } from '../../storage/domain/unifiedStorageDomain.js'
+import { createAtomicJsonFile } from '../../storage/infrastructure/atomicJsonFile.js'
+import {
+  analyzeMemoryHealth, areDuplicateMemories, isActiveMemory, isStaleLowConfidenceMemory, REFLECTION_EMBEDDING_LIMIT,
+} from '../domain/memoryHealthAnalyzer.js'
+
+export const REFLECTION_REPORT_LIMIT = 12
+
+export interface ButlerReflectionServiceOptions {
+  readonly filePath: string
+  readonly storage: UnifiedStoragePort
+  readonly agentId: string
+  readonly ownerUserId: string
+  readonly getSettings: () => WeeklyReflectionSettings
+  readonly getQuietHours: () => JarvisQuietHoursSettings
+  readonly getCrossDeviceOrchestrator?: () => CrossDeviceOrchestratorPort | undefined
+  readonly embeddingPort?: UnifiedEmbeddingPort
+  readonly modelProvider?: StreamingModelProvider
+  readonly resolveModel?: () => string
+  readonly deliverReflection?: (report: ButlerReflectionReport, signal?: AbortSignal) => Promise<boolean>
+  readonly allowsText?: (text: string) => boolean
+  readonly pollIntervalMs?: number
+  readonly now?: () => number
+}
+
+interface MutationOptions { readonly ensureCurrent?: () => void }
+type ReflectionOptions = NonNullable<Parameters<ButlerReflectionServicePort['runReflection']>[1]> & MutationOptions
+type ResolutionOptions = NonNullable<Parameters<ButlerReflectionServicePort['resolveSuggestion']>[3]> & MutationOptions & {
+  readonly signal?: AbortSignal
+}
+type Resolution = Awaited<ReturnType<ButlerReflectionServicePort['resolveSuggestion']>>
+
+export interface ButlerReflectionService extends ButlerReflectionServicePort {
+  runReflection(kind: ButlerReflectionReport['kind'], options?: ReflectionOptions): Promise<ButlerReflectionReport>
+  resolveSuggestion(reportId: string, suggestionId: string, action: 'apply' | 'dismiss', options?: ResolutionOptions): Promise<Resolution>
+  waitForIdle(): Promise<void>
+}
+
+interface ReflectionState {
+  readonly schema: 1
+  readonly reports: readonly ButlerReflectionReport[]
+  readonly lastWeeklyRunAt: number | null
+}
+
+const windowDays = 7
+const memorySampleLimit = 300
+const executionSampleLimit = 200
+const reflectionPrompt = '你是希洛的管家。根据提供的统计与建议数量，写 3 至 5 条简短的中文管家自省要点，每条以“- ”开头。' +
+  '说明记忆健康、任务执行及需要主人确认的事项。只使用提供的数据，不要虚构细节或声称已经处理建议。'
+
+function isTimestamp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 8_640_000_000_000_000
+}
+
+function isSavedReport(report: ButlerReflectionReport): boolean {
+  return Boolean(report && typeof report.id === 'string' && isTimestamp(report.generatedAt) &&
+    (report.kind === 'manual' || report.kind === 'weekly') && typeof report.summary === 'string' &&
+    typeof report.delivered === 'boolean' && typeof report.suppressedByQuietHours === 'boolean' &&
+    report.memoryHealth && report.executionHealth && Array.isArray(report.suggestions) &&
+    report.suggestions.every(suggestion => suggestion && typeof suggestion.id === 'string' &&
+      ['merge_duplicate', 'archive_stale', 'embed_missing', 'workflow_tip'].includes(suggestion.kind) &&
+      ['pending', 'applied', 'dismissed'].includes(suggestion.status) &&
+      (suggestion.keepMemoryId === undefined || typeof suggestion.keepMemoryId === 'string') &&
+      (suggestion.memoryIds === undefined || (Array.isArray(suggestion.memoryIds) && suggestion.memoryIds.length <= memorySampleLimit &&
+        suggestion.memoryIds.every((id: unknown) => typeof id === 'string')))))
+}
+
+function decodeState(value: unknown): ReflectionState {
+  if (!value || typeof value !== 'object') throw new TypeError('Invalid reflection store')
+  const { schema, reports, lastWeeklyRunAt } = value as ReflectionState
+  if (schema !== 1 || !Array.isArray(reports) || reports.length > REFLECTION_REPORT_LIMIT || !reports.every(isSavedReport) ||
+    (lastWeeklyRunAt !== null && !isTimestamp(lastWeeklyRunAt))) throw new TypeError('Invalid reflection store')
+  return { schema, reports, lastWeeklyRunAt }
+}
+
+function localDate(at: number, hours: JarvisQuietHoursSettings): Date {
+  return new Date(at + hours.timezoneOffsetHours * HOUR_MS)
+}
+
+function isoWeekStart(date: Date): number {
+  return Math.floor(date.getTime() / DAY_MS) - (date.getUTCDay() + 6) % 7
+}
+
+function executionHealth(at: number, records: readonly CommitmentRecord[], tasks: readonly CrossDeviceTaskRecord[]): ExecutionHealthMetrics {
+  const inWindow = (item: { readonly updatedAt: number }) => item.updatedAt >= at - windowDays * DAY_MS && item.updatedAt <= at
+  const recent = records.filter(inWindow)
+  const recentTasks = tasks.filter(inWindow)
+  return { windowDays, completedCommitments: recent.filter(item => item.status === 'completed').length,
+    failedCommitments: recent.filter(item => item.status === 'failed').length,
+    unknownCommitments: recent.filter(item => item.status === 'unknown').length,
+    pendingApprovals: records.filter(item => item.status === 'awaiting_approval').length,
+    recentTasksCompleted: recentTasks.filter(item => item.status === 'completed').length,
+    recentTasksFailed: recentTasks.filter(item => item.status === 'failed').length }
+}
+
+function summarize(memory: MemoryHealthMetrics, execution: ExecutionHealthMetrics, suggestions: number): string {
+  return [
+    `- 记忆健康：抽查 ${memory.totalActive} 条活跃记忆，其中 ${memory.missingEmbeddingCount} 条缺少向量，发现 ${memory.duplicateCandidatePairs} 对可能重复、${memory.staleLowConfidenceCount} 条陈旧低置信记忆。`,
+    `- 近 ${execution.windowDays} 天承诺：完成 ${execution.completedCommitments} 项，失败 ${execution.failedCommitments} 项，待核实 ${execution.unknownCommitments} 项。目前待审批 ${execution.pendingApprovals} 项。`,
+    `- 跨设备任务：近 ${execution.windowDays} 天完成 ${execution.recentTasksCompleted} 项，失败 ${execution.recentTasksFailed} 项。${suggestions ? `有 ${suggestions} 条记忆整理建议待你确认。` : '暂无记忆整理建议。'}`,
+  ].join('\n')
+}
+
+export function createButlerReflectionService(options: ButlerReflectionServiceOptions): ButlerReflectionService {
+  const { storage: { longTerm, commitments }, agentId, ownerUserId, getSettings, getQuietHours, getCrossDeviceOrchestrator,
+    embeddingPort, modelProvider, resolveModel, deliverReflection, allowsText, pollIntervalMs = 60_000, now = Date.now } = options
+  const file = createAtomicJsonFile<ReflectionState>(options.filePath, decodeState, () => ({ schema: 1, reports: [], lastWeeklyRunAt: null }))
+  const viewerScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: 'web:default' }
+  let lifecycle = new AbortController()
+  let timer: ReturnType<typeof setInterval> | undefined
+  let scheduledRun: Promise<ButlerReflectionReport | null> | undefined
+
+  function runSignal(signal?: AbortSignal): AbortSignal {
+    return signal ? AbortSignal.any([lifecycle.signal, signal]) : lifecycle.signal
+  }
+
+  async function generate(kind: ButlerReflectionReport['kind'], input: ReflectionOptions, scheduled: boolean, signal: AbortSignal) {
+    const ensureCurrent = () => {
+      signal.throwIfAborted()
+      input.ensureCurrent?.()
+    }
+    const at = input.now ?? now()
+    if (!isTimestamp(at)) throw new TypeError('Invalid reflection timestamp')
+    const settings = getSettings()
+    if (scheduled && (!settings.enabled || signal.aborted)) return null
+    ensureCurrent()
+    const hours = getQuietHours()
+    const date = localDate(at, hours)
+    if (scheduled && (date.getUTCDay() !== settings.dayOfWeek || date.getUTCHours() !== settings.hour)) return null
+
+    const state = await file.load()
+    if (scheduled && state.lastWeeklyRunAt !== null && isoWeekStart(localDate(state.lastWeeklyRunAt, hours)) >= isoWeekStart(date)) return null
+    ensureCurrent()
+    // The Owner viewer includes both trust domains for this agent.
+    const [entries, records] = await Promise.all([
+      longTerm.listEntries({ viewerScope, statuses: ['active'], limit: memorySampleLimit, now: at }),
+      commitments.list({ agentId, limit: executionSampleLimit }),
+    ])
+    const tasks = getCrossDeviceOrchestrator?.()?.listTasks({ ownerUserId, limit: executionSampleLimit }) ?? []
+    const { metrics: memory, suggestions } = analyzeMemoryHealth(entries.slice(0, memorySampleLimit).filter(entry => entry.scope.agentId === agentId), at)
+    const execution = executionHealth(at, records.filter(item => item.agentId === agentId), tasks.filter(item => item.ownerUserId === ownerUserId))
+    let summary = summarize(memory, execution, suggestions.length)
+    ensureCurrent()
+    try {
+      const output = await generateButlerText({ provider: modelProvider, resolveModel, prompt: reflectionPrompt, signal,
+        data: { memory, execution, pendingSuggestions: suggestions.length } })
+      const cleaned = output && cleanButlerText(output, 1100, allowsText)
+      const bullets = cleaned ? cleaned.split('\n').map(line => line.trim()).filter(Boolean) : []
+      if (bullets.length >= 3 && bullets.length <= 5 && bullets.every(line => line.startsWith('- '))) summary = bullets.join('\n')
+    } catch {
+      signal.throwIfAborted()
+    }
+
+    const deliverySettings = getSettings()
+    const deliver = input.deliver ?? (kind === 'weekly' && deliverySettings.deliverReport)
+    const report: ButlerReflectionReport = { id: `reflection-${randomUUID()}`, generatedAt: at, kind, summary, delivered: false,
+      suppressedByQuietHours: deliver && !input.force && deliverySettings.respectQuietHours &&
+        isWithinOwnerQuietHours(input.now ?? now(), getQuietHours()),
+      memoryHealth: memory, executionHealth: execution, suggestions }
+    const next: ReflectionState = { ...state, reports: [report, ...state.reports].slice(0, REFLECTION_REPORT_LIMIT),
+      lastWeeklyRunAt: kind === 'weekly' ? Math.max(at, state.lastWeeklyRunAt ?? 0) : state.lastWeeklyRunAt }
+    await file.replace(next, ensureCurrent)
+    if (!deliver || report.suppressedByQuietHours || signal.aborted || !deliverReflection ||
+        (scheduled && !getSettings().enabled)) return report
+    ensureCurrent()
+    const delivered = await deliverReflection(report, signal).catch(() => false)
+    if (!delivered) return report
+    const deliveredReport = { ...report, delivered: true }
+    await file.replace({ ...next, reports: [deliveredReport, ...next.reports.slice(1)] })
+    return deliveredReport
+  }
+
+  async function redactSuggestion(suggestion: ReflectionSuggestion, at: number, ensureCurrent: () => void): Promise<string | undefined> {
+    if (!longTerm.redactEntry) return 'redaction_unavailable'
+    const ids = [...new Set(suggestion.memoryIds ?? [])]
+    const keepId = suggestion.keepMemoryId
+    const merge = suggestion.kind === 'merge_duplicate'
+    const keep = merge && keepId ? await longTerm.getEntry(keepId) : null
+    if (!ids.length || (merge && (!keep || !keepId || !ids.includes(keepId) || ids.length < 2 ||
+        keep.scope.agentId !== agentId || !isActiveMemory(keep, at)))) return 'memory_changed'
+    if (keep && isEntryRedactedByRules(keep, await longTerm.getRedactions(agentId))) return 'memory_changed'
+
+    const candidates: LongTermMemoryEntry[] = []
+    for (const id of ids) {
+      if (id === keepId) continue
+      const entry = await longTerm.getEntry(id)
+      if (!entry || entry.status === 'redacted') continue
+      if (entry.scope.agentId !== agentId || !isActiveMemory(entry, at) ||
+        (keep ? !areDuplicateMemories(keep, entry) : !isStaleLowConfidenceMemory(entry, at))) return 'memory_changed'
+      candidates.push(entry)
+    }
+    for (const entry of candidates) {
+      if (keep) {
+        const current = await longTerm.getEntry(keep.id)
+        if (current?.version !== keep.version || !isActiveMemory(current, at)) return 'memory_changed'
+      }
+      ensureCurrent()
+      if (!await longTerm.redactEntry(entry.id, { agentId, now: at, expectedVersion: entry.version })) return 'memory_changed'
+    }
+    return undefined
+  }
+
+  async function embedSuggestion(suggestion: ReflectionSuggestion, at: number, signal: AbortSignal, ensureCurrent: () => void): Promise<string | undefined> {
+    if (!embeddingPort?.configured || !longTerm.addEntryEmbedding) return 'embedding_unavailable'
+    const ids = [...new Set(suggestion.memoryIds ?? [])].slice(0, REFLECTION_EMBEDDING_LIMIT)
+    const [entries, rules] = await Promise.all([Promise.all(ids.map(id => longTerm.getEntry(id))), longTerm.getRedactions(agentId)])
+    const missing = entries.filter((entry): entry is LongTermMemoryEntry => Boolean(entry && entry.scope.agentId === agentId &&
+      isActiveMemory(entry, at) && !entry.embedding?.length && !isEntryRedactedByRules(entry, rules)))
+    if (!missing.length) return undefined
+    if (missing.some(entry => allowsText?.(entry.content) === false)) return 'embedding_unavailable'
+    ensureCurrent()
+    const embedSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)])
+    embedSignal.throwIfAborted()
+    let vectors: readonly (UnifiedEmbeddingResult | null)[]
+    try {
+      vectors = embeddingPort.embedBatch
+        ? await embeddingPort.embedBatch(missing.map(entry => entry.content), { signal: embedSignal })
+        : await Promise.all(missing.map(entry => embeddingPort.embed(entry.content, { signal: embedSignal })))
+    } catch {
+      ensureCurrent()
+      return 'embedding_unavailable'
+    }
+    if (embedSignal.aborted || vectors.length !== missing.length || vectors.some(result => !result?.vector.length ||
+        !result.vector.every(Number.isFinite) || !result.model.trim() || allowsText?.(result.model) === false)) return 'embedding_unavailable'
+    for (const [index, entry] of missing.entries()) {
+      const result = vectors[index]!
+      ensureCurrent()
+      if (!await longTerm.addEntryEmbedding(entry.id, { agentId, now: at, expectedVersion: entry.version,
+        embedding: result.vector, embeddingModel: result.model })) return 'memory_changed'
+    }
+    return undefined
+  }
+
+  function tick(input: Parameters<ButlerReflectionServicePort['tick']>[0] = {}): Promise<ButlerReflectionReport | null> {
+    if (!getSettings().enabled || input.signal?.aborted || lifecycle.signal.aborted) return Promise.resolve(null)
+    const signal = runSignal(input.signal)
+    return file.serialize(() => generate('weekly', input, true, signal))
+  }
+
+  return {
+    async listReports(limit = REFLECTION_REPORT_LIMIT) {
+      if (!Number.isSafeInteger(limit) || limit < 1) throw new TypeError('Invalid reflection limit')
+      return (await file.load()).reports.slice(0, limit)
+    },
+    async runReflection(kind, input = {}) {
+      if (kind !== 'weekly' && kind !== 'manual') throw new TypeError('Invalid reflection kind')
+      const signal = runSignal(input.signal)
+      const report = await file.serialize(() => generate(kind, input, false, signal))
+      if (!report) throw new Error('Reflection generation failed')
+      return report
+    },
+    resolveSuggestion(reportId, suggestionId, action, input) {
+      const signal = runSignal(input?.signal)
+      const ensureCurrent = () => {
+        signal.throwIfAborted()
+        input?.ensureCurrent?.()
+      }
+      return file.serialize(async (): Promise<Resolution> => {
+        const at = input?.now ?? now()
+        if (!isTimestamp(at) || (action !== 'apply' && action !== 'dismiss')) throw new TypeError('Invalid reflection resolution')
+        const state = await file.load()
+        ensureCurrent()
+        const report = state.reports.find(item => item.id === reportId)
+        const suggestion = report?.suggestions.find(item => item.id === suggestionId)
+        if (!report || !suggestion) return { ok: false, detail: 'not_found' }
+        const status = action === 'apply' ? 'applied' : 'dismissed'
+        if (suggestion.status === status) return { ok: true, report }
+        if (suggestion.status !== 'pending') return { ok: false, report, detail: 'already_resolved' }
+        if (action === 'apply') {
+          let detail: string | undefined
+          if (suggestion.kind === 'merge_duplicate' || suggestion.kind === 'archive_stale') {
+            detail = await redactSuggestion(suggestion, at, ensureCurrent)
+          } else if (suggestion.kind === 'embed_missing') {
+            detail = await embedSuggestion(suggestion, at, signal, ensureCurrent)
+          }
+          if (detail) return { ok: false, report, detail }
+        }
+        const updated: ButlerReflectionReport = { ...report, suggestions: report.suggestions.map(item => item.id === suggestionId
+          ? { ...item, status, resolvedAt: at } : item) }
+        await file.replace({ ...state, reports: state.reports.map(item => item.id === reportId ? updated : item) },
+          action === 'dismiss' ? ensureCurrent : undefined)
+        return { ok: true, report: updated }
+      })
+    },
+    tick,
+    start() {
+      if (timer !== undefined) return
+      if (lifecycle.signal.aborted) lifecycle = new AbortController()
+      timer = setInterval(() => {
+        if (scheduledRun) return
+        scheduledRun = tick().catch(() => null).finally(() => { scheduledRun = undefined })
+      }, pollIntervalMs)
+      timer.unref()
+    },
+    stop() {
+      if (timer !== undefined) clearInterval(timer)
+      timer = undefined
+      lifecycle.abort()
+    },
+    async waitForIdle() {
+      await scheduledRun
+      await file.serialize(async () => {})
+    },
+  }
+}

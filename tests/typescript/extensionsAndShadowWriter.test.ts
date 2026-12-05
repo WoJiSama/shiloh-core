@@ -99,11 +99,12 @@ test('scope limits and explicit disables take precedence over opt-ins', () => {
   assert.deepEqual(result.tools.map(tool => tool.name), ['visible_tool'])
 })
 
-test('QQ catalog scopes all six packs by platform, trust domain and opt-in', () => {
+test('QQ catalog scopes all seven packs by platform, trust domain and opt-in', () => {
   const registry = createCapabilityExtensionRegistry()
   const bindings = Object.fromEntries(QQ_VERTICAL_MANIFESTS.map(item => [item.id, [kernelTool(item.id, item.defaultRiskTier)]]))
   const ids = mountQqVerticalExtensions(registry, bindings)
-  assert.deepEqual(ids, ['qq-dice', 'qq-games', 'qq-media-relay', 'qq-torrent-magnet', 'qq-group-admin', 'qq-social-qzone'])
+  assert.deepEqual(ids, ['qq-dice', 'qq-games', 'qq-media-relay', 'qq-torrent-magnet', 'qq-group-admin', 'qq-group-governance', 'qq-social-qzone'])
+  assert.equal(registry.get('qq-group-governance')?.manifest.defaultRiskTier, 'L1_SAFE_WRITE')
 
   const allEnabled = { enabledExtensions: ids }
   for (const platform of ['web', 'device', 'dingtalk']) {
@@ -116,10 +117,11 @@ test('QQ catalog scopes all six packs by platform, trust domain and opt-in', () 
   const groupResult = registry.resolveTools(qqPublic)
   assert.deepEqual(groupResult.activeExtensionIds, ['qq-dice', 'qq-games', 'qq-media-relay'])
   assert.deepEqual(groupResult.tools.map(tool => tool.name), groupResult.activeExtensionIds)
-  assert.deepEqual(groupResult.skippedExtensions.map(item => item.id), ['qq-group-admin', 'qq-social-qzone', 'qq-torrent-magnet'])
+  assert.deepEqual(groupResult.skippedExtensions.map(item => item.id), ['qq-group-admin', 'qq-group-governance', 'qq-social-qzone', 'qq-torrent-magnet'])
   assert.ok(groupResult.skippedExtensions.every(item => item.reason === 'opt_in_required'))
 
-  const optedIn = registry.resolveTools({ ...qqPublic, policy: { enabledExtensions: ['qq-group-admin', 'qq-social-qzone'] } })
+  const optedIn = registry.resolveTools({ ...qqPublic, policy: { enabledExtensions: ['qq-group-admin', 'qq-group-governance', 'qq-social-qzone'] } })
+  assert.ok(optedIn.activeExtensionIds.includes('qq-group-governance'))
   assert.deepEqual(optedIn.tools.filter(tool => tool.riskTier === 'L2_CONFIRM_REQUIRED').map(tool => tool.name), [
     'qq-group-admin', 'qq-social-qzone',
   ])
