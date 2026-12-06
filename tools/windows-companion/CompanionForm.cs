@@ -57,6 +57,7 @@ internal sealed class CompanionForm : Form
     private FileSystemWatcher? sessionWatcher;
     private Session? session;
     private bool hotkeyRegistered;
+    private string activeHotkey = "Alt+Space";
     private bool pinned;
     private bool dragging;
     private bool showingLoading;
@@ -130,6 +131,7 @@ internal sealed class CompanionForm : Form
             hotkey = "Ctrl+Alt+Space";
             hotkeyRegistered = RegisterHotKey(Handle, HotkeyId, ModControl | ModAlt | ModNoRepeat, VkSpace);
         }
+        activeHotkey = hotkeyRegistered ? hotkey : "点击托盘图标";
         summonItem.Text = $"呼出 Shiloh 悬浮窗 ({(hotkeyRegistered ? hotkey : "热键不可用")})";
     }
 
@@ -178,6 +180,7 @@ internal sealed class CompanionForm : Form
         sessionTimer.Start();
         RefreshSession();
         if (show) ShowOverlay();
+        else tray.ShowBalloonTip(3000, "Shiloh 桌面伴侣已就绪", hotkeyRegistered ? $"按 {activeHotkey} 或点击托盘图标呼出悬浮窗" : "点击系统托盘图标呼出悬浮窗", ToolTipIcon.Info);
         _ = InitializeWebViewAsync();
     }
 

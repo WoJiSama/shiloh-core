@@ -130,7 +130,7 @@ async function startCompanion(logLine) {
     if (name.toUpperCase() === config.tokenEnv?.toUpperCase()) delete env[name]
   }
   const companion = spawn(exe, ['--state-dir', stateDir, '--session-file', config.companionSessionFile], {
-    cwd: path.dirname(exe), detached: true, windowsHide: true, stdio: 'ignore', env,
+    cwd: path.dirname(exe), detached: true, windowsHide: false, stdio: 'ignore', env,
   })
   companion.once('error', error => logLine(\`Could not start Shiloh companion (\${error.code ?? 'unknown'})\`))
   const pid = companion.pid

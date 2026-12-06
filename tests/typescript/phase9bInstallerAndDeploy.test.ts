@@ -71,7 +71,7 @@ test('Windows installer wires the generated supervisor and stop command', async 
   const supervisor = await readFile(paths.supervisorPath, 'utf8')
   assert.match(supervisor, /config\.companionPort > 0[\s\S]*?'--companion-session-file', config\.companionSessionFile/u)
   assert.match(supervisor, /spawn\(exe, \['--state-dir', stateDir, '--session-file', config\.companionSessionFile\]/u)
-  assert.match(supervisor, /detached: true, windowsHide: true/u)
+  assert.match(supervisor, /detached: true, windowsHide: false/u)
   assert.match(supervisor, /'companion\.pid'/u)
   assert.match(await readFile(paths.stopPath, 'utf8'), /start-pc-node\.mjs" --stop/u)
   const stopped = run(paths.supervisorPath, ['--stop'])
