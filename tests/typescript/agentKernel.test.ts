@@ -456,6 +456,81 @@ test('keeps owner and redacted memories out of a public prompt', async context =
   assert.doesNotMatch(prompts[2] ?? '', /owner-secret|redacted-note/u)
 })
 
+test('passive recall skips acknowledgements and expands short follow-ups from the prior user topic', async context => {
+  const prompts: string[] = []
+  const embedded: string[] = []
+  const { kernel, storage } = setupKernel(context, {
+    async *streamCompletion(request) {
+      prompts.push(request.messages[0]?.content ?? '')
+      yield { type: 'text_delta', delta: 'I can help.' }
+    },
+  }, {
+    workingHistoryLimit: 10,
+    embeddingPort: {
+      configured: true,
+      async embed(text) {
+        embedded.push(text)
+        return { vector: [1, 0], model: 'test-embedding' }
+      },
+    },
+  })
+  const search = context.mock.method(storage.longTerm, 'hybridSearch')
+  const scopeKey = serializeUnifiedScopeKey(ownerScope)
+  for (const [id, content, embedding] of [
+    ['lexical', 'Orchard irrigation schedule', undefined],
+    ['semantic', 'Pear trees need a bit more water', [1, 0]],
+    ['noise', 'Garage parking permit', [0.4, 0.9165]],
+  ] as const) {
+    await storage.longTerm.upsertEntry({
+      id, scope: ownerScope, content, kind: 'knowledge', epistemic: 'reported', now: 1_000,
+      provenance: { sourceScopeKey: scopeKey, occurredAt: 1_000 },
+      ...(embedding ? { embedding, embeddingModel: 'test-embedding' } : {}),
+    })
+  }
+
+  const topic = `Orchard irrigation plan ${'more detail '.repeat(20)}`
+  assert.equal((await kernel.runTurn(turn({ text: topic }))).status, 'completed')
+  for (const text of ['OK!', '好的', '嗯嗯', '收到，谢谢！', '哈哈哈', '了解', '明白', '行', '是的', '对', '？', '...']) {
+    assert.equal((await kernel.runTurn(turn({ turnId: `phatic-${text}`, text }))).status, 'completed')
+    assert.doesNotMatch(prompts.at(-1) ?? '', /irrigation schedule|more water/u)
+  }
+  assert.deepEqual(embedded, [topic])
+  assert.equal(search.mock.callCount(), 1)
+
+  const followUp = '然后呢？'
+  assert.equal((await kernel.runTurn(turn({ turnId: 'follow-up', text: followUp }))).status, 'completed')
+  const expanded = `${topic.trim().slice(0, 200)}\n${followUp}`
+  assert.equal(embedded.at(-1), expanded)
+  assert.equal(search.mock.calls.at(-1)?.arguments[0].queryText, expanded)
+  assert.equal(search.mock.calls.at(-1)?.arguments[0].minVectorSimilarity, 0.45)
+  assert.match(prompts.at(-1) ?? '', /Orchard irrigation schedule/u)
+  assert.match(prompts.at(-1) ?? '', /Pear trees need a bit more water/u)
+  assert.doesNotMatch(prompts.at(-1) ?? '', /Garage parking permit/u)
+  assert.equal((await storage.longTerm.getEntry('noise'))?.lastAccessedAt, null)
+
+  await kernel.runTurn(turn({ turnId: 'second-follow-up', text: '为什么？' }))
+  assert.equal(embedded.at(-1), `${topic.trim().slice(0, 200)}\n为什么？`)
+
+  for (const text of ['AI', '谁？']) {
+    await kernel.runTurn(turn({ turnId: `substantive-${text}`, text }))
+    assert.equal(embedded.at(-1), text)
+  }
+})
+
+test('passive recall accepts an explicit threshold and acknowledgement override', async context => {
+  const { kernel, storage } = setupKernel(context, {
+    async *streamCompletion() { yield { type: 'text_delta', delta: 'Done.' } },
+  }, {
+    minMemoryVectorSimilarity: 0.65,
+    skipPhaticRecall: false,
+    embeddingPort: { configured: true, async embed() { return { vector: [1, 0], model: 'test-embedding' } } },
+  })
+  const search = context.mock.method(storage.longTerm, 'hybridSearch')
+  assert.equal((await kernel.runTurn(turn({ text: '收到' }))).status, 'completed')
+  assert.equal(search.mock.calls[0]?.arguments[0].minVectorSimilarity, 0.65)
+  assert.deepEqual(search.mock.calls[0]?.arguments[0].queryEmbedding, [1, 0])
+})
+
 test('passes task-first to the persona pipeline and includes the rolling summary', async context => {
   const prompts: string[] = []
   const taskFirstValues: boolean[] = []

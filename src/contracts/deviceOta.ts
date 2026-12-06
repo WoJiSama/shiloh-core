@@ -2,7 +2,7 @@
  * Phase 6B Device Persistence, Controlled OTA One-Click Updates,
  * and Dual-Role Cross-Device Orchestration contracts.
  */
-import type { DevicePlatformKind } from './deviceGateway.js'
+import type { DeviceGatewayFrame, DevicePlatformKind } from './deviceGateway.js'
 
 export interface NodeReleaseManifest {
   readonly schema: 1
@@ -134,11 +134,9 @@ export interface CrossDeviceTaskSubmitInput {
 
 export interface CrossDeviceOrchestratorPort {
   submitTask(input: CrossDeviceTaskSubmitInput): Promise<CrossDeviceTaskRecord>
-  handleClientPrompt(deviceId: string, input: {
-    readonly requestId: string
-    readonly sessionId?: string
-    readonly prompt: string
-    readonly targetDeviceId?: string
-  }): Promise<{ readonly reply: string; readonly taskId?: string }>
+  handleClientPrompt(
+    deviceId: string,
+    input: Omit<Extract<DeviceGatewayFrame, { readonly type: 'client_prompt' }>, 'type'>,
+  ): Promise<{ readonly reply: string; readonly taskId?: string }>
   listTasks(options?: { readonly ownerUserId?: string; readonly deviceId?: string; readonly limit?: number }): readonly CrossDeviceTaskRecord[]
 }

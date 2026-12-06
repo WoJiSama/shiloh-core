@@ -100,6 +100,15 @@ export function createSqliteWorkingMemoryStore(db: DatabaseSync): WorkingMemoryS
         conditions.push('seq < ?')
         params.push(options.beforeSeq)
       }
+      if (options.afterSeq !== undefined) {
+        conditions.push('seq > ?')
+        params.push(options.afterSeq)
+      }
+      if (options.roles !== undefined) {
+        if (!options.roles.length) return []
+        conditions.push('role IN (' + options.roles.map(() => '?').join(', ') + ')')
+        params.push(...options.roles)
+      }
       if (!options.includeRecalled) conditions.push('recalled_at IS NULL')
       if (options.now !== undefined) {
         conditions.push('(expires_at IS NULL OR expires_at > ?)')
@@ -108,12 +117,13 @@ export function createSqliteWorkingMemoryStore(db: DatabaseSync): WorkingMemoryS
 
       const requestedLimit = options.limit ?? 30
       const limit = Number.isNaN(requestedLimit) ? 30 : Math.max(1, Math.min(500, Math.trunc(requestedLimit)))
+      const ascending = options.afterSeq !== undefined && options.beforeSeq === undefined
       const rows = db.prepare(`
         ${selectMessages}
         WHERE ${conditions.join(' AND ')}
-        ORDER BY seq DESC LIMIT ?
+        ORDER BY seq ${ascending ? 'ASC' : 'DESC'} LIMIT ?
       `).all(...params, limit) as WorkingMessageRow[]
-      return rows.reverse().map(toMessageRecord)
+      return (ascending ? rows : rows.reverse()).map(toMessageRecord)
     },
 
     async getSession(scope) {

@@ -1,4 +1,4 @@
-import type { DeviceGatewayFrame, DeviceNodeGateway, DeviceTransportConnection } from '../../../contracts/deviceGateway.js'
+import type { DeviceGatewayFrame, DeviceNodeGateway, DevicePlatformKind, DeviceTransportConnection } from '../../../contracts/deviceGateway.js'
 import {
   parseDeviceGatewayFrame, readDeviceFrameIdentifier, readDeviceFrameInteger, validateDeviceId,
 } from '../domain/deviceProtocol.js'
@@ -8,10 +8,30 @@ type SocketLike = {
   close(code?: number, reason?: string): void
   addEventListener(type: string, listener: (event: any) => void): void
 }
+type CompanionState = Extract<DeviceGatewayFrame, { type: 'companion_state' }>
+
+const devicePlatforms = [
+  'linux_server', 'nas', 'windows_pc', 'macos_pc', 'android', 'ios', 'smart_home', 'custom',
+] as const satisfies readonly DevicePlatformKind[]
 
 function decodeFrame(data: unknown): unknown {
   if (typeof data !== 'string') throw new TypeError('Device frames must use WebSocket text messages')
   return JSON.parse(data) as unknown
+}
+
+function readFrameRecord(value: unknown): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid gateway frame object')
+  return value as Record<string, unknown>
+}
+
+function readFrameArray(value: unknown): readonly unknown[] {
+  if (!Array.isArray(value)) throw new TypeError('Invalid gateway frame array')
+  return value
+}
+
+function readFrameText(value: unknown, label: string): string {
+  if (typeof value !== 'string') throw new TypeError(`Invalid ${label}`)
+  return value
 }
 
 function checkFields(fields: Record<string, unknown>, required: readonly string[], optional: readonly string[] = []): void {
@@ -41,10 +61,69 @@ function readOtaRelease(fields: Record<string, unknown>) {
   }
 }
 
+function readTaskStatus(status: unknown): CompanionState['recentTasks'][number]['status'] {
+  if (status !== 'queued' && status !== 'running' && status !== 'awaiting_approval' && status !== 'completed' && status !== 'failed') {
+    throw new TypeError('Invalid device task status')
+  }
+  return status
+}
+
+function readReplyApproval(value: unknown) {
+  const fields = readFrameRecord(value)
+  checkFields(fields, ['id', 'title'], ['summary'])
+  return {
+    id: readDeviceFrameIdentifier(fields.id, 'commitment ID'),
+    title: readFrameText(fields.title, 'approval title'),
+    ...(fields.summary === undefined ? {} : { summary: readFrameText(fields.summary, 'approval summary') }),
+  }
+}
+
+function readCompanionDevice(value: unknown): CompanionState['devices'][number] {
+  const fields = readFrameRecord(value)
+  checkFields(fields, ['deviceId', 'name', 'platform', 'online', 'version', 'capabilitiesCount'])
+  const { online } = fields
+  const platform = devicePlatforms.find(candidate => candidate === fields.platform)
+  if (typeof online !== 'boolean' || platform === undefined) throw new TypeError('Invalid companion device')
+  return {
+    deviceId: validateDeviceId(fields.deviceId),
+    name: readFrameText(fields.name, 'device name'),
+    platform,
+    online,
+    version: readFrameText(fields.version, 'device version'),
+    capabilitiesCount: readDeviceFrameInteger(fields.capabilitiesCount, 'device capability count'),
+  }
+}
+
+function readCompanionApproval(value: unknown): CompanionState['pendingApprovals'][number] {
+  const fields = readFrameRecord(value)
+  checkFields(fields, ['id', 'title', 'riskTier', 'createdAt'])
+  const { riskTier } = fields
+  if (riskTier !== 'L0_READ' && riskTier !== 'L1_SAFE_WRITE' && riskTier !== 'L2_CONFIRM_REQUIRED') {
+    throw new TypeError('Invalid approval risk tier')
+  }
+  return {
+    id: readDeviceFrameIdentifier(fields.id, 'commitment ID'),
+    title: readFrameText(fields.title, 'approval title'),
+    riskTier,
+    createdAt: readDeviceFrameInteger(fields.createdAt, 'approval creation timestamp'),
+  }
+}
+
+function readCompanionTask(value: unknown): CompanionState['recentTasks'][number] {
+  const fields = readFrameRecord(value)
+  checkFields(fields, ['taskId', 'title', 'targetDeviceId', 'status', 'updatedAt'], ['summary'])
+  return {
+    taskId: readDeviceFrameIdentifier(fields.taskId, 'task ID'),
+    title: readFrameText(fields.title, 'task title'),
+    targetDeviceId: validateDeviceId(fields.targetDeviceId),
+    status: readTaskStatus(fields.status),
+    ...(fields.summary === undefined ? {} : { summary: readFrameText(fields.summary, 'task summary') }),
+    updatedAt: readDeviceFrameInteger(fields.updatedAt, 'task timestamp'),
+  }
+}
+
 function parseGatewayFrame(data: unknown): DeviceGatewayFrame {
-  const parsed = decodeFrame(data)
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new TypeError('Invalid gateway frame')
-  const fields = parsed as Record<string, unknown>
+  const fields = readFrameRecord(decodeFrame(data))
   switch (fields.type) {
     case 'heartbeat_ping':
     case 'heartbeat_pong':
@@ -86,6 +165,33 @@ function parseGatewayFrame(data: unknown): DeviceGatewayFrame {
         timeoutMs,
       }
     }
+    case 'client_reply': {
+      checkFields(fields, ['type', 'requestId', 'status', 'reply', 'ts'], ['personaName', 'taskId', 'pendingApprovals'])
+      const { status, personaName, taskId, pendingApprovals } = fields
+      if (status !== 'completed' && status !== 'awaiting_approval' && status !== 'failed') throw new TypeError('Invalid client reply status')
+      return {
+        type: fields.type,
+        requestId: readDeviceFrameIdentifier(fields.requestId, 'device request ID'),
+        status,
+        reply: readFrameText(fields.reply, 'client reply'),
+        ...(personaName === undefined ? {} : { personaName: readFrameText(personaName, 'persona name') }),
+        ...(taskId === undefined ? {} : { taskId: readDeviceFrameIdentifier(taskId, 'task ID') }),
+        ...(pendingApprovals === undefined ? {} : { pendingApprovals: readFrameArray(pendingApprovals).map(readReplyApproval) }),
+        ts: readDeviceFrameInteger(fields.ts, 'client reply timestamp'),
+      }
+    }
+    case 'companion_state': {
+      checkFields(fields, ['type', 'personaName', 'devices', 'pendingApprovals', 'recentTasks', 'ts'], ['requestId'])
+      return {
+        type: fields.type,
+        ...(fields.requestId === undefined ? {} : { requestId: readDeviceFrameIdentifier(fields.requestId, 'device request ID') }),
+        personaName: readFrameText(fields.personaName, 'persona name'),
+        devices: readFrameArray(fields.devices).map(readCompanionDevice),
+        pendingApprovals: readFrameArray(fields.pendingApprovals).map(readCompanionApproval),
+        recentTasks: readFrameArray(fields.recentTasks).map(readCompanionTask),
+        ts: readDeviceFrameInteger(fields.ts, 'companion state timestamp'),
+      }
+    }
     case 'ui_notify': {
       checkFields(fields, ['type', 'notificationId', 'title', 'message', 'severity'], ['mood', 'ttlMs'])
       const { notificationId, title, message, severity, mood, ttlMs } = fields
@@ -109,15 +215,11 @@ function parseGatewayFrame(data: unknown): DeviceGatewayFrame {
     case 'task_progress': {
       checkFields(fields, ['type', 'taskId', 'status', 'summary', 'updatedAt'], ['targetDeviceId', 'sourceDeviceId'])
       const { taskId, status, summary, targetDeviceId, sourceDeviceId, updatedAt } = fields
-      if (typeof summary !== 'string' || status !== 'queued' && status !== 'running' &&
-          status !== 'awaiting_approval' && status !== 'completed' && status !== 'failed') {
-        throw new TypeError('Invalid device task progress')
-      }
       return {
         type: fields.type,
         taskId: readDeviceFrameIdentifier(taskId, 'task ID'),
-        status,
-        summary,
+        status: readTaskStatus(status),
+        summary: readFrameText(summary, 'device task summary'),
         ...(targetDeviceId === undefined ? {} : { targetDeviceId: validateDeviceId(targetDeviceId) }),
         ...(sourceDeviceId === undefined ? {} : { sourceDeviceId: validateDeviceId(sourceDeviceId) }),
         updatedAt: readDeviceFrameInteger(updatedAt, 'task timestamp'),

@@ -11,12 +11,14 @@ import { evaluateExtensionAvailability, filterExtensionTools, validateExtensionM
 const TOOL_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u
 
 function captureTool(tool: KernelToolDefinition): KernelToolDefinition {
-  const { name, description, parameters, riskTier, deviceTool, deviceId, timeoutMs } = tool
+  const { name, description, parameters, riskTier, deviceTool, deviceId, readOnly, reversible, timeoutMs } = tool
   if (typeof name !== 'string' || !TOOL_NAME_PATTERN.test(name)) throw new Error('Invalid extension tool name')
   return Object.freeze({
     name, description, parameters, riskTier,
     ...(deviceTool === undefined ? {} : { deviceTool }),
     ...(deviceId === undefined ? {} : { deviceId }),
+    ...(readOnly === undefined ? {} : { readOnly }),
+    ...(reversible === undefined ? {} : { reversible }),
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
     execute: tool.execute.bind(tool),
   })
@@ -92,16 +94,24 @@ export function adaptLegacyAgentToolsToExtension(options: {
   tools: readonly AgentTool[]
   buildLegacyContext: (kernelCtx: KernelToolContext) => AgentToolContext
   riskTierOverrides?: Readonly<Record<string, ActionRiskTier>>
+  readOnlyOverrides?: Readonly<Record<string, boolean>>
+  reversibleOverrides?: Readonly<Record<string, boolean>>
 }): CapabilityExtension {
-  const { manifest, buildLegacyContext, riskTierOverrides } = options
+  const { manifest, buildLegacyContext, riskTierOverrides, readOnlyOverrides, reversibleOverrides } = options
   const tools = options.tools.map((tool): KernelToolDefinition => {
     const { name, description, timeoutMs } = tool
     const execute = tool.execute.bind(tool)
     const override = riskTierOverrides && Object.hasOwn(riskTierOverrides, name) ? riskTierOverrides[name] : undefined
+    const riskTier = override ?? manifest.defaultRiskTier
+    const readOnlyOverride = readOnlyOverrides && Object.hasOwn(readOnlyOverrides, name) ? readOnlyOverrides[name] : undefined
+    const readOnly = tool.effect === 'read' || (riskTier === 'L0_READ' && readOnlyOverride !== false) ? true : readOnlyOverride
+    const reversible = reversibleOverrides && Object.hasOwn(reversibleOverrides, name) ? reversibleOverrides[name] : undefined
     return {
       name, description,
       parameters: tool.inputSchema ?? tool.parameters,
-      riskTier: override ?? manifest.defaultRiskTier,
+      riskTier,
+      ...(readOnly === undefined ? {} : { readOnly }),
+      ...(reversible === undefined ? {} : { reversible }),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
       async execute(input, context) {
         return execute(input, buildLegacyContext(context))

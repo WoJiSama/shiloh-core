@@ -89,7 +89,7 @@ export function createStandalonePhase9ConsoleServices(ports: StandalonePhase9Con
     async 'jarvis.goals.status'({ params, body }, context) {
       if (!goalTracker) throw new AgentConsoleError('unavailable')
       const id = readId(params.id)
-      const status = choice(jsonObject(body, ['status']).status, ['active', 'paused', 'cancelled'])
+      const status = choice(jsonObject(body, ['status']).status, ['active', 'paused', 'completed', 'cancelled'])
       context.ensureCurrent()
       try {
         const goal = await goalTracker.setGoalStatus(id, status, { now: now(), ensureCurrent: () => context.ensureCurrent() })

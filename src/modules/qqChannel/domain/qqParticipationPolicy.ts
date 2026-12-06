@@ -107,7 +107,9 @@ export function evaluateQqParticipation(input: {
 
   const cooldownMs = groupPolicy.cooldownMs ?? settings.groupCooldownMs
   if (input.lastGroupReplyAt !== undefined && input.now - input.lastGroupReplyAt < cooldownMs) return skip('group_cooldown')
-  if (message.length < 6 || !/[?？]|怎么|为什么|帮我|推荐|查一下|请问/u.test(message)) return skip('group_ambient_not_relevant')
+  const hasHelpCue = /报错|出错|崩溃|怎么弄|如何解决|有人知道|谁知道|求推荐|教程|攻略|https?:\/\//iu.test(message)
+  const hasQuestionCue = message.length >= 6 && /[?？]|怎么|为什么|帮我|推荐|查一下|请问/u.test(message)
+  if (!hasHelpCue && !hasQuestionCue) return skip('group_ambient_not_relevant')
 
   return { participate: true, directlyAddressed: false, reason: 'group_ambient_relevant', trustDomain }
 }

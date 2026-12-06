@@ -8,6 +8,7 @@ import type { DeviceNodeGateway } from '../../../contracts/deviceGateway.js'
 import type { CrossDeviceOrchestratorPort } from '../../../contracts/deviceOta.js'
 import type { UnifiedStoragePort } from '../../../contracts/unifiedStorage.js'
 import { isSleeping, isValidRhythmWindow } from '../../simulation/domain/rhythm.js'
+import { createAtomicJsonFile } from '../../storage/infrastructure/atomicJsonFile.js'
 
 interface QuietHours {
   readonly enabled: boolean
@@ -18,6 +19,7 @@ interface QuietHours {
 
 export interface ButlerBriefingServiceOptions {
   readonly storage: UnifiedStoragePort
+  readonly stateFilePath?: string
   readonly agentId: string
   readonly ownerUserId: string
   readonly deviceGateway: DeviceNodeGateway
@@ -32,6 +34,32 @@ export interface ButlerBriefingServiceOptions {
 
 type GenerateOptions = NonNullable<Parameters<ButlerBriefingServicePort['generateBriefing']>[1]>
 type TickOptions = NonNullable<Parameters<ButlerBriefingServicePort['tick']>[0]>
+
+interface BriefingState {
+  readonly schema: 1
+  readonly lastMorningDay: string | null
+  readonly lastEveningDay: string | null
+  readonly lastReport: ButlerBriefingReport | null
+}
+
+function emptyState(): BriefingState {
+  return { schema: 1, lastMorningDay: null, lastEveningDay: null, lastReport: null }
+}
+
+function decodeState(input: unknown): BriefingState {
+  if (!input || typeof input !== 'object') throw new TypeError('Invalid briefing state')
+  const { schema, lastMorningDay, lastEveningDay, lastReport } = input as BriefingState
+  const validDay = (day: unknown) => day === null || (typeof day === 'string' && /^\d{4,6}-\d{2}-\d{2}$/u.test(day))
+  if (schema !== 1 || !validDay(lastMorningDay) || !validDay(lastEveningDay)) throw new TypeError('Invalid briefing state')
+  if (lastReport !== null && (!lastReport || (lastReport.kind !== 'morning' && lastReport.kind !== 'evening' && lastReport.kind !== 'manual') ||
+      !Number.isSafeInteger(lastReport.generatedAt) || typeof lastReport.title !== 'string' || typeof lastReport.content !== 'string' ||
+      typeof lastReport.delivered !== 'boolean' || typeof lastReport.suppressedByQuietHours !== 'boolean' || !lastReport.stats ||
+      !['upcomingCommitments', 'pendingApprovals', 'onlineDevices', 'offlineDevices', 'recentTasks'].every(key => {
+        const count = lastReport.stats[key as keyof ButlerBriefingReport['stats']]
+        return Number.isSafeInteger(count) && count >= 0
+      }))) throw new TypeError('Invalid saved briefing report')
+  return { schema, lastMorningDay, lastEveningDay, lastReport }
+}
 
 const HOUR_MS = 3_600_000
 const TITLES: Record<ButlerBriefingKind, string> = {
@@ -55,20 +83,37 @@ function itemTitles(items: readonly { readonly title: string }[]): string {
 
 export function createButlerBriefingService(options: ButlerBriefingServiceOptions): ButlerBriefingServicePort {
   const {
-    storage: { commitments }, agentId, ownerUserId, deviceGateway, getCrossDeviceOrchestrator,
+    storage: { commitments }, stateFilePath, agentId, ownerUserId, deviceGateway, getCrossDeviceOrchestrator,
     getSettings, getQuietHours, deliverBriefing, listRecentGoalFindings, pollIntervalMs = 60_000, now = Date.now,
   } = options
-  const scheduledDays = { morning: new Set<string>(), evening: new Set<string>() }
-  let lastReport: ButlerBriefingReport | null = null
+  const file = stateFilePath === undefined ? undefined : createAtomicJsonFile(stateFilePath, decodeState, emptyState)
+  let localState = emptyState()
+  let pendingUpdate = Promise.resolve()
   let timer: ReturnType<typeof setInterval> | undefined
+  let scheduledRun: Promise<ButlerBriefingReport | null> | undefined
+
+  function withState<Result>(update: (state: BriefingState) => Promise<Result>): Promise<Result> {
+    if (file) return file.serialize(async () => update(await file.load()))
+    const result = pendingUpdate.then(() => update(localState))
+    pendingUpdate = result.then(() => undefined, () => undefined)
+    return result
+  }
+
+  async function saveState(state: BriefingState): Promise<void> {
+    if (file) await file.replace(state)
+    else localState = state
+  }
 
   async function generateReport(
+    state: BriefingState,
     kind: ButlerBriefingKind,
     at: number,
     settings: ButlerBriefingSettings,
     quietHours: QuietHours,
     { deliver = true, force, signal }: GenerateOptions = {},
+    scheduledDay?: string,
   ): Promise<ButlerBriefingReport> {
+    if (!Number.isSafeInteger(at) || !Object.hasOwn(TITLES, kind)) throw new TypeError('Invalid briefing request')
     const records = await commitments.list({ agentId, statuses: ['pending', 'awaiting_approval', 'unknown'], limit: 100 })
     const upcoming = records.filter(item => item.status === 'pending' && item.scheduleAt >= at && item.scheduleAt <= at + 24 * HOUR_MS)
     const approvals = records.filter(item => item.status === 'awaiting_approval')
@@ -96,13 +141,16 @@ export function createButlerBriefingService(options: ButlerBriefingServiceOption
       bullets.push(`- 近期跨设备任务 ${tasks.length} 项${itemTitles(tasks)}。`)
     }
     const findings = await listRecentGoalFindings?.().catch(() => []) ?? []
-    const latestFinding = findings.filter(item => item.ranAt >= at - 24 * HOUR_MS && item.ranAt <= at && item.summary.trim())
-      .sort((a, b) => b.ranAt - a.ranAt)[0]
-    if (latestFinding) {
-      const title = latestFinding.title.trim().replace(/\s+/gu, ' ').slice(0, 60)
-      const summary = latestFinding.summary.trim().replace(/\s+/gu, ' ').slice(0, 180)
-      bullets.push(`- 目标进展「${title}」：${summary}`)
+    const goalBullets = new Set<string>()
+    const recent = findings.filter(item => item.ranAt >= at - 24 * HOUR_MS && item.ranAt <= at && item.summary.trim())
+      .sort((a, b) => b.ranAt - a.ranAt)
+    for (const finding of recent) {
+      const title = finding.title.trim().replace(/\s+/gu, ' ').slice(0, 60)
+      const summary = finding.summary.trim().replace(/\s+/gu, ' ').slice(0, 180)
+      goalBullets.add(`- 目标进展「${title}」：${summary}`)
+      if (goalBullets.size === 3) break
     }
+    bullets.push(...goalBullets)
 
     const title = TITLES[kind]
     const suppressedByQuietHours = deliver && !force && settings.respectQuietHours && quietHours.enabled
@@ -123,16 +171,22 @@ export function createButlerBriefingService(options: ButlerBriefingServiceOption
       },
     }
 
-    let delivered = false
-    if (deliver && !suppressedByQuietHours && deliverBriefing && !signal?.aborted) {
-      try {
-        delivered = await deliverBriefing(report, signal)
-      } catch {
-        // Keep the report available if delivery fails.
-      }
+    const next: BriefingState = { ...state, lastReport: report,
+      ...(scheduledDay && kind === 'morning' ? { lastMorningDay: scheduledDay } : {}),
+      ...(scheduledDay && kind === 'evening' ? { lastEveningDay: scheduledDay } : {}) }
+    // Persist the scheduled slot before attempting delivery, including in quiet hours.
+    await saveState(next)
+    if (!deliver || suppressedByQuietHours || !deliverBriefing || signal?.aborted) return report
+    let delivered: boolean
+    try {
+      delivered = await deliverBriefing(report, signal)
+    } catch {
+      return report
     }
-    lastReport = delivered ? { ...report, delivered } : report
-    return lastReport
+    if (!delivered) return report
+    const deliveredReport = { ...report, delivered: true }
+    await saveState({ ...next, lastReport: deliveredReport })
+    return deliveredReport
   }
 
   async function tick(runOptions?: TickOptions): Promise<ButlerBriefingReport | null> {
@@ -142,34 +196,35 @@ export function createButlerBriefingService(options: ButlerBriefingServiceOption
     const at = runOptions?.now ?? now()
     const quietHours = getQuietHours()
     const { dayKey, hour } = localTime(at, quietHours.timezoneOffsetHours)
-    let kind: 'morning' | 'evening'
-    if (settings.morningEnabled && hour === settings.morningHour && !scheduledDays.morning.has(dayKey)) {
-      kind = 'morning'
-    } else if (settings.eveningEnabled && hour === settings.eveningHour && !scheduledDays.evening.has(dayKey)) {
-      kind = 'evening'
-    } else {
+    const morningDue = settings.morningEnabled && hour === settings.morningHour
+    const eveningDue = settings.eveningEnabled && hour === settings.eveningHour
+    if (!morningDue && !eveningDue) return null
+    return withState(async state => {
+      if (runOptions?.signal?.aborted) return null
+      if (morningDue && (state.lastMorningDay === null || dayKey > state.lastMorningDay)) {
+        return generateReport(state, 'morning', at, settings, quietHours, runOptions, dayKey)
+      }
+      if (eveningDue && (state.lastEveningDay === null || dayKey > state.lastEveningDay)) {
+        return generateReport(state, 'evening', at, settings, quietHours, runOptions, dayKey)
+      }
       return null
-    }
-
-    // Reserve the slot before generating the report, including during quiet hours.
-    scheduledDays[kind].add(dayKey)
-    return generateReport(kind, at, settings, quietHours, runOptions)
+    })
   }
 
   return {
     generateBriefing(kind, runOptions) {
-      return generateReport(kind, runOptions?.now ?? now(), getSettings(), getQuietHours(), runOptions)
+      const at = runOptions?.now ?? now()
+      return withState(state => generateReport(state, kind, at, getSettings(), getQuietHours(), runOptions))
     },
     tick,
     getLastReport() {
-      return lastReport
+      return file ? file.loadSync().lastReport : localState.lastReport
     },
     start() {
       if (timer !== undefined) return
       timer = setInterval(() => {
-        void tick().catch(() => {
-          // A failed report should leave later scheduled briefings available.
-        })
+        if (scheduledRun) return
+        scheduledRun = tick().catch(() => null).finally(() => { scheduledRun = undefined })
       }, pollIntervalMs)
       timer.unref()
     },

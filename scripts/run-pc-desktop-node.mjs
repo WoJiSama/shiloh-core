@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { parseArgs, promisify } from 'node:util'
 
@@ -20,6 +22,8 @@ Options
   --allowed-apps <a1,a2>          Applications allowed for launch
   --allow-screen-capture          Enable desktop screen capture
   --show-ui-notifications         Show Hub ui_notify frames as desktop notifications
+  --companion-port <port>         Enable the loopback companion (0 picks a free port)
+  --companion-session-file <path> Save the companion session (defaults beside --state-file)
   --help                          Show usage
 `
 
@@ -73,7 +77,7 @@ async function main(args) {
   try {
     const options = Object.fromEntries(
       ['url', 'device-id', 'name', 'platform', 'token-env', 'state-file', 'install-root', 'version',
-        'allowed-roots', 'allowed-apps']
+        'allowed-roots', 'allowed-apps', 'companion-port', 'companion-session-file']
         .map(flag => [flag, { type: 'string' }]),
     )
     options['allow-screen-capture'] = { type: 'boolean' }
@@ -90,6 +94,7 @@ async function main(args) {
     'state-file': stateFile = process.env.SHILOH_PC_NODE_STATE_FILE,
     'install-root': installRoot, version, reconnect = false,
     'show-ui-notifications': showUiNotifications = false,
+    'companion-port': companionPortArg, 'companion-session-file': sessionFileArg,
   } = values
   if (!url || !deviceId || !name?.trim()) return fail('Provide --url and --device-id.')
   if (tokenEnv !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(tokenEnv)) {
@@ -99,17 +104,32 @@ async function main(args) {
   if (stateFile === '' || installRoot === '' || version === '') {
     return fail('Provide a path for --state-file, --install-root, or --version.')
   }
+  const companionPort = companionPortArg === undefined ? undefined : Number(companionPortArg)
+  if (companionPort !== undefined && (!/^\d+$/u.test(companionPortArg) || companionPort > 65535)) {
+    return fail('Provide an integer from 0 to 65535 for --companion-port.')
+  }
+  if (companionPort !== undefined && sessionFileArg === '') return fail('Provide a path for --companion-session-file.')
+  const companionSessionFile = companionPort === undefined ? undefined : sessionFileArg ?? (stateFile
+    ? path.join(path.dirname(stateFile), 'companion-session.json')
+    : path.join(tmpdir(), `shiloh-companion-${randomUUID()}.json`))
+  if (companionSessionFile && stateFile && path.relative(stateFile, companionSessionFile) === '') {
+    return fail('Use separate paths for --state-file and --companion-session-file.')
+  }
 
   const [
-    { createPcDesktopNode },
+    { createPcDesktopNode, createPcDesktopAdapters },
     { createWsDeviceClientTransport },
     credentialFile,
     autoUpdaterModule,
+    companionModule,
   ] = await Promise.all([
     import('../dist/backend/modules/devices/infrastructure/pcDesktopNode.js'),
     import('../dist/backend/modules/devices/infrastructure/wsDeviceTransport.js'),
     stateFile ? import('../dist/backend/modules/devices/infrastructure/deviceCredentialFile.js') : Promise.resolve(null),
-    installRoot ? import('../dist/backend/modules/devices/infrastructure/deviceAutoUpdater.js') : Promise.resolve(null),
+    installRoot || companionPort !== undefined
+      ? import('../dist/backend/modules/devices/infrastructure/deviceAutoUpdater.js') : Promise.resolve(null),
+    companionPort !== undefined
+      ? import('../dist/backend/modules/devices/infrastructure/pcCompanionServer.js') : Promise.resolve(null),
   ])
 
   const credential = credentialFile ? await credentialFile.loadDeviceCredential(stateFile, deviceId) : null
@@ -117,16 +137,29 @@ async function main(args) {
   if (!token?.trim()) return fail('Provide a pairing credential through --token-env or a saved credential through --state-file.')
 
   const currentVersion = version ?? JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version
+  const hubBaseUrl = autoUpdaterModule?.deriveHubHttpBaseUrl(url)
+  const allowScreenCapture = values['allow-screen-capture'] === true
   let credentialWrite = Promise.resolve()
+  let companionStartup
+  let companionServer
+  let stopping
+
+  function shutdown(reason) {
+    if (!stopping) {
+      node.disconnect(reason)
+      stopping = companionStartup?.then(server => server.close(), () => {}) ?? Promise.resolve()
+    }
+    return stopping
+  }
 
   const updater = installRoot && autoUpdaterModule ? autoUpdaterModule.createDeviceAutoUpdater({
     installRoot,
-    hubBaseUrl: autoUpdaterModule.deriveHubHttpBaseUrl(url),
+    hubBaseUrl,
     currentVersion,
     async onStatus(status) { await node.reportUpdateStatus(status) },
     async onRestartRequested() {
       await credentialWrite
-      node.disconnect('node_update')
+      await shutdown('node_update')
     },
   }) : undefined
 
@@ -141,31 +174,64 @@ async function main(args) {
       credentialWrite = credentialFile.saveDeviceCredential(stateFile, { deviceId, sessionToken })
       return credentialWrite.catch(() => console.error('Could not save the PC desktop device credential.'))
     } : undefined,
+    onConnectionStateChanged: companionModule ? connected => {
+      companionServer.setConnected(connected)
+      if (connected) void node.requestCompanionSync(randomUUID())
+    } : undefined,
     onUpdateCommand: updater ? async frame => { await updater.applyUpdate(frame) } : undefined,
+    onClientReply: companionModule ? frame => companionServer.handleClientReply(frame) : undefined,
+    onCompanionState: companionModule ? frame => companionServer.handleCompanionState(frame) : undefined,
+    onPresenceHint: companionModule ? frame => companionServer.handlePresenceHint(frame) : undefined,
     onUiNotify: frame => {
+      companionServer?.handleUiNotify(frame)
       console.log(`[ui_notify] [${frame.severity}] ${frame.title}: ${frame.message}`)
       if (showUiNotifications) {
         void showDesktopNotification(platform, frame.title, frame.message)
       }
     },
     onTaskProgress: frame => {
+      companionServer?.handleTaskProgress(frame)
       console.log(`[task_progress] ${frame.taskId} (${frame.status}): ${frame.summary}`)
     },
     allowlist: {
       allowedRoots: splitList(values['allowed-roots']),
       allowedApps: splitList(values['allowed-apps']),
-      allowScreenCapture: values['allow-screen-capture'] === true,
+      allowScreenCapture,
     },
     connectTransport: handlers => createWsDeviceClientTransport({
       url,
       ...handlers,
     }),
   })
-  const shutdown = () => node.disconnect('node_shutdown')
-  process.once('SIGINT', shutdown)
-  process.once('SIGTERM', shutdown)
-  if (await node.connect()) console.log('PC desktop node connected.')
-  else if (!reconnect) fail('PC desktop node could not connect or authenticate.')
+  const onSignal = async () => {
+    try { await shutdown('node_shutdown') }
+    catch { fail('Could not close the PC companion session.') }
+  }
+  process.once('SIGINT', onSignal)
+  process.once('SIGTERM', onSignal)
+
+  if (companionModule) {
+    const desktop = createPcDesktopAdapters(platform)
+    const contextTimeoutMs = 30_000
+    companionStartup = companionModule.createPcCompanionServer({
+      deviceId, deviceName: name, hubConsoleUrl: new URL('/#/shiloh', hubBaseUrl).href,
+      node, port: companionPort, sessionFile: companionSessionFile, allowScreenCapture,
+      captureScreen: async () => desktop.captureScreen(contextTimeoutMs),
+      readClipboard: async () => desktop.readClipboard(contextTimeoutMs),
+      readActiveWindow: async () => desktop.readActiveWindow(contextTimeoutMs),
+    })
+    companionServer = await companionStartup
+    if (stopping) return
+    console.log(`PC companion session file ${companionSessionFile}`)
+  }
+
+  const connected = await node.connect()
+  if (companionModule && stopping) return
+  if (connected) console.log('PC desktop node connected.')
+  else if (!reconnect) {
+    await companionServer?.close()
+    fail('PC desktop node could not connect or authenticate.')
+  }
   else console.warn('The initial PC desktop connection failed. Reconnection is enabled.')
 }
 

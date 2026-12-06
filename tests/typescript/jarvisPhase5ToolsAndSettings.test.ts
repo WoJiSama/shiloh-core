@@ -25,7 +25,7 @@ const publicScope = { agentId, trustDomain: 'public', scopeKind: 'group', scopeI
 
 type ToolResult = Extract<KernelStreamEvent, { type: 'tool_call_result' }>
 
-function toolsFixture(t: TestContext, options: Pick<JarvisBuiltinToolsOptions, 'timezoneOffsetHours' | 'webSearch'> = {}) {
+function toolsFixture(t: TestContext, options: Pick<JarvisBuiltinToolsOptions, 'timezoneOffsetHours' | 'webSearch' | 'embeddingPort'> = {}) {
   const storage = createSqliteUnifiedStorage({ filename: ':memory:', now: timestamp })
   t.after(() => storage.close())
   const tools = createJarvisBuiltinTools({ storage, agentId, ownerUserId, now, ...options })
@@ -115,6 +115,75 @@ test('Jarvis remembers, searches by trust domain and forgets an individual Owner
   assert.deepEqual(toolJson(await call('jarvis_memory_search', { query: 'saffron' })), { hits: [] })
   assert.equal((await storage.longTerm.getEntry(unrelated.id))?.status, 'active')
   assert.equal((await call('jarvis_memory_remember', { content: 'x'.repeat(1001) })).status, 'failed')
+})
+
+test('Jarvis remembers with embeddings and searches both lexical and semantic matches', async t => {
+  const controller = new AbortController()
+  const { signal } = controller
+  const embeddingInputs: { text: string; signal?: AbortSignal | undefined }[] = []
+  const model = 'memory-embedding'
+  const { storage, call } = toolsFixture(t, {
+    embeddingPort: {
+      configured: true,
+      async embed(text, options) {
+        embeddingInputs.push({ text, signal: options?.signal })
+        if (text.includes('fallback')) throw new Error('Embedding unavailable')
+        return { vector: [1, 0], model }
+      },
+    },
+  })
+  const content = 'Pear trees will be planted in spring'
+  const remembered = toolJson<{ id: string; embedded: boolean }>(
+    await call('jarvis_memory_remember', { content }, ownerScope, signal),
+  )
+  assert.equal(remembered.embedded, true)
+  const entry = await storage.longTerm.getEntry(remembered.id)
+  assert.deepEqual(entry?.embedding, [1, 0])
+  assert.equal(entry?.embeddingModel, model)
+
+  const lexical = await putMemory(storage, ownerScope, 'Orchard watering schedule')
+  const noise = await storage.longTerm.upsertEntry({
+    scope: ownerScope, kind: 'self_note', content: 'Office parking map', embedding: [0.3, 0.954], embeddingModel: model,
+    epistemic: 'confirmed', provenance: { sourceScopeKey: serializeUnifiedScopeKey(ownerScope), occurredAt: timestamp }, now: timestamp,
+  })
+  const { hits } = toolJson<{ hits: { id: string }[] }>(await call('jarvis_memory_search', { query: 'orchard' }, ownerScope, signal))
+  assert.deepEqual(new Set(hits.map(hit => hit.id)), new Set([remembered.id, lexical.id]))
+  assert.equal((await storage.longTerm.getEntry(noise.id))?.lastAccessedAt, null)
+  assert.deepEqual(embeddingInputs.map(input => input.text), [content, 'orchard'])
+  controller.abort()
+  for (const input of embeddingInputs) {
+    assert.notEqual(input.signal, signal)
+    assert.equal(input.signal?.aborted, true)
+    assert.equal(input.signal?.reason, signal.reason)
+  }
+
+  const fallback = toolJson<{ id: string; embedded: boolean }>(await call('jarvis_memory_remember', { content: 'fallback note' }))
+  assert.equal(fallback.embedded, false)
+  assert.equal((await storage.longTerm.getEntry(fallback.id))?.embedding, null)
+  const degraded = toolJson<{ hits: { id: string }[] }>(await call('jarvis_memory_search', { query: 'fallback' }))
+  assert.deepEqual(degraded.hits.map(hit => hit.id), [fallback.id])
+})
+
+test('Jarvis checks turn authority again after embedding a proposed memory', async t => {
+  let current = true
+  const { storage, tools } = toolsFixture(t, {
+    embeddingPort: {
+      configured: true,
+      async embed() {
+        current = false
+        return { vector: [1, 0], model: 'memory-embedding' }
+      },
+    },
+  })
+  const remember = tools.find(tool => tool.name === 'jarvis_memory_remember')
+  assert.ok(remember)
+  await assert.rejects(remember.execute({ content: 'Proposed memory' }, {
+    turnId: 'revoked-turn', platform: 'web', scope: ownerScope, trustDomain: 'owner',
+    senderId: ownerUserId, senderName: 'Owner', taskFirst: false,
+    isCurrent: () => current,
+    async ensureCurrent() { if (!current) throw new Error('Turn is no longer current') },
+  }), /Turn is no longer current/)
+  assert.deepEqual(await storage.longTerm.listEntries({ viewerScope: ownerScope }), [])
 })
 
 test('Jarvis can record a scoped redaction for a matching memory subject', async t => {
@@ -210,14 +279,18 @@ test('Jarvis exposes web search only with a provider and bounds its query and re
     },
   })
   assert.equal(tools.find(tool => tool.name === 'jarvis_web_search')?.riskTier, 'L0_READ')
-  const signal = new AbortController().signal
+  const controller = new AbortController()
+  const { signal } = controller
   const result = await call('jarvis_web_search', { query: ' local weather ' }, ownerScope, signal)
   assert.equal(result.status, 'succeeded')
   assert.equal(result.content, providerText.slice(0, 8000))
   assert.equal((await call('jarvis_web_search', { query: ' ' })).status, 'failed')
   assert.equal((await call('jarvis_web_search', { query: 'x'.repeat(401) })).status, 'failed')
-  assert.deepEqual(requests, [{ query: 'local weather', signal }])
-  assert.equal(requests[0]?.signal, signal)
+  assert.deepEqual(requests.map(request => request.query), ['local weather'])
+  controller.abort()
+  assert.notEqual(requests[0]?.signal, signal)
+  assert.equal(requests[0]?.signal.aborted, true)
+  assert.equal(requests[0]?.signal.reason, signal.reason)
 })
 
 async function settingsPath(t: TestContext) {

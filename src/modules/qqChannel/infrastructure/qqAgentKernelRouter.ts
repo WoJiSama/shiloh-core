@@ -23,6 +23,7 @@ export interface QqAgentKernelRouterOptions {
   readonly storage: UnifiedStoragePort
   readonly eventBus?: JarvisEventBus
   readonly getSettings: () => QqKernelSettings
+  readonly resumeAfterApproval?: boolean
   readonly now?: () => number
 }
 
@@ -110,11 +111,15 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
       return `已拒绝操作 ${id}。`
     }
 
-    const { status, output } = await kernel.approvePendingAction(id, { approvedBy: `qq:${ownerUserId}`, now: at })
+    const { status, output, followUpReply } = await kernel.approvePendingAction(id, {
+      approvedBy: `qq:${ownerUserId}`, now: at,
+      ...(options.resumeAfterApproval ? { resumeTurn: true } : {}),
+    })
     if (status !== 'not_found' && status !== 'not_awaiting_approval') await publishApprovalUpdate(id, status, at)
     const receipt = `${approvalStatusText[status]}（${id}）。`
     const detail = truncateText(sanitizeFinalReplyText(output).trim(), 500)
-    return detail ? `${receipt}\n${detail}` : receipt
+    const followUp = options.resumeAfterApproval ? sanitizeFinalReplyText(followUpReply).trim() : ''
+    return [[receipt, detail].filter(Boolean).join('\n'), followUp].filter(Boolean).join('\n\n')
   }
 
   async function routeTurn(
@@ -129,10 +134,13 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
     }
 
     const outcome = { handled: true, replied: false, reason, trustDomain }
-    const { signal, senderId, senderName, text, attachments, platformMessageId, occurredAt } = input
+    const { signal, senderId, senderName, text, attachments, platformMessageId, replyToMessageId, quotedMessage, occurredAt } = input
     if (signal?.aborted) return outcome
     const attachmentFields = attachments?.length ? { attachments } : {}
-    const messageIdFields = platformMessageId === undefined ? {} : { platformMessageId }
+    const messageIdFields = {
+      ...(platformMessageId === undefined ? {} : { platformMessageId }),
+      ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
+    }
     if (!participate) {
       const { inserted } = await storage.working.appendMessage({
         scope, senderId, senderName, role: 'user', text, createdAt: occurredAt,
@@ -158,10 +166,12 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
       turnId: randomUUID(), platform: 'qq', scope, senderId, senderName, text, directlyAddressed, occurredAt,
       ...attachmentFields,
       ...messageIdFields,
+      ...(quotedMessage === undefined ? {} : { quotedMessage }),
       ...(signal === undefined ? {} : { signal }),
       isCurrent: () => !signal?.aborted,
       ensureCurrent: async () => { signal?.throwIfAborted() },
     })) {
+      if (event.type === 'turn_complete' && event.result.status === 'skipped') return outcome
       if (event.type === 'text_delta') replyText += event.delta
       if (event.type === 'approval_required' && trustDomain === 'owner') {
         const { commitmentId, toolName } = event

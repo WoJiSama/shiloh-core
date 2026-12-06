@@ -51,7 +51,7 @@ function byKeepPriority(a: LongTermMemoryEntry, b: LongTermMemoryEntry): number 
     b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || (a.id < b.id ? -1 : Number(a.id > b.id))
 }
 
-function suggestionId(kind: ReflectionSuggestionKind, ids: readonly string[], keepMemoryId?: string): string {
+export function suggestionId(kind: ReflectionSuggestionKind, ids: readonly string[], keepMemoryId?: string): string {
   const key = JSON.stringify([kind, keepMemoryId, [...ids].sort()])
   let hash = 0xcbf29ce484222325n
   for (let index = 0; index < key.length; index++) {

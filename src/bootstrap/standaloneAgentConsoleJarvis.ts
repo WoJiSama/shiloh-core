@@ -9,6 +9,7 @@ import type {
 } from '../contracts/jarvisWeb.js'
 import type { UnifiedCommitmentStatus, UnifiedScopeKey, WorkingSessionRecord } from '../contracts/unifiedStorage.js'
 import { validateDeviceId } from '../modules/devices/domain/deviceProtocol.js'
+import { protectKernelText, screenedKernelDeltas } from '../modules/kernel/domain/kernelOutput.js'
 
 const identifierPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u
 const attachmentKinds = ['image', 'audio', 'video', 'file'] as const
@@ -87,13 +88,71 @@ function sessionSummary(id: string, session: WorkingSessionRecord) {
 }
 
 export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePorts): readonly AgentConsoleService[] {
-  const { agentId, ownerUserId, storage, kernel, deviceGateway, eventBus } = ports
+  const { agentId, ownerUserId, storage, kernel, deviceGateway, eventBus, allowsText, sanitizeText } = ports
   const now = ports.now ?? Date.now
   const knownSessionIds = new Set(['default'])
   const ownerScope = (id: string): UnifiedScopeKey => ({ trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: `web:${id}` })
 
+  function screenText(text: string): string {
+    return protectKernelText(text, allowsText)
+  }
+
+  function sanitizeReply(text: string): string {
+    return protectKernelText(text, allowsText, sanitizeText)
+  }
+
   async function* streamChat(input: KernelTurnInput): AsyncGenerator<AgentConsoleSseEvent> {
-    for await (const event of kernel.streamTurn(input)) {
+    // Assemble guarded text before sending it so credentials split across deltas are caught.
+    const buffer = allowsText || sanitizeText ? { text: [] as string[], reasoning: [] as string[] } : undefined
+    for await (let event of kernel.streamTurn(input)) {
+      switch (event.type) {
+        case 'text_delta':
+          if (buffer) {
+            buffer.text.push(event.delta)
+            continue
+          }
+          break
+        case 'reasoning_delta':
+          if (buffer) {
+            buffer.reasoning.push(event.delta)
+            continue
+          }
+          break
+        case 'tool_call_result':
+          event = { ...event, content: sanitizeReply(event.content) }
+          break
+        case 'approval_required':
+          event = { ...event, summary: screenText(event.summary) }
+          break
+        case 'skipped':
+          event = { ...event, reason: screenText(event.reason) }
+          break
+        case 'error':
+          event = { ...event, message: screenText(event.message) }
+          break
+        case 'turn_complete': {
+          if (buffer) {
+            const reasoning = screenText(buffer.reasoning.join(''))
+            for (const delta of screenedKernelDeltas('reasoning_delta', buffer.reasoning, reasoning)) {
+              yield { event: delta.type, data: delta }
+            }
+            const reply = sanitizeReply(buffer.text.join(''))
+            for (const delta of screenedKernelDeltas('text_delta', buffer.text, reply)) {
+              yield { event: delta.type, data: delta }
+            }
+          }
+          const { result } = event
+          event = { ...event, result: {
+            ...result,
+            replyText: sanitizeReply(result.replyText),
+            ...(result.errorMessage === undefined ? {} : { errorMessage: screenText(result.errorMessage) }),
+            pendingApprovals: result.pendingApprovals.map(approval => ({
+              ...approval, argumentsJson: screenText(approval.argumentsJson), summary: screenText(approval.summary),
+            })),
+          } }
+          break
+        }
+      }
       yield { event: event.type, data: event as unknown as AgentConsoleJson }
     }
   }
@@ -141,9 +200,10 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
       const beforeSeq = beforeSequence(query.beforeSeq)
       const [session, records] = await Promise.all([
         storage.working.getSession(scope),
-        storage.working.listRecentMessages(scope, { limit, ...(beforeSeq === undefined ? {} : { beforeSeq }), now: now() }),
+        storage.working.listRecentMessages(scope, { limit, roles: ['user', 'assistant'], ...(beforeSeq === undefined ? {} : { beforeSeq }), now: now() }),
       ])
-      const messages = records.map(({ id, seq, role, senderId, senderName, text, createdAt }) =>
+      const messages = records.filter(record => record.role === 'user' || record.role === 'assistant')
+        .map(({ id, seq, role, senderId, senderName, text, createdAt }) =>
         ({ id, seq, role, senderId, senderName, text, createdAt } satisfies JarvisChatMessageDto))
       return { kind: 'json', value: { sessionId: id, session: session && sessionSummary(id, session), messages } }
     },
@@ -176,16 +236,23 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
       return { kind: 'json', value: { approvals } }
     },
 
-    async 'jarvis.approvals.approve'({ params }, context) {
+    async 'jarvis.approvals.approve'({ params, body }, context) {
       const id = text(params.id)
+      const resume = jsonObject(body).resume === true
       await approvalForAgent(id)
       const at = now()
       context.ensureCurrent()
-      const { status, output } = await kernel.approvePendingAction(id, { approvedBy: context.principal.username ?? ownerUserId, now: at })
+      const { status, output, followUpReply } = await kernel.approvePendingAction(id, {
+        approvedBy: context.principal.username ?? ownerUserId, now: at, ...(resume ? { resumeTurn: true } : {}),
+      })
       if (status === 'not_found') throw new AgentConsoleError('not_found')
       if (status === 'not_awaiting_approval') throw new AgentConsoleError('conflict')
       await publishApprovalUpdate(id, status, at)
-      return { kind: 'json', value: { ok: true, id, status, output: output ?? null } }
+      const followUp = resume && followUpReply ? sanitizeReply(followUpReply) : ''
+      return { kind: 'json', value: {
+        ok: true, id, status, output: output === undefined ? null : screenText(output),
+        ...(followUp ? { followUpReply: followUp } : {}),
+      } }
     },
 
     async 'jarvis.approvals.reject'(request, context) {

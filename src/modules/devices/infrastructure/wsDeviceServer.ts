@@ -53,7 +53,7 @@ function adaptSocket(ws: WsSocket): Parameters<typeof attachWsSocketToGateway>[0
 }
 
 export function createWsDeviceServer(options: WsDeviceServerOptions): WsDeviceServer {
-  const { gateway, path = '/ws/devices', maxPayloadBytes = 1_048_576, maxConnections = 64, now = Date.now } = options
+  const { gateway, path = '/ws/devices', maxPayloadBytes = 8 * 1024 * 1024, maxConnections = 64, now = Date.now } = options
   const wss = new WebSocketServer({ noServer: true, maxPayload: maxPayloadBytes })
   const attachments = new Map<Server, () => void>()
   let closing: Promise<void> | undefined

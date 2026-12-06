@@ -138,7 +138,7 @@ export function createOpenAiStreamingProvider(options: {
       const headers = new Headers({ 'Content-Type': 'application/json' })
       if (options.apiKey) headers.set('Authorization', `Bearer ${options.apiKey}`)
       for (const [name, value] of Object.entries(options.headers ?? {})) headers.set(name, value)
-      const body = JSON.stringify({
+      const payload = {
         model: request.model,
         messages: request.messages.map(toWireMessage),
         tools: request.tools,
@@ -146,14 +146,27 @@ export function createOpenAiStreamingProvider(options: {
         max_tokens: request.maxTokens,
         stream: request.stream,
         ...(request.stream ? { stream_options: { include_usage: true } } : {}),
-      })
+      }
+      const modelControls = {
+        ...(request.disableThinking === true ? { thinking: { type: 'disabled' } } : {}),
+        ...(request.responseFormat === 'json_object' ? { response_format: { type: 'json_object' } } : {}),
+      }
 
-      assertCurrent()
-      await callOptions?.ensureCurrent?.()
-      assertCurrent()
-      const response = await options.fetch(options.endpointUrl, { method: 'POST', headers, body, signal: signal ?? null })
+      async function post(body: string): Promise<Response> {
+        assertCurrent()
+        await callOptions?.ensureCurrent?.()
+        assertCurrent()
+        return options.fetch(options.endpointUrl, { method: 'POST', headers, body, signal: signal ?? null })
+      }
+
+      let response = await post(JSON.stringify({ ...payload, ...modelControls }))
       try {
         assertCurrent()
+        if (Object.keys(modelControls).length && (response.status === 400 || response.status === 422)) {
+          void response.body?.cancel().catch(() => {})
+          response = await post(JSON.stringify(payload))
+          assertCurrent()
+        }
         if (!response.ok) {
           const detail = await readErrorDetail(response.body)
           assertCurrent()

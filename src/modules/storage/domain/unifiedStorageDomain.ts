@@ -131,8 +131,12 @@ export function tokenizeForSearch(text: string): string[] {
   return tokens
 }
 
-/** Okapi BM25 over an in-memory candidate slice (k1 = 1.2, b = 0.75). */
-export function scoreBm25Candidates(queryText: string, docs: readonly { id: string; text: string }[]): Map<string, number> {
+/** Okapi BM25. When docs contains only lexical candidates, corpus includes the nonmatching documents. */
+export function scoreBm25Candidates(
+  queryText: string,
+  docs: readonly { id: string; text: string }[],
+  corpus?: { readonly documentCount: number; readonly totalLength: number },
+): Map<string, number> {
   const queryTokens = [...new Set(tokenizeForSearch(queryText))]
   const scores = new Map<string, number>()
   if (!queryTokens.length || !docs.length) return scores
@@ -144,8 +148,9 @@ export function scoreBm25Candidates(queryText: string, docs: readonly { id: stri
     return { id: doc.id, length: toks.length, tf }
   })
 
-  const totalLen = tokenized.reduce((sum, item) => sum + item.length, 0)
-  const avgLen = Math.max(1, totalLen / tokenized.length)
+  const totalLen = corpus?.totalLength ?? tokenized.reduce((sum, item) => sum + item.length, 0)
+  const N = corpus?.documentCount ?? tokenized.length
+  const avgLen = Math.max(1, totalLen / N)
   const df = new Map<string, number>()
   for (const token of queryTokens) {
     let count = 0
@@ -153,7 +158,6 @@ export function scoreBm25Candidates(queryText: string, docs: readonly { id: stri
     df.set(token, count)
   }
 
-  const N = tokenized.length
   const k1 = 1.2
   const b = 0.75
   for (const doc of tokenized) {

@@ -187,7 +187,7 @@ test('memory consolidation skips missing, active, disabled and undersized sessio
 
 test('memory consolidation persists validated facts, provenance and embeddings once per distinct content', async t => {
   const storage = sqliteStorage(t)
-  await appendMessage(storage, ownerScope, 'I prefer lemon black tea.', at - 2 * hour)
+  const { record: userMessage } = await appendMessage(storage, ownerScope, 'I prefer lemon black tea.', at - 2 * hour)
   await appendMessage(storage, ownerScope, 'PRIVATE TOOL OUTPUT', at - 2 * hour + 1, 'tool')
   const { record: lastMessage } = await appendMessage(storage, ownerScope, 'I will remember your drink preference.', at - hour, 'assistant')
 
@@ -257,8 +257,9 @@ test('memory consolidation persists validated facts, provenance and embeddings o
   assert.deepEqual(entry.tags, ['beverage'])
   assert.equal(entry.epistemic, 'inferred')
   assert.equal(entry.portable, false)
+  assert.equal(entry.subjectId, ownerUserId)
   assert.deepEqual(entry.provenance, {
-    sourceScopeKey: scopeKey, messageId: lastMessage.id, excerpt: lastMessage.text, occurredAt: lastMessage.createdAt,
+    sourceScopeKey: scopeKey, messageId: userMessage.id, authorId: ownerUserId, excerpt: userMessage.text, occurredAt: userMessage.createdAt,
   })
   assert.deepEqual(entry.embedding, [1, 0.5])
   assert.equal(entry.embeddingModel, embeddingConfig.model)
@@ -305,6 +306,146 @@ test('memory consolidation keeps duplicate checks and nonportable writes in thei
     assert.equal(entry.portable, false)
     assert.equal(entry.provenance.sourceScopeKey, entry.scopeKey)
   }
+})
+
+test('memory consolidation verifies group provenance and subjects against each message', async t => {
+  const storage = sqliteStorage(t)
+  const scopeKey = serializeUnifiedScopeKey(publicScope)
+  const alice = (await storage.working.appendMessage({
+    scope: publicScope, role: 'user', senderId: 'alice', senderName: 'Alice',
+    text: `I prefer green tea and booked a garden tour. ${'x'.repeat(160)}`, createdAt: at - hour - 2,
+  })).record
+  const bob = (await storage.working.appendMessage({
+    scope: publicScope, role: 'user', senderId: 'bob', senderName: 'Bob',
+    text: 'I live in Kunming.', createdAt: at - hour - 1,
+  })).record
+  const assistant = (await appendMessage(storage, publicScope, 'The tour meets at the east gate.', at - hour, 'assistant')).record
+  const prompts: KernelModelRequest[] = []
+  const consolidator = createButlerMemoryConsolidator({
+    storage, agentId, getSettings: () => memorySettings, now: () => at,
+    modelProvider: {
+      async *streamCompletion(request) {
+        prompts.push(request)
+        const memories = [
+          { kind: 'preference', content: 'Alice prefers green tea.', sourceMessageId: alice.id, subjectId: bob.senderId },
+          { kind: 'episode', content: 'Alice booked a garden tour.', sourceMessageId: alice.id, subjectId: 'fabricated' },
+          { kind: 'person_fact', content: 'Bob lives in Kunming.', sourceMessageId: 'fabricated', subjectId: 'fabricated' },
+          { kind: 'knowledge', content: 'The tour meets at the east gate.', sourceMessageId: assistant.id },
+        ]
+        const output = ['<think>Check each speaker.\nUse the recorded IDs.</think>', '```json', JSON.stringify({ memories }), '```']
+        yield { type: 'text_delta', delta: output.join('\n') }
+      },
+    },
+  })
+  assert.equal((await consolidator.consolidateScope(publicScope)).extractedMemories, 4)
+  const transcript = JSON.parse(prompts[0]?.messages[1]?.content ?? '{}')
+  assert.deepEqual(transcript.messages, [alice, bob, assistant].map(({ id, seq, role, senderId, senderName, text }) => ({
+    id, seq, role, senderId, senderName, text,
+  })))
+
+  const entries = await storage.longTerm.listEntries({ viewerScope: publicScope })
+  for (const [kind, source, subjectId] of [
+    ['preference', alice, alice.senderId],
+    ['episode', alice, null],
+    ['person_fact', bob, bob.senderId],
+    ['knowledge', assistant, null],
+  ] as const) {
+    const entry = entries.find(entry => entry.kind === kind)
+    assert.ok(entry)
+    assert.equal(entry.subjectId, subjectId)
+    assert.deepEqual(entry.provenance, {
+      sourceScopeKey: scopeKey, messageId: source.id, authorId: source.senderId,
+      occurredAt: source.createdAt, excerpt: source.text.slice(0, 160),
+    })
+  }
+  assert.deepEqual(await storage.longTerm.purgeSubject(agentId, alice.senderId, publicScope, at), { redactedEntries: 2 })
+  for (const entry of entries.filter(entry => entry.provenance.authorId === alice.senderId)) {
+    const redacted = await storage.longTerm.getEntry(entry.id)
+    assert.equal(redacted?.status, 'redacted')
+    assert.equal(redacted?.content, '')
+    assert.equal(redacted?.provenance.excerpt, undefined)
+  }
+  assert.deepEqual((await storage.longTerm.listEntries({ viewerScope: publicScope })).map(entry => entry.provenance.authorId).sort(),
+    [agentId, bob.senderId].sort())
+})
+
+test('memory consolidation uses exact-scope context, validates supersedes IDs and deduplicates similar vectors', async t => {
+  const storage = sqliteStorage(t)
+  const scopeKey = serializeUnifiedScopeKey(ownerScope)
+  const model = 'memory-embedding'
+  for (const [id, kind, content, embedding, embeddingModel] of [
+    ['old-preference', 'preference', 'Takes tea with sugar.', [1, 0], model],
+    ['daily-sync', 'knowledge', 'The calendar sync runs at noon.', [0, 1], model],
+    ['old-model', 'knowledge', 'Documentation uses a retired embedding model.', [1, 0], 'retired-model'],
+  ] as const) {
+    await storage.longTerm.upsertEntry({
+      id, scope: ownerScope, kind, content, epistemic: 'confirmed', embedding, embeddingModel, now: at - hour,
+      provenance: { sourceScopeKey: scopeKey, occurredAt: at - hour },
+    })
+  }
+  for (let index = 0; index < 42; index++) {
+    await storage.longTerm.upsertEntry({
+      id: `older-note-${index}`, scope: ownerScope, kind: 'self_note', content: `Old journal page ${index}`,
+      epistemic: 'confirmed', now: at - 2 * hour, provenance: { sourceScopeKey: scopeKey, occurredAt: at - 2 * hour },
+    })
+  }
+  const outside = await storage.longTerm.upsertEntry({
+    id: 'outside-scope', scope: publicScope, kind: 'knowledge', content: 'Other scope memory',
+    epistemic: 'reported', now: at - 1, provenance: { sourceScopeKey: serializeUnifiedScopeKey(publicScope), occurredAt: at - 1 },
+  })
+  const { record: source } = await storage.working.appendMessage({
+    scope: ownerScope, role: 'user', senderId: 'owner-device', senderName: 'Owner',
+    text: 'I now take unsweetened tea. The calendar sync still runs daily at noon on the office laptop.', createdAt: at - hour,
+  })
+  const replacement = 'Now takes tea without sugar.'
+  const secondUpdate = 'Keeps a separate herbal infusion.'
+  const semanticDuplicate = 'Calendar sync runs every day right at noon.'
+  const novelKnowledge = 'Sync client runs on the office laptop.'
+  const newKind = 'Recorded a calendar sync during the meeting.'
+  const vectors = new Map([
+    [replacement, [1, 0]], [secondUpdate, [-1, 0]], [semanticDuplicate, [0.1, 0.995]],
+    [novelKnowledge, [1, 0]], [newKind, [0, 1]],
+  ])
+  const prompts: KernelModelRequest[] = []
+  const consolidator = createButlerMemoryConsolidator({
+    storage, agentId, getSettings: () => memorySettings, now: () => at,
+    modelProvider: {
+      async *streamCompletion(request) {
+        prompts.push(request)
+        yield { type: 'text_delta', delta: JSON.stringify({ memories: [
+          { kind: 'preference', content: replacement, supersedesId: 'old-preference', subjectId: ownerScope.scopeId },
+          { kind: 'preference', content: secondUpdate, supersedesId: 'old-preference' },
+          { kind: 'knowledge', content: semanticDuplicate },
+          { kind: 'knowledge', content: novelKnowledge, supersedesId: outside.id },
+          { kind: 'episode', content: newKind },
+        ] }) }
+      },
+    },
+    embeddingPort: {
+      configured: true,
+      async embed(text) { return { vector: vectors.get(text)!, model } },
+    },
+  })
+  const result = await consolidator.consolidateScope(ownerScope, { force: true })
+  assert.equal(result.extractedMemories, 4)
+  assert.equal(result.embeddedMemories, 4)
+  const context = JSON.parse(prompts[0]?.messages[1]?.content ?? '{}').existingMemories as { id: string; kind: string; content: string }[]
+  assert.equal(context.length, 40)
+  assert.deepEqual(context.find(({ id }) => id === 'old-preference'), {
+    id: 'old-preference', kind: 'preference', content: 'Takes tea with sugar.',
+  })
+  assert.ok(context.every(entry => entry.id !== outside.id))
+  const active = await storage.longTerm.listEntries({ viewerScope: ownerScope, exactScopeOnly: true, limit: 500, now: at })
+  assert.equal(active.find(entry => entry.content === replacement)?.supersedesId, 'old-preference')
+  assert.equal(active.find(entry => entry.content === replacement)?.subjectId, ownerScope.scopeId)
+  assert.equal(active.find(entry => entry.content === secondUpdate)?.subjectId, source.senderId)
+  assert.equal(active.find(entry => entry.content === secondUpdate)?.supersedesId, null)
+  assert.equal(active.find(entry => entry.content === novelKnowledge)?.supersedesId, null)
+  assert.ok(active.some(entry => entry.content === newKind))
+  assert.ok(active.every(entry => entry.content !== semanticDuplicate))
+  assert.equal((await storage.longTerm.getEntry('old-preference'))?.status, 'superseded')
+  assert.equal((await storage.longTerm.getEntry('old-preference'))?.version, 2)
+  assert.equal((await storage.longTerm.getEntry(outside.id))?.status, 'active')
 })
 
 test('memory consolidation caps extracted facts and preserves BM25 recall if embeddings fail', async t => {
@@ -468,6 +609,52 @@ test('idle consolidation visits idle owner and public sessions for the requested
   assert.equal((await storage.working.getSession(activeScope))?.summaryThroughSeq, 0)
   assert.equal((await storage.working.getSession(otherAgentScope))?.summaryThroughSeq, 0)
   assert.deepEqual(await consolidator.consolidateIdleSessions(), [])
+})
+
+test('consolidation processes an active backlog sequentially and applies retention on idle passes', async t => {
+  const storage = sqliteStorage(t)
+  const totalMessages = 253
+  for (let index = 1; index <= totalMessages; index++) {
+    await appendMessage(storage, ownerScope, `Message ${index}`, at - 1)
+  }
+  const old = await storage.longTerm.upsertEntry({
+    scope: ownerScope, kind: 'self_note', content: 'Old inactive account note', epistemic: 'confirmed', now: at - 3 * hour,
+    provenance: { sourceScopeKey: serializeUnifiedScopeKey(ownerScope), occurredAt: at - 3 * hour },
+  })
+  const retention = t.mock.method(storage.longTerm, 'applyRetention')
+  const retentionPolicy = { maxActiveEntriesPerScope: 500, archiveAfterMs: hour, purgeArchivedAfterMs: 2 * hour }
+  const batches: number[][] = []
+  const consolidator = createButlerMemoryConsolidator({
+    storage, agentId, getSettings: () => ({ ...memorySettings, maxMessagesPerPass: 96 }), retentionPolicy, now: () => at,
+    modelProvider: {
+      async *streamCompletion(request) {
+        const transcript = JSON.parse(request.messages[1]?.content ?? '{}') as { messages: { seq: number }[] }
+        batches.push(transcript.messages.map(message => message.seq))
+        yield { type: 'text_delta', delta: '{"summary":"Processed the next batch of messages."}' }
+      },
+    },
+  })
+
+  const active = await consolidator.consolidateIdleSessions()
+  assert.deepEqual(active.map(result => result.processedMessages), [96])
+  assert.equal((await storage.working.getSession(ownerScope))?.summaryThroughSeq, 96)
+  assert.equal(retention.mock.callCount(), 0)
+  assert.equal((await consolidator.consolidateScope(ownerScope)).skippedReason, 'not_idle')
+
+  const idle = await consolidator.consolidateIdleSessions({ now: at + hour })
+  assert.deepEqual(idle.map(result => result.processedMessages), [96])
+  assert.equal((await storage.working.getSession(ownerScope))?.summaryThroughSeq, 192)
+  assert.deepEqual(retention.mock.calls[0]?.arguments, [ownerScope, retentionPolicy, at + hour])
+  assert.equal((await storage.longTerm.getEntry(old.id))?.status, 'archived')
+
+  const final = await consolidator.consolidateIdleSessions({ now: at + 2 * hour })
+  assert.deepEqual(final.map(result => result.processedMessages), [61])
+  assert.equal((await storage.working.getSession(ownerScope))?.summaryThroughSeq, totalMessages)
+  assert.deepEqual(batches.flat(), Array.from({ length: totalMessages }, (_, index) => index + 1))
+  assert.equal((await storage.longTerm.getEntry(old.id))?.status, 'archived')
+
+  assert.deepEqual(await consolidator.consolidateIdleSessions({ now: at + 3 * hour }), [])
+  assert.equal(await storage.longTerm.getEntry(old.id), null)
 })
 
 const briefingSettings: ButlerBriefingSettings = {

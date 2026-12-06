@@ -126,9 +126,10 @@ export type {
 } from '../contracts/unifiedStorage.js'
 export type {
   AgentKernel, AgentKernelDependencies, KernelMessageAttachment, KernelModelMessage, KernelModelRequest,
-  KernelModelUsage, KernelStreamEvent, KernelToolCall, KernelToolContext, KernelToolDefinition,
-  KernelToolExecutionResult, KernelTurnClassification, KernelTurnInput, KernelTurnIntent, KernelTurnMode,
-  KernelTurnResult, ModelStreamChunk, ParticipationPreCheck, ParticipationPreCheckInput,
+  KernelModelUsage, KernelRecalledMemoryTrace, KernelStreamEvent, KernelToolCall, KernelToolCallTrace, KernelToolContext,
+  KernelToolDefinition, KernelToolExecutionResult, KernelTurnClassification, KernelTurnFailure, KernelTurnInput,
+  KernelTurnIntent, KernelTurnMode, KernelTurnResult, KernelTurnTrace, KernelTurnTraceStats, KernelTurnTraceStorePort,
+  ModelStreamChunk, ParticipationPreCheck, ParticipationPreCheckInput,
   ParticipationPreCheckResult, PendingApprovalSummary, StreamingModelCallOptions, StreamingModelProvider,
 } from '../contracts/agentKernel.js'
 export type {
@@ -148,6 +149,7 @@ export { classifyKernelTurn, composeKernelSystemPrompt } from '../modules/kernel
 export { createSseStreamParser, createToolCallAccumulator, decodeOpenAiModelChunks } from '../modules/kernel/domain/sseStreamParser.js'
 export { createOpenAiStreamingProvider } from '../modules/kernel/infrastructure/openaiStreamingProvider.js'
 export { createAgentKernel, type AgentKernelOptions } from '../modules/kernel/infrastructure/agentKernel.js'
+export { createKernelTurnTraceStore } from '../modules/kernel/infrastructure/turnTraceStore.js'
 export { assemblePersonaContributions, shouldAllowPersonaExtension } from '../modules/persona/domain/personaArbiter.js'
 export { formatGenericLifeInterestsPrompt, mergeLifeInterestUpdate, normalizeGenericLifeInterests } from '../modules/persona/domain/genericLifeInterests.js'
 export {
@@ -157,6 +159,7 @@ export {
 export { createPersonaExtensionPipeline } from '../modules/persona/infrastructure/personaExtensionPipeline.js'
 export { evaluateExtensionAvailability, filterExtensionTools, validateExtensionManifest } from '../modules/extensions/domain/extensionPolicy.js'
 export { adaptLegacyAgentToolsToExtension, createCapabilityExtensionRegistry } from '../modules/extensions/infrastructure/capabilityExtensionRegistry.js'
+export { CORE_CAPABILITY_MANIFESTS, mountCoreCapabilityExtensionsFromLegacyTools } from '../modules/extensions/infrastructure/coreCapabilityCatalog.js'
 export { mountQqVerticalExtensions, QQ_VERTICAL_MANIFESTS, type QqVerticalId } from '../modules/extensions/infrastructure/qqVerticalCatalog.js'
 export { createDefaultActionRiskPolicy } from '../modules/devices/domain/actionRiskPolicy.js'
 export { buildDeviceKernelToolName, parseDeviceGatewayFrame, sanitizeDeviceCapabilities, validateDeviceId, validateDeviceToolDescriptor } from '../modules/devices/domain/deviceProtocol.js'
@@ -268,6 +271,7 @@ export {
   DEFAULT_QQ_KERNEL_SETTINGS, evaluateQqParticipation, isHostAdminCommand, parseQqApprovalCommand, resolveGroupPolicy,
 } from '../modules/qqChannel/domain/qqParticipationPolicy.js'
 export { createQqAgentKernelRouter, type QqAgentKernelRouterOptions } from '../modules/qqChannel/infrastructure/qqAgentKernelRouter.js'
+export { createLightweightParticipationPreCheck } from '../modules/qqChannel/infrastructure/qqParticipationPreCheck.js'
 export {
   categorizeLegacyQqTool, createQqExtensionRegistryFromLegacyTools, resolveQqExtensionScopePolicy,
 } from '../modules/extensions/infrastructure/qqExtensionBridge.js'

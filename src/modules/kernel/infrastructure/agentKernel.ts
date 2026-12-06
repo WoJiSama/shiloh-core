@@ -4,22 +4,35 @@ import type {
   KernelMessageAttachment,
   KernelModelMessage,
   KernelModelUsage,
+  KernelRecalledMemoryTrace,
   KernelStreamEvent,
+  KernelToolCall,
+  KernelToolCallTrace,
   KernelToolContext,
   KernelToolDefinition,
   KernelToolExecutionResult,
   KernelTurnClassification,
+  KernelTurnFailure,
   KernelTurnInput,
   KernelTurnResult,
+  KernelTurnTrace,
   ParticipationPreCheck,
   PendingApprovalSummary,
 } from '../../../contracts/agentKernel.js'
 import type { ActionRiskDecision, ActionRiskPolicy } from '../../../contracts/deviceGateway.js'
 import type { PersonaExtensionPipeline } from '../../../contracts/personaExtension.js'
-import type { CommitmentRecord, UnifiedCommitmentStore, UnifiedScopeKey } from '../../../contracts/unifiedStorage.js'
+import type { CommitmentRecord, HybridSearchHit, UnifiedCommitmentStore, UnifiedScopeKey, WorkingMessageRecord } from '../../../contracts/unifiedStorage.js'
+import { safeTruncateUnicode } from '../../models/domain/unicodeText.js'
 import { assertValidUnifiedScopeKey, serializeUnifiedScopeKey } from '../../storage/domain/unifiedStorageDomain.js'
+import { protectKernelText, screenKernelTraceIdentifier, screenedKernelDeltas, summarizeKernelTraceText } from '../domain/kernelOutput.js'
+import { compactKernelModelContext, truncateContextText } from '../domain/modelContext.js'
 import { createToolCallAccumulator } from '../domain/sseStreamParser.js'
-import { classifyKernelTurn, composeKernelSystemPrompt } from '../domain/turnClassifier.js'
+import {
+  classifyKernelTurn,
+  composeKernelDynamicContextBlock,
+  composeKernelStaticSystemPrompt,
+  composeKernelSystemPrompt,
+} from '../domain/turnClassifier.js'
 
 export interface AgentKernelOptions extends AgentKernelDependencies {
   readonly personaPipeline?: PersonaExtensionPipeline
@@ -44,16 +57,92 @@ export interface AgentKernelOptions extends AgentKernelDependencies {
   readonly riskPolicy?: ActionRiskPolicy
   readonly participationPreCheck?: ParticipationPreCheck
   readonly maxToolRounds?: number
+  readonly gracefulRoundLimitSynthesis?: boolean
+  readonly defaultToolTimeoutMs?: number
+  readonly maxToolOutputChars?: number
+  readonly maxContextChars?: number
+  readonly progressiveToolDiscoveryThreshold?: number
+  readonly isolateDynamicContext?: boolean
+  readonly timezoneOffsetHours?: () => number
+  readonly includeMessageTimestamps?: boolean
+  readonly persistToolBreadcrumbs?: boolean
+  readonly sanitizeOutput?: (text: string) => string
+  readonly allowsOutputText?: (text: string) => boolean
   readonly workingHistoryLimit?: number
   readonly longTermRecallLimit?: number
+  readonly minMemoryVectorSimilarity?: number
+  readonly skipPhaticRecall?: boolean
+  readonly onApprovalCreated?: (approval: Pick<CommitmentRecord, 'id' | 'agentId' | 'trustDomain' | 'createdAt'>) => void | Promise<void>
+  readonly onTurnFailure?: (failure: KernelTurnFailure, scope: UnifiedScopeKey) => void
+  readonly onTurnTrace?: (trace: KernelTurnTrace) => void | Promise<void>
   readonly now?: () => number
 }
 
 const approvalLeaseDurationMs = 60_000
+const discoverToolsName = 'shiloh_discover_tools'
+const noReplyMarker = '[NO_REPLY]'
+const ambientSkipReason = 'model_declined_ambient_reply'
+const staySilentTool: KernelToolDefinition = {
+  name: 'shiloh_stay_silent',
+  description: 'Choose to stay silent in an unaddressed public group conversation when no reply is needed.',
+  parameters: {
+    type: 'object',
+    additionalProperties: false,
+    properties: { reason: { type: 'string', maxLength: 200 } },
+  },
+  riskTier: 'L0_READ',
+  readOnly: true,
+  async execute({ reason }) {
+    const cleaned = typeof reason === 'string' ? safeTruncateUnicode(reason.replace(/[\p{Cc}\s]+/gu, ' ').trim(), 200) : ''
+    return { status: 'succeeded', content: cleaned || ambientSkipReason }
+  },
+}
+const wrapUpPrompt = '工具调用轮次已达上限，请直接基于已获取的工具结果向用户总结答复，不要再尝试调用工具。'
+const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const usageFields = ['inputTokens', 'outputTokens', 'cachedTokens', 'totalTokens'] as const
+const phaticUtterance = /^(?:ok(?:ay)?|kk?|yes|yep|thanks|thx|got it|lol|(?:ha){2,}|好(?:的|嘞)?|嗯+|收到|谢谢|谢啦|哈{2,}|了解|明白|行|是的|对|你好|嗨|哦+|啊+|呃+)$/u
+const contextualFollowUp = /^(?:继续(?:吧|说说?|讲讲?)?|然后呢|接下来呢|刚才那个(?:呢|问题|话题)?|展开(?:说说|讲讲|一下)?|为什么(?:呢|啊|会这样)?|怎么回事|那(?:个|件事)呢|continue|go on|elaborate|why|how so|and then|what next)$/u
+
+function normalizeRecallText(text: string): string {
+  return text.normalize('NFKC').trim().toLowerCase()
+    .replace(/^(?:@[^\s,，:：]+[\s,，:：]+)+/u, '')
+    .replace(/[\p{P}\s]+$/u, '')
+}
+
+function isPhatic(text: string): boolean {
+  const phrase = normalizeRecallText(text)
+  return phrase.split(/\p{P}+/u).every(part => !/[\p{L}\p{N}]/u.test(part) || phaticUtterance.test(part.trim()))
+}
+
+function isContextualFollowUp(text: string): boolean {
+  const phrase = normalizeRecallText(text)
+  return phrase.length <= 12 && contextualFollowUp.test(phrase)
+}
+
+function findPreviousRecallMessage(messages: readonly WorkingMessageRecord[], beforeSeq: number) {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const record = messages[index]!
+    if (record.seq < beforeSeq && record.role === 'user' && !isPhatic(record.text) && !isContextualFollowUp(record.text)) return record
+  }
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function localDate(timestamp: number, offsetMinutes: number): Date | undefined {
+  const date = new Date(timestamp + offsetMinutes * 60_000)
+  return Number.isFinite(date.getTime()) ? date : undefined
+}
+
+function currentLocalTime(timestamp: number, offsetMinutes: number): string | undefined {
+  const date = localDate(timestamp, offsetMinutes)
+  if (!date) return undefined
+  const localTime = date.toISOString().slice(0, -8).replace('T', ' ')
+  const hours = Math.trunc(Math.abs(offsetMinutes) / 60)
+  const minutes = Math.abs(offsetMinutes) % 60
+  const offset = `UTC${offsetMinutes < 0 ? '-' : '+'}${hours}${minutes ? `:${String(minutes).padStart(2, '0')}` : ''}`
+  return `当前时间：${localTime} (${weekdays[date.getUTCDay()]}, ${offset})`
 }
 
 function parseJsonObject(json: string): Record<string, unknown> {
@@ -120,16 +209,152 @@ async function claimApprovedAction(
   return claimed.find(record => record.id === approved.id)
 }
 
+function canRunReadOnly(tool: KernelToolDefinition, decision: ActionRiskDecision): boolean {
+  return tool.riskTier === 'L0_READ' && tool.readOnly === true &&
+    decision.allowed && !decision.requiresApproval && decision.riskTier === 'L0_READ'
+}
+
+function prepareToolDiscovery(toolsByName: Map<string, KernelToolDefinition>, threshold: number) {
+  const otherTools = [...toolsByName.values()].filter(({ name }) =>
+    !name.startsWith('jarvis_') && !name.startsWith('shiloh_') && name !== 'webParserTool')
+  const coreCount = toolsByName.size - otherTools.length
+  const deferred = otherTools.slice(Math.max(4, threshold - coreCount))
+  if (!deferred.length) return
+
+  const catalog = new Map<string, { tool: KernelToolDefinition; searchText: string }>()
+  const categories = new Map<string, number>()
+  for (const tool of deferred) {
+    toolsByName.delete(tool.name)
+    const searchText = [tool.name, tool.description, tool.deviceId].join('\n').normalize('NFKC').toLowerCase()
+    catalog.set(tool.name, { tool, searchText })
+    const category = tool.deviceTool || tool.name.startsWith('device__') ? '设备' : tool.name.startsWith('mcp_') ? 'MCP' : '扩展'
+    categories.set(category, (categories.get(category) ?? 0) + 1)
+  }
+
+  const discovered: KernelToolDefinition[] = []
+  const maxQueryLength = 200
+  const maxLimit = 12
+  toolsByName.set(discoverToolsName, {
+    name: discoverToolsName,
+    description: 'Find additional tools by name, purpose, device, or MCP server and make them available in the next round.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', minLength: 1, maxLength: maxQueryLength },
+        limit: { type: 'integer', minimum: 1, maximum: maxLimit, default: 8 },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    riskTier: 'L0_READ',
+    readOnly: true,
+    async execute({ query, limit = 8 }) {
+      if (typeof query !== 'string' || query.length > maxQueryLength || !query.trim()) {
+        return { status: 'failed', content: `Expected a non-empty query of at most ${maxQueryLength} characters.` }
+      }
+      if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1) {
+        return { status: 'failed', content: 'Expected a positive integer limit.' }
+      }
+      const phrase = query.normalize('NFKC').trim().toLowerCase()
+      const tokens = phrase.split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+      const matches = [...catalog.values()].filter(({ searchText }) => searchText.includes(phrase) ||
+        (tokens.length > 0 && tokens.every(token => searchText.includes(token)))).slice(0, Math.min(limit, maxLimit))
+      for (const { tool } of matches) {
+        catalog.delete(tool.name)
+        discovered.push(tool)
+      }
+      const tools = matches.map(({ tool: { name, description } }) => ({
+        name, summary: truncateContextText(description.replace(/\s+/gu, ' ').trim(), 180),
+      }))
+      return { status: 'succeeded', content: JSON.stringify({ tools, remaining: catalog.size }) }
+    },
+  })
+  const counts = [...categories].map(([category, count]) => `${category} ${count} 项`).join('、')
+  return {
+    discovered,
+    hint: `本轮还有 ${deferred.length} 个工具可按需启用（${counts}）。需要时调用 ${discoverToolsName} 按名称、用途、设备或服务查找。`,
+  }
+}
+
+async function executeToolWithTimeout(
+  tool: KernelToolDefinition,
+  args: Record<string, unknown>,
+  context: KernelToolContext,
+  riskTier: ActionRiskDecision['riskTier'],
+  timeoutMs: number,
+): Promise<KernelToolExecutionResult> {
+  const deadline = new AbortController()
+  const signal = context.signal ? AbortSignal.any([context.signal, deadline.signal]) : deadline.signal
+  signal.throwIfAborted()
+  const guardedContext: KernelToolContext = {
+    ...context,
+    signal,
+    isCurrent: () => !signal.aborted && context.isCurrent(),
+    async ensureCurrent() {
+      signal.throwIfAborted()
+      await context.ensureCurrent()
+      signal.throwIfAborted()
+    },
+  }
+
+  const message = `Tool ${tool.name} timed out after ${timeoutMs}ms`
+  const timeoutError = new DOMException(message, 'TimeoutError')
+  let onAbort!: () => void
+  const interrupted = new Promise<KernelToolExecutionResult>((resolve, reject) => {
+    onAbort = () => {
+      if (signal.reason !== timeoutError) {
+        reject(signal.reason)
+      } else if (riskTier === 'L0_READ' && tool.readOnly === true) {
+        resolve({ status: 'failed', content: message })
+      } else {
+        resolve({ status: 'unknown', content: `${message} (execution outcome is unknown)` })
+      }
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+  const timer = setTimeout(() => deadline.abort(timeoutError), timeoutMs)
+  try {
+    return await Promise.race([interrupted, Promise.resolve().then(() => {
+      signal.throwIfAborted()
+      return tool.execute(args, guardedContext)
+    })])
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', onAbort)
+  }
+}
+
 export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
-  const { storage, embeddingPort } = options
+  const { storage, embeddingPort, allowsOutputText, sanitizeOutput } = options
   const now = options.now ?? Date.now
   const configuredRounds = options.maxToolRounds ?? 6
   const maxToolRounds = Number.isNaN(configuredRounds) ? 6 : Math.min(12, Math.max(1, Math.trunc(configuredRounds)))
+  const maxModelRounds = options.gracefulRoundLimitSynthesis === false ? maxToolRounds : maxToolRounds + 1
+  const defaultToolTimeoutMs = options.defaultToolTimeoutMs ?? 45_000
+  const maxToolOutputChars = options.maxToolOutputChars ?? 12_000
+  const maxContextChars = options.maxContextChars ?? 80_000
   let approvalClaims = Promise.resolve()
+
+  function screenText(text: string): string {
+    return protectKernelText(text, allowsOutputText)
+  }
+
+  function sanitizeReply(text: string): string {
+    return protectKernelText(text, allowsOutputText, sanitizeOutput)
+  }
+
+  function toolExcerpt(text: string): string {
+    return truncateContextText(sanitizeReply(text).replace(/\s+/gu, ' ').trim(), 180)
+  }
+
+  function formatQuote(sender: string, text: string, limit: number): string {
+    const quote = `[引用 ${sender}: ${text.slice(0, limit)}]\n`
+    return allowsOutputText?.(text) === false || allowsOutputText?.(quote) === false ? '' : quote
+  }
 
   function resolveTools(platform: string, scope: UnifiedScopeKey, classification: KernelTurnClassification) {
     const tools = options.toolResolver?.({ platform, scope, classification }) ?? []
-    return new Map(tools.map(tool => [tool.name, tool]))
+    return new Map(tools.filter(tool => tool.name !== staySilentTool.name).map(tool => [tool.name, tool]))
   }
 
   function evaluateRisk(scope: UnifiedScopeKey, tool: KernelToolDefinition): ActionRiskDecision {
@@ -156,7 +381,8 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     }
   }
 
-  async function* streamTurn(input: KernelTurnInput): AsyncGenerator<KernelStreamEvent, KernelTurnResult, void> {
+  async function* streamTurn(input: KernelTurnInput, readOnlyTools = false): AsyncGenerator<KernelStreamEvent, KernelTurnResult, void> {
+    const startedAt = now()
     const scope = assertValidUnifiedScopeKey(input.scope)
     let classification: KernelTurnClassification | undefined
     let replyText = ''
@@ -166,6 +392,13 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     let activePersonaExtensions: readonly string[] = []
     let usage: KernelModelUsage | undefined
     const pendingApprovals = new Map<string, PendingApprovalSummary>()
+    const toolBreadcrumbs: { label: string; excerpt: string }[] = []
+    const failedTools = new Set<string>()
+    let recalledMemories: readonly KernelRecalledMemoryTrace[] = []
+    const tracedTools = new Map<KernelToolCall, KernelToolCallTrace | undefined>()
+    let turnErrorCode: string | undefined
+    // A credential can span model chunks. Check the assembled text before emitting any of its deltas.
+    const deferred = allowsOutputText ? { text: [] as string[], reasoning: [] as string[] } : undefined
 
     const isCurrent = () => !input.signal?.aborted && input.isCurrent?.() !== false
     function assertCurrent(): void {
@@ -183,15 +416,89 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     }
 
     const callOptions = { ...(input.signal ? { signal: input.signal } : {}), isCurrent, ensureCurrent }
-    function makeResult(status: KernelTurnResult['status'], message?: string): KernelTurnResult {
+
+    function reportTurnFailure(): void {
+      if (!options.onTurnFailure || (!turnErrorCode && !failedTools.size)) return
+      try {
+        if (!isCurrent()) return
+        options.onTurnFailure({ turnId: input.turnId, platform: input.platform, failedTools: [...failedTools], occurredAt: now(),
+          ...(turnErrorCode ? { errorCode: turnErrorCode } : {}) }, scope)
+      } catch {
+        // Failure evidence is optional and cannot interrupt the turn.
+      }
+    }
+
+    function traceIdentifier(value: string): string {
+      return screenKernelTraceIdentifier(value, allowsOutputText)
+    }
+
+    function startToolTrace(call: KernelToolCall, riskTier: KernelToolCallTrace['riskTier']) {
+      if (!options.onTurnTrace) return undefined
+      const toolStart = now()
+      tracedTools.set(call, undefined)
+      return (status: KernelToolCallTrace['status'], error?: string) => {
+        const durationMs = Math.max(0, now() - toolStart)
+        const errorSummary = summarizeKernelTraceText(error, allowsOutputText, sanitizeOutput)
+        tracedTools.set(call, { name: traceIdentifier(call.name), riskTier, status, durationMs,
+          ...(errorSummary === undefined ? {} : { errorSummary }) })
+      }
+    }
+
+    function reportTurnTrace(result: KernelTurnResult, reason?: string): void {
+      const { onTurnTrace } = options
+      if (!onTurnTrace) return
+      const completedAt = now()
+      void Promise.resolve().then(() => {
+        const { mode, intent, taskFirst } = result.classification
+        const skipReason = summarizeKernelTraceText(reason, allowsOutputText, sanitizeOutput)
+        const errorSummary = summarizeKernelTraceText(result.errorMessage, allowsOutputText, sanitizeOutput)
+        const trace: KernelTurnTrace = {
+          turnId: traceIdentifier(input.turnId), agentId: traceIdentifier(scope.agentId),
+          scopeKey: traceIdentifier(serializeUnifiedScopeKey(scope)), trustDomain: scope.trustDomain,
+          platform: traceIdentifier(input.platform), mode, intent, taskFirst, status: result.status,
+          ...(skipReason === undefined ? {} : { skipReason }),
+          ...(turnErrorCode === undefined ? {} : { errorCode: turnErrorCode }),
+          ...(errorSummary === undefined ? {} : { errorSummary }),
+          startedAt, completedAt, durationMs: Math.max(0, completedAt - startedAt), rounds, toolCallsExecuted,
+          ...(usage ? { usage: addUsage(undefined, usage) } : {}),
+          recalledMemories,
+          toolCalls: [...tracedTools.values()].filter(tool => tool !== undefined),
+          pendingApprovalIds: [...pendingApprovals.keys()].map(traceIdentifier),
+          activePersonaExtensions: activePersonaExtensions.map(traceIdentifier),
+          suppressedPersonaExtensions: suppressedPersonaExtensions.map(traceIdentifier),
+        }
+        return onTurnTrace(trace)
+      }).catch(() => {})
+    }
+
+    async function saveToolBreadcrumbs(): Promise<void> {
+      if (!toolBreadcrumbs.length) return
+      await ensureCurrent()
+      const outcomes = toolBreadcrumbs.splice(0)
+      const maxBreadcrumbChars = 800
+      const labelChars = outcomes.reduce((total, { label }) => total + label.length + 3, 0)
+      const excerptLimit = Math.max(0, Math.floor((maxBreadcrumbChars - labelChars) / outcomes.length))
+      const trace = outcomes.map(({ label, excerpt }) =>
+        excerptLimit && excerpt ? `${label}: ${truncateContextText(excerpt, excerptLimit)}` : label).join('\n')
+      assertCurrent()
+      await storage.working.appendMessage({
+        scope, senderId: scope.agentId, senderName: 'tool_trace', role: 'tool',
+        text: screenText(truncateContextText(screenText(trace), maxBreadcrumbChars)), createdAt: now(),
+      })
+    }
+
+    function makeResult(status: KernelTurnResult['status'], message?: string, finalReply = sanitizeReply(replyText)): KernelTurnResult {
       return {
         turnId: input.turnId,
         status,
         classification: classification ?? classifyKernelTurn(input),
-        replyText,
+        replyText: finalReply,
         rounds,
         toolCallsExecuted,
-        pendingApprovals: [...pendingApprovals.values()],
+        pendingApprovals: [...pendingApprovals.values()].map(approval => ({
+          ...approval,
+          argumentsJson: screenText(approval.argumentsJson),
+        })),
         suppressedPersonaExtensions,
         activePersonaExtensions,
         ...(usage ? { usage } : {}),
@@ -199,11 +506,42 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       }
     }
 
+    async function* skipTurn(reason: string): AsyncGenerator<KernelStreamEvent, KernelTurnResult, void> {
+      replyText = ''
+      try {
+        await saveToolBreadcrumbs()
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') throw error
+        // A trace write failure cannot turn a skip into a reply.
+      }
+      await ensureCurrent()
+      assertCurrent()
+      const skipped = makeResult('skipped', undefined, '')
+      reportTurnFailure()
+      yield { type: 'skipped', reason: screenText(reason) }
+      reportTurnTrace(skipped, reason)
+      yield { type: 'turn_complete', result: skipped }
+      return skipped
+    }
+
+    function* emitReplyDelta(delta: string, startsLaterRound: boolean): Generator<KernelStreamEvent> {
+      if (startsLaterRound && replyText && !replyText.endsWith('\n') && !delta.startsWith('\n')) {
+        replyText += '\n\n'
+        if (deferred) deferred.text.push('\n\n')
+        else yield { type: 'text_delta', delta: '\n\n' }
+        assertCurrent()
+      }
+      replyText += delta
+      if (deferred) deferred.text.push(delta)
+      else yield { type: 'text_delta', delta }
+    }
+
     let result: KernelTurnResult
     try {
       await ensureCurrent()
       assertCurrent()
       classification = classifyKernelTurn(input)
+      const ambient = classification.mode === 'public_ambient'
       yield { type: 'turn_classified', classification }
 
       await ensureCurrent()
@@ -237,26 +575,45 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         }, callOptions)
         await ensureCurrent()
         assertCurrent()
-        if (!participation.shouldRespond) {
-          const skipped = makeResult('skipped')
-          yield { type: 'skipped', reason: participation.reason }
-          yield { type: 'turn_complete', result: skipped }
-          return skipped
-        }
+        if (!participation.shouldRespond) return yield* skipTurn(participation.reason)
       }
 
       await ensureCurrent()
       assertCurrent()
-      let embedded = null
-      if (embeddingPort?.configured && input.text.trim()) {
-        embedded = await embeddingPort.embed(input.text, callOptions).catch(() => null)
-        await ensureCurrent()
-        assertCurrent()
+      const embeddingConfigured = embeddingPort?.configured === true
+      const skipPhaticRecall = options.skipPhaticRecall ?? embeddingConfigured
+      let memories: HybridSearchHit[] = []
+      if (!(skipPhaticRecall && !classification.taskFirst && isPhatic(input.text))) {
+        let queryText = input.text
+        if (isContextualFollowUp(input.text)) {
+          let previous = findPreviousRecallMessage(recentMessages, incoming.seq)
+          const firstSeq = recentMessages[0]?.seq ?? incoming.seq
+          if (!previous && firstSeq > 1) {
+            const earlier = await storage.working.listRecentMessages(scope, { beforeSeq: firstSeq, limit: 20, now: now() })
+            await ensureCurrent()
+            assertCurrent()
+            previous = findPreviousRecallMessage(earlier, firstSeq)
+          }
+          if (previous) queryText = `${previous.text.trim().slice(0, 200)}\n${input.text.trim()}`
+        }
+
+        let embedded = null
+        if (embeddingConfigured && queryText.trim()) {
+          embedded = await embeddingPort.embed(queryText, callOptions).catch(() => null)
+          await ensureCurrent()
+          assertCurrent()
+        }
+        memories = await storage.longTerm.hybridSearch({
+          viewerScope: scope, queryText, limit: options.longTermRecallLimit ?? 6, now: now(),
+          minVectorSimilarity: options.minMemoryVectorSimilarity ?? 0.45,
+          ...(embedded ? { queryEmbedding: embedded.vector, embeddingModel: embedded.model } : {}),
+        })
+        if (options.onTurnTrace) {
+          recalledMemories = memories.map(({ entry, rrfScore, vectorScore, bm25Score }) => ({
+            id: traceIdentifier(entry.id), rrfScore, vectorScore, bm25Score,
+          }))
+        }
       }
-      const memories = await storage.longTerm.hybridSearch({
-        viewerScope: scope, queryText: input.text, limit: options.longTermRecallLimit ?? 6, now: now(),
-        ...(embedded ? { queryEmbedding: embedded.vector, embeddingModel: embedded.model } : {}),
-      })
       await ensureCurrent()
       assertCurrent()
       const persona = await options.personaPipeline?.compose({
@@ -279,9 +636,22 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       }
 
       const toolsByName = resolveTools(input.platform, scope, classification)
-      const modelTools = Array.from(toolsByName.values(), ({ name, description, parameters }) => ({
+      if (ambient) toolsByName.set(staySilentTool.name, staySilentTool)
+      const excludedToolNames = input.excludeToolNames ?? []
+      for (const name of excludedToolNames) toolsByName.delete(name)
+      if (readOnlyTools) {
+        for (const tool of toolsByName.values()) {
+          if (!canRunReadOnly(tool, evaluateRisk(scope, tool))) toolsByName.delete(tool.name)
+        }
+      }
+      const threshold = options.progressiveToolDiscoveryThreshold
+      const discovery = threshold !== undefined && Number.isInteger(threshold) && threshold > 0 && toolsByName.size > threshold &&
+        !excludedToolNames.includes(discoverToolsName) && !toolsByName.has(discoverToolsName)
+        ? prepareToolDiscovery(toolsByName, threshold) : undefined
+      const toModelTools = () => Array.from(toolsByName.values(), ({ name, description, parameters }) => ({
         type: 'function' as const, function: { name, description, parameters },
       }))
+      let modelTools = toModelTools()
       const resolvedBaseSystemPrompt = options.resolveBaseSystemPrompt?.({
         platform: input.platform,
         scope,
@@ -289,35 +659,62 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         senderName: input.senderName,
         classification,
       })?.trim() || options.baseSystemPrompt
-      const messages: KernelModelMessage[] = [{
+      const offsetHours = options.timezoneOffsetHours?.()
+      const offsetMinutes = Math.round((offsetHours ?? 0) * 60)
+      const currentTimeLine = offsetHours === undefined ? undefined : currentLocalTime(now(), offsetMinutes)
+      const references = {
+        ...(persona ? { personaPromptBlock: persona.promptBlock } : {}),
+        ...(session ? { workingSummary: session.activeSummary } : {}),
+        longTermMemoryLines: memories.map(({ entry }) => entry.content),
+      }
+      const timeAndTools = {
+        ...(currentTimeLine === undefined ? {} : { currentTimeLine }),
+        recentToolBreadcrumbs: recentMessages.filter(record => record.role === 'tool').slice(-4).map(({ text }) => screenText(text)),
+        ...(discovery ? { toolDiscoveryHint: discovery.hint } : {}),
+      }
+      const dynamicBlock = options.isolateDynamicContext ? composeKernelDynamicContextBlock({ ...references, ...timeAndTools }) : ''
+      const systemInput = { baseSystemPrompt: resolvedBaseSystemPrompt, classification }
+      const system: KernelModelMessage = {
         role: 'system',
-        content: composeKernelSystemPrompt({
-          baseSystemPrompt: resolvedBaseSystemPrompt,
-          classification,
-          ...(persona ? { personaPromptBlock: persona.promptBlock } : {}),
-          ...(session ? { workingSummary: session.activeSummary } : {}),
-          longTermMemoryLines: memories.map(({ entry }) => entry.content),
-        }),
-      }]
+        content: options.isolateDynamicContext ? composeKernelStaticSystemPrompt(systemInput) : [
+          composeKernelSystemPrompt({ ...systemInput, ...references }),
+          composeKernelDynamicContextBlock(timeAndTools),
+        ].filter(Boolean).join('\n\n'),
+      }
       const history: KernelModelMessage[] = []
+      const turnMessages: KernelModelMessage[] = []
       let attachmentMessages = 0
-      for (const record of [...recentMessages].reverse()) {
+      const previousMessages = recentMessages.filter(record => record.seq < incoming.seq)
+      for (const record of [incoming, ...previousMessages.reverse()]) {
         const { role, text } = record
         if (role !== 'user' && role !== 'assistant') continue
-        const content = role === 'user' && options.formatUserMessage
-          ? options.formatUserMessage({ scope, senderId: record.senderId, senderName: record.senderName, text })
-          : text
-        const attachments = role === 'user' && attachmentMessages < 3
-          ? (record.seq === incoming.seq ? input.attachments : undefined) ?? parseWorkingAttachments(record.attachmentsJson)
-          : undefined
-        if (attachments?.length) {
-          attachmentMessages++
-          history.push({ role, content, attachments })
-        } else {
-          history.push({ role, content })
+        const isIncoming = record.seq === incoming.seq
+        let content = text
+        if (role === 'user') {
+          content = options.formatUserMessage?.({ scope, senderId: record.senderId, senderName: record.senderName, text }) ?? text
+          const quoted = isIncoming ? input.quotedMessage : undefined
+          if (quoted?.text.trim()) {
+            content = formatQuote(quoted.senderName?.trim() || quoted.senderId?.trim() || '未知', quoted.text.trim(), 500) + content
+          } else if (record.replyToMessageId) {
+            const target = previousMessages.find(message => message.seq < record.seq &&
+              (message.platformMessageId === record.replyToMessageId || message.id === record.replyToMessageId))
+            if (target) content = formatQuote(target.senderName || target.senderId, target.text, 200) + content
+          }
+          if (!isIncoming && options.includeMessageTimestamps) {
+            const date = localDate(record.createdAt, Number.isFinite(offsetMinutes) ? offsetMinutes : 0)
+            if (date) content = `[${date.toISOString().slice(-19, -8).replace('T', ' ')}] ${content}`
+          }
         }
+        const attachments = role === 'user' && attachmentMessages < 3
+          ? (isIncoming ? input.attachments : undefined) ?? parseWorkingAttachments(record.attachmentsJson)
+          : undefined
+        if (attachments?.length) attachmentMessages++
+        const message = { role, content, ...(attachments?.length ? { attachments } : {}) }
+        if (isIncoming) turnMessages.push(message)
+        else history.push(message)
       }
-      messages.push(...history.reverse())
+      history.reverse()
+      if (dynamicBlock) turnMessages.unshift({ role: 'user', content: dynamicBlock })
 
       const toolContext: KernelToolContext = {
         turnId: input.turnId,
@@ -327,14 +724,57 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         senderName: input.senderName,
         trustDomain: scope.trustDomain,
         taskFirst: classification.taskFirst,
+        delegationDepth: input.delegationDepth ?? 0,
         ...callOptions,
       }
 
+      async function invokeTool(call: KernelToolCall, tool: KernelToolDefinition, decision: ActionRiskDecision) {
+        const finishTrace = startToolTrace(call, decision.riskTier)
+        await ensureCurrent()
+        let args: Record<string, unknown>
+        try {
+          args = parseJsonObject(call.argumentsJson)
+        } catch (error) {
+          finishTrace?.('failed', 'Invalid tool arguments')
+          return {
+            executed: false,
+            output: { status: 'failed', content: `Invalid arguments for ${tool.name}: ${errorMessage(error)}` },
+          } as const
+        }
+        toolCallsExecuted++
+        let output: KernelToolExecutionResult
+        try {
+          output = await executeToolWithTimeout(tool, args, toolContext, decision.riskTier, tool.timeoutMs ?? defaultToolTimeoutMs)
+        } catch (error) {
+          output = { status: 'failed', content: `Tool ${tool.name} failed: ${errorMessage(error)}` }
+        }
+        finishTrace?.(output.status, output.status === 'succeeded' ? undefined : output.content)
+        await ensureCurrent()
+        return { executed: true, output }
+      }
+
+      function toolResult(call: KernelToolCall, output: KernelToolExecutionResult, executed = false): KernelStreamEvent {
+        const content = screenText(truncateContextText(screenText(output.content), maxToolOutputChars))
+        turnMessages.push({ role: 'tool', toolCallId: call.id, name: call.name, content })
+        if (options.onTurnFailure && executed && output.status !== 'succeeded') failedTools.add(call.name)
+        if (executed && options.persistToolBreadcrumbs) {
+          toolBreadcrumbs.push({ label: `${call.name} (${output.status})`, excerpt: toolExcerpt(content) })
+        }
+        return { type: 'tool_call_result', callId: call.id, name: call.name, status: output.status, content }
+      }
+
       let reachedRoundLimit = false
-      for (let round = 1; round <= maxToolRounds; round++) {
+      for (let round = 1; round <= maxModelRounds; round++) {
+        if (discovery?.discovered.length) {
+          for (const tool of discovery.discovered.splice(0)) toolsByName.set(tool.name, tool)
+          modelTools = toModelTools()
+        }
+        const synthesizing = round > maxToolRounds
+        if (synthesizing) turnMessages.push({ role: 'user', content: wrapUpPrompt })
         const awaitingApproval = pendingApprovals.size > 0
         const calls = createToolCallAccumulator()
         let roundText = ''
+        let pendingAmbientText = ''
         let roundUsage: KernelModelUsage | undefined
 
         await ensureCurrent()
@@ -342,20 +782,31 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         rounds = round
         for await (const chunk of options.modelProvider.streamCompletion({
           model: options.defaultModel,
-          messages: [...messages],
-          ...(modelTools.length && !awaitingApproval ? { tools: modelTools } : {}),
+          messages: compactKernelModelContext({ system, history, turn: turnMessages, maxChars: maxContextChars }),
+          ...(modelTools.length && !awaitingApproval && !synthesizing ? { tools: modelTools } : {}),
           stream: true,
         }, callOptions)) {
           await ensureCurrent()
           assertCurrent()
           switch (chunk.type) {
-            case 'text_delta':
-              roundText += chunk.delta
-              replyText += chunk.delta
-              yield chunk
+            case 'text_delta': {
+              if (!chunk.delta) break
+              const delta = pendingAmbientText + chunk.delta
+              if (ambient && !roundText) {
+                const candidate = delta.trimStart().toUpperCase()
+                if (noReplyMarker.startsWith(candidate) || candidate.trimEnd() === noReplyMarker) {
+                  pendingAmbientText = delta
+                  break
+                }
+              }
+              pendingAmbientText = ''
+              yield* emitReplyDelta(delta, round > 1 && !roundText)
+              roundText += delta
               break
+            }
             case 'reasoning_delta':
-              yield chunk
+              if (deferred) deferred.reasoning.push(chunk.delta)
+              else yield chunk
               break
             case 'tool_call_delta':
               calls.push(chunk)
@@ -369,27 +820,79 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         if (roundUsage) usage = addUsage(usage, roundUsage)
 
         const toolCalls = calls.finalize()
+        const silentCall = ambient && toolsByName.has(staySilentTool.name)
+          ? toolCalls.find(call => call.name === staySilentTool.name) : undefined
+        if (silentCall) {
+          const finishTrace = startToolTrace(silentCall, staySilentTool.riskTier)
+          let args: Record<string, unknown> = {}
+          try { args = parseJsonObject(silentCall.argumentsJson) } catch { /* The reason is optional. */ }
+          const { content } = await staySilentTool.execute(args, toolContext)
+          finishTrace?.('succeeded')
+          return yield* skipTurn(content)
+        }
+        if (pendingAmbientText) {
+          if (!toolCalls.length && pendingAmbientText.trim().toUpperCase() === noReplyMarker) return yield* skipTurn(ambientSkipReason)
+          assertCurrent()
+          yield* emitReplyDelta(pendingAmbientText, round > 1)
+          assertCurrent()
+          roundText = pendingAmbientText
+        }
+        if (synthesizing) {
+          reachedRoundLimit = !sanitizeReply(roundText).trim()
+          break
+        }
         if (!toolCalls.length || awaitingApproval) break
-        messages.push({ role: 'assistant', content: roundText || null, toolCalls })
+        turnMessages.push({ role: 'assistant', content: screenText(roundText) || null, toolCalls })
+
+        const parallelReads = toolCalls.length > 1 ? toolCalls.flatMap(call => {
+          const tool = toolsByName.get(call.name)
+          if (tool?.riskTier !== 'L0_READ' || tool.readOnly !== true) return []
+          const decision = evaluateRisk(scope, tool)
+          return canRunReadOnly(tool, decision) ? [{ call, tool, decision }] : []
+        }) : []
+        if (parallelReads.length === toolCalls.length) {
+          for (const { call, decision } of parallelReads) {
+            assertCurrent()
+            yield { type: 'tool_call_start', callId: call.id, name: call.name, riskTier: decision.riskTier }
+          }
+          const outputs = await Promise.all(parallelReads.map(({ call, tool, decision }) => invokeTool(call, tool, decision)))
+          for (const [index, { call }] of parallelReads.entries()) {
+            assertCurrent()
+            const { output, executed } = outputs[index]!
+            yield toolResult(call, output, executed)
+          }
+          reachedRoundLimit = round === maxToolRounds
+          continue
+        }
 
         for (const call of toolCalls) {
           await ensureCurrent()
           assertCurrent()
           const tool = toolsByName.get(call.name)
           const decision = tool && evaluateRisk(scope, tool)
+          const allowed = tool && decision?.allowed && (!readOnlyTools || canRunReadOnly(tool, decision))
+          const requiresApproval = decision?.requiresApproval || decision?.riskTier === 'L2_CONFIRM_REQUIRED' || tool?.riskTier === 'L2_CONFIRM_REQUIRED'
+          if (tool && decision && allowed && !requiresApproval) {
+            yield { type: 'tool_call_start', callId: call.id, name: call.name, riskTier: decision.riskTier }
+            const execution = await invokeTool(call, tool, decision)
+            yield toolResult(call, execution.output, execution.executed)
+            continue
+          }
+
+          const finishTrace = startToolTrace(call, requiresApproval ? 'L2_CONFIRM_REQUIRED' : decision?.riskTier ?? 'L2_CONFIRM_REQUIRED')
           let output: KernelToolExecutionResult
 
           if (!tool) {
             output = { status: 'failed', content: `Unknown tool: ${call.name}` }
-          } else if (!decision?.allowed) {
+          } else if (!allowed) {
             output = { status: 'failed', content: `Permission denied for ${tool.name}: ${decision?.reason || 'Tool is unavailable'}` }
-          } else if (decision.requiresApproval || decision.riskTier === 'L2_CONFIRM_REQUIRED' || tool.riskTier === 'L2_CONFIRM_REQUIRED') {
+          } else {
             const timestamp = now()
             const payloadJson = JSON.stringify({
               toolName: tool.name, argumentsJson: call.argumentsJson, turnId: input.turnId, callId: call.id, platform: input.platform,
             })
             assertCurrent()
-            const { record } = await storage.commitments.create({
+            const { record, created } = await storage.commitments.create({
               agentId: scope.agentId,
               trustDomain: scope.trustDomain,
               target: scope,
@@ -401,7 +904,15 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
               idempotencyKey: `kernel-l2:${input.turnId}:${call.id}`,
               scheduleAt: timestamp,
               now: timestamp,
+            }).catch((error: unknown) => {
+              finishTrace?.('failed', 'Could not create the approval')
+              throw error
             })
+            if (created && record.status === 'awaiting_approval' && options.onApprovalCreated) {
+              const { id, agentId, trustDomain, createdAt } = record
+              void Promise.resolve().then(() => options.onApprovalCreated?.({ id, agentId, trustDomain, createdAt }))
+                .catch(() => { /* Observer failures leave the stored approval available. */ })
+            }
             await ensureCurrent()
             assertCurrent()
             if (record.targetScopeKey !== serializeUnifiedScopeKey(scope) || record.createdBy !== input.senderId || record.payloadJson !== payloadJson) {
@@ -409,8 +920,9 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
             } else if (record.status !== 'awaiting_approval') {
               output = { status: 'failed', content: `Approval for ${tool.name} already has status ${record.status}` }
             } else {
+              finishTrace?.('awaiting_approval')
               const summary = `Approval required for ${tool.name}`
-              messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: summary })
+              turnMessages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: screenText(summary) })
               if (!pendingApprovals.has(record.id)) {
                 const approval = { commitmentId: record.id, callId: call.id, toolName: tool.name, argumentsJson: call.argumentsJson, summary }
                 pendingApprovals.set(record.id, approval)
@@ -418,60 +930,64 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
               }
               continue
             }
-          } else {
-            yield { type: 'tool_call_start', callId: call.id, name: call.name, riskTier: decision.riskTier }
-            await ensureCurrent()
-            assertCurrent()
-            try {
-              const parsedArgs = parseJsonObject(call.argumentsJson)
-              try {
-                toolCallsExecuted++
-                output = await tool.execute(parsedArgs, toolContext)
-              } catch (error) {
-                output = { status: 'failed', content: `Tool ${tool.name} failed: ${errorMessage(error)}` }
-              }
-            } catch (error) {
-              output = { status: 'failed', content: `Invalid arguments for ${tool.name}: ${errorMessage(error)}` }
-            }
-            await ensureCurrent()
-            assertCurrent()
           }
 
-          messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: output.content })
-          yield { type: 'tool_call_result', callId: call.id, name: call.name, status: output.status, content: output.content }
+          finishTrace?.(output.status, output.content)
+          yield toolResult(call, output)
         }
         reachedRoundLimit = round === maxToolRounds && pendingApprovals.size === 0
+        if (round === maxToolRounds && pendingApprovals.size) break
       }
 
       await ensureCurrent()
+      await saveToolBreadcrumbs()
       assertCurrent()
-      if (replyText.trim()) {
+      const finalReply = sanitizeReply(replyText)
+      if (finalReply.trim()) {
         await storage.working.appendMessage({
-          scope, senderId: scope.agentId, senderName: 'assistant', role: 'assistant', text: replyText, createdAt: now(),
+          scope, senderId: scope.agentId, senderName: 'assistant', role: 'assistant', text: finalReply, createdAt: now(),
         })
         assertCurrent()
       }
 
       if (reachedRoundLimit) {
         const message = `Tool round limit reached (${maxToolRounds})`
-        yield { type: 'error', code: 'tool_round_limit', message }
-        result = makeResult('failed', message)
+        turnErrorCode = 'tool_round_limit'
+        yield { type: 'error', code: turnErrorCode, message }
+        result = makeResult('failed', message, finalReply)
       } else {
-        result = makeResult(pendingApprovals.size ? 'awaiting_approval' : 'completed')
+        result = makeResult(pendingApprovals.size ? 'awaiting_approval' : 'completed', undefined, finalReply)
       }
     } catch (error) {
-      const message = errorMessage(error)
-      const aborted = !isCurrent() || (error instanceof Error && error.name === 'AbortError')
-      if (!aborted) yield { type: 'error', code: 'turn_failed', message }
+      const message = screenText(errorMessage(error))
+      let aborted = !isCurrent() || (error instanceof Error && error.name === 'AbortError')
+      if (!aborted && toolBreadcrumbs.length) {
+        try {
+          await saveToolBreadcrumbs()
+        } catch (saveError) {
+          aborted = saveError instanceof Error && saveError.name === 'AbortError'
+        }
+        aborted ||= !isCurrent()
+      }
+      if (!aborted) {
+        turnErrorCode = 'turn_failed'
+        yield { type: 'error', code: turnErrorCode, message }
+      }
       result = makeResult(aborted ? 'aborted' : pendingApprovals.size ? 'awaiting_approval' : 'failed', message)
     }
 
+    if (result.status !== 'aborted') reportTurnFailure()
+    if (deferred && result.status !== 'aborted') {
+      yield* screenedKernelDeltas('reasoning_delta', deferred.reasoning, screenText(deferred.reasoning.join('')))
+      yield* screenedKernelDeltas('text_delta', deferred.text, result.replyText)
+    }
+    reportTurnTrace(result)
     yield { type: 'turn_complete', result }
     return result
   }
 
-  const runTurn: AgentKernel['runTurn'] = async (input, onEvent) => {
-    for await (const event of streamTurn(input)) {
+  async function runTurn(input: KernelTurnInput, onEvent?: (event: KernelStreamEvent) => void, readOnlyTools = false): Promise<KernelTurnResult> {
+    for await (const event of streamTurn(input, readOnlyTools)) {
       onEvent?.(event)
       if (event.type === 'turn_complete') return event.result
     }
@@ -511,17 +1027,20 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     const execution = await store.beginExecution({ id: commitmentId, leaseOwner, preDispatchProofSha256: proof, now: clock() })
     if (!execution) return { status: 'failed', output: 'Could not begin execution of the approved action' }
 
+    const scope = execution.target
     async function markUnknown(reason: string) {
-      await store.markUnknown({ id: commitmentId, leaseOwner, reason, now: clock() })
-      return { status: 'unknown', output: reason } as const
+      const output = screenText(reason)
+      const settled = await store.markUnknown({ id: commitmentId, leaseOwner, reason: output, now: clock() })
+        ?? await store.get(commitmentId)
+      return { status: 'unknown', output, settled: settled?.status === 'unknown' } as const
     }
     async function fail(reason: string) {
-      const settled = await store.fail({ id: commitmentId, leaseOwner, reason, now: clock() })
-      return settled ? { status: 'failed', output: reason } as const : markUnknown(reason)
+      const output = screenText(reason)
+      const settled = await store.fail({ id: commitmentId, leaseOwner, reason: output, now: clock() })
+      return settled ? { status: 'failed', output, settled: true } as const : markUnknown(output)
     }
 
-    try {
-      const scope = execution.target
+    const executeApprovedTool = async () => {
       const classification = classifyKernelTurn({ scope, directlyAddressed: true, text: '', forcedIntent: 'explicit_task' })
       const tool = resolveTools(payload.platform, scope, classification).get(payload.toolName)
       if (!tool) return await fail(`Unknown tool: ${payload.toolName}`)
@@ -551,23 +1070,57 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         senderName: approval.approvedBy,
         trustDomain: scope.trustDomain,
         taskFirst: true,
+        delegationDepth: 0,
         isCurrent,
         ensureCurrent,
       }
 
       await ensureCurrent()
       if (!isCurrent()) return await markUnknown('Approved action lost its execution lease')
-      const output = await tool.execute(args, context)
+      const output = await executeToolWithTimeout(tool, args, context, decision.riskTier, tool.timeoutMs ?? defaultToolTimeoutMs)
       if (output.status === 'failed') return await fail(output.content)
       if (output.status === 'unknown') return await markUnknown(output.content)
 
+      const content = screenText(output.content)
       const settled = await store.complete({
-        id: commitmentId, leaseOwner, resultJson: JSON.stringify({ status: output.status, content: output.content }), now: clock(),
+        id: commitmentId, leaseOwner, resultJson: JSON.stringify({ status: output.status, content }), now: clock(),
       })
       if (!settled) return await markUnknown('Could not settle the approved action')
-      return { status: 'executed', output: output.content }
-    } catch (error) {
-      return markUnknown(errorMessage(error))
+      return { status: 'executed', output: content, settled: true } as const
+    }
+
+    const { status, output, settled } = await executeApprovedTool().catch(error => markUnknown(errorMessage(error)))
+    const receipt = { status, output }
+    if (!settled) return receipt
+
+    let excerpt = truncateContextText(output, 180)
+    try {
+      excerpt = toolExcerpt(output)
+      await storage.working.appendMessage({
+        scope, senderId: scope.agentId, senderName: 'tool_trace', role: 'tool', createdAt: clock(),
+        text: screenText(`[L2 审批执行结果] commitmentId=${commitmentId} tool=${payload.toolName} status=${status} output=${excerpt}`),
+      })
+    } catch {
+      // The commitment is already settled and remains the execution record.
+    }
+    if (approval.resumeTurn !== true || status !== 'executed') return receipt
+
+    try {
+      const continuation = await runTurn({
+        turnId: `${payload.turnId}:approval:${commitmentId}`,
+        platform: payload.platform,
+        scope,
+        senderId: scope.agentId,
+        senderName: 'system',
+        directlyAddressed: true,
+        forcedIntent: 'explicit_task',
+        occurredAt: clock(),
+        text: screenText(`[系统通知：用户已批准并完成了工具 ${payload.toolName}（编号 ${commitmentId}），执行结果如下：\n${excerpt}\n请基于此结果向用户简要说明完成情况或继续后续必要的只读检查。]`),
+      }, undefined, true)
+      const followUpReply = continuation.status === 'completed' ? screenText(continuation.replyText.trim()) : ''
+      return followUpReply ? { ...receipt, followUpReply } : receipt
+    } catch {
+      return receipt
     }
   }
 

@@ -2,6 +2,12 @@ import type { DeviceGatewayFrame, DeviceToolDescriptor } from '../../../contract
 
 const deviceIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{1,63}$/u
 const toolNamePattern = /^[a-zA-Z_][a-zA-Z0-9_.-]{1,63}$/u
+const maxPromptAttachments = 4
+const maxPromptBase64Bytes = 6_000_000
+const attachmentMimePattern = /^[a-zA-Z0-9][a-zA-Z0-9!#$&^_.+-]*\/[a-zA-Z0-9][a-zA-Z0-9!#$&^_.+-]*$/u
+const attachmentBase64Pattern = /^[a-zA-Z0-9+/]*={0,2}$/u
+
+type PromptAttachment = NonNullable<Extract<DeviceGatewayFrame, { type: 'client_prompt' }>['attachments']>[number]
 
 export function validateDeviceId(id: unknown): string {
   if (typeof id !== 'string' || !deviceIdPattern.test(id)) throw new TypeError('Invalid device ID')
@@ -128,6 +134,39 @@ function readBoundedText(value: unknown, label: string, maxLength: number, minLe
   return value
 }
 
+function readPromptAttachments(value: unknown): readonly PromptAttachment[] {
+  if (!Array.isArray(value) || value.length > maxPromptAttachments) throw new TypeError('Invalid client prompt attachments')
+  const attachments: PromptAttachment[] = []
+  let remainingBase64Bytes = maxPromptBase64Bytes
+  for (let index = 0; index < value.length; index++) {
+    const item = Object.getOwnPropertyDescriptor(value, index)
+    if (!item || !Object.hasOwn(item, 'value')) throw new TypeError('Invalid client prompt attachment')
+    const fields = plainRecord(item.value, 'client prompt attachment')
+    checkFields(fields, ['kind', 'name', 'mime', 'base64'])
+    const { kind, base64 } = fields
+    if (kind !== 'image' && kind !== 'file') throw new TypeError('Invalid attachment kind')
+
+    const name = fields.name === undefined ? undefined : readText(fields.name, 256, 'attachment name').trim()
+    if (name !== undefined && (name === '.' || name === '..' || /[\p{Cc}\p{Cf}<>:"/\\|?*]/u.test(name))) {
+      throw new TypeError('Invalid attachment name')
+    }
+    const mime = fields.mime === undefined ? undefined : readText(fields.mime, 128, 'attachment MIME type').trim()
+    if (mime !== undefined && !attachmentMimePattern.test(mime)) throw new TypeError('Invalid attachment MIME type')
+    if (base64 !== undefined) {
+      if (typeof base64 !== 'string' || base64.length > remainingBase64Bytes ||
+          base64.length % 4 !== 0 || !attachmentBase64Pattern.test(base64)) throw new TypeError('Invalid attachment Base64')
+      remainingBase64Bytes -= base64.length
+    }
+    attachments.push({
+      kind,
+      ...(name === undefined ? {} : { name }),
+      ...(mime === undefined ? {} : { mime: mime.toLowerCase() }),
+      ...(base64 === undefined ? {} : { base64 }),
+    })
+  }
+  return attachments
+}
+
 export function parseDeviceGatewayFrame(raw: unknown): DeviceGatewayFrame {
   let value = raw
   if (typeof raw === 'string') {
@@ -163,16 +202,32 @@ export function parseDeviceGatewayFrame(raw: unknown): DeviceGatewayFrame {
       return { type: 'tool_result', requestId: readText(fields.requestId, 128, 'device request ID'), status, content }
     }
     case 'client_prompt': {
-      checkFields(fields, ['type', 'requestId', 'prompt', 'sessionId', 'targetDeviceId'])
-      const { requestId, prompt, sessionId, targetDeviceId } = fields
+      checkFields(fields, ['type', 'requestId', 'prompt', 'sessionId', 'targetDeviceId', 'attachments'])
+      const { requestId, prompt, sessionId, targetDeviceId, attachments } = fields
       return {
         type: fields.type,
         requestId: readDeviceFrameIdentifier(requestId, 'device request ID'),
         prompt: readBoundedText(prompt, 'client prompt', 16_000),
         ...(sessionId === undefined ? {} : { sessionId: readDeviceFrameIdentifier(sessionId, 'session ID') }),
         ...(targetDeviceId === undefined ? {} : { targetDeviceId: validateDeviceId(targetDeviceId) }),
+        ...(attachments === undefined ? {} : { attachments: readPromptAttachments(attachments) }),
       }
     }
+    case 'approval_decision': {
+      checkFields(fields, ['type', 'requestId', 'commitmentId', 'action', 'reason'])
+      const { requestId, commitmentId, action, reason } = fields
+      if (action !== 'approve' && action !== 'reject') throw new TypeError('Invalid approval action')
+      return {
+        type: fields.type,
+        requestId: readDeviceFrameIdentifier(requestId, 'device request ID'),
+        commitmentId: readDeviceFrameIdentifier(commitmentId, 'commitment ID'),
+        action,
+        ...(reason === undefined ? {} : { reason: readBoundedText(reason, 'approval reason', 1_000, 0) }),
+      }
+    }
+    case 'companion_sync':
+      checkFields(fields, ['type', 'requestId'])
+      return { type: fields.type, requestId: readDeviceFrameIdentifier(fields.requestId, 'device request ID') }
     case 'task_submit': {
       checkFields(fields, ['type', 'taskId', 'title', 'targetDeviceId', 'instruction', 'priority'])
       const { taskId, title, targetDeviceId, instruction, priority } = fields

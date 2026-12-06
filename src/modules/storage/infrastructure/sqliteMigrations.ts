@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { runSqliteTransaction } from './sqliteDatabase.js'
+import { backfillSqliteLongTermMemoryIndex } from './sqliteLongTermMemoryStore.js'
 
 export interface SqliteSchemaMigration {
   readonly version: number
@@ -223,6 +224,15 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
         ON cross_device_tasks (owner_user_id, updated_at DESC);
     `,
   },
+  {
+    version: 3,
+    name: 'long_term_memories_fts5',
+    sql: `
+      ALTER TABLE long_term_memories ADD COLUMN search_token_count INTEGER;
+      CREATE VIRTUAL TABLE IF NOT EXISTS long_term_memories_fts
+        USING fts5(entry_id UNINDEXED, tokens, tokenize='unicode61');
+    `,
+  },
 ]
 
 export function applyUnifiedSqliteMigrations(db: DatabaseSync, now = Date.now()): number {
@@ -244,6 +254,7 @@ export function applyUnifiedSqliteMigrations(db: DatabaseSync, now = Date.now())
       // Another connection may have applied this migration before we acquired the write lock.
       if (findMigration.get(migration.version)) return
       db.exec(migration.sql)
+      if (migration.version === 3) backfillSqliteLongTermMemoryIndex(db)
       db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(
         migration.version,
         migration.name,

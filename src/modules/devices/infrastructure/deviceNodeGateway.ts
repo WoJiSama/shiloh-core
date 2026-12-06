@@ -34,6 +34,10 @@ const newToken = () => randomBytes(32).toString('hex')
 const unknownResult = (content: string): KernelToolExecutionResult => ({ status: 'unknown', content })
 const failedResult = (content: string): KernelToolExecutionResult => ({ status: 'failed', content })
 
+function cleanDeviceDescription(text: string): string {
+  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim()
+}
+
 function pairingText(value: string, label: string): string {
   if (typeof value !== 'string' || !value.trim() || value.length > 256 || /[\u0000-\u001f\u007f]/u.test(value)) {
     throw new TypeError(`Invalid ${label}`)
@@ -265,6 +269,8 @@ export function createDeviceNodeGateway(options?: {
           device.pending.get(frame.requestId)?.({ status: frame.status, content: frame.content })
           break
         case 'client_prompt':
+        case 'approval_decision':
+        case 'companion_sync':
         case 'task_submit':
         case 'update_status': {
           const { identity } = device
@@ -344,8 +350,10 @@ export function createDeviceNodeGateway(options?: {
     projectKernelTools({ ownerUserId }) {
       const tools: KernelToolDefinition[] = []
       for (const device of connected.values()) {
-        const { deviceId, capabilities } = device.identity
+        const { deviceId, name: deviceName, platform, capabilities } = device.identity
         if (!device.authenticated || device.identity.ownerUserId !== ownerUserId) continue
+        const displayName = cleanDeviceDescription(deviceName) || deviceId
+        const prefix = `[设备: ${displayName} (${deviceId}, ${platform})]`
         for (const capability of capabilities) {
           const name = buildDeviceKernelToolName(deviceId, capability.name)
           const decision = riskPolicy.evaluate({
@@ -358,9 +366,10 @@ export function createDeviceNodeGateway(options?: {
             ...(capability.reversible === undefined ? {} : { reversible: capability.reversible }),
           })
           if (!decision.allowed) continue
+          const description = cleanDeviceDescription(capability.description)
           tools.push({
             name,
-            description: capability.description,
+            description: description.startsWith('[设备:') ? description : `${prefix} ${description}`.trimEnd(),
             parameters: capability.parameters,
             riskTier: decision.requiresApproval ? 'L2_CONFIRM_REQUIRED' : decision.riskTier,
             deviceTool: true,

@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AgentConsoleService } from '../contracts/agentConsole.js'
-import type { AgentKernel, StreamingModelProvider } from '../contracts/agentKernel.js'
+import type { AgentKernel, KernelTurnTraceStorePort, StreamingModelProvider } from '../contracts/agentKernel.js'
 import type { ButlerGoalTrackerPort, ButlerReflectionServicePort, QqGroupGovernanceEnginePort } from '../contracts/butlerAutonomy.js'
 import type {
   ButlerBriefingServicePort,
@@ -11,7 +11,7 @@ import type {
   UnifiedEmbeddingPort,
 } from '../contracts/butlerBrain.js'
 import type { CapabilityExtensionRegistry } from '../contracts/capabilityExtension.js'
-import type { DeviceNodeGateway } from '../contracts/deviceGateway.js'
+import type { DeviceGatewayFrame, DeviceNodeGateway } from '../contracts/deviceGateway.js'
 import type { CrossDeviceOrchestratorPort, DeviceOtaServicePort } from '../contracts/deviceOta.js'
 import type { JarvisEventBus } from '../contracts/eventBus.js'
 import type { JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore } from '../contracts/jarvisSettings.js'
@@ -31,6 +31,8 @@ import {
   createJarvisBuiltinTools,
   createJarvisEventBus,
   createJarvisOwnerBridge,
+  createKernelTurnTraceStore,
+  createLightweightParticipationPreCheck,
   createMobilePushRouter,
   createOpenAiStreamingProvider,
   createOpenAiVoiceProviders,
@@ -46,7 +48,8 @@ import {
   type MobilePushRouter,
   type ProactiveScheduler,
 } from '../core/index.js'
-import type { PersonaText } from '../modules/conversation/domain/personaSource.js'
+import { resolvePersonaName as personaDisplayName, type PersonaText } from '../modules/conversation/domain/personaSource.js'
+import { sanitizeFinalReplyText } from '../modules/conversation/domain/replySanitizer.js'
 import { createWsDeviceServer, type WsDeviceServer } from '../modules/devices/infrastructure/wsDeviceServer.js'
 import { createMcpKernelBridge } from '../modules/extensions/infrastructure/mcpKernelBridge.js'
 import { createButlerGoalTracker } from '../modules/kernel/infrastructure/butlerGoalTracker.js'
@@ -102,6 +105,7 @@ export interface StandaloneJarvisRuntimeOptions {
   readonly env?: Readonly<Record<string, string | undefined>>
   readonly sendQqOwnerText?: (text: string, signal?: AbortSignal) => Promise<boolean | void>
   readonly webSearch?: (query: string, signal: AbortSignal) => Promise<string>
+  readonly readWebPage?: (url: string, signal?: AbortSignal) => Promise<string>
   readonly allowsText?: (text: string) => boolean
   readonly extensionRegistry?: CapabilityExtensionRegistry
   readonly wsDevicePath?: string
@@ -121,6 +125,7 @@ export interface StandaloneJarvisRuntime {
   readonly briefingService: ButlerBriefingServicePort
   readonly goalTracker: ButlerGoalTrackerPort
   readonly reflectionService: ButlerReflectionServicePort
+  readonly turnTraceStore: KernelTurnTraceStorePort
   readonly groupGovernanceEngine: QqGroupGovernanceEnginePort
   readonly mcpBridge: McpKernelBridgePort
   readonly qqRouter: QqKernelRouterPort
@@ -152,6 +157,8 @@ function deriveOpenAiBaseUrl(apiUrl: string): string {
 export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOptions): StandaloneJarvisRuntime {
   const now = options.now ?? Date.now
   const env = options.env ?? process.env
+  const { agentId, ownerUserId } = options
+  let closed = false
   const dbDir = path.resolve(options.dataDir)
   mkdirSync(dbDir, { recursive: true })
 
@@ -275,6 +282,14 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     ],
   })
 
+  function publishApprovalUpdate(id: string, status: string, source: 'kernel' | 'device', occurredAt: number): void {
+    void eventBus.publish({
+      category: 'approval_update', source, severity: status === 'failed' || status === 'unknown' ? 'warn' : 'info',
+      title: 'Approval updated', summary: `Owner approval status changed to ${status}`, payload: { id, status },
+      trustDomain: 'owner', agentId, occurredAt,
+    }).catch(() => { /* Companion refresh is best effort. */ })
+  }
+
   const groupGovernanceEngine = createQqGroupGovernanceEngine({
     agentId: options.agentId, ownerUserId: options.ownerUserId, eventBus,
     getSettings: () => currentSettings.groupGovernance ?? DEFAULT_GROUP_GOVERNANCE_SETTINGS,
@@ -296,14 +311,16 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         endpointUrl,
         ...(backend.apiKey ? { apiKey: backend.apiKey } : {}),
         fetch: options.fetch,
+        timeoutMs: 120_000,
       })
       yield* provider.streamCompletion({ ...request, model }, callOptions)
     },
   }
 
   const defaultNodeReleaseDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../node-release')
+  const nodeReleaseDir = options.nodeReleaseDir ?? (env.SHILOH_NODE_RELEASE_DIR?.trim() || defaultNodeReleaseDir)
   const deviceOtaService = createDeviceOtaService({
-    releaseDir: options.nodeReleaseDir ?? defaultNodeReleaseDir,
+    releaseDir: nodeReleaseDir,
     gateway: deviceGateway,
     updateStore: deviceStores.updates,
     eventBus,
@@ -328,6 +345,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     embeddingPort: embeddingAdapter,
     eventBus,
     ...(options.webSearch ? { searchWeb: (query, signal) => options.webSearch!(query, signal ?? new AbortController().signal) } : {}),
+    ...(options.readWebPage ? { readWebPage: options.readWebPage } : {}),
+    useObjectiveQueries: true,
     deliverFinding: (event, signal) => ownerBridge.deliverOwnerEvent(event, signal),
     allowsText,
     now,
@@ -337,6 +356,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     storage,
     agentId: options.agentId,
     ownerUserId: options.ownerUserId,
+    embeddingPort: embeddingAdapter,
     timezoneOffsetHours: () => currentSettings.quietHours.timezoneOffsetHours,
     ...(options.webSearch ? { webSearch: options.webSearch } : {}),
     deviceGateway,
@@ -357,6 +377,21 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     ],
   })
 
+  function resolveDevicePersona(deviceId: string) {
+    const catalog = options.personaCatalog
+    if (!catalog) return undefined
+    const bindings = currentSettings.personaBindings ?? DEFAULT_PERSONA_BINDING_SETTINGS
+    const defaultPersonaId = bindings.defaultPersonaId || 'default'
+    const boundId = Object.hasOwn(bindings.devicePersonas, deviceId) ? bindings.devicePersonas[deviceId] : undefined
+    return (boundId ? catalog.resolvePersonaById(boundId) : undefined) ??
+      catalog.resolvePersonaById(defaultPersonaId) ?? catalog.resolvePersonaById('default')
+  }
+
+  function resolvePersonaName(deviceId: string): string {
+    const name = personaDisplayName(resolveDevicePersona(deviceId)?.persona)
+    return allowsText(name) ? name : '希洛'
+  }
+
   function resolveTurnPersonaPrompt(input: {
     readonly platform: string
     readonly scope: import('../contracts/unifiedStorage.js').UnifiedScopeKey
@@ -375,8 +410,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         : undefined
 
     if (deviceId) {
-      const boundId = bindings.devicePersonas[deviceId] ?? defaultPersonaId
-      selected = catalog.resolvePersonaById(boundId) ?? catalog.resolvePersonaById(defaultPersonaId) ?? catalog.resolvePersonaById('default')
+      selected = resolveDevicePersona(deviceId)
     } else if (input.scope.scopeKind === 'group') {
       const explicitId = bindings.groupPersonas[input.scope.scopeId]
       if (explicitId) {
@@ -406,13 +440,30 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     })
   }
 
+  const turnTraceStore = createKernelTurnTraceStore({ filePath: path.join(dbDir, 'kernel-turn-traces.json'), allowsText, now })
   const kernel = createAgentKernel({
     storage,
     modelProvider,
+    participationPreCheck: createLightweightParticipationPreCheck({ modelProvider, resolveModel: resolveAutonomyModel, allowsText }),
     embeddingPort: embeddingAdapter,
     personaPipeline,
     defaultModel: options.resolveChatBackend().model?.trim() || 'gpt-4o-mini',
     baseSystemPrompt: options.baseSystemPrompt?.trim() || DEFAULT_JARVIS_PROMPT,
+    isolateDynamicContext: true,
+    progressiveToolDiscoveryThreshold: 24,
+    timezoneOffsetHours: () => currentSettings.quietHours.timezoneOffsetHours,
+    includeMessageTimestamps: true,
+    persistToolBreadcrumbs: true,
+    sanitizeOutput: sanitizeFinalReplyText,
+    allowsOutputText: allowsText,
+    onApprovalCreated(approval) {
+      if (approval.agentId === agentId && approval.trustDomain === 'owner') {
+        publishApprovalUpdate(approval.id, 'awaiting_approval', 'kernel', approval.createdAt)
+      }
+    },
+    onTurnTrace(trace) {
+      if (trace.agentId === agentId) return turnTraceStore.record(trace)
+    },
     ...(options.personaCatalog ? { resolveBaseSystemPrompt: resolveTurnPersonaPrompt } : {}),
     formatUserMessage: ({ scope, senderId, senderName, text }) => scope.scopeKind === 'group'
       ? formatKernelGroupUserMessage({ senderId, senderName, text, ownerUserId: options.ownerUserId })
@@ -446,10 +497,12 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     modelProvider,
     resolveModel: () => options.resolveChatBackend().model?.trim() || 'gpt-4o-mini',
     embeddingPort: embeddingAdapter,
+    retentionPolicy: { maxActiveEntriesPerScope: 500, archiveAfterMs: 90 * 86_400_000, purgeArchivedAfterMs: 30 * 86_400_000 },
     now,
   })
 
   const briefingService = createButlerBriefingService({
+    stateFilePath: path.join(dbDir, 'butler-briefing-state.json'),
     storage,
     agentId: options.agentId,
     ownerUserId: options.ownerUserId,
@@ -483,6 +536,10 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     ownerUserId: options.ownerUserId,
     getCrossDeviceOrchestrator: () => crossDeviceOrchestratorRef,
     getSettings: () => currentSettings.weeklyReflection ?? DEFAULT_WEEKLY_REFLECTION_SETTINGS,
+    async listRecentTurnFailures(sinceMs) {
+      await turnTraceStore.waitForIdle?.()
+      return turnTraceStore.listRecentTurnFailures(sinceMs, { agentId })
+    },
     getQuietHours: () => currentSettings.quietHours,
     modelProvider,
     resolveModel: resolveAutonomyModel,
@@ -506,35 +563,143 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     storage,
     eventBus,
     getSettings: () => currentSettings.qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS,
+    resumeAfterApproval: true,
     now,
   })
 
   const crossDeviceOrchestrator = createCrossDeviceOrchestrator({
-    agentId: options.agentId,
-    ownerUserId: options.ownerUserId,
+    agentId,
+    ownerUserId,
     kernel,
     gateway: deviceGateway,
     taskStore: deviceStores.tasks,
     eventBus,
+    resolvePersonaName,
+    allowsText,
     now,
   })
   crossDeviceOrchestratorRef = crossDeviceOrchestrator
 
-  const detachInteractive = deviceGateway.onInteractiveFrame?.((device, frame) => {
+  function isConnectedOwner(deviceId: string): boolean {
+    return !closed && deviceGateway.listConnectedDevices().some(device => device.deviceId === deviceId && device.ownerUserId === ownerUserId)
+  }
+
+  async function sendOwnerFrame(deviceId: string, frame: DeviceGatewayFrame): Promise<void> {
+    if (isConnectedOwner(deviceId)) await deviceGateway.sendToDevice(deviceId, frame)
+  }
+
+  async function buildCompanionState(deviceId: string, requestId?: string): Promise<Extract<DeviceGatewayFrame, { type: 'companion_state' }> | undefined> {
+    if (!isConnectedOwner(deviceId)) return undefined
+    const devices = deviceGateway.listKnownDevices(ownerUserId).map(({ deviceId, name, platform, online, version, capabilities }) => ({
+      deviceId, name: allowsText(name) ? name : 'Device', platform, online,
+      version: allowsText(version) ? version : '', capabilitiesCount: capabilities.length,
+    }))
+    const recentTasks = crossDeviceOrchestrator.listTasks({ ownerUserId, limit: 15 }).map(task => {
+      const { taskId, title, targetDeviceId, status, resultSummary, updatedAt } = task
+      const summary = resultSummary && allowsText(resultSummary) ? sanitizeFinalReplyText(resultSummary) : ''
+      return {
+        taskId, title: allowsText(title) ? title : 'Cross-device task', targetDeviceId, status, updatedAt,
+        ...(summary && allowsText(summary) ? { summary } : {}),
+      }
+    })
+    const approvals = await storage.commitments.list({ agentId, statuses: ['awaiting_approval'] })
+    const pendingApprovals = approvals.filter(record => record.trustDomain === 'owner').map(({ id, title, riskTier, createdAt }) => ({
+      id, title: allowsText(title) ? title : 'Approval required', riskTier, createdAt,
+    }))
+    return {
+      type: 'companion_state', ...(requestId === undefined ? {} : { requestId }),
+      personaName: resolvePersonaName(deviceId), devices, pendingApprovals, recentTasks, ts: now(),
+    }
+  }
+
+  async function sendCompanionState(deviceId: string, requestId: string): Promise<void> {
+    const state = await buildCompanionState(deviceId, requestId)
+    if (state) await sendOwnerFrame(deviceId, state)
+  }
+
+  async function pushCompanionState(): Promise<void> {
+    const devices = deviceGateway.listConnectedDevices().filter(device => device.ownerUserId === ownerUserId)
+    const first = devices[0]
+    if (!first) return
+    const state = await buildCompanionState(first.deviceId)
+    if (!state) return
+    await Promise.allSettled(devices.map(({ deviceId }) => sendOwnerFrame(deviceId, {
+      ...state, personaName: resolvePersonaName(deviceId),
+    })))
+  }
+
+  const detachApprovalUpdates = eventBus.subscribe(event => {
+    if (!closed && event.category === 'approval_update' && event.agentId === agentId && event.trustDomain === 'owner') {
+      void Promise.resolve().then(pushCompanionState).catch(() => { /* Devices can disconnect before refresh. */ })
+    }
+  })
+
+  async function decideCompanionApproval(deviceId: string, frame: Extract<DeviceGatewayFrame, { type: 'approval_decision' }>): Promise<void> {
+    let status: 'completed' | 'failed' = 'failed'
+    let reply = 'Approval is unavailable'
+    try {
+      if (!isConnectedOwner(deviceId)) return
+      const record = await storage.commitments.get(frame.commitmentId)
+      if (!isConnectedOwner(deviceId)) return
+      if (record?.agentId === agentId && record.trustDomain === 'owner' && record.status === 'awaiting_approval') {
+        const at = now()
+        const decision = frame.action === 'approve'
+          ? (await kernel.approvePendingAction(record.id, { approvedBy: `device:${deviceId}`, now: at })).status
+          : await storage.commitments.reject(record.id, frame.reason ?? 'rejected_from_device', at) ? 'cancelled' : 'not_awaiting_approval'
+        switch (decision) {
+          case 'executed':
+            status = 'completed'
+            reply = 'Approval granted. The action completed.'
+            break
+          case 'cancelled':
+            status = 'completed'
+            reply = 'Approval rejected.'
+            break
+          case 'unknown':
+            reply = 'The result of the approved action is unknown.'
+            break
+          case 'failed':
+            reply = 'The approved action failed.'
+            break
+        }
+        if (decision !== 'not_found' && decision !== 'not_awaiting_approval') publishApprovalUpdate(record.id, decision, 'device', at)
+      }
+    } catch {
+      reply = 'Could not finish the approval decision.'
+    }
+    await sendOwnerFrame(deviceId, {
+      type: 'client_reply', requestId: frame.requestId, status, reply, personaName: resolvePersonaName(deviceId), ts: now(),
+    })
+    await sendCompanionState(deviceId, frame.requestId)
+  }
+
+  const detachInteractive = deviceGateway.onInteractiveFrame(async (device, frame) => {
     if (frame.type === 'update_status') {
       deviceOtaService.handleUpdateStatus(device.deviceId, frame)
-    } else if (frame.type === 'client_prompt') {
-      void crossDeviceOrchestrator.handleClientPrompt(device.deviceId, frame).catch(() => {})
-    } else if (frame.type === 'task_submit') {
-      void crossDeviceOrchestrator.submitTask({
-        ownerUserId: device.ownerUserId,
-        sourceDeviceId: device.deviceId,
-        targetDeviceId: frame.targetDeviceId,
-        title: frame.title,
-        instruction: frame.instruction,
-        taskId: frame.taskId,
-        now: now(),
-      }).catch(() => {})
+      return
+    }
+    if (closed || device.ownerUserId !== ownerUserId) return
+    switch (frame.type) {
+      case 'client_prompt':
+        await crossDeviceOrchestrator.handleClientPrompt(device.deviceId, frame)
+        break
+      case 'task_submit':
+        await crossDeviceOrchestrator.submitTask({
+          ownerUserId: device.ownerUserId,
+          sourceDeviceId: device.deviceId,
+          targetDeviceId: frame.targetDeviceId,
+          title: frame.title,
+          instruction: frame.instruction,
+          taskId: frame.taskId,
+          now: now(),
+        })
+        break
+      case 'companion_sync':
+        await sendCompanionState(device.deviceId, frame.requestId)
+        break
+      case 'approval_decision':
+        await decideCompanionApproval(device.deviceId, frame)
+        break
     }
   })
 
@@ -601,6 +766,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       kernel,
       deviceGateway,
       eventBus,
+      allowsText,
+      sanitizeText: sanitizeFinalReplyText,
       now,
       listSessionIds: async () => {
         const sessions = await storage.working.listSessions?.({
@@ -660,7 +827,6 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     }),
   ]
 
-  let closed = false
   return {
     storage,
     settingsStore,
@@ -673,6 +839,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     briefingService,
     goalTracker,
     reflectionService,
+    turnTraceStore,
     groupGovernanceEngine,
     mcpBridge,
     qqRouter,
@@ -700,7 +867,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       if (closed) return
       closed = true
       groupGovernanceEngine.close()
-      detachInteractive?.()
+      detachInteractive()
+      detachApprovalUpdates()
       voiceController.close()
       briefingService.stop()
       goalTracker.stop()
@@ -716,6 +884,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       }
       deviceStores.close()
       await storage.close()
+      await turnTraceStore.waitForIdle?.()
     },
   }
 }

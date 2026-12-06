@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import type {
   HybridSearchHit,
   HybridSearchQuery,
@@ -21,6 +21,7 @@ import {
   scoreBm25Candidates,
   selectRetentionTargets,
   serializeUnifiedScopeKey,
+  tokenizeForSearch,
 } from '../domain/unifiedStorageDomain.js'
 import { runSqliteTransaction } from './sqliteDatabase.js'
 
@@ -60,8 +61,18 @@ type RedactionRow = {
 type ListFilter = Parameters<LongTermMemoryStore['listEntries']>[0]
 type RetentionRow = Pick<MemoryRow, 'id' | 'status' | 'importance' | 'updated_at' | 'last_accessed_at' | 'expires_at'>
 type SubjectPurgeRow = Pick<MemoryRow, 'id' | 'subject_id' | 'provenance_json'>
+type LexicalSearchRow = Pick<MemoryRow, 'id' | 'scope_key' | 'subject_id' | 'created_at' | 'provenance_json'> & {
+  search_token_count: number | null
+  matched_tokens: string | null
+}
 
-function toEntry(row: MemoryRow): LongTermMemoryEntry {
+const maxCachedVectors = 1_024
+
+function parseEmbedding(json: string | null): number[] | null {
+  return json === null ? null : JSON.parse(json) as number[]
+}
+
+function toEntry(row: MemoryRow, embedding: readonly number[] | null = parseEmbedding(row.embedding_json)): LongTermMemoryEntry {
   return {
     id: row.id,
     scopeKey: row.scope_key,
@@ -77,7 +88,7 @@ function toEntry(row: MemoryRow): LongTermMemoryEntry {
     provenance: JSON.parse(row.provenance_json) as MemoryProvenance,
     supersedesId: row.supersedes_id,
     tags: JSON.parse(row.tags_json) as string[],
-    embedding: row.embedding_json === null ? null : JSON.parse(row.embedding_json) as number[],
+    embedding,
     embeddingModel: row.embedding_model,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -106,6 +117,10 @@ function rankByScore(scores: ReadonlyMap<string, number>): string[] {
   return [...scores].sort((a, b) => b[1] - a[1]).map(([id]) => id)
 }
 
+function searchLimit(query: HybridSearchQuery): number {
+  return Math.floor(clamp(query.limit, 1, 100, 10))
+}
+
 function rankSearchHits(entries: readonly LongTermMemoryEntry[], query: HybridSearchQuery): HybridSearchHit[] {
   const bm25Scores = scoreBm25Candidates(query.queryText, entries.map(entry => ({
     id: entry.id,
@@ -113,12 +128,13 @@ function rankSearchHits(entries: readonly LongTermMemoryEntry[], query: HybridSe
   })))
   const vectorScores = new Map<string, number>()
   const queryEmbedding = query.queryEmbedding
+  const threshold = query.minVectorSimilarity ?? 0
   if (queryEmbedding?.length) {
     for (const entry of entries) {
       if (entry.embedding?.length !== queryEmbedding.length) continue
       if (query.embeddingModel !== undefined && entry.embeddingModel !== null && query.embeddingModel !== entry.embeddingModel) continue
       const similarity = cosineSimilarity(queryEmbedding, entry.embedding)
-      if (similarity > 0) vectorScores.set(entry.id, similarity)
+      if (threshold > 0 ? similarity >= threshold : similarity > 0) vectorScores.set(entry.id, similarity)
     }
   }
 
@@ -132,11 +148,52 @@ function rankSearchHits(entries: readonly LongTermMemoryEntry[], query: HybridSe
   return hits.sort((a, b) => b.rrfScore - a.rrfScore
     || b.entry.importance - a.entry.importance
     || b.entry.updatedAt - a.entry.updatedAt)
-    .slice(0, Math.floor(clamp(query.limit, 1, 100, 10)))
+    .slice(0, searchLimit(query))
+}
+
+function createMemorySearchIndex(db: DatabaseSync) {
+  const insert = db.prepare('INSERT INTO long_term_memories_fts (entry_id, tokens) VALUES (?, ?)')
+  const setTokenCount = db.prepare('UPDATE long_term_memories SET search_token_count = ? WHERE id = ?')
+  const remove = db.prepare('DELETE FROM long_term_memories_fts WHERE entry_id = ?')
+  return {
+    insert(id: string, content: string, tags: readonly string[]) {
+      const tokens = tokenizeForSearch(`${content} ${tags.join(' ')}`)
+      insert.run(id, tokens.join(' '))
+      setTokenCount.run(tokens.length, id)
+    },
+    remove(id: string) { remove.run(id) },
+  }
+}
+
+/** Runs inside the v3 migration transaction. */
+export function backfillSqliteLongTermMemoryIndex(db: DatabaseSync): void {
+  const index = createMemorySearchIndex(db)
+  const rows = db.prepare("SELECT id, content, tags_json FROM long_term_memories WHERE status = 'active'").all() as
+    Pick<MemoryRow, 'id' | 'content' | 'tags_json'>[]
+  for (const row of rows) index.insert(row.id, row.content, JSON.parse(row.tags_json) as string[])
 }
 
 export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemoryStore {
   const findEntryById = db.prepare('SELECT * FROM long_term_memories WHERE id = ?')
+  const searchIndex = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'long_term_memories_fts'").get()
+    ? createMemorySearchIndex(db)
+    : undefined
+  const vectorCache = new Map<string, { version: number; vector: readonly number[] }>()
+
+  function readCachedEmbedding(row: MemoryRow): readonly number[] | null {
+    const cached = vectorCache.get(row.id)
+    if (cached) vectorCache.delete(row.id)
+    if (row.embedding_json === null) return null
+    const vector = cached?.version === row.version ? cached.vector : Object.freeze(parseEmbedding(row.embedding_json)!)
+    vectorCache.set(row.id, { version: row.version, vector })
+    if (vectorCache.size > maxCachedVectors) vectorCache.delete(vectorCache.keys().next().value!)
+    return vector
+  }
+
+  function removeFromSearch(id: string): void {
+    vectorCache.delete(id)
+    searchIndex?.remove(id)
+  }
 
   function readRedactions(agentId: string, subjectId?: string): MemoryRedactionRule[] {
     const filterSubject = subjectId !== undefined
@@ -168,35 +225,52 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
     return { ...rule, scopeKey: key[2] === '' ? null : key[2], disabled, erasedBeforeAt }
   }
 
-  function readVisibleEntries(filter: ListFilter, statuses: readonly MemoryLifecycleStatus[], limit?: number): LongTermMemoryEntry[] {
+  function visibilityFilter(filter: ListFilter, statuses: readonly MemoryLifecycleStatus[]) {
     const viewer = assertValidUnifiedScopeKey(filter.viewerScope)
-    if (!statuses.length || filter.kinds?.length === 0) return []
+    if (!statuses.length || filter.kinds?.length === 0) return null
 
     const distinctStatuses = [...new Set(statuses)]
-    const conditions = ['agent_id = ?', `status IN (${distinctStatuses.map(() => '?').join(', ')})`]
-    const bindings: string[] = [viewer.agentId, ...distinctStatuses]
-    if (viewer.trustDomain === 'public') {
-      conditions.push("trust_domain = 'public'")
-      conditions.push(filter.includePortableCrossScope === true ? '(scope_key = ? OR portable = 1)' : 'scope_key = ?')
+    const conditions = ['memory.agent_id = ?', `memory.status IN (${distinctStatuses.map(() => '?').join(', ')})`]
+    const bindings: SQLInputValue[] = [viewer.agentId, ...distinctStatuses]
+    if (viewer.trustDomain === 'public') conditions.push("memory.trust_domain = 'public'")
+    if (filter.exactScopeOnly || viewer.trustDomain === 'public') {
+      const includePortable = !filter.exactScopeOnly && filter.includePortableCrossScope === true
+      conditions.push(includePortable ? '(memory.scope_key = ? OR memory.portable = 1)' : 'memory.scope_key = ?')
       bindings.push(serializeUnifiedScopeKey(viewer))
     }
     if (filter.kinds) {
       const kinds = [...new Set(filter.kinds)]
-      conditions.push(`kind IN (${kinds.map(() => '?').join(', ')})`)
+      conditions.push(`memory.kind IN (${kinds.map(() => '?').join(', ')})`)
       bindings.push(...kinds)
     }
     if (filter.subjectId !== undefined) {
-      conditions.push('subject_id = ?')
+      conditions.push('memory.subject_id = ?')
       bindings.push(filter.subjectId)
     }
+    if (filter.now !== undefined && !Number.isNaN(filter.now)) {
+      conditions.push('(memory.expires_at IS NULL OR memory.expires_at > ?)')
+      bindings.push(filter.now)
+    }
+    return { viewer, bindings, where: conditions.join(' AND ') }
+  }
 
+  function readVisibleEntries(
+    filter: ListFilter,
+    statuses: readonly MemoryLifecycleStatus[],
+    limit?: number,
+    cacheVectors = false,
+  ): LongTermMemoryEntry[] {
+    const visibility = visibilityFilter(filter, statuses)
+    if (!visibility) return []
+    const { viewer, where, bindings } = visibility
     const rows = db.prepare(`
-      SELECT * FROM long_term_memories WHERE ${conditions.join(' AND ')} ORDER BY updated_at DESC, id
+      SELECT memory.* FROM long_term_memories AS memory WHERE ${where} ORDER BY memory.updated_at DESC, memory.id
     `).iterate(...bindings)
     const entries: LongTermMemoryEntry[] = []
     let rules: MemoryRedactionRule[] | undefined
-    for (const row of rows) {
-      const entry = toEntry(row as MemoryRow)
+    for (const result of rows) {
+      const row = result as MemoryRow
+      const entry = toEntry(row, cacheVectors ? readCachedEmbedding(row) : undefined)
       // SQL handles the requested lifecycle statuses before the domain visibility check.
       if (!canScopeReadLongTermEntry(viewer, { ...entry, status: 'active' }, filter)) continue
       // The open cursor keeps the rule lookup in the same SQLite read snapshot.
@@ -206,6 +280,50 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
       if (entries.length === limit) break
     }
     return entries
+  }
+
+  function searchLexically(query: HybridSearchQuery): HybridSearchHit[] | undefined {
+    const visibility = visibilityFilter(query, ['active'])
+    if (!visibility) return []
+    const { viewer, where, bindings } = visibility
+    const tokens = [...new Set(tokenizeForSearch(query.queryText))]
+    if (!tokens.length) return []
+    // unicode61 treats standalone underscores as punctuation. Canonical BM25 can match them.
+    if (tokens.some(token => /^_+$/u.test(token))) return undefined
+    const match = tokens.map(token => `"${token}"`).join(' OR ')
+    const rules = readRedactions(viewer.agentId)
+    const rows = db.prepare(`
+      WITH matches AS MATERIALIZED (
+        SELECT entry_id, tokens FROM long_term_memories_fts WHERE long_term_memories_fts MATCH ?
+      )
+      SELECT memory.id, memory.scope_key, memory.subject_id, memory.created_at,
+             ${rules.length ? 'memory.provenance_json' : 'NULL AS provenance_json'},
+             memory.search_token_count, matches.tokens AS matched_tokens
+      FROM long_term_memories AS memory LEFT JOIN matches ON matches.entry_id = memory.id
+      WHERE ${where} ORDER BY memory.updated_at DESC, memory.id
+    `).iterate(match, ...bindings)
+    const candidates: { id: string; text: string }[] = []
+    let documentCount = 0
+    let totalLength = 0
+    for (const result of rows) {
+      const row = result as LexicalSearchRow
+      if (rules.length && isEntryRedactedByRules({
+        scope: parseUnifiedScopeKey(row.scope_key), scopeKey: row.scope_key, subjectId: row.subject_id,
+        createdAt: row.created_at, provenance: JSON.parse(row.provenance_json) as MemoryProvenance,
+      }, rules)) continue
+      if (row.search_token_count === null) return undefined
+      documentCount++
+      totalLength += row.search_token_count
+      if (row.matched_tokens !== null) candidates.push({ id: row.id, text: row.matched_tokens })
+    }
+    const bm25Scores = scoreBm25Candidates(query.queryText, candidates, { documentCount, totalLength })
+    const ranking = rankByScore(bm25Scores).slice(0, searchLimit(query))
+    return [...computeRrfScores([ranking])].map(([id, rrfScore]) => ({
+      entry: toEntry(findEntryById.get(id) as MemoryRow),
+      vectorScore: 0,
+      bm25Score: bm25Scores.get(id)!,
+      rrfScore,
+    }))
   }
 
   return {
@@ -236,11 +354,20 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
         }
 
         if (input.supersedesId !== undefined) {
+          const expected = input.expectedSupersededVersion
+          const activeScopeCheck = expected === undefined ? '' : `
+            AND scope_key = ? AND status = 'active' AND version = ? AND (expires_at IS NULL OR expires_at > ?)
+          `
           const result = db.prepare(`
             UPDATE long_term_memories SET status = 'superseded', updated_at = ?, version = version + 1
-            WHERE id = ? AND agent_id = ? AND status != 'redacted'
-          `).run(input.now, input.supersedesId, scope.agentId)
-          if (Number(result.changes) !== 1) throw new Error('Superseded long-term memory entry must exist under the same agent and must not be redacted')
+            WHERE id = ? AND agent_id = ? AND status != 'redacted' ${activeScopeCheck}
+          `).run(input.now, input.supersedesId, scope.agentId, ...(expected === undefined ? [] : [scopeKey, expected, input.now]))
+          if (Number(result.changes) !== 1) {
+            throw new Error(expected === undefined
+              ? 'Superseded long-term memory entry must exist under the same agent and must not be redacted'
+              : 'Superseded long-term memory entry changed during consolidation')
+          }
+          removeFromSearch(input.supersedesId)
         }
 
         const fields = [
@@ -268,6 +395,9 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `).run(...fields, id, input.now)
         }
+        vectorCache.delete(id)
+        if (previousRow) searchIndex?.remove(id)
+        searchIndex?.insert(id, input.content, input.tags ?? [])
         const saved = findEntryById.get(id) as MemoryRow | undefined
         if (!saved) throw new Error('Could not read the saved long-term memory entry')
         return toEntry(saved)
@@ -285,10 +415,12 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
 
     async hybridSearch(query) {
       const now = query.now
+      const touchAccess = now !== undefined && query.touchAccess !== false
       const search = () => {
-        const entries = readVisibleEntries({ ...query, now: now ?? Date.now() }, ['active'])
-        const hits = rankSearchHits(entries, query)
-        if (now === undefined || !hits.length) return hits
+        const filter = { ...query, now: now ?? Date.now() }
+        const lexicalHits = searchIndex && !query.queryEmbedding?.length ? searchLexically(filter) : undefined
+        const hits = lexicalHits ?? rankSearchHits(readVisibleEntries(filter, ['active'], undefined, true), query)
+        if (!touchAccess || !hits.length) return hits
 
         const touch = db.prepare('UPDATE long_term_memories SET last_accessed_at = ? WHERE id = ?')
         return hits.map(hit => {
@@ -298,7 +430,7 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
           return { ...hit, entry: { ...entry, lastAccessedAt: now } }
         })
       }
-      return now === undefined ? search() : runSqliteTransaction(db, search)
+      return runSqliteTransaction(db, search, touchAccess ? 'immediate' : 'deferred')
     },
 
     async recordRedaction(rule) {
@@ -328,8 +460,14 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
 
         const archive = db.prepare("UPDATE long_term_memories SET status = 'archived', updated_at = ?, version = version + 1 WHERE id = ?")
         const purge = db.prepare('DELETE FROM long_term_memories WHERE id = ?')
-        for (const id of archiveIds) archive.run(now, id)
-        for (const id of purgeIds) purge.run(id)
+        for (const id of archiveIds) {
+          archive.run(now, id)
+          removeFromSearch(id)
+        }
+        for (const id of purgeIds) {
+          purge.run(id)
+          removeFromSearch(id)
+        }
         return { archived: archiveIds.length, purged: purgeIds.length }
       })
     },
@@ -353,6 +491,7 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
           const { excerpt: _excerpt, ...provenance } = JSON.parse(row.provenance_json) as MemoryProvenance
           if (row.subject_id !== subjectId && provenance.authorId !== subjectId) continue
           redactedEntries += Number(scrub.run(JSON.stringify(provenance), now, row.id).changes)
+          removeFromSearch(row.id)
         }
         return { redactedEntries }
       })
@@ -369,6 +508,7 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
             tags_json = '[]', provenance_json = ?, updated_at = ?, version = version + 1
           WHERE id = ? AND agent_id = ? AND status != 'redacted'
         `).run(JSON.stringify(provenance), now, id, agentId)
+        removeFromSearch(id)
         return Number(result.changes) === 1
       })
     },
@@ -384,6 +524,7 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
         const result = db.prepare(`
           UPDATE long_term_memories SET embedding_json = ?, embedding_model = ?, version = version + 1 WHERE id = ?
         `).run(JSON.stringify(embedding), embeddingModel, id)
+        vectorCache.delete(id)
         return Number(result.changes) === 1
       })
     },

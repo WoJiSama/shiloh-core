@@ -135,7 +135,12 @@ export interface ButlerGoalTrackerPort {
   }): Promise<TrackedGoalDto>
   runGoalNow(id: string, options?: { readonly force?: boolean; readonly now?: number; readonly signal?: AbortSignal }):
     Promise<{ readonly goal: TrackedGoalDto; readonly finding: GoalTrackFinding }>
-  setGoalStatus(id: string, status: 'active' | 'paused' | 'cancelled', options?: { readonly now?: number }): Promise<TrackedGoalDto | null>
+  setGoalStatus(id: string, status: 'active' | 'paused' | 'completed' | 'cancelled', options?: { readonly now?: number }): Promise<TrackedGoalDto | null>
+  updateGoal?(id: string, patch: {
+    readonly objective?: string
+    readonly intervalHours?: number
+    readonly notifyOnChange?: boolean
+  }, options?: { readonly now?: number }): Promise<TrackedGoalDto | null>
   tick(options?: { readonly now?: number; readonly signal?: AbortSignal }): Promise<readonly GoalTrackFinding[]>
   start(): void
   stop(): void

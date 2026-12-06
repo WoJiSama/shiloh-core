@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, stat, writeFile } from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,6 +9,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const defaultStateDir = path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'ShilohNode')
 const defaultTaskName = 'ShilohPcDesktopNode'
 const defaultTokenEnv = 'SHILOH_PC_PAIRING_TOKEN'
+const defaultCompanionPort = 17890
 
 const usage = `Usage
   node scripts/install-windows-pc-node.mjs --url <ws://...|wss://...> --device-id <id> [options]
@@ -27,6 +28,8 @@ Options
   --allowed-apps <a1,a2>         Comma-separated applications allowed for launch
   --allow-screen-capture         Enable desktop screen capture capability
   --show-ui-notifications        Show incoming Hub ui_notify frames as Windows balloon tips
+  --companion-port <port>        Loopback companion port (default ${defaultCompanionPort}, 0 disables the server)
+  --companion-exe <path>          Path to ShilohCompanion.exe (default <state-dir>/companion/ShilohCompanion.exe if present)
   --task-name <name>             Scheduled task / startup script name (default ${defaultTaskName})
   --register-startup             Register Windows logon auto-start (Task Scheduler or Startup folder)
   --render-only                  Print the generated config without modifying the system
@@ -41,7 +44,7 @@ const taskNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/u
 function readOptions(args) {
   const stringFlags = [
     'url', 'device-id', 'name', 'state-dir', 'release-dir', 'node-bin', 'token-env',
-    'allowed-roots', 'allowed-apps', 'task-name',
+    'allowed-roots', 'allowed-apps', 'task-name', 'companion-port', 'companion-exe',
   ]
   const options = Object.fromEntries(stringFlags.map(name => [name, { type: 'string' }]))
   options['allow-screen-capture'] = { type: 'boolean' }
@@ -54,16 +57,23 @@ function readOptions(args) {
 }
 
 function renderSupervisorScript() {
-  return `import { spawn } from 'node:child_process'
+  return `import { spawn, spawnSync } from 'node:child_process'
 import { createWriteStream } from 'node:fs'
 import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 const stateDir = path.dirname(fileURLToPath(import.meta.url))
 const configPath = path.join(stateDir, 'node-config.json')
 const pidPath = path.join(stateDir, 'pc-node.pid')
+const companionPidPath = path.join(stateDir, 'companion.pid')
 const logPath = path.join(stateDir, 'pc-node.log')
+const config = JSON.parse(await readFile(configPath, 'utf8'))
+
+async function readPid(file) {
+  return Number((await readFile(file, 'utf8').catch(() => '')).trim())
+}
 
 function isProcessAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false
@@ -76,13 +86,9 @@ function isProcessAlive(pid) {
 }
 
 async function acquirePidLock() {
-  try {
-    const existing = Number.parseInt((await readFile(pidPath, 'utf8')).trim(), 10)
-    if (isProcessAlive(existing)) {
-      process.exit(0)
-    }
-  } catch { /* No existing PID file. */ }
+  if (isProcessAlive(await readPid(pidPath))) return false
   await writeFile(pidPath, String(process.pid) + '\\n', 'utf8')
+  return true
 }
 
 async function rotateLogIfNeeded() {
@@ -93,16 +99,6 @@ async function rotateLogIfNeeded() {
     }
   } catch { /* Log does not exist yet. */ }
 }
-
-const config = JSON.parse(await readFile(configPath, 'utf8'))
-await acquirePidLock()
-await rotateLogIfNeeded()
-
-const logStream = createWriteStream(logPath, { flags: 'a' })
-const logLine = line => logStream.write(\`[\${new Date().toISOString()}] \${line}\\n\`)
-
-let stopping = false
-let activeChild = null
 
 function buildRunnerArgs() {
   const args = [
@@ -119,53 +115,115 @@ function buildRunnerArgs() {
   if (config.allowedApps?.length) args.push('--allowed-apps', config.allowedApps.join(','))
   if (config.allowScreenCapture) args.push('--allow-screen-capture')
   if (config.showUiNotifications) args.push('--show-ui-notifications')
+  if (config.companionPort > 0) {
+    args.push('--companion-port', String(config.companionPort), '--companion-session-file', config.companionSessionFile)
+  }
   return args
 }
 
-function cleanupAndExit(code = 0) {
-  stopping = true
-  if (activeChild && !activeChild.killed) {
-    try { activeChild.kill('SIGTERM') } catch { /* ignore */ }
+async function startCompanion(logLine) {
+  const exe = config.companionExe
+  if (!exe || !(await stat(exe).catch(() => null))?.isFile()) return
+  if (isProcessAlive(await readPid(companionPidPath))) return
+  const env = { ...process.env }
+  for (const name of Object.keys(env)) {
+    if (name.toUpperCase() === config.tokenEnv?.toUpperCase()) delete env[name]
   }
-  void rm(pidPath, { force: true }).finally(() => {
-    logStream.end(() => process.exit(code))
+  const companion = spawn(exe, ['--state-dir', stateDir, '--session-file', config.companionSessionFile], {
+    cwd: path.dirname(exe), detached: true, windowsHide: true, stdio: 'ignore', env,
   })
+  companion.once('error', error => logLine(\`Could not start Shiloh companion (\${error.code ?? 'unknown'})\`))
+  const pid = companion.pid
+  if (!pid) return
+  const recorded = writeFile(companionPidPath, String(pid) + '\\n', 'utf8').catch(() => {
+    logLine('Could not record the Shiloh companion PID.')
+  })
+  companion.once('exit', async () => {
+    await recorded
+    if (await readPid(companionPidPath) === pid) await rm(companionPidPath, { force: true }).catch(() => {})
+  })
+  companion.unref()
 }
 
-process.once('SIGINT', () => cleanupAndExit(0))
-process.once('SIGTERM', () => cleanupAndExit(0))
-
-function launchChild() {
-  if (stopping) return
-  const args = buildRunnerArgs()
-  logLine(\`Starting Shiloh PC desktop node (\${config.deviceId}) -> \${config.url}\`)
-  const child = spawn(config.nodeBin, args, {
-    cwd: config.releaseDir,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-    env: process.env,
+function stopWindowsProcess(pid, executable) {
+  if (!isProcessAlive(pid)) return
+  const result = spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F', '/FI', 'IMAGENAME eq ' + path.basename(executable)], {
+    windowsHide: true, stdio: 'ignore', timeout: 5000,
   })
-  activeChild = child
-  child.stdout.setEncoding('utf8').on('data', chunk => {
-    for (const line of chunk.split(/\\r?\\n/u)) {
-      if (line.trim()) logLine(line)
-    }
-  })
-  child.stderr.setEncoding('utf8').on('data', chunk => {
-    for (const line of chunk.split(/\\r?\\n/u)) {
-      if (line.trim()) logLine(\`[stderr] \${line}\`)
-    }
-  })
-  child.once('exit', (code, signal) => {
-    activeChild = null
-    logLine(\`PC desktop node exited (code=\${code ?? 'null'}, signal=\${signal ?? 'none'})\`)
-    if (!stopping) {
-      setTimeout(launchChild, 5000)
-    }
-  })
+  if (result.status !== 0 && isProcessAlive(pid)) throw new Error('Could not stop ' + path.basename(executable) + '.')
 }
 
-launchChild()
+async function stopCompanion() {
+  const pid = await readPid(companionPidPath)
+  if (config.companionExe && isProcessAlive(pid)) {
+    const result = spawnSync(config.companionExe, ['--stop', String(pid)], {
+      windowsHide: true, stdio: 'ignore', timeout: 3000,
+    })
+    if (result.status === 0) {
+      for (let attempt = 0; attempt < 20 && isProcessAlive(pid); attempt++) await delay(100)
+    }
+    stopWindowsProcess(pid, config.companionExe)
+  }
+  if (await readPid(companionPidPath) === pid) await rm(companionPidPath, { force: true })
+}
+
+async function supervise() {
+  if (!await acquirePidLock()) return
+  await rotateLogIfNeeded()
+  const logStream = createWriteStream(logPath, { flags: 'a' })
+  const logLine = line => logStream.write(\`[\${new Date().toISOString()}] \${line}\\n\`)
+  let stopping = false
+  let activeChild = null
+
+  async function cleanupAndExit() {
+    if (stopping) return
+    stopping = true
+    activeChild?.kill('SIGTERM')
+    try { await stopCompanion() } catch (error) { logLine(error.message) }
+    await rm(pidPath, { force: true })
+    logStream.end(() => process.exit(0))
+  }
+  process.once('SIGINT', cleanupAndExit)
+  process.once('SIGTERM', cleanupAndExit)
+
+  function launchChild() {
+    if (stopping) return
+    logLine(\`Starting Shiloh PC desktop node (\${config.deviceId}) -> \${config.url}\`)
+    const child = spawn(config.nodeBin, buildRunnerArgs(), {
+      cwd: config.releaseDir, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: process.env,
+    })
+    activeChild = child
+    for (const [stream, prefix] of [[child.stdout, ''], [child.stderr, '[stderr] ']]) {
+      stream.setEncoding('utf8').on('data', chunk => {
+        for (const line of chunk.split(/\\r?\\n/u)) {
+          if (line.trim()) logLine(prefix + line)
+        }
+      })
+    }
+    child.once('error', error => logLine(\`Could not start PC desktop node (\${error.code ?? 'unknown'})\`))
+    child.once('close', (code, signal) => {
+      activeChild = null
+      logLine(\`PC desktop node exited (code=\${code ?? 'null'}, signal=\${signal ?? 'none'})\`)
+      if (!stopping) setTimeout(launchChild, 5000)
+    })
+  }
+
+  launchChild()
+  await startCompanion(logLine)
+}
+
+if (process.argv[2] === '--stop') {
+  try {
+    await stopCompanion()
+  } finally {
+    const pid = await readPid(pidPath)
+    stopWindowsProcess(pid, config.nodeBin)
+    if (await readPid(pidPath) === pid) await rm(pidPath, { force: true })
+  }
+  console.log('Stopped Shiloh PC desktop node and companion.')
+} else {
+  await supervise()
+}
 `
 }
 
@@ -179,15 +237,13 @@ function renderHiddenVbs(nodeBin, supervisorPath) {
   ].join('\r\n')
 }
 
-function renderStopScript(stateDir) {
-  const pidFile = path.join(stateDir, 'pc-node.pid')
+function renderStopScript(nodeBin) {
   return [
     '@echo off',
-    `if not exist "${pidFile}" (echo No PID file found & exit /b 0)`,
-    `set /p NODE_PID=<"${pidFile}"`,
-    'taskkill /PID %NODE_PID% /T /F >nul 2>&1',
-    `del /f /q "${pidFile}" >nul 2>&1`,
-    'echo Stopped Shiloh PC desktop node.',
+    'setlocal DisableDelayedExpansion',
+    'chcp 65001 >nul',
+    `"${nodeBin.replaceAll('%', '%%')}" "%~dp0start-pc-node.mjs" --stop`,
+    'exit /b %errorlevel%',
     '',
   ].join('\r\n')
 }
@@ -218,6 +274,7 @@ async function registerWindowsLogon(taskName, vbsPath) {
       '/TN', taskName,
       '/SC', 'ONLOGON',
       '/TR', command,
+      '/IT',
       '/F',
     ], { shell: false, stdio: ['ignore', 'pipe', 'pipe'], timeout: 5_000 })
     return { method: 'scheduled_task', detail: taskName }
@@ -276,6 +333,16 @@ async function main(args) {
   if (!envNamePattern.test(tokenEnv)) throw new Error('Invalid --token-env.')
   if (!taskNamePattern.test(taskName)) throw new Error('Invalid --task-name.')
 
+  const portArg = options['companion-port'] ?? String(defaultCompanionPort)
+  const companionPort = Number(portArg)
+  if (!/^[0-9]+$/u.test(portArg) || companionPort > 65535) {
+    throw new Error('Provide an integer from 0 to 65535 for --companion-port.')
+  }
+  if (options['companion-exe'] === '') throw new Error('Provide a path for --companion-exe.')
+  const defaultCompanionExe = path.join(stateDir, 'companion', 'ShilohCompanion.exe')
+  let companionExe
+  if (options['companion-exe'] !== undefined) companionExe = path.resolve(options['companion-exe'])
+  else if ((await stat(defaultCompanionExe).catch(() => null))?.isFile()) companionExe = defaultCompanionExe
   const stateFile = path.join(stateDir, 'credentials.json')
   const config = {
     schema: 1,
@@ -287,6 +354,9 @@ async function main(args) {
     nodeBin,
     stateFile,
     tokenEnv,
+    companionPort,
+    companionSessionFile: path.join(stateDir, 'companion-session.json'),
+    ...(companionExe && { companionExe }),
     allowedRoots,
     allowedApps,
     allowScreenCapture: options['allow-screen-capture'] === true,
@@ -309,7 +379,7 @@ async function main(args) {
   await writeFile(configPath, JSON.stringify(config, null, 2) + '\n', 'utf8')
   await writeFile(supervisorPath, renderSupervisorScript(), 'utf8')
   await writeFile(vbsPath, renderHiddenVbs(nodeBin, supervisorPath), 'ascii')
-  await writeFile(stopPath, renderStopScript(stateDir), 'ascii')
+  await writeFile(stopPath, renderStopScript(nodeBin), 'utf8')
 
   let startup = { method: 'not_requested', detail: '' }
   if (options['register-startup']) {

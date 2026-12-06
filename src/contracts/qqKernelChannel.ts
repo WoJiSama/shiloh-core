@@ -1,7 +1,7 @@
 /**
  * Phase 7 QQ Channel Full Migration to AgentKernel & Legacy Persona Retirement contracts.
  */
-import type { KernelMessageAttachment } from './agentKernel.js'
+import type { KernelMessageAttachment, KernelQuotedMessage } from './agentKernel.js'
 import type { TrustDomain } from './unifiedStorage.js'
 
 export type QqGroupParticipationMode = 'addressed_only' | 'lightweight_natural'
@@ -50,6 +50,8 @@ export interface QqIncomingTurnInput {
   readonly mentionedBot?: boolean
   readonly repliedToBot?: boolean
   readonly platformMessageId?: string
+  readonly replyToMessageId?: string
+  readonly quotedMessage?: KernelQuotedMessage
   readonly occurredAt: number
   readonly signal?: AbortSignal
   readonly sendReply: (text: string) => Promise<void>

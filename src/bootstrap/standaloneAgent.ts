@@ -23,11 +23,13 @@ import {
   createQqExtensionRegistryFromLegacyTools,
   evaluateLegacyConversationBypass,
   isHostAdminCommand,
+  mountCoreCapabilityExtensionsFromLegacyTools,
   mountQqVerticalExtensions,
   resolveLegacySimulationPolicy,
   resolveOwnerAccountId,
 } from '../core/index.js'
-import type { KernelMessageAttachment } from '../contracts/agentKernel.js'
+import type { KernelMessageAttachment, KernelToolContext } from '../contracts/agentKernel.js'
+import type { AgentToolContext } from '../contracts/agentTool.js'
 import { openStandaloneTorrent } from './standaloneTorrent.js'
 import { openStandaloneGroupLog } from './standaloneGroupLog.js'
 import { createStandaloneDiceRuntime } from './standaloneDice.js'
@@ -798,7 +800,16 @@ return 1`
                     }
                   }
                   const mentionedBot = msg.directedToAccount || msg.mentions.some(user => user.id === adapter.account.id)
-                  const repliedToBot = msg.quote?.author?.id === adapter.account.id
+                  const quote = msg.quote
+                  const repliedToBot = quote?.author?.id === adapter.account.id
+                  const replyToMessageId = quote?.messageId
+                  const quoteText = quote?.text?.trim()
+                  const quotedMessage = quoteText && allowsSecretText(quoteText) ? {
+                    ...(replyToMessageId ? { messageId: replyToMessageId } : {}),
+                    ...(quote?.author?.id && allowsSecretText(quote.author.id) ? { senderId: quote.author.id } : {}),
+                    ...(quote?.authorName && allowsSecretText(quote.authorName) ? { senderName: quote.authorName } : {}),
+                    text: quoteText.slice(0, 500),
+                  } : undefined
                   const outcome = await jarvisRuntime.qqRouter.handleIncomingMessage({
                     conversationKind,
                     conversationId: msg.conversation.id,
@@ -809,6 +820,8 @@ return 1`
                     mentionedBot,
                     repliedToBot,
                     ...(msg.messageId ? { platformMessageId: msg.messageId } : {}),
+                    ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
+                    ...(quotedMessage ? { quotedMessage } : {}),
                     occurredAt: msg.occurredAt,
                     signal: executionSignal,
                     sendReply: async replyText => {
@@ -1563,37 +1576,53 @@ return 1`
       const jarvisAgentId = config.workspaceAgents[0]?.id ?? config.instance ?? 'shiloh'
       const jarvisOwnerId = resolveOwnerAccountId(config.bilibiliQuality.masters, 'owner')
       const webSearchTool = builtInTools.find(tool => tool.name === 'searchInformationTool')
-      const qqExtensionRegistry = createQqExtensionRegistryFromLegacyTools({
-        tools: builtInTools,
-        buildLegacyContext: kernelCtx => {
-          const isGroup = kernelCtx.scope.scopeKind === 'group'
-          const syntheticBinding: AgentBindingSnapshot = {
-            source: 'configured',
-            id: `shiloh-ext:${jarvisAgentId}:${kernelCtx.scope.scopeId}`,
-            revision: config.sourceSnapshot.revision,
-            agentId: jarvisAgentId,
-            personaId: 'default',
-            connectionId: 'shiloh-ext',
-            target: {
-              account: { platform: 'qq', namespace: 'global', id: jarvisAgentId },
-              kind: isGroup ? 'group' : 'private',
-              id: kernelCtx.scope.scopeId,
-            },
-          }
-          const combined = kernelCtx.signal ? AbortSignal.any([executionSignal, kernelCtx.signal]) : executionSignal
-          return {
-            binding: syntheticBinding,
-            actor: { kind: 'user', user: { platform: 'qq', namespace: 'global', id: kernelCtx.senderId } },
-            signal: combined,
-            isCurrent: () => !combined.aborted && storage?.isCurrent() === true && config.isConfigCurrent() && kernelCtx.isCurrent(),
-            ensureCurrent: async () => {
-              if (combined.aborted || storage?.isCurrent() !== true || !config.isConfigCurrent()) throw new Error('扩展工具授权已失效')
-              await kernelCtx.ensureCurrent()
-            },
-          }
-        },
-      })
-      mountQqVerticalExtensions(qqExtensionRegistry, { 'qq-group-governance': [] })
+      const webParserTool = builtInTools.find(tool => tool.name === 'webParserTool')
+      function buildOwnerWebContext(signal?: AbortSignal): AgentToolContext {
+        const combined = signal ? AbortSignal.any([executionSignal, signal]) : executionSignal
+        const owner = { platform: 'web', namespace: 'owner', id: jarvisOwnerId }
+        const binding: AgentBindingSnapshot = {
+          source: 'configured',
+          id: `jarvis-web:${jarvisAgentId}`,
+          revision: config.sourceSnapshot.revision,
+          agentId: jarvisAgentId,
+          personaId: 'default',
+          connectionId: 'jarvis-web',
+          target: { account: { ...owner, id: jarvisAgentId }, kind: 'private', id: jarvisOwnerId },
+        }
+        const isCurrent = () => !combined.aborted && storage?.isCurrent() === true && config.isConfigCurrent()
+        return { binding, actor: { kind: 'user', user: owner }, signal: combined, isCurrent,
+          ensureCurrent: async () => { if (!isCurrent()) throw new Error('网页工具授权已失效') } }
+      }
+      const buildLegacyContext = (kernelCtx: KernelToolContext): AgentToolContext => {
+        const identity = { platform: kernelCtx.platform, namespace: 'global' }
+        const syntheticBinding: AgentBindingSnapshot = {
+          source: 'configured',
+          id: `shiloh-ext:${jarvisAgentId}:${kernelCtx.scope.scopeId}`,
+          revision: config.sourceSnapshot.revision,
+          agentId: jarvisAgentId,
+          personaId: 'default',
+          connectionId: 'shiloh-ext',
+          target: {
+            account: { ...identity, id: jarvisAgentId },
+            kind: kernelCtx.scope.scopeKind === 'group' ? 'group' : 'private',
+            id: kernelCtx.scope.scopeId,
+          },
+        }
+        const combined = kernelCtx.signal ? AbortSignal.any([executionSignal, kernelCtx.signal]) : executionSignal
+        return {
+          binding: syntheticBinding,
+          actor: { kind: 'user', user: { ...identity, id: kernelCtx.senderId } },
+          signal: combined,
+          isCurrent: () => !combined.aborted && storage?.isCurrent() === true && config.isConfigCurrent() && kernelCtx.isCurrent(),
+          ensureCurrent: async () => {
+            if (combined.aborted || storage?.isCurrent() !== true || !config.isConfigCurrent()) throw new Error('扩展工具授权已失效')
+            await kernelCtx.ensureCurrent()
+          },
+        }
+      }
+      const extensionRegistry = createQqExtensionRegistryFromLegacyTools({ tools: builtInTools, buildLegacyContext })
+      mountQqVerticalExtensions(extensionRegistry, { 'qq-group-governance': [] })
+      mountCoreCapabilityExtensionsFromLegacyTools({ registry: extensionRegistry, tools: builtInTools, buildLegacyContext })
       jarvisRuntime = createStandaloneJarvisRuntime({
         dataDir: config.dataDir,
         agentId: jarvisAgentId,
@@ -1619,7 +1648,7 @@ return 1`
             }
           },
         },
-        extensionRegistry: qqExtensionRegistry,
+        extensionRegistry,
         ...(mcp ? { hostMcp: mcp } : {}),
         env: process.env,
         resolveChatBackend: () => {
@@ -1649,27 +1678,14 @@ return 1`
         } : {}),
         ...(webSearchTool ? {
           webSearch: async (query, signal) => {
-            const combined = AbortSignal.any([executionSignal, signal])
-            const ownerBinding: AgentBindingSnapshot = {
-              source: 'configured',
-              id: `jarvis-web:${jarvisAgentId}`,
-              revision: config.sourceSnapshot.revision,
-              agentId: jarvisAgentId,
-              personaId: 'default',
-              connectionId: 'jarvis-web',
-              target: {
-                account: { platform: 'web', namespace: 'owner', id: jarvisAgentId },
-                kind: 'private',
-                id: jarvisOwnerId,
-              },
-            }
-            const result = await webSearchTool.execute({ query }, {
-              binding: ownerBinding,
-              actor: { kind: 'user', user: { platform: 'web', namespace: 'owner', id: jarvisOwnerId } },
-              signal: combined,
-              isCurrent: () => !combined.aborted && storage?.isCurrent() === true && config.isConfigCurrent(),
-              ensureCurrent: async () => { if (combined.aborted || storage?.isCurrent() !== true || !config.isConfigCurrent()) throw new Error('搜索授权已失效') },
-            })
+            const result = await webSearchTool.execute({ query }, buildOwnerWebContext(signal))
+            return result.content
+          },
+        } : {}),
+        ...(webParserTool ? {
+          readWebPage: async (url, signal) => {
+            const result = await webParserTool.execute({ url }, buildOwnerWebContext(signal))
+            if (result.status !== 'succeeded') throw new Error('网页读取失败')
             return result.content
           },
         } : {}),

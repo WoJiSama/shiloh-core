@@ -67,7 +67,7 @@ function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex')
 }
 
-test('migration v2 upgrades an existing unified database and reapplies idempotently', t => {
+test('migrations v2 and v3 upgrade an existing unified database and reapply idempotently', t => {
   const db = openUnifiedSqliteDatabase({ filename: ':memory:' })
   t.after(() => db.close())
   const [initial] = UNIFIED_SQLITE_MIGRATIONS
@@ -80,16 +80,17 @@ test('migration v2 upgrades an existing unified database and reapplies idempoten
     VALUES (?, ?, ?, ?, ?, ?, ?)
   `).run('legacy-session', 'owner', 'shiloh', 'owner', desktop.ownerUserId, 100, 100)
 
-  assert.equal(applyUnifiedSqliteMigrations(db, 200), 2)
+  assert.equal(applyUnifiedSqliteMigrations(db, 200), 3)
   const { registry, updates, tasks } = createSqliteDeviceStores(db)
   registry.upsert(registryRecord)
   updates.create(otaUpdate)
   tasks.create(crossDeviceTask)
 
-  assert.equal(applyUnifiedSqliteMigrations(db, 300), 2)
+  assert.equal(applyUnifiedSqliteMigrations(db, 300), 3)
   assert.deepEqual(db.prepare('SELECT * FROM schema_migrations ORDER BY version').all().map(row => ({ ...row })), [
     { version: 1, name: initial.name, applied_at: 100 },
     { version: 2, name: 'phase6b_device_registry_ota_and_tasks', applied_at: 200 },
+    { version: 3, name: 'long_term_memories_fts5', applied_at: 200 },
   ])
   assert.equal(db.prepare('SELECT scope_key FROM working_sessions').get()?.scope_key, 'legacy-session')
   assert.deepEqual(registry.get(desktop.deviceId), registryRecord)

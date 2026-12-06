@@ -1,22 +1,25 @@
 import type { KernelToolContext, KernelToolDefinition, KernelToolExecutionResult } from '../../../contracts/agentKernel.js'
+import type { UnifiedEmbeddingPort } from '../../../contracts/butlerBrain.js'
 import type { DeviceNodeGateway } from '../../../contracts/deviceGateway.js'
 import type { CrossDeviceOrchestratorPort, DeviceOtaServicePort } from '../../../contracts/deviceOta.js'
 import type { CommitmentRecord, UnifiedCommitmentStatus, UnifiedScopeKey, UnifiedStoragePort } from '../../../contracts/unifiedStorage.js'
 import { computeNextRecurringSchedule } from '../../events/domain/eventPolicy.js'
 import { canScopeReadLongTermEntry, serializeUnifiedScopeKey } from '../../storage/domain/unifiedStorageDomain.js'
 import { GOAL_INTERVAL_LIMIT, GOAL_OBJECTIVE_LIMIT, GOAL_TITLE_LIMIT, validateGoalInput } from '../domain/goalTrackerPolicy.js'
-import type { ButlerGoalTracker } from './butlerGoalTracker.js'
+import { GoalTrackerError, type ButlerGoalTracker } from './butlerGoalTracker.js'
 
 export interface JarvisBuiltinToolsOptions {
   readonly storage: UnifiedStoragePort
   readonly agentId: string
   readonly ownerUserId: string
+  readonly embeddingPort?: UnifiedEmbeddingPort
   readonly timezoneOffsetHours?: () => number
   readonly webSearch?: (query: string, signal: AbortSignal) => Promise<string>
   readonly deviceGateway?: DeviceNodeGateway
   readonly getOtaService?: () => DeviceOtaServicePort | undefined
   readonly getCrossDeviceOrchestrator?: () => CrossDeviceOrchestratorPort | undefined
-  readonly goalTracker?: Pick<ButlerGoalTracker, 'createGoal' | 'listGoals'>
+  readonly goalTracker?: Pick<ButlerGoalTracker, 'createGoal' | 'listGoals'> &
+    Partial<Pick<ButlerGoalTracker, 'setGoalStatus' | 'runGoalNow' | 'updateGoal'>>
   readonly now?: () => number
 }
 
@@ -29,6 +32,8 @@ const maxTitleLength = 160
 const maxCronLength = 128
 const maxResults = 20
 const maxWebResultLength = 8000
+const goalStatusByAction = { pause: 'paused', resume: 'active', complete: 'completed', cancel: 'cancelled' } as const
+const goalActions = ['pause', 'resume', 'complete', 'cancel', 'run_now', 'update'] as const
 const hourMs = 3_600_000
 const maxDateMs = 8_640_000_000_000_000
 const weekdayFormatter = new Intl.DateTimeFormat('en', { weekday: 'long', timeZone: 'UTC' })
@@ -88,7 +93,7 @@ function commitmentSummary({ id, title, kind, status, scheduleAt, cronExpr }: Co
 
 export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): readonly KernelToolDefinition[] {
   const {
-    storage: { longTerm, commitments }, agentId, ownerUserId, timezoneOffsetHours, webSearch,
+    storage: { longTerm, commitments }, agentId, ownerUserId, embeddingPort, timezoneOffsetHours, webSearch,
     deviceGateway, getOtaService, getCrossDeviceOrchestrator, goalTracker, now = Date.now,
   } = options
   const ownerTarget: UnifiedScopeKey = { agentId, trustDomain: 'owner', scopeKind: 'owner', scopeId: ownerUserId }
@@ -121,8 +126,15 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
         const limit = readLimit(input.limit, 10)
         const at = now()
         await context.ensureCurrent()
+        const embedding = embeddingPort?.configured
+          ? await embeddingPort.embed(queryText, context.signal ? { signal: context.signal } : undefined).catch(() => null)
+          : null
+        await context.ensureCurrent()
         // Owner storage searches can also rank Public entries. Retrieve the full search window before filtering.
-        const hits = await longTerm.hybridSearch({ viewerScope: scope, queryText, limit: scope.trustDomain === 'owner' ? 100 : limit, now: at })
+        const hits = await longTerm.hybridSearch({
+          viewerScope: scope, queryText, limit: scope.trustDomain === 'owner' ? 100 : limit, now: at, minVectorSimilarity: 0.38,
+          ...(embedding ? { queryEmbedding: embedding.vector, embeddingModel: embedding.model } : {}),
+        })
         return succeeded({ hits: hits.filter(({ entry }) => entry.scope.trustDomain === scope.trustDomain &&
           canScopeReadLongTermEntry(scope, entry, { now: at })).slice(0, limit).map(({ entry, rrfScore }) => ({
           id: entry.id, kind: entry.kind, content: entry.content.slice(0, maxMemoryLength), score: rrfScore, confidence: entry.confidence,
@@ -144,9 +156,15 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
         const at = now()
         const provenance = { sourceScopeKey: serializeUnifiedScopeKey(context.scope), authorId: context.senderId, occurredAt: at }
         await context.ensureCurrent()
+        const embedding = embeddingPort?.configured
+          ? await embeddingPort.embed(content, context.signal ? { signal: context.signal } : undefined).catch(() => null)
+          : null
+        await context.ensureCurrent()
         const entry = await longTerm.upsertEntry({ scope: context.scope, kind, content, epistemic: 'confirmed', provenance, now: at,
-          ...(subjectId === undefined ? {} : { subjectId }) })
-        return succeeded({ id: entry.id, kind: entry.kind })
+          ...(subjectId === undefined ? {} : { subjectId }),
+          ...(embedding ? { embedding: embedding.vector, embeddingModel: embedding.model } : {}),
+        })
+        return succeeded({ id: entry.id, kind: entry.kind, embedded: Boolean(embedding) })
       },
     },
     {
@@ -260,7 +278,62 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
         await context.ensureCurrent()
         return succeeded(await goalTracker.listGoals())
       },
-    }, {
+    })
+    if (typeof goalTracker.setGoalStatus === 'function') tools.push({
+      name: 'shiloh_manage_goal',
+      description: 'Pause, resume, complete, cancel, run, or update an Owner tracked goal.',
+      parameters: objectParameters({
+        goalId: textParameter(maxIdLength),
+        action: { type: 'string', enum: goalActions },
+        intervalHours: { type: 'integer', minimum: 1, maximum: GOAL_INTERVAL_LIMIT },
+        notifyOnChange: { type: 'boolean' }, objective: { ...textParameter(GOAL_OBJECTIVE_LIMIT), minLength: 4 },
+        force: { type: 'boolean', description: 'Allow run_now to bypass the schedule, daily budget, disabled tracking, or quiet hours.' },
+      }, ['goalId', 'action']),
+      riskTier: 'L1_SAFE_WRITE',
+      timeoutMs: 120_000,
+      async execute(input, context) {
+        if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
+        const allowed = ['goalId', 'action', 'intervalHours', 'notifyOnChange', 'objective', 'force']
+        if (Object.keys(input).some(key => !allowed.includes(key))) throw new TypeError('Unexpected manage goal arguments')
+        const goalId = readText(input.goalId, 'goalId', maxIdLength)
+        const action = goalActions.find(value => value === input.action)
+        if (!action) throw new TypeError('Invalid goal action')
+        if (input.force !== undefined && typeof input.force !== 'boolean') throw new TypeError('Invalid force')
+        await context.ensureCurrent()
+        const ensureCurrent = () => {
+          context.signal?.throwIfAborted()
+          if (!context.isCurrent()) throw new Error('Goal management authority expired')
+        }
+        try {
+          if (action === 'run_now') {
+            if (!goalTracker.runGoalNow) return failed('Immediate goal runs are unavailable')
+            const { goal, finding } = await goalTracker.runGoalNow(goalId, {
+              force: input.force === true, now: now(), ...(context.signal ? { signal: context.signal } : {}), ensureCurrent,
+            })
+            return succeeded({ goal, finding })
+          }
+          if (action === 'update') {
+            if (!goalTracker.updateGoal) return failed('Goal updates are unavailable')
+            const { objective, intervalHours, notifyOnChange } = input
+            if (objective !== undefined && typeof objective !== 'string') throw new TypeError('Invalid objective')
+            if (intervalHours !== undefined && typeof intervalHours !== 'number') throw new TypeError('Invalid intervalHours')
+            if (notifyOnChange !== undefined && typeof notifyOnChange !== 'boolean') throw new TypeError('Invalid notifyOnChange')
+            const goal = await goalTracker.updateGoal(goalId, {
+              ...(objective === undefined ? {} : { objective }),
+              ...(intervalHours === undefined ? {} : { intervalHours }),
+              ...(notifyOnChange === undefined ? {} : { notifyOnChange }),
+            }, { now: now(), ensureCurrent })
+            return goal ? succeeded({ goal }) : failed('Goal not found')
+          }
+          const goal = await goalTracker.setGoalStatus!(goalId, goalStatusByAction[action], { now: now(), ensureCurrent })
+          return goal ? succeeded({ goal }) : failed('Goal not found')
+        } catch (error) {
+          if (error instanceof GoalTrackerError) return failed(error.code)
+          throw error
+        }
+      },
+    })
+    tools.push({
       name: 'shiloh_track_goal',
       description: 'Create a recurring Owner goal to monitor a topic for developments. Use when the Owner asks to keep tracking something, such as “帮我持续追踪”.',
       parameters: objectParameters({ title: textParameter(GOAL_TITLE_LIMIT),
@@ -344,7 +417,7 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
   if (getCrossDeviceOrchestrator) {
     tools.push({
       name: 'jarvis_device_dispatch_task',
-      description: 'Dispatch an Owner task to a paired target device and track its cross-device progress.',
+      description: 'Delegate a multi-step or asynchronous cross-device task and track its progress. For a single read or action on an online device, call its device__<deviceId>__<tool> directly.',
       parameters: objectParameters({
         targetDeviceId: textParameter(64),
         title: textParameter(maxTitleLength),
@@ -353,6 +426,7 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
       riskTier: 'L1_SAFE_WRITE',
       async execute(input, context) {
         if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
+        if ((context.delegationDepth ?? 0) >= 1) return failed('Nested cross-device task dispatch is not allowed')
         const orchestrator = getCrossDeviceOrchestrator()
         if (!orchestrator) return failed('Cross-device orchestrator is unavailable')
         const targetDeviceId = readText(input.targetDeviceId, 'targetDeviceId', 64)

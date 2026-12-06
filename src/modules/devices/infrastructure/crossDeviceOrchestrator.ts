@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { AgentKernel, KernelTurnInput, KernelTurnResult } from '../../../contracts/agentKernel.js'
 import type { DeviceGatewayFrame, DeviceNodeGateway } from '../../../contracts/deviceGateway.js'
-import type { CrossDeviceOrchestratorPort, CrossDeviceTaskRecord, CrossDeviceTaskStatus, CrossDeviceTaskStore } from '../../../contracts/deviceOta.js'
+import type {
+  CrossDeviceOrchestratorPort, CrossDeviceTaskRecord, CrossDeviceTaskStatus, CrossDeviceTaskStore, CrossDeviceTaskSubmitInput,
+} from '../../../contracts/deviceOta.js'
 import type { JarvisEventBus } from '../../../contracts/eventBus.js'
+import { sanitizeFinalReplyText } from '../../conversation/domain/replySanitizer.js'
 import { validateDeviceId } from '../domain/deviceProtocol.js'
 
 const identifierPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u
@@ -16,6 +19,8 @@ export interface CrossDeviceOrchestratorOptions {
   readonly gateway: DeviceNodeGateway
   readonly taskStore?: CrossDeviceTaskStore
   readonly eventBus?: JarvisEventBus
+  readonly resolvePersonaName?: (deviceId: string) => string
+  readonly allowsText?: (text: string) => boolean
   readonly now?: () => number
 }
 
@@ -57,16 +62,26 @@ function validateText(value: string, maxLength: number, field: string): void {
   if (typeof value !== 'string' || !value.trim() || value.length > maxLength) throw new TypeError(`Invalid ${field}`)
 }
 
-type TurnOutcome = {
-  readonly status: Exclude<CrossDeviceTaskStatus, 'queued' | 'running'>
-  readonly reply: string
-}
+type ClientReply = Extract<DeviceGatewayFrame, { type: 'client_reply' }>
+type TurnOutcome = Pick<ClientReply, 'status' | 'reply' | 'pendingApprovals'>
+type PendingApproval = NonNullable<ClientReply['pendingApprovals']>[number]
 
 export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOptions): CrossDeviceOrchestratorPort {
   const { agentId, ownerUserId, kernel, gateway, taskStore = createMemoryTaskStore(), eventBus, now = Date.now } = options
 
   function connectedDevice(id: string) {
     return gateway.listConnectedDevices().find(device => device.deviceId === id)
+  }
+
+  function displayText(text: string, fallback = ''): string {
+    if (options.allowsText?.(text) === false) return fallback
+    const sanitized = sanitizeFinalReplyText(text)
+    return sanitized && options.allowsText?.(sanitized) !== false ? sanitized : fallback
+  }
+
+  function resolvePersonaName(deviceId: string): string {
+    const name = options.resolvePersonaName?.(deviceId) || '希洛'
+    return options.allowsText?.(name) === false ? '希洛' : name
   }
 
   function isOwnerTarget(id: string): boolean {
@@ -83,7 +98,10 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
 
   function progress(task: CrossDeviceTaskRecord): DeviceGatewayFrame {
     const { taskId, status, title, resultSummary, sourceDeviceId, targetDeviceId, updatedAt } = task
-    return { type: 'task_progress', taskId, status, summary: resultSummary ?? title, sourceDeviceId, targetDeviceId, updatedAt }
+    return {
+      type: 'task_progress', taskId, status, summary: resultSummary ?? displayText(title, 'Cross-device task'),
+      sourceDeviceId, targetDeviceId, updatedAt,
+    }
   }
 
   async function notify(deviceId: string, title: string, outcome: TurnOutcome): Promise<void> {
@@ -93,11 +111,22 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
     })
   }
 
-  async function runOwnerTurn(scopeId: string, turn: Pick<KernelTurnInput, 'turnId' | 'platform' | 'text' | 'occurredAt' | 'forcedIntent' | 'platformMessageId'>): Promise<TurnOutcome> {
+  async function runOwnerTurn(scopeId: string, turn: Pick<KernelTurnInput,
+    'turnId' | 'platform' | 'text' | 'attachments' | 'occurredAt' | 'forcedIntent' | 'platformMessageId' | 'delegationDepth' | 'excludeToolNames'
+  >): Promise<TurnOutcome> {
     let reply = ''
-    let approvalSummary: string | undefined
     let completion: KernelTurnResult | undefined
     let failed = false
+    const approvals = new Map<string, PendingApproval>()
+
+    function rememberApproval(id: string, toolName: string, summary: string): void {
+      if (approvals.has(id)) return
+      const safeSummary = displayText(summary)
+      approvals.set(id, {
+        id, title: displayText(toolName, 'Approval required'), ...(safeSummary ? { summary: safeSummary } : {}),
+      })
+    }
+
     try {
       const stream = kernel.streamTurn({
         ...turn, scope: { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId },
@@ -107,7 +136,7 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
       while (!step.done) {
         const event = step.value
         if (event.type === 'text_delta') reply += event.delta
-        if (event.type === 'approval_required') approvalSummary ??= event.summary
+        if (event.type === 'approval_required') rememberApproval(event.commitmentId, event.toolName, event.summary)
         if (event.type === 'turn_complete') completion = event.result
         if (event.type === 'error') failed = true
         step = await stream.next()
@@ -117,9 +146,13 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
       failed = true
     }
 
-    reply ||= completion?.replyText ?? ''
-    if (approvalSummary !== undefined || completion?.status === 'awaiting_approval') {
-      return { status: 'awaiting_approval', reply: reply || approvalSummary || 'Approval required' }
+    for (const approval of completion?.pendingApprovals ?? []) {
+      rememberApproval(approval.commitmentId, approval.toolName, approval.summary)
+    }
+    reply = displayText(reply || completion?.replyText || '')
+    if (approvals.size || completion?.status === 'awaiting_approval') {
+      const pendingApprovals = [...approvals.values()]
+      return { status: 'awaiting_approval', reply: reply || pendingApprovals[0]?.summary || 'Approval required', pendingApprovals }
     }
     if (failed || completion?.status !== 'completed') return { status: 'failed', reply: 'Owner turn failed' }
     return { status: 'completed', reply }
@@ -131,7 +164,10 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
     return { ...task, status, updatedAt, ...(resultSummary === undefined ? {} : { resultSummary }) }
   }
 
-  const submitTask: CrossDeviceOrchestratorPort['submitTask'] = async input => {
+  async function runTask(input: CrossDeviceTaskSubmitInput, attachments?: KernelTurnInput['attachments']): Promise<{
+    task: CrossDeviceTaskRecord
+    outcome?: TurnOutcome
+  }> {
     const { sourceDeviceId, targetDeviceId, title, instruction } = input
     if (input.ownerUserId !== ownerUserId) throw new Error('forbidden')
     validateDeviceId(sourceDeviceId)
@@ -144,11 +180,13 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
     const existing = taskStore.get(taskId)
     if (existing) {
       if (existing.ownerUserId === ownerUserId && existing.sourceDeviceId === sourceDeviceId &&
-          existing.targetDeviceId === targetDeviceId && existing.title === title && existing.instruction === instruction) return existing
+          existing.targetDeviceId === targetDeviceId && existing.title === title && existing.instruction === instruction) return { task: existing }
       throw new Error('task_id_conflict')
     }
     if (!isOwnerTarget(targetDeviceId)) throw new Error('target_device_not_found')
 
+    const personaName = resolvePersonaName(sourceDeviceId)
+    const displayTitle = displayText(title, 'Cross-device task')
     const at = input.now ?? now()
     const queued: CrossDeviceTaskRecord = {
       taskId, ownerUserId, sourceDeviceId, targetDeviceId, title, instruction, status: 'queued', createdAt: at, updatedAt: at,
@@ -159,51 +197,68 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
 
     const running = updateTask(queued, 'running')
     await Promise.all(participants.map(deviceId => send(deviceId, progress(running))))
-    await send(sourceDeviceId, { type: 'presence_hint', state: 'working', detail: title, ts: running.updatedAt })
+    await send(sourceDeviceId, { type: 'presence_hint', state: 'working', detail: displayTitle, ts: running.updatedAt })
     const outcome = await runOwnerTurn(`device:${sourceDeviceId}`, {
       turnId: taskId, platform: 'device', occurredAt: at, forcedIntent: 'explicit_task',
+      delegationDepth: 1, excludeToolNames: ['jarvis_device_dispatch_task'],
       text: `[跨设备任务 #${taskId}] 来源设备: ${sourceDeviceId} -> 目标设备: ${targetDeviceId}\n标题: ${title}\n指令: ${instruction}`,
+      ...(attachments === undefined ? {} : { attachments }),
     })
 
     const summary = outcome.reply || 'Task completed'
     const task = updateTask(running, outcome.status, summary)
     await send(sourceDeviceId, progress(task))
-    await notify(sourceDeviceId, title, { ...outcome, reply: summary })
+    await notify(sourceDeviceId, `${personaName} · ${displayTitle}`, { ...outcome, reply: summary })
     await send(sourceDeviceId, { type: 'presence_hint', state: 'idle', ts: task.updatedAt })
     try {
       await eventBus?.publish({
         category: 'custom', source: 'cross_device_task', severity: task.status === 'failed' ? 'warn' : 'info',
-        title, summary: summary.slice(0, 2000), payload: { taskId, sourceDeviceId, targetDeviceId, status: task.status },
+        title: displayTitle, summary: summary.slice(0, 2000), payload: { taskId, sourceDeviceId, targetDeviceId, status: task.status },
         trustDomain: 'owner', agentId, occurredAt: task.updatedAt,
       })
     } catch { /* The task result remains available when event delivery fails. */ }
-    return task
+    return { task, outcome: { ...outcome, reply: summary } }
   }
 
   return {
-    submitTask,
+    async submitTask(input) {
+      return (await runTask(input)).task
+    },
     async handleClientPrompt(deviceId, input) {
       if (connectedDevice(deviceId)?.ownerUserId !== ownerUserId) throw new Error('device_not_found')
-      validateText(input.prompt, 32_000, 'prompt')
-      if (input.targetDeviceId !== undefined && input.targetDeviceId !== deviceId) {
-        const task = await submitTask({
-          ownerUserId, sourceDeviceId: deviceId, targetDeviceId: input.targetDeviceId,
-          title: input.prompt.trim().replace(/\s+/gu, ' ').slice(0, 160), instruction: input.prompt,
-        })
-        return { reply: task.resultSummary ?? '', taskId: task.taskId }
-      }
+      let outcome: TurnOutcome = { status: 'failed', reply: 'Owner turn failed' }
+      let taskId: string | undefined
+      let personaName = '希洛'
+      try {
+        personaName = resolvePersonaName(deviceId)
+        validateText(input.prompt, 32_000, 'prompt')
+        if (input.targetDeviceId !== undefined && input.targetDeviceId !== deviceId) {
+          const result = await runTask({
+            ownerUserId, sourceDeviceId: deviceId, targetDeviceId: input.targetDeviceId,
+            title: input.prompt.trim().replace(/\s+/gu, ' ').slice(0, 160), instruction: input.prompt,
+          }, input.attachments)
+          taskId = result.task.taskId
+          outcome = result.outcome ?? outcome
+          return { reply: result.task.resultSummary ?? '', taskId }
+        }
 
-      const { sessionId } = input
-      if (sessionId !== undefined && (typeof sessionId !== 'string' || !identifierPattern.test(sessionId))) throw new TypeError('Invalid session ID')
-      const occurredAt = now()
-      await send(deviceId, { type: 'presence_hint', state: 'thinking', ts: occurredAt })
-      const outcome = await runOwnerTurn(sessionId === undefined ? `device:${deviceId}` : `web:${sessionId}`, {
-        turnId: randomUUID(), platform: sessionId === undefined ? 'device' : 'web', platformMessageId: input.requestId,
-        text: input.prompt, occurredAt,
-      })
-      await notify(deviceId, 'Jarvis', outcome)
-      await send(deviceId, { type: 'presence_hint', state: 'idle', ts: now() })
-      return { reply: outcome.reply }
+        const { sessionId, attachments } = input
+        if (sessionId !== undefined && (typeof sessionId !== 'string' || !identifierPattern.test(sessionId))) throw new TypeError('Invalid session ID')
+        const occurredAt = now()
+        await send(deviceId, { type: 'presence_hint', state: 'thinking', ts: occurredAt })
+        outcome = await runOwnerTurn(sessionId === undefined ? `device:${deviceId}` : `web:${sessionId}`, {
+          turnId: randomUUID(), platform: sessionId === undefined ? 'device' : 'web', platformMessageId: input.requestId,
+          text: input.prompt, occurredAt, ...(attachments === undefined ? {} : { attachments }),
+        })
+        await notify(deviceId, personaName, outcome)
+        await send(deviceId, { type: 'presence_hint', state: 'idle', ts: now() })
+        return { reply: outcome.reply }
+      } finally {
+        await send(deviceId, {
+          type: 'client_reply', requestId: input.requestId, ...outcome, personaName,
+          ...(taskId === undefined ? {} : { taskId }), ts: now(),
+        })
+      }
     },
     listTasks(options) {
       if (options?.ownerUserId !== undefined && options.ownerUserId !== ownerUserId) return []

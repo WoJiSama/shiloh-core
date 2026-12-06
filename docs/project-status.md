@@ -1,8 +1,23 @@
 # 项目当前状态
 
-记录日期：2026-11-20。本文汇总仓库中已保存的交付与验证证据，供判断当前实现、部署范围和剩余工作；生产观察属于当时的快照，不表示实时监控结果。
+本文按批次记录实现、验证和部署证据。生产观察对应当时的发布版本和观测窗口。
+
+## 2026-12-06 · Shiloh v2 Agent 专项优化（WP1–WP7）
+
+本地工作区交付了统一 SQLite 记忆与归属校验、`AgentKernel` 回合和审批加固、通用扩展及跨设备委派、QQ 自然参与和静默退出、管家追踪与自省简报，以及 Turn Trace、离线评估和文档对齐。模块入口和边界见架构图谱。[架构图谱](architecture/shiloh-v2-agent-architecture.md) · [专项路线](roadmap/shiloh-v2-master-plan.md)
+
+| 本地验证 | 结果 |
+| --- | --- |
+| `npm run backend:typecheck`、`npm run test:boundaries` | 后端及测试类型检查通过，后端源码架构边界通过。 |
+| `npm run backend:build`、`node node_modules/typescript/bin/tsc -p tsconfig.backend-tests.json` | 后端构建通过，TypeScript 5.9.3 生成 3,267 个文件。测试编译通过。 |
+| `node --test` 联合回归 | v2、Phase 9B、WP1–WP6 指定的 39 个测试文件一次运行，377 项通过，失败、取消、跳过和待办均为 0。 |
+| `npm run eval:v2` | 8/8 场景通过（100%），涵盖信任域、L2 审批、混合召回、群成员遗忘、ReAct 回合边界与静态提示、工具与设备、QQ 静默、管家后台和 Trace。 |
+
+WP1–WP7 的本地改动尚未部署到生产。`eval:v2` 的证据范围限于合成模型和工具端口的离线回归。真实模型、生产部署、实际 QQ 渠道和配对设备体验的验收仍待完成。
 
 ## 运行与交付范围
+
+以下为 2026 年 11 月各批次的生产和工程记录。
 
 | 项目 | 已有状态 | 边界 |
 | --- | --- | --- |
@@ -72,6 +87,7 @@ Core 检索评估的运行方法、指标和证据边界见[语义检索离线�
 | 入口 | 负责内容 |
 | --- | --- |
 | 本页 | 当前实现、部署、验证边界与尚未完成事项；状态变化时直接更新对应条目 |
+| [Shiloh v2 架构图谱](architecture/shiloh-v2-agent-architecture.md) | 活跃内核、统一存储、渠道与工具、管家后台、历史兼容模块归属 |
 | [角色与会话绑定](architecture/agent-bindings.md) | 宿主区别、配置示例、公共接口和运行合同 |
 | [控制台使用说明](../console/README.md) | 两种宿主的界面、认证、配置保存与恢复操作 |
 | [插件消息管道](architecture/message-pipeline.md) | Yunzai 插件管道的持久化、重试和可靠性边界 |

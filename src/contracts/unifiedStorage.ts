@@ -70,7 +70,14 @@ export interface WorkingMessageRecord {
 export interface WorkingMemoryStore {
   appendMessage(input: WorkingMessageInput): Promise<{ record: WorkingMessageRecord; inserted: boolean }>
   markRecalled(scope: UnifiedScopeKey, platformMessageId: string, recalledAt: number): Promise<boolean>
-  listRecentMessages(scope: UnifiedScopeKey, options?: { limit?: number; beforeSeq?: number; includeRecalled?: boolean; now?: number }): Promise<WorkingMessageRecord[]>
+  listRecentMessages(scope: UnifiedScopeKey, options?: {
+    limit?: number
+    beforeSeq?: number
+    afterSeq?: number
+    roles?: readonly WorkingMessageRole[]
+    includeRecalled?: boolean
+    now?: number
+  }): Promise<WorkingMessageRecord[]>
   getSession(scope: UnifiedScopeKey): Promise<WorkingSessionRecord | null>
   listSessions?(filter: { readonly trustDomain: TrustDomain; readonly agentId: string; readonly scopeKind?: UnifiedScopeKind; readonly limit?: number }): Promise<WorkingSessionRecord[]>
   saveSummary(input: {
@@ -120,6 +127,8 @@ export interface LongTermMemoryInput {
   readonly importance?: number
   readonly provenance: MemoryProvenance
   readonly supersedesId?: string
+  /** When set, superseding requires this version of an active entry in the same scope. */
+  readonly expectedSupersededVersion?: number
   readonly tags?: readonly string[]
   readonly embedding?: readonly number[]
   readonly embeddingModel?: string
@@ -166,11 +175,15 @@ export interface HybridSearchQuery {
   readonly queryText: string
   readonly queryEmbedding?: readonly number[]
   readonly embeddingModel?: string
+  /** Positive values set an inclusive cutoff for vector matches. */
+  readonly minVectorSimilarity?: number
   readonly kinds?: readonly LongTermMemoryKind[]
   readonly subjectId?: string
   readonly includePortableCrossScope?: boolean
   readonly limit?: number
   readonly now?: number
+  /** Access timestamps are updated by default when now is supplied. */
+  readonly touchAccess?: boolean
 }
 
 export interface HybridSearchHit {
@@ -195,6 +208,7 @@ export interface LongTermMemoryStore {
     readonly subjectId?: string
     readonly statuses?: readonly MemoryLifecycleStatus[]
     readonly includePortableCrossScope?: boolean
+    readonly exactScopeOnly?: boolean
     readonly limit?: number
     readonly now?: number
   }): Promise<LongTermMemoryEntry[]>

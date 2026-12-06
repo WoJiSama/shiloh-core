@@ -38,8 +38,8 @@ export function openUnifiedSqliteDatabase(options: SqliteOpenOptions): DatabaseS
   }
 }
 
-export function runSqliteTransaction<T>(db: DatabaseSync, fn: () => T): T {
-  db.exec('BEGIN IMMEDIATE')
+export function runSqliteTransaction<T>(db: DatabaseSync, fn: () => T, mode: 'deferred' | 'immediate' = 'immediate'): T {
+  db.exec(mode === 'immediate' ? 'BEGIN IMMEDIATE' : 'BEGIN')
   try {
     const result = fn()
     db.exec('COMMIT')

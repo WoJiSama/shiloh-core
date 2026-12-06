@@ -10,10 +10,10 @@ import type {
   LongTermMemoryInput,
   UnifiedScopeKey,
 } from '../../src/contracts/unifiedStorage.js'
-import { serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
+import { scoreBm25Candidates, serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
 import { openUnifiedSqliteDatabase } from '../../src/modules/storage/infrastructure/sqliteDatabase.js'
 import { createSqliteLongTermMemoryStore } from '../../src/modules/storage/infrastructure/sqliteLongTermMemoryStore.js'
-import { applyUnifiedSqliteMigrations } from '../../src/modules/storage/infrastructure/sqliteMigrations.js'
+import { applyUnifiedSqliteMigrations, UNIFIED_SQLITE_MIGRATIONS } from '../../src/modules/storage/infrastructure/sqliteMigrations.js'
 
 const groupA: UnifiedScopeKey = { trustDomain: 'public', agentId: 'agent:one', scopeKind: 'group', scopeId: 'group:A' }
 const groupB: UnifiedScopeKey = { ...groupA, scopeId: 'group:B' }
@@ -122,6 +122,9 @@ test('superseding and upserting commit together and reject missing or foreign ID
     await assert.rejects(store.upsertEntry({ ...replacement, supersedesId }), /must exist under the same agent/u)
   }
   await assert.rejects(store.upsertEntry({ ...replacement, supersedesId: replacement.id! }), /supersede itself/u)
+  await assert.rejects(store.upsertEntry({ ...replacement, expectedSupersededVersion: previous.version }), /changed during consolidation/u)
+  await assert.rejects(store.upsertEntry({ ...replacement, scope: groupA, expectedSupersededVersion: previous.version + 1 }),
+    /changed during consolidation/u)
   await assert.rejects(store.upsertEntry(memory(groupA, { id: foreign.id })), /belongs to another agent/u)
   await assert.rejects(store.upsertEntry({ ...replacement, epistemic: 'invalid' as LongTermMemoryInput['epistemic'] }), /CHECK constraint failed/u)
   assert.equal(await store.getEntry('replacement'), null)
@@ -206,6 +209,76 @@ test('canonical BM25 retrieves CJK bigrams from content and tags', async t => {
   assert.ok(hits.every(hit => hit.bm25Score > 0 && hit.vectorScore === 0 && hit.entry.lastAccessedAt === null))
 })
 
+test('v3 backfills active memories and preserves exact lexical scores over the visible corpus', async t => {
+  const db = openUnifiedSqliteDatabase({ filename: ':memory:' })
+  t.after(() => db.close())
+  db.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)')
+  for (const migration of UNIFIED_SQLITE_MIGRATIONS.filter(({ version }) => version < 3)) {
+    db.exec(migration.sql)
+    db.prepare('INSERT INTO schema_migrations VALUES (?, ?, ?)').run(migration.version, migration.name, 100)
+  }
+  const legacy = createSqliteLongTermMemoryStore(db)
+  const docs = [
+    { id: 'cjk', content: '周末玩星露谷，周一再玩', tags: ['联机', 'save_slot'] },
+    { id: 'tags', content: 'Multiplayer setup', tags: ['星露谷联机'] },
+    { id: 'other', content: 'Multiplayer troubleshooting with several unrelated terms' },
+  ]
+  for (const doc of docs) await legacy.upsertEntry(memory(groupA, doc))
+  await legacy.upsertEntry(memory(groupA, { id: 'inactive', content: '星露谷' }))
+  await legacy.upsertEntry(memory(owner, { id: 'owner', content: '星露谷' }))
+  db.exec("UPDATE long_term_memories SET status = 'archived' WHERE id = 'inactive'")
+  db.exec("UPDATE long_term_memories SET provenance_json = '{' WHERE id = 'owner'")
+
+  assert.equal(applyUnifiedSqliteMigrations(db, 200), 3)
+  assert.equal(applyUnifiedSqliteMigrations(db, 300), 3)
+  const indexed = db.prepare('SELECT entry_id, tokens FROM long_term_memories_fts ORDER BY entry_id')
+  assert.deepEqual(indexed.all().map(row => row.entry_id), ['cjk', 'other', 'owner', 'tags'])
+  assert.equal(indexed.all()[0]?.tokens, '周末 末玩 玩星 星露 露谷 周一 一再 再玩 联机 save_slot')
+
+  const store = createSqliteLongTermMemoryStore(db)
+  for (const queryText of ['星露谷联机', 'save_slot 星露', 'save slot']) {
+    const expected = scoreBm25Candidates(queryText, docs.map(({ id, content, tags }) => ({ id, text: `${content} ${tags?.join(' ') ?? ''}` })))
+    const hits = await store.hybridSearch({ viewerScope: groupA, queryText })
+    assert.deepEqual(new Map(hits.map(hit => [hit.entry.id, hit.bm25Score])), expected)
+  }
+  await store.upsertEntry(memory(groupA, { id: 'literal', content: 'Underscore marker __' }))
+  assert.deepEqual(hitIds(await store.hybridSearch({ viewerScope: groupA, queryText: '__' })), ['literal'])
+})
+
+test('FTS5 follows in-place upserts, superseding, redaction, subject purge and retention', async t => {
+  const { db, store } = openMemoryStore(t)
+  const findMatches = db.prepare('SELECT entry_id FROM long_term_memories_fts WHERE long_term_memories_fts MATCH ? ORDER BY entry_id')
+  const indexed = (token: string) => findMatches.all(token).map(row => row.entry_id)
+  const scopeKey = serializeUnifiedScopeKey(groupA)
+
+  await store.upsertEntry(memory(groupA, { id: 'editable', content: '星露谷联机' }))
+  assert.deepEqual(indexed('星露'), ['editable'])
+  await store.upsertEntry(memory(groupA, { id: 'editable', content: '玻璃温室' }))
+  assert.deepEqual(indexed('星露'), [])
+  assert.deepEqual(indexed('温室'), ['editable'])
+  await store.upsertEntry(memory(groupA, { id: 'replacement', content: '半室内温室', supersedesId: 'editable' }))
+  assert.deepEqual(indexed('温室'), ['replacement'])
+  assert.equal(await store.redactEntry?.('replacement', { agentId: groupA.agentId, now: 1_100 }), true)
+  assert.deepEqual(indexed('温室'), [])
+
+  await store.upsertEntry(memory(groupA, {
+    id: 'subject-memory', content: 'Botanical fern', provenance: { sourceScopeKey: scopeKey, authorId: 'speaker', occurredAt: 1_000 },
+  }))
+  assert.deepEqual(indexed('fern'), ['subject-memory'])
+  assert.deepEqual(await store.purgeSubject(groupA.agentId, 'speaker', groupA, 1_101), { redactedEntries: 1 })
+  assert.deepEqual(indexed('fern'), [])
+
+  await store.upsertEntry(memory(groupA, { id: 'archival', content: 'Oak perennials' }))
+  const policy = { maxActiveEntriesPerScope: 100, archiveAfterMs: 100, purgeArchivedAfterMs: 50 }
+  assert.deepEqual(indexed('oak'), ['archival'])
+  assert.deepEqual(await store.applyRetention(groupA, policy, 1_102), { archived: 1, purged: 1 })
+  assert.equal((await store.getEntry('archival'))?.status, 'archived')
+  assert.deepEqual(indexed('oak'), [])
+  assert.deepEqual(await store.applyRetention(groupA, policy, 1_152), { archived: 0, purged: 3 })
+  assert.equal(await store.getEntry('archival'), null)
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM long_term_memories_fts').get()?.count, 0)
+})
+
 test('vector search filters dimensions, models and nonpositive similarities and touches only returned hits', async t => {
   const { store } = openMemoryStore(t)
   const entries = [
@@ -239,6 +312,49 @@ test('vector search filters dimensions, models and nonpositive similarities and 
   assert.equal((await store.getEntry('unlabeled'))?.lastAccessedAt, null)
   await store.hybridSearch({ ...modeledQuery, limit: 1, now: 1_900 })
   assert.equal((await store.getEntry('exact'))?.lastAccessedAt, 2_000)
+})
+
+test('vector cutoff is inclusive and access timestamps follow returned hits and touchAccess', async t => {
+  const { store } = openMemoryStore(t)
+  await store.upsertEntry(memory(groupA, { id: 'near', content: 'Plants', embedding: [1, 0] }))
+  await store.upsertEntry(memory(groupA, { id: 'cutoff', content: 'Trees', embedding: [0.6, 0.8] }))
+  await store.upsertEntry(memory(groupA, { id: 'noise', content: 'Parking', embedding: [0.1, 0.995] }))
+  await store.upsertEntry(memory(groupA, { id: 'lexical', content: 'Orchard', embedding: [0.05, 1] }))
+
+  const query = { viewerScope: groupA, queryText: 'orchard', queryEmbedding: [1, 0] }
+  assert.equal((await store.hybridSearch({ ...query, minVectorSimilarity: 0 })).length, 4)
+  const thresholdQuery = { ...query, minVectorSimilarity: 0.6 }
+  const preview = await store.hybridSearch({ ...thresholdQuery, now: 2_000, touchAccess: false })
+  assert.deepEqual(hitIds(preview).sort(), ['cutoff', 'lexical', 'near'])
+  assert.equal(preview.find(hit => hit.entry.id === 'cutoff')?.vectorScore, 0.6)
+  assert.equal(preview.find(hit => hit.entry.id === 'lexical')?.vectorScore, 0)
+  assert.ok((await store.listEntries({ viewerScope: groupA })).every(entry => entry.lastAccessedAt === null))
+
+  const hits = await store.hybridSearch({ ...thresholdQuery, now: 3_000 })
+  assert.ok(hits.every(hit => hit.entry.lastAccessedAt === 3_000))
+  assert.equal((await store.getEntry('noise'))?.lastAccessedAt, null)
+  assert.equal((await store.getEntry('near'))?.lastAccessedAt, 3_000)
+})
+
+test('vector search reuses parsed embeddings and refreshes a changed version', async t => {
+  const { db, store } = openMemoryStore(t)
+  const entry = memory(groupA, { id: 'cached', embedding: [1, 0] })
+  await store.upsertEntry(entry)
+  const originalParse = JSON.parse
+  let vectorParses = 0
+  t.mock.method(JSON, 'parse', (value: string) => {
+    if (value === '[1,0]') vectorParses++
+    return originalParse(value)
+  })
+  const query = { viewerScope: groupA, queryText: '', queryEmbedding: [1, 0] }
+  assert.deepEqual(hitIds(await store.hybridSearch(query)), ['cached'])
+  assert.deepEqual(hitIds(await store.hybridSearch(query)), ['cached'])
+  assert.equal(vectorParses, 1)
+
+  db.exec("UPDATE long_term_memories SET embedding_json = '[0,1]', version = version + 1 WHERE id = 'cached'")
+  assert.deepEqual(await store.hybridSearch(query), [])
+  await store.upsertEntry({ ...entry, embedding: [0.8, 0.6] })
+  assert.equal((await store.hybridSearch(query))[0]?.vectorScore, 0.8)
 })
 
 test('RRF promotes dual-channel hits and breaks tied scores by importance and update time', async t => {

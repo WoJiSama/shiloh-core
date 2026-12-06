@@ -81,6 +81,58 @@ export type DeviceGatewayFrame =
       readonly prompt: string
       readonly sessionId?: string
       readonly targetDeviceId?: string
+      readonly attachments?: readonly {
+        readonly kind: 'image' | 'file'
+        readonly name?: string
+        readonly mime?: string
+        readonly base64?: string
+      }[]
+    }
+  | {
+      readonly type: 'approval_decision'
+      readonly requestId: string
+      readonly commitmentId: string
+      readonly action: 'approve' | 'reject'
+      readonly reason?: string
+    }
+  | { readonly type: 'companion_sync'; readonly requestId: string }
+  | {
+      readonly type: 'client_reply'
+      readonly requestId: string
+      readonly status: 'completed' | 'awaiting_approval' | 'failed'
+      readonly reply: string
+      readonly personaName?: string
+      readonly taskId?: string
+      readonly pendingApprovals?: readonly { readonly id: string; readonly title: string; readonly summary?: string }[]
+      readonly ts: number
+    }
+  | {
+      readonly type: 'companion_state'
+      readonly requestId?: string
+      readonly personaName: string
+      readonly devices: readonly {
+        readonly deviceId: string
+        readonly name: string
+        readonly platform: DevicePlatformKind
+        readonly online: boolean
+        readonly version: string
+        readonly capabilitiesCount: number
+      }[]
+      readonly pendingApprovals: readonly {
+        readonly id: string
+        readonly title: string
+        readonly riskTier: ActionRiskTier
+        readonly createdAt: number
+      }[]
+      readonly recentTasks: readonly {
+        readonly taskId: string
+        readonly title: string
+        readonly targetDeviceId: string
+        readonly status: 'queued' | 'running' | 'awaiting_approval' | 'completed' | 'failed'
+        readonly summary?: string
+        readonly updatedAt: number
+      }[]
+      readonly ts: number
     }
   | {
       readonly type: 'task_submit'
@@ -145,7 +197,7 @@ export type DeviceGatewayFrame =
 
 export type DeviceInteractiveInboundFrame = Extract<
   DeviceGatewayFrame,
-  { readonly type: 'client_prompt' | 'task_submit' | 'update_status' }
+  { readonly type: 'client_prompt' | 'approval_decision' | 'companion_sync' | 'task_submit' | 'update_status' }
 >
 
 export interface KnownDeviceSummary {

@@ -1,6 +1,6 @@
-# Shiloh v2 演进总蓝图（Phase 6A → Phase 8）
+# Shiloh v2 演进总蓝图
 
-> 本蓝图记录了 `/grill-me` 深度对齐确认的产品与架构决策、实施顺序、安全边界及验收标准。
+> 本蓝图记录演进目标与落地顺序。当前代码入口与部署证据分别见[架构图谱](../architecture/shiloh-v2-agent-architecture.md)和[项目进展](../project-status.md)。
 
 ## 一、已锁定核心决策
 
@@ -16,17 +16,30 @@
 - **Phase 6B**：设备永久重连 + 受控一键 OTA 更新 + 跨设备双身份协议底座 + 本机 `shiloh-server-ops.service` 实装
 - **Phase 7**：QQ 私聊与群聊全面切入 `AgentKernel` + 彻底退役旧拟人硬编码栈
 - **Phase 8**：后台自动记忆沉淀 + Embedding 混合召回 + 晨报/复盘 + MCP Client 生态 + 多模态 + 记忆与跨设备面板
-- **Phase 9A（已完成）**：以 Shiloh v2 新架构重构旧后台三大高价值能力——目标驱动主动追踪代理（`ButlerGoalTracker` + 预算/静默期/只读门控）、周度管家自省与记忆健康复盘（`ButlerReflectionService` + 人工采纳/忽略建议）、纯事件驱动 QQ 群治理扩展包（`qq-group-governance`，彻底移除 `group_control_tick` 与 Redis `SCAN` 轮询）及 Shiloh Hub 控制台完整可视化面板
-- **Phase 9B+（后续规划）**：基于双身份协议的跨平台桌宠/桌面轻交互终端 + 可选域名 HTTPS/`wss://`
+- **Phase 9A（本地实现）**：主人目标追踪、周度自省与记忆健康复盘，以及由 `qq-group-governance` 承接的事件驱动群治理。Shiloh Hub 提供对应管理面板。
+- **Phase 9B（本地实现）**：扩展双身份协议，支持桌面伴侣对话、同步和主人审批，提供 Windows 回环伴侣与 WebView2 窗口。跨平台桌宠和可选域名 HTTPS/`wss://` 接入留在后续规划。
 
 ## 三、旧后台能力的设计意图 → Shiloh v2 新架构承接清单
 
 > 原则：**设计上重视每一项旧能力的真实目的，实现上彻底告别旧栈的高耗能轮询与隐式状态，在新内核上以更克制、可观测、低成本的方式重构。**
 
-| 旧后台模块（现已随 `retireLegacyPersonaLoop` 停跑） | 原始设计意图（值得重视的价值） | Shiloh v2 新架构承接状态与后续方向 |
+| 旧后台模块 | 原始设计意图（值得重视的价值） | Shiloh v2 新架构承接状态与后续方向 |
 | --- | --- | --- |
-| `personal_work` / `personal_follow` | 让 AI 不只被动问答，而能持续跟进主人关心的话题/项目并主动产出进展 | **Phase 9A 已完成**：`ButlerGoalTracker`（`butler-goals.json` 原子存储 + 每日预算与安静时段门控 + L0 只读研究 + 进展写入统一记忆/事件总线/简报 + `shiloh_track_goal` / `shiloh_list_goals` 工具 + Web「记忆与知识 → 主动追踪」面板） |
-| `personal_review` / `simulation_reflection` / `cognition_consolidation` | 定期复盘自身表现、修正认知偏差、沉淀长期经验与偏好 | **Phase 8 + 9A 已全面完成**：第一层 `ButlerMemoryConsolidator` 空闲自动摘要与 `BAAI/bge-m3` 向量化；第二层 `ButlerReflectionService` 周度/手动记忆健康扫描（重复/陈旧/缺向量）与 7 日执行统计，所有清理建议均需本人在 Web「记忆与知识 → 周度自省」审阅采纳 |
+| `personal_work` / `personal_follow` | 让 AI 持续跟进主人关心的话题或项目并主动产出进展 | **Phase 9A 与 WP5 承接**。`ButlerGoalTracker` 原子保存 `butler-goals.json`，按每日预算与安静时段进行只读研究，将进展写入统一记忆并提供给事件总线和简报。目标由主人工具或 Web 主动追踪面板管理。 |
+| `personal_review` / `simulation_reflection` / `cognition_consolidation` | 定期复盘自身表现、修正认知偏差、沉淀长期经验与偏好 | **Phase 8、9A 与 WP1、WP5 承接**。`ButlerMemoryConsolidator` 整理摘要与长期记忆，向量化使用配置的提供方。`ButlerReflectionService` 做周度或手动记忆健康扫描及 7 日执行复盘，清理建议由主人审阅。 |
 | `simulation_health_check` / `health_report` | 主动巡检连接、磁盘、错误率并在异常时及时告警 | **已由 Phase 3/6B/8 全面升级替代**：`EventBus` + `shiloh-server-ops.service` + `OwnerBridge`（静默分级 + critical 穿透）+ `ButlerBriefingService` |
 | `person_memory` / `conversation_memory` / `semantic_memory` / `group_memory` / `style_learning` | 多维度记人记事、跨轮语义检索、自然贴合上下文 | **已由 Phase 1/2/8 全面升级替代**：统一 3 层 SQLite 存储（工作摘要 + FTS5/向量混合长期记忆 + 承诺）+ `owner`/`public` 严格信任域隔离 + 可插拔 `PersonaExtensionPipeline` |
-| `group_control_tick`（旧 15s 全库 `SCAN COUNT 30`） | 群入群验证超时清理与群风控治理 | **Phase 9A 已全面升级替代**：已彻底移除旧 `group_control_tick` 与 Redis `SCAN`；新建纯事件驱动扩展 `qq-group-governance`（按群 opt-in、默认安全 `dryRun`、本人豁免、无挂起验证时 0 定时器、支持入群验证/刷屏/广告治理与 Web「渠道与群聊 → 事件驱动群治理」实时审计） |
+| `group_control_tick`（旧 Redis 扫描任务） | 群入群验证超时清理与群风控治理 | **Phase 9A 承接**。`qq-group-governance` 按群启用，支持入群验证、刷屏与广告风控。仅在存在挂起验证时安排验证超时任务，治理结果可在 Web 群治理页面审计。 |
+
+## Agent 内核与大脑专项优化（WP1–WP7，已完成本地实现与离线验证）
+
+| 工作包 | 本地交付 |
+| --- | --- |
+| WP1 | SQLite Schema v3 增加 FTS5 与混合检索改进，按范围核验整理来源和记忆替代，补齐访问更新、积压整理与保留策略。 |
+| WP2 | 静态模型提示与动态资料分隔，加入时钟、消息时间和 QQ 引用。只读并发、工具超时、字符预算及无工具收尾让回合可以在边界内继续。审批续跑和出站均走内核边界。 |
+| WP3 | 装配四个通用能力包，按作用域渐进发现工具，补充设备标识与委派防递归。 |
+| WP4 | QQ 群轻量旁听预判限时且失败时静默。区分主人直达、公开点名与公开旁听，支持模型主动保持沉默。 |
+| WP5 | 目标聚焦查询、受控 HTTPS 摘录及发现替代。目标工具支持完整生命周期，自省依据持久化失败记录，简报时段持久化并纳入近期目标进展。 |
+| WP6–WP7 | 本地 Turn Trace、合成离线评估、架构与安全文档对齐，并运行 v2、Phase 9B 及 WP1–WP6 的联合回归。 |
+
+运行时入口、存储、授权与历史模块归属见架构图谱。本节交付范围为本地实现与离线验证，生产部署与真实模型和渠道验收见项目进展。[架构图谱](../architecture/shiloh-v2-agent-architecture.md) · [项目进展](../project-status.md)

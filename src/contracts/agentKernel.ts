@@ -42,6 +42,13 @@ export interface KernelMessageAttachment {
   readonly base64?: string
 }
 
+export interface KernelQuotedMessage {
+  readonly messageId?: string
+  readonly senderId?: string
+  readonly senderName?: string
+  readonly text: string
+}
+
 export interface KernelTurnInput {
   readonly turnId: string
   readonly platform: string
@@ -52,10 +59,14 @@ export interface KernelTurnInput {
   readonly attachments?: readonly KernelMessageAttachment[]
   readonly platformMessageId?: string
   readonly replyToMessageId?: string
+  readonly quotedMessage?: KernelQuotedMessage
   /** True when the user directly addressed the agent (DM, Web/PWA, @mention, explicit command). */
   readonly directlyAddressed: boolean
   /** Explicit override when the caller already verified an owner command or device control intent. */
   readonly forcedIntent?: KernelTurnIntent
+  /** Tool names withheld from this turn, including discovery. */
+  readonly excludeToolNames?: readonly string[]
+  readonly delegationDepth?: number
   readonly occurredAt: number
   readonly signal?: AbortSignal
   /** Synchronous authority recheck before external calls/side effects. */
@@ -78,6 +89,7 @@ export interface KernelToolContext {
   readonly senderName: string
   readonly trustDomain: TrustDomain
   readonly taskFirst: boolean
+  readonly delegationDepth?: number
   readonly signal?: AbortSignal
   isCurrent(): boolean
   ensureCurrent(): Promise<void>
@@ -133,6 +145,8 @@ export interface KernelModelRequest {
   }[]
   readonly temperature?: number
   readonly maxTokens?: number
+  readonly disableThinking?: boolean
+  readonly responseFormat?: 'json_object'
   readonly stream: boolean
 }
 
@@ -213,13 +227,96 @@ export interface KernelTurnResult {
   readonly errorMessage?: string
 }
 
+export interface KernelTurnFailure {
+  readonly turnId: string
+  readonly platform: string
+  readonly errorCode?: string
+  readonly failedTools: readonly string[]
+  readonly occurredAt: number
+}
+
+export interface KernelRecalledMemoryTrace {
+  readonly id: string
+  readonly rrfScore: number
+  readonly vectorScore: number
+  readonly bm25Score: number
+}
+
+export interface KernelToolCallTrace {
+  readonly name: string
+  readonly riskTier: ActionRiskTier
+  readonly status: KernelToolExecutionResult['status'] | 'awaiting_approval'
+  readonly durationMs: number
+  readonly errorSummary?: string
+}
+
+export interface KernelTurnTrace {
+  readonly turnId: string
+  readonly agentId: string
+  readonly scopeKey: string
+  readonly trustDomain: TrustDomain
+  readonly platform: string
+  readonly mode: KernelTurnMode
+  readonly intent: KernelTurnIntent
+  readonly taskFirst: boolean
+  readonly status: KernelTurnResult['status']
+  readonly skipReason?: string
+  readonly errorCode?: string
+  readonly errorSummary?: string
+  readonly startedAt: number
+  readonly completedAt: number
+  readonly durationMs: number
+  readonly rounds: number
+  readonly toolCallsExecuted: number
+  readonly usage?: KernelModelUsage
+  readonly recalledMemories: readonly KernelRecalledMemoryTrace[]
+  readonly toolCalls: readonly KernelToolCallTrace[]
+  readonly pendingApprovalIds: readonly string[]
+  readonly activePersonaExtensions: readonly string[]
+  readonly suppressedPersonaExtensions: readonly string[]
+}
+
+export interface KernelTurnTraceStats {
+  readonly totalTurns: number
+  readonly byStatus: Readonly<Record<KernelTurnResult['status'], number>>
+  readonly avgDurationMs: number
+  readonly p50DurationMs: number
+  readonly p95DurationMs: number
+  readonly totalInputTokens: number
+  readonly totalCachedTokens: number
+  readonly cacheHitRatio: number
+  readonly topFailedTools: readonly { readonly name: string; readonly count: number }[]
+}
+
+export interface KernelTurnTraceStorePort {
+  record(trace: KernelTurnTrace): Promise<void>
+  listTraces(filter?: {
+    readonly agentId?: string
+    readonly scopeKey?: string
+    readonly platform?: string
+    readonly status?: KernelTurnResult['status']
+    readonly sinceMs?: number
+    readonly limit?: number
+  }): Promise<readonly KernelTurnTrace[]>
+  listRecentTurnFailures(sinceMs: number, options?: {
+    readonly agentId?: string
+    readonly limit?: number
+  }): Promise<readonly KernelTurnFailure[]>
+  summarizeStats(filter?: { readonly agentId?: string; readonly sinceMs?: number }): Promise<KernelTurnTraceStats>
+  waitForIdle?(): Promise<void>
+}
+
 export interface AgentKernel {
   streamTurn(input: KernelTurnInput): AsyncGenerator<KernelStreamEvent, KernelTurnResult, void>
   runTurn(input: KernelTurnInput, onEvent?: (event: KernelStreamEvent) => void): Promise<KernelTurnResult>
   approvePendingAction(
     commitmentId: string,
-    options: { readonly approvedBy: string; readonly now?: number; readonly leaseOwner?: string },
-  ): Promise<{ readonly status: 'executed' | 'not_found' | 'not_awaiting_approval' | 'unknown' | 'failed'; readonly output?: string }>
+    options: { readonly approvedBy: string; readonly now?: number; readonly leaseOwner?: string; readonly resumeTurn?: boolean },
+  ): Promise<{
+    readonly status: 'executed' | 'not_found' | 'not_awaiting_approval' | 'unknown' | 'failed'
+    readonly output?: string
+    readonly followUpReply?: string
+  }>
 }
 
 export interface AgentKernelDependencies {

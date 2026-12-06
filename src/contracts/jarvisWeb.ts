@@ -73,5 +73,7 @@ export interface JarvisWebServicePorts {
   readonly deviceGateway?: DeviceNodeGateway
   readonly eventBus?: JarvisEventBus
   readonly listSessionIds?: () => Promise<readonly string[]>
+  readonly allowsText?: (text: string) => boolean
+  readonly sanitizeText?: (text: string) => string
   readonly now?: () => number
 }

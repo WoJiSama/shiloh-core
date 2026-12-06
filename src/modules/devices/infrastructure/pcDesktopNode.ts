@@ -80,17 +80,22 @@ export interface PcDesktopNodeOptions extends Partial<DesktopAdapters> {
   readonly connectTransport: (handlers: TransportHandlers) => Promise<DeviceTransportConnection>
   readonly now?: () => number
   readonly onSessionTokenRotated?: (sessionToken: string) => void | Promise<void>
+  readonly onConnectionStateChanged?: (connected: boolean) => void | Promise<void>
   readonly autoReconnect?: { readonly enabled: boolean; readonly initialDelayMs?: number; readonly maxDelayMs?: number }
   readonly onUpdateCommand?: (frame: Frame<'update_command'>) => void | Promise<void>
   readonly onUpdateAvailable?: (frame: Frame<'update_available'>) => void | Promise<void>
   readonly onUiNotify?: (frame: Frame<'ui_notify'>) => void | Promise<void>
   readonly onTaskProgress?: (frame: Frame<'task_progress'>) => void | Promise<void>
   readonly onPresenceHint?: (frame: Frame<'presence_hint'>) => void | Promise<void>
+  readonly onClientReply?: (frame: Frame<'client_reply'>) => void | Promise<void>
+  readonly onCompanionState?: (frame: Frame<'companion_state'>) => void | Promise<void>
 }
 
 export interface PcDesktopNodeHandle extends PcDesktopNode {
   sendFrame(frame: DeviceGatewayFrame): Promise<boolean>
   sendClientPrompt(input: FramePayload<'client_prompt'>): Promise<boolean>
+  sendApprovalDecision(input: FramePayload<'approval_decision'>): Promise<boolean>
+  requestCompanionSync(requestId: string): Promise<boolean>
   submitCrossDeviceTask(input: FramePayload<'task_submit'>): Promise<boolean>
   reportUpdateStatus(status: FramePayload<'update_status'>): Promise<boolean>
 }
@@ -178,7 +183,7 @@ app.once('error', () => { process.exitCode = 1 })
 app.once('spawn', () => app.unref())
 `
 
-function createDesktopAdapters(platform: PcDesktopPlatform, now: () => number): DesktopAdapters {
+export function createPcDesktopAdapters(platform: PcDesktopPlatform, now: () => number = Date.now): DesktopAdapters {
   const windows = platform === 'windows_pc'
   return {
     readSystemInfo() {
@@ -445,7 +450,7 @@ export function createPcDesktopNode(options: PcDesktopNodeOptions): PcDesktopNod
   const capabilities = createCapabilities(maxFileBytes, allowScreenCapture)
   // A JSON escape can use six bytes for a single content byte.
   const maxJsonBytes = 6 * (Math.max(maxFileBytes, maxClipboardBytes) + maxPathBytes) + 1024
-  const defaults = createDesktopAdapters(platform, now)
+  const defaults = createPcDesktopAdapters(platform, now)
   const {
     readSystemInfo = defaults.readSystemInfo,
     readClipboard = defaults.readClipboard,
@@ -535,12 +540,14 @@ export function createPcDesktopNode(options: PcDesktopNodeOptions): PcDesktopNod
 
   function endAttempt(attempt: ConnectionAttempt, reason?: string, close = true): void {
     if (active !== attempt) return
+    const connected = attempt.authenticated && attempt.helloDelivered
     active = undefined
     clearTimeout(attempt.authTimeout)
     clearInterval(attempt.heartbeat)
-    if (!attempt.authenticated || !attempt.helloDelivered || revoked) attempt.resolve(false)
+    if (!connected || revoked) attempt.resolve(false)
     if (close && attempt.transport) void closeTransport(attempt.transport, reason)
     scheduleReconnect()
+    if (connected) void notify(options.onConnectionStateChanged, false)
   }
 
   function scheduleReconnect(): void {
@@ -563,6 +570,7 @@ export function createPcDesktopNode(options: PcDesktopNodeOptions): PcDesktopNod
     nextReconnectDelay = initialReconnectDelay
     if (attempt.tokenSaved) void attempt.tokenSaved.then(() => attempt.resolve(!revoked))
     else attempt.resolve(true)
+    void notify(options.onConnectionStateChanged, true)
   }
 
   async function send(attempt: ConnectionAttempt, frame: DeviceGatewayFrame): Promise<boolean> {
@@ -653,6 +661,12 @@ export function createPcDesktopNode(options: PcDesktopNodeOptions): PcDesktopNod
       case 'presence_hint':
         if (attempt.authenticated) void notify(options.onPresenceHint, frame)
         break
+      case 'client_reply':
+        if (attempt.authenticated) void notify(options.onClientReply, frame)
+        break
+      case 'companion_state':
+        if (attempt.authenticated) void notify(options.onCompanionState, frame)
+        break
     }
   }
 
@@ -704,6 +718,8 @@ export function createPcDesktopNode(options: PcDesktopNodeOptions): PcDesktopNod
     },
     sendFrame,
     sendClientPrompt: input => sendFrame({ ...input, type: 'client_prompt' }),
+    sendApprovalDecision: input => sendFrame({ ...input, type: 'approval_decision' }),
+    requestCompanionSync: requestId => sendFrame({ type: 'companion_sync', requestId }),
     submitCrossDeviceTask: input => sendFrame({ ...input, type: 'task_submit' }),
     reportUpdateStatus: status => sendFrame({ ...status, type: 'update_status' }),
     getStatus() {

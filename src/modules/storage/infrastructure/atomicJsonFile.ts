@@ -1,8 +1,13 @@
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { dirname, resolve, sep } from 'node:path'
 
 const pendingWrites = new Map<string, Promise<void>>()
+
+function isMissingFile(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')
+}
 
 export function createAtomicJsonFile<T>(path: string, decode: (value: unknown) => T, empty: () => T) {
   const filePath = resolve(path)
@@ -14,7 +19,18 @@ export function createAtomicJsonFile<T>(path: string, decode: (value: unknown) =
       try {
         contents = await readFile(filePath, 'utf8')
       } catch (error) {
-        if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return empty()
+        if (isMissingFile(error)) return empty()
+        throw error
+      }
+      return decode(JSON.parse(contents))
+    },
+
+    loadSync(): T {
+      let contents: string
+      try {
+        contents = readFileSync(filePath, 'utf8')
+      } catch (error) {
+        if (isMissingFile(error)) return empty()
         throw error
       }
       return decode(JSON.parse(contents))

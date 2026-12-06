@@ -106,6 +106,10 @@ test('working history preserves the first recall and paginates visible messages 
   assert.deepEqual(latest.map(row => row.seq), [4, 6])
   const older = await store.listRecentMessages(groupA, { now: 100, limit: 2, beforeSeq: 4 })
   assert.deepEqual(older.map(row => row.seq), [3])
+  const newer = await store.listRecentMessages(groupA, { now: 100, limit: 2, afterSeq: 1 })
+  assert.deepEqual(newer.map(row => row.seq), [3, 4])
+  const between = await store.listRecentMessages(groupA, { now: 100, limit: 1, afterSeq: 1, beforeSeq: 6 })
+  assert.deepEqual(between.map(row => row.seq), [4])
   const withRecalls = await store.listRecentMessages(groupA, { now: 100, includeRecalled: true })
   assert.deepEqual(withRecalls.map(row => [row.seq, row.recalledAt]), [[2, 120], [3, null], [4, null], [6, null]])
   assert.deepEqual((await store.listRecentMessages(groupA, { limit: 0 })).map(row => row.seq), [6])
@@ -215,7 +219,7 @@ test('file-backed WAL preserves working memory and dispatch state across reopen'
 
     const reopened = openUnifiedSqliteDatabase({ filename })
     try {
-      assert.equal(applyUnifiedSqliteMigrations(reopened, 1), 2)
+      assert.equal(applyUnifiedSqliteMigrations(reopened, 1), 3)
       assert.equal(reopened.prepare('PRAGMA journal_mode').get()?.journal_mode, 'wal')
       const working = createSqliteWorkingMemoryStore(reopened)
       const commitments = createSqliteCommitmentStore(reopened)
