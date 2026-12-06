@@ -358,7 +358,7 @@ if [[ -f "$current/node_modules/typescript/bin/tsc" && -f "$current/node_modules
   fi
 fi
 if (( ! reused_dependencies )); then
-  (cd "$hub_stage" && npm ci --include=dev --no-audit --no-fund </dev/null)
+  (cd "$hub_stage" && PUPPETEER_SKIP_DOWNLOAD=true PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true npm ci --include=dev --no-audit --no-fund </dev/null)
 fi
 if [[ -f "$hub_stage/scripts/start-sandboxed-chromium.mjs" ]]; then chmod 755 "$hub_stage/scripts/start-sandboxed-chromium.mjs"; fi
 ln -s -- "$hub/node_modules" "$coding_stage/node_modules"
