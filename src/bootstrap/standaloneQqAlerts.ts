@@ -65,6 +65,23 @@ const operationNames = new Map(Object.entries({
   provider_response_body: '读取模型响应体',
   provider_fallback: '切换模型后端',
   model_request: '请求模型',
+  kernel_turn: 'AgentKernel 对话回合',
+  kernel_model: 'AgentKernel 模型流',
+  mcp_settings_sync: '同步控制台 MCP 服务',
+  shiloh_discover_tools: '按需发现工具',
+  shiloh_web_search: '公开联网搜索',
+  jarvis_web_search: '公开联网搜索',
+  shiloh_manage_goal: '管理后台目标',
+  shiloh_list_goals: '查看后台目标',
+  jarvis_memory_remember: '写入长期记忆',
+  jarvis_memory_search: '检索长期记忆',
+  jarvis_commitment_schedule: '创建日程与提醒',
+  jarvis_reminder_create: '创建日程与提醒',
+  jarvis_device_list: '列出已配对设备',
+  jarvis_device_status: '查询设备状态',
+  jarvis_device_update: '更新设备节点',
+  jarvis_device_delegate: '委派跨设备任务',
+  jarvis_device_dispatch_task: '委派跨设备任务',
   simulation_reflection_model: '请求角色反思或认知整理模型',
   simulation_social_permission_model: '请求社交许可判定模型',
   simulation_main: '主对话模型',
@@ -668,6 +685,21 @@ const failureReasons = new Map(Object.entries({
   disk_full: '存储空间不足。',
   runtime_error: '运行过程中发生异常。',
   tool_budget_exhausted: '本轮工具调用已达到上限。',
+  tool_args_invalid: '模型传入的工具参数不是合法 JSON 对象，未执行。',
+  tool_unknown_name: '模型调用了当前会话未注册或未启用的工具，未执行。',
+  tool_permission_denied: '当前信任域或安全策略拒绝执行该工具。',
+  tool_timeout: '工具执行超过时限被中止。',
+  tool_returned_failed: '工具执行返回失败状态。',
+  tool_returned_unknown: '工具执行超时或结果未确认，请先核实再决定是否重试。',
+  tool_approval_failed: '创建或核验高风险工具审批记录失败。',
+  tool_round_limit: '单轮工具调用次数达到上限，已转为无工具总结回复。',
+  kernel_turn_failed: 'AgentKernel 回合执行失败，未能正常完成。',
+  kernel_model_failed: 'AgentKernel 请求聊天模型接口失败。',
+  mcp_settings_open_failed: '连接控制台配置的 MCP 服务失败。',
+  mcp_settings_probe_failed: '探测控制台配置的 MCP 服务状态失败。',
+  mcp_settings_sync_failed: '同步控制台 MCP 服务配置时发生异常。',
+  mcp_connection_lost: 'MCP 工具服务连接已断开。',
+  mcp_connection_failed: 'MCP 工具服务未能建立连接或刷新工具列表。',
 }))
 
 const httpReasons = new Map([
@@ -702,7 +734,7 @@ const exceptionReasons = new Map<Alert['errorKind'], string>([
 ])
 
 const warningCodes = new Set(['runtime_warning', 'provider_warning', 'daily_turn_limit', 'daily_cost_limit',
-  'forbidden_regex_invalid', 'style_summary_stale'])
+  'forbidden_regex_invalid', 'style_summary_stale', 'tool_args_invalid', 'tool_unknown_name', 'tool_permission_denied'])
 const genericCodes = new Set(['operation_exception', 'runtime_error', 'returned_failed', 'returned_unknown',
   'failure_reason_unavailable', 'result_unconfirmed', 'tool_threw', 'model_threw'])
 
@@ -850,7 +882,8 @@ export function describeAgentDiagnostic(event: DiagnosticDescriptionSource) {
   const details = event.details
   const code = event.code === 'redacted' ? undefined : event.code
   const operation = operationNames.get(event.operation) ?? (event.operation.startsWith('onebot.') ? '调用 QQ 接口' :
-    event.operation.startsWith('mcp.') ? '连接 MCP 工具服务' : stageNames[event.stage])
+    event.operation.startsWith('device__') ? '调用设备工具' :
+    /^mcp[._]/u.test(event.operation) ? '调用 MCP 工具' : stageNames[event.stage])
   const status = event.httpStatus
   const httpReason = status === undefined ? undefined : httpReasons.get(status) ??
     (status >= 500 ? '外部服务暂时不可用。' : undefined)

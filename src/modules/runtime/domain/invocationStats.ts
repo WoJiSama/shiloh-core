@@ -79,6 +79,8 @@ export interface KnownJobDefinition {
 const IGNORED_TOOL_OPERATIONS = new Set([
   'simulation_tool_observer',
   'text_tool_source',
+  'mcp_settings_sync',
+  'redacted',
   'unclassified',
 ])
 
@@ -87,6 +89,10 @@ const IGNORED_DIAGNOSTIC_CODES = new Set([
   'runtime_warning',
   'runtime_error',
   'finish_unused_reply_reference_removed',
+  'mcp_connection_lost',
+  'mcp_connection_failed',
+  'mcp_settings_open_failed',
+  'mcp_settings_probe_failed',
 ])
 
 export const KNOWN_JOB_DEFINITIONS: readonly KnownJobDefinition[] = Object.freeze([
@@ -253,17 +259,18 @@ export function classifyInvocationEvent(event: Pick<AgentDiagnosticEvent, 'stage
 
 export function defaultToolCategory(name: string): string {
   if (name.startsWith('sim')) return '仿真工具'
-  if (name.startsWith('mcp.')) return 'MCP 工具'
+  if (/^mcp[._]/u.test(name)) return 'MCP 工具'
+  if (name.startsWith('device__')) return '设备工具'
   if (name.startsWith('cap.')) return 'Core 能力'
   if (name.startsWith('moderation_') || name === 'group_moderation') return '群管动作'
-  if (Object.hasOwn(KNOWN_TOOL_LABELS, name)) return '内置工具'
+  if (name.startsWith('jarvis_') || name.startsWith('shiloh_') || Object.hasOwn(KNOWN_TOOL_LABELS, name)) return '内置工具'
   return '其他工具'
 }
 
 export function defaultInvocationLabel(kind: InvocationKind, name: string): string {
   if (kind === 'job') return KNOWN_JOB_MAP.get(name)?.label ?? name
   if (Object.hasOwn(KNOWN_TOOL_LABELS, name)) return KNOWN_TOOL_LABELS[name]!
-  if (name.startsWith('mcp.')) return `MCP · ${name.slice(4)}`
+  if (/^mcp[._]/u.test(name)) return `MCP · ${name.slice(4)}`
   if (name.startsWith('cap.')) return `能力 · ${name.slice(4)}`
   if (name.startsWith('moderation_')) return `群管 · ${name.slice(11)}`
   return name

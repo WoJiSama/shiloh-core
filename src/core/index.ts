@@ -127,7 +127,8 @@ export type {
 export type {
   AgentKernel, AgentKernelDependencies, KernelMessageAttachment, KernelModelMessage, KernelModelRequest,
   KernelModelUsage, KernelRecalledMemoryTrace, KernelStreamEvent, KernelToolCall, KernelToolCallTrace, KernelToolContext,
-  KernelToolDefinition, KernelToolExecutionResult, KernelTurnClassification, KernelTurnFailure, KernelTurnInput,
+  KernelToolDefinition, KernelToolExecutionCode, KernelToolExecutionResult, KernelToolExecutionTelemetry,
+  KernelTurnClassification, KernelTurnFailure, KernelTurnInput,
   KernelTurnIntent, KernelTurnMode, KernelTurnResult, KernelTurnTrace, KernelTurnTraceStats, KernelTurnTraceStorePort,
   ModelStreamChunk, ParticipationPreCheck, ParticipationPreCheckInput,
   ParticipationPreCheckResult, PendingApprovalSummary, StreamingModelCallOptions, StreamingModelProvider,

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type {
   AgentKernel,
   AgentKernelDependencies,
@@ -10,7 +11,9 @@ import type {
   KernelToolCallTrace,
   KernelToolContext,
   KernelToolDefinition,
+  KernelToolExecutionCode,
   KernelToolExecutionResult,
+  KernelToolExecutionTelemetry,
   KernelTurnClassification,
   KernelTurnFailure,
   KernelTurnInput,
@@ -73,8 +76,13 @@ export interface AgentKernelOptions extends AgentKernelDependencies {
   readonly minMemoryVectorSimilarity?: number
   readonly skipPhaticRecall?: boolean
   readonly onApprovalCreated?: (approval: Pick<CommitmentRecord, 'id' | 'agentId' | 'trustDomain' | 'createdAt'>) => void | Promise<void>
+  readonly onToolExecution?: (event: KernelToolExecutionTelemetry) => void
   readonly onTurnFailure?: (failure: KernelTurnFailure, scope: UnifiedScopeKey) => void
   readonly onTurnTrace?: (trace: KernelTurnTrace) => void | Promise<void>
+  readonly withExecutionScope?: <T>(
+    input: Pick<KernelTurnInput, 'platform' | 'scope' | 'accountId' | 'connectionId'>,
+    run: () => T,
+  ) => T
   readonly now?: () => number
 }
 
@@ -100,6 +108,9 @@ const staySilentTool: KernelToolDefinition = {
 const wrapUpPrompt = '工具调用轮次已达上限，请直接基于已获取的工具结果向用户总结答复，不要再尝试调用工具。'
 const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const usageFields = ['inputTokens', 'outputTokens', 'cachedTokens', 'totalTokens'] as const
+const toolStatusCodes = {
+  succeeded: 'completed', failed: 'tool_returned_failed', unknown: 'tool_returned_unknown',
+} as const satisfies Record<KernelToolExecutionResult['status'], KernelToolExecutionCode>
 const phaticUtterance = /^(?:ok(?:ay)?|kk?|yes|yep|thanks|thx|got it|lol|(?:ha){2,}|好(?:的|嘞)?|嗯+|收到|谢谢|谢啦|哈{2,}|了解|明白|行|是的|对|你好|嗨|哦+|啊+|呃+)$/u
 const contextualFollowUp = /^(?:继续(?:吧|说说?|讲讲?)?|然后呢|接下来呢|刚才那个(?:呢|问题|话题)?|展开(?:说说|讲讲|一下)?|为什么(?:呢|啊|会这样)?|怎么回事|那(?:个|件事)呢|continue|go on|elaborate|why|how so|and then|what next)$/u
 
@@ -127,7 +138,13 @@ function findPreviousRecallMessage(messages: readonly WorkingMessageRecord[], be
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  try { return String(error instanceof Error ? error.message : error) }
+  catch { return 'Operation failed' }
+}
+
+function isAbortError(error: unknown): boolean {
+  try { return error instanceof Error && error.name === 'AbortError' }
+  catch { return false }
 }
 
 function localDate(timestamp: number, offsetMinutes: number): Date | undefined {
@@ -182,11 +199,13 @@ function addUsage(total: KernelModelUsage | undefined, round: KernelModelUsage):
 function readApprovalPayload(record: CommitmentRecord) {
   if (record.kind !== 'deferred_action' || record.riskTier !== 'L2_CONFIRM_REQUIRED') return null
   try {
-    const { toolName, argumentsJson, turnId, callId, platform } = parseJsonObject(record.payloadJson)
+    const { toolName, argumentsJson, turnId, callId, platform, accountId, connectionId } = parseJsonObject(record.payloadJson)
     if (typeof toolName !== 'string' || typeof argumentsJson !== 'string' || typeof turnId !== 'string'
       || typeof callId !== 'string' || typeof platform !== 'string') return null
     if (record.idempotencyKey !== `kernel-l2:${turnId}:${callId}` || record.title !== toolName) return null
-    return { toolName, argumentsJson, turnId, platform }
+    return { toolName, argumentsJson, turnId, platform,
+      ...(typeof accountId === 'string' ? { accountId } : {}),
+      ...(typeof connectionId === 'string' ? { connectionId } : {}) }
   } catch {
     return null
   }
@@ -276,13 +295,18 @@ function prepareToolDiscovery(toolsByName: Map<string, KernelToolDefinition>, th
   }
 }
 
+interface ToolExecution {
+  readonly output: KernelToolExecutionResult
+  readonly timeoutError?: DOMException
+}
+
 async function executeToolWithTimeout(
   tool: KernelToolDefinition,
   args: Record<string, unknown>,
   context: KernelToolContext,
   riskTier: ActionRiskDecision['riskTier'],
   timeoutMs: number,
-): Promise<KernelToolExecutionResult> {
+): Promise<ToolExecution> {
   const deadline = new AbortController()
   const signal = context.signal ? AbortSignal.any([context.signal, deadline.signal]) : deadline.signal
   signal.throwIfAborted()
@@ -300,23 +324,23 @@ async function executeToolWithTimeout(
   const message = `Tool ${tool.name} timed out after ${timeoutMs}ms`
   const timeoutError = new DOMException(message, 'TimeoutError')
   let onAbort!: () => void
-  const interrupted = new Promise<KernelToolExecutionResult>((resolve, reject) => {
+  const interrupted = new Promise<ToolExecution>((resolve, reject) => {
     onAbort = () => {
       if (signal.reason !== timeoutError) {
         reject(signal.reason)
       } else if (riskTier === 'L0_READ' && tool.readOnly === true) {
-        resolve({ status: 'failed', content: message })
+        resolve({ output: { status: 'failed', content: message }, timeoutError })
       } else {
-        resolve({ status: 'unknown', content: `${message} (execution outcome is unknown)` })
+        resolve({ output: { status: 'unknown', content: `${message} (execution outcome is unknown)` }, timeoutError })
       }
     }
     signal.addEventListener('abort', onAbort, { once: true })
   })
   const timer = setTimeout(() => deadline.abort(timeoutError), timeoutMs)
   try {
-    return await Promise.race([interrupted, Promise.resolve().then(() => {
+    return await Promise.race([interrupted, Promise.resolve().then(async () => {
       signal.throwIfAborted()
-      return tool.execute(args, guardedContext)
+      return { output: await tool.execute(args, guardedContext) }
     })])
   } finally {
     clearTimeout(timer)
@@ -334,6 +358,12 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
   const maxToolOutputChars = options.maxToolOutputChars ?? 12_000
   const maxContextChars = options.maxContextChars ?? 80_000
   let approvalClaims = Promise.resolve()
+
+  function reportToolExecution(event: KernelToolExecutionTelemetry): void {
+    if (!options.onToolExecution) return
+    try { void Promise.resolve(options.onToolExecution(event)).catch(() => {}) }
+    catch { /* Observers cannot interrupt tool execution. */ }
+  }
 
   function screenText(text: string): string {
     return protectKernelText(text, allowsOutputText)
@@ -382,8 +412,25 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
   }
 
   async function* streamTurn(input: KernelTurnInput, readOnlyTools = false): AsyncGenerator<KernelStreamEvent, KernelTurnResult, void> {
+    const stream = executeTurn(input, readOnlyTools)
+    if (options.withExecutionScope) {
+      const { platform, scope, accountId, connectionId } = input
+      options.withExecutionScope({ platform, scope,
+        ...(accountId === undefined ? {} : { accountId }),
+        ...(connectionId === undefined ? {} : { connectionId }) }, () => {
+        // Consumers can resume an async generator from a different async context.
+        stream.next = AsyncLocalStorage.bind(stream.next.bind(stream))
+        stream.return = AsyncLocalStorage.bind(stream.return.bind(stream))
+        stream.throw = AsyncLocalStorage.bind(stream.throw.bind(stream))
+      })
+    }
+    return yield* stream
+  }
+
+  async function* executeTurn(input: KernelTurnInput, readOnlyTools: boolean): AsyncGenerator<KernelStreamEvent, KernelTurnResult, void> {
     const startedAt = now()
     const scope = assertValidUnifiedScopeKey(input.scope)
+    const toolTelemetry = { turnId: input.turnId, platform: input.platform, scope, phase: 'turn' } as const
     let classification: KernelTurnClassification | undefined
     let replyText = ''
     let rounds = 0
@@ -397,6 +444,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     let recalledMemories: readonly KernelRecalledMemoryTrace[] = []
     const tracedTools = new Map<KernelToolCall, KernelToolCallTrace | undefined>()
     let turnErrorCode: string | undefined
+    let turnError: unknown
     // A credential can span model chunks. Check the assembled text before emitting any of its deltas.
     const deferred = allowsOutputText ? { text: [] as string[], reasoning: [] as string[] } : undefined
 
@@ -421,8 +469,9 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       if (!options.onTurnFailure || (!turnErrorCode && !failedTools.size)) return
       try {
         if (!isCurrent()) return
-        options.onTurnFailure({ turnId: input.turnId, platform: input.platform, failedTools: [...failedTools], occurredAt: now(),
-          ...(turnErrorCode ? { errorCode: turnErrorCode } : {}) }, scope)
+        const occurredAt = now()
+        options.onTurnFailure({ turnId: input.turnId, platform: input.platform, failedTools: [...failedTools], occurredAt,
+          ...(turnErrorCode ? { errorCode: turnErrorCode, durationMs: Math.max(0, occurredAt - startedAt), error: turnError } : {}) }, scope)
       } catch {
         // Failure evidence is optional and cannot interrupt the turn.
       }
@@ -737,28 +786,49 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       }
 
       async function invokeTool(call: KernelToolCall, tool: KernelToolDefinition, decision: ActionRiskDecision) {
-        const finishTrace = startToolTrace(call, decision.riskTier)
-        await ensureCurrent()
-        let args: Record<string, unknown>
-        try {
-          args = parseJsonObject(call.argumentsJson)
-        } catch (error) {
-          finishTrace?.('failed', 'Invalid tool arguments')
-          return {
-            executed: false,
-            output: { status: 'failed', content: `Invalid arguments for ${tool.name}: ${errorMessage(error)}` },
-          } as const
+        const { riskTier } = decision
+        const startedAt = now()
+        const finishTrace = startToolTrace(call, riskTier)
+        function report(outcome: KernelToolExecutionTelemetry['outcome'], code: KernelToolExecutionCode, error?: unknown): void {
+          reportToolExecution({ ...toolTelemetry, toolName: tool.name, riskTier, outcome, code,
+            durationMs: Math.max(0, now() - startedAt), ...(error === undefined ? {} : { error }) })
         }
-        toolCallsExecuted++
-        let output: KernelToolExecutionResult
         try {
-          output = await executeToolWithTimeout(tool, args, toolContext, decision.riskTier, tool.timeoutMs ?? defaultToolTimeoutMs)
+          await ensureCurrent()
+          let args: Record<string, unknown>
+          try {
+            args = parseJsonObject(call.argumentsJson)
+          } catch (error) {
+            finishTrace?.('failed', 'Invalid tool arguments')
+            report('failed', 'tool_args_invalid', error)
+            return {
+              executed: false,
+              output: { status: 'failed', content: `Invalid arguments for ${tool.name}: ${errorMessage(error)}` },
+            } as const
+          }
+          toolCallsExecuted++
+          let output: KernelToolExecutionResult
+          let code: KernelToolExecutionCode
+          let toolError: unknown
+          try {
+            const execution = await executeToolWithTimeout(tool, args, toolContext, riskTier, tool.timeoutMs ?? defaultToolTimeoutMs)
+            output = execution.output
+            toolError = execution.timeoutError
+            code = execution.timeoutError ? 'tool_timeout' : toolStatusCodes[output.status]
+          } catch (error) {
+            if (!isCurrent() || isAbortError(error)) throw error
+            output = { status: 'failed', content: `Tool ${tool.name} failed: ${errorMessage(error)}` }
+            code = 'tool_threw'
+            toolError = error
+          }
+          finishTrace?.(output.status, output.status === 'succeeded' ? undefined : output.content)
+          await ensureCurrent()
+          report(output.status, code, toolError)
+          return { executed: true, output }
         } catch (error) {
-          output = { status: 'failed', content: `Tool ${tool.name} failed: ${errorMessage(error)}` }
+          if (!isCurrent() || isAbortError(error)) report('cancelled', 'tool_cancelled', error)
+          throw error
         }
-        finishTrace?.(output.status, output.status === 'succeeded' ? undefined : output.content)
-        await ensureCurrent()
-        return { executed: true, output }
       }
 
       function toolResult(call: KernelToolCall, output: KernelToolExecutionResult, executed = false): KernelStreamEvent {
@@ -831,11 +901,14 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         const silentCall = ambient && toolsByName.has(staySilentTool.name)
           ? toolCalls.find(call => call.name === staySilentTool.name) : undefined
         if (silentCall) {
+          const startedAt = now()
           const finishTrace = startToolTrace(silentCall, staySilentTool.riskTier)
           let args: Record<string, unknown> = {}
           try { args = parseJsonObject(silentCall.argumentsJson) } catch { /* The reason is optional. */ }
           const { content } = await staySilentTool.execute(args, toolContext)
           finishTrace?.('succeeded')
+          reportToolExecution({ ...toolTelemetry, toolName: staySilentTool.name, riskTier: staySilentTool.riskTier,
+            outcome: 'succeeded', code: 'completed', durationMs: Math.max(0, now() - startedAt) })
           return yield* skipTurn(content)
         }
         if (pendingAmbientText) {
@@ -892,38 +965,52 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
 
           if (!tool) {
             output = { status: 'failed', content: `Unknown tool: ${call.name}` }
+            reportToolExecution({ ...toolTelemetry, toolName: call.name, riskTier: 'L2_CONFIRM_REQUIRED',
+              outcome: 'failed', code: 'tool_unknown_name', durationMs: 0 })
           } else if (!allowed) {
             output = { status: 'failed', content: `Permission denied for ${tool.name}: ${decision?.reason || 'Tool is unavailable'}` }
+            reportToolExecution({ ...toolTelemetry, toolName: tool.name, riskTier: decision?.riskTier ?? tool.riskTier,
+              outcome: 'failed', code: 'tool_permission_denied', durationMs: 0 })
           } else {
             const timestamp = now()
-            const payloadJson = JSON.stringify({
+            const payload = {
               toolName: tool.name, argumentsJson: call.argumentsJson, turnId: input.turnId, callId: call.id, platform: input.platform,
-            })
-            assertCurrent()
-            const { record, created } = await storage.commitments.create({
-              agentId: scope.agentId,
-              trustDomain: scope.trustDomain,
-              target: scope,
-              createdBy: input.senderId,
-              kind: 'deferred_action',
-              riskTier: 'L2_CONFIRM_REQUIRED',
-              title: tool.name,
-              payloadJson,
-              idempotencyKey: `kernel-l2:${input.turnId}:${call.id}`,
-              scheduleAt: timestamp,
-              now: timestamp,
-            }).catch((error: unknown) => {
-              finishTrace?.('failed', 'Could not create the approval')
-              throw error
-            })
-            if (created && record.status === 'awaiting_approval' && options.onApprovalCreated) {
-              const { id, agentId, trustDomain, createdAt } = record
-              void Promise.resolve().then(() => options.onApprovalCreated?.({ id, agentId, trustDomain, createdAt }))
-                .catch(() => { /* Observer failures leave the stored approval available. */ })
             }
-            await ensureCurrent()
-            assertCurrent()
-            if (record.targetScopeKey !== serializeUnifiedScopeKey(scope) || record.createdBy !== input.senderId || record.payloadJson !== payloadJson) {
+            const payloadJson = JSON.stringify({ ...payload, accountId: input.accountId, connectionId: input.connectionId })
+            let record: CommitmentRecord
+            try {
+              assertCurrent()
+              const approval = await storage.commitments.create({
+                agentId: scope.agentId,
+                trustDomain: scope.trustDomain,
+                target: scope,
+                createdBy: input.senderId,
+                kind: 'deferred_action',
+                riskTier: 'L2_CONFIRM_REQUIRED',
+                title: tool.name,
+                payloadJson,
+                idempotencyKey: `kernel-l2:${input.turnId}:${call.id}`,
+                scheduleAt: timestamp,
+                now: timestamp,
+              })
+              record = approval.record
+              if (approval.created && record.status === 'awaiting_approval' && options.onApprovalCreated) {
+                const { id, agentId, trustDomain, createdAt } = record
+                void Promise.resolve().then(() => options.onApprovalCreated?.({ id, agentId, trustDomain, createdAt }))
+                  .catch(() => { /* Observer failures leave the stored approval available. */ })
+              }
+              await ensureCurrent()
+              assertCurrent()
+            } catch (error) {
+              const cancelled = !isCurrent() || isAbortError(error)
+              finishTrace?.('failed', 'Could not create the approval')
+              reportToolExecution({ ...toolTelemetry, toolName: tool.name, riskTier: 'L2_CONFIRM_REQUIRED',
+                outcome: cancelled ? 'cancelled' : 'failed', code: cancelled ? 'tool_cancelled' : 'tool_approval_failed',
+                durationMs: Math.max(0, now() - timestamp), error })
+              throw error
+            }
+            const matchesPayload = record.payloadJson === payloadJson || record.payloadJson === JSON.stringify(payload)
+            if (record.targetScopeKey !== serializeUnifiedScopeKey(scope) || record.createdBy !== input.senderId || !matchesPayload) {
               output = { status: 'failed', content: `Approval unavailable for ${tool.name}: conflicting call ID` }
             } else if (record.status !== 'awaiting_approval') {
               output = { status: 'failed', content: `Approval for ${tool.name} already has status ${record.status}` }
@@ -938,6 +1025,8 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
               }
               continue
             }
+            reportToolExecution({ ...toolTelemetry, toolName: tool.name, riskTier: 'L2_CONFIRM_REQUIRED',
+              outcome: 'failed', code: 'tool_approval_failed', durationMs: Math.max(0, now() - timestamp) })
           }
 
           finishTrace?.(output.status, output.content)
@@ -967,13 +1056,14 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         result = makeResult(pendingApprovals.size ? 'awaiting_approval' : 'completed', undefined, finalReply)
       }
     } catch (error) {
+      turnError = error
       const message = screenText(errorMessage(error))
-      let aborted = !isCurrent() || (error instanceof Error && error.name === 'AbortError')
+      let aborted = !isCurrent() || isAbortError(error)
       if (!aborted && toolBreadcrumbs.length) {
         try {
           await saveToolBreadcrumbs()
         } catch (saveError) {
-          aborted = saveError instanceof Error && saveError.name === 'AbortError'
+          aborted = isAbortError(saveError)
         }
         aborted ||= !isCurrent()
       }
@@ -1003,14 +1093,43 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
   }
 
   const approvePendingAction: AgentKernel['approvePendingAction'] = async (commitmentId, approval) => {
-    const store = storage.commitments
-    const record = await store.get(commitmentId)
+    const record = await storage.commitments.get(commitmentId)
     if (!record) return { status: 'not_found' }
     if (record.status !== 'awaiting_approval') return { status: 'not_awaiting_approval' }
 
     const payload = readApprovalPayload(record)
     if (!payload) return { status: 'failed', output: 'Invalid kernel approval payload' }
     if (!approval.approvedBy.trim()) return { status: 'failed', output: 'An approving identity is required' }
+
+    const { platform, accountId, connectionId } = payload
+    const run = () => executeApproval(record, payload, approval)
+    return options.withExecutionScope ? options.withExecutionScope({ platform, scope: record.target,
+      ...(accountId === undefined ? {} : { accountId }),
+      ...(connectionId === undefined ? {} : { connectionId }) }, run) : run()
+  }
+
+  async function executeApproval(
+    record: CommitmentRecord,
+    payload: NonNullable<ReturnType<typeof readApprovalPayload>>,
+    approval: Parameters<AgentKernel['approvePendingAction']>[1],
+  ) {
+    const store = storage.commitments
+    const commitmentId = record.id
+    const startedAt = now()
+    let riskTier: KernelToolExecutionTelemetry['riskTier'] = 'L2_CONFIRM_REQUIRED'
+    let reported = false
+    function report(outcome: KernelToolExecutionTelemetry['outcome'], code: KernelToolExecutionCode, error?: unknown): void {
+      if (reported) return
+      reported = true
+      reportToolExecution({ turnId: payload.turnId, platform: payload.platform, scope: record.target, phase: 'approval',
+        toolName: payload.toolName, riskTier, outcome, code, durationMs: Math.max(0, now() - startedAt),
+        ...(error === undefined ? {} : { error }) })
+    }
+    function reportApprovalError(error: unknown): never {
+      if (isAbortError(error)) report('cancelled', 'tool_cancelled', error)
+      else report('failed', 'tool_approval_failed', error)
+      throw error
+    }
 
     const clock = () => approval.now ?? now()
     const leaseOwner = approval.leaseOwner ?? `kernel-approval:${crypto.randomUUID()}`
@@ -1020,20 +1139,26 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       const approved = await store.approve(commitmentId, timestamp)
       if (!approved) return { status: 'not_awaiting_approval' } as const
       const action = await claimApprovedAction(store, approved, leaseOwner, timestamp)
-      return action ? { status: 'claimed', action } as const : { status: 'failed', output: 'Could not claim the approved action' } as const
+      if (action) return { status: 'claimed', action } as const
+      report('failed', 'tool_approval_failed')
+      return { status: 'failed', output: 'Could not claim the approved action' } as const
     })
     approvalClaims = claim.then(() => {}, () => {})
-    const claimed = await claim
+    const claimed = await claim.catch(reportApprovalError)
     if (claimed.status !== 'claimed') return claimed
 
     const { action } = claimed
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify({
       commitmentId, version: action.version, targetScopeKey: action.targetScopeKey,
       approvedBy: approval.approvedBy, leaseOwner, payloadJson: action.payloadJson,
-    })))
+    }))).catch(reportApprovalError)
     const proof = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
     const execution = await store.beginExecution({ id: commitmentId, leaseOwner, preDispatchProofSha256: proof, now: clock() })
-    if (!execution) return { status: 'failed', output: 'Could not begin execution of the approved action' }
+      .catch(reportApprovalError)
+    if (!execution) {
+      report('cancelled', 'tool_cancelled')
+      return { status: 'failed', output: 'Could not begin execution of the approved action' } as const
+    }
 
     const scope = execution.target
     async function markUnknown(reason: string) {
@@ -1051,15 +1176,23 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     const executeApprovedTool = async () => {
       const classification = classifyKernelTurn({ scope, directlyAddressed: true, text: '', forcedIntent: 'explicit_task' })
       const tool = resolveTools(payload.platform, scope, classification).get(payload.toolName)
-      if (!tool) return await fail(`Unknown tool: ${payload.toolName}`)
+      if (!tool) {
+        report('failed', 'tool_unknown_name')
+        return await fail(`Unknown tool: ${payload.toolName}`)
+      }
 
       const decision = evaluateRisk(scope, tool)
-      if (!decision.allowed) return await fail(`Permission denied for ${tool.name}: ${decision.reason}`)
+      riskTier = decision.riskTier
+      if (!decision.allowed) {
+        report('failed', 'tool_permission_denied')
+        return await fail(`Permission denied for ${tool.name}: ${decision.reason}`)
+      }
 
       let args: Record<string, unknown>
       try {
         args = parseJsonObject(payload.argumentsJson)
       } catch (error) {
+        report('failed', 'tool_args_invalid', error)
         return await fail(`Invalid arguments for ${tool.name}: ${errorMessage(error)}`)
       }
 
@@ -1068,7 +1201,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       async function ensureCurrent(): Promise<void> {
         const latest = await store.get(commitmentId)
         hasLease = latest?.status === 'executing' && latest.leaseOwner === leaseOwner && latest.preDispatchProofSha256 === proof
-        if (!isCurrent()) throw new Error('Approved action lost its execution lease')
+        if (!isCurrent()) throw new DOMException('Approved action lost its execution lease', 'AbortError')
       }
       const context: KernelToolContext = {
         turnId: payload.turnId,
@@ -1084,20 +1217,40 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       }
 
       await ensureCurrent()
-      if (!isCurrent()) return await markUnknown('Approved action lost its execution lease')
-      const output = await executeToolWithTimeout(tool, args, context, decision.riskTier, tool.timeoutMs ?? defaultToolTimeoutMs)
-      if (output.status === 'failed') return await fail(output.content)
-      if (output.status === 'unknown') return await markUnknown(output.content)
+      if (!isCurrent()) {
+        report('cancelled', 'tool_cancelled')
+        return await markUnknown('Approved action lost its execution lease')
+      }
+      let toolExecution: ToolExecution
+      try {
+        toolExecution = await executeToolWithTimeout(tool, args, context, riskTier, tool.timeoutMs ?? defaultToolTimeoutMs)
+      } catch (error) {
+        report('unknown', !isCurrent() || isAbortError(error) ? 'tool_returned_unknown' : 'tool_threw', error)
+        return await markUnknown(errorMessage(error))
+      }
+      const { output, timeoutError } = toolExecution
+      if (output.status !== 'succeeded') {
+        report(output.status, timeoutError ? 'tool_timeout' : toolStatusCodes[output.status], timeoutError)
+        return output.status === 'failed' ? await fail(output.content) : await markUnknown(output.content)
+      }
 
       const content = screenText(output.content)
       const settled = await store.complete({
         id: commitmentId, leaseOwner, resultJson: JSON.stringify({ status: output.status, content }), now: clock(),
       })
-      if (!settled) return await markUnknown('Could not settle the approved action')
+      if (!settled) {
+        report('unknown', 'tool_returned_unknown')
+        return await markUnknown('Could not settle the approved action')
+      }
+      report('succeeded', 'completed')
       return { status: 'executed', output: content, settled: true } as const
     }
 
-    const { status, output, settled } = await executeApprovedTool().catch(error => markUnknown(errorMessage(error)))
+    const { status, output, settled } = await executeApprovedTool().catch((error: unknown) => {
+      if (isAbortError(error)) report('cancelled', 'tool_cancelled', error)
+      else report('unknown', 'tool_approval_failed', error)
+      return markUnknown(errorMessage(error))
+    })
     const receipt = { status, output }
     if (!settled) return receipt
 
@@ -1118,6 +1271,8 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         turnId: `${payload.turnId}:approval:${commitmentId}`,
         platform: payload.platform,
         scope,
+        ...(payload.accountId === undefined ? {} : { accountId: payload.accountId }),
+        ...(payload.connectionId === undefined ? {} : { connectionId: payload.connectionId }),
         senderId: scope.agentId,
         senderName: 'system',
         directlyAddressed: true,

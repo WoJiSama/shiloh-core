@@ -5,6 +5,7 @@ import { parseAgentDiagnosticDetails } from './agentOperationJournal.js'
 const cooldownMs = 60_000
 const maximumGroups = 256
 const overflowKey = 'overflow'
+const quietPreflightCodes = new Set(['tool_args_invalid', 'tool_unknown_name', 'tool_permission_denied'])
 
 interface Alert {
   stage: AgentDiagnosticEvent['stage']
@@ -26,7 +27,7 @@ interface Alert {
 
 interface Group {
   nextAt: number
-  /** A notice that only awaits confirmation. It joins a message that is being sent anyway. */
+  /** A notice that can join an alert that is already due. */
   quiet?: boolean
   pending?: Alert
 }
@@ -44,7 +45,7 @@ export interface AlertBatch {
 
 type AlertDelivery = { state: 'confirmed' | 'unknown' } | { state: 'failed'; code: string }
 
-// QQ notices that only await confirmation stand alone after this delay.
+// Quiet QQ notices stand alone after this delay.
 const quietDelayMs = 30 * 60_000
 
 /** Best-effort live notifications. The local operation journal remains the record of individual events. */
@@ -140,8 +141,9 @@ export function createAgentFailureAlerts(options: {
     const initial = event.details
     if (options.channel === 'qq' && initial?.result === 'retry_scheduled' && initial.attempt !== undefined &&
         initial.maxAttempts !== undefined && initial.attempt < initial.maxAttempts) return
-    const quiet = options.channel === 'qq' && (event.outcome === 'unknown' || initial?.result === 'fallback_used')
     const operation = label(event.operation), rawCode = event.code ?? event.delivery?.code
+    const quiet = options.channel === 'qq' && (event.outcome === 'unknown' || initial?.result === 'fallback_used' ||
+      rawCode !== undefined && quietPreflightCodes.has(rawCode))
     const code = rawCode === undefined ? undefined : label(rawCode)
     const traceId = label(event.traceId)
     let details: AgentDiagnosticEvent['details']

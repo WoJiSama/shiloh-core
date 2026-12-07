@@ -1569,6 +1569,18 @@ return 1`
         agentId: jarvisAgentId,
         ownerUserId: jarvisOwnerId,
         allowsText: allowsSecretText,
+        diagnostics,
+        resolveDiagnosticScope(platform, scope, source) {
+          if (platform !== 'qq') return { kind: 'host' }
+          const kind = scope.scopeKind === 'owner' ? 'private' : scope.scopeKind
+          if (kind !== 'group' && kind !== 'private') return { kind: 'host' }
+          const id = scope.scopeKind === 'owner' ? jarvisOwnerId : scope.scopeId
+          const matches = config.loadedBindings.filter(({ target, connectionId }) => target.account.platform === 'qq' &&
+            target.kind === kind && target.id === id && (source?.accountId === undefined || target.account.id === source.accountId) &&
+            (source?.connectionId === undefined || connectionId === source.connectionId))
+          const binding = matches.length === 1 ? config.resolvePersona(matches[0]!.target)?.binding : undefined
+          return binding ? { kind: 'conversation', binding } : { kind: 'host' }
+        },
         personaCatalog: {
           listPersonas: () => config.listPersonas(),
           resolvePersonaById: id => {
@@ -1606,6 +1618,7 @@ return 1`
           return emb ? { apiUrl: emb.baseUrl, apiKey: emb.apiKey, model: emb.name } : null
         },
         fetch: (url, init) => providerFetch(url, { ...init, redirect: 'error' }),
+        fetchDirect: (url, init) => fetch(url, { ...init, redirect: 'error' }),
         ...(qqAlertAdapter?.sendOwnerAlert ? {
           sendQqOwnerText: async (text, signal) => {
             if (!qqAlertAdapter?.sendOwnerAlert || !allowsSecretText(text)) return false

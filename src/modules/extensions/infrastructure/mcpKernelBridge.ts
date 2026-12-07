@@ -6,13 +6,19 @@ import type { JarvisMcpServerSetting, McpKernelBridgePort, McpKernelServerStatus
 import type { UnifiedScopeKey } from '../../../contracts/unifiedStorage.js'
 import { serializeUnifiedScopeKey } from '../../storage/domain/unifiedStorageDomain.js'
 import { MCPClientManager } from '../../tools/infrastructure/MCPClient.js'
-import { openAgentMcpTools, type AgentMcpServerConfig, type AgentMcpTools } from '../../tools/infrastructure/agentMcpTools.js'
+import { openAgentMcpTools, type AgentMcpServerConfig, type AgentMcpTools, type AgentMcpToolsOptions } from '../../tools/infrastructure/agentMcpTools.js'
 
 export interface McpKernelBridgeOptions {
   readonly hostMcp?: AgentMcpTools
   readonly env?: Readonly<Record<string, string | undefined>>
   readonly fetchImpl?: typeof fetch
   readonly openMcpTools?: typeof openAgentMcpTools
+  readonly onServerFailure?: (event: {
+    readonly name: string
+    readonly code: 'mcp_settings_open_failed' | 'mcp_settings_probe_failed'
+    readonly error?: unknown
+  }) => void
+  readonly onConnectionFailure?: AgentMcpToolsOptions['onConnectionFailure']
   readonly now?: () => number
 }
 
@@ -129,6 +135,12 @@ export function createMcpKernelBridge(options: McpKernelBridgeOptions): McpKerne
   let pendingSync = Promise.resolve()
   let closing: Promise<void> | undefined
 
+  function reportServerFailure(server: SettingsServer, code: 'mcp_settings_open_failed' | 'mcp_settings_probe_failed', error?: unknown): void {
+    if (lifetime.signal.aborted || settings.get(server.name) !== server) return
+    try { options.onServerFailure?.({ name: server.name, code, ...(error === undefined ? {} : { error }) }) }
+    catch { /* Observers cannot change MCP server state. */ }
+  }
+
   function listServers(): McpKernelServerStatus[] {
     const host = [...(hostMcp?.status() ?? [])].sort((a, b) => a.name.localeCompare(b.name))
     const configured = [...settings.values()].sort((a, b) => a.name.localeCompare(b.name))
@@ -181,23 +193,26 @@ export function createMcpKernelBridge(options: McpKernelBridgeOptions): McpKerne
       const handle = host ? hostMcp : managed?.handle
       if (handle) {
         let failed = false
+        let probeFailure: unknown
         try {
           await handle.reload()
           const state = handle.status().find(server => server.name === name)?.state
           failed = state === undefined || state === 'unavailable' || state === 'retrying'
-        } catch {
+        } catch (error) {
           failed = true
+          probeFailure = error
         }
         const probe = { lastProbedAt: now(), ...(failed ? { errorMessage: probeError } : {}) }
         if (host) hostProbes.set(name, probe)
         else if (managed && settings.get(name) === managed) managed.probe = probe
         signal?.throwIfAborted()
+        if (managed && failed) reportServerFailure(managed, 'mcp_settings_probe_failed', probeFailure)
       }
       return listServers().find(server => server.name === name) ?? null
     },
 
-    syncSettingsServers(servers) {
-      if (lifetime.signal.aborted) return Promise.resolve()
+    async syncSettingsServers(servers) {
+      if (lifetime.signal.aborted) return
       const next = new Map(servers.map(setting => [setting.name, settingsServer(setting, env)]))
       const sync = pendingSync.then(async () => {
         if (lifetime.signal.aborted) return
@@ -215,9 +230,16 @@ export function createMcpKernelBridge(options: McpKernelBridgeOptions): McpKerne
           delete server.openError
           try {
             server.handle = await openMcpTools({ servers: { [server.name]: server.config },
-              secrets: server.secrets, signal: lifetime.signal, ...(fetchImpl === undefined ? {} : { fetchImpl }) })
-          } catch {
+              secrets: server.secrets, signal: lifetime.signal, ...(fetchImpl === undefined ? {} : { fetchImpl }),
+              onConnectionFailure(name, code) {
+                // The open rejection reports failures during the initial connection.
+                if (!server.handle || lifetime.signal.aborted || settings.get(server.name) !== server) return
+                try { options.onConnectionFailure?.(name, code) }
+                catch { /* Observers cannot change MCP server state. */ }
+              } })
+          } catch (error) {
             server.openError = 'Could not open MCP server'
+            reportServerFailure(server, 'mcp_settings_open_failed', error)
           }
         }))
       })

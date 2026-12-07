@@ -1,8 +1,12 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { types } from 'node:util'
 import type { AgentConsoleService } from '../contracts/agentConsole.js'
-import type { AgentKernel, KernelTurnTraceStorePort, StreamingModelProvider } from '../contracts/agentKernel.js'
+import type { AgentDiagnosticDetails, AgentDiagnosticScope } from '../contracts/agentDiagnostics.js'
+import type { AgentKernel, KernelTurnInput, KernelTurnTraceStorePort, StreamingModelProvider } from '../contracts/agentKernel.js'
 import type { ButlerGoalTrackerPort, ButlerReflectionServicePort, QqGroupGovernanceEnginePort } from '../contracts/butlerAutonomy.js'
 import type {
   ButlerBriefingServicePort,
@@ -17,7 +21,7 @@ import type { JarvisEventBus } from '../contracts/eventBus.js'
 import type { JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore } from '../contracts/jarvisSettings.js'
 import type { MobilePushProvider } from '../contracts/mobileCompanion.js'
 import type { QqKernelRouterPort } from '../contracts/qqKernelChannel.js'
-import type { UnifiedStoragePort } from '../contracts/unifiedStorage.js'
+import type { UnifiedScopeKey, UnifiedStoragePort } from '../contracts/unifiedStorage.js'
 import type { StreamingAsrProvider, StreamingTtsProvider, VoiceSessionController } from '../contracts/voiceSession.js'
 import {
   DEFAULT_QQ_KERNEL_SETTINGS,
@@ -52,12 +56,14 @@ import { resolvePersonaName as personaDisplayName, type PersonaText } from '../m
 import { sanitizeFinalReplyText } from '../modules/conversation/domain/replySanitizer.js'
 import { createWsDeviceServer, type WsDeviceServer } from '../modules/devices/infrastructure/wsDeviceServer.js'
 import { createMcpKernelBridge } from '../modules/extensions/infrastructure/mcpKernelBridge.js'
+import { screenKernelTraceIdentifier } from '../modules/kernel/domain/kernelOutput.js'
 import { createButlerGoalTracker } from '../modules/kernel/infrastructure/butlerGoalTracker.js'
 import { createButlerReflectionService } from '../modules/memory/infrastructure/butlerReflectionService.js'
 import { createUnifiedEmbeddingAdapter, type UnifiedEmbeddingConfig } from '../modules/memory/infrastructure/unifiedEmbeddingAdapter.js'
 import { createAgentSecretTextCheck } from '../modules/messaging/infrastructure/agentSecretText.js'
 import { resolveChatCompletionUrl } from '../modules/models/domain/chatCompletionUrl.js'
 import { createQqGroupGovernanceEngine } from '../modules/qqChannel/infrastructure/qqGroupGovernanceEngine.js'
+import type { AgentDiagnosticInput, AgentDiagnostics } from '../modules/runtime/infrastructure/agentDiagnostics.js'
 import {
   createFileJarvisSettingsStore,
   DEFAULT_BUTLER_BRIEFING_SETTINGS,
@@ -102,11 +108,16 @@ export interface StandaloneJarvisRuntimeOptions {
   readonly hostMcp?: AgentMcpTools
   readonly openMcpTools?: typeof openAgentMcpTools
   readonly fetch: typeof fetch
+  /** Model and MCP requests have their own diagnostics. */
+  readonly fetchDirect?: typeof fetch
   readonly env?: Readonly<Record<string, string | undefined>>
   readonly sendQqOwnerText?: (text: string, signal?: AbortSignal) => Promise<boolean | void>
   readonly webSearch?: (query: string, signal: AbortSignal) => Promise<string>
   readonly readWebPage?: (url: string, signal?: AbortSignal) => Promise<string>
   readonly allowsText?: (text: string) => boolean
+  readonly diagnostics?: Pick<AgentDiagnostics, 'emit' | 'emitFailure' | 'withScope'>
+  readonly resolveDiagnosticScope?: (platform: string, scope: UnifiedScopeKey,
+    source?: Pick<KernelTurnInput, 'accountId' | 'connectionId'>) => AgentDiagnosticScope | undefined
   readonly extensionRegistry?: CapabilityExtensionRegistry
   readonly wsDevicePath?: string
   readonly nodeReleaseDir?: string
@@ -154,10 +165,22 @@ function deriveOpenAiBaseUrl(apiUrl: string): string {
   return `${trimmed}/v1`
 }
 
+function sanitizeDiagnosticOperation(name: string, prefix = ''): string {
+  const identifier = /^[A-Za-z0-9_.-]+$/u.test(name) ? name : 'redacted'
+  const token = `${prefix}${identifier}`.replace(/[^A-Za-z0-9_.-]+/gu, '_')
+  const operation = /^[A-Za-z]/u.test(token) ? token : `tool_${token}`
+  if (operation.length <= 80) return operation
+  // Long names can share a device prefix or differ only at the end.
+  const suffix = createHash('sha256').update(operation).digest('hex').slice(0, 12)
+  return `${operation.slice(0, 67)}_${suffix}`
+}
+
 export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOptions): StandaloneJarvisRuntime {
   const now = options.now ?? Date.now
   const env = options.env ?? process.env
-  const { agentId, ownerUserId } = options
+  const { agentId, ownerUserId, diagnostics } = options
+  const fetchDirect = options.fetchDirect ?? options.fetch
+  const reportedModelErrors = new AsyncLocalStorage<Set<unknown>>()
   let closed = false
   const dbDir = path.resolve(options.dataDir)
   mkdirSync(dbDir, { recursive: true })
@@ -187,6 +210,20 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     const secrets = [options.resolveChatBackend().apiKey, options.resolveEmbeddingBackend?.()?.apiKey,
       ...secretEnvNames.map(name => name ? env[name] : undefined)].filter((value): value is string => Boolean(value))
     return createAgentSecretTextCheck(secrets)(text)
+  }
+
+  function diagnosticOperation(name: string, prefix?: string): string {
+    const screened = screenKernelTraceIdentifier(name, allowsText) === name ? name : 'redacted'
+    return sanitizeDiagnosticOperation(screened, prefix)
+  }
+
+  function reportDiagnostic(input: AgentDiagnosticInput, failure = false): boolean {
+    if (!diagnostics) return false
+    try {
+      if (failure) diagnostics.emitFailure(input)
+      else diagnostics.emit(input)
+      return true
+    } catch { return false }
   }
 
   const settingsStore = createFileJarvisSettingsStore({ filePath: path.join(dbDir, 'jarvis-settings.json'), now, allowsText })
@@ -228,11 +265,20 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     resolveConfig: () => options.resolveEmbeddingBackend?.() ?? null,
     fetch: options.fetch,
   })
+  function reportMcpFailure(name: string, code: string, error?: unknown): void {
+    reportDiagnostic({ stage: 'tool', operation: diagnosticOperation(name, 'mcp.'), outcome: 'failed', code,
+      ...(error === undefined ? {} : { error }) })
+  }
+
   const mcpBridge = createMcpKernelBridge({
     ...(options.hostMcp ? { hostMcp: options.hostMcp } : {}),
     env,
-    fetchImpl: options.fetch,
+    fetchImpl: fetchDirect,
     ...(options.openMcpTools ? { openMcpTools: options.openMcpTools } : {}),
+    ...(diagnostics ? {
+      onServerFailure: ({ name, code, error }) => reportMcpFailure(name, code, error),
+      onConnectionFailure: reportMcpFailure,
+    } : {}),
     now,
   })
 
@@ -243,8 +289,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     currentSettings = snapshot
     groupGovernanceEngine.refreshSettings()
     pushRouter = buildPushRouter(snapshot)
-    void mcpBridge.syncSettingsServers(snapshot.mcpServers ?? []).catch(() => {
-      /* Keep other settings live even if an MCP server endpoint is unreachable. */
+    void mcpBridge.syncSettingsServers(snapshot.mcpServers ?? []).catch((error: unknown) => {
+      reportDiagnostic({ stage: 'tool', operation: 'mcp_settings_sync', outcome: 'failed', code: 'mcp_settings_sync_failed', error })
     })
   }
 
@@ -298,22 +344,40 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
 
   const modelProvider: StreamingModelProvider = {
     async *streamCompletion(request, callOptions) {
-      const backend = options.resolveChatBackend()
-      const apiUrl = backend.apiUrl?.trim()
-      const model = backend.model?.trim() || request.model
-      if (!apiUrl || !model) {
-        yield { type: 'text_delta', delta: '当前尚未配置可用的聊天模型接口（Chat API URL / Model），请先在控制台「模型与接口」中完成配置。' }
-        yield { type: 'done', finishReason: 'stop' }
-        return
+      const startedAt = now()
+      try {
+        const backend = options.resolveChatBackend()
+        const apiUrl = backend.apiUrl?.trim()
+        const model = backend.model?.trim() || request.model
+        if (!apiUrl || !model) {
+          yield { type: 'text_delta', delta: '当前尚未配置可用的聊天模型接口（Chat API URL / Model），请先在控制台「模型与接口」中完成配置。' }
+          yield { type: 'done', finishReason: 'stop' }
+          return
+        }
+        const endpointUrl = resolveChatCompletionUrl(apiUrl)
+        const provider = createOpenAiStreamingProvider({
+          endpointUrl,
+          ...(backend.apiKey ? { apiKey: backend.apiKey } : {}),
+          fetch: fetchDirect,
+          timeoutMs: 120_000,
+        })
+        yield* provider.streamCompletion({ ...request, model }, callOptions)
+      } catch (error) {
+        try {
+          if (diagnostics && !callOptions?.signal?.aborted && callOptions?.isCurrent?.() !== false &&
+              !(error instanceof Error && error.name === 'AbortError')) {
+            const status: unknown = error && typeof error === 'object' && !types.isProxy(error)
+              ? Object.getOwnPropertyDescriptor(error, 'httpStatus')?.value : undefined
+            const httpStatus = typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599 ? status : undefined
+            if (reportDiagnostic({ stage: 'model', operation: 'kernel_model', outcome: 'failed',
+              code: httpStatus === undefined ? 'kernel_model_failed' : 'http_error',
+              ...(httpStatus === undefined ? {} : { httpStatus }), durationMs: Math.max(0, now() - startedAt), error }, true)) {
+              reportedModelErrors.getStore()?.add(error)
+            }
+          }
+        } catch { /* Preserve the model error if diagnostic classification fails. */ }
+        throw error
       }
-      const endpointUrl = resolveChatCompletionUrl(apiUrl)
-      const provider = createOpenAiStreamingProvider({
-        endpointUrl,
-        ...(backend.apiKey ? { apiKey: backend.apiKey } : {}),
-        fetch: options.fetch,
-        timeoutMs: 120_000,
-      })
-      yield* provider.streamCompletion({ ...request, model }, callOptions)
     },
   }
 
@@ -456,6 +520,32 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     persistToolBreadcrumbs: true,
     sanitizeOutput: sanitizeFinalReplyText,
     allowsOutputText: allowsText,
+    ...(diagnostics ? {
+      withExecutionScope(input, run) {
+        let scope: AgentDiagnosticScope = { kind: 'host' }
+        try { scope = options.resolveDiagnosticScope?.(input.platform, input.scope, input) ?? scope }
+        catch { /* A binding lookup can fail while configuration is changing. */ }
+        return diagnostics.withScope(scope, 'kernel_turn', () => reportedModelErrors.run(new Set(), run))
+      },
+      onToolExecution(event) {
+        const { code, outcome, durationMs, error } = event
+        let details: AgentDiagnosticDetails | undefined
+        if (code === 'tool_args_invalid' || code === 'tool_unknown_name' || code === 'tool_permission_denied') {
+          details = { step: 'normalization', result: 'not_dispatched' }
+        } else if (code === 'tool_timeout') {
+          details = { step: 'provider_request', result: outcome === 'unknown' ? 'confirmation_pending' : 'discarded' }
+        }
+        reportDiagnostic({ stage: 'tool', operation: diagnosticOperation(event.toolName), outcome, code, durationMs,
+          ...(details === undefined ? {} : { details }), ...(error === undefined ? {} : { error }) },
+          outcome === 'failed' || outcome === 'unknown')
+      },
+      onTurnFailure({ errorCode, error, durationMs }) {
+        if (!errorCode || errorCode === 'turn_failed' && reportedModelErrors.getStore()?.has(error)) return
+        reportDiagnostic({ stage: 'runtime', operation: 'kernel_turn', outcome: 'failed',
+          code: errorCode === 'tool_round_limit' ? errorCode : 'kernel_turn_failed',
+          ...(durationMs === undefined ? {} : { durationMs }), ...(error === undefined ? {} : { error }) }, true)
+      },
+    } : {}),
     onApprovalCreated(approval) {
       if (approval.agentId === agentId && approval.trustDomain === 'owner') {
         publishApprovalUpdate(approval.id, 'awaiting_approval', 'kernel', approval.createdAt)

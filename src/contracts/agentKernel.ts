@@ -112,6 +112,31 @@ export interface KernelToolExecutionResult {
   readonly data?: unknown
 }
 
+export type KernelToolExecutionCode =
+  | 'completed'
+  | 'tool_args_invalid'
+  | 'tool_timeout'
+  | 'tool_threw'
+  | 'tool_returned_failed'
+  | 'tool_returned_unknown'
+  | 'tool_unknown_name'
+  | 'tool_permission_denied'
+  | 'tool_approval_failed'
+  | 'tool_cancelled'
+
+export interface KernelToolExecutionTelemetry {
+  readonly turnId: string
+  readonly platform: string
+  readonly scope: UnifiedScopeKey
+  readonly phase: 'turn' | 'approval'
+  readonly toolName: string
+  readonly riskTier: ActionRiskTier
+  readonly outcome: 'succeeded' | 'failed' | 'unknown' | 'cancelled'
+  readonly code: KernelToolExecutionCode
+  readonly durationMs: number
+  readonly error?: unknown
+}
+
 export interface KernelToolDefinition {
   readonly name: string
   readonly description: string
@@ -244,6 +269,8 @@ export interface KernelTurnFailure {
   readonly errorCode?: string
   readonly failedTools: readonly string[]
   readonly occurredAt: number
+  readonly durationMs?: number
+  readonly error?: unknown
 }
 
 export interface KernelRecalledMemoryTrace {

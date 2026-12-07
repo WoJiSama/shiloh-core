@@ -131,7 +131,11 @@ export function createOpenAiStreamingProvider(options: {
         ? AbortSignal.any([callOptions.signal, deadline])
         : callOptions?.signal ?? deadline
       function assertCurrent(): void {
-        signal?.throwIfAborted()
+        if (signal?.aborted) {
+          const { reason } = signal
+          if (deadline?.aborted && reason === deadline.reason || reason instanceof Error && reason.name === 'AbortError') throw reason
+          throw new DOMException(reason instanceof Error ? reason.message : 'Model request cancelled', 'AbortError')
+        }
         if (callOptions?.isCurrent?.() === false) throw new DOMException('Model request authority revoked', 'AbortError')
       }
 
@@ -159,8 +163,9 @@ export function createOpenAiStreamingProvider(options: {
         return options.fetch(options.endpointUrl, { method: 'POST', headers, body, signal: signal ?? null })
       }
 
-      let response = await post(JSON.stringify({ ...payload, ...modelControls }))
+      let response: Response | undefined
       try {
+        response = await post(JSON.stringify({ ...payload, ...modelControls }))
         assertCurrent()
         if (Object.keys(modelControls).length && (response.status === 400 || response.status === 422)) {
           void response.body?.cancel().catch(() => {})
@@ -171,7 +176,8 @@ export function createOpenAiStreamingProvider(options: {
           const detail = await readErrorDetail(response.body)
           assertCurrent()
           const status = `${response.status} ${response.statusText}`.trim()
-          throw new Error(`OpenAI request failed (HTTP ${status})${detail ? `: ${detail}` : ''}`)
+          throw Object.assign(new Error(`OpenAI request failed (HTTP ${status})${detail ? `: ${detail}` : ''}`),
+            { httpStatus: response.status })
         }
 
         for await (const chunk of readCompletion(response, signal, assertCurrent)) {
@@ -181,8 +187,12 @@ export function createOpenAiStreamingProvider(options: {
           yield chunk
           assertCurrent()
         }
+      } catch (error) {
+        // Fetch and body readers can reject with their own abort errors.
+        assertCurrent()
+        throw error
       } finally {
-        if (response.body && !response.body.locked) void response.body.cancel().catch(() => {})
+        if (response?.body && !response.body.locked) void response.body.cancel().catch(() => {})
       }
     },
   }
