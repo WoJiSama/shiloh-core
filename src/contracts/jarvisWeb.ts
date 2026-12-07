@@ -1,10 +1,12 @@
 /**
  * Web/PWA Streaming Jarvis Chat Center & Console API contracts.
  */
-import type { AgentKernel, KernelMessageAttachment } from './agentKernel.js'
+import type { AgentKernel, KernelMessageAttachment, KernelStreamEvent } from './agentKernel.js'
 import type { DeviceNodeGateway, DevicePlatformKind } from './deviceGateway.js'
 import type { JarvisEventBus } from './eventBus.js'
 import type { ActionRiskTier, UnifiedCommitmentStatus, UnifiedStoragePort } from './unifiedStorage.js'
+
+export const WEB_SESSION_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u
 
 export interface JarvisSessionSummary {
   readonly sessionId: string
@@ -73,6 +75,8 @@ export interface JarvisWebServicePorts {
   readonly deviceGateway?: DeviceNodeGateway
   readonly eventBus?: JarvisEventBus
   readonly listSessionIds?: () => Promise<readonly string[]>
+  readonly observeOwnerTurn?: () => { onEvent(event: KernelStreamEvent): void; close(): void }
+  readonly onSessionUpdated?: (sessionId: string) => void | Promise<void>
   readonly allowsText?: (text: string) => boolean
   readonly sanitizeText?: (text: string) => string
   readonly now?: () => number

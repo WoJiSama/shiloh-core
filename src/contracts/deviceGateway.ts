@@ -58,6 +58,8 @@ export interface DevicePairingTicket {
   readonly expiresAt: number
 }
 
+export type ShilohMoodKind = 'idle' | 'happy' | 'thinking' | 'working' | 'alert' | 'sleepy'
+
 export type DeviceGatewayFrame =
   | {
       readonly type: 'auth_hello'
@@ -97,6 +99,19 @@ export type DeviceGatewayFrame =
     }
   | { readonly type: 'companion_sync'; readonly requestId: string }
   | {
+      readonly type: 'companion_request_history'
+      readonly requestId: string
+      readonly sessionId?: string
+      readonly limit?: number
+    }
+  | {
+      readonly type: 'companion_set_session'
+      readonly requestId: string
+      readonly sessionId?: string
+      readonly personaId?: string | null
+      readonly checkInBubblesEnabled?: boolean
+    }
+  | {
       readonly type: 'client_reply'
       readonly requestId: string
       readonly status: 'completed' | 'awaiting_approval' | 'failed'
@@ -110,6 +125,12 @@ export type DeviceGatewayFrame =
       readonly type: 'companion_state'
       readonly requestId?: string
       readonly personaName: string
+      readonly activeSessionId?: string
+      readonly personaId?: string
+      readonly mood?: ShilohMoodKind
+      readonly availablePersonas?: readonly { readonly id: string; readonly name: string }[]
+      readonly availableSessions?: readonly { readonly id: string; readonly title: string; readonly updatedAt: number }[]
+      readonly checkInBubblesEnabled?: boolean
       readonly devices: readonly {
         readonly deviceId: string
         readonly name: string
@@ -131,6 +152,61 @@ export type DeviceGatewayFrame =
         readonly status: 'queued' | 'running' | 'awaiting_approval' | 'completed' | 'failed'
         readonly summary?: string
         readonly updatedAt: number
+      }[]
+      readonly ts: number
+    }
+  | {
+      readonly type: 'client_stream_delta'
+      readonly requestId: string
+      readonly sessionId: string
+      readonly delta: string
+      readonly personaName?: string
+      readonly ts: number
+    }
+  | {
+      readonly type: 'client_tool_event'
+      readonly requestId: string
+      readonly sessionId: string
+      readonly toolCallId: string
+      readonly toolName: string
+      readonly phase: 'start' | 'completed' | 'failed' | 'awaiting_approval'
+      readonly summary?: string
+      readonly ts: number
+    }
+  | {
+      readonly type: 'companion_mood'
+      readonly mood: ShilohMoodKind
+      readonly activity: 'idle' | 'listening' | 'thinking' | 'working' | 'alert'
+      readonly personaId: string
+      readonly personaName: string
+      readonly detail?: string
+      readonly ts: number
+    }
+  | {
+      readonly type: 'companion_bubble'
+      readonly bubbleId: string
+      readonly category: 'reply' | 'reminder' | 'briefing' | 'goal' | 'approval' | 'alert' | 'checkin'
+      readonly title: string
+      readonly message: string
+      readonly mood: ShilohMoodKind
+      readonly severity: 'info' | 'warn' | 'critical'
+      readonly sessionId?: string
+      readonly commitmentId?: string
+      readonly ttlMs?: number
+      readonly ts: number
+    }
+  | {
+      readonly type: 'companion_history'
+      readonly requestId?: string
+      readonly sessionId: string
+      readonly personaId: string
+      readonly personaName: string
+      readonly messages: readonly {
+        readonly id: string
+        readonly role: 'user' | 'assistant'
+        readonly author: string
+        readonly text: string
+        readonly ts: number
       }[]
       readonly ts: number
     }
@@ -197,7 +273,8 @@ export type DeviceGatewayFrame =
 
 export type DeviceInteractiveInboundFrame = Extract<
   DeviceGatewayFrame,
-  { readonly type: 'client_prompt' | 'approval_decision' | 'companion_sync' | 'task_submit' | 'update_status' }
+  { readonly type: 'client_prompt' | 'approval_decision' | 'companion_sync' | 'companion_request_history' |
+    'companion_set_session' | 'task_submit' | 'update_status' }
 >
 
 export interface KnownDeviceSummary {

@@ -1,4 +1,4 @@
-import type { PcDesktopAllowedCommand, PcDesktopToolName } from '../../../contracts/pcDesktopNode.js'
+import type { PcDesktopAllowedCommand, PcDesktopMediaAction, PcDesktopToolName } from '../../../contracts/pcDesktopNode.js'
 
 const read = Object.freeze({ riskTier: 'L0_READ', readOnly: true, reversible: true } as const)
 const safeWrite = Object.freeze({ riskTier: 'L1_SAFE_WRITE', readOnly: false, reversible: true } as const)
@@ -11,14 +11,33 @@ export const PC_DESKTOP_TOOL_RISK = Object.freeze({
   pc_clipboard_read: read,
   pc_active_window: read,
   pc_capture_screen: read,
+  pc_process_list: read,
+  pc_disk_usage: read,
+  pc_network_ports: read,
+  pc_search_files: read,
   pc_clipboard_write: safeWrite,
   pc_notify_desktop: safeWrite,
+  pc_open_target: safeWrite,
+  pc_media_control: safeWrite,
   pc_write_file: confirmedWrite,
   pc_launch_app: confirmedWrite,
   pc_run_command: confirmedWrite,
+  pc_kill_process: confirmedWrite,
+  pc_run_shell: confirmedWrite,
+  pc_lock_screen: confirmedWrite,
 } satisfies Record<PcDesktopToolName, typeof read | typeof safeWrite | typeof confirmedWrite>)
 
 const controlCharacters = /\p{Cc}/u
+const protectedProcessNames = new Set([
+  'system', 'idle', 'system idle process', 'smss', 'csrss', 'wininit', 'winlogon', 'services', 'lsass',
+  'svchost', 'dwm', 'explorer', 'registry', 'memory compression', 'fontdrvhost', 'ntoskrnl',
+  'launchd', 'kernel_task', 'windowserver',
+])
+export const PC_DESKTOP_MEDIA_ACTIONS = Object.freeze([
+  'volume_up', 'volume_down', 'mute_toggle', 'play_pause', 'next_track', 'prev_track',
+] satisfies PcDesktopMediaAction[])
+export const PC_DESKTOP_MAX_URL_LENGTH = 2048
+export const PC_DESKTOP_MAX_SHELL_COMMAND_LENGTH = 4000
 
 function clampInteger(value: number | undefined, fallback: number, min: number, max: number): number {
   return typeof value === 'number' && Number.isFinite(value)
@@ -32,6 +51,62 @@ export function clampPcFileBytes(value?: number): number {
 
 export function clampPcDirEntries(value?: number): number {
   return clampInteger(value, 200, 1, 500)
+}
+
+export function clampPcProcessLimit(value?: number): number {
+  return clampInteger(value, 15, 1, 50)
+}
+
+export function clampPcPortLimit(value?: number): number {
+  return clampInteger(value, 40, 1, 100)
+}
+
+export function clampPcSearchLimit(value?: number): number {
+  return clampInteger(value, 20, 1, 50)
+}
+
+export function validateHttpTargetUrl(url: string): string {
+  if (typeof url !== 'string' || url.length > PC_DESKTOP_MAX_URL_LENGTH || url !== url.trim() ||
+      controlCharacters.test(url) || url.includes('\\') || !/^https?:\/\/[^/?#]/iu.test(url)) {
+    throw new TypeError('Expected an HTTP(S) URL with a host')
+  }
+  const target = URL.parse(url)
+  if (!target?.hostname || (target.protocol !== 'http:' && target.protocol !== 'https:') ||
+      target.href.length > PC_DESKTOP_MAX_URL_LENGTH) {
+    throw new TypeError('Expected an HTTP(S) URL with a host')
+  }
+  return target.href
+}
+
+export function validateMediaAction(action: unknown): PcDesktopMediaAction {
+  const accepted = PC_DESKTOP_MEDIA_ACTIONS.find(candidate => candidate === action)
+  if (!accepted) throw new TypeError('Invalid media action')
+  return accepted
+}
+
+export function isProtectedProcessName(name: string): boolean {
+  const baseName = name.trim().toLowerCase().split(/[\\/]/u).at(-1) ?? ''
+  return protectedProcessNames.has(baseName.replace(/\.exe$/u, '').trim())
+}
+
+export function validateKillTarget({ pid, processName, selfPid, parentPid }: {
+  pid: number
+  processName?: string
+  selfPid?: number
+  parentPid?: number
+}): void {
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new TypeError('Invalid process PID')
+  if (pid === selfPid || pid === parentPid || (processName !== undefined && isProtectedProcessName(processName))) {
+    throw new TypeError('Cannot terminate a protected process')
+  }
+}
+
+export function validateShellCommand(command: unknown): string {
+  if (typeof command !== 'string' || !command.trim() ||
+      command.length > PC_DESKTOP_MAX_SHELL_COMMAND_LENGTH || command.includes('\0')) {
+    throw new TypeError('Invalid shell command')
+  }
+  return command
 }
 
 export function isPathWithinCanonicalRoots(

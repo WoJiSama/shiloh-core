@@ -144,7 +144,7 @@ export type {
 export type {
   ActionRiskDecision, ActionRiskEvaluationInput, ActionRiskPolicy, DeviceGatewayFrame, DeviceNodeGateway,
   DeviceNodeIdentity, DevicePairingRequest, DevicePairingTicket, DevicePlatformKind, DeviceToolDescriptor,
-  DeviceTransportConnection,
+  DeviceTransportConnection, ShilohMoodKind,
 } from '../contracts/deviceGateway.js'
 export { classifyKernelTurn, composeKernelSystemPrompt } from '../modules/kernel/domain/turnClassifier.js'
 export { createSseStreamParser, createToolCallAccumulator, decodeOpenAiModelChunks } from '../modules/kernel/domain/sseStreamParser.js'

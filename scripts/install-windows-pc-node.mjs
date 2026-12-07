@@ -27,6 +27,7 @@ Options
   --allowed-roots <r1,r2>        Comma-separated directories allowed for file tools
   --allowed-apps <a1,a2>         Comma-separated applications allowed for launch
   --allow-screen-capture         Enable desktop screen capture capability
+  --allow-shell-commands         Enable shell commands that require Owner approval
   --show-ui-notifications        Show incoming Hub ui_notify frames as Windows balloon tips
   --companion-port <port>        Loopback companion port (default ${defaultCompanionPort}, 0 disables the server)
   --companion-exe <path>          Path to ShilohCompanion.exe (default <state-dir>/companion/ShilohCompanion.exe if present)
@@ -48,6 +49,7 @@ function readOptions(args) {
   ]
   const options = Object.fromEntries(stringFlags.map(name => [name, { type: 'string' }]))
   options['allow-screen-capture'] = { type: 'boolean' }
+  options['allow-shell-commands'] = { type: 'boolean' }
   options['show-ui-notifications'] = { type: 'boolean' }
   options['register-startup'] = { type: 'boolean' }
   options['render-only'] = { type: 'boolean' }
@@ -114,6 +116,7 @@ function buildRunnerArgs() {
   if (config.allowedRoots?.length) args.push('--allowed-roots', config.allowedRoots.join(','))
   if (config.allowedApps?.length) args.push('--allowed-apps', config.allowedApps.join(','))
   if (config.allowScreenCapture) args.push('--allow-screen-capture')
+  if (config.allowShellCommands === true) args.push('--allow-shell-commands')
   if (config.showUiNotifications) args.push('--show-ui-notifications')
   if (config.companionPort > 0) {
     args.push('--companion-port', String(config.companionPort), '--companion-session-file', config.companionSessionFile)
@@ -360,6 +363,7 @@ async function main(args) {
     allowedRoots,
     allowedApps,
     allowScreenCapture: options['allow-screen-capture'] === true,
+    allowShellCommands: options['allow-shell-commands'] === true,
     showUiNotifications: options['show-ui-notifications'] === true,
   }
 

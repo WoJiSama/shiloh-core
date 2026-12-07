@@ -80,12 +80,15 @@ function assertFailed(result: KernelToolExecutionResult, message: RegExp): void 
 
 test('desktop risk descriptors are complete and frozen', () => {
   const levels = {
-    L0_READ: ['pc_system_info', 'pc_list_dir', 'pc_read_file', 'pc_clipboard_read', 'pc_active_window', 'pc_capture_screen'],
-    L1_SAFE_WRITE: ['pc_clipboard_write', 'pc_notify_desktop'],
-    L2_CONFIRM_REQUIRED: ['pc_write_file', 'pc_launch_app', 'pc_run_command'],
+    L0_READ: [
+      'pc_system_info', 'pc_list_dir', 'pc_read_file', 'pc_clipboard_read', 'pc_active_window', 'pc_capture_screen',
+      'pc_process_list', 'pc_disk_usage', 'pc_network_ports', 'pc_search_files',
+    ],
+    L1_SAFE_WRITE: ['pc_clipboard_write', 'pc_notify_desktop', 'pc_open_target', 'pc_media_control'],
+    L2_CONFIRM_REQUIRED: ['pc_write_file', 'pc_launch_app', 'pc_run_command', 'pc_kill_process', 'pc_run_shell', 'pc_lock_screen'],
   } as const
   assert.ok(Object.isFrozen(PC_DESKTOP_TOOL_RISK))
-  assert.equal(Object.keys(PC_DESKTOP_TOOL_RISK).length, 11)
+  assert.equal(Object.keys(PC_DESKTOP_TOOL_RISK).length, 20)
   for (const [riskTier, names] of Object.entries(levels)) {
     for (const name of names) {
       const risk = PC_DESKTOP_TOOL_RISK[name]
@@ -394,7 +397,7 @@ test('kernel dispatches Owner L0 and L1 directly, approves each L2 once, and qua
     if (frame.type === 'invoke_tool') invocations.push(frame.toolName)
   })
   const projected = gateway.projectKernelTools({ ownerUserId: device.ownerUserId })
-  assert.equal(projected.length, 11)
+  assert.equal(projected.length, 19)
   assert.deepEqual(gateway.projectKernelTools({ ownerUserId: 'someone-else' }), [])
 
   const storage = createSqliteUnifiedStorage({ now: 1000 })
@@ -551,6 +554,7 @@ test('PC desktop CLI prints help and rejects a token passed on the command line'
   assert.equal(help.status, 0, help.stderr)
   for (const flag of [
     'Usage', '--url', '--device-id', '--token-env', '--name', '--platform', '--allowed-roots', '--allowed-apps', '--allow-screen-capture',
+    '--allow-shell-commands',
   ]) {
     assert.ok(help.stdout.includes(flag), `Missing help text for ${flag}`)
   }

@@ -46,6 +46,7 @@ export interface AgentKernelOptions extends AgentKernelDependencies {
     readonly senderName: string
     readonly classification: KernelTurnClassification
   }) => string | undefined
+  readonly resolveAssistantSenderName?: (scope: UnifiedScopeKey) => string | undefined
   readonly formatUserMessage?: (input: {
     readonly scope: UnifiedScopeKey
     readonly senderId: string
@@ -708,6 +709,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         senderName: input.senderName,
         classification,
       })?.trim() || options.baseSystemPrompt
+      const assistantSenderName = options.resolveAssistantSenderName?.(scope) || 'assistant'
       const offsetHours = options.timezoneOffsetHours?.()
       const offsetMinutes = Math.round((offsetHours ?? 0) * 60)
       const currentTimeLine = offsetHours === undefined ? undefined : currentLocalTime(now(), offsetMinutes)
@@ -1042,7 +1044,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       const finalReply = sanitizeReply(replyText)
       if (finalReply.trim()) {
         await storage.working.appendMessage({
-          scope, senderId: scope.agentId, senderName: 'assistant', role: 'assistant', text: finalReply, createdAt: now(),
+          scope, senderId: scope.agentId, senderName: assistantSenderName, role: 'assistant', text: finalReply, createdAt: now(),
         })
         assertCurrent()
       }

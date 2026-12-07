@@ -63,7 +63,7 @@ internal static class Program
             using var toggleEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ToggleEventName);
             using var stopEvent = new EventWaitHandle(false, EventResetMode.ManualReset, StopEventName(Environment.ProcessId));
             ApplicationConfiguration.Initialize();
-            using var form = new CompanionForm(stateDir, sessionFile, toggleEvent, stopEvent);
+            using var form = new PetWidgetForm(stateDir, sessionFile, toggleEvent, stopEvent);
             form.FormClosed += (_, _) => Application.ExitThread();
             _ = form.Handle;
             ready.Set();

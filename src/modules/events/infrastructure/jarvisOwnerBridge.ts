@@ -13,6 +13,7 @@ export interface JarvisOwnerBridgeOptions {
   readonly sendQqOwnerText?: (text: string, signal?: AbortSignal) => Promise<boolean | void>
   readonly getPushRouter?: () => MobilePushRouter | undefined
   readonly isQqMemorySyncEnabled?: () => boolean
+  readonly onOwnerEvent?: (event: JarvisEvent) => void | Promise<void>
   readonly now?: () => number
 }
 
@@ -58,18 +59,22 @@ function parsePayload(payloadJson: string): Record<string, unknown> | undefined 
 export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): JarvisOwnerBridge {
   const {
     storage, agentId, ownerUserId, defaultWebSessionId = 'default', sendQqOwnerText,
-    getPushRouter, isQqMemorySyncEnabled, now = Date.now,
+    getPushRouter, isQqMemorySyncEnabled, onOwnerEvent, now = Date.now,
   } = options
   const webScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: `web:${defaultWebSessionId}` }
   const qqScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'private', scopeId: `qq:${ownerUserId}` }
 
-  async function deliver(text: string, payload: MobilePushPayload, platformMessageId: string, signal?: AbortSignal): Promise<JarvisOwnerBridgeDeliveryReport> {
+  async function deliver(text: string, payload: MobilePushPayload, platformMessageId: string, signal?: AbortSignal,
+    event?: JarvisEvent): Promise<JarvisOwnerBridgeDeliveryReport> {
     const [push, qq, timeline] = await Promise.allSettled([
       Promise.resolve().then(() => getPushRouter?.()?.send(payload, signal === undefined ? {} : { signal })),
       Promise.resolve().then(() => sendQqOwnerText?.(text, signal)),
       Promise.resolve().then(() => storage.working.appendMessage({
         scope: webScope, senderId: agentId, senderName: 'Jarvis', role: 'assistant', text, platformMessageId, createdAt: now(),
       })),
+      Promise.resolve().then(() => {
+        if (event?.trustDomain === 'owner' && !signal?.aborted) return onOwnerEvent?.(event)
+      }),
     ])
 
     const deliveredChannels: string[] = []
@@ -99,7 +104,7 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
       return deliver(text, {
         title: event.title, body: event.summary, severity: event.severity, category: event.category, deepLink,
         ...(event.dedupeKey ? { dedupeKey: event.dedupeKey } : {}), occurredAt: event.occurredAt,
-      }, `jarvis-event:${event.id}`, signal)
+      }, `jarvis-event:${event.id}`, signal, event)
     },
 
     async dispatchScheduledCommitment(record, signal) {
@@ -117,10 +122,14 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
       const category = typeof event?.category === 'string' ? event.category : 'schedule'
       const occurredAt = typeof event?.occurredAt === 'number' && Number.isInteger(event.occurredAt) ? event.occurredAt : record.scheduleAt
       const dedupeKey = typeof event?.dedupeKey === 'string' && event.dedupeKey.trim() ? event.dedupeKey : undefined
+      const platformMessageId = `jarvis-commitment:${record.id}:${record.scheduleAt}`
       const report = await deliver(notificationText(heading, note), {
         title: clipText(title, 160), body: clipText(note || heading, 2_000), severity, category, deepLink, occurredAt,
         ...(dedupeKey === undefined ? {} : { dedupeKey }),
-      }, `jarvis-commitment:${record.id}:${record.scheduleAt}`, signal)
+      }, platformMessageId, signal, {
+        id: platformMessageId, category: 'schedule', source: 'scheduler', severity, title, summary: note || heading,
+        payload: {}, trustDomain: record.trustDomain, agentId, occurredAt,
+      })
       return report.recordedInTimeline || report.deliveredChannels.length > 0
         ? { status: 'completed', resultJson: JSON.stringify(report) }
         : { status: 'failed', reason: 'owner_delivery_failed' }

@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -17,8 +17,9 @@ import type {
 import type { CapabilityExtensionRegistry } from '../contracts/capabilityExtension.js'
 import type { DeviceGatewayFrame, DeviceNodeGateway } from '../contracts/deviceGateway.js'
 import type { CrossDeviceOrchestratorPort, DeviceOtaServicePort } from '../contracts/deviceOta.js'
-import type { JarvisEventBus } from '../contracts/eventBus.js'
+import type { JarvisEvent, JarvisEventBus } from '../contracts/eventBus.js'
 import type { JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore } from '../contracts/jarvisSettings.js'
+import { WEB_SESSION_ID_PATTERN } from '../contracts/jarvisWeb.js'
 import type { MobilePushProvider } from '../contracts/mobileCompanion.js'
 import type { QqKernelRouterPort } from '../contracts/qqKernelChannel.js'
 import type { UnifiedScopeKey, UnifiedStoragePort } from '../contracts/unifiedStorage.js'
@@ -54,9 +55,12 @@ import {
 } from '../core/index.js'
 import { resolvePersonaName as personaDisplayName, type PersonaText } from '../modules/conversation/domain/personaSource.js'
 import { sanitizeFinalReplyText } from '../modules/conversation/domain/replySanitizer.js'
+import { allowsCompanionIdentifier, companionDisplayText, companionToolLabel } from '../modules/devices/domain/companionPresentation.js'
+import { createShilohMoodService, type ShilohMoodSnapshot } from '../modules/devices/infrastructure/shilohMoodService.js'
 import { createWsDeviceServer, type WsDeviceServer } from '../modules/devices/infrastructure/wsDeviceServer.js'
 import { createMcpKernelBridge } from '../modules/extensions/infrastructure/mcpKernelBridge.js'
 import { screenKernelTraceIdentifier } from '../modules/kernel/domain/kernelOutput.js'
+import { isWithinOwnerQuietHours } from '../modules/kernel/domain/goalTrackerPolicy.js'
 import { createButlerGoalTracker } from '../modules/kernel/infrastructure/butlerGoalTracker.js'
 import { createButlerReflectionService } from '../modules/memory/infrastructure/butlerReflectionService.js'
 import { createUnifiedEmbeddingAdapter, type UnifiedEmbeddingConfig } from '../modules/memory/infrastructure/unifiedEmbeddingAdapter.js'
@@ -148,6 +152,7 @@ export interface StandaloneJarvisRuntime {
   readonly voiceController: VoiceSessionController
   readonly getPushRouter: () => MobilePushRouter
   readonly getSettings: () => JarvisSettingsSnapshot
+  readonly getMoodSnapshot: () => ShilohMoodSnapshot
   readonly services: readonly AgentConsoleService[]
   start(): void
   close(): Promise<void>
@@ -157,6 +162,12 @@ const DEFAULT_JARVIS_PROMPT = [
   '你是希洛，自然、简洁、可靠的个人协作伙伴。',
   '无论闲聊还是办正事、查询设备与执行任务，都始终保持统一的人格与称呼，收到明确任务时直接高效完成；涉及 L2 高危设备操作前务必等待对方明确确认。',
 ].join('\n')
+
+type Frame<T extends DeviceGatewayFrame['type']> = Extract<DeviceGatewayFrame, { type: T }>
+type CompanionState = Frame<'companion_state'>
+type CompanionBubble = Frame<'companion_bubble'>
+const defaultSessionId = 'default'
+const defaultHistoryLimit = 40
 
 function deriveOpenAiBaseUrl(apiUrl: string): string {
   const trimmed = apiUrl.trim().replace(/\/+$/u, '')
@@ -181,6 +192,10 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const { agentId, ownerUserId, diagnostics } = options
   const fetchDirect = options.fetchDirect ?? options.fetch
   const reportedModelErrors = new AsyncLocalStorage<Set<unknown>>()
+  const companionActiveSessions = new Map<string, string>()
+  const sessionAwareDevices = new Set<string>()
+  const checkInBubblesEnabled = new Set<string>()
+  const pendingSessionChanges = new Map<string, Promise<void>>()
   let closed = false
   const dbDir = path.resolve(options.dataDir)
   mkdirSync(dbDir, { recursive: true })
@@ -211,6 +226,13 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       ...secretEnvNames.map(name => name ? env[name] : undefined)].filter((value): value is string => Boolean(value))
     return createAgentSecretTextCheck(secrets)(text)
   }
+
+  const isQuietHoursNow = () => isWithinOwnerQuietHours(now(), currentSettings.quietHours)
+  const moodService = createShilohMoodService({ allowsText, isQuietHoursNow, now })
+  const ownerScope = (sessionId: string): UnifiedScopeKey => ({ trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: `web:${sessionId}` })
+  const activeSessionId = (deviceId: string) => companionActiveSessions.get(deviceId) ?? defaultSessionId
+  const safeId = (id: string) => allowsCompanionIdentifier(id, allowsText)
+  const displayText = (text: string, limit?: number) => companionDisplayText(text, allowsText, limit)
 
   function diagnosticOperation(name: string, prefix?: string): string {
     const screened = screenKernelTraceIdentifier(name, allowsText) === name ? name : 'redacted'
@@ -287,6 +309,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   function applySettings(snapshot: JarvisSettingsSnapshot): void {
     if (snapshot.version < currentSettings.version) return
     currentSettings = snapshot
+    moodService.getSnapshot()
     groupGovernanceEngine.refreshSettings()
     pushRouter = buildPushRouter(snapshot)
     void mcpBridge.syncSettingsServers(snapshot.mcpServers ?? []).catch((error: unknown) => {
@@ -301,6 +324,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     ...(options.sendQqOwnerText ? { sendQqOwnerText: options.sendQqOwnerText } : {}),
     getPushRouter: () => pushRouter,
     isQqMemorySyncEnabled: () => currentSettings.qqOwnerMemorySync,
+    onOwnerEvent: broadcastOwnerEventBubble,
     now,
   })
 
@@ -451,9 +475,34 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       catalog.resolvePersonaById(defaultPersonaId) ?? catalog.resolvePersonaById('default')
   }
 
-  function resolvePersonaName(deviceId: string): string {
-    const name = personaDisplayName(resolveDevicePersona(deviceId)?.persona)
-    return allowsText(name) ? name : '希洛'
+  function resolveSessionPersona(sessionId: string) {
+    const catalog = options.personaCatalog
+    const bindings = currentSettings.personaBindings ?? DEFAULT_PERSONA_BINDING_SETTINGS
+    const overrides = bindings.sessionPersonas ?? {}
+    const boundId = Object.hasOwn(overrides, sessionId) ? overrides[sessionId] : undefined
+    return (boundId ? catalog?.resolvePersonaById(boundId) : undefined) ??
+      catalog?.resolvePersonaById(bindings.defaultPersonaId || 'default') ?? catalog?.resolvePersonaById('default')
+  }
+
+  function resolvePersonaInfo(sessionId: string) {
+    const persona = resolveSessionPersona(sessionId)
+    return {
+      personaId: persona && safeId(persona.id) ? persona.id : 'default',
+      personaName: displayText(personaDisplayName(persona?.persona), 80) || displayText('希洛'),
+    }
+  }
+
+  function resolvePersonaName(deviceId: string, sessionId?: string): string {
+    return sessionId === undefined
+      ? displayText(personaDisplayName(resolveDevicePersona(deviceId)?.persona), 80) || displayText('希洛')
+      : resolvePersonaInfo(sessionId).personaName
+  }
+
+  function resolveLegacyPersonaName(deviceId: string, sessionId: string): string {
+    const overrides = currentSettings.personaBindings?.sessionPersonas ?? {}
+    // Phase 9B displays the device label until the client uses session-aware requests.
+    return !sessionAwareDevices.has(deviceId) && sessionId === defaultSessionId && !Object.hasOwn(overrides, sessionId)
+      ? resolvePersonaName(deviceId) : resolvePersonaName(deviceId, sessionId)
   }
 
   function resolveTurnPersonaPrompt(input: {
@@ -484,14 +533,9 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
           ?? catalog.resolvePersonaById(defaultPersonaId)
           ?? catalog.resolvePersonaById('default')
       }
-    } else {
-      if (input.scope.scopeKind === 'owner' && input.scope.scopeId.startsWith('web:')) {
-        const sessionId = input.scope.scopeId.slice('web:'.length)
-        const sessionPersonaId = bindings.sessionPersonas?.[sessionId]
-        if (typeof sessionPersonaId === 'string' && sessionPersonaId) selected = catalog.resolvePersonaById(sessionPersonaId)
-      }
-      selected ??= catalog.resolvePersonaById(defaultPersonaId) ?? catalog.resolvePersonaById('default')
-    }
+    } else if (input.scope.scopeKind === 'owner' && input.scope.scopeId.startsWith('web:')) {
+      selected = resolveSessionPersona(input.scope.scopeId.slice(4))
+    } else selected = catalog.resolvePersonaById(defaultPersonaId) ?? catalog.resolvePersonaById('default')
 
     if (!selected) return undefined
     return buildKernelPersonaSystemPrompt({
@@ -546,15 +590,23 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
           ...(durationMs === undefined ? {} : { durationMs }), ...(error === undefined ? {} : { error }) }, true)
       },
     } : {}),
-    onApprovalCreated(approval) {
-      if (approval.agentId === agentId && approval.trustDomain === 'owner') {
-        publishApprovalUpdate(approval.id, 'awaiting_approval', 'kernel', approval.createdAt)
-      }
+    async onApprovalCreated(approval) {
+      if (closed || approval.agentId !== agentId || approval.trustDomain !== 'owner') return
+      publishApprovalUpdate(approval.id, 'awaiting_approval', 'kernel', approval.createdAt)
+      const record = await storage.commitments.get(approval.id)
+      if (!record || record.status !== 'awaiting_approval') return
+      await broadcastOwnerEventBubble({
+        id: approval.id, category: 'approval_update', source: 'kernel', severity: 'warn',
+        title: '等待审批', summary: companionToolLabel(record.title),
+        payload: { commitmentId: approval.id, status: 'awaiting_approval' }, trustDomain: 'owner', agentId, occurredAt: approval.createdAt,
+      })
     },
     onTurnTrace(trace) {
       if (trace.agentId === agentId) return turnTraceStore.record(trace)
     },
     ...(options.personaCatalog ? { resolveBaseSystemPrompt: resolveTurnPersonaPrompt } : {}),
+    resolveAssistantSenderName: scope => scope.trustDomain === 'owner' && scope.scopeKind === 'owner' && scope.scopeId.startsWith('web:')
+      ? resolvePersonaInfo(scope.scopeId.slice(4)).personaName : undefined,
     formatUserMessage: ({ scope, senderId, senderName, text }) => scope.scopeKind === 'group'
       ? formatKernelGroupUserMessage({ senderId, senderName, text, ownerUserId: options.ownerUserId })
       : text,
@@ -665,6 +717,10 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     taskStore: deviceStores.tasks,
     eventBus,
     resolvePersonaName,
+    resolveLegacyPersonaName,
+    resolveDefaultSessionId: activeSessionId,
+    onSessionUpdated: pushCompanionHistory,
+    moodService,
     allowsText,
     now,
   })
@@ -674,57 +730,206 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     return !closed && deviceGateway.listConnectedDevices().some(device => device.deviceId === deviceId && device.ownerUserId === ownerUserId)
   }
 
+  function ownerDeviceIds(sessionId?: string): string[] {
+    return deviceGateway.listConnectedDevices()
+      .filter(device => device.ownerUserId === ownerUserId && (sessionId === undefined || activeSessionId(device.deviceId) === sessionId))
+      .map(device => device.deviceId)
+  }
+
   async function sendOwnerFrame(deviceId: string, frame: DeviceGatewayFrame): Promise<void> {
     if (isConnectedOwner(deviceId)) await deviceGateway.sendToDevice(deviceId, frame)
   }
 
-  async function buildCompanionState(deviceId: string, requestId?: string): Promise<Extract<DeviceGatewayFrame, { type: 'companion_state' }> | undefined> {
-    if (!isConnectedOwner(deviceId)) return undefined
-    const devices = deviceGateway.listKnownDevices(ownerUserId).map(({ deviceId, name, platform, online, version, capabilities }) => ({
-      deviceId, name: allowsText(name) ? name : 'Device', platform, online,
-      version: allowsText(version) ? version : '', capabilitiesCount: capabilities.length,
-    }))
-    const recentTasks = crossDeviceOrchestrator.listTasks({ ownerUserId, limit: 15 }).map(task => {
-      const { taskId, title, targetDeviceId, status, resultSummary, updatedAt } = task
-      const summary = resultSummary && allowsText(resultSummary) ? sanitizeFinalReplyText(resultSummary) : ''
-      return {
-        taskId, title: allowsText(title) ? title : 'Cross-device task', targetDeviceId, status, updatedAt,
-        ...(summary && allowsText(summary) ? { summary } : {}),
-      }
+  async function sendCompanionMood(deviceId: string, snapshot = moodService.getSnapshot()): Promise<void> {
+    const { mood, activity, detail, updatedAt } = snapshot
+    const cleanDetail = detail && displayText(detail, 240)
+    await sendOwnerFrame(deviceId, {
+      type: 'companion_mood', mood, activity, ...resolvePersonaInfo(activeSessionId(deviceId)), ts: updatedAt,
+      ...(cleanDetail ? { detail: cleanDetail } : {}),
     })
-    const approvals = await storage.commitments.list({ agentId, statuses: ['awaiting_approval'] })
-    const pendingApprovals = approvals.filter(record => record.trustDomain === 'owner').map(({ id, title, riskTier, createdAt }) => ({
-      id, title: allowsText(title) ? title : 'Approval required', riskTier, createdAt,
-    }))
+  }
+
+  const detachMood = moodService.subscribe(snapshot => {
+    void Promise.allSettled(ownerDeviceIds().map(deviceId => sendCompanionMood(deviceId, snapshot)))
+  })
+
+  async function listWebSessions() {
+    const sessions = await storage.working.listSessions?.({ trustDomain: 'owner', agentId, scopeKind: 'owner', limit: 50 }) ?? []
+    return sessions.flatMap(({ scope, updatedAt }) => {
+      const id = scope.scopeId.slice(4)
+      if (!scope.scopeId.startsWith('web:') || !WEB_SESSION_ID_PATTERN.test(id) || !safeId(id) ||
+          !Number.isSafeInteger(updatedAt) || updatedAt < 0) return []
+      return [{ id, title: displayText(id === defaultSessionId ? '默认会话' : id, 160), updatedAt }]
+    })
+  }
+
+  async function readCompanionOverview() {
+    const devices = deviceGateway.listKnownDevices(ownerUserId).filter(device => safeId(device.deviceId))
+      .map(({ deviceId, name, platform, online, version, capabilities }) => ({
+        deviceId, name: displayText(name) || displayText('Device'), platform, online,
+        version: displayText(version), capabilitiesCount: capabilities.length,
+      }))
+    const recentTasks = crossDeviceOrchestrator.listTasks({ ownerUserId, limit: 15 })
+      .filter(task => safeId(task.taskId) && safeId(task.targetDeviceId)).map(task => {
+        const { taskId, title, targetDeviceId, status, resultSummary, updatedAt } = task
+        const summary = resultSummary && displayText(resultSummary)
+        return {
+          taskId, title: displayText(title) || displayText('Cross-device task'), targetDeviceId, status, updatedAt,
+          ...(summary ? { summary } : {}),
+        }
+      })
+    const [approvals, sessions] = await Promise.all([storage.commitments.list({ agentId, statuses: ['awaiting_approval'] }), listWebSessions()])
+    const pendingApprovals = approvals.filter(record => record.trustDomain === 'owner' && safeId(record.id))
+      .map(({ id, title, riskTier, createdAt }) => ({ id, title: displayText(title) || displayText('Approval required'), riskTier, createdAt }))
+    const availablePersonas = (options.personaCatalog?.listPersonas() ?? [{ id: 'default', name: '希洛' }])
+      .filter(({ id }) => safeId(id)).slice(0, 128).map(({ id, name }) => ({ id, name: displayText(name, 80) || displayText('希洛') }))
+    return { devices, recentTasks, pendingApprovals, availablePersonas, sessions }
+  }
+
+  function buildCompanionState(deviceId: string, overview: Awaited<ReturnType<typeof readCompanionOverview>>, requestId?: string): CompanionState {
+    const { sessions, ...shared } = overview
+    const sessionId = activeSessionId(deviceId)
+    const availableSessions = new Map(sessions.map(session => [session.id, session]))
+    const currentSessions = [...new Set([defaultSessionId, sessionId])].filter(safeId)
+    const prioritized = currentSessions.map(id => availableSessions.get(id) ?? {
+      id, title: displayText(id === defaultSessionId ? '默认会话' : id, 160), updatedAt: 0,
+    })
     return {
       type: 'companion_state', ...(requestId === undefined ? {} : { requestId }),
-      personaName: resolvePersonaName(deviceId), devices, pendingApprovals, recentTasks, ts: now(),
+      ...shared, personaId: resolvePersonaInfo(sessionId).personaId, personaName: resolveLegacyPersonaName(deviceId, sessionId),
+      ...(safeId(sessionId) ? { activeSessionId: sessionId } : {}), mood: moodService.getSnapshot().mood,
+      availableSessions: [...prioritized, ...sessions.filter(({ id }) => !currentSessions.includes(id))].slice(0, 50),
+      checkInBubblesEnabled: checkInBubblesEnabled.has(deviceId), ts: now(),
     }
   }
 
   async function sendCompanionState(deviceId: string, requestId: string): Promise<void> {
-    const state = await buildCompanionState(deviceId, requestId)
-    if (state) await sendOwnerFrame(deviceId, state)
+    if (!isConnectedOwner(deviceId) || !safeId(requestId)) return
+    await sendOwnerFrame(deviceId, buildCompanionState(deviceId, await readCompanionOverview(), requestId))
   }
 
-  async function pushCompanionState(): Promise<void> {
-    const devices = deviceGateway.listConnectedDevices().filter(device => device.ownerUserId === ownerUserId)
-    const first = devices[0]
-    if (!first) return
-    const state = await buildCompanionState(first.deviceId)
-    if (!state) return
-    await Promise.allSettled(devices.map(({ deviceId }) => sendOwnerFrame(deviceId, {
-      ...state, personaName: resolvePersonaName(deviceId),
-    })))
+  async function pushCompanionState(sessionId?: string, includeMood = false, excludeDeviceId?: string): Promise<void> {
+    if (closed || !ownerDeviceIds(sessionId).some(id => id !== excludeDeviceId)) return
+    const overview = await readCompanionOverview()
+    await Promise.allSettled(ownerDeviceIds(sessionId).filter(id => id !== excludeDeviceId).map(async deviceId => {
+      await sendOwnerFrame(deviceId, buildCompanionState(deviceId, overview))
+      if (includeMood) await sendCompanionMood(deviceId)
+    }))
+  }
+
+  async function buildCompanionHistory(sessionId: string, limit: number, requestId?: string): Promise<Frame<'companion_history'>> {
+    const records = await storage.working.listRecentMessages(ownerScope(sessionId), { limit, roles: ['user', 'assistant'], now: now() })
+    const messages = records.flatMap(({ id, role, senderName, text, createdAt }) => {
+      if ((role !== 'user' && role !== 'assistant') || !safeId(id) || !Number.isSafeInteger(createdAt) || createdAt < 0) return []
+      return [{ id, role, author: displayText(senderName, 80) || displayText(role === 'user' ? 'Owner' : '希洛'),
+        text: displayText(text, 16_000) || (text ? displayText('[内容已隐藏]') : ''), ts: createdAt }]
+    })
+    return {
+      type: 'companion_history', ...(requestId === undefined ? {} : { requestId }),
+      sessionId, ...resolvePersonaInfo(sessionId), messages, ts: now(),
+    }
+  }
+
+  async function sendCompanionSync(deviceId: string, requestId: string, sessionId = activeSessionId(deviceId), limit = defaultHistoryLimit): Promise<void> {
+    if (!isConnectedOwner(deviceId) || !safeId(requestId) || !safeId(sessionId)) return
+    const [overview, history] = await Promise.all([readCompanionOverview(), buildCompanionHistory(sessionId, limit, requestId)])
+    await sendOwnerFrame(deviceId, buildCompanionState(deviceId, overview, requestId))
+    await sendCompanionMood(deviceId)
+    await sendOwnerFrame(deviceId, history)
+  }
+
+  async function pushCompanionHistory(sessionId: string): Promise<void> {
+    if (closed || !safeId(sessionId) || ownerDeviceIds(sessionId).length === 0) return
+    const history = await buildCompanionHistory(sessionId, defaultHistoryLimit)
+    await Promise.allSettled(ownerDeviceIds(sessionId).map(deviceId => sendOwnerFrame(deviceId, history)))
+  }
+
+  function bubbleCategory(event: JarvisEvent): CompanionBubble['category'] {
+    if (event.category === 'approval_update' && event.payload.status === 'awaiting_approval') return 'approval'
+    if (event.source === 'butler_briefing' || event.source === 'butler_reflection') return 'briefing'
+    if (event.source === 'goal_tracker' || event.source === 'butler_goal_tracker') return 'goal'
+    if (event.category === 'schedule') return 'reminder'
+    if (event.category === 'device_alert' || event.category === 'ops_metric' || event.severity !== 'info') return 'alert'
+    return 'checkin'
+  }
+
+  async function broadcastOwnerEventBubble(event: JarvisEvent): Promise<void> {
+    if (closed || event.agentId !== agentId || event.trustDomain !== 'owner' ||
+        event.scope && (event.scope.agentId !== agentId || event.scope.trustDomain !== 'owner')) return
+    const category = bubbleCategory(event)
+    const { severity } = event
+    if (severity !== 'critical' && category !== 'approval' && isQuietHoursNow()) return
+    const title = displayText(event.title, 160) || displayText('希洛通知')
+    const message = displayText(event.summary, 1_000) || title
+    const commitmentId = event.payload.commitmentId ?? event.payload.id
+    if (category === 'alert' || category === 'approval') moodService.alert(title)
+    const bubble: CompanionBubble = {
+      type: 'companion_bubble', bubbleId: safeId(event.id) ? event.id : randomUUID(), category, title, message,
+      mood: moodService.getSnapshot().mood, severity, ts: now(),
+      ...(category === 'approval' && typeof commitmentId === 'string' && safeId(commitmentId) ? { commitmentId } : {}),
+    }
+    await Promise.allSettled(ownerDeviceIds().filter(deviceId => category !== 'checkin' || checkInBubblesEnabled.has(deviceId))
+      .map(deviceId => sendOwnerFrame(deviceId, bubble)))
+  }
+
+  async function saveSessionPersona(deviceId: string, sessionId: string, personaId: string | null): Promise<boolean> {
+    if (personaId !== null && (!safeId(personaId) ||
+        !(options.personaCatalog?.resolvePersonaById(personaId) || personaId === 'default'))) return false
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const current = await settingsStore.load()
+      if (!isConnectedOwner(deviceId)) return false
+      const { schema, version, updatedAt, ...settings } = current
+      const personaBindings = settings.personaBindings ?? DEFAULT_PERSONA_BINDING_SETTINGS
+      const sessionPersonas = { ...personaBindings.sessionPersonas }
+      const previous = Object.hasOwn(sessionPersonas, sessionId) ? sessionPersonas[sessionId] : undefined
+      if ((personaId ?? undefined) === previous) {
+        if (version > currentSettings.version) applySettings(current)
+        return true
+      }
+      if (personaId === null) delete sessionPersonas[sessionId]
+      else sessionPersonas[sessionId] = personaId
+      const saved = await settingsStore.save({ ...settings, personaBindings: { ...personaBindings, sessionPersonas } }, { expectedVersion: version })
+      if (!saved.ok) continue
+      if (!closed) applySettings(saved.snapshot)
+      return true
+    }
+    return false
+  }
+
+  async function setCompanionSession(deviceId: string, frame: Frame<'companion_set_session'>): Promise<void> {
+    const { requestId, personaId, checkInBubblesEnabled: enabled } = frame
+    const sessionId = frame.sessionId ?? activeSessionId(deviceId)
+    if (!isConnectedOwner(deviceId) || !safeId(requestId) || !safeId(sessionId)) return
+    sessionAwareDevices.add(deviceId)
+    if (personaId !== undefined && !await saveSessionPersona(deviceId, sessionId, personaId).catch(() => false)) {
+      await sendOwnerFrame(deviceId, { type: 'client_reply', requestId, status: 'failed', reply: displayText('无法更新会话人设'), ts: now() })
+      return
+    }
+    if (!isConnectedOwner(deviceId)) return
+    companionActiveSessions.set(deviceId, sessionId)
+    if (enabled === true) checkInBubblesEnabled.add(deviceId)
+    if (enabled === false) checkInBubblesEnabled.delete(deviceId)
+    await sendCompanionSync(deviceId, requestId)
+    if (personaId !== undefined) await pushCompanionState(sessionId, true, deviceId)
+  }
+
+  function queueSessionChange(deviceId: string, change: () => Promise<void>): Promise<void> {
+    const next = (pendingSessionChanges.get(deviceId) ?? Promise.resolve()).then(change)
+    const pending = next.catch(() => { /* A failed request must leave subsequent requests runnable. */ })
+    pendingSessionChanges.set(deviceId, pending)
+    void pending.then(() => { if (pendingSessionChanges.get(deviceId) === pending) pendingSessionChanges.delete(deviceId) })
+    return next
   }
 
   const detachApprovalUpdates = eventBus.subscribe(event => {
     if (!closed && event.category === 'approval_update' && event.agentId === agentId && event.trustDomain === 'owner') {
-      void Promise.resolve().then(pushCompanionState).catch(() => { /* Devices can disconnect before refresh. */ })
+      void pushCompanionState().catch(() => { /* Devices can disconnect before refresh. */ })
+      if (event.severity === 'critical') return broadcastOwnerEventBubble(event)
     }
   })
 
-  async function decideCompanionApproval(deviceId: string, frame: Extract<DeviceGatewayFrame, { type: 'approval_decision' }>): Promise<void> {
+  async function decideCompanionApproval(deviceId: string, frame: Frame<'approval_decision'>): Promise<void> {
+    if (!safeId(frame.requestId) || !safeId(frame.commitmentId)) return
     let status: 'completed' | 'failed' = 'failed'
     let reply = 'Approval is unavailable'
     try {
@@ -758,7 +963,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       reply = 'Could not finish the approval decision.'
     }
     await sendOwnerFrame(deviceId, {
-      type: 'client_reply', requestId: frame.requestId, status, reply, personaName: resolvePersonaName(deviceId), ts: now(),
+      type: 'client_reply', requestId: frame.requestId, status, reply: displayText(reply),
+      personaName: resolveLegacyPersonaName(deviceId, activeSessionId(deviceId)), ts: now(),
     })
     await sendCompanionState(deviceId, frame.requestId)
   }
@@ -771,6 +977,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     if (closed || device.ownerUserId !== ownerUserId) return
     switch (frame.type) {
       case 'client_prompt':
+        await pendingSessionChanges.get(device.deviceId)
         await crossDeviceOrchestrator.handleClientPrompt(device.deviceId, frame)
         break
       case 'task_submit':
@@ -785,7 +992,17 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         })
         break
       case 'companion_sync':
-        await sendCompanionState(device.deviceId, frame.requestId)
+        await pendingSessionChanges.get(device.deviceId)
+        await sendCompanionSync(device.deviceId, frame.requestId)
+        break
+      case 'companion_request_history':
+        await pendingSessionChanges.get(device.deviceId)
+        if (!isConnectedOwner(device.deviceId) || !safeId(frame.requestId)) break
+        sessionAwareDevices.add(device.deviceId)
+        await sendCompanionSync(device.deviceId, frame.requestId, frame.sessionId, frame.limit)
+        break
+      case 'companion_set_session':
+        await queueSessionChange(device.deviceId, () => setCompanionSession(device.deviceId, frame))
         break
       case 'approval_decision':
         await decideCompanionApproval(device.deviceId, frame)
@@ -859,18 +1076,9 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       allowsText,
       sanitizeText: sanitizeFinalReplyText,
       now,
-      listSessionIds: async () => {
-        const sessions = await storage.working.listSessions?.({
-          trustDomain: 'owner',
-          agentId: options.agentId,
-          scopeKind: 'owner',
-          limit: 50,
-        }) ?? []
-        return sessions
-          .map(session => session.scope.scopeId)
-          .filter(scopeId => scopeId.startsWith('web:'))
-          .map(scopeId => scopeId.slice(4))
-      },
+      listSessionIds: async () => (await listWebSessions()).map(({ id }) => id),
+      observeOwnerTurn: moodService.startTurn,
+      onSessionUpdated: pushCompanionHistory,
     }),
     ...createStandalonePhase4ConsoleServices({
       agentId: options.agentId,
@@ -893,7 +1101,10 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       allowsText,
       ...(options.extensionRegistry ? { extensionRegistry: options.extensionRegistry } : {}),
       ...(options.personaCatalog ? { listPersonas: () => options.personaCatalog!.listPersonas() } : {}),
-      onSaved: snapshot => { applySettings(snapshot) },
+      onSaved(snapshot) {
+        applySettings(snapshot)
+        void pushCompanionState(undefined, true).catch(() => { /* Settings have already been saved. */ })
+      },
       now,
     }),
     ...createStandalonePhase6BConsoleServices({
@@ -941,6 +1152,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     voiceController,
     getPushRouter: () => pushRouter,
     getSettings: () => currentSettings,
+    getMoodSnapshot: moodService.getSnapshot,
     services,
     start() {
       if (closed) return
@@ -959,6 +1171,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       groupGovernanceEngine.close()
       detachInteractive()
       detachApprovalUpdates()
+      detachMood()
+      moodService.close()
       voiceController.close()
       briefingService.stop()
       goalTracker.stop()

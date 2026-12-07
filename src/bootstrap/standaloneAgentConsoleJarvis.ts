@@ -4,6 +4,7 @@ import type { AgentConsoleJson, AgentConsoleService, AgentConsoleSseEvent } from
 import type { KernelMessageAttachment, KernelTurnInput } from '../contracts/agentKernel.js'
 import type { DeviceNodeGateway, DevicePlatformKind } from '../contracts/deviceGateway.js'
 import type { JarvisEventCategory, JarvisEventSeverity } from '../contracts/eventBus.js'
+import { WEB_SESSION_ID_PATTERN } from '../contracts/jarvisWeb.js'
 import type {
   JarvisApprovalItem, JarvisChatMessageDto, JarvisDeviceSummary, JarvisSessionSummary, JarvisWebServicePorts,
 } from '../contracts/jarvisWeb.js'
@@ -34,8 +35,8 @@ function text(value: unknown, maxLength = Infinity): string {
   return value
 }
 
-function identifier(value: unknown): string {
-  if (typeof value !== 'string' || !identifierPattern.test(value)) return invalidRequest()
+function identifier(value: unknown, pattern = identifierPattern): string {
+  if (typeof value !== 'string' || !pattern.test(value)) return invalidRequest()
   return value
 }
 
@@ -101,59 +102,69 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
     return protectKernelText(text, allowsText, sanitizeText)
   }
 
-  async function* streamChat(input: KernelTurnInput): AsyncGenerator<AgentConsoleSseEvent> {
+  async function* streamChat(input: KernelTurnInput, sessionId: string): AsyncGenerator<AgentConsoleSseEvent> {
     // Assemble guarded text before sending it so credentials split across deltas are caught.
     const buffer = allowsText || sanitizeText ? { text: [] as string[], reasoning: [] as string[] } : undefined
-    for await (let event of kernel.streamTurn(input)) {
-      switch (event.type) {
-        case 'text_delta':
-          if (buffer) {
-            buffer.text.push(event.delta)
-            continue
-          }
-          break
-        case 'reasoning_delta':
-          if (buffer) {
-            buffer.reasoning.push(event.delta)
-            continue
-          }
-          break
-        case 'tool_call_result':
-          event = { ...event, content: sanitizeReply(event.content) }
-          break
-        case 'approval_required':
-          event = { ...event, summary: screenText(event.summary) }
-          break
-        case 'skipped':
-          event = { ...event, reason: screenText(event.reason) }
-          break
-        case 'error':
-          event = { ...event, message: screenText(event.message) }
-          break
-        case 'turn_complete': {
-          if (buffer) {
-            const reasoning = screenText(buffer.reasoning.join(''))
-            for (const delta of screenedKernelDeltas('reasoning_delta', buffer.reasoning, reasoning)) {
-              yield { event: delta.type, data: delta }
+    const observer = ports.observeOwnerTurn?.()
+    try {
+      for await (let event of kernel.streamTurn(input)) {
+        observer?.onEvent(event)
+        switch (event.type) {
+          case 'text_delta':
+            if (buffer) {
+              buffer.text.push(event.delta)
+              continue
             }
-            const reply = sanitizeReply(buffer.text.join(''))
-            for (const delta of screenedKernelDeltas('text_delta', buffer.text, reply)) {
-              yield { event: delta.type, data: delta }
+            break
+          case 'reasoning_delta':
+            if (buffer) {
+              buffer.reasoning.push(event.delta)
+              continue
             }
+            break
+          case 'tool_call_result':
+            event = { ...event, content: sanitizeReply(event.content) }
+            break
+          case 'approval_required':
+            event = { ...event, summary: screenText(event.summary) }
+            break
+          case 'skipped':
+            event = { ...event, reason: screenText(event.reason) }
+            break
+          case 'error':
+            event = { ...event, message: screenText(event.message) }
+            break
+          case 'turn_complete': {
+            try { await ports.onSessionUpdated?.(sessionId) } catch { /* A device refresh can fail independently of the Web turn. */ }
+            if (buffer) {
+              const reasoning = screenText(buffer.reasoning.join(''))
+              for (const delta of screenedKernelDeltas('reasoning_delta', buffer.reasoning, reasoning)) {
+                yield { event: delta.type, data: delta }
+              }
+              const reply = sanitizeReply(buffer.text.join(''))
+              for (const delta of screenedKernelDeltas('text_delta', buffer.text, reply)) {
+                yield { event: delta.type, data: delta }
+              }
+            }
+            const { result } = event
+            event = { ...event, result: {
+              ...result,
+              replyText: sanitizeReply(result.replyText),
+              ...(result.errorMessage === undefined ? {} : { errorMessage: screenText(result.errorMessage) }),
+              pendingApprovals: result.pendingApprovals.map(approval => ({
+                ...approval, argumentsJson: screenText(approval.argumentsJson), summary: screenText(approval.summary),
+              })),
+            } }
+            break
           }
-          const { result } = event
-          event = { ...event, result: {
-            ...result,
-            replyText: sanitizeReply(result.replyText),
-            ...(result.errorMessage === undefined ? {} : { errorMessage: screenText(result.errorMessage) }),
-            pendingApprovals: result.pendingApprovals.map(approval => ({
-              ...approval, argumentsJson: screenText(approval.argumentsJson), summary: screenText(approval.summary),
-            })),
-          } }
-          break
         }
+        yield { event: event.type, data: event as unknown as AgentConsoleJson }
       }
-      yield { event: event.type, data: event as unknown as AgentConsoleJson }
+    } catch (error) {
+      if (!input.signal?.aborted && input.isCurrent?.() !== false) observer?.onEvent({ type: 'error', code: 'turn_failed', message: '' })
+      throw error
+    } finally {
+      observer?.close()
     }
   }
 
@@ -184,7 +195,7 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
   const handlers: Record<string, NonNullable<AgentConsoleService['handle']>> = {
     async 'jarvis.sessions.read'() {
       for (const id of await ports.listSessionIds?.() ?? []) {
-        if (typeof id === 'string' && identifierPattern.test(id)) knownSessionIds.add(id)
+        if (typeof id === 'string' && WEB_SESSION_ID_PATTERN.test(id)) knownSessionIds.add(id)
       }
       const sessions = await Promise.all([...knownSessionIds].map(async id => {
         const session = await storage.working.getSession(ownerScope(id))
@@ -194,7 +205,7 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
     },
 
     async 'jarvis.messages.read'({ params, query }) {
-      const id = identifier(params.sessionId)
+      const id = identifier(params.sessionId, WEB_SESSION_ID_PATTERN)
       const scope = ownerScope(id)
       const limit = pageLimit(query.limit)
       const beforeSeq = beforeSequence(query.beforeSeq)
@@ -204,13 +215,13 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
       ])
       const messages = records.filter(record => record.role === 'user' || record.role === 'assistant')
         .map(({ id, seq, role, senderId, senderName, text, createdAt }) =>
-        ({ id, seq, role, senderId, senderName, text, createdAt } satisfies JarvisChatMessageDto))
+        ({ id, seq, role, senderId, senderName: sanitizeReply(senderName), text: sanitizeReply(text), createdAt } satisfies JarvisChatMessageDto))
       return { kind: 'json', value: { sessionId: id, session: session && sessionSummary(id, session), messages } }
     },
 
     async 'jarvis.chat.stream'(request, context) {
       const body = jsonObject(request.body)
-      const id = identifier(body.sessionId === undefined ? 'default' : body.sessionId)
+      const id = identifier(body.sessionId === undefined ? 'default' : body.sessionId, WEB_SESSION_ID_PATTERN)
       const message = text(body.text, 32_000)
       const attachments = chatAttachments(body.attachments)
       const occurredAt = now()
@@ -220,7 +231,7 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
         turnId: randomUUID(), platform: 'web', scope: ownerScope(id), senderId: ownerUserId, senderName: context.principal.username ?? 'Owner',
         text: message, ...(attachments === undefined ? {} : { attachments }), directlyAddressed: true, occurredAt,
         signal: context.signal, isCurrent: () => context.isCurrent(), ensureCurrent: async () => { context.ensureCurrent() },
-      }) }
+      }, id) }
     },
 
     async 'jarvis.approvals.read'({ query }) {

@@ -1,6 +1,6 @@
 import type { DeviceGatewayFrame, DeviceNodeGateway, DevicePlatformKind, DeviceTransportConnection } from '../../../contracts/deviceGateway.js'
 import {
-  parseDeviceGatewayFrame, readDeviceFrameIdentifier, readDeviceFrameInteger, validateDeviceId,
+  parseDeviceGatewayFrame, readDeviceFrameIdentifier, readDeviceFrameInteger, readWebSessionId, validateDeviceId,
 } from '../domain/deviceProtocol.js'
 
 type SocketLike = {
@@ -9,10 +9,17 @@ type SocketLike = {
   addEventListener(type: string, listener: (event: any) => void): void
 }
 type CompanionState = Extract<DeviceGatewayFrame, { type: 'companion_state' }>
+type CompanionHistory = Extract<DeviceGatewayFrame, { type: 'companion_history' }>
 
 const devicePlatforms = [
   'linux_server', 'nas', 'windows_pc', 'macos_pc', 'android', 'ios', 'smart_home', 'custom',
 ] as const satisfies readonly DevicePlatformKind[]
+const moods = ['idle', 'happy', 'thinking', 'working', 'alert', 'sleepy'] as const
+const activities = ['idle', 'listening', 'thinking', 'working', 'alert'] as const
+const bubbleCategories = ['reply', 'reminder', 'briefing', 'goal', 'approval', 'alert', 'checkin'] as const
+const bubbleSeverities = ['info', 'warn', 'critical'] as const
+const toolPhases = ['start', 'completed', 'failed', 'awaiting_approval'] as const
+const historyRoles = ['user', 'assistant'] as const
 
 function decodeFrame(data: unknown): unknown {
   if (typeof data !== 'string') throw new TypeError('Device frames must use WebSocket text messages')
@@ -24,14 +31,20 @@ function readFrameRecord(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
-function readFrameArray(value: unknown): readonly unknown[] {
-  if (!Array.isArray(value)) throw new TypeError('Invalid gateway frame array')
+function readFrameArray(value: unknown, maxLength = Infinity): readonly unknown[] {
+  if (!Array.isArray(value) || value.length > maxLength) throw new TypeError('Invalid gateway frame array')
   return value
 }
 
-function readFrameText(value: unknown, label: string): string {
-  if (typeof value !== 'string') throw new TypeError(`Invalid ${label}`)
+function readFrameText(value: unknown, label: string, maxLength = Infinity): string {
+  if (typeof value !== 'string' || value.length > maxLength) throw new TypeError(`Invalid ${label}`)
   return value
+}
+
+function readChoice<T extends string>(value: unknown, choices: readonly T[], label: string): T {
+  const match = choices.find(choice => choice === value)
+  if (match === undefined) throw new TypeError(`Invalid ${label}`)
+  return match
 }
 
 function checkFields(fields: Record<string, unknown>, required: readonly string[], optional: readonly string[] = []): void {
@@ -122,7 +135,42 @@ function readCompanionTask(value: unknown): CompanionState['recentTasks'][number
   }
 }
 
-function parseGatewayFrame(data: unknown): DeviceGatewayFrame {
+function readPersona(fields: Record<string, unknown>) {
+  return {
+    personaId: readDeviceFrameIdentifier(fields.personaId, 'persona ID'),
+    personaName: readFrameText(fields.personaName, 'persona name', 80),
+  }
+}
+
+function readAvailablePersona(value: unknown) {
+  const fields = readFrameRecord(value)
+  checkFields(fields, ['id', 'name'])
+  return { id: readDeviceFrameIdentifier(fields.id, 'persona ID'), name: readFrameText(fields.name, 'persona name', 80) }
+}
+
+function readAvailableSession(value: unknown) {
+  const fields = readFrameRecord(value)
+  checkFields(fields, ['id', 'title', 'updatedAt'])
+  return {
+    id: readWebSessionId(fields.id),
+    title: readFrameText(fields.title, 'session title', 160),
+    updatedAt: readDeviceFrameInteger(fields.updatedAt, 'session timestamp'),
+  }
+}
+
+function readHistoryMessage(value: unknown): CompanionHistory['messages'][number] {
+  const fields = readFrameRecord(value)
+  checkFields(fields, ['id', 'role', 'author', 'text', 'ts'])
+  return {
+    id: readDeviceFrameIdentifier(fields.id, 'message ID'),
+    role: readChoice(fields.role, historyRoles, 'message role'),
+    author: readFrameText(fields.author, 'message author', 80),
+    text: readFrameText(fields.text, 'message text', 16_000),
+    ts: readDeviceFrameInteger(fields.ts, 'message timestamp'),
+  }
+}
+
+export function parseGatewayFrame(data: unknown): DeviceGatewayFrame {
   const fields = readFrameRecord(decodeFrame(data))
   switch (fields.type) {
     case 'heartbeat_ping':
@@ -181,7 +229,13 @@ function parseGatewayFrame(data: unknown): DeviceGatewayFrame {
       }
     }
     case 'companion_state': {
-      checkFields(fields, ['type', 'personaName', 'devices', 'pendingApprovals', 'recentTasks', 'ts'], ['requestId'])
+      checkFields(fields, ['type', 'personaName', 'devices', 'pendingApprovals', 'recentTasks', 'ts'], [
+        'requestId', 'activeSessionId', 'personaId', 'mood', 'availablePersonas', 'availableSessions', 'checkInBubblesEnabled',
+      ])
+      const { activeSessionId, personaId, mood, availablePersonas, availableSessions, checkInBubblesEnabled } = fields
+      if (checkInBubblesEnabled !== undefined && typeof checkInBubblesEnabled !== 'boolean') {
+        throw new TypeError('Invalid check-in bubble preference')
+      }
       return {
         type: fields.type,
         ...(fields.requestId === undefined ? {} : { requestId: readDeviceFrameIdentifier(fields.requestId, 'device request ID') }),
@@ -189,7 +243,82 @@ function parseGatewayFrame(data: unknown): DeviceGatewayFrame {
         devices: readFrameArray(fields.devices).map(readCompanionDevice),
         pendingApprovals: readFrameArray(fields.pendingApprovals).map(readCompanionApproval),
         recentTasks: readFrameArray(fields.recentTasks).map(readCompanionTask),
+        ...(activeSessionId === undefined ? {} : { activeSessionId: readWebSessionId(activeSessionId) }),
+        ...(personaId === undefined ? {} : { personaId: readDeviceFrameIdentifier(personaId, 'persona ID') }),
+        ...(mood === undefined ? {} : { mood: readChoice(mood, moods, 'companion mood') }),
+        ...(availablePersonas === undefined ? {} : { availablePersonas: readFrameArray(availablePersonas, 128).map(readAvailablePersona) }),
+        ...(availableSessions === undefined ? {} : { availableSessions: readFrameArray(availableSessions, 50).map(readAvailableSession) }),
+        ...(checkInBubblesEnabled === undefined ? {} : { checkInBubblesEnabled }),
         ts: readDeviceFrameInteger(fields.ts, 'companion state timestamp'),
+      }
+    }
+    case 'client_stream_delta': {
+      checkFields(fields, ['type', 'requestId', 'sessionId', 'delta', 'ts'], ['personaName'])
+      const { personaName } = fields
+      return {
+        type: fields.type,
+        requestId: readDeviceFrameIdentifier(fields.requestId, 'device request ID'),
+        sessionId: readWebSessionId(fields.sessionId),
+        delta: readFrameText(fields.delta, 'stream delta', 8_000),
+        ...(personaName === undefined ? {} : { personaName: readFrameText(personaName, 'persona name', 80) }),
+        ts: readDeviceFrameInteger(fields.ts, 'stream timestamp'),
+      }
+    }
+    case 'client_tool_event': {
+      checkFields(fields, ['type', 'requestId', 'sessionId', 'toolCallId', 'toolName', 'phase', 'ts'], ['summary'])
+      const { summary } = fields
+      return {
+        type: fields.type,
+        requestId: readDeviceFrameIdentifier(fields.requestId, 'device request ID'),
+        sessionId: readWebSessionId(fields.sessionId),
+        toolCallId: readDeviceFrameIdentifier(fields.toolCallId, 'tool call ID'),
+        toolName: readDeviceFrameIdentifier(fields.toolName, 'tool name'),
+        phase: readChoice(fields.phase, toolPhases, 'tool event phase'),
+        ...(summary === undefined ? {} : { summary: readFrameText(summary, 'tool summary', 400) }),
+        ts: readDeviceFrameInteger(fields.ts, 'tool event timestamp'),
+      }
+    }
+    case 'companion_mood': {
+      checkFields(fields, ['type', 'mood', 'activity', 'personaId', 'personaName', 'ts'], ['detail'])
+      const { detail } = fields
+      return {
+        type: fields.type,
+        mood: readChoice(fields.mood, moods, 'companion mood'),
+        activity: readChoice(fields.activity, activities, 'companion activity'),
+        ...readPersona(fields),
+        ...(detail === undefined ? {} : { detail: readFrameText(detail, 'mood detail', 240) }),
+        ts: readDeviceFrameInteger(fields.ts, 'mood timestamp'),
+      }
+    }
+    case 'companion_bubble': {
+      checkFields(fields, ['type', 'bubbleId', 'category', 'title', 'message', 'mood', 'severity', 'ts'],
+        ['sessionId', 'commitmentId', 'ttlMs'])
+      const { sessionId, commitmentId } = fields
+      const ttlMs = fields.ttlMs === undefined ? undefined : readDeviceFrameInteger(fields.ttlMs, 'bubble TTL', 1_000)
+      if (ttlMs !== undefined && ttlMs > 60_000) throw new TypeError('Invalid bubble TTL')
+      return {
+        type: fields.type,
+        bubbleId: readDeviceFrameIdentifier(fields.bubbleId, 'bubble ID'),
+        category: readChoice(fields.category, bubbleCategories, 'bubble category'),
+        title: readFrameText(fields.title, 'bubble title', 160),
+        message: readFrameText(fields.message, 'bubble message', 1_000),
+        mood: readChoice(fields.mood, moods, 'companion mood'),
+        severity: readChoice(fields.severity, bubbleSeverities, 'bubble severity'),
+        ...(sessionId === undefined ? {} : { sessionId: readWebSessionId(sessionId) }),
+        ...(commitmentId === undefined ? {} : { commitmentId: readDeviceFrameIdentifier(commitmentId, 'commitment ID') }),
+        ...(ttlMs === undefined ? {} : { ttlMs }),
+        ts: readDeviceFrameInteger(fields.ts, 'bubble timestamp'),
+      }
+    }
+    case 'companion_history': {
+      checkFields(fields, ['type', 'sessionId', 'personaId', 'personaName', 'messages', 'ts'], ['requestId'])
+      return {
+        type: fields.type,
+        ...(fields.requestId === undefined ? {} : { requestId: readDeviceFrameIdentifier(fields.requestId, 'device request ID') }),
+        sessionId: readWebSessionId(fields.sessionId),
+        ...readPersona(fields),
+        messages: readFrameArray(fields.messages, 50).map(readHistoryMessage),
+        ts: readDeviceFrameInteger(fields.ts, 'history timestamp'),
       }
     }
     case 'ui_notify': {

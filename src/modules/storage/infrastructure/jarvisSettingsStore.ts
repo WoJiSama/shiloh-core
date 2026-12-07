@@ -3,6 +3,7 @@ import type { ButlerBriefingSettings, ButlerMemoryConsolidationSettings, JarvisM
 import type {
   JarvisPersonaBindingSettings, JarvisPushChannelSettings, JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore, JarvisVoiceSettings,
 } from '../../../contracts/jarvisSettings.js'
+import { WEB_SESSION_ID_PATTERN } from '../../../contracts/jarvisWeb.js'
 import type { GeofenceZone } from '../../../contracts/mobileCompanion.js'
 import type { QqGroupExtensionPolicy, QqKernelSettings } from '../../../contracts/qqKernelChannel.js'
 import { validateGeofenceZone } from '../../mobile/domain/mobilePolicy.js'
@@ -428,7 +429,7 @@ function readPersonaBindings(input: unknown): JarvisPersonaBindingSettings {
     devicePersonas: readPersonaBindingMap(bindings.devicePersonas, 'personaBindings.devicePersonas', 64, identifierPattern),
     groupPersonas: readPersonaBindingMap(bindings.groupPersonas, 'personaBindings.groupPersonas', 200),
     sessionPersonas: bindings.sessionPersonas === undefined ? {}
-      : readPersonaBindingMap(bindings.sessionPersonas, 'personaBindings.sessionPersonas', 128, identifierPattern),
+      : readPersonaBindingMap(bindings.sessionPersonas, 'personaBindings.sessionPersonas', 128, WEB_SESSION_ID_PATTERN),
   }
 }
 

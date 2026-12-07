@@ -2,8 +2,7 @@
  * Phase 4 PC Desktop Control Node (Windows / macOS) contracts.
  *
  * Connects to the central Jarvis `DeviceNodeGateway` over reverse WebSocket,
- * enforcing strict canonical directory allowlists, argv-only command execution
- * (never raw shell strings), and L0/L1/L2 risk tiers.
+ * enforcing canonical directory allowlists and L0/L1/L2 risk tiers.
  */
 import type { DevicePlatformKind, DeviceToolDescriptor } from './deviceGateway.js'
 
@@ -21,6 +20,15 @@ export type PcDesktopToolName =
   | 'pc_write_file'
   | 'pc_launch_app'
   | 'pc_run_command'
+  | 'pc_process_list'
+  | 'pc_disk_usage'
+  | 'pc_network_ports'
+  | 'pc_search_files'
+  | 'pc_open_target'
+  | 'pc_media_control'
+  | 'pc_kill_process'
+  | 'pc_run_shell'
+  | 'pc_lock_screen'
 
 export interface PcDesktopAllowedCommand {
   /** Logical command alias (e.g. `git-status`, `npm-test`) exposed to the model. */
@@ -36,7 +44,7 @@ export interface PcDesktopAllowedCommand {
 }
 
 export interface PcDesktopAllowlistConfig {
-  /** Canonical root directories allowed for `pc_list_dir`, `pc_read_file`, and `pc_write_file`. */
+  /** Canonical roots for file tools, opening local targets, and an explicit shell working directory. */
   readonly allowedRoots?: readonly string[]
   /** Allowlisted application identifiers/names that `pc_launch_app` may start. */
   readonly allowedApps?: readonly string[]
@@ -48,6 +56,8 @@ export interface PcDesktopAllowlistConfig {
   readonly maxDirEntries?: number
   /** Whether screen capture is explicitly enabled by the Owner (default false). */
   readonly allowScreenCapture?: boolean
+  /** Whether the Owner has enabled shell commands that still require individual approval (default false). */
+  readonly allowShellCommands?: boolean
 }
 
 export interface PcDesktopFileEntry {
@@ -63,6 +73,39 @@ export interface PcDesktopWindowInfo {
   readonly pid?: number
   readonly capturedAt: number
 }
+
+export interface PcDesktopProcessInfo {
+  readonly pid: number
+  readonly name: string
+  readonly memoryMb: number
+  readonly cpuSeconds: number
+  readonly windowTitle?: string
+}
+
+export interface PcDesktopDiskInfo {
+  readonly name: string
+  readonly label: string
+  readonly totalGb: number
+  readonly freeGb: number
+  readonly usedGb: number
+  readonly usedPercent: number
+}
+
+export interface PcDesktopPortInfo {
+  readonly protocol: 'tcp' | 'udp'
+  readonly localAddress: string
+  readonly localPort: number
+  readonly pid: number
+  readonly processName: string
+}
+
+export interface PcDesktopFileSearchMatch {
+  readonly path: string
+  readonly name: string
+  readonly sizeBytes: number
+}
+
+export type PcDesktopMediaAction = 'volume_up' | 'volume_down' | 'mute_toggle' | 'play_pause' | 'next_track' | 'prev_track'
 
 export interface PcDesktopScreenCapture {
   readonly mime: 'image/png' | 'image/jpeg' | 'image/webp'

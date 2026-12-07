@@ -65,6 +65,8 @@ async function startCompanion(t: TestContext, options: Partial<PcCompanionServer
     submitCrossDeviceTask: input => sendFrame({ ...input, type: 'task_submit' }),
     sendApprovalDecision: input => sendFrame({ ...input, type: 'approval_decision' }),
     requestCompanionSync: requestId => sendFrame({ type: 'companion_sync', requestId }),
+    requestCompanionHistory: input => sendFrame({ ...input, type: 'companion_request_history' }),
+    setCompanionSession: input => sendFrame({ ...input, type: 'companion_set_session' }),
     reportUpdateStatus: input => sendFrame({ ...input, type: 'update_status' }),
   }
   const server = await createPcCompanionServer({ deviceId, deviceName, hubConsoleUrl, node, port: 0, now: () => 42, ...options })
@@ -146,13 +148,13 @@ test('prompts send attachments directly and route other devices through task sub
   assert.deepEqual(prompt, { ok: true, requestId: prompt.requestId, mode: 'prompt' })
   assert.match(prompt.requestId, /^[0-9a-f-]{36}$/u)
   assert.deepEqual(sent[0], {
-    type: 'client_prompt', requestId: prompt.requestId, prompt: '请查看附件\n\n窗口 · Editor', attachments,
+    type: 'client_prompt', requestId: prompt.requestId, sessionId: 'default', prompt: '请查看附件\n\n窗口 · Editor', attachments,
   })
   let state = await (await get('state')).json()
   assert.deepEqual(state.presence, { state: 'thinking', ts: 42 })
   assert.deepEqual(state.messages, [{
     id: prompt.requestId, role: 'user', author: deviceName, text: '请查看附件', ts: 42,
-    attachments: [{ kind: 'image', name: 'screen.png', mime }],
+    attachments: [{ kind: 'image', name: 'screen.png', mime, previewUrl: `/api/attachment/${prompt.requestId}/0` }],
   }])
 
   const taskResponse = await post('prompt', { prompt: '  查看磁盘\n空间  ', targetDeviceId: hubId, contextNote: '卷 C:' })
@@ -194,9 +196,11 @@ test('approval and sync use gateway request IDs and report failed approval deliv
   assert.equal((await post('approval', { commitmentId: '', action: 'approve' })).status, 400)
   assert.equal((await post('approval', { commitmentId: pending.id, action: 'ignore' })).status, 400)
   assert.deepEqual(await (await post('sync')).json(), { ok: true })
-  assert.equal(sent.length, 3)
+  assert.equal(sent.length, 4)
   assert.equal(sent[2]?.type, 'companion_sync')
   assert.match((sent[2] as Extract<DeviceGatewayFrame, { type: 'companion_sync' }>).requestId, /^[0-9a-f-]{36}$/u)
+  assert.deepEqual(sent[3], { type: 'companion_request_history', requestId: (sent[3] as { requestId: string }).requestId,
+    sessionId: 'default', limit: 40 })
   node.disconnect()
   const offline = await post('approval', { commitmentId: pending.id, action: 'approve' })
   assert.equal(offline.status, 503)
@@ -291,7 +295,7 @@ test('SSE streams snapshots, replies, task updates, presence, and notifications 
     reply: '<img src=x onerror=alert(1)>', personaName: '星彩', pendingApprovals: [replyApproval], ts: 43 })
   assert.deepEqual(await events.next(), { name: 'message', data: {
     id: 'reply:req-1', role: 'assistant', author: '星彩', text: '<img src=x onerror=alert(1)>',
-    status: 'awaiting_approval', pendingApprovals: [replyApproval], ts: 43,
+    status: 'awaiting_approval', streaming: false, pendingApprovals: [replyApproval], ts: 43,
   } })
   const updated = await events.next()
   assert.equal(updated.name, 'state')

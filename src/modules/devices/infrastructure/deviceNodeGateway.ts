@@ -271,6 +271,8 @@ export function createDeviceNodeGateway(options?: {
         case 'client_prompt':
         case 'approval_decision':
         case 'companion_sync':
+        case 'companion_request_history':
+        case 'companion_set_session':
         case 'task_submit':
         case 'update_status': {
           const { identity } = device

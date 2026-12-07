@@ -21,6 +21,7 @@ Options
   --allowed-roots <r1,r2>         Directories allowed for file tools
   --allowed-apps <a1,a2>          Applications allowed for launch
   --allow-screen-capture          Enable desktop screen capture
+  --allow-shell-commands          Enable shell commands that require Owner approval
   --show-ui-notifications         Show Hub ui_notify frames as desktop notifications
   --companion-port <port>         Enable the loopback companion (0 picks a free port)
   --companion-session-file <path> Save the companion session (defaults beside --state-file)
@@ -81,6 +82,7 @@ async function main(args) {
         .map(flag => [flag, { type: 'string' }]),
     )
     options['allow-screen-capture'] = { type: 'boolean' }
+    options['allow-shell-commands'] = { type: 'boolean' }
     options.reconnect = { type: 'boolean' }
     options['show-ui-notifications'] = { type: 'boolean' }
     parsed = parseArgs({ args, options })
@@ -142,6 +144,7 @@ async function main(args) {
   let credentialWrite = Promise.resolve()
   let companionStartup
   let companionServer
+  let lastExternalWindow
   let stopping
 
   function shutdown(reason) {
@@ -170,22 +173,31 @@ async function main(args) {
     version: currentVersion,
     token,
     autoReconnect: { enabled: reconnect, initialDelayMs: 2_000, maxDelayMs: 30_000 },
+    getLastExternalWindow: () => lastExternalWindow,
     onSessionTokenRotated: credentialFile ? sessionToken => {
       credentialWrite = credentialFile.saveDeviceCredential(stateFile, { deviceId, sessionToken })
       return credentialWrite.catch(() => console.error('Could not save the PC desktop device credential.'))
     } : undefined,
     onConnectionStateChanged: companionModule ? connected => {
-      companionServer.setConnected(connected)
-      if (connected) void node.requestCompanionSync(randomUUID())
+      companionServer?.setConnected(connected)
+      if (connected) {
+        void node.requestCompanionSync(randomUUID())
+        void node.requestCompanionHistory({ requestId: randomUUID(), limit: 40 })
+      }
     } : undefined,
     onUpdateCommand: updater ? async frame => { await updater.applyUpdate(frame) } : undefined,
     onClientReply: companionModule ? frame => companionServer.handleClientReply(frame) : undefined,
+    onClientStreamDelta: companionModule ? frame => companionServer.handleClientStreamDelta(frame) : undefined,
+    onClientToolEvent: companionModule ? frame => companionServer.handleClientToolEvent(frame) : undefined,
     onCompanionState: companionModule ? frame => companionServer.handleCompanionState(frame) : undefined,
+    onCompanionMood: companionModule ? frame => companionServer.handleCompanionMood(frame) : undefined,
+    onCompanionBubble: companionModule ? frame => companionServer.handleCompanionBubble(frame) : undefined,
+    onCompanionHistory: companionModule ? frame => companionServer.handleCompanionHistory(frame) : undefined,
     onPresenceHint: companionModule ? frame => companionServer.handlePresenceHint(frame) : undefined,
     onUiNotify: frame => {
       companionServer?.handleUiNotify(frame)
       console.log(`[ui_notify] [${frame.severity}] ${frame.title}: ${frame.message}`)
-      if (showUiNotifications) {
+      if (showUiNotifications && !companionServer) {
         void showDesktopNotification(platform, frame.title, frame.message)
       }
     },
@@ -197,6 +209,7 @@ async function main(args) {
       allowedRoots: splitList(values['allowed-roots']),
       allowedApps: splitList(values['allowed-apps']),
       allowScreenCapture,
+      allowShellCommands: values['allow-shell-commands'] === true,
     },
     connectTransport: handlers => createWsDeviceClientTransport({
       url,
@@ -216,6 +229,11 @@ async function main(args) {
     companionStartup = companionModule.createPcCompanionServer({
       deviceId, deviceName: name, hubConsoleUrl: new URL('/#/shiloh', hubBaseUrl).href,
       node, port: companionPort, sessionFile: companionSessionFile, allowScreenCapture,
+      avatarsDir: path.join(path.dirname(companionSessionFile), 'avatars'),
+      readSystemInfo: desktop.readSystemInfo,
+      listProcesses: desktop.listProcesses,
+      listDisks: desktop.listDisks,
+      onExternalWindowUpdated: window => { lastExternalWindow = window },
       captureScreen: async () => desktop.captureScreen(contextTimeoutMs),
       readClipboard: async () => desktop.readClipboard(contextTimeoutMs),
       readActiveWindow: async () => desktop.readActiveWindow(contextTimeoutMs),

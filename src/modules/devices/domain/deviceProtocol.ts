@@ -1,4 +1,5 @@
 import type { DeviceGatewayFrame, DeviceToolDescriptor } from '../../../contracts/deviceGateway.js'
+import { WEB_SESSION_ID_PATTERN } from '../../../contracts/jarvisWeb.js'
 
 const deviceIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{1,63}$/u
 const toolNamePattern = /^[a-zA-Z_][a-zA-Z0-9_.-]{1,63}$/u
@@ -120,6 +121,11 @@ export function readDeviceFrameIdentifier(value: unknown, label: string, maxLeng
   return value
 }
 
+export function readWebSessionId(value: unknown): string {
+  if (typeof value !== 'string' || !WEB_SESSION_ID_PATTERN.test(value)) throw new TypeError('Invalid session ID')
+  return value
+}
+
 export function readDeviceFrameInteger(value: unknown, label: string, minimum = 0): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum) {
     throw new TypeError(`Invalid ${label}`)
@@ -228,6 +234,32 @@ export function parseDeviceGatewayFrame(raw: unknown): DeviceGatewayFrame {
     case 'companion_sync':
       checkFields(fields, ['type', 'requestId'])
       return { type: fields.type, requestId: readDeviceFrameIdentifier(fields.requestId, 'device request ID') }
+    case 'companion_request_history': {
+      checkFields(fields, ['type', 'requestId', 'sessionId', 'limit'])
+      const { requestId, sessionId } = fields
+      const limit = fields.limit === undefined ? undefined : readDeviceFrameInteger(fields.limit, 'history limit', 1)
+      if (limit !== undefined && limit > 50) throw new TypeError('Invalid history limit')
+      return {
+        type: fields.type,
+        requestId: readDeviceFrameIdentifier(requestId, 'device request ID'),
+        ...(sessionId === undefined ? {} : { sessionId: readWebSessionId(sessionId) }),
+        ...(limit === undefined ? {} : { limit }),
+      }
+    }
+    case 'companion_set_session': {
+      checkFields(fields, ['type', 'requestId', 'sessionId', 'personaId', 'checkInBubblesEnabled'])
+      const { requestId, sessionId, personaId, checkInBubblesEnabled } = fields
+      if (checkInBubblesEnabled !== undefined && typeof checkInBubblesEnabled !== 'boolean') {
+        throw new TypeError('Invalid check-in bubble preference')
+      }
+      return {
+        type: fields.type,
+        requestId: readDeviceFrameIdentifier(requestId, 'device request ID'),
+        ...(sessionId === undefined ? {} : { sessionId: readWebSessionId(sessionId) }),
+        ...(personaId === undefined ? {} : { personaId: personaId === null ? null : readDeviceFrameIdentifier(personaId, 'persona ID') }),
+        ...(checkInBubblesEnabled === undefined ? {} : { checkInBubblesEnabled }),
+      }
+    }
     case 'task_submit': {
       checkFields(fields, ['type', 'taskId', 'title', 'targetDeviceId', 'instruction', 'priority'])
       const { taskId, title, targetDeviceId, instruction, priority } = fields
