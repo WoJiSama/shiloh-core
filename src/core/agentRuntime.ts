@@ -38,7 +38,8 @@ import { validateAgentAudioAttachment } from '../modules/media/infrastructure/ag
 import { createAgentMusicExtraction, type MusicExtractionProvider } from '../modules/media/infrastructure/agentMusicExtraction.js'
 import { isPersonMemoryRedacted } from '../modules/memory/domain/personMemory.js'
 import { validateAgentMusicCard } from '../modules/media/infrastructure/agentMusicCard.js'
-import type { AgentTool, AgentToolContext } from '../contracts/agentTool.js'
+import type { KernelToolContext } from '../contracts/agentKernel.js'
+import type { AgentTool, AgentToolContext, AgentToolDeliveryGuard } from '../contracts/agentTool.js'
 import type { CommitmentSourceMessage } from '../contracts/commitments.js'
 import type { ConversationTopicCommitment } from '../contracts/conversationTopic.js'
 import { coreCapabilityToolName, createAgentCoreCapabilities, type CoreCapabilityOrigin } from '../modules/tools/infrastructure/agentCoreCapabilities.js'
@@ -165,6 +166,7 @@ import { validateAgentToolImage } from '../modules/image/infrastructure/agentToo
 
 type ResolvePersona = NonNullable<ReturnType<SimulationRuntimePorts['getPersona']>> & { binding: AgentBindingSnapshot; fixedPersona?: boolean }
 type RuntimePorts = Pick<SimulationRuntimePorts, 'logger' | 'getSection' | 'getExecutionConfig' | 'YTapi' | 'recordTokens' | 'getTodaySpendCny' | 'reflectCharacter' | 'reviewCharacter' | 'judgeSocialPermission' | 'describeImages' | 'personProfileExtract' | 'wakeGateJudge' | 'memeExtract' | 'lifeThreadProvider' | 'isLifeThreadsCurrent' | 'collectMessageSticker' | 'isLocalEmojiCurrent' | 'now'>
+type AgentToolSource = Parameters<NonNullable<AgentToolContext['isSourceAvailable']>>[0]
 
 export const AGENT_DEFERRED_POKE_DEFINITION_ID = 'core:deferred-poke:v1'
 
@@ -184,6 +186,8 @@ export interface AgentRuntimeOptions extends RuntimePorts {
   checkToolCurrent?(check: () => boolean): boolean
   /** When true, legacy background autonomy/memory/simulation loops stay dormant while Shiloh v2 AgentKernel owns runtime execution. */
   isLegacyAutonomyRetired?(): boolean
+  /** Keep deterministic inbox work available when AgentKernel owns the conversation's model turns. */
+  isConversationOwnedByKernel?(target: ConversationAddress, senderId?: string): boolean
   signal?: AbortSignal
   allowsText?(text: string, direction: 'incoming' | 'outgoing'): boolean
   /** Host credentials, including newly refreshed values, cannot become model-selected tool inputs. */
@@ -538,7 +542,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   }
   function conversationEnabled(target: ConversationAddress): boolean {
     if (options.unifiedGroupChat && target.kind === 'group') return true
-    return options.getSection().enabled !== false && (target.kind !== 'private' || options.privateChatEnabled === true)
+    return (target.kind !== 'private' || options.privateChatEnabled === true) &&
+      (options.isConversationOwnedByKernel?.(target) === true || options.getSection().enabled !== false)
   }
   function diceCurrent(target: ConversationAddress): boolean {
     try {
@@ -1557,6 +1562,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     isCurrent: torrentCurrent, responsible: torrentResponsible, openContext: openTorrentContext,
   })
   const allowsFileNames = (message: IncomingMessage) => message.parts.every(part => part.kind !== 'file' || !part.name || options.allowsText?.(part.name, 'incoming') !== false)
+  const allowsIncoming = (message: IncomingMessage) => options.allowsText?.(message.text, 'incoming') !== false && allowsFileNames(message)
   const memberTools = options.adapters.some(adapter => adapter.readConversationMember || adapter.listConversationMembers) ? createAgentMemberTools() : []
   const historyTools = options.history?.enabled === true ? [createAgentHistoryTool()] : []
   const interactionTools = createAgentInteractionTools({ enabled: options.interactions?.enabled === true })
@@ -1749,6 +1755,143 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     ...(options.now ? { now: options.now } : {}),
   })
   const deferredReminderTool = createAgentDeferredActionTool({ runtime: deferredActions, sourceAt: context => context.request?.occurredAt ?? 0 })
+
+  async function toolSourceAvailable(binding: AgentBindingSnapshot, adapter: PlatformConnectionAdapter, source: AgentToolSource,
+    guard: AgentQqActionGuard, matchesMessage?: (message: IncomingMessage) => boolean): Promise<boolean> {
+    const { target } = binding, { signal, isCurrent } = guard
+    try {
+      if (!isMessageId(source.messageId) || !isPlatformAccount(source.author) || !samePlatformNamespace(source.author, target.account) ||
+          !adapter.readMessage || !isCurrent()) return false
+      const messageId = source.messageId, author = { ...source.author }
+      const admitted = async () => isCurrent() && await inbox.canReply(target, messageId) && !await inbox.isRecalled(target, messageId) && isCurrent()
+      await guard.ensureCurrent()
+      if (!await admitted()) return false
+      const message = await adapter.readMessage(target, messageId, { signal, isCurrent })
+      if (!message || !isConversationAddress(message.conversation) || conversationAddressKey(message.conversation) !== conversationAddressKey(target) ||
+          message.messageId !== messageId || !isPlatformAccount(message.sender) || platformAccountKey(message.sender) !== platformAccountKey(author) ||
+          !Number.isSafeInteger(message.occurredAt) || message.occurredAt <= 0 || matchPersonMemoryCommand(message.text) ||
+          !allowsIncoming(message) || matchesMessage?.(message) === false || !isCurrent()) return false
+      await guard.ensureCurrent()
+      if (!await admitted()) return false
+      const { botId, scene } = personMemoryAddress(target), excerpt = message.text || '[工具请求]'
+      const redactions = await personMemory.getRedactions({ identity: { botId, personaId: agentPersonaScopeId(binding.agentId) }, subjectId: author.id })
+      return !isPersonMemoryRedacted({ scene, messageId, authorId: author.id, at: message.occurredAt, excerpt }, excerpt, redactions) &&
+        allowsIncoming(message) && (matchesMessage ? matchesMessage(message) && await admitted() : isCurrent())
+    } catch { return false }
+  }
+
+  function buildKernelToolContext(kernelCtx: KernelToolContext): AgentToolContext | undefined {
+    if (kernelCtx.platform !== 'qq' || !isPlatformIdentifier(kernelCtx.senderId)) return undefined
+    const kind = kernelCtx.scope.scopeKind === 'group' ? 'group' : 'private'
+    const id = kernelCtx.scope.scopeKind === 'owner' ? kernelCtx.senderId : kernelCtx.scope.scopeId
+    const candidates = kernelCtx.accountId === undefined ? adapters.values() :
+      [adapterFor({ account: { platform: 'qq', namespace: 'global', id: kernelCtx.accountId }, kind, id })]
+    let selected: { adapter: PlatformConnectionAdapter; binding: AgentBindingSnapshot } | undefined
+    for (const adapter of candidates) {
+      if (adapter?.account.platform !== 'qq' || !adapter.isReady() ||
+          kernelCtx.connectionId !== undefined && adapter.id !== kernelCtx.connectionId) continue
+      const binding = bindingFor({ account: adapter.account, kind, id })?.binding
+      if (binding) { selected = { adapter, binding }; break }
+    }
+    if (!selected) return undefined
+
+    const { adapter } = selected
+    const target = Object.freeze({ ...selected.binding.target, account: Object.freeze({ ...selected.binding.target.account }) })
+    const binding = Object.freeze({ ...selected.binding, target }), token = agentBindingToken(binding)
+    const user = Object.freeze({ ...target.account, id: kernelCtx.senderId })
+    const actor = Object.freeze({ kind: 'user' as const, user })
+    const signal = AbortSignal.any([toolCancellation.signal, ...(kernelCtx.signal ? [kernelCtx.signal] : []), ...(options.signal ? [options.signal] : [])])
+    const isCurrent = () => {
+      try {
+        return observeCurrent(() => !signal.aborted && isRunning() && conversationEnabled(target) && adapterFor(target) === adapter &&
+          adapter.isReady() && bindingIsCurrent(target, token) && !privacyBlocked(platformAccountKey(target.account)) &&
+          !isSenderBlocked(user, target.account) && kernelCtx.isCurrent())
+      } catch { return false }
+    }
+    const ensureCurrent = async () => {
+      if (!isCurrent()) throw new Error('扩展工具授权已失效')
+      await kernelCtx.ensureCurrent()
+      if (!isCurrent()) throw new Error('扩展工具授权已失效')
+    }
+    const { platformMessageId, messageText, occurredAt, replyToMessageId, replyAuthorId, mentionedUserIds } = kernelCtx
+    const request: AgentToolRequest | undefined = isMessageId(platformMessageId) && typeof messageText === 'string' ? Object.freeze({
+      messageId: platformMessageId, text: messageText,
+      ...(occurredAt === undefined ? {} : { occurredAt }),
+      mentions: Object.freeze((mentionedUserIds ?? []).filter(isPlatformIdentifier).map(id => Object.freeze({ ...target.account, id }))),
+      ...(isMessageId(replyToMessageId) ? { replyMessageId: replyToMessageId } : {}),
+      ...(isPlatformIdentifier(replyAuthorId) ? { replyAuthor: Object.freeze({ ...target.account, id: replyAuthorId }) } : {}),
+    }) : undefined
+    const isSourceAvailable = adapter.readMessage ? (source: AgentToolSource) =>
+      toolSourceAvailable(binding, adapter, source, { signal, isCurrent, ensureCurrent }, message =>
+        !isSenderBlocked(message.sender, target.account) && options.allowsToolInput?.(message.text) !== false &&
+        (!request || message.messageId !== request.messageId || message.text === request.text &&
+          (request.occurredAt === undefined || message.occurredAt === request.occurredAt))) : undefined
+    const sourceContext = { binding, actor, signal, isCurrent, ...(request ? { request } : {}) }
+    const context = request && isSourceAvailable ? createAgentToolSourceGuard(sourceContext, async () => {
+      if (!await isSourceAvailable({ messageId: request.messageId, author: user })) throw new Error('工具请求来源已失效')
+    }) : { ...sourceContext, ensureCurrent }
+    const deliveryGuard = async (extra?: AgentToolDeliveryGuard): Promise<AgentQqActionGuard> => {
+      const deliverySignal = extra ? AbortSignal.any([signal, extra.signal]) : signal
+      const current = () => !deliverySignal.aborted && isCurrent() && extra?.isCurrent() !== false
+      const guard = { signal: deliverySignal, isCurrent: current, async ensureCurrent() {
+        if (!current()) throw new Error('工具投递授权已失效')
+        await context.ensureCurrent()
+        await extra?.ensureCurrent?.()
+        if (!current()) throw new Error('工具投递授权已失效')
+      } }
+      await guard.ensureCurrent()
+      return guard
+    }
+    const allowsOutput = (text: string) => options.allowsToolInput?.(text) !== false && options.allowsText?.(text, 'outgoing') !== false
+    return {
+      ...context, botUserId: adapter.botUserId,
+      ...(isSourceAvailable ? { isSourceAvailable } : {}),
+      ...(options.recordTokens ? { recordUsage(model, usage) { options.recordTokens?.({ scope: simulationAddressKey(target), stage: 'agent-tool', model, usage }) } } : {}),
+      async sendImage(image, extra) {
+        const owned = validateAgentToolImage(image)
+        return messageActions.send({ version: 1, kind: 'message.send', target, binding,
+          parts: [{ kind: 'image', resource: { kind: 'reference', value: `base64://${owned.base64}` },
+            ...(owned.presentation ? { presentation: owned.presentation } : {}) }] }, await deliveryGuard(extra))
+      },
+      ...(adapter.actions.sendBundle ? { async sendBundle(items, extra) {
+        return messageActions.sendBundle!({ version: 1, kind: 'message.bundle.send', target, binding, items }, await deliveryGuard(extra))
+      } } : {}),
+      ...(adapter.actions.sendFile ? { async sendFile(file) {
+        return messageActions.sendFile!({ version: 1, kind: 'file.upload', target, binding, file }, await deliveryGuard())
+      } } : {}),
+      ...(adapter.actions.sendMedia ? {
+        async sendAudio(audio) {
+          return messageActions.sendMedia!({ version: 1, kind: 'media.send', target, binding, media: { ...audio, kind: 'audio' } }, await deliveryGuard())
+        },
+        async sendVideo(video) {
+          return messageActions.sendMedia!({ version: 1, kind: 'media.send', target, binding, media: { ...video, kind: 'video' } }, await deliveryGuard())
+        },
+      } : {}),
+      ...(kind === 'group' && adapter.actions.sendMusic ? { async sendMusic(music) {
+        return messageActions.sendMusic!({ version: 1, kind: 'music.send', target, binding, music }, await deliveryGuard())
+      } } : {}),
+      ...(kind === 'group' && adapter.actions.sendVideoCard ? { async sendVideoCard(card, extra) {
+        const owned = validateAgentVideoCard(card, allowsOutput)
+        return messageActions.sendVideoCard!({ version: 1, kind: 'video-card.send', target, binding, card: owned }, await deliveryGuard(extra))
+      } } : {}),
+      ...(kind === 'group' && adapter.actions.sendMediaRelay ? { async sendMediaRelay(plan, extra) {
+        const owned = validateAgentMediaRelayPlan(plan, { allowsText: text => sanitizeFinalReplyText(text) === text && allowsOutput(text) })
+        const text = owned.items.map(item => item.parts.flatMap(part => part.kind === 'text' ? [part.text] : []).join('')).join('\n')
+        if (!allowsOutput(text)) throw new Error('视频文字不可用')
+        return messageActions.sendMediaRelay!({ version: 1, kind: 'media-relay.send', target, binding, mode: 'forward', plan: owned }, await deliveryGuard(extra))
+      } } : {}),
+      ...(kind === 'group' && adapter.readConversationMember ? { async readMember(userId) {
+        if (!isPlatformIdentifier(userId)) return undefined
+        await context.ensureCurrent()
+        return readGroupMember(target, userId, signal, isCurrent)
+      } } : {}),
+      ...(kind === 'group' && adapter.listConversationMembers ? { async listMembers() {
+        await context.ensureCurrent()
+        return readGroupMembers(target, signal, isCurrent)
+      } } : {}),
+    }
+  }
+
   const registeredTools = createAgentTools({
     get builtIn() { return [...memberTools, ...historyTools, ...(interactionsCurrent() ? interactionTools : []), ...qqActions.builtIn,
       ...(options.deferredActions?.enabled === true && deferredHostCurrent() ? [deferredReminderTool] : []), ...(options.toolRegistry?.builtIn ?? [])] },
@@ -1853,25 +1996,12 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
             incoming._sendAgentToolVideoCard!(card, () => isCurrent() && toolCurrent(), signal, ensureCurrent),
         } : {}),
         ...(actor.kind === 'user' && target.kind === 'group' && adapterFor(target)?.readMessage ? {
-          async isSourceAvailable(source: { readonly messageId: string; readonly author: PlatformUserRef }, toolCurrent: () => boolean, signal: AbortSignal): Promise<boolean> {
-            const adapter = adapterFor(target), current = () => observeCurrent(() => !signal.aborted && isCurrent() && toolCurrent() && adapterFor(target) === adapter)
-            try {
-              if (!isMessageId(source.messageId) || !isPlatformAccount(source.author) || !samePlatformNamespace(source.author, target.account) || !adapter?.readMessage || !current()) return false
-              const messageId = source.messageId, author = { ...source.author }
-              await incoming._ensureAgentToolCurrent!()
-              if (!current() || !await inbox.canReply(target, messageId) || await inbox.isRecalled(target, messageId) || !current()) return false
-              const message = await adapter.readMessage(target, messageId, { isCurrent: current })
-              if (!message || !isConversationAddress(message.conversation) || conversationAddressKey(message.conversation) !== conversationAddressKey(target) ||
-                  message.messageId !== messageId || !isPlatformAccount(message.sender) || platformAccountKey(message.sender) !== platformAccountKey(author) ||
-                  !Number.isSafeInteger(message.occurredAt) || message.occurredAt <= 0 || matchPersonMemoryCommand(message.text) ||
-                  options.allowsText?.(message.text, 'incoming') === false || !allowsFileNames(message) || !current()) return false
-              await incoming._ensureAgentToolCurrent!()
-              if (!current() || !await inbox.canReply(target, messageId) || await inbox.isRecalled(target, messageId) || !current()) return false
-              const { botId, scene } = personMemoryAddress(target), excerpt = message.text || '[工具请求]'
-              const redactions = await personMemory.getRedactions({ identity: { botId, personaId: agentPersonaScopeId(binding.agentId) }, subjectId: author.id })
-              return !isPersonMemoryRedacted({ scene, messageId, authorId: author.id, at: message.occurredAt, excerpt }, excerpt, redactions) &&
-                options.allowsText?.(message.text, 'incoming') !== false && allowsFileNames(message) && current()
-            } catch { return false }
+          async isSourceAvailable(source: AgentToolSource, toolCurrent: () => boolean, signal: AbortSignal): Promise<boolean> {
+            const adapter = adapterFor(target)
+            return !!adapter && toolSourceAvailable(binding, adapter, source, { signal,
+              isCurrent: () => observeCurrent(() => !signal.aborted && isCurrent() && toolCurrent() && adapterFor(target) === adapter),
+              ensureCurrent: () => incoming._ensureAgentToolCurrent!(),
+            })
           },
         } : {}),
         ...(typeof incoming._sendAgentToolMedia === 'function' && adapterFor(target)?.actions.sendMedia ? {
@@ -4150,6 +4280,32 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   let shuttingDown: Promise<void> | undefined
   let started = false
 
+  function allowsKernelIncoming(message: IncomingMessage): boolean {
+    const target = message.conversation, adapter = adapterFor(target)
+    return isRunning() && !!adapter?.isReady() && hasValidInboundEvent({ kind: 'message', message }, adapter) &&
+      adapter.allowsReply?.(message) !== false && !isSenderBlocked(message.sender, target.account) &&
+      !personMemoryCommand(message) && allowsIncoming(message) && options.allowsToolInput?.(message.text) !== false
+  }
+
+  function isExclusiveDeterministicCommand(message: IncomingMessage): boolean {
+    if (personMemoryCommand(message)?.standalone) return true
+    const target = message.conversation
+    if (isSenderBlocked(message.sender, target.account) || !allowsIncoming(message)) return false
+    const binding = bindingFor(target)?.binding
+    if (!binding || message.binding && !isSameBinding(message.binding, binding)) return false
+    return Boolean(
+      target.account.platform === 'qq' && chatCommands && parseAgentChatCommand(message.text) ||
+      target.kind === 'group' && (
+        target.account.platform === 'qq' && groupControl && groupControlCurrent(binding) && groupControl.isCommand(message) ||
+        groupLogCurrent(target) && parseAgentGroupLogCommand(message.text) ||
+        diceCurrent(target) && diceCandidate(message) || gameCandidate(message, binding)
+      ) ||
+      bilibiliQualityCurrent(target) && isAgentBilibiliQualityCommand(message) ||
+      magnetSearchCurrent(target) && parseAgentMagnetSearchCommand(message.text) ||
+      isTorrentCandidate(message) || switches.feature('musicExtraction', target) && extraction.isCommand(message)
+    )
+  }
+
   function accept(adapter: PlatformConnectionAdapter, event: PlatformConversationEvent): Promise<void> {
     // Admission order is assigned before any member/storage await, so later messages
     // cannot overtake an on/off/export command from this receiving account.
@@ -4396,7 +4552,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       const extractionCommand = switches.feature('musicExtraction', target) && extraction.isCommand(event.message)
       const mediaCandidate = isMediaRelayCandidate(event.message)
       const shareToSpace = text.startsWith(sharedSpaceGroupPrefix) && options.sharedMemorySpaces?.available(target) === true
-      if (!text && !extractionCandidate && !mediaCandidate || text.startsWith('#') && !shareToSpace || (text && !privateChat && '.\\/'.includes(text.charAt(0)) && !extractionCommand && !qualityCommand && !magnetCommand)) return
+      if (options.isConversationOwnedByKernel?.(target, sender.id) !== true &&
+          (!text && !extractionCandidate && !mediaCandidate || text.startsWith('#') && !shareToSpace ||
+            (text && !privateChat && '.\\/'.includes(text.charAt(0)) && !extractionCommand && !qualityCommand && !magnetCommand))) return
       const quoteId = isMessageId(quote?.messageId) ? quote.messageId : undefined
       const message: IncomingMessage = {
         version: 1, conversation: target, sender, occurredAt, text,
@@ -5066,6 +5224,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
               ? 'contact' : await inboxDispatch.claim(event.message, persona.binding))
             if (claimed && (claimed !== 'mediaRelay' || !options.unifiedGroupChat)) {
               // Commands with their own reply paths consume the message.
+            } else if (options.isConversationOwnedByKernel?.(target, event.kind === 'message' ? event.message.sender.id : undefined) === true) {
+              // AgentKernel owns model turns. Acknowledge the deterministic work below.
             } else if (event.kind === 'message' && await answerScoped(event.message, persona, adapter)) {
               // Externally sourced replies keep their provenance outside normal chat and persona memory.
             } else if (queue.kind !== 'simulation' && event.kind === 'message') {
@@ -5418,6 +5578,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   return {
     runtime,
     management,
+    allowsKernelIncoming,
+    isExclusiveDeterministicCommand,
+    buildKernelToolContext,
     ...(groupControl ? { groupControl: { read: groupControl.read, update: groupControl.update, corpus: groupControl.corpus, removeSample: groupControl.removeSample } } : {}),
     ...(styleLearning ? { styleLearning } : {}),
     listRegisteredToolNames: () => registeredTools.listRegistryToolNames().all,

@@ -134,7 +134,8 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
     }
 
     const outcome = { handled: true, replied: false, reason, trustDomain }
-    const { signal, senderId, senderName, text, attachments, platformMessageId, replyToMessageId, quotedMessage, occurredAt } = input
+    const { signal, senderId, senderName, text, attachments, platformMessageId, replyToMessageId, quotedMessage, occurredAt,
+      connectionId, accountId, mentionedUserIds } = input
     if (signal?.aborted) return outcome
     const attachmentFields = attachments?.length ? { attachments } : {}
     const messageIdFields = {
@@ -166,6 +167,9 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
       turnId: randomUUID(), platform: 'qq', scope, senderId, senderName, text, directlyAddressed, occurredAt,
       ...attachmentFields,
       ...messageIdFields,
+      ...(connectionId === undefined ? {} : { connectionId }),
+      ...(accountId === undefined ? {} : { accountId }),
+      ...(mentionedUserIds === undefined ? {} : { mentionedUserIds }),
       ...(quotedMessage === undefined ? {} : { quotedMessage }),
       ...(signal === undefined ? {} : { signal }),
       isCurrent: () => !signal?.aborted,

@@ -46,6 +46,9 @@ export interface QqIncomingTurnInput {
   readonly senderId: string
   readonly senderName: string
   readonly text: string
+  readonly connectionId?: string
+  readonly accountId?: string
+  readonly mentionedUserIds?: readonly string[]
   readonly attachments?: readonly KernelMessageAttachment[]
   readonly mentionedBot?: boolean
   readonly repliedToBot?: boolean

@@ -1,19 +1,15 @@
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
-import { once } from 'node:events'
-import { mkdtemp, rm, stat } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
 
 const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const load = name => import(pathToFileURL(path.join(release, 'dist/backend', name)).href)
 const { createAgentRuntime, createAgentBindingDirectory } = await load('core/index.js')
 const { conversationAddressKey, platformAccountKey, agentBindingToken } = await load('modules/runtime/domain/agentBindings.js')
 const { createAgentInbox } = await load('modules/runtime/infrastructure/agentInbox.js')
-const { connectAgentRedis, openAgentRedis, agentRedisPrefix } = await load('modules/runtime/infrastructure/agentRedis.js')
 const { createAgentDiagnostics } = await load('modules/runtime/infrastructure/agentDiagnostics.js')
 const { annotateDeliveryFailure } = await load('modules/messaging/domain/deliveryReceipt.js')
 const { createAgentMediaOutboxLedger, agentMediaOutboxId } = await load('modules/media/infrastructure/agentMediaOutboxLedger.js')
@@ -35,20 +31,13 @@ async function fixture(t, settings = {}) {
     : selectedShare.provider === 'youtube' ? `https://www.youtube.com/watch?v=${selectedShare.reference.id}`
     : selectedShare.provider === 'pixiv' ? `https://www.pixiv.net/artworks/${selectedShare.reference.id}`
     : `https://www.bilibili.com/video/${selectedShare.reference.id}`
-  assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0, 'Core workflow proof requires Redis')
-  const directory = await mkdtemp(path.join(tmpdir(), 'core-media-relay-')), socket = path.join(directory, 'redis.sock')
-  const server = spawn('redis-server', ['--port', '0', '--unixsocket', socket, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' })
-  const exited = once(server, 'exit')
-  let reader, connection, host
+  assert.equal(redisAvailable, true, 'Core workflow proof requires Redis')
+  let host
   t.after(async () => {
-    settings.release?.(); await host?.stop(); await connection?.close(); if (reader?.isOpen) await reader.close()
-    if (server.exitCode === null && server.signalCode === null) server.kill('SIGTERM')
-    await exited; await rm(directory, { recursive: true, force: true })
+    settings.release?.(); await host?.stop()
   })
-  await waitFor(() => stat(socket).then(() => true, () => false), 'Redis ready')
-  reader = await connectAgentRedis(`unix://${socket}`)
-  connection = await openAgentRedis({ url: `unix://${socket}`, instance: 'media-runtime', onLost() {} })
-  const prefix = agentRedisPrefix('media-runtime'), { storage } = connection, now = Date.now()
+  const { reader, storage, prefix, isCurrent } = await createAgentRedisFixture(t, 'media-runtime')
+  const now = Date.now()
   const accounts = settings.groupIds ? ['923001', '923002'].map(id => ({ platform: 'qq', namespace: 'global', id }))
     : ['robot-a', 'robot-b'].map((id, index) => ({ platform: 'fixture', namespace: settings.siblings ? 'same' : `ns-${index}`, id }))
   const targets = accounts.map((account, index) => ({ account, kind: 'group', id: settings.groupIds?.[index] ?? 'room' }))
@@ -87,7 +76,7 @@ async function fixture(t, settings = {}) {
     return settings.deliver ? settings.deliver(stage, action, guard, f) : { state: 'sent', messageId: `sent-${calls.length}` }
   }
   function makeHost() {
-    return createAgentRuntime({ storage, adapters, now: () => now, isExecutionCurrent: () => connection.isCurrent() && current,
+    return createAgentRuntime({ storage, adapters, now: () => now, isExecutionCurrent: () => isCurrent() && current,
       ...(settings.diagnostics ? { diagnostics: settings.diagnostics } : {}),
       featureSwitches: settings.featureSwitches,
       privateChatEnabled: true, useTextGroup: () => settings.mode === 'text', history: { enabled: true, retentionDays: 30, maxMessagesPerConversation: 1000 },
@@ -157,7 +146,7 @@ for (const mode of ['simulation', 'text']) test(`Core ${mode} group relay persis
 })
 
 test('group-only relay skips new events and restarts cancel queued work in a disabled group', {
-  timeout: 20000, skip: spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status !== 0,
+  timeout: 20000, skip: !redisAvailable,
 }, async t => {
   const groupIds = ['318001', '318002']
   const settings = { groupIds, featureSwitches: { features: { mediaRelay: { mode: 'groups', groups: [groupIds[0]] } } } }

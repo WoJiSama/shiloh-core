@@ -56,6 +56,9 @@ export interface KernelTurnInput {
   readonly senderId: string
   readonly senderName: string
   readonly text: string
+  readonly connectionId?: string
+  readonly accountId?: string
+  readonly mentionedUserIds?: readonly string[]
   readonly attachments?: readonly KernelMessageAttachment[]
   readonly platformMessageId?: string
   readonly replyToMessageId?: string
@@ -87,6 +90,14 @@ export interface KernelToolContext {
   readonly scope: UnifiedScopeKey
   readonly senderId: string
   readonly senderName: string
+  readonly connectionId?: string
+  readonly accountId?: string
+  readonly platformMessageId?: string
+  readonly messageText?: string
+  readonly occurredAt?: number
+  readonly replyToMessageId?: string
+  readonly replyAuthorId?: string
+  readonly mentionedUserIds?: readonly string[]
   readonly trustDomain: TrustDomain
   readonly taskFirst: boolean
   readonly delegationDepth?: number

@@ -21,15 +21,14 @@ import {
   createAgentRuntime,
   createLinuxSystemdAgentDiceScriptRunner,
   createQqExtensionRegistryFromLegacyTools,
-  evaluateLegacyConversationBypass,
-  isHostAdminCommand,
   mountCoreCapabilityExtensionsFromLegacyTools,
   mountQqVerticalExtensions,
   resolveLegacySimulationPolicy,
   resolveOwnerAccountId,
 } from '../core/index.js'
-import type { KernelMessageAttachment, KernelToolContext } from '../contracts/agentKernel.js'
+import type { KernelToolContext } from '../contracts/agentKernel.js'
 import type { AgentToolContext } from '../contracts/agentTool.js'
+import { isQqKernelConversation, routeStandaloneQqMessage } from './standaloneQqMessageIngress.js'
 import { openStandaloneTorrent } from './standaloneTorrent.js'
 import { openStandaloneGroupLog } from './standaloneGroupLog.js'
 import { createStandaloneDiceRuntime } from './standaloneDice.js'
@@ -43,7 +42,6 @@ import { removeToolPromptsFromMessages } from '../modules/foundation/domain/text
 import { createAgentPersonExtractor } from '../modules/memory/infrastructure/agentPersonExtractor.js'
 import { createAgentConversationSummary } from '../modules/memory/infrastructure/agentConversationSummary.js'
 import { createAgentGroupMemoryModel } from '../modules/memory/infrastructure/agentGroupMemoryModel.js'
-import { personMemoryCommand } from '../modules/memory/domain/personMemoryCommands.js'
 import { createAgentSimulationWakeGate, createAgentSimulationMemeExtractor } from '../modules/simulation/infrastructure/agentSimulationModels.js'
 import { createAgentSemanticBackend } from '../modules/memory/infrastructure/agentSemanticBackend.js'
 import { createModelExecutor } from '../modules/models/application/modelExecution.js'
@@ -754,101 +752,41 @@ return 1`
                 }
               }
             }
-            if (event.kind === 'message') {
-              const msg = event.message
-              const isOwner = Boolean(ownerMasterId && msg.sender.id === ownerMasterId)
-              const conversationKind = msg.conversation.kind
-              if (conversationKind === 'group') {
-                const rule = governanceRuleFor(msg.conversation.id)
-                if (rule && jarvisRuntime) {
-                  // Standalone privacy commands have their own admission and revocation path.
-                  if (personMemoryCommand(msg)?.standalone) return accept(event)
-                  const { guard, sendGroupText } = governanceActions(msg.conversation, msg.sender, rule)
-                  if (guard.isCurrent()) {
-                    const outcome = await jarvisRuntime.groupGovernanceEngine.handleGroupMessage({
-                      groupId: msg.conversation.id, senderId: msg.sender.id, text: msg.text, occurredAt: msg.occurredAt, isOwner,
-                      ...(msg.senderName && allowsSecretText(msg.senderName) ? { senderName: msg.senderName } : {}),
-                      sendGroupText,
-                      ...(adapter.moderateMessage ? { moderateMessage: (action, muteSeconds) =>
-                        adapter.moderateMessage!(msg, action, guard, muteSeconds) } : {}),
-                    })
-                    if (outcome.shortCircuitLlm) return
-                  }
-                }
-              }
-              const qqSettings = jarvisRuntime?.getSettings().qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS
-              if (conversationKind === 'private' || conversationKind === 'group') {
-                const routing = evaluateLegacyConversationBypass({
-                  platform: 'qq',
-                  qqKernelEnabled: Boolean(jarvisRuntime && qqSettings.enabled),
-                  ownerPrivateEnabled: qqSettings.ownerPrivateEnabled,
-                  groupChatEnabled: qqSettings.groupChatEnabled,
-                  conversationKind,
-                  isOwner,
-                  isHostAdminCommand: isHostAdminCommand(msg.text),
+            if (event.kind !== 'message') return accept(event)
+            const msg = event.message
+            return routeStandaloneQqMessage(event, {
+              adapter, accept, ownerId: ownerMasterId, signal: executionSignal, allowsSecretText,
+              settings: jarvisRuntime?.getSettings().qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS,
+              router: jarvisRuntime?.qqRouter,
+              isExclusiveDeterministicCommand: message => host?.isExclusiveDeterministicCommand(message) === true,
+              allowsKernelIncoming: message => host?.allowsKernelIncoming(message) === true,
+              async handleGovernance(message, isOwner) {
+                const rule = governanceRuleFor(message.conversation.id)
+                if (!rule || !jarvisRuntime) return false
+                const { guard, sendGroupText } = governanceActions(message.conversation, message.sender, rule)
+                if (!guard.isCurrent()) return false
+                const outcome = await jarvisRuntime.groupGovernanceEngine.handleGroupMessage({
+                  groupId: message.conversation.id, senderId: message.sender.id, text: message.text, occurredAt: message.occurredAt, isOwner,
+                  ...(message.senderName && allowsSecretText(message.senderName) ? { senderName: message.senderName } : {}),
+                  sendGroupText,
+                  ...(adapter.moderateMessage ? { moderateMessage: (action, muteSeconds) =>
+                    adapter.moderateMessage!(message, action, guard, muteSeconds) } : {}),
                 })
-                if (routing.routeToAgentKernel && jarvisRuntime) {
-                  const attachments: KernelMessageAttachment[] = []
-                  for (const part of msg.parts) {
-                    if ((part.kind === 'image' || part.kind === 'audio' || part.kind === 'video' || part.kind === 'file') &&
-                        part.resource?.kind === 'url') {
-                      attachments.push({
-                        kind: part.kind,
-                        url: part.resource.value,
-                        ...(part.name ? { name: part.name } : {}),
-                      })
-                    }
-                  }
-                  const mentionedBot = msg.directedToAccount || msg.mentions.some(user => user.id === adapter.account.id)
-                  const quote = msg.quote
-                  const repliedToBot = quote?.author?.id === adapter.account.id
-                  const replyToMessageId = quote?.messageId
-                  const quoteText = quote?.text?.trim()
-                  const quotedMessage = quoteText && allowsSecretText(quoteText) ? {
-                    ...(replyToMessageId ? { messageId: replyToMessageId } : {}),
-                    ...(quote?.author?.id && allowsSecretText(quote.author.id) ? { senderId: quote.author.id } : {}),
-                    ...(quote?.authorName && allowsSecretText(quote.authorName) ? { senderName: quote.authorName } : {}),
-                    text: quoteText.slice(0, 500),
-                  } : undefined
-                  const outcome = await jarvisRuntime.qqRouter.handleIncomingMessage({
-                    conversationKind,
-                    conversationId: msg.conversation.id,
-                    senderId: msg.sender.id,
-                    senderName: msg.senderName ?? msg.sender.id,
-                    text: msg.text,
-                    ...(attachments.length ? { attachments } : {}),
-                    mentionedBot,
-                    repliedToBot,
-                    ...(msg.messageId ? { platformMessageId: msg.messageId } : {}),
-                    ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
-                    ...(quotedMessage ? { quotedMessage } : {}),
-                    occurredAt: msg.occurredAt,
-                    signal: executionSignal,
-                    sendReply: async replyText => {
-                      const clean = replyText.trim()
-                      if (!clean || !allowsSecretText(clean)) return
-                      const guard = {
-                        signal: executionSignal,
-                        isCurrent: () => !executionSignal.aborted && storage?.isCurrent() === true && config.isConfigCurrent(),
-                        ensureCurrent: async () => {
-                          if (executionSignal.aborted || storage?.isCurrent() !== true || !config.isConfigCurrent()) {
-                            throw new Error('QQ 回复授权已失效')
-                          }
-                        },
-                      }
-                      await rawSend({
-                        version: 1,
-                        kind: 'message.send',
-                        target: msg.conversation,
-                        parts: [{ kind: 'text', text: clean }],
-                        ...(msg.messageId && conversationKind === 'group' ? { replyTo: msg.messageId } : {}),
-                      }, guard)
-                    },
-                  })
-                  if (outcome.handled) return
-                }
-              }
-              if (ownerMasterId && msg.conversation.kind === 'private' && msg.sender.id === ownerMasterId) {
+                return outcome.shortCircuitLlm
+              },
+              async sendReply(replyText) {
+                const clean = replyText.trim()
+                if (!clean || !allowsSecretText(clean)) return
+                const isCurrent = () => !executionSignal.aborted && storage?.isCurrent() === true && config.isConfigCurrent()
+                await rawSend({
+                  version: 1, kind: 'message.send', target: msg.conversation,
+                  parts: [{ kind: 'text', text: clean }],
+                  ...(msg.messageId && msg.conversation.kind === 'group' ? { replyTo: msg.messageId } : {}),
+                }, { signal: executionSignal, isCurrent, async ensureCurrent() {
+                  if (!isCurrent()) throw new Error('QQ 回复授权已失效')
+                } })
+              },
+              mirrorOwnerMessage() {
                 void jarvisRuntime?.ownerBridge.mirrorQqOwnerMessage({
                   role: 'user',
                   text: msg.text,
@@ -856,9 +794,8 @@ return 1`
                   ...(msg.messageId ? { platformMessageId: msg.messageId } : {}),
                   createdAt: msg.occurredAt,
                 })
-              }
-            }
-            return accept(event)
+              },
+            })
           })
         },
         actions: {
@@ -1151,6 +1088,8 @@ return 1`
       observeExecutionCurrent: check => config.observeConfigCurrent(check),
       checkToolCurrent: check => config.observeConfigCurrent(check),
       isLegacyAutonomyRetired: () => jarvisRuntime?.getSettings().qqKernel?.retireLegacyPersonaLoop ?? DEFAULT_QQ_KERNEL_SETTINGS.retireLegacyPersonaLoop,
+      isConversationOwnedByKernel: (target, senderId) => Boolean(jarvisRuntime &&
+        isQqKernelConversation(target, senderId, jarvisRuntime.getSettings().qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS, ownerMasterId)),
       signal: executionSignal,
       allowsText: (text, direction) => (direction !== 'outgoing' || allowsSecretText(text)) &&
         (direction === 'outgoing' && config.forbiddenWords.blockOutput === false || !words.findForbiddenWord(text, config.forbiddenWords)),
@@ -1594,6 +1533,8 @@ return 1`
           ensureCurrent: async () => { if (!isCurrent()) throw new Error('网页工具授权已失效') } }
       }
       const buildLegacyContext = (kernelCtx: KernelToolContext): AgentToolContext => {
+        const live = host?.buildKernelToolContext(kernelCtx)
+        if (live) return live
         const identity = { platform: kernelCtx.platform, namespace: 'global' }
         const syntheticBinding: AgentBindingSnapshot = {
           source: 'configured',
