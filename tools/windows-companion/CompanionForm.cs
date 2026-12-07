@@ -21,6 +21,15 @@ internal sealed class CompanionForm : Form
     private const uint ModControl = 0x0002;
     private const uint ModNoRepeat = 0x4000;
     private const uint VkSpace = 0x20;
+    private const uint VkOem3 = 0xC0;
+    private static readonly HotkeyPreset[] HotkeyPresets =
+    {
+        new("alt_grave", "Alt+`", "Alt + `（Esc 下方波浪键，推荐）", ModAlt, VkOem3),
+        new("ctrl_alt_k", "Ctrl+Alt+K", "Ctrl + Alt + K", ModControl | ModAlt, (uint)'K'),
+        new("ctrl_alt_s", "Ctrl+Alt+S", "Ctrl + Alt + S", ModControl | ModAlt, (uint)'S'),
+        new("alt_q", "Alt+Q", "Alt + Q", ModAlt, (uint)'Q'),
+        new("alt_space", "Alt+Space", "Alt + Space", ModAlt, VkSpace),
+    };
     private const uint GaRootOwner = 3;
     private const int DwmUseImmersiveDarkMode = 20;
     private const int DwmWindowCornerPreference = 33;
@@ -54,10 +63,13 @@ internal sealed class CompanionForm : Form
     private readonly ContextMenuStrip trayMenu = new();
     private readonly ToolStripMenuItem summonItem;
     private readonly ToolStripMenuItem hubItem;
+    private readonly ToolStripMenuItem hotkeyMenu;
+    private readonly Dictionary<string, ToolStripMenuItem> hotkeyItems = new();
     private FileSystemWatcher? sessionWatcher;
     private Session? session;
     private bool hotkeyRegistered;
-    private string activeHotkey = "Alt+Space";
+    private HotkeyPreset? activePreset;
+    private string activeHotkey = "Alt+`";
     private bool pinned;
     private bool dragging;
     private bool showingLoading;
@@ -83,8 +95,17 @@ internal sealed class CompanionForm : Form
 
         summonItem = new ToolStripMenuItem("呼出 Shiloh 悬浮窗", null, (_, _) => ShowOverlay());
         hubItem = new ToolStripMenuItem("打开 Shiloh Hub 控制台", null, (_, _) => OpenHttpUrl(session?.HubConsoleUrl)) { Enabled = false };
+        hotkeyMenu = new ToolStripMenuItem("切换快捷键");
+        foreach (var preset in HotkeyPresets)
+        {
+            var captured = preset;
+            var item = new ToolStripMenuItem(preset.MenuText, null, (_, _) => SelectHotkey(captured));
+            hotkeyItems[preset.Id] = item;
+            hotkeyMenu.DropDownItems.Add(item);
+        }
         trayMenu.Items.Add(summonItem);
         trayMenu.Items.Add(hubItem);
+        trayMenu.Items.Add(hotkeyMenu);
         trayMenu.Items.Add("查看节点日志", null, (_, _) => OpenLog());
         trayMenu.Items.Add("重新加载伴侣界面", null, (_, _) => RefreshSession(reload: true));
         trayMenu.Items.Add(new ToolStripSeparator());
@@ -124,15 +145,92 @@ internal sealed class CompanionForm : Form
         _ = DwmSetWindowAttribute(Handle, DwmUseImmersiveDarkMode, ref dark, sizeof(int));
         _ = DwmSetWindowAttribute(Handle, DwmBorderColor, ref border, sizeof(int));
 
-        var hotkey = "Alt+Space";
-        hotkeyRegistered = RegisterHotKey(Handle, HotkeyId, ModAlt | ModNoRepeat, VkSpace);
-        if (!hotkeyRegistered)
+        RegisterPreferredHotkey();
+    }
+
+    private string HotkeyConfigPath => Path.Combine(stateDir, "companion-hotkey.json");
+
+    private string? ReadSavedHotkeyId()
+    {
+        try
         {
-            hotkey = "Ctrl+Alt+Space";
-            hotkeyRegistered = RegisterHotKey(Handle, HotkeyId, ModControl | ModAlt | ModNoRepeat, VkSpace);
+            if (!File.Exists(HotkeyConfigPath)) return null;
+            using var document = JsonDocument.Parse(File.ReadAllText(HotkeyConfigPath));
+            return ReadString(document.RootElement, "hotkey");
         }
-        activeHotkey = hotkeyRegistered ? hotkey : "点击托盘图标";
-        summonItem.Text = $"呼出 Shiloh 悬浮窗 ({(hotkeyRegistered ? hotkey : "热键不可用")})";
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private void SaveHotkeyId(string id)
+    {
+        try
+        {
+            Directory.CreateDirectory(stateDir);
+            File.WriteAllText(HotkeyConfigPath, JsonSerializer.Serialize(new { hotkey = id }));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { /* Best-effort preference persistence. */ }
+    }
+
+    private void RegisterPreferredHotkey()
+    {
+        UnregisterGlobalHotkey();
+        var savedId = ReadSavedHotkeyId();
+        var candidates = savedId is not null
+            ? HotkeyPresets.Where(item => item.Id == savedId).Concat(HotkeyPresets.Where(item => item.Id != savedId))
+            : HotkeyPresets;
+
+        activePreset = null;
+        foreach (var preset in candidates)
+        {
+            if (RegisterHotKey(Handle, HotkeyId, preset.Modifiers | ModNoRepeat, preset.VirtualKey))
+            {
+                hotkeyRegistered = true;
+                activePreset = preset;
+                break;
+            }
+        }
+        UpdateHotkeyUi();
+    }
+
+    private void SelectHotkey(HotkeyPreset preset)
+    {
+        if (closing || !IsHandleCreated) return;
+        if (hotkeyRegistered && activePreset?.Id == preset.Id) return;
+        var previous = activePreset;
+        UnregisterGlobalHotkey();
+        if (RegisterHotKey(Handle, HotkeyId, preset.Modifiers | ModNoRepeat, preset.VirtualKey))
+        {
+            hotkeyRegistered = true;
+            activePreset = preset;
+            SaveHotkeyId(preset.Id);
+            UpdateHotkeyUi();
+            tray.ShowBalloonTip(2500, "Shiloh 快捷键已更新", $"现在可以按 {preset.Label} 随时呼出悬浮窗", ToolTipIcon.Info);
+            return;
+        }
+        if (previous is not null && RegisterHotKey(Handle, HotkeyId, previous.Modifiers | ModNoRepeat, previous.VirtualKey))
+        {
+            hotkeyRegistered = true;
+            activePreset = previous;
+        }
+        else
+        {
+            activePreset = null;
+        }
+        UpdateHotkeyUi();
+        tray.ShowBalloonTip(3000, "快捷键已被占用", $"{preset.Label} 已被其他程序占用，{(hotkeyRegistered ? $"已保留 {activeHotkey}" : "请尝试其他快捷键")}", ToolTipIcon.Warning);
+    }
+
+    private void UpdateHotkeyUi()
+    {
+        activeHotkey = hotkeyRegistered && activePreset is not null ? activePreset.Label : "点击托盘图标";
+        summonItem.Text = $"呼出 Shiloh 悬浮窗 ({(hotkeyRegistered && activePreset is not null ? activePreset.Label : "热键不可用")})";
+        foreach (var (id, item) in hotkeyItems)
+        {
+            item.Checked = hotkeyRegistered && activePreset?.Id == id;
+        }
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
@@ -522,6 +620,7 @@ internal sealed class CompanionForm : Form
         base.Dispose(disposing);
     }
 
+    private sealed record HotkeyPreset(string Id, string Label, string MenuText, uint Modifiers, uint VirtualKey);
     private sealed record Session(int Port, string Token, string? HubConsoleUrl);
 
     [DllImport("dwmapi.dll")]
