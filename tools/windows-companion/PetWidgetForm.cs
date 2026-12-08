@@ -9,7 +9,9 @@ namespace ShilohCompanion;
 
 internal sealed class PetWidgetForm : Form
 {
-    private const int PetLogicalSize = 96;
+    private const int PetLogicalWidth = 64;
+    private const int PetLogicalHeight = 44;
+    private const int PeekVisibleWidth = 26;
     private const int HotkeyId = 1;
     private const uint MOD_ALT = 0x0001;
     private const uint MOD_CONTROL = 0x0002;
@@ -24,7 +26,6 @@ internal sealed class PetWidgetForm : Form
         new("alt_space", "Alt+Space", "Alt + Space", MOD_ALT, 0x20),
     ];
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-    private static readonly Color ChromaKey = Color.FromArgb(1, 2, 3);
 
     private readonly string stateDir;
     private readonly string avatarsDir;
@@ -67,6 +68,8 @@ internal sealed class PetWidgetForm : Form
     private DockEdge dockEdge;
     private int peekOffset;
     private long peekAfter;
+    private float gazeX;
+    private float gazeY;
 
     public PetWidgetForm(string stateDir, string sessionFile, EventWaitHandle toggleEvent, EventWaitHandle stopEvent)
     {
@@ -92,9 +95,8 @@ internal sealed class PetWidgetForm : Form
         StartPosition = FormStartPosition.Manual;
         DoubleBuffered = true;
         SetStyle(ControlStyles.Selectable, false);
-        BackColor = TransparencyKey = ChromaKey;
         Cursor = Cursors.Hand;
-        ClientSize = new Size(PetLogicalSize, PetLogicalSize);
+        ClientSize = new Size(PetLogicalWidth, PetLogicalHeight);
         var saved = preferences.X is { } x && preferences.Y is { } y ? new Point(x, y) : (Point?)null;
         var area = Screen.FromPoint(saved ?? Cursor.Position).WorkingArea;
         var initial = saved ?? new Point(area.Right - Width, area.Top + (int)(area.Height * 0.72));
@@ -142,13 +144,13 @@ internal sealed class PetWidgetForm : Form
         {
             connected = false;
             avatarKey = null;
-            Invalidate();
+            RenderLayered();
         };
         animation.Tick += (_, _) => AnimatePet();
     }
 
     private int Scale(int value) => WindowPlacement.Scale(value, DeviceDpi);
-    private Size PetSize => new(Scale(PetLogicalSize), Scale(PetLogicalSize));
+    private Size PetSize => new(Scale(PetLogicalWidth), Scale(PetLogicalHeight));
     private Rectangle RestingBounds => new(restingLocation, PetSize);
 
     protected override bool ShowWithoutActivation => true;
@@ -158,7 +160,7 @@ internal sealed class PetWidgetForm : Form
         get
         {
             var parameters = base.CreateParams;
-            parameters.ExStyle |= NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOOLWINDOW;
+            parameters.ExStyle |= NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_LAYERED;
             return parameters;
         }
     }
@@ -395,7 +397,7 @@ internal sealed class PetWidgetForm : Form
         mood = MoodPalette.Normalize(next);
         if (mood == "alert" && previous != mood) WakePet();
         RefreshAvatar();
-        Invalidate();
+        RenderLayered();
     }
 
     private void ApplyAvatarVersion(int version)
@@ -445,7 +447,7 @@ internal sealed class PetWidgetForm : Form
     }
 
     private void AvatarFrameChanged(object? sender, EventArgs e) =>
-        DispatchUi(() => { if (ReferenceEquals(sender, avatar)) Invalidate(); });
+        DispatchUi(() => { if (ReferenceEquals(sender, avatar)) RenderLayered(); });
 
     private void SetAvatar(Image? image, MemoryStream? stream)
     {
@@ -457,7 +459,7 @@ internal sealed class PetWidgetForm : Form
         avatarStream?.Dispose();
         avatar = image;
         avatarStream = stream;
-        Invalidate();
+        RenderLayered();
     }
 
     private void ShowBubble(CompanionBubble item)
@@ -483,7 +485,11 @@ internal sealed class PetWidgetForm : Form
     {
         base.OnVisibleChanged(e);
         if (closing) return;
-        if (Visible) animation.Start();
+        if (Visible)
+        {
+            RenderLayered();
+            animation.Start();
+        }
         else
         {
             animation.Stop();
@@ -524,6 +530,7 @@ internal sealed class PetWidgetForm : Form
         dragging = true;
         peekOffset = 0;
         Bounds = new Rectangle(new Point(dragStart.X + dx, dragStart.Y + dy), PetSize);
+        RenderLayered();
         bubble.Reanchor(Bounds);
     }
 
@@ -574,7 +581,7 @@ internal sealed class PetWidgetForm : Form
         var size = PetSize;
         var left = restingLocation.X + (dockEdge == DockEdge.Right ? peekOffset : 0);
         Bounds = new Rectangle(left, restingLocation.Y, size.Width - peekOffset, size.Height);
-        Invalidate();
+        RenderLayered();
     }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
@@ -595,6 +602,7 @@ internal sealed class PetWidgetForm : Form
         base.OnMouseEnter(e);
         pointerOver = true;
         WakePet();
+        RenderLayered();
     }
 
     protected override void OnMouseLeave(EventArgs e)
@@ -602,6 +610,7 @@ internal sealed class PetWidgetForm : Form
         base.OnMouseLeave(e);
         pointerOver = false;
         WakePet();
+        RenderLayered();
     }
 
     private void WakePet() => peekAfter = Environment.TickCount64 + 3000;
@@ -618,163 +627,242 @@ internal sealed class PetWidgetForm : Form
 
         var canPeek = preferences.EdgeAutoHide && dockEdge != DockEdge.None && !pressing && !pointerOver &&
             !chat.Visible && !chat.IsCapturing && !bubble.Visible && !trayMenu.Visible;
-        var target = canPeek && Environment.TickCount64 >= peekAfter ? PetSize.Width - Scale(46) : 0;
+        var target = canPeek && Environment.TickCount64 >= peekAfter ? Math.Max(0, PetSize.Width - Scale(PeekVisibleWidth)) : 0;
         var delta = target - peekOffset;
         if (!dragging && delta != 0)
         {
             peekOffset += Math.Sign(delta) * (int)Math.Ceiling(Math.Abs(delta) * 0.36);
             UpdatePetBounds();
         }
-        else if (avatar is null) Invalidate();
+        else if (avatar is null) RenderLayered();
     }
 
-    protected override void OnPaintBackground(PaintEventArgs e) => e.Graphics.Clear(ChromaKey);
+    protected override void OnPaintBackground(PaintEventArgs e) { }
 
-    protected override void OnPaint(PaintEventArgs e)
+    protected override void OnPaint(PaintEventArgs e) { }
+
+    private void RenderLayered()
     {
-        var graphics = e.Graphics;
-        graphics.TranslateTransform(dockEdge == DockEdge.Left ? -peekOffset : 0, 0);
-        graphics.ScaleTransform(DeviceDpi / 96f, DeviceDpi / 96f);
-        graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        var tint = MoodPalette.Accent(mood);
-        var halo = new RectangleF(1, 1, 94, 94);
-        using var auraPath = new GraphicsPath();
-        auraPath.AddEllipse(halo);
-        using var aura = new PathGradientBrush(auraPath)
+        if (closing || !IsHandleCreated || !Visible) return;
+        var width = Math.Max(1, Width);
+        var height = Math.Max(1, Height);
+        using var surface = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+        using (var graphics = Graphics.FromImage(surface))
         {
-            CenterColor = Color.FromArgb(188, tint),
-            SurroundColors = [Color.FromArgb(0, tint)],
-            FocusScales = new PointF(0.76f, 0.76f),
-        };
-        graphics.FillEllipse(aura, halo);
+            graphics.Clear(Color.Transparent);
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            graphics.CompositingQuality = CompositingQuality.HighQuality;
+            graphics.TranslateTransform(dockEdge == DockEdge.Left ? -peekOffset : 0, 0);
+            graphics.ScaleTransform(DeviceDpi / 96f, DeviceDpi / 96f);
+            PaintMinimalWidget(graphics);
+        }
+        NativeMethods.ApplyLayeredBitmap(Handle, surface, Location);
+    }
 
-        var ring = new RectangleF(9, 9, 78, 78);
-        var center = new RectangleF(12, 12, 72, 72);
-        using var rim = new SolidBrush(tint);
-        using var fill = new LinearGradientBrush(center, Color.FromArgb(251, 255, 253), Color.FromArgb(221, 230, 249),
-            LinearGradientMode.ForwardDiagonal);
-        graphics.FillEllipse(rim, ring);
-        graphics.FillEllipse(fill, center);
-
+    private void PaintMinimalWidget(Graphics graphics)
+    {
+        var tint = connected ? MoodPalette.Accent(mood) : Color.FromArgb(116, 128, 148);
         if (avatar is { } image)
         {
-            try { PaintAvatar(graphics, image, center); }
+            try
+            {
+                PaintCustomAvatar(graphics, image, tint);
+                return;
+            }
             catch (Exception error) when (error is ArgumentException or ExternalException or OutOfMemoryException)
             {
                 SetAvatar(null, null);
             }
         }
-        if (avatar is null) PaintMascot(graphics, tint);
-
-        using var status = new SolidBrush(connected ? Color.FromArgb(53, 173, 133) : Color.FromArgb(132, 147, 174));
-        graphics.FillEllipse(Brushes.White, 73, 73, 15, 15);
-        graphics.FillEllipse(status, 76, 76, 9, 9);
+        PaintMinimalEye(graphics, tint);
     }
 
-    private static void PaintAvatar(Graphics graphics, Image image, RectangleF destination)
+    private static void PaintCustomAvatar(Graphics graphics, Image image, Color tint)
     {
         ImageAnimator.UpdateFrames(image);
-        using var circle = new GraphicsPath();
-        circle.AddEllipse(destination);
+        var rect = new RectangleF(11f, 1f, 42f, 42f);
+        using var framePath = CreateRoundedRect(rect, 13f);
+        using var shadowPath = CreateRoundedRect(new RectangleF(rect.X, rect.Y + 1.5f, rect.Width, rect.Height), 13f);
+        using var shadow = new SolidBrush(Color.FromArgb(64, 0, 0, 0));
+        graphics.FillPath(shadow, shadowPath);
+
         var previous = graphics.Save();
         try
         {
-            graphics.SetClip(circle);
+            graphics.SetClip(framePath);
             graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
             var side = Math.Min(image.Width, image.Height);
-            graphics.DrawImage(image, destination,
+            graphics.DrawImage(image, rect,
                 new RectangleF((image.Width - side) / 2f, (image.Height - side) / 2f, side, side), GraphicsUnit.Pixel);
         }
         finally
         {
             graphics.Restore(previous);
         }
+        using var rim = new Pen(Color.FromArgb(200, tint), 1.35f);
+        graphics.DrawPath(rim, framePath);
     }
 
-    private void PaintMascot(Graphics graphics, Color tint)
+    private void PaintMinimalEye(Graphics graphics, Color tint)
     {
         var time = animationClock.Elapsed.TotalSeconds;
-        var previous = graphics.Save();
-        graphics.TranslateTransform(0, (float)Math.Sin(time * 2.15) * (mood == "sleepy" ? 0.9f : 2.2f));
-        using var face = new GraphicsPath();
-        face.AddBezier(23, 53, 22, 47, 24, 39, 25, 29);
-        face.AddBezier(25, 29, 25, 25, 29, 26, 32, 29);
-        face.AddLine(32, 29, 39, 34);
-        face.AddBezier(39, 34, 45, 32, 51, 32, 57, 34);
-        face.AddLine(57, 34, 65, 28);
-        face.AddBezier(65, 28, 69, 24, 72, 26, 72, 30);
-        face.AddBezier(72, 30, 73, 39, 75, 48, 73, 55);
-        face.AddBezier(73, 55, 73, 67, 64, 73, 48, 73);
-        face.AddBezier(48, 73, 31, 73, 22, 67, 23, 53);
-        face.CloseFigure();
-        using var coat = new LinearGradientBrush(new Rectangle(22, 26, 53, 48), Color.White,
-            Color.FromArgb(177, 205, 238), LinearGradientMode.Vertical);
-        using var outline = new Pen(Color.FromArgb(75, 106, 150), 1.45f) { LineJoin = LineJoin.Round };
-        using var blush = new SolidBrush(Color.FromArgb(194, 239, 144, 163));
-        graphics.FillPath(coat, face);
-        graphics.DrawPath(outline, face);
-        graphics.FillPolygon(blush, [new PointF(29, 31), new(35, 36), new(28, 39)]);
-        graphics.FillPolygon(blush, [new PointF(67, 31), new(68, 39), new(61, 36)]);
-        graphics.FillEllipse(blush, 29, 55, 7, 3.5f);
-        graphics.FillEllipse(blush, 60, 55, 7, 3.5f);
-        PaintExpression(graphics, tint, time % 4.6 > 4.45);
-        graphics.Restore(previous);
+        var breath = (float)Math.Sin(time * (mood == "sleepy" ? 1.3 : 2.1)) * (mood == "sleepy" ? 0.55f : 0.9f);
+        var cx = PetLogicalWidth / 2f;
+        var cy = PetLogicalHeight / 2f + breath;
+        var halfW = 24.5f;
+        var baseHalfH = mood switch
+        {
+            "alert" => 15.2f,
+            "working" => 12.6f,
+            "sleepy" => 12.2f,
+            _ => 13.8f,
+        };
+
+        // Smooth natural blink curve every 4.6 seconds.
+        var blinkPhase = time % 4.6;
+        var blinkAmount = blinkPhase > 4.42 ? (float)Math.Sin(((blinkPhase - 4.42) / 0.18) * Math.PI) : 0f;
+        var openness = mood == "sleepy" ? 0.42f * (1f - blinkAmount * 0.6f) : Math.Max(0.06f, 1f - blinkAmount * 0.94f);
+        var upperH = baseHalfH * openness;
+        var lowerH = mood == "happy" ? baseHalfH * 0.25f * openness : baseHalfH * openness;
+
+        // Subtle cursor gaze tracking with smooth damping.
+        var targetX = 0f;
+        var targetY = 0f;
+        if (mood == "thinking")
+        {
+            targetX = (float)Math.Sin(time * 2.3) * 5.2f;
+            targetY = -1.2f + (float)Math.Cos(time * 1.4) * 0.9f;
+        }
+        else if (mood is "idle" or "happy" or "working")
+        {
+            var centerScreenX = Location.X + Width / 2f;
+            var centerScreenY = Location.Y + Height / 2f;
+            var dx = Cursor.Position.X - centerScreenX;
+            var dy = Cursor.Position.Y - centerScreenY;
+            var dist = MathF.Sqrt(dx * dx + dy * dy);
+            if (dist > 1f)
+            {
+                var strength = MathF.Min(1f, dist / 260f);
+                targetX = (dx / dist) * 5.4f * strength;
+                targetY = (dy / dist) * 2.6f * strength;
+            }
+        }
+        gazeX += (targetX - gazeX) * 0.18f;
+        gazeY += (targetY - gazeY) * 0.18f;
+
+        // Soft ambient drop shadow beneath the eye shell.
+        using (var shadowPath = CreateEyePath(cx, cy + 2f, halfW + 1.2f, baseHalfH + 1.2f, baseHalfH + 1.2f))
+        using (var shadowBrush = new SolidBrush(Color.FromArgb(62, 4, 7, 14)))
+        {
+            graphics.FillPath(shadowBrush, shadowPath);
+        }
+
+        // Outer minimalist dark obsidian eye body.
+        using var outerEye = CreateEyePath(cx, cy, halfW, baseHalfH, baseHalfH);
+        using (var shellFill = new LinearGradientBrush(
+            new RectangleF(cx - halfW, cy - baseHalfH, halfW * 2f, baseHalfH * 2f),
+            Color.FromArgb(242, 22, 27, 38), Color.FromArgb(245, 12, 15, 22), LinearGradientMode.Vertical))
+        {
+            graphics.FillPath(shellFill, outerEye);
+        }
+
+        // Inner aperture clipped to animated eyelid opening.
+        var savedClip = graphics.Save();
+        try
+        {
+            if (mood == "happy" && blinkAmount < 0.35f)
+            {
+                // Minimalist happy crescent eye arc.
+                graphics.SetClip(outerEye);
+                using var smileGlow = new Pen(Color.FromArgb(72, tint), 5.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                using var smileCore = new Pen(Color.FromArgb(240, tint), 2.1f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                using var smileArc = new GraphicsPath();
+                smileArc.AddBezier(cx - 11f, cy + 2.5f, cx - 5f, cy - 6.8f, cx + 5f, cy - 6.8f, cx + 11f, cy + 2.5f);
+                graphics.DrawPath(smileGlow, smileArc);
+                graphics.DrawPath(smileCore, smileArc);
+            }
+            else if (openness > 0.12f)
+            {
+                using var aperture = CreateEyePath(cx, cy, halfW - 3.6f, upperH, lowerH);
+                graphics.SetClip(aperture);
+
+                var irisX = cx + gazeX;
+                var irisY = cy + gazeY;
+                var irisR = mood == "alert" ? 8.8f : 8.0f;
+                var pulse = mood == "alert" ? (float)(0.75 + 0.25 * Math.Sin(time * 7.0)) : 1f;
+
+                // Subtle sclera glow behind iris.
+                using (var glowPath = new GraphicsPath())
+                {
+                    glowPath.AddEllipse(irisX - irisR * 1.9f, irisY - irisR * 1.9f, irisR * 3.8f, irisR * 3.8f);
+                    using var glowBrush = new PathGradientBrush(glowPath)
+                    {
+                        CenterColor = Color.FromArgb((int)(85 * pulse), tint),
+                        SurroundColors = [Color.FromArgb(0, tint)],
+                    };
+                    graphics.FillPath(glowBrush, glowPath);
+                }
+
+                // Luminous minimalist iris ring.
+                using (var irisFill = new SolidBrush(Color.FromArgb((int)(210 * pulse), tint)))
+                    graphics.FillEllipse(irisFill, irisX - irisR, irisY - irisR, irisR * 2f, irisR * 2f);
+
+                // Deep minimalist pupil.
+                var pupilR = mood == "alert" ? 3.4f : 4.2f;
+                using (var pupilBrush = new SolidBrush(Color.FromArgb(250, 10, 13, 20)))
+                    graphics.FillEllipse(pupilBrush, irisX - pupilR, irisY - pupilR, pupilR * 2f, pupilR * 2f);
+
+                // Crisp specular highlight dot.
+                using (var glint = new SolidBrush(Color.FromArgb(235, 245, 250, 255)))
+                    graphics.FillEllipse(glint, irisX - 3.6f, irisY - 3.9f, 2.5f, 2.5f);
+
+                // Working mode: minimal rotating aperture arc around the iris.
+                if (mood == "working")
+                {
+                    var angle = (float)((time * 160.0) % 360.0);
+                    using var arcPen = new Pen(Color.FromArgb(230, 224, 245, 255), 1.35f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                    graphics.DrawArc(arcPen, irisX - irisR - 2.4f, irisY - irisR - 2.4f, (irisR + 2.4f) * 2f, (irisR + 2.4f) * 2f, angle, 95f);
+                }
+            }
+            else
+            {
+                // Blink closed hairline.
+                using var lidLine = new Pen(Color.FromArgb(190, tint), 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                graphics.DrawLine(lidLine, cx - halfW + 7f, cy, cx + halfW - 7f, cy);
+            }
+        }
+        finally
+        {
+            graphics.Restore(savedClip);
+        }
+
+        // Razor-thin minimalist contour rim.
+        var rimAlpha = pointerOver ? 235 : (mood == "alert" ? 230 : 165);
+        using var outerRim = new Pen(Color.FromArgb(rimAlpha, tint), pointerOver ? 1.55f : 1.25f) { LineJoin = LineJoin.Round };
+        graphics.DrawPath(outerRim, outerEye);
     }
 
-    private void PaintExpression(Graphics graphics, Color tint, bool blink)
+    private static GraphicsPath CreateEyePath(float cx, float cy, float halfW, float upperH, float lowerH)
     {
-        using var eyes = new Pen(Color.FromArgb(32, 51, 80), 2.7f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        using var feature = new Pen(Color.FromArgb(47, 67, 101), 1.65f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        using var accent = new Pen(tint, 2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        if (blink || mood == "sleepy")
-        {
-            graphics.DrawArc(feature, 33, 47, 9, 7, 10, 160);
-            graphics.DrawArc(feature, 54, 47, 9, 7, 10, 160);
-        }
-        else if (mood == "happy")
-        {
-            graphics.DrawArc(eyes, 33, 46, 9, 9, 200, 140);
-            graphics.DrawArc(eyes, 54, 46, 9, 9, 200, 140);
-        }
-        else
-        {
-            var eyeShift = mood == "thinking" ? 2 : 0;
-            var eyeTop = mood == "alert" ? 46 : 49;
-            graphics.DrawLine(eyes, 37 + eyeShift, eyeTop, 37 + eyeShift, 53);
-            graphics.DrawLine(eyes, 59 + eyeShift, eyeTop - eyeShift, 59 + eyeShift, 53 - eyeShift);
-        }
+        var path = new GraphicsPath();
+        var k = halfW * 0.56f;
+        path.AddBezier(cx - halfW, cy, cx - k, cy - upperH * 1.28f, cx + k, cy - upperH * 1.28f, cx + halfW, cy);
+        path.AddBezier(cx + halfW, cy, cx + k, cy + lowerH * 1.28f, cx - k, cy + lowerH * 1.28f, cx - halfW, cy);
+        path.CloseFigure();
+        return path;
+    }
 
-        switch (mood)
-        {
-            case "happy":
-                graphics.DrawArc(feature, 42, 53, 12, 10, 5, 170);
-                graphics.DrawLine(accent, 74, 34, 82, 34);
-                graphics.DrawLine(accent, 78, 30, 78, 38);
-                break;
-            case "thinking":
-                graphics.DrawLine(feature, 44, 59, 49, 58);
-                graphics.DrawEllipse(accent, 74, 30, 3, 3);
-                graphics.DrawEllipse(accent, 79, 23, 4, 4);
-                break;
-            case "working":
-                graphics.DrawLine(feature, 34, 45, 40, 47);
-                graphics.DrawLine(feature, 56, 47, 62, 45);
-                graphics.DrawArc(feature, 43, 53, 10, 8, 15, 150);
-                graphics.DrawLines(accent, [new Point(79, 28), new(75, 34), new(81, 34), new(77, 40)]);
-                break;
-            case "alert":
-                graphics.DrawEllipse(feature, 45, 55, 6, 7);
-                graphics.DrawLine(accent, 79, 25, 79, 32);
-                graphics.DrawLine(accent, 79, 36, 79, 37);
-                break;
-            case "sleepy":
-                graphics.DrawArc(feature, 45, 56, 6, 4, 180, 180);
-                graphics.DrawLines(accent, [new Point(73, 29), new(80, 29), new(74, 36), new(81, 36)]);
-                break;
-            default:
-                graphics.DrawArc(feature, 43, 53, 10, 8, 15, 150);
-                break;
-        }
+    private static GraphicsPath CreateRoundedRect(RectangleF bounds, float radius)
+    {
+        var d = radius * 2f;
+        var path = new GraphicsPath();
+        path.AddArc(bounds.Left, bounds.Top, d, d, 180, 90);
+        path.AddArc(bounds.Right - d, bounds.Top, d, d, 270, 90);
+        path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+        path.AddArc(bounds.Left, bounds.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
     }
 
     private static Icon CreateTrayIcon()
@@ -782,11 +870,21 @@ internal sealed class PetWidgetForm : Form
         using var bitmap = new Bitmap(32, 32);
         using var graphics = Graphics.FromImage(bitmap);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var badge = new LinearGradientBrush(new Rectangle(1, 1, 30, 30),
-            Color.FromArgb(92, 124, 250), Color.FromArgb(124, 156, 245), LinearGradientMode.ForwardDiagonal);
-        graphics.FillEllipse(badge, 1, 1, 30, 30);
-        graphics.FillPolygon(Brushes.White, [new Point(16, 5), new(19, 13), new(27, 16), new(19, 19),
-            new(16, 27), new(13, 19), new(5, 16), new(13, 13)]);
+        using var bg = CreateRoundedRect(new RectangleF(1, 1, 30, 30), 9f);
+        using var bgFill = new SolidBrush(Color.FromArgb(250, 15, 20, 30));
+        using var bgRim = new Pen(Color.FromArgb(190, 124, 156, 245), 1.4f);
+        graphics.FillPath(bgFill, bg);
+        graphics.DrawPath(bgRim, bg);
+
+        using var eye = CreateEyePath(16f, 16f, 11.5f, 6.8f, 6.8f);
+        using var eyeStroke = new Pen(Color.FromArgb(245, 232, 240, 255), 1.8f);
+        graphics.DrawPath(eyeStroke, eye);
+        using var iris = new SolidBrush(Color.FromArgb(240, 124, 156, 245));
+        graphics.FillEllipse(iris, 12.2f, 12.2f, 7.6f, 7.6f);
+        using var pupil = new SolidBrush(Color.FromArgb(255, 13, 18, 28));
+        graphics.FillEllipse(pupil, 14.2f, 14.2f, 3.6f, 3.6f);
+        graphics.FillEllipse(Brushes.White, 13.7f, 13.4f, 1.8f, 1.8f);
+
         var handle = bitmap.GetHicon();
         try
         {

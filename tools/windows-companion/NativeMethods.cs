@@ -15,7 +15,11 @@ internal static class NativeMethods
     internal const int DWMSBT_TRANSIENTWINDOW = 3;
 
     internal const int WS_EX_TOOLWINDOW = 0x00000080;
+    internal const int WS_EX_LAYERED = 0x00080000;
     internal const int WS_EX_NOACTIVATE = 0x08000000;
+    internal const byte AC_SRC_OVER = 0x00;
+    internal const byte AC_SRC_ALPHA = 0x01;
+    internal const int ULW_ALPHA = 0x02;
     internal const int WS_THICKFRAME = 0x00040000;
     internal const int WM_MOUSEACTIVATE = 0x0021;
     internal const int WM_NCCALCSIZE = 0x0083;
@@ -95,6 +99,83 @@ internal static class NativeMethods
     [DllImport("user32.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool ShowWindow(nint window, int command);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint GetDC(nint window);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern int ReleaseDC(nint window, nint dc);
+
+    [DllImport("gdi32.dll", ExactSpelling = true)]
+    private static extern nint CreateCompatibleDC(nint dc);
+
+    [DllImport("gdi32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteDC(nint dc);
+
+    [DllImport("gdi32.dll", ExactSpelling = true)]
+    private static extern nint SelectObject(nint dc, nint gdiObject);
+
+    [DllImport("gdi32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteObject(nint gdiObject);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UpdateLayeredWindow(
+        nint window, nint hdcDst, in NativePoint pptDst, in NativeSize psize,
+        nint hdcSrc, in NativePoint pptSrc, int crKey, in BlendFunction pblend, int dwFlags);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly struct NativePoint(int x, int y)
+    {
+        public readonly int X = x;
+        public readonly int Y = y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly struct NativeSize(int cx, int cy)
+    {
+        public readonly int Cx = cx;
+        public readonly int Cy = cy;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    private readonly struct BlendFunction(byte op, byte flags, byte sourceConstantAlpha, byte alphaFormat)
+    {
+        public readonly byte BlendOp = op;
+        public readonly byte BlendFlags = flags;
+        public readonly byte SourceConstantAlpha = sourceConstantAlpha;
+        public readonly byte AlphaFormat = alphaFormat;
+    }
+
+    internal static void ApplyLayeredBitmap(nint window, Bitmap bitmap, Point location)
+    {
+        var screenDc = GetDC(0);
+        if (screenDc == 0) return;
+        nint memDc = 0;
+        nint hBitmap = 0;
+        nint previousBitmap = 0;
+        try
+        {
+            memDc = CreateCompatibleDC(screenDc);
+            if (memDc == 0) return;
+            hBitmap = bitmap.GetHbitmap(Color.FromArgb(0));
+            previousBitmap = SelectObject(memDc, hBitmap);
+            var dst = new NativePoint(location.X, location.Y);
+            var size = new NativeSize(bitmap.Width, bitmap.Height);
+            var src = new NativePoint(0, 0);
+            var blend = new BlendFunction(AC_SRC_OVER, 0, 255, AC_SRC_ALPHA);
+            _ = UpdateLayeredWindow(window, screenDc, dst, size, memDc, src, 0, blend, ULW_ALPHA);
+        }
+        finally
+        {
+            if (previousBitmap != 0 && memDc != 0) _ = SelectObject(memDc, previousBitmap);
+            if (hBitmap != 0) _ = DeleteObject(hBitmap);
+            if (memDc != 0) _ = DeleteDC(memDc);
+            _ = ReleaseDC(0, screenDc);
+        }
+    }
 
     internal static (string AppName, string Title, int Pid, long CapturedAt)? CaptureExternalForegroundWindow(int selfPid)
     {

@@ -392,16 +392,35 @@ const script = String.raw`
       return '/api/avatar/' + avatarSlug(id) + '/' + mood + '?v=' + state.avatarVersion;
     }
     function mascot(mood) {
-      const face = moods[mood] || moods.idle;
       const drawing = svgNode('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true', focusable: 'false' });
+      const eyeOutline = 'M8 32C16 17 48 17 56 32C48 47 16 47 8 32Z';
       drawing.append(
-        svgNode('circle', { cx: 32, cy: 32, r: 25, fill: 'var(--aura)', opacity: .13 }),
-        svgNode('path', { d: 'M12 30 14 13q0-3 3 0l9 7a27 27 0 0 1 12 0l9-7q3-3 3 0l2 17q3 19-20 19T12 30Z', fill: '#142d3b', stroke: 'var(--aura)', 'stroke-width': 1.6, 'stroke-linejoin': 'round' }),
-        svgNode('path', { d: 'M17 23v-6l6 4m18 0 6-4v6M25 46l-3 5m17-5 3 5', fill: 'none', stroke: 'var(--aura)', opacity: .7, 'stroke-width': 1.5, 'stroke-linecap': 'round' }),
-        svgNode('path', { d: 'M18 35h3m22 0h3', stroke: '#f9a7a3', opacity: .8, 'stroke-width': 1.6, 'stroke-linecap': 'round' }),
-        svgNode('path', { d: face[2], fill: 'none', stroke: '#f2fffb', 'stroke-width': 2.8, 'stroke-linecap': 'round' }),
-        svgNode('path', { d: face[3] + face[4], fill: 'none', stroke: 'var(--aura)', 'stroke-width': 1.9, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
+        svgNode('path', { d: eyeOutline, fill: '#101520', stroke: 'var(--aura)', 'stroke-width': 2.1, 'stroke-linejoin': 'round' }),
       );
+      if (mood === 'happy') {
+        drawing.append(
+          svgNode('path', { d: 'M18 35C24 23 40 23 46 35', fill: 'none', stroke: 'var(--aura)', 'stroke-width': 2.8, 'stroke-linecap': 'round' }),
+        );
+      } else if (mood === 'sleepy') {
+        drawing.append(
+          svgNode('path', { d: 'M16 32C24 38 40 38 48 32', fill: 'none', stroke: 'var(--aura)', 'stroke-width': 2.4, 'stroke-linecap': 'round' }),
+        );
+      } else {
+        const cx = mood === 'thinking' ? 37 : 32;
+        const cy = mood === 'thinking' ? 30 : 32;
+        const irisR = mood === 'alert' ? 9.5 : 8.5;
+        const pupilR = mood === 'alert' ? 3.5 : 4.2;
+        drawing.append(
+          svgNode('circle', { cx, cy, r: irisR, fill: 'var(--aura)', opacity: .92 }),
+          svgNode('circle', { cx, cy, r: pupilR, fill: '#0b0f18' }),
+          svgNode('circle', { cx: cx - 3.2, cy: cy - 3.2, r: 1.9, fill: '#f5f9ff' }),
+        );
+        if (mood === 'working') {
+          drawing.append(
+            svgNode('path', { d: 'M21 26A12.5 12.5 0 0 1 41 23', fill: 'none', stroke: '#e8f5ff', 'stroke-width': 1.8, 'stroke-linecap': 'round' }),
+          );
+        }
+      }
       return drawing;
     }
     function paintAvatar(node, mood, url) {
