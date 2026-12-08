@@ -393,33 +393,29 @@ const script = String.raw`
     }
     function mascot(mood) {
       const drawing = svgNode('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true', focusable: 'false' });
-      const eyeOutline = 'M8 32C16 17 48 17 56 32C48 47 16 47 8 32Z';
       drawing.append(
-        svgNode('path', { d: eyeOutline, fill: '#101520', stroke: 'var(--aura)', 'stroke-width': 2.1, 'stroke-linejoin': 'round' }),
+        svgNode('circle', { cx: 32, cy: 32, r: 27, fill: '#111622', stroke: 'var(--aura)', 'stroke-width': 1.8 }),
       );
       if (mood === 'happy') {
         drawing.append(
-          svgNode('path', { d: 'M18 35C24 23 40 23 46 35', fill: 'none', stroke: 'var(--aura)', 'stroke-width': 2.8, 'stroke-linecap': 'round' }),
+          svgNode('path', { d: 'M17 34Q22 25 27 34M37 34Q42 25 47 34', fill: 'none', stroke: 'var(--aura)', 'stroke-width': 3.2, 'stroke-linecap': 'round' }),
         );
       } else if (mood === 'sleepy') {
         drawing.append(
-          svgNode('path', { d: 'M16 32C24 38 40 38 48 32', fill: 'none', stroke: 'var(--aura)', 'stroke-width': 2.4, 'stroke-linecap': 'round' }),
+          svgNode('path', { d: 'M18 32Q22.5 37 27 32M37 32Q41.5 37 46 32', fill: 'none', stroke: 'var(--aura)', 'stroke-width': 2.8, 'stroke-linecap': 'round' }),
         );
       } else {
-        const cx = mood === 'thinking' ? 37 : 32;
-        const cy = mood === 'thinking' ? 30 : 32;
-        const irisR = mood === 'alert' ? 9.5 : 8.5;
-        const pupilR = mood === 'alert' ? 3.5 : 4.2;
+        const dx = mood === 'thinking' ? 3 : 0;
+        const dy = mood === 'thinking' ? -2 : 0;
+        const lh = mood === 'alert' ? 14 : mood === 'working' ? 10 : 12.5;
+        const rh = mood === 'thinking' ? 9.5 : lh;
+        const w = mood === 'alert' ? 9 : 8;
         drawing.append(
-          svgNode('circle', { cx, cy, r: irisR, fill: 'var(--aura)', opacity: .92 }),
-          svgNode('circle', { cx, cy, r: pupilR, fill: '#0b0f18' }),
-          svgNode('circle', { cx: cx - 3.2, cy: cy - 3.2, r: 1.9, fill: '#f5f9ff' }),
+          svgNode('rect', { x: 22 - w / 2 + dx, y: 32 - lh / 2 + dy, width: w, height: lh, rx: w / 2, fill: 'var(--aura)' }),
+          svgNode('rect', { x: 42 - w / 2 + dx, y: 32 - rh / 2 + dy, width: w, height: rh, rx: w / 2, fill: 'var(--aura)' }),
+          svgNode('circle', { cx: 20.6 + dx, cy: 29.2 + dy, r: 1.5, fill: '#ffffff', opacity: .9 }),
+          svgNode('circle', { cx: 40.6 + dx, cy: 29.2 + dy, r: 1.5, fill: '#ffffff', opacity: .9 }),
         );
-        if (mood === 'working') {
-          drawing.append(
-            svgNode('path', { d: 'M21 26A12.5 12.5 0 0 1 41 23', fill: 'none', stroke: '#e8f5ff', 'stroke-width': 1.8, 'stroke-linecap': 'round' }),
-          );
-        }
       }
       return drawing;
     }
