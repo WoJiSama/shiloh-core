@@ -1,11 +1,14 @@
-import type { ConversationAddress } from '../contracts/agentBinding.js'
+import sharp from 'sharp'
+import type { ConversationAddress, PlatformUserRef } from '../contracts/agentBinding.js'
 import type { KernelMessageAttachment } from '../contracts/agentKernel.js'
-import type { PlatformConnectionAdapter, PlatformConversationEvent } from '../contracts/platformConnection.js'
+import type { MessageImage, PlatformConnectionAdapter, PlatformConversationEvent } from '../contracts/platformConnection.js'
 import type { IncomingMessage } from '../contracts/platformMessage.js'
-import type { QqKernelRouterPort, QqKernelSettings } from '../contracts/qqKernelChannel.js'
+import { MAX_QQ_TURN_IMAGES, type QqIncomingTurnInput, type QqKernelRouterPort, type QqKernelSettings } from '../contracts/qqKernelChannel.js'
 import { evaluateLegacyConversationBypass } from '../modules/conversation/domain/legacyPersonaRetirement.js'
+import { isEphemeralQqImageUrl } from '../modules/kernel/domain/attachmentMetadata.js'
 import { personMemoryCommand } from '../modules/memory/domain/personMemoryCommands.js'
 import { isHostAdminCommand, resolveGroupPolicy } from '../modules/qqChannel/domain/qqParticipationPolicy.js'
+import { conversationAddressKey, isPlatformAccount, platformAccountKey, samePlatformNamespace } from '../modules/runtime/domain/agentBindings.js'
 
 export function isQqKernelConversation(target: ConversationAddress, senderId: string | undefined,
   settings: QqKernelSettings, ownerId?: string): boolean {
@@ -23,8 +26,8 @@ export function isQqKernelConversation(target: ConversationAddress, senderId: st
 
 type MessageEvent = Extract<PlatformConversationEvent, { kind: 'message' }>
 
-export async function routeStandaloneQqMessage(event: MessageEvent, options: {
-  readonly adapter: Pick<PlatformConnectionAdapter, 'id' | 'account'>
+interface QqMessageIngressOptions {
+  readonly adapter: Pick<PlatformConnectionAdapter, 'id' | 'account' | 'readMessageImages'>
   readonly settings: QqKernelSettings
   readonly ownerId: string | undefined
   readonly router: Pick<QqKernelRouterPort, 'handleIncomingMessage'> | undefined
@@ -32,11 +35,82 @@ export async function routeStandaloneQqMessage(event: MessageEvent, options: {
   accept(event: MessageEvent): Promise<void>
   isExclusiveDeterministicCommand(message: IncomingMessage): boolean
   allowsKernelIncoming(message: IncomingMessage): boolean
+  allowsImageSource?(request: IncomingMessage, source: IncomingMessage): Promise<boolean>
   handleGovernance(message: IncomingMessage, isOwner: boolean): Promise<boolean>
   allowsSecretText(text: string): boolean
   sendReply(text: string): Promise<void>
   mirrorOwnerMessage(): void
-}): Promise<void> {
+}
+
+async function inlineImage({ mime, base64 }: MessageImage): Promise<KernelMessageAttachment | undefined> {
+  if (!base64) return undefined
+  if (mime === 'image/jpeg' || mime === 'image/png' || mime === 'image/webp') return { kind: 'image', mime, base64 }
+  if (mime !== 'image/gif') return undefined
+  try {
+    const png = await sharp(Buffer.from(base64, 'base64'), { pages: 1, limitInputPixels: 16_000_000 })
+      .png().timeout({ seconds: 2 }).toBuffer()
+    if (png.length <= 2 * 1024 * 1024) return { kind: 'image', mime: 'image/png', base64: png.toString('base64') }
+  } catch { /* Unreadable images are optional context. */ }
+}
+
+function turnImageLoader(message: IncomingMessage, options: QqMessageIngressOptions): QqIncomingTurnInput['loadTurnImages'] {
+  const { adapter, allowsImageSource, allowsSecretText } = options
+  const { conversation, messageId, sender, occurredAt, quote } = message
+  const readImages = adapter.readMessageImages?.bind(adapter)
+  if (!readImages || !allowsImageSource || !messageId) return undefined
+
+  const sources: { id: string; author?: PlatformUserRef | undefined; at?: number }[] = []
+  if (message.parts.some(part => part.kind === 'image')) sources.push({ id: messageId, author: sender, at: occurredAt })
+  if (quote?.messageId && quote.messageId !== messageId &&
+      (!quote.text?.trim() || quote.parts.some(part => part.kind === 'image'))) {
+    sources.push({ id: quote.messageId, author: quote.author })
+  }
+  if (!sources.length) return undefined
+
+  const address = conversationAddressKey(conversation)
+  return async (signal = options.signal) => {
+    const isCurrent = () => !signal.aborted && !options.signal.aborted
+    const loaded: { source: IncomingMessage; attachments: KernelMessageAttachment[] }[] = []
+    let remaining = MAX_QQ_TURN_IMAGES
+    for (const { id, author, at } of sources) {
+      if (!remaining || !isCurrent()) break
+      let verifiedSource: IncomingMessage | undefined
+      try {
+        const images = await readImages(conversation, id, { signal, isCurrent, async allowsSource(source) {
+          if (!isCurrent() || source.messageId !== id || conversationAddressKey(source.conversation) !== address ||
+              !isPlatformAccount(source.sender) || !samePlatformNamespace(source.sender, conversation.account) ||
+              (author && platformAccountKey(source.sender) !== platformAccountKey(author)) ||
+              (at !== undefined && source.occurredAt !== at) ||
+              !allowsSecretText(source.text) || personMemoryCommand(source) ||
+              !await allowsImageSource(message, source) || !isCurrent()) return false
+          verifiedSource = source
+          return true
+        } })
+        if (!images || !verifiedSource || !isCurrent()) continue
+
+        const attachments: KernelMessageAttachment[] = []
+        for (const image of images.slice(0, MAX_QQ_TURN_IMAGES)) {
+          if (attachments.length === remaining || !isCurrent()) break
+          const attachment = await inlineImage(image)
+          if (attachment) attachments.push(attachment)
+        }
+        if (attachments.length) {
+          loaded.push({ source: verifiedSource, attachments })
+          remaining -= attachments.length
+        }
+      } catch { /* A failed read can still leave another source available. */ }
+    }
+
+    const images: KernelMessageAttachment[] = []
+    for (const { source, attachments } of loaded) {
+      if (!isCurrent()) return []
+      if (await allowsImageSource(message, source).catch(() => false)) images.push(...attachments)
+    }
+    return isCurrent() ? images : []
+  }
+}
+
+export async function routeStandaloneQqMessage(event: MessageEvent, options: QqMessageIngressOptions): Promise<void> {
   const { message } = event
   if (personMemoryCommand(message)?.standalone) return options.accept(event)
 
@@ -55,11 +129,13 @@ export async function routeStandaloneQqMessage(event: MessageEvent, options: {
   if (!options.allowsKernelIncoming(message)) return
 
   const attachments: KernelMessageAttachment[] = []
-  for (const part of message.parts) {
-    if ((part.kind === 'image' || part.kind === 'audio' || part.kind === 'video' || part.kind === 'file') && part.resource?.kind === 'url') {
-      attachments.push({ kind: part.kind, url: part.resource.value, ...(part.name ? { name: part.name } : {}) })
+  for (const part of [...message.parts, ...(quote?.parts.filter(part => part.kind === 'image') ?? [])]) {
+    if (part.kind === 'image' || part.kind === 'audio' || part.kind === 'video' || part.kind === 'file') {
+      const name = part.name && !isEphemeralQqImageUrl(part.name) && options.allowsSecretText(part.name) ? part.name : undefined
+      attachments.push({ kind: part.kind, ...(name ? { name } : {}) })
     }
   }
+  const loadTurnImages = turnImageLoader(message, options)
   const replyToMessageId = quote?.messageId
   const quoteText = quote?.text?.trim()
   const quotedText = quoteText && options.allowsSecretText(quoteText) ? quoteText.slice(0, 500) : ''
@@ -73,6 +149,7 @@ export async function routeStandaloneQqMessage(event: MessageEvent, options: {
     senderName: message.senderName ?? sender.id,
     text: message.text,
     ...(attachments.length ? { attachments } : {}),
+    ...(loadTurnImages ? { loadTurnImages } : {}),
     mentionedBot: message.directedToAccount || message.mentions.some(user => user.id === adapter.account.id),
     mentionedUserIds: message.mentions.map(user => user.id),
     repliedToBot: quote?.author?.id === adapter.account.id,

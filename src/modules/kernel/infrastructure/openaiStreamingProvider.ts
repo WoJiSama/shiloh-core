@@ -1,10 +1,14 @@
 import type { KernelMessageAttachment, KernelModelMessage, ModelStreamChunk, StreamingModelProvider } from '../../../contracts/agentKernel.js'
+import { isEphemeralQqImageUrl } from '../domain/attachmentMetadata.js'
 import { createSseStreamParser, decodeOpenAiModelChunks } from '../domain/sseStreamParser.js'
 
 const maxErrorBodyBytes = 1024
 const maxFileExcerptChars = 16_384
 const textFileMime = /^(?:text\/|application\/(?:json|xml|javascript|x-yaml)(?:\s*;|$))/iu
 const textFileExtension = /\.(?:txt|md|json|csv|yaml|yml|log|ts|js|py|sh|xml|html|css)$/iu
+const imageRejection = /Cannot fetch content from the provided URL|图片.*(?:格式|解析|下载|读取|不支持)|"code"\s*:\s*"?1210\b|image_url|invalid_image|(?:image|multimodal).*(?:invalid|unsupported|not supported|fetch|download|decod|pars|format|url)|(?:invalid|unsupported|does not support).*(?:image|multimodal)/iu
+
+type UserPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
 
 function decodeFileExcerpt(base64: string): string | undefined {
   try {
@@ -17,16 +21,22 @@ function decodeFileExcerpt(base64: string): string | undefined {
   }
 }
 
-function toUserParts(content: string | null, attachments: readonly KernelMessageAttachment[]): unknown[] {
-  const parts: unknown[] = [{ type: 'text', text: content?.trim() ? content : '请查看用户发送的附件。' }]
+function toUserParts(content: string | null, attachments: readonly KernelMessageAttachment[]): string | UserPart[] {
+  const parts: UserPart[] = [{ type: 'text', text: content?.trim() ? content : '请查看用户发送的附件。' }]
   for (const attachment of attachments.slice(0, 8)) {
     const { kind, name, mime = '', base64, url } = attachment
+    const safeUrl = url && !isEphemeralQqImageUrl(url) ? url : undefined
     if (kind === 'image') {
       if (base64) {
         const safeMime = /^image\/[a-z0-9.+-]+$/iu.test(mime) ? mime : 'image/png'
         parts.push({ type: 'image_url', image_url: { url: `data:${safeMime};base64,${base64}` } })
-      } else if (url && /^(?:https?:\/\/|data:image\/)/u.test(url)) {
-        parts.push({ type: 'image_url', image_url: { url } })
+      } else if (safeUrl && /^(?:https?:\/\/|data:image\/)/iu.test(safeUrl)) {
+        parts.push({ type: 'image_url', image_url: { url: safeUrl } })
+      } else {
+        const text = name ? `[图片: ${name}]` : '[图片]'
+        if (!content?.includes('[图片]') && !content?.includes(text) && !parts.some(part => part.type === 'text' && part.text === text)) {
+          parts.push({ type: 'text', text })
+        }
       }
     } else if (kind === 'file') {
       const filename = name || 'file'
@@ -34,10 +44,10 @@ function toUserParts(content: string | null, attachments: readonly KernelMessage
       const text = excerpt === undefined ? `[附件文件: ${filename} (${mime || 'binary'})]` : `[附件文件: ${filename}]\n${excerpt}`
       parts.push({ type: 'text', text })
     } else {
-      parts.push({ type: 'text', text: `[附件(${kind}): ${name || url || 'media'}]` })
+      parts.push({ type: 'text', text: `[附件(${kind}): ${name || safeUrl || 'media'}]` })
     }
   }
-  return parts
+  return parts.every(part => part.type === 'text') ? parts.map(part => part.text).join('\n') : parts
 }
 
 function toWireMessage(message: KernelModelMessage) {
@@ -144,17 +154,19 @@ export function createOpenAiStreamingProvider(options: {
       for (const [name, value] of Object.entries(options.headers ?? {})) headers.set(name, value)
       const payload = {
         model: request.model,
-        messages: request.messages.map(toWireMessage),
         tools: request.tools,
         temperature: request.temperature,
         max_tokens: request.maxTokens,
         stream: request.stream,
         ...(request.stream ? { stream_options: { include_usage: true } } : {}),
       }
-      const modelControls = {
+      let modelControls = {
         ...(request.disableThinking === true ? { thinking: { type: 'disabled' } } : {}),
         ...(request.responseFormat === 'json_object' ? { response_format: { type: 'json_object' } } : {}),
       }
+      let messages = request.messages.map(toWireMessage)
+      const hasImages = messages.some(({ content }) => Array.isArray(content) && content.some(part => part.type === 'image_url'))
+      let usedImageFallback = false
 
       async function post(body: string): Promise<Response> {
         assertCurrent()
@@ -165,16 +177,29 @@ export function createOpenAiStreamingProvider(options: {
 
       let response: Response | undefined
       try {
-        response = await post(JSON.stringify({ ...payload, ...modelControls }))
-        assertCurrent()
-        if (Object.keys(modelControls).length && (response.status === 400 || response.status === 422)) {
-          void response.body?.cancel().catch(() => {})
-          response = await post(JSON.stringify(payload))
+        for (;;) {
+          response = await post(JSON.stringify({ ...payload, messages, ...modelControls }))
           assertCurrent()
-        }
-        if (!response.ok) {
-          const detail = await readErrorDetail(response.body)
+          if (response.ok) break
+
+          const retryControls = !usedImageFallback && Object.keys(modelControls).length > 0 &&
+            (response.status === 400 || response.status === 422)
+          const mayRetryImages = !usedImageFallback && hasImages && response.status === 400
+          const detail = retryControls && !mayRetryImages ? '' : await readErrorDetail(response.body)
           assertCurrent()
+          if (mayRetryImages && imageRejection.test(detail)) {
+            usedImageFallback = true
+            messages = messages.map(message => Array.isArray(message.content) ? {
+              ...message,
+              content: message.content.map(part => part.type === 'text' ? part.text : '[图片：模型接口无法读取原图]').join('\n'),
+            } : message)
+            continue
+          }
+          if (retryControls) {
+            if (!mayRetryImages) void response.body?.cancel().catch(() => {})
+            modelControls = {}
+            continue
+          }
           const status = `${response.status} ${response.statusText}`.trim()
           throw Object.assign(new Error(`OpenAI request failed (HTTP ${status})${detail ? `: ${detail}` : ''}`),
             { httpStatus: response.status })

@@ -208,14 +208,18 @@ test('explicit host commands bypass even when the QQ kernel is disabled', () => 
 test('Owner Web and QQ share the default scope and working history in both directions', async t => {
   const f = fixture(t)
   await f.sendWeb('这是网页会话中的第一条消息。')
-  const attachments = [{ kind: 'image', url: 'https://example.test/image.png' }] as const
-  const { outcome, replies } = await f.receive('这是 QQ 私聊中的第二条消息。', { platformMessageId: 'qq-owner-1', attachments })
+  const attachments = [{ kind: 'image', mime: 'image/png' }] as const
+  const inline = [{ ...attachments[0], base64: 'YQ==' }] as const
+  const { outcome, replies } = await f.receive('这是 QQ 私聊中的第二条消息。', {
+    platformMessageId: 'qq-owner-1', attachments, async loadTurnImages() { return inline },
+  })
   await f.sendWeb('请继续网页会话。')
 
   assert.deepEqual(outcome, { handled: true, replied: true, reason: 'owner_private_direct', trustDomain: 'owner' })
   assert.deepEqual(replies, ['收到。'])
   assert.ok(f.requests[1]?.messages.some(message => message.content === '这是网页会话中的第一条消息。'))
-  assert.ok(f.requests[2]?.messages.some(message => message.content === '这是 QQ 私聊中的第二条消息。'))
+  assert.deepEqual(f.requests[1]?.messages.at(-1)?.attachments, inline)
+  assert.deepEqual(f.requests[2]?.messages.find(message => message.content === '这是 QQ 私聊中的第二条消息。')?.attachments, attachments)
   const records = await f.storage.working.listRecentMessages(ownerScope)
   assert.deepEqual(records.filter(record => record.role === 'user').map(({ scope, senderName, platformMessageId, attachmentsJson }) =>
     ({ scope, senderName, platformMessageId, attachmentsJson })), [

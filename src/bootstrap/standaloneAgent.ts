@@ -760,6 +760,7 @@ return 1`
               router: jarvisRuntime?.qqRouter,
               isExclusiveDeterministicCommand: message => host?.isExclusiveDeterministicCommand(message) === true,
               allowsKernelIncoming: message => host?.allowsKernelIncoming(message) === true,
+              allowsImageSource: async (request, source) => await host?.allowsKernelImageSource(request, source) === true,
               async handleGovernance(message, isOwner) {
                 const rule = governanceRuleFor(message.conversation.id)
                 if (!rule || !jarvisRuntime) return false
@@ -1613,6 +1614,7 @@ return 1`
             model: config.execution.chatAiConfig?.chatApiModel,
           }
         },
+        ...(triggerBackend ? { resolveParticipationBackend: () => triggerBackend } : {}),
         resolveEmbeddingBackend: () => {
           const emb = config.semanticMemory.embedding
           return emb ? { apiUrl: emb.baseUrl, apiKey: emb.apiKey, model: emb.name } : null

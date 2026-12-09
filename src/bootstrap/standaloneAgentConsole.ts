@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 import path from 'node:path'
 import { types } from 'node:util'
 import type { AgentBindingSnapshot } from '../contracts/agentBinding.js'
-import { AGENT_CONSOLE_SERVICES, AgentConsoleError } from '../contracts/agentConsole.js'
+import { AGENT_CONSOLE_SERVICES, AgentConsoleError, MAX_INSTALLED_CONSOLE_SERVICES } from '../contracts/agentConsole.js'
 import type {
   AgentConsoleAuthAction, AgentConsoleContext, AgentConsoleCredentials, AgentConsoleGuard, AgentConsoleJson,
   AgentConsoleMethod, AgentConsolePorts, AgentConsolePrincipal, AgentConsoleRequest, AgentConsoleResponse, AgentConsoleService,
@@ -149,7 +149,7 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
   }
   const host = options.host ?? '127.0.0.1', port = options.port ?? 8787
   if (!host || /[\u0000-\u0020\u007f]/u.test(host) || !Number.isSafeInteger(port) || port < 0 || port > 65535 || !path.isAbsolute(options.frontendDir)) throw new Error('控制台监听地址或前端目录无效')
-  if (!Array.isArray(options.services) || options.services.length > 256) throw new Error('控制台服务数量无效')
+  if (!Array.isArray(options.services) || options.services.length > MAX_INSTALLED_CONSOLE_SERVICES) throw new Error('控制台服务数量无效')
   const supplied = options.services.map(compile)
   const installed = new Map(supplied.map(route => [route.service.operation, route]))
   if (installed.size !== supplied.length) throw new Error('控制台服务操作重复')

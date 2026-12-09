@@ -4,6 +4,8 @@
 import type { KernelMessageAttachment, KernelQuotedMessage } from './agentKernel.js'
 import type { TrustDomain } from './unifiedStorage.js'
 
+export const MAX_QQ_TURN_IMAGES = 2
+
 export type QqGroupParticipationMode = 'addressed_only' | 'lightweight_natural'
 
 export interface QqGroupExtensionPolicy {
@@ -50,6 +52,7 @@ export interface QqIncomingTurnInput {
   readonly accountId?: string
   readonly mentionedUserIds?: readonly string[]
   readonly attachments?: readonly KernelMessageAttachment[]
+  readonly loadTurnImages?: (signal?: AbortSignal) => Promise<readonly KernelMessageAttachment[]>
   readonly mentionedBot?: boolean
   readonly repliedToBot?: boolean
   readonly platformMessageId?: string

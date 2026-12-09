@@ -108,6 +108,7 @@ export interface StandaloneJarvisRuntimeOptions {
   readonly baseSystemPrompt?: string
   readonly personaCatalog?: StandaloneJarvisPersonaCatalog
   readonly resolveChatBackend: () => StandaloneJarvisBackendConfig
+  readonly resolveParticipationBackend?: () => StandaloneJarvisBackendConfig
   readonly resolveEmbeddingBackend?: () => UnifiedEmbeddingConfig | null | undefined
   readonly hostMcp?: AgentMcpTools
   readonly openMcpTools?: typeof openAgentMcpTools
@@ -169,6 +170,10 @@ type CompanionBubble = Frame<'companion_bubble'>
 const defaultSessionId = 'default'
 const defaultHistoryLimit = 40
 
+function configuredModel(backend: StandaloneJarvisBackendConfig): string {
+  return backend.apiUrl?.trim() ? backend.model?.trim() || 'gpt-4o-mini' : ''
+}
+
 function deriveOpenAiBaseUrl(apiUrl: string): string {
   const trimmed = apiUrl.trim().replace(/\/+$/u, '')
   if (/\/chat\/completions$/iu.test(trimmed)) return trimmed.replace(/\/chat\/completions$/iu, '')
@@ -222,7 +227,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     if (options.allowsText?.(text) === false) return false
     const secretEnvNames = [currentSettings.voice.apiKeyEnv, ...currentSettings.pushChannels.map(channel => channel.tokenEnv),
       ...(currentSettings.mcpServers ?? []).flatMap(server => [server.authTokenEnv, ...(server.envNames ?? [])])]
-    const secrets = [options.resolveChatBackend().apiKey, options.resolveEmbeddingBackend?.()?.apiKey,
+    const secrets = [options.resolveChatBackend().apiKey, options.resolveParticipationBackend?.().apiKey, options.resolveEmbeddingBackend?.()?.apiKey,
       ...secretEnvNames.map(name => name ? env[name] : undefined)].filter((value): value is string => Boolean(value))
     return createAgentSecretTextCheck(secrets)(text)
   }
@@ -366,44 +371,49 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     now,
   })
 
-  const modelProvider: StreamingModelProvider = {
-    async *streamCompletion(request, callOptions) {
-      const startedAt = now()
-      try {
-        const backend = options.resolveChatBackend()
-        const apiUrl = backend.apiUrl?.trim()
-        const model = backend.model?.trim() || request.model
-        if (!apiUrl || !model) {
-          yield { type: 'text_delta', delta: '当前尚未配置可用的聊天模型接口（Chat API URL / Model），请先在控制台「模型与接口」中完成配置。' }
-          yield { type: 'done', finishReason: 'stop' }
-          return
-        }
-        const endpointUrl = resolveChatCompletionUrl(apiUrl)
-        const provider = createOpenAiStreamingProvider({
-          endpointUrl,
-          ...(backend.apiKey ? { apiKey: backend.apiKey } : {}),
-          fetch: fetchDirect,
-          timeoutMs: 120_000,
-        })
-        yield* provider.streamCompletion({ ...request, model }, callOptions)
-      } catch (error) {
+  function createModelProvider(resolveBackend: () => StandaloneJarvisBackendConfig): StreamingModelProvider {
+    return {
+      async *streamCompletion(request, callOptions) {
+        const startedAt = now()
         try {
-          if (diagnostics && !callOptions?.signal?.aborted && callOptions?.isCurrent?.() !== false &&
-              !(error instanceof Error && error.name === 'AbortError')) {
-            const status: unknown = error && typeof error === 'object' && !types.isProxy(error)
-              ? Object.getOwnPropertyDescriptor(error, 'httpStatus')?.value : undefined
-            const httpStatus = typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599 ? status : undefined
-            if (reportDiagnostic({ stage: 'model', operation: 'kernel_model', outcome: 'failed',
-              code: httpStatus === undefined ? 'kernel_model_failed' : 'http_error',
-              ...(httpStatus === undefined ? {} : { httpStatus }), durationMs: Math.max(0, now() - startedAt), error }, true)) {
-              reportedModelErrors.getStore()?.add(error)
-            }
+          const backend = resolveBackend()
+          const apiUrl = backend.apiUrl?.trim()
+          const model = backend.model?.trim() || request.model
+          if (!apiUrl || !model) {
+            yield { type: 'text_delta', delta: '当前尚未配置可用的聊天模型接口（Chat API URL / Model），请先在控制台「模型与接口」中完成配置。' }
+            yield { type: 'done', finishReason: 'stop' }
+            return
           }
-        } catch { /* Preserve the model error if diagnostic classification fails. */ }
-        throw error
-      }
-    },
+          const endpointUrl = resolveChatCompletionUrl(apiUrl)
+          const provider = createOpenAiStreamingProvider({
+            endpointUrl,
+            ...(backend.apiKey ? { apiKey: backend.apiKey } : {}),
+            fetch: fetchDirect,
+            timeoutMs: 120_000,
+          })
+          yield* provider.streamCompletion({ ...request, model }, callOptions)
+        } catch (error) {
+          try {
+            if (diagnostics && !callOptions?.signal?.aborted && callOptions?.isCurrent?.() !== false &&
+                !(error instanceof Error && error.name === 'AbortError')) {
+              const status: unknown = error && typeof error === 'object' && !types.isProxy(error)
+                ? Object.getOwnPropertyDescriptor(error, 'httpStatus')?.value : undefined
+              const httpStatus = typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599 ? status : undefined
+              if (reportDiagnostic({ stage: 'model', operation: 'kernel_model', outcome: 'failed',
+                code: httpStatus === undefined ? 'kernel_model_failed' : 'http_error',
+                ...(httpStatus === undefined ? {} : { httpStatus }), durationMs: Math.max(0, now() - startedAt), error }, true)) {
+                reportedModelErrors.getStore()?.add(error)
+              }
+            }
+          } catch { /* Preserve the model error if diagnostic classification fails. */ }
+          throw error
+        }
+      },
+    }
   }
+
+  const modelProvider = createModelProvider(options.resolveChatBackend)
+  const resolveParticipationBackend = options.resolveParticipationBackend ?? options.resolveChatBackend
 
   const defaultNodeReleaseDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../node-release')
   const nodeReleaseDir = options.nodeReleaseDir ?? (env.SHILOH_NODE_RELEASE_DIR?.trim() || defaultNodeReleaseDir)
@@ -418,8 +428,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   let crossDeviceOrchestratorRef: CrossDeviceOrchestratorPort | undefined
 
   function resolveAutonomyModel(): string {
-    const backend = options.resolveChatBackend()
-    return backend.apiUrl?.trim() ? backend.model?.trim() || 'gpt-4o-mini' : ''
+    return configuredModel(options.resolveChatBackend())
   }
 
   const goalTracker = createButlerGoalTracker({
@@ -552,7 +561,11 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const kernel = createAgentKernel({
     storage,
     modelProvider,
-    participationPreCheck: createLightweightParticipationPreCheck({ modelProvider, resolveModel: resolveAutonomyModel, allowsText }),
+    participationPreCheck: createLightweightParticipationPreCheck({
+      modelProvider: createModelProvider(resolveParticipationBackend),
+      resolveModel: () => configuredModel(resolveParticipationBackend()),
+      allowsText,
+    }),
     embeddingPort: embeddingAdapter,
     personaPipeline,
     defaultModel: options.resolveChatBackend().model?.trim() || 'gpt-4o-mini',

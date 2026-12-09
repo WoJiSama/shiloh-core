@@ -218,6 +218,7 @@ test('OpenAI keeps plain messages and sends bounded multimodal parts for user at
         { role: 'user', content: [
           { type: 'text', text: '请查看用户发送的附件。' },
           { type: 'image_url', image_url: { url: 'data:image/png;base64,Yg==' } },
+          { type: 'text', text: '[图片]' },
           { type: 'text', text: '[附件文件: bundle.zip (application/zip)]' },
           { type: 'text', text: '[附件文件: invalid.txt (binary)]' },
           { type: 'text', text: '[附件(audio): sound.ogg]' },
@@ -253,7 +254,7 @@ test('OpenAI keeps plain messages and sends bounded multimodal parts for user at
   assert.deepEqual(chunks, [{ type: 'text_delta', delta: 'Received' }, { type: 'done', finishReason: 'stop' }])
 })
 
-test('kernel recalls a vector-only match and forwards attachments from the three latest eligible user messages', async t => {
+test('kernel recalls a vector-only match and keeps attachment metadata from the three latest eligible user messages', async t => {
   const storage = createSqliteUnifiedStorage({ now: timestamp })
   t.after(() => storage.close())
   const query = 'vehicle maintenance'
@@ -266,6 +267,7 @@ test('kernel recalls a vector-only match and forwards attachments from the three
   assert.deepEqual(await storage.longTerm.hybridSearch({ viewerScope: ownerScope, queryText: query }), [])
 
   const attachment = (name: string): KernelMessageAttachment => ({ kind: 'image', name, url: `https://images.example.test/${name}` })
+  const metadata = (name: string): KernelMessageAttachment => ({ kind: 'image', name })
   const incoming = [attachment('fresh')]
   for (const [role, text, attachmentsJson] of [
     ['user', 'oldest', JSON.stringify([attachment('oldest')])],
@@ -301,16 +303,16 @@ test('kernel recalls a vector-only match and forwards attachments from the three
   assert.equal(systemPrompt.includes('Incompatible model'), false)
   assert.deepEqual(history, [
     { role: 'user', content: 'oldest' },
-    { role: 'user', content: 'history one', attachments: [attachment('one')] },
+    { role: 'user', content: 'history one', attachments: [metadata('one')] },
     { role: 'assistant', content: 'prior response' },
     { role: 'user', content: 'invalid JSON' },
-    { role: 'user', content: 'history two', attachments: [attachment('two')] },
+    { role: 'user', content: 'history two', attachments: [metadata('two')] },
     { role: 'user', content: 'invalid type' },
     { role: 'user', content: query, attachments: incoming },
   ])
 
   assert.equal((await kernel.runTurn({ ...input, turnId: 'stored-attachments', platformMessageId: 'deduplicated-turn' })).status, 'completed')
-  assert.deepEqual(requests[1]?.messages.at(-1)?.attachments, [attachment('persisted')])
+  assert.deepEqual(requests[1]?.messages.at(-1)?.attachments, [metadata('persisted')])
   assert.equal((await kernel.runTurn({ ...input, turnId: 'keyword-fallback', text: 'automobile' })).status, 'completed')
   assert.ok(requests[2]?.messages[0]?.content?.includes(fact))
   assert.equal((await kernel.runTurn({ ...input, turnId: 'attachment-only', text: '', attachments: incoming })).status, 'completed')

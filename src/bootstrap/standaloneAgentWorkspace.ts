@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { types } from 'node:util'
 import type { AgentBindingSnapshot, PlatformAccountRef } from '../contracts/agentBinding.js'
-import { AGENT_CONSOLE_SERVICES, AgentConsoleError } from '../contracts/agentConsole.js'
+import { AGENT_CONSOLE_SERVICES, AgentConsoleError, MAX_INSTALLED_CONSOLE_SERVICES } from '../contracts/agentConsole.js'
 import type { AgentConsoleAuthPort, AgentConsoleContext, AgentConsoleGuard, AgentConsoleJson, AgentConsoleRequest, AgentConsoleService } from '../contracts/agentConsole.js'
 import type { AgentManagementBindings } from '../contracts/agentManagement.js'
 import { agentBindingToken, agentConversationKey, conversationAddressKey, platformAccountKey } from '../modules/runtime/domain/agentBindings.js'
@@ -48,7 +48,7 @@ type Capability = Readonly<{
   status: 'available' | 'forbidden' | 'unavailable' | 'restart-required'; reason: string
   authorizedScopes?: readonly string[]
 }>
-const maximumRows = 256, maximumServices = 128, maximumResponseBytes = 1024 * 1024
+const maximumRows = 256, maximumResponseBytes = 1024 * 1024
 // One workspace check, each binding, two directory permissions and each real capability/scope.
 const maximumAuthorizations = 3 + maximumRows + AGENT_CONSOLE_SERVICES.reduce((sum, row) => sum + (row.scope === 'conversation' ? maximumRows : 1), 0)
 const internalId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u
@@ -122,7 +122,7 @@ function connections(input: unknown): readonly StandaloneAgentWorkspaceConnectio
   return sort(rows, row => row.id)
 }
 function installed(input: unknown): readonly InstalledService[] {
-  const rows = array(input, maximumServices, input => {
+  const rows = array(input, MAX_INSTALLED_CONSOLE_SERVICES, input => {
     const row = object(input), method = label(own(row, 'method'), 8), scope = own(row, 'scope'), handler = own(row, 'handle', true)
     if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method) || scope !== 'global' && scope !== 'conversation' || handler !== undefined && (typeof handler !== 'function' || types.isProxy(handler))) return fail('unavailable')
     return Object.freeze({ operation: label(own(row, 'operation')), method, path: label(own(row, 'path'), 256), scope, handler: handler as AgentConsoleService['handle'] })

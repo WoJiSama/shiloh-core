@@ -4287,6 +4287,26 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       !personMemoryCommand(message) && allowsIncoming(message) && options.allowsToolInput?.(message.text) !== false
   }
 
+  async function allowsKernelImageSource(request: IncomingMessage, source: IncomingMessage): Promise<boolean> {
+    const target = request.conversation, adapter = adapterFor(target), binding = bindingFor(target)?.binding
+    const { messageId, sender, text, occurredAt } = source
+    if (!adapter || !binding || !isMessageId(request.messageId) || !isMessageId(messageId) ||
+        !(messageId === request.messageId || messageId === request.quote?.messageId) ||
+        conversationAddressKey(source.conversation) !== conversationAddressKey(target)) return false
+    const token = agentBindingToken(binding)
+    const current = () => observeCurrent(() => isRunning() && adapter.isReady() && conversationEnabled(target) &&
+      bindingIsCurrent(target, token) && !privacyBlocked(platformAccountKey(target.account)) &&
+      options.isConversationOwnedByKernel?.(target, request.sender.id) === true && !isSenderBlocked(sender, target.account))
+    if (!current() || !allowsIncoming(source) || options.allowsToolInput?.(text) === false ||
+        await inbox.isRecalled(target, messageId) || !current()) return false
+
+    const { botId, scene } = personMemoryAddress(target), excerpt = text || '[图片]'
+    const identity = { botId, personaId: agentPersonaScopeId(binding.agentId) }
+    const redactions = await personMemory.getRedactions({ identity, subjectId: sender.id })
+    return !isPersonMemoryRedacted({ scene, messageId, authorId: sender.id, at: occurredAt, excerpt }, excerpt, redactions) &&
+      current() && await inbox.canReply(target, request.messageId) && !await inbox.isRecalled(target, messageId) && current()
+  }
+
   function isExclusiveDeterministicCommand(message: IncomingMessage): boolean {
     if (personMemoryCommand(message)?.standalone) return true
     const target = message.conversation
@@ -5579,6 +5599,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     runtime,
     management,
     allowsKernelIncoming,
+    allowsKernelImageSource,
     isExclusiveDeterministicCommand,
     buildKernelToolContext,
     ...(groupControl ? { groupControl: { read: groupControl.read, update: groupControl.update, corpus: groupControl.corpus, removeSample: groupControl.removeSample } } : {}),

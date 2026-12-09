@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 
-import type { AgentKernel } from '../../../contracts/agentKernel.js'
+import type { AgentKernel, KernelMessageAttachment } from '../../../contracts/agentKernel.js'
 import type { JarvisEventBus } from '../../../contracts/eventBus.js'
+import { MAX_QQ_TURN_IMAGES } from '../../../contracts/qqKernelChannel.js'
 import type {
   QqApprovalCommand,
   QqIncomingTurnInput,
@@ -12,6 +13,7 @@ import type {
 } from '../../../contracts/qqKernelChannel.js'
 import type { CommitmentRecord, UnifiedScopeKey, UnifiedStoragePort } from '../../../contracts/unifiedStorage.js'
 import { sanitizeFinalReplyText } from '../../conversation/domain/replySanitizer.js'
+import { attachmentMetadata } from '../../kernel/domain/attachmentMetadata.js'
 import { serializeUnifiedScopeKey } from '../../storage/domain/unifiedStorageDomain.js'
 import { evaluateQqParticipation, parseQqApprovalCommand } from '../domain/qqParticipationPolicy.js'
 
@@ -55,6 +57,26 @@ async function sendReply(input: QqIncomingTurnInput, text: string): Promise<bool
   if (!text || input.signal?.aborted) return false
   await input.sendReply(text)
   return true
+}
+
+async function loadInlineImages({ loadTurnImages, signal }: QqIncomingTurnInput): Promise<readonly KernelMessageAttachment[]> {
+  if (!loadTurnImages || signal?.aborted) return []
+  const deadline = AbortSignal.timeout(6_000)
+  const readSignal = signal ? AbortSignal.any([signal, deadline]) : deadline
+  let onAbort!: () => void
+  const cancelled = new Promise<readonly KernelMessageAttachment[]>(resolve => {
+    onAbort = () => resolve([])
+    readSignal.addEventListener('abort', onAbort, { once: true })
+  })
+  try {
+    const images = await Promise.race([loadTurnImages(readSignal), cancelled])
+    return readSignal.aborted ? [] : images.filter(image => image.kind === 'image' && image.base64)
+      .slice(0, MAX_QQ_TURN_IMAGES).map(({ url: _url, ...image }) => image)
+  } catch {
+    return []
+  } finally {
+    readSignal.removeEventListener('abort', onAbort)
+  }
 }
 
 export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): QqKernelRouterPort {
@@ -134,10 +156,10 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
     }
 
     const outcome = { handled: true, replied: false, reason, trustDomain }
-    const { signal, senderId, senderName, text, attachments, platformMessageId, replyToMessageId, quotedMessage, occurredAt,
+    const { signal, senderId, senderName, text, platformMessageId, replyToMessageId, quotedMessage, occurredAt,
       connectionId, accountId, mentionedUserIds } = input
     if (signal?.aborted) return outcome
-    const attachmentFields = attachments?.length ? { attachments } : {}
+    const metadata = input.attachments?.map(attachmentMetadata) ?? []
     const messageIdFields = {
       ...(platformMessageId === undefined ? {} : { platformMessageId }),
       ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
@@ -145,7 +167,7 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
     if (!participate) {
       const { inserted } = await storage.working.appendMessage({
         scope, senderId, senderName, role: 'user', text, createdAt: occurredAt,
-        ...(attachments?.length ? { attachmentsJson: JSON.stringify(attachments) } : {}),
+        ...(metadata.length ? { attachmentsJson: JSON.stringify(metadata) } : {}),
         ...messageIdFields,
       })
       if (inserted) stats.ambientRecorded++
@@ -163,9 +185,12 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
 
     let replyText = ''
     const approvalInstructions: string[] = []
+    const images = await loadInlineImages(input)
+    if (signal?.aborted) return outcome
+    const attachments = images.length ? [...images, ...metadata.filter(item => item.kind !== 'image')] : metadata
     for await (const event of kernel.streamTurn({
       turnId: randomUUID(), platform: 'qq', scope, senderId, senderName, text, directlyAddressed, occurredAt,
-      ...attachmentFields,
+      ...(attachments.length ? { attachments } : {}),
       ...messageIdFields,
       ...(connectionId === undefined ? {} : { connectionId }),
       ...(accountId === undefined ? {} : { accountId }),

@@ -27,6 +27,7 @@ import type { PersonaExtensionPipeline } from '../../../contracts/personaExtensi
 import type { CommitmentRecord, HybridSearchHit, UnifiedCommitmentStore, UnifiedScopeKey, WorkingMessageRecord } from '../../../contracts/unifiedStorage.js'
 import { safeTruncateUnicode } from '../../models/domain/unicodeText.js'
 import { assertValidUnifiedScopeKey, serializeUnifiedScopeKey } from '../../storage/domain/unifiedStorageDomain.js'
+import { attachmentMetadata, isEphemeralQqImageUrl } from '../domain/attachmentMetadata.js'
 import { protectKernelText, screenKernelTraceIdentifier, screenedKernelDeltas, summarizeKernelTraceText } from '../domain/kernelOutput.js'
 import { compactKernelModelContext, truncateContextText } from '../domain/modelContext.js'
 import { createToolCallAccumulator } from '../domain/sseStreamParser.js'
@@ -182,7 +183,7 @@ function parseWorkingAttachments(json: string | null): KernelMessageAttachment[]
         Object.keys(attachment).every(key => key === 'kind' ||
           (key === 'mime' || key === 'name' || key === 'url' || key === 'base64') && typeof attachment[key] === 'string')
     })
-    return valid ? value : undefined
+    return valid ? value.map(attachmentMetadata) : undefined
   } catch {
     return undefined
   }
@@ -596,13 +597,15 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
 
       await ensureCurrent()
       assertCurrent()
+      const currentAttachments = input.attachments?.map(({ url, ...attachment }) =>
+        url !== undefined && !isEphemeralQqImageUrl(url) ? { ...attachment, url } : attachment)
       const { record: incoming } = await storage.working.appendMessage({
         scope,
         senderId: input.senderId,
         senderName: input.senderName,
         role: 'user',
         text: input.text,
-        ...(input.attachments ? { attachmentsJson: JSON.stringify(input.attachments) } : {}),
+        ...(currentAttachments ? { attachmentsJson: JSON.stringify(currentAttachments.map(attachmentMetadata)) } : {}),
         ...(input.platformMessageId === undefined ? {} : { platformMessageId: input.platformMessageId }),
         ...(input.replyToMessageId === undefined ? {} : { replyToMessageId: input.replyToMessageId }),
         createdAt: input.occurredAt,
@@ -757,7 +760,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
           }
         }
         const attachments = role === 'user' && attachmentMessages < 3
-          ? (isIncoming ? input.attachments : undefined) ?? parseWorkingAttachments(record.attachmentsJson)
+          ? (isIncoming ? currentAttachments : undefined) ?? parseWorkingAttachments(record.attachmentsJson)
           : undefined
         if (attachments?.length) attachmentMessages++
         const message = { role, content, ...(attachments?.length ? { attachments } : {}) }

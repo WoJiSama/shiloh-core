@@ -270,6 +270,8 @@ export const AGENT_CONSOLE_SERVICES: readonly AgentConsoleService[] = Object.fre
   ...(body ? { body: body as 'bytes', maxBodyBytes: 60 * 1024 * 1024 } : {}),
 })))
 
+export const MAX_INSTALLED_CONSOLE_SERVICES = Math.max(256, AGENT_CONSOLE_SERVICES.length)
+
 export interface AgentConsolePorts {
   readonly auth: AgentConsoleAuthPort
   readonly services: readonly AgentConsoleService[]
