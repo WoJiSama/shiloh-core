@@ -279,3 +279,9 @@ test('host configuration exposes neutral enabled separately from private provide
   assert.equal(config.mediaRelay.bilibili.authCookie, 'SESSDATA=private-session')
   assert.equal(config.musicExtraction.enabled, false)
 })
+test('Bilibili DNS accepts only the fixed host environment opt-in', () => {
+  assert.equal(readStandaloneMediaRelayConfig(enabled(), connections, { SHILOH_AGENT_BILIBILI_DNS: 'alidns' }).bilibili.useAliDns, true)
+  for (const value of ['', 'https://elsewhere.example/resolve']) {
+    assert.equal(readStandaloneMediaRelayConfig(enabled(), connections, { SHILOH_AGENT_BILIBILI_DNS: value }).bilibili.useAliDns, undefined)
+  }
+})

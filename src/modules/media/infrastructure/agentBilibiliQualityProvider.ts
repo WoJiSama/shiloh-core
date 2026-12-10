@@ -46,7 +46,7 @@ function configuration(input: unknown, authorized: boolean) {
       const descriptor = Object.getOwnPropertyDescriptor(observer, 'emit')
       if (!descriptor || !Object.hasOwn(descriptor, 'value') || typeof descriptor.value !== 'function' || types.isProxy(descriptor.value)) throw bilibiliFailure()
       const emit = descriptor.value
-      diagnostics = Object.freeze({ emit: event => Reflect.apply(emit, observer, [event]) })
+      diagnostics = Object.freeze({ emit: (event, notify) => Reflect.apply(emit, observer, [event, notify]) })
     }
     let secrets: string[] | undefined
     if (row.secrets !== undefined) {

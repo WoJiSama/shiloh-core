@@ -67,6 +67,7 @@ import { createAgentMusicProvider } from '../modules/media/infrastructure/agentM
 import { createAgentPixivTools } from '../modules/media/infrastructure/agentPixivTools.js'
 import { createAgentVideoAnalysisTool } from '../modules/media/infrastructure/agentVideoAnalysis.js'
 import { createAgentBilibiliSearchProvider } from '../modules/media/infrastructure/agentBilibiliSearch.js'
+import { lookupBilibiliViaAliDns } from '../modules/media/infrastructure/agentBilibiliRelayHttp.js'
 import { createAgentVideoSearchTools } from '../modules/media/infrastructure/agentVideoSearchTools.js'
 import { createAgentMagnetSearchProvider } from '../modules/media/infrastructure/agentMagnetSearchProvider.js'
 import { createAgentMagnetSearchTools } from '../modules/tools/infrastructure/agentMagnetSearchTools.js'
@@ -978,6 +979,7 @@ return 1`
     })] : []
     const videoSearchProvider = config.tools.videoSearch?.enabled ? createAgentBilibiliSearchProvider({
       secrets: hostSecrets, allowsText: allowsMediaText, diagnostics,
+      ...(config.mediaRelay.bilibili.useAliDns ? { lookup: lookupBilibiliViaAliDns } : {}),
     }) : undefined
     const videoSearchTools = config.tools.videoSearch?.enabled && videoSearchProvider ? createAgentVideoSearchTools({ enabled: config.tools.videoSearch.enabled }, {
       provider: videoSearchProvider, storage: storage.storage, secrets: hostSecrets, allowsText: allowsMediaText, diagnostics,

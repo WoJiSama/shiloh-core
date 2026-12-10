@@ -25,7 +25,7 @@ export interface AgentBilibiliResponse {
   close?(): Promise<void> | void
 }
 export type AgentBilibiliRequest = (url: URL, address: LookupAddress, signal: AbortSignal, policy: AgentBilibiliRequestPolicy) => Promise<AgentBilibiliResponse>
-export type AgentBilibiliLookup = (hostname: string) => Promise<readonly LookupAddress[]>
+export type AgentBilibiliLookup = (hostname: string, signal?: AbortSignal) => Promise<readonly LookupAddress[]>
 export type BilibiliCleanupFailureCode = 'response_close_failed' | 'iterator_return_failed' | 'late_cleanup_failed' |
   'thumbnail_reader_close_failed' | 'thumbnail_file_close_failed' | 'thumbnail_directory_remove_failed' | 'thumbnail_artifact_release_failed'
 export type BilibiliCleanupObserver = (code: BilibiliCleanupFailureCode) => unknown
@@ -74,6 +74,9 @@ export function bilibiliGuard(context: AgentMediaResourceContext, timeoutMs: num
     close() { clearTimeout(timer); if (watcher) clearInterval(watcher); cancel.abort() } }
 }
 const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u
+const sharePages = new Set(['bilibili.com', 'www.bilibili.com', 'm.bilibili.com'])
+const imageHost = (host: string) => host.endsWith('.hdslb.com')
+const mediaHost = (host: string) => imageHost(host) || host.endsWith('.bilivideo.com') || host.endsWith('.bilivideo.cn') || host === 'upos-hz-mirrorakam.akamaized.net'
 export function bilibiliOfficialUrl(input: string, kind: BilibiliRequestKind): URL {
   if (typeof input !== 'string' || !input || input.length > 8192 || /[\s\\\u0000-\u001f\u007f]/u.test(input) || /%(?:0[0-9a-f]|1[0-9a-f]|7f)/iu.test(input)) throw bilibiliFailure()
   const raw = input.startsWith('//') ? `https:${input}` : input
@@ -81,10 +84,9 @@ export function bilibiliOfficialUrl(input: string, kind: BilibiliRequestKind): U
   if (!authority || authority.includes(':') || authority.includes('@') || /(?:^|\/)\.{1,2}(?:\/|[?#]|$)/u.test(raw) || /%(?:2e|2f|5c)/iu.test(raw.split('?')[0]!)) throw bilibiliFailure()
   const url = new URL(raw), host = url.hostname.toLowerCase()
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port || url.hash || isIP(host) || !host.split('.').every(part => label.test(part))) throw bilibiliFailure()
-  const media = host.endsWith('.bilivideo.com') || host.endsWith('.bilivideo.cn') || host.endsWith('.hdslb.com') || host === 'upos-hz-mirrorakam.akamaized.net'
   const allowed = kind === 'metadata' ? host === 'api.bilibili.com' && /^\/(?:x\/frontend\/finger\/spi|x\/web-interface\/view|x\/web-interface\/search\/type|x\/player\/playurl|pgc\/view\/web\/season|pgc\/player\/web\/playurl)$/u.test(url.pathname)
-    : kind === 'share' ? host === 'b23.tv' && /^\/[A-Za-z0-9_-]{1,128}\/?$/u.test(url.pathname) || ['bilibili.com', 'www.bilibili.com', 'm.bilibili.com'].includes(host) && /^\/(?:video\/BV[0-9A-Za-z]{8,16}|bangumi\/play\/ep[1-9]\d{0,19})\/?$/iu.test(url.pathname)
-      : kind === 'video' ? media : host.endsWith('.hdslb.com')
+    : kind === 'share' ? host === 'b23.tv' && /^\/[A-Za-z0-9_-]{1,128}\/?$/u.test(url.pathname) || sharePages.has(host) && /^\/(?:video\/BV[0-9A-Za-z]{8,16}|bangumi\/play\/ep[1-9]\d{0,19})\/?$/iu.test(url.pathname)
+      : kind === 'video' ? mediaHost(host) : imageHost(host)
   if (!allowed) throw bilibiliFailure()
   if (kind === 'metadata' && url.pathname === '/x/web-interface/search/type') {
     const keys = [...url.searchParams.keys()], keyword = url.searchParams.get('keyword')
@@ -96,7 +98,7 @@ export function bilibiliOfficialUrl(input: string, kind: BilibiliRequestKind): U
   return url
 }
 export const nativeAgentBilibiliRequest: AgentBilibiliRequest = (url, address, signal, policy) => new Promise((resolve, reject) => {
-  const request = https.request(url, { method: 'GET', agent: false, signal, family: address.family, maxHeaderSize: 16_384,
+  const request = https.request(url, { method: 'GET', agent: false, rejectUnauthorized: true, signal, family: address.family, maxHeaderSize: 16_384,
     headers: { ...policy.headers, 'Accept-Encoding': 'identity' },
     lookup: (_host, _options, callback) => callback(null, address.address, address.family) }, response => {
     response.on('error', () => {})
@@ -106,6 +108,32 @@ export const nativeAgentBilibiliRequest: AgentBilibiliRequest = (url, address, s
   })
   request.once('error', error => reject(bilibiliFailure(error))); request.end()
 })
+
+/** Host opt-in for networks whose system resolver returns synthetic proxy addresses. */
+export const lookupBilibiliViaAliDns: AgentBilibiliLookup = async (host, signal) => {
+  if (!(host === 'b23.tv' || host === 'api.bilibili.com' || sharePages.has(host) || mediaHost(host)) ||
+      host.length > 253 || !host.split('.').every(part => label.test(part))) throw bilibiliFailure()
+  const address = '223.5.5.5', url = new URL(`https://${address}/resolve`)
+  url.searchParams.set('name', host)
+  url.searchParams.set('type', '1')
+  const timeout = AbortSignal.timeout(5_000), maxBytes = 32 * 1024
+  const response = await nativeAgentBilibiliRequest(url, { address, family: 4 }, signal ? AbortSignal.any([signal, timeout]) : timeout,
+    { maxBytes, headers: { Accept: 'application/dns-json' } })
+  try {
+    if (response.status !== 200 || response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity') throw bilibiliFailure()
+    const chunks: Uint8Array[] = []
+    let size = 0
+    for await (const chunk of response.body) {
+      if (!(chunk instanceof Uint8Array) || (size += chunk.byteLength) > maxBytes) throw bilibiliFailure()
+      chunks.push(chunk)
+    }
+    const reply = JSON.parse(Buffer.concat(chunks, size).toString('utf8')) as { Status?: number; TC?: boolean; Answer?: { type?: number; data?: unknown }[] } | null
+    if (reply?.Status !== 0 || reply.TC === true || !Array.isArray(reply.Answer) || reply.Answer.length > 64) throw bilibiliFailure()
+    // createBilibiliHttp validates every answer before pinning the actual connection.
+    return reply.Answer.flatMap(answer => answer?.type === 1 ? [{ address: typeof answer.data === 'string' ? answer.data : '', family: 4 }] : [])
+  } finally { await response.close?.() }
+}
+
 export function createBilibiliHttp(options: { lookup?: AgentBilibiliLookup; request?: AgentBilibiliRequest; allows(value: string): boolean; onCleanupFailure?: BilibiliCleanupObserver }) {
   const closeResponse = async (response: AgentBilibiliResponse) => { try { await response.close?.() } catch { reportBilibiliCleanupFailure('response_close_failed', options.onCleanupFailure) } }
   return async (input: string, kind: BilibiliRequestKind, guard: ReturnType<typeof bilibiliGuard>, maxBytes: number, cookie = '') => {
@@ -133,7 +161,7 @@ export function createBilibiliHttp(options: { lookup?: AgentBilibiliLookup; requ
         if (!options.allows(url.href)) throw invalid(undefined, 'bilibili_url_invalid')
         await guard.ensure()
         advance('bilibili_dns')
-        const addresses = await guard.wait((options.lookup ?? (host => dnsLookup(host, { all: true, verbatim: true })))(url.hostname))
+        const addresses = await guard.wait(options.lookup ? options.lookup(url.hostname, guard.signal) : dnsLookup(url.hostname, { all: true, verbatim: true }))
         if (!Array.isArray(addresses) || !addresses.length || addresses.length > 32 ||
             addresses.some(address => !address || isIP(address.address) !== address.family || !isPublicAddress(address.address))) {
           throw invalid(undefined, 'bilibili_dns_invalid')

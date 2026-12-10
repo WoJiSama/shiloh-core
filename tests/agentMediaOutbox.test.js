@@ -11,6 +11,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const { createAgentMediaOutbox } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/media/infrastructure/agentMediaOutbox.js')).href)
 const { createAgentDiagnostics } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/runtime/infrastructure/agentDiagnostics.js')).href)
+const { createAgentFailureAlerts } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/runtime/infrastructure/agentFailureAlerts.js')).href)
+const { createAgentBilibiliRelayProvider } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/media/infrastructure/agentBilibiliRelayProvider.js')).href)
 const { agentMediaOutboxId } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/media/infrastructure/agentMediaOutboxLedger.js')).href)
 const { openAgentRedis, connectAgentRedis, agentRedisPrefix } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/runtime/infrastructure/agentRedis.js')).href)
 const { createAgentBindingDirectory, conversationAddressKey } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/runtime/domain/agentBindings.js')).href)
@@ -657,9 +659,18 @@ for (const stage of ['preparing', 'prepared', 'sending']) test(`a sibling accoun
   for (const job of [victim, unaffected]) { assert.equal(f.contextReleases.get(job.id), 1); assert.equal(releaseCalls.get(job.id), 1); assert.equal(f.releases.get(job.id), 1) }
 })
 
-test('three bounded preparation failures preserve FIFO and send the original link when a card cannot be prepared', redisTest, async t => {
-  const f = await fixture(t), first = await f.enqueue(), second = await f.enqueue()
-  f.setPrepare(async (job, _scope, prepared) => { if (job.id === first.id) throw new Error('/private/provider/url?credential=SECRET'); return prepared() })
+test('three short-link DNS failures keep local evidence and produce one QQ alert before link fallback in FIFO order', redisTest, async t => {
+  const events = [], batches = []
+  const alerts = createAgentFailureAlerts({ channel: 'qq', logger: { error() {} }, async deliver(batch) { batches.push(batch); return { state: 'confirmed' } } })
+  t.after(() => alerts.close())
+  const diagnostics = createAgentDiagnostics({ logger: { info() {}, warn() {}, error() {} },
+    sink: { async append(event) { events.push(event); return true } }, onFailure: alerts.report })
+  const provider = createAgentBilibiliRelayProvider({ directory: '/test-bilibili-outbox', diagnostics,
+    artifacts: { stage: () => assert.fail('unexpected artifact'), open: () => assert.fail('unexpected artifact') },
+    lookup: async () => [{ address: '198.18.0.12', family: 4 }], request: () => assert.fail('unexpected HTTP request') })
+  const short = { provider: 'bilibili', reference: { kind: 'short', id: 'not-logged' } }
+  const f = await fixture(t, diagnostics), first = await f.enqueue(0, short), second = await f.enqueue()
+  f.setPrepare((job, scope, prepared) => job.id === first.id ? provider.prepare(short, scope) : prepared())
   await f.outbox.start()
   await waitFor(async () => (await f.inspect(first)).prepareFailures === 1, 'first preparation backoff'); await f.idle(); assert.equal(f.calls.length, 0)
   f.advance(1000); await f.outbox.tick(); await waitFor(async () => (await f.inspect(first)).prepareFailures === 2, 'second preparation backoff')
@@ -670,7 +681,21 @@ test('three bounded preparation failures preserve FIFO and send the original lin
   const parts = f.calls[0].action.parts
   assert.deepEqual(parts.map(part => part.kind), ['text'])
   assert.match(parts[0].text, /视频资源准备失败/)
-  assert.equal(parts[0].text.includes('SECRET'), false)
+  assert.match(parts[0].text, /https:\/\/b23\.tv\/not-logged/u)
+  await diagnostics.flush()
+  await alerts.close()
+  const failures = events.filter(event => event.scope.messageId === first.source.messageId && event.outcome === 'failed')
+  assert.equal(failures.length, 9)
+  assert.ok(failures.every(event => event.details.cause === 'bilibili_dns_invalid' && event.details.dispatched === false))
+  assert.deepEqual(failures.filter(event => event.operation === 'media_provider_prepare').map(event =>
+    [event.details.attempt, event.details.maxAttempts, event.details.result]),
+  [[1, 3, 'retry_scheduled'], [2, 3, 'retry_scheduled'], [3, 3, 'retry_exhausted']])
+  assert.doesNotMatch(JSON.stringify(failures), /not-logged|198\.18\.0\.12/u)
+  const notifications = batches.flatMap(batch => batch.alerts)
+  assert.equal(notifications.length, 1)
+  assert.equal(notifications[0].operation, 'media_provider_prepare')
+  assert.equal(notifications[0].details.cause, 'bilibili_dns_invalid')
+  assert.equal(notifications[0].details.result, 'retry_exhausted')
 })
 
 test('stop during preparation cleans late results and restart safely re-prepares only unsent work', redisTest, async t => {

@@ -245,7 +245,8 @@ export function createAgentDiagnostics(options: {
     if (options.sink) appendJournal(options.sink, event, line)
     return event
   }
-  const emit = (input: AgentDiagnosticInput) => { recordEvent(input) }
+  /** A workflow can keep component failures in the journal while reporting its own final outcome. */
+  const emit = (input: AgentDiagnosticInput, notify = true) => { recordEvent(input, notify) }
   function emitReceipt(input: AgentDiagnosticInput, receipt: unknown): void {
     const failure = (input.outcome === 'failed' || input.outcome === 'unknown') && receipt && typeof receipt === 'object' ? receipt : undefined
     const prior = failure ? receiptEvents.get(failure) : undefined

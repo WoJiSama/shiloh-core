@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import type { AgentDiagnosticScope } from '../../../contracts/agentDiagnostics.js'
-import type { AgentDiagnostics } from '../../runtime/infrastructure/agentDiagnostics.js'
+import type { AgentDiagnosticDetails, AgentDiagnosticScope } from '../../../contracts/agentDiagnostics.js'
+import { agentErrorDetails, annotateAgentError, type AgentDiagnostics } from '../../runtime/infrastructure/agentDiagnostics.js'
 import type { AgentMediaRelayProvider, AgentMediaRelayPrepareContext, AgentMediaShare, AgentMediaShareAccess, AgentPreparedMediaRelay } from '../../../contracts/agentMediaRelayWorkflow.js'
 import type { AgentMediaRelayPlan, AgentMediaResourceContext } from '../../../contracts/agentMediaRelay.js'
 import type { DeliveryReceipt } from '../../../contracts/delivery.js'
@@ -40,7 +40,11 @@ interface Entry {
   sending: boolean
   cleanup?: Promise<void>
 }
-const failure = () => new Error('媒体搬运来源或交付已失效')
+const maxPrepareAttempts = 3
+const failure = (error?: unknown) => {
+  const safe = agentErrorDetails(error), result = new Error('媒体搬运来源或交付已失效')
+  return safe ? annotateAgentError(result, safe) : result
+}
 const lane = (record: AgentMediaOutboxRecord) => JSON.stringify([record.binding.connectionId, conversationAddressKey(record.binding.target)])
 const sameSource = (record: AgentMediaOutboxRecord, value: Awaited<ReturnType<AgentMediaOutboxContext['readSource']>>) => !!value &&
   value.message.messageId === record.source.messageId && value.message.occurredAt === record.source.occurredAt &&
@@ -61,7 +65,7 @@ export function createAgentMediaOutbox(options: {
   openContext(record: AgentMediaOutboxRecord, signal: AbortSignal): Promise<AgentMediaOutboxContext | 'wait' | undefined>
 }) {
   const now = options.now ?? Date.now
-  const diagnose = (input: Parameters<AgentDiagnostics['emit']>[0]) => { try { options.diagnostics?.emit(input) } catch { /* Observers cannot change delivery. */ } }
+  const diagnose = (input: Parameters<AgentDiagnostics['emit']>[0], notify = true) => { try { options.diagnostics?.emit(input, notify) } catch { /* Observers cannot change delivery. */ } }
   const diagnoseReceipt = (input: Parameters<AgentDiagnostics['emit']>[0], receipt?: DeliveryReceipt) => {
     try {
       if (options.diagnostics?.emitReceipt) options.diagnostics.emitReceipt(input, receipt)
@@ -98,7 +102,7 @@ export function createAgentMediaOutbox(options: {
       signal.removeEventListener('abort', abort)
       if (settled || signal.aborted) { if (late) void Promise.resolve().then(() => late(value)).catch(error => diagnose({ stage: 'runtime', operation: 'media_cleanup', outcome: 'failed', code: 'late_release_failed', error })); reject(failure()); return }
       settled = true; resolve(value)
-    }, () => { signal.removeEventListener('abort', abort); settled = true; reject(failure()) })
+    }, error => { signal.removeEventListener('abort', abort); settled = true; reject(failure(error)) })
     if (signal.aborted) abort(); else signal.addEventListener('abort', abort, { once: true })
   })
   const releasePrepared = async (value: AgentPreparedMediaRelay | Prepared) => { try { await value.release() } catch (error) { diagnose({ stage: 'runtime', operation: 'media_cleanup', outcome: 'failed', code: 'prepared_release_failed', error }) } }
@@ -163,7 +167,6 @@ export function createAgentMediaOutbox(options: {
   async function prepare(record: AgentMediaOutboxRecord, entry: Entry) {
     return inScope(entry, 'media_prepare', async () => {
       if (options.withDiagnosticScope) entry.preparationScope = AsyncLocalStorage.snapshot()
-      let providerReported = false
       let step = 'authorization'
       try {
         const context = await wait(options.openContext(record, entry.cancel.signal), entry.cancel.signal, async late => { if (late && late !== 'wait') late.release() })
@@ -179,31 +182,25 @@ export function createAgentMediaOutbox(options: {
         await current(entry)
         step = 'provider_request'
         diagnose({ stage: 'runtime', operation: 'media_provider_prepare', outcome: 'started' })
-        const result = await wait(Promise.resolve().then(() => options.provider!.prepare(record.source.share, prepareContext(entry))).catch(error => {
-          if (!entry.cancel.signal.aborted) {
-            providerReported = true
-            diagnose({ stage: 'runtime', operation: 'media_provider_prepare', outcome: 'failed', code: 'provider_threw', error,
-              details: { step, attempt: entry.session.record.prepareAttempts, maxAttempts: 3 } })
-          }
-          throw error
-        }), entry.cancel.signal, releasePrepared)
+        const result = await wait(Promise.resolve().then(() => options.provider!.prepare(record.source.share, prepareContext(entry))), entry.cancel.signal, releasePrepared)
         diagnose({ stage: 'runtime', operation: 'media_provider_prepare', outcome: 'succeeded', code: 'provider_returned' })
         step = 'response_validation'
         try { entry.prepared = prepared(result, record.source.share) } catch { await releasePrepared(result); throw failure() }
         await current(entry, true)
         entry.readyAt = now()
       } catch (error) {
-        if (!providerReported && !entry.cancel.signal.aborted) {
-          diagnose({ stage: 'runtime', operation: 'media_prepare', outcome: 'failed', code: 'prepare_failed', error, details: { step } })
-        }
+        const attempt = entry.session.record.prepareFailures + 1
+        let retry: AgentDiagnosticDetails | undefined
+        let notify = true
         try {
           if (stopped) return
           if (!entry.context?.isCurrent() || entry.cancel.signal.aborted) await entry.session.close('cancelled')
-          else if (entry.session.record.prepareFailures < 2) {
-            const retryInMs = 1_000 * 3 ** entry.session.record.prepareFailures
+          else if (attempt < maxPrepareAttempts) {
+            const retryInMs = 1_000 * 3 ** (attempt - 1)
             await entry.session.retry(now() + retryInMs)
+            retry = { result: 'retry_scheduled', retryInMs }
             diagnose({ stage: 'runtime', operation: 'media_prepare', outcome: 'succeeded', code: 'prepare_retry_scheduled',
-              details: { result: 'retry_scheduled', retryInMs, attempt: entry.session.record.prepareAttempts, maxAttempts: 3 } })
+              details: { ...retry, attempt, maxAttempts: maxPrepareAttempts } })
           }
           else {
             // Even a final preparation failure waits for its FIFO/connection lane.
@@ -216,11 +213,22 @@ export function createAgentMediaOutbox(options: {
             entry.prepared = { status: 'metadata-only', pageUrl, infoText, linkOnly: true,
               plan: { version: 1, items: [{ parts: [{ kind: 'text', text: infoText }] }] }, async release() {} }
             entry.readyAt = now()
+            retry = { result: 'retry_exhausted' }
             diagnose({ stage: 'runtime', operation: 'media_prepare', outcome: 'succeeded', code: 'prepare_fallback_ready',
-              details: { result: 'fallback_used', attempt: entry.session.record.prepareAttempts, maxAttempts: 3 } })
+              details: { result: 'fallback_used', attempt, maxAttempts: maxPrepareAttempts } })
           }
-        } catch (error) { diagnose({ stage: 'runtime', operation: 'media_prepare', outcome: 'unknown', code: 'prepare_ledger_failed', error,
-          details: { step: 'reconcile', result: 'confirmation_pending' } }) }
+        } catch (ledgerError) {
+          notify = false
+          diagnose({ stage: 'runtime', operation: 'media_prepare', outcome: 'unknown', code: 'prepare_ledger_failed', error: ledgerError,
+            details: { step: 'reconcile', result: 'confirmation_pending' } })
+        } finally {
+          if (!entry.cancel.signal.aborted && !stopped) {
+            const providerFailed = step === 'provider_request'
+            diagnose({ stage: 'runtime', operation: providerFailed ? 'media_provider_prepare' : 'media_prepare', outcome: 'failed',
+              code: providerFailed ? 'provider_threw' : 'prepare_failed', error,
+              details: { step, ...agentErrorDetails(error), ...retry, attempt, maxAttempts: maxPrepareAttempts } }, notify)
+          }
+        }
       } finally {
         preparing--; entry.preparing = false
         if (entry.readyAt === undefined) await cleanup(record.id, entry)

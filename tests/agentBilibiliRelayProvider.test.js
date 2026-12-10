@@ -24,7 +24,7 @@ if (process.env.SHILOH_AGENT_SOURCE_TEST === '1') {
 }
 const { createAgentBilibiliRelayProvider } = await import(providerUrl)
 const { parseAgentBilibiliReference, validateAgentMediaShare } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/media/infrastructure/agentBilibiliRelayReference.js')).href)
-const { bilibiliGuard, nativeAgentBilibiliRequest } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/media/infrastructure/agentBilibiliRelayHttp.js')).href)
+const { bilibiliGuard, createBilibiliHttp, describeBilibiliHttpFailure, lookupBilibiliViaAliDns, nativeAgentBilibiliRequest } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/media/infrastructure/agentBilibiliRelayHttp.js')).href)
 const { createAgentMediaArtifactStore } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/media/infrastructure/agentMediaArtifactStore.js')).href)
 const MiB = 1024 * 1024
 const BV = 'BV1H7Gq6zEiC', EP = '1455179'
@@ -433,6 +433,47 @@ test('DNS policy rejects every non-public family, mixed answer and family mismat
     [{ address: '::ffff:8.8.8.8', family: 6 }], [{ address: '8.8.8.8', family: 4 }, { address: '10.0.0.1', family: 4 }]]) await t.test(JSON.stringify(addresses), async t => {
     const f = await fixture(t, { addresses }); await rejected(f.prepare()); assert.equal(f.requests.length, 0); await f.clean()
   })
+})
+
+test('opt-in AliDNS resolves each approved hop and the HTTP policy rejects any synthetic answer', async t => {
+  const dnsRequests = [], mediaRequests = [], original = https.request
+  let includeSynthetic = false
+  t.after(() => { https.request = original })
+  https.request = (url, options, onResponse) => {
+    const lookupName = url.searchParams.get('name')
+    dnsRequests.push(lookupName)
+    assert.equal(url.origin + url.pathname, 'https://223.5.5.5/resolve')
+    assert.deepEqual([...url.searchParams.keys()], ['name', 'type'])
+    assert.equal(url.searchParams.get('type'), '1')
+    assert.equal(options.rejectUnauthorized, true)
+    assert.equal(options.headers.Cookie, undefined)
+    const address = lookupName === 'b23.tv' ? '8.8.8.8' : '1.1.1.1'
+    const Answer = [{ type: 5, data: 'canonical.example' }, { type: 1, data: address }]
+    if (includeSynthetic) Answer.push({ type: 1, data: '198.18.0.12' })
+    const reply = Object.assign(Readable.from([Buffer.from(JSON.stringify({ Status: 0, Answer }))]), { statusCode: 200, headers: {} })
+    return Object.assign(new EventEmitter(), { end() { onResponse(reply) }, destroy() {} })
+  }
+  const read = createBilibiliHttp({ lookup: lookupBilibiliViaAliDns, allows: () => true,
+    async request(url, address) {
+      mediaRequests.push([url.hostname, address.address])
+      return url.hostname === 'b23.tv' ? { status: 302, headers: { location: `https://www.bilibili.com/video/${BV}` }, body: '' }
+        : { status: 200, headers: {}, body: '' }
+    } })
+  const guard = bilibiliGuard(context(), 1_000)
+  try {
+    await assert.rejects(lookupBilibiliViaAliDns('bilibili.com.example'))
+    const result = await read('https://b23.tv/test', 'share', guard, MiB)
+    await result.close()
+    assert.deepEqual(dnsRequests, ['b23.tv', 'www.bilibili.com'])
+    assert.deepEqual(mediaRequests, [['b23.tv', '8.8.8.8'], ['www.bilibili.com', '1.1.1.1']])
+    includeSynthetic = true
+    await assert.rejects(read('https://b23.tv/test', 'share', guard, MiB), error => {
+      assert.equal(describeBilibiliHttpFailure(error)?.details.cause, 'bilibili_dns_invalid')
+      assert.equal(describeBilibiliHttpFailure(error)?.details.dispatched, false)
+      return true
+    })
+    assert.equal(mediaRequests.length, 2)
+  } finally { guard.close() }
 })
 
 test('official URL policy never requests hostile media, cover or redirects before DNS/request', async t => {

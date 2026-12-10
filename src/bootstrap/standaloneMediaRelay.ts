@@ -10,6 +10,7 @@ import type { AgentDiagnostics } from '../modules/runtime/infrastructure/agentDi
 import { openQqMediaRelayBridge, type QqMediaRelayBridge } from '../adapters/qqMediaRelayBridge.js'
 import { createAgentMediaArtifactStore } from '../modules/media/infrastructure/agentMediaArtifactStore.js'
 import { createAgentBilibiliRelayProvider } from '../modules/media/infrastructure/agentBilibiliRelayProvider.js'
+import { lookupBilibiliViaAliDns } from '../modules/media/infrastructure/agentBilibiliRelayHttp.js'
 import { createAgentBilibiliQualityProvider, createAgentBilibiliSearchAttachmentProvider } from '../modules/media/infrastructure/agentBilibiliQualityProvider.js'
 import { ownBilibiliQualityData } from '../modules/media/infrastructure/agentBilibiliQualityPolicy.js'
 import { createAgentDouyinRelayProvider } from '../modules/media/infrastructure/agentDouyinRelayProvider.js'
@@ -31,7 +32,7 @@ export interface StandaloneMediaRelayBridgeConfig {
 export interface StandaloneMediaRelayConfig {
   readonly enabled: boolean
   readonly bridges: readonly StandaloneMediaRelayBridgeConfig[]
-  readonly bilibili: { readonly authCookie?: string; readonly autoAuthorizedRetry: boolean }
+  readonly bilibili: { readonly authCookie?: string; readonly autoAuthorizedRetry: boolean; readonly useAliDns?: true }
   readonly douyin?: { readonly enabled: boolean }
   readonly xiaohongshu?: { readonly enabled: boolean; readonly authCookie?: string }
   readonly youtube?: { readonly enabled: boolean; readonly authCookie?: string; readonly poToken?: string; readonly proxyUrl?: string }
@@ -168,7 +169,8 @@ export function readStandaloneMediaRelayConfig(input: unknown, connections: read
       ...(xhs ? { xiaohongshu: Object.freeze({ enabled: xhs.enabled as boolean, ...(xhsCookie ? { authCookie: xhsCookie } : {}) }) } : {}),
       ...(yt ? { youtube: Object.freeze({ enabled: yt.enabled as boolean, ...ytValues }) } : {}),
       ...(px ? { pixiv: Object.freeze({ enabled: px.enabled as boolean, allowRestricted: px.allowRestricted === true, ...pxValues }) } : {}),
-      bilibili: Object.freeze({ autoAuthorizedRetry: bili.autoAuthorizedRetry === true, ...(cookie ? { authCookie: cookie } : {}) }) })
+      bilibili: Object.freeze({ autoAuthorizedRetry: bili.autoAuthorizedRetry === true, ...(cookie ? { authCookie: cookie } : {}),
+        ...(env.SHILOH_AGENT_BILIBILI_DNS === 'alidns' ? { useAliDns: true as const } : {}) }) })
   } catch (error) {
     if (error instanceof Error && /^环境变量 [A-Z_][A-Z0-9_]{0,127} 缺少(?:(?: B站|小红书) Cookie| YouTube (?:Cookie|PO Token|代理)| Pixiv (?:Cookie|代理))$/u.test(error.message)) throw error
     throw failure()
@@ -267,7 +269,9 @@ export async function openStandaloneMediaRelay(options: {
     await writeMarker(run, marker(path.basename(run)))
     const providerDirectory = path.join(run, 'provider'); await mkdir(providerDirectory, { mode: 0o700 })
     artifacts = await createAgentMediaArtifactStore({ directory: run })
+    const bilibiliDns = options.config.bilibili.useAliDns ? { lookup: lookupBilibiliViaAliDns } : {}
     const bilibili = options.config.enabled ? createAgentBilibiliRelayProvider({ directory: providerDirectory, artifacts,
+      ...bilibiliDns,
       ...(options.config.bilibili.authCookie ? { authCookie: options.config.bilibili.authCookie } : {}),
       autoAuthorizedRetry: options.config.bilibili.autoAuthorizedRetry, secrets: options.secrets, allowsText: options.allowsText,
       cardRenderer: 'summary',
@@ -325,7 +329,7 @@ export async function openStandaloneMediaRelay(options: {
     let videoSearchAttachmentProvider: AgentMediaRelayProvider | undefined
     if (options.videoSearchAttachments) {
       const directory = path.join(run, 'video-search-attachment-provider'); await mkdir(directory, { mode: 0o700 })
-      videoSearchAttachmentProvider = createAgentBilibiliSearchAttachmentProvider({ directory, artifacts, secrets: options.secrets, allowsText: options.allowsText,
+      videoSearchAttachmentProvider = createAgentBilibiliSearchAttachmentProvider({ directory, artifacts, ...bilibiliDns, secrets: options.secrets, allowsText: options.allowsText,
         ...(options.diagnostics ? { diagnostics: options.diagnostics } : {}) })
     }
     if (options.bilibiliQuality?.enabled) {
@@ -337,7 +341,7 @@ export async function openStandaloneMediaRelay(options: {
       current()
       if (closing) throw failure()
       const owned = ownBilibiliQualityData(binding)
-      return createAgentBilibiliQualityProvider({ directory: qualityDirectory, artifacts: artifacts!, secrets: options.secrets, allowsText: options.allowsText,
+      return createAgentBilibiliQualityProvider({ directory: qualityDirectory, artifacts: artifacts!, ...bilibiliDns, secrets: options.secrets, allowsText: options.allowsText,
         ...(options.diagnostics ? { diagnostics: options.diagnostics } : {}),
         credential: async context => {
           current()

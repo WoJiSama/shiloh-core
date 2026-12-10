@@ -104,7 +104,10 @@ function createProfileProvider(options: AgentBilibiliRelayProviderOptions, profi
       ...(httpStatus === undefined ? {} : { httpStatus }),
       ...(started === undefined ? {} : { durationMs: Math.round(performance.now() - started) }),
     }
-    try { if (options.diagnostics) { options.diagnostics.emit(event); return } } catch { /* Fixed terminal metadata remains available if an observer fails. */ }
+    // A thrown preparation failure is reported with its retry disposition by the automatic outbox.
+    const notify = operation !== 'bilibili_provider_identify' && operation !== 'bilibili_provider_metadata' &&
+      (strict || operation !== 'bilibili_provider_prepare')
+    try { if (options.diagnostics) { options.diagnostics.emit(event, notify); return } } catch { /* Fixed terminal metadata remains available if an observer fails. */ }
     try { (outcome === 'succeeded' ? console.info : console.error)(`[Agent] runtime/${operation} ${outcome} ${code}${event.details?.step ? ` step=${event.details.step}` : ''}`) } catch { /* No remaining writable observer. */ }
   }
   const releaseLeases = async (leases: readonly AgentMediaArtifactLease[]) => {
@@ -214,7 +217,10 @@ function createProfileProvider(options: AgentBilibiliRelayProviderOptions, profi
       const parsed = parseAgentBilibiliReference(response.url.href)
       if (!parsed || parsed.reference.kind === 'short') throw bilibiliFailure()
       await guard.ensure(); return parsed
-    } catch { diagnose('bilibili_provider_identify', 'source_identification_failed', context); throw bilibiliFailure() }
+    } catch (error) {
+      diagnose('bilibili_provider_identify', 'source_identification_failed', context, undefined, error)
+      throw describeBilibiliHttpFailure(error) ?? bilibiliFailure(error)
+    }
     finally { try { await closeResponse(response) } finally { guard.close() } }
   }
   async function metadata(share: AgentMediaShare, context: AgentMediaResourceContext, buvid: string): Promise<Metadata> {
@@ -222,14 +228,15 @@ function createProfileProvider(options: AgentBilibiliRelayProviderOptions, profi
     const url = episode ? `https://api.bilibili.com/pgc/view/web/season?ep_id=${id}` : `https://api.bilibili.com/x/web-interface/view?bvid=${id}`
     const payload = await json(url, context, buvid)
     if (payload.code !== 0) {
-      diagnose('bilibili_provider_metadata', 'bilibili_metadata_rejected', context, { step: 'bilibili_metadata',
-        ...(typeof payload.code === 'number' && Number.isInteger(payload.code) && Math.abs(payload.code) <= 2_147_483_647 ? { nativeCode: payload.code } : {}) })
-      throw bilibiliFailure()
+      const details = { cause: 'bilibili_metadata_rejected',
+        ...(typeof payload.code === 'number' && Number.isInteger(payload.code) && Math.abs(payload.code) <= 2_147_483_647 ? { nativeCode: payload.code } : {}) }
+      diagnose('bilibili_provider_metadata', details.cause, context, { step: 'bilibili_metadata', ...details })
+      throw annotateAgentError(bilibiliFailure(), details)
     }
     const data = episode ? findAgentBilibiliEpisode(payload.result, id) : row(payload.data)
     if (episode && !data) {
       diagnose('bilibili_provider_metadata', 'bilibili_episode_unmatched', context, { step: 'bilibili_metadata' })
-      throw bilibiliFailure()
+      throw annotateAgentError(bilibiliFailure(), { cause: 'bilibili_episode_unmatched' })
     }
     if (!data || !Object.keys(data).length || !episode && (typeof data.bvid !== 'string' || !/^BV[0-9A-Za-z]{8,16}$/iu.test(data.bvid) || `BV${data.bvid.slice(2)}` !== id)) throw bilibiliFailure()
     const rawParts = episode ? [{ page: 1, cid: data.cid, part: data.long_title ?? data.share_copy, duration: nonnegative(data.duration ?? 0) / 1000 }] : Array.isArray(data.pages) && data.pages.length ? list(data.pages) : [{ page: 1, cid: data.cid, part: data.title, duration: data.duration }]
@@ -358,6 +365,7 @@ function createProfileProvider(options: AgentBilibiliRelayProviderOptions, profi
       } catch (error) {
         diagnose('bilibili_provider_download', kind === 'video' ? 'video_candidate_failed' : 'image_candidate_failed',
           context, { step, attempt, maxAttempts: urls.length,
+            ...(attempt < urls.length ? { result: 'retry_scheduled' } : {}),
             ...(guard.signal.reason instanceof DOMException && guard.signal.reason.name === 'TimeoutError' ? { cause: 'bilibili_http_timeout' } : {}),
           }, response?.failure() ?? error, started, response?.status)
         const current = bilibiliGuard(context, Math.min(timeout, 10_000)); try { await current.ensure() } finally { current.close() }
@@ -500,7 +508,8 @@ function createProfileProvider(options: AgentBilibiliRelayProviderOptions, profi
       transferred = true; return result
     } catch (error) {
       diagnose('bilibili_provider_prepare', 'prepare_unavailable', context, { step }, error)
-      throw annotateAgentError(bilibiliFailure(), { cause: 'prepare_unavailable' })
+      const { step: field, ...evidence } = describeBilibiliHttpFailure(error)?.details ?? agentErrorDetails(error) ?? {}
+      throw annotateAgentError(bilibiliFailure(), { ...evidence, step, ...(field ? { field } : {}), cause: evidence.cause ?? 'prepare_unavailable' })
     }
     finally { guard.close(); if (!transferred) await releaseLeases(leases) }
   } })
