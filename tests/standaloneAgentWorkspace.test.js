@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 
-const [{ createStandaloneAgentWorkspace }, { AGENT_CONSOLE_SERVICES, AgentConsoleError }, { agentBindingToken, agentConversationKey, conversationAddressKey }] = await Promise.all([
+const [{ createStandaloneAgentWorkspace }, { AGENT_CONSOLE_SERVICES, AgentConsoleError, MAX_INSTALLED_CONSOLE_SERVICES }, { agentBindingToken, agentConversationKey, conversationAddressKey }] = await Promise.all([
   load('bootstrap/standaloneAgentWorkspace.js'), load('contracts/agentConsole.js'), load('modules/runtime/domain/agentBindings.js'),
 ])
 const definition = operation => ({ ...AGENT_CONSOLE_SERVICES.find(row => row.operation === operation) })
@@ -250,10 +250,26 @@ test('directory projections reject duplicate scopes and malformed or excessive m
     [f => { f.data.agents[0].name = 'n'.repeat(257) }, 'unavailable'],
     [f => { f.data.agents.length = 257 }, 'unavailable'],
     [f => { f.rows.length = 257 }, 'unavailable'],
-    [f => { f.data.services.length = 129 }, 'unavailable'],
     [f => { f.data.connections[0].capabilities.length = 65 }, 'unavailable'],
     [f => { f.data.config.requiresRestart = false; f.data.config.storedRevision = 'different' }, 'conflict'],
   ]) { const f = fixture(); mutate(f); await assert.rejects(f.call(), { code }); assert.equal(f.calls.length, 0) }
+})
+
+test('workspace accepts the shared installed service limit and rejects a complete registry beyond it', async () => {
+  const f = fixture()
+  const service = index => ({
+    operation: 'extension.read-' + index, method: 'GET', path: '/api/extension/' + index, scope: 'global',
+    handle: async () => assert.fail('workspace metadata never dispatches extension handlers'),
+  })
+  const extensions = MAX_INSTALLED_CONSOLE_SERVICES - f.data.services.length
+  f.data.services.push(...Array.from({ length: extensions }, (_, index) => service(index)))
+
+  const result = await f.call()
+  assert.equal(capability(result, 'workspace.read').status, 'available')
+  f.data.services.push(service(extensions))
+  f.calls.length = 0
+  await assert.rejects(f.call(), { code: 'unavailable' })
+  assert.equal(f.calls.length, 0)
 })
 
 test('serialized response has a hard bound and revision is stable for identical visible content', async () => {

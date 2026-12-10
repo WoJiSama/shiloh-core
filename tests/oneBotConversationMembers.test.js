@@ -116,6 +116,36 @@ test('OneBot reports native rejection and unknown timeout without leaking API pa
   ])
 })
 
+test('OneBot repeats a timed-out single member lookup once on the same verified socket', { timeout: 10000 }, async t => {
+  const failures = []
+  const f = await fixture(t, { onApiFailure: (...event) => failures.push(event) })
+  f.setHandler(() => undefined)
+  const pending = f.adapter.readConversationMember(target, user, options())
+  const first = await waitFor(() => f.memberRequests()[0], 'first member request')
+  const second = await waitFor(() => f.memberRequests()[1], 'member lookup after timeout')
+  assert.equal(first.peer, second.peer)
+  assert.deepEqual(first.params, second.params)
+  assert.equal(second.params.no_cache, true)
+  assert.notEqual(first.echo, second.echo)
+  reply(f.peer(), first, response({ ...member, role: 'owner' }))
+  reply(f.peer(), second, response(member))
+  assert.equal((await pending).member.role, 'admin')
+  assert.equal(f.memberRequests().length, 2)
+  assert.deepEqual(failures, [['get_group_member_info', 'unknown', 'onebot_timeout',
+    { dispatched: true, result: 'retry_scheduled', limit: 1500, attempt: 1, maxAttempts: 2 }]])
+})
+
+test('OneBot does not repeat a member lookup after its caller binding changes', { timeout: 10000 }, async t => {
+  const f = await fixture(t)
+  f.setHandler(() => undefined)
+  let current = true
+  const pending = f.adapter.readConversationMember(target, user, options({ isCurrent: () => current }))
+  await waitFor(() => f.memberRequests()[0], 'member lookup before binding changes')
+  current = false
+  assert.equal(await pending, undefined)
+  assert.equal(f.memberRequests().length, 1)
+})
+
 test('owner alerts verify friendship and send plain text to the fixed private recipient', async t => {
   const faults = []
   const f = await fixture(t, { alertOwner: user, onApiFailure: (...row) => faults.push(row) })
@@ -404,8 +434,9 @@ test('member lookup captures its guard and refuses target, subject or authority 
   }
 })
 
-test('member requests have a bounded timeout and ignore late results without retrying', { timeout: 10000 }, async t => {
-  const f = await fixture(t)
+test('member requests ignore late results and report one terminal timeout after two attempts', { timeout: 10000 }, async t => {
+  const failures = []
+  const f = await fixture(t, { onApiFailure: (...event) => failures.push(event) })
   f.setHandler(() => undefined)
   const started = Date.now()
   const pending = f.adapter.readConversationMember(target, user, options())
@@ -414,7 +445,13 @@ test('member requests have a bounded timeout and ignore late results without ret
   assert.ok(Date.now() - started < 4000)
   reply(f.peer(), request, response(member))
   await delay(50)
-  assert.equal(f.memberRequests().length, 1)
+  assert.equal(f.memberRequests().length, 2)
+  assert.deepEqual(failures, [
+    ['get_group_member_info', 'unknown', 'onebot_timeout',
+      { dispatched: true, result: 'retry_scheduled', limit: 1500, attempt: 1, maxAttempts: 2 }],
+    ['get_group_member_info', 'unknown', 'onebot_timeout',
+      { dispatched: true, result: 'confirmation_pending', limit: 1500 }],
+  ])
   f.setHandler(() => response(member))
   assert.equal((await f.adapter.readConversationMember(target, user, options())).member.role, 'admin')
 })

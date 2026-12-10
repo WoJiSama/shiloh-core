@@ -113,6 +113,31 @@ test('a fatal provider failure identifies the first failing playback step withou
   await f.clean()
 })
 
+test('a Bilibili 62002 view response preserves the resolved original page without trying playback', async t => {
+  const f = await fixture(t, { respond: async url => url.hostname === 'b23.tv'
+    ? response('', '', { status: 302, headers: { location: `https://www.bilibili.com/video/${BV}` } })
+    : url.hostname === 'www.bilibili.com' ? response('', '', { status: 412 })
+      : url.pathname.includes('web-interface/view') ? response({ code: 62002, message: 'UPSTREAM_PRIVATE_MESSAGE' }) : undefined })
+  const prepared = await f.prepare(share('short', 'missing-test'))
+  assert.equal(prepared.status, 'metadata-only')
+  assert.equal(prepared.pageUrl, `https://www.bilibili.com/video/${BV}`)
+  assert.match(prepared.infoText, /稿件不可见/u)
+  assert.doesNotMatch(prepared.infoText, /UPSTREAM_PRIVATE_MESSAGE/u)
+  assert.deepEqual(prepared.plan.items[0].parts, [{ kind: 'text', text: prepared.infoText }])
+  assert.equal(f.requests.filter(request => request.url.includes('/web-interface/view')).length, 1)
+  assert.equal(f.requests.some(request => request.url.includes('/playurl')), false)
+  assert.ok(f.events.some(event => event.code === 'bilibili_video_not_visible' && event.details.nativeCode === 62002))
+  assert.equal(f.events.some(event => event.code === 'prepare_unavailable'), false)
+})
+
+test('a transient Bilibili view error remains retryable by the relay workflow', async t => {
+  const f = await fixture(t, { respond: async url => url.pathname.includes('web-interface/view')
+    ? response('', 'text/plain', { status: 503 }) : undefined })
+  await rejected(f.prepare())
+  assert.ok(f.events.some(event => event.code === 'prepare_unavailable' && event.httpStatus === 503))
+  assert.equal(f.events.some(event => event.code === 'bilibili_video_not_visible'), false)
+})
+
 test('official metadata, cover and every distinct durl preserve order, safe text and owned resources', async t => {
   const first = mp4(64, 11), second = mp4(80, 22), third = mp4(96, 33)
   const f = await fixture(t, { view: { duration: 120, videos: 2, pages: [{ page: 1, cid: 11, part: '上集', duration: 60 }, { page: 2, cid: 12, part: '下集', duration: 60 }], pic: 'https://i0.hdslb.com/cover.png' },
@@ -338,6 +363,22 @@ test('backup download candidates remain ordered and use independently bounded st
     respond: async url => url.pathname === '/failed.mp4' ? response('', '', { status: 503 }) : undefined })
   assert.equal((await f.prepare()).status, 'ready')
   assert.deepEqual(f.requests.filter(request => request.url.includes('bilivideo.')).map(request => new URL(request.url).pathname), ['/failed.mp4', '/backup.mp4'])
+})
+
+test('an untrusted CDN redirect uses only the official backup for the same segment', async t => {
+  const primary = 'https://cn-test.bilivideo.com/first.mp4'
+  const backup = 'https://cn-backup.bilivideo.cn/same-segment.mp4'
+  const f = await fixture(t, {
+    play: { durl: [{ url: primary, backup_url: [backup], size: 64 }] },
+    respond: async url => url.href === primary ? response('', '', { status: 302, headers: { location: 'https://edge.example.com/first.mp4' } }) : undefined,
+  })
+  const prepared = await f.prepare()
+  assert.equal(prepared.status, 'ready')
+  assert.deepEqual(f.lookups.filter(host => host !== 'api.bilibili.com'), ['cn-test.bilivideo.com', 'cn-backup.bilivideo.cn'])
+  assert.deepEqual(f.requests.filter(request => request.url.endsWith('.mp4')).map(request => request.url), [primary, backup])
+  assert.ok(f.events.some(event => event.code === 'video_candidate_failed' && event.httpStatus === 302 && event.details.cause === 'bilibili_redirect_invalid'))
+  assert.ok(f.events.some(event => event.code === 'bilibili_candidate_recovered'))
+  assert.equal(f.events.some(event => event.code === 'video_plan_incomplete'), false)
 })
 
 test('a header-valid short CDN body cannot satisfy the larger API size, and a complete backup can recover', async t => {

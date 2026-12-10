@@ -223,11 +223,16 @@ function createProfileProvider(options: AgentBilibiliRelayProviderOptions, profi
     }
     finally { try { await closeResponse(response) } finally { guard.close() } }
   }
-  async function metadata(share: AgentMediaShare, context: AgentMediaResourceContext, buvid: string): Promise<Metadata> {
+  async function metadata(share: AgentMediaShare, context: AgentMediaResourceContext, buvid: string): Promise<Metadata | undefined> {
     const episode = share.reference.kind === 'episode', id = share.reference.id
     const url = episode ? `https://api.bilibili.com/pgc/view/web/season?ep_id=${id}` : `https://api.bilibili.com/x/web-interface/view?bvid=${id}`
     const payload = await json(url, context, buvid)
     if (payload.code !== 0) {
+      if (!strict && !episode && payload.code === 62002) {
+        diagnose('bilibili_provider_metadata', 'bilibili_video_not_visible', context,
+          { step: 'bilibili_metadata', nativeCode: payload.code, result: 'fallback_used' })
+        return undefined
+      }
       const details = { cause: 'bilibili_metadata_rejected',
         ...(typeof payload.code === 'number' && Number.isInteger(payload.code) && Math.abs(payload.code) <= 2_147_483_647 ? { nativeCode: payload.code } : {}) }
       diagnose('bilibili_provider_metadata', details.cause, context, { step: 'bilibili_metadata', ...details })
@@ -387,6 +392,14 @@ function createProfileProvider(options: AgentBilibiliRelayProviderOptions, profi
       const buvid = await fingerprint(guard.context)
       step = 'bilibili_metadata'
       const meta = await metadata(share, guard.context, buvid)
+      if (!meta) {
+        const pageUrl = `https://www.bilibili.com/video/${share.reference.id}`
+        const infoText = safe(`B站返回稿件不可见，已保留原视频页面\n${pageUrl}`)
+        const plan = validateAgentMediaRelayPlan({ version: 1, items: [{ parts: [{ kind: 'text', text: infoText }] }] }, { allowsText: allowed })
+        await guard.ensure()
+        return Object.freeze({ status: 'metadata-only', pageUrl, infoText, plan, requestedQuality: profile.quality,
+          actualQualities: Object.freeze([]), async release() {} })
+      }
       const lines = [`分享了B站${meta.episode ? '番剧' : '视频'}《${meta.title}》`, [meta.owner ? `UP:${meta.owner}` : '', meta.episode ? `ep${meta.id}` : meta.id,
         `时长:${durationText(meta.duration)}`, meta.partCount > 1 ? `${meta.partCount}个分P` : ''].filter(Boolean).join(' | ')]
       if (meta.published) lines.push(`发布日期:${new Date(meta.published * 1000).toISOString().slice(0, 10)}`)

@@ -405,6 +405,7 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
   let qqAlertDrain: Promise<void> | undefined
   if (qqAlertOwner) {
     alerts = createAgentFailureAlerts({ channel: 'qq', logger, allowsLabel: label => allowsAlertLabel?.(label) !== false,
+      transportReady: () => !!finishOwnerAlertDrain || qqAlertAdapter?.isReady() === true,
       async deliver(batch, signal) {
         if (!qqAlertAdapter?.sendOwnerAlert) return { state: 'failed', code: 'owner_alert_unavailable' }
         const receipt = await qqAlertAdapter.sendOwnerAlert(formatQqOwnerAlerts(batch), { signal,
@@ -711,6 +712,7 @@ return 1`
         onError: () => fail(`[Agent] OneBot 连接 ${options.connection.id} 不可用或 QQ 账号已改变`),
         onDisconnect: () => { void diagnostics.run({ kind: 'account', account: options.connection.account }, 'onebot_disconnect', async () => { diagnostics.emit({ stage: 'host', operation: 'onebot_disconnect', outcome: 'failed', code: 'connection_lost' }) }, 'host') },
         onReconnect: () => {
+          if (alertOwner) alerts?.notifyTransportReady()
           diagnostics.emit({ stage: 'host', operation: 'onebot_recovery', outcome: 'succeeded' })
           void host?.resumePendingWork().catch(error => diagnostics.emit({ stage: 'host', operation: 'onebot_recovery', outcome: 'failed', error }))
         },
@@ -1664,7 +1666,10 @@ return 1`
     }
     if (!executionSignal.aborted) {
       startupStep = 'start_core'
-      try { await host.start() }
+      try {
+        await host.start()
+        if (qqAlertAdapter?.isReady()) alerts?.notifyTransportReady()
+      }
       catch (error) {
         // A save may retire execution while OneBot is still connecting. Keep the console and lease available for restart.
         if (termination.signal.aborted || !consolePersistence?.execution.signal.aborted) throw error

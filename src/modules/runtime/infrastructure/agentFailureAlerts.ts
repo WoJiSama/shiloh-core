@@ -52,6 +52,7 @@ const quietDelayMs = 30 * 60_000
 export function createAgentFailureAlerts(options: {
   channel: 'webhook' | 'qq'
   deliver(batch: AlertBatch, signal: AbortSignal): Promise<AlertDelivery>
+  transportReady?: () => boolean
   allowsLabel?: (label: string) => boolean
   logger?: Pick<Console, 'error'> & Partial<Pick<Console, 'info'>>
 }) {
@@ -71,6 +72,7 @@ export function createAgentFailureAlerts(options: {
   }
 
   function allowed(value: string): boolean { try { return options.allowsLabel?.(value) !== false } catch { return false } }
+  const transportReady = () => options.transportReady?.() !== false
   const label = (value: string) => /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(value) && allowed(value) ? value : 'redacted'
 
   function collect(force: boolean): Batch | undefined {
@@ -89,6 +91,7 @@ export function createAgentFailureAlerts(options: {
   }
 
   async function send(signal: AbortSignal, force = false): Promise<boolean> {
+    if (!transportReady()) return false
     batch ??= collect(force)
     if (!batch) return false
     let failure = 'transport_error'
@@ -117,7 +120,7 @@ export function createAgentFailureAlerts(options: {
   }
 
   function schedule(): void {
-    if (closing || active) return
+    if (closing || active || !transportReady()) return
     const now = Date.now()
     prune(now)
     let due = batch ? retryAt : Infinity
@@ -197,7 +200,7 @@ export function createAgentFailureAlerts(options: {
     if (batch || [...groups.values()].some(group => group.pending)) log(`${options.channel}_shutdown_pending`)
   }
 
-  return { report, close(): Promise<void> {
+  return { report, notifyTransportReady: schedule, close(): Promise<void> {
     clearTimeout(timer)
     closing ??= drain()
     return closing

@@ -480,10 +480,11 @@ function createOneBotSession(options: OneBotConnectionOptions) {
   }
 
   async function call(client: WebSocket, action: string, params: Record<string, unknown>, guard?: () => boolean, timeoutMs = 10_000, signal?: AbortSignal,
-    onDispatch?: () => void, observeFailures = true, reportReceiptFailure?: (code: string, details: AgentDiagnosticDetails) => void): Promise<unknown> {
+    onDispatch?: () => void, observeFailures = true,
+    reportReceiptFailure?: (code: string, details: AgentDiagnosticDetails, outcome: 'failed' | 'unknown') => void): Promise<unknown> {
     const report = (outcome: 'failed' | 'unknown', code: string, details: AgentDiagnosticDetails = { dispatched: false, result: 'not_dispatched' }) => {
       try {
-        if (reportReceiptFailure) reportReceiptFailure(code, details)
+        if (reportReceiptFailure) reportReceiptFailure(code, details, outcome)
         else if (observeFailures) options.onApiFailure?.(action, outcome, code, details)
       } catch { /* Observers do not affect API results. */ }
     }
@@ -1053,14 +1054,25 @@ function createOneBotSession(options: OneBotConnectionOptions) {
     }
     return isCurrent() ? { client, signal, target: captured, isCurrent } : undefined
   }
-  async function readConversationMembers(target: ConversationAddress, options: ConversationMemberReadOptions, user?: PlatformUserRef) {
+  async function readConversationMembers(target: ConversationAddress, readOptions: ConversationMemberReadOptions, user?: PlatformUserRef) {
     try {
-      const scope = memberReadScope(target, options, user)
+      const scope = memberReadScope(target, readOptions, user)
       if (!scope) return undefined
       const requestedId = user?.id
-      const response = record(await call(scope.client, user ? 'get_group_member_info' : 'get_group_member_list', {
+      const action = user ? 'get_group_member_info' : 'get_group_member_list'
+      const params = {
         group_id: scope.target.id, ...(user ? { user_id: requestedId, no_cache: true } : {}),
-      }, scope.isCurrent, 1500, scope.signal))
+      }
+      let timedOut = false
+      const reportFirstFailure = (code: string, details: AgentDiagnosticDetails, outcome: 'failed' | 'unknown') => {
+        timedOut = code === 'onebot_timeout' && details.dispatched === true && scope.isCurrent()
+        options.onApiFailure?.(action, outcome, code, timedOut
+          ? { ...details, result: 'retry_scheduled', attempt: 1, maxAttempts: 2 } : details)
+      }
+      let result = await call(scope.client, action, params, scope.isCurrent, 1500, scope.signal, undefined, true,
+        user ? reportFirstFailure : undefined)
+      if (timedOut && scope.isCurrent()) result = await call(scope.client, action, params, scope.isCurrent, 1500, scope.signal)
+      const response = record(result)
       if (!scope.isCurrent() || response.status !== 'ok' || response.retcode !== 0 ||
           ('self_id' in response && canonicalQqId(response.self_id) !== scope.target.account.id)) return undefined
       const rows = user ? [response.data] : response.data

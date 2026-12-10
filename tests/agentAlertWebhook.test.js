@@ -174,6 +174,49 @@ test('webhook failures back off and retry the same batch while new events remain
   assert.equal(f.requests[3].payload.alerts[0].operation, 'provider_http')
 })
 
+test('QQ alerts wait for the authenticated transport and retain queued counts until recovery', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+  const batches = [], logs = []
+  let ready = false
+  const queue = createAgentFailureAlerts({ channel: 'qq', transportReady: () => ready,
+    logger: { error: line => logs.push(line) },
+    async deliver(batch) { batches.push(batch); return { state: 'confirmed' } } })
+  const diagnostics = createAgentDiagnostics({ logger: quiet, onFailure: queue.report })
+  async function tick(ms) {
+    t.mock.timers.tick(ms)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+
+  diagnostics.emit(toolFailure)
+  await tick(60_000)
+  diagnostics.emit(toolFailure)
+  assert.equal(batches.length, 0)
+  assert.deepEqual(logs, [])
+
+  ready = true
+  queue.notifyTransportReady()
+  queue.notifyTransportReady()
+  await tick(1)
+  assert.equal(batches.length, 1)
+  assert.equal(batches[0].alerts[0].count, 2)
+
+  diagnostics.emit(modelFailure)
+  ready = false
+  await tick(5_000)
+  assert.equal(batches.length, 1)
+  ready = true
+  queue.notifyTransportReady()
+  await tick(1)
+  assert.equal(batches.length, 2)
+  assert.equal(batches[1].alerts[0].operation, modelFailure.operation)
+
+  ready = false
+  diagnostics.emit(toolFailure)
+  await queue.close()
+  assert.equal(batches.length, 2)
+  assert.deepEqual(logs, ['[AgentAlerts] qq_shutdown_pending'])
+})
+
 test('distinct alert overflow remains visible and graceful shutdown drains bounded batches', async t => {
   const f = clockFixture(t)
   for (let i = 0; i < 300; i++) f.report({ ...toolFailure, operation: `tool_${i}` })
@@ -204,10 +247,13 @@ test('QQ selects the unique configured owner on the selected bot connection', ()
 test('QQ retries a definite failure, logs unknown delivery and does not replay it', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
   const batches = [], logs = []
-  const queue = createAgentFailureAlerts({ channel: 'qq', logger: { error: line => logs.push(line) },
+  let ready = true
+  const queue = createAgentFailureAlerts({ channel: 'qq', transportReady: () => ready, logger: { error: line => logs.push(line) },
     async deliver(batch) {
       batches.push(batch)
-      return batches.length === 1 ? { state: 'failed', code: 'owner_alert_unavailable' } : { state: 'unknown' }
+      if (batches.length === 1) return { state: 'failed', code: 'owner_alert_unavailable' }
+      ready = false
+      return { state: 'unknown' }
     } })
   t.after(() => queue.close())
   const diagnostics = createAgentDiagnostics({ logger: quiet, onFailure: queue.report })
@@ -216,6 +262,8 @@ test('QQ retries a definite failure, logs unknown delivery and does not replay i
   await new Promise(resolve => setImmediate(resolve))
   t.mock.timers.tick(5_000)
   await new Promise(resolve => setImmediate(resolve))
+  ready = true
+  queue.notifyTransportReady()
   t.mock.timers.tick(60_000)
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(batches.length, 2)
