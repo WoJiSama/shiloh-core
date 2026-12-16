@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url'
 
 import { serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
 import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+import { openUnifiedSqliteDatabase } from '../../src/modules/storage/infrastructure/sqliteDatabase.js'
+import { UNIFIED_SQLITE_MIGRATIONS } from '../../src/modules/storage/infrastructure/sqliteMigrations.js'
+import { createSqliteWorkingMemoryStore } from '../../src/modules/storage/infrastructure/sqliteWorkingMemoryStore.js'
 import {
   createUnifiedCommitmentBridge,
   createUnifiedPersonMemoryBridge,
@@ -24,6 +27,42 @@ const groupA = { kind: 'group', id: 'group-100' } as const
 const groupB = { kind: 'group', id: 'group-200' } as const
 const ownerDm = { kind: 'private', id: ownerUserId, peerId: ownerUserId } as const
 
+test('v4 reserves QQ processing durably while preserving the old scope and its assigned account', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'shiloh-qq-sqlite-v4-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const filename = join(dir, 'unified.sqlite')
+  const scope = { agentId, trustDomain: 'public', scopeKind: 'group', scopeId: '12345' } as const
+  const db = openUnifiedSqliteDatabase({ filename })
+  try {
+    db.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)')
+    for (const migration of UNIFIED_SQLITE_MIGRATIONS.filter(({ version }) => version <= 3)) {
+      db.exec(migration.sql)
+      db.prepare('INSERT INTO schema_migrations VALUES (?, ?, ?)').run(migration.version, migration.name, 100)
+    }
+    await createSqliteWorkingMemoryStore(db).appendMessage({ scope, role: 'user', text: '旧消息',
+      platformMessageId: 'legacy', senderId: '11111', senderName: 'User', createdAt: 101 })
+  } finally { db.close() }
+
+  const storage = createSqliteUnifiedStorage({ filename })
+  try {
+    assert.equal((await storage.health()).schemaVersion, 4)
+    const qq = storage.qq!
+    qq.configureLegacyOwner({ agentId, accountId: '11111' })
+    assert.deepEqual(qq.claim({ key: 'previously-admitted', platformMessageId: 'legacy', scope, legacyScope: true, now: 102 }), { state: 'unknown' })
+    assert.equal(qq.claim({ key: 'interrupted', platformMessageId: 'new', scope, legacyScope: true, now: 103 }), null)
+  } finally { await storage.close() }
+
+  const reopened = createSqliteUnifiedStorage({ filename })
+  try {
+    const qq = reopened.qq!
+    qq.configureLegacyOwner({ agentId, accountId: '22222' })
+    assert.equal(qq.isLegacyOwner('11111', agentId), true)
+    assert.equal(qq.isLegacyOwner('22222', agentId), false)
+    assert.deepEqual(qq.claim({ key: 'interrupted', platformMessageId: 'new', scope, legacyScope: true, now: 105 }), { state: 'processing' })
+    assert.deepEqual((await reopened.working.listRecentMessages(scope)).map(record => record.text), ['旧消息'])
+  } finally { await reopened.close() }
+})
+
 test('createSqliteUnifiedStorage integrates all 3 layers, bridges, tombstone guard, and health()', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'shiloh-e2e-sqlite-'))
   const dbPath = join(dir, 'unified.sqlite')
@@ -34,7 +73,7 @@ test('createSqliteUnifiedStorage integrates all 3 layers, bridges, tombstone gua
       assert.deepEqual(initialHealth, {
         ok: true,
         dialect: 'sqlite',
-        schemaVersion: 3,
+        schemaVersion: 4,
         workingMessages: 0,
         longTermActiveEntries: 0,
         pendingCommitments: 0,
@@ -157,7 +196,7 @@ test('createSqliteUnifiedStorage integrates all 3 layers, bridges, tombstone gua
       assert.deepEqual(liveHealth, {
         ok: true,
         dialect: 'sqlite',
-        schemaVersion: 3,
+        schemaVersion: 4,
         workingMessages: 1,
         longTermActiveEntries: 1,
         pendingCommitments: 1,
@@ -306,7 +345,7 @@ test('migrate-to-unified-sqlite CLI preview rejects unreceipted observed memory 
       assert.deepEqual(health, {
         ok: true,
         dialect: 'sqlite',
-        schemaVersion: 3,
+        schemaVersion: 4,
         workingMessages: 1,
         longTermActiveEntries: 2,
         pendingCommitments: 1,

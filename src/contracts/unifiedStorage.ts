@@ -36,6 +36,11 @@ export interface WorkingSessionRecord {
   readonly updatedAt: number
 }
 
+export interface WorkingWebSessionRecord extends WorkingSessionRecord {
+  readonly firstUserText: string
+  readonly previewText: string
+}
+
 export interface WorkingMessageInput {
   readonly id?: string
   readonly scope: UnifiedScopeKey
@@ -80,6 +85,22 @@ export interface WorkingMemoryStore {
   }): Promise<WorkingMessageRecord[]>
   getSession(scope: UnifiedScopeKey): Promise<WorkingSessionRecord | null>
   listSessions?(filter: { readonly trustDomain: TrustDomain; readonly agentId: string; readonly scopeKind?: UnifiedScopeKind; readonly limit?: number }): Promise<WorkingSessionRecord[]>
+  listWebSessions?(filter: {
+    readonly agentId: string
+    readonly limit: number
+    readonly now: number
+    readonly query?: string
+    readonly after?: { readonly updatedAt: number; readonly scopeId: string }
+    readonly scopeId?: string
+  }): Promise<WorkingWebSessionRecord[]>
+  renameWebSession?(scope: UnifiedScopeKey, title: string): Promise<boolean>
+  updateMessageAttachments?(scope: UnifiedScopeKey, id: string, attachmentsJson: string, ifAttachmentsJson?: string | null): Promise<void>
+  listWebMessageChanges?(scope: UnifiedScopeKey, options: {
+    readonly afterRevision: number
+    readonly throughRevision: number
+    readonly now: number
+    readonly limit: number
+  }): Promise<readonly { record: WorkingMessageRecord; revision: number }[]>
   saveSummary(input: {
     readonly scope: UnifiedScopeKey
     readonly activeSummary: string
@@ -91,6 +112,33 @@ export interface WorkingMemoryStore {
   pruneExpired(now: number): Promise<{ deletedMessages: number }>
   purgeScope(scope: UnifiedScopeKey): Promise<{ deletedMessages: number; deletedSessions: number }>
   purgeSubject(agentId: string, senderId: string, scope?: UnifiedScopeKey): Promise<{ deletedMessages: number }>
+}
+
+export interface QqMessageProcessingRecord {
+  readonly state: 'processing' | 'no_reply' | 'sent' | 'failed' | 'unknown'
+  readonly messageId?: string
+}
+
+export interface QqMessageProcessingStore {
+  configureLegacyOwner(candidate: { readonly accountId: string; readonly agentId: string } | null): void
+  isLegacyOwner(accountId: string, agentId: string): boolean
+  claim(input: {
+    readonly key: string
+    readonly scope: UnifiedScopeKey
+    readonly platformMessageId: string
+    readonly legacyScope?: boolean
+    readonly now: number
+  }): QqMessageProcessingRecord | null
+  finish(input: {
+    readonly key: string
+    readonly state: Exclude<QqMessageProcessingRecord['state'], 'processing'>
+    readonly messageId?: string
+    readonly now: number
+    readonly assistant?: WorkingMessageInput
+    readonly cooldown?: { readonly scope: UnifiedScopeKey; readonly accountId: string }
+  }): void
+  lastReplyAt(scope: UnifiedScopeKey, accountId: string): number | undefined
+  noteReply(scope: UnifiedScopeKey, accountId: string, now: number): void
 }
 
 export type LongTermMemoryKind =
@@ -180,6 +228,9 @@ export interface HybridSearchQuery {
   readonly kinds?: readonly LongTermMemoryKind[]
   readonly subjectId?: string
   readonly includePortableCrossScope?: boolean
+  readonly exactScopeOnly?: boolean
+  readonly entryTrustDomain?: TrustDomain
+  readonly entryScopeKind?: UnifiedScopeKind
   readonly limit?: number
   readonly now?: number
   /** Access timestamps are updated by default when now is supplied. */
@@ -209,6 +260,8 @@ export interface LongTermMemoryStore {
     readonly statuses?: readonly MemoryLifecycleStatus[]
     readonly includePortableCrossScope?: boolean
     readonly exactScopeOnly?: boolean
+    readonly entryTrustDomain?: TrustDomain
+    readonly entryScopeKind?: UnifiedScopeKind
     readonly limit?: number
     readonly now?: number
   }): Promise<LongTermMemoryEntry[]>
@@ -305,6 +358,7 @@ export interface UnifiedCommitmentStore {
     readonly leaseDurationMs: number
     readonly limit?: number
     readonly agentId?: string
+    readonly additionalOwnerReminderAgentIds?: readonly string[]
   }): Promise<CommitmentRecord[]>
   renewLease(id: string, leaseOwner: string, leaseUntil: number, now: number): Promise<boolean>
   /** Transitions `claimed` -> `executing` and persists pre-dispatch SHA-256 proof BEFORE side effects. */
@@ -359,6 +413,7 @@ export interface UnifiedStorageHealth {
 export interface UnifiedStoragePort {
   readonly dialect: SqlDialect
   readonly working: WorkingMemoryStore
+  readonly qq?: QqMessageProcessingStore
   readonly longTerm: LongTermMemoryStore
   readonly commitments: UnifiedCommitmentStore
   health(): Promise<UnifiedStorageHealth>

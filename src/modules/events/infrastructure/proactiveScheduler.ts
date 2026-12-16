@@ -16,6 +16,7 @@ export interface ProactiveSchedulerOptions {
   readonly leaseDurationMs?: number
   readonly batchLimit?: number
   readonly agentId?: string
+  readonly additionalOwnerReminderAgentIds?: readonly string[]
   readonly pollIntervalMs?: number
   readonly dispatchCommitment: (record: CommitmentRecord) => Promise<CommitmentDispatchOutcome>
   readonly now?: () => number
@@ -38,7 +39,7 @@ export interface ProactiveScheduler {
 export function createProactiveScheduler(options: ProactiveSchedulerOptions): ProactiveScheduler {
   const {
     storage: { commitments }, eventBus, leaseOwner, leaseDurationMs = 60_000, batchLimit = 20,
-    agentId, pollIntervalMs = 5_000, dispatchCommitment, now = Date.now,
+    agentId, additionalOwnerReminderAgentIds, pollIntervalMs = 5_000, dispatchCommitment, now = Date.now,
   } = options
   let timer: ReturnType<typeof setInterval> | undefined
   let activeTick: Promise<ProactiveSchedulerTickReport> | undefined
@@ -60,6 +61,7 @@ export function createProactiveScheduler(options: ProactiveSchedulerOptions): Pr
     const claimed = await commitments.claimDue({
       now: ts, leaseOwner, leaseDurationMs, limit: batchLimit,
       ...(agentId === undefined ? {} : { agentId }),
+      ...(additionalOwnerReminderAgentIds === undefined ? {} : { additionalOwnerReminderAgentIds }),
     })
     let completedCount = 0
     let failedCount = 0

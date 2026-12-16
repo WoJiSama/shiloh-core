@@ -10,7 +10,9 @@ export interface JarvisOwnerBridgeOptions {
   readonly agentId: string
   readonly ownerUserId: string
   readonly defaultWebSessionId?: string
-  readonly sendQqOwnerText?: (text: string, signal?: AbortSignal) => Promise<boolean | void>
+  readonly sendQqOwnerText?: (text: string, signal?: AbortSignal, source?: { accountId: string; agentId: string }) =>
+    Promise<boolean | void | 'unknown' | 'unavailable'>
+  readonly isQqReminderAgent?: (agentId: string) => boolean
   readonly getPushRouter?: () => MobilePushRouter | undefined
   readonly isQqMemorySyncEnabled?: () => boolean
   readonly onOwnerEvent?: (event: JarvisEvent) => void | Promise<void>
@@ -59,19 +61,25 @@ function parsePayload(payloadJson: string): Record<string, unknown> | undefined 
 export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): JarvisOwnerBridge {
   const {
     storage, agentId, ownerUserId, defaultWebSessionId = 'default', sendQqOwnerText,
-    getPushRouter, isQqMemorySyncEnabled, onOwnerEvent, now = Date.now,
+    getPushRouter, isQqReminderAgent, isQqMemorySyncEnabled, onOwnerEvent, now = Date.now,
   } = options
   const webScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: `web:${defaultWebSessionId}` }
   const qqScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'private', scopeId: `qq:${ownerUserId}` }
 
   async function deliver(text: string, payload: MobilePushPayload, platformMessageId: string, signal?: AbortSignal,
-    event?: JarvisEvent): Promise<JarvisOwnerBridgeDeliveryReport> {
-    const [push, qq, timeline] = await Promise.allSettled([
+    event?: JarvisEvent, qqSource?: { accountId: string; agentId: string }): Promise<JarvisOwnerBridgeDeliveryReport> {
+    const createdAt = now()
+    const append = (notification: object) => storage.working.appendMessage({
+      scope: webScope, senderId: qqSource?.agentId ?? agentId, senderName: 'Jarvis', role: 'assistant', text, platformMessageId, createdAt,
+      attachmentsJson: JSON.stringify({ notification }),
+    })
+    // Commit the timeline entry promptly. External channels are settled independently on the same entry.
+    const pendingTimeline = Promise.allSettled(storage.working.updateMessageAttachments ? [
+      Promise.resolve().then(() => append({ settled: false })),
+    ] : [])
+    const [push, qq] = await Promise.allSettled([
       Promise.resolve().then(() => getPushRouter?.()?.send(payload, signal === undefined ? {} : { signal })),
-      Promise.resolve().then(() => sendQqOwnerText?.(text, signal)),
-      Promise.resolve().then(() => storage.working.appendMessage({
-        scope: webScope, senderId: agentId, senderName: 'Jarvis', role: 'assistant', text, platformMessageId, createdAt: now(),
-      })),
+      Promise.resolve().then(() => sendQqOwnerText?.(text, signal, qqSource)),
       Promise.resolve().then(() => {
         if (event?.trustDomain === 'owner' && !signal?.aborted) return onOwnerEvent?.(event)
       }),
@@ -79,20 +87,35 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
 
     const deliveredChannels: string[] = []
     const failedChannels: string[] = []
+    const pendingChannels: string[] = []
     if (push.status === 'rejected') {
       failedChannels.push('mobile_push')
     } else {
       for (const receipt of push.value ?? []) {
-        if (receipt.deduplicated || receipt.deferredForQuietHours) continue
-        const channels = receipt.delivered ? deliveredChannels : failedChannels
+        if (receipt.deduplicated) continue
+        const channels = receipt.deferredForQuietHours ? pendingChannels : receipt.delivered ? deliveredChannels : failedChannels
         channels.push(`${receipt.channel}:${receipt.targetId}`)
       }
     }
-    if (sendQqOwnerText) {
-      const channels = qq.status === 'fulfilled' && qq.value !== false ? deliveredChannels : failedChannels
+    if (sendQqOwnerText && !(qq.status === 'fulfilled' && qq.value === 'unavailable')) {
+      const channels = qq.status === 'fulfilled' && qq.value === 'unknown' ? pendingChannels
+        : qq.status === 'fulfilled' && qq.value !== false ? deliveredChannels : failedChannels
       channels.push('qq_owner')
     }
-    return { deliveredChannels, failedChannels, recordedInTimeline: timeline.status === 'fulfilled' }
+    const notification = { deliveredChannels, failedChannels, ...(pendingChannels.length ? { pendingChannels } : {}) }
+    const [early] = await pendingTimeline
+    let recordedInTimeline = early?.status === 'fulfilled'
+    if (early?.status === 'fulfilled') {
+      const { record, inserted } = early.value
+      if (inserted) {
+        try {
+          await storage.working.updateMessageAttachments?.(webScope, record.id, JSON.stringify({ notification }), record.attachmentsJson)
+        } catch { /* The durable timeline remains available with the external status pending. */ }
+      }
+    } else {
+      try { await append(notification); recordedInTimeline = true } catch { /* External success can still settle delivery. */ }
+    }
+    return { ...notification, recordedInTimeline }
   }
 
   return {
@@ -108,11 +131,19 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
     },
 
     async dispatchScheduledCommitment(record, signal) {
-      if (record.agentId !== agentId || record.target.agentId !== agentId) {
+      const boundQqReminder = (record.kind === 'reminder' || record.kind === 'recurring_task') &&
+        record.trustDomain === 'owner' && record.target.trustDomain === 'owner' && record.target.scopeKind === 'owner' &&
+        record.target.scopeId === ownerUserId && isQqReminderAgent?.(record.agentId) === true
+      if (record.target.agentId !== record.agentId || (record.agentId !== agentId && !boundQqReminder)) {
         return { status: 'failed', reason: 'owner_delivery_failed' }
       }
 
       const payload = parsePayload(record.payloadJson)
+      const qqSource = typeof payload?.qqAccountId === 'string' && /^[1-9]\d{0,127}$/u.test(payload.qqAccountId) ?
+        { accountId: payload.qqAccountId, agentId: record.agentId } : undefined
+      if (!qqSource && (record.agentId !== agentId || payload?.qqAccountId !== undefined)) {
+        return { status: 'failed', reason: 'owner_delivery_failed' }
+      }
       const event = asRecord(payload?.event)
       const title = cleanTitle(record.title) || cleanTitle(payload?.title) || cleanTitle(event?.title) || '待办事项'
       const summary = typeof event?.summary === 'string' ? event.summary.trim() : ''
@@ -129,7 +160,7 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
       }, platformMessageId, signal, {
         id: platformMessageId, category: 'schedule', source: 'scheduler', severity, title, summary: note || heading,
         payload: {}, trustDomain: record.trustDomain, agentId, occurredAt,
-      })
+      }, qqSource)
       return report.recordedInTimeline || report.deliveredChannels.length > 0
         ? { status: 'completed', resultJson: JSON.stringify(report) }
         : { status: 'failed', reason: 'owner_delivery_failed' }

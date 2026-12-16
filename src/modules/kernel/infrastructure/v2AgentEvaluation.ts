@@ -168,7 +168,8 @@ async function trustDomainIsolation(context: ScenarioContext) {
     assert.ok(requests[0]?.messages[0]?.content?.includes(ownerMemory), 'Owner memory should be recalled in the Owner turn')
     assert.ok(toolNames(requests[0]).includes(ownerMcp.name) && toolNames(requests[0]).includes(deviceTool.name))
 
-    const routed = await router.handleIncomingMessage({ ...qqMessage(context, query), mentionedBot: true, async sendReply() {} })
+    const routed = await router.handleIncomingMessage({ ...qqMessage(context, query), mentionedBot: true,
+      async sendReply() { return { state: 'sent', messageId: 'eval-isolation-reply' } } })
     assert.equal(routed.trustDomain, 'public')
     assert.equal(routed.replied, true)
     assert.deepEqual(toolNames(requests[1]), [memorySearch.name])
@@ -451,7 +452,8 @@ async function coreToolsDevicesAndDiscovery(context: ScenarioContext) {
     const events: KernelStreamEvent[] = []
     assert.equal((await kernel.runTurn(ownerTurn(context, 'web-reading', webPrompt), event => events.push(event))).status, 'completed')
     assert.equal(toolResult(events, 'webParserTool').status, 'succeeded')
-    assert.equal((await router.handleIncomingMessage({ ...qqMessage(context, webPrompt), mentionedBot: true, async sendReply() {} })).replied, true)
+    assert.equal((await router.handleIncomingMessage({ ...qqMessage(context, webPrompt), mentionedBot: true,
+      async sendReply() { return { state: 'sent', messageId: 'eval-web-reading-reply' } } })).replied, true)
     assert.ok(toolNames(requests[0]).includes('webParserTool') && toolNames(requests[2]).includes('webParserTool'))
     assert.equal(pageReads, 2, 'The recovered reader should execute in both Web and QQ turns')
     assert.ok(requests[3]?.messages.at(-1)?.content?.includes('Aurora published release notes.'))
@@ -510,7 +512,10 @@ async function ambientParticipationAndSilence(context: ScenarioContext) {
   }), { participationPreCheck, onTurnTrace(trace) { traces.push(trace) } })
   const router = createQqAgentKernelRouter({ storage, kernel, agentId, ownerUserId, now,
     getSettings: () => ({ ...DEFAULT_QQ_KERNEL_SETTINGS, defaultGroupParticipation: 'lightweight_natural' }) })
-  const receive = (text: string) => router.handleIncomingMessage({ ...qqMessage(context, text), async sendReply(reply) { replies.push(reply) } })
+  const receive = (text: string) => router.handleIncomingMessage({ ...qqMessage(context, text), async sendReply(reply) {
+    replies.push(reply)
+    return { state: 'sent', messageId: `eval-ambient-reply-${replies.length}` }
+  } })
 
   for (const message of [chatter, viaTool, viaMarker]) {
     const outcome = await receive(message)

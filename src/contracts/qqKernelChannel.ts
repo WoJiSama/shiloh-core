@@ -2,9 +2,13 @@
  * Phase 7 QQ Channel Full Migration to AgentKernel & Legacy Persona Retirement contracts.
  */
 import type { KernelMessageAttachment, KernelQuotedMessage } from './agentKernel.js'
-import type { TrustDomain } from './unifiedStorage.js'
+import type { DeliveryReceipt } from './delivery.js'
+import type { QqMessageProcessingRecord, TrustDomain } from './unifiedStorage.js'
 
 export const MAX_QQ_TURN_IMAGES = 2
+
+export type QqReplyDeliveryReceipt = Exclude<DeliveryReceipt, { state: 'sent' }> |
+  (Extract<DeliveryReceipt, { state: 'sent' }> & { readonly deliveredText?: string })
 
 export type QqGroupParticipationMode = 'addressed_only' | 'lightweight_natural'
 
@@ -13,6 +17,7 @@ export interface QqGroupExtensionPolicy {
   readonly enabled: boolean
   readonly participationMode: QqGroupParticipationMode
   readonly cooldownMs?: number
+  readonly shareHistoryAcrossAccounts?: boolean
   readonly enabledExtensions?: readonly string[]
   readonly disabledExtensions?: readonly string[]
 }
@@ -50,6 +55,7 @@ export interface QqIncomingTurnInput {
   readonly text: string
   readonly connectionId?: string
   readonly accountId?: string
+  readonly binding?: { readonly agentId: string; readonly personaId: string }
   readonly mentionedUserIds?: readonly string[]
   readonly attachments?: readonly KernelMessageAttachment[]
   readonly loadTurnImages?: (signal?: AbortSignal) => Promise<readonly KernelMessageAttachment[]>
@@ -60,7 +66,9 @@ export interface QqIncomingTurnInput {
   readonly quotedMessage?: KernelQuotedMessage
   readonly occurredAt: number
   readonly signal?: AbortSignal
-  readonly sendReply: (text: string) => Promise<void>
+  readonly isCurrent?: () => boolean
+  readonly ensureCurrent?: () => Promise<void>
+  readonly sendReply: (text: string) => Promise<QqReplyDeliveryReceipt | void>
 }
 
 export interface QqKernelRouteOutcome {
@@ -69,6 +77,8 @@ export interface QqKernelRouteOutcome {
   readonly reason: string
   readonly trustDomain?: TrustDomain
   readonly approvalAction?: 'list' | 'approve' | 'reject'
+  readonly delivery?: DeliveryReceipt
+  readonly previousProcessing?: QqMessageProcessingRecord
 }
 
 export interface QqKernelRouterStats {

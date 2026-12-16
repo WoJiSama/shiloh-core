@@ -58,6 +58,7 @@ function sseReply(): Response {
 function fixture(t: TestContext) {
   const now = () => timestamp
   const storage = createSqliteUnifiedStorage({ now: now() })
+  storage.qq?.configureLegacyOwner({ accountId: account.id, agentId: scope.agentId })
   t.after(() => storage.close())
   const requests: WireRequest[] = []
   const kernel = createAgentKernel({
@@ -109,7 +110,7 @@ function fixture(t: TestContext) {
       },
       async handleGovernance() { return false },
       allowsSecretText: text => !text.includes(hiddenText),
-      async sendReply(text) { replies.push(text) },
+      async sendReply(text) { replies.push(text); return { state: 'sent', messageId: `reply-${replies.length}` } },
       mirrorOwnerMessage() {},
       router: { async handleIncomingMessage(input) { turns.push(input); return router.handleIncomingMessage(input) } },
     })

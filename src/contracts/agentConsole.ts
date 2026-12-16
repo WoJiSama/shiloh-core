@@ -220,7 +220,9 @@ export const AGENT_CONSOLE_SERVICES: readonly AgentConsoleService[] = Object.fre
   ['POST', '/api/qzone/publish', 'qzone.publish'],
   // Phase 3 Jarvis Web/PWA streaming chat center, L2 approvals, device nodes & event bus.
   ['GET', '/api/jarvis/sessions', 'jarvis.sessions.read'],
+  ['PUT', '/api/jarvis/sessions/:sessionId', 'jarvis.sessions.rename'],
   ['GET', '/api/jarvis/sessions/:sessionId/messages', 'jarvis.messages.read'],
+  ['GET', '/api/jarvis/sessions/:sessionId/messages/stream', 'jarvis.messages.stream'],
   ['POST', '/api/jarvis/chat/stream', 'jarvis.chat.stream'],
   ['GET', '/api/jarvis/approvals', 'jarvis.approvals.read'],
   ['POST', '/api/jarvis/approvals/:id/approve', 'jarvis.approvals.approve'],

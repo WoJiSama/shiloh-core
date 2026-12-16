@@ -40,7 +40,7 @@ import {
 
 export interface AgentKernelOptions extends AgentKernelDependencies {
   readonly personaPipeline?: PersonaExtensionPipeline
-  readonly resolveBaseSystemPrompt?: (input: {
+  readonly resolveBaseSystemPrompt?: (input: Pick<KernelTurnInput, 'accountId' | 'connectionId' | 'conversationId' | 'personaId'> & {
     readonly platform: string
     readonly scope: UnifiedScopeKey
     readonly senderId: string
@@ -82,7 +82,7 @@ export interface AgentKernelOptions extends AgentKernelDependencies {
   readonly onTurnFailure?: (failure: KernelTurnFailure, scope: UnifiedScopeKey) => void
   readonly onTurnTrace?: (trace: KernelTurnTrace) => void | Promise<void>
   readonly withExecutionScope?: <T>(
-    input: Pick<KernelTurnInput, 'platform' | 'scope' | 'accountId' | 'connectionId'>,
+    input: Pick<KernelTurnInput, 'platform' | 'scope' | 'accountId' | 'connectionId' | 'conversationId'>,
     run: () => T,
   ) => T
   readonly now?: () => number
@@ -173,14 +173,16 @@ function parseJsonObject(json: string): Record<string, unknown> {
 function parseWorkingAttachments(json: string | null): KernelMessageAttachment[] | undefined {
   if (!json) return undefined
   try {
-    const value: unknown = JSON.parse(json)
+    const parsed: unknown = JSON.parse(json)
+    const value: unknown = Array.isArray(parsed) ? parsed : parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, unknown>).attachments : undefined
     if (!Array.isArray(value) || !value.length) return undefined
     const valid = value.every((item: unknown): item is KernelMessageAttachment => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return false
       const attachment = item as Record<string, unknown>
       const { kind } = attachment
       return (kind === 'image' || kind === 'audio' || kind === 'video' || kind === 'file') &&
-        Object.keys(attachment).every(key => key === 'kind' ||
+        Object.keys(attachment).every(key => key === 'kind' || key === 'status' || key === 'sizeBytes' ||
           (key === 'mime' || key === 'name' || key === 'url' || key === 'base64') && typeof attachment[key] === 'string')
     })
     return valid ? value.map(attachmentMetadata) : undefined
@@ -201,12 +203,14 @@ function addUsage(total: KernelModelUsage | undefined, round: KernelModelUsage):
 function readApprovalPayload(record: CommitmentRecord) {
   if (record.kind !== 'deferred_action' || record.riskTier !== 'L2_CONFIRM_REQUIRED') return null
   try {
-    const { toolName, argumentsJson, turnId, callId, platform, accountId, connectionId } = parseJsonObject(record.payloadJson)
+    const { toolName, argumentsJson, turnId, callId, platform, accountId, connectionId, conversationId, personaId } = parseJsonObject(record.payloadJson)
     if (typeof toolName !== 'string' || typeof argumentsJson !== 'string' || typeof turnId !== 'string'
       || typeof callId !== 'string' || typeof platform !== 'string') return null
     if (record.idempotencyKey !== `kernel-l2:${turnId}:${callId}` || record.title !== toolName) return null
     return { toolName, argumentsJson, turnId, platform,
       ...(typeof accountId === 'string' ? { accountId } : {}),
+      ...(typeof conversationId === 'string' ? { conversationId } : {}),
+      ...(typeof personaId === 'string' ? { personaId } : {}),
       ...(typeof connectionId === 'string' ? { connectionId } : {}) }
   } catch {
     return null
@@ -416,9 +420,10 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
   async function* streamTurn(input: KernelTurnInput, readOnlyTools = false): AsyncGenerator<KernelStreamEvent, KernelTurnResult, void> {
     const stream = executeTurn(input, readOnlyTools)
     if (options.withExecutionScope) {
-      const { platform, scope, accountId, connectionId } = input
+      const { platform, scope, accountId, connectionId, conversationId } = input
       options.withExecutionScope({ platform, scope,
         ...(accountId === undefined ? {} : { accountId }),
+        ...(conversationId === undefined ? {} : { conversationId }),
         ...(connectionId === undefined ? {} : { connectionId }) }, () => {
         // Consumers can resume an async generator from a different async context.
         stream.next = AsyncLocalStorage.bind(stream.next.bind(stream))
@@ -599,17 +604,42 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       assertCurrent()
       const currentAttachments = input.attachments?.map(({ url, ...attachment }) =>
         url !== undefined && !isEphemeralQqImageUrl(url) ? { ...attachment, url } : attachment)
+      const clientTurnId = scope.trustDomain === 'owner' && scope.scopeKind === 'owner' && scope.scopeId.startsWith('web:')
+        ? input.clientTurnId : undefined
+      const attachmentHistory = currentAttachments?.map(attachment => attachment.webMetadata ?? attachmentMetadata(attachment))
+      const platformMessageId = input.workingPlatformMessageId ?? input.platformMessageId
+      const replyToMessageId = input.workingReplyToMessageId ?? input.replyToMessageId
       const { record: incoming } = await storage.working.appendMessage({
         scope,
         senderId: input.senderId,
         senderName: input.senderName,
         role: 'user',
         text: input.text,
-        ...(currentAttachments ? { attachmentsJson: JSON.stringify(currentAttachments.map(attachmentMetadata)) } : {}),
-        ...(input.platformMessageId === undefined ? {} : { platformMessageId: input.platformMessageId }),
-        ...(input.replyToMessageId === undefined ? {} : { replyToMessageId: input.replyToMessageId }),
+        ...(clientTurnId ? { attachmentsJson: JSON.stringify({ clientTurnId, attachments: attachmentHistory }) }
+          : attachmentHistory ? { attachmentsJson: JSON.stringify(attachmentHistory) } : {}),
+        ...(platformMessageId === undefined ? {} : { platformMessageId }),
+        ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
         createdAt: input.occurredAt,
       })
+      const completionOptions = currentAttachments?.some(attachment => attachment.webMetadata)
+        ? { ...callOptions, async onAttachmentsUnavailable(which: 'images' | 'all') {
+          assertCurrent()
+          let changed = false
+          const attachments = currentAttachments.flatMap((attachment, index) => {
+            const metadata = attachment.webMetadata
+            if (!metadata) return []
+            const { status } = metadata
+            if (status !== 'image' && (which === 'images' || status !== 'full_text' && status !== 'excerpt')) return [metadata]
+            const unreadable = { ...metadata, status: 'unreadable' as const }
+            currentAttachments[index] = { ...attachment, webMetadata: unreadable }
+            changed = true
+            return [unreadable]
+          })
+          if (!changed) return
+          await storage.working.updateMessageAttachments?.(scope, incoming.id, JSON.stringify({ clientTurnId, attachments }))
+          input.onAttachmentAccessChanged?.(attachments)
+        } }
+        : callOptions
       assertCurrent()
       const [recentMessages, session] = await Promise.all([
         storage.working.listRecentMessages(scope, { limit: options.workingHistoryLimit ?? 20, beforeSeq: incoming.seq + 1, now: now() }),
@@ -659,6 +689,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         memories = await storage.longTerm.hybridSearch({
           viewerScope: scope, queryText, limit: options.longTermRecallLimit ?? 6, now: now(),
           minVectorSimilarity: options.minMemoryVectorSimilarity ?? 0.45,
+          ...(input.platform === 'qq' && scope.scopeId.startsWith('qq:account:') ? { exactScopeOnly: true } : {}),
           ...(embedded ? { queryEmbedding: embedded.vector, embeddingModel: embedded.model } : {}),
         })
         if (options.onTurnTrace) {
@@ -710,6 +741,10 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         scope,
         senderId: input.senderId,
         senderName: input.senderName,
+        ...(input.conversationId === undefined ? {} : { conversationId: input.conversationId }),
+        ...(input.accountId === undefined ? {} : { accountId: input.accountId }),
+        ...(input.connectionId === undefined ? {} : { connectionId: input.connectionId }),
+        ...(input.personaId === undefined ? {} : { personaId: input.personaId }),
         classification,
       })?.trim() || options.baseSystemPrompt
       const assistantSenderName = options.resolveAssistantSenderName?.(scope) || 'assistant'
@@ -780,6 +815,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         occurredAt: input.occurredAt,
         ...(input.connectionId === undefined ? {} : { connectionId: input.connectionId }),
         ...(input.accountId === undefined ? {} : { accountId: input.accountId }),
+        ...(input.conversationId === undefined ? {} : { conversationId: input.conversationId }),
         ...(input.platformMessageId === undefined ? {} : { platformMessageId: input.platformMessageId }),
         ...(input.replyToMessageId === undefined ? {} : { replyToMessageId: input.replyToMessageId }),
         ...(input.quotedMessage?.senderId === undefined ? {} : { replyAuthorId: input.quotedMessage.senderId }),
@@ -868,7 +904,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
           messages: compactKernelModelContext({ system, history, turn: turnMessages, maxChars: maxContextChars }),
           ...(modelTools.length && !awaitingApproval && !synthesizing ? { tools: modelTools } : {}),
           stream: true,
-        }, callOptions)) {
+        }, completionOptions)) {
           await ensureCurrent()
           assertCurrent()
           switch (chunk.type) {
@@ -981,7 +1017,8 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
             const payload = {
               toolName: tool.name, argumentsJson: call.argumentsJson, turnId: input.turnId, callId: call.id, platform: input.platform,
             }
-            const payloadJson = JSON.stringify({ ...payload, accountId: input.accountId, connectionId: input.connectionId })
+            const payloadJson = JSON.stringify({ ...payload, accountId: input.accountId, connectionId: input.connectionId,
+              conversationId: input.conversationId, personaId: input.personaId })
             let record: CommitmentRecord
             try {
               assertCurrent()
@@ -1045,9 +1082,10 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       await saveToolBreadcrumbs()
       assertCurrent()
       const finalReply = sanitizeReply(replyText)
-      if (finalReply.trim()) {
+      if (finalReply.trim() && !input.deferAssistantPersistence) {
         await storage.working.appendMessage({
           scope, senderId: scope.agentId, senderName: assistantSenderName, role: 'assistant', text: finalReply, createdAt: now(),
+          ...(clientTurnId ? { attachmentsJson: JSON.stringify({ clientTurnId }) } : {}),
         })
         assertCurrent()
       }
@@ -1106,10 +1144,11 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     if (!payload) return { status: 'failed', output: 'Invalid kernel approval payload' }
     if (!approval.approvedBy.trim()) return { status: 'failed', output: 'An approving identity is required' }
 
-    const { platform, accountId, connectionId } = payload
+    const { platform, accountId, connectionId, conversationId } = payload
     const run = () => executeApproval(record, payload, approval)
     return options.withExecutionScope ? options.withExecutionScope({ platform, scope: record.target,
       ...(accountId === undefined ? {} : { accountId }),
+      ...(conversationId === undefined ? {} : { conversationId }),
       ...(connectionId === undefined ? {} : { connectionId }) }, run) : run()
   }
 
@@ -1214,6 +1253,9 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         scope,
         senderId: approval.approvedBy,
         senderName: approval.approvedBy,
+        ...(payload.accountId === undefined ? {} : { accountId: payload.accountId }),
+        ...(payload.connectionId === undefined ? {} : { connectionId: payload.connectionId }),
+        ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId }),
         trustDomain: scope.trustDomain,
         taskFirst: true,
         delegationDepth: 0,
@@ -1278,6 +1320,10 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         scope,
         ...(payload.accountId === undefined ? {} : { accountId: payload.accountId }),
         ...(payload.connectionId === undefined ? {} : { connectionId: payload.connectionId }),
+        ...(payload.conversationId === undefined ? {} : { conversationId: payload.conversationId }),
+        ...(payload.personaId === undefined ? {} : { personaId: payload.personaId }),
+        deferAssistantPersistence: approval.deferAssistantPersistence === true ||
+          (payload.platform === 'qq' && scope.scopeId.startsWith('qq:')),
         senderId: scope.agentId,
         senderName: 'system',
         directlyAddressed: true,

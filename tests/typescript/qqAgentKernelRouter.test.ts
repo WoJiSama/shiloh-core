@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 
 import { createStandaloneJarvisConsoleServices } from '../../src/bootstrap/standaloneAgentConsoleJarvis.js'
@@ -8,6 +11,7 @@ import type { QqIncomingTurnInput, QqKernelSettings } from '../../src/contracts/
 import type { UnifiedScopeKey, UnifiedStoragePort } from '../../src/contracts/unifiedStorage.js'
 import { createJarvisEventBus } from '../../src/modules/events/infrastructure/jarvisEventBus.js'
 import { createAgentKernel, type AgentKernelOptions } from '../../src/modules/kernel/infrastructure/agentKernel.js'
+import { createJarvisBuiltinTools } from '../../src/modules/kernel/infrastructure/jarvisBuiltinTools.js'
 import {
   DEFAULT_QQ_KERNEL_SETTINGS,
   evaluateQqParticipation,
@@ -47,6 +51,7 @@ function fixture(t: TestContext, options: {
   t.after(() => storage.close())
   const eventBus = createJarvisEventBus({ now })
   const requests: KernelModelRequest[] = []
+  let replyId = 0
   const kernel = createAgentKernel({
     storage, defaultModel: 'test-model', baseSystemPrompt: 'You are Shiloh.', now,
     ...(options.toolResolver === undefined ? {} : { toolResolver: options.toolResolver }),
@@ -67,7 +72,7 @@ function fixture(t: TestContext, options: {
     const replies: string[] = []
     const outcome = await router.handleIncomingMessage({
       conversationKind: 'private', conversationId: 'qq-conversation', senderId: ownerUserId, senderName: 'QQ Owner',
-      text, occurredAt: now(), async sendReply(reply) { replies.push(reply) },
+      text, occurredAt: now(), async sendReply(reply) { replies.push(reply); return { state: 'sent', messageId: `reply-${++replyId}` } },
       ...overrides,
     })
     return { outcome, replies }
@@ -215,7 +220,8 @@ test('Owner Web and QQ share the default scope and working history in both direc
   })
   await f.sendWeb('请继续网页会话。')
 
-  assert.deepEqual(outcome, { handled: true, replied: true, reason: 'owner_private_direct', trustDomain: 'owner' })
+  assert.deepEqual(outcome, { handled: true, replied: true, reason: 'owner_private_direct', trustDomain: 'owner',
+    delivery: { state: 'sent', messageId: 'reply-1' } })
   assert.deepEqual(replies, ['收到。'])
   assert.ok(f.requests[1]?.messages.some(message => message.content === '这是网页会话中的第一条消息。'))
   assert.deepEqual(f.requests[1]?.messages.at(-1)?.attachments, inline)
@@ -279,7 +285,8 @@ test('Owner QQ approval executes an L2 tool once, emits updates, and can reject 
   const firstId = await requestApproval()
   assert.equal(executions, 0)
   const listed = await f.receive('待审批')
-  assert.deepEqual(listed.outcome, { handled: true, replied: true, reason: 'approval_list', trustDomain: 'owner', approvalAction: 'list' })
+  assert.deepEqual(listed.outcome, { handled: true, replied: true, reason: 'approval_list', trustDomain: 'owner', approvalAction: 'list',
+    delivery: { state: 'sent', messageId: 'reply-2' } })
   assert.ok(listed.replies[0]?.includes(`${firstId} ${tool.name}`))
   const [approved, repeated] = await Promise.all([f.receive(`批准 ${firstId}`), f.receive(`批准 ${firstId}`)])
   assert.equal(approved.outcome.approvalAction, 'approve')
@@ -335,10 +342,8 @@ test('ambient group messages are recorded once in public memory without a model 
   const input = { ...group, platformMessageId: 'qq-group-ambient-1', attachments }
   const text = '会议安排在下午三点。'
   const deliveries = await Promise.all([f.receive(text, input), f.receive(text, input)])
-  for (const { outcome, replies } of deliveries) {
-    assert.deepEqual(outcome, { handled: true, replied: false, reason: 'group_addressed_only_ambient', trustDomain: 'public' })
-    assert.deepEqual(replies, [])
-  }
+  assert.deepEqual(deliveries.map(({ outcome }) => outcome.reason), ['group_addressed_only_ambient', 'duplicate_message'])
+  assert.ok(deliveries.every(({ outcome, replies }) => outcome.handled && !outcome.replied && replies.length === 0))
   const messages = await f.storage.working.listRecentMessages(groupScope)
   assert.deepEqual(messages.map(({ role, scope, text, platformMessageId, attachmentsJson, createdAt }) => ({
     role, scope, text, platformMessageId, attachmentsJson, createdAt,
@@ -367,7 +372,8 @@ test('addressed group prompts and tools stay within the public trust domain', as
   assert.deepEqual(f.requests[0]?.tools?.map(tool => tool.function.name), [device.name])
 
   const { outcome, replies } = await f.receive('希洛，projectledger 是什么？', group)
-  assert.deepEqual(outcome, { handled: true, replied: true, reason: 'group_addressed', trustDomain: 'public' })
+  assert.deepEqual(outcome, { handled: true, replied: true, reason: 'group_addressed', trustDomain: 'public',
+    delivery: { state: 'sent', messageId: 'reply-1' } })
   assert.deepEqual(replies, ['收到。'])
   const request = f.requests[1]
   assert.ok(request)
@@ -383,9 +389,11 @@ test('approval commands require an Owner private message', async t => {
   await createPending(f.storage, id)
   const visitor = { trustDomain: 'public', agentId, scopeKind: 'private', scopeId: 'visitor' } satisfies UnifiedScopeKey
   const privateChat = await f.receive(`拒绝 ${id}`, { senderId: visitor.scopeId })
-  assert.deepEqual(privateChat.outcome, { handled: true, replied: true, reason: 'public_private_direct', trustDomain: 'public' })
+  assert.deepEqual(privateChat.outcome, { handled: true, replied: true, reason: 'public_private_direct', trustDomain: 'public',
+    delivery: { state: 'sent', messageId: 'reply-1' } })
   const groupChat = await f.receive(`批准 ${id}`, { ...group, mentionedBot: true })
-  assert.deepEqual(groupChat.outcome, { handled: true, replied: true, reason: 'group_addressed', trustDomain: 'public' })
+  assert.deepEqual(groupChat.outcome, { handled: true, replied: true, reason: 'group_addressed', trustDomain: 'public',
+    delivery: { state: 'sent', messageId: 'reply-2' } })
   assert.equal((await f.storage.commitments.get(id))?.status, 'awaiting_approval')
   assert.equal((await f.storage.working.getSession(visitor))?.lastSeq, 2)
   assert.equal(await f.storage.working.getSession(ownerScope), null)
@@ -415,9 +423,123 @@ test('a failed reply leaves the next turn on the same scope runnable', async t =
   const failure = new Error('QQ reply failed')
   const first = f.receive('请问会议已经开始了吗？', { ...group, async sendReply() { throw failure } })
   const second = f.receive('请问会议安排在哪里？', group)
-  await assert.rejects(first, failure)
+  assert.deepEqual((await first).outcome.delivery, { state: 'unknown' })
   assert.equal((await second).outcome.replied, true)
   assert.equal(f.requests.length, 2)
+})
+
+test('QQ reminder requests execute once across live routers, replays, and SQLite reopen', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'shiloh-qq-replay-'))
+  const filename = join(dir, 'unified.sqlite')
+  const accountId = '12345'
+  const calls: KernelModelRequest[] = []
+  const sent: string[] = []
+  function gate() {
+    let resolve!: () => void
+    const promise = new Promise<void>(complete => { resolve = complete })
+    return { promise, resolve }
+  }
+  const entered = gate()
+  const release = gate()
+  const stores: UnifiedStoragePort[] = []
+  t.after(async () => {
+    release.resolve()
+    for (const storage of stores) await storage.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  function open(holdFirstCall = false) {
+    const storage = createSqliteUnifiedStorage({ filename })
+    stores.push(storage)
+    const tools = createJarvisBuiltinTools({ storage, agentId, ownerUserId, now: () => timestamp })
+    const kernel = createAgentKernel({ storage, defaultModel: 'fixture', baseSystemPrompt: '', now: () => timestamp,
+      toolResolver: () => tools,
+      modelProvider: { async *streamCompletion(request) {
+        calls.push(request)
+        if (holdFirstCall && calls.length === 1) {
+          entered.resolve()
+          await release.promise
+        }
+        const toolReplies = request.messages.filter(message => message.role === 'tool').length
+        if (toolReplies < 2) yield { type: 'tool_call_delta', index: 0, id: `reminder-${toolReplies}`,
+          name: 'jarvis_reminder_create', argumentsDelta: '{"title":"交周报","delaySeconds":3600}' }
+        else yield { type: 'text_delta', delta: '提醒已经登记。' }
+      } },
+    })
+    return { storage, router: createQqAgentKernelRouter({ agentId, ownerUserId, kernel, storage, getSettings: () => defaults }) }
+  }
+  function input(platformMessageId: string): QqIncomingTurnInput {
+    return { accountId, conversationKind: 'private', conversationId: ownerUserId, binding: { agentId, personaId: 'default' },
+      senderId: ownerUserId, senderName: 'Owner', platformMessageId, occurredAt: timestamp, text: '一小时后提醒我交周报',
+      async sendReply(reply) { sent.push(reply); return { state: 'sent', messageId: `sent-${sent.length}` } } }
+  }
+
+  const first = open(true)
+  const concurrent = open()
+  const firstTurn = first.router.handleIncomingMessage(input('one'))
+  await entered.promise
+  const whileRunning = await concurrent.router.handleIncomingMessage(input('one'))
+  assert.equal(whileRunning.reason, 'duplicate_message')
+  assert.deepEqual(whileRunning.previousProcessing, { state: 'processing' })
+  release.resolve()
+  assert.equal((await firstTurn).replied, true)
+  assert.equal((await first.router.handleIncomingMessage(input('one'))).reason, 'duplicate_message')
+  assert.equal((await first.storage.commitments.list({ agentId })).length, 1)
+  await first.storage.close()
+  await concurrent.storage.close()
+
+  const restarted = open()
+  const afterRestart = await restarted.router.handleIncomingMessage(input('one'))
+  assert.equal(afterRestart.reason, 'duplicate_message')
+  assert.deepEqual(afterRestart.previousProcessing, { state: 'sent', messageId: 'sent-1' })
+  assert.equal(calls.length, 3)
+  assert.equal((await restarted.router.handleIncomingMessage(input('two'))).replied, true)
+  assert.equal(calls.length, 6)
+  assert.equal(sent.length, 2)
+  assert.equal((await restarted.storage.commitments.list({ agentId })).length, 2)
+})
+
+test('QQ delivery receipts govern history, later prompts, cooldown and replay', async t => {
+  let round = 0
+  const f = fixture(t, { settings: naturalSettings, async *streamCompletion() {
+    yield { type: 'text_delta', delta: `模型答复 ${++round}` }
+  } })
+  const failed = await f.receive('请问第一场会议几点？', { ...group, platformMessageId: 'input-1',
+    async sendReply() { return { state: 'failed', code: '1400' } } })
+  const unknown = await f.receive('请问第二场会议几点？', { ...group, platformMessageId: 'input-2',
+    async sendReply() { return { state: 'unknown' } } })
+  assert.equal(failed.outcome.replied, false)
+  assert.deepEqual(failed.outcome.delivery, { state: 'failed', code: '1400' })
+  assert.equal(unknown.outcome.replied, false)
+  assert.deepEqual(unknown.outcome.delivery, { state: 'unknown' })
+  assert.deepEqual((await f.receive('请问第二场会议几点？', { ...group, platformMessageId: 'input-2' })).outcome.previousProcessing,
+    { state: 'unknown' })
+  const sent = await f.receive('请问第三场会议几点？', { ...group, platformMessageId: 'input-3',
+    async sendReply() { return { state: 'sent', messageId: 'reply-1', deliveredText: '经出站规则处理后的答复' } } })
+  assert.equal(sent.outcome.replied, true)
+  assert.deepEqual(sent.outcome.delivery, { state: 'sent', messageId: 'reply-1' })
+  assert.equal((await f.receive('请问第四场会议几点？', { ...group, platformMessageId: 'input-4' })).outcome.reason, 'group_cooldown')
+  assert.equal(f.requests.length, 3)
+  assert.ok(f.requests.slice(1).every(request => !request.messages.some(message => message.role === 'assistant')))
+  assert.deepEqual((await f.storage.working.listRecentMessages(groupScope, { roles: ['assistant'] }))
+    .map(record => [record.text, record.platformMessageId, record.replyToMessageId]), [['经出站规则处理后的答复', 'reply-1', 'input-3']])
+})
+
+test('QQ groups isolate account and role history and cool down independently when sharing is explicit', async t => {
+  const settings = { ...naturalSettings, groupPolicies: [{ groupId: group.conversationId,
+    enabled: true, participationMode: 'lightweight_natural', shareHistoryAcrossAccounts: true } as const] }
+  const f = fixture(t, { settings })
+  const input = (accountId: string, role: string) => ({ ...group, accountId,
+    binding: { agentId: role, personaId: 'default' }, platformMessageId: 'equal-native-id' })
+  assert.equal((await f.receive('请问小组第一条怎么处理？', input('12345', 'role-one'))).outcome.replied, true)
+  assert.equal((await f.receive('请问小组第二条怎么处理？', input('23456', 'role-two'))).outcome.replied, true)
+  assert.ok(!f.requests[1]?.messages.some(message => message.content?.includes('小组第一条')))
+  assert.equal((await f.receive('请问小组第三条怎么处理？', input('34567', 'role-one'))).outcome.replied, true)
+  assert.ok(f.requests[2]?.messages.some(message => message.content?.includes('小组第一条')))
+  assert.ok(!f.requests[2]?.messages.some(message => message.content?.includes('小组第二条')))
+  const scope = { ...groupScope, agentId: 'role-one', scopeId: `qq:shared:${group.conversationId}` }
+  const records = await f.storage.working.listRecentMessages(scope)
+  assert.deepEqual(records.filter(record => record.role === 'user').map(record => record.platformMessageId),
+    ['qq:12345:equal-native-id', 'qq:34567:equal-native-id'])
 })
 
 test('the router leaves host commands unhandled and acknowledges the disabled channel', async t => {

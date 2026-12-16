@@ -127,8 +127,13 @@ export function createSqliteCommitmentStore(db: DatabaseSync): UnifiedCommitment
         const conditions = ["status = 'pending'", 'schedule_at <= ?']
         const params: SQLInputValue[] = [input.now]
         if (input.agentId !== undefined) {
-          conditions.push('agent_id = ?')
           params.push(input.agentId)
+          const extra = input.additionalOwnerReminderAgentIds ?? []
+          if (extra.length) {
+            conditions.push(`(agent_id = ? OR (agent_id IN (${extra.map(() => '?').join(', ')})
+              AND trust_domain = 'owner' AND kind IN ('reminder', 'recurring_task')))`)
+            params.push(...extra)
+          } else conditions.push('agent_id = ?')
         }
         if (input.id !== undefined) {
           conditions.push('id = ?')

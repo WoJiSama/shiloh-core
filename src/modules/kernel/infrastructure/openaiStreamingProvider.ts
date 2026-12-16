@@ -1,4 +1,5 @@
 import type { KernelMessageAttachment, KernelModelMessage, ModelStreamChunk, StreamingModelProvider } from '../../../contracts/agentKernel.js'
+import { inspectWebChatAttachment, WEB_CHAT_MAX_ATTACHMENTS } from '../../../contracts/jarvisWebAttachments.js'
 import { isEphemeralQqImageUrl } from '../domain/attachmentMetadata.js'
 import { createSseStreamParser, decodeOpenAiModelChunks } from '../domain/sseStreamParser.js'
 
@@ -23,8 +24,22 @@ function decodeFileExcerpt(base64: string): string | undefined {
 
 function toUserParts(content: string | null, attachments: readonly KernelMessageAttachment[]): string | UserPart[] {
   const parts: UserPart[] = [{ type: 'text', text: content?.trim() ? content : '请查看用户发送的附件。' }]
-  for (const attachment of attachments.slice(0, 8)) {
+  for (const attachment of attachments.slice(0, WEB_CHAT_MAX_ATTACHMENTS)) {
     const { kind, name, mime = '', base64, url } = attachment
+    if (attachment.webMetadata) {
+      const { status } = attachment.webMetadata
+      const filename = name || '附件'
+      if (status === 'image' && base64) {
+        parts.push({ type: 'text', text: `[图片附件：${filename}]` })
+        parts.push({ type: 'image_url', image_url: { url: `data:${mime};base64,${base64}` } })
+      } else {
+        const excerpt = status === 'full_text' || status === 'excerpt' ? inspectWebChatAttachment(attachment)?.excerpt : undefined
+        const label = status === 'excerpt' ? '（节选）' : excerpt === undefined
+          ? status === 'unreadable' ? '（无法读取内容）' : '（仅文件名和类型）' : ''
+        parts.push({ type: 'text', text: `[附件：${filename}${label}]${excerpt === undefined ? (mime ? ` (${mime})` : '') : `\n${excerpt}`}` })
+      }
+      continue
+    }
     const safeUrl = url && !isEphemeralQqImageUrl(url) ? url : undefined
     if (kind === 'image') {
       if (base64) {
@@ -154,6 +169,7 @@ export function createOpenAiStreamingProvider(options: {
       for (const [name, value] of Object.entries(options.headers ?? {})) headers.set(name, value)
       const payload = {
         model: request.model,
+        messages: request.messages.map(toWireMessage),
         tools: request.tools,
         temperature: request.temperature,
         max_tokens: request.maxTokens,
@@ -164,8 +180,7 @@ export function createOpenAiStreamingProvider(options: {
         ...(request.disableThinking === true ? { thinking: { type: 'disabled' } } : {}),
         ...(request.responseFormat === 'json_object' ? { response_format: { type: 'json_object' } } : {}),
       }
-      let messages = request.messages.map(toWireMessage)
-      const hasImages = messages.some(({ content }) => Array.isArray(content) && content.some(part => part.type === 'image_url'))
+      const hasImages = payload.messages.some(({ content }) => Array.isArray(content) && content.some(part => part.type === 'image_url'))
       let usedImageFallback = false
 
       async function post(body: string): Promise<Response> {
@@ -178,18 +193,21 @@ export function createOpenAiStreamingProvider(options: {
       let response: Response | undefined
       try {
         for (;;) {
-          response = await post(JSON.stringify({ ...payload, messages, ...modelControls }))
+          response = await post(JSON.stringify({ ...payload, ...modelControls }))
           assertCurrent()
           if (response.ok) break
 
           const retryControls = !usedImageFallback && Object.keys(modelControls).length > 0 &&
             (response.status === 400 || response.status === 422)
-          const mayRetryImages = !usedImageFallback && hasImages && response.status === 400
+          const mayRetryImages = !usedImageFallback && hasImages && (response.status === 400 ||
+            callOptions?.onAttachmentsUnavailable && (response.status === 415 || response.status === 422))
           const detail = retryControls && !mayRetryImages ? '' : await readErrorDetail(response.body)
           assertCurrent()
           if (mayRetryImages && imageRejection.test(detail)) {
             usedImageFallback = true
-            messages = messages.map(message => Array.isArray(message.content) ? {
+            await callOptions?.onAttachmentsUnavailable?.('images')
+            assertCurrent()
+            payload.messages = payload.messages.map(message => Array.isArray(message.content) ? {
               ...message,
               content: message.content.map(part => part.type === 'text' ? part.text : '[图片：模型接口无法读取原图]').join('\n'),
             } : message)

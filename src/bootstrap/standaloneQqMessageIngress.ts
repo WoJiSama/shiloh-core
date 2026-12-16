@@ -3,7 +3,7 @@ import type { ConversationAddress, PlatformUserRef } from '../contracts/agentBin
 import type { KernelMessageAttachment } from '../contracts/agentKernel.js'
 import type { MessageImage, PlatformConnectionAdapter, PlatformConversationEvent } from '../contracts/platformConnection.js'
 import type { IncomingMessage } from '../contracts/platformMessage.js'
-import { MAX_QQ_TURN_IMAGES, type QqIncomingTurnInput, type QqKernelRouterPort, type QqKernelSettings } from '../contracts/qqKernelChannel.js'
+import { MAX_QQ_TURN_IMAGES, type QqIncomingTurnInput, type QqKernelRouterPort, type QqKernelSettings, type QqReplyDeliveryReceipt } from '../contracts/qqKernelChannel.js'
 import { evaluateLegacyConversationBypass } from '../modules/conversation/domain/legacyPersonaRetirement.js'
 import { isEphemeralQqImageUrl } from '../modules/kernel/domain/attachmentMetadata.js'
 import { personMemoryCommand } from '../modules/memory/domain/personMemoryCommands.js'
@@ -32,13 +32,16 @@ interface QqMessageIngressOptions {
   readonly ownerId: string | undefined
   readonly router: Pick<QqKernelRouterPort, 'handleIncomingMessage'> | undefined
   readonly signal: AbortSignal
+  readonly binding?: QqIncomingTurnInput['binding']
+  readonly deferMessageWork?: (work: (signal: AbortSignal) => Promise<void>) => void
   accept(event: MessageEvent): Promise<void>
   isExclusiveDeterministicCommand(message: IncomingMessage): boolean
   allowsKernelIncoming(message: IncomingMessage): boolean
+  ensureKernelIncoming?(message: IncomingMessage): Promise<void>
   allowsImageSource?(request: IncomingMessage, source: IncomingMessage): Promise<boolean>
   handleGovernance(message: IncomingMessage, isOwner: boolean): Promise<boolean>
   allowsSecretText(text: string): boolean
-  sendReply(text: string): Promise<void>
+  sendReply(text: string, signal: AbortSignal): Promise<QqReplyDeliveryReceipt | void>
   mirrorOwnerMessage(): void
 }
 
@@ -124,6 +127,8 @@ export async function routeStandaloneQqMessage(event: MessageEvent, options: QqM
     return options.accept(event)
   }
   if (options.isExclusiveDeterministicCommand(message)) return options.accept(event)
+  const kernelRouter = router
+  const conversationKind = kind
 
   await options.accept(event)
   if (!options.allowsKernelIncoming(message)) return
@@ -135,35 +140,44 @@ export async function routeStandaloneQqMessage(event: MessageEvent, options: QqM
       attachments.push({ kind: part.kind, ...(name ? { name } : {}) })
     }
   }
-  const loadTurnImages = turnImageLoader(message, options)
   const replyToMessageId = quote?.messageId
   const quoteText = quote?.text?.trim()
   const quotedText = quoteText && options.allowsSecretText(quoteText) ? quoteText.slice(0, 500) : ''
   const replyAuthorId = quote?.author?.id && options.allowsSecretText(quote.author.id) ? quote.author.id : undefined
-  const outcome = await router.handleIncomingMessage({
-    conversationKind: kind,
-    conversationId: id,
-    connectionId: adapter.id,
-    accountId: adapter.account.id,
-    senderId: sender.id,
-    senderName: message.senderName ?? sender.id,
-    text: message.text,
-    ...(attachments.length ? { attachments } : {}),
-    ...(loadTurnImages ? { loadTurnImages } : {}),
-    mentionedBot: message.directedToAccount || message.mentions.some(user => user.id === adapter.account.id),
-    mentionedUserIds: message.mentions.map(user => user.id),
-    repliedToBot: quote?.author?.id === adapter.account.id,
-    ...(message.messageId ? { platformMessageId: message.messageId } : {}),
-    ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
-    ...(quotedText || replyAuthorId ? { quotedMessage: {
-      ...(replyToMessageId === undefined ? {} : { messageId: replyToMessageId }),
-      ...(replyAuthorId === undefined ? {} : { senderId: replyAuthorId }),
-      ...(quotedText && quote?.authorName && options.allowsSecretText(quote.authorName) ? { senderName: quote.authorName } : {}),
-      text: quotedText,
-    } } : {}),
-    occurredAt: message.occurredAt,
-    signal: options.signal,
-    sendReply: options.sendReply,
-  })
-  if (!outcome.handled && isOwner && kind === 'private') options.mirrorOwnerMessage()
+  async function run(peerSignal?: AbortSignal): Promise<void> {
+    const signal = peerSignal ? AbortSignal.any([options.signal, peerSignal]) : options.signal
+    if (signal.aborted || !options.allowsKernelIncoming(message)) return
+    const loadTurnImages = turnImageLoader(message, { ...options, signal })
+    const outcome = await kernelRouter.handleIncomingMessage({
+      conversationKind,
+      conversationId: id,
+      connectionId: adapter.id,
+      accountId: adapter.account.id,
+      ...(options.binding === undefined ? {} : { binding: options.binding }),
+      senderId: sender.id,
+      senderName: message.senderName ?? sender.id,
+      text: message.text,
+      ...(attachments.length ? { attachments } : {}),
+      ...(loadTurnImages ? { loadTurnImages } : {}),
+      mentionedBot: message.directedToAccount || message.mentions.some(user => user.id === adapter.account.id),
+      mentionedUserIds: message.mentions.map(user => user.id),
+      repliedToBot: quote?.author?.id === adapter.account.id,
+      ...(message.messageId ? { platformMessageId: message.messageId } : {}),
+      ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
+      ...(quotedText || replyAuthorId ? { quotedMessage: {
+        ...(replyToMessageId === undefined ? {} : { messageId: replyToMessageId }),
+        ...(replyAuthorId === undefined ? {} : { senderId: replyAuthorId }),
+        ...(quotedText && quote?.authorName && options.allowsSecretText(quote.authorName) ? { senderName: quote.authorName } : {}),
+        text: quotedText,
+      } } : {}),
+      occurredAt: message.occurredAt,
+      signal,
+      isCurrent: () => options.allowsKernelIncoming(message),
+      ...(options.ensureKernelIncoming ? { ensureCurrent: () => options.ensureKernelIncoming!(message) } : {}),
+      sendReply: text => options.sendReply(text, signal),
+    })
+    if (!outcome.handled && isOwner && kind === 'private') options.mirrorOwnerMessage()
+  }
+  if (options.deferMessageWork) options.deferMessageWork(run)
+  else await run()
 }

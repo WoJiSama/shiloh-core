@@ -373,7 +373,7 @@ test('standalone QQ runtime keeps all three ambient skip paths silent and leaves
   })
 
   const receive = (text: string) => runtime.qqRouter.handleIncomingMessage({
-    ...groupMessage, text, async sendReply(reply) { replies.push(reply) },
+    ...groupMessage, text, async sendReply(reply) { replies.push(reply); return { state: 'sent', messageId: `reply-${replies.length}` } },
   })
   for (const text of [preCheckDecline, toolDecline, markerDecline]) {
     assert.deepEqual(await receive(text), { handled: true, replied: false, reason: 'group_ambient_relevant', trustDomain: 'public' })

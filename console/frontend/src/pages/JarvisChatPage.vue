@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   computed,
+  inject,
   nextTick,
   onBeforeUnmount,
   onMounted,
@@ -35,6 +36,7 @@ import {
   MonitorSmartphone,
   PanelLeft,
   Paperclip,
+  Pencil,
   Plus,
   Send,
   ShieldAlert,
@@ -43,7 +45,17 @@ import {
   Terminal,
   X
 } from 'lucide-vue-next'
-import { RouterLink } from 'vue-router'
+import { RouterLink, routeLocationKey, routerKey } from 'vue-router'
+import { WEB_CHAT_TITLE_LIMIT, WEB_SESSION_ID_PATTERN } from '../../../../src/contracts/jarvisWeb'
+import {
+  inspectWebChatAttachment,
+  WEB_CHAT_MAX_ATTACHMENTS,
+  WEB_CHAT_MAX_FILE_BYTES,
+  WEB_CHAT_MAX_REQUEST_BYTES,
+  WEB_CHAT_MAX_TEXT_CHARS,
+  webChatAttachmentKind,
+  webChatRequestSize
+} from '../../../../src/contracts/jarvisWebAttachments'
 import JarvisVoiceBar from '../components/JarvisVoiceBar.vue'
 import { ApiError } from '../lib/api'
 import { clientId } from '../lib/clientId'
@@ -55,18 +67,31 @@ import {
   fetchJarvisMessages,
   fetchJarvisSessions,
   rejectJarvisAction,
+  renameJarvisSession,
   streamJarvisChat,
-  type ActionRiskTier,
+  streamJarvisMessages,
   type JarvisApprovalItem,
-  type JarvisApprovalReceipt,
   type JarvisChatAttachment,
+  type JarvisChatAttachmentDto,
   type JarvisChatMessageDto,
   type JarvisEvent,
-  type JarvisSseFrame,
-  type KernelTurnClassification,
-  type PendingApprovalSummary
+  type JarvisSessionSummary,
+  type JarvisSseFrame
 } from '../lib/jarvisApi'
-import { parseMarkdownBlocks, type MarkdownBlock } from '../lib/jarvisMarkdown'
+import {
+  defaultSession,
+  jarvisChatWorkspace,
+  mergeTimeline,
+  type ApprovalAction,
+  type ApprovalDecision,
+  type ApprovalPreview,
+  type AssistantMessage,
+  type AssistantTurn,
+  type DraftAttachment,
+  type SessionView,
+  type TimelineMessage
+} from '../lib/jarvisChatState'
+import { parseMarkdownBlocks } from '../lib/jarvisMarkdown'
 import {
   fetchJarvisPersonas,
   fetchJarvisSettings,
@@ -77,42 +102,11 @@ import {
   type VoiceSessionEvent
 } from '../lib/jarvisPhase5Api'
 
-type DrawerTab = 'approvals' | 'events'
-type ApprovalAction = 'approve' | 'reject'
-type ApprovalPreview = Omit<PendingApprovalSummary, 'argumentsJson'> & { argumentsJson?: string }
+type DrawerTab = 'approvals' | 'verification' | 'events'
 type ApprovalQueueItem = Pick<JarvisApprovalItem, 'id' | 'title' | 'status' | 'riskTier'> & {
   createdAt?: number
   summary?: string
 }
-type ToolStatus = 'running' | 'succeeded' | 'failed' | 'unknown'
-
-interface ToolCall {
-  id: string
-  name: string
-  riskTier?: ActionRiskTier
-  status: ToolStatus
-  output?: string
-}
-
-interface AssistantTurn {
-  reasoning: string
-  tools: ToolCall[]
-  approvals: ApprovalPreview[]
-  status: 'streaming' | 'finished' | 'stopped' | 'failed'
-  note: string
-}
-
-interface TimelineMessage {
-  id: string
-  role: JarvisChatMessageDto['role']
-  name: string
-  createdAt: number
-  blocks: MarkdownBlock[]
-  attachments?: string[]
-  turn?: AssistantTurn
-}
-
-type AssistantMessage = TimelineMessage & { turn: AssistantTurn }
 type EventListItem = Pick<
   JarvisEvent,
   'id' | 'category' | 'severity' | 'title' | 'summary' | 'source' | 'occurredAt'
@@ -129,26 +123,9 @@ interface VoiceTimeline {
   }
 }
 
-interface SessionView {
-  draft: string
-  files: File[]
-  history: TimelineMessage[]
-  live: TimelineMessage[]
-  loading: boolean
-  error: string
-  classification?: KernelTurnClassification
-}
-
-interface ApprovalDecision {
-  action: ApprovalAction
-  pending: boolean
-  receipt?: JarvisApprovalReceipt
-  error?: string
-}
-
-const defaultSession = 'default'
 const maxMessageLength = 32000
-const maxRequestBytes = 2 * 1024 * 1024
+const historyPageSize = 100
+const syncInterval = 5000
 const eventLimit = 50
 const prompts = ['检查服务器状态', '查看 NAS 磁盘', '查看待审批操作']
 const toolStatuses = {
@@ -183,7 +160,39 @@ const timeFormat = new Intl.DateTimeFormat('zh-CN', {
 })
 
 const toast = useMessage()
-const sessions = useOpsResource((signal) => fetchJarvisSessions({ signal }), 30000)
+const route = inject(routeLocationKey, undefined)
+const router = inject(routerKey, undefined)
+const {
+  activeSessionId,
+  sessionViews,
+  knownSessions,
+  decisions,
+  streamedApprovals,
+  select
+} = jarvisChatWorkspace()
+const search = ref('')
+const searchQuery = computed(() => search.value.trim() || undefined)
+const sessions = useOpsResource(
+  (signal) => fetchJarvisSessions({ signal, q: searchQuery.value }),
+  30000
+)
+const moreSessions = shallowRef<JarvisSessionSummary[]>([])
+const cursorOverride = ref<string | null>()
+const sessionCursor = computed(() =>
+  cursorOverride.value === undefined ? sessions.data.value?.nextCursor : cursorOverride.value
+)
+const loadingSessions = ref(false)
+const listError = ref('')
+let listRequest: AbortController | undefined
+const editingTitle = ref(false)
+const titleInput = ref('')
+const renaming = ref(false)
+const titleError = ref('')
+
+watch(sessions.data, (page) => {
+  if (page) for (const item of page.sessions) knownSessions.set(item.sessionId, item)
+})
+
 const approvals = useOpsResource((signal) => fetchJarvisApprovals(true, { signal }), 8000)
 const events = useOpsResource((signal) => fetchJarvisEvents(eventLimit, { signal }), 10000)
 const settings = useOpsResource((signal) => fetchJarvisSettings({ signal }))
@@ -214,21 +223,47 @@ watch(settings.data, (snapshot) => {
   }
 })
 
-const sessionViews = reactive(new Map([[defaultSession, createSessionView()]]))
-const activeSessionId = ref(defaultSession)
-const sessionTitle = computed(() =>
-  activeSessionId.value === defaultSession ? '默认会话' : activeSessionId.value
-)
+function sessionLabel(id: string) {
+  return knownSessions.get(id)?.title || sessionViews.get(id)?.title ||
+    (id === defaultSession ? '默认会话' : '新会话')
+}
+
+const sessionTitle = computed(() => sessionLabel(activeSessionId.value))
 const selectedPersonaId = computed(() => sessionPersonaId(activeSessionId.value))
 const session = computed(() => sessionViews.get(activeSessionId.value)!)
-const timeline = computed(() => [...session.value.history, ...session.value.live])
+const stream = computed(() => session.value.generation)
+const timeline = computed(() => mergeTimeline(session.value))
+const unreadDefaultReminders = computed(() =>
+  activeSessionId.value === defaultSession ? 0 : sessionViews.get(defaultSession)?.unreadReminders ?? 0
+)
+const activeGenerations = computed(() =>
+  Array.from(sessionViews, ([id, view]) => ({ id, view })).filter(
+    ({ id, view }) => id !== activeSessionId.value && view.generation
+  )
+)
 const sessionList = computed(() => {
-  const saved = new Map((sessions.data.value ?? []).map((item) => [item.sessionId, item]))
-  const ids = new Set([defaultSession, ...saved.keys(), ...sessionViews.keys()])
+  const ids = new Set(
+    [...moreSessions.value, ...(sessions.data.value?.sessions ?? [])].map((item) => item.sessionId)
+  )
+  if (!searchQuery.value) {
+    ids.add(defaultSession)
+    for (const id of sessionViews.keys()) ids.add(id)
+  } else {
+    const query = searchQuery.value.toLocaleLowerCase()
+    for (const id of sessionViews.keys()) {
+      if (!knownSessions.has(id) && sessionLabel(id).toLocaleLowerCase().includes(query)) ids.add(id)
+    }
+  }
   return Array.from(ids, (id) => ({
     id,
-    lastSeq: saved.get(id)?.lastSeq,
-    updatedAt: saved.get(id)?.updatedAt ?? sessionViews.get(id)?.live.at(-1)?.createdAt
+    title: sessionLabel(id),
+    preview: knownSessions.get(id)?.preview || undefined,
+    lastSeq: knownSessions.get(id)?.lastSeq,
+    generating: Boolean(sessionViews.get(id)?.generation),
+    updatedAt: Math.max(
+      knownSessions.get(id)?.updatedAt ?? 0,
+      sessionViews.get(id)?.live.at(-1)?.createdAt ?? 0
+    )
   })).sort((a, b) => {
     if (a.id === defaultSession) return -1
     if (b.id === defaultSession) return 1
@@ -238,9 +273,11 @@ const sessionList = computed(() => {
 const compactViewport = window.matchMedia('(max-width: 768px)')
 const sessionsExpanded = ref(!compactViewport.matches)
 const voiceOpen = ref(false)
-const historyControllers = new Map<string, AbortController>()
-const stream = shallowRef<{ sessionId: string; controller: AbortController }>()
-const composerError = ref('')
+const historyRequests = new Map<string, { queued: boolean }>()
+let messageRequests: AbortController | undefined
+let messageReconnect: ReturnType<typeof setTimeout> | undefined
+let eventsReconnect: ReturnType<typeof setTimeout> | undefined
+let syncTimer: ReturnType<typeof setInterval> | undefined
 const composer = ref<InstanceType<typeof NInput> | null>(null)
 const attachmentInput = ref<HTMLInputElement | null>(null)
 const timelineElement = ref<HTMLElement | null>(null)
@@ -257,8 +294,6 @@ let leaving = false
 
 const drawerOpen = ref(false)
 const drawerTab = ref<DrawerTab>('approvals')
-const decisions = reactive(new Map<string, ApprovalDecision>())
-const streamedApprovals = reactive(new Map<string, ApprovalPreview>())
 const allApprovals = computed(
   () => new Map((approvals.data.value ?? []).map((item) => [item.id, item]))
 )
@@ -280,11 +315,16 @@ const approvalQueue = computed(() => {
   return items
 })
 const pendingCount = computed(
-  () =>
-    approvalQueue.value.filter(
-      (item) => item.status === 'awaiting_approval' && !decisions.get(item.id)?.receipt
-    ).length
+  () => approvalQueue.value.filter((item) => effectiveApprovalStatus(item.id) === 'awaiting_approval').length
 )
+const unknownApprovals = computed(() => {
+  const known = new Map<string, ApprovalQueueItem>(approvalQueue.value.map((item) => [item.id, item]))
+  for (const item of allApprovals.value.values()) known.set(item.id, item)
+  return [...known.values()].filter((item) => effectiveApprovalStatus(item.id) === 'unknown')
+})
+const reviewApprovals = computed(() => approvalQueue.value.filter(
+  (item) => effectiveApprovalStatus(item.id) !== 'unknown'
+))
 
 const pageRequests = new AbortController()
 const liveEvents = shallowRef<EventListItem[]>([])
@@ -374,10 +414,6 @@ function toggleVoice() {
   voiceOpen.value = !voiceOpen.value
 }
 
-function createSessionView(): SessionView {
-  return { draft: '', files: [], history: [], live: [], loading: false, error: '' }
-}
-
 function formatTime(time?: number) {
   return time ? timeFormat.format(time) : '—'
 }
@@ -388,60 +424,259 @@ function isNearTimelineEnd() {
 }
 
 async function scrollToLatest(force = false) {
+  const id = activeSessionId.value
   if (force) followTimeline = true
   await nextTick()
   const element = timelineElement.value
-  if (element && followTimeline) element.scrollTop = element.scrollHeight
+  if (id === activeSessionId.value && element && followTimeline) {
+    element.scrollTop = element.scrollHeight
+  }
+}
+
+function onTimelineScroll() {
+  followTimeline = isNearTimelineEnd()
+  session.value.scrollTop = followTimeline ? undefined : timelineElement.value?.scrollTop
+  if (!followTimeline && (timelineElement.value?.scrollTop ?? Infinity) < 24) void loadOlder()
+}
+
+function addHistory(id: string, view: SessionView, messages: JarvisChatMessageDto[], revision = 0) {
+  const byId = new Map(view.history.map((entry) => [entry.id, entry]))
+  for (const fetched of messages) {
+    const replay = view.pendingHistoryUpdates.get(fetched.id)
+    const message = replay && replay.revision >= revision ? replay.message : fetched
+    const messageRevision = Math.max(replay?.revision ?? 0, revision)
+    view.pendingHistoryUpdates.delete(message.id)
+    const previous = byId.get(message.id)
+    if (previous && (previous.revision ?? 0) >= messageRevision) continue
+    byId.set(message.id, {
+      id: message.id,
+      seq: message.seq,
+      revision: messageRevision,
+      role: message.role,
+      name: message.role === 'user'
+        ? '你'
+        : message.senderName || (message.role === 'assistant' ? sessionPersonaName(id) : ''),
+      createdAt: message.createdAt,
+      blocks: parseMarkdownBlocks(message.text),
+      clientTurnId: message.clientTurnId,
+      attachments: message.attachments,
+      notification: message.notification
+    })
+  }
+  view.history = [...byId.values()].sort((a, b) => a.seq! - b.seq!)
 }
 
 async function loadHistory(id: string) {
-  const view = sessionViews.get(id)!
-  if (view.loading || view.live.length) return
-  const controller = new AbortController()
-  historyControllers.set(id, controller)
-  view.loading = true
-  view.error = ''
+  const view = sessionViews.get(id)
+  const { signal } = pageRequests
+  if (!view || signal.aborted) return
+  const pending = historyRequests.get(id)
+  if (pending) {
+    pending.queued = true
+    return
+  }
+  const request = { queued: false }
+  historyRequests.set(id, request)
+  const latestPage = !view.initialized
+  const epoch = view.historyEpoch
+  view.loading = latestPage
   try {
-    const messages = await fetchJarvisMessages(id, 100, { signal: controller.signal })
-    if (controller.signal.aborted) return
-    view.history = messages
-      .sort((a, b) => a.seq - b.seq)
-      .map((message) => ({
-        id: message.id,
-        role: message.role,
-        name:
-          message.role === 'user'
-            ? '你'
-            : message.senderName || (message.role === 'assistant' ? sessionPersonaName(id) : ''),
-        createdAt: message.createdAt,
-        blocks: parseMarkdownBlocks(message.text)
-      }))
-    if (id === activeSessionId.value) void scrollToLatest(true)
+    let afterSeq = latestPage ? undefined : view.latestSeq
+    do {
+      const page = await fetchJarvisMessages(id, historyPageSize, { signal, afterSeq })
+      if (signal.aborted || view.historyEpoch !== epoch) return
+      if (page.session) knownSessions.set(id, page.session)
+      if (id !== activeSessionId.value && view.initialized) {
+        view.unreadReminders += page.messages.filter(({ seq, notification }) =>
+          seq > view.latestSeq && notification?.kind === 'reminder'
+        ).length
+      }
+      if (page.messages.length) addHistory(id, view, page.messages, page.revision)
+      for (const message of page.messages) view.latestSeq = Math.max(view.latestSeq, message.seq)
+      if (!view.initialized) {
+        view.beforeSeq = page.nextBeforeSeq ?? null
+        view.revision = page.revision
+        view.initialized = true
+      }
+      const next = page.nextAfterSeq
+      afterSeq = typeof next === 'number' && next > (afterSeq ?? 0) ? next : undefined
+    } while (afterSeq !== undefined)
+    view.error = ''
+    if (id === activeSessionId.value) void scrollToLatest()
   } catch (error) {
-    if (!controller.signal.aborted) view.error = errorText(error)
+    if (!signal.aborted && view.historyEpoch === epoch) view.error = errorText(error)
   } finally {
-    view.loading = false
-    historyControllers.delete(id)
+    historyRequests.delete(id)
+    if (!signal.aborted) view.loading = false
+    if (request.queued && id === activeSessionId.value && !signal.aborted) void loadHistory(id)
   }
 }
 
-function selectSession(id: string, isNew = false) {
-  const changed = activeSessionId.value !== id
-  if (changed) finishVoiceTimeline(activeSessionId.value, true)
-  if (!sessionViews.has(id)) sessionViews.set(id, createSessionView())
-  activeSessionId.value = id
-  if (compactViewport.matches) sessionsExpanded.value = false
-  if (changed) {
-    composerError.value = ''
-    void scrollToLatest(true)
+async function loadOlder() {
+  const id = activeSessionId.value
+  const view = session.value
+  if (view.beforeSeq === null || view.loadingOlder) return
+  const { signal } = pageRequests
+  const epoch = view.historyEpoch
+  view.loadingOlder = true
+  try {
+    const page = await fetchJarvisMessages(id, historyPageSize, { signal, beforeSeq: view.beforeSeq })
+    if (signal.aborted || view.historyEpoch !== epoch) return
+    const element = id === activeSessionId.value ? timelineElement.value : undefined
+    const anchor = element?.querySelector('.timeline-message')
+    const previousTop = anchor?.getBoundingClientRect().top
+    addHistory(id, view, page.messages, page.revision)
+    view.beforeSeq = page.nextBeforeSeq ?? null
+    view.error = ''
+    await nextTick()
+    if (element && anchor && previousTop !== undefined && id === activeSessionId.value) {
+      element.scrollTop += anchor.getBoundingClientRect().top - previousTop
+      onTimelineScroll()
+    }
+  } catch (error) {
+    if (!signal.aborted && view.historyEpoch === epoch) view.error = errorText(error)
+  } finally {
+    if (!signal.aborted) view.loadingOlder = false
   }
-  if (!isNew && changed) void loadHistory(id)
+}
+
+async function loadMoreSessions() {
+  const cursor = sessionCursor.value
+  if (!cursor || loadingSessions.value) return
+  const controller = new AbortController()
+  listRequest = controller
+  loadingSessions.value = true
+  listError.value = ''
+  try {
+    const page = await fetchJarvisSessions({ signal: controller.signal, cursor, q: searchQuery.value })
+    if (controller.signal.aborted) return
+    for (const item of page.sessions) knownSessions.set(item.sessionId, item)
+    moreSessions.value = [...moreSessions.value, ...page.sessions]
+    cursorOverride.value = page.nextCursor ?? null
+  } catch (error) {
+    if (!controller.signal.aborted) listError.value = errorText(error)
+  } finally {
+    if (listRequest === controller) loadingSessions.value = false
+  }
+}
+
+watch(searchQuery, () => {
+  listRequest?.abort()
+  loadingSessions.value = false
+  listError.value = ''
+  cursorOverride.value = undefined
+  moreSessions.value = []
+  sessions.reset()
+})
+
+function changeActiveSession(id: string) {
+  const changed = activeSessionId.value !== id
+  if (!changed) return
+  finishVoiceTimeline(activeSessionId.value, true)
+  select(id)
+  session.value.unreadReminders = 0
+  editingTitle.value = false
+  titleError.value = ''
+  restoreTimeline(id)
+  subscribeToMessages(id)
+}
+
+function restoreTimeline(id: string) {
+  const top = sessionViews.get(id)?.scrollTop
+  followTimeline = top === undefined
+  if (top === undefined) void scrollToLatest()
+  else void nextTick(() => {
+    if (id === activeSessionId.value && timelineElement.value) timelineElement.value.scrollTop = top
+  })
+}
+
+function sessionFromRoute() {
+  const id = route?.query.session
+  return typeof id === 'string' && WEB_SESSION_ID_PATTERN.test(id) ? id : undefined
+}
+
+function selectSession(id: string) {
+  changeActiveSession(id)
+  if (compactViewport.matches) sessionsExpanded.value = false
+  if (router && route?.path === '/shiloh' && route.query.session !== id) {
+    void router.push({ query: { ...route.query, session: id } })
+  }
 }
 
 function newSession() {
-  selectSession('web-' + clientId(), true)
+  selectSession('web-' + clientId())
   void nextTick(() => composer.value?.focus())
 }
+
+async function saveTitle() {
+  const title = titleInput.value.trim()
+  const id = activeSessionId.value
+  if (!title || renaming.value) return
+  renaming.value = true
+  titleError.value = ''
+  try {
+    const result = await renameJarvisSession(id, title, { signal: pageRequests.signal })
+    if (leaving) return
+    knownSessions.set(id, result.session)
+    if (id === activeSessionId.value) editingTitle.value = false
+    void sessions.refresh()
+  } catch (error) {
+    if (!leaving && id === activeSessionId.value) titleError.value = errorText(error)
+  } finally {
+    renaming.value = false
+  }
+}
+
+function openTitleEditor() {
+  titleInput.value = sessionTitle.value
+  titleError.value = ''
+  editingTitle.value = true
+}
+
+async function subscribeToMessages(id: string) {
+  messageRequests?.abort()
+  clearTimeout(messageReconnect)
+  const controller = new AbortController()
+  messageRequests = controller
+  const { signal } = controller
+  await loadHistory(id)
+  if (signal.aborted) return
+  const view = sessionViews.get(id)!
+  void streamJarvisMessages(id, ({ lastSeq, revision, changedMessages, reset }) => {
+    if (reset) {
+      view.historyEpoch += 1
+      view.history = []
+      view.pendingHistoryUpdates.clear()
+      view.beforeSeq = null
+      view.latestSeq = 0
+      view.initialized = false
+    }
+    if (changedMessages?.length) {
+      const oldestSeq = view.history[0]?.seq ?? 0
+      const visible = []
+      for (const message of changedMessages) {
+        if (message.seq >= oldestSeq) {
+          visible.push(message)
+        } else if ((view.pendingHistoryUpdates.get(message.id)?.revision ?? 0) < (revision ?? 0)) {
+          view.pendingHistoryUpdates.set(message.id, { message, revision: revision ?? 0 })
+        }
+      }
+      addHistory(id, view, visible, revision)
+      void scrollToLatest()
+    }
+    if (revision !== undefined) view.revision = Math.max(reset ? 0 : view.revision ?? 0, revision)
+    if (!view.initialized || lastSeq > view.latestSeq) void loadHistory(id)
+  }, { signal, afterRevision: view.revision }).catch(() => {}).finally(() => {
+    if (!signal.aborted) messageReconnect = setTimeout(() => subscribeToMessages(id), syncInterval)
+  })
+}
+
+watch(() => sessionFromRoute(), (id) => {
+  if (route?.path === '/shiloh' && id) changeActiveSession(id)
+})
+watch(() => route?.query.panel, (panel) => {
+  if (panel === 'verification' || panel === 'approvals') openDrawer(panel)
+})
 
 function openDrawer(tab: DrawerTab) {
   drawerTab.value = tab
@@ -450,7 +685,7 @@ function openDrawer(tab: DrawerTab) {
 
 watch([drawerOpen, drawerTab], ([open, tab]) => {
   if (!open) return
-  if (tab === 'approvals') void approvals.refresh()
+  if (tab === 'approvals' || tab === 'verification') refreshLiveApprovals()
   if (tab === 'events') {
     unreadEvents.value = 0
     void events.refresh()
@@ -483,8 +718,11 @@ watch(approvals.loading, (loading) => {
 })
 
 function applyLiveEvent(frame: JarvisLiveStreamEvent) {
+  const reconnected = liveStreamDisconnected.value
+  liveStreamDisconnected.value = false
   if (frame.type === 'snapshot' && Array.isArray(frame.data.events)) {
     eventSnapshot.value = frame.data.events.filter(isEventListItem).slice(0, eventLimit)
+    if (reconnected) refreshLiveApprovals()
   }
   if (frame.type !== 'jarvis_event') return
   const event = frame.data.event ?? frame.data
@@ -497,32 +735,64 @@ function applyLiveEvent(frame: JarvisLiveStreamEvent) {
 async function connectLiveEvents() {
   const { signal } = pageRequests
   await streamJarvisLiveEvents({ onEvent: applyLiveEvent }, { signal }).catch(() => {})
-  if (!signal.aborted) liveStreamDisconnected.value = true
+  if (!signal.aborted) {
+    liveStreamDisconnected.value = true
+    eventsReconnect = setTimeout(connectLiveEvents, syncInterval)
+  }
 }
 
 function canReview(item: JarvisApprovalItem) {
-  return item.status === 'awaiting_approval' || item.status === 'unknown'
+  return item.status === 'awaiting_approval'
+}
+
+function approvalReceipt(id: string) {
+  const item = allApprovals.value.get(id)
+  return item && item.status !== 'awaiting_approval' ? undefined : decisions.get(id)?.receipt
+}
+
+function effectiveApprovalStatus(id: string) {
+  return approvalReceipt(id)?.status ?? allApprovals.value.get(id)?.status ?? 'awaiting_approval'
 }
 
 function canDecide(id: string, action: ApprovalAction) {
   const item = allApprovals.value.get(id)
   const decision = decisions.get(id)
+  if (
+    effectiveApprovalStatus(id) !== 'awaiting_approval' ||
+    decision?.pending ||
+    (decision?.conflict && decision.basedOn === item?.updatedAt)
+  ) return false
+  if (item?.allowedActions) return item.allowedActions.includes(action)
+  if (!item && !streamedApprovals.has(id)) return false
   if (action === 'approve' && !item?.payloadJson && !streamedApprovals.get(id)?.argumentsJson) {
     return false
   }
-  return !decision?.pending && !decision?.receipt && (!item || canReview(item))
+  return true
 }
 
 function approvalStatus(id: string) {
   const decision = decisions.get(id)
   if (decision?.pending) return decision.action === 'approve' ? '执行中' : '拒绝中'
-  const status = decision?.receipt?.status ?? allApprovals.value.get(id)?.status
-  return status ? approvalStatuses[status] : '待批准'
+  return approvalStatuses[effectiveApprovalStatus(id)]
 }
 
 function approvalOutput(id: string) {
   const item = allApprovals.value.get(id)
-  return decisions.get(id)?.receipt?.output ?? item?.resultJson ?? item?.failureReason
+  return approvalReceipt(id)?.output ?? item?.resultJson ?? item?.failureReason
+}
+
+function verificationGuide(id: string) {
+  const item = allApprovals.value.get(id)
+  try {
+    const payload = JSON.parse(item?.payloadJson ?? '{}')
+    const device = payload?.deviceId ?? payload?.targetDeviceId
+    if (typeof device === 'string' && device) {
+      return `请在目标设备（${device}）上核对操作记录和实际结果，确认前请勿重复执行。`
+    }
+  } catch {
+    // Some older approval records have no structured payload.
+  }
+  return '请到该操作的目标设备或服务查看执行记录，核对实际结果后再决定下一步。'
 }
 
 function approvalArguments(id: string) {
@@ -544,20 +814,22 @@ function approvalArguments(id: string) {
 
 async function decideApproval(id: string, action: ApprovalAction) {
   if (!canDecide(id, action)) return
-  const decision = reactive<ApprovalDecision>({ action, pending: true })
+  const decision = reactive<ApprovalDecision>({
+    action,
+    pending: true,
+    basedOn: allApprovals.value.get(id)?.updatedAt
+  })
   decisions.set(id, decision)
   try {
     decision.receipt = await (action === 'approve'
       ? approveJarvisAction(id)
       : rejectJarvisAction(id))
   } catch (error) {
-    decision.error =
-      error instanceof ApiError && error.status === 409
-        ? '当前状态无法审批，请查看最新回执'
-        : errorText(error)
+    decision.conflict = error instanceof ApiError && error.status === 409
+    decision.error = decision.conflict ? '当前状态无法审批，请查看最新回执' : errorText(error)
   } finally {
     decision.pending = false
-    void approvals.refresh()
+    refreshLiveApprovals()
     void events.refresh()
   }
 }
@@ -594,34 +866,123 @@ function choosePrompt(prompt: string) {
 
 function addFiles(event: Event) {
   const input = event.target as HTMLInputElement
-  session.value.files.push(...Array.from(input.files ?? []))
+  const view = session.value
+  view.files.push(...Array.from(input.files ?? [], (file) => ({ file })))
+  view.composerError = ''
+  prepareFiles(view)
   input.value = ''
 }
 
-function isImage(file: File) {
-  return file.type.startsWith('image/')
+function removeFile(index: number) {
+  const view = session.value
+  view.files.splice(index, 1)
+  view.composerError = ''
+  prepareFiles(view)
 }
 
-function encodeAttachment(file: File, signal: AbortSignal): Promise<JarvisChatAttachment> {
+function isImage(file: File) {
+  return webChatAttachmentKind(file.name, file.type) === 'image'
+}
+
+function encodeAttachment(file: File): Promise<JarvisChatAttachment> {
   return new Promise((resolve, reject) => {
-    signal.throwIfAborted()
     const reader = new FileReader()
-    const abort = () => reader.abort()
-    signal.addEventListener('abort', abort, { once: true })
-    reader.onloadend = () => signal.removeEventListener('abort', abort)
     reader.onerror = () => reject(reader.error ?? new Error('读取附件失败'))
-    reader.onabort = () => reject(signal.reason)
     reader.onload = () => {
       const dataUrl = String(reader.result)
       resolve({
-        kind: isImage(file) ? 'image' : 'file',
+        kind: webChatAttachmentKind(file.name, file.type),
         name: file.name,
-        mime: file.type || 'application/octet-stream',
+        ...(file.type ? { mime: file.type } : {}),
         base64: dataUrl.slice(dataUrl.indexOf(',') + 1)
       })
     }
     reader.readAsDataURL(file)
   })
+}
+
+function prepareFiles(view: SessionView) {
+  for (const item of view.files.slice(0, WEB_CHAT_MAX_ATTACHMENTS)) {
+    if (!item.reading && !item.metadata && !item.error) void prepareFile(item)
+  }
+}
+
+async function prepareFile(item: DraftAttachment) {
+  if (item.file.size > WEB_CHAT_MAX_FILE_BYTES) {
+    item.error = '文件超过 1.5 MiB，请移除或缩小后重新添加'
+    return
+  }
+  item.reading = true
+  try {
+    const input = await encodeAttachment(item.file)
+    const inspection = inspectWebChatAttachment(input)
+    if (!inspection) throw new Error('无法处理此附件，请移除或转换格式')
+    item.input = input
+    item.metadata = inspection.metadata
+  } catch (error) {
+    item.error = errorText(error)
+  } finally {
+    item.reading = false
+  }
+}
+
+function attachmentAccess(attachment: JarvisChatAttachmentDto) {
+  switch (attachment.status) {
+    case 'full_text': return '全文'
+    case 'excerpt': return `正文节选（最多 ${WEB_CHAT_MAX_TEXT_CHARS.toLocaleString('zh-CN')} 个字符）`
+    case 'metadata_only': return '仅文件信息（未读取正文）'
+    case 'image': return '图片（提交给模型读取）'
+    case 'unreadable': return '无法读取内容（仅文件信息）'
+  }
+}
+
+function draftAccess(item: DraftAttachment, index: number) {
+  if (index >= WEB_CHAT_MAX_ATTACHMENTS) return `超出 ${WEB_CHAT_MAX_ATTACHMENTS} 份上限，请移除多余文件`
+  return item.error || (item.metadata ? attachmentAccess(item.metadata) : '正在检查读取范围…')
+}
+
+function chatInput(view: SessionView, sessionId: string, clientTurnId: string) {
+  const attachments = view.files.flatMap((file) => file.input ? [file.input] : [])
+  return {
+    sessionId,
+    clientTurnId,
+    text: view.draft.trim() || '请查看附件',
+    ...(attachments.length ? { attachments } : {})
+  }
+}
+
+const attachmentProblem = computed(() => {
+  const view = session.value
+  if (view.files.length > WEB_CHAT_MAX_ATTACHMENTS) return `每条消息最多 ${WEB_CHAT_MAX_ATTACHMENTS} 份附件`
+  if (view.files.some((file) => file.error)) return '请先移除无法上传的附件'
+  if (view.files.some((file) => !file.input)) return '正在检查附件'
+  const input = chatInput(view, activeSessionId.value, '00000000-0000-4000-8000-000000000000')
+  if (webChatRequestSize(input) > WEB_CHAT_MAX_REQUEST_BYTES) {
+    return '消息与附件的完整请求超过 2 MiB，请缩短消息或移除部分附件'
+  }
+  return ''
+})
+
+function notificationTargets(channels: readonly string[]) {
+  const labels: Record<string, string> = {
+    qq: 'QQ',
+    qq_dm: 'QQ 私聊',
+    qq_owner: 'QQ 主人私聊',
+    desktop: '桌面伴侣',
+    device: '配对设备',
+    pwa: 'Web 推送',
+    web_push: 'Web 推送',
+    mobile_push: '移动推送',
+    apns: 'Apple 推送',
+    fcm: 'Firebase 推送',
+    bark: 'Bark',
+    ntfy: 'ntfy',
+    webhook: 'Webhook'
+  }
+  return channels.map((channel) => {
+    const [kind, ...target] = channel.split(':')
+    return target.length ? `${labels[kind] ?? kind}（${target.join(':')}）` : labels[kind] ?? kind
+  }).join('、')
 }
 
 function saveApproval(turn: AssistantTurn, approval: ApprovalPreview) {
@@ -645,11 +1006,17 @@ function createAssistantMessage(createdAt: number, name: string) {
   })
 }
 
-function createFrameHandler(view: SessionView, id: string, assistant: AssistantMessage) {
+function createFrameHandler(view: SessionView, id: string, assistant: AssistantMessage, user?: TimelineMessage) {
   const response = assistant.turn
   let reply = ''
   return (frame: JarvisSseFrame) => {
     switch (frame.type) {
+      case 'attachment_access':
+        if (user && Array.isArray(frame.attachments)) {
+          user.attachments = frame.attachments
+          user.attachmentAccessUpdated = true
+        }
+        break
       case 'turn_classified':
         view.classification = frame.classification
         break
@@ -690,7 +1057,7 @@ function createFrameHandler(view: SessionView, id: string, assistant: AssistantM
           toolName: frame.toolName,
           summary: frame.summary
         })
-        void approvals.refresh()
+        refreshLiveApprovals()
         break
       case 'error':
         response.note = frame.message
@@ -712,7 +1079,7 @@ function createFrameHandler(view: SessionView, id: string, assistant: AssistantM
         for (const approval of frame.result.pendingApprovals) saveApproval(response, approval)
         break
     }
-    if (id === activeSessionId.value) void scrollToLatest()
+    if (!leaving && id === activeSessionId.value) void scrollToLatest()
   }
 }
 
@@ -730,7 +1097,8 @@ function createVoiceMessages(
   id: string,
   transcript: string,
   createdAt: number,
-  personaName: string
+  personaName: string,
+  turnId?: string
 ) {
   const view = sessionViews.get(id)!
   const user = reactive<TimelineMessage>({
@@ -738,9 +1106,11 @@ function createVoiceMessages(
     role: 'user',
     name: '你',
     createdAt,
+    clientTurnId: turnId,
     blocks: parseMarkdownBlocks(transcript)
   })
   const assistant = createAssistantMessage(createdAt, personaName)
+  assistant.clientTurnId = turnId
   view.live.push(user, assistant)
   void scrollToLatest(true)
   return { user, assistant, applyFrame: createFrameHandler(view, id, assistant) }
@@ -764,12 +1134,14 @@ function applyVoiceEvent(id: string, event: VoiceSessionEvent) {
       id,
       current.transcript,
       event.at,
-      current.personaName
+      current.personaName,
+      event.type === 'kernel_event' ? event.turnId : event.result.turnId
     ))
     if (event.type === 'kernel_event') {
       messages.applyFrame(event.event)
     } else {
       messages.user.blocks = parseMarkdownBlocks(event.transcript)
+      messages.user.clientTurnId = messages.assistant.clientTurnId = event.result.turnId
       messages.applyFrame({ type: 'turn_complete', result: event.result })
     }
   }
@@ -789,72 +1161,75 @@ function finishVoiceTimeline(id: string, interrupted = false) {
   if (!leaving) {
     void sessions.refresh()
     refreshLiveApprovals()
+    void loadHistory(id)
   }
 }
 
 async function send() {
   const view = session.value
   const id = activeSessionId.value
-  const draft = view.draft.trim()
-  const files = [...view.files]
-  if (stream.value || savingPersona.value || view.loading || (!draft && !files.length)) return
-  const text = draft || '请查看附件'
-  if (files.reduce((bytes, file) => bytes + 4 * Math.ceil(file.size / 3), 0) > maxRequestBytes) {
-    composerError.value = '附件超出控制台上传限制'
-    return
-  }
+  if (view.generation || savingPersona.value || (!view.draft.trim() && !view.files.length)) return
+  if (attachmentProblem.value) return
 
+  const input = chatInput(view, id, clientId())
   const controller = new AbortController()
-  stream.value = { sessionId: id, controller }
-  composerError.value = ''
-  let turn: AssistantTurn | undefined
+  view.generation = controller
+  view.composerError = ''
+  let accepted = false
+  const time = Date.now()
+  const assistant = createAssistantMessage(time, sessionPersonaName(id))
+  assistant.clientTurnId = input.clientTurnId
+  const user = reactive<TimelineMessage>({
+    id: clientId(),
+    role: 'user',
+    name: '你',
+    createdAt: time,
+    clientTurnId: input.clientTurnId,
+    blocks: parseMarkdownBlocks(input.text),
+    attachments: view.files.flatMap((file) => file.metadata ? [file.metadata] : [])
+  })
   try {
-    const attachments = await Promise.all(
-      files.map((file) => encodeAttachment(file, controller.signal))
-    )
-    if (controller.signal.aborted) return
-    const time = Date.now()
-    const assistant = createAssistantMessage(time, sessionPersonaName(id))
-    turn = assistant.turn
-    view.live.push(
-      {
-        id: clientId(),
-        role: 'user',
-        name: '你',
-        createdAt: time,
-        blocks: parseMarkdownBlocks(text),
-        attachments: files.map((file) => file.name)
-      },
-      assistant
-    )
-    view.draft = ''
-    view.files = []
-    if (id === activeSessionId.value) void scrollToLatest(true)
-
     await streamJarvisChat(
-      { sessionId: id, text, ...(attachments.length ? { attachments } : {}) },
-      { onEvent: createFrameHandler(view, id, assistant) },
+      input,
+      {
+        onAccepted() {
+          if (controller.signal.aborted) return
+          accepted = true
+          view.live.push(user, assistant)
+          view.title ||= input.text.replace(/\s+/gu, ' ').slice(0, WEB_CHAT_TITLE_LIMIT)
+          view.draft = ''
+          view.files = []
+          if (!leaving && id === activeSessionId.value) void scrollToLatest(true)
+        },
+        onEvent: createFrameHandler(view, id, assistant, user)
+      },
       { signal: controller.signal }
     )
   } catch (error) {
     if (!controller.signal.aborted) {
-      if (turn) {
-        turn.status = 'failed'
-        turn.note =
-          error instanceof ApiError && error.status === 413
-            ? '消息和附件超出控制台上传限制'
-            : errorText(error)
-      } else if (id === activeSessionId.value) {
-        composerError.value = errorText(error)
+      if (accepted) {
+        assistant.turn.status = 'failed'
+        assistant.turn.note = errorText(error)
+      } else if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+        view.composerError = error.status === 413
+          ? '服务端拒收：消息与附件的完整请求超出限制。草稿和附件已保留。'
+          : `服务端拒收，草稿和附件已保留。${errorText(error)}`
+      } else {
+        view.composerError = '未收到接收确认。草稿和附件已保留，请先查看会话记录再重发。'
       }
     }
   } finally {
-    if (turn) finishAssistantTurn(turn, controller.signal.aborted, '对话流已断开，未收到完成回执')
-    stream.value = undefined
+    if (accepted) {
+      finishAssistantTurn(assistant.turn, controller.signal.aborted, '对话流已断开，未收到完成回执')
+    } else if (controller.signal.aborted) {
+      view.composerError = '已停止等待接收确认，草稿和附件已保留。'
+    }
+    view.generation = undefined
     if (!leaving) {
       void sessions.refresh()
-      void approvals.refresh()
+      refreshLiveApprovals()
       void events.refresh()
+      void loadHistory(id)
       if (id === activeSessionId.value) void scrollToLatest()
     }
   }
@@ -866,17 +1241,46 @@ function handleEnter(event: KeyboardEvent) {
   void send()
 }
 
+function syncVisible() {
+  if (document.hidden || leaving) return
+  void loadHistory(activeSessionId.value)
+  if (activeSessionId.value !== defaultSession) void loadHistory(defaultSession)
+}
+
 onMounted(() => {
   compactViewport.addEventListener('change', syncSessionSidebar)
-  void loadHistory(defaultSession)
+  const id = sessionFromRoute() ?? activeSessionId.value
+  select(id)
+  session.value.unreadReminders = 0
+  if (route?.path === '/shiloh' && route.query.session !== id) {
+    void router?.replace({ query: { ...route.query, session: id } })
+  }
+  if (route?.query.panel === 'verification' || route?.query.panel === 'approvals') {
+    openDrawer(route.query.panel)
+  }
+  restoreTimeline(id)
+  void subscribeToMessages(id)
+  if (id !== defaultSession) void loadHistory(defaultSession)
   void connectLiveEvents()
+  document.addEventListener('visibilitychange', syncVisible)
+  window.addEventListener('online', syncVisible)
+  syncTimer = setInterval(syncVisible, syncInterval)
 })
 onBeforeUnmount(() => {
   leaving = true
   compactViewport.removeEventListener('change', syncSessionSidebar)
+  document.removeEventListener('visibilitychange', syncVisible)
+  window.removeEventListener('online', syncVisible)
+  clearInterval(syncTimer)
+  clearTimeout(messageReconnect)
+  clearTimeout(eventsReconnect)
+  messageRequests?.abort()
+  listRequest?.abort()
   pageRequests.abort()
-  stream.value?.controller.abort()
-  for (const controller of historyControllers.values()) controller.abort()
+  for (const view of sessionViews.values()) {
+    view.loading = false
+    view.loadingOlder = false
+  }
 })
 </script>
 
@@ -898,6 +1302,16 @@ onBeforeUnmount(() => {
           <template #icon><PanelLeft :size="17" /></template>
         </NButton>
         <h1 class="session-title" :title="activeSessionId">{{ sessionTitle }}</h1>
+        <NButton
+          size="small"
+          circle
+          quaternary
+          aria-label="重命名会话"
+          :disabled="Boolean(stream) || renaming || !knownSessions.has(activeSessionId)"
+          @click="openTitleEditor"
+        >
+          <template #icon><Pencil :size="15" /></template>
+        </NButton>
         <NSelect
           class="session-persona"
           size="small"
@@ -930,6 +1344,15 @@ onBeforeUnmount(() => {
             L2 待审批
           </NButton>
         </NBadge>
+        <NBadge :value="unknownApprovals.length" :max="99" :offset="[-10, 0]" type="error" show-zero>
+          <NButton
+            size="small"
+            secondary
+            :aria-expanded="drawerOpen && drawerTab === 'verification'"
+            :aria-label="`待核实，${unknownApprovals.length} 项`"
+            @click="openDrawer('verification')"
+          >待核实</NButton>
+        </NBadge>
         <NBadge :value="unreadEvents" :max="99" :offset="[-10, 0]" type="info">
           <NButton
             size="small"
@@ -945,6 +1368,27 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
+    <div v-if="unreadDefaultReminders" class="reminder-banner" role="status">
+      <span>Web 默认会话收到 {{ unreadDefaultReminders }} 条新提醒</span>
+      <NButton size="small" text type="primary" @click="selectSession(defaultSession)">查看提醒</NButton>
+    </div>
+
+    <form v-if="editingTitle" class="rename-session" @submit.prevent="saveTitle">
+      <NInput
+        v-model:value="titleInput"
+        size="small"
+        autofocus
+        :maxlength="WEB_CHAT_TITLE_LIMIT"
+        :input-props="{ 'aria-label': '会话标题' }"
+        placeholder="输入会话标题"
+      />
+      <NButton size="small" type="primary" attr-type="submit" :loading="renaming" :disabled="!titleInput.trim()"
+        >保存标题</NButton
+      >
+      <NButton size="small" @click="editingTitle = false">取消</NButton>
+      <p v-if="titleError" class="danger-text" role="alert">{{ titleError }}</p>
+    </form>
+
     <div class="jarvis-workspace">
       <aside
         v-show="sessionsExpanded"
@@ -957,29 +1401,48 @@ onBeforeUnmount(() => {
             <template #icon><Plus :size="17" /></template>
             新会话
           </NButton>
+          <NInput
+            v-model:value="search"
+            size="small"
+            clearable
+            :maxlength="160"
+            :input-props="{ 'aria-label': '搜索会话' }"
+            placeholder="搜索会话"
+          />
           <NAlert v-if="sessions.error.value" type="warning" title="无法读取会话">
             {{ sessions.error.value }}
             <NButton text size="tiny" @click="sessions.refresh">重试</NButton>
           </NAlert>
-          <ul class="session-list">
+          <ul class="session-list" aria-label="匹配的会话">
             <li v-for="item in sessionList" :key="item.id">
               <button
                 type="button"
                 :class="{ selected: item.id === activeSessionId }"
+                :data-session-id="item.id"
                 :aria-current="item.id === activeSessionId ? 'true' : undefined"
                 @click="selectSession(item.id)"
               >
                 <MessageSquare :size="15" />
                 <span class="session-text">
-                  <strong :title="item.id">{{ item.id }}</strong>
+                  <strong :title="item.title">{{ item.title }}</strong>
+                  <small v-if="item.preview" class="session-preview" :title="item.preview">{{ item.preview }}</small>
                   <small v-if="item.lastSeq !== undefined || item.updatedAt">
-                    {{ item.lastSeq === undefined ? '' : '#' + item.lastSeq }}
                     {{ formatTime(item.updatedAt) }}
                   </small>
                   <small v-else>暂无记录</small>
+                  <small v-if="item.generating"> · 正在生成</small>
                 </span>
               </button>
             </li>
+            <li v-if="searchQuery && !sessionList.length && !sessions.loading.value" class="muted">
+              未找到匹配的会话
+            </li>
+            <li v-if="sessionCursor">
+              <NButton size="small" secondary block :loading="loadingSessions" @click="loadMoreSessions"
+                >加载更多会话</NButton
+              >
+            </li>
+            <li v-if="listError"><p class="danger-text" role="alert">{{ listError }}</p></li>
           </ul>
         </div>
       </aside>
@@ -988,8 +1451,16 @@ onBeforeUnmount(() => {
         <div
           ref="timelineElement"
           class="timeline"
-          @scroll.passive="followTimeline = isNearTimelineEnd()"
+          @scroll.passive="onTimelineScroll"
         >
+          <NButton
+            v-if="session.beforeSeq !== null"
+            class="older-messages"
+            size="small"
+            secondary
+            :loading="session.loadingOlder"
+            @click="loadOlder"
+          >加载更早消息</NButton>
           <div v-if="session.classification" class="turn-classification">
             <NTag v-if="session.classification.taskFirst" type="info" size="small">Task-First</NTag>
             <NTag v-if="session.classification.mode === 'owner_direct'" size="small"
@@ -1000,7 +1471,6 @@ onBeforeUnmount(() => {
           <NAlert v-if="session.error" type="warning" title="无法读取对话记录">
             {{ session.error }}
             <NButton
-              v-if="!session.live.length"
               text
               size="small"
               @click="loadHistory(activeSessionId)"
@@ -1026,6 +1496,26 @@ onBeforeUnmount(() => {
                 <strong>{{ entry.name }}</strong>
                 <time>{{ formatTime(entry.createdAt) }}</time>
               </header>
+              <div v-if="entry.notification" class="notification-receipt">
+                <NTag type="info" size="small">
+                  {{ entry.notification.kind === 'reminder' ? '日程提醒' : '主动通知' }}
+                </NTag>
+                <span>已记录到 Web {{ activeSessionId === defaultSession ? '默认会话' : '当前会话' }}</span>
+                <span v-if="entry.notification.deliveredChannels.length">
+                  已送达 {{ notificationTargets(entry.notification.deliveredChannels) }}
+                </span>
+                <span v-if="entry.notification.failedChannels.length">
+                  发送失败 {{ notificationTargets(entry.notification.failedChannels) }}
+                </span>
+                <span v-if="entry.notification.pendingChannels?.length">
+                  待核实 {{ notificationTargets(entry.notification.pendingChannels) }}
+                </span>
+                <span v-else-if="entry.notification.settled === false">外部渠道送达状态待核实</span>
+                <span v-else-if="entry.notification.deliveryKnown === false">外部渠道送达状态未记录</span>
+                <span v-else-if="!entry.notification.deliveredChannels.length && !entry.notification.failedChannels.length">
+                  未通过外部渠道发送
+                </span>
+              </div>
               <details v-if="entry.turn?.reasoning" class="reasoning">
                 <summary>思考过程</summary>
                 <p>{{ entry.turn.reasoning }}</p>
@@ -1078,9 +1568,9 @@ onBeforeUnmount(() => {
                   </component>
                 </template>
                 <div v-if="entry.attachments?.length" class="attachment-list">
-                  <NTag v-for="(name, index) in entry.attachments" :key="index" size="small">
+                  <NTag v-for="(attachment, index) in entry.attachments" :key="index" size="small">
                     <template #icon><Paperclip :size="13" /></template>
-                    {{ name }}
+                    {{ attachment.name || '未命名附件' }} · {{ attachmentAccess(attachment) }}
                   </NTag>
                 </div>
               </div>
@@ -1097,6 +1587,9 @@ onBeforeUnmount(() => {
                     toolStatuses[tool.status].label
                   }}</NTag>
                 </header>
+                <p v-if="tool.name === 'jarvis_reminder_create' && tool.status === 'succeeded'">
+                  到期后会记录到 Web 默认会话。外部渠道以届时实际送达回执为准。
+                </p>
                 <details v-if="tool.output">
                   <summary>执行输出</summary>
                   <pre>{{ tool.output }}</pre>
@@ -1133,7 +1626,10 @@ onBeforeUnmount(() => {
                 >
                   {{ decisions.get(approval.commitmentId)?.error }}
                 </p>
-                <div class="card-actions">
+                <p v-if="effectiveApprovalStatus(approval.commitmentId) === 'unknown'">
+                  {{ verificationGuide(approval.commitmentId) }}
+                </p>
+                <div v-else-if="effectiveApprovalStatus(approval.commitmentId) === 'awaiting_approval'" class="card-actions">
                   <NButton
                     size="small"
                     type="warning"
@@ -1189,6 +1685,15 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </Transition>
+          <div v-if="activeGenerations.length" class="background-turns" aria-label="正在生成的其他会话">
+            <NButton
+              v-for="{ id } in activeGenerations"
+              :key="id"
+              size="tiny"
+              text
+              @click="selectSession(id)"
+            >{{ sessionLabel(id) }} 正在生成 · 返回</NButton>
+          </div>
           <div v-if="!session.loading && !timeline.length" class="prompts">
             <NButton
               v-for="prompt in prompts"
@@ -1196,46 +1701,49 @@ onBeforeUnmount(() => {
               size="small"
               secondary
               round
-              :disabled="stream?.sessionId === activeSessionId"
+              :disabled="Boolean(stream)"
               @click="choosePrompt(prompt)"
               >{{ prompt }}</NButton
             >
           </div>
-          <div v-if="session.files.length" class="attachment-list">
-            <NTag v-for="(file, index) in session.files" :key="index" size="small">
-              <template #icon
-                ><Image v-if="isImage(file)" :size="14" /><File v-else :size="14"
-              /></template>
-              <span class="attachment-name" :title="file.name">{{ file.name }}</span>
+          <ul v-if="session.files.length" class="composer-attachments" aria-label="附件读取范围">
+            <li v-for="(item, index) in session.files" :key="index">
+              <component :is="isImage(item.file) ? Image : File" :size="14" aria-hidden="true" />
+              <span>{{ item.file.name }}</span>
+              <small :class="{ 'danger-text': item.error || index >= WEB_CHAT_MAX_ATTACHMENTS }">
+                {{ draftAccess(item, index) }}
+              </small>
               <button
                 type="button"
                 class="remove-attachment"
-                :aria-label="'移除 ' + file.name"
-                :disabled="stream?.sessionId === activeSessionId"
-                @click="session.files.splice(index, 1)"
+                :aria-label="'移除 ' + item.file.name"
+                :disabled="Boolean(stream)"
+                @click="removeFile(index)"
               >
                 <X :size="13" />
               </button>
-            </NTag>
-          </div>
+            </li>
+          </ul>
           <NInput
             ref="composer"
             v-model:value="session.draft"
             type="textarea"
             :maxlength="maxMessageLength"
             :autosize="{ minRows: 2, maxRows: 5 }"
-            :disabled="stream?.sessionId === activeSessionId"
+            :disabled="Boolean(stream)"
             :input-props="{ 'aria-label': '对话消息' }"
             :placeholder="session.files.length ? '可添加说明，也可直接发送附件' : '输入消息'"
             @keydown="handleEnter"
           />
-          <p v-if="composerError" class="danger-text" role="alert">{{ composerError }}</p>
+          <p v-if="session.composerError || attachmentProblem" class="danger-text" role="status">
+            {{ session.composerError || attachmentProblem }}
+          </p>
           <div class="composer-actions">
             <input ref="attachmentInput" type="file" multiple hidden @change="addFiles" />
             <NButton
               size="small"
               quaternary
-              :disabled="stream?.sessionId === activeSessionId"
+              :disabled="Boolean(stream)"
               @click="attachmentInput?.click()"
             >
               <template #icon><Paperclip :size="16" /></template>
@@ -1259,7 +1767,7 @@ onBeforeUnmount(() => {
               class="composer-send"
               secondary
               type="warning"
-              @click="stream.controller.abort()"
+              @click="stream?.abort()"
             >
               <template #icon><Square :size="14" /></template>
               停止生成
@@ -1271,8 +1779,8 @@ onBeforeUnmount(() => {
               attr-type="submit"
               type="primary"
               :disabled="
-                session.loading ||
                 savingPersona ||
+                Boolean(attachmentProblem) ||
                 !Boolean(session.draft.trim() || session.files.length)
               "
             >
@@ -1287,18 +1795,18 @@ onBeforeUnmount(() => {
     <NDrawer v-model:show="drawerOpen" placement="right" width="min(440px, 100vw)">
       <NDrawerContent title="实时态势与审批" closable>
         <NTabs v-model:value="drawerTab" type="line" animated>
-          <NTabPane name="approvals" tab="待审批">
+          <NTabPane name="approvals" :tab="`待审批 (${pendingCount})`">
             <div class="drawer-list">
               <NAlert v-if="approvals.error.value" type="warning">{{
                 approvals.error.value
               }}</NAlert>
               <NSpin
-                v-if="approvals.loading.value && !approvalQueue.length"
+                v-if="approvals.loading.value && !reviewApprovals.length"
                 class="timeline-state"
                 size="small"
               />
-              <NEmpty v-else-if="!approvalQueue.length" description="暂无待审批操作" />
-              <article v-for="item in approvalQueue" :key="item.id" class="approval-card">
+              <NEmpty v-else-if="!reviewApprovals.length" description="暂无待审批操作" />
+              <article v-for="item in reviewApprovals" :key="item.id" class="approval-card">
                 <header class="card-heading">
                   <strong>{{ item.title }}</strong>
                   <NTag :type="riskTiers[item.riskTier].type" size="small">{{
@@ -1319,7 +1827,7 @@ onBeforeUnmount(() => {
                 <p v-if="decisions.get(item.id)?.error" class="danger-text" role="alert">
                   {{ decisions.get(item.id)?.error }}
                 </p>
-                <div class="card-actions">
+                <div v-if="effectiveApprovalStatus(item.id) === 'awaiting_approval'" class="card-actions">
                   <NButton
                     size="small"
                     type="warning"
@@ -1342,6 +1850,33 @@ onBeforeUnmount(() => {
                     >拒绝</NButton
                   >
                 </div>
+              </article>
+            </div>
+          </NTabPane>
+
+          <NTabPane name="verification" :tab="`待核实 (${unknownApprovals.length})`">
+            <div class="drawer-list">
+              <NAlert v-if="approvals.error.value" type="warning">{{ approvals.error.value }}</NAlert>
+              <NSpin v-if="approvals.loading.value && !unknownApprovals.length" class="timeline-state" size="small" />
+              <NEmpty v-else-if="!unknownApprovals.length" description="暂无待核实事项" />
+              <article v-for="item in unknownApprovals" :key="item.id" class="approval-card">
+                <header class="card-heading">
+                  <strong>{{ item.title }}</strong>
+                  <NTag type="warning" size="small">结果未知</NTag>
+                </header>
+                <small v-if="allApprovals.get(item.id)?.updatedAt" class="muted">
+                  最近回执 {{ formatTime(allApprovals.get(item.id)?.updatedAt) }}
+                </small>
+                <details v-if="approvalArguments(item.id)">
+                  <summary>操作参数</summary>
+                  <pre>{{ approvalArguments(item.id) }}</pre>
+                </details>
+                <details v-if="approvalOutput(item.id)" open>
+                  <summary>执行回执</summary>
+                  <pre>{{ approvalOutput(item.id) }}</pre>
+                </details>
+                <p v-else class="muted">尚无可确认结果的执行回执</p>
+                <p>{{ verificationGuide(item.id) }}</p>
               </article>
             </div>
           </NTabPane>
@@ -1429,6 +1964,31 @@ onBeforeUnmount(() => {
 .session-persona {
   width: 206px;
   flex: none;
+}
+.rename-session {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-4);
+  border-bottom: 1px solid var(--c-border);
+}
+.rename-session > :deep(.n-input) {
+  flex: 1;
+  min-width: 80px;
+  max-width: 420px;
+}
+.rename-session > p {
+  flex-basis: 100%;
+  margin: 0;
+}
+.reminder-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-4);
+  border-bottom: 1px solid var(--c-border);
+  background: var(--c-soft);
 }
 .toolbar-link {
   display: flex;
@@ -1527,13 +2087,34 @@ onBeforeUnmount(() => {
   color: var(--c-muted);
   font-size: 11px;
 }
+.session-preview {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .timeline {
   flex: 1;
   min-height: 0;
   padding: var(--sp-4) clamp(var(--sp-3), 3vw, var(--sp-6));
   overflow-y: auto;
   overscroll-behavior: contain;
+  overflow-anchor: none;
   scrollbar-width: thin;
+}
+.older-messages {
+  display: flex;
+  margin: 0 auto var(--sp-3);
+}
+.notification-receipt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+  color: var(--c-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 .timeline-state {
   display: grid;
@@ -1733,12 +2314,32 @@ summary {
 .attachment-list > .n-tag {
   flex: none;
 }
-.attachment-name {
-  display: inline-block;
-  max-width: 18ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  vertical-align: middle;
+.composer-attachments {
+  display: grid;
+  gap: var(--sp-1);
+  max-height: 110px;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  scrollbar-width: thin;
+}
+.composer-attachments > li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, auto) auto;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--c-soft);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+.background-turns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  max-height: 64px;
+  overflow-y: auto;
 }
 .remove-attachment {
   display: inline-flex;
@@ -1777,6 +2378,10 @@ summary {
 }
 @media (max-width: 768px) {
   .jarvis-toolbar {
+    height: auto;
+    min-height: 52px;
+    flex-wrap: wrap;
+    padding-block: var(--sp-2);
     padding-inline: var(--sp-2);
   }
   .jarvis-toolbar,
@@ -1784,7 +2389,12 @@ summary {
     gap: var(--sp-2);
   }
   .toolbar-session {
+    flex-basis: 100%;
     gap: var(--sp-1);
+  }
+  .toolbar-actions {
+    max-width: 100%;
+    flex-wrap: wrap;
   }
   .session-persona {
     width: clamp(78px, 25vw, 172px);
@@ -1805,7 +2415,7 @@ summary {
   }
   .sessions-panel {
     flex: 0 1 auto;
-    max-height: min(220px, 34%);
+    max-height: min(280px, 44%);
     border-inline-end: 0;
     border-bottom: 1px solid var(--c-border);
   }

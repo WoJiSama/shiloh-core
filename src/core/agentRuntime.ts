@@ -1781,9 +1781,11 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   }
 
   function buildKernelToolContext(kernelCtx: KernelToolContext): AgentToolContext | undefined {
-    if (kernelCtx.platform !== 'qq' || !isPlatformIdentifier(kernelCtx.senderId)) return undefined
+    if (kernelCtx.platform !== 'qq') return undefined
+    const senderId = kernelCtx.senderId.replace(/^qq:/u, '')
+    if (!isPlatformIdentifier(senderId)) return undefined
     const kind = kernelCtx.scope.scopeKind === 'group' ? 'group' : 'private'
-    const id = kernelCtx.scope.scopeKind === 'owner' ? kernelCtx.senderId : kernelCtx.scope.scopeId
+    const id = kernelCtx.conversationId ?? (kernelCtx.scope.scopeKind === 'owner' ? senderId : kernelCtx.scope.scopeId)
     const candidates = kernelCtx.accountId === undefined ? adapters.values() :
       [adapterFor({ account: { platform: 'qq', namespace: 'global', id: kernelCtx.accountId }, kind, id })]
     let selected: { adapter: PlatformConnectionAdapter; binding: AgentBindingSnapshot } | undefined
@@ -1791,14 +1793,17 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       if (adapter?.account.platform !== 'qq' || !adapter.isReady() ||
           kernelCtx.connectionId !== undefined && adapter.id !== kernelCtx.connectionId) continue
       const binding = bindingFor({ account: adapter.account, kind, id })?.binding
-      if (binding) { selected = { adapter, binding }; break }
+      if (binding?.agentId === kernelCtx.scope.agentId) {
+        if (selected) return undefined
+        selected = { adapter, binding }
+      }
     }
     if (!selected) return undefined
 
     const { adapter } = selected
     const target = Object.freeze({ ...selected.binding.target, account: Object.freeze({ ...selected.binding.target.account }) })
     const binding = Object.freeze({ ...selected.binding, target }), token = agentBindingToken(binding)
-    const user = Object.freeze({ ...target.account, id: kernelCtx.senderId })
+    const user = Object.freeze({ ...target.account, id: senderId })
     const actor = Object.freeze({ kind: 'user' as const, user })
     const signal = AbortSignal.any([toolCancellation.signal, ...(kernelCtx.signal ? [kernelCtx.signal] : []), ...(options.signal ? [options.signal] : [])])
     const isCurrent = () => {
@@ -4283,8 +4288,14 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   function allowsKernelIncoming(message: IncomingMessage): boolean {
     const target = message.conversation, adapter = adapterFor(target)
     return isRunning() && !!adapter?.isReady() && hasValidInboundEvent({ kind: 'message', message }, adapter) &&
-      adapter.allowsReply?.(message) !== false && !isSenderBlocked(message.sender, target.account) &&
+      adapter.allowsReply?.(message) !== false && (target.kind !== 'group' || allowsConversationAI(target)) &&
+      !privacyBlocked(platformAccountKey(target.account)) && !isSenderBlocked(message.sender, target.account) &&
       !personMemoryCommand(message) && allowsIncoming(message) && options.allowsToolInput?.(message.text) !== false
+  }
+
+  async function ensureKernelIncoming(message: IncomingMessage): Promise<void> {
+    if (!allowsKernelIncoming(message) || (message.messageId && await inbox.isRecalled(message.conversation, message.messageId)) ||
+        !allowsKernelIncoming(message)) throw new DOMException('QQ 消息来源已失效', 'AbortError')
   }
 
   async function allowsKernelImageSource(request: IncomingMessage, source: IncomingMessage): Promise<boolean> {
@@ -5599,6 +5610,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     runtime,
     management,
     allowsKernelIncoming,
+    ensureKernelIncoming,
     allowsKernelImageSource,
     isExclusiveDeterministicCommand,
     buildKernelToolContext,

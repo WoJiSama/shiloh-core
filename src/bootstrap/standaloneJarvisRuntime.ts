@@ -99,6 +99,8 @@ export interface StandaloneJarvisPersonaCatalog {
   listPersonas(): readonly { readonly id: string; readonly name: string }[]
   resolvePersonaById(id: string): { readonly id: string; readonly persona: PersonaText; readonly systemContent?: string } | null | undefined
   resolveQqGroupPersona?(groupId: string): { readonly personaId?: string; readonly persona: PersonaText; readonly systemContent?: string } | undefined
+  resolveQqTurnPersona?(input: Pick<KernelTurnInput, 'accountId' | 'connectionId' | 'conversationId' | 'personaId' | 'scope'>):
+    { readonly persona: PersonaText; readonly systemContent?: string } | undefined
 }
 
 export interface StandaloneJarvisRuntimeOptions {
@@ -116,13 +118,17 @@ export interface StandaloneJarvisRuntimeOptions {
   /** Model and MCP requests have their own diagnostics. */
   readonly fetchDirect?: typeof fetch
   readonly env?: Readonly<Record<string, string | undefined>>
-  readonly sendQqOwnerText?: (text: string, signal?: AbortSignal) => Promise<boolean | void>
+  readonly sendQqOwnerText?: (text: string, signal?: AbortSignal, source?: { accountId: string; agentId: string }) =>
+    Promise<boolean | void | 'unknown' | 'unavailable'>
+  readonly qqAgentIds?: readonly string[]
+  readonly qqLegacyScopeOwner?: { readonly accountId: string; readonly agentId: string } | null
+  readonly allowQqGroupPersonaOverride?: boolean
   readonly webSearch?: (query: string, signal: AbortSignal) => Promise<string>
   readonly readWebPage?: (url: string, signal?: AbortSignal) => Promise<string>
   readonly allowsText?: (text: string) => boolean
   readonly diagnostics?: Pick<AgentDiagnostics, 'emit' | 'emitFailure' | 'withScope'>
   readonly resolveDiagnosticScope?: (platform: string, scope: UnifiedScopeKey,
-    source?: Pick<KernelTurnInput, 'accountId' | 'connectionId'>) => AgentDiagnosticScope | undefined
+    source?: Pick<KernelTurnInput, 'accountId' | 'connectionId' | 'conversationId'>) => AgentDiagnosticScope | undefined
   readonly extensionRegistry?: CapabilityExtensionRegistry
   readonly wsDevicePath?: string
   readonly nodeReleaseDir?: string
@@ -207,6 +213,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
 
   const unifiedDbPath = path.join(dbDir, 'jarvis-unified.sqlite')
   const storage = createSqliteUnifiedStorage({ filename: unifiedDbPath, now: now() })
+  if (options.qqLegacyScopeOwner !== undefined) storage.qq?.configureLegacyOwner(options.qqLegacyScopeOwner)
+  const otherQqAgents = new Set((options.qqAgentIds ?? []).filter(id => id !== options.agentId))
   const deviceStores = openSqliteDeviceStores({ filename: unifiedDbPath, now: now() })
   deviceStores.repairCorruptedOwnerUserId(options.ownerUserId)
   const deviceGateway = createDeviceNodeGateway({ registryStore: deviceStores.registry, now })
@@ -327,6 +335,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     agentId: options.agentId,
     ownerUserId: options.ownerUserId,
     ...(options.sendQqOwnerText ? { sendQqOwnerText: options.sendQqOwnerText } : {}),
+    isQqReminderAgent: id => otherQqAgents.has(id),
     getPushRouter: () => pushRouter,
     isQqMemorySyncEnabled: () => currentSettings.qqOwnerMemorySync,
     onOwnerEvent: broadcastOwnerEventBubble,
@@ -380,6 +389,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
           const apiUrl = backend.apiUrl?.trim()
           const model = backend.model?.trim() || request.model
           if (!apiUrl || !model) {
+            await callOptions?.onAttachmentsUnavailable?.('all')
             yield { type: 'text_delta', delta: '当前尚未配置可用的聊天模型接口（Chat API URL / Model），请先在控制台「模型与接口」中完成配置。' }
             yield { type: 'done', finishReason: 'stop' }
             return
@@ -462,6 +472,11 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     goalTracker,
     now,
   })
+  const qqRoleTools = new Map([...otherQqAgents].map(id => [id, createJarvisBuiltinTools({
+    storage, agentId: id, ownerUserId: options.ownerUserId, embeddingPort: embeddingAdapter,
+    timezoneOffsetHours: () => currentSettings.quietHours.timezoneOffsetHours,
+    ...(options.webSearch ? { webSearch: options.webSearch } : {}), now,
+  }).filter(tool => !tool.name.startsWith('jarvis_device_') && !tool.name.startsWith('shiloh_'))]))
 
   const personaPipeline = createPersonaExtensionPipeline({
     initialExtensions: [
@@ -514,7 +529,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       ? resolvePersonaName(deviceId) : resolvePersonaName(deviceId, sessionId)
   }
 
-  function resolveTurnPersonaPrompt(input: {
+  function resolveTurnPersonaPrompt(input: Pick<KernelTurnInput, 'accountId' | 'connectionId' | 'conversationId' | 'personaId'> & {
     readonly platform: string
     readonly scope: import('../contracts/unifiedStorage.js').UnifiedScopeKey
     readonly classification: import('../contracts/agentKernel.js').KernelTurnClassification
@@ -531,7 +546,12 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         ? input.scope.scopeId.slice('device:'.length)
         : undefined
 
-    if (deviceId) {
+    if (input.platform === 'qq' && input.personaId) {
+      const groupOverride = options.allowQqGroupPersonaOverride && input.scope.scopeKind === 'group' && input.conversationId &&
+        Object.hasOwn(bindings.groupPersonas, input.conversationId) ? bindings.groupPersonas[input.conversationId] : undefined
+      selected = (groupOverride ? catalog.resolvePersonaById(groupOverride) : undefined) ??
+        catalog.resolveQqTurnPersona?.(input) ?? catalog.resolvePersonaById(input.personaId)
+    } else if (deviceId) {
       selected = resolveDevicePersona(deviceId)
     } else if (input.scope.scopeKind === 'group') {
       const explicitId = bindings.groupPersonas[input.scope.scopeId]
@@ -615,7 +635,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       })
     },
     onTurnTrace(trace) {
-      if (trace.agentId === agentId) return turnTraceStore.record(trace)
+      if (trace.agentId === agentId || otherQqAgents.has(trace.agentId)) return turnTraceStore.record(trace)
     },
     ...(options.personaCatalog ? { resolveBaseSystemPrompt: resolveTurnPersonaPrompt } : {}),
     resolveAssistantSenderName: scope => scope.trustDomain === 'owner' && scope.scopeKind === 'owner' && scope.scopeId.startsWith('web:')
@@ -634,11 +654,13 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         }).tools
         : []
       const mcpTools = mcpBridge.resolveKernelTools(scope)
+      const tools = platform === 'qq' && scope.agentId !== agentId ? qqRoleTools.get(scope.agentId) ?? [] : builtinTools
       if (scope.trustDomain === 'owner') {
-        return [...builtinTools, ...deviceGateway.projectKernelTools({ ownerUserId: options.ownerUserId, now }), ...extTools, ...mcpTools]
+        const deviceTools = scope.agentId === agentId ? deviceGateway.projectKernelTools({ ownerUserId: options.ownerUserId, now }) : []
+        return [...tools, ...deviceTools, ...extTools, ...mcpTools]
       }
       return [
-        ...builtinTools.filter(tool => tool.readOnly === true && !tool.name.startsWith('jarvis_device_') && tool.name !== 'shiloh_list_goals'),
+        ...tools.filter(tool => tool.readOnly === true && !tool.name.startsWith('jarvis_device_') && tool.name !== 'shiloh_list_goals'),
         ...extTools.filter(tool => !tool.deviceTool),
         ...mcpTools,
       ]
@@ -719,6 +741,16 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     eventBus,
     getSettings: () => currentSettings.qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS,
     resumeAfterApproval: true,
+    onDelivery(input, receipt) {
+      if (!diagnostics) return
+      const scope: UnifiedScopeKey = { trustDomain: 'public', agentId: input.binding?.agentId ?? agentId,
+        scopeKind: input.conversationKind, scopeId: input.conversationId }
+      diagnostics.withScope(options.resolveDiagnosticScope?.('qq', scope, input) ?? { kind: 'host' }, 'kernel_qq_reply', () => {
+        diagnostics.emit({ stage: 'delivery', operation: 'kernel_qq_reply',
+          outcome: receipt.state === 'sent' ? 'succeeded' : receipt.state,
+          ...(receipt.state === 'failed' && receipt.code ? { code: receipt.code } : {}) })
+      })
+    },
     now,
   })
 
@@ -767,12 +799,15 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   })
 
   async function listWebSessions() {
-    const sessions = await storage.working.listSessions?.({ trustDomain: 'owner', agentId, scopeKind: 'owner', limit: 50 }) ?? []
-    return sessions.flatMap(({ scope, updatedAt }) => {
+    const sessions = await storage.working.listWebSessions?.({ agentId, limit: 50, now: now() }) ?? []
+    return sessions.flatMap(({ scope, updatedAt, metadataJson, firstUserText }) => {
       const id = scope.scopeId.slice(4)
       if (!scope.scopeId.startsWith('web:') || !WEB_SESSION_ID_PATTERN.test(id) || !safeId(id) ||
           !Number.isSafeInteger(updatedAt) || updatedAt < 0) return []
-      return [{ id, title: displayText(id === defaultSessionId ? '默认会话' : id, 160), updatedAt }]
+      let savedTitle: unknown
+      try { savedTitle = (JSON.parse(metadataJson) as { webTitle?: unknown } | null)?.webTitle } catch { /* Older session metadata may be unavailable. */ }
+      const title = (typeof savedTitle === 'string' && savedTitle.trim()) || firstUserText || (id === defaultSessionId ? '默认会话' : id)
+      return [{ id, title: displayText(title, 160), updatedAt }]
     })
   }
 
@@ -1028,6 +1063,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     eventBus,
     leaseOwner: `standalone-jarvis:${options.agentId}`,
     agentId: options.agentId,
+    additionalOwnerReminderAgentIds: [...otherQqAgents],
     pollIntervalMs: 15_000,
     now,
     dispatchCommitment: record => ownerBridge.dispatchScheduledCommitment(record),
@@ -1089,7 +1125,6 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       allowsText,
       sanitizeText: sanitizeFinalReplyText,
       now,
-      listSessionIds: async () => (await listWebSessions()).map(({ id }) => id),
       observeOwnerTurn: moodService.startTurn,
       onSessionUpdated: pushCompanionHistory,
     }),

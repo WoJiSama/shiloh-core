@@ -4,14 +4,21 @@
 import type { AgentKernel, KernelMessageAttachment, KernelStreamEvent } from './agentKernel.js'
 import type { DeviceNodeGateway, DevicePlatformKind } from './deviceGateway.js'
 import type { JarvisEventBus } from './eventBus.js'
+import type { JarvisChatAttachmentDto } from './jarvisWebAttachments.js'
 import type { ActionRiskTier, UnifiedCommitmentStatus, UnifiedStoragePort } from './unifiedStorage.js'
 
+export type { JarvisChatAttachmentDto } from './jarvisWebAttachments.js'
+
+/** Raw Web session IDs use the same 1–128 character format in chat, history and persona bindings. */
 export const WEB_SESSION_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u
+export const WEB_CHAT_TITLE_LIMIT = 80
 
 export interface JarvisSessionSummary {
   readonly sessionId: string
   readonly scopeKey: string
   readonly activeSummary: string
+  readonly title: string
+  readonly preview: string
   readonly lastSeq: number
   readonly updatedAt: number
   readonly createdAt: number
@@ -25,12 +32,26 @@ export interface JarvisChatMessageDto {
   readonly senderName: string
   readonly text: string
   readonly createdAt: number
+  readonly clientTurnId?: string
+  readonly attachments?: readonly JarvisChatAttachmentDto[]
+  readonly notification?: JarvisTimelineNotification
+}
+
+export interface JarvisTimelineNotification {
+  readonly kind: 'reminder' | 'event'
+  readonly status: 'recorded'
+  readonly deliveredChannels: readonly string[]
+  readonly failedChannels: readonly string[]
+  readonly pendingChannels?: readonly string[]
+  readonly deliveryKnown?: boolean
+  readonly settled?: boolean
 }
 
 export interface JarvisChatStreamRequest {
   readonly sessionId: string
   readonly text: string
   readonly attachments?: readonly KernelMessageAttachment[]
+  readonly clientTurnId?: string
 }
 
 export interface JarvisApprovalItem {
@@ -46,6 +67,7 @@ export interface JarvisApprovalItem {
   readonly updatedAt: number
   readonly failureReason: string | null
   readonly resultJson: string | null
+  readonly allowedActions: readonly ('approve' | 'reject')[]
 }
 
 export interface JarvisDeviceSummary {

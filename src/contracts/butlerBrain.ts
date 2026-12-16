@@ -81,6 +81,11 @@ export interface ButlerConsolidationRunResult {
   readonly skippedReason?: string
 }
 
+export interface JarvisMemoryConsolidationResponse {
+  readonly ok: true
+  readonly results: readonly ButlerConsolidationRunResult[]
+}
+
 export interface ButlerMemoryConsolidatorPort {
   consolidateScope(
     scope: UnifiedScopeKey,
@@ -151,6 +156,7 @@ export interface JarvisMemoryDto {
   readonly trustDomain: TrustDomain
   readonly scopeKind: UnifiedScopeKey['scopeKind']
   readonly scopeId: string
+  readonly sourceScopeKey?: string
   readonly kind: LongTermMemoryKind
   readonly subjectId: string | null
   readonly content: string
@@ -168,3 +174,5 @@ export interface JarvisMemoryDto {
   readonly expiresAt: number | null
   readonly version: number
 }
+
+export type JarvisMemoryScopeDto = Pick<JarvisMemoryDto, 'scopeKey' | 'trustDomain' | 'scopeKind' | 'scopeId' | 'portable'>

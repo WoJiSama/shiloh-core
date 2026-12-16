@@ -233,6 +233,14 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
     const conditions = ['memory.agent_id = ?', `memory.status IN (${distinctStatuses.map(() => '?').join(', ')})`]
     const bindings: SQLInputValue[] = [viewer.agentId, ...distinctStatuses]
     if (viewer.trustDomain === 'public') conditions.push("memory.trust_domain = 'public'")
+    if (filter.entryTrustDomain) {
+      conditions.push('memory.trust_domain = ?')
+      bindings.push(filter.entryTrustDomain)
+    }
+    if (filter.entryScopeKind) {
+      conditions.push('memory.scope_kind = ?')
+      bindings.push(filter.entryScopeKind)
+    }
     if (filter.exactScopeOnly || viewer.trustDomain === 'public') {
       const includePortable = !filter.exactScopeOnly && filter.includePortableCrossScope === true
       conditions.push(includePortable ? '(memory.scope_key = ? OR memory.portable = 1)' : 'memory.scope_key = ?')

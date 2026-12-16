@@ -428,7 +428,10 @@ test('Phase 8 console runs all seven HTTP operations against SQLite and injected
   assert.equal(listed.json.embeddingModel, embeddingModel)
   assert.equal(listed.json.memories[0].hasEmbedding, true)
   assert.equal(listed.json.memories[0].embeddingModel, embeddingModel)
+  assert.equal(listed.json.memories[0].sourceScopeKey, provenance.sourceScopeKey)
   assert.equal(JSON.stringify(listed.json).includes(provenance.excerpt), false)
+  const ownerOnly = await request('/memories?trustDomain=owner')
+  assert.deepEqual(ownerOnly.json.memories.map(({ id }: { id: string }) => id), [edited.id])
 
   const semantic = await request('/memories?q=vehicle+maintenance&kind=knowledge')
   assert.equal(semantic.status, 200)
@@ -462,7 +465,12 @@ test('Phase 8 console runs all seven HTTP operations against SQLite and injected
   assert.deepEqual(noEmbedding.json.memory.tags, ['car'])
   assert.equal(noEmbedding.json.memory.importance, 0)
 
-  assert.deepEqual(await request(`/memories/${edited.id}`, 'DELETE'), { status: 200, json: { ok: true, id: edited.id } })
+  assert.deepEqual(await request(`/memories/${edited.id}`, 'DELETE'), {
+    status: 200, json: { ok: true, id: edited.id, scope: {
+      scopeKey: edited.scopeKey, trustDomain: edited.scope.trustDomain, scopeKind: edited.scope.scopeKind,
+      scopeId: edited.scope.scopeId, portable: edited.portable,
+    } },
+  })
   assert.deepEqual(await request(`/memories/${edited.id}`, 'DELETE'), { status: 404, json: { error: 'not_found' } })
   assert.equal((await request(`/memories/${edited.id}`, 'PUT', { content: 'Restore' })).status, 404)
   const redacted = await storage.longTerm.getEntry(edited.id)

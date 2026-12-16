@@ -101,4 +101,5 @@ export interface JarvisOwnerBridgeDeliveryReport {
   readonly deliveredChannels: readonly string[]
   readonly failedChannels: readonly string[]
   readonly recordedInTimeline: boolean
+  readonly pendingChannels?: readonly string[]
 }

@@ -4,10 +4,13 @@ import type {
   ButlerBriefingKind,
   ButlerBriefingServicePort,
   ButlerMemoryConsolidatorPort,
+  JarvisMemoryConsolidationResponse,
   JarvisMemoryDto,
+  JarvisMemoryScopeDto,
   McpKernelBridgePort,
   UnifiedEmbeddingPort,
 } from '../contracts/butlerBrain.js'
+import { WEB_SESSION_ID_PATTERN } from '../contracts/jarvisWeb.js'
 import type { LongTermMemoryEntry, LongTermMemoryKind, UnifiedScopeKey, UnifiedStoragePort } from '../contracts/unifiedStorage.js'
 import { assertValidUnifiedScopeKey } from '../modules/storage/domain/unifiedStorageDomain.js'
 
@@ -26,7 +29,6 @@ const memoryKinds = [
   'person_fact', 'preference', 'relationship', 'episode', 'knowledge', 'self_note', 'cognition_node', 'semantic_chunk',
 ] as const satisfies readonly LongTermMemoryKind[]
 const briefingKinds = ['morning', 'evening', 'manual'] as const satisfies readonly ButlerBriefingKind[]
-const sessionIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u
 const serverNamePattern = /^[A-Za-z_][A-Za-z0-9_-]{0,39}$/u
 
 function invalidRequest(): never {
@@ -75,10 +77,15 @@ function readMemoryEdit(value: AgentConsoleJson) {
   return { content, tags: tags as readonly string[] | undefined, importance, kind }
 }
 
+function memoryScope(entry: LongTermMemoryEntry) {
+  const { scopeKey, scope: { trustDomain, scopeKind, scopeId }, portable } = entry
+  return { scopeKey, trustDomain, scopeKind, scopeId, portable } satisfies JarvisMemoryScopeDto
+}
+
 function toMemoryDto(entry: LongTermMemoryEntry) {
-  const { id, scopeKey, scope: { trustDomain, scopeKind, scopeId }, kind, subjectId, content, epistemic, portable,
+  const { id, provenance, kind, subjectId, content, epistemic,
     status, confidence, importance, tags, embedding, embeddingModel, createdAt, updatedAt, lastAccessedAt, expiresAt, version } = entry
-  return { id, scopeKey, trustDomain, scopeKind, scopeId, kind, subjectId, content, epistemic, portable, status, confidence,
+  return { id, ...memoryScope(entry), sourceScopeKey: provenance.sourceScopeKey, kind, subjectId, content, epistemic, status, confidence,
     importance, tags, hasEmbedding: Boolean(embedding?.length), embeddingModel, createdAt, updatedAt, lastAccessedAt, expiresAt,
     version } satisfies JarvisMemoryDto
 }
@@ -112,7 +119,6 @@ export function createStandalonePhase8ConsoleServices(ports: StandalonePhase8Con
       const q = query.q?.trim()
       const trustDomain = choice(query.trustDomain ?? 'owner', ['owner', 'public'])
       const scopeId = query.scopeId?.trim()
-      const publicWildcard = trustDomain === 'public' && !scopeId
       const selectedScope: UnifiedScopeKey = trustDomain === 'public' && scopeId
         ? { trustDomain, agentId, scopeKind: 'group', scopeId }
         : ownerScope(scopeId || 'web:default')
@@ -120,21 +126,23 @@ export function createStandalonePhase8ConsoleServices(ports: StandalonePhase8Con
       try { viewerScope = assertValidUnifiedScopeKey(selectedScope) } catch { return invalidRequest() }
       const kind = query.kind === undefined ? undefined : choice(query.kind, memoryKinds)
       const limit = pageLimit(query.limit)
-      const kinds = kind === undefined ? {} : { kinds: [kind] }
+      const filter = { viewerScope, now: now(), limit,
+        ...(kind === undefined ? {} : { kinds: [kind] }),
+        ...(scopeId ? { exactScopeOnly: true } : {}),
+        ...(query.trustDomain === undefined ? {} : { entryTrustDomain: trustDomain }),
+        ...(trustDomain === 'public' ? { entryScopeKind: 'group' as const } : {}),
+      }
       let entries: LongTermMemoryEntry[]
-      // Use the storage limits for the mixed-domain lookup, then limit the visible public results.
       if (q) {
         const embedded = await embed(q, context)
         context.ensureCurrent()
-        const hits = await storage.longTerm.hybridSearch({ viewerScope, ...kinds, now: now(), queryText: q,
-          limit: publicWildcard ? 100 : limit,
+        const hits = await storage.longTerm.hybridSearch({ ...filter, queryText: q,
           ...(embedded ? { queryEmbedding: embedded.vector, embeddingModel: embedded.model } : {}) })
         entries = hits.map(({ entry }) => entry)
       } else {
-        entries = await storage.longTerm.listEntries({ viewerScope, ...kinds, now: now(), limit: publicWildcard ? 500 : limit })
+        entries = await storage.longTerm.listEntries(filter)
       }
-      const visible = publicWildcard ? entries.filter(entry => entry.scope.trustDomain === 'public') : entries
-      const memories = visible.slice(0, limit).map(toMemoryDto)
+      const memories = entries.map(toMemoryDto)
       return { kind: 'json', value: { memories, total: memories.length, embeddingConfigured: Boolean(embeddingPort?.configured),
         embeddingModel: embeddingPort?.model ?? null } }
     },
@@ -163,25 +171,28 @@ export function createStandalonePhase8ConsoleServices(ports: StandalonePhase8Con
 
     async 'jarvis.memories.delete'({ params }, context) {
       const id = memoryId(params.id)
-      await mutateMemory(async () => {
+      const scope = await mutateMemory(async () => {
+        const existing = await editableMemory(id)
         context.ensureCurrent()
         const redacted = await storage.longTerm.redactEntry?.(id, { agentId, now: now() })
         if (!redacted) throw new AgentConsoleError('not_found')
+        return memoryScope(existing)
       })
-      return { kind: 'json', value: { ok: true, id } }
+      return { kind: 'json', value: { ok: true, id, scope } }
     },
 
     async 'jarvis.memories.consolidate'({ body }, context) {
       if (!consolidator) throw new AgentConsoleError('unavailable')
       const { sessionId, force: forceValue } = jsonObject(body ?? {}, ['sessionId', 'force'])
-      if (sessionId !== undefined && (typeof sessionId !== 'string' || !sessionIdPattern.test(sessionId))) return invalidRequest()
+      if (sessionId !== undefined && (typeof sessionId !== 'string' || !WEB_SESSION_ID_PATTERN.test(sessionId))) return invalidRequest()
       const force = optionalBoolean(forceValue, true)
       const runOptions = { now: now(), signal: context.signal }
       context.ensureCurrent()
       const results = sessionId === undefined
         ? await consolidator.consolidateIdleSessions(runOptions)
         : [await consolidator.consolidateScope(ownerScope(`web:${sessionId}`), { ...runOptions, force })]
-      return { kind: 'json', value: { ok: true, results: results.map(result => ({ ...result })) } }
+      const response = { ok: true, results: results.map(result => ({ ...result })) } satisfies JarvisMemoryConsolidationResponse
+      return { kind: 'json', value: response as unknown as AgentConsoleJson }
     },
 
     async 'jarvis.mcp.read'() {

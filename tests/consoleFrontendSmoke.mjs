@@ -364,10 +364,13 @@ try {
         if ((width === 1440 && theme === 'dark') || (width === 320 && theme === 'light')) await screenshot(`${label}-life-lines`)
       }
       if (route === '/pipeline') {
+        const pipelineTabs = '[role="tablist"][aria-label="消息与搬运"] [role="tab"]'
+        await click('策略与授权', pipelineTabs)
+        await page.waitForSelector('.n-tabs-tab[data-name="pipeline"]', { visible: true })
         if (width === 1440 && theme === 'dark') await screenshot('pipeline-config-desktop')
         for (const text of ['平台授权', '健康报告', '可靠管道']) { await click(text, '.n-tabs-tab'); await check(`${label}-${text}`) }
         if (width === 1440 && theme === 'dark') { await click('平台授权', '.n-tabs-tab'); await screenshot('pipeline-authorization-desktop'); await click('可靠管道', '.n-tabs-tab') }
-        await click('任务记录'); await page.waitForNetworkIdle({ idleTime: 100 }); await check(`${label}-任务记录`)
+        await click('任务记录', pipelineTabs); await page.waitForNetworkIdle({ idleTime: 100 }); await check(`${label}-任务记录`)
         assert.match(await page.$eval('.job-row', element => element.textContent), /长昵称示例机器人与桌游助手/)
         assert.match(await page.$eval('.job-row', element => element.textContent), /周末游戏交流/)
         await page.click('.job-row'); await page.waitForSelector('.detail-list .identity-label'); await delay(350)
@@ -464,7 +467,15 @@ try {
     }
     assert.equal((await response).status(), 200)
     await page.waitForNetworkIdle({ idleTime: 100 }); await delay(150)
-    assert.deepEqual(simulationRequests.filter(request => request.method === 'POST').at(-1), { method: 'POST', group: '100001', ...expected })
+    const request = simulationRequests.filter(entry => entry.method === 'POST').at(-1)
+    const expectedRequest = { method: 'POST', group: '100001', ...expected }
+    if (expected.operation === 'delete-memory') {
+      const requestId = request?.requestId
+      assert.equal(typeof requestId, 'string')
+      assert.match(requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u)
+      expectedRequest.requestId = requestId
+    }
+    assert.deepEqual(request, expectedRequest)
     featureChecks.push({ feature: expected.operation, group: '100001', ok: true })
   }
   await simulationAction('暂停自主行动', { action: 'character', operation: 'pause' })
@@ -528,15 +539,16 @@ try {
       await page.click('nav[aria-label="命令与骰子任务分区"] button:nth-child(2)')
       assert.equal(await page.$eval(input, element => element.value), policy.value, 'Dice draft disappeared on tab switch')
     }
+    const revision = schemaViews[policy.kind].revision
     const response = page.waitForResponse(res => res.url().endsWith('/api/config/' + policy.kind) && res.request().method() === 'PUT')
     await click('保存修改', '.save-bar button')
     assert.equal((await response).status(), 200)
     await page.waitForNetworkIdle({ idleTime: 100 })
-    const saved = policyRequests.at(-1)
-    assert.equal(saved.kind, policy.kind)
-    assert.equal(saved.changed, 1)
-    assert.deepEqual(saved.payload.values, { [policy.field]: Number(policy.value) })
-    assert.ok(saved.payload.revision)
+    assert.deepEqual(policyRequests.at(-1), {
+      kind: policy.kind,
+      changed: 1,
+      payload: { values: { [policy.field]: Number(policy.value) }, secrets: {}, revision }
+    })
     assert.match(await page.$eval('.schema-page .save-bar-status', element => element.textContent), /无未保存修改/)
     await check(`${policy.kind}-validated-save`)
   }

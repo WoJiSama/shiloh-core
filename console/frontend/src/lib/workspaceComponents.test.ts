@@ -175,7 +175,8 @@ it('shows live devices, L2 approvals, vector index status and the resolved perso
       '/api/jarvis/approvals': {
         approvals: [
           { id: 'a1', title: '确认跨设备任务', status: 'awaiting_approval', riskTier: 'L2_CONFIRM_REQUIRED' },
-          { id: 'a2', title: '已处理任务', status: 'executed', riskTier: 'L2_CONFIRM_REQUIRED' }
+          { id: 'a2', title: '已处理任务', status: 'executed', riskTier: 'L2_CONFIRM_REQUIRED' },
+          { id: 'a3', title: '需核实的任务', status: 'unknown', riskTier: 'L2_CONFIRM_REQUIRED' }
         ]
       },
       '/api/jarvis/settings': {
@@ -215,7 +216,13 @@ it('shows live devices, L2 approvals, vector index status and the resolved perso
   expect(overview.get('a.n-button').attributes('href')).toBe('/shiloh')
   expect(overview.findAll('.workspace-metric').map((card) => [
     card.attributes('href'), card.get('strong').text()
-  ])).toEqual([['/devices', '1'], ['/channels', '2'], ['/shiloh', '1'], ['/memory', '≥1']])
+  ])).toEqual([
+    ['/devices', '1'],
+    ['/channels', '2'],
+    ['/shiloh', '1'],
+    ['/shiloh?panel=verification', '1'],
+    ['/memory', '≥1']
+  ])
   expect(overview.get('.matrix-preview').text()).toContain('默认档案')
   expect(overview.get('.matrix-preview').text()).toContain('办公电脑')
   expect(overview.get('.matrix-preview').text()).toContain('工作档案')
@@ -238,7 +245,7 @@ it('keeps workspace data visible when Jarvis summary requests fail', async () =>
   const overview = page(WorkspaceOverview)
   await flushPromises()
   expect(overview.findAll('.workspace-metric strong').map((value) => value.text())).toEqual([
-    '—', '2', '—', '—'
+    '—', '2', '—', '—', '—'
   ])
   expect(overview.text()).toContain('暂时无法读取人设绑定')
   expect(overview.text()).toContain('暂时无法读取设备状态')

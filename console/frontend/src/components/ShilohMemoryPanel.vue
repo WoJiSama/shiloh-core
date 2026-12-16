@@ -20,9 +20,8 @@ import {
   updateJarvisMemory,
   type JarvisMemoryDto
 } from '../lib/jarvisPhase8Api'
+import { ApiError } from '../lib/api'
 import { errorText, useOpsResource } from '../lib/operations'
-
-const props = defineProps<{ sessionId?: string }>()
 
 const kindLabels: Record<JarvisMemoryDto['kind'], string> = {
   person_fact: '人物事实',
@@ -40,7 +39,9 @@ const filterKinds = [
   'relationship',
   'episode',
   'knowledge',
-  'self_note'
+  'self_note',
+  'cognition_node',
+  'semantic_chunk'
 ] as const
 const kindOptions = [
   { value: '', label: '全部' },
@@ -63,16 +64,20 @@ const toast = useMessage()
 const query = ref('')
 const kind = ref('')
 const trustDomain = ref<JarvisMemoryDto['trustDomain']>('owner')
+const groupScopeId = ref('')
 const editor = ref<MemoryEditor>()
 const confirmingId = ref<string>()
+const consolidation = ref<{ type: 'success' | 'info' | 'error'; text: string }>()
 const pending = ref<'save' | 'forget' | 'consolidate'>()
 const busy = computed(() => pending.value !== undefined)
 let submittedQuery = ''
+let submittedGroupScopeId = ''
 let leaving = false
 
 const { data, loading, error, reset } = useOpsResource((signal) =>
   fetchJarvisMemories(
-    { q: submittedQuery, kind: kind.value, trustDomain: trustDomain.value },
+    { q: submittedQuery, kind: kind.value, trustDomain: trustDomain.value,
+      scopeId: trustDomain.value === 'public' ? submittedGroupScopeId : undefined },
     { signal }
   )
 )
@@ -85,6 +90,7 @@ const retrievalLabel = computed(() => {
 function search() {
   if (busy.value) return
   submittedQuery = query.value.trim()
+  submittedGroupScopeId = groupScopeId.value.trim()
   editor.value = undefined
   confirmingId.value = undefined
   reset()
@@ -110,6 +116,35 @@ function confirmForget(id: string) {
   confirmingId.value = id
 }
 
+function scopeLabel(scopeKind: JarvisMemoryDto['scopeKind'], scopeId: string): string {
+  if (scopeId === 'web:default') return 'Web 默认会话'
+  if (scopeId.startsWith('web:')) return `Web 会话 ${scopeId.slice(4)}`
+  if (scopeKind === 'group') return `群聊 ${scopeId}`
+  if (scopeKind === 'private') return `私聊 ${scopeId}`
+  if (scopeKind === 'device') return `设备 ${scopeId}`
+  return scopeId
+}
+
+function sourceLabel(item: JarvisMemoryDto): string {
+  const stored = scopeLabel(item.scopeKind, item.scopeId)
+  if (!item.sourceScopeKey || item.sourceScopeKey === item.scopeKey) return stored
+  const [, , kind, id] = item.sourceScopeKey.split(':')
+  const kinds = ['group', 'private', 'device', 'owner', 'channel'] as const
+  const scopeKind = kinds.find(candidate => candidate === kind)
+  if (!scopeKind || !id) return '来源范围未记录'
+  try {
+    return scopeLabel(scopeKind, decodeURIComponent(id))
+  } catch {
+    return '来源范围未记录'
+  }
+}
+
+function effectLabel(item: Pick<JarvisMemoryDto, 'trustDomain' | 'scopeKind' | 'scopeId' | 'portable'>): string {
+  if (item.trustDomain === 'owner') return '主人对话'
+  const scope = scopeLabel(item.scopeKind, item.scopeId)
+  return item.portable ? `${scope}、主人对话及允许跨群召回的公开会话` : `${scope}及主人对话`
+}
+
 async function saveEdit(item: JarvisMemoryDto) {
   const form = editor.value
   if (busy.value || form?.id !== item.id || !form.content.trim() || form.importance === null) return
@@ -122,14 +157,14 @@ async function saveEdit(item: JarvisMemoryDto) {
             .split(/[,，]/u)
             .map((tag) => tag.trim())
             .filter(Boolean)
-    await updateJarvisMemory(form.id, {
+    const { memory } = await updateJarvisMemory(form.id, {
       content: form.content,
       tags,
       importance: form.importance
     })
     if (leaving) return
     editor.value = undefined
-    toast.success('记忆已更新')
+    toast.success(`记忆已更新。${effectLabel(memory)}后续召回时将使用新内容。`)
     reset()
   } catch (cause) {
     if (!leaving) toast.error(errorText(cause))
@@ -138,14 +173,14 @@ async function saveEdit(item: JarvisMemoryDto) {
   }
 }
 
-async function forget(id: string) {
-  if (busy.value || confirmingId.value !== id) return
+async function forget(item: JarvisMemoryDto) {
+  if (busy.value || confirmingId.value !== item.id) return
   pending.value = 'forget'
   try {
-    await deleteJarvisMemory(id)
+    const { scope } = await deleteJarvisMemory(item.id)
     if (leaving) return
     confirmingId.value = undefined
-    toast.success('记忆已遗忘')
+    toast.success(`记忆已遗忘。${effectLabel(scope ?? item)}后续召回时将跳过此条记忆。`)
     reset()
   } catch (cause) {
     if (!leaving) toast.error(errorText(cause))
@@ -155,20 +190,30 @@ async function forget(id: string) {
 }
 
 async function consolidate() {
-  if (busy.value || editor.value || confirmingId.value) return
+  if (trustDomain.value !== 'owner' || busy.value || editor.value || confirmingId.value) return
   pending.value = 'consolidate'
+  consolidation.value = undefined
   try {
-    const { result } = await consolidateJarvisMemories({
-      sessionId: props.sessionId || 'default',
-      force: true
-    })
+    const { results } = await consolidateJarvisMemories({ sessionId: 'default', force: true })
     if (leaving) return
-    const summary = `已处理 ${result.processedMessages} 条消息，提取 ${result.extractedMemories} 条记忆`
-    if (result.skippedReason) toast.warning(`${summary}（${result.skippedReason}）`)
-    else toast.success(summary)
+    const result = results[0]
+    if (!result) {
+      consolidation.value = { type: 'info', text: 'Web 默认会话暂无可整理的消息。' }
+    } else if (result.skippedReason) {
+      const reason = result.skippedReason === 'no_session' ? '暂无会话消息' : '暂无需要更新的消息'
+      consolidation.value = { type: 'info', text: `Web 默认会话${reason}，本次处理 0 条消息。` }
+    } else {
+      const summary = result.summaryUpdated ? '摘要已更新' : '摘要维持现状'
+      consolidation.value = { type: 'success',
+        text: `Web 默认会话已处理 ${result.processedMessages} 条消息，提取 ${result.extractedMemories} 条记忆，${summary}。` }
+    }
     reset()
   } catch (cause) {
-    if (!leaving) toast.error(errorText(cause))
+    if (!leaving) {
+      const detail = cause instanceof ApiError && cause.status === 503
+        ? '记忆整理服务当前不可用。' : '请稍后重试。'
+      consolidation.value = { type: 'error', text: `Web 默认会话整理失败。${detail}` }
+    }
   } finally {
     pending.value = undefined
   }
@@ -207,6 +252,16 @@ async function consolidate() {
           aria-label="记忆类型"
         />
       </div>
+      <form v-if="trustDomain === 'public'" class="memory-search" @submit.prevent="search">
+        <NInput
+          v-model:value="groupScopeId"
+          placeholder="全部公开群聊"
+          :input-props="{ 'aria-label': '群聊范围标识', maxlength: 160 }"
+          :disabled="busy"
+          clearable
+        />
+        <NButton attr-type="submit" :disabled="busy">按群聊范围筛选</NButton>
+      </form>
     </div>
 
     <div class="memory-toolbar">
@@ -219,15 +274,20 @@ async function consolidate() {
         {{ retrievalLabel }}
       </NTag>
       <NButton
+        v-if="trustDomain === 'owner'"
         size="small"
         secondary
         :loading="pending === 'consolidate'"
         :disabled="busy || Boolean(editor || confirmingId)"
         @click="consolidate"
       >
-        立即整理记忆
+        整理 Web 默认会话
       </NButton>
+      <small v-else class="muted">记忆整理适用于 Web 默认会话。</small>
     </div>
+    <NAlert v-if="consolidation && trustDomain === 'owner'" :type="consolidation.type" role="status">
+      {{ consolidation.text }}
+    </NAlert>
 
     <NSpin v-if="loading" class="memory-state" size="small" aria-label="正在读取长期记忆" />
     <NAlert v-else-if="error" type="error">{{ error }}</NAlert>
@@ -244,6 +304,10 @@ async function consolidate() {
           <small class="muted">重要度 {{ Math.round(item.importance * 100) }}%</small>
           <small class="muted">更新于 {{ timeFormat.format(item.updatedAt) }}</small>
         </header>
+        <dl class="memory-scope muted">
+          <div><dt>来源</dt><dd>{{ sourceLabel(item) }}</dd></div>
+          <div><dt>生效范围</dt><dd>{{ effectLabel(item) }}</dd></div>
+        </dl>
 
         <form v-if="editor?.id === item.id" class="memory-editor" @submit.prevent="saveEdit(item)">
           <NFormItem label="记忆内容" :show-feedback="false">
@@ -293,12 +357,13 @@ async function consolidate() {
           </div>
           <div class="memory-actions">
             <template v-if="confirmingId === item.id">
+              <small>遗忘后，{{ effectLabel(item) }}将停止召回这条长期记忆。历史消息仍可查阅。</small>
               <NButton
                 size="small"
                 type="error"
                 :loading="pending === 'forget'"
                 :disabled="busy"
-                @click="forget(item.id)"
+                @click="forget(item)"
                 >确认遗忘</NButton
               >
               <NButton size="small" secondary :disabled="busy" @click="confirmingId = undefined"
@@ -378,6 +443,19 @@ async function consolidate() {
 .memory-text {
   margin: 0;
   white-space: pre-wrap;
+}
+.memory-scope {
+  display: grid;
+  gap: var(--sp-1);
+  margin: 0;
+  font-size: 0.8rem;
+}
+.memory-scope div {
+  display: grid;
+  grid-template-columns: 5em minmax(0, 1fr);
+}
+.memory-scope dd {
+  margin: 0;
 }
 .memory-tags .n-tag,
 .retrieval-status {

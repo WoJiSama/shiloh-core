@@ -339,6 +339,10 @@ const admissionHighWater = { count: 256, bytes: 8 * 1024 * 1024 }
 const admissionLowWater = { count: 128, bytes: 4 * 1024 * 1024 }
 const admissionLimit = { count: 1024, bytes: 32 * 1024 * 1024 }
 const controlAdmissionLimit = { count: 128, bytes: 2 * 1024 * 1024 }
+const concurrentMessageWork = 8
+
+type DeferOneBotMessageWork = (run: (signal: AbortSignal) => Promise<void>) => void
+type OneBotInboundHandler = (event: PlatformConversationEvent, deferMessageWork?: DeferOneBotMessageWork) => Promise<void>
 
 interface OneBotConnectionOptions extends OneBotEndpoint {
   readonly monitorOwnMutes?: boolean
@@ -362,7 +366,8 @@ interface OneBotConnectionOptions extends OneBotEndpoint {
 }
 
 interface OwnerAlertGuard { readonly signal: AbortSignal; isCurrent(): boolean }
-type OneBotAdapter = PlatformConnectionAdapter & {
+type OneBotAdapter = Omit<PlatformConnectionAdapter, 'start'> & {
+  start(accept: OneBotInboundHandler): Promise<void>
   sendOwnerAlert?(text: string, guard: OwnerAlertGuard): Promise<DeliveryReceipt>
   beginOwnerAlertDrain?(): (() => void) | undefined
 }
@@ -390,9 +395,15 @@ function createOneBotSession(options: OneBotConnectionOptions) {
   let verified = false
   let botName = connection.account.id
   const conversationNames = createQqConversationNames(connection.account, options.conversationNameTargets ?? [])
-  let accept: ((event: PlatformConversationEvent) => Promise<void>) | undefined
+  let accept: OneBotInboundHandler | undefined
+  let inboundLifetime = new AbortController()
   const makeLane = () => ({ tail: Promise.resolve(), count: 0, bytes: 0 })
   let messages = makeLane(), controls = makeLane()
+  type MessageWork = { readonly run: () => Promise<void>; readonly done: () => void }
+  type ConversationWork = { readonly key: string; readonly pending: MessageWork[] }
+  const conversationWork = new Map<string, ConversationWork>()
+  const readyConversations: ConversationWork[] = []
+  let runningConversations = 0
   let underPressure = false, pausedSocket: WebSocket | undefined, resumeTimer: ReturnType<typeof setTimeout> | undefined
   const pending = new Map<string, PendingRequest>()
   const ownMutes = new Map<string, { at: number; until: number }>()
@@ -433,6 +444,40 @@ function createOneBotSession(options: OneBotConnectionOptions) {
 
   function reportAdmissionError(event: Parameters<OneBotConnectionOptions['onEventError']>[0]) {
     try { options.onEventError(event) } catch { /* Observers do not affect admission. */ }
+  }
+
+  function reportAdmissionFailure(error: unknown): void {
+    reportAdmissionError({ code: 'onebot_admission_unconfirmed', outcome: 'unknown',
+      details: { step: 'enqueue', result: 'confirmation_pending' }, error })
+  }
+
+  function startConversationWork(): void {
+    while (runningConversations < concurrentMessageWork) {
+      const lane = readyConversations.shift()
+      if (!lane) return
+      const work = lane.pending.shift()!
+      runningConversations++
+      void Promise.resolve().then(work.run).catch(reportAdmissionFailure).finally(() => {
+        work.done()
+        runningConversations--
+        if (conversationWork.get(lane.key) === lane) {
+          if (lane.pending.length) readyConversations.push(lane)
+          else conversationWork.delete(lane.key)
+        }
+        startConversationWork()
+      })
+    }
+  }
+
+  function enqueueConversationWork(key: string, work: MessageWork): void {
+    const lane = conversationWork.get(key)
+    if (lane) lane.pending.push(work)
+    else {
+      const entry = { key, pending: [work] }
+      conversationWork.set(key, entry)
+      readyConversations.push(entry)
+    }
+    startConversationWork()
   }
 
   function qqActionGuard(input: AgentQzoneGuard, extraKeys: string[] = []): AgentQzoneGuard | undefined {
@@ -628,7 +673,10 @@ function createOneBotSession(options: OneBotConnectionOptions) {
       socket = client
       let authenticated = false
       let alive = true
+      const peerLifetime = new AbortController()
+      const peerSignal = AbortSignal.any([peerLifetime.signal, inboundLifetime.signal])
       const detach = () => {
+        peerLifetime.abort()
         if (socket !== client) return
         if (pausedSocket === client) resumeAdmissions()
         socket = undefined
@@ -696,6 +744,12 @@ function createOneBotSession(options: OneBotConnectionOptions) {
         const packetPort = redPacketPort
         const wallet = payload.post_type === 'message' && payload.message_type === 'group' &&
           Array.isArray(payload.message) && payload.message.some(value => record(value).type === 'wallet')
+        const done = () => {
+          lane.count--
+          lane.bytes -= bytes
+          updateAdmissionPressure()
+        }
+        let deferred = false
         lane.tail = lane.tail.then(async () => {
           if (accept !== handle || lane !== (control ? controls : messages)) return
           if (wallet && packetPort && event.kind === 'message') {
@@ -708,12 +762,19 @@ function createOneBotSession(options: OneBotConnectionOptions) {
             if (packet && current()) await handle({ kind: 'red-packet', target: packet.target, packet })
             return
           }
-          await handle(event)
-        }).catch(error => reportAdmissionError({ code: 'onebot_admission_unconfirmed', outcome: 'unknown',
-          details: { step: 'enqueue', result: 'confirmation_pending' }, error })).finally(() => {
-          lane.count--
-          lane.bytes -= bytes
-          updateAdmissionPressure()
+          let run: MessageWork['run'] | undefined
+          await handle(event, control || event.kind !== 'message' ? undefined : work => {
+            if (run) throw new Error('OneBot message work already deferred')
+            run = async () => {
+              if (accept === handle && socket === client && !peerSignal.aborted) await work(peerSignal)
+            }
+          })
+          if (run && accept === handle && lane === messages && event.kind === 'message') {
+            deferred = true
+            enqueueConversationWork(conversationAddressKey(event.message.conversation), { run, done })
+          }
+        }).catch(reportAdmissionFailure).finally(() => {
+          if (!deferred) done()
         })
       })
       const authenticate = () => {
@@ -808,10 +869,14 @@ function createOneBotSession(options: OneBotConnectionOptions) {
 
   function stop(): void {
     stopped = true
+    inboundLifetime.abort()
     reverseGeneration++
     accept = undefined
     verified = false
     resumeAdmissions()
+    readyConversations.length = 0
+    for (const lane of conversationWork.values()) for (const work of lane.pending) work.done()
+    conversationWork.clear()
     messages = makeLane(); controls = makeLane(); underPressure = false
     redPacketPort?.close()
     redPacketPort = undefined
@@ -1191,10 +1256,11 @@ function createOneBotSession(options: OneBotConnectionOptions) {
     const url = data.url ?? data.file_url ?? data.download_url
     return typeof url === 'string' ? url : undefined
   }
-  async function start(handler?: (event: PlatformConversationEvent) => Promise<void>): Promise<void> {
+  async function start(handler?: OneBotInboundHandler): Promise<void> {
     if (ownerDrainSocket) throw new Error('OneBot 告警队列正在退出')
     if (!stopped) return
     stopped = false
+    inboundLifetime = new AbortController()
     accept = handler
     if (options.startOffline && !reverse) {
       let timer: ReturnType<typeof setTimeout> | undefined

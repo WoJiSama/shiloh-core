@@ -112,11 +112,12 @@ test('Legacy persona bindings load with an empty Web session map', async t => {
   })
 })
 
-test('Web session persona bindings reject invalid session IDs and oversized maps', async t => {
-  const store = createFileJarvisSettingsStore({ filePath: await settingsPath(t), now })
+test('Web session persona bindings round-trip valid IDs and reject invalid IDs and oversized maps', async t => {
+  const filePath = await settingsPath(t)
+  const store = createFileJarvisSettingsStore({ filePath, now })
   const invalidMaps: Record<string, string>[] = [
     { 'web:workbench': 'ruanxi' },
-    { ['x'.repeat(65)]: 'ruanxi' },
+    { ['x'.repeat(129)]: 'ruanxi' },
     Object.fromEntries(Array.from({ length: 129 }, (_, i) => [`session-${i}`, 'ruanxi'])),
   ]
   for (const sessionPersonas of invalidMaps) {
@@ -126,6 +127,12 @@ test('Web session persona bindings reject invalid session IDs and oversized maps
     }
     await assert.rejects(store.save(settings, { expectedVersion: 0 }), invalidField('personaBindings.sessionPersonas'))
   }
+  const sessionPersonas = { legacy: 'pgtw2wf', ['x'.repeat(65)]: 'ruanxi', ['x'.repeat(128)]: 'ruanxi' }
+  const settings = { ...DEFAULT_JARVIS_SETTINGS, personaBindings: { ...phase8Defaults.personaBindings, sessionPersonas } }
+  const saved = await store.save(settings, { expectedVersion: 0 })
+  assert.equal(saved.ok, true)
+  const reopened = createFileJarvisSettingsStore({ filePath, now })
+  assert.deepEqual((await reopened.load()).personaBindings?.sessionPersonas, sessionPersonas)
 })
 
 test('Phase 8 settings round-trip across HTTP, SSE and stdio with version checks', async t => {

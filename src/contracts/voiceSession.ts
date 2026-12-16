@@ -78,7 +78,7 @@ export type VoiceSessionEvent =
   | { readonly type: 'asr_partial'; readonly text: string; readonly at: number }
   | { readonly type: 'asr_final'; readonly text: string; readonly at: number }
   | { readonly type: 'barge_in'; readonly reason: string; readonly interruptedTurnId?: string; readonly at: number }
-  | { readonly type: 'kernel_event'; readonly event: KernelStreamEvent; readonly at: number }
+  | { readonly type: 'kernel_event'; readonly event: KernelStreamEvent; readonly turnId?: string; readonly at: number }
   | { readonly type: 'tts_audio_chunk'; readonly chunk: TtsAudioChunk; readonly at: number }
   | { readonly type: 'tts_done'; readonly totalChunks: number; readonly at: number }
   | { readonly type: 'turn_complete'; readonly transcript: string; readonly result: KernelTurnResult; readonly at: number }

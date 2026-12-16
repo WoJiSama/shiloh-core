@@ -202,6 +202,7 @@ async function fixture(t: TestContext, options: {
       },
     },
   })
+  if (!options.twoAccounts) sqlite.qq?.configureLegacyOwner({ accountId: adapters[0]!.account.id, agentId: groupScope.agentId })
   const router = createQqAgentKernelRouter({ agentId: groupScope.agentId, ownerUserId: ownerId, kernel, storage: sqlite, getSettings: () => settings })
   const target = targets[0]!
 
@@ -222,7 +223,7 @@ async function fixture(t: TestContext, options: {
       isExclusiveDeterministicCommand: host.isExclusiveDeterministicCommand, allowsKernelIncoming: host.allowsKernelIncoming,
       async handleGovernance() { governanceChecks.push(messageId); return false },
       allowsSecretText: () => true,
-      async sendReply(text) { replies.push(text) },
+      async sendReply(text) { replies.push(text); return { state: 'sent', messageId: `reply-${replies.length}` } },
       mirrorOwnerMessage() { mirrored.push(messageId) },
       router: { async handleIncomingMessage(input) {
         assert.equal(await inbox.canReply(conversation, messageId), true, 'source is admitted before the QQ router runs')

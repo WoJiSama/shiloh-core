@@ -233,6 +233,29 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
         USING fts5(entry_id UNINDEXED, tokens, tokenize='unicode61');
     `,
   },
+  {
+    version: 4,
+    name: 'qq_message_processing',
+    sql: `
+      CREATE TABLE qq_message_processing (
+        message_key TEXT PRIMARY KEY,
+        state TEXT NOT NULL CHECK (state IN ('processing', 'no_reply', 'sent', 'failed', 'unknown')),
+        reply_message_id TEXT,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE qq_reply_cooldowns (
+        scope_key TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        replied_at INTEGER NOT NULL,
+        PRIMARY KEY (scope_key, account_id)
+      );
+      CREATE TABLE qq_legacy_scope_owner (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        account_id TEXT,
+        agent_id TEXT
+      );
+    `,
+  },
 ]
 
 export function applyUnifiedSqliteMigrations(db: DatabaseSync, now = Date.now()): number {

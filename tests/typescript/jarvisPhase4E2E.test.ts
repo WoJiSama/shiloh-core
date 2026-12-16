@@ -271,8 +271,9 @@ test('Phase 4 Omni-Device E2E: Voice SSE orchestrates Smart Home + PC Desktop, g
     })
 
     // 1. Voice SSE turn with wake word -> runs L1 Smart Home + L0 PC Desktop tools -> streams ordered TTS audio chunks
+    const sessionId = 'omni-' + 'x'.repeat(123)
     const voiceRes = await api('/voice/turn', {
-      sessionId: 'omni',
+      sessionId,
       transcript: '希洛，帮我打开客厅灯，顺便看看桌面文件',
       config: { requireWakeWord: true },
     })
@@ -287,7 +288,7 @@ test('Phase 4 Omni-Device E2E: Voice SSE orchestrates Smart Home + PC Desktop, g
 
     // 2. L2 door unlock pauses for Owner approval -> executes once after HTTP approve
     currentTime += 1_000
-    const lockRes = await api('/voice/turn', { sessionId: 'omni', transcript: '帮我打开入户大门' })
+    const lockRes = await api('/voice/turn', { sessionId, transcript: '帮我打开入户大门' })
     let approvalId: string | undefined
     for await (const event of readSseJson<VoiceSessionEvent>(lockRes)) {
       if (event.type === 'kernel_event' && event.event.type === 'approval_required') {

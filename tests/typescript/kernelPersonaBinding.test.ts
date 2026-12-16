@@ -55,6 +55,65 @@ function sseResponse(reply: string): Response {
   return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
 }
 
+test('QQ binding persona and history remain isolated when the workspace role order changes', async t => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'shiloh-qq-bound-persona-'))
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }))
+  const actors = [
+    { agentId: 'role-one', personaId: 'one', accountId: '11111', persona: shilohPersona, systemContent: '角色一独有指令' },
+    { agentId: 'role-two', personaId: 'two', accountId: '22222', persona: xingcaiPersona, systemContent: '角色二独有指令' },
+  ] as const
+  const requests: Array<Array<{ role: string; content: string }>> = []
+  function open(primary: typeof actors[number]) {
+    const order = [primary, ...actors.filter(actor => actor !== primary)]
+    return createStandaloneJarvisRuntime({
+      dataDir, agentId: primary.agentId, qqAgentIds: order.map(actor => actor.agentId), qqLegacyScopeOwner: null,
+      ownerUserId: '33333', personaCatalog: {
+        listPersonas: () => order.map(actor => ({ id: actor.personaId, name: actor.persona.name })),
+        resolvePersonaById: id => {
+          const actor = order.find(actor => actor.personaId === id)
+          return actor && { id, persona: actor.persona }
+        },
+        resolveQqTurnPersona: ({ scope, accountId, personaId }) => order.find(actor =>
+          actor.agentId === scope.agentId && actor.accountId === accountId && actor.personaId === personaId),
+      },
+      resolveChatBackend: () => ({ apiUrl: 'https://llm.example/v1/chat/completions', apiKey: 'test-key', model: 'test-model' }),
+      async fetch(_url, init) {
+        const { messages } = JSON.parse(String(init?.body)) as { messages: typeof requests[number] }
+        requests.push(messages)
+        return sseResponse(`角色回复 ${requests.length}`)
+      },
+    })
+  }
+  async function receive(runtime: ReturnType<typeof open>, actor: typeof actors[number], platformMessageId: string, text: string) {
+    const outcome = await runtime.qqRouter.handleIncomingMessage({
+      conversationKind: 'group', conversationId: '55555', binding: actor, accountId: actor.accountId,
+      senderName: '群友', senderId: '44444', text, platformMessageId, mentionedBot: true, occurredAt: Date.now(),
+      async sendReply() { return { state: 'sent', messageId: `sent-${requests.length}` } },
+    })
+    assert.equal(outcome.replied, true)
+  }
+  const first = open(actors[0])
+  try {
+    await receive(first, actors[0], 'same-id', '第一位角色的第一条消息')
+    await receive(first, actors[1], 'same-id', '第二位角色的第一条消息')
+  } finally { await first.close() }
+
+  const restarted = open(actors[1])
+  try {
+    await receive(restarted, actors[1], 'second-id', '第二位角色继续')
+    await receive(restarted, actors[0], 'second-id', '第一位角色继续')
+    for (const [index, actor] of [actors[0], actors[1], actors[1], actors[0]].entries()) {
+      const prompt = requests[index]?.find(message => message.role === 'system')?.content ?? ''
+      const other = actors.find(candidate => candidate !== actor)!
+      assert.ok(prompt.includes(`【${actor.persona.name}口吻优先规则】`) && prompt.includes(actor.systemContent),
+        `Missing ${actor.agentId} persona in request ${index + 1}`)
+      assert.ok(!prompt.includes(other.systemContent), `Foreign persona in request ${index + 1}`)
+    }
+    assert.deepEqual(requests[2]?.filter(message => message.role === 'assistant').map(message => message.content), ['角色回复 2'])
+    assert.deepEqual(requests[3]?.filter(message => message.role === 'assistant').map(message => message.content), ['角色回复 1'])
+  } finally { await restarted.close() }
+})
+
 test('resolveOwnerAccountId extracts real QQ ID from PlatformAccountRef objects and never returns [object Object]', () => {
   assert.equal(
     resolveOwnerAccountId([{ platform: 'qq', namespace: 'global', id: '925640859' }]),
@@ -240,7 +299,7 @@ test('Unified Persona Binding E2E: repairs legacy [object Object] device ownersh
       mentionedBot: true,
       repliedToBot: false,
       occurredAt: Date.now(),
-      sendReply: async () => {},
+      sendReply: async () => ({ state: 'sent', messageId: 'group-persona-reply-1' }),
     })
     assert.match(capturedSystems[1]!, /沃基（群里名片 wj归尘）是你的哥哥/)
     assert.equal(capturedLastUserMessages[1], '[wj归尘 (ID:925640859，已核验为本人)] 希洛在吗')
@@ -255,7 +314,7 @@ test('Unified Persona Binding E2E: repairs legacy [object Object] device ownersh
       mentionedBot: true,
       repliedToBot: false,
       occurredAt: Date.now(),
-      sendReply: async () => {},
+      sendReply: async () => ({ state: 'sent', messageId: 'group-persona-reply-2' }),
     })
     assert.match(capturedSystems[2]!, /温和知性的阮溪/)
     assert.equal(capturedLastUserMessages[2], '[书友小王 (ID:555555)] 希洛帮我总结一下')

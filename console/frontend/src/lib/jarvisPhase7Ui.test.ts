@@ -386,8 +386,9 @@ it('edits a session binding and suggests paired device IDs while accepting a cus
   expect(wrapper.get<HTMLInputElement>('input[aria-label="会话 ID 1"]').element.value).toBe(
     'web-123'
   )
+  const sessionId = 'web-' + 'a'.repeat(124)
   await button(wrapper, '添加会话绑定').trigger('click')
-  await wrapper.get('input[aria-label="会话 ID 2"]').setValue('web-new')
+  await wrapper.get('input[aria-label="会话 ID 2"]').setValue(sessionId)
   await selectOption(wrapper, '会话绑定人设 2', '阮溪 (ruanxi)')
   await wrapper.get('button[aria-label="移除Web 会话绑定 1"]').trigger('click')
 
@@ -411,7 +412,7 @@ it('edits a session binding and suggests paired device IDs while accepting a cus
       'win-pc-main': 'default',
       'custom-node': 'default'
     },
-    sessionPersonas: { 'web-new': 'ruanxi' }
+    sessionPersonas: { [sessionId]: 'ruanxi' }
   })
 })
 

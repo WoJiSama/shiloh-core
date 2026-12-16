@@ -189,7 +189,7 @@ test('Phase 7 E2E: QQ Owner shares Web memory & approves L2 device actions; QQ G
       senderName: 'Owner',
       text: '帮我重启服务 shiloh-agent.service',
       occurredAt: 2000,
-      sendReply: async t => { ownerReplies.push(t) },
+      sendReply: async t => { ownerReplies.push(t); return { state: 'sent', messageId: 'owner-reply' } },
     })
     assert.equal(ownerTurn.handled, true)
     assert.equal(ownerTurn.replied, true)
@@ -207,7 +207,7 @@ test('Phase 7 E2E: QQ Owner shares Web memory & approves L2 device actions; QQ G
       senderName: 'Owner',
       text: '批准',
       occurredAt: 3000,
-      sendReply: async t => { approveReplies.push(t) },
+      sendReply: async t => { approveReplies.push(t); return { state: 'sent', messageId: 'approve-reply' } },
     })
     assert.equal(approveOutcome.handled, true)
     assert.equal(approveOutcome.approvalAction, 'approve')
@@ -225,7 +225,7 @@ test('Phase 7 E2E: QQ Owner shares Web memory & approves L2 device actions; QQ G
       text: '今天天气真不错啊',
       mentionedBot: false,
       occurredAt: 4000,
-      sendReply: async t => { groupReplies.push(t) },
+      sendReply: async t => { groupReplies.push(t); return { state: 'sent', messageId: 'unexpected-group-reply' } },
     })
     assert.equal(ambient.handled, true)
     assert.equal(ambient.replied, false)
@@ -241,7 +241,7 @@ test('Phase 7 E2E: QQ Owner shares Web memory & approves L2 device actions; QQ G
       text: '希洛 帮我掷骰 1d20',
       mentionedBot: true,
       occurredAt: 5000,
-      sendReply: async t => { groupReplies.push(t) },
+      sendReply: async t => { groupReplies.push(t); return { state: 'sent', messageId: 'group-reply' } },
     })
     assert.equal(groupAddressed.handled, true)
     assert.equal(groupAddressed.replied, true)

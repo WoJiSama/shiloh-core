@@ -158,7 +158,7 @@ export function createVoiceSessionController(options: VoiceSessionControllerOpti
     const updates: ReplyUpdate[] = []
     let notify: (() => void) | undefined
     let kernelStream: ReturnType<AgentKernel['streamTurn']> | undefined = kernel.streamTurn({
-      turnId: turn.id, platform: 'web', scope: input.scope, senderId: input.senderId, senderName: input.senderName,
+      turnId: turn.id, clientTurnId: turn.id, platform: 'web', scope: input.scope, senderId: input.senderId, senderName: input.senderName,
       text: transcript, directlyAddressed: true, occurredAt, signal,
     })
     let speech: { iterator: AsyncIterator<TtsChunk, unknown>; text: string } | undefined
@@ -212,7 +212,7 @@ export function createVoiceSessionController(options: VoiceSessionControllerOpti
             startSpeech()
           }
           signal.throwIfAborted()
-          yield { type: 'kernel_event', event, at: now() }
+          yield { type: 'kernel_event', event, turnId: turn.id, at: now() }
           signal.throwIfAborted()
           watch(kernelStream!.next(), next => ({ type: 'kernel', next }))
           continue

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import type { KernelToolContext, KernelToolDefinition, KernelToolExecutionResult } from '../../../contracts/agentKernel.js'
 import type { UnifiedEmbeddingPort } from '../../../contracts/butlerBrain.js'
 import type { DeviceNodeGateway } from '../../../contracts/deviceGateway.js'
@@ -133,6 +135,7 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
         // Owner storage searches can also rank Public entries. Retrieve the full search window before filtering.
         const hits = await longTerm.hybridSearch({
           viewerScope: scope, queryText, limit: scope.trustDomain === 'owner' ? 100 : limit, now: at, minVectorSimilarity: 0.38,
+          ...(context.platform === 'qq' && scope.scopeId.startsWith('qq:account:') ? { exactScopeOnly: true } : {}),
           ...(embedding ? { queryEmbedding: embedding.vector, embeddingModel: embedding.model } : {}),
         })
         return succeeded({ hits: hits.filter(({ entry }) => entry.scope.trustDomain === scope.trustDomain &&
@@ -177,7 +180,9 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
         const memoryId = readText(input.memoryId, 'memoryId', maxIdLength)
         const subjectId = input.subjectId === undefined ? undefined : readText(input.subjectId, 'subjectId', maxIdLength)
         const entry = await longTerm.getEntry(memoryId)
-        if (!entry || entry.scope.agentId !== agentId || entry.scope.trustDomain !== 'owner') return failed('Memory not found')
+        if (!entry || entry.scope.agentId !== agentId || entry.scope.trustDomain !== 'owner' ||
+            (context.platform === 'qq' && context.scope.scopeId.startsWith('qq:account:') &&
+              entry.scopeKey !== serializeUnifiedScopeKey(context.scope))) return failed('Memory not found')
         const at = now()
         if (subjectId !== undefined) {
           if (entry.subjectId !== subjectId) return failed('Subject ID does not match the memory')
@@ -196,7 +201,7 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
     },
     {
       name: 'jarvis_reminder_create',
-      description: 'Create an Owner reminder or recurring task. An ISO time or delay can set the first run of a recurring task.',
+      description: 'Create an Owner reminder or recurring task. An ISO time or delay can set the first run of a recurring task. Use the receipt to explain where the reminder will appear.',
       parameters: objectParameters({ title: textParameter(maxTitleLength), note: textParameter(maxMemoryLength),
         delaySeconds: { type: 'number', minimum: 0 }, scheduleAtIso: { type: 'string', format: 'date-time' },
         cronExpr: textParameter(maxCronLength) }, ['title']),
@@ -225,10 +230,19 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
         }
         if (scheduleAt === undefined) throw new TypeError('A reminder schedule is required')
         await context.ensureCurrent()
+        const idempotencyKey = context.platform === 'qq' && context.turnId.startsWith('qq:') ?
+          `qq-reminder:${createHash('sha256').update(JSON.stringify([context.turnId, title, note,
+            input.scheduleAtIso !== undefined ? scheduleAt : input.delaySeconds, cronExpr,
+            input.scheduleAtIso !== undefined])).digest('hex')}` : undefined
         const { record } = await commitments.create({ agentId, trustDomain: 'owner', target: ownerTarget, createdBy: context.senderId,
           kind: cronExpr === undefined ? 'reminder' : 'recurring_task', riskTier: 'L1_SAFE_WRITE', title,
-          payloadJson: JSON.stringify({ note }), scheduleAt, ...(cronExpr === undefined ? {} : { cronExpr }), now: at })
-        return succeeded(commitmentSummary(record))
+          payloadJson: JSON.stringify({ note, ...(context.platform === 'qq' ? { qqAccountId: context.accountId } : {}) }),
+          ...(idempotencyKey === undefined ? {} : { idempotencyKey }), scheduleAt,
+          ...(cronExpr === undefined ? {} : { cronExpr }), now: at })
+        return succeeded({ ...commitmentSummary(record),
+          notification: { sessionId: 'default', channel: 'web_timeline', external: 'configured_channels' },
+          deliveryNote: '到期后会记录到 Web 默认会话。外部渠道以届时实际送达回执为准。',
+        })
       },
     },
     {

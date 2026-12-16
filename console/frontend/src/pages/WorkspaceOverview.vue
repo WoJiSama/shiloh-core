@@ -6,6 +6,7 @@ import {
   Cable,
   Database,
   MonitorSmartphone,
+  ShieldAlert,
   ShieldCheck
 } from 'lucide-vue-next'
 import { NAlert, NButton, NTag } from 'naive-ui'
@@ -71,6 +72,7 @@ const summary = useOpsResource(async (signal) => {
       approvals?.filter(
         (item) => item?.status === 'awaiting_approval' && item.riskTier === 'L2_CONFIRM_REQUIRED'
       ) ?? null,
+    unknownApprovals: approvals?.filter((item) => item?.status === 'unknown') ?? null,
     memories: Array.isArray(memories?.memories) ? memories : null,
     settings,
     personas: personas?.available ? personas.personas : [],
@@ -93,6 +95,7 @@ watch(
 
 const devices = computed(() => summary.data.value?.devices ?? null)
 const approvals = computed(() => summary.data.value?.approvals ?? null)
+const unknownApprovals = computed(() => summary.data.value?.unknownApprovals ?? null)
 const goalSummary = computed(() => summary.data.value?.goals ?? null)
 const pendingSuggestions = computed(() => summary.data.value?.pendingSuggestions ?? null)
 const bindings = computed(() => summary.data.value?.settings?.personaBindings)
@@ -136,6 +139,13 @@ const metrics = computed(() => {
       icon: ShieldCheck,
       value: approvals.value ? count(approvals.value.length) : '—',
       detail: '等待人工确认'
+    },
+    {
+      to: '/shiloh?panel=verification',
+      label: '待核实',
+      icon: ShieldAlert,
+      value: unknownApprovals.value ? count(unknownApprovals.value.length) : '—',
+      detail: '查看结果未知的操作'
     },
     {
       to: '/memory',
@@ -389,3 +399,11 @@ const readingSummary = computed(() => summary.loading.value && !summary.data.val
     </div>
   </div>
 </template>
+
+<style scoped>
+@media (min-width: 1024px) {
+  .workspace-metrics {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+</style>

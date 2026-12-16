@@ -9,8 +9,11 @@ import type { KernelStreamEvent, KernelToolDefinition, StreamingModelProvider } 
 import type { DeviceGatewayFrame } from '../../src/contracts/deviceGateway.js'
 import type { JarvisEvent, JarvisEventBus, JarvisEventPublishReceipt } from '../../src/contracts/eventBus.js'
 import type { JarvisApprovalItem, JarvisChatMessageDto, JarvisDeviceSummary, JarvisSessionSummary } from '../../src/contracts/jarvisWeb.js'
+import { WEB_CHAT_MAX_FILE_BYTES, WEB_CHAT_MAX_TEXT_CHARS } from '../../src/contracts/jarvisWebAttachments.js'
 import { createDeviceNodeGateway } from '../../src/modules/devices/infrastructure/deviceNodeGateway.js'
+import { createJarvisOwnerBridge } from '../../src/modules/events/infrastructure/jarvisOwnerBridge.js'
 import { createAgentKernel } from '../../src/modules/kernel/infrastructure/agentKernel.js'
+import { createOpenAiStreamingProvider } from '../../src/modules/kernel/infrastructure/openaiStreamingProvider.js'
 import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const consoleToken = 'fixture-jarvis-console-bearer'
@@ -87,12 +90,12 @@ async function fixture(t: TestContext, options: {
     try { await app.close() } finally { await storage.close() }
   })
   const address = await app.listen()
-  const request = (pathname: string, { body, authenticated = true, signal }: {
-    body?: Record<string, unknown>; authenticated?: boolean; signal?: AbortSignal
+  const request = (pathname: string, { body, authenticated = true, signal, method }: {
+    body?: Record<string, unknown>; authenticated?: boolean; signal?: AbortSignal; method?: string
   } = {}) => {
     const deadline = AbortSignal.timeout(5_000)
     return fetch(`http://127.0.0.1:${address.port}${api}${pathname}`, {
-      method: body === undefined ? 'GET' : 'POST',
+      method: method ?? (body === undefined ? 'GET' : 'POST'),
       headers: { ...(authenticated ? { 'x-console-token': consoleToken } : {}),
         ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -102,7 +105,7 @@ async function fixture(t: TestContext, options: {
   return { app, storage, deviceGateway, eventBus, request }
 }
 
-async function* readKernelEvents(response: Response): AsyncGenerator<KernelStreamEvent> {
+async function* readSseFrames(response: Response): AsyncGenerator<{ name: string; data: unknown }> {
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('content-type'), 'text/event-stream; charset=utf-8')
   assert.ok(response.body)
@@ -117,15 +120,21 @@ async function* readKernelEvents(response: Response): AsyncGenerator<KernelStrea
       for (let end = pending.indexOf('\n\n'); end !== -1; end = pending.indexOf('\n\n')) {
         const frame = /^event: (.+)\ndata: (.+)$/u.exec(pending.slice(0, end))
         assert.ok(frame?.[2], 'Expected a named SSE frame with one data line')
-        const event = JSON.parse(frame[2]) as KernelStreamEvent
-        assert.equal(event.type, frame[1])
         pending = pending.slice(end + 2)
-        yield event
+        yield { name: frame[1]!, data: JSON.parse(frame[2]) as unknown }
       }
     }
     assert.equal(pending + decoder.decode(), '')
   } finally {
     reader.releaseLock()
+  }
+}
+
+async function* readKernelEvents(response: Response): AsyncGenerator<KernelStreamEvent> {
+  for await (const { name, data } of readSseFrames(response)) {
+    const event = data as KernelStreamEvent
+    assert.equal(event.type, name)
+    yield event
   }
 }
 
@@ -149,7 +158,8 @@ test('Jarvis streams chat incrementally and reads it back from Owner Web working
     role: 'user', senderId: ownerUserId, senderName: 'Web Owner', text: 'Earlier message', createdAt: timestamp - 1_000,
   })
 
-  const response = await f.request('/chat/stream', { body: { text: 'Hello Jarvis', attachments: [{ kind: 'file', name: 'notes.txt' }] } })
+  const clientTurnId = '61d21e46-7a95-11ee-b962-0242ac120002'
+  const response = await f.request('/chat/stream', { body: { text: 'Hello Jarvis', clientTurnId, attachments: [{ kind: 'file', name: 'notes.txt' }] } })
   assert.equal(response.headers.get('cache-control'), 'no-cache, no-transform')
   assert.equal(response.headers.get('connection'), 'keep-alive')
   assert.equal(response.headers.get('x-accel-buffering'), 'no')
@@ -185,6 +195,8 @@ test('Jarvis streams chat incrementally and reads it back from Owner Web working
   assert.equal(data.sessionId, 'default')
   assert.equal(data.session.lastSeq, 2)
   assert.deepEqual(data.session, sessions[0])
+  assert.deepEqual(data.messages.map(message => message.clientTurnId), [clientTurnId, clientTurnId])
+  assert.deepEqual(data.messages[0]?.attachments, [{ kind: 'file', name: 'notes.txt', status: 'metadata_only' }])
   assert.deepEqual(data.messages.map(({ seq, role, senderId, senderName, text }) => ({ seq, role, senderId, senderName, text })), [
     { seq: 1, role: 'user', senderId: ownerUserId, senderName: 'Web Owner', text: 'Hello Jarvis' },
     { seq: 2, role: 'assistant', senderId: agentId, senderName: 'assistant', text: 'Hello from Jarvis.' },
@@ -197,6 +209,139 @@ test('Jarvis streams chat incrementally and reads it back from Owner Web working
   assert.equal((await f.request('/sessions/default/messages?beforeSeq=2.5')).status, 400)
   assert.equal((await f.request('/chat/stream', { body: { sessionId: 'invalid/session', text: 'Hello' } })).status, 400)
   assert.equal((await f.request('/chat/stream', { body: { text: 'Hello', attachments: [{ kind: 'image', url: false }] } })).status, 400)
+})
+
+test('Owner history pages through older sessions and messages with stable titles and sequence cursors', async t => {
+  const f = await fixture(t)
+  const write = (sessionId: string, text: string, role: 'user' | 'assistant' = 'user') => f.storage.working.appendMessage({
+    scope: { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: `web:${sessionId}` },
+    role, senderId: ownerUserId, senderName: 'Web Owner', text, createdAt: timestamp,
+  })
+  for (let i = 0; i < 55; i++) await write(`saved-${String(i).padStart(2, '0')}`, `Initial topic ${i}`)
+  for (let i = 1; i <= 125; i++) await write('long', `Long conversation #${i}`, i % 2 ? 'user' : 'assistant')
+  const sessions = async (suffix: string) => (await (await f.request(`/sessions${suffix}`)).json()) as
+    { sessions: JarvisSessionSummary[]; nextCursor: string | null }
+  const first = await sessions('')
+  assert.equal(first.sessions.length, 50)
+  assert.ok(first.nextCursor)
+  const second = await sessions(`?cursor=${encodeURIComponent(first.nextCursor)}`)
+  assert.equal(second.sessions.length, 6)
+  assert.equal(second.nextCursor, null)
+  assert.equal(new Set([...first.sessions, ...second.sessions].map(row => row.sessionId)).size, 56)
+  assert.equal(second.sessions.at(-1)?.title, 'Initial topic 54')
+  assert.equal((await sessions('?q=topic+54')).sessions[0]?.sessionId, 'saved-54')
+  const renamed = await f.request('/sessions/saved-54', { method: 'PUT', body: { title: 'Reading club' } })
+  assert.equal(renamed.status, 200)
+  assert.equal((await sessions('?q=Reading+club')).sessions[0]?.title, 'Reading club')
+  assert.equal((await f.request('/sessions/nonexistent', { method: 'PUT', body: { title: 'Missing' } })).status, 404)
+
+  const readMessages = async (query: string) => (await (await f.request(`/sessions/long/messages?${query}`)).json()) as {
+    session: JarvisSessionSummary; messages: JarvisChatMessageDto[]; nextBeforeSeq: number | null; nextAfterSeq: number | null
+  }
+  const latest = await readMessages('limit=100')
+  assert.equal(latest.session.title, 'Long conversation #1')
+  assert.equal(latest.session.preview, 'Long conversation #125')
+  assert.deepEqual(latest.messages.map(row => row.seq), Array.from({ length: 100 }, (_, i) => i + 26))
+  assert.equal(latest.nextBeforeSeq, 26)
+  const earlier = await readMessages(`beforeSeq=${latest.nextBeforeSeq}&limit=100`)
+  assert.deepEqual(earlier.messages.map(row => row.seq), Array.from({ length: 25 }, (_, i) => i + 1))
+  assert.equal(earlier.nextBeforeSeq, null)
+  const increment = await readMessages('afterSeq=121&limit=2')
+  assert.deepEqual(increment.messages.map(row => row.seq), [122, 123])
+  assert.equal(increment.nextAfterSeq, 123)
+  assert.deepEqual((await readMessages('afterSeq=123&limit=2')).messages.map(row => row.seq), [124, 125])
+})
+
+test('Web receives a scheduled reminder before external settlement and reconnect replays the same row’s receipt', { timeout: 10_000 }, async t => {
+  const f = await fixture(t)
+  const scope = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: 'web:default' } as const
+  const controller = new AbortController()
+  const external = new AbortController()
+  const bridge = createJarvisOwnerBridge({
+    storage: f.storage, agentId, ownerUserId, now: () => timestamp,
+    async sendQqOwnerText() {
+      if (!external.signal.aborted) await once(external.signal, 'abort')
+      return false
+    },
+  })
+  const { record } = await f.storage.commitments.create({
+    agentId, trustDomain: 'owner', target: scope, createdBy: ownerUserId, kind: 'reminder', title: 'Submit notes',
+    riskTier: 'L1_SAFE_WRITE', payloadJson: '{}', scheduleAt: timestamp, now: timestamp,
+  })
+  const messages = async (query = '') => (await (await f.request(`/sessions/default/messages${query}`)).json()) as {
+    messages: JarvisChatMessageDto[]; revision: number
+  }
+  const stream = readSseFrames(await f.request('/sessions/default/messages/stream?afterRevision=0', { signal: controller.signal }))
+  let outcome: ReturnType<typeof bridge.dispatchScheduledCommitment> | undefined
+  try {
+    assert.equal((await stream.next()).value?.name, 'messages_changed')
+    outcome = bridge.dispatchScheduledCommitment(record)
+    assert.equal((await stream.next()).value?.name, 'messages_changed')
+    const pending = await messages('?afterSeq=0')
+    assert.equal(pending.messages.length, 1)
+    assert.equal(pending.messages[0]?.notification?.settled, false)
+    assert.equal(pending.messages[0]?.notification?.kind, 'reminder')
+    external.abort()
+    assert.equal((await outcome).status, 'completed')
+    const changed = await stream.next()
+    assert.equal(changed.value?.name, 'messages_changed')
+    const receipt = changed.value?.data as { lastSeq: number; changedMessages: JarvisChatMessageDto[] }
+    assert.equal(receipt.lastSeq, 1)
+    assert.equal(receipt.changedMessages[0]?.id, pending.messages[0]?.id)
+    assert.deepEqual(receipt.changedMessages[0]?.notification?.failedChannels, ['qq_owner'])
+    assert.deepEqual(receipt.changedMessages[0]?.notification?.deliveredChannels, [])
+
+    const replay = readSseFrames(await f.request(`/sessions/default/messages/stream?afterRevision=${pending.revision}`, { signal: controller.signal }))
+    try {
+      const replayed = (await replay.next()).value?.data as typeof receipt
+      assert.deepEqual(replayed.changedMessages, receipt.changedMessages)
+    } finally {
+      await replay.return(undefined)
+    }
+    await bridge.dispatchScheduledCommitment(record)
+    assert.equal((await messages()).messages.length, 1)
+  } finally {
+    controller.abort()
+    external.abort()
+    await outcome
+    await stream.return(undefined)
+  }
+})
+
+test('Web attachment preflight and provider agree on text excerpts, unsupported files, image fallback and body limits', async t => {
+  const payloads: { messages: { content: unknown }[] }[] = []
+  const provider = createOpenAiStreamingProvider({
+    endpointUrl: 'https://model.example.test/chat/completions',
+    async fetch(_url, init) {
+      payloads.push(JSON.parse(String(init?.body)))
+      if (payloads.length === 1) return Response.json({ error: { code: 'invalid_image' } }, { status: 400 })
+      return Response.json({ choices: [{ message: { content: 'I can summarize the text.' }, finish_reason: 'stop' }] })
+    },
+  })
+  const f = await fixture(t, { modelProvider: provider })
+  const files = [
+    { kind: 'file', name: 'notes.txt', mime: 'text/plain', base64: Buffer.from(`BEGIN${'a'.repeat(WEB_CHAT_MAX_TEXT_CHARS)}END MARKER`).toString('base64') },
+    { kind: 'file', name: 'report.pdf', mime: 'application/pdf', base64: Buffer.from('PDF CONTENT').toString('base64') },
+    { kind: 'file', name: 'broken.txt', mime: 'text/plain', base64: '/w==' },
+    { kind: 'image', name: 'photo.png', mime: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB' },
+  ]
+  const requestBody = { text: 'Review these files', attachments: files }
+  const response = await f.request('/chat/stream', { body: requestBody })
+  const events = await response.text()
+  assert.equal(response.status, 200)
+  assert.match(events, /event: attachment_access/u)
+  assert.match(events, /event: turn_complete/u)
+  const wire = JSON.stringify(payloads.at(-1))
+  assert.match(wire, /BEGINa/u)
+  assert.match(wire, /report\.pdf/u)
+  assert.doesNotMatch(wire, /END MARKER|PDF CONTENT/u)
+  const stored = await f.storage.working.listRecentMessages({ trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: 'web:default' })
+  assert.doesNotMatch(stored[0]?.attachmentsJson ?? '', /BEGIN|base64|PDF CONTENT|iVBOR/u)
+  const history = await (await f.request('/sessions/default/messages')).json() as { messages: JarvisChatMessageDto[] }
+  assert.deepEqual(history.messages[0]?.attachments?.map(({ status }) => status), ['excerpt', 'metadata_only', 'unreadable', 'unreadable'])
+  assert.equal((await f.request('/chat/stream', { body: { ...requestBody, attachments: Array(9).fill(files[1]) } })).status, 400)
+  const boundary = { kind: 'file', name: 'limit.txt', base64: Buffer.alloc(WEB_CHAT_MAX_FILE_BYTES).toString('base64') }
+  assert.equal((await f.request('/chat/stream', { body: { ...requestBody, attachments: [boundary] } })).status, 413)
 })
 
 test('Jarvis lists L2 approvals, executes one concurrent approval, and rejects another', { timeout: 10_000 }, async t => {

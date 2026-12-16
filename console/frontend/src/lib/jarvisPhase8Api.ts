@@ -1,8 +1,9 @@
 import type {
   ButlerBriefingKind,
   ButlerBriefingReport,
-  ButlerConsolidationRunResult,
+  JarvisMemoryConsolidationResponse,
   JarvisMemoryDto,
+  JarvisMemoryScopeDto,
   McpKernelServerStatus
 } from '../../../../src/contracts/butlerBrain'
 import { api as apiRequest } from './api'
@@ -67,13 +68,13 @@ export function updateJarvisMemory(
 }
 
 export function deleteJarvisMemory(id: string) {
-  return apiRequest<{ readonly ok: true }>(`${memoriesPath}/${encodeURIComponent(id)}`, {
+  return apiRequest<{ readonly ok: true; readonly scope: JarvisMemoryScopeDto }>(`${memoriesPath}/${encodeURIComponent(id)}`, {
     method: 'DELETE'
   })
 }
 
 export function consolidateJarvisMemories(payload: { sessionId?: string; force?: boolean } = {}) {
-  return apiRequest<{ readonly result: ButlerConsolidationRunResult }>(
+  return apiRequest<JarvisMemoryConsolidationResponse>(
     `${memoriesPath}/consolidate`,
     {
       method: 'POST',

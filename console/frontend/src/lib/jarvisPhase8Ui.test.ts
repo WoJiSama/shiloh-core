@@ -5,7 +5,7 @@ import {
   RouterLinkStub,
   type DOMWrapper
 } from '@vue/test-utils'
-import { NMessageProvider } from 'naive-ui'
+import { NMessageProvider, NSelect } from 'naive-ui'
 import { h } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -68,6 +68,7 @@ const result = {
   extractedMemories: 2,
   embeddedMemories: 1
 } satisfies ButlerConsolidationRunResult
+const consolidation = { ok: true, results: [result] } as const
 const server = {
   name: 'remote/server +#',
   source: 'host',
@@ -173,11 +174,11 @@ describe('Phase 8 API', () => {
   })
 
   it('posts consolidation options or an empty JSON object', async () => {
-    const fetchImpl = mockJson({ result }, { result })
+    const fetchImpl = mockJson(consolidation, consolidation)
     const payload = { sessionId: 'web-123', force: true }
 
-    await expect(consolidateJarvisMemories(payload)).resolves.toEqual({ result })
-    await expect(consolidateJarvisMemories()).resolves.toEqual({ result })
+    await expect(consolidateJarvisMemories(payload)).resolves.toEqual(consolidation)
+    await expect(consolidateJarvisMemories()).resolves.toEqual(consolidation)
     expect(fetchImpl).toHaveBeenNthCalledWith(
       1,
       '/api/jarvis/memories/consolidate',
@@ -250,7 +251,7 @@ it.each(Object.entries(changedSources))(
 it('opens the memory tab and reloads after editing, forgetting or consolidating a memory', async () => {
   let memories: JarvisMemoryDto[] = [memory]
   const fetchImpl = vi.fn<typeof fetch>(async (path, init) => {
-    if (path === '/api/jarvis/memories/consolidate') return Response.json({ result })
+    if (path === '/api/jarvis/memories/consolidate') return Response.json(consolidation)
     if (path === memoryPath && init?.method === 'PUT') {
       const updated = { ...memory, ...JSON.parse(String(init.body)) }
       memories = [updated]
@@ -322,14 +323,27 @@ it('opens the memory tab and reloads after editing, forgetting or consolidating 
   expect(fetchImpl).toHaveBeenCalledWith(memoryPath, expect.objectContaining({ method: 'DELETE' }))
   expect(wrapper.text()).toContain('暂无长期记忆')
 
-  await button(wrapper, '立即整理记忆').trigger('click')
+  await button(wrapper, '整理 Web 默认会话').trigger('click')
   await flushPromises()
+  expect(wrapper.text()).toContain('已处理 8 条消息，提取 2 条记忆，摘要已更新')
   expect(fetchImpl).toHaveBeenCalledWith(
     '/api/jarvis/memories/consolidate',
     expect.objectContaining({ method: 'POST', body: '{"sessionId":"default","force":true}' })
   )
   expect(fetchImpl).toHaveBeenLastCalledWith(
     filteredPath,
+    expect.objectContaining({ method: 'GET' })
+  )
+
+  wrapper.findAllComponents(NSelect)[0]?.vm.$emit('update:value', 'public')
+  await flushPromises()
+  expect(wrapper.text()).toContain('记忆整理适用于 Web 默认会话')
+  expect(wrapper.findAll('button').some((candidate) => candidate.text() === '整理 Web 默认会话')).toBe(false)
+  await wrapper.get('input[aria-label="群聊范围标识"]').setValue('group-a')
+  await wrapper.findAll('form.memory-search')[1]!.trigger('submit')
+  await flushPromises()
+  expect(fetchImpl).toHaveBeenLastCalledWith(
+    '/api/jarvis/memories?q=%E8%8C%89%E8%8E%89+%26+%E8%8C%B6&trustDomain=public&scopeId=group-a',
     expect.objectContaining({ method: 'GET' })
   )
 })
@@ -475,7 +489,7 @@ it('sends an attachment with the fallback message when the draft is blank', asyn
     value: [new File(['hello'], 'note.txt', { type: 'text/plain' })]
   })
   await attachmentInput.trigger('change')
-  expect(button(wrapper, '发送').attributes('disabled')).toBeUndefined()
+  await vi.waitFor(() => expect(button(wrapper, '发送').attributes('disabled')).toBeUndefined())
   await wrapper.get('form.composer').trigger('submit')
 
   await vi.waitFor(() => expect(wrapper.text()).toContain('已查看'))
@@ -555,7 +569,7 @@ it('rebases a session persona switch on conflict and clears only that override o
     global: { stubs: { teleport: true, RouterLink: RouterLinkStub } }
   })
   await flushPromises()
-  await wrapper.get('.session-list strong[title="web-123"]').trigger('click')
+  await wrapper.get('.session-list button[data-session-id="web-123"]').trigger('click')
   await flushPromises()
   const select = wrapper.get('[aria-label="当前会话人设"]')
 

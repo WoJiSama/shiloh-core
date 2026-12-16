@@ -59,7 +59,8 @@ export function resolveQqExtensionScopePolicy(settings: QqKernelSettings, scope:
   }
   if (scope.scopeKind !== 'group') return {}
 
-  const group = settings.groupPolicies.find(policy => policy.groupId === scope.scopeId)
+  const groupId = /^qq:(?:shared|account:[^:]+):(.+)$/u.exec(scope.scopeId)?.[1] ?? scope.scopeId
+  const group = settings.groupPolicies.find(policy => policy.groupId === groupId)
   return {
     enabledExtensions: group?.enabledExtensions ?? settings.defaultGroupExtensions,
     disabledExtensions: group?.disabledExtensions ?? [],

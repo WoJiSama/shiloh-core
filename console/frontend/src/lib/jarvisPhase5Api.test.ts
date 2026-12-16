@@ -633,6 +633,7 @@ it('updates the conversation and the drawer from voice and live events', async (
     expect(wrapper.text()).toContain('实时态势与审批')
     expect(wrapper.findAll('.n-tabs-tab').map((item) => item.attributes('data-name'))).toEqual([
       'approvals',
+      'verification',
       'events'
     ])
     expect(wrapper.findAll('.drawer-card strong').map((item) => item.text())).toEqual([

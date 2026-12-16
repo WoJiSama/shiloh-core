@@ -170,7 +170,7 @@ test('QQ routes a native quote and recovers earlier reply links from ambient rec
   function receive(text: string, overrides: Partial<QqIncomingTurnInput>) {
     return router.handleIncomingMessage({
       conversationKind: 'group', conversationId: group.scopeId, senderId: 'member', senderName: 'Ming', text,
-      occurredAt: timestamp, async sendReply() {}, ...overrides,
+      occurredAt: timestamp, async sendReply() { return { state: 'sent', messageId: `sent-${requests.length}` } }, ...overrides,
     })
   }
   const original = `早上的计划 ${'甲'.repeat(210)}`
@@ -578,7 +578,7 @@ test('QQ appends a resumed reply even when the settled approval breadcrumb canno
   function send(text: string) {
     return router.handleIncomingMessage({
       conversationKind: 'private', conversationId: ownerUserId, senderId: ownerUserId, senderName: 'Owner',
-      text, occurredAt: timestamp, async sendReply(reply) { posted.push(reply) },
+      text, occurredAt: timestamp, async sendReply(reply) { posted.push(reply); return { state: 'sent', messageId: `sent-${posted.length}` } },
     })
   }
   await send('Apply the update')

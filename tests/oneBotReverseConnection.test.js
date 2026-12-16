@@ -195,6 +195,49 @@ test('reverse OneBot reconnect rechecks identity and never replays an uncertain 
   assert.equal((await adapter.actions.send(action)).state, 'failed')
 })
 
+test('OneBot defers model work per conversation while keeping ordered admission and recall priority', { timeout: 15_000 }, async t => {
+  const url = await address()
+  const slow = Promise.withResolvers()
+  const abortObserved = Promise.withResolvers()
+  const admissions = [], started = [], finished = []
+  const adapter = adapterAt(url)
+  t.after(() => { slow.resolve(); adapter.stop() })
+  const running = adapter.start(async (incoming, deferWork) => {
+    if (incoming.kind === 'recall') { admissions.push('recall'); return }
+    const id = incoming.message.messageId
+    admissions.push(id)
+    assert.equal(typeof deferWork, 'function')
+    deferWork(async signal => {
+      started.push(id)
+      if (id === 'a1') await slow.promise
+      if (id === 'b2') await new Promise(resolve => {
+        if (signal.aborted) resolve()
+        else signal.addEventListener('abort', resolve, { once: true })
+      }).then(() => abortObserved.resolve())
+      finished.push(id)
+    })
+  })
+  void running.catch(() => {})
+  const peer = await peerAt(t, url, (client, request) => login(client, request))
+  await running
+  for (const payload of [event('a1'), event('a2'), { ...event('b1'), group_id: '315321' }]) peer.send(JSON.stringify(payload))
+  await waitFor(() => finished.includes('b1'), 'group B finishes while group A is held')
+  assert.deepEqual(admissions, ['a1', 'a2', 'b1'])
+  assert.deepEqual(started, ['a1', 'b1'])
+  peer.send(JSON.stringify({ post_type: 'notice', notice_type: 'group_recall', self_id: account.id, group_id: '315320', message_id: 'a2' }))
+  await waitFor(() => admissions.includes('recall'), 'recall bypasses group A work')
+  slow.resolve()
+  await waitFor(() => finished.includes('a2'), 'group A resumes in order')
+  assert.deepEqual(finished, ['b1', 'a1', 'a2'])
+
+  peer.send(JSON.stringify({ ...event('b2'), group_id: '315321' }))
+  peer.send(JSON.stringify({ ...event('b3'), group_id: '315321' }))
+  await waitFor(() => admissions.includes('b3') && started.includes('b2'), 'group B queues a second item')
+  adapter.stop()
+  await abortObserved.promise
+  assert.ok(!started.includes('b3'))
+})
+
 test('OneBot caches only configured QQ names and ignores replies from a retired socket', { timeout: 15_000 }, async t => {
   const url = await address()
   const group = { account, kind: 'group', id: '315320' }

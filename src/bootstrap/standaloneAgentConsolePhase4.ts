@@ -2,13 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { AGENT_CONSOLE_SERVICES, AgentConsoleError } from '../contracts/agentConsole.js'
 import type { AgentConsoleJson, AgentConsoleService, AgentConsoleSseEvent } from '../contracts/agentConsole.js'
 import type { JarvisEventBus } from '../contracts/eventBus.js'
+import { WEB_SESSION_ID_PATTERN } from '../contracts/jarvisWeb.js'
 import type { GeofenceZone } from '../contracts/mobileCompanion.js'
 import type { VoiceAudioFormat, VoiceSessionController, VoiceSessionEvent, VoiceTurnConfig } from '../contracts/voiceSession.js'
 import { buildGeofenceEventInput, validateMobilePushPayload } from '../modules/mobile/domain/mobilePolicy.js'
 import { createMobileGeofenceTracker } from '../modules/mobile/infrastructure/mobileCompanionNode.js'
 import type { MobilePushRouter } from '../modules/mobile/infrastructure/mobilePushRouter.js'
 
-const identifierPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u
 const audioFormats = ['pcm16_16k', 'opus', 'mp3', 'wav'] as const satisfies readonly VoiceAudioFormat[]
 const severities = ['info', 'warn', 'critical'] as const
 
@@ -109,7 +109,7 @@ export function createStandalonePhase4ConsoleServices(ports: Phase4ConsoleServic
       if (!voiceController) throw new AgentConsoleError('unavailable')
       const { sessionId = 'default', transcript, audioBase64, audioFormat, config } =
         jsonObject(request.body, ['sessionId', 'transcript', 'audioBase64', 'audioFormat', 'config'])
-      if (typeof sessionId !== 'string' || !identifierPattern.test(sessionId)) return invalidRequest()
+      if (typeof sessionId !== 'string' || !WEB_SESSION_ID_PATTERN.test(sessionId)) return invalidRequest()
       const spokenText = transcript === undefined ? undefined : text(transcript, 32_000)
       if (audioBase64 === undefined && (spokenText === undefined || audioFormat !== undefined)) return invalidRequest()
       const audio = audioBase64 === undefined ? undefined : {

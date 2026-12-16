@@ -2,6 +2,7 @@ import type { KernelStreamEvent } from '../../../../src/contracts/agentKernel'
 import type { JarvisEvent } from '../../../../src/contracts/eventBus'
 import type {
   JarvisApprovalItem,
+  JarvisChatAttachmentDto,
   JarvisChatMessageDto,
   JarvisDeviceSummary,
   JarvisSessionSummary
@@ -16,16 +17,20 @@ export type { DevicePlatformKind } from '../../../../src/contracts/deviceGateway
 export type { JarvisEvent } from '../../../../src/contracts/eventBus'
 export type {
   JarvisApprovalItem,
+  JarvisChatAttachmentDto,
   JarvisChatMessageDto,
   JarvisDeviceSummary,
   JarvisSessionSummary
 } from '../../../../src/contracts/jarvisWeb'
 export type { ActionRiskTier } from '../../../../src/contracts/unifiedStorage'
 
-export type JarvisSseFrame = KernelStreamEvent
+export type JarvisSseFrame = KernelStreamEvent | {
+  readonly type: 'attachment_access'
+  readonly attachments: readonly JarvisChatAttachmentDto[]
+}
 
 export interface JarvisChatAttachment {
-  readonly kind: 'image' | 'file'
+  readonly kind: JarvisChatAttachmentDto['kind']
   readonly name?: string
   readonly mime?: string
   readonly base64?: string
@@ -34,6 +39,7 @@ export interface JarvisChatAttachment {
 export interface JarvisChatInput {
   readonly sessionId: string
   readonly text: string
+  readonly clientTurnId?: string
   readonly attachments?: readonly JarvisChatAttachment[]
 }
 
@@ -53,6 +59,13 @@ export interface JarvisDevicePairing {
 
 interface QueryOptions {
   signal?: AbortSignal
+}
+
+interface JarvisMessagesChanged {
+  lastSeq: number
+  revision?: number
+  changedMessages?: JarvisChatMessageDto[]
+  reset?: boolean
 }
 
 function consoleToken(): string {
@@ -113,13 +126,52 @@ function withLimit(path: string, limit?: number) {
   return limit === undefined ? path : `${path}?${new URLSearchParams({ limit: String(limit) })}`
 }
 
-export function fetchJarvisSessions(options?: QueryOptions) {
-  return requestList<JarvisSessionSummary>('/api/jarvis/sessions', 'sessions', options)
+function queryPath(path: string, query: Record<string, string | number | undefined>) {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined) search.set(key, String(value))
+  }
+  return search.size ? `${path}?${search}` : path
 }
 
-export function fetchJarvisMessages(sessionId: string, limit?: number, options?: QueryOptions) {
-  const path = withLimit(`/api/jarvis/sessions/${encodeURIComponent(sessionId)}/messages`, limit)
-  return requestList<JarvisChatMessageDto>(path, 'messages', options)
+export async function fetchJarvisSessions(
+  options?: QueryOptions & { cursor?: string; q?: string }
+) {
+  const path = queryPath('/api/jarvis/sessions', { cursor: options?.cursor, q: options?.q })
+  const data = await requestJson<{ sessions: JarvisSessionSummary[]; nextCursor?: string | null }>(
+    path,
+    { signal: options?.signal }
+  )
+  if (!Array.isArray(data.sessions)) throw new Error('Shiloh Hub 接口返回了无效的会话列表')
+  return data
+}
+
+export function renameJarvisSession(sessionId: string, title: string, options?: QueryOptions) {
+  return requestJson<{ session: JarvisSessionSummary }>(
+    `/api/jarvis/sessions/${encodeURIComponent(sessionId)}`,
+    { method: 'PUT', body: JSON.stringify({ title }), signal: options?.signal }
+  )
+}
+
+export async function fetchJarvisMessages(
+  sessionId: string,
+  limit: number,
+  options?: QueryOptions & { beforeSeq?: number; afterSeq?: number }
+) {
+  const path = queryPath(`/api/jarvis/sessions/${encodeURIComponent(sessionId)}/messages`, {
+    limit,
+    beforeSeq: options?.beforeSeq,
+    afterSeq: options?.afterSeq
+  })
+  const data = await requestJson<{
+    session?: JarvisSessionSummary | null
+    messages: JarvisChatMessageDto[]
+    nextBeforeSeq?: number | null
+    nextAfterSeq?: number | null
+    revision?: number
+  }>(path, { signal: options?.signal })
+  if (!Array.isArray(data.messages)) throw new Error('Shiloh Hub 接口返回了无效的消息列表')
+  return data
 }
 
 export function fetchJarvisApprovals(includeResolved = false, options?: QueryOptions) {
@@ -162,6 +214,7 @@ export function fetchJarvisEvents(limit?: number, options?: QueryOptions) {
 }
 
 const frameTypes = new Set<string>([
+  'attachment_access',
   'turn_classified',
   'skipped',
   'reasoning_delta',
@@ -173,7 +226,7 @@ const frameTypes = new Set<string>([
   'error'
 ] satisfies JarvisSseFrame['type'][])
 
-function decodeFrame(eventName: string, data: string): JarvisSseFrame | undefined {
+function decodeFrame(eventName: string, data: string) {
   let payload: unknown
   try {
     payload = JSON.parse(data)
@@ -182,19 +235,22 @@ function decodeFrame(eventName: string, data: string): JarvisSseFrame | undefine
   }
   if (!isRecord(payload)) return undefined
   const type = eventName && eventName !== 'message' ? eventName : payload.type
-  if (typeof type !== 'string' || !frameTypes.has(type)) return undefined
+  if (typeof type !== 'string') return undefined
   if (payload.type !== undefined && payload.type !== type) return undefined
   if (type === 'error' && typeof payload.error === 'string' && payload.message === undefined) {
     return { type, code: payload.error, message: '对话请求失败' }
   }
-  return { ...payload, type } as JarvisSseFrame
+  return { ...payload, type }
 }
 
-export async function streamJarvisChat(
-  input: JarvisChatInput,
-  callbacks: { onEvent(event: JarvisSseFrame): void },
-  { signal, fetchImpl }: QueryOptions & { fetchImpl?: typeof fetch } = {}
+async function streamJarvisSse(
+  path: string,
+  init: RequestInit,
+  onEvent: (frame: NonNullable<ReturnType<typeof decodeFrame>>) => void,
+  fetchImpl?: typeof fetch,
+  onAccepted?: () => void
 ): Promise<void> {
+  const { signal } = init
   if (signal?.aborted) return
   const decoder = new TextDecoder()
   let eventName = ''
@@ -214,7 +270,7 @@ export async function streamJarvisChat(
       const frame = dataLines.length ? decodeFrame(eventName, dataLines.join('\n')) : undefined
       eventName = ''
       dataLines = []
-      if (frame) callbacks.onEvent(frame)
+      if (frame) onEvent(frame)
       return
     }
     const separator = line.indexOf(':')
@@ -240,20 +296,15 @@ export async function streamJarvisChat(
   }
 
   try {
-    const response = await jarvisFetch(
-      '/api/jarvis/chat/stream',
-      {
-        method: 'POST',
-        headers: { accept: 'text/event-stream' },
-        body: JSON.stringify(input),
-        signal
-      },
-      fetchImpl
-    )
+    const response = await jarvisFetch(path, {
+      ...init,
+      headers: { accept: 'text/event-stream' }
+    }, fetchImpl)
     reader = response.body?.getReader()
     if (!reader) throw new Error('接口未返回对话流')
     const mime = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase()
     if (mime && mime !== 'text/event-stream') throw new Error('接口未返回 SSE 响应')
+    onAccepted?.()
 
     signal?.addEventListener('abort', cancel, { once: true })
     while (!signal?.aborted) {
@@ -276,4 +327,48 @@ export async function streamJarvisChat(
       reader.releaseLock()
     }
   }
+}
+
+export function streamJarvisChat(
+  input: JarvisChatInput,
+  callbacks: { onAccepted?(): void; onEvent(event: JarvisSseFrame): void },
+  { signal, fetchImpl }: QueryOptions & { fetchImpl?: typeof fetch } = {}
+): Promise<void> {
+  return streamJarvisSse(
+    '/api/jarvis/chat/stream',
+    { method: 'POST', body: JSON.stringify(input), signal },
+    (frame) => {
+      if (frameTypes.has(frame.type)) callbacks.onEvent(frame as JarvisSseFrame)
+    },
+    fetchImpl,
+    callbacks.onAccepted
+  )
+}
+
+export function streamJarvisMessages(
+  sessionId: string,
+  onChanged: (change: JarvisMessagesChanged) => void,
+  { signal, afterRevision }: QueryOptions & { afterRevision?: number } = {}
+) {
+  return streamJarvisSse(
+    queryPath(`/api/jarvis/sessions/${encodeURIComponent(sessionId)}/messages/stream`, { afterRevision }),
+    { signal },
+    (frame) => {
+      if (
+        frame.type === 'messages_changed' &&
+        'lastSeq' in frame &&
+        typeof frame.lastSeq === 'number' &&
+        Number.isSafeInteger(frame.lastSeq)
+      ) {
+        onChanged({
+          lastSeq: frame.lastSeq,
+          revision: 'revision' in frame && typeof frame.revision === 'number' ? frame.revision : undefined,
+          changedMessages: 'changedMessages' in frame && Array.isArray(frame.changedMessages)
+            ? frame.changedMessages as JarvisChatMessageDto[]
+            : undefined,
+          reset: 'reset' in frame && frame.reset === true
+        })
+      }
+    }
+  )
 }

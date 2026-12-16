@@ -104,7 +104,7 @@ const qqKernelFields = [
   'enabled', 'ownerPrivateEnabled', 'groupChatEnabled', 'retireLegacyPersonaLoop', 'defaultGroupParticipation',
   'groupCooldownMs', 'wakeAliases', 'defaultGroupExtensions', 'groupPolicies',
 ]
-const qqGroupPolicyFields = ['groupId', 'enabled', 'participationMode', 'cooldownMs', 'enabledExtensions', 'disabledExtensions']
+const qqGroupPolicyFields = ['groupId', 'enabled', 'participationMode', 'cooldownMs', 'enabledExtensions', 'disabledExtensions', 'shareHistoryAcrossAccounts']
 const memoryConsolidationFields = [
   'enabled', 'idleThresholdMs', 'minMessagesToConsolidate', 'maxMessagesPerPass',
   'extractFacts', 'updateRollingSummary', 'embedNewMemories',
@@ -244,9 +244,12 @@ function readExtensionIds(value: unknown, field: string): string[] {
 function readQqGroupPolicy(input: unknown): QqGroupExtensionPolicy {
   const field = 'qqKernel.groupPolicies'
   const policy = readObject(input, field, qqGroupPolicyFields)
-  const { cooldownMs, enabledExtensions, disabledExtensions } = policy
+  const { cooldownMs, enabledExtensions, disabledExtensions, shareHistoryAcrossAccounts } = policy
   return {
     groupId: readText(policy.groupId, `${field}.groupId`, 160),
+    ...(shareHistoryAcrossAccounts === undefined ? {} : {
+      shareHistoryAcrossAccounts: readBoolean(shareHistoryAcrossAccounts, `${field}.shareHistoryAcrossAccounts`),
+    }),
     enabled: readBoolean(policy.enabled, `${field}.enabled`),
     participationMode: readChoice(policy.participationMode, `${field}.participationMode`, qqParticipationModes),
     ...(cooldownMs === undefined ? {} : { cooldownMs: readInteger(cooldownMs, `${field}.cooldownMs`, 0, maxGroupCooldownMs) }),

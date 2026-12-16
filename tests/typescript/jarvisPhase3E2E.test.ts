@@ -371,6 +371,18 @@ test('Phase 3 E2E: StandaloneJarvisRuntime mounts live services and restores SQL
       const complete = events.at(-1)
       assert.equal(complete?.type, 'turn_complete')
       assert.match(complete.result.replyText, /配置/u)
+      const rename = await fetch(`http://127.0.0.1:${addr1.port}/api/jarvis/sessions/persisted-ops`, {
+        method: 'PUT', headers: { 'x-console-token': consoleToken, 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '旧会话读书会' }),
+      })
+      assert.equal(rename.status, 200)
+      const newerAt = Date.now() + 1000
+      for (let i = 0; i < 55; i++) {
+        await runtime1.storage.working.appendMessage({
+          scope: { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: `web:newer-${i}` },
+          senderId: ownerUserId, senderName: 'Owner', role: 'user', createdAt: newerAt + i, text: `New topic ${i}`,
+        })
+      }
     } finally {
       await app1.close()
       await runtime1.close()
@@ -397,12 +409,21 @@ test('Phase 3 E2E: StandaloneJarvisRuntime mounts live services and restores SQL
     })
     try {
       const addr2 = await app2.listen()
-      const sessionsRes = await fetch(`http://127.0.0.1:${addr2.port}/api/jarvis/sessions`, {
-        headers: { 'x-console-token': consoleToken },
-      })
-      assert.equal(sessionsRes.status, 200)
-      const sessionsJson = await sessionsRes.json() as { sessions: Array<{ sessionId: string; lastSeq: number }> }
-      assert.deepEqual(sessionsJson.sessions.map(s => ({ id: s.sessionId, seq: s.lastSeq })), [{ id: 'persisted-ops', seq: 2 }])
+      const list = async (query = '') => {
+        const response = await fetch(`http://127.0.0.1:${addr2.port}/api/jarvis/sessions${query}`, {
+          headers: { 'x-console-token': consoleToken },
+        })
+        assert.equal(response.status, 200)
+        return await response.json() as { sessions: Array<{ sessionId: string; lastSeq: number; title: string }>; nextCursor: string | null }
+      }
+      const first = await list()
+      assert.equal(first.sessions.length, 50)
+      assert.ok(first.nextCursor)
+      assert.ok(first.sessions.every(session => session.sessionId !== 'persisted-ops'))
+      const second = await list(`?cursor=${encodeURIComponent(first.nextCursor)}`)
+      const persisted = second.sessions.find(session => session.sessionId === 'persisted-ops')
+      assert.deepEqual({ seq: persisted?.lastSeq, title: persisted?.title }, { seq: 2, title: '旧会话读书会' })
+      assert.equal((await list(`?q=${encodeURIComponent('读书会')}`)).sessions[0]?.sessionId, 'persisted-ops')
     } finally {
       await app2.close()
       await runtime2.close()

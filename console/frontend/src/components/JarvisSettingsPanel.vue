@@ -15,6 +15,7 @@ import {
   NTag,
   type AutoCompleteOption
 } from 'naive-ui'
+import { WEB_SESSION_ID_PATTERN } from '../../../../src/contracts/jarvisWeb'
 import { ApiError } from '../lib/api'
 import { fetchJarvisDevices } from '../lib/jarvisApi'
 import {
@@ -509,7 +510,10 @@ function personaBindingsFrom(
       const id = row.targetId.trim()
       const personaId = row.personaId.trim()
       if (!id || rows.has(id)) throw new Error(`请为每条绑定填写唯一的${label}`)
-      if (kind !== 'groupPersonas' && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u.test(id)) {
+      const validId = kind === 'sessionPersonas'
+        ? WEB_SESSION_ID_PATTERN.test(id)
+        : kind === 'groupPersonas' || /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u.test(id)
+      if (!validId) {
         throw new Error(`${label}须以字母或数字开头，可包含点、下划线和连字符`)
       }
       if (!personaId) throw new Error(`请为 ${id} 选择人设`)
@@ -1468,6 +1472,13 @@ onBeforeUnmount(() => {
                 :options="groupParticipationOptions"
                 :virtual-scroll="false"
                 aria-label="群参与模式"
+              />
+            </NFormItem>
+            <NFormItem label="同一角色跨 QQ 账号共享本群对话历史">
+              <NSwitch
+                :value="policy.shareHistoryAcrossAccounts === true"
+                aria-label="同一角色跨 QQ 账号共享本群对话历史"
+                @update:value="policy.shareHistoryAcrossAccounts = $event"
               />
             </NFormItem>
             <NFormItem label="为本群启用的扩展">

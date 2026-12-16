@@ -8,6 +8,7 @@
  * 4. Pluggable Persona Extensions governed by the Task-First iron rule
  */
 import type { UnifiedEmbeddingPort } from './butlerBrain.js'
+import type { JarvisChatAttachmentDto } from './jarvisWebAttachments.js'
 import type { ActionRiskTier, TrustDomain, UnifiedScopeKey, UnifiedStoragePort } from './unifiedStorage.js'
 
 export type KernelTurnMode = 'owner_direct' | 'public_addressed' | 'public_ambient'
@@ -40,6 +41,8 @@ export interface KernelMessageAttachment {
   readonly name?: string
   readonly url?: string
   readonly base64?: string
+  /** Web ingress's validated model access and safe history projection. */
+  readonly webMetadata?: JarvisChatAttachmentDto
 }
 
 export interface KernelQuotedMessage {
@@ -51,6 +54,8 @@ export interface KernelQuotedMessage {
 
 export interface KernelTurnInput {
   readonly turnId: string
+  readonly clientTurnId?: string
+  onAttachmentAccessChanged?(attachments: readonly JarvisChatAttachmentDto[]): void
   readonly platform: string
   readonly scope: UnifiedScopeKey
   readonly senderId: string
@@ -58,6 +63,13 @@ export interface KernelTurnInput {
   readonly text: string
   readonly connectionId?: string
   readonly accountId?: string
+  readonly conversationId?: string
+  readonly personaId?: string
+  /** Upper-layer channels persist the text only after confirming external delivery. */
+  readonly deferAssistantPersistence?: boolean
+  /** Storage IDs may be namespaced while tools continue to receive the native message IDs. */
+  readonly workingPlatformMessageId?: string
+  readonly workingReplyToMessageId?: string
   readonly mentionedUserIds?: readonly string[]
   readonly attachments?: readonly KernelMessageAttachment[]
   readonly platformMessageId?: string
@@ -92,6 +104,7 @@ export interface KernelToolContext {
   readonly senderName: string
   readonly connectionId?: string
   readonly accountId?: string
+  readonly conversationId?: string
   readonly platformMessageId?: string
   readonly messageText?: string
   readonly occurredAt?: number
@@ -201,6 +214,7 @@ export type ModelStreamChunk =
 
 export interface StreamingModelCallOptions {
   readonly signal?: AbortSignal
+  onAttachmentsUnavailable?(which: 'images' | 'all'): Promise<void>
   isCurrent?(): boolean
   ensureCurrent?(): Promise<void>
 }
@@ -349,7 +363,8 @@ export interface AgentKernel {
   runTurn(input: KernelTurnInput, onEvent?: (event: KernelStreamEvent) => void): Promise<KernelTurnResult>
   approvePendingAction(
     commitmentId: string,
-    options: { readonly approvedBy: string; readonly now?: number; readonly leaseOwner?: string; readonly resumeTurn?: boolean },
+    options: { readonly approvedBy: string; readonly now?: number; readonly leaseOwner?: string; readonly resumeTurn?: boolean;
+      readonly deferAssistantPersistence?: boolean },
   ): Promise<{
     readonly status: 'executed' | 'not_found' | 'not_awaiting_approval' | 'unknown' | 'failed'
     readonly output?: string

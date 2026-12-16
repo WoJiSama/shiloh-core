@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { AGENT_CONSOLE_SERVICES, AgentConsoleError } from '../contracts/agentConsole.js'
 import type { AgentConsoleJson, AgentConsoleService, AgentConsoleSseEvent } from '../contracts/agentConsole.js'
 import type { KernelMessageAttachment, KernelTurnInput } from '../contracts/agentKernel.js'
 import type { DeviceNodeGateway, DevicePlatformKind } from '../contracts/deviceGateway.js'
 import type { JarvisEventCategory, JarvisEventSeverity } from '../contracts/eventBus.js'
-import { WEB_SESSION_ID_PATTERN } from '../contracts/jarvisWeb.js'
+import { WEB_CHAT_TITLE_LIMIT, WEB_SESSION_ID_PATTERN } from '../contracts/jarvisWeb.js'
 import type {
-  JarvisApprovalItem, JarvisChatMessageDto, JarvisDeviceSummary, JarvisSessionSummary, JarvisWebServicePorts,
+  JarvisApprovalItem, JarvisChatAttachmentDto, JarvisChatMessageDto, JarvisDeviceSummary, JarvisSessionSummary,
+  JarvisTimelineNotification, JarvisWebServicePorts,
 } from '../contracts/jarvisWeb.js'
-import type { UnifiedCommitmentStatus, UnifiedScopeKey, WorkingSessionRecord } from '../contracts/unifiedStorage.js'
+import { inspectWebChatAttachment, readWebChatAttachmentMetadata, WEB_CHAT_MAX_ATTACHMENTS, WEB_CHAT_MAX_REQUEST_BYTES } from '../contracts/jarvisWebAttachments.js'
+import type { UnifiedCommitmentStatus, UnifiedScopeKey, WorkingMessageRecord, WorkingSessionRecord } from '../contracts/unifiedStorage.js'
 import { validateDeviceId } from '../modules/devices/domain/deviceProtocol.js'
 import { protectKernelText, screenedKernelDeltas } from '../modules/kernel/domain/kernelOutput.js'
 
@@ -20,6 +23,7 @@ const severities = ['info', 'warn', 'critical'] as const satisfies readonly Jarv
 const pendingStatuses: readonly UnifiedCommitmentStatus[] = ['awaiting_approval', 'unknown']
 const resolvedStatuses: readonly UnifiedCommitmentStatus[] = ['completed', 'cancelled', 'failed']
 const recentResolvedLimit = 50
+const clientTurnIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/u
 
 function invalidRequest(): never {
   throw new AgentConsoleError('invalid_request')
@@ -57,35 +61,61 @@ function pageLimit(value: string | undefined): number {
   return Math.max(1, Math.min(200, Number(value)))
 }
 
-function beforeSequence(value: string | undefined): number | undefined {
+function pageSequence(value: string | undefined, minimum: number): number | undefined {
   if (value === undefined) return undefined
   const sequence = Number(value)
-  if (!/^\d+$/u.test(value) || !Number.isSafeInteger(sequence) || sequence < 1) return invalidRequest()
+  if (!/^\d+$/u.test(value) || !Number.isSafeInteger(sequence) || sequence < minimum) return invalidRequest()
   return sequence
 }
 
 function chatAttachments(value: AgentConsoleJson | undefined): readonly KernelMessageAttachment[] | undefined {
   if (value === undefined) return undefined
-  if (!Array.isArray(value)) return invalidRequest()
+  if (!Array.isArray(value) || value.length > WEB_CHAT_MAX_ATTACHMENTS) return invalidRequest()
   return value.map((item: AgentConsoleJson) => {
     const attachment = jsonObject(item)
     if (Object.keys(attachment).some(key => !['kind', 'mime', 'name', 'url', 'base64'].includes(key))) return invalidRequest()
     const { mime, name, url, base64 } = attachment
     if (mime !== undefined && typeof mime !== 'string' || name !== undefined && typeof name !== 'string' ||
         url !== undefined && typeof url !== 'string' || base64 !== undefined && typeof base64 !== 'string') return invalidRequest()
-    return {
+    const attachmentInput = {
       kind: choice(attachment.kind, attachmentKinds),
       ...(mime === undefined ? {} : { mime }),
       ...(name === undefined ? {} : { name }),
       ...(url === undefined ? {} : { url }),
       ...(base64 === undefined ? {} : { base64 }),
     }
+    const inspected = inspectWebChatAttachment(attachmentInput)
+    if (!inspected) return invalidRequest()
+    const { metadata } = inspected
+    return {
+      kind: metadata.kind,
+      ...(metadata.name === undefined ? {} : { name: metadata.name }),
+      ...(metadata.mime === undefined ? {} : { mime: metadata.mime }),
+      ...(base64 === undefined || metadata.status === 'metadata_only' || metadata.status === 'unreadable' ? {} : { base64 }),
+      webMetadata: metadata,
+    }
   })
 }
 
-function sessionSummary(id: string, session: WorkingSessionRecord) {
-  const { scopeKey, activeSummary, lastSeq, updatedAt, createdAt } = session
-  return { sessionId: id, scopeKey, activeSummary, lastSeq, updatedAt, createdAt } satisfies JarvisSessionSummary
+function pageCursor(value: string | undefined) {
+  if (value === undefined) return undefined
+  const [timestamp, id, ...rest] = value.split(':')
+  const updatedAt = pageSequence(timestamp, 0)
+  if (updatedAt === undefined || rest.length) return invalidRequest()
+  return { updatedAt, scopeId: `web:${identifier(id, WEB_SESSION_ID_PATTERN)}` }
+}
+
+function parseStoredJson(value: string | null): unknown {
+  if (value === null) return undefined
+  try { return JSON.parse(value) as unknown } catch { return undefined }
+}
+
+function objectOrUndefined(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+function compactText(value: string, limit: number): string {
+  return value.trim().replace(/\s+/gu, ' ').slice(0, limit).replace(/[\uD800-\uDBFF]$/u, '')
 }
 
 export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePorts): readonly AgentConsoleService[] {
@@ -102,12 +132,78 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
     return protectKernelText(text, allowsText, sanitizeText)
   }
 
+  function sessionSummary(id: string, session: WorkingSessionRecord & { firstUserText?: string; previewText?: string }) {
+    const { scopeKey, activeSummary, lastSeq, updatedAt, createdAt, firstUserText, previewText } = session
+    const savedTitle = objectOrUndefined(parseStoredJson(session.metadataJson))?.webTitle
+    const rawTitle = (typeof savedTitle === 'string' && savedTitle.trim()) || firstUserText || (id === 'default' ? '默认会话' : id)
+    return {
+      sessionId: id, scopeKey, lastSeq, updatedAt, createdAt, activeSummary: sanitizeReply(activeSummary),
+      title: compactText(screenText(rawTitle), WEB_CHAT_TITLE_LIMIT), preview: compactText(sanitizeReply(previewText ?? ''), 160),
+    } satisfies JarvisSessionSummary
+  }
+
+  async function readSession(id: string) {
+    const scope = ownerScope(id)
+    const [stored] = await storage.working.listWebSessions?.({ agentId, scopeId: scope.scopeId, limit: 1, now: now() }) ?? []
+    const session = stored ?? await storage.working.getSession(scope)
+    return session && sessionSummary(id, session)
+  }
+
+  function toNotification(record: WorkingMessageRecord, metadata: Record<string, unknown> | undefined): JarvisTimelineNotification | undefined {
+    if (record.role !== 'assistant') return undefined
+    const kind = record.platformMessageId?.startsWith('jarvis-commitment:') ? 'reminder'
+      : record.platformMessageId?.startsWith('jarvis-event:') ? 'event' : undefined
+    if (!kind) return undefined
+    const notification = objectOrUndefined(metadata?.notification)
+    const channels = (value: unknown): string[] => Array.isArray(value) ? value.flatMap(item =>
+      typeof item === 'string' ? [compactText(sanitizeReply(item), 120)] : []) : []
+    return {
+      kind, status: 'recorded', deliveredChannels: channels(notification?.deliveredChannels),
+      failedChannels: channels(notification?.failedChannels), pendingChannels: channels(notification?.pendingChannels),
+      ...(!notification ? { deliveryKnown: false } : {}),
+      ...(notification?.settled === false ? { settled: false } : {}),
+    }
+  }
+
+  function messageDto(record: WorkingMessageRecord): JarvisChatMessageDto {
+    const { id, seq, role, senderId, senderName, text, createdAt, attachmentsJson } = record
+    const parsed = parseStoredJson(attachmentsJson)
+    const metadata = objectOrUndefined(parsed)
+    const storedAttachments = Array.isArray(parsed) ? parsed : metadata?.attachments
+    const attachments = role === 'user' && Array.isArray(storedAttachments)
+      ? storedAttachments.slice(0, WEB_CHAT_MAX_ATTACHMENTS).flatMap(value => {
+        const item = readWebChatAttachmentMetadata(value)
+        if (!item) return []
+        return [{ ...item, ...(item.name === undefined ? {} : { name: screenText(item.name) }),
+          ...(item.mime === undefined ? {} : { mime: screenText(item.mime) }) }]
+      }) : undefined
+    const clientTurnId = metadata?.clientTurnId
+    const notification = toNotification(record, metadata)
+    return {
+      id, seq, role, senderId, senderName: screenText(senderName), text: role === 'user' ? screenText(text) : sanitizeReply(text), createdAt,
+      ...(attachments?.length ? { attachments } : {}),
+      ...(typeof clientTurnId === 'string' && clientTurnIdPattern.test(clientTurnId) ? { clientTurnId } : {}),
+      ...(notification ? { notification } : {}),
+    }
+  }
+
   async function* streamChat(input: KernelTurnInput, sessionId: string): AsyncGenerator<AgentConsoleSseEvent> {
     // Assemble guarded text before sending it so credentials split across deltas are caught.
     const buffer = allowsText || sanitizeText ? { text: [] as string[], reasoning: [] as string[] } : undefined
     const observer = ports.observeOwnerTurn?.()
+    let updatedAttachments: readonly JarvisChatAttachmentDto[] | undefined
+    const onAttachmentAccessChanged = (attachments: readonly JarvisChatAttachmentDto[]) => {
+      updatedAttachments = attachments.map(item => ({ ...item,
+        ...(item.name === undefined ? {} : { name: screenText(item.name) }),
+        ...(item.mime === undefined ? {} : { mime: screenText(item.mime) }),
+      }))
+    }
     try {
-      for await (let event of kernel.streamTurn(input)) {
+      for await (let event of kernel.streamTurn({ ...input, onAttachmentAccessChanged })) {
+        if (updatedAttachments) {
+          yield { event: 'attachment_access', data: { type: 'attachment_access', attachments: updatedAttachments } as unknown as AgentConsoleJson }
+          updatedAttachments = undefined
+        }
         observer?.onEvent(event)
         switch (event.type) {
           case 'text_delta':
@@ -168,6 +264,43 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
     }
   }
 
+  async function* streamMessageChanges(id: string, signal: AbortSignal, afterRevision: number | undefined): AsyncGenerator<AgentConsoleSseEvent> {
+    let lastSeq: number | undefined
+    let revision = afterRevision
+    let unchangedChecks = 0
+    const scope = ownerScope(id)
+    const batchSize = 20
+    try {
+      while (!signal.aborted) {
+        const session = await storage.working.getSession(scope)
+        if (signal.aborted) break
+        const nextSeq = session?.lastSeq ?? 0
+        const head = session?.version ?? 0
+        if (nextSeq !== lastSeq || head !== revision) {
+          const reset = revision !== undefined && head < revision
+          const changes = revision !== undefined && head > revision
+            ? await storage.working.listWebMessageChanges?.(scope, { afterRevision: revision, throughRevision: head,
+              now: now(), limit: batchSize }) ?? [] : []
+          if (signal.aborted) break
+          revision = changes.length === batchSize ? changes.at(-1)!.revision : head
+          unchangedChecks = 0
+          lastSeq = nextSeq
+          yield { event: 'messages_changed', data: {
+            sessionId: id, lastSeq, revision, ...(reset ? { reset: true } : {}),
+            ...(changes.length ? { changedMessages: changes.map(({ record }) => messageDto(record)) } : {}),
+          } as unknown as AgentConsoleJson }
+          if (revision < head) continue
+        } else if (++unchangedChecks >= 10) {
+          unchangedChecks = 0
+          yield { event: 'heartbeat', data: { sessionId: id } }
+        }
+        await delay(1500, undefined, { signal })
+      }
+    } catch (error) {
+      if (!signal.aborted) throw error
+    }
+  }
+
   async function approvalForAgent(id: string) {
     const record = await storage.commitments.get(id)
     if (!record || record.agentId !== agentId) throw new AgentConsoleError('not_found')
@@ -193,43 +326,87 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
   }
 
   const handlers: Record<string, NonNullable<AgentConsoleService['handle']>> = {
-    async 'jarvis.sessions.read'() {
-      for (const id of await ports.listSessionIds?.() ?? []) {
-        if (typeof id === 'string' && WEB_SESSION_ID_PATTERN.test(id)) knownSessionIds.add(id)
+    async 'jarvis.sessions.read'({ query }) {
+      const limit = pageLimit(query.limit)
+      const after = pageCursor(query.cursor)
+      const search = query.q?.trim()
+      if (search && search.length > 160) return invalidRequest()
+      let summaries: JarvisSessionSummary[]
+      if (storage.working.listWebSessions) {
+        const sessions = await storage.working.listWebSessions({ agentId, limit: limit + 1, now: now(),
+          ...(after === undefined ? {} : { after }), ...(search ? { query: search } : {}) })
+        summaries = sessions.flatMap(session => {
+          const id = session.scope.scopeId.slice(4)
+          return WEB_SESSION_ID_PATTERN.test(id) ? [sessionSummary(id, session)] : []
+        })
+      } else {
+        for (const id of await ports.listSessionIds?.() ?? []) if (WEB_SESSION_ID_PATTERN.test(id)) knownSessionIds.add(id)
+        const sessions = await Promise.all([...knownSessionIds].map(readSession))
+        const searchable = search?.toLowerCase()
+        summaries = sessions.filter((session): session is JarvisSessionSummary => Boolean(session &&
+          (!after || session.updatedAt < after.updatedAt || session.updatedAt === after.updatedAt && `web:${session.sessionId}` > after.scopeId) &&
+          (!searchable || [session.sessionId, session.title, session.preview].some(part => part.toLowerCase().includes(searchable)))))
+          .sort((a, b) => b.updatedAt - a.updatedAt || (a.sessionId < b.sessionId ? -1 : 1))
       }
-      const sessions = await Promise.all([...knownSessionIds].map(async id => {
-        const session = await storage.working.getSession(ownerScope(id))
-        return session && sessionSummary(id, session)
-      }))
-      return { kind: 'json', value: { sessions: sessions.filter(session => session !== null).sort((a, b) => b.updatedAt - a.updatedAt) } }
+      const sessions = summaries.slice(0, limit)
+      const boundary = sessions.at(-1)
+      const nextCursor = boundary && summaries.length > limit ? `${boundary.updatedAt}:${boundary.sessionId}` : null
+      return { kind: 'json', value: { sessions, nextCursor } as unknown as AgentConsoleJson }
+    },
+
+    async 'jarvis.sessions.rename'({ params, body }, context) {
+      const id = identifier(params.sessionId, WEB_SESSION_ID_PATTERN)
+      const title = compactText(text(jsonObject(body).title, WEB_CHAT_TITLE_LIMIT), WEB_CHAT_TITLE_LIMIT)
+      if (title !== screenText(title)) return invalidRequest()
+      if (!storage.working.renameWebSession) throw new AgentConsoleError('unavailable')
+      context.ensureCurrent()
+      if (!await storage.working.renameWebSession(ownerScope(id), title)) throw new AgentConsoleError('not_found')
+      return { kind: 'json', value: { session: await readSession(id) } }
     },
 
     async 'jarvis.messages.read'({ params, query }) {
       const id = identifier(params.sessionId, WEB_SESSION_ID_PATTERN)
       const scope = ownerScope(id)
       const limit = pageLimit(query.limit)
-      const beforeSeq = beforeSequence(query.beforeSeq)
+      const beforeSeq = pageSequence(query.beforeSeq, 1)
+      const afterSeq = pageSequence(query.afterSeq, 0)
+      if (beforeSeq !== undefined && afterSeq !== undefined) return invalidRequest()
+      // Sample the revision first so changes committed during the history read will be replayed by the stream.
+      const revision = (await storage.working.getSession(scope))?.version ?? 0
       const [session, records] = await Promise.all([
-        storage.working.getSession(scope),
-        storage.working.listRecentMessages(scope, { limit, roles: ['user', 'assistant'], ...(beforeSeq === undefined ? {} : { beforeSeq }), now: now() }),
+        readSession(id),
+        storage.working.listRecentMessages(scope, { limit: limit + 1, roles: ['user', 'assistant'], now: now(),
+          ...(beforeSeq === undefined ? {} : { beforeSeq }), ...(afterSeq === undefined ? {} : { afterSeq }) }),
       ])
-      const messages = records.filter(record => record.role === 'user' || record.role === 'assistant')
-        .map(({ id, seq, role, senderId, senderName, text, createdAt }) =>
-        ({ id, seq, role, senderId, senderName: sanitizeReply(senderName), text: sanitizeReply(text), createdAt } satisfies JarvisChatMessageDto))
-      return { kind: 'json', value: { sessionId: id, session: session && sessionSummary(id, session), messages } }
+      const hasMore = records.length > limit
+      const page = afterSeq === undefined ? records.slice(-limit) : records.slice(0, limit)
+      const messages = page.map(messageDto)
+      return { kind: 'json', value: { sessionId: id, session, messages, revision,
+        nextBeforeSeq: hasMore && afterSeq === undefined ? messages[0]!.seq : null,
+        nextAfterSeq: hasMore && afterSeq !== undefined ? messages.at(-1)!.seq : null,
+      } as unknown as AgentConsoleJson }
+    },
+
+    async 'jarvis.messages.stream'({ params, query }, context) {
+      const id = identifier(params.sessionId, WEB_SESSION_ID_PATTERN)
+      return { kind: 'sse', stream: streamMessageChanges(id, context.signal, pageSequence(query.afterRevision, 0)) }
     },
 
     async 'jarvis.chat.stream'(request, context) {
       const body = jsonObject(request.body)
       const id = identifier(body.sessionId === undefined ? 'default' : body.sessionId, WEB_SESSION_ID_PATTERN)
       const message = text(body.text, 32_000)
+      if (screenText(message) !== message) return invalidRequest()
       const attachments = chatAttachments(body.attachments)
+      if (attachments?.some(({ name, mime }) => name && screenText(name) !== name || mime && screenText(mime) !== mime)) return invalidRequest()
+      const clientTurnId = body.clientTurnId === undefined ? undefined : identifier(body.clientTurnId, clientTurnIdPattern)
       const occurredAt = now()
       context.ensureCurrent()
-      knownSessionIds.add(id)
+      if (!storage.working.listWebSessions) knownSessionIds.add(id)
       return { kind: 'sse', stream: streamChat({
         turnId: randomUUID(), platform: 'web', scope: ownerScope(id), senderId: ownerUserId, senderName: context.principal.username ?? 'Owner',
         text: message, ...(attachments === undefined ? {} : { attachments }), directlyAddressed: true, occurredAt,
+        ...(clientTurnId === undefined ? {} : { clientTurnId }),
         signal: context.signal, isCurrent: () => context.isCurrent(), ensureCurrent: async () => { context.ensureCurrent() },
       }, id) }
     },
@@ -243,7 +420,9 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
         .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, recentResolvedLimit) : []
       const approvals = [...pending, ...resolved].map(({ id, title, kind, riskTier, status, payloadJson, createdBy, scheduleAt,
         createdAt, updatedAt, failureReason, resultJson }) => ({ id, title, kind, riskTier, status, payloadJson, createdBy, scheduleAt,
-        createdAt, updatedAt, failureReason, resultJson } satisfies JarvisApprovalItem))
+        createdAt, updatedAt, failureReason, resultJson,
+        allowedActions: status === 'awaiting_approval' ? ['approve', 'reject'] : [],
+      } satisfies JarvisApprovalItem))
       return { kind: 'json', value: { approvals } }
     },
 
@@ -364,6 +543,8 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
 
   return AGENT_CONSOLE_SERVICES.flatMap(service => {
     const handle = handlers[service.operation]
-    return handle ? [{ ...service, handle }] : []
+    return handle ? [{ ...service, handle,
+      ...(service.operation === 'jarvis.chat.stream' ? { maxBodyBytes: WEB_CHAT_MAX_REQUEST_BYTES } : {}),
+    }] : []
   })
 }

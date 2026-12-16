@@ -3,6 +3,7 @@ import { createSqliteCommitmentStore } from './sqliteCommitmentStore.js'
 import { openUnifiedSqliteDatabase, type SqliteOpenOptions } from './sqliteDatabase.js'
 import { createSqliteLongTermMemoryStore } from './sqliteLongTermMemoryStore.js'
 import { applyUnifiedSqliteMigrations, getUnifiedSqliteSchemaVersion } from './sqliteMigrations.js'
+import { createSqliteQqMessageProcessingStore } from './sqliteQqMessageProcessingStore.js'
 import { createSqliteWorkingMemoryStore } from './sqliteWorkingMemoryStore.js'
 
 export interface SqliteUnifiedStorageOptions extends Omit<SqliteOpenOptions, 'filename'> {
@@ -38,6 +39,7 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
   return {
     dialect: 'sqlite',
     working,
+    qq: createSqliteQqMessageProcessingStore(db, working.appendInTransaction),
     longTerm,
     commitments,
     async health(): Promise<UnifiedStorageHealth> {
