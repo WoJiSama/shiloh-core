@@ -9,6 +9,7 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import WebSocket, { WebSocketServer } from 'ws'
+import { waitForGate } from './helpers/pendingOperation.js'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
 const release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
@@ -52,28 +53,39 @@ async function* videoChunks(size, onChunk) {
     remaining -= bytes.length; onChunk?.(bytes); yield bytes
   }
 }
-async function consume(url, artifact) {
-  const response = await new Promise((resolve, reject) => { const request = get(url, resolve); request.on('error', reject) })
-  assert.equal(response.statusCode, 200)
-  assert.equal(response.headers['content-type'], artifact.mime)
-  assert.equal(response.headers['content-length'], String(artifact.sizeBytes))
-  assert.equal(response.headers['cache-control'], 'no-store')
-  const digest = createHash('sha256'); let size = 0
-  for await (const bytes of response) { size += bytes.length; digest.update(bytes) }
-  assert.equal(size, artifact.sizeBytes)
-  assert.equal(digest.digest('hex'), artifact.sha256)
-  return { url, size, sha256: artifact.sha256 }
+async function consume(url, artifact, trackRequest) {
+  const response = await new Promise((resolve, reject) => {
+    const request = get(url, { agent: false }, resolve)
+    request.on('error', reject); trackRequest(request)
+  })
+  try {
+    assert.equal(response.statusCode, 200)
+    assert.equal(response.headers['content-type'], artifact.mime)
+    assert.equal(response.headers['content-length'], String(artifact.sizeBytes))
+    assert.equal(response.headers['cache-control'], 'no-store')
+    const digest = createHash('sha256'); let size = 0
+    for await (const bytes of response) { size += bytes.length; digest.update(bytes) }
+    assert.equal(size, artifact.sizeBytes)
+    assert.equal(digest.digest('hex'), artifact.sha256)
+    return { url, size, sha256: artifact.sha256 }
+  } finally {
+    response.destroy()
+  }
 }
-async function status(url) {
+async function status(url, trackRequest) {
   return new Promise((resolve, reject) => {
-    const request = get(url, response => { response.resume(); response.on('end', () => resolve(response.statusCode)); response.on('error', reject) })
-    request.on('error', reject)
+    const request = get(url, { agent: false }, response => {
+      response.on('end', () => resolve(response.statusCode))
+      response.on('error', reject)
+      response.resume()
+    })
+    request.on('error', reject); trackRequest(request)
   })
 }
 async function pausedConsumption(url, trackRequest) {
   const reached = gate(), finished = gate()
   let response, bytes = 0, ended = false, aborted = false, paused = true, socketClosed = false
-  const request = get(url, incoming => {
+  const request = get(url, { agent: false }, incoming => {
     response = incoming
     incoming.on('error', () => {})
     incoming.once('aborted', () => { aborted = true; finished.release() })
@@ -83,7 +95,9 @@ async function pausedConsumption(url, trackRequest) {
     if (incoming.statusCode !== 200) { incoming.resume(); reached.release() }
   })
   trackRequest(request)
-  request.once('socket', socket => socket.once('close', () => { socketClosed = true; finished.release(); response?.resume() }))
+  request.once('socket', socket => socket.once('close', () => {
+    socketClosed = true; finished.release(); reached.release(); response?.resume()
+  }))
   request.on('error', () => { finished.release(); reached.release() })
   await bounded(reached.promise, 'first real HTTP video block')
   assert.equal(response?.statusCode, 200)
@@ -96,16 +110,53 @@ async function pausedConsumption(url, trackRequest) {
 async function fixture(t, transport) {
   const directory = await mkdtemp(path.join(tmpdir(), 'qq-relay-integration-'))
   const sourceDirectory = path.join(directory, 'source'), bridgeDirectory = path.join(directory, 'bridge')
-  await mkdir(sourceDirectory); await mkdir(bridgeDirectory)
-  const store = await createAgentMediaArtifactStore({ directory: sourceDirectory })
+  let store, bridge, server, adapter, url
   let openHook, bridgeClosed = false, disconnected = 0, handler = async () => success(123456)
-  const bridge = await openQqMediaRelayBridge({ directory: bridgeDirectory, resources: { async open(artifact, scope) {
-    const reader = await store.open(artifact, scope)
-    if (openHook) await openHook(artifact, scope)
-    return reader
-  } }, listen: { host: '127.0.0.1', port: 0 }, advertisedOrigin: 'http://127.0.0.1:0', allowedPeers: ['127.0.0.1'] })
   const peers = [], requests = [], frames = [], errors = [], operations = new Set(), leases = [], httpRequests = new Set()
-  let server, url
+  const trackRequest = request => {
+    httpRequests.add(request)
+    request.once('close', () => httpRequests.delete(request))
+  }
+  const closeBridge = async () => { await bridge.close(); bridgeClosed = true; assert.deepEqual(await readdir(bridgeDirectory), []) }
+  t.after(async () => {
+    try {
+      adapter?.stop()
+    } finally {
+      for (const request of httpRequests) request.destroy()
+      for (const peer of peers) peer.terminate()
+      const outcomes = await Promise.allSettled([
+        bridge && bounded(closeBridge(), 'close media bridge'),
+        server && bounded(new Promise(resolve => server.close(resolve)), 'close WebSocket server'),
+        bounded(Promise.allSettled([...operations]), 'settle peer requests'),
+      ])
+      try {
+        await bounded(Promise.allSettled(leases.map(lease => lease.release())), 'release source media leases')
+      } finally {
+        try {
+          if (store) {
+            await bounded(store.close(), 'close source media store')
+            assert.deepEqual(await readdir(sourceDirectory), [])
+          }
+        } finally {
+          await rm(directory, { recursive: true, force: true })
+        }
+      }
+      const failed = outcomes.find(outcome => outcome.status === 'rejected')
+      if (failed) throw failed.reason
+    }
+  })
+  await mkdir(sourceDirectory); await mkdir(bridgeDirectory)
+  store = await createAgentMediaArtifactStore({ directory: sourceDirectory })
+  bridge = await openQqMediaRelayBridge({ directory: bridgeDirectory, resources: { async open(artifact, scope) {
+    const reader = await store.open(artifact, scope)
+    try {
+      if (openHook) await openHook(artifact, scope)
+      return reader
+    } catch (error) {
+      await reader.close()
+      throw error
+    }
+  } }, listen: { host: '127.0.0.1', port: 0 }, advertisedOrigin: 'http://127.0.0.1:0', allowedPeers: ['127.0.0.1'] })
   const attach = peer => {
     peers.push(peer); peer.on('error', () => {})
     peer.on('message', raw => {
@@ -119,19 +170,28 @@ async function fixture(t, transport) {
         errors.push(error)
         if (peer.readyState === WebSocket.OPEN) peer.send(JSON.stringify({ status: 'failed', retcode: 1200, data: null, echo: request.echo }))
       })
-      operations.add(operation); void operation.finally(() => operations.delete(operation))
+      operations.add(operation)
+      const settled = () => operations.delete(operation)
+      void operation.then(settled, settled)
     })
     return peer
   }
   if (transport === 'forward-websocket') {
-    server = new WebSocketServer({ host: '127.0.0.1', port: 0 }); await once(server, 'listening')
-    server.on('connection', attach); url = `ws://127.0.0.1:${server.address().port}`
+    server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+    server.on('connection', attach)
+    await bounded(once(server, 'listening'), 'start WebSocket server')
+    url = `ws://127.0.0.1:${server.address().port}`
   } else {
-    const allocator = createServer(); allocator.listen(0, '127.0.0.1'); await once(allocator, 'listening')
-    url = `ws://127.0.0.1:${allocator.address().port}/onebot`
-    await new Promise(resolve => allocator.close(resolve))
+    const allocator = createServer()
+    try {
+      allocator.listen(0, '127.0.0.1')
+      await bounded(once(allocator, 'listening'), 'allocate reverse WebSocket port')
+      url = `ws://127.0.0.1:${allocator.address().port}/onebot`
+    } finally {
+      await bounded(new Promise(resolve => allocator.close(resolve)), 'close reverse port allocator')
+    }
   }
-  const adapter = createOneBotConnection({ connection: { id: connectionId, account }, transport, url, accessToken: token,
+  adapter = createOneBotConnection({ connection: { id: connectionId, account }, transport, url, accessToken: token,
     mediaRelay: { bridge }, onDisconnect() { disconnected++ }, onReconnect() {}, onError() {}, onEventError() {} })
   const connectPeer = async () => {
     const deadline = Date.now() + 5_000
@@ -139,27 +199,16 @@ async function fixture(t, transport) {
       const peer = attach(new WebSocket(url, { headers: {
         Authorization: `Bearer ${token}`, 'X-Self-ID': account.id, 'X-Client-Role': 'Universal',
       } }))
-      try { await once(peer, 'open'); return peer } catch { peer.terminate(); await delay(10) }
+      try { await bounded(once(peer, 'open'), 'connect reverse WebSocket peer', deadline - Date.now()); return peer }
+      catch { peer.terminate(); await delay(10) }
     }
     assert.fail('reverse media listener did not accept its local peer')
   }
-  const closeBridge = async () => { await bridge.close(); bridgeClosed = true; assert.deepEqual(await readdir(bridgeDirectory), []) }
-  t.after(async () => {
-    adapter.stop()
-    for (const request of httpRequests) request.destroy()
-    for (const peer of peers) peer.terminate()
-    await closeBridge()
-    await Promise.allSettled([...operations])
-    if (server) await new Promise(resolve => server.close(resolve))
-    await Promise.allSettled(leases.map(lease => lease.release()))
-    await store.close(); assert.deepEqual(await readdir(sourceDirectory), [])
-    await rm(directory, { recursive: true, force: true })
-  })
   const started = adapter.start(async () => {}); void started.catch(() => {})
   if (transport === 'reverse-websocket') await connectPeer()
-  await started
+  await bounded(started, 'start OneBot media adapter')
   return { adapter, bridge, store, directory, bridgeDirectory, requests, frames, errors, connectPeer, closeBridge,
-    trackRequest(request) { httpRequests.add(request); request.once('close', () => httpRequests.delete(request)) },
+    trackRequest, consume: (url, artifact) => consume(url, artifact, trackRequest),
     disconnectPeer() { peers.findLast(peer => peer.readyState === WebSocket.OPEN)?.terminate() },
     setHandler(value) { handler = value }, setOpenHook(value) { openHook = value }, disconnected: () => disconnected,
     async image(bytes = PNG, mime = 'image/png') { const lease = await store.stage({ kind: 'image', mime, chunks: chunks(bytes) }, context()); leases.push(lease); return lease.artifact },
@@ -170,7 +219,7 @@ async function fixture(t, transport) {
     },
     sends() { return requests.filter(request => request.action !== 'get_login_info') },
     async assertCleanRoutes(urls) {
-      if (!bridgeClosed) for (const url of urls) assert.equal(await status(url), 404)
+      if (!bridgeClosed) for (const url of urls) assert.equal(await status(url, trackRequest), 404)
       await waitFor(async () => (await Promise.all((await readdir(bridgeDirectory)).map(async name =>
         (await readdir(path.join(bridgeDirectory, name)).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error))).length === 0))).every(Boolean), 'bridge files release')
       assert.deepEqual(errors, [])
@@ -199,7 +248,7 @@ for (const transport of ['forward-websocket', 'reverse-websocket']) {
       const expected = request.action === 'send_group_forward_msg' ? [cover, large, thumbnail, second, thumbnail] : [large, thumbnail, second, thumbnail]
       const urls = urlsOf(request); seenUrls.push(...urls)
       assert.equal(urls.length, expected.length)
-      for (let index = 0; index < urls.length; index++) fetched.push(await consume(urls[index], expected[index]))
+      for (let index = 0; index < urls.length; index++) fetched.push(await f.consume(urls[index], expected[index]))
       return success(request.action === 'send_group_forward_msg' ? 910001 : 910002)
     })
     const mixed = [{ parts: [{ kind: 'text', text: '第一段说明' }, { kind: 'image', artifact: cover }] },
@@ -227,7 +276,7 @@ for (const transport of ['forward-websocket', 'reverse-websocket']) {
   test(`${transport} keeps missing IDs and disconnects unknown without retries or reconnect replay`, { timeout: 20_000 }, async t => {
     const f = await fixture(t, transport), cover = await f.image(), items = [{ parts: [{ kind: 'image', artifact: cover }] }], urls = []
     f.setHandler(async request => {
-      assertNativeWire(f, request); urls.push(...urlsOf(request)); await consume(urls.at(-1), cover)
+      assertNativeWire(f, request); urls.push(...urlsOf(request)); await f.consume(urls.at(-1), cover)
       return { status: 'ok', retcode: 0, data: { res_id: 'resource-is-not-message-id' } }
     })
     assert.deepEqual(await f.adapter.actions.sendMediaRelay(action(items)), { state: 'unknown' })
@@ -247,12 +296,17 @@ for (const transport of ['forward-websocket', 'reverse-websocket']) {
     const f = await fixture(t, transport), cover = await f.image(), reached = gate(), held = gate(), urls = []
     let opens = 0, firstCurrent = true, secondCurrent = true
     f.setOpenHook(async () => { if (++opens === 1) { reached.release(); await held.promise } })
-    f.setHandler(async request => { urls.push(...urlsOf(request)); await consume(urls.at(-1), cover); return success(910010) })
+    f.setHandler(async request => { urls.push(...urlsOf(request)); await f.consume(urls.at(-1), cover); return success(910010) })
     const items = [{ parts: [{ kind: 'image', artifact: cover }] }]
     const first = withDeliveryGuard(() => firstCurrent, () => f.adapter.actions.sendMediaRelay(action(items)))
-    await bounded(reached.promise, 'first real artifact reader')
-    const second = withDeliveryGuard(() => secondCurrent, () => f.adapter.actions.sendMediaRelay(action(items)))
-    secondCurrent = false; held.release()
+    let second
+    try {
+      await waitForGate(reached.promise, first, 'first real artifact reader', 5_000)
+      second = withDeliveryGuard(() => secondCurrent, () => f.adapter.actions.sendMediaRelay(action(items)))
+      secondCurrent = false
+    } finally {
+      held.release()
+    }
     assert.deepEqual(await first, { state: 'sent', messageId: '910010' })
     assert.equal((await bounded(second, 'revoked queued relay')).state, 'failed')
     firstCurrent = false; await delay(80)
@@ -264,12 +318,15 @@ for (const transport of ['forward-websocket', 'reverse-websocket']) {
     const f = await fixture(t, transport), cover = await f.image(), reached = gate(), held = gate()
     f.setOpenHook(async () => { reached.release(); await held.promise })
     const pending = f.adapter.actions.sendMediaRelay(action([{ parts: [{ kind: 'image', artifact: cover }] }]))
-    await bounded(reached.promise, 'staging before reconnect')
-    f.disconnectPeer()
-    await waitFor(() => f.disconnected() === 1, 'preparation socket disconnect')
-    if (transport === 'reverse-websocket') await f.connectPeer()
-    await waitFor(() => f.adapter.isReady(), 'reverified socket during preparation')
-    held.release()
+    try {
+      await waitForGate(reached.promise, pending, 'staging before reconnect', 5_000)
+      f.disconnectPeer()
+      await waitFor(() => f.disconnected() === 1, 'preparation socket disconnect')
+      if (transport === 'reverse-websocket') await f.connectPeer()
+      await waitFor(() => f.adapter.isReady(), 'reverified socket during preparation')
+    } finally {
+      held.release()
+    }
     assert.equal((await bounded(pending, 'old socket preparation cancellation')).state, 'failed')
     assert.equal(f.sends().length, 0)
     await delay(50)
@@ -288,25 +345,32 @@ for (const transport of ['forward-websocket', 'reverse-websocket']) {
         return cancellation === 'bridge-close' ? { status: 'failed', retcode: 1200, data: null, message: 'HTTP resource unavailable' } : success(910099)
       })
       const pending = f.adapter.actions.sendMediaRelay(action([{ parts: [{ kind: 'video', artifact: video, thumbnail }] }]), { isCurrent: () => current })
-      await bounded(reached.promise, 'paused native video HTTP consumption')
-      assert.ok(consumption.bytes < video.sizeBytes)
-      let closing
-      if (cancellation === 'guard') current = false
-      else if (cancellation === 'stop') f.adapter.stop()
-      else closing = f.closeBridge()
-      // Keep the response paused while the server revokes its active route. Then
-      // drain only kernel/client buffers so Node can observe the peer's close.
-      await delay(50); consumption.resume()
-      if (closing) await closing
-      assert.deepEqual(await bounded(pending, 'cancelled dispatched relay'), { state: 'unknown' })
-      await bounded(consumption.finished, 'aborted native HTTP response')
-      await waitFor(() => consumption.socketClosed, 'closed native HTTP socket')
-      assert.equal(consumption.ended, false); assert.equal(consumption.aborted, true)
-      assert.ok(consumption.bytes < video.sizeBytes)
-      await delay(50); assert.equal(f.sends().length, 1)
-      await f.assertCleanRoutes([nativeUrl])
-      await f.closeBridge()
-      assert.deepEqual(await readdir(f.bridgeDirectory), [])
+      try {
+        await waitForGate(reached.promise, pending, 'paused native video HTTP consumption', 5_000)
+        assert.ok(consumption.bytes < video.sizeBytes)
+        let closing
+        if (cancellation === 'guard') current = false
+        else if (cancellation === 'stop') f.adapter.stop()
+        else {
+          closing = f.closeBridge()
+          void closing.catch(() => {})
+        }
+        // Keep the response paused while the server revokes its active route. Then
+        // drain only kernel/client buffers so Node can observe the peer's close.
+        await delay(50); consumption.resume()
+        if (closing) await closing
+        assert.deepEqual(await bounded(pending, 'cancelled dispatched relay'), { state: 'unknown' })
+        await bounded(consumption.finished, 'aborted native HTTP response')
+        await waitFor(() => consumption.socketClosed, 'closed native HTTP socket')
+        assert.equal(consumption.ended, false); assert.equal(consumption.aborted, true)
+        assert.ok(consumption.bytes < video.sizeBytes)
+        await delay(50); assert.equal(f.sends().length, 1)
+        await f.assertCleanRoutes([nativeUrl])
+        await f.closeBridge()
+        assert.deepEqual(await readdir(f.bridgeDirectory), [])
+      } finally {
+        consumption?.request.destroy()
+      }
     })
   }
 }

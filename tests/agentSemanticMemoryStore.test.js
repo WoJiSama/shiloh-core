@@ -181,9 +181,13 @@ test('a revision change between pages cannot mix vector generations', redisTest,
 
 test('standalone semantic snapshot traffic cannot hold up the inbox socket or dispatch a revoked queued write', redisTest, async t => {
   const f = await fixture(t, 'semantic-store-isolation')
+  const endpoint = new URL(f.url)
+  const upstream = endpoint.protocol === 'unix:'
+    ? { path: decodeURIComponent(endpoint.pathname) }
+    : { host: endpoint.hostname, port: Number(endpoint.port || 6379) }
   const peers = []
   const proxy = createServer(front => {
-    const back = createConnection({ path: new URL(f.url).pathname })
+    const back = createConnection(upstream)
     front.on('error', () => back.destroy()).once('close', () => back.destroy())
     back.on('error', () => front.destroy()).once('close', () => front.destroy())
     front.pipe(back).pipe(front)

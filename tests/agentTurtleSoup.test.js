@@ -20,6 +20,7 @@ function fixture(t, overrides = {}) {
   const binding = { source: 'configured', id: conversationAddressKey(target), revision: 'r1', agentId: 'daily', personaId: 'default', connectionId: 'qq-main', target }
   let at = 1800000000000, message = 0, enabled = true, model = async messages => String(messages[0]?.content).includes('判题员') ? JSON.stringify({ coveredIds: ['kp1', 'kp2'], contradictedIds: [], correct: true, reason: '事实吻合' }) : '是', backgroundBudget = 0, beforeSend, privateSend, ensure
   const sends = [], privateSends = [], modelCalls = [], backgroundOrigins = [], handlers = []
+  const allowedBackgroundSources = new Set()
   const config = () => ({ ...resolveTurtleSoupConfig({}), minPlayers: 2, baseDir: 'must-not-read-legacy', enabled, ...overrides.config })
   const source = (text, user = 'alice', selected = binding) => ({ version: 1, conversation: structuredClone(selected.target),
     sender: { platform: selected.target.account.platform, namespace: selected.target.account.namespace, id: user },
@@ -40,7 +41,7 @@ function fixture(t, overrides = {}) {
     async callModel(messages, options, authority) { modelCalls.push({ messages, options, authority }); await authority.ensureCurrent(); return model(messages, options, authority) },
     async authorizeBackground(origin) {
       backgroundOrigins.push(structuredClone(origin))
-      if (backgroundBudget-- <= 0) return undefined
+      if (!allowedBackgroundSources.delete(origin.source.messageId) && backgroundBudget-- <= 0) return undefined
       return context(origin.source.text, origin.source.sender.id, 'member', origin.binding, origin.source)
     },
     now: () => at, sweepIntervalMs: 60000,
@@ -55,6 +56,7 @@ function fixture(t, overrides = {}) {
     setModel(value) { model = value }, setEnabled(value) { enabled = value }, setBeforeSend(value) { beforeSend = value },
     setPrivateSend(value) { privateSend = value }, setEnsure(value) { ensure = value },
     advance(ms) { at += ms }, allowBackground(count = 1) { backgroundBudget = count },
+    allowBackgroundFrom(source) { allowedBackgroundSources.add(source.messageId) },
   }
 }
 async function playing(f) {
@@ -246,15 +248,20 @@ test('real deadline timer follows the same original-source authorization and res
   assert.match(f.sends.at(-1).text, /雨夜/u)
 })
 
-test('post-game model work reauthorizes its own triggering source instead of borrowing the opening command', async t => {
+test('post-game model work reauthorizes its own triggering source instead of borrowing the opening command', { timeout: 5000 }, async t => {
   const f = fixture(t)
   await playing(f)
   await f.send('他是盲人吗？')
-  await delay(10)
-  f.allowBackground()
-  await f.send('.游戏 海龟汤 结束')
-  await until(() => f.modelCalls.some(call => String(call.messages[0]?.content).includes('赛后解说')))
-  const award = f.modelCalls.find(call => String(call.messages[0]?.content).includes('赛后解说'))
-  assert.equal(award.authority.source.text, '.游戏 海龟汤 结束')
-  assert.notEqual(award.authority.source.messageId, f.sends[0].source)
+  const endCommand = f.context('.游戏 海龟汤 结束')
+  const awardStarted = gate()
+  f.setModel(async (messages, _options, authority) => {
+    if (String(messages[0]?.content).includes('赛后解说')) awardStarted.resolve(authority.source)
+    return '是'
+  })
+  f.allowBackgroundFrom(endCommand.source)
+  await f.handler.handle(endCommand)
+  const awardSource = await awardStarted.promise
+  assert.equal(awardSource.text, '.游戏 海龟汤 结束')
+  assert.equal(awardSource.messageId, endCommand.source.messageId)
+  assert.notEqual(awardSource.messageId, f.sends[0].source)
 })

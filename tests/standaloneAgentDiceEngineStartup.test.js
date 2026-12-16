@@ -5,6 +5,7 @@ import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { replaceStartupFunctions } from './helpers/standaloneStartupExports.mjs'
 import YAML from 'yaml'
 
 // This suite deliberately loads source main, never a previously built release.
@@ -16,34 +17,41 @@ else process.env.SHILOH_AGENT_SOURCE_TEST = previousSourceTest
 
 const key = Symbol.for('shiloh-test.dice-engine-startup'), state = 'globalThis[Symbol.for("shiloh-test.dice-engine-startup")]'
 registerHooks({ load(url, context, next) {
-  if (/\/src\/core\/index\.ts$/u.test(url)) return { format: 'module', shortCircuit: true,
-    source: `export { createLinuxSystemdAgentDiceScriptRunner } from '../modules/dice/infrastructure/agentDiceScriptProcess.js'
+  if (/\/(?:src|dist\/backend)\/core\/agentRuntime\.(?:ts|js)$/u.test(url)) {
+    return replaceStartupFunctions(next(url, context), ['createAgentRuntime'], `
       export function createAgentRuntime(options) { const g = ${state}; g.core = options; g.events.push('core_create'); return {
       runtime: { async runAdministration(_guard, run) { return run() } },
       async start() { g.events.push('core_start'); await g.onStart(options); process.emit('SIGTERM') },
-      async stop() { g.events.push('core_stop') } } }` }
-  if (/\/modules\/runtime\/infrastructure\/agentRedis\.ts$/u.test(url)) return { format: 'module', shortCircuit: true,
-    source: `function unexpected(method) { const g = ${state}; g.storageCalls.push(method); throw Error('startup must not access dice state: ' + method) }
+      async stop() { g.events.push('core_stop') } } }`)
+  }
+  if (/\/modules\/runtime\/infrastructure\/agentRedis\.(?:ts|js)$/u.test(url)) {
+    return replaceStartupFunctions(next(url, context), ['connectAgentRedis', 'openAgentRedis'], `
+      function unexpected(method) { const g = ${state}; g.storageCalls.push(method); throw Error('startup must not access dice state: ' + method) }
       const storage = Object.fromEntries(['get', 'mGet', 'set', 'del', 'eval'].map(method => [method, async () => unexpected(method)]));
       // Startup reads any saved DingTalk reply policies in one batch; none are stored here.
       storage.getMany = async keys => keys.map(() => null);
       // With the console on, startup only marks the traffic counter as started: one SET NX on its own key.
       const trafficStart = "return redis.call('SET', KEYS[1], ARGV[1], 'NX')", rawEval = storage.eval;
       storage.eval = async (script, request) => script === trafficStart && request.keys.length === 1 ? 1 : rawEval();
-      export function agentRedisPrefix(instance) { return 'shiloh-agent:' + instance + ':' }
       export async function connectAgentRedis() { const g = ${state}; g.events.push('redis_check'); return { ...storage,
         async ping() { return 'PONG' }, async close() { g.events.push('redis_check_close') } } }
       export async function openAgentRedis() { const g = ${state}; g.events.push('redis_open'); return {
-        storage, isCurrent: () => g.redisCurrent, async close() { g.events.push('redis_close') } } }` }
+        storage, isCurrent: () => g.redisCurrent, async close() { g.events.push('redis_close') } } }`)
+  }
   // Keep the real persistence/epoch implementation; replace only HTTP/auth I/O.
-  if (/\/bootstrap\/standaloneAgentConsole\.ts$/u.test(url)) return { format: 'module', shortCircuit: true,
-    source: `export function createStandaloneAgentConsole(options) { const g = ${state}; g.console = options; return {
-      async listen() { g.events.push('console_listen') }, async close() { g.events.push('console_close') } } }` }
-  if (/\/bootstrap\/standaloneAgentConsoleAuth\.ts$/u.test(url)) return { format: 'module', shortCircuit: true,
-    source: `export async function openStandaloneAgentConsoleAuth() { const g = ${state}; g.events.push('console_auth'); return {
-      async authorize() { return 'allowed' }, isCurrent: () => true, async close() { g.events.push('console_auth_close') } } }` }
+  if (/\/bootstrap\/standaloneAgentConsole\.(?:ts|js)$/u.test(url)) {
+    return replaceStartupFunctions(next(url, context), ['createStandaloneAgentConsole'], `
+      import { createServer as createFixtureHttpServer } from 'node:http'
+      export function createStandaloneAgentConsole(options) { const g = ${state}; g.console = options; return { server: createFixtureHttpServer(),
+      async listen() { g.events.push('console_listen') }, async close() { g.events.push('console_close') } } }`)
+  }
+  if (/\/bootstrap\/standaloneAgentConsoleAuth\.(?:ts|js)$/u.test(url)) {
+    return replaceStartupFunctions(next(url, context), ['openStandaloneAgentConsoleAuth'], `
+      export async function openStandaloneAgentConsoleAuth() { const g = ${state}; g.events.push('console_auth'); return {
+      async authorize() { return 'allowed' }, isCurrent: () => true, async close() { g.events.push('console_auth_close') } } }`)
+  }
   const result = next(url, context), source = typeof result.source === 'string' ? result.source : Buffer.from(result.source ?? '').toString()
-  if (/\/modules\/dice\/infrastructure\/agentDiceScriptProcess\.ts$/u.test(url)) {
+  if (/\/modules\/dice\/infrastructure\/agentDiceScriptProcess\.(?:ts|js)$/u.test(url)) {
     const names = ['executeAgentDiceScript', 'executeAgentDiceScriptSync', 'executeDarwinAgentDiceScriptDiagnostic', 'executeDarwinAgentDiceScriptDiagnosticSync']
     let captured = source
     for (const name of names) {
@@ -54,7 +62,7 @@ registerHooks({ load(url, context, next) {
     return { ...result, source: captured + names.map(name => `\nexport function ${name}() {
       ${state}.scriptCalls.push('${name}'); throw Error('standalone YAML must not run executable rules') }`).join('') }
   }
-  if (!/\/adapters\/oneBotConnection\.ts$/u.test(url)) return result
+  if (!/\/adapters\/oneBotConnection\.(?:ts|js)$/u.test(url)) return result
   assert.ok(source.includes('export function createOneBotConnection('))
   assert.ok(source.includes('export async function verifyOneBotLogin('))
   return { ...result, source: source.replace('export function createOneBotConnection(', 'function realCreateOneBotConnection(')

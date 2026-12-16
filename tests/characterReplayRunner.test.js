@@ -55,12 +55,13 @@ test('import and help do not read private configuration, call a model, or create
 })
 
 test('CLI budgets are bounded integers and unknown, duplicate, or valueless options fail', () => {
-  const parsed = parseOptions(['--dry-run', '--repetitions', '2', '--max-calls', '3', '--max-http', '4', '--output-dir', 'evidence'], '/tmp')
+  const cwd = os.tmpdir()
+  const parsed = parseOptions(['--dry-run', '--repetitions', '2', '--max-calls', '3', '--max-http', '4', '--output-dir', 'evidence'], cwd)
   assert.equal(parsed.dryRun, true)
   assert.equal(parsed.repetitions, 2)
   assert.equal(parsed.maxCalls, 3)
   assert.equal(parsed.maxHttp, 4)
-  assert.equal(parsed.outputDir, '/tmp/evidence')
+  assert.equal(parsed.outputDir, path.resolve(cwd, 'evidence'))
   for (const args of [
     ['--unknown'], ['--dry-run', '--dry-run'], ['--scenario'],
     ['--max-calls', '0'], ['--max-calls', '201'], ['--max-http', '301'],

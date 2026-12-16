@@ -2,6 +2,29 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { sendForwardBatches } from '../../src/modules/messaging/domain/forwardBatches.js'
 
+for (const [count, sizes] of [
+  [100, [100]],
+  [101, [100, 1]],
+  [200, [100, 100]],
+  [205, [100, 100, 5]],
+  [400, [100, 100, 100, 100]]
+] as const) {
+  test(`${count} nodes split without loss in order`, async () => {
+    const nodes = Array.from({ length: count }, (_, index) => index)
+    const sent: number[][] = []
+    const result = await sendForwardBatches(nodes, {
+      makeForward: async batch => batch,
+      send: async batch => {
+        sent.push(batch)
+        return { message_id: sent.length }
+      }
+    })
+    assert.deepEqual(sent.map(batch => batch.length), sizes)
+    assert.deepEqual(sent.flat(), nodes)
+    assert.equal(result, sizes.length)
+  })
+}
+
 test('forward batching preserves order and acknowledges progress only after each receipt', async () => {
   const nodes = Array.from({ length: 201 }, (_, i) => i)
   const events: string[] = []

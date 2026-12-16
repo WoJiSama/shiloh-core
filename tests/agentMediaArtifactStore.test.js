@@ -6,6 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { bounded, waitForGate } from './helpers/pendingOperation.js'
 
 const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const { createAgentMediaArtifactStore, MAX_AGENT_ARTIFACT_VIDEO_BYTES, MAX_AGENT_ARTIFACT_IMAGE_BYTES } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/media/infrastructure/agentMediaArtifactStore.js')).href)
@@ -43,10 +44,7 @@ async function collect(reader) {
   return Buffer.concat(values)
 }
 async function boundedRejected(operation, label) {
-  let timer
-  try { await Promise.race([assert.rejects(operation, error => { assert.equal(error.message, '媒体资源不可用或操作已取消'); return true }),
-    new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`hung: ${label}`)), 1500) })]) }
-  finally { clearTimeout(timer) }
+  await bounded(assert.rejects(operation, error => { assert.equal(error.message, '媒体资源不可用或操作已取消'); return true }), label, 1500)
 }
 
 test('store stages private immutable bytes and returns only opaque complete metadata', async t => {
@@ -98,11 +96,15 @@ test('global byte and artifact budgets reserve concurrent work atomically and ar
   const pending = f.store.stage({ kind: 'video', mime: 'video/mp4', chunks: (async function* () {
     yield mp4(2 * MiB); reached.release(); await held.promise; yield Buffer.alloc(1)
   })() }, context())
-  await reached.promise
-  await assert.rejects(f.store.stage(video(2 * MiB), context()), /媒体资源不可用/u)
-  const small = await f.store.stage(image(), context())
-  await assert.rejects(f.store.stage(image(), context()), /媒体资源不可用/u)
-  await small.release(); held.release()
+  try {
+    await waitForGate(reached.promise, pending, 'concurrent budget', 5000)
+    await assert.rejects(f.store.stage(video(2 * MiB), context()), /媒体资源不可用/u)
+    const small = await f.store.stage(image(), context())
+    await assert.rejects(f.store.stage(image(), context()), /媒体资源不可用/u)
+    await small.release()
+  } finally {
+    held.release()
+  }
   const large = await pending; assert.equal(large.artifact.sizeBytes, 2 * MiB + 1)
   await large.release()
   const full = await f.store.stage(video(3 * MiB), context()); await full.release()
@@ -130,12 +132,17 @@ test('source signal, current predicate and close cancel a hanging iterator witho
     const iterator = { [Symbol.asyncIterator]() { return this }, async next() { reached.release(); return late.promise },
       return() { returns++; return new Promise(() => {}) } }
     const operation = f.store.stage({ kind: 'image', mime: 'image/png', chunks: iterator }, context({ signal: controller.signal, isCurrent: () => current }))
-    const rejected = boundedRejected(operation, cause)
-    await reached.promise
-    if (cause === 'signal') controller.abort(new Error(f.directory))
-    else if (cause === 'current') current = false
-    else await f.store.close()
-    await rejected; late.release({ done: false, value: PNG }); await delay(25)
+    try {
+      await waitForGate(reached.promise, operation, cause, 5000)
+      const rejected = boundedRejected(operation, cause)
+      if (cause === 'signal') controller.abort(new Error(f.directory))
+      else if (cause === 'current') current = false
+      if (cause === 'close') await Promise.all([rejected, f.store.close()])
+      else await rejected
+    } finally {
+      late.release({ done: false, value: PNG })
+    }
+    await delay(25)
     assert.equal(returns, 1)
     assert.deepEqual(await readdir(f.privateDirectory).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error)), [])
   })
@@ -144,8 +151,14 @@ test('source signal, current predicate and close cancel a hanging iterator witho
 test('hanging asynchronous permission checks cancel before staging or yielding a reader block', async t => {
   const f = await fixture(t), controller = new AbortController(), reached = gate(), late = gate()
   const operation = f.store.stage(image(), context({ signal: controller.signal, async ensureCurrent() { reached.release(); await late.promise } }))
-  const rejected = boundedRejected(operation, 'stage permission')
-  await reached.promise; controller.abort(); await rejected; late.release()
+  try {
+    await waitForGate(reached.promise, operation, 'stage permission', 5000)
+    const rejected = boundedRejected(operation, 'stage permission')
+    controller.abort()
+    await rejected
+  } finally {
+    late.release()
+  }
   assert.deepEqual(await readdir(f.privateDirectory), [])
   const lease = await f.store.stage(image(), context()), readController = new AbortController(), readGate = gate()
   let block = false
@@ -223,13 +236,18 @@ test('store.close cancels active stages and readers and removes only its own chi
   const originalMode = (await stat(directory)).mode & 0o777
   await writeFile(path.join(directory, 'neighbor.txt'), 'retained neighbor')
   const first = await createAgentMediaArtifactStore({ directory }), second = await createAgentMediaArtifactStore({ directory })
-  t.after(() => second.close())
+  t.after(() => Promise.all([first.close(), second.close()]))
   const lease = await first.stage(image(), context()), other = await second.stage(image(), context())
   const reader = await first.open(lease.artifact, context()), iterator = reader.chunks[Symbol.asyncIterator]()
   const reached = gate(), late = gate()
   const staging = first.stage({ kind: 'image', mime: 'image/png', chunks: (async function* () { reached.release(); await late.promise; yield PNG })() }, context())
-  const rejected = boundedRejected(staging, 'close active stage'); await reached.promise
-  await Promise.all([first.close(), first.close()]); await rejected; late.release()
+  try {
+    await waitForGate(reached.promise, staging, 'close active stage', 5000)
+    const rejected = boundedRejected(staging, 'close active stage')
+    await Promise.all([first.close(), first.close(), rejected])
+  } finally {
+    late.release()
+  }
   await assert.rejects(iterator.next()); await reader.close(); await lease.release()
   assert.equal((await stat(directory)).mode & 0o777, originalMode)
   assert.equal(await readFile(path.join(directory, 'neighbor.txt'), 'utf8'), 'retained neighbor')

@@ -1,7 +1,48 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createFetchWithTimeout } from '../../src/adapters/modelFetch.js'
+import type { ChatProviderConfig } from '../../src/contracts/modelGateway.js'
 import { classifyChatRequestFailure, executeChatRequestWithRecovery } from '../../src/modules/models/application/chatRequestRecovery.js'
+import { buildChatRequestData, resolveChatModel } from '../../src/modules/models/domain/modelGateway.js'
+
+const CONFIG: ChatProviderConfig = {
+  providers: 'oneapi',
+  chatAiConfig: { chatApiModel: 'gpt-test' },
+  useTools: true
+}
+
+test('resolveChatModel uses chatApiModel only for the oneapi provider', () => {
+  assert.equal(resolveChatModel(CONFIG), 'gpt-test')
+  assert.equal(resolveChatModel({ ...CONFIG, providers: 'openai' }), undefined)
+  assert.equal(resolveChatModel({}), undefined)
+})
+
+test('buildChatRequestData preserves sampling parameters, model, and messages', () => {
+  const messages = [{ role: 'user', content: 'hi' }]
+  const data = buildChatRequestData(CONFIG, messages, [], 'auto')
+  assert.equal(data.model, 'gpt-test')
+  assert.equal(data.temperature, 0.7)
+  assert.equal(data.top_p, 0.9)
+  assert.deepEqual(data.messages, [{ role: 'user', content: 'hi' }])
+  assert.equal(data.tools, undefined, 'empty tools are omitted')
+})
+
+test('tools are injected only when enabled and selected, and a forced tool is forwarded', () => {
+  const tools = [{ type: 'function', function: { name: 't' } }]
+  assert.deepEqual(buildChatRequestData(CONFIG, [], tools, 'auto').tools, tools)
+  assert.equal(buildChatRequestData(CONFIG, [], tools, 'none').tools, undefined)
+  assert.equal(buildChatRequestData({ ...CONFIG, useTools: false }, [], tools, 'auto').tools, undefined)
+  const choice = { type: 'function', function: { name: 't' } }
+  const forced = buildChatRequestData(CONFIG, [], tools, choice)
+  assert.deepEqual(forced.tool_choice, { type: 'function', function: { name: 't' } })
+})
+
+test('the compiled default fetchWithTimeout uses the platform fetch', async () => {
+  const artifactUrl = new URL('../../../dist/backend/adapters/modelFetch.js', import.meta.url)
+  const { fetchWithTimeout }: typeof import('../../src/adapters/modelFetch.js') = await import(artifactUrl.href)
+  const response = await fetchWithTimeout('data:text/plain,ok', { method: 'GET' }, 5000)
+  assert.equal(response.status, 200)
+})
 
 const waitingFetch: typeof fetch = async (_input, options) => new Promise<Response>((_resolve, reject) => {
   options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true })

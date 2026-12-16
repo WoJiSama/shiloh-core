@@ -20,7 +20,11 @@ test('npm archive supports an external TypeScript host using only public Agent e
   const execute = (command, args, options = {}) => run(command, args, {
     cwd: directory, timeout: 30_000, maxBuffer: 1024 * 1024, ...options,
   })
-  const { stdout } = await execute('npm', ['pack', path.resolve(release), '--ignore-scripts', '--json'])
+  const npmCli = process.platform === 'win32'
+    ? path.resolve(process.env.npm_execpath || path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'))
+    : undefined
+  const executeNpm = args => npmCli ? execute(process.execPath, [npmCli, ...args]) : execute('npm', args)
+  const { stdout } = await executeNpm(['pack', path.resolve(release), '--ignore-scripts', '--json'])
   const [archive] = JSON.parse(stdout)
   const entries = new Set(archive.files.map(file => file.path))
   for (const name of ['npm-shrinkwrap.json', 'release-manifest.json', 'dist/backend/core/index.d.ts',
@@ -49,7 +53,7 @@ test('npm archive supports an external TypeScript host using only public Agent e
       },
     },
   }))
-  await execute('npm', ['ci', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'])
+  await executeNpm(['ci', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'])
   const installed = path.join(directory, 'node_modules', project.name)
   const help = await execute(process.execPath, [path.join(installed, 'scripts/start-agent.mjs'), '--help'])
   assert.match(help.stdout, /--migrate-qq-state/)

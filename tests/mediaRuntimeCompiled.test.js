@@ -58,7 +58,16 @@ test('compiled Bilibili parser consumes valid provider data without leaking unkn
 test('compiled YouTube auth removes private credential files when downloader throws',async()=>{
  let directory
  await assert.rejects(withYoutubeYtDlpAuth({cookieHeader:'SID=secret',poToken:'token'},async args=>{
-  directory=path.dirname(args[1]);assert.equal((await fs.stat(args[1])).mode&0o777,0o600)
+  const cookies=args[args.indexOf('--cookies')+1]
+  const config=args[args.indexOf('--config-locations')+1]
+  directory=path.dirname(cookies)
+  assert.equal(path.dirname(config),directory)
+  assert.match(await fs.readFile(cookies,'utf8'),/SID\tsecret/u)
+  assert.match(await fs.readFile(config,'utf8'),/youtube:po_token=web\+token/u)
+  if(process.platform!=='win32'){
+   assert.equal((await fs.stat(cookies)).mode&0o777,0o600)
+   assert.equal((await fs.stat(config)).mode&0o777,0o600)
+  }
   throw new Error('downloader failure')
  }),/downloader failure/)
  await assert.rejects(fs.stat(directory),{code:'ENOENT'})

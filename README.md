@@ -21,6 +21,10 @@
 
 [v2 架构图谱](docs/architecture/shiloh-v2-agent-architecture.md) · [运行规则](RULES.md) · [安全基线与数据出机](docs/SECURITY_BASELINE.md)
 
+## 开发验证
+
+本地可用 `npm run test:portable` 运行便携测试。完整门禁、环境依赖及单文件执行命令见测试说明。[后端测试](docs/testing.md)
+
 ## 历史兼容
 
 已有 TRSS-Yunzai 环境可查阅插件绑定、命令和数据迁移说明。旧仿真栈在独立 v2 宿主默认退役，兼容入口和历史操作规则见相关文档。[Yunzai 插件绑定](docs/architecture/agent-bindings.md#yunzai-插件中的绑定) · [插件命令](docs/commands.md) · [Yunzai 到独立 Core 的迁移核对](docs/architecture/legacy-core-migration.md)

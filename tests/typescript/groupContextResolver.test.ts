@@ -1,9 +1,121 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {collectForwardContext,normalizeMessageSegments,resolveGroupContextAssets} from '../../src/modules/conversation/infrastructure/groupContextResolver.js'
+import { collectForwardContext, formatGroupContextImagePrompt, normalizeMessageSegments, resolveGroupContextAssets } from '../../src/modules/conversation/infrastructure/groupContextResolver.js'
+import type { ContextRecord } from '../../src/modules/conversation/infrastructure/groupContextResolver.js'
 import {parseForwardCompleteness} from '../../src/modules/conversation/domain/forwardCompleteness.js'
 const forward = (id: string) => ({type:'forward', id})
 const node = (text: string, extra: Record<string, unknown>[] = []) => ({sender:{user_id:7, nickname:'speaker'}, message:[{type:'text', text}, ...extra]})
+const image = (url: string) => ({ type: 'image', url })
+
+test('collects current, quoted and nested forward images in stable source order', async () => {
+  const forwardPayloads = new Map<string, ContextRecord[]>([
+    ['root', [{
+      sender: { user_id: 30001, card: '转发甲' },
+      message: [
+        { type: 'text', text: '第一层' },
+        image('https://img.example/forward-1.jpg'),
+        { type: 'video', data: { url: 'https://video.example/forward.mp4' } },
+        forward('nested')
+      ]
+    }]],
+    ['nested', [{
+      sender: { user_id: 30002, nickname: '转发乙' },
+      message: [
+        { type: 'text', text: '第二层' },
+        image('https://img.example/forward-2.jpg')
+      ]
+    }]]
+  ])
+  const group = { getForwardMsg: async (id: string) => forwardPayloads.get(id) ?? [] }
+  const reply = {
+    sender: { user_id: 20001, card: '被引用的人' },
+    message: [image('https://img.example/reply-1.jpg'), image('https://img.example/reply-2.jpg')]
+  }
+  const e = {
+    user_id: 10001,
+    sender: { card: '当前用户' },
+    message: [image('https://img.example/current.jpg'), forward('root')]
+  }
+
+  const context = await resolveGroupContextAssets({ e, group, reply })
+
+  assert.equal(context.replyTargetUserId, '20001')
+  assert.deepEqual(context.images.map(item => item.source), [
+    'https://img.example/current.jpg',
+    'https://img.example/reply-1.jpg',
+    'https://img.example/reply-2.jpg',
+    'https://img.example/forward-1.jpg',
+    'https://img.example/forward-2.jpg'
+  ])
+  assert.match(context.forwardText, /转发甲: 第一层\[图片\]/)
+  assert.match(context.forwardText, /转发乙: 第二层\[图片\]/)
+  assert.match(formatGroupContextImagePrompt(context.images), /第5张：合并转发中 转发乙/)
+  assert.deepEqual(context.videos.map(item => item.source), ['https://video.example/forward.mp4'])
+
+  const [root] = context.forwardNodes
+  assert.equal(root?.id, 'root')
+  const rootNode = root?.nodes[0]
+  assert.equal(rootNode?.nickname, '转发甲')
+  assert.equal(rootNode?.user_id, '30001')
+  assert.deepEqual(rootNode?.message[1], image('https://img.example/forward-1.jpg'))
+  const nested = rootNode?.nested_forwards[0]
+  assert.equal(nested?.id, 'nested')
+  assert.equal(nested?.nodes[0]?.nickname, '转发乙')
+  assert.deepEqual(nested?.nodes[0]?.message[1], image('https://img.example/forward-2.jpg'))
+})
+
+test('deduplicates repeated forwarded images and stops recursive loops', async () => {
+  const group = {
+    async getForwardMsg(id: string) {
+      if (id !== 'loop') return []
+      return [{ sender: { nickname: '循环' }, message: [image('https://img.example/same.jpg'), forward('loop')] }]
+    }
+  }
+  const result = await collectForwardContext(group, [forward('loop')])
+  assert.deepEqual(result.images.map(item => item.source), ['https://img.example/same.jpg'])
+  assert.deepEqual(result.forwardIds, ['loop'])
+  assert.equal(result.forwardNodes[0]?.nodes[0]?.nested_forwards[0]?.nodes.length, 0)
+})
+
+test('supports adapter data fields and ignores inaccessible image filenames', async () => {
+  const context = await resolveGroupContextAssets({
+    e: {
+      message: [
+        { type: 'image', data: { url: 'https://img.example/data-url.png' } },
+        { type: 'image', file: 'local-cache-name.jpg' }
+      ]
+    }
+  })
+  assert.deepEqual(context.images.map(item => item.source), ['https://img.example/data-url.png'])
+})
+
+test('deduplicates QQ image URL variants by stable fileid', async () => {
+  const fileId = 'AQAQ-example-file-id'
+  const context = await resolveGroupContextAssets({
+    e: {
+      message: [
+        image(`https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=${fileId}&spec=0&rkey=first`),
+        image(`https://multimedia.nt.qq.com.cn/download?fileid=${fileId}&spec=720&rkey=second`)
+      ]
+    }
+  })
+  assert.equal(context.images.length, 1)
+  assert.equal(context.images[0]?.fileId, fileId)
+  assert.doesNotMatch(formatGroupContextImagePrompt(context.images), /第2张/)
+})
+
+test('preserves Excel file names and file ids for downstream workbook tools', async () => {
+  const context = await resolveGroupContextAssets({
+    e: {
+      user_id: 10001,
+      message: [{ type: 'file', data: { name: '预算.xlsx', file_id: 'file-123' } }]
+    }
+  })
+  assert.equal(context.files.length, 1)
+  assert.equal(context.files[0]?.fileName, '预算.xlsx')
+  assert.equal(context.files[0]?.fileId, 'file-123')
+})
+
 test('untrusted forward payload shapes fail safely and recursive snapshots remain bounded',async()=>{
  assert.deepEqual(normalizeMessageSegments({message:[null,3,{type:'text',text:'valid'}]}),[{},{},{type:'text',text:'valid'}])
  let requests=0

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { once } from 'node:events'
 import { access, chmod, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
@@ -400,9 +401,10 @@ test('real isolated Chrome keeps anonymous first-party challenge cookies, uses p
   const cookie = 'ANONYMOUS_BROWSER_SESSION_12345', jsCookie = 'ANONYMOUS_BROWSER_JS_TOKEN_12345', observations = []
   let pages = 0, detailCookies = '', inFlight = 0, maximum = 0, detailedAt = 0
   const stalledStylesheet = Promise.withResolvers()
-  const directory = await realpath(await mkdtemp(path.join(tmpdir(), 'douyin-browser-test-'))), artifacts = await createAgentMediaArtifactStore({ directory })
-  let prepared
-  t.after(async () => { await prepared?.release(); await artifacts.close(); assert.deepEqual(await readdir(directory), []); await rm(directory, { recursive: true, force: true }) })
+  const cancel = new AbortController(), signal = AbortSignal.any([t.signal, cancel.signal])
+  const scriptTimers = new Set()
+  const directory = await realpath(await mkdtemp(path.join(tmpdir(), 'douyin-browser-test-')))
+  let artifacts, prepared
   const server = http.createServer(async (request, output) => {
     observations.push({ path: request.url, cookie: request.headers.cookie }); inFlight++; maximum = Math.max(maximum, inFlight); output.on('close', () => inFlight--)
     if (request.url.startsWith(`/note/${ID}`)) {
@@ -419,24 +421,56 @@ test('real isolated Chrome keeps anonymous first-party challenge cookies, uses p
       stalledStylesheet.resolve()
     } else if (request.url.startsWith('/aweme/v1/web/aweme/detail/')) {
       await stalledStylesheet.promise
+      if (signal.aborted || output.destroyed) return
       detailCookies = request.headers.cookie || ''; output.setHeader('content-type', 'application/json')
       detailedAt = performance.now()
       output.end(JSON.stringify({ recommended: [gallery(1, { aweme_id: OTHER })], aweme_detail: gallery(2) }))
-    } else if (/^\/app-\d+\.js$/u.test(request.url)) { output.setHeader('content-type', 'application/javascript'); setTimeout(() => output.end('window.fixtureLoaded=true'), 20) }
-    else { output.setHeader('content-type', 'image/png'); output.end(PNG) }
+    } else if (/^\/app-\d+\.js$/u.test(request.url)) {
+      output.setHeader('content-type', 'application/javascript')
+      const timer = setTimeout(() => {
+        scriptTimers.delete(timer)
+        if (!output.destroyed) output.end('window.fixtureLoaded=true')
+      }, 20)
+      scriptTimers.add(timer)
+      output.once('close', () => { clearTimeout(timer); scriptTimers.delete(timer) })
+    } else { output.setHeader('content-type', 'image/png'); output.end(PNG) }
   })
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => new Promise(resolve => server.close(resolve)))
+  t.after(async () => {
+    cancel.abort()
+    stalledStylesheet.resolve()
+    for (const timer of scriptTimers) clearTimeout(timer)
+    const errors = []
+    for (const cleanup of [
+      async () => {
+        if (!server.listening) return
+        // The test deliberately leaves /slow.css open while it verifies the detail response.
+        const closed = new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+        server.closeAllConnections()
+        await closed
+      },
+      () => prepared?.release(),
+      () => artifacts?.close(),
+      async () => assert.deepEqual(await readdir(directory), []),
+      () => rm(directory, { recursive: true, force: true }),
+    ]) {
+      try { await cleanup() } catch (error) { errors.push(error) }
+    }
+    if (errors.length) throw new AggregateError(errors, 'isolated Chrome fixture cleanup failed')
+  })
+  artifacts = await createAgentMediaArtifactStore({ directory })
+  await once(server.listen(0, '127.0.0.1'), 'listening')
+  const port = server.address().port
   const provider = createAgentDouyinRelayProvider({ directory, artifacts,
     lookup: async host => [{ address: host === 'lf-private.bytegoofy.com' ? '127.0.0.1' : '8.8.8.8', family: 4 }],
     request: (url, address, signal, policy) => new Promise((resolve, reject) => {
       assert.equal(address.address, '8.8.8.8'); assert.equal(url.protocol, 'https:')
       if (url.hostname !== 'www.douyin.com') assert.equal(policy.headers.Cookie, undefined)
-      const request = http.get({ host: '127.0.0.1', port: server.address().port, path: url.pathname + url.search, signal, headers: { ...policy.headers } }, result => resolve({
+      const request = http.get({ host: '127.0.0.1', port, path: url.pathname + url.search, agent: false, signal, headers: { ...policy.headers } }, result => resolve({
         status: result.statusCode, headers: { 'content-type': result.headers['content-type'] }, body: result,
         ...(result.headers['set-cookie'] ? { setCookies: result.headers['set-cookie'] } : {}), close() { result.destroy(); request.destroy() },
       })); request.on('error', reject)
     }) })
-  prepared = await provider.prepare(share('note'), scope())
+  prepared = await provider.prepare(share('note'), scope({ signal }))
   assert.equal(prepared.status, 'ready'); assert.equal(prepared.plan.items.length, 3); assert.equal(pages, 2)
   assert.ok(detailedAt && performance.now() - detailedAt < 7500, 'the matching detail response finishes while an unrelated stylesheet still blocks page loading')
   assert.ok(detailCookies.includes(`ttwid=${cookie}`)); assert.ok(detailCookies.includes(`msToken=${jsCookie}`))

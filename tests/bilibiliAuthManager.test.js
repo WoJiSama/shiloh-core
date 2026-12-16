@@ -40,7 +40,11 @@ test("B站二维码成功后仅保存最小授权 Cookie 且权限模式正确",
 
     assert.equal((await manager.poll()).state, "success")
     assert.equal(manager.status().authorized, true)
-    assert.equal(fs.statSync(file).mode & 0o777, 0o600)
+    const { cookie, updatedAt, ...extra } = JSON.parse(fs.readFileSync(file, 'utf8'))
+    assert.equal(cookie, 'SESSDATA=opaque; bili_jct=opaque; DedeUserID=10001')
+    assert.ok(Number.isFinite(updatedAt) && updatedAt > 0)
+    assert.deepEqual(extra, {})
+    if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600)
     assert.equal(manager.canUseHighQuality({ isMaster: true }), true)
     assert.equal(manager.canUseHighQuality({ groupId: "1", userId: "2", whitelist: { "1": ["2"] } }), true)
     assert.equal(manager.canUseHighQuality({ groupId: "2", userId: "2", whitelist: { "1": ["2"] } }), false)

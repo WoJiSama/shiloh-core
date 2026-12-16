@@ -56,10 +56,16 @@ test('title and author bounds count Unicode code points and reject unpaired UTF1
 })
 test('display fields reject controls and content changed by the final reply policy', () => {
   for (const text of ['a\nb', 'a\rb', 'a\tb', 'a\u0000b', 'a\u001fb', 'a\u007fb', 'a\u0085b', 'a\u009fb',
-    ' padded', 'padded ', '[CQ:at,qq=123456]', '<tool_call>private</tool_call>', '{"query":"private","id":"123"}']) {
+    ' padded', 'padded ', '[CQ:at,qq=123456]', '<tool_call>private</tool_call>',
+    '{"throughSeq":42}', '{"quietMs":8000,"timeoutMs":30000}']) {
     assert.throws(() => validateAgentVideoCard(card({ title: text })))
     assert.throws(() => validateAgentVideoCard(card({ author: text })))
   }
+})
+test('ordinary JSON remains intact in public display fields', () => {
+  const text = '{"query":"private","id":"123"}'
+  const input = card({ title: text, author: text })
+  assert.deepEqual(validateAgentVideoCard(input), input)
 })
 test('safe callback sees the complete metadata projection and can reject cross-field sensitive text', () => {
   let calls = 0, projection

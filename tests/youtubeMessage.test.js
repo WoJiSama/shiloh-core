@@ -50,8 +50,10 @@ test("passes YouTube authorization through temporary files without exposing it i
       assert.equal(args.includes(secretToken), false)
       cookiePath = args[args.indexOf("--cookies") + 1]
       configPath = args[args.indexOf("--config-locations") + 1]
-      assert.equal((await fs.promises.stat(cookiePath)).mode & 0o777, 0o600)
-      assert.equal((await fs.promises.stat(configPath)).mode & 0o777, 0o600)
+      if (process.platform !== 'win32') {
+        assert.equal((await fs.promises.stat(cookiePath)).mode & 0o777, 0o600)
+        assert.equal((await fs.promises.stat(configPath)).mode & 0o777, 0o600)
+      }
       assert.match(await fs.promises.readFile(cookiePath, "utf8"), /SID\tmetadata-cookie-secret/)
       assert.match(await fs.promises.readFile(configPath, "utf8"), /youtube:po_token=web\+metadata-po-token-secret/)
       return { stdout: JSON.stringify({ id: "authmeta123", title: "authorized", duration: 5 }) }
@@ -195,8 +197,10 @@ test("passes YouTube authorization through temporary files without exposing it i
         assert.equal(args.includes(secretToken), false)
         cookiePath = args[args.indexOf("--cookies") + 1]
         configPath = args[args.indexOf("--config-locations") + 1]
-        assert.equal((await fs.promises.stat(cookiePath)).mode & 0o777, 0o600)
-        assert.equal((await fs.promises.stat(configPath)).mode & 0o777, 0o600)
+        if (process.platform !== 'win32') {
+          assert.equal((await fs.promises.stat(cookiePath)).mode & 0o777, 0o600)
+          assert.equal((await fs.promises.stat(configPath)).mode & 0o777, 0o600)
+        }
         assert.match(await fs.promises.readFile(cookiePath, "utf8"), /SID\tdownload-cookie-secret/)
         assert.match(await fs.promises.readFile(configPath, "utf8"), /youtube:po_token=web\+download-po-token-secret/)
         outputPath = args[args.indexOf("-o") + 1].replace("%(ext)s", "mp4")

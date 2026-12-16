@@ -252,6 +252,7 @@ test('plugin and host roots resolve the same effective config, including legacy 
 test('dead lock owners and abandoned recovery locks recover without stealing a live long-running generation', async t=>{
   const {dir,store}=makeStore();t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
   const lock=path.join(store.dataDir,'.generation-lock')
+  const ownerFile=path.join(lock,'owner.json')
   const deadPid=spawnSync(process.execPath,['-e','']).pid
   fs.mkdirSync(lock)
   fs.writeFileSync(path.join(lock,'owner.json'),JSON.stringify({pid:deadPid,token:'crashed'}))
@@ -262,8 +263,21 @@ test('dead lock owners and abandoned recovery locks recover without stealing a l
   assert.equal(fs.existsSync(lock),false)
   assert.equal(fs.existsSync(recovery),false)
 
+  const ownIdentity = await withFileLock(lock, () => JSON.parse(fs.readFileSync(ownerFile, 'utf8')).processIdentity, 200)
   fs.mkdirSync(lock)
-  fs.writeFileSync(path.join(lock,'owner.json'),JSON.stringify({pid:process.pid,token:'reused-pid',processIdentity:'a-previous-process-lifetime'}))
+  const previousOwner = {
+    pid: process.pid,
+    token: 'reused-pid',
+    processIdentity: 'a-previous-process-lifetime',
+    createdAt: Date.now()
+  }
+  fs.writeFileSync(ownerFile, JSON.stringify(previousOwner))
+  if (ownIdentity === null) {
+    await assert.rejects(() => withFileLock(lock, () => assert.fail('recent owner must retain lock'), 60), /生成任务进行中/)
+    assert.deepEqual(JSON.parse(fs.readFileSync(ownerFile, 'utf8')), previousOwner)
+    const previousLifetime = Date.now() - process.uptime() * 1000 - 60_000
+    fs.writeFileSync(ownerFile, JSON.stringify({ ...previousOwner, createdAt: previousLifetime }))
+  }
   assert.equal(await withFileLock(lock,()=>43,200),43)
   fs.mkdirSync(lock)
   fs.writeFileSync(path.join(lock,'owner.json'),JSON.stringify({pid:process.pid,token:'legacy-reused-pid'}))

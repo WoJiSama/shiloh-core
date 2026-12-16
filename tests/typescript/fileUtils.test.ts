@@ -1,5 +1,8 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {createFileUtils,type FileEvent,type FileUtilsPorts} from '../../src/modules/shared/infrastructure/fileUtils.js'
 const quiet={debug(_s:string){},info(_s:string){},warn(_s:string){},error(_s:string){}}
 function fixture(overrides:Partial<FileUtilsPorts>={}){return createFileUtils({cwd:'/tmp',logger:quiet,mimeTypes:{extension:()=>false,lookup:()=>false},redis:{get:async()=>null,set:async()=>{}},callOneBotApi:async()=>({data:[]}),image:path=>path,makeForwardMsg:async(_e,messages)=>messages,classifyMessageSegmentMedia:seg=>seg.type==='image'?'image':'other',...overrides})}
@@ -28,10 +31,14 @@ test('malformed RKey response does not leak objects into refresh candidates',asy
  assert.deepEqual(await runtime.getNapcatRKeys(),['valid','other'])
 })
 
-test('saveData reports failure when neither Redis nor file storage succeeds',async()=>{
- const runtime=fixture({redis:{get:async()=>null,set:async()=>{throw new Error('offline')}}})
- const result=await runtime.saveData('key','/dev/null/invalid.json',{value:1})
- assert.deepEqual(result,{success:false})
+test('saveData reports failure when neither Redis nor file storage succeeds', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'shiloh-file-utils-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const parentFile = join(directory, 'ordinary-file')
+  await writeFile(parentFile, 'fixture')
+  const runtime = fixture({ redis: { get: async () => null, set: async () => { throw new Error('offline') } } })
+  const result = await runtime.saveData('key', join(parentFile, 'invalid.json'), { value: 1 })
+  assert.deepEqual(result, { success: false })
 })
 
 test('forward unknown and explicit false receipts stop subsequent batches without retransmission',async()=>{

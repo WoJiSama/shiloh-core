@@ -597,7 +597,7 @@ QQ 登录时，本机 NapCat WebUI 只接收宿主发出的鉴权和固定状态
 ## 五、发布前检查清单
 
 1. `npm run verify:phase` 全绿（typecheck + boundaries + 全量测试 + 控制台前后端检查）。
-2. 改过出站/工具边界 → 构建后运行 `node --test tests/replySanitizer.test.js tests/simSilentDeclaration.test.js tests/characterRuntime.test.js`；再以 `tsconfig.backend-tests.json` 编译领域测试并运行对应的 `simulationDomain` / `characterState` 用例。
+2. 改过出站/工具边界 → 运行 `npm run test:file -- tests/typescript/replySanitizer.test.ts --file tests/simSilentDeclaration.test.js --file tests/characterRuntime.test.js`，并运行对应的 `simulationDomain` / `characterState` 用例。
 3. 新增数据出机目的地 → 同步「数据出机清单」表。
 4. 改过仿真安全相关 → 冒烟（假 Redis/假模型）确认零外发路径无回归。
 

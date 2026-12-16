@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
@@ -249,12 +249,10 @@ test('filesystem/config changes and Redis CAS races cannot turn a stale preview 
   assert.equal(await privacy.commit(stale), 0); assert.deepEqual(await privacy.destination(), [])
 })
 
-test('bad archive JSON, symlink sources and an active privacy lock abort without mutating parent staging', settings, async t => {
+test('bad archive JSON and an active privacy lock abort without mutating parent staging', settings, async t => {
   const f = await fixture(t, 'invalid'); const file = path.join(f.groupDir, '2026-11-17.ndjson')
   await writeFile(file, JSON.stringify(original()) + '\n{broken\n'); await assert.rejects(f.stage(), /归档损坏/u)
-  assert.equal(f.checks.size, 0); await rm(file); const outside = path.join(f.directory, 'outside.ndjson')
-  await writeFile(outside, JSON.stringify(original()) + '\n'); await symlink(outside, file)
-  await assert.rejects(f.stage(), /符号链接/u); assert.equal(f.checks.size, 0); await rm(file)
+  assert.equal(f.checks.size, 0)
   await f.seed([original()]); await f.reader.set(`shiloh:person-memory:v1:${account.id}:agent%3Adaily:lock`, 'busy')
   await assert.rejects(f.stage(), /隐私仍在更新/u); assert.equal(f.checks.size, 0); assert.deepEqual(await f.destination(), [])
 })

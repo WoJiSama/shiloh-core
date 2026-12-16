@@ -2,18 +2,6 @@ import {createMessageRecordPlugin} from '../dist/backend/modules/host/infrastruc
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { sendForwardBatches } from '../dist/backend/modules/messaging/domain/forwardBatches.js'
-for (const [count,sizes] of [[0,[]],[100,[100]],[101,[100,1]],[200,[100,100]],[205,[100,100,5]],[400,[100,100,100,100]]]) {
- test(`${count} nodes split without loss in order`, async()=>{
-  const nodes=Array.from({length:count},(_,i)=>i);const sent=[]
-  const result=await sendForwardBatches(nodes,{makeForward:async batch=>batch,send:async payload=>{sent.push(payload);return {message_id:sent.length}}})
-  assert.deepEqual(sent.map(batch=>batch.length),sizes);assert.deepEqual(sent.flat(),nodes);assert.equal(result,sizes.length)
- })
-}
-test('failure stops following batches and reports progress',async()=>{
- let calls=0
- await assert.rejects(sendForwardBatches(Array(250).fill(1),{makeForward:async batch=>batch,send:async()=> ++calls===2?false:{message_id:calls}}),/已发送 1 份/)
- assert.equal(calls,2)
-})
 
 test('actual archive command parser preserves QQ 前后=200 for two forwards', async () => {
  const parse = createMessageRecordPlugin(class {}, {}).prototype.parseArchiveSearch

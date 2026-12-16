@@ -6,6 +6,13 @@ class PluginBase {}
 class First extends PluginBase {}
 class Second extends PluginBase {}
 
+test('named-only discovery returns every plugin in export order and skips helpers', () => {
+  assert.deepEqual(collectPluginExports({ helper: () => {}, First, Second }, PluginBase), [
+    { exportName: 'First', PluginClass: First },
+    { exportName: 'Second', PluginClass: Second }
+  ])
+})
+
 test('discovery puts default first and deduplicates aliases without registering helpers', () => {
   const results = collectPluginExports({ First, helper: () => {}, default: Second, Second, value: 3, PluginBase }, PluginBase)
   assert.deepEqual(results, [

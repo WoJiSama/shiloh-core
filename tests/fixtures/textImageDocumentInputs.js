@@ -1,0 +1,21 @@
+export const knowledgeMarkdown = [
+  '# MC 模组开发入门',
+  '',
+  '先定游戏版本和加载器，再建立最小可运行工程。',
+  '',
+  '## 必须先确定',
+  'Minecraft 版本: 1.20.1',
+  '加载器: Fabric',
+  'JDK: 17',
+  '',
+  '## 最小起步路线',
+  '1. 安装 JDK、IDE 和 Gradle 环境',
+  '2. 从 Fabric 模板创建工程并运行客户端',
+  '3. 注册一个物品和对应资源文件',
+  '',
+  '> 先确认开发环境能启动，再逐步增加内容。',
+  '',
+  '```java',
+  'public static final String MOD_ID = "demo";',
+  '```'
+].join('\n')

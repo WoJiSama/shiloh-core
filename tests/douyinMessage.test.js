@@ -51,10 +51,11 @@ test("extracts and enriches a Douyin text share from public router data", async 
   assert.match(formatDouyinHistoryLinks(card), /视频 URL:https:\/\/www\.iesdouyin\.com\/share\/video\/7661206883327471737\//)
 })
 
-test("does not create a Douyin card for unrelated text or failed public data", async () => {
+test("keeps unrelated text unchanged and uses a Douyin link card when metadata is unavailable", async () => {
   assert.equal(extractDouyinShareFromText("https://example.com/video"), null)
   const segments = await enrichDouyinMessageSegments([{ type: "text", text: "https://v.douyin.com/test/" }], "", {
-    fetchImpl: async () => ({ ok: false, url: "https://www.iesdouyin.com/share/video/1/", async text() { return "" } })
+    fetchImpl: async () => ({ ok: false, url: "https://www.iesdouyin.com/share/video/1/", async text() { return "" } }),
+    browserResolver: async () => null,
   })
   assert.equal(segments.length, 2)
   assert.equal(segments[1].type, "douyin")

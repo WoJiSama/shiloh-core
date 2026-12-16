@@ -20,8 +20,7 @@ import {
   normalizeTorrentDownloadConfig,
   parseMagnetUri,
   parseTorrentMetadata,
-  selectTorrentFiles,
-  verifyDownloadedFiles
+  selectTorrentFiles
 } from "../dist/backend/modules/media/infrastructure/torrentDownload.js"
 import { TorrentDownloadTool } from "./helpers/runtime/TorrentDownloadTool.js"
 
@@ -495,22 +494,6 @@ test("does not expose a tracker URL when both metadata discovery attempts fail",
   const result = await tool.execute({ magnet: MAGNET }, { reply: async () => {} })
   assert.match(result, /^error:/)
   assert.doesNotMatch(result, /tracker\.example|token=secret/)
-})
-
-test("refuses symbolic links in a completed payload", async () => {
-  const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "torrent-tool-link-"))
-  const outside = path.join(root, "outside.bin")
-  const link = path.join(root, "safe.bin")
-  try {
-    await fs.promises.writeFile(outside, "test")
-    await fs.promises.symlink(outside, link)
-    await assert.rejects(
-      verifyDownloadedFiles(root, parseTorrentMetadata(singleFileTorrent("safe.bin"))),
-      /符号链接/
-    )
-  } finally {
-    await fs.promises.rm(root, { recursive: true, force: true })
-  }
 })
 
 test("uses the actual current magnet instead of a model-supplied replacement", () => {

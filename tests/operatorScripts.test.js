@@ -15,6 +15,7 @@ test('Bilibili backfill filters message IDs, preserves malformed archive lines a
     const file = path.join(dir, 'sample.ndjson')
     const records = [{ message_id: 1, message: [{ type: 'text', text: 'x', arbitrary: 42 }], raw_message: 'x' }, { message_id: 2, message: [{ type: 'text', text: 'y' }], raw_message: 'y' }]
     fs.writeFileSync(file, `${JSON.stringify(records[0])}\nbroken-json\n${JSON.stringify(records[1])}\n`, { mode: 0o640 })
+    if (process.platform !== 'win32') fs.chmodSync(file, 0o640)
     const calls = []
     const enrichCalls = []
     const result = await runBilibiliBackfillCli(['--group', '123', '--message', '1'], { cwd, logger: { log() {} }, enrich: async (segments, raw) => {
@@ -31,7 +32,7 @@ test('Bilibili backfill filters message IDs, preserves malformed archive lines a
     assert.equal(JSON.parse(lines[0]).message[0].type, 'bilibili')
     assert.equal(lines[1], 'broken-json')
     assert.deepEqual(JSON.parse(lines[2]), records[1])
-    assert.equal(fs.statSync(file).mode & 0o777, 0o640)
+    if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o640)
     assert.equal(enrichCalls.length, 2)
     assert.equal(enrichCalls[0][0][0].arbitrary, 42)
     const set = calls.find(([args]) => args[0] === 'SET')[0]

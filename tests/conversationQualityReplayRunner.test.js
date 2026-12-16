@@ -162,7 +162,7 @@ test('exceptions retain earlier and partial outputs, checkpoint every turn, and 
   assert.deepEqual(results[1].network,[{status:503}]);
   assert.equal(results[3].output,'success-2-1');
   assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).results.length,4);
-  assert.equal(fs.statSync(file).mode&0o777,0o600);
+  if(process.platform!=='win32')assert.equal(fs.statSync(file).mode&0o777,0o600);
   assert.equal(fs.existsSync(`${file}.tmp`),false);
 });
 

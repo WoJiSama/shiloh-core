@@ -66,8 +66,10 @@ test('import and help perform no evidence reads, network requests or output writ
 })
 
 test('CLI rejects unknown, duplicate and missing arguments before creating output', () => {
-  const options = parseOptions(['--candidate', 'results.json', '--output-dir', 'next'], '/tmp')
-  assert.equal(options.candidate, '/tmp/results.json')
+  const cwd = os.tmpdir()
+  const options = parseOptions(['--candidate', 'results.json', '--output-dir', 'next'], cwd)
+  assert.equal(options.candidate, path.resolve(cwd, 'results.json'))
+  assert.equal(options.outputDir, path.resolve(cwd, 'next'))
   for (const argv of [[], ['--candidate', 'x'], ['--candidate'], ['--unknown'], ['--help', '--help'], ['--candidate', 'a', '--candidate', 'b', '--output-dir', 'out']]) assert.throws(() => parseOptions(argv))
 })
 

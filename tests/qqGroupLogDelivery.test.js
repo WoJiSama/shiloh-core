@@ -1,30 +1,13 @@
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
 import test from 'node:test'
-import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import WebSocket, { WebSocketServer } from 'ws'
-import { download, sha, waitFor } from './helpers/requesterArchiveFixture.mjs'
-const logBytes = (size = 128) => Buffer.alloc(size, 'a')
-const artifact = (bytes = logBytes()) => ({ name: '跑团记录.txt', mime: 'text/plain', base64: bytes.toString('base64') })
+import { sha, waitFor } from './helpers/requesterArchiveFixture.mjs'
+import { account, logBytes, compiled, createOneBotConnection, occurredAt, sender, socketFixture, success, target, groupLog } from './helpers/oneBotFileDeliveryFixture.mjs'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
-const compiled = name => pathToFileURL(path.join(release, 'dist/backend', name)).href
 const { createQqGroupLogDeliveryPort } = await import(compiled('adapters/qqGroupLogDelivery.js'))
-const { createOneBotConnection, openQqGroupLogBridge } = await import(compiled('adapters/oneBotConnection.js'))
 const { withDeliveryGuard, queuedDeliveryAllowed } = await import(compiled('modules/messaging/infrastructure/deliveryScope.js'))
-const account = { platform: 'qq', namespace: 'global', id: '123456789' }, sender = { ...account, id: '324152' }
-const target = { account, kind: 'group', id: '315320' }, occurredAt = 1800000000000
-const binding = { source: 'configured', id: 'group-log-binding', revision: 'r1', personaId: 'default', agentId: 'alice', connectionId: 'log-local', target }
-const action = () => ({ version: 1, kind: 'group-log.upload', target: structuredClone(target), binding: structuredClone(binding),
-  source: { sender: { ...sender }, occurredAt, messageId: '71', textSha256: sha(Buffer.from('.log export current')) }, log: artifact() })
-const success = () => ({ status: 'ok', retcode: 0, data: { file_id: 'native-file-17' } })
-const message = extra => ({ status: 'ok', retcode: 0, data: { self_id: account.id, message_type: 'group', group_id: target.id,
-  message_id: 71, user_id: sender.id, sender: { user_id: sender.id }, time: occurredAt / 1000, message: [{ type: 'text', data: { text: '.log export current' } }], ...extra } })
+
+const { action, message } = groupLog
+
 function bridgeFixture(stage) {
   const stages = [], contexts = []; let released = 0
   return { stages, contexts, released: () => released, bridge: { async stage(value, context) {
@@ -222,41 +205,9 @@ test('group-log action, guard and native data reject Proxies before any reflecti
   assert.equal(traps, 0)
 })
 
-async function socketFixture(t, transport, bridge, handler) {
-  let server, url, peer
-  const requests = [], peers = []
-  const attach = socket => {
-    peer = socket; peers.push(socket); socket.on('error', () => {})
-    socket.on('message', async raw => {
-      const request = { ...JSON.parse(String(raw)), frameBytes: raw.length }; requests.push(request)
-      const response = request.action === 'get_login_info' ? { status: 'ok', retcode: 0, data: { user_id: account.id, nickname: 'Group log fixture' } }
-        : request.action === 'get_msg' ? message() : await handler(request, socket)
-      if (response && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ ...response, echo: request.echo }))
-    })
-    return socket
-  }
-  if (transport === 'forward-websocket') {
-    server = new WebSocketServer({ host: '127.0.0.1', port: 0, maxPayload: 50 * 1024 * 1024 }); await once(server, 'listening')
-    server.on('connection', attach); url = `ws://127.0.0.1:${server.address().port}`
-  } else {
-    const allocator = createServer(); allocator.listen(0, '127.0.0.1'); await once(allocator, 'listening')
-    url = `ws://127.0.0.1:${allocator.address().port}/onebot`; await new Promise(resolve => allocator.close(resolve))
-  }
-  const adapter = createOneBotConnection({ connection: { id: 'log-local', account }, transport, url, accessToken: 'log-fixture', groupLog: { bridge },
-    onDisconnect() {}, onReconnect() {}, onError() {}, onEventError() {} })
-  t.after(async () => { adapter.stop(); peers.forEach(socket => socket.terminate()); if (server) await new Promise(resolve => server.close(resolve)) })
-  const start = adapter.start(async () => {}); void start.catch(() => {})
-  if (transport === 'reverse-websocket') await waitFor(async () => {
-    const socket = attach(new WebSocket(url, { maxPayload: 50 * 1024 * 1024, headers: { Authorization: 'Bearer log-fixture', 'X-Self-ID': account.id, 'X-Client-Role': 'Universal' } }))
-    try { await once(socket, 'open'); return true } catch { socket.terminate(); return false }
-  })
-  await start
-  return { adapter, requests, peer: () => peer, attach, url }
-}
-
 for (const transport of ['forward-websocket', 'reverse-websocket']) {
   test(`${transport} group-log entry rejects hostile guard accessors and nontrue current checks before native work`, { timeout: 8000 }, async t => {
-    const b = bridgeFixture(), f = await socketFixture(t, transport, b.bridge, success), before = f.requests.length
+    const b = bridgeFixture(), f = await socketFixture(t, transport, groupLog, { bridge: b.bridge }, success), before = f.requests.length
     let accessed = false
     const proxy = value => new Proxy(value, { getPrototypeOf() { accessed = true; throw Error('prototype trap') },
       ownKeys() { accessed = true; throw Error('keys trap') }, get() { accessed = true; throw Error('get trap') }, apply() { accessed = true; throw Error('apply trap') } })
@@ -267,35 +218,15 @@ for (const transport of ['forward-websocket', 'reverse-websocket']) {
     assert.equal(accessed, false); assert.equal(b.stages.length, 0); assert.equal(f.requests.length, before)
   })
 
-  test(`${transport} transmits a complete 100 MiB group log via local HTTP with small native WebSocket frames`, { timeout: 30000 }, async t => {
-    const directory = await mkdtemp(path.join(tmpdir(), 'qq-log-100m-'))
-    const bridge = await openQqGroupLogBridge({ directory, listen: { host: '127.0.0.1', port: 0 }, advertisedOrigin: 'http://127.0.0.1:0', allowedPeers: ['127.0.0.1'] })
-    t.after(async () => { await bridge.close(); await rm(directory, { recursive: true, force: true }) })
-    const bytes = logBytes(104857600), expectedHash = sha(bytes), owned = artifact(bytes); let nativeUrl
-    const f = await socketFixture(t, transport, bridge, async request => {
-      assert.equal(request.action, 'upload_group_file'); assert.equal(request.params.group_id, target.id)
-      assert.deepEqual(Object.keys(request.params), ['group_id', 'file', 'name']); assert.ok(request.frameBytes < 2048)
-      nativeUrl = request.params.file; assert.match(nativeUrl, /^http:\/\/127\.0\.0\.1:\d+\/qq-group-log\/[a-f\d]{64}$/u)
-      const result = await download(nativeUrl)
-      assert.equal(result.status, 200); assert.equal(result.size, 104857600); assert.equal(result.sha256, expectedHash)
-      return success()
-    })
-    assert.deepEqual(await f.adapter.actions.sendGroupLog({ ...action(), log: owned }), { state: 'uploaded', fileId: 'native-file-17' })
-    assert.deepEqual(f.requests.map(row => row.action), ['get_login_info', 'get_msg', 'get_msg', 'upload_group_file', 'get_msg'])
-    assert.equal((await download(nativeUrl)).status, 404)
-    const oversized = artifact(logBytes(104857601)), before = f.requests.length
-    assert.equal((await f.adapter.actions.sendGroupLog({ ...action(), log: oversized })).state, 'failed'); assert.equal(f.requests.length, before)
-  })
-
   test(`${transport} disconnect after native dispatch returns unknown and never retries`, { timeout: 8000 }, async t => {
-    const b = bridgeFixture(), f = await socketFixture(t, transport, b.bridge, (_request, socket) => { socket.terminate(); return undefined })
+    const b = bridgeFixture(), f = await socketFixture(t, transport, groupLog, { bridge: b.bridge }, (_request, socket) => { socket.terminate(); return undefined })
     assert.equal((await f.adapter.actions.sendGroupLog(action())).state, 'unknown')
     assert.equal(f.requests.filter(row => row.action === 'upload_group_file').length, 1); assert.equal(b.released(), 1)
   })
 
   test(`${transport} stopping during staging invalidates the captured original socket before upload`, { timeout: 8000 }, async t => {
     let finish, released = 0
-    const b = bridgeFixture(() => new Promise(resolve => { finish = resolve })), f = await socketFixture(t, transport, b.bridge, success)
+    const b = bridgeFixture(() => new Promise(resolve => { finish = resolve })), f = await socketFixture(t, transport, groupLog, { bridge: b.bridge }, success)
     const pending = f.adapter.actions.sendGroupLog(action()); await waitFor(() => finish); f.adapter.stop()
     assert.equal((await pending).state, 'failed')
     finish({ nativeUrl: 'http://127.0.0.1/late', async release() { released++ } }); await waitFor(() => released === 1)

@@ -8,6 +8,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { bounded, waitForGate } from './helpers/pendingOperation.js'
 
 const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const { openQqMediaRelayBridge } = await import(pathToFileURL(path.join(release, 'dist/backend/adapters/qqMediaRelayBridge.js')).href)
@@ -19,6 +20,7 @@ const expected = { id: '1'.repeat(32), kind: 'image', mime: 'image/png', sizeByt
 const context = overrides => ({ signal: new AbortController().signal, isCurrent: () => true, async ensureCurrent() {}, ...overrides })
 const gate = () => { let resolve; const promise = new Promise(release => { resolve = release }); return { promise, resolve } }
 const chunks = async function* (bytes, size = 11) { for (let at = 0; at < bytes.length; at += size) yield bytes.subarray(at, at + size) }
+const fixtureCleanups = new WeakMap()
 function sourceReader(onClose = () => {}) { return { chunks: chunks(PNG), async close() { onClose() } } }
 async function* videoChunks(size) {
   const block = Buffer.alloc(MiB), first = Buffer.alloc(Math.min(MiB, size))
@@ -31,22 +33,38 @@ async function waitFor(probe, label, timeout = 3000) {
   while (Date.now() < end) { if (await probe()) return; await delay(10) }
   assert.fail(`timed out: ${label}`)
 }
-async function bounded(operation, label) {
-  let timer
-  try { return await Promise.race([operation, new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`hung: ${label}`)), 2000) })]) }
-  finally { clearTimeout(timer) }
-}
 async function rejected(operation, label) {
   await bounded(assert.rejects(operation, error => { assert.equal(error.message, 'QQ 媒体临时资源不可用或操作已取消'); return true }), label)
 }
 async function fixture(t, overrides = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), 'qq-media-bridge-'))
+  let source, bridge
+  let cleanups = fixtureCleanups.get(t)
+  if (!cleanups) {
+    cleanups = []
+    fixtureCleanups.set(t, cleanups)
+    t.after(async () => {
+      const outcomes = await Promise.allSettled(cleanups.map(close => close()))
+      const failures = outcomes.filter(outcome => outcome.status === 'rejected').map(outcome => outcome.reason)
+      if (failures.length) throw new AggregateError(failures, 'close media bridge fixtures')
+    })
+  }
+  cleanups.push(async () => {
+    try {
+      if (bridge) await bounded(bridge.close(), 'close media bridge', 5_000)
+    } finally {
+      try {
+        if (source) await bounded(source.close(), 'close source media store', 5_000)
+      } finally {
+        await rm(directory, { recursive: true, force: true })
+      }
+    }
+  })
   const sourceDirectory = path.join(directory, 'source'), bridgeDirectory = path.join(directory, 'bridge')
   await mkdir(sourceDirectory); await mkdir(bridgeDirectory)
-  const source = await createAgentMediaArtifactStore({ directory: sourceDirectory })
-  const bridge = await openQqMediaRelayBridge({ directory: bridgeDirectory, resources: source,
+  source = await createAgentMediaArtifactStore({ directory: sourceDirectory })
+  bridge = await openQqMediaRelayBridge({ directory: bridgeDirectory, resources: source,
     listen: { host: '127.0.0.1', port: 0 }, advertisedOrigin: 'http://127.0.0.1:0', allowedPeers: ['127.0.0.1'], ...overrides })
-  t.after(async () => { await bridge.close().catch(() => {}); await source.close(); await rm(directory, { recursive: true, force: true }) })
   return { bridge, source, directory, sourceDirectory, bridgeDirectory,
     async image() { return source.stage({ kind: 'image', mime: 'image/png', chunks: chunks(PNG) }, context()) },
     async video(size) { return source.stage({ kind: 'video', mime: 'video/mp4', chunks: videoChunks(size) }, context()) },
@@ -67,11 +85,12 @@ function download(url, options = {}) {
       response.on('data', bytes => {
         size += bytes.length; hash.update(bytes)
         if (size <= 4096) prefix.push(bytes)
-        options.onData?.(bytes, response)
+        try { options.onData?.(bytes, response) } catch (error) { reject(error); request.destroy() }
       })
       response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, size, sha256: hash.digest('hex'), body: Buffer.concat(prefix) }))
     })
     request.on('error', reject)
+    request.setTimeout(20_000, () => request.destroy(new Error('media bridge HTTP request timed out')))
     if (options.body) request.write(options.body)
     request.end()
   })
@@ -183,18 +202,29 @@ test('stage verifies complete size, hash, kind and MIME before publishing a rout
 test('bridge source opens reserve global quotas atomically before awaiting external readers', async t => {
   const reached = gate(), late = gate(); let opens = 0
   const f = await fixture(t, { maxArtifacts: 1, maxTotalBytes: PNG.length, resources: { async open() { opens++; reached.resolve(); return late.promise } } })
-  const pending = f.bridge.stage(expected, context()); await reached.promise
-  await rejected(f.bridge.stage(expected, context()), 'concurrent quota'); assert.equal(opens, 1)
-  late.resolve(sourceReader()); const lease = await pending; await lease.release()
+  const pending = f.bridge.stage(expected, context())
+  try {
+    await waitForGate(reached.promise, pending, 'first quota reservation')
+    await rejected(f.bridge.stage(expected, context()), 'concurrent quota'); assert.equal(opens, 1)
+  } finally {
+    late.resolve(sourceReader())
+  }
+  const lease = await pending; await lease.release()
 })
 
 test('cancelled uncooperative source.open closes its late reader after bridge close and never publishes bytes', async t => {
   const reached = gate(), late = gate(), controller = new AbortController(); let closed = 0
   const f = await fixture(t, { resources: { async open() { reached.resolve(); return late.promise } } })
-  const pending = f.bridge.stage(expected, context({ signal: controller.signal })), refused = rejected(pending, 'late open')
-  await reached.promise; controller.abort(new Error('/private/host-secret'))
-  await refused; await bounded(f.bridge.close(), 'bridge close before late reader')
-  late.resolve(sourceReader(() => closed++)); await waitFor(() => closed === 1, 'late source reader is closed once')
+  const pending = f.bridge.stage(expected, context({ signal: controller.signal }))
+  try {
+    await waitForGate(reached.promise, pending, 'source.open')
+    controller.abort(new Error('/private/host-secret'))
+    await rejected(pending, 'late open')
+    await bounded(f.bridge.close(), 'bridge close before late reader')
+  } finally {
+    late.resolve(sourceReader(() => closed++))
+  }
+  await waitFor(() => closed === 1, 'late source reader is closed once')
   assert.deepEqual(await readdir(f.bridgeDirectory), [])
 })
 
@@ -207,9 +237,14 @@ test('hung source iteration and asynchronous authorization are cancellable witho
         get return() { throw new Error('/private/producer-return-secret') } } } }, async close() { closes++ } }
     } } })
     const ctx = context({ signal: controller.signal, ...(mode === 'ensure' ? { async ensureCurrent() { reached.resolve(); await late.promise } } : {}) })
-    const pending = f.bridge.stage(expected, ctx), refused = rejected(pending, mode)
-    await reached.promise; controller.abort(); await refused
-    late.resolve(mode === 'iterator' ? { done: false, value: PNG } : undefined)
+    const pending = f.bridge.stage(expected, ctx)
+    try {
+      await waitForGate(reached.promise, pending, mode)
+      controller.abort()
+      await rejected(pending, mode)
+    } finally {
+      late.resolve(mode === 'iterator' ? { done: false, value: PNG } : undefined)
+    }
     await bounded(f.bridge.close(), 'cancelled stage closes bridge')
     assert.equal(reads, mode === 'ensure' ? 0 : 1); assert.equal(closes, mode === 'ensure' ? 0 : 1)
     assert.deepEqual(await readdir(f.bridgeDirectory), [])
@@ -233,9 +268,14 @@ test('route release cancels hanging HTTP authorization and awaits its active tas
   const f = await fixture(t), original = await f.image(), reached = gate(), late = gate(); let hold = false
   const lease = await f.bridge.stage(original.artifact, context({ async ensureCurrent() { if (hold) { reached.resolve(); await late.promise } } }))
   hold = true
-  const pending = download(lease.nativeUrl), rejectedDownload = assert.rejects(pending)
-  await reached.promise; await bounded(lease.release(), 'release HTTP ensure')
-  await rejectedDownload; late.resolve(); assert.deepEqual(await f.copiedFiles(), [])
+  const pending = download(lease.nativeUrl)
+  try {
+    await waitForGate(reached.promise, pending, 'HTTP ensure')
+    await Promise.all([assert.rejects(pending), bounded(lease.release(), 'release HTTP ensure')])
+  } finally {
+    late.resolve()
+  }
+  assert.deepEqual(await f.copiedFiles(), [])
   assert.equal((await download(lease.nativeUrl)).status, 404)
 })
 
@@ -247,7 +287,7 @@ test('HTTP streaming cancellation and release interrupt backpressure without del
     received += bytes.length
     if (!cancelled) { cancelled = true; controller.abort() }
   } })
-  await assert.rejects(request); await bounded(lease.release(), 'release streaming socket')
+  await bounded(assert.rejects(request), 'aborted streaming request', 5_000); await bounded(lease.release(), 'release streaming socket')
   assert.ok(received > 0 && received < original.artifact.sizeBytes)
   assert.deepEqual(await f.copiedFiles(), [])
 })
@@ -307,24 +347,36 @@ test('bridge validates bind IPs, exact peers, private HTTP or HTTPS proxy origin
   t.after(() => rm(directory, { recursive: true, force: true }))
   const defaults = { directory, resources: { async open() { return sourceReader() } }, listen: { host: '127.0.0.1', port: 0 },
     advertisedOrigin: 'http://127.0.0.1:0', allowedPeers: ['127.0.0.1'] }
+  const rejectOptions = async (overrides, label) => {
+    let bridge
+    try {
+      await rejected(openQqMediaRelayBridge({ ...defaults, ...overrides }).then(opened => { bridge = opened; return opened }), label)
+    } finally {
+      if (bridge) await bounded(bridge.close(), 'close unexpected media bridge', 5_000)
+    }
+  }
   for (const advertisedOrigin of ['http://localhost:0', 'http://10.0.0.8:0', 'http://172.16.0.8:0', 'http://192.168.1.8:0', 'http://127.8.9.10:0',
     'http://[::1]:0', 'http://[fd00::1]:0', 'https://media-proxy.example', 'https://203.0.113.8:443']) {
     const bridge = await openQqMediaRelayBridge({ ...defaults, advertisedOrigin })
-    const lease = await bridge.stage(expected, context())
-    assert.equal(new URL(lease.nativeUrl).hostname, new URL(advertisedOrigin).hostname)
-    assert.notEqual(new URL(lease.nativeUrl).port, '0'); await lease.release(); await bridge.close()
+    try {
+      const lease = await bridge.stage(expected, context())
+      assert.equal(new URL(lease.nativeUrl).hostname, new URL(advertisedOrigin).hostname)
+      assert.notEqual(new URL(lease.nativeUrl).port, '0'); await lease.release()
+    } finally {
+      await bounded(bridge.close(), 'close origin validation bridge', 5_000)
+    }
   }
   for (const advertisedOrigin of ['http://example.com', 'http://8.8.8.8', 'http://0.0.0.0', 'http://[::]', 'http://224.0.0.1',
     'http://169.254.169.254', 'http://[fe80::1]', 'http://127.1', 'http://2130706433', 'http://0x7f000001', 'http://127.0.0.1/a/..',
     'https://user:secret@proxy.example', 'https://proxy.example/path', 'https://proxy.example?token=secret', 'https://proxy.example#fragment',
     'https://proxy.example?', 'https://proxy.example#', 'https://proxy.example\\private', 'file:///private/secret']) {
-    await rejected(openQqMediaRelayBridge({ ...defaults, advertisedOrigin }), 'origin policy')
+    await rejectOptions({ advertisedOrigin }, 'origin policy')
   }
   for (const changed of [{ listen: { host: 'localhost', port: 0 } }, { listen: { host: '127.0.0.1', port: -1 } },
     { listen: { host: '127.0.0.1', port: 65536 } }, { listen: { host: '127.0.0.1', port: 1.5 } }, { allowedPeers: [] },
     { allowedPeers: ['localhost'] }, { allowedPeers: ['127.0.0.0/8'] }, { allowedPeers: Array(33).fill('127.0.0.1') },
     { timeoutMs: 5400001 }, { timeoutMs: 0 }, { maxTotalBytes: 16 * 1024 ** 3 + 1 }, { maxArtifacts: 129 }]) {
-    await rejected(openQqMediaRelayBridge({ ...defaults, ...changed }), 'configuration bounds')
+    await rejectOptions(changed, 'configuration bounds')
   }
   assert.deepEqual(await readdir(directory), [])
 })
