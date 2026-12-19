@@ -22,6 +22,9 @@ async function fixture(t) {
     return readStandaloneAgentConfig(file, env, options)
   } }
 }
+// The host checks the optional Bilibili DNS setting independently of console credentials.
+const hostReads = ['MAIN_KEY', 'SHILOH_AGENT_BILIBILI_DNS', 'SHILOH_AGENT_REDIS_URL']
+const hostReadsWithConsoleToken = ['MAIN_KEY', 'LOCAL_CONSOLE_TOKEN', 'SHILOH_AGENT_BILIBILI_DNS', 'SHILOH_AGENT_REDIS_URL']
 function environment(values, allowed) {
   const reads = []
   return { reads, env: new Proxy(values, { get(target, key) {
@@ -33,7 +36,7 @@ function environment(values, allowed) {
 test('standalone console defaults off with a private dedicated user path and no credential lookup or storage writes', async t => {
   const f = await fixture(t)
   for (const changes of [{}, { console: {} }, { console: { enabled: false } }]) {
-    const { env, reads } = environment({ MAIN_KEY: 'private-main-key' }, ['MAIN_KEY', 'SHILOH_AGENT_REDIS_URL'])
+    const { env, reads } = environment({ MAIN_KEY: 'private-main-key' }, hostReads)
     const config = await f.read(changes, env)
     assert.equal(config.console.enabled, false)
     assert.equal(config.console.host, '127.0.0.1'); assert.equal(config.console.port, 8787)
@@ -42,21 +45,20 @@ test('standalone console defaults off with a private dedicated user path and no 
     assert.match(config.console.frontendDir.replaceAll('\\', '/'), /\/console\/frontend\/dist$/u)
     assert.equal(config.console.tokenEnv, undefined); assert.equal(config.console.legacyUserFile, undefined)
     assert.equal(config.console.allowSetup, false); assert.equal(config.console.secureCookies, false)
-    assert.ok(Object.isFrozen(config.console)); assert.deepEqual(reads, ['MAIN_KEY', 'SHILOH_AGENT_REDIS_URL'])
+    assert.ok(Object.isFrozen(config.console)); assert.deepEqual(reads, hostReads)
   }
   await assert.rejects(lstat(path.join(f.directory, 'untouched-data')), { code: 'ENOENT' })
 })
 
 test('explicit console paths resolve against the host directory and only the declared token is read', async t => {
   const f = await fixture(t)
-  const { env, reads } = environment({ MAIN_KEY: 'private-main-key', LOCAL_CONSOLE_TOKEN: consoleToken },
-    ['MAIN_KEY', 'LOCAL_CONSOLE_TOKEN', 'SHILOH_AGENT_REDIS_URL'])
+  const { env, reads } = environment({ MAIN_KEY: 'private-main-key', LOCAL_CONSOLE_TOKEN: consoleToken }, hostReadsWithConsoleToken)
   const config = await f.read({ console: { enabled: true, host: '::1', port: 19088, tokenEnv: 'LOCAL_CONSOLE_TOKEN',
     userFile: 'private/users.json', legacyUserFile: 'import/old-users.json', frontendDir: 'web/dist', allowSetup: true, secureCookies: true } }, env)
   assert.deepEqual(config.console, { enabled: true, host: '::1', port: 19088, tokenEnv: 'LOCAL_CONSOLE_TOKEN',
     userFile: path.join(f.directory, 'private/users.json'), legacyUserFile: path.join(f.directory, 'import/old-users.json'),
     frontendDir: path.join(f.directory, 'web/dist'), allowSetup: true, secureCookies: true, qqLogin: [] })
-  assert.deepEqual(reads, ['MAIN_KEY', 'LOCAL_CONSOLE_TOKEN', 'SHILOH_AGENT_REDIS_URL'])
+  assert.deepEqual(reads, hostReadsWithConsoleToken)
   assert.equal(JSON.stringify(config.console).includes(consoleToken), false)
   await assert.rejects(lstat(path.join(f.directory, 'private')), { code: 'ENOENT' })
 })
@@ -64,10 +66,10 @@ test('explicit console paths resolve against the host directory and only the dec
 test('credential inspection permits a missing declared token without initializing the console user store', async t => {
   const f = await fixture(t), console = { enabled: true, tokenEnv: 'LOCAL_CONSOLE_TOKEN' }
   await assert.rejects(f.read({ console }), /控制台令牌环境变量缺失/u)
-  const { env, reads } = environment({}, ['MAIN_KEY', 'LOCAL_CONSOLE_TOKEN', 'SHILOH_AGENT_REDIS_URL'])
+  const { env, reads } = environment({}, hostReadsWithConsoleToken)
   const config = await f.read({ console }, env, { requireCredentials: false })
   assert.equal(config.console.enabled, true); assert.equal(config.console.tokenEnv, 'LOCAL_CONSOLE_TOKEN')
-  assert.deepEqual(reads, ['MAIN_KEY', 'LOCAL_CONSOLE_TOKEN', 'SHILOH_AGENT_REDIS_URL'])
+  assert.deepEqual(reads, hostReadsWithConsoleToken)
   await assert.rejects(lstat(path.join(f.directory, 'untouched-data')), { code: 'ENOENT' })
 })
 
