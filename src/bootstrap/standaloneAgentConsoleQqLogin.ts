@@ -37,12 +37,12 @@ async function readResponse(response: Response) {
   } finally { await reader.cancel().catch(() => {}) }
 }
 
-function qqLoginUrl(value: unknown): string {
+function qqLoginUrl(value: unknown): URL {
   if (typeof value !== 'string' || value.length > 2048 || /\s/u.test(value)) throw new AgentConsoleError('unavailable')
   const url = new URL(value)
   if (url.origin !== 'https://txz.qq.com' || url.pathname !== '/p' || url.username || url.password || url.hash ||
       url.searchParams.getAll('k').length !== 1 || !url.searchParams.get('k')) throw new AgentConsoleError('unavailable')
-  return url.href
+  return url
 }
 
 function createNapCatLogin(config: StandaloneQqLoginConfig, token: string,
@@ -93,9 +93,11 @@ function createNapCatLogin(config: StandaloneQqLoginConfig, token: string,
   async function inspect(context: AgentConsoleContext): Promise<{ view: LoginView; qrcodeurl?: string }> {
     if (adapter.isReady()) return { view: ready() }
     if (refreshing) return { view: { state: 'connecting' } }
+    const observedCode = code
     const data = await authorized('QQLogin/CheckLoginStatus', context)
     if (adapter.isReady()) return { view: ready() }
-    if (refreshing) return { view: { state: 'connecting' } }
+    // A delayed status response must not discard a replacement issued in another tab.
+    if (refreshing || (code && code !== observedCode)) return { view: { state: 'connecting' } }
     if (typeof data.isLogin !== 'boolean') throw new AgentConsoleError('unavailable')
     const phase = data.loginPhase
     if (data.isLogin) {
@@ -103,19 +105,27 @@ function createNapCatLogin(config: StandaloneQqLoginConfig, token: string,
       const identity = await authorized('QQLogin/GetQQLoginInfo', context)
       return { view: adapter.isReady() ? ready() : { state: String(identity.uin) === config.accountId ? 'connecting' : 'account-mismatch' } }
     }
-    if (phase === 'qrcode_scanned') return { view: { state: 'awaiting-confirmation' } }
-    if (phase === 'initializing' || phase === 'reconnecting' || phase === 'generating_qrcode') return { view: { state: 'connecting' } }
+    if (data.qrLoginAccepted === true || phase === 'initializing' || phase === 'reconnecting' || phase === 'generating_qrcode') {
+      code = undefined
+      return { view: { state: 'connecting' } }
+    }
     const qrcodeurl = typeof data.qrcodeurl === 'string' ? data.qrcodeurl : ''
+    if (phase === 'qrcode_scanned') {
+      if (code) code.expiresAt = 0
+      return { view: { state: 'awaiting-confirmation' }, qrcodeurl: qrcodeurl || code?.url || '' }
+    }
     if (qrcodeurl !== code?.url || data.loginError) code = undefined
     return { view: scanView(), qrcodeurl }
   }
 
   return {
     async status(context: AgentConsoleContext) { return (await inspect(context)).view },
-    async refresh(context: AgentConsoleContext): Promise<LoginView> {
+    async refresh(context: AgentConsoleContext, rescan: boolean): Promise<LoginView> {
       const { view, qrcodeurl } = await inspect(context)
       if (refreshing) return { state: 'connecting' }
-      if (view.state !== 'login-required' && view.state !== 'awaiting-scan' || now() < retryAt) return view
+      // Opening a dialog can race a scan in another tab. Only an explicit rescan may replace a pending confirmation.
+      const allowed = view.state === 'login-required' || (rescan ? view.state === 'awaiting-confirmation' : view.state === 'awaiting-scan')
+      if (!allowed || now() < retryAt) return view
       refreshing = true
       retryAt = now() + 3_000
       code = undefined
@@ -125,11 +135,11 @@ function createNapCatLogin(config: StandaloneQqLoginConfig, token: string,
         if (adapter.isReady()) return ready()
         if (generated.restarting === true) return { state: 'connecting' }
         const url = qqLoginUrl(generated.qrcodeurl)
-        if (url === qrcodeurl) throw new AgentConsoleError('unavailable')
-        const image = await qr.toDataURL(url, { width: 320, margin: 4 })
+        if (url.searchParams.get('k') === URL.parse(qrcodeurl ?? '')?.searchParams.get('k')) throw new AgentConsoleError('unavailable')
+        const image = await qr.toDataURL(url.href, { width: 320, margin: 4 })
         context.ensureCurrent()
         if (adapter.isReady()) return ready()
-        code = { url, image, expiresAt: now() + qrLifetimeMs }
+        code = { url: url.href, image, expiresAt: now() + qrLifetimeMs }
         return scanView()
       } finally { refreshing = false }
     },
@@ -157,8 +167,10 @@ export function createStandaloneAgentConsoleQqLogin(options: {
     row.operation === 'accounts.qrcode' && legacyPorts.size > 0).map(
     (definition): AgentConsoleService => ({ ...definition, ...(definition.method === 'POST' ? { maxBodyBytes: 512 } : {}),
       async handle(request: AgentConsoleRequest, context: AgentConsoleContext) {
-        if (Object.keys(request.query).length || !request.body || typeof request.body !== 'object' ||
-            Array.isArray(request.body) || Object.keys(request.body).length) throw new AgentConsoleError('invalid_request')
+        const { body } = request
+        if (Object.keys(request.query).length || !body || typeof body !== 'object' || Array.isArray(body)) throw new AgentConsoleError('invalid_request')
+        const rescan = definition.operation === 'qq-login.refresh' && 'rescan' in body && body.rescan === true
+        if (Object.keys(body).some(key => key !== 'rescan' || !rescan)) throw new AgentConsoleError('invalid_request')
         if (definition.operation === 'accounts.qrcode') {
           const login = legacyPorts.get(request.params.container ?? '')
           const image = (await login?.status(context))?.qrImage
@@ -169,7 +181,7 @@ export function createStandaloneAgentConsoleQqLogin(options: {
         const port = ports.get(request.params.connectionId ?? '')
         if (!port || request.params.accountId !== port.accountId) throw new AgentConsoleError('not_found')
         try {
-          const view = await (definition.method === 'GET' ? port.login.status(context) : port.login.refresh(context))
+          const view = await (definition.method === 'GET' ? port.login.status(context) : port.login.refresh(context, rescan))
           context.ensureCurrent()
           return { kind: 'json', value: { ...view, accountId: port.accountId } }
         } catch (error) {

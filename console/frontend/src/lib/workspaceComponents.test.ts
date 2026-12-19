@@ -9,6 +9,7 @@ import WorkspaceOverview from '../pages/WorkspaceOverview.vue'
 import WorkspaceConnections from '../pages/WorkspaceConnections.vue'
 import WorkspaceHub from '../pages/WorkspaceHub.vue'
 import WorkspaceShell from '../components/WorkspaceShell.vue'
+import WorkspaceQqLogin from '../components/WorkspaceQqLogin.vue'
 import StandaloneProfiles from '../components/StandaloneProfiles.vue'
 import StandalonePersonaConfig from '../components/StandalonePersonaConfig.vue'
 import TrusteeshipPage from '../pages/TrusteeshipPage.vue'
@@ -123,18 +124,33 @@ function page(component: any, props = {}, plugins: any[] = []) {
   return wrapper
 }
 
-it('makes an offline QQ sign-in visible on the overview and updates when OneBot connects', async () => {
-  vi.stubGlobal('fetch', undefined)
+function offlineQqLogin(canRefresh = true) {
   const snapshot = data()
   const selected = snapshot.connections[0]
   selected.state = 'disconnected'
   selected.capabilities.push('qq.login')
   for (const operation of ['qq-login.read', 'qq-login.refresh']) {
+    if (!canRefresh && operation === 'qq-login.refresh') continue
     snapshot.capabilities.push({ operation, scope: 'global', effect: operation.endsWith('read') ? 'read' : 'write',
       status: 'available', reason: '' })
   }
   workspace.data.value = snapshot
   const path = `/api/connections/${selected.id}/qq-login/${selected.account.id}`
+  return { snapshot, selected, path }
+}
+
+async function openQqLogin(connection: ReturnType<typeof offlineQqLogin>['selected']) {
+  const wrapper = mount(WorkspaceQqLogin, { props: { connection }, attachTo: document.body,
+    global: { stubs: { teleport: true } } })
+  wrappers.push(wrapper)
+  await wrapper.get('button').trigger('click')
+  await flushPromises()
+  return wrapper
+}
+
+it('makes an offline QQ sign-in visible on the overview and updates when OneBot connects', async () => {
+  vi.stubGlobal('fetch', undefined)
+  const { snapshot, selected, path } = offlineQqLogin()
   let state = 'login-required'
   vi.mocked(api).mockImplementation(async (route, options) => {
     if (route === '/api/workspace') return { ...snapshot, connections: snapshot.connections.map(
@@ -157,13 +173,54 @@ it('makes an offline QQ sign-in visible on the overview and updates when OneBot 
     await scan!.trigger('click')
     await flushPromises()
     expect(wrapper.get('img[alt="QQ 登录二维码"]').attributes('src')).toMatch(/^data:image\/png;base64,/)
-    expect(vi.mocked(api).mock.calls.filter(([route, options]) => route === path && options?.method === 'POST')).toHaveLength(1)
+    const requests = vi.mocked(api).mock.calls.filter(([route, options]) => route === path && options?.method === 'POST')
+    expect(requests.map(([, options]) => options?.body)).toEqual(['{}'])
+    state = 'awaiting-confirmation'
+    await vi.advanceTimersByTimeAsync(3000)
+    await flushPromises()
+    expect(wrapper.find('img[alt="QQ 登录二维码"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('重新扫码')
     state = 'connected'
     await vi.advanceTimersByTimeAsync(3000)
     await flushPromises()
     expect(workspace.data.value?.connections[0]?.state).toBe('connected')
     expect(wrapper.text()).not.toContain('QQ 连接已断开')
   } finally { vi.useRealTimers() }
+})
+
+it('keeps a pending phone confirmation until the user requests a new QR code and allows retry', async () => {
+  const { selected, path } = offlineQqLogin()
+  const pending = { accountId: selected.account.id, state: 'awaiting-confirmation' }
+  const replacement = { accountId: selected.account.id, state: 'awaiting-scan',
+    qrImage: 'data:image/png;base64,bmV3', remainingMs: 100_000 }
+  vi.mocked(api).mockResolvedValueOnce(pending).mockResolvedValueOnce(pending)
+    .mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce(replacement)
+  vi.useFakeTimers()
+  const wrapper = await openQqLogin(selected)
+  await vi.advanceTimersByTimeAsync(3000)
+  await flushPromises()
+  expect(wrapper.text()).toContain('已扫码，请在手机 QQ 上确认。')
+  expect(vi.mocked(api).mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(['GET', 'GET'])
+  const rescan = () => wrapper.findAll('button').find(button => button.text() === '重新扫码')!
+  await rescan().trigger('click')
+  await flushPromises()
+  expect(wrapper.get('[role="alert"]').text()).toContain('稍后重试')
+  await rescan().trigger('click')
+  await flushPromises()
+  expect(api).toHaveBeenLastCalledWith(path, expect.objectContaining({ method: 'POST', body: '{"rescan":true}' }))
+  expect(wrapper.get('img[alt="QQ 登录二维码"]').attributes('src')).toBe(replacement.qrImage)
+  expect(wrapper.text()).toContain('刷新二维码')
+  expect(wrapper.text()).not.toContain('重新扫码')
+  expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+})
+
+it('keeps pending QQ sign-in read-only without refresh permission', async () => {
+  const { selected } = offlineQqLogin(false)
+  vi.mocked(api).mockResolvedValue({ accountId: selected.account.id, state: 'awaiting-confirmation' })
+  const wrapper = await openQqLogin(selected)
+  expect(wrapper.text()).toContain('已扫码，请在手机 QQ 上确认。')
+  expect(wrapper.text()).not.toContain('重新扫码')
+  expect(api).toHaveBeenCalledTimes(1)
 })
 
 it('shows live devices, L2 approvals, vector index status and the resolved persona matrix', async () => {

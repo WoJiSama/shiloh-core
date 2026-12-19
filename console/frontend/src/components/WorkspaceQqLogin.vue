@@ -24,8 +24,14 @@ const canRefresh = computed(() => capability('qq-login.refresh').status === 'ava
 const path = computed(() => `/api/connections/${encodeURIComponent(props.connection.id)}/qq-login/${encodeURIComponent(props.connection.account.id)}`)
 const open = ref(false), loading = ref(false), generating = ref(false), failure = ref('')
 const view = ref<LoginView>()
-const canGenerate = computed(() => canRefresh.value && view.value &&
-  ['login-required', 'awaiting-scan'].includes(view.value.state))
+const qrAction = computed(() => {
+  if (!canRefresh.value) return
+  switch (view.value?.state) {
+    case 'awaiting-confirmation': return '重新扫码'
+    case 'awaiting-scan': return '刷新二维码'
+    case 'login-required': return failure.value ? '刷新二维码' : '获取二维码'
+  }
+})
 let session: AbortController | undefined
 let poll: ReturnType<typeof setTimeout> | undefined
 let expiration: ReturnType<typeof setTimeout> | undefined
@@ -45,7 +51,8 @@ function parse(input: unknown): LoginView {
 }
 
 async function load(signal: AbortSignal, action: 'open' | 'poll' | 'refresh') {
-  if (signal.aborted) return
+  if (signal.aborted || loading.value) return
+  const rescan = action === 'refresh' && view.value?.state === 'awaiting-confirmation'
   clearTimeout(poll)
   loading.value = true
   generating.value = action === 'refresh'
@@ -54,14 +61,16 @@ async function load(signal: AbortSignal, action: 'open' | 'poll' | 'refresh') {
     const requestQr = async () => {
       generating.value = true
       clearTimeout(expiration)
-      view.value = { state: 'login-required' }
-      return parse(await api(path.value, { method: 'POST', body: '{}', signal }))
+      if (!rescan) view.value = { state: 'login-required' }
+      const body = JSON.stringify(rescan ? { rescan: true } : {})
+      return parse(await api(path.value, { method: 'POST', body, signal }))
     }
     let result = action === 'refresh' ? await requestQr() : parse(await api(path.value, { signal }))
     if (signal.aborted) return
     if (action === 'open' && result.state === 'login-required' && canRefresh.value) result = await requestQr()
     if (signal.aborted) return
     if (result.state !== 'login-required' || !view.value) failure.value = ''
+    if (rescan && result.state === 'awaiting-confirmation') failure.value = '二维码尚未更新，请稍后重试。'
     view.value = result
     clearTimeout(expiration)
     if (result.remainingMs)
@@ -76,7 +85,7 @@ async function load(signal: AbortSignal, action: 'open' | 'poll' | 'refresh') {
     }
   } catch {
     if (signal.aborted) return
-    failure.value = generating.value ? '暂时无法生成二维码，请稍后刷新。' : '暂时无法读取 QQ 登录状态，正在重试。'
+    failure.value = generating.value ? '暂时无法生成二维码，请稍后重试。' : '暂时无法读取 QQ 登录状态，正在重试。'
     if (!generating.value) {
       view.value = undefined
       clearTimeout(expiration)
@@ -127,9 +136,9 @@ onBeforeUnmount(dispose)
         {{ generating ? '正在获取二维码…' : view ? descriptions[view.state] : failure || '正在检查登录状态…' }}
       </p>
       <p v-if="failure && view" class="field-help" role="alert">{{ failure }}</p>
-      <NButton v-if="canGenerate" :loading="generating" :disabled="loading" secondary
+      <NButton v-if="qrAction" :loading="generating" :disabled="loading" secondary
         @click="session && load(session.signal, 'refresh')">
-        {{ view?.state === 'awaiting-scan' || failure ? '刷新二维码' : '获取二维码' }}
+        {{ qrAction }}
       </NButton>
       <p v-else-if="view?.state === 'login-required' && !canRefresh" class="field-help">当前控制台身份无法生成二维码。</p>
     </div>

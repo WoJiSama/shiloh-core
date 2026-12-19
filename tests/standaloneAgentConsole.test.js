@@ -155,7 +155,9 @@ test('offline QQ login is scoped to the configured account and reports recovery 
   assert.throws(() => readStandaloneAgentConsoleConfig({ qqLogin: [{ ...entry, url: 'https://example.test' }] }, configOptions), /本机/)
   let ready = false, now = 1000, loggedIn = false, uin = accountId, wrongOrigin = false
   let phase = 'waiting_qrcode', providerQr = 'https://txz.qq.com/p?k=provider-stale-ticket&f=1'
-  let issued = 0
+  let issued = 0, accepted = false, repeatTicket = false
+  let delayStatus = false
+  const pollStarted = Promise.withResolvers(), releasePoll = Promise.withResolvers()
   const upstream = []
   const service = createStandaloneAgentConsoleQqLogin({ configs: config.qqLogin, env, now: () => now,
     adapters: [{ id: connectionId, account: { platform: 'qq', namespace: 'global', id: accountId }, isReady: () => ready }],
@@ -172,10 +174,18 @@ test('offline QQ login is scoped to the configured account and reports recovery 
       }
       assert.equal(init.headers.authorization, 'Bearer fixture-session-upstream')
       if (url.pathname === '/api/QQLogin/CheckLoginStatus') {
-        return Response.json({ code: 0, data: { isLogin: loggedIn, loginPhase: phase, qrcodeurl: providerQr } })
+        const data = { isLogin: loggedIn, loginPhase: phase, qrLoginAccepted: accepted, qrcodeurl: providerQr }
+        if (delayStatus) {
+          delayStatus = false
+          pollStarted.resolve()
+          await releasePoll.promise
+        }
+        return Response.json({ code: 0, data })
       }
       if (url.pathname === '/api/QQLogin/GetQQLoginInfo') return Response.json({ code: 0, data: { uin } })
       assert.equal(url.pathname, '/api/QQLogin/RefreshQRcode')
+      if (repeatTicket) return Response.json({ code: 0, data: { qrcodeurl: providerQr + '&changed=1' } })
+      phase = 'waiting_qrcode'
       providerQr = (wrongOrigin ? 'https://example.test/' : 'https://txz.qq.com/p') + '?k=issued-ticket-' + ++issued + '&f=1'
       return Response.json({ code: 0, data: { qrcodeurl: providerQr } })
     },
@@ -183,13 +193,18 @@ test('offline QQ login is scoped to the configured account and reports recovery 
   const f = await fixture(t, service.services)
   const route = `/api/connections/${connectionId}/qq-login/${accountId}`
   const refresh = () => f.request(route, { method: 'POST', body: {} })
+  const rescan = () => f.request(route, { method: 'POST', body: { rescan: true } })
   assert.ok(service.supports(connectionId))
   assert.equal((await f.request(route, { token: false })).status, 401)
   assert.equal((await f.request(route.replace(accountId, '23000102'))).status, 404)
   assert.equal((await f.request(route, { method: 'POST', body: {}, headers: { origin: 'https://outside.test' } })).status, 403)
   f.permissions.set('qq-login.refresh', 'denied')
   assert.equal((await refresh()).status, 403)
+  assert.equal((await rescan()).status, 403)
   f.permissions.delete('qq-login.refresh')
+  for (const body of [{ rescan: 'true' }, { rescan: true, accountId }]) {
+    assert.equal((await f.request(route, { method: 'POST', body })).status, 400)
+  }
   assert.deepEqual(upstream, [])
   assert.deepEqual((await f.request(route)).data, { accountId, state: 'login-required' })
   const scanned = await refresh()
@@ -199,8 +214,35 @@ test('offline QQ login is scoped to the configured account and reports recovery 
   for (const secret of [env.NAPCAT_TOKEN, 'fixture-session-upstream', providerQr]) assert.ok(!scanned.text.includes(secret))
   assert.equal((await f.request(route)).data.qrImage, scanned.data.qrImage)
   phase = 'qrcode_scanned'
-  assert.deepEqual((await refresh()).data, { accountId, state: 'awaiting-confirmation' })
+  const pending = { accountId, state: 'awaiting-confirmation' }
+  assert.deepEqual((await f.request(route)).data, pending)
+  assert.deepEqual((await rescan()).data, pending)
+  now += 3_000
+  assert.deepEqual((await refresh()).data, pending)
+  accepted = true
+  assert.deepEqual((await rescan()).data, { accountId, state: 'connecting' })
+  accepted = false
   assert.equal(issued, 1)
+  delayStatus = true
+  const lateStatus = f.request(route)
+  await pollStarted.promise
+  const replacement = await rescan().finally(releasePoll.resolve)
+  assert.equal((await lateStatus).data.state, 'connecting')
+  assert.equal(replacement.data.state, 'awaiting-scan')
+  assert.match(replacement.data.qrImage, /^data:image\/png;base64,/)
+  assert.notEqual(replacement.data.qrImage, scanned.data.qrImage)
+  assert.ok(!replacement.text.includes(providerQr))
+  assert.equal((await f.request(route)).data.qrImage, replacement.data.qrImage)
+  now += 3_000
+  assert.equal((await rescan()).data.qrImage, replacement.data.qrImage)
+  assert.equal(issued, 2)
+  phase = 'qrcode_scanned'
+  repeatTicket = true
+  assert.equal((await rescan()).status, 503)
+  assert.deepEqual((await f.request(route)).data, pending)
+  repeatTicket = false
+  now += 3_000
+  assert.equal((await rescan()).data.state, 'awaiting-scan')
   now += 100_001
   phase = 'waiting_qrcode'
   assert.deepEqual((await f.request(route)).data, { accountId, state: 'login-required' })
@@ -209,11 +251,14 @@ test('offline QQ login is scoped to the configured account and reports recovery 
   loggedIn = true
   uin = '23000102'
   assert.deepEqual((await f.request(route)).data, { accountId, state: 'account-mismatch' })
+  now += 3_000
+  assert.deepEqual((await rescan()).data, { accountId, state: 'account-mismatch' })
   uin = accountId
   assert.deepEqual((await f.request(route)).data, { accountId, state: 'connecting' })
   const before = upstream.length
   ready = true
   assert.deepEqual((await f.request(route)).data, { accountId, state: 'connected' })
+  assert.deepEqual((await rescan()).data, { accountId, state: 'connected' })
   assert.equal(upstream.length, before)
 })
 
