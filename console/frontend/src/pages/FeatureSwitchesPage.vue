@@ -25,6 +25,7 @@ interface FeatureItem {
   label: string
 }
 interface SwitchView {
+  capabilities?: { requiresRestart: boolean }
   revision: string
   policy: Policy
   items: FeatureItem[]
@@ -165,7 +166,7 @@ async function save() {
       signal: controller.signal
     })
     apply(result.view)
-    saved.value = result.requiresRestart ? '已保存，重启服务后生效' : '配置没有变化'
+    saved.value = result.requiresRestart ? '已保存，重启服务后生效' : result.appliedLive ? '已保存并生效' : '配置没有变化'
   } catch (cause) {
     if (!controller.signal.aborted)
       error.value =
@@ -184,7 +185,7 @@ watch(() => consoleRestart.state.reloadGeneration, load)
   <div class="page-stack">
     <PageHeader
       title="工具与功能开关"
-      description="开启后仍遵循原有权限和服务配置。保存后重启服务生效。"
+      :description="view?.capabilities?.requiresRestart === false ? '保存后立即生效。开启后仍遵循原有权限和服务配置。' : '开启后仍遵循原有权限和服务配置。保存后重启服务生效。'"
     />
     <PageState v-if="!view || !draft" :loading="loading" :error="error" @retry="load" />
     <template v-else>

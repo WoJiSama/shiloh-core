@@ -252,7 +252,7 @@ describe('standalone persistence page requests', () => {
     await flushPromises()
     expect(fetcher.mock.calls.map((call) => call[0])).toEqual(['/api/auth/state', '/api/workspace'])
     expect(consoleRestart.state.phase).toBe('restart-required')
-    expect(wrapper.text()).toContain('正在核对服务是否恢复')
+    expect(wrapper.find('.config-restart-banner').exists()).toBe(false)
     expect(wrapper.find('app-shell-stub').attributes()).not.toHaveProperty('inert')
     await expect(api('/api/config/dice', { method: 'PUT', body: '{}' })).rejects.toMatchObject({
       name: 'AbortError'
@@ -381,11 +381,12 @@ describe('standalone persistence page requests', () => {
     expect(wrapper.text()).toContain('重启服务后生效')
   })
   it('accepts a direct key and changed URL after a 429 on the old model, then clears the secret', async () => {
-    const view = { ...ai, definitions: [{ ...ai.definitions[0], capabilities: { maxProviders: 8, credentialMode: 'env-or-stored', probe: true } }] }
+    const view = { ...ai, capabilities: { requiresRestart: false }, definitions: [{ ...ai.definitions[0], capabilities: { maxProviders: 8, credentialMode: 'env-or-stored', probe: true } }] }
     const savedRow = { name: 'new-model', baseUrl: 'https://new.example/', apiKeyEnv: '', apiKeyConfigured: true, keyStored: true }
     const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
       if (url === '/api/ai/probe') return response({ results: [{ name: 'old-model', detail: 'HTTP 429', ok: false, ms: 50 }] })
-      if (options?.method === 'PUT') return response(commit({ ...view, sections: { model: [savedRow] } }))
+      if (options?.method === 'PUT') return response({ ...commit({ ...view, configRevision: 'r2', revisions: { model: 'model-r2' }, sections: { model: [savedRow] } }),
+        requiresRestart: false, appliedLive: true })
       return response(view)
     })
     vi.stubGlobal('fetch', fetcher)
@@ -410,6 +411,15 @@ describe('standalone persistence page requests', () => {
     })
     expect((input('model-key-0').element as HTMLInputElement).value).toBe('')
     expect(wrapper.html()).not.toContain('fixture-model-secret')
+    expect(consoleRestart.state.phase).toBe('active')
+    expect(wrapper.text()).not.toContain('重启')
+    expect(wrapper.text()).toContain('已保存，新请求将使用新配置')
+    await input('standalone-model-name').setValue('second-edit')
+    wrapper.getComponent(SaveBar).vm.$emit('save')
+    await flushPromises()
+    expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body))).toMatchObject({
+      revision: 'model-r2', providers: [{ name: 'second-edit', keepKey: 0 }]
+    })
   })
   it('retains saved key references when adding, weighting and removing channels', async () => {
     const existing = { ...ai.sections.model[0], apiKeyEnv: '', keyStored: true }

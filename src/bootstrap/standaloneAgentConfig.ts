@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { ConversationAddress, PlatformConnection } from '../contracts/agentBinding.js'
 import { neutralAgentPersona, neutralAgentPersonaId } from '../contracts/agentBinding.js'
 import type { ExecutionConfig } from '../contracts/modelExecution.js'
@@ -52,7 +53,7 @@ import { readStandaloneDeferredActionsConfig } from './standaloneDeferredActions
 import { resolveAgentTextTriggerConfig } from '../modules/conversation/infrastructure/agentTextTriggerConfig.js'
 import { readStandaloneAgentConsoleConfig } from './standaloneAgentConsoleConfig.js'
 import type { ConfigSources, SourceSnapshot } from './standaloneAgentConfigSources.js'
-import type { ConsoleModelSlot, ConsoleModelView, ValidatedConsoleCandidate } from './standaloneAgentConsolePersistence.js'
+import type { ConsoleModelSlot, ConsoleModelView, LiveConfigSection, ValidatedConsoleCandidate } from './standaloneAgentConsolePersistence.js'
 import { modelDataDir, openModelKey } from './standaloneModelCredentials.js'
 import { createModelPool, maxModelProviders, type ModelPool } from './standaloneModelPool.js'
 import { inspectStandaloneAgentSourceSnapshot, observeStandaloneAgentSourceSnapshot, readStandaloneAgentSourceSnapshot } from './standaloneAgentConfigSources.js'
@@ -988,9 +989,24 @@ export function createStandaloneAgentCandidateValidator(file: string, env: NodeJ
   }
 }
 
+// A console edit must not absorb an unrelated change, including one introduced
+// through a shared YAML node. Only the designated runtime settings can change.
+function unchangedSettings(sources: ConfigSources, section: LiveConfigSection) {
+  const host = parseSource(sources.host, '宿主', sources.format)
+  if (section === 'reasoning') {
+    delete object(host.model).reasoningEffort
+    const simulation = object(host.simulation ?? {}), wakeGate = object(simulation.wakeGate ?? {})
+    delete wakeGate.model
+    if (!Object.keys(wakeGate).length) delete simulation.wakeGate
+    if (!Object.keys(simulation).length) delete host.simulation
+  } else delete host[section]
+  return host
+}
+
 /** Startup and live binding reads compile the same complete, fenced source snapshot. */
 export function readStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, options?: { requireCredentials?: boolean }) {
-  const hostFile = path.resolve(file), sourceSnapshot: SourceSnapshot = readStandaloneAgentSourceSnapshot(hostFile)
+  const hostFile = path.resolve(file)
+  let sourceSnapshot = readStandaloneAgentSourceSnapshot(hostFile)
   let liveBindingRevision: string | undefined
   let liveBindings: ReturnType<typeof createAgentBindingDirectory> | undefined
   const isConfigCurrent = () => {
@@ -1015,10 +1031,42 @@ export function readStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, 
       } catch { return undefined }
     } })
   if (inspectStandaloneAgentSourceSnapshot(sourceSnapshot).revision !== sourceSnapshot.revision) throw new Error('检查期间宿主配置已改变，请重试')
-  return { ...config, sourceSnapshot,
+  const runtime = { ...config, get sourceSnapshot() { return sourceSnapshot },
+    prepareLiveUpdate(section: LiveConfigSection, sources: ConfigSources) {
+      const before = sourceSnapshot
+      if (sources.format !== before.sources.format || sources.bindings !== before.sources.bindings ||
+          sources.personas !== before.sources.personas ||
+          !isDeepStrictEqual(unchangedSettings(before.sources, section), unchangedSettings(sources, section))) {
+        throw new Error('即时配置变更范围不匹配')
+      }
+      const { config: next } = decodeStandaloneAgentConfig(hostFile, env, options, { sources,
+        bindingRevision: before.versions.bindings, hostVersion: createHash('sha256').update(sources.host).digest('hex') })
+      next.checkBindings()
+      const slot = section === 'reasoning' ? 'model' : section === 'groupAdmin' || section === 'featureSwitches' ? undefined : section
+      return {
+        secrets: slot ? next.modelPools[slot]?.entries.map(row => row.backend.apiKey) ?? [] : [],
+        apply(snapshot: SourceSnapshot) {
+          if (before !== sourceSnapshot || snapshot.hostFile !== hostFile || !isDeepStrictEqual(snapshot.sources, sources)) {
+            throw new Error('即时配置版本不匹配')
+          }
+          if (section === 'groupAdmin') runtime.groupPolicy = next.groupPolicy
+          else if (section === 'featureSwitches') runtime.featureSwitches = next.featureSwitches
+          else if (slot) {
+            // Preserve the weighted counters and cooldowns of unrelated pools.
+            if (slot === 'developmentModel' && !next.modelPools[slot]) delete runtime.modelPools.developmentModel
+            else runtime.modelPools[slot] = next.modelPools[slot]!
+            if (slot === 'model' || slot === 'developmentModel') runtime.execution = next.execution
+            else runtime[slot] = next[slot]!
+            if (section === 'reasoning') runtime.simulation = next.simulation
+          }
+          sourceSnapshot = snapshot
+        },
+      }
+    },
     observeConfigCurrent(check: () => boolean): boolean {
       const result = observeStandaloneAgentSourceSnapshot(sourceSnapshot, check, 'execution')
       return result.current && result.accepted
     },
   }
+  return runtime
 }

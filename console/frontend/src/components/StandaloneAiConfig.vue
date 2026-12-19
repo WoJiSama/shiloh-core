@@ -33,6 +33,7 @@ function toDrafts(sections: StandaloneAiView['sections']): Record<string, Draft[
 const restartBlocked = consoleRestart.blocked
 const props = defineProps<{ initial: StandaloneAiView }>()
 const view = ref(clone(props.initial))
+const live = computed(() => view.value.capabilities?.requiresRestart === false)
 const baseline = ref(toDrafts(props.initial.sections))
 const drafts = ref(clone(baseline.value))
 const active = ref(props.initial.definitions[0]?.configKey || '')
@@ -260,6 +261,7 @@ async function save() {
   clearProbe()
   saving.value = true
   error.value = ''
+  saved.value = ''
   request = new AbortController()
   try {
     const result = await api<ConfigSaveResult<StandaloneAiView>>('/api/ai/config', {
@@ -272,7 +274,7 @@ async function save() {
       signal: request.signal
     })
     apply(result.view, { ...baseline.value, [key]: submitted[key] })
-    saved.value = result.requiresRestart ? '已保存，重启服务后生效' : '配置没有变化'
+    saved.value = result.requiresRestart ? '已保存，重启服务后生效' : result.appliedLive ? '已保存，新请求将使用新配置' : '配置没有变化'
   } catch (cause: any) {
     error.value =
       consoleRestart.state.phase === 'uncertain'
@@ -290,7 +292,7 @@ watch(
     try {
       apply(await api<StandaloneAiView>('/api/ai/config'))
     } catch (cause: any) {
-      error.value = cause.message || '重启后配置加载失败'
+      error.value = cause.message || '重新读取配置失败'
     }
   }
 )
@@ -305,7 +307,7 @@ onBeforeUnmount(() => {
       {{
         direct
           ? '可直接填写 API Key，也可引用服务器环境变量。多个渠道按权重分配请求，同一轮对话固定使用一个渠道。'
-          : '当前服务仅支持服务器环境变量，保存后重启服务生效。'
+          : '当前服务仅支持服务器环境变量。'
       }}
     </NAlert>
     <NTabs v-model:value="active" type="line">
@@ -352,7 +354,7 @@ onBeforeUnmount(() => {
         当前模型 {{ effective.map((row) => row.name).join('、') }}
       </p>
       <p v-if="fallback && dirty && !rows.length" class="field-help">
-        保存并重启后沿用主对话的全部渠道。
+        {{ live ? '保存后' : '保存并重启后' }}沿用主对话的全部渠道。
       </p>
       <div
         v-for="(row, index) in rows"
@@ -462,7 +464,7 @@ onBeforeUnmount(() => {
           >
         </NSpace>
         <p v-if="capabilities?.probe && !sameEndpoint(row)" class="field-help">
-          新地址或密钥保存并重启后可测试。测试结果不影响保存。
+          新地址或密钥{{ live ? '保存后即可测试' : '保存并重启后可测试' }}。测试结果不影响保存。
         </p>
       </div>
       <NSpace v-if="!rows.length && capabilities?.probe && !dirty" align="center">

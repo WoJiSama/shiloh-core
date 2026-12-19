@@ -69,18 +69,34 @@ export function createModelPool<T>(entries: readonly Weighted<T>[], now: () => n
 export type ModelPool<T> = ReturnType<typeof createModelPool<T>>
 
 export function routeModelCalls<T, Args extends unknown[], Result>(
-  pool: ModelPool<T> | undefined, create: (backend: T) => (...args: Args) => Result,
+  source: ModelPool<T> | undefined | (() => ModelPool<T> | undefined),
+  create: (backend: T, pool: ModelPool<T>) => (...args: Args) => Result,
+  settings?: () => unknown,
 ) {
-  if (!pool) return undefined
-  if (pool.entries.length === 1) return create(pool.entries[0]!.backend)
-  const clients = new Map(pool.entries.map(({ backend }) => [backend, create(backend)]))
-  return (...args: Args) => clients.get(pool.pickForFetch())!(...args)
+  const read = typeof source === 'function' ? source : () => source
+  if (!read()) return undefined
+  let active: ModelPool<T> | undefined, previous: unknown
+  const clients = new Map<T, (...args: Args) => Result>()
+  return (...args: Args) => {
+    const pool = read(), current = settings?.()
+    if (!pool) throw new Error('模型渠道未配置')
+    if (pool !== active || current !== previous) {
+      clients.clear()
+      active = pool
+      previous = current
+    }
+    const backend = pool.pickForFetch()
+    let call = clients.get(backend)
+    if (!call) { call = create(backend, pool); clients.set(backend, call) }
+    return call(...args)
+  }
 }
 
 /** A rate-limited first request may switch once. Never replay a partial stream or a tool round. */
-export function weightedStreamingProvider<T>(pool: ModelPool<T>, provider: (backend: T) => StreamingModelProvider,
+export function weightedStreamingProvider<T>(source: ModelPool<T> | (() => ModelPool<T>), provider: (backend: T, pool: ModelPool<T>) => StreamingModelProvider,
   onFailover?: () => void): StreamingModelProvider {
   function forTurn(): StreamingModelProvider {
+    const pool = typeof source === 'function' ? source() : source
     let selected: T | undefined
     let started = false
     return {
@@ -91,7 +107,7 @@ export function weightedStreamingProvider<T>(pool: ModelPool<T>, provider: (back
         for (let attempt = 0; ; attempt++) {
           let emitted = false
           try {
-            for await (const chunk of provider(selected).streamCompletion(request, options)) {
+            for await (const chunk of provider(selected, pool).streamCompletion(request, options)) {
               emitted = true
               yield chunk
             }

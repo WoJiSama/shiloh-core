@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { NAlert } from 'naive-ui'
 import { capability } from '../lib/workspace'
+import { consoleRestart } from '../lib/consoleRestart'
 import { statusLabel } from '../lib/workspaceModel'
 const props = defineProps<{ operation: string }>()
 const state = computed(() => capability(props.operation))
@@ -16,7 +17,7 @@ watch(
 </script>
 <template>
   <NAlert
-    v-if="state.status !== 'available'"
+    v-if="state.status !== 'available' && !(state.status === 'restart-required' && consoleRestart.blocked.value)"
     :type="state.status === 'restart-required' ? 'warning' : 'info'"
     :title="statusLabel(state.status)"
   >

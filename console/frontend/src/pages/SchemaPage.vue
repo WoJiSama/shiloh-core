@@ -59,6 +59,7 @@ const loading = ref(true),
   conflict = ref(false),
   saved = ref('')
 const view = ref<SchemaView | null>(null)
+const standaloneHint = computed(() => view.value?.capabilities?.requiresRestart === false ? '保存后立即生效' : '保存后重启服务生效')
 const baseline = ref<Record<string, any>>({}),
   draft = ref<Record<string, any>>({})
 const activeTab = ref('')
@@ -352,7 +353,7 @@ async function save() {
     if (!next) throw new Error('保存响应无法核对，草稿已保留')
     if (seq !== generation || controller.signal.aborted) return
     applyView(next, true, snapshot)
-    saved.value = result.requiresRestart ? '已保存，重启服务后生效' : result.applyHint || `已保存 ${result.changed} 项配置`
+    saved.value = result.requiresRestart ? '已保存，重启服务后生效' : result.appliedLive ? '已保存并生效' : result.applyHint || `已保存 ${result.changed} 项配置`
     conflict.value = false
     message.success(dirty.value ? '已保存本次提交，之后的编辑仍保留在草稿中' : '配置已保存')
   } catch (cause: any) {
@@ -413,7 +414,7 @@ defineExpose({ dirty, reload, saving, loading })
     <PageHeader
       v-if="!embedded"
       :title="view?.mode === 'standalone' ? view.title : titles[kind]"
-      :description="view?.mode === 'standalone' ? (kind === 'dice' ? '设置跑团骰娘的掷骰开关，以及骰子数量、面数和轮数上限。保存后重启服务生效。' : '配置默认人设与表达守卫，保存后重启服务生效。') : descriptions[kind]"
+      :description="view?.mode === 'standalone' ? view.title + '，' + standaloneHint + '。' : descriptions[kind]"
       :eyebrow="kind === 'dice' && view?.mode === 'standalone' ? '功能' : '配置中心'"
       ><template #actions
         ><NButton secondary :disabled="saving || loading" @click="reload"
@@ -446,7 +447,7 @@ defineExpose({ dirty, reload, saving, loading })
             <span class="summary-label">配置状态</span
             ><strong>{{ dirty ? `${dirty} 项待保存` : '与服务器一致' }}</strong>
           </div>
-          <p>{{ view.mode === 'standalone' ? '保存后需重启服务，未保存草稿会保留。' : '保存自动备份。每个字段的生效方式会显示在说明中。' }}</p>
+          <p>{{ view.mode === 'standalone' ? standaloneHint + '，未保存草稿会保留。' : '保存自动备份。每个字段的生效方式会显示在说明中。' }}</p>
           <NTag :type="dirty ? 'warning' : 'success'" size="small" :bordered="false">{{
             dirty ? '草稿' : '已同步'
           }}</NTag>
@@ -520,7 +521,7 @@ defineExpose({ dirty, reload, saving, loading })
                   :key="field.field"
                   :field="field"
                   v-model="draft[field.field]"
-                  :apply-hint="view.mode === 'standalone' ? '保存后重启服务生效' : describeApply(field, kind)"
+                  :apply-hint="view.mode === 'standalone' ? standaloneHint : describeApply(field, kind)"
                 />
               </div>
               <NCollapse v-if="advancedFields(visibleGroup).length" class="advanced-settings"
@@ -531,7 +532,7 @@ defineExpose({ dirty, reload, saving, loading })
                       :key="field.field"
                       :field="field"
                       v-model="draft[field.field]"
-                      :apply-hint="view.mode === 'standalone' ? '保存后重启服务生效' : describeApply(field, kind)"
+                      :apply-hint="view.mode === 'standalone' ? standaloneHint : describeApply(field, kind)"
                     /></div></NCollapseItem
               ></NCollapse>
             </section>
@@ -553,7 +554,7 @@ defineExpose({ dirty, reload, saving, loading })
               :key="field.field"
               :field="field"
               v-model="draft[field.field]"
-              :apply-hint="view.mode === 'standalone' ? '保存后重启服务生效' : describeApply(field, kind)"
+              :apply-hint="view.mode === 'standalone' ? standaloneHint : describeApply(field, kind)"
             />
           </div>
           <NCollapse v-if="advancedFields(group).length" class="advanced-settings"
@@ -564,7 +565,7 @@ defineExpose({ dirty, reload, saving, loading })
                   :key="field.field"
                   :field="field"
                   v-model="draft[field.field]"
-                  :apply-hint="view.mode === 'standalone' ? '保存后重启服务生效' : describeApply(field, kind)"
+                  :apply-hint="view.mode === 'standalone' ? standaloneHint : describeApply(field, kind)"
                 /></div></NCollapseItem
           ></NCollapse>
         </section>

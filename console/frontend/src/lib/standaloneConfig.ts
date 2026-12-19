@@ -8,6 +8,7 @@ export interface StandaloneModel {
 }
 export interface StandaloneAiView {
   mode: 'standalone'
+  capabilities?: { requiresRestart: boolean }
   processEpoch: string
   configRevision: string
   definitions: {

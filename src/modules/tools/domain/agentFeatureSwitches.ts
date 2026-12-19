@@ -61,16 +61,23 @@ export function normalizeAgentFeatureSwitches(value: unknown): Required<AgentFea
   return Object.freeze({ default: mode, features: readRules('features'), tools: readRules('tools') })
 }
 
-export function createAgentFeatureSwitches(value: AgentFeatureSwitches | undefined) {
-  const policy = normalizeAgentFeatureSwitches(value)
-  function allows(rules: Readonly<Record<string, AgentFeatureRule | undefined>>, name: string, target: ConversationAddress): boolean {
+export function createAgentFeatureSwitches(value: AgentFeatureSwitches | undefined | (() => AgentFeatureSwitches | undefined)) {
+  const read = typeof value === 'function' ? value : () => value
+  let active = read(), policy = normalizeAgentFeatureSwitches(active)
+  function allows(kind: 'features' | 'tools', name: string, target: ConversationAddress): boolean {
+    const current = read()
+    if (active !== current) {
+      policy = normalizeAgentFeatureSwitches(current)
+      active = current
+    }
+    const rules: Readonly<Record<string, AgentFeatureRule | undefined>> = policy[kind]
     const rule = Object.hasOwn(rules, name) ? rules[name] : undefined
     if (rule?.mode === 'groups') return target.kind === 'group' && target.account.platform === 'qq' && target.account.namespace === 'global' && rule.groups.includes(target.id)
     return (rule?.mode ?? policy.default) === 'all'
   }
 
   return {
-    feature: (name: AgentFeatureName, target: ConversationAddress) => allows(policy.features, name, target),
-    tool: (name: string, target: ConversationAddress) => allows(policy.tools, name, target),
+    feature: (name: AgentFeatureName, target: ConversationAddress) => allows('features', name, target),
+    tool: (name: string, target: ConversationAddress) => allows('tools', name, target),
   }
 }

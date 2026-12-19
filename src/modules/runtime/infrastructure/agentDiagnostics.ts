@@ -124,9 +124,6 @@ export function createAgentDiagnostics(options: {
   const configWork = () => { try { return options.sampleConfigReadWork?.() } catch { return undefined } }
   const allowed = (value: string) => { try { return options.allowsLabel?.(value) !== false } catch { return false } }
   const token = (value: string) => /^[a-zA-Z][a-zA-Z0-9_.-]{0,79}$/u.test(value) && allowed(value) ? value : 'unclassified'
-  const configurationRevision = typeof options.configurationRevision === 'string' && options.configurationRevision.length > 0 &&
-    options.configurationRevision.length <= 512 && options.configurationRevision.trim() === options.configurationRevision &&
-    !/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(options.configurationRevision) ? options.configurationRevision : undefined
   function notifyFailure(event: AgentDiagnosticEvent): void {
     try { options.onFailure?.(Object.freeze(event)) }
     catch { try { console.error('[Agent] diagnostic_failure_observer_failed') } catch { /* No writable terminal. */ } }
@@ -209,6 +206,9 @@ export function createAgentDiagnostics(options: {
     pending.add(waiting)
   }
   function recordEvent(input: AgentDiagnosticInput, notify = true): AgentDiagnosticEvent {
+    const revision = options.configurationRevision
+    const configurationRevision = typeof revision === 'string' && revision.length > 0 &&
+      revision.length <= 512 && revision.trim() === revision && !/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(revision) ? revision : undefined
     const context = contexts.getStore()
     const delivery = input.delivery === undefined ? undefined : deliveryOf(input.delivery)
     const failed = input.outcome === 'failed' || input.outcome === 'unknown'

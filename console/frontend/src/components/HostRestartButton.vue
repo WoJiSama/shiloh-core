@@ -43,10 +43,19 @@ async function restart() {
 </script>
 
 <template>
-  <div v-if="capability('host.restart').status === 'available' && !consoleRestart.state.recoveryRequired">
+  <div v-if="capability('host.restart').status === 'available' && !consoleRestart.state.recoveryRequired" class="host-restart">
     <NButton size="small" :loading="busy" :disabled="consoleRestart.state.phase === 'saving'" @click="restart">
       {{ consoleRestart.blocked.value ? '重启并应用配置' : '重启服务' }}
     </NButton>
     <span v-if="feedback" class="field-help" role="status"> {{ feedback }}</span>
   </div>
 </template>
+<style scoped>
+.host-restart {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+</style>

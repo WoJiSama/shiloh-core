@@ -120,7 +120,7 @@ onBeforeUnmount(() => window.removeEventListener('console:unauthorized', expired
     ><NGlobalStyle /><NMessageProvider
       ><NNotificationProvider
         ><NDialogProvider>
-          <ConfigRestartBanner />
+          <ConfigRestartBanner v-if="loading || error || workspace.mode.value !== 'standalone'" />
           <div v-if="loading || error" class="boot-state">
             <PageState :loading="loading" :error="error" @retry="boot" />
           </div>

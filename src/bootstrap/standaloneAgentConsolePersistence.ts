@@ -30,6 +30,7 @@ import { maxModelProviders, maxModelWeight } from './standaloneModelPool.js'
 import type { createStandaloneAgentConsoleAccounts } from './standaloneAgentConsoleAccounts.js'
 
 export type ConsoleModelSlot = 'model' | 'developmentModel' | 'vision' | 'personMemoryExtraction' | 'midtermSummary' | 'groupMemoryExtraction' | 'textTriggerModel'
+export type LiveConfigSection = ConsoleModelSlot | 'featureSwitches' | 'groupAdmin' | 'reasoning'
 export interface ConsoleModelView {
   readonly baseUrl: string; readonly name: string; readonly apiKeyEnv: string; readonly apiKeyConfigured: boolean
   readonly weight?: number; readonly keyStored?: boolean; readonly alternates?: readonly ConsoleModelView[]
@@ -48,6 +49,7 @@ export interface StandaloneConsolePersistenceOptions {
   readonly authority: { readonly signal: AbortSignal; isCurrent(): boolean }
   isStartupReady?(): boolean
   onCommitted?(revision: string): void
+  prepareLiveUpdate?(section: LiveConfigSection, sources: ConfigSources): (snapshot: SourceSnapshot) => void
   listToolNames?(): readonly string[]
   readonly providerEnv?: NodeJS.ProcessEnv
   resolveStoredProviderKey?(slot: ConsoleModelSlot, index: number): string | undefined
@@ -66,6 +68,12 @@ function gameSettingsFor(kind: string) {
   return kind === 'turtleSoup' || kind === 'umaRace' || kind === 'deltaForce' ? gameSettings[kind] : undefined
 }
 const slots: readonly ConsoleModelSlot[] = ['model', 'developmentModel', 'vision', 'personMemoryExtraction', 'midtermSummary', 'groupMemoryExtraction', 'textTriggerModel']
+function liveSection(scope: string): LiveConfigSection | undefined {
+  if (scope === 'config:feature-switches') return 'featureSwitches'
+  if (scope === 'config:reasoning') return 'reasoning'
+  if (scope === 'config:groupAdmin' || scope.startsWith('group-admin:')) return 'groupAdmin'
+  return slots.find(slot => scope === 'provider:' + slot)
+}
 const slotTitles: Record<ConsoleModelSlot, string> = { model: '主对话', developmentModel: '开发', vision: '图片理解',
   personMemoryExtraction: '个人记忆提取', midtermSummary: '对话摘要', groupMemoryExtraction: '群记忆提取', textTriggerModel: '主动发言判断' }
 const { normalizeConfig: normalizePersonaGuard } = createPersonaReplyGuard({ isToneCorrectionMessage: () => false })
@@ -223,7 +231,8 @@ export function updateStandaloneModelProviders(host: YAML.Document, hostFile: st
 /** Explicitly installed only by the standalone host. No plugin globals or fallback configuration is used. */
 export function createStandaloneAgentConsolePersistence(options: StandaloneConsolePersistenceOptions) {
   if (path.join(fs.realpathSync(path.dirname(path.resolve(options.hostFile))), path.basename(options.hostFile)) !== options.loaded.hostFile || !isStandaloneAgentSourceSnapshotCurrent(options.loaded)) return fail('conflict')
-  const loaded = options.loaded, processEpoch = randomUUID(), retirement = new AbortController()
+  let loaded = options.loaded
+  const processEpoch = randomUUID(), retirement = new AbortController()
   const serialize = (doc: YAML.Document) => stringifyStandaloneConfigDocument(doc, loaded.sources.format)
   const signal = AbortSignal.any([options.authority.signal, retirement.signal]), { port: commits, writer } = createStandaloneAgentConsoleCommitCoordinator()
   let retired = false, phase: 'active' | 'restart-required' | 'uncertain' = 'active', ownTransition: object | undefined
@@ -234,7 +243,7 @@ export function createStandaloneAgentConsolePersistence(options: StandaloneConso
     else if (next === 'uncertain') phase = next
   }
   const hostCurrent = () => { try { return !options.authority.signal.aborted && options.authority.isCurrent() === true } catch { return false } }
-  const execution = Object.freeze({ signal, processEpoch, loadedRevision: loaded.revision,
+  const execution = Object.freeze({ signal, processEpoch, get loadedRevision() { return loaded.revision },
     isCurrent() {
       if (retired) return false
       if (!hostCurrent()) { retire('uncertain'); return false }
@@ -266,12 +275,12 @@ export function createStandaloneAgentConsolePersistence(options: StandaloneConso
       return clone(result)
     } catch (error) { if (error instanceof AgentConsoleError) throw error; return fail() }
   }
-  const loadedCandidate = validate(loaded.sources)
+  let loadedCandidate = validate(loaded.sources)
   const probeModel = options.providerEnv && createStandaloneAgentConsoleProviderProbe(options.providerEnv, signal)
   if (options.enabled === true) parsed(loaded.sources, loaded.versions.bindings)
   function version(snapshot: SourceSnapshot, scope: string) { return createHash('sha256').update(JSON.stringify([snapshot.root, snapshot.revision, scope])).digest('hex') }
   const base = (snapshot: SourceSnapshot, scope: string) => ({ mode: 'standalone', revision: version(snapshot, scope), processEpoch, configRevision: snapshot.revision,
-    capabilities: { requiresRestart: true, atomicMultiFile: true } })
+    capabilities: { requiresRestart: !options.prepareLiveUpdate || !(scope === 'providers' || liveSection(scope)), atomicMultiFile: true } })
   function featureSwitchView(snapshot: SourceSnapshot, candidate: ValidatedConsoleCandidate, names: readonly string[]): Data {
     const { directory } = parsed(snapshot.sources, snapshot.versions.bindings)
     const groups = new Set(directory.listBindings().filter(binding => binding.target.account.platform === 'qq' && binding.target.kind === 'group')
@@ -356,7 +365,10 @@ export function createStandaloneAgentConsolePersistence(options: StandaloneConso
       const normalized = validate(candidateSources)
       // Also validate IDs and all template references against the complete candidate read set.
       parsed(candidateSources, before.versions.bindings)
-      const output = (snapshot: SourceSnapshot, transactionId?: string) => ({ changed: next.changed, requiresRestart: next.changed > 0, committedRevision: snapshot.revision,
+      const section = next.changed > 0 && liveSection(scope)
+      const applyLive = section && options.prepareLiveUpdate?.(section, candidateSources)
+      const output = (snapshot: SourceSnapshot, transactionId?: string) => ({ changed: next.changed, requiresRestart: next.changed > 0 && !applyLive,
+        ...(applyLive ? { appliedLive: true } : {}), committedRevision: snapshot.revision,
         processEpoch, view: project(snapshot, normalized), ...(transactionId ? { transactionId } : {}) })
       // All secret checks and semantic projection run before a durable change.
       receipt.preflight(json(output({ ...before, sources: candidateSources })))
@@ -368,15 +380,29 @@ export function createStandaloneAgentConsolePersistence(options: StandaloneConso
           receipt.ensureAuthority(); lock.ensureCurrent()
           if (!fenced) ensure(context)
         },
-        onFenced() { fenced = true; retire('restart-required', transition) },
+        onFenced() { fenced = true; if (!applyLive) retire('restart-required', transition) },
         onCommitPublished() { committed = true; receipt.markCommitted() },
       })
       const after = transaction.snapshot
-      // The complete transaction is durable even if the initiating client loses
-      // its response. The HTTP owner drains that request before restarting.
-      try { if (committed) options.onCommitted?.(after.revision) } catch { /* The client can still inspect the durable result. */ }
+      // Publication and adoption run synchronously under the same lease. Never
+      // expose a candidate to execution before its exact bytes are durable.
+      if (applyLive) {
+        if (!committed || retired || !hostCurrent() || after.sources.host !== candidateSources.host ||
+            after.versions.bindings !== before.versions.bindings || after.versions.personas !== before.versions.personas) return fail('conflict')
+        applyLive(after)
+        loaded = after
+        loadedCandidate = normalized
+        previews.clear()
+      } else {
+        try { if (committed) options.onCommitted?.(after.revision) } catch { /* The client can still inspect the durable result. */ }
+      }
       const response = receipt.complete(after.revision, processEpoch, json(output(after, transaction.txId)), () => {
-        try { lock.ensureCurrent(); return ownTransition === transition && retired && phase === 'restart-required' && lock.read().revision === after.revision } catch { return false }
+        try {
+          lock.ensureCurrent()
+          const current = applyLive ? !retired && phase === 'active' && loaded === after
+            : ownTransition === transition && retired && phase === 'restart-required'
+          return current && lock.read().revision === after.revision
+        } catch { return false }
       })
       held = true
       return response

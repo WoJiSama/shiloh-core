@@ -8,6 +8,7 @@ import HostReadiness from '../components/HostReadiness.vue'
 import JarvisSettingsPanel from '../components/JarvisSettingsPanel.vue'
 import WorkspaceTraffic from '../components/WorkspaceTraffic.vue'
 import { workspace, capability, configurationLabel } from '../lib/workspace'
+import { consoleRestart } from '../lib/consoleRestart'
 import {
   workspaceFeatureEntries,
   workspaceFeaturePath,
@@ -52,8 +53,8 @@ const legacyEntries = workspaceFeatureEntries('/system').filter(
           configurationLabel()
         }}</NTag>
       </div>
-      <p class="field-help">配置保存后需重启服务。结果未知时保留草稿，禁止重复保存。</p>
-      <HostRestartButton v-if="!data.configState.requiresRestart" />
+      <p class="field-help">各设置页会说明修改何时生效。仅在提示需要重启时重启服务。保存结果待核对时请保留草稿，避免重复提交。</p>
+      <HostRestartButton v-if="!consoleRestart.blocked.value && !data.configState.requiresRestart" />
       <HostReadiness />
       <details class="technical-details">
         <summary>技术详情</summary>

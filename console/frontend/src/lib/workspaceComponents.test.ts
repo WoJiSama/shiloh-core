@@ -541,7 +541,7 @@ describe('robot workspace components', () => {
     expect(wrapper.find('div[inert]').exists()).toBe(false)
     consoleRestart.state.phase = 'uncertain'
     await flushPromises()
-    expect(wrapper.text()).toContain('当前执行已暂停')
+    expect(wrapper.text()).not.toContain('当前执行已暂停')
     expect(wrapper.find('div[inert]').exists()).toBe(true)
   })
   it('rejects a stale deep link without selecting another account that shares the same group', async () => {
@@ -831,6 +831,15 @@ describe('robot workspace components', () => {
     expect(router.currentRoute.value.path).toBe('/shiloh')
     expect(nav.get('a[href="/shiloh"]').attributes('aria-current')).toBe('page')
     expect(shell.get('main').classes()).toContain('workspace-content--flush')
+    consoleRestart.state.phase = 'saving'
+    await flushPromises()
+    expect(shell.find('.config-restart-banner').exists()).toBe(false)
+    consoleRestart.state.phase = 'restart-required'
+    await flushPromises()
+    expect(shell.get('.workspace-topbar + .config-restart-banner').text()).toContain('需重启服务后生效')
+    expect(shell.findAll('.config-restart-banner')).toHaveLength(1)
+    expect(shell.find('.config-restart-banner + main').exists()).toBe(true)
+    consoleRestart.state.phase = 'active'
 
     await router.push('/commands')
     await flushPromises()

@@ -29,6 +29,7 @@ import { confirmLeave, installUnsavedDialog } from '../composables/useUnsavedGua
 import { useOpsResource } from '../lib/operations'
 import { consoleRestart } from '../lib/consoleRestart'
 import WorkspaceNavigation from './WorkspaceNavigation.vue'
+import ConfigRestartBanner from './ConfigRestartBanner.vue'
 
 defineProps<{ appearance: string }>()
 const emit = defineEmits<{ theme: []; logout: [] }>()
@@ -229,8 +230,9 @@ watch(
   },
   { immediate: true }
 )
+// Refresh the workspace revision after a live write without reloading open drafts.
 watch(
-  () => consoleRestart.state.reloadGeneration,
+  [() => consoleRestart.state.reloadGeneration, () => consoleRestart.state.liveGeneration],
   () => void refresh()
 )
 onMounted(() => window.addEventListener('keydown', keydown))
@@ -314,6 +316,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', keydown))
           ></NButton>
         </div>
       </header>
+      <ConfigRestartBanner />
       <main
         id="main-content"
         ref="mainContent"

@@ -45,7 +45,17 @@ async function fixture(t, enabled = true, { holdLogin = false, automaticRestart 
   let child, exited, reader, connected = 0, modelRequests = 0, log = '', cookie = ''
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' })
   const redisExit = once(redis, 'exit')
-  const upstream = createServer((_request, response) => { modelRequests++; errors.push('unexpected model HTTP'); response.writeHead(500).end('{}') })
+  const probes = []
+  const upstream = createServer(async (request, response) => {
+    modelRequests++
+    const expected = probes.shift()
+    if (!expected) { errors.push('unexpected model HTTP'); response.writeHead(500).end('{}'); return }
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    if (request.url !== expected.url || request.headers.authorization !== 'Bearer ' + expected.key ||
+        JSON.parse(Buffer.concat(chunks).toString()).model !== expected.model) errors.push('model endpoint, key or model did not switch together')
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }))
+  })
   upstream.on('upgrade', (request, socket, head) => {
     if (request.url !== '/onebot' || request.headers.authorization !== `Bearer ${QQ_TOKEN}`) { errors.push('unexpected OneBot upgrade'); socket.destroy(); return }
     peers.handleUpgrade(request, socket, head, peer => {
@@ -138,9 +148,10 @@ async function fixture(t, enabled = true, { holdLogin = false, automaticRestart 
     finally { clearTimeout(timeout) }
     assert.deepEqual(exit, [0, null], log)
     assert.equal(await reader.get(`${prefix}agent:host-lease`), null, 'shutdown releases its actual Redis lease')
-    assert.equal(modelRequests, 0); assert.deepEqual(errors, [])
+    assert.equal(probes.length, 0); assert.deepEqual(errors, [])
   }
   return { root, dataDir, configFile, libraryFile, bindingsFile, base, reader, prefix, start, stop, login, request,
+    connections: () => connected, expectProbe: expected => probes.push(expected), modelRequests: () => modelRequests,
     waitingForLogin: () => heldLogins.length > 0,
     releaseLogins() { for (const reply of heldLogins.splice(0)) reply() },
     async check() {
@@ -152,7 +163,7 @@ async function fixture(t, enabled = true, { holdLogin = false, automaticRestart 
     async clean() {
       const output = log + responses.join('\n') + await readTree(dataDir)
       for (const value of [MODEL_KEY, SECOND_KEY, QQ_TOKEN, ADMIN_TOKEN, PASSWORD]) assert.equal(output.includes(value), false, 'persistent files, logs and HTTP responses exclude private credential values')
-      assert.equal(modelRequests, 0); assert.deepEqual(errors, []); assert.ok(actions.every(action => ['get_login_info', 'get_group_list', 'get_group_info'].includes(action)))
+      assert.equal(probes.length, 0); assert.deepEqual(errors, []); assert.ok(actions.every(action => ['get_login_info', 'get_group_list', 'get_group_info'].includes(action)))
     },
   }
 }
@@ -174,7 +185,6 @@ test('source main persists each single-file family and reloads it under a genuin
     { route: '/api/config/persona', read: '/api/config/persona', body: view => ({ revision: view.revision, values: { 'persona.identity': 'saved default identity', 'personaGuard.stripSelfDoubt': false } }), verify: view => { assert.equal(fieldValue(view, 'persona.identity'), 'saved default identity'); assert.equal(fieldValue(view, 'personaGuard.stripSelfDoubt'), false) } },
     { route: '/api/persona/library', read: '/api/persona/library', body: view => ({ revision: view.revision, personas: view.personas.map(persona => ({ ...persona, identity: 'saved template identity' })) }), verify: view => assert.equal(view.personas[0].identity, 'saved template identity') },
     { route: '/api/persona/assignments', read: '/api/persona/assignments', body: view => ({ revision: view.revision, agents: [{ agentId: view.agents[0].agentId, personaId: 'p-one' }] }), verify: view => assert.equal(view.agents[0].personaId, 'p-one') },
-    { route: '/api/ai/config', read: '/api/ai/config', body: view => ({ revision: view.revisions.model, configKey: 'model', providers: [{ baseUrl: view.sections.model[0].baseUrl, name: 'unused-saved-model', apiKeyEnv: 'PERSIST_SECOND_MODEL_KEY' }] }), verify: view => { assert.equal(view.sections.model[0].name, 'unused-saved-model'); assert.equal(view.sections.model[0].apiKeyEnv, 'PERSIST_SECOND_MODEL_KEY'); assert.equal(view.sections.model[0].apiKeyConfigured, true) } },
   ]
   for (const operation of operations) {
     const loadedView = await f.request(operation.read, { token: false, session: true })
@@ -209,7 +219,7 @@ test('source main persists each single-file family and reloads it under a genuin
   await f.stop(); await f.clean()
 })
 
-test('the launcher reloads encrypted multi-channel configuration without a manual restart or model probe', {
+test('the launcher applies encrypted multi-channel saves to the next request without reconnecting QQ', {
   timeout: 45000, skip: process.platform === 'win32',
 }, async t => {
   const f = await fixture(t, true, { automaticRestart: true })
@@ -218,27 +228,52 @@ test('the launcher reloads encrypted multi-channel configuration without a manua
   const session = { token: false, session: true }
   const route = '/api/ai/config', old = (await f.request(route, session)).data
   const key = 'fixture-standalone-channel-local-0987'
-  const baseUrl = old.sections.model[0].baseUrl
+  const baseUrl = old.sections.model[0].baseUrl.replace('/model/', '/new/')
+  const lease = await f.reader.get(f.prefix + 'agent:host-lease')
+  assert.equal(old.capabilities.requiresRestart, false)
   const saved = await f.request(route, { ...session, method: 'PUT', body: {
     configKey: 'model', revision: old.revisions.model, providers: [
       { baseUrl, name: 'new-direct', apiKey: key, weight: 3 },
       { baseUrl, name: 'environment', apiKeyEnv: 'PERSIST_MODEL_KEY' },
     ],
   } })
-  assert.equal(saved.status, 200)
-  assert.equal(saved.data.requiresRestart, true)
-  await waitFor(async () => {
-    const state = await f.request('/api/config-state', session).catch(() => null)
-    return state?.status === 200 && state.data.phase === 'active' && state.data.loadedRevision === saved.data.committedRevision &&
-      state.data.processEpoch !== saved.data.processEpoch
-  }, 'weighted provider reload')
+  assert.equal(saved.status, 200, saved.text)
+  assert.equal(saved.data.requiresRestart, false)
+  assert.equal(saved.data.appliedLive, true)
+  assert.equal(f.modelRequests(), 0, 'saving never probes')
+  const state = (await f.request('/api/config-state', session)).data
+  assert.equal(state.phase, 'active')
+  assert.equal(state.loadedRevision, saved.data.committedRevision)
+  assert.equal(state.storedRevision, state.loadedRevision)
+  assert.equal(state.processEpoch, old.processEpoch)
   const fresh = await f.request(route, session)
   assert.equal(fresh.status, 200)
   assert.deepEqual(fresh.data.sections.model.map(row => [row.name, row.weight ?? 1, !!row.keyStored, row.apiKeyConfigured]),
     [['new-direct', 3, true, true], ['environment', 1, false, true]])
+  f.expectProbe({ url: '/new/v1/chat/completions', key, model: 'new-direct' })
+  const probe = await f.request('/api/ai/probe', { ...session, method: 'POST', body: { configKey: 'model' } })
+  assert.equal(probe.data.results[0].ok, true)
+  const second = await f.request(route, { ...session, method: 'PUT', body: {
+    configKey: 'model', revision: fresh.data.revisions.model, providers: [
+      { baseUrl, name: 'saved-again', apiKeyEnv: 'PERSIST_SECOND_MODEL_KEY' },
+    ],
+  } })
+  assert.equal(second.status, 200, second.text)
+  assert.equal(second.data.appliedLive, true)
+  assert.equal(second.data.processEpoch, old.processEpoch)
+  assert.notEqual(second.data.committedRevision, state.loadedRevision)
+  f.expectProbe({ url: '/new/v1/chat/completions', key: SECOND_KEY, model: 'saved-again' })
+  assert.equal((await f.request('/api/ai/probe', { ...session, method: 'POST', body: { configKey: 'model' } })).data.results[0].ok, true)
+  assert.equal(f.modelRequests(), 2)
+  assert.equal(f.connections(), 1)
+  assert.equal(await f.reader.get(f.prefix + 'agent:host-lease'), lease)
+  assert.equal((await f.request('/api/bindings', session)).data.bindings.length, 1)
   for (const text of [saved.text, fresh.text, await readFile(f.configFile, 'utf8'), await readTree(f.dataDir)]) {
     assert.equal(text.includes(key), false)
   }
+  await f.stop()
+  await f.start()
+  assert.equal((await f.request(route)).data.sections.model[0].name, 'saved-again')
   await f.stop()
   await f.clean()
 })

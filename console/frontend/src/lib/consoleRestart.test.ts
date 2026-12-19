@@ -27,6 +27,35 @@ function initial() {
   return gate
 }
 describe('standalone configuration epoch gate', () => {
+  it('accepts a changed live receipt only for supported pages at the active epoch and committed revision', () => {
+    const view = { mode: 'standalone', processEpoch: 'p1', configRevision: 'r2', capabilities: { requiresRestart: false } }
+    const result = { ...saved(false), changed: 1, appliedLive: true, view }
+    for (const path of ['/api/ai/config', '/api/config/reasoning', '/api/config/groupAdmin', '/api/config/feature-switches', '/api/groups/123/admin']) {
+      const gate = initial()
+      gate.complete(gate.begin(path), result)
+      expect(gate.blocked.value).toBe(false)
+      expect(gate.state.liveGeneration).toBe(1)
+      expect(gate.state.reloadGeneration).toBe(0)
+    }
+    for (const invalid of [{ appliedLive: false }, { view: { ...view, processEpoch: 'other' } },
+      { view: { ...view, configRevision: 'r1' } }, { view: { ...view, capabilities: {} } }, { requiresRestart: true }]) {
+      const gate = initial()
+      expect(() => gate.complete(gate.begin('/api/ai/config'), { ...result, ...invalid })).toThrow()
+      expect(gate.blocked.value).toBe(true)
+    }
+    const gate = initial()
+    expect(() => gate.complete(gate.begin('/api/persona/assignments'), result)).toThrow()
+  })
+  it('only reconciles a lost live write after a clean active same-process observation', () => {
+    const gate = initial()
+    gate.failed(gate.begin('/api/config/reasoning'), new Error('lost response'))
+    expect(gate.blocked.value).toBe(true)
+    gate.process(status('p1', { phase: 'uncertain' }))
+    expect(gate.blocked.value).toBe(true)
+    gate.process(status('p1'))
+    expect(gate.blocked.value).toBe(false)
+    expect(gate.state.reloadGeneration).toBe(1)
+  })
   it('freezes all mutations during save and allows only status/auth to reconcile configuration', () => {
     const gate = initial()
     const ticket = gate.begin()

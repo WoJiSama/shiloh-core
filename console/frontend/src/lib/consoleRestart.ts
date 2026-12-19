@@ -3,6 +3,7 @@ import { computed, reactive } from 'vue'
 export interface ConfigSaveResult<T> {
   changed: number
   requiresRestart: boolean
+  appliedLive?: boolean
   committedRevision: string
   processEpoch: string
   view: T
@@ -91,6 +92,9 @@ export function parseConfigProcessState(value: unknown): ConfigProcessState & {
   return next
 }
 const commitPath = '/api/configuration/commit'
+const supportsLiveSave = (path: string) =>
+  ['/api/ai/config', '/api/config/feature-switches', '/api/config/reasoning', '/api/config/groupAdmin'].includes(path) ||
+  /^\/api\/groups\/[^/?]+\/admin(?:\?|$)/u.test(path)
 export const isConfigurationWrite = (path: string, method = 'GET') =>
   (method.toUpperCase() === 'POST' && (path === commitPath || path === '/api/accounts/add')) ||
   (method.toUpperCase() === 'PUT' &&
@@ -103,9 +107,10 @@ export const isConfigurationRead = (path: string) =>
   path.startsWith('/api/config/') ||
   path === '/api/configuration/catalog' ||
   ['/api/ai/config', '/api/persona/library', '/api/persona/assignments'].includes(path)
-const stale = () => new DOMException('配置有效期已改变，请等待重启后重新载入', 'AbortError')
+const stale = () => new DOMException('配置有效期已改变，请核对服务状态后重新载入', 'AbortError')
 
 export function createConsoleRestartGate() {
+  let pendingLiveEpoch = ''
   const state = reactive({
     standalone: false,
     phase: 'active' as 'active' | 'saving' | 'restart-required' | 'uncertain',
@@ -114,6 +119,7 @@ export function createConsoleRestartGate() {
     recoveryRequired: false,
     transaction: { phase: 'clean' } as ConfigTransactionState,
     generation: 0,
+    liveGeneration: 0,
     reloadGeneration: 0
   })
   const blocked = computed(
@@ -143,6 +149,7 @@ export function createConsoleRestartGate() {
   }
   function begin(path = '') {
     if (blocked.value || !state.processEpoch) throw stale()
+    pendingLiveEpoch = ''
     state.phase = 'saving'
     state.generation++
     return { generation: state.generation, processEpoch: state.processEpoch, path }
@@ -150,7 +157,15 @@ export function createConsoleRestartGate() {
   function complete(ticket: ReturnType<typeof begin>, result: unknown) {
     if (ticket.generation !== state.generation || ticket.processEpoch !== state.processEpoch)
       throw stale()
-    const saved = result as Partial<ConfigSaveResult<unknown>>
+    const saved = result as Partial<ConfigSaveResult<{
+      mode?: string
+      processEpoch?: string
+      configRevision?: string
+      capabilities?: { requiresRestart?: boolean }
+    }>>
+    const live = saved?.appliedLive === true && supportsLiveSave(ticket.path) &&
+      saved.view?.mode === 'standalone' && saved.view.processEpoch === ticket.processEpoch &&
+      saved.view.configRevision === saved.committedRevision && saved.view.capabilities?.requiresRestart === false
     if (
       !saved ||
       typeof saved !== 'object' ||
@@ -161,7 +176,8 @@ export function createConsoleRestartGate() {
       typeof saved.changed !== 'number' ||
       !Number.isSafeInteger(saved.changed) ||
       saved.changed < 0 ||
-      (!saved.requiresRestart && saved.changed !== 0) ||
+      (!saved.requiresRestart && saved.changed !== 0 && !live) ||
+      (saved.appliedLive === true && (!live || saved.changed === 0 || saved.requiresRestart)) ||
       !saved.view ||
       typeof saved.view !== 'object'
     ) {
@@ -170,6 +186,7 @@ export function createConsoleRestartGate() {
     }
     state.committedRevision = saved.requiresRestart ? saved.committedRevision : ''
     state.phase = saved.requiresRestart ? 'restart-required' : 'active'
+    if (live) state.liveGeneration++
   }
   function failed(
     ticket: ReturnType<typeof begin> | undefined,
@@ -196,6 +213,12 @@ export function createConsoleRestartGate() {
         path === commitPath)
         ? 'active'
         : 'uncertain'
+    if (state.phase === 'uncertain' && supportsLiveSave(ticket.path) && path === ticket.path) {
+      // Only a fresh authoritative observation may unblock a lost live receipt.
+      // Re-read the page and preserve edits instead of retrying the write.
+      pendingLiveEpoch = ticket.processEpoch
+      state.generation++
+    }
   }
   function process(value: unknown) {
     const next = parseConfigProcessState(value)
@@ -203,7 +226,7 @@ export function createConsoleRestartGate() {
     state.standalone = true
     if (!state.processEpoch) state.processEpoch = next.processEpoch
     if (
-      newEpoch &&
+      (newEpoch || (state.phase === 'uncertain' && !state.recoveryRequired && pendingLiveEpoch === next.processEpoch)) &&
       next.phase === 'active' &&
       !next.requiresRestart &&
       !next.recoveryRequired &&
@@ -212,6 +235,7 @@ export function createConsoleRestartGate() {
       (!state.committedRevision || next.loadedRevision === state.committedRevision)
     ) {
       state.processEpoch = next.processEpoch
+      pendingLiveEpoch = ''
       state.committedRevision = ''
       state.phase = 'active'
       state.recoveryRequired = false

@@ -360,7 +360,7 @@ const privacyCommandMaxAgeMs = textConversationSeconds * 1000
 const privacyCommandClockSkewMs = 60_000
 
 export function createAgentRuntime(options: AgentRuntimeOptions) {
-  const switches = createAgentFeatureSwitches(options.featureSwitches)
+  const switches = createAgentFeatureSwitches(() => options.featureSwitches)
   const checkToolCurrent = (check: () => boolean): boolean => {
     const observed = () => observeCurrent(check)
     return options.checkToolCurrent ? options.checkToolCurrent(observed) : observed()

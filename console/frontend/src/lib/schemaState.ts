@@ -17,6 +17,7 @@ export interface SchemaGroup {
   fields: SchemaFieldDefinition[]
 }
 export interface SchemaView {
+  capabilities?: { requiresRestart: boolean }
   key: string
   title: string
   groups: SchemaGroup[]

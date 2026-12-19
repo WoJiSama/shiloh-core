@@ -102,6 +102,13 @@ async function fixture(t, options = {}) {
   const control = { session: true, lease: true, filter: true, forbidden: new Set(), authorizations: [], beforeAuthorize: undefined }
   const authority = { signal: lifetime.signal, isCurrent: () => control.lease }
   const persistence = createStandaloneAgentConsolePersistence({ enabled: true, hostFile, loaded: loadedConfig.sourceSnapshot,
+    ...(options.live ? { prepareLiveUpdate(section, next) {
+      const prepared = loadedConfig.prepareLiveUpdate(section, next)
+      return snapshot => {
+        if (options.failAdoption) throw new Error('injected failure')
+        prepared.apply(snapshot)
+      }
+    } } : {}),
     listToolNames: () => options.toolNames ?? [],
     authority, validateCandidate: createStandaloneAgentCandidateValidator(hostFile, env, { sourceSnapshot: loadedConfig.sourceSnapshot }) })
   const bindings = { list: () => loadedConfig.listBindings(), resolve: selected => loadedConfig.resolvePersona(selected)?.binding }
@@ -155,8 +162,9 @@ async function fixture(t, options = {}) {
     privateValues, retainedDirectory, tree: () => diskTree(root), growth: () => diskTree(retainedDirectory) }
 }
 
-for (const sqlite of [false, true]) test('console saves encrypted and weighted channels across restart (' + (sqlite ? 'SQLite' : 'YAML') + ')', async t => {
-  const f = await fixture(t, { sqlite, models: true })
+for (const sqlite of [false, true]) test('console applies encrypted and weighted channels live and across restart (' + (sqlite ? 'SQLite' : 'YAML') + ')', async t => {
+  const f = await fixture(t, { sqlite, models: true, live: true })
+  const preview = await f.preview()
   const path = '/api/ai/config'
   const { data: view } = await f.request(path)
   const apiKey = 'fixture-write-only-key-0987654321'
@@ -168,7 +176,19 @@ for (const sqlite of [false, true]) test('console saves encrypted and weighted c
   assert.equal(fs.existsSync(f.loadedConfig.dataDir), false)
   const result = await f.request(path, { method: 'PUT', body })
   assert.equal(result.status, 200, result.text)
-  assert.equal(result.data.requiresRestart, true)
+  assert.equal(result.data.requiresRestart, false)
+  assert.equal(result.data.appliedLive, true)
+  assert.equal(result.data.processEpoch, view.processEpoch)
+  assert.equal(f.persistence.execution.loadedRevision, result.data.committedRevision)
+  assert.equal(f.loadedConfig.sourceSnapshot.revision, result.data.committedRevision)
+  assert.equal(f.loadedConfig.execution.chatAiConfig.chatApiKey, apiKey)
+  assert.equal(f.loadedConfig.modelPools.model.pick().apiKey, apiKey)
+  assert.equal(f.loadedConfig.resolvePersona(target).binding.agentId, 'daily')
+  assert.equal(f.loadedConfig.isConfigCurrent(), true)
+  assert.equal(f.persistence.execution.signal.aborted, false)
+  assert.equal((await f.request(path, { method: 'PUT', body })).status, 409)
+  assert.equal((await post(f, '/api/configuration/commit', commitPayload(preview))).data.error, 'candidate_stale')
+  assert.equal(f.persistence.execution.isCurrent(), true)
   assert.ok(!result.text.includes(apiKey) && !result.text.includes('apiKeySealed'))
   assert.equal(result.data.view.sections.model[0].keyStored, true)
   assert.equal(result.data.view.sections.model[1].apiKeyEnv, 'MAIN_KEY')
@@ -177,6 +197,63 @@ for (const sqlite of [false, true]) test('console saves encrypted and weighted c
   assert.equal(reloaded.execution.chatAiConfig.chatApiKey, apiKey)
   assert.deepEqual(reloaded.modelPools.model.entries.map(({ backend, weight }) => [backend.model, weight, backend.apiKey]),
     [['updated', 3, apiKey], ['other', 1, env.MAIN_KEY]])
+})
+
+test('live edits update only the intended settings and leave unrelated pools and QQ bindings in place', async t => {
+  const f = await fixture(t, { models: true, live: true })
+  const config = f.loadedConfig, original = config.sourceSnapshot, binding = config.resolvePersona(target).binding
+  const initial = config.modelPools.model
+  const { createAgentFeatureSwitches } = await load('modules/tools/domain/agentFeatureSwitches.js')
+  const switches = createAgentFeatureSwitches(() => config.featureSwitches)
+  const write = async (kind, values) => {
+    const path = '/api/config/' + kind, { data: view } = await f.request(path)
+    assert.equal(view.capabilities.requiresRestart, false)
+    const result = await f.request(path, { method: 'PUT', body: { values, revision: view.revision } })
+    assert.equal(result.status, 200, result.text)
+    assert.equal(result.data.appliedLive, true)
+    assert.equal(result.data.view.configRevision, config.sourceSnapshot.revision)
+    assert.equal(f.persistence.execution.isCurrent(), true)
+  }
+  assert.equal(switches.tool('testTool', target), true)
+  await write('feature-switches', { default: 'all', features: { dice: { mode: 'off' } }, tools: { testTool: { mode: 'off' } } })
+  assert.equal(switches.feature('dice', target), false)
+  assert.equal(switches.tool('testTool', target), false)
+  await write('groupAdmin', { 'groupAdmin.maxLength': 725, 'groupAdmin.foldLongMessages': true })
+  assert.equal(config.groupPolicy.effective('qq-main', target.id).maxLength, 725)
+  assert.equal(config.modelPools.model, initial)
+  await write('reasoning', { 'model.reasoningEffort': 'high', 'simulation.wakeGate.model': 'new-gate' })
+  assert.equal(config.modelPools.model.entries[0].backend.reasoningEffort, 'high')
+  assert.equal(config.execution.chatAiConfig.chatReasoningEffort, 'high')
+  assert.equal(config.simulation.wakeGate.model, 'new-gate')
+  const main = config.modelPools.model
+  for (const providers of [[{ name: 'dev', baseUrl: 'https://dev.example.test', apiKeyEnv: 'MAIN_KEY' }], []]) {
+    const path = '/api/ai/config', { data: view } = await f.request(path)
+    const saved = await f.request(path, { method: 'PUT', body: { configKey: 'developmentModel', revision: view.revisions.developmentModel, providers } })
+    assert.equal(saved.status, 200, saved.text)
+    assert.equal(saved.data.appliedLive, true)
+    assert.equal(config.modelPools.developmentModel?.pick().model, providers[0]?.name)
+    assert.equal(config.execution.taskAiConfig?.development?.model, providers[0]?.name)
+    assert.equal(config.modelPools.model, main)
+  }
+  assert.equal(config.sourceSnapshot.versions.bindings, original.versions.bindings)
+  assert.deepEqual(config.resolvePersona(target).binding, binding)
+  const next = config.sourceSnapshot.sources
+  assert.throws(() => config.prepareLiveUpdate('model', { ...next, host: next.host.replace('privateChat:', 'unauthorized:') }))
+  assert.equal(f.persistence.execution.isCurrent(), true)
+  await writeFile(f.hostFile, next.host + '\n# external edit\n')
+  assert.equal(f.persistence.execution.isCurrent(), false)
+  assert.equal(f.persistence.execution.signal.aborted, true)
+})
+
+test('an adoption failure after durable publication retires execution and never reports live success', async t => {
+  const f = await fixture(t, { live: true, failAdoption: true })
+  const path = '/api/config/reasoning', { data: view } = await f.request(path)
+  const result = await f.request(path, { method: 'PUT', body: { revision: view.revision, values: { 'model.reasoningEffort': 'high' } } })
+  assert.equal(result.data.error, 'commit_outcome_unknown')
+  assert.equal(f.persistence.execution.signal.aborted, true)
+  const state = (await f.request('/api/config-state')).data
+  assert.equal(state.phase, 'uncertain')
+  assert.notEqual(state.storedRevision, state.loadedRevision)
 })
 
 test('SQLite migration keeps binding versions and console commits without YAML files', {

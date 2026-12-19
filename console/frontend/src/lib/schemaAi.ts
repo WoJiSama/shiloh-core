@@ -23,6 +23,7 @@ export interface AiProvider {
 }
 export interface AiOverview {
   mode?: 'standalone'
+  capabilities?: { requiresRestart: boolean }
   processEpoch?: string
   configRevision?: string
   definitions: AiDefinition[]

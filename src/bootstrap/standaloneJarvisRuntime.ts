@@ -113,7 +113,7 @@ export interface StandaloneJarvisRuntimeOptions {
   readonly personaCatalog?: StandaloneJarvisPersonaCatalog
   readonly resolveChatBackend: () => StandaloneJarvisBackendConfig
   readonly chatPool?: ModelPool<StandaloneJarvisBackendConfig>
-  readonly participationPool?: ModelPool<StandaloneJarvisBackendConfig>
+  readonly participationPool?: ModelPool<StandaloneJarvisBackendConfig> | undefined
   readonly resolveParticipationBackend?: () => StandaloneJarvisBackendConfig
   readonly resolveEmbeddingBackend?: () => UnifiedEmbeddingConfig | null | undefined
   readonly hostMcp?: AgentMcpTools
@@ -384,7 +384,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     now,
   })
 
-  function createModelProvider(resolveBackend: () => StandaloneJarvisBackendConfig): StreamingModelProvider {
+  function createModelProvider(resolveBackend: () => StandaloneJarvisBackendConfig, defaultEffort?: string): StreamingModelProvider {
     return {
       async *streamCompletion(request, callOptions) {
         const backend = resolveBackend()
@@ -403,7 +403,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
           fetch: fetchDirect,
           timeoutMs: 120_000,
         })
-        const effort = request.reasoningEffort ?? backend.reasoningEffort ?? options.chatPool?.entries[0]?.backend.reasoningEffort
+        const effort = request.reasoningEffort ?? backend.reasoningEffort ?? defaultEffort
         yield* provider.streamCompletion({ ...request, model,
           ...(request.stream && effort ? { reasoningEffort: effort } : {}) }, callOptions)
       },
@@ -438,13 +438,13 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     }
   }
 
-  const pooled = (pool: ModelPool<StandaloneJarvisBackendConfig>) =>
-    observeModel(weightedStreamingProvider(pool, backend => createModelProvider(() => backend), () => {
+  const pooled = (read: () => ModelPool<StandaloneJarvisBackendConfig>) =>
+    observeModel(weightedStreamingProvider(read, (backend, pool) => createModelProvider(() => backend, pool.entries[0]?.backend.reasoningEffort), () => {
       reportDiagnostic({ stage: 'model', operation: 'kernel_model_failover', outcome: 'started', code: 'rate_limit_retry', httpStatus: 429 })
     }))
-  const modelProvider = options.chatPool ? pooled(options.chatPool) : observeModel(createModelProvider(options.resolveChatBackend))
+  const modelProvider = options.chatPool ? pooled(() => options.chatPool!) : observeModel(createModelProvider(options.resolveChatBackend))
   const resolveParticipationBackend = options.resolveParticipationBackend ?? options.resolveChatBackend
-  const participationProvider = options.participationPool ? pooled(options.participationPool)
+  const participationProvider = options.participationPool ? pooled(() => options.participationPool!)
     : options.resolveParticipationBackend ? observeModel(createModelProvider(resolveParticipationBackend)) : modelProvider
 
   const defaultNodeReleaseDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../node-release')

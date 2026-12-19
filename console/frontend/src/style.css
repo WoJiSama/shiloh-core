@@ -824,13 +824,7 @@ small {
   text-underline-offset: 3px;
 }
 
-#app > .n-config-provider:has(> .workspace-console--flush) {
-  display: flex;
-  flex-direction: column;
-  height: 100dvh;
-  overflow: hidden;
-}
-#app .config-restart-banner:has(+ .workspace-console--flush) {
+.workspace-console--flush .config-restart-banner {
   flex: none;
   max-height: 40dvh;
   overflow: auto;

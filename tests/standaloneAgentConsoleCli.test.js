@@ -286,7 +286,7 @@ test('omitted standalone console configuration starts no HTTP listener or consol
   await f.stop()
 })
 
-test('group policy is scoped to its QQ account, applies after the host reloads itself and survives a new Core process', { timeout: 45_000 }, async t => {
+test('group policy applies live to its QQ account only and survives a new Core process', { timeout: 45_000 }, async t => {
   const f = await fixture(t)
   await f.start()
   const { data: workspace } = await f.request('/api/workspace')
@@ -302,17 +302,16 @@ test('group policy is scoped to its QQ account, applies after the host reloads i
   assert.equal(stats.status, 200)
   assert.equal(stats.data.rows.length, 2)
   assert.ok(stats.data.startedAt > 0)
-  const mark = f.mark()
   const saved = await f.request(route, { method: 'PUT', body: { ...args(first), revision: view.data.revision,
     values: { foldLongMessages: true, maxLength: 200 } } })
   assert.equal(saved.status, 200, saved.text)
-  assert.equal(saved.data.requiresRestart, true)
+  assert.equal(saved.data.requiresRestart, false)
+  assert.equal(saved.data.appliedLive, true)
   assert.equal(saved.data.view.values.maxLength, 200)
-  // The save retires the running execution; the same process then starts a new one that serves the saved policy.
-  await f.reloaded(mark)
   const live = await f.request('/api/config-state')
   assert.equal(live.status, 200, live.text); assert.equal(live.data.requiresRestart, false)
-  assert.notEqual(live.data.processEpoch, workspace.configState.processEpoch, 'the reload runs as a new execution epoch')
+  assert.equal(live.data.processEpoch, workspace.configState.processEpoch)
+  assert.equal(live.data.loadedRevision, saved.data.committedRevision)
   const expected = row => row.binding.target.account.id === accounts[0] ? { ...defaults, foldLongMessages: true, maxLength: 200 } : defaults
   for (const row of workspace.agents.flatMap(agent => agent.conversations)) {
     const result = await read(row)

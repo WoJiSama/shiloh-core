@@ -208,6 +208,50 @@ test('compatibility calls record HTTP cooldown before the client consumes the er
   assert.equal(calls.length, 3)
 })
 
+test('live pool replacement pins in-flight turns and rebuilds compatibility clients with the matching transport', async () => {
+  const make = backend => createModelPool([{ backend, weight: 1 }])
+  let current = make('old')
+  const provider = weightedStreamingProvider(() => current, selected => ({
+    async *streamCompletion() { yield selected },
+  }))
+  const side = routeModelCalls(() => current, (backend, pool) => {
+    const transport = pool.fetchFor(backend, async () => new Response(backend))
+    return async () => (await transport('https://fixture.test')).text()
+  })
+  const turn = provider.forTurn()
+  const previous = side()
+  current = make('new')
+  assert.equal(await previous, 'old')
+  assert.equal(await side(), 'new')
+  assert.deepEqual(await Array.fromAsync(turn.streamCompletion({})), ['old'])
+  assert.deepEqual(await Array.fromAsync(provider.streamCompletion({})), ['new'])
+  assert.deepEqual(await Array.fromAsync(turn.streamCompletion({})), ['old'])
+})
+
+test('v2 chat dispatches the next turn to the live model, URL and credential together', async t => {
+  const { createStandaloneJarvisRuntime } = await load('bootstrap/standaloneJarvisRuntime.js')
+  const dataDir = mkdtempSync(path.join(tmpdir(), 'agent-live-test-')), calls = []
+  const pool = (row, apiKey) => createModelPool([{ backend: { apiUrl: row.baseUrl, model: row.name, apiKey }, weight: 1 }])
+  let current = pool(main, env.MODEL_KEY)
+  const runtime = createStandaloneJarvisRuntime({
+    dataDir, agentId: 'daily', ownerUserId: 'owner',
+    resolveChatBackend: () => current.entries[0].backend, get chatPool() { return current },
+    async fetch(url, init) {
+      calls.push([String(url), JSON.parse(init.body).model, new Headers(init.headers).get('authorization')])
+      return Response.json({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] })
+    },
+  })
+  t.after(async () => { await runtime.close(); rmSync(dataDir, { recursive: true, force: true }) })
+  const run = turnId => runtime.kernel.runTurn({ turnId, platform: 'web', senderId: 'owner', senderName: 'Owner', occurredAt: Date.now(),
+    scope: { agentId: 'daily', trustDomain: 'owner', scopeKind: 'owner', scopeId: 'web:test' },
+    text: 'hello', directlyAddressed: true })
+  assert.equal((await run('before')).status, 'completed')
+  current = pool(direct, direct.apiKey)
+  assert.equal((await run('after')).status, 'completed')
+  assert.deepEqual(calls, [[main.baseUrl + '/chat/completions', main.name, 'Bearer ' + env.MODEL_KEY],
+    [direct.baseUrl + '/v1/chat/completions', direct.name, 'Bearer ' + direct.apiKey]])
+})
+
 test('v2 rate limits skip cooling channels, report only terminal failures and resume automatically', async t => {
   const { createStandaloneJarvisRuntime } = await load('bootstrap/standaloneJarvisRuntime.js')
   const dataDir = mkdtempSync(path.join(tmpdir(), 'agent-rate-test-'))
