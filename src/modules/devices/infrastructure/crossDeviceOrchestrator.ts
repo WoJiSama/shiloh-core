@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { AgentKernel, KernelStreamEvent, KernelTurnInput, KernelTurnResult } from '../../../contracts/agentKernel.js'
 import type { DeviceGatewayFrame, DeviceNodeGateway } from '../../../contracts/deviceGateway.js'
 import type {
@@ -151,7 +151,8 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
   }
 
   async function runOwnerTurn(scopeId: string, turn: Pick<KernelTurnInput,
-    'turnId' | 'platform' | 'text' | 'attachments' | 'occurredAt' | 'forcedIntent' | 'platformMessageId' | 'delegationDepth' | 'excludeToolNames'
+    'turnId' | 'platform' | 'text' | 'attachments' | 'occurredAt' | 'forcedIntent' | 'platformMessageId' | 'delegationDepth' |
+    'excludeToolNames' | 'isCurrent' | 'onReplay' | 'deviceRequest'
   >, client?: ClientTurn): Promise<TurnOutcome> {
     const deltas: string[] = []
     let completion: KernelTurnResult | undefined
@@ -159,6 +160,7 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
     const approvals = new Map<string, PendingApproval>()
     const callIds = new Map<string, string>()
     const moodTurn = moodService?.startTurn()
+    let replayed = false
 
     function rememberApproval(id: string, toolName: string, summary: string): void {
       if (approvals.has(id) || !allowsCompanionIdentifier(id, allowsText)) return
@@ -172,6 +174,7 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
       const stream = kernel.streamTurn({
         ...turn, scope: { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId },
         senderId: ownerUserId, senderName: 'Owner', directlyAddressed: true,
+        onReplay() { replayed = true; turn.onReplay?.() },
       })
       let step = await stream.next()
       while (!step.done) {
@@ -183,7 +186,7 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
             break
           case 'approval_required':
             rememberApproval(event.commitmentId, event.toolName, event.summary)
-            if (client) await sendToolEvent(client, event, callIds)
+            if (client && !replayed) await sendToolEvent(client, event, callIds)
             break
           case 'tool_call_start':
           case 'tool_call_result':
@@ -213,10 +216,12 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
     // Screen the complete text before replaying delta boundaries. A credential can span any number of chunks.
     const assembled = deltas.join('')
     const finalText = completion?.replyText || assembled
-    const reply = allowsText?.(assembled) === false || allowsText?.(finalText) === false
-      ? displayText('[内容包含敏感凭据，已拦截]') : displayText(finalText)
-    if (client && reply && !failed && (completion?.status === 'completed' || completion?.status === 'awaiting_approval')) {
-      await sendReplyDeltas(client, deltas, reply)
+    let reply = ''
+    if (!failed && (completion?.status === 'completed' || completion?.status === 'awaiting_approval') &&
+        completion.errorMessage === undefined) {
+      reply = allowsText?.(assembled) === false || allowsText?.(finalText) === false
+        ? displayText('[内容包含敏感凭据，已拦截]') : displayText(finalText)
+      if (client && reply && !replayed) await sendReplyDeltas(client, deltas, reply)
     }
     if (approvals.size || completion?.status === 'awaiting_approval') {
       const pendingApprovals = [...approvals.values()]
@@ -304,44 +309,55 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
       try {
         personaName = resolvePersonaName(deviceId)
         validateText(input.prompt, 32_000, 'prompt')
-        if (input.targetDeviceId !== undefined && input.targetDeviceId !== deviceId) {
-          const result = await runTask({
-            ownerUserId, sourceDeviceId: deviceId, targetDeviceId: input.targetDeviceId,
-            title: input.prompt.trim().replace(/\s+/gu, ' ').slice(0, 160), instruction: input.prompt,
-          }, input.attachments)
-          taskId = result.task.taskId
-          outcome = result.outcome ?? outcome
-          return { reply: result.task.resultSummary ?? '', taskId }
-        }
-
-        const { attachments } = input
         const sessionId = input.sessionId ?? options.resolveDefaultSessionId?.(deviceId)
-        let client: ClientTurn | undefined
         if (sessionId !== undefined) {
           readWebSessionId(sessionId)
           if (!allowsCompanionIdentifier(sessionId, allowsText)) throw new TypeError('Invalid session ID')
+        }
+        if (input.targetDeviceId !== undefined && input.targetDeviceId !== deviceId) {
+          if (!isOwnerTarget(input.targetDeviceId)) throw new Error('target_device_not_found')
+          // The task store already claims the task ID before any model or device action.
+          const key = createHash('sha256').update(JSON.stringify([agentId, ownerUserId, deviceId, sessionId, input.requestId])).digest('hex')
+          const result = await runTask({
+            taskId: `prompt-${key}`, ownerUserId, sourceDeviceId: deviceId, targetDeviceId: input.targetDeviceId,
+            title: input.prompt.trim().replace(/\s+/gu, ' ').slice(0, 160), instruction: input.prompt,
+          }, input.attachments)
+          taskId = result.task.taskId
+          const { status, resultSummary } = result.task
+          outcome = result.outcome ?? (status === 'queued' || status === 'running'
+            ? { status: 'failed', reply: displayText('该任务仍在处理或结果尚未确认，请查看任务记录。') }
+            : { status, reply: displayText(resultSummary ?? '') })
+          return { reply: outcome.reply, taskId }
+        }
+
+        const { attachments } = input
+        let client: ClientTurn | undefined
+        if (sessionId !== undefined) {
           const sessionPersonaName = resolvePersonaName(deviceId, sessionId)
           client = { deviceId, requestId: input.requestId, sessionId, personaName: sessionPersonaName }
           personaName = input.sessionId === undefined
             ? displayText(options.resolveLegacyPersonaName?.(deviceId, sessionId) ?? '', sessionPersonaName) : sessionPersonaName
         }
         const occurredAt = now()
+        let replayed = false
         await send(deviceId, { type: 'presence_hint', state: 'thinking', ts: occurredAt })
         outcome = await runOwnerTurn(sessionId === undefined ? `device:${deviceId}` : `web:${sessionId}`, {
-          turnId: randomUUID(), platform: sessionId === undefined ? 'device' : 'web',
+          turnId: randomUUID(), platform: sessionId === undefined ? 'device' : 'web', deviceRequest: true,
+          isCurrent: () => connectedDevice(deviceId)?.ownerUserId === ownerUserId,
+          onReplay() { replayed = true },
           platformMessageId: sessionId === undefined ? input.requestId : `device:${JSON.stringify([deviceId, input.requestId])}`,
           text: input.prompt, occurredAt, ...(attachments === undefined ? {} : { attachments }),
         }, client)
-        updatedSessionId = sessionId
+        if (!replayed) updatedSessionId = sessionId
         const message = companionDisplayText(outcome.reply, allowsText, 240)
-        if (client && outcome.status === 'completed' && message) {
+        if (!replayed && client && outcome.status === 'completed' && message) {
           const mood = moodService?.getSnapshot().mood ?? 'idle'
           await send(deviceId, {
             type: 'companion_bubble', bubbleId: randomUUID(), category: 'reply', title: client.personaName, message, mood,
             severity: mood === 'alert' ? 'warn' : 'info', sessionId: client.sessionId, ts: now(),
           })
         }
-        await notify(deviceId, personaName, outcome)
+        if (!replayed) await notify(deviceId, personaName, outcome)
         await send(deviceId, { type: 'presence_hint', state: 'idle', ts: now() })
         return { reply: outcome.reply }
       } finally {
@@ -357,6 +373,10 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
     listTasks(options) {
       if (options?.ownerUserId !== undefined && options.ownerUserId !== ownerUserId) return []
       return taskStore.list({ ...options, ownerUserId })
+    },
+    summarizeTaskExecutions(requestedOwner, since, through, sampleLimit) {
+      if (requestedOwner !== ownerUserId) return undefined
+      return taskStore.summarizeExecutions?.(ownerUserId, since, through, sampleLimit)
     },
   }
 }

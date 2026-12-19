@@ -349,7 +349,7 @@ onBeforeUnmount(() => {
   <div ref="root" class="page-stack ai-page">
     <PageHeader
       title="AI 模型"
-      :description="overview?.mode === 'standalone' ? '按能力配置模型与凭据环境变量，保存后重启服务生效。' : '按能力配置渠道、模型与备用顺序，独立保存每个配置组。'"
+      :description="overview?.mode === 'standalone' ? '每项能力单独保存，重启服务后生效。' : '按能力配置渠道、模型与备用顺序，独立保存每个配置组。'"
       eyebrow="机器人能力"
       ><template #actions
         ><NButton v-if="overview?.mode !== 'standalone'" secondary :disabled="loading" @click="refresh">刷新配置</NButton></template

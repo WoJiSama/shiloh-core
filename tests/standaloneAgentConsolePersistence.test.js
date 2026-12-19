@@ -389,7 +389,7 @@ test('no-change saves keep the same revisions, source bytes and execution author
   assert.deepEqual((await readdir(f.root)).filter(name => name.startsWith('.') && /config/u.test(name)), [])
 })
 
-test('unsupported fields, raw keys, multiple providers, mixed files and dangling references never change files', async t => {
+test('unsupported fields, mixed key sources, duplicate providers and dangling references never change files', async t => {
   const f = await fixture(t), before = await f.files(), dice = (await f.request('/api/config/dice')).data,
     ai = (await f.request('/api/ai/config')).data, library = (await f.request('/api/persona/library')).data, assignments = (await f.request('/api/persona/assignments')).data
   const provider = { baseUrl: 'https://other.example.test', name: 'new', apiKeyEnv: 'MODEL_KEY' }

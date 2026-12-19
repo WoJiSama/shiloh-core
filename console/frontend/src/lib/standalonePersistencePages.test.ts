@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { NButton, NInput, NSelect, NTabs } from 'naive-ui'
+import { NButton, NInput, NInputNumber, NSelect, NTabs } from 'naive-ui'
 import SchemaPage from '../pages/SchemaPage.vue'
 import App from '../App.vue'
 import AiPage from '../pages/AiPage.vue'
@@ -379,6 +379,65 @@ describe('standalone persistence page requests', () => {
     })
     expect(fetcher).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('重启服务后生效')
+  })
+  it('accepts a direct key and changed URL after a 429 on the old model, then clears the secret', async () => {
+    const view = { ...ai, definitions: [{ ...ai.definitions[0], capabilities: { maxProviders: 8, credentialMode: 'env-or-stored', probe: true } }] }
+    const savedRow = { name: 'new-model', baseUrl: 'https://new.example/', apiKeyEnv: '', apiKeyConfigured: true, keyStored: true }
+    const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
+      if (url === '/api/ai/probe') return response({ results: [{ name: 'old-model', detail: 'HTTP 429', ok: false, ms: 50 }] })
+      if (options?.method === 'PUT') return response(commit({ ...view, sections: { model: [savedRow] } }))
+      return response(view)
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const wrapper = page(AiPage)
+    await flushPromises()
+    const input = (id: string) => wrapper.get('input#' + id)
+    expect(input('model-key-0').attributes('type')).toBe('password')
+    await wrapper.findAllComponents(NButton).find(button => button.text().includes('测试已启用'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('已启用渠道 1 · old-model · HTTP 429')
+    await input('standalone-model-name').setValue(savedRow.name)
+    await input('model-url-0').setValue('https://new.example')
+    expect(wrapper.getComponent(SaveBar).props('disabled')).toBe(true)
+    await input('model-key-0').setValue('fixture-model-secret')
+    expect(wrapper.text()).not.toContain('HTTP 429')
+    expect(wrapper.getComponent(SaveBar).props('disabled')).toBe(false)
+    wrapper.getComponent(SaveBar).vm.$emit('save')
+    await flushPromises()
+    expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body))).toEqual({
+      configKey: 'model', revision: 'model-r1',
+      providers: [{ name: savedRow.name, baseUrl: 'https://new.example', apiKey: 'fixture-model-secret' }]
+    })
+    expect((input('model-key-0').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.html()).not.toContain('fixture-model-secret')
+  })
+  it('retains saved key references when adding, weighting and removing channels', async () => {
+    const existing = { ...ai.sections.model[0], apiKeyEnv: '', keyStored: true }
+    const view = { ...ai, definitions: [{ ...ai.definitions[0], capabilities: { maxProviders: 8, credentialMode: 'env-or-stored' } }],
+      sections: { model: [ai.sections.model[0], { ...existing, name: 'stored' }] } }
+    const fetcher = vi.fn(async (_path: string, options?: RequestInit) => options?.method === 'PUT' ? response(commit(view)) : response(view))
+    vi.stubGlobal('fetch', fetcher)
+    const wrapper = page(AiPage)
+    await flushPromises()
+    const click = (text: string) => wrapper.findAllComponents(NButton).find(button => button.text() === text)!.trigger('click')
+    await click('移除')
+    await wrapper.get('input#model-url-0').setValue('https://other.example')
+    expect(wrapper.getComponent(SaveBar).props('disabled')).toBe(true)
+    await wrapper.get('input#model-url-0').setValue(existing.baseUrl)
+    await click('添加渠道')
+    expect(wrapper.getComponent(SaveBar).props('disabled')).toBe(true)
+    wrapper.findAllComponents(NInputNumber)[0].vm.$emit('update:value', 3)
+    await wrapper.get('input#model-1').setValue('second')
+    await wrapper.get('input#model-url-1').setValue('https://other.example')
+    await wrapper.get('input#model-key-1').setValue('fixture-other-key')
+    expect(wrapper.text()).toContain('75%')
+    expect(wrapper.getComponent(SaveBar).props('disabled')).toBe(false)
+    wrapper.getComponent(SaveBar).vm.$emit('save')
+    await flushPromises()
+    expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body)).providers).toEqual([
+      { baseUrl: existing.baseUrl, name: 'stored', keepKey: 1, weight: 3 },
+      { baseUrl: 'https://other.example', name: 'second', apiKey: 'fixture-other-key' }
+    ])
   })
   it('shows task-specific advice on every Core model slot, including inherited development', async () => {
     const slots = [

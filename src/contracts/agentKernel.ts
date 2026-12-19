@@ -55,6 +55,10 @@ export interface KernelQuotedMessage {
 export interface KernelTurnInput {
   readonly turnId: string
   readonly clientTurnId?: string
+  /** A paired device can enter a Web session with its own request identifier. */
+  readonly deviceRequest?: boolean
+  /** The channel may return the original receipt without repeating notifications. */
+  onReplay?(): void
   onAttachmentAccessChanged?(attachments: readonly JarvisChatAttachmentDto[]): void
   readonly platform: string
   readonly scope: UnifiedScopeKey
@@ -98,6 +102,7 @@ export interface KernelToolCall {
 
 export interface KernelToolContext {
   readonly turnId: string
+  readonly clientTurnId?: string
   readonly platform: string
   readonly scope: UnifiedScopeKey
   readonly senderId: string
@@ -194,6 +199,7 @@ export interface KernelModelRequest {
   }[]
   readonly temperature?: number
   readonly maxTokens?: number
+  readonly reasoningEffort?: string
   readonly disableThinking?: boolean
   readonly responseFormat?: 'json_object'
   readonly stream: boolean
@@ -220,6 +226,8 @@ export interface StreamingModelCallOptions {
 }
 
 export interface StreamingModelProvider {
+  /** Bind a route once across all model and tool rounds of a turn. */
+  forTurn?(): StreamingModelProvider
   streamCompletion(
     request: KernelModelRequest,
     options?: StreamingModelCallOptions,

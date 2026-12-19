@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 
-import type { CommitmentRecord, UnifiedCommitmentStore } from '../../../contracts/unifiedStorage.js'
+import type { CommitmentExecutionSummary, CommitmentRecord, UnifiedCommitmentStore } from '../../../contracts/unifiedStorage.js'
 import {
   assertValidUnifiedScopeKey,
   parseUnifiedScopeKey,
@@ -117,6 +117,25 @@ export function createSqliteCommitmentStore(db: DatabaseSync): UnifiedCommitment
         ${limited ? 'LIMIT ?' : ''}
       `).all(...params) as CommitmentRow[]
       return rows.map(toCommitmentRecord)
+    },
+
+    async summarizeExecutions(agentId, since, through, sampleLimit) {
+      return runSqliteTransaction(db, () => {
+        const counts = db.prepare(`
+          SELECT COUNT(*) FILTER (WHERE status = 'completed') AS completed,
+                 COUNT(*) FILTER (WHERE status = 'failed') AS failed,
+                 COUNT(*) FILTER (WHERE status = 'unknown') AS unknown,
+                 COUNT(*) FILTER (WHERE status = 'awaiting_approval') AS pendingApprovals
+          FROM unified_commitments
+          WHERE agent_id = ? AND (status = 'awaiting_approval' OR updated_at BETWEEN ? AND ?)
+        `).get(agentId, since, through) as Omit<CommitmentExecutionSummary, 'failures'>
+        const failures = db.prepare(`
+          SELECT title, status, failure_reason AS failureReason FROM unified_commitments
+          WHERE agent_id = ? AND updated_at BETWEEN ? AND ? AND status IN ('failed', 'unknown')
+          ORDER BY updated_at DESC, id LIMIT ?
+        `).all(agentId, since, through, Math.max(0, Math.trunc(sampleLimit))) as CommitmentExecutionSummary['failures'][number][]
+        return { ...counts, failures }
+      }, 'deferred')
     },
 
     async claimDue(input) {

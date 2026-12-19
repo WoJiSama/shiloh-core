@@ -2,6 +2,12 @@
 
 本文按批次记录实现、验证和部署证据。生产观察对应当时的发布版本和观测窗口。
 
+## 2026-12-19 · Agent 工作流与模型配置
+
+控制台支持直接保存加密模型凭据、设置多渠道权重及限流退避。v2 同一回合保持渠道一致，已接入推理强度。Web 和配对设备按请求编号复用结果，SQLite v5 新增主人请求账本。多角色记忆整理和自省周报已分别按作用域和时间窗口校正。
+
+Linux 隔离环境的配置与模型用例 94 项和启动用例 9 项通过。启动测试使用实际 Redis、宿主和控制台，外部平台使用模拟服务。详见[工作流审计](audits/agent-workflow-2026-12-19.md)、[请求重放和回滚说明](audits/agent-replay.md)及[模型凭据备份要求](../console/README.md#独立-core-模型配置)。
+
 ## 2026-12-06 · Shiloh v2 Agent 专项优化（WP1–WP7）
 
 本地工作区交付了统一 SQLite 记忆与归属校验、`AgentKernel` 回合和审批加固、通用扩展及跨设备委派、QQ 自然参与和静默退出、管家追踪与自省简报，以及 Turn Trace、离线评估和文档对齐。模块入口和边界见架构图谱。[架构图谱](architecture/shiloh-v2-agent-architecture.md) · [专项路线](roadmap/shiloh-v2-master-plan.md)

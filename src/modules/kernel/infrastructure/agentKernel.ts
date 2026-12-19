@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { isDeepStrictEqual } from 'node:util'
 import type {
   AgentKernel,
   AgentKernelDependencies,
@@ -31,6 +32,8 @@ import { attachmentMetadata, isEphemeralQqImageUrl } from '../domain/attachmentM
 import { protectKernelText, screenKernelTraceIdentifier, screenedKernelDeltas, summarizeKernelTraceText } from '../domain/kernelOutput.js'
 import { compactKernelModelContext, truncateContextText } from '../domain/modelContext.js'
 import { createToolCallAccumulator } from '../domain/sseStreamParser.js'
+import { ToolInputError } from '../domain/toolInputError.js'
+import { createOwnerTurnCoordinator, type OwnerTurnAttempt } from './ownerTurnRequests.js'
 import {
   classifyKernelTurn,
   composeKernelDynamicContextBlock,
@@ -89,6 +92,7 @@ export interface AgentKernelOptions extends AgentKernelDependencies {
 }
 
 const approvalLeaseDurationMs = 60_000
+const approvalSettlementGraceMs = 5_000
 const discoverToolsName = 'shiloh_discover_tools'
 const noReplyMarker = '[NO_REPLY]'
 const ambientSkipReason = 'model_declined_ambient_reply'
@@ -207,7 +211,7 @@ function readApprovalPayload(record: CommitmentRecord) {
     if (typeof toolName !== 'string' || typeof argumentsJson !== 'string' || typeof turnId !== 'string'
       || typeof callId !== 'string' || typeof platform !== 'string') return null
     if (record.idempotencyKey !== `kernel-l2:${turnId}:${callId}` || record.title !== toolName) return null
-    return { toolName, argumentsJson, turnId, platform,
+    return { toolName, argumentsJson, turnId, callId, platform,
       ...(typeof accountId === 'string' ? { accountId } : {}),
       ...(typeof conversationId === 'string' ? { conversationId } : {}),
       ...(typeof personaId === 'string' ? { personaId } : {}),
@@ -417,8 +421,18 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     }
   }
 
+  const coordinateOwnerTurn = createOwnerTurnCoordinator(storage.ownerRequests, now, sanitizeReply, async (id, input) => {
+    const record = await storage.commitments.get(id)
+    if (record?.status !== 'awaiting_approval' || record.createdBy !== input.senderId ||
+        record.targetScopeKey !== serializeUnifiedScopeKey(input.scope)) return
+    const payload = readApprovalPayload(record)
+    if (!payload || payload.platform !== input.platform) return
+    const { toolName, argumentsJson, callId } = payload
+    return { commitmentId: id, toolName, callId, argumentsJson: screenText(argumentsJson), summary: screenText(`Approval required for ${toolName}`) }
+  })
+
   async function* streamTurn(input: KernelTurnInput, readOnlyTools = false): AsyncGenerator<KernelStreamEvent, KernelTurnResult, void> {
-    const stream = executeTurn(input, readOnlyTools)
+    const stream = coordinateOwnerTurn(input, (turn, attempt) => executeTurn(turn, readOnlyTools, attempt))
     if (options.withExecutionScope) {
       const { platform, scope, accountId, connectionId, conversationId } = input
       options.withExecutionScope({ platform, scope,
@@ -434,7 +448,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     return yield* stream
   }
 
-  async function* executeTurn(input: KernelTurnInput, readOnlyTools: boolean): AsyncGenerator<KernelStreamEvent, KernelTurnResult, void> {
+  async function* executeTurn(input: KernelTurnInput, readOnlyTools: boolean, attempt?: OwnerTurnAttempt): AsyncGenerator<KernelStreamEvent, KernelTurnResult, void> {
     const startedAt = now()
     const scope = assertValidUnifiedScopeKey(input.scope)
     const toolTelemetry = { turnId: input.turnId, platform: input.platform, scope, phase: 'turn' } as const
@@ -442,10 +456,13 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     let replyText = ''
     let rounds = 0
     let toolCallsExecuted = 0
+    let confirmedWrite = false
+    let hadToolFailure = false
     let suppressedPersonaExtensions: readonly string[] = []
     let activePersonaExtensions: readonly string[] = []
     let usage: KernelModelUsage | undefined
     const pendingApprovals = new Map<string, PendingApprovalSummary>()
+    const uncertainWrites: { name: string; args: Record<string, unknown> }[] = []
     const toolBreadcrumbs: { label: string; excerpt: string }[] = []
     const failedTools = new Set<string>()
     let recalledMemories: readonly KernelRecalledMemoryTrace[] = []
@@ -621,6 +638,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
         createdAt: input.occurredAt,
       })
+      if (attempt) attempt.userId = incoming.id
       const completionOptions = currentAttachments?.some(attachment => attachment.webMetadata)
         ? { ...callOptions, async onAttachmentsUnavailable(which: 'images' | 'all') {
           assertCurrent()
@@ -645,6 +663,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         storage.working.listRecentMessages(scope, { limit: options.workingHistoryLimit ?? 20, beforeSeq: incoming.seq + 1, now: now() }),
         storage.working.getSession(scope),
       ])
+      const previousMessages = recentMessages.filter(record => record.seq < incoming.seq)
 
       if (classification.requiresParticipationPreCheck && options.participationPreCheck) {
         await ensureCurrent()
@@ -654,7 +673,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
           senderId: input.senderId,
           senderName: input.senderName,
           text: input.text,
-          recentMessages: recentMessages.map(({ senderName, role, text }) => ({ senderName, role, text })),
+          recentMessages: previousMessages.map(({ senderName, role, text }) => ({ senderName, role, text })),
         }, callOptions)
         await ensureCurrent()
         assertCurrent()
@@ -773,7 +792,6 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       const history: KernelModelMessage[] = []
       const turnMessages: KernelModelMessage[] = []
       let attachmentMessages = 0
-      const previousMessages = recentMessages.filter(record => record.seq < incoming.seq)
       for (const record of [incoming, ...previousMessages.reverse()]) {
         const { role, text } = record
         if (role !== 'user' && role !== 'assistant') continue
@@ -807,6 +825,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
 
       const toolContext: KernelToolContext = {
         turnId: input.turnId,
+        ...(clientTurnId === undefined ? {} : { clientTurnId }),
         platform: input.platform,
         scope,
         senderId: input.senderId,
@@ -826,6 +845,16 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         ...callOptions,
       }
 
+      function parseTurnArguments(call: KernelToolCall, riskTier: ActionRiskDecision['riskTier']) {
+        try {
+          return { args: parseJsonObject(call.argumentsJson) }
+        } catch (error) {
+          reportToolExecution({ ...toolTelemetry, toolName: call.name, riskTier,
+            outcome: 'failed', code: 'tool_args_invalid', durationMs: 0, error })
+          return { output: { status: 'failed', content: `Invalid arguments for ${call.name}: expected a JSON object` } } as const
+        }
+      }
+
       async function invokeTool(call: KernelToolCall, tool: KernelToolDefinition, decision: ActionRiskDecision) {
         const { riskTier } = decision
         const startedAt = now()
@@ -836,18 +865,20 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         }
         try {
           await ensureCurrent()
-          let args: Record<string, unknown>
-          try {
-            args = parseJsonObject(call.argumentsJson)
-          } catch (error) {
+          const { args, output: invalid } = parseTurnArguments(call, riskTier)
+          if (invalid) {
             finishTrace?.('failed', 'Invalid tool arguments')
-            report('failed', 'tool_args_invalid', error)
-            return {
-              executed: false,
-              output: { status: 'failed', content: `Invalid arguments for ${tool.name}: ${errorMessage(error)}` },
-            } as const
+            return { executed: false, output: invalid }
+          }
+          const mayWrite = riskTier !== 'L0_READ' || tool.riskTier !== 'L0_READ'
+          if (mayWrite && uncertainWrites.some(write => write.name === tool.name && isDeepStrictEqual(write.args, args))) {
+            const content = `Prior outcome of ${tool.name} is unknown. Duplicate write withheld. Verify the result before retrying.`
+            finishTrace?.('unknown', content)
+            report('cancelled', 'tool_cancelled')
+            return { executed: false, output: { status: 'unknown', content } } as const
           }
           toolCallsExecuted++
+          if (attempt && mayWrite) attempt.mayHaveWritten = true
           let output: KernelToolExecutionResult
           let code: KernelToolExecutionCode
           let toolError: unknown
@@ -858,10 +889,18 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
             code = execution.timeoutError ? 'tool_timeout' : toolStatusCodes[output.status]
           } catch (error) {
             if (!isCurrent() || isAbortError(error)) throw error
-            output = { status: 'failed', content: `Tool ${tool.name} failed: ${errorMessage(error)}` }
+            output = mayWrite && !(error instanceof ToolInputError)
+              ? { status: 'unknown', content: `Tool ${tool.name} outcome is unknown. Verify before retrying. ${errorMessage(error)}` }
+              : { status: 'failed', content: `Tool ${tool.name} failed: ${errorMessage(error)}` }
             code = 'tool_threw'
-            toolError = error
+            // Diagnostics classify built-in exceptions by their exact prototype.
+            toolError = error instanceof ToolInputError ? new TypeError(error.message) : error
           }
+          if (mayWrite && output.status === 'unknown') {
+            // The tool may have mutated its arguments. Compare retries against the original model request.
+            uncertainWrites.push({ name: tool.name, args: parseJsonObject(call.argumentsJson) })
+          }
+          if (mayWrite && output.status === 'succeeded') confirmedWrite = true
           finishTrace?.(output.status, output.status === 'succeeded' ? undefined : output.content)
           await ensureCurrent()
           report(output.status, code, toolError)
@@ -875,6 +914,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       function toolResult(call: KernelToolCall, output: KernelToolExecutionResult, executed = false): KernelStreamEvent {
         const content = screenText(truncateContextText(screenText(output.content), maxToolOutputChars))
         turnMessages.push({ role: 'tool', toolCallId: call.id, name: call.name, content })
+        if (output.status !== 'succeeded') hadToolFailure = true
         if (options.onTurnFailure && executed && output.status !== 'succeeded') failedTools.add(call.name)
         if (executed && options.persistToolBreadcrumbs) {
           toolBreadcrumbs.push({ label: `${call.name} (${output.status})`, excerpt: toolExcerpt(content) })
@@ -883,6 +923,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       }
 
       let reachedRoundLimit = false
+      const turnProvider = options.modelProvider.forTurn?.() ?? options.modelProvider
       for (let round = 1; round <= maxModelRounds; round++) {
         if (discovery?.discovered.length) {
           for (const tool of discovery.discovered.splice(0)) toolsByName.set(tool.name, tool)
@@ -895,11 +936,12 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         let roundText = ''
         let pendingAmbientText = ''
         let roundUsage: KernelModelUsage | undefined
+        let finishReason: string | null = null
 
         await ensureCurrent()
         assertCurrent()
         rounds = round
-        for await (const chunk of options.modelProvider.streamCompletion({
+        for await (const chunk of turnProvider.streamCompletion({
           model: options.defaultModel,
           messages: compactKernelModelContext({ system, history, turn: turnMessages, maxChars: maxContextChars }),
           ...(modelTools.length && !awaitingApproval && !synthesizing ? { tools: modelTools } : {}),
@@ -933,10 +975,16 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
             case 'usage':
               roundUsage = { ...roundUsage, ...chunk.usage }
               break
+            case 'done':
+              finishReason = chunk.finishReason
+              break
           }
           assertCurrent()
         }
         if (roundUsage) usage = addUsage(usage, roundUsage)
+        if (finishReason === 'length' || finishReason === 'content_filter') {
+          throw new Error(`Model response interrupted (${finishReason})`)
+        }
 
         const toolCalls = calls.finalize()
         const silentCall = ambient && toolsByName.has(staySilentTool.name)
@@ -963,7 +1011,13 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
           reachedRoundLimit = !sanitizeReply(roundText).trim()
           break
         }
-        if (!toolCalls.length || awaitingApproval) break
+        if (awaitingApproval) break
+        if (!toolCalls.length) {
+          // Device actions may end with an explicit stop after all writes are confirmed.
+          const actionOnly = confirmedWrite && !hadToolFailure && finishReason === 'stop' && !replyText.trim()
+          if (!actionOnly && !sanitizeReply(roundText).trim()) throw new Error('Model returned no usable reply or tool calls')
+          break
+        }
         turnMessages.push({ role: 'assistant', content: screenText(roundText) || null, toolCalls })
 
         const parallelReads = toolCalls.length > 1 ? toolCalls.flatMap(call => {
@@ -1013,6 +1067,12 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
             reportToolExecution({ ...toolTelemetry, toolName: tool.name, riskTier: decision?.riskTier ?? tool.riskTier,
               outcome: 'failed', code: 'tool_permission_denied', durationMs: 0 })
           } else {
+            const { output: invalid } = parseTurnArguments(call, 'L2_CONFIRM_REQUIRED')
+            if (invalid) {
+              finishTrace?.('failed', 'Invalid tool arguments')
+              yield toolResult(call, invalid)
+              continue
+            }
             const timestamp = now()
             const payload = {
               toolName: tool.name, argumentsJson: call.argumentsJson, turnId: input.turnId, callId: call.id, platform: input.platform,
@@ -1022,6 +1082,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
             let record: CommitmentRecord
             try {
               assertCurrent()
+              if (attempt) attempt.mayHaveWritten = true
               const approval = await storage.commitments.create({
                 agentId: scope.agentId,
                 trustDomain: scope.trustDomain,
@@ -1082,11 +1143,12 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       await saveToolBreadcrumbs()
       assertCurrent()
       const finalReply = sanitizeReply(replyText)
-      if (finalReply.trim() && !input.deferAssistantPersistence) {
-        await storage.working.appendMessage({
+      if (!reachedRoundLimit && finalReply.trim() && !input.deferAssistantPersistence) {
+        const { record } = await storage.working.appendMessage({
           scope, senderId: scope.agentId, senderName: assistantSenderName, role: 'assistant', text: finalReply, createdAt: now(),
           ...(clientTurnId ? { attachmentsJson: JSON.stringify({ clientTurnId }) } : {}),
         })
+        if (attempt) attempt.assistantId = record.id
         assertCurrent()
       }
 
@@ -1094,7 +1156,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         const message = `Tool round limit reached (${maxToolRounds})`
         turnErrorCode = 'tool_round_limit'
         yield { type: 'error', code: turnErrorCode, message }
-        result = makeResult('failed', message, finalReply)
+        result = makeResult('failed', message, '')
       } else {
         result = makeResult(pendingApprovals.size ? 'awaiting_approval' : 'completed', undefined, finalReply)
       }
@@ -1114,11 +1176,11 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         turnErrorCode = 'turn_failed'
         yield { type: 'error', code: turnErrorCode, message }
       }
-      result = makeResult(aborted ? 'aborted' : pendingApprovals.size ? 'awaiting_approval' : 'failed', message)
+      result = makeResult(aborted ? 'aborted' : pendingApprovals.size ? 'awaiting_approval' : 'failed', message, '')
     }
 
     if (result.status !== 'aborted') reportTurnFailure()
-    if (deferred && result.status !== 'aborted') {
+    if (deferred && result.status !== 'aborted' && result.errorMessage === undefined) {
       yield* screenedKernelDeltas('reasoning_delta', deferred.reasoning, screenText(deferred.reasoning.join('')))
       yield* screenedKernelDeltas('text_delta', deferred.text, result.replyText)
     }
@@ -1175,7 +1237,8 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       throw error
     }
 
-    const clock = () => approval.now ?? now()
+    // The caller's approval timestamp must not freeze the clock while a tool is running.
+    const clock = () => Math.max(approval.now ?? 0, now())
     const leaseOwner = approval.leaseOwner ?? `kernel-approval:${crypto.randomUUID()}`
     const claim = approvalClaims.then(async () => {
       const timestamp = clock()
@@ -1240,11 +1303,19 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         return await fail(`Invalid arguments for ${tool.name}: ${errorMessage(error)}`)
       }
 
-      let hasLease = true
-      const isCurrent = () => hasLease && clock() <= (execution.leaseUntil ?? 0)
+      const timeoutMs = tool.timeoutMs ?? defaultToolTimeoutMs
+      const dispatchAt = clock()
+      const requiredUntil = dispatchAt + timeoutMs + approvalSettlementGraceMs
+      let leaseUntil = execution.leaseUntil
+      if ((leaseUntil ?? 0) < requiredUntil && !await store.renewLease(commitmentId, leaseOwner, requiredUntil, dispatchAt)) {
+        report('cancelled', 'tool_cancelled')
+        return await markUnknown('Approved action lost its execution lease')
+      }
+      const isCurrent = () => leaseUntil !== null && clock() <= leaseUntil
       async function ensureCurrent(): Promise<void> {
         const latest = await store.get(commitmentId)
-        hasLease = latest?.status === 'executing' && latest.leaseOwner === leaseOwner && latest.preDispatchProofSha256 === proof
+        leaseUntil = latest?.status === 'executing' && latest.leaseOwner === leaseOwner && latest.preDispatchProofSha256 === proof
+          ? latest.leaseUntil : null
         if (!isCurrent()) throw new DOMException('Approved action lost its execution lease', 'AbortError')
       }
       const context: KernelToolContext = {
@@ -1270,8 +1341,14 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       }
       let toolExecution: ToolExecution
       try {
-        toolExecution = await executeToolWithTimeout(tool, args, context, riskTier, tool.timeoutMs ?? defaultToolTimeoutMs)
+        toolExecution = await executeToolWithTimeout(tool, args, context, riskTier, timeoutMs)
+        // A late tool result must not reconcile a lease already reaped as unknown.
+        await ensureCurrent()
       } catch (error) {
+        if (error instanceof ToolInputError) {
+          report('failed', 'tool_args_invalid', new TypeError(error.message))
+          return await fail(error.message)
+        }
         report('unknown', !isCurrent() || isAbortError(error) ? 'tool_returned_unknown' : 'tool_threw', error)
         return await markUnknown(errorMessage(error))
       }

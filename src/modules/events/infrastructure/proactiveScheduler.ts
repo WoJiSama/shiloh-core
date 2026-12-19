@@ -85,7 +85,7 @@ export function createProactiveScheduler(options: ProactiveSchedulerOptions): Pr
           reason = 'execution_lease_expired'
         } else if (outcome.status === 'completed') {
           const nextScheduleAt = outcome.nextScheduleAt ?? (executing.kind === 'recurring_task'
-            ? computeNextRecurringSchedule(executing.cronExpr, ts)
+            ? computeNextRecurringSchedule(executing.cronExpr, lease.now)
             : undefined)
           const settled = await commitments.complete({
             ...lease,

@@ -180,7 +180,7 @@ export const workspaceFeatures = {
     label: '模型资源',
     group: '/models',
     operation: 'providers.read',
-    hint: '现有模型渠道与环境变量凭据引用',
+    hint: '模型渠道、API Key、环境变量与请求权重',
     keywords: 'AI 模型 渠道 提供商 API key 凭据'
   },
   draw: {

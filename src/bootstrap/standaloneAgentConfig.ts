@@ -53,6 +53,8 @@ import { resolveAgentTextTriggerConfig } from '../modules/conversation/infrastru
 import { readStandaloneAgentConsoleConfig } from './standaloneAgentConsoleConfig.js'
 import type { ConfigSources, SourceSnapshot } from './standaloneAgentConfigSources.js'
 import type { ConsoleModelSlot, ConsoleModelView, ValidatedConsoleCandidate } from './standaloneAgentConsolePersistence.js'
+import { modelDataDir, openModelKey } from './standaloneModelCredentials.js'
+import { createModelPool, maxModelProviders, type ModelPool } from './standaloneModelPool.js'
 import { inspectStandaloneAgentSourceSnapshot, observeStandaloneAgentSourceSnapshot, readStandaloneAgentSourceSnapshot } from './standaloneAgentConfigSources.js'
 import type { AgentConsoleJson } from '../contracts/agentConsole.js'
 import { readConfigJson, readStandaloneConfigDocument } from './standaloneAgentConfigDocument.js'
@@ -69,9 +71,10 @@ function envName(value: unknown): string {
 }
 
 function readModel(value: unknown, section: ConsoleModelSlot | 'characterConsistency' | 'tools.search' | 'tools.images.generation' |
-  'tools.images.edit' | 'tools.modrinth.translation' | 'tools.rendering.mindMap', env: NodeJS.ProcessEnv, requireCredentials: boolean) {
+  'tools.images.edit' | 'tools.modrinth.translation' | 'tools.rendering.mindMap', env: NodeJS.ProcessEnv, requireCredentials: boolean,
+  local?: { directory: string; instance: string }) {
   const model = object(value)
-  if (['developmentModel', 'characterConsistency', 'personMemoryExtraction', 'midtermSummary', 'groupMemoryExtraction', 'textTriggerModel'].includes(section) && Object.keys(model).some(key => !['baseUrl', 'name', 'apiKeyEnv'].includes(key))) {
+  if (['developmentModel', 'characterConsistency', 'personMemoryExtraction', 'midtermSummary', 'groupMemoryExtraction', 'textTriggerModel'].includes(section) && Object.keys(model).some(key => !['baseUrl', 'name', 'apiKeyEnv'].includes(key) && !(local && key === 'apiKeySealed'))) {
     throw new Error(`${section} 仅支持 baseUrl、name 和 apiKeyEnv`)
   }
   let apiUrl: URL
@@ -82,8 +85,10 @@ function readModel(value: unknown, section: ConsoleModelSlot | 'characterConsist
       (typeof model.reasoningEffort !== 'string' || !['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(model.reasoningEffort))) {
     throw new Error('model.reasoningEffort 必须是 none、minimal、low、medium、high 或 xhigh')
   }
-  const keyName = envName(model.apiKeyEnv)
-  const apiKey = env[keyName]?.trim() || ''
+  const stored = local && model.apiKeySealed !== undefined
+  if (local && (model.apiKey !== undefined || stored && model.apiKeyEnv !== undefined)) throw new Error(`${section} 仅支持一种凭据来源`)
+  const keyName = stored ? '' : envName(model.apiKeyEnv)
+  const apiKey = stored ? openModelKey({ ...local, slot: section, baseUrl: apiUrl.href }, model.apiKeySealed, requireCredentials) : env[keyName]?.trim() || ''
   if (!apiKey && requireCredentials) throw new Error(`环境变量 ${keyName} 缺少模型 API Key`)
   return { apiUrl: apiUrl.href, model: model.name.trim(), apiKey, apiKeyEnv: keyName,
     ...(section === 'model' && typeof model.reasoningEffort === 'string' ? { reasoningEffort: model.reasoningEffort } : {}) }
@@ -548,7 +553,7 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
   const featureSwitches = normalizeAgentFeatureSwitches(raw.featureSwitches)
   if (raw.version !== 1 || typeof raw.instance !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(raw.instance)) throw new Error('独立宿主配置需要 version: 1 和有效的 instance')
   const instance = raw.instance
-  const dataDir = path.resolve(directory, typeof raw.dataDir === 'string' && raw.dataDir ? raw.dataDir : `data/${instance}`)
+  const dataDir = modelDataDir(file, instance, raw.dataDir)
   const games = readStandaloneGamesConfig(raw.games, { dataDir })
   const groupPolicy = readAgentGroupPolicy(raw.groupAdmin)
   const userBlacklist = raw.userBlacklist === undefined ? {} : object(raw.userBlacklist)
@@ -588,17 +593,29 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
   }
   const operationLogging = { maxFileBytes: Number(logging.maxFileBytes ?? 8 * 1024 * 1024), maxFiles: Number(logging.maxFiles ?? 14), retentionDays: Number(logging.retentionDays ?? 14) }
   const requireCredentials = options?.requireCredentials !== false
-  const mainModel = readModel(raw.model, 'model', env, requireCredentials)
-  const { apiUrl, model: modelName, apiKey, apiKeyEnv } = mainModel
-  const developmentModel = raw.developmentModel === undefined ? undefined
-    : readModel(raw.developmentModel, 'developmentModel', env, requireCredentials)
-  const vision = raw.vision === undefined ? undefined : readModel(raw.vision, 'vision', env, requireCredentials)
-  const personMemoryExtraction = raw.personMemoryExtraction === undefined ? undefined
-    : readModel(raw.personMemoryExtraction, 'personMemoryExtraction', env, requireCredentials)
-  const midtermSummary = raw.midtermSummary === undefined ? undefined
-    : readModel(raw.midtermSummary, 'midtermSummary', env, requireCredentials)
-  const groupMemoryExtraction = raw.groupMemoryExtraction === undefined ? undefined
-    : readModel(raw.groupMemoryExtraction, 'groupMemoryExtraction', env, requireCredentials)
+  type Backend = ReturnType<typeof readModel>
+  function readPool(slot: ConsoleModelSlot) {
+    const { alternates = [], ...primary } = object(raw[slot])
+    if (!Array.isArray(alternates) || alternates.length >= maxModelProviders) throw new Error(`${slot} 模型渠道数量无效`)
+    return createModelPool([primary, ...alternates].map(row => {
+      const { weight = 1, ...provider } = object(row)
+      if (typeof weight !== 'number' || provider.alternates !== undefined) throw new Error(`${slot} 模型渠道或权重无效`)
+      return { weight, backend: readModel(provider, slot, env, requireCredentials, { directory: dataDir, instance }) }
+    }))
+  }
+  const modelPools: Partial<Record<ConsoleModelSlot, ModelPool<Backend>>> & { model: ModelPool<Backend> } = { model: readPool('model') }
+  function optionalModel(slot: ConsoleModelSlot) {
+    if (raw[slot] === undefined) return undefined
+    const pool = modelPools[slot] = readPool(slot)
+    return pool.entries[0]!.backend
+  }
+  const mainModel = modelPools.model.entries[0]!.backend
+  const { apiUrl, model: modelName, apiKey } = mainModel
+  const developmentModel = optionalModel('developmentModel')
+  const vision = optionalModel('vision')
+  const personMemoryExtraction = optionalModel('personMemoryExtraction')
+  const midtermSummary = optionalModel('midtermSummary')
+  const groupMemoryExtraction = optionalModel('groupMemoryExtraction')
   const groupMemory: GroupMemoryConfig = readMemorySection(raw.groupMemory, 'groupMemory', ['enabled'], {
     groupExtractMinIntervalMinutes: [0, 1440], groupExtractMaxBatchMessages: [1, 40],
   })
@@ -615,7 +632,7 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
   const history = readHistory(raw.history)
   const dice = readDice(raw.dice)
   const textTrigger = resolveAgentTextTriggerConfig(raw.textTrigger)
-  const textTriggerModel = raw.textTriggerModel === undefined ? undefined : readModel(raw.textTriggerModel, 'textTriggerModel', env, requireCredentials)
+  const textTriggerModel = optionalModel('textTriggerModel')
   const consoleConfig = readStandaloneAgentConsoleConfig(raw.console, { directory, dataDir, env, requireCredentials })
   const musicExtraction = validateMusicExtractionConfig(raw.musicExtraction)
   const midtermMemory: MidtermMemoryConfig = readMemorySection(raw.midtermMemory, 'midtermMemory', ['enabled'], {
@@ -664,7 +681,7 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
   if (reviewEnabled && raw.characterConsistency === undefined) throw new Error('启用 simulation.consistency.enabled 需要配置 characterConsistency')
   const reviewModel = raw.characterConsistency === undefined ? undefined
     : readModel(raw.characterConsistency, 'characterConsistency', env, reviewEnabled && requireCredentials)
-  if (reviewModel?.apiKeyEnv === apiKeyEnv) throw new Error('characterConsistency.apiKeyEnv 必须与 model.apiKeyEnv 分开声明')
+  if (reviewModel && modelPools.model.entries.some(({ backend }) => reviewModel.apiKeyEnv === backend.apiKeyEnv)) throw new Error('characterConsistency.apiKeyEnv 必须与 model.apiKeyEnv 分开声明')
   const privateChat = raw.privateChat === undefined ? {} : object(raw.privateChat)
   if (Object.keys(privateChat).some(key => !['enabled', 'allowTools'].includes(key)) || (privateChat.enabled !== undefined && typeof privateChat.enabled !== 'boolean')) {
     throw new Error('独立宿主的 privateChat 仅支持 enabled 和 allowTools，允许的好友由会话绑定声明')
@@ -901,9 +918,12 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
   if (forbiddenWords.replyText !== undefined && (forbiddenWords.replyText.length > 500 ||
       /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(forbiddenWords.replyText))) throw new Error('违禁词提示文字超限')
   const models: Partial<Record<ConsoleModelSlot, ConsoleModelView>> = {}
-  for (const [slot, selected] of [['model', mainModel], ['developmentModel', developmentModel], ['vision', vision], ['personMemoryExtraction', personMemoryExtraction],
-    ['midtermSummary', midtermSummary], ['groupMemoryExtraction', groupMemoryExtraction], ['textTriggerModel', textTriggerModel]] as const) {
-    if (selected) models[slot] = Object.freeze({ baseUrl: selected.apiUrl, name: selected.model, apiKeyEnv: selected.apiKeyEnv, apiKeyConfigured: !!selected.apiKey })
+  for (const slot of Object.keys(modelPools) as ConsoleModelSlot[]) {
+    const [primary, ...alternates] = modelPools[slot]!.entries.map(({ backend, weight }) => Object.freeze({
+      baseUrl: backend.apiUrl, name: backend.model, apiKeyEnv: backend.apiKeyEnv, apiKeyConfigured: !!backend.apiKey,
+      ...(!backend.apiKeyEnv ? { keyStored: true } : {}), ...(weight !== 1 ? { weight } : {}),
+    }))
+    models[slot] = Object.freeze({ ...primary!, ...(alternates.length ? { alternates: Object.freeze(alternates) } : {}) })
   }
   const candidate: ValidatedConsoleCandidate = Object.freeze({ dice, featureSwitches, persona: safeJsonObject(normalizePersonaEntry(hostConfig.persona ?? {})),
     personaGuard: safeJsonObject(personaGuard ?? {}), models: Object.freeze(models) })
@@ -917,7 +937,7 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
     identity: String(library.detailById(personaId)!.persona.identity ?? '').replace(/\s+/gu, ' ').trim().slice(0, 1000),
   }))
   return { candidate, config: {
-    instance, dataDir, games, groupPolicy, blockedQqUsers, operationLogging, simulation, memorySystem, midtermMemory, episodicMemory, groupMemory, semanticMemory,
+    instance, dataDir, modelPools, games, groupPolicy, blockedQqUsers, operationLogging, simulation, memorySystem, midtermMemory, episodicMemory, groupMemory, semanticMemory,
     chatCommandOperators: Object.freeze([...new Set<string>(chatCommandOperators)]), listPersonas: library.list, resolvePersonaById: library.detailById,
     configuredKnowledge, configuredDiceScenes, commandMarkdown, styleLearning: chatCommands.styleLearning === true,
     styleAccounts: typeof styleAccounts === 'undefined' ? undefined : new Set<string>(styleAccounts),

@@ -127,6 +127,7 @@ async function fixture(t, options = {}) {
   }
   if (options.realAuth) t.after(() => auth.close())
   let services = createStandaloneAgentConsoleServices({ bindings, auth, configuration: persistence.configuration, config: persistence.config,
+    ...(options.models ? { providers: persistence.providers } : {}),
     configState: persistence.state, commits: persistence.commits })
   if (options.wrapServices) services = options.wrapServices(services, { persistence, control, root, hostFile })
   const privateValues = [...Object.values(tokens), ...Object.values(env), 'HOST_PRIVATE_EXTENSION_2964', 'LIBRARY_PRIVATE_EXTENSION_2964']
@@ -153,6 +154,30 @@ async function fixture(t, options = {}) {
   return { root, hostFile, bindingFile, personaFile, loadedConfig, persistence, control, lifetime, app, request, files, preview, authEnv,
     privateValues, retainedDirectory, tree: () => diskTree(root), growth: () => diskTree(retainedDirectory) }
 }
+
+for (const sqlite of [false, true]) test('console saves encrypted and weighted channels across restart (' + (sqlite ? 'SQLite' : 'YAML') + ')', async t => {
+  const f = await fixture(t, { sqlite, models: true })
+  const path = '/api/ai/config'
+  const { data: view } = await f.request(path)
+  const apiKey = 'fixture-write-only-key-0987654321'
+  const direct = { name: 'updated', baseUrl: 'https://new.example/v1', apiKey, weight: 3 }
+  const alternate = { name: 'other', baseUrl: 'https://models.example.test/v1', apiKeyEnv: 'MAIN_KEY' }
+  const body = { revision: view.revisions.model, configKey: 'model', providers: [direct, alternate] }
+  const stale = await f.request(path, { method: 'PUT', body: { ...body, revision: 'stale' } })
+  assert.equal(stale.status, 409)
+  assert.equal(fs.existsSync(f.loadedConfig.dataDir), false)
+  const result = await f.request(path, { method: 'PUT', body })
+  assert.equal(result.status, 200, result.text)
+  assert.equal(result.data.requiresRestart, true)
+  assert.ok(!result.text.includes(apiKey) && !result.text.includes('apiKeySealed'))
+  assert.equal(result.data.view.sections.model[0].keyStored, true)
+  assert.equal(result.data.view.sections.model[1].apiKeyEnv, 'MAIN_KEY')
+  const reloaded = readStandaloneAgentConfig(f.hostFile, env)
+  assert.ok(!reloaded.sourceSnapshot.sources.host.includes(apiKey))
+  assert.equal(reloaded.execution.chatAiConfig.chatApiKey, apiKey)
+  assert.deepEqual(reloaded.modelPools.model.entries.map(({ backend, weight }) => [backend.model, weight, backend.apiKey]),
+    [['updated', 3, apiKey], ['other', 1, env.MAIN_KEY]])
+})
 
 test('SQLite migration keeps binding versions and console commits without YAML files', {
   skip: process.platform === 'win32' || !process.getBuiltinModule('node:sqlite')?.DatabaseSync,

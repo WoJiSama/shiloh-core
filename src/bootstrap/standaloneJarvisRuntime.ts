@@ -4,6 +4,7 @@ import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { types } from 'node:util'
+import { weightedStreamingProvider, type ModelPool } from './standaloneModelPool.js'
 import type { AgentConsoleService } from '../contracts/agentConsole.js'
 import type { AgentDiagnosticDetails, AgentDiagnosticScope } from '../contracts/agentDiagnostics.js'
 import type { AgentKernel, KernelTurnInput, KernelTurnTraceStorePort, StreamingModelProvider } from '../contracts/agentKernel.js'
@@ -93,6 +94,7 @@ export interface StandaloneJarvisBackendConfig {
   readonly apiUrl?: string | undefined
   readonly apiKey?: string | undefined
   readonly model?: string | undefined
+  readonly reasoningEffort?: string | undefined
 }
 
 export interface StandaloneJarvisPersonaCatalog {
@@ -110,6 +112,8 @@ export interface StandaloneJarvisRuntimeOptions {
   readonly baseSystemPrompt?: string
   readonly personaCatalog?: StandaloneJarvisPersonaCatalog
   readonly resolveChatBackend: () => StandaloneJarvisBackendConfig
+  readonly chatPool?: ModelPool<StandaloneJarvisBackendConfig>
+  readonly participationPool?: ModelPool<StandaloneJarvisBackendConfig>
   readonly resolveParticipationBackend?: () => StandaloneJarvisBackendConfig
   readonly resolveEmbeddingBackend?: () => UnifiedEmbeddingConfig | null | undefined
   readonly hostMcp?: AgentMcpTools
@@ -383,25 +387,37 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   function createModelProvider(resolveBackend: () => StandaloneJarvisBackendConfig): StreamingModelProvider {
     return {
       async *streamCompletion(request, callOptions) {
+        const backend = resolveBackend()
+        const apiUrl = backend.apiUrl?.trim()
+        const model = backend.model?.trim() || request.model
+        if (!apiUrl || !model) {
+          await callOptions?.onAttachmentsUnavailable?.('all')
+          yield { type: 'text_delta', delta: '当前尚未配置可用的聊天模型接口（Chat API URL / Model），请先在控制台「模型与接口」中完成配置。' }
+          yield { type: 'done', finishReason: 'stop' }
+          return
+        }
+        const endpointUrl = resolveChatCompletionUrl(apiUrl)
+        const provider = createOpenAiStreamingProvider({
+          endpointUrl,
+          ...(backend.apiKey ? { apiKey: backend.apiKey } : {}),
+          fetch: fetchDirect,
+          timeoutMs: 120_000,
+        })
+        const effort = request.reasoningEffort ?? backend.reasoningEffort ?? options.chatPool?.entries[0]?.backend.reasoningEffort
+        yield* provider.streamCompletion({ ...request, model,
+          ...(request.stream && effort ? { reasoningEffort: effort } : {}) }, callOptions)
+      },
+    }
+  }
+
+  // Only the final error after routing is a model failure. A channel switch is an attempt.
+  function observeModel(provider: StreamingModelProvider): StreamingModelProvider {
+    return {
+      ...(provider.forTurn ? { forTurn: () => observeModel(provider.forTurn!()) } : {}),
+      async *streamCompletion(request, callOptions) {
         const startedAt = now()
         try {
-          const backend = resolveBackend()
-          const apiUrl = backend.apiUrl?.trim()
-          const model = backend.model?.trim() || request.model
-          if (!apiUrl || !model) {
-            await callOptions?.onAttachmentsUnavailable?.('all')
-            yield { type: 'text_delta', delta: '当前尚未配置可用的聊天模型接口（Chat API URL / Model），请先在控制台「模型与接口」中完成配置。' }
-            yield { type: 'done', finishReason: 'stop' }
-            return
-          }
-          const endpointUrl = resolveChatCompletionUrl(apiUrl)
-          const provider = createOpenAiStreamingProvider({
-            endpointUrl,
-            ...(backend.apiKey ? { apiKey: backend.apiKey } : {}),
-            fetch: fetchDirect,
-            timeoutMs: 120_000,
-          })
-          yield* provider.streamCompletion({ ...request, model }, callOptions)
+          yield* provider.streamCompletion(request, callOptions)
         } catch (error) {
           try {
             if (diagnostics && !callOptions?.signal?.aborted && callOptions?.isCurrent?.() !== false &&
@@ -422,8 +438,14 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     }
   }
 
-  const modelProvider = createModelProvider(options.resolveChatBackend)
+  const pooled = (pool: ModelPool<StandaloneJarvisBackendConfig>) =>
+    observeModel(weightedStreamingProvider(pool, backend => createModelProvider(() => backend), () => {
+      reportDiagnostic({ stage: 'model', operation: 'kernel_model_failover', outcome: 'started', code: 'rate_limit_retry', httpStatus: 429 })
+    }))
+  const modelProvider = options.chatPool ? pooled(options.chatPool) : observeModel(createModelProvider(options.resolveChatBackend))
   const resolveParticipationBackend = options.resolveParticipationBackend ?? options.resolveChatBackend
+  const participationProvider = options.participationPool ? pooled(options.participationPool)
+    : options.resolveParticipationBackend ? observeModel(createModelProvider(resolveParticipationBackend)) : modelProvider
 
   const defaultNodeReleaseDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../node-release')
   const nodeReleaseDir = options.nodeReleaseDir ?? (env.SHILOH_NODE_RELEASE_DIR?.trim() || defaultNodeReleaseDir)
@@ -582,7 +604,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     storage,
     modelProvider,
     participationPreCheck: createLightweightParticipationPreCheck({
-      modelProvider: createModelProvider(resolveParticipationBackend),
+      modelProvider: participationProvider,
       resolveModel: () => configuredModel(resolveParticipationBackend()),
       allowsText,
     }),
@@ -670,6 +692,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const memoryConsolidator = createButlerMemoryConsolidator({
     storage,
     agentId: options.agentId,
+    additionalAgentIds: [...otherQqAgents],
     getSettings: () => currentSettings.memoryConsolidation ?? DEFAULT_BUTLER_MEMORY_SETTINGS,
     modelProvider,
     resolveModel: () => options.resolveChatBackend().model?.trim() || 'gpt-4o-mini',

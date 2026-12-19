@@ -467,7 +467,7 @@ export function createStandaloneAgentConsoleServices(ports: StandaloneAgentConso
     install(operation, async (request, context) => {
       const body = data(request.body)
       if (operation === 'providers.write') { fields(body, ['revision', 'configKey', 'providers']); revision(body) }
-      else fields(body, ['configKey', 'provider'])
+      else fields(body, ['configKey', 'provider', 'providerIndex'])
       identifier(body.configKey, 128)
       if (operation === 'providers.write') return invokeWrite(context, () => method.call(providers, body, context))
       return json(await invoke(context, () => method.call(providers, body, context)))

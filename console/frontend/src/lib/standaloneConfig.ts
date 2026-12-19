@@ -3,12 +3,24 @@ export interface StandaloneModel {
   name: string
   apiKeyEnv: string
   apiKeyConfigured: boolean
+  weight?: number
+  keyStored?: boolean
 }
 export interface StandaloneAiView {
   mode: 'standalone'
   processEpoch: string
   configRevision: string
-  definitions: { configKey: string; title: string; fallbackConfigKey?: string; capabilities?: { probe?: boolean } }[]
+  definitions: {
+    configKey: string
+    title: string
+    fallbackConfigKey?: string
+    capabilities?: {
+      probe?: boolean
+      maxProviders?: number
+      maxWeight?: number
+      credentialMode?: 'env-ref' | 'env-or-stored'
+    }
+  }[]
   sections: Record<string, StandaloneModel[]>
   revisions: Record<string, string>
 }

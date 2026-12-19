@@ -25,10 +25,15 @@ import { resolveTurtleSoupConfig } from '../modules/games/infrastructure/turtleS
 import { DEFAULT_CONFIG as UMA_DEFAULTS } from '../modules/games/infrastructure/uma/umaConstants.js'
 import { TURTLE_NUMBERS, UMA_NUMBERS } from './standaloneGamesConfig.js'
 import { createStandaloneAgentConsoleProviderProbe } from './standaloneAgentConsoleProviderProbe.js'
+import { modelDataDir, sealModelKey } from './standaloneModelCredentials.js'
+import { maxModelProviders, maxModelWeight } from './standaloneModelPool.js'
 import type { createStandaloneAgentConsoleAccounts } from './standaloneAgentConsoleAccounts.js'
 
 export type ConsoleModelSlot = 'model' | 'developmentModel' | 'vision' | 'personMemoryExtraction' | 'midtermSummary' | 'groupMemoryExtraction' | 'textTriggerModel'
-export interface ConsoleModelView { readonly baseUrl: string; readonly name: string; readonly apiKeyEnv: string; readonly apiKeyConfigured: boolean }
+export interface ConsoleModelView {
+  readonly baseUrl: string; readonly name: string; readonly apiKeyEnv: string; readonly apiKeyConfigured: boolean
+  readonly weight?: number; readonly keyStored?: boolean; readonly alternates?: readonly ConsoleModelView[]
+}
 export interface ValidatedConsoleCandidate {
   readonly dice: Readonly<{ enabled: boolean; maxDiceCount: number; maxDiceSides: number; maxRounds: number }>
   readonly featureSwitches: Required<AgentFeatureSwitches>
@@ -45,6 +50,7 @@ export interface StandaloneConsolePersistenceOptions {
   onCommitted?(revision: string): void
   listToolNames?(): readonly string[]
   readonly providerEnv?: NodeJS.ProcessEnv
+  resolveStoredProviderKey?(slot: ConsoleModelSlot, index: number): string | undefined
   validateCandidate(sources: ConfigSources): ValidatedConsoleCandidate
 }
 type Data = Record<string, unknown>
@@ -154,6 +160,66 @@ interface Field { field: string; label: string; component: string; props?: Data;
 function field(key: string, label: string, component: string, value: unknown, props?: Data, subFields?: Field[]): Field {
   return { field: key, label, component, value: json(value), applyHint: '保存后重启服务生效', ...(props ? { props } : {}), ...(subFields ? { subFields } : {}) }
 }
+function channels(model: ConsoleModelView | undefined) {
+  return model ? [model, ...(model.alternates ?? [])] : []
+}
+
+/** Called inside the configuration lock, after checking the scope revision. */
+export function updateStandaloneModelProviders(host: YAML.Document, hostFile: string, slot: ConsoleModelSlot,
+  providers: readonly unknown[], model?: ConsoleModelView): boolean {
+  if (!slots.includes(slot) || slot !== 'developmentModel' && !model) return fail()
+  if (slot === 'developmentModel' && providers.length === 0) return host.delete(slot)
+  if (!providers.length || providers.length > maxModelProviders) return fail()
+  const seen = new Set<string>()
+  const rows = providers.map(item => {
+    const row = record(item)
+    fields(row, ['baseUrl', 'name', 'apiKeyEnv', 'apiKey', 'keepKey', 'weight'])
+    const name = text(row.name, 200, false).trim(), weight = row.weight === undefined ? 1 : row.weight
+    if (/[\r\n\t]/u.test(name) || typeof weight !== 'number' || !Number.isInteger(weight) || weight < 1 || weight > maxModelWeight) return fail()
+    let url: URL
+    try { url = new URL(text(row.baseUrl, 4096, false)) } catch { return fail() }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return fail()
+    if (['apiKeyEnv', 'apiKey', 'keepKey'].filter(key => Object.hasOwn(row, key)).length !== 1) return fail()
+    const apiKeyEnv = row.apiKeyEnv === undefined ? undefined : id(row.apiKeyEnv)
+    if (apiKeyEnv && !/^[A-Z_][A-Z0-9_]{0,127}$/u.test(apiKeyEnv)) return fail()
+    const apiKey = row.apiKey === undefined ? undefined : text(row.apiKey, 8192, false).trim()
+    if (apiKey && !/^[\x21-\x7e]+$/u.test(apiKey)) return fail()
+    const keepKey = row.keepKey
+    if (keepKey !== undefined && (typeof keepKey !== 'number' || !Number.isSafeInteger(keepKey) || keepKey < 0)) return fail()
+    const identity = JSON.stringify([url.href, name, apiKeyEnv, apiKey, keepKey])
+    if (seen.has(identity)) return fail()
+    seen.add(identity)
+    return { name, baseUrl: url.href, weight, apiKeyEnv, apiKey, keepKey }
+  })
+  const current = channels(model)
+  const instance = id(host.get('instance')), directory = modelDataDir(hostFile, instance, host.get('dataDir'))
+  const next = rows.map(({ name, baseUrl, weight, apiKeyEnv, apiKey, keepKey }, index) => {
+    // The primary setting is the shared default. Keep explicit alternate overrides with their channel.
+    const previous = keepKey ?? current.findIndex(old => old.name === name && old.baseUrl === baseUrl && old.apiKeyEnv === apiKeyEnv)
+    const effort = slot === 'model' && index > 0 && previous > 0
+      ? host.getIn([slot, 'alternates', previous - 1, 'reasoningEffort']) : undefined
+    const common = { name, baseUrl, ...(weight === 1 ? {} : { weight }),
+      ...(typeof effort === 'string' ? { reasoningEffort: effort } : {}) }
+    if (apiKeyEnv) return { ...common, apiKeyEnv }
+    if (apiKey) return { ...common, apiKeySealed: sealModelKey({ directory, instance, slot, baseUrl }, apiKey) }
+    if (keepKey === undefined || !current[keepKey]?.keyStored || current[keepKey].baseUrl !== baseUrl) return fail()
+    const sealed = host.getIn(keepKey === 0 ? [slot, 'apiKeySealed'] : [slot, 'alternates', keepKey - 1, 'apiKeySealed'])
+    return { ...common, apiKeySealed: text(sealed, 10960, false) }
+  })
+  if (rows.length === current.length && rows.every((row, index) => {
+    const old = current[index]!
+    return row.name === old.name && row.baseUrl === old.baseUrl && row.weight === (old.weight ?? 1) &&
+      (old.keyStored ? row.keepKey === index : row.apiKeyEnv === old.apiKeyEnv)
+  })) return false
+  const [primary, ...alternates] = next
+  const values: Data = { ...primary, ...(alternates.length ? { alternates } : {}) }
+  for (const key of ['apiKeyEnv', 'apiKeySealed', 'weight', 'alternates']) {
+    if (!Object.hasOwn(values, key) && host.hasIn([slot, key])) host.deleteIn([slot, key])
+  }
+  for (const [key, value] of Object.entries(values)) host.setIn([slot, key], value)
+  return true
+}
+
 /** Explicitly installed only by the standalone host. No plugin globals or fallback configuration is used. */
 export function createStandaloneAgentConsolePersistence(options: StandaloneConsolePersistenceOptions) {
   if (path.join(fs.realpathSync(path.dirname(path.resolve(options.hostFile))), path.basename(options.hostFile)) !== options.loaded.hostFile || !isStandaloneAgentSourceSnapshotCurrent(options.loaded)) return fail('conflict')
@@ -258,9 +324,11 @@ export function createStandaloneAgentConsolePersistence(options: StandaloneConso
     const present = slots.filter(slot => slot === 'developmentModel' || candidate.models[slot] !== undefined)
     return { ...base(snapshot, 'providers'), definitions: present.map(configKey => ({ configKey, title: slotTitles[configKey], protocol: 'openai',
       ...(configKey === 'developmentModel' ? { fallbackConfigKey: 'model' } : {}),
-      capabilities: { maxProviders: 1, credentialMode: 'env-ref', probe: !!probeModel } })), sections: Object.fromEntries(present.map(slot => {
-        const model = candidate.models[slot]
-        return [slot, model ? [{ baseUrl: model.baseUrl, name: model.name, apiKeyEnv: model.apiKeyEnv, apiKeyConfigured: model.apiKeyConfigured }] : []]
+      capabilities: { maxProviders: maxModelProviders, maxWeight: maxModelWeight, credentialMode: 'env-or-stored', probe: !!probeModel } })), sections: Object.fromEntries(present.map(slot => {
+        return [slot, channels(candidate.models[slot]).map(model => ({
+          baseUrl: model.baseUrl, name: model.name, apiKeyEnv: model.apiKeyEnv, apiKeyConfigured: model.apiKeyConfigured,
+          ...(model.keyStored === true ? { keyStored: true } : {}), ...(typeof model.weight === 'number' ? { weight: model.weight } : {}),
+        }))]
       })),
       revisions: Object.fromEntries(present.map(slot => [slot, version(snapshot, 'provider:' + slot)])) }
   }
@@ -444,55 +512,41 @@ export function createStandaloneAgentConsolePersistence(options: StandaloneConso
       }, library)
     },
   }
-  const savedModel = (value: unknown) => {
-    const slot = id(value) as ConsoleModelSlot
-    const model = slots.includes(slot) && (loadedCandidate.models[slot] ??
-      (slot === 'developmentModel' ? loadedCandidate.models.model : undefined))
+  const savedModel = (value: unknown, index: unknown = 0) => {
+    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return fail()
+    const key = id(value) as ConsoleModelSlot
+    const slot = key === 'developmentModel' && !loadedCandidate.models[key] ? 'model' : key
+    const model = slots.includes(slot) && channels(loadedCandidate.models[slot])[index]
     if (!model) return fail('not_found')
-    return model
+    return { model, storedKey: model.keyStored ? options.resolveStoredProviderKey?.(slot, index) : undefined }
   }
   const providers: StandaloneAgentConsoleProviderPort = {
     read(context) { ensure(context); return ai(loaded, loadedCandidate) },
     ...(probeModel ? {
       probe(payload: Readonly<Data>, context: AgentConsoleContext) {
-        fields(payload as Data, ['configKey'])
-        const model = savedModel(payload.configKey)
-        return probeModel(model, model.name, context, () => ensure(context))
+        fields(payload as Data, ['configKey', 'providerIndex'])
+        const { model, storedKey } = savedModel(payload.configKey, payload.providerIndex)
+        return probeModel(model, model.name, context, () => ensure(context), storedKey)
       },
       probeProvider(payload: Readonly<Data>, context: AgentConsoleContext) {
-        const model = savedModel(payload.configKey), draft = record(payload.provider)
+        const { model, storedKey } = savedModel(payload.configKey, payload.providerIndex), draft = record(payload.provider)
         fields(draft, ['baseUrl', 'name', 'apiKeyEnv'])
         let url: URL
         try { url = new URL(text(draft.baseUrl, 4096, false)) } catch { return fail() }
         if (url.href !== model.baseUrl || draft.apiKeyEnv !== model.apiKeyEnv) return fail('conflict')
         const name = text(draft.name, 200, false).trim()
         if (/[\r\n\t]/u.test(name)) return fail()
-        return probeModel(model, name, context, () => ensure(context))
+        return probeModel(model, name, context, () => ensure(context), storedKey)
       },
     } : {}),
     write(payload, context) {
       fields(payload as Data, ['revision', 'configKey', 'providers'])
       const slot = id(payload.configKey) as ConsoleModelSlot
       if (!slots.includes(slot) || slot !== 'developmentModel' && !loadedCandidate.models[slot] || !Array.isArray(payload.providers)) return fail()
-      if (slot === 'developmentModel' && payload.providers.length === 0) {
-        return save(context, payload, 'providers.write', 'provider:' + slot, 'host', state => {
-          if (!state.host.delete(slot)) return { source: loaded.sources.host, changed: 0 }
-          return { source: serialize(state.host), changed: 1 }
-        }, ai)
-      }
-      if (payload.providers.length !== 1) return fail()
-      const provider = record(payload.providers[0]); fields(provider, ['baseUrl', 'name', 'apiKeyEnv'])
-      const name = text(provider.name, 200, false).trim(), baseUrl = text(provider.baseUrl, 4096, false), apiKeyEnv = id(provider.apiKeyEnv)
-      if (!/^[A-Z_][A-Z0-9_]{0,127}$/u.test(apiKeyEnv)) return fail()
-      let url: URL
-      try { url = new URL(baseUrl) } catch { return fail() }
-      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return fail()
-      return save(context, payload, 'providers.write', 'provider:' + slot, 'host', (state, candidate) => {
-        const next = { baseUrl: url.href, name, apiKeyEnv }, current = candidate.models[slot]
-        if (current && equal(next, { baseUrl: current.baseUrl, name: current.name, apiKeyEnv: current.apiKeyEnv })) return { source: loaded.sources.host, changed: 0 }
-        for (const [key, value] of Object.entries(next)) state.host.setIn([slot, key], value)
-        return { source: serialize(state.host), changed: 1 }
-      }, ai)
+      const submitted = payload.providers
+      return save(context, payload, 'providers.write', 'provider:' + slot, 'host', (state, candidate) =>
+        updateStandaloneModelProviders(state.host, loaded.hostFile, slot, submitted, candidate.models[slot])
+          ? { source: serialize(state.host), changed: 1 } : { source: loaded.sources.host, changed: 0 }, ai)
     },
   }
   const assignmentPort: StandaloneAgentConsoleAssignmentPort = {

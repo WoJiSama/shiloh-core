@@ -8,6 +8,7 @@ import type { CommitmentRecord, UnifiedCommitmentStatus, UnifiedScopeKey, Unifie
 import { computeNextRecurringSchedule } from '../../events/domain/eventPolicy.js'
 import { canScopeReadLongTermEntry, serializeUnifiedScopeKey } from '../../storage/domain/unifiedStorageDomain.js'
 import { GOAL_INTERVAL_LIMIT, GOAL_OBJECTIVE_LIMIT, GOAL_TITLE_LIMIT, validateGoalInput } from '../domain/goalTrackerPolicy.js'
+import { ToolInputError } from '../domain/toolInputError.js'
 import { GoalTrackerError, type ButlerGoalTracker } from './butlerGoalTracker.js'
 
 export interface JarvisBuiltinToolsOptions {
@@ -52,23 +53,23 @@ function textParameter(maxLength: number) {
 const limitParameter = { type: 'integer', minimum: 1, maximum: maxResults }
 
 function readText(value: unknown, field: string, maxLength: number): string {
-  if (typeof value !== 'string' || value.length > maxLength || !value.trim()) throw new TypeError(`Invalid ${field}`)
+  if (typeof value !== 'string' || value.length > maxLength || !value.trim()) throw new ToolInputError(`Invalid ${field}`)
   return value.trim()
 }
 
 function readLimit(value: unknown, fallback: number): number {
   if (value === undefined) return fallback
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new TypeError('Invalid limit')
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new ToolInputError('Invalid limit')
   return Math.min(value, maxResults)
 }
 
 function readScheduleAtIso(value: unknown): number {
   const text = readText(value, 'scheduleAtIso', 40)
   const date = isoDateTime.exec(text)?.[1]
-  if (!date) throw new TypeError('Invalid scheduleAtIso')
+  if (!date) throw new ToolInputError('Invalid scheduleAtIso')
   const midnight = new Date(`${date}T00:00:00Z`)
   if (!Number.isFinite(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== date) {
-    throw new TypeError('Invalid scheduleAtIso')
+    throw new ToolInputError('Invalid scheduleAtIso')
   }
   return Date.parse(text)
 }
@@ -91,6 +92,14 @@ function failed(content: string): KernelToolExecutionResult {
 
 function commitmentSummary({ id, title, kind, status, scheduleAt, cronExpr }: CommitmentRecord) {
   return { id, title: title.slice(0, maxTitleLength), kind, status, scheduleAt, cronExpr }
+}
+
+function reminderRequestIdentity({ platform, turnId, scope, senderId, clientTurnId, platformMessageId }: KernelToolContext) {
+  // Existing QQ records hash the turn ID directly. Devices in Web sessions use a device-qualified platform ID.
+  if (platform === 'qq') return turnId.startsWith('qq:') ? turnId : undefined
+  if ((platform === 'web' || platform === 'device') && (clientTurnId || platformMessageId)) {
+    return [platform, serializeUnifiedScopeKey(scope), senderId, clientTurnId, platformMessageId]
+  }
 }
 
 export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): readonly KernelToolDefinition[] {
@@ -154,7 +163,7 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
         if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
         const content = readText(input.content, 'content', maxMemoryLength)
         const kind = input.kind === undefined ? 'self_note' : memoryKinds.find(candidate => candidate === input.kind)
-        if (!kind) throw new TypeError('Invalid memory kind')
+        if (!kind) throw new ToolInputError('Invalid memory kind')
         const subjectId = input.subjectId === undefined ? undefined : readText(input.subjectId, 'subjectId', maxIdLength)
         const at = now()
         const provenance = { sourceScopeKey: serializeUnifiedScopeKey(context.scope), authorId: context.senderId, occurredAt: at }
@@ -214,24 +223,25 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
         let scheduleAt: number | undefined
         if (input.delaySeconds !== undefined) {
           const { delaySeconds } = input
-          if (typeof delaySeconds !== 'number' || !Number.isFinite(delaySeconds) || delaySeconds < 0) throw new TypeError('Invalid delaySeconds')
+          if (typeof delaySeconds !== 'number' || !Number.isFinite(delaySeconds) || delaySeconds < 0) throw new ToolInputError('Invalid delaySeconds')
           scheduleAt = at + Math.round(delaySeconds * 1000)
-          if (!isValidScheduleAt(scheduleAt, at)) throw new TypeError('Invalid delaySeconds')
+          if (!isValidScheduleAt(scheduleAt, at)) throw new ToolInputError('Invalid delaySeconds')
         }
         if (input.scheduleAtIso !== undefined) {
           scheduleAt = readScheduleAtIso(input.scheduleAtIso)
-          if (!isValidScheduleAt(scheduleAt, at)) throw new TypeError('scheduleAtIso must be current or future')
+          if (!isValidScheduleAt(scheduleAt, at)) throw new ToolInputError('scheduleAtIso must be current or future')
         }
         const cronExpr = input.cronExpr === undefined ? undefined : readText(input.cronExpr, 'cronExpr', maxCronLength)
         if (cronExpr !== undefined) {
           const next = computeNextRecurringSchedule(cronExpr, at)
-          if (!isValidScheduleAt(next, at)) throw new TypeError('Invalid cronExpr')
+          if (!isValidScheduleAt(next, at)) throw new ToolInputError('Invalid cronExpr')
           scheduleAt ??= next
         }
-        if (scheduleAt === undefined) throw new TypeError('A reminder schedule is required')
+        if (scheduleAt === undefined) throw new ToolInputError('A reminder schedule is required')
         await context.ensureCurrent()
-        const idempotencyKey = context.platform === 'qq' && context.turnId.startsWith('qq:') ?
-          `qq-reminder:${createHash('sha256').update(JSON.stringify([context.turnId, title, note,
+        const request = reminderRequestIdentity(context)
+        const idempotencyKey = request !== undefined ?
+          `${context.platform}-reminder:${createHash('sha256').update(JSON.stringify([request, title, note,
             input.scheduleAtIso !== undefined ? scheduleAt : input.delaySeconds, cronExpr,
             input.scheduleAtIso !== undefined])).digest('hex')}` : undefined
         const { record } = await commitments.create({ agentId, trustDomain: 'owner', target: ownerTarget, createdBy: context.senderId,
@@ -288,7 +298,7 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
       readOnly: true,
       async execute(input, context) {
         if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
-        if (Object.keys(input).length) throw new TypeError('Unexpected list goals arguments')
+        if (Object.keys(input).length) throw new ToolInputError('Unexpected list goals arguments')
         await context.ensureCurrent()
         return succeeded(await goalTracker.listGoals())
       },
@@ -308,11 +318,11 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
       async execute(input, context) {
         if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
         const allowed = ['goalId', 'action', 'intervalHours', 'notifyOnChange', 'objective', 'force']
-        if (Object.keys(input).some(key => !allowed.includes(key))) throw new TypeError('Unexpected manage goal arguments')
+        if (Object.keys(input).some(key => !allowed.includes(key))) throw new ToolInputError('Unexpected manage goal arguments')
         const goalId = readText(input.goalId, 'goalId', maxIdLength)
         const action = goalActions.find(value => value === input.action)
-        if (!action) throw new TypeError('Invalid goal action')
-        if (input.force !== undefined && typeof input.force !== 'boolean') throw new TypeError('Invalid force')
+        if (!action) throw new ToolInputError('Invalid goal action')
+        if (input.force !== undefined && typeof input.force !== 'boolean') throw new ToolInputError('Invalid force')
         await context.ensureCurrent()
         const ensureCurrent = () => {
           context.signal?.throwIfAborted()
@@ -329,9 +339,9 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
           if (action === 'update') {
             if (!goalTracker.updateGoal) return failed('Goal updates are unavailable')
             const { objective, intervalHours, notifyOnChange } = input
-            if (objective !== undefined && typeof objective !== 'string') throw new TypeError('Invalid objective')
-            if (intervalHours !== undefined && typeof intervalHours !== 'number') throw new TypeError('Invalid intervalHours')
-            if (notifyOnChange !== undefined && typeof notifyOnChange !== 'boolean') throw new TypeError('Invalid notifyOnChange')
+            if (objective !== undefined && typeof objective !== 'string') throw new ToolInputError('Invalid objective')
+            if (intervalHours !== undefined && typeof intervalHours !== 'number') throw new ToolInputError('Invalid intervalHours')
+            if (notifyOnChange !== undefined && typeof notifyOnChange !== 'boolean') throw new ToolInputError('Invalid notifyOnChange')
             const goal = await goalTracker.updateGoal(goalId, {
               ...(objective === undefined ? {} : { objective }),
               ...(intervalHours === undefined ? {} : { intervalHours }),
@@ -359,10 +369,16 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
       async execute(input, context) {
         if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
         if (Object.keys(input).some(key => !['title', 'objective', 'intervalHours', 'notifyOnChange'].includes(key))) {
-          throw new TypeError('Unexpected track goal arguments')
+          throw new ToolInputError('Unexpected track goal arguments')
         }
-        const goal = validateGoalInput({ title: input.title, objective: input.objective, intervalHours: input.intervalHours,
-          notifyOnChange: input.notifyOnChange })
+        let goal
+        try {
+          goal = validateGoalInput({ title: input.title, objective: input.objective, intervalHours: input.intervalHours,
+            notifyOnChange: input.notifyOnChange })
+        } catch (error) {
+          if (error instanceof TypeError) return failed(error.message)
+          throw error
+        }
         await context.ensureCurrent()
         return succeeded({ goal: await goalTracker.createGoal({ ...goal, now: now(), ensureCurrent: () => {
           context.signal?.throwIfAborted()

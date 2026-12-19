@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { createStandaloneJarvisRuntime } from '../../src/bootstrap/standaloneJarvisRuntime.js'
+import { createModelPool } from '../../src/bootstrap/standaloneModelPool.js'
 import type {
   KernelModelRequest, KernelToolContext, KernelTurnFailure, StreamingModelCallOptions, StreamingModelProvider,
 } from '../../src/contracts/agentKernel.js'
@@ -22,6 +23,7 @@ import {
   DEFAULT_BUTLER_BRIEFING_SETTINGS, DEFAULT_GOAL_TRACKING_SETTINGS, DEFAULT_JARVIS_SETTINGS, DEFAULT_WEEKLY_REFLECTION_SETTINGS,
 } from '../../src/modules/storage/infrastructure/jarvisSettingsStore.js'
 import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+import { openSqliteDeviceStores } from '../../src/modules/storage/infrastructure/sqliteDeviceStore.js'
 
 const hour = 3_600_000
 const day = 24 * hour
@@ -98,6 +100,103 @@ test('OpenAI optional model controls preserve the default body and retry one com
     assert.deepEqual(checkedBeforePost, [1, 2])
   }
   assert.equal(canceledBodies, 2)
+})
+
+test('OpenAI forwards configured reasoning effort except for explicitly disabled thinking', async () => {
+  const bodies: Record<string, unknown>[] = []
+  const provider = createOpenAiStreamingProvider({
+    endpointUrl: 'https://fixture.example/v1/chat/completions',
+    async fetch(_url, init) {
+      bodies.push(JSON.parse(String(init?.body)))
+      return modelReply('ready')
+    },
+  })
+  const request = { model: 'fixture', messages: [], stream: true } as const
+  for (const reasoningEffort of ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']) {
+    assert.equal(await complete(provider, { ...request, reasoningEffort }), 'ready')
+    assert.equal(bodies.at(-1)?.reasoning_effort, reasoningEffort)
+    assert.equal(bodies.at(-1)?.thinking, undefined)
+  }
+  await complete(provider, { ...request, disableThinking: true, reasoningEffort: 'high' })
+  assert.equal(bodies.at(-1)?.reasoning_effort, undefined)
+  assert.deepEqual(bodies.at(-1)?.thinking, { type: 'disabled' })
+})
+
+test('only explicit 400/422 reasoning_effort rejection can drop that field once on the same endpoint', async () => {
+  const endpointUrl = 'https://fixture.example/v1/chat/completions'
+  const request = { model: 'fixture', messages: [], stream: true, reasoningEffort: 'high' } as const
+  for (const [status, message, retry] of [
+    [400, 'Unsupported parameter: reasoning_effort', true],
+    [422, 'reasoning_effort is not supported on this model', true],
+    [400, 'Invalid tool schema', false],
+    [422, 'Unsupported model', false],
+    [429, 'Unsupported parameter: reasoning_effort', false],
+    [503, 'Unsupported parameter: reasoning_effort', false],
+  ] as const) {
+    const bodies: Record<string, unknown>[] = []
+    let checks = 0
+    const provider = createOpenAiStreamingProvider({ endpointUrl, async fetch(url, init) {
+      assert.equal(url, endpointUrl)
+      bodies.push(JSON.parse(String(init?.body)))
+      return Response.json({ error: { message }, request: { reasoning_effort: 'high' } }, { status })
+    } })
+    await assert.rejects(complete(provider, request, { async ensureCurrent() { checks++ } }), { httpStatus: status })
+    assert.equal(checks, retry ? 2 : 1)
+    assert.equal(bodies.length, checks)
+    assert.equal(bodies[0]?.reasoning_effort, 'high')
+    if (retry) assert.deepEqual({ ...bodies[1], reasoning_effort: 'high' }, bodies[0])
+    assert.equal(bodies[1]?.reasoning_effort, undefined)
+  }
+})
+
+test('single-channel chat effort stays out of the lightweight QQ participation check', async t => {
+  const calls: [boolean, string | undefined, string | undefined][] = []
+  const runtime = createStandaloneJarvisRuntime({
+    dataDir: await fixtureDir(t), agentId, ownerUserId, now: () => at,
+    resolveChatBackend: () => ({ apiUrl: 'https://fixture.example/v1', model: 'fixture', reasoningEffort: 'low' }),
+    async fetch(_url, init) {
+      const body = JSON.parse(String(init?.body))
+      calls.push([body.stream, body.reasoning_effort, body.thinking?.type])
+      return modelReply(body.stream ? 'ready' : '{"shouldRespond":true,"reason":"help requested"}')
+    },
+  })
+  try {
+    const result = await runtime.kernel.runTurn({ turnId: 'ambient', platform: 'qq', senderId: 'member', senderName: 'Member',
+      scope: { agentId, trustDomain: 'public', scopeKind: 'group', scopeId: 'group' },
+      text: 'What time is it?', directlyAddressed: false, occurredAt: at })
+    assert.equal(result.status, 'completed', result.errorMessage)
+  } finally { await runtime.close() }
+  assert.deepEqual(calls, [[false, undefined, 'disabled'], [true, 'low', undefined]])
+})
+
+test('weighted chat uses the primary effort default and each alternate override through tool rounds', async t => {
+  const base = { apiUrl: 'https://fixture.example/v1', model: 'primary', reasoningEffort: 'high' }
+  const models = [base, { apiUrl: base.apiUrl, model: 'inherited' }, { ...base, model: 'override', reasoningEffort: 'none' }]
+  const calls: [string, string | undefined][] = []
+  const runtime = createStandaloneJarvisRuntime({
+    dataDir: await fixtureDir(t), agentId, ownerUserId, now: () => at,
+    resolveChatBackend: () => base,
+    chatPool: createModelPool(models.map(backend => ({ backend, weight: 1 }))),
+    async fetch(_url, init) {
+      const body = JSON.parse(String(init?.body))
+      calls.push([body.model, body.reasoning_effort])
+      if (calls.length === 1) return Response.json({ choices: [{ message: {
+        tool_calls: [{ id: 'time', function: { name: 'jarvis_current_time', arguments: '{}' } }],
+      }, finish_reason: 'tool_calls' }] })
+      if (body.model === 'inherited' && body.reasoning_effort) {
+        return Response.json({ error: { code: 'unsupported_parameter', param: 'reasoning_effort' } }, { status: 400 })
+      }
+      return modelReply('ready')
+    },
+  })
+  try {
+    for (const { model } of models) {
+      const result = await runtime.kernel.runTurn({ turnId: model, platform: 'web', scope: ownerScope, senderId: ownerUserId,
+        senderName: 'Owner', text: 'What time is it?', directlyAddressed: true, occurredAt: at })
+      assert.equal(result.status, 'completed', result.errorMessage)
+    }
+  } finally { await runtime.close() }
+  assert.deepEqual(calls, [['primary', 'high'], ['primary', 'high'], ['inherited', 'high'], ['inherited', undefined], ['override', 'none']])
 })
 
 test('OpenAI compatibility fallback checks authority and stops after the second rejection', async () => {
@@ -358,6 +457,78 @@ test('Reflection uses bounded sanitized failure evidence and keeps deterministic
   assert.ok(tips.some(tip => tip.detail.includes('Deploy release')))
   assert.ok(report.suggestions.some(suggestion => suggestion.kind === 'embed_missing'))
   assert.deepEqual((await service.runReflection('manual')).suggestions, report.suggestions)
+})
+
+test('automatic consolidation isolates configured agents in the same group and coalesces concurrent scans', async t => {
+  const seen: string[] = []
+  const runtime = createStandaloneJarvisRuntime({
+    dataDir: await fixtureDir(t), agentId, ownerUserId, now: () => at,
+    qqAgentIds: [agentId, 'secondary', 'secondary'],
+    resolveChatBackend: () => ({ apiUrl: 'https://fixture.example/v1', model: 'fixture' }),
+    async fetch(_url, init) {
+      const request = JSON.parse(String(init?.body)) as KernelModelRequest
+      const { messages } = JSON.parse(request.messages[1]!.content!) as { messages: { text: string; id: string }[] }
+      const { text, id } = messages[0]!
+      seen.push(text)
+      return modelReply(JSON.stringify({ summary: text, memories: [{ kind: 'preference', content: text, sourceMessageId: id }] }))
+    },
+  })
+  try {
+    const scopes = [agentId, 'secondary', 'retired'].map(id => ({
+      agentId: id, trustDomain: 'public', scopeKind: 'group', scopeId: 'same-group',
+    } satisfies UnifiedScopeKey))
+    for (const scope of scopes) {
+      for (let i = 0; i < 6; i++) await runtime.storage.working.appendMessage({
+        scope, role: 'user', text: scope.agentId + ' preference', senderId: 'same-person', senderName: 'Sam', createdAt: at - hour,
+      })
+    }
+    const first = runtime.memoryConsolidator.consolidateIdleSessions()
+    assert.equal(runtime.memoryConsolidator.consolidateIdleSessions(), first)
+    assert.equal((await first).length, 2)
+    assert.deepEqual(seen.sort(), ['secondary preference', 'shiloh preference'])
+    for (const scope of scopes) {
+      const session = await runtime.storage.working.getSession(scope)
+      const entries = await runtime.storage.longTerm.listEntries({ viewerScope: scope })
+      const active = scope.agentId !== 'retired'
+      assert.equal(session?.summaryThroughSeq, active ? 6 : 0)
+      assert.equal(session.activeSummary, active ? scope.agentId + ' preference' : '')
+      assert.deepEqual(entries.map(entry => [entry.subjectId, entry.content]), active ? [['same-person', scope.agentId + ' preference']] : [])
+    }
+    assert.deepEqual(await runtime.memoryConsolidator.consolidateIdleSessions(), [])
+  } finally {
+    await runtime.close()
+  }
+})
+
+test('reflection counts every persisted task in the week while limiting failure samples to six', async t => {
+  const dataDir = await fixtureDir(t)
+  const stores = openSqliteDeviceStores({ filename: join(dataDir, 'jarvis-unified.sqlite'), now: at })
+  const task = { ownerUserId, sourceDeviceId: 'hub', targetDeviceId: 'pc', title: 'Job', instruction: 'local only',
+    status: 'failed', createdAt: at - 8 * day, updatedAt: at - hour } as const
+  try {
+    for (let i = 0; i < 217; i++) stores.tasks.create({ ...task, taskId: 'failed-' + i })
+    stores.tasks.create({ ...task, taskId: 'completed', status: 'completed', updatedAt: at - 7 * day })
+    stores.tasks.create({ ...task, taskId: 'stale', updatedAt: at - 7 * day - 1 })
+    stores.tasks.create({ ...task, taskId: 'future', updatedAt: at + 1 })
+    stores.tasks.create({ ...task, taskId: 'other', ownerUserId: 'another-owner' })
+  } finally { stores.close() }
+  const requests: KernelModelRequest[] = []
+  const runtime = createStandaloneJarvisRuntime({
+    dataDir, agentId, ownerUserId, now: () => at,
+    resolveChatBackend: () => ({ apiUrl: 'https://fixture.example/v1', model: 'fixture' }),
+    async fetch(_url, init) {
+      requests.push(JSON.parse(String(init?.body)) as KernelModelRequest)
+      return modelReply('[]')
+    },
+  })
+  try {
+    const report = await runtime.reflectionService.runReflection('manual')
+    assert.equal(report.executionHealth.recentTasksCompleted, 1)
+    assert.equal(report.executionHealth.recentTasksFailed, 217)
+    const payload = JSON.parse(requests[0]!.messages[1]!.content!)
+    assert.equal(payload.failureSamples.tasks.length, 6)
+    assert.doesNotMatch(JSON.stringify(payload), /local only/u)
+  } finally { await runtime.close() }
 })
 
 test('Standalone runtime wires goal research and captures actual kernel failures for reflection', async t => {

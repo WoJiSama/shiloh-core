@@ -12,6 +12,8 @@
 
 独立宿主按部署说明配置实例 Redis、QQ 账号与会话绑定、支持工具调用的聊天模型，并开启 `console.enabled`。从源码运行时先构建后端和控制台，再用 `npm run agent:start` 启动；具体配置与启动参数见宿主和控制台说明。[独立宿主配置](docs/architecture/agent-bindings.md#独立-qq-宿主) · [控制台使用说明](console/README.md)
 
+在「模型与工具 → AI 模型渠道」中可以直接填写 API Key 或引用环境变量，并按权重分配请求。保存后重启服务生效。[模型配置与密钥备份](console/README.md#独立-core-模型配置) · [Agent 工作流审计](docs/audits/agent-workflow-2026-12-19.md)
+
 ## 记忆、审批与管家后台
 
 - **三层 SQLite 存储**保存工作会话及滚动摘要、长期记忆、承诺及延迟任务。长期记忆支持 FTS5 关键词检索，配置向量服务后可混合语义召回。记忆整理按范围保留可核验的消息归属，并遵守遗忘记录。

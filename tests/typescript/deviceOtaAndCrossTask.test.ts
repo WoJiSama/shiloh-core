@@ -404,6 +404,21 @@ test('cross-device tasks preserve approval requests and record kernel failures',
   assert.deepEqual(eventBus.listRecent().map(event => event.severity), ['warn', 'warn', 'info'])
 })
 
+test('an interrupted device explanation uses the saved approval summary instead of partial text', async () => {
+  const { gateway, frames } = gatewayFixture()
+  const { kernel } = kernelFixture({ approval: true, deltas: ['The operation is '], failure: 'event' })
+  const orchestrator = createCrossDeviceOrchestrator({ agentId, ownerUserId, kernel, gateway, now })
+  const outcome = await orchestrator.handleClientPrompt(sourceDeviceId, {
+    requestId: 'approval-interrupted', sessionId: 'default', prompt: 'Check status',
+  })
+  assert.equal(outcome.reply, 'Confirm the task')
+  const reply = frames.find(({ frame }) => frame.type === 'client_reply')?.frame
+  assert.ok(reply?.type === 'client_reply')
+  assert.equal(reply.status, 'awaiting_approval')
+  assert.equal(reply.pendingApprovals?.[0]?.id, 'commitment-1')
+  assert.equal(frames.some(({ frame }) => frame.type === 'client_stream_delta'), false)
+})
+
 test('cross-device task validation enforces ownership and identical task IDs do not rerun work', async () => {
   const { gateway } = gatewayFixture()
   const { kernel, calls } = kernelFixture()
@@ -440,6 +455,13 @@ test('device client prompts route to device chat, web sessions, or cross-device 
   }), { reply: 'Web reply' })
   const targeted = await orchestrator.handleClientPrompt(sourceDeviceId, { requestId: 'targeted-prompt', targetDeviceId, prompt: 'Check the PC' })
   assert.equal(targeted.reply, 'Task reply')
+  assert.deepEqual(await orchestrator.handleClientPrompt(sourceDeviceId, {
+    requestId: 'targeted-prompt', targetDeviceId, prompt: 'Check the PC',
+  }), targeted)
+  await assert.rejects(orchestrator.handleClientPrompt(sourceDeviceId, {
+    requestId: 'targeted-prompt', targetDeviceId, prompt: 'Change the request',
+  }), /task_id_conflict/u)
+  assert.equal(calls.length, 3)
   assert.equal(calls[0]?.scope.scopeId, `device:${sourceDeviceId}`)
   assert.equal(calls[0]?.text, 'Hello')
   assert.equal(calls[1]?.scope.scopeId, 'web:existing-session')

@@ -27,10 +27,10 @@ async function responseText(response: Response) {
 
 export function createStandaloneAgentConsoleProviderProbe(env: NodeJS.ProcessEnv, executionSignal: AbortSignal) {
   let pending = false
-  return async (model: ConsoleModelView, name: string, context: AgentConsoleContext, ensure: () => void) => {
+  return async (model: ConsoleModelView, name: string, context: AgentConsoleContext, ensure: () => void, storedKey?: string) => {
     ensure()
     if (pending) throw new AgentConsoleError('conflict')
-    const key = model.apiKeyConfigured ? env[model.apiKeyEnv]?.trim() : undefined
+    const key = model.apiKeyConfigured ? (model.keyStored ? storedKey : env[model.apiKeyEnv]?.trim()) : undefined
     if (!key) return { results: [{ name, ok: false, ms: 0, detail: '该渠道的服务器凭据尚未配置' }] }
     const deadline = AbortSignal.timeout(TIMEOUT_MS)
     const signal = AbortSignal.any([context.signal, executionSignal, deadline])

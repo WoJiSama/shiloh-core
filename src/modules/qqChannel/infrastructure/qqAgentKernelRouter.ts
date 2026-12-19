@@ -245,12 +245,10 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
         }
       }
 
-      let replyText = ''
-      const approvalInstructions: string[] = []
       const images = await loadInlineImages(input)
       if (!isCurrent(input)) return await finish()
       const attachments = images.length ? [...images, ...metadata.filter(item => item.kind !== 'image')] : metadata
-      for await (const event of kernel.streamTurn({
+      const result = await kernel.runTurn({
         turnId: key === undefined ? randomUUID() : `qq:${key}`, platform: 'qq', scope, senderId, senderName, text, directlyAddressed, occurredAt,
         deferAssistantPersistence: true, conversationId: input.conversationId,
         ...(input.binding === undefined ? {} : { personaId: input.binding.personaId }),
@@ -265,16 +263,18 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
         ...(signal === undefined ? {} : { signal }),
         isCurrent: () => isCurrent(input),
         ensureCurrent: () => ensureCurrent(input),
-      })) {
-        if (event.type === 'turn_complete' && ['skipped', 'aborted'].includes(event.result.status)) return await finish()
-        if (event.type === 'text_delta') replyText += event.delta
-        if (event.type === 'approval_required' && trustDomain === 'owner') {
-          const { commitmentId, toolName } = event
-          approvalInstructions.push(`[待确认操作 ${commitmentId}] ${approvalTitle(toolName)}\n回复「批准 ${commitmentId}」或「拒绝 ${commitmentId}」`)
-        }
+      })
+      if (result.status === 'skipped' || result.status === 'aborted') return await finish()
+      if (result.status === 'failed') {
+        if (key !== undefined) storage.qq!.finish({ key, state: 'failed', now: now() })
+        return { ...outcome, reason: 'kernel_turn_failed' }
       }
 
-      const finalReply = [sanitizeFinalReplyText(replyText).trim(), ...approvalInstructions].filter(Boolean).join('\n\n')
+      // A saved approval survives an interrupted explanation. Never deliver the unfinished text.
+      const approvalInstructions = trustDomain === 'owner' ? result.pendingApprovals.map(({ commitmentId, toolName }) =>
+        `[待确认操作 ${commitmentId}] ${approvalTitle(toolName)}\n回复「批准 ${commitmentId}」或「拒绝 ${commitmentId}」`) : []
+      const replyText = result.errorMessage === undefined ? sanitizeFinalReplyText(result.replyText).trim() : ''
+      const finalReply = [replyText, ...approvalInstructions].filter(Boolean).join('\n\n')
       if (trustDomain === 'owner') stats.ownerTurns++
       if (scope.scopeKind === 'group') stats.groupTurns++
       return await finish(finalReply)

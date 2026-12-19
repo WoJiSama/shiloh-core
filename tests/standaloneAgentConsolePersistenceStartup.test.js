@@ -209,6 +209,40 @@ test('source main persists each single-file family and reloads it under a genuin
   await f.stop(); await f.clean()
 })
 
+test('the launcher reloads encrypted multi-channel configuration without a manual restart or model probe', {
+  timeout: 45000, skip: process.platform === 'win32',
+}, async t => {
+  const f = await fixture(t, true, { automaticRestart: true })
+  await f.start()
+  await f.login()
+  const session = { token: false, session: true }
+  const route = '/api/ai/config', old = (await f.request(route, session)).data
+  const key = 'fixture-standalone-channel-local-0987'
+  const baseUrl = old.sections.model[0].baseUrl
+  const saved = await f.request(route, { ...session, method: 'PUT', body: {
+    configKey: 'model', revision: old.revisions.model, providers: [
+      { baseUrl, name: 'new-direct', apiKey: key, weight: 3 },
+      { baseUrl, name: 'environment', apiKeyEnv: 'PERSIST_MODEL_KEY' },
+    ],
+  } })
+  assert.equal(saved.status, 200)
+  assert.equal(saved.data.requiresRestart, true)
+  await waitFor(async () => {
+    const state = await f.request('/api/config-state', session).catch(() => null)
+    return state?.status === 200 && state.data.phase === 'active' && state.data.loadedRevision === saved.data.committedRevision &&
+      state.data.processEpoch !== saved.data.processEpoch
+  }, 'weighted provider reload')
+  const fresh = await f.request(route, session)
+  assert.equal(fresh.status, 200)
+  assert.deepEqual(fresh.data.sections.model.map(row => [row.name, row.weight ?? 1, !!row.keyStored, row.apiKeyConfigured]),
+    [['new-direct', 3, true, true], ['environment', 1, false, true]])
+  for (const text of [saved.text, fresh.text, await readFile(f.configFile, 'utf8'), await readTree(f.dataDir)]) {
+    assert.equal(text.includes(key), false)
+  }
+  await f.stop()
+  await f.clean()
+})
+
 test('the standalone launcher reloads a saved revision only after the new QQ login and keeps the admin session', {
   timeout: 45000, skip: process.platform === 'win32',
 }, async t => {

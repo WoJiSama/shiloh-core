@@ -256,6 +256,21 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
       );
     `,
   },
+  {
+    version: 5,
+    name: 'owner_turn_requests',
+    sql: `
+      CREATE TABLE owner_turn_requests (
+        request_key TEXT PRIMARY KEY,
+        input_digest TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('processing', 'completed', 'retryable', 'unknown')),
+        user_id TEXT,
+        assistant_id TEXT,
+        approval_ids_json TEXT,
+        updated_at INTEGER NOT NULL
+      );
+    `,
+  },
 ]
 
 export function applyUnifiedSqliteMigrations(db: DatabaseSync, now = Date.now()): number {

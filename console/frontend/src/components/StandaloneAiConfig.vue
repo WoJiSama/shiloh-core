@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { NAlert, NButton, NInput, NSpace, NTab, NTabs, NTag } from 'naive-ui'
+import { NAlert, NButton, NInput, NInputNumber, NSpace, NTab, NTabs, NTag } from 'naive-ui'
 import { api } from '../lib/api'
 import { consoleRestart, type ConfigSaveResult } from '../lib/consoleRestart'
 import type { StandaloneAiView, StandaloneModel } from '../lib/standaloneConfig'
@@ -9,133 +9,277 @@ import { modelGuidance } from '../lib/modelGuidance'
 import { useUnsavedGuard } from '../composables/useUnsavedGuard'
 import ModelGuidance from './ModelGuidance.vue'
 import SaveBar from './SaveBar.vue'
+
+type Draft = Omit<StandaloneModel, 'weight'> & {
+  source?: number
+  weight: number | null
+  apiKey: string
+  editEnv: boolean
+}
+function toDrafts(sections: StandaloneAiView['sections']): Record<string, Draft[]> {
+  return Object.fromEntries(
+    Object.entries(sections).map(([key, rows]) => [
+      key,
+      rows.map((row, source) => ({
+        ...row,
+        source,
+        weight: row.weight ?? 1,
+        apiKey: '',
+        editEnv: false
+      }))
+    ])
+  )
+}
 const restartBlocked = consoleRestart.blocked
 const props = defineProps<{ initial: StandaloneAiView }>()
 const view = ref(clone(props.initial))
-const drafts = ref(clone(props.initial.sections)),
-  baseline = ref(clone(props.initial.sections))
+const baseline = ref(toDrafts(props.initial.sections))
+const drafts = ref(clone(baseline.value))
 const active = ref(props.initial.definitions[0]?.configKey || '')
 const saving = ref(false),
   error = ref(''),
   saved = ref('')
 let request: AbortController | undefined
 let probeRequest: AbortController | undefined
-const probeState = ref<Record<string, { loading: boolean; detail?: string; ok?: boolean }>>({})
-const provider = computed(() => drafts.value[active.value]?.[0])
-const selected = computed(() => view.value.definitions.find(item => item.configKey === active.value))
-const guidance = computed(() => modelGuidance[active.value])
-const fallback = computed(() => {
-  const key = selected.value?.fallbackConfigKey
-  return key ? baseline.value[key]?.[0] : undefined
-})
-const savedProvider = computed(() => baseline.value[active.value]?.[0])
-const effectiveProvider = computed(() => savedProvider.value ?? fallback.value)
-const activeProbe = computed(() => probeState.value[active.value])
-const canProbeDraft = computed(() => {
-  const saved = effectiveProvider.value, draft = provider.value
-  if (!saved || !draft) return false
-  try { return new URL(draft.baseUrl).href === new URL(saved.baseUrl).href && draft.apiKeyEnv === saved.apiKeyEnv }
-  catch { return false }
-})
-const dirty = computed(() =>
-  equal(drafts.value[active.value], baseline.value[active.value]) ? 0 : 1
+const probing = ref(false)
+const probeResult = ref<{ index: number; detail: string; ok: boolean }>()
+const selected = computed(() =>
+  view.value.definitions.find((item) => item.configKey === active.value)
 )
-const anyDirty = computed(() => !equal(drafts.value, baseline.value))
-const validation = computed(() => {
-  const item = provider.value
-  if (fallback.value && drafts.value[active.value]?.length === 0) return ''
-  if (!item || drafts.value[active.value].length !== 1) return '此槽位需要一个模型配置'
+const guidance = computed(() => modelGuidance[active.value])
+const capabilities = computed(() => selected.value?.capabilities)
+const direct = computed(() => capabilities.value?.credentialMode === 'env-or-stored')
+const maxProviders = computed(() => capabilities.value?.maxProviders ?? 1)
+const maxWeight = computed(() => capabilities.value?.maxWeight ?? 100)
+const baseUrlHint = 'https://api.example.com/v1'
+const fallback = computed(() => selected.value?.fallbackConfigKey)
+const rows = computed(() => drafts.value[active.value] ?? [])
+const effective = computed(() => {
+  const local = baseline.value[active.value]
+  return local?.length || !fallback.value ? local : baseline.value[fallback.value]
+})
+const totalWeight = computed(() => rows.value.reduce((sum, row) => sum + (row.weight ?? 0), 0))
+const dirty = computed(() => (equal(rows.value, baseline.value[active.value]) ? 0 : 1))
+useUnsavedGuard(() => !equal(drafts.value, baseline.value) || saving.value)
+
+function sameEndpoint(row: Draft) {
+  const old = row.source === undefined ? undefined : effective.value?.[row.source]
   try {
-    const url = new URL(item.baseUrl)
+    return (
+      !!old &&
+      new URL(row.baseUrl).href === new URL(old.baseUrl).href &&
+      !row.apiKey.trim() &&
+      row.apiKeyEnv === old.apiKeyEnv &&
+      !(row.keyStored && row.editEnv)
+    )
+  } catch {
+    return false
+  }
+}
+function validate(row: Draft) {
+  if (!row.name.trim() || row.name.length > 200 || /[\r\n\t]/u.test(row.name))
+    return '请填写模型名称，最多 200 个字符'
+  try {
+    const url = new URL(row.baseUrl)
     if (
       !['http:', 'https:'].includes(url.protocol) ||
       url.username ||
       url.password ||
       url.search ||
-      url.hash
+      url.hash ||
+      row.baseUrl.length > 4096
     )
-      return 'API 地址需为无凭据、查询参数和片段的 HTTP 或 HTTPS 地址'
+      return '请使用不含凭据、查询参数和片段的 HTTP 或 HTTPS 地址'
   } catch {
     return '请填写完整的 API 地址'
   }
-  if (!item.name.trim()) return '请填写模型名称'
-  if (!/^[A-Z_][A-Z0-9_]{0,127}$/.test(item.apiKeyEnv)) return '凭据需填写有效的环境变量名'
+  if (
+    !row.weight ||
+    !Number.isInteger(row.weight) ||
+    row.weight < 1 ||
+    row.weight > maxWeight.value
+  )
+    return '权重应为 1 至 ' + maxWeight.value + ' 的整数'
+  if (direct.value && !row.editEnv) {
+    if (row.apiKey.trim())
+      return /^[\x21-\x7e]{1,8192}$/u.test(row.apiKey.trim())
+        ? ''
+        : 'API Key 格式无效，请检查空格或换行'
+    if (row.keyStored) return sameEndpoint(row) ? '' : '更换 API 地址后请重新填写 API Key'
+    if (!row.apiKeyEnv) return '请填写 API Key 或改用环境变量'
+    if (!sameEndpoint(row)) return '更换 API 地址后请填写 API Key，或选择要使用的环境变量'
+  }
+  return /^[A-Z_][A-Z0-9_]{0,127}$/u.test(row.apiKeyEnv)
+    ? ''
+    : '请填写有效的环境变量名，密钥请填入 API Key 栏'
+}
+function payload(row: Draft) {
+  const common = {
+    baseUrl: row.baseUrl.trim(),
+    name: row.name.trim(),
+    ...(row.weight === 1 ? {} : { weight: row.weight })
+  }
+  if (direct.value && !row.editEnv) {
+    if (row.apiKey.trim()) return { ...common, apiKey: row.apiKey.trim() }
+    if (row.keyStored) return { ...common, keepKey: row.source }
+  }
+  return { ...common, apiKeyEnv: row.apiKeyEnv }
+}
+const validation = computed(() => {
+  if (!rows.value.length && !fallback.value) return '请至少保留一个渠道'
+  const seen = new Set<string>()
+  for (const [index, row] of rows.value.entries()) {
+    const problem = validate(row)
+    if (problem) return '渠道 ' + (index + 1) + ' · ' + problem
+    const id = JSON.stringify({
+      ...payload(row),
+      baseUrl: new URL(row.baseUrl).href,
+      weight: undefined
+    })
+    if (seen.has(id)) return '渠道 ' + (index + 1) + ' 重复，请调整已有渠道的权重'
+    seen.add(id)
+  }
   return ''
 })
-useUnsavedGuard(() => anyDirty.value || saving.value)
-function configureSeparateModel() {
-  const model = effectiveProvider.value
-  if (model) drafts.value[active.value] = [clone(model)]
+function addProvider() {
+  if (rows.value.length < maxProviders.value)
+    rows.value.push({
+      name: '',
+      baseUrl: '',
+      apiKeyEnv: '',
+      apiKey: '',
+      apiKeyConfigured: false,
+      weight: 1,
+      editEnv: false
+    })
 }
-function apply(next: StandaloneAiView, submitted?: Record<string, StandaloneModel[]>) {
-  const previous = submitted || baseline.value
+function switchCredential(row: Draft) {
+  row.apiKey = ''
+  row.apiKeyEnv = row.source === undefined ? '' : effective.value[row.source]?.apiKeyEnv || ''
+  row.editEnv = !row.editEnv
+}
+function configureSeparateModel() {
+  drafts.value[active.value] = clone(effective.value).map((row) => ({
+    ...row,
+    keyStored: false,
+    apiKeyConfigured: !!row.apiKeyEnv
+  }))
+}
+function apply(next: StandaloneAiView, submitted = baseline.value) {
+  const nextRows = toDrafts(next.sections)
   const local = drafts.value
   drafts.value = Object.fromEntries(
-    Object.entries(next.sections).map(([key, rows]) => [
+    Object.entries(nextRows).map(([key, items]) => [
       key,
-      equal(local[key], previous[key]) ? clone(rows) : clone(local[key] || rows)
+      equal(local[key], submitted[key]) ? clone(items) : clone(local[key] || items)
     ])
   )
-  baseline.value = clone(next.sections)
+  baseline.value = nextRows
   view.value = clone(next)
   if (!next.definitions.some((item) => item.configKey === active.value))
     active.value = next.definitions[0]?.configKey || ''
 }
-async function probe(draft: boolean) {
-  const key = active.value, model = draft ? provider.value : effectiveProvider.value
-  if (!model || probeRequest || restartBlocked.value || (draft && (!canProbeDraft.value || validation.value))) return
+function clearProbe() {
+  probeRequest?.abort()
+  probeRequest = undefined
+  probing.value = false
+  probeResult.value = undefined
+}
+watch(
+  [active, rows],
+  () => {
+    clearProbe()
+    saved.value = ''
+    error.value = ''
+  },
+  { deep: true, flush: 'sync' }
+)
+async function probe(row: Draft, draft: boolean) {
+  const index = row.source
+  if (
+    index === undefined ||
+    probing.value ||
+    restartBlocked.value ||
+    (draft && (!sameEndpoint(row) || validate(row)))
+  )
+    return
   const controller = new AbortController()
   probeRequest = controller
-  probeState.value[key] = { loading: true }
+  probing.value = true
+  probeResult.value = undefined
+  const label = draft ? '草稿' : '已启用渠道 ' + (index + 1)
   try {
-    const response = await api<{ results: { name: string; ok: boolean; ms: number; detail: string }[] }>(
-      draft ? '/api/ai/probe-provider' : '/api/ai/probe', {
-        method: 'POST', signal: controller.signal,
-        body: JSON.stringify({ configKey: key, ...(draft ? { provider: {
-          baseUrl: model.baseUrl, name: model.name.trim(), apiKeyEnv: model.apiKeyEnv
-        } } : {}) })
+    const response = await api<{
+      results: { name: string; ok: boolean; ms: number; detail: string }[]
+    }>(draft ? '/api/ai/probe-provider' : '/api/ai/probe', {
+      method: 'POST',
+      signal: controller.signal,
+      body: JSON.stringify({
+        configKey: active.value,
+        ...(index ? { providerIndex: index } : {}),
+        ...(draft
+          ? {
+              provider: {
+                baseUrl: row.baseUrl,
+                name: row.name.trim(),
+                apiKeyEnv: row.apiKeyEnv
+              }
+            }
+          : {})
       })
+    })
+    if (controller.signal.aborted) return
     const result = response.results[0]
-    probeState.value[key] = result
-      ? { loading: false, ok: result.ok, detail: `${result.name} · ${result.detail} · ${result.ms} ms` }
-      : { loading: false, ok: false, detail: '未收到测试结果' }
+    const detail = result
+      ? [
+          label,
+          result.name,
+          result.detail === 'HTTP 429' ? 'HTTP 429（限流或额度不足）' : result.detail,
+          result.ms + ' ms'
+        ].join(' · ')
+      : '未收到测试结果'
+    probeResult.value = { index, ok: !!result?.ok, detail }
   } catch (cause: any) {
-    if (cause.name !== 'AbortError') probeState.value[key] = { loading: false, ok: false, detail: cause.message || '测试失败' }
+    if (!controller.signal.aborted)
+      probeResult.value = {
+        index,
+        ok: false,
+        detail: label + ' · ' + (cause.message || '测试失败')
+      }
   } finally {
-    probeRequest = undefined
+    if (probeRequest === controller) {
+      probing.value = false
+      probeRequest = undefined
+    }
   }
 }
 async function save() {
-  if (!dirty.value || saving.value || consoleRestart.blocked.value || validation.value) return
+  if (!dirty.value || saving.value || restartBlocked.value || validation.value) return
   const key = active.value,
     submitted = clone(drafts.value)
+  clearProbe()
   saving.value = true
   error.value = ''
   request = new AbortController()
   try {
-    const rows = submitted[key].map(({ baseUrl, name, apiKeyEnv }) => ({
-      baseUrl,
-      name,
-      apiKeyEnv
-    }))
     const result = await api<ConfigSaveResult<StandaloneAiView>>('/api/ai/config', {
       method: 'PUT',
       body: JSON.stringify({
         configKey: key,
-        providers: rows,
+        providers: submitted[key].map(payload),
         revision: view.value.revisions[key]
       }),
       signal: request.signal
     })
-    const comparison = clone(baseline.value)
-    comparison[key] = submitted[key]
-    apply(result.view, comparison)
+    apply(result.view, { ...baseline.value, [key]: submitted[key] })
     saved.value = result.requiresRestart ? '已保存，重启服务后生效' : '配置没有变化'
   } catch (cause: any) {
     error.value =
       consoleRestart.state.phase === 'uncertain'
         ? '保存结果待核对，请勿重复保存；草稿已保留'
-        : cause.message || '保存失败，草稿已保留'
+        : cause.status === 400
+          ? '保存失败，请检查渠道配置和服务器环境变量是否有效。草稿已保留。'
+          : cause.message || '保存失败，草稿已保留'
   } finally {
     saving.value = false
   }
@@ -150,77 +294,191 @@ watch(
     }
   }
 )
-onBeforeUnmount(() => { request?.abort(); probeRequest?.abort() })
+onBeforeUnmount(() => {
+  request?.abort()
+  clearProbe()
+})
 </script>
 <template>
-  <div class="page-stack standalone-ai-config" :inert="restartBlocked">
-    <NAlert type="info" :show-icon="false"
-      >每个能力槽位使用一个模型。凭据由服务器环境变量提供，保存后重启服务生效。</NAlert
-    >
-    <NTabs v-model:value="active" type="line"
-      ><NTab v-for="item in view.definitions" :key="item.configKey" :name="item.configKey">{{
+  <div class="page-stack standalone-ai-config" :inert="restartBlocked || saving">
+    <NAlert type="info" :show-icon="false">
+      {{
+        direct
+          ? '可直接填写 API Key，也可引用服务器环境变量。多个渠道按权重分配请求，同一轮对话固定使用一个渠道。'
+          : '当前服务仅支持服务器环境变量，保存后重启服务生效。'
+      }}
+    </NAlert>
+    <NTabs v-model:value="active" type="line">
+      <NTab v-for="item in view.definitions" :key="item.configKey" :name="item.configKey">{{
         item.title
-      }}</NTab></NTabs
-    >
+      }}</NTab>
+    </NTabs>
     <section v-if="selected" class="panel standalone-model">
       <div class="panel-heading">
         <h2>{{ selected.title }}</h2>
-        <NSpace align="center">
-          <NTag v-if="fallback && !savedProvider">沿用主对话</NTag>
-          <NTag v-else-if="savedProvider" :type="savedProvider.apiKeyConfigured ? 'success' : 'warning'">{{
-            savedProvider.apiKeyConfigured ? '凭据已配置' : '凭据尚未配置'
-          }}</NTag>
-          <template v-if="fallback">
-            <NButton v-if="provider" size="small" :disabled="restartBlocked || saving"
-              @click="drafts[active] = []">改用主对话</NButton>
-            <NButton v-else size="small" :disabled="restartBlocked || saving"
-              @click="configureSeparateModel">配置开发模型</NButton>
-          </template>
-        </NSpace>
+        <div class="channel-actions">
+          <NTag v-if="fallback && !rows.length">沿用主对话</NTag>
+          <NButton v-if="fallback && rows.length" size="small" @click="drafts[active] = []"
+            >改用主对话</NButton
+          >
+          <NButton v-if="fallback && !rows.length" size="small" @click="configureSeparateModel"
+            >配置开发模型</NButton
+          >
+          <NButton
+            v-if="rows.length && maxProviders > 1"
+            size="small"
+            :disabled="rows.length >= maxProviders"
+            @click="addProvider"
+            >添加渠道</NButton
+          >
+        </div>
       </div>
       <ModelGuidance v-if="guidance" id="standalone-model-guidance" :guidance="guidance" />
-      <p v-if="fallback && effectiveProvider" class="field-help">
-        {{ restartBlocked ? '配置模型' : '当前模型' }} <strong>{{ effectiveProvider.name }}</strong>。
+      <p
+        v-if="
+          ['personMemoryExtraction', 'midtermSummary', 'groupMemoryExtraction', 'vision'].includes(
+            active
+          )
+        "
+        class="field-help"
+      >
+        {{
+          active === 'vision'
+            ? '此配置用于兼容流程的图片描述。v2 对话中的图片直接交给主对话模型。'
+            : '此配置用于兼容流程。v2 的记忆整理和滚动摘要由主对话模型一起生成。'
+        }}
       </p>
-      <p v-if="fallback && savedProvider && !provider" class="field-help">
-        保存并重启后使用主对话的 {{ fallback.name }}。
+      <p v-if="fallback && effective?.length" class="field-help">
+        当前模型 {{ effective.map((row) => row.name).join('、') }}
       </p>
-      <NSpace v-if="selected.capabilities?.probe && effectiveProvider && !restartBlocked" class="probe-actions">
-        <NButton size="small" :loading="activeProbe?.loading" @click="probe(false)">测试已启用渠道</NButton>
-        <NButton v-if="provider && dirty" size="small" :disabled="!canProbeDraft || !!validation || activeProbe?.loading" @click="probe(true)">测试草稿模型</NButton>
-      </NSpace>
-      <p v-if="selected.capabilities?.probe && provider && dirty && !canProbeDraft" class="field-help">API 地址或凭据变更在保存并重启后可测试。</p>
-      <NAlert v-if="activeProbe?.detail" :type="activeProbe.ok ? 'success' : 'error'" role="status">{{ activeProbe.detail }}</NAlert>
-      <div v-if="provider" class="field-grid">
-        <div class="form-field">
-          <label for="standalone-model-name">模型名称</label
-          ><NInput
-            :input-props="{
-              id: 'standalone-model-name',
-              'aria-describedby': guidance ? 'standalone-model-guidance' : undefined
-            }"
-            v-model:value="provider.name"
-            :disabled="restartBlocked"
-          />
+      <p v-if="fallback && dirty && !rows.length" class="field-help">
+        保存并重启后沿用主对话的全部渠道。
+      </p>
+      <div
+        v-for="(row, index) in rows"
+        :key="active + '-' + (row.source ?? 'new-' + index)"
+        class="channel"
+      >
+        <div class="panel-heading">
+          <div class="channel-actions">
+            <strong>渠道 {{ index + 1 }}</strong>
+            <NTag v-if="row.apiKey.trim()" size="small" type="info">待保存新密钥</NTag>
+            <NTag v-else-if="row.apiKeyConfigured && sameEndpoint(row)" size="small" type="success"
+              >凭据已配置</NTag
+            >
+            <span v-if="rows.length > 1 && row.weight && totalWeight" class="field-help"
+              >约 {{ Math.round((row.weight * 1000) / totalWeight) / 10 }}%</span
+            >
+          </div>
+          <NButton
+            v-if="rows.length > 1"
+            size="small"
+            quaternary
+            type="error"
+            @click="rows.splice(index, 1)"
+            >移除</NButton
+          >
         </div>
-        <div class="form-field">
-          <label for="standalone-model-env">凭据环境变量名</label
-          ><NInput
-            id="standalone-model-env"
-            v-model:value="provider.apiKeyEnv"
-            :disabled="restartBlocked"
-            placeholder="MODEL_API_KEY"
-          /><span class="field-help">填写环境变量名，密钥内容不会显示在浏览器。</span>
+        <div class="field-grid">
+          <div class="form-field">
+            <label :for="index ? 'model-' + index : 'standalone-model-name'">模型名称</label>
+            <NInput
+              v-model:value="row.name"
+              :input-props="{
+                id: index ? 'model-' + index : 'standalone-model-name',
+                'aria-describedby': guidance ? 'standalone-model-guidance' : undefined
+              }"
+              placeholder="供应商提供的模型 ID"
+            />
+          </div>
+          <div v-if="maxProviders > 1" class="form-field">
+            <label :for="'weight-' + index">权重</label>
+            <NInputNumber
+              v-model:value="row.weight"
+              :input-props="{ id: 'weight-' + index }"
+              :min="1"
+              :max="maxWeight"
+              :precision="0"
+            />
+          </div>
+          <div class="form-field">
+            <label :for="'model-url-' + index">API 地址</label>
+            <NInput
+              v-model:value="row.baseUrl"
+              :input-props="{ id: 'model-url-' + index }"
+              :placeholder="baseUrlHint"
+            />
+          </div>
+          <div v-if="direct && !row.editEnv" class="form-field">
+            <div class="credential-label">
+              <label :for="'model-key-' + index">API Key</label>
+              <NButton text size="tiny" @click="switchCredential(row)"
+                >改用环境变量</NButton
+              >
+            </div>
+            <NInput
+              v-model:value="row.apiKey"
+              type="password"
+              :input-props="{ id: 'model-key-' + index, autocomplete: 'new-password' }"
+              :placeholder="
+                row.keyStored
+                  ? '留空保留已保存的密钥'
+                  : row.apiKeyEnv
+                    ? '留空沿用 ' + row.apiKeyEnv
+                    : '输入 API Key'
+              "
+            />
+            <span class="field-help">新密钥优先，服务器加密保存，之后不再显示。</span>
+          </div>
+          <div v-else class="form-field">
+            <div class="credential-label">
+              <label :for="'model-env-' + index">凭据环境变量名</label>
+              <NButton v-if="direct" text size="tiny" @click="switchCredential(row)"
+                >直接填写 API Key</NButton
+              >
+            </div>
+            <NInput
+              v-model:value="row.apiKeyEnv"
+              :input-props="{ id: 'model-env-' + index }"
+              placeholder="MODEL_API_KEY"
+            />
+            <span class="field-help">仅填写服务器上已设置的环境变量名。</span>
+          </div>
         </div>
-        <div class="form-field full-field">
-          <label for="standalone-model-url">API 地址</label
-          ><NInput
-            id="standalone-model-url"
-            v-model:value="provider.baseUrl"
-            :disabled="restartBlocked"
-          />
-        </div>
+        <NSpace
+          v-if="capabilities?.probe && row.source !== undefined && !restartBlocked"
+          align="center"
+          class="probe-actions"
+        >
+          <NButton size="small" :disabled="probing" @click="probe(row, false)"
+            >测试已启用的 {{ effective[row.source]?.name }}</NButton
+          >
+          <NButton
+            v-if="sameEndpoint(row) && row.name !== effective[row.source]?.name"
+            size="small"
+            :disabled="!!validate(row) || probing"
+            @click="probe(row, true)"
+            >测试草稿模型</NButton
+          >
+        </NSpace>
+        <p v-if="capabilities?.probe && !sameEndpoint(row)" class="field-help">
+          新地址或密钥保存并重启后可测试。测试结果不影响保存。
+        </p>
       </div>
+      <NSpace v-if="!rows.length && capabilities?.probe && !dirty" align="center">
+        <NButton
+          v-for="(row, index) in effective"
+          :key="index"
+          size="small"
+          :disabled="probing"
+          @click="probe(row, false)"
+          >测试已启用的 {{ row.name }}</NButton
+        >
+      </NSpace>
+      <p v-if="probing" role="status">正在测试…</p>
+      <NAlert v-if="probeResult" :type="probeResult.ok ? 'success' : 'error'" role="status">{{
+        probeResult.detail
+      }}</NAlert>
     </section>
     <NAlert v-if="error" type="error" :show-icon="false">{{ error }}</NAlert>
     <p v-if="dirty && validation" role="status">{{ validation }}</p>
@@ -238,10 +496,30 @@ onBeforeUnmount(() => { request?.abort(); probeRequest?.abort() })
 .standalone-model {
   padding: 22px;
 }
-.standalone-model > .model-guidance {
-  margin-bottom: 18px;
+.channel {
+  padding: 18px 0;
+}
+.channel-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.channel + .channel {
+  border-top: 1px solid var(--c-border);
+}
+.credential-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .probe-actions {
-  margin-top: 16px;
+  margin-top: 14px;
+}
+@media (max-width: 640px) {
+  .standalone-ai-config :deep(.save-bar) {
+    position: static;
+  }
 }
 </style>

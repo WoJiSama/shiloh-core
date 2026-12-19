@@ -3,6 +3,7 @@ import { createSqliteCommitmentStore } from './sqliteCommitmentStore.js'
 import { openUnifiedSqliteDatabase, type SqliteOpenOptions } from './sqliteDatabase.js'
 import { createSqliteLongTermMemoryStore } from './sqliteLongTermMemoryStore.js'
 import { applyUnifiedSqliteMigrations, getUnifiedSqliteSchemaVersion } from './sqliteMigrations.js'
+import { createSqliteOwnerTurnRequestStore } from './sqliteOwnerTurnRequestStore.js'
 import { createSqliteQqMessageProcessingStore } from './sqliteQqMessageProcessingStore.js'
 import { createSqliteWorkingMemoryStore } from './sqliteWorkingMemoryStore.js'
 
@@ -39,6 +40,7 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
   return {
     dialect: 'sqlite',
     working,
+    ownerRequests: createSqliteOwnerTurnRequestStore(db),
     qq: createSqliteQqMessageProcessingStore(db, working.appendInTransaction),
     longTerm,
     commitments,

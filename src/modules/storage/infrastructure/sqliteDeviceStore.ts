@@ -1,9 +1,9 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import type {
   CrossDeviceTaskRecord, CrossDeviceTaskStore, DeviceRegistryStore, DeviceUpdateRecord, DeviceUpdateStore,
-  PersistedDeviceRecord,
+  PersistedDeviceRecord, TaskExecutionSummary,
 } from '../../../contracts/deviceOta.js'
-import { openUnifiedSqliteDatabase } from './sqliteDatabase.js'
+import { openUnifiedSqliteDatabase, runSqliteTransaction } from './sqliteDatabase.js'
 import { applyUnifiedSqliteMigrations } from './sqliteMigrations.js'
 
 type PersistedDeviceRow = Omit<PersistedDeviceRecord, 'revokedAt'> & { revokedAt: number | null }
@@ -166,6 +166,21 @@ function createTasks(db: DatabaseSync): CrossDeviceTaskStore {
       return listRows<CrossDeviceTaskRow>(
         db, selectTasks, '(source_device_id = $deviceId OR target_device_id = $deviceId)', 'task_id', options,
       ).map(toTaskRecord)
+    },
+    summarizeExecutions(ownerUserId, since, through, sampleLimit) {
+      return runSqliteTransaction(db, () => {
+        const counts = db.prepare(`
+          SELECT COUNT(*) FILTER (WHERE status = 'completed') AS completed,
+                 COUNT(*) FILTER (WHERE status = 'failed') AS failed
+          FROM cross_device_tasks WHERE owner_user_id = ? AND updated_at BETWEEN ? AND ?
+        `).get(ownerUserId, since, through) as Omit<TaskExecutionSummary, 'failures'>
+        const failures = db.prepare(`
+          SELECT title, target_device_id AS targetDeviceId, COALESCE(result_summary, '') AS resultSummary
+          FROM cross_device_tasks WHERE owner_user_id = ? AND updated_at BETWEEN ? AND ? AND status = 'failed'
+          ORDER BY updated_at DESC, task_id LIMIT ?
+        `).all(ownerUserId, since, through, Math.max(0, Math.trunc(sampleLimit))) as TaskExecutionSummary['failures'][number][]
+        return { ...counts, failures }
+      }, 'deferred')
     },
   }
 }

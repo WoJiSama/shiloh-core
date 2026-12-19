@@ -143,7 +143,7 @@ npm run agent:start -- --config /path/to/agent-config.sqlite --import-config /pa
 }
 ```
 
-导入完成后，服务只需要数据库，JSON 配置包可独立备份。旧部署可显式指定原 YAML 启动以便回退。后文 YAML 片段也可用于辨认旧字段，导入 JSON 时使用同名字段放在 `host` 对象下。
+导入完成后，服务从数据库读取配置。使用控制台加密保存模型密钥时，还要单独备份和恢复实例数据目录中的 `.shiloh-model-key`，数据库或导出的 JSON 均不包含该文件。环境变量凭据仍由宿主提供。旧部署可显式指定原 YAML 启动以便回退。后文 YAML 片段也可用于辨认旧字段，导入 JSON 时使用同名字段放在 `host` 对象下。
 
 ```sh
 npm run agent:start -- --config /path/to/agent-config.sqlite --import-config /path/to/seed.json --apply
@@ -1098,7 +1098,7 @@ personalSocial:
 
 本人回合可委托文字工具作者生成声明与样例。固定发布进程验证样例后，工具的新版本在本人的工作回合生效。她可以恢复保留的早期版本或停用。工具支持新增行、字面量筛选、去重、排序和计数的组合。
 
-控制台「AI 模型 → 开发」显示编程工作器和自建工具实际使用的模型。可以沿用主对话的 API 地址和凭据环境变量名，填写独立的模型名称。也可以填写另一服务的 API 地址和服务器已配置的凭据环境变量名。保存后重启生效。可以测试已加载的渠道，也可以在沿用当前地址和凭据时测试草稿模型。取消独立配置时改用主对话。配置文件中该分组为可选的 `developmentModel`，接受 `baseUrl`、`name` 和 `apiKeyEnv`。
+控制台「AI 模型 → 开发」管理编程工作器和自建工具使用的渠道。未设置 `developmentModel` 时沿用主对话的全部渠道。单独配置时，可以填写新 API Key 或指定服务器环境变量名。直接保存的密钥与槽位和地址绑定，不能复制到其他槽位使用。保存后重启生效。测试使用已加载的渠道，沿用地址和凭据时可以测试草稿模型名。详见[独立 Core 模型配置](../../console/README.md#独立-core-模型配置)。
 
 生产编程工作器使用宿主变量 `SHILOH_AGENT_CODING_SOURCES` 指定快照根。执行 `npm run agent:pack -- --with-coding-source` 会生成同提交的独立发布包和 `.coding-source.tar.gz`。把源码归档解至根目录下的完整提交号目录，在其中安装锁定依赖并将完整提交号写入 `source-commit`，再切换运行版本。宿主按已加载构建的清单选择对应目录，候选文件在 `coding-candidates` 记录基础提交。单独配置 `SHILOH_AGENT_CODING_SOURCE` 的自管安装仍可运行。整包更新由宿主发布流程执行。
 

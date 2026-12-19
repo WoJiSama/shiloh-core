@@ -145,6 +145,10 @@ export function createSqliteWorkingMemoryStore(db: DatabaseSync): WorkingMemoryS
         conditions.push('scope_kind = ?')
         params.push(filter.scopeKind)
       }
+      if (filter.after) {
+        conditions.push('(updated_at < ? OR (updated_at = ? AND scope_key > ?))')
+        params.push(filter.after.updatedAt, filter.after.updatedAt, filter.after.scopeKey)
+      }
       const requestedLimit = filter.limit ?? 50
       const limit = Number.isNaN(requestedLimit) ? 50 : Math.max(1, Math.min(200, Math.trunc(requestedLimit)))
       const rows = db.prepare(`
@@ -153,7 +157,7 @@ export function createSqliteWorkingMemoryStore(db: DatabaseSync): WorkingMemoryS
                metadata_json AS "metadataJson", version, created_at AS "createdAt", updated_at AS "updatedAt"
         FROM working_sessions
         WHERE ${conditions.join(' AND ')}
-        ORDER BY updated_at DESC LIMIT ?
+        ORDER BY updated_at DESC, scope_key LIMIT ?
       `).all(...params, limit) as WorkingSessionRow[]
       return rows.map(row => ({ ...row, scope: parseUnifiedScopeKey(row.scopeKey) }))
     },
@@ -258,14 +262,15 @@ export function createSqliteWorkingMemoryStore(db: DatabaseSync): WorkingMemoryS
             input.activeSummary, input.summaryThroughSeq, input.metadataJson ?? '{}', input.now, input.now,
           )
         } else {
+          // Background maintenance must not move a chat in the activity list or reset its idle timer.
           const result = db.prepare(`
             UPDATE working_sessions
             SET active_summary = ?, summary_through_seq = ?, metadata_json = COALESCE(?, metadata_json),
-                version = version + 1, updated_at = ?
+                version = version + 1
             WHERE scope_key = ? AND version = ?
           `).run(
             input.activeSummary, input.summaryThroughSeq, input.metadataJson ?? null,
-            input.now, scopeKey, input.expectedVersion,
+            scopeKey, input.expectedVersion,
           )
           if (!result.changes) return versionConflict
         }

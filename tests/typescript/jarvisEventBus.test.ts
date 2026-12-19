@@ -362,6 +362,23 @@ test('scheduler settles an explicit failure and honors its retry timestamp', asy
   assert.equal((await storage.commitments.get('retry'))?.status, 'failed')
 })
 
+test('recurring work that finishes across a cron boundary waits for the next future slot', async t => {
+  const storage = memoryStorage(t)
+  let time = night + minute - 1
+  await storage.commitments.create(commitment('minute-boundary', { kind: 'recurring_task', cronExpr: '*/1 * * * *' }))
+  const scheduler = createProactiveScheduler({
+    storage, leaseOwner: 'worker', now: () => time,
+    async dispatchCommitment() {
+      time += 2
+      return { status: 'completed' }
+    },
+  })
+
+  assert.equal((await scheduler.tick()).completedCount, 1)
+  assert.equal((await storage.commitments.get('minute-boundary'))?.scheduleAt, night + 2 * minute)
+  assert.equal((await scheduler.tick()).claimedCount, 0)
+})
+
 test('scheduler reaps an expired execution into unknown and alerts the Owner during quiet hours', async t => {
   const storage = memoryStorage(t)
   await storage.commitments.create(commitment('expired'))

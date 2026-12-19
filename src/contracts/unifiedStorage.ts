@@ -84,7 +84,13 @@ export interface WorkingMemoryStore {
     now?: number
   }): Promise<WorkingMessageRecord[]>
   getSession(scope: UnifiedScopeKey): Promise<WorkingSessionRecord | null>
-  listSessions?(filter: { readonly trustDomain: TrustDomain; readonly agentId: string; readonly scopeKind?: UnifiedScopeKind; readonly limit?: number }): Promise<WorkingSessionRecord[]>
+  listSessions?(filter: {
+    readonly trustDomain: TrustDomain
+    readonly agentId: string
+    readonly scopeKind?: UnifiedScopeKind
+    readonly limit?: number
+    readonly after?: { readonly updatedAt: number; readonly scopeKey: string }
+  }): Promise<WorkingSessionRecord[]>
   listWebSessions?(filter: {
     readonly agentId: string
     readonly limit: number
@@ -117,6 +123,32 @@ export interface WorkingMemoryStore {
 export interface QqMessageProcessingRecord {
   readonly state: 'processing' | 'no_reply' | 'sent' | 'failed' | 'unknown'
   readonly messageId?: string
+}
+
+/** Only message references survive completion. Replies remain subject to working-memory visibility. */
+export type OwnerTurnClaim =
+  | { readonly state: 'claimed' | 'conflict' | 'unavailable' | 'unknown' | 'processing' | 'retryable' }
+  | { readonly state: 'completed'; readonly replyText: string; readonly approvalIds: readonly string[] }
+
+export interface OwnerTurnRequestStore {
+  claim(input: {
+    readonly key: string
+    readonly digest: string
+    readonly scope: UnifiedScopeKey
+    readonly senderId: string
+    readonly clientTurnId?: string
+    readonly platformMessageId?: string
+    readonly allowRetry: boolean
+    readonly now: number
+  }): OwnerTurnClaim
+  finish(input: {
+    readonly key: string
+    readonly state: 'completed' | 'retryable' | 'unknown'
+    readonly userId?: string
+    readonly assistantId?: string
+    readonly approvalIds?: readonly string[]
+    readonly now: number
+  }): void
 }
 
 export interface QqMessageProcessingStore {
@@ -337,6 +369,14 @@ export interface CommitmentRecord {
   readonly updatedAt: number
 }
 
+export interface CommitmentExecutionSummary {
+  readonly completed: number
+  readonly failed: number
+  readonly unknown: number
+  readonly pendingApprovals: number
+  readonly failures: readonly Pick<CommitmentRecord, 'title' | 'status' | 'failureReason'>[]
+}
+
 export interface UnifiedCommitmentStore {
   create(input: CommitmentCreateInput): Promise<{ record: CommitmentRecord; created: boolean }>
   get(id: string): Promise<CommitmentRecord | null>
@@ -347,6 +387,8 @@ export interface UnifiedCommitmentStore {
     readonly statuses?: readonly UnifiedCommitmentStatus[]
     readonly limit?: number
   }): Promise<CommitmentRecord[]>
+  /** Inclusive outcome window. Pending approvals are counted regardless of age. */
+  summarizeExecutions?(agentId: string, since: number, through: number, sampleLimit: number): Promise<CommitmentExecutionSummary>
   /**
    * Atomically claims due `pending` commitments (never `awaiting_approval` or `unknown`).
    * Increments `attempts` and sets `leaseOwner` / `leaseUntil`.
@@ -413,6 +455,7 @@ export interface UnifiedStorageHealth {
 export interface UnifiedStoragePort {
   readonly dialect: SqlDialect
   readonly working: WorkingMemoryStore
+  readonly ownerRequests?: OwnerTurnRequestStore
   readonly qq?: QqMessageProcessingStore
   readonly longTerm: LongTermMemoryStore
   readonly commitments: UnifiedCommitmentStore

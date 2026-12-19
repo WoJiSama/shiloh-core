@@ -87,11 +87,18 @@ export interface DeviceUpdateStore {
   list(options?: { readonly ownerUserId?: string; readonly deviceId?: string; readonly limit?: number }): readonly DeviceUpdateRecord[]
 }
 
+export interface TaskExecutionSummary {
+  readonly completed: number
+  readonly failed: number
+  readonly failures: readonly Pick<CrossDeviceTaskRecord, 'title' | 'targetDeviceId' | 'resultSummary'>[]
+}
+
 export interface CrossDeviceTaskStore {
   create(record: CrossDeviceTaskRecord): void
   updateStatus(taskId: string, status: CrossDeviceTaskStatus, resultSummary: string | undefined, at: number): boolean
   get(taskId: string): CrossDeviceTaskRecord | null
   list(options?: { readonly ownerUserId?: string; readonly deviceId?: string; readonly limit?: number }): readonly CrossDeviceTaskRecord[]
+  summarizeExecutions?(ownerUserId: string, since: number, through: number, sampleLimit: number): TaskExecutionSummary
 }
 
 export interface DeviceOtaTriggerRequest {
@@ -139,4 +146,5 @@ export interface CrossDeviceOrchestratorPort {
     input: Omit<Extract<DeviceGatewayFrame, { readonly type: 'client_prompt' }>, 'type'>,
   ): Promise<{ readonly reply: string; readonly taskId?: string }>
   listTasks(options?: { readonly ownerUserId?: string; readonly deviceId?: string; readonly limit?: number }): readonly CrossDeviceTaskRecord[]
+  summarizeTaskExecutions?(ownerUserId: string, since: number, through: number, sampleLimit: number): TaskExecutionSummary | undefined
 }

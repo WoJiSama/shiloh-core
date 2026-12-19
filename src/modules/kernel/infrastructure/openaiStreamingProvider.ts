@@ -11,6 +11,20 @@ const imageRejection = /Cannot fetch content from the provided URL|图片.*(?:�
 
 type UserPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
 
+function rejectsReasoningEffort(detail: string): boolean {
+  const rejected = (text: string) => /reasoning_effort/iu.test(text) &&
+    /unsupported|not (?:supported|permitted|allowed)|does not support|unrecognized|unexpected|unknown (?:field|argument|parameter)|\binvalid\b|invalid_(?:value|parameter)|extra_forbidden|must be one of|不支持|无效|不允许/iu.test(text)
+  try {
+    // Inspect the error itself, excluding any echoed request body or other validation failures.
+    const body = JSON.parse(detail)
+    const errors = body?.error ?? body?.detail ?? body
+    return (Array.isArray(errors) ? errors : [errors]).some(error => typeof error === 'string' ? rejected(error)
+      : rejected([error?.param, error?.loc, error?.code, error?.type, error?.message, error?.msg].join(' ')))
+  } catch {
+    return rejected(detail)
+  }
+}
+
 function decodeFileExcerpt(base64: string): string | undefined {
   try {
     // Four Base64 characters carry up to three bytes per UTF-16 code unit.
@@ -136,7 +150,12 @@ async function* readCompletion(
 ): AsyncGenerator<ModelStreamChunk> {
   const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
   if (contentType === 'text/event-stream' && response.body) {
-    yield* readSseChunks(response.body, signal, assertCurrent)
+    let finished = false
+    for await (const chunk of readSseChunks(response.body, signal, assertCurrent)) {
+      if (chunk.type === 'done') finished = true
+      yield chunk
+    }
+    if (!finished) throw new Error('Model stream ended before a completion marker')
   } else {
     yield* decodeOpenAiModelChunks(await response.json())
   }
@@ -176,6 +195,7 @@ export function createOpenAiStreamingProvider(options: {
         stream: request.stream,
         ...(request.stream ? { stream_options: { include_usage: true } } : {}),
       }
+      let reasoningEffort = request.disableThinking ? undefined : request.reasoningEffort?.trim()
       let modelControls = {
         ...(request.disableThinking === true ? { thinking: { type: 'disabled' } } : {}),
         ...(request.responseFormat === 'json_object' ? { response_format: { type: 'json_object' } } : {}),
@@ -193,16 +213,22 @@ export function createOpenAiStreamingProvider(options: {
       let response: Response | undefined
       try {
         for (;;) {
-          response = await post(JSON.stringify({ ...payload, ...modelControls }))
+          response = await post(JSON.stringify({ ...payload, ...modelControls,
+            ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}) }))
           assertCurrent()
           if (response.ok) break
 
-          const retryControls = !usedImageFallback && Object.keys(modelControls).length > 0 &&
-            (response.status === 400 || response.status === 422)
+          const rejected = !usedImageFallback && (response.status === 400 || response.status === 422)
+          const retryControls = rejected && Object.keys(modelControls).length > 0
+          const checkEffort = rejected && !!reasoningEffort
           const mayRetryImages = !usedImageFallback && hasImages && (response.status === 400 ||
             callOptions?.onAttachmentsUnavailable && (response.status === 415 || response.status === 422))
-          const detail = retryControls && !mayRetryImages ? '' : await readErrorDetail(response.body)
+          const detail = retryControls && !mayRetryImages && !checkEffort ? '' : await readErrorDetail(response.body)
           assertCurrent()
+          if (checkEffort && rejectsReasoningEffort(detail)) {
+            reasoningEffort = undefined
+            continue
+          }
           if (mayRetryImages && imageRejection.test(detail)) {
             usedImageFallback = true
             await callOptions?.onAttachmentsUnavailable?.('images')
@@ -214,13 +240,13 @@ export function createOpenAiStreamingProvider(options: {
             continue
           }
           if (retryControls) {
-            if (!mayRetryImages) void response.body?.cancel().catch(() => {})
+            if (!mayRetryImages && !checkEffort) void response.body?.cancel().catch(() => {})
             modelControls = {}
             continue
           }
           const status = `${response.status} ${response.statusText}`.trim()
           throw Object.assign(new Error(`OpenAI request failed (HTTP ${status})${detail ? `: ${detail}` : ''}`),
-            { httpStatus: response.status })
+            { httpStatus: response.status, ...(response.status === 429 ? { retryAfter: response.headers.get('retry-after') } : {}) })
         }
 
         for await (const chunk of readCompletion(response, signal, assertCurrent)) {

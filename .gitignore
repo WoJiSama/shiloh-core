@@ -18,6 +18,7 @@ reports/
 torrent-tool-*/
 plugins/
 data/
+.shiloh-model-key
 .zcode/
 .mimosa/
 

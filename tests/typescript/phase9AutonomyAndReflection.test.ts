@@ -15,7 +15,7 @@ import { createJarvisEventBus } from '../../src/modules/events/infrastructure/ja
 import { parseGoalTrackingPayload, serializeGoalTrackingPayload } from '../../src/modules/kernel/domain/goalTrackerPolicy.js'
 import { createButlerGoalTracker } from '../../src/modules/kernel/infrastructure/butlerGoalTracker.js'
 import { createJarvisBuiltinTools } from '../../src/modules/kernel/infrastructure/jarvisBuiltinTools.js'
-import { analyzeMemoryHealth } from '../../src/modules/memory/domain/memoryHealthAnalyzer.js'
+import { analyzeMemoryHealth, areDuplicateMemories } from '../../src/modules/memory/domain/memoryHealthAnalyzer.js'
 import { createButlerReflectionService } from '../../src/modules/memory/infrastructure/butlerReflectionService.js'
 import { serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
 import {
@@ -258,6 +258,38 @@ async function commitmentOutcome(storage: UnifiedStoragePort, status: 'completed
   else if (status === 'failed') await storage.commitments.fail(outcome)
   else await storage.commitments.markUnknown(outcome)
 }
+
+test('reflection does not merge facts across subjects or compare vectors from different models', async t => {
+  const storage = openStorage(t)
+  const shared = { scope: publicScope, embedding: [1, 0], embeddingModel: 'first' }
+  const alice = await writeMemory(storage, 'alice', 'Prefers tea.', { ...shared, subjectId: 'alice' })
+  const bob = await writeMemory(storage, 'bob', 'Prefers tea.', { ...shared, subjectId: 'bob' })
+  const other = await writeMemory(storage, 'alice-other', 'Usually reads fiction.', {
+    ...shared, subjectId: 'alice', embeddingModel: 'second',
+  })
+  assert.equal(areDuplicateMemories(alice, bob), false)
+  assert.equal(areDuplicateMemories(alice, other), false)
+  assert.equal(analyzeMemoryHealth([alice, bob, other], sundayEvening).metrics.duplicateCandidatePairs, 0)
+})
+
+test('weekly execution figures include every recent outcome and older pending approvals beyond 200 rows', async t => {
+  const storage = openStorage(t)
+  await commitmentOutcome(storage, 'awaiting_approval', sundayEvening - 8 * day)
+  await commitmentOutcome(storage, 'completed', sundayEvening - 7 * day - 1)
+  await commitmentOutcome(storage, 'unknown', sundayEvening - 7 * day)
+  for (let i = 0; i < 211; i++) await commitmentOutcome(storage, 'completed', sundayEvening - day)
+  await commitmentOutcome(storage, 'failed', sundayEvening - hour)
+  await commitmentOutcome(storage, 'failed', sundayEvening + 1)
+  const reflection = createButlerReflectionService({
+    filePath: join(await tempDir(t), 'butler-reflections.json'), storage, agentId: ownerScope.agentId, ownerUserId: 'owner',
+    getSettings: () => DEFAULT_WEEKLY_REFLECTION_SETTINGS, getQuietHours: () => quietHours, now: () => sundayEvening,
+  })
+  const report = await reflection.runReflection('manual')
+  assert.equal(report.executionHealth.failedCommitments, 1)
+  assert.equal(report.executionHealth.completedCommitments, 211)
+  assert.equal(report.executionHealth.pendingApprovals, 1)
+  assert.equal(report.executionHealth.unknownCommitments, 1)
+})
 
 test('Weekly reflection runs once per Owner ISO week across restarts and retains the latest twelve reports', async t => {
   const filePath = join(await tempDir(t), 'butler-reflections.json')

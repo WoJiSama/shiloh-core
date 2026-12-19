@@ -381,6 +381,13 @@ test('standalone QQ runtime keeps all three ambient skip paths silent and leaves
     assert.deepEqual(replies, [])
   }
   assert.deepEqual(requests.map(({ stream }) => stream), [false, false, true, false, true])
+  const preChecks = requests.filter(request => !request.stream).map(request =>
+    JSON.parse(request.messages.at(-1)!.content) as { text: string; recentMessages: { text: string }[] })
+  assert.deepEqual(preChecks.map(({ text, recentMessages }) => [text, recentMessages.map(entry => entry.text)]), [
+    [preCheckDecline, []],
+    [toolDecline, [preCheckDecline]],
+    [markerDecline, [preCheckDecline, toolDecline]],
+  ])
   assert.deepEqual((await runtime.storage.working.listRecentMessages(groupScope)).map(({ role }) => role), ['user', 'user', 'user'])
 
   assert.equal((await receive(helpRequest)).replied, true)

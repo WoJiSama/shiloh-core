@@ -498,6 +498,50 @@ test('QQ reminder requests execute once across live routers, replays, and SQLite
   assert.equal((await restarted.storage.commitments.list({ agentId })).length, 2)
 })
 
+test('a failed QQ turn discards partial text, keeps the failure receipt and starts no cooldown', async t => {
+  let calls = 0
+  const f = fixture(t, { settings: naturalSettings, async *streamCompletion() {
+    if (++calls === 1) {
+      yield { type: 'text_delta', delta: '现在开始查询，' }
+      throw new Error('upstream connection lost')
+    }
+    yield { type: 'text_delta', delta: '查询完成。' }
+  } })
+  const input = { ...group, platformMessageId: 'interrupted' }
+  const failed = await f.receive('请问今天的安排是什么？', input)
+  assert.deepEqual(failed.replies, [])
+  assert.equal(failed.outcome.replied, false)
+  assert.equal(failed.outcome.reason, 'kernel_turn_failed')
+  assert.equal(failed.outcome.delivery, undefined)
+  assert.deepEqual((await f.receive('请问今天的安排是什么？', input)).outcome.previousProcessing, { state: 'failed' })
+  assert.equal(calls, 1)
+  const next = await f.receive('请问明天的安排是什么？', { ...group, platformMessageId: 'next' })
+  assert.deepEqual(next.replies, ['查询完成。'])
+  assert.deepEqual((await f.storage.working.listRecentMessages(groupScope)).map(message => message.text),
+    ['请问今天的安排是什么？', '请问明天的安排是什么？', '查询完成。'])
+})
+
+test('QQ still delivers a pending approval when its model explanation is interrupted', async t => {
+  const tool: KernelToolDefinition = {
+    name: 'confirm_fixture', description: 'Test a confirmation.', parameters: { type: 'object' },
+    riskTier: 'L2_CONFIRM_REQUIRED', execute: async () => assert.fail('must await approval'),
+  }
+  const f = fixture(t, {
+    toolResolver: () => [tool],
+    async *streamCompletion(request) {
+      if (request.tools?.length) yield { type: 'tool_call_delta', index: 0, id: 'call', name: tool.name, argumentsDelta: '{}' }
+      else {
+        yield { type: 'text_delta', delta: '操作已经' }
+        throw new Error('upstream connection lost')
+      }
+    },
+  })
+  const { replies } = await f.receive('执行测试操作')
+  const [pending] = await f.storage.commitments.list({ agentId, statuses: ['awaiting_approval'] })
+  assert.ok(pending)
+  assert.deepEqual(replies, [`[待确认操作 ${pending.id}] ${tool.name}\n回复「批准 ${pending.id}」或「拒绝 ${pending.id}」`])
+})
+
 test('QQ delivery receipts govern history, later prompts, cooldown and replay', async t => {
   let round = 0
   const f = fixture(t, { settings: naturalSettings, async *streamCompletion() {

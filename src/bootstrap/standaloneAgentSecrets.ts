@@ -14,14 +14,15 @@ export function standaloneAgentSecrets(config: ReturnType<typeof readStandaloneA
   const proxySecrets = torrentProxy ? [torrentProxy.href, torrentProxy.username, torrentProxy.password].flatMap(value => {
     try { return [value, decodeURIComponent(value)] } catch { return [value] }
   }) : []
-  return [config.characterWorker?.token, config.characterConsistency?.apiKey, config.execution.chatAiConfig?.chatApiKey, config.execution.taskAiConfig?.development?.apiKey, config.vision?.apiKey,
+  return [config.characterWorker?.token, config.characterConsistency?.apiKey,
+    ...Object.values(config.modelPools).flatMap(pool => pool.entries.map(({ backend }) => backend.apiKey)),
     config.tools.localEmoji.analysis?.apiKey, config.tools.localEmoji.embedding?.apiKey, config.tools.localEmoji.tools?.apiKey,
     config.tools.search?.apiKey, config.tools.deltaForce?.apiKey, config.tools.github?.token,
-    config.tools.modrinth?.translation.apiKey, config.personMemoryExtraction?.apiKey, config.midtermSummary?.apiKey, config.groupMemoryExtraction?.apiKey,
+    config.tools.modrinth?.translation.apiKey,
     ...[config.tools.images?.generation, config.tools.images?.edit].flatMap(value => agentImageBackends(value).map(backend => backend.apiKey)),
     config.tools.rendering?.mindMap?.apiKey,
     config.semanticMemory.embedding?.apiKey, config.semanticMemory.rerank?.apiKey, config.tools.voice?.accessToken, config.tools.voice?.authorization,
-    ...musicSecrets, config.tools.videoAnalysis?.apiKey, config.textTriggerModel?.apiKey,
+    ...musicSecrets, config.tools.videoAnalysis?.apiKey,
     config.console.tokenEnv ? env[config.console.tokenEnv] : undefined,
     ...config.console.qqLogin.map(login => env[login.tokenEnv]),
     ...standaloneMediaRelaySecrets(config.mediaRelay),

@@ -27,9 +27,10 @@ function matchesDuplicate(
   aText: ReturnType<typeof textFeatures>,
   bText: ReturnType<typeof textFeatures>,
 ): boolean {
-  return a.scopeKey === b.scopeKey && a.kind === b.kind && (
+  return a.scopeKey === b.scopeKey && a.kind === b.kind && a.subjectId === b.subjectId && (
     (aText.normalized !== '' && aText.normalized === bText.normalized) || jaccard(aText.pairs, bText.pairs) >= 0.72 ||
-    (a.embedding !== null && b.embedding !== null && cosineSimilarity(a.embedding, b.embedding) >= 0.92)
+    (a.embeddingModel === b.embeddingModel && a.embedding !== null && b.embedding !== null &&
+      cosineSimilarity(a.embedding, b.embedding) >= 0.92)
   )
 }
 
@@ -70,7 +71,7 @@ export function analyzeMemoryHealth(entries: readonly LongTermMemoryEntry[], now
   const stale = active.filter(entry => isStaleLowConfidenceMemory(entry, now))
   const groups = new Map<string, LongTermMemoryEntry[]>()
   for (const entry of active) {
-    const key = JSON.stringify([entry.scopeKey, entry.kind])
+    const key = JSON.stringify([entry.scopeKey, entry.kind, entry.subjectId])
     const group = groups.get(key)
     if (group) group.push(entry)
     else groups.set(key, [entry])

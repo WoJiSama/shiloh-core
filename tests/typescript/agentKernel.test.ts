@@ -387,6 +387,33 @@ test('runs L0 and L1 tools in a native round and streams the answer using their 
   ])
 })
 
+test('pins the selected provider through tool execution and synthesis, then reselects for the next turn', async context => {
+  let selections = 0
+  const requests: number[] = []
+  const { kernel } = setupKernel(context, {
+    async *streamCompletion() { assert.fail('Expected a turn-scoped provider') },
+    forTurn() {
+      const channel = ++selections
+      return {
+        async *streamCompletion(request) {
+          requests.push(channel)
+          if (request.tools) yield { type: 'tool_call_delta', index: 0, id: 'lookup', name: 'lookup' }
+          else yield { type: 'text_delta', delta: 'Done' }
+        },
+      }
+    },
+  }, {
+    maxToolRounds: 1,
+    toolResolver: () => [{
+      name: 'lookup', description: 'Lookup', parameters: {}, riskTier: 'L0_READ', readOnly: true,
+      async execute() { return { status: 'succeeded', content: 'Found.' } },
+    }],
+  })
+  assert.equal((await kernel.runTurn(turn())).status, 'completed')
+  assert.equal((await kernel.runTurn(turn({ turnId: 'turn-2' }))).status, 'completed')
+  assert.deepEqual(requests, [1, 1, 2, 2])
+})
+
 test('records an ambient message once and skips the main model when participation declines', async context => {
   let preChecks = 0
   let requests = 0
@@ -395,7 +422,8 @@ test('records an ambient message once and skips the main model when participatio
   }, {
     async participationPreCheck(input) {
       preChecks++
-      assert.deepEqual(input.recentMessages, [{ senderName: 'Lin', role: 'user', text: '晚上好' }])
+      assert.equal(input.text, '晚上好')
+      assert.deepEqual(input.recentMessages, [])
       return { shouldRespond: false, reason: 'Conversation is between group members' }
     },
   })
@@ -600,6 +628,149 @@ test('feeds denied, unknown, invalid and throwing tool outcomes back to the mode
   assert.deepEqual(events.flatMap(event => event.type === 'tool_call_result' ? [event.status] : []), ['failed', 'failed', 'failed', 'failed'])
 })
 
+test('an SSE ending before a finish marker cannot publish partial speech, text, or tool writes', async context => {
+  const events: KernelStreamEvent[] = []
+  let actions = 0
+  const provider = createOpenAiStreamingProvider({ endpointUrl, async fetch() {
+    const delta = { content: 'Unfinished', reasoning_content: 'Thinking', tool_calls: [
+      { id: 'a', function: { name: 'write', arguments: '{}' } },
+    ] }
+    return new Response('data: ' + JSON.stringify({ choices: [{ delta }] }) + '\n\n',
+      { headers: { 'Content-Type': 'text/event-stream' } })
+  } })
+  const { kernel, storage } = setupKernel(context, provider, {
+    allowsOutputText: () => true,
+    toolResolver: () => [{ name: 'write', description: 'Write', parameters: {}, riskTier: 'L1_SAFE_WRITE', readOnly: false,
+      async execute() { actions++; return { status: 'succeeded', content: 'ok' } } }],
+  })
+  const result = await kernel.runTurn(turn(), event => events.push(event))
+  assert.equal(result.status, 'failed')
+  assert.equal(result.replyText, '')
+  assert.match(result.errorMessage ?? '', /completion marker/u)
+  assert.ok(!events.some(event => event.type === 'text_delta' || event.type === 'reasoning_delta'))
+  assert.equal(actions, 0)
+  assert.deepEqual((await storage.working.listRecentMessages(ownerScope)).map(message => message.role), ['user'])
+})
+
+test('empty completions fail even when a previous tool round emitted progress', async context => {
+  for (const withProgress of [false, true]) {
+    const events: KernelStreamEvent[] = []
+    const { kernel, storage } = setupKernel(context, {
+      async *streamCompletion(request) {
+        if (withProgress && !request.messages.some(message => message.role === 'tool')) {
+          yield { type: 'text_delta', delta: 'Checking.' }
+          yield { type: 'tool_call_delta', index: 0, id: 'lookup', name: 'lookup' }
+          return
+        }
+        yield { type: 'reasoning_delta', delta: 'No answer' }
+        yield { type: 'text_delta', delta: '  ' }
+        yield { type: 'done', finishReason: 'stop' }
+      },
+    }, {
+      persistToolBreadcrumbs: true,
+      toolResolver: () => [{
+        name: 'lookup', description: 'Read data', parameters: {}, riskTier: 'L0_READ', readOnly: true,
+        async execute() { return { status: 'succeeded', content: 'Found.' } },
+      }],
+    })
+    const result = await kernel.runTurn(turn(), event => events.push(event))
+    assert.equal(result.status, 'failed')
+    assert.equal(result.toolCallsExecuted, Number(withProgress))
+    assert.equal(events.find(event => event.type === 'error')?.code, 'turn_failed')
+    assert.deepEqual((await storage.working.listRecentMessages(ownerScope)).map(message => message.role),
+      withProgress ? ['user', 'tool'] : ['user'])
+  }
+})
+
+test('an explicitly interrupted model round cannot dispatch its partial tool batch', async context => {
+  for (const finishReason of ['length', 'content_filter']) {
+    let writes = 0
+    const { kernel, storage } = setupKernel(context, {
+      async *streamCompletion() {
+        yield { type: 'text_delta', delta: 'Working' }
+        yield { type: 'tool_call_delta', index: 0, id: 'write', name: 'write', argumentsDelta: '{}' }
+        yield { type: 'tool_call_delta', index: 1, id: 'approve', name: 'approve' }
+        yield { type: 'done', finishReason }
+        yield { type: 'usage', usage: { outputTokens: 42 } }
+      },
+    }, {
+      toolResolver: () => (['write', 'approve'] as const).map(name => ({
+        name, description: name, parameters: {}, riskTier: name === 'write' ? 'L1_SAFE_WRITE' : 'L2_CONFIRM_REQUIRED',
+        async execute() { writes++; return { status: 'succeeded', content: 'Done' } },
+      })),
+    })
+    const result = await kernel.runTurn(turn())
+    assert.equal(result.status, 'failed')
+    assert.match(result.errorMessage ?? '', new RegExp(finishReason))
+    assert.equal(result.usage?.outputTokens, 42)
+    assert.equal(writes, 0)
+    assert.deepEqual(result.pendingApprovals, [])
+    assert.deepEqual((await storage.working.listRecentMessages(ownerScope)).map(message => message.role), ['user'])
+  }
+})
+
+test('an uncertain write is never repeated with the same arguments during a turn', async context => {
+  let round = 0
+  const writes: unknown[] = []
+  const events: KernelStreamEvent[] = []
+  const { kernel } = setupKernel(context, {
+    async *streamCompletion(request) {
+      if (++round === 1) {
+        yield { type: 'tool_call_delta', index: 0, id: 'first', name: 'write', argumentsDelta: '{"target":1,"x":2}' }
+        yield { type: 'tool_call_delta', index: 1, id: 'second', name: 'write', argumentsDelta: '{"target":2,"x":2}' }
+      } else if (round === 2) {
+        yield { type: 'tool_call_delta', index: 0, id: 'repeat', name: 'write', argumentsDelta: '{ "x": 2, "target": 1 }' }
+      } else {
+        assert.match(request.messages.at(-1)?.content ?? '', /unknown/u)
+        yield { type: 'text_delta', delta: 'The first outcome is unknown.' }
+      }
+    },
+  }, {
+    toolResolver: () => [{
+      name: 'write', description: 'Write data', parameters: {}, riskTier: 'L1_SAFE_WRITE',
+      async execute(args) {
+        writes.push(args.target)
+        if (args.target === 1) throw new TypeError('Connection lost after dispatch')
+        return { status: 'succeeded', content: 'Done' }
+      },
+    }],
+  })
+  const result = await kernel.runTurn(turn(), event => events.push(event))
+  assert.deepEqual(writes, [1, 2])
+  assert.equal(result.status, 'completed')
+  assert.equal(result.toolCallsExecuted, 2)
+  assert.deepEqual(events.flatMap(event => event.type === 'tool_call_result' ? [event.status] : []), ['unknown', 'succeeded', 'unknown'])
+})
+
+test('invalid L2 arguments return to the model for correction before requesting approval', async context => {
+  let approvals = 0
+  const events: KernelStreamEvent[] = []
+  const { kernel } = setupKernel(context, {
+    async *streamCompletion(request) {
+      if (!request.messages.some(message => message.role === 'tool')) {
+        yield { type: 'tool_call_delta', index: 0, id: 'broken', name: 'confirm', argumentsDelta: '{"value":' }
+        yield { type: 'tool_call_delta', index: 1, id: 'array', name: 'confirm', argumentsDelta: '[]' }
+        return
+      }
+      assert.ok(request.tools?.length)
+      assert.match(request.messages.at(-1)?.content ?? '', /Invalid arguments/u)
+      yield { type: 'text_delta', delta: 'Please clarify.' }
+    },
+  }, {
+    onApprovalCreated() { approvals++ },
+    toolResolver: () => [{
+      name: 'confirm', description: 'Confirmed action', parameters: {}, riskTier: 'L2_CONFIRM_REQUIRED',
+      async execute() { assert.fail('Should never dispatch invalid arguments') },
+    }],
+  })
+  const result = await kernel.runTurn(turn(), event => events.push(event))
+  assert.equal(approvals, 0)
+  assert.equal(result.status, 'completed')
+  assert.equal(result.toolCallsExecuted, 0)
+  assert.deepEqual(result.pendingApprovals, [])
+  assert.deepEqual(events.flatMap(event => event.type === 'tool_call_result' ? [event.status] : []), ['failed', 'failed'])
+})
+
 test('checks turn authority again after yielding tool_call_start', async context => {
   let current = true
   let executed = false
@@ -713,4 +884,43 @@ test('retains unknown state after a confirmed tool throws', async context => {
   assert.equal((await storage.commitments.get(commitmentId))?.status, 'unknown')
   assert.deepEqual(await kernel.approvePendingAction(commitmentId, { approvedBy: 'owner-1' }), { status: 'not_awaiting_approval' })
   assert.equal(executed, 1)
+})
+
+test('approved long-running tools retain a lease through their deadline and cannot settle after lease loss', async context => {
+  for (const elapsed of [90_000, 180_000]) {
+    let clock = timestamp
+    let dispatches = 0
+    let reaped = 0
+    let modelCalls = 0
+    const { kernel, storage } = setupKernel(context, {
+      async *streamCompletion() {
+        if (++modelCalls === 1) yield { type: 'tool_call_delta', index: 0, id: 'long', name: 'confirm' }
+        else yield { type: 'text_delta', delta: 'Done' }
+      },
+    }, {
+      now: () => clock,
+      maxToolRounds: 1,
+      toolResolver: () => [{
+        name: 'confirm', description: 'Confirmed action', parameters: {}, riskTier: 'L2_CONFIRM_REQUIRED', timeoutMs: 120_000,
+        async execute(_args, toolContext) {
+          dispatches++
+          clock += elapsed
+          reaped = (await storage.commitments.reapExpiredLeases(clock)).markedUnknown
+          if (elapsed < 120_000) await toolContext.ensureCurrent()
+          return { status: 'succeeded', content: 'Done' }
+        },
+      }],
+    })
+    const { pendingApprovals } = await kernel.runTurn(turn())
+    const { commitmentId } = pendingApprovals[0]!
+    const receipt = await kernel.approvePendingAction(commitmentId, { approvedBy: 'owner-1', now: clock, resumeTurn: true })
+    const record = await storage.commitments.get(commitmentId)
+    const expired = elapsed > 120_000
+    assert.equal(reaped, Number(expired))
+    assert.equal(receipt.status, expired ? 'unknown' : 'executed')
+    assert.equal(record?.status, expired ? 'unknown' : 'completed')
+    assert.equal(record?.updatedAt, clock)
+    assert.equal(modelCalls, expired ? 1 : 2)
+    assert.equal(dispatches, 1)
+  }
 })
