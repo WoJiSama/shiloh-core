@@ -41,7 +41,7 @@ export const modelGuidance: Readonly<Record<string, ModelSelectionGuidance | und
     criteria: '优先选能快速读懂群聊指向、稳定输出简短 JSON 判断的型号。'
   },
   'tools.search': {
-    purpose: '收到搜索请求时，用查询词检索公开资料。连通性测试只验证模型响应，实际联网能力由服务商提供。',
+    purpose: '使用查询词检索公开资料。测试会用已保存的联网参数查询 Node.js 官网，可能产生服务费用。',
     tier: '支持联网搜索的模型',
     criteria: '使用兼容聊天接口的搜索模型，优先选择能给出可核对来源的服务。'
   },

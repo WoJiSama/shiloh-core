@@ -1,6 +1,7 @@
 import { AgentConsoleError } from '../contracts/agentConsole.js'
 import type { AgentConsoleContext } from '../contracts/agentConsole.js'
 import { createProviderProbe } from '../modules/models/application/aiProviderProbe.js'
+import { createAgentSearchTool, observedSearchFailure } from '../modules/tools/infrastructure/agentWebTools.js'
 import type { ConsoleModelView } from './standaloneAgentConsolePersistence.js'
 
 const TIMEOUT_MS = 15_000
@@ -41,6 +42,20 @@ export function createStandaloneAgentConsoleProviderProbe(env: NodeJS.ProcessEnv
     })
     pending = true
     try {
+      if (slot === 'tools.search') {
+        const started = Date.now()
+        const search = createAgentSearchTool({ name, baseUrl: model.baseUrl, apiKey: key, webSearch: model.webSearch ?? 'auto' })
+        const result = await search.execute({ query: '请检索 Node.js 官方网站，仅返回官网链接。' }, {
+          signal, isCurrent: () => !signal.aborted, async ensureCurrent() { ensure() },
+        })
+        ensure()
+        const failure = observedSearchFailure(result)
+        const ok = result.status === 'succeeded'
+        const detail = ok ? '搜索服务已返回结果' : deadline.aborted ? '搜索请求超时' :
+          failure?.code === 'search_balance_insufficient' ? '搜索渠道余额不足或资源包不可用，请充值或更换可用渠道' :
+            failure?.httpStatus && failure.httpStatus >= 400 ? 'HTTP ' + failure.httpStatus : '搜索服务未返回有效结果'
+        return { results: [{ name, ok, ms: Date.now() - started, detail }] }
+      }
       const kind = slot === 'semanticMemory.embedding' ? 'embedding' : slot === 'semanticMemory.rerank' ? 'rerank' : 'chat'
       const outcome = await probeProvider({ apiUrl: model.baseUrl, model: name, name, apiKey: key }, kind, { timeoutMs: TIMEOUT_MS })
       ensure()

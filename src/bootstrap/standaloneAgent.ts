@@ -49,7 +49,7 @@ import { createModelExecutor } from '../modules/models/application/modelExecutio
 import { resolveChatCompletionUrl } from '../modules/models/domain/chatCompletionUrl.js'
 import { parseChatResponse } from '../modules/models/domain/chatResponse.js'
 import { createTokenLedger } from '../modules/models/infrastructure/tokenLedger.js'
-import { createAgentWebTools } from '../modules/tools/infrastructure/agentWebTools.js'
+import { createAgentSearchTool, createAgentWebTools } from '../modules/tools/infrastructure/agentWebTools.js'
 import { createAgentFeatureSwitches } from '../modules/tools/domain/agentFeatureSwitches.js'
 import { createAgentRepositoryTools } from '../modules/tools/infrastructure/agentRepositoryTools.js'
 import { createAgentModrinthTools } from '../modules/tools/infrastructure/agentModrinthTools.js'
@@ -1139,7 +1139,7 @@ return 1`
     function currentSearchTool() {
       const search = config.tools.search
       if (activeSearch !== search) {
-        searchTool = search ? createAgentWebTools({ search, secrets: hostSecrets, diagnostics }).builtIn?.[0] : undefined
+        searchTool = search ? createAgentSearchTool(search, { secrets: hostSecrets, diagnostics }) : undefined
         activeSearch = search
       }
       return searchTool

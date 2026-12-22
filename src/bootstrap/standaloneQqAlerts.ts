@@ -539,6 +539,7 @@ const failureReasons = new Map(Object.entries({
   search_request_failed: '与搜索服务通信或处理结果时发生异常。',
   search_redirected: '搜索服务返回了不受信任的重定向。',
   search_http_error: '搜索服务返回了 HTTP 错误。',
+  search_balance_insufficient: '搜索渠道余额不足或资源包不可用，请检查服务商账户。',
   search_body_empty: '搜索服务的 HTTP 响应体为空。',
   search_body_too_large: '搜索服务的 HTTP 响应体超过大小上限。',
   search_response_invalid: '搜索服务的响应无法解析为 JSON 对象。',

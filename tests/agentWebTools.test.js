@@ -6,6 +6,7 @@ import test from 'node:test'
 import { createAgentWebTools, observedPublicWebRead } from '../dist/backend/modules/tools/infrastructure/agentWebTools.js'
 import { createAgentTools } from '../dist/backend/modules/tools/infrastructure/agentTools.js'
 import { createAgentDiagnostics } from '../dist/backend/modules/runtime/infrastructure/agentDiagnostics.js'
+import { createStandaloneAgentConsoleProviderProbe } from '../dist/backend/bootstrap/standaloneAgentConsoleProviderProbe.js'
 
 const apiKey = 'search-private-key-123456'
 const search = { baseUrl: 'https://search.example.com/v1', name: 'search-fixture', apiKey }
@@ -174,6 +175,29 @@ test('search never exposes provider error bodies, thrown details or configured c
     assert.ok(!result.content.includes(apiKey))
     assert.ok(!result.content.includes(leaked))
   }
+})
+
+test('console search probe uses the saved web protocol and distinguishes balance from throttling without echoing the provider', async t => {
+  const requests = []
+  const baseUrl = await listen(t, async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    requests.push(JSON.parse(Buffer.concat(chunks).toString()))
+    const message = requests.length === 1 ? '余额不足或无可用资源包' : '请求过多'
+    res.writeHead(429).end(JSON.stringify({ error: { message: message + apiKey } }))
+  })
+  const signal = new AbortController().signal
+  const probe = createStandaloneAgentConsoleProviderProbe({}, signal)
+  const run = async () => (await probe({ baseUrl, keyStored: true, apiKeyConfigured: true, webSearch: 'on' },
+    'fixture', { signal }, () => {}, apiKey, 'tools.search')).results[0]
+  const balance = await run()
+  assert.equal(balance.ok, false)
+  assert.match(balance.detail, /余额不足/)
+  assert.ok(!JSON.stringify(balance).includes(apiKey))
+  assert.equal((await run()).detail, 'HTTP 429')
+  assert.equal(requests.length, 2)
+  assert.equal(requests[0].tools[0].web_search.enable, true)
+  assert.match(requests[0].messages[0].content, /Node.js/)
 })
 
 test('registered search records the first failure phase even when a subsequent search succeeds', async () => {
