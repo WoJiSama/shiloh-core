@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 
-import type { AgentKernel, KernelMessageAttachment } from '../../../contracts/agentKernel.js'
+import type { AgentKernel, KernelMessageAttachment, ParticipationPreCheck } from '../../../contracts/agentKernel.js'
 import type { DeliveryReceipt } from '../../../contracts/delivery.js'
 import type { JarvisEventBus } from '../../../contracts/eventBus.js'
 import { MAX_QQ_TURN_IMAGES } from '../../../contracts/qqKernelChannel.js'
@@ -27,6 +27,8 @@ export interface QqAgentKernelRouterOptions {
   readonly storage: UnifiedStoragePort
   readonly eventBus?: JarvisEventBus
   readonly getSettings: () => QqKernelSettings
+  readonly addressPreCheck?: ParticipationPreCheck
+  readonly onAddressCheck?: (input: QqIncomingTurnInput, reason: string) => void
   readonly resumeAfterApproval?: boolean
   readonly now?: () => number
   readonly onDelivery?: (input: QqIncomingTurnInput, receipt: DeliveryReceipt) => void
@@ -158,6 +160,41 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
     return [[receipt, detail].filter(Boolean).join('\n'), followUp].filter(Boolean).join('\n\n')
   }
 
+  function sharesGroupHistory(input: QqIncomingTurnInput, settings: QqKernelSettings): boolean {
+    return input.accountId !== undefined && input.binding !== undefined && input.conversationKind === 'group' &&
+      resolveGroupPolicy(settings, input.conversationId).shareHistoryAcrossAccounts === true
+  }
+
+  async function checkAddress(input: QqIncomingTurnInput, scope: UnifiedScopeKey, sharedGroup: boolean, candidateAlias: string) {
+    const current = () => {
+      const settings = getSettings()
+      return isCurrent(input) && sharesGroupHistory(input, settings) === sharedGroup &&
+        evaluate(input, settings).candidateAlias === candidateAlias
+    }
+    if (!current()) return 'group_alias_cancelled'
+    if (!options.addressPreCheck) return 'group_alias_unavailable'
+    const recentMessages = await storage.working.listRecentMessages(scope, { roles: ['user', 'assistant'], limit: 8, now: now() })
+    try { await ensureCurrent(input) } catch { return 'group_alias_cancelled' }
+    if (!current()) return 'group_alias_cancelled'
+    let result
+    try {
+      result = await options.addressPreCheck({
+        scope, senderId: input.senderId, senderName: input.senderName, text: input.text, candidateAlias,
+        recentMessages: recentMessages.map(({ senderName, role, text }) => ({ senderName, role, text })),
+      }, {
+        ...(input.signal ? { signal: input.signal } : {}),
+        isCurrent: current, ensureCurrent: () => ensureCurrent(input),
+      })
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return 'group_alias_cancelled'
+    }
+    try { await ensureCurrent(input) } catch { return 'group_alias_cancelled' }
+    if (!current()) return 'group_alias_cancelled'
+    if (result?.shouldRespond === true) return 'group_alias_addressed'
+    return !result || result.reason === 'precheck_failed_closed' || result.reason === 'precheck_model_unconfigured'
+      ? 'group_alias_unavailable' : 'group_alias_not_addressed'
+  }
+
   async function routeTurn(
     input: QqIncomingTurnInput,
     scope: UnifiedScopeKey,
@@ -165,7 +202,8 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
     legacyScope: boolean,
     sharedGroup: boolean,
   ): Promise<QqKernelRouteOutcome> {
-    const { reason, trustDomain, participate, directlyAddressed } = decision
+    const { reason, trustDomain, candidateAlias } = decision
+    let { participate, directlyAddressed } = decision
     if (reason === 'qq_kernel_disabled') return { handled: false, replied: false, reason }
     if (!participate && (scope.scopeKind !== 'group' || reason === 'group_disabled')) {
       return { handled: false, replied: false, reason, trustDomain }
@@ -225,6 +263,14 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
     }
 
     try {
+      // Check only after the message claim. A rejected name must not trigger another ambient check.
+      if (candidateAlias) {
+        outcome.reason = await checkAddress(input, scope, sharedGroup, candidateAlias)
+        try { options.onAddressCheck?.(input, outcome.reason) } catch { /* Diagnostics are best effort. */ }
+        if (outcome.reason === 'group_alias_cancelled') return await finish()
+        directlyAddressed = outcome.reason === 'group_alias_addressed'
+        participate = directlyAddressed
+      }
       const metadata = input.attachments?.map(attachmentMetadata) ?? []
       if (!participate) {
         const { inserted } = await storage.working.appendMessage({
@@ -295,8 +341,7 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
       if (decision.reason === 'qq_kernel_disabled') return { handled: false, replied: false, reason: decision.reason }
 
       const role = input.binding?.agentId ?? agentId
-      const sharedGroup = input.accountId !== undefined && input.binding !== undefined && input.conversationKind === 'group' &&
-        resolveGroupPolicy(settings, input.conversationId).shareHistoryAcrossAccounts === true
+      const sharedGroup = sharesGroupHistory(input, settings)
       const legacyScope = !sharedGroup && (input.accountId === undefined || storage.qq?.isLegacyOwner(input.accountId, role) === true)
       const scopeKind = decision.trustDomain === 'owner' ? 'owner' : input.conversationKind
       const scopeId = sharedGroup ? `qq:shared:${input.conversationId}` : !legacyScope ? `qq:account:${input.accountId}:${input.conversationId}` :

@@ -1387,6 +1387,10 @@ onBeforeUnmount(() => {
             </NFormItem>
           </div>
 
+          <p class="muted">
+            @ 机器人、引用它的消息或在句首叫名字可直接唤醒。名字在句中或句尾时，模型会结合同群近期对话判断你是否在跟它说话，例如「咬咬希洛」。
+          </p>
+
           <header class="settings-heading">
             <h4 id="default-group-extensions-title">默认群聊扩展包</h4>
             <div v-if="mountedExtensions.length" class="settings-actions">

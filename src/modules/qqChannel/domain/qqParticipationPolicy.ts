@@ -61,14 +61,24 @@ export function resolveGroupPolicy(settings: QqKernelSettings, groupId: string):
   }
 }
 
-function startsWithWakeAlias(text: string, wakeAliases: readonly string[]): boolean {
-  const addressedText = text.replace(/^[@＠]\s*/u, '').toLowerCase()
-  return wakeAliases.some(value => {
+function matchWakeAlias(text: string, wakeAliases: readonly string[]) {
+  const addressedText = text.replace(/^[@＠]\s*/u, '').toLowerCase().replace(/https?:\/\/[^\s，。！？、]+/gu, ' ')
+  let candidateAlias: string | undefined
+  for (const value of wakeAliases) {
     const alias = value.trim().toLowerCase()
-    if (!alias || !addressedText.startsWith(alias)) return false
-    // Chinese names can be followed immediately by the message. Latin aliases need a word boundary.
-    return !/[\p{Script=Latin}\p{N}]$/u.test(alias) || !/^[\p{Script=Latin}\p{N}_]/u.test(addressedText.slice(alias.length))
-  })
+    if (!alias) continue
+    // Allow Chinese names next to the message, but keep Latin names out of longer words.
+    const left = /^[\p{Script=Latin}\p{N}]/u.test(alias)
+    const right = /[\p{Script=Latin}\p{N}]$/u.test(alias)
+    for (let at = addressedText.indexOf(alias); at >= 0; at = addressedText.indexOf(alias, at + 1)) {
+      if (left && /[\p{Script=Latin}\p{N}_]$/u.test(addressedText.slice(0, at))) continue
+      if (right && /^[\p{Script=Latin}\p{N}_]/u.test(addressedText.slice(at + alias.length))) continue
+      if (at === 0) return { direct: true } as const
+      candidateAlias ??= value.trim()
+      break
+    }
+  }
+  return { direct: false, candidateAlias } as const
 }
 
 export function evaluateQqParticipation(input: {
@@ -100,9 +110,12 @@ export function evaluateQqParticipation(input: {
   if (!settings.groupChatEnabled || !groupPolicy.enabled) return skip('group_disabled')
 
   const message = input.text.trim()
-  if (input.mentionedBot === true || input.repliedToBot === true || startsWithWakeAlias(message, settings.wakeAliases)) {
+  if (input.mentionedBot === true || input.repliedToBot === true) {
     return addressed('group_addressed')
   }
+  const match = matchWakeAlias(message, settings.wakeAliases)
+  if (match.direct) return addressed('group_addressed')
+  if (match.candidateAlias) return { ...skip('group_alias_pending'), candidateAlias: match.candidateAlias }
   if (groupPolicy.participationMode === 'addressed_only') return skip('group_addressed_only_ambient')
 
   const cooldownMs = groupPolicy.cooldownMs ?? settings.groupCooldownMs

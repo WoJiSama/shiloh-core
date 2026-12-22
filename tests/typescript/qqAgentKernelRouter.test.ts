@@ -43,6 +43,7 @@ function fixture(t: TestContext, options: {
   settings?: QqKernelSettings
   ownerSessionId?: string
   toolResolver?: AgentKernelOptions['toolResolver']
+  addressPreCheck?: AgentKernelOptions['participationPreCheck']
   streamCompletion?: StreamingModelProvider['streamCompletion']
 } = {}) {
   let clock = timestamp
@@ -65,6 +66,7 @@ function fixture(t: TestContext, options: {
   })
   const router = createQqAgentKernelRouter({
     agentId, ownerUserId, kernel, storage, eventBus, now, getSettings: () => options.settings ?? defaults,
+    ...(options.addressPreCheck ? { addressPreCheck: options.addressPreCheck } : {}),
     ...(options.ownerSessionId === undefined ? {} : { ownerSessionId: options.ownerSessionId }),
   })
 
@@ -163,6 +165,84 @@ test('addressed-only groups accept mentions, replies, and wake aliases', () => {
     assert.deepEqual(evaluate(input), {
       participate: true, directlyAddressed: true, reason: 'group_addressed', trustDomain: 'public',
     })
+  }
+})
+
+test('in-message aliases are candidates, with boundaries for Latin names and no links', () => {
+  const settings = { ...defaults, wakeAliases: ['', ' 小云 ', 'Shiloh'] }
+  for (const text of ['抱抱小云', '在吗，小云？', '大家说小云最近很忙']) {
+    assert.equal(evaluate({ text, settings }).candidateAlias, '小云')
+  }
+  for (const text of ['hey SHILOH!', 'myshiloh，shiloh你来看看']) {
+    assert.equal(evaluate({ text, settings }).candidateAlias, 'Shiloh')
+  }
+  for (const text of ['咬咬希洛', 'myshiloh', 'ask shiloh2', 'a_shiloh', 'see https://example.org/Shiloh']) {
+    assert.equal(evaluate({ text, settings }).reason, 'group_addressed_only_ambient')
+  }
+  assert.equal(evaluate({ text: 'Shiloh，找小云', settings }).directlyAddressed, true)
+})
+
+test('address check runs once per claim in the public group, even during ambient cooldown', async t => {
+  const checks: Parameters<NonNullable<AgentKernelOptions['participationPreCheck']>>[0][] = []
+  const { receive, requests, storage } = fixture(t, { settings: naturalSettings, async addressPreCheck(input) {
+    checks.push(input)
+    return { shouldRespond: true, reason: 'interaction' }
+  } })
+  await receive('另一个群', { ...group, conversationId: 'other' })
+  await receive('希洛，在吗', group)
+  const incoming = { ...group, platformMessageId: 'bite' }
+  const [first, duplicate] = await Promise.all([receive('咬咬希洛', incoming), receive('咬咬希洛', incoming)])
+  assert.equal(first.outcome.reason, 'group_alias_addressed')
+  assert.equal(first.outcome.replied, true)
+  assert.equal(first.outcome.trustDomain, 'public')
+  assert.equal(duplicate.outcome.reason, 'duplicate_message')
+  assert.equal(checks.length, 1)
+  assert.equal(checks[0]?.candidateAlias, '希洛')
+  assert.deepEqual(checks[0]?.recentMessages.map(line => line.text), ['希洛，在吗', '收到。'])
+  assert.equal(requests.length, 2)
+  const history = await storage.working.listRecentMessages(groupScope, { now: timestamp })
+  assert.equal(history.filter(line => line.text === '咬咬希洛').length, 1)
+  assert.equal(history.at(-1)?.replyToMessageId, 'bite')
+})
+
+test('address check skips explicit calls and rejects reports without falling through to ambient chat', async t => {
+  let checks = 0
+  const settings = { ...naturalSettings, groupCooldownMs: 0 }
+  const { receive, requests } = fixture(t, { settings, async addressPreCheck() {
+    if (++checks > 1) throw new Error('unavailable')
+    return { shouldRespond: false, reason: 'model text stays private' }
+  } })
+  const text = '有人知道为什么他说要咬咬希洛吗？'
+  for (const overrides of [{ ...group, mentionedBot: true }, { ...group, repliedToBot: true }, {}]) {
+    assert.equal((await receive(text, overrides)).outcome.replied, true)
+  }
+  assert.equal((await receive('#状态 希洛', group)).outcome.reason, 'host_admin_command')
+  assert.equal(checks, 0)
+  assert.equal((await receive(text, group)).outcome.reason, 'group_alias_not_addressed')
+  assert.equal((await receive(text, group)).outcome.reason, 'group_alias_unavailable')
+  settings.groupChatEnabled = false
+  assert.equal((await receive(text, group)).outcome.reason, 'group_disabled')
+  assert.equal(checks, 2)
+  assert.equal(requests.length, 3)
+})
+
+test('late address verdicts cannot start turns after recall or a live policy change', async t => {
+  for (const change of ['recall', 'disable', 'alias', 'sharing']) {
+    const policy = { groupId: group.conversationId, participationMode: 'addressed_only' as const, enabled: true, shareHistoryAcrossAccounts: false }
+    const settings = { ...defaults, wakeAliases: ['希洛'], groupPolicies: [policy] }
+    const controller = new AbortController()
+    const { receive, requests, router } = fixture(t, { settings, async addressPreCheck() {
+      if (change === 'recall') controller.abort()
+      if (change === 'disable') policy.enabled = false
+      if (change === 'alias') settings.wakeAliases = ['小云']
+      if (change === 'sharing') policy.shareHistoryAcrossAccounts = true
+      return { shouldRespond: true, reason: 'interaction' }
+    } })
+    const { outcome } = await receive('你怎么看，希洛', { ...group, signal: controller.signal, platformMessageId: change,
+      accountId: 'bot', binding: { agentId, personaId: 'shiloh' } })
+    assert.equal(outcome.reason, 'group_alias_cancelled', change)
+    assert.equal(router.getStats().ambientRecorded, 0)
+    assert.equal(requests.length, 0)
   }
 })
 

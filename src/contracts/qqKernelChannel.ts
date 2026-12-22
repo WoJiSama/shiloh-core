@@ -42,6 +42,8 @@ export type QqApprovalCommand =
 export interface QqParticipationDecision {
   readonly participate: boolean
   readonly directlyAddressed: boolean
+  /** An in-message name needs an intent check before it can open a public turn. */
+  readonly candidateAlias?: string
   readonly reason: string
   readonly trustDomain: TrustDomain
   readonly bypassToHostAdmin?: boolean

@@ -600,14 +600,15 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   }
 
   const turnTraceStore = createKernelTurnTraceStore({ filePath: path.join(dbDir, 'kernel-turn-traces.json'), allowsText, now })
+  const participationPreCheck = createLightweightParticipationPreCheck({
+    modelProvider: participationProvider,
+    resolveModel: () => configuredModel(resolveParticipationBackend()),
+    allowsText,
+  })
   const kernel = createAgentKernel({
     storage,
     modelProvider,
-    participationPreCheck: createLightweightParticipationPreCheck({
-      modelProvider: participationProvider,
-      resolveModel: () => configuredModel(resolveParticipationBackend()),
-      allowsText,
-    }),
+    participationPreCheck,
     embeddingPort: embeddingAdapter,
     personaPipeline,
     defaultModel: options.resolveChatBackend().model?.trim() || 'gpt-4o-mini',
@@ -763,6 +764,16 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     storage,
     eventBus,
     getSettings: () => currentSettings.qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS,
+    addressPreCheck: participationPreCheck,
+    onAddressCheck(input, code) {
+      if (!diagnostics) return
+      const scope: UnifiedScopeKey = { trustDomain: 'public', agentId: input.binding?.agentId ?? agentId,
+        scopeKind: 'group', scopeId: input.conversationId }
+      diagnostics.withScope(options.resolveDiagnosticScope?.('qq', scope, input) ?? { kind: 'host' }, 'qq_address_check', () => {
+        diagnostics.emit({ stage: 'model', operation: 'qq_address_check', code,
+          outcome: code === 'group_alias_unavailable' ? 'failed' : code === 'group_alias_cancelled' ? 'cancelled' : 'succeeded' })
+      })
+    },
     resumeAfterApproval: true,
     onDelivery(input, receipt) {
       if (!diagnostics) return

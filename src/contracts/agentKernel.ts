@@ -235,6 +235,8 @@ export interface StreamingModelProvider {
 }
 
 export interface ParticipationPreCheckInput {
+  /** When present, decide whether the speaker is addressing this name. */
+  readonly candidateAlias?: string
   readonly scope: UnifiedScopeKey
   readonly senderId: string
   readonly senderName: string

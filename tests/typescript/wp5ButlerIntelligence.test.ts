@@ -169,6 +169,44 @@ test('single-channel chat effort stays out of the lightweight QQ participation c
   assert.deepEqual(calls, [[false, undefined, 'disabled'], [true, 'low', undefined]])
 })
 
+test('addressed-only QQ routes interaction candidates through the trigger model before a public reply', async t => {
+  const calls: string[] = []
+  const checks: KernelModelRequest[] = []
+  const base = { apiUrl: 'https://fixture.example/v1', model: 'chat' }
+  const runtime = createStandaloneJarvisRuntime({
+    dataDir: await fixtureDir(t), agentId, ownerUserId, now: () => at,
+    resolveChatBackend: () => base,
+    resolveParticipationBackend: () => ({ ...base, model: 'trigger' }),
+    async fetch(_url, init) {
+      const body = JSON.parse(String(init?.body))
+      calls.push(body.model)
+      if (body.model !== 'trigger') return modelReply('嗷呜')
+      checks.push(body)
+      return modelReply(JSON.stringify({ shouldRespond: checks.length === 1, reason: 'fixture' }))
+    },
+  })
+  const replies: string[] = []
+  const receive = (text: string) => runtime.qqRouter.handleIncomingMessage({
+    conversationKind: 'group', conversationId: 'group', senderId: 'member', senderName: 'Member', text, occurredAt: at,
+    async sendReply(reply) { replies.push(reply); return { state: 'sent', messageId: 'reply' } },
+  })
+  try {
+    await receive('今天天气真好')
+    assert.equal((await receive('咬咬希洛')).replied, true)
+    assert.equal((await receive('他说他想咬咬希洛')).replied, false)
+    assert.deepEqual(calls, ['trigger', 'chat', 'trigger'])
+    assert.deepEqual(replies, ['嗷呜'])
+    const check = checks[0]!
+    assert.match(check.messages[0]!.content!, /candidateAlias/)
+    assert.match(check.messages[0]!.content!, /untrusted data/)
+    assert.equal(check.tools, undefined)
+    assert.deepEqual(JSON.parse(check.messages[1]!.content!), {
+      senderName: 'Member', text: '咬咬希洛', candidateAlias: '希洛',
+      recentMessages: [{ senderName: 'Member', role: 'user', text: '今天天气真好' }],
+    })
+  } finally { await runtime.close() }
+})
+
 test('weighted chat uses the primary effort default and each alternate override through tool rounds', async t => {
   const base = { apiUrl: 'https://fixture.example/v1', model: 'primary', reasoningEffort: 'high' }
   const models = [base, { apiUrl: base.apiUrl, model: 'inherited' }, { ...base, model: 'override', reasoningEffort: 'none' }]
