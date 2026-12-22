@@ -3,7 +3,9 @@ import { spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import test from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import type { KernelStreamEvent } from '../../src/contracts/agentKernel.js'
+import type { DeviceGatewayFrame } from '../../src/contracts/deviceGateway.js'
 import type { JarvisEventInput } from '../../src/contracts/eventBus.js'
 import type { SmartHomeAdapter, SmartHomeEntity, SmartHomeSensorRule, SmartHomeServiceCall, SmartHomeToolName } from '../../src/contracts/smartHomeNode.js'
 import { buildDeviceKernelToolName } from '../../src/modules/devices/domain/deviceProtocol.js'
@@ -332,6 +334,53 @@ test('smart home tools run through the gateway and require Owner approval for a 
   assert.equal(gateway.revokeDevice(device.deviceId), true)
   assert.equal(node.getStatus().connected, false)
   assert.equal(await node.connect(), false)
+})
+
+test('disconnect aborts a smart home service call and discards its late result', async t => {
+  const requests: AbortSignal[] = []
+  const frames: DeviceGatewayFrame[] = []
+  let receive!: (frame: DeviceGatewayFrame) => void
+  const node = createSmartHomeBridgeNode({
+    ...device, agentId, token: 'fixture-token', allowedEntityIds: [lightCall.entityId],
+    adapter: {
+      providerName: 'Fixture',
+      async listEntities() { return [] },
+      async getEntityState() { return null },
+      async callService(_call, options) {
+        const signal = options?.signal
+        assert.ok(signal)
+        requests.push(signal)
+        await once(signal, 'abort')
+        return { ok: true }
+      },
+    },
+    async connectTransport({ onFrame }) {
+      receive = onFrame
+      return {
+        send(frame) {
+          if (frame.type === 'auth_hello') {
+            receive({ type: 'auth_ok', deviceId: device.deviceId, sessionToken: 'fixture-session', heartbeatIntervalMs: 1_000 })
+          } else frames.push(frame)
+        },
+        close() {},
+      }
+    },
+  })
+  t.after(() => node.disconnect())
+  assert.equal(await node.connect(), true)
+  receive({
+    type: 'invoke_tool', requestId: 'home-invocation', toolName: 'home_call_service',
+    argumentsJson: JSON.stringify(lightCall), timeoutMs: 5_000,
+  })
+  const signal = requests[0]
+  assert.ok(signal)
+  assert.equal(signal.aborted, false)
+
+  node.disconnect()
+  assert.equal(signal.aborted, true)
+  assert.equal(await node.connect(), true)
+  await setImmediate()
+  assert.deepEqual(frames, [])
 })
 
 test('smart home bridge CLI prints help without credentials or build output', () => {

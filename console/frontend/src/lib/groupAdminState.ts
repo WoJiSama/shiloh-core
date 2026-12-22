@@ -27,6 +27,27 @@ export interface GroupAdminEntry {
   value: any
 }
 export type GroupAdminDraft = Record<string, GroupAdminEntry>
+type GroupAdminSchemaGroup<Field extends SchemaFieldDefinition> = Omit<SchemaGroup, 'fields'> & {
+  fields: Field[]
+}
+export function filterGroupAdminFields<Field extends SchemaFieldDefinition>(
+  groups: GroupAdminSchemaGroup<Field>[],
+  predicate: (field: Field) => boolean
+) {
+  return groups
+    .map((group) => ({ ...group, fields: group.fields.filter(predicate) }))
+    .filter((group) => group.fields.length)
+}
+export function groupAdminSections<Field extends SchemaFieldDefinition>(
+  groups: GroupAdminSchemaGroup<Field>[]
+) {
+  return groupAdminModules
+    .map((module) => ({
+      ...module,
+      groups: filterGroupAdminFields(groups, (field) => field.field.startsWith(`${module.id}.`))
+    }))
+    .filter((module) => module.groups.length)
+}
 export function isGroupEnabled(field: string) {
   return /^group(?:Guard|Moderation|Notice)\.enabled$/.test(field)
 }

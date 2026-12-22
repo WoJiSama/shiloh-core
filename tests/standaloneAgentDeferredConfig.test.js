@@ -3,6 +3,7 @@ import { lstat, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { hostReads, watchedEnvironment } from './helpers/standaloneHostEnvironment.mjs'
 import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 
 const { readStandaloneAgentConfig } = await load('bootstrap/standaloneAgentConfig.js')
@@ -29,17 +30,15 @@ async function fixture(t) {
 }
 
 test('standalone tools.deferredActions defaults to frozen denial without credentials, connections or data writes', async t => {
-  const f = await fixture(t), reads = []
-  const env = new Proxy({ MAIN_KEY: 'private-model-key' }, { get(target, key) {
-    reads.push(key); assert.ok(['MAIN_KEY', 'SHILOH_AGENT_REDIS_URL'].includes(key)); return target[key]
-  } })
+  const f = await fixture(t)
   for (const tools of [undefined, {}, { deferredActions: {} }, { deferredActions: { enabled: false } }]) {
+    const { reads, env } = watchedEnvironment({ MAIN_KEY: 'private-model-key' })
     const config = await f.read(tools === undefined ? {} : { tools }, env)
+    assert.deepEqual(reads, hostReads)
     assert.deepEqual(config.tools.deferredActions, defaults)
     assert.ok(Object.isFrozen(config.tools.deferredActions)); assert.ok(Object.isFrozen(config.tools.deferredActions.rules))
     assert.equal(config.tools.qqActions.gift.enabled, false); assert.equal(config.tools.interactions, undefined)
   }
-  assert.ok(reads.every(key => ['MAIN_KEY', 'SHILOH_AGENT_REDIS_URL'].includes(key)))
   assert.deepEqual((await f.read({}, {}, { requireCredentials: false })).tools.deferredActions, defaults)
   await assert.rejects(lstat(path.join(f.directory, 'untouched-data')), { code: 'ENOENT' })
 })

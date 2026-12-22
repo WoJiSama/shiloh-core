@@ -1,25 +1,14 @@
-import type { DeviceGatewayFrame, DeviceToolDescriptor, DeviceTransportConnection } from '../../../contracts/deviceGateway.js'
+import type { DeviceToolDescriptor } from '../../../contracts/deviceGateway.js'
 import type { JarvisEventInput } from '../../../contracts/eventBus.js'
 import type {
   GeofenceZone, MobileCalendarEvent, MobileCompanionNode, MobileCompanionToolName, MobileDeviceSnapshot, MobileLocationSample, MobilePlatform,
 } from '../../../contracts/mobileCompanion.js'
 import { sanitizeDeviceCapabilities, validateDeviceId } from '../../devices/domain/deviceProtocol.js'
+import {
+  createDeviceClientConnection, type DeviceClientConnectionOptions, type DeviceFrame, type DeviceInvocationContext,
+} from '../../devices/infrastructure/deviceClientConnection.js'
+import { parseDeviceToolArguments } from '../../devices/infrastructure/deviceToolArguments.js'
 import { buildGeofenceEventInput, evaluateGeofenceTransitions, validateGeofenceZone, validateLocationSample } from '../domain/mobilePolicy.js'
-
-type TransportHandlers = {
-  readonly onFrame: (frame: DeviceGatewayFrame) => void
-  readonly onClose: (reason?: string) => void
-}
-
-type ConnectionAttempt = {
-  readonly ready: Promise<boolean>
-  readonly resolve: (connected: boolean) => void
-  authenticated: boolean
-  helloDelivered: boolean
-  transport?: DeviceTransportConnection
-  authTimeout?: NodeJS.Timeout
-  heartbeat?: NodeJS.Timeout
-}
 
 type DeviceStatus = Omit<MobileDeviceSnapshot, 'deviceId' | 'platform' | 'activeZoneIds' | 'updatedAt'>
 
@@ -32,19 +21,14 @@ export interface MobileCompanionAdapters {
   readonly sendSms?: (message: { readonly to: string; readonly body: string }) => unknown
 }
 
-export interface MobileCompanionNodeOptions {
-  readonly deviceId: string
+export interface MobileCompanionNodeOptions extends DeviceClientConnectionOptions {
   readonly name: string
   readonly platform: MobilePlatform
   readonly agentId: string
-  readonly version?: string
-  readonly token: string
   readonly zones?: readonly GeofenceZone[]
   readonly allowedShortcuts?: readonly string[]
   readonly adapters?: MobileCompanionAdapters
-  readonly connectTransport: (handlers: TransportHandlers) => Promise<DeviceTransportConnection>
   readonly onEvent?: (event: JarvisEventInput) => void | Promise<void>
-  readonly now?: () => number
 }
 
 export function createMobileGeofenceTracker(configuredZones: readonly GeofenceZone[]) {
@@ -98,18 +82,6 @@ const capabilities = Object.freeze(sanitizeDeviceCapabilities([
     { to: { type: 'string' }, body: { type: 'string' } }, ['to', 'body']),
 ]))
 
-function parseToolArguments(frame: Extract<DeviceGatewayFrame, { type: 'invoke_tool' }>): Record<string, unknown> {
-  const tool = capabilities.find(candidate => candidate.name === frame.toolName)
-  if (!tool) throw new TypeError('Unknown mobile tool')
-  let value: unknown
-  try { value = JSON.parse(frame.argumentsJson) } catch { throw new TypeError('Invalid tool arguments JSON') }
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Tool arguments must be an object')
-  if (Object.keys(value).some(key => !Object.hasOwn(tool.parameters.properties as object, key))) {
-    throw new TypeError('Unexpected tool argument')
-  }
-  return value as Record<string, unknown>
-}
-
 function requiredText(value: unknown, field: string, maxLength = Infinity): string {
   if (typeof value !== 'string' || !value.trim() || value.length > maxLength) throw new TypeError(`A valid ${field} is required`)
   return value
@@ -126,19 +98,12 @@ function requireAdapter<T>(adapter: T | undefined): T {
   return adapter
 }
 
-async function closeTransport(transport: DeviceTransportConnection, reason?: string): Promise<void> {
-  try { await transport.close(reason) } catch { /* Transport cleanup is best effort. */ }
-}
-
 export function createMobileCompanionNode(options: MobileCompanionNodeOptions): MobileCompanionNode {
   const deviceId = validateDeviceId(options.deviceId)
   const { agentId, name, platform, adapters = {}, onEvent, version = '1.0.0', now = Date.now } = options
   if (platform !== 'android' && platform !== 'ios') throw new TypeError('Invalid mobile platform')
   const geofences = createMobileGeofenceTracker(options.zones ?? [])
   const allowedShortcuts = new Set(options.allowedShortcuts)
-  let token = options.token
-  let active: ConnectionAttempt | undefined
-  let revoked = false
 
   async function runTool(toolName: string, input: Record<string, unknown>) {
     switch (toolName) {
@@ -177,114 +142,34 @@ export function createMobileCompanionNode(options: MobileCompanionNodeOptions): 
     }
   }
 
-  function endAttempt(attempt: ConnectionAttempt, reason?: string, close = true): void {
-    if (active !== attempt) return
-    active = undefined
-    clearTimeout(attempt.authTimeout)
-    clearInterval(attempt.heartbeat)
-    attempt.resolve(false)
-    if (close && attempt.transport) void closeTransport(attempt.transport, reason)
-  }
-
-  function completeAuthentication(attempt: ConnectionAttempt): void {
-    if (!attempt.authenticated || !attempt.helloDelivered) return
-    clearTimeout(attempt.authTimeout)
-    attempt.resolve(true)
-  }
-
-  async function send(attempt: ConnectionAttempt, frame: DeviceGatewayFrame): Promise<void> {
-    if (active !== attempt || !attempt.transport) return
-    try { await attempt.transport.send(frame) }
-    catch { endAttempt(attempt, 'device_transport_error') }
-  }
-
-  async function invoke(attempt: ConnectionAttempt, frame: Extract<DeviceGatewayFrame, { type: 'invoke_tool' }>): Promise<void> {
+  async function invoke(frame: DeviceFrame<'invoke_tool'>, { respond }: DeviceInvocationContext): Promise<void> {
     let status: 'succeeded' | 'failed' = 'succeeded'
     let content: string
     try {
       if (!Number.isSafeInteger(frame.timeoutMs) || frame.timeoutMs < 1) throw new TypeError('Invalid invocation timeout')
-      const input = parseToolArguments(frame)
+      const tool = capabilities.find(candidate => candidate.name === frame.toolName)
+      if (!tool) throw new TypeError('Unknown mobile tool')
+      const input = parseDeviceToolArguments(frame.argumentsJson, tool)
       const result = await runTool(frame.toolName, input)
       content = JSON.stringify(result ?? null) ?? 'null'
     } catch (error) {
       status = 'failed'
       content = error instanceof Error ? error.message : 'Mobile tool execution failed'
     }
-    await send(attempt, { type: 'tool_result', requestId: frame.requestId, status, content })
+    await respond(status, content)
   }
 
-  function handleFrame(attempt: ConnectionAttempt, frame: DeviceGatewayFrame): void {
-    if (active !== attempt || !attempt.transport) return
-    switch (frame.type) {
-      case 'auth_ok':
-        if (attempt.authenticated || frame.deviceId !== deviceId || !frame.sessionToken ||
-            !Number.isSafeInteger(frame.heartbeatIntervalMs) || frame.heartbeatIntervalMs < 1) {
-          endAttempt(attempt, 'invalid_auth_response')
-          return
-        }
-        token = frame.sessionToken
-        attempt.authenticated = true
-        attempt.heartbeat = setInterval(() => {
-          void send(attempt, { type: 'heartbeat_ping', ts: now() })
-        }, Math.min(frame.heartbeatIntervalMs, 2_147_483_647))
-        attempt.heartbeat.unref()
-        completeAuthentication(attempt)
-        break
-      case 'auth_error':
-        endAttempt(attempt, 'device_authentication_rejected')
-        break
-      case 'revoke':
-        revoked = true
-        token = ''
-        endAttempt(attempt, frame.reason)
-        break
-      case 'heartbeat_ping':
-        if (attempt.authenticated) void send(attempt, { type: 'heartbeat_pong', ts: frame.ts })
-        break
-      case 'invoke_tool':
-        if (attempt.authenticated) void invoke(attempt, frame)
-        break
-    }
-  }
-
-  async function openConnection(attempt: ConnectionAttempt): Promise<void> {
-    try {
-      const transport = await options.connectTransport({
-        onFrame: frame => handleFrame(attempt, frame),
-        onClose: reason => endAttempt(attempt, reason, false),
-      })
-      if (active !== attempt) {
-        await closeTransport(transport, 'connection_cancelled')
-        return
-      }
-      attempt.transport = transport
-      await transport.send({ type: 'auth_hello', deviceId, token, version, capabilities })
-      attempt.helloDelivered = true
-      completeAuthentication(attempt)
-    } catch {
-      endAttempt(attempt, 'device_connection_failed')
-    }
-  }
+  const { connect, disconnect, isConnected } = createDeviceClientConnection(options, {
+    deviceId, version, now, capabilities, invoke,
+  })
 
   return {
-    connect() {
-      if (revoked) return Promise.resolve(false)
-      if (active) return active.ready
-      let resolve!: ConnectionAttempt['resolve']
-      const ready = new Promise<boolean>(settle => { resolve = settle })
-      const attempt: ConnectionAttempt = { ready, resolve, authenticated: false, helloDelivered: false }
-      active = attempt
-      attempt.authTimeout = setTimeout(() => endAttempt(attempt, 'device_authentication_timeout'), 15_000)
-      void openConnection(attempt)
-      return ready
-    },
-    disconnect(reason = 'node_disconnected') {
-      if (active) endAttempt(active, reason)
-    },
+    connect,
+    disconnect,
     getStatus() {
       return {
         deviceId, name, platform, capabilities,
-        connected: active?.authenticated === true && active.helloDelivered,
+        connected: isConnected(),
         activeZoneIds: geofences.getActiveZoneIds(deviceId),
       }
     },

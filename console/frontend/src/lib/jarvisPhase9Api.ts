@@ -6,6 +6,7 @@ import type {
   TrackedGoalDto
 } from '../../../../src/contracts/butlerAutonomy'
 import { api } from './api'
+import { queryPath } from './jarvisTransport'
 
 export type {
   GoalTrackingSettings,
@@ -73,8 +74,7 @@ export function setJarvisGoalStatus(id: string, status: 'active' | 'paused' | 'c
 }
 
 export function fetchJarvisReflections(limit?: number, options?: RequestOptions) {
-  const query = limit === undefined ? '' : `?${new URLSearchParams({ limit: String(limit) })}`
-  return request<{ reports: ButlerReflectionReport[] }>(`${reflectionsPath}${query}`, {
+  return request<{ reports: ButlerReflectionReport[] }>(queryPath(reflectionsPath, { limit }), {
     method: 'GET',
     ...options
   })

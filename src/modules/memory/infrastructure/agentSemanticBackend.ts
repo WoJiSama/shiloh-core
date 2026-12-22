@@ -5,6 +5,7 @@ import { agentErrorDetails, annotateAgentError, type AgentDiagnostics } from '..
 import { EmbeddingGateway } from './EmbeddingGateway.js'
 import { RerankGateway } from './RerankGateway.js'
 import { AgentSemanticMemoryTimeoutError } from './agentSemanticRetrieval.js'
+import { createMemoryModelTransport, hasSecret, modelSecrets, object } from './agentMemoryModelTransport.js'
 
 interface SemanticModel {
   readonly baseUrl: string
@@ -26,9 +27,6 @@ const FAILURE = '语义记忆请求失败：请求已取消、来源授权失效
 const retryableTransport = new Set(['network_timeout', 'connection_timeout', 'connection_reset', 'connection_closed'])
 
 function fail(): never { throw new Error(FAILURE) }
-function object(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
-}
 function configured(model: SemanticModel, operation: 'embedding' | 'rerank'): SemanticModel {
   try {
     const endpoint = new URL(model.baseUrl)
@@ -40,58 +38,7 @@ function configured(model: SemanticModel, operation: 'embedding' | 'rerank'): Se
     return { baseUrl: endpoint.href, name: model.name.trim(), apiKey: model.apiKey.trim() }
   } catch { return fail() }
 }
-function hasSecret(text: string, secrets: readonly string[]): boolean {
-  const decoded = text.replace(/\\u([\da-f]{4})/giu, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
-  return secrets.some(secret => [secret, JSON.stringify(secret).slice(1, -1), encodeURIComponent(secret), Buffer.from(secret).toString('base64')]
-    .some(value => text.includes(value) || decoded.includes(value)))
-}
-function assertCurrent(context: PersonProfileExtractionContext, signal: AbortSignal): void {
-  signal.throwIfAborted()
-  context.signal.throwIfAborted()
-  if (!context.isCurrent()) fail()
-}
-async function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
-  return await new Promise<T>((resolve, reject) => {
-    const abort = () => reject(new Error(FAILURE))
-    operation.then(value => {
-      signal.removeEventListener('abort', abort)
-      resolve(value)
-    }, error => {
-      signal.removeEventListener('abort', abort)
-      reject(error)
-    })
-    if (signal.aborted) { abort(); return }
-    signal.addEventListener('abort', abort, { once: true })
-  })
-}
-async function ensureCurrent(context: PersonProfileExtractionContext, signal: AbortSignal): Promise<void> {
-  assertCurrent(context, signal)
-  await abortable(Promise.resolve().then(() => {
-    assertCurrent(context, signal)
-    return context.ensureCurrent()
-  }), signal)
-  assertCurrent(context, signal)
-}
-async function readResponse(response: Response, signal: AbortSignal): Promise<Record<string, unknown>> {
-  if (!response.body || Number(response.headers.get('content-length')) > MAX_RESPONSE_BYTES) fail()
-  const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
-  let size = 0
-  try {
-    for (;;) {
-      const result = await abortable(reader.read(), signal)
-      if (result.done) break
-      size += result.value.byteLength
-      if (size > MAX_RESPONSE_BYTES) fail()
-      chunks.push(result.value)
-    }
-    signal.throwIfAborted()
-    return object(JSON.parse(Buffer.concat(chunks, size).toString('utf8')))
-  } finally {
-    void reader.cancel().catch(() => {})
-    try { reader.releaseLock() } catch { /* A canceled injected stream may still hold a pending read. */ }
-  }
-}
+const { abortable, assertCurrent, ensureCurrent, readResponse } = createMemoryModelTransport(FAILURE, MAX_RESPONSE_BYTES, true)
 function validatePayload(payload: Record<string, unknown>, operation: 'embedding' | 'rerank', count: number): void {
   if (payload.error) fail()
   const rows = operation === 'embedding' ? payload.data : payload.results
@@ -117,7 +64,7 @@ export function createAgentSemanticBackend(options: AgentSemanticBackendOptions)
   const embedding = configured(options.embedding, 'embedding')
   const rerank = options.rerank === undefined ? undefined : configured(options.rerank, 'rerank')
   const lifecycle = new AbortController()
-  const secrets = [...new Set([embedding.apiKey, rerank?.apiKey, ...(options.secrets ?? [])].filter((value): value is string => typeof value === 'string' && !!value))]
+  const secrets = modelSecrets(embedding.apiKey, rerank?.apiKey, ...(options.secrets ?? []))
   const id = createHash('sha256').update(JSON.stringify([embedding.baseUrl, embedding.name])).digest('hex')
   const fetchFn = options.fetchFn ?? fetch
 
@@ -174,7 +121,7 @@ export function createAgentSemanticBackend(options: AgentSemanticBackendOptions)
         if (!response.ok) { failure = 'http_error'; fail() }
         if (response.redirected || response.url && new URL(response.url).href !== model.baseUrl) { failure = 'provider_redirected'; fail() }
         advance('response_body')
-        const payload = await readResponse(response, requestSignal)
+        const { data: payload } = await readResponse(response, requestSignal)
         advance('authorization')
         await ensureCurrent(context, requestSignal)
         advance('response_validation')

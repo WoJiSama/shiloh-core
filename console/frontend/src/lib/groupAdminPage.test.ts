@@ -278,32 +278,40 @@ describe('group administration draft lifecycle', () => {
     })
   })
 
-  it('switches sub-tabs inside a module and keeps hidden group drafts', async () => {
-    await createPage()
+  it.each([
+    { query: 'group=123456', label: '本群启用开关', enabled: '本群已启用' },
+    { query: 'scope=defaults', label: '本群广告扫描', enabled: '默认启用' }
+  ])('keeps hidden sub-tab drafts for $query', async ({ query, label, enabled }) => {
+    const fieldName = 'groupModeration.overlongMessage.maxLength'
+    const hasField = () =>
+      wrapper!.findAllComponents(SchemaField).some((item) => item.props('field').field === fieldName)
+    const tabs = () => wrapper!.findAll('.group-tabs[role="tablist"] .group-tab[role="tab"]')
+
+    await createPage(`/group-admin?${query}`)
     await switchTab('groupModeration')
-    expect(wrapper!.findAll('.group-tab').map((tab) => tab.text())).toEqual([
-      '广告扫描',
-      '超长消息折叠'
-    ])
-    expect(
-      wrapper!.findAllComponents(SchemaField).some((item) => item.props('field').field === 'groupModeration.overlongMessage.maxLength')
-    ).toBe(false)
-    await wrapper!.findAll('.group-tab')[1]!.trigger('click')
-    expect(
-      field('groupModeration.overlongMessage.maxLength').props('modelValue')
-    ).toBe(1500)
-    field('groupModeration.overlongMessage.maxLength').vm.$emit('update:modelValue', 800)
+    const switchControl = enableSwitch('groupModeration')
+    expect(switchControl.attributes('aria-label')).toBe(label)
+    expect(wrapper!.find('.module-settings').classes()).toContain('module-off')
+    switchControl.vm.$emit('update:value', true)
+    await flushPromises()
+    expect(wrapper!.find('section[data-module="groupModeration"]').text()).toContain(enabled)
+    expect(wrapper!.find('.module-settings').classes()).not.toContain('module-off')
+    switchControl.vm.$emit('update:value', false)
+    await flushPromises()
+
+    expect(tabs().map((tab) => tab.text())).toEqual(['广告扫描', '超长消息折叠'])
+    expect(tabs()[0]!.classes()).toContain('active')
+    expect(hasField()).toBe(false)
+    await tabs()[1]!.trigger('click')
+    expect(field(fieldName).props('modelValue')).toBe(1500)
+    field(fieldName).vm.$emit('update:modelValue', 800)
     await flushPromises()
     expect(wrapper!.findComponent(SaveBar).props('dirty')).toBe(1)
-    expect(wrapper!.findAll('.group-tab')[1]!.text()).toContain('· 1')
-    await wrapper!.findAll('.group-tab')[0]!.trigger('click')
-    expect(
-      wrapper!.findAllComponents(SchemaField).some((item) => item.props('field').field === 'groupModeration.overlongMessage.maxLength')
-    ).toBe(false)
-    await wrapper!.findAll('.group-tab')[1]!.trigger('click')
-    expect(
-      field('groupModeration.overlongMessage.maxLength').props('modelValue')
-    ).toBe(800)
+    expect(tabs()[1]!.text()).toContain('· 1')
+    await tabs()[0]!.trigger('click')
+    expect(hasField()).toBe(false)
+    await tabs()[1]!.trigger('click')
+    expect(field(fieldName).props('modelValue')).toBe(800)
   })
 
   it('retains edits made during a save without resubmitting already saved values', async () => {

@@ -264,6 +264,24 @@ describe('streamJarvisChat', () => {
     expect(fetchImpl).not.toHaveBeenCalled()
     expect(onEvent).not.toHaveBeenCalled()
   })
+
+  it('reports a late unauthorized response after the chat stream is aborted', async () => {
+    const unauthorized = vi.fn()
+    const controller = new AbortController()
+    const onEvent = vi.fn()
+    window.addEventListener('console:unauthorized', unauthorized)
+    try {
+      const fetchImpl = vi.fn<typeof fetch>(async () => {
+        controller.abort()
+        return Response.json({ error: 'unauthorized' }, { status: 401 })
+      })
+      await streamJarvisChat(input, { onEvent }, { signal: controller.signal, fetchImpl })
+      expect(unauthorized).toHaveBeenCalledOnce()
+      expect(onEvent).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('console:unauthorized', unauthorized)
+    }
+  })
 })
 
 it('renders streamed Markdown as safe DOM and keeps the inline approval receipt visible', async () => {

@@ -452,12 +452,18 @@ describe('standalone persistence page requests', () => {
   it('creates a vector service with explicit consent and preserves the search draft', async () => {
     const view = {
       ...ai,
-      definitions: ['tools.search', 'semanticMemory.embedding'].map((configKey) => ({
-        configKey, title: configKey === 'tools.search' ? '联网搜索' : '向量检索',
-        capabilities: { credentialMode: 'env-or-stored', maxProviders: 1 }
-      })),
-      sections: { 'tools.search': [], 'semanticMemory.embedding': [] },
-      revisions: { 'tools.search': 'a', 'semanticMemory.embedding': 'b' }
+      definitions: [
+        { configKey: 'tools.search', title: '联网搜索', capabilities: {
+          credentialMode: 'env-or-stored', maxProviders: 1,
+          parameter: { key: 'webSearch', initial: 'auto', options: ['auto', 'on', 'off'] }
+        } },
+        { configKey: 'vector-service', title: '向量检索', capabilities: {
+          credentialMode: 'env-or-stored', maxProviders: 1, endpoint: { suffix: '/embeddings', maxLength: 2048 },
+          parameter: { key: 'enabled', initial: false }
+        } }
+      ],
+      sections: { 'tools.search': [], 'vector-service': [] },
+      revisions: { 'tools.search': 'a', 'vector-service': 'b' }
     }
     const fetcher = vi.fn(async (_path: string, options?: RequestInit) =>
       options?.method === 'PUT' ? response({ view, appliedLive: true }) : response(view))
@@ -468,7 +474,7 @@ describe('standalone persistence page requests', () => {
     await click('配置联网搜索')
     await wrapper.get('input#standalone-model-name').setValue('search-draft')
     const tabs = wrapper.getComponent(NTabs)
-    tabs.vm.$emit('update:value', 'semanticMemory.embedding')
+    tabs.vm.$emit('update:value', 'vector-service')
     await flushPromises()
     await click('配置向量检索')
     expect(wrapper.find('#weight-0').exists()).toBe(false)
@@ -483,7 +489,7 @@ describe('standalone persistence page requests', () => {
     wrapper.getComponent(SaveBar).vm.$emit('save')
     await flushPromises()
     expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body))).toEqual({
-      configKey: 'semanticMemory.embedding', revision: 'b',
+      configKey: 'vector-service', revision: 'b',
       providers: [{ name: 'vectors', apiKey: 'fixture-key', baseUrl: 'https://example.org/v1/embeddings', enabled: true }]
     })
     tabs.vm.$emit('update:value', 'tools.search')

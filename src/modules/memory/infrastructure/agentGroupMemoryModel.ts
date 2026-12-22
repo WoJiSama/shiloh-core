@@ -1,5 +1,5 @@
 import type { GroupMemoryModel, GroupMemoryModelInput, GroupMemoryProposal } from '../../../contracts/groupMemory.js'
-import type { PersonProfileExtractionContext } from '../../../contracts/personProfileExtraction.js'
+import { containsSecret, createMemoryModelTransport, hasSecret, modelSecrets, modelTimeout, object, recordModelUsage } from './agentMemoryModelTransport.js'
 import type { AgentDiagnosticDetails } from '../../../contracts/agentDiagnostics.js'
 import { resolveChatCompletionUrl } from '../../models/domain/chatCompletionUrl.js'
 import { glmFlashJsonOptions } from '../../models/domain/modelGateway.js'
@@ -40,58 +40,10 @@ teaching 仅允许这些结构（可以带 tags,relatedUserIds）：
 - workflow：kind,sourceIndex,excerpt,condition,targetUserIds；condition 最多 120 字。这只是待宿主核验的长期约定提案，不能自动授权工具、通知成员、排期或发送任何消息；教学本身不能立即执行。
 所有 targetUserIds 必须是 verified members 中唯一的 id，排除 botUserId，不得把姓名当 ID、不补造成员。ownerId 只允许 speaker（来源作者）、bot（机器人）或 verified members 的真实 id。不要返回 role,permission,tool,action 或任何其他字段。所有名称与正文保持真实含义，不替用户补出保存意图。`
 
-function object(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
-}
 function isText(value: unknown, limit = Infinity): value is string {
   return typeof value === 'string' && !!value.trim() && Array.from(value).length <= limit
 }
-function hasSecret(text: string, secrets: readonly string[]): boolean {
-  const decoded = text.replace(/\\u([\da-f]{4})/giu, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
-  return secrets.some(secret => [secret, JSON.stringify(secret).slice(1, -1), encodeURIComponent(secret), Buffer.from(secret).toString('base64')]
-    .some(value => text.includes(value) || decoded.includes(value)))
-}
-function containsSecret(value: unknown, secrets: readonly string[]): boolean {
-  if (typeof value === 'string') return hasSecret(value, secrets)
-  return !!value && typeof value === 'object' && Object.entries(value)
-    .some(([key, item]) => hasSecret(key, secrets) || containsSecret(item, secrets))
-}
-function assertCurrent(context: PersonProfileExtractionContext, signal: AbortSignal): void {
-  signal.throwIfAborted()
-  context.signal.throwIfAborted()
-  if (!context.isCurrent()) throw new Error(FAILURE)
-}
-async function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
-  return await new Promise<T>((resolve, reject) => {
-    const abort = () => reject(new Error(FAILURE))
-    operation.then(value => { signal.removeEventListener('abort', abort); resolve(value) },
-      error => { signal.removeEventListener('abort', abort); reject(error) })
-    if (signal.aborted) { abort(); return }
-    signal.addEventListener('abort', abort, { once: true })
-  })
-}
-async function ensureCurrent(context: PersonProfileExtractionContext, signal: AbortSignal): Promise<void> {
-  assertCurrent(context, signal)
-  await abortable(Promise.resolve().then(() => { assertCurrent(context, signal); return context.ensureCurrent() }), signal)
-  assertCurrent(context, signal)
-}
-async function readResponse(response: Response, signal: AbortSignal): Promise<{ data: Record<string, unknown>; raw: string }> {
-  if (Number(response.headers.get('content-length')) > MAX_RESPONSE_BYTES || !response.body) throw new Error(FAILURE)
-  const reader = response.body.getReader(), chunks: Uint8Array[] = []
-  let size = 0
-  try {
-    for (;;) {
-      const result = await abortable(reader.read(), signal)
-      if (result.done) break
-      size += result.value.byteLength
-      if (size > MAX_RESPONSE_BYTES) throw new Error(FAILURE)
-      chunks.push(result.value)
-    }
-    signal.throwIfAborted()
-    const raw = Buffer.concat(chunks, size).toString('utf8')
-    return { data: object(JSON.parse(raw)), raw }
-  } finally { void reader.cancel().catch(() => {}); reader.releaseLock() }
-}
+const { abortable, assertCurrent, ensureCurrent, readResponse } = createMemoryModelTransport(FAILURE, MAX_RESPONSE_BYTES)
 
 function materialize(input: GroupMemoryModelInput) {
   if (!input || !['consensus', 'teaching'].includes(input.mode) || !isText(input.botUserId) ||
@@ -180,8 +132,8 @@ function proposals(content: string, material: ReturnType<typeof materialize>): G
 }
 
 export function createAgentGroupMemoryModel(options: AgentGroupMemoryModelOptions): GroupMemoryModel {
-  const secrets = [...new Set([options.apiKey, ...(options.secrets ?? [])].filter(value => typeof value === 'string' && !!value))]
-  const timeoutMs = Number.isFinite(options.timeoutMs) ? Math.max(1, Math.min(30_000, Math.floor(options.timeoutMs!))) : 30_000
+  const secrets = modelSecrets(options.apiKey, ...(options.secrets ?? []))
+  const timeoutMs = modelTimeout(options.timeoutMs, 30_000)
   return async (input, context) => {
     let response: Response | undefined
     let signal: AbortSignal | undefined, requestStarted = false
@@ -212,10 +164,8 @@ export function createAgentGroupMemoryModel(options: AgentGroupMemoryModelOption
       assertCurrent(context, signal)
       if (response.redirected) { cause = 'provider_redirected'; throw new Error(FAILURE) }
       step = 'response_body'
-      const result = await readResponse(response, signal), usage = object(result.data.usage)
-      const counts = Object.fromEntries(['prompt_tokens', 'completion_tokens', 'total_tokens']
-        .filter(key => typeof usage[key] === 'number' && Number.isSafeInteger(usage[key]) && Number(usage[key]) >= 0).map(key => [key, usage[key]]))
-      if (Object.keys(counts).length) context.recordUsage?.(options.name, counts)
+      const result = await readResponse(response, signal)
+      recordModelUsage(context, options.name, result.data.usage)
       step = 'authorization'
       await ensureCurrent(context, signal)
       step = 'response_validation'

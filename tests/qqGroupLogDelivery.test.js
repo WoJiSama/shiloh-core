@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { sha, waitFor } from './helpers/requesterArchiveFixture.mjs'
-import { account, logBytes, compiled, createOneBotConnection, occurredAt, sender, socketFixture, success, target, groupLog } from './helpers/oneBotFileDeliveryFixture.mjs'
+import { account, logBytes, compiled, createOneBotConnection, occurredAt, sender, socketFixture, success, target, groupLog, requesterArchive } from './helpers/oneBotFileDeliveryFixture.mjs'
 
 const { createQqGroupLogDeliveryPort } = await import(compiled('adapters/qqGroupLogDelivery.js'))
+const { createQqRequesterArchiveDeliveryPort } = await import(compiled('adapters/qqRequesterArchiveDelivery.js'))
 const { withDeliveryGuard, queuedDeliveryAllowed } = await import(compiled('modules/messaging/infrastructure/deliveryScope.js'))
 
 const { action, message } = groupLog
@@ -155,6 +156,39 @@ test('each queued log retains its authorization scope after the previous caller 
   const second = withDeliveryGuard(() => true, () => d.send(action())); firstCurrent = false
   assert.equal((await first).state, 'unknown'); assert.equal((await second).state, 'uploaded')
   assert.equal(d.sends.length, 2); finish(success())
+})
+
+test('an active log upload leaves the archive port and its lease independent', { timeout: 5000 }, async () => {
+  let finishGroup, archiveReleased = 0
+  const log = direct({ timeoutMs: 3500, send: () => new Promise(resolve => { finishGroup = resolve }) })
+  const sendingLog = log.send(action())
+  await waitFor(() => finishGroup)
+  try {
+    const sendArchive = createQqRequesterArchiveDeliveryPort({
+      account, connectionId: requesterArchive.connectionId, timeoutMs: 1000,
+      bridge: {
+        async stage(input) {
+          assert.equal(input.mime, 'application/zip')
+          return { nativeUrl: 'http://127.0.0.1/zip', async release() { archiveReleased++ } }
+        },
+        async close() {},
+      },
+      async readApi() { return requesterArchive.message() },
+      async sendApi(native, params) {
+        assert.equal(native, 'upload_private_file')
+        assert.equal(params.user_id, sender.id)
+        assert.equal(params.group_id, undefined)
+        return success()
+      },
+    })
+    assert.equal((await sendArchive(requesterArchive.action())).state, 'uploaded')
+    assert.equal(archiveReleased, 1)
+    assert.equal(log.released(), 0)
+  } finally {
+    finishGroup(success())
+    assert.equal((await sendingLog).state, 'uploaded')
+  }
+  assert.equal(log.released(), 1)
 })
 
 test('abort after dispatch and native deadline freeze without retries and release resources', async () => {

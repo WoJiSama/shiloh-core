@@ -15,6 +15,7 @@ import type { DeviceGatewayFrame } from '../../src/contracts/deviceGateway.js'
 import type { NodeReleaseManifest } from '../../src/contracts/deviceOta.js'
 import { createDeviceAutoUpdater, deriveHubHttpBaseUrl } from '../../src/modules/devices/infrastructure/deviceAutoUpdater.js'
 import { loadDeviceCredential, saveDeviceCredential } from '../../src/modules/devices/infrastructure/deviceCredentialFile.js'
+import type { DeviceClientConnectionOptions } from '../../src/modules/devices/infrastructure/deviceClientConnection.js'
 import { createPcDesktopNode } from '../../src/modules/devices/infrastructure/pcDesktopNode.js'
 import { createServerOpsNode, createServerOpsWsConnector } from '../../src/modules/devices/infrastructure/serverOpsNode.js'
 import { createWsDeviceClientTransport } from '../../src/modules/devices/infrastructure/wsDeviceTransport.js'
@@ -74,6 +75,39 @@ test('credential reads and writes reject symbolic links', async t => {
   await assert.rejects(loadDeviceCredential(link, deviceId), /symbolic link/u)
   await assert.rejects(saveDeviceCredential(link, record), /symbolic link/u)
   assert.equal((await loadDeviceCredential(target, deviceId))?.sessionToken, sessionToken)
+})
+
+test('PC and Server Ops preserve their connection result when a session drops during credential persistence', async t => {
+  for (const platform of ['windows_pc', 'nas'] as const) {
+    await t.test(platform, async t => {
+      let finishSave!: () => void
+      const saving = new Promise<void>(resolve => { finishSave = resolve })
+      const connectTransport: DeviceClientConnectionOptions['connectTransport'] = async ({ onFrame }) => ({
+        send(frame) {
+          if (frame.type === 'auth_hello') onFrame({ type: 'auth_ok', deviceId, sessionToken, heartbeatIntervalMs: 1_000 })
+        },
+        close() {},
+      })
+      const options = {
+        deviceId, name: 'Fixture', token: pairingToken, connectTransport, onSessionTokenRotated: () => saving,
+      }
+      const node = platform === 'windows_pc'
+        ? createPcDesktopNode({ ...options, platform })
+        : createServerOpsNode({ ...options, platform, agentId: 'shiloh' })
+      t.after(() => { finishSave(); node.disconnect() })
+      let settled = false
+      const connecting = node.connect().then(connected => {
+        settled = true
+        return connected
+      })
+      await waitFor(() => node.getStatus().connected)
+      assert.equal(settled, false)
+      node.disconnect()
+      assert.equal(node.getStatus().connected, false)
+      finishSave()
+      assert.equal(await connecting, platform === 'windows_pc')
+    })
+  }
 })
 
 test('Server Ops reconnects over WebSocket with the rotated token and exchanges interactive frames', { timeout: 10_000 }, async t => {

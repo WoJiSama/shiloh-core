@@ -1,24 +1,16 @@
-import puppeteer from 'puppeteer'
-import type { Browser, LaunchOptions, Page } from 'puppeteer'
 import sharp from 'sharp'
-import type { AgentToolContext } from '../../../contracts/agentTool.js'
-import { validateAgentToolImageBytes } from '../../image/infrastructure/agentToolImage.js'
+import {
+  createOfflineScreenshotRenderer, offlineScreenshotCsp, type OfflineScreenshotRendererOptions,
+} from '../../image/infrastructure/offlineScreenshotRenderer.js'
 
-type RenderContext = Pick<AgentToolContext, 'signal' | 'isCurrent' | 'ensureCurrent'>
-
-export interface AgentBilibiliCardRendererOptions {
-  readonly launch?: (options: LaunchOptions) => Promise<Browser>
-  /** Includes launch, rendering and cleanup; never more than five seconds. */
-  readonly timeoutMs?: number
-}
+export interface AgentBilibiliCardRendererOptions extends OfflineScreenshotRendererOptions {}
 
 const WIDTH = 980
-const MAX_HEIGHT = 8192
 const MAX_FIELD_LENGTH = 16_384
 const MAX_HTML_LENGTH = 256 * 1024
 const MAX_COVER_BYTES = 8 * 1024 * 1024
 const MAX_INLINE_COVER_BYTES = 160 * 1024
-const CSP = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+const CSP = offlineScreenshotCsp(true)
 
 export interface AgentBilibiliCardView {
   readonly title: string
@@ -94,110 +86,23 @@ ${view.description ? `<section class="desc">${text(view.description)}</section>`
 
 /** Each card owns a fresh browser, including late launch/page results after cancellation. */
 export function createAgentBilibiliCardRenderer(options: AgentBilibiliCardRendererOptions = {}) {
-  const timeoutMs = options.timeoutMs ?? 5000
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 5000) throw new Error('B站卡片渲染时限须为 1–5000 毫秒')
-  const launch = options.launch ?? (config => puppeteer.launch(config))
-
-  async function render(view: Readonly<AgentBilibiliCardView>, context: RenderContext): Promise<{ mime: string; base64: string }> {
-    let browser: Browser | undefined, page: Page | undefined
-    let closedBrowser: Browser | undefined, closedPage: Page | undefined
-    let closeBrowserPromise: Promise<void> | undefined, closePagePromise: Promise<void> | undefined
-    let stoppedError: Error | undefined
-    const started = Date.now()
-    const remaining = () => Math.max(1, timeoutMs - (Date.now() - started))
-    const closePage = () => {
-      if (page && page !== closedPage) {
-        closedPage = page
-        const ownedPage = page
-        closePagePromise = Promise.resolve().then(() => ownedPage.close()).catch(() => {})
-      }
-      return closePagePromise ?? Promise.resolve()
-    }
-    const closeBrowser = () => {
-      if (browser && browser !== closedBrowser) {
-        closedBrowser = browser
-        const ownedBrowser = browser
-        // A stalled DevTools close must not leave a Chromium process behind.
-        const kill = () => {
-          try { ownedBrowser.process()?.kill('SIGKILL') } catch { /* Already closed or injected launcher has no process. */ }
-        }
-        const forceClose = setTimeout(kill, 250)
-        forceClose.unref()
-        closeBrowserPromise = Promise.resolve().then(() => ownedBrowser.close()).catch(kill).finally(() => clearTimeout(forceClose))
-      }
-      return closeBrowserPromise ?? Promise.resolve()
-    }
-    const cleanup = () => Promise.all([closePage(), closeBrowser()]).then(() => {})
-    let rejectStopped!: (reason: Error) => void
-    const stopped = new Promise<never>((_, reject) => { rejectStopped = reject })
-    const stop = (error: Error) => {
-      if (stoppedError) return
-      stoppedError = error
-      rejectStopped(error)
-      void cleanup()
-    }
-    const onAbort = () => stop(new AgentBilibiliCardError('card_render_cancelled', 'B站卡片渲染已取消'))
-    const timer = setTimeout(() => stop(new AgentBilibiliCardError('card_render_timeout', 'B站卡片渲染超时')), timeoutMs)
-    context.signal.addEventListener('abort', onAbort, { once: true })
-    const checkCurrent = () => {
-      if (stoppedError) throw stoppedError
-      if (context.signal.aborted || !context.isCurrent()) throw new AgentBilibiliCardError('card_render_cancelled', 'B站卡片渲染授权已失效')
-    }
-    const ensureCurrent = async () => {
-      checkCurrent()
-      await context.ensureCurrent?.()
-      checkCurrent()
-    }
-    const work = async () => {
+  return createOfflineScreenshotRenderer<Readonly<AgentBilibiliCardView>>(options, {
+    width: WIDTH,
+    async buildHtml(view, ensureCurrent) {
       await ensureCurrent()
       const cover = await fitCover(view.cover)
-      const html = buildAgentBilibiliCardHtml({ ...view, ...(cover ? { cover } : {}) })
-      await ensureCurrent()
-      try { browser = await launch({ headless: true, timeout: remaining(), protocolTimeout: timeoutMs, args: [
-        '--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-sync',
-        '--metrics-recording-only', '--no-first-run', '--no-default-browser-check', '--disable-breakpad', '--disable-extensions',
-      ] }) } catch (cause) { throw new AgentBilibiliCardError('card_browser_failed', 'B站卡片浏览器启动失败', cause) }
-      if (stoppedError) { void cleanup(); throw stoppedError }
-      await ensureCurrent()
-      page = await browser.newPage()
-      if (stoppedError) { void cleanup(); throw stoppedError }
-      checkCurrent()
-      page.setDefaultTimeout(remaining())
-      page.setDefaultNavigationTimeout(remaining())
-      await page.setJavaScriptEnabled(false)
-      checkCurrent()
-      await page.setBypassServiceWorker(true)
-      checkCurrent()
-      await page.setRequestInterception(true)
-      page.on('request', request => { void request.abort('blockedbyclient').catch(() => {}) })
-      checkCurrent()
-      await page.setOfflineMode(true)
-      checkCurrent()
-      await page.setViewport({ width: WIDTH, height: 900, deviceScaleFactor: 1 })
-      await ensureCurrent()
-      await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: remaining() })
-      checkCurrent()
-      const height = await page.evaluate(() => Math.ceil(Math.max(document.body.scrollHeight, document.documentElement.scrollHeight)))
-      checkCurrent()
-      if (!Number.isInteger(height) || height < 1 || height > MAX_HEIGHT) throw new Error('B站卡片内容超过画布上限')
-      const bytes = await page.screenshot({ type: 'png', encoding: 'binary', captureBeyondViewport: true,
-        clip: { x: 0, y: 0, width: WIDTH, height }, omitBackground: false })
-      await ensureCurrent()
-      return validateAgentToolImageBytes(bytes, 'image/png')
-    }
-    try {
-      const image = await Promise.race([work(), stopped])
-      await Promise.race([cleanup(), stopped])
-      checkCurrent()
-      return image
-    } catch (cause) {
-      if (cause instanceof AgentBilibiliCardError) throw cause
-      throw new AgentBilibiliCardError('card_render_failed', 'B站卡片渲染失败', cause)
-    } finally {
-      clearTimeout(timer)
-      context.signal.removeEventListener('abort', onAbort)
-      void cleanup()
-    }
-  }
-  return { render }
+      return buildAgentBilibiliCardHtml({ ...view, ...(cover ? { cover } : {}) })
+    },
+    errors: {
+      timeoutLimit: 'B站卡片渲染时限须为 1–5000 毫秒',
+      canvasLimit: 'B站卡片内容超过画布上限',
+      cancelled: () => new AgentBilibiliCardError('card_render_cancelled', 'B站卡片渲染已取消'),
+      timedOut: () => new AgentBilibiliCardError('card_render_timeout', 'B站卡片渲染超时'),
+      expired: () => new AgentBilibiliCardError('card_render_cancelled', 'B站卡片渲染授权已失效'),
+      launch: cause => new AgentBilibiliCardError('card_browser_failed', 'B站卡片浏览器启动失败', cause),
+      render: cause => cause instanceof AgentBilibiliCardError
+        ? cause
+        : new AgentBilibiliCardError('card_render_failed', 'B站卡片渲染失败', cause),
+    },
+  })
 }

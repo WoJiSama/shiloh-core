@@ -1,21 +1,13 @@
-import puppeteer from 'puppeteer'
-import type { Browser, LaunchOptions, Page } from 'puppeteer'
-import type { AgentToolContext } from '../../../contracts/agentTool.js'
-import { validateAgentToolImageBytes } from '../../image/infrastructure/agentToolImage.js'
+import {
+  createOfflineScreenshotRenderer, offlineScreenshotCsp, type OfflineScreenshotRendererOptions,
+} from '../../image/infrastructure/offlineScreenshotRenderer.js'
 
-type RenderContext = Pick<AgentToolContext, 'signal' | 'isCurrent' | 'ensureCurrent'>
-
-export interface AgentModrinthCardRendererOptions {
-  readonly launch?: (options: LaunchOptions) => Promise<Browser>
-  /** Includes launch, rendering and cleanup; never more than five seconds. */
-  readonly timeoutMs?: number
-}
+export interface AgentModrinthCardRendererOptions extends OfflineScreenshotRendererOptions {}
 
 const WIDTH = 980
-const MAX_HEIGHT = 8192
 const MAX_FIELD_LENGTH = 16_384
 const MAX_HTML_LENGTH = 256 * 1024
-const CSP = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+const CSP = offlineScreenshotCsp()
 
 function field(view: Readonly<Record<string, unknown>>, key: string, fallback = '未提供'): string {
   const value = view[key]
@@ -51,105 +43,15 @@ ${view.source || view.queryTimeBeijing ? `<footer class="footer">来源：${fiel
 
 /** Each card owns a fresh browser, including late launch/page results after cancellation. */
 export function createAgentModrinthCardRenderer(options: AgentModrinthCardRendererOptions = {}) {
-  const timeoutMs = options.timeoutMs ?? 5000
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 5000) throw new Error('Modrinth 渲染时限须为 1–5000 毫秒')
-  const launch = options.launch ?? (config => puppeteer.launch(config))
-
-  async function render(view: Readonly<Record<string, unknown>>, context: RenderContext): Promise<{ mime: string; base64: string }> {
-    let browser: Browser | undefined, page: Page | undefined
-    let closedBrowser: Browser | undefined, closedPage: Page | undefined
-    let closeBrowserPromise: Promise<void> | undefined, closePagePromise: Promise<void> | undefined
-    let stoppedError: Error | undefined
-    const started = Date.now()
-    const remaining = () => Math.max(1, timeoutMs - (Date.now() - started))
-    const closePage = () => {
-      if (page && page !== closedPage) {
-        closedPage = page
-        const ownedPage = page
-        closePagePromise = Promise.resolve().then(() => ownedPage.close()).catch(() => {})
-      }
-      return closePagePromise ?? Promise.resolve()
-    }
-    const closeBrowser = () => {
-      if (browser && browser !== closedBrowser) {
-        closedBrowser = browser
-        const ownedBrowser = browser
-        // A stalled DevTools close must not leave a Chromium process behind.
-        const kill = () => {
-          try { ownedBrowser.process()?.kill('SIGKILL') } catch { /* Already closed or injected launcher has no process. */ }
-        }
-        const forceClose = setTimeout(kill, 250)
-        forceClose.unref()
-        closeBrowserPromise = Promise.resolve().then(() => ownedBrowser.close()).catch(kill).finally(() => clearTimeout(forceClose))
-      }
-      return closeBrowserPromise ?? Promise.resolve()
-    }
-    const cleanup = () => Promise.all([closePage(), closeBrowser()]).then(() => {})
-    let rejectStopped!: (reason: Error) => void
-    const stopped = new Promise<never>((_, reject) => { rejectStopped = reject })
-    const stop = (error: Error) => {
-      if (stoppedError) return
-      stoppedError = error
-      rejectStopped(error)
-      void cleanup()
-    }
-    const onAbort = () => stop(new Error('Modrinth 卡片渲染已取消'))
-    const timer = setTimeout(() => stop(new Error('Modrinth 卡片渲染超时')), timeoutMs)
-    context.signal.addEventListener('abort', onAbort, { once: true })
-    const checkCurrent = () => {
-      if (stoppedError) throw stoppedError
-      if (context.signal.aborted || !context.isCurrent()) throw new Error('Modrinth 卡片渲染授权已失效')
-    }
-    const ensureCurrent = async () => {
-      checkCurrent()
-      await context.ensureCurrent?.()
-      checkCurrent()
-    }
-    const work = async () => {
-      const html = buildAgentModrinthCardHtml(view)
-      await ensureCurrent()
-      browser = await launch({ headless: true, timeout: remaining(), protocolTimeout: timeoutMs, args: [
-        '--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-sync',
-        '--metrics-recording-only', '--no-first-run', '--no-default-browser-check', '--disable-breakpad', '--disable-extensions',
-      ] })
-      if (stoppedError) { void cleanup(); throw stoppedError }
-      await ensureCurrent()
-      page = await browser.newPage()
-      if (stoppedError) { void cleanup(); throw stoppedError }
-      checkCurrent()
-      page.setDefaultTimeout(remaining())
-      page.setDefaultNavigationTimeout(remaining())
-      await page.setJavaScriptEnabled(false)
-      checkCurrent()
-      await page.setBypassServiceWorker(true)
-      checkCurrent()
-      await page.setRequestInterception(true)
-      page.on('request', request => { void request.abort('blockedbyclient').catch(() => {}) })
-      checkCurrent()
-      await page.setOfflineMode(true)
-      checkCurrent()
-      await page.setViewport({ width: WIDTH, height: 900, deviceScaleFactor: 1 })
-      await ensureCurrent()
-      await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: remaining() })
-      checkCurrent()
-      const height = await page.evaluate(() => Math.ceil(Math.max(document.body.scrollHeight, document.documentElement.scrollHeight)))
-      checkCurrent()
-      if (!Number.isInteger(height) || height < 1 || height > MAX_HEIGHT) throw new Error('Modrinth 卡片内容超过画布上限')
-      const bytes = await page.screenshot({ type: 'png', encoding: 'binary', captureBeyondViewport: true,
-        clip: { x: 0, y: 0, width: WIDTH, height }, omitBackground: false })
-      await ensureCurrent()
-      return validateAgentToolImageBytes(bytes, 'image/png')
-    }
-    try {
-      const image = await Promise.race([work(), stopped])
-      await Promise.race([cleanup(), stopped])
-      checkCurrent()
-      return image
-    } finally {
-      clearTimeout(timer)
-      context.signal.removeEventListener('abort', onAbort)
-      void cleanup()
-    }
-  }
-  return { render }
+  return createOfflineScreenshotRenderer(options, {
+    width: WIDTH,
+    buildHtml: buildAgentModrinthCardHtml,
+    errors: {
+      timeoutLimit: 'Modrinth 渲染时限须为 1–5000 毫秒',
+      canvasLimit: 'Modrinth 卡片内容超过画布上限',
+      cancelled: () => new Error('Modrinth 卡片渲染已取消'),
+      timedOut: () => new Error('Modrinth 卡片渲染超时'),
+      expired: () => new Error('Modrinth 卡片渲染授权已失效'),
+    },
+  })
 }

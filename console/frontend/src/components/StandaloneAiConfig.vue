@@ -52,14 +52,13 @@ const capabilities = computed(() => selected.value?.capabilities)
 const direct = computed(() => capabilities.value?.credentialMode === 'env-or-stored')
 const maxProviders = computed(() => capabilities.value?.maxProviders ?? 1)
 const maxWeight = computed(() => capabilities.value?.maxWeight ?? 100)
-const suffix = computed(() => active.value === 'semanticMemory.embedding' ? '/embeddings' :
-  active.value === 'semanticMemory.rerank' ? '/rerank' : '')
-const baseUrlHint = computed(() => 'https://api.example.com/v1' + suffix.value)
-const searchModes = [
-  { value: 'auto', label: '自动适配' },
-  { value: 'on', label: '请求启用联网搜索' },
-  { value: 'off', label: '不附加联网搜索参数' }
-]
+const endpoint = computed(() => capabilities.value?.endpoint)
+const baseUrlHint = computed(() => 'https://api.example.com/v1' + (endpoint.value?.suffix ?? ''))
+const parameter = computed(() => capabilities.value?.parameter)
+const disabledBy = computed(() => capabilities.value?.disabledBy)
+const searchModeLabels = { auto: '自动适配', on: '请求启用联网搜索', off: '不附加联网搜索参数' }
+const searchModes = computed(() => parameter.value?.key === 'webSearch' ?
+  parameter.value.options.map(value => ({ value, label: searchModeLabels[value] })) : [])
 const fallback = computed(() => selected.value?.fallbackConfigKey)
 const rows = computed(() => drafts.value[active.value] ?? [])
 const effective = computed(() => {
@@ -89,8 +88,9 @@ function validate(row: Draft) {
     return '请填写模型名称，最多 200 个字符'
   try {
     const url = new URL(row.baseUrl)
-    if (suffix.value && (!url.pathname.endsWith(suffix.value) || row.baseUrl.length > 2048))
-      return '请填写以 ' + suffix.value + ' 结尾的完整 API 地址（最多 2048 个字符）'
+    const rule = endpoint.value
+    if (rule && (!url.pathname.endsWith(rule.suffix) || row.baseUrl.length > rule.maxLength))
+      return `请填写以 ${rule.suffix} 结尾的完整 API 地址（最多 ${rule.maxLength} 个字符）`
     if (
       !['http:', 'https:'].includes(url.protocol) ||
       url.username ||
@@ -124,11 +124,11 @@ function validate(row: Draft) {
     : '请填写有效的环境变量名，密钥请填入 API Key 栏'
 }
 function payload(row: Draft) {
+  const key = parameter.value?.key
   const common = {
     baseUrl: row.baseUrl.trim(),
     name: row.name.trim(),
-    ...(active.value === 'tools.search' ? { webSearch: row.webSearch } : {}),
-    ...(active.value === 'semanticMemory.embedding' ? { enabled: row.enabled } : {}),
+    ...(key ? { [key]: row[key] } : {}),
     ...(row.weight === 1 ? {} : { weight: row.weight })
   }
   if (direct.value && !row.editEnv) {
@@ -154,6 +154,7 @@ const validation = computed(() => {
   return ''
 })
 function addProvider() {
+  const field = parameter.value
   if (rows.value.length < maxProviders.value)
     rows.value.push({
       name: '',
@@ -161,8 +162,7 @@ function addProvider() {
       apiKeyEnv: '',
       apiKey: '',
       apiKeyConfigured: false,
-      ...(active.value === 'tools.search' ? { webSearch: 'auto' as const } : {}),
-      ...(active.value === 'semanticMemory.embedding' ? { enabled: false } : {}),
+      ...(field ? { [field.key]: field.initial } : {}),
       weight: 1,
       editEnv: false
     })
@@ -356,23 +356,10 @@ onBeforeUnmount(() => {
       <p v-if="!fallback && !rows.length" class="field-help">
         {{ dirty ? '保存后将移除该服务配置。' : '尚未配置此服务。' }}
       </p>
-      <p v-if="active === 'semanticMemory.rerank' && !view.sections['semanticMemory.embedding']?.[0]?.enabled" class="field-help">
+      <p v-if="disabledBy && !view.sections[disabledBy]?.[0]?.enabled" class="field-help">
         向量检索未启用，重排配置暂不生效。
       </p>
-      <p
-        v-if="
-          ['personMemoryExtraction', 'midtermSummary', 'groupMemoryExtraction', 'vision'].includes(
-            active
-          )
-        "
-        class="field-help"
-      >
-        {{
-          active === 'vision'
-            ? '此配置用于兼容流程的图片描述。v2 对话中的图片直接交给主对话模型。'
-            : '此配置用于兼容流程。v2 的记忆整理和滚动摘要由主对话模型一起生成。'
-        }}
-      </p>
+      <p v-if="selected.note" class="field-help">{{ selected.note }}</p>
       <p v-if="fallback && effective?.length" class="field-help">
         当前模型 {{ effective.map((row) => row.name).join('、') }}
       </p>
@@ -405,11 +392,11 @@ onBeforeUnmount(() => {
           >
         </div>
         <div class="field-grid">
-          <div v-if="active === 'tools.search'" class="form-field">
+          <div v-if="parameter?.key === 'webSearch'" class="form-field">
             <label>联网参数</label>
             <NSelect v-model:value="row.webSearch" :options="searchModes" aria-label="联网参数" />
           </div>
-          <div v-if="active === 'semanticMemory.embedding'" class="form-field">
+          <div v-if="parameter?.key === 'enabled'" class="form-field">
             <label>启用向量检索</label>
             <NSwitch v-model:value="row.enabled" aria-label="启用向量检索" />
             <span class="field-help">关闭后保留配置，暂停向量和重排请求。v2 仍可按关键词检索。</span>

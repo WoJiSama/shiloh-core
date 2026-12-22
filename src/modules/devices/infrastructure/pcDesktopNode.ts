@@ -6,7 +6,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { promisify } from 'node:util'
-import type { DeviceGatewayFrame, DeviceToolDescriptor, DeviceTransportConnection } from '../../../contracts/deviceGateway.js'
+import type { DeviceGatewayFrame, DeviceToolDescriptor } from '../../../contracts/deviceGateway.js'
 import type {
   PcDesktopAllowlistConfig,
   PcDesktopDiskInfo,
@@ -41,10 +41,14 @@ import {
   validateShellCommand,
 } from '../domain/pcDesktopPolicy.js'
 import { parseDfPosixOutput } from '../domain/serverOpsPolicy.js'
+import {
+  createDeviceClientConnection, notifyDeviceObserver, type DeviceFrame, type DeviceFramePayload,
+  type DeviceInvocationContext, type InteractiveDeviceConnectionOptions,
+} from './deviceClientConnection.js'
+import { parseDeviceToolArguments } from './deviceToolArguments.js'
 
 const execFileAsync = promisify(execFile)
 const commandTimeoutMs = 30_000
-const authTimeoutMs = 15_000
 const maxPathBytes = 4096
 const maxClipboardBytes = 256 * 1024
 const maxAppNameBytes = 256
@@ -87,26 +91,6 @@ type DesktopCommandOptions = {
 }
 class DesktopShellInterrupted extends Error {}
 
-type InvokeFrame = Extract<DeviceGatewayFrame, { type: 'invoke_tool' }>
-type TransportHandlers = {
-  onFrame(frame: DeviceGatewayFrame): void
-  onClose(reason?: string): void
-}
-
-type Frame<T extends DeviceGatewayFrame['type']> = Extract<DeviceGatewayFrame, { type: T }>
-type FramePayload<T extends DeviceGatewayFrame['type']> = Omit<Frame<T>, 'type'>
-
-type ConnectionAttempt = {
-  readonly ready: Promise<boolean>
-  readonly resolve: (connected: boolean) => void
-  authenticated: boolean
-  helloDelivered: boolean
-  tokenSaved?: Promise<void>
-  transport?: DeviceTransportConnection
-  authTimeout?: NodeJS.Timeout
-  heartbeat?: NodeJS.Timeout
-}
-
 interface DesktopAdapters {
   readonly readSystemInfo: () => Readonly<Record<string, unknown>> | Promise<Readonly<Record<string, unknown>>>
   readonly readClipboard: (timeoutMs: number) => string | Promise<string>
@@ -128,42 +112,30 @@ interface DesktopAdapters {
   readonly lockScreen: (timeoutMs: number) => void | Promise<void>
 }
 
-export interface PcDesktopNodeOptions extends Partial<DesktopAdapters> {
-  readonly deviceId: string
+export interface PcDesktopNodeOptions extends Partial<DesktopAdapters>, InteractiveDeviceConnectionOptions {
   readonly name: string
   readonly platform: PcDesktopPlatform
-  readonly version?: string
-  readonly token: string
   readonly allowlist?: PcDesktopAllowlistConfig
-  readonly connectTransport: (handlers: TransportHandlers) => Promise<DeviceTransportConnection>
-  readonly now?: () => number
   readonly getLastExternalWindow?: () => PcDesktopWindowInfo | undefined
-  readonly onSessionTokenRotated?: (sessionToken: string) => void | Promise<void>
   readonly onConnectionStateChanged?: (connected: boolean) => void | Promise<void>
-  readonly autoReconnect?: { readonly enabled: boolean; readonly initialDelayMs?: number; readonly maxDelayMs?: number }
-  readonly onUpdateCommand?: (frame: Frame<'update_command'>) => void | Promise<void>
-  readonly onUpdateAvailable?: (frame: Frame<'update_available'>) => void | Promise<void>
-  readonly onUiNotify?: (frame: Frame<'ui_notify'>) => void | Promise<void>
-  readonly onTaskProgress?: (frame: Frame<'task_progress'>) => void | Promise<void>
-  readonly onPresenceHint?: (frame: Frame<'presence_hint'>) => void | Promise<void>
-  readonly onClientReply?: (frame: Frame<'client_reply'>) => void | Promise<void>
-  readonly onCompanionState?: (frame: Frame<'companion_state'>) => void | Promise<void>
-  readonly onClientStreamDelta?: (frame: Frame<'client_stream_delta'>) => void | Promise<void>
-  readonly onClientToolEvent?: (frame: Frame<'client_tool_event'>) => void | Promise<void>
-  readonly onCompanionMood?: (frame: Frame<'companion_mood'>) => void | Promise<void>
-  readonly onCompanionBubble?: (frame: Frame<'companion_bubble'>) => void | Promise<void>
-  readonly onCompanionHistory?: (frame: Frame<'companion_history'>) => void | Promise<void>
+  readonly onClientReply?: (frame: DeviceFrame<'client_reply'>) => void | Promise<void>
+  readonly onCompanionState?: (frame: DeviceFrame<'companion_state'>) => void | Promise<void>
+  readonly onClientStreamDelta?: (frame: DeviceFrame<'client_stream_delta'>) => void | Promise<void>
+  readonly onClientToolEvent?: (frame: DeviceFrame<'client_tool_event'>) => void | Promise<void>
+  readonly onCompanionMood?: (frame: DeviceFrame<'companion_mood'>) => void | Promise<void>
+  readonly onCompanionBubble?: (frame: DeviceFrame<'companion_bubble'>) => void | Promise<void>
+  readonly onCompanionHistory?: (frame: DeviceFrame<'companion_history'>) => void | Promise<void>
 }
 
 export interface PcDesktopNodeHandle extends PcDesktopNode {
   sendFrame(frame: DeviceGatewayFrame): Promise<boolean>
-  sendClientPrompt(input: FramePayload<'client_prompt'>): Promise<boolean>
-  sendApprovalDecision(input: FramePayload<'approval_decision'>): Promise<boolean>
+  sendClientPrompt(input: DeviceFramePayload<'client_prompt'>): Promise<boolean>
+  sendApprovalDecision(input: DeviceFramePayload<'approval_decision'>): Promise<boolean>
   requestCompanionSync(requestId: string): Promise<boolean>
-  requestCompanionHistory(input: FramePayload<'companion_request_history'>): Promise<boolean>
-  setCompanionSession(input: FramePayload<'companion_set_session'>): Promise<boolean>
-  submitCrossDeviceTask(input: FramePayload<'task_submit'>): Promise<boolean>
-  reportUpdateStatus(status: FramePayload<'update_status'>): Promise<boolean>
+  requestCompanionHistory(input: DeviceFramePayload<'companion_request_history'>): Promise<boolean>
+  setCompanionSession(input: DeviceFramePayload<'companion_set_session'>): Promise<boolean>
+  submitCrossDeviceTask(input: DeviceFramePayload<'task_submit'>): Promise<boolean>
+  reportUpdateStatus(status: DeviceFramePayload<'update_status'>): Promise<boolean>
 }
 
 async function defaultRunCommand(
@@ -971,35 +943,15 @@ function createCapabilities(maxFileBytes: number, allowScreenCapture: boolean, a
     (allowShellCommands || tool.name !== 'pc_run_shell'))))
 }
 
-function parseToolArguments(frame: InvokeFrame, tool: DeviceToolDescriptor, maxJsonBytes: number): Record<string, unknown> {
+function parseToolArguments(frame: DeviceFrame<'invoke_tool'>, tool: DeviceToolDescriptor, maxJsonBytes: number): Record<string, unknown> {
   if (typeof frame.argumentsJson !== 'string' || Buffer.byteLength(frame.argumentsJson, 'utf8') > maxJsonBytes) {
     throw new TypeError('Invalid tool arguments size')
   }
-  let value: unknown
-  try { value = JSON.parse(frame.argumentsJson) } catch { throw new TypeError('Invalid tool arguments JSON') }
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new TypeError('Tool arguments must be an object')
-  }
-  if (Object.keys(value).some(key => !Object.hasOwn(tool.parameters.properties as object, key))) {
-    throw new TypeError('Unexpected tool argument')
-  }
+  const value = parseDeviceToolArguments(frame.argumentsJson, tool)
   if ((tool.parameters.required as readonly string[]).some(key => !Object.hasOwn(value, key))) {
     throw new TypeError('Missing required tool argument')
   }
-  return value as Record<string, unknown>
-}
-
-async function closeTransport(transport: DeviceTransportConnection, reason?: string): Promise<void> {
-  try { await transport.close(reason) } catch { /* Transport cleanup is best effort. */ }
-}
-
-async function notify<T>(callback: ((value: T) => void | Promise<void>) | undefined, value: T): Promise<void> {
-  try { await callback?.(value) } catch { /* Observer failures leave the connection usable. */ }
-}
-
-function reconnectDelay(value: number | undefined, fallback: number): number {
-  if (value === undefined || !Number.isFinite(value)) return fallback
-  return Math.max(1, Math.min(Math.trunc(value), 2_147_483_647))
+  return value
 }
 
 export function createPcDesktopNode(options: PcDesktopNodeOptions): PcDesktopNodeHandle {
@@ -1041,16 +993,7 @@ export function createPcDesktopNode(options: PcDesktopNodeOptions): PcDesktopNod
     runShell = defaults.runShell,
     lockScreen = defaults.lockScreen,
   } = options
-  const maxReconnectDelay = reconnectDelay(options.autoReconnect?.maxDelayMs, 30_000)
-  const initialReconnectDelay = Math.min(maxReconnectDelay, reconnectDelay(options.autoReconnect?.initialDelayMs, 2_000))
   let canonicalRoots: readonly string[] | undefined
-  let token = options.token
-  let tokenWrites = Promise.resolve()
-  let active: ConnectionAttempt | undefined
-  let revoked = false
-  let wantsConnection = false
-  let reconnectTimer: NodeJS.Timeout | undefined
-  let nextReconnectDelay = initialReconnectDelay
 
   async function allowedPath(requested: string): Promise<string> {
     if (!canonicalRoots?.length) throw new TypeError('Path is outside the allowed roots')
@@ -1206,59 +1149,8 @@ export function createPcDesktopNode(options: PcDesktopNodeOptions): PcDesktopNod
     }
   }
 
-  function endAttempt(attempt: ConnectionAttempt, reason?: string, close = true): void {
-    if (active !== attempt) return
-    const connected = attempt.authenticated && attempt.helloDelivered
-    active = undefined
-    clearTimeout(attempt.authTimeout)
-    clearInterval(attempt.heartbeat)
-    if (!connected || revoked) attempt.resolve(false)
-    if (close && attempt.transport) void closeTransport(attempt.transport, reason)
-    scheduleReconnect()
-    if (connected) void notify(options.onConnectionStateChanged, false)
-  }
-
-  function scheduleReconnect(): void {
-    if (!options.autoReconnect?.enabled || !wantsConnection || revoked || active || reconnectTimer) return
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = undefined
-      void startConnection()
-    }, nextReconnectDelay)
-    nextReconnectDelay = Math.min(maxReconnectDelay, nextReconnectDelay * 2)
-  }
-
-  function cancelReconnect(): void {
-    clearTimeout(reconnectTimer)
-    reconnectTimer = undefined
-  }
-
-  function completeAuthentication(attempt: ConnectionAttempt): void {
-    if (active !== attempt || !attempt.authenticated || !attempt.helloDelivered) return
-    clearTimeout(attempt.authTimeout)
-    nextReconnectDelay = initialReconnectDelay
-    if (attempt.tokenSaved) void attempt.tokenSaved.then(() => attempt.resolve(!revoked))
-    else attempt.resolve(true)
-    void notify(options.onConnectionStateChanged, true)
-  }
-
-  async function send(attempt: ConnectionAttempt, frame: DeviceGatewayFrame): Promise<boolean> {
-    if (active !== attempt || !attempt.transport) return false
-    try {
-      await attempt.transport.send(frame)
-      return true
-    } catch {
-      endAttempt(attempt, 'device_transport_error')
-      return false
-    }
-  }
-
-  async function sendFrame(frame: DeviceGatewayFrame): Promise<boolean> {
-    const attempt = active
-    return attempt?.authenticated && attempt.helloDelivered ? send(attempt, frame) : false
-  }
-
-  async function invoke(attempt: ConnectionAttempt, frame: InvokeFrame): Promise<void> {
-    let status: Frame<'tool_result'>['status'] = 'succeeded'
+  async function invoke(frame: DeviceFrame<'invoke_tool'>, { respond }: DeviceInvocationContext): Promise<void> {
+    let status: DeviceFrame<'tool_result'>['status'] = 'succeeded'
     let content: string
     try {
       if (!Number.isSafeInteger(frame.timeoutMs) || frame.timeoutMs < 1) throw new TypeError('Invalid invocation timeout')
@@ -1273,134 +1165,51 @@ export function createPcDesktopNode(options: PcDesktopNodeOptions): PcDesktopNod
       status = error instanceof DesktopShellInterrupted ? 'unknown' : 'failed'
       content = error instanceof Error ? error.message : 'Tool execution failed'
     }
-    await send(attempt, { type: 'tool_result', requestId: frame.requestId, status, content })
+    await respond(status, content)
   }
 
-  function handleFrame(attempt: ConnectionAttempt, frame: DeviceGatewayFrame): void {
-    if (active !== attempt || !attempt.transport) return
+  function handleCompanionFrame(frame: DeviceGatewayFrame): void {
     switch (frame.type) {
-      case 'auth_ok': {
-        if (attempt.authenticated || frame.deviceId !== deviceId || !frame.sessionToken ||
-            !Number.isSafeInteger(frame.heartbeatIntervalMs) || frame.heartbeatIntervalMs < 1) {
-          endAttempt(attempt, 'invalid_auth_response')
-          return
-        }
-        if (token !== frame.sessionToken && options.onSessionTokenRotated) {
-          tokenWrites = tokenWrites.then(() => notify(options.onSessionTokenRotated, frame.sessionToken))
-          attempt.tokenSaved = tokenWrites
-        }
-        token = frame.sessionToken
-        attempt.authenticated = true
-        attempt.heartbeat = setInterval(() => {
-          void send(attempt, { type: 'heartbeat_ping', ts: now() })
-        }, Math.min(frame.heartbeatIntervalMs, 2_147_483_647))
-        attempt.heartbeat.unref()
-        completeAuthentication(attempt)
-        break
-      }
-      case 'auth_error':
-        if (frame.code === 'device_revoked') {
-          revoked = true
-          token = ''
-        }
-        endAttempt(attempt, 'device_authentication_rejected')
-        break
-      case 'revoke':
-        revoked = true
-        token = ''
-        endAttempt(attempt, frame.reason)
-        break
-      case 'heartbeat_ping':
-        if (attempt.authenticated) void send(attempt, { type: 'heartbeat_pong', ts: frame.ts })
-        break
-      case 'invoke_tool':
-        if (attempt.authenticated) void invoke(attempt, frame)
-        break
-      case 'update_command':
-        if (attempt.authenticated) void notify(options.onUpdateCommand, frame)
-        break
-      case 'update_available':
-        if (attempt.authenticated) void notify(options.onUpdateAvailable, frame)
-        break
-      case 'ui_notify':
-        if (attempt.authenticated) void notify(options.onUiNotify, frame)
-        break
-      case 'task_progress':
-        if (attempt.authenticated) void notify(options.onTaskProgress, frame)
-        break
-      case 'presence_hint':
-        if (attempt.authenticated) void notify(options.onPresenceHint, frame)
-        break
       case 'client_reply':
-        if (attempt.authenticated) void notify(options.onClientReply, frame)
+        void notifyDeviceObserver(options.onClientReply, frame)
         break
       case 'companion_state':
-        if (attempt.authenticated) void notify(options.onCompanionState, frame)
+        void notifyDeviceObserver(options.onCompanionState, frame)
         break
       case 'client_stream_delta':
-        if (attempt.authenticated) void notify(options.onClientStreamDelta, frame)
+        void notifyDeviceObserver(options.onClientStreamDelta, frame)
         break
       case 'client_tool_event':
-        if (attempt.authenticated) void notify(options.onClientToolEvent, frame)
+        void notifyDeviceObserver(options.onClientToolEvent, frame)
         break
       case 'companion_mood':
-        if (attempt.authenticated) void notify(options.onCompanionMood, frame)
+        void notifyDeviceObserver(options.onCompanionMood, frame)
         break
       case 'companion_bubble':
-        if (attempt.authenticated) void notify(options.onCompanionBubble, frame)
+        void notifyDeviceObserver(options.onCompanionBubble, frame)
         break
       case 'companion_history':
-        if (attempt.authenticated) void notify(options.onCompanionHistory, frame)
+        void notifyDeviceObserver(options.onCompanionHistory, frame)
         break
     }
   }
 
-  async function openConnection(attempt: ConnectionAttempt): Promise<void> {
-    try {
-      const roots = canonicalRoots ?? await resolveCanonicalRoots(allowedRoots)
-      if (active !== attempt) return
-      canonicalRoots = roots
-      const transport = await options.connectTransport({
-        onFrame: frame => handleFrame(attempt, frame),
-        onClose: reason => endAttempt(attempt, reason, false),
+  const { connect, disconnect, isConnected, sendFrame } = createDeviceClientConnection(options, {
+    deviceId, version, now, capabilities, invoke, interactive: options,
+    onFrame: handleCompanionFrame,
+    connectionObserver: options,
+    // The runner can still finish starting after the authenticated transport drops during credential persistence.
+    readyAfterDisconnect: true,
+    prepareTransport(signal) {
+      if (!canonicalRoots) return resolveCanonicalRoots(allowedRoots).then(roots => {
+        if (!signal.aborted) canonicalRoots = roots
       })
-      if (active !== attempt) {
-        await closeTransport(transport, 'connection_cancelled')
-        return
-      }
-      attempt.transport = transport
-      await transport.send({ type: 'auth_hello', deviceId, token, version, capabilities })
-      attempt.helloDelivered = true
-      completeAuthentication(attempt)
-    } catch {
-      endAttempt(attempt, 'device_connection_failed')
-    }
-  }
-
-  function startConnection(): Promise<boolean> {
-    if (active) return active.ready
-    let resolve!: ConnectionAttempt['resolve']
-    const ready = new Promise<boolean>(settle => { resolve = settle })
-    const attempt: ConnectionAttempt = { ready, resolve, authenticated: false, helloDelivered: false }
-    active = attempt
-    attempt.authTimeout = setTimeout(() => endAttempt(attempt, 'device_authentication_timeout'), authTimeoutMs)
-    void openConnection(attempt)
-    return ready
-  }
+    },
+  })
 
   return {
-    connect() {
-      if (revoked) return Promise.resolve(false)
-      wantsConnection = true
-      cancelReconnect()
-      return startConnection()
-    },
-    disconnect(reason = 'node_disconnected') {
-      wantsConnection = false
-      cancelReconnect()
-      nextReconnectDelay = initialReconnectDelay
-      if (active) endAttempt(active, reason)
-    },
+    connect,
+    disconnect,
     sendFrame,
     sendClientPrompt: input => sendFrame({ ...input, type: 'client_prompt' }),
     sendApprovalDecision: input => sendFrame({ ...input, type: 'approval_decision' }),
@@ -1410,7 +1219,7 @@ export function createPcDesktopNode(options: PcDesktopNodeOptions): PcDesktopNod
     submitCrossDeviceTask: input => sendFrame({ ...input, type: 'task_submit' }),
     reportUpdateStatus: status => sendFrame({ ...status, type: 'update_status' }),
     getStatus() {
-      return { deviceId, name, platform, connected: active?.authenticated === true && active.helloDelivered, capabilities }
+      return { deviceId, name, platform, connected: isConnected(), capabilities }
     },
   }
 }

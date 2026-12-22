@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { hostLookups, watchedEnvironment } from './helpers/standaloneHostEnvironment.mjs'
 import { readStandaloneAgentConfig } from '../dist/backend/bootstrap/standaloneAgentConfig.js'
 
 const defaults = { enabled: false, retentionDays: 30, maxMessagesPerConversation: 1000, timeoutMs: 5000 }
@@ -38,20 +39,14 @@ test('history is opt-in and supplies bounded defaults', t => {
 
 test('enabled history requires no vector backend or additional credential reads', t => {
   const { read } = fixture(t)
-  const credentialReads = []
-  const credentials = new Proxy({ TEST_MODEL_KEY: 'main-secret-value' }, {
-    get(target, key) {
-      credentialReads.push(key)
-      assert.ok(['TEST_MODEL_KEY', 'SHILOH_AGENT_REDIS_URL'].includes(key), `unexpected credential read: ${String(key)}`)
-      return Reflect.get(target, key)
-    },
-  })
+  const expected = hostLookups('TEST_MODEL_KEY')
+  const { reads, env: credentials } = watchedEnvironment({ TEST_MODEL_KEY: 'main-secret-value' }, expected)
   const configured = read({ enabled: true }, { credentials })
   assert.deepEqual(configured.history, { ...defaults, enabled: true })
   assert.equal(configured.semanticMemory.enabled, false)
   assert.equal(Object.hasOwn(configured.semanticMemory, 'embedding'), false)
   assert.equal(Object.hasOwn(configured.semanticMemory, 'rerank'), false)
-  assert.deepEqual(credentialReads, ['TEST_MODEL_KEY', 'SHILOH_AGENT_REDIS_URL'])
+  assert.deepEqual(reads, expected)
 })
 
 test('history preview works without credentials or vector configuration', t => {

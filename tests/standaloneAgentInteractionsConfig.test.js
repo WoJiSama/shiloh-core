@@ -3,6 +3,7 @@ import { lstat, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { hostReads, watchedEnvironment } from './helpers/standaloneHostEnvironment.mjs'
 import { importBilibiliHost } from './helpers/bilibiliQualitySource.mjs'
 
 const defaultTools = {
@@ -35,10 +36,10 @@ test('standalone interactions default off, accept one explicit boolean and need 
   const f = await fixture(t)
   assert.deepEqual((await f.read()).tools, defaultTools)
   assert.deepEqual((await f.read({ tools: { interactions: { enabled: false } } })).tools, defaultTools)
-  const reads = [], env = new Proxy({ MAIN_KEY: 'private-model-key' }, { get(target, key) { reads.push(key); assert.ok(['MAIN_KEY', 'SHILOH_AGENT_REDIS_URL'].includes(key)); return target[key] } })
+  const { reads, env } = watchedEnvironment({ MAIN_KEY: 'private-model-key' })
   const enabled = await f.read({ tools: { interactions: { enabled: true } } }, env)
   assert.deepEqual(enabled.tools, { ...defaultTools, interactions: { enabled: true } }); assert.ok(Object.isFrozen(enabled.tools.interactions))
-  assert.ok(reads.every(key => ['MAIN_KEY', 'SHILOH_AGENT_REDIS_URL'].includes(key)))
+  assert.deepEqual(reads, hostReads)
   assert.equal(enabled.mediaRelay.enabled, false); assert.equal(enabled.tools.videoSearch, undefined)
   assert.deepEqual((await f.read({ tools: { interactions: { enabled: true } } }, {}, { requireCredentials: false })).tools, enabled.tools)
   await assert.rejects(lstat(path.join(f.directory, 'untouched-data')), { code: 'ENOENT' })

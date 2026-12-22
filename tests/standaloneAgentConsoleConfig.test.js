@@ -3,6 +3,7 @@ import { lstat, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { hostLookups, hostReads, watchedEnvironment as environment } from './helpers/standaloneHostEnvironment.mjs'
 import { importBilibiliHost } from './helpers/bilibiliQualitySource.mjs'
 
 const { readStandaloneAgentConfig } = await importBilibiliHost('bootstrap/standaloneAgentConfig.js')
@@ -22,16 +23,8 @@ async function fixture(t) {
     return readStandaloneAgentConfig(file, env, options)
   } }
 }
-// The host checks the optional Bilibili DNS setting independently of console credentials.
-const hostReads = ['MAIN_KEY', 'SHILOH_AGENT_BILIBILI_DNS', 'SHILOH_AGENT_REDIS_URL']
-const hostReadsWithConsoleToken = ['MAIN_KEY', 'LOCAL_CONSOLE_TOKEN', 'SHILOH_AGENT_BILIBILI_DNS', 'SHILOH_AGENT_REDIS_URL']
-function environment(values, allowed) {
-  const reads = []
-  return { reads, env: new Proxy(values, { get(target, key) {
-    reads.push(key); assert.ok(allowed.includes(key), `unexpected environment lookup: ${String(key)}`)
-    return Reflect.get(target, key)
-  } }) }
-}
+
+const hostReadsWithConsoleToken = hostLookups('MAIN_KEY', 'LOCAL_CONSOLE_TOKEN')
 
 test('standalone console defaults off with a private dedicated user path and no credential lookup or storage writes', async t => {
   const f = await fixture(t)

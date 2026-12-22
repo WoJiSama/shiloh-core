@@ -7,7 +7,7 @@ import type {
   JarvisDeviceSummary,
   JarvisSessionSummary
 } from '../../../../src/contracts/jarvisWeb'
-import { ApiError } from './api'
+import { createJarvisTransport, isRecord, queryPath } from './jarvisTransport'
 
 export type {
   KernelTurnClassification,
@@ -68,52 +68,10 @@ interface JarvisMessagesChanged {
   reset?: boolean
 }
 
-function consoleToken(): string {
-  try {
-    return localStorage.getItem('shiloh-console-token') || ''
-  } catch {
-    return ''
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-async function jarvisFetch(path: string, init: RequestInit = {}, fetchImpl: typeof fetch = fetch) {
-  const headers = new Headers(init.headers)
-  const token = consoleToken()
-  if (token) headers.set('x-console-token', token)
-  if (!headers.has('accept')) headers.set('accept', 'application/json')
-  if (init.body) headers.set('content-type', 'application/json')
-
-  const response = await fetchImpl(path, {
-    ...init,
-    headers,
-    credentials: 'same-origin',
-    cache: 'no-store',
-    redirect: 'error'
-  })
-  if (response.ok) return response
-
-  const data: unknown = await response.json().catch(() => undefined)
-  if (response.status === 401 && typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('console:unauthorized'))
-  }
-  const details = isRecord(data)
-    ? { ...data, error: typeof data.error === 'string' ? data.error : undefined }
-    : {}
-  throw new ApiError(response.status, details)
-}
-
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await jarvisFetch(path, init)
-  return (await response.json()) as T
-}
-
-function postJson<T>(path: string, input: object) {
-  return requestJson<T>(path, { method: 'POST', body: JSON.stringify(input) })
-}
+const { requestJson, postJson, streamSse } = createJarvisTransport({
+  announceUnauthorizedAfterAbort: true,
+  missingStreamMessage: '接口未返回对话流'
+})
 
 async function requestList<T>(path: string, key: string, options?: QueryOptions): Promise<T[]> {
   const data = await requestJson<unknown>(path, options)
@@ -122,17 +80,6 @@ async function requestList<T>(path: string, key: string, options?: QueryOptions)
   return items as T[]
 }
 
-function withLimit(path: string, limit?: number) {
-  return limit === undefined ? path : `${path}?${new URLSearchParams({ limit: String(limit) })}`
-}
-
-function queryPath(path: string, query: Record<string, string | number | undefined>) {
-  const search = new URLSearchParams()
-  for (const [key, value] of Object.entries(query)) {
-    if (value !== undefined) search.set(key, String(value))
-  }
-  return search.size ? `${path}?${search}` : path
-}
 
 export async function fetchJarvisSessions(
   options?: QueryOptions & { cursor?: string; q?: string }
@@ -210,7 +157,7 @@ export function revokeJarvisDevice(deviceId: string, reason?: string) {
 }
 
 export function fetchJarvisEvents(limit?: number, options?: QueryOptions) {
-  return requestList<JarvisEvent>(withLimit('/api/jarvis/events', limit), 'events', options)
+  return requestList<JarvisEvent>(queryPath('/api/jarvis/events', { limit }), 'events', options)
 }
 
 const frameTypes = new Set<string>([
@@ -226,122 +173,24 @@ const frameTypes = new Set<string>([
   'error'
 ] satisfies JarvisSseFrame['type'][])
 
-function decodeFrame(eventName: string, data: string) {
-  let payload: unknown
-  try {
-    payload = JSON.parse(data)
-  } catch {
-    return undefined
-  }
-  if (!isRecord(payload)) return undefined
-  const type = eventName && eventName !== 'message' ? eventName : payload.type
-  if (typeof type !== 'string') return undefined
-  if (payload.type !== undefined && payload.type !== type) return undefined
-  if (type === 'error' && typeof payload.error === 'string' && payload.message === undefined) {
-    return { type, code: payload.error, message: '对话请求失败' }
-  }
-  return { ...payload, type }
-}
-
-async function streamJarvisSse(
-  path: string,
-  init: RequestInit,
-  onEvent: (frame: NonNullable<ReturnType<typeof decodeFrame>>) => void,
-  fetchImpl?: typeof fetch,
-  onAccepted?: () => void
-): Promise<void> {
-  const { signal } = init
-  if (signal?.aborted) return
-  const decoder = new TextDecoder()
-  let eventName = ''
-  let dataLines: string[] = []
-  let pendingLine = ''
-  let skipLeadingLf = false
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
-  let cancellation: Promise<void> | undefined
-  let ended = false
-
-  function cancel() {
-    cancellation ??= reader?.cancel().catch(() => {})
-  }
-
-  function acceptLine(line: string) {
-    if (!line) {
-      const frame = dataLines.length ? decodeFrame(eventName, dataLines.join('\n')) : undefined
-      eventName = ''
-      dataLines = []
-      if (frame) onEvent(frame)
-      return
-    }
-    const separator = line.indexOf(':')
-    const field = separator < 0 ? line : line.slice(0, separator)
-    const value = separator < 0 ? '' : line.slice(separator + 1).replace(/^ /, '')
-    if (field === 'event') eventName = value
-    if (field === 'data') dataLines.push(value)
-  }
-
-  function acceptChunk(chunk: string) {
-    if (!chunk) return
-    let from = skipLeadingLf && chunk.startsWith('\n') ? 1 : 0
-    skipLeadingLf = chunk.endsWith('\r')
-    for (const separator of chunk.matchAll(/\r\n|[\r\n]/g)) {
-      if (separator.index < from) continue
-      const line = pendingLine + chunk.slice(from, separator.index)
-      pendingLine = ''
-      from = separator.index + separator[0].length
-      acceptLine(line)
-      if (signal?.aborted) return
-    }
-    pendingLine += chunk.slice(from)
-  }
-
-  try {
-    const response = await jarvisFetch(path, {
-      ...init,
-      headers: { accept: 'text/event-stream' }
-    }, fetchImpl)
-    reader = response.body?.getReader()
-    if (!reader) throw new Error('接口未返回对话流')
-    const mime = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase()
-    if (mime && mime !== 'text/event-stream') throw new Error('接口未返回 SSE 响应')
-    onAccepted?.()
-
-    signal?.addEventListener('abort', cancel, { once: true })
-    while (!signal?.aborted) {
-      const { done, value } = await reader.read()
-      if (signal?.aborted) break
-      if (done) {
-        ended = true
-        acceptChunk(decoder.decode())
-        break
-      }
-      acceptChunk(decoder.decode(value, { stream: true }))
-    }
-  } catch (error) {
-    if (!signal?.aborted) throw error
-  } finally {
-    signal?.removeEventListener('abort', cancel)
-    if (reader) {
-      if (!ended) cancel()
-      await cancellation
-      reader.releaseLock()
-    }
-  }
-}
 
 export function streamJarvisChat(
   input: JarvisChatInput,
   callbacks: { onAccepted?(): void; onEvent(event: JarvisSseFrame): void },
   { signal, fetchImpl }: QueryOptions & { fetchImpl?: typeof fetch } = {}
 ): Promise<void> {
-  return streamJarvisSse(
+  return streamSse(
     '/api/jarvis/chat/stream',
     { method: 'POST', body: JSON.stringify(input), signal },
-    (frame) => {
-      if (frameTypes.has(frame.type)) callbacks.onEvent(frame as JarvisSseFrame)
+    (type, payload) => {
+      if (!frameTypes.has(type)) return
+      if (type === 'error' && typeof payload.error === 'string' && payload.message === undefined) {
+        callbacks.onEvent({ type, code: payload.error, message: '对话请求失败' })
+        return
+      }
+      callbacks.onEvent({ ...payload, type } as JarvisSseFrame)
     },
-    fetchImpl,
-    callbacks.onAccepted
+    { fetchImpl, onAccepted: callbacks.onAccepted }
   )
 }
 
@@ -350,16 +199,11 @@ export function streamJarvisMessages(
   onChanged: (change: JarvisMessagesChanged) => void,
   { signal, afterRevision }: QueryOptions & { afterRevision?: number } = {}
 ) {
-  return streamJarvisSse(
+  return streamSse(
     queryPath(`/api/jarvis/sessions/${encodeURIComponent(sessionId)}/messages/stream`, { afterRevision }),
     { signal },
-    (frame) => {
-      if (
-        frame.type === 'messages_changed' &&
-        'lastSeq' in frame &&
-        typeof frame.lastSeq === 'number' &&
-        Number.isSafeInteger(frame.lastSeq)
-      ) {
+    (type, frame) => {
+      if (type === 'messages_changed' && typeof frame.lastSeq === 'number' && Number.isSafeInteger(frame.lastSeq)) {
         onChanged({
           lastSeq: frame.lastSeq,
           revision: 'revision' in frame && typeof frame.revision === 'number' ? frame.revision : undefined,

@@ -209,6 +209,12 @@ for (const sqlite of [true, false]) test('search, semantic providers and QQ prec
     assert.deepEqual(view.sections[key], [])
     assert.ok(view.revisions[key])
   }
+  const definition = key => view.definitions.find(item => item.configKey === key)
+  assert.deepEqual(definition('tools.search').capabilities.parameter, { key: 'webSearch', initial: 'auto', options: ['auto', 'on', 'off'] })
+  assert.deepEqual(definition('semanticMemory.embedding').capabilities.parameter, { key: 'enabled', initial: false })
+  assert.deepEqual(definition('semanticMemory.embedding').capabilities.endpoint, { suffix: '/embeddings', maxLength: 2048 })
+  assert.equal(definition('semanticMemory.rerank').capabilities.disabledBy, 'semanticMemory.embedding')
+  assert.equal(definition('textTriggerModel').fallbackConfigKey, 'model')
   const write = async (configKey, providers, ok = true) => {
     const result = await f.request(path, { method: 'PUT', body: { configKey, providers, revision: view.revisions[configKey] } })
     assert.equal(result.status, ok ? 200 : 400, result.text)
@@ -220,6 +226,7 @@ for (const sqlite of [true, false]) test('search, semantic providers and QQ prec
     view = result.data.view
   }
   await write('tools.search', [service, service], false)
+  await write('tools.search', [{ ...service, enabled: true }], false)
   await write('tools.search', [{ ...service, webSearch: 'on' }])
   assert.equal(config.tools.search.apiKey, service.apiKey)
   assert.equal(config.tools.search.webSearch, 'on')
@@ -232,6 +239,7 @@ for (const sqlite of [true, false]) test('search, semantic providers and QQ prec
   await write('semanticMemory.embedding', [embedding])
   assert.equal(config.semanticMemory.embedding.apiKey, service.apiKey)
   const rerank = { name: 'rank', baseUrl: service.baseUrl + '/rerank', apiKeyEnv: 'MAIN_KEY' }
+  await write('semanticMemory.rerank', [{ ...rerank, enabled: false }], false)
   await write('semanticMemory.rerank', [rerank])
   assert.equal(config.semanticMemory.rerank.apiKey, env.MAIN_KEY)
   await write('textTriggerModel', [{ ...service, weight: 2 }])

@@ -1,28 +1,30 @@
+import {
+  DiceRuleEvaluator, actorStorageKey, record,
+  normalizeText, cloneJson, normalizeCommandText, parseQuotedTokens, matchTextAlias, renderRuleTemplate, resolveDefaultValue, convertInputValue, validateFieldValue, drawTable, previewValue,
+  RULE_COMMAND_ALIASES
+} from './DiceRuleEvaluator.js'
+import type {EvalOptions} from './DiceRuleEvaluator.js'
 import {looksLikeJsRuleSource,loadJsRuleSource} from './DiceRuleImport.js'
 export {looksLikeJsRuleSource,loadJsRuleSource,resolveDiceRuleImportSource} from './DiceRuleImport.js'
 import type {DiceManager} from './DiceManager.js'
-import type {DiceEvent,DiceState,DiceLogger,DiceSender} from '../../../contracts/dice.js'
-import type {RuleActor,RuleStored,RuleGroupState,RuleSession,RuleAudit,RuleSnapshot,RuleCampaign,RuleStatusState} from '../../../contracts/rulePack.js'
+import type {DiceEvent,DiceState,DiceLogger} from '../../../contracts/dice.js'
+import type {RuleActor,RuleStored,RuleGroupState,RuleAudit,RuleSnapshot} from '../../../contracts/rulePack.js'
 import type {RulePack,RuleIndex,RulePending,RuleVersion,RuleDraft,RuleDescription,RuleRuntime,RuleContext,RuleResult} from '../../../contracts/ruleRuntime.js'
-import type {RuleField,RuleAction,RuleCommand,RuleBranch} from '../../../contracts/diceRuleSchema.js'
+import type {RuleAction,RuleCommand} from '../../../contracts/diceRuleSchema.js'
 import type {ExpressionOptions} from './DiceRuleExpression.js'
-const record=(value:unknown):Record<string,unknown>=>value!==null&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:{}
 function decodeRuleActor(value:unknown):RuleActor {const actor=record(value);if(typeof actor.id!=='string'||typeof actor.kind!=='string'||typeof actor.name!=='string')throw new Error('团务目标无效');return {id:actor.id,kind:actor.kind,name:actor.name,role:String(actor.role||'member'),self:actor.self===true}}
 type ManagerPort=Pick<DiceManager,'getDataDir'|'getConfig'|'readState'|'writeState'|'ensureUser'|'getUserName'|'prepareStartLog'|'prepareStopLog'|'recordStructuredRuleEvent'|'withStateTransaction'|'rollExpression'>
 type Functions=NonNullable<ExpressionOptions['customFunctions']>
-interface EvalOptions {allowDice?:boolean;remainingDice?:number|null;random?:()=>number;status?:RuleStatusState|null}
 import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import YAML from "yaml"
-import { pathToFileURL } from "node:url"
 import { evaluateDiceRuleExpression } from "./DiceRuleExpression.js"
 import { DICE_RULE_MAX_PACKAGE_BYTES, validateDiceRulePack } from "./DiceRuleSchema.js"
 import { KeyedSerialQueue } from "../../messaging/infrastructure/keyedSerialQueue.js"
 import { withFileLock } from "../../foundation/infrastructure/fileLock.js"
 import { secureDiceRandom } from "./diceRandom.js"
 import {
-  actorStorageKey,
   createRuleRandom,
   ensureRuleGroupState,
   getRuleGmRecipients,
@@ -34,29 +36,22 @@ import {
   sanitizeAuditValue,
   selfActor
 } from "./DiceRuleSession.js"
-import { getSegmentData, normalizeMessageSegments } from "../../conversation/infrastructure/groupContextResolver.js"
-
 import { SealExtRuntime, looksLikeSealExtensionSource, extractUserScriptMeta } from "./SealExtRuntime.js"
 const parseYaml=(text:string):unknown=>YAML.parse(text,{maxAliasCount:50})
 const INDEX_VERSION = 1
 const PENDING_TTL_MS = 24 * 60 * 60 * 1000
-const BUILTIN_CARD_ALIASES = new Set(["卡", "card"])
-const BUILTIN_SET_ALIASES = new Set(["设", "set"])
-const BUILTIN_GET_ALIASES = new Set(["查", "get"])
-const BUILTIN_CLEAR_ALIASES = new Set(["删", "clear"])
-const BUILTIN_ROLE_ALIASES = new Set(["权限", "role", "roles"])
-const BUILTIN_NPC_ALIASES = new Set(["npc"])
-const BUILTIN_GROUP_CARD_ALIASES = new Set(["群卡", "groupcard"])
-const BUILTIN_GROUP_SET_ALIASES = new Set(["群设", "groupset"])
-const BUILTIN_GROUP_GET_ALIASES = new Set(["群查", "groupget"])
-const BUILTIN_SESSION_ALIASES = new Set(["团务", "session"])
-const BUILTIN_CAMPAIGN_ALIASES = new Set(["战役", "campaign", "群组"])
-const BUILTIN_INITIATIVE_ALIASES = new Set(["先攻", "init"])
-const BUILTIN_STATUS_ALIASES = new Set(["状态", "status"])
-const BUILTIN_ITEM_ALIASES = new Set(["物品", "item", "inventory"])
-const BUILTIN_ABILITY_ALIASES = new Set(["技能", "ability", "abilities", "spell"])
-const BUILTIN_AUDIT_ALIASES = new Set(["审计", "audit"])
-const BUILTIN_DELIVERY_ALIASES = new Set(["投递", "delivery"])
+// 海豹扩展命令 help 的统一脚注。
+const SEAL_HELP_FOOTER = [
+  "── 常用相关命令 ──",
+  ".nn 新名字 - 改自己的骰娘昵称并同步QQ群名片（需先 .sn on 开启同步）",
+  ".sn on/off - 开/关「角色卡名自动同步为群名片」",
+  ".sn dh - 应用本包名片模板（希望/HP/压力/护甲即时刷新到群名片）",
+  ".sn gm - 应用GM恐惧值名片模板",
+  ".st 属性=值 - 录入/增减角色属性（录入后名片即时刷新）；.pc - 人物卡管理",
+  ".set 规则名 - 切换本群默认规则（如 .set dh）",
+  "完整命令列表：.骰娘帮助    本群已启用规则包：.骰规则列表"
+].join("\n")
+
 const MAX_AUDIT_RECORDS = 200
 const MAX_PRIVATE_DELIVERIES = 100
 
@@ -149,92 +144,6 @@ function decodeSealPack(value:unknown):RulePack {
   return {version:1,id:raw.id,name:raw.name,kind:'seal-ext',description:typeof raw.description==='string'?raw.description:'',aliases:strings(raw.aliases),commands,__sealUnsupported:strings(raw.__sealUnsupported),compatibility:{min_runtime:'1.0.0',package_version:'1.0.0'},character:{fields:{}},group:{fields:{}},statuses:{},items:{},abilities:{},events:{},dice_sets:{},tables:{},templates:{},limits:{max_dice_count:100,max_rolls:100,max_expression_length:1000,max_output_length:4000,max_table_entries:1000}}
 }
 
-function normalizeText(value:unknown = "") {
-  return String(value ?? "").trim()
-}
-
-function cloneJson<T>(value:T):T {
-  return JSON.parse(JSON.stringify(value)) as T
-}
-
-function normalizeCommandText(value = "") {
-  const text = normalizeText(value)
-  return text.startsWith("。") ? `.${text.slice(1)}` : text
-}
-
-function parseQuotedTokens(value = "") {
-  const text = String(value || "")
-  const tokens = []
-  let current = ""
-  let quote = ""
-  let escaping = false
-  for (const ch of text) {
-    if (escaping) {
-      current += ch
-      escaping = false
-      continue
-    }
-    if (ch === "\\" && quote) {
-      escaping = true
-      continue
-    }
-    if (quote) {
-      if (ch === quote) quote = ""
-      else current += ch
-      continue
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch
-      continue
-    }
-    if (/\s/.test(ch)) {
-      if (current) {
-        tokens.push(current)
-        current = ""
-      }
-      continue
-    }
-    current += ch
-  }
-  if (quote) throw new Error("参数中的引号没有闭合")
-  if (current) tokens.push(current)
-  return tokens
-}
-
-function matchTextAlias(text:unknown, aliases:string[] = []) {
-  const source = String(text || "")
-  const ordered = [...new Set(aliases.map(String))].sort((a, b) => b.length - a.length)
-  for (const alias of ordered) {
-    if (!source.toLowerCase().startsWith(alias.toLowerCase())) continue
-    const rest = source.slice(alias.length)
-    if (!rest || /^\s/.test(rest) || /[^A-Za-z]/.test(alias[alias.length - 1] || "") || /^[^A-Za-z]/.test(rest)) {
-      return { alias, rest: rest.trim() }
-    }
-  }
-  return null
-}
-
-function getOwnPath(root:unknown, reference:unknown) {
-  let value = root
-  for (const part of String(reference || "").split(".")) {
-    if (!part || value === null || typeof value !== "object" || !Object.prototype.hasOwnProperty.call(value, part)) return undefined
-    value = (value as Record<string,unknown>)[part]
-  }
-  return value
-}
-
-function renderRuleTemplate(template:unknown, context:unknown, { strict = true } = {}) {
-  return String(template || "").replace(/\{([^{}]+)\}/g, (_, reference) => {
-    const value = getOwnPath(context, reference.trim())
-    if (value === undefined) {
-      if (strict) throw new Error(`模板变量不存在：${reference.trim()}`)
-      return ""
-    }
-    if (Array.isArray(value)) return value.join("、")
-    return value === null ? "" : String(value)
-  })
-}
-
 function formatValidationReport(result:{ok:boolean;pack:RulePack|null;errors:string[];warnings:string[]}, pending:RulePending|null = null, sample = "") {
   if (!result.ok) {
     return [
@@ -296,76 +205,16 @@ function compactSealHelp(help = "") {
   return kept.length ? kept : ["（无帮助文本）"]
 }
 
-function resolveDefaultValue(value:unknown, sender:DiceSender) {
-  if (typeof value !== "string") return value
-  return value
-    .replaceAll("{sender.card}", sender.card || sender.nickname || "")
-    .replaceAll("{sender.nickname}", sender.nickname || sender.card || "")
-}
+export class DiceRulePackManager extends DiceRuleEvaluator<DiceEvent, DiceState, RuleRuntime> {
+  protected ruleRandom() { return this.random || secureDiceRandom }
+  protected ruleTimestamp() { return new Date().toISOString() }
+  protected resolveArgumentActor = resolveRuleActor
+  protected decodeActionActor = decodeRuleActor
+  protected sanitizeAudit = sanitizeAuditValue
 
-function previewValue(definition:Partial<RuleField> = {}) {
-  if (definition.default !== undefined) return resolveDefaultValue(definition.default, { card: "示例角色", nickname: "示例角色" })
-  if (definition.type === "string") return "示例"
-  if (definition.type === "boolean") return false
-  const value = Math.max(Number(definition.min) || 0, 0)
-  return definition.max !== undefined ? Math.min(value, Number(definition.max)) : value
-}
-
-function convertInputValue(raw:unknown, definition:RuleField, path = "value") {
-  if (definition.type === "string") return String(raw)
-  if (definition.type === "boolean") {
-    const normalized = String(raw).toLowerCase()
-    if (["true", "1", "yes", "on", "是", "开"].includes(normalized)) return true
-    if (["false", "0", "no", "off", "否", "关"].includes(normalized)) return false
-    throw new Error(`${path} 必须是布尔值`)
-  }
-  if (definition.type === "enum") {
-    const candidate = (definition.enum || []).find(item => String(item) === String(raw))
-    if (candidate === undefined) throw new Error(`${path} 可选值：${(definition.enum || []).join("、")}`)
-    return candidate
-  }
-  const value = Number(raw)
-  if (!Number.isFinite(value) || (definition.type === "integer" && !Number.isInteger(value))) throw new Error(`${path} 必须是${definition.type === "integer" ? "整数" : "数字"}`)
-  return value
-}
-
-function validateFieldValue(value:unknown, definition:RuleField, path:string) {
-  if (definition.type === "integer" && !Number.isInteger(value)) throw new Error(`${path} 必须是整数`)
-  if (definition.type === "number" && (typeof value !== "number" || !Number.isFinite(value))) throw new Error(`${path} 必须是有限数字`)
-  if (definition.type === "string" && typeof value !== "string") throw new Error(`${path} 必须是字符串`)
-  if (definition.type === "boolean" && typeof value !== "boolean") throw new Error(`${path} 必须是布尔值`)
-  if (["integer", "number"].includes(definition.type)) {
-    if (definition.min !== undefined && Number(value) < definition.min) throw new Error(`${path} 不能小于 ${definition.min}`)
-    if (definition.max !== undefined && Number(value) > definition.max) throw new Error(`${path} 不能大于 ${definition.max}`)
-  }
-  if (definition.max_length && Array.from(String(value)).length > definition.max_length) throw new Error(`${path} 长度不能超过 ${definition.max_length}`)
-  if (Array.isArray(definition.enum) && !definition.enum.some(item => typeof item === typeof value && item === value)) throw new Error(`${path} 可选值：${definition.enum.join("、")}`)
-  return value
-}
-
-function drawTable(definition:RulePack['tables'][string]|undefined, random = secureDiceRandom) {
- const entries=(definition?.entries||[]).map(entry=>typeof entry==='string'?{text:entry}:entry)
- const total=entries.reduce((sum,entry)=>sum+Math.max(1,Number(entry.weight)||1),0)
- let cursor=Math.floor(random()*total)
- for(const entry of entries){const weight=Math.max(1,Number(entry.weight)||1);if(cursor<weight)return {text:String(entry.text||''),value:entry.value??null,tags:entry.tags||[]};cursor-=weight}
- const entry=entries[entries.length-1];return {text:String(entry?.text||''),value:entry?.value??null,tags:entry?.tags||[]}
-}
-
-// 海豹扩展命令 help 的统一脚注:指路标准命令与完整帮助
-const SEAL_HELP_FOOTER = [
-  "── 常用相关命令 ──",
-  ".nn 新名字 - 改自己的骰娘昵称并同步QQ群名片（需先 .sn on 开启同步）",
-  ".sn on/off - 开/关「角色卡名自动同步为群名片」",
-  ".sn dh - 应用本包名片模板（希望/HP/压力/护甲即时刷新到群名片）",
-  ".sn gm - 应用GM恐惧值名片模板",
-  ".st 属性=值 - 录入/增减角色属性（录入后名片即时刷新）；.pc - 人物卡管理",
-  ".set 规则名 - 切换本群默认规则（如 .set dh）",
-  "完整命令列表：.骰娘帮助    本群已启用规则包：.骰规则列表"
-].join("\n")
-
-export class DiceRulePackManager {
  diceManager:ManagerPort;cwd:string;logger:DiceLogger|undefined;random:(()=>number)|null;writeChain:Promise<unknown>;runtimeQueue:KeyedSerialQueue;packCache:Map<string,{fingerprint:string;pack:RulePack}>;jsFunctionsCache:Map<string,{functions:Functions;packObject:Record<string,unknown>}>;sealRuntimes:Map<string,SealExtRuntime>;sealWriteQueue:Promise<unknown>;
   constructor({ diceManager, cwd = process.cwd(), logger, random = null }:{diceManager:ManagerPort;cwd?:string;logger?:DiceLogger;random?:(()=>number)|null}) {
+    super()
     if (!diceManager) throw new Error("DiceRulePackManager 需要 DiceManager")
     this.diceManager = diceManager
     this.cwd = cwd
@@ -1441,59 +1290,7 @@ export class DiceRulePackManager {
     return null
   }
 
-  buildPersistentValues(pack:RulePack, stored:RuleStored|null|undefined, sender:DiceSender) {
-    const values = stored && typeof stored.values === "object" && stored.values ? { ...stored.values } : {}
-    const fields = pack.character?.fields || {}
-    for (const [id, definition] of Object.entries(fields)) {
-      if (definition.formula !== undefined) continue
-      if (definition.persistent === false) {
-        delete values[id]
-        if (definition.default !== undefined) values[id] = resolveDefaultValue(definition.default, sender)
-        continue
-      }
-      if (!Object.prototype.hasOwnProperty.call(values, id) && definition.default !== undefined) values[id] = resolveDefaultValue(definition.default, sender)
-    }
-    return values
-  }
-
-  buildStoredValues(pack:RulePack, values:Record<string,unknown>) {
-    const stored = { ...(values || {}) }
-    for (const [id, definition] of Object.entries(pack.character?.fields || {})) {
-      if (definition.persistent === false) delete stored[id]
-    }
-    return stored
-  }
-
-  applyMigration(pack:RulePack, stored:RuleStored|null|undefined, sender:DiceSender, { scope = "character" } = {}) {
-    const current:RuleStored = stored && typeof stored === "object" ? { ...stored, values: { ...(stored.values || {}) } } : { values: {} }
-    const targetVersion = pack.compatibility?.package_version || "1.0.0"
-    let version = current._packageVersion
-    if (version && version !== targetVersion) {
-      const visited = new Set()
-      while (version !== targetVersion) {
-        if (visited.has(version)) throw new Error(`规则数据迁移存在循环：${[...visited, version].join(" -> ")}`)
-        visited.add(version)
-        const migration = (pack.compatibility?.migrations || []).find(item => item.from === version)
-        if (!migration) throw new Error(`规则数据仍是 ${version}，但 ${targetVersion} 没有从该版本出发的迁移；已停止访问，原数据未改写`)
-        const rename = scope === "group" ? migration.rename_group_fields : migration.rename_fields
-        const defaults = scope === "group" ? migration.add_group_defaults : migration.add_defaults
-        for (const [oldId, newId] of Object.entries(rename || {})) {
-          if (Object.prototype.hasOwnProperty.call(current.values, oldId) && !Object.prototype.hasOwnProperty.call(current.values, newId)) current.values[newId] = current.values[oldId]
-          delete current.values[oldId]
-        }
-        for (const [id, value] of Object.entries(defaults || {})) {
-          if (!Object.prototype.hasOwnProperty.call(current.values, id)) current.values[id] = value
-        }
-        version = migration.to || targetVersion
-        if (visited.size > 20) throw new Error("规则数据迁移步骤超过 20，已停止访问")
-      }
-    }
-    if (scope === "character") current.values = this.buildPersistentValues(pack, current, sender)
-    current._packageVersion = targetVersion
-    return current
-  }
-
-  evaluate(source:unknown, context:unknown, pack:RulePack, { allowDice = false, remainingDice = null, random = this.random || secureDiceRandom }:EvalOptions = {}) {
+  evaluate(source:unknown, context:unknown, pack:RulePack, { remainingDice = null, random = this.random || secureDiceRandom }:EvalOptions = {}) {
     return evaluateDiceRuleExpression(typeof source === "string" ? source : String(source), context, {
       diceSets: pack.dice_sets || {},
       rollStandard: expression => {const roll=this.diceManager.rollExpression(expression, this.diceManager.getConfig(), random);return {...roll,total:Number(roll.total)}},
@@ -1502,71 +1299,6 @@ export class DiceRulePackManager {
       maxDiceCount: remainingDice ?? pack.limits?.max_dice_count ?? this.diceManager.getConfig().maxDiceCount,
       maxLength: pack.limits?.max_expression_length || 512
     })
-  }
-
-  computeDerived(pack:RulePack, attr:Record<string,unknown>, extraContext:Record<string,unknown>&{__random?:()=>number} = {}, fields = pack.character?.fields || {}) {
-    const derived:Record<string,unknown> = {}
-    const visiting = new Set()
-    const resolve = (id:string):unknown => {
-      if (Object.prototype.hasOwnProperty.call(derived, id)) return derived[id]
-      const definition = fields[id]
-      if (!definition || definition.formula === undefined) throw new Error(`未知派生字段 ${id}`)
-      if (visiting.has(id)) throw new Error(`派生字段循环依赖：${[...visiting, id].join(" -> ")}`)
-      visiting.add(id)
-      const proxy = new Proxy(derived, {
-        get: (target, key) => typeof key === "string" && !Object.prototype.hasOwnProperty.call(target, key) && fields[key]?.formula !== undefined ? resolve(key) : typeof key==='string'?target[key]:undefined,
-        has: (target, key) => Object.prototype.hasOwnProperty.call(target, key) || typeof key==='string'&&fields[key]?.formula !== undefined,
-        getOwnPropertyDescriptor: (target, key) => Object.prototype.hasOwnProperty.call(target, key)
-          ? Object.getOwnPropertyDescriptor(target, key)
-          : typeof key==='string'&&fields[key]?.formula !== undefined ? { enumerable: true, configurable: true, value: resolve(key) } : undefined
-      })
-      const value = this.evaluate(definition.formula, { ...extraContext, attr, derived: proxy }, pack, { random: extraContext.__random || this.random || secureDiceRandom }).value
-      visiting.delete(id)
-      derived[id] = validateFieldValue(value, definition, `derived.${id}`)
-      return derived[id]
-    }
-    for (const [id, definition] of Object.entries(fields)) if (definition.formula !== undefined) resolve(id)
-    return derived
-  }
-
-  buildGroupStored(pack:RulePack, ruleState:RuleGroupState, sender:DiceSender) {
-    const definitions = pack.group?.fields || {}
-    const stored = this.applyMigration(pack, ruleState.group, sender, { scope: "group" })
-    for (const [id, definition] of Object.entries(definitions)) {
-      if (definition.formula !== undefined) continue
-      if (definition.persistent === false) {
-        delete stored.values[id]
-        if (definition.default !== undefined) stored.values[id] = resolveDefaultValue(definition.default, sender)
-      } else if (!Object.prototype.hasOwnProperty.call(stored.values, id) && definition.default !== undefined) {
-        stored.values[id] = resolveDefaultValue(definition.default, sender)
-      }
-    }
-    return stored
-  }
-
-  buildInventoryContext(pack:RulePack, stored:Pick<RuleStored,"inventory">|undefined) {
-    const inventory = stored?.inventory || {}
-    const result:Record<string,Record<string,number|boolean>> = {}
-    for (const id of Object.keys(pack.items || {})) {
-      const current = inventory[id] || {quantity:0}
-      result[id] = { quantity: Math.max(0, Number(current.quantity) || 0), equipped: Boolean(current.equipped) }
-    }
-    return result
-  }
-
-  buildAbilityContext(pack:RulePack, stored:Pick<RuleStored,"abilities">|undefined) {
-    const abilities = stored?.abilities || {}
-    const result:Record<string,Record<string,number|boolean>> = {}
-    for (const id of Object.keys(pack.abilities || {})) {
-      const current = abilities[id] || {rank:0,cooldown:0}
-      result[id] = {
-        learned: Boolean(current.learned),
-        rank: Math.max(0, Number(current.rank) || 0),
-        cooldown: Math.max(0, Number(current.cooldown) || 0),
-        uses: Math.max(0, Number(current.uses) || 0)
-      }
-    }
-    return result
   }
 
   getEntityDraft(state:DiceState, e:DiceEvent, pack:RulePack, ruleState:RuleGroupState, actor:RuleActor):RuleDraft {
@@ -1626,259 +1358,6 @@ export class DiceRulePackManager {
       commit: value => {
         if (actor.kind === "npc") container.ruleData = value
         else container.ruleData = value
-      }
-    }
-  }
-
-  describeDraft(pack:RulePack, draft:RuleDraft, shared:Record<string,unknown>, session:RuleSession, random:()=>number):RuleDescription {
-    const derived = this.computeDerived(pack, draft.attr, { shared, inventory: draft.inventory, abilities: draft.abilities, session, __random: random })
-    return {
-      id: draft.actor.id,
-      name: draft.actor.name,
-      kind: draft.actor.kind,
-      attr: draft.attr,
-      derived,
-      statuses: draft.stored.statuses || {},
-      inventory: draft.inventory,
-      abilities: draft.abilities
-    }
-  }
-
-  async parseArguments(command:RuleCommand, raw:string, e:DiceEvent, ruleState:RuleGroupState) {
-    const tokens = parseQuotedTokens(raw)
-    const result:Record<string,unknown> = {}
-    let cursor = 0
-    for (const definition of command.arguments || []) {
-      if (definition.type === "actor") {
-        const allowed = definition.allowed || ["self"]
-        const rawValues = definition.multiple === true
-          ? tokens.slice(cursor)
-          : tokens[cursor] === undefined ? [] : [tokens[cursor]]
-        cursor += definition.multiple === true ? rawValues.length : rawValues.length ? 1 : 0
-        if (!rawValues.length) {
-          if (definition.required) throw new Error(`缺少参数：${definition.label || definition.id}`)
-          if (allowed.includes("self")) result[definition.id] = definition.multiple ? [await resolveRuleActor(e, "self", ruleState, allowed)] : await resolveRuleActor(e, "self", ruleState, allowed)
-          continue
-        }
-        const actors:RuleActor[] = []
-        for (const token of rawValues) {
-          const actor = await resolveRuleActor(e, token, ruleState, allowed)
-          if (!actors.some(item => actorStorageKey(item) === actorStorageKey(actor))) actors.push(actor)
-        }
-        result[definition.id] = definition.multiple ? actors : actors[0]
-        continue
-      }
-      let rawValue
-      if (definition.rest) {
-        rawValue = tokens.slice(cursor).join(" ")
-        cursor = tokens.length
-      } else rawValue = tokens[cursor++]
-      if (rawValue === undefined || rawValue === "") {
-        if (definition.required) throw new Error(`缺少参数：${definition.label || definition.id}`)
-        if (definition.default !== undefined) result[definition.id] = definition.default
-        continue
-      }
-      const value = convertInputValue(rawValue, definition, `arg.${definition.id}`)
-      if (["integer", "number"].includes(definition.type)) {
-        if (definition.min !== undefined && Number(value) < definition.min) throw new Error(`${definition.label || definition.id} 不能小于 ${definition.min}`)
-        if (definition.max !== undefined && Number(value) > definition.max) throw new Error(`${definition.label || definition.id} 不能大于 ${definition.max}`)
-      }
-      result[definition.id] = value
-    }
-    if (cursor < tokens.length) throw new Error(`多余参数：${tokens.slice(cursor).join(" ")}`)
-    return result
-  }
-
-  refreshRuleContext(pack:RulePack, runtime:RuleRuntime, targetDraft:RuleDraft|null = null, status:RuleStatusState|null = null) {
-    const shared = runtime.groupStored.values
-    const session = runtime.ruleState.session
-    const actor = this.describeDraft(pack, runtime.actorDraft, shared, session, runtime.random)
-    const target = targetDraft ? this.describeDraft(pack, targetDraft, shared, session, runtime.random) : runtime.defaultTarget
-    runtime.context.attr = actor.attr
-    runtime.context.derived = actor.derived
-    runtime.context.inventory = actor.inventory
-    runtime.context.abilities = actor.abilities
-    runtime.context.shared = shared
-    runtime.context.session = session
-    runtime.context.target = target || null
-    runtime.context.status = status || null
-    return { actor, target }
-  }
-
-  getActionDrafts(action:RuleAction, runtime:RuleRuntime) {
-    const scope = action.scope || "actor"
-    if (scope === "actor") return [runtime.actorDraft]
-    if (scope === "group") return [{
-      key: "group",
-      actor: { kind: "group", id: String(runtime.context.group.id), name: "群共享状态",role:"group",self:false },
-      container:{},original:undefined,abilities:{},commit:()=>{},
-      attr: runtime.groupStored.values,
-      stored: runtime.groupStored,
-      inventory: {},
-      group: true
-    }]
-    const value = runtime.args[action.target||""]
-    const actors = (Array.isArray(value) ? value : value ? [value] : []).map(decodeRuleActor)
-    if (!actors.length) throw new Error(`目标参数 ${action.target} 为空`)
-    return actors.map(actor => {
-      const draft = runtime.entityDrafts.get(actorStorageKey(actor))
-      if (!draft) throw new Error(`目标状态没有加载：${actor.name || actor.id}`)
-      return draft
-    })
-  }
-
-  evaluateActionValue(source:unknown, pack:RulePack, runtime:RuleRuntime, targetDraft:RuleDraft|undefined, options:EvalOptions = {}) {
-    this.refreshRuleContext(pack, runtime, targetDraft?.group ? null : targetDraft, options.status)
-    return this.evaluate(source, runtime.context, pack, { ...options, random: runtime.random }).value
-  }
-
-  applyValueAction(pack:RulePack, action:RuleAction, runtime:RuleRuntime, draft:RuleDraft, options:EvalOptions = {}) {
-    const fields = draft.group ? pack.group?.fields || {} : pack.character?.fields || {}
-    const definition = fields[action.field||""]
-    if (!definition || definition.formula !== undefined) throw new Error(`字段 ${action.field} 不可写入`)
-    const before = draft.attr[action.field||""]
-    if (action.op === "clear") {
-      delete draft.attr[action.field||""]
-      if (definition.default !== undefined) draft.attr[action.field||""] = resolveDefaultValue(definition.default, { card: draft.actor.name, nickname: draft.actor.name })
-    } else if (action.op === "clamp") {
-      const min = Number(this.evaluateActionValue(action.min, pack, runtime, draft, options))
-      const max = Number(this.evaluateActionValue(action.max, pack, runtime, draft, options))
-      if (!Number.isFinite(min) || !Number.isFinite(max) || min > max) throw new Error(`字段 ${action.field} 的 clamp 范围无效`)
-      draft.attr[action.field||""] = Math.min(max, Math.max(min, Number(before)))
-    } else {
-      const value = this.evaluateActionValue(action.value, pack, runtime, draft, options)
-      if (action.op === "set") draft.attr[action.field||""] = value
-      else if (action.op === "add") draft.attr[action.field||""] = Number(before) + Number(value)
-      else if (action.op === "subtract") draft.attr[action.field||""] = Number(before) - Number(value)
-      else if (action.op === "min") draft.attr[action.field||""] = Math.min(Number(before), Number(value))
-      else if (action.op === "max") draft.attr[action.field||""] = Math.max(Number(before), Number(value))
-    }
-    validateFieldValue(draft.attr[action.field||""], definition, `${draft.group ? "shared" : "attr"}.${action.field}`)
-    if (!draft.group) draft.stored.values = this.buildStoredValues(pack, draft.attr)
-    return { before, after: draft.attr[action.field||""] }
-  }
-
-  async applyStatusAction(pack:RulePack, action:RuleAction, runtime:RuleRuntime, draft:RuleDraft, depth:number) {
-    if (draft.group) throw new Error("状态不能作用于群共享字段")
-    const definition = pack.statuses?.[action.status||""]
-    if (!definition) throw new Error(`未知状态 ${action.status}`)
-    draft.stored.statuses ||= {}
-    const previous = draft.stored.statuses[action.status||""] ? { ...draft.stored.statuses[action.status||""]! } : null
-    if (action.op === "remove_status") {
-      if (previous && definition.on_expire?.length) {
-        await this.applyActionList(pack, definition.on_expire, { ...runtime, actorDraft: draft }, depth + 1, { status: { id: action.status, ...previous } })
-      }
-      delete draft.stored.statuses[action.status||""]
-      return { before: previous, after: null }
-    }
-    const stacks = Math.max(1, Math.trunc(Number(action.stacks === undefined ? 1 : this.evaluateActionValue(action.stacks, pack, runtime, draft))))
-    const durationSource = action.duration ?? definition.default_duration
-    const duration = durationSource === undefined ? null : Math.max(1, Math.trunc(Number(this.evaluateActionValue(durationSource, pack, runtime, draft))))
-    const maxStacks = Math.max(1, Number(definition.max_stacks) || 1)
-    const current = {
-      stacks: Math.min(maxStacks, Math.max(0, Number(previous?.stacks) || 0) + stacks),
-      duration: duration ?? previous?.duration ?? null,
-      appliedAt: previous?.appliedAt || new Date().toISOString(),
-      source: runtime.actorDraft.actor.id
-    }
-    draft.stored.statuses[action.status||""] = current
-    if (definition.on_apply?.length) {
-      await this.applyActionList(pack, definition.on_apply, { ...runtime, actorDraft: draft }, depth + 1, { status: { id: action.status, ...current } })
-    }
-    return { before: previous, after: { ...current } }
-  }
-
-  applyItemAction(pack:RulePack, action:RuleAction, runtime:RuleRuntime, draft:RuleDraft) {
-    if (draft.group) throw new Error("物品不能作用于群共享字段")
-    const definition = pack.items?.[action.item||""]
-    if (!definition) throw new Error(`未知物品 ${action.item}`)
-    draft.stored.inventory ||= {}
-    const previous = draft.stored.inventory[action.item||""] ? { ...draft.stored.inventory[action.item||""]! } : { quantity: 0, equipped: false }
-    const current = { ...previous }
-    if (["add_item", "remove_item"].includes(action.op)) {
-      const quantity = Math.max(1, Math.trunc(Number(action.quantity === undefined ? 1 : this.evaluateActionValue(action.quantity, pack, runtime, draft))))
-      current.quantity += action.op === "add_item" ? quantity : -quantity
-      if (current.quantity < 0) throw new Error(`${definition.label || action.item} 数量不足`)
-      const max = definition.stackable === false ? 1 : Math.max(1, Number(definition.max_quantity) || 1000000)
-      if (current.quantity > max) throw new Error(`${definition.label || action.item} 数量不能超过 ${max}`)
-      if (current.quantity === 0) current.equipped = false
-    } else if (action.op === "equip") {
-      if (current.quantity < 1) throw new Error(`没有可装备的 ${definition.label || action.item}`)
-      if (definition.slot) {
-        for (const [itemId, itemState] of Object.entries(draft.stored.inventory)) {
-          if (itemId !== action.item && itemState?.equipped && pack.items?.[itemId]?.slot === definition.slot) itemState.equipped = false
-        }
-      }
-      current.equipped = true
-    } else current.equipped = false
-    if (current.quantity === 0) delete draft.stored.inventory[action.item||""]
-    else draft.stored.inventory[action.item||""] = current
-    draft.inventory = this.buildInventoryContext(pack, draft.stored)
-    return { before: previous, after: current.quantity === 0 ? null : { ...current } }
-  }
-
-  applyAbilityAction(pack:RulePack, action:RuleAction, runtime:RuleRuntime, draft:RuleDraft) {
-    if (draft.group) throw new Error("能力不能作用于群共享字段")
-    const definition = pack.abilities?.[action.ability||""]
-    if (!definition) throw new Error(`未知能力 ${action.ability}`)
-    draft.stored.abilities ||= {}
-    const previous = draft.stored.abilities[action.ability||""] ? { ...draft.stored.abilities[action.ability||""]! } : { learned: false, rank: 0, cooldown: 0, uses: 0 }
-    let current = { ...previous }
-    if (action.op === "learn_ability") {
-      const rank = Math.max(1, Math.trunc(Number(action.rank === undefined ? Math.max(1, current.rank || 1) : this.evaluateActionValue(action.rank, pack, runtime, draft))))
-      const maxRank = Math.max(1, Number(definition.max_rank) || 1)
-      if (rank > maxRank) throw new Error(`${definition.label || action.ability} 等级不能超过 ${maxRank}`)
-      current = { ...current, learned: true, rank }
-    } else if (action.op === "forget_ability") {
-      delete draft.stored.abilities[action.ability||""]
-      draft.abilities = this.buildAbilityContext(pack, draft.stored)
-      return { before: previous, after: null }
-    } else if (action.op === "reset_ability") {
-      if (!current.learned) throw new Error(`尚未学习 ${definition.label || action.ability}`)
-      current.cooldown = 0
-    } else {
-      if (!current.learned) throw new Error(`尚未学习 ${definition.label || action.ability}`)
-      if (Number(current.cooldown) > 0) throw new Error(`${definition.label || action.ability} 仍有 ${current.cooldown} 回合冷却`)
-      if (definition.resource_field) {
-        const resourceDraft = definition.resource_scope === "group"
-          ? { group: true, attr: runtime.groupStored.values, actor: { kind: "group", id: String(runtime.context.group.id), name: "群共享状态" } }
-          : draft
-        const fields = definition.resource_scope === "group" ? pack.group?.fields || {} : pack.character?.fields || {}
-        const fieldDefinition = fields[definition.resource_field]
-        const before = Number(resourceDraft.attr[definition.resource_field])
-        const cost = Math.max(0, Number(definition.resource_cost) || 0)
-        if (!Number.isFinite(before) || before < cost) throw new Error(`${fieldDefinition?.label || definition.resource_field} 不足，需要 ${cost}`)
-        resourceDraft.attr[definition.resource_field] = before - cost
-        validateFieldValue(resourceDraft.attr[definition.resource_field], fieldDefinition!, `${definition.resource_scope === "group" ? "shared" : "attr"}.${definition.resource_field}`)
-        runtime.auditActions.push({ op: "ability_cost", scope: definition.resource_scope || "actor", target: sanitizeAuditValue(resourceDraft.actor), field: definition.resource_field, before, after: resourceDraft.attr[definition.resource_field] })
-      }
-      current.cooldown = Math.max(0, Number(definition.cooldown) || 0)
-      current.uses = Math.max(0, Number(current.uses) || 0) + 1
-    }
-    draft.stored.abilities[action.ability||""] = current
-    draft.abilities = this.buildAbilityContext(pack, draft.stored)
-    return { before: previous, after: { ...current } }
-  }
-
-  async applyActionList(pack:RulePack, actions:RuleAction[]|undefined, runtime:RuleRuntime, depth = 0, options:EvalOptions = {}) {
-    if (!actions?.length) return
-    if (depth > 8) throw new Error("状态或事件动作递归超过 8 层")
-    for (const action of actions) {
-      for (const draft of this.getActionDrafts(action, runtime)) {
-        if (action.when !== undefined && !Boolean(this.evaluateActionValue(action.when, pack, runtime, draft, options))) continue
-        let change
-        if (["set", "add", "subtract", "min", "max", "clamp", "clear"].includes(action.op)) change = this.applyValueAction(pack, action, runtime, draft, options)
-        else if (["add_status", "remove_status"].includes(action.op)) change = await this.applyStatusAction(pack, action, runtime, draft, depth)
-        else if (["add_item", "remove_item", "equip", "unequip"].includes(action.op)) change = this.applyItemAction(pack, action, runtime, draft)
-        else change = this.applyAbilityAction(pack, action, runtime, draft)
-        runtime.auditActions.push({
-          op: action.op,
-          scope: action.scope || "actor",
-          target: { kind: draft.actor.kind, id: draft.actor.id, name: draft.actor.name },
-          field: action.field || action.status || action.item || action.ability,
-          ...record(sanitizeAuditValue(change))
-        })
-        this.refreshRuleContext(pack, runtime, draft.group ? null : draft, options.status)
       }
     }
   }
@@ -2054,11 +1533,6 @@ export class DiceRulePackManager {
       tags: Array.isArray(branch?.tags) ? [...branch.tags] : []
     }, state, config).catch(error => this.logger?.warn?.(`[骰规则] 写入团录失败: ${error instanceof Error?error.message:String(error)}`))
     return { text, privateMessages, auditId, packId: pack.id, groupCardUpdates }
-  }
-
-  findField(pack:RulePack, raw:string) {
-    const text = normalizeText(raw)
-    return Object.entries(pack.character?.fields || {}).find(([id, definition]) => id === text || definition.label === text) || null
   }
 
   splitBuiltinTarget(raw = "") {
@@ -2315,15 +1789,6 @@ export class DiceRulePackManager {
     return runtime
   }
 
-  commitLifecycleRuntime(pack:RulePack, runtime:RuleRuntime) {
-    for (const draft of runtime.entityDrafts.values()) {
-      draft.stored.values = this.buildStoredValues(pack, draft.attr)
-      draft.commit(draft.stored)
-    }
-    for (const [id, definition] of Object.entries(pack.group?.fields || {})) if (definition.persistent === false) delete runtime.groupStored.values[id]
-    runtime.ruleState.group = runtime.groupStored
-  }
-
   appendRuleAudit(ruleState:RuleGroupState, record:RuleAudit) {
     ruleState.audit ||= []
     ruleState.audit.push(record)
@@ -2419,52 +1884,6 @@ export class DiceRulePackManager {
     throw new Error("投递命令：投递 状态 / 投递 重试")
   }
 
-  async runRuleEvent(pack:RulePack, eventName:string, runtime:RuleRuntime) {
-    await this.applyActionList(pack, pack.events?.[eventName] || [], runtime)
-  }
-
-  async tickActorStatuses(pack:RulePack, tick:string, runtime:RuleRuntime) {
-    const statuses = runtime.actorDraft.stored.statuses ||= {}
-    for (const [statusId, currentValue] of Object.entries({ ...statuses })) {
-      const definition = pack.statuses?.[statusId]
-      if (!definition || (definition.tick || "manual") !== tick) continue
-      let current = { ...currentValue }
-      if (definition.on_tick?.length) await this.applyActionList(pack, definition.on_tick, runtime, 0, { status: { id: statusId, ...current } })
-      if (!statuses[statusId]) continue
-      current = { ...statuses[statusId] }
-      if (current.duration !== null && current.duration !== undefined) current.duration = Math.max(0, Number(current.duration) - 1)
-      if (current.duration === 0) {
-        if (definition.on_expire?.length) await this.applyActionList(pack, definition.on_expire, runtime, 0, { status: { id: statusId, ...current } })
-        delete statuses[statusId]
-        runtime.auditActions.push({ op: "expire_status", scope: "actor", target: sanitizeAuditValue(runtime.actorDraft.actor), field: statusId, before: currentValue, after: null })
-      } else statuses[statusId] = current
-    }
-    this.refreshRuleContext(pack, runtime)
-  }
-
-  tickActorAbilities(pack:RulePack, runtime:RuleRuntime) {
-    const abilities = runtime.actorDraft.stored.abilities ||= {}
-    for (const [abilityId, currentValue] of Object.entries(abilities)) {
-      const before = Math.max(0, Number(currentValue.cooldown) || 0)
-      if (before < 1) continue
-      currentValue.cooldown = before - 1
-      runtime.auditActions.push({
-        op: "ability_cooldown",
-        scope: "actor",
-        target: sanitizeAuditValue(runtime.actorDraft.actor),
-        field: abilityId,
-        before,
-        after: currentValue.cooldown
-      })
-    }
-    runtime.actorDraft.abilities = this.buildAbilityContext(pack, runtime.actorDraft.stored)
-    this.refreshRuleContext(pack, runtime)
-  }
-
-  async finishBuiltinMutation(e:DiceEvent, pack:RulePack, state:DiceState, ruleState:RuleGroupState, runtime:RuleRuntime, command:string, text:string, options:{logState?:DiceState} = {}) {
-    return await this.finishBuiltinBatch(e, pack, state, ruleState, [runtime], command, text, options)
-  }
-
   async finishBuiltinBatch(e:DiceEvent, pack:RulePack, state:DiceState, ruleState:RuleGroupState, runtimes:RuleRuntime[], command:string, text:string, options:{logState?:DiceState} = {}) {
     for (const runtime of runtimes) this.commitLifecycleRuntime(pack, runtime)
     const auditId = newAuditId()
@@ -2507,16 +1926,6 @@ export class DiceRulePackManager {
     }
     ruleState.activeCampaignId = id
     return ruleState.campaigns[id]!
-  }
-
-  formatCampaign(campaign:RuleCampaign|undefined) {
-    if (!campaign) return "当前没有选中的战役。"
-    const chapter = [...(campaign.chapters || [])].reverse().find(item => !item.endedAt)
-    return [
-      `战役：${campaign.name}（${campaign.id}）`,
-      `状态：${campaign.status || "active"}；当前章节：${chapter?.title || "无"}`,
-      `登记角色：${Object.keys(campaign.members || {}).length}；场次：${(campaign.sessions || []).length}；记录：${(campaign.records || []).length}`
-    ].join("\n")
   }
 
   async handleCampaignOperation(e:DiceEvent, pack:RulePack, raw:string) {
@@ -2604,19 +2013,6 @@ export class DiceRulePackManager {
       return await this.finishDirectBuiltinMutation(e, pack, state, ruleState, restore ? "campaign_restore" : "campaign_archive", `战役已${restore ? "恢复" : "归档"}：${campaign.name}`, { actions: [{ op: restore ? "restore_campaign" : "archive_campaign", target: campaign.id }] })
     }
     throw new Error("战役命令：列表 / 创建 <id> <名称> / 使用 <id> / 登记 <目标> [角色名] / 章节 / 记录 / 归档 / 恢复")
-  }
-
-  formatSessionStatus(ruleState:RuleGroupState) {
-    const session = ruleState.session
-    const current = session.current ? `${session.current.name}（${session.current.kind}:${session.current.id}）` : "无"
-    return [
-      `团务：${session.active ? "进行中" : "未开始"}`,
-      `战役：${session.campaignId || ruleState.activeCampaignId || "未选择"}；暂停：${session.paused ? "是" : "否"}`,
-      `标题：${session.title || "未命名"}`,
-      `轮次：${session.round || 0}；回合：${session.turn || 0}；阶段：${session.phase || "idle"}`,
-      `当前行动者：${current}`,
-      `先攻项：${session.initiative.length}；历史场次：${ruleState.sessions?.length || 0}；快照：${ruleState.snapshots?.length || 0}`
-    ].join("\n")
   }
 
   createSessionSnapshot(state:DiceState, e:DiceEvent, pack:RulePack, ruleState:RuleGroupState, name = "") {
@@ -2788,40 +2184,6 @@ export class DiceRulePackManager {
     throw new Error("团务命令：状态 / 开始 [标题] / 暂停 / 恢复 / 快照 [名称] / 回退 <序号|ID> / 历史 / 结束")
   }
 
-  initiativeActor(entry:RuleSession["initiative"][number]) {
-    return { kind: entry.kind, id: String(entry.id), name: entry.name || String(entry.id), role: entry.role || (entry.kind === "npc" ? "npc" : "member"), self: false }
-  }
-
-  formatInitiative(ruleState:RuleGroupState) {
-    const session = ruleState.session
-    if (!session.initiative.length) return "当前先攻列表为空。"
-    return [
-      `第 ${session.round || 0} 轮 / 回合 ${session.turn || 0}`,
-      ...session.initiative.map((item, index) => `${session.current?.kind === item.kind && String(session.current?.id) === String(item.id) ? "→" : "  "}${index + 1}. ${item.name} ${item.value}`)
-    ].join("\n")
-  }
-
-  getOrCreateLifecycleRuntime(runtimes:RuleRuntime[], state:DiceState, e:DiceEvent, pack:RulePack, ruleState:RuleGroupState, actor:RuleActor, sharedGroupStored:RuleStored) {
-    const key = actorStorageKey(actor)
-    const existing = runtimes.find(runtime => runtime.actorDraft.key === key)
-    if (existing) return existing
-    const runtime = this.createLifecycleRuntime(state, e, pack, ruleState, actor, sharedGroupStored)
-    runtimes.push(runtime)
-    return runtime
-  }
-
-  async tickInitiativeStatuses(state:DiceState, e:DiceEvent, pack:RulePack, ruleState:RuleGroupState, tick:string, sharedGroupStored:RuleStored, runtimes:RuleRuntime[]) {
-    const seen = new Set()
-    for (const entry of ruleState.session.initiative) {
-      const actor = this.initiativeActor(entry)
-      const key = actorStorageKey(actor)
-      if (seen.has(key)) continue
-      seen.add(key)
-      const runtime = this.getOrCreateLifecycleRuntime(runtimes, state, e, pack, ruleState, actor, sharedGroupStored)
-      await this.tickActorStatuses(pack, tick, runtime)
-    }
-  }
-
   async handleInitiativeOperation(e:DiceEvent, pack:RulePack, raw:string) {
     const config = this.diceManager.getConfig()
     const state = this.diceManager.readState(config)
@@ -2935,14 +2297,6 @@ export class DiceRulePackManager {
     throw new Error("先攻命令：先攻 列表 / 添加 <目标> <值> / 删除 <目标> / 开始 / 下一回合 / 结束 / 清空")
   }
 
-  formatActorStatuses(pack:RulePack, draft:RuleDraft) {
-    const rows = Object.entries(draft.stored.statuses || {}).map(([id, value]) => {
-      const definition = pack.statuses?.[id]
-      return `${definition?.label || id}(${id})：层数 ${value.stacks || 1}，持续 ${value.duration ?? "永久"}`
-    })
-    return `${draft.actor.name} 的状态：\n${rows.join("\n") || "无"}`
-  }
-
   async handleStatusOperation(e:DiceEvent, pack:RulePack, raw:string) {
     const config = this.diceManager.getConfig()
     const state = this.diceManager.readState(config)
@@ -2988,14 +2342,6 @@ export class DiceRulePackManager {
     throw new Error("状态命令：状态 列表 [目标] / 添加 <目标> <状态> [持续] [层数] / 删除 <目标> <状态> / 结算 <目标>")
   }
 
-  formatActorInventory(pack:RulePack, draft:RuleDraft) {
-    const rows = Object.entries(draft.stored.inventory || {}).filter(([, value]) => Number(value.quantity) > 0).map(([id, value]) => {
-      const definition = pack.items?.[id]
-      return `${definition?.label || id}(${id}) x${value.quantity}${value.equipped ? ` [已装备${definition?.slot ? `:${definition?.slot}` : ""}]` : ""}`
-    })
-    return `${draft.actor.name} 的物品：\n${rows.join("\n") || "无"}`
-  }
-
   async handleItemOperation(e:DiceEvent, pack:RulePack, raw:string) {
     const config = this.diceManager.getConfig()
     const state = this.diceManager.readState(config)
@@ -3034,14 +2380,6 @@ export class DiceRulePackManager {
     }
     const text = `${actor.name}：${operation === "add_item" ? "获得" : operation === "remove_item" ? "失去" : operation === "equip" ? "装备" : operation === "unequip" ? "卸下" : "使用"} ${definition?.label || item}${quantity ? ` x${quantity}` : ""}`
     return await this.finishBuiltinMutation(e, pack, state, ruleState, runtime, `item_${operation}`, text)
-  }
-
-  formatActorAbilities(pack:RulePack, draft:RuleDraft) {
-    const rows = Object.entries(draft.stored.abilities || {}).filter(([, value]) => value.learned).map(([id, value]) => {
-      const definition = pack.abilities?.[id]
-      return `${definition?.label || id}(${id})：等级 ${value.rank || 1}，冷却 ${value.cooldown || 0}，使用 ${value.uses || 0} 次${definition?.kind === "spell" ? " [法术]" : " [技能]"}`
-    })
-    return `${draft.actor.name} 的技能/法术：\n${rows.join("\n") || "无"}`
   }
 
   async handleAbilityOperation(e:DiceEvent, pack:RulePack, raw:string) {
@@ -3119,26 +2457,26 @@ export class DiceRulePackManager {
       ].join("\n")
     }
     const builtins:[Set<string>,string][] = [
-      [BUILTIN_CARD_ALIASES, "card"], [BUILTIN_SET_ALIASES, "set"], [BUILTIN_GET_ALIASES, "get"], [BUILTIN_CLEAR_ALIASES, "clear"]
+      [RULE_COMMAND_ALIASES.card, "card"], [RULE_COMMAND_ALIASES.set, "set"], [RULE_COMMAND_ALIASES.get, "get"], [RULE_COMMAND_ALIASES.clear, "clear"]
     ]
     for (const [aliases, operation] of builtins) {
       const matched = matchTextAlias(rest, [...aliases])
       if (matched) return await this.handleCardOperation(e, pack, operation, matched.rest)
     }
     const serviceBuiltins:[Set<string>,(raw:string)=>Promise<string|RuleResult>][] = [
-      [BUILTIN_ROLE_ALIASES, raw => this.handleRoleOperation(e, pack, raw)],
-      [BUILTIN_NPC_ALIASES, raw => this.handleNpcOperation(e, pack, raw)],
-      [BUILTIN_GROUP_CARD_ALIASES, raw => this.handleGroupFieldOperation(e, pack, "card", raw)],
-      [BUILTIN_GROUP_SET_ALIASES, raw => this.handleGroupFieldOperation(e, pack, "set", raw)],
-      [BUILTIN_GROUP_GET_ALIASES, raw => this.handleGroupFieldOperation(e, pack, "get", raw)],
-      [BUILTIN_CAMPAIGN_ALIASES, raw => this.handleCampaignOperation(e, pack, raw)],
-      [BUILTIN_SESSION_ALIASES, raw => this.handleSessionOperation(e, pack, raw)],
-      [BUILTIN_INITIATIVE_ALIASES, raw => this.handleInitiativeOperation(e, pack, raw)],
-      [BUILTIN_STATUS_ALIASES, raw => this.handleStatusOperation(e, pack, raw)],
-      [BUILTIN_ITEM_ALIASES, raw => this.handleItemOperation(e, pack, raw)],
-      [BUILTIN_ABILITY_ALIASES, raw => this.handleAbilityOperation(e, pack, raw)],
-      [BUILTIN_AUDIT_ALIASES, raw => this.handleAuditOperation(e, pack, raw)],
-      [BUILTIN_DELIVERY_ALIASES, raw => this.handleDeliveryOperation(e, pack, raw)]
+      [RULE_COMMAND_ALIASES.role, raw => this.handleRoleOperation(e, pack, raw)],
+      [RULE_COMMAND_ALIASES.npc, raw => this.handleNpcOperation(e, pack, raw)],
+      [RULE_COMMAND_ALIASES.groupCard, raw => this.handleGroupFieldOperation(e, pack, "card", raw)],
+      [RULE_COMMAND_ALIASES.groupSet, raw => this.handleGroupFieldOperation(e, pack, "set", raw)],
+      [RULE_COMMAND_ALIASES.groupGet, raw => this.handleGroupFieldOperation(e, pack, "get", raw)],
+      [RULE_COMMAND_ALIASES.campaign, raw => this.handleCampaignOperation(e, pack, raw)],
+      [RULE_COMMAND_ALIASES.session, raw => this.handleSessionOperation(e, pack, raw)],
+      [RULE_COMMAND_ALIASES.initiative, raw => this.handleInitiativeOperation(e, pack, raw)],
+      [RULE_COMMAND_ALIASES.status, raw => this.handleStatusOperation(e, pack, raw)],
+      [RULE_COMMAND_ALIASES.item, raw => this.handleItemOperation(e, pack, raw)],
+      [RULE_COMMAND_ALIASES.ability, raw => this.handleAbilityOperation(e, pack, raw)],
+      [RULE_COMMAND_ALIASES.audit, raw => this.handleAuditOperation(e, pack, raw)],
+      [RULE_COMMAND_ALIASES.delivery, raw => this.handleDeliveryOperation(e, pack, raw)]
     ]
     for (const [aliases, handler] of serviceBuiltins) {
       const matched = matchTextAlias(rest, [...aliases])

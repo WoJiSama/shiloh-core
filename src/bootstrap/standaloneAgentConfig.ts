@@ -53,9 +53,11 @@ import { readStandaloneDeferredActionsConfig } from './standaloneDeferredActions
 import { resolveAgentTextTriggerConfig } from '../modules/conversation/infrastructure/agentTextTriggerConfig.js'
 import { readStandaloneAgentConsoleConfig } from './standaloneAgentConsoleConfig.js'
 import type { ConfigSources, SourceSnapshot } from './standaloneAgentConfigSources.js'
-import type { ConsoleModelSlot, ConsoleModelView, LiveConfigSection, PoolSlot, ValidatedConsoleCandidate } from './standaloneAgentConsolePersistence.js'
+import type { ValidatedConsoleCandidate } from './standaloneAgentConsolePersistence.js'
+import { describeModelSlot, isConsoleModelSlot, isPoolSlot, modelSlots, webSearchModes } from './standaloneModelSlots.js'
+import type { ConsoleModelSlot, ConsoleModelView, LiveConfigSection, PoolSlot } from './standaloneModelSlots.js'
 import { modelDataDir, openModelKey } from './standaloneModelCredentials.js'
-import { createModelPool, maxModelProviders, type ModelPool } from './standaloneModelPool.js'
+import { createModelPool, type ModelPool } from './standaloneModelPool.js'
 import { inspectStandaloneAgentSourceSnapshot, observeStandaloneAgentSourceSnapshot, readStandaloneAgentSourceSnapshot } from './standaloneAgentConfigSources.js'
 import type { AgentConsoleJson } from '../contracts/agentConsole.js'
 import { readConfigJson, readStandaloneConfigDocument } from './standaloneAgentConfigDocument.js'
@@ -71,27 +73,45 @@ function envName(value: unknown): string {
   return value
 }
 
-function readModel(value: unknown, section: ConsoleModelSlot | 'characterConsistency' | 'tools.search' | 'tools.images.generation' |
+function readModel(value: unknown, section: ConsoleModelSlot | 'characterConsistency' | 'tools.images.generation' |
   'tools.images.edit' | 'tools.modrinth.translation' | 'tools.rendering.mindMap', env: NodeJS.ProcessEnv, requireCredentials: boolean,
-  local?: { directory: string; instance: string }) {
+  local?: { directory: string; instance: string }, enabled = true) {
   const model = object(value)
-  if (['developmentModel', 'characterConsistency', 'personMemoryExtraction', 'midtermSummary', 'groupMemoryExtraction', 'textTriggerModel'].includes(section) && Object.keys(model).some(key => !['baseUrl', 'name', 'apiKeyEnv'].includes(key) && !(local && key === 'apiKeySealed'))) {
-    throw new Error(`${section} 仅支持 baseUrl、name 和 apiKeyEnv`)
+  const slot = isConsoleModelSlot(section) ? describeModelSlot(section) : undefined
+  const endpoint = slot?.endpoint, webSearch = slot?.setting?.key === 'webSearch'
+  if ((endpoint || webSearch || slot?.strictFields || section === 'characterConsistency') && Object.keys(model).some(key =>
+    !['baseUrl', 'name', 'apiKeyEnv'].includes(key) && !(local && key === 'apiKeySealed') && !(webSearch && key === 'webSearch'))) {
+    throw new Error(`${section} ${endpoint || webSearch ? '包含不支持的字段' : '仅支持 baseUrl、name 和 apiKeyEnv'}`)
   }
+  const searchMode = webSearch ? webSearchModes.find(mode => mode === model.webSearch) : undefined
+  if (webSearch && model.webSearch !== undefined && !searchMode) throw new Error('tools.search.webSearch 只接受 auto、on 或 off')
   let apiUrl: URL
-  try { apiUrl = new URL(typeof model.baseUrl === 'string' ? model.baseUrl : '') } catch { throw new Error(`${section}.baseUrl 必须是有效的模型服务 URL`) }
-  if (!['http:', 'https:'].includes(apiUrl.protocol) || apiUrl.username || apiUrl.password || apiUrl.search || apiUrl.hash) throw new Error(`${section}.baseUrl 不支持凭据、查询参数或片段`)
-  if (typeof model.name !== 'string' || !model.name.trim()) throw new Error(`${section}.name 必须指定模型`)
+  try { apiUrl = new URL(typeof model.baseUrl === 'string' ? model.baseUrl : '') } catch {
+    throw new Error(`${section}.baseUrl 必须是有效的 ${endpoint ? 'HTTP(S) endpoint' : '模型服务 URL'}`)
+  }
+  if (!['http:', 'https:'].includes(apiUrl.protocol) || apiUrl.username || apiUrl.password || apiUrl.search || apiUrl.hash ||
+      endpoint && (typeof model.baseUrl !== 'string' || model.baseUrl.length > endpoint.maxLength || /[\s\\?#]/u.test(model.baseUrl) || !apiUrl.pathname.endsWith(endpoint.suffix))) {
+    throw new Error(`${section}.baseUrl ${endpoint ? `必须显式指向 ${endpoint.suffix}，` : ''}不支持凭据、查询参数或片段`)
+  }
+  if (typeof model.name !== 'string' || !model.name.trim() || endpoint && (model.name.length > 200 || /[\u0000-\u001f\u007f]/u.test(model.name))) {
+    throw new Error(`${section}.name 必须指定${endpoint ? '有界模型名称' : '模型'}`)
+  }
   if (section === 'model' && model.reasoningEffort !== undefined &&
       (typeof model.reasoningEffort !== 'string' || !['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(model.reasoningEffort))) {
     throw new Error('model.reasoningEffort 必须是 none、minimal、low、medium、high 或 xhigh')
   }
   const stored = local && model.apiKeySealed !== undefined
+  if (endpoint && stored && (model.apiKeyEnv !== undefined || typeof model.apiKeySealed !== 'string' || !/^[A-Za-z0-9_-]{39,10960}$/u.test(model.apiKeySealed))) {
+    throw new Error(`${section} 凭据声明无效`)
+  }
   if (local && (model.apiKey !== undefined || stored && model.apiKeyEnv !== undefined)) throw new Error(`${section} 仅支持一种凭据来源`)
   const keyName = stored ? '' : envName(model.apiKeyEnv)
-  const apiKey = stored ? openModelKey({ ...local, slot: section, baseUrl: apiUrl.href }, model.apiKeySealed, requireCredentials) : env[keyName]?.trim() || ''
-  if (!apiKey && requireCredentials) throw new Error(`环境变量 ${keyName} 缺少模型 API Key`)
+  // A disabled feature validates declarations without reading credentials.
+  const apiKey = !enabled ? '' : stored ? openModelKey({ ...local, slot: section, baseUrl: apiUrl.href }, model.apiKeySealed, requireCredentials) : env[keyName]?.trim() || ''
+  if (enabled && requireCredentials && !apiKey) throw new Error(`环境变量 ${keyName} 缺少${endpoint ? '语义记忆' : '模型'} API Key`)
+  if (endpoint && (apiKey.length > 8192 || /[\u0000-\u001f\u007f]/u.test(apiKey))) throw new Error(`${section} API Key 格式或长度无效`)
   return { apiUrl: apiUrl.href, model: model.name.trim(), apiKey, apiKeyEnv: keyName,
+    ...(searchMode ? { webSearch: searchMode } : {}),
     ...(section === 'model' && typeof model.reasoningEffort === 'string' ? { reasoningEffort: model.reasoningEffort } : {}) }
 }
 
@@ -168,25 +188,8 @@ function readSemanticMemory(value: unknown, env: NodeJS.ProcessEnv, requireCrede
   if (typeof minScore !== 'number' || !Number.isFinite(minScore) || minScore < 0 || minScore > 1) throw new Error('semanticMemory.minScore 必须是 0–1 的有限数值')
   function backend(operation: 'embedding' | 'rerank'): StandaloneSemanticModel | undefined {
     if (input[operation] === undefined) return undefined
-    const model = object(input[operation])
-    const section = `semanticMemory.${operation}` as const
-    if (Object.keys(model).some(key => !['baseUrl', 'name', 'apiKeyEnv', 'apiKeySealed'].includes(key))) throw new Error(`${section} 包含不支持的字段`)
-    let endpoint: URL
-    try { endpoint = new URL(typeof model.baseUrl === 'string' ? model.baseUrl : '') } catch { throw new Error(`${section}.baseUrl 必须是有效的 HTTP(S) endpoint`) }
-    const suffix = operation === 'embedding' ? '/embeddings' : '/rerank'
-    if (typeof model.baseUrl !== 'string' || model.baseUrl.length > 2048 || /[\s\\?#]/u.test(model.baseUrl) ||
-        !['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash || !endpoint.pathname.endsWith(suffix)) {
-      throw new Error(`${section}.baseUrl 必须显式指向 ${suffix}，不支持凭据、查询参数或片段`)
-    }
-    if (typeof model.name !== 'string' || !model.name.trim() || model.name.length > 200 || /[\u0000-\u001f\u007f]/u.test(model.name)) throw new Error(`${section}.name 必须指定有界模型名称`)
-    const stored = model.apiKeySealed !== undefined
-    if (stored && (model.apiKeyEnv !== undefined || typeof model.apiKeySealed !== 'string' || !/^[A-Za-z0-9_-]{39,10960}$/u.test(model.apiKeySealed))) throw new Error(`${section} 凭据声明无效`)
-    const keyName = stored ? '' : envName(model.apiKeyEnv)
-    // A disabled feature validates declarations without reading credentials.
-    const apiKey = !enabled ? '' : stored ? openModelKey({ ...local, slot: section, baseUrl: endpoint.href }, model.apiKeySealed, requireCredentials) : env[keyName]?.trim() || ''
-    if (enabled && requireCredentials && !apiKey) throw new Error(`环境变量 ${keyName} 缺少语义记忆 API Key`)
-    if (apiKey.length > 8192 || /[\u0000-\u001f\u007f]/u.test(apiKey)) throw new Error(`${section} API Key 格式或长度无效`)
-    return { baseUrl: endpoint.href, name: model.name.trim(), apiKey, apiKeyEnv: keyName }
+    const { apiUrl: baseUrl, model: name, apiKey, apiKeyEnv } = readModel(input[operation], `semanticMemory.${operation}`, env, requireCredentials, local, enabled)
+    return { baseUrl, name, apiKey, apiKeyEnv }
   }
   const embedding = backend('embedding'), rerank = backend('rerank')
   if (enabled && !embedding) throw new Error('启用 semanticMemory.enabled 需要显式配置 embedding')
@@ -401,16 +404,8 @@ function readTools(value: unknown, env: NodeJS.ProcessEnv, requireCredentials: b
   }
   let search: { baseUrl: string; name: string; apiKey: string; webSearch?: 'auto' | 'on' | 'off' } | undefined
   if (config.search !== undefined) {
-    const input = object(config.search)
-    if (Object.keys(input).some(key => !['baseUrl', 'name', 'apiKeyEnv', 'apiKeySealed', 'webSearch'].includes(key))) {
-      throw new Error('tools.search 包含不支持的字段')
-    }
-    const webSearch = input.webSearch
-    if (webSearch !== undefined && webSearch !== 'auto' && webSearch !== 'on' && webSearch !== 'off') {
-      throw new Error('tools.search.webSearch 只接受 auto、on 或 off')
-    }
-    const model = readModel(input, 'tools.search', env, requireCredentials, local)
-    search = { baseUrl: model.apiUrl, name: model.model, apiKey: model.apiKey, ...(webSearch === undefined ? {} : { webSearch }) }
+    const { apiUrl: baseUrl, model: name, apiKey, webSearch } = readModel(config.search, 'tools.search', env, requireCredentials, local)
+    search = { baseUrl, name, apiKey, ...(webSearch === undefined ? {} : { webSearch }) }
   }
   let web: { enabled: true; reuse?: { groups?: readonly string[] } } | undefined
   if (config.web !== undefined) {
@@ -601,7 +596,7 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
   type Backend = ReturnType<typeof readModel>
   function readPool(slot: PoolSlot) {
     const { alternates = [], ...primary } = object(raw[slot])
-    if (!Array.isArray(alternates) || alternates.length >= maxModelProviders) throw new Error(`${slot} 模型渠道数量无效`)
+    if (!Array.isArray(alternates) || alternates.length >= describeModelSlot(slot).maxProviders) throw new Error(`${slot} 模型渠道数量无效`)
     return createModelPool([primary, ...alternates].map(row => {
       const { weight = 1, ...provider } = object(row)
       if (typeof weight !== 'number' || provider.alternates !== undefined) throw new Error(`${slot} 模型渠道或权重无效`)
@@ -1008,20 +1003,24 @@ export function createStandaloneAgentCandidateValidator(file: string, env: NodeJ
 
 // A console edit must not absorb an unrelated change, including one introduced
 // through a shared YAML node. Only the designated runtime settings can change.
+function omitSetting(root: Record<string, unknown>, [key, ...tail]: readonly string[]) {
+  if (!key) return
+  if (tail.length) {
+    const branch = object(root[key] ?? {})
+    omitSetting(branch, tail)
+    if (Object.keys(branch).length) return
+  }
+  delete root[key]
+}
 function unchangedSettings(sources: ConfigSources, section: LiveConfigSection) {
   const host = parseSource(sources.host, '宿主', sources.format)
   if (section === 'reasoning') {
-    delete object(host.model).reasoningEffort
-    const simulation = object(host.simulation ?? {}), wakeGate = object(simulation.wakeGate ?? {})
-    delete wakeGate.model
-    if (!Object.keys(wakeGate).length) delete simulation.wakeGate
-    if (!Object.keys(simulation).length) delete host.simulation
-  } else if (section.includes('.')) {
-    const [parent, key] = section.split('.') as [string, string]
-    const branch = object(host[parent] ?? {})
-    delete branch[key]
-    if (section === 'semanticMemory.embedding') delete branch.enabled
-    if (!Object.keys(branch).length) delete host[parent]
+    omitSetting(host, ['model', 'reasoningEffort'])
+    omitSetting(host, ['simulation', 'wakeGate', 'model'])
+  } else if (isConsoleModelSlot(section)) {
+    const { path, setting } = describeModelSlot(section)
+    omitSetting(host, path)
+    if (setting) omitSetting(host, setting.path)
   } else delete host[section]
   return host
 }
@@ -1065,20 +1064,20 @@ export function readStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, 
       const { config: next } = decodeStandaloneAgentConfig(hostFile, env, options, { sources,
         bindingRevision: before.versions.bindings, hostVersion: createHash('sha256').update(sources.host).digest('hex') })
       next.checkBindings()
-      const semantic = section === 'semanticMemory.embedding' || section === 'semanticMemory.rerank'
-      const slot = section === 'reasoning' ? 'model' : section === 'groupAdmin' || section === 'featureSwitches' ||
-        section === 'tools.search' || semantic ? undefined : section
+      const modelSlot = isConsoleModelSlot(section) ? section : undefined
+      const kind = modelSlot && modelSlots[modelSlot].kind
+      const slot = section === 'reasoning' ? 'model' : modelSlot && isPoolSlot(modelSlot) ? modelSlot : undefined
       return {
-        secrets: semantic ? [next.semanticMemory.embedding?.apiKey ?? '', next.semanticMemory.rerank?.apiKey ?? ''] :
-          section === 'tools.search' ? [next.tools.search?.apiKey ?? ''] : slot ? next.modelPools[slot]?.entries.map(row => row.backend.apiKey) ?? [] : [],
+        secrets: kind === 'semantic' ? [next.semanticMemory.embedding?.apiKey ?? '', next.semanticMemory.rerank?.apiKey ?? ''] :
+          kind === 'search' ? [next.tools.search?.apiKey ?? ''] : slot ? next.modelPools[slot]?.entries.map(row => row.backend.apiKey) ?? [] : [],
         apply(snapshot: SourceSnapshot) {
           if (before !== sourceSnapshot || snapshot.hostFile !== hostFile || !isDeepStrictEqual(snapshot.sources, sources)) {
             throw new Error('即时配置版本不匹配')
           }
           if (section === 'groupAdmin') runtime.groupPolicy = next.groupPolicy
           else if (section === 'featureSwitches') runtime.featureSwitches = next.featureSwitches
-          else if (semantic) runtime.semanticMemory = next.semanticMemory
-          else if (section === 'tools.search') {
+          else if (kind === 'semantic') runtime.semanticMemory = next.semanticMemory
+          else if (kind === 'search') {
             if (next.tools.search) runtime.tools.search = next.tools.search
             else delete runtime.tools.search
           }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import sharp from 'sharp'
 import test from 'node:test'
-import { buildAgentBilibiliCardHtml, createAgentBilibiliCardRenderer } from '../dist/backend/modules/media/infrastructure/agentBilibiliCardRenderer.js'
+import { AgentBilibiliCardError, buildAgentBilibiliCardHtml, createAgentBilibiliCardRenderer } from '../dist/backend/modules/media/infrastructure/agentBilibiliCardRenderer.js'
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII='
 const pngBytes = Buffer.from(png, 'base64')
@@ -104,6 +104,29 @@ test('a large upstream cover is fitted before it reaches the offline browser', a
   assert.ok(html.length < 256 * 1024)
 })
 
+test('Bilibili checks authorization before processing the cover and retains specific renderer errors', async () => {
+  const failure = new Error('fixture failure')
+  const renderer = createAgentBilibiliCardRenderer({ launch: async () => { throw failure } })
+  const invalidCover = { ...view, cover: { mime: 'text/html', bytes: pngBytes } }
+  const expectCardError = (code, message, cause) => error => {
+    assert.ok(error instanceof AgentBilibiliCardError)
+    assert.equal(error.code, code)
+    assert.equal(error.message, message)
+    if (cause) assert.equal(error.cause, cause)
+    return true
+  }
+  await assert.rejects(renderer.render(invalidCover, context({ isCurrent: () => false })),
+    expectCardError('card_render_cancelled', 'B站卡片渲染授权已失效'))
+  await assert.rejects(renderer.render(invalidCover, context()),
+    expectCardError('card_cover_invalid', 'B站卡片封面处理失败'))
+  await assert.rejects(renderer.render(view, context()),
+    expectCardError('card_browser_failed', 'B站卡片浏览器启动失败', failure))
+
+  const row = fixture({ page: { async screenshot() { throw failure } } })
+  await assert.rejects(createAgentBilibiliCardRenderer({ launch: row.launch }).render(view, context()),
+    expectCardError('card_render_failed', 'B站卡片渲染失败', failure))
+})
+
 test('cancellation and expiry stop rendering with fixed errors and no late page writes', async () => {
   const controller = new AbortController()
   const gate = (() => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } })()
@@ -111,11 +134,11 @@ test('cancellation and expiry stop rendering with fixed errors and no late page 
   const renderer = createAgentBilibiliCardRenderer({ launch: row.launch })
   const work = renderer.render(view, context({ signal: controller.signal }))
   controller.abort()
-  await assert.rejects(work, /已取消/u)
+  await assert.rejects(work, { code: 'card_render_cancelled', message: 'B站卡片渲染已取消' })
   gate.resolve()
   const renderer2 = createAgentBilibiliCardRenderer({ timeoutMs: 1, launch: async () => {
     await new Promise(resolve => setTimeout(resolve, 30))
     return fixture().browser
   } })
-  await assert.rejects(renderer2.render(view, context()), /超时/u)
+  await assert.rejects(renderer2.render(view, context()), { code: 'card_render_timeout', message: 'B站卡片渲染超时' })
 })

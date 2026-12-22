@@ -2,7 +2,7 @@ import { AgentConsoleError } from '../contracts/agentConsole.js'
 import type { AgentConsoleContext } from '../contracts/agentConsole.js'
 import { createProviderProbe } from '../modules/models/application/aiProviderProbe.js'
 import { createAgentSearchTool, observedSearchFailure } from '../modules/tools/infrastructure/agentWebTools.js'
-import type { ConsoleModelView } from './standaloneAgentConsolePersistence.js'
+import { modelSlots, type ConsoleModelSlot, type ConsoleModelView } from './standaloneModelSlots.js'
 
 const TIMEOUT_MS = 15_000
 const MAX_RESPONSE_BYTES = 512 * 1024
@@ -28,7 +28,7 @@ async function responseText(response: Response) {
 
 export function createStandaloneAgentConsoleProviderProbe(env: NodeJS.ProcessEnv, executionSignal: AbortSignal) {
   let pending = false
-  return async (model: ConsoleModelView, name: string, context: AgentConsoleContext, ensure: () => void, storedKey?: string, slot?: string) => {
+  return async (model: ConsoleModelView, name: string, context: AgentConsoleContext, ensure: () => void, storedKey?: string, slot: ConsoleModelSlot = 'model') => {
     ensure()
     if (pending) throw new AgentConsoleError('conflict')
     const key = model.apiKeyConfigured ? (model.keyStored ? storedKey : env[model.apiKeyEnv]?.trim()) : undefined
@@ -42,7 +42,8 @@ export function createStandaloneAgentConsoleProviderProbe(env: NodeJS.ProcessEnv
     })
     pending = true
     try {
-      if (slot === 'tools.search') {
+      const { kind, protocol } = modelSlots[slot]
+      if (kind === 'search') {
         const started = Date.now()
         const search = createAgentSearchTool({ name, baseUrl: model.baseUrl, apiKey: key, webSearch: model.webSearch ?? 'auto' })
         const result = await search.execute({ query: '请检索 Node.js 官方网站，仅返回官网链接。' }, {
@@ -56,8 +57,7 @@ export function createStandaloneAgentConsoleProviderProbe(env: NodeJS.ProcessEnv
             failure?.httpStatus && failure.httpStatus >= 400 ? 'HTTP ' + failure.httpStatus : '搜索服务未返回有效结果'
         return { results: [{ name, ok, ms: Date.now() - started, detail }] }
       }
-      const kind = slot === 'semanticMemory.embedding' ? 'embedding' : slot === 'semanticMemory.rerank' ? 'rerank' : 'chat'
-      const outcome = await probeProvider({ apiUrl: model.baseUrl, model: name, name, apiKey: key }, kind, { timeoutMs: TIMEOUT_MS })
+      const outcome = await probeProvider({ apiUrl: model.baseUrl, model: name, name, apiKey: key }, protocol === 'openai' ? 'chat' : protocol, { timeoutMs: TIMEOUT_MS })
       ensure()
       const status = outcome.detail.match(/^HTTP [1-5]\d\d/u)?.[0]
       const detail = outcome.ok ? '模型已响应' : deadline.aborted ? '模型请求超时' : status || '模型未返回有效响应'

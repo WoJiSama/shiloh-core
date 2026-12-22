@@ -161,6 +161,23 @@ test('hostile getters, Proxy AbortSignals and oversized native sources return cl
   assert.equal((await d.send(action())).state, 'failed'); assert.equal(d.sends.length, 0)
 })
 
+test('requester archives accept descriptor-safe records and callable guards wrapped in transparent Proxies', async () => {
+  let propertyReads = 0, checks = 0
+  const descriptorOnly = value => new Proxy(value, {
+    get() { propertyReads++; throw Error('unexpected property read') },
+  })
+  const d = direct({ read() {
+    const response = message()
+    return { ...response, data: descriptorOnly(response.data) }
+  } })
+  const guard = new Proxy(() => { checks++; return true }, {})
+  assert.equal((await d.send(descriptorOnly(action()), { isCurrent: guard })).state, 'uploaded')
+  assert.equal(propertyReads, 0)
+  assert.ok(checks > 0)
+  assert.equal(d.sends.length, 1)
+  assert.equal(d.released(), 1)
+})
+
 for (const transport of ['forward-websocket', 'reverse-websocket']) {
   test(`${transport} disconnect after native dispatch returns unknown and never retries`, { timeout: 8000 }, async t => {
     const b = bridgeFixture(), f = await socketFixture(t, transport, requesterArchive, { bridge: b.bridge }, (_request, socket) => { socket.terminate(); return undefined })

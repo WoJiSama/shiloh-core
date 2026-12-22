@@ -309,17 +309,19 @@ describe('Phase 5 JSON requests', () => {
     }
   })
 
-  it('reports HTTP errors and dispatches the console unauthorized event', async () => {
+  it.each([false, true])('reports HTTP errors and dispatches unauthorized only while current (aborted=%s)', async (aborted) => {
     const unauthorized = vi.fn()
+    const controller = new AbortController()
     window.addEventListener('console:unauthorized', unauthorized)
     try {
-      const fetchImpl = vi
-        .fn<typeof fetch>()
-        .mockResolvedValue(Response.json({ error: 'unauthorized' }, { status: 401 }))
-      const failure = fetchJarvisSettings({ fetchImpl })
+      const fetchImpl = vi.fn<typeof fetch>(async () => {
+        if (aborted) controller.abort()
+        return Response.json({ error: 'unauthorized' }, { status: 401 })
+      })
+      const failure = fetchJarvisSettings({ fetchImpl, signal: controller.signal })
       await expect(failure).rejects.toBeInstanceOf(ApiError)
       await expect(failure).rejects.toMatchObject({ status: 401, message: 'unauthorized' })
-      expect(unauthorized).toHaveBeenCalledOnce()
+      expect(unauthorized).toHaveBeenCalledTimes(aborted ? 0 : 1)
     } finally {
       window.removeEventListener('console:unauthorized', unauthorized)
     }

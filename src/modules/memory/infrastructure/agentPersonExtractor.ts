@@ -1,4 +1,5 @@
-import type { PersonProfileExtractionContext, PersonProfileExtractor } from '../../../contracts/personProfileExtraction.js'
+import type { PersonProfileExtractor } from '../../../contracts/personProfileExtraction.js'
+import { createMemoryModelTransport, hasSecret, modelSecrets, modelTimeout, object, recordModelUsage } from './agentMemoryModelTransport.js'
 import { resolveChatCompletionUrl } from '../../models/domain/chatCompletionUrl.js'
 import { glmFlashJsonOptions } from '../../models/domain/modelGateway.js'
 import { buildPersonProfileExtractPrompt } from '../../simulation/domain/personProfile.js'
@@ -24,71 +25,11 @@ export class PersonProfileExtractionError extends Error {
   }
 }
 
-function object(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
-}
-
-function hasSecret(text: string, secrets: readonly string[]): boolean {
-  const decoded = text.replace(/\\u([\da-f]{4})/giu, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
-  return secrets.some(secret => [secret, JSON.stringify(secret).slice(1, -1), encodeURIComponent(secret), Buffer.from(secret).toString('base64')]
-    .some(value => text.includes(value) || decoded.includes(value)))
-}
-
-function assertCurrent(context: PersonProfileExtractionContext, signal: AbortSignal, isCurrent?: () => boolean): void {
-  signal.throwIfAborted()
-  context.signal.throwIfAborted()
-  if (!context.isCurrent() || isCurrent?.() === false) throw new Error(FAILURE)
-}
-
-/** Observe late failures even when an injected operation ignores cancellation. */
-async function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
-  return await new Promise<T>((resolve, reject) => {
-    const abort = () => reject(new Error(FAILURE))
-    operation.then(value => {
-      signal.removeEventListener('abort', abort)
-      resolve(value)
-    }, error => {
-      signal.removeEventListener('abort', abort)
-      reject(error)
-    })
-    if (signal.aborted) { abort(); return }
-    signal.addEventListener('abort', abort, { once: true })
-  })
-}
-
-async function ensureCurrent(context: PersonProfileExtractionContext, signal: AbortSignal, isCurrent?: () => boolean): Promise<void> {
-  assertCurrent(context, signal, isCurrent)
-  await abortable(Promise.resolve().then(() => {
-    assertCurrent(context, signal, isCurrent)
-    return context.ensureCurrent()
-  }), signal)
-  assertCurrent(context, signal, isCurrent)
-}
-
-async function readResponse(response: Response, signal: AbortSignal): Promise<Record<string, unknown>> {
-  if (Number(response.headers.get('content-length')) > MAX_RESPONSE_BYTES || !response.body) throw new Error(FAILURE)
-  const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
-  let size = 0
-  try {
-    for (;;) {
-      const result = await abortable(reader.read(), signal)
-      if (result.done) break
-      size += result.value.byteLength
-      if (size > MAX_RESPONSE_BYTES) throw new Error(FAILURE)
-      chunks.push(result.value)
-    }
-    signal.throwIfAborted()
-    return object(JSON.parse(Buffer.concat(chunks, size).toString('utf8')))
-  } finally {
-    void reader.cancel().catch(() => {})
-    reader.releaseLock()
-  }
-}
+const { abortable, assertCurrent, ensureCurrent, readResponse } = createMemoryModelTransport(FAILURE, MAX_RESPONSE_BYTES)
 
 export function createAgentPersonExtractor(options: AgentPersonExtractorOptions): PersonProfileExtractor {
-  const secrets = [...new Set([options.apiKey, ...(options.secrets ?? [])].filter(value => typeof value === 'string' && !!value))]
-  const timeoutMs = Number.isFinite(options.timeoutMs) ? Math.max(1, Math.min(40_000, Math.floor(options.timeoutMs!))) : 40_000
+  const secrets = modelSecrets(options.apiKey, ...(options.secrets ?? []))
+  const timeoutMs = modelTimeout(options.timeoutMs, 40_000)
   return async (messages, isCurrent, context) => {
     let response: Response | undefined
     let signal: AbortSignal | undefined
@@ -119,12 +60,8 @@ export function createAgentPersonExtractor(options: AgentPersonExtractorOptions)
       }), signal)
       assertCurrent(context, signal, isCurrent)
       if (response.redirected) throw new Error(FAILURE)
-      const result = await readResponse(response, signal)
-      const usage = object(result.usage)
-      const counts = Object.fromEntries(['prompt_tokens', 'completion_tokens', 'total_tokens']
-        .filter(key => typeof usage[key] === 'number' && Number.isSafeInteger(usage[key]) && Number(usage[key]) >= 0)
-        .map(key => [key, usage[key]]))
-      if (Object.keys(counts).length) context.recordUsage?.(options.name, counts)
+      const { data: result } = await readResponse(response, signal)
+      recordModelUsage(context, options.name, result.usage)
       await ensureCurrent(context, signal, isCurrent)
       const message = object(object(Array.isArray(result.choices) ? result.choices[0] : undefined).message)
       const content = message.content

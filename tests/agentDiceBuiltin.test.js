@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
+import {mkdtemp,rm} from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
 import {importBilibiliHost as load} from './helpers/bilibiliQualitySource.mjs'
 
 const {createAgentDiceBuiltin}=await load('modules/dice/infrastructure/agentDiceBuiltin.js')
+const {DiceManager}=await load('modules/dice/infrastructure/DiceManager.js')
 const source={messageId:'native-human-message',authorId:'alice',at:1_800_000_000_000}
 const context=(extra={})=>({source,actor:{id:'alice',name:'Alice'},members:[{id:'alice',name:'Alice'},{id:'bob',name:'Bob'},{id:'carol',name:'Carol'}],mentions:[],groupId:'room',botUserId:'bot',allows:permission=>permission==='player',...extra})
 const publicText=result=>result.effects.filter(effect=>effect.kind==='public').map(effect=>effect.text).join('\n')
@@ -10,6 +14,76 @@ const card=(state,id='alice')=>state.users[id].cards[state.users[id].activeCard]
 const randomForD100=value=>{const digits=value===100?[0,0]:[value%10,Math.floor(value/10)];let index=0;return()=>digits[index++%2]/10+0.001}
 const inputState=()=>({version:1,users:{alice:{activeCard:'default',cards:{default:{name:'Investigator',attrs:{STR:50,CON:50,SIZ:60,DEX:70,POW:60,EDU:70,SAN:60},skills:{侦查:60,斗殴:50,克苏鲁神话:10}}}},bob:{activeCard:'default',cards:{default:{name:'Other',attrs:{SAN:70,DEX:40},skills:{侦查:80,斗殴:50}}}}},scene:{}})
 async function run(command,{state=inputState(),ctx=context(),random=()=>0.501,config={}}={}){return createAgentDiceBuiltin(config).evaluate({state,command,context:ctx,random})}
+
+async function createFileBackedDice(t, settings) {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'dice-builtin-parity-'))
+  t.after(() => rm(cwd, {recursive: true, force: true}))
+  const manager = new DiceManager({cwd})
+  const config = {...manager.getConfig(), ...settings}
+  t.mock.method(manager, 'getConfig', () => config)
+  const state = inputState()
+  await manager.writeState({version: 1, users: state.users, groups: {room: state.scene}}, config)
+  return {manager, state, config, event: {user_id: 'alice', group_id: 'room', sender: {nickname: 'Alice'}}}
+}
+
+test('both builtin hosts render the same card and COC checks and retain their own commit and bonus limits', async t => {
+  const config = {maxDiceCount: 2}
+  const {manager, state, event} = await createFileBackedDice(t, config)
+  const writes = t.mock.method(manager, 'writeState')
+  const original = structuredClone(state)
+  const cardEdit = '敏捷=80 侦查=70'
+  const edited = await run(`.st ${cardEdit}`, {state, config})
+  assert.equal(await manager.handleSt(event, cardEdit), publicText(edited))
+  assert.deepEqual(card(manager.readState()), card(edited.state))
+  assert.deepEqual(state, original)
+  assert.equal(writes.mock.callCount(), 1)
+
+  const cardView = await run('.st show', {state: edited.state, config})
+  assert.equal(await manager.handleSt(event, 'show'), publicText(cardView))
+  assert.equal(writes.mock.callCount(), 1)
+
+  let legacyRandom = randomForD100(30)
+  const rolls = t.mock.method(manager, 'rollInt', sides => Math.floor(legacyRandom() * sides) + 1)
+  const check = '困难偵查+10'
+  const checked = await run(`.ra ${check}`, {state: edited.state, random: randomForD100(30), config})
+  assert.equal(manager.handleCheck(event, check), publicText(checked))
+  assert.match(publicText(checked), /困难检定成功/u)
+  assert.equal(writes.mock.callCount(), 1)
+
+  legacyRandom = () => 0.5
+  rolls.mock.resetCalls()
+  assert.match(manager.handleBonusPenaltyRoll(event, '', 2), /十位:50\/50\/50,个位:5/u)
+  assert.equal(rolls.mock.callCount(), 4)
+  let draws = 0
+  await assert.rejects(run('.bp2', {state, config, random: () => { draws++; return 0.5 }}), /奖惩骰超过数量限制/u)
+  assert.equal(draws, 2)
+})
+
+test('both builtin hosts preserve source and local SAN dates and their existing COC rule aliases', async t => {
+  const config = {timeZone: 'UTC', defaultRule: 'nofumble'}
+  const {manager, state, config: legacyConfig, event} = await createFileBackedDice(t, config)
+  const time = Date.parse('2025-04-05T01:00:00.000Z')
+  t.mock.timers.enable({apis: ['Date'], now: time})
+  t.mock.method(manager, 'rollInt', () => 1)
+
+  const checked = await run('.ra 侦查', {state, random: randomForD100(100), config})
+  assert.match(publicText(checked), /100\/60.*失败/u)
+  assert.doesNotMatch(publicText(checked), /大失败/u)
+  assert.match(manager.handleCheck(event, '侦查'), /100\/60.*大失败/u)
+  config.defaultRule = '无大失败'
+  legacyConfig.defaultRule = '无大失败'
+  const localized = await run('.ra 侦查', {state, random: randomForD100(100), config})
+  assert.equal(manager.handleCheck(event, '侦查'), publicText(localized))
+
+  const sourceDate = Date.parse('2025-04-06T01:00:00.000Z')
+  const san = await run('.sc 1/1', {
+    state, random: randomForD100(100), config,
+    ctx: context({source: {...source, at: sourceDate}})
+  })
+  assert.equal(await manager.handleSan(event, '1/1'), publicText(san))
+  assert.deepEqual(card(manager.readState()).sanLossLog, {'2025-04-05': {loss: 1, baseline: 60}})
+  assert.deepEqual(card(san.state).sanLossLog, {'2025-04-06': {loss: 1, baseline: 60}})
+})
 
 test('the owner-local transition has a stable effective-config fingerprint and preserves input drafts',async()=>{
  const first=createAgentDiceBuiltin({maxRounds:20,defaultRule:'0'}),second=createAgentDiceBuiltin({defaultRule:'0',maxRounds:20})

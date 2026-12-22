@@ -3,6 +3,7 @@ import { lstat, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { hostReads, watchedEnvironment } from './helpers/standaloneHostEnvironment.mjs'
 import { importBilibiliHost } from './helpers/bilibiliQualitySource.mjs'
 
 const defaultTools = {
@@ -37,12 +38,10 @@ test('dice is independently disabled by default with bounded immutable defaults 
     assert.deepEqual(config.dice, defaults); assert.ok(Object.isFrozen(config.dice))
     assert.deepEqual(config.tools, defaultTools); assert.equal(config.groupLog.enabled, false)
   }
-  const reads = [], env = new Proxy({ MAIN_KEY: 'private-model-key' }, { get(target, key) {
-    reads.push(key); assert.ok(['MAIN_KEY', 'SHILOH_AGENT_REDIS_URL'].includes(key)); return target[key]
-  } })
+  const { reads, env } = watchedEnvironment({ MAIN_KEY: 'private-model-key' })
   const config = await f.read({ dice: { enabled: true } }, env)
   assert.deepEqual(config.dice, { ...defaults, enabled: true }); assert.ok(Object.isFrozen(config.dice))
-  assert.ok(reads.every(key => ['MAIN_KEY', 'SHILOH_AGENT_REDIS_URL'].includes(key)))
+  assert.deepEqual(reads, hostReads)
   assert.deepEqual((await f.read({ dice: { enabled: true } }, {}, { requireCredentials: false })).dice, config.dice)
   await assert.rejects(lstat(path.join(f.directory, 'untouched-data')), { code: 'ENOENT' })
 })

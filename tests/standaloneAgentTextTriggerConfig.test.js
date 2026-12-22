@@ -3,6 +3,7 @@ import { lstat, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { hostLookups, hostReads, watchedEnvironment } from './helpers/standaloneHostEnvironment.mjs'
 import { importBilibiliHost } from './helpers/bilibiliQualitySource.mjs'
 
 const { readStandaloneAgentConfig } = await importBilibiliHost('bootstrap/standaloneAgentConfig.js')
@@ -30,16 +31,7 @@ async function fixture(t) {
   } }
 }
 
-const hostReads = ['MAIN_KEY', 'SHILOH_AGENT_BILIBILI_DNS', 'SHILOH_AGENT_REDIS_URL']
-const triggerReads = ['MAIN_KEY', 'TRIGGER_KEY', 'SHILOH_AGENT_BILIBILI_DNS', 'SHILOH_AGENT_REDIS_URL']
-function watchedEnvironment(values, allowed) {
-  const reads = []
-  return { reads, env: new Proxy(values, { get(object, key) {
-    reads.push(key)
-    assert.ok(allowed.includes(key), `unexpected environment lookup: ${String(key)}`)
-    return Reflect.get(object, key)
-  } }) }
-}
+const triggerReads = hostLookups('MAIN_KEY', 'TRIGGER_KEY')
 
 test('omitted and empty text-trigger configuration preserve immutable strict defaults', async t => {
   const f = await fixture(t)

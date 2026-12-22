@@ -17,12 +17,18 @@ export interface StandaloneAiView {
     configKey: string
     title: string
     fallbackConfigKey?: string
+    note?: string
     capabilities?: {
       probe?: boolean
       removable?: boolean
       maxProviders?: number
       maxWeight?: number
       credentialMode?: 'env-ref' | 'env-or-stored'
+      endpoint?: { suffix: string; maxLength: number }
+      disabledBy?: string
+      parameter?:
+        | { key: 'webSearch'; initial: NonNullable<StandaloneModel['webSearch']>; options: NonNullable<StandaloneModel['webSearch']>[] }
+        | { key: 'enabled'; initial: boolean }
     }
   }[]
   sections: Record<string, StandaloneModel[]>
