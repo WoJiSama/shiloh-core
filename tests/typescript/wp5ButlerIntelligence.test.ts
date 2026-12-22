@@ -149,6 +149,32 @@ test('only explicit 400/422 reasoning_effort rejection can drop that field once 
   }
 })
 
+test('standalone web search follows service availability across turns in the same process', async t => {
+  let enabled = false
+  const advertised: boolean[] = []
+  const runtime = createStandaloneJarvisRuntime({
+    dataDir: await fixtureDir(t), agentId, ownerUserId, now: () => at,
+    resolveChatBackend: () => ({ apiUrl: 'https://fixture.example/v1', model: 'fixture' }),
+    canSearch: scope => enabled && scope?.scopeId === 'group',
+    webSearch: async () => 'result',
+    async fetch(_url, init) {
+      const body = JSON.parse(String(init?.body))
+      advertised.push(body.tools.some((tool: { function: { name: string } }) => tool.function.name === 'jarvis_web_search'))
+      return modelReply('ready')
+    },
+  })
+  try {
+    for (const [i, state] of [false, true, false].entries()) {
+      enabled = state
+      const result = await runtime.kernel.runTurn({ turnId: 'search-' + i, platform: 'qq', senderId: 'member', senderName: 'Member',
+        scope: { agentId, trustDomain: 'public', scopeKind: 'group', scopeId: 'group' },
+        text: '请查一下最近的新闻', directlyAddressed: true, occurredAt: at })
+      assert.equal(result.status, 'completed', result.errorMessage)
+    }
+  } finally { await runtime.close() }
+  assert.deepEqual(advertised, [false, true, false])
+})
+
 test('single-channel chat effort stays out of the lightweight QQ participation check', async t => {
   const calls: [boolean, string | undefined, string | undefined][] = []
   const runtime = createStandaloneJarvisRuntime({

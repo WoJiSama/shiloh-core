@@ -50,6 +50,7 @@ import { resolveChatCompletionUrl } from '../modules/models/domain/chatCompletio
 import { parseChatResponse } from '../modules/models/domain/chatResponse.js'
 import { createTokenLedger } from '../modules/models/infrastructure/tokenLedger.js'
 import { createAgentWebTools } from '../modules/tools/infrastructure/agentWebTools.js'
+import { createAgentFeatureSwitches } from '../modules/tools/domain/agentFeatureSwitches.js'
 import { createAgentRepositoryTools } from '../modules/tools/infrastructure/agentRepositoryTools.js'
 import { createAgentModrinthTools } from '../modules/tools/infrastructure/agentModrinthTools.js'
 import { createAgentDeltaForceTools } from '../modules/games/infrastructure/agentDeltaForceTools.js'
@@ -511,6 +512,8 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
           }
         },
         resolveStoredProviderKey: (slot, index) => config.modelPools[slot]?.entries[index]?.backend.apiKey,
+        resolveServiceKey: slot => slot === 'tools.search' ? config.tools.search?.apiKey :
+          config.semanticMemory[slot === 'semanticMemory.embedding' ? 'embedding' : 'rerank']?.apiKey,
         isStartupReady: () => ready,
         ...(options.restartOnConfigSave && !managedRestart ? { onCommitted(revision: string) {
           restartRevision = revision
@@ -940,11 +943,13 @@ return 1`
       }
     })
     const textTriggerFetch = observeModelFetch('text_trigger_provider_http')
-    const textTriggerModel: AgentRuntimeOptions['textTriggerModel'] = pools.textTriggerModel && (async (request, target, signal, isCurrent, ensureCurrent) => {
-      const pool = pools.textTriggerModel!, triggerBackend = pool.pickForFetch()
+    const textTriggerModel: AgentRuntimeOptions['textTriggerModel'] = async (request, target, signal, isCurrent, ensureCurrent) => {
+      const pool = pools.textTriggerModel
       const combined = AbortSignal.any([executionSignal, signal, AbortSignal.timeout(15_000)])
       const failure = (): ChatResponse => ({ error: '对话触发模型不可用' })
+      if (!pool) return failure()
       try {
+        const triggerBackend = pool.pickForFetch()
         if (!config.isConfigCurrent() || !isModelRequestCurrent(isCurrent)) return failure()
         if (ensureCurrent) await awaitModelRequestAuthority(ensureCurrent, combined)
         combined.throwIfAborted()
@@ -962,7 +967,7 @@ return 1`
         const output = result.choices?.[0]?.message?.content
         return typeof output === 'string' && allowsSecretText(output) ? result : failure()
       } catch { return failure() }
-    })
+    }
     const visionFetch = observeModelFetch('vision_provider_http', true)
     const describeImages: AgentRuntimeOptions['describeImages'] = pools.vision && (async (images, { groupId, isCurrent, signal }) => {
       if (isCurrent?.() === false || executionSignal.aborted) return null
@@ -1021,11 +1026,18 @@ return 1`
     mcp = await openAgentMcpTools({ ...config.tools.mcp, signal: executionSignal,
       isCurrent: () => storage!.isCurrent() && config.isConfigCurrent(), secrets: hostSecrets,
       onConnectionFailure: (name, code) => diagnostics.emit({ stage: 'tool', operation: `mcp.${name}`, outcome: 'failed', code }) })
-    if (config.semanticMemory.enabled && config.semanticMemory.embedding) semanticBackend = createAgentSemanticBackend({
-      embedding: config.semanticMemory.embedding,
-      ...(config.semanticMemory.rerank ? { rerank: config.semanticMemory.rerank } : {}), secrets: hostSecrets,
-      diagnostics,
-    })
+    let activeSemantic: typeof config.semanticMemory | undefined
+    function currentSemanticBackend() {
+      const settings = config.semanticMemory
+      if (activeSemantic !== settings) {
+        semanticBackend?.dispose()
+        semanticBackend = settings.enabled && settings.embedding ? createAgentSemanticBackend({
+          embedding: settings.embedding, ...(settings.rerank ? { rerank: settings.rerank } : {}), secrets: hostSecrets, diagnostics,
+        }) : undefined
+        activeSemantic = settings
+      }
+      return semanticBackend
+    }
     const pixivTools = config.tools.pixiv?.enabled && mediaRelayHost?.pixivToolProvider ? createAgentPixivTools(config.tools.pixiv, {
           provider: createAgentPixivSearchProvider({ ...config.tools.pixiv, secrets: hostSecrets, allowsText: allowsMediaText }),
           relayProvider: mediaRelayHost.pixivToolProvider, storage: storage.storage, secrets: hostSecrets, allowsText: allowsMediaText,
@@ -1065,7 +1077,7 @@ return 1`
           allowsText: text => config.forbiddenWords.blockOutput === false || !words.findForbiddenWord(text, config.forbiddenWords),
         })] : []),
         ...(config.tools.excel?.enabled ? [createAgentExcelTool({ secrets: hostSecrets, allowsText: text => config.forbiddenWords.blockOutput === false || !words.findForbiddenWord(text, config.forbiddenWords) })] : []),
-        ...(createAgentWebTools({ ...config.tools, secrets: hostSecrets, diagnostics }).builtIn ?? []),
+        ...(createAgentWebTools({ ...(config.tools.web ? { web: config.tools.web } : {}), secrets: hostSecrets, diagnostics }).builtIn ?? []),
         ...(createAgentRepositoryTools({ ...config.tools, secrets: hostSecrets }).builtIn ?? []),
         ...(createAgentDeltaForceTools({ ...config.tools, secrets: hostSecrets, allowsText: allowsMediaText,
           renderReport: createAgentDeltaForceReportRenderer().render }).builtIn ?? []),
@@ -1122,6 +1134,16 @@ return 1`
       recordTokens: input => ledger.record({ ...input, usage: input.usage }), logger: safeLogger,
     }
     const webReuse = config.tools.web?.reuse
+    let activeSearch: typeof config.tools.search
+    let searchTool: (typeof builtInTools)[number] | undefined
+    function currentSearchTool() {
+      const search = config.tools.search
+      if (activeSearch !== search) {
+        searchTool = search ? createAgentWebTools({ search, secrets: hostSecrets, diagnostics }).builtIn?.[0] : undefined
+        activeSearch = search
+      }
+      return searchTool
+    }
     const characterWorker = config.characterWorker && createCharacterWorkerGateway(config.characterWorker)
     const characterWorkerAvailable = () => storage?.isCurrent() === true && !executionSignal.aborted && config.isConfigCurrent()
     host = createAgentRuntime({
@@ -1135,14 +1157,18 @@ return 1`
         model: (request, guard) => runModel(request, guard),
         allowsText: text => allowsSecretText(text) && !words.findForbiddenWord(text, config.forbiddenWords),
       }) } : {}),
-      ...(config.semanticMemory.enabled ? { semanticRedis: storage.semanticStorage } : {}),
+      semanticRedis: storage.semanticStorage,
       managementBindings,
       get featureSwitches() { return config.featureSwitches },
       ...(webReuse ? { webEvidence: target => webReuse.groups === undefined ||
         target.kind === 'group' && target.account.platform === 'qq' && target.account.namespace === 'global' && webReuse.groups.includes(target.id) } : {}),
       toolRegistry: {
         // Removing a definition also fences its pending HTTP, queued send and late result.
-        get builtIn() { return config.isConfigCurrent() ? builtInTools : builtInTools.filter(tool => !pixivTools.includes(tool) && !videoTools.includes(tool) && !videoSearchTools.includes(tool) && !magnetSearchTools.includes(tool) && !imageSearchTools.includes(tool) && !localEmojiTools.includes(tool)) },
+        get builtIn() {
+          if (!config.isConfigCurrent()) return builtInTools.filter(tool => !pixivTools.includes(tool) && !videoTools.includes(tool) && !videoSearchTools.includes(tool) && !magnetSearchTools.includes(tool) && !imageSearchTools.includes(tool) && !localEmojiTools.includes(tool))
+          const search = currentSearchTool()
+          return search ? [...builtInTools, search] : builtInTools
+        },
         get custom() { return mcp?.registry.custom ?? [] },
       },
       isExecutionCurrent: () => storage?.isCurrent() === true && config.isConfigCurrent(),
@@ -1166,12 +1192,12 @@ return 1`
       midtermMemory: config.midtermMemory,
       episodicMemory: config.episodicMemory,
       groupMemory: config.groupMemory,
-      semanticMemory: config.semanticMemory,
+      get semanticMemory() { return config.semanticMemory },
       cognition: config.cognition,
       history: config.history,
       textTrigger: config.textTrigger,
       isTextTriggerCurrent: config.isConfigCurrent,
-      ...(textTriggerModel ? { textTriggerModel } : {}),
+      get textTriggerModel() { return pools.textTriggerModel ? textTriggerModel : undefined },
       dice: config.dice,
       ...(diceRuntime.diceEngine ? { diceEngine: diceRuntime.diceEngine } : {}),
       readDiceGrant: diceRuntime.readDiceGrant,
@@ -1212,7 +1238,7 @@ return 1`
       isTorrentDownloadCurrent: config.isConfigCurrent,
       ...(torrentHost ? { torrentProvider: torrentHost.provider, renderTorrentListing: async (text, context) =>
         createAgentTextImageRenderer().render({ text, template: 'document' }, { ...context, assertText: value => { if (!allowsMediaText(value)) throw new Error('磁链清单含受限文字') } }) } : {}),
-      ...(semanticBackend ? { semanticMemoryBackend: semanticBackend } : {}),
+      get semanticMemoryBackend() { return currentSemanticBackend() },
       privateChatEnabled: config.privateChatEnabled,
       privateTextTools: config.privateTextTools,
       unifiedGroupChat: true,
@@ -1467,7 +1493,7 @@ return 1`
               '海龟汤': config.games.turtleSoup?.enabled === true, '赛马娘': config.games.umaRace?.enabled === true,
             } }),
           ...createStandaloneAgentConsoleStyle({ dataDir: config.dataDir, bindings, auth: consoleAuth, allowsText: allowsSecretText }),
-          ...createStandaloneAgentConsoleSemantic({ dataDir: config.dataDir, enabled: config.semanticMemory.enabled,
+          ...createStandaloneAgentConsoleSemantic({ dataDir: config.dataDir, get enabled() { return config.semanticMemory.enabled },
             admin: host.semanticMemoryAdmin, allowsText: allowsSecretText }),
         ] })
       // The workspace describes this process's loaded configuration, including after execution retires.
@@ -1575,7 +1601,8 @@ return 1`
         services: () => services, configState: persistence.state }))
       const jarvisAgentId = config.workspaceAgents[0]?.id ?? config.instance ?? 'shiloh'
       const jarvisOwnerId = resolveOwnerAccountId(config.bilibiliQuality.masters, 'owner')
-      const webSearchTool = builtInTools.find(tool => tool.name === 'searchInformationTool')
+      const featurePolicy = createAgentFeatureSwitches(() => config.featureSwitches)
+      const searchAllowed = (target: ConversationAddress) => !!config.tools.search && featurePolicy.tool('searchInformationTool', target)
       const webParserTool = builtInTools.find(tool => tool.name === 'webParserTool')
       function buildOwnerWebContext(signal?: AbortSignal): AgentToolContext {
         const combined = signal ? AbortSignal.any([executionSignal, signal]) : executionSignal
@@ -1671,11 +1698,11 @@ return 1`
         env: process.env,
         resolveChatBackend: () => pools.model.entries[0]!.backend,
         get chatPool() { return pools.model },
-        ...(pools.textTriggerModel ? { resolveParticipationBackend: () => pools.textTriggerModel!.entries[0]!.backend } : {}),
-        get participationPool() { return pools.textTriggerModel },
+        resolveParticipationBackend: () => (pools.textTriggerModel ?? pools.model).entries[0]!.backend,
+        get participationPool() { return pools.textTriggerModel ?? pools.model },
         resolveEmbeddingBackend: () => {
           const emb = config.semanticMemory.embedding
-          return emb ? { apiUrl: emb.baseUrl, apiKey: emb.apiKey, model: emb.name } : null
+          return config.semanticMemory.enabled && emb ? { apiUrl: emb.baseUrl, apiKey: emb.apiKey, model: emb.name } : null
         },
         fetch: (url, init) => providerFetch(url, { ...init, redirect: 'error' }),
         fetchDirect: (url, init) => fetch(url, { ...init, redirect: 'error' }),
@@ -1707,12 +1734,18 @@ return 1`
             return receipt.state === 'unknown' ? 'unknown' : receipt.state === 'sent'
           },
         } : {}),
-        ...(webSearchTool ? {
-          webSearch: async (query, signal) => {
-            const result = await webSearchTool.execute({ query }, buildOwnerWebContext(signal))
-            return result.content
-          },
-        } : {}),
+        canSearch: scope => searchAllowed(scope?.scopeKind === 'group'
+          ? { account: { platform: 'qq', namespace: 'global', id: jarvisAgentId }, kind: 'group', id: scope.scopeId.split(':').at(-1)! }
+          : { account: { platform: 'web', namespace: 'owner', id: jarvisAgentId }, kind: 'private', id: jarvisOwnerId }),
+        webSearch: async (query, signal, kernelContext) => {
+          const tool = currentSearchTool()
+          const context = kernelContext?.platform === 'qq' ? buildLegacyContext(kernelContext) : buildOwnerWebContext(signal)
+          const allowed = () => tool === currentSearchTool() && searchAllowed(context.binding.target) && context.isCurrent()
+          if (!tool || !allowed() || !allowsSecretText(query)) throw new Error('搜索不可用')
+          const result = await tool.execute({ query }, { ...context, isCurrent: allowed })
+          if (result.status !== 'succeeded' || !allowed()) throw new Error('搜索失败或渠道已变更')
+          return result.content
+        },
         ...(webParserTool ? {
           readWebPage: async (url, signal) => {
             const result = await webParserTool.execute({ url }, buildOwnerWebContext(signal))

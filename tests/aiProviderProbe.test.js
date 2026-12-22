@@ -117,6 +117,26 @@ test("probeProvider embedding: reports vector dimensions", async () => {
   }
 })
 
+test("retrieval probes use the matching protocol and reject empty success responses", async () => {
+  let valid = false
+  const { server, port } = await startServer(async (req, res) => {
+    const body = JSON.parse(await readBody(req))
+    if (req.url === '/rerank') {
+      assert.deepEqual(body.documents, ['ping', 'pong'])
+      assert.equal(body.query, 'ping')
+    } else assert.equal(body.input, 'ping')
+    res.end(JSON.stringify(valid ? { results: [{ index: 0, relevance_score: 0.8 }] } : {}))
+  })
+  try {
+    const probe = kind => probeProvider({ apiUrl: `http://127.0.0.1:${port}/${kind === 'embedding' ? 'embeddings' : 'rerank'}`,
+      model: 'fixture', apiKey: 'fixture-key' }, kind)
+    assert.equal((await probe('embedding')).ok, false)
+    assert.equal((await probe('rerank')).ok, false)
+    valid = true
+    assert.equal((await probe('rerank')).ok, true)
+  } finally { server.close() }
+})
+
 test("probeProvider image: probes /models without generating, notes model presence", async () => {
   const seen = []
   const { server, port } = await startServer((req, res) => {

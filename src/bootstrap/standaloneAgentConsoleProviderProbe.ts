@@ -27,7 +27,7 @@ async function responseText(response: Response) {
 
 export function createStandaloneAgentConsoleProviderProbe(env: NodeJS.ProcessEnv, executionSignal: AbortSignal) {
   let pending = false
-  return async (model: ConsoleModelView, name: string, context: AgentConsoleContext, ensure: () => void, storedKey?: string) => {
+  return async (model: ConsoleModelView, name: string, context: AgentConsoleContext, ensure: () => void, storedKey?: string, slot?: string) => {
     ensure()
     if (pending) throw new AgentConsoleError('conflict')
     const key = model.apiKeyConfigured ? (model.keyStored ? storedKey : env[model.apiKeyEnv]?.trim()) : undefined
@@ -41,7 +41,8 @@ export function createStandaloneAgentConsoleProviderProbe(env: NodeJS.ProcessEnv
     })
     pending = true
     try {
-      const outcome = await probeProvider({ apiUrl: model.baseUrl, model: name, name, apiKey: key }, 'chat', { timeoutMs: TIMEOUT_MS })
+      const kind = slot === 'semanticMemory.embedding' ? 'embedding' : slot === 'semanticMemory.rerank' ? 'rerank' : 'chat'
+      const outcome = await probeProvider({ apiUrl: model.baseUrl, model: name, name, apiKey: key }, kind, { timeoutMs: TIMEOUT_MS })
       ensure()
       const status = outcome.detail.match(/^HTTP [1-5]\d\d/u)?.[0]
       const detail = outcome.ok ? '模型已响应' : deadline.aborted ? '模型请求超时' : status || '模型未返回有效响应'

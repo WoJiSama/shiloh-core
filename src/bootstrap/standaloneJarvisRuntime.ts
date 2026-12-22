@@ -7,7 +7,7 @@ import { types } from 'node:util'
 import { weightedStreamingProvider, type ModelPool } from './standaloneModelPool.js'
 import type { AgentConsoleService } from '../contracts/agentConsole.js'
 import type { AgentDiagnosticDetails, AgentDiagnosticScope } from '../contracts/agentDiagnostics.js'
-import type { AgentKernel, KernelTurnInput, KernelTurnTraceStorePort, StreamingModelProvider } from '../contracts/agentKernel.js'
+import type { AgentKernel, KernelToolContext, KernelTurnInput, KernelTurnTraceStorePort, StreamingModelProvider } from '../contracts/agentKernel.js'
 import type { ButlerGoalTrackerPort, ButlerReflectionServicePort, QqGroupGovernanceEnginePort } from '../contracts/butlerAutonomy.js'
 import type {
   ButlerBriefingServicePort,
@@ -127,7 +127,8 @@ export interface StandaloneJarvisRuntimeOptions {
   readonly qqAgentIds?: readonly string[]
   readonly qqLegacyScopeOwner?: { readonly accountId: string; readonly agentId: string } | null
   readonly allowQqGroupPersonaOverride?: boolean
-  readonly webSearch?: (query: string, signal: AbortSignal) => Promise<string>
+  readonly webSearch?: (query: string, signal: AbortSignal, context?: KernelToolContext) => Promise<string>
+  readonly canSearch?: (scope?: UnifiedScopeKey) => boolean
   readonly readWebPage?: (url: string, signal?: AbortSignal) => Promise<string>
   readonly allowsText?: (text: string) => boolean
   readonly diagnostics?: Pick<AgentDiagnostics, 'emit' | 'emitFailure' | 'withScope'>
@@ -473,7 +474,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     resolveModel: resolveAutonomyModel,
     embeddingPort: embeddingAdapter,
     eventBus,
-    ...(options.webSearch ? { searchWeb: (query, signal) => options.webSearch!(query, signal ?? new AbortController().signal) } : {}),
+    ...(options.webSearch ? { searchWeb: (query, signal) => options.canSearch?.() === false ? Promise.resolve('') :
+      options.webSearch!(query, signal ?? new AbortController().signal) } : {}),
     ...(options.readWebPage ? { readWebPage: options.readWebPage } : {}),
     useObjectiveQueries: true,
     deliverFinding: (event, signal) => ownerBridge.deliverOwnerEvent(event, signal),
@@ -677,7 +679,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         }).tools
         : []
       const mcpTools = mcpBridge.resolveKernelTools(scope)
-      const tools = platform === 'qq' && scope.agentId !== agentId ? qqRoleTools.get(scope.agentId) ?? [] : builtinTools
+      const available = platform === 'qq' && scope.agentId !== agentId ? qqRoleTools.get(scope.agentId) ?? [] : builtinTools
+      const tools = options.canSearch?.(scope) === false ? available.filter(tool => tool.name !== 'jarvis_web_search') : available
       if (scope.trustDomain === 'owner') {
         const deviceTools = scope.agentId === agentId ? deviceGateway.projectKernelTools({ ownerUserId: options.ownerUserId, now }) : []
         return [...tools, ...deviceTools, ...extTools, ...mcpTools]

@@ -17,7 +17,7 @@ export interface JarvisBuiltinToolsOptions {
   readonly ownerUserId: string
   readonly embeddingPort?: UnifiedEmbeddingPort
   readonly timezoneOffsetHours?: () => number
-  readonly webSearch?: (query: string, signal: AbortSignal) => Promise<string>
+  readonly webSearch?: (query: string, signal: AbortSignal, context?: KernelToolContext) => Promise<string>
   readonly deviceGateway?: DeviceNodeGateway
   readonly getOtaService?: () => DeviceOtaServicePort | undefined
   readonly getCrossDeviceOrchestrator?: () => CrossDeviceOrchestratorPort | undefined
@@ -401,7 +401,7 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
         await context.ensureCurrent()
         signal.throwIfAborted()
         try {
-          const result = await webSearch(query, signal)
+          const result = await webSearch(query, signal, context)
           signal.throwIfAborted()
           return { status: 'succeeded', content: result.slice(0, maxWebResultLength) }
         } catch {

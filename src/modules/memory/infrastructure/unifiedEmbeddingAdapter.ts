@@ -55,7 +55,9 @@ export function createUnifiedEmbeddingAdapter(options: {
     if (gateway?.configured()) {
       try {
         const vectors = await gateway.embedBatch([...texts], callOptions)
-        return vectors.map(vector => vector === null ? null : { vector: Array.from(vector), model: gateway.model })
+        if (gateway === resolveGateway(options.resolveConfig())) {
+          return vectors.map(vector => vector === null ? null : { vector: Array.from(vector), model: gateway.model })
+        }
       } catch {
         // Recall can continue with BM25 when the embedding provider fails.
       }

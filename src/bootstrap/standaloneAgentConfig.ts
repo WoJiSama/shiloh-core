@@ -53,7 +53,7 @@ import { readStandaloneDeferredActionsConfig } from './standaloneDeferredActions
 import { resolveAgentTextTriggerConfig } from '../modules/conversation/infrastructure/agentTextTriggerConfig.js'
 import { readStandaloneAgentConsoleConfig } from './standaloneAgentConsoleConfig.js'
 import type { ConfigSources, SourceSnapshot } from './standaloneAgentConfigSources.js'
-import type { ConsoleModelSlot, ConsoleModelView, LiveConfigSection, ValidatedConsoleCandidate } from './standaloneAgentConsolePersistence.js'
+import type { ConsoleModelSlot, ConsoleModelView, LiveConfigSection, PoolSlot, ValidatedConsoleCandidate } from './standaloneAgentConsolePersistence.js'
 import { modelDataDir, openModelKey } from './standaloneModelCredentials.js'
 import { createModelPool, maxModelProviders, type ModelPool } from './standaloneModelPool.js'
 import { inspectStandaloneAgentSourceSnapshot, observeStandaloneAgentSourceSnapshot, readStandaloneAgentSourceSnapshot } from './standaloneAgentConfigSources.js'
@@ -148,7 +148,8 @@ export interface StandaloneSemanticMemoryConfig extends Required<Omit<AgentSeman
   rerank?: StandaloneSemanticModel
 }
 
-function readSemanticMemory(value: unknown, env: NodeJS.ProcessEnv, requireCredentials: boolean): StandaloneSemanticMemoryConfig {
+function readSemanticMemory(value: unknown, env: NodeJS.ProcessEnv, requireCredentials: boolean,
+  local: { directory: string; instance: string }): StandaloneSemanticMemoryConfig {
   const input = value === undefined ? {} : object(value)
   const allowed = ['enabled', 'groupOnly', 'retentionDays', 'maxMessagesPerConversation', 'topK', 'minScore', 'timeoutMs', 'embedding', 'rerank']
   if (Object.keys(input).some(key => !allowed.includes(key))) throw new Error('semanticMemory 包含不支持的字段')
@@ -168,8 +169,8 @@ function readSemanticMemory(value: unknown, env: NodeJS.ProcessEnv, requireCrede
   function backend(operation: 'embedding' | 'rerank'): StandaloneSemanticModel | undefined {
     if (input[operation] === undefined) return undefined
     const model = object(input[operation])
-    const section = `semanticMemory.${operation}`
-    if (Object.keys(model).some(key => !['baseUrl', 'name', 'apiKeyEnv'].includes(key))) throw new Error(`${section} 仅支持 baseUrl、name 和 apiKeyEnv`)
+    const section = `semanticMemory.${operation}` as const
+    if (Object.keys(model).some(key => !['baseUrl', 'name', 'apiKeyEnv', 'apiKeySealed'].includes(key))) throw new Error(`${section} 包含不支持的字段`)
     let endpoint: URL
     try { endpoint = new URL(typeof model.baseUrl === 'string' ? model.baseUrl : '') } catch { throw new Error(`${section}.baseUrl 必须是有效的 HTTP(S) endpoint`) }
     const suffix = operation === 'embedding' ? '/embeddings' : '/rerank'
@@ -178,9 +179,11 @@ function readSemanticMemory(value: unknown, env: NodeJS.ProcessEnv, requireCrede
       throw new Error(`${section}.baseUrl 必须显式指向 ${suffix}，不支持凭据、查询参数或片段`)
     }
     if (typeof model.name !== 'string' || !model.name.trim() || model.name.length > 200 || /[\u0000-\u001f\u007f]/u.test(model.name)) throw new Error(`${section}.name 必须指定有界模型名称`)
-    const keyName = envName(model.apiKeyEnv)
+    const stored = model.apiKeySealed !== undefined
+    if (stored && (model.apiKeyEnv !== undefined || typeof model.apiKeySealed !== 'string' || !/^[A-Za-z0-9_-]{39,10960}$/u.test(model.apiKeySealed))) throw new Error(`${section} 凭据声明无效`)
+    const keyName = stored ? '' : envName(model.apiKeyEnv)
     // A disabled feature validates declarations without reading credentials.
-    const apiKey = enabled ? env[keyName]?.trim() || '' : ''
+    const apiKey = !enabled ? '' : stored ? openModelKey({ ...local, slot: section, baseUrl: endpoint.href }, model.apiKeySealed, requireCredentials) : env[keyName]?.trim() || ''
     if (enabled && requireCredentials && !apiKey) throw new Error(`环境变量 ${keyName} 缺少语义记忆 API Key`)
     if (apiKey.length > 8192 || /[\u0000-\u001f\u007f]/u.test(apiKey)) throw new Error(`${section} API Key 格式或长度无效`)
     return { baseUrl: endpoint.href, name: model.name.trim(), apiKey, apiKeyEnv: keyName }
@@ -286,7 +289,8 @@ function readMcp(value: unknown, env: NodeJS.ProcessEnv, requireCredentials: boo
   return active.length ? { servers: Object.fromEntries(active) } : undefined
 }
 
-function readTools(value: unknown, env: NodeJS.ProcessEnv, requireCredentials: boolean, directory: string) {
+function readTools(value: unknown, env: NodeJS.ProcessEnv, requireCredentials: boolean, directory: string,
+  local: { directory: string; instance: string }) {
   const config = value === undefined ? {} : object(value)
   if (Object.keys(config).some(key => !['search', 'web', 'images', 'imageSearch', 'localEmoji', 'mcp', 'github', 'modrinth', 'rendering', 'excel', 'files', 'voice', 'music', 'pixiv', 'videoAnalysis', 'videoSearch', 'magnetSearch', 'deltaForce', 'interactions', 'qqActions', 'deferredActions'].includes(key))) throw new Error('tools 含不支持的工具配置')
   const deltaForce = readStandaloneDeltaForceConfig(config.deltaForce, env, requireCredentials)
@@ -398,14 +402,14 @@ function readTools(value: unknown, env: NodeJS.ProcessEnv, requireCredentials: b
   let search: { baseUrl: string; name: string; apiKey: string; webSearch?: 'auto' | 'on' | 'off' } | undefined
   if (config.search !== undefined) {
     const input = object(config.search)
-    if (Object.keys(input).some(key => !['baseUrl', 'name', 'apiKeyEnv', 'webSearch'].includes(key))) {
-      throw new Error('tools.search 仅支持 baseUrl、name、apiKeyEnv 和 webSearch')
+    if (Object.keys(input).some(key => !['baseUrl', 'name', 'apiKeyEnv', 'apiKeySealed', 'webSearch'].includes(key))) {
+      throw new Error('tools.search 包含不支持的字段')
     }
     const webSearch = input.webSearch
     if (webSearch !== undefined && webSearch !== 'auto' && webSearch !== 'on' && webSearch !== 'off') {
       throw new Error('tools.search.webSearch 只接受 auto、on 或 off')
     }
-    const model = readModel(input, 'tools.search', env, requireCredentials)
+    const model = readModel(input, 'tools.search', env, requireCredentials, local)
     search = { baseUrl: model.apiUrl, name: model.model, apiKey: model.apiKey, ...(webSearch === undefined ? {} : { webSearch }) }
   }
   let web: { enabled: true; reuse?: { groups?: readonly string[] } } | undefined
@@ -595,7 +599,7 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
   const operationLogging = { maxFileBytes: Number(logging.maxFileBytes ?? 8 * 1024 * 1024), maxFiles: Number(logging.maxFiles ?? 14), retentionDays: Number(logging.retentionDays ?? 14) }
   const requireCredentials = options?.requireCredentials !== false
   type Backend = ReturnType<typeof readModel>
-  function readPool(slot: ConsoleModelSlot) {
+  function readPool(slot: PoolSlot) {
     const { alternates = [], ...primary } = object(raw[slot])
     if (!Array.isArray(alternates) || alternates.length >= maxModelProviders) throw new Error(`${slot} 模型渠道数量无效`)
     return createModelPool([primary, ...alternates].map(row => {
@@ -604,8 +608,8 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
       return { weight, backend: readModel(provider, slot, env, requireCredentials, { directory: dataDir, instance }) }
     }))
   }
-  const modelPools: Partial<Record<ConsoleModelSlot, ModelPool<Backend>>> & { model: ModelPool<Backend> } = { model: readPool('model') }
-  function optionalModel(slot: ConsoleModelSlot) {
+  const modelPools: Partial<Record<PoolSlot, ModelPool<Backend>>> & { model: ModelPool<Backend> } = { model: readPool('model') }
+  function optionalModel(slot: PoolSlot) {
     if (raw[slot] === undefined) return undefined
     const pool = modelPools[slot] = readPool(slot)
     return pool.entries[0]!.backend
@@ -620,7 +624,8 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
   const groupMemory: GroupMemoryConfig = readMemorySection(raw.groupMemory, 'groupMemory', ['enabled'], {
     groupExtractMinIntervalMinutes: [0, 1440], groupExtractMaxBatchMessages: [1, 40],
   })
-  const semanticMemory = readSemanticMemory(raw.semanticMemory, env, requireCredentials)
+  const local = { directory: dataDir, instance }
+  const semanticMemory = readSemanticMemory(raw.semanticMemory, env, requireCredentials, local)
   const cognitionSection = raw.cognition === undefined ? undefined
     : readMemorySection(raw.cognition, 'cognition', ['enabled'], { retentionDays: [COGNITION_RETENTION_DAYS.min, COGNITION_RETENTION_DAYS.max] })
   if (cognitionSection !== undefined && typeof cognitionSection.enabled !== 'boolean') throw new Error('cognition 仅支持布尔值 enabled')
@@ -649,7 +654,7 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
       (memorySystem.userExtractMaxBatchMessages !== undefined && (!Number.isInteger(memorySystem.userExtractMaxBatchMessages) || memorySystem.userExtractMaxBatchMessages < 1 || memorySystem.userExtractMaxBatchMessages > 40))) {
     throw new Error('memorySystem 仅支持 enabled、0–3600 秒防抖和 1–40 条批量上限')
   }
-  const tools = readTools(raw.tools, env, requireCredentials, directory)
+  const tools = readTools(raw.tools, env, requireCredentials, directory, local)
   const execution: ExecutionConfig = {
     providers: 'openai', useTools: true,
     chatAiConfig: { chatApiUrl: apiUrl, chatApiModel: modelName, chatApiKey: apiKey,
@@ -919,12 +924,24 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
   if (forbiddenWords.replyText !== undefined && (forbiddenWords.replyText.length > 500 ||
       /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(forbiddenWords.replyText))) throw new Error('违禁词提示文字超限')
   const models: Partial<Record<ConsoleModelSlot, ConsoleModelView>> = {}
-  for (const slot of Object.keys(modelPools) as ConsoleModelSlot[]) {
+  for (const slot of Object.keys(modelPools) as PoolSlot[]) {
     const [primary, ...alternates] = modelPools[slot]!.entries.map(({ backend, weight }) => Object.freeze({
       baseUrl: backend.apiUrl, name: backend.model, apiKeyEnv: backend.apiKeyEnv, apiKeyConfigured: !!backend.apiKey,
       ...(!backend.apiKeyEnv ? { keyStored: true } : {}), ...(weight !== 1 ? { weight } : {}),
     }))
     models[slot] = Object.freeze({ ...primary!, ...(alternates.length ? { alternates: Object.freeze(alternates) } : {}) })
+  }
+  if (tools.search) {
+    const { name, baseUrl, apiKey, webSearch = 'auto' } = tools.search
+    const apiKeyEnv = String(object(object(raw.tools).search).apiKeyEnv ?? '')
+    models['tools.search'] = Object.freeze({ name, baseUrl, apiKeyEnv, apiKeyConfigured: !!apiKey, keyStored: !apiKeyEnv, webSearch })
+  }
+  for (const operation of ['embedding', 'rerank'] as const) {
+    const backend = semanticMemory[operation]
+    if (!backend) continue
+    const { name, baseUrl, apiKey, apiKeyEnv } = backend
+    models[`semanticMemory.${operation}`] = Object.freeze({ name, baseUrl, apiKeyEnv, apiKeyConfigured: !!apiKey,
+      keyStored: !apiKeyEnv, enabled: semanticMemory.enabled })
   }
   const candidate: ValidatedConsoleCandidate = Object.freeze({ dice, featureSwitches, persona: safeJsonObject(normalizePersonaEntry(hostConfig.persona ?? {})),
     personaGuard: safeJsonObject(personaGuard ?? {}), models: Object.freeze(models) })
@@ -999,6 +1016,12 @@ function unchangedSettings(sources: ConfigSources, section: LiveConfigSection) {
     delete wakeGate.model
     if (!Object.keys(wakeGate).length) delete simulation.wakeGate
     if (!Object.keys(simulation).length) delete host.simulation
+  } else if (section.includes('.')) {
+    const [parent, key] = section.split('.') as [string, string]
+    const branch = object(host[parent] ?? {})
+    delete branch[key]
+    if (section === 'semanticMemory.embedding') delete branch.enabled
+    if (!Object.keys(branch).length) delete host[parent]
   } else delete host[section]
   return host
 }
@@ -1042,18 +1065,26 @@ export function readStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, 
       const { config: next } = decodeStandaloneAgentConfig(hostFile, env, options, { sources,
         bindingRevision: before.versions.bindings, hostVersion: createHash('sha256').update(sources.host).digest('hex') })
       next.checkBindings()
-      const slot = section === 'reasoning' ? 'model' : section === 'groupAdmin' || section === 'featureSwitches' ? undefined : section
+      const semantic = section === 'semanticMemory.embedding' || section === 'semanticMemory.rerank'
+      const slot = section === 'reasoning' ? 'model' : section === 'groupAdmin' || section === 'featureSwitches' ||
+        section === 'tools.search' || semantic ? undefined : section
       return {
-        secrets: slot ? next.modelPools[slot]?.entries.map(row => row.backend.apiKey) ?? [] : [],
+        secrets: semantic ? [next.semanticMemory.embedding?.apiKey ?? '', next.semanticMemory.rerank?.apiKey ?? ''] :
+          section === 'tools.search' ? [next.tools.search?.apiKey ?? ''] : slot ? next.modelPools[slot]?.entries.map(row => row.backend.apiKey) ?? [] : [],
         apply(snapshot: SourceSnapshot) {
           if (before !== sourceSnapshot || snapshot.hostFile !== hostFile || !isDeepStrictEqual(snapshot.sources, sources)) {
             throw new Error('即时配置版本不匹配')
           }
           if (section === 'groupAdmin') runtime.groupPolicy = next.groupPolicy
           else if (section === 'featureSwitches') runtime.featureSwitches = next.featureSwitches
+          else if (semantic) runtime.semanticMemory = next.semanticMemory
+          else if (section === 'tools.search') {
+            if (next.tools.search) runtime.tools.search = next.tools.search
+            else delete runtime.tools.search
+          }
           else if (slot) {
             // Preserve the weighted counters and cooldowns of unrelated pools.
-            if (slot === 'developmentModel' && !next.modelPools[slot]) delete runtime.modelPools.developmentModel
+            if (!next.modelPools[slot]) delete runtime.modelPools[slot]
             else runtime.modelPools[slot] = next.modelPools[slot]!
             if (slot === 'model' || slot === 'developmentModel') runtime.execution = next.execution
             else runtime[slot] = next[slot]!

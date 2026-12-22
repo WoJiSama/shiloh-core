@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { NAlert, NButton, NInput, NInputNumber, NSpace, NTab, NTabs, NTag } from 'naive-ui'
+import { NAlert, NButton, NInput, NInputNumber, NSelect, NSpace, NSwitch, NTab, NTabs, NTag } from 'naive-ui'
 import { api } from '../lib/api'
 import { consoleRestart, type ConfigSaveResult } from '../lib/consoleRestart'
 import type { StandaloneAiView, StandaloneModel } from '../lib/standaloneConfig'
@@ -52,7 +52,14 @@ const capabilities = computed(() => selected.value?.capabilities)
 const direct = computed(() => capabilities.value?.credentialMode === 'env-or-stored')
 const maxProviders = computed(() => capabilities.value?.maxProviders ?? 1)
 const maxWeight = computed(() => capabilities.value?.maxWeight ?? 100)
-const baseUrlHint = 'https://api.example.com/v1'
+const suffix = computed(() => active.value === 'semanticMemory.embedding' ? '/embeddings' :
+  active.value === 'semanticMemory.rerank' ? '/rerank' : '')
+const baseUrlHint = computed(() => 'https://api.example.com/v1' + suffix.value)
+const searchModes = [
+  { value: 'auto', label: '自动适配' },
+  { value: 'on', label: '请求启用联网搜索' },
+  { value: 'off', label: '不附加联网搜索参数' }
+]
 const fallback = computed(() => selected.value?.fallbackConfigKey)
 const rows = computed(() => drafts.value[active.value] ?? [])
 const effective = computed(() => {
@@ -82,6 +89,8 @@ function validate(row: Draft) {
     return '请填写模型名称，最多 200 个字符'
   try {
     const url = new URL(row.baseUrl)
+    if (suffix.value && (!url.pathname.endsWith(suffix.value) || row.baseUrl.length > 2048))
+      return '请填写以 ' + suffix.value + ' 结尾的完整 API 地址（最多 2048 个字符）'
     if (
       !['http:', 'https:'].includes(url.protocol) ||
       url.username ||
@@ -118,6 +127,8 @@ function payload(row: Draft) {
   const common = {
     baseUrl: row.baseUrl.trim(),
     name: row.name.trim(),
+    ...(active.value === 'tools.search' ? { webSearch: row.webSearch } : {}),
+    ...(active.value === 'semanticMemory.embedding' ? { enabled: row.enabled } : {}),
     ...(row.weight === 1 ? {} : { weight: row.weight })
   }
   if (direct.value && !row.editEnv) {
@@ -127,7 +138,7 @@ function payload(row: Draft) {
   return { ...common, apiKeyEnv: row.apiKeyEnv }
 }
 const validation = computed(() => {
-  if (!rows.value.length && !fallback.value) return '请至少保留一个渠道'
+  if (!rows.value.length && !fallback.value && !capabilities.value?.removable) return '请至少保留一个渠道'
   const seen = new Set<string>()
   for (const [index, row] of rows.value.entries()) {
     const problem = validate(row)
@@ -150,6 +161,8 @@ function addProvider() {
       apiKeyEnv: '',
       apiKey: '',
       apiKeyConfigured: false,
+      ...(active.value === 'tools.search' ? { webSearch: 'auto' as const } : {}),
+      ...(active.value === 'semanticMemory.embedding' ? { enabled: false } : {}),
       weight: 1,
       editEnv: false
     })
@@ -306,7 +319,7 @@ onBeforeUnmount(() => {
     <NAlert type="info" :show-icon="false">
       {{
         direct
-          ? '可直接填写 API Key，也可引用服务器环境变量。多个渠道按权重分配请求，同一轮对话固定使用一个渠道。'
+          ? '可直接填写 API Key，也可引用服务器环境变量。' + (maxProviders > 1 ? '多个渠道按权重分配请求，同一轮对话固定使用一个渠道。' : '此能力使用一个服务地址。')
           : '当前服务仅支持服务器环境变量。'
       }}
     </NAlert>
@@ -324,8 +337,12 @@ onBeforeUnmount(() => {
             >改用主对话</NButton
           >
           <NButton v-if="fallback && !rows.length" size="small" @click="configureSeparateModel"
-            >配置开发模型</NButton
+            >配置{{ selected.title }}模型</NButton
           >
+          <NButton v-if="!fallback && !rows.length" size="small" @click="addProvider"
+            >配置{{ selected.title }}</NButton>
+          <NButton v-if="capabilities?.removable && rows.length" size="small" @click="drafts[active] = []"
+            >移除配置</NButton>
           <NButton
             v-if="rows.length && maxProviders > 1"
             size="small"
@@ -336,6 +353,12 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <ModelGuidance v-if="guidance" id="standalone-model-guidance" :guidance="guidance" />
+      <p v-if="!fallback && !rows.length" class="field-help">
+        {{ dirty ? '保存后将移除该服务配置。' : '尚未配置此服务。' }}
+      </p>
+      <p v-if="active === 'semanticMemory.rerank' && !view.sections['semanticMemory.embedding']?.[0]?.enabled" class="field-help">
+        向量检索未启用，重排配置暂不生效。
+      </p>
       <p
         v-if="
           ['personMemoryExtraction', 'midtermSummary', 'groupMemoryExtraction', 'vision'].includes(
@@ -382,6 +405,15 @@ onBeforeUnmount(() => {
           >
         </div>
         <div class="field-grid">
+          <div v-if="active === 'tools.search'" class="form-field">
+            <label>联网参数</label>
+            <NSelect v-model:value="row.webSearch" :options="searchModes" aria-label="联网参数" />
+          </div>
+          <div v-if="active === 'semanticMemory.embedding'" class="form-field">
+            <label>启用向量检索</label>
+            <NSwitch v-model:value="row.enabled" aria-label="启用向量检索" />
+            <span class="field-help">关闭后保留配置，暂停向量和重排请求。v2 仍可按关键词检索。</span>
+          </div>
           <div class="form-field">
             <label :for="index ? 'model-' + index : 'standalone-model-name'">模型名称</label>
             <NInput
@@ -448,7 +480,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <NSpace
-          v-if="capabilities?.probe && row.source !== undefined && !restartBlocked"
+          v-if="capabilities?.probe && row.enabled !== false && row.source !== undefined && !restartBlocked"
           align="center"
           class="probe-actions"
         >
@@ -463,7 +495,7 @@ onBeforeUnmount(() => {
             >测试草稿模型</NButton
           >
         </NSpace>
-        <p v-if="capabilities?.probe && !sameEndpoint(row)" class="field-help">
+        <p v-if="capabilities?.probe && row.enabled !== false && !sameEndpoint(row)" class="field-help">
           新地址或密钥{{ live ? '保存后即可测试' : '保存并重启后可测试' }}。测试结果不影响保存。
         </p>
       </div>

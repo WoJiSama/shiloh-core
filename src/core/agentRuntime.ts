@@ -238,7 +238,7 @@ export interface AgentRuntimeOptions extends RuntimePorts {
   textGroupRevision?: string
   textTrigger?: AgentTextTriggerConfig
   isTextTriggerCurrent?(): boolean
-  textTriggerModel?: Parameters<typeof createAgentTextTriggerModels>[0]['model']
+  textTriggerModel?: Parameters<typeof createAgentTextTriggerModels>[0]['model'] | undefined
   groupTextTools?(target: ConversationAddress): readonly GroupTextToolName[]
   toolRegistry?: AgentToolRegistry
   featureSwitches?: AgentFeatureSwitches
@@ -259,7 +259,7 @@ export interface AgentRuntimeOptions extends RuntimePorts {
   /** Explicit opt-in for locally retained public-web excerpts in a conversation. */
   webEvidence?(target: ConversationAddress): boolean
   semanticMemory?: AgentSemanticMemoryConfig
-  semanticMemoryBackend?: AgentSemanticMemoryBackend
+  semanticMemoryBackend?: AgentSemanticMemoryBackend | undefined
   cognition?: AgentCognitionConfig
   history?: AgentHistoryConfig
   musicExtraction?: AgentMusicExtractionConfig
@@ -3224,7 +3224,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   const semanticMemory = createAgentSemanticMemory({
     redis: options.semanticRedis ?? storage, memory: personMemory, config: () => options.semanticMemory,
     allowsAuthor: allowedAuthor,
-    ...(options.semanticMemoryBackend ? { backend: options.semanticMemoryBackend } : {}),
+    get backend() { return options.semanticMemoryBackend },
     resolve: target => isRunning() && conversationEnabled(target) ? bindingFor(target) : undefined,
     available: target => allowsConversationAI(target) && adapterFor(target)?.isReady() === true && !privacyBlocked(platformAccountKey(target.account)),
     privatePeer: privatePeerFor, isRecalled: inbox.isRecalled, recalledMessageIds: inbox.recalledMessageIds, begin: beginMemoryTurn,
@@ -3642,8 +3642,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     ...(options.now ? { now: options.now } : {}),
   })
 
-  const triggerModels = options.textTriggerModel && createAgentTextTriggerModels({
-    model: options.textTriggerModel, diagnostics,
+  const triggerModels = createAgentTextTriggerModels({
+    model: async (...args) => options.textTriggerModel?.(...args) ?? { error: 'gate_unconfigured' }, diagnostics,
     allowsText: text => options.allowsText?.(text, 'incoming') !== false && options.allowsText?.(text, 'outgoing') !== false,
     ...(options.now ? { now: options.now } : {}),
   })
@@ -3663,7 +3663,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
         (saved.personMemoryInvalidatedAt ?? 0) === redactions.invalidatedAt ? saved.turns : []
     },
     async gate(input, guard) {
-      if (!triggerModels) return { decision: 'no_action', reason: 'gate_unconfigured' }
+      if (!options.textTriggerModel) return { decision: 'no_action', reason: 'gate_unconfigured' }
       const { binding, persona, systemContent } = input.selected
       const snapshot = createPersonaSnapshot({ botId: personMemoryAddress(binding.target).botId, personaId: agentPersonaScopeId(binding.agentId),
         binding, persona: { ...persona, name: String(persona.name ?? '') }, systemContent })
@@ -3678,7 +3678,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       })
     },
     async tracking(input, guard) {
-      if (!triggerModels) return false
+      if (!options.textTriggerModel) return false
       const { binding, persona, systemContent } = input.selected
       const snapshot = createPersonaSnapshot({ botId: personMemoryAddress(binding.target).botId, personaId: agentPersonaScopeId(binding.agentId),
         binding, persona: { ...persona, name: String(persona.name ?? '') }, systemContent })

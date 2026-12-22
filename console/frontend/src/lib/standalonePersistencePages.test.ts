@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { NButton, NInput, NInputNumber, NSelect, NTabs } from 'naive-ui'
+import { NButton, NInput, NInputNumber, NSelect, NSwitch, NTabs } from 'naive-ui'
 import SchemaPage from '../pages/SchemaPage.vue'
 import App from '../App.vue'
 import AiPage from '../pages/AiPage.vue'
@@ -448,6 +448,47 @@ describe('standalone persistence page requests', () => {
       { baseUrl: existing.baseUrl, name: 'stored', keepKey: 1, weight: 3 },
       { baseUrl: 'https://other.example', name: 'second', apiKey: 'fixture-other-key' }
     ])
+  })
+  it('creates a vector service with explicit consent and preserves the search draft', async () => {
+    const view = {
+      ...ai,
+      definitions: ['tools.search', 'semanticMemory.embedding'].map((configKey) => ({
+        configKey, title: configKey === 'tools.search' ? '联网搜索' : '向量检索',
+        capabilities: { credentialMode: 'env-or-stored', maxProviders: 1 }
+      })),
+      sections: { 'tools.search': [], 'semanticMemory.embedding': [] },
+      revisions: { 'tools.search': 'a', 'semanticMemory.embedding': 'b' }
+    }
+    const fetcher = vi.fn(async (_path: string, options?: RequestInit) =>
+      options?.method === 'PUT' ? response({ view, appliedLive: true }) : response(view))
+    vi.stubGlobal('fetch', fetcher)
+    const wrapper = page(AiPage)
+    await flushPromises()
+    const click = (label: string) => wrapper.findAllComponents(NButton).find(b => b.text() === label)!.trigger('click')
+    await click('配置联网搜索')
+    await wrapper.get('input#standalone-model-name').setValue('search-draft')
+    const tabs = wrapper.getComponent(NTabs)
+    tabs.vm.$emit('update:value', 'semanticMemory.embedding')
+    await flushPromises()
+    await click('配置向量检索')
+    expect(wrapper.find('#weight-0').exists()).toBe(false)
+    expect(wrapper.getComponent(NSwitch).props('value')).toBe(false)
+    wrapper.getComponent(NSwitch).vm.$emit('update:value', true)
+    await wrapper.get('input#standalone-model-name').setValue('vectors')
+    await wrapper.get('input#model-key-0').setValue('fixture-key')
+    await wrapper.get('input#model-url-0').setValue('https://example.org/v1')
+    expect(wrapper.getComponent(SaveBar).props('disabled')).toBe(true)
+    await wrapper.get('input#model-url-0').setValue('https://example.org/v1/embeddings')
+    expect(wrapper.getComponent(SaveBar).props('disabled')).toBe(false)
+    wrapper.getComponent(SaveBar).vm.$emit('save')
+    await flushPromises()
+    expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body))).toEqual({
+      configKey: 'semanticMemory.embedding', revision: 'b',
+      providers: [{ name: 'vectors', apiKey: 'fixture-key', baseUrl: 'https://example.org/v1/embeddings', enabled: true }]
+    })
+    tabs.vm.$emit('update:value', 'tools.search')
+    await flushPromises()
+    expect((wrapper.get('input#standalone-model-name').element as HTMLInputElement).value).toBe('search-draft')
   })
   it('shows task-specific advice on every Core model slot, including inherited development', async () => {
     const slots = [

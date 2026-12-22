@@ -36,9 +36,24 @@ export const modelGuidance: Readonly<Record<string, ModelSelectionGuidance | und
     criteria: '优先选能区分长期共识与临时闲聊、按来源原话输出结构化结果的型号。'
   },
   textTriggerModel: {
-    purpose: '在群文字模式中判断该发言、等一等，还是继续旁听，也判断用户是否在跟机器人接着聊。',
+    purpose: '判断群友在句中或句尾叫名字时是否在和机器人互动，也判断自然参与模式下应当接话还是继续旁听。',
     tier: '低延迟的轻量模型（弱模型）',
     criteria: '优先选能快速读懂群聊指向、稳定输出简短 JSON 判断的型号。'
+  },
+  'tools.search': {
+    purpose: '收到搜索请求时，用查询词检索公开资料。连通性测试只验证模型响应，实际联网能力由服务商提供。',
+    tier: '支持联网搜索的模型',
+    criteria: '使用兼容聊天接口的搜索模型，优先选择能给出可核对来源的服务。'
+  },
+  'semanticMemory.embedding': {
+    purpose: '把记忆和查询转成向量，按语义找回相关内容。启用后，获准的文本会提交给此服务。',
+    tier: '文本向量模型（Embedding）',
+    criteria: '填写以 /embeddings 结尾的完整地址。索引和查询应使用相同的模型及维度，切换模型可能需要重建索引。'
+  },
+  'semanticMemory.rerank': {
+    purpose: '兼容流程可把查询和候选原文交给重排模型，按相关性重新排序。v2 统一记忆不调用此服务。',
+    tier: '重排模型（Rerank）',
+    criteria: '填写以 /rerank 结尾的完整地址。此项可选，启用向量检索后才会生效。'
   },
   trackAiConfig: {
     purpose: '根据近期消息判断用户是否在继续和机器人对话。',

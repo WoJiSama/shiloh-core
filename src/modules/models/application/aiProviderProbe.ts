@@ -51,7 +51,7 @@ function upsertError(value: unknown) {
   return typeof message === "string" ? message : (JSON.stringify(message) || "").slice(0, 160)
 }
 
-async function postChat(apiUrl: string, apiKey: unknown, model: unknown, payload: object, timeoutMs: number) {
+async function postJson(apiUrl: string, apiKey: unknown, payload: object, timeoutMs: number) {
   return await requestJson(apiUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
@@ -61,12 +61,13 @@ async function postChat(apiUrl: string, apiKey: unknown, model: unknown, payload
 
 async function probeChat(provider: ProbeProvider, timeoutMs: number) {
   const payload: { model: unknown; messages: { role: string; content: string }[]; max_tokens?: number; max_completion_tokens?: number; stream: boolean } = { model: provider.model, messages: [{ role: "user", content: "ping" }], max_tokens: 5, stream: false }
-  let response = await postChat(resolveChatCompletionUrl(String(provider.apiUrl || "")), provider.apiKey, provider.model, payload, timeoutMs)
+  const url = resolveChatCompletionUrl(String(provider.apiUrl || ""))
+  let response = await postJson(url, provider.apiKey, payload, timeoutMs)
   // 部分新模型只认 max_completion_tokens：400 且提示该词时换参数重试一次
   if (response.status === 400 && /max_tokens/i.test(upsertError(response.body) || "")) {
     delete payload.max_tokens
     payload.max_completion_tokens = 5
-    response = await postChat(resolveChatCompletionUrl(String(provider.apiUrl || "")), provider.apiKey, provider.model, payload, timeoutMs)
+    response = await postJson(url, provider.apiKey, payload, timeoutMs)
   }
   if (!response.ok) {
     return { ok: false, detail: `HTTP ${response.status}${upsertError(response.body) ? ` ${upsertError(response.body)}` : ""}` }
@@ -95,18 +96,25 @@ function resolveEmbeddingsUrl(apiUrl = "") {
 }
 
 async function probeEmbedding(provider: ProbeProvider, timeoutMs: number) {
-  const response = await requestJson(resolveEmbeddingsUrl(String(provider.apiUrl || "")), {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${provider.apiKey}` },
-    body: JSON.stringify({ model: provider.model, input: "ping" })
-  }, timeoutMs)
+  const response = await postJson(resolveEmbeddingsUrl(String(provider.apiUrl || "")), provider.apiKey,
+    { model: provider.model, input: "ping" }, timeoutMs)
   if (!response.ok) {
     return { ok: false, detail: `HTTP ${response.status}${upsertError(response.body) ? ` ${upsertError(response.body)}` : ""}` }
   }
   const data = record(response.body).data
   const embedding = record(Array.isArray(data) ? data[0] : null).embedding
-  const dims = Array.isArray(embedding) ? embedding.length : NaN
-  return { ok: true, detail: Number.isFinite(dims) ? `${provider.model} ${dims} 维` : `${provider.model} 正常` }
+  if (!Array.isArray(embedding) || !embedding.length || !embedding.every(Number.isFinite)) return { ok: false, detail: '未返回有效向量' }
+  return { ok: true, detail: `${provider.model} ${embedding.length} 维` }
+}
+
+async function probeRerank(provider: ProbeProvider, timeoutMs: number) {
+  const response = await postJson(String(provider.apiUrl), provider.apiKey,
+    { model: provider.model, query: 'ping', documents: ['ping', 'pong'], top_n: 1 }, timeoutMs)
+  if (!response.ok) return { ok: false, detail: `HTTP ${response.status}` }
+  const results = record(response.body).results
+  const top = record(Array.isArray(results) ? results[0] : null)
+  return (top.index === 0 || top.index === 1) && Number.isFinite(top.relevance_score)
+    ? { ok: true, detail: '重排正常' } : { ok: false, detail: '未返回有效重排结果' }
 }
 
 async function probeImage(provider: ProbeProvider, timeoutMs: number) {
@@ -154,6 +162,7 @@ async function probeProvider(provider: ProbeProvider = {}, kind = "chat", option
   const startedAt = now()
   try {
     const outcome = kind === "embedding" ? await probeEmbedding(provider, timeoutMs)
+      : kind === "rerank" ? await probeRerank(provider, timeoutMs)
       : kind === "image" ? await probeImage(provider, timeoutMs)
         : await probeChat(provider, timeoutMs)
     result.ms = now() - startedAt

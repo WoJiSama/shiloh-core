@@ -225,7 +225,8 @@ test('editing an exposed dice field preserves an opaque engine subtree without p
 test('each model slot saves one environment-reference provider in the host', async t => {
   for (const slot of slots) await t.test(slot, async t => {
     const f = await fixture(t), before = await f.files(), view = (await f.request('/api/ai/config')).data
-    assert.deepEqual(view.definitions.map(definition => definition.configKey), slots)
+    assert.deepEqual(view.definitions.map(definition => definition.configKey).sort(),
+      [...slots, 'tools.search', 'semanticMemory.embedding', 'semanticMemory.rerank'].sort())
     assert.equal(JSON.stringify(view).includes(secret), false)
     assert.equal(view.sections[slot].length, 1)
     const result = await put(f, '/api/ai/config', { revision: view.revisions[slot], configKey: slot,

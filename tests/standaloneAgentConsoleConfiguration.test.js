@@ -199,6 +199,62 @@ for (const sqlite of [false, true]) test('console applies encrypted and weighted
     [['updated', 3, apiKey], ['other', 1, env.MAIN_KEY]])
 })
 
+for (const sqlite of [true, false]) test('search, semantic providers and QQ precheck are discoverable and live (' + (sqlite ? 'SQLite' : 'YAML') + ')', async t => {
+  const f = await fixture(t, { sqlite, models: true, live: true })
+  const path = '/api/ai/config', config = f.loadedConfig
+  const main = config.modelPools.model
+  let view = (await f.request(path)).data
+  const service = { baseUrl: 'https://models.example.test/v1', name: 'search', apiKey: 'test-search-service-secret-0001' }
+  for (const key of ['tools.search', 'semanticMemory.embedding', 'semanticMemory.rerank', 'textTriggerModel']) {
+    assert.deepEqual(view.sections[key], [])
+    assert.ok(view.revisions[key])
+  }
+  const write = async (configKey, providers, ok = true) => {
+    const result = await f.request(path, { method: 'PUT', body: { configKey, providers, revision: view.revisions[configKey] } })
+    assert.equal(result.status, ok ? 200 : 400, result.text)
+    assert.ok(!result.text.includes(service.apiKey) && !result.text.includes('apiKeySealed'))
+    if (!ok) return
+    assert.equal(result.data.appliedLive, true)
+    assert.equal(result.data.requiresRestart, false)
+    assert.equal(config.modelPools.model, main)
+    view = result.data.view
+  }
+  await write('tools.search', [service, service], false)
+  await write('tools.search', [{ ...service, webSearch: 'on' }])
+  assert.equal(config.tools.search.apiKey, service.apiKey)
+  assert.equal(config.tools.search.webSearch, 'on')
+  const retain = { name: 'renamed', baseUrl: service.baseUrl, keepKey: 0 }
+  await write('tools.search', [{ ...retain, baseUrl: 'https://other.example/v1' }], false)
+  await write('tools.search', [retain])
+  assert.equal(view.sections['tools.search'][0].webSearch, 'on')
+  await write('semanticMemory.embedding', [{ ...service, enabled: true }], false)
+  const embedding = { ...service, name: 'vectors', baseUrl: service.baseUrl + '/embeddings', enabled: true }
+  await write('semanticMemory.embedding', [embedding])
+  assert.equal(config.semanticMemory.embedding.apiKey, service.apiKey)
+  const rerank = { name: 'rank', baseUrl: service.baseUrl + '/rerank', apiKeyEnv: 'MAIN_KEY' }
+  await write('semanticMemory.rerank', [rerank])
+  assert.equal(config.semanticMemory.rerank.apiKey, env.MAIN_KEY)
+  await write('textTriggerModel', [{ ...service, weight: 2 }])
+  assert.equal(config.modelPools.textTriggerModel.entries[0].weight, 2)
+  const fresh = readStandaloneAgentConfig(f.hostFile, env)
+  assert.equal(fresh.tools.search.name, 'renamed')
+  assert.equal(fresh.semanticMemory.embedding.apiKey, service.apiKey)
+  assert.equal(fresh.sourceSnapshot.sources.host.includes(service.apiKey), false)
+  await write('semanticMemory.embedding', [{ ...retain, baseUrl: embedding.baseUrl, enabled: false }])
+  assert.equal(config.semanticMemory.enabled, false)
+  assert.equal(config.semanticMemory.embedding.apiKey, '')
+  assert.equal(config.semanticMemory.rerank.apiKey, '')
+  await write('semanticMemory.embedding', [{ ...retain, baseUrl: embedding.baseUrl, enabled: true }])
+  assert.equal(config.semanticMemory.embedding.apiKey, service.apiKey)
+  await write('tools.search', [])
+  await write('semanticMemory.rerank', [])
+  await write('textTriggerModel', [])
+  assert.equal(config.tools.search, undefined)
+  assert.equal(config.semanticMemory.rerank, undefined)
+  assert.equal(config.modelPools.textTriggerModel, undefined)
+  assert.equal(config.isConfigCurrent(), true)
+})
+
 test('live edits update only the intended settings and leave unrelated pools and QQ bindings in place', async t => {
   const f = await fixture(t, { models: true, live: true })
   const config = f.loadedConfig, original = config.sourceSnapshot, binding = config.resolvePersona(target).binding

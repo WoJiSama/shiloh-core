@@ -29,11 +29,22 @@ import { modelDataDir, sealModelKey } from './standaloneModelCredentials.js'
 import { maxModelProviders, maxModelWeight } from './standaloneModelPool.js'
 import type { createStandaloneAgentConsoleAccounts } from './standaloneAgentConsoleAccounts.js'
 
-export type ConsoleModelSlot = 'model' | 'developmentModel' | 'vision' | 'personMemoryExtraction' | 'midtermSummary' | 'groupMemoryExtraction' | 'textTriggerModel'
+const slotTitles = {
+  model: '主对话', developmentModel: '开发', 'tools.search': '联网搜索', 'semanticMemory.embedding': '向量检索',
+  'semanticMemory.rerank': '检索重排', textTriggerModel: '群聊预判', vision: '图片理解',
+  personMemoryExtraction: '个人记忆提取', midtermSummary: '对话摘要', groupMemoryExtraction: '群记忆提取',
+}
+export type ConsoleModelSlot = keyof typeof slotTitles
+export type PoolSlot = Exclude<ConsoleModelSlot, `${string}.${string}`>
+const slots = Object.keys(slotTitles) as ConsoleModelSlot[]
+const inheritsChat = (slot: ConsoleModelSlot) => slot === 'developmentModel' || slot === 'textTriggerModel'
+const optionalSlot = (slot: ConsoleModelSlot) => inheritsChat(slot) || slot.includes('.')
 export type LiveConfigSection = ConsoleModelSlot | 'featureSwitches' | 'groupAdmin' | 'reasoning'
 export interface ConsoleModelView {
   readonly baseUrl: string; readonly name: string; readonly apiKeyEnv: string; readonly apiKeyConfigured: boolean
   readonly weight?: number; readonly keyStored?: boolean; readonly alternates?: readonly ConsoleModelView[]
+  readonly webSearch?: 'auto' | 'on' | 'off'
+  readonly enabled?: boolean
 }
 export interface ValidatedConsoleCandidate {
   readonly dice: Readonly<{ enabled: boolean; maxDiceCount: number; maxDiceSides: number; maxRounds: number }>
@@ -52,7 +63,8 @@ export interface StandaloneConsolePersistenceOptions {
   prepareLiveUpdate?(section: LiveConfigSection, sources: ConfigSources): (snapshot: SourceSnapshot) => void
   listToolNames?(): readonly string[]
   readonly providerEnv?: NodeJS.ProcessEnv
-  resolveStoredProviderKey?(slot: ConsoleModelSlot, index: number): string | undefined
+  resolveStoredProviderKey?(slot: PoolSlot, index: number): string | undefined
+  resolveServiceKey?(slot: Exclude<ConsoleModelSlot, PoolSlot>): string | undefined
   validateCandidate(sources: ConfigSources): ValidatedConsoleCandidate
 }
 type Data = Record<string, unknown>
@@ -67,15 +79,12 @@ const gameSettings = {
 function gameSettingsFor(kind: string) {
   return kind === 'turtleSoup' || kind === 'umaRace' || kind === 'deltaForce' ? gameSettings[kind] : undefined
 }
-const slots: readonly ConsoleModelSlot[] = ['model', 'developmentModel', 'vision', 'personMemoryExtraction', 'midtermSummary', 'groupMemoryExtraction', 'textTriggerModel']
 function liveSection(scope: string): LiveConfigSection | undefined {
   if (scope === 'config:feature-switches') return 'featureSwitches'
   if (scope === 'config:reasoning') return 'reasoning'
   if (scope === 'config:groupAdmin' || scope.startsWith('group-admin:')) return 'groupAdmin'
   return slots.find(slot => scope === 'provider:' + slot)
 }
-const slotTitles: Record<ConsoleModelSlot, string> = { model: '主对话', developmentModel: '开发', vision: '图片理解',
-  personMemoryExtraction: '个人记忆提取', midtermSummary: '对话摘要', groupMemoryExtraction: '群记忆提取', textTriggerModel: '主动发言判断' }
 const { normalizeConfig: normalizePersonaGuard } = createPersonaReplyGuard({ isToneCorrectionMessage: () => false })
 const fail = (code: ConstructorParameters<typeof AgentConsoleError>[0] = 'invalid_request'): never => { throw new AgentConsoleError(code) }
 const record = (value: unknown): Data => { if (!value || typeof value !== 'object' || Array.isArray(value)) return fail(); return value as Data }
@@ -175,13 +184,27 @@ function channels(model: ConsoleModelView | undefined) {
 /** Called inside the configuration lock, after checking the scope revision. */
 export function updateStandaloneModelProviders(host: YAML.Document, hostFile: string, slot: ConsoleModelSlot,
   providers: readonly unknown[], model?: ConsoleModelView): boolean {
-  if (!slots.includes(slot) || slot !== 'developmentModel' && !model) return fail()
-  if (slot === 'developmentModel' && providers.length === 0) return host.delete(slot)
-  if (!providers.length || providers.length > maxModelProviders) return fail()
+  if (!slots.includes(slot) || !optionalSlot(slot) && !model) return fail()
+  const path = slot.split('.')
+  if (!providers.length && optionalSlot(slot) && slot !== 'semanticMemory.embedding') return host.deleteIn(path)
+  if (!providers.length || providers.length > (path.length > 1 ? 1 : maxModelProviders)) return fail()
+  const extra = slot === 'tools.search' ? ['webSearch'] : slot === 'semanticMemory.embedding' ? ['enabled'] : []
+  let settingsChanged = false
   const seen = new Set<string>()
   const rows = providers.map(item => {
     const row = record(item)
-    fields(row, ['baseUrl', 'name', 'apiKeyEnv', 'apiKey', 'keepKey', 'weight'])
+    fields(row, ['baseUrl', 'name', 'apiKeyEnv', 'apiKey', 'keepKey', 'weight', ...extra])
+    if (path.length > 1 && row.weight !== undefined && row.weight !== 1) return fail()
+    if (row.enabled !== undefined) {
+      if (typeof row.enabled !== 'boolean') return fail()
+      settingsChanged = row.enabled !== model?.enabled
+      if (settingsChanged) host.setIn(['semanticMemory', 'enabled'], row.enabled)
+    }
+    if (row.webSearch !== undefined) {
+      if (typeof row.webSearch !== 'string' || !['auto', 'on', 'off'].includes(row.webSearch)) return fail()
+      settingsChanged = row.webSearch !== model?.webSearch
+      if (settingsChanged) host.setIn([...path, 'webSearch'], row.webSearch)
+    }
     const name = text(row.name, 200, false).trim(), weight = row.weight === undefined ? 1 : row.weight
     if (/[\r\n\t]/u.test(name) || typeof weight !== 'number' || !Number.isInteger(weight) || weight < 1 || weight > maxModelWeight) return fail()
     let url: URL
@@ -211,20 +234,20 @@ export function updateStandaloneModelProviders(host: YAML.Document, hostFile: st
     if (apiKeyEnv) return { ...common, apiKeyEnv }
     if (apiKey) return { ...common, apiKeySealed: sealModelKey({ directory, instance, slot, baseUrl }, apiKey) }
     if (keepKey === undefined || !current[keepKey]?.keyStored || current[keepKey].baseUrl !== baseUrl) return fail()
-    const sealed = host.getIn(keepKey === 0 ? [slot, 'apiKeySealed'] : [slot, 'alternates', keepKey - 1, 'apiKeySealed'])
+    const sealed = host.getIn(keepKey === 0 ? [...path, 'apiKeySealed'] : [slot, 'alternates', keepKey - 1, 'apiKeySealed'])
     return { ...common, apiKeySealed: text(sealed, 10960, false) }
   })
   if (rows.length === current.length && rows.every((row, index) => {
     const old = current[index]!
     return row.name === old.name && row.baseUrl === old.baseUrl && row.weight === (old.weight ?? 1) &&
       (old.keyStored ? row.keepKey === index : row.apiKeyEnv === old.apiKeyEnv)
-  })) return false
+  })) return settingsChanged
   const [primary, ...alternates] = next
   const values: Data = { ...primary, ...(alternates.length ? { alternates } : {}) }
   for (const key of ['apiKeyEnv', 'apiKeySealed', 'weight', 'alternates']) {
-    if (!Object.hasOwn(values, key) && host.hasIn([slot, key])) host.deleteIn([slot, key])
+    if (!Object.hasOwn(values, key) && host.hasIn([...path, key])) host.deleteIn([...path, key])
   }
-  for (const [key, value] of Object.entries(values)) host.setIn([slot, key], value)
+  for (const [key, value] of Object.entries(values)) host.setIn([...path, key], value)
   return true
 }
 
@@ -330,12 +353,16 @@ export function createStandaloneAgentConsolePersistence(options: StandaloneConso
     return { ...base(snapshot, 'config:' + kind), key: kind, title: kind === 'dice' ? '骰子配置' : '默认人设与回复守卫', groups: [{ label: '独立宿主配置', fields: selected }] }
   }
   function ai(snapshot: SourceSnapshot, candidate: ValidatedConsoleCandidate): Data {
-    const present = slots.filter(slot => slot === 'developmentModel' || candidate.models[slot] !== undefined)
-    return { ...base(snapshot, 'providers'), definitions: present.map(configKey => ({ configKey, title: slotTitles[configKey], protocol: 'openai',
-      ...(configKey === 'developmentModel' ? { fallbackConfigKey: 'model' } : {}),
-      capabilities: { maxProviders: maxModelProviders, maxWeight: maxModelWeight, credentialMode: 'env-or-stored', probe: !!probeModel } })), sections: Object.fromEntries(present.map(slot => {
+    const present = slots.filter(slot => optionalSlot(slot) || candidate.models[slot] !== undefined)
+    return { ...base(snapshot, 'providers'), definitions: present.map(configKey => ({ configKey, title: slotTitles[configKey],
+      protocol: configKey.startsWith('semanticMemory.') ? configKey.split('.')[1] : 'openai',
+      ...(inheritsChat(configKey) ? { fallbackConfigKey: 'model' } : {}),
+      capabilities: { maxProviders: configKey.includes('.') ? 1 : maxModelProviders, maxWeight: maxModelWeight,
+        removable: configKey === 'tools.search' || configKey === 'semanticMemory.rerank',
+        credentialMode: 'env-or-stored', probe: !!probeModel } })), sections: Object.fromEntries(present.map(slot => {
         return [slot, channels(candidate.models[slot]).map(model => ({
           baseUrl: model.baseUrl, name: model.name, apiKeyEnv: model.apiKeyEnv, apiKeyConfigured: model.apiKeyConfigured,
+          ...(model.enabled !== undefined ? { enabled: model.enabled } : {}), ...(model.webSearch ? { webSearch: model.webSearch } : {}),
           ...(model.keyStored === true ? { keyStored: true } : {}), ...(typeof model.weight === 'number' ? { weight: model.weight } : {}),
         }))]
       })),
@@ -541,10 +568,13 @@ export function createStandaloneAgentConsolePersistence(options: StandaloneConso
   const savedModel = (value: unknown, index: unknown = 0) => {
     if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return fail()
     const key = id(value) as ConsoleModelSlot
-    const slot = key === 'developmentModel' && !loadedCandidate.models[key] ? 'model' : key
+    const slot = inheritsChat(key) && !loadedCandidate.models[key] ? 'model' : key
     const model = slots.includes(slot) && channels(loadedCandidate.models[slot])[index]
     if (!model) return fail('not_found')
-    return { model, storedKey: model.keyStored ? options.resolveStoredProviderKey?.(slot, index) : undefined }
+    const storedKey = !model.keyStored ? undefined :
+      slot === 'tools.search' || slot === 'semanticMemory.embedding' || slot === 'semanticMemory.rerank'
+        ? options.resolveServiceKey?.(slot) : options.resolveStoredProviderKey?.(slot, index)
+    return { model, storedKey }
   }
   const providers: StandaloneAgentConsoleProviderPort = {
     read(context) { ensure(context); return ai(loaded, loadedCandidate) },
@@ -552,7 +582,7 @@ export function createStandaloneAgentConsolePersistence(options: StandaloneConso
       probe(payload: Readonly<Data>, context: AgentConsoleContext) {
         fields(payload as Data, ['configKey', 'providerIndex'])
         const { model, storedKey } = savedModel(payload.configKey, payload.providerIndex)
-        return probeModel(model, model.name, context, () => ensure(context), storedKey)
+        return probeModel(model, model.name, context, () => ensure(context), storedKey, String(payload.configKey))
       },
       probeProvider(payload: Readonly<Data>, context: AgentConsoleContext) {
         const { model, storedKey } = savedModel(payload.configKey, payload.providerIndex), draft = record(payload.provider)
@@ -562,13 +592,13 @@ export function createStandaloneAgentConsolePersistence(options: StandaloneConso
         if (url.href !== model.baseUrl || draft.apiKeyEnv !== model.apiKeyEnv) return fail('conflict')
         const name = text(draft.name, 200, false).trim()
         if (/[\r\n\t]/u.test(name)) return fail()
-        return probeModel(model, name, context, () => ensure(context), storedKey)
+        return probeModel(model, name, context, () => ensure(context), storedKey, String(payload.configKey))
       },
     } : {}),
     write(payload, context) {
       fields(payload as Data, ['revision', 'configKey', 'providers'])
       const slot = id(payload.configKey) as ConsoleModelSlot
-      if (!slots.includes(slot) || slot !== 'developmentModel' && !loadedCandidate.models[slot] || !Array.isArray(payload.providers)) return fail()
+      if (!slots.includes(slot) || !Array.isArray(payload.providers)) return fail()
       const submitted = payload.providers
       return save(context, payload, 'providers.write', 'provider:' + slot, 'host', (state, candidate) =>
         updateStandaloneModelProviders(state.host, loaded.hostFile, slot, submitted, candidate.models[slot])

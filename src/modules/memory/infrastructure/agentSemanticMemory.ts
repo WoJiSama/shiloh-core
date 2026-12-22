@@ -49,7 +49,7 @@ export function createAgentSemanticMemory(ports: {
   redis: AgentSemanticMemoryRedis
   memory: PersonMemoryStore
   config(): AgentSemanticMemoryConfig | undefined
-  backend?: AgentSemanticMemoryBackend
+  backend?: AgentSemanticMemoryBackend | undefined
   resolve(target: ConversationAddress): { binding: AgentBindingSnapshot } | undefined
   available(target: ConversationAddress): boolean
   /** Administrative reads of group records use local source and privacy evidence. */
@@ -158,7 +158,8 @@ export function createAgentSemanticMemory(ports: {
     const request = { agentId: binding.agentId, target: binding.target, controller, related }
     requests.add(request)
     const signal = AbortSignal.any([lifecycle.signal, controller.signal, turn.signal, ...(callerSignal ? [callerSignal] : [])])
-    const authorized = () => !signal.aborted && turn.isCurrent() && guard() && current(binding, records) && related.every(item => current(item))
+    const backend = ports.backend
+    const authorized = () => !signal.aborted && ports.backend === backend && turn.isCurrent() && guard() && current(binding, records) && related.every(item => current(item))
     const isCurrent = () => !signal.aborted && (ports.observeCurrent ? ports.observeCurrent(authorized) : authorized())
     const poll = setInterval(() => { if (!isCurrent()) controller.abort() }, 25)
     let deadline: ReturnType<typeof setTimeout> | undefined

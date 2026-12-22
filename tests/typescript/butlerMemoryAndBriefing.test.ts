@@ -77,6 +77,20 @@ test('embedding adapter reports unavailable configuration and preserves batch po
   assert.equal(requests, 0)
 })
 
+test('disabling embeddings while the provider runs discards late vectors', async t => {
+  let config: UnifiedEmbeddingConfig | null = embeddingConfig
+  const adapter = createUnifiedEmbeddingAdapter({
+    resolveConfig: () => config,
+    async fetch() {
+      config = null
+      return Response.json({ data: [{ index: 0, embedding: [1, 0.5] }] })
+    },
+  })
+  t.after(() => adapter.dispose())
+  assert.equal(await adapter.embed('cedar'), null)
+  assert.equal(adapter.configured, false)
+})
+
 test('embedding adapter converts OpenAI vectors and rotates its cache with provider configuration', async t => {
   let config = embeddingConfig
   const requests: { url: string; authorization: string | null; model: string; input: string[] }[] = []

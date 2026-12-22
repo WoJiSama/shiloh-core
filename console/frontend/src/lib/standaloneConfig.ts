@@ -5,6 +5,8 @@ export interface StandaloneModel {
   apiKeyConfigured: boolean
   weight?: number
   keyStored?: boolean
+  webSearch?: 'auto' | 'on' | 'off'
+  enabled?: boolean
 }
 export interface StandaloneAiView {
   mode: 'standalone'
@@ -17,6 +19,7 @@ export interface StandaloneAiView {
     fallbackConfigKey?: string
     capabilities?: {
       probe?: boolean
+      removable?: boolean
       maxProviders?: number
       maxWeight?: number
       credentialMode?: 'env-ref' | 'env-or-stored'
