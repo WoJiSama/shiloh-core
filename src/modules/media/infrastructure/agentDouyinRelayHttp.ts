@@ -2,9 +2,11 @@ import { lookup as dnsLookup } from 'node:dns/promises'
 import type { LookupAddress } from 'node:dns'
 import https from 'node:https'
 import { isIP } from 'node:net'
+import { MIMEType } from 'node:util'
 import type { AgentMediaResourceContext } from '../../../contracts/agentMediaRelay.js'
 import { agentErrorDetails, annotateAgentError } from '../../runtime/infrastructure/agentDiagnostics.js'
 import { isPublicAddress } from '../../shared/infrastructure/publicAddress.js'
+import { lookupAliDnsIpv4 } from './agentAliDns.js'
 
 export const douyinFailure = () => new Error('抖音媒体获取失败：来源、权限、网络或内容不符合要求')
 export class DouyinHttpError extends Error {
@@ -23,7 +25,7 @@ export interface AgentDouyinResponse {
   close?(): Promise<void> | void
 }
 export type AgentDouyinRequest = (url: URL, address: LookupAddress, signal: AbortSignal, policy: AgentDouyinRequestPolicy) => Promise<AgentDouyinResponse>
-export type AgentDouyinLookup = (hostname: string) => Promise<readonly LookupAddress[]>
+export type AgentDouyinLookup = (hostname: string, signal?: AbortSignal) => Promise<readonly LookupAddress[]>
 
 const watchedContexts = new WeakSet<AgentMediaResourceContext>()
 
@@ -69,28 +71,54 @@ export function douyinGuard(context: AgentMediaResourceContext, timeoutMs: numbe
 }
 
 const pageHosts = new Set(['douyin.com', 'www.douyin.com', 'iesdouyin.com', 'www.iesdouyin.com', 'v.douyin.com'])
+const playbackHosts = new Set(['aweme.snssdk.com', 'www.iesdouyin.com', 'www.douyin.com'])
 const suffix = (host: string, domains: readonly string[]) => domains.some(domain => host === domain || host.endsWith(`.${domain}`))
 const imageDomains = ['douyinpic.com', 'byteimg.com', 'ibytedtos.com', 'douyinstatic.com', 'pstatp.com']
 const browserDomains = [...imageDomains, 'douyinvod.com', 'douyincdn.com', 'bytegoofy.com', 'bytescm.com', 'bytednsdoc.com', 'bytedance.com']
+const browserHost = (host: string) => pageHosts.has(host) || suffix(host, browserDomains)
+const dnsHostname = (host: string) => host.split('.').every(part => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(part))
 /** Never upgrades or resolves an unvalidated endpoint. Every redirected hop is checked again. */
 export function douyinOfficialUrl(input: string, kind: DouyinRequestKind): URL {
   if (typeof input !== 'string' || !input || input.length > 8192 || /[\s\\\u0000-\u001f\u007f]/u.test(input) || /%(?:0[0-9a-f]|1[0-9a-f]|7f)/iu.test(input)) throw douyinFailure()
   const authority = /^https:\/\/([^/?#]+)/u.exec(input)?.[1]
   if (!authority || /[:@]/u.test(authority) || /(?:^|\/)\.{1,2}(?:\/|[?#]|$)/u.test(input) || /%(?:2e|2f|5c)/iu.test(input.split('?')[0]!)) throw douyinFailure()
   const url = new URL(input), host = url.hostname
-  if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash || isIP(host) || !host.split('.').every(part => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(part))) throw douyinFailure()
+  if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash || isIP(host) || !dnsHostname(host)) throw douyinFailure()
   const page = pageHosts.has(host)
   const allowed = kind === 'page' ? page && (host === 'v.douyin.com' ? /^\/[A-Za-z0-9_-]{1,128}\/?$/u.test(url.pathname) : /^\/(?:share\/)?(?:video|note)\/[1-9]\d{5,19}\/?$/u.test(url.pathname))
-    : kind === 'browser' ? page || suffix(host, browserDomains)
+    : kind === 'browser' ? browserHost(host)
       : kind === 'image' ? suffix(host, imageDomains)
         : kind === 'music' ? suffix(host, ['douyinstatic.com', 'douyincdn.com', 'byteimg.com', 'ibytedtos.com'])
-          : suffix(host, ['douyinvod.com', 'douyincdn.com']) || ['aweme.snssdk.com', 'www.iesdouyin.com', 'www.douyin.com'].includes(host) && /^\/aweme\/v\d+\/play(?:wm)?\/?$/u.test(url.pathname)
+          : suffix(host, ['douyinvod.com', 'douyincdn.com']) || playbackHosts.has(host) && /^\/aweme\/v\d+\/play(?:wm)?\/?$/u.test(url.pathname)
   if (!allowed) throw douyinFailure()
   return url
 }
 
+const systemLookup: AgentDouyinLookup = host => dnsLookup(host, { all: true, verbatim: true })
+
+/** Recover only from the synthetic addresses returned by a DNS proxy. */
+export function createDouyinAliDnsLookup(lookup: AgentDouyinLookup = systemLookup): AgentDouyinLookup {
+  return async (host, signal) => {
+    if (!dnsHostname(host) || !(browserHost(host) || playbackHosts.has(host))) throw douyinFailure()
+    const addresses = await lookup(host, signal)
+    if (!Array.isArray(addresses) || !addresses.length || addresses.length > 32 || !addresses.every(answer =>
+      answer && answer.family === 4 && isIP(answer.address) === 4 && /^198\.(?:18|19)\./u.test(answer.address))) return addresses
+    return lookupAliDnsIpv4(host, signal)
+  }
+}
+
+function declaredBrowserContentType(header: string | undefined): string | undefined {
+  if (!header || header.length > 1024 || /[^\x20-\x7e\t]/u.test(header)) return undefined
+  try {
+    const type = new MIMEType(header)
+    const charset = type.params.get('charset')
+    if (charset && /^[a-z0-9_-]{1,40}$/iu.test(charset)) return `${type.essence}; charset=${charset}`
+  } catch { /* Chromium can use its normal fallback when there is no valid declaration. */ }
+  return undefined
+}
+
 export const nativeAgentDouyinRequest: AgentDouyinRequest = (url, address, signal, policy) => new Promise((resolve, reject) => {
-  const request = https.request(url, { method: 'GET', agent: false, signal, family: address.family, maxHeaderSize: 16_384,
+  const request = https.request(url, { method: 'GET', agent: false, rejectUnauthorized: true, signal, family: address.family, maxHeaderSize: 16_384,
     headers: { ...policy.headers, 'Accept-Encoding': 'identity' },
     lookup: (_host, _options, callback) => callback(null, address.address, address.family) }, response => {
     response.on('error', () => {})
@@ -108,7 +136,7 @@ export function createDouyinHttp(options: { lookup?: AgentDouyinLookup; request?
     for (let hop = 0; hop <= 4; hop++) {
       if (!options.allows(url.href)) throw douyinFailure()
       await guard.ensure()
-      const addresses = await guard.wait((options.lookup ?? (host => dnsLookup(host, { all: true, verbatim: true })))(url.hostname))
+      const addresses = await guard.wait(Promise.resolve().then(() => (options.lookup ?? systemLookup)(url.hostname, guard.signal)))
         .catch(error => { throw new DouyinHttpError('douyin_http_dns', undefined, error) })
       if (!Array.isArray(addresses) || !addresses.length || addresses.length > 32 || addresses.some(address => !address || isIP(address.address) !== address.family || !isPublicAddress(address.address))) {
         throw new DouyinHttpError('douyin_http_address_policy')
@@ -151,7 +179,10 @@ export function createDouyinHttp(options: { lookup?: AgentDouyinLookup; request?
         const setCookies: readonly string[] = kind === 'browser' && url.hostname === 'www.douyin.com' && Array.isArray(response.setCookies) ? response.setCookies : []
         if (setCookies.length > 32 || setCookies.some(value => typeof value !== 'string' || value.length > 4096 || /[\r\n\u0000-\u001f\u007f]/u.test(value) || !options.allows(value))) throw douyinFailure()
         options.registerAnonymousSecrets?.(setCookies.map(value => value.split(';', 1)[0]!.split('=').slice(1).join('=')).filter(value => value.length >= 8))
-        return { url, status: response.status, mime: (response.headers['content-type'] ?? '').split(';', 1)[0]!.trim().toLowerCase(), close, setCookies,
+        const header = response.headers['content-type']
+        const contentType = kind === 'browser' ? declaredBrowserContentType(header) : undefined
+        return { url, status: response.status, mime: (header ?? '').split(';', 1)[0]!.trim().toLowerCase(), close, setCookies,
+          ...(contentType ? { contentType } : {}),
           chunks: (async function* () {
             if (consumed) throw douyinFailure(); consumed = true
             let size = 0

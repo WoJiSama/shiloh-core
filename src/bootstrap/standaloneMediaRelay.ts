@@ -14,6 +14,7 @@ import { lookupBilibiliViaAliDns } from '../modules/media/infrastructure/agentBi
 import { createAgentBilibiliQualityProvider, createAgentBilibiliSearchAttachmentProvider } from '../modules/media/infrastructure/agentBilibiliQualityProvider.js'
 import { ownBilibiliQualityData } from '../modules/media/infrastructure/agentBilibiliQualityPolicy.js'
 import { createAgentDouyinRelayProvider } from '../modules/media/infrastructure/agentDouyinRelayProvider.js'
+import { createDouyinAliDnsLookup } from '../modules/media/infrastructure/agentDouyinRelayHttp.js'
 import { createAgentXiaohongshuRelayProvider } from '../modules/media/infrastructure/agentXiaohongshuRelayProvider.js'
 import { createAgentYoutubeRelayProvider } from '../modules/media/infrastructure/agentYoutubeRelayProvider.js'
 import { createAgentPixivRelayProvider } from '../modules/media/infrastructure/agentPixivRelayProvider.js'
@@ -33,7 +34,7 @@ export interface StandaloneMediaRelayConfig {
   readonly enabled: boolean
   readonly bridges: readonly StandaloneMediaRelayBridgeConfig[]
   readonly bilibili: { readonly authCookie?: string; readonly autoAuthorizedRetry: boolean; readonly useAliDns?: true }
-  readonly douyin?: { readonly enabled: boolean }
+  readonly douyin?: { readonly enabled: boolean; readonly useAliDns?: true }
   readonly xiaohongshu?: { readonly enabled: boolean; readonly authCookie?: string }
   readonly youtube?: { readonly enabled: boolean; readonly authCookie?: string; readonly poToken?: string; readonly proxyUrl?: string }
   readonly pixiv?: { readonly enabled: boolean; readonly allowRestricted: boolean; readonly authCookie?: string; readonly proxyUrl?: string }
@@ -165,7 +166,8 @@ export function readStandaloneMediaRelayConfig(input: unknown, connections: read
     })
     if (value.enabled && !bridges.length) throw failure()
     return Object.freeze({ enabled: value.enabled, bridges: Object.freeze(bridges),
-      ...(douyin ? { douyin: Object.freeze({ enabled: douyin.enabled as boolean }) } : {}),
+      ...(douyin ? { douyin: Object.freeze({ enabled: douyin.enabled as boolean,
+        ...(value.enabled && douyin.enabled && env.SHILOH_AGENT_DOUYIN_DNS === 'alidns' ? { useAliDns: true as const } : {}) }) } : {}),
       ...(xhs ? { xiaohongshu: Object.freeze({ enabled: xhs.enabled as boolean, ...(xhsCookie ? { authCookie: xhsCookie } : {}) }) } : {}),
       ...(yt ? { youtube: Object.freeze({ enabled: yt.enabled as boolean, ...ytValues }) } : {}),
       ...(px ? { pixiv: Object.freeze({ enabled: px.enabled as boolean, allowRestricted: px.allowRestricted === true, ...pxValues }) } : {}),
@@ -280,6 +282,7 @@ export async function openStandaloneMediaRelay(options: {
     if (options.config.enabled && options.config.douyin?.enabled) {
       const directory = path.join(run, 'douyin-provider'); await mkdir(directory, { mode: 0o700 })
       douyin = createAgentDouyinRelayProvider({ directory, artifacts, secrets: options.secrets, allowsText: options.allowsText,
+        ...(options.config.douyin.useAliDns ? { lookup: createDouyinAliDnsLookup() } : {}),
         ...(options.diagnostics ? { diagnostics: options.diagnostics } : {}) })
     }
     let xiaohongshu: AgentMediaRelayProvider | undefined

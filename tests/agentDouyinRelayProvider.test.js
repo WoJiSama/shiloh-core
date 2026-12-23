@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { access, chmod, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import http from 'node:http'
+import https from 'node:https'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -13,10 +15,50 @@ const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.reso
 const moduleAt = file => import(pathToFileURL(path.join(release, `dist/backend/modules/media/infrastructure/${file}.js`)).href)
 const { createAgentDouyinRelayProvider } = await moduleAt('agentDouyinRelayProvider')
 const { createAgentMediaArtifactStore } = await moduleAt('agentMediaArtifactStore')
-const { createDouyinHttp, douyinBody, douyinGuard, douyinOfficialUrl, nativeAgentDouyinRequest } = await moduleAt('agentDouyinRelayHttp')
+const { createDouyinAliDnsLookup, createDouyinHttp, douyinBody, douyinGuard, douyinOfficialUrl, nativeAgentDouyinRequest } = await moduleAt('agentDouyinRelayHttp')
 const { nativeAgentDouyinCommand } = await moduleAt('agentDouyinRelayNative')
 const { douyinDocumentMetadata, douyinMetadata, inspectDouyinDocument } = await moduleAt('agentDouyinRelayMetadata')
 const MiB = 1024 * 1024, ID = '7651971027728274617', OTHER = '7651971027728274618'
+
+test('opt-in public DNS recovers proxy-generated answers and keeps every media connection pinned and public', async t => {
+  const server = 'lf-security.bytegoofy.com', url = `https://${server}/browser-fixture.js`
+  const queries = [], connections = []
+  const ipv4 = address => ({ address, family: 4 })
+  let systemAnswers = [ipv4('198.18.0.28')], publicAnswers = ['8.8.8.8']
+  const originalRequest = https.request
+  t.after(() => { https.request = originalRequest })
+  https.request = (endpoint, options, onResponse) => {
+    queries.push(endpoint.searchParams.get('name'))
+    assert.equal(endpoint.origin + endpoint.pathname, 'https://223.5.5.5/resolve')
+    assert.equal(options.rejectUnauthorized, true)
+    assert.equal(options.headers.Cookie, undefined)
+    const payload = { Status: 0, Answer: publicAnswers.map(data => ({ type: 1, data })) }
+    const reply = Object.assign(Readable.from([Buffer.from(JSON.stringify(payload))]), { statusCode: 200, headers: {} })
+    return Object.assign(new EventEmitter(), { end() { onResponse(reply) }, destroy() {} })
+  }
+  const lookup = createDouyinAliDnsLookup(async () => systemAnswers)
+  const read = createDouyinHttp({ allows: () => true, lookup, async request(_url, address) {
+    connections.push(address.address)
+    return response('public asset', 'application/javascript')
+  } })
+  const guard = douyinGuard(scope(), 2_000)
+  try {
+    await assert.rejects(lookup('bytegoofy.com.example'))
+    assert.equal((await douyinBody(await read(url, 'browser', guard, MiB))).toString(), 'public asset')
+    systemAnswers = [ipv4('1.1.1.1')]
+    await (await read(url, 'browser', guard, MiB)).close()
+    await (await read('https://aweme.snssdk.com/aweme/v1/play/', 'video', guard, MiB)).close()
+    for (const answers of [[ipv4('10.0.0.1')], [ipv4('198.18.0.28'), ipv4('1.1.1.1')], [ipv4('198.18.0.28'), ipv4('10.0.0.1')]]) {
+      systemAnswers = answers
+      await assert.rejects(read(url, 'browser', guard, MiB), { step: 'douyin_http_address_policy' })
+    }
+    systemAnswers = [ipv4('198.19.0.50')]
+    publicAnswers = ['8.8.8.8', '127.0.0.1']
+    await assert.rejects(read(url, 'browser', guard, MiB), { step: 'douyin_http_address_policy' })
+    assert.deepEqual(queries, [server, server])
+    assert.deepEqual(connections, ['8.8.8.8', '1.1.1.1', '1.1.1.1'])
+  } finally { guard.close() }
+})
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6d8AAAAASUVORK5CYII=', 'base64')
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0])
 const HEIC = Buffer.from([0, 0, 0, 24, ...Buffer.from('ftypheic'), 0, 0, 0, 0, ...Buffer.from('heicmif1')])

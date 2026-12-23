@@ -285,3 +285,12 @@ test('Bilibili DNS accepts only the fixed host environment opt-in', () => {
     assert.equal(readStandaloneMediaRelayConfig(enabled(), connections, { SHILOH_AGENT_BILIBILI_DNS: value }).bilibili.useAliDns, undefined)
   }
 })
+
+test('the Douyin DNS opt-in only applies while Douyin relay is enabled', () => {
+  const input = enabled({ douyin: { enabled: true } })
+  const env = { SHILOH_AGENT_DOUYIN_DNS: 'alidns' }
+  assert.deepEqual(readStandaloneMediaRelayConfig(input, connections, env).douyin, { enabled: true, useAliDns: true })
+  assert.deepEqual(readStandaloneMediaRelayConfig(input, connections, { SHILOH_AGENT_DOUYIN_DNS: 'https://example.test' }).douyin, { enabled: true })
+  assert.deepEqual(readStandaloneMediaRelayConfig({ ...input, enabled: false }, connections, env).douyin, { enabled: true })
+  assert.deepEqual(readStandaloneMediaRelayConfig(enabled({ douyin: { enabled: false } }), connections, env).douyin, { enabled: false })
+})

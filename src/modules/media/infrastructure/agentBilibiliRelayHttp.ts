@@ -7,6 +7,7 @@ import type { AgentDiagnosticDetails } from '../../../contracts/agentDiagnostics
 import type { AgentMediaResourceContext } from '../../../contracts/agentMediaRelay.js'
 import { agentErrorDetails, annotateAgentError } from '../../runtime/infrastructure/agentDiagnostics.js'
 import { isPublicAddress } from '../../shared/infrastructure/publicAddress.js'
+import { lookupAliDnsIpv4 } from './agentAliDns.js'
 
 const failureMessage = 'B站媒体获取失败：来源、权限、网络或内容不符合要求'
 export const bilibiliFailure = (cause?: unknown) => annotateAgentError(new Error(failureMessage), agentErrorDetails(cause) ?? {})
@@ -111,27 +112,9 @@ export const nativeAgentBilibiliRequest: AgentBilibiliRequest = (url, address, s
 
 /** Host opt-in for networks whose system resolver returns synthetic proxy addresses. */
 export const lookupBilibiliViaAliDns: AgentBilibiliLookup = async (host, signal) => {
-  if (!(host === 'b23.tv' || host === 'api.bilibili.com' || sharePages.has(host) || mediaHost(host)) ||
-      host.length > 253 || !host.split('.').every(part => label.test(part))) throw bilibiliFailure()
-  const address = '223.5.5.5', url = new URL(`https://${address}/resolve`)
-  url.searchParams.set('name', host)
-  url.searchParams.set('type', '1')
-  const timeout = AbortSignal.timeout(5_000), maxBytes = 32 * 1024
-  const response = await nativeAgentBilibiliRequest(url, { address, family: 4 }, signal ? AbortSignal.any([signal, timeout]) : timeout,
-    { maxBytes, headers: { Accept: 'application/dns-json' } })
-  try {
-    if (response.status !== 200 || response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity') throw bilibiliFailure()
-    const chunks: Uint8Array[] = []
-    let size = 0
-    for await (const chunk of response.body) {
-      if (!(chunk instanceof Uint8Array) || (size += chunk.byteLength) > maxBytes) throw bilibiliFailure()
-      chunks.push(chunk)
-    }
-    const reply = JSON.parse(Buffer.concat(chunks, size).toString('utf8')) as { Status?: number; TC?: boolean; Answer?: { type?: number; data?: unknown }[] } | null
-    if (reply?.Status !== 0 || reply.TC === true || !Array.isArray(reply.Answer) || reply.Answer.length > 64) throw bilibiliFailure()
-    // createBilibiliHttp validates every answer before pinning the actual connection.
-    return reply.Answer.flatMap(answer => answer?.type === 1 ? [{ address: typeof answer.data === 'string' ? answer.data : '', family: 4 }] : [])
-  } finally { await response.close?.() }
+  if (!(host === 'b23.tv' || host === 'api.bilibili.com' || sharePages.has(host) || mediaHost(host))) throw bilibiliFailure()
+  try { return await lookupAliDnsIpv4(host, signal) }
+  catch (error) { throw bilibiliFailure(error) }
 }
 
 export function createBilibiliHttp(options: { lookup?: AgentBilibiliLookup; request?: AgentBilibiliRequest; allows(value: string): boolean; onCleanupFailure?: BilibiliCleanupObserver }) {

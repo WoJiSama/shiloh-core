@@ -8,6 +8,8 @@ import { douyinCanonicalPage, douyinDisplay, douyinMetadata, douyinPageIdentity,
 import type { AgentDouyinResolvedMedia, DouyinDocumentIssue } from './agentDouyinRelayMetadata.js'
 
 export const DOUYIN_BROWSER_NAVIGATION_MS = 15_000
+const maxBrowserRequests = 128
+const reservedTargetRequests = 2
 
 export interface DouyinBrowserDocumentEvidence { readonly cause: DouyinDocumentIssue; readonly nativeCode?: number }
 export interface AgentDouyinBrowserInput {
@@ -78,6 +80,7 @@ export const nativeAgentDouyinBrowser: AgentDouyinBrowser = async (input, contex
     if (documentEvidence) input.observeStep?.('douyin_browser_document', documentEvidence.status, documentEvidence.details)
   }
   let active = 0
+  let assetRequests = 0
   const waiting: (() => void)[] = []
   try {
     await guard.ensure()
@@ -114,17 +117,22 @@ export const nativeAgentDouyinBrowser: AgentDouyinBrowser = async (input, contex
     const handle = async (request: HTTPRequest) => {
       let acquired = false, detail = false
       try {
-        if (requests >= 128 || request.method() !== 'GET' || ['media', 'font', 'websocket', 'eventsource', 'other'].includes(request.resourceType())) throw douyinFailure()
+        if (request.method() !== 'GET' || ['media', 'font', 'websocket', 'eventsource', 'other'].includes(request.resourceType())) throw douyinFailure()
         const url = douyinOfficialUrl(request.url(), 'browser')
         const targetIds = url.searchParams.getAll('aweme_id')
         detail = url.hostname === 'www.douyin.com' && url.pathname === '/aweme/v1/web/aweme/detail/' && targetIds.length === 1 && targetIds[0] === input.id
+        const targetPage = request.isNavigationRequest() && request.frame() === page.mainFrame() &&
+          url.origin === 'https://www.douyin.com' && url.pathname === `/${input.kind}/${input.id}`
         if (/\/(?:log|collect|beacon|applog|webmssdk|slardar|mcs|tnc)(?:\/|\?|$)/iu.test(url.pathname)) throw douyinFailure()
         // Image src attributes are enough for scoped gallery extraction; never spend the
         // browser's memory on decoded source images or media streams.
         if (request.resourceType() === 'image') throw douyinFailure()
-        if (total >= 64 * 1024 * 1024) throw douyinFailure()
-        // Denied requests never use the budget reserved for the pinned HTTP port.
+        // Leave room for the target document and detail even when scripts retry in bulk.
+        const asset = !detail && !targetPage
+        if (requests >= maxBrowserRequests || asset && assetRequests >= maxBrowserRequests - reservedTargetRequests ||
+            total >= 64 * 1024 * 1024) throw douyinFailure()
         requests++
+        if (asset) assetRequests++
         if (active >= 4) await guard.wait(new Promise<void>(resolve => waiting.push(resolve)))
         else active++
         acquired = true; await guard.ensure()
@@ -160,7 +168,7 @@ export const nativeAgentDouyinBrowser: AgentDouyinBrowser = async (input, contex
           capture(metadata)
         }
         await guard.ensure()
-        await request.respond({ status: 200, contentType: response.mime || 'application/octet-stream', body, headers: {
+        await request.respond({ status: 200, contentType: response.contentType || response.mime || 'application/octet-stream', body, headers: {
           'Access-Control-Allow-Origin': 'https://www.douyin.com',
           'Content-Security-Policy': "sandbox allow-scripts allow-same-origin; worker-src 'none'; child-src 'none'; frame-src 'none'; object-src 'none'",
         } })

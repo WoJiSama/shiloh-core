@@ -114,3 +114,47 @@ test('native Douyin browser keeps the signed detail request after blocking a bur
   assert.equal(requests.some(url => url.includes('127.0.0.1')), false)
   await delay(400); assert.deepEqual(f.packets, []); assert.deepEqual(await readdir(f.directory), [])
 })
+
+test('the browser sees the declared UTF-8 charset when the page has no encoding meta tag', { timeout: 25000 }, async t => {
+  const f = await fixture(t)
+  const target = { aweme_id: id, desc: '编码测试', images: [{ url_list: ['https://p3.douyinpic.com/charset.png'] }] }
+  const scriptUrl = 'https://lf-douyin-pc-web.douyinstatic.com/charset.js'
+  const script = `const 作品 = '${id}';
+    fetch('/aweme/v1/web/aweme/detail/?aweme_id=' + 作品 + '&encoding=' + document.characterSet);`
+  const read = createDouyinHttp({ allows: () => true, lookup: async () => [{ address: '93.184.216.34', family: 4 }], async request(url) {
+    const fixture = (body, type) => ({ status: 200, headers: { 'content-type': type }, body })
+    if (url.href === pageUrl) return fixture(`<!doctype html><script src="${scriptUrl}"></script>`, 'text/html; charset="UTF-8"')
+    if (url.href === scriptUrl) return fixture(script, 'application/javascript')
+    if (url.pathname === '/aweme/v1/web/aweme/detail/') {
+      assert.equal(url.searchParams.get('encoding'), 'UTF-8')
+      return fixture(JSON.stringify({ aweme_detail: target }), 'application/json')
+    }
+    throw Error('Unexpected browser endpoint')
+  } })
+  const result = await nativeAgentDouyinBrowser({ id, kind: 'note', pageUrl, directory: f.directory }, f.context, read)
+  assert.equal(result?.title, '编码测试')
+  assert.deepEqual(result.images, ['https://p3.douyinpic.com/charset.png'])
+})
+
+test('bulk allowed assets leave request capacity for the verified target detail', { timeout: 25000 }, async t => {
+  const f = await fixture(t)
+  const requests = []
+  const target = { aweme_id: id, desc: 'Target', images: [{ url_list: ['https://p3.douyinpic.com/reserved.png'] }] }
+  const html = `<!doctype html><script>
+    const assets = Array.from({ length: 140 }, (_, index) => fetch('/fixture-assets/' + index));
+    Promise.allSettled(assets).then(() => fetch('/aweme/v1/web/aweme/detail/?aweme_id=${id}'));
+  </script>`
+  const read = createDouyinHttp({ allows: () => true, lookup: async () => [{ address: '93.184.216.34', family: 4 }], async request(url) {
+    requests.push(url.pathname)
+    const json = body => ({ status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    if (url.href === pageUrl) return { status: 200, headers: { 'content-type': 'text/html' }, body: html }
+    if (url.pathname.startsWith('/fixture-assets/')) return json({})
+    if (url.pathname === '/aweme/v1/web/aweme/detail/') return json({ aweme_detail: target })
+    throw Error('Unexpected browser endpoint')
+  } })
+  const result = await nativeAgentDouyinBrowser({ id, kind: 'note', pageUrl, directory: f.directory }, f.context, read)
+  assert.deepEqual(result?.images, ['https://p3.douyinpic.com/reserved.png'])
+  assert.equal(requests.filter(url => url.startsWith('/fixture-assets/')).length, 126)
+  assert.equal(requests.length, 128)
+  assert.equal(requests.at(-1), '/aweme/v1/web/aweme/detail/')
+})
