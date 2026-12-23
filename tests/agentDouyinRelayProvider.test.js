@@ -59,6 +59,37 @@ test('opt-in public DNS recovers proxy-generated answers and keeps every media c
     assert.deepEqual(connections, ['8.8.8.8', '1.1.1.1', '1.1.1.1'])
   } finally { guard.close() }
 })
+
+test('official player requests bind the exact work and authorization endpoint before DNS, and reject redirects', async () => {
+  const lookups = [], requests = []
+  const origin = 'https://open.douyin.com'
+  const auth = `${origin}/api/douyin/v1/open/auth/embed_video/`
+  const read = createDouyinHttp({ allows: () => true, async lookup(host) {
+    lookups.push(host)
+    return [{ address: '8.8.8.8', family: 4 }]
+  }, async request(url, _address, _signal, policy) {
+    requests.push({ url: url.href, method: policy.method, body: policy.body })
+    return { status: 302, headers: { location: 'https://www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id=' + ID }, body: '' }
+  } })
+  const guard = douyinGuard(scope(), 2_000), headers = { origin }
+  try {
+    for (const [url, authorizationBody] of [
+      [auth, JSON.stringify({ item_id: OTHER })],
+      [auth, JSON.stringify({ item_id: ID, other: 'value' })],
+      [auth, undefined],
+      [origin + '/arbitrary-endpoint', JSON.stringify({ item_id: ID })],
+      [`https://www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id=${ID}&aweme_id=${OTHER}`, undefined],
+      [`https://www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id=${OTHER}`, undefined],
+      [`${origin}/player/video?vid=${OTHER}&autoplay=0`, undefined],
+    ]) await assert.rejects(read(url, 'player', guard, MiB, { player: { id: ID, headers, authorizationBody } }))
+    assert.deepEqual(lookups, [])
+    assert.deepEqual(requests, [])
+    const body = JSON.stringify({ item_id: ID })
+    await assert.rejects(read(auth, 'player', guard, MiB, { player: { id: ID, headers, authorizationBody: body } }))
+    assert.deepEqual(lookups, ['open.douyin.com'])
+    assert.deepEqual(requests, [{ url: auth, method: 'POST', body }])
+  } finally { guard.close() }
+})
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6d8AAAAASUVORK5CYII=', 'base64')
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0])
 const HEIC = Buffer.from([0, 0, 0, 24, ...Buffer.from('ftypheic'), 0, 0, 0, 0, ...Buffer.from('heicmif1')])

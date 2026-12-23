@@ -1,4 +1,4 @@
-import type { Browser, HTTPRequest } from 'puppeteer'
+import type { Browser, HTTPRequest, Page } from 'puppeteer'
 import { lstat, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { AgentMediaResourceContext } from '../../../contracts/agentMediaRelay.js'
@@ -11,7 +11,10 @@ export const DOUYIN_BROWSER_NAVIGATION_MS = 15_000
 const maxBrowserRequests = 128
 const reservedTargetRequests = 2
 
-export interface DouyinBrowserDocumentEvidence { readonly cause: DouyinDocumentIssue; readonly nativeCode?: number }
+export interface DouyinBrowserDocumentEvidence {
+  readonly cause: DouyinDocumentIssue | 'douyin_player_denied'
+  readonly nativeCode?: number
+}
 export interface AgentDouyinBrowserInput {
   readonly id: string
   readonly kind: 'video' | 'note'
@@ -23,6 +26,48 @@ export interface AgentDouyinBrowserInput {
 export type AgentDouyinBrowserRead = ReturnType<typeof createDouyinHttp>
 /** Host-only testing hook. Production always uses a fresh anonymous browser and the supplied pinned HTTP port. */
 export type AgentDouyinBrowser = (input: AgentDouyinBrowserInput, context: AgentMediaResourceContext, read: AgentDouyinBrowserRead) => Promise<AgentDouyinResolvedMedia | undefined>
+type DouyinGuard = ReturnType<typeof douyinGuard>
+
+export const douyinBrowserCsp = "sandbox allow-scripts allow-same-origin; worker-src 'none'; child-src 'none'; frame-src 'none'; object-src 'none'"
+
+export async function isolateDouyinPage(page: Page, guard: DouyinGuard, desktop: boolean): Promise<void> {
+  await guard.wait(page.setBypassServiceWorker(true))
+  if (desktop) await guard.wait(page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36'))
+  await guard.wait(page.evaluateOnNewDocument(desktop => {
+    if (desktop) {
+      Object.defineProperty(navigator, 'webdriver', { get: () => undefined })
+      Object.defineProperty(navigator, 'languages', { get: () => ['zh-CN', 'zh', 'en'] })
+    }
+    const deny = () => { throw new DOMException('媒体解析不提供此浏览器能力', 'SecurityError') }
+    for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCIceGatherer', 'RTCIceTransport', 'RTCDtlsTransport',
+      'RTCSctpTransport', 'WebTransport', 'Worker', 'SharedWorker']) {
+      Object.defineProperty(globalThis, name, { value: deny, writable: false, configurable: false })
+    }
+    if (typeof ServiceWorkerContainer !== 'undefined') Object.defineProperty(ServiceWorkerContainer.prototype, 'register', {
+      value: deny, writable: false, configurable: false,
+    })
+  }, desktop))
+  await guard.wait(page.setRequestInterception(true))
+}
+
+export async function douyinPageCookie(page: Page, url: URL, guard: DouyinGuard): Promise<string> {
+  if (!['www.douyin.com', 'open.douyin.com'].includes(url.hostname)) return ''
+  const cookies = await guard.wait(page.cookies(url.href))
+  return cookies.filter(cookie => [url.hostname, `.${url.hostname}`, '.douyin.com'].includes(cookie.domain))
+    .map(cookie => `${cookie.name}=${cookie.value}`).join('; ')
+}
+
+export async function setDouyinPageCookies(page: Page, url: URL, cookies: readonly string[], guard: DouyinGuard): Promise<void> {
+  if (!['www.douyin.com', 'open.douyin.com'].includes(url.hostname)) return
+  for (const raw of cookies) {
+    const [pair, ...attributes] = raw.split(';'), equals = pair?.indexOf('=') ?? -1
+    if (equals < 1 || !pair || !/^[A-Za-z0-9_-]+$/u.test(pair.slice(0, equals))) continue
+    const domain = attributes.find(value => /^\s*domain=/iu.test(value))?.split('=').slice(1).join('=').trim().toLowerCase()
+    if (domain && ![url.hostname, `.${url.hostname}`, 'douyin.com', '.douyin.com'].includes(domain)) continue
+    await guard.wait(page.setCookie({ name: pair.slice(0, equals), value: pair.slice(equals + 1), url: url.origin + '/',
+      path: '/', secure: true, httpOnly: attributes.some(value => /^\s*httponly\s*$/iu.test(value)) }))
+  }
+}
 
 /** Internal launcher shared by production and the real-browser isolation regression. */
 export async function openAgentDouyinBrowserSession(guard: ReturnType<typeof douyinGuard>, directory: string) {
@@ -99,21 +144,7 @@ export const nativeAgentDouyinBrowser: AgentDouyinBrowser = async (input, contex
       matched = candidate
       observeMedia()
     }
-    await guard.wait(page.setBypassServiceWorker(true))
-    await guard.wait(page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36'))
-    await guard.wait(page.evaluateOnNewDocument(() => {
-      Object.defineProperty(navigator, 'webdriver', { get: () => undefined })
-      Object.defineProperty(navigator, 'languages', { get: () => ['zh-CN', 'zh', 'en'] })
-      const deny = () => { throw new DOMException('媒体解析不提供此浏览器能力', 'SecurityError') }
-      for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCIceGatherer', 'RTCIceTransport', 'RTCDtlsTransport',
-        'RTCSctpTransport', 'WebTransport', 'Worker', 'SharedWorker']) {
-        Object.defineProperty(globalThis, name, { value: deny, writable: false, configurable: false })
-      }
-      if (typeof ServiceWorkerContainer !== 'undefined') Object.defineProperty(ServiceWorkerContainer.prototype, 'register', {
-        value: deny, writable: false, configurable: false,
-      })
-    }))
-    await guard.wait(page.setRequestInterception(true))
+    await isolateDouyinPage(page, guard, true)
     const handle = async (request: HTTPRequest) => {
       let acquired = false, detail = false
       try {
@@ -136,25 +167,14 @@ export const nativeAgentDouyinBrowser: AgentDouyinBrowser = async (input, contex
         if (active >= 4) await guard.wait(new Promise<void>(resolve => waiting.push(resolve)))
         else active++
         acquired = true; await guard.ensure()
-        const cookies = url.hostname === 'www.douyin.com' ? await guard.wait(page.cookies(url.href)) : []
-        const cookie = cookies.filter(value => value.domain === 'www.douyin.com' || value.domain === '.www.douyin.com' || value.domain === '.douyin.com')
-          .map(value => `${value.name}=${value.value}`).join('; ')
+        const cookie = url.hostname === 'www.douyin.com' ? await douyinPageCookie(page, url, guard) : ''
         const response = await read(url.href, 'browser', guard, request.isNavigationRequest() ? 2 * 1024 * 1024 : 8 * 1024 * 1024, cookie ? { cookie } : undefined)
         const chunks: Buffer[] = []
         try {
           for await (const bytes of response.chunks) { total += bytes.length; if (total > 64 * 1024 * 1024) { guard.close(); throw douyinFailure() }; chunks.push(Buffer.from(bytes)) }
         } finally { await response.close() }
         const body = Buffer.concat(chunks)
-        if (url.hostname === 'www.douyin.com' && response.url.hostname === 'www.douyin.com') {
-          for (const raw of response.setCookies) {
-            const [pair, ...attributes] = raw.split(';'), equals = pair?.indexOf('=') ?? -1
-            if (equals < 1 || !pair || !/^[A-Za-z0-9_-]+$/u.test(pair.slice(0, equals))) continue
-            const domain = attributes.find(value => /^\s*domain=/iu.test(value))?.split('=').slice(1).join('=').trim().toLowerCase()
-            if (domain && !['www.douyin.com', '.www.douyin.com', 'douyin.com', '.douyin.com'].includes(domain)) continue
-            await guard.wait(page.setCookie({ name: pair.slice(0, equals), value: pair.slice(equals + 1), url: 'https://www.douyin.com/',
-              path: '/', secure: true, httpOnly: attributes.some(value => /^\s*httponly\s*$/iu.test(value)) }))
-          }
-        }
+        if (url.hostname === 'www.douyin.com' && response.url.hostname === 'www.douyin.com') await setDouyinPageCookies(page, url, response.setCookies, guard)
         if (detail) {
           try {
             const candidate = douyinMetadata(JSON.parse(body.toString('utf8')), input.id, input.kind)
@@ -170,7 +190,7 @@ export const nativeAgentDouyinBrowser: AgentDouyinBrowser = async (input, contex
         await guard.ensure()
         await request.respond({ status: 200, contentType: response.contentType || response.mime || 'application/octet-stream', body, headers: {
           'Access-Control-Allow-Origin': 'https://www.douyin.com',
-          'Content-Security-Policy': "sandbox allow-scripts allow-same-origin; worker-src 'none'; child-src 'none'; frame-src 'none'; object-src 'none'",
+          'Content-Security-Policy': douyinBrowserCsp,
         } })
       } catch (error) {
         if (error instanceof DouyinHttpError) {

@@ -12,6 +12,9 @@ const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.reso
 const modules = path.join(release, 'dist/backend/modules/media/infrastructure')
 const { douyinGuard, createDouyinHttp } = await import(pathToFileURL(path.join(modules, 'agentDouyinRelayHttp.js')).href)
 const { nativeAgentDouyinBrowser, openAgentDouyinBrowserSession } = await import(pathToFileURL(path.join(modules, 'agentDouyinRelayBrowser.js')).href)
+const { readDouyinPublicPlayer } = await import(pathToFileURL(path.join(modules, 'agentDouyinPublicPlayer.js')).href)
+const { createAgentDouyinRelayProvider } = await import(pathToFileURL(path.join(modules, 'agentDouyinRelayProvider.js')).href)
+const { createAgentMediaArtifactStore } = await import(pathToFileURL(path.join(modules, 'agentMediaArtifactStore.js')).href)
 const id = '7661206883327471737', pageUrl = `https://www.douyin.com/note/${id}`
 
 async function selectChrome() {
@@ -157,4 +160,96 @@ test('bulk allowed assets leave request capacity for the verified target detail'
   assert.equal(requests.filter(url => url.startsWith('/fixture-assets/')).length, 126)
   assert.equal(requests.length, 128)
   assert.equal(requests.at(-1), '/aweme/v1/web/aweme/detail/')
+})
+
+const playerPage = `https://open.douyin.com/player/video?vid=${id}&autoplay=0`
+const videoPage = `https://www.douyin.com/video/${id}`
+const authorizationPath = '/api/douyin/v1/open/auth/embed_video/'
+const detailPage = `https://www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id=${id}`
+const fixtureVideo = 'https://v11-weba.douyinvod.com/fixture.mp4'
+const approvedVideo = {
+  aweme_id: id, desc: '原作品', author: { nickname: '抖音作者' },
+  video: { duration: 30070, play_addr: { url_list: [fixtureVideo] } },
+}
+const html = body => ({ status: 200, headers: { 'content-type': 'text/html; charset=utf-8' }, body })
+const json = value => ({ status: 200, headers: { 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify(value) })
+const publicAddress = async () => [{ address: '93.184.216.34', family: 4 }]
+function embedHtml({ preload = false } = {}) {
+  return html(`<!doctype html><script>
+    const authorize = () => fetch('${authorizationPath}', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ item_id: '${id}' })
+    });
+    ${preload ? `Promise.allSettled([fetch('${detailPage}'), authorize()]);` : `authorize().then(r => r.json()).then(() => fetch('${detailPage}'));`}
+  </script>`)
+}
+
+test('official embed authorization restores the native video plan when the desktop work data is empty', { timeout: 25000 }, async t => {
+  const f = await fixture(t)
+  const artifacts = await createAgentMediaArtifactStore({ directory: f.directory })
+  const requests = [], events = []
+  const mp4 = Buffer.alloc(64)
+  mp4.writeUInt32BE(24)
+  mp4.write('ftypisom', 4)
+  const provider = createAgentDouyinRelayProvider({ directory: f.directory, artifacts, lookup: publicAddress,
+    diagnostics: { emit: event => events.push(event) },
+    native: async () => { throw Error('synthetic video has no thumbnail') },
+    async request(url, address, _signal, policy) {
+      requests.push(url.href)
+      assert.equal(address.address, '93.184.216.34')
+      if (url.href === videoPage) return html('<!doctype html><title>作品页暂未提供详情</title>')
+      if (url.href === playerPage) return embedHtml()
+      if (url.origin === 'https://open.douyin.com' && url.pathname === authorizationPath) {
+        assert.equal(policy.method, 'POST')
+        assert.deepEqual(JSON.parse(policy.body), { item_id: id })
+        assert.equal(policy.headers.Origin, 'https://open.douyin.com')
+        assert.equal(policy.headers['Content-Type'], 'application/json')
+        return json({ auth_result: true })
+      }
+      if (url.href === detailPage) {
+        assert.equal(policy.method, undefined)
+        assert.equal(policy.headers.Origin, 'https://open.douyin.com')
+        assert.match(policy.headers['User-Agent'] ?? policy.headers['user-agent'], /Chrome/u)
+        return json({ status_code: 0, aweme_detail: approvedVideo })
+      }
+      if (url.href === fixtureVideo) return { status: 200, headers: { 'content-type': 'video/mp4' }, body: mp4 }
+      throw Error('Unexpected fixture request')
+    },
+  })
+  let prepared
+  try {
+    prepared = await provider.prepare({ provider: 'douyin', reference: { kind: 'video', id } }, f.context)
+    assert.equal(prepared.status, 'ready')
+    assert.equal(prepared.pageUrl, videoPage)
+    assert.match(prepared.infoText, /原作品/u)
+    const part = prepared.plan.items.flatMap(item => item.parts).find(part => part.kind === 'video')
+    assert.ok(part)
+    const reader = await artifacts.open(part.artifact, f.context)
+    const chunks = []
+    try { for await (const chunk of reader.chunks) chunks.push(chunk) }
+    finally { await reader.close() }
+    assert.deepEqual(Buffer.concat(chunks), mp4)
+    assert.deepEqual(requests, [videoPage, playerPage, 'https://open.douyin.com' + authorizationPath, detailPage, fixtureVideo])
+    assert.ok(events.some(event => event.code === 'douyin_player_media_available'))
+  } finally {
+    await prepared?.release()
+    await artifacts.close()
+  }
+})
+
+test('a matching detail response cannot override the official player denial', { timeout: 15000 }, async t => {
+  const f = await fixture(t)
+  const detailSent = Promise.withResolvers()
+  const read = createDouyinHttp({ allows: () => true, lookup: publicAddress, async request(url, _address, _signal, policy) {
+    if (url.href === playerPage) return embedHtml({ preload: true })
+    if (url.href === detailPage) { detailSent.resolve(); return json({ status_code: 0, aweme_detail: approvedVideo }) }
+    if (url.origin === 'https://open.douyin.com' && url.pathname === authorizationPath) {
+      assert.equal(policy.method, 'POST')
+      await detailSent.promise
+      return json({ auth_result: false })
+    }
+    throw Error('Unexpected fixture request')
+  } })
+  const result = await readDouyinPublicPlayer({ id, kind: 'video', pageUrl: videoPage, directory: f.directory }, f.context, read)
+  assert.equal(result, 'denied')
 })

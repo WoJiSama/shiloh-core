@@ -14,6 +14,7 @@ import { createDouyinHttp, DouyinHttpError, douyinBody, douyinFailure, douyinGua
 import type { AgentDouyinLookup, AgentDouyinRequest, DouyinRequestKind } from './agentDouyinRelayHttp.js'
 import { DOUYIN_BROWSER_NAVIGATION_MS, nativeAgentDouyinBrowser } from './agentDouyinRelayBrowser.js'
 import type { AgentDouyinBrowser, DouyinBrowserDocumentEvidence } from './agentDouyinRelayBrowser.js'
+import { DOUYIN_PUBLIC_PLAYER_MS, readDouyinPublicPlayer } from './agentDouyinPublicPlayer.js'
 import { douyinCanonicalPage, douyinPageIdentity, hasDouyinMedia, inspectDouyinDocument } from './agentDouyinRelayMetadata.js'
 import type { AgentDouyinResolvedMedia, DouyinDocumentIssue } from './agentDouyinRelayMetadata.js'
 import { douyinConvertImage, douyinFileChunks, douyinSlideshow, douyinThumbnail } from './agentDouyinRelayNative.js'
@@ -147,7 +148,8 @@ export function createAgentDouyinRelayProvider(options: AgentDouyinRelayProvider
       } finally { metadataGuard.close() }
       let browserStep = 'douyin_browser_queue', browserStatus: number | undefined, queueMs = 0, browserTimedOut = false
       let browserDocument: DouyinBrowserDocumentEvidence | undefined
-      const browserLimit = stageTime(25_000)
+      const usePublicPlayer = kind === 'video' && !options.browser
+      const browserLimit = stageTime(25_000 + (usePublicPlayer ? DOUYIN_PUBLIC_PLAYER_MS : 0))
       if (!hasDouyinMedia(metadata)) {
         const code = metadataGuard.deadlineElapsed ? 'douyin_page_timeout' : pageError ? 'douyin_page_failed' :
           pageStatus !== 200 ? 'douyin_page_challenge' : pageIssue ?? 'douyin_page_target_missing'
@@ -162,10 +164,26 @@ export function createAgentDouyinRelayProvider(options: AgentDouyinRelayProvider
             await browserGuard.ensure()
             queueMs = performance.now() - queuedAt
             browserStep = options.browser ? 'douyin_browser_extract' : 'douyin_browser_launch'
-            return (options.browser ?? nativeAgentDouyinBrowser)({
+            const browserInput = {
               id, kind, pageUrl: douyinCanonicalPage(id, kind), directory,
-              observeStep(step, status, evidence) { if (!browserGuard.signal.aborted) { browserStep = step; browserStatus = status; browserDocument = evidence } },
-            }, browserGuard.context, read)
+              observeStep(step: string, status?: number, evidence?: DouyinBrowserDocumentEvidence) {
+                if (!browserGuard.signal.aborted) { browserStep = step; browserStatus = status; browserDocument = evidence }
+              },
+            }
+            if (usePublicPlayer) {
+              browserStep = 'douyin_player_authorization'
+              const played = await readDouyinPublicPlayer(browserInput, browserGuard.context, read)
+              await browserGuard.ensure()
+              if (played === 'denied') {
+                browserInput.observeStep('douyin_player_authorization', 200, { cause: 'douyin_player_denied' })
+                return undefined
+              }
+              if (played) {
+                diagnose({ stage: 'runtime', operation: 'douyin_player_detail', outcome: 'succeeded', code: 'douyin_player_media_available' })
+                return played
+              }
+            }
+            return (options.browser ?? nativeAgentDouyinBrowser)(browserInput, browserGuard.context, read)
           })
           browserTail = task.catch(() => {})
           const resolved = await browserGuard.wait(task)
@@ -234,6 +252,8 @@ export function createAgentDouyinRelayProvider(options: AgentDouyinRelayProvider
         lines.push('抖音网页未提供原作品媒体')
       } else if (degradation === 'metadata_unavailable' && browserDocument?.cause === 'douyin_page_verification_required') {
         lines.push('抖音网页要求访问验证')
+      } else if (degradation === 'metadata_unavailable' && browserDocument?.cause === 'douyin_player_denied') {
+        lines.push('抖音未开放此作品的嵌入播放')
       }
       const notice = lines.slice(firstMediaLine).filter(line => !line.startsWith('图集:') && !line.startsWith('封面')).join(' · ')
       lines.push(pageUrl)

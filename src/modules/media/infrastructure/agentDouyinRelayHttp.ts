@@ -15,8 +15,13 @@ export class DouyinHttpError extends Error {
     annotateAgentError(this, agentErrorDetails(error) ?? {})
   }
 }
-export type DouyinRequestKind = 'page' | 'browser' | 'video' | 'image' | 'music'
-export interface AgentDouyinRequestPolicy { readonly maxBytes: number; readonly headers: Readonly<Record<string, string>> }
+export type DouyinRequestKind = 'page' | 'browser' | 'player' | 'video' | 'image' | 'music'
+export interface AgentDouyinRequestPolicy {
+  readonly maxBytes: number
+  readonly headers: Readonly<Record<string, string>>
+  readonly method?: 'GET' | 'POST'
+  readonly body?: string
+}
 export interface AgentDouyinResponse {
   readonly status: number
   readonly headers: Readonly<Record<string, string | undefined>>
@@ -72,11 +77,75 @@ export function douyinGuard(context: AgentMediaResourceContext, timeoutMs: numbe
 
 const pageHosts = new Set(['douyin.com', 'www.douyin.com', 'iesdouyin.com', 'www.iesdouyin.com', 'v.douyin.com'])
 const playbackHosts = new Set(['aweme.snssdk.com', 'www.iesdouyin.com', 'www.douyin.com'])
+export const douyinPlayerOrigin = 'https://open.douyin.com'
+const douyinOrigin = 'https://www.douyin.com'
+const playerHosts = new Set(['open.douyin.com', 'lf-developer-cdn.open-douyin.com', 'lf-c-flwb.bytetos.com'])
 const suffix = (host: string, domains: readonly string[]) => domains.some(domain => host === domain || host.endsWith(`.${domain}`))
 const imageDomains = ['douyinpic.com', 'byteimg.com', 'ibytedtos.com', 'douyinstatic.com', 'pstatp.com']
 const browserDomains = [...imageDomains, 'douyinvod.com', 'douyincdn.com', 'bytegoofy.com', 'bytescm.com', 'bytednsdoc.com', 'bytedance.com']
 const browserHost = (host: string) => pageHosts.has(host) || suffix(host, browserDomains)
 const dnsHostname = (host: string) => host.split('.').every(part => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(part))
+const workId = /^[1-9]\d{5,19}$/u
+
+export function douyinPlayerPageUrl(id: string): string {
+  if (!workId.test(id)) throw douyinFailure()
+  return `${douyinPlayerOrigin}/player/video?vid=${id}&autoplay=0`
+}
+
+type PlayerRoute = 'document' | 'asset' | 'authorization' | 'detail'
+export function douyinPlayerRoute(url: URL, id?: string): PlayerRoute | undefined {
+  if (url.origin === douyinPlayerOrigin) {
+    if (url.pathname === '/player/video' && (id === undefined || url.href === douyinPlayerPageUrl(id))) return 'document'
+    if (url.pathname === '/api/douyin/v1/open/auth/embed_video/' && !url.searchParams.has('item_id')) return 'authorization'
+  }
+  if (url.origin === douyinOrigin && url.pathname === '/aweme/v1/web/aweme/detail/') {
+    const ids = url.searchParams.getAll('aweme_id')
+    if (ids.length === 1 && (id === undefined || ids[0] === id)) return 'detail'
+  }
+  if (url.origin === 'https://lf-developer-cdn.open-douyin.com' && url.pathname.startsWith('/obj/open-platform-scm/open_douyin_sdk_demo/') ||
+      url.origin === 'https://lf-c-flwb.bytetos.com' && url.pathname.startsWith('/obj/rc-client-security/c-webmssdk/')) return 'asset'
+  return undefined
+}
+
+interface DouyinBrowserSession {
+  readonly cookie?: string
+  readonly player?: { readonly id: string; readonly headers: Readonly<Record<string, string>>; readonly authorizationBody?: string }
+}
+
+const browserHeaderNames = ['accept', 'accept-language', 'user-agent', 'sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest',
+  'sec-fetch-user', 'sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform'] as const
+const defaultHeaders = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+  Referer: douyinOrigin + '/', Accept: '*/*' }
+
+export function douyinPlayerAuthorizationBody(input: string | undefined, id: string): string {
+  if (typeof input !== 'string' || input.length > 256 || !workId.test(id)) throw douyinFailure()
+  let parsed: unknown
+  try { parsed = JSON.parse(input) } catch { throw douyinFailure() }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed) || Object.keys(parsed).length !== 1 ||
+      (parsed as { item_id?: unknown }).item_id !== id) throw douyinFailure()
+  return JSON.stringify({ item_id: id })
+}
+
+function publicPlayerRequest(url: URL, player: DouyinBrowserSession['player'], allows: (value: string) => boolean) {
+  if (!player || !workId.test(player.id)) throw douyinFailure()
+  const route = douyinPlayerRoute(url, player.id)
+  if (!route) throw douyinFailure()
+  const headers: Record<string, string> = { Accept: '*/*' }
+  for (const key of browserHeaderNames) {
+    const value = player.headers[key]
+    if (typeof value === 'string' && /^[\x20-\x7e]{1,1024}$/u.test(value) && allows(value)) headers[key] = value
+  }
+  if (player.headers.referer === douyinPlayerOrigin + '/' || player.headers.referer === douyinPlayerPageUrl(player.id)) headers.Referer = player.headers.referer
+  if (player.headers.origin === douyinPlayerOrigin) headers.Origin = douyinPlayerOrigin
+  if (route !== 'authorization') {
+    if (player.authorizationBody !== undefined) throw douyinFailure()
+    return { headers }
+  }
+  const body = douyinPlayerAuthorizationBody(player.authorizationBody, player.id)
+  if (!allows(body)) throw douyinFailure()
+  return { method: 'POST' as const, body,
+    headers: { ...headers, Origin: douyinPlayerOrigin, 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)) } }
+}
 /** Never upgrades or resolves an unvalidated endpoint. Every redirected hop is checked again. */
 export function douyinOfficialUrl(input: string, kind: DouyinRequestKind): URL {
   if (typeof input !== 'string' || !input || input.length > 8192 || /[\s\\\u0000-\u001f\u007f]/u.test(input) || /%(?:0[0-9a-f]|1[0-9a-f]|7f)/iu.test(input)) throw douyinFailure()
@@ -86,6 +155,7 @@ export function douyinOfficialUrl(input: string, kind: DouyinRequestKind): URL {
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash || isIP(host) || !dnsHostname(host)) throw douyinFailure()
   const page = pageHosts.has(host)
   const allowed = kind === 'page' ? page && (host === 'v.douyin.com' ? /^\/[A-Za-z0-9_-]{1,128}\/?$/u.test(url.pathname) : /^\/(?:share\/)?(?:video|note)\/[1-9]\d{5,19}\/?$/u.test(url.pathname))
+    : kind === 'player' ? douyinPlayerRoute(url) !== undefined
     : kind === 'browser' ? browserHost(host)
       : kind === 'image' ? suffix(host, imageDomains)
         : kind === 'music' ? suffix(host, ['douyinstatic.com', 'douyincdn.com', 'byteimg.com', 'ibytedtos.com'])
@@ -99,7 +169,7 @@ const systemLookup: AgentDouyinLookup = host => dnsLookup(host, { all: true, ver
 /** Recover only from the synthetic addresses returned by a DNS proxy. */
 export function createDouyinAliDnsLookup(lookup: AgentDouyinLookup = systemLookup): AgentDouyinLookup {
   return async (host, signal) => {
-    if (!dnsHostname(host) || !(browserHost(host) || playbackHosts.has(host))) throw douyinFailure()
+    if (!dnsHostname(host) || !(browserHost(host) || playbackHosts.has(host) || playerHosts.has(host))) throw douyinFailure()
     const addresses = await lookup(host, signal)
     if (!Array.isArray(addresses) || !addresses.length || addresses.length > 32 || !addresses.every(answer =>
       answer && answer.family === 4 && isIP(answer.address) === 4 && /^198\.(?:18|19)\./u.test(answer.address))) return addresses
@@ -118,7 +188,7 @@ function declaredBrowserContentType(header: string | undefined): string | undefi
 }
 
 export const nativeAgentDouyinRequest: AgentDouyinRequest = (url, address, signal, policy) => new Promise((resolve, reject) => {
-  const request = https.request(url, { method: 'GET', agent: false, rejectUnauthorized: true, signal, family: address.family, maxHeaderSize: 16_384,
+  const request = https.request(url, { method: policy.method ?? 'GET', agent: false, rejectUnauthorized: true, signal, family: address.family, maxHeaderSize: 16_384,
     headers: { ...policy.headers, 'Accept-Encoding': 'identity' },
     lookup: (_host, _options, callback) => callback(null, address.address, address.family) }, response => {
     response.on('error', () => {})
@@ -127,14 +197,17 @@ export const nativeAgentDouyinRequest: AgentDouyinRequest = (url, address, signa
       ...(response.headers['set-cookie'] ? { setCookies: response.headers['set-cookie'] } : {}),
       close() { response.destroy(); request.destroy() } })
   })
-  request.once('error', error => reject(annotateAgentError(douyinFailure(), agentErrorDetails(error) ?? {}))); request.end()
+  request.once('error', error => reject(annotateAgentError(douyinFailure(), agentErrorDetails(error) ?? {}))); request.end(policy.body)
 })
 
 export function createDouyinHttp(options: { lookup?: AgentDouyinLookup; request?: AgentDouyinRequest; allows(value: string): boolean; registerAnonymousSecrets?(values: readonly string[]): void }) {
-  return async (input: string, kind: DouyinRequestKind, guard: ReturnType<typeof douyinGuard>, maxBytes: number, session?: { readonly cookie: string }) => {
+  return async (input: string, kind: DouyinRequestKind, guard: ReturnType<typeof douyinGuard>, maxBytes: number, session?: DouyinBrowserSession) => {
     let url = douyinOfficialUrl(input, kind)
     for (let hop = 0; hop <= 4; hop++) {
       if (!options.allows(url.href)) throw douyinFailure()
+      const policy = kind === 'player' ? publicPlayerRequest(url, session?.player, options.allows) : { headers: defaultHeaders }
+      const cookieAllowed = (kind === 'browser' || kind === 'player') && url.origin === douyinOrigin ||
+        kind === 'player' && url.origin === douyinPlayerOrigin
       await guard.ensure()
       const addresses = await guard.wait(Promise.resolve().then(() => (options.lookup ?? systemLookup)(url.hostname, guard.signal)))
         .catch(error => { throw new DouyinHttpError('douyin_http_dns', undefined, error) })
@@ -142,11 +215,11 @@ export function createDouyinHttp(options: { lookup?: AgentDouyinLookup; request?
         throw new DouyinHttpError('douyin_http_address_policy')
       }
       await guard.ensure()
-      const cookie = kind === 'browser' && url.hostname === 'www.douyin.com' && session?.cookie ? session.cookie : ''
+      const cookie = cookieAllowed ? session?.cookie ?? '' : ''
       if (cookie && (cookie.length > 8192 || /[\r\n\u0000-\u001f\u007f]/u.test(cookie) || !options.allows(cookie))) throw douyinFailure()
       if (cookie) options.registerAnonymousSecrets?.(cookie.split(';').map(value => value.trim().split('=').slice(1).join('=')).filter(value => value.length >= 8))
       const response = await guard.wait((options.request ?? nativeAgentDouyinRequest)(url, addresses[0]!, guard.signal, {
-        maxBytes, headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36', Referer: 'https://www.douyin.com/', Accept: '*/*', ...(cookie ? { Cookie: cookie } : {}) },
+        ...policy, maxBytes, headers: { ...policy.headers, ...(cookie ? { Cookie: cookie } : {}) },
       }), late => late.close?.()).catch(error => { throw new DouyinHttpError('response_headers', undefined, error) })
       let closed = false
       const close = async () => { if (closed) return; closed = true; try { await response.close?.() } catch {} }
@@ -155,7 +228,7 @@ export function createDouyinHttp(options: { lookup?: AgentDouyinLookup; request?
         if (!Number.isInteger(response.status) || response.status < 100 || response.status > 599) throw douyinFailure()
         if (response.status >= 300 && response.status < 400) {
           const location = response.headers.location
-          if (hop === 4 || typeof location !== 'string' || !options.allows(location) || /[\\\s]/u.test(location) ||
+          if (kind === 'player' || hop === 4 || typeof location !== 'string' || !options.allows(location) || /[\\\s]/u.test(location) ||
             /(?:^|\/)\.{1,2}(?:\/|[?#]|$)/u.test(location) || /%(?:2e|2f|5c)/iu.test(location.split('?')[0]!)) throw douyinFailure()
           const authority = /^(?:https?:)?\/\/([^/?#]+)/iu.exec(location)?.[1]
           if (authority && /[:@]/u.test(authority)) throw douyinFailure()
@@ -176,11 +249,11 @@ export function createDouyinHttp(options: { lookup?: AgentDouyinLookup; request?
           ? (async function* () { yield typeof body === 'string' ? Buffer.from(body) : body })() : body
         if (!iterable || typeof iterable[Symbol.asyncIterator] !== 'function') throw douyinFailure()
         let consumed = false
-        const setCookies: readonly string[] = kind === 'browser' && url.hostname === 'www.douyin.com' && Array.isArray(response.setCookies) ? response.setCookies : []
+        const setCookies: readonly string[] = cookieAllowed && Array.isArray(response.setCookies) ? response.setCookies : []
         if (setCookies.length > 32 || setCookies.some(value => typeof value !== 'string' || value.length > 4096 || /[\r\n\u0000-\u001f\u007f]/u.test(value) || !options.allows(value))) throw douyinFailure()
         options.registerAnonymousSecrets?.(setCookies.map(value => value.split(';', 1)[0]!.split('=').slice(1).join('=')).filter(value => value.length >= 8))
         const header = response.headers['content-type']
-        const contentType = kind === 'browser' ? declaredBrowserContentType(header) : undefined
+        const contentType = kind === 'browser' || kind === 'player' ? declaredBrowserContentType(header) : undefined
         return { url, status: response.status, mime: (header ?? '').split(';', 1)[0]!.trim().toLowerCase(), close, setCookies,
           ...(contentType ? { contentType } : {}),
           chunks: (async function* () {
