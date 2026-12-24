@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import JarvisChatPage from '../pages/JarvisChatPage.vue'
 import { authState } from './api'
 import type { JarvisChatMessageDto, JarvisSessionSummary } from './jarvisApi'
+import { appendLiveMessages, createSessionView, type TimelineMessage } from './jarvisChatState'
+import * as markdown from './jarvisMarkdown'
 
 function liveStream() {
   let stream: ReadableStreamDefaultController<Uint8Array>
@@ -65,6 +67,151 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup()
   authState.value = null
   vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+describe('Web chat streaming performance', () => {
+  it('retains the latest 100 live timeline entries in order', () => {
+    const view = createSessionView()
+    const entries = Array.from({ length: 104 }, (_, index): TimelineMessage => ({
+      id: String(index),
+      role: index % 2 ? 'assistant' : 'user',
+      name: '',
+      createdAt: index,
+      blocks: []
+    }))
+    for (let index = 0; index < entries.length; index += 2) {
+      appendLiveMessages(view, entries[index]!, entries[index + 1]!)
+    }
+    expect(view.live).toEqual(entries.slice(-100))
+  })
+
+  it('renders burst deltas once per frame and drains before approval, error, completion and EOF', async () => {
+    const chat = liveStream()
+    const parse = vi.spyOn(markdown, 'parseMarkdownBlocks')
+    let frameId = 0
+    const requestFrame = vi.fn((_callback: FrameRequestCallback) => ++frameId)
+    const cancelFrame = vi.fn()
+    vi.stubGlobal('requestAnimationFrame', requestFrame)
+    vi.stubGlobal('cancelAnimationFrame', cancelFrame)
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (request) => {
+      const { pathname } = url(request)
+      return pathname === '/api/jarvis/chat/stream' ? chat.response : noRecords(pathname)
+    }))
+    const wrapper = openPage()
+    await flushPromises()
+    await wrapper.get('textarea').setValue('检查状态')
+    await wrapper.get('form.composer').trigger('submit')
+    await flushPromises()
+    requestFrame.mockClear()
+    parse.mockClear()
+
+    chat.write('text_delta', { delta: '**已' })
+    await flushPromises()
+    chat.write('reasoning_delta', { delta: '正在' })
+    chat.write('text_delta', { delta: '检查**' })
+    chat.write('reasoning_delta', { delta: '核对' })
+    await flushPromises()
+    expect(requestFrame).toHaveBeenCalledTimes(1)
+    expect(parse).not.toHaveBeenCalled()
+    expect(wrapper.find('.reasoning').exists()).toBe(false)
+    requestFrame.mock.calls[0]![0](0)
+    await flushPromises()
+    expect(parse.mock.calls).toEqual([['**已检查**']])
+    expect(wrapper.get('.message-content strong').text()).toBe('已检查')
+    expect(wrapper.get('.reasoning p').text()).toBe('正在核对')
+
+    chat.write('text_delta', { delta: '，等待批准' })
+    await flushPromises()
+    const approvalFrameId = frameId
+    chat.write('approval_required', { commitmentId: 'approval', callId: 'tool', toolName: '确认操作' })
+    await flushPromises()
+    expect(cancelFrame).toHaveBeenCalledWith(approvalFrameId)
+    expect(wrapper.text()).toContain('，等待批准')
+    expect(wrapper.text()).toContain('确认操作')
+
+    chat.write('reasoning_delta', { delta: '，已停止' })
+    await flushPromises()
+    const errorFrameId = frameId
+    chat.write('error', { code: 'stream_error', message: '执行遇到错误' })
+    await flushPromises()
+    expect(cancelFrame).toHaveBeenCalledWith(errorFrameId)
+    expect(wrapper.get('.reasoning p').text()).toBe('正在核对，已停止')
+    expect(wrapper.text()).toContain('执行遇到错误')
+
+    chat.write('text_delta', { delta: '。' })
+    await flushPromises()
+    const completeFrameId = frameId
+    parse.mockClear()
+    chat.write('turn_complete', {
+      result: { status: 'failed', replyText: '**已检查**，等待批准。', pendingApprovals: [] }
+    })
+    await flushPromises()
+    expect(cancelFrame).toHaveBeenCalledWith(completeFrameId)
+    expect(parse.mock.calls).toEqual([['**已检查**，等待批准。']])
+
+    chat.write('reasoning_delta', { delta: '。' })
+    await flushPromises()
+    const closeFrameId = frameId
+    chat.close()
+    await flushPromises()
+    expect(cancelFrame).toHaveBeenCalledWith(closeFrameId)
+    expect(wrapper.get('.reasoning p').text()).toBe('正在核对，已停止。')
+  })
+
+  it('backs off HTTP reconciliation while SSE is healthy and aborts hidden polling', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+    const visibility = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const historyPath = '/api/jarvis/sessions/default/messages'
+    const eventsPath = '/api/jarvis/events'
+    const approvalsPath = '/api/jarvis/approvals'
+    const timeline = liveStream()
+    const events = liveStream()
+    let holdHistory = false
+    let historySignal: AbortSignal | undefined
+    let eventSignal: AbortSignal | undefined
+    const fetcher = vi.fn<typeof fetch>(async (request, options) => {
+      const { pathname } = url(request)
+      if (pathname === historyPath + '/stream') return timeline.response
+      if (pathname === eventsPath + '/stream') {
+        eventSignal = options?.signal ?? undefined
+        return events.response
+      }
+      if (pathname === historyPath && holdHistory) {
+        const signal = options?.signal
+        historySignal = signal ?? undefined
+        await new Promise((_, reject) =>
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+        )
+      }
+      return noRecords(pathname)
+    })
+    const countRequests = (path: string) =>
+      fetcher.mock.calls.filter(([request]) => url(request).pathname === path).length
+    vi.stubGlobal('fetch', fetcher)
+    openPage()
+    await flushPromises()
+    timeline.write('messages_changed', { lastSeq: 0, revision: 0 })
+    events.write('snapshot', { events: [] })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(countRequests(historyPath)).toBe(1)
+    expect(countRequests(eventsPath)).toBe(1)
+    expect(countRequests(approvalsPath)).toBe(1)
+
+    holdHistory = true
+    timeline.close()
+    await flushPromises()
+    expect(countRequests(historyPath)).toBe(2)
+    expect(historySignal?.aborted).toBe(false)
+    visibility.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(historySignal?.aborted).toBe(true)
+    expect(eventSignal?.aborted).toBe(true)
+    const requestCount = fetcher.mock.calls.length
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(fetcher.mock.calls).toHaveLength(requestCount)
+  })
 })
 
 describe('Web chat continuity', () => {

@@ -239,10 +239,43 @@ async function verifyRunningHub() {
   }
   const [devices, ota] = await Promise.all(responses.map(response => response.json()))
   if (devices.available !== true || !Array.isArray(devices.devices)) return 'The live device gateway is unavailable.'
-  if (ota.available !== true || ota.release?.releaseId !== releaseId) return 'The deployed node OTA release is unavailable.'
+  if (ota.available !== true || releaseId && ota.release?.releaseId !== releaseId) return 'The deployed node OTA release is unavailable.'
 }
 
-const remoteDeploy = String.raw`
+export function renderSqliteHotBackupScript() {
+  return String.raw`import { chmod, mkdir, readdir, rm, stat } from 'node:fs/promises'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+const [dataDir, timestamp] = process.argv.slice(2)
+if (!dataDir || !timestamp || !/^[0-9TZ]+$/u.test(timestamp)) throw new Error('Invalid backup arguments')
+const backupRoot = path.join(dataDir, 'backups')
+const backupDir = path.join(backupRoot, timestamp)
+await mkdir(backupDir, { recursive: true, mode: 0o700 })
+await chmod(backupRoot, 0o700)
+for (const name of ['jarvis-unified.sqlite', 'agent-config.sqlite']) {
+  const source = path.join(dataDir, name)
+  try { if (!(await stat(source)).isFile()) continue } catch (error) { if (error?.code === 'ENOENT') continue; throw error }
+  const destination = path.join(backupDir, name)
+  const database = new DatabaseSync(source)
+  try {
+    database.exec("VACUUM INTO '" + destination.replaceAll("'", "''") + "'")
+  } finally { database.close() }
+  await chmod(destination, 0o600)
+}
+const entries = (await readdir(backupRoot, { withFileTypes: true }))
+  .filter(entry => entry.isDirectory())
+  .map(entry => entry.name)
+  .sort((a, b) => b.localeCompare(a))
+for (const name of entries.slice(10)) await rm(path.join(backupRoot, name), { recursive: true, force: true })
+`
+}
+
+export function renderRemoteBackupCommand(dataDir = '$root/data') {
+  return `node --input-type=module - "${dataDir}" "$(date -u +%Y%m%dT%H%M%SZ)" <<'NODE'\n${renderSqliteHotBackupScript()}NODE`
+}
+
+export const remoteDeploy = String.raw`
 set -euo pipefail
 umask 022
 root=$1
@@ -251,6 +284,7 @@ commit=$3
 service=$4
 release_id=$5
 shift 5
+routes=("$@")
 current="$root/current"
 hub="$root/releases/$commit"
 coding="$root/coding-sources/$commit"
@@ -258,6 +292,7 @@ node="$root/node-release"
 dropin_dir="/etc/systemd/system/$service.d"
 dropin="$dropin_dir/90-shiloh-coding-sources.conf"
 current_link="$root/.$(basename "$stage")-current"
+data_dir="$root/data"
 hub_stage='' coding_stage='' node_stage='' dropin_stage='' old_current=''
 hub_published=0 coding_published=0 node_published=0 current_changed=0 dropin_changed=0 restart_attempted=0 was_active=0
 
@@ -293,6 +328,53 @@ set_current() {
   ln -sfn -- "$1" "$current_link" && mv -Tf -- "$current_link" "$current"
 }
 
+backup_databases() {
+  local timestamp
+  timestamp=$(date -u +%Y%m%dT%H%M%SZ)
+  mkdir -p -- "$data_dir/backups"
+  chmod 700 -- "$data_dir/backups"
+  node --input-type=module - "$data_dir" "$timestamp" <<'NODE'
+${renderSqliteHotBackupScript()}NODE
+}
+
+prune_release_roots() {
+  local directory=$1 active=$2 previous=$3
+  [[ -d "$directory" ]] || return 0
+  mapfile -t entries < <(find "$directory" -mindepth 1 -maxdepth 1 -type d ! -name '.deploy.*' -printf '%T@ %p\n' | sort -nr)
+  local kept=0 item candidate
+  for item in "${'${entries[@]}'}"; do
+    candidate=${'${item#* }'}
+    if [[ "$candidate" == "$active" || "$candidate" == "$previous" ]]; then continue; fi
+    if (( kept < 5 )); then kept=$((kept + 1)); continue; fi
+    rm -rf -- "$candidate"
+  done
+}
+
+health_check() {
+  local release=$1 expected_release_id=$2
+  local deadline=$((SECONDS + 60))
+  health='The service did not become active.'
+  while (( SECONDS < deadline )); do
+    if systemctl is-active --quiet "$service"; then
+      pid=$(systemctl show "$service" -p MainPID --value)
+      invocation=$(systemctl show "$service" -p InvocationID --value)
+      if [[ "$pid" =~ ^[1-9][0-9]*$ && "$invocation" =~ ^[a-f0-9]{32}$ ]]; then
+        if health=$(env -u NODE_OPTIONS -u NODE_USE_ENV_PROXY node --input-type=module - "$pid" "$release" "$root/coding-sources" "$expected_release_id" "${'${routes[@]}'}" <<'NODE'
+(${verifyRunningHub.toString()})().then(issue => {
+  if (issue) { console.log(issue); process.exitCode = 1 }
+}).catch(() => {
+  console.log('The authenticated loopback health probe failed.')
+  process.exitCode = 1
+})
+NODE
+        ); then return 0; fi
+      fi
+    fi
+    sleep 1
+  done
+  return 1
+}
+
 finish() {
   status=$?
   trap - EXIT
@@ -317,6 +399,18 @@ finish() {
     if (( restart_attempted )); then
       if (( was_active )); then systemctl restart "$service" || rollback_failed=1
       else systemctl stop "$service" || rollback_failed=1
+      fi
+      if (( rollback_failed == 0 && was_active )); then
+        if health_check "${'${old_current:-$hub}'}" ''; then
+          echo 'Deployment rollback recovery succeeded.' >&2
+        else
+          echo 'Deployment rollback recovery failed health checks.' >&2
+          rollback_failed=1
+        fi
+      elif (( was_active == 0 )); then
+        echo 'Deployment rollback recovery stopped the previously inactive service.' >&2
+      else
+        echo 'Deployment rollback recovery could not restart the service.' >&2
       fi
     fi
   fi
@@ -385,41 +479,27 @@ set_current "$hub"
 current_changed=1
 if systemctl is-active --quiet "$service"; then was_active=1; fi
 restart_attempted=1
+backup_databases
 systemctl restart "$service"
 
-deadline=$((SECONDS + 60))
-health='The service did not become active.'
-while (( SECONDS < deadline )); do
-  if systemctl is-active --quiet "$service"; then
-    pid=$(systemctl show "$service" -p MainPID --value)
-    invocation=$(systemctl show "$service" -p InvocationID --value)
-    if [[ "$pid" =~ ^[1-9][0-9]*$ && "$invocation" =~ ^[a-f0-9]{32}$ ]]; then
-      if health=$(env -u NODE_OPTIONS -u NODE_USE_ENV_PROXY node --input-type=module - "$pid" "$hub" "$root/coding-sources" "$release_id" "$@" <<'NODE'
-(${verifyRunningHub.toString()})().then(issue => {
-  if (issue) { console.log(issue); process.exitCode = 1 }
-}).catch(() => {
-  console.log('The authenticated loopback health probe failed.')
-  process.exitCode = 1
-})
-NODE
-      ); then
-        logs=$(journalctl --quiet --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$invocation")
-        if [[ "$logs" == *coding_snapshot_unavailable* ]]; then
-          echo 'The new service reported coding_snapshot_unavailable.' >&2
-          exit 1
-        fi
-        if systemctl is-active --quiet "$service" && [[ "$(systemctl show "$service" -p InvocationID --value)" == "$invocation" ]]; then
-          echo "Verified $service and live Hub APIs for $commit."
-          exit 0
-        fi
-        health='The service restarted during verification.'
-      fi
-    fi
-  fi
-  sleep 1
-done
-echo "$health" >&2
-exit 1
+if ! health_check "$hub" "$release_id"; then
+  echo "$health" >&2
+  exit 1
+fi
+logs=$(journalctl --quiet --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$invocation")
+if [[ "$logs" == *coding_snapshot_unavailable* ]]; then
+  echo 'The new service reported coding_snapshot_unavailable.' >&2
+  exit 1
+fi
+if ! systemctl is-active --quiet "$service" || [[ "$(systemctl show "$service" -p InvocationID --value)" != "$invocation" ]]; then
+  echo 'The service restarted during verification.' >&2
+  exit 1
+fi
+old_commit=$(basename -- "${'${old_current:-$hub}'}")
+prune_release_roots "$root/releases" "$hub" "${'${old_current:-$hub}'}"
+prune_release_roots "$root/coding-sources" "$root/coding-sources/$commit" "$root/coding-sources/$old_commit"
+echo "Verified $service and live Hub APIs for $commit."
+exit 0
 `
 
 async function deploy(options, plan, releaseId) {
@@ -463,8 +543,10 @@ async function main(args) {
   }
 }
 
-try { await main(process.argv.slice(2)) }
-catch (error) {
-  console.error(error instanceof Error ? error.message : 'Production deployment failed.')
-  process.exitCode = 1
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(root, 'scripts/deploy-production.mjs')) {
+  try { await main(process.argv.slice(2)) }
+  catch (error) {
+    console.error(error instanceof Error ? error.message : 'Production deployment failed.')
+    process.exitCode = 1
+  }
 }

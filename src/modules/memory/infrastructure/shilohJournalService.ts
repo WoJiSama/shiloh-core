@@ -15,6 +15,10 @@ export interface ShilohJournalServiceOptions {
   readonly getEnabled?: () => boolean
   /** Local hour (0-23) when the scheduled evening journal runs. Defaults to 22. */
   readonly journalHour?: number
+  readonly getJournalHour?: () => number
+  readonly getDeliver?: () => boolean
+  readonly getRespectQuietHours?: () => boolean
+  readonly deliverJournal?: (entry: ShilohJournalEntry, signal?: AbortSignal) => Promise<boolean>
   readonly modelProvider?: StreamingModelProvider
   readonly resolveModel?: () => string
   readonly listRecentGoalFindings?: (sinceMs: number, throughMs: number) => Promise<readonly string[]> | readonly string[]
@@ -25,8 +29,10 @@ export interface ShilohJournalServiceOptions {
 
 export interface ShilohJournalRunOptions {
   readonly force?: boolean
+  readonly deliver?: boolean
   readonly now?: number
   readonly signal?: AbortSignal
+  readonly ensureCurrent?: () => void
 }
 
 export interface ShilohJournalService {
@@ -49,7 +55,9 @@ interface JournalEvidence {
 
 const DEFAULT_JOURNAL_HOUR = 22
 const JOURNAL_ENTRY_LIMIT = 400
+const OWNER_SESSION_SAMPLE_LIMIT = 20
 const MESSAGE_SAMPLE_LIMIT = 40
+const MERGED_MESSAGE_LIMIT = 24
 const COMMITMENT_SAMPLE_LIMIT = 20
 const EPISODE_SAMPLE_LIMIT = 20
 const ALLOWED_MOODS = new Set(['cozy', 'calm', 'warm', 'thoughtful', 'bright', 'tired'])
@@ -118,6 +126,10 @@ export function createShilohJournalService(options: ShilohJournalServiceOptions)
     getQuietHours,
     getEnabled = () => false,
     journalHour = DEFAULT_JOURNAL_HOUR,
+    getJournalHour,
+    getDeliver = () => false,
+    getRespectQuietHours = () => true,
+    deliverJournal,
     modelProvider,
     resolveModel,
     listRecentGoalFindings,
@@ -141,29 +153,64 @@ export function createShilohJournalService(options: ShilohJournalServiceOptions)
     return signal ? AbortSignal.any([lifecycle.signal, signal]) : lifecycle.signal
   }
 
+  function resolveJournalHour(): number {
+    const candidate = getJournalHour?.() ?? journalHour
+    return typeof candidate === 'number' && Number.isSafeInteger(candidate) && candidate >= 0 && candidate <= 23
+      ? candidate
+      : DEFAULT_JOURNAL_HOUR
+  }
+
+  async function collectOwnerMessages(throughMs: number) {
+    let scopes: readonly UnifiedScopeKey[] = [ownerScope]
+    if (storage.working.listSessions) {
+      const sessions = await storage.working.listSessions({
+        trustDomain: 'owner',
+        agentId,
+        limit: OWNER_SESSION_SAMPLE_LIMIT,
+      })
+      const ownerSessions = sessions.filter(
+        session => session.scope.agentId === agentId && session.scope.trustDomain === 'owner',
+      )
+      if (ownerSessions.length > 0) {
+        scopes = ownerSessions.map(session => session.scope)
+      }
+    }
+    const batches = await Promise.all(
+      scopes.map(scope => storage.working.listRecentMessages(scope, { limit: MESSAGE_SAMPLE_LIMIT, now: throughMs })),
+    )
+    return batches.flat()
+  }
+
   async function collectEvidence(dayKey: string, sinceMs: number, throughMs: number): Promise<JournalEvidence> {
     const clean = (value: string | null | undefined, limit: number): string =>
       cleanButlerText(value ?? '', limit, allowsText)
 
     const [recentMessages, commitments, entries, rawGoalFindings] = await Promise.all([
-      storage.working.listRecentMessages(ownerScope, { limit: MESSAGE_SAMPLE_LIMIT, now: throughMs }),
+      collectOwnerMessages(throughMs),
       storage.commitments.list({ agentId, statuses: ['completed'], limit: COMMITMENT_SAMPLE_LIMIT }),
       storage.longTerm.listEntries({
         viewerScope: ownerScope,
         entryTrustDomain: 'owner',
         kinds: ['episode', 'person_fact'],
         statuses: ['active'],
+        includeEmbeddings: false,
         limit: EPISODE_SAMPLE_LIMIT,
         now: throughMs,
       }),
       Promise.resolve().then(() => listRecentGoalFindings?.(sinceMs, throughMs) ?? []).catch(() => [] as readonly string[]),
     ])
 
+    const seenMessageIds = new Set<string>()
     const messages = recentMessages
-      .filter(msg => msg.createdAt >= sinceMs && msg.createdAt <= throughMs && (msg.role === 'user' || msg.role === 'assistant'))
+      .filter(msg => {
+        if (seenMessageIds.has(msg.id)) return false
+        seenMessageIds.add(msg.id)
+        return msg.createdAt >= sinceMs && msg.createdAt <= throughMs && (msg.role === 'user' || msg.role === 'assistant')
+      })
+      .sort((a, b) => a.createdAt - b.createdAt || a.seq - b.seq || a.id.localeCompare(b.id))
       .map(msg => ({ role: msg.role as 'user' | 'assistant', text: clean(msg.text, 140) }))
       .filter(msg => msg.text.length > 0)
-      .slice(-16)
+      .slice(-MERGED_MESSAGE_LIMIT)
 
     const completedCommitments = commitments
       .filter(item => item.trustDomain === 'owner' && item.updatedAt >= sinceMs && item.updatedAt <= throughMs)
@@ -195,10 +242,10 @@ export function createShilohJournalService(options: ShilohJournalServiceOptions)
     const at = input.now ?? now()
     if (!isTimestamp(at)) throw new TypeError('Invalid journal timestamp')
     const hours = getQuietHours()
-    if (!input.force && isWithinOwnerQuietHours(at, hours)) return null
+    if (!input.force && getRespectQuietHours() && isWithinOwnerQuietHours(at, hours)) return null
 
     const { dayKey, dayStartMs, localHour } = computeLocalDayWindow(at, hours.timezoneOffsetHours)
-    if (scheduled && localHour !== journalHour) return null
+    if (scheduled && localHour !== resolveJournalHour()) return null
 
     const existing = await livingMemory.getJournalEntry(agentId, dayKey)
     if (existing && !input.force) {
@@ -230,24 +277,36 @@ export function createShilohJournalService(options: ShilohJournalServiceOptions)
         jsonMode: true,
       })
       if (output) {
-        let candidateText = output
+        let candidateText: string | undefined = output
         let candidateMood = mood
+        const trimmedOutput = output.trim()
         try {
           const parsed = parseButlerJson(output)
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const record = parsed as Record<string, unknown>
-            if (typeof record.entry === 'string') candidateText = record.entry
+            if (typeof record.entry === 'string' && record.entry.trim()) {
+              candidateText = record.entry
+            } else {
+              candidateText = undefined
+            }
             if (typeof record.mood === 'string' && ALLOWED_MOODS.has(record.mood.trim())) {
               candidateMood = record.mood.trim()
             }
+          } else if (trimmedOutput.startsWith('{') || trimmedOutput.startsWith('[')) {
+            candidateText = undefined
           }
         } catch {
+          if (trimmedOutput.startsWith('{') || trimmedOutput.startsWith('[')) {
+            candidateText = undefined
+          }
           // Treat non-JSON model output as raw text candidate before screening.
         }
-        const cleaned = cleanButlerText(candidateText, JOURNAL_ENTRY_LIMIT, allowsText)
-        if (cleaned) {
-          entryText = cleaned
-          mood = candidateMood
+        if (candidateText !== undefined) {
+          const cleaned = cleanButlerText(candidateText, JOURNAL_ENTRY_LIMIT, allowsText)
+          if (cleaned) {
+            entryText = cleaned
+            mood = candidateMood
+          }
         }
       }
     } catch {
@@ -263,7 +322,9 @@ export function createShilohJournalService(options: ShilohJournalServiceOptions)
       goalFindingCount: evidence.goalFindings.length,
     })
 
-    return livingMemory.saveJournalEntry({
+    signal.throwIfAborted()
+    input.ensureCurrent?.()
+    const saved = await livingMemory.saveJournalEntry({
       agentId,
       dayKey,
       entryText,
@@ -271,6 +332,15 @@ export function createShilohJournalService(options: ShilohJournalServiceOptions)
       sourceSummaryJson,
       createdAt: at,
     })
+    const shouldDeliver = Boolean(deliverJournal) && !signal.aborted && ((scheduled && getDeliver()) || input.deliver === true)
+    if (shouldDeliver && deliverJournal) {
+      try {
+        await deliverJournal(saved, signal)
+      } catch {
+        // Delivery failure must not roll back or fail an already persisted journal entry.
+      }
+    }
+    return saved
   }
 
   function tick(input: { readonly now?: number; readonly signal?: AbortSignal } = {}): Promise<ShilohJournalEntry | null> {

@@ -118,7 +118,9 @@ async function changePassword() {
     passwordOpen.value = false
     oldPassword.value = ''
     newPassword.value = ''
-    message.success('密码已修改')
+    message.success('密码已修改，请重新登录')
+    clearToken()
+    emit('logout')
   } catch (e) {
     passwordError.value = (e as Error).message
   } finally {

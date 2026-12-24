@@ -16,13 +16,13 @@ import {
   type AutoCompleteOption
 } from 'naive-ui'
 import { WEB_SESSION_ID_PATTERN } from '../../../../src/contracts/jarvisWeb'
+import type { JarvisJournalSettings } from '../../../../src/contracts/jarvisSettings'
+import { useUnsavedGuard } from '../composables/useUnsavedGuard'
 import { ApiError } from '../lib/api'
 import { fetchJarvisDevices } from '../lib/jarvisApi'
 import {
   fetchJarvisPersonas,
-  fetchJarvisSettings,
   fetchMountedExtensions,
-  saveJarvisSettings,
   testJarvisMobilePush,
   type ButlerBriefingSettings,
   type ButlerMemoryConsolidationSettings,
@@ -51,12 +51,22 @@ import type {
   GroupGovernanceSettings,
   WeeklyReflectionSettings
 } from '../lib/jarvisPhase9Api'
+import { quietHoursError, useJarvisSettingsStore } from '../lib/jarvisSettingsStore'
 import { errorText, useOpsResource } from '../lib/operations'
 import { workspace } from '../lib/workspace'
 import { namedId, qqGroupName } from '../lib/workspaceNames'
 
 type SettingsSection =
-  'all' | 'personas' | 'qq' | 'memory' | 'mcp' | 'runtime' | 'goals' | 'reflection' | 'governance'
+  | 'all'
+  | 'personas'
+  | 'qq'
+  | 'memory'
+  | 'mcp'
+  | 'runtime'
+  | 'goals'
+  | 'reflection'
+  | 'governance'
+  | 'autonomy'
 
 const props = withDefaults(
   defineProps<{ section?: SettingsSection; layout?: 'stacked' | 'categorized' }>(),
@@ -82,6 +92,10 @@ function showsSection(section: Exclude<SettingsSection, 'all'>) {
 function showsRuntime(category: RuntimeCategory) {
   return showsSection('runtime') && (!categorized.value || runtimeCategory.value === category)
 }
+
+const showsGoals = computed(() => showsSection('goals') || props.section === 'autonomy')
+const showsReflection = computed(() => showsSection('reflection') || props.section === 'autonomy')
+const showsJournal = computed(() => showsSection('memory') || props.section === 'autonomy')
 
 type Editable<T> = { -readonly [K in keyof T]: T[K] }
 type NumberFields<T> = { -readonly [K in keyof T]: T[K] extends number ? T[K] | null : T[K] }
@@ -124,7 +138,7 @@ interface SettingsDraft {
   voice: Omit<Editable<JarvisSettingsData['voice']>, 'wakeWords'> & { wakeWords: string }
   zones: ZoneDraft[]
   pushChannels: ChannelDraft[]
-  personaExtensions: Editable<JarvisSettingsData['personaExtensions']>
+  personaExtensions: Required<Editable<JarvisSettingsData['personaExtensions']>>
   personaBindings: {
     defaultPersonaId: string
     devicePersonas: PersonaBindingRow[]
@@ -139,8 +153,15 @@ interface SettingsDraft {
   goalTracking: NumberFields<GoalTrackingSettings>
   weeklyReflection: NumberFields<WeeklyReflectionSettings>
   groupGovernance: { enabled: boolean; rules: GovernanceRuleDraft[] }
+  journal: NumberFields<JarvisJournalSettings>
 }
 
+const defaultJournal: JarvisJournalSettings = {
+  enabled: false,
+  hour: 22,
+  deliver: false,
+  respectQuietHours: true
+}
 const defaultGoalTracking: GoalTrackingSettings = {
   enabled: false,
   maxRunsPerDay: 4,
@@ -219,7 +240,7 @@ const defaultQqKernel: QqKernelSettings = {
   groupChatEnabled: true,
   retireLegacyPersonaLoop: true,
   defaultGroupParticipation: 'addressed_only',
-  groupCooldownMs: 15000,
+  groupCooldownMs: 45000,
   wakeAliases: ['希洛', 'shiloh'],
   defaultGroupExtensions: ['qq-media-relay', 'qq-dice'],
   groupPolicies: []
@@ -303,16 +324,21 @@ const channelOptions = channelKinds.map((value) => ({ value, label: value }))
 
 const draft = ref<SettingsDraft>()
 const settingsSnapshot = shallowRef<JarvisSettingsSnapshot>()
-const includeGoalTracking = computed(
-  () => settingsSnapshot.value?.goalTracking !== undefined || props.section === 'goals'
-)
-const includeWeeklyReflection = computed(
-  () => settingsSnapshot.value?.weeklyReflection !== undefined || props.section === 'reflection'
-)
-const includeGroupGovernance = computed(
-  () => settingsSnapshot.value?.groupGovernance !== undefined || props.section === 'governance'
-)
-const loading = ref(false)
+const store = useJarvisSettingsStore()
+const { loading, snapshot: liveSnapshot } = store
+const baseline = ref('')
+const dirty = computed(() => !!draft.value && JSON.stringify(draft.value) !== baseline.value)
+useUnsavedGuard(() => dirty.value)
+const quietWarning = computed(() => {
+  const hours = draft.value?.quietHours
+  return hours && showsSection('runtime') ? quietHoursError(hours) : ''
+})
+watch(dirty, (changed) => {
+  if (changed) saved.value = false
+})
+watch(liveSnapshot, (snapshot) => {
+  if (snapshot && !dirty.value && !conflict.value) applySnapshot(snapshot)
+})
 const saving = ref(false)
 const testingPush = ref(false)
 const busy = computed(() => loading.value || saving.value || testingPush.value)
@@ -388,7 +414,6 @@ const mcpStatuses = shallowRef<readonly McpKernelServerStatus[]>()
 const mcpStatusError = ref('')
 const loadingMcpServers = ref(false)
 const probingMcpServer = ref<string>()
-let loadController: AbortController | undefined
 let extensionsController: AbortController | undefined
 let personasController: AbortController | undefined
 let mcpController: AbortController | undefined
@@ -430,7 +455,7 @@ function applySnapshot(snapshot: JarvisSettingsSnapshot) {
     voice: { ...snapshot.voice, wakeWords: snapshot.voice.wakeWords.join('\n') },
     zones: snapshot.zones.map((zone) => ({ ...zone, rowKey: ++nextRowKey })),
     pushChannels: snapshot.pushChannels.map((channel) => ({ ...channel, rowKey: ++nextRowKey })),
-    personaExtensions: { ...snapshot.personaExtensions },
+    personaExtensions: { groupCulture: true, ...snapshot.personaExtensions },
     personaBindings: {
       defaultPersonaId: snapshot.personaBindings?.defaultPersonaId ?? 'default',
       devicePersonas: Object.entries(snapshot.personaBindings?.devicePersonas ?? {}).map(
@@ -473,8 +498,10 @@ function applySnapshot(snapshot: JarvisSettingsSnapshot) {
     groupGovernance: {
       enabled: snapshot.groupGovernance?.enabled ?? false,
       rules: (snapshot.groupGovernance?.rules ?? []).map(governanceRuleDraft)
-    }
+    },
+    journal: { ...(snapshot.journal ?? defaultJournal) }
   }
+  baseline.value = JSON.stringify(draft.value)
   includeQqKernel = snapshot.qqKernel !== undefined
   includePhase8 =
     snapshot.memoryConsolidation !== undefined ||
@@ -510,9 +537,10 @@ function personaBindingsFrom(
       const id = row.targetId.trim()
       const personaId = row.personaId.trim()
       if (!id || rows.has(id)) throw new Error(`请为每条绑定填写唯一的${label}`)
-      const validId = kind === 'sessionPersonas'
-        ? WEB_SESSION_ID_PATTERN.test(id)
-        : kind === 'groupPersonas' || /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u.test(id)
+      const validId =
+        kind === 'sessionPersonas'
+          ? WEB_SESSION_ID_PATTERN.test(id)
+          : kind === 'groupPersonas' || /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u.test(id)
       if (!validId) {
         throw new Error(`${label}须以字母或数字开头，可包含点、下划线和连字符`)
       }
@@ -769,9 +797,9 @@ function briefingSettingsFrom(form: SettingsDraft['briefing']): ButlerBriefingSe
 
 function qqKernelFrom(form: QqKernelDraft): QqKernelSettings {
   const { groupCooldownSeconds, wakeAliasesText, groupPolicies, ...settings } = form
-  const groupCooldownMs = Math.round(numberField(groupCooldownSeconds, '群聊冷却时间') * 1000)
+  const groupCooldownMs = Math.round(numberField(groupCooldownSeconds, '主动插话防刷屏冷却') * 1000)
   if (!Number.isSafeInteger(groupCooldownMs) || groupCooldownMs < 0) {
-    throw new Error('请填写有效的群聊冷却时间')
+    throw new Error('请填写有效的主动插话防刷屏冷却')
   }
   const groupIds = new Set<string>()
   return {
@@ -794,12 +822,9 @@ function qqKernelFrom(form: QqKernelDraft): QqKernelSettings {
 }
 
 function runtimeSettingsFrom(form: SettingsDraft) {
-  const { quietHours, voice, zones, pushChannels, personaExtensions, qqOwnerMemorySync } = form
-  const sleepFrom = numberField(quietHours.sleepFrom, '起始小时')
-  const sleepTo = numberField(quietHours.sleepTo, '结束小时')
-  if (quietHours.enabled && sleepFrom === sleepTo % 24) {
-    throw new Error('安静时段的起始和结束时间需要不同')
-  }
+  const { quietHours, voice, zones, pushChannels, qqOwnerMemorySync } = form
+  const sleepFrom = boundedInteger(quietHours.sleepFrom, 0, 23, '起始小时')
+  const sleepTo = boundedInteger(quietHours.sleepTo, 0, 23, '结束小时')
   const zoneIds = new Set<string>()
   const channelIds = new Set<string>()
   return {
@@ -859,7 +884,6 @@ function runtimeSettingsFrom(form: SettingsDraft) {
         enabled: item.enabled
       }
     }),
-    personaExtensions: { ...personaExtensions },
     qqOwnerMemorySync,
     ...(includePhase8 ? { briefing: briefingSettingsFrom(form.briefing) } : {})
   }
@@ -870,9 +894,19 @@ function settingsFromDraft(
   snapshot: JarvisSettingsSnapshot
 ): JarvisSettingsData {
   const { schema, version, updatedAt, ...settings } = snapshot
+  const { groupCulture, ...personaExtensions } = form.personaExtensions
   return {
     ...settings,
     ...(showsSection('runtime') ? runtimeSettingsFrom(form) : {}),
+    personaExtensions: {
+      ...(showsSection('runtime') ? personaExtensions : settings.personaExtensions),
+      groupCulture:
+        showsSection('runtime') || showsJournal.value
+          ? groupCulture === true && settings.personaExtensions.groupCulture === undefined
+            ? undefined
+            : groupCulture
+          : settings.personaExtensions.groupCulture
+    },
     ...(showsSection('personas') && includePersonaBindings
       ? { personaBindings: personaBindingsFrom(form.personaBindings) }
       : {}),
@@ -883,26 +917,32 @@ function settingsFromDraft(
     ...(showsSection('mcp') && includePhase8
       ? { mcpServers: mcpServersFrom(form.mcpServers) }
       : {}),
-    ...(includeGoalTracking.value
-      ? {
-          goalTracking:
-            props.section === 'goals' ? goalTrackingFrom(form.goalTracking) : snapshot.goalTracking
-        }
+    ...(showsGoals.value &&
+    (snapshot.goalTracking ||
+      props.section === 'goals' ||
+      JSON.stringify(form.goalTracking) !== JSON.stringify(defaultGoalTracking))
+      ? { goalTracking: goalTrackingFrom(form.goalTracking) }
       : {}),
-    ...(includeWeeklyReflection.value
-      ? {
-          weeklyReflection:
-            props.section === 'reflection'
-              ? weeklyReflectionFrom(form.weeklyReflection)
-              : snapshot.weeklyReflection
-        }
+    ...(showsReflection.value &&
+    (snapshot.weeklyReflection ||
+      props.section === 'reflection' ||
+      JSON.stringify(form.weeklyReflection) !== JSON.stringify(defaultWeeklyReflection))
+      ? { weeklyReflection: weeklyReflectionFrom(form.weeklyReflection) }
       : {}),
-    ...(includeGroupGovernance.value
+    ...(showsSection('governance') &&
+    (snapshot.groupGovernance ||
+      props.section === 'governance' ||
+      form.groupGovernance.enabled ||
+      form.groupGovernance.rules.length)
+      ? { groupGovernance: groupGovernanceFrom(form.groupGovernance) }
+      : {}),
+    ...(showsJournal.value &&
+    (snapshot.journal || JSON.stringify(form.journal) !== JSON.stringify(defaultJournal))
       ? {
-          groupGovernance:
-            props.section === 'governance'
-              ? groupGovernanceFrom(form.groupGovernance)
-              : snapshot.groupGovernance
+          journal: {
+            ...form.journal,
+            hour: boundedInteger(form.journal.hour, 0, 23, '日记生成小时')
+          }
         }
       : {})
   }
@@ -990,17 +1030,14 @@ async function generateBriefing() {
   }
 }
 
-async function load() {
-  if (busy.value) return
-  const controller = new AbortController()
-  loadController = controller
-  loading.value = true
+async function load(force = false) {
+  if (saving.value || testingPush.value) return
   saved.value = false
   problem.value = ''
   try {
-    const snapshot = await fetchJarvisSettings({ signal: controller.signal })
-    if (controller.signal.aborted) return
-    applySnapshot(snapshot)
+    const snapshot = await store.load(force)
+    if (leaving) return
+    if (force || settingsSnapshot.value !== snapshot) applySnapshot(snapshot)
     conflict.value = false
     if (showsSection('qq') && (snapshot.qqKernel || props.section === 'qq')) {
       void loadMountedExtensions()
@@ -1012,24 +1049,18 @@ async function load() {
       void loadMcpServers()
     }
   } catch (cause) {
-    if (!controller.signal.aborted) problem.value = errorText(cause)
-  } finally {
-    loadController = undefined
-    loading.value = false
+    if (!leaving) problem.value = errorText(cause)
   }
 }
 
 async function save() {
   const current = settingsSnapshot.value
-  if (!current || !draft.value || busy.value || conflict.value) return
+  if (!current || !draft.value || busy.value || conflict.value || quietWarning.value) return
   saving.value = true
   saved.value = false
   problem.value = ''
   try {
-    const snapshot = await saveJarvisSettings({
-      expectedVersion: current.version,
-      settings: settingsFromDraft(draft.value, current)
-    })
+    const snapshot = await store.save(settingsFromDraft(draft.value, current), current)
     if (leaving) return
     applySnapshot(snapshot)
     saved.value = true
@@ -1078,10 +1109,9 @@ function receiptStatus(receipt: MobilePushDeliveryReceipt) {
   return receipt.error || '发送失败'
 }
 
-onMounted(load)
+onMounted(() => void load())
 onBeforeUnmount(() => {
   leaving = true
-  loadController?.abort()
   extensionsController?.abort()
   personasController?.abort()
   mcpController?.abort()
@@ -1098,9 +1128,9 @@ onBeforeUnmount(() => {
   >
     <slot
       name="summary"
-      :bindings="settingsSnapshot?.personaBindings"
+      :bindings="liveSnapshot?.personaBindings"
       :personas="availablePersonas"
-      :loaded="Boolean(settingsSnapshot)"
+      :loaded="Boolean(liveSnapshot)"
     />
     <NSpin v-if="loading && !draft" size="small" class="settings-loading" />
     <div v-if="draft" class="settings-body" :class="{ categorized }">
@@ -1116,76 +1146,86 @@ onBeforeUnmount(() => {
         </button>
       </nav>
       <div class="settings-blocks">
-        <div v-if="section === 'goals'" class="settings-section settings-grid">
-          <NFormItem label="启用目标主动追踪">
-            <NSwitch v-model:value="draft.goalTracking.enabled" aria-label="启用目标主动追踪" />
-          </NFormItem>
-          <NFormItem label="遵守安静时段">
-            <NSwitch
-              v-model:value="draft.goalTracking.respectQuietHours"
-              aria-label="遵守安静时段"
-            />
-          </NFormItem>
-          <NFormItem label="每日最多巡检次数">
-            <NInputNumber
-              v-model:value="draft.goalTracking.maxRunsPerDay"
-              :min="1"
-              :max="12"
-              :precision="0"
-              :input-props="{ 'aria-label': '每日最多巡检次数' }"
-            />
-          </NFormItem>
-          <NFormItem label="默认巡检间隔（小时）">
-            <NInputNumber
-              v-model:value="draft.goalTracking.defaultIntervalHours"
-              :min="1"
-              :max="168"
-              :precision="0"
-              :input-props="{ 'aria-label': '默认巡检间隔（小时）' }"
-            />
-          </NFormItem>
-          <NFormItem label="有新进展时主动通知">
-            <NSwitch
-              v-model:value="draft.goalTracking.notifyOnFindings"
-              aria-label="有新进展时主动通知"
-            />
-          </NFormItem>
-        </div>
-        <div v-if="section === 'reflection'" class="settings-section settings-grid">
-          <NFormItem label="启用周度管家自省">
-            <NSwitch v-model:value="draft.weeklyReflection.enabled" aria-label="启用周度管家自省" />
-          </NFormItem>
-          <NFormItem label="遵守安静时段">
-            <NSwitch
-              v-model:value="draft.weeklyReflection.respectQuietHours"
-              aria-label="遵守安静时段"
-            />
-          </NFormItem>
-          <NFormItem label="每周复盘日">
-            <NSelect
-              v-model:value="draft.weeklyReflection.dayOfWeek"
-              :options="weekdayOptions"
-              :virtual-scroll="false"
-              aria-label="每周复盘日"
-            />
-          </NFormItem>
-          <NFormItem label="复盘触发小时">
-            <NInputNumber
-              v-model:value="draft.weeklyReflection.hour"
-              :min="0"
-              :max="23"
-              :precision="0"
-              :input-props="{ 'aria-label': '复盘触发小时' }"
-            />
-          </NFormItem>
-          <NFormItem label="自动推送周报摘要">
-            <NSwitch
-              v-model:value="draft.weeklyReflection.deliverReport"
-              aria-label="自动推送周报摘要"
-            />
-          </NFormItem>
-        </div>
-        <div v-if="section === 'governance'" class="settings-section">
+        <section v-if="showsGoals" class="settings-section" aria-label="目标主动追踪">
+          <h3 v-if="section !== 'goals'">目标主动追踪</h3>
+          <div class="settings-grid">
+            <NFormItem label="启用目标主动追踪">
+              <NSwitch v-model:value="draft.goalTracking.enabled" aria-label="启用目标主动追踪" />
+            </NFormItem>
+            <NFormItem label="遵守安静时段">
+              <NSwitch
+                v-model:value="draft.goalTracking.respectQuietHours"
+                aria-label="遵守安静时段"
+              />
+            </NFormItem>
+            <NFormItem label="每日最多巡检次数">
+              <NInputNumber
+                v-model:value="draft.goalTracking.maxRunsPerDay"
+                :min="1"
+                :max="12"
+                :precision="0"
+                :input-props="{ 'aria-label': '每日最多巡检次数' }"
+              />
+            </NFormItem>
+            <NFormItem label="默认巡检间隔（小时）">
+              <NInputNumber
+                v-model:value="draft.goalTracking.defaultIntervalHours"
+                :min="1"
+                :max="168"
+                :precision="0"
+                :input-props="{ 'aria-label': '默认巡检间隔（小时）' }"
+              />
+            </NFormItem>
+            <NFormItem label="有新进展时主动通知">
+              <NSwitch
+                v-model:value="draft.goalTracking.notifyOnFindings"
+                aria-label="有新进展时主动通知"
+              />
+            </NFormItem>
+          </div>
+        </section>
+        <section v-if="showsReflection" class="settings-section" aria-label="周度自省">
+          <h3 v-if="section !== 'reflection'">周度自省</h3>
+          <div class="settings-grid">
+            <NFormItem label="启用周度管家自省">
+              <NSwitch
+                v-model:value="draft.weeklyReflection.enabled"
+                aria-label="启用周度管家自省"
+              />
+            </NFormItem>
+            <NFormItem label="遵守安静时段">
+              <NSwitch
+                v-model:value="draft.weeklyReflection.respectQuietHours"
+                aria-label="遵守安静时段"
+              />
+            </NFormItem>
+            <NFormItem label="每周复盘日">
+              <NSelect
+                v-model:value="draft.weeklyReflection.dayOfWeek"
+                :options="weekdayOptions"
+                :virtual-scroll="false"
+                aria-label="每周复盘日"
+              />
+            </NFormItem>
+            <NFormItem label="复盘触发小时">
+              <NInputNumber
+                v-model:value="draft.weeklyReflection.hour"
+                :min="0"
+                :max="23"
+                :precision="0"
+                :input-props="{ 'aria-label': '复盘触发小时' }"
+              />
+            </NFormItem>
+            <NFormItem label="自动推送周报摘要">
+              <NSwitch
+                v-model:value="draft.weeklyReflection.deliverReport"
+                aria-label="自动推送周报摘要"
+              />
+            </NFormItem>
+          </div>
+        </section>
+        <section v-if="showsSection('governance')" class="settings-section" aria-label="群治理">
+          <h3 v-if="section === 'all'">群治理</h3>
           <div class="settings-heading">
             <NFormItem label="启用事件驱动群治理">
               <NSwitch
@@ -1296,7 +1336,7 @@ onBeforeUnmount(() => {
               删除规则
             </NButton>
           </div>
-        </div>
+        </section>
         <section
           v-if="showsRuntime('schedule')"
           class="settings-section"
@@ -1320,7 +1360,7 @@ onBeforeUnmount(() => {
               <NInputNumber
                 v-model:value="draft.quietHours.sleepTo"
                 :min="0"
-                :max="24"
+                :max="23"
                 :validator="Number.isInteger"
                 :input-props="{ 'aria-label': '结束小时' }"
               />
@@ -1333,6 +1373,7 @@ onBeforeUnmount(() => {
               />
             </NFormItem>
           </div>
+          <NAlert v-if="quietWarning" type="warning">{{ quietWarning }}</NAlert>
         </section>
 
         <section
@@ -1344,6 +1385,12 @@ onBeforeUnmount(() => {
           <div class="settings-grid">
             <NFormItem v-for="item in personaOptions" :key="item.key" :label="item.label">
               <NSwitch v-model:value="draft.personaExtensions[item.key]" :aria-label="item.label" />
+            </NFormItem>
+            <NFormItem label="群文化与名场面感知">
+              <NSwitch
+                v-model:value="draft.personaExtensions.groupCulture"
+                aria-label="群文化与名场面感知"
+              />
             </NFormItem>
             <NFormItem label="QQ 本人私聊记忆同步">
               <NSwitch v-model:value="draft.qqOwnerMemorySync" aria-label="QQ 本人私聊记忆同步" />
@@ -1371,11 +1418,11 @@ onBeforeUnmount(() => {
             />
           </NFormItem>
           <div class="settings-grid">
-            <NFormItem label="群聊冷却时间（秒）">
+            <NFormItem label="主动插话防刷屏冷却（秒）">
               <NInputNumber
                 v-model:value="draft.qqKernel.groupCooldownSeconds"
                 :min="0"
-                :input-props="{ 'aria-label': '群聊冷却时间（秒）' }"
+                :input-props="{ 'aria-label': '主动插话防刷屏冷却（秒）' }"
               />
             </NFormItem>
             <NFormItem label="唤醒别名（逗号分隔）">
@@ -1388,7 +1435,8 @@ onBeforeUnmount(() => {
           </div>
 
           <p class="muted">
-            @ 机器人、引用它的消息或在句首叫名字可直接唤醒。名字在句中或句尾时，模型会结合同群近期对话判断你是否在跟它说话，例如「咬咬希洛」。
+            @
+            机器人、引用回复、句首叫名字或延续刚进行的对话均立即响应，不受冷却影响；名字在句中或句尾时会结合近期对话判断（如「咬咬希洛」）。防刷屏冷却与每小时上限仅限制无人点名时的主动插话，连续插话无人接茬时会自动收紧节奏并优先用表情表态。
           </p>
 
           <header class="settings-heading">
@@ -1589,6 +1637,43 @@ onBeforeUnmount(() => {
                 >移除</NButton
               >
             </div>
+          </div>
+        </section>
+
+        <section
+          v-if="showsJournal"
+          class="settings-section"
+          aria-labelledby="journal-settings-title"
+        >
+          <h3 id="journal-settings-title">晚间日记</h3>
+          <div class="settings-grid">
+            <NFormItem label="自动生成晚间日记">
+              <NSwitch v-model:value="draft.journal.enabled" aria-label="自动生成晚间日记" />
+            </NFormItem>
+            <NFormItem label="日记生成小时">
+              <NInputNumber
+                v-model:value="draft.journal.hour"
+                :min="0"
+                :max="23"
+                :validator="Number.isInteger"
+                :input-props="{ 'aria-label': '日记生成小时' }"
+              />
+            </NFormItem>
+            <NFormItem label="推送日记">
+              <NSwitch v-model:value="draft.journal.deliver" aria-label="推送日记" />
+            </NFormItem>
+            <NFormItem label="日记遵守安静时段">
+              <NSwitch
+                v-model:value="draft.journal.respectQuietHours"
+                aria-label="日记遵守安静时段"
+              />
+            </NFormItem>
+            <NFormItem v-if="section !== 'all'" label="群文化与名场面感知">
+              <NSwitch
+                v-model:value="draft.personaExtensions.groupCulture"
+                aria-label="群文化与名场面感知"
+              />
+            </NFormItem>
           </div>
         </section>
 
@@ -2101,10 +2186,12 @@ onBeforeUnmount(() => {
           attr-type="submit"
           type="primary"
           :loading="saving"
-          :disabled="busy || conflict"
+          :disabled="busy || conflict || Boolean(quietWarning)"
           >保存设置</NButton
         >
-        <NButton secondary :loading="loading" :disabled="busy" @click="load">重新加载</NButton>
+        <NButton secondary :loading="loading" :disabled="busy" @click="load(true)"
+          >重新加载</NButton
+        >
         <small v-if="saved" class="muted" role="status">已保存</small>
       </div>
     </div>

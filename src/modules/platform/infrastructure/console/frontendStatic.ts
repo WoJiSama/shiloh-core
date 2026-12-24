@@ -33,10 +33,17 @@ export function serveFrontend(req:import("node:http").IncomingMessage, res:impor
     const realFile = fs.realpathSync(requested)
     if (!realFile.startsWith(`${realRoot}${path.sep}`) || !fs.statSync(realFile).isFile()) throw new Error("not found")
     const content = fs.readFileSync(realFile)
+    const ext = path.extname(realFile).toLowerCase()
+    const isHtml = ext === ".html"
     res.writeHead(200, {
-      "content-type": MIME[path.extname(realFile).toLowerCase()] || "application/octet-stream",
+      "content-type": MIME[ext] || "application/octet-stream",
       "content-length": content.length,
       "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "x-frame-options": "DENY",
+      ...(isHtml ? {
+        "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"
+      } : {}),
       "cache-control": pathname === "/" || isRootPwa ? "no-store" : "public, max-age=31536000, immutable"
     })
     res.end(req.method === "HEAD" ? undefined : content)

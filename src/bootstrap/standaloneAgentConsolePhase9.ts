@@ -1,8 +1,10 @@
 import { AGENT_CONSOLE_SERVICES, AgentConsoleError } from '../contracts/agentConsole.js'
 import type { AgentConsoleJson, AgentConsoleService } from '../contracts/agentConsole.js'
+import type { KernelTurnTrace, KernelTurnTraceStats, KernelTurnTraceStorePort } from '../contracts/agentKernel.js'
 import type { ButlerGoalTrackerPort, ButlerReflectionServicePort, GroupGovernanceStatusSnapshot } from '../contracts/butlerAutonomy.js'
-import type { LivingMemoryStore, OpenLoopStatus, VibeScopeKind } from '../contracts/livingMemory.js'
+import type { LivingMemoryStore, OpenLoopRecord, OpenLoopStatus, VibeScopeKind } from '../contracts/livingMemory.js'
 import { validateGoalInput } from '../modules/kernel/domain/goalTrackerPolicy.js'
+import { protectKernelText } from '../modules/kernel/domain/kernelOutput.js'
 import { GoalTrackerError, type ButlerGoalTracker } from '../modules/kernel/infrastructure/butlerGoalTracker.js'
 import { REFLECTION_REPORT_LIMIT, type ButlerReflectionService } from '../modules/memory/infrastructure/butlerReflectionService.js'
 import type { ShilohJournalService } from '../modules/memory/infrastructure/shilohJournalService.js'
@@ -13,16 +15,23 @@ export interface StandalonePhase9ConsolePorts {
   readonly getGovernanceStatus?: () => GroupGovernanceStatusSnapshot | Promise<GroupGovernanceStatusSnapshot>
   readonly livingMemory?: LivingMemoryStore
   readonly journalService?: Pick<ShilohJournalService, 'generateTodayJournal' | 'getEntry' | 'listEntries'>
+  readonly turnTraceStore?: KernelTurnTraceStorePort
   readonly agentId?: string
   readonly onVibeSamplesChanged?: () => void | Promise<void>
   readonly allowsText?: (text: string) => boolean
   readonly now?: () => number
 }
 
+export type Phase9ConsoleServicePorts = StandalonePhase9ConsolePorts
+
 const idPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/u
+const platformPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u
 const dayKeyPattern = /^\d{4}-\d{2}-\d{2}$/u
 const VIBE_SCOPE_KINDS: readonly VibeScopeKind[] = ['any', 'owner', 'private', 'group', 'device']
 const OPEN_LOOP_STATUSES: readonly OpenLoopStatus[] = ['open', 'mentioned', 'resolved', 'expired']
+const OPEN_LOOP_MUTATION_STATUSES = ['resolved', 'dismissed', 'expired', 'open'] as const
+const TRACE_STATUSES: readonly KernelTurnTrace['status'][] = ['completed', 'skipped', 'awaiting_approval', 'aborted', 'failed']
+const HOUR_MS = 3_600_000
 
 function invalidRequest(): never {
   throw new AgentConsoleError('invalid_request')
@@ -71,6 +80,61 @@ function optionalString(value: unknown, maxLength: number): string | undefined {
   return trimmed
 }
 
+function readOptionalBoundedInt(value: string | undefined, min: number, max: number): number | undefined {
+  if (value === undefined) return undefined
+  if (!/^\d{1,3}$/u.test(value)) return invalidRequest()
+  const parsed = Number(value)
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) return invalidRequest()
+  return parsed
+}
+
+function scrubOpenLoop(loop: OpenLoopRecord, screenText: (text: string) => string): OpenLoopRecord {
+  return {
+    ...loop,
+    agentId: screenText(loop.agentId),
+    scopeKey: screenText(loop.scopeKey),
+    scope: {
+      ...loop.scope,
+      agentId: screenText(loop.scope.agentId),
+      scopeId: screenText(loop.scope.scopeId),
+    },
+    subjectId: screenText(loop.subjectId),
+    topic: screenText(loop.topic),
+    contextExcerpt: screenText(loop.contextExcerpt),
+    sourceMessageId: loop.sourceMessageId === null ? null : screenText(loop.sourceMessageId),
+  }
+}
+
+function scrubTrace(trace: KernelTurnTrace, screenText: (text: string) => string): KernelTurnTrace {
+  return {
+    ...trace,
+    turnId: screenText(trace.turnId),
+    agentId: screenText(trace.agentId),
+    scopeKey: screenText(trace.scopeKey),
+    platform: screenText(trace.platform),
+    ...(trace.skipReason === undefined ? {} : { skipReason: screenText(trace.skipReason) }),
+    ...(trace.errorCode === undefined ? {} : { errorCode: screenText(trace.errorCode) }),
+    ...(trace.errorSummary === undefined ? {} : { errorSummary: screenText(trace.errorSummary) }),
+    recalledMemories: trace.recalledMemories.map(mem => ({ ...mem, id: screenText(mem.id) })),
+    toolCalls: trace.toolCalls.map(tool => ({
+      ...tool,
+      name: screenText(tool.name),
+      ...(tool.errorSummary === undefined ? {} : { errorSummary: screenText(tool.errorSummary) }),
+    })),
+    pendingApprovalIds: trace.pendingApprovalIds.map(screenText),
+    activePersonaExtensions: trace.activePersonaExtensions.map(screenText),
+    suppressedPersonaExtensions: trace.suppressedPersonaExtensions.map(screenText),
+  }
+}
+
+function scrubTraceStats(stats: KernelTurnTraceStats, screenText: (text: string) => string): KernelTurnTraceStats {
+  return {
+    ...stats,
+    byStatus: { ...stats.byStatus },
+    topFailedTools: stats.topFailedTools.map(tool => ({ name: screenText(tool.name), count: tool.count })),
+  }
+}
+
 function handleGoalError(error: unknown): never {
   if (error instanceof GoalTrackerError) {
     throw new AgentConsoleError(error.code === 'goal_not_found' ? 'not_found' : 'conflict')
@@ -81,9 +145,10 @@ function handleGoalError(error: unknown): never {
 export function createStandalonePhase9ConsoleServices(ports: StandalonePhase9ConsolePorts): readonly AgentConsoleService[] {
   const {
     goalTracker, reflectionService, getGovernanceStatus,
-    livingMemory, journalService, agentId, onVibeSamplesChanged,
+    livingMemory, journalService, turnTraceStore, agentId, onVibeSamplesChanged,
     allowsText, now = Date.now,
   } = ports
+  const screenText = (value: string): string => protectKernelText(value, allowsText)
   const handlers: Record<string, NonNullable<AgentConsoleService['handle']>> = {
     async 'jarvis.goals.read'(_request, context) {
       if (!goalTracker) throw new AgentConsoleError('unavailable')
@@ -195,7 +260,9 @@ export function createStandalonePhase9ConsoleServices(ports: StandalonePhase9Con
       if (!journalService) throw new AgentConsoleError('unavailable')
       const force = optionalBoolean(jsonObject(body, ['force']).force) ?? true
       context.ensureCurrent()
-      const entry = await journalService.generateTodayJournal({ force, now: now(), signal: context.signal })
+      const entry = await journalService.generateTodayJournal({
+        force, now: now(), signal: context.signal, ensureCurrent: () => context.ensureCurrent(),
+      })
       return { kind: 'json', value: { ok: true, entry: (entry ?? null) as unknown as AgentConsoleJson } }
     },
 
@@ -236,27 +303,35 @@ export function createStandalonePhase9ConsoleServices(ports: StandalonePhase9Con
         if (text && allowsText?.(text) === false) return invalidRequest()
       }
       context.ensureCurrent()
-      const sample = await livingMemory.saveVibeSample({
-        ...(id !== undefined ? { id } : {}),
-        agentId,
-        ...(personaId !== undefined ? { personaId } : {}),
-        ...(scopeKind !== undefined ? { scopeKind } : {}),
-        ...(scenarioTag !== undefined ? { scenarioTag } : {}),
-        ...(badExample !== undefined ? { badExample } : {}),
-        preferredExample,
-        ...(note !== undefined ? { note } : {}),
-        ...(enabled !== undefined ? { enabled } : {}),
-        createdAt: now(),
-      })
+      let sample
+      try {
+        sample = await livingMemory.saveVibeSample({
+          ...(id !== undefined ? { id } : {}),
+          agentId,
+          ...(personaId !== undefined ? { personaId } : {}),
+          ...(scopeKind !== undefined ? { scopeKind } : {}),
+          ...(scenarioTag !== undefined ? { scenarioTag } : {}),
+          ...(badExample !== undefined ? { badExample } : {}),
+          preferredExample,
+          ...(note !== undefined ? { note } : {}),
+          ...(enabled !== undefined ? { enabled } : {}),
+          createdAt: now(),
+        })
+      } catch (error) {
+        if (error instanceof Error && error.message === 'vibe_sample_agent_mismatch') {
+          throw new AgentConsoleError('conflict')
+        }
+        throw error
+      }
       await onVibeSamplesChanged?.()
       return { kind: 'json', value: { ok: true, sample: sample as unknown as AgentConsoleJson } }
     },
 
     async 'jarvis.vibe.delete'({ params }, context) {
-      if (!livingMemory) throw new AgentConsoleError('unavailable')
+      if (!livingMemory || !agentId) throw new AgentConsoleError('unavailable')
       const id = readId(params.id)
       context.ensureCurrent()
-      const deleted = await livingMemory.deleteVibeSample(id)
+      const deleted = await livingMemory.deleteVibeSample(id, agentId)
       if (!deleted) throw new AgentConsoleError('not_found')
       await onVibeSamplesChanged?.()
       return { kind: 'json', value: { ok: true } }
@@ -275,7 +350,61 @@ export function createStandalonePhase9ConsoleServices(ports: StandalonePhase9Con
         ...(status !== undefined ? { statuses: [status] } : {}),
         limit,
       })
-      return { kind: 'json', value: { openLoops: openLoops as unknown as AgentConsoleJson } }
+      return {
+        kind: 'json',
+        value: { openLoops: openLoops.map(loop => scrubOpenLoop(loop, screenText)) as unknown as AgentConsoleJson },
+      }
+    },
+
+    async 'jarvis.open-loops.status'({ params, body }, context) {
+      if (!livingMemory || !agentId) throw new AgentConsoleError('unavailable')
+      const id = readId(params.id)
+      const requestedStatus = choice(jsonObject(body, ['status']).status, OPEN_LOOP_MUTATION_STATUSES)
+      const targetStatus: OpenLoopStatus = requestedStatus === 'dismissed' ? 'expired' : requestedStatus
+      context.ensureCurrent()
+      const ownedLoops = await livingMemory.listOpenLoops({ agentId, limit: 200 })
+      if (!ownedLoops.some(loop => loop.id === id)) throw new AgentConsoleError('not_found')
+      context.ensureCurrent()
+      const updated = await livingMemory.updateOpenLoopStatus(id, targetStatus, now())
+      if (!updated) throw new AgentConsoleError('not_found')
+      return {
+        kind: 'json',
+        value: { ok: true, openLoop: scrubOpenLoop(updated, screenText) as unknown as AgentConsoleJson },
+      }
+    },
+
+    async 'jarvis.traces.read'({ query }, context) {
+      const limit = readBoundedLimit(query.limit, 30, 100)
+      const platform = query.platform !== undefined ? optionalString(query.platform, 64) : undefined
+      if (query.platform !== undefined && (!platform || !platformPattern.test(platform))) return invalidRequest()
+      const status = query.status !== undefined ? choice(query.status, TRACE_STATUSES) : undefined
+      const sinceHours = readOptionalBoundedInt(query.sinceHours, 1, 720)
+      context.ensureCurrent()
+      if (!turnTraceStore) {
+        return { kind: 'json', value: { available: false, traces: [], stats: null } }
+      }
+      const sinceMs = sinceHours === undefined ? undefined : Math.max(0, now() - sinceHours * HOUR_MS)
+      const [rawTraces, rawStats] = await Promise.all([
+        turnTraceStore.listTraces({
+          ...(agentId !== undefined ? { agentId } : {}),
+          ...(platform !== undefined ? { platform } : {}),
+          ...(status !== undefined ? { status } : {}),
+          ...(sinceMs !== undefined ? { sinceMs } : {}),
+          limit,
+        }),
+        turnTraceStore.summarizeStats({
+          ...(agentId !== undefined ? { agentId } : {}),
+          ...(sinceMs !== undefined ? { sinceMs } : {}),
+        }),
+      ])
+      return {
+        kind: 'json',
+        value: {
+          available: true,
+          traces: rawTraces.map(trace => scrubTrace(trace, screenText)) as unknown as AgentConsoleJson,
+          stats: scrubTraceStats(rawStats, screenText) as unknown as AgentConsoleJson,
+        },
+      }
     },
   }
 
@@ -284,6 +413,7 @@ export function createStandalonePhase9ConsoleServices(ports: StandalonePhase9Con
     'jarvis.journal.read': ['dayKey', 'limit'],
     'jarvis.vibe.read': ['personaId', 'scopeKind', 'enabledOnly', 'limit'],
     'jarvis.open-loops.read': ['subjectId', 'status', 'limit'],
+    'jarvis.traces.read': ['limit', 'platform', 'status', 'sinceHours'],
   }
 
   return AGENT_CONSOLE_SERVICES.flatMap(service => {

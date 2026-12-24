@@ -13,13 +13,19 @@ import type {
   VoiceTurnConfig,
   VoiceTurnInput,
 } from '../../../contracts/voiceSession.js'
+import { protectKernelText, screenedKernelDeltas } from '../../kernel/domain/kernelOutput.js'
 import { createSentenceSpeechChunker, detectWakeWord, validateVoiceAudioFrame } from '../domain/voiceTurnPolicy.js'
+
+const FORBIDDEN_INPUT_MESSAGE = '输入内容包含受保护凭据或敏感信息，已拦截'
+const VOICE_TURN_FAILED_MESSAGE = '语音回合执行失败，请稍后重试'
 
 export interface VoiceSessionControllerOptions {
   readonly kernel: AgentKernel
   readonly asrProvider?: StreamingAsrProvider
   readonly ttsProvider?: StreamingTtsProvider
   readonly defaultConfig?: VoiceTurnConfig
+  readonly allowsText?: (text: string) => boolean
+  readonly sanitizeText?: (text: string) => string
   readonly now?: () => number
 }
 
@@ -83,8 +89,26 @@ async function* validateFrames(frames: AsyncIterable<VoiceAudioFrame>, signal: A
 }
 
 export function createVoiceSessionController(options: VoiceSessionControllerOptions): VoiceSessionController {
-  const { kernel, asrProvider, ttsProvider } = options
+  const { kernel, asrProvider, ttsProvider, allowsText, sanitizeText } = options
   const now = options.now ?? Date.now
+  const guardOutput = Boolean(allowsText || sanitizeText)
+  const screenText = (text: string): string => protectKernelText(text, allowsText)
+  const sanitizeReply = (text: string): string => protectKernelText(text, allowsText, sanitizeText)
+
+  function sanitizeTurnResult(rawResult: KernelTurnResult): KernelTurnResult {
+    if (!guardOutput) return rawResult
+    return {
+      ...rawResult,
+      replyText: sanitizeReply(rawResult.replyText),
+      ...(rawResult.errorMessage === undefined ? {} : { errorMessage: screenText(rawResult.errorMessage) }),
+      pendingApprovals: rawResult.pendingApprovals.map(approval => ({
+        ...approval,
+        argumentsJson: screenText(approval.argumentsJson),
+        summary: screenText(approval.summary),
+      })),
+    }
+  }
+
   let state: VoiceSessionState = 'idle'
   let activeTurn: ActiveTurn | undefined
 
@@ -148,7 +172,12 @@ export function createVoiceSessionController(options: VoiceSessionControllerOpti
     occurredAt: number,
   ): AsyncGenerator<VoiceSessionEvent, { result: KernelTurnResult; totalChunks: number }> {
     const signal = turn.cancellation.signal
+    if (input.ensureCurrent) {
+      await input.ensureCurrent()
+      signal.throwIfAborted()
+    }
     const chunker = ttsProvider && createSentenceSpeechChunker(config)
+    const buffer = guardOutput ? { text: [] as string[], reasoning: [] as string[] } : undefined
     const ttsOptions = {
       signal,
       ...(config.ttsVoice === undefined ? {} : { voice: config.ttsVoice }),
@@ -160,6 +189,8 @@ export function createVoiceSessionController(options: VoiceSessionControllerOpti
     let kernelStream: ReturnType<AgentKernel['streamTurn']> | undefined = kernel.streamTurn({
       turnId: turn.id, clientTurnId: turn.id, platform: 'web', scope: input.scope, senderId: input.senderId, senderName: input.senderName,
       text: transcript, directlyAddressed: true, occurredAt, signal,
+      ...(input.isCurrent ? { isCurrent: input.isCurrent } : {}),
+      ...(input.ensureCurrent ? { ensureCurrent: input.ensureCurrent } : {}),
     })
     let speech: { iterator: AsyncIterator<TtsChunk, unknown>; text: string } | undefined
     let result: KernelTurnResult | undefined
@@ -178,11 +209,16 @@ export function createVoiceSessionController(options: VoiceSessionControllerOpti
 
     function startSpeech(): void {
       if (!ttsProvider || speech) return
-      const text = segments.shift()
-      if (text === undefined) return
-      const iterator = ttsProvider.synthesizeStream(text, ttsOptions)[Symbol.asyncIterator]()
-      speech = { iterator, text }
-      watch(iterator.next(), next => ({ type: 'tts', next }))
+      while (segments.length) {
+        const candidate = segments.shift()!
+        if (allowsText?.(candidate) === false) continue
+        const cleanSegment = guardOutput ? sanitizeReply(candidate) : candidate
+        if (!cleanSegment || allowsText?.(cleanSegment) === false) continue
+        const iterator = ttsProvider.synthesizeStream(cleanSegment, ttsOptions)[Symbol.asyncIterator]()
+        speech = { iterator, text: cleanSegment }
+        watch(iterator.next(), next => ({ type: 'tts', next }))
+        return
+      }
     }
 
     try {
@@ -201,15 +237,63 @@ export function createVoiceSessionController(options: VoiceSessionControllerOpti
         if (update.type === 'kernel') {
           if (update.next.done) {
             kernelStream = undefined
-            result = update.next.value ?? result
-            if (chunker) segments.push(...chunker.flush())
+            result = update.next.value ? sanitizeTurnResult(update.next.value) : result
+            if (chunker && !buffer) segments.push(...chunker.flush())
             continue
           }
-          const event = update.next.value
-          if (event.type === 'turn_complete') result = event.result
-          if (event.type === 'text_delta' && chunker) {
-            for (const segment of chunker.push(event.delta)) segments.push(segment)
-            startSpeech()
+          let event = update.next.value
+          if (buffer) {
+            switch (event.type) {
+              case 'text_delta':
+                buffer.text.push(event.delta)
+                signal.throwIfAborted()
+                watch(kernelStream!.next(), next => ({ type: 'kernel', next }))
+                continue
+              case 'reasoning_delta':
+                buffer.reasoning.push(event.delta)
+                signal.throwIfAborted()
+                watch(kernelStream!.next(), next => ({ type: 'kernel', next }))
+                continue
+              case 'tool_call_result':
+                event = { ...event, content: sanitizeReply(event.content) }
+                break
+              case 'approval_required':
+                event = { ...event, summary: screenText(event.summary) }
+                break
+              case 'skipped':
+                event = { ...event, reason: screenText(event.reason) }
+                break
+              case 'error':
+                event = { ...event, message: VOICE_TURN_FAILED_MESSAGE }
+                break
+              case 'turn_complete': {
+                const reasoning = screenText(buffer.reasoning.join(''))
+                for (const delta of screenedKernelDeltas('reasoning_delta', buffer.reasoning, reasoning)) {
+                  signal.throwIfAborted()
+                  yield { type: 'kernel_event', event: delta, turnId: turn.id, at: now() }
+                }
+                const rawReply = buffer.text.join('')
+                const reply = sanitizeReply(rawReply)
+                for (const delta of screenedKernelDeltas('text_delta', buffer.text, reply)) {
+                  signal.throwIfAborted()
+                  yield { type: 'kernel_event', event: delta, turnId: turn.id, at: now() }
+                }
+                if (chunker && reply && allowsText?.(rawReply) !== false) {
+                  segments.push(...chunker.push(reply), ...chunker.flush())
+                  startSpeech()
+                }
+                const sanitizedResult = sanitizeTurnResult(event.result)
+                result = sanitizedResult
+                event = { ...event, result: sanitizedResult }
+                break
+              }
+            }
+          } else {
+            if (event.type === 'turn_complete') result = event.result
+            if (event.type === 'text_delta' && chunker) {
+              for (const segment of chunker.push(event.delta)) segments.push(segment)
+              startSpeech()
+            }
           }
           signal.throwIfAborted()
           yield { type: 'kernel_event', event, turnId: turn.id, at: now() }
@@ -249,9 +333,18 @@ export function createVoiceSessionController(options: VoiceSessionControllerOpti
     for await (const chunk of transcribe(input, config, signal)) {
       signal.throwIfAborted()
       if (chunk.isFinal) {
-        transcript = chunk.text.trim()
+        const trimmed = chunk.text.trim()
+        if (allowsText?.(chunk.text) === false || allowsText?.(trimmed) === false) {
+          yield { type: 'error', code: 'forbidden_text', message: FORBIDDEN_INPUT_MESSAGE, at: now() }
+          return
+        }
+        transcript = trimmed
         yield { type: 'asr_final', text: chunk.text, at: now() }
         break
+      }
+      if (allowsText?.(chunk.text) === false) {
+        yield { type: 'error', code: 'forbidden_text', message: FORBIDDEN_INPUT_MESSAGE, at: now() }
+        return
       }
       yield { type: 'asr_partial', text: chunk.text, at: now() }
     }
@@ -303,11 +396,10 @@ export function createVoiceSessionController(options: VoiceSessionControllerOpti
       try {
         yield* executeTurn(turn, input, config)
         turn.finished = true
-      } catch (error) {
+      } catch {
         if (!turn.cancellation.signal.aborted) {
           abort()
-          const message = error instanceof Error ? error.message : String(error)
-          yield { type: 'error', code: 'voice_turn_failed', message, at: now() }
+          yield { type: 'error', code: 'voice_turn_failed', message: VOICE_TURN_FAILED_MESSAGE, at: now() }
         }
       }
       yield* turn.lifecycleEvents

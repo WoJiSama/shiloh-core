@@ -35,6 +35,11 @@ const MOOD_TONES = {
   fear: '有些担心',
 }
 
+const SUBTLE_MOOD_TONES: Readonly<Record<string, string>> = {
+  curious: '带着一点好奇',
+  cozy: '感觉惬意放松',
+}
+
 export function createMoodPersonaExtension(options: {
   getMood: (ctx: PersonaExtensionContext) => Promise<SimMoodState | null> | SimMoodState | null
   halfLifeMs?: number
@@ -44,27 +49,47 @@ export function createMoodPersonaExtension(options: {
     const mood = await options.getMood(context)
     if (!mood) return null
     const axes = projectMood(mood, context.now, halfLifeMs)
-    if (isNeutralMood(axes)) return null
+    const elapsedMs = Math.max(0, context.now - mood.updatedAt)
+    const recentReason = mood.reasons?.[0]?.trim().toLowerCase()
+    const subtleTone = recentReason && elapsedMs < halfLifeMs ? SUBTLE_MOOD_TONES[recentReason] : undefined
+    const fading = elapsedMs > MOOD_DECAY_NOTE_AFTER_MS
+
+    if (isNeutralMood(axes)) {
+      if (!subtleTone) return null
+      const undertone = `此刻${subtleTone}。让这点心情轻轻体现在用词和节奏里，耐心回应对方。`
+      return fading ? `${undertone}这些感受正在淡去，留一点余韵就好。` : undertone
+    }
 
     const tones = MOOD_AXES
       .filter(axis => !isNeutralMood({ ...MOOD_RESTING, [axis]: axes[axis] }))
-      .map(axis => axis === 'joy' && axes.joy < MOOD_RESTING.joy ? '兴致稍低' : MOOD_TONES[axis])
+      .map(axis => {
+        if (axis === 'joy') {
+          if (axes.joy < MOOD_RESTING.joy) return '兴致稍低'
+          if (subtleTone) return subtleTone
+        }
+        return MOOD_TONES[axis]
+      })
     const undertone = `此刻${tones.join('，')}。让这点心情轻轻体现在用词和节奏里，耐心回应对方。`
-    const fading = context.now - mood.updatedAt > MOOD_DECAY_NOTE_AFTER_MS
     return fading ? `${undertone}这些感受正在淡去，留一点余韵就好。` : undertone
   })
 }
 
 export function createRhythmPersonaExtension(options: {
   getRhythm: (ctx: PersonaExtensionContext) => Promise<RhythmWindow | null> | RhythmWindow | null
-  timezoneOffsetHours?: number
+  timezoneOffsetHours?: number | (() => number)
   staleThresholdMs?: number
 }): PersonaExtension {
-  const offsetMs = (options.timezoneOffsetHours ?? 8) * 60 * 60_000
+  const resolveTimezoneOffsetHours = (): number => {
+    const raw = typeof options.timezoneOffsetHours === 'function'
+      ? options.timezoneOffsetHours()
+      : options.timezoneOffsetHours
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : 8
+  }
   return createBuiltinExtension({ id: 'rhythm', kind: 'rhythm', priority: 20, description: 'Local conversation rhythm' }, async context => {
     const lines: string[] = []
     if (isCasualTurn(context)) {
       const rhythm = await options.getRhythm(context)
+      const offsetMs = resolveTimezoneOffsetHours() * 60 * 60_000
       const hour = new Date(context.now + offsetMs).getUTCHours()
       if (rhythm && isValidRhythmWindow(rhythm) && isSleeping(hour, rhythm)) {
         lines.push('现在是作息上的深夜时段。闲聊时语气可以轻松、安静一点，照常认真回应对方的问题和请求。')

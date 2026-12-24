@@ -1265,26 +1265,31 @@ const script = String.raw`
         '无法读取附件，请使用图片或不超过 256 KB 的文本文件。', true);
     }
     async function attachFiles(files) {
-      if (sending || capturing.has('files') || !files.length) return;
+      if (sending || capturing.has('files') || !files.length) return false;
       capturing.add('files');
       feedback();
       renderComposer();
+      let attached = 0;
       try {
         for (const file of files) {
           const mime = imageMime(file);
           const key = crypto.randomUUID();
           if (mime && file.size > 0 && file.size <= 32 * 1024 * 1024) {
             putDraft(key, await prepareImage({ mime, base64: await readFileBase64(file) }, file.name));
+            attached++;
           } else if (file.size > 0 && file.size <= 256 * 1024 &&
-              (file.type.startsWith('text/') || /\.(?:txt|md|csv|tsv|log|json)$/iu.test(file.name))) {
+              (file.type.startsWith('text/') || /\.(?:ts|tsx|js|jsx|mjs|cjs|cs|py|go|rs|java|c|cpp|h|hpp|vue|svelte|css|scss|html|xml|sql|sh|ps1|bat|toml|ini|env\.example|yaml|yml|json|md|txt|log|csv|diff|patch)$/iu.test(file.name))) {
             const name = attachmentName(file.name, '文本.txt');
             const text = await file.text();
             if (text.includes('\0')) throw new Error('invalid_file');
             putDraft(key, { label: name, attachment: { kind: 'file', name, mime: 'text/plain', base64: await readFileBase64(file) } });
+            attached++;
           } else throw new Error('invalid_file');
         }
+        return attached > 0;
       } catch (error) {
         attachmentError(error);
+        return false;
       } finally {
         capturing.delete('files');
         renderComposer();
@@ -1664,7 +1669,7 @@ const script = String.raw`
       const source = payload?.sourceWindow;
       const appName = source && typeof source === 'object' ? sanitizeInline(source.appName, 80) : '';
       const winTitle = source && typeof source === 'object' ? sanitizeInline(source.title, 80) : '';
-      if (appName && !command.value.trim()) {
+      if (appName && !command.value.trim() && lines.length) {
         lines.unshift('[来自 ' + appName + (winTitle ? ' · ' + winTitle : '') + ']');
       }
       if (lines.length) {

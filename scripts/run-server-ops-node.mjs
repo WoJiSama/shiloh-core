@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, rm } from 'node:fs/promises'
+import path from 'node:path'
 import { parseArgs } from 'node:util'
 
 const usage = `Usage
@@ -23,6 +24,25 @@ const splitList = value => value?.split(',').map(item => item.trim()).filter(Boo
 function fail(message) {
   console.error(message)
   process.exitCode = 1
+}
+
+async function reportPendingOta(node, installRoot, version) {
+  if (!installRoot) return
+  const pendingPath = path.join(installRoot, '.pending-ota.json')
+  let pending
+  try { pending = JSON.parse(await readFile(pendingPath, 'utf8')) }
+  catch (error) {
+    if (error?.code === 'ENOENT') return
+    return
+  }
+  if (!pending || typeof pending !== 'object' || typeof pending.updateId !== 'string' || !pending.updateId) return
+  const reported = await node.reportUpdateStatus({
+    updateId: pending.updateId,
+    phase: 'succeeded',
+    version: typeof pending.targetVersion === 'string' ? pending.targetVersion : version,
+    ts: Date.now(),
+  })
+  if (reported) await rm(pendingPath, { force: true })
 }
 
 async function main(args) {
@@ -96,7 +116,10 @@ async function main(args) {
   const shutdown = () => node.disconnect('node_shutdown')
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)
-  if (await node.connect()) console.log('Server Ops node connected.')
+  if (await node.connect()) {
+    await reportPendingOta(node, installRoot, currentVersion)
+    console.log('Server Ops node connected.')
+  }
   else if (noReconnect) fail('Server Ops node could not connect or authenticate.')
   else console.warn('The initial Server Ops connection failed. Reconnection is enabled.')
 }

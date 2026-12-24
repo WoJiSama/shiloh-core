@@ -281,6 +281,8 @@ it('opens the memory tab and reloads after editing, forgetting or consolidating 
     '长期记忆',
     '主动追踪',
     '周度自省',
+    '晚间日记',
+    '轻挂念',
     '自动沉淀策略',
     '项目知识库'
   ])

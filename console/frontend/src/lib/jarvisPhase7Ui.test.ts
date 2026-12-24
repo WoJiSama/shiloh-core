@@ -3,6 +3,7 @@ import { NAutoComplete } from 'naive-ui'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import JarvisSettingsPanel from '../components/JarvisSettingsPanel.vue'
 import settingsPanelSource from '../components/JarvisSettingsPanel.vue?raw'
+import { hasUnsavedChanges } from '../composables/useUnsavedGuard'
 import { ApiError } from './api'
 import {
   fetchMountedExtensions,
@@ -227,7 +228,10 @@ describe('QQ kernel settings', () => {
 
     await section.get('[role="switch"][aria-label="彻底退役旧拟人硬编码循环"]').trigger('click')
     await selectOption(section, '默认群聊参与模式', '轻度自然参与（带冷却防刷屏）')
-    const cooldown = section.get<HTMLInputElement>('input[aria-label="群聊冷却时间（秒）"]')
+    expect(section.text()).toContain(
+      '@ 机器人、引用回复、句首叫名字或延续刚进行的对话均立即响应，不受冷却影响；名字在句中或句尾时会结合近期对话判断（如「咬咬希洛」）。防刷屏冷却与每小时上限仅限制无人点名时的主动插话，连续插话无人接茬时会自动收紧节奏并优先用表情表态。'
+    )
+    const cooldown = section.get<HTMLInputElement>('input[aria-label="主动插话防刷屏冷却（秒）"]')
     expect(cooldown.element.value).toBe('15.5')
     await cooldown.setValue('22.75')
     await section.get('input[aria-label="唤醒别名（逗号分隔）"]').setValue('希洛， shiloh, 小希 , ')
@@ -328,7 +332,7 @@ describe('QQ kernel settings', () => {
       groupChatEnabled: true,
       retireLegacyPersonaLoop: false,
       defaultGroupParticipation: 'addressed_only',
-      groupCooldownMs: 15000,
+      groupCooldownMs: 45000,
       wakeAliases: ['希洛', 'shiloh'],
       defaultGroupExtensions: ['qq-media-relay', 'qq-dice'],
       groupPolicies: []
@@ -339,7 +343,7 @@ describe('QQ kernel settings', () => {
 it.each([
   ['personas', ['persona-bindings-title']],
   ['qq', ['qq-kernel-title']],
-  ['memory', ['memory-consolidation-title']],
+  ['memory', ['journal-settings-title', 'memory-consolidation-title']],
   ['mcp', ['mcp-settings-title']],
   [
     'runtime',
@@ -363,7 +367,7 @@ it.each([
       wrapper.findAll('.settings-section').map((block) => block.attributes('aria-labelledby'))
     ).toEqual(blockIds)
   } else {
-    expect(wrapper.findAll('.settings-section')).toHaveLength(10)
+    expect(wrapper.findAll('.settings-section')).toHaveLength(14)
   }
   await wrapper.get('form').trigger('submit')
   await flushPromises()
@@ -372,6 +376,44 @@ it.each([
     expectedVersion: legacySettings.version,
     settings: { ...existingSettings, personaBindings, qqKernel }
   })
+})
+
+it('shares one read and serializes saves across mounted settings panels without dropping draft edits', async () => {
+  let snapshot = legacySettings as JarvisSettingsSnapshot
+  const fetchImpl = vi.fn<typeof fetch>(async (path, init) => {
+    expect(path).toBe('/api/jarvis/settings')
+    if (init?.method === 'GET') return Response.json({ settings: snapshot })
+    const { expectedVersion, settings } = JSON.parse(String(init?.body))
+    if (expectedVersion !== snapshot.version) {
+      return Response.json({ error: 'version_conflict' }, { status: 409 })
+    }
+    snapshot = { ...settings, schema: 1, version: expectedVersion + 1, updatedAt: 200 }
+    return Response.json({ settings: snapshot })
+  })
+  vi.stubGlobal('fetch', fetchImpl)
+  const runtime = mount(JarvisSettingsPanel, { props: { section: 'runtime' } })
+  const memory = mount(JarvisSettingsPanel, { props: { section: 'memory' } })
+  const sibling = mount(JarvisSettingsPanel, { props: { section: 'memory' } })
+  await flushPromises()
+  expect(fetchImpl).toHaveBeenCalledTimes(1)
+  expect(hasUnsavedChanges()).toBe(false)
+
+  const culture = '[role="switch"][aria-label="群文化与名场面感知"]'
+  const journal = '[role="switch"][aria-label="自动生成晚间日记"]'
+  expect(runtime.get(culture).attributes('aria-checked')).toBe('true')
+  await runtime.get(culture).trigger('click')
+  await memory.get(journal).trigger('click')
+  expect(hasUnsavedChanges()).toBe(true)
+  await Promise.all([runtime.get('form').trigger('submit'), memory.get('form').trigger('submit')])
+  await flushPromises()
+
+  const saves = fetchImpl.mock.calls.filter(([, options]) => options?.method === 'PUT')
+  expect(saves.map(([, options]) => JSON.parse(String(options?.body)).expectedVersion)).toEqual([7, 8])
+  expect(snapshot.personaExtensions.groupCulture).toBe(false)
+  expect(snapshot.journal?.enabled).toBe(true)
+  expect(sibling.get(journal).attributes('aria-checked')).toBe('true')
+  expect(sibling.get(culture).attributes('aria-checked')).toBe('false')
+  expect(hasUnsavedChanges()).toBe(false)
 })
 
 it('edits a session binding and suggests paired device IDs while accepting a custom ID', async () => {

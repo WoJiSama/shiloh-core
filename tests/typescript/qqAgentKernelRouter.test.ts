@@ -248,7 +248,7 @@ test('late address verdicts cannot start turns after recall or a live policy cha
 
 test('group policy overrides and the global group switch govern natural participation', () => {
   assert.deepEqual(resolveGroupPolicy(defaults, 'unknown-group'), {
-    groupId: 'unknown-group', enabled: true, participationMode: 'addressed_only', cooldownMs: 15_000,
+    groupId: 'unknown-group', enabled: true, participationMode: 'addressed_only', cooldownMs: 45_000,
     enabledExtensions: ['qq-media-relay', 'qq-dice'], disabledExtensions: [],
   })
   const groupPolicy = {

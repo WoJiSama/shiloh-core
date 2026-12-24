@@ -329,14 +329,19 @@ export function mergeQqIncomingBatch(batch: readonly QqIncomingTurnInput[]): {
     }
   }
 
+  let primaryItem: QqIncomingTurnInput = last
   let latestPlatformMessageId: string | undefined
   for (let i = batch.length - 1; i >= 0; i -= 1) {
-    const id = batch[i]?.platformMessageId?.trim()
+    const candidate = batch[i]!
+    const id = candidate.platformMessageId?.trim()
     if (id) {
       latestPlatformMessageId = id
+      primaryItem = candidate
       break
     }
   }
+  const sourceMessageText = primaryItem.sourceMessageText ?? primaryItem.text
+  const sourceOccurredAt = primaryItem.sourceOccurredAt ?? primaryItem.occurredAt
 
   let earliestReplyToMessageId: string | undefined
   let earliestQuotedMessage: KernelQuotedMessage | undefined
@@ -390,6 +395,8 @@ export function mergeQqIncomingBatch(batch: readonly QqIncomingTurnInput[]): {
 
   const {
     platformMessageId: _oldPlatformMessageId,
+    sourceMessageText: _oldSourceMessageText,
+    sourceOccurredAt: _oldSourceOccurredAt,
     replyToMessageId: _oldReplyToMessageId,
     quotedMessage: _oldQuotedMessage,
     mentionedUserIds: _oldMentionedUserIds,
@@ -403,6 +410,8 @@ export function mergeQqIncomingBatch(batch: readonly QqIncomingTurnInput[]): {
   const merged: QqIncomingTurnInput = {
     ...base,
     text,
+    sourceMessageText,
+    sourceOccurredAt,
     mentionedBot,
     repliedToBot,
     occurredAt: latestOccurredAt,

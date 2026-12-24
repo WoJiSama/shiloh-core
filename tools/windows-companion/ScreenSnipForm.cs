@@ -9,6 +9,7 @@ internal sealed record CapturedScreen(byte[] PngBytes, int Width, int Height);
 internal sealed class ScreenSnipForm : Form
 {
     private const int MaxMonitorPngBytes = 3 * 1024 * 1024;
+    private const int MaxRegionPngBytes = 4 * 1024 * 1024;
     private const string Hint = "拖动框选截图 · 右键或 Esc 取消";
     private static readonly Color Scrim = Color.FromArgb(115, 8, 12, 20);
     private static readonly Color SelectionColor = Color.FromArgb(0x7c, 0x9c, 0xf5);
@@ -141,15 +142,15 @@ internal sealed class ScreenSnipForm : Form
         try
         {
             using var cropped = desktop.Clone(selection, PixelFormat.Format24bppRgb);
-            using var png = new MemoryStream();
-            cropped.Save(png, ImageFormat.Png);
-            CapturedPngBytes = png.ToArray();
-            CapturedWidth = cropped.Width;
-            CapturedHeight = cropped.Height;
+            var capture = EncodePng(cropped, MaxRegionPngBytes);
+            CapturedPngBytes = capture.PngBytes;
+            CapturedWidth = capture.Width;
+            CapturedHeight = capture.Height;
             DialogResult = DialogResult.OK;
         }
         catch (Exception error) when (error is ExternalException or ArgumentException or OutOfMemoryException)
         {
+            CompanionLogger.Write("Encoding a region snip failed.", error);
             DialogResult = DialogResult.Cancel;
         }
     }
@@ -183,12 +184,17 @@ internal sealed class ScreenSnipForm : Form
     internal static CapturedScreen CaptureMonitor(Rectangle bounds)
     {
         using var bitmap = CopyDesktop(bounds);
+        return EncodePng(bitmap, MaxMonitorPngBytes);
+    }
+
+    private static CapturedScreen EncodePng(Bitmap bitmap, int maxBytes)
+    {
         using var png = new MemoryStream();
         var size = bitmap.Size;
         bitmap.Save(png, ImageFormat.Png);
-        while (png.Length > MaxMonitorPngBytes)
+        while (png.Length > maxBytes)
         {
-            var ratio = Math.Clamp(Math.Sqrt(MaxMonitorPngBytes / (double)png.Length) * 0.95, 0.5, 0.85);
+            var ratio = Math.Clamp(Math.Sqrt(maxBytes / (double)png.Length) * 0.95, 0.5, 0.85);
             size = new Size(Math.Max(1, (int)(size.Width * ratio)), Math.Max(1, (int)(size.Height * ratio)));
             using var scaled = new Bitmap(size.Width, size.Height, PixelFormat.Format24bppRgb);
             using (var graphics = Graphics.FromImage(scaled))

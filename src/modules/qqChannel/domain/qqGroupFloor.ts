@@ -6,6 +6,10 @@ export const DEFAULT_IMMEDIATE_WINDOW_MS = 45_000
 export const DEFAULT_MAX_INTERVENING_SAME_SPEAKER = 2
 export const DEFAULT_MAX_UNQUOTED_ELAPSED_MS = 25_000
 export const DEFAULT_REPLY_EXCERPT_MAX_LENGTH = 120
+export const DEFAULT_HOURLY_AMBIENT_LIMIT = 8
+export const DEFAULT_AMBIENT_WINDOW_MS = 60 * 60_000
+const MAX_AMBIENT_REPLY_TIMESTAMPS = 64
+const MAX_RECENT_BOT_REPLY_IDS = 16
 
 export interface GroupFloorTrackerOptions {
   readonly maxGroups?: number
@@ -36,11 +40,21 @@ export interface GroupFloorSnapshot {
   readonly recentSpeakerNames: readonly string[]
 }
 
+export interface AmbientRhythmSnapshot {
+  readonly secondsSinceLastAmbientReply?: number
+  readonly consecutiveUnansweredAmbient: number
+  readonly ambientRepliesInLastHour: number
+  readonly hourlyAmbientLimit: number
+  readonly hourlyLimitReached: boolean
+}
+
 export interface RecordUserMessageInput {
   readonly groupKey: string
   readonly senderId: string
   readonly senderName: string
   readonly messageId?: string
+  readonly addressedBot?: boolean
+  readonly alreadyCountedIngress?: boolean
   readonly occurredAt: number
 }
 
@@ -51,11 +65,20 @@ export interface RecordBotReplyInput {
   readonly replyMessageId?: string
   readonly replyTextExcerpt: string
   readonly repliedAt: number
+  readonly wasAmbient?: boolean
 }
 
 export interface GroupFloorTracker {
+  observeGroupIngress(groupKey: string): void
+  isRecentBotReplyMessage(groupKey: string, messageId: string): boolean
   recordUserMessage(input: RecordUserMessageInput): void
   recordBotReply(input: RecordBotReplyInput): void
+  recordDirectEngagement(groupKey: string): void
+  getAmbientRhythm(
+    groupKey: string,
+    now: number,
+    options?: { readonly hourlyLimit?: number },
+  ): AmbientRhythmSnapshot
   getSnapshot(groupKey: string, now: number): GroupFloorSnapshot | null
   getRecentSpeakers(groupKey: string, now: number): readonly GroupFloorSpeaker[]
   getMessageCount(groupKey: string): number
@@ -139,19 +162,26 @@ export interface ShouldQuoteGroupReplyInput {
 
 interface InternalGroupFloorState {
   lastReplyAt: number | undefined
+  lastAmbientReplyAt: number | undefined
+  consecutiveUnansweredAmbient: number
+  ambientReplyTimestamps: number[]
   lastInterlocutorId: string
   lastInterlocutorName: string
   lastReplyMessageId: string | undefined
+  recentBotReplyIds: string[]
   lastBotTextExcerpt: string
   interveningOtherCount: number
   interveningSameCount: number
   totalInterveningMessages: number
+  ingressCount: number
   messageCount: number
   readonly speakers: Map<string, GroupFloorSpeaker>
 }
 
 const HELP_CUE_RE = /报错|出错|崩溃|怎么弄|如何解决|有人知道|谁知道|求推荐|教程|攻略|https?:\/\//iu
 const QUESTION_CUE_RE = /[?？]|怎么|为什么|帮我|推荐|查一下|请问/u
+const HTTP_URL_RE = /https?:\/\/[^\s<>"“”‘’()[\]{}，。！？、；：…]+/giu
+const MEDIA_RELAY_HOST_RE = /(?:^|\.)(?:bilibili\.com|b23\.tv|douyin\.com|iesdouyin\.com|xiaohongshu\.com|xhslink\.com|youtube\.com|youtu\.be|pixiv\.net)\.?$/iu
 const SOCIAL_LAUGH_RE = /哈哈{2,}|笑死|绷不住|蚌埠|草{2,}|离谱|逆天|好家伙|绝了|太强了|牛逼|(?<![a-z0-9_])nb(?![a-z0-9_])|(?<!\d)666+(?!\d)/iu
 const SOCIAL_CELEBRATION_RE = /中奖|抽到了|出货|上岸|通过了|拿到\s*offer|生日快乐|恭喜/iu
 const CJK_VOCATIVE_BOUNDARY_RE = /^(?:[，,：:、\s!！?？]|你|您|刚才|刚刚|说的|发的|那|这|呢|啊|呀|吗)/u
@@ -184,6 +214,17 @@ function sanitizeNonNegative(value: number | undefined, fallback: number): numbe
   return Math.max(0, value)
 }
 
+function sanitizeNonNegativeInt(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback
+  return Math.max(0, Math.floor(value))
+}
+
+function pruneAmbientTimestamps(state: InternalGroupFloorState, now: number): void {
+  state.ambientReplyTimestamps = state.ambientReplyTimestamps.filter(
+    ts => now - ts >= 0 && now - ts < DEFAULT_AMBIENT_WINDOW_MS,
+  )
+}
+
 export function createGroupFloorTracker(options: GroupFloorTrackerOptions = {}): GroupFloorTracker {
   const maxGroups = sanitizePositiveInt(options.maxGroups, DEFAULT_FLOOR_MAX_GROUPS)
   const maxSpeakersPerGroup = sanitizePositiveInt(options.maxSpeakersPerGroup, DEFAULT_MAX_SPEAKERS_PER_GROUP)
@@ -200,13 +241,18 @@ export function createGroupFloorTracker(options: GroupFloorTrackerOptions = {}):
     }
     const created: InternalGroupFloorState = {
       lastReplyAt: undefined,
+      lastAmbientReplyAt: undefined,
+      consecutiveUnansweredAmbient: 0,
+      ambientReplyTimestamps: [],
       lastInterlocutorId: '',
       lastInterlocutorName: '',
       lastReplyMessageId: undefined,
+      recentBotReplyIds: [],
       lastBotTextExcerpt: '',
       interveningOtherCount: 0,
       interveningSameCount: 0,
       totalInterveningMessages: 0,
+      ingressCount: 0,
       messageCount: 0,
       speakers: new Map(),
     }
@@ -220,6 +266,20 @@ export function createGroupFloorTracker(options: GroupFloorTrackerOptions = {}):
   }
 
   return {
+    observeGroupIngress(groupKey: string): void {
+      if (!groupKey) return
+      const state = getOrCreateGroup(groupKey)
+      state.ingressCount += 1
+    },
+
+    isRecentBotReplyMessage(groupKey: string, messageId: string): boolean {
+      const trimmed = messageId.trim()
+      if (!groupKey || !trimmed) return false
+      const state = groups.get(groupKey)
+      if (!state) return false
+      return state.lastReplyMessageId === trimmed || state.recentBotReplyIds.includes(trimmed)
+    },
+
     recordUserMessage(input: RecordUserMessageInput): void {
       if (!input.groupKey) return
       const state = getOrCreateGroup(input.groupKey)
@@ -253,7 +313,12 @@ export function createGroupFloorTracker(options: GroupFloorTrackerOptions = {}):
         state.speakers.delete(oldestSpeakerId)
       }
 
-      state.messageCount += 1
+      if (!input.alreadyCountedIngress) {
+        state.messageCount += 1
+      }
+      if (input.addressedBot === true) {
+        state.consecutiveUnansweredAmbient = 0
+      }
       if (state.lastReplyAt !== undefined && input.occurredAt >= state.lastReplyAt) {
         if (input.senderId !== state.lastInterlocutorId) {
           state.interveningOtherCount += 1
@@ -270,13 +335,71 @@ export function createGroupFloorTracker(options: GroupFloorTrackerOptions = {}):
       state.lastReplyAt = input.repliedAt
       state.lastInterlocutorId = input.interlocutorId
       state.lastInterlocutorName = normalizeWhitespace(input.interlocutorName)
-      state.lastReplyMessageId = input.replyMessageId && input.replyMessageId.trim().length > 0
+      const trimmedReplyMessageId = input.replyMessageId && input.replyMessageId.trim().length > 0
         ? input.replyMessageId.trim()
         : undefined
+      state.lastReplyMessageId = trimmedReplyMessageId
+      if (trimmedReplyMessageId !== undefined) {
+        const existingIndex = state.recentBotReplyIds.indexOf(trimmedReplyMessageId)
+        if (existingIndex >= 0) {
+          state.recentBotReplyIds.splice(existingIndex, 1)
+        }
+        state.recentBotReplyIds.push(trimmedReplyMessageId)
+        if (state.recentBotReplyIds.length > MAX_RECENT_BOT_REPLY_IDS) {
+          state.recentBotReplyIds.splice(0, state.recentBotReplyIds.length - MAX_RECENT_BOT_REPLY_IDS)
+        }
+      }
       state.lastBotTextExcerpt = truncateExcerpt(input.replyTextExcerpt)
       state.interveningOtherCount = 0
       state.interveningSameCount = 0
       state.totalInterveningMessages = 0
+      if (input.wasAmbient === true) {
+        state.lastAmbientReplyAt = input.repliedAt
+        state.consecutiveUnansweredAmbient += 1
+        pruneAmbientTimestamps(state, input.repliedAt)
+        state.ambientReplyTimestamps.push(input.repliedAt)
+        if (state.ambientReplyTimestamps.length > MAX_AMBIENT_REPLY_TIMESTAMPS) {
+          state.ambientReplyTimestamps.splice(0, state.ambientReplyTimestamps.length - MAX_AMBIENT_REPLY_TIMESTAMPS)
+        }
+      } else {
+        state.consecutiveUnansweredAmbient = 0
+      }
+    },
+
+    recordDirectEngagement(groupKey: string): void {
+      if (!groupKey) return
+      const state = getOrCreateGroup(groupKey)
+      state.consecutiveUnansweredAmbient = 0
+    },
+
+    getAmbientRhythm(
+      groupKey: string,
+      now: number,
+      options?: { readonly hourlyLimit?: number },
+    ): AmbientRhythmSnapshot {
+      const hourlyAmbientLimit = sanitizeNonNegativeInt(options?.hourlyLimit, DEFAULT_HOURLY_AMBIENT_LIMIT)
+      const state = groups.get(groupKey)
+      if (!state) {
+        return {
+          consecutiveUnansweredAmbient: 0,
+          ambientRepliesInLastHour: 0,
+          hourlyAmbientLimit,
+          hourlyLimitReached: 0 >= hourlyAmbientLimit,
+        }
+      }
+      pruneAmbientTimestamps(state, now)
+      const ambientRepliesInLastHour = state.ambientReplyTimestamps.length
+      const secondsSinceLastAmbientReply =
+        state.lastAmbientReplyAt !== undefined && now >= state.lastAmbientReplyAt
+          ? Math.floor((now - state.lastAmbientReplyAt) / 1000)
+          : undefined
+      return {
+        ...(secondsSinceLastAmbientReply !== undefined ? { secondsSinceLastAmbientReply } : {}),
+        consecutiveUnansweredAmbient: state.consecutiveUnansweredAmbient,
+        ambientRepliesInLastHour,
+        hourlyAmbientLimit,
+        hourlyLimitReached: ambientRepliesInLastHour >= hourlyAmbientLimit,
+      }
     },
 
     getSnapshot(groupKey: string, now: number): GroupFloorSnapshot | null {
@@ -328,7 +451,9 @@ export function createGroupFloorTracker(options: GroupFloorTrackerOptions = {}):
     },
 
     getMessageCount(groupKey: string): number {
-      return groups.get(groupKey)?.messageCount ?? 0
+      const state = groups.get(groupKey)
+      if (!state) return 0
+      return state.ingressCount + state.messageCount
     },
 
     clearGroup(groupKey: string): void {
@@ -461,7 +586,7 @@ export function evaluateActiveFloorCandidate(input: EvaluateActiveFloorInput): G
     return {
       eligible: true,
       kind: 'immediate_group_followup',
-      interveningMessages: 0,
+      interveningMessages: snapshot.totalInterveningMessages,
       secondsSinceBotReply,
     }
   }
@@ -471,13 +596,15 @@ export function evaluateActiveFloorCandidate(input: EvaluateActiveFloorInput): G
 
 export function detectAmbientGroupSignal(input: AmbientGroupSignalInput): AmbientGroupSignal {
   const message = input.text.trim()
-  const hasHelpCue = HELP_CUE_RE.test(message)
-  const hasQuestionCue = message.length >= 6 && QUESTION_CUE_RE.test(message)
+  const cueText = message.replace(HTTP_URL_RE, url =>
+    MEDIA_RELAY_HOST_RE.test(URL.parse(url)?.hostname ?? '') ? ' ' : url).trim()
+  const hasHelpCue = HELP_CUE_RE.test(cueText)
+  const hasQuestionCue = cueText.length >= 6 && QUESTION_CUE_RE.test(cueText)
   if (hasHelpCue || hasQuestionCue) {
     return 'help_or_question'
   }
 
-  if (SOCIAL_LAUGH_RE.test(message) || SOCIAL_CELEBRATION_RE.test(message)) {
+  if (SOCIAL_LAUGH_RE.test(cueText) || SOCIAL_CELEBRATION_RE.test(cueText)) {
     return 'social_moment'
   }
 

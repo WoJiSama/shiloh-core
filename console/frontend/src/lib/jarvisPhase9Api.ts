@@ -5,6 +5,15 @@ import type {
   GroupGovernanceGroupStatus,
   TrackedGoalDto
 } from '../../../../src/contracts/butlerAutonomy'
+import type { KernelTurnTrace, KernelTurnTraceStats } from '../../../../src/contracts/agentKernel'
+import type {
+  OpenLoopRecord,
+  OpenLoopStatus,
+  ShilohJournalEntry,
+  VibeFeedbackSample,
+  VibeFeedbackSaveInput,
+  VibeScopeKind
+} from '../../../../src/contracts/livingMemory'
 import { api } from './api'
 import { queryPath } from './jarvisTransport'
 
@@ -28,6 +37,14 @@ export type {
   GroupGovernanceGroupStatus,
   GroupGovernanceStatusSnapshot
 } from '../../../../src/contracts/butlerAutonomy'
+export type {
+  KernelTurnTrace,
+  KernelTurnTraceStats,
+  OpenLoopRecord,
+  OpenLoopStatus,
+  ShilohJournalEntry,
+  VibeFeedbackSample
+}
 
 interface RequestOptions {
   signal?: AbortSignal
@@ -35,6 +52,9 @@ interface RequestOptions {
 
 const goalsPath = '/api/jarvis/goals'
 const reflectionsPath = '/api/jarvis/reflections'
+const journalPath = '/api/jarvis/journal'
+const vibePath = '/api/jarvis/vibe-samples'
+const openLoopsPath = '/api/jarvis/open-loops'
 
 function request<T>(path: string, options: RequestInit) {
   return api<T>(path, { ...options, cache: 'no-store', redirect: 'error' })
@@ -104,4 +124,88 @@ export function fetchJarvisGovernanceStatus(options?: RequestOptions) {
     groups: GroupGovernanceGroupStatus[]
     events: GroupGovernanceAuditEvent[]
   }>('/api/jarvis/governance/status', { method: 'GET', ...options })
+}
+
+export function fetchJarvisJournal(limit?: number, options?: RequestOptions) {
+  return request<{ entries: ShilohJournalEntry[] }>(queryPath(journalPath, { limit }), {
+    method: 'GET',
+    ...options
+  })
+}
+
+export function generateJarvisJournal(force = true) {
+  return post<{ ok: true; entry: ShilohJournalEntry | null }>(`${journalPath}/generate`, { force })
+}
+
+export function fetchJarvisVibeSamples({
+  personaId,
+  scopeKind,
+  enabledOnly,
+  limit,
+  signal
+}: RequestOptions & {
+  personaId?: string
+  scopeKind?: VibeScopeKind
+  enabledOnly?: boolean
+  limit?: number
+} = {}) {
+  const path = queryPath(vibePath, {
+    personaId,
+    scopeKind,
+    enabledOnly: enabledOnly?.toString(),
+    limit
+  })
+  return request<{ samples: VibeFeedbackSample[] }>(path, { method: 'GET', signal })
+}
+
+export function saveJarvisVibeSample(input: Omit<VibeFeedbackSaveInput, 'agentId' | 'createdAt'>) {
+  return post<{ ok: true; sample: VibeFeedbackSample }>(vibePath, input)
+}
+
+export function deleteJarvisVibeSample(id: string) {
+  return request<{ ok: true }>(`${vibePath}/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function fetchJarvisOpenLoops({
+  subjectId,
+  status,
+  limit,
+  signal
+}: RequestOptions & { subjectId?: string; status?: OpenLoopStatus; limit?: number } = {}) {
+  return request<{ openLoops: OpenLoopRecord[] }>(
+    queryPath(openLoopsPath, { subjectId, status, limit }),
+    {
+      method: 'GET',
+      signal
+    }
+  )
+}
+
+export function setJarvisOpenLoopStatus(id: string, status: 'resolved' | 'dismissed' | 'open') {
+  return post<{ ok: true; openLoop: OpenLoopRecord }>(
+    `${openLoopsPath}/${encodeURIComponent(id)}/status`,
+    { status }
+  )
+}
+
+export function fetchJarvisTurnTraces({
+  limit,
+  platform,
+  status,
+  sinceHours,
+  signal
+}: RequestOptions & {
+  limit?: number
+  platform?: string
+  status?: KernelTurnTrace['status']
+  sinceHours?: number
+} = {}) {
+  return request<{
+    available: boolean
+    traces: KernelTurnTrace[]
+    stats: KernelTurnTraceStats | null
+  }>(queryPath('/api/jarvis/traces', { limit, platform, status, sinceHours }), {
+    method: 'GET',
+    signal
+  })
 }

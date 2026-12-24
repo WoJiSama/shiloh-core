@@ -36,8 +36,8 @@ type Violation = Extract<GroupMessageGovernanceDecision, { kind: 'violation' }>
 interface PendingChallenge extends AuditSubject {
   readonly code: string
   readonly dryRun: boolean
-  readonly expiresAt: number
-  readonly timer: ReturnType<typeof setTimeout>
+  expiresAt: number
+  timer?: ReturnType<typeof setTimeout>
 }
 
 export interface QqGroupGovernanceEngineOptions {
@@ -60,11 +60,15 @@ export function createQqGroupGovernanceEngine(options: QqGroupGovernanceEngineOp
   const auditEvents: GroupGovernanceAuditEvent[] = []
   let nextAuditIndex = 0
   let closed = false
+  const engineAbort = new AbortController()
   let settings = getSettings()
   indexGovernanceRules(settings)
 
   function cancelChallenge(key: string, challenge: PendingChallenge): void {
-    clearTimeout(challenge.timer)
+    if (challenge.timer !== undefined) {
+      clearTimeout(challenge.timer)
+      delete challenge.timer
+    }
     pendingChallenges.delete(key)
   }
 
@@ -157,6 +161,7 @@ export function createQqGroupGovernanceEngine(options: QqGroupGovernanceEngineOp
           requiredTokens: [code],
           fallbackText,
           maxChars: 240,
+          signal: engineAbort.signal,
         })
         if (rendered.text.trim() && rendered.text.includes(code)) text = rendered.text
       } catch {
@@ -164,6 +169,10 @@ export function createQqGroupGovernanceEngine(options: QqGroupGovernanceEngineOp
       }
       if (pendingChallenges.get(key) !== challenge) return { handled: true, dryRun: false }
     }
+    const timeoutMs = rule.joinTimeoutSeconds * 1000
+    challenge.expiresAt = now() + timeoutMs
+    challenge.timer = setTimeout(() => { void expireChallenge(key, challenge) }, timeoutMs)
+    challenge.timer.unref()
     const sent = await sendText(input.sendGroupText, text)
     if (!sent && pendingChallenges.get(key) === challenge) cancelChallenge(key, challenge)
     recordAudit(input, 'join_challenge', sent ? 'prompted' : 'error', false,
@@ -231,6 +240,7 @@ export function createQqGroupGovernanceEngine(options: QqGroupGovernanceEngineOp
               },
               fallbackText,
               maxChars: 200,
+              signal: engineAbort.signal,
             })
             if (rendered.text.trim()) warningText = rendered.text
           } catch {
@@ -281,13 +291,15 @@ export function createQqGroupGovernanceEngine(options: QqGroupGovernanceEngineOp
       }
       const code = String(generateCode())
       const timeoutMs = rule.joinTimeoutSeconds * 1000
-      const expiresAt = now() + timeoutMs
-      const timer = setTimeout(() => { void expireChallenge(key, challenge) }, timeoutMs)
-      timer.unref()
-      const challenge: PendingChallenge = { groupId, userId, ...(userName === undefined ? {} : { userName }), occurredAt,
-        code, dryRun: rule.dryRun, expiresAt, timer }
+      const challenge: PendingChallenge = {
+        groupId, userId, ...(userName === undefined ? {} : { userName }), occurredAt,
+        code, dryRun: rule.dryRun, expiresAt: Number.POSITIVE_INFINITY,
+      }
       pendingChallenges.set(key, challenge)
       if (!rule.dryRun) return promptMember(input, rule, key, challenge)
+      challenge.expiresAt = now() + timeoutMs
+      challenge.timer = setTimeout(() => { void expireChallenge(key, challenge) }, timeoutMs)
+      challenge.timer.unref()
       recordAudit(input, 'join_challenge', 'dry_run', true, 'Observed a join eligible for verification')
       return Promise.resolve({ handled: true, code, dryRun: true })
     },
@@ -357,7 +369,10 @@ export function createQqGroupGovernanceEngine(options: QqGroupGovernanceEngineOp
 
     close() {
       closed = true
-      for (const { timer } of pendingChallenges.values()) clearTimeout(timer)
+      engineAbort.abort()
+      for (const { timer } of pendingChallenges.values()) {
+        if (timer !== undefined) clearTimeout(timer)
+      }
       pendingChallenges.clear()
       burstWindows.clear()
       userWarnCooldowns.clear()

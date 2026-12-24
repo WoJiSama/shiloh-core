@@ -93,9 +93,15 @@ test('policy uses only opted-in group rules and accepts standalone verification 
     recentTimestamps: [startAt, startAt, startAt], now: startAt, isOwner: false }
   assert.deepEqual(evaluateGroupMessageGovernance({ ...input, isOwner: true, text: 'promo' }), { kind: 'allow' })
   assert.deepEqual(evaluateGroupMessageGovernance(input), { kind: 'verify_passed', shortCircuitLlm: true })
-  assert.deepEqual(evaluateGroupMessageGovernance({ ...input, text: 'promo' }), { kind: 'verify_pending', shortCircuitLlm: false })
-  assert.deepEqual(evaluateGroupMessageGovernance({ ...input, text: '', expectedCode: '' }), { kind: 'verify_pending', shortCircuitLlm: false })
-  assert.deepEqual(evaluateGroupMessageGovernance({ ...input, text: '1234', rule: { ...baseRule, dryRun: false } }),
+  // Pending joiners cannot bypass burst_flood or ad_guard
+  assert.deepEqual(evaluateGroupMessageGovernance({ ...input, text: 'promo' }), {
+    kind: 'violation', trigger: 'burst_flood', detail: 'At least 3 messages in 5 seconds', shortCircuitLlm: false,
+  })
+  assert.deepEqual(evaluateGroupMessageGovernance({ ...input, text: 'promo', recentTimestamps: [startAt] }), {
+    kind: 'violation', trigger: 'ad_guard', matchedKeyword: 'Promo', detail: 'Matched a configured advertising keyword', shortCircuitLlm: false,
+  })
+  assert.deepEqual(evaluateGroupMessageGovernance({ ...input, text: '', expectedCode: '', recentTimestamps: [startAt] }), { kind: 'verify_pending', shortCircuitLlm: false })
+  assert.deepEqual(evaluateGroupMessageGovernance({ ...input, text: '1234', recentTimestamps: [startAt], rule: { ...baseRule, dryRun: false } }),
     { kind: 'verify_pending', shortCircuitLlm: true })
 })
 
@@ -146,18 +152,23 @@ test('a matching reply verifies the joining member and cancels the unrefed timer
   assert.equal(timers.unrefed(), 1)
   assert.equal(f.engine.getStatus().groups[0]?.pendingVerifications, 1)
   assert.match(f.messages[0] ?? '', /30 秒内回复验证码 4321/u)
-  assert.equal((await f.message({ text: 'promo 4321' })).shortCircuitLlm, true)
+  assert.equal((await f.message({ text: 'hello 4321' })).shortCircuitLlm, true)
   assert.equal(f.messages.length, 1)
+  // Advertising during pending verification is still moderated (not bypassed)
+  const pendingAd = await f.message({ text: 'promo 4321' })
+  assert.equal(pendingAd.trigger, 'ad_guard')
+  assert.equal(pendingAd.shortCircuitLlm, true)
+  assert.equal(f.messages.length, 2)
   assert.deepEqual(await f.message({ text: ' 4321 ' }), {
     handled: true, shortCircuitLlm: true, trigger: 'join_verified', outcome: 'verified',
   })
   assert.equal(timers.active.size, 0)
   assert.equal(f.engine.getStatus().groups[0]?.pendingVerifications, 0)
-  assert.equal(f.engine.getStatus().groups[0]?.recentTriggerCount, 2)
-  assert.equal(f.messages[1], '入群验证通过。')
+  assert.equal(f.engine.getStatus().groups[0]?.recentTriggerCount, 3)
+  assert.equal(f.messages[2], '入群验证通过。')
   timers.tick(30_000)
   assert.deepEqual(f.engine.getStatus().events.map(event => [event.trigger, event.outcome, event.dryRun]), [
-    ['join_verified', 'verified', false], ['join_challenge', 'prompted', false],
+    ['join_verified', 'verified', false], ['ad_guard', 'warned', false], ['join_challenge', 'prompted', false],
   ])
   assert.ok(f.engine.getStatus().events.every(event => !event.detail.includes('4321') && !Object.hasOwn(event, 'code')))
   assert.deepEqual(f.notices, [])

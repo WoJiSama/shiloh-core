@@ -28,7 +28,7 @@ import {
   resolveOwnerAccountId,
 } from '../core/index.js'
 import type { KernelToolContext } from '../contracts/agentKernel.js'
-import type { AgentToolContext } from '../contracts/agentTool.js'
+import type { AgentTool, AgentToolContext } from '../contracts/agentTool.js'
 import { isQqKernelConversation, routeStandaloneQqMessage, routeStandaloneQqNudge } from './standaloneQqMessageIngress.js'
 import { openStandaloneTorrent } from './standaloneTorrent.js'
 import { openStandaloneGroupLog } from './standaloneGroupLog.js'
@@ -75,7 +75,7 @@ import { createAgentMagnetSearchProvider } from '../modules/media/infrastructure
 import { createAgentMagnetSearchTools } from '../modules/tools/infrastructure/agentMagnetSearchTools.js'
 import { createAgentPixivSearchProvider } from '../modules/media/infrastructure/agentPixivSearchProvider.js'
 import { openAgentMusicCookieStore } from './agentMusicCookieStore.js'
-import { createAgentSecretTextCheck } from '../modules/messaging/infrastructure/agentSecretText.js'
+import { createAgentSecretTextCheck, type AgentSecretTextCheck } from '../modules/messaging/infrastructure/agentSecretText.js'
 import { reviewOneBotDelivery } from '../modules/messaging/application/outboundThrottle.js'
 import { createAgentRenderingTools } from '../modules/tools/infrastructure/agentRenderingTools.js'
 import { createAgentTextImageRenderer } from '../modules/media/infrastructure/agentTextImageRenderer.js'
@@ -134,7 +134,8 @@ import { createStandaloneAgentToolAuthor } from './standaloneAgentToolAuthor.js'
 import { readPersonalFollowFeed } from '../modules/simulation/infrastructure/agentPersonalFollow.js'
 import { createCharacterWorkerGateway } from '../modules/simulation/infrastructure/characterWorkerGateway.js'
 import { findEnabledGovernanceRule } from '../modules/qqChannel/domain/qqGroupGovernancePolicy.js'
-import type { AgentBindingSnapshot, ConversationAddress, PlatformUserRef } from '../contracts/agentBinding.js'
+import { readStandaloneConfigDocument } from './standaloneAgentConfigDocument.js'
+import { neutralAgentPersonaId, type AgentBindingSnapshot, type ConversationAddress, type PlatformUserRef } from '../contracts/agentBinding.js'
 import type { GroupGovernanceRule } from '../contracts/butlerAutonomy.js'
 
 const logger = {
@@ -642,7 +643,16 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
     const reviewBackend = config.characterConsistency
     const hostSecrets = standaloneAgentSecrets(config, process.env)
     let hostSecretCheck = createAgentSecretTextCheck(hostSecrets)
-    const allowsSecretText = (text: string) => hostSecretCheck(text)
+    const allowsSecretText: AgentSecretTextCheck = Object.defineProperty(
+      function allowsSecretText(text: string): boolean {
+        return hostSecretCheck(text)
+      },
+      'maxSecretLength',
+      {
+        enumerable: true,
+        get(): number { return hostSecretCheck.maxSecretLength ?? 0 },
+      },
+    ) as AgentSecretTextCheck
     const prepareHostSecrets = (values: readonly string[]) => {
       const added = [...new Set(values.filter(value => value && !hostSecrets.includes(value)))]
       if (!added.length) return () => {}
@@ -718,6 +728,49 @@ return 1`
       const settings = jarvisRuntime?.getSettings().groupGovernance
       return settings && findEnabledGovernanceRule(settings, groupId)
     }
+    const isLegacyAutonomyRetired = () => Boolean(
+      jarvisRuntime && (jarvisRuntime.getSettings().qqKernel?.retireLegacyPersonaLoop ?? DEFAULT_QQ_KERNEL_SETTINGS.retireLegacyPersonaLoop),
+    )
+    const redactUnifiedSubject = async (input: {
+      readonly agentId: string
+      readonly subjectId: string
+      readonly scope?: import('../contracts/unifiedStorage.js').UnifiedScopeKey
+      readonly scopeKind?: 'group' | 'private'
+      readonly conversationId?: string
+      readonly disabled?: boolean
+      readonly now: number
+    }) => {
+      const redact = jarvisRuntime?.storage.redactSubject
+      if (!redact) return
+      if (input.scope) {
+        await redact({
+          agentId: input.agentId,
+          subjectId: input.subjectId,
+          scope: input.scope,
+          disabled: input.disabled ?? true,
+          now: input.now,
+        })
+        return
+      }
+      if (input.scopeKind === 'group' && input.conversationId) {
+        const scopes: import('../contracts/unifiedStorage.js').UnifiedScopeKey[] = [
+          { trustDomain: 'public', agentId: input.agentId, scopeKind: 'group', scopeId: input.conversationId },
+          { trustDomain: 'public', agentId: input.agentId, scopeKind: 'group', scopeId: `qq:shared:${input.conversationId}` },
+        ]
+        for (const candidate of adapters) {
+          if (candidate.account.platform !== 'qq') continue
+          const target: ConversationAddress = { account: candidate.account, kind: 'group', id: input.conversationId }
+          if (config.resolvePersona(target)?.binding.agentId === input.agentId) {
+            scopes.push({ trustDomain: 'public', agentId: input.agentId, scopeKind: 'group', scopeId: `qq:account:${candidate.account.id}:${input.conversationId}` })
+          }
+        }
+        for (const scope of scopes) {
+          await redact({ agentId: input.agentId, subjectId: input.subjectId, scope, disabled: input.disabled ?? true, now: input.now })
+        }
+        return
+      }
+      await redact({ agentId: input.agentId, subjectId: input.subjectId, disabled: input.disabled ?? true, now: input.now })
+    }
     adapters = config.connections.map(options => {
       const bridge = mediaRelayHost?.bridgeFor(options.connection.id)
       const archiveBridge = torrentHost?.bridgeFor(options.connection.id)
@@ -787,6 +840,21 @@ return 1`
         ...adapter,
         start(accept) {
           return rawStart(async (event, deferMessageWork) => {
+            if (event.kind === 'recall' && jarvisRuntime?.qqRouter.handleRecall &&
+                (event.target.kind === 'private' || event.target.kind === 'group')) {
+              const captured = config.resolvePersona(event.target)?.binding
+              const binding = captured?.connectionId === adapter.id ? captured : undefined
+              if (binding) {
+                await jarvisRuntime.qqRouter.handleRecall({
+                  conversationKind: event.target.kind,
+                  conversationId: event.target.id,
+                  accountId: adapter.account.id,
+                  binding,
+                  messageId: event.messageId,
+                  recalledAt: Date.now(),
+                }).catch(error => diagnostics.emit({ stage: 'runtime', operation: 'qq_recall_sync', outcome: 'failed', code: 'recall_sync_failed', error }))
+              }
+            }
             if (event.kind === 'membership' && event.target.kind === 'group') {
               const rule = governanceRuleFor(event.target.id)
               if (rule && jarvisRuntime) {
@@ -794,7 +862,12 @@ return 1`
                 if (guard.isCurrent()) {
                   const engine = jarvisRuntime.groupGovernanceEngine
                   if (event.action === 'join') {
-                    await engine.handleMemberJoin({ groupId: event.target.id, userId: event.member.id, occurredAt: event.occurredAt, sendGroupText })
+                    const runJoin = async () => {
+                      if (!guard.isCurrent()) return
+                      await engine.handleMemberJoin({ groupId: event.target.id, userId: event.member.id, occurredAt: event.occurredAt, sendGroupText })
+                    }
+                    if (deferMessageWork) deferMessageWork(runJoin)
+                    else await runJoin()
                   } else {
                     engine.handleMemberLeave(event.target.id, event.member.id, event.occurredAt)
                   }
@@ -802,52 +875,65 @@ return 1`
               }
             }
             if (event.kind === 'nudge' && jarvisRuntime?.qqRouter.handleIncomingNudge) {
+              const qqSettings = jarvisRuntime.getSettings().qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS
               const captured = config.resolvePersona(event.target)?.binding
               const binding = captured?.connectionId === adapter.id ? captured : undefined
-              const token = binding && agentBindingToken(binding)
-              const bindingCurrent = () => token !== undefined && config.observeConfigCurrent(() => {
-                const current = config.resolvePersona(event.target)?.binding
-                return current !== undefined && agentBindingToken(current) === token
-              })
-              const handled = await routeStandaloneQqNudge(event, {
-                adapter,
-                ownerId: ownerMasterId,
-                signal: executionSignal,
-                settings: jarvisRuntime.getSettings().qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS,
-                router: binding ? jarvisRuntime.qqRouter : undefined,
-                ...(binding === undefined ? {} : { binding }),
-                allowsKernelNudge: () => bindingCurrent() && adapter.isReady() && storage?.isCurrent() === true,
-                async sendReply(replyText, signal, replyOptions) {
-                  const clean = replyText.trim()
-                  if (!clean || !allowsSecretText(clean)) return { state: 'failed', code: 'forbidden_text' }
-                  const isCurrent = () => !signal.aborted && storage?.isCurrent() === true && bindingCurrent() && adapter.isReady()
-                  const confirmed = { text: clean }
-                  const quoteId = replyOptions?.replyToMessageId
-                  const receipt = await qqKernelDelivery.run(confirmed, () => rawSend({
-                    version: 1, kind: 'message.send', target: event.target,
-                    parts: [{ kind: 'text', text: clean }],
-                    ...(quoteId ? { replyTo: quoteId } : {}),
-                    ...(binding === undefined ? {} : { binding }),
-                  }, { signal, isCurrent, async ensureCurrent() {
-                    if (!isCurrent()) throw new Error('QQ 戳一戳回复授权已失效')
-                  } }))
-                  return receipt.state === 'sent' ? { ...receipt, deliveredText: confirmed.text } : receipt
-                },
-                ...(adapter.actions.interact && binding && event.target.kind === 'group' ? {
-                  async sendPoke(userId, signal) {
-                    const isCurrent = () => !signal.aborted && storage?.isCurrent() === true && bindingCurrent() && adapter.isReady()
-                    if (!isCurrent()) return false
-                    const receipt = await adapter.actions.interact!({
-                      version: 1, kind: 'conversation.interact', target: event.target, binding,
-                      interaction: { kind: 'poke', user: { platform: 'qq', namespace: 'global', id: userId } },
-                    }, { signal, isCurrent, async ensureCurrent() {
-                      if (!isCurrent()) throw new Error('QQ 互动授权已失效')
-                    } })
-                    return receipt.state === 'confirmed'
-                  },
-                } : {}),
-              })
-              if (handled) return
+              if (binding && isQqKernelConversation(event.target, event.sender.id, qqSettings, ownerMasterId)) {
+                const token = agentBindingToken(binding)
+                const bindingCurrent = () => config.observeConfigCurrent(() => {
+                  const current = config.resolvePersona(event.target)?.binding
+                  return current !== undefined && agentBindingToken(current) === token
+                })
+                const runNudge = async (peerSignal?: AbortSignal) => {
+                  const signal = peerSignal ? AbortSignal.any([executionSignal, peerSignal]) : executionSignal
+                  const handled = await routeStandaloneQqNudge(event, {
+                    adapter,
+                    ownerId: ownerMasterId,
+                    signal,
+                    settings: qqSettings,
+                    router: jarvisRuntime!.qqRouter,
+                    binding,
+                    allowsOutputText: allowsMediaText,
+                    allowsKernelNudge: () => !signal.aborted && bindingCurrent() && adapter.isReady() && storage?.isCurrent() === true,
+                    async sendReply(replyText, replySignal, replyOptions) {
+                      const clean = replyText.trim()
+                      if (!clean || !allowsMediaText(clean)) return { state: 'failed', code: 'forbidden_text' }
+                      const isCurrent = () => !replySignal.aborted && storage?.isCurrent() === true && bindingCurrent() && adapter.isReady()
+                      const confirmed = { text: clean }
+                      const quoteId = replyOptions?.replyToMessageId
+                      const receipt = await qqKernelDelivery.run(confirmed, () => rawSend({
+                        version: 1, kind: 'message.send', target: event.target,
+                        parts: [{ kind: 'text', text: clean }],
+                        ...(quoteId ? { replyTo: quoteId } : {}),
+                        binding,
+                      }, { signal: replySignal, isCurrent, async ensureCurrent() {
+                        if (!isCurrent()) throw new Error('QQ 戳一戳回复授权已失效')
+                      } }))
+                      return receipt.state === 'sent' ? { ...receipt, deliveredText: confirmed.text } : receipt
+                    },
+                    ...(adapter.actions.interact && event.target.kind === 'group' ? {
+                      async sendPoke(userId, pokeSignal) {
+                        const isCurrent = () => !pokeSignal.aborted && storage?.isCurrent() === true && bindingCurrent() && adapter.isReady()
+                        if (!isCurrent()) return false
+                        const receipt = await adapter.actions.interact!({
+                          version: 1, kind: 'conversation.interact', target: event.target, binding,
+                          interaction: { kind: 'poke', user: { platform: 'qq', namespace: 'global', id: userId } },
+                        }, { signal: pokeSignal, isCurrent, async ensureCurrent() {
+                          if (!isCurrent()) throw new Error('QQ 互动授权已失效')
+                        } })
+                        return receipt.state === 'confirmed'
+                      },
+                    } : {}),
+                  })
+                  if (!handled && !signal.aborted) await accept(event)
+                }
+                if (deferMessageWork) {
+                  deferMessageWork(runNudge)
+                  return
+                }
+                await runNudge()
+                return
+              }
             }
             if (event.kind !== 'message') return accept(event)
             const msg = event.message
@@ -859,7 +945,7 @@ return 1`
               return current !== undefined && agentBindingToken(current) === token
             })
             return routeStandaloneQqMessage(event, {
-              adapter, accept, ownerId: ownerMasterId, signal: executionSignal, allowsSecretText,
+              adapter, accept, ownerId: ownerMasterId, signal: executionSignal, allowsSecretText, allowsOutputText: allowsMediaText,
               settings: jarvisRuntime?.getSettings().qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS,
               router: binding ? jarvisRuntime?.qqRouter : undefined,
               ...(binding === undefined ? {} : { binding }),
@@ -887,7 +973,7 @@ return 1`
               },
               async sendReply(replyText, signal, replyOptions) {
                 const clean = replyText.trim()
-                if (!clean || !allowsSecretText(clean)) return { state: 'failed', code: 'forbidden_text' }
+                if (!clean || !allowsMediaText(clean)) return { state: 'failed', code: 'forbidden_text' }
                 const isCurrent = () => !signal.aborted && storage?.isCurrent() === true && bindingCurrent() &&
                   host?.allowsKernelIncoming(msg) === true
                 const confirmed = { text: clean }
@@ -939,7 +1025,7 @@ return 1`
                 async sendSticker(cue, signal) {
                   const tool = localEmoji!.builtIn[0]!
                   const cleanCue = cue.trim().slice(0, 32)
-                  if (!cleanCue || !allowsSecretText(cleanCue) || !msg.messageId) return false
+                  if (!cleanCue || !allowsMediaText(cleanCue) || !msg.messageId) return false
                   const isCurrent = () => !signal.aborted && storage?.isCurrent() === true && bindingCurrent() &&
                     host?.allowsKernelIncoming(msg) === true
                   if (!isCurrent()) return false
@@ -1302,7 +1388,7 @@ return 1`
       isExecutionCurrent: () => storage?.isCurrent() === true && config.isConfigCurrent(),
       observeExecutionCurrent: check => config.observeConfigCurrent(check),
       checkToolCurrent: check => config.observeConfigCurrent(check),
-      isLegacyAutonomyRetired: () => jarvisRuntime?.getSettings().qqKernel?.retireLegacyPersonaLoop ?? DEFAULT_QQ_KERNEL_SETTINGS.retireLegacyPersonaLoop,
+      isLegacyAutonomyRetired,
       isConversationOwnedByKernel: (target, senderId) => Boolean(jarvisRuntime &&
         isQqKernelConversation(target, senderId, jarvisRuntime.getSettings().qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS, ownerMasterId)),
       signal: executionSignal,
@@ -1311,10 +1397,7 @@ return 1`
       forbiddenInput: { replyText: config.forbiddenWords.replyText ?? '' },
       allowsToolInput: allowsSecretText,
       resolvePersona: config.resolvePersona,
-      getSection: () => {
-        const retire = jarvisRuntime?.getSettings().qqKernel?.retireLegacyPersonaLoop ?? DEFAULT_QQ_KERNEL_SETTINGS.retireLegacyPersonaLoop
-        return retire ? { ...config.simulation, enabled: false } : config.simulation
-      },
+      getSection: () => isLegacyAutonomyRetired() ? { ...config.simulation, enabled: false } : config.simulation,
       createGroupGames: ({ authorizeBackground }) => createStandaloneGroupGames({ ...gamePorts, authorizeBackground }),
       memorySystem: config.memorySystem,
       midtermMemory: config.midtermMemory,
@@ -1460,6 +1543,7 @@ return 1`
       isLifeThreadsCurrent: () => config.isConfigCurrent() && config.simulation.lifeThreads?.enabled !== false,
       ...(config.tools.localEmoji.enabled ? { collectMessageSticker: (image, context) => localEmoji!.collect(image, context) } : {}),
       localEmojiCleanup: localEmoji,
+      onSubjectForgotten: redactUnifiedSubject,
       isLocalEmojiCurrent: () => config.isConfigCurrent() && config.tools.localEmoji.enabled,
       autoCollectLocalEmoji: config.tools.localEmoji.enabled && config.tools.localEmoji.config.autoCollect === true,
       ...(personProfileExtract ? { personProfileExtract } : {}),
@@ -1475,6 +1559,196 @@ return 1`
       },
       getTodaySpendCny: ledger.todayCostOfScope,
     })
+    termination.signal.throwIfAborted()
+    const jarvisAgentId = config.workspaceAgents[0]?.id ?? config.instance ?? 'shiloh'
+    const jarvisOwnerId = resolveOwnerAccountId(config.bilibiliQuality.masters, 'owner')
+    const featurePolicy = createAgentFeatureSwitches(() => config.featureSwitches)
+    const searchAllowed = (target: ConversationAddress) => !!config.tools.search && featurePolicy.tool('searchInformationTool', target)
+    const webParserTool = builtInTools.find(tool => tool.name === 'webParserTool')
+    const hostSystemContent = (() => {
+      try {
+        const raw = readStandaloneConfigDocument(config.sourceSnapshot.sources.host, config.sourceSnapshot.sources.format).toJS({ maxAliasCount: 100 })
+        return raw && typeof raw === 'object' && !Array.isArray(raw) && typeof (raw as Record<string, unknown>).systemContent === 'string'
+          ? (raw as Record<string, unknown>).systemContent as string
+          : ''
+      } catch {
+        return ''
+      }
+    })()
+    function buildOwnerWebContext(signal?: AbortSignal): AgentToolContext {
+      const combined = signal ? AbortSignal.any([executionSignal, signal]) : executionSignal
+      const owner = { platform: 'web', namespace: 'owner', id: jarvisOwnerId }
+      const binding: AgentBindingSnapshot = {
+        source: 'configured',
+        id: `jarvis-web:${jarvisAgentId}`,
+        revision: config.sourceSnapshot.revision,
+        agentId: jarvisAgentId,
+        personaId: 'default',
+        connectionId: 'jarvis-web',
+        target: { account: { ...owner, id: jarvisAgentId }, kind: 'private', id: jarvisOwnerId },
+      }
+      const isCurrent = () => !combined.aborted && storage?.isCurrent() === true && config.isConfigCurrent()
+      return { binding, actor: { kind: 'user', user: owner }, signal: combined, isCurrent,
+        ensureCurrent: async () => { if (!isCurrent()) throw new Error('网页工具授权已失效') } }
+    }
+    const buildLegacyContext = (kernelCtx: KernelToolContext): AgentToolContext => {
+      const live = host?.buildKernelToolContext(kernelCtx)
+      if (live) return live
+      if (kernelCtx.platform === 'qq') throw new Error('QQ 扩展工具缺少有效会话绑定')
+      const identity = { platform: kernelCtx.platform, namespace: 'global' }
+      const syntheticBinding: AgentBindingSnapshot = {
+        source: 'configured',
+        id: `shiloh-ext:${jarvisAgentId}:${kernelCtx.scope.scopeId}`,
+        revision: config.sourceSnapshot.revision,
+        agentId: jarvisAgentId,
+        personaId: 'default',
+        connectionId: 'shiloh-ext',
+        target: {
+          account: { ...identity, id: jarvisAgentId },
+          kind: kernelCtx.scope.scopeKind === 'group' ? 'group' : 'private',
+          id: kernelCtx.scope.scopeId,
+        },
+      }
+      const combined = kernelCtx.signal ? AbortSignal.any([executionSignal, kernelCtx.signal]) : executionSignal
+      return {
+        binding: syntheticBinding,
+        actor: { kind: 'user', user: { ...identity, id: kernelCtx.senderId } },
+        signal: combined,
+        isCurrent: () => !combined.aborted && storage?.isCurrent() === true && config.isConfigCurrent() && kernelCtx.isCurrent(),
+        ensureCurrent: async () => {
+          if (combined.aborted || storage?.isCurrent() !== true || !config.isConfigCurrent()) throw new Error('扩展工具授权已失效')
+          await kernelCtx.ensureCurrent()
+        },
+      }
+    }
+    const extensionTools = builtInTools.map((tool): AgentTool => ({
+      ...tool,
+      // These legacy search implementations deliver their results into the conversation.
+      ...(imageSearchTools.includes(tool) ? { effect: { optional: ['sendImage', 'sendBundle'] } } : {}),
+      async execute(input, context) {
+        const { target } = context.binding
+        if (target.account.platform === 'qq' && !featurePolicy.tool(tool.name, target)) {
+          return { status: 'failed', content: '当前会话未启用此工具。' }
+        }
+        return tool.execute(input, context)
+      },
+    }))
+    const extensionRegistry = createQqExtensionRegistryFromLegacyTools({ tools: extensionTools, buildLegacyContext })
+    mountQqVerticalExtensions(extensionRegistry, { 'qq-group-governance': [] })
+    mountCoreCapabilityExtensionsFromLegacyTools({ registry: extensionRegistry, tools: extensionTools, buildLegacyContext })
+    jarvisRuntime = createStandaloneJarvisRuntime({
+      dataDir: config.dataDir,
+      agentId: jarvisAgentId,
+      ownerUserId: jarvisOwnerId,
+      qqAgentIds: config.workspaceAgents.map(agent => agent.id),
+      allowQqGroupPersonaOverride: config.connections.length === 1,
+      qqCoalesce: { enabled: true },
+      qqMultiBeatDelay: true,
+      qqLegacyScopeOwner: config.connections.length === 1 && config.workspaceAgents.length === 1 ?
+        { accountId: config.connections[0]!.connection.account.id, agentId: jarvisAgentId } : null,
+      allowsText: allowsSecretText,
+      diagnostics,
+      resolveDiagnosticScope(platform, scope, source) {
+        if (platform !== 'qq') return { kind: 'host' }
+        const kind = scope.scopeKind === 'owner' ? 'private' : scope.scopeKind
+        if (kind !== 'group' && kind !== 'private') return { kind: 'host' }
+        const id = source?.conversationId ?? (scope.scopeKind === 'owner' ? jarvisOwnerId : scope.scopeId)
+        const matches = config.loadedBindings.filter(({ target, connectionId, agentId }) => agentId === scope.agentId && target.account.platform === 'qq' &&
+          target.kind === kind && target.id === id && (source?.accountId === undefined || target.account.id === source.accountId) &&
+          (source?.connectionId === undefined || connectionId === source.connectionId))
+        const binding = matches.length === 1 ? config.resolvePersona(matches[0]!.target)?.binding : undefined
+        return binding ? { kind: 'conversation', binding } : { kind: 'host' }
+      },
+      personaCatalog: {
+        listPersonas: () => config.listPersonas(),
+        resolvePersonaById: id => {
+          const detail = config.resolvePersonaById(id)
+          if (!detail) return null
+          const resolvedSystemContent = detail.id === neutralAgentPersonaId
+            ? '你是通用助手。用清楚自然的语言回答。'
+            : hostSystemContent
+          return {
+            id: detail.id,
+            persona: detail.persona,
+            ...(resolvedSystemContent ? { systemContent: resolvedSystemContent } : {}),
+          }
+        },
+        resolveQqTurnPersona: ({ accountId, connectionId, conversationId, personaId, scope }) => {
+          if (!accountId || !conversationId) return undefined
+          const target: ConversationAddress = { account: { platform: 'qq', namespace: 'global', id: accountId },
+            kind: scope.scopeKind === 'group' ? 'group' : 'private', id: conversationId }
+          const resolved = config.resolvePersona(target)
+          if (!resolved || resolved.binding.agentId !== scope.agentId || resolved.binding.connectionId !== connectionId ||
+              resolved.binding.personaId !== personaId) return undefined
+          return {
+            persona: resolved.persona,
+            ...(resolved.systemContent ? { systemContent: resolved.systemContent } : {}),
+          }
+        },
+      },
+      extensionRegistry,
+      ...(mcp ? { hostMcp: mcp } : {}),
+      env: process.env,
+      resolveChatBackend: () => pools.model.entries[0]!.backend,
+      get chatPool() { return pools.model },
+      resolveParticipationBackend: () => (pools.textTriggerModel ?? pools.model).entries[0]!.backend,
+      get participationPool() { return pools.textTriggerModel ?? pools.model },
+      resolveEmbeddingBackend: () => {
+        const emb = config.semanticMemory.embedding
+        return config.semanticMemory.enabled && emb ? { apiUrl: emb.baseUrl, apiKey: emb.apiKey, model: emb.name } : null
+      },
+      fetch: (url, init) => providerFetch(url, { ...init, redirect: 'error' }),
+      fetchDirect: (url, init) => fetch(url, { ...init, redirect: 'error' }),
+      ...(config.connections.length ? {
+        sendQqOwnerText: async (text, signal, source) => {
+          if (!allowsMediaText(text)) return false
+          const combined = signal ? AbortSignal.any([executionSignal, signal]) : executionSignal
+          const live = () => !combined.aborted && storage?.isCurrent() === true && config.isConfigCurrent()
+          if (!source) {
+            if (!qqAlertAdapter?.sendOwnerAlert) return 'unavailable'
+            const receipt = await qqAlertAdapter.sendOwnerAlert(text, { signal: combined, isCurrent: live })
+            return receipt.state === 'unknown' ? 'unknown' : receipt.state === 'sent'
+          }
+          const adapter = adapters.find(candidate => candidate.account.platform === 'qq' && candidate.account.id === source.accountId)
+          if (!adapter?.isReady()) return false
+          const target: ConversationAddress = { account: adapter.account, kind: 'private', id: jarvisOwnerId }
+          const binding = config.resolvePersona(target)?.binding
+          if (!binding || binding.agentId !== source.agentId || binding.connectionId !== adapter.id) return false
+          const token = agentBindingToken(binding)
+          const isCurrent = () => live() && adapter.isReady() && config.observeConfigCurrent(() => {
+            const current = config.resolvePersona(target)?.binding
+            return current !== undefined && agentBindingToken(current) === token
+          })
+          const receipt = await adapter.actions.send({ version: 1, kind: 'message.send', target, binding, parts: [{ kind: 'text', text }] }, {
+            signal: combined, isCurrent, async ensureCurrent() {
+              if (!isCurrent()) throw new Error('QQ 提醒原会话绑定已失效')
+            },
+          })
+          return receipt.state === 'unknown' ? 'unknown' : receipt.state === 'sent'
+        },
+      } : {}),
+      canSearch: scope => searchAllowed(scope?.scopeKind === 'group'
+        ? { account: { platform: 'qq', namespace: 'global', id: jarvisAgentId }, kind: 'group', id: scope.scopeId.split(':').at(-1)! }
+        : { account: { platform: 'web', namespace: 'owner', id: jarvisAgentId }, kind: 'private', id: jarvisOwnerId }),
+      webSearch: async (query, signal, kernelContext) => {
+        const tool = currentSearchTool()
+        const context = kernelContext?.platform === 'qq' ? buildLegacyContext(kernelContext) : buildOwnerWebContext(signal)
+        const allowed = () => tool === currentSearchTool() && searchAllowed(context.binding.target) && context.isCurrent()
+        if (!tool || !allowed() || !allowsSecretText(query)) throw new Error('搜索不可用')
+        const result = await tool.execute({ query }, { ...context, isCurrent: allowed })
+        if (result.status !== 'succeeded' || !allowed()) throw new Error('搜索失败或渠道已变更')
+        return result.content
+      },
+      ...(webParserTool ? {
+        readWebPage: async (url, signal) => {
+          const result = await webParserTool.execute({ url }, buildOwnerWebContext(signal))
+          if (result.status !== 'succeeded') throw new Error('网页读取失败')
+          return result.content
+        },
+      } : {}),
+    })
+    startupStep = 'start_jarvis'
+    await jarvisRuntime.start()
     termination.signal.throwIfAborted()
     if (config.console.enabled) {
       const authority = consoleAuthority, persistence = consolePersistence!
@@ -1506,6 +1780,7 @@ return 1`
           conversationMemoryCleanup: host.conversationMemoryCleanup,
           groupMemoryCleanup: host.groupMemoryCleanup,
           sourceMemoryCleanup: host.sourceMemoryCleanup,
+          redactUnifiedSubject,
           characters: { describeGroup: runtime.describeGroup, controlCharacter: runtime.controlCharacter } })
         : undefined
       const directory = createStandaloneAgentConsoleDirectory({ bindings, adapters, auth: consoleAuth,
@@ -1567,7 +1842,7 @@ return 1`
                 ['group_moderation', true],
               ]
               for (const [name, enabled] of optionalTools) addTool(name, defaultToolCategory(name), enabled)
-              const retireLegacy = jarvisRuntime?.getSettings().qqKernel?.retireLegacyPersonaLoop ?? DEFAULT_QQ_KERNEL_SETTINGS.retireLegacyPersonaLoop
+              const retireLegacy = isLegacyAutonomyRetired()
               const legacySimPolicy = resolveLegacySimulationPolicy({
                 retireLegacyPersonaLoop: retireLegacy,
                 ...(config.simulation.enabled === undefined ? {} : { simulationEnabled: config.simulation.enabled }),
@@ -1727,165 +2002,7 @@ return 1`
           }
         }), sharedGroup: binding => binding.target.kind === 'group' && config.memorySpaces.available(binding.target),
         services: () => services, configState: persistence.state }))
-      const jarvisAgentId = config.workspaceAgents[0]?.id ?? config.instance ?? 'shiloh'
-      const jarvisOwnerId = resolveOwnerAccountId(config.bilibiliQuality.masters, 'owner')
-      const featurePolicy = createAgentFeatureSwitches(() => config.featureSwitches)
-      const searchAllowed = (target: ConversationAddress) => !!config.tools.search && featurePolicy.tool('searchInformationTool', target)
-      const webParserTool = builtInTools.find(tool => tool.name === 'webParserTool')
-      function buildOwnerWebContext(signal?: AbortSignal): AgentToolContext {
-        const combined = signal ? AbortSignal.any([executionSignal, signal]) : executionSignal
-        const owner = { platform: 'web', namespace: 'owner', id: jarvisOwnerId }
-        const binding: AgentBindingSnapshot = {
-          source: 'configured',
-          id: `jarvis-web:${jarvisAgentId}`,
-          revision: config.sourceSnapshot.revision,
-          agentId: jarvisAgentId,
-          personaId: 'default',
-          connectionId: 'jarvis-web',
-          target: { account: { ...owner, id: jarvisAgentId }, kind: 'private', id: jarvisOwnerId },
-        }
-        const isCurrent = () => !combined.aborted && storage?.isCurrent() === true && config.isConfigCurrent()
-        return { binding, actor: { kind: 'user', user: owner }, signal: combined, isCurrent,
-          ensureCurrent: async () => { if (!isCurrent()) throw new Error('网页工具授权已失效') } }
-      }
-      const buildLegacyContext = (kernelCtx: KernelToolContext): AgentToolContext => {
-        const live = host?.buildKernelToolContext(kernelCtx)
-        if (live) return live
-        if (kernelCtx.platform === 'qq') throw new Error('QQ 扩展工具缺少有效会话绑定')
-        const identity = { platform: kernelCtx.platform, namespace: 'global' }
-        const syntheticBinding: AgentBindingSnapshot = {
-          source: 'configured',
-          id: `shiloh-ext:${jarvisAgentId}:${kernelCtx.scope.scopeId}`,
-          revision: config.sourceSnapshot.revision,
-          agentId: jarvisAgentId,
-          personaId: 'default',
-          connectionId: 'shiloh-ext',
-          target: {
-            account: { ...identity, id: jarvisAgentId },
-            kind: kernelCtx.scope.scopeKind === 'group' ? 'group' : 'private',
-            id: kernelCtx.scope.scopeId,
-          },
-        }
-        const combined = kernelCtx.signal ? AbortSignal.any([executionSignal, kernelCtx.signal]) : executionSignal
-        return {
-          binding: syntheticBinding,
-          actor: { kind: 'user', user: { ...identity, id: kernelCtx.senderId } },
-          signal: combined,
-          isCurrent: () => !combined.aborted && storage?.isCurrent() === true && config.isConfigCurrent() && kernelCtx.isCurrent(),
-          ensureCurrent: async () => {
-            if (combined.aborted || storage?.isCurrent() !== true || !config.isConfigCurrent()) throw new Error('扩展工具授权已失效')
-            await kernelCtx.ensureCurrent()
-          },
-        }
-      }
-      const extensionRegistry = createQqExtensionRegistryFromLegacyTools({ tools: builtInTools, buildLegacyContext })
-      mountQqVerticalExtensions(extensionRegistry, { 'qq-group-governance': [] })
-      mountCoreCapabilityExtensionsFromLegacyTools({ registry: extensionRegistry, tools: builtInTools, buildLegacyContext })
-      jarvisRuntime = createStandaloneJarvisRuntime({
-        dataDir: config.dataDir,
-        agentId: jarvisAgentId,
-        ownerUserId: jarvisOwnerId,
-        qqAgentIds: config.workspaceAgents.map(agent => agent.id),
-        allowQqGroupPersonaOverride: config.connections.length === 1,
-        qqCoalesce: { enabled: true },
-        qqMultiBeatDelay: true,
-        qqLegacyScopeOwner: config.connections.length === 1 && config.workspaceAgents.length === 1 ?
-          { accountId: config.connections[0]!.connection.account.id, agentId: jarvisAgentId } : null,
-        allowsText: allowsSecretText,
-        diagnostics,
-        resolveDiagnosticScope(platform, scope, source) {
-          if (platform !== 'qq') return { kind: 'host' }
-          const kind = scope.scopeKind === 'owner' ? 'private' : scope.scopeKind
-          if (kind !== 'group' && kind !== 'private') return { kind: 'host' }
-          const id = source?.conversationId ?? (scope.scopeKind === 'owner' ? jarvisOwnerId : scope.scopeId)
-          const matches = config.loadedBindings.filter(({ target, connectionId, agentId }) => agentId === scope.agentId && target.account.platform === 'qq' &&
-            target.kind === kind && target.id === id && (source?.accountId === undefined || target.account.id === source.accountId) &&
-            (source?.connectionId === undefined || connectionId === source.connectionId))
-          const binding = matches.length === 1 ? config.resolvePersona(matches[0]!.target)?.binding : undefined
-          return binding ? { kind: 'conversation', binding } : { kind: 'host' }
-        },
-        personaCatalog: {
-          listPersonas: () => config.listPersonas(),
-          resolvePersonaById: id => {
-            const detail = config.resolvePersonaById(id)
-            return detail ? { id: detail.id, persona: detail.persona } : null
-          },
-          resolveQqTurnPersona: ({ accountId, connectionId, conversationId, personaId, scope }) => {
-            if (!accountId || !conversationId) return undefined
-            const target: ConversationAddress = { account: { platform: 'qq', namespace: 'global', id: accountId },
-              kind: scope.scopeKind === 'group' ? 'group' : 'private', id: conversationId }
-            const resolved = config.resolvePersona(target)
-            if (!resolved || resolved.binding.agentId !== scope.agentId || resolved.binding.connectionId !== connectionId ||
-                resolved.binding.personaId !== personaId) return undefined
-            return {
-              persona: resolved.persona,
-              ...(resolved.systemContent ? { systemContent: resolved.systemContent } : {}),
-            }
-          },
-        },
-        extensionRegistry,
-        ...(mcp ? { hostMcp: mcp } : {}),
-        env: process.env,
-        resolveChatBackend: () => pools.model.entries[0]!.backend,
-        get chatPool() { return pools.model },
-        resolveParticipationBackend: () => (pools.textTriggerModel ?? pools.model).entries[0]!.backend,
-        get participationPool() { return pools.textTriggerModel ?? pools.model },
-        resolveEmbeddingBackend: () => {
-          const emb = config.semanticMemory.embedding
-          return config.semanticMemory.enabled && emb ? { apiUrl: emb.baseUrl, apiKey: emb.apiKey, model: emb.name } : null
-        },
-        fetch: (url, init) => providerFetch(url, { ...init, redirect: 'error' }),
-        fetchDirect: (url, init) => fetch(url, { ...init, redirect: 'error' }),
-        ...(config.connections.length ? {
-          sendQqOwnerText: async (text, signal, source) => {
-            if (!allowsSecretText(text)) return false
-            const combined = signal ? AbortSignal.any([executionSignal, signal]) : executionSignal
-            const live = () => !combined.aborted && storage?.isCurrent() === true && config.isConfigCurrent()
-            if (!source) {
-              if (!qqAlertAdapter?.sendOwnerAlert) return 'unavailable'
-              const receipt = await qqAlertAdapter.sendOwnerAlert(text, { signal: combined, isCurrent: live })
-              return receipt.state === 'unknown' ? 'unknown' : receipt.state === 'sent'
-            }
-            const adapter = adapters.find(candidate => candidate.account.platform === 'qq' && candidate.account.id === source.accountId)
-            if (!adapter?.isReady()) return false
-            const target: ConversationAddress = { account: adapter.account, kind: 'private', id: jarvisOwnerId }
-            const binding = config.resolvePersona(target)?.binding
-            if (!binding || binding.agentId !== source.agentId || binding.connectionId !== adapter.id) return false
-            const token = agentBindingToken(binding)
-            const isCurrent = () => live() && adapter.isReady() && config.observeConfigCurrent(() => {
-              const current = config.resolvePersona(target)?.binding
-              return current !== undefined && agentBindingToken(current) === token
-            })
-            const receipt = await adapter.actions.send({ version: 1, kind: 'message.send', target, binding, parts: [{ kind: 'text', text }] }, {
-              signal: combined, isCurrent, async ensureCurrent() {
-                if (!isCurrent()) throw new Error('QQ 提醒原会话绑定已失效')
-              },
-            })
-            return receipt.state === 'unknown' ? 'unknown' : receipt.state === 'sent'
-          },
-        } : {}),
-        canSearch: scope => searchAllowed(scope?.scopeKind === 'group'
-          ? { account: { platform: 'qq', namespace: 'global', id: jarvisAgentId }, kind: 'group', id: scope.scopeId.split(':').at(-1)! }
-          : { account: { platform: 'web', namespace: 'owner', id: jarvisAgentId }, kind: 'private', id: jarvisOwnerId }),
-        webSearch: async (query, signal, kernelContext) => {
-          const tool = currentSearchTool()
-          const context = kernelContext?.platform === 'qq' ? buildLegacyContext(kernelContext) : buildOwnerWebContext(signal)
-          const allowed = () => tool === currentSearchTool() && searchAllowed(context.binding.target) && context.isCurrent()
-          if (!tool || !allowed() || !allowsSecretText(query)) throw new Error('搜索不可用')
-          const result = await tool.execute({ query }, { ...context, isCurrent: allowed })
-          if (result.status !== 'succeeded' || !allowed()) throw new Error('搜索失败或渠道已变更')
-          return result.content
-        },
-        ...(webParserTool ? {
-          readWebPage: async (url, signal) => {
-            const result = await webParserTool.execute({ url }, buildOwnerWebContext(signal))
-            if (result.status !== 'succeeded') throw new Error('网页读取失败')
-            return result.content
-          },
-        } : {}),
-      })
       services.push(...jarvisRuntime.services)
-      jarvisRuntime.start()
       consoleHost = createStandaloneAgentConsole({ frontendDir: config.console.frontendDir, host: config.console.host, port: config.console.port,
         authority, bindings, auth: consoleAuth, services, execution: persistence.execution, commits: persistence.commits,
         ...(managedRestart ? { requestRestart } : {}),
@@ -1923,8 +2040,7 @@ return 1`
       const reportKey = 'agent:health-report:v1:' + createHash('sha256').update(agentConversationKey(binding) + ':' + intervalHours).digest('hex')
       const interval = intervalHours * 3_600_000
       const check = async () => {
-        const retireLegacy = jarvisRuntime?.getSettings().qqKernel?.retireLegacyPersonaLoop ?? DEFAULT_QQ_KERNEL_SETTINGS.retireLegacyPersonaLoop
-        if (retireLegacy) return
+        if (isLegacyAutonomyRetired()) return
         const current = () => {
           if (executionSignal.aborted || storage?.isCurrent() !== true || !config.isConfigCurrent() || !adapter.isReady()) return false
           const active = managementBindings.resolve(binding.target)
@@ -1986,10 +2102,11 @@ return 1`
       try { await run() } catch (error) { clean = false; process.exitCode = 1; diagnostics.emit({ stage: 'host', operation, outcome: 'failed', code: 'shutdown_cleanup_failed', error }) }
     }
     try {
-      // Close Jarvis WebSocket device sockets and SSE streams BEFORE consoleHost.close(),
-      // otherwise server.close() blocks waiting for active upgraded WS connections to end.
-      await cleanup('jarvis_close', () => jarvisRuntime?.close())
+      // Close Jarvis WebSocket device sockets, background timers, and SSE streams BEFORE consoleHost.close(),
+      // so server.close() exits cleanly without hanging on upgraded WS/SSE connections while SQLite stays open.
+      await cleanup('jarvis_transports_close', () => jarvisRuntime?.closeTransports?.())
       await cleanup('console_close', () => consoleHost?.close())
+      await cleanup('jarvis_close', () => jarvisRuntime?.close())
       await cleanup('console_auth_close', () => consoleAuth?.close())
       await cleanup('core_stop', () => host?.stop())
       await cleanup('health_report_close', () => healthCheck)

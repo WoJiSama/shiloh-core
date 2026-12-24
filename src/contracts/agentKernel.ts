@@ -65,6 +65,10 @@ export interface KernelTurnInput {
   readonly senderId: string
   readonly senderName: string
   readonly text: string
+  /** Raw unmodified text of the primary platform message when coalesced; used for tool source verification. */
+  readonly sourceMessageText?: string
+  /** Timestamp of the primary platform message when coalesced; used for tool source verification. */
+  readonly sourceOccurredAt?: number
   readonly connectionId?: string
   readonly accountId?: string
   readonly conversationId?: string
@@ -81,6 +85,8 @@ export interface KernelTurnInput {
   readonly quotedMessage?: KernelQuotedMessage
   /** True when the user directly addressed the agent (DM, Web/PWA, @mention, explicit command). */
   readonly directlyAddressed: boolean
+  /** True when an upstream channel router already ran the structured participation pre-check for this ambient turn. */
+  readonly skipParticipationPreCheck?: boolean
   /** Explicit override when the caller already verified an owner command or device control intent. */
   readonly forcedIntent?: KernelTurnIntent
   /** Tool names withheld from this turn, including discovery. */
@@ -248,6 +254,12 @@ export interface ParticipationPreCheckInput {
   readonly quotedTarget?: string
   readonly mentionedNames?: readonly string[]
   readonly hasImage?: boolean
+  readonly ambientRhythm?: {
+    readonly secondsSinceLastAmbientReply?: number
+    readonly consecutiveUnansweredAmbient: number
+    readonly ambientRepliesInLastHour: number
+    readonly hourlyAmbientLimit: number
+  }
   readonly scope: UnifiedScopeKey
   readonly senderId: string
   readonly senderName: string

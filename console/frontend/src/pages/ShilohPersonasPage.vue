@@ -1,12 +1,20 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { NTabPane, NTabs } from 'naive-ui'
 import JarvisSettingsPanel from '../components/JarvisSettingsPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
+import ShilohVibeSamplesPanel from '../components/ShilohVibeSamplesPanel.vue'
 import type { JarvisPersonaOption } from '../lib/jarvisPhase5Api'
 import ConsoleFeaturePage from './ConsoleFeaturePage.vue'
 
-const tab = ref('bindings')
+const route = useRoute()
+const router = useRouter()
+const tabs = ['bindings', 'catalog', 'vibe'] as const
+const tab = computed(() => tabs.find((item) => item === route.query.tab) ?? 'bindings')
+function selectTab(tab: string | number) {
+  void router.replace({ query: { ...route.query, tab }, hash: route.hash })
+}
 const editor = ref<InstanceType<typeof JarvisSettingsPanel>>()
 const coverage = [
   { field: 'devicePersonas', label: '设备覆盖数' },
@@ -29,8 +37,8 @@ function defaultName(id: string, personas: readonly JarvisPersonaOption[]) {
       title="人设与绑定中心"
       description="维护人设档案，为设备、群聊和 Web 会话分配人设。"
     />
-    <NTabs v-model:value="tab" class="domain-tabs" type="line">
-      <NTabPane name="bindings" tab="分发绑定矩阵" display-directive="show">
+    <NTabs :value="tab" class="domain-tabs" type="line" @update:value="selectTab">
+      <NTabPane name="bindings" tab="分发绑定矩阵" display-directive="show:lazy">
         <section class="panel" aria-label="分发绑定矩阵">
           <JarvisSettingsPanel ref="editor" section="personas">
             <template #summary="{ bindings, personas, loaded }">
@@ -56,6 +64,9 @@ function defaultName(id: string, personas: readonly JarvisPersonaOption[]) {
       </NTabPane>
       <NTabPane name="catalog" tab="人设档案库" display-directive="show:lazy">
         <ConsoleFeaturePage feature="persona" />
+      </NTabPane>
+      <NTabPane name="vibe" tab="口吻样例" display-directive="show:lazy">
+        <ShilohVibeSamplesPanel />
       </NTabPane>
     </NTabs>
   </div>

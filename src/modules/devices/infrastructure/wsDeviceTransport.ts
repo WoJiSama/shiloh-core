@@ -422,12 +422,23 @@ export async function createWsDeviceClientTransport(options: {
       options.onClose?.(reason)
     }
 
-    const connection: DeviceTransportConnection = {
+    const connection: DeviceTransportConnection & { terminate(reason?: string): void } = {
       send(frame) {
         if (closed) throw new Error('WebSocket transport is closed')
         socket.send(JSON.stringify(frame))
       },
       close: reason => finish(reason, 1000),
+      terminate(reason) {
+        const terminable = socket as SocketLike & { terminate?: () => void }
+        let terminated = false
+        if (typeof terminable.terminate === 'function') {
+          try {
+            terminable.terminate()
+            terminated = true
+          } catch { /* Socket cleanup is best effort. */ }
+        }
+        finish(reason ?? 'websocket_terminated', terminated ? undefined : 4000)
+      },
     }
     socket.addEventListener('open', () => {
       if (closed) return
@@ -454,16 +465,28 @@ export function attachWsSocketToGateway(options: {
   gateway: DeviceNodeGateway
   socket: SocketLike
   now?: () => number
+  authTimeoutMs?: number
+  reapIntervalMs?: number
 }): void {
   const { gateway, socket } = options
   const now = options.now ?? Date.now
+  const authTimeoutMs = options.authTimeoutMs ?? 10_000
+  const reapIntervalMs = options.reapIntervalMs ?? 30_000
+  if (!Number.isSafeInteger(authTimeoutMs) || authTimeoutMs <= 0 ||
+      !Number.isSafeInteger(reapIntervalMs) || reapIntervalMs <= 0) throw new TypeError('Invalid WebSocket timer')
   let state: 'awaiting_hello' | 'authenticating' | 'authenticated' | 'closed' = 'awaiting_hello'
   let deviceId: string | undefined
   const earlyFrames: DeviceGatewayFrame[] = []
+  const authDeadline = setTimeout(() => finish('auth_timeout', 4008), authTimeoutMs)
+  const reaper = setInterval(() => gateway.reapStaleDevices(now()), reapIntervalMs)
+  authDeadline.unref()
+  reaper.unref()
 
   function finish(reason: string, code?: number, notifyGateway = true): void {
     if (state === 'closed') return
     state = 'closed'
+    clearTimeout(authDeadline)
+    clearInterval(reaper)
     earlyFrames.length = 0
     if (notifyGateway && deviceId) gateway.disconnectDevice(deviceId, reason)
     if (code !== undefined) closeSocket(socket, code, reason)
@@ -489,6 +512,7 @@ export function attachWsSocketToGateway(options: {
       }
       deviceId = result.device.deviceId
       state = 'authenticated'
+      clearTimeout(authDeadline)
       for (const frame of earlyFrames) gateway.handleDeviceFrame(deviceId, frame, now())
       earlyFrames.length = 0
     } catch {

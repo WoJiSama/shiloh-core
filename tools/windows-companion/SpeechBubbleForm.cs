@@ -46,9 +46,9 @@ internal sealed class SpeechBubbleForm : Form
         expiry.Tick += (_, _) =>
         {
             var now = Environment.TickCount64;
-            if (!Bounds.Contains(Cursor.Position)) remainingMs -= now - lastTick;
+            if (!submitting && !Bounds.Contains(Cursor.Position)) remainingMs -= now - lastTick;
             lastTick = now;
-            if (remainingMs <= 0) Dismiss();
+            if (!submitting && remainingMs <= 0) Dismiss();
         };
     }
 
@@ -136,7 +136,10 @@ internal sealed class SpeechBubbleForm : Form
         if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
         using var corners = new GraphicsPath();
         corners.AddRoundedRectangle(ClientRectangle, new Size(Scale(12), Scale(12)));
-        Region = new Region(corners);
+        var next = new Region(corners);
+        var previous = Region;
+        Region = next;
+        previous?.Dispose();
     }
 
     protected override void WndProc(ref Message message)
@@ -213,6 +216,7 @@ internal sealed class SpeechBubbleForm : Form
             return;
         }
 
+        lastTick = Environment.TickCount64;
         submitting = false;
         approvalFailed = true;
         Reanchor(anchor);

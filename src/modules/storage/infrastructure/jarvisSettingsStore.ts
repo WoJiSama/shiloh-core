@@ -1,7 +1,7 @@
 import type { GoalTrackingSettings, GroupGovernanceRule, GroupGovernanceSettings, WeeklyReflectionSettings } from '../../../contracts/butlerAutonomy.js'
 import type { ButlerBriefingSettings, ButlerMemoryConsolidationSettings, JarvisMcpServerSetting } from '../../../contracts/butlerBrain.js'
 import type {
-  JarvisPersonaBindingSettings, JarvisPushChannelSettings, JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore, JarvisVoiceSettings,
+  JarvisJournalSettings, JarvisPersonaBindingSettings, JarvisPushChannelSettings, JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore, JarvisVoiceSettings,
 } from '../../../contracts/jarvisSettings.js'
 import { WEB_SESSION_ID_PATTERN } from '../../../contracts/jarvisWeb.js'
 import type { GeofenceZone } from '../../../contracts/mobileCompanion.js'
@@ -16,7 +16,7 @@ export const DEFAULT_QQ_KERNEL_SETTINGS: QqKernelSettings = Object.freeze({
   groupChatEnabled: true,
   retireLegacyPersonaLoop: true,
   defaultGroupParticipation: 'addressed_only',
-  groupCooldownMs: 15_000,
+  groupCooldownMs: 45_000,
   wakeAliases: Object.freeze(['希洛', 'shiloh']),
   defaultGroupExtensions: Object.freeze(['qq-media-relay', 'qq-dice']),
   groupPolicies: Object.freeze([]),
@@ -67,6 +67,13 @@ export const DEFAULT_GROUP_GOVERNANCE_SETTINGS: GroupGovernanceSettings = Object
   rules: Object.freeze([]),
 })
 
+export const DEFAULT_JOURNAL_SETTINGS: JarvisJournalSettings = Object.freeze({
+  enabled: false,
+  hour: 22,
+  deliver: false,
+  respectQuietHours: true,
+})
+
 export const DEFAULT_PERSONA_BINDING_SETTINGS: JarvisPersonaBindingSettings = Object.freeze({
   defaultPersonaId: 'default',
   devicePersonas: Object.freeze({}),
@@ -80,7 +87,7 @@ export const DEFAULT_JARVIS_SETTINGS: JarvisSettingsData = Object.freeze({
     wakeWords: Object.freeze([...DEFAULT_WAKE_WORDS]), requireWakeWord: false, bargeInEnabled: true }),
   zones: Object.freeze([]),
   pushChannels: Object.freeze([]),
-  personaExtensions: Object.freeze({ mood: true, rhythm: true, lifeInterests: true }),
+  personaExtensions: Object.freeze({ mood: true, rhythm: true, lifeInterests: true, groupCulture: true }),
   personaBindings: DEFAULT_PERSONA_BINDING_SETTINGS,
   qqOwnerMemorySync: true,
   qqKernel: DEFAULT_QQ_KERNEL_SETTINGS,
@@ -90,11 +97,12 @@ export const DEFAULT_JARVIS_SETTINGS: JarvisSettingsData = Object.freeze({
   goalTracking: DEFAULT_GOAL_TRACKING_SETTINGS,
   weeklyReflection: DEFAULT_WEEKLY_REFLECTION_SETTINGS,
   groupGovernance: DEFAULT_GROUP_GOVERNANCE_SETTINGS,
+  journal: DEFAULT_JOURNAL_SETTINGS,
 })
 
 const settingsFields = [
   'quietHours', 'voice', 'zones', 'pushChannels', 'personaExtensions', 'personaBindings', 'qqOwnerMemorySync', 'qqKernel',
-  'memoryConsolidation', 'briefing', 'mcpServers', 'goalTracking', 'weeklyReflection', 'groupGovernance',
+  'memoryConsolidation', 'briefing', 'mcpServers', 'goalTracking', 'weeklyReflection', 'groupGovernance', 'journal',
 ]
 const personaBindingFields = ['defaultPersonaId', 'devicePersonas', 'groupPersonas', 'sessionPersonas']
 const voiceFields = ['enabled', 'apiUrl', 'apiKeyEnv', 'asrModel', 'ttsModel', 'ttsVoice', 'ttsFormat', 'wakeWords', 'requireWakeWord', 'bargeInEnabled']
@@ -115,6 +123,7 @@ const briefingFields = [
 ]
 const goalTrackingFields = ['enabled', 'maxRunsPerDay', 'defaultIntervalHours', 'respectQuietHours', 'notifyOnFindings']
 const weeklyReflectionFields = ['enabled', 'dayOfWeek', 'hour', 'respectQuietHours', 'deliverReport']
+const journalFields = ['enabled', 'hour', 'deliver', 'respectQuietHours']
 const governanceRuleFields = [
   'groupId', 'enabled', 'joinVerificationEnabled', 'joinTimeoutSeconds', 'burstEnabled', 'burstMaxMessages',
   'burstWindowSeconds', 'adGuardEnabled', 'adKeywords', 'actionMode', 'muteDurationSeconds', 'dryRun',
@@ -363,6 +372,17 @@ function readGroupGovernance(input: unknown, allowsText?: (text: string) => bool
   }
 }
 
+function readJournal(input: unknown): JarvisJournalSettings {
+  if (input === undefined) return DEFAULT_JOURNAL_SETTINGS
+  const settings = readObject(input, 'journal', journalFields)
+  return {
+    enabled: readBoolean(settings.enabled, 'journal.enabled'),
+    hour: readInteger(settings.hour, 'journal.hour', 0, 23),
+    deliver: readBoolean(settings.deliver, 'journal.deliver'),
+    respectQuietHours: readBoolean(settings.respectQuietHours, 'journal.respectQuietHours'),
+  }
+}
+
 function readMcpToolNames(value: unknown, field: string): string[] {
   return requireUniqueIds(readArray(value, field, 64, name => readText(name, field, 128)), field, name => name)
 }
@@ -439,16 +459,22 @@ function readPersonaBindings(input: unknown): JarvisPersonaBindingSettings {
 export function validateJarvisSettingsData(input: unknown, allowsText?: (text: string) => boolean): JarvisSettingsData {
   const data = readObject(input, 'settings', settingsFields)
   const quietHours = readObject(data.quietHours, 'quietHours', ['enabled', 'sleepFrom', 'sleepTo', 'timezoneOffsetHours'])
-  const persona = readObject(data.personaExtensions, 'personaExtensions', ['mood', 'rhythm', 'lifeInterests'])
+  const persona = readObject(data.personaExtensions, 'personaExtensions', ['mood', 'rhythm', 'lifeInterests', 'groupCulture'])
   const { timezoneOffsetHours } = quietHours
   if (typeof timezoneOffsetHours !== 'number' || !Number.isFinite(timezoneOffsetHours) || timezoneOffsetHours < -12 || timezoneOffsetHours > 14) {
     return invalid('quietHours.timezoneOffsetHours')
   }
+  const quietEnabled = readBoolean(quietHours.enabled, 'quietHours.enabled')
+  const sleepFrom = readInteger(quietHours.sleepFrom, 'quietHours.sleepFrom', 0, 23)
+  const sleepTo = readInteger(quietHours.sleepTo, 'quietHours.sleepTo', 0, 23)
+  if (quietEnabled && sleepFrom === sleepTo) {
+    return invalid('quietHours.sleepTo')
+  }
   return {
     quietHours: {
-      enabled: readBoolean(quietHours.enabled, 'quietHours.enabled'),
-      sleepFrom: readInteger(quietHours.sleepFrom, 'quietHours.sleepFrom', 0, 24),
-      sleepTo: readInteger(quietHours.sleepTo, 'quietHours.sleepTo', 0, 24),
+      enabled: quietEnabled,
+      sleepFrom,
+      sleepTo,
       timezoneOffsetHours,
     },
     voice: readVoice(data.voice),
@@ -458,6 +484,7 @@ export function validateJarvisSettingsData(input: unknown, allowsText?: (text: s
       mood: readBoolean(persona.mood, 'personaExtensions.mood'),
       rhythm: readBoolean(persona.rhythm, 'personaExtensions.rhythm'),
       lifeInterests: readBoolean(persona.lifeInterests, 'personaExtensions.lifeInterests'),
+      groupCulture: persona.groupCulture === undefined ? true : readBoolean(persona.groupCulture, 'personaExtensions.groupCulture'),
     },
     personaBindings: readPersonaBindings(data.personaBindings),
     qqOwnerMemorySync: readBoolean(data.qqOwnerMemorySync, 'qqOwnerMemorySync'),
@@ -469,6 +496,7 @@ export function validateJarvisSettingsData(input: unknown, allowsText?: (text: s
     goalTracking: readGoalTracking(data.goalTracking),
     weeklyReflection: readWeeklyReflection(data.weeklyReflection),
     groupGovernance: readGroupGovernance(data.groupGovernance, allowsText),
+    journal: readJournal(data.journal),
   }
 }
 

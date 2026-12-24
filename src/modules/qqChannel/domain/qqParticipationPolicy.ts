@@ -13,7 +13,7 @@ export const DEFAULT_QQ_KERNEL_SETTINGS: QqKernelSettings = {
   groupChatEnabled: true,
   retireLegacyPersonaLoop: true,
   defaultGroupParticipation: 'addressed_only',
-  groupCooldownMs: 15_000,
+  groupCooldownMs: 45_000,
   wakeAliases: ['希洛', 'shiloh'],
   defaultGroupExtensions: ['qq-media-relay', 'qq-dice'],
   groupPolicies: [],
@@ -52,8 +52,10 @@ export function parseQqApprovalCommand(text: string): QqApprovalCommand | null {
 }
 
 const NATURAL_TRAILING_NOISE_RE = /[啦啊呀呢吧~～!！。.\s]+$/u
-const NATURAL_APPROVE_RE = /^(?:行|好的?|可以|嗯|批准(?:吧)?|同意(?:吧)?|通过(?:吧)?|执行(?:吧)?|弄吧|做吧|确认(?:执行)?|ok|yes|go ahead)[啦啊呀呢吧~～!！。.]*$/iu
-const NATURAL_REJECT_RE = /^(?:算了|别(?:做|弄|执行)?(?:了)?|不要(?:了)?|取消(?:吧)?|拒绝(?:吧)?|先别|不用了|不行|no|cancel)[啦啊呀呢吧~～!！。.]*$/iu
+const EXPLICIT_NATURAL_APPROVE_RE = /^(?:批准(?:吧)?|同意(?:吧)?|通过(?:吧)?|执行(?:吧)?|弄吧|做吧|确认(?:执行)?|go ahead)[啦啊呀呢吧~～!！。.]*$/iu
+const AMBIGUOUS_NATURAL_APPROVE_RE = /^(?:行|好的?|可以|嗯|ok|yes)[啦啊呀呢吧~～!！。.]*$/iu
+const EXPLICIT_NATURAL_REJECT_RE = /^(?:别(?:做|弄|执行)?(?:了)?|不要(?:了)?|取消(?:吧)?|拒绝(?:吧)?|先别|不用了|cancel)[啦啊呀呢吧~～!！。.]*$/iu
+const AMBIGUOUS_NATURAL_REJECT_RE = /^(?:算了|不行|no)[啦啊呀呢吧~～!！。.]*$/iu
 const INDEXED_APPROVE_RE = /^(?:批准|同意|通过|执行|\/approve)[ \t\u3000#第]*(\d+)(?:个|项|号)?[啦啊呀呢吧~～!！。.]*$/iu
 const INDEXED_REJECT_RE = /^(?:拒绝|驳回|取消|算了|\/reject)[ \t\u3000#第]*(\d+)(?:个|项|号)?(?:[ \t\u3000:：]+(.+))?$/iu
 
@@ -86,22 +88,32 @@ export function parseNaturalQqApproval(
     }
   }
 
-  const targetId =
-    repliedToApprovalId !== undefined && pendingIds.includes(repliedToApprovalId)
-      ? repliedToApprovalId
-      : pendingIds.length === 1
-        ? pendingIds[0]
-        : undefined
+  const isQuotedApproval = repliedToApprovalId !== undefined && pendingIds.includes(repliedToApprovalId)
+  const targetId = isQuotedApproval
+    ? repliedToApprovalId
+    : pendingIds.length === 1
+      ? pendingIds[0]
+      : undefined
   if (targetId === undefined) return null
 
   const coreLength = Array.from(message.replace(NATURAL_TRAILING_NOISE_RE, '')).length
   if (coreLength === 0) return null
 
-  if (coreLength <= 14 && NATURAL_APPROVE_RE.test(message)) {
-    return { kind: 'approve', commitmentId: targetId }
+  if (coreLength <= 14) {
+    if (EXPLICIT_NATURAL_APPROVE_RE.test(message)) {
+      return { kind: 'approve', commitmentId: targetId }
+    }
+    if (isQuotedApproval && AMBIGUOUS_NATURAL_APPROVE_RE.test(message)) {
+      return { kind: 'approve', commitmentId: targetId }
+    }
   }
-  if (coreLength <= 18 && NATURAL_REJECT_RE.test(message)) {
-    return { kind: 'reject', commitmentId: targetId, reason: 'rejected_by_owner_in_qq' }
+  if (coreLength <= 18) {
+    if (EXPLICIT_NATURAL_REJECT_RE.test(message)) {
+      return { kind: 'reject', commitmentId: targetId, reason: 'rejected_by_owner_in_qq' }
+    }
+    if (isQuotedApproval && AMBIGUOUS_NATURAL_REJECT_RE.test(message)) {
+      return { kind: 'reject', commitmentId: targetId, reason: 'rejected_by_owner_in_qq' }
+    }
   }
 
   return null
@@ -119,6 +131,7 @@ export function resolveGroupPolicy(settings: QqKernelSettings, groupId: string):
 }
 
 function matchWakeAlias(text: string, wakeAliases: readonly string[]) {
+  const explicitAt = /^[@＠]\s*/u.test(text)
   const addressedText = text.replace(/^[@＠]\s*/u, '').toLowerCase().replace(/https?:\/\/[^\s，。！？、]+/gu, ' ')
   let candidateAlias: string | undefined
   for (const value of wakeAliases) {
@@ -130,12 +143,12 @@ function matchWakeAlias(text: string, wakeAliases: readonly string[]) {
     for (let at = addressedText.indexOf(alias); at >= 0; at = addressedText.indexOf(alias, at + 1)) {
       if (left && /[\p{Script=Latin}\p{N}_]$/u.test(addressedText.slice(0, at))) continue
       if (right && /^[\p{Script=Latin}\p{N}_]/u.test(addressedText.slice(at + alias.length))) continue
-      if (at === 0) return { direct: true } as const
+      if (at === 0) return { direct: true, explicitAt, alias: value.trim() } as const
       candidateAlias ??= value.trim()
       break
     }
   }
-  return { direct: false, candidateAlias } as const
+  return { direct: false, explicitAt, candidateAlias } as const
 }
 
 export function evaluateQqParticipation(input: {
@@ -176,10 +189,6 @@ export function evaluateQqParticipation(input: {
     return addressed('group_addressed')
   }
   const match = matchWakeAlias(message, settings.wakeAliases)
-  if (match.direct) return addressed('group_addressed')
-  if (match.candidateAlias) return { ...skip('group_alias_pending'), candidateAlias: match.candidateAlias }
-  if (groupPolicy.participationMode === 'addressed_only') return skip('group_addressed_only_ambient')
-
   const otherTarget = detectExplicitOtherTarget({
     text: message,
     senderId: input.senderId,
@@ -191,6 +200,18 @@ export function evaluateQqParticipation(input: {
     ...(input.recentSpeakers === undefined ? {} : { recentSpeakers: input.recentSpeakers }),
     wakeAliases: settings.wakeAliases,
   })
+  if (match.direct) {
+    if (
+      otherTarget.directedElsewhere &&
+      (otherTarget.reason === 'mentions_other_member' ||
+        (!match.explicitAt && otherTarget.reason === 'replies_to_other_member'))
+    ) {
+      return { ...skip('group_alias_pending'), candidateAlias: match.alias }
+    }
+    return addressed('group_addressed')
+  }
+  if (match.candidateAlias) return { ...skip('group_alias_pending'), candidateAlias: match.candidateAlias }
+  if (groupPolicy.participationMode === 'addressed_only') return skip('group_addressed_only_ambient')
   if (otherTarget.directedElsewhere) return skip('group_directed_elsewhere')
 
   const cooldownMs = groupPolicy.cooldownMs ?? settings.groupCooldownMs

@@ -47,6 +47,14 @@ export interface JarvisPersonaExtensionSettings {
   readonly mood: boolean
   readonly rhythm: boolean
   readonly lifeInterests: boolean
+  readonly groupCulture?: boolean
+}
+
+export interface JarvisJournalSettings {
+  readonly enabled: boolean
+  readonly hour: number
+  readonly deliver: boolean
+  readonly respectQuietHours: boolean
 }
 
 export interface JarvisPersonaBindingSettings {
@@ -75,6 +83,7 @@ export interface JarvisSettingsData {
   readonly goalTracking?: GoalTrackingSettings
   readonly weeklyReflection?: WeeklyReflectionSettings
   readonly groupGovernance?: GroupGovernanceSettings
+  readonly journal?: JarvisJournalSettings
 }
 
 export interface JarvisSettingsSnapshot extends JarvisSettingsData {

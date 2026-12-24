@@ -293,7 +293,7 @@ test('pre-summon window cache is sanitized and shared with the adapter for fallb
   assert.deepEqual(await sent.json(), { ok: true, window })
   assert.deepEqual(updates, [window])
   assert.deepEqual((await api.state()).lastExternalWindow, window)
-  for (const bad of [companion, { ...window, pid: -1 }, { ...window, capturedAt: now + 1 }, { ...window, title: 'x'.repeat(1025) }]) {
+  for (const bad of [companion, { ...window, pid: -1 }, { ...window, capturedAt: now + 6_000 }, { ...window, title: 'x'.repeat(1025) }]) {
     assert.equal((await api.post('context/external-window', bad)).status, 400)
   }
   assert.deepEqual(await (await api.post('context/window')).json(), { ok: true, window })

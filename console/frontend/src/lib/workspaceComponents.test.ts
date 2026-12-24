@@ -18,7 +18,7 @@ import EmbeddedPage from '../pages/EmbeddedPage.vue'
 import CapabilityGate from '../components/CapabilityGate.vue'
 import { workspace } from './workspace'
 import { consoleRestart } from './consoleRestart'
-import { api } from './api'
+import { api, authState, clearToken } from './api'
 import { parseWorkspace, robotLocation } from './workspaceModel'
 const { warning, notice } = vi.hoisted(() => ({ warning: vi.fn(), notice: vi.fn() }))
 vi.mock('./api', async () => ({
@@ -258,7 +258,7 @@ it('shows live devices, L2 approvals, vector index status and the resolved perso
         { deviceId: 'phone', name: '手机', platform: 'android', version: '2.3.0', online: false, capabilities: [] }
       ]
     }
-    expect(path).toBe('/api/jarvis/memories?limit=1')
+    expect(path).toBe('/api/jarvis/memories?limit=200')
     return { memories: [{ id: 'm1' }], total: 1, embeddingConfigured: true }
   })
   const router = createRouter({
@@ -278,7 +278,7 @@ it('shows live devices, L2 approvals, vector index status and the resolved perso
     ['/channels', '2'],
     ['/shiloh', '1'],
     ['/shiloh?panel=verification', '1'],
-    ['/memory', '≥1']
+    ['/memory', '1']
   ])
   expect(overview.get('.matrix-preview').text()).toContain('默认档案')
   expect(overview.get('.matrix-preview').text()).toContain('办公电脑')
@@ -946,6 +946,14 @@ describe('robot workspace components', () => {
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/project-knowledge')
     expect(current()).toBe('记忆与知识')
+
+    const journal = await search('晚间日记')
+    journal.querySelector('button')!.click()
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/memory')
+    expect(router.currentRoute.value.query).toEqual({ tab: 'journal' })
+    expect(current()).toBe('记忆与知识')
+
     const details = page(EmbeddedPage, {}, [router])
     expect(details.find('iframe').exists()).toBe(false)
     expect(details.text()).toContain('尚未提供完整运行明细')
@@ -978,6 +986,50 @@ describe('robot workspace components', () => {
     await flushPromises()
     expect(shell.getComponent(NDrawer).props('show')).toBe(false)
     expect(router.currentRoute.value.path).toBe('/channels')
+  })
+  it('logs out and clears workspace after changing password', async () => {
+    vi.mocked(api).mockImplementation(async (path) => {
+      if (path === '/api/auth/password') return { ok: true }
+      return data()
+    })
+    vi.mocked(clearToken).mockClear()
+    authState.value = { username: 'admin', hasUser: true, tokenWorks: false } as any
+    vi.stubGlobal('__CONSOLE_BUILD__', { revision: 'test', at: '2026-11-18T00:00:00Z' })
+    try {
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }]
+      })
+      await router.push('/')
+      const shell = mount(WorkspaceShell, {
+        props: { appearance: 'light' },
+        attachTo: document.body,
+        global: { plugins: [router] }
+      })
+      wrappers.push(shell)
+      await flushPromises()
+      await shell.get('[aria-label="修改密码"]').trigger('click')
+      await flushPromises()
+      const passwordInputs = shell
+        .findAllComponents(NInput)
+        .filter((input) => input.props('type') === 'password')
+      expect(passwordInputs).toHaveLength(2)
+      passwordInputs[0]!.vm.$emit('update:value', 'old-secret-1')
+      passwordInputs[1]!.vm.$emit('update:value', 'new-secret-2')
+      await flushPromises()
+      const form = document.querySelector<HTMLFormElement>('form.page-stack')!
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await flushPromises()
+      expect(api).toHaveBeenCalledWith(
+        '/api/auth/password',
+        expect.objectContaining({ method: 'POST' })
+      )
+      expect(clearToken).toHaveBeenCalledTimes(1)
+      expect(workspace.data.value).toBeNull()
+      expect(shell.emitted('logout')).toHaveLength(1)
+    } finally {
+      authState.value = null
+    }
   })
 })
 function profile(row = scene(), text = '喜欢天文') {

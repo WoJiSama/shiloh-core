@@ -12,6 +12,7 @@ import type {
 } from '../contracts/butlerBrain.js'
 import { WEB_SESSION_ID_PATTERN } from '../contracts/jarvisWeb.js'
 import type { LongTermMemoryEntry, LongTermMemoryKind, UnifiedScopeKey, UnifiedStoragePort } from '../contracts/unifiedStorage.js'
+import { protectKernelText } from '../modules/kernel/domain/kernelOutput.js'
 import { assertValidUnifiedScopeKey } from '../modules/storage/domain/unifiedStorageDomain.js'
 
 export interface StandalonePhase8ConsolePorts {
@@ -22,6 +23,8 @@ export interface StandalonePhase8ConsolePorts {
   readonly consolidator?: ButlerMemoryConsolidatorPort
   readonly briefingService?: ButlerBriefingServicePort
   readonly mcpBridge?: McpKernelBridgePort
+  readonly allowsText?: (text: string) => boolean
+  readonly sanitizeText?: (text: string) => string
   readonly now?: () => number
 }
 
@@ -82,17 +85,19 @@ function memoryScope(entry: LongTermMemoryEntry) {
   return { scopeKey, trustDomain, scopeKind, scopeId, portable } satisfies JarvisMemoryScopeDto
 }
 
-function toMemoryDto(entry: LongTermMemoryEntry) {
+function toMemoryDto(entry: LongTermMemoryEntry, screenText: (text: string) => string) {
   const { id, provenance, kind, subjectId, content, epistemic,
     status, confidence, importance, tags, embedding, embeddingModel, createdAt, updatedAt, lastAccessedAt, expiresAt, version } = entry
-  return { id, ...memoryScope(entry), sourceScopeKey: provenance.sourceScopeKey, kind, subjectId, content, epistemic, status, confidence,
-    importance, tags, hasEmbedding: Boolean(embedding?.length), embeddingModel, createdAt, updatedAt, lastAccessedAt, expiresAt,
+  return { id, ...memoryScope(entry), sourceScopeKey: provenance.sourceScopeKey, kind, subjectId,
+    content: screenText(content), epistemic, status, confidence,
+    importance, tags: tags.map(screenText), hasEmbedding: Boolean(embedding?.length), embeddingModel, createdAt, updatedAt, lastAccessedAt, expiresAt,
     version } satisfies JarvisMemoryDto
 }
 
 export function createStandalonePhase8ConsoleServices(ports: StandalonePhase8ConsolePorts): readonly AgentConsoleService[] {
-  const { agentId, storage, embeddingPort, consolidator, briefingService, mcpBridge } = ports
+  const { agentId, storage, embeddingPort, consolidator, briefingService, mcpBridge, allowsText } = ports
   const now = ports.now ?? Date.now
+  const screenText = (value: string): string => protectKernelText(value, allowsText)
   const ownerScope = (scopeId: string): UnifiedScopeKey => ({ trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId })
   let pendingMemoryMutation = Promise.resolve()
 
@@ -142,7 +147,7 @@ export function createStandalonePhase8ConsoleServices(ports: StandalonePhase8Con
       } else {
         entries = await storage.longTerm.listEntries(filter)
       }
-      const memories = entries.map(toMemoryDto)
+      const memories = entries.map(entry => toMemoryDto(entry, screenText))
       return { kind: 'json', value: { memories, total: memories.length, embeddingConfigured: Boolean(embeddingPort?.configured),
         embeddingModel: embeddingPort?.model ?? null } }
     },
@@ -151,6 +156,7 @@ export function createStandalonePhase8ConsoleServices(ports: StandalonePhase8Con
       const id = memoryId(params.id)
       await editableMemory(id)
       const { content, tags, importance, kind } = readMemoryEdit(body)
+      if (allowsText?.(content) === false || tags?.some(tag => allowsText?.(tag) === false)) return invalidRequest()
       const embedded = await embed(content, context)
       const saved = await mutateMemory(async () => {
         const existing = await editableMemory(id)
@@ -166,7 +172,7 @@ export function createStandalonePhase8ConsoleServices(ports: StandalonePhase8Con
           ...(embeddingModel === null ? {} : { embeddingModel }),
         })
       })
-      return { kind: 'json', value: { ok: true, memory: toMemoryDto(saved) } }
+      return { kind: 'json', value: { ok: true, memory: toMemoryDto(saved, screenText) } }
     },
 
     async 'jarvis.memories.delete'({ params }, context) {

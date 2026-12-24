@@ -4,7 +4,7 @@ import { AGENT_CONSOLE_SERVICES, AgentConsoleError } from '../contracts/agentCon
 import type { AgentConsoleJson, AgentConsoleService, AgentConsoleSseEvent } from '../contracts/agentConsole.js'
 import type { KernelMessageAttachment, KernelTurnInput } from '../contracts/agentKernel.js'
 import type { DeviceNodeGateway, DevicePlatformKind } from '../contracts/deviceGateway.js'
-import type { JarvisEventCategory, JarvisEventSeverity } from '../contracts/eventBus.js'
+import type { JarvisEvent, JarvisEventCategory, JarvisEventSeverity } from '../contracts/eventBus.js'
 import { WEB_CHAT_TITLE_LIMIT, WEB_SESSION_ID_PATTERN } from '../contracts/jarvisWeb.js'
 import type {
   JarvisApprovalItem, JarvisChatAttachmentDto, JarvisChatMessageDto, JarvisDeviceSummary, JarvisSessionSummary,
@@ -13,7 +13,7 @@ import type {
 import { inspectWebChatAttachment, readWebChatAttachmentMetadata, WEB_CHAT_MAX_ATTACHMENTS, WEB_CHAT_MAX_REQUEST_BYTES } from '../contracts/jarvisWebAttachments.js'
 import type { UnifiedCommitmentStatus, UnifiedScopeKey, WorkingMessageRecord, WorkingSessionRecord } from '../contracts/unifiedStorage.js'
 import { validateDeviceId } from '../modules/devices/domain/deviceProtocol.js'
-import { protectKernelText, screenedKernelDeltas } from '../modules/kernel/domain/kernelOutput.js'
+import { createSlidingStreamScreener, protectKernelText } from '../modules/kernel/domain/kernelOutput.js'
 
 const identifierPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u
 const attachmentKinds = ['image', 'audio', 'video', 'file'] as const
@@ -118,6 +118,28 @@ function compactText(value: string, limit: number): string {
   return value.trim().replace(/\s+/gu, ' ').slice(0, limit).replace(/[\uD800-\uDBFF]$/u, '')
 }
 
+function screenJsonValue(value: unknown, screen: (text: string) => string): unknown {
+  if (typeof value === 'string') return screen(value)
+  if (Array.isArray(value)) return value.map(item => screenJsonValue(item, screen))
+  if (value && typeof value === 'object') {
+    const result: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value)) {
+      result[screen(key)] = screenJsonValue(item, screen)
+    }
+    return result
+  }
+  return value
+}
+
+function screenEventRecord(event: JarvisEvent, screen: (text: string) => string): JarvisEvent {
+  return {
+    ...event,
+    title: screen(event.title),
+    summary: screen(event.summary),
+    payload: screenJsonValue(event.payload, screen) as Readonly<Record<string, unknown>>,
+  }
+}
+
 export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePorts): readonly AgentConsoleService[] {
   const { agentId, ownerUserId, storage, kernel, deviceGateway, eventBus, allowsText, sanitizeText } = ports
   const now = ports.now ?? Date.now
@@ -188,8 +210,16 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
   }
 
   async function* streamChat(input: KernelTurnInput, sessionId: string): AsyncGenerator<AgentConsoleSseEvent> {
-    // Assemble guarded text before sending it so credentials split across deltas are caught.
-    const buffer = allowsText || sanitizeText ? { text: [] as string[], reasoning: [] as string[] } : undefined
+    // Sliding-window screener streams long safe replies live while still catching credentials split across deltas.
+    const textScreener = allowsText || sanitizeText
+      ? createSlidingStreamScreener({
+        ...(allowsText ? { allowsText } : {}),
+        ...(sanitizeText ? { sanitizeText } : {}),
+      })
+      : undefined
+    const reasoningScreener = allowsText
+      ? createSlidingStreamScreener({ allowsText })
+      : undefined
     const observer = ports.observeOwnerTurn?.()
     let updatedAttachments: readonly JarvisChatAttachmentDto[] | undefined
     const onAttachmentAccessChanged = (attachments: readonly JarvisChatAttachmentDto[]) => {
@@ -207,14 +237,18 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
         observer?.onEvent(event)
         switch (event.type) {
           case 'text_delta':
-            if (buffer) {
-              buffer.text.push(event.delta)
+            if (textScreener) {
+              for (const delta of textScreener.push(event.delta)) {
+                yield { event: 'text_delta', data: { type: 'text_delta', delta } }
+              }
               continue
             }
             break
           case 'reasoning_delta':
-            if (buffer) {
-              buffer.reasoning.push(event.delta)
+            if (reasoningScreener) {
+              for (const delta of reasoningScreener.push(event.delta)) {
+                yield { event: 'reasoning_delta', data: { type: 'reasoning_delta', delta } }
+              }
               continue
             }
             break
@@ -232,20 +266,29 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
             break
           case 'turn_complete': {
             try { await ports.onSessionUpdated?.(sessionId) } catch { /* A device refresh can fail independently of the Web turn. */ }
-            if (buffer) {
-              const reasoning = screenText(buffer.reasoning.join(''))
-              for (const delta of screenedKernelDeltas('reasoning_delta', buffer.reasoning, reasoning)) {
-                yield { event: delta.type, data: delta }
+            const { result } = event
+            let screenedReplyText = sanitizeReply(result.replyText)
+            if (result.status !== 'aborted' && result.errorMessage === undefined) {
+              if (reasoningScreener) {
+                for (const delta of reasoningScreener.flush().deltas) {
+                  yield { event: 'reasoning_delta', data: { type: 'reasoning_delta', delta } }
+                }
               }
-              const reply = sanitizeReply(buffer.text.join(''))
-              for (const delta of screenedKernelDeltas('text_delta', buffer.text, reply)) {
-                yield { event: delta.type, data: delta }
+              if (textScreener) {
+                const flushedText = textScreener.flush()
+                for (const delta of flushedText.deltas) {
+                  yield { event: 'text_delta', data: { type: 'text_delta', delta } }
+                }
+                if (flushedText.blocked && flushedText.finalText) {
+                  screenedReplyText = flushedText.finalText
+                } else if (flushedText.finalText && allowsText?.(result.replyText) !== false) {
+                  screenedReplyText = flushedText.finalText
+                }
               }
             }
-            const { result } = event
             event = { ...event, result: {
               ...result,
-              replyText: sanitizeReply(result.replyText),
+              replyText: screenedReplyText,
               ...(result.errorMessage === undefined ? {} : { errorMessage: screenText(result.errorMessage) }),
               pendingApprovals: result.pendingApprovals.map(approval => ({
                 ...approval, argumentsJson: screenText(approval.argumentsJson), summary: screenText(approval.summary),
@@ -419,8 +462,11 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
       const resolved = includeResolved ? records.filter(record => resolvedStatuses.includes(record.status))
         .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, recentResolvedLimit) : []
       const approvals = [...pending, ...resolved].map(({ id, title, kind, riskTier, status, payloadJson, createdBy, scheduleAt,
-        createdAt, updatedAt, failureReason, resultJson }) => ({ id, title, kind, riskTier, status, payloadJson, createdBy, scheduleAt,
-        createdAt, updatedAt, failureReason, resultJson,
+        createdAt, updatedAt, failureReason, resultJson }) => ({
+        id, title: screenText(title), kind, riskTier, status, payloadJson: screenText(payloadJson), createdBy, scheduleAt,
+        createdAt, updatedAt,
+        failureReason: failureReason === null ? null : screenText(failureReason),
+        resultJson: resultJson === null ? null : screenText(resultJson),
         allowedActions: status === 'awaiting_approval' ? ['approve', 'reject'] : [],
       } satisfies JarvisApprovalItem))
       return { kind: 'json', value: { approvals } }
@@ -520,6 +566,7 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
       const severity = query.severity === undefined ? undefined : choice(query.severity, severities)
       const events = eventBus.listRecent({ agentId, limit: pageLimit(query.limit),
         ...(category === undefined ? {} : { category }), ...(severity === undefined ? {} : { severity }) })
+        .map(event => screenEventRecord(event, screenText))
       return { kind: 'json', value: { available: true, events: events as unknown as AgentConsoleJson, stats: eventBus.getStats() } }
     },
 
@@ -533,6 +580,11 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
       const category = choice(body.category === undefined ? 'webhook' : body.category, categories)
       const dedupeKey = body.dedupeKey === undefined ? undefined : text(body.dedupeKey)
       const payload = body.payload === undefined ? undefined : jsonObject(body.payload)
+      if (allowsText?.(title) === false || allowsText?.(summary) === false ||
+          (dedupeKey !== undefined && allowsText?.(dedupeKey) === false) ||
+          (payload !== undefined && allowsText?.(JSON.stringify(payload)) === false)) {
+        return invalidRequest()
+      }
       const occurredAt = now()
       context.ensureCurrent()
       const receipt = await eventBus.publish({ trustDomain: 'owner', agentId, source, title, summary, severity, category,

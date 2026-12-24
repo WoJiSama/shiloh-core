@@ -58,7 +58,12 @@ const DEFAULT_TIMEOUT_MS = 5_000
 const DEFAULT_MAX_CHARS = 500
 const MAX_PERSONA_CUE_CHARS = 350
 const VOICE_TEMPERATURE = 0.4
-const VOICE_MAX_TOKENS = 240
+const MIN_VOICE_MAX_TOKENS = 240
+const MAX_VOICE_MAX_TOKENS = 1_200
+
+function computeVoiceMaxTokens(maxChars: number): number {
+  return Math.max(MIN_VOICE_MAX_TOKENS, Math.min(MAX_VOICE_MAX_TOKENS, Math.ceil(maxChars * 1.4)))
+}
 
 const KIND_GUIDANCE: Readonly<Record<VoiceRenderKind, string>> = {
   morning_briefing:
@@ -272,6 +277,7 @@ function escapePromptFence(json: string): string {
 
 type StreamOutcome =
   | { readonly kind: 'ok'; readonly text: string }
+  | { readonly kind: 'truncated' }
   | { readonly kind: 'timeout' }
   | { readonly kind: 'error' }
 
@@ -279,7 +285,7 @@ async function collectCompletion(
   provider: StreamingModelProvider,
   model: string,
   messages: readonly KernelModelMessage[],
-  options: { readonly timeoutMs: number; readonly parentSignal?: AbortSignal },
+  options: { readonly timeoutMs: number; readonly maxTokens: number; readonly parentSignal?: AbortSignal },
 ): Promise<StreamOutcome> {
   if (options.parentSignal?.aborted) {
     throw createAbortError(options.parentSignal.reason)
@@ -323,14 +329,14 @@ async function collectCompletion(
 
   options.parentSignal?.addEventListener('abort', onParentAbort, { once: true })
 
-  const workPromise = (async (): Promise<string> => {
+  const workPromise = (async (): Promise<{ readonly text: string; readonly finishReason: string | null }> => {
     const stream = provider.streamCompletion(
       {
         model,
         messages,
         stream: false,
         temperature: VOICE_TEMPERATURE,
-        maxTokens: VOICE_MAX_TOKENS,
+        maxTokens: options.maxTokens,
         disableThinking: true,
       },
       { signal: controller.signal },
@@ -339,28 +345,32 @@ async function collectCompletion(
     activeIterator = iterator
 
     let text = ''
+    let finishReason: string | null = null
     while (!controller.signal.aborted) {
       const next = await iterator.next()
       if (next.done) break
       const chunk = next.value
       if (chunk.type === 'text_delta') {
         text += chunk.delta
+      } else if (chunk.type === 'done') {
+        finishReason = chunk.finishReason
       }
     }
     activeIterator = undefined
-    return text
+    return { text, finishReason }
   })()
 
   // Prevent unhandled rejections if controlPromise wins the race and the provider later rejects on abort.
   void workPromise.catch(() => {})
 
   try {
-    const text = await Promise.race([workPromise, controlPromise])
+    const completed = await Promise.race([workPromise, controlPromise])
     if (parentAborted || options.parentSignal?.aborted) {
       throw createAbortError(options.parentSignal?.reason)
     }
     if (timedOut) return { kind: 'timeout' }
-    return { kind: 'ok', text }
+    if (completed.finishReason === 'length') return { kind: 'truncated' }
+    return { kind: 'ok', text: completed.text }
   } catch (error) {
     if (error === PARENT_ABORT || parentAborted || options.parentSignal?.aborted) {
       throw createAbortError(options.parentSignal?.reason)
@@ -411,6 +421,7 @@ export function createPersonaVoiceRenderer(
       }
 
       const maxChars = normalizePositiveInt(request.maxChars, DEFAULT_MAX_CHARS)
+      const maxTokens = computeVoiceMaxTokens(maxChars)
       const requiredTokens = normalizeRequiredTokens(request.requiredTokens)
       const activePersona = request.persona !== undefined
         ? request.persona
@@ -426,12 +437,15 @@ export function createPersonaVoiceRenderer(
       })
 
       const streamOptions = request.signal
-        ? { timeoutMs, parentSignal: request.signal }
-        : { timeoutMs }
+        ? { timeoutMs, maxTokens, parentSignal: request.signal }
+        : { timeoutMs, maxTokens }
 
       const outcome = await collectCompletion(provider, model, messages, streamOptions)
       if (outcome.kind === 'timeout') {
         return fallbackResult(request.fallbackText, 'timeout')
+      }
+      if (outcome.kind === 'truncated') {
+        return fallbackResult(request.fallbackText, 'truncated')
       }
       if (outcome.kind === 'error') {
         return fallbackResult(request.fallbackText, 'provider_error')

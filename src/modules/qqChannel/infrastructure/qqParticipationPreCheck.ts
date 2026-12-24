@@ -40,6 +40,7 @@ const multiPartyPrompt = [
   '只返回严格 JSON：{"shouldRespond": boolean, "action": "silent"|"react"|"sticker"|"reply", "addressee": "bot"|"other_human"|"group_open"|"unclear", "confidence": number, "emojiCue": string, "reason": string}。',
   '当 mode === "floor_followup" 时：严格判断说话人是在继续和希洛对话(addressee: "bot")，还是在对其他群友说话("other_human")或无法确定("unclear")。多人热闹群里一旦有疑问，宁可漏回也绝不乱插话，务必输出 addressee: "other_human" 或 "unclear"，action: "silent"，shouldRespond: false。',
   '当 mode === "ambient" 时：如果是搞笑、震惊、庆祝、吐槽、晒图等社交瞬间(group_open)，优先选择 action: "react" 并给出简短 emojiCue（如 laugh、thumbsup、doge、shock、clap、heart、hug、fire、cry、ok、sweat），不要用文字打断群聊；只有在明显需要帮助或自然邀请时才选 action: "reply"；其余保持 action: "silent"、shouldRespond: false。',
+  '当 mode === "ambient" 且提供 ambientRhythm 时，根据语境自调节奏：如果 consecutiveUnansweredAmbient >= 1、secondsSinceLastAmbientReply < 180 或 ambientRepliesInLastHour 接近 hourlyAmbientLimit，应强烈倾向 "silent" 或 "react"，仅在有人明确求助或主动邀请群聊回应时才选 "reply"；如果 consecutiveUnansweredAmbient >= 2 或 ambientRepliesInLastHour >= hourlyAmbientLimit，绝不要输出 "reply"，最多输出 "react" 或 "silent"。',
   'reason 保持简短。',
 ].join('\n')
 
@@ -107,7 +108,8 @@ export function createLightweightParticipationPreCheck({
         input.activeFloor !== undefined ||
         input.quotedTarget !== undefined ||
         input.mentionedNames !== undefined ||
-        input.hasImage !== undefined
+        input.hasImage !== undefined ||
+        input.ambientRhythm !== undefined
 
       if (!isStructuredMode) {
         const recentMessages = input.recentMessages.filter(({ role }) => role === 'user' || role === 'assistant').slice(-8)
@@ -176,6 +178,19 @@ export function createLightweightParticipationPreCheck({
         ? input.mentionedNames.filter(name => allowed(name)).map(name => safeTruncateUnicode(name, 100))
         : undefined
 
+      const sanitizeCount = (value: number) => (Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0)
+      const sanitizedAmbientRhythm = input.ambientRhythm !== undefined
+        ? {
+            ...(input.ambientRhythm.secondsSinceLastAmbientReply !== undefined &&
+              Number.isFinite(input.ambientRhythm.secondsSinceLastAmbientReply)
+              ? { secondsSinceLastAmbientReply: Math.max(0, Math.floor(input.ambientRhythm.secondsSinceLastAmbientReply)) }
+              : {}),
+            consecutiveUnansweredAmbient: sanitizeCount(input.ambientRhythm.consecutiveUnansweredAmbient),
+            ambientRepliesInLastHour: sanitizeCount(input.ambientRhythm.ambientRepliesInLastHour),
+            hourlyAmbientLimit: sanitizeCount(input.ambientRhythm.hourlyAmbientLimit),
+          }
+        : undefined
+
       const payload = JSON.stringify({
         ...(input.mode === undefined ? {} : { mode: input.mode }),
         senderName,
@@ -185,6 +200,7 @@ export function createLightweightParticipationPreCheck({
         ...(screenedQuoted === undefined ? {} : { quotedTarget: screenedQuoted }),
         ...(screenedMentions === undefined ? {} : { mentionedNames: screenedMentions }),
         ...(input.hasImage === undefined ? {} : { hasImage: input.hasImage }),
+        ...(sanitizedAmbientRhythm === undefined ? {} : { ambientRhythm: sanitizedAmbientRhythm }),
         recentMessages,
       })
       if (!allowed(payload)) return failedClosed

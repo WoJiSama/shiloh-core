@@ -123,7 +123,9 @@ test('recurring schedules advance intervals and find the next strict UTC cron ma
   assert.equal(computeNextRecurringSchedule('*/15 * * * *', at + 45 * minute + 1), at + hour)
   assert.equal(computeNextRecurringSchedule('*/15 9 * * *', at + 45 * minute), at + 24 * hour)
 
-  for (const unsupported of [null, '', '@monthly', '@every 0m', '@every 10s', '60 9 * * *', '0 24 * * *', '*/0 * * * *', '0 9 * * 1']) {
+  assert.equal(computeNextRecurringSchedule('0 9 * * 1', at), Date.UTC(2026, 11, 7, 9))
+
+  for (const unsupported of [null, '', '@monthly', '@every 0m', '@every 10s', '60 9 * * *', '0 24 * * *', '*/0 * * * *', '0 9 * * 8']) {
     assert.equal(computeNextRecurringSchedule(unsupported, at), undefined)
   }
 })

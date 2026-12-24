@@ -33,7 +33,7 @@ interface QqMessageIngressOptions {
   readonly router: Pick<QqKernelRouterPort, 'handleIncomingMessage'> | undefined
   readonly signal: AbortSignal
   readonly binding?: QqIncomingTurnInput['binding']
-  readonly deferMessageWork?: (work: (signal: AbortSignal) => Promise<void>) => void
+  readonly deferMessageWork?: (work: (signal: AbortSignal) => Promise<void>, options?: { readonly concurrentInConversation?: boolean }) => void
   accept(event: MessageEvent): Promise<void>
   isExclusiveDeterministicCommand(message: IncomingMessage): boolean
   allowsKernelIncoming(message: IncomingMessage): boolean
@@ -41,6 +41,7 @@ interface QqMessageIngressOptions {
   allowsImageSource?(request: IncomingMessage, source: IncomingMessage): Promise<boolean>
   handleGovernance(message: IncomingMessage, isOwner: boolean): Promise<boolean>
   allowsSecretText(text: string): boolean
+  allowsOutputText?(text: string): boolean
   sendReply(text: string, signal: AbortSignal, options?: { readonly replyToMessageId?: string }): Promise<QqReplyDeliveryReceipt | void>
   sendReaction?(messageId: string, emojiId: string, signal: AbortSignal): Promise<boolean | void>
   sendPoke?(userId: string, signal: AbortSignal): Promise<boolean | void>
@@ -57,6 +58,7 @@ export interface QqNudgeIngressOptions {
   readonly binding?: QqIncomingTurnInput['binding']
   allowsKernelNudge(event: PlatformNudgeEvent): boolean
   ensureKernelNudge?(event: PlatformNudgeEvent): Promise<void>
+  allowsOutputText?(text: string): boolean
   sendReply(text: string, signal: AbortSignal, options?: { readonly replyToMessageId?: string }): Promise<QqReplyDeliveryReceipt | void>
   sendPoke?(userId: string, signal: AbortSignal): Promise<boolean | void>
 }
@@ -190,14 +192,19 @@ export async function routeStandaloneQqMessage(event: MessageEvent, options: QqM
       signal,
       isCurrent: () => options.allowsKernelIncoming(message),
       ...(options.ensureKernelIncoming ? { ensureCurrent: () => options.ensureKernelIncoming!(message) } : {}),
-      sendReply: (text, replyOptions) => options.sendReply(text, signal, replyOptions),
+      sendReply: (text, replyOptions) => {
+        if (options.allowsOutputText && !options.allowsOutputText(text)) {
+          return Promise.resolve({ state: 'failed', code: 'forbidden_text' } as const)
+        }
+        return options.sendReply(text, signal, replyOptions)
+      },
       ...(options.sendReaction ? { sendReaction: (messageId, emojiId) => options.sendReaction!(messageId, emojiId, signal) } : {}),
       ...(options.sendPoke ? { sendPoke: userId => options.sendPoke!(userId, signal) } : {}),
       ...(options.sendSticker ? { sendSticker: cue => options.sendSticker!(cue, signal) } : {}),
     })
     if (!outcome.handled && isOwner && kind === 'private') options.mirrorOwnerMessage()
   }
-  if (options.deferMessageWork) options.deferMessageWork(run)
+  if (options.deferMessageWork) options.deferMessageWork(run, { concurrentInConversation: true })
   else await run()
 }
 
@@ -221,7 +228,12 @@ export async function routeStandaloneQqNudge(event: PlatformNudgeEvent, options:
     signal,
     isCurrent: () => options.allowsKernelNudge(event),
     ...(options.ensureKernelNudge ? { ensureCurrent: () => options.ensureKernelNudge!(event) } : {}),
-    sendReply: (text, replyOptions) => options.sendReply(text, signal, replyOptions),
+    sendReply: (text, replyOptions) => {
+      if (options.allowsOutputText && !options.allowsOutputText(text)) {
+        return Promise.resolve({ state: 'failed', code: 'forbidden_text' } as const)
+      }
+      return options.sendReply(text, signal, replyOptions)
+    },
     ...(options.sendPoke ? { sendPoke: userId => options.sendPoke!(userId, signal) } : {}),
   })
   return outcome.handled

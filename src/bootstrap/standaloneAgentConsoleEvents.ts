@@ -1,27 +1,50 @@
 import { AGENT_CONSOLE_SERVICES } from '../contracts/agentConsole.js'
 import type { AgentConsoleJson, AgentConsoleService, AgentConsoleSseEvent } from '../contracts/agentConsole.js'
 import type { DeviceNodeGateway } from '../contracts/deviceGateway.js'
-import type { JarvisEventBus } from '../contracts/eventBus.js'
+import type { JarvisEvent, JarvisEventBus } from '../contracts/eventBus.js'
 import type { JarvisLiveStreamEvent } from '../contracts/jarvisSettings.js'
+import { protectKernelText } from '../modules/kernel/domain/kernelOutput.js'
 
 export interface JarvisEventStreamServicePorts {
   readonly agentId: string
   readonly eventBus: JarvisEventBus
   readonly deviceGateway?: DeviceNodeGateway
   readonly ownerUserId?: string
+  readonly allowsText?: (text: string) => boolean
+  readonly sanitizeText?: (text: string) => string
   readonly heartbeatMs?: number
   readonly initialLimit?: number
   readonly maxBufferedEvents?: number
   readonly now?: () => number
 }
 
+function screenJsonValue(value: unknown, screen: (text: string) => string): unknown {
+  if (typeof value === 'string') return screen(value)
+  if (Array.isArray(value)) return value.map(item => screenJsonValue(item, screen))
+  if (value && typeof value === 'object') {
+    const result: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value)) {
+      result[screen(key)] = screenJsonValue(item, screen)
+    }
+    return result
+  }
+  return value
+}
+
 export function createStandaloneJarvisEventStreamService(ports: JarvisEventStreamServicePorts): AgentConsoleService {
   const definition = AGENT_CONSOLE_SERVICES.find(service => service.operation === 'jarvis.events.stream')
   if (!definition) throw new Error('Missing Jarvis event stream operation')
 
-  const { agentId, eventBus, deviceGateway, ownerUserId, heartbeatMs = 20_000, initialLimit = 50,
+  const { agentId, eventBus, deviceGateway, ownerUserId, allowsText, heartbeatMs = 20_000, initialLimit = 50,
     maxBufferedEvents = 100, now = Date.now } = ports
   const capacity = Number.isFinite(maxBufferedEvents) ? Math.max(0, Math.trunc(maxBufferedEvents)) : 100
+  const screenText = (value: string): string => protectKernelText(value, allowsText)
+  const screenEvent = (event: JarvisEvent): JarvisEvent => ({
+    ...event,
+    title: screenText(event.title),
+    summary: screenText(event.summary),
+    payload: screenJsonValue(event.payload, screenText) as Readonly<Record<string, unknown>>,
+  })
 
   function connectedDeviceCount(): number {
     const devices = deviceGateway?.listConnectedDevices() ?? []
@@ -70,13 +93,13 @@ export function createStandaloneJarvisEventStreamService(ports: JarvisEventStrea
       signal.addEventListener('abort', stop, { once: true })
       try {
         const snapshot = frame('snapshot', {
-          events: eventBus.listRecent({ agentId, limit: initialLimit }),
+          events: eventBus.listRecent({ agentId, limit: initialLimit }).map(screenEvent),
           stats: eventBus.getStats(),
           connectedDeviceCount: connectedDeviceCount(),
         })
         if (stopped) return
         unsubscribe = eventBus.subscribe(event => {
-          if (!stopped && event.agentId === agentId) enqueue(frame('jarvis_event', { event }))
+          if (!stopped && event.agentId === agentId) enqueue(frame('jarvis_event', { event: screenEvent(event) }))
         })
         if (stopped) return
         timer = setInterval(() => enqueue(frame('heartbeat', { connectedDeviceCount: connectedDeviceCount() })), heartbeatMs)

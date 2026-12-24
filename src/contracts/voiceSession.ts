@@ -95,6 +95,8 @@ export interface VoiceTurnInput {
   readonly config?: VoiceTurnConfig
   readonly signal?: AbortSignal
   readonly occurredAt?: number
+  readonly isCurrent?: () => boolean
+  readonly ensureCurrent?: () => Promise<void>
 }
 
 export interface VoiceSessionController {

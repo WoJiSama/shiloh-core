@@ -29,7 +29,7 @@ import type { CommitmentRecord, HybridSearchHit, UnifiedCommitmentStore, Unified
 import { safeTruncateUnicode } from '../../models/domain/unicodeText.js'
 import { assertValidUnifiedScopeKey, serializeUnifiedScopeKey } from '../../storage/domain/unifiedStorageDomain.js'
 import { attachmentMetadata, isEphemeralQqImageUrl } from '../domain/attachmentMetadata.js'
-import { protectKernelText, screenKernelTraceIdentifier, screenedKernelDeltas, summarizeKernelTraceText } from '../domain/kernelOutput.js'
+import { createSlidingStreamScreener, protectKernelText, screenKernelTraceIdentifier, summarizeKernelTraceText } from '../domain/kernelOutput.js'
 import { compactKernelModelContext, truncateContextText } from '../domain/modelContext.js'
 import { createToolCallAccumulator } from '../domain/sseStreamParser.js'
 import { ToolInputError } from '../domain/toolInputError.js'
@@ -91,6 +91,7 @@ export interface AgentKernelOptions extends AgentKernelDependencies {
   readonly enableTonePolicy?: boolean
   readonly onMoodDetected?: (mood: ExtendedMoodTag, scope: UnifiedScopeKey) => void | Promise<void>
   readonly resolveDynamicSupplementalContext?: (input: {
+    readonly turnId: string
     readonly scope: UnifiedScopeKey
     readonly senderId: string
     readonly senderName: string
@@ -101,6 +102,7 @@ export interface AgentKernelOptions extends AgentKernelDependencies {
   readonly onToolExecution?: (event: KernelToolExecutionTelemetry) => void
   readonly onTurnFailure?: (failure: KernelTurnFailure, scope: UnifiedScopeKey) => void
   readonly onTurnTrace?: (trace: KernelTurnTrace) => void | Promise<void>
+  readonly onTurnComplete?: (result: KernelTurnResult, input: KernelTurnInput) => void | Promise<void>
   readonly withExecutionScope?: <T>(
     input: Pick<KernelTurnInput, 'platform' | 'scope' | 'accountId' | 'connectionId' | 'conversationId'>,
     run: () => T,
@@ -110,6 +112,7 @@ export interface AgentKernelOptions extends AgentKernelDependencies {
 
 const approvalLeaseDurationMs = 60_000
 const approvalSettlementGraceMs = 5_000
+const liveRecallEmbeddingTimeoutMs = 2_500
 const discoverToolsName = 'shiloh_discover_tools'
 const noReplyMarker = '[NO_REPLY]'
 const ambientSkipReason = 'model_declined_ambient_reply'
@@ -488,8 +491,16 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     const tracedTools = new Map<KernelToolCall, KernelToolCallTrace | undefined>()
     let turnErrorCode: string | undefined
     let turnError: unknown
-    // A credential can span model chunks. Check the assembled text before emitting any of its deltas.
-    const deferred = allowsOutputText ? { text: [] as string[], reasoning: [] as string[] } : undefined
+    // Use a bounded sliding-window screener so long safe replies stream immediately without leaking split credentials.
+    const textScreener = allowsOutputText || sanitizeOutput
+      ? createSlidingStreamScreener({
+        ...(allowsOutputText ? { allowsText: allowsOutputText } : {}),
+        ...(sanitizeOutput ? { sanitizeText: sanitizeOutput } : {}),
+      })
+      : undefined
+    const reasoningScreener = allowsOutputText
+      ? createSlidingStreamScreener({ allowsText: allowsOutputText })
+      : undefined
 
     const isCurrent = () => !input.signal?.aborted && input.isCurrent?.() !== false
     function assertCurrent(): void {
@@ -599,6 +610,16 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       }
     }
 
+    async function notifyTurnComplete(completed: KernelTurnResult): Promise<void> {
+      const callback = options.onTurnComplete
+      if (!callback) return
+      try {
+        await callback(completed, input)
+      } catch {
+        // Turn completion observers cannot interrupt or fail a turn.
+      }
+    }
+
     async function* skipTurn(reason: string): AsyncGenerator<KernelStreamEvent, KernelTurnResult, void> {
       replyText = ''
       try {
@@ -613,6 +634,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       reportTurnFailure()
       yield { type: 'skipped', reason: screenText(reason) }
       reportTurnTrace(skipped, reason)
+      await notifyTurnComplete(skipped)
       yield { type: 'turn_complete', result: skipped }
       return skipped
     }
@@ -620,13 +642,25 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     function* emitReplyDelta(delta: string, startsLaterRound: boolean): Generator<KernelStreamEvent> {
       if (startsLaterRound && replyText && !replyText.endsWith('\n') && !delta.startsWith('\n')) {
         replyText += '\n\n'
-        if (deferred) deferred.text.push('\n\n')
-        else yield { type: 'text_delta', delta: '\n\n' }
-        assertCurrent()
+        if (textScreener) {
+          for (const chunk of textScreener.push('\n\n')) {
+            yield { type: 'text_delta', delta: chunk }
+            assertCurrent()
+          }
+        } else {
+          yield { type: 'text_delta', delta: '\n\n' }
+          assertCurrent()
+        }
       }
       replyText += delta
-      if (deferred) deferred.text.push(delta)
-      else yield { type: 'text_delta', delta }
+      if (textScreener) {
+        for (const chunk of textScreener.push(delta)) {
+          yield { type: 'text_delta', delta: chunk }
+          assertCurrent()
+        }
+      } else {
+        yield { type: 'text_delta', delta }
+      }
     }
 
     let result: KernelTurnResult
@@ -685,7 +719,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       ])
       const previousMessages = recentMessages.filter(record => record.seq < incoming.seq)
 
-      if (classification.requiresParticipationPreCheck && options.participationPreCheck) {
+      if (!input.skipParticipationPreCheck && classification.requiresParticipationPreCheck && options.participationPreCheck) {
         await ensureCurrent()
         assertCurrent()
         const participation = await options.participationPreCheck({
@@ -741,7 +775,27 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
 
         let embedded = null
         if (embeddingConfigured && queryText.trim()) {
-          embedded = await embeddingPort.embed(queryText, callOptions).catch(() => null)
+          const embedTimeout = AbortSignal.timeout(liveRecallEmbeddingTimeoutMs)
+          const embedSignal = input.signal ? AbortSignal.any([input.signal, embedTimeout]) : embedTimeout
+          let onEmbedAbort: (() => void) | undefined
+          const embedDeadline = new Promise<null>(resolve => {
+            if (embedSignal.aborted) {
+              resolve(null)
+              return
+            }
+            onEmbedAbort = () => resolve(null)
+            embedSignal.addEventListener('abort', onEmbedAbort, { once: true })
+          })
+          try {
+            embedded = await Promise.race([
+              Promise.resolve()
+                .then(() => embeddingPort.embed(queryText, { ...callOptions, signal: embedSignal }))
+                .catch(() => null),
+              embedDeadline,
+            ])
+          } finally {
+            if (onEmbedAbort) embedSignal.removeEventListener('abort', onEmbedAbort)
+          }
           await ensureCurrent()
           assertCurrent()
         }
@@ -758,43 +812,43 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         }
         return hits
       }
-      const [memories, speakerCard] = await Promise.all([
-        recallMemories(),
-        loadSpeakerCard(),
-      ])
-      await ensureCurrent()
-      assertCurrent()
-      const speakerCardIds = new Set(speakerCard ? speakerCard.memoryIds : [])
-      let supplementalBlocks: readonly string[] | undefined
-      if (options.resolveDynamicSupplementalContext) {
+      const loadSupplementalBlocks = async (): Promise<readonly string[] | undefined> => {
+        if (!options.resolveDynamicSupplementalContext) return undefined
         const resolved = await options.resolveDynamicSupplementalContext({
+          turnId: input.turnId,
           scope,
           senderId: input.senderId,
           senderName: input.senderName,
-          classification,
+          classification: classification!,
           now: now(),
         })
-        await ensureCurrent()
-        assertCurrent()
         const screened = resolved
           ?.map(block => block.trim())
           .filter(block => block.length > 0 && allowsOutputText?.(block) !== false)
-        if (screened?.length) supplementalBlocks = screened
+        return screened?.length ? screened : undefined
       }
-      const persona = await options.personaPipeline?.compose({
+      const loadPersona = () => options.personaPipeline?.compose({
         platform: input.platform,
         scope,
         trustDomain: scope.trustDomain,
-        mode: classification.mode,
-        intent: classification.intent,
-        taskFirst: classification.taskFirst,
+        mode: classification!.mode,
+        intent: classification!.intent,
+        taskFirst: classification!.taskFirst,
         senderId: input.senderId,
         senderName: input.senderName,
         userText: input.text,
         now: now(),
         latestIncomingAt: input.occurredAt,
       })
+      const [memories, speakerCard, supplementalBlocks, persona] = await Promise.all([
+        recallMemories(),
+        loadSpeakerCard(),
+        loadSupplementalBlocks(),
+        loadPersona(),
+      ])
+      await ensureCurrent()
       assertCurrent()
+      const speakerCardIds = new Set(speakerCard ? speakerCard.memoryIds : [])
       if (persona) {
         suppressedPersonaExtensions = persona.suppressedIds
         activePersonaExtensions = persona.applied.map(item => item.extensionId)
@@ -901,8 +955,8 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         scope,
         senderId: input.senderId,
         senderName: input.senderName,
-        messageText: input.text,
-        occurredAt: input.occurredAt,
+        messageText: input.sourceMessageText ?? input.text,
+        occurredAt: input.sourceOccurredAt ?? input.occurredAt,
         ...(input.connectionId === undefined ? {} : { connectionId: input.connectionId }),
         ...(input.accountId === undefined ? {} : { accountId: input.accountId }),
         ...(input.conversationId === undefined ? {} : { conversationId: input.conversationId }),
@@ -1043,8 +1097,14 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
               break
             }
             case 'reasoning_delta':
-              if (deferred) deferred.reasoning.push(chunk.delta)
-              else yield chunk
+              if (reasoningScreener) {
+                for (const delta of reasoningScreener.push(chunk.delta)) {
+                  yield { type: 'reasoning_delta', delta }
+                  assertCurrent()
+                }
+              } else {
+                yield chunk
+              }
               break
             case 'tool_call_delta':
               calls.push(chunk)
@@ -1234,10 +1294,26 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       assertCurrent()
       const finalExtracted = extractMoodTags(replyText)
       if (finalExtracted.mood !== undefined) detectedMood = finalExtracted.mood
-      const finalCleaned = (sawStrippedMoodTag || finalExtracted.strippedCount > 0)
+      const trimTrailingSpace = sawStrippedMoodTag || finalExtracted.strippedCount > 0
+      const finalCleaned = trimTrailingSpace
         ? finalExtracted.cleanText.replace(/[ \t]+$/, '')
         : finalExtracted.cleanText
-      const finalReply = sanitizeReply(finalCleaned)
+      let pendingReasoningDeltas: readonly string[] = []
+      let pendingTextDeltas: readonly string[] = []
+      let finalReply: string
+      if (!reachedRoundLimit && textScreener) {
+        const flushedText = textScreener.flush({ trimTrailingHorizontalSpace: trimTrailingSpace })
+        finalReply = flushedText.finalText
+        pendingTextDeltas = flushedText.deltas
+        if (reasoningScreener) {
+          pendingReasoningDeltas = reasoningScreener.flush().deltas
+        }
+      } else {
+        finalReply = sanitizeReply(finalCleaned)
+        if (!reachedRoundLimit && reasoningScreener) {
+          pendingReasoningDeltas = reasoningScreener.flush().deltas
+        }
+      }
       if (!reachedRoundLimit && finalReply.trim() && !input.deferAssistantPersistence) {
         const { record } = await storage.working.appendMessage({
           scope, senderId: scope.agentId, senderName: assistantSenderName, role: 'assistant', text: finalReply, createdAt: now(),
@@ -1254,6 +1330,12 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         result = makeResult('failed', message, '')
       } else {
         result = makeResult(pendingApprovals.size ? 'awaiting_approval' : 'completed', undefined, finalReply)
+        for (const delta of pendingReasoningDeltas) {
+          yield { type: 'reasoning_delta', delta }
+        }
+        for (const delta of pendingTextDeltas) {
+          yield { type: 'text_delta', delta }
+        }
       }
     } catch (error) {
       turnError = error
@@ -1279,11 +1361,8 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       try { void Promise.resolve(options.onMoodDetected(result.detectedMood, scope)).catch(() => {}) }
       catch { /* Mood observers cannot interrupt a turn. */ }
     }
-    if (deferred && result.status !== 'aborted' && result.errorMessage === undefined) {
-      yield* screenedKernelDeltas('reasoning_delta', deferred.reasoning, screenText(deferred.reasoning.join('')))
-      yield* screenedKernelDeltas('text_delta', deferred.text, result.replyText)
-    }
     reportTurnTrace(result)
+    await notifyTurnComplete(result)
     yield { type: 'turn_complete', result }
     return result
   }
@@ -1406,9 +1485,12 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       const dispatchAt = clock()
       const requiredUntil = dispatchAt + timeoutMs + approvalSettlementGraceMs
       let leaseUntil = execution.leaseUntil
-      if ((leaseUntil ?? 0) < requiredUntil && !await store.renewLease(commitmentId, leaseOwner, requiredUntil, dispatchAt)) {
-        report('cancelled', 'tool_cancelled')
-        return await markUnknown('Approved action lost its execution lease')
+      if ((leaseUntil ?? 0) < requiredUntil) {
+        if (!await store.renewLease(commitmentId, leaseOwner, requiredUntil, dispatchAt)) {
+          report('cancelled', 'tool_cancelled')
+          return await markUnknown('Approved action lost its execution lease')
+        }
+        leaseUntil = requiredUntil
       }
       const isCurrent = () => leaseUntil !== null && clock() <= leaseUntil
       async function ensureCurrent(): Promise<void> {

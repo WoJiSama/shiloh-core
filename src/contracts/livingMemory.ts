@@ -126,6 +126,6 @@ export interface LivingMemoryStore {
     readonly enabledOnly?: boolean
     readonly limit?: number
   }): Promise<VibeFeedbackSample[]>
-  setVibeSampleEnabled(id: string, enabled: boolean): Promise<boolean>
-  deleteVibeSample(id: string): Promise<boolean>
+  setVibeSampleEnabled(id: string, enabled: boolean, agentId?: string): Promise<boolean>
+  deleteVibeSample(id: string, agentId?: string): Promise<boolean>
 }

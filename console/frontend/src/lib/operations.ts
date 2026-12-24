@@ -62,8 +62,25 @@ export function accountStatus(account: Account) {
   if (account.loginState === '掉线') return { label: '已掉线', type: 'error' as const }
   return { label: '状态检测中', type: 'warning' as const }
 }
+const apiErrorMessages = new Map([
+  ['invalid_request', '请求参数无效，请检查填写的内容。'],
+  ['version_conflict', '数据已更新，请重新加载后再保存。'],
+  ['conflict', '当前状态与操作冲突，请刷新后重试。'],
+  ['forbidden_text', '内容未通过安全检查，请修改后重试。'],
+  ['forbidden', '当前账号无权执行此操作。'],
+  ['unauthorized', '登录状态已失效，请重新登录。'],
+  ['not_found', '找不到所请求的记录或功能。'],
+  ['unavailable', '服务暂不可用，请稍后重试。'],
+  ['body_too_large', '提交的内容过大，请缩减后重试。'],
+  ['request_failed', '请求失败，请稍后重试。'],
+  ['commit_outcome_unknown', '无法确认保存结果，请重新加载并核对当前状态。'],
+  ['candidate_stale', '待提交的配置已过期，请重新生成后再提交。'],
+  ['configuration_recovery_required', '配置需要恢复。请完成恢复后再试。']
+])
+
 export function errorText(error: unknown) {
-  return error instanceof Error ? error.message : String(error)
+  const message = error instanceof Error ? error.message : String(error)
+  return apiErrorMessages.get(message) ?? message
 }
 export function count(value: number | undefined) {
   return (value ?? 0).toLocaleString('zh-CN')

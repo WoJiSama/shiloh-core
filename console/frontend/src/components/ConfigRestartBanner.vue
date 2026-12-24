@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
 import { api } from '../lib/api'
 import { consoleRestart } from '../lib/consoleRestart'
@@ -8,6 +8,8 @@ const banner = ref<HTMLElement>()
 const showBanner = computed(() => consoleRestart.blocked.value && consoleRestart.state.phase !== 'saving')
 const checking = ref(false),
   error = ref('')
+const visible = ref(false)
+let checkRequest: AbortController | undefined
 const title = computed(() =>
   consoleRestart.state.recoveryRequired
     ? '配置事务需要离线恢复'
@@ -15,43 +17,77 @@ const title = computed(() =>
       ? '保存结果待核对'
       : '配置已保存，需重启服务后生效'
 )
-async function check(automatic = false, signal = AbortSignal.timeout(4_000)) {
-  if (checking.value) return
+async function check(automatic = false) {
+  if (document.hidden || checkRequest) return
+  const controller = new AbortController()
+  checkRequest = controller
   checking.value = true
   if (!automatic) error.value = ''
   try {
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(4_000)])
     await api('/api/config-state', { signal })
   } catch {
-    if (!automatic) error.value = '暂时无法核对服务状态，草稿与编辑锁已保留。'
+    if (!automatic && !controller.signal.aborted) {
+      error.value = '暂时无法核对服务状态，草稿与编辑锁已保留。'
+    }
   } finally {
-    checking.value = false
+    if (checkRequest === controller) {
+      checkRequest = undefined
+      checking.value = false
+    }
   }
 }
+
+function cancelCheck() {
+  checkRequest?.abort()
+  checkRequest = undefined
+  checking.value = false
+}
+
+function updateVisibility() {
+  visible.value = !document.hidden
+  if (!visible.value) cancelCheck()
+}
+
+onMounted(() => {
+  updateVisibility()
+  document.addEventListener('visibilitychange', updateVisibility)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', updateVisibility)
+  cancelCheck()
+})
+
 watch(
   () => [consoleRestart.state.phase, consoleRestart.state.recoveryRequired] as const,
-  ([phase, recovery], _previous, onCleanup) => {
+  () => {
     error.value = ''
     if (showBanner.value) void nextTick(() => {
       const element = banner.value
       if (element && element.getBoundingClientRect().top < 0) element.scrollIntoView?.({ block: 'start' })
     })
-    if (recovery || (phase !== 'restart-required' && phase !== 'uncertain')) return
-    const controller = new AbortController()
+  },
+  { immediate: true }
+)
+watch(
+  () => [consoleRestart.state.phase, consoleRestart.state.recoveryRequired, visible.value] as const,
+  ([phase, recovery, isVisible], _previous, onCleanup) => {
+    if (!isVisible || recovery || (phase !== 'restart-required' && phase !== 'uncertain')) return
     const deadline = Date.now() + 60_000
     const timer = setInterval(() => {
+      if (document.hidden) return
       if (Date.now() >= deadline) {
         clearInterval(timer)
         error.value = '服务暂未确认恢复。请检查运行状态，必要时手动重启。草稿已保留。'
         return
       }
-      void check(true, AbortSignal.any([controller.signal, AbortSignal.timeout(4_000)]))
+      void check(true)
     }, 2_000)
     onCleanup(() => {
       clearInterval(timer)
-      controller.abort()
+      cancelCheck()
     })
-  },
-  { immediate: true }
+  }
 )
 </script>
 <template>

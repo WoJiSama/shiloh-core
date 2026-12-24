@@ -1,7 +1,9 @@
 import type { KernelToolDefinition } from '../../../contracts/agentKernel.js'
-import type { CapabilityExtensionManifest, CapabilityExtensionRegistry } from '../../../contracts/capabilityExtension.js'
+import type { CapabilityExtensionRegistry } from '../../../contracts/capabilityExtension.js'
+import type { ScopedCapabilityExtensionManifest } from './capabilityExtensionRegistry.js'
 
 const QQ_ONLY = Object.freeze(['qq'] as const)
+const GROUP_ONLY = Object.freeze(['group'] as const)
 const PUBLIC_ONLY = Object.freeze(['public'] as const)
 const PUBLIC_AND_OWNER = Object.freeze(['public', 'owner'] as const)
 
@@ -24,6 +26,7 @@ export const QQ_VERTICAL_MANIFESTS = Object.freeze(([
     category: 'games',
     description: 'Turtle Soup, UmaRace, and Delta Force for QQ groups.',
     allowedPlatforms: QQ_ONLY,
+    allowedScopeKinds: GROUP_ONLY,
     allowedTrustDomains: PUBLIC_ONLY,
     defaultRiskTier: 'L1_SAFE_WRITE',
     enabledByDefault: true,
@@ -57,6 +60,7 @@ export const QQ_VERTICAL_MANIFESTS = Object.freeze(([
     category: 'channel_vertical',
     description: 'Moderation and administration tools for QQ groups.',
     allowedPlatforms: QQ_ONLY,
+    allowedScopeKinds: GROUP_ONLY,
     allowedTrustDomains: PUBLIC_ONLY,
     defaultRiskTier: 'L2_CONFIRM_REQUIRED',
     enabledByDefault: false,
@@ -68,6 +72,7 @@ export const QQ_VERTICAL_MANIFESTS = Object.freeze(([
     category: 'channel_vertical',
     description: 'Join verification, flood detection, and ad guard for opted-in QQ groups.',
     allowedPlatforms: QQ_ONLY,
+    allowedScopeKinds: GROUP_ONLY,
     allowedTrustDomains: PUBLIC_ONLY,
     defaultRiskTier: 'L1_SAFE_WRITE',
     enabledByDefault: false,
@@ -83,7 +88,7 @@ export const QQ_VERTICAL_MANIFESTS = Object.freeze(([
     defaultRiskTier: 'L2_CONFIRM_REQUIRED',
     enabledByDefault: false,
   },
-] as const satisfies readonly CapabilityExtensionManifest[]).map(manifest => Object.freeze(manifest)))
+] as const satisfies readonly ScopedCapabilityExtensionManifest[]).map(manifest => Object.freeze(manifest)))
 
 export type QqVerticalId = typeof QQ_VERTICAL_MANIFESTS[number]['id']
 

@@ -1,22 +1,51 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, ref } from 'vue'
 import {
   NConfigProvider,
   NDialogProvider,
   NMessageProvider,
   NNotificationProvider,
   NGlobalStyle,
-  darkTheme,
+  alertDark,
+  autoCompleteDark,
+  badgeDark,
+  buttonDark,
+  cardDark,
+  checkboxDark,
+  collapseDark,
+  commonDark,
+  dataTableDark,
+  dialogDark,
+  drawerDark,
+  dynamicTagsDark,
+  emptyDark,
+  formDark,
+  inputDark,
+  inputNumberDark,
+  messageDark,
+  modalDark,
+  notificationDark,
+  paginationDark,
+  popconfirmDark,
+  radioDark,
+  selectDark,
+  spaceDark,
+  spinDark,
+  switchDark,
+  tabsDark,
+  tagDark,
   zhCN,
-  dateZhCN,
+  type GlobalTheme,
   type GlobalThemeOverrides
 } from 'naive-ui'
+import { imageDark } from 'naive-ui/es/image/styles/dark'
+import { skeletonDark } from 'naive-ui/es/skeleton/styles/dark'
 import { api, authState } from './lib/api'
-import AppShell from './components/AppShell.vue'
 import AuthPage from './pages/AuthPage.vue'
 import PageState from './components/PageState.vue'
 import ConfigRestartBanner from './components/ConfigRestartBanner.vue'
 import { workspace } from './lib/workspace'
+const AppShell = defineAsyncComponent(() => import('./components/AppShell.vue'))
 const loading = ref(true),
   error = ref('')
 let savedAppearance = 'dark'
@@ -24,7 +53,41 @@ try {
   savedAppearance = localStorage.getItem('shiloh-console-theme') === 'light' ? 'light' : 'dark'
 } catch {}
 const appearance = ref(savedAppearance)
-const theme = computed(() => (appearance.value === 'dark' ? darkTheme : null))
+// Naive UI's provider and subcomponents share their parent component's theme.
+const consoleDarkTheme: GlobalTheme = {
+  name: 'dark',
+  common: commonDark,
+  Alert: alertDark,
+  AutoComplete: autoCompleteDark,
+  Badge: badgeDark,
+  Button: buttonDark,
+  Card: cardDark,
+  Checkbox: checkboxDark,
+  Collapse: collapseDark,
+  DataTable: dataTableDark,
+  Dialog: dialogDark,
+  Drawer: drawerDark,
+  DynamicTags: dynamicTagsDark,
+  Empty: emptyDark,
+  Form: formDark,
+  Image: imageDark,
+  Input: inputDark,
+  InputNumber: inputNumberDark,
+  Message: messageDark,
+  Modal: modalDark,
+  Notification: notificationDark,
+  Pagination: paginationDark,
+  Popconfirm: popconfirmDark,
+  Radio: radioDark,
+  Select: selectDark,
+  Skeleton: skeletonDark,
+  Space: spaceDark,
+  Spin: spinDark,
+  Switch: switchDark,
+  Tabs: tabsDark,
+  Tag: tagDark
+}
+const theme = computed(() => (appearance.value === 'dark' ? consoleDarkTheme : null))
 const sharedTheme = {
   borderRadius: '8px',
   borderRadiusSmall: '6px',
@@ -116,7 +179,6 @@ onBeforeUnmount(() => window.removeEventListener('console:unauthorized', expired
     :theme="theme"
     :theme-overrides="overrides"
     :locale="zhCN"
-    :date-locale="dateZhCN"
     ><NGlobalStyle /><NMessageProvider
       ><NNotificationProvider
         ><NDialogProvider>

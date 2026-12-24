@@ -56,6 +56,9 @@ export interface QqIncomingTurnInput {
   readonly senderId: string
   readonly senderName: string
   readonly text: string
+  /** Raw text of the primary platform message when coalesced; preserved for tool source checks. */
+  readonly sourceMessageText?: string
+  readonly sourceOccurredAt?: number
   readonly connectionId?: string
   readonly accountId?: string
   readonly binding?: { readonly agentId: string; readonly personaId: string }
@@ -123,9 +126,19 @@ export interface QqKernelRouterStats {
   readonly bypassedAdminCommands: number
 }
 
+export interface QqIncomingRecallInput {
+  readonly conversationKind: 'private' | 'group'
+  readonly conversationId: string
+  readonly accountId?: string
+  readonly binding?: { readonly agentId: string; readonly personaId: string }
+  readonly messageId: string
+  readonly recalledAt?: number
+}
+
 export interface QqKernelRouterPort {
   handleIncomingMessage(input: QqIncomingTurnInput): Promise<QqKernelRouteOutcome>
   handleIncomingNudge?(input: QqIncomingNudgeInput): Promise<QqNudgeRouteOutcome>
+  handleRecall?(input: QqIncomingRecallInput): Promise<void>
   close?(): void
   getStats(): QqKernelRouterStats
 }

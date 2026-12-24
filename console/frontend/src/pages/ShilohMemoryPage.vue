@@ -5,11 +5,21 @@ import { NTabPane, NTabs } from 'naive-ui'
 import JarvisSettingsPanel from '../components/JarvisSettingsPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ShilohGoalTrackerPanel from '../components/ShilohGoalTrackerPanel.vue'
+import ShilohJournalPanel from '../components/ShilohJournalPanel.vue'
 import ShilohMemoryPanel from '../components/ShilohMemoryPanel.vue'
+import ShilohOpenLoopsPanel from '../components/ShilohOpenLoopsPanel.vue'
 import ShilohReflectionPanel from '../components/ShilohReflectionPanel.vue'
 import ProjectKnowledge from './ProjectKnowledge.vue'
 
-const tabs = ['memories', 'goals', 'reflections', 'consolidation', 'knowledge'] as const
+const tabs = [
+  'memories',
+  'goals',
+  'reflections',
+  'journal',
+  'open-loops',
+  'consolidation',
+  'knowledge'
+] as const
 const route = useRoute()
 const router = useRouter()
 const activeTab = computed(() => tabs.find((tab) => tab === route.query.tab) ?? 'memories')
@@ -34,6 +44,12 @@ function selectTab(tab: string | number) {
       </NTabPane>
       <NTabPane name="reflections" tab="周度自省" display-directive="show:lazy">
         <ShilohReflectionPanel />
+      </NTabPane>
+      <NTabPane name="journal" tab="晚间日记" display-directive="show:lazy">
+        <ShilohJournalPanel />
+      </NTabPane>
+      <NTabPane name="open-loops" tab="轻挂念" display-directive="show:lazy">
+        <ShilohOpenLoopsPanel />
       </NTabPane>
       <NTabPane name="consolidation" tab="自动沉淀策略" display-directive="show:lazy">
         <section class="panel" aria-label="自动沉淀策略">

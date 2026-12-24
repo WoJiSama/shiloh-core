@@ -76,9 +76,81 @@ export function shouldDeferForQuietHours(input: {
   return { defer: true, wakeAt: nextWakeAt - offsetMs }
 }
 
-export function computeNextRecurringSchedule(cronExpr: string | null, completedAt: number): number | undefined {
+const MAX_CRON_EXPRESSION_LENGTH = 256
+const MAX_CRON_FIELD_SEGMENTS = 64
+const MAX_CRON_SEARCH_DAYS = 1466
+
+function parseCronField(
+  field: string,
+  min: number,
+  max: number,
+  normalize?: (value: number) => number,
+): Set<number> | undefined {
+  if (!field || field.length > 128) return undefined
+  const segments = field.split(',')
+  if (segments.length > MAX_CRON_FIELD_SEGMENTS) return undefined
+  const values = new Set<number>()
+  const add = (value: number) => { values.add(normalize ? normalize(value) : value) }
+
+  for (const segment of segments) {
+    if (!segment) return undefined
+    const stepParts = segment.split('/')
+    if (stepParts.length > 2) return undefined
+    const [base = '', stepStr] = stepParts
+    if (!base) return undefined
+
+    let step = 1
+    if (stepStr !== undefined) {
+      if (!/^\d+$/u.test(stepStr)) return undefined
+      step = Number(stepStr)
+      if (!Number.isSafeInteger(step) || step < 1) return undefined
+    }
+
+    if (base === '*') {
+      for (let value = min; value <= max; value += step) add(value)
+      continue
+    }
+
+    const range = /^(\d+)-(\d+)$/u.exec(base)
+    if (range) {
+      const start = Number(range[1])
+      const end = Number(range[2])
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < min || end > max || start > end) {
+        return undefined
+      }
+      for (let value = start; value <= end; value += step) add(value)
+      continue
+    }
+
+    if (/^\d+$/u.test(base)) {
+      const single = Number(base)
+      if (!Number.isSafeInteger(single) || single < min || single > max) return undefined
+      if (stepStr === undefined) {
+        add(single)
+      } else {
+        for (let value = single; value <= max; value += step) add(value)
+      }
+      continue
+    }
+
+    return undefined
+  }
+
+  return values.size > 0 ? values : undefined
+}
+
+export function computeNextRecurringSchedule(
+  cronExpr: string | null,
+  completedAt: number,
+  timezoneOffsetHours = 0,
+): number | undefined {
   if (cronExpr === null || !Number.isFinite(completedAt)) return undefined
+  if (typeof timezoneOffsetHours !== 'number' || !Number.isFinite(timezoneOffsetHours) ||
+      timezoneOffsetHours < -14 || timezoneOffsetHours > 14) {
+    return undefined
+  }
   const expression = cronExpr.trim()
+  if (!expression || expression.length > MAX_CRON_EXPRESSION_LENGTH) return undefined
   let interval = RECURRING_INTERVALS.get(expression)
   const every = /^@every\s+(\d+)([mhd])$/.exec(expression)
   if (every) {
@@ -90,26 +162,51 @@ export function computeNextRecurringSchedule(cronExpr: string | null, completedA
     return Number.isFinite(next) && next > completedAt ? next : undefined
   }
 
-  const cron = /^(\d{1,2}|\*\/\d+)\s+(\d{1,2}|\*)\s+\*\s+\*\s+\*$/.exec(expression)
-  if (!cron) return undefined
-  const [, minuteField = '', hourField] = cron
-  const stepped = minuteField.startsWith('*/')
-  const firstMinute = stepped ? 0 : Number(minuteField)
-  const minuteStep = stepped ? Number(minuteField.slice(2)) : 60
-  const targetHour = hourField === '*' ? undefined : Number(hourField)
-  if (firstMinute > 59 || !Number.isSafeInteger(minuteStep) || minuteStep < 1 || (targetHour !== undefined && targetHour > 23)) {
-    return undefined
-  }
+  const parts = expression.split(/\s+/u)
+  if (parts.length !== 5) return undefined
+  const [minuteField = '', hourField = '', domField = '', monthField = '', dowField = ''] = parts
+  const minutes = parseCronField(minuteField, 0, 59)
+  const hours = parseCronField(hourField, 0, 23)
+  const doms = parseCronField(domField, 1, 31)
+  const months = parseCronField(monthField, 1, 12)
+  const dows = parseCronField(dowField, 0, 7, value => (value === 7 ? 0 : value))
+  if (!minutes || !hours || !doms || !months || !dows) return undefined
 
-  const currentHour = Math.floor(completedAt / HOUR_MS)
-  for (let offset = 0; offset <= 24; offset++) {
-    const hour = currentHour + offset
-    const utcHour = ((hour % 24) + 24) % 24
-    if (targetHour !== undefined && utcHour !== targetHour) continue
-    const hourStart = hour * HOUR_MS
-    for (let minute = firstMinute; minute < 60; minute += minuteStep) {
-      const next = hourStart + minute * MINUTE_MS
-      if (next > completedAt && Number.isFinite(next)) return next
+  const sortedHours = [...hours].sort((a, b) => a - b)
+  const sortedMinutes = [...minutes].sort((a, b) => a - b)
+  const domWildcard = domField === '*'
+  const dowWildcard = dowField === '*'
+
+  const offsetMs = Math.round(timezoneOffsetHours * HOUR_MS)
+  const completedLocalMs = completedAt + offsetMs
+  if (!Number.isFinite(completedLocalMs)) return undefined
+  const startLocalMinuteMs = (Math.floor(completedLocalMs / MINUTE_MS) + 1) * MINUTE_MS
+  const startDate = new Date(startLocalMinuteMs)
+  const startDayMs = Date.UTC(startDate.getUTCFullYear(), startDate.getUTCMonth(), startDate.getUTCDate())
+  const startHour = startDate.getUTCHours()
+  const startMinute = startDate.getUTCMinutes()
+
+  for (let dayOffset = 0; dayOffset <= MAX_CRON_SEARCH_DAYS; dayOffset++) {
+    const dayMs = startDayMs + dayOffset * DAY_MS
+    const dayDate = new Date(dayMs)
+    const month = dayDate.getUTCMonth() + 1
+    if (!months.has(month)) continue
+    const dom = dayDate.getUTCDate()
+    const dow = dayDate.getUTCDay()
+    const dayMatches = !domWildcard && !dowWildcard
+      ? (doms.has(dom) || dows.has(dow))
+      : (doms.has(dom) && dows.has(dow))
+    if (!dayMatches) continue
+
+    const minHour = dayOffset === 0 ? startHour : 0
+    for (const hour of sortedHours) {
+      if (hour < minHour) continue
+      const minMinute = dayOffset === 0 && hour === startHour ? startMinute : 0
+      for (const minute of sortedMinutes) {
+        if (minute < minMinute) continue
+        const candidateUtcMs = dayMs + hour * HOUR_MS + minute * MINUTE_MS - offsetMs
+        if (Number.isFinite(candidateUtcMs) && candidateUtcMs > completedAt) return candidateUtcMs
+      }
     }
   }
   return undefined

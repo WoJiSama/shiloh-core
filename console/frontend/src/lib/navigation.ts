@@ -90,7 +90,7 @@ export const workspaceNavigation = [
     label: '人设与绑定',
     group: 'core',
     icon: Drama,
-    hint: '人设档案库与全局/设备/群聊/会话绑定矩阵'
+    hint: '人设档案库、分发绑定矩阵与口吻样例'
   },
   {
     path: '/devices',
@@ -104,7 +104,7 @@ export const workspaceNavigation = [
     label: '记忆与知识',
     group: 'core',
     icon: Database,
-    hint: '长期语义向量记忆、自动沉淀与项目知识库'
+    hint: '长期语义记忆、晚间日记、轻挂念与项目知识库'
   },
   {
     path: '/channels',
@@ -191,7 +191,7 @@ export const workspaceFeatures = {
     keywords: '生图 图片 绘图 图像 生成 编辑'
   },
   simulation: {
-    label: '会话参与',
+    label: '会话参与（已退役）',
     group: '/system',
     legacy: true,
     operation: 'simulation.read',
@@ -199,7 +199,7 @@ export const workspaceFeatures = {
     keywords: '仿真 自主 会话 预算 回合'
   },
   'person-profiles': {
-    label: '人物记忆',
+    label: '人物记忆（已退役）',
     group: '/system',
     legacy: true,
     operation: 'profiles.read',
@@ -207,7 +207,7 @@ export const workspaceFeatures = {
     keywords: '人物 用户 画像 好感 记忆'
   },
   trusteeship: {
-    label: '托付与承诺',
+    label: '托付与承诺（已退役）',
     group: '/system',
     legacy: true,
     operation: 'trusteeship.read',
@@ -218,8 +218,8 @@ export const workspaceFeatures = {
     label: '运行观测',
     group: '/runtime',
     operation: 'observe.read',
-    hint: '真实运行记录与失败原因',
-    keywords: '观测 日志 轨迹 请求 调试 运行明细'
+    hint: '实时运行记录、回合追踪与失败原因',
+    keywords: '观测 日志 轨迹 请求 调试 运行明细 回合 延迟 KV 缓存'
   },
   invocations: {
     label: '调用统计',
@@ -243,7 +243,7 @@ export const workspaceFeatures = {
     keywords: '消息 搬运 投递 管道 任务'
   },
   life: {
-    label: '作息与生活',
+    label: '作息与生活（已退役）',
     group: '/system',
     legacy: true,
     operation: 'life.read',
@@ -251,7 +251,7 @@ export const workspaceFeatures = {
     keywords: '作息 生物钟 生活 追番'
   },
   style: {
-    label: '表达学习',
+    label: '表达学习（已退役）',
     group: '/system',
     legacy: true,
     operation: 'style.read',
@@ -259,7 +259,7 @@ export const workspaceFeatures = {
     keywords: '风格 表达 学习 语言'
   },
   semantic: {
-    label: '记忆检索',
+    label: '记忆检索（已退役）',
     group: '/system',
     legacy: true,
     operation: 'semantic.read',

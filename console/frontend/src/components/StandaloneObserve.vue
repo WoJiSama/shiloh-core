@@ -4,6 +4,7 @@ import { RouterLink } from 'vue-router'
 import { NAlert, NButton, NDrawer, NDrawerContent, NInput, NSelect, NTag } from 'naive-ui'
 import PageHeader from './PageHeader.vue'
 import PageState from './PageState.vue'
+import ShilohTurnTracesPanel from './ShilohTurnTracesPanel.vue'
 import { api } from '../lib/api'
 import { count, useOpsResource } from '../lib/operations'
 import { capability, workspace } from '../lib/workspace'
@@ -40,6 +41,7 @@ const query = ref(''),
   outcome = ref('all'),
   selectedId = ref(''),
   drawerOpen = ref(false)
+const tracePanelOpen = ref(false)
 const readAccess = computed(() => capability('observe.read'))
 const epochCurrent = computed(
   () =>
@@ -276,6 +278,14 @@ function detail(event: DiagnosticEvent) {
     >
       <template #actions><NButton @click="refreshRecords">刷新记录</NButton></template>
     </PageHeader>
+    <details
+      v-if="mayRead"
+      class="panel trace-details"
+      @toggle="tracePanelOpen = ($event.currentTarget as HTMLDetailsElement).open"
+    >
+      <summary>回合追踪</summary>
+      <ShilohTurnTracesPanel v-if="tracePanelOpen" :key="accessKey" />
+    </details>
     <form class="panel trace-lookup" @submit.prevent="lookupTrace">
       <label class="section-title" for="observe-trace-reference">按查询编号查找</label>
       <div class="trace-lookup-controls">
@@ -604,6 +614,13 @@ function detail(event: DiagnosticEvent) {
 </template>
 
 <style scoped>
+.trace-details summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.trace-details[open] summary {
+  margin-bottom: var(--sp-4);
+}
 .configuration-panel,
 .events-panel,
 .trace-lookup {

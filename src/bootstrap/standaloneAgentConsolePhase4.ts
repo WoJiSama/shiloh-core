@@ -21,6 +21,8 @@ export interface Phase4ConsoleServicePorts {
   readonly eventBus?: Pick<JarvisEventBus, 'publish'>
   readonly pushRouter?: MobilePushRouter
   readonly getPushRouter?: () => MobilePushRouter | undefined
+  readonly allowsText?: (text: string) => boolean
+  readonly sanitizeText?: (text: string) => string
   readonly now?: () => number
 }
 
@@ -111,6 +113,7 @@ export function createStandalonePhase4ConsoleServices(ports: Phase4ConsoleServic
         jsonObject(request.body, ['sessionId', 'transcript', 'audioBase64', 'audioFormat', 'config'])
       if (typeof sessionId !== 'string' || !WEB_SESSION_ID_PATTERN.test(sessionId)) return invalidRequest()
       const spokenText = transcript === undefined ? undefined : text(transcript, 32_000)
+      if (spokenText !== undefined && ports.allowsText?.(spokenText) === false) return invalidRequest()
       if (audioBase64 === undefined && (spokenText === undefined || audioFormat !== undefined)) return invalidRequest()
       const audio = audioBase64 === undefined ? undefined : {
         bytes: audioBytes(audioBase64), format: choice(audioFormat === undefined ? 'pcm16_16k' : audioFormat, audioFormats),
@@ -122,6 +125,7 @@ export function createStandalonePhase4ConsoleServices(ports: Phase4ConsoleServic
         turnId: randomUUID(),
         scope: { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: `web:${sessionId}` },
         senderId: ownerUserId, senderName: context.principal.username ?? 'Owner', occurredAt, signal: context.signal,
+        isCurrent: () => context.isCurrent(), ensureCurrent: async () => { context.ensureCurrent() },
         ...(spokenText === undefined ? {} : { transcript: spokenText }), ...(audio === undefined ? {} : { audio }),
         ...(turnConfig === undefined ? {} : { config: turnConfig }),
       })) }
@@ -144,6 +148,7 @@ export function createStandalonePhase4ConsoleServices(ports: Phase4ConsoleServic
       if (typeof deviceId !== 'string' || typeof latitude !== 'number' || typeof longitude !== 'number' ||
           accuracyMeters !== undefined && typeof accuracyMeters !== 'number' ||
           recordedAt !== undefined && typeof recordedAt !== 'number') return invalidRequest()
+      if (ports.allowsText?.(deviceId) === false) return invalidRequest()
       const sample = { deviceId, latitude, longitude, recordedAt: recordedAt ?? now(),
         ...(accuracyMeters === undefined ? {} : { accuracyMeters }) }
       context.ensureCurrent()
@@ -163,6 +168,7 @@ export function createStandalonePhase4ConsoleServices(ports: Phase4ConsoleServic
         title, body, severity: choice(severity, severities),
         ...(deepLink === undefined ? {} : { deepLink }), ...(dedupeKey === undefined ? {} : { dedupeKey }),
       }))
+      if (ports.allowsText?.(payload.title) === false || ports.allowsText?.(payload.body) === false) return invalidRequest()
       context.ensureCurrent()
       const receipts = await pushRouter.send(payload, { signal: context.signal })
       return { kind: 'json', value: { ok: true, receipts: receipts as unknown as AgentConsoleJson } }

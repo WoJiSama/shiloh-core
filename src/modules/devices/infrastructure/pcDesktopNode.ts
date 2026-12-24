@@ -61,7 +61,7 @@ const maxSearchQueryBytes = 256
 const maxSearchContentQueryBytes = 1024
 const maxSearchDepth = 8
 const maxSearchFiles = 50
-const maxSearchEntries = 2_000
+const maxSearchEntries = 5_000
 const maxExternalWindowAgeMs = 30_000
 const minShellTimeoutMs = 1_000
 const defaultShellTimeoutMs = 20_000
@@ -82,12 +82,14 @@ type FileSearchOptions = {
   readonly contentQuery?: string
   readonly limit: number
   readonly maxFileBytes: number
+  readonly signal?: AbortSignal
 }
 type FileSearchResult = { readonly matches: readonly PcDesktopFileSearchMatch[]; readonly truncated: boolean }
 type DesktopCommandOptions = {
   readonly stdin?: string
   readonly emptyOnExitOne?: boolean
   readonly env?: NodeJS.ProcessEnv
+  readonly signal?: AbortSignal
 }
 class DesktopShellInterrupted extends Error {}
 
@@ -99,7 +101,7 @@ interface DesktopAdapters {
   readonly captureScreen: (timeoutMs: number) => PcDesktopScreenCapture | Promise<PcDesktopScreenCapture>
   readonly notifyDesktop: (title: string, message: string, timeoutMs: number) => void | Promise<void>
   readonly launchApp: (appName: string, timeoutMs: number) => void | Promise<void>
-  readonly runCommand: (executable: string, args: readonly string[], timeoutMs: number) => CommandOutput | Promise<CommandOutput>
+  readonly runCommand: (executable: string, args: readonly string[], timeoutMs: number, signal?: AbortSignal) => CommandOutput | Promise<CommandOutput>
   readonly listProcesses: (options?: ProcessListOptions, timeoutMs?: number) => readonly PcDesktopProcessInfo[] | Promise<readonly PcDesktopProcessInfo[]>
   readonly listDisks: (timeoutMs?: number) => readonly PcDesktopDiskInfo[] | Promise<readonly PcDesktopDiskInfo[]>
   readonly listNetworkPorts: (options?: PortListOptions, timeoutMs?: number) => readonly PcDesktopPortInfo[] | Promise<readonly PcDesktopPortInfo[]>
@@ -108,7 +110,7 @@ interface DesktopAdapters {
   readonly controlMedia: (action: PcDesktopMediaAction, steps: number, timeoutMs: number) => void | Promise<void>
   readonly readProcessName: (pid: number, timeoutMs: number) => string | undefined | Promise<string | undefined>
   readonly killProcess: (pid: number, verifiedName: string, timeoutMs: number) => void | Promise<void>
-  readonly runShell: (command: string, cwd: string | undefined, timeoutMs: number) => ShellOutput | Promise<ShellOutput>
+  readonly runShell: (command: string, cwd: string | undefined, timeoutMs: number, signal?: AbortSignal) => ShellOutput | Promise<ShellOutput>
   readonly lockScreen: (timeoutMs: number) => void | Promise<void>
 }
 
@@ -145,15 +147,39 @@ async function defaultRunCommand(
   timeoutMs: number,
   options?: DesktopCommandOptions,
 ): Promise<CommandOutput> {
+  if (options?.signal?.aborted) throw new DesktopShellInterrupted('Desktop command was cancelled')
+  let interruption: string | undefined
+  const killProcessTree = (pid: number | undefined) => {
+    if (process.platform !== 'win32' || !pid) return
+    try {
+      execFile('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {})
+    } catch { /* The process may already have exited. */ }
+  }
   try {
     const execution = execFileAsync(executable, [...args], {
-      shell: false, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 512 * 1024, windowsHide: true, env: options?.env,
+      shell: false, encoding: 'utf8', maxBuffer: 512 * 1024, windowsHide: true, env: options?.env, signal: options?.signal,
     })
     const stream = execution.child.stdin
     stream?.on('error', () => { /* The process may close its input before it exits. */ })
     stream?.end(options?.stdin)
-    return await execution
+    const deadline = setTimeout(() => {
+      interruption = 'Desktop command timed out'
+      killProcessTree(execution.child.pid)
+      execution.child.kill('SIGKILL')
+    }, timeoutMs)
+    const abort = () => {
+      interruption = 'Desktop command was cancelled'
+      killProcessTree(execution.child.pid)
+      execution.child.kill('SIGKILL')
+    }
+    options?.signal?.addEventListener('abort', abort, { once: true })
+    try { return await execution }
+    finally {
+      clearTimeout(deadline)
+      options?.signal?.removeEventListener('abort', abort)
+    }
   } catch (error) {
+    if (interruption) throw new DesktopShellInterrupted(interruption)
     if (options?.emptyOnExitOne && error instanceof Error && 'code' in error && error.code === 1 &&
         'stdout' in error && error.stdout === '' && 'stderr' in error && error.stderr === '') {
       return { stdout: '', stderr: '' }
@@ -447,14 +473,19 @@ function limitShellOutput(output: ShellOutput): ShellOutput {
 }
 
 function runBoundedShell(
-  executable: string, args: readonly string[], cwd: string | undefined, timeoutMs: number,
+  executable: string, args: readonly string[], cwd: string | undefined, timeoutMs: number, signal?: AbortSignal,
 ): Promise<ShellOutput> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DesktopShellInterrupted('Desktop shell command was cancelled'))
+      return
+    }
     const child = spawn(executable, args, {
       cwd, env: desktopChildEnvironment(), shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     })
     let remaining = maxShellOutputBytes
     let truncated = false
+    let settled = false
     const stdout: Buffer[] = []
     const stderr: Buffer[] = []
     const collect = (buffers: Buffer[]) => (chunk: Buffer) => {
@@ -463,20 +494,39 @@ function runBoundedShell(
       remaining -= length
       if (length < chunk.length) truncated = true
     }
-    const deadline = setTimeout(() => {
-      reject(new DesktopShellInterrupted('Desktop shell command timed out'))
+    const killProcessTree = () => {
+      if (process.platform !== 'win32' || !child.pid) return
+      try { execFile('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {}) }
+      catch { /* The process may already have exited. */ }
+    }
+    const interrupt = (message: string) => {
+      if (settled) return
+      settled = true
+      clearTimeout(deadline)
+      signal?.removeEventListener('abort', abort)
+      reject(new DesktopShellInterrupted(message))
+      killProcessTree()
       child.kill('SIGKILL')
       child.stdout.destroy()
       child.stderr.destroy()
-    }, timeoutMs)
+    }
+    const deadline = setTimeout(() => interrupt('Desktop shell command timed out'), timeoutMs)
+    const abort = () => interrupt('Desktop shell command was cancelled')
+    signal?.addEventListener('abort', abort, { once: true })
     child.stdout.on('data', collect(stdout))
     child.stderr.on('data', collect(stderr))
     child.once('error', () => {
+      if (settled) return
+      settled = true
       clearTimeout(deadline)
+      signal?.removeEventListener('abort', abort)
       reject(new Error('Could not start desktop shell command'))
     })
     child.once('close', exitCode => {
+      if (settled) return
+      settled = true
       clearTimeout(deadline)
+      signal?.removeEventListener('abort', abort)
       if (exitCode === null) {
         reject(new DesktopShellInterrupted('Desktop shell command was interrupted'))
         return
@@ -621,7 +671,8 @@ $null = $desktop.Popup($notification.message, 3, $notification.title, 64)
         await defaultRunCommand('/usr/bin/open', ['-a', appName], timeoutMs)
       }
     },
-    runCommand: defaultRunCommand,
+    runCommand: (executable, args, timeoutMs, signal) => defaultRunCommand(executable, args, timeoutMs,
+      signal === undefined ? {} : { signal }),
     async openTarget(kind, target, timeoutMs) {
       const validated = kind === 'url' ? validateHttpTargetUrl(target) : target
       const env = desktopChildEnvironment()
@@ -651,12 +702,12 @@ $null = $desktop.Popup($notification.message, 3, $notification.title, 64)
         process.kill(pid, 'SIGTERM')
       }
     },
-    runShell(command, cwd, timeoutMs) {
+    runShell(command, cwd, timeoutMs, signal?: AbortSignal) {
       if (!allowShellCommands) throw new TypeError('Desktop shell commands are disabled')
       const validated = validateShellCommand(command)
       return windows
-        ? runBoundedShell(powerShellExecutable, powerShellArgs(validated), cwd, timeoutMs)
-        : runBoundedShell('/bin/sh', ['-c', validated], cwd, timeoutMs)
+        ? runBoundedShell(powerShellExecutable, powerShellArgs(validated), cwd, timeoutMs, signal)
+        : runBoundedShell('/bin/sh', ['-c', validated], cwd, timeoutMs, signal)
     },
     async lockScreen(timeoutMs) {
       if (windows) await defaultRunCommand(windowsSystemPath('rundll32.exe'), ['user32.dll,LockWorkStation'], timeoutMs)
@@ -705,7 +756,7 @@ function readInteger(value: unknown, label: string, min: number, max = Number.MA
   return value
 }
 
-async function readBoundedFile(filePath: string, maxBytes: number, canonicalRoots?: readonly string[]): Promise<Buffer> {
+async function readBoundedFile(filePath: string, maxBytes: number, canonicalRoots?: readonly string[], signal?: AbortSignal): Promise<Buffer> {
   const file = await open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
   try {
     const metadata = await file.stat({ bigint: true })
@@ -724,6 +775,7 @@ async function readBoundedFile(filePath: string, maxBytes: number, canonicalRoot
     const data = Buffer.allocUnsafe(maxBytes + 1)
     let total = 0
     while (total < data.length) {
+      throwIfAborted(signal)
       const { bytesRead } = await file.read(data, total, data.length - total)
       if (!bytesRead) break
       total += bytesRead
@@ -759,7 +811,11 @@ function decodeSearchText(data: Buffer): string | undefined {
   }
 }
 
-async function searchDesktopFiles({ canonicalRoots, query, contentQuery, limit, maxFileBytes }: FileSearchOptions): Promise<FileSearchResult> {
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new DesktopShellInterrupted('Desktop tool execution was cancelled')
+}
+
+async function searchDesktopFiles({ canonicalRoots, query, contentQuery, limit, maxFileBytes, signal }: FileSearchOptions): Promise<FileSearchResult> {
   const matches: PcDesktopFileSearchMatch[] = []
   const filenameSubstring = query.toLowerCase()
   const contentSubstring = contentQuery?.toLowerCase()
@@ -770,12 +826,14 @@ async function searchDesktopFiles({ canonicalRoots, query, contentQuery, limit, 
   let truncated = false
 
   for (const { directory, depth } of queue) {
+    throwIfAborted(signal)
     if (visited.has(directory) || !isSearchPath(directory, canonicalRoots)) continue
     visited.add(directory)
     try {
       if (await realpath(directory) !== directory) continue
       const handle = await opendir(directory)
       for await (const entry of handle) {
+        throwIfAborted(signal)
         if (scannedEntries++ === maxSearchEntries) return { matches, truncated: true }
         if (entry.isSymbolicLink() || ignoredSearchNames.has(entry.name.toLowerCase())) continue
         const candidate = path.join(directory, entry.name)
@@ -786,11 +844,12 @@ async function searchDesktopFiles({ canonicalRoots, query, contentQuery, limit, 
           continue
         }
         if (!entry.isFile()) continue
-        if (scannedFiles++ === maxSearchFiles) return { matches, truncated: true }
         if (!entry.name.toLowerCase().includes(filenameSubstring)) continue
+        if (scannedFiles === maxSearchFiles) return { matches, truncated: true }
         try {
           if (await realpath(candidate) !== candidate) continue
-          const data = await readBoundedFile(candidate, maxFileBytes, canonicalRoots)
+          const data = await readBoundedFile(candidate, maxFileBytes, canonicalRoots, signal)
+          scannedFiles++
           const text = decodeSearchText(data)
           if (text === undefined || (contentSubstring !== undefined && !text.toLowerCase().includes(contentSubstring))) continue
           if (matches.length === limit) return { matches, truncated: true }
@@ -1008,7 +1067,8 @@ export function createPcDesktopNode(options: PcDesktopNodeOptions): PcDesktopNod
     return canonical
   }
 
-  async function runTool(toolName: string, input: Record<string, unknown>, timeoutMs: number) {
+  async function runTool(toolName: string, input: Record<string, unknown>, timeoutMs: number, signal: AbortSignal) {
+    throwIfAborted(signal)
     switch (toolName) {
       case 'pc_system_info': return readSystemInfo()
       case 'pc_list_dir': return listDirectory(await allowedPath(readRequestedPath(input.path)), maxDirEntries)
@@ -1065,7 +1125,7 @@ export function createPcDesktopNode(options: PcDesktopNodeOptions): PcDesktopNod
         const { executable, args } = resolveAllowedCommand({
           commandId, allowedCommands, extraArgs: extraArgs.map(arg => readString(arg, 'command argument', maxCommandArgBytes, true)),
         })
-        return runCommand(executable, args, timeoutMs)
+        return runCommand(executable, args, timeoutMs, signal)
       }
       case 'pc_process_list': {
         const sortBy = input.sortBy === undefined ? 'memory' : input.sortBy
@@ -1090,7 +1150,7 @@ export function createPcDesktopNode(options: PcDesktopNodeOptions): PcDesktopNod
         if (controlCharacters.test(query) || contentQuery?.includes('\0')) throw new TypeError('Invalid file search query')
         const limit = input.limit === undefined ? clampPcSearchLimit() : readInteger(input.limit, 'match limit', 1, 50)
         return searchFiles({ canonicalRoots: canonicalRoots ?? [], query, limit, maxFileBytes,
-          ...(contentQuery === undefined ? {} : { contentQuery }) })
+          ...(contentQuery === undefined ? {} : { contentQuery }), signal })
       }
       case 'pc_open_target': {
         const { kind } = input
@@ -1138,7 +1198,7 @@ export function createPcDesktopNode(options: PcDesktopNodeOptions): PcDesktopNod
         const remaining = Math.floor(deadline - performance.now())
         if (remaining < minShellTimeoutMs) throw new Error('Insufficient invocation time for the desktop shell')
         const effectiveTimeoutMs = Math.min(remaining, Math.max(minShellTimeoutMs, Math.min(maxShellTimeoutMs, requestedMs)))
-        const result = limitShellOutput(await runShell(command, cwd, effectiveTimeoutMs))
+        const result = limitShellOutput(await runShell(command, cwd, effectiveTimeoutMs, signal))
         if (result.exitCode !== 0) throw new Error(JSON.stringify(result))
         return result
       }
@@ -1150,7 +1210,7 @@ export function createPcDesktopNode(options: PcDesktopNodeOptions): PcDesktopNod
     }
   }
 
-  async function invoke(frame: DeviceFrame<'invoke_tool'>, { respond }: DeviceInvocationContext): Promise<void> {
+  async function invoke(frame: DeviceFrame<'invoke_tool'>, { respond, signal }: DeviceInvocationContext): Promise<void> {
     let status: DeviceFrame<'tool_result'>['status'] = 'succeeded'
     let content: string
     try {
@@ -1161,7 +1221,7 @@ export function createPcDesktopNode(options: PcDesktopNodeOptions): PcDesktopNod
       if (!tool) throw new TypeError('Unknown PC desktop tool')
       const input = parseToolArguments(frame, tool, maxJsonBytes)
       const timeoutMs = tool.name === 'pc_run_shell' ? frame.timeoutMs : Math.min(frame.timeoutMs, commandTimeoutMs)
-      content = JSON.stringify(await runTool(tool.name, input, timeoutMs))
+      content = JSON.stringify(await runTool(tool.name, input, timeoutMs, signal))
     } catch (error) {
       status = error instanceof DesktopShellInterrupted ? 'unknown' : 'failed'
       content = error instanceof Error ? error.message : 'Tool execution failed'

@@ -7,6 +7,7 @@ namespace ShilohCompanion;
 
 internal static class NativeMethods
 {
+    private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
     internal const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     internal const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     internal const int DWMWA_BORDER_COLOR = 34;
@@ -43,7 +44,22 @@ internal static class NativeMethods
     internal static extern int DwmSetWindowAttribute(nint window, int attribute, in int value, int size);
 
     [DllImport("dwmapi.dll", ExactSpelling = true)]
+    private static extern int DwmGetWindowAttribute(nint window, int attribute, out NativeRect value, int size);
+
+    [DllImport("dwmapi.dll", ExactSpelling = true)]
     internal static extern int DwmExtendFrameIntoClientArea(nint window, in Margins margins);
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern int SHQueryUserNotificationState(out QUERY_USER_NOTIFICATION_STATE state);
+
+    private enum QUERY_USER_NOTIFICATION_STATE
+    {
+        QUNS_BUSY = 2,
+        QUNS_RUNNING_D3D_FULL_SCREEN = 3,
+        QUNS_PRESENTATION_MODE = 4,
+        QUNS_ACCEPTS_NOTIFICATIONS = 5,
+        QUNS_QUIET_TIME = 7,
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     internal readonly struct Margins(int left, int right, int top, int bottom)
@@ -208,6 +224,10 @@ internal static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsIconic(nint window);
 
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsZoomed(nint window);
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetClassNameW", ExactSpelling = true)]
     private static extern int GetClassName(nint window, StringBuilder className, int capacity);
 
@@ -238,55 +258,55 @@ internal static class NativeMethods
         return unchecked((uint)Environment.TickCount - info.DwTime);
     }
 
-    internal static bool IsExternalFullscreenAppActive(int selfPid)
+    private static bool IsExternalFullscreenAppActive(nint window, string? processName)
     {
-        var window = GetForegroundWindow();
         if (window == 0 || !IsWindowVisible(window) || IsIconic(window)) return false;
-        if (GetWindowThreadProcessId(window, out var pid) == 0 || pid == 0 || pid > int.MaxValue || pid == selfPid)
-            return false;
+        if (processName is not null && ShellProcessNames.Contains(processName)) return false;
 
         var className = new StringBuilder(128);
         if (GetClassName(window, className, className.Capacity) > 0 &&
             ShellWindowClasses.Contains(className.ToString()))
             return false;
 
-        try
-        {
-            using var process = Process.GetProcessById((int)pid);
-            if (ShellProcessNames.Contains(process.ProcessName)) return false;
-        }
-        catch (Exception error) when (error is ArgumentException or InvalidOperationException or Win32Exception)
-        {
-            return false;
-        }
+        if (SHQueryUserNotificationState(out var notificationState) >= 0 && notificationState is
+            QUERY_USER_NOTIFICATION_STATE.QUNS_RUNNING_D3D_FULL_SCREEN or
+            QUERY_USER_NOTIFICATION_STATE.QUNS_PRESENTATION_MODE)
+            return true;
 
-        if (!GetWindowRect(window, out var rect)) return false;
-        var bounds = Screen.FromHandle(window).Bounds;
+        // Busy has other causes, and borderless fullscreen apps may still accept notifications.
+        var screen = Screen.FromHandle(window);
+        var bounds = screen.Bounds;
+        if (IsZoomed(window) && screen.WorkingArea != bounds) return false;
+        if (DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, out var rect, Marshal.SizeOf<NativeRect>()) < 0 &&
+            !GetWindowRect(window, out rect)) return false;
         return rect.Left <= bounds.Left && rect.Top <= bounds.Top &&
                rect.Right >= bounds.Right && rect.Bottom >= bounds.Bottom;
     }
 
-    internal static string ClassifyFocusState(int selfPid)
+    internal static string ClassifyFocusState(int selfPid, string previousState)
     {
-        if (GetUserIdleMilliseconds() >= AwayIdleThresholdMs) return "away";
-        if (IsExternalFullscreenAppActive(selfPid)) return "fullscreen_game";
-
         var window = GetForegroundWindow();
-        if (window != 0 && GetWindowThreadProcessId(window, out var pid) != 0 &&
-            pid != 0 && pid <= int.MaxValue && pid != selfPid)
+        uint pid = 0;
+        if (window != 0) _ = GetWindowThreadProcessId(window, out pid);
+        if (pid == selfPid) return previousState;
+
+        string? processName = null;
+        if (pid is > 0 and <= int.MaxValue)
         {
             try
             {
                 using var process = Process.GetProcessById((int)pid);
-                if (DeepFocusProcessNames.Contains(process.ProcessName)) return "deep_focus";
+                processName = process.ProcessName;
             }
             catch (Exception error) when (error is ArgumentException or InvalidOperationException or Win32Exception)
             {
-                // Transient process exit falls through to normal.
+                // The foreground process can exit while it is being inspected.
             }
         }
 
-        return "normal";
+        if (IsExternalFullscreenAppActive(window, processName)) return "fullscreen_game";
+        if (GetUserIdleMilliseconds() >= AwayIdleThresholdMs) return "away";
+        return processName is not null && DeepFocusProcessNames.Contains(processName) ? "deep_focus" : "normal";
     }
 
     internal static (string AppName, string Title, int Pid, long CapturedAt)? CaptureExternalForegroundWindow(int selfPid)

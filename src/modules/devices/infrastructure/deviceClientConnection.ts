@@ -7,6 +7,7 @@ export interface DeviceClientConnectionOptions {
   readonly deviceId: string
   readonly token: string
   readonly version?: string
+  readonly heartbeatTimeoutMs?: number
   readonly now?: () => number
   readonly connectTransport: (handlers: {
     onFrame(frame: DeviceGatewayFrame): void
@@ -39,13 +40,20 @@ type ConnectionAttempt = {
   transport?: DeviceTransportConnection
   authTimeout?: NodeJS.Timeout
   heartbeat?: NodeJS.Timeout
+  lastPongAt?: number
 }
 
 const authTimeoutMs = 15_000
 const maxTimerMs = 2_147_483_647
 
-async function closeTransport(transport: DeviceTransportConnection, reason?: string): Promise<void> {
-  try { await transport.close(reason) } catch { /* Transport cleanup is best effort. */ }
+type ForceClosableTransport = DeviceTransportConnection & { terminate?: (reason?: string) => void | Promise<void> }
+
+async function closeTransport(transport: DeviceTransportConnection, reason?: string, force = false): Promise<void> {
+  try {
+    const forceClosable = transport as ForceClosableTransport
+    if (force && forceClosable.terminate) await forceClosable.terminate(reason)
+    else await transport.close(reason)
+  } catch { /* Transport cleanup is best effort. */ }
 }
 
 export async function notifyDeviceObserver<T>(callback: ((value: T) => void | Promise<void>) | undefined, value: T): Promise<void> {
@@ -61,7 +69,7 @@ function isConnected(attempt: ConnectionAttempt | undefined): boolean {
   return attempt?.authenticated === true && attempt.helloDelivered
 }
 
-export function createDeviceClientConnection(options: Pick<DeviceClientConnectionOptions, 'connectTransport' | 'token'>, {
+export function createDeviceClientConnection(options: Pick<DeviceClientConnectionOptions, 'connectTransport' | 'token' | 'heartbeatTimeoutMs'>, {
   deviceId, version, now, capabilities, invoke, interactive, onFrame, prepareTransport, readyAfterDisconnect, connectionObserver,
 }: {
   readonly deviceId: string
@@ -99,7 +107,7 @@ export function createDeviceClientConnection(options: Pick<DeviceClientConnectio
     reconnectTimer = undefined
   }
 
-  function endAttempt(attempt: ConnectionAttempt, reason?: string, close = true): void {
+  function endAttempt(attempt: ConnectionAttempt, reason?: string, close = true, force = false): void {
     if (active !== attempt) return
     const connected = isConnected(attempt)
     active = undefined
@@ -107,7 +115,7 @@ export function createDeviceClientConnection(options: Pick<DeviceClientConnectio
     clearInterval(attempt.heartbeat)
     attempt.abort.abort()
     if (!readyAfterDisconnect || !connected || revoked) attempt.resolve(false)
-    if (close && attempt.transport) void closeTransport(attempt.transport, reason)
+    if (close && attempt.transport) void closeTransport(attempt.transport, reason, force)
     scheduleReconnect()
     if (connected) void notifyDeviceObserver(connectionObserver?.onConnectionStateChanged, false)
   }
@@ -153,7 +161,14 @@ export function createDeviceClientConnection(options: Pick<DeviceClientConnectio
         }
         token = frame.sessionToken
         attempt.authenticated = true
+        attempt.lastPongAt = now()
         attempt.heartbeat = setInterval(() => {
+          const lastPongAt = attempt.lastPongAt ?? now()
+          const heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? Math.max(frame.heartbeatIntervalMs * 2 + 5_000, 35_000)
+          if (now() - lastPongAt > heartbeatTimeoutMs) {
+            endAttempt(attempt, 'heartbeat_timeout', true, true)
+            return
+          }
           void send(attempt, { type: 'heartbeat_ping', ts: now() })
         }, Math.min(frame.heartbeatIntervalMs, maxTimerMs))
         attempt.heartbeat.unref()
@@ -170,6 +185,7 @@ export function createDeviceClientConnection(options: Pick<DeviceClientConnectio
         return
     }
     if (!attempt.authenticated) return
+    attempt.lastPongAt = now()
     switch (frame.type) {
       case 'heartbeat_ping':
         void send(attempt, { type: 'heartbeat_pong', ts: frame.ts })

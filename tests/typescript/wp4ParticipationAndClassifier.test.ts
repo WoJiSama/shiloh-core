@@ -372,8 +372,8 @@ test('standalone QQ runtime keeps all three ambient skip paths silent and leaves
     isCurrent: () => true, ensureCurrent() {},
   })
 
-  const receive = (text: string) => runtime.qqRouter.handleIncomingMessage({
-    ...groupMessage, text, async sendReply(reply) { replies.push(reply); return { state: 'sent', messageId: `reply-${replies.length}` } },
+  const receive = (text: string, overrides?: { readonly senderId?: string; readonly senderName?: string }) => runtime.qqRouter.handleIncomingMessage({
+    ...groupMessage, ...overrides, text, async sendReply(reply) { replies.push(reply); return { state: 'sent', messageId: `reply-${replies.length}` } },
   })
   for (const text of [preCheckDecline, toolDecline, markerDecline]) {
     assert.deepEqual(await receive(text), { handled: true, replied: false, reason: 'group_ambient_relevant', trustDomain: 'public' })
@@ -391,7 +391,7 @@ test('standalone QQ runtime keeps all three ambient skip paths silent and leaves
   assert.deepEqual((await runtime.storage.working.listRecentMessages(groupScope)).map(({ role }) => role), ['user', 'user', 'user'])
 
   assert.equal((await receive(helpRequest)).replied, true)
-  assert.equal((await receive(helpRequest)).reason, 'group_cooldown')
+  assert.equal((await receive(helpRequest, { senderId: '345678', senderName: '另一位群友' })).reason, 'group_cooldown')
   assert.deepEqual(requests.map(({ stream }) => stream), [false, false, true, false, true, false, true])
   assert.deepEqual(replies, ['请参考软件的安装说明。'])
   assert.equal(runtime.qqRouter.getStats().groupTurns, 1)

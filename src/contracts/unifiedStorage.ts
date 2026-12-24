@@ -296,6 +296,7 @@ export interface LongTermMemoryStore {
     readonly exactScopeOnly?: boolean
     readonly entryTrustDomain?: TrustDomain
     readonly entryScopeKind?: UnifiedScopeKind
+    readonly includeEmbeddings?: boolean
     readonly limit?: number
     readonly now?: number
   }): Promise<LongTermMemoryEntry[]>
@@ -454,6 +455,13 @@ export interface UnifiedStorageHealth {
   readonly unknownCommitments: number
 }
 
+export interface SubjectRedactionResult {
+  readonly longTermRedacted: number
+  readonly openLoopsDeleted: number
+  readonly workingPurged: number
+  readonly commitmentsCancelled: number
+}
+
 export interface UnifiedStoragePort {
   readonly dialect: SqlDialect
   readonly working: WorkingMemoryStore
@@ -462,6 +470,13 @@ export interface UnifiedStoragePort {
   readonly longTerm: LongTermMemoryStore
   readonly commitments: UnifiedCommitmentStore
   readonly living?: LivingMemoryStore
+  redactSubject?(input: {
+    readonly agentId: string
+    readonly subjectId: string
+    readonly scope?: UnifiedScopeKey
+    readonly disabled?: boolean
+    readonly now: number
+  }): Promise<SubjectRedactionResult>
   health(): Promise<UnifiedStorageHealth>
   close(): Promise<void>
 }

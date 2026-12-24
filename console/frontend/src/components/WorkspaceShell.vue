@@ -109,8 +109,34 @@ const results = computed(() => {
       label: item.label,
       hint: item.hint,
       keywords: '',
-      to: { path: item.path }
+      to: { path: item.path } as RouteLocationRaw
     })),
+    ...[
+      {
+        label: '晚间日记',
+        hint: '记忆与知识 · 每日生活与对话复盘',
+        keywords: '日记 晚间日记 总结 复盘 journal',
+        to: { path: '/memory', query: { tab: 'journal' } }
+      },
+      {
+        label: '轻挂念',
+        hint: '记忆与知识 · 待跟进的对话挂念与承诺',
+        keywords: '挂念 轻挂念 open loops 待办 跟进',
+        to: { path: '/memory', query: { tab: 'open-loops' } }
+      },
+      {
+        label: '口吻样例',
+        hint: '人设与绑定 · 风格口吻样例与黑名单管理',
+        keywords: '口吻 样例 风格 说话 vibe',
+        to: { path: '/personas', query: { tab: 'vibe' } }
+      },
+      {
+        label: '回合追踪',
+        hint: '运行观测 · 对话回合延迟、命中与 KV 缓存',
+        keywords: '回合 追踪 延迟 traces prompt kv 缓存',
+        to: { path: '/observe' }
+      }
+    ],
     ...Object.entries(workspaceFeatures).map(([key, item]) => ({
       label: item.label,
       hint: `${sectionLabels[item.group] || item.group} · ${item.hint}`,
@@ -209,7 +235,10 @@ async function changePassword() {
     passwordOpen.value = false
     oldPassword.value = ''
     newPassword.value = ''
-    message.success('密码已修改')
+    message.success('密码已修改，请重新登录')
+    clearToken()
+    workspace.reset()
+    emit('logout')
   } catch (cause) {
     passwordError.value = (cause as Error).message
   } finally {

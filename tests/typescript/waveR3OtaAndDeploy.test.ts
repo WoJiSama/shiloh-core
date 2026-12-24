@@ -1,0 +1,335 @@
+import assert from 'node:assert/strict'
+import { execFile, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { access, link, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import test, { type TestContext } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import type { DeviceGatewayFrame } from '../../src/contracts/deviceGateway.js'
+import { createDeviceAutoUpdater, verifyRelease } from '../../src/modules/devices/infrastructure/deviceAutoUpdater.js'
+
+const checkout = fileURLToPath(new URL('../../../', import.meta.url))
+const exec = promisify(execFile)
+const childOptions = { encoding: 'utf8', timeout: 10_000, windowsHide: true } as const
+const companionPath = 'dist/backend/modules/devices/infrastructure/pcCompanionServer.js'
+const runnerPath = 'scripts/run-server-ops-node.mjs'
+
+async function scratch(t: TestContext, prefix = 'shiloh-wave-r3-'): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), prefix))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  return dir
+}
+
+async function fixtureFile(root: string, relative: string, content: string): Promise<string> {
+  const file = path.join(root, relative)
+  await mkdir(path.dirname(file), { recursive: true })
+  await writeFile(file, content)
+  return file
+}
+
+// Use file URLs relative to the checkout because the backend harness compiles the tests into a temporary tree.
+const packUrl = new URL('../../../scripts/pack-node.mjs', import.meta.url).href
+const deployUrl = new URL('../../../scripts/deploy-production.mjs', import.meta.url).href
+const { traceLocalEsmImports, stampedNodeVersion } = await import(packUrl) as {
+  traceLocalEsmImports(options: { backendRoot: string; entryFiles: string[] }): Promise<string[]>
+  stampedNodeVersion(baseVersion: string, commit?: string, explicitVersion?: string): string
+}
+const { renderSqliteHotBackupScript, renderRemoteBackupCommand, remoteDeploy } = await import(deployUrl) as {
+  renderSqliteHotBackupScript(): string
+  renderRemoteBackupCommand(dataDir?: string): string
+  remoteDeploy: string
+}
+
+test('node packing traces the compiled PC runner through the companion presentation and reply sanitizer', async () => {
+  const backendRoot = path.join(checkout, 'dist/backend')
+  const companion = path.join(checkout, companionPath)
+  const presentation = path.join(backendRoot, 'modules/devices/domain/companionPresentation.js')
+  const sanitizer = path.join(backendRoot, 'modules/conversation/domain/replySanitizer.js')
+  const fromRunner = await traceLocalEsmImports({
+    backendRoot, entryFiles: [path.join(checkout, 'scripts/run-pc-desktop-node.mjs')],
+  })
+  for (const dependency of [companion, presentation, sanitizer]) assert.ok(fromRunner.includes(dependency), dependency)
+  const fromCompanion = await traceLocalEsmImports({ backendRoot, entryFiles: [companion] })
+  assert.ok(fromCompanion.includes(presentation))
+  assert.ok(fromCompanion.includes(sanitizer))
+  assert.equal(fromRunner.filter(file => file === sanitizer).length, 1)
+})
+
+test('node packing follows relative re-exports and literal dynamic imports and reports a missing transitive module', async t => {
+  const backendRoot = await scratch(t)
+  const entry = await fixtureFile(backendRoot, 'entry.js', "export { load } from './middle.js'")
+  const middle = await fixtureFile(backendRoot, 'middle.js', "export const load = () => import('./leaf.js')")
+  const leaf = await fixtureFile(backendRoot, 'leaf.js', "import 'node:path'; export const value = 1")
+  const inputs = { backendRoot, entryFiles: [entry] }
+  assert.deepEqual(await traceLocalEsmImports(inputs), [leaf, middle].sort())
+  await rm(leaf)
+  await assert.rejects(traceLocalEsmImports(inputs), /Could not resolve local ESM import \.\/leaf\.js from .*middle\.js/u)
+})
+
+test('node version stamping uses the first 12 commit characters and respects a version override', () => {
+  const commit = '0123456789abcdef0123456789abcdef01234567'
+  assert.equal(stampedNodeVersion('1.2.3', commit), '1.2.3+0123456789ab')
+  assert.equal(stampedNodeVersion('1.2.3', commit, '2.0.0-rc.1'), '2.0.0-rc.1')
+  assert.equal(stampedNodeVersion('1.2.3'), '1.2.3')
+})
+
+async function writeVerifiableRelease(dir: string): Promise<void> {
+  await fixtureFile(dir, 'package.json', '{"type":"module","version":"2.0.0"}')
+  await fixtureFile(dir, runnerPath, "import './runner-dependency.js'")
+  await fixtureFile(dir, 'scripts/runner-dependency.js', 'export const available = true')
+  await fixtureFile(dir, companionPath, "import '../domain/companionPresentation.js'")
+  await fixtureFile(dir, 'dist/backend/modules/devices/domain/companionPresentation.js',
+    "export { sanitize } from '../../conversation/domain/replySanitizer.js'")
+  await fixtureFile(dir, 'dist/backend/modules/conversation/domain/replySanitizer.js', 'export const sanitize = String')
+}
+
+test('OTA release verification requires the entrypoint and optional companion import graph to resolve', async t => {
+  const dir = await scratch(t)
+  await writeVerifiableRelease(dir)
+  assert.equal(await verifyRelease(dir), true)
+
+  await t.test('rejects an unresolved entrypoint import', async () => {
+    const dependency = path.join(dir, 'scripts/runner-dependency.js')
+    await rm(dependency)
+    assert.equal(await verifyRelease(dir), false)
+    await writeFile(dependency, 'export const available = true')
+  })
+  await t.test('rejects a missing transitive companion dependency even with a working runner', async () => {
+    const dependency = path.join(dir, 'dist/backend/modules/conversation/domain/replySanitizer.js')
+    await rm(dependency)
+    assert.equal(await verifyRelease(dir), false)
+    await writeFile(dependency, 'export const sanitize = String')
+    assert.equal(await verifyRelease(dir), true)
+  })
+})
+
+const archive = 'Wave R3 release bytes'
+const update = {
+  type: 'update_command', updateId: 'wave-r3-update', releaseId: 'wave-r3-release', targetVersion: '2.0.0',
+  sizeBytes: Buffer.byteLength(archive), sha256: createHash('sha256').update(archive).digest('hex'),
+  downloadPath: '/updates/node.tar.gz', otaToken: 'fixture-ota-token',
+} satisfies Extract<DeviceGatewayFrame, { type: 'update_command' }>
+
+for (const restartFails of [false, true]) {
+  test(restartFails ? 'OTA rolls back the active release and removes the receipt when restart fails'
+    : 'OTA atomically publishes the complete pending receipt before requesting restart', async t => {
+    const installRoot = await scratch(t)
+    const oldPointer = 'releases/previous\n'
+    const previousReleaseDir = path.resolve(installRoot, oldPointer.trim())
+    await mkdir(previousReleaseDir, { recursive: true })
+    const pointer = await fixtureFile(installRoot, '.current-release', oldPointer)
+    const pending = path.join(installRoot, '.pending-ota.json')
+    const previousReceipt = path.join(installRoot, 'previous-receipt-link')
+    if (!restartFails) {
+      await writeFile(pending, '{"updateId":"previous-update"}\n')
+      // An in-place write would change the old inode through this hard link.
+      await link(pending, previousReceipt)
+    }
+    const nextDir = path.join(installRoot, 'releases', update.releaseId)
+    const activatedAt = 1_800_000_000_000
+    const receipt = {
+      updateId: update.updateId, releaseId: update.releaseId, targetVersion: update.targetVersion,
+      previousReleaseDir, activatedAt,
+    }
+    const phases: string[] = []
+    let restartCount = 0
+    const updater = createDeviceAutoUpdater({
+      installRoot, currentVersion: '1.0.0', hubBaseUrl: 'https://hub.example.invalid',
+      now: () => activatedAt,
+      fetch: async () => new Response(archive),
+      async extractTarball(tarball, dir) {
+        assert.equal(await readFile(tarball, 'utf8'), archive)
+        await writeVerifiableRelease(dir)
+      },
+      onStatus({ phase }) { phases.push(phase) },
+      async onRestartRequested(dir) {
+        restartCount++
+        assert.equal(dir, nextDir)
+        assert.equal((await readFile(pointer, 'utf8')).trim(), nextDir)
+        assert.deepEqual(JSON.parse(await readFile(pending, 'utf8')), receipt)
+        assert.deepEqual((await readdir(installRoot)).filter(name => name.startsWith('.pending-ota')), ['.pending-ota.json'])
+        if (restartFails) throw new Error('fixture restart failed')
+      },
+    })
+    const result = await updater.applyUpdate(update)
+    assert.equal(restartCount, 1)
+    assert.deepEqual(phases, ['downloading', 'verifying', 'applying', 'restarting', ...(restartFails ? ['rolled_back'] : [])])
+    assert.ok((await stat(previousReleaseDir)).isDirectory())
+    assert.ok((await readdir(installRoot)).every(name => !name.startsWith('.update-')))
+    if (restartFails) {
+      assert.deepEqual(result, { ok: false, phase: 'rolled_back', detail: 'fixture restart failed' })
+      assert.equal(await readFile(pointer, 'utf8'), oldPointer)
+      await assert.rejects(access(pending), { code: 'ENOENT' })
+      await assert.rejects(access(nextDir), { code: 'ENOENT' })
+    } else {
+      assert.deepEqual(result, { ok: true, releaseDir: nextDir })
+      assert.deepEqual(JSON.parse(await readFile(pending, 'utf8')), receipt)
+      assert.equal(await readFile(previousReceipt, 'utf8'), '{"updateId":"previous-update"}\n')
+      assert.ok((await stat(nextDir)).isDirectory())
+    }
+  })
+}
+
+test('Windows installer writes a UTF-16LE BOM launcher and the supervisor follows the OTA pointer', async t => {
+  const dir = await scratch(t)
+  const state = path.join(dir, '用户 桌面')
+  const installRoot = path.join(dir, '更新 目录')
+  const fallback = path.join(dir, '初始 版本')
+  const active = path.join(installRoot, 'releases', '活动 版本')
+  const { stdout, stderr } = await exec(process.execPath, [
+    path.join(checkout, 'scripts/install-windows-pc-node.mjs'),
+    '--url', 'wss://hub.example.invalid/ws/devices', '--device-id', 'wave-r3-pc',
+    '--state-dir', state, '--install-root', installRoot, '--release-dir', fallback, '--companion-port', '0',
+  ], childOptions)
+  assert.equal(stderr, '')
+  const { configPath, supervisorPath, vbsPath } = JSON.parse(stdout)
+  const launcher = await readFile(vbsPath)
+  assert.deepEqual(launcher.subarray(0, 2), Buffer.from([0xff, 0xfe]))
+  assert.ok(launcher.subarray(2).includes(Buffer.from('用户 桌面', 'utf16le')))
+  assert.equal(launcher.subarray(2).toString('utf16le'),
+    'Set WshShell = CreateObject("WScript.Shell")\r\n' +
+    `WshShell.Run """${process.execPath}"" ""${supervisorPath}""", 0, False\r\n`)
+  assert.equal(JSON.parse(await readFile(configPath, 'utf8')).installRoot, installRoot)
+
+  const runnerStub = [
+    "import { writeFileSync } from 'node:fs'",
+    "writeFileSync('invocation.json', JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2) }))",
+  ].join('\n')
+  for (const release of [fallback, active]) await fixtureFile(release, 'scripts/run-pc-desktop-node.mjs', runnerStub)
+
+  async function assertLaunch(release: string) {
+    const { stderr } = await exec(process.execPath, [supervisorPath], childOptions)
+    assert.equal(stderr, '')
+    const invocation: { cwd: string; args: string[] } = JSON.parse(await readFile(path.join(release, 'invocation.json'), 'utf8'))
+    assert.equal(invocation.cwd, release)
+    const rootIndex = invocation.args.indexOf('--install-root')
+    assert.ok(rootIndex >= 0)
+    assert.equal(invocation.args[rootIndex + 1], installRoot)
+  }
+
+  await assertLaunch(fallback)
+  await rm(path.join(state, 'pc-node.lock'), { force: true })
+  await fixtureFile(installRoot, '.current-release', 'releases/活动 版本\r\n')
+  await assertLaunch(active)
+})
+
+test('production hot backup snapshots open WAL databases, restricts modes and keeps the ten newest backups', async t => {
+  const data = await scratch(t, "shiloh-wave-r3-owner's-data-")
+  const backups = path.join(data, 'backups')
+  const old = Array.from({ length: 11 }, (_, i) => `202601${String(i + 1).padStart(2, '0')}T000000Z`)
+  await Promise.all(old.map(name => mkdir(path.join(backups, name), { recursive: true })))
+  await writeFile(path.join(backups, 'keep.txt'), 'unrelated')
+  const timestamp = '20260112T000000Z'
+  const sourceNames = ['jarvis-unified.sqlite', 'agent-config.sqlite']
+  const sources = sourceNames.map(name => new DatabaseSync(path.join(data, name)))
+  try {
+    for (const [i, source] of sources.entries()) {
+      source.exec(`PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+        CREATE TABLE fixture (value INTEGER); INSERT INTO fixture VALUES (${i + 10});`)
+      assert.ok((await stat(path.join(data, sourceNames[i]! + '-wal'))).size > 0)
+    }
+    const script = renderSqliteHotBackupScript()
+    assert.equal(renderRemoteBackupCommand(),
+      'node --input-type=module - "$root/data" "$(date -u +%Y%m%dT%H%M%SZ)" <<\'NODE\'\n' + script + 'NODE')
+    assert.ok(remoteDeploy.includes('node --input-type=module - "$data_dir" "$timestamp" <<\'NODE\'\n' + script + 'NODE'))
+    await exec(process.execPath, ['--disable-warning=ExperimentalWarning', await fixtureFile(data, 'hot-backup.mjs', script), data, timestamp], childOptions)
+    for (const [i, name] of sourceNames.entries()) {
+      const backupFile = path.join(backups, timestamp, name)
+      const copy = new DatabaseSync(backupFile, { readOnly: true })
+      try { assert.equal(copy.prepare('SELECT value FROM fixture').get()?.value, i + 10) }
+      finally { copy.close() }
+      assert.equal(sources[i]!.prepare('SELECT value FROM fixture').get()?.value, i + 10)
+      if (process.platform !== 'win32') assert.equal((await stat(backupFile)).mode & 0o777, 0o600)
+    }
+    // Windows chmod cannot represent Linux owner/group permission bits.
+    if (process.platform === 'win32') assert.match(script, /chmod\(destination, 0o600\)/u)
+    else assert.equal((await stat(backups)).mode & 0o777, 0o700)
+    assert.deepEqual((await readdir(backups)).sort(), [...old.slice(2), timestamp, 'keep.txt'])
+  } finally {
+    for (const source of sources) source.close()
+  }
+})
+
+function shellFunction(name: string): string {
+  const start = remoteDeploy.indexOf(`\n${name}() {\n`)
+  const end = remoteDeploy.indexOf('\n}\n', start)
+  assert.ok(start >= 0 && end > start, `Missing remote function ${name}`)
+  return remoteDeploy.slice(start, end + 3)
+}
+
+function findBash(): string | undefined {
+  const candidates = ['bash']
+  if (process.platform === 'win32') {
+    // Git for Windows provides the GNU utilities used by the remote script.
+    for (const dir of [process.env.ProgramFiles, process.env['ProgramFiles(x86)']]) {
+      if (dir) candidates.unshift(path.join(dir, 'Git/bin/bash.exe'))
+    }
+  }
+  return candidates.find(file => spawnSync(file, ['-c', 'command -v find >/dev/null'], childOptions).status === 0)
+}
+
+test('production rollback restores the previous release before restart and re-verifies its health', () => {
+  const finish = shellFunction('finish')
+  const bash = findBash()
+  if (!bash) {
+    assert.match(finish, /set_current "\$old_current"[\s\S]*systemctl restart "\$service"[\s\S]*health_check "\$\{old_current:-\$hub\}" ''/u)
+    return
+  }
+  const result = spawnSync(bash, ['-s'], {
+    ...childOptions,
+    input: finish + String.raw`
+old_current=/fixture/releases/previous
+hub=/fixture/releases/new
+service=fixture.service
+current_changed=1
+restart_attempted=1
+was_active=1
+set_current() { restored=$1; printf 'restore %s\n' "$1"; }
+systemctl() { printf 'systemctl %s\n' "$*"; }
+health_check() {
+  printf 'verify <%s> <%s>\n' "$1" "$2"
+  [[ "$1" == "$restored" && -z "$2" ]]
+}
+rm() { :; }
+trap finish EXIT
+exit 9
+`,
+  })
+  assert.ifError(result.error)
+  assert.equal(result.status, 9, result.stderr)
+  assert.deepEqual(result.stdout.trim().split(/\r?\n/u), [
+    'restore /fixture/releases/previous', 'systemctl restart fixture.service', 'verify </fixture/releases/previous> <>',
+  ])
+  assert.match(result.stderr, /Deployment rollback recovery succeeded/u)
+})
+
+test('production release pruning retains both active and previous releases beyond the five newest', async t => {
+  const prune = shellFunction('prune_release_roots')
+  const bash = findBash()
+  if (!bash) {
+    assert.ok(prune.includes('for item in "${entries[@]}"'))
+    assert.ok(prune.includes('candidate=${item#* }'))
+    assert.ok(prune.includes('[[ "$candidate" == "$active" || "$candidate" == "$previous" ]]'))
+    assert.ok(remoteDeploy.includes('prune_release_roots "$root/releases" "$hub" "${old_current:-$hub}"'))
+    return
+  }
+  const dir = await scratch(t)
+  const names = ['active', 'previous', 'expired-a', 'expired-b', ...Array.from({ length: 5 }, (_, i) => `new-${i}`)]
+  for (const [i, name] of names.entries()) {
+    const release = path.join(dir, 'releases', name)
+    await mkdir(release, { recursive: true })
+    const modified = new Date(Date.UTC(2026, 0, i + 1))
+    await utimes(release, modified, modified)
+  }
+  const result = spawnSync(bash, ['-s'], {
+    ...childOptions, cwd: dir,
+    input: 'set -euo pipefail\n' + prune + '\nprune_release_roots releases releases/active releases/previous\n',
+  })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual((await readdir(path.join(dir, 'releases'))).sort(), names.filter(name => !name.startsWith('expired')).sort())
+  assert.ok(remoteDeploy.includes('prune_release_roots "$root/releases" "$hub" "${old_current:-$hub}"'))
+})

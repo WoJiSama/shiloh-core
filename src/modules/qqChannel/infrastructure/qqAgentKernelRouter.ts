@@ -1,12 +1,19 @@
 import { createHash, randomUUID } from 'node:crypto'
 
-import type { AgentKernel, KernelMessageAttachment, ParticipationPreCheck, ParticipationPreCheckResult } from '../../../contracts/agentKernel.js'
+import type {
+  AgentKernel,
+  KernelMessageAttachment,
+  ParticipationPreCheck,
+  ParticipationPreCheckInput,
+  ParticipationPreCheckResult,
+} from '../../../contracts/agentKernel.js'
 import type { DeliveryReceipt } from '../../../contracts/delivery.js'
 import type { JarvisEventBus } from '../../../contracts/eventBus.js'
 import { MAX_QQ_TURN_IMAGES } from '../../../contracts/qqKernelChannel.js'
 import type {
   QqApprovalCommand,
   QqIncomingNudgeInput,
+  QqIncomingRecallInput,
   QqIncomingTurnInput,
   QqKernelRouteOutcome,
   QqKernelRouterPort,
@@ -20,7 +27,7 @@ import { sanitizeFinalReplyText } from '../../conversation/domain/replySanitizer
 import { attachmentMetadata } from '../../kernel/domain/attachmentMetadata.js'
 import { serializeUnifiedScopeKey } from '../../storage/domain/unifiedStorageDomain.js'
 import { createGroupHighlightDetector, type GroupHighlightTrigger } from '../domain/groupHighlightDetector.js'
-import { createGroupFloorTracker, evaluateActiveFloorCandidate, shouldQuoteGroupReply } from '../domain/qqGroupFloor.js'
+import { createGroupFloorTracker, detectExplicitOtherTarget, evaluateActiveFloorCandidate, shouldQuoteGroupReply } from '../domain/qqGroupFloor.js'
 import {
   createQqMicroInteractionPolicy,
   isShortWakeSetupMessage,
@@ -64,6 +71,8 @@ export interface QqAgentKernelRouterOptions {
     readonly delayEnabled?: boolean
   }
   readonly floorWindowMs?: number
+  readonly maxAmbientRepliesPerHour?: number
+  readonly maxConsecutiveUnansweredAmbient?: number
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   readonly microInteractionPolicy?: QqMicroInteractionPolicy
   readonly onGroupHighlight?: (trigger: GroupHighlightTrigger, scope: UnifiedScopeKey) => void | Promise<void>
@@ -77,9 +86,17 @@ const approvalStatusText = {
   failed: '执行失败',
 } as const
 
-const NATURAL_APPROVAL_MAX_AGE_MS = 15 * 60_000
+const NATURAL_APPROVAL_MAX_AGE_MS = 3 * 60_000
 const NATURAL_APPROVAL_MAX_TEXT_LENGTH = 24
 const MAX_APPROVAL_MESSAGE_LINKS = 256
+const COMPLETE_STANDALONE_END_RE = /[?？。!！]$/u
+const COMPLETE_STANDALONE_MIN_CHARS = 20
+
+function isCompleteStandaloneMessage(text: string, wakeAliases: readonly string[]): boolean {
+  const trimmed = text.trim()
+  if (!trimmed || isShortWakeSetupMessage(trimmed, wakeAliases)) return false
+  return Array.from(trimmed).length >= COMPLETE_STANDALONE_MIN_CHARS || COMPLETE_STANDALONE_END_RE.test(trimmed)
+}
 
 function truncateText(text: string, limit: number): string {
   const characters = Array.from(text)
@@ -125,9 +142,10 @@ async function sendSingleReply(
   try { await ensureCurrent(input) }
   catch { return { state: 'failed', code: 'qq_reply_cancelled' } }
   try {
-    const receipt = replyToMessageId !== undefined
-      ? await input.sendReply(text, { replyToMessageId })
-      : await input.sendReply(text)
+    const receipt = await input.sendReply(
+      text,
+      replyToMessageId !== undefined ? { replyToMessageId } : {},
+    )
     return receipt ?? { state: 'unknown' }
   } catch {
     return { state: 'unknown' }
@@ -360,9 +378,22 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
     const pending = (await storage.commitments.list({ agentId: scope.agentId, statuses: ['awaiting_approval'] }))
       .filter(record =>
         record.trustDomain === 'owner' &&
-        (record.id === repliedToApprovalId || currentNow - record.createdAt <= NATURAL_APPROVAL_MAX_AGE_MS),
+        (record.id === repliedToApprovalId || (
+          record.targetScopeKey === scopeKey &&
+          currentNow - record.createdAt <= NATURAL_APPROVAL_MAX_AGE_MS
+        )),
       )
     if (pending.length === 0) return null
+    if (repliedToApprovalId === undefined) {
+      const recent = await storage.working.listRecentMessages(scope, { roles: ['user', 'assistant'], limit: 2, now: currentNow })
+      const latest = recent.at(-1)
+      if (!latest || latest.role !== 'assistant') return null
+      if (pending.length === 1) {
+        if (!latest.text.includes(pending[0]!.id)) return null
+      } else if (!pending.every(record => latest.text.includes(record.id))) {
+        return null
+      }
+    }
     return parseNaturalQqApproval(text, {
       pendingIds: pending.map(record => record.id),
       ...(repliedToApprovalId === undefined ? {} : { repliedToApprovalId }),
@@ -411,6 +442,7 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
       readonly secondsSinceBotReply: number
       readonly interveningOtherCount: number
     },
+    ambientRhythm?: ParticipationPreCheckInput['ambientRhythm'],
   ): Promise<{ cancelled: true } | { cancelled: false; result?: ParticipationPreCheckResult }> {
     const current = () => {
       const settings = getSettings()
@@ -438,6 +470,7 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
         senderName: input.senderName,
         text: input.text,
         ...(activeFloor === undefined ? {} : { activeFloor }),
+        ...(ambientRhythm === undefined ? {} : { ambientRhythm }),
         ...(input.quotedMessage ? { quotedTarget: input.quotedMessage.senderName ?? input.quotedMessage.text.slice(0, 80) } : {}),
         ...(hasImage ? { hasImage: true } : {}),
         recentMessages: recentMessages.map(message => ({
@@ -510,15 +543,18 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
     }
 
     // Snapshot floor before recording the current incoming message so intervening counts remain accurate.
-    const floorSnapshotBefore = scope.scopeKind === 'group' ? floorTracker.getSnapshot(scopeKey, now()) : null
-    const recentSpeakersBefore = scope.scopeKind === 'group' ? floorTracker.getRecentSpeakers(scopeKey, now()) : []
+    const observedNow = now()
+    const floorSnapshotBefore = scope.scopeKind === 'group' ? floorTracker.getSnapshot(scopeKey, observedNow) : null
+    const recentSpeakersBefore = scope.scopeKind === 'group' ? floorTracker.getRecentSpeakers(scopeKey, observedNow) : []
     if (scope.scopeKind === 'group') {
       floorTracker.recordUserMessage({
         groupKey: scopeKey,
         senderId,
         senderName,
         ...(platformMessageId === undefined ? {} : { messageId: platformMessageId }),
-        occurredAt,
+        addressedBot: Boolean(input.mentionedBot || input.repliedToBot),
+        alreadyCountedIngress: true,
+        occurredAt: observedNow,
       })
       const highlight = highlightDetector.observeMessage({
         groupKey: scopeKey,
@@ -579,7 +615,7 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
       let beatsSent = 0
 
       if (replyText) {
-        const plan = approvalAction !== undefined || !multiBeatEnabled
+        const plan = approvalAction !== undefined
           ? { mode: 'single' as const, beats: [{ text: replyText, delayBeforeMs: 0 }] }
           : planQqReplyDelivery({
               text: replyText,
@@ -652,6 +688,7 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
           replyMessageId: delivery.messageId,
           replyTextExcerpt: deliveredCombinedText,
           repliedAt: at,
+          wasAmbient: !directlyAddressed,
         })
       }
       if (finishOptions?.pendingApprovalCommitmentId !== undefined && delivery?.state === 'sent') {
@@ -695,7 +732,11 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
         scope.scopeKind === 'group' &&
         !participate &&
         !candidateAlias &&
-        (outcome.reason === 'group_addressed_only_ambient' || outcome.reason === 'group_ambient_not_relevant')
+        (
+          outcome.reason === 'group_addressed_only_ambient' ||
+          outcome.reason === 'group_ambient_not_relevant' ||
+          outcome.reason === 'group_cooldown'
+        )
       ) {
         const settings = getSettings()
         const floorDecision = evaluateActiveFloorCandidate({
@@ -712,7 +753,10 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
           now: now(),
           ...(options.floorWindowMs === undefined ? {} : { floorWindowMs: options.floorWindowMs }),
         })
-        if (floorDecision.eligible && options.addressPreCheck && floorSnapshotBefore) {
+        const allowFloorInState =
+          floorDecision.eligible &&
+          (outcome.reason !== 'group_cooldown' || floorDecision.kind === 'same_interlocutor_followup')
+        if (allowFloorInState && options.addressPreCheck && floorSnapshotBefore) {
           const check = await runStructuredPreCheck(input, scope, sharedGroup, 'floor_followup', {
             lastInterlocutorId: floorSnapshotBefore.lastInterlocutorId,
             lastInterlocutorName: floorSnapshotBefore.lastInterlocutorName,
@@ -729,8 +773,35 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
         }
       }
 
-      // Ambient React-Only / Sticker Micro-Presence check (avoids calling main LLM for social moments).
+      if (scope.scopeKind === 'group' && directlyAddressed) {
+        floorTracker.recordDirectEngagement(scopeKey)
+      }
+
+      // Ambient React-Only / Sticker Micro-Presence check & self-pacing guardrails.
+      let structuredAmbientPreChecked = false
       if (scope.scopeKind === 'group' && participate && !directlyAddressed) {
+        const ambientRhythmSnapshot = floorTracker.getAmbientRhythm(
+          scopeKey,
+          now(),
+          options.maxAmbientRepliesPerHour !== undefined ? { hourlyLimit: options.maxAmbientRepliesPerHour } : undefined,
+        )
+        const ambientRhythm: NonNullable<ParticipationPreCheckInput['ambientRhythm']> = {
+          ...(ambientRhythmSnapshot.secondsSinceLastAmbientReply === undefined
+            ? {}
+            : { secondsSinceLastAmbientReply: ambientRhythmSnapshot.secondsSinceLastAmbientReply }),
+          consecutiveUnansweredAmbient: ambientRhythmSnapshot.consecutiveUnansweredAmbient,
+          ambientRepliesInLastHour: ambientRhythmSnapshot.ambientRepliesInLastHour,
+          hourlyAmbientLimit: ambientRhythmSnapshot.hourlyAmbientLimit,
+        }
+        const maxUnanswered = options.maxConsecutiveUnansweredAmbient !== undefined && Number.isFinite(options.maxConsecutiveUnansweredAmbient)
+          ? Math.max(0, Math.floor(options.maxConsecutiveUnansweredAmbient))
+          : 2
+        const textReplyPacedReason = ambientRhythmSnapshot.hourlyLimitReached
+          ? 'group_ambient_hourly_cap'
+          : ambientRhythmSnapshot.consecutiveUnansweredAmbient >= maxUnanswered
+            ? 'group_ambient_self_paced'
+            : undefined
+
         const isSocialAmbient = outcome.reason === 'group_ambient_social'
         const shouldCheckRelevantAmbient =
           outcome.reason === 'group_ambient_relevant' && Boolean(options.addressPreCheck && input.sendReaction)
@@ -740,7 +811,7 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
             await appendAmbientUserMessage()
             return await finish()
           }
-          const check = await runStructuredPreCheck(input, scope, sharedGroup, 'ambient')
+          const check = await runStructuredPreCheck(input, scope, sharedGroup, 'ambient', undefined, ambientRhythm)
           if (check.cancelled) return await finish()
           const verdict = check.result
           if (verdict?.action === 'react' && verdict.shouldRespond === true) {
@@ -784,8 +855,19 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
             await appendAmbientUserMessage()
             return await finish()
           }
+          if (textReplyPacedReason) {
+            await appendAmbientUserMessage()
+            outcome.reason = textReplyPacedReason
+            return await finish()
+          }
+          structuredAmbientPreChecked = true
         } else if (shouldCheckRelevantAmbient) {
-          const check = await runStructuredPreCheck(input, scope, sharedGroup, 'ambient')
+          if (textReplyPacedReason && !microPolicy.canReact(scopeKey, now())) {
+            await appendAmbientUserMessage()
+            outcome.reason = textReplyPacedReason
+            return await finish()
+          }
+          const check = await runStructuredPreCheck(input, scope, sharedGroup, 'ambient', undefined, ambientRhythm)
           if (check.cancelled) return await finish()
           const verdict = check.result
           if (verdict?.action === 'react' && verdict.shouldRespond === true) {
@@ -829,6 +911,18 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
             await appendAmbientUserMessage()
             return await finish()
           }
+          if (textReplyPacedReason) {
+            await appendAmbientUserMessage()
+            outcome.reason = textReplyPacedReason
+            return await finish()
+          }
+          if (verdict?.shouldRespond === true) {
+            structuredAmbientPreChecked = true
+          }
+        } else if (textReplyPacedReason) {
+          await appendAmbientUserMessage()
+          outcome.reason = textReplyPacedReason
+          return await finish()
         }
       }
 
@@ -853,6 +947,9 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
       const result = await kernel.runTurn({
         turnId: key === undefined ? randomUUID() : `qq:${key}`, platform: 'qq', scope, senderId, senderName, text, directlyAddressed, occurredAt,
         deferAssistantPersistence: true, conversationId: input.conversationId,
+        ...(input.sourceMessageText === undefined ? {} : { sourceMessageText: input.sourceMessageText }),
+        ...(input.sourceOccurredAt === undefined ? {} : { sourceOccurredAt: input.sourceOccurredAt }),
+        ...(structuredAmbientPreChecked ? { skipParticipationPreCheck: true } : {}),
         ...(input.binding === undefined ? {} : { personaId: input.binding.personaId }),
         ...(attachments.length ? { attachments } : {}),
         ...nativeIds,
@@ -893,14 +990,63 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
     }
   }
 
+  async function hydrateQuotedReply(
+    input: QqIncomingTurnInput,
+    scope: UnifiedScopeKey,
+    scopeKey: string,
+    sharedGroup: boolean,
+  ): Promise<QqIncomingTurnInput> {
+    const replyId = input.replyToMessageId?.trim()
+    if (!replyId) return input
+    const needsBotCheck = input.repliedToBot !== true
+    const needsQuoteText = !input.quotedMessage?.text.trim()
+    if (!needsBotCheck && !needsQuoteText) return input
+
+    let repliedToBot = input.repliedToBot === true
+    if (needsBotCheck && scope.scopeKind === 'group' && floorTracker.isRecentBotReplyMessage(scopeKey, replyId)) {
+      repliedToBot = true
+    }
+
+    let quotedMessage = input.quotedMessage
+    if ((needsBotCheck && !repliedToBot) || needsQuoteText) {
+      const receivingAccount = input.accountId ?? ''
+      const workingReplyId = sharedGroup ? `qq:${receivingAccount}:${replyId}` : replyId
+      const recent = await storage.working.listRecentMessages(scope, { roles: ['user', 'assistant'], limit: 30, now: now() })
+      const target = recent.find(message =>
+        message.platformMessageId === workingReplyId ||
+        message.platformMessageId === replyId ||
+        message.id === replyId,
+      )
+      if (target) {
+        if (target.role === 'assistant') repliedToBot = true
+        if (needsQuoteText && target.text.trim()) {
+          quotedMessage = {
+            messageId: replyId,
+            ...(target.senderId ? { senderId: target.senderId } : {}),
+            ...(target.senderName ? { senderName: target.senderName } : {}),
+            text: target.text.trim().slice(0, 200),
+          }
+        }
+      }
+    }
+
+    if (repliedToBot === input.repliedToBot && quotedMessage === input.quotedMessage) return input
+    return {
+      ...input,
+      repliedToBot,
+      ...(quotedMessage === undefined ? {} : { quotedMessage }),
+    }
+  }
+
   async function processSingleInput(input: QqIncomingTurnInput): Promise<QqKernelRouteOutcome> {
     const settings = getSettings()
     const { scope, scopeKey, legacyScope, sharedGroup } = resolveScopeInfo(input, settings)
-    return enqueueScoped(scopeKey, () => {
+    return enqueueScoped(scopeKey, async () => {
+      const hydrated = await hydrateQuotedReply(input, scope, scopeKey, sharedGroup)
       const liveSettings = getSettings()
-      const lastReplyAt = scope.scopeKind === 'group' ? storage.qq?.lastReplyAt(scope, input.accountId ?? '') : undefined
+      const lastReplyAt = scope.scopeKind === 'group' ? storage.qq?.lastReplyAt(scope, hydrated.accountId ?? '') : undefined
       const recentSpeakers = scope.scopeKind === 'group' ? floorTracker.getRecentSpeakers(scopeKey, now()) : undefined
-      return routeTurn(input, scope, scopeKey, evaluate(input, liveSettings, lastReplyAt, recentSpeakers), legacyScope, sharedGroup)
+      return routeTurn(hydrated, scope, scopeKey, evaluate(hydrated, liveSettings, lastReplyAt, recentSpeakers), legacyScope, sharedGroup)
     })
   }
 
@@ -916,9 +1062,51 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
           const { scopeKey } = resolveScopeInfo(item, getSettings())
           return `${scopeKey}\u0000${item.senderId}`
         },
+        canMerge(existing, incoming) {
+          const settings = getSettings()
+          const { scopeKey } = resolveScopeInfo(incoming, settings)
+          const incomingDecision = evaluate(incoming, settings)
+          if (incomingDecision.bypassToHostAdmin || incomingDecision.reason === 'qq_kernel_disabled' || incomingDecision.reason === 'group_disabled') {
+            return false
+          }
+          if (incomingDecision.trustDomain === 'owner' && parseQqApprovalCommand(incoming.text) !== null) {
+            return false
+          }
+          if (existing.some(item => item.conversationKind === 'private' && item.senderId === ownerUserId && parseQqApprovalCommand(item.text) !== null)) {
+            return false
+          }
+          const existingReplyId = existing.find(item => item.replyToMessageId?.trim())?.replyToMessageId?.trim()
+          const incomingReplyId = incoming.replyToMessageId?.trim()
+          if (incomingReplyId && existingReplyId && incomingReplyId !== existingReplyId) {
+            return false
+          }
+          if (incoming.conversationKind === 'group') {
+            const recentSpeakers = floorTracker.getRecentSpeakers(scopeKey, now())
+            const incomingRepliedToBot = incoming.repliedToBot === true ||
+              (incomingReplyId !== undefined && floorTracker.isRecentBotReplyMessage(scopeKey, incomingReplyId))
+            const incomingOther = detectExplicitOtherTarget({
+              text: incoming.text,
+              senderId: incoming.senderId,
+              ...(incoming.accountId === undefined ? {} : { botAccountId: incoming.accountId }),
+              ...(incoming.mentionedBot === undefined ? {} : { mentionedBot: incoming.mentionedBot }),
+              ...(incoming.mentionedUserIds === undefined ? {} : { mentionedUserIds: incoming.mentionedUserIds }),
+              ...(incomingReplyId === undefined ? {} : { replyToMessageId: incomingReplyId }),
+              repliedToBot: incomingRepliedToBot,
+              recentSpeakers,
+              wakeAliases: settings.wakeAliases,
+            })
+            if (incomingOther.directedElsewhere) return false
+          }
+          return true
+        },
         getWindowMs(item, existing) {
           const settings = getSettings()
-          const decision = evaluate(item, settings)
+          const { scopeKey } = resolveScopeInfo(item, settings)
+          const replyId = item.replyToMessageId?.trim()
+          const effectiveItem = item.conversationKind === 'group' && !item.repliedToBot && replyId && floorTracker.isRecentBotReplyMessage(scopeKey, replyId)
+            ? { ...item, repliedToBot: true }
+            : item
+          const decision = evaluate(effectiveItem, settings)
           if (decision.bypassToHostAdmin || decision.reason === 'qq_kernel_disabled' || decision.reason === 'group_disabled') {
             return 0
           }
@@ -927,6 +1115,9 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
           }
           if (existing && existing.length > 0) {
             return normalWindowMs
+          }
+          if (isCompleteStandaloneMessage(item.text, settings.wakeAliases)) {
+            return 0
           }
           if (item.conversationKind === 'group') {
             if (
@@ -979,11 +1170,38 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
       }
       if (decision.reason === 'qq_kernel_disabled') return { handled: false, replied: false, reason: decision.reason }
 
+      if (input.conversationKind === 'group' && decision.reason !== 'group_disabled') {
+        const { scopeKey } = resolveScopeInfo(input, settings)
+        floorTracker.observeGroupIngress(scopeKey)
+      }
+
       if (coalescer) {
         const { result } = await coalescer.enqueue(input)
         return result
       }
       return processSingleInput(input)
+    },
+
+    async handleRecall(input: QqIncomingRecallInput): Promise<void> {
+      const messageId = input.messageId.trim()
+      if (!messageId) return
+      const settings = getSettings()
+      const { scope, scopeKey, sharedGroup } = resolveScopeInfo({
+        conversationKind: input.conversationKind,
+        conversationId: input.conversationId,
+        senderId: input.conversationKind === 'private' ? input.conversationId : '',
+        ...(input.accountId === undefined ? {} : { accountId: input.accountId }),
+        ...(input.binding === undefined ? {} : { binding: input.binding }),
+      }, settings)
+      const recalledAt = input.recalledAt ?? now()
+      const workingMessageId = sharedGroup ? `qq:${input.accountId ?? ''}:${messageId}` : messageId
+      await storage.working.markRecalled(scope, workingMessageId, recalledAt)
+      if (workingMessageId !== messageId) {
+        await storage.working.markRecalled(scope, messageId, recalledAt)
+      }
+      if (scope.scopeKind === 'group') {
+        highlightDetector.removeMessage(scopeKey, messageId)
+      }
     },
 
     async handleIncomingNudge(input: QqIncomingNudgeInput): Promise<QqNudgeRouteOutcome> {
@@ -1006,6 +1224,9 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
         }
         try { await ensureCurrent(input) } catch {
           return { handled: true, replied: false, reason: 'nudge_cancelled', trustDomain }
+        }
+        if (scope.scopeKind === 'group') {
+          floorTracker.recordDirectEngagement(scopeKey)
         }
 
         const result = await kernel.runTurn({
@@ -1031,7 +1252,12 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
           return { handled: true, replied: false, reason: `nudge_${result.status}`, trustDomain }
         }
 
-        const replyText = result.errorMessage === undefined ? sanitizeFinalReplyText(result.replyText).trim() : ''
+        const rawReplyText = result.errorMessage === undefined ? sanitizeFinalReplyText(result.replyText).trim() : ''
+        const replyText = planQqReplyDelivery({
+          text: rawReplyText,
+          isGroup: scope.scopeKind === 'group',
+          enabled: false,
+        }).beats[0]?.text ?? ''
         if (!replyText) return { handled: true, replied: false, reason: 'nudge_empty_reply', trustDomain }
 
         const receipt = await sendSingleReply(input, replyText)
@@ -1051,6 +1277,18 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
             createdAt: at,
             platformMessageId: sharedGroup ? `qq:${input.accountId ?? ''}:${receipt.messageId}` : receipt.messageId,
           })
+          if (scope.scopeKind === 'group') {
+            floorTracker.recordBotReply({
+              groupKey: scopeKey,
+              interlocutorId: input.senderId,
+              interlocutorName: input.senderName,
+              replyMessageId: receipt.messageId,
+              replyTextExcerpt: deliveredText,
+              repliedAt: at,
+              wasAmbient: false,
+            })
+            storage.qq?.noteReply(scope, input.accountId ?? '', at)
+          }
           let pokedBack = false
           if (input.sendPoke && microPolicy.canPokeBack(scopeKey, at)) {
             try {
@@ -1073,6 +1311,9 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
             trustDomain,
             ...(delivery === undefined ? {} : { delivery }),
           }
+        }
+        if (receipt?.state === 'unknown') {
+          microPolicy.recordNudgeResponse(scopeKey, input.senderId, at)
         }
         return {
           handled: true,

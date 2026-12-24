@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { api } from './api'
-import { useAccountActions, useOpsResource } from './operations'
+import { errorText, useAccountActions, useOpsResource } from './operations'
 
 const { warning } = vi.hoisted(() => ({ warning: vi.fn() }))
 vi.mock('./api', () => ({ api: vi.fn() }))
@@ -20,6 +20,18 @@ afterEach(() => {
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
   vi.useRealTimers()
   Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+})
+
+it('translates raw console errors and preserves existing descriptions', () => {
+  const codes = [
+    'invalid_request', 'version_conflict', 'conflict', 'forbidden_text', 'forbidden',
+    'unauthorized', 'not_found', 'unavailable', 'body_too_large', 'request_failed',
+    'commit_outcome_unknown', 'candidate_stale', 'configuration_recovery_required'
+  ]
+  for (const code of codes) expect(errorText(new Error(code))).toMatch(/\p{Script=Han}/u)
+  expect(errorText('version_conflict')).toBe('数据已更新，请重新加载后再保存。')
+  expect(errorText(new Error('此设备已经断开。'))).toBe('此设备已经断开。')
+  expect(errorText('unexpected details')).toBe('unexpected details')
 })
 
 describe('operations request lifecycle', () => {

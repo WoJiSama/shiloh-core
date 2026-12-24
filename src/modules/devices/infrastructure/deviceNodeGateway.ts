@@ -11,6 +11,8 @@ import { buildDeviceKernelToolName, parseDeviceGatewayFrame, validateDeviceId } 
 interface DeviceCredential {
   readonly metadata: Pick<DeviceNodeIdentity, 'deviceId' | 'name' | 'platform' | 'ownerUserId'>
   readonly tokenHash: Buffer
+  previousTokenHash?: Buffer | undefined
+  previousTokenExpiresAt?: number | undefined
 }
 
 interface PairingCredential extends DeviceCredential {
@@ -59,13 +61,18 @@ async function closeTransport(transport: DeviceTransportConnection, reason: stri
   try { await transport.close(reason) } catch { /* Transport cleanup is best effort. */ }
 }
 
-export function createDeviceNodeGateway(options?: {
+export interface DeviceNodeGatewayOptions {
   riskPolicy?: ActionRiskPolicy
   heartbeatIntervalMs?: number
   defaultInvokeTimeoutMs?: number
   now?: () => number
   registryStore?: DeviceRegistryStore
-}): DeviceNodeGateway & Required<Pick<DeviceNodeGateway, 'listKnownDevices' | 'sendToDevice' | 'onInteractiveFrame'>> {
+  readonly onDeviceDisconnected?: (deviceId: string, reason?: string) => void
+}
+
+const sessionTokenGraceMs = 5 * 60_000
+
+export function createDeviceNodeGateway(options?: DeviceNodeGatewayOptions): DeviceNodeGateway & Required<Pick<DeviceNodeGateway, 'listKnownDevices' | 'sendToDevice' | 'onInteractiveFrame'>> {
   const riskPolicy = options?.riskPolicy ?? createDefaultActionRiskPolicy()
   const now = options?.now ?? Date.now
   const registryStore = options?.registryStore
@@ -96,11 +103,16 @@ export function createDeviceNodeGateway(options?: {
     }
   }
 
+  const notifyDeviceDisconnected = (deviceId: string, reason: string) => {
+    try { options?.onDeviceDisconnected?.(deviceId, reason) } catch { /* Observer failures do not affect cleanup. */ }
+  }
+
   const disconnectDevice = (deviceId: string, reason = 'device_disconnected') => {
     const device = connected.get(deviceId)
     if (!device) return
     connected.delete(deviceId)
     settleDisconnected(device)
+    notifyDeviceDisconnected(deviceId, reason)
     void closeTransport(device.transport, reason)
   }
 
@@ -194,7 +206,13 @@ export function createDeviceNodeGateway(options?: {
       const session = sessions.get(deviceId)
       const presentedHash = tokenHash(frame.token)
       const matchedTicket = ticket && ticket.expiresAt > at && timingSafeEqual(ticket.tokenHash, presentedHash) ? ticket : undefined
-      const credential = matchedTicket ?? (session && timingSafeEqual(session.tokenHash, presentedHash) ? session : undefined)
+      const matchedSession = session && (
+        timingSafeEqual(session.tokenHash, presentedHash) ||
+        !connected.has(deviceId) &&
+        session.previousTokenExpiresAt !== undefined && session.previousTokenExpiresAt > at &&
+        session.previousTokenHash !== undefined && timingSafeEqual(session.previousTokenHash, presentedHash)
+      ) ? session : undefined
+      const credential = matchedTicket ?? matchedSession
       if (!credential) return rejectAuthentication(transport, 'invalid_device_credentials', 'Device credentials are invalid or expired')
 
       const sessionToken = newToken()
@@ -222,10 +240,18 @@ export function createDeviceNodeGateway(options?: {
         }
       }
       if (matchedTicket) pairing.delete(deviceId)
-      sessions.set(deviceId, { metadata: credential.metadata, tokenHash: sessionTokenHash })
+      sessions.set(deviceId, {
+        metadata: credential.metadata,
+        tokenHash: sessionTokenHash,
+        ...(matchedTicket || !session ? {} : {
+          previousTokenHash: session.tokenHash,
+          previousTokenExpiresAt: at + sessionTokenGraceMs,
+        }),
+      })
       connected.set(deviceId, device)
       if (previous) {
         settleDisconnected(previous)
+        notifyDeviceDisconnected(deviceId, 'device_connection_superseded')
         if (previous.transport !== transport) void closeTransport(previous.transport, 'device_connection_superseded')
       }
       if (connected.get(deviceId) === device) {
@@ -246,6 +272,11 @@ export function createDeviceNodeGateway(options?: {
     handleDeviceFrame(deviceId, incoming, at = now()) {
       const device = connected.get(deviceId)
       if (!device?.authenticated) return
+      const session = sessions.get(deviceId)
+      if (session) {
+        session.previousTokenHash = undefined
+        session.previousTokenExpiresAt = undefined
+      }
       const frame = parseDeviceGatewayFrame(incoming)
       switch (frame.type) {
         case 'heartbeat_ping':
@@ -293,6 +324,7 @@ export function createDeviceNodeGateway(options?: {
       if (!device) return ticketRemoved || sessionRemoved || persistedRevoked
       connected.delete(deviceId)
       settleDisconnected(device)
+      notifyDeviceDisconnected(deviceId, reason)
       try {
         void Promise.resolve(device.transport.send({ type: 'revoke', reason })).catch(() => {})
       } catch { /* Close the transport even if notification fails. */ }

@@ -18,6 +18,7 @@ export interface ProactiveSchedulerOptions {
   readonly agentId?: string
   readonly additionalOwnerReminderAgentIds?: readonly string[]
   readonly pollIntervalMs?: number
+  readonly getTimezoneOffsetHours?: () => number
   readonly dispatchCommitment: (record: CommitmentRecord) => Promise<CommitmentDispatchOutcome>
   readonly now?: () => number
 }
@@ -39,7 +40,7 @@ export interface ProactiveScheduler {
 export function createProactiveScheduler(options: ProactiveSchedulerOptions): ProactiveScheduler {
   const {
     storage: { commitments }, eventBus, leaseOwner, leaseDurationMs = 60_000, batchLimit = 20,
-    agentId, additionalOwnerReminderAgentIds, pollIntervalMs = 5_000, dispatchCommitment, now = Date.now,
+    agentId, additionalOwnerReminderAgentIds, pollIntervalMs = 5_000, getTimezoneOffsetHours, dispatchCommitment, now = Date.now,
   } = options
   let timer: ReturnType<typeof setInterval> | undefined
   let activeTick: Promise<ProactiveSchedulerTickReport> | undefined
@@ -85,7 +86,7 @@ export function createProactiveScheduler(options: ProactiveSchedulerOptions): Pr
           reason = 'execution_lease_expired'
         } else if (outcome.status === 'completed') {
           const nextScheduleAt = outcome.nextScheduleAt ?? (executing.kind === 'recurring_task'
-            ? computeNextRecurringSchedule(executing.cronExpr, lease.now)
+            ? computeNextRecurringSchedule(executing.cronExpr, lease.now, getTimezoneOffsetHours?.() ?? 0)
             : undefined)
           const settled = await commitments.complete({
             ...lease,

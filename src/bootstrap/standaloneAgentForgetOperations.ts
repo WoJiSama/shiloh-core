@@ -5,6 +5,7 @@ import type { AgentSemanticMemoryCleanup } from '../contracts/semanticMemory.js'
 import type { AgentConversationMemoryCleanup } from '../contracts/conversationMemory.js'
 import type { AgentGroupMemoryCleanup } from '../contracts/groupMemory.js'
 import type { AgentSourceMemoryCleanup } from '../contracts/sourceMemoryCleanup.js'
+import type { UnifiedScopeKey } from '../contracts/unifiedStorage.js'
 import { WEB_EVIDENCE_CLEANUP_PARTITION } from '../contracts/webEvidence.js'
 import { AgentConsoleError, type AgentConsoleContext, type AgentConsoleAuthPort } from '../contracts/agentConsole.js'
 import { ForgetOperationConflictError, type ForgetCleanupOwner, type ForgetCleanupState, type ForgetImpact, type ForgetOperationGuard, type ForgetOperationKind, type ForgetOperationReceipt, type ForgetOperationStore } from '../contracts/forgetOperation.js'
@@ -81,6 +82,15 @@ export function createStandaloneAgentForgetOperations(options: {
   readonly conversationMemoryCleanup?: AgentConversationMemoryCleanup
   readonly groupMemoryCleanup?: AgentGroupMemoryCleanup
   readonly sourceMemoryCleanup?: AgentSourceMemoryCleanup
+  readonly redactUnifiedSubject?: (input: {
+    readonly agentId: string
+    readonly subjectId: string
+    readonly scope?: UnifiedScopeKey
+    readonly scopeKind?: 'group' | 'private'
+    readonly conversationId?: string
+    readonly disabled?: boolean
+    readonly now: number
+  }) => Promise<unknown>
 }): StandaloneAgentForgetOperations {
   const active = new Set<string>()
   async function owned<T>(action: (operationId: string) => Promise<T>): Promise<T> {
@@ -228,6 +238,23 @@ export function createStandaloneAgentForgetOperations(options: {
       }
       result = await checked(context, 'profiles.delete', binding, () => options.store.update(result.operationId,
         { cleanupOwner: { owner: owner.owner, state: outcome.state }, impacts: [...impacts.values()] }, lease))
+    }
+    if (options.redactUnifiedSubject && receipt.subject.userId) {
+      try {
+        await checked(context, 'profiles.delete', binding, () => options.redactUnifiedSubject!({
+          agentId: binding.agentId,
+          subjectId: receipt.subject.userId!,
+          ...(binding.target.kind === 'group' || binding.target.kind === 'private' ? {
+            scopeKind: binding.target.kind,
+            conversationId: binding.target.id,
+          } : {}),
+          disabled: true,
+          now: receipt.createdAt,
+        }))
+      } catch {
+        // Unified storage redaction failure must not skip legacy cleanup owners or hide a revoked lease.
+        await authorize(context, 'profiles.delete', binding)
+      }
     }
     if (result.cleanupPlan!.owners.some(item => !['completed', 'unsupported'].includes(item.state)))
       return options.store.fail(result.operationId, { state: 'unknown', errorCode: 'CLEANUP_INCOMPLETE' }, lease)

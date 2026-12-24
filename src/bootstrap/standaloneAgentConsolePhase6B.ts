@@ -13,6 +13,7 @@ export interface Phase6BConsoleServicePorts {
   readonly otaService?: DeviceOtaServicePort
   readonly orchestrator?: CrossDeviceOrchestratorPort
   readonly gateway?: DeviceNodeGateway
+  readonly allowsText?: (text: string) => boolean
 }
 
 function invalidRequest(): never {
@@ -96,6 +97,7 @@ export function createStandalonePhase6BConsoleServices(ports: Phase6BConsoleServ
         ownerUserId, targetDeviceId: deviceId(targetDeviceId), sourceDeviceId: deviceId(sourceDeviceId),
         title: text(title, 160), instruction: text(instruction, 8000),
       }
+      if (ports.allowsText?.(taskInput.title) === false || ports.allowsText?.(taskInput.instruction) === false) return invalidRequest()
       if (!orchestrator) throw new AgentConsoleError('unavailable')
       context.ensureCurrent()
       try {
@@ -116,6 +118,7 @@ export function createStandalonePhase6BConsoleServices(ports: Phase6BConsoleServ
         severity: choice(severity, severities), ...(mood === undefined ? {} : { mood: choice(mood, moods) }),
         ...(ttlMs === undefined ? {} : { ttlMs }),
       }
+      if (ports.allowsText?.(notification.title) === false || ports.allowsText?.(notification.message) === false) return invalidRequest()
       if (!gateway?.sendToDevice) throw new AgentConsoleError('unavailable')
       const connected = gateway.listConnectedDevices().find(device => device.deviceId === id)
       const device = connected ?? gateway.listKnownDevices?.(ownerUserId).find(device => device.deviceId === id)

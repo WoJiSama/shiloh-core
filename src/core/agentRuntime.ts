@@ -248,6 +248,14 @@ export interface AgentRuntimeOptions extends RuntimePorts {
   }): readonly AgentGroupGameHandler[]
   /** Independent bounded collection of verified human ingress images. */
   autoCollectLocalEmoji?: boolean
+  /** Optional trusted hook invoked when a user executes an explicit privacy forget/opt-out command. */
+  onSubjectForgotten?(input: {
+    readonly agentId: string
+    readonly subjectId: string
+    readonly scopeKind?: 'group' | 'private'
+    readonly conversationId?: string
+    readonly now: number
+  }): Promise<void>
   /** Trusted privacy cleanup remains available when collection and sending are disabled. */
   localEmojiCleanup?: Pick<AgentLocalEmojiRuntime, 'revokeSource' | 'purgeSubject'>
   memorySystem?: TextPersonMemoryConfig
@@ -361,6 +369,7 @@ const privacyCommandClockSkewMs = 60_000
 
 export function createAgentRuntime(options: AgentRuntimeOptions) {
   const switches = createAgentFeatureSwitches(() => options.featureSwitches)
+  const legacyRetired = () => options.isLegacyAutonomyRetired?.() === true
   const checkToolCurrent = (check: () => boolean): boolean => {
     const observed = () => observeCurrent(check)
     return options.checkToolCurrent ? options.checkToolCurrent(observed) : observed()
@@ -4663,6 +4672,13 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
         groupLogs.purgeSubject({ account: target.account, agentId: originalAgentId, subjectId: sender.id,
           ...(kind === 'group' ? { groupId: target.id } : {}) }),
         diceState.purgeSubject(subject), diceLedger.purgeSubject(subject),
+        ...(options.onSubjectForgotten ? [options.onSubjectForgotten({
+          agentId: originalAgentId,
+          subjectId: sender.id,
+          scopeKind: kind,
+          conversationId: target.id,
+          now: incoming.occurredAt,
+        })] : []),
       ])
       const rejected = results.find(result => result.status === 'rejected')
       if (rejected?.status === 'rejected') throw rejected.reason
@@ -5337,11 +5353,13 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       attempt.step = 'acknowledge'
       const remaining = await inbox.acknowledge(item.raw, queue, setPrivacyPending)
       attempt.recovered()
-      if (queue.kind === 'private' || queue.kind === 'group') void textPersonMemory.tick()
-      void conversationMemory.tick()
-      void semanticMemory.tick()
-      void history.tick()
-      void groupMemory.tick()
+      if (!legacyRetired()) {
+        if (queue.kind === 'private' || queue.kind === 'group') void textPersonMemory.tick()
+        void conversationMemory.tick()
+        void semanticMemory.tick()
+        void history.tick()
+        void groupMemory.tick()
+      }
       // Yield a private slot after one message so a continuously busy chat
       // cannot monopolize it while other conversations are waiting.
       if ('conversationId' in queue) return remaining > 0
@@ -5476,8 +5494,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     failed: (operation, error) => diagnostics.emit({ stage: 'runtime', operation, outcome: 'failed', error }),
   })
   function *scheduledWork(): Iterable<AgentScheduledWork> {
-    if (personal) yield* personal.dueEngineeringWork()
-    if (personal) yield* personal.dueFollowWork()
+    if (personal && !legacyRetired()) {
+      yield* personal.dueEngineeringWork()
+      yield* personal.dueFollowWork()
+    }
     for (const adapter of adapters.values()) {
       if (!adapter.isReady() || !activityRecovered(adapter.account)) continue
       const scope = platformAccountKey(adapter.account)
@@ -5527,8 +5547,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       }
       if (!isRunning()) { await stop(); return }
       await bilibiliQuality?.start()
-      const legacyRetired = () => options.isLegacyAutonomyRetired?.() === true
-      await personal?.load()
+      if (!legacyRetired()) await personal?.load()
       await chatCommands?.load(options.managementBindings?.list() ?? [])
       if (!legacyRetired()) await runtime.start()
       if (!isRunning()) { runtime.stop(); await stop(); return }
@@ -5651,7 +5670,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
         void recoverModeration()
         void taskScheduler.tick(scheduledWork())
         if (torrentConfig.enabled) await torrent.tick()
-        if (options.isLegacyAutonomyRetired?.() !== true) {
+        if (!legacyRetired()) {
           await runtime.sweepOnce()
           await textPersonMemory.tick()
           await conversationMemory.tick()

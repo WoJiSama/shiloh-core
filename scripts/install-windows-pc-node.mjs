@@ -21,6 +21,7 @@ Options
   --device-id <id>               Paired device ID (e.g. win-pc-main)
   --name <name>                  Friendly display name (defaults to --device-id)
   --state-dir <path>             State/log/launcher directory (default %LOCALAPPDATA%\\ShilohNode)
+  --install-root <path>          OTA installation root (default <state-dir>)
   --release-dir <path>           Built Shiloh repository/release directory (default current repo)
   --node-bin <path>              Node.js executable path (default current process.execPath)
   --token-env <ENV_VAR>          Env var for initial pairing code (default ${defaultTokenEnv})
@@ -44,7 +45,7 @@ const taskNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/u
 
 function readOptions(args) {
   const stringFlags = [
-    'url', 'device-id', 'name', 'state-dir', 'release-dir', 'node-bin', 'token-env',
+    'url', 'device-id', 'name', 'state-dir', 'install-root', 'release-dir', 'node-bin', 'token-env',
     'allowed-roots', 'allowed-apps', 'task-name', 'companion-port', 'companion-exe',
   ]
   const options = Object.fromEntries(stringFlags.map(name => [name, { type: 'string' }]))
@@ -61,7 +62,7 @@ function readOptions(args) {
 function renderSupervisorScript() {
   return `import { spawn, spawnSync } from 'node:child_process'
 import { createWriteStream } from 'node:fs'
-import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+ import { open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -69,7 +70,8 @@ import { fileURLToPath } from 'node:url'
 const stateDir = path.dirname(fileURLToPath(import.meta.url))
 const configPath = path.join(stateDir, 'node-config.json')
 const pidPath = path.join(stateDir, 'pc-node.pid')
-const companionPidPath = path.join(stateDir, 'companion.pid')
+ const companionPidPath = path.join(stateDir, 'companion.pid')
+ const lockPath = path.join(stateDir, 'pc-node.lock')
 const logPath = path.join(stateDir, 'pc-node.log')
 const config = JSON.parse(await readFile(configPath, 'utf8'))
 
@@ -87,11 +89,32 @@ function isProcessAlive(pid) {
   }
 }
 
-async function acquirePidLock() {
-  if (isProcessAlive(await readPid(pidPath))) return false
-  await writeFile(pidPath, String(process.pid) + '\\n', 'utf8')
-  return true
-}
+ function isOurNodeProcess(pid) {
+   if (!isProcessAlive(pid)) return false
+   const result = spawnSync('powershell.exe', [
+     '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+     \`(Get-Process -Id \${pid} -ErrorAction Stop).Path\`,
+   ], { windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 })
+   if (result.status !== 0) return true
+   const actual = result.stdout.trim()
+   return actual === '' || path.resolve(actual).toLowerCase() === path.resolve(config.nodeBin).toLowerCase()
+ }
+
+ let lockHandle
+ async function acquirePidLock() {
+   try {
+     lockHandle = await open(lockPath, 'wx', 0o600)
+   } catch (error) {
+     if (error?.code !== 'EEXIST') throw error
+     if (isOurNodeProcess(await readPid(pidPath))) return false
+     await rm(lockPath, { force: true })
+     try { lockHandle = await open(lockPath, 'wx', 0o600) }
+     catch (retryError) { if (retryError?.code === 'EEXIST') return false; throw retryError }
+   }
+   await lockHandle.writeFile(String(process.pid) + '\\n', 'utf8')
+   await writeFile(pidPath, String(process.pid) + '\\n', { mode: 0o600 })
+   return true
+ }
 
 async function rotateLogIfNeeded() {
   try {
@@ -102,9 +125,9 @@ async function rotateLogIfNeeded() {
   } catch { /* Log does not exist yet. */ }
 }
 
-function buildRunnerArgs() {
+ function buildRunnerArgs(releaseDir) {
   const args = [
-    path.join(config.releaseDir, 'scripts', 'run-pc-desktop-node.mjs'),
+     path.join(releaseDir, 'scripts', 'run-pc-desktop-node.mjs'),
     '--url', config.url,
     '--device-id', config.deviceId,
     '--name', config.name,
@@ -112,6 +135,7 @@ function buildRunnerArgs() {
     '--state-file', config.stateFile,
     '--token-env', config.tokenEnv,
     '--reconnect',
+     '--install-root', config.installRoot,
   ]
   if (config.allowedRoots?.length) args.push('--allowed-roots', config.allowedRoots.join(','))
   if (config.allowedApps?.length) args.push('--allowed-apps', config.allowedApps.join(','))
@@ -144,6 +168,11 @@ async function startCompanion(logLine) {
   companion.once('exit', async () => {
     await recorded
     if (await readPid(companionPidPath) === pid) await rm(companionPidPath, { force: true }).catch(() => {})
+     if (!stopping) {
+       companionRestartAttempt = Math.min(companionRestartAttempt + 1, 6)
+       const delayMs = Math.min(60_000, 1_000 * 2 ** (companionRestartAttempt - 1))
+       setTimeout(() => { void startCompanion(logLine) }, delayMs).unref()
+     }
   })
   companion.unref()
 }
@@ -177,6 +206,7 @@ async function supervise() {
   const logLine = line => logStream.write(\`[\${new Date().toISOString()}] \${line}\\n\`)
   let stopping = false
   let activeChild = null
+   let companionRestartAttempt = 0
 
   async function cleanupAndExit() {
     if (stopping) return
@@ -184,16 +214,28 @@ async function supervise() {
     activeChild?.kill('SIGTERM')
     try { await stopCompanion() } catch (error) { logLine(error.message) }
     await rm(pidPath, { force: true })
+     if (lockHandle) await lockHandle.close().catch(() => {})
+     await rm(lockPath, { force: true })
     logStream.end(() => process.exit(0))
   }
   process.once('SIGINT', cleanupAndExit)
   process.once('SIGTERM', cleanupAndExit)
 
-  function launchChild() {
+   async function resolveReleaseDir() {
+     try {
+       const pointer = (await readFile(path.join(config.installRoot, '.current-release'), 'utf8')).trim()
+       const candidate = path.resolve(config.installRoot, pointer)
+       if ((await stat(candidate)).isDirectory()) return candidate
+     } catch { /* Use the configured release until an OTA pointer is available. */ }
+     return config.releaseDir
+   }
+
+   async function launchChild() {
     if (stopping) return
+     const releaseDir = await resolveReleaseDir()
     logLine(\`Starting Shiloh PC desktop node (\${config.deviceId}) -> \${config.url}\`)
-    const child = spawn(config.nodeBin, buildRunnerArgs(), {
-      cwd: config.releaseDir, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: process.env,
+     const child = spawn(config.nodeBin, buildRunnerArgs(releaseDir), {
+       cwd: releaseDir, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: process.env,
     })
     activeChild = child
     for (const [stream, prefix] of [[child.stdout, ''], [child.stderr, '[stderr] ']]) {
@@ -207,7 +249,7 @@ async function supervise() {
     child.once('close', (code, signal) => {
       activeChild = null
       logLine(\`PC desktop node exited (code=\${code ?? 'null'}, signal=\${signal ?? 'none'})\`)
-      if (!stopping) setTimeout(launchChild, 5000)
+       if (!stopping) setTimeout(() => { void launchChild() }, 5000).unref()
     })
   }
 
@@ -230,7 +272,7 @@ if (process.argv[2] === '--stop') {
 `
 }
 
-function renderHiddenVbs(nodeBin, supervisorPath) {
+export function renderHiddenVbs(nodeBin, supervisorPath) {
   const escapedNode = nodeBin.replaceAll('"', '""')
   const escapedScript = supervisorPath.replaceAll('"', '""')
   return [
@@ -238,6 +280,10 @@ function renderHiddenVbs(nodeBin, supervisorPath) {
     `WshShell.Run """${escapedNode}"" ""${escapedScript}""", 0, False`,
     '',
   ].join('\r\n')
+}
+
+export function utf16LeWithBom(text) {
+  return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')])
 }
 
 function renderStopScript(nodeBin) {
@@ -304,8 +350,7 @@ async function registerWindowsLogon(taskName, vbsPath) {
     const escapedTarget = vbsPath.replaceAll('"', '""')
     await writeFile(
       startupVbs,
-      `Set WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run """${escapedWscript}"" ""${escapedTarget}""", 0, False\r\n`,
-      'ascii',
+      utf16LeWithBom(`Set WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run """${escapedWscript}"" ""${escapedTarget}""", 0, False\r\n`),
     )
     return { method: 'startup_folder', detail: startupVbs }
   } catch {
@@ -324,6 +369,7 @@ async function main(args) {
   const deviceId = options['device-id']
   const name = options.name?.trim() || deviceId
   const stateDir = path.resolve(options['state-dir'] ?? defaultStateDir)
+  const installRoot = path.resolve(options['install-root'] ?? stateDir)
   const releaseDir = path.resolve(options['release-dir'] ?? repoRoot)
   const nodeBin = path.resolve(options['node-bin'] ?? process.execPath)
   const tokenEnv = options['token-env'] ?? defaultTokenEnv
@@ -354,6 +400,7 @@ async function main(args) {
     name,
     platform: 'windows_pc',
     releaseDir,
+    installRoot,
     nodeBin,
     stateFile,
     tokenEnv,
@@ -382,7 +429,7 @@ async function main(args) {
 
   await writeFile(configPath, JSON.stringify(config, null, 2) + '\n', 'utf8')
   await writeFile(supervisorPath, renderSupervisorScript(), 'utf8')
-  await writeFile(vbsPath, renderHiddenVbs(nodeBin, supervisorPath), 'ascii')
+  await writeFile(vbsPath, utf16LeWithBom(renderHiddenVbs(nodeBin, supervisorPath)))
   await writeFile(stopPath, renderStopScript(nodeBin), 'utf8')
 
   let startup = { method: 'not_requested', detail: '' }

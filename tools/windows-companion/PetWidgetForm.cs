@@ -13,8 +13,8 @@ internal sealed class PetWidgetForm : Form
     private const int PetLogicalHeight = 56;
     private const int PeekVisibleWidth = 24;
     private const int MaxDropFiles = 4;
-    private const long MaxDropImageBytes = 2 * 1024 * 1024;
-    private const long MaxDropTextFileBytes = 64 * 1024;
+    private const int MaxDropImageBytes = 8 * 1024 * 1024;
+    private const int MaxDropTextFileBytes = 64 * 1024;
     private const int MaxDropTextChars = 16_000;
     private const long PresenceHeartbeatMs = 60_000;
     private static readonly Dictionary<string, string> DropImageMimes = new(StringComparer.OrdinalIgnoreCase)
@@ -73,6 +73,7 @@ internal sealed class PetWidgetForm : Form
     private HotkeyPreset? activeHotkey;
     private bool closing;
     private bool connected;
+    private bool streamConnected;
     private string personaId = "default";
     private string mood = "idle";
     private int avatarVersion;
@@ -80,6 +81,7 @@ internal sealed class PetWidgetForm : Form
     private CancellationTokenSource? avatarRequest;
     private Image? avatar;
     private MemoryStream? avatarStream;
+    private bool avatarAnimating;
     private CompanionBubble? queuedBubble;
     private Point restingLocation;
     private Point mouseStart;
@@ -89,7 +91,10 @@ internal sealed class PetWidgetForm : Form
     private bool pointerOver;
     private bool dropHovering;
     private string currentFocusState = "normal";
+    private string? lastPresenceSentState;
     private long lastPresenceSentTick;
+    private bool presenceSyncRequired = true;
+    private CancellationTokenSource? presenceRequest;
     private DockEdge dockEdge;
     private int peekOffset;
     private long peekAfter;
@@ -168,12 +173,14 @@ internal sealed class PetWidgetForm : Form
         bridge.AvatarUpdated += update => ApplyAvatarVersion(update.AvatarVersion);
         bridge.StreamDisconnected += () =>
         {
+            if (streamConnected) CompanionLogger.Write("Companion event stream disconnected.");
+            streamConnected = false;
             connected = false;
             avatarKey = null;
             RenderLayered();
         };
         animation.Tick += (_, _) => AnimatePet();
-        presenceTimer.Tick += (_, _) => PollPresence(force: false);
+        presenceTimer.Tick += (_, _) => PollPresence();
     }
 
     private int Scale(int value) => WindowPlacement.Scale(value, DeviceDpi);
@@ -195,6 +202,7 @@ internal sealed class PetWidgetForm : Form
     public void Start(bool show)
     {
         if (closing) return;
+        CompanionLogger.Write("Desktop companion started.");
         toggleWait = ThreadPool.RegisterWaitForSingleObject(toggleEvent, (_, _) => DispatchUi(ToggleChat),
             null, Timeout.Infinite, executeOnlyOnce: false);
         stopWait = ThreadPool.RegisterWaitForSingleObject(stopEvent, (_, _) => DispatchUi(ExitCompanion),
@@ -205,7 +213,7 @@ internal sealed class PetWidgetForm : Form
         tray.Visible = true;
         bridge.Start();
         chat.Reload();
-        PollPresence(force: true);
+        PollPresence();
         presenceTimer.Start();
         if (show) ToggleChat();
         else tray.ShowBalloonTip(3000, "Shiloh 桌面伴侣已就绪",
@@ -394,8 +402,10 @@ internal sealed class PetWidgetForm : Form
 
     private void SessionChanged(CompanionSession? session)
     {
+        CompanionLogger.Write(session is null ? "Companion session closed." : "Companion session detected.");
         hubItem.Enabled = session is not null;
         connected = false;
+        streamConnected = false;
         personaId = "default";
         mood = "idle";
         avatarVersion = 0;
@@ -404,11 +414,19 @@ internal sealed class PetWidgetForm : Form
         SetAvatar(null, null);
         queuedBubble = null;
         bubble.Dismiss();
-        if (session is not null) lastPresenceSentTick = 0;
+        ResetPresenceSync();
+        if (session is not null) PollPresence();
     }
 
     private void ApplyState(CompanionState state)
     {
+        if (!streamConnected)
+        {
+            streamConnected = true;
+            CompanionLogger.Write("Companion event stream connected.");
+            ResetPresenceSync();
+            PollPresence();
+        }
         connected = state.Connected;
         avatarVersion = Math.Max(avatarVersion, state.AvatarVersion);
         SetMood(state.PersonaId ?? state.Mood?.PersonaId, state.Mood?.Mood);
@@ -458,14 +476,13 @@ internal sealed class PetWidgetForm : Form
             stream = new MemoryStream(bytes, writable: false);
             image = Image.FromStream(stream, useEmbeddedColorManagement: false, validateImageData: true);
             if (image.RawFormat.Guid != ImageFormat.Png.Guid && image.RawFormat.Guid != ImageFormat.Gif.Guid) return;
-            if (ImageAnimator.CanAnimate(image)) ImageAnimator.Animate(image, AvatarFrameChanged);
             SetAvatar(image, stream);
             image = null;
             stream = null;
         }
         catch (Exception error) when (error is ArgumentException or ExternalException or OutOfMemoryException)
         {
-            // GDI+ uses these errors for malformed images and unsupported codecs.
+            CompanionLogger.Write("Avatar loading failed.", error);
         }
         finally
         {
@@ -477,34 +494,83 @@ internal sealed class PetWidgetForm : Form
     }
 
     private void AvatarFrameChanged(object? sender, EventArgs e) =>
-        DispatchUi(() => { if (ReferenceEquals(sender, avatar)) RenderLayered(); });
+        DispatchUi(() => { if (avatarAnimating && ReferenceEquals(sender, avatar)) RenderLayered(); });
 
     private void SetAvatar(Image? image, MemoryStream? stream)
     {
         if (avatar is not null)
         {
-            ImageAnimator.StopAnimate(avatar, AvatarFrameChanged);
+            if (avatarAnimating) ImageAnimator.StopAnimate(avatar, AvatarFrameChanged);
             avatar.Dispose();
         }
+        avatarAnimating = false;
         avatarStream?.Dispose();
         avatar = image;
         avatarStream = stream;
+        UpdateAvatarAnimation();
         RenderLayered();
     }
 
-    private void PollPresence(bool force)
+    private void UpdateAvatarAnimation()
+    {
+        if (avatar is not { } image) return;
+        var animate = !closing && animation.Enabled && ImageAnimator.CanAnimate(image);
+        if (animate == avatarAnimating) return;
+        if (animate) ImageAnimator.Animate(image, AvatarFrameChanged);
+        else ImageAnimator.StopAnimate(image, AvatarFrameChanged);
+        avatarAnimating = animate;
+    }
+
+    private bool PauseAnimation => currentFocusState is "away" or "fullscreen_game";
+
+    private void UpdateAnimation()
+    {
+        animation.Enabled = Visible && !PauseAnimation;
+        UpdateAvatarAnimation();
+    }
+
+    private void PollPresence()
     {
         if (closing) return;
-        var next = NativeMethods.ClassifyFocusState(Environment.ProcessId);
-        var nowTick = Environment.TickCount64;
-        var changed = next != currentFocusState;
-        currentFocusState = next;
-        if (next == "fullscreen_game" && bubble.Visible && !bubble.IsPriority)
-            bubble.Dismiss();
-        if (bridge.Session is not null && (force || changed || nowTick - lastPresenceSentTick >= PresenceHeartbeatMs))
+        var next = NativeMethods.ClassifyFocusState(Environment.ProcessId, currentFocusState);
+        if (next != currentFocusState)
         {
-            lastPresenceSentTick = nowTick;
-            _ = bridge.SendPresenceAsync(next);
+            CompanionLogger.Write($"Flow Guard changed from {currentFocusState} to {next}.");
+            currentFocusState = next;
+            UpdateAnimation();
+        }
+        if (currentFocusState == "fullscreen_game" && bubble.Visible && !bubble.IsPriority)
+            bubble.Dismiss();
+        if (Visible && PauseAnimation) UpdatePeek(animate: false);
+        if (bridge.Session is not null && presenceRequest is null &&
+            (presenceSyncRequired || next != lastPresenceSentState ||
+             Environment.TickCount64 - lastPresenceSentTick >= PresenceHeartbeatMs))
+            _ = SendPresenceAsync(next);
+    }
+
+    private void ResetPresenceSync()
+    {
+        presenceSyncRequired = true;
+        presenceRequest?.Cancel();
+        presenceRequest = null;
+    }
+
+    private async Task SendPresenceAsync(string focusState)
+    {
+        using var request = new CancellationTokenSource();
+        presenceRequest = request;
+        try
+        {
+            if (await bridge.SendPresenceAsync(focusState, request.Token) && ReferenceEquals(presenceRequest, request))
+            {
+                lastPresenceSentState = focusState;
+                lastPresenceSentTick = Environment.TickCount64;
+                presenceSyncRequired = false;
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(presenceRequest, request)) presenceRequest = null;
         }
     }
 
@@ -532,14 +598,10 @@ internal sealed class PetWidgetForm : Form
     {
         base.OnVisibleChanged(e);
         if (closing) return;
-        if (Visible)
-        {
-            RenderLayered();
-            animation.Start();
-        }
+        UpdateAnimation();
+        if (Visible) RenderLayered();
         else
         {
-            animation.Stop();
             pressing = dragging = pointerOver = false;
             Capture = false;
         }
@@ -691,67 +753,15 @@ internal sealed class PetWidgetForm : Form
         dropHovering = false;
         WakePet();
         RenderLayered();
-        if (closing || e.Data is null) return;
-
-        var items = ExtractDroppedItems(e.Data);
-        if (items.Count == 0) return;
+        if (closing || e.Data is not { } data) return;
 
         var source = NativeMethods.CaptureExternalForegroundWindow(Environment.ProcessId) is { } w
             ? new ExternalWindowSnapshot(w.AppName, w.Title, w.Pid, w.CapturedAt)
             : null;
-        chat.OpenWithDroppedPayload(new DroppedPayload(items, source));
-    }
-
-    private static List<DroppedItem> ExtractDroppedItems(IDataObject data)
-    {
-        var items = new List<DroppedItem>();
         if (data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] files)
         {
-            foreach (var rawPath in files.Take(MaxDropFiles))
-            {
-                if (string.IsNullOrWhiteSpace(rawPath)) continue;
-                try
-                {
-                    if (Directory.Exists(rawPath))
-                    {
-                        items.Add(new DroppedItem("file_ref", Name: Path.GetFileName(rawPath), Path: rawPath));
-                        continue;
-                    }
-                    if (!File.Exists(rawPath)) continue;
-                    var info = new FileInfo(rawPath);
-                    var name = info.Name;
-                    var ext = info.Extension;
-                    if (DropImageMimes.TryGetValue(ext, out var mime) && info.Length > 0 && info.Length <= MaxDropImageBytes)
-                    {
-                        var bytes = File.ReadAllBytes(rawPath);
-                        items.Add(new DroppedItem("image", Name: name, Path: rawPath, Mime: mime,
-                            Base64: Convert.ToBase64String(bytes), SizeBytes: bytes.Length));
-                    }
-                    else if (DropTextExtensions.Contains(ext) && info.Length > 0 && info.Length <= MaxDropTextFileBytes)
-                    {
-                        var bytes = File.ReadAllBytes(rawPath);
-                        if (Array.IndexOf(bytes, (byte)0) < 0)
-                        {
-                            var text = System.Text.Encoding.UTF8.GetString(bytes);
-                            items.Add(new DroppedItem("text_file", Name: name, Path: rawPath, Mime: "text/plain",
-                                Base64: Convert.ToBase64String(bytes), Text: text, SizeBytes: bytes.Length));
-                        }
-                        else
-                        {
-                            items.Add(new DroppedItem("file_ref", Name: name, Path: rawPath, SizeBytes: info.Length));
-                        }
-                    }
-                    else
-                    {
-                        items.Add(new DroppedItem("file_ref", Name: name, Path: rawPath, SizeBytes: info.Length));
-                    }
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-                {
-                    items.Add(new DroppedItem("file_ref", Name: Path.GetFileName(rawPath), Path: rawPath));
-                }
-            }
-            return items;
+            _ = PrepareDroppedFilesAsync(files.Take(MaxDropFiles).ToArray(), source, bridge.Session);
+            return;
         }
 
         string? droppedText = null;
@@ -765,12 +775,76 @@ internal sealed class PetWidgetForm : Form
             var trimmed = droppedText.Trim();
             if (trimmed.Length > MaxDropTextChars) trimmed = trimmed[..MaxDropTextChars];
             var kind = CompanionBridgeClient.TryHttpUrl(trimmed, out _) ? "url" : "text";
-            items.Add(new DroppedItem(kind, Text: trimmed));
+            chat.OpenWithDroppedPayload(new DroppedPayload([new DroppedItem(kind, Text: trimmed)], source));
+        }
+    }
+
+    private async Task PrepareDroppedFilesAsync(string[] files, ExternalWindowSnapshot? source, CompanionSession? session)
+    {
+        var items = await Task.Run(() => ExtractDroppedFiles(files)).ConfigureAwait(false);
+        if (items.Count == 0) return;
+        DispatchUi(() =>
+        {
+            if (session is null || ReferenceEquals(session, bridge.Session))
+                chat.OpenWithDroppedPayload(new DroppedPayload(items, source));
+        });
+    }
+
+    private static List<DroppedItem> ExtractDroppedFiles(string[] files)
+    {
+        var items = new List<DroppedItem>(files.Length);
+        foreach (var path in files)
+        {
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            var name = Path.GetFileName(path);
+            try
+            {
+                if (Directory.Exists(path))
+                {
+                    items.Add(new DroppedItem("file_ref", Name: name, Path: path));
+                    continue;
+                }
+                if (!File.Exists(path)) continue;
+                var info = new FileInfo(path);
+                var length = info.Length;
+                if (DropImageMimes.TryGetValue(info.Extension, out var mime) && length is > 0 and <= MaxDropImageBytes &&
+                    ReadDropFile(path, MaxDropImageBytes) is { } image)
+                {
+                    items.Add(new DroppedItem("image", Name: name, Path: path, Mime: mime,
+                        Base64: Convert.ToBase64String(image), SizeBytes: image.Length));
+                }
+                else if (DropTextExtensions.Contains(info.Extension) && length is > 0 and <= MaxDropTextFileBytes &&
+                    ReadDropFile(path, MaxDropTextFileBytes) is { } text && Array.IndexOf(text, (byte)0) < 0)
+                {
+                    items.Add(new DroppedItem("text_file", Name: name, Path: path, Mime: "text/plain",
+                        Base64: Convert.ToBase64String(text), Text: System.Text.Encoding.UTF8.GetString(text), SizeBytes: text.Length));
+                }
+                else items.Add(new DroppedItem("file_ref", Name: name, Path: path, SizeBytes: length));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                CompanionLogger.Write("Reading a dropped file failed.", error);
+                items.Add(new DroppedItem("file_ref", Name: name, Path: path));
+            }
         }
         return items;
     }
 
-    private void WakePet() => peekAfter = Environment.TickCount64 + 3000;
+    private static byte[]? ReadDropFile(string path, int maxBytes)
+    {
+        using var stream = File.OpenRead(path);
+        var length = stream.Length;
+        if (length <= 0 || length > maxBytes) return null;
+        var bytes = new byte[(int)length];
+        stream.ReadExactly(bytes);
+        return bytes;
+    }
+
+    private void WakePet()
+    {
+        peekAfter = Environment.TickCount64 + 3000;
+        if (!closing && Visible && PauseAnimation) UpdatePeek(animate: false);
+    }
 
     private void AnimatePet()
     {
@@ -782,6 +856,11 @@ internal sealed class PetWidgetForm : Form
             else FinishPress(Cursor.Position);
         }
 
+        UpdatePeek(animate: true);
+    }
+
+    private void UpdatePeek(bool animate)
+    {
         var canPeek = preferences.EdgeAutoHide && dockEdge != DockEdge.None && !pressing && !pointerOver && !dropHovering &&
             !chat.Visible && !chat.IsCapturing && !bubble.Visible && !trayMenu.Visible;
         var shouldPeek = currentFocusState == "fullscreen_game" || Environment.TickCount64 >= peekAfter;
@@ -789,10 +868,10 @@ internal sealed class PetWidgetForm : Form
         var delta = target - peekOffset;
         if (!dragging && delta != 0)
         {
-            peekOffset += Math.Sign(delta) * (int)Math.Ceiling(Math.Abs(delta) * 0.36);
+            peekOffset = animate ? peekOffset + Math.Sign(delta) * (int)Math.Ceiling(Math.Abs(delta) * 0.36) : target;
             UpdatePetBounds();
         }
-        else if (avatar is null) RenderLayered();
+        else if (animate && avatar is null) RenderLayered();
     }
 
     protected override void OnPaintBackground(PaintEventArgs e) { }
@@ -1130,11 +1209,13 @@ internal sealed class PetWidgetForm : Form
         if (disposing && !closing)
         {
             closing = true;
+            CompanionLogger.Write("Desktop companion stopped.");
             UnregisterGlobalHotkey();
             toggleWait?.Unregister(null);
             stopWait?.Unregister(null);
             animation.Dispose();
             presenceTimer.Dispose();
+            ResetPresenceSync();
             avatarRequest?.Cancel();
             SetAvatar(null, null);
             tray.Visible = false;

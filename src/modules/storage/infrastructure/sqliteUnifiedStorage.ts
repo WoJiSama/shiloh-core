@@ -1,6 +1,13 @@
-import type { UnifiedStorageHealth, UnifiedStoragePort } from '../../../contracts/unifiedStorage.js'
+import type { DatabaseSync } from 'node:sqlite'
+import type {
+  MemoryProvenance,
+  SubjectRedactionResult,
+  UnifiedStorageHealth,
+  UnifiedStoragePort,
+} from '../../../contracts/unifiedStorage.js'
+import { assertValidUnifiedScopeKey, serializeUnifiedScopeKey } from '../domain/unifiedStorageDomain.js'
 import { createSqliteCommitmentStore } from './sqliteCommitmentStore.js'
-import { openUnifiedSqliteDatabase, type SqliteOpenOptions } from './sqliteDatabase.js'
+import { openUnifiedSqliteDatabase, runSqliteTransaction, type SqliteOpenOptions } from './sqliteDatabase.js'
 import { createSqliteLivingMemoryStore } from './sqliteLivingMemoryStore.js'
 import { createSqliteLongTermMemoryStore } from './sqliteLongTermMemoryStore.js'
 import { applyUnifiedSqliteMigrations, getUnifiedSqliteSchemaVersion } from './sqliteMigrations.js'
@@ -13,6 +20,11 @@ export interface SqliteUnifiedStorageOptions extends Omit<SqliteOpenOptions, 'fi
   readonly now?: number
 }
 
+export interface SqliteUnifiedStorage extends UnifiedStoragePort {
+  readonly database: DatabaseSync
+  getDatabase(): DatabaseSync
+}
+
 function readCount(row: Record<string, unknown> | undefined): number {
   return Number(row?.count ?? 0)
 }
@@ -22,7 +34,7 @@ function readCount(row: Record<string, unknown> | undefined): number {
  * Opens the database in WAL mode with strict foreign keys, applies pending relational migrations,
  * and binds Working Memory, Long-Term Memory, and Unified Commitments to the same database handle.
  */
-export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions = {}): UnifiedStoragePort {
+export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions = {}): SqliteUnifiedStorage {
   const { now, filename = ':memory:', ...openOptions } = options
   const db = openUnifiedSqliteDatabase({ ...openOptions, filename })
   try {
@@ -41,12 +53,119 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
 
   return {
     dialect: 'sqlite',
+    database: db,
+    getDatabase: () => db,
     working,
     ownerRequests: createSqliteOwnerTurnRequestStore(db),
     qq: createSqliteQqMessageProcessingStore(db, working.appendInTransaction),
     longTerm,
     commitments,
     living,
+    async redactSubject({ agentId, subjectId, scope, disabled = true, now: at }): Promise<SubjectRedactionResult> {
+      const validScope = scope ? assertValidUnifiedScopeKey(scope) : null
+      if (validScope && validScope.agentId !== agentId) {
+        throw new Error('Redaction scope must belong to the requested agent')
+      }
+      const scopeKey = validScope ? serializeUnifiedScopeKey(validScope) : null
+      const redactionScopeKey = scopeKey ?? ''
+
+      return runSqliteTransaction(db, () => {
+        // 1. Upsert memory_redactions rule (empty string scope_key denotes global rule in SQLite schema).
+        const previous = db.prepare(`
+          SELECT disabled, erased_before_at, updated_at
+          FROM memory_redactions
+          WHERE agent_id = ? AND subject_id = ? AND scope_key = ?
+        `).get(agentId, subjectId, redactionScopeKey) as
+          | { disabled: number; erased_before_at: number; updated_at: number }
+          | undefined
+        const nextDisabled = disabled ? 1 : 0
+        const nextErasedBeforeAt = Math.max(at, previous?.erased_before_at ?? at)
+        const nextUpdatedAt = Math.max(at, previous?.updated_at ?? at)
+        if (previous) {
+          db.prepare(`
+            UPDATE memory_redactions
+            SET disabled = ?, erased_before_at = ?, updated_at = ?
+            WHERE agent_id = ? AND subject_id = ? AND scope_key = ?
+          `).run(nextDisabled, nextErasedBeforeAt, nextUpdatedAt, agentId, subjectId, redactionScopeKey)
+        } else {
+          db.prepare(`
+            INSERT INTO memory_redactions (agent_id, subject_id, scope_key, disabled, erased_before_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+          `).run(agentId, subjectId, redactionScopeKey, nextDisabled, nextErasedBeforeAt, nextUpdatedAt)
+        }
+
+        // 2. Scrub long_term_memories + long_term_memories_fts for matching subject or provenance author.
+        const hasFts = Boolean(
+          db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'long_term_memories_fts'").get(),
+        )
+        const ltmRows = db.prepare(`
+          SELECT id, subject_id, provenance_json
+          FROM long_term_memories
+          WHERE agent_id = ?${scopeKey === null ? '' : ' AND scope_key = ?'}
+        `).all(...(scopeKey === null ? [agentId] : [agentId, scopeKey])) as Array<{
+          id: string
+          subject_id: string | null
+          provenance_json: string
+        }>
+        const scrubLtm = db.prepare(`
+          UPDATE long_term_memories
+          SET status = 'redacted', content = '[REDACTED]', provenance_json = '{}', tags_json = '[]',
+              embedding_json = NULL, embedding_model = NULL, search_token_count = NULL,
+              updated_at = ?, version = version + 1
+          WHERE id = ? AND status != 'redacted'
+        `)
+        const deleteFts = hasFts
+          ? db.prepare('DELETE FROM long_term_memories_fts WHERE entry_id = ?')
+          : null
+        let longTermRedacted = 0
+        for (const row of ltmRows) {
+          let authorId: string | undefined
+          try {
+            authorId = (JSON.parse(row.provenance_json) as Partial<MemoryProvenance>).authorId
+          } catch {
+            authorId = undefined
+          }
+          if (row.subject_id !== subjectId && authorId !== subjectId) continue
+          longTermRedacted += Number(scrubLtm.run(at, row.id).changes)
+          deleteFts?.run(row.id)
+        }
+
+        // 3. Delete matching open_loops rows.
+        const openLoopsResult = scopeKey !== null
+          ? db.prepare('DELETE FROM open_loops WHERE agent_id = ? AND subject_id = ? AND scope_key = ?')
+              .run(agentId, subjectId, scopeKey)
+          : db.prepare('DELETE FROM open_loops WHERE agent_id = ? AND subject_id = ?')
+              .run(agentId, subjectId)
+        const openLoopsDeleted = Number(openLoopsResult.changes)
+
+        // 4. Purge matching working_messages rows (same semantics as sqliteWorkingMemoryStore.purgeSubject).
+        const workingResult = scopeKey !== null
+          ? db.prepare('DELETE FROM working_messages WHERE agent_id = ? AND sender_id = ? AND scope_key = ?')
+              .run(agentId, subjectId, scopeKey)
+          : db.prepare('DELETE FROM working_messages WHERE agent_id = ? AND sender_id = ?')
+              .run(agentId, subjectId)
+        const workingPurged = Number(workingResult.changes)
+
+        // 5. Cancel active unified_commitments created by subjectId (same semantics as sqliteCommitmentStore.purgeSubject).
+        const commitmentsResult = scopeKey !== null
+          ? db.prepare(`
+              UPDATE unified_commitments
+              SET status = 'cancelled', failure_reason = 'subject_purged', lease_owner = NULL, lease_until = NULL,
+                  version = version + 1, updated_at = ?
+              WHERE agent_id = ? AND created_by = ? AND status NOT IN ('completed', 'cancelled')
+                AND target_scope_key = ?
+            `).run(at, agentId, subjectId, scopeKey)
+          : db.prepare(`
+              UPDATE unified_commitments
+              SET status = 'cancelled', failure_reason = 'subject_purged', lease_owner = NULL, lease_until = NULL,
+                  version = version + 1, updated_at = ?
+              WHERE agent_id = ? AND created_by = ? AND status NOT IN ('completed', 'cancelled')
+            `).run(at, agentId, subjectId)
+        const commitmentsCancelled = Number(commitmentsResult.changes)
+
+        return { longTermRedacted, openLoopsDeleted, workingPurged, commitmentsCancelled }
+      })
+    },
     async health(): Promise<UnifiedStorageHealth> {
       const schemaVersion = getUnifiedSqliteSchemaVersion(db)
       const workingMessages = readCount(db.prepare('SELECT COUNT(*) AS count FROM working_messages').get())

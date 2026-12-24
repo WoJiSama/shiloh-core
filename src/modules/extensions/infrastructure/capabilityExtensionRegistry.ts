@@ -5,10 +5,38 @@ import type {
   CapabilityExtensionManifest,
   CapabilityExtensionRegistry,
 } from '../../../contracts/capabilityExtension.js'
-import type { ActionRiskTier } from '../../../contracts/unifiedStorage.js'
+import type { ActionRiskTier, UnifiedScopeKind } from '../../../contracts/unifiedStorage.js'
 import { evaluateExtensionAvailability, filterExtensionTools, validateExtensionManifest } from '../domain/extensionPolicy.js'
 
 const TOOL_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u
+const LEGACY_WRITE_CAPABILITIES = new Set([
+  'sendImage', 'sendFile', 'sendAudio', 'sendVideo', 'sendMusic', 'sendVideoCard', 'sendMediaRelay',
+  'interact', 'runQqAction', 'qzone', 'sendBundle', 'sendMessage',
+])
+const LEGACY_WRITE_ACTION_RE = /\b(?:send|publish|post|poke|like|(?:un)?mute|kick|recall|upload|update|delete|remove|mutate|write|jinyan)\b/u
+const LEGACY_WRITE_NAME_RE = /\b(?:relay|card|share|download|local emoji)\b|^(?:music|voice)(?: tool)?$/u
+const LEGACY_READ_NAME_RE = /\b(?:search|read|list|lookup|find|get)\b/u
+
+export type ScopedCapabilityExtensionManifest = CapabilityExtensionManifest & {
+  readonly allowedScopeKinds?: readonly UnifiedScopeKind[]
+}
+
+export function normalizeLegacyToolName(name: string): string {
+  return name.replace(/([a-z0-9])([A-Z])/gu, '$1 $2')
+    .replace(/([A-Z])([A-Z][a-z])/gu, '$1 $2')
+    .replace(/[_-]+/gu, ' ')
+    .toLowerCase()
+}
+
+function legacyToolWrites({ name, effect }: AgentTool): boolean {
+  if (effect === 'read') return false
+  if ((effect as unknown) === 'write' || effect === 'sendMusic') return true
+  if (effect && typeof effect === 'object' && [...effect.required ?? [], ...effect.optional ?? []]
+    .some(capability => LEGACY_WRITE_CAPABILITIES.has(capability))) return true
+
+  const words = normalizeLegacyToolName(name)
+  return LEGACY_WRITE_ACTION_RE.test(words) || (LEGACY_WRITE_NAME_RE.test(words) && !LEGACY_READ_NAME_RE.test(words))
+}
 
 function captureTool(tool: KernelToolDefinition): KernelToolDefinition {
   const { name, description, parameters, riskTier, deviceTool, deviceId, readOnly, reversible, timeoutMs } = tool
@@ -27,12 +55,15 @@ function captureTool(tool: KernelToolDefinition): KernelToolDefinition {
 export function createCapabilityExtensionRegistry(
   initialExtensions: readonly CapabilityExtension[] = [],
 ): CapabilityExtensionRegistry {
-  const extensions = new Map<string, CapabilityExtension>()
+  const extensions = new Map<string, CapabilityExtension & { readonly manifest: ScopedCapabilityExtensionManifest }>()
   const toolNames = new Set<string>()
 
   const registry: CapabilityExtensionRegistry = {
     mount(extension) {
-      const manifest = { ...extension.manifest }
+      const { allowedScopeKinds } = extension.manifest as ScopedCapabilityExtensionManifest
+      const manifest = { ...extension.manifest,
+        ...(allowedScopeKinds === undefined ? {} : { allowedScopeKinds: Object.freeze([...allowedScopeKinds]) }),
+      }
       validateExtensionManifest(manifest)
       if (manifest.allowedPlatforms !== undefined) manifest.allowedPlatforms = Object.freeze([...manifest.allowedPlatforms])
       if (manifest.allowedTrustDomains !== undefined) {
@@ -74,11 +105,13 @@ export function createCapabilityExtensionRegistry(
       for (const id of [...extensions.keys()].sort()) {
         const extension = extensions.get(id)!
         const availability = evaluateExtensionAvailability(extension.manifest, context)
-        if (availability.enabled) {
+        if (!availability.enabled) {
+          skippedExtensions.push({ id, reason: availability.reason })
+        } else if (extension.manifest.allowedScopeKinds && !extension.manifest.allowedScopeKinds.includes(context.scope.scopeKind)) {
+          skippedExtensions.push({ id, reason: 'scope_kind_not_allowed' })
+        } else {
           activeExtensionIds.push(id)
           tools.push(...filterExtensionTools(extension.tools, context.policy?.disabledTools))
-        } else {
-          skippedExtensions.push({ id, reason: availability.reason })
         }
       }
       return { tools, activeExtensionIds, skippedExtensions }
@@ -102,9 +135,13 @@ export function adaptLegacyAgentToolsToExtension(options: {
     const { name, description, timeoutMs } = tool
     const execute = tool.execute.bind(tool)
     const override = riskTierOverrides && Object.hasOwn(riskTierOverrides, name) ? riskTierOverrides[name] : undefined
-    const riskTier = override ?? manifest.defaultRiskTier
+    const writes = legacyToolWrites(tool)
+    let riskTier = override ?? manifest.defaultRiskTier
+    if (writes && riskTier !== 'L2_CONFIRM_REQUIRED') {
+      riskTier = manifest.defaultRiskTier === 'L2_CONFIRM_REQUIRED' ? 'L2_CONFIRM_REQUIRED' : 'L1_SAFE_WRITE'
+    }
     const readOnlyOverride = readOnlyOverrides && Object.hasOwn(readOnlyOverrides, name) ? readOnlyOverrides[name] : undefined
-    const readOnly = tool.effect === 'read' || (riskTier === 'L0_READ' && readOnlyOverride !== false) ? true : readOnlyOverride
+    const readOnly = writes ? false : tool.effect === 'read' ? true : readOnlyOverride ?? (riskTier === 'L0_READ' ? true : undefined)
     const reversible = reversibleOverrides && Object.hasOwn(reversibleOverrides, name) ? reversibleOverrides[name] : undefined
     return {
       name, description,

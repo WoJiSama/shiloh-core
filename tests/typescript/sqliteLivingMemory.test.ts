@@ -266,6 +266,340 @@ test('vibe feedback samples support CRUD, persona/scope filtering, enable toggle
   }
 })
 
+test('open loops do not resurrect mentioned or resolved topics before expiry and skip redacted subjects', async () => {
+  const storage = createSqliteUnifiedStorage({ filename: ':memory:', now: 1_000 })
+  try {
+    const living = storage.living!
+    const created = await living.createOpenLoop({
+      id: 'loop-dedupe-1',
+      agentId,
+      scope: ownerScope,
+      subjectId: 'owner-1',
+      topic: 'Dentist visit',
+      followUpAfter: 2_000,
+      expiresAt: 10_000,
+      now: 1_000,
+    })
+    assert.equal(created.created, true)
+
+    await living.updateOpenLoopStatus('loop-dedupe-1', 'mentioned', 2_500)
+    const afterMentioned = await living.createOpenLoop({
+      agentId,
+      scope: ownerScope,
+      subjectId: 'owner-1',
+      topic: 'dentist visit!',
+      followUpAfter: 3_000,
+      expiresAt: 12_000,
+      now: 3_000,
+    })
+    assert.equal(afterMentioned.created, false)
+    assert.equal(afterMentioned.record.id, 'loop-dedupe-1')
+
+    await living.updateOpenLoopStatus('loop-dedupe-1', 'resolved', 3_500)
+    const afterResolved = await living.createOpenLoop({
+      agentId,
+      scope: ownerScope,
+      subjectId: 'owner-1',
+      topic: 'Dentist Visit',
+      followUpAfter: 4_000,
+      expiresAt: 14_000,
+      now: 4_000,
+    })
+    assert.equal(afterResolved.created, false)
+    assert.equal(afterResolved.record.id, 'loop-dedupe-1')
+
+    // After original expiresAt, the same topic may be created anew
+    const afterExpiry = await living.createOpenLoop({
+      id: 'loop-dedupe-2',
+      agentId,
+      scope: ownerScope,
+      subjectId: 'owner-1',
+      topic: 'Dentist Visit',
+      followUpAfter: 11_000,
+      expiresAt: 20_000,
+      now: 10_000,
+    })
+    assert.equal(afterExpiry.created, true)
+    assert.equal(afterExpiry.record.id, 'loop-dedupe-2')
+
+    // Redaction enforcement on listDueOpenLoops: scoped erased_before_at, scoped disabled, and global rule
+    const groupAScopeKey = serializeUnifiedScopeKey(groupAScope)
+    await living.createOpenLoop({
+      id: 'loop-ga-alice',
+      agentId,
+      scope: groupAScope,
+      subjectId: 'alice',
+      topic: 'Alice old topic',
+      followUpAfter: 2_000,
+      expiresAt: 20_000,
+      now: 1_000,
+    })
+    await living.createOpenLoop({
+      id: 'loop-gb-alice',
+      agentId,
+      scope: groupBScope,
+      subjectId: 'alice',
+      topic: 'Alice group B topic',
+      followUpAfter: 2_000,
+      expiresAt: 20_000,
+      now: 1_000,
+    })
+    await storage.longTerm.recordRedaction({
+      agentId,
+      subjectId: 'alice',
+      scopeKey: groupAScopeKey,
+      disabled: false,
+      erasedBeforeAt: 1_500,
+      updatedAt: 1_500,
+    })
+    assert.deepEqual(
+      await living.listDueOpenLoops({ viewerScope: groupAScope, subjectId: 'alice', now: 3_000 }),
+      [],
+    )
+    // Group B unaffected by Group A scoped redaction
+    assert.deepEqual(
+      (await living.listDueOpenLoops({ viewerScope: groupBScope, subjectId: 'alice', now: 3_000 })).map(l => l.id),
+      ['loop-gb-alice'],
+    )
+    // Newer loop created after erasedBeforeAt in Group A IS visible until disabled = true
+    await living.createOpenLoop({
+      id: 'loop-ga-alice-new',
+      agentId,
+      scope: groupAScope,
+      subjectId: 'alice',
+      topic: 'Alice new topic',
+      followUpAfter: 2_500,
+      expiresAt: 20_000,
+      now: 2_000,
+    })
+    assert.deepEqual(
+      (await living.listDueOpenLoops({ viewerScope: groupAScope, subjectId: 'alice', now: 3_000 })).map(l => l.id),
+      ['loop-ga-alice-new'],
+    )
+    // Global disabled rule hides loops across all scopes
+    await storage.longTerm.recordRedaction({
+      agentId,
+      subjectId: 'alice',
+      scopeKey: null,
+      disabled: true,
+      erasedBeforeAt: 0,
+      updatedAt: 3_000,
+    })
+    assert.deepEqual(
+      await living.listDueOpenLoops({ viewerScope: groupAScope, subjectId: 'alice', now: 3_000 }),
+      [],
+    )
+    assert.deepEqual(
+      await living.listDueOpenLoops({ viewerScope: groupBScope, subjectId: 'alice', now: 3_000 }),
+      [],
+    )
+  } finally {
+    await storage.close()
+  }
+})
+
+test('vibe feedback samples reject cross-agent IDOR writes, toggles, and deletes', async () => {
+  const db = openUnifiedSqliteDatabase({ filename: ':memory:' })
+  try {
+    applyUnifiedSqliteMigrations(db, 1_000)
+    const store = createSqliteLivingMemoryStore(db)
+    await store.saveVibeSample({
+      id: 'shared-vibe-id',
+      agentId: 'agent-a',
+      preferredExample: 'Agent A original phrasing',
+      createdAt: 1_000,
+    })
+
+    // Cross-agent overwrite must throw vibe_sample_agent_mismatch and preserve original row
+    await assert.rejects(
+      store.saveVibeSample({
+        id: 'shared-vibe-id',
+        agentId: 'agent-b',
+        preferredExample: 'Malicious overwrite',
+        createdAt: 2_000,
+      }),
+      /vibe_sample_agent_mismatch/,
+    )
+    const preserved = await store.listVibeSamples({ agentId: 'agent-a' })
+    assert.equal(preserved.length, 1)
+    assert.equal(preserved[0]?.preferredExample, 'Agent A original phrasing')
+    assert.equal(preserved[0]?.enabled, true)
+
+    // Cross-agent toggle & delete must return false and leave row untouched
+    assert.equal(await store.setVibeSampleEnabled('shared-vibe-id', false, 'agent-b'), false)
+    assert.equal(await store.deleteVibeSample('shared-vibe-id', 'agent-b'), false)
+    assert.equal((await store.listVibeSamples({ agentId: 'agent-a' }))[0]?.enabled, true)
+
+    // Same-agent toggle & delete succeed
+    assert.equal(await store.setVibeSampleEnabled('shared-vibe-id', false, 'agent-a'), true)
+    assert.equal((await store.listVibeSamples({ agentId: 'agent-a' }))[0]?.enabled, false)
+    assert.equal(await store.deleteVibeSample('shared-vibe-id', 'agent-a'), true)
+    assert.deepEqual(await store.listVibeSamples({ agentId: 'agent-a' }), [])
+  } finally {
+    db.close()
+  }
+})
+
+test('storage.redactSubject atomically scrubs long-term memory, open loops, working messages, and commitments', async () => {
+  const storage = createSqliteUnifiedStorage({ filename: ':memory:', now: 1_000 })
+  try {
+    assert.ok(storage.redactSubject)
+    const scopeKeyA = serializeUnifiedScopeKey(groupAScope)
+    const scopeKeyB = serializeUnifiedScopeKey(groupBScope)
+
+    const targetLtm = await storage.longTerm.upsertEntry({
+      id: 'ltm-alice-a',
+      scope: groupAScope,
+      kind: 'person_fact',
+      subjectId: 'alice',
+      content: 'Alice likes matcha latte',
+      epistemic: 'reported',
+      tags: ['matcha'],
+      embedding: [0.1, 0.2, 0.3],
+      embeddingModel: 'embed-v1',
+      provenance: { sourceScopeKey: scopeKeyA, authorId: 'alice', excerpt: 'I love matcha', occurredAt: 1_000 },
+      now: 1_000,
+    })
+    const otherScopeLtm = await storage.longTerm.upsertEntry({
+      id: 'ltm-alice-b',
+      scope: groupBScope,
+      kind: 'person_fact',
+      subjectId: 'alice',
+      content: 'Alice group B note',
+      epistemic: 'reported',
+      provenance: { sourceScopeKey: scopeKeyB, authorId: 'alice', occurredAt: 1_000 },
+      now: 1_000,
+    })
+
+    await storage.living!.createOpenLoop({
+      id: 'loop-alice-a',
+      agentId,
+      scope: groupAScope,
+      subjectId: 'alice',
+      topic: 'Matcha workshop',
+      followUpAfter: 2_000,
+      expiresAt: 20_000,
+      now: 1_000,
+    })
+    await storage.living!.createOpenLoop({
+      id: 'loop-alice-b',
+      agentId,
+      scope: groupBScope,
+      subjectId: 'alice',
+      topic: 'Group B workshop',
+      followUpAfter: 2_000,
+      expiresAt: 20_000,
+      now: 1_000,
+    })
+
+    await storage.working.appendMessage({
+      scope: groupAScope,
+      senderId: 'alice',
+      senderName: 'Alice',
+      role: 'user',
+      text: 'Private alice message',
+      createdAt: 1_000,
+    })
+    await storage.working.appendMessage({
+      scope: groupAScope,
+      senderId: 'bob',
+      senderName: 'Bob',
+      role: 'user',
+      text: 'Bob stays',
+      createdAt: 1_100,
+    })
+
+    const aliceCommit = (await storage.commitments.create({
+      id: 'cm-alice-a',
+      agentId,
+      trustDomain: 'public',
+      target: groupAScope,
+      createdBy: 'alice',
+      kind: 'reminder',
+      riskTier: 'L1_SAFE_WRITE',
+      title: 'Alice reminder',
+      payloadJson: '{}',
+      scheduleAt: 5_000,
+      now: 1_000,
+    })).record
+    await storage.commitments.create({
+      id: 'cm-bob-a',
+      agentId,
+      trustDomain: 'public',
+      target: groupAScope,
+      createdBy: 'bob',
+      kind: 'reminder',
+      riskTier: 'L1_SAFE_WRITE',
+      title: 'Bob reminder',
+      payloadJson: '{}',
+      scheduleAt: 5_000,
+      now: 1_000,
+    })
+
+    const result = await storage.redactSubject({
+      agentId,
+      subjectId: 'alice',
+      scope: groupAScope,
+      disabled: true,
+      now: 3_000,
+    })
+    assert.deepEqual(result, {
+      longTermRedacted: 1,
+      openLoopsDeleted: 1,
+      workingPurged: 1,
+      commitmentsCancelled: 1,
+    })
+
+    const scrubbed = await storage.longTerm.getEntry(targetLtm.id)
+    assert.equal(scrubbed?.status, 'redacted')
+    assert.equal(scrubbed?.content, '[REDACTED]')
+    assert.equal(scrubbed?.embedding, null)
+    assert.equal(scrubbed?.embeddingModel, null)
+    assert.deepEqual(scrubbed?.tags, [])
+    assert.equal(scrubbed?.provenance.excerpt, undefined)
+    assert.deepEqual(await storage.longTerm.hybridSearch({ viewerScope: groupAScope, queryText: 'matcha', now: 3_000 }), [])
+    assert.equal((await storage.longTerm.getEntry(otherScopeLtm.id))?.status, 'active')
+
+    assert.deepEqual(await storage.living!.listOpenLoops({ agentId, scopeKey: scopeKeyA }), [])
+    assert.equal((await storage.living!.listOpenLoops({ agentId, scopeKey: scopeKeyB })).length, 1)
+
+    const remainingMsgs = await storage.working.listRecentMessages(groupAScope, { now: 3_000 })
+    assert.deepEqual(remainingMsgs.map(m => m.senderId), ['bob'])
+
+    assert.equal((await storage.commitments.get(aliceCommit.id))?.status, 'cancelled')
+    assert.equal((await storage.commitments.get('cm-bob-a'))?.status, 'pending')
+
+    const rules = await storage.longTerm.getRedactions(agentId, 'alice')
+    assert.deepEqual(rules, [{
+      agentId,
+      subjectId: 'alice',
+      scopeKey: scopeKeyA,
+      disabled: true,
+      erasedBeforeAt: 3_000,
+      updatedAt: 3_000,
+    }])
+
+    // Also verify longTerm.purgeSubject clears embedding_model
+    await storage.longTerm.upsertEntry({
+      id: 'ltm-alice-b-emb',
+      scope: groupBScope,
+      kind: 'person_fact',
+      subjectId: 'alice',
+      content: 'Alice drinks oolong',
+      epistemic: 'reported',
+      embedding: [0.5, 0.5],
+      embeddingModel: 'embed-v2',
+      provenance: { sourceScopeKey: scopeKeyB, authorId: 'alice', occurredAt: 4_000 },
+      now: 4_000,
+    })
+    assert.equal((await storage.longTerm.purgeSubject(agentId, 'alice', groupBScope, 5_000)).redactedEntries, 2)
+    assert.equal((await storage.longTerm.getEntry('ltm-alice-b-emb'))?.embeddingModel, null)
+    assert.equal((await storage.longTerm.getEntry('ltm-alice-b-emb'))?.embedding, null)
+  } finally {
+    await storage.close()
+  }
+})
+
 test('shilohJournalService generates grounded daily journal, enforces idempotency, screens secrets, respects quiet hours, and skips empty days', async () => {
   const storage = createSqliteUnifiedStorage({ filename: ':memory:', now: 1_000 })
   const db = openUnifiedSqliteDatabase({ filename: ':memory:' })

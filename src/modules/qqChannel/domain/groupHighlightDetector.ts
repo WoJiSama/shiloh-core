@@ -42,6 +42,7 @@ export interface GroupHighlightTrigger {
 
 export interface GroupHighlightDetector {
   observeMessage(input: GroupHighlightMessageInput): GroupHighlightTrigger | null
+  removeMessage(groupKey: string, messageId: string): void
 }
 
 const DEFAULT_WINDOW_MS = 60_000
@@ -72,7 +73,7 @@ export function isGroupHypeReaction(text: string): boolean {
 
 interface GroupState {
   context: GroupHighlightMessageRecord[]
-  reactions: Array<{ senderId: string; occurredAt: number }>
+  reactions: Array<{ senderId: string; occurredAt: number; messageId?: string }>
   lastTriggeredAt: number | null
 }
 
@@ -143,7 +144,11 @@ export function createGroupHighlightDetector(
       state.reactions = state.reactions.filter(
         entry => entry.occurredAt >= cutoff && entry.occurredAt <= input.occurredAt,
       )
-      state.reactions.push({ senderId, occurredAt: input.occurredAt })
+      state.reactions.push({
+        senderId,
+        occurredAt: input.occurredAt,
+        ...(input.messageId === undefined ? {} : { messageId: input.messageId }),
+      })
       if (state.reactions.length > maxReactionBuffer) {
         state.reactions.splice(0, state.reactions.length - maxReactionBuffer)
       }
@@ -174,6 +179,16 @@ export function createGroupHighlightDetector(
         reactorCount: uniqueReactorIds.length,
         recentWindow: state.context.map(item => ({ ...item })),
       }
+    },
+
+    removeMessage(groupKey: string, messageId: string): void {
+      const normalizedGroupKey = String(groupKey ?? '').trim()
+      const normalizedMessageId = String(messageId ?? '').trim()
+      if (!normalizedGroupKey || !normalizedMessageId) return
+      const state = groups.get(normalizedGroupKey)
+      if (!state) return
+      state.context = state.context.filter(item => item.messageId !== normalizedMessageId)
+      state.reactions = state.reactions.filter(item => item.messageId !== normalizedMessageId)
     },
   }
 }

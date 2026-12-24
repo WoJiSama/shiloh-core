@@ -461,6 +461,17 @@ describe('Shiloh device panel', () => {
     )
     expect(online.text()).toContain('已发送测试气泡')
     await button(offline, '吊销').trigger('click')
+    await flushPromises()
+    expect(panel.emitted('revoke')).toBeUndefined()
+    expect(panel.text()).toContain('确认吊销设备')
+    await button(panel, '取消').trigger('click')
+    await flushPromises()
+    expect(panel.emitted('revoke')).toBeUndefined()
+
+    await button(offline, '吊销').trigger('click')
+    await flushPromises()
+    await button(panel, '确认吊销').trigger('click')
+    await flushPromises()
     expect(panel.emitted('revoke')).toEqual([[offlineDevice]])
   })
 

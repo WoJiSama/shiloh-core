@@ -335,3 +335,141 @@ test('butlerMemoryConsolidator stays backwards compatible when model omits openL
   assert.equal(result.summaryUpdated, true)
   assert.deepEqual(await storage.living!.listOpenLoops({ agentId }), [])
 })
+
+test('jarvis_memory_forget redacts plaintext directly and atomically scrubs subject open loops', async t => {
+  const storage = openStorage(t)
+  const single = await storage.longTerm.upsertEntry({
+    id: 'secret-single',
+    scope: ownerScope,
+    kind: 'self_note',
+    subjectId: 'other-subject',
+    content: 'Sensitive plaintext to erase',
+    epistemic: 'confirmed',
+    embedding: [0.2, 0.8],
+    embeddingModel: 'embed-model-1',
+    provenance: { sourceScopeKey: serializeUnifiedScopeKey(ownerScope), authorId: ownerUserId, occurredAt: baseAt },
+    now: baseAt,
+  })
+  const subjectMem = await storage.longTerm.upsertEntry({
+    id: 'subject-mem-1',
+    scope: ownerScope,
+    kind: 'person_fact',
+    subjectId: 'guest-42',
+    content: 'Guest 42 secret fact',
+    epistemic: 'confirmed',
+    embedding: [0.4, 0.6],
+    embeddingModel: 'embed-model-1',
+    provenance: { sourceScopeKey: serializeUnifiedScopeKey(ownerScope), authorId: 'guest-42', occurredAt: baseAt },
+    now: baseAt,
+  })
+  await storage.living!.createOpenLoop({
+    id: 'guest-loop-1',
+    agentId,
+    scope: ownerScope,
+    subjectId: 'guest-42',
+    topic: 'Guest follow up',
+    followUpAfter: baseAt + hour,
+    expiresAt: baseAt + day,
+    now: baseAt,
+  })
+
+  const tools = createJarvisBuiltinTools({ storage, agentId, ownerUserId, now: () => baseAt + 1000 })
+  const forget = tools.find(tool => tool.name === 'jarvis_memory_forget')!
+
+  const singleRes = await forget.execute({ memoryId: single.id }, toolContext(ownerScope))
+  assert.equal(singleRes.status, 'succeeded', singleRes.content)
+  const redactedSingle = await storage.longTerm.getEntry(single.id)
+  assert.equal(redactedSingle?.status, 'redacted')
+  assert.equal(redactedSingle?.content, '')
+  assert.equal(redactedSingle?.embedding, null)
+  assert.equal(redactedSingle?.embeddingModel, null)
+
+  const subjectRes = await forget.execute({ memoryId: subjectMem.id, subjectId: 'guest-42' }, toolContext(ownerScope))
+  assert.equal(subjectRes.status, 'succeeded', subjectRes.content)
+  const redactedSubject = await storage.longTerm.getEntry(subjectMem.id)
+  assert.equal(redactedSubject?.status, 'redacted')
+  assert.equal(redactedSubject?.content, '[REDACTED]')
+  assert.equal(redactedSubject?.embeddingModel, null)
+  assert.deepEqual(await storage.living!.listOpenLoops({ agentId, subjectId: 'guest-42' }), [])
+  const rules = await storage.longTerm.getRedactions(agentId, 'guest-42')
+  assert.equal(rules[0]?.disabled, true)
+})
+
+test('butlerMemoryConsolidator uses json_object with 2000 maxTokens, preserves owner open loops with display name, and checks factProgress on active scans', async t => {
+  const storage = openStorage(t)
+  const msg = (await storage.working.appendMessage({
+    scope: ownerScope, senderId: ownerUserId, senderName: 'Owner', role: 'user',
+    text: 'I have an eye exam tomorrow morning', createdAt: baseAt,
+  })).record
+
+  let capturedMaxTokens: number | undefined
+  let capturedResponseFormat: string | undefined
+  const consolidator = createButlerMemoryConsolidator({
+    storage,
+    agentId,
+    getSettings: () => memorySettings,
+    modelProvider: {
+      async *streamCompletion(request) {
+        capturedMaxTokens = request.maxTokens
+        capturedResponseFormat = request.responseFormat
+        yield {
+          type: 'text_delta',
+          delta: JSON.stringify({
+            summary: 'Owner has an eye exam tomorrow.',
+            memories: [],
+            openLoops: [
+              // Model outputs display name "Owner" instead of ownerUserId -> must still bind to source.senderId
+              { topic: 'Eye exam tomorrow', contextExcerpt: 'eye exam tomorrow morning', sourceMessageId: msg.id, subjectId: 'Owner' },
+            ],
+          }),
+        }
+      },
+    },
+    now: () => baseAt + 2 * hour,
+  })
+
+  await consolidator.consolidateScope(ownerScope, { force: true })
+  assert.equal(capturedMaxTokens, 2000)
+  assert.equal(capturedResponseFormat, 'json_object')
+  const ownerLoops = await storage.living!.listOpenLoops({ agentId, subjectId: ownerUserId })
+  assert.equal(ownerLoops.length, 1)
+  assert.equal(ownerLoops[0]?.topic, 'Eye exam tomorrow')
+
+  // Fact-only active session caught up on factsProgress must not re-enter model on consolidateIdleSessions
+  const activeFactScope: UnifiedScopeKey = { agentId, trustDomain: 'owner', scopeKind: 'owner', scopeId: 'web:facts-only' }
+  const factOnlySettings: ButlerMemoryConsolidationSettings = {
+    ...memorySettings,
+    maxMessagesPerPass: 20,
+    updateRollingSummary: false,
+    extractFacts: true,
+  }
+  const activeAt = baseAt + 2 * hour
+  for (let i = 0; i < 42; i++) {
+    await storage.working.appendMessage({
+      scope: activeFactScope, senderId: ownerUserId, senderName: 'Owner', role: 'user',
+      text: `Message ${i}`, createdAt: activeAt,
+    })
+  }
+  let idleModelCalls = 0
+  const factConsolidator = createButlerMemoryConsolidator({
+    storage,
+    agentId,
+    getSettings: () => factOnlySettings,
+    modelProvider: {
+      async *streamCompletion() {
+        idleModelCalls++
+        yield { type: 'text_delta', delta: JSON.stringify({ memories: [] }) }
+      },
+    },
+    now: () => activeAt,
+  })
+  // First 3 passes drain 20 + 20 + 2 messages while summaryThroughSeq stays 0
+  await factConsolidator.consolidateScope(activeFactScope, { force: true, now: activeAt })
+  await factConsolidator.consolidateScope(activeFactScope, { force: true, now: activeAt })
+  await factConsolidator.consolidateScope(activeFactScope, { force: true, now: activeAt })
+  assert.equal(idleModelCalls, 3)
+  assert.equal((await storage.working.getSession(activeFactScope))?.summaryThroughSeq, 0)
+  // Active idle scan must skip it because factsThroughSeq === lastSeq
+  assert.deepEqual(await factConsolidator.consolidateIdleSessions({ now: activeAt }), [])
+  assert.equal(idleModelCalls, 3)
+})

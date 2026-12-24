@@ -3,7 +3,7 @@ import type { AgentTool, AgentToolContext } from '../../../contracts/agentTool.j
 import type { CapabilityExtensionRegistry, CapabilityScopePolicy } from '../../../contracts/capabilityExtension.js'
 import type { QqKernelSettings } from '../../../contracts/qqKernelChannel.js'
 import type { UnifiedScopeKey } from '../../../contracts/unifiedStorage.js'
-import { adaptLegacyAgentToolsToExtension, createCapabilityExtensionRegistry } from './capabilityExtensionRegistry.js'
+import { adaptLegacyAgentToolsToExtension, createCapabilityExtensionRegistry, normalizeLegacyToolName } from './capabilityExtensionRegistry.js'
 import { QQ_VERTICAL_MANIFESTS, type QqVerticalId } from './qqVerticalCatalog.js'
 
 // Prefer moderation and social matches when a name also contains a broader media or game term.
@@ -13,19 +13,18 @@ const verticalToolPatterns: readonly [QqVerticalId, RegExp][] = [
   ['qq-torrent-magnet', /\b(?:torrent|magnet)\b/u],
   ['qq-dice', /\b(?:dice|roll|tarot|deck)\b/u],
   ['qq-games', /\b(?:turtle ?soup|games?|uma|delta ?force)\b/u],
-  ['qq-media-relay', /\b(?:bili ?bili|dou ?yin|xiao ?hong ?shu|you ?tube|pixiv|video|music|image ?search|local ?emoji|emoji|media ?relay)\b/u],
+  ['qq-media-relay', /\b(?:bili ?bili|dou ?yin|xiao ?hong ?shu|you ?tube|pixiv|video|music|voice|image ?search|local ?emoji|emoji|(?:image|photo|audio|media) ?relay|send ?(?:image|photo|audio|media))\b/u],
 ]
 
 const publicOnlyExtensionIds = new Set<string>(QQ_VERTICAL_MANIFESTS
   .filter(manifest => !manifest.allowedTrustDomains.some(domain => domain === 'owner'))
   .map(manifest => manifest.id))
+const groupOnlyExtensionIds = Object.freeze(QQ_VERTICAL_MANIFESTS
+  .filter(manifest => 'allowedScopeKinds' in manifest)
+  .map(manifest => manifest.id))
 
 export function categorizeLegacyQqTool(toolName: string): QqVerticalId | null {
-  const name = toolName
-    .replace(/([a-z0-9])([A-Z])/gu, '$1 $2')
-    .replace(/([A-Z])([A-Z][a-z])/gu, '$1 $2')
-    .replace(/[_-]+/gu, ' ')
-    .toLowerCase()
+  const name = normalizeLegacyToolName(toolName)
   return verticalToolPatterns.find(([, pattern]) => pattern.test(name))?.[0] ?? null
 }
 
@@ -54,10 +53,10 @@ export function resolveQqExtensionScopePolicy(settings: QqKernelSettings, scope:
   if (scope.trustDomain === 'owner') {
     return {
       enabledExtensions: settings.defaultGroupExtensions.filter(id => !publicOnlyExtensionIds.has(id)),
-      disabledExtensions: [],
+      disabledExtensions: scope.scopeKind === 'group' ? [] : groupOnlyExtensionIds,
     }
   }
-  if (scope.scopeKind !== 'group') return {}
+  if (scope.scopeKind !== 'group') return { disabledExtensions: groupOnlyExtensionIds }
 
   const groupId = /^qq:(?:shared|account:[^:]+):(.+)$/u.exec(scope.scopeId)?.[1] ?? scope.scopeId
   const group = settings.groupPolicies.find(policy => policy.groupId === groupId)

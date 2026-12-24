@@ -193,10 +193,11 @@ export function createSqliteDeviceStores(db: DatabaseSync): {
   return { registry: createRegistry(db), updates: createUpdates(db), tasks: createTasks(db) }
 }
 
-export function openSqliteDeviceStores({ filename = ':memory:', now }: { filename?: string; now?: number } = {}) {
-  const db = openUnifiedSqliteDatabase({ filename })
+export function openSqliteDeviceStores({ filename = ':memory:', database, now }: { filename?: string; database?: DatabaseSync; now?: number } = {}) {
+  const ownsDatabase = database === undefined
+  const db = database ?? openUnifiedSqliteDatabase({ filename })
   try {
-    applyUnifiedSqliteMigrations(db, now)
+    if (ownsDatabase) applyUnifiedSqliteMigrations(db, now)
     const stores = createSqliteDeviceStores(db)
     let closed = false
     return {
@@ -213,12 +214,12 @@ export function openSqliteDeviceStores({ filename = ':memory:', now }: { filenam
       },
       close() {
         if (closed) return
-        db.close()
+        if (ownsDatabase) db.close()
         closed = true
       },
     }
   } catch (error) {
-    db.close()
+    if (ownsDatabase) db.close()
     throw error
   }
 }

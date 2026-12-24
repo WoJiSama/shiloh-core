@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { resolve, sep } from 'node:path'
 import type { KernelTurnFailure, StreamingModelProvider } from '../../../contracts/agentKernel.js'
 import type {
   ButlerReflectionReport, ButlerReflectionServicePort, ExecutionHealthMetrics, MemoryHealthMetrics,
@@ -198,14 +199,38 @@ function summarize(memory: MemoryHealthMetrics, execution: ExecutionHealthMetric
   ].join('\n')
 }
 
+const activeWeeklyRunsByFile = new Map<string, Set<number>>()
+const activeSuggestionResolutions = new Map<string, Promise<unknown>>()
+
+function normalizeFileKey(filePath: string): string {
+  const resolved = resolve(filePath)
+  return sep === '\\' ? resolved.toLowerCase() : resolved
+}
+
 export function createButlerReflectionService(options: ButlerReflectionServiceOptions): ButlerReflectionService {
   const { storage: { longTerm, commitments }, agentId, ownerUserId, getSettings, getQuietHours, getCrossDeviceOrchestrator,
     listRecentTurnFailures, embeddingPort, modelProvider, resolveModel, deliverReflection, allowsText, pollIntervalMs = 60_000, now = Date.now } = options
   const file = createAtomicJsonFile<ReflectionState>(options.filePath, decodeState, () => ({ schema: 1, reports: [], lastWeeklyRunAt: null }))
+  const fileKey = normalizeFileKey(options.filePath)
   const viewerScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: 'web:default' }
   let lifecycle = new AbortController()
   let timer: ReturnType<typeof setInterval> | undefined
   let scheduledRun: Promise<ButlerReflectionReport | null> | undefined
+  const activeRuns = new Set<Promise<unknown>>()
+
+  function trackRun<T>(promise: Promise<T>): Promise<T> {
+    activeRuns.add(promise)
+    const cleanup = () => { activeRuns.delete(promise) }
+    promise.then(cleanup, cleanup)
+    return promise
+  }
+
+  function releaseWeeklySlot(weekStart: number): void {
+    const weeks = activeWeeklyRunsByFile.get(fileKey)
+    if (!weeks) return
+    weeks.delete(weekStart)
+    if (weeks.size === 0) activeWeeklyRunsByFile.delete(fileKey)
+  }
 
   function runSignal(signal?: AbortSignal): AbortSignal {
     return signal ? AbortSignal.any([lifecycle.signal, signal]) : lifecycle.signal
@@ -225,50 +250,90 @@ export function createButlerReflectionService(options: ButlerReflectionServiceOp
     const date = localDate(at, hours)
     if (scheduled && (date.getUTCDay() !== settings.dayOfWeek || date.getUTCHours() !== settings.hour)) return null
 
-    const state = await file.load()
-    if (scheduled && state.lastWeeklyRunAt !== null && isoWeekStart(localDate(state.lastWeeklyRunAt, hours)) >= isoWeekStart(date)) return null
-    ensureCurrent()
-    // The Owner viewer includes both trust domains for this agent.
-    const since = at - windowDays * DAY_MS
-    const [entries, records, turnFailures] = await Promise.all([
-      longTerm.listEntries({ viewerScope, statuses: ['active'], limit: memorySampleLimit, now: at }),
-      commitmentSummary(commitments, agentId, since, at),
-      Promise.resolve().then(() => listRecentTurnFailures?.(since) ?? []).catch(() => []),
-    ])
-    const tasks = taskSummary(getCrossDeviceOrchestrator?.(), ownerUserId, since, at)
-    const { metrics: memory, suggestions: memorySuggestions } = analyzeMemoryHealth(entries.slice(0, memorySampleLimit)
-      .filter(entry => entry.scope.agentId === agentId), at)
-    const { execution, failureSamples } = executionEvidence(at, records, tasks, turnFailures, allowsText)
-    const suggestions = [...memorySuggestions, ...workflowTips(execution, failureSamples)]
-    let summary = summarize(memory, execution, suggestions.length)
-    ensureCurrent()
-    try {
-      const output = await generateButlerText({ provider: modelProvider, resolveModel, prompt: reflectionPrompt, signal, ensureCurrent,
-        disableThinking: true, data: { memory, execution, pendingSuggestions: suggestions.length, failureSamples } })
-      const cleaned = output && cleanButlerText(output, 1100, allowsText)
-      const bullets = cleaned ? cleaned.split('\n').map(line => line.trim()).filter(Boolean) : []
-      if (bullets.length >= 3 && bullets.length <= 5 && bullets.every(line => line.startsWith('- '))) summary = bullets.join('\n')
-    } catch {
-      ensureCurrent()
+    let claimedWeekStart: number | undefined
+    const releaseClaim = () => {
+      if (claimedWeekStart === undefined) return
+      const week = claimedWeekStart
+      claimedWeekStart = undefined
+      releaseWeeklySlot(week)
     }
 
-    const deliverySettings = getSettings()
-    const deliver = input.deliver ?? (kind === 'weekly' && deliverySettings.deliverReport)
-    const report: ButlerReflectionReport = { id: `reflection-${randomUUID()}`, generatedAt: at, kind, summary, delivered: false,
-      suppressedByQuietHours: deliver && !input.force && deliverySettings.respectQuietHours &&
-        isWithinOwnerQuietHours(input.now ?? now(), getQuietHours()),
-      memoryHealth: memory, executionHealth: execution, suggestions }
-    const next: ReflectionState = { ...state, reports: [report, ...state.reports].slice(0, REFLECTION_REPORT_LIMIT),
-      lastWeeklyRunAt: kind === 'weekly' ? Math.max(at, state.lastWeeklyRunAt ?? 0) : state.lastWeeklyRunAt }
-    await file.replace(next, ensureCurrent)
-    if (!deliver || report.suppressedByQuietHours || signal.aborted || !deliverReflection ||
-        (scheduled && !getSettings().enabled)) return report
-    ensureCurrent()
-    const delivered = await deliverReflection(report, signal).catch(() => false)
-    if (!delivered) return report
-    const deliveredReport = { ...report, delivered: true }
-    await file.replace({ ...next, reports: [deliveredReport, ...next.reports.slice(1)] })
-    return deliveredReport
+    try {
+      if (scheduled) {
+        const weekStart = isoWeekStart(date)
+        const eligible = await file.serialize(async () => {
+          const state = await file.load()
+          if (state.lastWeeklyRunAt !== null && isoWeekStart(localDate(state.lastWeeklyRunAt, hours)) >= weekStart) return false
+          let weeks = activeWeeklyRunsByFile.get(fileKey)
+          if (weeks?.has(weekStart)) return false
+          if (!weeks) {
+            weeks = new Set()
+            activeWeeklyRunsByFile.set(fileKey, weeks)
+          }
+          weeks.add(weekStart)
+          claimedWeekStart = weekStart
+          return true
+        })
+        if (!eligible) return null
+      }
+      ensureCurrent()
+      // The Owner viewer includes both trust domains for this agent.
+      const since = at - windowDays * DAY_MS
+      const [entries, records, turnFailures] = await Promise.all([
+        longTerm.listEntries({ viewerScope, statuses: ['active'], limit: memorySampleLimit, now: at }),
+        commitmentSummary(commitments, agentId, since, at),
+        Promise.resolve().then(() => listRecentTurnFailures?.(since) ?? []).catch(() => []),
+      ])
+      const tasks = taskSummary(getCrossDeviceOrchestrator?.(), ownerUserId, since, at)
+      const { metrics: memory, suggestions: memorySuggestions } = analyzeMemoryHealth(entries.slice(0, memorySampleLimit)
+        .filter(entry => entry.scope.agentId === agentId), at)
+      const { execution, failureSamples } = executionEvidence(at, records, tasks, turnFailures, allowsText)
+      const suggestions = [...memorySuggestions, ...workflowTips(execution, failureSamples)]
+      let summary = summarize(memory, execution, suggestions.length)
+      ensureCurrent()
+      try {
+        const output = await generateButlerText({ provider: modelProvider, resolveModel, prompt: reflectionPrompt, signal, ensureCurrent,
+          disableThinking: true, data: { memory, execution, pendingSuggestions: suggestions.length, failureSamples } })
+        const cleaned = output && cleanButlerText(output, 1100, allowsText)
+        const bullets = cleaned ? cleaned.split('\n').map(line => line.trim()).filter(Boolean) : []
+        if (bullets.length >= 3 && bullets.length <= 5 && bullets.every(line => line.startsWith('- '))) summary = bullets.join('\n')
+      } catch {
+        ensureCurrent()
+      }
+
+      const deliverySettings = getSettings()
+      const deliver = input.deliver ?? (kind === 'weekly' && deliverySettings.deliverReport)
+      const report: ButlerReflectionReport = { id: `reflection-${randomUUID()}`, generatedAt: at, kind, summary, delivered: false,
+        suppressedByQuietHours: deliver && !input.force && deliverySettings.respectQuietHours &&
+          isWithinOwnerQuietHours(input.now ?? now(), getQuietHours()),
+        memoryHealth: memory, executionHealth: execution, suggestions }
+      await file.serialize(async () => {
+        const latest = await file.load()
+        ensureCurrent()
+        const next: ReflectionState = { ...latest, reports: [report, ...latest.reports].slice(0, REFLECTION_REPORT_LIMIT),
+          lastWeeklyRunAt: kind === 'weekly' ? Math.max(at, latest.lastWeeklyRunAt ?? 0) : latest.lastWeeklyRunAt }
+        await file.replace(next, ensureCurrent)
+        releaseClaim()
+      })
+      if (!deliver || report.suppressedByQuietHours || signal.aborted || !deliverReflection ||
+          (scheduled && !getSettings().enabled)) return report
+      ensureCurrent()
+      const delivered = await deliverReflection(report, signal).catch(() => false)
+      if (!delivered) return report
+      let deliveredReport: ButlerReflectionReport = { ...report, delivered: true }
+      await file.serialize(async () => {
+        const latest = await file.load()
+        const reports = latest.reports.map(item => {
+          if (item.id !== report.id) return item
+          deliveredReport = { ...item, delivered: true }
+          return deliveredReport
+        })
+        await file.replace({ ...latest, reports })
+      })
+      return deliveredReport
+    } finally {
+      releaseClaim()
+    }
   }
 
   async function redactSuggestion(suggestion: ReflectionSuggestion, at: number, ensureCurrent: () => void): Promise<string | undefined> {
@@ -335,7 +400,7 @@ export function createButlerReflectionService(options: ButlerReflectionServiceOp
   function tick(input: Parameters<ButlerReflectionServicePort['tick']>[0] = {}): Promise<ButlerReflectionReport | null> {
     if (!getSettings().enabled || input.signal?.aborted || lifecycle.signal.aborted) return Promise.resolve(null)
     const signal = runSignal(input.signal)
-    return file.serialize(() => generate('weekly', input, true, signal))
+    return trackRun(generate('weekly', input, true, signal))
   }
 
   return {
@@ -346,7 +411,7 @@ export function createButlerReflectionService(options: ButlerReflectionServiceOp
     async runReflection(kind, input = {}) {
       if (kind !== 'weekly' && kind !== 'manual') throw new TypeError('Invalid reflection kind')
       const signal = runSignal(input.signal)
-      const report = await file.serialize(() => generate(kind, input, false, signal))
+      const report = await trackRun(generate(kind, input, false, signal))
       if (!report) throw new Error('Reflection generation failed')
       return report
     },
@@ -356,32 +421,65 @@ export function createButlerReflectionService(options: ButlerReflectionServiceOp
         signal.throwIfAborted()
         input?.ensureCurrent?.()
       }
-      return file.serialize(async (): Promise<Resolution> => {
+      const suggestionKey = `${fileKey}\0${reportId}\0${suggestionId}`
+      const work = async (): Promise<Resolution> => {
         const at = input?.now ?? now()
         if (!isTimestamp(at) || (action !== 'apply' && action !== 'dismiss')) throw new TypeError('Invalid reflection resolution')
-        const state = await file.load()
-        ensureCurrent()
-        const report = state.reports.find(item => item.id === reportId)
-        const suggestion = report?.suggestions.find(item => item.id === suggestionId)
-        if (!report || !suggestion) return { ok: false, detail: 'not_found' }
         const status = action === 'apply' ? 'applied' : 'dismissed'
-        if (suggestion.status === status) return { ok: true, report }
-        if (suggestion.status !== 'pending') return { ok: false, report, detail: 'already_resolved' }
-        if (action === 'apply') {
-          let detail: string | undefined
-          if (suggestion.kind === 'merge_duplicate' || suggestion.kind === 'archive_stale') {
-            detail = await redactSuggestion(suggestion, at, ensureCurrent)
-          } else if (suggestion.kind === 'embed_missing') {
-            detail = await embedSuggestion(suggestion, at, signal, ensureCurrent)
+        const precheck = await file.serialize(async (): Promise<
+          | { readonly done: true; readonly result: Resolution }
+          | { readonly done: false; readonly report: ButlerReflectionReport; readonly suggestion: ReflectionSuggestion }
+        > => {
+          const state = await file.load()
+          ensureCurrent()
+          const report = state.reports.find(item => item.id === reportId)
+          const suggestion = report?.suggestions.find(item => item.id === suggestionId)
+          if (!report || !suggestion) return { done: true, result: { ok: false, detail: 'not_found' } }
+          if (suggestion.status === status) return { done: true, result: { ok: true, report } }
+          if (suggestion.status !== 'pending') return { done: true, result: { ok: false, report, detail: 'already_resolved' } }
+          if (action === 'dismiss') {
+            const updated: ButlerReflectionReport = {
+              ...report,
+              suggestions: report.suggestions.map(item => item.id === suggestionId ? { ...item, status, resolvedAt: at } : item),
+            }
+            await file.replace({ ...state, reports: state.reports.map(item => item.id === reportId ? updated : item) }, ensureCurrent)
+            return { done: true, result: { ok: true, report: updated } }
           }
-          if (detail) return { ok: false, report, detail }
+          return { done: false, report, suggestion }
+        })
+        if (precheck.done) return precheck.result
+
+        let detail: string | undefined
+        if (precheck.suggestion.kind === 'merge_duplicate' || precheck.suggestion.kind === 'archive_stale') {
+          detail = await redactSuggestion(precheck.suggestion, at, ensureCurrent)
+        } else if (precheck.suggestion.kind === 'embed_missing') {
+          detail = await embedSuggestion(precheck.suggestion, at, signal, ensureCurrent)
         }
-        const updated: ButlerReflectionReport = { ...report, suggestions: report.suggestions.map(item => item.id === suggestionId
-          ? { ...item, status, resolvedAt: at } : item) }
-        await file.replace({ ...state, reports: state.reports.map(item => item.id === reportId ? updated : item) },
-          action === 'dismiss' ? ensureCurrent : undefined)
-        return { ok: true, report: updated }
+        if (detail) return { ok: false, report: precheck.report, detail }
+
+        return file.serialize(async (): Promise<Resolution> => {
+          const latest = await file.load()
+          const latestReport = latest.reports.find(item => item.id === reportId)
+          const latestSuggestion = latestReport?.suggestions.find(item => item.id === suggestionId)
+          if (!latestReport || !latestSuggestion) return { ok: false, detail: 'not_found' }
+          if (latestSuggestion.status === status) return { ok: true, report: latestReport }
+          const updated: ButlerReflectionReport = {
+            ...latestReport,
+            suggestions: latestReport.suggestions.map(item => item.id === suggestionId ? { ...item, status, resolvedAt: at } : item),
+          }
+          await file.replace({ ...latest, reports: latest.reports.map(item => item.id === reportId ? updated : item) })
+          return { ok: true, report: updated }
+        })
+      }
+
+      const previous = activeSuggestionResolutions.get(suggestionKey) ?? Promise.resolve()
+      const current = previous.then(work, work)
+      const tail = current.then(() => undefined, () => undefined)
+      activeSuggestionResolutions.set(suggestionKey, tail)
+      void tail.then(() => {
+        if (activeSuggestionResolutions.get(suggestionKey) === tail) activeSuggestionResolutions.delete(suggestionKey)
       })
+      return trackRun(current)
     },
     tick,
     start() {
@@ -399,7 +497,11 @@ export function createButlerReflectionService(options: ButlerReflectionServiceOp
       lifecycle.abort()
     },
     async waitForIdle() {
-      await scheduledRun
+      while (activeRuns.size > 0 || scheduledRun) {
+        const pending: Promise<unknown>[] = [...activeRuns]
+        if (scheduledRun) pending.push(scheduledRun)
+        await Promise.allSettled(pending)
+      }
       await file.serialize(async () => {})
     },
   }

@@ -50,6 +50,8 @@ function createFixture(t: TestContext, options: {
   sleep?: QqAgentKernelRouterOptions['sleep']
   microInteractionPolicy?: QqAgentKernelRouterOptions['microInteractionPolicy']
   onGroupHighlight?: QqAgentKernelRouterOptions['onGroupHighlight']
+  maxAmbientRepliesPerHour?: QqAgentKernelRouterOptions['maxAmbientRepliesPerHour']
+  maxConsecutiveUnansweredAmbient?: QqAgentKernelRouterOptions['maxConsecutiveUnansweredAmbient']
 } = {}) {
   let clock = baseTime
   const now = () => clock
@@ -96,6 +98,8 @@ function createFixture(t: TestContext, options: {
     ...(options.sleep ? { sleep: options.sleep } : {}),
     ...(options.microInteractionPolicy ? { microInteractionPolicy: options.microInteractionPolicy } : {}),
     ...(options.onGroupHighlight ? { onGroupHighlight: options.onGroupHighlight } : {}),
+    ...(options.maxAmbientRepliesPerHour !== undefined ? { maxAmbientRepliesPerHour: options.maxAmbientRepliesPerHour } : {}),
+    ...(options.maxConsecutiveUnansweredAmbient !== undefined ? { maxConsecutiveUnansweredAmbient: options.maxConsecutiveUnansweredAmbient } : {}),
   })
   t.after(() => router.close?.())
 
@@ -484,13 +488,23 @@ test('incoming nudge replies via casual_chat, optionally pokes back, and obeys c
   assert.deepEqual(pokes, ['alice'])
 })
 
-test('natural-language L2 approval handles single pending items and refuses ambiguous multi-pending replies', async t => {
+test('natural-language L2 approval requires explicit wording or quoted reply, enforces scope/recency/0-intervening turns', async t => {
   assert.equal(parseNaturalQqApproval('行', { pendingIds: [] }), null)
-  assert.deepEqual(parseNaturalQqApproval('行', { pendingIds: ['id-1'] }), { kind: 'approve', commitmentId: 'id-1' })
-  assert.deepEqual(parseNaturalQqApproval('算了', { pendingIds: ['id-1'] }), {
+  // Ambiguous short words MUST NOT approve/reject without quoting the approval prompt
+  assert.equal(parseNaturalQqApproval('行', { pendingIds: ['id-1'] }), null)
+  assert.equal(parseNaturalQqApproval('好的', { pendingIds: ['id-1'] }), null)
+  assert.equal(parseNaturalQqApproval('算了', { pendingIds: ['id-1'] }), null)
+  // Explicit natural phrases work for a single pending item
+  assert.deepEqual(parseNaturalQqApproval('同意吧', { pendingIds: ['id-1'] }), { kind: 'approve', commitmentId: 'id-1' })
+  assert.deepEqual(parseNaturalQqApproval('别做了', { pendingIds: ['id-1'] }), {
     kind: 'reject', commitmentId: 'id-1', reason: 'rejected_by_owner_in_qq',
   })
-  assert.equal(parseNaturalQqApproval('行', { pendingIds: ['id-1', 'id-2'] }), null)
+  // Quoted short replies approve/reject the quoted commitment even with multiple pending items
+  assert.deepEqual(parseNaturalQqApproval('行', { pendingIds: ['id-1'], repliedToApprovalId: 'id-1' }), { kind: 'approve', commitmentId: 'id-1' })
+  assert.deepEqual(parseNaturalQqApproval('算了', { pendingIds: ['id-1'], repliedToApprovalId: 'id-1' }), {
+    kind: 'reject', commitmentId: 'id-1', reason: 'rejected_by_owner_in_qq',
+  })
+  assert.equal(parseNaturalQqApproval('同意吧', { pendingIds: ['id-1', 'id-2'] }), null)
   assert.deepEqual(parseNaturalQqApproval('批准 2', { pendingIds: ['id-1', 'id-2'] }), { kind: 'approve', commitmentId: 'id-2' })
   assert.deepEqual(parseNaturalQqApproval('拒绝 1 太危险', { pendingIds: ['id-1', 'id-2'] }), {
     kind: 'reject', commitmentId: 'id-1', reason: '太危险',
@@ -516,25 +530,43 @@ test('natural-language L2 approval handles single pending items and refuses ambi
     streamReply: () => '等待你确认操作',
   })
 
-  // Single pending approval -> natural "行" approves and executes
-  await f.sendOwner('帮我执行测试动作')
+  // Single pending approval -> unquoted "好的" does NOT execute; explicit "同意吧" executes
+  const prompt1 = await f.sendOwner('帮我执行测试动作')
   const [firstPending] = await f.storage.commitments.list({ agentId, statuses: ['awaiting_approval'] })
   assert.ok(firstPending)
-  const approved = await f.sendOwner('行')
-  assert.equal(approved.outcome.approvalAction, 'approve')
-  assert.equal(executions, 1)
-  assert.ok(approved.sent[0]?.text.includes(firstPending.id))
+  const prompt1ReplyId = prompt1.outcome.delivery?.state === 'sent' ? prompt1.outcome.delivery.messageId : undefined
+  assert.ok(prompt1ReplyId)
 
-  // Single pending approval -> natural "算了" rejects
+  // Quoted "好的" approves the quoted approval prompt
+  const quotedApproved = await f.sendOwner('好的', { replyToMessageId: prompt1ReplyId })
+  assert.equal(quotedApproved.outcome.approvalAction, 'approve')
+  assert.equal(executions, 1)
+  assert.ok(quotedApproved.sent[0]?.text.includes(firstPending.id))
+
+  // Single pending approval -> explicit natural "别做了" rejects
   await f.sendOwner('再执行一次测试动作')
   const [secondPending] = await f.storage.commitments.list({ agentId, statuses: ['awaiting_approval'] })
   assert.ok(secondPending)
-  const rejected = await f.sendOwner('算了')
+  const rejected = await f.sendOwner('别做了')
   assert.equal(rejected.outcome.approvalAction, 'reject')
   assert.equal(executions, 1)
   assert.equal((await f.storage.commitments.get(secondPending.id))?.status, 'cancelled')
 
-  // Multiple pending approvals -> "行" MUST NOT approve either
+  // Cross-scope pending approval (created in another Web session) MUST NOT be approved by unquoted natural phrase
+  const otherWebScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: 'web:other-session' }
+  await f.storage.commitments.create({
+    id: 'other-scope-1', agentId, trustDomain: 'owner', target: otherWebScope, createdBy: ownerUserId,
+    kind: 'deferred_action', riskTier: 'L2_CONFIRM_REQUIRED', title: '跨会话操作', payloadJson: '{}',
+    scheduleAt: f.now(), now: f.now(),
+  })
+  const crossScopeAttempt = await f.sendOwner('同意吧')
+  assert.equal(crossScopeAttempt.outcome.approvalAction, undefined)
+  assert.equal((await f.storage.commitments.get('other-scope-1'))?.status, 'awaiting_approval')
+  for (const lingering of await f.storage.commitments.list({ agentId, statuses: ['awaiting_approval'] })) {
+    await f.storage.commitments.reject(lingering.id, 'cleanup', f.now())
+  }
+
+  // Multiple pending approvals -> "同意吧" MUST NOT approve either
   const ownerScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: 'web:default' }
   await f.storage.commitments.create({
     id: 'multi-1', agentId, trustDomain: 'owner', target: ownerScope, createdBy: ownerUserId,
@@ -546,7 +578,7 @@ test('natural-language L2 approval handles single pending items and refuses ambi
     kind: 'deferred_action', riskTier: 'L2_CONFIRM_REQUIRED', title: '操作二', payloadJson: '{}',
     scheduleAt: f.now(), now: f.now(),
   })
-  const ambiguous = await f.sendOwner('行')
+  const ambiguous = await f.sendOwner('同意吧')
   assert.equal(ambiguous.outcome.approvalAction, undefined)
   assert.equal((await f.storage.commitments.get('multi-1'))?.status, 'awaiting_approval')
   assert.equal((await f.storage.commitments.get('multi-2'))?.status, 'awaiting_approval')
@@ -593,4 +625,322 @@ test('evaluateQqParticipation stays backwards-compatible and detects social mome
   assert.equal(categorizeLegacyQqTool('sendReactionTool'), 'qq-social-qzone')
   assert.equal(categorizeLegacyQqTool('emojiLikeTool'), 'qq-social-qzone')
   assert.equal(categorizeLegacyQqTool('emojiSearchTool'), 'qq-media-relay')
+})
+
+test('ambient self-pacing forwards ambientRhythm, caps unanswered text replies, keeps reactions alive, and resets on direct @', async t => {
+  const preCheckCalls: ParticipationPreCheckInput[] = []
+  let nextAction: 'reply' | 'react' = 'reply'
+  const f = createFixture(t, {
+    settings: naturalSettings,
+    maxAmbientRepliesPerHour: 10,
+    maxConsecutiveUnansweredAmbient: 2,
+    microInteractionPolicy: createQqMicroInteractionPolicy({ reactionGroupCooldownMs: 0 }),
+    async addressPreCheck(input): Promise<ParticipationPreCheckResult> {
+      preCheckCalls.push(input)
+      if (nextAction === 'react') {
+        return { shouldRespond: true, action: 'react', addressee: 'group_open', confidence: 0.9, emojiCue: 'thumbsup', reason: 'react only' }
+      }
+      return { shouldRespond: true, action: 'reply', addressee: 'group_open', confidence: 0.9, reason: 'helpful' }
+    },
+  })
+
+  // Ambient #1: unanswered=0, inLastHour=0 -> replies
+  const a1 = await f.sendGroup('alice', 'Alice', '这个脚本报错了怎么办', { platformMessageId: 'amb-1' })
+  assert.equal(a1.outcome.replied, true)
+  assert.equal(f.modelRequests.length, 1)
+  assert.deepEqual(preCheckCalls[0]?.ambientRhythm, {
+    consecutiveUnansweredAmbient: 0,
+    ambientRepliesInLastHour: 0,
+    hourlyAmbientLimit: 10,
+  })
+
+  // Ambient #2: unanswered=1, inLastHour=1, 30s elapsed -> replies
+  f.advance(30_000)
+  const a2 = await f.sendGroup('bob', 'Bob', '谁知道怎么配置这个插件', { platformMessageId: 'amb-2' })
+  assert.equal(a2.outcome.replied, true)
+  assert.equal(f.modelRequests.length, 2)
+  assert.deepEqual(preCheckCalls[1]?.ambientRhythm, {
+    secondsSinceLastAmbientReply: 30,
+    consecutiveUnansweredAmbient: 1,
+    ambientRepliesInLastHour: 1,
+    hourlyAmbientLimit: 10,
+  })
+
+  // Ambient #3: unanswered=2 -> even if preCheck says reply, router deterministically self-paces (0 main LLM call)
+  f.advance(30_000)
+  const a3 = await f.sendGroup('carol', 'Carol', '有人知道怎么排查报错吗', { platformMessageId: 'amb-3' })
+  assert.equal(a3.outcome.replied, false)
+  assert.equal(a3.outcome.reason, 'group_ambient_self_paced')
+  assert.equal(f.modelRequests.length, 2)
+  assert.deepEqual(preCheckCalls[2]?.ambientRhythm, {
+    secondsSinceLastAmbientReply: 30,
+    consecutiveUnansweredAmbient: 2,
+    ambientRepliesInLastHour: 2,
+    hourlyAmbientLimit: 10,
+  })
+
+  // Quiet reaction still works while text reply is self-paced
+  nextAction = 'react'
+  f.advance(5_000)
+  const reacted = await f.sendGroup('dave', 'Dave', '哈哈哈哈笑死我了', { platformMessageId: 'amb-react' })
+  assert.equal(reacted.outcome.replied, false)
+  assert.equal(reacted.outcome.reactionSent, true)
+  assert.equal(reacted.outcome.reason, 'group_ambient_reacted')
+  assert.equal(f.modelRequests.length, 2)
+
+  // Direct @ resets consecutiveUnansweredAmbient and is never throttled
+  nextAction = 'reply'
+  f.advance(5_000)
+  const direct = await f.sendGroup('alice', 'Alice', '帮我看下', { platformMessageId: 'dir-1', mentionedBot: true })
+  assert.equal(direct.outcome.replied, true)
+  assert.equal(f.modelRequests.length, 3)
+
+  // Ambient #4 after direct @: unanswered reset to 0 -> text reply resumes
+  f.advance(5_000)
+  const a4 = await f.sendGroup('alice', 'Alice', '另外这个报错怎么解决', { platformMessageId: 'amb-4' })
+  assert.equal(a4.outcome.replied, true)
+  assert.equal(f.modelRequests.length, 4)
+  assert.equal(preCheckCalls.at(-1)?.ambientRhythm?.consecutiveUnansweredAmbient, 0)
+  assert.equal(preCheckCalls.at(-1)?.ambientRhythm?.ambientRepliesInLastHour, 2)
+})
+
+test('hourly ambient cap blocks extra ambient text replies without blocking direct @ turns', async t => {
+  const f = createFixture(t, {
+    settings: naturalSettings,
+    maxAmbientRepliesPerHour: 2,
+    maxConsecutiveUnansweredAmbient: 10,
+  })
+
+  const a1 = await f.sendGroup('alice', 'Alice', '这个配置报错了怎么弄', { platformMessageId: 'cap-1' })
+  assert.equal(a1.outcome.replied, true)
+  assert.equal(f.modelRequests.length, 1)
+
+  f.advance(10_000)
+  const a2 = await f.sendGroup('bob', 'Bob', '谁知道怎么安装依赖', { platformMessageId: 'cap-2' })
+  assert.equal(a2.outcome.replied, true)
+  assert.equal(f.modelRequests.length, 2)
+
+  // 3rd ambient reply within the hour hits hourly cap deterministically (no addressPreCheck configured either)
+  f.advance(10_000)
+  const a3 = await f.sendGroup('carol', 'Carol', '请问这个报错怎么解决', { platformMessageId: 'cap-3' })
+  assert.equal(a3.outcome.replied, false)
+  assert.equal(a3.outcome.reason, 'group_ambient_hourly_cap')
+  assert.equal(f.modelRequests.length, 2)
+
+  // Direct @ message is NEVER blocked by ambient hourly cap
+  f.advance(5_000)
+  const direct = await f.sendGroup('carol', 'Carol', '帮我看看这个', { platformMessageId: 'cap-direct', mentionedBot: true })
+  assert.equal(direct.outcome.replied, true)
+  assert.equal(direct.outcome.reason, 'group_addressed')
+  assert.equal(f.modelRequests.length, 3)
+
+  // Once the 60-minute sliding window expires, ambient replies resume
+  f.advance(60 * 60_000)
+  const a4 = await f.sendGroup('alice', 'Alice', '现在报错怎么解决', { platformMessageId: 'cap-4' })
+  assert.equal(a4.outcome.replied, true)
+  assert.equal(f.modelRequests.length, 4)
+})
+
+test('qqParticipationPreCheck preserves legacy payload without structured fields and sanitizes ambientRhythm in structured mode', async () => {
+  const scope: UnifiedScopeKey = { trustDomain: 'public', agentId, scopeKind: 'group', scopeId: groupId }
+  const requests: KernelModelRequest[] = []
+  const check = createLightweightParticipationPreCheck({
+    resolveModel: () => 'precheck-model',
+    modelProvider: {
+      async *streamCompletion(request) {
+        requests.push(request)
+        if (requests.length === 1) {
+          yield { type: 'text_delta', delta: JSON.stringify({ shouldRespond: false, reason: 'legacy quiet' }) }
+        } else {
+          yield { type: 'text_delta', delta: JSON.stringify({ shouldRespond: false, action: 'silent', addressee: 'group_open', confidence: 0.9, reason: 'paced' }) }
+        }
+      },
+    },
+  })
+
+  // Legacy non-structured call: exact shape & maxTokens: 120
+  const legacyRes = await check({
+    scope,
+    senderId: 'alice',
+    senderName: 'Alice',
+    text: '报错了',
+    recentMessages: [{ senderName: 'Bob', role: 'user', text: ' hi ' }],
+  })
+  assert.deepEqual(legacyRes, { shouldRespond: false, reason: 'legacy quiet' })
+  assert.equal(requests[0]?.maxTokens, 120)
+  assert.deepEqual(JSON.parse(requests[0]?.messages[1]?.content ?? '{}'), {
+    senderName: 'Alice',
+    text: '报错了',
+    recentMessages: [{ senderName: 'Bob', role: 'user', text: ' hi ' }],
+  })
+
+  // Structured ambient call with ambientRhythm: maxTokens: 160, sanitized numbers, pacing instructions in system prompt
+  const pacedRes = await check({
+    scope,
+    mode: 'ambient',
+    senderId: 'alice',
+    senderName: 'Alice',
+    text: '谁知道报错咋办',
+    ambientRhythm: {
+      secondsSinceLastAmbientReply: 42.9,
+      consecutiveUnansweredAmbient: 2.7,
+      ambientRepliesInLastHour: -1,
+      hourlyAmbientLimit: 8.2,
+    },
+    recentMessages: [],
+  })
+  assert.equal(pacedRes.shouldRespond, false)
+  assert.equal(pacedRes.action, 'silent')
+  assert.equal(requests[1]?.maxTokens, 160)
+  assert.match(requests[1]?.messages[0]?.content ?? '', /ambientRhythm/)
+  assert.deepEqual(JSON.parse(requests[1]?.messages[1]?.content ?? '{}').ambientRhythm, {
+    secondsSinceLastAmbientReply: 42,
+    consecutiveUnansweredAmbient: 2,
+    ambientRepliesInLastHour: 0,
+    hourlyAmbientLimit: 8,
+  })
+})
+
+test('Wave R1-A: replyToBot hydration, explicit empty quote options, intervening ingress quote, single ambient precheck, cooldown floor followup, @other alias downgrade, and recall cleanup', async t => {
+  let kernelPreChecks = 0
+  let routerPreChecks = 0
+  const replyOptionPresence: Array<{ defined: boolean; replyToMessageId: string | undefined }> = []
+  let releaseFirstTurn!: () => void
+  const firstTurnGate = new Promise<void>(resolve => { releaseFirstTurn = resolve })
+  let turnNumber = 0
+  let clock = baseTime
+  const now = () => clock
+  const storage = createSqliteUnifiedStorage({ now: clock })
+  t.after(() => storage.close())
+
+  const kernel = createAgentKernel({
+    storage,
+    defaultModel: 'test-model',
+    baseSystemPrompt: 'You are Shiloh.',
+    now,
+    async participationPreCheck() {
+      kernelPreChecks++
+      return { shouldRespond: true, reason: 'kernel_precheck' }
+    },
+    modelProvider: {
+      async *streamCompletion() {
+        turnNumber++
+        if (turnNumber === 3) {
+          await firstTurnGate
+        }
+        yield { type: 'text_delta', delta: '收到啦。' }
+      },
+    },
+  })
+
+  const settings: QqKernelSettings = {
+    ...DEFAULT_QQ_KERNEL_SETTINGS,
+    defaultGroupParticipation: 'lightweight_natural',
+    groupCooldownMs: 45_000,
+  }
+  const router = createQqAgentKernelRouter({
+    agentId,
+    ownerUserId,
+    kernel,
+    storage,
+    now,
+    getSettings: () => settings,
+    async addressPreCheck(input) {
+      routerPreChecks++
+      if (input.mode === 'floor_followup') {
+        return { shouldRespond: true, action: 'reply', addressee: 'bot', confidence: 0.9, reason: 'followup' }
+      }
+      if (input.mode === 'ambient') {
+        return { shouldRespond: true, action: 'reply', addressee: 'group_open', confidence: 0.9, reason: 'help' }
+      }
+      return { shouldRespond: false, action: 'silent', addressee: 'other_human', confidence: 0.9, reason: 'other' }
+    },
+  })
+  t.after(() => router.close?.())
+
+  let seq = 0
+  const sendGroup = (senderId: string, senderName: string, text: string, overrides: Partial<QqIncomingTurnInput> = {}) =>
+    router.handleIncomingMessage({
+      conversationKind: 'group',
+      conversationId: groupId,
+      accountId: botAccountId,
+      senderId,
+      senderName,
+      text,
+      occurredAt: now(),
+      async sendReply(_reply, replyOptions): Promise<QqReplyDeliveryReceipt> {
+        replyOptionPresence.push({
+          defined: replyOptions !== undefined,
+          replyToMessageId: replyOptions?.replyToMessageId,
+        })
+        return { state: 'sent', messageId: `bot-r1-${++seq}` }
+      },
+      async sendReaction() { return true },
+      ...overrides,
+    })
+
+  // 1. P1-QQ1: ambient help turn runs structured pre-check once and skips kernel's duplicate pre-check
+  const amb = await sendGroup('alice', 'Alice', '请问这个报错怎么解决？', { platformMessageId: 'r1-amb-1' })
+  assert.equal(amb.replied, true)
+  assert.equal(routerPreChecks, 1)
+  assert.equal(kernelPreChecks, 0)
+  // P0-QQ4: explicit empty options object passed when unquoted
+  assert.deepEqual(replyOptionPresence[0], { defined: true, replyToMessageId: undefined })
+
+  // 2. P1-QQ2: within 45s cooldown, active interlocutor follow-up STILL gets promoted via active floor
+  clock += 5_000
+  const followup = await sendGroup('alice', 'Alice', '那具体要改哪一行', { platformMessageId: 'r1-f1' })
+  assert.equal(followup.replied, true)
+  assert.equal(followup.reason, 'group_floor_followup')
+
+  // 3. P0-QQ2: reply to bot's recent message with repliedToBot=false (as OneBot sends) is hydrated & addressed,
+  //    and P0-QQ4: an intervening message arriving mid-turn triggers quoting on the reply!
+  clock += 2_000
+  const pSlowReply = sendGroup('bob', 'Bob', '这里再确认下', {
+    platformMessageId: 'r1-qbot',
+    replyToMessageId: 'bot-r1-2',
+    repliedToBot: false,
+  })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  const pIntervening = sendGroup('charlie', 'Charlie', '路过插一句', { platformMessageId: 'r1-intervene' })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  releaseFirstTurn()
+  const [slowReply] = await Promise.all([pSlowReply, pIntervening])
+  assert.equal(slowReply.replied, true)
+  assert.equal(slowReply.reason, 'group_addressed')
+  assert.deepEqual(replyOptionPresence[2], { defined: true, replyToMessageId: 'r1-qbot' })
+
+  // 4. P1-QQ3: @other + leading alias is downgraded to candidateAlias instead of immediate group_addressed
+  const aliasWithOtherAt = evaluateQqParticipation({
+    conversationKind: 'group',
+    conversationId: groupId,
+    senderId: 'bob',
+    ownerUserId,
+    botAccountId,
+    mentionedBot: false,
+    mentionedUserIds: ['charlie'],
+    text: '希洛昨天发的链接呢',
+    settings,
+    now: clock,
+  })
+  assert.equal(aliasWithOtherAt.participate, false)
+  assert.equal(aliasWithOtherAt.reason, 'group_alias_pending')
+  assert.equal(aliasWithOtherAt.candidateAlias, '希洛')
+
+  // 5. P0-CORE2: handleRecall marks the working message recalled
+  await router.handleRecall!({
+    conversationKind: 'group',
+    conversationId: groupId,
+    accountId: botAccountId,
+    messageId: 'r1-intervene',
+    recalledAt: clock + 1000,
+  })
+  const groupScope: UnifiedScopeKey = {
+    trustDomain: 'public',
+    agentId,
+    scopeKind: 'group',
+    scopeId: `qq:account:${botAccountId}:${groupId}`,
+  }
+  const visibleMessages = await storage.working.listRecentMessages(groupScope, { now: clock + 1000 })
+  assert.equal(visibleMessages.some(m => m.platformMessageId === 'r1-intervene'), false)
 })

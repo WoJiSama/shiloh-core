@@ -33,6 +33,8 @@ internal sealed class CompanionChatForm : Form
         Dock = DockStyle.Fill, DefaultBackgroundColor = Color.Transparent, Visible = false,
     };
     private readonly Timer hideTimer = new() { Interval = 120 };
+    private readonly Timer dropRetryTimer = new() { Interval = 750 };
+    private readonly Queue<DroppedPayload> pendingDrops = new();
     private Size logicalSize;
     private bool nativeGlass;
     private bool initialized;
@@ -43,7 +45,9 @@ internal sealed class CompanionChatForm : Form
     private bool closing;
     private ulong navigationId;
     private BubbleContext? pendingContext;
-    private DroppedPayload? pendingDrop;
+    private CompanionSession? dropSession;
+    private long nextDropAttempt;
+    private long? activeDropAttempt;
     private CancellationTokenSource? captureCancellation;
     private ScreenSnipForm? activeSnip;
 
@@ -80,6 +84,12 @@ internal sealed class CompanionChatForm : Form
                 !NativeMethods.IsChild(Handle, foreground) && NativeMethods.GetAncestor(foreground, NativeMethods.GA_ROOTOWNER) != Handle)
                 HideDrawer();
         };
+        dropRetryTimer.Tick += (_, _) =>
+        {
+            dropRetryTimer.Stop();
+            _ = FlushPendingDropAsync();
+        };
+        dropSession = bridge.Session;
         bridge.SessionChanged += OnSessionChanged;
         bridge.StateReceived += OnStateReceived;
     }
@@ -235,15 +245,17 @@ internal sealed class CompanionChatForm : Form
         catch (Exception error) when (error is WebView2RuntimeNotFoundException or COMException or IOException or
                                             InvalidOperationException or UnauthorizedAccessException)
         {
+            CompanionLogger.Write("WebView2 initialization failed.", error);
             initialized = false;
             if (!closing) status.Text = "无法启动 WebView2，请检查 Windows 上的 WebView2 运行时。";
         }
     }
 
-    private void OnSessionChanged(CompanionSession? _)
+    private void OnSessionChanged(CompanionSession? session)
     {
         pendingContext = null;
-        pendingDrop = null;
+        if (dropSession is not null) pendingDrops.Clear();
+        dropSession = session;
         CancelCapture();
         NavigateToSession();
     }
@@ -269,6 +281,7 @@ internal sealed class CompanionChatForm : Form
 
     private void SetLoading()
     {
+        ResetDropDelivery();
         navigationId = 0;
         navigating = pageReady = pinned = false;
         status.Text = LoadingText;
@@ -279,6 +292,7 @@ internal sealed class CompanionChatForm : Form
     {
         if (IsCompanionUrl(e.Uri))
         {
+            ResetDropDelivery();
             navigating = true;
             pageReady = false;
             navigationId = e.NavigationId;
@@ -307,7 +321,7 @@ internal sealed class CompanionChatForm : Form
         pageReady = true;
         webView.Visible = true;
         webView.BringToFront();
-        if (Visible && (ContainsFocus || NativeMethods.GetForegroundWindow() == Handle)) FocusPage();
+        if (Visible) FocusPage(focusInput: ContainsFocus || NativeMethods.GetForegroundWindow() == Handle);
     }
 
     private void ReceiveWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -341,6 +355,10 @@ internal sealed class CompanionChatForm : Form
                     var mode = CompanionBridgeClient.ReadString(root, "mode");
                     if (mode is "full" or "region")
                         _ = CaptureScreenAsync(mode);
+                    break;
+                case "native_drop_result" when root.TryGetProperty("attempt", out var attempt) &&
+                                               attempt.ValueKind == JsonValueKind.Number && attempt.TryGetInt64(out var id):
+                    CompleteDropAttempt(id, CompanionBridgeClient.ReadString(root, "status"));
                     break;
             }
         }
@@ -402,7 +420,7 @@ internal sealed class CompanionChatForm : Form
     public void OpenWithDroppedPayload(DroppedPayload payload)
     {
         if (closing || IsCapturing || payload.Items.Count == 0) return;
-        pendingDrop = payload;
+        pendingDrops.Enqueue(payload);
         if (payload.SourceWindow is { } window)
             _ = bridge.PostExternalWindowAsync(window);
         ShowDrawer();
@@ -413,7 +431,7 @@ internal sealed class CompanionChatForm : Form
         if (closing || IsCapturing) return;
         if (!Visible)
         {
-            if (pendingDrop?.SourceWindow is null &&
+            if ((!pendingDrops.TryPeek(out var drop) || drop.SourceWindow is null) &&
                 NativeMethods.CaptureExternalForegroundWindow(Environment.ProcessId) is { } window)
                 _ = bridge.PostExternalWindowAsync(new ExternalWindowSnapshot(window.AppName, window.Title, window.Pid, window.CapturedAt));
             PlaceDrawer();
@@ -451,38 +469,22 @@ internal sealed class CompanionChatForm : Form
     private void HideDrawer()
     {
         hideTimer.Stop();
+        dropRetryTimer.Stop();
         Hide();
     }
 
-    private void FocusPage()
+    private void FocusPage(bool focusInput = true)
     {
         if (!Visible || !pageReady) return;
-        webView.Focus();
-        if (pendingDrop is { } drop)
+        if (focusInput) webView.Focus();
+        if (pendingDrops.Count > 0)
         {
-            pendingDrop = null;
-            var dropJson = JsonSerializer.Serialize(new
-            {
-                items = drop.Items.Select(item => new
-                {
-                    kind = item.Kind,
-                    name = item.Name,
-                    path = item.Path,
-                    mime = item.Mime,
-                    base64 = item.Base64,
-                    text = item.Text,
-                    sizeBytes = item.SizeBytes,
-                }),
-                sourceWindow = drop.SourceWindow is { } w
-                    ? new { appName = w.AppName, title = w.Title, pid = w.Pid, capturedAt = w.CapturedAt }
-                    : null,
-            }, JsonOptions);
-            _ = ExecuteHookAsync(BuildDropInjectionScript(dropJson));
+            _ = FlushPendingDropAsync();
             return;
         }
         if (pendingContext is not { } context)
         {
-            _ = ExecuteHookAsync(FocusScript);
+            if (focusInput) _ = ExecuteHookAsync(FocusScript);
             return;
         }
         pendingContext = null;
@@ -490,12 +492,50 @@ internal sealed class CompanionChatForm : Form
         _ = ExecuteHookAsync($"window.__shilohOpenBubbleContext && window.__shilohOpenBubbleContext({json})");
     }
 
-    private static string BuildDropInjectionScript(string payloadJson) =>
+    private async Task FlushPendingDropAsync()
+    {
+        if (closing || !Visible || !pageReady || activeDropAttempt is not null || dropRetryTimer.Enabled ||
+            !pendingDrops.TryPeek(out var drop)) return;
+
+        var attempt = ++nextDropAttempt;
+        activeDropAttempt = attempt;
+        var dropJson = JsonSerializer.Serialize(drop, JsonOptions);
+        if (!await ExecuteHookAsync(BuildDropInjectionScript(dropJson, attempt)))
+            CompleteDropAttempt(attempt, "retry");
+    }
+
+    private void CompleteDropAttempt(long attempt, string? status)
+    {
+        if (activeDropAttempt != attempt) return;
+        activeDropAttempt = null;
+        if (status is "accepted" or "failed")
+        {
+            if (status == "failed") CompanionLogger.Write("The WebView2 drop hook failed.");
+            pendingDrops.Dequeue();
+            FocusPage(focusInput: false);
+        }
+        else if (Visible && pageReady)
+        {
+            dropRetryTimer.Start();
+        }
+    }
+
+    private void ResetDropDelivery()
+    {
+        activeDropAttempt = null;
+        dropRetryTimer.Stop();
+    }
+
+    private static string BuildDropInjectionScript(string payloadJson, long attempt) =>
         $$"""
-        (payload => {
+        (async (payload, attempt) => {
+          let status = 'retry';
           try {
-            if (typeof window.__shilohHandleDrop === 'function') { window.__shilohHandleDrop(payload); return; }
-            if (typeof window.__shilohInjectDrop === 'function') { window.__shilohInjectDrop(payload); return; }
+            const hook = window.__shilohHandleDrop || window.__shilohInjectDrop;
+            if (typeof hook === 'function') {
+              status = await hook.call(window, payload) === false ? 'retry' : 'accepted';
+              return;
+            }
             const items = Array.isArray(payload?.items) ? payload.items : [];
             const files = [];
             const lines = [];
@@ -513,25 +553,28 @@ internal sealed class CompanionChatForm : Form
                 lines.push('[文件引用: ' + (item.path || item.name) + ']');
               }
             }
-            if (files.length) {
-              const panel = document.querySelector('.shell');
-              if (panel && typeof DataTransfer === 'function' && typeof DragEvent === 'function') {
-                const dt = new DataTransfer();
-                for (const f of files) dt.items.add(f);
-                panel.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
-              }
+            const panel = files.length ? document.querySelector('.shell') : null;
+            const input = lines.length ? document.querySelector('textarea') : null;
+            if ((files.length && (!panel || typeof DataTransfer !== 'function' || typeof DragEvent !== 'function')) ||
+                (lines.length && !input)) return;
+            if (panel) {
+              const dt = new DataTransfer();
+              for (const f of files) dt.items.add(f);
+              panel.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
             }
-            if (lines.length) {
-              const input = document.querySelector('textarea');
-              if (input) {
-                const added = lines.join('\n\n');
-                input.value = input.value.trim() ? input.value.trimEnd() + '\n\n' + added : added;
-                input.dispatchEvent(new Event('input', { bubbles: true }));
-              }
+            if (input) {
+              const added = lines.join('\n\n');
+              input.value = input.value.trim() ? input.value.trimEnd() + '\n\n' + added : added;
+              input.dispatchEvent(new Event('input', { bubbles: true }));
             }
             if (window.__shilohFocusInput) window.__shilohFocusInput();
-          } catch {}
-        })({{payloadJson}})
+            status = 'accepted';
+          } catch {
+            status = 'failed';
+          } finally {
+            window.chrome.webview.postMessage({ type: 'native_drop_result', attempt, status });
+          }
+        })({{payloadJson}}, {{attempt}})
         """;
 
     private async Task CaptureScreenAsync(string mode)
@@ -571,6 +614,7 @@ internal sealed class CompanionChatForm : Form
         catch (Exception error) when (error is ExternalException or ArgumentException or InvalidOperationException or
                                             OperationCanceledException or OutOfMemoryException)
         {
+            if (error is not OperationCanceledException) CompanionLogger.Write("Screen capture failed.", error);
             capture = null;
         }
         finally
@@ -596,6 +640,7 @@ internal sealed class CompanionChatForm : Form
                     }
                     else _ = ExecuteHookAsync(CancelCaptureScript);
                 }
+                _ = FlushPendingDropAsync();
                 ScreenCaptureEnded?.Invoke();
             }
         }
@@ -607,18 +652,22 @@ internal sealed class CompanionChatForm : Form
         if (activeSnip is { IsDisposed: false } snip) snip.DialogResult = DialogResult.Cancel;
     }
 
-    private async Task ExecuteHookAsync(string script)
+    private async Task<bool> ExecuteHookAsync(string script)
     {
-        if (closing || !pageReady) return;
+        if (closing || !pageReady) return false;
         try
         {
             if (webView.CoreWebView2 is { } core && IsCompanionUrl(core.Source))
+            {
                 await webView.ExecuteScriptAsync(script);
+                return true;
+            }
         }
         catch (Exception error) when (error is InvalidOperationException or COMException)
         {
-            // Navigation can replace the document while a hook is running.
+            if (!closing) CompanionLogger.Write("Executing a WebView2 hook failed.", error);
         }
+        return false;
     }
 
     internal static void OpenHttpUrl(string? url)
@@ -651,6 +700,9 @@ internal sealed class CompanionChatForm : Form
             bridge.StateReceived -= OnStateReceived;
             CancelCapture();
             hideTimer.Dispose();
+            dropRetryTimer.Dispose();
+            pendingDrops.Clear();
+            activeDropAttempt = null;
         }
         base.Dispose(disposing);
     }

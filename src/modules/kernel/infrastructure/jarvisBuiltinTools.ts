@@ -18,6 +18,7 @@ export interface JarvisBuiltinToolsOptions {
   readonly ownerUserId: string
   readonly embeddingPort?: UnifiedEmbeddingPort
   readonly timezoneOffsetHours?: () => number
+  readonly getTimezoneOffsetHours?: () => number
   readonly webSearch?: (query: string, signal: AbortSignal, context?: KernelToolContext) => Promise<string>
   readonly deviceGateway?: DeviceNodeGateway
   readonly getOtaService?: () => DeviceOtaServicePort | undefined
@@ -132,9 +133,10 @@ function reminderRequestIdentity({ platform, turnId, scope, senderId, clientTurn
 
 export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): readonly KernelToolDefinition[] {
   const {
-    storage: { working, longTerm, commitments, living }, agentId, ownerUserId, embeddingPort, timezoneOffsetHours, webSearch,
+    storage: { working, longTerm, commitments, living }, agentId, ownerUserId, embeddingPort, timezoneOffsetHours, getTimezoneOffsetHours, webSearch,
     deviceGateway, getOtaService, getCrossDeviceOrchestrator, goalTracker, allowsText, onVibeSamplesChanged, now = Date.now,
   } = options
+  const resolveTimezoneOffset = () => timezoneOffsetHours?.() ?? getTimezoneOffsetHours?.() ?? 8
   const ownerTarget: UnifiedScopeKey = { agentId, trustDomain: 'owner', scopeKind: 'owner', scopeId: ownerUserId }
   const tools: KernelToolDefinition[] = [
     {
@@ -145,7 +147,7 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
       readOnly: true,
       async execute() {
         const timestampMs = now()
-        const offset = timezoneOffsetHours?.() ?? 8
+        const offset = resolveTimezoneOffset()
         const local = new Date(timestampMs + offset * hourMs)
         return succeeded({ utcIso: new Date(timestampMs).toISOString(),
           localTime: local.toISOString().slice(0, 19).replace('T', ' '), weekday: weekdayFormatter.format(local),
@@ -223,15 +225,36 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
         const at = now()
         if (subjectId !== undefined) {
           if (entry.subjectId !== subjectId) return failed('Subject ID does not match the memory')
-          const previous = (await longTerm.getRedactions(agentId, subjectId)).find(rule => rule.scopeKey === entry.scopeKey)
           await context.ensureCurrent()
-          await longTerm.recordRedaction({ agentId, subjectId, scopeKey: entry.scopeKey, disabled: previous?.disabled ?? false,
-            erasedBeforeAt: Math.max(1, at, entry.createdAt), updatedAt: Math.max(at, previous?.updatedAt ?? at) })
+          if (options.storage.redactSubject) {
+            await options.storage.redactSubject({
+              agentId,
+              subjectId,
+              scope: entry.scope,
+              disabled: true,
+              now: at,
+            })
+          } else {
+            const previous = (await longTerm.getRedactions(agentId, subjectId)).find(rule => rule.scopeKey === entry.scopeKey)
+            await longTerm.recordRedaction({
+              agentId,
+              subjectId,
+              scopeKey: entry.scopeKey,
+              disabled: previous?.disabled ?? false,
+              erasedBeforeAt: Math.max(1, at, entry.createdAt),
+              updatedAt: Math.max(at, previous?.updatedAt ?? at),
+            })
+            await longTerm.purgeSubject(agentId, subjectId, entry.scope, at)
+            await living?.purgeOpenLoopsBySubject({ agentId, subjectId, scopeKey: entry.scopeKey })
+          }
         } else if (entry.status !== 'superseded' && entry.status !== 'redacted') {
-          // The store marks the original superseded in the same transaction that inserts the expired replacement.
           await context.ensureCurrent()
-          await longTerm.upsertEntry({ scope: entry.scope, kind: entry.kind, content: 'Forgotten memory', supersedesId: memoryId,
-            epistemic: 'confirmed', provenance: { sourceScopeKey: entry.scopeKey, occurredAt: at }, now: at, expiresAt: 0 })
+          if (longTerm.redactEntry) {
+            await longTerm.redactEntry(memoryId, { agentId, now: at })
+          } else {
+            await longTerm.upsertEntry({ scope: entry.scope, kind: entry.kind, content: 'Forgotten memory', supersedesId: memoryId,
+              epistemic: 'confirmed', provenance: { sourceScopeKey: entry.scopeKey, occurredAt: at }, now: at, expiresAt: 0 })
+          }
         }
         return succeeded({ memoryId, forgotten: true })
       },
@@ -261,7 +284,7 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
         }
         const cronExpr = input.cronExpr === undefined ? undefined : readText(input.cronExpr, 'cronExpr', maxCronLength)
         if (cronExpr !== undefined) {
-          const next = computeNextRecurringSchedule(cronExpr, at)
+          const next = computeNextRecurringSchedule(cronExpr, at, resolveTimezoneOffset())
           if (!isValidScheduleAt(next, at)) throw new ToolInputError('Invalid cronExpr')
           scheduleAt ??= next
         }

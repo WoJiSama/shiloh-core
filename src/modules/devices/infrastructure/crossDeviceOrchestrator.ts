@@ -5,7 +5,7 @@ import type {
   CrossDeviceOrchestratorPort, CrossDeviceTaskRecord, CrossDeviceTaskStatus, CrossDeviceTaskStore, CrossDeviceTaskSubmitInput,
 } from '../../../contracts/deviceOta.js'
 import type { JarvisEventBus } from '../../../contracts/eventBus.js'
-import { screenedKernelDeltas } from '../../kernel/domain/kernelOutput.js'
+import { createSlidingStreamScreener } from '../../kernel/domain/kernelOutput.js'
 import { allowsCompanionIdentifier, companionDisplayText, companionToolLabel } from '../domain/companionPresentation.js'
 import { readWebSessionId, validateDeviceId } from '../domain/deviceProtocol.js'
 import type { createShilohMoodService } from './shilohMoodService.js'
@@ -135,18 +135,17 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
     })
   }
 
-  async function sendReplyDeltas(client: ClientTurn, deltas: readonly string[], reply: string): Promise<void> {
+  async function sendStreamDelta(client: ClientTurn, delta: string): Promise<void> {
+    if (!delta) return
     const { deviceId, requestId, sessionId, personaName } = client
-    for (const { delta } of screenedKernelDeltas('text_delta', deltas, reply)) {
-      let offset = 0
-      while (offset < delta.length) {
-        let end = Math.min(offset + 8_000, delta.length)
-        if (end < delta.length && /[\uD800-\uDBFF]/u.test(delta[end - 1]!)) end--
-        await send(deviceId, {
-          type: 'client_stream_delta', requestId, sessionId, personaName, delta: delta.slice(offset, end), ts: now(),
-        })
-        offset = end
-      }
+    let offset = 0
+    while (offset < delta.length) {
+      let end = Math.min(offset + 8_000, delta.length)
+      if (end < delta.length && /[\uD800-\uDBFF]/u.test(delta[end - 1]!)) end--
+      await send(deviceId, {
+        type: 'client_stream_delta', requestId, sessionId, personaName, delta: delta.slice(offset, end), ts: now(),
+      })
+      offset = end
     }
   }
 
@@ -154,7 +153,12 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
     'turnId' | 'platform' | 'text' | 'attachments' | 'occurredAt' | 'forcedIntent' | 'platformMessageId' | 'delegationDepth' |
     'excludeToolNames' | 'isCurrent' | 'onReplay' | 'deviceRequest'
   >, client?: ClientTurn): Promise<TurnOutcome> {
-    const deltas: string[] = []
+    const screener = createSlidingStreamScreener({
+      ...(allowsText ? { allowsText } : {}),
+      sanitizeText: value => companionDisplayText(value),
+    })
+    let rawAssembled = ''
+    let streamedAny = false
     let completion: KernelTurnResult | undefined
     let failed = false
     const approvals = new Map<string, PendingApproval>()
@@ -182,7 +186,13 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
         moodTurn?.onEvent(event)
         switch (event.type) {
           case 'text_delta':
-            deltas.push(event.delta)
+            rawAssembled += event.delta
+            for (const chunk of screener.push(event.delta)) {
+              if (client && !replayed) {
+                streamedAny = true
+                await sendStreamDelta(client, chunk)
+              }
+            }
             break
           case 'approval_required':
             rememberApproval(event.commitmentId, event.toolName, event.summary)
@@ -213,15 +223,35 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
     for (const approval of completion?.pendingApprovals ?? []) {
       rememberApproval(approval.commitmentId, approval.toolName, approval.summary)
     }
-    // Screen the complete text before replaying delta boundaries. A credential can span any number of chunks.
-    const assembled = deltas.join('')
-    const finalText = completion?.replyText || assembled
     let reply = ''
     if (!failed && (completion?.status === 'completed' || completion?.status === 'awaiting_approval') &&
         completion.errorMessage === undefined) {
-      reply = allowsText?.(assembled) === false || allowsText?.(finalText) === false
-        ? displayText('[内容包含敏感凭据，已拦截]') : displayText(finalText)
-      if (client && reply && !replayed) await sendReplyDeltas(client, deltas, reply)
+      const flushed = screener.flush()
+      const completionBlocked = completion.replyText ? allowsText?.(completion.replyText) === false : false
+      if (streamedAny) {
+        if (!flushed.blocked && completionBlocked) {
+          const notice = displayText('[内容包含敏感凭据，已拦截]')
+          const suffix = notice ? `\n\n${notice}` : ''
+          if (client && suffix && !replayed) await sendStreamDelta(client, suffix)
+          reply = flushed.finalText + suffix
+        } else {
+          if (client && !replayed) {
+            for (const delta of flushed.deltas) await sendStreamDelta(client, delta)
+          }
+          reply = flushed.finalText
+        }
+      } else if (flushed.blocked || allowsText?.(rawAssembled) === false || completionBlocked) {
+        reply = displayText('[内容包含敏感凭据，已拦截]')
+        if (client && reply && !replayed) await sendStreamDelta(client, reply)
+      } else if (rawAssembled) {
+        reply = flushed.finalText
+        if (client && reply && !replayed) {
+          for (const delta of flushed.deltas) await sendStreamDelta(client, delta)
+        }
+      } else {
+        reply = displayText(completion.replyText)
+        if (client && reply && !replayed) await sendStreamDelta(client, reply)
+      }
     }
     if (approvals.size || completion?.status === 'awaiting_approval') {
       const pendingApprovals = [...approvals.values()]

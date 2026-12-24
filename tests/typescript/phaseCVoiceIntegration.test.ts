@@ -291,7 +291,7 @@ test('owner bridge voices reminders and info goal findings, keeps alerts crisp, 
   assert.deepEqual(qqTexts.slice(1), [
     '刚替你瞄了一眼目标进展，周报素材已经整理好喽。',
     '刚替你瞄了一眼目标进展，周报素材已经整理好喽。',
-    '[信息] 希洛晨报\n早安，已经排好啦。',
+    '早安，已经排好啦。',
     '[警告] 目标任务异常\n拉取接口返回 503。',
     '[紧急] 磁盘已满\n/var/log 使用率 100%。',
   ])

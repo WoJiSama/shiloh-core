@@ -79,6 +79,7 @@ import {
   type JarvisSseFrame
 } from '../lib/jarvisApi'
 import {
+  appendLiveMessages,
   defaultSession,
   jarvisChatWorkspace,
   mergeTimeline,
@@ -120,12 +121,14 @@ interface VoiceTimeline {
     user: TimelineMessage
     assistant: AssistantMessage
     applyFrame: (frame: JarvisSseFrame) => void
+    flushDeltas: () => void
   }
 }
 
 const maxMessageLength = 32000
 const historyPageSize = 100
 const syncInterval = 5000
+const reconciliationInterval = 30000
 const eventLimit = 50
 const prompts = ['检查服务器状态', '查看 NAS 磁盘', '查看待审批操作']
 const toolStatuses = {
@@ -168,6 +171,7 @@ const {
   knownSessions,
   decisions,
   streamedApprovals,
+  streamRendering,
   select
 } = jarvisChatWorkspace()
 const search = ref('')
@@ -193,8 +197,8 @@ watch(sessions.data, (page) => {
   if (page) for (const item of page.sessions) knownSessions.set(item.sessionId, item)
 })
 
-const approvals = useOpsResource((signal) => fetchJarvisApprovals(true, { signal }), 8000)
-const events = useOpsResource((signal) => fetchJarvisEvents(eventLimit, { signal }), 10000)
+const approvals = useOpsResource((signal) => fetchJarvisApprovals(true, { signal }))
+const events = useOpsResource((signal) => fetchJarvisEvents(eventLimit, { signal }))
 const settings = useOpsResource((signal) => fetchJarvisSettings({ signal }))
 const catalog = useOpsResource((signal) => fetchJarvisPersonas({ signal }))
 const personaSettings = shallowRef<JarvisSettingsSnapshot>()
@@ -274,7 +278,12 @@ const compactViewport = window.matchMedia('(max-width: 768px)')
 const sessionsExpanded = ref(!compactViewport.matches)
 const voiceOpen = ref(false)
 const historyRequests = new Map<string, { queued: boolean }>()
+let visibleRequests: AbortController | undefined
 let messageRequests: AbortController | undefined
+let messageStreamHealthy = false
+let eventStreamHealthy = false
+let lastMessageSync = 0
+let lastEventSync = 0
 let messageReconnect: ReturnType<typeof setTimeout> | undefined
 let eventsReconnect: ReturnType<typeof setTimeout> | undefined
 let syncTimer: ReturnType<typeof setInterval> | undefined
@@ -468,8 +477,8 @@ function addHistory(id: string, view: SessionView, messages: JarvisChatMessageDt
 
 async function loadHistory(id: string) {
   const view = sessionViews.get(id)
-  const { signal } = pageRequests
-  if (!view || signal.aborted) return
+  const signal = visibleRequests?.signal
+  if (!view || !signal || signal.aborted || document.hidden) return
   const pending = historyRequests.get(id)
   if (pending) {
     pending.queued = true
@@ -506,17 +515,19 @@ async function loadHistory(id: string) {
   } catch (error) {
     if (!signal.aborted && view.historyEpoch === epoch) view.error = errorText(error)
   } finally {
-    historyRequests.delete(id)
-    if (!signal.aborted) view.loading = false
-    if (request.queued && id === activeSessionId.value && !signal.aborted) void loadHistory(id)
+    if (historyRequests.get(id) === request) {
+      historyRequests.delete(id)
+      view.loading = false
+      if (request.queued && id === activeSessionId.value) void loadHistory(id)
+    }
   }
 }
 
 async function loadOlder() {
   const id = activeSessionId.value
   const view = session.value
-  if (view.beforeSeq === null || view.loadingOlder) return
-  const { signal } = pageRequests
+  const signal = visibleRequests?.signal
+  if (!signal || signal.aborted || document.hidden || view.beforeSeq === null || view.loadingOlder) return
   const epoch = view.historyEpoch
   view.loadingOlder = true
   try {
@@ -529,7 +540,7 @@ async function loadOlder() {
     view.beforeSeq = page.nextBeforeSeq ?? null
     view.error = ''
     await nextTick()
-    if (element && anchor && previousTop !== undefined && id === activeSessionId.value) {
+    if (!signal.aborted && element && anchor && previousTop !== undefined && id === activeSessionId.value) {
       element.scrollTop += anchor.getBoundingClientRect().top - previousTop
       onTimelineScroll()
     }
@@ -542,7 +553,7 @@ async function loadOlder() {
 
 async function loadMoreSessions() {
   const cursor = sessionCursor.value
-  if (!cursor || loadingSessions.value) return
+  if (document.hidden || !cursor || loadingSessions.value) return
   const controller = new AbortController()
   listRequest = controller
   loadingSessions.value = true
@@ -633,16 +644,19 @@ function openTitleEditor() {
   editingTitle.value = true
 }
 
-async function subscribeToMessages(id: string) {
+async function subscribeToMessages(id: string, reconcile = true) {
+  if (!visibleRequests || document.hidden || leaving) return
   messageRequests?.abort()
   clearTimeout(messageReconnect)
+  messageStreamHealthy = false
   const controller = new AbortController()
   messageRequests = controller
   const { signal } = controller
-  await loadHistory(id)
-  if (signal.aborted) return
+  if (reconcile) await loadHistory(id)
+  if (signal.aborted || document.hidden) return
   const view = sessionViews.get(id)!
   void streamJarvisMessages(id, ({ lastSeq, revision, changedMessages, reset }) => {
+    messageStreamHealthy = true
     if (reset) {
       view.historyEpoch += 1
       view.history = []
@@ -667,7 +681,10 @@ async function subscribeToMessages(id: string) {
     if (revision !== undefined) view.revision = Math.max(reset ? 0 : view.revision ?? 0, revision)
     if (!view.initialized || lastSeq > view.latestSeq) void loadHistory(id)
   }, { signal, afterRevision: view.revision }).catch(() => {}).finally(() => {
-    if (!signal.aborted) messageReconnect = setTimeout(() => subscribeToMessages(id), syncInterval)
+    if (signal.aborted || document.hidden) return
+    messageStreamHealthy = false
+    refreshMessageHistory()
+    messageReconnect = setTimeout(() => void subscribeToMessages(id, false), syncInterval)
   })
 }
 
@@ -718,6 +735,7 @@ watch(approvals.loading, (loading) => {
 })
 
 function applyLiveEvent(frame: JarvisLiveStreamEvent) {
+  eventStreamHealthy = true
   const reconnected = liveStreamDisconnected.value
   liveStreamDisconnected.value = false
   if (frame.type === 'snapshot' && Array.isArray(frame.data.events)) {
@@ -733,12 +751,14 @@ function applyLiveEvent(frame: JarvisLiveStreamEvent) {
 }
 
 async function connectLiveEvents() {
-  const { signal } = pageRequests
+  const signal = visibleRequests?.signal
+  if (!signal || signal.aborted || document.hidden) return
   await streamJarvisLiveEvents({ onEvent: applyLiveEvent }, { signal }).catch(() => {})
-  if (!signal.aborted) {
-    liveStreamDisconnected.value = true
-    eventsReconnect = setTimeout(connectLiveEvents, syncInterval)
-  }
+  if (signal.aborted || document.hidden) return
+  eventStreamHealthy = false
+  liveStreamDisconnected.value = true
+  refreshEventHistory()
+  eventsReconnect = setTimeout(connectLiveEvents, syncInterval)
 }
 
 function canReview(item: JarvisApprovalItem) {
@@ -1009,7 +1029,53 @@ function createAssistantMessage(createdAt: number, name: string) {
 function createFrameHandler(view: SessionView, id: string, assistant: AssistantMessage, user?: TimelineMessage) {
   const response = assistant.turn
   let reply = ''
-  return (frame: JarvisSseFrame) => {
+  let textDelta = ''
+  let reasoningDelta = ''
+  let cancelFrame: (() => void) | undefined
+
+  function flushDeltas() {
+    cancelFrame?.()
+    cancelFrame = undefined
+    streamRendering.flushes.delete(flushDeltas)
+    if (!textDelta && !reasoningDelta) return
+    if (textDelta) {
+      reply += textDelta
+      textDelta = ''
+      assistant.blocks = parseMarkdownBlocks(reply)
+    }
+    if (reasoningDelta) {
+      response.reasoning += reasoningDelta
+      reasoningDelta = ''
+    }
+    streamRendering.onFlush?.(id)
+  }
+
+  function scheduleFlush() {
+    streamRendering.flushes.add(flushDeltas)
+    if (cancelFrame || !streamRendering.onFlush || document.hidden) return
+    const flushFrame = () => {
+      cancelFrame = undefined
+      flushDeltas()
+    }
+    if (typeof requestAnimationFrame === 'function' && typeof cancelAnimationFrame === 'function') {
+      const frame = requestAnimationFrame(flushFrame)
+      cancelFrame = () => cancelAnimationFrame(frame)
+    } else {
+      const timer = setTimeout(flushFrame, 16)
+      cancelFrame = () => clearTimeout(timer)
+    }
+  }
+
+  function applyFrame(frame: JarvisSseFrame) {
+    if (frame.type === 'text_delta' || frame.type === 'reasoning_delta') {
+      if (frame.type === 'text_delta') textDelta += frame.delta
+      else reasoningDelta += frame.delta
+      scheduleFlush()
+      return
+    }
+    if (frame.type === 'turn_complete' || frame.type === 'error' || frame.type === 'approval_required') {
+      flushDeltas()
+    }
     switch (frame.type) {
       case 'attachment_access':
         if (user && Array.isArray(frame.attachments)) {
@@ -1019,13 +1085,6 @@ function createFrameHandler(view: SessionView, id: string, assistant: AssistantM
         break
       case 'turn_classified':
         view.classification = frame.classification
-        break
-      case 'reasoning_delta':
-        response.reasoning += frame.delta
-        break
-      case 'text_delta':
-        reply += frame.delta
-        assistant.blocks = parseMarkdownBlocks(reply)
         break
       case 'tool_call_start':
         response.tools.push({
@@ -1081,6 +1140,7 @@ function createFrameHandler(view: SessionView, id: string, assistant: AssistantM
     }
     if (!leaving && id === activeSessionId.value) void scrollToLatest()
   }
+  return { applyFrame, flushDeltas }
 }
 
 function finishAssistantTurn(turn: AssistantTurn, stopped: boolean, incompleteNote: string) {
@@ -1111,9 +1171,9 @@ function createVoiceMessages(
   })
   const assistant = createAssistantMessage(createdAt, personaName)
   assistant.clientTurnId = turnId
-  view.live.push(user, assistant)
+  appendLiveMessages(view, user, assistant)
   void scrollToLatest(true)
-  return { user, assistant, applyFrame: createFrameHandler(view, id, assistant) }
+  return { user, assistant, ...createFrameHandler(view, id, assistant) }
 }
 
 function applyVoiceEvent(id: string, event: VoiceSessionEvent) {
@@ -1152,6 +1212,7 @@ function finishVoiceTimeline(id: string, interrupted = false) {
   if (!current || id !== activeSessionId.value) return
   voiceTimeline = undefined
   if (current.messages) {
+    current.messages.flushDeltas()
     finishAssistantTurn(
       current.messages.assistant.turn,
       interrupted || current.interrupted,
@@ -1188,6 +1249,7 @@ async function send() {
     blocks: parseMarkdownBlocks(input.text),
     attachments: view.files.flatMap((file) => file.metadata ? [file.metadata] : [])
   })
+  const { applyFrame, flushDeltas } = createFrameHandler(view, id, assistant, user)
   try {
     await streamJarvisChat(
       input,
@@ -1195,17 +1257,18 @@ async function send() {
         onAccepted() {
           if (controller.signal.aborted) return
           accepted = true
-          view.live.push(user, assistant)
+          appendLiveMessages(view, user, assistant)
           view.title ||= input.text.replace(/\s+/gu, ' ').slice(0, WEB_CHAT_TITLE_LIMIT)
           view.draft = ''
           view.files = []
           if (!leaving && id === activeSessionId.value) void scrollToLatest(true)
         },
-        onEvent: createFrameHandler(view, id, assistant, user)
+        onEvent: applyFrame
       },
       { signal: controller.signal }
     )
   } catch (error) {
+    flushDeltas()
     if (!controller.signal.aborted) {
       if (accepted) {
         assistant.turn.status = 'failed'
@@ -1219,6 +1282,7 @@ async function send() {
       }
     }
   } finally {
+    flushDeltas()
     if (accepted) {
       finishAssistantTurn(assistant.turn, controller.signal.aborted, '对话流已断开，未收到完成回执')
     } else if (controller.signal.aborted) {
@@ -1241,10 +1305,63 @@ function handleEnter(event: KeyboardEvent) {
   void send()
 }
 
-function syncVisible() {
-  if (document.hidden || leaving) return
+function refreshMessageHistory() {
+  lastMessageSync = Date.now()
   void loadHistory(activeSessionId.value)
   if (activeSessionId.value !== defaultSession) void loadHistory(defaultSession)
+}
+
+function refreshEventHistory() {
+  lastEventSync = Date.now()
+  refreshLiveApprovals()
+  void events.refresh()
+}
+
+function syncVisible() {
+  if (document.hidden || leaving) return
+  const now = Date.now()
+  const messageInterval = messageStreamHealthy ? reconciliationInterval : syncInterval
+  const eventInterval = eventStreamHealthy ? reconciliationInterval : syncInterval
+  if (now - lastMessageSync >= messageInterval) refreshMessageHistory()
+  if (now - lastEventSync >= eventInterval) refreshEventHistory()
+}
+
+function stopVisibleSync() {
+  clearInterval(syncTimer)
+  clearTimeout(messageReconnect)
+  clearTimeout(eventsReconnect)
+  messageRequests?.abort()
+  visibleRequests?.abort()
+  visibleRequests = undefined
+  listRequest?.abort()
+  loadingSessions.value = false
+  historyRequests.clear()
+  for (const view of sessionViews.values()) {
+    view.loading = false
+    view.loadingOlder = false
+  }
+  streamRendering.onFlush = undefined
+  for (const flush of streamRendering.flushes) flush()
+}
+
+function updateVisibility() {
+  if (document.hidden) {
+    stopVisibleSync()
+    return
+  }
+  if (visibleRequests || leaving) return
+  visibleRequests = new AbortController()
+  streamRendering.onFlush = (id) => {
+    if (id === activeSessionId.value) void scrollToLatest()
+  }
+  for (const flush of streamRendering.flushes) flush()
+  lastMessageSync = lastEventSync = Date.now()
+  eventStreamHealthy = false
+  const id = activeSessionId.value
+  void subscribeToMessages(id)
+  if (id !== defaultSession) void loadHistory(defaultSession)
+  void connectLiveEvents()
+  syncTimer = setInterval(syncVisible, syncInterval)
 }
 
 onMounted(() => {
@@ -1259,28 +1376,17 @@ onMounted(() => {
     openDrawer(route.query.panel)
   }
   restoreTimeline(id)
-  void subscribeToMessages(id)
-  if (id !== defaultSession) void loadHistory(defaultSession)
-  void connectLiveEvents()
-  document.addEventListener('visibilitychange', syncVisible)
+  updateVisibility()
+  document.addEventListener('visibilitychange', updateVisibility)
   window.addEventListener('online', syncVisible)
-  syncTimer = setInterval(syncVisible, syncInterval)
 })
 onBeforeUnmount(() => {
   leaving = true
   compactViewport.removeEventListener('change', syncSessionSidebar)
-  document.removeEventListener('visibilitychange', syncVisible)
+  document.removeEventListener('visibilitychange', updateVisibility)
   window.removeEventListener('online', syncVisible)
-  clearInterval(syncTimer)
-  clearTimeout(messageReconnect)
-  clearTimeout(eventsReconnect)
-  messageRequests?.abort()
-  listRequest?.abort()
+  stopVisibleSync()
   pageRequests.abort()
-  for (const view of sessionViews.values()) {
-    view.loading = false
-    view.loadingOlder = false
-  }
 })
 </script>
 

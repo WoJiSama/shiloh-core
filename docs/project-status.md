@@ -2,19 +2,43 @@
 
 本文按批次记录实现、验证和部署证据。生产观察对应当时的发布版本和观测窗口。
 
+## 2026-12-24 · 全项目深度审计与系统加固（Wave R1–R4）
+
+在 `a5e17b1` 及本地「旁听语境自调节奏」基础上，本地工作区完成了覆盖全栈的 4 个加固波次（Wave R1–R4）：
+
+- **Wave R1（QQ 渠道、隐私原子遗忘与控制台安全）**：修复 OneBot 入站并发阻塞与合批工具来源核验、`hydrateQuotedReply` 引用反查与活跃发言池续话边界（冷却期内仅放行原对话者 `same_interlocutor_followup`，开头显式 `@别名` 引用他人图片保持直呼）、自然语言 L2 审批作用域/窗口/极短口头禅防误触、待验证成员刷屏/广告治理绕过与 v2 出站 `allowsMediaText` 统一拦截；落地单事务 `redactSubject` 原子遗忘并接通 QQ 撤回/遗忘/整理脱敏；补齐控制台 CSP/`X-Frame-Options`/`Referrer-Policy`、读写脱敏与语音回合错误收敛。
+- **Wave R2（滑动窗真流式、活记忆闭环、本地时区 Cron、SQLite 去锁与停机收口）**：`AgentKernel` / Web SSE / 跨设备推送切换至 `createSlidingStreamScreener` 滑动尾窗真流式，live recall embedding 增加 2.5s 超时保护并并行化回合前置查询；`hybridSearch` 改为无锁只读排序 + 12 词 FTS5 上限 + 共享单句柄 SQLite；新增 5 字段本地时区 Cron 调度、多会话晚间日记与可配置投递、`POST /api/jarvis/open-loops/:id/status` 与 `GET /api/jarvis/traces`；人设 `blacklist` 经 `AsyncLocalStorage` 注入出口脱敏，无控制台模式照常启动 `jarvisRuntime`，停机先排空再关库。
+- **Wave R3（Node OTA 打包、生产热备、设备网关与 Windows 伴侣）**：`pack-node.mjs` 自动追踪传递 ESM 依赖并写入 `+sha12` 版本戳，`deviceAutoUpdater` 启动前真实导入校验并经 `.pending-ota.json` 回传回执，`install-windows-pc-node.mjs` 支持中文用户名 UTF-16LE `.vbs` 与单实例锁；`deploy-production.mjs` 上线前执行 `VACUUM INTO` 在线热备（`0600` 保留 10 份）、失败回滚健康复核与旧 release 裁剪；`wsDeviceTransport`/`deviceNodeGateway` 增加未认证 10s 超时、30s 失活清理、断线双槽 5 分钟恢复宽限与客户端 pong 超时重连；Windows 伴侣 C# 接入 `SHQueryUserNotificationState` + `DWMWA_EXTENDED_FRAME_BOUNDS`、休眠暂停动画、异步拖放、8 MiB 上限与有界日志。
+- **Wave R4（控制台 Phase D 全套 UI、首屏包瘦身与旧运行时降噪）**：补齐晚间日记、轻挂念、口吻样例与回合追踪 4 套工作台面板、跨面板 `jarvisSettingsStore` 串行保存、`⌘K` 直达跳转、吊销设备二次确认与改密强制登出；移除整包 `naive-ui` 巨块与 `dateZhCN`，生产首屏 JS 由约 921 kB（gzip 275 kB）降至 **428.73 kB（gzip 135.79 kB，下降 53.5%）**；聊天流式渲染引入 rAF 节流与 `document.hidden` / `AbortController` 回收；`retireLegacyPersonaLoop: true` 关闭旧运行时每消息 5 次 Redis 记忆 tick，`qqExtensionBridge` 按会话落实 `featureSwitches.tools`、副作用工具升至 `L1_SAFE_WRITE` 并隔离群专属扩展。
+
+对应安全边界已同步写入[安全基线](SECURITY_BASELINE.md#2026-12-24-深度审计与系统加固wave-r1r4的安全边界)。
+
+| 本地验证（最终改动后执行） | 结果 |
+| --- | --- |
+| `npm run backend:typecheck`、`npm run test:boundaries`、`npm run migration:report` | 后端源码及测试 TypeScript 类型检查通过；架构边界 0 违规；`unregisteredMissingBaseline` 为空。 |
+| `npm run backend:build` | 后端构建通过，TypeScript 5.9.3 生成 3,363 个文件。 |
+| `npm run eval:v2` | 8/8 场景通过（100%，152 ms）。 |
+| 全仓库 portable TypeScript 后端测试（179 文件，含 Wave R1–R4 全部 8 套新增测试） | **1,684/1,684 通过**，失败、取消、跳过和待办均为 0（依赖本地 `redis-server` / POSIX 的集成测试未在 Windows 环境运行）。 |
+| `scripts/pack-node.mjs` 产物实测解包导入 | 生成 `0.0.1+ce657bb0d8cf`（320,478 字节），独立解包导入 `pcCompanionServer.js`、`pcDesktopNode.js`、`serverOpsNode.js` 全部通过。 |
+| `npm run console:check`、`npm run console:test`、`npm run console:build` | `vue-tsc --noEmit` 通过；Vitest **43 文件 562/562 项通过**；生产构建 8.15s 完成，首屏 JS 合计 `428.73 kB`（`index` `320.16 kB` + `vue` `108.57 kB`，gzip `135.79 kB`）。 |
+| `dotnet build tools/windows-companion/ShilohCompanion.csproj --no-restore` | Windows 桌面伴侣 C# 工程构建通过，**0 警告、0 错误**。 |
+
+以上「旁听语境自调节奏 + Wave R1–R4」全部为本地工作区已验证改动，尚未提交推送或部署至 `shiloh-prod`（生产目前仍运行 `a5e17b1`）；Linux 真实 Redis 集成测试、生产上线探针、真实 QQ 群与 Windows 桌宠端到端验收待部署后补齐。
+
 ## 2026-12-24 · 鲜活伴侣与群聊自然交互升级（Phase A–E）
 
-本地工作区交付了 Phase A–E 五阶段升级：QQ 群活跃发言池、确定性硬拒绝防火墙与结构化多方对象消歧预判、同人连发窄窗合并、Markdown 软化/多段拆发/条件引用、React-Only 表情表态与戳一戳互动、自然语言 L2 审批；内核去公文化提示词、融合闲聊/任务分类、流式隐藏 `[[mood:...]]` 情绪剥离与 4 轴情绪同步、说话人印象卡自动注入与全部 4 个人设扩展激活；全链路人设口吻统一渲染器（覆盖早晚简报、主人事件与群管理提醒，保留 `requiredTokens` 校验与确定性降级）；SQLite Schema v6 活记忆表（`open_loops`、`shiloh_journal_entries`、`vibe_feedback_samples`）、群名场面沉淀、主人单向 `shiloh_group_digest` / `shiloh_vibe_feedback` / `shiloh_journal_read` 工具、晚间日记服务及 6 条认证控制台路由；Windows 桌宠 4 种扩展情绪、文件/文字拖放（Drop-to-Shiloh）与心流守护（`companion_presence` 焦点状态暂缓与回归合并气泡）。对应安全边界已同步写入[安全基线](SECURITY_BASELINE.md#2026-12-24-鲜活伴侣与群聊自然交互phase-ae的安全边界)。
+本地工作区交付了 Phase A–E 五阶段升级（提交 `a5e17b1` 已通过 `scripts/deploy-production.mjs` 发布至 `shiloh-prod` `/opt/shiloh-agent/releases/a5e17b10a35e127159d053168341c7241933aba6`，`shiloh-agent.service` 与 Node OTA 探针验证通过），随后在本地工作区补充了「去频率分档 + 旁听语境自调节奏」收口：新增 `ambientRhythm` 追踪（默认 45 秒旁听防刷屏冷却、60 分钟 8 次主动文字插话上限、连续 2 次主动插话无人接茬自动收紧至静默/表情表态，点名/回复/续话/戳一戳零冷却并重置计数），控制台同步更新为「主动插话防刷屏冷却（秒）」及说明文案。对应安全边界已同步写入[安全基线](SECURITY_BASELINE.md#2026-12-24-鲜活伴侣与群聊自然交互phase-ae的安全边界)。
 
 | 本地验证 | 结果 |
 | --- | --- |
 | `npm run backend:typecheck`、`npm run test:boundaries` | 后端源码及测试 TypeScript 类型检查通过，架构边界检查通过（0 违规）。 |
 | `npm run backend:build` | 后端构建通过，TypeScript 5.9.3 生成 3,363 个文件。 |
-| `npm run eval:v2` | 8/8 场景通过（100%），耗时 164 ms。 |
-| 41 文件联合回归（`node scripts/backend-test.mjs`） | 覆盖全部 13 个 Phase A–E 新增测试文件及 28 个既有 v2/Phase 5/8/9/10/WP2–WP6/SQLite/设备/人设回归文件，448/448 项通过，失败、取消、跳过和待办均为 0。 |
+| `npm run eval:v2` | 8/8 场景通过（100%）。 |
+| 41 文件联合回归（Phase A–E 主批）与 10 文件自调节奏定向回归 | 主批 448/448 通过；自调节奏补充批 119/119 通过，失败、取消、跳过和待办均为 0。 |
+| `npm run console:check`、`npm run console:test` | 控制台 `vue-tsc --noEmit` 通过，前端 Vitest 43 文件 544/544 项通过。 |
 | `dotnet build tools/windows-companion/ShilohCompanion.csproj --no-restore` | Windows 桌面伴侣 C# 项目构建通过（0 错误；保留既有 WebView2/WindowsBase 依赖版本提示 1 条）。 |
 
-本批 Phase A–E 均为本地工作区实现与合成模型/适配器/桌面桥回归验证，尚未部署至生产宿主或完成真实线上 QQ 群、真实模型与 Windows 桌宠端到端体验验收。
+最新一笔「旁听语境自调节奏与控制台文案精简」为本地工作区已验证改动，尚未提交推送或再次部署至生产；真实线上 QQ 群、真实模型与 Windows 桌宠端到端体验验收仍待进行。
 
 ## 2026-12-19 · Agent 工作流与模型配置
 

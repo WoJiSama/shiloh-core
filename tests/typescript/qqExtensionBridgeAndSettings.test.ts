@@ -157,7 +157,10 @@ test('QQ scope policies select group overrides and give explicit disables priori
     assert.deepEqual(resolveQqExtensionScopePolicy(customQqKernel, { ...publicScope, scopeId }), fallback)
   }
   const owner = resolveQqExtensionScopePolicy(customQqKernel, { ...ownerScope, scopeId: publicScope.scopeId })
-  assert.deepEqual(owner, { enabledExtensions: ['qq-media-relay', 'qq-torrent-magnet'], disabledExtensions: [] })
+  assert.deepEqual(owner, {
+    enabledExtensions: ['qq-media-relay', 'qq-torrent-magnet'],
+    disabledExtensions: ['qq-games', 'qq-group-admin', 'qq-group-governance'],
+  })
 })
 
 async function settingsPath(t: TestContext): Promise<string> {
@@ -174,7 +177,7 @@ test('Phase 5 settings without qqKernel load with defaults and can still be save
 
   const qqKernel = {
     enabled: true, ownerPrivateEnabled: true, groupChatEnabled: true, retireLegacyPersonaLoop: true,
-    defaultGroupParticipation: 'addressed_only', groupCooldownMs: 15_000, wakeAliases: ['希洛', 'shiloh'],
+    defaultGroupParticipation: 'addressed_only', groupCooldownMs: 45_000, wakeAliases: ['希洛', 'shiloh'],
     defaultGroupExtensions: ['qq-media-relay', 'qq-dice'], groupPolicies: [],
   }
   const store = createFileJarvisSettingsStore({ filePath, now })

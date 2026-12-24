@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   createGroupFloorTracker,
+  DEFAULT_AMBIENT_WINDOW_MS,
+  DEFAULT_HOURLY_AMBIENT_LIMIT,
   detectAmbientGroupSignal,
   detectExplicitOtherTarget,
   evaluateActiveFloorCandidate,
@@ -432,4 +434,161 @@ test('shouldQuoteGroupReply 智能引用规则', () => {
   assert.equal(shouldQuoteGroupReply({ isGroup: true, interveningMessages: 0, elapsedSinceTriggerMs: 25_001, hasPlatformMessageId: true }), true)
   assert.equal(shouldQuoteGroupReply({ isGroup: true, interveningMessages: 0, elapsedSinceTriggerMs: 2_000, isContended: true, hasPlatformMessageId: true }), true)
   assert.equal(shouldQuoteGroupReply({ isGroup: true, interveningMessages: 0, elapsedSinceTriggerMs: 10_001, hasPlatformMessageId: true, maxUnquotedElapsedMs: 10_000 }), true)
+})
+
+test('GroupFloorTracker 追踪环境插话节奏、滑动 60 分钟窗口、直接互动重置与时钟回拨防御', () => {
+  assert.equal(DEFAULT_HOURLY_AMBIENT_LIMIT, 8)
+  assert.equal(DEFAULT_AMBIENT_WINDOW_MS, 60 * 60_000)
+
+  const tracker = createGroupFloorTracker()
+  const t0 = 10_000_000
+
+  // 初始未记录群聊
+  assert.deepEqual(tracker.getAmbientRhythm('g-rhythm', t0), {
+    consecutiveUnansweredAmbient: 0,
+    ambientRepliesInLastHour: 0,
+    hourlyAmbientLimit: 8,
+    hourlyLimitReached: false,
+  })
+  // 显式 hourlyLimit: 0 表示禁用环境文字插话（立达上限）
+  assert.deepEqual(tracker.getAmbientRhythm('g-rhythm', t0, { hourlyLimit: 0 }), {
+    consecutiveUnansweredAmbient: 0,
+    ambientRepliesInLastHour: 0,
+    hourlyAmbientLimit: 0,
+    hourlyLimitReached: true,
+  })
+
+  // 第一次环境插话
+  tracker.recordBotReply({
+    groupKey: 'g-rhythm',
+    interlocutorId: 'u1',
+    interlocutorName: 'Alice',
+    replyTextExcerpt: '试试看重启',
+    repliedAt: t0,
+    wasAmbient: true,
+  })
+  assert.deepEqual(tracker.getAmbientRhythm('g-rhythm', t0 + 12_500, { hourlyLimit: 2 }), {
+    secondsSinceLastAmbientReply: 12,
+    consecutiveUnansweredAmbient: 1,
+    ambientRepliesInLastHour: 1,
+    hourlyAmbientLimit: 2,
+    hourlyLimitReached: false,
+  })
+
+  // 未直接 @ 机器人的普通消息不会重置 consecutiveUnansweredAmbient
+  tracker.recordUserMessage({
+    groupKey: 'g-rhythm',
+    senderId: 'u2',
+    senderName: 'Bob',
+    occurredAt: t0 + 20_000,
+    addressedBot: false,
+  })
+  assert.equal(tracker.getAmbientRhythm('g-rhythm', t0 + 20_000).consecutiveUnansweredAmbient, 1)
+
+  // 第二次环境插话 -> 触发小时上限 (2/2)
+  tracker.recordBotReply({
+    groupKey: 'g-rhythm',
+    interlocutorId: 'u2',
+    interlocutorName: 'Bob',
+    replyTextExcerpt: '检查一下配置',
+    repliedAt: t0 + 30_000,
+    wasAmbient: true,
+  })
+  assert.deepEqual(tracker.getAmbientRhythm('g-rhythm', t0 + 40_000, { hourlyLimit: 2 }), {
+    secondsSinceLastAmbientReply: 10,
+    consecutiveUnansweredAmbient: 2,
+    ambientRepliesInLastHour: 2,
+    hourlyAmbientLimit: 2,
+    hourlyLimitReached: true,
+  })
+
+  // recordUserMessage({ addressedBot: true }) 重置连续未回应计数，但保留小时内发送次数
+  tracker.recordUserMessage({
+    groupKey: 'g-rhythm',
+    senderId: 'u1',
+    senderName: 'Alice',
+    occurredAt: t0 + 50_000,
+    addressedBot: true,
+  })
+  assert.deepEqual(tracker.getAmbientRhythm('g-rhythm', t0 + 50_000, { hourlyLimit: 2 }), {
+    secondsSinceLastAmbientReply: 20,
+    consecutiveUnansweredAmbient: 0,
+    ambientRepliesInLastHour: 2,
+    hourlyAmbientLimit: 2,
+    hourlyLimitReached: true,
+  })
+
+  // 再来一次环境插话后，用 recordDirectEngagement 重置
+  tracker.recordBotReply({
+    groupKey: 'g-rhythm',
+    interlocutorId: 'u1',
+    interlocutorName: 'Alice',
+    replyTextExcerpt: '好的',
+    repliedAt: t0 + 60_000,
+    wasAmbient: true,
+  })
+  assert.equal(tracker.getAmbientRhythm('g-rhythm', t0 + 65_000).consecutiveUnansweredAmbient, 1)
+  tracker.recordDirectEngagement('g-rhythm')
+  assert.equal(tracker.getAmbientRhythm('g-rhythm', t0 + 65_000).consecutiveUnansweredAmbient, 0)
+  // 空 groupKey 安全无操作
+  tracker.recordDirectEngagement('')
+
+  // 非环境回复 (wasAmbient 缺省或 false) 重置 consecutiveUnansweredAmbient，不计入小时环境次数
+  tracker.recordBotReply({
+    groupKey: 'g-rhythm',
+    interlocutorId: 'u1',
+    interlocutorName: 'Alice',
+    replyTextExcerpt: '马上帮你查',
+    repliedAt: t0 + 70_000,
+    wasAmbient: true,
+  })
+  assert.equal(tracker.getAmbientRhythm('g-rhythm', t0 + 71_000).consecutiveUnansweredAmbient, 1)
+  assert.equal(tracker.getAmbientRhythm('g-rhythm', t0 + 71_000).ambientRepliesInLastHour, 4)
+  tracker.recordBotReply({
+    groupKey: 'g-rhythm',
+    interlocutorId: 'u1',
+    interlocutorName: 'Alice',
+    replyTextExcerpt: '查到了',
+    repliedAt: t0 + 75_000,
+  })
+  assert.equal(tracker.getAmbientRhythm('g-rhythm', t0 + 76_000).consecutiveUnansweredAmbient, 0)
+  assert.equal(tracker.getAmbientRhythm('g-rhythm', t0 + 76_000).ambientRepliesInLastHour, 4)
+
+  // 滑动窗口裁剪：t0 在刚好 60 分钟后过期，仅剩 t0+30s、t0+60s、t0+70s
+  assert.equal(
+    tracker.getAmbientRhythm('g-rhythm', t0 + DEFAULT_AMBIENT_WINDOW_MS).ambientRepliesInLastHour,
+    3,
+  )
+  // 全部超过 60 分钟后归零
+  assert.equal(
+    tracker.getAmbientRhythm('g-rhythm', t0 + 70_000 + DEFAULT_AMBIENT_WINDOW_MS).ambientRepliesInLastHour,
+    0,
+  )
+
+  // 时钟回拨防御：future timestamp 被裁剪，secondsSinceLastAmbientReply 为 undefined
+  tracker.recordBotReply({
+    groupKey: 'g-clock',
+    interlocutorId: 'u1',
+    interlocutorName: 'Alice',
+    replyTextExcerpt: 'hi',
+    repliedAt: t0 + 100_000,
+    wasAmbient: true,
+  })
+  const backwards = tracker.getAmbientRhythm('g-clock', t0 + 90_000)
+  assert.equal(backwards.secondsSinceLastAmbientReply, undefined)
+  assert.equal(backwards.ambientRepliesInLastHour, 0)
+  assert.equal(backwards.consecutiveUnansweredAmbient, 1)
+
+  // 超过 64 条环境时间戳时保持有界
+  for (let i = 0; i < 80; i += 1) {
+    tracker.recordBotReply({
+      groupKey: 'g-cap',
+      interlocutorId: 'u1',
+      interlocutorName: 'Alice',
+      replyTextExcerpt: `r-${i}`,
+      repliedAt: t0 + i * 1_000,
+      wasAmbient: true,
+    })
+  }
+  assert.equal(tracker.getAmbientRhythm('g-cap', t0 + 80_000).ambientRepliesInLastHour, 64)
 })

@@ -56,7 +56,7 @@ const summary = useOpsResource(async (signal) => {
       api<{ available?: boolean; devices: JarvisDeviceSummary[] }>('/api/jarvis/devices', options)
     ),
     readSummary(() => fetchJarvisApprovals(false, options)),
-    readSummary(() => fetchJarvisMemories({ limit: 1 }, options)),
+    readSummary(() => fetchJarvisMemories({ limit: 200 }, options)),
     readSummary(() => fetchJarvisSettings(options)),
     readSummary(() => fetchJarvisPersonas(options)),
     readSummary(() => fetchJarvisGoals(options)),
@@ -151,7 +151,7 @@ const metrics = computed(() => {
       to: '/memory',
       label: '长期记忆 / 向量索引',
       icon: Database,
-      value: memory ? (memory.memories.length ? '≥1' : '0') : '—',
+      value: memory ? (memory.memories.length >= 200 ? '200+' : String(memory.memories.length)) : '—',
       detail: memory
         ? memory.embeddingConfigured
           ? '向量索引已启用'

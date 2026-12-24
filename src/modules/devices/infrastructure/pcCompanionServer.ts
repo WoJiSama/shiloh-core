@@ -90,6 +90,7 @@ const maxAvatarBodyBytes = 3 * 1024 * 1024
 const maxAvatarBytes = 2 * 1024 * 1024
 const maxPreviewBytes = 12 * 1024 * 1024
 const maxExternalWindowAgeMs = 5 * 60_000
+const externalWindowFutureSkewMs = 5_000
 const historyMatchWindowMs = 5 * 60_000
 const maxMessages = 80
 const maxTranscripts = 8
@@ -245,7 +246,7 @@ async function readAvatar(root: string, persona: string, mood: ShilohMoodKind, h
 function externalWindow(body: Record<string, unknown>, now: number): PcDesktopWindowInfo {
   const { appName, title, pid, capturedAt = now } = body
   if (typeof appName !== 'string' || appName.length > 256 || typeof title !== 'string' || title.length > 1024 ||
-      typeof capturedAt !== 'number' || !Number.isSafeInteger(capturedAt) || capturedAt < 0 || capturedAt > now ||
+      typeof capturedAt !== 'number' || !Number.isSafeInteger(capturedAt) || capturedAt < 0 || capturedAt > now + externalWindowFutureSkewMs ||
       pid !== undefined && (typeof pid !== 'number' || !Number.isInteger(pid) || pid < 1 || pid > 0xffffffff)) {
     throw new HttpError(400, 'invalid_request')
   }
@@ -659,6 +660,10 @@ export async function createPcCompanionServer(options: PcCompanionServerOptions)
       if (attachment) return sendImage(response, attachment)
     }
     if (request.method !== 'POST') throw new HttpError(404, 'not_found')
+    if (url.pathname === '/api/context/external-window' &&
+        !/^application\/json(?:\s*;\s*charset\s*=\s*[^;]+)?\s*$/iu.test(request.headers['content-type'] ?? '')) {
+      throw new HttpError(415, 'unsupported_media_type')
+    }
     const body = await readJson(request, url.pathname === '/api/prompt' ? maxPromptBytes :
       url.pathname === '/api/avatar' ? maxAvatarBodyBytes : maxJsonBytes)
     switch (url.pathname) {

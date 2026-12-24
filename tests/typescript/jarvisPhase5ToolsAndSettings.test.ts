@@ -111,7 +111,8 @@ test('Jarvis remembers, searches by trust domain and forgets an individual Owner
   assert.deepEqual(group.hits.map(hit => hit.id), [inGroup.id])
 
   assert.deepEqual(toolJson(await call('jarvis_memory_forget', { memoryId: id })), { memoryId: id, forgotten: true })
-  assert.equal((await storage.longTerm.getEntry(id))?.status, 'superseded')
+  assert.equal((await storage.longTerm.getEntry(id))?.status, 'redacted')
+  assert.equal((await storage.longTerm.getEntry(id))?.content, '')
   assert.deepEqual(toolJson(await call('jarvis_memory_search', { query: 'saffron' })), { hits: [] })
   assert.equal((await storage.longTerm.getEntry(unrelated.id))?.status, 'active')
   assert.equal((await call('jarvis_memory_remember', { content: 'x'.repeat(1001) })).status, 'failed')
@@ -196,7 +197,7 @@ test('Jarvis can record a scoped redaction for a matching memory subject', async
     memoryId: memory.id, forgotten: true,
   })
   assert.deepEqual(await storage.longTerm.getRedactions(agentId, 'subject-user'), [{ agentId, subjectId: 'subject-user',
-    scopeKey: serializeUnifiedScopeKey(ownerScope), disabled: false, erasedBeforeAt: timestamp, updatedAt: timestamp }])
+    scopeKey: serializeUnifiedScopeKey(ownerScope), disabled: true, erasedBeforeAt: timestamp, updatedAt: timestamp }])
   const { hits } = toolJson<{ hits: { id: string }[] }>(await call('jarvis_memory_search', { query: 'research' }))
   assert.deepEqual(hits.map(hit => hit.id), [otherScope.id])
 })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, ref } from 'vue'
+import { computed, h, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
   NAlert,
@@ -50,7 +50,27 @@ interface Summary {
   hours: Array<{ hour: string; turns: number; failures: number }>
   recent: RecentTurn[]
 }
-const summary = useOpsResource((signal) => api<Summary>('/api/observe/summary', { signal }), 45000)
+const summary = useOpsResource((signal) => api<Summary>('/api/observe/summary', { signal }))
+let summaryTimer: ReturnType<typeof setInterval> | undefined
+
+function updateSummaryPolling() {
+  clearInterval(summaryTimer)
+  if (!document.hidden) {
+    summaryTimer = setInterval(() => {
+      if (!document.hidden) void summary.refresh()
+    }, 45000)
+  }
+}
+
+onMounted(() => {
+  updateSummaryPolling()
+  document.addEventListener('visibilitychange', updateSummaryPolling)
+})
+onBeforeUnmount(() => {
+  clearInterval(summaryTimer)
+  document.removeEventListener('visibilitychange', updateSummaryPolling)
+})
+
 const report = computed(() => summary.data.value?.report)
 const maxTurns = computed(() =>
   Math.max(...(summary.data.value?.hours || []).map((hour) => hour.turns), 1)

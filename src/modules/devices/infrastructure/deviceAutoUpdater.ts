@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, open, readFile, readlink, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import type { DeviceGatewayFrame } from '../../../contracts/deviceGateway.js'
 
@@ -17,7 +18,7 @@ export interface DeviceAutoUpdaterOptions {
   readonly currentVersion: string
   readonly fetch?: typeof fetch
   readonly extractTarball?: (tarballPath: string, destDir: string) => Promise<void>
-  readonly verifyRelease?: (releaseDir: string) => Promise<boolean>
+  readonly verifyRelease?: (releaseDir: string, entrypoint?: string) => Promise<boolean>
   readonly onStatus?: (status: UpdateStatus) => void | Promise<void>
   readonly onRestartRequested?: (nextReleaseDir: string) => void | Promise<void>
   readonly maxTarballBytes?: number
@@ -36,7 +37,7 @@ export function deriveHubHttpBaseUrl(wsUrl: string): string {
 }
 
 async function extractTarball(tarball: string, destDir: string): Promise<void> {
-  const options = { shell: false as const, maxBuffer: 8 * 1024 * 1024 }
+  const options = { shell: false as const, maxBuffer: 8 * 1024 * 1024, timeout: 60_000, killSignal: 'SIGKILL' as const }
   const { stdout: entries, stderr } = await execFileAsync('tar', ['-tzf', tarball], options)
   if (/removing leading/iu.test(stderr)) throw new Error('Unsafe path in release archive')
   for (const name of entries.split(/\r?\n/u).filter(Boolean)) {
@@ -50,16 +51,29 @@ async function extractTarball(tarball: string, destDir: string): Promise<void> {
   if (details.split(/\r?\n/u).some(line => line && !/^[-d]/u.test(line))) {
     throw new Error('Unsupported entry type in release archive')
   }
-  await execFileAsync('tar', ['-xzf', tarball, '-C', destDir], { shell: false })
+  await execFileAsync('tar', ['-xzf', tarball, '-C', destDir], options)
 }
 
-async function verifyRelease(releaseDir: string): Promise<boolean> {
+async function importModuleCleanly(modulePath: string, args: readonly string[] = []): Promise<void> {
+  const moduleUrl = pathToFileURL(modulePath).href
+  await execFileAsync(process.execPath, [
+    '--input-type=module', '-e', 'await import(process.argv[1])', moduleUrl, ...args,
+  ], { shell: false, timeout: 15_000, killSignal: 'SIGKILL' })
+}
+
+export async function verifyRelease(releaseDir: string, entrypoint = path.join(releaseDir, 'scripts/run-server-ops-node.mjs')): Promise<boolean> {
   try {
     const pkg: unknown = JSON.parse(await readFile(path.join(releaseDir, 'package.json'), 'utf8'))
     if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) return false
-    await execFileAsync(process.execPath, [path.join(releaseDir, 'scripts/run-server-ops-node.mjs'), '--help'], {
-      shell: false, timeout: 10_000,
-    })
+    await execFileAsync(process.execPath, [entrypoint, '--help'], { shell: false, timeout: 15_000, killSignal: 'SIGKILL' })
+    await importModuleCleanly(entrypoint, ['--help'])
+    const companion = path.join(releaseDir, 'dist/backend/modules/devices/infrastructure/pcCompanionServer.js')
+    try {
+      await readFile(companion)
+      await importModuleCleanly(companion)
+    } catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error
+    }
     return true
   } catch {
     return false
@@ -120,6 +134,7 @@ export function createDeviceAutoUpdater(options: DeviceAutoUpdaterOptions) {
   const releasesDir = path.join(installRoot, 'releases')
   const currentPath = path.join(installRoot, 'current')
   const pointerPath = path.join(installRoot, '.current-release')
+  const pendingPath = path.join(installRoot, '.pending-ota.json')
   const hub = new URL(options.hubBaseUrl)
   if ((hub.protocol !== 'http:' && hub.protocol !== 'https:') || hub.username || hub.password || hub.search || hub.hash) {
     throw new TypeError('Invalid Hub HTTP base URL')
@@ -148,12 +163,16 @@ export function createDeviceAutoUpdater(options: DeviceAutoUpdaterOptions) {
     }
 
     const previousPointer = await readIfPresent(() => readFile(pointerPath, 'utf8'))
+    const previousLink = await readIfPresent(() => readlink(currentPath))
+    const previousReleaseDir = previousPointer === undefined
+      ? previousLink === undefined ? undefined : path.resolve(installRoot, previousLink)
+      : path.resolve(installRoot, previousPointer.trim())
     if (previousPointer === undefined) {
-      const previousLink = await readIfPresent(() => readlink(currentPath))
       try {
         await replaceLink(releaseDir, 'next-link')
         return {
           verifyPath: async () => currentPath,
+          previousReleaseDir,
           restore: () => previousLink === undefined ? unlink(currentPath) : replaceLink(previousLink, 'previous-link'),
         }
       } catch (error) {
@@ -164,7 +183,18 @@ export function createDeviceAutoUpdater(options: DeviceAutoUpdaterOptions) {
     await replacePointer(`${releaseDir}\n`, 'next-pointer')
     return {
       verifyPath: async () => path.resolve(installRoot, (await readFile(pointerPath, 'utf8')).replace(/\r?\n$/u, '')),
+      previousReleaseDir,
       restore: () => previousPointer === undefined ? unlink(pointerPath) : replacePointer(previousPointer, 'previous-pointer'),
+    }
+  }
+
+  async function writePendingReceipt(receipt: Record<string, unknown>): Promise<void> {
+    const temporary = path.join(installRoot, `.pending-ota.${process.pid}.tmp`)
+    await writeFile(temporary, JSON.stringify(receipt) + '\n', { flag: 'wx', mode: 0o600 })
+    try { await rename(temporary, pendingPath) }
+    catch (error) {
+      await rm(temporary, { force: true }).catch(() => {})
+      throw error
     }
   }
 
@@ -175,6 +205,7 @@ export function createDeviceAutoUpdater(options: DeviceAutoUpdaterOptions) {
     let newRelease: string | undefined
     let restore: (() => Promise<void>) | undefined
     let applying = false
+    let pendingWritten = false
 
     async function cleanStaging(): Promise<void> {
       if (!staging) return
@@ -204,7 +235,7 @@ export function createDeviceAutoUpdater(options: DeviceAutoUpdaterOptions) {
       staging = await mkdtemp(path.join(installRoot, '.update-'))
       const tarball = path.join(staging, 'release.tar.gz')
       const response = await fetchRelease(`${hubBaseUrl}${command.downloadPath}`, {
-        headers: { 'x-shiloh-ota-token': command.otaToken }, redirect: 'error',
+        headers: { 'x-shiloh-ota-token': command.otaToken }, redirect: 'error', signal: AbortSignal.timeout(120_000),
       })
       const { sizeBytes, sha256 } = await downloadTarball(response, tarball, maxBytes)
       await emit('verifying')
@@ -220,14 +251,28 @@ export function createDeviceAutoUpdater(options: DeviceAutoUpdaterOptions) {
       await mkdir(releaseDir)
       newRelease = releaseDir
       await extract(tarball, releaseDir)
-      if (!await verify(releaseDir)) throw new Error('Staged release verification failed')
+      if (!await verify(releaseDir, path.join(releaseDir, 'scripts/run-server-ops-node.mjs'))) {
+        throw new Error('Staged release verification failed')
+      }
 
       const activation = await activateRelease(releaseDir, staging)
       restore = activation.restore
-      if (!await verify(await activation.verifyPath())) throw new Error('Active release verification failed')
+      if (!await verify(await activation.verifyPath(), path.join(releaseDir, 'scripts/run-server-ops-node.mjs'))) {
+        throw new Error('Active release verification failed')
+      }
 
       await emit('restarting')
-      if (options.onRestartRequested) await options.onRestartRequested(releaseDir)
+      if (options.onRestartRequested) {
+        await writePendingReceipt({
+          updateId: command.updateId,
+          releaseId: command.releaseId,
+          targetVersion: command.targetVersion,
+          previousReleaseDir: activation.previousReleaseDir ?? null,
+          activatedAt: now(),
+        })
+        pendingWritten = true
+        await options.onRestartRequested(releaseDir)
+      }
       else await emit('succeeded')
       currentVersion = command.targetVersion
       return { ok: true, releaseDir }
@@ -235,6 +280,7 @@ export function createDeviceAutoUpdater(options: DeviceAutoUpdaterOptions) {
       let detail = errorDetail(error)
       let phase: 'failed' | 'rolled_back' = applying ? 'rolled_back' : 'failed'
       try {
+        if (pendingWritten) await rm(pendingPath, { force: true })
         await restore?.()
         if (newRelease) await rm(newRelease, { recursive: true, force: true })
       } catch (rollbackError) {

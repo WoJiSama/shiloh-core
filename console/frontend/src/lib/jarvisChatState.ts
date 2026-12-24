@@ -14,6 +14,7 @@ import type {
 import type { MarkdownBlock } from './jarvisMarkdown'
 
 export const defaultSession = 'default'
+const liveMessageLimit = 100
 
 export type ApprovalAction = 'approve' | 'reject'
 export type ApprovalPreview = Omit<PendingApprovalSummary, 'argumentsJson'> & { argumentsJson?: string }
@@ -110,6 +111,12 @@ export function createSessionView(): SessionView {
   }
 }
 
+export function appendLiveMessages(view: SessionView, ...messages: TimelineMessage[]) {
+  view.live.push(...messages)
+  const overflow = view.live.length - liveMessageLimit
+  if (overflow > 0) view.live.splice(0, overflow)
+}
+
 function authKey() {
   const state = authState.value
   if (state?.username) return `user:${state.username}`
@@ -142,6 +149,10 @@ function createWorkspace(key: string) {
   const knownSessions = reactive(new Map<string, JarvisSessionSummary>())
   const decisions = reactive(new Map<string, ApprovalDecision>())
   const streamedApprovals = reactive(new Map<string, ApprovalPreview>())
+  const streamRendering = {
+    flushes: new Set<() => void>(),
+    onFlush: undefined as ((id: string) => void) | undefined
+  }
   function select(id: string) {
     if (!sessionViews.has(id)) sessionViews.set(id, createSessionView())
     activeSessionId.value = id
@@ -152,7 +163,7 @@ function createWorkspace(key: string) {
       /* Continue with the in-memory session and address. */
     }
   }
-  return { activeSessionId, sessionViews, knownSessions, decisions, streamedApprovals, select }
+  return { activeSessionId, sessionViews, knownSessions, decisions, streamedApprovals, streamRendering, select }
 }
 
 let retained: ReturnType<typeof createWorkspace> | undefined

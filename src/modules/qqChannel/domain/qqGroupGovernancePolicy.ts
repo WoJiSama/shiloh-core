@@ -59,9 +59,9 @@ export function evaluateGroupMessageGovernance(input: {
   if (isOwner) return allow
   if (hasPendingChallenge) {
     const code = normalizeGovernanceCode(text)
-    return code && expectedCode !== undefined && code === normalizeGovernanceCode(expectedCode)
-      ? { kind: 'verify_passed', shortCircuitLlm: true }
-      : { kind: 'verify_pending', shortCircuitLlm: !rule.dryRun }
+    if (code && expectedCode !== undefined && code === normalizeGovernanceCode(expectedCode)) {
+      return { kind: 'verify_passed', shortCircuitLlm: true }
+    }
   }
   if (rule.burstEnabled) {
     const count = pruneBurstTimestamps(recentTimestamps, rule.burstWindowSeconds * 1000, now).length
@@ -74,6 +74,9 @@ export function evaluateGroupMessageGovernance(input: {
   if (matchedKeyword !== undefined) return {
     kind: 'violation', trigger: 'ad_guard', matchedKeyword, shortCircuitLlm: !rule.dryRun,
     detail: 'Matched a configured advertising keyword',
+  }
+  if (hasPendingChallenge) {
+    return { kind: 'verify_pending', shortCircuitLlm: !rule.dryRun }
   }
   return allow
 }

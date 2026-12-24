@@ -287,7 +287,8 @@ test('kernel recalls a vector-only match and keeps attachment metadata from the 
   const requests: KernelModelRequest[] = []
   const kernel = createAgentKernel({ storage, defaultModel: 'fixture-vision', baseSystemPrompt: 'You are Shiloh.', now: () => timestamp,
     embeddingPort: { configured: true, model: embeddingModel, async embed(text, options) {
-      assert.equal(options?.signal, signal)
+      assert.ok(options?.signal instanceof AbortSignal)
+      assert.equal(options.signal.aborted, signal.aborted)
       calls.push(text)
       if (text === query) return { vector: [1, 0], model: embeddingModel }
       throw new Error('Embedding backend unavailable')

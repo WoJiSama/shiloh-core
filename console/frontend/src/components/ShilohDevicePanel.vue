@@ -1,6 +1,17 @@
 <script setup lang="ts">
-import { computed, reactive, ref, shallowRef, watch } from 'vue'
-import { NAlert, NButton, NFormItem, NInput, NModal, NSelect, NSpin, NTag } from 'naive-ui'
+import { computed, defineComponent, h, reactive, ref, shallowRef, watch, type PropType } from 'vue'
+import {
+  NAlert,
+  NButton,
+  NDialogProvider,
+  NFormItem,
+  NInput,
+  NModal,
+  NSelect,
+  NSpin,
+  NTag,
+  useDialog
+} from 'naive-ui'
 import { RouterLink } from 'vue-router'
 import {
   pairJarvisDevice,
@@ -35,6 +46,39 @@ const emit = defineEmits<{
   paired: []
   copyPairingCode: [code: string]
 }>()
+
+const RevokeButton = defineComponent({
+  props: {
+    device: { type: Object as PropType<JarvisDeviceSummary>, required: true },
+    loading: Boolean
+  },
+  emits: { revoke: (_device: JarvisDeviceSummary) => true },
+  setup(props, { emit }) {
+    const dialog = useDialog()
+    function confirm() {
+      const device = props.device
+      dialog.warning({
+        title: '确认吊销设备',
+        content: `吊销后，${device.name || device.deviceId} 将失去访问权限，重新接入时需要再次配对。`,
+        positiveText: '确认吊销',
+        negativeText: '取消',
+        onPositiveClick: () => emit('revoke', device)
+      })
+    }
+    return () =>
+      h(
+        NButton,
+        {
+          size: 'small',
+          type: 'error',
+          secondary: true,
+          loading: props.loading,
+          onClick: confirm
+        },
+        () => '吊销'
+      )
+  }
+})
 
 type StatusTag = { label: string; type: 'default' | 'info' | 'warning' | 'success' | 'error' }
 type Feedback = { text: string; type: 'success' | 'warning' | 'error' }
@@ -394,14 +438,13 @@ async function submitTask() {
               @click="sendTestBubble(device.deviceId)"
               >发送测试气泡</NButton
             >
-            <NButton
-              size="small"
-              type="error"
-              secondary
-              :loading="revokingDeviceIds?.has(device.deviceId)"
-              @click="emit('revoke', device)"
-              >吊销</NButton
-            >
+            <NDialogProvider>
+              <RevokeButton
+                :device="device"
+                :loading="revokingDeviceIds?.has(device.deviceId)"
+                @revoke="emit('revoke', $event)"
+              />
+            </NDialogProvider>
           </div>
           <div
             v-if="confirmation?.deviceId === device.deviceId"

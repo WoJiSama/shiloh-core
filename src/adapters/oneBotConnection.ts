@@ -341,7 +341,8 @@ const admissionLimit = { count: 1024, bytes: 32 * 1024 * 1024 }
 const controlAdmissionLimit = { count: 128, bytes: 2 * 1024 * 1024 }
 const concurrentMessageWork = 8
 
-type DeferOneBotMessageWork = (run: (signal: AbortSignal) => Promise<void>) => void
+type DeferOneBotMessageWorkOptions = { readonly concurrentInConversation?: boolean }
+type DeferOneBotMessageWork = (run: (signal: AbortSignal) => Promise<void>, options?: DeferOneBotMessageWorkOptions) => void
 type OneBotInboundHandler = (event: PlatformConversationEvent, deferMessageWork?: DeferOneBotMessageWork) => Promise<void>
 
 interface OneBotConnectionOptions extends OneBotEndpoint {
@@ -400,7 +401,7 @@ function createOneBotSession(options: OneBotConnectionOptions) {
   const makeLane = () => ({ tail: Promise.resolve(), count: 0, bytes: 0 })
   let messages = makeLane(), controls = makeLane()
   type MessageWork = { readonly run: () => Promise<void>; readonly done: () => void }
-  type ConversationWork = { readonly key: string; readonly pending: MessageWork[] }
+  type ConversationWork = { readonly key: string; readonly pending: MessageWork[]; readonly independent?: boolean }
   const conversationWork = new Map<string, ConversationWork>()
   const readyConversations: ConversationWork[] = []
   let runningConversations = 0
@@ -460,7 +461,7 @@ function createOneBotSession(options: OneBotConnectionOptions) {
       void Promise.resolve().then(work.run).catch(reportAdmissionFailure).finally(() => {
         work.done()
         runningConversations--
-        if (conversationWork.get(lane.key) === lane) {
+        if (!lane.independent && conversationWork.get(lane.key) === lane) {
           if (lane.pending.length) readyConversations.push(lane)
           else conversationWork.delete(lane.key)
         }
@@ -469,13 +470,17 @@ function createOneBotSession(options: OneBotConnectionOptions) {
     }
   }
 
-  function enqueueConversationWork(key: string, work: MessageWork): void {
-    const lane = conversationWork.get(key)
-    if (lane) lane.pending.push(work)
-    else {
-      const entry = { key, pending: [work] }
-      conversationWork.set(key, entry)
-      readyConversations.push(entry)
+  function enqueueConversationWork(key: string, work: MessageWork, concurrent = false): void {
+    if (concurrent) {
+      readyConversations.push({ key, pending: [work], independent: true })
+    } else {
+      const lane = conversationWork.get(key)
+      if (lane) lane.pending.push(work)
+      else {
+        const entry = { key, pending: [work] }
+        conversationWork.set(key, entry)
+        readyConversations.push(entry)
+      }
     }
     startConversationWork()
   }
@@ -762,16 +767,26 @@ function createOneBotSession(options: OneBotConnectionOptions) {
             if (packet && current()) await handle({ kind: 'red-packet', target: packet.target, packet })
             return
           }
+          const deferTarget = event.kind === 'message'
+            ? event.message.conversation
+            : (event.kind === 'nudge' || event.kind === 'membership')
+              ? event.target
+              : undefined
           let run: MessageWork['run'] | undefined
-          await handle(event, control || event.kind !== 'message' ? undefined : work => {
+          let runConcurrent = false
+          await handle(event, control || !deferTarget ? undefined : (work, workOptions) => {
             if (run) throw new Error('OneBot message work already deferred')
+            runConcurrent = workOptions?.concurrentInConversation === true
             run = async () => {
               if (accept === handle && socket === client && !peerSignal.aborted) await work(peerSignal)
             }
           })
-          if (run && accept === handle && lane === messages && event.kind === 'message') {
+          if (run && accept === handle && lane === messages && deferTarget) {
             deferred = true
-            enqueueConversationWork(conversationAddressKey(event.message.conversation), { run, done })
+            const key = event.kind === 'message'
+              ? conversationAddressKey(deferTarget)
+              : `${event.kind}:${conversationAddressKey(deferTarget)}`
+            enqueueConversationWork(key, { run, done }, event.kind !== 'message' || runConcurrent)
           }
         }).catch(reportAdmissionFailure).finally(() => {
           if (!deferred) done()
@@ -874,6 +889,7 @@ function createOneBotSession(options: OneBotConnectionOptions) {
     accept = undefined
     verified = false
     resumeAdmissions()
+    for (const lane of readyConversations) if (lane.independent) for (const work of lane.pending) work.done()
     readyConversations.length = 0
     for (const lane of conversationWork.values()) for (const work of lane.pending) work.done()
     conversationWork.clear()

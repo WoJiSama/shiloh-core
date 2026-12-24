@@ -69,7 +69,7 @@ test('renders reminder in active persona voice with expected model request optio
   assert.equal(call.request.model, 'fast-voice-model')
   assert.equal(call.request.stream, false)
   assert.equal(call.request.temperature, 0.4)
-  assert.equal(call.request.maxTokens, 240)
+  assert.equal(call.request.maxTokens, 700)
   assert.equal(call.request.disableThinking, true)
   assert.equal(call.options?.signal instanceof AbortSignal, true)
 

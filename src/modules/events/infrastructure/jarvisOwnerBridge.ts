@@ -134,10 +134,15 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
       if (event.agentId !== agentId) return { deliveredChannels: [], failedChannels: [], recordedInTimeline: false }
 
       const title = cleanTitle(event.title) || 'Jarvis 通知'
-      const defaultText = notificationText(`[${severityLabels[event.severity]}] ${title}`, event.summary.trim())
+      const trimmedSummary = event.summary.trim()
+      const isPreVoiced = event.source === 'butler_briefing' || event.source === 'shiloh_journal'
+      const defaultText = isPreVoiced
+        ? clipText(trimmedSummary || title, notificationLimit)
+        : notificationText(`[${severityLabels[event.severity]}] ${title}`, trimmedSummary)
       let text = defaultText
+      let voicedBody: string | undefined
       const isGoalFinding = event.source === 'goal_tracker' || event.source === 'butler_goal_tracker'
-      if (voiceRenderer && !signal?.aborted && event.source !== 'butler_briefing' && event.severity === 'info' && isGoalFinding) {
+      if (voiceRenderer && !signal?.aborted && !isPreVoiced && event.severity === 'info' && isGoalFinding) {
         try {
           const rendered = await voiceRenderer.render({
             kind: 'goal_finding',
@@ -146,15 +151,20 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
             maxChars: 480,
             ...(signal ? { signal } : {}),
           })
-          if (rendered.text.trim()) text = clipText(rendered.text, notificationLimit)
+          const renderedTrimmed = rendered.text.trim()
+          if (renderedTrimmed) {
+            text = clipText(rendered.text, notificationLimit)
+            if (rendered.renderedByModel) voicedBody = clipText(renderedTrimmed, 2_000)
+          }
         } catch {
           text = defaultText
         }
       }
+      const deliveryEvent = voicedBody ? { ...event, summary: voicedBody } : event
       return deliver(text, {
-        title: event.title, body: event.summary, severity: event.severity, category: event.category, deepLink,
+        title: event.title, body: voicedBody ?? event.summary, severity: event.severity, category: event.category, deepLink,
         ...(event.dedupeKey ? { dedupeKey: event.dedupeKey } : {}), occurredAt: event.occurredAt,
-      }, `jarvis-event:${event.id}`, signal, event)
+      }, `jarvis-event:${event.id}`, signal, deliveryEvent)
     },
 
     async dispatchScheduledCommitment(record, signal) {
@@ -183,6 +193,7 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
       const platformMessageId = `jarvis-commitment:${record.id}:${record.scheduleAt}`
       const defaultText = notificationText(heading, note)
       let text = defaultText
+      let voicedBody: string | undefined
       if (voiceRenderer && !signal?.aborted) {
         try {
           const rendered = await voiceRenderer.render({
@@ -192,16 +203,20 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
             maxChars: 420,
             ...(signal ? { signal } : {}),
           })
-          if (rendered.text.trim()) text = clipText(rendered.text, notificationLimit)
+          const renderedTrimmed = rendered.text.trim()
+          if (renderedTrimmed) {
+            text = clipText(rendered.text, notificationLimit)
+            if (rendered.renderedByModel) voicedBody = clipText(renderedTrimmed, 2_000)
+          }
         } catch {
           text = defaultText
         }
       }
       const report = await deliver(text, {
-        title: clipText(title, 160), body: clipText(note || heading, 2_000), severity, category, deepLink, occurredAt,
+        title: clipText(title, 160), body: voicedBody ?? clipText(note || heading, 2_000), severity, category, deepLink, occurredAt,
         ...(dedupeKey === undefined ? {} : { dedupeKey }),
       }, platformMessageId, signal, {
-        id: platformMessageId, category: 'schedule', source: 'scheduler', severity, title, summary: note || heading,
+        id: platformMessageId, category: 'schedule', source: 'scheduler', severity, title, summary: voicedBody ?? (note || heading),
         payload: {}, trustDomain: record.trustDomain, agentId, occurredAt,
       }, qqSource)
       return report.recordedInTimeline || report.deliveredChannels.length > 0

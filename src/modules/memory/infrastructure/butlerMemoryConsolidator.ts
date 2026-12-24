@@ -239,7 +239,8 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
         messages: [{ role: 'system', content: systemPrompt(updateSummary, extractFacts) }, { role: 'user', content: transcript }],
         stream: false,
         temperature: 0.1,
-        maxTokens: 900,
+        maxTokens: 2000,
+        responseFormat: 'json_object',
         disableThinking: true,
       }, signal === undefined ? {} : { signal })) {
         signal?.throwIfAborted()
@@ -342,12 +343,11 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
     if (!living || !openLoops.length) return
     const rules = redactions ?? await longTerm.getRedactions(session.scope.agentId)
     const sourceMessages = new Map(messages.map(message => [message.id, message]))
-    const isPublic = session.scope.trustDomain === 'public'
     for (const loop of openLoops) {
       if (!loop.sourceMessageId) continue
       const source = sourceMessages.get(loop.sourceMessageId)
       if (!source || source.role !== 'user') continue
-      if (!isPublic && loop.subjectId && loop.subjectId !== source.senderId) continue
+      // In owner scope, models sometimes emit a display name (e.g. "Owner") instead of senderId; always bind to source.senderId.
       const subjectId = source.senderId
       const provenance = {
         sourceScopeKey: session.scopeKey,
@@ -520,8 +520,9 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
     ])
     const results: ButlerConsolidationRunResult[] = []
     for (const session of [...ownerSessions, ...publicSessions]) {
+      const startSeq = settings.updateRollingSummary ? session.summaryThroughSeq : factProgress(session).through
       if (at - session.updatedAt < settings.idleThresholdMs
-        && session.lastSeq - session.summaryThroughSeq < activeCompactionThreshold(settings)) continue
+        && session.lastSeq - startSeq < activeCompactionThreshold(settings)) continue
       signal?.throwIfAborted()
       const result = await consolidateScope(session.scope, { now: at, ...(signal === undefined ? {} : { signal }) })
       if (result.processedMessages > 0) results.push(result)

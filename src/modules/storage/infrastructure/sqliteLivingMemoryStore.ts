@@ -188,7 +188,7 @@ export function createSqliteLivingMemoryStore(db: DatabaseSync): LivingMemorySto
         const activeRows = db.prepare(`
           SELECT * FROM open_loops
           WHERE agent_id = ? AND scope_key = ? AND subject_id = ?
-            AND status = 'open' AND expires_at > ?
+            AND status IN ('open', 'mentioned', 'resolved') AND expires_at > ?
           ORDER BY created_at ASC
         `).all(agentId, scopeKey, subjectId, now) as OpenLoopRow[]
 
@@ -230,6 +230,15 @@ export function createSqliteLivingMemoryStore(db: DatabaseSync): LivingMemorySto
       const validNow = assertSafeTimestamp(now, 'now')
       const cappedLimit = clampLimit(limit, 5)
 
+      const notRedactedSql = `
+        AND NOT EXISTS (
+          SELECT 1 FROM memory_redactions mr
+          WHERE mr.agent_id = open_loops.agent_id
+            AND mr.subject_id = open_loops.subject_id
+            AND (mr.scope_key = '' OR mr.scope_key = open_loops.scope_key)
+            AND (mr.disabled = 1 OR (mr.erased_before_at > 0 AND mr.erased_before_at >= open_loops.created_at))
+        )
+      `
       let rows: OpenLoopRow[]
       if (scope.trustDomain === 'public') {
         const scopeKey = serializeUnifiedScopeKey(scope)
@@ -238,6 +247,7 @@ export function createSqliteLivingMemoryStore(db: DatabaseSync): LivingMemorySto
           WHERE agent_id = ? AND scope_key = ? AND trust_domain = 'public'
             AND subject_id = ? AND status = 'open'
             AND follow_up_after <= ? AND expires_at > ?
+            ${notRedactedSql}
           ORDER BY follow_up_after ASC, created_at ASC
           LIMIT ?
         `).all(scope.agentId, scopeKey, validSubjectId, validNow, validNow, cappedLimit) as OpenLoopRow[]
@@ -247,6 +257,7 @@ export function createSqliteLivingMemoryStore(db: DatabaseSync): LivingMemorySto
           WHERE agent_id = ? AND trust_domain = 'owner'
             AND subject_id = ? AND status = 'open'
             AND follow_up_after <= ? AND expires_at > ?
+            ${notRedactedSql}
           ORDER BY follow_up_after ASC, created_at ASC
           LIMIT ?
         `).all(scope.agentId, validSubjectId, validNow, validNow, cappedLimit) as OpenLoopRow[]
@@ -386,6 +397,12 @@ export function createSqliteLivingMemoryStore(db: DatabaseSync): LivingMemorySto
       const id = input.id ? assertNonEmptyText(input.id, 'id') : randomUUID()
 
       return runSqliteTransaction(db, () => {
+        const existing = db.prepare('SELECT agent_id FROM vibe_feedback_samples WHERE id = ?').get(id) as
+          | { agent_id: string }
+          | undefined
+        if (existing && existing.agent_id !== agentId) {
+          throw new Error('vibe_sample_agent_mismatch')
+        }
         db.prepare(`
           INSERT INTO vibe_feedback_samples (
             id, agent_id, persona_id, scope_kind, scenario_tag,
@@ -436,17 +453,24 @@ export function createSqliteLivingMemoryStore(db: DatabaseSync): LivingMemorySto
       return rows.map(toVibeSample)
     },
 
-    async setVibeSampleEnabled(id, enabled) {
+    async setVibeSampleEnabled(id, enabled, agentId) {
       const validId = assertNonEmptyText(id, 'id')
-      const result = db.prepare(`
-        UPDATE vibe_feedback_samples SET enabled = ? WHERE id = ?
-      `).run(enabled ? 1 : 0, validId)
+      const result = agentId !== undefined
+        ? db.prepare(`
+            UPDATE vibe_feedback_samples SET enabled = ? WHERE id = ? AND agent_id = ?
+          `).run(enabled ? 1 : 0, validId, assertNonEmptyText(agentId, 'agentId'))
+        : db.prepare(`
+            UPDATE vibe_feedback_samples SET enabled = ? WHERE id = ?
+          `).run(enabled ? 1 : 0, validId)
       return result.changes > 0
     },
 
-    async deleteVibeSample(id) {
+    async deleteVibeSample(id, agentId) {
       const validId = assertNonEmptyText(id, 'id')
-      const result = db.prepare('DELETE FROM vibe_feedback_samples WHERE id = ?').run(validId)
+      const result = agentId !== undefined
+        ? db.prepare('DELETE FROM vibe_feedback_samples WHERE id = ? AND agent_id = ?')
+            .run(validId, assertNonEmptyText(agentId, 'agentId'))
+        : db.prepare('DELETE FROM vibe_feedback_samples WHERE id = ?').run(validId)
       return result.changes > 0
     },
   }
