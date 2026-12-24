@@ -4,9 +4,9 @@
 
 ## 2026-12-25 · 自主生活、设置精简与 v1 退役
 
-**交付范围仅限本地工作区。尚未提交、推送或部署到生产。** 以下数据来自 Windows、Node 24 和 TypeScript 5.9.3 的本地验证。后续章节记录此前批次，不能用作本次上线证据。
+提交 `a30b342` 已推送至 `origin/main`，并通过隔离干净 worktree 执行 `scripts/deploy-production.mjs` 发布至 `shiloh-prod`（`/opt/shiloh-agent/releases/a30b342695cec54a87fd47e36073384fd0998f71`，旧版本 `a536879` 目录已清理）。以下记录包含 Windows、Node 24 与 TypeScript 5.9.3 的本地验证及本次上线后的生产实测回执。
 
-| 工作包 | 本地实现 |
+| 工作包 | 交付与上线内容 |
 | --- | --- |
 | A | SQLite v7 持久化内在状态。整理同群用语、主人兴趣和口吻反馈，关联来源消息。复用 GitHub Releases、Steam 公告与 B 站公开追番。 |
 | B | 一个生活引擎调度六种动作。睡前可写日记，活跃目标进展进入决策。独立早晚报、周报、目标和日记计时器退出宿主启动流程。手动操作仍可用。 |
@@ -14,9 +14,15 @@
 | D | 保留生活边界和授权设置。总览展示此刻状态，可手动唤醒。移除仿真、生活、人物档案、托付、风格、语义记忆六组旧页面和导航。旧设置快照可继续读取。 |
 | E | 移除旧自主运行、风格学习、语义索引、认知生成与旧托付工具。保留静态提醒、历史隐私清理、模型凭据及共享业务能力。[逐文件依赖审计](legacy-v1-audit.md)列出基线调用方和保留理由。 |
 
-本地回归覆盖全部 173 个 portable TypeScript 后端测试文件，涵盖重启、预算、未回复静默、撤回、授权变化、同群隔离、真实来源筛选及控制台认证。v2 评估 8/8。控制台 39 个测试文件共 505 项，类型检查与生产构建通过。迁移报告的 `sourceBoundaryViolations` 为 0，`unregisteredMissingBaseline` 为空。Windows 伴侣使用现有还原产物构建，0 警告、0 错误。
+**本地验证**：覆盖全部 173 个 portable TypeScript 后端测试文件（**1,574/1,574 通过**），涵盖重启、预算、未回复静默、撤回、授权变化、同群隔离、真实来源筛选及控制台认证；v2 评估 8/8；`pack-node.mjs` 实测解包导入通过；控制台 39 个测试文件共 **505/505 通过**，类型检查与生产构建通过（`index` `317.59 kB`）；迁移报告的 `sourceBoundaryViolations` 为 0，`unregisteredMissingBaseline` 为空；Windows 伴侣构建 0 警告、0 错误。
 
-未使用真实账号发消息、发说说或连接生产数据。公开源与外发验证使用受控测试数据。当前环境无 Redis 服务，未验证依赖该服务的历史清理集成用例。手动唤醒可能真实外发，适用[安全基线](SECURITY_BASELINE.md)中的打扰、频率和授权限制。
+**生产实测回执（`shiloh-prod`，`a30b342695cec54a87fd47e36073384fd0998f71`）**：
+- 上线前 SQLite 在线 `VACUUM INTO` 热备（`/opt/shiloh-agent/data/backups/20261224T164639Z`，权限 `0600`）同时捕获 `agent-config.sqlite`（200,704 B）与 `jarvis-unified.sqlite`（44,482,560 B）。
+- `shiloh-agent.service` 切换后保持 `active`（`NRestarts=0`），`host/console_start`、`host/host_start`、`host/onebot_recovery` 及实时 QQ 入站/群聊记录日志均无报错；控制台 8787 端口返回 `Content-Security-Policy`、`X-Frame-Options: DENY` 与 `Referrer-Policy: no-referrer`。
+- 统一库完成 schema v7 迁移（`shiloh_inner_state`），`GET /api/jarvis/inner-life` 返回 HTTP 200（夜间免打扰窗口自动进入休息态并排期次日 07:00 CST 唤醒）；Node OTA 清单已更新至 `0.0.1+a30b342695ce`（`releaseId=a30b342695ce-1798130787257`），`/api/jarvis/devices`（2 台设备）与 `/api/jarvis/devices/releases/latest` 探针通过。
+- 已通过在线配置接口 `PUT /api/jarvis/settings` 将生产配置热切换至 `version=3`：`qqKernel.defaultGroupParticipation="lightweight_natural"`、`qqKernel.groupCooldownMs=45000`、`doNotDisturb=false`。
+
+**尚未观察/保留边界**：当前上线处于夜间免打扰时段，白天自然唤醒后的真实主动搭话、真实群聊插话节奏、说说外发与依赖 Redis 服务的历史清理集成用例仍待日间自然运行与后续验收。手动唤醒可能真实外发，适用[安全基线](SECURITY_BASELINE.md)中的打扰、频率和授权限制。
 
 ## 2026-12-24 · 全项目深度审计与系统加固（Wave R1–R4）
 
