@@ -86,6 +86,7 @@ const browserDomains = [...imageDomains, 'douyinvod.com', 'douyincdn.com', 'byte
 const browserHost = (host: string) => pageHosts.has(host) || suffix(host, browserDomains)
 const dnsHostname = (host: string) => host.split('.').every(part => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(part))
 const workId = /^[1-9]\d{5,19}$/u
+const workPagePath = /^\/(?:share\/)?(?:video|note)\/[1-9]\d{5,19}\/?$/u
 
 export function douyinPlayerPageUrl(id: string): string {
   if (!workId.test(id)) throw douyinFailure()
@@ -154,7 +155,7 @@ export function douyinOfficialUrl(input: string, kind: DouyinRequestKind): URL {
   const url = new URL(input), host = url.hostname
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash || isIP(host) || !dnsHostname(host)) throw douyinFailure()
   const page = pageHosts.has(host)
-  const allowed = kind === 'page' ? page && (host === 'v.douyin.com' ? /^\/[A-Za-z0-9_-]{1,128}\/?$/u.test(url.pathname) : /^\/(?:share\/)?(?:video|note)\/[1-9]\d{5,19}\/?$/u.test(url.pathname))
+  const allowed = kind === 'page' ? page && (host === 'v.douyin.com' ? /^\/[A-Za-z0-9_-]{1,128}\/?$/u.test(url.pathname) : workPagePath.test(url.pathname))
     : kind === 'player' ? douyinPlayerRoute(url) !== undefined
     : kind === 'browser' ? browserHost(host)
       : kind === 'image' ? suffix(host, imageDomains)
@@ -162,6 +163,22 @@ export function douyinOfficialUrl(input: string, kind: DouyinRequestKind): URL {
           : suffix(host, ['douyinvod.com', 'douyincdn.com']) || playbackHosts.has(host) && /^\/aweme\/v\d+\/play(?:wm)?\/?$/u.test(url.pathname)
   if (!allowed) throw douyinFailure()
   return url
+}
+
+function douyinRedirectUrl(location: string, current: URL, kind: DouyinRequestKind): URL {
+  if (typeof location !== 'string' || !location || location.length > 8192 || /[\\\s\u0000-\u001f\u007f]/u.test(location)) throw douyinFailure()
+  const head = location.split(/[?#]/u, 1)[0]!
+  if (/(?:^|\/)\.{1,2}(?:\/|$)/u.test(head) || /%(?:2e|2f|5c)/iu.test(head)) throw douyinFailure()
+  const authority = /^(?:https?:)?\/\/([^/?#]+)/iu.exec(location)?.[1]
+  if (authority && /[:@]/u.test(authority)) throw douyinFailure()
+  const next = new URL(location, current)
+  // Official share redirects attach client tracking queries (such as base64
+  // life_share_ext with %0A line breaks) that work pages do not need.
+  if (kind === 'page' && next.protocol === 'https:' && !next.hash &&
+      pageHosts.has(next.hostname) && next.hostname !== 'v.douyin.com' && workPagePath.test(next.pathname)) {
+    next.search = ''
+  }
+  return douyinOfficialUrl(next.href, kind)
 }
 
 const systemLookup: AgentDouyinLookup = host => dnsLookup(host, { all: true, verbatim: true })
@@ -228,11 +245,8 @@ export function createDouyinHttp(options: { lookup?: AgentDouyinLookup; request?
         if (!Number.isInteger(response.status) || response.status < 100 || response.status > 599) throw douyinFailure()
         if (response.status >= 300 && response.status < 400) {
           const location = response.headers.location
-          if (kind === 'player' || hop === 4 || typeof location !== 'string' || !options.allows(location) || /[\\\s]/u.test(location) ||
-            /(?:^|\/)\.{1,2}(?:\/|[?#]|$)/u.test(location) || /%(?:2e|2f|5c)/iu.test(location.split('?')[0]!)) throw douyinFailure()
-          const authority = /^(?:https?:)?\/\/([^/?#]+)/iu.exec(location)?.[1]
-          if (authority && /[:@]/u.test(authority)) throw douyinFailure()
-          url = douyinOfficialUrl(new URL(location, url).href, kind); await close(); continue
+          if (kind === 'player' || hop === 4 || typeof location !== 'string' || !options.allows(location)) throw douyinFailure()
+          url = douyinRedirectUrl(location, url, kind); await close(); continue
         }
         // A short link can identify its fixed work before the landing page presents an
         // anonymous-browser challenge. Preserve that validated identity without parsing

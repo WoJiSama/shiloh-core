@@ -333,9 +333,58 @@ test('official short redirects fix the target work before metadata, while a dire
   const f = await fixture(t, { item: gallery(1), respond: url => url.hostname === 'v.douyin.com' ? response('', '', { status: 302, headers: { location: `https://www.iesdouyin.com/share/note/${ID}/?tracking=1` } }) : undefined })
   const result = await f.prepare(share('short', 'official-token')); assert.equal(result.pageUrl, `https://www.douyin.com/note/${ID}`)
   assert.equal(result.plan.items.length, 2)
+  assert.ok(f.requests.some(value => value.url === `https://www.iesdouyin.com/share/note/${ID}/`))
   const other = await fixture(t, { respond: url => url.pathname.includes(ID) ? response('', '', { status: 302, headers: { location: `https://www.douyin.com/video/${OTHER}` } }) : undefined })
   const fallback = await other.prepare(); assert.equal(fallback.status, 'metadata-only'); assert.equal(fallback.pageUrl, `https://www.douyin.com/video/${ID}`)
   assert.equal(other.requests.some(value => value.url.includes('douyinvod')), false)
+})
+
+test('official short redirects strip encoded tracking queries containing %0A while still rejecting unsafe locations', async t => {
+  const f = await fixture(t, {
+    respond: url => {
+      if (url.hostname === 'v.douyin.com') {
+        return response('', '', {
+          status: 302,
+          headers: {
+            location: `https://www.iesdouyin.com/share/video/${ID}/?region=CN&life_share_ext=wyo80n%2FOK4%0ALXZvMeg%3D%0A&utm_source=copy`,
+          },
+        })
+      }
+      if (url.hostname === 'www.iesdouyin.com') {
+        return response('', '', {
+          status: 302,
+          headers: { location: `https://www.douyin.com/video/${ID}?previous_page=app_code_link` },
+        })
+      }
+    },
+  })
+  const result = await f.prepare(share('short', 'lifeAnchorToken'))
+  assert.equal(result.status, 'ready')
+  assert.equal(result.pageUrl, `https://www.douyin.com/video/${ID}`)
+  assert.deepEqual(
+    f.requests.filter(value => value.url.includes('douyin.com/')).map(value => value.url),
+    [
+      'https://v.douyin.com/lifeAnchorToken/',
+      `https://www.iesdouyin.com/share/video/${ID}/`,
+      `https://www.douyin.com/video/${ID}`,
+    ],
+  )
+  const secret = 'DOUYIN_REDIRECT_SECRET_123'
+  for (const unsafe of [
+    `https://www.iesdouyin.com/share/video/${ID}%0A/?x=1`,
+    `https://www.iesdouyin.com/share/video/${ID}/?x=a\nb`,
+    `https://www.iesdouyin.com/a/../share/video/${ID}/?x=1`,
+    `https://www.iesdouyin.com/share/video/${ID}/?life_share_ext=%0A#frag`,
+    `http://www.iesdouyin.com/share/video/${ID}/?x=1`,
+    `https://www.iesdouyin.com/share/video/${ID}/?token=${secret}`,
+  ]) await t.test(unsafe, async t => {
+    const blocked = await fixture(t, {
+      options: { secrets: [secret] },
+      respond: url => url.hostname === 'v.douyin.com' ? response('', '', { status: 302, headers: { location: unsafe } }) : undefined,
+    })
+    await assert.rejects(blocked.prepare(share('short', 'badRedirect')))
+    assert.equal(blocked.requests.length, 1)
+  })
 })
 
 test('a short link landing on a public browser challenge still fixes its work before the browser fallback', async t => {
