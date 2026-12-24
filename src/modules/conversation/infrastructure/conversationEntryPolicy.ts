@@ -5,7 +5,6 @@ import {messageMentionsUser} from '../domain/mentionTargets.js'
 import {normalizeIntentText,isImageGenerationRequest,isImageCompositionEditRequest,isImageAnalysisRequest,isRealtimeInfoRequest,isExplicitSearchRequest,isExplicitToolIntent} from '../domain/messageIntent.js'
 import type {ForbiddenConfig} from '../domain/forbiddenWordGuard.js'
 import {renderPersonaTemplate,type PersonaText} from '../domain/personaSource.js'
-import {detectAndPenalize} from '../../memory/infrastructure/memorySelfCorrection.js'
 export interface EntryEvent extends Omit<ConversationEvent,'group_id'|'_triggerContext'|'reply'> {group_id?:string|number;reply?:unknown;isMaster?:boolean;_triggerContext?:{mode?:string;gateDecision?:string;gateReason?:string;phase?:string}}
 type ScopedEntryEvent=Omit<EntryEvent,'reply'|'_triggerContext'> & {group_id:string|number}
 function scopeEvent(e:EntryEvent & {group_id:string|number}):ScopedEntryEvent {
@@ -14,12 +13,6 @@ function scopeEvent(e:EntryEvent & {group_id:string|number}):ScopedEntryEvent {
  return {...scope,...(self_id===undefined?{}:{self_id}),...(bot?{bot}:{}),...(_agentBinding?{_agentBinding}:{})}
 }
 function hasEntryGroup(e:EntryEvent):e is EntryEvent & {group_id:string|number}{return typeof e.group_id==='string'||typeof e.group_id==='number'}
-interface CorrectionRuntime {config?:unknown;store?:{penalizeChunks(groupId:string,ids:string[],options:{penalty:number}):number}}
-function correctionConfig(value:unknown):{enabled:boolean;penalty:number;ttlMinutes:number}{
- const raw=value&&typeof value==='object'&&'selfCorrection'in value?value.selfCorrection:undefined
- const cfg=raw&&typeof raw==='object'?raw:{}
- return {enabled:!('enabled'in cfg&&cfg.enabled===false),penalty:'penalty'in cfg&&typeof cfg.penalty==='number'&&Number.isFinite(cfg.penalty)?cfg.penalty:0.5,ttlMinutes:'ttlMinutes'in cfg&&typeof cfg.ttlMinutes==='number'&&Number.isFinite(cfg.ttlMinutes)?cfg.ttlMinutes:10}
-}
 export interface EntryHost {
  config:{privateChat?:PrivateConfig;forbiddenWords?:ForbiddenConfig & {replyText?:string};triggerPrefixes:string[];torrentDownload?:{autoDetect?:boolean};userBlacklist?:{enabled?:boolean;users?:unknown[]}};
  isCommand(e:EntryEvent):boolean;isUserBlacklisted(e:EntryEvent):boolean;handleForbiddenWordHit(e:EntryEvent):boolean;handleTool(e:EntryEvent):Promise<unknown>;
@@ -29,10 +22,10 @@ export interface EntryHost {
 export interface EntryPorts {
  logger:{info(message:string):void;warn(message:string):void;mark(message:string):void};bot():{uin?:string|number};
  anchorEventConversation(e:EntryEvent):unknown;findForbiddenWord(text:string,config?:ForbiddenConfig):string|null;chatScopeKey(e:EntryEvent):string;markConversationInterrupted(key:string):unknown;
- getSemanticMemoryRuntime():CorrectionRuntime|null;resolveNaturalDeltaForceToolCall(text:string):unknown;shouldUseExcelWorkbookTool(text:string):boolean;extractValidBtihMagnetUri(text:string):unknown
+ resolveNaturalDeltaForceToolCall(text:string):unknown;shouldUseExcelWorkbookTool(text:string):boolean;extractValidBtihMagnetUri(text:string):unknown
 }
 export function createConversationEntryPolicy(ports:EntryPorts) {
-const {logger,anchorEventConversation,findForbiddenWord,chatScopeKey,markConversationInterrupted,getSemanticMemoryRuntime,resolveNaturalDeltaForceToolCall,shouldUseExcelWorkbookTool,extractValidBtihMagnetUri}=ports
+const {logger,anchorEventConversation,findForbiddenWord,chatScopeKey,markConversationInterrupted,resolveNaturalDeltaForceToolCall,shouldUseExcelWorkbookTool,extractValidBtihMagnetUri}=ports
 
 async function handlePrivateChat(host:EntryHost,e:EntryEvent) {
     if (host.isCommand(e)) return false // #指令仍走指令规则(人设列表等本就支持私聊)
@@ -67,35 +60,6 @@ function handleForbiddenWordHit(host:EntryHost,e:EntryEvent) {
         .catch(error => logger.warn(`[违禁词] 提示语发送失败: ${error instanceof Error ? error.message : String(error)}`))
     }
     return true
-  }
-
-function handleMemorySelfCorrection(host:EntryHost,e:EntryEvent) {
-    try {
-      const groupId = e?.group_id
-      if (!groupId || !hasEntryGroup(e)) return false
-      const runtime = getSemanticMemoryRuntime()
-      if (!runtime) return false
-      const correction=correctionConfig(runtime.config)
-      if (!correction.enabled) return false
-      const state = host.getSmartState(groupId, scopeEvent(e))
-      const botId=String(e.self_id||e.bot?.uin||ports.bot().uin||'')
-      const source=e.source
-      const replySegment=e.message?.find(segment=>segment.type==='reply')
-      const quotedReplyMessageId=String((source&&'message_id'in source?source.message_id:undefined)||source?.id||replySegment?.id||replySegment?.data?.id||/\[CQ:reply,id=([^,\]]+)/.exec(e.raw_message||'')?.[1]||'')
-      detectAndPenalize({
-        text: e?.msg || e?.raw_message || "",
-        groupId:String(groupId),
-        botId,
-        quotedReplyMessageId,
-        quotesBot: (() => { try { return messageQuotesUser({...(e.source?{source:e.source}:{}),...(e.message?{message:e.message}:{})}, e?.bot?.uin || ports.bot().uin) } catch { return false } })(),
-        senderUserId: e?.user_id ?? "",
-        lastBotReplyToUserId: state?.lastBotReplyToUserId ?? "",
-        runtime,
-        penalty: correction.penalty,
-        ttlMs: correction.ttlMinutes * 60 * 1000
-      })
-    } catch {}
-    return false
   }
 
 function checkTriggers(host:EntryHost,e:EntryEvent) {
@@ -147,5 +111,5 @@ function isUserBlacklisted(host:EntryHost,e:EntryEvent) {
     return users.some(id => String(id).trim() === String(userId))
   }
 
-return {handlePrivateChat,handleForbiddenWordHit,handleMemorySelfCorrection,checkTriggers,isLikelyToolRequestText,isAutomaticTorrentDownloadEvent,isCommand,isUserBlacklisted}
+return {handlePrivateChat,handleForbiddenWordHit,checkTriggers,isLikelyToolRequestText,isAutomaticTorrentDownloadEvent,isCommand,isUserBlacklisted}
 }

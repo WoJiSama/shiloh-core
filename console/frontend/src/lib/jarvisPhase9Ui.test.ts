@@ -305,9 +305,6 @@ it('creates, runs, pauses, resumes and confirms cancellation of a tracked goal',
   expect(button(wrapper, '创建目标').attributes('disabled')).toBeDefined()
   await wrapper.get('input[aria-label="目标标题"]').setValue(` ${goal.title} `)
   await wrapper.get('textarea[aria-label="追踪说明"]').setValue(goal.objective)
-  const interval = wrapper.get('input[aria-label="巡检间隔（小时）"]')
-  await interval.setValue('6')
-  await interval.trigger('blur')
   await wrapper.get('[role="switch"][aria-label="有变化时通知"]').trigger('click')
   await wrapper.get('form.goal-form').trigger('submit')
   await flushPromises()
@@ -319,7 +316,6 @@ it('creates, runs, pauses, resumes and confirms cancellation of a tracked goal',
       body: JSON.stringify({
         title: goal.title,
         objective: goal.objective,
-        intervalHours: 6,
         notifyOnChange: false
       })
     })
@@ -613,30 +609,12 @@ describe('Phase 9 settings', () => {
     const [, init] = fetchImpl.mock.calls.find(([, options]) => options?.method === 'PUT')!
     expect(JSON.parse(String(init?.body))).toEqual({
       expectedVersion: 3,
-      settings: { ...settings, quietHours: { ...settings.quietHours, enabled: false } }
+      settings: { ...settings, doNotDisturb: false, quietHours: { ...settings.quietHours, enabled: false } }
     })
     expect(wrapper.text()).toContain('已保存')
   })
 
   it.each([
-    {
-      section: 'goals',
-      path: 'goalTracking',
-      label: '启用目标主动追踪',
-      value: {
-        enabled: true,
-        maxRunsPerDay: 4,
-        defaultIntervalHours: 12,
-        respectQuietHours: true,
-        notifyOnFindings: true
-      }
-    },
-    {
-      section: 'reflection',
-      path: 'weeklyReflection',
-      label: '启用周度管家自省',
-      value: { enabled: true, dayOfWeek: 0, hour: 20, respectQuietHours: true, deliverReport: true }
-    },
     {
       section: 'governance',
       path: 'groupGovernance',
@@ -690,13 +668,13 @@ it('uses deep-link tabs and keeps other query parameters when the user switches 
       }
     }
   })
-  expect(wrapper.get('.n-tabs-tab--active').text()).toBe('主动追踪')
+  expect(wrapper.get('.n-tabs-tab--active').text()).toBe('目标')
   await wrapper.get('.n-tabs-tab[data-name="reflections"]').trigger('click')
   await flushPromises()
   expect(router.currentRoute.value.query).toEqual({ tab: 'reflections', source: 'overview' })
-  expect(wrapper.get('.n-tabs-tab--active').text()).toBe('周度自省')
+  expect(wrapper.get('.n-tabs-tab--active').text()).toBe('自省')
   await router.push('/memory?tab=journal')
-  expect(wrapper.get('.n-tabs-tab--active').text()).toBe('晚间日记')
+  expect(wrapper.get('.n-tabs-tab--active').text()).toBe('日记')
   await router.push('/memory?tab=open-loops')
   expect(wrapper.get('.n-tabs-tab--active').text()).toBe('轻挂念')
   await router.push('/memory?tab=unknown')
@@ -815,7 +793,7 @@ const phase9Sources = import.meta.glob<string>(
   { eager: true, query: '?raw', import: 'default' }
 )
 
-it('edits Phase D settings from the all section and blocks an invalid quiet interval', async () => {
+it('keeps the all section focused on boundaries and blocks an invalid quiet interval', async () => {
   const fetchImpl = mockFetch((path, init) => {
     if (path !== settingsPath) return Response.json({}, { status: 404 })
     return init?.method === 'PUT'
@@ -835,23 +813,19 @@ it('edits Phase D settings from the all section and blocks an invalid quiet inte
   await wrapper.get('form').trigger('submit')
   expect(fetchImpl.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(false)
   await endHour.setValue(7, 'value')
-  for (const label of [
-    '启用目标主动追踪',
-    '启用周度管家自省',
-    '启用事件驱动群治理',
-    '自动生成晚间日记'
-  ]) {
-    await wrapper.get(`[role="switch"][aria-label="${label}"]`).trigger('click')
+  const labels = wrapper.findAll('[role="switch"]').map((toggle) => toggle.attributes('aria-label'))
+  for (const removed of ['启用目标主动追踪', '启用周度管家自省', '自动生成晚间日记', '情绪底色', '启用每日自动简报推送']) {
+    expect(labels).not.toContain(removed)
   }
+  await wrapper.get('[role="switch"][aria-label="免打扰"]').trigger('click')
+  await wrapper.get('[role="switch"][aria-label="启用事件驱动群治理"]').trigger('click')
   await wrapper.get('form').trigger('submit')
   await flushPromises()
 
   const save = fetchImpl.mock.calls.find(([, options]) => options?.method === 'PUT')![1]
   expect(JSON.parse(String(save?.body)).settings).toMatchObject({
-    goalTracking: { enabled: true },
-    weeklyReflection: { enabled: true },
-    groupGovernance: { enabled: true },
-    journal: { enabled: true, hour: 22, deliver: false, respectQuietHours: true }
+    doNotDisturb: true,
+    groupGovernance: { enabled: true }
   })
 })
 
@@ -870,7 +844,7 @@ it('generates a journal entry and renders the first-person text as plain text', 
   )
   const wrapper = mount(ShilohJournalPanel)
   await flushPromises()
-  expect(wrapper.text()).toContain('暂无晚间日记')
+  expect(wrapper.text()).toContain('暂无日记')
   await button(wrapper, '立即生成今日日记').trigger('click')
   await flushPromises()
   expect(fetchImpl).toHaveBeenCalledWith(

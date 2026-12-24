@@ -23,13 +23,10 @@ function guard() {
 function fixture(overrides = {}, selected = binding()) {
   const request = guard(), calls = [], authorizations = [], principal = { id: 'operator', username: 'admin', via: 'session' }
   let sessionCurrent = true
-  const management = { profiles: {}, trusteeship: {}, ...overrides }
-  for (const [section, methods] of [['profiles', ['list', 'remove', 'removeField']],
-    ['trusteeship', ['overview', 'cancelCommitment', 'deleteDelegated', 'clearFailLog']]]) {
-    for (const method of methods) management[section][method] ??= async (...args) => {
-      calls.push({ section, method, args }); args.at(-1).ensureCurrent()
-      return method === 'list' ? [] : method === 'overview' ? { commitments: [], delegated: [], failures: [] } : true
-    }
+  const management = { profiles: { ...overrides.profiles } }
+  for (const method of ['list', 'remove', 'removeField']) management.profiles[method] ??= async (...args) => {
+    calls.push({ section: 'profiles', method, args }); args.at(-1).ensureCurrent()
+    return method === 'list' ? [] : true
   }
   const context = { ...request, principal, ...(selected ? { binding: selected } : {}),
     cookie: 'private-session-cookie', token: 'private-console-token', moduleContext: { native: 'host-only' } }
@@ -145,14 +142,8 @@ test('the management adapter forwards every operation with a neutral context and
   assert.deepEqual(await f.adapter.profiles.list(f.context), [])
   assert.equal(await f.adapter.profiles.remove('user-1', f.context), true)
   assert.equal(await f.adapter.profiles.removeField('user-1', 'likes', 'coffee', f.context), true)
-  assert.deepEqual(await f.adapter.trusteeship.overview(f.context), { commitments: [], delegated: [], failures: [] })
-  assert.equal(await f.adapter.trusteeship.cancelCommitment(key, 'commitment-1', f.context), true)
-  assert.equal(await f.adapter.trusteeship.deleteDelegated(key, 'memory-1', f.context), true)
-  assert.equal(await f.adapter.trusteeship.clearFailLog(f.context), true)
   assert.deepEqual(f.calls.map(({ section, method, args }) => [section, method, args.slice(0, -1)]), [
     ['profiles', 'list', []], ['profiles', 'remove', ['user-1']], ['profiles', 'removeField', ['user-1', 'likes', 'coffee']],
-    ['trusteeship', 'overview', []], ['trusteeship', 'cancelCommitment', [key, 'commitment-1']],
-    ['trusteeship', 'deleteDelegated', [key, 'memory-1']], ['trusteeship', 'clearFailLog', []],
   ])
   for (const { args } of f.calls) {
     const context = args.at(-1)
@@ -228,11 +219,11 @@ test('revoked request, session and binding guards prevent management dispatch an
     assert.equal(f.calls.length, 0); assert.equal(f.authorizations.length, 0)
   }
   const selectedGuard = guard(); selectedGuard.revoke()
-  const f = fixture({ trusteeship: { async overview(context) {
-    await context.authorize('trusteeship.read', binding(), selectedGuard)
+  const f = fixture({ profiles: { async list(context) {
+    await context.authorize('profiles.read', binding(), selectedGuard)
     assert.fail('revoked binding must not reach storage')
   } } })
-  await rejectsConflict(f.adapter.trusteeship.overview(f.context)); assert.equal(f.authorizations.length, 0)
+  await rejectsConflict(f.adapter.profiles.list(f.context)); assert.equal(f.authorizations.length, 0)
 })
 
 test('authorization rechecks request, session and selected binding after its awaited result', async () => {
@@ -259,14 +250,14 @@ test('authorization rechecks request, session and selected binding after its awa
 
 test('results are withheld after module awaits and a completed request cannot reuse its neutral context', async () => {
   for (const revoke of ['request', 'session', 'abort']) {
-    const f = fixture({ trusteeship: { async overview() {
+    const f = fixture({ profiles: { async list() {
       await Promise.resolve()
       if (revoke === 'request') f.request.revoke()
       if (revoke === 'session') f.revokeSession()
       if (revoke === 'abort') f.request.abort()
       return { commitments: [{ id: 'must-not-return' }] }
     } } })
-    await rejectsConflict(f.adapter.trusteeship.overview(f.context))
+    await rejectsConflict(f.adapter.profiles.list(f.context))
   }
   let captured
   const f = fixture({ profiles: { async list(context) { captured = context; return [] } } })
@@ -284,6 +275,6 @@ test('management failures map to fixed console error codes and unexpected errors
       error instanceof AgentConsoleError && error.code === code && error.message === code)
   }
   const upstream = new Error('private upstream credential')
-  const f = fixture({ trusteeship: { async clearFailLog() { throw upstream } } })
-  await assert.rejects(f.adapter.trusteeship.clearFailLog(f.context), error => error === upstream)
+  const f = fixture({ profiles: { async list() { throw upstream } } })
+  await assert.rejects(f.adapter.profiles.list(f.context), error => error === upstream)
 })

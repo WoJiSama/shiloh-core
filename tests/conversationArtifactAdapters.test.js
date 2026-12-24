@@ -13,9 +13,21 @@ test('compiled turn recovery selects the recorded bot and retains trigger',async
  assert.deepEqual(sent,[{id:56,group:12,value:'ok'}])
 })
 
-test('compiled prompt composer tolerates optional synchronous loader with failing layers',async()=>{
+test('compiled prompt composer keeps synchronous feedback when a memory layer fails',async()=>{
  const {composeTurnPromptLayers}=createTurnPromptComposer()
- const result=await composeTurnPromptLayers({config:{promptLayerCache:{enabled:false},memorySystem:{enabled:true}},turn:{groupId:1,userId:2,messageText:'hello'},deps:{memoryManager:{getContextualMemoryPrompt:async()=>{throw new Error('offline')},getGroupWorkflowPrompt:async()=>'',getGroupKnowledgePrompt:async()=>''},globalStyleLearnerManager:{buildPrompt:()=> 'global style',buildRelevantPrompt:async()=>''}}})
- assert.equal(result.layerValues.globalStyle,'global style')
+ const result=await composeTurnPromptLayers({
+   config:{promptLayerCache:{enabled:false},memorySystem:{enabled:true}},
+   turn:{groupId:1,userId:2,messageText:'hello'},
+   deps:{
+     memoryManager:{
+       getContextualMemoryPrompt:async()=>{throw new Error('offline')},
+       getGroupWorkflowPrompt:async()=>'',
+       getGroupKnowledgePrompt:async()=>'',
+     },
+     personaFeedbackManager:{buildFeedbackPrompt:()=> 'scoped feedback'},
+   },
+ })
+ assert.equal(result.layerValues.personaFeedback,'scoped feedback')
+ assert.match(result.prompt,/scoped feedback/)
  assert.equal(result.layerValues.memory,'')
 })

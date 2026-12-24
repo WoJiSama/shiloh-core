@@ -5,6 +5,7 @@ import type { ButlerMemoryConsolidationSettings } from '../../src/contracts/butl
 import type { UnifiedScopeKey, UnifiedStoragePort } from '../../src/contracts/unifiedStorage.js'
 import { createJarvisBuiltinTools } from '../../src/modules/kernel/infrastructure/jarvisBuiltinTools.js'
 import { createButlerMemoryConsolidator } from '../../src/modules/memory/infrastructure/butlerMemoryConsolidator.js'
+import { normalizeGenericLifeInterests } from '../../src/modules/persona/domain/genericLifeInterests.js'
 import { serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
 import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
 
@@ -28,6 +29,68 @@ const memorySettings: ButlerMemoryConsolidationSettings = {
   extractFacts: true,
   embedNewMemories: false,
 }
+
+test('consolidation learns only evidenced group expressions and owner interests and tone', async t => {
+  const storage = openStorage(t)
+  async function append(scope: UnifiedScopeKey, senderId: string, text: string) {
+    return (await storage.working.appendMessage({ scope, senderId, senderName: senderId, role: 'user', text, createdAt: baseAt })).record
+  }
+  const owner = await append(ownerScope, ownerUserId, '我在看《葬送的芙莉莲》，说话直接点，刚才那句感觉太正式了')
+  const forged = await append(ownerScope, 'impostor', '我很喜欢《冒名的书》')
+  await append(ownerScope, ownerUserId, '最近关注 https://github.com/openai/codex/issues/123?tab=details 和 https://store.steampowered.com/app/220/HalfLife_2/')
+  await append(ownerScope, ownerUserId, 'PRIVATE-TOKEN-123')
+  await append(publicGroupA, 'alice', '开门放河狸！')
+  await append(publicGroupA, 'bob', '开门放河狸')
+  await append(publicGroupA, 'carol', '开门放河狸！')
+  await append(publicGroupB, 'alice', '开门放河狸！')
+  let refreshes = 0
+  const consolidator = createButlerMemoryConsolidator({
+    storage, agentId, ownerUserId, getSettings: () => memorySettings,
+    allowsText: text => !text.includes('PRIVATE-TOKEN'), onVibeSamplesChanged: () => { refreshes++ },
+    modelProvider: {
+      async *streamCompletion(request) {
+        assert.ok(!JSON.stringify(request).includes('PRIVATE-TOKEN'))
+        yield { type: 'text_delta', delta: JSON.stringify({
+          memories: [{ kind: 'episode', content: 'Invented culture', tags: ['group_culture'] }],
+          groupExpressions: ['从未出现的用语'],
+          lifeInterests: [
+            { kind: 'anime', title: '葬送的芙莉莲', sourceMessageId: owner.id },
+            { kind: 'book', title: '冒名的书', sourceMessageId: forged.id },
+            { kind: 'book', title: '编造的书', sourceMessageId: owner.id },
+          ],
+          vibeFeedback: [
+            { sourceMessageId: owner.id, evidenceQuote: '刚才那句感觉太正式了', preferredExample: '我接着看看' },
+            { sourceMessageId: owner.id, evidenceQuote: '刚才那句感觉太正式了', preferredExample: 'PRIVATE-TOKEN' },
+            { sourceMessageId: forged.id, evidenceQuote: '我很喜欢', preferredExample: '冒名的偏好' },
+          ],
+        }) }
+      },
+    },
+  })
+  for (const scope of [ownerScope, publicGroupA, publicGroupB]) {
+    await consolidator.consolidateScope(scope, { now: baseAt, force: true })
+  }
+  const inScope = (viewerScope: UnifiedScopeKey) => storage.longTerm.listEntries({ viewerScope, exactScopeOnly: true })
+  const localMemories = await inScope(publicGroupA)
+  assert.equal(localMemories.length, 1)
+  assert.equal(localMemories[0]?.kind, 'episode')
+  assert.deepEqual(localMemories[0]?.tags, ['group_culture'])
+  assert.equal(localMemories[0]?.portable, false)
+  assert.deepEqual(await inScope(publicGroupB), [])
+  const ownerMemories = await inScope(ownerScope)
+  const interests = normalizeGenericLifeInterests(ownerMemories.map(entry => JSON.parse(entry.content)))
+  assert.deepEqual(interests.map(interest => interest.kind).sort(), ['anime', 'github', 'steam'])
+  assert.equal(interests.find(interest => interest.kind === 'github')?.sourceUrl, 'https://github.com/openai/codex')
+  const samples = await storage.living!.listVibeSamples({ agentId })
+  assert.deepEqual(samples.map(sample => [sample.scopeKind, sample.preferredExample]), [['owner', '我接着看看']])
+  assert.equal(refreshes, 1)
+  await append(publicGroupA, 'alice', '开门放河狸。')
+  await consolidator.consolidateScope(publicGroupA, { now: baseAt + 1, force: true })
+  assert.equal((await inScope(publicGroupA)).length, 1)
+  await storage.redactSubject!({ agentId, subjectId: ownerUserId, scope: ownerScope, now: baseAt + 2 })
+  assert.deepEqual(await storage.living!.listVibeSamples({ agentId }), [])
+  assert.deepEqual(await inScope(ownerScope), [])
+})
 
 function openStorage(t: TestContext): UnifiedStoragePort {
   const storage = createSqliteUnifiedStorage({ filename: ':memory:', now: baseAt })
@@ -55,7 +118,7 @@ test('createSqliteUnifiedStorage exposes living memory store without altering he
   assert.deepEqual(await storage.health(), {
     ok: true,
     dialect: 'sqlite',
-    schemaVersion: 6,
+    schemaVersion: 7,
     workingMessages: 0,
     longTermActiveEntries: 0,
     pendingCommitments: 0,

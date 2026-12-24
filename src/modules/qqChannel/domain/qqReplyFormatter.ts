@@ -37,6 +37,15 @@ const BASE_BEAT_DELAY_MS = 380
 const PER_CODE_POINT_DELAY_MS = 28
 const MAX_CASUAL_BULLET_LINE_CODE_POINTS = 36
 
+export function naturalQqReplyDelayMs(text: string, at: number, timezoneOffsetHours = 0, energy = 100, incoming = ''): number {
+  const hour = new Date(at + timezoneOffsetHours * 3_600_000).getUTCHours()
+  const lateNight = hour >= 23 || hour < 6
+  const limitedEnergy = Math.max(0, Math.min(100, energy))
+  const lengthDelay = Math.min(2_000, codePointLength(text.trim()) * 20 + codePointLength(incoming.trim()) * 8)
+  const energyDelay = Number.isFinite(limitedEnergy) ? (100 - limitedEnergy) * 8 : 0
+  return Math.round(1_200 + lengthDelay + (lateNight ? 800 : 0) + energyDelay)
+}
+
 const FENCE_MARKER_RE = /`{3,}|~{3,}/
 const CODE_BLOCK_RE = /^(?<opening>[ \t]{0,3}(?<fence>(?<marker>`|~)\k<marker>{2,})[^\n]*\n)(?<body>[\s\S]*?)(?<closing>^[ \t]{0,3}\k<fence>\k<marker>*[ \t]*(?=\n|$)|(?![\s\S]))/gm
 const INLINE_CODE_RE = /``(?:(?!``)[^\n])+``|`[^`\n]+`/g

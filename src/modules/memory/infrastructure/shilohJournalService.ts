@@ -51,6 +51,7 @@ interface JournalEvidence {
   readonly completedCommitments: readonly string[]
   readonly episodes: readonly string[]
   readonly goalFindings: readonly string[]
+  readonly lifeSlices: readonly string[]
 }
 
 const DEFAULT_JOURNAL_HOUR = 22
@@ -91,7 +92,7 @@ function computeLocalDayWindow(at: number, timezoneOffsetHours: number): {
 }
 
 function buildFallbackJournal(evidence: JournalEvidence): { readonly entryText: string; readonly mood: string } {
-  const highlights: string[] = []
+  const highlights: string[] = evidence.lifeSlices.slice(-1)
   if (evidence.completedCommitments.length > 0) {
     highlights.push(`一起完成了「${evidence.completedCommitments[0]}」`)
   }
@@ -230,7 +231,10 @@ export function createShilohJournalService(options: ShilohJournalServiceOptions)
       .filter(Boolean)
       .slice(0, 6)
 
-    return { dayKey, messages, completedCommitments, episodes, goalFindings }
+    const lifeSlices = (await livingMemory.getInnerState?.(agentId))?.recentSlices
+      .filter(slice => slice.at >= sinceMs && slice.at <= throughMs)
+      .map(slice => clean(slice.text, 140)).filter(Boolean) ?? []
+    return { dayKey, messages, completedCommitments, episodes, goalFindings, lifeSlices }
   }
 
   async function generate(
@@ -258,7 +262,7 @@ export function createShilohJournalService(options: ShilohJournalServiceOptions)
       evidence.messages.length +
       evidence.completedCommitments.length +
       evidence.episodes.length +
-      evidence.goalFindings.length
+      evidence.goalFindings.length + evidence.lifeSlices.length
     if (totalEvidence === 0) return null
 
     const fallback = buildFallbackJournal(evidence)
@@ -276,7 +280,7 @@ export function createShilohJournalService(options: ShilohJournalServiceOptions)
         disableThinking: true,
         jsonMode: true,
       })
-      if (output) {
+      if (output && allowsText?.(output) !== false) {
         let candidateText: string | undefined = output
         let candidateMood = mood
         const trimmedOutput = output.trim()
@@ -320,6 +324,7 @@ export function createShilohJournalService(options: ShilohJournalServiceOptions)
       completedCommitmentCount: evidence.completedCommitments.length,
       episodeCount: evidence.episodes.length,
       goalFindingCount: evidence.goalFindings.length,
+      lifeSliceCount: evidence.lifeSlices.length,
     })
 
     signal.throwIfAborted()

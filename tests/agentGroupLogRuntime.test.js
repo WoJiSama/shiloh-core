@@ -76,7 +76,7 @@ function createHost(redis, settings = {}) {
         "local total = 0; for _, key in ipairs(KEYS) do total = total + redis.call('LLEN', key) end; return total",
         { keys: queueKeys, arguments: [] })) === 0,
       'all Core inboxes to acknowledge', () => JSON.stringify(diagnostics.slice(-8)))
-      await host.runtime.drain()
+
     },
     async send(target, id, text, extra = {}) {
       const message = f.message(target, id, text, extra)

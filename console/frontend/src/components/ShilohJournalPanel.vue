@@ -33,9 +33,9 @@ async function generate() {
 </script>
 
 <template>
-  <section class="panel journal-panel" aria-label="晚间日记">
+  <section class="panel journal-panel" aria-label="日记">
     <header class="panel-heading">
-      <h2>晚间日记</h2>
+      <h2>日记</h2>
       <NButton
         size="small"
         type="primary"
@@ -53,7 +53,7 @@ async function generate() {
     <NAlert v-if="generationError" type="error">{{ generationError }}</NAlert>
     <NAlert v-if="notice" type="info">{{ notice }}</NAlert>
     <NSpin v-if="loading && !data" size="small" aria-label="正在加载日记" />
-    <NEmpty v-else-if="!error && !data?.entries.length" description="暂无晚间日记" />
+    <NEmpty v-else-if="!error && !data?.entries.length" description="暂无日记" />
     <article v-for="entry in data?.entries" :key="entry.id" class="journal-entry">
       <header>
         <time :datetime="entry.dayKey" class="tabular">{{ entry.dayKey }}</time>

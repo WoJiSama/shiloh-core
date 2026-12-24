@@ -5,12 +5,11 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { decodeQqRecall } from '../dist/backend/adapters/qqMessage.js'
 import { createPersonMemoryStore } from '../dist/backend/modules/memory/infrastructure/personMemoryStore.js'
+import { filterPersonMemoryHistory } from '../dist/backend/modules/memory/infrastructure/personMemoryContext.js'
 import { revokePersonMemoryNotice } from '../dist/backend/modules/memory/infrastructure/personMemoryLifecycle.js'
 import { createMessagePipelineClass } from '../dist/backend/modules/messaging/infrastructure/messagePipeline.js'
 import { createEventEnvelope } from '../dist/backend/modules/messaging/infrastructure/eventEnvelope.js'
 import { createEventEnvelope as createQqPipelineEnvelope } from './helpers/runtime/eventEnvelope.js'
-import { readScopedPersonProfile, filterScopedProfileMessages } from '../dist/backend/modules/memory/infrastructure/personProfileRuntime.js'
-import { createPersonProfileClass } from '../dist/backend/modules/memory/application/personProfileInjector.js'
 import { Reflector } from '../dist/backend/modules/memory/infrastructure/engine/reflector.js'
 import { makeFact } from '../dist/backend/modules/memory/infrastructure/engine/entityModel.js'
 import { MidtermSummaryManager } from '../dist/backend/modules/memory/infrastructure/MidtermSummaryManager.js'
@@ -164,36 +163,6 @@ test('QQ raw recall rejects conflicting attached accounts before job capture and
   assert.equal(captures.at(-1).subType, 'recall')
 })
 
-test('person profiles expose portable group traits and private self evidence through the same policy', async () => {
-  const f = fixture()
-  await f.write('喜欢天文学', { category: 'interest', sensitivity: 'ordinary', portable: true })
-  await f.write('下周准备考试', { category: 'event' })
-  await f.write('别人说他要搬家', { evidenceKind: 'reported', source: f.source('reported', '他说要搬家', sceneA, other) })
-  const groupProfile = await readScopedPersonProfile(f.store, person, { groupId: sceneB.id, viewer: identity })
-  assert.deepEqual(groupProfile.interests, ['喜欢天文学'])
-  assert.deepEqual(groupProfile.facts, [])
-  assert.deepEqual((await readScopedPersonProfile(f.store, person, { groupId: sceneA.id, viewer: identity })).facts, [])
-  const privateProfile = await readScopedPersonProfile(f.store, person, { groupId: undefined, viewer: identity })
-  assert.deepEqual(privateProfile.facts, ['下周准备考试'])
-  assert.equal(await readScopedPersonProfile(f.store, other, { groupId: undefined, viewer: identity }), null)
-  assert.equal(await readScopedPersonProfile(f.store, person, { groupId: undefined }), null)
-  assert.equal(await readScopedPersonProfile(f.store, person, { groupId: undefined, viewer: { ...identity, botId: 'different' } }), null)
-  assert.equal(await readScopedPersonProfile(f.store, person, { groupId: undefined, viewer: { ...identity, personaId: 'different' } }), null)
-})
-
-test('profile injection cannot recover deleted traits through recent messages or cached calls', async () => {
-  const f = fixture(), source = f.source('recent-profile', '我喜欢天文学')
-  const saved = await f.write('喜欢天文学', { source, category: 'interest', sensitivity: 'ordinary', portable: true })
-  const messages = [{ message_id: source.messageId, at: source.at, raw_message: source.excerpt, sender: { user_id: person } }]
-  const Profile = createPersonProfileClass({ getConfig: () => ({ personProfileInjection: { enabled: true } }), getPersonaFor: () => null, getMessages: async () => messages, getCrossGroupProfile: (id, context) => readScopedPersonProfile(f.store, id, context), filterRecentMessages: (group, rows, viewer) => filterScopedProfileMessages(f.store, group, rows, viewer) })
-  const injector = new Profile()
-  assert.match(await injector.build(sceneA.id, person, {}, identity), /天文学/)
-  f.advance()
-  await f.store.forget({ identity, subjectId: person, id: saved.entry.id })
-  assert.doesNotMatch(await injector.build(sceneA.id, person, {}, identity), /天文学/)
-  assert.equal(await readScopedPersonProfile(f.store, person, { groupId: undefined, viewer: identity }), null)
-})
-
 test('history filtering keeps long authentic messages but drops erased source excerpts and old generated echoes', async () => {
   const f = fixture(), raw = `${'历史原文。'.repeat(1200)}我下周参加考试`
   const source = f.source('long-recent', '我下周参加考试')
@@ -204,11 +173,17 @@ test('history filtering keeps long authentic messages but drops erased source ex
     { content: '无来源的旧摘要', sender: {} },
     { message_id: 'unrelated', at: source.at, content: '这是另一条独立消息', sender: { user_id: other } }
   ]
-  assert.equal((await filterScopedProfileMessages(f.store, sceneA.id, messages, identity)).length, 4)
+  const before = await filterPersonMemoryHistory(f.store, identity, sceneA, messages)
+  assert.deepEqual(before.map(row => row.message_id), [source.messageId, 'bot-echo', undefined, 'unrelated'])
+  assert.equal(before[0].content, raw)
   f.advance()
   await f.store.forget({ identity, subjectId: person, id: saved.entry.id })
-  assert.deepEqual((await filterScopedProfileMessages(f.store, sceneA.id, messages, identity)).map(row => row.message_id), ['unrelated'])
-  assert.deepEqual(await filterScopedProfileMessages(f.store, sceneA.id, messages), [])
+  assert.deepEqual((await filterPersonMemoryHistory(f.store, identity, sceneA, messages)).map(row => row.message_id), ['unrelated'])
+  const siblingHistory = [
+    { message_id: 'other-group-message', at: source.at, content: '另一群的原始消息', sender: { user_id: person } },
+    { message_id: 'other-group-echo', at: source.at, content: '可能引用已删除资料', source: 'send', sender: { user_id: identity.botId } }
+  ]
+  assert.deepEqual((await filterPersonMemoryHistory(f.store, identity, sceneB, siblingHistory)).map(row => row.message_id), ['other-group-message'])
 })
 
 function reflector() {

@@ -5,12 +5,12 @@ import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
 
 const [{ createAgentRuntime }, { createPersonMemoryStore }, { personMemoryAddress },
-  { createCommitmentStore }, { createDelegatedMemoryStore }, { createAgentDeferredActionPolicy },
+  { createCommitmentStore }, { createDelegatedMemoryStore },
   { createAgentBindingDirectory, agentBindingIdentity, agentConversationKey, agentPersonaScopeId, conversationAddressKey },
   { AgentManagementError }] = await Promise.all([
   load('core/agentRuntime.js'), load('modules/memory/infrastructure/personMemoryStore.js'),
   load('modules/memory/infrastructure/personMemoryContext.js'), load('modules/commitments/infrastructure/commitmentStore.js'),
-  load('modules/memory/infrastructure/delegatedMemoryStore.js'), load('modules/tools/infrastructure/agentDeferredActionPolicy.js'),
+  load('modules/memory/infrastructure/delegatedMemoryStore.js'),
   load('modules/runtime/domain/agentBindings.js'), load('contracts/agentManagement.js'),
 ])
 const settings = { timeout: 25_000 }, logger = { info() {}, warn() {}, error() {} }, userId = '17008801'
@@ -25,10 +25,6 @@ const operations = (f, context = target => f.context(target).value) => [
   ['profiles.list', () => f.host.management.profiles.list(context())],
   ['profiles.remove', () => f.host.management.profiles.remove(userId, context(targets[0]))],
   ['profiles.removeField', () => f.host.management.profiles.removeField(userId, 'fact', undefined, context(targets[0]))],
-  ['trusteeship.overview', () => f.host.management.trusteeship.overview(context())],
-  ['trusteeship.cancelCommitment', () => f.host.management.trusteeship.cancelCommitment(f.key(targets[0]), 'task-0', context(targets[0]))],
-  ['trusteeship.deleteDelegated', () => f.host.management.trusteeship.deleteDelegated(f.key(targets[0]), 'delegated-0', context(targets[0]))],
-  ['trusteeship.clearFailLog', () => f.host.management.trusteeship.clearFailLog(context())],
 ]
 const conflict = promise => assert.rejects(promise, error => error instanceof AgentManagementError && error.code === 'conflict')
 async function waitFor(probe, description) {
@@ -196,12 +192,12 @@ test('owned management checks share one synchronous configuration observation an
       revision++
     }
   }
-  assert.deepEqual((await f.host.management.trusteeship.overview(parent)).commitments, [])
+  assert.deepEqual(await f.host.management.profiles.list(parent), [])
   invalidate = true
-  await conflict(f.host.management.trusteeship.overview(parent))
+  await conflict(f.host.management.profiles.list(parent))
 })
 
-test('real Core management reads existing person, commitment and delegated partitions across accounts and Agents', settings, async t => {
+test('real Core management reads existing person profiles across accounts and Agents', settings, async t => {
   const f = await fixture(t); await f.seed(); await f.host.start()
   const profiles = await f.host.management.profiles.list(f.context().value)
   assert.equal(profiles.length, 4)
@@ -211,17 +207,6 @@ test('real Core management reads existing person, commitment and delegated parti
     const selected = await f.host.management.profiles.list(f.context(target).value)
     assert.deepEqual(selected.map(row => row.profile.entries[0].text), [`profile-source-${index}`])
   }
-  const overview = await f.host.management.trusteeship.overview(f.context().value)
-  assert.deepEqual(overview.commitments.map(row => row.id).sort(), ['task-0', 'task-1', 'task-2'])
-  assert.deepEqual(overview.delegated.map(row => row.entries[0].content).sort(), ['delegated-source-0', 'delegated-source-1', 'delegated-source-2'])
-  assert.deepEqual(overview.failures.map(row => row.reason).sort(), ['failure-source-0', 'failure-source-1', 'failure-source-2'])
-  for (const [index, target] of targets.slice(0, 3).entries()) {
-    const scoped = await f.host.management.trusteeship.overview(f.context(target).value)
-    assert.deepEqual(scoped.commitments.map(row => row.id), [`task-${index}`])
-    assert.deepEqual(scoped.delegated.map(row => row.entries[0].id), [`delegated-${index}`])
-    assert.equal(scoped.commitments[0].scopeKey, f.key(target))
-  }
-  assert.equal(f.authorizations.every(row => row.binding.connectionId && row.binding.revision && row.binding.target.account.id), true)
 })
 
 test('Core management mutations alter only the selected real storage partition', settings, async t => {
@@ -233,15 +218,6 @@ test('Core management mutations alter only the selected real storage partition',
   assert.deepEqual(await f.delegated.load(f.binding(targets[0])), [])
   assert.equal((await f.delegated.load(f.binding(targets[1]))).length, 1)
   f.advance(1)
-  const fresh = await f.task(targets[0], 'post-forget-task')
-  await f.delegated.update(f.binding(targets[0]), () => ({ entries: [{ id: 'post-forget-delegated', owner: userId, ownerName: '隔离用户',
-    content: '新的托付', dueAt: 0, status: 'active', createdAt: f.now, updatedAt: f.now, sourceAt: f.now }], result: true }))
-  assert.equal(await f.host.management.trusteeship.cancelCommitment(f.key(targets[0]), fresh.id, f.context(targets[0]).value), true)
-  assert.equal((await f.store.getCommitment(fresh.id)).status, 'cancelled')
-  assert.equal(await f.host.management.trusteeship.deleteDelegated(f.key(targets[0]), 'post-forget-delegated', f.context(targets[0]).value), true)
-  await f.store.appendFailLog({ id: fresh.id, intent: fresh.intent, group_id: fresh.group_id, reason: 'new failure', at: f.now })
-  assert.equal(await f.host.management.trusteeship.clearFailLog(f.context(targets[0]).value), true)
-  assert.deepEqual((await f.host.management.trusteeship.overview(f.context().value)).failures.map(row => row.reason).sort(), ['failure-source-1', 'failure-source-2'])
 })
 
 test('Core forget bridges the original durable cutoff, exposes all four source owners and resumes without replaying source deletion', settings, async t => {
@@ -319,7 +295,7 @@ for (const revoked of ['stop', 'execution', 'external-signal']) {
 
 for (const revoked of ['stop', 'execution', 'external-signal', 'request', 'binding']) {
   test(`Core rechecks ${revoked} revoked during awaited management authorization before touching records`, settings, async t => {
-    for (let index = 0; index < 7; index++) {
+    for (let index = 0; index < operations({}).length; index++) {
       const f = await fixture(t); await f.seed(); await f.host.start()
       const before = await f.snapshot(), pending = f.context(targets[0]), writes = f.writes.length
       f.hooks.authorize = async () => {
@@ -338,60 +314,6 @@ for (const revoked of ['stop', 'execution', 'external-signal', 'request', 'bindi
     }
   })
 }
-
-test('management cancellation reaches the actual in-flight Core deferred worker immediately', settings, async t => {
-  // Disable interval polling so only the store invalidation listener can end this suspended authorization.
-  t.mock.timers.enable({ apis: ['setInterval'] })
-  const entered = Promise.withResolvers(), suspended = Promise.withResolvers()
-  t.after(() => suspended.resolve())
-  let ready = false, captured, effects = 0, sends = 0
-  const sourceAt = Date.now() - 1000
-  const adapter = { id: 'qq-0', account, botUserId: account.id, isReady: () => ready,
-    start() { ready = true }, stop() { ready = false },
-    async readConversationMember(target, user, guard) {
-      captured = guard; entered.resolve(); await suspended.promise
-      return { target, observedAt: Date.now(), member: { user, role: 'member' } }
-    },
-    async readMessage(target, id) { return { version: 1, conversation: target, sender: { ...account, id: userId }, messageId: id,
-      occurredAt: sourceAt, text: '按批准计划执行一次', parts: [{ kind: 'text', text: '按批准计划执行一次' }], mentions: [], directedToAccount: false } },
-    actions: { async send() { sends++; return { state: 'sent', messageId: 'must-not-send' } } } }
-  const definition = { name: 'managementCancellationTool', executor: 'custom', definitionId: 'fixture:management-cancel:v1',
-    isCurrent: () => true, validate: input => input.value === 'fixed', async execute() { effects++; return { status: 'succeeded', content: 'must-not-execute' } } }
-  const policy = { enabled: true, rules: [] }
-  const f = await fixture(t, { adapters: [adapter],
-    deferredActions: policy,
-    getSection: () => ({ enabled: true, allGroups: true, reflection: { enabled: false }, consistency: { enabled: false },
-      rhythm: { enabled: false }, wakeGate: { enabled: false }, wake: { probability: 0, proactiveProbability: 0 },
-      toolPolicy: { mode: 'open', allowTools: [definition.name] } }),
-    toolRegistry: { builtIn: [{ name: definition.name, description: 'fixture capability', parameters: { type: 'object',
-      properties: { value: { type: 'string' } }, required: ['value'], additionalProperties: false },
-      execute: async () => ({ status: 'failed', content: 'not a model test' }) }] },
-    getDeferredActionDefinitions: () => [definition] })
-  const binding = f.binding(targets[0]), creator = { ...account, id: userId }, dueAt = f.now + 60_000
-  const action = { tool: definition.name, executor: definition.executor, definitionId: definition.definitionId, params: { value: 'fixed' } }
-  policy.rules.push({ id: 'management-rule', revision: 'r1', bindingIdentity: agentBindingIdentity(binding), scopeKey: f.key(targets[0]),
-    creatorIds: [userId], tool: definition.name, executor: definition.executor, definitionId: definition.definitionId, maxDelayMs: 86_400_000 })
-  const issuer = createAgentDeferredActionPolicy({ getConfig: () => policy, resolveDefinition: () => definition,
-    mode: () => 'simulation', isToolAllowed: () => true, verifyAuthority: async () => 'allowed', now: () => f.now })
-  const grant = await issuer.issue({ binding, creator, action, dueAt, source: { kind: 'message', messageId: 'cancel-source', at: sourceAt }, requestText: '按批准计划执行一次' })
-  assert.ok(grant)
-  await f.task(targets[0], 'inflight-task', { schedule: { kind: 'once', time: dueAt }, next_run_at: dueAt,
-    deferredAction: { version: 1, action, grant, state: 'pending', attemptedAt: 0, settledAt: 0, resultCode: '' } })
-  f.advance(60_001); await f.host.start()
-  let timer
-  try {
-    await Promise.race([entered.promise, new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('real Core deferred authorization never started')), 5000)
-    })])
-  } finally { clearTimeout(timer) }
-  assert.equal(captured.signal.aborted, false)
-  assert.equal(await f.host.management.trusteeship.cancelCommitment(f.key(targets[0]), 'inflight-task', f.context(targets[0]).value), true)
-  assert.equal(captured.signal.aborted, true, 'cancellation must abort without periodic claim polling')
-  assert.equal((await f.store.getCommitment('inflight-task')).status, 'cancelled')
-  suspended.resolve(); await f.host.resumePendingWork(); await f.host.stop()
-  assert.equal(effects, 0); assert.equal(sends, 0)
-  assert.equal((await f.store.getCommitment('inflight-task')).status, 'cancelled')
-})
 
 for (const method of ['remove', 'removeField']) {
   test(`authorized profiles.${method} aborts actual Core media work before tombstone I/O while denied work remains live`, settings, async t => {

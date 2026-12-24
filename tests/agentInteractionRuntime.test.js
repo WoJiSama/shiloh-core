@@ -5,14 +5,11 @@ import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js
 import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 
 const { createAgentRuntime } = await load('core/agentRuntime.js')
-const { createAgentBindingDirectory, agentBindingToken, agentPersonaScopeId, conversationAddressKey, platformAccountKey } = await load('modules/runtime/domain/agentBindings.js')
+const { createAgentBindingDirectory, conversationAddressKey, platformAccountKey } = await load('modules/runtime/domain/agentBindings.js')
 const { createAgentDiagnostics } = await load('modules/runtime/infrastructure/agentDiagnostics.js')
 const { agentInboxQueueKey } = await load('modules/runtime/infrastructure/agentInbox.js')
 const { createTextPersonMemoryStore } = await load('modules/memory/infrastructure/textPersonMemoryStore.js')
 const { createConversationMemoryStore, conversationMemoryId } = await load('modules/memory/infrastructure/conversationMemoryStore.js')
-const { createDefaultSimSession } = await load('modules/simulation/domain/simConfig.js')
-const { simulationAddressKey } = await load('modules/simulation/infrastructure/simulationAddress.js')
-const { simulationSessionKey, simulationBusyKey } = await load('modules/simulation/infrastructure/simSessionStore.js')
 const redisTest = { skip: !redisAvailable, timeout: 25_000 }
 const toolNames = ['pokeTool', 'likeTool', 'reactionTool']
 const names = request => request.tools?.map(tool => tool.function.name) ?? []
@@ -20,7 +17,6 @@ const call = (name, args = {}) => ({ choices: [{ message: { role: 'assistant', c
   { id: name + '-call', type: 'function', function: { name, arguments: JSON.stringify(args) } },
 ] } }] })
 const answer = content => ({ choices: [{ message: { role: 'assistant', content } }] })
-const finish = () => call('simFinishTurn', { choice: 'silent', reason: '互动专项验证结束' })
 const sourceKey = (target, id) => JSON.stringify([conversationAddressKey(target), id])
 const deferred = () => Promise.withResolvers()
 let fixtureId = 0
@@ -48,14 +44,7 @@ async function fixture(t, settings = {}) {
   const diagnostics = createAgentDiagnostics({ logger, now: () => clock, sink: { async append(event) { events.push(event); return true } } })
   // Private turns wait in one queue per conversation; the legacy account-wide private queue is never written and cannot witness a pending friend turn.
   const queueKeys = [redis.prefix + agentInboxQueueKey({ account, kind: 'private', conversationId: privateTarget.id }),
-    ...['group-text', 'privacy', 'simulation', 'group-log'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)]
-  if (settings.simulation) {
-    const initial = createDefaultSimSession(clock), binding = directory.resolve(group)
-    initial.bootstrapSent = true; initial.botId = account.id; initial.bindingToken = agentBindingToken(binding); initial.personaId = agentPersonaScopeId(binding.agentId)
-    initial.nextProactiveCheckAt = settings.proactive ? 0 : clock + 86_400_000
-    initial.wakeConfig.triggers = { ...initial.wakeConfig.triggers, probability: 0, question: false, nameMention: false, anyMessage: false }
-    await redis.storage.set(simulationSessionKey(simulationAddressKey(group)), JSON.stringify(initial))
-  }
+    ...['group-text', 'privacy', 'group-log'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)]
   function makeHost() {
     const actions = {
       async send(action, guard) {
@@ -72,7 +61,7 @@ async function fixture(t, settings = {}) {
     }
     return createAgentRuntime({ storage: redis.storage, isExecutionCurrent: redis.isCurrent, now: () => clock, diagnostics,
       interactions: { enabled: settings.enabled !== false }, isInteractionsCurrent: () => current,
-      privateChatEnabled: true, useTextGroup: target => target.kind === 'group' && !settings.simulation, textGroupRevision: 'interaction-text-config',
+      privateChatEnabled: true, useTextGroup: target => target.kind === 'group', textGroupRevision: 'interaction-text-config',
       groupTextTools: target => target.id === group.id ? settings.tools ?? toolNames : [],
       ...(settings.history ? { history: { enabled: true, retentionDays: 30, maxMessagesPerConversation: 100 } } : {}),
       memorySystem: { enabled: true, userExtractDebounceSeconds: 0, userExtractMaxBatchMessages: 1 },
@@ -104,8 +93,7 @@ async function fixture(t, settings = {}) {
       async YTapi(request, _config, signal, isCurrent, ensureCurrent) {
         await ensureCurrent?.(); if (signal?.aborted || isCurrent?.() === false) throw Error('stale interaction model')
         requests.push(structuredClone(request))
-        return settings.model ? settings.model(request, requests.length, f) : settings.simulation
-          ? requests.length === 1 ? call('pokeTool', { target: sender.id }) : finish() : call('pokeTool', { target: sender.id })
+        return settings.model ? settings.model(request, requests.length, f) : call('pokeTool', { target: sender.id })
       },
     })
   }
@@ -119,21 +107,13 @@ async function fixture(t, settings = {}) {
     async drained() {
       await waitFor(async () => Number(await redis.reader.eval("local total = 0; for _, key in ipairs(KEYS) do total = total + redis.call('LLEN', key) end; return total", { keys: queueKeys, arguments: [] })) === 0,
         () => JSON.stringify(events.slice(-5)))
-      await host.runtime.drain()
-      if (settings.simulation) await waitFor(async () => !await redis.reader.exists(redis.prefix + simulationBusyKey(simulationAddressKey(group))), () => logs.join('\n'))
+
     },
     async send(text, extra) {
-      const before = requests.length, message = f.message(text, extra); await f.emit(message)
-      if (settings.simulation && message.directedToAccount) await waitFor(() => requests.length > before, () => logs.join('\n'))
+      const message = f.message(text, extra); await f.emit(message)
       await f.drained(); return message
     },
     async restart() { await host.stop(); host = makeHost(); await host.start() },
-    async session() { return JSON.parse(await redis.storage.get(simulationSessionKey(simulationAddressKey(group))) || 'null') },
-    async sweep() {
-      const before = requests.length; clock += 2 * 60 * 60_000; await host.runtime.sweepOnce()
-      await waitFor(async () => requests.length > before && !await redis.reader.exists(redis.prefix + simulationBusyKey(simulationAddressKey(group))), () => logs.join('\n'))
-      await host.runtime.drain()
-    },
     async raw(pattern = '*') {
       const rows = []
       for (const key of await redis.reader.keys(redis.prefix + pattern)) if (await redis.reader.type(key) === 'string') rows.push([key.slice(redis.prefix.length), await redis.reader.get(key)])
@@ -306,51 +286,4 @@ for (const settings of [{ enabled: false }, { port: false }, { readPort: false }
   const f = await fixture(t, { ...settings, model: () => answer('普通回复') })
   await f.send('普通群对话'); assert.equal(names(f.requests[0]).some(name => toolNames.includes(name)), false)
   assert.equal(f.attempts.length, 0); assert.equal(f.effects.length, 0)
-})
-
-test('simulation human poke uses the same neutral Core interaction workflow and never fabricates a message confirmation', redisTest, async t => {
-  const f = await fixture(t, { simulation: true }), original = await f.send()
-  assert.ok(names(f.requests[0]).includes('pokeTool')); assert.equal(f.effects.length, 1); assert.equal(f.sends.length, 0)
-  assert.deepEqual(f.effects[0], { version: 1, kind: 'conversation.interact', target: f.group, binding: f.binding(), interaction: { kind: 'poke', user: f.sender } })
-  assert.ok(f.reads.some(read => read.id === original.messageId))
-  const session = await f.session(); assert.equal(session.sendTimes.length, 1); assert.deepEqual(session.confirmedMessageIds ?? [], [])
-})
-
-test('simulation unknown interaction freezes a subsequent explicit text send and duplicate inbox replay after restart', redisTest, async t => {
-  const f = await fixture(t, { simulation: true, receipt: { state: 'unknown' }, model(_request, index, run) {
-    return index === 1 ? call('pokeTool', { target: run.sender.id }) : index === 2
-      ? call('simSendMessage', { continuation: 'chat', messages: ['未知互动后不得发布的额外说明'] }) : finish()
-  } })
-  const original = await f.send()
-  assert.equal(f.effects.length, 1); assert.equal(f.sends.length, 0)
-  assert.ok(f.events.some(event => event.operation === 'interaction' && event.outcome === 'unknown'))
-  const previousRequests = f.requests.length
-  await f.emit(original); await f.drained(); await f.restart(); await f.emit(original); await f.drained()
-  assert.equal(f.effects.length, 1); assert.equal(f.sends.length, 0); assert.equal(f.requests.length, previousRequests)
-  const session = await f.session(); assert.equal(session.sendTimes.length, 0); assert.deepEqual(session.confirmedMessageIds ?? [], [])
-})
-
-test('simulation autonomous poke uses a fresh member proof and an opaque neutral user ID without borrowing a human trigger', redisTest, async t => {
-  let proactiveStarted = false
-  const f = await fixture(t, { simulation: true, proactive: true, model(_request, _index, run) {
-    if (!proactiveStarted) { proactiveStarted = true; return call('simSendPoke', { userId: run.friend.id }) }
-    return finish()
-  } })
-  await f.send('普通背景消息', { directedToAccount: false, mentions: [] }); assert.equal(f.requests.length, 0)
-  await f.sweep()
-  assert.ok(names(f.requests[0]).includes('simSendPoke')); assert.equal(names(f.requests[0]).some(name => toolNames.includes(name)), false)
-  assert.equal(f.effects.length, 1); assert.equal(f.sends.length, 0)
-  assert.deepEqual(f.effects[0].interaction, { kind: 'poke', user: f.friend }); assert.deepEqual(f.effects[0].target, f.group)
-  assert.ok(f.memberReads.some(read => read.user.id === f.friend.id)); assert.equal(f.reads.length, 0)
-  const session = await f.session(); assert.equal(session.lastWakeReason.kind, 'proactiveCheck'); assert.equal(session.sendTimes.length, 1)
-  assert.deepEqual(session.confirmedMessageIds ?? [], [])
-})
-
-test('simulation without an interaction port declares neither human interaction tools nor autonomous poke', redisTest, async t => {
-  const f = await fixture(t, { simulation: true, proactive: true, port: false, model: () => finish() })
-  await f.send(); assert.equal(names(f.requests[0]).some(name => toolNames.includes(name) || name === 'simSendPoke'), false)
-  assert.equal(f.effects.length, 0); assert.equal(f.attempts.length, 0)
-  const count = f.requests.length; await f.sweep()
-  assert.ok(f.requests.length > count)
-  assert.ok(f.requests.slice(count).every(request => names(request).every(name => !toolNames.includes(name) && name !== 'simSendPoke')))
 })

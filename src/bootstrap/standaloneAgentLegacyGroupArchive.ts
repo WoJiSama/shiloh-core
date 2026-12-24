@@ -11,12 +11,10 @@ import { commitStandaloneTransfer } from './standaloneAgentMigration.js'
 import { standaloneAgentSecrets } from './standaloneAgentSecrets.js'
 import { agentBindingToken } from '../modules/runtime/domain/agentBindings.js'
 import { agentRedisPrefix, connectAgentRedis } from '../modules/runtime/infrastructure/agentRedis.js'
-import { createAgentSemanticMemoryStore } from '../modules/memory/infrastructure/agentSemanticMemoryStore.js'
 import { createAgentSecretTextCheck } from '../modules/messaging/infrastructure/agentSecretText.js'
 import { createForbiddenWordGuard } from '../modules/conversation/domain/forbiddenWordGuard.js'
 
 const execute = promisify(execFile)
-const day = 86_400_000
 const archiveEvidenceReader = [
   'import hashlib, json, sys, tarfile',
   'from pathlib import PurePosixPath',
@@ -152,23 +150,9 @@ export async function runStandaloneLegacyGroupArchiveMigration(config: ReturnTyp
           sourceArchiveDir: path.join(base, 'message_archive'), history: config.history, now, checks,
           isCurrent: stagingCurrent, allowsText, ...(!options.apply ? { previewWhileRunning: true } : {}),
         })
-        const semantic = createAgentSemanticMemoryStore({
-          get: key => redis.get(prefix + key),
-          eval: (script, request) => redis.eval(script, { ...request, keys: request.keys.map(key => prefix + key) }),
-        })
-        const recent = result.portableRows
-          .filter(row => row.at >= now - config.semanticMemory.retentionDays * day && row.text.trim().length <= 1600)
-          .map(row => ({ messageId: row.messageId, authorId: row.authorId, name: row.name, text: row.text.trim(), at: row.at }))
-        const staged = config.semanticMemory.enabled ? await semantic.planSourceImport({ agentId: binding.agentId, target },
-          recent, config.semanticMemory.maxMessagesPerConversation) : { imported: 0, checks: [] }
-        for (const guard of staged.checks) {
-          const key = prefix + guard.key, prior = checks.get(key)
-          if (prior && prior.value !== guard.value) return fail('语义隐私或来源库在预演期间改变')
-          checks.set(key, { ...guard, key })
-        }
         if (!groupCurrent() || !result.isCurrent()) return fail('会话绑定、来源或宿主配置已变更')
         if (options.apply) await commitStandaloneTransfer(redis, [...checks.values()].filter(check => check.key.startsWith(prefix)))
-        report.push({ groupId: target.id, ...result.report, semanticSources: staged.imported })
+        report.push({ groupId: target.id, ...result.report })
       }
       return { mode: options.apply ? 'applied' : 'preview', groups: report }
     })

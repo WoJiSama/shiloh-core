@@ -14,7 +14,7 @@ export function standaloneAgentSecrets(config: ReturnType<typeof readStandaloneA
   const proxySecrets = torrentProxy ? [torrentProxy.href, torrentProxy.username, torrentProxy.password].flatMap(value => {
     try { return [value, decodeURIComponent(value)] } catch { return [value] }
   }) : []
-  return [config.characterWorker?.token, config.characterConsistency?.apiKey,
+  return [
     ...Object.values(config.modelPools).flatMap(pool => pool.entries.map(({ backend }) => backend.apiKey)),
     config.tools.localEmoji.analysis?.apiKey, config.tools.localEmoji.embedding?.apiKey, config.tools.localEmoji.tools?.apiKey,
     config.tools.search?.apiKey, config.tools.deltaForce?.apiKey, config.tools.github?.token,

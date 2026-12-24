@@ -3,7 +3,7 @@
  */
 import type { KernelMessageAttachment, KernelQuotedMessage } from './agentKernel.js'
 import type { DeliveryReceipt } from './delivery.js'
-import type { QqMessageProcessingRecord, TrustDomain } from './unifiedStorage.js'
+import type { QqMessageProcessingRecord, TrustDomain, UnifiedScopeKey } from './unifiedStorage.js'
 
 export const MAX_QQ_TURN_IMAGES = 2
 
@@ -136,6 +136,12 @@ export interface QqIncomingRecallInput {
 }
 
 export interface QqKernelRouterPort {
+  sendAmbientGroupText?(input: {
+    scope: UnifiedScopeKey; accountId: string; groupId: string; personaId: string; text: string
+    isCurrent(): boolean
+    verify(): Promise<boolean>
+    send(): Promise<DeliveryReceipt>
+  }): Promise<boolean>
   handleIncomingMessage(input: QqIncomingTurnInput): Promise<QqKernelRouteOutcome>
   handleIncomingNudge?(input: QqIncomingNudgeInput): Promise<QqNudgeRouteOutcome>
   handleRecall?(input: QqIncomingRecallInput): Promise<void>

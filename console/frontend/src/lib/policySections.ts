@@ -1,6 +1,6 @@
 import type { SchemaFieldDefinition, SchemaGroup } from './schemaState'
 
-export type PolicyKind = 'dice' | 'tracking' | 'memory'
+export type PolicyKind = 'dice' | 'tracking'
 export interface PolicySection {
   id: string
   label: string
@@ -56,29 +56,6 @@ const rules: Record<PolicyKind, SectionRule[]> = {
       label: '画像与复读',
       matches: (_, group) => /复读跟读|画像注入/.test(group.label)
     }
-  ],
-  memory: [
-    {
-      id: 'basics',
-      label: '保存与提取',
-      matches: (_, group) => /基础与容量|抽取调度/.test(group.label)
-    },
-    {
-      id: 'recall',
-      label: '召回与注入',
-      matches: (_, group) => /注入控制|语义召回|群知识语义裁决/.test(group.label)
-    },
-    {
-      id: 'consolidation',
-      label: '巩固与回扣',
-      matches: (_, group) => /反思巩固|时间回扣/.test(group.label)
-    },
-    {
-      id: 'evolution',
-      label: '演化与纠错',
-      matches: (_, group) => /强度演化|自纠错/.test(group.label)
-    },
-    { id: 'midterm', label: '中期摘要', matches: (_, group) => /中期记忆/.test(group.label) }
   ]
 }
 
@@ -110,10 +87,6 @@ export function policyAdvanced(kind: string, field: SchemaFieldDefinition) {
     return /^smartTrigger\.(avgLatencyDefaultMs|gateContextSize|directTriggerMergeMaxMessages|activeChatTtlHours|focusMaxNoAction|fadingForceGate|continuationKeywordMaxCount|promptHintBusyGroupRate|promptHintRateLimitWarn)$/.test(
       field.field
     )
-  if (kind === 'memory')
-    return /^memorySystem\.(semanticDupCosine|knowledgeDecisionTimeoutMs|knowledgeDecisionInlineWaitMs|knowledgeDecisionMaxTokens)$/.test(
-      field.field
-    )
   return false
 }
 
@@ -131,12 +104,5 @@ export const policyHelp: Record<PolicyKind, Record<string, string>> = {
     focus: '控制一轮对话保持焦点和逐步退出的时间，以及冷群空窗后的再次判断。',
     limits: '约束主动回复频率，预先跳过无关消息，并向追踪模型提供群活跃度提示。',
     profiles: '控制近期发言画像的注入，以及机器人参与群内复读的条件。'
-  },
-  memory: {
-    basics: '设置长期记忆开关、保存容量和提取频率。模型连接在 AI 模型页配置。',
-    recall: '限制每次回复携带的记忆量，设置语义召回、去重和群知识确认的等待预算。',
-    consolidation: '控制记忆整理与自然回扣；时间回扣只在回复内自然提起，不会主动发消息。',
-    evolution: '设置记忆随时间衰减、被召回时强化，以及出错后的降权方式。',
-    midterm: '以滚动摘要保存近期对话主线，设置触发条数、摘要长度、保留时间和模型。'
   }
 }

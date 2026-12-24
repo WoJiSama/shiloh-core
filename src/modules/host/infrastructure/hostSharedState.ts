@@ -4,28 +4,26 @@ import path from 'node:path'
 import YAML from 'yaml'
 import type {createMemoryManagerClass} from '../../memory/infrastructure/memoryManager.js'
 import type {createEmotionManagerClass} from '../../memory/application/emotionManager.js'
-import type {createExpressionLearnerClass} from '../../memory/application/expressionLearner.js'
 import type {createMessageManagerClass} from '../../messaging/application/recentMessages.js'
 import KnowledgeSearcher from '../../knowledge/infrastructure/KnowledgeSearcher.js'
 import KnowledgeExpander from '../../knowledge/infrastructure/KnowledgeExpander.js'
 import {applyToolRegistrySnapshot,refreshLocalToolSnapshot,type LocalToolRegistry} from '../../tools/infrastructure/LocalToolRegistry.js'
 type MemoryClass=ReturnType<typeof createMemoryManagerClass>
 type EmotionClass=ReturnType<typeof createEmotionManagerClass>
-type ExpressionClass=ReturnType<typeof createExpressionLearnerClass>
 type MessageClass=ReturnType<typeof createMessageManagerClass>
 export interface HostSharedConfig {
  groupMaxMessages?:number;groupChatMemoryMinutes?:number;groupChatMemoryDays?:number;
  emotionSystem?:ConstructorParameters<EmotionClass>[0];memorySystem?:ConstructorParameters<MemoryClass>[0];
- expressionLearning?:ConstructorParameters<ExpressionClass>[0];memoryAiConfig?:{memoryAiUrl?:string;memoryAiApikey?:string;memoryAiModel?:string}|null;
+ memoryAiConfig?:{memoryAiUrl?:string;memoryAiApikey?:string;memoryAiModel?:string}|null;
  embeddingAiConfig?:{embeddingApiKey?:string;embeddingApiUrl?:string;embeddingApiModel?:string}|null;
  knowledgeSystem?:{enabled?:boolean;topN?:number;threshold?:number};oneapi_tools?:unknown;qqMusicToken?:string
 }
-interface SharedCore {messageManager:InstanceType<MessageClass>;emotionManager:InstanceType<EmotionClass>;memoryManager:InstanceType<MemoryClass>;expressionLearner:InstanceType<ExpressionClass>;knowledgeSearcher:KnowledgeSearcher|null;sessionMap:Map<string,ChatTurnSession>}
+interface SharedCore {messageManager:InstanceType<MessageClass>;emotionManager:InstanceType<EmotionClass>;memoryManager:InstanceType<MemoryClass>;knowledgeSearcher:KnowledgeSearcher|null;sessionMap:Map<string,ChatTurnSession>}
 export type HostSharedState=SharedCore & Omit<ReturnType<LocalToolRegistry['getSnapshot']>,'toolSkills'>
 interface MusicTool {musicCookies:{qqmusic?:string};updateTime:number;updateQQMusicCk():Promise<unknown>}
 function musicTool(value:unknown):value is MusicTool {if(!value||typeof value!=='object')return false;return 'musicCookies' in value&&!!value.musicCookies&&typeof value.musicCookies==='object'&&'updateQQMusicCk'in value&&typeof value.updateQQMusicCk==='function'}
 export interface HostSharedPorts {
- cwd:string;MessageManager:MessageClass;MemoryManager:MemoryClass;EmotionManager:EmotionClass;ExpressionLearner:ExpressionClass;
+ cwd:string;MessageManager:MessageClass;MemoryManager:MemoryClass;EmotionManager:EmotionClass;
  localToolRegistry:LocalToolRegistry;logger:{info(message:string):void;error(message:string,error?:unknown):void};
  installRuntime(config:HostSharedConfig,state:HostSharedState):void;publishState(state:HostSharedState):void;
  toolConfigHasName(config:unknown,name:string):boolean;scheduleJob(expression:string,work:()=>Promise<void>):unknown
@@ -50,10 +48,10 @@ export function createHostSharedState(ports:HostSharedPorts){
   if(state){
    state.messageManager.GROUP_MAX_MESSAGES=config.groupMaxMessages||100;state.messageManager.setCacheExpire(cacheOptions(config))
    Object.assign(state.emotionManager.config,{decayRate:config.emotionSystem?.decayRate||0.02,eventWeights:{...state.emotionManager.config.eventWeights,...config.emotionSystem?.eventWeights}})
-   state.memoryManager.updateConfig(memoryConfig(config));Object.assign(state.expressionLearner.config,{...config.expressionLearning,memoryAiConfig:config.memoryAiConfig||null})
+   state.memoryManager.updateConfig(memoryConfig(config))
    if(config.knowledgeSystem?.enabled){if(state.knowledgeSearcher)Object.assign(state.knowledgeSearcher,knowledgeConfig(config));else state.knowledgeSearcher=new KnowledgeSearcher(knowledgeConfig(config))}else state.knowledgeSearcher=null
   }else{
-   state=applyToolRegistrySnapshot({messageManager:new ports.MessageManager({privateMaxMessages:100,...config.groupMaxMessages===undefined?{}:{groupMaxMessages:config.groupMaxMessages},messageMaxLength:9999,...cacheOptions(config)}),emotionManager:new ports.EmotionManager(config.emotionSystem||{}),memoryManager:new ports.MemoryManager(memoryConfig(config)),expressionLearner:new ports.ExpressionLearner({...config.expressionLearning,memoryAiConfig:config.memoryAiConfig||null}),knowledgeSearcher:config.knowledgeSystem?.enabled?new KnowledgeSearcher(knowledgeConfig(config)):null,sessionMap:new Map<string,ChatTurnSession>()},ports.localToolRegistry.getSnapshot())
+   state=applyToolRegistrySnapshot({messageManager:new ports.MessageManager({privateMaxMessages:100,...config.groupMaxMessages===undefined?{}:{groupMaxMessages:config.groupMaxMessages},messageMaxLength:9999,...cacheOptions(config)}),emotionManager:new ports.EmotionManager(config.emotionSystem||{}),memoryManager:new ports.MemoryManager(memoryConfig(config)),knowledgeSearcher:config.knowledgeSystem?.enabled?new KnowledgeSearcher(knowledgeConfig(config)):null,sessionMap:new Map<string,ChatTurnSession>()},ports.localToolRegistry.getSnapshot())
    ports.publishState(state)
    const db=knowledgeConfig(config).dbPath,source=path.join(ports.cwd,'plugins/shiloh-plugin/database_default/knowledge-base.txt')
    if(config.knowledgeSystem?.enabled&&!fs.existsSync(db)&&fs.existsSync(source)){

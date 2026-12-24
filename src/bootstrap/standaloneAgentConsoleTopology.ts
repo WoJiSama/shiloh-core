@@ -11,8 +11,8 @@ import {qqId} from '../adapters/qqIdentity.js'
 import {readStandaloneDingTalkConnection,validateStandaloneBindingAddress} from './standaloneDingTalkConfig.js'
 import {agentConversationKey,createAgentBindingDirectory} from '../modules/runtime/domain/agentBindings.js'
 import {normalizePersonaEntry,PERSONA_ENTRY_FIELDS} from '../modules/conversation/infrastructure/personaLibrary.js'
-import {normalizeSimToolPolicy,resolveSimToolSurface} from '../modules/simulation/domain/toolPolicy.js'
-import {groupTextToolNames} from '../modules/conversation/infrastructure/groupTextTools.js'
+import {normalizeSimToolPolicy,resolveSimToolSurface} from '../modules/tools/domain/agentToolPolicy.js'
+import {groupTextToolNames, isRetiredGroupTextToolName, isTextRegistryToolName} from '../modules/conversation/infrastructure/groupTextTools.js'
 
 type Data=Record<string,unknown>
 type Transport='forward-websocket'|'reverse-websocket'|'dingtalk-stream'
@@ -189,8 +189,9 @@ function permissions(host:Data,conversations:readonly Conversation[]):Standalone
     })
     if(textGroup){
       const entry=record(textGroup),tools=names(entry.tools)
-      if(Object.keys(entry).some(key=>!['connectionId','conversationId','tools'].includes(key))||!tools||tools.some(tool=>!groupTextToolNames.some(name=>name===tool)))return fail()
-      return {scopeKey,mode:'text' as const,tools,note:'继承此完整账号及会话的 textGroups 工具清单；执行仍受运行时权限检查；本次不新增工具授权。'}
+      if(Object.keys(entry).some(key=>!['connectionId','conversationId','tools'].includes(key))||!tools||
+        tools.some(tool=>!groupTextToolNames.some(name=>name===tool)&&!isRetiredGroupTextToolName(tool)&&!isTextRegistryToolName(tool)))return fail()
+      return {scopeKey,mode:'text' as const,tools:tools.filter(tool=>!isRetiredGroupTextToolName(tool)),note:'继承此完整账号及会话的 textGroups 工具清单；执行仍受运行时权限检查；本次不新增工具授权。'}
     }
     const simulation=host.simulation===undefined?{}:record(host.simulation),policy=simulation.toolPolicy===undefined?{}:record(simulation.toolPolicy)
     const extra=names(simulation.extraTools),allow=names(policy.allowTools),deny=names(policy.denyTools)
@@ -204,9 +205,9 @@ function permissions(host:Data,conversations:readonly Conversation[]):Standalone
     const enabled=simulation.enabled!==false
     const tools=enabled&&understood?resolveSimToolSurface({policy:normalizeSimToolPolicy(policy),builtInNames:[],extraTools:extra!,groupId:target.id}):[]
     return {scopeKey,mode:'simulation' as const,tools,
-      note:!enabled?'现有 simulation.enabled 为 false；此绑定不会开启仿真，也不新增工具授权。':!understood
-        ?'继承现有仿真配置；工具策略含未识别规则，无法列出有效工具，须核对运行时策略；本次不新增工具授权。'
-        :'继承现有仿真配置；仅列显式声明且未被策略排除的工具名，默认内置工具面、工具实例可用性及群开关仍以运行时为准；本次不新增工具授权。'}
+      note:!enabled?'现有配置关闭旧工具清单。QQ 的参与方式由内核设置管理。':!understood
+        ?'工具策略含未识别规则，须核对运行时授权。'
+        :'列出已声明且通过当前策略的工具，实际权限以运行时为准。'}
   })
 }
 function safe<T>(operation:()=>T):T {try{return operation()}catch{return fail()}}

@@ -3,9 +3,8 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createAgentBindingDirectory, createAgentRuntime } from '../dist/backend/core/index.js'
 import { createAgentTools } from '../dist/backend/modules/tools/infrastructure/agentTools.js'
-import { createDefaultSimSession } from '../dist/backend/modules/simulation/domain/simConfig.js'
-import { simulationAddressKey } from '../dist/backend/modules/simulation/infrastructure/simulationAddress.js'
-import { simulationBusyKey, simulationSessionKey } from '../dist/backend/modules/simulation/infrastructure/simSessionStore.js'
+import { simulationAddressKey } from '../dist/backend/modules/runtime/domain/agentConversationStorageKey.js'
+import { platformAccountKey } from '../dist/backend/modules/runtime/domain/agentBindings.js'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
 
 const schema = { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false }
@@ -164,7 +163,7 @@ test('Core tools obey policy and pass neutral identities, scoped usage and bindi
 }, async t => {
   const { reader, storage, prefix, isCurrent } = await createAgentRedisFixture(t, 'tool-registry')
   const account = { platform: 'fixture', namespace: 'tenant', id: 'bot/account' }
-  const target = { account, kind: 'channel', id: 'space/thread' }
+  const target = { account, kind: 'group', id: 'space/thread' }
   const sender = { ...account, id: 'member/person' }
   const config = {
     version: 1, agents: [{ id: 'role', personaId: 'default' }, { id: 'new-role', personaId: 'default' }],
@@ -178,14 +177,8 @@ test('Core tools obey policy and pass neutral identities, scoped usage and bindi
   const section = { enabled: true, reflection: { enabled: false }, rhythm: { enabled: false },
     wake: { batchWindowMs: 1000, proactiveProbability: 0, probability: 0 }, turn: { minSendGapMs: 0, maxSendsPerTurn: 1 }, toolPolicy: { mode: 'open' },
   }
-  const state = createDefaultSimSession(now)
-  state.bootstrapSent = true
-  state.botId = account.id
-  state.wakeConfig.triggers.probability = 0
-  state.nextProactiveCheckAt = 0
-  const key = simulationAddressKey(target)
-  await storage.set(simulationSessionKey(key), JSON.stringify(state))
-  const lookup = definition('readProbe', async (input, context) => {
+  const sources = new Map(), key = simulationAddressKey(target)
+  const lookup = definition('mcp_readProbe', async (input, context) => {
     calls.push({ input, context })
     assert.equal(context.binding.agentId, 'role')
     assert.deepEqual(context.binding.target, target)
@@ -207,11 +200,12 @@ test('Core tools obey policy and pass neutral identities, scoped usage and bindi
     }
     return { status: 'succeeded', content: 'lookup-evidence' }
   })
-  const custom = definition('customProbe', async (input, context) => { calls.push({ input, context, custom: true }); return { status: 'succeeded', content: 'custom-evidence' } })
+  const custom = definition('mcp_customProbe', async (input, context) => { calls.push({ input, context, custom: true }); return { status: 'succeeded', content: 'custom-evidence' } })
   const host = createAgentRuntime({
-    storage, isExecutionCurrent: isCurrent, now: () => now,
+    storage, isExecutionCurrent: isCurrent, now: () => now, useTextGroup: () => true, groupTextTools: () => ['mcp_readProbe', 'mcp_customProbe'],
     adapters: [{ id: 'connection', account, botName: 'fixture', botUserId: account.id, isReady: () => !!accept,
       async start(consume) { accept = consume }, stop() {},
+      async readMessage(_target, id) { return sources.get(id) },
       actions: { async send(action, guard) { assert.ok(guard.isCurrent()); sends.push(action); return { state: 'sent', messageId: 'out-' + sends.length } } },
     }],
     logger: { info() {}, warn() {}, error(...args) { errors.push(args.map(String).join(' ')) } },
@@ -219,97 +213,66 @@ test('Core tools obey policy and pass neutral identities, scoped usage and bindi
     toolRegistry: { builtIn: [lookup], custom: [custom] }, recordTokens: row => usage.push(row),
     resolvePersona(address) { const binding = directory.resolve(address); return binding && { binding, persona: { name: 'fixture' }, systemContent: '' } },
     async YTapi(request) {
-      const start = request.messages.findLastIndex(row => typeof row.content === 'string' && row.content.includes('【执行主体】'))
-      const wake = String(request.messages[start]?.content)
-      const results = request.messages.slice(start + 1).filter(row => row.role === 'tool')
+      const wake = String(request.messages.filter(row => row.role === 'user').at(-1)?.content)
+      const results = request.messages.filter(row => row.role === 'tool')
       const label = [...wake.matchAll(/command-(builtin|custom|denied|activity|policy|recall|late|image|invalid)/gu)].at(-1)?.[1]
       requests.push({ request, label, results })
-      const name = label === 'custom' ? 'customProbe' : 'readProbe'
+      const name = label === 'custom' ? 'mcp_customProbe' : 'mcp_readProbe'
       const shouldCall = label && label !== 'denied' && !results.length
-      return { choices: [{ message: { content: '', tool_calls: [{ id: 'call', type: 'function', function: {
-        name: shouldCall ? name : 'simFinishTurn', arguments: JSON.stringify(shouldCall ? { query: label === 'invalid' ? 99 : label }
-          : { choice: 'silent', reason: 'fixture complete', throughSeq: sequence }),
-      } }] } }] }
+      return { choices: [{ message: { content: '', ...(shouldCall ? { tool_calls: [{ id: 'call', type: 'function', function: {
+        name, arguments: JSON.stringify({ query: label === 'invalid' ? 99 : label }),
+      } }] } : {}) } }] }
     },
   })
   let sequence = 0
   const emit = async label => {
     now += 65_000
     const text = 'command-' + label
-    await accept({ kind: 'message', message: { version: 1, conversation: target, sender, messageId: 'in-' + ++sequence,
-      occurredAt: now, text, parts: [{ kind: 'text', text }], mentions: [account], directedToAccount: true } })
+    const message = { version: 1, conversation: target, sender, messageId: 'in-' + ++sequence,
+      occurredAt: now, text, parts: [{ kind: 'text', text }], mentions: [account], directedToAccount: true }
+    sources.set(message.messageId, message)
+    await accept({ kind: 'message', message })
   }
-  const settled = async () => {
-    const saved = JSON.parse(await reader.get(prefix + simulationSessionKey(key)) ?? 'null')
-    return saved && !saved.queuedIngressWake && !await reader.exists(prefix + simulationBusyKey(key))
-  }
+  const settled = async () => !await reader.lLen(prefix + `agent:inbox:group-text:${platformAccountKey(account)}`)
   try {
     await host.start()
     await emit('builtin')
     await waitFor(() => calls.length === 1, 'builtin executes in a neutral channel: ' + errors.join('|'))
     await waitFor(settled, 'builtin turn completes')
     const names = requests.find(row => row.label === 'builtin').request.tools.map(tool => tool.function.name)
-    assert.ok(names.includes('readProbe'))
-    assert.ok(!names.includes('customProbe'))
+    assert.ok(names.includes('mcp_readProbe'))
+    assert.ok(!names.includes('mcp_customProbe'))
     assert.ok(usage.some(row => row.scope === key && row.stage === 'agent-tool' && row.model === 'lookup-model' && row.usage.total_tokens === 17))
     await emit('image')
     await waitFor(() => sends.length === 1, 'image sends through the neutral platform action port')
     await waitFor(settled, 'image turn completes')
     assert.deepEqual(sends[0].target, target)
     assert.deepEqual(sends[0].parts, [{ kind: 'image', resource: { kind: 'reference', value: `base64://${image.base64}` } }])
-    const savedImageTurn = JSON.parse(await reader.get(prefix + simulationSessionKey(key)))
-    assert.ok(savedImageTurn.sendTimes.includes(now))
-    assert.equal(savedImageTurn.lastAiSendAt, now)
     await assert.rejects(calls.find(call => call.input.query === 'image').context.sendImage(image), /失效/u)
     assert.equal(sends.length, 1)
-    section.toolPolicy.allowTools = ['customProbe']
+    section.toolPolicy.allowTools = ['mcp_customProbe']
     await emit('custom')
     await waitFor(() => calls.some(call => call.custom), () => 'explicit custom authorization executes: ' + JSON.stringify({ errors, requests: requests.map(row => ({ label: row.label, results: row.results, tools: row.request.tools?.map(tool => tool.function.name) })) }))
     await waitFor(settled, 'custom turn completes')
-    section.toolPolicy.denyTools = ['readProbe', 'customProbe']
+    section.toolPolicy.denyTools = ['mcp_readProbe', 'mcp_customProbe']
     await emit('denied')
     await waitFor(() => requests.some(row => row.label === 'denied'), 'denied turn executes')
     await waitFor(settled, 'denied turn completes')
     const denied = requests.find(row => row.label === 'denied').request.tools.map(tool => tool.function.name)
-    assert.ok(!denied.includes('readProbe') && !denied.includes('customProbe'))
+    assert.ok(!denied.includes('mcp_readProbe') && !denied.includes('mcp_customProbe'))
     assert.equal(calls.length, 3)
     section.toolPolicy.denyTools = []
-    const readProbeReceiptCount = async () => {
-      const keys = await reader.keys(prefix + 'shiloh:character:v1:*')
-      const rows = await Promise.all(keys.map(async key => JSON.parse(await reader.get(key)).receipts ?? []))
-      return rows.flat().filter(receipt => receipt.toolName === 'readProbe').length
-    }
-    const receiptsBeforeInvalid = await readProbeReceiptCount()
     await emit('invalid')
-    await waitFor(() => requests.some(row => row.label === 'invalid' && row.results.some(result => /Schema/u.test(result.content))),
-      'invalid schema fails visibly in the model loop')
     await waitFor(settled, 'invalid tool turn completes')
     assert.equal(calls.length, 3)
-    assert.equal(await readProbeReceiptCount(), receiptsBeforeInvalid, 'invalid input cannot take a durable action slot')
     await emit('policy')
     await waitFor(() => delayedContext, 'tool starts with current policy')
-    section.toolPolicy.denyTools = ['readProbe']
+    section.toolPolicy.denyTools = ['mcp_readProbe']
     await waitFor(() => delayedContext.signal.aborted, 'updated deny list aborts an in-flight call')
     releaseDelayed()
     await waitFor(settled, 'revoked tool turn completes')
     delayedContext = undefined
     section.toolPolicy.denyTools = []
-    await emit('activity')
-    await waitFor(() => delayedContext, 'tool waits while its stored activity remains current')
-    await storage.set(simulationSessionKey(key) + ':activity-version', 'external-revocation')
-    releaseDelayed()
-    await waitFor(settled, 'stored activity revocation fences the returned result')
-    assert.equal(delayedContext.signal.aborted, true)
-    const storedCharacters = await reader.keys(prefix + 'shiloh:character:v1:*')
-    assert.ok(storedCharacters.length > 0)
-    const receipts = []
-    for (const storedKey of storedCharacters) {
-      const value = await reader.get(storedKey)
-      assert.ok(!value.includes('revoked-private-result'))
-      receipts.push(...(JSON.parse(value).receipts ?? []))
-    }
-    assert.ok(receipts.some(receipt => receipt.toolName === 'readProbe' && receipt.status === 'unknown'))
-    delayedContext = undefined
     await emit('recall')
     await waitFor(() => delayedContext, 'recalled tool starts')
     await accept({ kind: 'recall', target, messageId: 'in-' + sequence })
@@ -326,74 +289,8 @@ test('Core tools obey policy and pass neutral identities, scoped usage and bindi
     releaseDelayed()
     await waitFor(settled, 'revoked turn completes')
     assert.ok(!JSON.stringify(requests).includes('revoked-private-result'))
-    assert.equal(sends.length, 1)
+    assert.equal(sends.filter(action => action.parts.some(part => part.kind === 'image')).length, 1)
   } finally { releaseDelayed?.(); await host.stop() }
-})
-
-test('Core revokes an in-flight creative tool when autonomous permission is withdrawn', {
-  skip: !redisAvailable, timeout: 20_000,
-}, async t => {
-  const { reader, storage, prefix, isCurrent } = await createAgentRedisFixture(t, 'tool-autonomous')
-  const account = { platform: 'qq', namespace: 'global', id: '10001' }
-  const sender = { ...account, id: '20001' }
-  const target = { account, kind: 'group', id: '30001' }
-  const directory = createAgentBindingDirectory({
-    version: 1, agents: [{ id: 'role', personaId: 'default' }],
-    connections: [{ id: 'connection', platform: account.platform, namespace: account.namespace, accountId: account.id }],
-    bindings: [{ connectionId: 'connection', kind: target.kind, conversationId: target.id, agentId: 'role' }],
-  }, 'one')
-  let now = Date.now(), accept, context
-  const requests = [], sends = [], release = Promise.withResolvers()
-  const section = { enabled: true, reflection: { enabled: false }, rhythm: { enabled: false },
-    wake: { batchWindowMs: 1000, proactiveIdleMs: 60_000, proactiveProbability: 1, probability: 0 },
-    autonomousTools: ['bananaTool'],
-  }
-  const key = simulationAddressKey(target)
-  const session = createDefaultSimSession(now)
-  session.bootstrapSent = true
-  session.botId = account.id
-  session.nextProactiveCheckAt = 0
-  await storage.set(simulationSessionKey(key), JSON.stringify(session))
-  const tool = { ...definition('bananaTool', async (_input, scoped) => { context = scoped; return release.promise }),
-    effect: { required: ['sendImage'] } }
-  const host = createAgentRuntime({
-    storage, isExecutionCurrent: isCurrent, now: () => now,
-    adapters: [{ id: 'connection', account, botName: 'fixture', botUserId: account.id, isReady: () => !!accept,
-      async start(consume) { accept = consume }, stop() {},
-      actions: { async send(action) { sends.push(action); return { state: 'sent', messageId: 'unexpected' } } },
-    }],
-    logger: { info() {}, warn() {}, error() {} },
-    getSection: () => section, getExecutionConfig: () => ({ providers: 'openai', useTools: true }),
-    toolRegistry: { builtIn: [tool] },
-    resolvePersona(address) { const binding = directory.resolve(address); return binding && { binding, persona: { name: 'fixture' }, systemContent: '' } },
-    async YTapi(request) {
-      requests.push(request)
-      const create = requests.length === 1
-      return { choices: [{ message: { content: '', tool_calls: [{ id: 'autonomous-' + requests.length, type: 'function', function: {
-        name: create ? tool.name : 'simFinishTurn', arguments: JSON.stringify(create ? { query: 'image' } : { choice: 'silent', reason: 'fixture' }),
-      } }] } }] }
-    },
-  })
-  try {
-    await host.start()
-    const text = '一条普通聊天'
-    await accept({ kind: 'message', message: { version: 1, conversation: target, sender, messageId: 'incoming-1',
-      occurredAt: now, text, parts: [{ kind: 'text', text }], mentions: [], directedToAccount: false } })
-    await waitFor(async () => JSON.parse(await reader.get(prefix + simulationSessionKey(key)) ?? 'null')?.recent.length === 1,
-      'group has ordinary chat for an idle wake')
-    now += 2 * 60 * 60_000
-    await host.runtime.sweepOnce()
-    await waitFor(() => context, 'configured autonomous tool starts')
-    assert.equal(context.actor.kind, 'autonomous')
-    section.autonomousTools = []
-    await waitFor(() => context.signal.aborted, 'revoked autonomous permission aborts the tool')
-    assert.equal(context.isCurrent(), false)
-    await assert.rejects(context.sendImage(image), /失效/u)
-    release.resolve({ status: 'succeeded', content: 'revoked-autonomous-result' })
-    await host.runtime.drain()
-    assert.equal(sends.length, 0)
-    assert.ok(!JSON.stringify(requests).includes('revoked-autonomous-result'))
-  } finally { release.resolve({ status: 'failed', content: '' }); await host.stop() }
 })
 
 test('Core attachment tools read visible QQ and quoted images without vision, then stop on binding changes', {
@@ -411,14 +308,10 @@ test('Core attachment tools read visible QQ and quoted images without vision, th
   let saved, readWaiting = false, releaseRead, pendingReadSignal
   const waitRead = new Promise(resolve => { releaseRead = resolve })
   const sources = new Map(), requests = [], materialized = [], results = [], errors = []
-  const state = createDefaultSimSession(now)
-  state.bootstrapSent = true; state.botId = account.id; state.wakeConfig.triggers.probability = 0; state.nextProactiveCheckAt = 0
-  const address = simulationAddressKey(target)
-  await storage.set(simulationSessionKey(address), JSON.stringify(state))
-  const read = definition('attachmentProbe', async (input, context) => {
+  const read = definition('mcp_attachmentProbe', async (input, context) => {
     saved = context
     await assert.rejects(context.readImages(999), /本轮可见/u)
-    const images = await context.readImages(sequence)
+    const images = await context.readImages(input.query === 'quoted' ? 2 : 1)
     results.push({ label: input.query, images })
     return { status: 'succeeded', content: 'Read verified attachments for the image editor' }
   })
@@ -447,13 +340,10 @@ test('Core attachment tools read visible QQ and quoted images without vision, th
     resolvePersona(selected) { const binding = directory.resolve(selected); return binding && { binding, persona: { name: 'fixture' }, systemContent: '' } },
     async YTapi(request) {
       requests.push(request)
-      assert.ok(!request.tools.some(tool => tool.function.name === 'simGetMessageImages'), 'vision tools remain gated without a vision model')
-      const start = request.messages.findLastIndex(row => typeof row.content === 'string' && row.content.includes('【执行主体】'))
-      const label = [...String(request.messages[start]?.content).matchAll(/image-(direct|quoted|rebind)/gu)].at(-1)?.[1]
-      const finished = request.messages.slice(start + 1).some(row => row.role === 'tool')
+      const label = [...String(request.messages.filter(row => row.role === 'user').at(-1)?.content).matchAll(/image-(direct|quoted|rebind)/gu)].at(-1)?.[1]
+      if (request.messages.some(row => row.role === 'tool')) return { choices: [{ message: { content: '' } }] }
       return { choices: [{ message: { content: '', tool_calls: [{ id: 'call', type: 'function', function: {
-        name: finished ? 'simFinishTurn' : 'attachmentProbe',
-        arguments: JSON.stringify(finished ? { choice: 'silent', reason: 'fixture complete', throughSeq: sequence } : { query: label }),
+        name: 'mcp_attachmentProbe', arguments: JSON.stringify({ query: label }),
       } }] } }] }
     },
   })
@@ -470,17 +360,14 @@ test('Core attachment tools read visible QQ and quoted images without vision, th
     })
     await accept({ kind: 'message', message })
   }
-  const settled = async () => {
-    const current = JSON.parse(await reader.get(prefix + simulationSessionKey(address)) ?? 'null')
-    return current && !current.queuedIngressWake && !await reader.exists(prefix + simulationBusyKey(address))
-  }
+  const settled = async () => !await reader.lLen(prefix + `agent:inbox:group-text:${platformAccountKey(account)}`)
   try {
     await host.start()
     for (const label of ['direct', 'quoted']) {
       await emit(label)
       await waitFor(() => results.some(result => result.label === label), () => `attachment ${label}: ${errors.join('|')}`)
       await waitFor(settled, `attachment ${label} turn completes`)
-      await assert.rejects(saved.readImages(sequence), /失效/u)
+      await assert.rejects(saved.readImages(1), /失效/u)
     }
     assert.deepEqual(materialized, ['in-direct', 'quoted-original'])
     assert.ok(results.every(result => JSON.stringify(result.images) === JSON.stringify([image])))

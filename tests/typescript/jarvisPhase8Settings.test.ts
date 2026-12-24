@@ -83,7 +83,7 @@ test('Phase 5 and Phase 7 files load Phase 8 defaults and can be saved', async t
       await writeFile(filePath, JSON.stringify(previous), 'utf8')
 
       const store = createFileJarvisSettingsStore({ filePath, now })
-      const expected = { ...previous, qqKernel: settings.qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS, ...phase8Defaults,
+      const expected = { ...previous, doNotDisturb: false, qqKernel: settings.qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS, ...phase8Defaults,
         goalTracking: DEFAULT_GOAL_TRACKING_SETTINGS, weeklyReflection: DEFAULT_WEEKLY_REFLECTION_SETTINGS,
         groupGovernance: DEFAULT_GROUP_GOVERNANCE_SETTINGS, journal: DEFAULT_JOURNAL_SETTINGS }
       assert.deepEqual(await store.load(), expected)

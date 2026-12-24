@@ -11,7 +11,7 @@ const { agentTurtleSoupDirectory } = await load('modules/games/infrastructure/ag
 const { agentUmaRaceDataDir } = await load('modules/games/infrastructure/agentUmaRace.js')
 const { TurtleSoupStore } = await load('modules/games/infrastructure/turtleSoup/TurtleSoupStore.js')
 const { conversationAddressKey } = await load('modules/runtime/domain/agentBindings.js')
-const { simulationAddressKey } = await load('modules/simulation/infrastructure/simulationAddress.js')
+const { simulationAddressKey } = await load('modules/runtime/domain/agentConversationStorageKey.js')
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
 const response = (content = '是') => ({ model: 'actual-game-model', usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 }, choices: [{ message: { content } }] })
 

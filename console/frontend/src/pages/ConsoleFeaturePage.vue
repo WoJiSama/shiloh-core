@@ -8,7 +8,6 @@ import CapabilityGate from '../components/CapabilityGate.vue'
 import SchemaPage from './SchemaPage.vue'
 import WorkspaceConnections from './WorkspaceConnections.vue'
 const props = defineProps<{ feature: WorkspaceFeature }>()
-const StandaloneSemanticPage = defineAsyncComponent(() => import('./StandaloneSemanticPage.vue'))
 const StandaloneGroupAdminPage = defineAsyncComponent(() => import('./StandaloneGroupAdminPage.vue'))
 const StandaloneCommandsPage = defineAsyncComponent(() => import('./StandaloneCommandsPage.vue'))
 const mode = workspace.mode
@@ -18,16 +17,10 @@ const components = {
   ai: defineAsyncComponent(() => import('./AiPage.vue')),
   draw: defineAsyncComponent(() => import('./DrawPage.vue')),
   games: defineAsyncComponent(() => import('./GamesPage.vue')),
-  simulation: defineAsyncComponent(() => import('./SimulationPage.vue')),
-  'person-profiles': defineAsyncComponent(() => import('./PersonProfilesPage.vue')),
-  trusteeship: defineAsyncComponent(() => import('./TrusteeshipPage.vue')),
   observe: defineAsyncComponent(() => import('./ObservePage.vue')),
   invocations: defineAsyncComponent(() => import('./InvocationsPage.vue')),
   tokens: defineAsyncComponent(() => import('./TokensPage.vue')),
   pipeline: defineAsyncComponent(() => import('./PipelinePage.vue')),
-  life: defineAsyncComponent(() => import('./LifePage.vue')),
-  style: defineAsyncComponent(() => import('./StylePage.vue')),
-  semantic: defineAsyncComponent(() => import('./SemanticPage.vue')),
   commands: defineAsyncComponent(() => import('./CommandsPage.vue')),
   'feature-switches': defineAsyncComponent(() => import('./FeatureSwitchesPage.vue')),
   conversation: defineAsyncComponent(() => import('./ConversationPage.vue')),
@@ -68,13 +61,6 @@ const backTarget = computed(() => {
 const componentProps = computed<Record<string, unknown>>(() => {
   if (props.feature === 'risk') return { kind: 'riskControl' }
   if (props.feature === 'persona') return { initialPersonaId: contextAgent.value?.personaId }
-  if (props.feature === 'simulation') {
-    return {
-      initialScopeKey: typeof route.query.scopeKey === 'string' ? route.query.scopeKey : undefined,
-      initialBindingToken:
-        typeof route.query.bindingToken === 'string' ? route.query.bindingToken : undefined
-    }
-  }
   return {}
 })
 const backLabel = computed(() =>
@@ -93,7 +79,7 @@ const backLabel = computed(() =>
       :operation="feature.operation"
       ><StandaloneCommandsPage v-if="props.feature === 'commands'" />
       <StandaloneGroupAdminPage v-else-if="props.feature === 'group-admin'" />
-      <StandaloneSemanticPage v-else-if="props.feature === 'semantic'" /><component
+      <component
         v-else
         :is="components[props.feature]"
         v-bind="componentProps" /></CapabilityGate></template

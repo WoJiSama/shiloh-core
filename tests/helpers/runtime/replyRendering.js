@@ -5,11 +5,10 @@ import {lastIncomingMsgAt,smartConversationKey} from '../../../dist/backend/modu
 import {applyOutputPersonaGuards} from './outputGuardPipeline.js'
 import {TotalTokens} from '../../../dist/backend/modules/toolSupport/infrastructure/CalculateToken.js'
 import * as guard from './forbiddenWordGuard.js'
-import {confirmMemoryReply} from '../../../dist/backend/modules/memory/infrastructure/memorySelfCorrection.js'
 const api=createReplyRendering({
  logger:{info:message=>globalThis.logger?.info?.(message),warn:message=>globalThis.logger?.warn?.(message),mark:message=>globalThis.logger?.mark?.(message),error:message=>globalThis.logger?.error?.(message)},
  bot:()=>globalThis.Bot||{},at:qq=>globalThis.segment.at(qq),lastIncoming:(groupId,e)=>lastIncomingMsgAt.get(smartConversationKey(groupId,e))||0,
- shouldCancelProactiveReply,applyOutputPersonaGuards,TotalTokens,guard,confirmMemoryReply,withDeliveryGuard,
+ shouldCancelProactiveReply,applyOutputPersonaGuards,TotalTokens,guard,withDeliveryGuard,
  stats:()=>globalThis[Symbol.for('shiloh-plugin.message-pipeline.runtime')]?.stats||null
 })
 export const {sendObservedReply,sendSegmentedMessage,splitMessage,splitLongMessageByPunctuation,convertAtInString,findMember,processToolSpecificMessage}=api

@@ -16,6 +16,8 @@ import {
 import { cleanButlerText, generateButlerText, parseButlerJson } from './butlerModelText.js'
 
 export interface ButlerGoalTrackerOptions {
+  /** The inner life engine decides when to surface findings from background runs. */
+  readonly collectScheduledFindingsOnly?: boolean
   readonly filePath: string
   readonly storage: UnifiedStoragePort
   readonly agentId: string
@@ -426,7 +428,7 @@ export function createButlerGoalTracker(options: ButlerGoalTrackerOptions): Butl
       ensureCurrent()
       await eventBus?.publish(event).catch(() => {})
     }
-    if (finding.changed && goal.notifyOnChange && settings.notifyOnFindings && !suppressedByQuietHours && !signal.aborted) {
+    if (!(scheduled && options.collectScheduledFindingsOnly) && finding.changed && goal.notifyOnChange && settings.notifyOnFindings && !suppressedByQuietHours && !signal.aborted) {
       ensureCurrent()
       await deliverFinding?.(event, signal).catch(() => {})
     }

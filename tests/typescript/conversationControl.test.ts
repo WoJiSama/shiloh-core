@@ -38,7 +38,7 @@ test('runtime latency contracts record objects, prune stale samples, average and
  assert.equal(dynamics.resolveConversationPhase(host,s),'cold');assert.equal(s.focusReplyCount,0)
 })
 function smartHost(s:ConversationState):SmartConversationHost{return {
- config:{enabled:true,smartTrigger:{inevitableAtReply:true}},isUserBlacklisted:()=>false,handleForbiddenWordHit:()=>false,handleMemorySelfCorrection(){},getSmartState:()=>s,checkTriggers:()=>true,
+ config:{enabled:true,smartTrigger:{inevitableAtReply:true}},isUserBlacklisted:()=>false,handleForbiddenWordHit:()=>false,getSmartState:()=>s,checkTriggers:()=>true,
  scheduleSmartLockWatchdog(){},prefilterMessage:()=>({kind:'regular',reason:''}),scheduleDeferredGateCheck(){},detectGroupRepeat:()=>null,joinRepeat:async()=>false,
  resolveConversationPhase:()=> 'cold',resolveTalkValue:()=>1,idleCompensationMet:()=>false,runTimingGate:async()=>({decision:'no_action',reason:''}),
  scheduleMergedDirectTrigger:()=>true,handleRandomReplySmart:async()=>false,applyRateLimitGuard:()=>true,applyReplyDebounce:async()=>true,
@@ -75,11 +75,11 @@ test('smart conversation hands Gate persona to the actual turn only after a succ
 function strictHost():StrictConversationHost{return {
  config:{enabled:true,excludeMessageTypes:[],trackAiConfig:{trackAiUrl:'https://example.test',trackAiApikey:'key',trackAiModel:'m'}},
  sendObservedReply:async()=>true,resolveChatCompletionUrl:x=>x,processBatchJudgments:async()=>{},isUserTalkingToBot:async()=>true,batchIsUserTalkingToBot:async()=>[],fallbackToSingleJudgment:async()=>[],
- handlePrivateChat:async()=>false,checkGroupPermission:()=>true,isCommand:()=>false,isUserBlacklisted:()=>false,handleForbiddenWordHit:()=>false,handleMemorySelfCorrection(){},
- expressionLearner:{updateGroupExpressions:async()=>{}},isMutedInGroup:async()=>false,isAutomaticTorrentDownloadEvent:()=>false,handleTool:async()=>true,handleRandomReplySmart:async()=>true,
+ handlePrivateChat:async()=>false,checkGroupPermission:()=>true,isCommand:()=>false,isUserBlacklisted:()=>false,handleForbiddenWordHit:()=>false,
+ isMutedInGroup:async()=>false,isAutomaticTorrentDownloadEvent:()=>false,handleTool:async()=>true,handleRandomReplySmart:async()=>true,
  checkTriggers:()=>false,setTrackingWithTimer(){},scheduleMergedDirectTrigger:()=>true,formatTime:()=>'',addToBatchJudgment:async()=>false
 }}
-function strictRuntime(){return createStrictConversation({logger,bot:()=>({}),diceManager:{isLogActive:()=>false},globalStyleLearnerManager:{observeMessage(){},maybeAutoSummarize:async()=>{}},anchorEventConversation(){},getRedBagType:()=>({type:'normal',name:''}),isExclusiveForUser:()=>false,toolConfigHasName:()=>false})}
+function strictRuntime(){return createStrictConversation({logger,bot:()=>({}),diceManager:{isLogActive:()=>false},anchorEventConversation(){},getRedBagType:()=>({type:'normal',name:''}),isExclusiveForUser:()=>false,toolConfigHasName:()=>false})}
 test('judgment queues isolate hosts; single-call rejection resolves false without hanging',async()=>{
  const runtime=strictRuntime(),a=strictHost(),b=strictHost();a.isUserTalkingToBot=async()=>{throw new Error('down')}
  const pa=runtime.addToBatchJudgment(a,'a','hello',[],{group_id:'g'}),pb=runtime.addToBatchJudgment(b,'b','hello',[],{group_id:'g'})
@@ -127,7 +127,7 @@ test('account scoped smart state and freshness keys preserve the legacy namespac
 
 test('strict tracking model receives event bot identity through direct, queued and fallback judgments',async()=>{
  const requests:{messages:{content:string}[]}[]=[]
- const runtime=createStrictConversation({logger,bot:()=>({uin:1,nickname:'main bot'}),fetch:async(_url,init)=>{requests.push(JSON.parse(String(init?.body)));return new Response(JSON.stringify({choices:[{message:{content:'true'}}]}),{status:200})},diceManager:{isLogActive:()=>false},globalStyleLearnerManager:{observeMessage(){},maybeAutoSummarize:async()=>{}},anchorEventConversation(){},getRedBagType:()=>({type:'normal',name:''}),isExclusiveForUser:()=>false,toolConfigHasName:()=>false})
+ const runtime=createStrictConversation({logger,bot:()=>({uin:1,nickname:'main bot'}),fetch:async(_url,init)=>{requests.push(JSON.parse(String(init?.body)));return new Response(JSON.stringify({choices:[{message:{content:'true'}}]}),{status:200})},diceManager:{isLogActive:()=>false},anchorEventConversation(){},getRedBagType:()=>({type:'normal',name:''}),isExclusiveForUser:()=>false,toolConfigHasName:()=>false})
  const host=strictHost(),e={group_id:7,user_id:8,self_id:2,bot:{uin:2,nickname:'secondary bot'}}
  host.isUserTalkingToBot=(message,history,event)=>runtime.isUserTalkingToBot(host,message,history,event)
  assert.equal(await runtime.isUserTalkingToBot(host,'hello',[],e),true)

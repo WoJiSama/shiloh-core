@@ -19,9 +19,7 @@ import {
   fetchJarvisMcpServers,
   fetchJarvisMemories,
   probeJarvisMcpServer,
-  runJarvisBriefing,
   updateJarvisMemory,
-  type ButlerBriefingReport,
   type ButlerConsolidationRunResult,
   type JarvisMcpServerSetting,
   type JarvisMemoryDto,
@@ -80,21 +78,6 @@ const server = {
   toolNames: ['status'],
   lastProbedAt: 30
 } satisfies McpKernelServerStatus
-const report = {
-  kind: 'manual',
-  generatedAt: 40,
-  title: '管家简报',
-  content: '设备在线\n<strong>测试内容</strong>',
-  delivered: false,
-  suppressedByQuietHours: false,
-  stats: {
-    upcomingCommitments: 0,
-    pendingApprovals: 1,
-    onlineDevices: 1,
-    offlineDevices: 0,
-    recentTasks: 2
-  }
-} satisfies ButlerBriefingReport
 const chatLists: Record<string, object> = {
   '/api/jarvis/sessions/default/messages': { messages: [] },
   '/api/jarvis/sessions/web-123/messages': { messages: [] },
@@ -213,23 +196,7 @@ describe('Phase 8 API', () => {
     expect(fetchImpl.mock.calls[0][1]?.body).toBeUndefined()
   })
 
-  it('posts briefing delivery options or an empty JSON object', async () => {
-    const fetchImpl = mockJson({ report }, { report })
-    const payload = { kind: 'manual', deliver: false, force: true } as const
 
-    await expect(runJarvisBriefing(payload)).resolves.toEqual({ report })
-    await expect(runJarvisBriefing()).resolves.toEqual({ report })
-    expect(fetchImpl).toHaveBeenNthCalledWith(
-      1,
-      '/api/jarvis/briefing/run',
-      expect.objectContaining({ method: 'POST', body: JSON.stringify(payload) })
-    )
-    expect(fetchImpl).toHaveBeenNthCalledWith(
-      2,
-      '/api/jarvis/briefing/run',
-      expect.objectContaining({ method: 'POST', body: '{}' })
-    )
-  })
 })
 
 const changedSources = import.meta.glob<string>(
@@ -279,11 +246,10 @@ it('opens the memory tab and reloads after editing, forgetting or consolidating 
   await flushPromises()
   expect(wrapper.findAll('.n-tabs-tab').map((tab) => tab.text())).toEqual([
     '长期记忆',
-    '主动追踪',
-    '周度自省',
-    '晚间日记',
+    '目标',
+    '自省',
+    '日记',
     '轻挂念',
-    '自动沉淀策略',
     '项目知识库'
   ])
   expect(fetchImpl).toHaveBeenCalledOnce()
@@ -350,7 +316,7 @@ it('opens the memory tab and reloads after editing, forgetting or consolidating 
   )
 })
 
-it('saves Phase 8 settings and uses the live MCP and briefing controls', async () => {
+it('saves MCP settings and preserves existing consolidation and briefing fields without tuning controls', async () => {
   const stdioServer = {
     name: 'local',
     enabled: true,
@@ -373,7 +339,22 @@ it('saves Phase 8 settings and uses the live MCP and briefing controls', async (
     pushChannels: [],
     personaExtensions: { mood: true, rhythm: true, lifeInterests: true },
     qqOwnerMemorySync: true,
-    mcpServers: [stdioServer]
+    memoryConsolidation: {
+      enabled: true, idleThresholdMs: 750_000, minMessagesToConsolidate: 6, maxMessagesPerPass: 40,
+      extractFacts: true, updateRollingSummary: true, embedNewMemories: true
+    },
+    mcpServers: [stdioServer],
+    briefing: {
+      enabled: true,
+      morningEnabled: true,
+      morningHour: 6,
+      eveningEnabled: false,
+      eveningHour: 21,
+      includeDevices: true,
+      includeCommitments: true,
+      includeTasks: false,
+      respectQuietHours: true
+    }
   } satisfies JarvisSettingsSnapshot
   let probed = false
   const fetchImpl = vi.fn<typeof fetch>(async (path, init) => {
@@ -387,7 +368,6 @@ it('saves Phase 8 settings and uses the live MCP and briefing controls', async (
         servers: [probed ? server : { ...server, state: 'retrying', toolCount: 0 }]
       })
     }
-    if (path === '/api/jarvis/briefing/run') return Response.json({ report })
     if (path === '/api/jarvis/mcp/servers/remote%2Fserver%20%2B%23/probe') {
       probed = true
       return Response.json({ server })
@@ -398,10 +378,8 @@ it('saves Phase 8 settings and uses the live MCP and briefing controls', async (
   const wrapper = mount(JarvisSettingsPanel)
   await flushPromises()
 
-  const idleInput = wrapper.get<HTMLInputElement>('input[aria-label="空闲阈值（分钟）"]')
-  expect(idleInput.element.value).toBe('10')
-  await idleInput.setValue('12.5')
-  await wrapper.get('input[aria-label="晨报小时"]').setValue('0')
+  expect(wrapper.find('input[aria-label="空闲阈值（分钟）"]').exists()).toBe(false)
+  expect(wrapper.text()).not.toContain('自动记忆沉淀')
   await button(wrapper, '添加 MCP 服务').trigger('click')
   const row = wrapper.get('[aria-label="MCP 服务 2"]')
   await row.get('input[aria-label="服务名称"]').setValue('github')
@@ -422,7 +400,7 @@ it('saves Phase 8 settings and uses the live MCP and briefing controls', async (
     expectedVersion: 7,
     settings: {
       memoryConsolidation: { enabled: true, idleThresholdMs: 750_000 },
-      briefing: { enabled: false, morningHour: 0, eveningHour: 21 },
+      briefing: snapshot.briefing,
       mcpServers: [
         stdioServer,
         {
@@ -447,18 +425,6 @@ it('saves Phase 8 settings and uses the live MCP and briefing controls', async (
   expect(status.text()).toContain('就绪')
   expect(status.text()).toContain('1 个工具')
 
-  await button(wrapper, '立即生成简报预览').trigger('click')
-  await flushPromises()
-  expect(fetchImpl).toHaveBeenCalledWith(
-    '/api/jarvis/briefing/run',
-    expect.objectContaining({
-      method: 'POST',
-      body: '{"kind":"manual","deliver":false,"force":true}'
-    })
-  )
-  expect(wrapper.get('.briefing-preview strong').text()).toBe(report.title)
-  expect(wrapper.get('.briefing-preview pre').text()).toBe(report.content)
-  expect(wrapper.get('.briefing-preview pre').find('strong').exists()).toBe(false)
 })
 
 it('sends an attachment with the fallback message when the draft is blank', async () => {

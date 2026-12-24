@@ -6,19 +6,16 @@ import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
 
 const { createAgentRuntime } = await load('core/agentRuntime.js')
-const { createAgentBindingDirectory, agentBindingToken, agentPersonaScopeId, conversationAddressKey, platformAccountKey } = await load('modules/runtime/domain/agentBindings.js')
+const { createAgentBindingDirectory, conversationAddressKey, platformAccountKey } = await load('modules/runtime/domain/agentBindings.js')
 const { createAgentDiagnostics } = await load('modules/runtime/infrastructure/agentDiagnostics.js')
-const { createDefaultSimSession } = await load('modules/simulation/domain/simConfig.js')
-const { simulationAddressKey } = await load('modules/simulation/infrastructure/simulationAddress.js')
-const { simulationSessionKey, simulationBusyKey } = await load('modules/simulation/infrastructure/simSessionStore.js')
 const { personMemoryCommandText } = await load('modules/memory/domain/personMemoryCommands.js')
 
 const redisTest = { skip: !redisAvailable, timeout: 25_000 }
-const names = ['sendGiftTool', 'qqZoneTool', 'grabRedBagTool', 'simQzoneInteract']
+const names = ['sendGiftTool', 'qqZoneTool', 'grabRedBagTool']
 const sourceKey = (target, id) => JSON.stringify([conversationAddressKey(target), id])
 const call = (name, args = {}) => ({ id: 'core-qq-call-' + ++sequence, type: 'function', function: { name, arguments: JSON.stringify(args) } })
 const response = (...tool_calls) => ({ choices: [{ message: { content: '', tool_calls } }], usage: { total_tokens: 1 } })
-const finish = () => response(call('simFinishTurn', { choice: 'silent', reason: '本次验证结束' }))
+const finish = () => ({ choices: [{ message: { content: '' } }] })
 const defaultConfig = () => ({ gift: { enabled: true }, qzone: { enabled: true }, redPackets: { enabled: true, allowExplicit: true,
   automatic: { enabled: true, toolConfigured: true } } })
 let sequence = 0
@@ -41,17 +38,9 @@ async function fixture(t, settings = {}) {
   let directory = createAgentBindingDirectory(config, 'initial'), accept, ready = false, current = true, round = 0
   const qqConfig = settings.config ?? defaultConfig(), sources = new Map(), packets = new Map(), packetEpochs = new Map()
   const requests = [], gifts = [], qzone = [], grabs = [], passwords = [], sends = [], reads = [], diagnosticsRows = [], revocations = []
-  const key = simulationAddressKey(target), sessionKey = simulationSessionKey(key)
   let epoch = 0, invalidations = 0, f
   diagnostics = createAgentDiagnostics({ logger: { info() {}, warn() {}, error() {} }, sink: { async append(row) { diagnosticsRows.push(structuredClone(row)); return true } } })
   const binding = () => directory.resolve(target)
-  async function seedSession() {
-    const initial = createDefaultSimSession(Date.now())
-    initial.bootstrapSent = true; initial.botId = account.id; initial.bindingToken = agentBindingToken(binding()); initial.personaId = agentPersonaScopeId(binding().agentId)
-    initial.nextProactiveCheckAt = Date.now() + 86_400_000
-    initial.wakeConfig.triggers = { ...initial.wakeConfig.triggers, probability: 0, question: false, nameMention: false, anyMessage: false }
-    await redis.storage.set(sessionKey, JSON.stringify(initial))
-  }
   const validPacket = packet => packetEpochs.get(packet.packetRef) === epoch && packets.get(packet.source.messageId)?.packetRef === packet.packetRef
   const adapter = { id: 'main', account, botUserId: account.id, botName: '隔离角色', isReady: () => ready,
     start(callback) { accept = callback; ready = true }, stop() { ready = false },
@@ -97,6 +86,7 @@ async function fixture(t, settings = {}) {
   }
   function makeHost() {
     return createAgentRuntime({ storage: redis.storage, adapters: [adapter], diagnostics, isExecutionCurrent: redis.isCurrent,
+      useTextGroup: () => true, groupTextTools: () => settings.allowTools ?? [...names, ...(settings.tools ?? []).map(tool => tool.name)],
       ...(settings.omitConfig ? {} : { qqActions: qqConfig }), isQqActionsCurrent: () => current,
       ...(settings.tools ? { toolRegistry: { builtIn: settings.tools } } : {}),
       memorySystem: { enabled: false }, midtermMemory: { enabled: false }, episodicMemory: { enabled: false }, groupMemory: { enabled: false },
@@ -111,16 +101,15 @@ async function fixture(t, settings = {}) {
       ...(settings.allowsText ? { allowsText: settings.allowsText } : {}),
       async YTapi(request) {
         requests.push(structuredClone(request))
-        return settings.script ? settings.script(round++, f, request) : round++ === 0 ? response(call('sendGiftTool', { targetQQ: '我', giftType: 'champagne' }), call('simSendMessage', { continuation: 'chat', messages: ['不许追加确认文字'] })) : finish()
+        return settings.script ? settings.script(round++, f, request) : round++ === 0 ? response(call('sendGiftTool', { targetQQ: '我', giftType: 'champagne' })) : finish()
       },
     })
   }
-  const queues = ['group-log', 'group-text', 'simulation', 'private', 'privacy'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)
+  const queues = ['group-log', 'group-text', 'private', 'privacy'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)
   f = { ...redis, account, target, user, adapter, qqConfig, requests, gifts, qzone, grabs, passwords, sends, reads, diagnosticsRows, revocations,
     get host() { return host }, get invalidations() { return invalidations }, binding,
     disable() { current = false },
     rebind() { directory = createAgentBindingDirectory({ ...config, bindings: [{ ...config.bindings[0], agentId: 'other' }] }, 'changed') },
-    session: async () => JSON.parse(await redis.storage.get(sessionKey)),
     message(text = '请送给我一个香槟。', extra = {}) { return { version: 1, conversation: target, sender: user, senderName: '当前真人', messageId: 'human-source-' + ++sequence,
       occurredAt: Date.now() - 1000, text, parts: [{ kind: 'text', text }], mentions: [account], directedToAccount: true, ...extra } },
     async emit(message) { sources.set(sourceKey(message.conversation, message.messageId), structuredClone(message)); await accept({ kind: 'message', message: structuredClone(message) }) },
@@ -128,8 +117,6 @@ async function fixture(t, settings = {}) {
     async drain() {
       await waitFor(async () => Number(await redis.reader.eval('local n=0; for _,k in ipairs(KEYS) do n=n+redis.call("LLEN",k) end; return n', { keys: queues, arguments: [] })) === 0,
         () => 'Core QQ inbox did not drain: ' + JSON.stringify(diagnosticsRows.slice(-4)))
-      await host.runtime.drain()
-      await waitFor(async () => !await redis.reader.exists(redis.prefix + simulationBusyKey(key)), () => 'Core QQ simulation remained busy')
     },
     async run(text, extra) { round = 0; const before = requests.length, message = f.message(text, extra); await f.emit(message)
       await waitFor(() => requests.length > before, () => 'Core QQ model request missing: ' + JSON.stringify(diagnosticsRows.slice(-5)))
@@ -149,21 +136,16 @@ async function fixture(t, settings = {}) {
     async records(pattern) { const result = []; for (const redisKey of await redis.reader.keys(redis.prefix + pattern)) if (await redis.reader.type(redisKey) === 'string') result.push(JSON.parse(await redis.reader.get(redisKey))); return result },
     async restart({ clearIngress = false } = {}) {
       await host.stop()
-      if (clearIngress) { const keys = await redis.reader.keys(redis.prefix + 'agent:inbox:*'); if (keys.length) await redis.reader.del(keys); await seedSession() }
+      if (clearIngress) { const keys = await redis.reader.keys(redis.prefix + 'agent:inbox:*'); if (keys.length) await redis.reader.del(keys) }
       host = makeHost(); round = 0; await host.start()
     },
   }
-  await seedSession(); host = makeHost(); await host.start()
+  host = makeHost(); await host.start()
   return f
 }
 
-async function assertNoChat(f, expectedBudget = 0) {
+async function assertNoChat(f) {
   assert.deepEqual(f.sends, [])
-  const session = await f.session()
-  assert.deepEqual(session.confirmedMessageIds ?? [], [])
-  assert.equal(session.lastConfirmedChat, undefined)
-  assert.equal(session.recent.some(row => row.userId === f.account.id), false)
-  assert.equal(session.sendTimes.length, expectedBudget)
   assert.equal((await f.reader.keys(f.prefix + '*episode*')).length, 0)
 }
 
@@ -181,29 +163,29 @@ for (const scenario of [
   await assertNoChat(f)
 })
 
-test('Core simulation dispatches one scoped gift without text, follow-up model or invented chat confirmation', redisTest, async t => {
+test('Core text dispatches one scoped gift without text, follow-up model or invented chat confirmation', redisTest, async t => {
   const f = await fixture(t), message = await f.run()
   assert.equal(f.requests.length, 1); assert.equal(f.gifts.length, 1)
   assert.deepEqual(f.gifts[0], { version: 1, kind: 'qq.gift-display', binding: f.binding(), source: { messageId: message.messageId, author: f.user },
     plan: { version: 1, recipient: f.user, giftType: 'champagne' } })
   assert.deepEqual((await f.records('agent:gift-display:v1:*')).map(row => row.state), ['confirmed'])
-  await assertNoChat(f, 1)
+  await assertNoChat(f)
 })
 
-test('Core simulation publishes Qzone through the scoped provider and records its own stable post', redisTest, async t => {
-  const f = await fixture(t, { script: () => response(call('qqZoneTool', { text: '今天想认真看看云。' }), call('simSendMessage', { continuation: 'chat', messages: ['不能追加确认'] })) })
+test('Core text publishes Qzone through the scoped provider and records its own stable post', redisTest, async t => {
+  const f = await fixture(t, { script: () => response(call('qqZoneTool', { text: '今天想认真看看云。' })) })
   await f.run('请发表一条QQ空间说说。')
   assert.equal(f.requests.length, 1)
   assert.deepEqual(f.qzone, [{ version: 1, binding: f.binding(), operation: { kind: 'publish', text: '今天想认真看看云。' } }])
   const own = await f.records('agent:qzone:v1:own:*')
   assert.equal(own.length, 1); assert.equal(own[0].postId, 'own-post-1'); assert.equal(own[0].agentId, 'role')
-  await assertNoChat(f, 1)
+  await assertNoChat(f)
 })
 
 for (const kind of ['gift', 'qzone']) test(`Core ${kind} unknown remains fenced after a fresh chat session and runtime restart`, redisTest, async t => {
   const f = await fixture(t, { giftReceipt: { state: 'unknown' }, qzoneReceipt: { state: 'unknown' }, script: () => response(
     call(kind === 'gift' ? 'sendGiftTool' : 'qqZoneTool', kind === 'gift' ? { targetQQ: '我' } : { text: '未知结果不得重发。' }),
-    call('simSendMessage', { continuation: 'chat', messages: ['未知后不得发送'] })) })
+    ) })
   const message = await f.run(kind === 'gift' ? undefined : '请发表一条QQ空间说说。')
   assert.equal(f.requests.length, 1); assert.equal(f[kind === 'gift' ? 'gifts' : 'qzone'].length, 1)
   const pattern = kind === 'gift' ? 'agent:gift-display:v1:*' : 'agent:qzone:v1:source:*'
@@ -240,9 +222,9 @@ test('Core rejects Qzone text denied by the host before the provider or effect l
   await assertNoChat(f)
 })
 
-for (const kind of ['exclusive', 'password']) test(`Core simulation explicitly claims a quoted ${kind} wallet through the real packet workflow`, redisTest, async t => {
+for (const kind of ['exclusive', 'password']) test(`Core text explicitly claims a quoted ${kind} wallet through the real packet workflow`, redisTest, async t => {
   const config = defaultConfig(); config.redPackets.allowPasswordSend = true
-  const f = await fixture(t, { config, script: () => response(call('grabRedBagTool'), call('simSendMessage', { continuation: 'chat', messages: ['领取后不得文字补发'] })) })
+  const f = await fixture(t, { config, script: () => response(call('grabRedBagTool')) })
   const packet = f.packet({ kind, title: kind === 'password' ? '可信原生口令' : '定向红包' })
   await f.run('请领取这个红包。', { quote: { messageId: packet.source.messageId, author: f.user, parts: [] } })
   assert.equal(f.grabs.length, 1, JSON.stringify({ toolMessages: f.requests.at(-1)?.messages.filter(row => row.role === 'tool'), diagnostics: f.diagnosticsRows.slice(-12) }))
@@ -251,12 +233,12 @@ for (const kind of ['exclusive', 'password']) test(`Core simulation explicitly c
   const [record] = await f.records('agent:red-packet:v1:*')
   assert.equal(record.state, 'confirmed'); assert.equal(record.phase, 'finished'); assert.equal(record.grabbed, true)
   assert.equal(record.passwordConfirmed, kind === 'password')
-  assert.doesNotMatch(JSON.stringify((await f.session()).agentHistory), new RegExp(packet.title + '|' + packet.packetRef, 'u'))
-  await assertNoChat(f, 1)
+  assert.doesNotMatch((await f.records('agent:group-text-history:*')).map(JSON.stringify).join('\n'), new RegExp(packet.title + '|' + packet.packetRef, 'u'))
+  await assertNoChat(f)
 })
 
 test('Core explicit packet unknown stops later model and text actions and does not repeat after restart', redisTest, async t => {
-  const f = await fixture(t, { packetReceipt: { state: 'unknown' }, script: () => response(call('grabRedBagTool'), call('simSendMessage', { continuation: 'chat', messages: ['未知后禁止发送'] })) })
+  const f = await fixture(t, { packetReceipt: { state: 'unknown' }, script: () => response(call('grabRedBagTool')) })
   const packet = f.packet(), message = await f.run('请领取这个红包。', { quote: { messageId: packet.source.messageId, author: f.user, parts: [] } })
   assert.equal(f.grabs.length, 1); assert.equal(f.requests.length, 1)
   assert.deepEqual((await f.records('agent:red-packet:v1:*')).map(row => row.state), ['unknown'])
@@ -268,14 +250,14 @@ test('Core explicit packet unknown stops later model and text actions and does n
 })
 
 test('Core never lets an unrelated ephemeral tool result authorize a later packet claim', redisTest, async t => {
-  const probe = { name: 'walletSourceProbe', description: '临时来源隔离验证', dataPolicy: 'ephemeral', parameters: { type: 'object', properties: {}, required: [] },
+  const probe = { name: 'mcp_walletSourceProbe', description: '临时来源隔离验证', dataPolicy: 'ephemeral', parameters: { type: 'object', properties: {}, required: [] },
     async execute() { return { status: 'succeeded', content: '临时资料正文不可成为红包授权' } } }
   const f = await fixture(t, { tools: [probe], script: round => round === 0 ? response(call(probe.name)) : round === 1 ? response(call('grabRedBagTool')) : finish() })
   const packet = f.packet()
   await f.run('请领取这个红包。', { quote: { messageId: packet.source.messageId, author: f.user, parts: [] } })
   assert.equal(f.requests.length, 3); assert.deepEqual(f.grabs, []); assert.deepEqual(f.passwords, [])
   assert.deepEqual(await f.records('agent:red-packet:v1:*'), [])
-  assert.doesNotMatch(JSON.stringify((await f.session()).agentHistory), /临时资料正文不可成为红包授权/u)
+  assert.doesNotMatch((await f.records('agent:group-text-history:*')).map(JSON.stringify).join('\n'), /临时资料正文不可成为红包授权/u)
   await assertNoChat(f)
 })
 

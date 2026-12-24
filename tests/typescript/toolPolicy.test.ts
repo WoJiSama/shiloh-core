@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { RESTRICTED_SIM_TOOLS, normalizeSimToolPolicy, resolveSimToolSurface } from '../../src/modules/simulation/domain/toolPolicy.js'
+import { RESTRICTED_SIM_TOOLS, normalizeSimToolPolicy, resolveSimToolSurface } from '../../src/modules/tools/domain/agentToolPolicy.js'
 
 const BUILT_IN = [
   'sendLocalEmojiTool', 'searchVideoTool', 'bananaTool', 'searchInformationTool',

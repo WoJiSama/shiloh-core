@@ -16,7 +16,7 @@ describe('upstream authentication failures', () => {
         .mockResolvedValueOnce(new Response('{"username":"admin","tokenWorks":false}'))
     )
     try {
-      await expect(api('/shiloh/semantic-memory/api/stats')).rejects.toMatchObject({ status: 401 })
+      await expect(api('/shiloh/commands/api/list')).rejects.toMatchObject({ status: 401 })
       expect(unauthorized).not.toHaveBeenCalled()
       expect(fetch).toHaveBeenLastCalledWith(
         '/api/auth/state',

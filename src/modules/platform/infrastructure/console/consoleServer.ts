@@ -11,10 +11,8 @@
 // yaml 包复用插件自身 node_modules,不新增安装项。
 // 部署:systemd 独立服务(见 console/shiloh-console.service),与 Yunzai 进程解耦。
 import { createImageService } from '../../../image/application/imageService.js'
-import type { CharacterActivityOperation } from '../../../../contracts/characterActivities.js'
 import type { PlatformAccountRef } from '../../../../contracts/agentBinding.js'
 import { decodeAgentConversationKey } from '../../../runtime/domain/agentBindings.js'
-import { decodeSimulationAddressKey } from '../../../simulation/infrastructure/simulationAddress.js'
 import { createImageResource } from '../../../image/infrastructure/imageResource.js'
 import { normalizeCustomSize, normalizeQuality } from '../../../image/domain/imageInput.js'
 import { createConfigRepository, ConfigConflictError } from '../../../config/infrastructure/configRepository.js'
@@ -85,44 +83,10 @@ function decodeProvider(value:unknown):import("../../../../adapters/config/provi
 interface User {username:string;salt:string;hash:string;createdAt:string;updatedAt?:string}
 interface IdentityDirectory {bots:{id:string;name:string}[];groups:{id:string;name:string}[]}
 export interface ConsoleExtraPorts {
-  style?: {
-    overview(groups: unknown[]): Promise<unknown>
-    blockWord(groupId: string, word: string): Promise<boolean> | boolean
-    removeGlobalRule(kind: string, key: string): boolean
-  }
   tokens?: { summary(): unknown; series(hours?: number): unknown; recent(limit?: number): unknown }
-  simulation?: {
-    overview(): Promise<unknown>
-    describeGroup(groupId: string): Promise<unknown>
-    setGroup(groupId: string, action: string): Promise<unknown>
-    setInitialPrompt(groupId: string, text: string): Promise<unknown>
-    setGroupBudget?(groupId: string, cap: number): Promise<string>
-    setGroupTurnsCap?(groupId: string, cap: number): Promise<string>
-    setReplyMode?(groupId: string, mode: 'atOnly' | 'auto' | 'active'): Promise<string>
-    controlCharacter?(groupId: string, action: 'pause' | 'resume' | 'cancel-goal' | 'pause-goal' | 'resume-goal' | 'delete-memory', id?: string): Promise<string>
-    controlActivity?(groupId: string, operation: CharacterActivityOperation, id?: string, payload?: Record<string, unknown>): Promise<string>
-    listPersonProfiles?(): Promise<unknown>
-    lifeOverview?(): Promise<unknown>
-    getHealthAlerts?(): Promise<unknown>
-    setLifeRhythm?(from: number, to: number): Promise<string>
-    deletePersonProfile?(userId: string): Promise<boolean>
-    deletePersonProfileField?(userId: string, field: string, value?: string): Promise<unknown>
-    setDefaultBudget?(cny: number): Promise<string>
-  }
-  /** 托付数据（承诺账本+委托记忆）控制台页：透明化与被遗忘权，只读+删除，数据不出机 */
-  trusteeship?: {
-    overview(): Promise<{
-      commitments: { id: string; groupId: string; agentId?: string; account?: PlatformAccountRef; creatorId: string; creatorName: string; intent: string; schedule: string; deliver: string; nextRunAt: number; expiryAt: number; status: string; lastResult: string; retryCount: number }[]
-      failures: { id?: string; intent?: string; group_id?: string; reason?: string; at?: number }[]
-      delegated: { groupId: string; scopeKey?: string; agentId?: string; account?: PlatformAccountRef; entries: { id: string; owner: string; ownerName: string; content: string; dueAt: number; status: string; createdAt: number }[] }[]
-      config: { maxActivePerGroup: number; maxPerCreator: number; defaultExpiryDays: number; maxPerGroupDelegated: number; maxPerOwnerDelegated: number }
-    }>
-    cancelCommitment(id: string): Promise<boolean>
-    deleteDelegated(groupId: string, id: string, scopeKey?: string): Promise<boolean>
-    clearFailLog(): Promise<boolean>
-  }
+
 }
-export function createConsoleServer({pluginRoot,buildTurnTraceReport,tokens,simulation,style,trusteeship}:{pluginRoot:string;buildTurnTraceReport:(records:Data[])=>unknown;tokens?:ConsoleExtraPorts["tokens"];simulation?:ConsoleExtraPorts["simulation"];style?:ConsoleExtraPorts["style"];trusteeship?:ConsoleExtraPorts["trusteeship"]}) {
+export function createConsoleServer({pluginRoot,buildTurnTraceReport,tokens}:{pluginRoot:string;buildTurnTraceReport:(records:Data[])=>unknown;tokens?:ConsoleExtraPorts["tokens"]}) {
 const {classifyConfigKind,probeProvider,probeProviders}=createProviderProbe((url,init)=>fetch(url,init))
 const PLUGIN_ROOT = path.resolve(process.env.CONSOLE_PLUGIN_ROOT || pluginRoot)
 const FRONTEND_DIST = path.join(PLUGIN_ROOT, "console", "frontend", "dist")
@@ -1196,7 +1160,7 @@ async function probeAiProvider(value:unknown, provider:unknown = {}) {
 
 // ---------- 应用页代理(命令/骰子管理、运行观测、语义记忆) ----------
 // 这三个页面挂在 Yunzai 的 express(2536)上,内部用绝对路径互相调用,
-// 因此在原路径 /shiloh/* 透传代理;控制台会话统一鉴权,入口页自动注入
+// 因此按命令管理和运行观测的原路径透传代理;控制台会话统一鉴权,入口页自动注入
 // 页面自身令牌(config/commands-web.json),令牌不暴露给浏览器。
 const YUNZAI_HOST = process.env.CONSOLE_YUNZAI_HOST || "127.0.0.1"
 const YUNZAI_PORT = Number(process.env.CONSOLE_YUNZAI_PORT || 2536)
@@ -1330,8 +1294,7 @@ function proxyToYunzai(req:http.IncomingMessage, res:http.ServerResponse, target
 function appPageEntryList() {
   return [
     { key: "commands", label: "命令 / 骰子管理", src: "/shiloh/commands/" },
-    { key: "observe", label: "运行观测", src: "/shiloh/observe/" },
-    { key: "semantic", label: "语义记忆", src: "/shiloh/semantic-memory/" }
+    { key: "observe", label: "运行观测", src: "/shiloh/observe/" }
   ]
 }
 
@@ -1668,6 +1631,7 @@ async function handleRequest(req:http.IncomingMessage, res:http.ServerResponse) 
 
   // 应用页代理有自己的三选一鉴权(会话/控制台令牌/页面令牌),先于统一登录门
   if (url.pathname.startsWith("/shiloh/")) {
+    if (!/^\/shiloh\/(?:commands|observe)(?:\/|$)/.test(url.pathname)) return sendJson(res, 404, { error: "not_found" })
     return handleAppPageProxy(req, res, url, session)
   }
 
@@ -2041,33 +2005,6 @@ async function handleRequest(req:http.IncomingMessage, res:http.ServerResponse) 
       if (!/^\d{4,12}$/.test(qq)) return sendJson(res, 400, { error: "无效的 QQ 号" })
       return sendJson(res, 200, await collectBotStats(qq))
     }
-    if (url.pathname === "/api/style/overview" && req.method === "GET") {
-      if (!style) return sendJson(res, 503, { error: "风格学习视图未启用" })
-      const groups = await collectGroups()
-      const groupIds = (groups?.groups || []).map((group: { id?: unknown }) => String(group.id || "")).filter(Boolean)
-      // 附带群号→群名映射（与令牌/仿真页同一 identity 目录），风格页 tab 显示「群名（群号）」
-      const groupNames: Record<string, string> = {}
-      try {
-        for (const group of (await collectIdentityDirectory()).groups) groupNames[group.id] = group.name
-      } catch {}
-      return sendJson(res, 200, { ...record(await style.overview(groupIds)), groupNames })
-    }
-    if (url.pathname === "/api/style/block-word" && req.method === "POST") {
-      if (!style) return sendJson(res, 503, { error: "风格学习视图未启用" })
-      const body = await readJsonBody(req, 8 * 1024)
-      const word = String(body?.word || "").trim()
-      if (!word || word.length > 20) return sendJson(res, 400, { error: "word 参数非法" })
-      await style.blockWord(String(body?.group || ""), word)
-      return sendJson(res, 200, { ok: true })
-    }
-    if (url.pathname === "/api/style/remove-rule" && req.method === "POST") {
-      if (!style) return sendJson(res, 503, { error: "风格学习视图未启用" })
-      const body = await readJsonBody(req, 8 * 1024)
-      const kind = body?.kind === "avoid" ? "avoid" : "absorb"
-      const key = String(body?.key || "")
-      if (!key) return sendJson(res, 400, { error: "key 参数缺失" })
-      return sendJson(res, 200, { ok: style.removeGlobalRule(kind, key) })
-    }
     if (url.pathname === "/api/tokens/summary" && req.method === "GET") {
       if (!tokens) return sendJson(res, 503, { error: "令牌账本未启用" })
       // 附带群号→群名映射：令牌页的"按群/范围"直接显示群名（identity 目录 30s 缓存）
@@ -2085,156 +2022,6 @@ async function handleRequest(req:http.IncomingMessage, res:http.ServerResponse) 
     if (url.pathname === "/api/tokens/recent" && req.method === "GET") {
       if (!tokens) return sendJson(res, 503, { error: "令牌账本未启用" })
       return sendJson(res, 200, { rows: tokens.recent(Math.min(500, Number(url.searchParams.get("limit")) || 50)) })
-    }
-    if (url.pathname === "/api/simulation/overview" && req.method === "GET") {
-      if (!simulation) return sendJson(res, 503, { error: "仿真运行时未接入控制台" })
-      // 附带群号→群名映射：群表直接显示群名（identity 目录 30s 缓存）
-      const groupNames: Record<string, string> = {}
-      try {
-        for (const group of (await collectIdentityDirectory()).groups) groupNames[group.id] = group.name
-      } catch {}
-      return sendJson(res, 200, { ...record(await simulation.overview()), groupNames })
-    }
-    if (url.pathname === "/api/simulation/group" && req.method === "GET") {
-      if (!simulation) return sendJson(res, 503, { error: "仿真运行时未接入控制台" })
-      const groupId = String(url.searchParams.get("group") || "")
-      if (!/^\d{1,12}$/.test(groupId) && !decodeSimulationAddressKey(groupId)) return sendJson(res, 400, { error: "group 参数必须是群号或会话地址" })
-      return sendJson(res, 200, await simulation.describeGroup(groupId))
-    }
-    if (url.pathname === "/api/simulation/group" && req.method === "POST") {
-      if (!simulation) return sendJson(res, 503, { error: "仿真运行时未接入控制台" })
-      const body = await readJsonBody(req, 8 * 1024)
-      const groupId = String(body?.group || "")
-      const action = String(body?.action || "")
-      if (!/^\d{1,12}$/.test(groupId) && !decodeSimulationAddressKey(groupId)) return sendJson(res, 400, { error: "group 必须是群号或会话地址" })
-      if (!["enable", "disable", "reset", "initial-prompt", "budget", "turns", "reply-mode", "character", "activity"].includes(action)) return sendJson(res, 400, { error: "action 必须是 enable|disable|reset|initial-prompt|budget|turns|reply-mode|character|activity" })
-      if (action === "activity") {
-        if (typeof simulation.controlActivity !== "function") return sendJson(res, 503, { error: "仿真运行时版本过旧，不支持角色活动管理" })
-        if (Object.keys(record(body)).some(key => !["group", "action", "operation", "id", "payload"].includes(key))) return sendJson(res, 400, { error: "角色活动操作含未知字段" })
-        const operation = body?.operation
-        const operations = ["work-archive", "work-restore", "work-delete", "subscription-pause", "subscription-resume", "subscription-remove", "shared-approve", "shared-delete", "reflection-reset"] as const
-        if (typeof operation !== "string" || !operations.includes(operation as typeof operations[number])) return sendJson(res, 400, { error: "operation 不是有效角色活动操作" })
-        const id = body?.id
-        if (operation === "reflection-reset" ? id !== undefined : typeof id !== "string" || !id.trim() || id !== id.trim() || id.length > 200 || /[\u0000-\u001f\u007f]/u.test(id)) return sendJson(res, 400, { error: operation === "reflection-reset" ? "reflection-reset 不接受 id" : "id 必须是非空、至多 200 字符的记录标识" })
-        const payload = body?.payload
-        if (operation === "work-restore") {
-          if (!payload || typeof payload !== "object" || Array.isArray(payload) || Object.keys(payload).length !== 1 || !Number.isSafeInteger(record(payload).revision) || Number(record(payload).revision) < 1) return sendJson(res, 400, { error: "work-restore 只接受 payload.revision 正整数" })
-        } else if (payload !== undefined) return sendJson(res, 400, { error: "此操作不接受 payload" })
-        const message = await simulation.controlActivity(groupId, operation as typeof operations[number], typeof id === "string" ? id : undefined, payload === undefined ? undefined : record(payload))
-        return sendJson(res, 200, { ok: true, message })
-      }
-      if (action === "character") {
-        if (typeof simulation.controlCharacter !== "function") return sendJson(res, 503, { error: "仿真运行时版本过旧，不支持角色管理" })
-        const operation = body?.operation
-        if (typeof operation !== "string" || !["pause", "resume", "cancel-goal", "pause-goal", "resume-goal", "delete-memory"].includes(operation)) {
-          return sendJson(res, 400, { error: "operation 必须是 pause|resume|cancel-goal|pause-goal|resume-goal|delete-memory" })
-        }
-        const needsId = operation !== "pause" && operation !== "resume"
-        const id = body?.id
-        if (needsId ? (typeof id !== "string" || !id.trim() || id.length > 200 || id !== id.trim()) : id !== undefined) {
-          return sendJson(res, 400, { error: needsId ? "id 必须是非空、至多 200 字符的记录标识" : "pause/resume 不接受 id" })
-        }
-        const message = await simulation.controlCharacter(groupId, operation as "pause" | "resume" | "cancel-goal" | "pause-goal" | "resume-goal" | "delete-memory", needsId ? String(id) : undefined)
-        return sendJson(res, 200, { ok: true, message })
-      }
-      if (action === "initial-prompt") {
-        const text = typeof body?.text === "string" ? body.text.slice(0, 2000) : ""
-        return sendJson(res, 200, { ok: true, message: await simulation.setInitialPrompt(groupId, text) })
-      }
-      if (action === "reply-mode") {
-        if (typeof simulation.setReplyMode !== "function") return sendJson(res, 503, { error: "仿真运行时版本过旧，不支持回复模式编辑" })
-        const mode = String(body?.mode || "")
-        if (!["atOnly", "auto", "active"].includes(mode)) return sendJson(res, 400, { error: "mode 必须是 atOnly|auto|active" })
-        return sendJson(res, 200, { ok: true, message: await simulation.setReplyMode!(groupId, mode as "atOnly" | "auto" | "active") })
-      }
-      if (action === "budget" || action === "turns") {
-        if (action === "budget" && typeof simulation.setGroupBudget !== "function") return sendJson(res, 503, { error: "仿真运行时版本过旧，不支持预算编辑" })
-        if (action === "turns" && typeof simulation.setGroupTurnsCap !== "function") return sendJson(res, 503, { error: "仿真运行时版本过旧，不支持回合上限编辑" })
-        const cap = Number(body?.cap)
-        if (!Number.isFinite(cap) || cap < -1 || cap > 10000) return sendJson(res, 400, { error: "cap 必须是 -1~10000（-1=不限，0=清除按群覆盖）" })
-        const message = action === "budget" ? await simulation.setGroupBudget!(groupId, cap) : await simulation.setGroupTurnsCap!(groupId, cap)
-        return sendJson(res, 200, { ok: true, message })
-      }
-      return sendJson(res, 200, { ok: true, detail: await simulation.setGroup(groupId, action) })
-    }
-    if (url.pathname === "/api/person-profiles" && req.method === "GET") {
-      if (!simulation || typeof simulation.listPersonProfiles !== "function") return sendJson(res, 503, { error: "仿真运行时未接入或版本过旧" })
-      return sendJson(res, 200, { profiles: await simulation.listPersonProfiles() })
-    }
-    if (url.pathname === "/api/person-profiles/delete" && req.method === "POST") {
-      if (!simulation || typeof simulation.deletePersonProfile !== "function") return sendJson(res, 503, { error: "仿真运行时未接入或版本过旧" })
-      const body = await readJsonBody(req, 8 * 1024)
-      const userId = String(body?.userId || "")
-      if (!/^\d{4,12}$/.test(userId)) return sendJson(res, 400, { error: "userId 必须是 QQ 号" })
-      return sendJson(res, 200, { ok: true, message: await simulation.deletePersonProfile(userId) ? `已删除 ${userId} 的全部跨群记忆（档案+全局好感）` : "删除失败" })
-    }
-    if (url.pathname === "/api/person-profiles/delete-field" && req.method === "POST") {
-      if (!simulation || typeof simulation.deletePersonProfileField !== "function") return sendJson(res, 503, { error: "仿真运行时未接入或版本过旧" })
-      const body = await readJsonBody(req, 8 * 1024)
-      const userId = String(body?.userId || "")
-      const field = String(body?.field || "")
-      if (!/^\d{4,12}$/.test(userId)) return sendJson(res, 400, { error: "userId 必须是 QQ 号" })
-      if (!["name", "interests", "taboos", "traits", "facts"].includes(field)) return sendJson(res, 400, { error: "field 必须是 name|interests|taboos|traits|facts" })
-      const result = await simulation.deletePersonProfileField(userId, field, body?.value === undefined ? undefined : String(body.value))
-      return sendJson(res, 200, { ok: true, profile: result })
-    }
-    if (url.pathname === "/api/trusteeship/overview" && req.method === "GET") {
-      if (!trusteeship) return sendJson(res, 503, { error: "托付数据运行时未接入控制台" })
-      return sendJson(res, 200, await trusteeship.overview())
-    }
-    if (url.pathname === "/api/trusteeship/commitment-cancel" && req.method === "POST") {
-      if (!trusteeship) return sendJson(res, 503, { error: "托付数据运行时未接入控制台" })
-      const body = await readJsonBody(req, 8 * 1024)
-      const id = String(body?.id || "")
-      if (!/^cmt_\d{10,15}_(?:\d{4,12}_[0-9a-f]{6}|[0-9a-f]{32})$/.test(id)) return sendJson(res, 400, { error: "id 必须是完整的承诺 id（cmt_开头）" })
-      const ok = await trusteeship.cancelCommitment(id)
-      return sendJson(res, ok ? 200 : 404, ok ? { ok: true, message: `已取消承诺 ${id}` } : { error: "承诺不存在或已不在活跃清单" })
-    }
-    if (url.pathname === "/api/trusteeship/delegated-delete" && req.method === "POST") {
-      if (!trusteeship) return sendJson(res, 503, { error: "托付数据运行时未接入控制台" })
-      const body = await readJsonBody(req, 8 * 1024)
-      const groupId = String(body?.groupId || "")
-      const id = String(body?.id || "")
-      const scopeKey = body?.scopeKey
-      if (scopeKey === undefined) {
-        if (!/^\d{5,12}$/.test(groupId)) return sendJson(res, 400, { error: "groupId 必须是群号" })
-      } else {
-        const scope = typeof scopeKey === "string" ? decodeAgentConversationKey(scopeKey) : null
-        if (scope?.target.kind !== "group" || scope.target.id !== groupId) return sendJson(res, 400, { error: "托付记忆分区无效" })
-      }
-      if (!/^dlg_\d{10,15}_(?:\d{4,12}_[0-9a-f]{6}|[0-9a-f]{32})$/.test(id)) return sendJson(res, 400, { error: "id 必须是完整的托付记忆 id（dlg_开头）" })
-      const ok = await trusteeship.deleteDelegated(groupId, id, typeof scopeKey === "string" ? scopeKey : undefined)
-      return sendJson(res, ok ? 200 : 404, ok ? { ok: true, message: "已删除该条托付记忆" } : { error: "托付记忆不存在" })
-    }
-    if (url.pathname === "/api/trusteeship/faillog-clear" && req.method === "POST") {
-      if (!trusteeship) return sendJson(res, 503, { error: "托付数据运行时未接入控制台" })
-      await trusteeship.clearFailLog()
-      return sendJson(res, 200, { ok: true, message: "已清空失败记录（哨兵告警将自动消除）" })
-    }
-    if (url.pathname === "/api/health/alerts" && req.method === "GET") {
-      if (!simulation || typeof simulation.getHealthAlerts !== "function") return sendJson(res, 200, { alerts: [], checkedAt: 0 })
-      return sendJson(res, 200, await simulation.getHealthAlerts!())
-    }
-    if (url.pathname === "/api/life/overview" && req.method === "GET") {
-      if (!simulation) return sendJson(res, 503, { error: "仿真运行时未接入控制台" })
-      return sendJson(res, 200, await simulation.lifeOverview!())
-    }
-    if (url.pathname === "/api/life/rhythm" && req.method === "POST") {
-      if (!simulation) return sendJson(res, 503, { error: "仿真运行时未接入控制台" })
-      const body = await readJsonBody(req, 4 * 1024)
-      const from = Math.floor(Number(body?.sleepFrom)), to = Math.floor(Number(body?.sleepTo))
-      if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || from > 23 || to < 1 || to > 24 || to <= from) {
-        return sendJson(res, 400, { error: "sleepFrom 0-23 / sleepTo 1-24 且 to > from" })
-      }
-      return sendJson(res, 200, { ok: true, message: await simulation.setLifeRhythm!(from, to) })
-    }
-    if (url.pathname === "/api/simulation/budget-default" && req.method === "POST") {
-      if (!simulation) return sendJson(res, 503, { error: "仿真运行时未接入控制台" })
-      if (typeof simulation.setDefaultBudget !== "function") return sendJson(res, 503, { error: "仿真运行时版本过旧，不支持预算编辑" })
-      const body = await readJsonBody(req, 8 * 1024)
-      const cny = Number(body?.cny)
-      if (!Number.isFinite(cny) || cny < 0 || cny > 10000) return sendJson(res, 400, { error: "cny 必须是 0~10000 的金额（0=恢复配置文件默认）" })
-      return sendJson(res, 200, { ok: true, message: await simulation.setDefaultBudget(cny) })
     }
     if (url.pathname === "/api/groups" && req.method === "GET") {
       return sendJson(res, 200, await collectGroups())

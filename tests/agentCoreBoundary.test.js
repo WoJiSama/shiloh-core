@@ -3,8 +3,6 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createAgentBindingDirectory, createAgentRuntime } from '../dist/backend/core/index.js'
 import { createAgentInbox } from '../dist/backend/modules/runtime/infrastructure/agentInbox.js'
-import { simulationAddressKey } from '../dist/backend/modules/simulation/infrastructure/simulationAddress.js'
-import { simulationSessionKey } from '../dist/backend/modules/simulation/infrastructure/simSessionStore.js'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
 
 async function waitFor(read, description) {
@@ -20,13 +18,13 @@ async function waitFor(read, description) {
 test('independent Core uses platform-neutral scopes for binding, quotes and guarded delivery', {
   skip: !redisAvailable, timeout: 20_000,
 }, async t => {
-  const { reader, storage, prefix, isCurrent } = await createAgentRedisFixture(t)
+  const { storage, isCurrent } = await createAgentRedisFixture(t)
   const account = { platform: 'fixture', namespace: 'tenant-a', id: 'account#1' }
   const sender = { ...account, id: 'member:opaque/17' }
   const target = (kind, id) => ({ account, kind, id })
-  const group = target('channel', 'space:thread/17')
-  const sibling = target('group', group.id)
-  const other = target('thread', 'other/reply/17')
+  const group = target('group', 'space:thread/17')
+  const sibling = target('group', 'sibling/17')
+  const other = target('group', 'other/reply/17')
   const config = {
     version: 1,
     agents: [{ id: 'shared-role', personaId: 'default' }, { id: 'replacement', personaId: 'default' }],
@@ -57,6 +55,7 @@ test('independent Core uses platform-neutral scopes for binding, quotes and guar
     sender, senderName: '回归群友', text, parts: [{kind: 'text', text}], mentions: [], directedToAccount: true,
     ...fields,
   })
+  const sources = new Map()
   const tool = (name, args, id) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } })
   const response = (...tools) => ({ choices: [{ message: { content: '', tool_calls: tools } }] })
   const adapter = {
@@ -66,15 +65,14 @@ test('independent Core uses platform-neutral scopes for binding, quotes and guar
     isReady: () => Boolean(accept),
     async readMessage(room, id, guard) {
       assert.notEqual(guard.isCurrent(), false)
-      lookedUp.push({room, id})
-      if (id === 'archived-message') return message(room, id, quoteText, { occurredAt: at - 5000 })
+      if (id === 'archived-message') { lookedUp.push({ room, id }); return message(room, id, quoteText, { occurredAt: at - 5000 }) }
+      return sources.get(id)
     },
     async readMessageImages(room, id, guard) {
-      const text = id === 'turn-first' ? commands.invalidReceipt : '未知消息'
-      const original = message(room, id, text)
+      const original = sources.get(id)
       if (!guard.isCurrent() || !await guard.allowsSource(original)) return undefined
       imageSources.push(room)
-      return [{ mime: 'image/png', base64: 'fixture-bytes' }]
+      return [{ mime: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6d8AAAAASUVORK5CYII=' }]
     },
     actions: {
       async send(action, guard) {
@@ -92,7 +90,12 @@ test('independent Core uses platform-neutral scopes for binding, quotes and guar
     },
   }
   const host = createAgentRuntime({
-    storage, isExecutionCurrent: isCurrent, adapters: [adapter],
+    storage, isExecutionCurrent: isCurrent, adapters: [adapter], useTextGroup: () => true,
+    groupTextTools: () => ['mcp_imageProbe'],
+    toolRegistry: { builtIn: [{ name: 'mcp_imageProbe', description: 'Read the verified image', dataPolicy: 'ephemeral',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      async execute(_input, context) { const images = await context.readImages(1); assert.equal(images.length, 1); return { status: 'succeeded', content: visual } },
+    }] },
     logger: { info() {}, warn() {}, error() {} },
     getSection: () => ({
       wake: { batchWindowMs: 1_000, proactiveProbability: 0, probability: 0 }, rhythm: { enabled: false },
@@ -103,31 +106,18 @@ test('independent Core uses platform-neutral scopes for binding, quotes and guar
       const binding = directory.resolve(room)
       return binding && { binding, persona: {name: '合成角色'}, systemContent: '' }
     },
-    describeImages: async () => visual,
     async YTapi(request) {
-      const lastWake = request.messages.findLastIndex(row => typeof row.content === 'string' && row.content.includes('【执行主体】'))
-      const wake = String(request.messages[lastWake]?.content || '')
-      const results = request.messages.slice(lastWake).filter(row => row.role === 'tool')
+      const wake = request.messages.filter(row => row.role === 'user').at(-1)?.content ?? ''
+      const results = request.messages.filter(row => row.role === 'tool')
       modelInputs.push({ wake, request })
-      const command = [...wake.matchAll(/^#(\d+)[^\n]*(首次回复验收|撤回中的回复验收|换绑中的回复验收|新角色回复验收)[^\n]*$/gmu)].at(-1)
-      const seq = Number(command?.[1])
-      const choice = command?.[2]
-      if (!command) return response(tool('simFinishTurn', { choice: 'silent', reason: '验收结束' }, 'other'))
-      if (choice === commands.invalidReceipt && !results.length) return response(tool('simGetMessageImages', {seq}, 'read-one'))
-      if (choice === commands.invalidReceipt) return response(
-        tool('simSendMessage', { continuation: 'chat', messages: ['第一次投递状态待核实'], atUserIds: [sender.id], replyToSeq: seq }, 'try-send'),
-        tool('simSendMessage', { continuation: 'chat', messages: ['结果未知时继续发送'], replyToSeq: seq }, 'unsafe-second'),
-        tool('simFinishTurn', { choice: 'silent', reason: '验收结束' }, 'close'),
-      )
-      return response(tool('simFinishTurn', {
-        choice: 'chat', reason: '使用本会话身份收尾', replyToSeq: seq, atUserIds: [sender.id],
-        messages: [choice === '新角色回复验收' ? '新角色附带点名回复' : `${choice}等待发送`],
-      }, 'finish'))
+      if (wake.includes(commands.invalidReceipt) && !results.length) return response(tool('mcp_imageProbe', {}, 'read-one'))
+      const choice = Object.values(commands).find(command => wake.includes(command))
+      const content = choice === commands.invalidReceipt ? '第一次投递状态待核实' : choice ? choice + '等待发送' : '新角色附带点名回复'
+      return { choices: [{ message: { content } }] }
     },
   })
   const inbox = createAgentInbox(storage)
-  const session = async room => JSON.parse(await reader.get(prefix + simulationSessionKey(simulationAddressKey(room))) ?? 'null')
-  const emit = incoming => accept({ kind: 'message', message: incoming })
+  const emit = incoming => { sources.set(incoming.messageId, incoming); return accept({ kind: 'message', message: incoming }) }
   try {
     await host.start()
     const stale = { ...directory.resolve(group), revision: 'expired' }
@@ -137,7 +127,7 @@ test('independent Core uses platform-neutral scopes for binding, quotes and guar
     await emit(message(group, 'foreign-user', '错误租户不可进入', { sender: { ...sender, namespace: 'tenant-b' } }))
     await emit(message(group, 'self-event', '机器人回音不可进入', { sender: { ...sender, id: adapter.botUserId } }))
     await emit(message(group, '0', '非法消息 ID 不可进入'))
-    assert.equal(await session(group), null)
+    assert.equal(await inbox.loadTextHistory(group), undefined)
     for (const id of ['stale-binding', 'wrong-binding', 'foreign-user', 'self-event', '0']) assert.equal(await inbox.canReply(group, id), false)
 
     await emit(message(group, 'turn-first', commands.invalidReceipt, {
@@ -146,19 +136,13 @@ test('independent Core uses platform-neutral scopes for binding, quotes and guar
       quote: { messageId: 'archived-message', author: { ...sender, id: adapter.botUserId }, text: counterfeit, parts: [] },
     }))
     await waitFor(() => invalidReceipt, 'adapter returns an invalid delivery ID')
-    const firstState = await waitFor(async () => {
-      const state = await session(group)
-      return state?.agentHistory?.length && !state.queuedIngressWake ? state : undefined
-    }, 'group context saved')
-    assert.equal(firstState.recent[0].quoteText, quoteText)
-    assert.equal(firstState.recent[0].quoteToSelf, false)
-    assert.deepEqual(lookedUp, [{ room: group, id: 'archived-message' }])
+    assert.ok(lookedUp.some(({ room, id }) => room.id === group.id && id === 'archived-message'))
     assert.deepEqual(imageSources, [group])
     assert.ok(modelInputs.some(({request}) => JSON.stringify(request.messages).includes(visual)))
     assert.ok(modelInputs.every(({request}) => !JSON.stringify(request.messages).includes(counterfeit)))
     assert.equal(await inbox.canReply(sibling, 'turn-first'), false)
     assert.equal(attempted.length, 1)
-    assert.equal(firstState.confirmedMessageIds?.length ?? 0, 0)
+    assert.equal(await inbox.isTextReplyConfirmed(group, 'turn-first'), false)
 
     await emit(message(sibling, 'await-recall', commands.recall))
     await emit(message(other, 'await-binding', commands.binding))
@@ -169,18 +153,13 @@ test('independent Core uses platform-neutral scopes for binding, quotes and guar
     config.bindings.find(row => row.kind === other.kind).agentId = 'replacement'
     directory = createAgentBindingDirectory(config, 'after-change')
     releaseQueuedSend()
-    await waitFor(async () => {
-      const state = await session(sibling)
-      return state && !state.recent.some(row => row.messageId === 'await-recall')
-    }, 'recalled room state is cleaned')
     assert.equal(sent.length, 0)
 
     await emit(message(other, 'new-turn', '新角色回复验收'))
     await waitFor(() => sent.length === 1, 'new role confirms a reply with an opaque member ID')
     assert.deepEqual(sent[0].target, other)
     assert.equal(sent[0].binding.agentId, 'replacement')
-    assert.equal(sent[0].replyTo, 'new-turn')
-    assert.deepEqual(sent[0].parts[0], {kind: 'mention', user: sender})
+    assert.ok(sent[0].parts.some(part => part.kind === 'text' && part.text === '新角色附带点名回复'))
     assert.equal(attempted.length, 4)
   } finally {
     releaseQueuedSend()

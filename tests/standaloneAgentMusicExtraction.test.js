@@ -15,8 +15,6 @@ const repo = fileURLToPath(new URL('../', import.meta.url))
 const release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const entry = path.join(release, 'scripts/start-agent.mjs')
 const preload = fileURLToPath(new URL('./helpers/musicExtractionPreload.mjs', import.meta.url))
-const { simulationAddressKey } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/simulation/infrastructure/simulationAddress.js')).href)
-const { simulationBusyKey, simulationSessionKey } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/simulation/infrastructure/simSessionStore.js')).href)
 const botId = 19000291, userId = 330291, groupId = 312901
 const mainKey = 'music-extraction-fixture-model-private-key', oneBotToken = 'music-extraction-fixture-onebot-private-key'
 const downloadUrl = 'https://m8.music.126.net/EXTRACTION_PRIVATE_DOWNLOAD_MARKER/song.wav'
@@ -67,13 +65,13 @@ async function fixture(t, mode) {
   assert.equal(spawnSync('redis-server', ['--version'], { stdio: 'ignore' }).status, 0, 'extraction CLI acceptance needs real Redis')
   const directory = await mkdtemp(path.join(tmpdir(), `agent-extract-${mode}-`)), socketPath = path.join(directory, 'redis.sock')
   const instance = `extract-${mode}`, prefix = `shiloh-agent:${instance}:`
+  const dataDir = path.join(directory, 'data')
   const redis = spawn('redis-server', ['--port', '0', '--unixsocket', socketPath, '--save', '', '--appendonly', 'no'], { stdio: 'ignore' })
   const redisExit = once(redis, 'exit'), sockets = new WebSocketServer({ noServer: true })
   const requests = [], downloads = [], actions = [], deliveries = [], errors = [], held = []
   const enabled = !['omitted', 'disabled'].includes(mode), privateChat = mode.startsWith('private-')
   const quoted = privateChat || mode === 'group-quote', now = Math.floor(Date.now() / 1000)
   const target = { account: { platform: 'qq', namespace: 'global', id: String(botId) }, kind: privateChat ? 'private' : 'group', id: String(privateChat ? userId : groupId) }
-  const scope = simulationAddressKey(target)
   const common = { post_type: 'message', message_type: target.kind, sub_type: privateChat ? 'friend' : 'normal', self_id: botId,
     ...(privateChat ? { target_id: botId } : { group_id: groupId }), user_id: userId, sender: { user_id: userId, nickname: '提取验收员' } }
   const source = { ...common, message_id: 29101, time: now, message: mode === 'auto-json' ? jsonShare : nativeShare, raw_message: '' }
@@ -111,9 +109,9 @@ async function fixture(t, mode) {
       const body = JSON.parse(Buffer.concat(chunks).toString())
       assert.equal(body.model, 'extraction-fixture-model'); requests.push(body)
       res.setHeader('Content-Type', 'application/json')
-      res.end(JSON.stringify({ choices: [{ message: { content: '', tool_calls: [{ id: 'finish', type: 'function', function: {
-        name: 'simFinishTurn', arguments: JSON.stringify({ choice: 'silent', reason: '验收结束' }),
-      } }] } }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }))
+      const content = mode === 'private-not-friend' ? '' : '[NO_REPLY]'
+      res.end(JSON.stringify({ choices: [{ message: { content } }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }))
     } catch (error) { errors.push(String(error)); res.writeHead(500).end('{}') }
   })
   server.on('upgrade', (req, socket, head) => {
@@ -165,12 +163,12 @@ async function fixture(t, mode) {
     connections: [{ id: 'qq-extraction', platform: 'qq', namespace: 'global', accountId: String(botId) }],
     bindings: [{ connectionId: 'qq-extraction', kind: target.kind, conversationId: target.id, agentId: 'daily' }] }
   const configFile = path.join(directory, 'agent-host.yaml')
-  const configText = JSON.stringify({ version: 1, instance,
+  const configText = JSON.stringify({ version: 1, instance, dataDir,
     model: { baseUrl: `http://127.0.0.1:${port}/main/v1`, name: 'extraction-fixture-model', apiKeyEnv: 'EXTRACTION_MODEL_KEY' },
     ...(mode === 'omitted' ? {} : { musicExtraction: { enabled, operators: [{ platform: 'qq', namespace: 'global', id: String(userId) }] } }),
     privateChat: { enabled: true }, memorySystem: { enabled: false }, midtermMemory: { enabled: false }, episodicMemory: { enabled: false }, groupMemory: { enabled: false },
-    connections: [{ id: 'qq-extraction', url: `ws://127.0.0.1:${port}/onebot`, accessTokenEnv: 'EXTRACTION_ONEBOT_KEY' }],
-    simulation: { wake: { batchWindowMs: 1000, proactiveProbability: 0, probability: 0 }, rhythm: { enabled: false }, reflection: { enabled: false }, turn: { minSendGapMs: 0 } } })
+    connections: [{ id: 'qq-extraction', url: `ws://127.0.0.1:${port}/onebot`, accessTokenEnv: 'EXTRACTION_ONEBOT_KEY' }]
+  })
   let expectedBindings = JSON.stringify(bindings)
   await writeFile(bindingsFile, expectedBindings); await writeFile(configFile, configText)
   const records = async () => {
@@ -197,8 +195,11 @@ async function fixture(t, mode) {
       await writeFile(bindingsFile, expectedBindings)
     },
     async drained() {
-      const session = JSON.parse(await reader.get(prefix + simulationSessionKey(scope)) || 'null')
-      return session?.lastWakeAt && !session.queuedIngressWake && !await reader.exists(prefix + simulationBusyKey(scope))
+      const file = await readFile(path.join(dataDir, 'kernel-turn-traces.json'), 'utf8').catch(error => {
+        if (error.code !== 'ENOENT') throw error
+        return '{}'
+      })
+      return JSON.parse(file).traces?.some(trace => trace.platform === 'qq' && trace.mode === 'public_addressed')
     },
     async stop() { child.kill('SIGTERM'); assert.deepEqual(await exited, [0, null], log) },
     async assertClean() {
@@ -206,7 +207,7 @@ async function fixture(t, mode) {
       assert.equal(await readFile(configFile, 'utf8'), configText)
       assert.equal(await readFile(bindingsFile, 'utf8'), expectedBindings)
       const surfaces = { log, model: JSON.stringify(requests), redis: await persistedRedis(reader, prefix),
-        files: await persistedFiles(path.join(directory, 'data')), config: await readFile(configFile, 'utf8'), bindings: await readFile(bindingsFile, 'utf8') }
+        files: await persistedFiles(dataDir), config: await readFile(configFile, 'utf8'), bindings: await readFile(bindingsFile, 'utf8') }
       for (const [surface, content] of Object.entries(surfaces)) for (const forbidden of [downloadUrl, 'EXTRACTION_PRIVATE_DOWNLOAD_MARKER',
         'music.126.net', '/song/media/outer/url', base64, 'base64://', mainKey, oneBotToken]) {
         assert.equal(content.includes(forbidden), false, `${surface} excludes download references, audio bytes and host secrets`)

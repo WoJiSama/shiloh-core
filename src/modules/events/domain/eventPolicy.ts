@@ -1,5 +1,5 @@
 import type { JarvisEvent, JarvisEventCategory, JarvisEventInput, JarvisEventRule, JarvisEventSeverity } from '../../../contracts/eventBus.js'
-import { isSleeping, isValidRhythmWindow, type RhythmWindow } from '../../simulation/domain/rhythm.js'
+import { isSleeping, isValidRhythmWindow, type RhythmWindow } from '../../persona/domain/rhythm.js'
 
 export const SEVERITY_RANK: Readonly<Record<JarvisEventSeverity, number>> = Object.freeze({ info: 1, warn: 2, critical: 3 })
 

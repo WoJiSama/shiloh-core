@@ -1,13 +1,11 @@
 import type { ConversationEvent, ConversationState } from '../application/smartConversation.js'
 import { extractChatKeywords } from '../domain/messageIntent.js'
-import { collectBotStyleIds, isBotStyleSource } from '../domain/styleSourceFilter.js'
 import { isAiConversationEnabled } from '../domain/aiConversationGate.js'
 import { configuredConversationKey } from '../domain/conversationIdentity.js'
 import { ROLE_MAP as roleMap, summarizeForLog } from '../domain/messageContext.js'
 import type { ConversationTool } from '../infrastructure/conversationUtils.js'
-import type {PersonaSnapshot, PersonaScope} from '../../../contracts/persona.js'
+import type {PersonaSnapshot} from '../../../contracts/persona.js'
 import {isAgentBindingCurrent} from '../../../contracts/agentBinding.js'
-import type {IncomingMessage, MessageActionOptions} from '../../../contracts/platformMessage.js'
 export interface HistoryItem {role:string;content:string}
 export interface Tracking {lastActiveTime:number;chatHistory:HistoryItem[];timer:ReturnType<typeof setTimeout>}
 export interface Judgment {conversationKey:string;userMessage:string;chatHistory:HistoryItem[];e:ConversationEvent;resolve(value:boolean):void}
@@ -16,14 +14,13 @@ export interface StrictConversationHost {
  config:{enabled?:unknown;conversationTrackingTimeout?:number;batchJudgmentDelay?:number;conversationTrackingThrottle?:number;conversationTrackingEnabled?:boolean;botUserIds?:string[];
  chatTriggerMode?:string;trackAiConfig:{trackAiUrl:string;trackAiApikey:string;trackAiModel:string};
  smartTrigger?:{maxRepliesPer10Min?:number;continuationKeywordMaxCount?:number;repeatJoinEnabled?:boolean;repeatMaxTextLength?:number;repeatDetectionWindow?:number;repeatMinCount?:number;repeatJoinCooldownMs?:number;repeatJoinProbability?:number};
- diceSystem?:unknown;excludeMessageTypes:string[];globalStyleLearning?:{enabled?:boolean};embeddingAiConfig?:unknown;memoryAiConfig?:unknown;expressionLearning?:{enabled?:boolean};oneapi_tools?:ConversationTool[]};
+ diceSystem?:unknown;excludeMessageTypes:string[];oneapi_tools?:ConversationTool[]};
  sendObservedReply(e:ConversationEvent,text:string,quote:boolean,kind:string):Promise<unknown>;
  resolveChatCompletionUrl(url:string):string; processBatchJudgments():Promise<void>;
  isUserTalkingToBot(message:string,history:HistoryItem[],e?:ConversationEvent):Promise<boolean>; batchIsUserTalkingToBot(batch:Judgment[]):Promise<(boolean|null)[]>;
  fallbackToSingleJudgment(batch:Judgment[],partial?: (boolean|null)[]):Promise<boolean[]>;
  handlePrivateChat(e:ConversationEvent):Promise<unknown>;checkGroupPermission(e:ConversationEvent):boolean;isCommand(e:ConversationEvent):boolean;
- isUserBlacklisted(e:ConversationEvent):boolean;handleForbiddenWordHit(e:ConversationEvent):boolean;handleMemorySelfCorrection(e:ConversationEvent):void;
- expressionLearner:{updateGroupExpressions(groupId:string|number,text:string,context:{userId:string|number|undefined;messageId:unknown;at:number;message:ConversationEvent['message']}):Promise<unknown>};
+ isUserBlacklisted(e:ConversationEvent):boolean;handleForbiddenWordHit(e:ConversationEvent):boolean;
  isMutedInGroup(e:ConversationEvent):Promise<boolean>;isAutomaticTorrentDownloadEvent(e:ConversationEvent):boolean;handleTool(e:ConversationEvent):Promise<unknown>;
  handleRandomReplySmart(e:ConversationEvent):Promise<unknown>;checkTriggers(e:ConversationEvent):boolean|Promise<boolean>;
  setTrackingWithTimer(key:string):void;scheduleMergedDirectTrigger(e:ConversationEvent,run:(e:ConversationEvent)=>Promise<void>,kind:string):boolean|void|null;
@@ -32,24 +29,15 @@ export interface StrictConversationHost {
 export interface StrictConversationPorts {
  logger:{info(message:string):void;warn(message:string):void;error(message:string,error?:unknown):void};bot():{uin?:string|number;nickname?:string};now?():number;
  fetch?:typeof fetch;random?():number;
- /** 自主仿真模式（可选）：命中仿真群时消息只进仿真会话缓冲，不走 smart/strict 触发链 */
- simulation?:{ingest(message:IncomingMessage,options?:MessageActionOptions):Promise<boolean>};
  diceManager:{isLogActive(groupId:string|number,config:unknown):boolean};
- globalStyleLearnerManager:{observeMessage(e:ConversationEvent,config:unknown,embedding:unknown,source?:PersonaScope):unknown;maybeAutoSummarize(config:unknown,memory:unknown):Promise<unknown>};
  anchorEventConversation(e:ConversationEvent):unknown;getRedBagType(wallet:unknown):{type:string;name:string};isExclusiveForUser(wallet:unknown,botId:string|number|undefined):boolean;
  toolConfigHasName(config:ConversationTool[]|undefined,name:string):boolean;
 }
 function record(value:unknown):Record<string,unknown> {return value!==null && typeof value==='object' ? value as Record<string,unknown> : {}}
-/** uin 可能是单值或数组（多号）；统一成字符串 id 列表 */
-function toIdList(uin:unknown):string[] {
-  if (Array.isArray(uin)) return uin.map(item=>String(item ?? '')).filter(Boolean)
-  if (uin===undefined||uin===null||uin==='') return []
-  return [String(uin)]
-}
 function responseContent(value:unknown):string {const data=record(value);const choices=Array.isArray(data.choices)?data.choices:[];return String(record(record(choices[0]).message).content || '')}
 function errorText(error:unknown):string {return error instanceof Error ? error.message : String(error)}
 export function createStrictConversation(ports:StrictConversationPorts) {
-const {logger,diceManager,globalStyleLearnerManager,anchorEventConversation,getRedBagType,isExclusiveForUser,toolConfigHasName}=ports
+const {logger,diceManager,anchorEventConversation,getRedBagType,isExclusiveForUser,toolConfigHasName}=ports
 const now=ports.now ?? Date.now
 const fetch=ports.fetch ?? globalThis.fetch
 const random=ports.random ?? Math.random
@@ -446,7 +434,6 @@ async function handleRandomReply(host:StrictConversationHost, e:ConversationEven
 
     // 违禁词黑名单:命中即中断本群当前对话(含进行中回合),本条不进入任何下游
     if (host.handleForbiddenWordHit(e)) return false
-    host.handleMemorySelfCorrection(e)
     anchorEventConversation(e)
 
     if (diceManager.isLogActive(e.group_id, host.config.diceSystem)) {
@@ -456,37 +443,6 @@ async function handleRandomReply(host:StrictConversationHost, e:ConversationEven
 
     const messageTypes = e.message?.map(m => m.type) || []
     if (host.config.excludeMessageTypes.some(t => messageTypes.includes(t))) return false
-
-    // P0 反污染：外部 bot 名单 + 自家全部账号的消息不进任何风格学习——学机器人的输出只会更像机器
-    const styleBotIds = collectBotStyleIds(host.config.botUserIds || [], (globalThis as { Bot?: unknown }).Bot)
-    if (!isBotStyleSource(e.user_id, styleBotIds)) {
-      if (host.config.globalStyleLearning?.enabled !== false) {
-        try {
-          globalStyleLearnerManager.observeMessage(e, host.config.globalStyleLearning, host.config.embeddingAiConfig, host.getPersonaSnapshotFor?.(e))
-          globalStyleLearnerManager.maybeAutoSummarize(
-            host.config.globalStyleLearning,
-            host.config.memoryAiConfig
-          ).catch(error => {
-            logger.warn(`[全局表达学习] 自动总结调度失败: ${errorText(error)}`)
-          })
-        } catch (error) {
-          logger.warn(`[全局表达学习] 记录失败: ${errorText(error)}`)
-        }
-      }
-
-      // 必须和全局风格观察一样放在本处理函数的第一个 await 之前。
-      // 否则高并发群消息会因异步检查返回顺序不同而重排，把 A-B-A 误学成 A 的连续两句。
-      if (host.config.expressionLearning?.enabled &&
-        ![...toIdList(e.bot?.uin), ...toIdList(ports.bot().uin)].includes(String(e.user_id || '')) &&
-        (e.msg || e.raw_message || Array.isArray(e.message))) {
-        host.expressionLearner.updateGroupExpressions(e.group_id, e.msg || e.raw_message || '', {
-          userId: e.user_id,
-          messageId: e.message_id,
-          at: Number(e.time) > 0 ? Number(e.time) * 1000 : now(),
-          message: e.message
-        }).catch(() => {})
-      }
-    }
 
     // 禁言检测：bot 在该群被禁言（个人/全员）时不触发任何回复，避免发送失败 + 表情/red 包等也无意义
     if (await host.isMutedInGroup(e)) return false
@@ -537,13 +493,6 @@ async function handleRandomReply(host:StrictConversationHost, e:ConversationEven
           logger.info(`[自动抢红包] 检测到${redBagType.name}，未命中概率 ${(probability * 100).toFixed(1)}%，跳过`)
         }
       }
-    }
-
-    // 仿真模式分流：命中仿真群时消息只进仿真会话缓冲（归档/统计/风格观察等数据通道不受影响），
-    // 由本地触发器 + 唤醒调度决定何时启动 agent 回合；本条消息不再交给 smart/strict 触发链。
-    const incoming = e._incomingMessage
-    if (incoming?.conversation.kind === 'group' && await ports.simulation?.ingest(incoming, {isCurrent: () => isAgentBindingCurrent(e)})) {
-      return true
     }
 
     // smart 模式分发

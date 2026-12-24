@@ -110,7 +110,7 @@ async function fixture(t,settings={}){
   message(text='.r 1d6',extra={}){const target=extra.conversation??group;return {version:1,conversation:target,sender:user('alice',target.account),senderName:'Stale incoming name',messageId:'engine-source-'+ ++serial,occurredAt:clock=Math.max(clock+1,Date.now()),text,parts:[{kind:'text',text}],mentions:[],directedToAccount:false,...extra}},
   async emit(message){sources.set(sourceKey(message.conversation,message.messageId),structuredClone(message));await receives.get(platformAccountKey(message.conversation.account))({kind:'message',message:structuredClone(message)})},
   async recall(message){sources.delete(sourceKey(message.conversation,message.messageId));await receives.get(platformAccountKey(message.conversation.account))({kind:'recall',target:message.conversation,messageId:message.messageId})},
-  async drained(){await waitFor(async()=>Number(await redis.reader.eval("local total=0; for _, key in ipairs(KEYS) do total=total+redis.call('LLEN',key) end; return total",{keys:queueKeys,arguments:[]}))===0,'Core dice inbox did not drain',()=>logs.slice(-5).join('\n'));await host.runtime.drain()},
+  async drained(){await waitFor(async()=>Number(await redis.reader.eval("local total=0; for _, key in ipairs(KEYS) do total=total+redis.call('LLEN',key) end; return total",{keys:queueKeys,arguments:[]}))===0,'Core dice inbox did not drain',()=>logs.slice(-5).join('\n'))},
   async send(text,extra){const message=f.message(text,extra);await f.emit(message);await f.drained();return message},
   async restart(){await host.stop();host=makeHost();await host.start()},
   async snapshot(target=group){return state.read(f.binding(target))},

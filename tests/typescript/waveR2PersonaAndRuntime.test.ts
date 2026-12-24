@@ -424,8 +424,8 @@ test('butlerGoalTracker, butlerBriefingService, and butlerReflectionService do n
   await reflectionService.waitForIdle()
 })
 
-test('standaloneJarvisRuntime caches allowsText, enforces persona blacklist, isolates vibe samples by agentId, respects groupCulture toggle, awaits ready, and drains closeTransports + close cleanly', { timeout: 15_000 }, async t => {
-  const dir = makeTempDir(t, 'shiloh-r2c-runtime-')
+test('standaloneJarvisRuntime caches allowsText, enforces persona blacklist, isolates vibe samples by agentId, ignores obsolete groupCulture toggle, awaits ready, and drains closeTransports + close cleanly', { timeout: 15_000 }, async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'shiloh-r2c-runtime-'))
   const dataDir = path.join(dir, 'data')
   let apiKey = 'secret-alpha-12345'
   const capturedSystems: string[] = []
@@ -458,6 +458,10 @@ test('standaloneJarvisRuntime caches allowsText, enforces persona blacklist, iso
     now: () => BASE_NOW,
   })
 
+  t.after(async () => {
+    await runtime.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
   // Seed persisted settings (groupCulture = false) and a vibe sample for primary agent BEFORE start()
   const savedSettings = await runtime.settingsStore.save({
     ...DEFAULT_JARVIS_SETTINGS,
@@ -543,7 +547,7 @@ test('standaloneJarvisRuntime caches allowsText, enforces persona blacklist, iso
   assert.doesNotMatch(capturedSystems[2] ?? '', /primary-agent-only-vibe-phrase/u)
   assert.doesNotMatch(secondaryTurn.replyText, /禁用口癖/u)
 
-  // 4. groupCulture === false suppresses group_culture extension
+  // 4. Older snapshots may contain false, but the scoped culture extension is intrinsic.
   nextReply = '好的呀'
   const groupTurn = await runtime.kernel.runTurn({
     turnId: 'r2c-turn-group',
@@ -556,7 +560,7 @@ test('standaloneJarvisRuntime caches allowsText, enforces persona blacklist, iso
     occurredAt: BASE_NOW + 3_000,
   })
   assert.equal(groupTurn.status, 'completed')
-  assert.ok(!groupTurn.activePersonaExtensions.includes('group_culture'))
+  assert.ok(groupTurn.activePersonaExtensions.includes('group_culture'))
 
   // 5. allowsText caches check across repeated calls and dynamically invalidates on secret rotation
   const secretLeakTurn = await runtime.kernel.runTurn({

@@ -5,10 +5,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createAgentBindingDirectory } from '../dist/backend/core/index.js'
-import { createDefaultSimSession } from '../dist/backend/modules/simulation/domain/simConfig.js'
-import { simulationAddressKey } from '../dist/backend/modules/simulation/infrastructure/simulationAddress.js'
-import { simulationBusyKey, simulationSessionKey } from '../dist/backend/modules/simulation/infrastructure/simSessionStore.js'
-import { agentBindingToken, agentPersonaScopeId, platformAccountKey } from '../dist/backend/modules/runtime/domain/agentBindings.js'
+import { agentPersonaScopeId, platformAccountKey } from '../dist/backend/modules/runtime/domain/agentBindings.js'
 import { createPersonMemoryStore } from '../dist/backend/modules/memory/infrastructure/personMemoryStore.js'
 import { personMemoryAddress } from '../dist/backend/modules/memory/infrastructure/personMemoryContext.js'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
@@ -18,7 +15,7 @@ import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js
 const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const sourceMode = process.env.SHILOH_AGENT_SOURCE_TEST === '1', sourceUrls = new Map()
 const ts = sourceMode ? (await import('typescript')).default : undefined
-const fresh = new Set(['agentRuntime', 'agentTools', 'simulationRuntime', 'groupTextTools', 'textConversation'])
+const fresh = new Set(['agentRuntime', 'agentTools', 'groupTextTools', 'textConversation'])
 function sourceUrl(relative) {
   if (sourceUrls.has(relative)) return sourceUrls.get(relative)
   const compiled = ts.transpileModule(readFileSync(path.join(repo, relative), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
@@ -41,7 +38,7 @@ const target = { account, kind: 'group', id: 'room' }, author = { ...account, id
 const artifact = { id: '1'.repeat(32), kind: 'image', mime: 'image/png', sizeBytes: 64, sha256: '2'.repeat(64) }
 const relayPlan = (text = '合成 Pixiv 作品介绍') => ({ version: 1, items: [{ parts: [{ kind: 'text', text }] }, { parts: [{ kind: 'image', artifact: { ...artifact } }] }] })
 const splitPlan = (left, right) => ({ version: 1, items: [{ parts: [{ kind: 'text', text: left }, { kind: 'text', text: right }] }] })
-const definition = execute => ({ name: 'mediaRelayPortProbe', description: 'Scoped media relay fixture', parameters, execute })
+const definition = execute => ({ name: 'mcp_mediaRelayPortProbe', description: 'Scoped media relay fixture', parameters, execute })
 const done = { status: 'succeeded', content: '受控媒体验证结束' }
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
 function wrapper(execute, settings = {}) {
@@ -158,23 +155,20 @@ async function waitFor(probe, label, timeout = 7000) {
 async function runtimeFixture(t, execute, settings = {}) {
   const redis = await createAgentRedisFixture(t, 'media-relay-tools'), { storage, reader, prefix } = redis
   const selectedTarget = { ...target, kind: settings.kind ?? 'group' }, sender = { ...author, id: 'requester' }, archivedAuthor = { ...author, id: 'original-author' }
-  const now = Date.now(), key = simulationAddressKey(selectedTarget)
+  const now = Date.now()
   const config = { version: 1, agents: [{ id: 'role', personaId: 'default' }, { id: 'replacement', personaId: 'default' }],
     connections: [{ id: 'connection', platform: account.platform, namespace: account.namespace, accountId: account.id }],
     bindings: [{ connectionId: 'connection', kind: selectedTarget.kind, conversationId: selectedTarget.id, agentId: 'role' }] }
   let directory = createAgentBindingDirectory(config, 'relay-initial'), accept, completed = false, incomingDenied = false, currentSource, executionError
-  const binding = directory.resolve(selectedTarget), initial = createDefaultSimSession(now)
-  initial.bootstrapSent = true; initial.botId = account.id; initial.bindingToken = agentBindingToken(binding); initial.personaId = agentPersonaScopeId(binding.agentId)
-  initial.wakeConfig.triggers = { ...initial.wakeConfig.triggers, probability: 0, question: false, nameMention: false, anyMessage: false }; initial.nextProactiveCheckAt = now + 86_400_000
-  await storage.set(simulationSessionKey(key), JSON.stringify(initial))
+  const binding = directory.resolve(selectedTarget)
   const archived = { version: 1, conversation: selectedTarget, sender: archivedAuthor, messageId: 'original-search', occurredAt: now - 60_000,
     text: '最初真人的 Pixiv 搜索请求', parts: [{ kind: 'text', text: '最初真人的 Pixiv 搜索请求' }], mentions: [], directedToAccount: false }
   const original = { version: 1, conversation: selectedTarget, sender, messageId: 'current-trigger', occurredAt: now,
     text: '请查看上次的结果', parts: [{ kind: 'text', text: '请查看上次的结果' }], mentions: [account], directedToAccount: true }
   currentSource = structuredClone(archived)
-  const attempts = [], sends = [], reads = [], errors = [], review = [], output = []
+  const attempts = [], sends = [], reads = [], errors = [], output = []
   let f
-  const host = createAgentRuntime({ storage, isExecutionCurrent: redis.isCurrent, now: () => now,
+  const host = createAgentRuntime({ storage, isExecutionCurrent: redis.isCurrent, now: () => now, useTextGroup: () => true, groupTextTools: () => ['mcp_mediaRelayPortProbe'],
     adapters: [{ id: 'connection', account, botName: 'fixture', botUserId: account.id, isReady: () => Boolean(accept),
       async start(consume) { accept = consume }, stop() {},
       async readMessage(address, id, guard) {
@@ -200,22 +194,18 @@ async function runtimeFixture(t, execute, settings = {}) {
     getExecutionConfig: () => ({ providers: 'openai', useTools: true }),
     resolvePersona(address) { const selected = directory.resolve(address); return selected && { binding: selected, persona: { name: 'fixture' }, systemContent: '' } },
     toolRegistry: { builtIn: [definition(async (_input, context) => { try { return await execute(context, f) ?? done } catch (error) { executionError = error; throw error } finally { completed = true } })] },
-    async YTapi() { if (!completed) return call('mediaRelayPortProbe'); return call('simFinishTurn', { choice: 'silent', reason: '本轮受控验证结束' }) },
-    async reviewCharacter(request) { review.push(request); await settings.onReview?.(request, f); return { choices: [{ message: { content: JSON.stringify({ verdict: 'accept', issues: [] }) } }] } },
+    async YTapi() { if (!completed) return call('mcp_mediaRelayPortProbe'); return { choices: [{ message: { content: '' } }] } },
   })
   t.after(async () => { settings.release?.(); await host.stop() })
-  const session = async () => JSON.parse(await storage.get(simulationSessionKey(key)) || 'null')
-  const settled = async () => !await reader.exists(prefix + simulationBusyKey(key)) && !await reader.lLen(prefix + `agent:inbox:simulation:${platformAccountKey(account)}`)
-  f = { ...redis, host, target: selectedTarget, binding, sender, archived, now, attempts, sends, reads, errors, review, output, session,
+  const settled = async () => !await reader.lLen(prefix + `agent:inbox:group-text:${platformAccountKey(account)}`)
+  f = { ...redis, host, target: selectedTarget, binding, sender, archived, now, attempts, sends, reads, errors, output,
     setSource(value) { currentSource = value }, denyIncoming(value) { incomingDenied = value },
     rebind() { directory = createAgentBindingDirectory({ ...config, bindings: [{ ...config.bindings[0], agentId: 'replacement' }] }, 'relay-rebound') },
     recall(id) { return accept({ kind: 'recall', target: selectedTarget, messageId: id }) },
-    async run() { await accept({ kind: 'message', message: structuredClone(original) }); await waitFor(async () => completed && await settled(), () => `relay tool turn did not settle: ${JSON.stringify(errors)}`); await host.runtime.drain(); if (executionError) throw executionError },
+    async run() { await accept({ kind: 'message', message: structuredClone(original) }); await waitFor(async () => completed && await settled(), () => `relay tool turn did not settle: ${JSON.stringify(errors)}`); if (executionError) throw executionError },
   }
   await host.start(); await accept({ kind: 'message', message: structuredClone(archived) })
-  let seedState
-  await waitFor(async () => { seedState = await session(); return seedState?.recent?.some(message => message.messageId === archived.messageId) && await settled() },
-    () => `original source recorded without a model wake: ${JSON.stringify({ seedState, errors })}`)
+  await waitFor(settled, 'original source recorded without a model wake')
   return f
 }
 
@@ -225,27 +215,24 @@ test('Core relay fixes group, account, binding and forward mode, deduplicates eq
     saved = context
     assert.deepEqual(await context.sendMediaRelay(relayPlan()), { state: 'sent', messageId: 'relay-confirmed' })
     const equivalent = relayPlan(); equivalent.items[0].parts = [{ kind: 'text', text: '合成 Pixiv 作' }, { kind: 'text', text: '品介绍' }]; equivalent.items[1].parts[0].artifact.id = '3'.repeat(32)
-    assert.deepEqual(await context.sendMediaRelay(equivalent), { state: 'failed', code: 'duplicate_media_relay' })
-    await assert.rejects(context.sendMediaRelay(relayPlan('不同作品')), /上限/u)
+    await assert.rejects(context.sendMediaRelay(equivalent), /投递已结束/u)
+    await assert.rejects(context.sendMediaRelay(relayPlan('不同作品')), /投递已结束/u)
     return done
-  }, { review: true })
+  })
   await f.run(); assert.equal(f.attempts.length, 1)
   assert.deepEqual(f.sends[0], { version: 1, kind: 'media-relay.send', target: f.target, mode: 'forward', plan: relayPlan(), binding: f.binding })
-  assert.equal((await f.session()).sendTimes.length, 1)
-  assert.ok(f.review.some(request => JSON.parse(request.messages[1].content).candidate.messages?.includes('合成 Pixiv 作品介绍')))
   await assert.rejects(saved.sendMediaRelay(relayPlan()), /失效/u)
 })
 
-test('Core relay rejects coalesced outgoing phrases and freezes all following sends on unknown or malformed success', redisTest, async t => {
+test('Core relay freezes following sends on unknown or malformed success', redisTest, async t => {
   for (const receipt of [{ state: 'unknown' }, { state: 'sent' }]) await t.test(receipt.state + String(Boolean(receipt.messageId)), async t => {
     const f = await runtimeFixture(t, async context => {
-      assert.deepEqual(await context.sendMediaRelay(splitPlan('禁止', '内容')), { state: 'failed', code: 'forbidden_text' })
       assert.deepEqual(await context.sendMediaRelay(relayPlan()), { state: 'unknown' })
       await assert.rejects(context.sendMediaRelay(relayPlan('另一个作品')), /未知/u)
-      await assert.rejects(context.sendMessage({ text: '额外文字' }), /未知/u)
+      assert.equal(context.sendMessage, undefined)
       return done
     }, { receipt, maxSends: 4 })
-    await f.run(); assert.equal(f.attempts.length, 1); assert.equal(f.sends.length, 1); assert.equal((await f.session()).sendTimes.length, 0)
+    await f.run(); assert.equal(f.attempts.length, 1); assert.equal(f.sends.length, 1)
   })
 })
 
@@ -289,64 +276,5 @@ test('Core relay transport guards reject a binding replaced during an in-flight 
     run.output.push('finished stale relay')
     return done
   }, { async deliver(_action, guard, run) { run.rebind(); replaced = true; assert.equal(guard.isCurrent(), false); return { state: 'failed', code: 'cancelled' } } })
-  await f.run(); assert.equal(replaced, true); assert.equal(f.attempts.length, 1); assert.equal(f.sends.length, 0); assert.equal((await f.session()).sendTimes.length, 0)
-})
-
-for (const revoked of ['source', 'list', 'signal']) test(`Core relay queue rechecks ${revoked} authority before dispatching a queued plan`, redisTest, async t => {
-  const firstEntered = deferred(), unblockFirst = deferred(), firstGuardCompleted = deferred(), controller = new AbortController()
-  let available = true, sourceChecks = 0
-  const f = await runtimeFixture(t, async (context, run) => {
-    const first = context.sendMediaRelay(relayPlan('先发送的作品'))
-    await firstEntered.promise
-    const queued = context.sendMediaRelay(relayPlan('排队中撤权的作品'), { signal: controller.signal,
-      isCurrent: () => true,
-      async ensureCurrent() {
-        sourceChecks++
-        if (revoked === 'source' && !await context.isSourceAvailable({ messageId: run.archived.messageId, author: run.archived.sender }) ||
-            revoked === 'list' && !available) throw Error('selected source or list unavailable')
-        if (sourceChecks === 1) firstGuardCompleted.resolve()
-      },
-    })
-    // Attach rejection before releasing the first send to avoid an unhandled
-    // rejection if a cancelled source is detected immediately on dequeue.
-    const blocked = assert.rejects(queued, /失效|unavailable/u)
-    // Revoke only after the initial asynchronous check has succeeded; entering
-    // its callback does not prove the original source was read before mutation.
-    await firstGuardCompleted.promise
-    if (revoked === 'source') run.setSource({ ...run.archived, sender: run.sender })
-    else if (revoked === 'list') available = false
-    else controller.abort()
-    unblockFirst.resolve()
-    assert.deepEqual(await first, { state: 'sent', messageId: 'relay-confirmed' })
-    await blocked
-    return done
-  }, { maxSends: 3, release() { unblockFirst.resolve() }, async deliver(action, guard, run) {
-    firstEntered.resolve(); await unblockFirst.promise
-    assert.equal(guard.isCurrent(), true); assert.equal(guard.signal.aborted, false)
-    run.sends.push(structuredClone(action)); return { state: 'sent', messageId: 'relay-confirmed' }
-  } })
-  await f.run()
-  assert.equal(f.attempts.length, 1); assert.equal(f.sends.length, 1); assert.equal((await f.session()).sendTimes.length, 1)
-  if (revoked !== 'signal') assert.ok(sourceChecks >= 2)
-})
-
-test('Core relay rechecks asynchronous list authority after content review and before native dispatch', redisTest, async t => {
-  let available = true, sourceChecks = 0
-  const f = await runtimeFixture(t, async context => {
-    await assert.rejects(context.sendMediaRelay(relayPlan(), { signal: new AbortController().signal, isCurrent: () => true,
-      async ensureCurrent() { sourceChecks++; if (!available) throw Error('selected list unavailable after review') },
-    }), /unavailable/u)
-    return done
-  }, { review: true, onReview() { available = false } })
-  await f.run()
-  assert.ok(sourceChecks >= 3); assert.ok(f.review.length > 0)
-  assert.equal(f.attempts.length, 0); assert.equal(f.sends.length, 0); assert.equal((await f.session()).sendTimes.length, 0)
-})
-
-test('Core nongroup simulation tools receive neither relay delivery nor source availability', redisTest, async t => {
-  const f = await runtimeFixture(t, async (context, run) => {
-    assert.equal(context.sendMediaRelay, undefined); assert.equal(context.isSourceAvailable, undefined); run.output.push('nongroup ports absent')
-    return done
-  }, { kind: 'channel' })
-  await f.run(); assert.deepEqual(f.output, ['nongroup ports absent']); assert.equal(f.reads.length, 0); assert.equal(f.sends.length, 0)
+  await f.run(); assert.equal(replaced, true); assert.equal(f.attempts.length, 1); assert.equal(f.sends.length, 0)
 })

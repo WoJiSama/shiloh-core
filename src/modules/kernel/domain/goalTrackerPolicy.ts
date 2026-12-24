@@ -1,6 +1,6 @@
 import type { GoalTrackFinding, GoalTrackingSettings, TrackedGoalDto } from '../../../contracts/butlerAutonomy.js'
 import type { JarvisQuietHoursSettings } from '../../../contracts/jarvisSettings.js'
-import { isSleeping, isValidRhythmWindow } from '../../simulation/domain/rhythm.js'
+import { isSleeping, isValidRhythmWindow } from '../../persona/domain/rhythm.js'
 
 export const GOAL_TITLE_LIMIT = 120
 export const GOAL_OBJECTIVE_LIMIT = 2000

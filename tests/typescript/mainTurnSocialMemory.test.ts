@@ -37,7 +37,7 @@ function turnFixture(text='这个呢') {
   resolvePromptLayerProfile:()=>({profile:'chat'}),buildTurnContinuityPrompt:()=>'',delay:async()=>{},formatGroupWorkflowTeachingPrompt:()=>'',formatGroupKnowledgeTeachingPrompt:()=>'',formatIdentityBindingsPrompt:()=>'',
   mcpManager:{getMCPSystemPrompts:()=>''},rollPersonaMood:()=>null,getMidtermMemoryManager:()=>null,
   composeTurnPromptLayers:async raw=>{order.push('tone');const options=raw as ComposeOptions;const result=await composer.composeTurnPromptLayers(options);composed.push({options,tone:result.layerValues.personaTone||''});return result},
-  getGroupTopicPrompt:()=>'',getGroupSocialPrompt:()=>'',getSemanticMemoryRuntime:()=>null,hasTemporalDeixis:()=>false,recallUserEpisodes:()=>[],buildUserCallbackPrompt:()=>'',
+  getGroupTopicPrompt:()=>'',getGroupSocialPrompt:()=>'',hasTemporalDeixis:()=>false,recallUserEpisodes:()=>[],buildUserCallbackPrompt:()=>'',
   buildMainSystemPrompt:()=> '主提示',containsInternalStatusLeak:()=>false,resolveHistorySelectionBudget:()=>({mode:'compact',recentCount:3,relevantCount:0,maxMessages:3}),selectRelevantGroupHistory:messages=>messages,
   shouldUseExcelWorkbookTool:()=>false,buildExcelToolParams:()=>null,resolveToolRoute:async()=>({toolChoice:'none',forcedToolCall:null,toolScopeLocked:true,applied:[]}),
   createTurnPlan:()=>({id:'plan',intent:'chat',execution:{mode:'chat',modelProfile:'chat',toolChoice:'none'},capabilities:{required:[],optional:[],available:[]},context:{historyMode:'compact',selectedHistoryCount:0},presentation:{kind:'text'},observability:{routeReason:'source-test'}}),

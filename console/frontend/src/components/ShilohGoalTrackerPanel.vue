@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { RefreshCw } from 'lucide-vue-next'
-import { NAlert, NButton, NInput, NInputNumber, NSwitch, NTag } from 'naive-ui'
+import { NAlert, NButton, NInput, NSwitch, NTag } from 'naive-ui'
 import {
   createJarvisGoal,
   fetchJarvisGoals,
@@ -11,7 +11,6 @@ import {
   type TrackedGoalStatus
 } from '../lib/jarvisPhase9Api'
 import { count, errorText, useOpsResource } from '../lib/operations'
-import JarvisSettingsPanel from './JarvisSettingsPanel.vue'
 
 const goalStatuses = {
   active: { label: '追踪中', type: 'success' },
@@ -27,7 +26,6 @@ const actionError = ref<{ goalId?: string; text: string }>()
 const confirmingId = ref<string>()
 const title = ref('')
 const objective = ref('')
-const intervalHours = ref<number | null>(null)
 const notifyOnChange = ref(true)
 let writing: Promise<TrackedGoalDto> | undefined
 let leaving = false
@@ -48,11 +46,7 @@ const activeCount = computed(
 const canCreate = computed(
   () =>
     title.value.trim().length > 0 &&
-    objective.value.trim().length >= 4 &&
-    (intervalHours.value === null ||
-      (Number.isInteger(intervalHours.value) &&
-        intervalHours.value >= 1 &&
-        intervalHours.value <= 168))
+    objective.value.trim().length >= 4
 )
 
 async function mutate(action: GoalAction, request: () => Promise<TrackedGoalDto>) {
@@ -94,7 +88,6 @@ async function createGoal() {
     const { goal } = await createJarvisGoal({
       title: title.value.trim(),
       objective: objective.value.trim(),
-      intervalHours: intervalHours.value ?? undefined,
       notifyOnChange: notifyOnChange.value
     })
     return goal
@@ -102,7 +95,6 @@ async function createGoal() {
   if (!created) return
   title.value = ''
   objective.value = ''
-  intervalHours.value = null
   notifyOnChange.value = true
 }
 
@@ -154,29 +146,15 @@ function changeStatus(id: string, status: Parameters<typeof setJarvisGoalStatus>
         @submit.prevent="createGoal"
       >
         <h3 id="goal-create-title">新增追踪目标</h3>
-        <div class="goal-form-fields">
-          <label class="form-field">
-            <span>目标标题</span>
-            <NInput
-              v-model:value="title"
-              :maxlength="120"
-              :disabled="busy"
-              :input-props="{ 'aria-label': '目标标题' }"
-            />
-          </label>
-          <label class="form-field">
-            <span>巡检间隔（小时）</span>
-            <NInputNumber
-              v-model:value="intervalHours"
-              :min="1"
-              :max="168"
-              :precision="0"
-              :disabled="busy"
-              placeholder="使用默认间隔"
-              :input-props="{ 'aria-label': '巡检间隔（小时）' }"
-            />
-          </label>
-        </div>
+        <label class="form-field">
+          <span>目标标题</span>
+          <NInput
+            v-model:value="title"
+            :maxlength="120"
+            :disabled="busy"
+            :input-props="{ 'aria-label': '目标标题' }"
+          />
+        </label>
         <label class="form-field">
           <span>追踪说明</span>
           <NInput
@@ -283,10 +261,6 @@ function changeStatus(id: string, status: Parameters<typeof setJarvisGoalStatus>
     </section>
     <p v-else-if="data" class="panel empty-note">暂无追踪目标</p>
 
-    <section class="panel" aria-labelledby="goal-settings-title">
-      <h2 id="goal-settings-title">目标追踪设置</h2>
-      <JarvisSettingsPanel section="goals" @saved="refresh" />
-    </section>
   </div>
 </template>
 
@@ -313,13 +287,9 @@ function changeStatus(id: string, status: Parameters<typeof setJarvisGoalStatus>
   padding-top: var(--sp-4);
   border-top: 1px solid var(--c-border);
 }
-.goal-form-fields,
 .goal-grid {
   display: grid;
   gap: var(--sp-4);
-}
-.goal-form-fields {
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
 }
 .goal-form-footer,
 .goal-finding-heading {
@@ -359,11 +329,6 @@ function changeStatus(id: string, status: Parameters<typeof setJarvisGoalStatus>
 }
 @media (max-width: 1024px) {
   .goal-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-@media (max-width: 768px) {
-  .goal-form-fields {
     grid-template-columns: minmax(0, 1fr);
   }
 }

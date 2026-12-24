@@ -59,7 +59,7 @@ export function normalizeSchedule(kind:unknown,time:unknown,now:number):{schedul
 }
 
 export function checkCommitmentCaps(active:CommitmentData[],groupId:string,creatorId:string,cfg:Required<CommitmentConfigSection>):string|null {
-  const groupActive=active.filter(c=>c.group_id===groupId&&c.status==='active')
+  const groupActive=active.filter(c=>c.group_id===groupId&&c.status==='active'&&(c.deliver==='static'||c.deferredAction))
   if(groupActive.length>=cfg.maxActivePerGroup)return `这个群的定时任务已经满了（上限 ${cfg.maxActivePerGroup} 个），先取消一个再加`
   const mine=groupActive.filter(c=>c.creator_id===creatorId)
   if(mine.length>=cfg.maxPerCreator)return `你名下的定时任务已经满了（每人上限 ${cfg.maxPerCreator} 个）`
@@ -90,13 +90,7 @@ export function isOneTimeGroupReminder(c: CommitmentData): boolean {
   return c.scope?.target.kind === 'group' && c.schedule.kind === 'once' && c.deliver === 'static' && !c.deferredAction
 }
 
-/** 续约问询的仿真唤醒卡:agent 据此自然地问创建人,用户答应就 renew */
-export function renderRenewalCard(c:CommitmentData,now:number):string {
-  const days=daysUntilExpiry(c,now)
-  return `${c.creator_name||c.creator_id} 托付的「${c.intent}」还有 ${days} 天到期（到期就不再执行）。自然地问 TA 还要不要继续：要续就调 commitmentTool（action=renew，commitment_id 用 list 查）；TA 没接话或没回应就当默认到期，不再追问。`
-}
-
-/** static/非仿真群的续约问询直发文案(出站前仍经 sanitize) */
+/** 续约问询文案。出站前由发送器净化。 */
 export function buildRenewalAskText(c:CommitmentData,now:number):string {
   return `你托付的「${c.intent.slice(0,80)}」还有 ${daysUntilExpiry(c,now)} 天到期，到期就不再执行了——要继续的话跟我说一声「续」就行`
 }
@@ -124,17 +118,12 @@ export function formatScheduleText(s:CommitmentSchedule):string {
   return s.kind==='daily'?`每天 ${s.time}`:formatBeijingClock(s.time)
 }
 
-/** 承诺到期卡片:注入仿真唤醒 prompt 的 reason detail,agent 据此兑现 */
-export function renderCommitmentCard(c:CommitmentData):string {
-  const deliverText=c.deliver==='agent'?'需要你自己动手完成':`到点直接发：「${c.static_message||''}」`
-  return `${c.creator_name||c.creator_id} 托付的事：「${c.intent}」（${formatScheduleText(c.schedule)}，${deliverText}）。`
-}
-
 export function formatCommitmentLine(c:CommitmentData,now:number):string {
-  const nearExpiry=c.status==='active'&&c.expiry_at>0&&c.expiry_at-now<=RENEWAL_LINE_SUFFIX_MS&&c.expiry_at>now
+  const nearExpiry=c.deliver==='static'&&c.status==='active'&&c.expiry_at>0&&c.expiry_at-now<=RENEWAL_LINE_SUFFIX_MS&&c.expiry_at>now
     ?`（${daysUntilExpiry(c,now)} 天后到期）`:''
   const tail=c.status!=='active'
     ?`【${c.status}${c.last_result?`：${c.last_result.slice(0,40)}`:''}】`
+    :c.deliver==='agent'&&!c.deferredAction?'旧主动任务已停用'
     :c.next_run_at>now?`下次 ${formatBeijingClock(c.next_run_at)}`:'马上执行'
   return `- [${c.id}] ${formatScheduleText(c.schedule)}「${c.intent.slice(0,60)}」${nearExpiry} 创建人:${c.creator_name||c.creator_id} ${tail}`
 }

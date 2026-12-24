@@ -9,7 +9,7 @@ import type { AgentGroupMemoryCleanupGuard, AgentGroupMemoryCleanupReceipt, Agen
 import type { AgentInboxRedis } from '../../runtime/infrastructure/agentInbox.js'
 import { reportAgentFailure, type AgentDiagnostics } from '../../runtime/infrastructure/agentDiagnostics.js'
 import { agentBindingToken, agentPersonaScopeId, conversationAddressKey, isPlatformIdentifier } from '../../runtime/domain/agentBindings.js'
-import { simulationAddressKey } from '../../simulation/infrastructure/simulationAddress.js'
+import { simulationAddressKey } from '../../runtime/domain/agentConversationStorageKey.js'
 import { isPersonMemoryRedacted } from '../domain/personMemory.js'
 import { groupMemoryMessage } from '../domain/groupMemoryMessage.js'
 import { AgentGroupMemoryModelError } from './agentGroupMemoryModel.js'

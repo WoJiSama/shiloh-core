@@ -82,8 +82,8 @@ function selectTab(tab: string | number) {
           </div>
         </div>
       </NTabPane>
-      <NTabPane name="qq-kernel" tab="QQ 内核与单群策略" display-directive="show:lazy">
-        <section class="panel" aria-label="QQ 内核与单群策略">
+      <NTabPane name="qq-kernel" tab="QQ 群策略" display-directive="show:lazy">
+        <section class="panel" aria-label="QQ 群策略">
           <JarvisSettingsPanel section="qq" />
         </section>
       </NTabPane>

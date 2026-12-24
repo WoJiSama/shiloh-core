@@ -4,10 +4,12 @@ import type {
   LivingMemoryStore,
   OpenLoopRecord,
   OpenLoopStatus,
+  ShilohInnerState,
   ShilohJournalEntry,
   VibeFeedbackSample,
   VibeScopeKind,
 } from '../../../contracts/livingMemory.js'
+import { normalizeSimMood } from '../../persona/domain/mood.js'
 import type { TrustDomain } from '../../../contracts/unifiedStorage.js'
 import {
   assertValidUnifiedScopeKey,
@@ -57,7 +59,28 @@ type VibeRow = {
   note: string
   enabled: number
   created_at: number
+  source_message_id: string | null
 }
+
+type InnerStateRow = {
+  agent_id: string
+  current_activity: string
+  current_thought: string
+  energy: number
+  mood_json: string | null
+  recent_slices_json: string
+  last_wake_at: number | null
+  next_wake_at: number | null
+  last_outreach_at: number | null
+  consecutive_unanswered_outreach: number
+  daily_outreach_day_key: string
+  daily_outreach_count: number
+  daily_wake_count: number
+  deferred_thought: string | null
+  updated_at: number
+}
+
+const MAX_RECENT_INNER_SLICES = 8
 
 function assertSafeTimestamp(value: number, field: string): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
@@ -70,6 +93,37 @@ function assertNonEmptyText(value: string, field: string): string {
   const trimmed = String(value ?? '').trim()
   if (!trimmed) throw new TypeError(`Living memory ${field} must not be empty`)
   return trimmed
+}
+
+function defaultInnerState(agentId: string, now: number): ShilohInnerState {
+  return {
+    agentId, currentActivity: '', currentThought: '', energy: 100, mood: null, recentSlices: [],
+    lastWakeAt: null, nextWakeAt: null, lastOutreachAt: null, consecutiveUnansweredOutreach: 0,
+    dailyOutreachDayKey: '', dailyOutreachCount: 0, dailyWakeCount: 0, deferredThought: null, updatedAt: now,
+  }
+}
+
+function toInnerState(row: InnerStateRow): ShilohInnerState {
+  const slices: unknown = JSON.parse(row.recent_slices_json)
+  return {
+    agentId: row.agent_id,
+    currentActivity: row.current_activity,
+    currentThought: row.current_thought,
+    energy: row.energy,
+    mood: row.mood_json === null ? null : normalizeSimMood(JSON.parse(row.mood_json), row.updated_at),
+    recentSlices: Array.isArray(slices) ? slices.filter(item =>
+      Number.isSafeInteger(item?.at) && item.at >= 0 && typeof item.text === 'string')
+      .slice(-MAX_RECENT_INNER_SLICES).map(({ at, text }) => ({ at, text })) : [],
+    lastWakeAt: row.last_wake_at,
+    nextWakeAt: row.next_wake_at,
+    lastOutreachAt: row.last_outreach_at,
+    consecutiveUnansweredOutreach: row.consecutive_unanswered_outreach,
+    dailyOutreachDayKey: row.daily_outreach_day_key,
+    dailyOutreachCount: row.daily_outreach_count,
+    dailyWakeCount: row.daily_wake_count,
+    deferredThought: row.deferred_thought,
+    updatedAt: row.updated_at,
+  }
 }
 
 function clampLimit(limit: number | undefined, fallback: number, max = 100): number {
@@ -131,6 +185,7 @@ function toVibeSample(row: VibeRow): VibeFeedbackSample {
     note: row.note,
     enabled: row.enabled === 1,
     createdAt: row.created_at,
+    ...(row.source_message_id ? { sourceMessageId: row.source_message_id } : {}),
   }
 }
 
@@ -165,7 +220,75 @@ export function formatDueOpenLoopPrompt(loop: OpenLoopRecord): string {
 }
 
 export function createSqliteLivingMemoryStore(db: DatabaseSync): LivingMemoryStore {
+  function readInnerState(agentId: string): ShilohInnerState | null {
+    const row = db.prepare('SELECT * FROM shiloh_inner_state WHERE agent_id = ?').get(agentId) as InnerStateRow | undefined
+    return row ? toInnerState(row) : null
+  }
+
+  function writeInnerState(state: ShilohInnerState): ShilohInnerState {
+    const agentId = assertNonEmptyText(state.agentId, 'agentId')
+    const { energy } = state
+    const mood = normalizeSimMood(state.mood, state.updatedAt)
+    if (!Number.isFinite(energy) || energy < 0 || energy > 100) {
+      throw new TypeError('Invalid living memory energy')
+    }
+    const recentSlices = state.recentSlices.slice(-MAX_RECENT_INNER_SLICES).map(({ at, text }) => ({
+      at: assertSafeTimestamp(at, 'recentSlices.at'), text,
+    }))
+    const optionalTimestamp = (value: number | null, field: string) => value === null ? null : assertSafeTimestamp(value, field)
+    db.prepare(`
+      INSERT INTO shiloh_inner_state (
+        agent_id, current_activity, current_thought, energy, mood_json, recent_slices_json,
+        last_wake_at, next_wake_at, last_outreach_at, consecutive_unanswered_outreach,
+        daily_outreach_day_key, daily_outreach_count, daily_wake_count, deferred_thought, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (agent_id) DO UPDATE SET
+        current_activity = excluded.current_activity, current_thought = excluded.current_thought,
+        energy = excluded.energy, mood_json = excluded.mood_json, recent_slices_json = excluded.recent_slices_json,
+        last_wake_at = excluded.last_wake_at, next_wake_at = excluded.next_wake_at,
+        last_outreach_at = excluded.last_outreach_at, consecutive_unanswered_outreach = excluded.consecutive_unanswered_outreach,
+        daily_outreach_day_key = excluded.daily_outreach_day_key, daily_outreach_count = excluded.daily_outreach_count,
+        daily_wake_count = excluded.daily_wake_count, deferred_thought = excluded.deferred_thought, updated_at = excluded.updated_at
+    `).run(
+      agentId, state.currentActivity, state.currentThought, energy, mood === null ? null : JSON.stringify(mood),
+      JSON.stringify(recentSlices), optionalTimestamp(state.lastWakeAt, 'lastWakeAt'),
+      optionalTimestamp(state.nextWakeAt, 'nextWakeAt'), optionalTimestamp(state.lastOutreachAt, 'lastOutreachAt'),
+      assertSafeTimestamp(state.consecutiveUnansweredOutreach, 'consecutiveUnansweredOutreach'),
+      state.dailyOutreachDayKey, assertSafeTimestamp(state.dailyOutreachCount, 'dailyOutreachCount'),
+      assertSafeTimestamp(state.dailyWakeCount, 'dailyWakeCount'), state.deferredThought,
+      assertSafeTimestamp(state.updatedAt, 'updatedAt'),
+    )
+    return { ...state, agentId, mood, recentSlices }
+  }
+
   return {
+    async getInnerState(agentId) {
+      return readInnerState(assertNonEmptyText(agentId, 'agentId'))
+    },
+
+    async upsertInnerState(state) {
+      writeInnerState(state)
+    },
+
+    async updateInnerState(agentId, now, update) {
+      const validAgentId = assertNonEmptyText(agentId, 'agentId')
+      const at = assertSafeTimestamp(now, 'now')
+      return runSqliteTransaction(db, () => {
+        const current = readInnerState(validAgentId) ?? defaultInnerState(validAgentId, at)
+        const next = update(current)
+        if (next.agentId !== validAgentId) throw new TypeError('Inner state agentId cannot change during an update')
+        return writeInnerState({ ...next, updatedAt: Math.max(current.updatedAt, at) })
+      })
+    },
+
+    async recordOwnerReplied(agentId, now) {
+      db.prepare(`
+        UPDATE shiloh_inner_state
+        SET consecutive_unanswered_outreach = 0, updated_at = MAX(updated_at, ?)
+        WHERE agent_id = ? AND consecutive_unanswered_outreach > 0
+      `).run(assertSafeTimestamp(now, 'now'), assertNonEmptyText(agentId, 'agentId'))
+    },
+
     async createOpenLoop(input) {
       const scope = assertValidUnifiedScopeKey(input.scope)
       const agentId = assertNonEmptyText(input.agentId, 'agentId')
@@ -305,7 +428,8 @@ export function createSqliteLivingMemoryStore(db: DatabaseSync): LivingMemorySto
       const validNow = assertSafeTimestamp(now, 'now')
       const result = db.prepare(`
         UPDATE open_loops SET status = ?, updated_at = ? WHERE id = ?
-      `).run(status, validNow, validId)
+          AND (? <> 'mentioned' OR status = 'open')
+      `).run(status, validNow, validId, status)
       if (!result.changes) return null
       const row = db.prepare('SELECT * FROM open_loops WHERE id = ?').get(validId) as OpenLoopRow | undefined
       return row ? toOpenLoopRecord(row) : null
@@ -395,19 +519,31 @@ export function createSqliteLivingMemoryStore(db: DatabaseSync): LivingMemorySto
       const enabled = input.enabled === false ? 0 : 1
       const createdAt = assertSafeTimestamp(input.createdAt, 'createdAt')
       const id = input.id ? assertNonEmptyText(input.id, 'id') : randomUUID()
+      const sourceMessageId = input.sourceMessageId ?? null
 
       return runSqliteTransaction(db, () => {
-        const existing = db.prepare('SELECT agent_id FROM vibe_feedback_samples WHERE id = ?').get(id) as
-          | { agent_id: string }
-          | undefined
+        const existing = db.prepare('SELECT * FROM vibe_feedback_samples WHERE id = ?').get(id) as VibeRow | undefined
         if (existing && existing.agent_id !== agentId) {
           throw new Error('vibe_sample_agent_mismatch')
+        }
+        if (sourceMessageId !== null) {
+          if (scopeKind !== 'owner' || !db.prepare(`
+            SELECT 1 FROM working_messages AS message
+            WHERE message.id = ? AND message.agent_id = ? AND message.trust_domain = 'owner' AND message.role = 'user'
+              AND message.recalled_at IS NULL AND NOT EXISTS (
+                SELECT 1 FROM memory_redactions AS rule
+                WHERE rule.agent_id = message.agent_id AND rule.subject_id = message.sender_id
+                  AND (rule.scope_key = '' OR rule.scope_key = message.scope_key)
+                  AND (rule.disabled = 1 OR (rule.erased_before_at > 0 AND rule.erased_before_at >= message.created_at))
+              )
+          `).get(sourceMessageId, agentId)) throw new Error('vibe_sample_source_unavailable')
+          if (existing) return toVibeSample(existing)
         }
         db.prepare(`
           INSERT INTO vibe_feedback_samples (
             id, agent_id, persona_id, scope_kind, scenario_tag,
-            bad_example, preferred_example, note, enabled, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            bad_example, preferred_example, note, enabled, created_at, source_message_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (id) DO UPDATE SET
             persona_id = excluded.persona_id,
             scope_kind = excluded.scope_kind,
@@ -417,7 +553,7 @@ export function createSqliteLivingMemoryStore(db: DatabaseSync): LivingMemorySto
             note = excluded.note,
             enabled = excluded.enabled,
             created_at = excluded.created_at
-        `).run(id, agentId, personaId, scopeKind, scenarioTag, badExample, preferredExample, note, enabled, createdAt)
+        `).run(id, agentId, personaId, scopeKind, scenarioTag, badExample, preferredExample, note, enabled, createdAt, sourceMessageId)
         const row = db.prepare('SELECT * FROM vibe_feedback_samples WHERE id = ?').get(id) as VibeRow | undefined
         if (!row) throw new Error('Vibe feedback sample missing after upsert')
         return toVibeSample(row)
@@ -443,6 +579,16 @@ export function createSqliteLivingMemoryStore(db: DatabaseSync): LivingMemorySto
       if (filter.enabledOnly) {
         conditions.push('enabled = 1')
       }
+      conditions.push(`(source_message_id IS NULL OR EXISTS (
+        SELECT 1 FROM working_messages AS source
+        WHERE source.id = vibe_feedback_samples.source_message_id AND source.recalled_at IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM memory_redactions AS rule
+            WHERE rule.agent_id = source.agent_id AND rule.subject_id = source.sender_id
+              AND (rule.scope_key = '' OR rule.scope_key = source.scope_key)
+              AND (rule.disabled = 1 OR (rule.erased_before_at > 0 AND rule.erased_before_at >= source.created_at))
+          )
+      ))`)
       params.push(clampLimit(filter.limit, 20, 200))
       const rows = db.prepare(`
         SELECT * FROM vibe_feedback_samples

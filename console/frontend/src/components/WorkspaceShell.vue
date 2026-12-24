@@ -61,11 +61,6 @@ const secondaryPage = computed(() =>
 )
 const activeFeature = computed<WorkspaceFeature | undefined>(() => {
   const path = currentPath.value
-  if (path.startsWith('/robots/')) {
-    if (route.params.tab === 'self' && route.query.panel === 'person-profiles')
-      return 'person-profiles'
-    if (route.params.tab === 'actions' && route.query.panel === 'trusteeship') return 'trusteeship'
-  }
   if (path === '/observe/details') return 'observe'
   const feature = path.slice(1)
   if (Object.hasOwn(workspaceFeatures, feature)) return feature as WorkspaceFeature
@@ -94,15 +89,6 @@ const breadcrumbs = computed(() => [
     : []),
   ...(activeFeature.value ? [workspaceFeatures[activeFeature.value].label] : [])
 ])
-function featureTarget(feature: WorkspaceFeature) {
-  if ((feature === 'person-profiles' || feature === 'trusteeship') && selectedAgent.value) {
-    return {
-      path: `/robots/${encodeURIComponent(selectedAgent.value.id)}/${feature === 'person-profiles' ? 'self' : 'actions'}`,
-      query: { ...route.query, panel: feature }
-    }
-  }
-  return { path: workspaceFeaturePath(feature) }
-}
 const results = computed(() => {
   const choices = [
     ...[...workspaceNavigation, ...workspaceSecondaryNavigation].map((item) => ({
@@ -113,8 +99,8 @@ const results = computed(() => {
     })),
     ...[
       {
-        label: '晚间日记',
-        hint: '记忆与知识 · 每日生活与对话复盘',
+        label: '日记',
+        hint: '记忆与知识 · 手动生成和查看日记',
         keywords: '日记 晚间日记 总结 复盘 journal',
         to: { path: '/memory', query: { tab: 'journal' } }
       },
@@ -141,7 +127,7 @@ const results = computed(() => {
       label: item.label,
       hint: `${sectionLabels[item.group] || item.group} · ${item.hint}`,
       keywords: item.keywords,
-      to: featureTarget(key as WorkspaceFeature)
+      to: { path: workspaceFeaturePath(key as WorkspaceFeature) }
     })),
     ...(data.value?.agents ?? []).map((item) => ({
       label: robotLabel(item, data.value?.agents ?? []),

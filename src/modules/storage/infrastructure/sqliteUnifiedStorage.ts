@@ -138,6 +138,14 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
               .run(agentId, subjectId)
         const openLoopsDeleted = Number(openLoopsResult.changes)
 
+        db.prepare(`
+          DELETE FROM vibe_feedback_samples
+          WHERE agent_id = ? AND source_message_id IN (
+            SELECT id FROM working_messages
+            WHERE agent_id = ? AND sender_id = ?${scopeKey === null ? '' : ' AND scope_key = ?'}
+          )
+        `).run(agentId, agentId, subjectId, ...(scopeKey === null ? [] : [scopeKey]))
+
         // 4. Purge matching working_messages rows (same semantics as sqliteWorkingMemoryStore.purgeSubject).
         const workingResult = scopeKey !== null
           ? db.prepare('DELETE FROM working_messages WHERE agent_id = ? AND sender_id = ? AND scope_key = ?')

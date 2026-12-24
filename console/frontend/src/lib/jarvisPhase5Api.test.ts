@@ -487,7 +487,7 @@ describe('JarvisSettingsPanel', () => {
       expect(startHour.element.value).toBe('23')
       await startHour.setValue('22')
       await wrapper.get('[role="switch"][aria-label="启用安静时段"]').trigger('click')
-      await wrapper.get('[role="switch"][aria-label="情绪底色"]').trigger('click')
+      await wrapper.get('[role="switch"][aria-label="免打扰"]').trigger('click')
       await wrapper.get('[role="switch"][aria-label="启用打断"]').trigger('click')
       expect(getButton(wrapper, '保存设置').attributes('type')).toBe('submit')
       await wrapper.get('form').trigger('submit')
@@ -499,7 +499,8 @@ describe('JarvisSettingsPanel', () => {
         expectedVersion: 7,
         settings: {
           quietHours: { ...settingsSnapshot.quietHours, enabled: true, sleepFrom: 22 },
-          personaExtensions: { ...settingsSnapshot.personaExtensions, mood: true },
+          doNotDisturb: true,
+          personaExtensions: settingsSnapshot.personaExtensions,
           voice: { ...settingsSnapshot.voice, bargeInEnabled: false },
           zones: settingsSnapshot.zones,
           pushChannels: settingsSnapshot.pushChannels,

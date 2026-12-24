@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createMemoryCommands } from '../../src/modules/memory/infrastructure/memoryCommands.js'
-import { createGlobalStyleLearnerClass } from '../../src/modules/memory/infrastructure/globalStyleLearner.js'
 import { createPersonaFeedbackModule } from '../../src/modules/memory/infrastructure/personaFeedbackManager.js'
 import type { MemoryCommandPort } from '../../src/contracts/sharedRuntime.js'
 import type { MemoryPersona } from '../../src/contracts/memoryEngine.js'
@@ -9,9 +8,8 @@ import { agentBindingToken } from '../../src/modules/runtime/domain/agentBinding
 function fixture(options:Pick<Parameters<typeof createMemoryCommands>[0],'getPersonaSnapshotFor'|'restoreBinding'>={}) {
  let clears=0
  const memory:MemoryCommandPort={clearGroupRedis:async()=>0,adminClearMemories:async()=>{clears++;return{cleared:2}},adminStatus:async()=>({}),adminListMemories:async()=>({facts:[]}),getGroupWorkflowRules:async()=>[],getGroupKnowledgeEntries:async()=>[],adminDeleteGroupWorkflow:async()=>({deleted:false}),adminDeleteGroupKnowledge:async()=>({deleted:false}),adminDeleteMemory:async()=>({deleted:false}),clearUserMemory:async()=>({cleared:0}),adminSetUserMemoryEnabled:async()=>({enabled:true})}
- const Style=createGlobalStyleLearnerClass({botId:()=>1,buildExpressionObservation:()=>null})
  const Persona=createPersonaFeedbackModule({isToneCorrectionMessage:()=>false}).PersonaFeedbackManager
- const Commands=createMemoryCommands({PluginBase:class {},getSharedMemoryManager:()=>memory,getSharedConfig:()=>({}),globalStyleLearnerManager:new Style(),personaFeedbackManager:new Persona(),logger:{warn(){},error(){}},makeForwardMsg:async(_event,messages,title)=>({messages,title}),...options})
+ const Commands=createMemoryCommands({PluginBase:class {},getSharedMemoryManager:()=>memory,getSharedConfig:()=>({}),personaFeedbackManager:new Persona(),logger:{warn(){},error(){}},makeForwardMsg:async(_event,messages,title)=>({messages,title}),...options})
  return {command:new Commands(),clears:()=>clears}
 }
 test('group clearing requires permission and two confirmations from the same user',async()=>{

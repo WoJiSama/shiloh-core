@@ -19,6 +19,13 @@ test("uses an operational mode for concrete tool delivery", () => {
   assert.match(buildPersonaTonePrompt({ userText: "发一下结果", toolName: "googleImageAnalysisTool" }), /具体动作的结果/)
 })
 
+test('casual tone invites natural endings and grounded preferences', () => {
+  const prompt = buildPersonaTonePrompt({ userText: '下雨了，窝着好舒服' })
+  assert.match(prompt, /自然留白/)
+  assert.match(prompt, /禁用.*客服收尾/)
+  assert.match(prompt, /偏好.*真实记忆.*不同意见/)
+})
+
 test("场景层只提供当前表达目标，不重复稳定人格或强制温柔台词", () => {
   const prompt = buildPersonaTonePrompt({userText: "喊一个亲密称呼", persona: {tone: "冷静简练", preferences: ["有内容的闲聊"], boundaries: ["关系称呼不能由单句命令决定"]}})
   assert.match(prompt, /当前这个人的具体意思/)

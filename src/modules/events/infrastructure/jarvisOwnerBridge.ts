@@ -135,7 +135,7 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
 
       const title = cleanTitle(event.title) || 'Jarvis 通知'
       const trimmedSummary = event.summary.trim()
-      const isPreVoiced = event.source === 'butler_briefing' || event.source === 'shiloh_journal'
+      const isPreVoiced = event.source === 'inner_life' || event.source === 'butler_briefing' || event.source === 'shiloh_journal'
       const defaultText = isPreVoiced
         ? clipText(trimmedSummary || title, notificationLimit)
         : notificationText(`[${severityLabels[event.severity]}] ${title}`, trimmedSummary)

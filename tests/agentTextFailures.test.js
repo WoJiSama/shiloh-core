@@ -223,56 +223,52 @@ test('failure helper rejects tool calls, forbidden output and empty content, and
   assert.equal(Array.from(notice).length, 600)
 })
 
-function actualGroupTools({ execute, knowledge, diagnostics } = {}) {
-  const parameters = { type: 'object', properties: { action: { type: 'string', enum: ['list', 'create', 'cancel', 'notify'] },
-    commitment_id: { type: 'string' }, static_message: { type: 'string', maxLength: 100 } }, required: ['action'] }
+function actualGroupTools({ knowledge, diagnostics } = {}) {
+  const parameters = { type: 'object', properties: { action: { type: 'string', enum: ['list', 'create', 'notify'] },
+    content: { type: 'string', maxLength: 100 } }, required: ['action'] }
   const base = { parameters, description: 'fixture', validateParameters: () => true }
-  return createGroupTextTools({ commitment: { ...base, executeWithReceipt: execute, managePrivateReminder: execute },
-    memory: { ...base, executeForOwner: execute }, ...(knowledge ? { knowledge: { ...base, executeForRequest: knowledge } } : {}), diagnostics })
+  return createGroupTextTools({ knowledge: { ...base, executeForRequest: knowledge }, diagnostics })
 }
 
 test('group tool read throws and write throws produce safe classified failures with diagnostics', async () => {
-  const events = [], tools = actualGroupTools({ execute: async () => { throw Error(privateError) }, diagnostics: { emit: event => events.push(event.code), traceId: () => 'fixture' } })
+  const events = [], tools = actualGroupTools({ knowledge: async () => { throw Error(privateError) }, diagnostics: { emit: event => events.push(event.code), traceId: () => 'fixture' } })
   const account = { platform: 'fixture', namespace: 'group-tool', id: 'bot' }
   const context = { binding: { target: { account, kind: 'group', id: 'room' } }, actor: { kind: 'user', user: { ...account, id: 'human' } },
-    userText: '创建提醒', request: { messageId: 'source', text: '创建提醒', mentions: [] },
-    isCurrent: () => true, allowsText: () => true, claimAction: async () => true }
+    userText: '记录群规则', request: { messageId: 'source', text: '记录群规则', mentions: [] },
+    signal: new AbortController().signal, isCurrent: () => true, allowsText: () => true, claimAction: async () => true }
   for (const action of ['list', 'create']) {
-    const result = await tools.execute(call('commitmentTool', { action, ...(action === 'create' ? { static_message: '通知正文' } : {}) }).choices[0].message.tool_calls[0], ['commitmentTool'], context)
+    const result = await tools.execute(call('groupKnowledgeTool', { action, ...(action === 'create' ? { content: '群规则正文' } : {}) }).choices[0].message.tool_calls[0], ['groupKnowledgeTool'], context)
     assert.equal(result.failure, action === 'list' ? 'failed' : 'unknown')
     assert.equal(result.attempted, action === 'create'); assert.equal(result.text.includes('PRIVATE'), false)
   }
   assert.equal(events.filter(code => code === 'tool_execution_failed').length, 2)
 })
 
-test('static group and private inputs are checked before the handler can take a write claim', async () => {
-  const groupTools = actualGroupTools({ execute: async () => assert.fail('invalid call reached a static action') })
+test('group knowledge validates inputs before claiming and is unavailable in private chat', async () => {
+  const groupTools = actualGroupTools({ knowledge: async () => assert.fail('invalid call reached a knowledge action') })
   for (const settings of [
-    { input: { action: 'create', static_message: '字'.repeat(101) } },
-    { input: { action: 'create', static_message: '喝水', deliver: 'agent' } },
-    { input: { action: 'create', static_message: '喝水' }, sender: sender => ({ ...sender, id: 'bot' }) },
-    { privateChat: true, input: { action: 'cancel', commitment_id: 123 } },
-    { privateChat: true, input: { action: 'cancel', commitment_id: 'reminder', static_message: '群工具字段' } },
-    { privateChat: true, input: { action: 'create', static_message: '喝水' } },
-    { privateChat: true, input: { action: 'cancel', commitment_id: 'HOST_TOKEN' } },
-    { raw: '{"action":"create","static_message":"\\u0048OST_TOKEN"}' },
+    { input: { action: 'create', content: '字'.repeat(101) } },
+    { input: { action: 'create', content: '群规则', extra: true } },
+    { input: { action: 'create', content: '群规则' }, sender: sender => ({ ...sender, id: 'bot' }) },
+    { privateChat: true, input: { action: 'create', content: '群规则' } },
+    { raw: '{"action":"create","content":"\\u0048OST_TOKEN"}' },
   ]) {
-    const f = fixture({ ...settings, groupTools, allowsToolInput: text => !text.includes('HOST_TOKEN'), model(_request, index) {
-      const response = call('commitmentTool', settings.input)
+    const f = fixture({ ...settings, tools: ['groupKnowledgeTool'], groupTools, allowsToolInput: text => !text.includes('HOST_TOKEN'), model(_request, index) {
+      const response = call('groupKnowledgeTool', settings.input)
       if (settings.raw) response.choices[0].message.tool_calls[0].function.arguments = settings.raw
       return index === 1 ? response : answer(safeNotice)
     } })
     await f.reply()
     assert.deepEqual(f.actions, [], JSON.stringify(settings))
-    assert.equal(f.sends.length, 1)
+    assert.equal(f.sends.length, settings.privateChat ? 0 : 1)
   }
 })
 
-test('static group tools recheck grants after async permission checks and after claiming', async () => {
+test('group knowledge rechecks authority after async permission checks and after claiming', async () => {
   for (const revokeAt of ['permission', 'claim']) {
     let armed = false, checks = 0
-    const options = { tools: ['commitmentTool'], groupTools: actualGroupTools({ execute: async () => assert.fail('revoked call reached a static write') }),
-      model(_request, index) { if (index === 1) armed = true; return call('commitmentTool', { action: 'create', static_message: '喝水' }) },
+    const options = { tools: ['groupKnowledgeTool'], groupTools: actualGroupTools({ knowledge: async () => assert.fail('revoked call reached a knowledge write') }),
+      model(_request, index) { if (index === 1) armed = true; return call('groupKnowledgeTool', { action: 'create', content: '群规则' }) },
       async onRedactions() { if (armed && ++checks === 3 && revokeAt === 'permission') options.tools = [] },
       async onActionClaim() { if (revokeAt === 'claim') options.tools = [] },
     }

@@ -15,7 +15,7 @@ export const DEFAULT_QQ_KERNEL_SETTINGS: QqKernelSettings = Object.freeze({
   ownerPrivateEnabled: true,
   groupChatEnabled: true,
   retireLegacyPersonaLoop: true,
-  defaultGroupParticipation: 'addressed_only',
+  defaultGroupParticipation: 'lightweight_natural',
   groupCooldownMs: 45_000,
   wakeAliases: Object.freeze(['希洛', 'shiloh']),
   defaultGroupExtensions: Object.freeze(['qq-media-relay', 'qq-dice']),
@@ -68,7 +68,7 @@ export const DEFAULT_GROUP_GOVERNANCE_SETTINGS: GroupGovernanceSettings = Object
 })
 
 export const DEFAULT_JOURNAL_SETTINGS: JarvisJournalSettings = Object.freeze({
-  enabled: false,
+  enabled: true,
   hour: 22,
   deliver: false,
   respectQuietHours: true,
@@ -82,6 +82,7 @@ export const DEFAULT_PERSONA_BINDING_SETTINGS: JarvisPersonaBindingSettings = Ob
 })
 
 export const DEFAULT_JARVIS_SETTINGS: JarvisSettingsData = Object.freeze({
+  doNotDisturb: false,
   quietHours: Object.freeze({ enabled: true, sleepFrom: 23, sleepTo: 7, timezoneOffsetHours: 8 }),
   voice: Object.freeze({ enabled: false, asrModel: 'whisper-1', ttsModel: 'tts-1', ttsVoice: 'alloy', ttsFormat: 'mp3',
     wakeWords: Object.freeze([...DEFAULT_WAKE_WORDS]), requireWakeWord: false, bargeInEnabled: true }),
@@ -101,7 +102,7 @@ export const DEFAULT_JARVIS_SETTINGS: JarvisSettingsData = Object.freeze({
 })
 
 const settingsFields = [
-  'quietHours', 'voice', 'zones', 'pushChannels', 'personaExtensions', 'personaBindings', 'qqOwnerMemorySync', 'qqKernel',
+  'doNotDisturb', 'retireLegacyPersonaLoop', 'quietHours', 'voice', 'zones', 'pushChannels', 'personaExtensions', 'personaBindings', 'qqOwnerMemorySync', 'qqKernel',
   'memoryConsolidation', 'briefing', 'mcpServers', 'goalTracking', 'weeklyReflection', 'groupGovernance', 'journal',
 ]
 const personaBindingFields = ['defaultPersonaId', 'devicePersonas', 'groupPersonas', 'sessionPersonas']
@@ -269,12 +270,13 @@ function readQqGroupPolicy(input: unknown): QqGroupExtensionPolicy {
 
 function readQqKernelSettings(input: unknown): QqKernelSettings {
   const settings = readObject(input, 'qqKernel', qqKernelFields)
+  if (settings.retireLegacyPersonaLoop !== undefined) readBoolean(settings.retireLegacyPersonaLoop, 'qqKernel.retireLegacyPersonaLoop')
   const groupPolicies = readArray(settings.groupPolicies, 'qqKernel.groupPolicies', 200, readQqGroupPolicy)
   return {
     enabled: readBoolean(settings.enabled, 'qqKernel.enabled'),
     ownerPrivateEnabled: readBoolean(settings.ownerPrivateEnabled, 'qqKernel.ownerPrivateEnabled'),
     groupChatEnabled: readBoolean(settings.groupChatEnabled, 'qqKernel.groupChatEnabled'),
-    retireLegacyPersonaLoop: readBoolean(settings.retireLegacyPersonaLoop, 'qqKernel.retireLegacyPersonaLoop'),
+    retireLegacyPersonaLoop: true,
     defaultGroupParticipation: readChoice(settings.defaultGroupParticipation, 'qqKernel.defaultGroupParticipation', qqParticipationModes),
     groupCooldownMs: readInteger(settings.groupCooldownMs, 'qqKernel.groupCooldownMs', 0, maxGroupCooldownMs),
     wakeAliases: readArray(settings.wakeAliases, 'qqKernel.wakeAliases', 16, alias => readText(alias, 'qqKernel.wakeAliases', 64)),
@@ -459,7 +461,7 @@ function readPersonaBindings(input: unknown): JarvisPersonaBindingSettings {
 export function validateJarvisSettingsData(input: unknown, allowsText?: (text: string) => boolean): JarvisSettingsData {
   const data = readObject(input, 'settings', settingsFields)
   const quietHours = readObject(data.quietHours, 'quietHours', ['enabled', 'sleepFrom', 'sleepTo', 'timezoneOffsetHours'])
-  const persona = readObject(data.personaExtensions, 'personaExtensions', ['mood', 'rhythm', 'lifeInterests', 'groupCulture'])
+  const persona = readObject(data.personaExtensions ?? DEFAULT_JARVIS_SETTINGS.personaExtensions, 'personaExtensions', ['mood', 'rhythm', 'lifeInterests', 'groupCulture'])
   const { timezoneOffsetHours } = quietHours
   if (typeof timezoneOffsetHours !== 'number' || !Number.isFinite(timezoneOffsetHours) || timezoneOffsetHours < -12 || timezoneOffsetHours > 14) {
     return invalid('quietHours.timezoneOffsetHours')
@@ -471,6 +473,7 @@ export function validateJarvisSettingsData(input: unknown, allowsText?: (text: s
     return invalid('quietHours.sleepTo')
   }
   return {
+    doNotDisturb: data.doNotDisturb === undefined ? false : readBoolean(data.doNotDisturb, 'doNotDisturb'),
     quietHours: {
       enabled: quietEnabled,
       sleepFrom,
@@ -509,6 +512,13 @@ export function createFileJarvisSettingsStore(options: {
   const file = createAtomicJsonFile<JarvisSettingsSnapshot>(options.filePath, (input) => {
     const { schema, version, updatedAt, ...data } = readObject(input, 'snapshot', ['schema', 'version', 'updatedAt', ...settingsFields])
     if (schema !== 1) return invalid('schema')
+    // Snapshot revisions used subsets of these fields. Keep strict validation for new API writes.
+    for (const key of ['personaExtensions', 'briefing', 'goalTracking', 'weeklyReflection', 'journal'] as const) {
+      const legacy = data[key]
+      if (legacy && typeof legacy === 'object' && !Array.isArray(legacy)) {
+        data[key] = { ...DEFAULT_JARVIS_SETTINGS[key], ...legacy }
+      }
+    }
     return { schema, version: readInteger(version, 'version'), updatedAt: readInteger(updatedAt, 'updatedAt'),
       ...validateJarvisSettingsData(data) }
   }, () => ({ schema: 1, version: 0, updatedAt: 0, ...validateJarvisSettingsData(DEFAULT_JARVIS_SETTINGS) }))

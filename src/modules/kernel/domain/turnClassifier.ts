@@ -1,4 +1,5 @@
 import type { KernelTurnClassification, KernelTurnInput, KernelTurnIntent, KernelTurnMode } from '../../../contracts/agentKernel.js'
+import { NATURAL_CONVERSATION_TONE } from '../../conversation/domain/personaTonePolicy.js'
 import { MOOD_TAG_PROMPT_HINT } from '../../persona/domain/moodTagParser.js'
 
 const vocativePrefix = /^(?:(?:@[^\s,，:：]+|希洛|shiloh)[,，:：\s]+)+/iu
@@ -81,6 +82,7 @@ export function composeKernelStaticSystemPrompt(input: {
     blocks.push('当前为明确任务/指令，优先准确、直接、高效地完成请求与调用工具，不被闲聊情绪或作息状态干扰。')
   } else if (input.enableTonePolicy || input.enableMoodTags) {
     blocks.push('先回应当前这个人的具体意思，别把玩笑接成说教或建议；回复简短自然像真朋友，日常闲聊不用大段 Markdown 排版墙。')
+    blocks.push(NATURAL_CONVERSATION_TONE)
     if (input.enableMoodTags) {
       blocks.push(MOOD_TAG_PROMPT_HINT)
     }

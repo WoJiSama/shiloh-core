@@ -1,4 +1,4 @@
-// 承诺账本运行时:CommitmentTool(create/list/cancel,主链路与仿真共用)+ commitmentTick(每秒到期兑现)。
+// 文字提醒的登记、续期和到期投递。
 // 设计原则见 contracts/commitments.ts 头注。静态直发出站必经 sanitizeFinalReplyText(RULES.md 红线)。
 import {createHash,randomUUID} from 'node:crypto'
 import {AbstractTool} from '../../toolSupport/infrastructure/AbstractTool.js'
@@ -10,7 +10,7 @@ import {agentBindingIdentity,agentBindingToken,agentConversationKey,isPlatformAc
 import {ensureAgentBindingCurrent,isAgentBindingCurrent,type AgentBindingSnapshot,type AgentConversationScope,type ConversationAddress,type PlatformAccountRef} from '../../../contracts/agentBinding.js'
 import {
   advanceCommitmentAfterRun,buildMissAdmissionText,buildRenewalAskText,checkCommitmentCaps,formatCommitmentLine,formatScheduleText,isOneTimeGroupReminder,
-  normalizeSchedule,renderCommitmentCard,renderRenewalCard,resolvedCommitmentConfig,shouldAskRenewal
+  normalizeSchedule,resolvedCommitmentConfig,shouldAskRenewal
 } from '../domain/commitments.js'
 import type {CommitmentData,CommitmentEvent,CommitmentPorts,CommitmentSourceMessage} from '../../../contracts/commitments.js'
 import type {OutgoingPart} from '../../../contracts/platformMessage.js'
@@ -43,6 +43,7 @@ function taskVisible(c:CommitmentData,groupId:string,binding?:AgentBindingSnapsh
 }
 
 const BINDING_CHANGED = '角色绑定已改变，原承诺已停止'
+const LEGACY_ACTION_RETIRED = '旧主动任务已停用，请重新建立文字提醒'
 
 export function createCommitmentRuntime(ports:CommitmentPorts & CommitmentExecutionPorts) {
   const store=createCommitmentStore(ports)
@@ -67,19 +68,17 @@ export function createCommitmentRuntime(ports:CommitmentPorts & CommitmentExecut
       super()
       this.name='commitmentTool'
       this.description=[
-        '把群友托付的定时/循环事务记进承诺账本，到期由机器人兑现。',
-        '用户说"每天X点做Y""定时Z""每隔…发…"或要我按时间执行动作时调用；一次性提醒（"10分钟后提醒我"）也走本工具。',
-        'intent 必须保留用户原话（含时间语境），不要改写；时间信息缺失时先追问，不要编。'
+        '登记群聊的一次性文字提醒或每日重复的固定文字，到期按已授权会话发送。',
+        'intent 保留用户原话和时间语境，static_message 填将要发送的文字。时间或文字不明确时先追问。'
       ].join('')
       this.skill={
         name:'commitmentTool',
-        purpose:'把群友托付的定时/循环事务记进承诺账本，到期兑现。',
-        whenToUse:'用户表达"到某个时间点/每天某时要做某事"且执行者是我（发消息、查东西、提醒、每日定点任务）时。',
-        boundaries:'只接时间明确的托付，时间缺失先追问。deliver=static 仅限固定文字；要查数据/调工具的活必须 deliver=agent（需该群开仿真）。非定时请求、纯提醒类一次性闹钟也走本工具（once）。群成员都可创建，创建人和群管理可取消/续期。',
+        purpose:'到点在指定群聊发送已登记的文字提醒。',
+        whenToUse:'用户要求在指定时间收到提醒，或每天发送同一句固定文字时。',
+        boundaries:'群成员可创建文字提醒，创建人和群管理可取消或续期。时间及发送文字需明确。',
         instructions:[
           'schedule_kind: 循环=daily（schedule_time 填 HH:mm 24小时制）；一次性=once（schedule_time 填 ISO 8601 带 +08:00，按当前北京时间换算）。',
-          'intent 保留用户原话，如"每天中午12点在群里发三角洲今日密码"。',
-          'deliver: 默认 agent（到点我自己完成）；只有用户要发的就是一句固定文字时才 static 并把原文放 static_message。',
+          'intent 保留用户原话，如"每天中午12点在群里提醒大家签到"。static_message 填写"记得签到"。',
           '创建成功后向用户轻确认一句（什么时候会做什么），不要念参数。',
           '续期：承诺到期前几天系统会提醒你问创建人还续不续；对方说"续/继续/还要"就调 renew（commitment_id 用 list 查），回一句"好，继续给你记着"即可。'
         ].join('\n')
@@ -88,11 +87,11 @@ export function createCommitmentRuntime(ports:CommitmentPorts & CommitmentExecut
         type:'object',
         properties:{
           action:{type:'string',enum:['create','list','cancel','renew'],description:'create 创建承诺；list 查看当前群承诺；cancel 取消（commitment_id 填 list 里的完整 id）；renew 续期（创建人说"续"时用）'},
-          intent:{type:'string',description:'用户托付的原话（含时间语境），如"每天中午12点在群里发三角洲今日密码"。create 必填'},
+          intent:{type:'string',description:'提醒请求的原话（含时间语境），如"每天中午12点提醒大家签到"。create 必填'},
           schedule_kind:{type:'string',enum:['once','daily'],description:'once=一次性；daily=每天循环'},
           schedule_time:{type:'string',description:'once 填 ISO 8601 带 +08:00（如 2026-11-10T12:00:00+08:00）；daily 填 HH:mm（如 12:00）'},
-          deliver:{type:'string',enum:['agent','static'],description:'agent=到点我自己动手完成（默认）；static=到点直接发固定文字'},
-          static_message:{type:'string',description:'deliver=static 时必填：到点要发的原文'},
+          deliver:{type:'string',enum:['static'],description:'到点直接发送固定文字（默认）'},
+          static_message:{type:'string',description:'create 必填。到点要发送的固定文字'},
           mention_creator:{type:'boolean',description:'定时群消息若只是普通发言，填 false；明确提醒委托人填 true'},
           commitment_id:{type:'string',description:'cancel/renew 时填 list 结果里的完整 id'}
         },
@@ -155,21 +154,16 @@ export function createCommitmentRuntime(ports:CommitmentPorts & CommitmentExecut
     if(!creatorId)return 'error: 缺少创建人身份'
     const intent=String(opts.intent||'').trim()
     if(!intent)return '托付内容是空的——要记什么事？请把用户原话放 intent'
+    if(opts.deliver!==undefined&&opts.deliver!=='static')return '此工具只支持发送固定文字的提醒'
+    const staticMessage=typeof opts.static_message==='string'?opts.static_message.replace(/\r\n/g,'\n').trim():''
+    if(!staticMessage)return '请在 static_message 填写到点要发送的固定文字'
+    if(sanitizeFinalReplyText(staticMessage)!==staticMessage)return '这段提醒文字无法原样发送，请提供常规文字'
 
     const cfg=resolvedCommitmentConfig(ports.loadConfig())
     const active=await store.listActiveCommitments(()=>ensureAgentBindingCurrent(ev))
     await ensureAgentBindingCurrent(ev)
     const capError=checkCommitmentCaps(active.filter(c=>taskVisible(c,groupId,ev._agentBinding)),groupId,creatorId,cfg)
     if(capError)return capError
-
-    const deliver=opts.deliver==='static'?'static':'agent'
-    if(deliver==='agent'){
-      const simGroup=await ports.isSimulationGroup(groupId,scope?.target)
-      await ensureAgentBindingCurrent(ev)
-      if(!simGroup)return '这个群没开仿真模式，到点需要我自己动手的活干不了；固定文字的定时发送可以（deliver=static 并给 static_message）'
-    }
-    const staticMessage=deliver==='static'?String(opts.static_message||'').trim():''
-    if(deliver==='static'&&!staticMessage)return 'deliver=static 需要 static_message（到点要发的固定文字）'
 
     const at=now()
     const sourceAt=ev.sourceAt??ev._agentToolRequest?.occurredAt??at
@@ -179,7 +173,7 @@ export function createCommitmentRuntime(ports:CommitmentPorts & CommitmentExecut
 
     const botId=ev._agentBinding?.target.account.id || String(ev.self_id||ev.bot?.uin||ports.getBot()?.uin||'')
     let groupSource:CommitmentSourceMessage|undefined
-    if(ports.verifyGroupDelivery&&scope?.target.kind==='group'&&normalized.schedule.kind==='once'&&deliver==='static'){
+    if(ports.verifyGroupDelivery&&scope?.target.kind==='group'&&normalized.schedule.kind==='once'){
       const request=ev._agentToolRequest
       if(!isPlatformIdentifier(request?.messageId)||request.occurredAt!==sourceAt||creatorId===botId)return '无法核验这条群提醒的原消息。'
       groupSource={messageId:request.messageId,authorId:creatorId,at:sourceAt}
@@ -190,8 +184,8 @@ export function createCommitmentRuntime(ports:CommitmentPorts & CommitmentExecut
       group_id:groupId,creator_id:creatorId,
       creator_name:String(ev.sender?.card||ev.sender?.nickname||creatorId),
       intent:intent.slice(0,200),
-      schedule:normalized.schedule,deliver,
-      static_message:staticMessage||null,
+      schedule:normalized.schedule,deliver:'static',
+      static_message:staticMessage,
       ...(typeof opts.mention_creator==='boolean'?{mentionCreator:opts.mention_creator}:{}),
       expiry_at:at+cfg.defaultExpiryDays*86400_000,
       next_run_at:normalized.nextRunAt,status:'active',
@@ -207,10 +201,9 @@ export function createCommitmentRuntime(ports:CommitmentPorts & CommitmentExecut
     },()=>isAgentBindingCurrent(ev),()=>ensureAgentBindingCurrent(ev))
     await ensureAgentBindingCurrent(ev)
     ports.logger.info(`[承诺] 创建 ${commitment.schedule.kind} 下次 ${formatScheduleText(commitment.schedule)}`)
-    const deliverNote=deliver==='agent'?'到点我来办':'到点会原样发出来'
     return {
-      content: `已记下：「${intent}」——${formatScheduleText(commitment.schedule)}，${deliverNote}（${cfg.defaultExpiryDays} 天后到期会再确认要不要续）。跟用户轻确认一句就行，别念参数。`,
-      confirmation: `已登记${formatScheduleText(commitment.schedule)}的定时${deliver === 'static' ? '文字提醒' : '任务'}，编号 ${commitment.id}。`,
+      content: `已记下：「${intent}」——${formatScheduleText(commitment.schedule)}，到点会原样发出来（${cfg.defaultExpiryDays} 天后到期会再确认要不要续）。跟用户轻确认一句就行，别念参数。`,
+      confirmation: `已登记${formatScheduleText(commitment.schedule)}的定时文字提醒，编号 ${commitment.id}。`,
     }
   }
 
@@ -267,6 +260,7 @@ export function createCommitmentRuntime(ports:CommitmentPorts & CommitmentExecut
     const userId=String(ev.user_id||'')
     if(target.creator_id!==userId&&ev.isMaster!==true)return '只能续自己创建的托付（群主/管理可续任何人的）'
     if(target.importedReminder||target.deferredAction)return '这是一条一次性提醒，不能续期。需要另一个时间的话可以新建提醒。'
+    if(target.deliver!=='static')return LEGACY_ACTION_RETIRED
     const cfg=resolvedCommitmentConfig(ports.loadConfig())
     const at=now()
     if(!await store.updateActive(target.id,current=>({...current,expiry_at:at+cfg.defaultExpiryDays*86400_000,renewal_asked_at:0}),()=>isAgentBindingCurrent(ev),()=>ensureAgentBindingCurrent(ev)))return '托付已结束、已取消或角色绑定已改变，未续期'
@@ -329,7 +323,7 @@ export function createCommitmentRuntime(ports:CommitmentPorts & CommitmentExecut
     beforeDispatch?:(parts:readonly OutgoingPart[])=>Promise<boolean>) {
     if(!isCurrent()){if(!isCurrent.executionCurrent())throw pausedError();throw bindingChangedError()}
     const safe=sanitizeFinalReplyText(text)
-    if(!safe&&c.importedReminder)throw new Error('提醒文字无法发送')
+    if(!safe)throw new Error('提醒文字无法发送')
     const body=` ${safe}`
     if(c.scope){
       if(!target||!ports.messageActions)throw new Error('承诺会话的消息适配器不可用')
@@ -457,7 +451,7 @@ export function createCommitmentRuntime(ports:CommitmentPorts & CommitmentExecut
     nextRenewalScanAt.set(key,at+10*60_000)
     const active=await store.listActiveCommitments()
     for(const c of active){
-      if(!shouldAskRenewal(c,at))continue
+      if(c.deliver!=='static'||!shouldAskRenewal(c,at))continue
       let guard:TaskGuard|null|undefined
       try{
         if(!handles(c))continue
@@ -467,12 +461,7 @@ export function createCommitmentRuntime(ports:CommitmentPorts & CommitmentExecut
         const currentGuard=guard
         if(!await store.updateActive(c.id,current=>shouldAskRenewal(current,at)?{...current,renewal_asked_at:at}:null,guard))continue
         const isCurrent=async()=>{const current=await store.getCommitment(c.id);return current?.status==='active'&&current.renewal_asked_at===at&&currentGuard()}
-        if(c.deliver==='agent'&&await ports.isSimulationGroup(c.group_id,target)){
-          const runOptions={taskId:`renewal:${c.id}:${at}`,botId:c.bot_id,isCurrent,signal:guard.signal}
-          await waitForExecution(()=>ports.wakeSim(c.group_id,renderRenewalCard(c,at),runOptions,target),guard,()=>false)
-        }else{
-          await sendGroupNotice(c,buildRenewalAskText(c,at),isCurrent)
-        }
+        await sendGroupNotice(c,buildRenewalAskText(c,at),isCurrent)
         ports.logger.info(`[承诺] ${c.id}「${c.intent.slice(0,40)}」续约问询已尝试（不自动重复）`)
       }catch(error){
         reportAgentFailure(ports.diagnostics, { stage: 'runtime', operation: 'commitment_renewal', code: 'commitment_renewal_failed', error },
@@ -500,16 +489,6 @@ export function createCommitmentRuntime(ports:CommitmentPorts & CommitmentExecut
         signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort()
       })])
     }finally{if(timer)clearTimeout(timer);if(abort)signal?.removeEventListener('abort',abort)}
-  }
-  async function waitForExecution<T>(run:()=>Promise<T>,guard:TaskGuard,started:()=>boolean):Promise<T>{
-    if(!guard.executionCurrent())throw pausedError()
-    let abort:(()=>void)|undefined
-    try{
-      return await Promise.race([Promise.resolve().then(()=>{if(!guard.executionCurrent())throw pausedError();return run()}),new Promise<never>((_,reject)=>{
-        abort=()=>reject(started()?uncertainError('执行期间会话活动已暂停，结果未知'):pausedError())
-        guard.signal.addEventListener('abort',abort,{once:true});if(guard.signal.aborted)abort()
-      })])
-    }finally{if(abort)guard.signal.removeEventListener('abort',abort)}
   }
   const ticks=new Map<string,Promise<void>>()
   let accountScoped=false
@@ -553,6 +532,10 @@ export function createCommitmentRuntime(ports:CommitmentPorts & CommitmentExecut
             await store.releaseUnstartedClaim(c)
             continue
           }
+          if(c.deliver==='agent'){
+            await store.commitRunOutcome({...c,status:'cancelled',next_run_at:0,last_result:LEGACY_ACTION_RETIRED})
+            continue
+          }
           const target=targetFor(c)
           let guard:TaskGuard|null|undefined
           try { guard=captureTaskGuard(c,target) } catch (error) {
@@ -570,41 +553,18 @@ export function createCommitmentRuntime(ports:CommitmentPorts & CommitmentExecut
           executionGuard=guard
           if(!guard.executionCurrent()){await store.releaseUnstartedClaim(c);continue}
           await ensureDeliverySource(c,guard)
-          if(c.deliver==='agent'){
-            if(!await ports.isSimulationGroup(c.group_id,target)){
-              if(!ports.waitForSimulation)throw new Error('群未开仿真，无法兑现')
-              await store.releaseUnstartedClaim(c)
-              continue
-            }
-            const runOptions={
-              taskId:c.run_id!,botId:c.bot_id,
-              signal:guard.signal,
-              isCurrent:()=>store.refreshClaim(c,now(),false,guard),
-              beforeExecution:async()=>{const allowed=await store.refreshClaim(c,now(),true,guard);if(allowed)externalStarted=true;return allowed},
-            }
-            const result=await waitForExecution(()=>ports.wakeSim(c.group_id,renderCommitmentCard(c),runOptions,target),guard,()=>externalStarted)
-            if(!result||result.status==='unknown')throw uncertainError(result?.error||'仿真执行没有返回可确认的回执')
-            if(result.status==='deferred'){
-              if(externalStarted||result.sent>0||(result.actions||0)>0)throw uncertainError('承诺已开始执行，无法安全延期')
-              await store.releaseUnstartedClaim(c)
-              continue
-            }
-            if(result.status==='cancelled'){
-              await store.commitRunOutcome({...c,status:'cancelled',next_run_at:0,last_result:result.error||'执行前已停止'})
-              continue
-            }
-            if(result.status!=='succeeded'||!(result.sent>0||(result.actions||0)>0)){
-              if(result.sent>0||(result.actions||0)>0)throw uncertainError(result.error||'部分动作已执行，不能自动重试整个任务')
-              throw Object.assign(new Error(result.error||'仿真回合没有确认执行动作'),{safeToRetry:true})
-            }
-            externalStarted=true
-          }else if(ports.verifyGroupDelivery&&isOneTimeGroupReminder(c)){
+          const text=c.static_message??''
+          if(!sanitizeFinalReplyText(text)){
+            await store.commitRunOutcome({...c,status:'failed',next_run_at:0,last_result:'提醒文字无法发送'})
+            continue
+          }
+          if(ports.verifyGroupDelivery&&isOneTimeGroupReminder(c)){
             let valid=true
             unsubscribe=store.onInvalidated(c.id,()=>{valid=false})
             const signal=AbortSignal.any([guard.signal,AbortSignal.timeout(60_000)])
             groupDispatchSignal=signal
             const current=Object.assign(()=>valid&&!signal.aborted&&guard(),guard,{signal})
-            messageId=await sendTaskText(c,String(c.static_message||c.intent),target,current,async()=>{
+            messageId=await sendTaskText(c,text,target,current,async()=>{
               if(!current())throw bindingChangedError()
               if(!await store.isGroupDispatchCurrent(c,now()))throw Object.assign(new Error('群提醒执行已变更'),{claimChanged:true})
               await ensureDeliverySource(c,current)
@@ -627,12 +587,12 @@ export function createCommitmentRuntime(ports:CommitmentPorts & CommitmentExecut
               if(!guard())throw bindingChangedError()
               continue
             }
-            await sendTaskText(c,String(c.static_message||c.intent),target,guard,c.privateRequest||c.ownedReservation?()=>ensureDeliverySource(c,guard):undefined)
+            await sendTaskText(c,text,target,guard,c.privateRequest||c.ownedReservation?()=>ensureDeliverySource(c,guard):undefined)
             externalStarted=true
           }
           const advanced=advanceCommitmentAfterRun(c,now())
-          const committed=await store.commitRunOutcome({...c,last_run_at:now(),retry_count:0,last_result:c.deliver==='agent'?'执行回合已确认动作':'sent',next_run_at:advanced.nextRunAt??0,status:advanced.status},messageId)
-          if(committed)try{ports.diagnostics?.emit({stage:'runtime',operation:'commitment_execute',outcome:'succeeded',code:c.deliver==='agent'?'agent_completed':'static_sent'})}catch{}
+          const committed=await store.commitRunOutcome({...c,last_run_at:now(),retry_count:0,last_result:'sent',next_run_at:advanced.nextRunAt??0,status:advanced.status},messageId)
+          if(committed)try{ports.diagnostics?.emit({stage:'runtime',operation:'commitment_execute',outcome:'succeeded',code:'static_sent'})}catch{}
         }catch(error){
           const reason=String(error instanceof Error?error.message:error).slice(0,160)
           ports.logger.error(`[承诺] 兑现 ${c.id} 失败:`,error)

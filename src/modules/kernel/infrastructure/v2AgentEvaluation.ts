@@ -162,7 +162,7 @@ async function trustDomainIsolation(context: ScenarioContext) {
       toolResolver: ({ scope }) => [memorySearch, ...mcp.resolveKernelTools(scope),
         ...(scope.trustDomain === 'owner' ? gateway.projectKernelTools({ ownerUserId }) : [])],
     })
-    const router = createQqAgentKernelRouter({ storage, kernel, agentId, ownerUserId, now, getSettings: () => DEFAULT_QQ_KERNEL_SETTINGS })
+    const router = createQqAgentKernelRouter({ storage, kernel, agentId, ownerUserId, now, naturalDelayEnabled: false, getSettings: () => DEFAULT_QQ_KERNEL_SETTINGS })
 
     assert.equal((await kernel.runTurn(ownerTurn(context, 'owner-isolation', query))).status, 'completed')
     assert.ok(requests[0]?.messages[0]?.content?.includes(ownerMemory), 'Owner memory should be recalled in the Owner turn')
@@ -448,7 +448,7 @@ async function coreToolsDevicesAndDiscovery(context: ScenarioContext) {
       },
     })
     orchestrator = createCrossDeviceOrchestrator({ agentId, ownerUserId, gateway, kernel, now })
-    const router = createQqAgentKernelRouter({ storage, agentId, ownerUserId, kernel, now, getSettings: () => DEFAULT_QQ_KERNEL_SETTINGS })
+    const router = createQqAgentKernelRouter({ storage, agentId, ownerUserId, kernel, now, naturalDelayEnabled: false, getSettings: () => DEFAULT_QQ_KERNEL_SETTINGS })
     const events: KernelStreamEvent[] = []
     assert.equal((await kernel.runTurn(ownerTurn(context, 'web-reading', webPrompt), event => events.push(event))).status, 'completed')
     assert.equal(toolResult(events, 'webParserTool').status, 'succeeded')
@@ -510,7 +510,7 @@ async function ambientParticipationAndSilence(context: ScenarioContext) {
     if (input === viaMarker) return [text(' [NO_'), text('REPLY] ')]
     return [text('请参考软件的安装说明。')]
   }), { participationPreCheck, onTurnTrace(trace) { traces.push(trace) } })
-  const router = createQqAgentKernelRouter({ storage, kernel, agentId, ownerUserId, now,
+  const router = createQqAgentKernelRouter({ storage, kernel, agentId, ownerUserId, now, naturalDelayEnabled: false,
     getSettings: () => ({ ...DEFAULT_QQ_KERNEL_SETTINGS, defaultGroupParticipation: 'lightweight_natural' }) })
   const receive = (text: string) => router.handleIncomingMessage({ ...qqMessage(context, text), async sendReply(reply) {
     replies.push(reply)

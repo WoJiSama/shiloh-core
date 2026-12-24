@@ -8,10 +8,8 @@ import path from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
-import { simulationAddressKey } from '../dist/backend/modules/simulation/infrastructure/simulationAddress.js'
-import { simulationBusyKey, simulationSessionKey } from '../dist/backend/modules/simulation/infrastructure/simSessionStore.js'
+import { simulationAddressKey } from '../dist/backend/modules/runtime/domain/agentConversationStorageKey.js'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
 const entry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')
@@ -28,7 +26,6 @@ const material = '公开活动在周六上午十点开始'
 const reply = `查到公开资料：${material}。`
 const target = { account: { platform: 'qq', namespace: 'global', id: String(botId) }, kind: 'group', id: String(groupId) }
 const address = simulationAddressKey(target)
-const prefix = `shiloh-agent:${instance}:`
 
 async function waitFor(probe, description, timeoutMs = 8_000) {
   const deadline = Date.now() + timeoutMs
@@ -62,7 +59,7 @@ test('standalone QQ uses configured search and web tools through the installed h
   const deliveries = []
   const unexpected = []
   const fixtureErrors = []
-  let client, reader, child, exited, log = '', finishRequested = false
+  let client, child, exited, source, log = ''
   const server = createServer(async (request, response) => {
     try {
       let text = ''
@@ -77,14 +74,7 @@ test('standalone QQ uses configured search and web tools through the installed h
       if (request.url === '/main/v1/chat/completions') {
         mainRequests.push({ auth: request.headers.authorization, body })
         const result = body.messages.findLast(row => row.role === 'tool' && String(row.content).includes(material))
-        if (result && !finishRequested) {
-          finishRequested = true
-          response.end(completion(call('simFinishTurn', { choice: 'chat', reason: '已获得本轮公开资料', messages: [reply] })))
-        } else if (finishRequested) {
-          response.end(completion(call('simDecide', { decision: 'silent', reason: '本轮已经处理完成' })))
-        } else {
-          response.end(completion(call('searchInformationTool', { query })))
-        }
+        response.end(completion(result ? { content: reply } : call('jarvis_web_search', { query })))
         return
       }
       unexpected.push(request.url)
@@ -105,10 +95,16 @@ test('standalone QQ uses configured search and web tools through the installed h
     client = websocket
     websocket.on('message', message => {
       const { action, params, echo } = JSON.parse(String(message))
-      if (action !== 'get_login_info') deliveries.push({ action, params })
-      websocket.send(JSON.stringify({ status: 'ok', retcode: 0, echo,
-        data: action === 'get_login_info' ? { user_id: botId, nickname: '工具验收账号' } : { message_id: 93100 + deliveries.length },
-      }))
+      let data
+      if (action === 'get_login_info') data = { user_id: botId, nickname: '工具验收账号' }
+      else if (action === 'get_msg') {
+        if (String(params.message_id) === String(source?.message_id)) data = source
+        else unexpected.push(action)
+      } else if (action === 'send_group_msg') {
+        deliveries.push({ action, params })
+        data = { message_id: 93100 + deliveries.length }
+      } else unexpected.push(action)
+      websocket.send(JSON.stringify({ status: data ? 'ok' : 'failed', retcode: data ? 0 : 1400, echo, data }))
     })
   })
   t.after(async () => {
@@ -119,16 +115,12 @@ test('standalone QQ uses configured search and web tools through the installed h
     await new Promise(resolve => sockets.close(resolve))
     server.closeAllConnections()
     if (server.listening) await new Promise(resolve => server.close(resolve))
-    if (reader?.isOpen) await reader.close()
     if (redis.exitCode === null && redis.signalCode === null) redis.kill('SIGTERM')
     await redisExit
     await rm(directory, { recursive: true, force: true })
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   await waitFor(() => stat(socketPath).catch(() => false), 'isolated Redis socket')
-  reader = createClient({ socket: { path: socketPath, reconnectStrategy: false } })
-  reader.on('error', () => {})
-  await reader.connect()
   const port = server.address().port
   const config = {
     version: 1, instance,
@@ -138,8 +130,6 @@ test('standalone QQ uses configured search and web tools through the installed h
       web: { enabled: true },
     },
     connections: [{ id: 'qq-tools', url: `ws://127.0.0.1:${port}/onebot`, accessTokenEnv: 'TEST_AGENT_TOOLS_ONEBOT_TOKEN' }],
-    simulation: { wake: { batchWindowMs: 1_000, proactiveProbability: 0, probability: 0 },
-      rhythm: { enabled: false }, reflection: { enabled: false }, turn: { minSendGapMs: 0 } },
   }
   await writeFile(path.join(directory, 'agent-bindings.yaml'), JSON.stringify({
     version: 1, agents: [{ id: 'daily', personaId: 'default' }],
@@ -155,16 +145,13 @@ test('standalone QQ uses configured search and web tools through the installed h
   exited = once(child, 'exit')
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { log += chunk })
   await waitFor(() => log.includes('已启动'), 'standalone host readiness')
-  client.send(JSON.stringify({
+  source = {
     post_type: 'message', message_type: 'group', sub_type: 'normal', self_id: botId, group_id: groupId, user_id: userId,
     message_id: 83101, time: Math.floor(Date.now() / 1000), sender: { user_id: userId, nickname: '验收群友' },
     message: [{ type: 'at', data: { qq: String(botId) } }, { type: 'text', data: { text: '请查公开活动的开始时间。本群线索 GROUP-ONLY 不需要交给搜索。' } }],
-  }))
+  }
+  client.send(JSON.stringify(source))
   await waitFor(() => deliveries.length === 1, 'reply from search result')
-  await waitFor(async () => {
-    const state = JSON.parse(await reader.get(prefix + simulationSessionKey(address)) || 'null')
-    return state?.sendTimes?.length === 1 && !await reader.exists(prefix + simulationBusyKey(address))
-  }, 'confirmed delivery and finished simulation turn')
   child.kill('SIGTERM')
   assert.deepEqual(await exited, [0, null])
 
@@ -175,7 +162,7 @@ test('standalone QQ uses configured search and web tools through the installed h
     model: 'standalone-search-fixture', messages: [{ role: 'user', content: query }], stream: false, max_tokens: 2000,
   } })
   const tools = new Set(mainRequests[0].body.tools.map(tool => tool.function.name))
-  assert.ok(tools.has('searchInformationTool'))
+  assert.ok(tools.has('jarvis_web_search'))
   assert.ok(tools.has('webParserTool'))
   assert.ok(mainRequests.every(request => request.auth === `Bearer ${mainKey}` && request.body.model === 'standalone-main-fixture'))
   assert.ok(mainRequests.some(request => request.body.messages.some(row => row.role === 'tool' && String(row.content).includes(material))))

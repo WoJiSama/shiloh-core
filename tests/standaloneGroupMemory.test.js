@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { createClient } from '@redis/client'
 import { WebSocketServer } from 'ws'
 import { createGroupMemoryStore, groupMemoryId } from '../dist/backend/modules/memory/infrastructure/groupMemoryStore.js'
-import { simulationAddressKey } from '../dist/backend/modules/simulation/infrastructure/simulationAddress.js'
+import { simulationAddressKey } from '../dist/backend/modules/runtime/domain/agentConversationStorageKey.js'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
 const entry = path.join(process.env.SHILOH_AGENT_RELEASE_DIR || repo, 'scripts/start-agent.mjs')

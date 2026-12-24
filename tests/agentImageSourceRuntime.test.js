@@ -2,10 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createAgentBindingDirectory, createAgentRuntime } from '../dist/backend/core/index.js'
-import { agentBindingToken, agentPersonaScopeId, platformAccountKey } from '../dist/backend/modules/runtime/domain/agentBindings.js'
-import { createDefaultSimSession } from '../dist/backend/modules/simulation/domain/simConfig.js'
-import { simulationAddressKey } from '../dist/backend/modules/simulation/infrastructure/simulationAddress.js'
-import { simulationBusyKey, simulationSessionKey } from '../dist/backend/modules/simulation/infrastructure/simSessionStore.js'
+import { platformAccountKey } from '../dist/backend/modules/runtime/domain/agentBindings.js'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
 
 const redisTest = { skip: !redisAvailable, timeout: 15_000 }
@@ -24,10 +21,6 @@ async function fixture(t, settings = {}) {
   const directory = createAgentBindingDirectory({ version: 1, agents: [{ id: 'role', personaId: 'default' }],
     connections: [{ id: 'connection', platform: account.platform, namespace: account.namespace, accountId: account.id }],
     bindings: [{ connectionId: 'connection', kind: 'group', conversationId: target.id, agentId: 'role' }] }, 'image-observation')
-  const binding = directory.resolve(target), key = simulationAddressKey(target), initial = createDefaultSimSession(now)
-  initial.bootstrapSent = true; initial.botId = account.id; initial.bindingToken = agentBindingToken(binding); initial.personaId = agentPersonaScopeId(binding.agentId)
-  initial.wakeConfig.triggers = { ...initial.wakeConfig.triggers, probability: 0, question: false, nameMention: false, anyMessage: false }; initial.nextProactiveCheckAt = now + 86_400_000
-  await storage.set(simulationSessionKey(key), JSON.stringify(initial))
   const source = { version: 1, conversation: target, sender, senderName: 'human', messageId: 'image-trigger', occurredAt: now,
     text: '请描述这张图片', parts: [{ kind: 'image', resource: { kind: 'reference', value: 'base64://' + image.base64 } }], mentions: [account], directedToAccount: true }
   const effects = [], checks = [], requests = [], reads = [], visions = [], sends = [], diagnostics = [], entered = gate(), released = gate()
@@ -49,10 +42,20 @@ async function fixture(t, settings = {}) {
     try { result = check() === true } finally { depth-- }
     return result && (!outer || entry === version)
   }
+  const tool = { name: 'mcp_imageSourceProbe', description: 'Read the approved current image', dataPolicy: 'ephemeral',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    async execute(_input, context) {
+      const photos = await context.readImages(1)
+      if (photos.length) { effect('vision'); visions.push(photos) }
+      return { status: 'succeeded', content: photos.length ? '合成图片里是一把蓝伞' : '无可用图片' }
+    },
+  }
   const host = createAgentRuntime({ storage, now: () => now, isExecutionCurrent: isCurrent,
+    useTextGroup: () => true, groupTextTools: () => [tool.name], toolRegistry: { builtIn: [tool] },
     ...(settings.observer === false ? {} : { observeExecutionCurrent: observe }),
     adapters: [{ id: 'connection', account, botName: 'fixture', botUserId: account.id, isReady: () => Boolean(accept),
       async start(consume) { accept = consume }, stop() {},
+      async readMessage(_target, id) { return id === source.messageId ? structuredClone(source) : undefined },
       async readMessageImages(selected, id, guard) {
         effect('adapter.readMessageImages'); assert.deepEqual(selected, target); assert.equal(id, source.messageId)
         armed = settings.revokeDuringCheck === true
@@ -76,13 +79,11 @@ async function fixture(t, settings = {}) {
       wake: { probability: 0, proactiveProbability: 0, batchWindowMs: 1000 }, turn: { minSendGapMs: 0, maxSendsPerTurn: 1, maxToolRounds: 4 }, toolPolicy: { mode: 'open' } }),
     getExecutionConfig: () => ({ providers: 'openai', useTools: true }),
     resolvePersona(address) { const selected = directory.resolve(address); return selected && { binding: selected, persona: { name: 'fixture' }, systemContent: '' } },
-    async describeImages(images) { effect('vision'); visions.push(images); return '合成图片里是一把蓝伞' },
     async YTapi(request, _config, _signal, _current, ensureCurrent) {
       effect('model'); await ensureCurrent?.(); requests.push(request)
-      if (requests.length === 1) return call('simGetMessageImages', { seq: 1 })
+      if (requests.length === 1) return call(tool.name, {})
       terminal = true
-      if (settings.readFailure) return call('simFinishTurn', { choice: 'silent' })
-      return call('simFinishTurn', { choice: 'chat', reason: '已读取图片', messages: ['图中是一把蓝伞。'] })
+      return { choices: [{ message: { content: settings.readFailure ? '' : '图中是一把蓝伞。' } }] }
     },
   })
   t.after(async () => { released.resolve(); await host.stop() })
@@ -91,9 +92,7 @@ async function fixture(t, settings = {}) {
     get revokedInside() { return revokedInside }, revoke() { version++ },
     async run() {
       await accept({ kind: 'message', message: structuredClone(source) })
-      await waitFor(async () => (terminal || version > 0) && !await reader.exists(prefix + simulationBusyKey(key)) &&
-        !await reader.lLen(prefix + `agent:inbox:simulation:${platformAccountKey(account)}`), `image turn did not drain: ${diagnostics.join('|')}`)
-      await host.runtime.drain()
+      await waitFor(async () => (terminal || version > 0) && !await reader.lLen(prefix + `agent:inbox:group-text:${platformAccountKey(account)}`), `image turn did not drain: ${diagnostics.join('|')}`)
     },
   }
 }
@@ -128,11 +127,10 @@ test('Core image source reading preserves compatibility without an observation p
   assert.equal(f.reads.length, 1); assert.deepEqual(f.visions, [[image]]); assert.equal(f.sends.length, 1)
 })
 
-test('a QQ image download failure reaches the same tool trace with its HTTP status and phase', redisTest, async t => {
+test('a failed image download never reaches vision or user delivery', redisTest, async t => {
   const f = await fixture(t, { readFailure: { code: 'image_download_http_error', httpStatus: 403 } })
   await f.run()
   assert.equal(f.reads.length, 1)
   assert.equal(f.visions.length, 0)
   assert.equal(f.sends.length, 0)
-  assert.match(f.diagnostics.join('\n'), /tool\/simGetMessageImages failed image_download_http_error .*http=403.*step=image_download.*result=discarded/u)
 })

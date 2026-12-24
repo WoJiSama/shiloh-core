@@ -6,8 +6,6 @@ import test from 'node:test'
 import { createStandaloneAgentConsoleGames } from '../dist/backend/bootstrap/standaloneAgentConsoleGames.js'
 import { createStandaloneAgentConsoleDirectory } from '../dist/backend/bootstrap/standaloneAgentConsoleDirectory.js'
 import { createStandaloneAgentConsoleImages } from '../dist/backend/bootstrap/standaloneAgentConsoleImages.js'
-import { createStandaloneAgentConsoleSemantic } from '../dist/backend/bootstrap/standaloneAgentConsoleSemantic.js'
-import { createStandaloneAgentConsoleStyle } from '../dist/backend/bootstrap/standaloneAgentConsoleStyle.js'
 import { agentTurtleSoupDirectory } from '../dist/backend/modules/games/infrastructure/agentTurtleSoup.js'
 import { TurtleSoupStore, resolveTurtleSoupConfig } from '../dist/backend/modules/games/infrastructure/turtleSoup/TurtleSoupStore.js'
 import { puzzleContentHash } from '../dist/backend/modules/games/domain/turtleSoup/turtleSoupQuality.js'
@@ -130,57 +128,4 @@ test('the console reads and edits the migrated game partition and rejects a stal
   change.body.contentHash = puzzleContentHash(store.readPuzzles().puzzles[0])
   await invoke(services, 'turtle-soup.status', context(selected), change)
   assert.equal(store.readPuzzles().puzzles[0].status, 'retired')
-})
-
-test('archived expression preferences trim the displayed copy and preserve the original snapshot', async t => {
-  const dataDir = temp(t)
-  const root = path.join(dataDir, 'legacy-console')
-  save(root, 'manifest.json', { version: 1, legacyAccount: '2001' })
-  save(root, 'style/style_memory.json', {
-    totalSamples: 12, aiRules: { absorb: [{ key: 'rule1', label: '简短', rule: '保留简短回答', confidence: 0.8 }], avoid: [] },
-  })
-  save(root, 'style/groups/3011.json', { words: { 测试词: 5, 其他词: 4 } })
-  const selected = binding()
-  const options = {
-    dataDir, bindings: { list: () => [selected, binding('2002')], resolve: () => selected },
-    auth: { authorize: async () => 'allowed' }, allowsText: allowed,
-  }
-  const services = createStandaloneAgentConsoleStyle(options)
-  const initial = (await invoke(services, 'style.read')).value
-  assert.equal(initial.totalSamples, 12)
-  assert.equal(initial.aiRules.absorb.length, 1)
-  assert.equal(initial.groups.length, 1)
-  await invoke(services, 'style.remove-rule', context(), { body: { kind: 'absorb', key: initial.aiRules.absorb[0].key } })
-  await invoke(services, 'style.block-word', context(selected), { body: { word: '测试词' } })
-  const revised = (await invoke(createStandaloneAgentConsoleStyle(options), 'style.read')).value
-  assert.equal(revised.aiRules.absorb.length, 0)
-  assert.deepEqual(revised.groups[0].expressions.words.map(row => row.word), ['其他词'])
-  assert.match(fs.readFileSync(path.join(root, 'style/style_memory.json'), 'utf8'), /保留简短回答/u)
-})
-
-test('the imported semantic index respects account ownership, forgotten messages and the current privacy state', async t => {
-  const dataDir = temp(t)
-  const root = path.join(dataDir, 'legacy-console')
-  save(root, 'manifest.json', { version: 1, legacyAccount: '2001' })
-  const rows = [
-    { id: 'kept', group_id: '3011', text: '可见记录', start_ts: 21, message_ids: ['1'], emb: [0.1] },
-    { id: 'withdrawn', group_id: '3011', text: '已撤回记录', start_ts: 22, message_ids: ['2'], emb: [0.2] },
-  ]
-  save(root, 'semantic/group/3011.ndjson', rows.map(row => JSON.stringify(row)).join('\n'))
-  save(root, 'semantic/redactions/3011.json', { ids: [], messages: ['2'] })
-  let cutoff = 0
-  const services = createStandaloneAgentConsoleSemantic({
-    dataDir, enabled: false, admin: { cutoff: async () => cutoff }, allowsText: allowed,
-  })
-  const request = { query: { source: 'legacy' } }
-  const match = (await invoke(services, 'semantic.records', context(binding()), request)).value
-  assert.equal(match.total, 1)
-  assert.deepEqual(match.rows, [{ id: 'kept', text: '可见记录', at: 21, indexed: true }])
-  const other = (await invoke(services, 'semantic.records', context(binding('2002')), request)).value
-  assert.equal(other.archived, false)
-  assert.equal(other.total, 0)
-  cutoff = 11
-  const restricted = (await invoke(services, 'semantic.records', context(binding()), request)).value
-  assert.equal(restricted.privacyRestricted, true)
-  assert.equal(restricted.total, 0)
 })

@@ -69,7 +69,7 @@ function fixture(t: TestContext) {
     }),
   })
   const settings = DEFAULT_QQ_KERNEL_SETTINGS
-  const router = createQqAgentKernelRouter({ storage, kernel, agentId: scope.agentId, ownerUserId, getSettings: () => settings, now })
+  const router = createQqAgentKernelRouter({ storage, kernel, agentId: scope.agentId, ownerUserId, getSettings: () => settings, now, naturalDelayEnabled: false })
   const sources = new Map<string, {
     source: IncomingMessage
     download: () => Promise<readonly MessageImage[]>

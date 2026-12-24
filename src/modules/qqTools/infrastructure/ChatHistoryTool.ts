@@ -1,17 +1,13 @@
+import path from 'node:path'
 import {qqViewRecord} from '../../../contracts/qqToolViews.js'
 import type {QqViewPorts} from '../../../contracts/qqToolViews.js'
 import {AbstractTool} from '../../toolSupport/infrastructure/AbstractTool.js'
 import type {PersonMemoryIdentity,PersonMemoryStore,PersonMemoryQuery,PersonMemoryEntry} from '../../../contracts/personMemory.js'
-import type {ArchivePort} from '../../memory/infrastructure/SemanticMemoryIndexer.js'
-import type {SemanticRuntime} from '../../memory/infrastructure/semanticRuntime.js'
-import {readPersonArchiveHistory,type MemorySourceFilter} from '../../memory/infrastructure/SemanticMemoryRetriever.js'
+import { historicalArchiveSourceForgotten, readPersonArchiveHistory, type ArchivePort, type MemorySourceFilter } from '../../memory/infrastructure/personArchiveHistory.js'
 import {createPersonMemorySourceFilter} from '../../memory/infrastructure/personMemoryContext.js'
-import {SemanticMemoryStore} from '../../memory/infrastructure/SemanticMemoryStore.js'
-import path from 'node:path'
 
 export interface ChatHistoryPorts extends QqViewPorts {
   getPersonMemoryStore?():PersonMemoryStore|null
-  getSemanticRuntime?():SemanticRuntime|null
   getArchiveManager?():(ArchivePort&{getBaseDir?():string})|null
   resolvePersonRecallGroups?(event:unknown,identity:PersonMemoryIdentity):Promise<{allowedGroupIds:string[];legacyGroupIds?:string[]}>
 }
@@ -223,12 +219,12 @@ export function createChatHistoryTool(ports: ChatHistoryPorts = {}) {
       if(!privateChat&&requestedSource==='archive')return failure('unauthorized','群聊历史工具不能读取其他群的归档；可查询本群recent或memory。')
       const scopeRules=await store.getSceneRedactions({identity,scene})
       const sourceFilter=createPersonMemorySourceFilter(store,identity)
-      const runtime=ports.getSemanticRuntime?.()
       const archive=ports.getArchiveManager?.()
       // Even with RAG disabled, its persistent forget markers still apply to
       // original archive evidence. This reader performs no vector IO/writes.
-      const archiveRedactions=runtime?.store||(archive?.getBaseDir?new SemanticMemoryStore({baseDir:path.join(path.dirname(archive.getBaseDir()),'semantic_memory')}):null)
-      const filter:MemorySourceFilter=async(source,text)=>!(source.scene.kind==='group'&&archiveRedactions?.isSourceForgotten(source.scene.id,source.messageId))&&await sourceFilter(source,text)
+      const archiveRoot = archive?.getBaseDir?.()
+      const filter: MemorySourceFilter = async (source, text) =>
+        !(archiveRoot && source.scene.kind === 'group' && historicalArchiveSourceForgotten(path.dirname(archiveRoot), source.scene.id, source.messageId)) && await sourceFilter(source, text)
       filter.refresh=()=>sourceFilter.refresh?.()
       const sourceStatuses:Record<string,string>={}
       const nextOffsets:Record<string,number>={}
@@ -268,7 +264,7 @@ export function createChatHistoryTool(ports: ChatHistoryPorts = {}) {
         else if(typeof raw._personRecallGroupsResolver==='function')groups=await Reflect.apply(raw._personRecallGroupsResolver,raw,[]) as typeof groups
         else groups={allowedGroupIds:(await store.scenes({identity,subjectId,viewerUserId:requester,scene})).filter(item=>item.kind==='group').map(item=>item.id)}
         const options={...groups,viewerUserId:requester,...identity,filterSource:filter,keywords:terms,limit,offset,timeoutMs:4000,...(start!==null?{startTime:start}:{}),...(end!==null?{endTime:end}:{})}
-        const result=runtime?await runtime.retriever.readPersonHistory(subjectId,question,options):await readPersonArchiveHistory(subjectId,question,options,archive?{archiveManager:archive}:{})
+        const result=await readPersonArchiveHistory(subjectId,question,options,archive?{archiveManager:archive}:{})
         sourceStatuses.archive='reason'in result&&result.reason?String(result.reason):'available'
         for(const item of result.items)messages.push({message_id:item.source.messageId,event_id:null,user_id:subjectId,sender:item.sender,time:new Date(item.source.at).toISOString(),at:item.source.at,content:item.content,origin:'message',group_id:item.source.scene.id})
         if(result.hasMore&&'nextOffset'in result&&result.nextOffset!==undefined)nextOffsets.archive=result.nextOffset

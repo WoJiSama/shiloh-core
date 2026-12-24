@@ -8,7 +8,6 @@ import { createPersonMemoryStore } from '../dist/backend/modules/memory/infrastr
 import { personMemoryAddress } from '../dist/backend/modules/memory/infrastructure/personMemoryContext.js'
 import { personMemoryCommandText as commands } from '../dist/backend/modules/memory/domain/personMemoryCommands.js'
 import { agentBindingToken, conversationAddressKey, platformAccountKey } from '../dist/backend/modules/runtime/domain/agentBindings.js'
-import { simulationAddressKey } from '../dist/backend/modules/simulation/infrastructure/simulationAddress.js'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
 
 const redisTest = { skip: !redisAvailable, timeout: 25_000 }
@@ -67,7 +66,7 @@ async function withFixture(t, options, run) {
     rebind(revision, replacements) { bindings = directory(revision, replacements) },
     async drained(target) {
       const queue = target.kind === 'private' ? 'private' : 'group-text'
-      await waitFor(() => redis.reader.lLen(redis.prefix + `agent:inbox:${options.simulation ? 'simulation' : queue}:${platformAccountKey(target.account)}`).then(length => length === 0), `${options.simulation ? 'simulation' : queue} inbox drained`)
+      await waitFor(() => redis.reader.lLen(redis.prefix + `agent:inbox:${queue}:${platformAccountKey(target.account)}`).then(length => length === 0), `${queue} inbox drained`)
     },
     event(target, id, text, overrides = {}) {
       return { kind: 'message', message: { version: 1, conversation: target, sender: actor(target), senderName: '来源作者', messageId: id,
@@ -85,13 +84,6 @@ async function withFixture(t, options, run) {
       return event
     },
     async tick(ms = 0) { clock.at += ms; await current.host.resumePendingWork() },
-    async simulatedTurnSettled(target) {
-      const runtime = current.host.runtime
-      return waitFor(async () => {
-        const state = await runtime.describeGroup(simulationAddressKey(target))
-        return state.lastWakeAtAgo !== null && !state.running
-      }, 'simulation turn settled')
-    },
     async acknowledged(target, id, mode = 'teaching', agentId = fixture.binding(target).agentId) {
       return waitFor(async () => {
         const owner = await fixture.owner(target, agentId)
@@ -138,17 +130,17 @@ async function withFixture(t, options, run) {
       })
       const host = createAgentRuntime({ storage: redis.storage, adapters, now: () => clock.at, isExecutionCurrent: redis.isCurrent,
         logger: { info() {}, warn: message => warnings.push(message), error() {} },
-        privateChatEnabled: true, useTextGroup: target => options.simulation ? false : target.kind === 'group',
+        privateChatEnabled: true, useTextGroup: target => target.kind === 'group',
         groupMemory: Object.hasOwn(options, 'groupMemory') ? options.groupMemory
           : { enabled: true, groupExtractMinIntervalMinutes: 0, groupExtractMaxBatchMessages: 12 },
         resolvePersona(target) {
           const binding = bindings.resolve(target)
           return binding && { binding, persona: { name: binding.agentId === 'work' ? '工作角色' : '日常角色' }, systemContent: '固定人格' }
         },
-        getSection: () => ({ enabled: true, allGroups: options.simulation === true, reflection: { enabled: false }, rhythm: { enabled: false },
+        getSection: () => ({ enabled: true, reflection: { enabled: false }, rhythm: { enabled: false },
           personProfile: { enabled: false }, wake: { probability: 0, proactiveProbability: 0, batchWindowMs: 1000 },
           turn: { minSendGapMs: 0, maxTurnsPerDay: 1000 } }),
-        getExecutionConfig: () => options.executionConfig ?? (options.simulation ? { useTools: true } : {}), groupTextTools: () => options.tools ?? [], recordTokens: input => tokens.push(input),
+        getExecutionConfig: () => options.executionConfig ?? {}, groupTextTools: () => options.tools ?? [], recordTokens: input => tokens.push(input),
         async YTapi(request, ...args) {
           requests.push(request)
           return options.model ? options.model(request, ...args) : { choices: [{ message: { content: '收到这次消息。' } }] }
@@ -695,53 +687,5 @@ test('Core knowledge management enforces creator permissions and administrator c
     const attemptsBeforeReplay = f.attempts.length
     await f.emit(confirmed); await f.drained(group); await f.tick()
     assert.equal(f.attempts.length, attemptsBeforeReplay)
-  })
-})
-
-test('simulation exposes the same guarded workflow tool only to a genuine user wake', redisTest, async t => {
-  let workflowId, workflowPrompts = 0, toolSelections = 0
-  const teaching = '记住仿真会议联络规则：开会时联系甲成员和乙成员'
-  const requestText = '请现在通知仿真会议联络：明天九点开会'
-  await withFixture(t, { name: 'group-workflow-simulation', simulation: true,
-    learn: async input => input.mode === 'teaching' ? propose(input, '仿真会议联络', {
-      kind: 'workflow', condition: '开会时联系甲成员和乙成员', targetUserIds: ['target-a', 'target-b'],
-    }) : [],
-    model: async request => {
-      if (!textOf(request).includes(requestText)) return { choices: [{ message: { content: '已处理。' } }] }
-      workflowPrompts++
-      if (workflowPrompts > 1) return { choices: [{ message: { content: '已处理。' } }] }
-      assert.ok(request.tools.some(tool => tool.function.name === 'groupKnowledgeTool'))
-      const prompt = textOf(request)
-      assert.match(prompt, /开会时联系甲成员和乙成员/)
-      toolSelections++
-      return { choices: [{ message: { tool_calls: [{ id: 'sim-notify-members', type: 'function', function: {
-        name: 'groupKnowledgeTool', arguments: JSON.stringify({ action: 'notify', id: workflowId,
-          requestExcerpt: '请现在通知仿真会议联络', content: '明天九点开会' }),
-      } }] } }] }
-    },
-    send: async action => action.parts.some(part => part.kind === 'mention')
-      ? { state: 'sent', messageId: 'sim-workflow-notification' }
-      : { state: 'sent', messageId: `sim-reply-${action.replyTo}` },
-  }, async f => {
-    f.roles.set('speaker-a', 'admin')
-    await f.send(group, 'sim-teach-workflow', teaching, { mentions: [targetActor(group), actor(group, 'target-b')] })
-    await f.acknowledged(group, 'sim-teach-workflow')
-    await f.tick(1_000)
-    await f.simulatedTurnSettled(group)
-    workflowId = (await f.state(group)).entries.find(entry => entry.kind === 'workflow')?.id
-    assert.ok(workflowId)
-    await f.send(group, 'sim-execute-workflow', requestText)
-    await f.tick(1_000)
-    await waitFor(() => f.requests.some(request => textOf(request).includes(requestText)), 'simulation workflow prompt')
-    await waitFor(() => f.attempts.some(action => action.parts.some(part => part.kind === 'mention')), 'simulation workflow notification')
-    const notifications = f.attempts.filter(action => action.parts.some(part => part.kind === 'mention'))
-    assert.equal(notifications.length, 1, JSON.stringify({ attempts: f.attempts, requests: f.requests.map(textOf), workflowPrompts, toolSelections }))
-    assert.equal(notifications[0].replyTo, 'sim-execute-workflow')
-    assert.deepEqual(notifications[0].parts, [
-      { kind: 'mention', user: actor(group, 'target-a') },
-      { kind: 'mention', user: actor(group, 'target-b') },
-      { kind: 'text', text: '明天九点开会' },
-    ])
-    assert.equal(toolSelections, 1)
   })
 })

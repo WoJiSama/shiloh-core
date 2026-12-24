@@ -1,43 +1,18 @@
 import type { AgentBindingSnapshot, ConversationAddress } from '../contracts/agentBinding.js'
 import { AGENT_CONSOLE_SERVICES, AgentConsoleError } from '../contracts/agentConsole.js'
 import type { AgentConsoleAuthPort, AgentConsoleCommittedResponse, AgentConsoleCommitPort, AgentConsoleContext, AgentConsoleJson, AgentConsoleRequest, AgentConsoleService } from '../contracts/agentConsole.js'
-import type { CharacterActivityOperation } from '../contracts/characterActivities.js'
 import type { AgentLocalEmojiRuntime } from '../contracts/agentLocalEmoji.js'
 import type { TokenLedger } from '../modules/models/infrastructure/tokenLedger.js'
 import { agentBindingToken, agentConversationKey, decodeAgentConversationKey, isConversationAddress } from '../modules/runtime/domain/agentBindings.js'
 import { createSynchronousGuard } from '../modules/runtime/domain/synchronousGuard.js'
-import { decodeSimulationAddressKey } from '../modules/simulation/infrastructure/simulationAddress.js'
+import { decodeSimulationAddressKey } from '../modules/runtime/domain/agentConversationStorageKey.js'
 import { PERSON_MEMORY_CATEGORIES } from '../modules/memory/domain/personMemory.js'
 import type { StandaloneAgentForgetOperations } from './standaloneAgentForgetOperations.js'
 import type { createAgentGroupControl } from '../modules/groupAdmin/infrastructure/agentGroupControl.js'
-import type { createAgentExpressionLearning } from '../modules/memory/infrastructure/agentExpressionLearning.js'
 import { defaultAgentGroupRules, readAgentGroupPolicyValues } from '../modules/groupAdmin/domain/agentGroupPolicy.js'
 
 type Data = Record<string, unknown>
 type Awaitable<T> = T | Promise<T>
-type CharacterOperation = 'pause' | 'resume' | 'cancel-goal' | 'pause-goal' | 'resume-goal' | 'delete-memory'
-
-/** These are guarded host adapters, not raw legacy runtime methods.
- * scopeKey is a complete agentConversationKey; adapters decode it and recheck context after internal awaits,
- * immediately before every durable write/native action. A raw runtime that ignores context is not sufficient. */
-export interface StandaloneAgentConsoleRuntime {
-  overview(context: AgentConsoleContext): Awaitable<Data>
-  describeGroup(scopeKey: string, context: AgentConsoleContext): Awaitable<Data>
-  enableGroup(scopeKey: string, context: AgentConsoleContext): Awaitable<string>
-  disableGroup(scopeKey: string, context: AgentConsoleContext): Awaitable<string>
-  resetGroup(scopeKey: string, context: AgentConsoleContext): Awaitable<string>
-  setInitialPrompt(scopeKey: string, text: string, context: AgentConsoleContext): Awaitable<string>
-  setGroupBudget(scopeKey: string, cap: number, context: AgentConsoleContext): Awaitable<string>
-  setGroupTurnsCap(scopeKey: string, cap: number, context: AgentConsoleContext): Awaitable<string>
-  setGroupReplyMode(scopeKey: string, mode: 'atOnly' | 'auto' | 'active', context: AgentConsoleContext): Awaitable<string>
-  controlCharacter(scopeKey: string, operation: CharacterOperation, id: string | undefined, context: AgentConsoleContext): Awaitable<string>
-  controlActivity(scopeKey: string, operation: CharacterActivityOperation, id: string | undefined, payload: Data | undefined, context: AgentConsoleContext): Awaitable<string>
-  setDefaultBudget(cny: number, context: AgentConsoleContext): Awaitable<string>
-  lifeOverview(context: AgentConsoleContext): Awaitable<Data>
-  setLifeRhythm(from: number, to: number, context: AgentConsoleContext): Awaitable<string>
-  getHealthAlerts(context: AgentConsoleContext): Awaitable<Data>
-}
-
 export interface StandaloneAgentConsoleConfigPort {
   /** Already projected schema views, including an opaque revision; never raw host config or environment values. */
   read(kind: string, context: AgentConsoleContext): Awaitable<Data>
@@ -74,7 +49,6 @@ export interface StandaloneAgentConsoleConfigurationPort {
 export interface StandaloneAgentConsoleServicesPorts {
   readonly bindings: { list(): readonly AgentBindingSnapshot[]; resolve(target: ConversationAddress): AgentBindingSnapshot | undefined }
   readonly auth: Pick<AgentConsoleAuthPort, 'authorize'>
-  readonly runtime?: Partial<StandaloneAgentConsoleRuntime>
   readonly ledger?: Pick<TokenLedger, 'summary' | 'series' | 'recent'>
   readonly config?: Partial<StandaloneAgentConsoleConfigPort>
   readonly persona?: Partial<StandaloneAgentConsolePersonaPort>
@@ -95,28 +69,18 @@ export interface StandaloneAgentConsoleServicesPorts {
   }
   /** Durable, source-owned forget receipts. Existing mutation ports remain as a compatibility fallback. */
   readonly forgetting?: Partial<StandaloneAgentForgetOperations>
-  readonly trusteeship?: {
-    /** Commitment/delegated rows must include scopeKey (or binding/conversation), preserving their original IDs. */
-    overview?(context: AgentConsoleContext): Awaitable<Data>
-    cancelCommitment?(scopeKey: string, id: string, context: AgentConsoleContext): Awaitable<boolean>
-    deleteDelegated?(scopeKey: string, id: string, context: AgentConsoleContext): Awaitable<boolean>
-    clearFailLog?(context: AgentConsoleContext): Awaitable<boolean>
-  }
-  /** Additional real operations (accounts, images, games, observation, style, Qzone, etc.), under the same server checks. */
+  /** Additional real operations (accounts, images, games, observation, Qzone), under the same server checks. */
   readonly extra?: readonly AgentConsoleService[]
   readonly groupAdmin?: {
     read(context: AgentConsoleContext): Data
     write(payload: Readonly<Data>, context: AgentConsoleContext): Promise<Data | AgentConsoleCommittedResponse>
   }
   readonly liveGroupAdmin?: Pick<ReturnType<typeof createAgentGroupControl>, 'read' | 'update' | 'corpus' | 'removeSample'>
-  readonly liveStyle?: ReturnType<typeof createAgentExpressionLearning>
   readonly liveEmoji?: NonNullable<AgentLocalEmojiRuntime['admin']>
 }
 
 const fail = (code: ConstructorParameters<typeof AgentConsoleError>[0]): never => { throw new AgentConsoleError(code) }
 const schemas = new Set(['groupAdmin', 'dice', 'diceAssets', 'commands', 'tracking', 'memory', 'conversation', 'reasoning', 'persona', 'pipeline', 'riskControl', 'turtleSoup', 'umaRace', 'deltaForce', 'feature-switches'])
-const activityOperations = new Set(['work-archive', 'work-restore', 'work-delete', 'subscription-pause', 'subscription-resume', 'subscription-remove', 'shared-approve', 'shared-delete', 'reflection-reset'])
-const characterOperations = new Set(['pause', 'resume', 'cancel-goal', 'pause-goal', 'resume-goal', 'delete-memory'])
 function data(value: unknown): Data {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return fail('invalid_request')
   return value as Data
@@ -248,85 +212,6 @@ export function createStandaloneAgentConsoleServices(ports: StandaloneAgentConso
     for (const row of output) if (!rowBinding(row)) return fail('conflict')
     return output
   }
-  const runtime = ports.runtime
-  if (runtime?.overview) install('simulation.read', async (_request, context) => {
-    const view = await invoke(context, () => runtime.overview!(context))
-    const groups = await projectRows(view.groups, 'simulation.group-read', context)
-    context.ensureCurrent()
-    return json({ ...view, groups, unscopedOrHiddenGroups: (view.groups as unknown[]).length - groups.length })
-  })
-  if (runtime?.describeGroup) install('simulation.group-read', async (request, context) => {
-    const selected = group(context); aliases(request.query, selected.binding)
-    const view = await invoke(context, () => runtime.describeGroup!(selected.key, context))
-    return json({ ...view, ...metadata(selected.binding) })
-  })
-  const groupMutations = [runtime?.enableGroup, runtime?.disableGroup, runtime?.resetGroup, runtime?.setInitialPrompt,
-    runtime?.setGroupBudget, runtime?.setGroupTurnsCap, runtime?.setGroupReplyMode, runtime?.controlCharacter, runtime?.controlActivity]
-  if (runtime && groupMutations.some(Boolean)) install('simulation.group-write', async (request, context) => {
-    const body = data(request.body), selected = group(context); aliases(body, selected.binding)
-    const action = identifier(body.action, 64)
-    let operation: (() => Awaitable<string>) | undefined, detail = false, forgettingDelete = false
-    if (action === 'enable' || action === 'disable' || action === 'reset') {
-      fields(body, ['group', 'groupId', 'action'])
-      const method = action === 'enable' ? runtime.enableGroup : action === 'disable' ? runtime.disableGroup : runtime.resetGroup
-      if (method) operation = () => method.call(runtime, selected.key, context)
-      detail = true
-    } else if (action === 'initial-prompt') {
-      fields(body, ['group', 'groupId', 'action', 'text']); const value = text(body.text, 2000, true)
-      if (runtime.setInitialPrompt) operation = () => runtime.setInitialPrompt!(selected.key, value, context)
-    } else if (action === 'reply-mode') {
-      fields(body, ['group', 'groupId', 'action', 'mode'])
-      if (!['atOnly', 'auto', 'active'].includes(String(body.mode))) return fail('invalid_request')
-      if (runtime.setGroupReplyMode) operation = () => runtime.setGroupReplyMode!(selected.key, body.mode as 'atOnly' | 'auto' | 'active', context)
-    } else if (action === 'budget' || action === 'turns') {
-      fields(body, ['group', 'groupId', 'action', 'cap']); const cap = number(body.cap, -1, 10_000, action === 'turns')
-      if (cap < 0 && cap !== -1) return fail('invalid_request')
-      const method = action === 'budget' ? runtime.setGroupBudget : runtime.setGroupTurnsCap
-      if (method) operation = () => method.call(runtime, selected.key, cap, context)
-    } else if (action === 'character' || action === 'activity') {
-      fields(body, ['group', 'groupId', 'action', 'operation', 'id', 'requestId', ...(action === 'activity' ? ['payload'] : [])])
-      const value = identifier(body.operation, 64)
-      if (action === 'character' ? !characterOperations.has(value) : !activityOperations.has(value)) return fail('invalid_request')
-      const needsId = action === 'character' ? value !== 'pause' && value !== 'resume' : value !== 'reflection-reset'
-      const id = needsId ? identifier(body.id, 200) : undefined
-      if (!needsId && body.id !== undefined) return fail('invalid_request')
-      let payload: Data | undefined
-      if (action === 'activity' && value === 'work-restore') {
-        payload = data(body.payload); fields(payload, ['revision']); number(payload.revision, 1, Number.MAX_SAFE_INTEGER, true)
-      } else if (body.payload !== undefined) return fail('invalid_request')
-      if (action === 'character' && runtime.controlCharacter) operation = () => runtime.controlCharacter!(selected.key, value as CharacterOperation, id, context)
-      if (action === 'character' && value === 'delete-memory' && id && ports.forgetting?.character) {
-        forgettingDelete = true
-        operation = async () => {
-          const result = await ports.forgetting!.character!({ scopeKey: selected.key, memoryId: id, ...(body.requestId === undefined ? {} : { requestId: identifier(body.requestId, 256) }) }, context)
-          return JSON.stringify(result)
-        }
-      }
-      if (action === 'activity' && runtime.controlActivity) operation = () => runtime.controlActivity!(selected.key, value as CharacterActivityOperation, id, payload, context)
-    } else return fail('invalid_request')
-    if (!operation) return fail('unavailable')
-    const result = await invoke(context, operation)
-    if (forgettingDelete) {
-      try { return json(JSON.parse(result)) } catch { return fail('unavailable') }
-    }
-    return json(detail ? { ok: true, detail: result } : { ok: true, message: result })
-  })
-  if (runtime?.setDefaultBudget) install('simulation.budget-default', async (request, context) => {
-    const body = data(request.body); fields(body, ['cny']); const cny = number(body.cny, 0, 10_000)
-    return json({ ok: true, message: await invoke(context, () => runtime.setDefaultBudget!(cny, context)) })
-  })
-  if (runtime?.lifeOverview) install('life.read', async (_request, context) => {
-    const view = await invoke(context, () => runtime.lifeOverview!(context))
-    const threads = await projectRows(view.threads, 'simulation.group-read', context)
-    context.ensureCurrent(); return json({ ...view, threads })
-  })
-  if (runtime?.setLifeRhythm) install('life.rhythm', async (request, context) => {
-    const body = data(request.body); fields(body, ['sleepFrom', 'sleepTo'])
-    const from = number(body.sleepFrom, 0, 23, true), to = number(body.sleepTo, 1, 24, true)
-    if (to <= from) return fail('invalid_request')
-    return json({ ok: true, message: await invoke(context, () => runtime.setLifeRhythm!(from, to, context)) })
-  })
-  if (runtime?.getHealthAlerts) install('health.read', async (_request, context) => json(await invoke(context, () => runtime.getHealthAlerts!(context))))
   const ledger = ports.ledger
   if (ledger) {
     install('tokens.summary', async (_request, context) => json(await invoke(context, () => ledger.summary())))
@@ -388,29 +273,6 @@ export function createStandaloneAgentConsoleServices(ports: StandaloneAgentConso
       const binding = group(request, context), id = request.params.sample
       if (!id || !/^[a-f\d]{16}$/u.test(id) || Object.keys(data(request.body)).length) return fail('invalid_request')
       return json({ removed: await invoke(context, () => liveGroupAdmin.removeSample(binding, id, context)) })
-    })
-  }
-  if (ports.liveStyle) {
-    const style = ports.liveStyle
-    install('style.live-read', async (request, context) => {
-      const binding = qqGroup(request, context)
-      if (Object.keys(request.query).length) return fail('invalid_request')
-      if (!style.isAllowed(binding)) return fail('forbidden')
-      const guard = () => context.isCurrent() && current(binding)
-      const state = await invoke(context, () => style.summarize(binding, guard, context.signal))
-      if (!await state.isCurrent()) return fail('conflict')
-      const { enabled, words, directions, samples, feedbackCount } = state
-      return json({ enabled, words, directions, samples, feedbackCount })
-    })
-    install('style.live-write', async (request, context) => {
-      const binding = qqGroup(request, context), body = data(request.body)
-      if (!style.isAllowed(binding)) return fail('forbidden')
-      fields(body, ['enabled', 'word'])
-      if (Object.keys(body).length !== 1) return fail('invalid_request')
-      const changed = await invoke(context, () => typeof body.enabled === 'boolean'
-        ? style.setEnabled(binding, body.enabled, false, context)
-        : style.blockWord(binding, identifier(body.word, 20), context))
-      return changed ? json({ ok: true }) : fail('conflict')
     })
   }
   if (ports.liveEmoji) {
@@ -545,32 +407,6 @@ export function createStandaloneAgentConsoleServices(ports: StandaloneAgentConso
   if (ports.forgetting?.read) install('forgetting.read', async (request, context) => {
     const selected = scoped(context), operationId = identifier(request.params.operationId, 128)
     return json(await invoke(context, () => ports.forgetting!.read!(operationId, { ...context, binding: selected.binding })))
-  })
-  const trusteeship = ports.trusteeship
-  if (trusteeship?.overview) install('trusteeship.read', async (_request, context) => {
-    const view = await invoke(context, () => trusteeship.overview!(context))
-    const commitments = await projectRows(view.commitments, 'trusteeship.read', context)
-    context.ensureCurrent()
-    const delegated = await projectRows(view.delegated, 'trusteeship.read', context)
-    context.ensureCurrent()
-    const failures = await projectRows(view.failures, 'trusteeship.read', context)
-    context.ensureCurrent()
-    for (const row of [...commitments, ...delegated, ...failures]) if (!rowBinding(row)) return fail('conflict')
-    return json({ ...view, commitments, delegated, failures })
-  })
-  for (const [operation, method] of [['commitments.cancel', trusteeship?.cancelCommitment], ['delegated.delete', trusteeship?.deleteDelegated]] as const) {
-    if (!method) continue
-    install(operation, async (request, context) => {
-      const selected = scoped(context), body = data(request.body); aliases(body, selected.binding)
-      fields(body, ['id', 'group', 'groupId']); const id = identifier(body.id)
-      const changed = await invoke(context, () => method.call(trusteeship, selected.key, id, context))
-      if (!changed) return fail('not_found')
-      return json({ ok: true, message: operation === 'commitments.cancel' ? '已取消承诺' : '已删除托付记忆' })
-    })
-  }
-  if (trusteeship?.clearFailLog) install('commitments.clear-failures', async (_request, context) => {
-    if (!await invoke(context, () => trusteeship.clearFailLog!(context))) return fail('unavailable')
-    return json({ ok: true, message: '已清空失败记录' })
   })
   for (const service of ports.extra ?? []) {
     if (services.has(service.operation)) throw new Error('控制台真实服务重复装配')

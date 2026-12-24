@@ -1,5 +1,5 @@
 // 违禁词黑名单单测:词表匹配(普通/正则/大小写)、会话中断锚点语义、出站文本提取、出站咽喉拦截
-import { test, beforeEach } from "node:test"
+import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createForbiddenWordGuard } from '../dist/backend/modules/conversation/domain/forbiddenWordGuard.js'
 import { createAgentBindingDirectory } from '../dist/backend/modules/runtime/domain/agentBindings.js'
@@ -13,14 +13,6 @@ import {
   isConversationInterrupted,
   extractReplyText
 } from "./helpers/runtime/forbiddenWordGuard.js"
-
-// replyRendering 引用 Yunzai 全局 logger/Bot,测试环境先垫桩
-globalThis.logger = globalThis.logger || { info: () => {}, warn: () => {}, mark: () => {}, error: () => {}, debug: () => {} }
-globalThis.Bot = globalThis.Bot || { nickname: "测试Bot", uin: "10000" }
-
-beforeEach(() => {
-  // 中断状态是模块级 Map,每个用例用独立群号隔离
-})
 
 test("findForbiddenWord:普通词子串命中,大小写不敏感,返回命中词", () => {
   const cfg = { enabled: true, words: ["傻逼", "BadWord"] }
@@ -92,39 +84,31 @@ test("extractReplyText:字符串/CQ段数组/对象", () => {
 })
 
 test("出站咽喉:中断后丢弃发送;出站含违禁词拦截并中断后续", async () => {
-  const { sendSegmentedMessage, sendObservedReply } = await import("./helpers/runtime/replyRendering.js")
-  const cfg = { enabled: true, words: ["傻逼"], blockOutput: true }
-  const sent = []
-  const makeHost = () => ({
-    config: { forbiddenWords: cfg, personaGuard: {}, smartTrigger: {}, replyRhythm: {} },
-    sendObservedReply: async (e, payload) => { sent.push(payload); return { message_id: 1 } },
-    claimTurnReply: async () => ({ claimed: true }),
-    getPersonaFor: () => ({ name: "希洛" }),
-    splitMessage: text => [text],
-    convertAtInString: async text => ({ hasAt: false })
-  })
+  const guard = createForbiddenWordGuard({ warn() {} })
+  const { api, host, event, sent } = replyRenderingFixture({ guard, withDeliveryGuard })
+  host.config.forbiddenWords = { enabled: true, words: ["傻逼"], blockOutput: true }
 
   // 场景1:回合锚点早于中断 → 丢弃
-  const anchored = anchorEventConversation({ group_id: "gz", group: null, reply: async p => sent.push(p), msg: "hi" })
-  markConversationInterrupted("gz")
-  const r1 = await sendSegmentedMessage(makeHost(), anchored, "正在生成的回复")
+  const anchored = guard.anchorEventConversation({ ...event, group_id: "gz" })
+  guard.markConversationInterrupted(guard.chatScopeKey(anchored))
+  const r1 = await api.sendSegmentedMessage(host, anchored, "正在生成的回复")
   assert.equal(r1, null)
   assert.equal(sent.length, 0, "中断后不应有任何发送")
 
   // 场景2:出站内容含违禁词 → 拦截 + 标记中断(后续同回合发送全丢)
-  const fresh = anchorEventConversation({ group_id: "gy", group: null, reply: async p => sent.push(p), msg: "hi" })
-  const r2 = await sendSegmentedMessage(makeHost(), fresh, "我要说傻逼了")
+  const fresh = guard.anchorEventConversation({ ...event, group_id: "gy" })
+  const r2 = await api.sendSegmentedMessage(host, fresh, "我要说傻逼了")
   assert.equal(r2, null)
   assert.equal(sent.length, 0)
-  assert.ok(getConversationInterruptedAt("gy") > 0, "出站命中应标记中断")
-  const r3 = await sendObservedReply(makeHost(), fresh, "第二段正常内容")
+  assert.ok(guard.isConversationInterrupted(fresh), "出站命中应标记中断")
+  const r3 = await api.sendObservedReply(host, fresh, "第二段正常内容")
   assert.equal(r3, null, "同回合后续发送被中断吞掉")
   assert.equal(sent.length, 0)
 
   // 场景3:正常内容正常发送(sendObservedReply 直接路径)
-  const normal = anchorEventConversation({ group_id: "gx", reply: async p => sent.push(p) })
-  await sendObservedReply(makeHost(), normal, "普通回复")
-  assert.equal(sent.length, 1)
+  const normal = guard.anchorEventConversation({ ...event, group_id: "gx" })
+  await api.sendObservedReply(host, normal, "普通回复")
+  assert.deepEqual(sent, ["普通回复"])
 })
 
 test('explicit QQ scopes isolate interruptions by account and by group or private conversation', async () => {

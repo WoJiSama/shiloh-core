@@ -5,10 +5,9 @@ import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
 
 const [{ createAgentBindingDirectory, createAgentRuntime }, { createAgentWebTools }, { WEB_EVIDENCE_KEY }, { personMemoryCommandText },
-  { simulationAddressKey }, { simulationSessionKey }] = await Promise.all([
+  { createAgentInbox }] = await Promise.all([
   load('core/index.js'), load('modules/tools/infrastructure/agentWebTools.js'), load('modules/memory/infrastructure/webEvidenceMemory.js'),
-  load('modules/memory/domain/personMemoryCommands.js'), load('modules/simulation/infrastructure/simulationAddress.js'),
-  load('modules/simulation/infrastructure/simSessionStore.js'),
+  load('modules/memory/domain/personMemoryCommands.js'), load('modules/runtime/infrastructure/agentInbox.js'),
 ])
 const account = { platform: 'qq', namespace: 'global', id: '50001' }
 const alice = { ...account, id: '60001' }, bob = { ...account, id: '60002' }
@@ -48,7 +47,7 @@ test('Core reuses a sanctioned webpage after restart across group speakers and r
       },
     } })
     const rawIndex = async () => Object.values(await f.reader.hGetAll(f.prefix + WEB_EVIDENCE_KEY)).join('\n')
-    const groupHistory = async () => JSON.parse(await f.reader.get(f.prefix + simulationSessionKey(simulationAddressKey(group)))).agentHistory
+    const groupHistory = async () => (await createAgentInbox(f.storage).loadTextHistory(group))?.turns ?? []
     const start = async () => {
       let ready = false
       const adapter = { id: 'fixture', account, botUserId: account.id, botName: '希洛',
@@ -62,7 +61,7 @@ test('Core reuses a sanctioned webpage after restart across group speakers and r
         } },
       }
       host = createAgentRuntime({ storage: f.storage, adapters: [adapter], logger: { info() {}, warn() {}, error() {} },
-        now: () => at, isExecutionCurrent: f.isCurrent, unifiedGroupChat: true, privateChatEnabled: true, privateTextTools: ['webParserTool'],
+        now: () => at, isExecutionCurrent: f.isCurrent, useTextGroup: () => true, groupTextTools: () => ['webParserTool'], privateChatEnabled: true, privateTextTools: ['webParserTool'],
         toolRegistry: webUsage, webEvidence: () => enabled, midtermMemory: { enabled: false }, episodicMemory: { enabled: false },
         resolvePersona(target) { const binding = directory.resolve(target); return binding && { binding, persona: { name: '希洛' }, systemContent: '测试角色' } },
         getSection: () => ({ enabled: true, allGroups: true, reflection: { enabled: false }, rhythm: { enabled: false }, mood: { enabled: false },
@@ -71,15 +70,13 @@ test('Core reuses a sanctioned webpage after restart across group speakers and r
         getExecutionConfig: () => ({ useTools: true, providers: 'openai' }),
         async YTapi(request, _config, _signal, _current, ensureCurrent) {
           await ensureCurrent?.()
-          if (!scenario) return call('simFinishTurn', { choice: 'silent' })
+          if (!scenario) return message('')
           const evidence = request.messages.find(row => row.role === 'user' && String(row.content).startsWith(evidenceTitle))?.content ?? ''
           const toolResult = request.messages.findLast(row => row.role === 'tool' && row.name === 'webParserTool')?.content ?? ''
-          const groupTurn = request.tools?.some(tool => tool.function.name === 'simFinishTurn')
           requests.push({ id: scenario.id, evidence, toolResult })
           if (scenario.fetch && !toolResult) return call('webParserTool', { url })
           const reply = answerFrom(String(toolResult || evidence)) ?? '本会话暂时无法确认报名入口。'
-          if (!groupTurn) return message(reply)
-          return scenario.silent ? call('simFinishTurn', { choice: 'silent' }) : call('simFinishTurn', { choice: 'chat', messages: [reply] })
+          return message(scenario.silent ? '' : reply)
         },
       })
       await host.start()
@@ -95,7 +92,7 @@ test('Core reuses a sanctioned webpage after restart across group speakers and r
       const request = await waitFor(() => requests.find(row => row.id === id), `${id} first model request`)
       if (silent) await waitFor(() => requests.find(row => row.id === id && row.toolResult), `${id} tool completion`)
       else await waitFor(() => deliveries.length > before, `${id} confirmed send`)
-      await host.runtime.drain()
+
       scenario = undefined
       return { request, delivery: deliveries[before] }
     }

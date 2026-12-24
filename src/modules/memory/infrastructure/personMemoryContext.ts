@@ -3,8 +3,8 @@ import type { ConversationAddress } from '../../../contracts/agentBinding.js'
 import type { PersonMemoryEntry,PersonMemoryIdentity,PersonMemoryScene,PersonMemorySource,PersonMemoryStore } from '../../../contracts/personMemory.js'
 import { safeTruncateUnicode } from '../../models/domain/unicodeText.js'
 import { platformAccountKey } from '../../runtime/domain/agentBindings.js'
-import { sanitizeUntrustedText } from '../../simulation/domain/safety.js'
-import { isQqSimulationAddress, simulationAddressKey } from '../../simulation/infrastructure/simulationAddress.js'
+import { sanitizeUntrustedText } from '../../conversation/domain/conversationInputSafety.js'
+import { isQqSimulationAddress, simulationAddressKey } from '../../runtime/domain/agentConversationStorageKey.js'
 import { isPersonMemoryRedacted, samePersonMemoryScene } from '../domain/personMemory.js'
 
 export function personMemoryAddress(target: ConversationAddress, privatePeerId?: string): { botId: string; scene: PersonMemoryScene } {

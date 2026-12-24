@@ -44,7 +44,7 @@ function fixture(settings = {}) {
       if (expected !== recallVersion || state(id) !== 'action') return false
       update(id, { state: 'confirmed-interaction' }); return true
     },
-    async saveTextHistory(_target, expected, entry) { assert.equal(expected, recallVersion); savedHistory = entry; history.push(entry) },
+    async saveTextHistory(_target, expected, entry) { assert.equal(expected, recallVersion); savedHistory = entry; history.push(entry); settings.saveTextHistory?.(f) },
   }
   const ports = {
     inbox,
@@ -84,7 +84,6 @@ function fixture(settings = {}) {
       requests.push(request)
       return settings.model ? settings.model(request, f, { isCurrent: check, ensureCurrent: ensure, signal }) : answer('一起去河边散步吧。')
     },
-    async learnConfirmed(incoming) { learning.push(incoming); await settings.learnConfirmed?.(f) },
     async recordEpisode(...args) { episodes.push(args); await settings.recordEpisode?.(f) },
     async recordGroupReply(...args) { groupReplies.push(args); await settings.recordGroupReply?.(f) },
     ...(settings.readConversationMemory ? { readConversationMemory: async (...args) => settings.readConversationMemory(f, ...args) } : {}),
@@ -366,7 +365,7 @@ test('revocation in the model result group-memory check blocks legacy tool execu
   assert.equal(f.requests.length, 1); assert.deepEqual(f.toolContexts, []); assert.deepEqual(f.dispatched, [])
 })
 
-for (const stage of ['recordGroupReply', 'recordEpisode', 'confirm', 'learnConfirmed']) {
+for (const stage of ['recordGroupReply', 'recordEpisode', 'confirm', 'saveTextHistory']) {
   test(`source revocation during ${stage} blocks every later post-send write`, async () => {
     const writes = owner => ({ history: structuredClone(owner.history), episodes: owner.episodes.length,
       groupReplies: owner.groupReplies.length, learning: owner.learning.length, events: structuredClone(owner.events) })
@@ -376,14 +375,12 @@ for (const stage of ['recordGroupReply', 'recordEpisode', 'confirm', 'learnConfi
     assert.equal(f.dispatched.length, 1)
     if (stage === 'recordGroupReply') assert.deepEqual(f.episodes, [])
     if (stage === 'recordGroupReply' || stage === 'recordEpisode') assert.equal(f.events.some(event => event[0] === 'confirm-reply'), false)
-    if (stage !== 'learnConfirmed') assert.deepEqual(f.learning, [])
+    assert.deepEqual(f.learning, [])
     assert.ok(atRevocation)
     assert.deepEqual(writes(f), atRevocation)
-    // Confirmed history is saved before learning admission, so admission failure
-    // can retain the original inbox without losing the already-sent reply.
-    assert.equal(f.history.length, stage === 'learnConfirmed' ? 1 : 0)
+    assert.equal(f.history.length, stage === 'saveTextHistory' ? 1 : 0)
     // An ordinary reply turn also keeps its triggering message id for later source grounding.
-    if (stage === 'learnConfirmed') assert.deepEqual(f.history[0].turns, [{ user: f.incoming.text, messageId: f.incoming.messageId,
+    if (stage === 'saveTextHistory') assert.deepEqual(f.history[0].turns, [{ user: f.incoming.text, messageId: f.incoming.messageId,
       reply: '一起去河边散步吧。', speakerId: f.incoming.sender.id, replyId: 'reply-1' }])
   })
 }

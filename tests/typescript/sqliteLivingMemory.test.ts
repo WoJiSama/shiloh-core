@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 
 import type { ModelStreamChunk, StreamingModelProvider } from '../../src/contracts/agentKernel.js'
@@ -49,7 +52,7 @@ function createFakeProvider(responder: (userPayload: string) => string): {
   return { provider, calls }
 }
 
-test('schema v6 migrates cleanly from v1 through v6 on in-memory SQLite', () => {
+test('schema v7 migrates cleanly from v1 on in-memory SQLite', () => {
   const db = openUnifiedSqliteDatabase({ filename: ':memory:' })
   try {
     db.exec(`
@@ -65,20 +68,62 @@ test('schema v6 migrates cleanly from v1 through v6 on in-memory SQLite', () => 
     assert.equal(getUnifiedSqliteSchemaVersion(db), 1)
 
     const upgraded = applyUnifiedSqliteMigrations(db, 200)
-    assert.equal(upgraded, 6)
-    assert.equal(getUnifiedSqliteSchemaVersion(db), 6)
+    assert.equal(upgraded, 7)
+    assert.equal(getUnifiedSqliteSchemaVersion(db), 7)
 
     // Re-applying is idempotent
-    assert.equal(applyUnifiedSqliteMigrations(db, 300), 6)
+    assert.equal(applyUnifiedSqliteMigrations(db, 300), 7)
 
     const tables = (db.prepare(`
       SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (
-        'open_loops', 'shiloh_journal_entries', 'vibe_feedback_samples'
+        'open_loops', 'shiloh_inner_state', 'shiloh_journal_entries', 'vibe_feedback_samples'
       ) ORDER BY name
     `).all() as { name: string }[]).map(row => row.name)
-    assert.deepEqual(tables, ['open_loops', 'shiloh_journal_entries', 'vibe_feedback_samples'])
+    assert.deepEqual(tables, ['open_loops', 'shiloh_inner_state', 'shiloh_journal_entries', 'vibe_feedback_samples'])
   } finally {
     db.close()
+  }
+})
+
+test('inner state updates atomically across connections and survives a restart', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'shiloh-inner-state-'))
+  const filename = join(dir, 'memory.sqlite')
+  const first = createSqliteUnifiedStorage({ filename })
+  const second = createSqliteUnifiedStorage({ filename })
+  try {
+    const left = first.living!
+    const right = second.living!
+    assert.equal(await left.getInnerState(agentId), null)
+    await left.recordOwnerReplied(agentId, 90)
+    assert.equal(await left.getInnerState(agentId), null)
+    const slices = Array.from({ length: 10 }, (_, at) => ({ at, text: `slice ${at}` }))
+    const mood = { updatedAt: 100, axes: { joy: 7, anger: 2, sorrow: 3, fear: 1 } }
+    const state = await left.updateInnerState(agentId, 100, current => ({
+      ...current, currentActivity: 'reading', energy: 64.5, mood, nextWakeAt: 300, deferredThought: 'a thought',
+      recentSlices: slices, dailyOutreachDayKey: '2026-12-24', consecutiveUnansweredOutreach: 2,
+    }))
+    assert.deepEqual(state.recentSlices, slices.slice(-8))
+    await Promise.all([
+      left.updateInnerState(agentId, 200, current => ({ ...current, dailyWakeCount: current.dailyWakeCount + 1 })),
+      right.updateInnerState(agentId, 210, current => ({ ...current, dailyWakeCount: current.dailyWakeCount + 1 })),
+      right.recordOwnerReplied(agentId, 220),
+    ])
+    await assert.rejects(left.updateInnerState(agentId, 230, current => ({ ...current, agentId: 'other' })), /agentId/)
+    await assert.rejects(left.upsertInnerState({ ...state, energy: Infinity }), /energy/)
+    await left.upsertInnerState({ ...state, agentId: 'other', energy: 0 })
+    await Promise.all([first.close(), second.close()])
+    const reopened = createSqliteUnifiedStorage({ filename })
+    try {
+      assert.deepEqual(await reopened.living!.getInnerState(agentId), {
+        ...state, consecutiveUnansweredOutreach: 0, dailyWakeCount: 2, updatedAt: 220,
+      })
+      assert.equal((await reopened.living!.getInnerState('other'))?.energy, 0)
+    } finally {
+      await reopened.close()
+    }
+  } finally {
+    await Promise.all([first.close(), second.close()])
+    await rm(dir, { recursive: true, force: true })
   }
 })
 

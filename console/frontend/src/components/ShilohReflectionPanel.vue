@@ -10,7 +10,6 @@ import {
   type ReflectionSuggestionStatus
 } from '../lib/jarvisPhase9Api'
 import { count, errorText, useOpsResource } from '../lib/operations'
-import JarvisSettingsPanel from './JarvisSettingsPanel.vue'
 
 const reportLimit = 12
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
@@ -229,10 +228,6 @@ function resolve(suggestionId: string, action: SuggestionAction) {
       <p v-else class="empty-note">此报告暂无建议</p>
     </section>
 
-    <section class="panel" aria-labelledby="reflection-settings-title">
-      <h2 id="reflection-settings-title">周度自省设置</h2>
-      <JarvisSettingsPanel section="reflection" />
-    </section>
   </div>
 </template>
 

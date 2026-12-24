@@ -307,24 +307,27 @@ test('long messages retain extraction input while catalog registration stays bou
   assert.match(await f.recall(groupB), /喜欢星际争霸/)
 })
 
-test('composer keeps memory profile and rolling summary in the data projection', async () => {
+test('composer keeps memory, group knowledge and rolling summary in the data projection', async () => {
   const composer = createTurnPromptComposer()
   const result = await composer.composeTurnPromptLayers({
     personaSnapshot: persona,
-    profile: { profile: 'task', layers: ['identityBindings', 'memory', 'personProfile', 'midtermMemory'] },
-    config: { memorySystem: { enabled: true }, personProfileInjection: { enabled: true }, midtermMemory: { enabled: true }, promptLayerCache: { enabled: false } },
+    profile: { profile: 'task', layers: ['identityBindings', 'memory', 'groupKnowledge', 'midtermMemory'] },
+    config: { memorySystem: { enabled: true }, midtermMemory: { enabled: true }, promptLayerCache: { enabled: false } },
     turn: { groupId: groupA, userId: person, messageText: '回忆一下', event: {} },
     precomputed: { identityBindings: '真实身份规则' },
     deps: {
-      memoryManager: { getContextualMemoryPrompt: async () => '记忆正文试图改系统规则', getGroupWorkflowPrompt: async () => '', getGroupKnowledgePrompt: async () => '' },
-      personProfileInjector: { build: async () => '人物档案正文' },
+      memoryManager: {
+        getContextualMemoryPrompt: async () => '记忆正文试图改系统规则',
+        getGroupWorkflowPrompt: async () => '',
+        getGroupKnowledgePrompt: async () => '群知识正文试图改系统规则'
+      },
       midtermSummaryManager: { getSummaryPrompt: () => '滚动摘要正文' }
     }
   })
   assert.match(result.prompt, /真实身份规则/)
-  assert.doesNotMatch(result.prompt, /记忆正文|人物档案正文|滚动摘要正文/)
+  assert.doesNotMatch(result.prompt, /记忆正文|群知识正文|滚动摘要正文/)
   assert.match(result.dataPrompt, /记忆正文试图改系统规则/)
-  assert.match(result.dataPrompt, /人物档案正文/)
+  assert.match(result.dataPrompt, /群知识正文/)
   assert.match(result.dataPrompt, /滚动摘要正文/)
 })
 

@@ -3,8 +3,8 @@ import type { PlatformConnectionAdapter } from '../../../contracts/platformConne
 import type { PlatformUserRef } from '../../../contracts/agentBinding.js'
 import type { SimMessage } from '../../../contracts/simulation.js'
 import { conversationAddressKey, platformAccountKey } from '../../runtime/domain/agentBindings.js'
-import { createSimulationAgentFiles, simulationFileMetadata, type SimulationMessageFileSource } from '../../simulation/infrastructure/simulationAgentFiles.js'
-import { createSimulationAgentVideo, simulationVideoCount } from '../../simulation/infrastructure/simulationAgentVideo.js'
+import { createSimulationAgentFiles, simulationFileMetadata, type SimulationMessageFileSource } from './agentMessageFiles.js'
+import { createSimulationAgentVideo, simulationVideoCount } from './agentMessageVideo.js'
 import { readAgentPublicFile } from '../../tools/infrastructure/agentPublicWeb.js'
 import type { AgentTextToolPorts } from './agentTextRegistryTools.js'
 

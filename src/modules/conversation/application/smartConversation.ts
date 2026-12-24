@@ -31,7 +31,7 @@ export interface GateResult {personaSnapshot?:PersonaSnapshot;social?:SocialTurn
 export interface Prefilter {kind:string;reason:string}
 export interface SmartConversationHost {
  config:{enabled?:unknown;smartTrigger?:ConversationSmartConfig;groupContextState?:{topicEnabled?:boolean;socialEnabled?:boolean}};
- isUserBlacklisted(e:ConversationEvent):boolean; handleForbiddenWordHit(e:ConversationEvent):boolean; handleMemorySelfCorrection(e:ConversationEvent):void;
+ isUserBlacklisted(e:ConversationEvent):boolean; handleForbiddenWordHit(e:ConversationEvent):boolean;
  getSmartState(groupId:string|number,e?:ConversationEvent):ConversationState; checkTriggers(e:ConversationEvent):boolean;
  scheduleSmartLockWatchdog(state:ConversationState):void; prefilterMessage(e:ConversationEvent,state:ConversationState):Prefilter;
  scheduleDeferredGateCheck(e:ConversationEvent,state:ConversationState):void; detectGroupRepeat(e:ConversationEvent,state:ConversationState):string|null;
@@ -68,7 +68,6 @@ async function handleRandomReplySmart(host:SmartConversationHost, e:Conversation
     }
     // 违禁词:在学习/话题记录之前拦截,命中内容完全不进入任何下游
     if (host.handleForbiddenWordHit(e)) return false
-    host.handleMemorySelfCorrection(e)
     anchorEventConversation(e)
     const state = host.getSmartState(groupId,e)
     // 记录该群最新消息时间戳给 applyReplyDebounce 用（仅 smart 模式需要，避免 strict 模式持续累积内存）

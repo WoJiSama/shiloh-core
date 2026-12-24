@@ -113,3 +113,13 @@ export interface AgentQzoneResult {
   /** Every attempted write/unknown result must end the host turn without follow-up model or text. */
   readonly terminal: boolean
 }
+
+export interface AgentPersonalSocialGrant {
+  readonly agentId: string
+  readonly connectionId: string
+  readonly readQzone: boolean
+  readonly publishQzone: boolean
+  readonly interactQzone?: boolean
+  readonly likeProfile?: boolean
+  readonly sendEmoji?: boolean
+}

@@ -5,21 +5,16 @@ import { agentBindingToken } from '../../runtime/domain/agentBindings.js'
 import { extractDeliveryMessageId, logDeliveryOutcome } from '../../messaging/domain/deliveryObservability.js'
 import { withDeliveryGuard } from '../../messaging/infrastructure/deliveryScope.js'
 import { memStats } from '../infrastructure/engine/stats.js'
-import type { createGlobalStyleLearnerClass } from '../infrastructure/globalStyleLearner.js'
 import type { createPersonaFeedbackModule } from '../infrastructure/personaFeedbackManager.js'
 import { safeTruncateUnicode } from '../../models/domain/unicodeText.js'
 import { factShortId } from '../infrastructure/engine/entityModel.js'
 import { personMemoryCommandText } from '../domain/personMemoryCommands.js'
 interface CommandEvent {msg?:string;message_type?:string;group_id?:string|number;user_id?:string|number;self_id?:string|number;bot?:{uin?:unknown};isMaster?:boolean;sender?:{role?:string};reply(payload:unknown,quote?:boolean):Promise<unknown>}
 interface Logger {info?(message:string):void;warn(message:string,...details:unknown[]):void;error(message:string,...details:unknown[]):void}
-type Style = InstanceType<ReturnType<typeof createGlobalStyleLearnerClass>>
 type Persona = InstanceType<ReturnType<typeof createPersonaFeedbackModule>['PersonaFeedbackManager']>
 function errorMessage(error:unknown) {return error instanceof Error?error.message:String(error)}
-export function createMemoryCommands(ports:{PluginBase:new(options:{name:string;dsc:string;event:string;priority:number;rule:{reg:string;fnc:string}[]})=>object;getSharedMemoryManager():MemoryCommandPort;getSharedConfig():Readonly<Record<string,unknown>>;getPersonaSnapshotFor?(event:CommandEvent):MemoryPersona|undefined;restoreBinding?:RestoreDeferredAgentBinding;globalStyleLearnerManager:Style;personaFeedbackManager:Persona;logger:Logger;makeForwardMsg(event:CommandEvent,messages:string[],title:string):Promise<unknown>}) {
-const {getSharedMemoryManager,getSharedConfig,globalStyleLearnerManager,personaFeedbackManager,logger}=ports
-const styleConfig=()=>globalStyleLearnerManager.normalizeInputConfig(getSharedConfig().globalStyleLearning)
-const embeddingConfig=()=> {const r=memoryRecord(getSharedConfig().embeddingAiConfig);return {embeddingApiUrl:String(r.embeddingApiUrl||''),embeddingApiKey:String(r.embeddingApiKey||''),embeddingApiModel:String(r.embeddingApiModel||'')}}
-const memoryAiConfig=()=> {const r=memoryRecord(getSharedConfig().memoryAiConfig);return {memoryAiUrl:String(r.memoryAiUrl||''),memoryAiApikey:String(r.memoryAiApikey||''),memoryAiModel:String(r.memoryAiModel||'')}}
+export function createMemoryCommands(ports:{PluginBase:new(options:{name:string;dsc:string;event:string;priority:number;rule:{reg:string;fnc:string}[]})=>object;getSharedMemoryManager():MemoryCommandPort;getSharedConfig():Readonly<Record<string,unknown>>;getPersonaSnapshotFor?(event:CommandEvent):MemoryPersona|undefined;restoreBinding?:RestoreDeferredAgentBinding;personaFeedbackManager:Persona;logger:Logger;makeForwardMsg(event:CommandEvent,messages:string[],title:string):Promise<unknown>}) {
+const {getSharedMemoryManager,getSharedConfig,personaFeedbackManager,logger}=ports
 const replyFailures = new WeakMap<CommandEvent, { error: unknown }>()
 const bindingGuards = new WeakMap<CommandEvent, () => boolean>()
 const clearGroupMemoryPending = new Map<string,number>()
@@ -49,7 +44,6 @@ return class MemoryCommandsPlugin extends ports.PluginBase {
         { reg: `^${personMemoryCommandText.enable}$`, fnc: "enableMyMemory" },
         { reg: "^#清除群记忆$", fnc: "clearGroupMemory" },
         { reg: "^[#＃.。]\\s*希洛反馈\\s+[\\s\\S]+$", fnc: "recordPersonaFeedback" },
-        { reg: "^[#＃.。]\\s*(全局表达学习|表达学习)\\s*(报告|状态|记忆|总结|候选|自主|清空|帮助)?\\s*$", fnc: "globalStyleLearningCommand" }
       ]
     })
   }
@@ -102,88 +96,7 @@ return class MemoryCommandsPlugin extends ports.PluginBase {
 
   async recordPersonaFeedback(e: CommandEvent) {
     const result = await personaFeedbackManager.recordFeedback(e, e.msg || "")
-    const feedback = personaFeedbackManager.getLatestFeedback(e)
-    if (feedback) {
-      try {
-        globalStyleLearnerManager.observePersonaFeedback(
-          feedback,
-          styleConfig(),
-          embeddingConfig()
-        )
-      } catch (error) {
-      if (replyFailures.has(e) && Object.is(replyFailures.get(e)?.error, error)) throw error
-        logger.warn(`[全局表达学习] 记录主人反馈失败: ${errorMessage(error)}`)
-      }
-    }
     await this.sendObservedReply(e, result)
-    return true
-  }
-
-  async globalStyleLearningCommand(e: CommandEvent) {
-    if (!e?.isMaster) {
-      await this.sendObservedReply(e, "只有主人可以查看或调整全局表达学习。")
-      return true
-    }
-    const text = String(e.msg || "")
-    const subCommand = text
-      .replace(/^[#＃.。]\s*(全局表达学习|表达学习)\s*/, "")
-      .trim()
-    const helpText = [
-      "全局表达学习：",
-      ".表达学习 状态 - 看是否在学习、是否已注入",
-      ".表达学习 记忆 - 看希洛当前会吸收/避开的表达策略",
-      ".表达学习 报告 - 看样本和离散特征统计",
-      ".表达学习 总结 - 调用模型，把脱敏样本沉淀成表达规则",
-      ".表达学习 候选 - 看自主学习候选和影子策略",
-      ".表达学习 清空 - 清空全局表达学习记忆"
-    ].join("\n")
-
-    if (!subCommand || /帮助/.test(subCommand)) {
-      await this.sendObservedReply(e, helpText)
-      return true
-    }
-    if (/清空/.test(subCommand)) {
-      globalStyleLearnerManager.clear(styleConfig())
-      await this.sendObservedReply(e, "全局表达学习记忆已清空。")
-      return true
-    }
-    if (/总结/.test(subCommand)) {
-      try {
-        const result = await globalStyleLearnerManager.summarizeWithAI(
-          styleConfig(),
-          memoryAiConfig()
-        )
-        await this.sendObservedReply(e, [
-          "全局表达学习总结完成：",
-          `本次参考脱敏样本：${result.sampleCount} 条`,
-          `新增/更新可吸收规则：${result.absorbChanged} 条`,
-          `新增/更新避坑规则：${result.avoidChanged} 条`,
-          `当前模型规则：可吸收 ${result.totalAbsorb} 条，避坑 ${result.totalAvoid} 条`
-        ].join("\n"))
-      } catch (error) {
-      if (replyFailures.has(e) && Object.is(replyFailures.get(e)?.error, error)) throw error
-        logger.warn(`[全局表达学习] 模型总结失败: ${errorMessage(error)}`)
-        await this.sendObservedReply(e, `全局表达学习总结失败：${errorMessage(error)}`)
-      }
-      return true
-    }
-    if (/报告/.test(subCommand)) {
-      await this.sendObservedReply(e, globalStyleLearnerManager.buildReport(styleConfig()))
-      return true
-    }
-    if (/候选|自主/.test(subCommand)) {
-      await this.sendObservedReply(e, globalStyleLearnerManager.buildAutoEvolutionView(styleConfig()))
-      return true
-    }
-    if (/记忆/.test(subCommand)) {
-      await this.sendObservedReply(e, globalStyleLearnerManager.buildMemoryView(styleConfig()))
-      return true
-    }
-    if (/状态/.test(subCommand)) {
-      await this.sendObservedReply(e, globalStyleLearnerManager.buildStatus(styleConfig()))
-      return true
-    }
-    await this.sendObservedReply(e, helpText)
     return true
   }
 

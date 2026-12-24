@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import test, { type TestContext } from 'node:test'
+import { createStandalonePhase9ConsoleServices } from '../../src/bootstrap/standaloneAgentConsolePhase9.js'
 import { createStandaloneAgentConsole } from '../../src/bootstrap/standaloneAgentConsole.js'
 import { createStandaloneJarvisConsoleServices } from '../../src/bootstrap/standaloneAgentConsoleJarvis.js'
 import type { AgentConsoleAuthPort, AgentConsoleJson, AgentConsoleService, AgentConsoleSseEvent } from '../../src/contracts/agentConsole.js'
@@ -587,5 +588,37 @@ test('Jarvis reports optional integrations as unavailable when they are omitted'
     const response = await f.request(route, { body: {} })
     assert.equal(response.status, 503)
     assert.deepEqual(await response.json(), { error: 'unavailable' })
+  }
+})
+
+test('inner-life HTTP endpoints require a current authenticated principal and accept only an empty wake request', async t => {
+  const storage = createSqliteUnifiedStorage()
+  const living = storage.living!
+  const extraServices = createStandalonePhase9ConsoleServices({
+    livingMemory: living, agentId, allowsText: text => !text.includes(hostSecret),
+    async tickInnerLife(signal, isCurrent) {
+      signal.throwIfAborted()
+      assert.equal(isCurrent(), true)
+      await living.updateInnerState(agentId, timestamp, state => ({
+        ...state, currentActivity: '在看书', currentThought: hostSecret, deferredThought: '未发送的文字',
+      }))
+    },
+  })
+  try {
+    const { request } = await fixture(t, { extraServices })
+    const path = '/inner-life'
+    const tick = path + '/tick'
+    assert.equal((await request(path, { authenticated: false })).status, 401)
+    assert.equal((await request(tick, { authenticated: false, method: 'POST' })).status, 401)
+    assert.equal((await request(tick, { body: { action: 'publish_qzone' } })).status, 400)
+    assert.deepEqual(await (await request(path)).json(), { state: null })
+    const wake = await request(tick, { method: 'POST' })
+    assert.equal(wake.status, 200)
+    const content = await wake.text()
+    assert.ok(!content.includes(hostSecret) && !content.includes('未发送的文字'))
+    assert.equal(JSON.parse(content).state.currentActivity, '在看书')
+    assert.deepEqual(await (await request(path)).json(), JSON.parse(content))
+  } finally {
+    await storage.close()
   }
 })

@@ -230,7 +230,8 @@ test('qqMessageCoalescer splits cleanly when canMerge returns false', async () =
   }
 })
 
-test('qqMessageCoalescer flushes immediately at maxBatchMessages and caps wait at maxTotalWaitMs', async () => {
+test('qqMessageCoalescer flushes immediately at maxBatchMessages and caps wait at maxTotalWaitMs', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000 })
   const batchSizes: number[] = []
   const coalescer = createQqMessageCoalescer<{ key: string; text: string; windowMs: number }, number>({
     maxBatchMessages: 3,
@@ -256,21 +257,15 @@ test('qqMessageCoalescer flushes immediately at maxBatchMessages and caps wait a
     assert.deepEqual(results.map(r => r.batchSize), [3, 3, 3])
     assert.deepEqual(results.map(r => r.leader), [true, false, false])
 
-    const startCap = Date.now()
     const c1 = coalescer.enqueue({ key: 'k2', text: 'a', windowMs: 45 })
-    await delay(25)
+    t.mock.timers.tick(25)
     const c2 = coalescer.enqueue({ key: 'k2', text: 'b', windowMs: 45 })
-    await delay(25)
-    const c3 = coalescer.enqueue({ key: 'k2', text: 'c', windowMs: 45 })
-    await delay(25)
-    const c4 = coalescer.enqueue({ key: 'k2', text: 'd', windowMs: 45 })
-
-    const capResults = await Promise.all([c1, c2, c3, c4])
-    const elapsed = Date.now() - startCap
-    assert.equal(elapsed < 160, true)
-    // First batch must flush due to maxTotalWaitMs before continuously resetting forever.
-    assert.equal(capResults[0].batchSize >= 2, true)
-    assert.equal(batchSizes.length >= 2, true)
+    t.mock.timers.tick(39)
+    assert.equal(coalescer.hasPending('k2'), true)
+    t.mock.timers.tick(1)
+    assert.equal(coalescer.hasPending('k2'), false)
+    assert.deepEqual((await Promise.all([c1, c2])).map(r => r.batchSize), [2, 2])
+    assert.deepEqual(batchSizes, [3, 2])
   } finally {
     coalescer.close()
   }

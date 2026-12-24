@@ -5,13 +5,10 @@ import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js
 import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 
 const { createAgentRuntime } = await load('core/agentRuntime.js')
-const { createAgentBindingDirectory, agentBindingToken, agentPersonaScopeId, conversationAddressKey, platformAccountKey } = await load('modules/runtime/domain/agentBindings.js')
+const { createAgentBindingDirectory, conversationAddressKey, platformAccountKey } = await load('modules/runtime/domain/agentBindings.js')
 const { agentInboxQueueKey, createAgentInbox } = await load('modules/runtime/infrastructure/agentInbox.js')
 const { createAgentDiagnostics } = await load('modules/runtime/infrastructure/agentDiagnostics.js')
 const { createAgentOutboundMessages } = await load('modules/runtime/infrastructure/agentOutboundMessages.js')
-const { createDefaultSimSession } = await load('modules/simulation/domain/simConfig.js')
-const { simulationAddressKey } = await load('modules/simulation/infrastructure/simulationAddress.js')
-const { simulationSessionKey, simulationBusyKey } = await load('modules/simulation/infrastructure/simSessionStore.js')
 const redisTest = { skip: !redisAvailable, timeout: 20_000 }
 const interactionNames = ['pokeTool', 'likeTool', 'reactionTool', 'recallTool']
 const names = request => request.tools?.map(tool => tool.function.name) ?? []
@@ -19,7 +16,6 @@ const call = (name, args = {}) => ({ choices: [{ message: { role: 'assistant', c
   { id: name + '-call', type: 'function', function: { name, arguments: JSON.stringify(args) } },
 ] } }] })
 const answer = content => ({ choices: [{ message: { role: 'assistant', content } }] })
-const finish = () => call('simFinishTurn', { choice: 'silent', reason: '自有消息撤回验证结束' })
 const key = (target, id) => JSON.stringify([conversationAddressKey(target), id])
 const deferred = () => Promise.withResolvers()
 const details = f => JSON.stringify({ requests: f.requests.length, reads: f.reads.map(read => read.id), ownReads: f.ownReads.map(read => read.id),
@@ -56,18 +52,11 @@ async function fixture(t, settings = {}) {
   const diagnostics = createAgentDiagnostics({ logger, now: () => clock, sink: { async append(event) { events.push(event); return true } } })
   // Friend turns wait in one queue per conversation; the retired account-wide private queue stays empty and cannot witness a pending friend turn.
   const queueKeys = [...[target, otherTarget].map(address => redis.prefix + agentInboxQueueKey({ account, kind: 'private', conversationId: address.id })),
-    ...['privacy', 'simulation', 'group-text', 'group-log'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)]
-  if (settings.simulation) {
-    const initial = createDefaultSimSession(clock), binding = directory.resolve(group)
-    initial.bootstrapSent = true; initial.botId = account.id; initial.bindingToken = agentBindingToken(binding); initial.personaId = agentPersonaScopeId(binding.agentId)
-    initial.nextProactiveCheckAt = clock + 86_400_000
-    initial.wakeConfig.triggers = { ...initial.wakeConfig.triggers, probability: 0, question: false, nameMention: false, anyMessage: false }
-    await redis.storage.set(simulationSessionKey(simulationAddressKey(group)), JSON.stringify(initial))
-  }
+    ...['privacy', 'group-text', 'group-log'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)]
   function makeHost() {
     return createAgentRuntime({ storage: redis.storage, isExecutionCurrent: redis.isCurrent, now: () => clock, diagnostics,
       privateChatEnabled: true, interactions: { enabled: settings.enabled !== false }, isInteractionsCurrent: () => enabled,
-      useTextGroup: address => address.kind === 'group' && !settings.simulation,
+      useTextGroup: address => address.kind === 'group',
       ...(settings.tools === undefined ? {} : { privateTextTools: settings.tools }),
       groupTextTools: () => settings.groupTools ?? ['pokeTool', 'likeTool', 'reactionTool'],
       logger,
@@ -108,7 +97,7 @@ async function fixture(t, settings = {}) {
       getSection: () => ({ enabled: true, allGroups: true, reflection: { enabled: false }, consistency: { enabled: false }, wakeGate: { enabled: false }, rhythm: { enabled: false }, mood: { enabled: false },
         personProfile: { enabled: false }, meme: { enabled: false }, userStyle: { enabled: false }, lifeThreads: { enabled: false },
         wake: { probability: 0, proactiveProbability: 0, batchWindowMs: 1000 }, turn: { minSendGapMs: 0, maxTurnsPerDay: 1000, maxToolRounds: 5, maxSendsPerTurn: 3 },
-        toolPolicy: { mode: 'open', ...(settings.simulationAllow ? { allowTools: ['recallTool'] } : {}) } }),
+        toolPolicy: { mode: 'open' } }),
       getExecutionConfig: () => ({ providers: 'openai', useTools: true }),
       async YTapi(request, _config, signal, current, ensureCurrent) {
         await ensureCurrent?.(); if (signal?.aborted || current?.() === false) throw Error('stale private fixture model')
@@ -130,12 +119,10 @@ async function fixture(t, settings = {}) {
     async recall(address, id) { sources.delete(key(address, id)); await accept({ kind: 'recall', target: address, messageId: id }) },
     async drained() {
       await waitFor(async () => Number(await redis.reader.eval("local total=0;for _,key in ipairs(KEYS) do total=total+redis.call('LLEN',key) end;return total", { keys: queueKeys, arguments: [] })) === 0, () => logs.join('\n'))
-      await host.runtime.drain()
-      if (settings.simulation) await waitFor(async () => !await redis.reader.exists(redis.prefix + simulationBusyKey(simulationAddressKey(group))), () => logs.join('\n'))
+
     },
     async send(text, extra) {
-      const before = requests.length, message = f.message(text, extra); await f.emit(message)
-      if (settings.simulation && message.conversation.kind === 'group') await waitFor(() => requests.length > before, () => logs.join('\n'))
+      const message = f.message(text, extra); await f.emit(message)
       await f.drained(); return message
     },
     async restart() { await host.stop(); host = makeHost(); await host.start() },
@@ -272,30 +259,4 @@ test('group text Core recalls only its own confirmed outbound message and invali
   await assertSettlement(f, 'confirmed', 1)
   await f.emit(original); await f.drained(); await f.restart(); await f.emit(original); await f.drained()
   assert.equal(f.attempts.length, 1); assert.equal(f.effects.length, 1); assert.equal(f.requests.length, 2); assert.equal(f.sends.length, 1)
-})
-
-test('simulation keeps own-message recall restricted by default', redisTest, async t => {
-  const f = await fixture(t, { simulation: true, model: () => finish() })
-  await f.send('普通真人群消息', { conversation: f.group })
-  assert.equal(names(f.requests[0]).includes('recallTool'), false); assert.equal(f.attempts.length, 0)
-})
-
-test('simulation explicit recall authorization confirms one self-recall and stops the turn before a follow-up model or text', redisTest, async t => {
-  let recalling = false, id
-  const f = await fixture(t, { simulation: true, simulationAllow: true, model: (_request, index) => !recalling
-    ? index === 1 ? call('simSendMessage', { continuation: 'chat', messages: ['仿真普通群文字确收种子'] }) : finish()
-    : call('recallTool', { message_id: id }),
-  })
-  id = await f.seedOutbound(f.group); const previousRequests = f.requests.length
-  assert.equal(await f.outbound.owns(f.binding(f.group), id), true)
-  recalling = true
-  const original = await f.send('撤回你发出的消息 ' + id, { conversation: f.group })
-  assert.equal(f.effects.length, 1); assert.equal(f.attempts.length, 1)
-  assert.equal(f.requests.length, previousRequests + 1); assert.equal(f.sends.length, 1)
-  assert.ok(names(f.requests.at(-1)).includes('recallTool'))
-  assert.equal(await f.inbox.isRecalled(f.group, id), true)
-  await assertSettlement(f, 'confirmed', 1)
-  await f.emit(original); await f.drained(); await f.restart(); await f.emit(original); await f.drained()
-  assert.equal(f.effects.length, 1); assert.equal(f.attempts.length, 1)
-  assert.equal(f.requests.length, previousRequests + 1); assert.equal(f.sends.length, 1)
 })

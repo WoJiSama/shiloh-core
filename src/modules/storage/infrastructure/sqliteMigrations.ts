@@ -324,6 +324,30 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
         ON vibe_feedback_samples (agent_id, persona_id, enabled, created_at DESC);
     `,
   },
+  {
+    version: 7,
+    name: 'shiloh_inner_state',
+    sql: `
+      CREATE TABLE IF NOT EXISTS shiloh_inner_state (
+        agent_id TEXT PRIMARY KEY NOT NULL,
+        current_activity TEXT NOT NULL,
+        current_thought TEXT NOT NULL,
+        energy REAL NOT NULL CHECK (energy >= 0 AND energy <= 100),
+        mood_json TEXT,
+        recent_slices_json TEXT NOT NULL,
+        last_wake_at INTEGER,
+        next_wake_at INTEGER,
+        last_outreach_at INTEGER,
+        consecutive_unanswered_outreach INTEGER NOT NULL CHECK (consecutive_unanswered_outreach >= 0),
+        daily_outreach_day_key TEXT NOT NULL,
+        daily_outreach_count INTEGER NOT NULL CHECK (daily_outreach_count >= 0),
+        daily_wake_count INTEGER NOT NULL CHECK (daily_wake_count >= 0),
+        deferred_thought TEXT,
+        updated_at INTEGER NOT NULL
+      );
+      ALTER TABLE vibe_feedback_samples ADD COLUMN source_message_id TEXT;
+    `,
+  },
 ]
 
 export function applyUnifiedSqliteMigrations(db: DatabaseSync, now = Date.now()): number {

@@ -326,7 +326,7 @@ test('QQ discards text already streamed before a skipped result', async t => {
       yield toolCall(silentTool)
     },
   })
-  const router = createQqAgentKernelRouter({ agentId, ownerUserId, kernel, storage, now: () => timestamp, getSettings: () => naturalSettings })
+  const router = createQqAgentKernelRouter({ agentId, ownerUserId, kernel, storage, now: () => timestamp, getSettings: () => naturalSettings, naturalDelayEnabled: false })
   const outcome = await router.handleIncomingMessage({ ...groupMessage, async sendReply() { assert.fail('QQ sent a skipped turn') } })
   assert.equal(outcome.replied, false)
   assert.equal(router.getStats().groupTurns, 0)
@@ -340,8 +340,9 @@ test('standalone QQ runtime keeps all three ambient skip paths silent and leaves
   const helpRequest = '谁知道怎么安装这个软件'
   const replies: string[] = []
   const requests: { stream: boolean; messages: { content: string }[]; tools?: { function: { name: string } }[] }[] = []
+  let time = timestamp // 06:13 in UTC+8, inside quiet hours.
   const runtime = createStandaloneJarvisRuntime({
-    dataDir, agentId, ownerUserId, now: () => timestamp,
+    dataDir, agentId, ownerUserId, now: () => time, qqNaturalDelayEnabled: false,
     resolveChatBackend: () => ({ apiUrl: 'https://model.example.test/v1', model: 'test-model' }),
     async fetch(_url, init) {
       const request = JSON.parse(String(init?.body)) as (typeof requests)[number]
@@ -373,8 +374,14 @@ test('standalone QQ runtime keeps all three ambient skip paths silent and leaves
   })
 
   const receive = (text: string, overrides?: { readonly senderId?: string; readonly senderName?: string }) => runtime.qqRouter.handleIncomingMessage({
-    ...groupMessage, ...overrides, text, async sendReply(reply) { replies.push(reply); return { state: 'sent', messageId: `reply-${replies.length}` } },
+    ...groupMessage, ...overrides, occurredAt: time, text, async sendReply(reply) { replies.push(reply); return { state: 'sent', messageId: `reply-${replies.length}` } },
   })
+  const quiet = await runtime.qqRouter.handleIncomingMessage({ ...groupMessage, conversationId: 'other-group',
+    text: helpRequest, async sendReply() { throw new Error('unexpected quiet-hour ambient response') },
+  })
+  assert.equal(quiet.reason, 'group_ambient_quiet')
+  assert.equal(requests.length, 0)
+  time += 4 * 3_600_000
   for (const text of [preCheckDecline, toolDecline, markerDecline]) {
     assert.deepEqual(await receive(text), { handled: true, replied: false, reason: 'group_ambient_relevant', trustDomain: 'public' })
     assert.equal(runtime.qqRouter.getStats().groupTurns, 0)

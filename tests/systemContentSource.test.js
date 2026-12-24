@@ -7,7 +7,6 @@ import {createTurnPromptComposer} from '../dist/backend/modules/conversation/inf
 import {buildMainSystemPrompt} from '../dist/backend/modules/conversation/domain/systemPromptTemplate.js'
 import {resolvePromptLayerProfile} from '../dist/backend/modules/conversation/domain/promptLayers.js'
 import {buildStructuredHistoryMessage} from '../dist/backend/modules/conversation/domain/agentIntelligence.js'
-import {createPersonProfileClass} from '../dist/backend/modules/memory/application/personProfileInjector.js'
 
 const legacy = fs.readFileSync(new URL('./fixtures/legacyBuiltinSystemContent.txt', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 
@@ -33,7 +32,7 @@ test('最终 chat/task system 都得到当前人设语气、风格、偏好与�
   ]
   for (const persona of personas) {
     for (const modelIntent of ['', 'search']) {
-      const profile=resolvePromptLayerProfile({responseKind:'chat', modelIntent})
+      const profile=resolvePromptLayerProfile({responseKind:'chat',modelIntent})
       const layers=await composer.composeTurnPromptLayers({config:{persona},profile,turn:{messageText:'在吗',toneText:'在吗'}})
       const prompt=buildMainSystemPrompt({baseIdentity:renderPersonaTemplate(resolveSystemContentSource(custom).text,persona),personaOverride:buildPersonaStyleOverride(persona),enhancedPrompts:layers.prompt,personaName:persona.name})
       assert.ok(prompt.includes(`  CUSTOM_SENTINEL ${persona.name}\n保留这个用户约定。  `))
@@ -56,13 +55,6 @@ test('官方旧模板拼装后只保留当前人格与公共规则，原配置�
 })
 
 test('任务人物画像保留群和对话者信息，不再重复投影自身人格；历史机器人标签不硬编码名字', async () => {
-  const persona={enabled:true,name:'安序',identity:'冷静克制',tone:'简练',notes:'备注哨兵'}
-  const PersonProfile=createPersonProfileClass({filterRecentMessages:async(_group,messages)=>messages,getConfig:()=>({persona,personProfileInjection:{enabled:true},groupProfiles:[{groupId:123,atmosphere:'讨论技术'}]}),getPersonaFor:()=>persona,getMessages:async()=>[{sender:{user_id:202},content:'讨论数据库'}]})
-  const profile=await new PersonProfile().build(123,202,{sender:{nickname:'群友'}})
-  assert.ok(profile.includes('讨论技术'))
-  assert.ok(profile.includes('讨论数据库'))
-  assert.ok(!profile.includes('备注哨兵'))
-  assert.ok(!profile.includes('固定人设'))
   const history=buildStructuredHistoryMessage([{role:'assistant',content:'安序(QQ号:99): 已说清楚。'}])
   assert.ok(history.content.includes('当前机器人回复'))
   assert.ok(!history.content.includes('希洛'))

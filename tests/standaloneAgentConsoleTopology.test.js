@@ -289,9 +289,9 @@ test('private permissions reflect the existing global enable flag and only suppo
 })
 
 test('text permissions match connection ID as well as group ID and cannot inherit another account\'s tools',()=>{
-  const newRule={connectionId:'new-qq',conversationId:'310931',tools:['commitmentTool','delegateMemoryTool']}
+  const newRule={connectionId:'new-qq',conversationId:'310931',tools:['commitmentTool','delegateMemoryTool','fileTextTool']}
   const plan=prepare(values({host:{textGroups:[{connectionId:'main',conversationId:'310931',tools:['sendGiftTool']},newRule]}}),connection())
-  assert.equal(plan.permissions[0].mode,'text');assert.deepEqual(plan.permissions[0].tools,['commitmentTool','delegateMemoryTool']);assert.match(plan.permissions[0].note,/不新增工具授权/u)
+  assert.equal(plan.permissions[0].mode,'text');assert.deepEqual(plan.permissions[0].tools,['fileTextTool']);assert.match(plan.permissions[0].note,/不新增工具授权/u)
   const foreign=prepare(values({host:{textGroups:[{connectionId:'main',conversationId:'310931',tools:['sendGiftTool']}]}}),connection())
   assert.equal(foreign.permissions[0].mode,'simulation');assert.equal(foreign.permissions[0].tools.includes('sendGiftTool'),false)
   assert.equal(plan.sources.host.includes('textGroups'),true)
@@ -303,7 +303,7 @@ test('simulation permissions use real explicit allow, deny, per-group deny and l
   const host={simulation:{extraTools:['extraTool','deniedExtra'],toolPolicy:{mode:'open',allowTools:['sendGiftTool','explicitTool'],denyTools:['deniedExtra'],groups:{'310931':['explicitTool']}}}}
   const plan=prepare(values({host}),connection()),row=plan.permissions[0]
   assert.equal(row.mode,'simulation');assert.deepEqual(row.tools,['sendGiftTool','extraTool'])
-  assert.match(row.note,/仅列显式声明/u);assert.match(row.note,/默认内置工具面/u);assert.match(row.note,/不新增工具授权/u)
+  assert.match(row.note,/通过当前策略/u)
   assert.deepEqual(YAML.parse(plan.sources.host).simulation,host.simulation)
   const legacy=prepare(values({host:{simulation:{extraTools:['explicitExtra'],toolPolicy:{mode:'legacy',denyTools:['explicitExtra'],allowTools:['sendGiftTool']}}}}),connection())
   assert.deepEqual(legacy.permissions[0].tools,['explicitExtra'],'existing legacy semantics use only extraTools')
@@ -311,14 +311,14 @@ test('simulation permissions use real explicit allow, deny, per-group deny and l
 
 test('disabled or unrecognized simulation policies never claim a known effective tool grant',()=>{
   const off=prepare(values({host:{simulation:{enabled:false,extraTools:['extraTool']}}}),connection()).permissions[0]
-  assert.deepEqual(off.tools,[]);assert.match(off.note,/不会开启仿真/u)
+  assert.deepEqual(off.tools,[]);assert.match(off.note,/由内核设置管理/u)
   for(const simulation of [{enabled:'yes'},{extraTools:'raw'},{toolPolicy:{mode:'new-policy'}},{toolPolicy:{futureRule:unknownSecret}},
     {toolPolicy:{allowTools:[{secret:unknownSecret}]}},{toolPolicy:{groups:{'bad-group':['sendGiftTool']}}}]){
     const row=prepare(values({host:{simulation}}),connection()).permissions[0]
     assert.deepEqual(row.tools,[]);assert.match(row.note,/未识别规则/u);noSecrets(JSON.stringify(row))
   }
   const defaultRule=prepare(values(),connection()).permissions[0]
-  assert.deepEqual(defaultRule.tools,[]);assert.match(defaultRule.note,/默认内置工具面/u)
+  assert.deepEqual(defaultRule.tools,[]);assert.match(defaultRule.note,/实际权限以运行时为准/u)
 })
 
 test('pure planning performs no filesystem, socket, Redis or environment credential reads',()=>{

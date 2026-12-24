@@ -14,10 +14,6 @@ import {
 } from '../lib/workspaceModel'
 import { accountLabel, conversationLabel, namedId } from '../lib/workspaceNames'
 import PageHeader from '../components/PageHeader.vue'
-import CapabilityGate from '../components/CapabilityGate.vue'
-import RobotScene from '../components/RobotScene.vue'
-import PersonProfilesPage from './PersonProfilesPage.vue'
-import TrusteeshipPage from './TrusteeshipPage.vue'
 const route = useRoute(),
   router = useRouter(),
   data = workspace.data
@@ -101,12 +97,6 @@ const selection = computed(() => {
 })
 const query = ref(''),
   page = ref(1)
-const panel = computed(() => {
-  const value = route.query.panel
-  if (tab.value === 'self' && value === 'person-profiles') return value
-  if (tab.value === 'actions' && value === 'trusteeship') return value
-  return undefined
-})
 const rows = computed(
   () =>
     agent.value?.conversations
@@ -133,18 +123,6 @@ const connections = computed(
 function open(row: WorkspaceConversation) {
   if (agent.value) void router.push(robotLocation(agent.value, tab.value, row))
 }
-function simulationLocation(row: WorkspaceConversation) {
-  return {
-    path: '/simulation',
-    query: {
-      agentId: row.binding.agentId,
-      returnTab: tab.value,
-      connection: row.binding.connectionId,
-      scopeKey: row.scopeKey,
-      bindingToken: row.bindingToken
-    }
-  }
-}
 const personaTarget = computed(() => {
   if (!agent.value) return { path: '/persona', query: {} }
   const selected = selection.value.selected
@@ -161,20 +139,6 @@ const personaTarget = computed(() => {
     }
   }
 })
-function togglePanel(next: 'person-profiles' | 'trusteeship') {
-  const nextQuery = { ...route.query }
-  if (panel.value === next) delete nextQuery.panel
-  else nextQuery.panel = next
-  void router.push({ path: route.path, query: nextQuery })
-}
-function tabQuery(id: string) {
-  const nextQuery = { ...route.query }
-  const panelForTab =
-    (id === 'self' && nextQuery.panel === 'person-profiles') ||
-    (id === 'actions' && nextQuery.panel === 'trusteeship')
-  if (!panelForTab) delete nextQuery.panel
-  return nextQuery
-}
 watch(
   () => [tab.value, query.value, route.query.connection, route.query.scopeKey],
   () => {
@@ -197,7 +161,7 @@ watch(
         <RouterLink
           v-for="item in tabs"
           :key="item.id"
-          :to="{ path: robotLocation(agent, item.id).path, query: tabQuery(item.id) }"
+          :to="{ path: robotLocation(agent, item.id).path, query: route.query }"
           :class="{ active: tab === item.id }"
           :aria-current="tab === item.id ? 'page' : undefined"
           >{{ item.label }}</RouterLink
@@ -356,9 +320,9 @@ watch(
         </section><p class="context-note">
           {{
             tab === 'self'
-              ? '本人的档案在所有绑定会话生效。下方可以查看各会话的记忆。'
+              ? '本人的档案适用于各绑定会话。长期记忆可在「记忆与知识」查看。'
               : tab === 'actions'
-                ? '目标、承诺与实际回执分别展示，待确认和未知结果不计作成功。'
+                ? '可在此查看本人的自主工作、目标与行动回执。'
                 : '每个会话保留所属连接与完整平台地址。选择后再操作。'
           }}
         </p>
@@ -370,53 +334,36 @@ watch(
             clearable
           /><RouterLink
             v-if="selection.selected"
-            :to="{ path: robotLocation(agent, tab).path, query: panel ? { panel } : {} }"
+            :to="robotLocation(agent, tab)"
             >查看全部会话</RouterLink
-          ><NButton
-            v-if="tab === 'self' || tab === 'actions'"
-            size="small"
-            @click="togglePanel(tab === 'self' ? 'person-profiles' : 'trusteeship')"
-            >{{ panel ? '收起' : tab === 'self' ? '人物记忆' : '托付与承诺' }}</NButton
           >
+          <RouterLink v-if="tab === 'conversations'" :to="{ path: '/channels', query: { tab: 'qq-kernel' } }">
+            QQ 群策略 →
+          </RouterLink>
+          <RouterLink v-else-if="tab === 'self'" to="/memory">长期记忆 →</RouterLink>
         </div>
-        <template v-if="panel === 'person-profiles' && tab === 'self'"
-          ><CapabilityGate operation="profiles.read"
-            ><PersonProfilesPage
-              :conversation-scopes="selection.selected ? [selection.selected] : rows"
-              embedded /></CapabilityGate></template
-        ><template v-else-if="panel === 'trusteeship' && tab === 'actions'"
-          ><CapabilityGate operation="trusteeship.read"
-            ><TrusteeshipPage
-              :conversation-scopes="selection.selected ? [selection.selected] : rows"
-              embedded /></CapabilityGate></template
-        ><template v-else
-          ><div v-if="!selection.selected" class="scene-selector">
-            <button v-for="row in visible" :key="row.scopeKey" @click="open(row)">
-              <strong>{{ conversationLabel(row) }}</strong
-              ><small
-                >{{ row.binding.connectionId }} ·
-                {{ accountLabel(row.binding.target.account) }}</small
-              >
-            </button>
+        <section class="panel" aria-label="绑定会话">
+          <div v-for="row in visible" :key="row.scopeKey" class="workspace-list-row">
+            <span class="row-main">
+              <strong>{{ conversationLabel(row) }}</strong>
+              <small>{{ row.binding.connectionId }} · {{ accountLabel(row.binding.target.account) }}</small>
+            </span>
+            <NButton v-if="!selection.selected" text @click="open(row)">查看会话</NButton>
           </div>
-          <RobotScene
-            v-for="row in visible"
-            :key="row.scopeKey + row.bindingToken"
-            :conversation="row"
-            :section="tab as 'conversations' | 'self' | 'actions'"
-            :manage-to="simulationLocation(row)" />
-          <p v-if="!rows.length" class="panel empty-note">没有匹配的会话。</p>
+          <p v-if="!rows.length" class="empty-note">没有匹配的会话。</p>
           <NPagination
             v-if="!selection.selected && rows.length > 6"
             v-model:page="page"
             :item-count="rows.length"
-            :page-size="6" /></template
-      ></template>
+            :page-size="6"
+          />
+        </section>
+      </template>
       <template v-else
         ><section class="panel">
           <h2>人设与参与边界</h2>
           <p class="field-help">
-            人设是表达与身份约束的配置资源。参与、预算和实际授权按每个会话独立核验；不同连接不会自动共享访问权限。
+            人设用于配置身份和表达。平台连接与会话绑定决定当前机器人的访问范围。
           </p>
           <div class="toolbar">
             <RouterLink :to="personaTarget">人设模板与分配 →</RouterLink

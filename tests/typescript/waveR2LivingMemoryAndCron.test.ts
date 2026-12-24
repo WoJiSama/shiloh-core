@@ -91,7 +91,7 @@ async function startConsole(t: TestContext, services: readonly AgentConsoleServi
 }
 
 test('jarvisSettingsStore validates journal, personaExtensions.groupCulture, quietHours bounds, and legacy JSON defaults', async t => {
-  assert.deepEqual(DEFAULT_JOURNAL_SETTINGS, { enabled: false, hour: 22, deliver: false, respectQuietHours: true })
+  assert.deepEqual(DEFAULT_JOURNAL_SETTINGS, { enabled: true, hour: 22, deliver: false, respectQuietHours: true })
   assert.ok(Object.isFrozen(DEFAULT_JOURNAL_SETTINGS))
   assert.equal(DEFAULT_JARVIS_SETTINGS.personaExtensions.groupCulture, true)
   assert.equal(DEFAULT_JARVIS_SETTINGS.journal, DEFAULT_JOURNAL_SETTINGS)

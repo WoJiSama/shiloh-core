@@ -58,3 +58,12 @@ it('retains compatibility routes for secondary pages and all standalone features
     expect(record?.redirect, path).toBeUndefined()
   }
 })
+
+it.each(['/simulation', '/life', '/person-profiles', '/trusteeship', '/style', '/semantic'])(
+  'routes retired URL %s through the standard fallback',
+  async (path) => {
+    expect(router.getRoutes().some((route) => route.path === path)).toBe(false)
+    await router.push(path)
+    expect(router.currentRoute.value.path).toBe('/')
+  }
+)

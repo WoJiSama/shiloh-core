@@ -1,10 +1,10 @@
-// 承诺账本纯函数测试:时间归一/顺延/上限/卡片。全部走显式 now,不碰环境。
+// 承诺账本纯函数测试:时间归一/顺延/上限/提醒文案。全部走显式 now,不碰环境。
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
   advanceCommitmentAfterRun, buildMissAdmissionText, buildRenewalAskText, checkCommitmentCaps, computeNextDailyRun, daysUntilExpiry, formatCommitmentLine, formatScheduleText,
-  isCommitmentExpired, normalizeSchedule, parseOnceTime, renderCommitmentCard, renderRenewalCard, resolvedCommitmentConfig, shouldAskRenewal,
+  isCommitmentExpired, normalizeSchedule, parseOnceTime, resolvedCommitmentConfig, shouldAskRenewal,
 } from '../../src/modules/commitments/domain/commitments.js'
 import type { CommitmentData } from '../../src/contracts/commitments.js'
 
@@ -65,21 +65,15 @@ test('checkCommitmentCaps:群上限与个人上限', () => {
   const mk = (creator: string): CommitmentData => ({ id: `cmt_${creator}`, group_id: '1', creator_id: creator, creator_name: creator, intent: 'x', schedule: { kind: 'daily', time: '12:00' }, deliver: 'static', static_message: 'x', expiry_at: 0, next_run_at: 1, status: 'active', last_run_at: 0, last_result: '', retry_count: 0, created_at: 0, bot_id: '' })
   const mine = Array.from({ length: 5 }, () => mk('2'))
   assert.match(checkCommitmentCaps(mine, '1', '2', cfg)!, /每人上限 5/, '5 条自己的即触个人上限')
+  assert.equal(checkCommitmentCaps(mine.map(c => ({ ...c, deliver: 'agent' })), '1', '2', cfg), null)
   assert.equal(checkCommitmentCaps(mine.slice(0, 4), '1', '2', cfg), null, '4 条还能加')
   assert.equal(checkCommitmentCaps(mine, '1', '3', cfg), null, '别人不受影响')
   const crowd = Array.from({ length: 10 }, (_, i) => mk(String(i)))
   assert.match(checkCommitmentCaps(crowd, '1', '99', cfg)!, /上限 10 个/)
 })
 
-test('renderCommitmentCard 与 formatScheduleText', () => {
-  const card = renderCommitmentCard({
-    id: 'cmt_1', group_id: '1', creator_id: '2', creator_name: '星野', intent: '每天中午12点在群里发三角洲今日密码',
-    schedule: { kind: 'daily', time: '12:00' }, deliver: 'agent', static_message: null,
-    expiry_at: 0, next_run_at: NOON, status: 'active', last_run_at: 0, last_result: '', retry_count: 0, created_at: 0, bot_id: '',
-  })
-  assert.match(card, /星野 托付的事/)
-  assert.match(card, /每天 12:00/)
-  assert.match(card, /自己动手完成/)
+test('formatScheduleText formats fixed reminders in Beijing time', () => {
+  assert.equal(formatScheduleText({ kind: 'daily', time: '12:00' }), '每天 12:00')
   assert.equal(formatScheduleText({ kind: 'once', time: NOON }), '11-09 12:00')
 })
 
@@ -103,16 +97,13 @@ test('shouldAskRenewal:到期前 3 天进问询窗,只问一次', () => {
   assert.equal(daysUntilExpiry(base, expiry - 86400_000), 1)
 })
 
-test('renderRenewalCard/buildRenewalAskText/buildMissAdmissionText:措辞锚定', () => {
+test('buildRenewalAskText/buildMissAdmissionText:措辞锚定', () => {
   const c = {
     id: 'cmt_1', group_id: '1', creator_id: '2', creator_name: '星野', intent: '每天中午12点发三角洲今日密码',
-    schedule: { kind: 'daily', time: '12:00' }, deliver: 'agent', static_message: null,
+    schedule: { kind: 'daily', time: '12:00' }, deliver: 'static', static_message: '准备签到',
     expiry_at: NOON + 2 * 86400_000, renewal_asked_at: 0, next_run_at: NOON, status: 'active',
     last_run_at: 0, last_result: '', retry_count: 0, created_at: 0, bot_id: '',
   } as CommitmentData
-  assert.match(renderRenewalCard(c, NOON), /星野 托付的.+还有 2 天到期/, '卡片点名创建人与剩余天数')
-  assert.match(renderRenewalCard(c, NOON), /action=renew/, '卡片指引 renew 动作')
-  assert.match(renderRenewalCard(c, NOON), /不再追问/)
   assert.match(buildRenewalAskText(c, NOON), /还有 2 天到期.+跟我说一声/)
   const admit = buildMissAdmissionText(c, '上游搜索接口 503')
   assert.match(admit, /没办成.+503/, '明说包含真实原因')
@@ -122,10 +113,11 @@ test('renderRenewalCard/buildRenewalAskText/buildMissAdmissionText:措辞锚定'
 test('formatCommitmentLine:临近到期标注天数', () => {
   const base = {
     id: 'cmt_1770000000000_2_abc123', group_id: '1', creator_id: '2', creator_name: '星野', intent: '每天发密码',
-    schedule: { kind: 'daily', time: '12:00' }, deliver: 'agent', static_message: null,
+    schedule: { kind: 'daily', time: '12:00' }, deliver: 'static', static_message: '准备签到',
     renewal_asked_at: 0, next_run_at: NOON + 3600_000, status: 'active',
     last_run_at: 0, last_result: '', retry_count: 0, created_at: 0, bot_id: '',
   } as CommitmentData
+  assert.match(formatCommitmentLine({ ...base, deliver: 'agent', static_message: null } as CommitmentData, NOON), /旧主动任务已停用/)
   assert.doesNotMatch(formatCommitmentLine({ ...base, expiry_at: NOON + 20 * 86400_000 } as CommitmentData, NOON), /天后到期/, '远期不标')
   assert.match(formatCommitmentLine({ ...base, expiry_at: NOON + 5 * 86400_000 } as CommitmentData, NOON), /5 天后到期/, '7 天内标注')
   assert.match(formatCommitmentLine({ ...base, status: 'failed', expiry_at: NOON + 5 * 86400_000 } as CommitmentData, NOON), /【failed/, '非活跃仍显示状态')

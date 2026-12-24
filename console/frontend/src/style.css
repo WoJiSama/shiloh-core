@@ -1164,32 +1164,6 @@ a.workspace-list-row:hover strong {
 .technical-details dd {
   margin: 0;
 }
-.legacy-modules {
-  padding-block: var(--sp-3);
-}
-.legacy-modules > summary {
-  display: flex;
-  gap: var(--sp-2);
-  align-items: center;
-  min-height: var(--sp-8);
-  cursor: pointer;
-  color: var(--c-text);
-  font-weight: 550;
-  list-style: none;
-}
-.legacy-modules > summary::-webkit-details-marker {
-  display: none;
-}
-.legacy-modules > summary > svg {
-  color: var(--c-muted);
-}
-.legacy-modules[open] > summary > svg {
-  transform: rotate(90deg);
-}
-.legacy-module-list {
-  margin-top: var(--sp-2);
-  border-top: 1px solid var(--c-border);
-}
 .feature-breadcrumb {
   margin-bottom: var(--sp-5);
   font-size: 12px;
@@ -1209,48 +1183,6 @@ a.workspace-list-row:hover strong {
 .robot-tabs > a.active {
   color: var(--c-accent);
   border-color: var(--c-accent);
-}
-.scene-selector {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--sp-3);
-}
-.scene-selector > button {
-  color: var(--c-text);
-  text-align: left;
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-md);
-  padding: var(--sp-3);
-  background: var(--c-panel);
-  overflow-wrap: anywhere;
-}
-.scene-selector > button > small {
-  display: block;
-  margin-top: var(--sp-1);
-  color: var(--c-muted);
-}
-.scene-content {
-  margin-top: var(--sp-5);
-}
-.scene-facts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-3) var(--sp-6);
-  font-size: 12px;
-  color: var(--c-muted);
-}
-.scene-facts strong {
-  color: var(--c-text);
-  margin-left: var(--sp-2);
-}
-.scene-record {
-  padding: var(--sp-3) 0;
-  border-bottom: 1px solid var(--c-border);
-  overflow-wrap: anywhere;
-}
-.scene-record > p {
-  margin: var(--sp-2) 0;
-  white-space: pre-wrap;
 }
 .template-impact {
   margin: var(--sp-4) 0;
@@ -1357,7 +1289,6 @@ a.workspace-list-row:hover strong {
   .workspace-columns,
   .robot-card-grid,
   .resource-grid,
-  .scene-selector,
   .candidate-diff {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1407,9 +1338,6 @@ a.workspace-list-row:hover strong {
   }
   .workspace-list-row {
     flex-wrap: wrap;
-  }
-  .robot-scene {
-    padding: var(--sp-4);
   }
   .configuration-drawer-body {
     padding: var(--sp-4);

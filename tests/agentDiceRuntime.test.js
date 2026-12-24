@@ -7,14 +7,11 @@ import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js
 import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 
 const { createAgentRuntime } = await load('core/agentRuntime.js')
-const { createAgentBindingDirectory, agentBindingToken, agentPersonaScopeId, conversationAddressKey, platformAccountKey } = await load('modules/runtime/domain/agentBindings.js')
+const { createAgentBindingDirectory, agentBindingToken, conversationAddressKey, platformAccountKey } = await load('modules/runtime/domain/agentBindings.js')
 const { createAgentGroupLogStore } = await load('modules/dice/infrastructure/agentGroupLogStore.js')
 const { createAgentDiceLedger } = await load('modules/dice/infrastructure/agentDiceLedger.js')
 const { createAgentDiceWorkflow } = await load('modules/dice/infrastructure/agentDiceWorkflow.js')
 const { resolveAgentDiceConfig } = await load('modules/dice/domain/agentDiceCommand.js')
-const { createDefaultSimSession } = await load('modules/simulation/domain/simConfig.js')
-const { simulationAddressKey } = await load('modules/simulation/infrastructure/simulationAddress.js')
-const { simulationSessionKey, simulationBusyKey } = await load('modules/simulation/infrastructure/simSessionStore.js')
 const { personMemoryCommandText: privacy } = await load('modules/memory/domain/personMemoryCommands.js')
 const { connectAgentRedis } = await load('modules/runtime/infrastructure/agentRedis.js')
 const { agentInboxQueueKey, createAgentInbox } = await load('modules/runtime/infrastructure/agentInbox.js')
@@ -55,13 +52,6 @@ async function fixture(t, settings = {}) {
   // Private turns wait in one queue per conversation; the legacy account-wide private queue is never written and cannot witness a pending friend turn.
   const queueKeys = [...accounts.flatMap(account => ['group-log', 'group-text', 'simulation', 'privacy'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)),
     redis.prefix + agentInboxQueueKey({ account: privateTarget.account, kind: 'private', conversationId: privateTarget.id })]
-  if (settings.simulation) {
-    const initial = createDefaultSimSession(clock), binding = directory.resolve(group)
-    initial.bootstrapSent = true; initial.botId = group.account.id; initial.bindingToken = agentBindingToken(binding); initial.personaId = agentPersonaScopeId(binding.agentId)
-    initial.nextProactiveCheckAt = clock + 86_400_000
-    initial.wakeConfig.triggers = { ...initial.wakeConfig.triggers, probability: 0, question: false, nameMention: false, anyMessage: false }
-    await redis.storage.set(simulationSessionKey(simulationAddressKey(group)), JSON.stringify(initial))
-  }
   function makeHost() {
     const adapters = accounts.map((account, index) => ({ id: `connection-${index}`, account, botUserId: account.id, botName: '公开掷骰验证',
       isReady: () => ready.get(platformAccountKey(account)) === true,
@@ -90,7 +80,7 @@ async function fixture(t, settings = {}) {
     return createAgentRuntime({ storage: redis.storage, adapters, isExecutionCurrent: redis.isCurrent, now: () => clock,
       ...(settings.omitDice ? {} : { dice: { enabled: settings.enabled !== false, ...settings.dice } }), isDiceCurrent: () => current,
       groupLog: { enabled: settings.groupLog === true }, privateChatEnabled: true,
-      useTextGroup: target => target.kind === 'group' && !settings.simulation, textGroupRevision: 'dice-text-fixture',
+      useTextGroup: target => target.kind === 'group', textGroupRevision: 'dice-text-fixture',
       resolvePersona(target) { const binding = directory.resolve(target); return binding && { binding, persona: { name: '公开掷骰角色' }, systemContent: '隔离的公开掷骰运行测试' } },
       getSection: () => ({ enabled: true, allGroups: true, reflection: { enabled: false }, consistency: { enabled: false }, wakeGate: { enabled: false },
         rhythm: { enabled: false }, mood: { enabled: false }, personProfile: { enabled: false }, meme: { enabled: false }, userStyle: { enabled: false }, lifeThreads: { enabled: false },
@@ -122,8 +112,7 @@ async function fixture(t, settings = {}) {
     async drained() {
       await waitFor(async () => Number(await redis.reader.eval("local total = 0; for _, key in ipairs(KEYS) do total = total + redis.call('LLEN', key) end; return total",
         { keys: queueKeys, arguments: [] })) === 0, 'dice inboxes did not drain', () => logs.slice(-5).join('\n'))
-      await host.runtime.drain()
-      if (settings.simulation) await waitFor(async () => !await redis.reader.exists(redis.prefix + simulationBusyKey(simulationAddressKey(group))), 'simulation dice turn did not settle')
+
     },
     async send(text, extra) { const message = f.message(text, extra); await f.emit(message); await f.drained(); return message },
     async startLog(target = group) { await f.send('.log on 公开骰子', { conversation: target }); assert.equal((await store.read(f.owner(target))).active, true) },
@@ -208,8 +197,8 @@ if (process.env.BL_DICE_CRASH_CHILD === '1') {
   await new Promise(() => {})
 }
 
-for (const simulation of [false, true]) test(`${simulation ? 'simulation' : 'text'} Core executes public dice before model routing without a group-log dependency`, redisTest, async t => {
-  const f = await fixture(t, { simulation }), original = await f.send('。 roll 2#1d2')
+test('text Core executes public dice before model routing without a group-log dependency', redisTest, async t => {
+  const f = await fixture(t), original = await f.send('。 roll 2#1d2')
   assert.equal(f.requests.length, 0); assert.equal(f.sendsFor(original).length, 1)
   const action = f.sendsFor(original)[0]
   assert.deepEqual(action.target, f.group); assert.deepEqual(action.binding, f.binding())

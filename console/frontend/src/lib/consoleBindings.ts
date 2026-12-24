@@ -1,8 +1,3 @@
-export interface ConsoleConversationSelector {
-  scopeKey?: string
-  bindingToken?: string
-}
-
 interface ConsoleBinding {
   scopeKey: string
   bindingToken: string
@@ -33,21 +28,6 @@ export class ConsoleBindingError extends Error {
 const conflict = () => new ConsoleBindingError(409)
 const unavailable = () => new ConsoleBindingError(503)
 const base = 'http://console.invalid'
-const overviewPaths = new Set([
-  '/api/simulation/overview',
-  '/api/trusteeship/overview',
-  '/api/person-profiles',
-  '/api/groups',
-  '/api/style/overview'
-])
-const writePaths = new Set([
-  '/api/simulation/group',
-  '/api/style/block-word',
-  '/api/trusteeship/commitment-cancel',
-  '/api/trusteeship/delegated-delete',
-  '/api/person-profiles/delete',
-  '/api/person-profiles/delete-field'
-])
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value)
 function token(value: unknown, max = 4096): value is string {
@@ -68,12 +48,8 @@ function classify(path: string, options: RequestInit) {
   return {
     url,
     method,
-    scoped:
-      ((method === 'GET' || method === 'PUT') && !!admin) ||
-      (method === 'GET' && url.pathname === '/api/simulation/group') ||
-      (method === 'GET' && /^\/api\/forgetting\/[^/]+$/u.test(url.pathname)) ||
-      (method === 'POST' && writePaths.has(url.pathname)),
-    overview: method === 'GET' && overviewPaths.has(url.pathname),
+    scoped: !!admin && (method === 'GET' || method === 'PUT'),
+    overview: method === 'GET' && url.pathname === '/api/groups',
     routeGroup: admin ? decodeURIComponent(admin[1]) : undefined
   }
 }
@@ -256,16 +232,7 @@ export function createConsoleBindings(
           version = route.url.searchParams.get('bindingToken')
         if (token(key) && entries.has(key) && token(version, 8192)) pin.set(key, version)
       }
-      const rows = route.scoped
-        ? [payload]
-        : route.url.pathname === '/api/trusteeship/overview'
-          ? [
-              ...(Array.isArray(payload.commitments) ? payload.commitments : []),
-              ...(Array.isArray(payload.delegated) ? payload.delegated : [])
-            ]
-          : route.url.pathname === '/api/person-profiles'
-            ? payload.profiles
-            : payload.groups
+      const rows = route.scoped ? [payload] : payload.groups
       if (!Array.isArray(rows)) return
       for (const row of rows) {
         if (!record(row)) continue

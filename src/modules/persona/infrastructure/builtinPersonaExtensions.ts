@@ -1,9 +1,9 @@
 import type { GenericLifeInterest, PersonaExtension, PersonaExtensionContext } from '../../../contracts/personaExtension.js'
+import type { ShilohInnerState } from '../../../contracts/livingMemory.js'
 import type { SimMoodState } from '../../../contracts/simulation.js'
-import { isNeutralMood, MOOD_AXES, MOOD_DECAY_NOTE_AFTER_MS, MOOD_RESTING, projectMood } from '../../simulation/domain/mood.js'
-import type { RhythmWindow } from '../../simulation/domain/rhythm.js'
-import { isSleeping, isValidRhythmWindow, staleMessageNote } from '../../simulation/domain/rhythm.js'
-import { defaultSimRuntimeConfig } from '../../simulation/domain/simConfig.js'
+import { isNeutralMood, MOOD_AXES, MOOD_DECAY_NOTE_AFTER_MS, MOOD_HALF_LIFE_MS, MOOD_RESTING, projectMood } from '../domain/mood.js'
+import type { RhythmWindow } from '../domain/rhythm.js'
+import { isSleeping, isValidRhythmWindow, staleMessageNote } from '../domain/rhythm.js'
 import { formatGenericLifeInterestsPrompt } from '../domain/genericLifeInterests.js'
 
 function createBuiltinExtension(
@@ -44,7 +44,7 @@ export function createMoodPersonaExtension(options: {
   getMood: (ctx: PersonaExtensionContext) => Promise<SimMoodState | null> | SimMoodState | null
   halfLifeMs?: number
 }): PersonaExtension {
-  const halfLifeMs = options.halfLifeMs ?? defaultSimRuntimeConfig().mood.halfLifeMs
+  const halfLifeMs = options.halfLifeMs ?? MOOD_HALF_LIFE_MS
   return createBuiltinExtension({ id: 'mood', kind: 'mood', priority: 10, description: 'Decaying emotional undertone' }, async context => {
     const mood = await options.getMood(context)
     if (!mood) return null
@@ -100,6 +100,27 @@ export function createRhythmPersonaExtension(options: {
       if (note) lines.push(note)
     }
     return lines.length ? lines.join('\n') : null
+  })
+}
+
+export function createLivingStatePersonaExtension(options: {
+  getState: (ctx: PersonaExtensionContext) => Promise<ShilohInnerState | null>
+  timezoneOffsetHours: () => number
+  allowsText: (text: string) => boolean
+}): PersonaExtension {
+  return createBuiltinExtension({ id: 'livingState', kind: 'rhythm', priority: 15, description: 'Current activity and energy' }, async ctx => {
+    if (ctx.taskFirst) return null
+    const hour = new Date(ctx.now + options.timezoneOffsetHours() * 3_600_000).getUTCHours()
+    const phase = hour < 6 ? '夜深了' : hour < 10 ? '清晨慢慢醒来' : hour < 12 ? '上午' :
+      hour < 14 ? '午间小歇' : hour < 18 ? '下午' : hour < 21 ? '傍晚放松下来' : '夜里渐渐安静'
+    const state = await options.getState(ctx)
+    const details = [phase, state ? '精力 ' + state.energy + '/100' : '']
+    if (state && ctx.trustDomain === 'owner' && ctx.scope.trustDomain === 'owner' && state.agentId === ctx.scope.agentId) {
+      const recent = [state.currentActivity, ...state.recentSlices.slice(-2).map(slice => slice.text)]
+      details.push(...new Set(recent.filter(text => text && options.allowsText(text)).map(text => text.slice(0, 100))))
+    }
+    const content = '【此刻状态】' + details.filter(Boolean).join('，') + '。自然融入，不必每句报备。'
+    return options.allowsText(content) ? content : null
   })
 }
 

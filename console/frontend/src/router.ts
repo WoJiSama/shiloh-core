@@ -85,34 +85,9 @@ export const router = createRouter({
       props: { feature: 'invocations' }
     },
     {
-      path: '/simulation',
-      component: () => import('./pages/ConsoleFeaturePage.vue'),
-      props: { feature: 'simulation' }
-    },
-    {
-      path: '/person-profiles',
-      component: () => import('./pages/ConsoleFeaturePage.vue'),
-      props: { feature: 'person-profiles' }
-    },
-    {
-      path: '/trusteeship',
-      component: () => import('./pages/ConsoleFeaturePage.vue'),
-      props: { feature: 'trusteeship' }
-    },
-    {
-      path: '/life',
-      component: () => import('./pages/ConsoleFeaturePage.vue'),
-      props: { feature: 'life' }
-    },
-    {
       path: '/tokens',
       component: () => import('./pages/ConsoleFeaturePage.vue'),
       props: { feature: 'tokens' }
-    },
-    {
-      path: '/style',
-      component: () => import('./pages/ConsoleFeaturePage.vue'),
-      props: { feature: 'style' }
     },
     {
       path: '/observe/details',
@@ -128,11 +103,6 @@ export const router = createRouter({
       path: '/feature-switches',
       component: () => import('./pages/ConsoleFeaturePage.vue'),
       props: { feature: 'feature-switches' }
-    },
-    {
-      path: '/semantic',
-      component: () => import('./pages/ConsoleFeaturePage.vue'),
-      props: { feature: 'semantic' }
     },
     { path: '/qzone', redirect: '/' },
     { path: '/:pathMatch(.*)*', redirect: '/' }

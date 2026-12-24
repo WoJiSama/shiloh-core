@@ -1,5 +1,4 @@
-import type { CharacterFeedItem } from '../../../contracts/characterActivities.js'
-import { fetchPublicFeed, normalizePublicFeedUrl, type PublicFeedDependencies } from './characterSubscriptions.js'
+import { fetchPublicFeed, normalizePublicFeedUrl, type PublicFeedDependencies, type PublicFeedItem } from '../../living/infrastructure/publicFeed.js'
 
 export function personalFollowSource(input: unknown) {
   if (typeof input !== 'string' || input.length > 256) throw new Error('兴趣跟进需要公开项目地址')
@@ -27,7 +26,7 @@ export function personalFollowItemUrl(source: ReturnType<typeof personalFollowSo
   return value.startsWith(prefix) && /^\d{1,24}\/?$/u.test(value.slice(prefix.length))
 }
 
-export async function readPersonalFollowFeed(url: string, current: () => boolean, dependencies: PublicFeedDependencies = {}): Promise<CharacterFeedItem[]> {
+export async function readPersonalFollowFeed(url: string, current: () => boolean, dependencies: PublicFeedDependencies = {}): Promise<PublicFeedItem[]> {
   const source = personalFollowSource(url)
   const items = await fetchPublicFeed(source.feed, source.kind, {
     ...dependencies,

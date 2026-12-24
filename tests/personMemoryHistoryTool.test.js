@@ -5,7 +5,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { createChatHistoryTool } from '../dist/backend/modules/qqTools/infrastructure/ChatHistoryTool.js'
 import { createPersonMemoryStore } from '../dist/backend/modules/memory/infrastructure/personMemoryStore.js'
-import { SemanticMemoryStore } from '../dist/backend/modules/memory/infrastructure/SemanticMemoryStore.js'
 
 const identity = { botId: '900', personaId: 'persona' }
 const subjectId = '100'
@@ -123,10 +122,9 @@ test('a group deletion during memory lookup clears generated replies selected ea
 
 test('core deletion and manual RAG forgetting are enforced even with embeddings disabled', async t => {
   const f = fixture(t, { A: [record('forgotten', '人工忘掉的考试'), record('revoked', '撤回的考试'), record('safe', '保留的考试')] })
-  const rag = new SemanticMemoryStore({ baseDir: path.join(f.root, 'semantic_memory'), dimension: 3 })
-  await rag.appendChunks('A', [{ id: 'chunk', group_id: 'A', message_ids: ['forgotten'], text: '人工忘掉的考试', start_ts: at, end_ts: at, vector: new Float32Array([1, 0, 0]) }])
-  assert.equal(await rag.forgetChunk('A', 'chunk'), true)
-  rag.dispose()
+  const tombstones = path.join(f.root, 'semantic_memory', 'redactions')
+  await fs.promises.mkdir(tombstones, { recursive: true })
+  await fs.promises.writeFile(path.join(tombstones, 'A.json'), JSON.stringify({ ids: ['chunk'], messages: ['forgotten'] }))
   await f.store.revokeSource({ identity, scene, messageId: 'revoked' })
   const result = await f.ask({ source: 'archive' })
   assert.deepEqual(result.messages.map(item => item.message_id), ['safe'])

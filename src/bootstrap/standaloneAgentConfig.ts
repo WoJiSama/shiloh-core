@@ -6,14 +6,12 @@ import { neutralAgentPersona, neutralAgentPersonaId } from '../contracts/agentBi
 import type { ExecutionConfig } from '../contracts/modelExecution.js'
 import { decodeModelContextLimits } from '../modules/models/domain/requestContext.js'
 import type { SimulationSection } from '../contracts/simulation.js'
-import { parseCharacterWorkerEndpoint } from '../modules/simulation/infrastructure/characterWorkerGateway.js'
 import type { TextPersonMemoryConfig } from '../contracts/textPersonMemory.js'
 import type { MidtermMemoryConfig, EpisodicMemoryConfig } from '../contracts/conversationMemory.js'
 import type { GroupMemoryConfig } from '../contracts/groupMemory.js'
 import { readAgentGroupPolicy } from '../modules/groupAdmin/domain/agentGroupPolicy.js'
 import type { AgentSemanticMemoryConfig } from '../contracts/semanticMemory.js'
 import type { AgentHistoryConfig } from '../contracts/agentHistory.js'
-import { COGNITION_RETENTION_DAYS, type AgentCognitionConfig } from '../contracts/agentCognition.js'
 import type { AgentDiceConfig } from '../contracts/agentDice.js'
 import type { AgentImageBackend } from '../modules/tools/infrastructure/agentImageTools.js'
 import type { AgentRenderingConfig } from '../modules/tools/infrastructure/agentRenderingTools.js'
@@ -29,7 +27,7 @@ import { decodeHostConfig } from '../modules/host/infrastructure/hostConfig.js'
 import type { ForbiddenConfig } from '../modules/conversation/domain/forbiddenWordGuard.js'
 import { resolveConfiguredAgentPersona } from '../modules/runtime/application/agentPersona.js'
 import { agentConversationKey, conversationAddressKey, createAgentBindingDirectory } from '../modules/runtime/domain/agentBindings.js'
-import { groupTextToolNames, isTextRegistryToolName, type GroupTextToolName } from '../modules/conversation/infrastructure/groupTextTools.js'
+import { groupTextToolNames, isRetiredGroupTextToolName, isTextRegistryToolName, type GroupTextToolName } from '../modules/conversation/infrastructure/groupTextTools.js'
 import { readStandaloneVoiceConfig } from './standaloneVoiceConfig.js'
 import { readStandaloneDeltaForceConfig } from './standaloneDeltaForce.js'
 import { readStandaloneGamesConfig } from './standaloneGamesConfig.js'
@@ -48,7 +46,7 @@ import { readStandaloneMagnetSearchConfig } from './standaloneMagnetSearch.js'
 import { readStandaloneLocalEmojiConfig } from './standaloneLocalEmoji.js'
 import { readStandaloneBilibiliQualityConfig } from './standaloneBilibiliQuality.js'
 import { readStandaloneQqActionsConfig, readStandaloneQqActionsConnection } from './standaloneQqActions.js'
-import type { AgentPersonalSocialGrant } from '../modules/simulation/infrastructure/agentPersonalRuntime.js'
+import type { AgentPersonalSocialGrant } from '../contracts/agentQzone.js'
 import { readStandaloneDeferredActionsConfig } from './standaloneDeferredActions.js'
 import { resolveAgentTextTriggerConfig } from '../modules/conversation/infrastructure/agentTextTriggerConfig.js'
 import { readStandaloneAgentConsoleConfig } from './standaloneAgentConsoleConfig.js'
@@ -73,13 +71,13 @@ function envName(value: unknown): string {
   return value
 }
 
-function readModel(value: unknown, section: ConsoleModelSlot | 'characterConsistency' | 'tools.images.generation' |
+function readModel(value: unknown, section: ConsoleModelSlot | 'tools.images.generation' |
   'tools.images.edit' | 'tools.modrinth.translation' | 'tools.rendering.mindMap', env: NodeJS.ProcessEnv, requireCredentials: boolean,
   local?: { directory: string; instance: string }, enabled = true) {
   const model = object(value)
   const slot = isConsoleModelSlot(section) ? describeModelSlot(section) : undefined
   const endpoint = slot?.endpoint, webSearch = slot?.setting?.key === 'webSearch'
-  if ((endpoint || webSearch || slot?.strictFields || section === 'characterConsistency') && Object.keys(model).some(key =>
+  if ((endpoint || webSearch || slot?.strictFields) && Object.keys(model).some(key =>
     !['baseUrl', 'name', 'apiKeyEnv'].includes(key) && !(local && key === 'apiKeySealed') && !(webSearch && key === 'webSearch'))) {
     throw new Error(`${section} ${endpoint || webSearch ? '包含不支持的字段' : '仅支持 baseUrl、name 和 apiKeyEnv'}`)
   }
@@ -621,11 +619,6 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
   })
   const local = { directory: dataDir, instance }
   const semanticMemory = readSemanticMemory(raw.semanticMemory, env, requireCredentials, local)
-  const cognitionSection = raw.cognition === undefined ? undefined
-    : readMemorySection(raw.cognition, 'cognition', ['enabled'], { retentionDays: [COGNITION_RETENTION_DAYS.min, COGNITION_RETENTION_DAYS.max] })
-  if (cognitionSection !== undefined && typeof cognitionSection.enabled !== 'boolean') throw new Error('cognition 仅支持布尔值 enabled')
-  const cognition: AgentCognitionConfig = { enabled: cognitionSection?.enabled === true,
-    ...(typeof cognitionSection?.retentionDays === 'number' ? { retentionDays: cognitionSection.retentionDays } : {}) }
   const personalFollow = raw.personalFollow === undefined ? { enabled: true } : object(raw.personalFollow)
   if (Object.keys(personalFollow).some(key => key !== 'enabled') || typeof personalFollow.enabled !== 'boolean') {
     throw new Error('personalFollow 仅支持布尔值 enabled')
@@ -668,21 +661,6 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
         personaGuard.badPatterns !== undefined && (!Array.isArray(personaGuard.badPatterns) || personaGuard.badPatterns.length > 100 || personaGuard.badPatterns.some(value => typeof value !== 'string' || value.length > 300))) throw new Error('personaGuard 包含不支持的字段或无效的守卫设置')
   }
   const simulation: SimulationSection = hostConfig.simulation ?? {}
-  const worker = simulation.worker === undefined ? {} : object(simulation.worker)
-  if (Object.keys(worker).some(key => !['enabled', 'endpoint', 'tokenEnv'].includes(key)) ||
-      worker.enabled !== undefined && typeof worker.enabled !== 'boolean' ||
-      worker.endpoint !== undefined && typeof worker.endpoint !== 'string') throw new Error('simulation.worker 配置无效')
-  const workerEndpoint = typeof worker.endpoint === 'string' ? parseCharacterWorkerEndpoint(worker.endpoint).href : undefined
-  const workerTokenEnv = worker.tokenEnv === undefined ? undefined : envName(worker.tokenEnv)
-  const workerToken = workerTokenEnv ? env[workerTokenEnv]?.trim() || '' : ''
-  if (worker.enabled === true && (!workerEndpoint || requireCredentials && workerTokenEnv && !workerToken) ||
-      workerToken.length > 4096 || /[^\x21-\x7e]/u.test(workerToken)) throw new Error('工作器需要有效的网关和已声明的环境凭据')
-  const characterWorker = worker.enabled === true && workerEndpoint ? { endpoint: workerEndpoint, token: workerToken } : undefined
-  const reviewEnabled = simulation.consistency?.enabled === true
-  if (reviewEnabled && raw.characterConsistency === undefined) throw new Error('启用 simulation.consistency.enabled 需要配置 characterConsistency')
-  const reviewModel = raw.characterConsistency === undefined ? undefined
-    : readModel(raw.characterConsistency, 'characterConsistency', env, reviewEnabled && requireCredentials)
-  if (reviewModel && modelPools.model.entries.some(({ backend }) => reviewModel.apiKeyEnv === backend.apiKeyEnv)) throw new Error('characterConsistency.apiKeyEnv 必须与 model.apiKeyEnv 分开声明')
   const privateChat = raw.privateChat === undefined ? {} : object(raw.privateChat)
   if (Object.keys(privateChat).some(key => !['enabled', 'allowTools'].includes(key)) || (privateChat.enabled !== undefined && typeof privateChat.enabled !== 'boolean')) {
     throw new Error('独立宿主的 privateChat 仅支持 enabled 和 allowTools，允许的好友由会话绑定声明')
@@ -715,10 +693,6 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
     hostIds.add(connection.id)
     return { item, connection }
   })
-  const styleAccounts = chatCommands.styleAccounts
-  if (styleAccounts !== undefined && (!Array.isArray(styleAccounts) || new Set(styleAccounts).size !== styleAccounts.length ||
-      styleAccounts.some(id => !hostConnections.some(({ connection }) => connection.account.platform === 'qq' &&
-        connection.account.namespace === 'global' && connection.account.id === id)))) throw new Error('表达学习范围需对应已配置的 QQ 账号')
   const configuredDiceScenes = new Map<string, { dice?: boolean; diceReplies?: boolean; logAi?: boolean; defaultDiceSides?: number; rule?: string; system?: string }>()
   const diceScenes = chatCommands.diceScenes ?? []
   if (!Array.isArray(diceScenes) || diceScenes.length > 256) throw new Error('骰娘旧群设置数量无效')
@@ -746,17 +720,6 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
         value.some(user => typeof user !== 'string' || !/^[1-9]\d{4,11}$/u.test(user))) throw new Error('账号级黑名单需对应已配置的 QQ 账号')
     accountBlacklist.set(id, Object.freeze([...new Set<string>(value)]))
   }
-  const report = raw.healthReport === undefined ? {} : object(raw.healthReport)
-  if (Object.keys(report).some(key => !['enabled', 'connectionId', 'groupId', 'intervalHours'].includes(key)) ||
-      report.enabled !== undefined && typeof report.enabled !== 'boolean' ||
-      ['connectionId', 'groupId'].some(key => report[key] !== undefined && typeof report[key] !== 'string') ||
-      report.intervalHours !== undefined && (!Number.isSafeInteger(report.intervalHours) || Number(report.intervalHours) < 1 || Number(report.intervalHours) > 168)) {
-    throw new Error('定期健康报告的目标或周期格式无效')
-  }
-  const reportBinding = report.enabled === true ? bindings.listBindings().find(row => row.connectionId === report.connectionId &&
-    row.target.account.platform === 'qq' && row.target.account.namespace === 'global' && row.target.kind === 'group' && row.target.id === report.groupId) : undefined
-  if (report.enabled === true && (!reportBinding || !hostIds.has(reportBinding.connectionId))) throw new Error('定期健康报告需指定已绑定的管理群和接收账号')
-  const healthReport = reportBinding ? { binding: reportBinding, intervalHours: Number(report.intervalHours ?? 24) } : undefined
   const configuredKnowledge = new Map<string, { entries: readonly string[]; dialogue: boolean }>()
   const knowledgeRows = chatCommands.knowledge ?? []
   if (!Array.isArray(knowledgeRows) || knowledgeRows.length > 256) throw new Error('静态知识接续项数量无效')
@@ -879,10 +842,11 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
       const key = conversationAddressKey(target)
       if (textGroups.has(key) || !bindings.resolve(target)) throw new Error('textGroups 的会话必须已声明角色绑定且不能重复')
       const tools = item.tools === undefined ? [] : item.tools
-      if (!Array.isArray(tools) || tools.some(tool => !groupTextToolNames.some(name => name === tool) && !isTextRegistryToolName(tool)) || new Set(tools).size !== tools.length) {
+      if (!Array.isArray(tools) || tools.some(tool => !groupTextToolNames.some(name => name === tool) && !isTextRegistryToolName(tool) &&
+          !isRetiredGroupTextToolName(tool)) || new Set(tools).size !== tools.length) {
         throw new Error(`textGroups.tools 只接受 ${groupTextToolNames.join('、')}，工具名不能重复`)
       }
-      textGroups.set(key, Object.freeze([...tools]) as readonly GroupTextToolName[])
+      textGroups.set(key, Object.freeze(tools.filter(tool => !isRetiredGroupTextToolName(tool))) as readonly GroupTextToolName[])
     }
   }
   const textGroupRevision = textGroups.size ? createHash('sha256')
@@ -945,19 +909,11 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
     const personaName = typeof selected.persona.name === 'string' && selected.persona.name.trim() ? selected.persona.name.trim() : personaId
     return Object.freeze({ id, name: personaName, personaId, personaName })
   }))
-  const personalSeeds = workspaceAgents.map(({ id, name, personaId }) => ({
-    id, name: name.replace(/\s+/gu, ' ').slice(0, 64),
-    identity: String(library.detailById(personaId)!.persona.identity ?? '').replace(/\s+/gu, ' ').trim().slice(0, 1000),
-  }))
   return { candidate, config: {
     instance, dataDir, modelPools, games, groupPolicy, blockedQqUsers, operationLogging, simulation, memorySystem, midtermMemory, episodicMemory, groupMemory, semanticMemory,
     chatCommandOperators: Object.freeze([...new Set<string>(chatCommandOperators)]), listPersonas: library.list, resolvePersonaById: library.detailById,
-    configuredKnowledge, configuredDiceScenes, commandMarkdown, styleLearning: chatCommands.styleLearning === true,
-    styleAccounts: typeof styleAccounts === 'undefined' ? undefined : new Set<string>(styleAccounts),
-    styleRoleSummary: chatCommands.styleRoleSummary === true, qqOutbound, accountBlacklist, characterWorker, healthReport,
-    cognition: { enabled: cognition.enabled, ...(cognition.retentionDays === undefined ? {} : { retentionDays: cognition.retentionDays }) }, history, dice, diceEngineConfig, textTrigger, textTriggerModel, console: consoleConfig, musicExtraction, mediaRelay, bilibiliQuality, torrentDownload, groupLog, privateChatEnabled: privateChat.enabled === true, privateTextTools, execution, vision, tools, connections, dingtalkConnections, dingtalkMcp, memorySpaces, projectKnowledge, resolvePersona, checkBindings, forbiddenWords, featureSwitches,
+    configuredKnowledge, configuredDiceScenes, commandMarkdown, qqOutbound, accountBlacklist, history, dice, diceEngineConfig, textTrigger, textTriggerModel, console: consoleConfig, musicExtraction, mediaRelay, bilibiliQuality, torrentDownload, groupLog, privateChatEnabled: privateChat.enabled === true, privateTextTools, execution, vision, tools, connections, dingtalkConnections, dingtalkMcp, memorySpaces, projectKnowledge, resolvePersona, checkBindings, forbiddenWords, featureSwitches,
     workspaceAgents,
-    personalSeeds,
     personalSocial,
     personalFollow: { enabled: personalFollow.enabled },
     loadedBindings: Object.freeze([...bindings.listBindings()]),
@@ -972,7 +928,6 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
     ...(personMemoryExtraction ? { personMemoryExtraction } : {}),
     ...(midtermSummary ? { midtermSummary } : {}),
     ...(groupMemoryExtraction ? { groupMemoryExtraction } : {}),
-    ...(reviewEnabled && reviewModel ? { characterConsistency: { apiUrl: reviewModel.apiUrl, model: reviewModel.model, apiKey: reviewModel.apiKey } } : {}),
     isConfigCurrent: input.isConfigCurrent ?? (() => true),
     ...(textGroupRevision ? {
       migratedGroupToolNames: (target: ConversationAddress) => textGroups.get(conversationAddressKey(target)),

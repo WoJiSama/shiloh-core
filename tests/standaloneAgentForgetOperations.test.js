@@ -4,14 +4,13 @@ import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 const { createForgetOperationStore } = await load('modules/runtime/infrastructure/forgetOperationStore.js')
 const { agentConversationKey } = await load('modules/runtime/domain/agentBindings.js')
 const { createStandaloneAgentForgetOperations } = await load('bootstrap/standaloneAgentForgetOperations.js')
-const { createCharacterWorkspace } = await load('modules/simulation/infrastructure/characterWorkspace.js')
 
 const binding = {
   source: 'configured', id: 'scope', revision: 'r1', agentId: 'agent', personaId: 'persona', connectionId: 'qq-main',
   target: { kind: 'group', id: '10001', account: { platform: 'qq', namespace: 'global', id: 'robot' } },
 }
 function fixture(options = {}, activeBinding = binding) {
-  const receipts = new Map(), calls = { profile: 0, character: 0 }, values = new Map()
+  const receipts = new Map(), calls = { profile: 0 }, values = new Map()
   const store = createForgetOperationStore({ redis: {
     async get(key) { return values.get(key) ?? null },
     async eval(script, { keys, arguments: args }) {
@@ -30,15 +29,11 @@ function fixture(options = {}, activeBinding = binding) {
     async remove() { calls.profile++; deleted = true; return true },
     async removeField() { calls.profile++; deleted = true; return { userId: 'u1', entries: [] } },
   }
-  const characters = {
-    async describeGroup() { return { character: { memories: deleted ? [] : [{ id: 'memory-1' }], goals: [] }, activities: { works: [], shared: [], sharedPending: [] } } },
-    async controlCharacter() { calls.character++; deleted = true; return '角色状态已更新' },
-  }
   const auth = { async authorize() { return 'allowed' } }
   const context = { principal: { id: 'admin', username: 'admin', via: 'session' }, binding: activeBinding, signal: new AbortController().signal,
     isCurrent: () => true, ensureCurrent() {}, }
-  const ops = createStandaloneAgentForgetOperations({ store, bindings: { resolve: () => activeBinding }, auth, profiles, characters, ...options })
-  return { ops, context, receipts, calls, store, values, profiles, characters, auth, get deleted() { return deleted } }
+  const ops = createStandaloneAgentForgetOperations({ store, bindings: { resolve: () => activeBinding }, auth, profiles, ...options })
+  return { ops, context, receipts, calls, store, values, profiles, auth, get deleted() { return deleted } }
 }
 
 test('profile forget returns a durable safe receipt and request retry is idempotent', async () => {
@@ -77,7 +72,7 @@ test('one failed owner does not block the other owners and same request resumes 
   assert.ok(first.impacts.some(row => row.id === 'semantic-memory-sources' && row.state === 'completed'))
   assert.ok(first.impacts.some(row => row.id === 'conversation-memory-records' && row.state === 'completed'))
   const restarted = createStandaloneAgentForgetOperations({ store: f.store, bindings: { resolve: () => binding },
-    auth: f.auth, profiles: f.profiles, characters: f.characters, ...cleanup })
+    auth: f.auth, profiles: f.profiles, ...cleanup })
   const result = await restarted.profile({ userId: 'u1', requestId: 'resume-owners' }, f.context)
   assert.equal(result.operationId, first.operationId); assert.equal(result.createdAt, fixedTime)
   assert.equal(result.phase, 'completed'); assert.equal(result.cleanup, 'unsupported')
@@ -188,7 +183,7 @@ test('field deletion excludes new group/source owners and missing original owner
   const f = fixture({ localEmojiCleanup: { async purgeSubject() { throw Error('temporarily unavailable') } } })
   const first = await f.ops.profile({ userId: 'u1', requestId: 'original-owner-absent' }, f.context)
   const restarted = createStandaloneAgentForgetOperations({ store: f.store, bindings: { resolve: () => binding },
-    auth: f.auth, profiles: f.profiles, characters: f.characters,
+    auth: f.auth, profiles: f.profiles,
     semanticMemoryCleanup: { async purgeSubject() { throw Error('new owner must not be added to the old plan') } } })
   const again = await restarted.profile({ userId: 'u1', requestId: 'original-owner-absent' }, f.context)
   assert.equal(again.phase, 'unknown'); assert.equal(again.operationId, first.operationId)
@@ -533,75 +528,6 @@ test('conversation cleanup retains the full exact account and conversation scope
   assert.equal(partitions.size, variants.length)
 })
 
-test('character memory forget reports source and derived partitions without storing content', async () => {
-  const f = fixture(), result = await f.ops.character({ scopeKey: agentConversationKey(binding), memoryId: 'memory-1', requestId: 'request-2' }, f.context)
-  assert.equal(result.phase, 'completed')
-  assert.ok(result.impacts.some(row => row.kind === 'character-memory' && row.id === 'memory-1'))
-  assert.ok(result.impacts.some(row => row.kind === 'partition'))
-  assert.equal(JSON.stringify(result).includes('secret body'), false)
-  assert.equal(f.calls.character, 1)
-})
-
-test('character forget reports a retained work whose dependent version was actually pruned', async () => {
-  const f = fixture(), values = new Map(), workspace = createCharacterWorkspace({
-    redis: { get: async key => values.get(key) ?? null, set: async (key, value) => { values.set(key, value); return 'OK' } },
-    scope: { botId: 'robot', personaId: 'agent', groupId: '10001' }, now: () => 1_795_075_800_000,
-  })
-  const first = await workspace.write({ title: 'private work title', kind: 'research', content: 'surviving independent body', evidenceRefs: ['message:1'] })
-  await workspace.write({ id: first.id, expectedRevision: first.revision, title: 'private work title', kind: 'research',
-    content: 'forgotten derived body', evidenceRefs: ['memory:memory-1'] })
-  const unaffected = await workspace.write({ title: 'unaffected title', kind: 'note', content: 'independent body', evidenceRefs: ['message:2'] })
-  const describe = f.characters.describeGroup, control = f.characters.controlCharacter
-  f.characters.describeGroup = async () => ({ ...await describe(), activities: { works: await workspace.list(), shared: [], sharedPending: [] } })
-  f.characters.controlCharacter = async (...args) => {
-    const result = await control(...args)
-    await workspace.pruneEvidence([])
-    return result
-  }
-  const result = await f.ops.character({ scopeKey: agentConversationKey(binding), memoryId: 'memory-1', requestId: 'pruned-version' }, f.context)
-  const retained = await workspace.read(first.id)
-  assert.deepEqual(retained.versions.map(version => version.revision), [1])
-  assert.equal(retained.versions[0].content, 'surviving independent body')
-  assert.equal(retained.revision, 3)
-  await assert.rejects(workspace.read(first.id, 2), /不存在/)
-  assert.deepEqual(await workspace.read(unaffected.id), unaffected)
-  assert.deepEqual(result.impacts.filter(row => row.kind === 'character-work'), [{
-    kind: 'character-work', id: first.id, partition: `character:${agentConversationKey(binding)}`, state: 'completed',
-  }])
-  assert.equal(result.cleanup, 'unsupported')
-  assert.ok(result.impacts.some(row => row.kind === 'partition' && row.state === 'unsupported'))
-  assert.deepEqual((await f.ops.read(result.operationId, f.context)).impacts, result.impacts)
-  const persisted = [...f.values.values()].join('\n')
-  for (const text of ['private work title', 'unaffected title', 'surviving independent body', 'forgotten derived body', 'memory:memory-1'])
-    assert.equal(persisted.includes(text), false)
-})
-
-test('work edits, archival and unrelated pruned versions are not reported as memory cleanup', async () => {
-  const f = fixture(), values = new Map(), workspace = createCharacterWorkspace({
-    redis: { get: async key => values.get(key) ?? null, set: async (key, value) => { values.set(key, value); return 'OK' } },
-    scope: { botId: 'robot', personaId: 'agent', groupId: '10001' }, now: () => 1_795_075_800_000,
-  })
-  const draft = (changes = {}) => ({ title: 'independent work', kind: 'note', content: 'work body', evidenceRefs: ['memory:memory-1'], ...changes })
-  const edited = await workspace.write(draft()), archived = await workspace.write(draft())
-  const unrelated = await workspace.write(draft({ evidenceRefs: ['message:1'] }))
-  await workspace.write(draft({ id: unrelated.id, expectedRevision: unrelated.revision, evidenceRefs: ['memory:other-memory'] }))
-  const describe = f.characters.describeGroup, control = f.characters.controlCharacter
-  f.characters.describeGroup = async () => ({ ...await describe(), activities: { works: await workspace.list(), shared: [], sharedPending: [] } })
-  f.characters.controlCharacter = async (...args) => {
-    const result = await control(...args)
-    await workspace.write(draft({ id: edited.id, expectedRevision: edited.revision, content: 'ordinary edit', evidenceRefs: ['message:2'] }))
-    await workspace.archive(archived.id, true)
-    await workspace.pruneEvidence(['memory:memory-1'])
-    return result
-  }
-  const result = await f.ops.character({ scopeKey: agentConversationKey(binding), memoryId: 'memory-1', requestId: 'unrelated-work-changes' }, f.context)
-  assert.equal((await workspace.read(edited.id)).revision, 2)
-  assert.equal((await workspace.read(archived.id)).status, 'archived')
-  assert.deepEqual((await workspace.read(unrelated.id)).versions.map(version => version.revision), [1])
-  assert.deepEqual(result.impacts.filter(row => row.kind === 'character-work'), [])
-  assert.equal(result.cleanup, 'unsupported')
-})
-
 
 test('one concurrent request ID executes the source mutation once', async () => {
   const f = fixture()
@@ -610,18 +536,10 @@ test('one concurrent request ID executes the source mutation once', async () => 
   assert.equal(f.calls.profile, 1)
 })
 
-test('reusing a request ID for a different subject or kind conflicts', async () => {
+test('reusing a request ID for a different subject conflicts', async () => {
   const f = fixture()
   await f.ops.profile({ userId: 'u1', requestId: 'same' }, f.context)
   await assert.rejects(f.ops.profile({ userId: 'u2', requestId: 'same' }, f.context), error => error.code === 'conflict')
-  await assert.rejects(f.ops.character({ scopeKey: agentConversationKey(binding), memoryId: 'memory-1', requestId: 'same' }, f.context), error => error.code === 'conflict')
-})
-
-test('character receipt does not invent completion for unobservable partitions', async () => {
-  const f = fixture(), result = await f.ops.character({ scopeKey: agentConversationKey(binding), memoryId: 'memory-1', requestId: 'limited-proof' }, f.context)
-  assert.equal(result.usage, 'blocked')
-  assert.equal(result.cleanup, 'unsupported')
-  assert.ok(result.impacts.some(row => row.kind === 'partition' && row.state === 'unsupported'))
 })
 
 test('a request ID cannot change an entry selector after the original completed', async () => {
@@ -647,8 +565,8 @@ test('a receipt read cannot return data after authority disappears during storag
 
 test('source readback must prove deletion before marking usage blocked', async () => {
   const f = fixture()
-  f.characters.controlCharacter = async () => 'source did not change'
-  await assert.rejects(f.ops.character({ scopeKey: agentConversationKey(binding), memoryId: 'memory-1', requestId: 'no-effect' }, f.context), error => error.code === 'unavailable')
+  f.profiles.remove = async () => true
+  await assert.rejects(f.ops.profile({ userId: 'u1', requestId: 'no-effect' }, f.context), { code: 'unavailable' })
   const receipt = await f.store.readByRequestId('no-effect')
   assert.equal(receipt.phase, 'unknown')
   assert.equal(receipt.usage, 'unknown')
@@ -665,18 +583,14 @@ test('an accepted operation without an active owner becomes unknown and is never
 })
 
 test('reading a newly persisted operation before begin returns preserves its active owner', async () => {
-  for (const kind of ['profile', 'character']) {
-    const f = fixture(), begin = f.store.begin
-    f.store.begin = async (...args) => {
-      const created = await begin(...args)
-      const observed = await f.ops.read(created.operationId, f.context)
-      assert.equal(observed.phase, 'accepted')
-      return created
-    }
-    const result = kind === 'profile'
-      ? await f.ops.profile({ userId: 'u1', requestId: 'active-profile' }, f.context)
-      : await f.ops.character({ scopeKey: agentConversationKey(binding), memoryId: 'memory-1', requestId: 'active-character' }, f.context)
-    assert.equal(result.phase, 'completed')
-    assert.equal(f.calls[kind], 1)
+  const f = fixture(), begin = f.store.begin
+  f.store.begin = async (...args) => {
+    const created = await begin(...args)
+    const observed = await f.ops.read(created.operationId, f.context)
+    assert.equal(observed.phase, 'accepted')
+    return created
   }
+  const result = await f.ops.profile({ userId: 'u1', requestId: 'active-profile' }, f.context)
+  assert.equal(result.phase, 'completed')
+  assert.equal(f.calls.profile, 1)
 })

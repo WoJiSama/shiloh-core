@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import type { GenericLifeInterest, LifeInterestKind, PersonaExtension, PersonaExtensionContext, PersonaPromptContribution } from '../../src/contracts/personaExtension.js'
-import type { LifeThread } from '../../src/modules/simulation/domain/lifeThread.js'
 import { formatGenericLifeInterestsPrompt, mergeLifeInterestUpdate, normalizeGenericLifeInterests } from '../../src/modules/persona/domain/genericLifeInterests.js'
 import { assemblePersonaContributions, shouldAllowPersonaExtension } from '../../src/modules/persona/domain/personaArbiter.js'
 import {
@@ -181,11 +180,11 @@ test('rhythm uses the supplied timezone and stale threshold in public groups', a
 })
 
 test('normalization accepts eight interest kinds and migrates legacy anime without rewriting game IDs', () => {
-  const legacyAnime: LifeThread = {
+  const legacyAnime = {
     id: 'anime', kind: 'anime', title: '星空物语', sourceId: '1234', status: 'active',
     addedAt: 1, lastSyncAt: 2, lastEpisode: 7, notes: ['这一集在山间取景'],
   }
-  const legacyGame: LifeThread = { ...legacyAnime, id: 'game', kind: 'game', title: '方块世界', sourceId: '5678' }
+  const legacyGame = { ...legacyAnime, id: 'game', kind: 'game', title: '方块世界', sourceId: '5678' }
   const raw = [
     null,
     legacyAnime,

@@ -72,7 +72,6 @@ const titles = {
   deltaForce: '三角洲参数',
   dice: '骰子基础设置',
   tracking: '对话追踪',
-  memory: '记忆策略',
   groupAdmin: '群管理默认策略',
   diceAssets: '骰子回复与资产',
   commands: '命令目录',
@@ -88,7 +87,6 @@ const descriptions = {
   deltaForce: '三角洲资料查询的 API 与缓存设置。',
   dice: '配置默认检定、掷骰上限、暗骰与团录行为。',
   tracking: '控制严格模式追踪与智能模式的群聊参与、续话和防刷屏策略。',
-  memory: '配置记忆提取、召回、巩固、纠错和中期摘要。',
   groupAdmin: '设置群管理总开关与默认参数，单群可按需覆盖。',
   diceAssets: '管理牌堆、YAML 规则包和回复文案。',
   commands: '维护可供群成员查阅的命令说明。',
@@ -131,7 +129,7 @@ useSchemaSaveShortcut(
 const sections = computed(() => {
   const groups = view.value?.groups || []
   if (view.value?.mode === 'standalone') return groups.map((group, index) => ({ id: `standalone-${index}`, label: group.label, groups: [group] }))
-  if (['dice', 'tracking', 'memory'].includes(props.kind))
+  if (['dice', 'tracking'].includes(props.kind))
     return policySections(props.kind as PolicyKind, groups)
   if (props.kind === 'groupAdmin') return groupAdminSections(groups)
   if (props.kind === 'conversation') {
@@ -210,7 +208,7 @@ const current = computed(
   () => sections.value.find((section) => section.id === activeTab.value) || sections.value[0]
 )
 const sectionHelp = computed(() =>
-  ['dice', 'tracking', 'memory'].includes(props.kind)
+  ['dice', 'tracking'].includes(props.kind)
     ? policyHelp[props.kind as PolicyKind][current.value?.id || ''] || ''
     : props.kind === 'conversation'
       ? (
@@ -238,9 +236,7 @@ const advancedTitle = computed(() =>
     ? '高级设置 · 存储目录'
     : props.kind === 'tracking'
       ? '高级设置 · 判断预算与状态细节'
-      : props.kind === 'memory'
-        ? '高级设置 · 去重与裁决预算'
-        : '高级设置 · 并发、缓存与目录'
+      : '高级设置 · 并发、缓存与目录'
 )
 function basicFields(group: SchemaGroup) {
   return group.fields.filter((field) => !isAdvanced(field))
@@ -414,9 +410,6 @@ defineExpose({ dirty, reload, saving, loading })
     >
     <PageState :loading="loading && !view" :error="!view ? error : ''" @retry="load()">
       <template v-if="view">
-        <NAlert v-if="kind === 'memory'" type="info" :show-icon="false" title="保存后的记忆处理">
-          保存会重新装配记忆服务，尚未摘要的中期缓冲会重新累积。已开始或已排队的摘要可能按旧参数完成；已有摘要与消息归档会保留。
-        </NAlert>
         <div class="config-summary panel">
           <div>
             <span class="summary-label">配置状态</span

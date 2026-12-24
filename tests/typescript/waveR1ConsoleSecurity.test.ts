@@ -322,6 +322,10 @@ test('P0-WEB2: vibe cross-agent IDOR returns 404/409, delete requires agentId, a
       samples.delete(id)
       return true
     },
+    async getInnerState() { return null },
+    async upsertInnerState() {},
+    async updateInnerState() { throw new Error('Unexpected inner state update') },
+    async recordOwnerReplied() {},
   } satisfies LivingMemoryStore
 
   let journalEnsureCurrentPassed = false

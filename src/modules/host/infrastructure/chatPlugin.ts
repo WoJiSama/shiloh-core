@@ -33,7 +33,6 @@ import {looksLikeEducationalExplanation} from '../../conversation/domain/textPol
 import {looksLikeDiagnosticExplanation} from '../../conversation/domain/textPolicy.js'
 import {looksLikeCodeOrMarkdown} from '../../conversation/domain/textPolicy.js'
 import {hasLatexMath} from '../../rendering/infrastructure/TextImageTool.js'
-import {getSemanticMemoryRuntime} from '../../memory/infrastructure/semanticRuntime.js'
 import {factShortId} from '../../memory/infrastructure/engine/entityModel.js'
 import {createTypedTurnSessionStore} from '../../runtime/domain/turnSession.js'
 import {buildChatRequestData} from '../../models/domain/modelGateway.js'
@@ -55,7 +54,6 @@ import {isDrawTaskStatusInquiry} from '../../conversation/domain/messageIntent.j
 import {shouldRenderImageAnalysisAsDocument} from '../../image/domain/imageTaskPolicy.js'
 import {classifyImageFailure} from '../../image/domain/imageFailurePolicy.js'
 import {safeTruncateUnicode} from '../../models/domain/unicodeText.js'
-import {adaptForcedReplyTextRate} from '../../conversation/domain/emojiToolPolicy.js'
 import {shouldBypassMergeForExcel} from '../../content/infrastructure/excelRequestPolicy.js'
 import {shouldUseExcelWorkbookTool} from '../../content/infrastructure/excelRequestPolicy.js'
 import {containsCodeFence} from '../../conversation/domain/qqCodeFenceText.js'
@@ -238,7 +236,7 @@ function qqBotFallback(event: unknown) {
 
 // smart 模式：每群独立的频率状态，进程内 Map，重启清零
 // 群连续被新消息打断的累计计数（达到上限后下一轮强制走完不再让步）
-const conversationEntryPolicy=createConversationEntryPolicy({logger:logger,bot:()=>ports.getBot() || {},anchorEventConversation,findForbiddenWord,chatScopeKey,markConversationInterrupted,getSemanticMemoryRuntime,resolveNaturalDeltaForceToolCall,shouldUseExcelWorkbookTool,extractValidBtihMagnetUri})
+const conversationEntryPolicy=createConversationEntryPolicy({logger:logger,bot:()=>ports.getBot() || {},anchorEventConversation,findForbiddenWord,chatScopeKey,markConversationInterrupted,resolveNaturalDeltaForceToolCall,shouldUseExcelWorkbookTool,extractValidBtihMagnetUri})
 const conversationPrefilter=createConversationPrefilter({bot:()=>ports.getBot() || {},resolvePersonaName,logger:logger})
 const conversationScheduling=createConversationScheduling({logger:logger,resolveToolRequestMergeMs:(text,names,options)=>resolveToolRequestMergeMs(text,names,{defaultMs:options.defaultMs,...(options.fastMs===undefined?{}:{fastMs:options.fastMs})}),shouldBypassMergeForExcel,isDrawTaskStatusInquiry})
 const {consecutiveInterrupts} = conversationScheduling
@@ -285,7 +283,6 @@ class ExamplePlugin extends ports.Plugin {
  sessionMap: import('./hostSharedState.js').HostSharedState['sessionMap'];
  emotionManager: import('./hostSharedState.js').HostSharedState['emotionManager'];
  memoryManager: import('./hostSharedState.js').HostSharedState['memoryManager'];
- expressionLearner: import('./hostSharedState.js').HostSharedState['expressionLearner'];
  knowledgeSearcher: import('./hostSharedState.js').HostSharedState['knowledgeSearcher'];
  sessionStore:import('../../runtime/domain/turnSession.js').TypedTurnSessionStore<import('../../../contracts/chatTurn.js').ChatTurnSession,import('../../../contracts/toolExecution.js').ToolDefinition>;
  chatTurnDurability:ReturnType<ChatPluginPorts['createChatTurnDurability']>;
@@ -352,7 +349,6 @@ class ExamplePlugin extends ports.Plugin {
     this.sessionStore = createTypedTurnSessionStore<import('../../../contracts/chatTurn.js').ChatTurnSession,import('../../../contracts/toolExecution.js').ToolDefinition>({map:this.sessionMap,createSession:tools=>({...tools===undefined?{}:{tools},groupUserMessages:[],actionOutcomes:[]})})
     this.emotionManager = state.emotionManager
     this.memoryManager = state.memoryManager
-    this.expressionLearner = state.expressionLearner
     this.knowledgeSearcher = state.knowledgeSearcher
     this.REDIS_KEY_PREFIX = 'ytbot:messages:'
     this.TASK_STATUS_PREFIX = 'ytbot:tool_task_status:'
@@ -399,7 +395,6 @@ class ExamplePlugin extends ports.Plugin {
     if (!this.prepareQqTurn(e)) return false
     // 违禁词:工具/指令路径同样受黑名单约束;命中即中断当前对话,不开新回合
     if (this.handleForbiddenWordHit(e)) return false
-    this.handleMemorySelfCorrection(e)
     anchorEventConversation(e)
     const durability = this.chatTurnDurability
     if (!durability) return await handleToolInnerFn(this,e)
@@ -1136,7 +1131,6 @@ class ExamplePlugin extends ports.Plugin {
   handleForbiddenWordHit(...args: Tail<Parameters<typeof conversationEntryPolicy.handleForbiddenWordHit>>) { return conversationEntryPolicy.handleForbiddenWordHit(this,...args) }
 
   // 记忆自纠错:群友指出"你记错了"时,自动降权她上一轮引用的记忆(降权非删除,重复纠错自然淡忘)
-  handleMemorySelfCorrection(...args: Tail<Parameters<typeof conversationEntryPolicy.handleMemorySelfCorrection>>) { return conversationEntryPolicy.handleMemorySelfCorrection(this,...args) }
 
   // 中断后的排队清理:延迟触发/续话定时器/待重跑事件全部作废,新消息可开新对话
   cancelPendingConversation(...args: Tail<Parameters<typeof conversationScheduling.cancelPendingConversation>>) { return conversationScheduling.cancelPendingConversation(this,...args) }
@@ -1285,16 +1279,9 @@ class ExamplePlugin extends ports.Plugin {
     }
   }
 
-  /** 强制反应表情的配文概率：配置值 + 该群裸表情占比自适应（样本不足用默认） */
-  async resolveForcedReplyTextRate(groupId = "") {
+  async resolveForcedReplyTextRate(_groupId = '') {
     if (this.config?.emojiSystem?.forcedReplyTextEnabled === false) return 0
-    const configured = Math.max(0, Math.min(0.8, Number(this.config?.emojiSystem?.forcedReplyTextRate ?? 0.4)))
-    try {
-      const stats = await this.expressionLearner?.getGroupEmojiLayoutStats?.(groupId)
-      return adaptForcedReplyTextRate(stats, configured)
-    } catch {
-      return configured
-    }
+    return Math.max(0, Math.min(0.8, Number(this.config?.emojiSystem?.forcedReplyTextRate ?? 0.4)))
   }
 
   async handleToolFailureResponse(toolName = "", context:ToolFailureContext = {}) {

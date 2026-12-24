@@ -1,10 +1,10 @@
-// turnPromptComposer 单元测试:用假依赖驱动 19 层取数与拼装,
+// 用假依赖验证回合提示词取数与拼装，
 // 验证闲聊/任务两档裁剪、取数文本语义(记忆层不回退 args)、单层失败降级、
 // 以及 report 观测输出的正确性。
 import { test, beforeEach } from "node:test"
 import assert from "node:assert/strict"
 import { composeTurnPromptLayers } from "./helpers/runtime/turnPromptComposer.js"
-import { FULL_PROMPT_LAYERS, CHAT_PROMPT_LAYERS, resolvePromptLayerProfile } from "../dist/backend/modules/conversation/domain/promptLayers.js"
+import { CHAT_PROMPT_LAYERS, resolvePromptLayerProfile } from "../dist/backend/modules/conversation/domain/promptLayers.js"
 import { clearPromptLayerCache } from "../dist/backend/modules/conversation/application/promptLayerCache.js"
 import {buildTurnInteractionContext} from '../dist/backend/modules/conversation/domain/turnInteractionContext.js'
 import {PersonaFeedbackManager} from './helpers/runtime/PersonaFeedbackManager.js'
@@ -16,7 +16,7 @@ import path from 'node:path'
 beforeEach(() => clearPromptLayerCache())
 
 function buildDeps(overrides = {}) {
-  const calls = { memory: [], workflow: [], knowledge: [], semantic: [] }
+  const calls = { memory: [], workflow: [], knowledge: [] }
   const deps = {
     emotionManager: {
       getEmotionPromptForGroup: async () => "【情绪】E"
@@ -35,24 +35,14 @@ function buildDeps(overrides = {}) {
       },
       getGroupKnowledgePrompt: async () => "【群知识】K"
     },
-    expressionLearner: {
-      getExpressionPromptForGroup: async () => "【表达】X"
-    },
     knowledgeSearcher: {
-      search: async () => ({ knowledgeContext: "KC" })
+      search: async text => {
+        calls.knowledge.push(text)
+        return { knowledgeContext: "KC" }
+      }
     },
     personaFeedbackManager: {
       buildFeedbackPrompt: () => "【反馈】F"
-    },
-    globalStyleLearnerManager: {
-      buildPrompt: () => "【全局风格】G",
-      buildRelevantPrompt: async () => {
-        calls.semantic.push(Date.now())
-        return "【语义风格】S"
-      }
-    },
-    personProfileInjector: {
-      build: async () => "【画像】P"
     },
     calls,
     ...overrides
@@ -65,10 +55,7 @@ const CONFIG = {
   personaGuard: { enabled: true },
   emotionSystem: { enabled: true },
   memorySystem: { enabled: true },
-  expressionLearning: { enabled: true },
-  personProfileInjection: { enabled: true },
-  midtermMemory: { enabled: true },
-  globalStyleLearning: { semanticPromptWaitMs: 350 }
+  midtermMemory: { enabled: true }
 }
 
 const TURN = {
@@ -93,30 +80,6 @@ const PRECOMPUTED = {
   mergedTrigger: "【触发】T"
 }
 
-function layerValue(name) {
-  return {
-    identityBindings: "【身份绑定】I",
-    workflowTeaching: "【工作流教学】WT",
-    knowledgeTeaching: "【知识教学】KT",
-    workflow: "【工作流】W",
-    groupKnowledge: "【群知识】K",
-    mergedTrigger: "【触发】T",
-    emotion: "【情绪】E",
-    memory: "【记忆】M",
-    expression: "【表达】X",
-    personaTone: null, // 动态生成,单独断言
-    narrativeWriting: "",
-    solutionExplanation: null, // 视文本而定
-    cardBody: "",
-    personaFeedback: "【反馈】F",
-    globalStyle: "【全局风格】G",
-    semanticStyle: "【语义风格】S",
-    knowledge: "【知识库参考】\n以下是与当前话题相关的参考知识，请在回复时自然融入（不要生硬引用）：\nKC",
-    memberLookup: "【成员】ML",
-    personProfile: "【画像】P"
-  }[name]
-}
-
 test("任务回合:指令与记忆资料分层拼装,report 统计正确", async () => {
   const deps = buildDeps()
   const profile = resolvePromptLayerProfile({ responseKind: "chat", modelIntent: "search" })
@@ -128,25 +91,26 @@ test("任务回合:指令与记忆资料分层拼装,report 统计正确", async
     deps
   })
 
-  const expectedStatic = FULL_PROMPT_LAYERS
-    .map(name => layerValue(name))
-    .filter(value => typeof value === "string" && value)
-  // personaTone 与 solutionExplanation 动态生成,验证存在性
-  assert.ok(result.layerValues.personaTone.includes("【希洛场景口吻】"))
-  assert.equal(typeof result.layerValues.solutionExplanation, "string")
-
-  const promptLines = result.prompt.split("\n")
-  for (const value of expectedStatic) {
-    assert.ok(`${result.prompt}\n${result.dataPrompt}`.includes(value), `缺少层: ${value}`)
+  for (const value of [
+    ...Object.values(PRECOMPUTED), "【工作流】W", "【情绪】E", "【本轮互动】",
+    "【希洛场景口吻】", "【反馈】F"
+  ]) {
+    assert.ok(result.prompt.includes(value), `缺少指令层: ${value}`)
   }
+  for (const value of ["【记忆】M", "【本群近期主线】S", "【群知识】K", "【知识库参考】"]) {
+    assert.ok(result.dataPrompt.includes(value), `缺少资料层: ${value}`)
+    assert.ok(!result.prompt.includes(value), `资料进入了指令层: ${value}`)
+  }
+  assert.deepEqual(deps.calls.knowledge, [TURN.rawMessageText])
   assert.equal(result.report.profile, "task")
-  assert.equal(result.report.totalChars, Object.values(result.layerValues).filter(Boolean).join("\n").length)
   assert.deepEqual(result.report.omitted, [])
-  assert.ok(result.report.included.some(item => item.name === "personaTone" && item.chars > 0))
-  assert.ok(promptLines.length > 0)
+  assert.deepEqual(result.report.included, Object.entries(result.layerValues)
+    .filter(([, value]) => value)
+    .map(([name, value]) => ({ name, chars: value.length })))
+  assert.equal(result.report.totalChars, result.prompt.length + result.dataPrompt.length + 1)
 })
 
-test("闲聊回合:只保留保底层,知识库与语义风格不取数", async () => {
+test("闲聊回合只注入保底层并跳过知识库查询", async () => {
   const deps = buildDeps()
   const profile = resolvePromptLayerProfile({ responseKind: "chat", modelIntent: "" })
   const result = await composeTurnPromptLayers({
@@ -158,14 +122,14 @@ test("闲聊回合:只保留保底层,知识库与语义风格不取数", async 
   })
 
   assert.equal(result.report.profile, "chat")
-  assert.deepEqual(result.report.ommitted_backup, undefined)
-  // 闲聊保底五层都在
   for (const name of CHAT_PROMPT_LAYERS) {
     assert.ok(result.layerValues[name], `闲聊保底层 ${name} 不应为空`)
   }
-  assert.ok(!result.prompt.includes("【知识库参考】"), "闲聊不应注入知识库层")
+  assert.deepEqual(deps.calls.knowledge, [])
+  assert.ok(!result.dataPrompt.includes("【知识库参考】"), "闲聊不应注入知识库层")
   assert.ok(result.prompt.includes('【本轮互动】'), '互动层应在闲聊与任务两档中保留')
-  assert.equal(result.layerValues.semanticStyle, "", "闲聊不应有语义风格层")
+  assert.ok(result.report.omitted.includes("workflow"))
+  assert.ok(!result.prompt.includes("【工作流】W"))
   assert.equal(result.layerValues.workflow, "【工作流】W", "层值仍会取数,由画像裁剪决定是否注入")
 })
 
@@ -211,8 +175,7 @@ test("系统开关关闭时对应层不取数", async () => {
       ...CONFIG,
       emotionSystem: { enabled: false },
       memorySystem: { enabled: false },
-      expressionLearning: { enabled: false },
-      personProfileInjection: { enabled: false }
+      midtermMemory: { enabled: false }
     },
     profile,
     turn: TURN,
@@ -222,13 +185,14 @@ test("系统开关关闭时对应层不取数", async () => {
   assert.equal(result.layerValues.emotion, "")
   assert.equal(result.layerValues.memory, "")
   assert.equal(result.layerValues.workflow, "")
-  assert.equal(result.layerValues.expression, "")
-  assert.equal(result.layerValues.personProfile, "")
+  assert.equal(result.layerValues.groupKnowledge, "")
+  assert.equal(result.layerValues.midtermMemory, "")
   assert.equal(deps.calls.memory.length, 0)
+  assert.equal(deps.calls.workflow.length, 0)
 })
 
 function buildCountingDeps() {
-  const counts = { emotion: 0, memory: 0, expression: 0, globalStyle: 0, personaFeedback: 0, personProfile: 0 }
+  const counts = { emotion: 0, memory: 0, personaFeedback: 0 }
   return {
     counts,
     emotionManager: { getEmotionPromptForGroup: async () => { counts.emotion += 1; return "【情绪】E" } },
@@ -237,18 +201,12 @@ function buildCountingDeps() {
       getGroupWorkflowPrompt: async () => "【工作流】W",
       getGroupKnowledgePrompt: async () => "【群知识】K"
     },
-    expressionLearner: { getExpressionPromptForGroup: async () => { counts.expression += 1; return "【表达】X" } },
     knowledgeSearcher: { search: async () => ({ knowledgeContext: "KC" }) },
-    personaFeedbackManager: { buildFeedbackPrompt: () => { counts.personaFeedback += 1; return "【反馈】F" } },
-    globalStyleLearnerManager: {
-      buildPrompt: () => { counts.globalStyle += 1; return "【全局风格】G" },
-      buildRelevantPrompt: async () => "【语义风格】S"
-    },
-    personProfileInjector: { build: async () => { counts.personProfile += 1; return "【画像】P" } }
+    personaFeedbackManager: { buildFeedbackPrompt: () => { counts.personaFeedback += 1; return "【反馈】F" } }
   }
 }
 
-test("慢变化层按 TTL 缓存:同一群连续两轮,情绪/表达/全局风格/反馈只取数一次,记忆和画像每轮核验", async () => {
+test("同一群的情绪和人设反馈命中缓存，记忆每轮读取", async () => {
   clearPromptLayerCache()
   const deps = buildCountingDeps()
   const profile = resolvePromptLayerProfile({ responseKind: "chat", modelIntent: "search" })
@@ -266,10 +224,7 @@ test("慢变化层按 TTL 缓存:同一群连续两轮,情绪/表达/全局风�
   })
 
   assert.equal(deps.counts.emotion, 1, "情绪层应命中缓存")
-  assert.equal(deps.counts.expression, 1, "表达层应命中缓存")
-  assert.equal(deps.counts.globalStyle, 1, "全局风格层应命中缓存")
   assert.equal(deps.counts.personaFeedback, 1, "人设反馈层应命中缓存")
-  assert.equal(deps.counts.personProfile, 2, "画像必须每轮核验撤回与遗忘")
   assert.equal(deps.counts.memory, 2, "记忆层随消息变化,不缓存")
 })
 
@@ -287,8 +242,8 @@ test("promptLayerCache.enabled=false 时全部层直读", async () => {
   await composeTurnPromptLayers(options)
   await composeTurnPromptLayers(options)
   assert.equal(deps.counts.emotion, 2)
-  assert.equal(deps.counts.globalStyle, 2)
-  assert.equal(deps.counts.personProfile, 2)
+  assert.equal(deps.counts.personaFeedback, 2)
+  assert.equal(deps.counts.memory, 2)
 })
 
 const snapshot = (overrides = {}) => ({
@@ -393,23 +348,4 @@ test('recorded scoped feedback invalidates its cached prompt immediately and per
     const restarted = new PersonaFeedbackManager({cwd, logger: null})
     assert.match((await composeTurnPromptLayers({...options, deps: {personaFeedbackManager: restarted}})).layerValues.personaFeedback, /客服腔/)
   } finally { fs.rmSync(cwd, {recursive: true, force: true}) }
-})
-
-test('semantic style recall receives the captured persona source for feedback filtering', async () => {
-  const sources = []
-  const deps = {globalStyleLearnerManager: {
-    buildPrompt: () => '',
-    buildRelevantPrompt: async (_config, options) => {
-      sources.push(options.source)
-      return `语义:${options.source.personaId}`
-    }
-  }}
-  const profile = resolvePromptLayerProfile({responseKind: 'chat', modelIntent: 'search'})
-  const a = snapshot()
-  const b = snapshot({personaId: 'persona-b'})
-  for (const source of [a, b]) {
-    const result = await composeTurnPromptLayers({config: CONFIG, personaSnapshot: source, profile, turn: TURN, deps})
-    assert.equal(result.layerValues.semanticStyle, `语义:${source.personaId}`)
-  }
-  assert.deepEqual(sources, [a, b])
 })

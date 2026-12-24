@@ -1,6 +1,4 @@
 import {canReadUnattributedMemory} from '../../memory/infrastructure/personMemoryContext.js'
-import type {createGlobalStyleLearnerClass} from '../../memory/infrastructure/globalStyleLearner.js'
-import type {createPersonProfileClass} from '../../memory/application/personProfileInjector.js'
 import type {PersonaText} from '../domain/personaSource.js'
 import type {TurnInteractionContext} from '../../../contracts/turnInteraction.js'
 import type {PersonaScope, PersonaSnapshot} from '../../../contracts/persona.js'
@@ -9,11 +7,9 @@ import {createHash} from 'node:crypto'
 import {resolvePersonaName} from '../domain/personaSource.js'
 import type { PersonMemoryStore } from '../../../contracts/personMemory.js'
 import { memoryScene } from '../../memory/domain/memoryScope.js'
-type Style=InstanceType<ReturnType<typeof createGlobalStyleLearnerClass>>
-type Profile=InstanceType<ReturnType<typeof createPersonProfileClass>>
-interface ComposerConfig {emotionSystem?:{enabled?:boolean};memorySystem?:{enabled?:boolean};expressionLearning?:{enabled?:boolean};personProfileInjection?:{enabled?:boolean};midtermMemory?:{enabled?:boolean};globalStyleLearning?:Parameters<Style['buildPrompt']>[0] & {semanticPromptWaitMs?:number};embeddingAiConfig?:{embeddingApiUrl?:string;embeddingApiKey?:string;embeddingApiModel?:string};persona?:PersonaText;personaGuard?:Record<string,unknown>;promptLayerCache?:{enabled?:boolean}}
-interface ComposerTurn {groupId?:string|number;userId?:string|number;event?:Parameters<Profile['build']>[2];viewerSelfId?:unknown;viewerBotName?:string;messageText?:string;memoryText?:string;rawMessageText?:string;toneText?:string;cardText?:string;cardResponseKind?:string;moodHint?:Parameters<typeof formatMoodPrompt>[0];interactionContext?:TurnInteractionContext}
-interface ComposerDeps {emotionManager?:{getEmotionPromptForGroup(groupId:unknown,botId:string):Promise<string>};memoryManager?:{personMemory?:PersonMemoryStore;getContextualMemoryPrompt(groupId:unknown,userId:unknown,text:string,now:number,options:{viewerBotName:string;viewer?:MemoryPersona|undefined}):Promise<string>;getGroupWorkflowPrompt(groupId:unknown,text:string):Promise<string>;getGroupKnowledgePrompt(groupId:unknown,options:{speakerQQ:unknown;message:string}):Promise<string>};expressionLearner?:{getExpressionPromptForGroup(groupId:unknown):Promise<string>};knowledgeSearcher?:{search(text:string):Promise<{knowledgeContext?:string}|null>};personaFeedbackManager?:{buildFeedbackPrompt(config:Record<string,unknown>|undefined,options:{personaName?:string;source?:PersonaScope}):string;getFeedbackRevision?(source?:PersonaScope):string|number};globalStyleLearnerManager?:Pick<Style,'buildRelevantPrompt'|'buildPrompt'>;personProfileInjector?:Pick<Profile,'build'>;midtermSummaryManager?:{getSummaryPrompt(groupId:unknown,options?:{after?:number}):string}}
+interface ComposerConfig {emotionSystem?:{enabled?:boolean};memorySystem?:{enabled?:boolean};midtermMemory?:{enabled?:boolean};persona?:PersonaText;personaGuard?:Record<string,unknown>;promptLayerCache?:{enabled?:boolean}}
+interface ComposerTurn {groupId?:string|number;userId?:string|number;event?:{self_id?:unknown;bot?:{uin?:unknown}};viewerSelfId?:unknown;viewerBotName?:string;messageText?:string;memoryText?:string;rawMessageText?:string;toneText?:string;cardText?:string;cardResponseKind?:string;moodHint?:Parameters<typeof formatMoodPrompt>[0];interactionContext?:TurnInteractionContext}
+interface ComposerDeps {emotionManager?:{getEmotionPromptForGroup(groupId:unknown,botId:string):Promise<string>};memoryManager?:{personMemory?:PersonMemoryStore;getContextualMemoryPrompt(groupId:unknown,userId:unknown,text:string,now:number,options:{viewerBotName:string;viewer?:MemoryPersona|undefined}):Promise<string>;getGroupWorkflowPrompt(groupId:unknown,text:string):Promise<string>;getGroupKnowledgePrompt(groupId:unknown,options:{speakerQQ:unknown;message:string}):Promise<string>};knowledgeSearcher?:{search(text:string):Promise<{knowledgeContext?:string}|null>};personaFeedbackManager?:{buildFeedbackPrompt(config:Record<string,unknown>|undefined,options:{personaName?:string;source?:PersonaScope}):string;getFeedbackRevision?(source?:PersonaScope):string|number};midtermSummaryManager?:{getSummaryPrompt(groupId:unknown,options?:{after?:number}):string}}
 interface ComposerOptions {config?:ComposerConfig;personaSnapshot?:PersonaSnapshot;profile?:{profile?:string;reason?:string;layers?:string[]};turn?:ComposerTurn;precomputed?:Partial<Record<'identityBindings'|'workflowTeaching'|'knowledgeTeaching'|'memberLookup'|'mergedTrigger',string>>;deps?:ComposerDeps}
 interface ComposerLogger {warn?(message:string):void;error?(message:string):void;info?(message:string):void}
 function message(error:unknown){return error instanceof Error?error.message:String(error)}
@@ -27,8 +23,6 @@ function stableFingerprint(value: unknown): string {
 }
 // 回合提示词组装器:把原本内联在 apps/test.js 主回复流程里的 19 层取数与拼装
 // 收敛为一个可单测的函数。职责边界:
-// - 异步层读取(emotion/memory/workflow/groupKnowledge/expression/knowledge/
-//   personProfile/globalStyle/semanticStyle)并发执行;单层失败按原有降级语义退为空层,
 //   不再拖垮整轮回合;
 // - 纯文本层(personaTone/narrativeWriting/cardBody/solutionExplanation/personaFeedback)
 //   在此构建;
@@ -65,20 +59,6 @@ async function withContextualMemoryTimeout(promise:Promise<string>) {
   }
 }
 
-async function withOptionalPromptTimeout(promise:Promise<string>|null, timeoutMs:number) {
-  const budget = Math.max(0, Number(timeoutMs) || 0)
-  if (!budget) return ''
-  let timer:ReturnType<typeof setTimeout>|null = null
-  const timeout = new Promise(resolve => {
-    timer = setTimeout(() => resolve(''), budget)
-  })
-  try {
-    const result = await Promise.race([promise, timeout])
-    return typeof result === 'string' ? result : ''
-  } finally {
-    if (timer) clearTimeout(timer)
-  }
-}
 
 /**
  * @param {object} options
@@ -92,7 +72,7 @@ async function withOptionalPromptTimeout(promise:Promise<string>|null, timeoutMs
  *   - cardText:[args, msg, userContent].join("\n")(叙事/卡面判定输入,不含引用文本)
  *   - cardResponseKind:isEducationalExplanationRequest(cardText) ? "knowledge" : "chat"
  * @param {object} options.precomputed       依赖回合早期状态的层 { identityBindings, workflowTeaching, knowledgeTeaching, memberLookup, mergedTrigger }
- * @param {object} options.deps              外部依赖 { emotionManager, memoryManager, expressionLearner, knowledgeSearcher, personaFeedbackManager, globalStyleLearnerManager, personProfileInjector }
+ * @param {object} options.deps              外部依赖 { emotionManager, memoryManager, knowledgeSearcher, personaFeedbackManager }
  * @returns {Promise<{prompt: string, omitted: string[], layerValues: Record<string,string>, report: object}>}
  */
 async function composeTurnPromptLayers({
@@ -106,11 +86,8 @@ async function composeTurnPromptLayers({
   const {
     emotionManager,
     memoryManager,
-    expressionLearner,
     knowledgeSearcher,
     personaFeedbackManager,
-    globalStyleLearnerManager,
-    personProfileInjector,
     midtermSummaryManager
   } = deps
   const { groupId, userId, event } = turn
@@ -141,29 +118,12 @@ async function composeTurnPromptLayers({
 
   const e_selfId = (selfId:unknown) => (selfId ? String(selfId) : "")
 
-  // ── 异步层读取(原为顺序 await,各层内容与降级语义不变) ──
-  // 语义风格层保持原有的"提前启动"时序:先 kickoff,等其他层取完后才进入
-  // semanticPromptWaitMs 的超时竞速,避免并发化后丢掉提前量导致该层更容易超时。
-  const semanticStylePromise = chatFastPath || !globalStyleLearnerManager
-    ? null
-    : globalStyleLearnerManager.buildRelevantPrompt(config.globalStyleLearning, {
-        query: messageText,
-        embeddingConfig: config.embeddingAiConfig || {},
-        ...(personaSource ? {source: personaSource} : {})
-      }).catch(error => {
-        logger?.warn?.(`[全局表达学习] 语义提示读取失败: ${message(error)}`)
-        return ''
-      })
-
   const [
     emotionPrompt,
     memoryPrompt,
     workflowPrompt,
     groupKnowledgePrompt,
-    expressionPrompt,
     knowledgePrompt,
-    personProfilePrompt,
-    globalStylePrompt,
     midtermMemoryPrompt
   ] = await Promise.all([
     config.emotionSystem?.enabled && emotionManager
@@ -189,14 +149,6 @@ async function composeTurnPromptLayers({
         return ''
       })
       : '',
-    config.expressionLearning?.enabled && expressionLearner
-      ? cachedOr(groupId ? `expression:${groupId}` : "", LAYER_CACHE_TTL_MS.expression,
-          () => expressionLearner.getExpressionPromptForGroup(groupId))
-        .catch(error => {
-          logger?.warn?.(`[表达学习] prompt 获取失败，降级为空: ${message(error)}`)
-          return ''
-        })
-      : '',
     (async () => {
       if (!knowledgeSearcher || !rawMessageText || chatFastPath) return ''
       try {
@@ -210,21 +162,6 @@ async function composeTurnPromptLayers({
       return ''
     })(),
     (async () => {
-      if (!config.personProfileInjection?.enabled || !userId || !personProfileInjector) return ''
-      try {
-        // Read the current projection every turn; a TTL cannot outlive revocation.
-        return await personProfileInjector.build(groupId, userId, event || {},personaSource)
-      } catch (err) {
-        logger?.error?.(`[画像注入] 失败: ${message(err)}`)
-        return ''
-      }
-    })(),
-    globalStyleLearnerManager
-      ? cachedOr("globalStyle", LAYER_CACHE_TTL_MS.globalStyle,
-          () => globalStyleLearnerManager.buildPrompt(config.globalStyleLearning))
-      : '',
-    // 中期记忆:本群滚动主线摘要(纯本地读盘,微秒级;摘要变化频率低,走 60s 层缓存)
-    (async () => {
       if (!config.midtermMemory?.enabled || !midtermSummaryManager || !groupId || !projectionState) return ''
       try {
         if (personaSource && memoryManager?.personMemory && !await canReadUnattributedMemory(memoryManager.personMemory,personaSource,memoryScene(groupId,userId))) return ''
@@ -235,11 +172,6 @@ async function composeTurnPromptLayers({
       }
     })()
   ])
-  const semanticStylePrompt = await withOptionalPromptTimeout(
-    semanticStylePromise,
-    config.globalStyleLearning?.semanticPromptWaitMs ?? 350
-  )
-
   // ── 纯文本层 ──
   // 人设语气层顺带携带"本回合心情"(调皮情绪时刻):test.js 每回合掷骰后经 turn.moodHint 传入,
   // 命中时只给这一回合加一点情绪着色,不换人格。
@@ -297,22 +229,18 @@ async function composeTurnPromptLayers({
     emotion: emotionPrompt,
     memory: memoryPrompt,
     midtermMemory: midtermMemoryPrompt,
-    expression: expressionPrompt,
     interaction: buildTurnInteractionPrompt(turn.interactionContext),
     personaTone: personaTonePrompt,
     narrativeWriting: narrativeWritingPrompt,
     solutionExplanation: solutionExplanationPrompt,
     cardBody: cardBodyPrompt,
     personaFeedback: personaFeedbackPrompt,
-    globalStyle: globalStylePrompt,
-    semanticStyle: semanticStylePrompt,
     knowledge: knowledgePrompt,
     memberLookup: precomputed.memberLookup || "",
-    personProfile: personProfilePrompt
   }
 
   const result = applyPromptLayerProfile(profile, layerMap)
-  const dataLayers = new Set(['memory','midtermMemory','personProfile','knowledge','groupKnowledge','expression','globalStyle','semanticStyle'])
+  const dataLayers = new Set(['memory','midtermMemory','knowledge','groupKnowledge'])
   const selectedLayers = new Set(profile?.layers || Object.keys(layerMap))
   const dataPrompt = Object.entries(layerMap).filter(([name,value]) => value && dataLayers.has(name) && selectedLayers.has(name)).map(([,value]) => value).join('\n')
   const instructionMap = Object.fromEntries(Object.entries(layerMap).map(([name,value]) => [name,dataLayers.has(name) ? '' : value]))

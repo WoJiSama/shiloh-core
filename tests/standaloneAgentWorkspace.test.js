@@ -18,7 +18,7 @@ function fixture() {
     agents: [1, 2, 3].map(index => ({ id: `agent-${index}`, name: `Agent ${index}`, personaId: 'shared-persona', personaName: 'Shared persona' })),
     connections: [1, 2, 3].map(index => ({ id: `connection-${index}`, account: binding(index).target.account, state: index === 2 ? 'unknown' : 'connected', capabilities: ['messages.send'] })),
     config: { processEpoch: 'process-1', loadedRevision: 'loaded-v1', storedRevision: 'loaded-v1', requiresRestart: false, phase: 'active' },
-    services: ['overview.read', 'config-state.read', 'simulation.group-read', 'simulation.group-write', 'providers.probe'].map(operation => ({ ...definition(operation), handle: async () => { handlerCalls++; return { kind: 'json', value: {} } } })),
+    services: ['overview.read', 'config-state.read', 'group-admin.read', 'group-admin.write', 'providers.probe'].map(operation => ({ ...definition(operation), handle: async () => { handlerCalls++; return { kind: 'json', value: {} } } })),
   }
   const principal = Object.freeze({ id: 'operator', username: 'admin', via: 'session' })
   const context = { principal, signal: controller.signal, isCurrent: () => hostCurrent && !controller.signal.aborted,
@@ -76,18 +76,18 @@ test('workspace.read grants no binding or unbound Agent/connection visibility an
   f.data.connections[1].name = '不可见 QQ 昵称'
   f.data.connections[2].name = '未绑定 QQ 昵称'
   f.decisions.set('bindings.read:account-2', 'denied')
-  f.decisions.set('simulation.group-write:account-1', 'denied')
+  f.decisions.set('group-admin.write:account-1', 'denied')
   const result = await f.call()
   assert.doesNotMatch(JSON.stringify(result), /不可见群名|不可见 QQ 昵称|未绑定 QQ 昵称/u)
   assert.deepEqual(result.agents.map(row => row.id), ['agent-1']); assert.deepEqual(result.connections.map(row => row.id), ['connection-1'])
-  assert.equal(capability(result, 'simulation.group-read').status, 'available')
-  assert.deepEqual(capability(result, 'simulation.group-read').authorizedScopes, [agentConversationKey(f.rows[0])])
-  assert.equal(capability(result, 'simulation.group-write').status, 'forbidden'); assert.deepEqual(capability(result, 'simulation.group-write').authorizedScopes, [])
+  assert.equal(capability(result, 'group-admin.read').status, 'available')
+  assert.deepEqual(capability(result, 'group-admin.read').authorizedScopes, [agentConversationKey(f.rows[0])])
+  assert.equal(capability(result, 'group-admin.write').status, 'forbidden'); assert.deepEqual(capability(result, 'group-admin.write').authorizedScopes, [])
   assert.deepEqual(f.calls.filter(row => row.operation === 'bindings.read').map(row => row.selected.target.account.id), ['account-1', 'account-2'])
-  assert.equal(f.calls.some(row => row.operation === 'simulation.group-read' && row.selected?.target.account.id === 'account-2'), false)
+  assert.equal(f.calls.some(row => row.operation === 'group-admin.read' && row.selected?.target.account.id === 'account-2'), false)
   f.decisions.set('bindings.read:account-1', 'denied')
   const empty = await f.call(); assert.deepEqual(empty.agents, []); assert.deepEqual(empty.connections, [])
-  assert.equal(capability(empty, 'simulation.group-read').reason, 'no-visible-conversations')
+  assert.equal(capability(empty, 'group-admin.read').reason, 'no-visible-conversations')
 })
 
 test('unbound metadata requires the dedicated global directory permissions', async () => {
@@ -115,14 +115,14 @@ test('unknown or mismatched connection and Agent ownership fail closed without g
 test('capabilities intersect the real catalog with installed handlers and scope each conversation authorization independently', async () => {
   const f = fixture()
   f.data.services = f.data.services.filter(row => row.operation !== 'overview.read')
-  f.data.services.push(definition('overview.read'), { ...definition('life.read'), path: '/wrong', handle: async () => assert.fail('must not execute') },
+  f.data.services.push(definition('overview.read'), { ...definition('tokens.recent'), path: '/wrong', handle: async () => assert.fail('must not execute') },
     { operation: 'fake.read', method: 'GET', path: '/fake', scope: 'global', handle: async () => assert.fail('must not execute') })
-  f.decisions.set('simulation.group-write:account-2', 'denied'); f.decisions.set('providers.probe:global', 'denied')
+  f.decisions.set('group-admin.write:account-2', 'denied'); f.decisions.set('providers.probe:global', 'denied')
   const result = await f.call()
-  assert.equal(capability(result, 'overview.read').status, 'unavailable'); assert.equal(capability(result, 'life.read').reason, 'handler-unavailable')
+  assert.equal(capability(result, 'overview.read').status, 'unavailable'); assert.equal(capability(result, 'tokens.recent').reason, 'handler-unavailable')
   assert.equal(capability(result, 'fake.read'), undefined); assert.equal(capability(result, 'providers.probe').effect, 'write')
-  assert.equal(capability(result, 'providers.probe').status, 'forbidden'); assert.equal(capability(result, 'simulation.group-read').effect, 'read')
-  assert.deepEqual(capability(result, 'simulation.group-write').authorizedScopes, [agentConversationKey(f.rows[0])])
+  assert.equal(capability(result, 'providers.probe').status, 'forbidden'); assert.equal(capability(result, 'group-admin.read').effect, 'read')
+  assert.deepEqual(capability(result, 'group-admin.write').authorizedScopes, [agentConversationKey(f.rows[0])])
   assert.equal(f.handlerCalls(), 0)
 })
 
@@ -137,7 +137,7 @@ test('retired execution retains loaded metadata and config state while sealing e
     else if (recoveryOperations.has(operation) || operation.startsWith('auth.')) assert.equal(status, 'unavailable', operation)
     else assert.equal(status, 'restart-required', operation)
   }
-  assert.deepEqual(capability(result, 'simulation.group-write').authorizedScopes, [])
+  assert.deepEqual(capability(result, 'group-admin.write').authorizedScopes, [])
   assert.equal(f.calls.some(row => row.operation === 'providers.probe'), false)
 })
 
@@ -160,7 +160,7 @@ test('complete directory guards reject additions, removals, unrelated row rebind
 
 test('guards reject directory mutation in later capability checks and auth/host withdrawal before and after await', async () => {
   const later = fixture(), original = later.options.auth.authorize
-  later.options.auth.authorize = async (...args) => { const result = await original(...args); if (args[1] === 'simulation.group-write') later.rows[0].revision = 'late-rebind'; return result }
+  later.options.auth.authorize = async (...args) => { const result = await original(...args); if (args[1] === 'group-admin.write') later.rows[0].revision = 'late-rebind'; return result }
   await assert.rejects(later.call(), { code: 'conflict' })
   for (const revoke of [f => f.revokeHost(), f => f.revokeAuth(), f => f.controller.abort()]) {
     for (const before of [true, false]) {

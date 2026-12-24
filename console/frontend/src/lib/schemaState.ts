@@ -119,7 +119,7 @@ export function validatePolicyFields(
   draft: Record<string, any>,
   changedFields: SchemaFieldDefinition[]
 ): string[] {
-  if (!['dice', 'tracking', 'memory'].includes(kind)) return []
+  if (!['dice', 'tracking'].includes(kind)) return []
   const changed = new Set(changedFields.map((field) => field.field))
   const errors: string[] = []
   if (changed.has('diceSystem.timeZone')) {
@@ -171,13 +171,6 @@ export function validatePolicyFields(
       3,
       5,
       '复读最少人数不能大于复读检测窗口'
-    ],
-    [
-      'memorySystem.knowledgeDecisionInlineWaitMs',
-      'memorySystem.knowledgeDecisionTimeoutMs',
-      180,
-      900,
-      '回复内确认等待不能大于群知识裁决总超时'
     ]
   ] as const
   for (const [lower, upper, defaultLower, defaultUpper, message] of intervals) {

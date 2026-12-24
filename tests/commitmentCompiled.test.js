@@ -1,83 +1,89 @@
 import {commitmentRedis} from './helpers/commitmentRedis.js'
 // 承诺账本 compiled 集成测试:fake redis(仿 reminderCompiled)+ 注入时钟。
-// 覆盖 create/list/cancel 权限、仿真群闸、tick 静态直发/agent 唤醒/顺延/重试/到期收档。
+// 覆盖文字提醒权限、固定文案直发、顺延、重试和到期归档。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {importBilibiliHost as load} from './helpers/bilibiliQualitySource.mjs'
 const {createCommitmentRuntime}=await load('modules/commitments/infrastructure/commitmentTool.js')
 
 const prefix='shiloh:commitment:'
-function setup({ simGroups=['20'] } = {}) {
+function setup() {
   const clock={value:Date.parse('2026-11-09T20:00:00+08:00')}
-  const data=new Map(),botCalls=[],wakeCalls=[],logs=[]
+  const data=new Map(),botCalls=[],logs=[]
   const redis=commitmentRedis(data)
   const bot={uin:'200',sendApi:async(...args)=>{botCalls.push(args);return {retcode:0,data:{message_id:'m1'}}}}
   const runtime=createCommitmentRuntime({
     redis,logger:{info:m=>logs.push(String(m)),warn(){},error:(m,e)=>logs.push(`${m} ${e instanceof Error?e.message:String(e)}`)},
     getBot:id=>!id||id==='200'?bot:undefined,
-    isSimulationGroup:async gid=>simGroups.includes(String(gid)),
-    wakeSim:async (gid,card,options)=>{if(options.beforeExecution)assert.equal(await options.beforeExecution(),true);wakeCalls.push([String(gid),card]);return {status:'succeeded',sent:1}},
     loadConfig:()=>({}),
     now:()=>clock.value
   })
-  return {clock,data,botCalls,wakeCalls,logs,bot,redis,...runtime,tool:new runtime.CommitmentTool()}
+  return {clock,data,botCalls,logs,bot,redis,...runtime,tool:new runtime.CommitmentTool()}
 }
 const ev={group_id:20,user_id:10001,isMaster:false,sender:{nickname:'星野'}}
 
 test('create/list/cancel 全链路 + 权限',async()=>{
   const r=setup()
-  const created=await r.tool.execute({action:'create',intent:'每天中午12点在群里发三角洲今日密码',schedule_kind:'daily',schedule_time:'12:00'},ev)
+  const created=await r.tool.execute({action:'create',intent:'每天中午12点提醒大家签到',schedule_kind:'daily',schedule_time:'12:00',static_message:'记得签到'},ev)
   assert.match(created,/已记下/)
   const listed=await r.tool.execute({action:'list'},ev)
-  assert.match(listed,/每天 12:00.*三角洲今日密码.*星野/s)
+  assert.match(listed,/每天 12:00.*提醒大家签到.*星野/s)
   const [entry]=JSON.parse(r.data.get(prefix+'pending:list'))
   assert.match(await r.tool.execute({action:'cancel',commitment_id:entry.id.slice(4,14)},{...ev,user_id:999}),/只能取消自己创建的/)
   assert.match(await r.tool.execute({action:'cancel',commitment_id:entry.id.slice(4,14)},{...ev,isMaster:true}),/已取消/)
   assert.equal(JSON.parse(r.data.get(prefix+'pending:list')).length,0)
 })
 
-test('agent 类承诺要求仿真群;static 类任意群可建;私聊拒绝',async()=>{
-  const r=setup({simGroups:[]})
-  assert.match(await r.tool.execute({action:'create',intent:'每天中午12点发三角洲今日密码',schedule_kind:'daily',schedule_time:'12:00'},ev),/没开仿真/)
+test('接受固定文字，拒绝创建主动任务和缺少会话的请求',async()=>{
+  const r=setup()
+  const input={action:'create',intent:'每天中午12点提醒大家签到',schedule_kind:'daily',schedule_time:'12:00'}
+  assert.match(await r.tool.execute({...input,deliver:'agent',static_message:'签到'},ev),/参数 deliver.*static/)
+  assert.match(await r.tool.execute({...input,static_message:'[CQ:at,qq=all]'},ev),/无法原样发送/)
+  assert.match(await r.tool.execute({...input,static_message:{text:'签到'}},ev),/static_message/)
+  assert.deepEqual(await r.store.listActiveCommitments(),[])
   assert.match(await r.tool.execute({action:'create',intent:'明天中午提醒我喝水',schedule_kind:'once',schedule_time:'2026-11-10T12:00:00+08:00',deliver:'static',static_message:'该喝水啦'},ev),/已记下/)
   assert.match(await r.tool.execute({action:'create',intent:'x',schedule_kind:'daily',schedule_time:'12:00'},{...ev,group_id:undefined}),/只能在群里创建/)
 })
 
 test('时间/参数错误诚实拒绝',async()=>{
   const r=setup()
-  assert.match(await r.tool.execute({action:'create',intent:'每天发个东西',schedule_kind:'daily',schedule_time:'25:00'},ev),/HH:mm/)
-  assert.match(await r.tool.execute({action:'create',intent:'x',schedule_kind:'once',schedule_time:'2020-01-01T00:00:00+08:00'},ev),/过去/)
+  assert.match(await r.tool.execute({action:'create',intent:'每天发个东西',schedule_kind:'daily',schedule_time:'25:00',static_message:'记得签到'},ev),/HH:mm/)
+  assert.match(await r.tool.execute({action:'create',intent:'x',schedule_kind:'once',schedule_time:'2020-01-01T00:00:00+08:00',static_message:'记得签到'},ev),/过去/)
   assert.match(await r.tool.execute({action:'create',intent:'x',schedule_kind:'daily',schedule_time:'12:00',deliver:'static'},ev),/static_message/)
   assert.match(await r.tool.execute({action:'create',schedule_kind:'daily',schedule_time:'12:00'},ev),/原话/)
 })
 
-test('tick 静态兑现:发送 + once 完结;agent 唤醒 + daily 顺延',async()=>{
+test('一次提醒完结，每日固定文字顺延，重复触发不会重复发送',async()=>{
   const r=setup()
   await r.tool.execute({action:'create',intent:'中午提醒',schedule_kind:'once',schedule_time:'2026-11-10T12:00:00+08:00',deliver:'static',static_message:'该喝水啦'},ev)
-  await r.tool.execute({action:'create',intent:'每天中午12点在群里发三角洲今日密码',schedule_kind:'daily',schedule_time:'12:00'},ev)
+  await r.tool.execute({action:'create',intent:'每天中午12点提醒大家签到',schedule_kind:'daily',schedule_time:'12:00',static_message:'记得签到',mention_creator:false},ev)
   r.clock.value=Date.parse('2026-11-10T12:00:05+08:00')
   await r.commitmentTick()
-  assert.equal(r.botCalls.length,1,'static 直发一次')
+  assert.equal(r.botCalls.length,2)
   assert.equal(r.botCalls[0][0],'send_group_msg')
   assert.deepEqual(r.botCalls[0][1].message,[{type:'at',data:{qq:'10001'}},{type:'text',data:{text:' 该喝水啦'}}])
-  assert.equal(r.wakeCalls.length,1,'agent 唤醒一次')
-  assert.equal(r.wakeCalls[0][0],'20')
-  assert.match(r.wakeCalls[0][1],/星野 托付的事/)
+  assert.deepEqual(r.botCalls[1][1].message,[{type:'text',data:{text:'记得签到'}}])
   const pending=JSON.parse(r.data.get(prefix+'pending:list'))
   assert.equal(pending.length,1,'once 完结出列,daily 仍在')
   const daily=JSON.parse(r.data.get(prefix+'detail:'+pending[0].id))
   assert.equal(daily.schedule.kind,'daily')
   assert.equal(daily.next_run_at,Date.parse('2026-11-11T12:00:00+08:00'),'daily 顺延到明天')
-  assert.equal(daily.last_result,'执行回合已确认动作')
+  assert.equal(daily.last_result,'sent')
   // 重复 tick 不双发(已顺延到明天)
   await r.commitmentTick()
-  assert.equal(r.botCalls.length,1)
-  assert.equal(r.wakeCalls.length,1)
+  assert.equal(r.botCalls.length,2)
 })
 
 test('tick 失败重试 3 次后置 failed',async()=>{
   const r=setup()
-  r.bot.sendApi=async()=>({status:'failed',retcode:100})
+  let notification
+  r.bot.sendApi=async(_action,{message})=>{
+    if(message[1]?.data.text.includes('没办成')){
+      notification=message
+      return {retcode:0,data:{message_id:'notice'}}
+    }
+    return {status:'failed',retcode:100}
+  }
   await r.tool.execute({action:'create',intent:'提醒',schedule_kind:'once',schedule_time:'2026-11-10T12:00:00+08:00',deliver:'static',static_message:'x'},ev)
   let at=Date.parse('2026-11-10T12:00:05+08:00')
   for(let i=0;i<6;i++){
@@ -87,20 +93,24 @@ test('tick 失败重试 3 次后置 failed',async()=>{
   }
   assert.equal(JSON.parse(r.data.get(prefix+'pending:list')).length,0,'重试超限后出列')
   assert.ok(r.logs.some(l=>/兑现.*失败/.test(l)))
+  assert.equal(notification[0].data.qq,'10001')
+  assert.match(notification[1].data.text,/没办成.+发送被明确拒绝/)
+  const [failure]=await r.store.readFailLog()
+  assert.match(failure.reason,/发送被明确拒绝/)
 })
 
-test('到期承诺不再唤醒,直接收档',async()=>{
+test('过期提醒直接归档',async()=>{
   const r=setup()
-  await r.tool.execute({action:'create',intent:'每天发',schedule_kind:'daily',schedule_time:'12:00'},ev)
+  await r.tool.execute({action:'create',intent:'每天签到',schedule_kind:'daily',schedule_time:'12:00',static_message:'签到'},ev)
   r.clock.value=Date.parse('2026-12-25T12:00:05+08:00')
   await r.commitmentTick()
-  assert.equal(r.wakeCalls.length,0,'过期承诺不再唤醒')
+  assert.equal(r.botCalls.length,0)
   assert.equal(JSON.parse(r.data.get(prefix+'pending:list')).length,0)
 })
 
 test('renew 续期:权限 + 顺延一个默认周期 + 重置问询标记',async()=>{
   const r=setup()
-  await r.tool.execute({action:'create',intent:'每天中午12点发三角洲今日密码',schedule_kind:'daily',schedule_time:'12:00'},ev)
+  await r.tool.execute({action:'create',intent:'每天中午12点提醒大家签到',schedule_kind:'daily',schedule_time:'12:00',static_message:'记得签到'},ev)
   const [entry]=JSON.parse(r.data.get(prefix+'pending:list'))
   const shortId=entry.id.slice(4,14)
   assert.match(await r.tool.execute({action:'renew',commitment_id:shortId},{...ev,user_id:999}),/只能续自己创建的/)
@@ -117,41 +127,8 @@ test('renew 续期:权限 + 顺延一个默认周期 + 重置问询标记',async
   assert.equal(before.expiry_at,after.expiry_at-86400_000,'恰好差一天的顺延')
 })
 
-test('失约明说:wake 连续失败 3 次后,群内收到坦白 + faillog 记录',async()=>{
-  // agent 类承诺,wake 抛错但 bot 可用 → 重试超限后失约明说走 bot 直发
-  const data=new Map(),botCalls=[],logs=[]
-  const redis=commitmentRedis(data)
-  const bot={uin:'200',sendApi:async(...args)=>{botCalls.push(args);return {retcode:0,data:{message_id:'m1'}}}}
-  const clock={value:Date.parse('2026-11-09T20:00:00+08:00')}
-  const rt2=createCommitmentRuntime({
-    redis,logger:{info:m=>logs.push(String(m)),warn:m=>logs.push(String(m)),error:(m,e)=>logs.push(`${m} ${e instanceof Error?e.message:String(e)}`)},
-    getBot:()=>bot,
-    isSimulationGroup:async()=>true,
-    wakeSim:async()=>{throw new Error('sim wake boom')},
-    loadConfig:()=>({}),
-    now:()=>clock.value
-  })
-  const tool2=new rt2.CommitmentTool()
-  await tool2.execute({action:'create',intent:'每天中午12点发三角洲今日密码',schedule_kind:'daily',schedule_time:'12:00'},ev)
-  assert.equal(botCalls.length,0,'创建期不发消息')
-  let at=Date.parse('2026-11-10T12:00:05+08:00')
-  for(let i=0;i<6;i++){
-    clock.value=at
-    await rt2.commitmentTick()
-    at+=20000
-  }
-  const admission=botCalls.find(call=>String(call[1]?.message?.[1]?.data?.text||'').includes('没办成'))
-  assert.ok(admission,'失约明说消息已发出')
-  assert.match(admission[1].message[1].data.text,/没办成.+sim wake boom/,'明说带真实原因')
-  assert.equal(admission[1].message[0].data.qq,'10001','艾特创建人')
-  const faillog=JSON.parse(data.get(prefix+'faillog'))
-  assert.equal(faillog.length,1)
-  assert.equal(faillog[0].reason,'sim wake boom')
-  assert.equal(faillog[0].group_id,'20')
-})
-
-test('续约问询(static 群):到期前 3 天直发问一次,不重复追问',async()=>{
-  const r=setup({simGroups:[]})
+test('续约问询到期前 3 天发送一次',async()=>{
+  const r=setup()
   await r.tool.execute({action:'create',intent:'每天9点说早安',schedule_kind:'daily',schedule_time:'09:00',deliver:'static',static_message:'早安'},ev)
   const [entry]=JSON.parse(r.data.get(prefix+'pending:list'))
   // 跳到到期前 2 天(进入 3 天问询窗;daily 也已到期会正常执行)
@@ -167,18 +144,4 @@ test('续约问询(static 群):到期前 3 天直发问一次,不重复追问',a
   await r.commitmentTick()
   assert.equal(r.botCalls.filter(call=>String(call[1]?.message?.[1]?.data?.text||'').includes('天到期')).length,1,'问过不再追问')
   assert.match(r.botCalls[r.botCalls.length-1][1].message[1].data.text,/早安/,'日常 static 兑现不受影响')
-})
-
-test('续约问询(仿真群):agent 类到期前唤醒问续,renewal 卡片指引',async()=>{
-  const r=setup()
-  await r.tool.execute({action:'create',intent:'每天中午12点发三角洲今日密码',schedule_kind:'daily',schedule_time:'12:00'},ev)
-  const [entry]=JSON.parse(r.data.get(prefix+'pending:list'))
-  r.clock.value=Date.parse('2026-12-07T12:00:05+08:00')
-  await r.commitmentTick()
-  const renewalWake=r.wakeCalls.find(([,card])=>card.includes('天到期'))
-  assert.ok(renewalWake,'续约问询唤醒已发出')
-  assert.match(renewalWake[1],/action=renew/,'卡片指引 renew')
-  assert.match(renewalWake[1],/不再追问/)
-  const detail=JSON.parse(r.data.get(prefix+'detail:'+entry.id))
-  assert.ok(detail.renewal_asked_at>0)
 })

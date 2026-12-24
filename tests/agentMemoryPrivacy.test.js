@@ -28,17 +28,17 @@ const account = qq('19000001')
 const secondAccount = qq('19000002')
 const author = qq('170001')
 const otherAuthor = qq('170002')
-const simulationGroup = { account, kind: 'group', id: '310001' }
+const firstGroup = { account, kind: 'group', id: '310001' }
 const textGroup = { account, kind: 'group', id: '310002' }
 const friend = { account, kind: 'private', id: author.id }
 const otherRoleGroup = { account, kind: 'group', id: '310003' }
-const otherBotGroup = { ...simulationGroup, account: secondAccount }
-const unbound = { ...simulationGroup, id: '310004' }
+const otherBotGroup = { ...firstGroup, account: secondAccount }
+const unbound = { ...firstGroup, id: '310004' }
 const bindings = {
   version: 1,
   agents: [{ id: 'daily', personaId: 'default' }, { id: 'other', personaId: 'default' }],
   connections: [account, secondAccount].map((bot, index) => ({ id: `qq-${index}`, platform: 'qq', namespace: 'global', accountId: bot.id })),
-  bindings: [simulationGroup, textGroup, friend, otherRoleGroup, otherBotGroup].map(target => ({
+  bindings: [firstGroup, textGroup, friend, otherRoleGroup, otherBotGroup].map(target => ({
     connectionId: target.account === account ? 'qq-0' : 'qq-1', kind: target.kind, conversationId: target.id,
     agentId: target === otherRoleGroup ? 'other' : 'daily',
   })),
@@ -90,7 +90,7 @@ function createHost({ storage, isCurrent, direct = true, resolveDirectory, send,
   const runtime = createAgentRuntime({
     storage, adapters, logger: { ...logger, ...(warn ? { warn } : {}) }, isExecutionCurrent: isCurrent,
     ...(diagnostics ? { diagnostics } : {}),
-    privateChatEnabled: direct, useTextGroup: target => target.id === textGroup.id,
+    privateChatEnabled: direct, useTextGroup: target => target.kind === 'group',
     getSection: () => ({ rhythm: { enabled: false }, reflection: { enabled: false },
       wake: { probability: 0, proactiveProbability: 0, batchWindowMs: 1000 }, turn: { minSendGapMs: 0 } }),
     getExecutionConfig: () => ({}),
@@ -127,11 +127,7 @@ test('standalone privacy commands isolate scenes, actors, roles and accounts and
     },
     model(request) {
       models.push(request)
-      const isSimulation = request.messages.some(row => typeof row.content === 'string' && row.content.includes('【执行主体】'))
-      const response = isSimulation ? { content: '', tool_calls: [{ id: 'privacy-sim', type: 'function', function: {
-        name: 'simFinishTurn', arguments: JSON.stringify({ choice: 'chat', reason: '验证发送守卫', messages: [reply] }),
-      } }] } : { content: reply }
-      return { choices: [{ message: response }] }
+      return { choices: [{ message: { content: reply } }] }
     },
   })
   const direct = message(friend, '510001', commands.disable)
@@ -140,27 +136,27 @@ test('standalone privacy commands isolate scenes, actors, roles and accounts and
   const wrong = { kind: 'image' }
   try {
     for (const [target, text, actor] of [
-      [simulationGroup, '仿真群本地资料'], [textGroup, '文字群本地资料'], [friend, '私聊本地资料'],
+      [firstGroup, '第一组本地资料'], [textGroup, '文字群本地资料'], [friend, '私聊本地资料'],
       [otherRoleGroup, '同账号其他角色资料'], [otherBotGroup, '另一接收账号资料'], [textGroup, '另一位发言人资料', otherAuthor],
     ]) await seed(store, target, text, actor)
     await host.runtime.start()
     const rejected = [
       message(friend, '520001', commands.forget, { sender: otherAuthor }),
-      message(simulationGroup, '520002', commands.forget, { sender: account }),
-      message(simulationGroup, '520003', commands.forget, { sender: { ...author, namespace: 'another' } }),
-      message(simulationGroup, '520004', commands.forget, { parts: [{ kind: 'text', text: commands.forget }, wrong] }),
-      message(simulationGroup, '520005', commands.forget, { quote: { parts: [] } }),
-      message(simulationGroup, '520006', commands.forget, { quote: { messageId: '530000', parts: [] } }),
-      message(simulationGroup, '520007', commands.disable, { parts: [{ kind: 'text', text: commands.enable }] }),
-      message(simulationGroup, '520008', commands.forget, { binding: { ...directory.resolve(simulationGroup), revision: 'expired' } }),
+      message(firstGroup, '520002', commands.forget, { sender: account }),
+      message(firstGroup, '520003', commands.forget, { sender: { ...author, namespace: 'another' } }),
+      message(firstGroup, '520004', commands.forget, { parts: [{ kind: 'text', text: commands.forget }, wrong] }),
+      message(firstGroup, '520005', commands.forget, { quote: { parts: [] } }),
+      message(firstGroup, '520006', commands.forget, { quote: { messageId: '530000', parts: [] } }),
+      message(firstGroup, '520007', commands.disable, { parts: [{ kind: 'text', text: commands.enable }] }),
+      message(firstGroup, '520008', commands.forget, { binding: { ...directory.resolve(firstGroup), revision: 'expired' } }),
       message(unbound, '520009', commands.forget),
-      message(simulationGroup, '520010', commands.forget, { occurredAt: Date.now() - 3_600_001 }),
-      message(simulationGroup, '520011', commands.forget, { occurredAt: Date.now() + 180_000 }),
-      message(simulationGroup, '520012', commands.forget, { mentions: [account], directedToAccount: true }),
+      message(firstGroup, '520010', commands.forget, { occurredAt: Date.now() - 3_600_001 }),
+      message(firstGroup, '520011', commands.forget, { occurredAt: Date.now() + 180_000 }),
+      message(firstGroup, '520012', commands.forget, { mentions: [account], directedToAccount: true }),
     ]
     for (const event of rejected) await host.emit(event)
     for (const event of rejected) assert.equal(await inbox.canReply(event.message.conversation, event.message.messageId), false)
-    assert.deepEqual(await texts(store, simulationGroup), ['仿真群本地资料'])
+    assert.deepEqual(await texts(store, firstGroup), ['第一组本地资料'])
     assert.deepEqual(models, [])
     assert.deepEqual(deliveries, [])
 
@@ -170,18 +166,18 @@ test('standalone privacy commands isolate scenes, actors, roles and accounts and
     assert.deepEqual(deliveries[0].target, textGroup)
     assert.deepEqual(await texts(store, textGroup), [])
     assert.deepEqual(await texts(store, textGroup, otherAuthor), ['另一位发言人资料'])
-    assert.deepEqual(await texts(store, simulationGroup), ['仿真群本地资料'])
+    assert.deepEqual(await texts(store, firstGroup), ['第一组本地资料'])
     assert.deepEqual(await texts(store, friend), ['私聊本地资料'])
 
-    await host.emit(message(simulationGroup, '510004', '等待仿真回复', { directedToAccount: true, mentions: [account] }))
+    await host.emit(message(firstGroup, '510004', '等待第一组回复', { directedToAccount: true, mentions: [account] }))
     await host.emit(message(textGroup, '510005', '等待文字回复', { directedToAccount: true, mentions: [account] }))
     await waitFor(() => pendingTransports.length === 2, 'both normal sends at the transport guard')
     await host.emit(direct)
     await waitFor(() => deliveries.length === 2, 'private disable is independent of both in-flight group sends')
     assert.deepEqual(deliveries[1].target, friend)
     assert.equal(deliveries[1].replyTo, undefined)
-    assert.equal((await store.getRedactions(memoryAt(simulationGroup))).disabled, true)
-    assert.deepEqual(await texts(store, simulationGroup), [])
+    assert.equal((await store.getRedactions(memoryAt(firstGroup))).disabled, true)
+    assert.deepEqual(await texts(store, firstGroup), [])
     assert.deepEqual(await texts(store, friend), [])
     assert.deepEqual(await texts(store, otherRoleGroup), ['同账号其他角色资料'])
     assert.deepEqual(await texts(store, otherBotGroup), ['另一接收账号资料'])
@@ -325,15 +321,15 @@ test('privacy effects and receipt are atomic if a process loses the Redis commit
 test('a pending privacy command cannot cross a role rebind or a disabled friend boundary', redisTest, async t => {
   const { storage, isCurrent } = await createAgentRedisFixture(t, 'agent-memory-privacy-rebind')
   const before = createAgentBindingDirectory(bindings, 'before-rebind')
-  const afterConfig = { ...bindings, bindings: bindings.bindings.map(item => item.conversationId === simulationGroup.id && item.connectionId === 'qq-0'
+  const afterConfig = { ...bindings, bindings: bindings.bindings.map(item => item.conversationId === firstGroup.id && item.connectionId === 'qq-0'
     ? { ...item, agentId: 'other' } : item) }
   const after = createAgentBindingDirectory(afterConfig, 'after-rebind')
   const store = createPersonMemoryStore({ redis: storage })
   const inbox = createAgentInbox(storage)
-  const groupCommand = message(simulationGroup, '620001', commands.forget)
+  const groupCommand = message(firstGroup, '620001', commands.forget)
   const privateCommand = message(friend, '620002', commands.disable)
-  await seed(store, simulationGroup, '换绑前仍受保护的资料')
-  await inbox.accept({ event: groupCommand, bindingToken: agentBindingToken(before.resolve(simulationGroup)), privacyCommand: 'forget' })
+  await seed(store, firstGroup, '换绑前仍受保护的资料')
+  await inbox.accept({ event: groupCommand, bindingToken: agentBindingToken(before.resolve(firstGroup)), privacyCommand: 'forget' })
   // The current binding is valid for this friend, but the host still must opt in to private chat.
   await inbox.accept({ event: privateCommand, bindingToken: agentBindingToken(after.resolve(friend)), privacyCommand: 'disable' })
   const touched = []
@@ -343,8 +339,8 @@ test('a pending privacy command cannot cross a role rebind or a disabled friend 
   try {
     await host.runtime.start()
     assert.equal(await inbox.next({ account, kind: 'privacy' }), null)
-    assert.deepEqual(await texts(store, simulationGroup), ['换绑前仍受保护的资料'])
-    assert.equal((await store.getRedactions(memoryAt(simulationGroup, author, 'other'))).forgottenBefore, 0)
+    assert.deepEqual(await texts(store, firstGroup), ['换绑前仍受保护的资料'])
+    assert.equal((await store.getRedactions(memoryAt(firstGroup, author, 'other'))).forgottenBefore, 0)
     assert.equal((await store.getRedactions(memoryAt(friend))).disabled, false)
     const late = message(friend, '620003', commands.disable)
     await host.emit(late)
@@ -371,9 +367,7 @@ test('a pending intake fences new same-account models while another account stay
     send: async () => ({ state: 'sent', messageId: '960001' }),
     model(request) {
       received.push(JSON.stringify(request.messages))
-      return { choices: [{ message: { content: '', tool_calls: [{ id: 'privacy-test-finish', type: 'function', function: {
-        name: 'simFinishTurn', arguments: JSON.stringify({ choice: 'silent', reason: '验收结束' }),
-      } }] } }] }
+      return { choices: [{ message: { content: '' } }] }
     },
   })
   const secret = '清空前的专属人物资料'
@@ -461,7 +455,7 @@ test('a standalone QQ process keeps commands out of model requests and aborts a 
   }))
   ownerStorage = await openAgentRedis({ url, instance, onLost() {} })
   const stored = createPersonMemoryStore({ redis: ownerStorage.storage })
-  await seed(stored, simulationGroup, '进程验收仿真群资料')
+  await seed(stored, firstGroup, '进程验收第一组资料')
   await seed(stored, textGroup, '进程验收文字群资料')
   await seed(stored, friend, '进程验收私聊资料')
   await ownerStorage.close()
@@ -490,13 +484,13 @@ test('a standalone QQ process keeps commands out of model requests and aborts a 
     websocket.send(JSON.stringify(frame))
   }
   const bad = [{ type: 'reply', data: {} }, { type: 'text', data: { text: commands.disable } }]
-  send(simulationGroup, 710001, commands.disable, { message: bad })
-  send(simulationGroup, 710002, commands.disable, { message: `[CQ:reply]${commands.disable}` })
-  send(simulationGroup, 710003, commands.disable, { message: `[CQ:reply,id=0]${commands.disable}` })
-  send(simulationGroup, 710004, commands.disable, { time: undefined })
-  send(simulationGroup, 710005, commands.disable, { time: Math.floor(Date.now() / 1000) - 7 * 86_400 - 1 })
+  send(firstGroup, 710001, commands.disable, { message: bad })
+  send(firstGroup, 710002, commands.disable, { message: `[CQ:reply]${commands.disable}` })
+  send(firstGroup, 710003, commands.disable, { message: `[CQ:reply,id=0]${commands.disable}` })
+  send(firstGroup, 710004, commands.disable, { time: undefined })
+  send(firstGroup, 710005, commands.disable, { time: Math.floor(Date.now() / 1000) - 7 * 86_400 - 1 })
   send(friend, 710006, commands.disable, { sub_type: 'group' })
-  send(simulationGroup, 710007, commands.forget)
+  send(firstGroup, 710007, commands.forget)
   send(textGroup, 710008, commands.forget)
   send(friend, 710009, commands.disable)
   send(friend, 710010, commands.enable, { message: commands.enable })
@@ -533,7 +527,7 @@ test('a standalone QQ process keeps commands out of model requests and aborts a 
   child.kill('SIGTERM')
   assert.deepEqual(await childExit, [0, null])
   assert.deepEqual(deliveries.map(({ action, params }) => [action, params.group_id ?? params.user_id]), [
-    ['send_group_msg', Number(simulationGroup.id)], ['send_group_msg', Number(textGroup.id)],
+    ['send_group_msg', Number(firstGroup.id)], ['send_group_msg', Number(textGroup.id)],
     ['send_private_msg', Number(author.id)], ['send_private_msg', Number(author.id)], ['send_private_msg', Number(author.id)],
   ])
   for (const [index, id] of [[0, '710007'], [1, '710008']]) {
@@ -542,10 +536,10 @@ test('a standalone QQ process keeps commands out of model requests and aborts a 
   assert.equal(deliveries[2].params.message.some(part => part.type === 'reply'), false)
   ownerStorage = await openAgentRedis({ url, instance, onLost() {} })
   const after = createPersonMemoryStore({ redis: ownerStorage.storage })
-  assert.deepEqual(await texts(after, simulationGroup), [])
+  assert.deepEqual(await texts(after, firstGroup), [])
   assert.deepEqual(await texts(after, textGroup), [])
   assert.deepEqual(await texts(after, friend), [])
-  const state = await after.getRedactions(memoryAt(simulationGroup))
+  const state = await after.getRedactions(memoryAt(firstGroup))
   assert.equal(state.disabled, false)
   assert.equal(state.scenes.length, 2)
   assert.ok(state.scenes.every(rule => !rule.disabled))

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createSimulationAgentFiles, normalizeSimulationMessageFiles, simulationFileMetadata } from '../dist/backend/modules/simulation/infrastructure/simulationAgentFiles.js'
-import { compactSimMessage } from '../dist/backend/modules/simulation/domain/messageView.js'
+import { createSimulationAgentFiles, normalizeSimulationMessageFiles, simulationFileMetadata } from '../dist/backend/modules/conversation/infrastructure/agentMessageFiles.js'
 
 const at = 1_800_000_000_000
 const account = { platform: 'fixture', namespace: 'files', id: 'robot' }
@@ -64,8 +63,6 @@ test('file metadata and views retain bounded names without provider resources, i
   message.files[0].base64 = 'must-not-persist'
   const normalized = normalizeSimulationMessageFiles(message)
   assert.doesNotMatch(JSON.stringify(normalized), /must-not-persist/u)
-  const view = compactSimMessage(normalized, at)
-  assert.match(view, /1.direct.xlsx/u); assert.match(view, /引用文件：1.quoted.xlsx/u); assert.match(view, /本条序号仅读直接文件/u)
 })
 
 test('explicit URLs require an exact token in freshly verified current human text', async () => {

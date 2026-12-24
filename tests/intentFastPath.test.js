@@ -1,12 +1,7 @@
 import test from "node:test"
-import { readPluginSources, readSource } from "./helpers/pluginSources.js"
+import { readSource } from "./helpers/pluginSources.js"
 import assert from "node:assert/strict"
-import fs from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { shouldSkipIntentModel, shouldSampleSkippedIntent } from "../dist/backend/modules/conversation/domain/intentFastPath.js"
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 test("plain casual chatter skips the intent model", () => {
   assert.equal(shouldSkipIntentModel({ text: "哈哈哈今天好累哦" }), true)
@@ -49,5 +44,4 @@ test("handleTool keeps the fast path and its prompt layer budget", () => {
   // 闲聊快路径的层计算裁剪(在 composer 内按回合画像判定)
   assert.ok(composerSrc.includes("const chatFastPath = profile?.profile === \"chat\""), "层计算按画像裁剪")
   assert.ok(composerSrc.includes("!knowledgeSearcher || !rawMessageText || chatFastPath"), "知识库检索跳过")
-  assert.ok(composerSrc.includes("chatFastPath || !globalStyleLearnerManager\n    ? null\n    : globalStyleLearnerManager.buildRelevantPrompt"), "语义风格检索跳过")
 })

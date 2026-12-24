@@ -69,6 +69,7 @@ export interface JarvisPersonaBindingSettings {
 }
 
 export interface JarvisSettingsData {
+  readonly doNotDisturb?: boolean
   readonly quietHours: JarvisQuietHoursSettings
   readonly voice: JarvisVoiceSettings
   readonly zones: readonly GeofenceZone[]

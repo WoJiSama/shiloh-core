@@ -4,12 +4,7 @@ import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createAgentBindingDirectory, createAgentRuntime } from '../dist/backend/core/index.js'
 import { createAgentTools } from '../dist/backend/modules/tools/infrastructure/agentTools.js'
-import { createDefaultSimSession } from '../dist/backend/modules/simulation/domain/simConfig.js'
-import { compactSimMessage } from '../dist/backend/modules/simulation/domain/messageView.js'
-import { normalizeSimulationMessageVideo } from '../dist/backend/modules/simulation/infrastructure/simulationAgentVideo.js'
-import { simulationAddressKey } from '../dist/backend/modules/simulation/infrastructure/simulationAddress.js'
-import { simulationBusyKey, simulationSessionKey } from '../dist/backend/modules/simulation/infrastructure/simSessionStore.js'
-import { agentBindingToken, agentPersonaScopeId, platformAccountKey } from '../dist/backend/modules/runtime/domain/agentBindings.js'
+import { agentPersonaScopeId, platformAccountKey } from '../dist/backend/modules/runtime/domain/agentBindings.js'
 import { createPersonMemoryStore } from '../dist/backend/modules/memory/infrastructure/personMemoryStore.js'
 import { personMemoryAddress } from '../dist/backend/modules/memory/infrastructure/personMemoryContext.js'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
@@ -24,7 +19,7 @@ const resource = { kind: 'url', value: 'https://qq.example/video.mp4?private-vid
 const definition = execute => ({ name: 'videoAnalysisTool', description: 'Source-scoped video analysis fixture', parameters, dataPolicy: 'ephemeral', execute })
 const done = { status: 'succeeded', content: marker }
 const call = (name, input = {}) => ({ choices: [{ message: { content: '', tool_calls: [{ id: name + '-call', type: 'function', function: { name, arguments: JSON.stringify(input) } }] } }] })
-const finish = () => call('simFinishTurn', { choice: 'chat', reason: derived, messages: [derived] })
+const finish = () => ({ choices: [{ message: { content: derived } }] })
 async function waitFor(probe, diagnostic) {
   const until = performance.now() + 8000
   while (performance.now() < until) { if (await probe()) return; await delay(15) }
@@ -47,15 +42,6 @@ test('readVideo is exposed only to declared ephemeral human group tools and owns
     assert.equal((await wrapped.getExtraTools([tool.name])[0].execute({}, {})).status, 'success')
   }
   assert.equal(reads, 1)
-})
-
-test('video metadata reload drops arbitrary fields and clamps direct/quoted counts', () => {
-  const message = { seq: 1, userId: 'human', name: '人', text: '', at: Date.now(), imageCount: 0, videoCount: 9999,
-    quoteSource: { messageId: 'quoted', invalidatedAt: 0, video: { count: 9999, authorId: 'other', occurredAt: Date.now(), url: resource.value, base64: video.base64 } } }
-  const clean = normalizeSimulationMessageVideo(message)
-  assert.equal(clean.videoCount, 20); assert.equal(clean.quoteSource.video.count, 20)
-  assert.doesNotMatch(JSON.stringify(clean), /private-video-signed-url|base64|url/u)
-  assert.match(compactSimMessage(clean, message.at), /视频/u)
 })
 
 const redisTest = { skip: !redisAvailable, timeout: 25_000 }
@@ -87,23 +73,19 @@ async function fixture(t, settings = {}) {
     connections: [{ id: 'connection', platform: account.platform, namespace: account.namespace, accountId: account.id }],
     bindings: [{ connectionId: 'connection', kind: 'group', conversationId: target.id, agentId: 'role' }] }
   let directory = createAgentBindingDirectory(config, 'video-initial'), accept, now = Date.now(), completed = false, attempts = 0, forwardVersion = 1
-  const binding = directory.resolve(target), key = simulationAddressKey(target), address = personMemoryAddress(target)
+  const binding = directory.resolve(target), address = personMemoryAddress(target)
   const identity = { botId: address.botId, personaId: agentPersonaScopeId(binding.agentId) }, memory = createPersonMemoryStore({ redis: storage, now: () => now })
-  const initial = createDefaultSimSession(now)
-  initial.bootstrapSent = true; initial.botId = account.id; initial.bindingToken = agentBindingToken(binding); initial.personaId = identity.personaId
-  initial.wakeConfig.triggers = { ...initial.wakeConfig.triggers, probability: 0, question: false, nameMention: false, anyMessage: false }; initial.nextProactiveCheckAt = now + 86_400_000
-  await storage.set(simulationSessionKey(key), JSON.stringify(initial))
   const originals = new Map(), reads = [], requests = [], sends = [], diagnostics = [], observations = [], effects = []
   const effect = port => { if (settings.observer) effects.push({ port, depth: settings.observer.depth }) }
   const forwardAuthors = [{ author: { ...account, id: 'ancestor' }, occurredAt: now - 3000 }, { author: { ...account, id: 'leaf' }, occurredAt: now - 2000 }]
-  const session = async () => JSON.parse(await storage.get(simulationSessionKey(key)) || 'null')
-  const settled = async () => !await reader.exists(prefix + simulationBusyKey(key)) && !await reader.lLen(prefix + `agent:inbox:simulation:${platformAccountKey(account)}`)
+  const settled = async () => !await reader.lLen(prefix + `agent:inbox:group-text:${platformAccountKey(account)}`)
   let f
   const registry = { builtIn: [definition(async (_input, context) => {
     try { await settings.beforeVideo?.(f, context); assert.deepEqual(await context.readVideo(), video); await settings.afterVideo?.(f, context); return done }
     finally { completed = true }
   })] }
   const host = createAgentRuntime({ storage, isExecutionCurrent: redis.isCurrent, now: () => now,
+    useTextGroup: () => true, groupTextTools: () => ['videoAnalysisTool'],
     ...(settings.observer ? { observeExecutionCurrent: check => settings.observer.observe(check),
       isExecutionCurrent: () => redis.isCurrent() && settings.observer.isCurrent() } : {}),
     adapters: [{ id: 'connection', account, botName: 'fixture', botUserId: account.id, isReady: () => Boolean(accept),
@@ -148,7 +130,7 @@ async function fixture(t, settings = {}) {
       return finish()
     },
   })
-  f = { ...redis, host, target, sender, binding, identity, address, memory, originals, reads, requests, sends, diagnostics, observations, effects, forwardAuthors, session, settled,
+  f = { ...redis, host, target, sender, binding, identity, address, memory, originals, reads, requests, sends, diagnostics, observations, effects, forwardAuthors, settled,
     get now() { return now }, get attempts() { return attempts },
     replaceForward() { forwardVersion++ },
     removeVideoDefinition() { registry.builtIn = [] },
@@ -159,14 +141,14 @@ async function fixture(t, settings = {}) {
         parts: [...(text ? [{ kind: 'text', text }] : []), ...Array.from({ length: videos }, () => ({ kind: 'video', resource, name: 'native-video-reference-must-not-persist' })), ...(forward ? [{ kind: 'forward', id: 'forward-root' }] : [])],
         mentions: directed ? [account] : [], directedToAccount: directed, ...(quoteId ? { quote: { messageId: quoteId, author: { ...sender, id: 'forged-inbound-quote-author' }, parts: [] } } : {}) }
       originals.set(id, structuredClone(message)); await accept({ kind: 'message', message })
-      if (!directed) await waitFor(async () => (await session())?.recent?.some(row => row.messageId === id) && await settled(), () => `video metadata ingress: ${diagnostics.join('|')}`)
+      if (!directed) await waitFor(settled, () => `video source ingress: ${diagnostics.join('|')}`)
     },
     async run(extra = {}) {
       now++; await f.emit('trigger', { text: '请分析这个视频', directed: true, videos: 1, ...extra })
-      await waitFor(async () => completed && await settled(), () => `video turn: ${diagnostics.join('|')}`); await host.runtime.drain()
+      await waitFor(async () => completed && await settled(), () => `video turn: ${diagnostics.join('|')}`)
     },
     async assertEphemeral() {
-      const snapshot = await session(); assert.equal(snapshot.lastConfirmedChat, undefined); assert.deepEqual(observations, [])
+      assert.deepEqual(observations, [])
       for (const redisKey of await reader.keys(prefix + '*')) if (await reader.type(redisKey) === 'string') {
         const saved = await reader.get(redisKey)
         for (const value of [marker, derived, video.base64, resource.value, 'native-video-reference-must-not-persist']) assert.ok(!saved.includes(value), `temporary video data escaped at ${redisKey}`)
@@ -207,16 +189,6 @@ test('Core video observation fences a source version changed mid-check before na
   })
 })
 
-test('Core retains pure video metadata, ignores forged quote identity and strips native resources before persistence', redisTest, async t => {
-  const f = await fixture(t)
-  await f.emit('pure-video', { videos: 2 })
-  await f.emit('quoted-video', { quoteId: 'pure-video' })
-  const snapshot = await f.session(), direct = snapshot.recent.find(row => row.messageId === 'pure-video'), quoted = snapshot.recent.find(row => row.messageId === 'quoted-video')
-  assert.equal(direct.videoCount, 2); assert.equal(quoted.quoteSource.video.count, 2); assert.equal(quoted.quoteSource.video.authorId, sender.id)
-  assert.match(compactSimMessage(direct, f.now), /视频/u); assert.equal(f.requests.length, 0)
-  await f.assertEphemeral()
-})
-
 test('current, quoted and forwarded video reading fixes the trigger, downloads once and rechecks provenance through final send', redisTest, async t => {
   for (const source of ['current', 'reply', 'forward', 'quoted-forward']) await t.test(source, async t => {
     const f = await fixture(t)
@@ -236,32 +208,6 @@ test('a direct current video remains readable when an unrelated reply cannot be 
   assert.equal(f.reads.filter(read => !read.inspectOnly).length, 1)
   assert.ok(f.requests.some(request => request.messages.some(message => message.role === 'tool' && message.name === 'videoAnalysisTool' && message.content.includes(marker))))
   assert.equal(f.sends.length, 1); await f.assertEphemeral()
-})
-
-test('only a mention plus video provides a human-directed analysis request without visible text', redisTest, async t => {
-  const f = await fixture(t)
-  await f.run({ text: '' })
-  assert.equal(f.reads.filter(read => !read.inspectOnly).length, 1)
-  assert.ok(f.requests.some(request => request.messages.some(message => message.role === 'tool' && message.name === 'videoAnalysisTool' && message.content.includes(marker))))
-  assert.equal(f.sends.length, 1); assert.equal((await f.session()).recent.find(message => message.messageId === 'trigger').text, '@你')
-  await f.assertEphemeral()
-})
-
-test('a non-directed pure video survives session reload and privacy filtering without acquiring a tool turn', redisTest, async t => {
-  const f = await fixture(t)
-  await f.emit('pure-video', { videos: 1 })
-  await f.emit('quote-only-video', { quoteId: 'pure-video' })
-  assert.equal(f.requests.length, 0); assert.equal(f.reads.length, 0)
-  assert.equal((await f.session()).recent.find(message => message.messageId === 'pure-video').videoCount, 1)
-  await f.run()
-  const retained = (await f.session()).recent.find(message => message.messageId === 'pure-video')
-  assert.ok(retained, 'loading and privacy-filtering another turn preserves the bounded video source')
-  assert.equal(retained.videoCount, 1); assert.equal(retained.text, '')
-  const retainedQuote = (await f.session()).recent.find(message => message.messageId === 'quote-only-video')
-  assert.ok(retainedQuote, 'a verified quote-only video also has a nonempty privacy-source excerpt')
-  assert.equal(retainedQuote.quoteSource.video.count, 1)
-  assert.ok(f.reads.every(read => read.id === 'trigger'), 'the unrelated pure video never becomes an autonomous video source')
-  await f.assertEphemeral()
 })
 
 test('removing a completed video tool definition cancels its pending derived model continuation and the whole turn', redisTest, async t => {

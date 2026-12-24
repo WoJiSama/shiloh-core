@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { AgentBindingSnapshot } from '../../../contracts/agentBinding.js'
 import type { CommitmentRedisLike } from '../../../contracts/commitments.js'
 import { agentConversationKey } from '../../runtime/domain/agentBindings.js'
-import { sanitizeUntrustedText } from '../../simulation/domain/safety.js'
+import { sanitizeUntrustedText } from '../../conversation/domain/conversationInputSafety.js'
 
 export interface StaticKnowledgeEntry { id: string; text: string }
 const swap = 'if (redis.call("GET", KEYS[1]) or "") ~= ARGV[1] then return 0 end redis.call("SET", KEYS[1], ARGV[2]) return 1'

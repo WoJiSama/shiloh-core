@@ -3,11 +3,9 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { NTabs } from 'naive-ui'
 import diceSchema from '../../../../src/modules/config/domain/schemas/shared/dice'
 import trackingSchema from '../../../../src/modules/config/domain/schemas/shared/tracking'
-import memorySchema from '../../../../src/modules/config/domain/schemas/shared/memory'
 import type { ConfigSchemaItem } from '../../../../src/contracts/configSchema'
 import SchemaPage from '../pages/SchemaPage.vue'
 import ConversationPage from '../pages/ConversationPage.vue'
-import SemanticPage from '../pages/SemanticPage.vue'
 import CommandsPage from '../pages/CommandsPage.vue'
 import SchemaField from '../components/SchemaField.vue'
 import SaveBar from '../components/SaveBar.vue'
@@ -58,8 +56,7 @@ function view(kind: PolicyKind, schema: ConfigSchemaItem[]): SchemaView {
 }
 const fixtures = {
   dice: view('dice', diceSchema),
-  tracking: view('tracking', trackingSchema),
-  memory: view('memory', memorySchema)
+  tracking: view('tracking', trackingSchema)
 }
 const conversation: SchemaView = {
   key: 'conversation',
@@ -110,10 +107,8 @@ beforeEach(() => {
   vi.mocked(api).mockReset()
   vi.mocked(api).mockImplementation(async (path) => {
     if (path === '/api/config/conversation') return clone(conversation)
-    for (const kind of ['dice', 'tracking', 'memory'] as const)
+    for (const kind of ['dice', 'tracking'] as const)
       if (path === `/api/config/${kind}`) return clone(fixtures[kind])
-    if (path.endsWith('/stats')) return { enabled: false }
-    if (path.endsWith('/eval-history')) return { history: [] }
     if (path.endsWith('/emoji-admission')) return { allow: [], reject: [] }
     if (path.endsWith('/data')) return { domains: [], commandCount: 0 }
     return {}
@@ -127,8 +122,7 @@ afterEach(() => {
 describe('migrated policy settings', () => {
   it.each([
     ['dice', 11],
-    ['tracking', 54],
-    ['memory', 35]
+    ['tracking', 54]
   ] as const)(
     'makes all %s fields reachable once, including advanced fields',
     async (kind, count) => {
@@ -161,17 +155,15 @@ describe('migrated policy settings', () => {
   )
 
   it('keeps newly added or renamed schema groups reachable', () => {
-    for (const kind of ['tracking', 'memory'] as const) {
-      const sections = policySections(kind, [
-        {
-          label: '将来新增的小节',
-          fields: [{ field: 'future.setting', label: '新设置', component: 'Switch' }]
-        }
-      ])
-      expect(sections).toHaveLength(1)
-      expect(sections[0]!.id).toBe('other')
-      expect(sections[0]!.groups[0]!.fields[0]!.field).toBe('future.setting')
-    }
+    const sections = policySections('tracking', [
+      {
+        label: '将来新增的小节',
+        fields: [{ field: 'future.setting', label: '新设置', component: 'Switch' }]
+      }
+    ])
+    expect(sections).toHaveLength(1)
+    expect(sections[0]!.id).toBe('other')
+    expect(sections[0]!.groups[0]!.fields[0]!.field).toBe('future.setting')
   })
 
   it('preserves independent conversation and tracking drafts while a tracking save completes on another tab', async () => {
@@ -215,26 +207,6 @@ describe('migrated policy settings', () => {
     })
     await task(wrapper, '对话设置任务分区', '对话追踪')
     expect(field(wrapper, 'conversationTrackingEnabled').props('modelValue')).toBe(true)
-  })
-
-  it('opens memory policy even when operational status fails, retaining drafts across task tabs', async () => {
-    vi.mocked(api).mockImplementation(async (path) => {
-      if (path.endsWith('/stats')) throw new Error('索引暂不可用')
-      return clone(fixtures.memory)
-    })
-    const wrapper = create(SemanticPage)
-    await flushPromises()
-    await task(wrapper, '记忆任务分区', '记忆策略')
-    expect(field(wrapper, 'memorySystem.enabled').exists()).toBe(true)
-    field(wrapper, 'memorySystem.enabled').vm.$emit('update:modelValue', true)
-    await task(wrapper, '记忆任务分区', '记忆运营')
-    expect(wrapper.text()).toContain('索引暂不可用')
-    await task(wrapper, '记忆任务分区', '记忆策略')
-    expect(field(wrapper, 'memorySystem.enabled').props('modelValue')).toBe(true)
-    expect(hasUnsavedChanges()).toBe(true)
-    expect(
-      vi.mocked(api).mock.calls.filter(([path]) => path === '/api/config/memory')
-    ).toHaveLength(1)
   })
 
   it('separates dice basics from reply templates and only loads basic settings when opened', async () => {

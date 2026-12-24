@@ -7,6 +7,7 @@ import type { AgentGroupMemoryCleanup } from '../contracts/groupMemory.js'
 import type { AgentSourceMemoryCleanup } from '../contracts/sourceMemoryCleanup.js'
 import type { UnifiedScopeKey } from '../contracts/unifiedStorage.js'
 import { WEB_EVIDENCE_CLEANUP_PARTITION } from '../contracts/webEvidence.js'
+import { HISTORICAL_COGNITION_PARTITION } from '../modules/memory/infrastructure/historicalCognitionCleanup.js'
 import { AgentConsoleError, type AgentConsoleContext, type AgentConsoleAuthPort } from '../contracts/agentConsole.js'
 import { ForgetOperationConflictError, type ForgetCleanupOwner, type ForgetCleanupState, type ForgetImpact, type ForgetOperationGuard, type ForgetOperationKind, type ForgetOperationReceipt, type ForgetOperationStore } from '../contracts/forgetOperation.js'
 import { agentBindingToken, agentConversationKey } from '../modules/runtime/domain/agentBindings.js'
@@ -26,7 +27,6 @@ interface CharacterPort {
 export interface StandaloneAgentForgetOperations {
   read(operationId: string, context: AgentConsoleContext): Promise<Data>
   profile(input: { userId: string; field?: string; value?: string; requestId?: string }, context: AgentConsoleContext): Promise<Data>
-  character(input: { scopeKey: string; memoryId: string; requestId?: string }, context: AgentConsoleContext): Promise<Data>
 }
 
 function fail(code: ConstructorParameters<typeof AgentConsoleError>[0]): never { throw new AgentConsoleError(code) }
@@ -76,7 +76,6 @@ export function createStandaloneAgentForgetOperations(options: {
   readonly bindings: { resolve(target: AgentBindingSnapshot['target']): AgentBindingSnapshot | undefined }
   readonly auth: Pick<AgentConsoleAuthPort, 'authorize'>
   readonly profiles: ProfilePort
-  readonly characters: CharacterPort
   readonly localEmojiCleanup?: Pick<AgentLocalEmojiRuntime, 'purgeSubject'>
   readonly semanticMemoryCleanup?: AgentSemanticMemoryCleanup
   readonly conversationMemoryCleanup?: AgentConversationMemoryCleanup
@@ -206,7 +205,9 @@ export function createStandaloneAgentForgetOperations(options: {
     if (!result || result.usage !== 'blocked' || !Array.isArray(result.partitions)) fail('unavailable')
     const byId = new Map(result.partitions.map(item => [item.id, item]))
     const expected = ownerImpacts(owner, binding, 'unknown')
-    if (byId.has(WEB_EVIDENCE_CLEANUP_PARTITION)) expected.push({ ...expected[0]!, id: WEB_EVIDENCE_CLEANUP_PARTITION })
+    for (const id of [WEB_EVIDENCE_CLEANUP_PARTITION, HISTORICAL_COGNITION_PARTITION]) {
+      if (byId.has(id)) expected.push({ ...expected[0]!, id })
+    }
     if (byId.size !== result.partitions.length || result.partitions.length !== expected.length) fail('unavailable')
     const impacts = expected.map(item => {
       const row = byId.get(item.id)
@@ -335,48 +336,6 @@ export function createStandaloneAgentForgetOperations(options: {
             ? await runCleanup(await options.store.markCommitted(operationId, { impacts }, lease), context, binding, lease)
             : await checked(context, operationName, binding, () => finish(operationId, impacts, lease))
           return { ok: true, message: result.phase === 'unknown' ? '来源删除已确认；部分关联清理尚未完成，可继续原请求' : '来源删除已确认；其他存储的完整清理证明暂不支持', ...(field === undefined ? {} : { profile: profileResult }), ...result } as unknown as Data
-        } catch (error) { await failed(operationId, error, lease); throw error }
-      })
-    },
-    async character(input, context) {
-      return owned(async operationId => {
-        const binding = current(context), scopeKey = token(input.scopeKey, 4096), memoryId = token(input.memoryId, 512), operationName = 'simulation.group-write'
-        if (binding.target.kind !== 'group' || agentConversationKey(binding) !== scopeKey) fail('conflict')
-        const requestId = requestToken(input.requestId), requestDigest = digest(['character-memory', scopeKey, memoryId]), lease = guard(context, operationName, binding)
-        const previous = await existing(requestId, binding, 'character-memory', requestDigest, context, operationName)
-        if (previous) return previous as unknown as Data
-        const before = await checked(context, 'simulation.group-read', binding, () => options.characters.describeGroup(scopeKey, context)), character = before.character as Data | undefined
-        if (!character || !records(character.memories).some(item => id(item) === memoryId)) fail('not_found')
-        const receipt = await begin({ operationId, requestId, requestDigest, kind: 'character-memory', binding,
-          subject: { groupId: scopeKey, memoryId }, sourceRevision: binding.revision }, lease)
-        await authorize(context, operationName, binding)
-        if (receipt.operationId !== operationId) return receipt as unknown as Data
-        try {
-          await checked(context, operationName, binding, () => options.characters.controlCharacter(scopeKey, 'delete-memory', memoryId, context))
-          const after = await checked(context, 'simulation.group-read', binding, () => options.characters.describeGroup(scopeKey, context)), updated = after.character as Data | undefined
-          if (!updated || records(updated.memories).some(item => id(item) === memoryId)) fail('unavailable')
-          const partition = `character:${scopeKey}`, liveMemories = new Set(records(updated.memories).map(id))
-          const removedMemories = records(character.memories).filter(item => !liveMemories.has(id(item)))
-          const removedMemoryRefs = new Set(removedMemories.map(item => `memory:${id(item)}`))
-          const impacts: ForgetImpact[] = removedMemories.map(item => impact('character-memory', id(item), partition))
-          const goals = new Map(records(updated.goals ?? []).map(item => [id(item), item]))
-          for (const goal of records(character.goals ?? [])) {
-            const next = goals.get(id(goal))
-            if (!next || next.status === 'abandoned' && goal.status !== 'abandoned') impacts.push(impact('character-goal', id(goal), partition))
-          }
-          const priorActivity = before.activities as Data | undefined, nextActivity = after.activities as Data | undefined
-          for (const [key, impactKind] of [['works', 'character-work'], ['shared', 'character-shared-derived'], ['sharedPending', 'character-shared-derived']] as const) {
-            if (!priorActivity || !nextActivity) continue
-            const remaining = new Map(records(nextActivity[key] ?? []).map(item => [id(item), item]))
-            for (const item of records(priorActivity[key] ?? [])) {
-              const next = remaining.get(id(item))
-              if (!next || key === 'works' && hasPrunedMemoryVersion(item, next, removedMemoryRefs)) impacts.push(impact(impactKind, id(item), partition))
-            }
-          }
-          impacts.push(impact('partition', 'source-consumers', partition, 'unsupported'))
-          const unique = [...new Map(impacts.map(item => [JSON.stringify([item.kind, item.partition, item.id]), item])).values()]
-          const result = await checked(context, operationName, binding, () => finish(operationId, unique, lease))
-          return { ok: true, message: '角色来源及可观察依赖已处理；其他存储的完整清理证明暂不支持', ...result } as unknown as Data
         } catch (error) { await failed(operationId, error, lease); throw error }
       })
     },

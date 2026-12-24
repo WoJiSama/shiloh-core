@@ -1,6 +1,4 @@
 import type {
-  ButlerBriefingKind,
-  ButlerBriefingReport,
   JarvisMemoryConsolidationResponse,
   JarvisMemoryDto,
   JarvisMemoryScopeDto,
@@ -9,8 +7,6 @@ import type {
 import { api as apiRequest } from './api'
 
 export type {
-  ButlerBriefingSettings,
-  ButlerBriefingReport,
   ButlerConsolidationRunResult,
   ButlerMemoryConsolidationSettings,
   JarvisMcpServerSetting,
@@ -95,13 +91,4 @@ export function probeJarvisMcpServer(name: string) {
     `${mcpServersPath}/${encodeURIComponent(name)}/probe`,
     { method: 'POST' }
   )
-}
-
-export function runJarvisBriefing(
-  payload: { kind?: ButlerBriefingKind; deliver?: boolean; force?: boolean } = {}
-) {
-  return apiRequest<{ readonly report: ButlerBriefingReport }>('/api/jarvis/briefing/run', {
-    method: 'POST',
-    body: JSON.stringify(payload)
-  })
 }

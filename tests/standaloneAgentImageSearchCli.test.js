@@ -13,12 +13,9 @@ import { WebSocketServer } from 'ws'
 
 const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
 const preload = fileURLToPath(new URL('./helpers/imageSearchPreload.mjs', import.meta.url))
-const { simulationAddressKey } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/simulation/infrastructure/simulationAddress.js')).href)
-const { simulationBusyKey, simulationSessionKey } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/simulation/infrastructure/simSessionStore.js')).href)
 const BOT = 19000931, USER = 330931, GROUP = 310931, OTHER_GROUP = 310932
 const KEY = 'IMAGE_SEARCH_MODEL_PRIVATE_KEY_20261119', TOKEN = 'IMAGE_SEARCH_QQ_PRIVATE_TOKEN_20261119'
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII='
-const scopeFor = group => simulationAddressKey({ account: { platform: 'qq', namespace: 'global', id: String(BOT) }, kind: 'group', id: String(group) })
 const completion = (name, args, id) => JSON.stringify({ choices: [{ message: { content: '', tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] } }], usage: { total_tokens: 15 } })
 async function waitFor(probe, label, timeout = 15000) {
   const until = Date.now() + timeout
@@ -63,8 +60,12 @@ test('real CLI searches fixed image sources and delivers one bound image or one 
       const tool = id => body.messages.findLast(row => row.role === 'tool' && row.tool_call_id === `${epoch}-${id}`)
       const first = tool('first'), retry = tool('retry')
       for (const result of [first, retry]) if (result && !results.some(row => row.tool_call_id === result.tool_call_id)) results.push(result)
-      if (finished) { res.end(completion('simDecide', { decision: 'silent', reason: '本轮已结束' }, `${epoch}-decide`)); return }
-      if (retry || first && !turn.unknown) { finished = true; res.end(completion('simFinishTurn', { choice: 'silent', reason: '图片回执已读取' }, `${epoch}-finish`)); return }
+      if (finished) throw new Error('unexpected continuation after final reply')
+      if (retry || first && !turn.unknown) {
+        finished = true
+        res.end(JSON.stringify({ choices: [{ message: { content: '[NO_REPLY]' } }] }))
+        return
+      }
       res.end(completion(turn.tool, turn.input, `${epoch}-${first ? 'retry' : 'first'}`))
     } catch (error) { errors.push(String(error)); if (!res.destroyed) res.writeHead(500).end('{}') }
   })
@@ -102,12 +103,12 @@ test('real CLI searches fixed image sources and delivers one bound image or one 
   await waitFor(() => stat(socketPath).then(() => true, () => false), 'Redis socket')
   reader = createClient({ socket: { path: socketPath, reconnectStrategy: false } }); reader.on('error', () => {}); await reader.connect()
   const configFile = path.join(directory, 'agent-host.yaml'), bindingsFile = path.join(directory, 'agent-bindings.yaml')
-  const configText = JSON.stringify({ version: 1, instance,
+  const dataDir = path.join(directory, 'data', instance)
+  const configText = JSON.stringify({ version: 1, instance, dataDir,
     model: { baseUrl: `http://127.0.0.1:${port}/model/v1`, name: 'image-search-fixture', apiKeyEnv: 'IMAGE_SEARCH_MODEL_KEY' },
     tools: { imageSearch: { emoji: { enabled: true }, bing: { enabled: true } } },
     connections: [{ id: 'main', url: `ws://127.0.0.1:${port}/onebot`, accessTokenEnv: 'IMAGE_SEARCH_QQ_TOKEN' }],
     memorySystem: { enabled: false }, midtermMemory: { enabled: false }, episodicMemory: { enabled: false }, groupMemory: { enabled: false },
-    simulation: { wake: { batchWindowMs: 1000, proactiveProbability: 0, probability: 0 }, rhythm: { enabled: false }, reflection: { enabled: false }, turn: { minSendGapMs: 0 } },
   })
   const bindingsText = JSON.stringify({ version: 1, agents: [{ id: 'daily', personaId: 'default' }],
     connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: String(BOT) }],
@@ -129,8 +130,11 @@ test('real CLI searches fixed image sources and delivers one bound image or one 
     sources.set(String(original.message_id), original); peer.send(JSON.stringify(original))
     await waitFor(() => finished, 'model reads image result')
     await waitFor(async () => {
-      const scope = scopeFor(next.group), state = JSON.parse(await reader.get(prefix + simulationSessionKey(scope)) || 'null')
-      return state?.lastWakeAt && !state.queuedIngressWake && !await reader.exists(prefix + simulationBusyKey(scope))
+      const raw = await readFile(path.join(dataDir, 'kernel-turn-traces.json'), 'utf8').catch(error => {
+        if (error.code !== 'ENOENT') throw error
+        return '{}'
+      })
+      return JSON.parse(raw).traces?.filter(trace => trace.platform === 'qq' && trace.mode === 'public_addressed').length >= epoch
     }, 'turn drained')
     assert.deepEqual(errors, [])
   }
@@ -143,7 +147,7 @@ test('real CLI searches fixed image sources and delivers one bound image or one 
   assert.equal(deliveries[1].params.messages.length, 2)
   for (const node of deliveries[1].params.messages) assert.deepEqual(node.data.content, [{ type: 'image', data: { file: 'base64://' + PNG } }])
   assert.match(results.find(row => row.tool_call_id === '2-first').content, /unknown|尚未确认/u)
-  assert.match(results.find(row => row.tool_call_id === '2-retry').content, /结果未知.*禁止重复/u)
+  assert.match(results.find(row => row.tool_call_id === '2-retry').content, /Duplicate write withheld|结果未知.*禁止重复/u)
   assert.equal(external.filter(row => new URL(row.url).hostname === 'wallpaper.soutushenqi.com').length, 1, 'unknown cannot rerun search or delivery')
   assert.equal(external.filter(row => new URL(row.url).hostname === 'images.example.test').length, 3)
   child.kill('SIGTERM'); assert.deepEqual(await exited, [0, null], log)

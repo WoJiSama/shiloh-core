@@ -27,13 +27,11 @@ function readValue(host: Document, setting: Setting) {
 const policies: Readonly<Record<string, { title: string; fields: readonly Setting[] }>> = {
   conversation: { title: '对话配置', fields: [
     switchField('privateChat.enabled', '响应已绑定的好友私聊'),
-    switchField('simulation.wakeGate.enabled', '使用模型判断是否主动接话', true),
     switchField('personalFollow.enabled', '允许自主跟进公开信息', true),
   ] },
   reasoning: { title: '推理设置', fields: [
     { field: 'model.reasoningEffort', label: '主对话推理强度', value: '',
       options: ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'] },
-    note('simulation.wakeGate.model', '主动接话判断模型（留空沿用人物提取模型）'),
   ] },
   tracking: { title: '运行记录', fields: [
     intField('logging.maxFiles', '最多保留日志文件数', 14, 1, 128),
@@ -42,20 +40,12 @@ const policies: Readonly<Record<string, { title: string; fields: readonly Settin
   ] },
   memory: { title: '记忆与学习策略', fields: [
     switchField('history.enabled', '保存会话历史'),
-    switchField('chatCommands.styleLearning', '按会话学习表达与处理反馈'),
-    switchField('chatCommands.styleRoleSummary', '汇总同一 QQ 账号和角色的通用语气反馈'),
     intField('history.retentionDays', '历史保留天数', 30, 1, 90),
     intField('history.maxMessagesPerConversation', '每个会话保留的历史条数', 1000, 50, 2000),
-    switchField('memorySystem.enabled', '提取人物记忆'),
     switchField('groupMemory.enabled', '提取群记忆'),
     switchField('midtermMemory.enabled', '生成会话摘要'),
     switchField('episodicMemory.enabled', '整理会话情节'),
-    switchField('semanticMemory.enabled', '语义索引与检索'),
-    switchField('semanticMemory.groupOnly', '语义来源仅限群聊'),
-    intField('semanticMemory.retentionDays', '语义原文保留天数', 30, 1, 90),
-    intField('semanticMemory.topK', '语义召回条数', 5, 1, 10),
-    switchField('cognition.enabled', '启用统一认知'),
-    intField('cognition.retentionDays', '认知原始来源保留天数', 7, 1, 30),
+    switchField('semanticMemory.enabled', '启用记忆向量服务'),
   ] },
   pipeline: { title: '搬运与投递配置', fields: [
     switchField('mediaRelay.enabled', '自动搬运符合条件的链接'),
@@ -67,10 +57,6 @@ const policies: Readonly<Record<string, { title: string; fields: readonly Settin
     switchField('bilibiliQuality.enabled', 'B 站高清搬运与授权'),
     switchField('torrentDownload.enabled', '磁链下载与投递'),
     switchField('groupLog.enabled', '团录'),
-    switchField('healthReport.enabled', '向已绑定的管理群发送异常健康报告'),
-    note('healthReport.connectionId', '健康报告的 QQ 连接标识'),
-    note('healthReport.groupId', '接收健康报告的管理群号'),
-    intField('healthReport.intervalHours', '健康报告检查间隔（小时）', 24, 1, 168),
   ] },
   riskControl: { title: '消息与安全边界', fields: [
     { field: 'chatCommands.operators', label: 'QQ 负责人账号', value: [] },
@@ -130,8 +116,6 @@ export function updateStandalonePolicy(host: Document, kind: string, values: Rea
     if (setting.value === '' && value === '') host.deleteIn(keys)
     else {
       if (keys[0] === 'mediaRelay' && keys.length > 2 && host.getIn(['mediaRelay']) === undefined) host.set('mediaRelay', { enabled: false })
-      // The cognition section is valid only with its explicit switch, so a lone retention edit creates both.
-      if (key === 'cognition.retentionDays' && host.getIn(['cognition']) === undefined) host.setIn(['cognition', 'enabled'], false)
       host.setIn(keys, value)
     }
     changed++

@@ -8,7 +8,6 @@ import type { MobilePushDeliveryReceipt } from '../../../../src/contracts/mobile
 import type { VoiceAudioFormat, VoiceSessionEvent } from '../../../../src/contracts/voiceSession'
 import { isRecord, jarvisTransport } from './jarvisTransport'
 import type {
-  ButlerBriefingSettings,
   ButlerMemoryConsolidationSettings,
   JarvisMcpServerSetting
 } from './jarvisPhase8Api'
@@ -29,14 +28,12 @@ export type {
 } from '../../../../src/contracts/qqKernelChannel'
 export type { VoiceSessionEvent, VoiceSessionState } from '../../../../src/contracts/voiceSession'
 export type {
-  ButlerBriefingSettings,
   ButlerMemoryConsolidationSettings,
   JarvisMcpServerSetting
 } from './jarvisPhase8Api'
 
 export interface JarvisSettingsData extends ContractSettingsData {
   readonly memoryConsolidation?: ButlerMemoryConsolidationSettings
-  readonly briefing?: ButlerBriefingSettings
   readonly mcpServers?: JarvisMcpServerSetting[]
 }
 

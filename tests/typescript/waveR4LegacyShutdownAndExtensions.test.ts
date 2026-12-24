@@ -113,17 +113,7 @@ test('bare media links avoid ambient cues while other URLs and accompanying ques
   ]) assert.equal(detectAmbientGroupSignal({ text }), 'help_or_question', text)
 })
 
-test('runtime retirement guards startup, scheduled personal work and every inbox memory tick', async () => {
+test('standalone runtime has no dependency on the retired autonomy or simulation modules', async () => {
   const source = await readFile('src/core/agentRuntime.ts', 'utf8')
-  assert.match(source, /^export function createAgentRuntime\([^\n]+\) \{\s*const switches[^\n]+\s*const legacyRetired = \(\) => options\.isLegacyAutonomyRetired\?\.\(\) === true/mu)
-  assert.match(source, /async function start\(\)[\s\S]+?if \(!legacyRetired\(\)\) await personal\?\.load\(\)/u)
-  assert.match(source, /function \*scheduledWork\(\)[^\n]+\s+if \(personal && !legacyRetired\(\)\) \{\s+yield\* personal\.dueEngineeringWork\(\)\s+yield\* personal\.dueFollowWork\(\)\s+\}/u)
-  const inboxBody = source.slice(source.indexOf('async function consumeInbox('), source.indexOf('function kickInbox('))
-  const ticksAfterAck = inboxBody.match(/await inbox\.acknowledge\([^\n]+\)\s+attempt\.recovered\(\)\s+if \(!legacyRetired\(\)\) \{([\s\S]+?)^      \}/mu)
-  assert.ok(ticksAfterAck?.[1], 'Inbox acknowledges the message before the legacy tick guard')
-  const tickCalls = /\b(?:textPersonMemory|conversationMemory|semanticMemory|history|groupMemory)\.tick\(\)/gu
-  assert.deepEqual(ticksAfterAck[1].match(tickCalls), [
-    'textPersonMemory.tick()', 'conversationMemory.tick()', 'semanticMemory.tick()', 'history.tick()', 'groupMemory.tick()',
-  ])
-  assert.equal(inboxBody.replace(ticksAfterAck[0], '').match(tickCalls), null)
+  assert.doesNotMatch(source, /createSimulationRuntime|createAgentPersonalRuntime|createAgentCognition/u)
 })

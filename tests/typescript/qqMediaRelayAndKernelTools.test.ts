@@ -132,10 +132,9 @@ async function fixture(t: TestContext, options: {
   }
   const host = createAgentRuntime({
     storage: redis.storage, adapters, logger, signal, isExecutionCurrent: redis.isCurrent,
-    isLegacyAutonomyRetired: () => !options.legacyReplies,
     isConversationOwnedByKernel: (target, senderId) => isQqKernelConversation(target, senderId, settings, ownerId),
     privateChatEnabled: true, unifiedGroupChat: !options.legacyTextGroups, useTextGroup: () => options.legacyTextGroups === true,
-    getSection: () => ({ enabled: options.legacyReplies === true, wake: { batchWindowMs: 0 } }), getExecutionConfig: () => ({}),
+    getSection: () => ({ enabled: options.legacyReplies === true }), getExecutionConfig: () => ({}),
     resolvePersona(target) {
       const binding = bindings.resolve(target)
       return binding && { binding, persona: { name: '希洛' }, systemContent: '你是希洛。' }
@@ -159,7 +158,6 @@ async function fixture(t: TestContext, options: {
     magnetSearch: { enabled: true }, magnetSearchProvider: { async search() { return '测试索引结果' } },
   })
   stop = host.stop
-  const legacyIngest = t.mock.method(host.runtime, 'ingest')
 
   const videoTools = createAgentVideoSearchTools({ enabled: true }, {
     storage: redis.storage, provider: { async search() { return { items: [card] } }, async resolve() { return card } },
@@ -203,7 +201,7 @@ async function fixture(t: TestContext, options: {
     },
   })
   if (!options.twoAccounts) sqlite.qq?.configureLegacyOwner({ accountId: adapters[0]!.account.id, agentId: groupScope.agentId })
-  const router = createQqAgentKernelRouter({ agentId: groupScope.agentId, ownerUserId: ownerId, kernel, storage: sqlite, getSettings: () => settings })
+  const router = createQqAgentKernelRouter({ agentId: groupScope.agentId, ownerUserId: ownerId, kernel, storage: sqlite, getSettings: () => settings, naturalDelayEnabled: false })
   const target = targets[0]!
 
   function message(text: string, updates: Partial<IncomingMessage> = {}): IncomingMessage {
@@ -245,7 +243,6 @@ async function fixture(t: TestContext, options: {
       }
       return true
     }, 'legacy inbox acknowledgements')
-    await host.runtime.drain()
   }
   async function callTool(incoming: IncomingMessage, name: string, args: Record<string, unknown>) {
     const traceCount = traces.length
@@ -257,7 +254,7 @@ async function fixture(t: TestContext, options: {
   }
 
   await host.start()
-  return { host, inbox, sqlite, target, targets, sent, preparedPages, legacyIngest, legacyRequests, kernelRequests, contexts, replies,
+  return { host, inbox, sqlite, target, targets, sent, preparedPages, legacyRequests, kernelRequests, contexts, replies,
     admissions, routerCalls, governanceChecks, mirrored, message, receive, recall, drain, callTool }
 }
 
@@ -285,7 +282,6 @@ test('QQ addressed-only groups relay ambient Bilibili and Douyin links and QQ JS
   assert.deepEqual(f.admissions, f.routerCalls)
   assert.deepEqual(f.kernelRequests, [])
   assert.deepEqual(f.legacyRequests, [])
-  assert.equal(f.legacyIngest.mock.callCount(), 0)
   assert.deepEqual(f.replies, [])
 })
 
@@ -298,7 +294,6 @@ test('group-log admission forwards an ordinary Bilibili link to the media outbox
   assert.equal(f.sent[0]?.kind, 'media-relay')
   assert.deepEqual(f.replies, [])
   assert.deepEqual(f.legacyRequests, [])
-  assert.equal(f.legacyIngest.mock.callCount(), 0)
   assert.deepEqual(f.kernelRequests, [])
 })
 
@@ -314,7 +309,6 @@ test('an addressed group message with a link is relayed and receives exactly one
   assert.deepEqual(f.replies, ['Kernel 回复'])
   assert.equal(f.kernelRequests.length, 1)
   assert.deepEqual(f.legacyRequests, [])
-  assert.equal(f.legacyIngest.mock.callCount(), 0)
 })
 
 test('exclusive commands and filtered inputs stay at the host, including privacy without governance', redisTest, async t => {

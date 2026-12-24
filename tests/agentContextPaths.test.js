@@ -1,18 +1,14 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
 import test from 'node:test'
 import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 
-const [{ createConversationMemory }, { conversationMemoryId }, { agentBindingToken, conversationAddressKey }, { createStandaloneAgentCodingWorker },
-  { modelContextMetadata }, { createStandaloneAgentObserve }, { excerptToolText }, { createAgentPersonalRuntime },
+const [{ createConversationMemory }, { conversationMemoryId }, { agentBindingToken, conversationAddressKey },
+{ createStandaloneAgentObserve }, { excerptToolText },
   { createAgentHistory }, { agentHistoryId }] = await Promise.all([
   load('modules/memory/infrastructure/conversationMemory.js'), load('modules/memory/infrastructure/conversationMemoryStore.js'),
-  load('modules/runtime/domain/agentBindings.js'), load('bootstrap/standaloneAgentCodingWorker.js'), load('modules/models/domain/requestContext.js'),
+  load('modules/runtime/domain/agentBindings.js'),
   load('bootstrap/standaloneAgentObserve.js'), load('modules/conversation/domain/toolTextExcerpt.js'),
-  load('modules/simulation/infrastructure/agentPersonalRuntime.js'), load('modules/memory/infrastructure/agentHistory.js'),
+  load('modules/memory/infrastructure/agentHistory.js'),
   load('modules/memory/infrastructure/agentHistoryStore.js'),
 ])
 
@@ -122,87 +118,6 @@ test('large history pages keep complete JSON and resume at the first omitted mes
     offset = value.next_offsets.recent
   }
   assert.deepEqual(ids, originals.map(row => row.messageId))
-})
-
-test('an investigation resumes from source references after interruption and summarizes a long run only once', async t => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'shiloh-context-worker-'))
-  t.after(() => rm(directory, { recursive: true, force: true }))
-  const source = path.join(directory, 'source'), jobs = path.join(directory, 'jobs'), baseCommit = 'a'.repeat(40)
-  await mkdir(path.join(source, 'src'), { recursive: true })
-  const body = Array.from({ length: 90 }, (_, i) => `// evidence-${i + 1} ${'真实资料'.repeat(32)}`).join('\n') + '\n'
-  await writeFile(path.join(source, 'src', 'case.ts'), body)
-  await writeFile(path.join(source, 'package.json'), '{"type":"module"}')
-  await writeFile(path.join(source, 'tsconfig.backend.json'), '{"compilerOptions":{"target":"es2022","types":[]},"include":["src/**/*.ts"]}')
-  await writeFile(path.join(source, 'source-commit'), baseCommit)
-  await symlink(await realpath('node_modules'), path.join(source, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
-  const input = '只读检查 case.ts 并报告可核验的证据', jobId = randomUUID()
-  const reply = value => ({ choices: [{ message: { content: typeof value === 'string' ? value : JSON.stringify(value) } }] })
-  let calls = 0, summaries = 0, continued = 0
-  const work = { mode: 'investigate', jobId, async ensureCurrent() {} }
-  const options = { source, jobs, baseCommit, allowsText: () => true }
-  const interrupted = createStandaloneAgentCodingWorker({ ...options, async model() {
-    if (++calls > 1) throw new Error('interrupted process')
-    return reply({ op: 'read', path: 'src/case.ts', start: 1, count: 60 })
-  } })
-  await assert.rejects(() => interrupted('shiloh', input, new AbortController().signal, work), /interrupted process/u)
-  assert.equal(await interrupted.canResume('shiloh', jobId, input), true)
-  assert.equal(await interrupted.canResume('another-agent', jobId, input), false)
-  const file = (await readdir(jobs)).find(name => name.endsWith('.checkpoint'))
-  assert.doesNotMatch(await readFile(path.join(jobs, file), 'utf8'), /真实资料|只读检查/u)
-  const origin = { key: 'room-source', revision: 'v1', message: { messageId: 'engineering-request', authorId: 'lan', at: clock } }
-  const candidateId = randomUUID(), key = 'shiloh:agent-personal:v1:shiloh'
-  const storage = new Map([[key, JSON.stringify({
-    profiles: [{ revision: 0, changedAt: 0, name: '希洛', aliases: [], introduction: '', identity: '测试角色', reason: '初始' }],
-    goals: [[jobId, 'investigate'], [candidateId, 'candidate']].map(([id, mode]) => ({ id, title: '工程任务', draft: input,
-      targetKey: origin.key, nextAt: clock, state: 'active', engineering: { mode, status: 'running', origin } })),
-    receipts: [], tools: [], nextReviewAt: clock, nextWorkAt: clock,
-  })]])
-  const personal = coding => createAgentPersonalRuntime({ coding, seeds: [{ id: 'shiloh', name: '希洛' }],
-    redis: { async get(key) { return storage.get(key) ?? null }, async set(key, value) { storage.set(key, value) } },
-    now: () => clock, allowsText: () => true, isCurrent: () => true, failed(_stage, error) { throw error },
-    async workSourceCurrent(_agent, source, signal, isCurrent) { assert.deepEqual(source, origin); return isCurrent() && !signal.aborted },
-  })
-  const restarted = createStandaloneAgentCodingWorker({ ...options, async model(request) {
-    const metadata = modelContextMetadata(request)
-    if (metadata.purpose === 'engineering_summary') {
-      summaries++
-      assert.equal(request.tools, undefined)
-      return reply('遗漏了旧证据的工作记录。')
-    }
-    if (continued++ === 0) {
-      assert.equal(metadata.round, 2)
-      assert.match(JSON.stringify(request.messages), /src\/case\.ts:1-60.*evidence-1/u)
-    }
-    if (summaries) {
-      assert.match(JSON.stringify(request.messages), /遗漏了旧证据.*src\/case\.ts:1-60.*evidence-1/u)
-      await secondHost.stop()
-      throw new Error('interrupted after summary')
-    }
-    return reply({ op: 'read', path: 'src/case.ts', start: continued, count: 60 })
-  } })
-  const secondHost = personal(restarted)
-  t.after(() => secondHost.stop())
-  await secondHost.load()
-  const summary = secondHost.workSummary('shiloh', () => true)
-  assert.deepEqual(summary.goals.map(row => [row.id, row.engineering.status]), [[jobId, 'queued'], [candidateId, 'unknown']])
-  await [...secondHost.dueEngineeringWork()][0].run()
-  assert.equal(JSON.parse(await readFile(path.join(jobs, file), 'utf8')).summarized, true)
-  assert.equal(JSON.parse(storage.get(key)).goals[0].engineering.status, 'running')
-  let reloaded = 0
-  const lastWorker = createStandaloneAgentCodingWorker({ ...options, async model(request) {
-    assert.equal(modelContextMetadata(request).purpose, 'engineering')
-    assert.match(JSON.stringify(request.messages), /src\/case\.ts:1-60.*evidence-1/u)
-    if (++reloaded >= 11) return reply({ op: 'done', summary: '已核对 src/case.ts 的 evidence-1。' })
-    return reply({ op: 'read', path: 'src/case.ts', start: reloaded + 10, count: 60 })
-  } })
-  const lastHost = personal(lastWorker)
-  t.after(() => lastHost.stop())
-  await lastHost.load()
-  await [...lastHost.dueEngineeringWork()][0].run()
-  assert.equal(summaries, 1)
-  assert.match(lastHost.workSummary('shiloh', () => true).goals.find(row => row.id === jobId).engineering.result, /evidence-1/u)
-  assert.equal(await lastWorker.canResume('shiloh', jobId, input), false)
-  assert.deepEqual([...lastHost.dueEngineeringWork()], [])
 })
 
 test('console context metrics only aggregate authorized scopes and distinguish estimated input', async () => {

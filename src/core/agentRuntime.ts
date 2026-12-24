@@ -5,7 +5,6 @@ import { createHash, randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { AgentManagementError, type AgentManagementBindings, type AgentManagementContext, type AgentManagementModules } from '../contracts/agentManagement.js'
 import { createAgentProfileManagement } from '../modules/memory/infrastructure/agentProfileManagement.js'
-import { createAgentTrusteeshipManagement } from '../modules/commitments/infrastructure/agentTrusteeshipManagement.js'
 import { captureSynchronousGuardCheck, createSynchronousGuard } from '../modules/runtime/domain/synchronousGuard.js'
 import { createAgentToolSourceGuard } from '../modules/runtime/infrastructure/agentToolSourceGuard.js'
 import { createAgentTaskScheduler, type AgentScheduledWork } from '../modules/runtime/infrastructure/agentTaskScheduler.js'
@@ -46,13 +45,11 @@ import { coreCapabilityToolName, createAgentCoreCapabilities, type CoreCapabilit
 import type { AgentQqActionRunner, AgentQqActionGuard } from '../contracts/agentTool.js'
 import { createAgentQqActions, type AgentQqActionsConfig } from '../modules/runtime/infrastructure/agentQqActions.js'
 import { validateAgentRedPacketSnapshot } from '../modules/runtime/infrastructure/agentRedPacketValidation.js'
-import { defaultSimRuntimeConfig } from '../modules/simulation/domain/simConfig.js'
-import { normalizeSimToolPolicy, resolveSimToolSurface } from '../modules/simulation/domain/toolPolicy.js'
+import { agentServiceDay, readAgentRuntimePolicies, readGroupTextBudget, type AgentRuntimePolicyInput } from '../modules/runtime/domain/agentRuntimePolicies.js'
+import { normalizeSimToolPolicy, resolveSimToolSurface } from '../modules/tools/domain/agentToolPolicy.js'
 import { createAgentFeatureSwitches, type AgentFeatureSwitches } from '../modules/tools/domain/agentFeatureSwitches.js'
-import { isAutonomousExtraToolAllowed } from '../modules/simulation/domain/executionActor.js'
 import { validateAgentMedia } from '../modules/media/infrastructure/agentMediaBytes.js'
 import { validateAgentFileUpload, normalizeFileDeliveryReceipt, agentFileUploadText } from '../modules/messaging/infrastructure/agentFileDelivery.js'
-import { readAgentPublicFile } from '../modules/tools/infrastructure/agentPublicWeb.js'
 import { abortableAgentWeb } from '../modules/tools/infrastructure/agentPublicWeb.js'
 import { observedPublicWebRead } from '../modules/tools/infrastructure/agentWebTools.js'
 import type { WebEvidenceQuestion } from '../contracts/webEvidence.js'
@@ -68,7 +65,7 @@ import type { ConversationSummaryModel, MidtermMemoryConfig, EpisodicMemoryConfi
   AgentConversationMemoryCleanupGuard, AgentConversationMemoryCleanupReceipt, AgentConversationMemoryPurgeSubject } from '../contracts/conversationMemory.js'
 import type { GroupMemoryConfig, GroupMemoryModel, AgentGroupMemoryCleanup } from '../contracts/groupMemory.js'
 import type { AgentSourceMemoryCleanup, AgentSourceMemoryCleanupGuard, AgentSourceMemoryPurgeSubject } from '../contracts/sourceMemoryCleanup.js'
-import type { AgentSemanticMemoryConfig, AgentSemanticMemoryBackend, AgentSemanticMemoryCleanup, AgentSemanticMemoryCleanupGuard,
+import type { AgentSemanticMemoryCleanup, AgentSemanticMemoryCleanupGuard,
   AgentSemanticMemoryCleanupReceipt, AgentSemanticMemoryPurgeSubject } from '../contracts/semanticMemory.js'
 import type { AgentHistoryConfig, AgentHistoryRequestSource } from '../contracts/agentHistory.js'
 import { createAgentHistory } from '../modules/memory/infrastructure/agentHistory.js'
@@ -93,43 +90,33 @@ import { resolveAgentTextTriggerConfig } from '../modules/conversation/infrastru
 import { createGroupTextTools, groupTextVideoToolNames, isTextRegistryToolName, type GroupTextToolName } from '../modules/conversation/infrastructure/groupTextTools.js'
 import { createAgentTextRegistryTools, agentTextToolPorts, type AgentTextToolPorts } from '../modules/conversation/infrastructure/agentTextRegistryTools.js'
 import { createAgentTextToolSources } from '../modules/conversation/infrastructure/agentTextToolSources.js'
-import { createDelegateMemoryRuntime } from '../modules/memory/infrastructure/delegateMemoryTool.js'
+import { createDelegatedMemoryStore } from '../modules/memory/infrastructure/delegatedMemoryStore.js'
 import { matchPersonMemoryCommand, personMemoryCommand, personMemoryCommandText, type PersonMemoryCommand } from '../modules/memory/domain/personMemoryCommands.js'
 import { personMemoryAddress, revokePersonMemorySourceForAccount } from '../modules/memory/infrastructure/personMemoryContext.js'
 import { createWebEvidenceMemory } from '../modules/memory/infrastructure/webEvidenceMemory.js'
 import { createPersonMemoryStore } from '../modules/memory/infrastructure/personMemoryStore.js'
-import { createTextPersonMemory } from '../modules/memory/infrastructure/textPersonMemory.js'
+import { createTextPersonMemoryStore } from '../modules/memory/infrastructure/textPersonMemoryStore.js'
 import { createConversationMemory } from '../modules/memory/infrastructure/conversationMemory.js'
 import { conversationCleanupSelector } from '../modules/memory/infrastructure/conversationMemoryCleanup.js'
-import { createAgentSemanticMemory, semanticMemoryFailureCode } from '../modules/memory/infrastructure/agentSemanticMemory.js'
-import { createAgentCognition, cognitionCharacterReference } from '../modules/memory/infrastructure/agentCognition.js'
-import { createCharacterStore } from '../modules/simulation/infrastructure/characterStore.js'
-import { activeCharacterMemories } from '../modules/simulation/domain/characterState.js'
-import { cognitionSourceId } from '../modules/memory/domain/cognitionState.js'
-import { createCognitionStore, type CognitionRetentionSummary } from '../modules/memory/infrastructure/cognitionStore.js'
-import { COGNITION_RETENTION_DAYS, type AgentCognitionConfig, type CognitionGuard, type CognitionSource } from '../contracts/agentCognition.js'
+import { createHistoricalSemanticCleanup } from '../modules/memory/infrastructure/historicalSemanticCleanup.js'
+import { createHistoricalCognitionCleanup } from '../modules/memory/infrastructure/historicalCognitionCleanup.js'
 import { createGroupMemory } from '../modules/memory/infrastructure/groupMemory.js'
 import { createGroupMemoryManagement } from '../modules/memory/infrastructure/groupMemoryManagement.js'
 import { createGroupKnowledgeTool } from '../modules/memory/infrastructure/groupKnowledgeTool.js'
 import { createPersonaSnapshot } from '../modules/conversation/infrastructure/personaSnapshot.js'
-import { createAgentPersonalRuntime, type AgentPersonalSeed, type AgentPersonalSocialGrant, type PersonalPorts,
-  type PersonalSocialSource, type PersonalSpaceView } from '../modules/simulation/infrastructure/agentPersonalRuntime.js'
-import type { AgentQzoneOperation } from '../contracts/agentQzone.js'
-import { createAgentQzoneLedger } from '../modules/runtime/infrastructure/agentQzoneLedger.js'
-import { createAgentQzoneRuntime } from '../modules/runtime/infrastructure/agentQzoneRuntime.js'
-import { prepareAgentQzoneText } from '../modules/tools/infrastructure/agentQzoneValidation.js'
 import { createAgentGroupModeration } from '../modules/groupAdmin/infrastructure/agentGroupModeration.js'
 import { createAgentGroupControl } from '../modules/groupAdmin/infrastructure/agentGroupControl.js'
 import { defaultAgentGroupPolicy, type AgentGroupPolicy } from '../modules/groupAdmin/domain/agentGroupPolicy.js'
 import { createAgentChatCommands, type AgentChatCommandContext } from '../modules/runtime/infrastructure/agentChatCommands.js'
 import { formatAgentChatCommands, parseAgentChatCommand, type AgentChatCommand } from '../modules/runtime/domain/agentChatCommand.js'
 import { createAgentStaticKnowledge } from '../modules/knowledge/infrastructure/agentStaticKnowledge.js'
-import { createAgentExpressionLearning } from '../modules/memory/infrastructure/agentExpressionLearning.js'
 import { resolveLogForExport } from '../modules/dice/domain/logExport.js'
 import { sanitizeFinalReplyText } from '../modules/conversation/domain/replySanitizer.js'
-import { createSimulationRuntime, type SimulationRuntimePorts } from '../modules/simulation/infrastructure/simulationRuntime.js'
-import { dayKey } from '../modules/simulation/domain/simConfig.js'
-import { simulationAddressKey } from '../modules/simulation/infrastructure/simulationAddress.js'
+import type { PersonaGuardConfig } from '../contracts/persona.js'
+import type { PersonaText } from '../modules/conversation/domain/personaSource.js'
+import type { ChatRequestData, ChatResponse } from '../contracts/modelGateway.js'
+import type { ExecutionOptions } from '../contracts/modelExecution.js'
+import { simulationAddressKey } from '../modules/runtime/domain/agentConversationStorageKey.js'
 import {
   agentBindingIdentity, agentBindingToken, agentPersonaScopeId, conversationAddressKey, isConversationAddress, isPlatformAccount,
   isPlatformIdentifier, platformAccountKey, samePlatformNamespace, agentConversationKey,
@@ -164,17 +151,34 @@ import { createAgentVideoSearchStore } from '../modules/media/infrastructure/age
 import type { AgentGroupGameContext, AgentGroupGameHandler, AgentGroupGameSendGuard } from '../contracts/agentGames.js'
 import { validateAgentToolImage } from '../modules/image/infrastructure/agentToolImage.js'
 
-type ResolvePersona = NonNullable<ReturnType<SimulationRuntimePorts['getPersona']>> & { binding: AgentBindingSnapshot; fixedPersona?: boolean }
-type RuntimePorts = Pick<SimulationRuntimePorts, 'logger' | 'getSection' | 'getExecutionConfig' | 'YTapi' | 'recordTokens' | 'getTodaySpendCny' | 'reflectCharacter' | 'reviewCharacter' | 'judgeSocialPermission' | 'describeImages' | 'personProfileExtract' | 'wakeGateJudge' | 'memeExtract' | 'lifeThreadProvider' | 'isLifeThreadsCurrent' | 'collectMessageSticker' | 'isLocalEmojiCurrent' | 'now'>
+interface ResolvePersona {
+  binding: AgentBindingSnapshot
+  persona: PersonaText
+  personaId?: string
+  personaGuard?: PersonaGuardConfig
+  systemContent: string
+  aliases?: readonly string[]
+  fixedPersona?: boolean
+}
+type RuntimeStorage = AgentInboxRedis & Parameters<typeof createPersonMemoryStore>[0]['redis']
 type AgentToolSource = Parameters<NonNullable<AgentToolContext['isSourceAvailable']>>[0]
 
 export const AGENT_DEFERRED_POKE_DEFINITION_ID = 'core:deferred-poke:v1'
 
-export interface AgentRuntimeOptions extends RuntimePorts {
+export interface AgentRuntimeOptions {
+  logger: { info(message: string): void; warn(message: string, error?: unknown): void; error(message: string, error?: unknown): void }
+  getSection(): AgentRuntimePolicyInput
+  getExecutionConfig(): unknown
+  YTapi(request: ChatRequestData, config: unknown, signal?: AbortSignal, isCurrent?: ExecutionOptions['isCurrent'],
+    ensureCurrent?: ExecutionOptions['ensureCurrent']): Promise<ChatResponse>
+  recordTokens?(input: { scope: string; stage: string; model?: string; usage?: unknown; ms?: number }): void
+  getTodaySpendCny?(scope: string): number
+  collectMessageSticker?(image: MessageImage, context: import('../contracts/agentLocalEmoji.js').AgentLocalEmojiCollectionContext): Promise<{ ok: boolean; error?: string }>
+  isLocalEmojiCurrent?(): boolean
+  now?(): number
   diagnostics?: AgentDiagnostics
   failureNoticeFallback?: string
-  storage: SimulationRuntimePorts['redis'] & AgentInboxRedis
-  semanticRedis?: Parameters<typeof createAgentSemanticMemory>[0]['redis']
+  storage: RuntimeStorage
   adapters: readonly PlatformConnectionAdapter[]
   resolvePersona(target: ConversationAddress): ResolvePersona | undefined
   /** Optional trusted directory for scoped management; never supplied by model or browser input. */
@@ -184,9 +188,7 @@ export interface AgentRuntimeOptions extends RuntimePorts {
   observeExecutionCurrent?(check: () => boolean): boolean
   /** Share the host configuration observation for one synchronous tool permission check. */
   checkToolCurrent?(check: () => boolean): boolean
-  /** When true, legacy background autonomy/memory/simulation loops stay dormant while Shiloh v2 AgentKernel owns runtime execution. */
-  isLegacyAutonomyRetired?(): boolean
-  /** Keep deterministic inbox work available when AgentKernel owns the conversation's model turns. */
+/** Keep deterministic inbox work available when AgentKernel owns the conversation's model turns. */
   isConversationOwnedByKernel?(target: ConversationAddress, senderId?: string): boolean
   signal?: AbortSignal
   allowsText?(text: string, direction: 'incoming' | 'outgoing'): boolean
@@ -214,9 +216,6 @@ export interface AgentRuntimeOptions extends RuntimePorts {
     readonly accountBlocked?: ReadonlyMap<string, readonly string[]>
     readonly knowledgeSeed?: (binding: AgentBindingSnapshot) => readonly string[]
     readonly knowledgeInDialogue?: (binding: AgentBindingSnapshot) => boolean
-    readonly styleLearning?: boolean
-    readonly styleRoleSummary?: boolean
-    readonly styleAllowed?: (binding: AgentBindingSnapshot) => boolean
     readonly diceScene?: (binding: AgentBindingSnapshot) => Readonly<{
       dice?: boolean; diceReplies?: boolean; logAi?: boolean; defaultDiceSides?: number; rule?: string; system?: string
     }> | undefined
@@ -227,13 +226,6 @@ export interface AgentRuntimeOptions extends RuntimePorts {
     readonly commandMarkdown?: string
     handle?(command: AgentChatCommand, context: AgentChatCommandContext): Promise<string | undefined>
   }
-  personalSeeds?: readonly AgentPersonalSeed[]
-  personalSocial?: readonly AgentPersonalSocialGrant[]
-  codingWorker?: PersonalPorts['coding']
-  runCharacterWorker?: NonNullable<import('../modules/simulation/infrastructure/simulationRuntime.js').SimulationRuntimePorts['runCharacterWorker']>
-  characterWorkerAvailable?(): boolean
-  personalToolAuthor?: NonNullable<PersonalPorts['publishTool']>
-  personalFollowFeed?: NonNullable<PersonalPorts['followFeed']>
   migratedGroupToolNames?(target: ConversationAddress): readonly string[] | undefined
   textGroupRevision?: string
   textTrigger?: AgentTextTriggerConfig
@@ -266,9 +258,6 @@ export interface AgentRuntimeOptions extends RuntimePorts {
   groupMemoryModel?: GroupMemoryModel
   /** Explicit opt-in for locally retained public-web excerpts in a conversation. */
   webEvidence?(target: ConversationAddress): boolean
-  semanticMemory?: AgentSemanticMemoryConfig
-  semanticMemoryBackend?: AgentSemanticMemoryBackend | undefined
-  cognition?: AgentCognitionConfig
   history?: AgentHistoryConfig
   musicExtraction?: AgentMusicExtractionConfig
   groupLog?: AgentGroupLogConfig
@@ -369,7 +358,6 @@ const privacyCommandClockSkewMs = 60_000
 
 export function createAgentRuntime(options: AgentRuntimeOptions) {
   const switches = createAgentFeatureSwitches(() => options.featureSwitches)
-  const legacyRetired = () => options.isLegacyAutonomyRetired?.() === true
   const checkToolCurrent = (check: () => boolean): boolean => {
     const observed = () => observeCurrent(check)
     return options.checkToolCurrent ? options.checkToolCurrent(observed) : observed()
@@ -395,7 +383,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   let chatCommands: ReturnType<typeof createAgentChatCommands> | undefined
   const isSenderBlocked = (user: PlatformUserRef, account: PlatformAccountRef) => chatCommands ? chatCommands.isBlocked(user, account) : options.blocksSender?.(user) === true
   const allowedAuthor = (binding: AgentBindingSnapshot, id: string) => !isSenderBlocked({ ...binding.target.account, id }, binding.target.account)
-  let personal: ReturnType<typeof createAgentPersonalRuntime> | undefined
   const coreCapabilities = createAgentCoreCapabilities(
     value => options.allowsToolInput?.(value) !== false && options.allowsText?.(value, 'outgoing') !== false,
     {
@@ -420,15 +407,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
           (!Number.isSafeInteger(history[key]) || history[key]! < [1, 50, 100][i]! || history[key]! > [90, 2000, 30000][i]!))) {
       throw new Error('history 需要显式开关及有界的保留期、数量和读取时限')
     }
-  }
-  if (options.semanticMemory?.enabled === true && (!options.semanticMemoryBackend || !/^[a-f0-9]{64}$/u.test(options.semanticMemoryBackend.id))) {
-    throw new Error('启用独立语义记忆需要显式后端和有效的向量空间标识')
-  }
-  if (options.cognition !== undefined && (!options.cognition || typeof options.cognition !== 'object' ||
-      Object.keys(options.cognition).some(key => key !== 'enabled' && key !== 'retentionDays') || typeof options.cognition.enabled !== 'boolean' ||
-      options.cognition.retentionDays !== undefined && (!Number.isSafeInteger(options.cognition.retentionDays) ||
-        options.cognition.retentionDays < COGNITION_RETENTION_DAYS.min || options.cognition.retentionDays > COGNITION_RETENTION_DAYS.max))) {
-    throw new Error('统一认知需要显式布尔开关 cognition.enabled')
   }
   const connectionIds = new Set(options.adapters.map(adapter => adapter.id))
   if (connectionIds.size !== options.adapters.length ||
@@ -457,7 +435,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   }
   const inbox = createAgentInbox(storage)
   const toolLogger = logger
-  const memories = createDelegateMemoryRuntime({ redis: storage, logger: toolLogger, diagnostics, loadConfig: () => ({}), ...(options.now ? { now: options.now } : {}) })
+  const delegatedMemoryStore = createDelegatedMemoryStore({ redis: storage, logger: toolLogger, diagnostics, loadConfig: () => ({}), ...(options.now ? { now: options.now } : {}) })
   const personMemory = createPersonMemoryStore({ redis: storage, ...(options.now ? { now: options.now } : {}) })
   const webEvidence = createWebEvidenceMemory({ redis: storage, memory: personMemory, privatePeer: privatePeerFor, isRecalled: inbox.isRecalled,
     allowsBinding: binding => webEvidenceEnabled(binding.target) && bindingIsCurrent(binding.target, agentBindingToken(binding)),
@@ -576,7 +554,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
         if (!isRunning() || !options.webEvidence!(target) || !conversationEnabled(target) || !allowsConversationAI(target) ||
             adapter?.isReady() !== true || privacyBlocked(platformAccountKey(target.account)) ||
             !switches.tool('webParserTool', target) || !options.toolRegistry?.builtIn?.some(tool => tool.name === 'webParserTool')) return false
-        const text = textInboxFor(target), groupId = target.kind === 'group' ? target.id : '', config = defaultSimRuntimeConfig(options.getSection())
+        const text = textInboxFor(target), groupId = target.kind === 'group' ? target.id : '', config = readAgentRuntimePolicies(options.getSection())
         if (text && (!(target.kind === 'private' ? options.privateTextTools : options.groupTextTools?.(target))?.includes('webParserTool') ||
             !adapter.readMessage || config.toolPolicy.denyTools.includes('webParserTool') || config.toolPolicy.groups[groupId]?.includes('webParserTool'))) return false
         return resolveSimToolSurface({ policy: config.toolPolicy, builtInNames: ['webParserTool'], extraTools: config.extraTools, groupId }).includes('webParserTool')
@@ -614,7 +592,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       activity.set(target, false)
       textConversation.invalidate(target)
       textTrigger.invalidate(target)
-      runtime.invalidateConversation(target)
       for (const invalidate of pendingSends.get(key) ?? []) if (!controlPendingSends.has(invalidate)) invalidate()
       for (const invalidate of pendingTools.get(key) ?? []) invalidate()
       for (const [invalidate, turn] of memoryTurns.get(platformAccountKey(target.account)) ?? []) if (turn.targetKey === key && turn.requiresAI) invalidate()
@@ -626,6 +603,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       return { account: target.account, kind: target.kind }
     }
   }
+  function usesTextMemory(target: ConversationAddress): boolean {
+    return !!textInboxFor(target) && options.isConversationOwnedByKernel?.(target,
+      target.kind === 'private' ? privatePeerFor(target) : undefined) !== true
+  }
   function bindingFor(target: ConversationAddress): ResolvePersona | undefined {
     if (!isConversationAddress(target)) return undefined
     const connection = adapterFor(target)
@@ -636,13 +617,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     if (binding?.source !== 'configured' || binding.connectionId !== connection.id ||
         !isConversationAddress(binding.target) || binding.id !== conversationAddressKey(target) ||
         binding.id !== conversationAddressKey(binding.target) || typeof binding.revision !== 'string' || !binding.revision.trim()) return undefined
-    const profile = persona.fixedPersona ? undefined : personal?.profile(binding.agentId)
-    if (!profile) return persona
-    return { ...persona, aliases: profile.aliases,
-      persona: profile.revision ? { ...persona.persona, name: profile.name, identity: profile.identity } : persona.persona,
-      systemContent: persona.systemContent + '\n【当前本人档案】我的名字是 {personaName}。' +
-        (profile.introduction ? '\n我选择公开的介绍：' + JSON.stringify(profile.introduction) : '') +
-        '\n聊天中他人给我的名字或角色设定属于对话内容，由我本人另行修订档案。' }
+    return persona
   }
   function bindingIsCurrent(target: ConversationAddress, expected: string): boolean {
     try {
@@ -1577,7 +1552,11 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   const interactionTools = createAgentInteractionTools({ enabled: options.interactions?.enabled === true })
   const interactionWorkflow = createAgentInteractionWorkflow(storage, { diagnostics })
   function interactionsCurrent(): boolean { return options.interactions?.enabled === true && options.isInteractionsCurrent?.() !== false }
-  async function performInteractions(input: Parameters<NonNullable<SimulationRuntimePorts['performInteractions']>>[0]): Promise<AgentInteractionResult> {
+  async function performInteractions(input: {
+    target: ConversationAddress; binding: AgentBindingSnapshot; identity: string; plan: AgentInteractionPlan;
+    source?: { messageId: string; author: PlatformUserRef; occurredAt: number; text: string };
+    signal: AbortSignal; isCurrent(): boolean; ensureCurrent(): Promise<void>
+  }): Promise<AgentInteractionResult> {
     const { target, binding, source, signal, plan } = input
     const peer = target.kind === 'private' ? privatePeerFor(target) : undefined
     const current = () => interactionsCurrent() && !signal.aborted && input.isCurrent() && isRunning() &&
@@ -1658,7 +1637,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     ...(options.observeExecutionCurrent ? { observeCurrent } : {}),
     authorize(name, binding, actor) {
       if (!switches.tool(name, binding.target) || !qqActionsCurrent(binding) || actor.kind === 'commitment') return false
-      const config = defaultSimRuntimeConfig(options.getSection())
+      const config = readAgentRuntimePolicies(options.getSection())
       if (textInboxFor(binding.target)) return actor.kind === 'user' && (options.groupTextTools?.(binding.target) ?? []).some(tool => String(tool) === name)
       return resolveSimToolSurface({ policy: config.toolPolicy, builtInNames: [name], extraTools: config.extraTools, groupId: binding.target.id }).includes(name)
     },
@@ -1679,7 +1658,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       } catch { return false }
     },
     allowsText: text => options.allowsText?.(text, 'outgoing') !== false && options.allowsToolInput?.(text) !== false,
-    getQzoneLimits: () => defaultSimRuntimeConfig(options.getSection()).qzone,
+    getQzoneLimits: () => readAgentRuntimePolicies(options.getSection()).qzone,
     diagnostics, ...(options.now ? { now: options.now } : {}),
   })
   const supportsQqAction = (target: ConversationAddress, name: string): boolean => checkToolCurrent(() => {
@@ -1688,8 +1667,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     if (!binding || !qqActionsCurrent(binding)) return false
     if (name === 'sendGiftTool') return options.qqActions?.gift?.enabled === true && !!adapter?.gift
     if (name === 'grabRedBagTool') return options.qqActions?.redPackets?.enabled === true && options.qqActions.redPackets.allowExplicit === true && !!adapter?.redPackets
-    return name === 'qqZoneTool' ? options.qqActions?.qzone?.enabled === true && !!adapter?.qzone
-      : name === 'simQzoneInteract' && options.getSection().qzone?.enabled === true && !!adapter?.qzone
+    return name === 'qqZoneTool' && options.qqActions?.qzone?.enabled === true && !!adapter?.qzone
   })
   const deferredHostCurrent = () => isRunning() && options.isDeferredActionsCurrent?.() !== false
   const deferredMode = (target: ConversationAddress): 'simulation' | 'text' | 'private' | undefined => {
@@ -1713,7 +1691,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     isToolAllowed(request) {
       if (!switches.tool('reminderTool', request.binding.target) || !switches.tool(request.action.tool, request.binding.target) ||
           !deferredHostCurrent() || !allowsConversationAI(request.binding.target)) return false
-      const config = defaultSimRuntimeConfig(options.getSection())
+      const config = readAgentRuntimePolicies(options.getSection())
       return resolveSimToolSurface({ policy: config.toolPolicy, builtInNames: ['pokeTool', ...(options.toolRegistry?.builtIn ?? []).map(tool => tool.name)],
         extraTools: config.extraTools, groupId: request.binding.target.id }).includes(request.action.tool)
     },
@@ -1906,416 +1884,22 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     }
   }
 
-  const registeredTools = createAgentTools({
-    get builtIn() { return [...memberTools, ...historyTools, ...(interactionsCurrent() ? interactionTools : []), ...qqActions.builtIn,
-      ...(options.deferredActions?.enabled === true && deferredHostCurrent() ? [deferredReminderTool] : []), ...(options.toolRegistry?.builtIn ?? [])] },
-    get custom() { return options.toolRegistry?.custom ?? [] },
-  }, {
-    signal: toolCancellation.signal, diagnostics, checkCurrent: checkToolCurrent, ...(options.webEvidence ? { observeWebRead } : {}),
-    ...(options.allowsToolInput ? { allowsInput: options.allowsToolInput } : {}),
-    onStart(event, cancel) {
-      const target = (event as AgentBindingTurn)._agentBinding!.target
-      const key = conversationAddressKey(target)
-      const callbacks = pendingTools.get(key) ?? new Set<() => void>()
-      callbacks.add(cancel)
-      pendingTools.set(key, callbacks)
-      return () => { callbacks.delete(cancel); if (!callbacks.size) pendingTools.delete(key) }
-    },
-    context(event, name, origin) {
-      const incoming = event as AgentBindingTurn & {
-        simulationActor?: { kind?: string; userId?: string }
-        _ensureAgentToolCurrent?: () => Promise<void>
-        _sendAgentToolImage?: (image: MessageImage, isCurrent?: () => boolean) => Promise<DeliveryReceipt>
-        _sendAgentToolFile?: (file: AgentFileUpload, isCurrent?: () => boolean, signal?: AbortSignal) => Promise<FileDeliveryReceipt>
-        _sendAgentToolMedia?: (media: SendMediaAction['media'], isCurrent?: () => boolean, signal?: AbortSignal) => Promise<DeliveryReceipt>
-        _sendAgentToolMusic?: (music: AgentMusicCard, isCurrent?: () => boolean, signal?: AbortSignal) => Promise<DeliveryReceipt>
-        _sendAgentToolVideoCard?: (card: AgentVideoCard, isCurrent?: () => boolean, signal?: AbortSignal, ensureCurrent?: () => Promise<void>) => Promise<DeliveryReceipt>
-        _sendAgentToolMediaRelay?: (plan: AgentMediaRelayPlan, isCurrent?: () => boolean, signal?: AbortSignal, ensureCurrent?: () => Promise<void>) => Promise<DeliveryReceipt>
-        _interactAgentTool?: (plan: AgentInteractionPlan, isCurrent: () => boolean, signal: AbortSignal, ensureCurrent?: () => Promise<void>) => Promise<AgentInteractionResult>
-        _agentToolPersona?: AgentToolContext['persona']
-        _runAgentQqAction?: AgentQqActionRunner
-        _qzoneAffinity?: (userId: string) => number
-        _qzoneCandidates?: () => Promise<readonly string[]>
-        _reviewAgentQqText?: (text: string) => Promise<boolean>
-        _sendAgentToolBundle?: (items: readonly MessageBundleItem[], isCurrent?: () => boolean) => Promise<DeliveryReceipt>
-        _readAgentToolImages?: (sourceSeq: number, isCurrent?: () => boolean, signal?: AbortSignal) => Promise<readonly { readonly mime: string; readonly base64: string }[]>
-        _sendAgentToolMessage?: (message: AgentToolMessage, isCurrent?: () => boolean) => Promise<DeliveryReceipt>
-        _agentToolRequest?: AgentToolRequest
-        _readAgentFile?: (input: AgentFileRequest, guard: () => boolean, signal: AbortSignal) => Promise<AgentFileBytes>
-        _readAgentVideo?: (guard: () => boolean, signal: AbortSignal) => Promise<AgentVideoInput>
-        _listAgentFiles?: (input: { readonly query?: string; readonly folderPath?: string }, guard: () => boolean, signal: AbortSignal) => Promise<AgentFileListing>
-        _readAgentHistory?: (input: Record<string, unknown>, guard: () => boolean, signal: AbortSignal) => Promise<string>
-      }
-      const binding = incoming?._agentBinding
-      const actor = incoming?.simulationActor
-      if (!binding || !isConversationAddress(binding.target) || typeof incoming._isAgentBindingCurrent !== 'function' || typeof incoming._ensureAgentToolCurrent !== 'function' ||
-          !actor || !['user', 'autonomous', 'commitment'].includes(String(actor.kind)) ||
-          (actor.kind === 'user' && !isPlatformIdentifier(actor.userId))) return undefined
-      const target = binding.target
-      const expected = agentBindingToken(binding)
-      const isCurrent = () => checkToolCurrent(() => {
-        try {
-          if (!switches.tool(name, target) || !isRunning() || !allowsConversationAI(target) || adapterFor(target)?.isReady() !== true || !conversationEnabled(target) ||
-              textInboxFor(target) || incoming._isAgentBindingCurrent?.() !== true || !bindingIsCurrent(target, expected)) return false
-          const section = options.getSection()
-          if (actor.kind !== 'user' && (origin !== 'builtin' || !isAutonomousExtraToolAllowed(name, section.autonomousTools))) return false
-          return resolveSimToolSurface({ policy: normalizeSimToolPolicy(section.toolPolicy), builtInNames: origin === 'builtin' ? [name] : [],
-            extraTools: Array.isArray(section.extraTools) ? section.extraTools : [], groupId: target.id }).includes(name)
-        }
-        catch { return false }
-      })
-      if (!isCurrent()) return undefined
-      return {
-        binding: Object.freeze({ ...binding, target: Object.freeze({ ...target, account: Object.freeze({ ...target.account }) }) }),
-        actor: Object.freeze({ kind: actor.kind as 'user' | 'autonomous' | 'commitment',
-          ...(actor.kind === 'user' ? { user: Object.freeze({ ...target.account, id: actor.userId! }) } : {}),
-        }), isCurrent,
-        botUserId: adapterFor(target)!.botUserId,
-        ...(actor.kind === 'user' && typeof incoming._runAgentQqAction === 'function' ? { runQqAction: incoming._runAgentQqAction } : {}),
-        ...(actor.kind === 'user' && incoming._qzoneAffinity ? { qzoneAffinity: incoming._qzoneAffinity } : {}),
-        ...(actor.kind === 'user' && incoming._qzoneCandidates ? { qzoneCandidates: incoming._qzoneCandidates } : {}),
-        ...(actor.kind === 'user' && incoming._reviewAgentQqText ? { reviewQqText: incoming._reviewAgentQqText } : {}),
-        ...(incoming._agentToolPersona ? { persona: incoming._agentToolPersona } : {}),
-        ...(actor.kind === 'user' && incoming._agentToolRequest ? { request: Object.freeze({ ...incoming._agentToolRequest,
-          mentions: Object.freeze(incoming._agentToolRequest.mentions.map(user => Object.freeze({ ...user }))),
-          ...(incoming._agentToolRequest.replyAuthor ? { replyAuthor: Object.freeze({ ...incoming._agentToolRequest.replyAuthor }) } : {}),
-        }) } : {}),
-        async ensureCurrent() {
-          if (!isCurrent()) throw new Error('工具所属回合已失效')
-          await incoming._ensureAgentToolCurrent!()
-          if (!isCurrent()) throw new Error('工具所属回合已失效')
-        },
-        ...(typeof incoming._sendAgentToolImage === 'function' ? {
-          sendImage: (image: MessageImage, toolCurrent?: () => boolean) =>
-            incoming._sendAgentToolImage!(image, () => isCurrent() && toolCurrent?.() !== false),
-        } : {}),
-        ...(typeof incoming._sendAgentToolFile === 'function' && adapterFor(target)?.actions.sendFile ? {
-          sendFile: (file: AgentFileUpload, toolCurrent: () => boolean, signal: AbortSignal) =>
-            incoming._sendAgentToolFile!(file, () => isCurrent() && toolCurrent(), signal),
-        } : {}),
-        ...(typeof incoming._sendAgentToolMusic === 'function' && target.kind === 'group' && adapterFor(target)?.actions.sendMusic ? {
-          sendMusic: (music: AgentMusicCard, toolCurrent: () => boolean, signal: AbortSignal) =>
-            incoming._sendAgentToolMusic!(music, () => isCurrent() && toolCurrent(), signal),
-        } : {}),
-        ...(actor.kind === 'user' && target.kind === 'group' && typeof incoming._sendAgentToolMediaRelay === 'function' && adapterFor(target)?.actions.sendMediaRelay ? {
-          sendMediaRelay: (plan: AgentMediaRelayPlan, toolCurrent: () => boolean, signal: AbortSignal, ensureCurrent?: () => Promise<void>) =>
-            incoming._sendAgentToolMediaRelay!(plan, () => isCurrent() && toolCurrent(), signal, ensureCurrent),
-        } : {}),
-        ...(actor.kind === 'user' && target.kind === 'group' && interactionsCurrent() && typeof incoming._interactAgentTool === 'function' && adapterFor(target)?.actions.interact ? {
-          interact: (plan: AgentInteractionPlan, toolCurrent: () => boolean, signal: AbortSignal, ensureCurrent?: () => Promise<void>) =>
-            incoming._interactAgentTool!(plan, () => isCurrent() && interactionsCurrent() && toolCurrent(), signal, ensureCurrent),
-        } : {}),
-        ...(actor.kind === 'user' && target.kind === 'group' && typeof incoming._sendAgentToolVideoCard === 'function' && adapterFor(target)?.actions.sendVideoCard ? {
-          sendVideoCard: (card: AgentVideoCard, toolCurrent: () => boolean, signal: AbortSignal, ensureCurrent?: () => Promise<void>) =>
-            incoming._sendAgentToolVideoCard!(card, () => isCurrent() && toolCurrent(), signal, ensureCurrent),
-        } : {}),
-        ...(actor.kind === 'user' && target.kind === 'group' && adapterFor(target)?.readMessage ? {
-          async isSourceAvailable(source: AgentToolSource, toolCurrent: () => boolean, signal: AbortSignal): Promise<boolean> {
-            const adapter = adapterFor(target)
-            return !!adapter && toolSourceAvailable(binding, adapter, source, { signal,
-              isCurrent: () => observeCurrent(() => !signal.aborted && isCurrent() && toolCurrent() && adapterFor(target) === adapter),
-              ensureCurrent: () => incoming._ensureAgentToolCurrent!(),
-            })
-          },
-        } : {}),
-        ...(typeof incoming._sendAgentToolMedia === 'function' && adapterFor(target)?.actions.sendMedia ? {
-          sendAudio: (audio: AgentAudioBytes, toolCurrent: () => boolean, signal: AbortSignal) =>
-            incoming._sendAgentToolMedia!({ ...audio, kind: 'audio' }, () => isCurrent() && toolCurrent(), signal),
-          sendVideo: (video: AgentVideoBytes, toolCurrent: () => boolean, signal: AbortSignal) =>
-            incoming._sendAgentToolMedia!({ ...video, kind: 'video' }, () => isCurrent() && toolCurrent(), signal),
-        } : {}),
-        ...(typeof incoming._sendAgentToolBundle === 'function' && adapterFor(target)?.actions.sendBundle ? {
-          sendBundle: (items: readonly MessageBundleItem[], toolCurrent?: () => boolean) =>
-            incoming._sendAgentToolBundle!(items, () => isCurrent() && toolCurrent?.() !== false),
-        } : {}),
-        ...(typeof incoming._readAgentToolImages === 'function' ? {
-          readImages: (sourceSeq: number, toolCurrent?: () => boolean, signal?: AbortSignal) =>
-            incoming._readAgentToolImages!(sourceSeq, () => isCurrent() && toolCurrent?.() !== false, signal),
-        } : {}),
-        ...(actor.kind === 'user' && typeof incoming._readAgentHistory === 'function' ? {
-          readHistory: (input: Record<string, unknown>, guard: () => boolean, signal: AbortSignal) => incoming._readAgentHistory!(input, () => isCurrent() && guard(), signal),
-        } : {}),
-        ...(actor.kind === 'user' && target.kind === 'group' && typeof incoming._readAgentFile === 'function' ? {
-          readFile: (input: AgentFileRequest, guard: () => boolean, signal: AbortSignal) => incoming._readAgentFile!(input, () => isCurrent() && guard(), signal),
-        } : {}),
-        ...(actor.kind === 'user' && target.kind === 'group' && typeof incoming._readAgentVideo === 'function' ? {
-          readVideo: (guard: () => boolean, signal: AbortSignal) => incoming._readAgentVideo!(() => isCurrent() && guard(), signal),
-        } : {}),
-        ...(actor.kind === 'user' && target.kind === 'group' && typeof incoming._listAgentFiles === 'function' ? {
-          listFiles: (input: { readonly query?: string; readonly folderPath?: string }, guard: () => boolean, signal: AbortSignal) => incoming._listAgentFiles!(input, () => isCurrent() && guard(), signal),
-        } : {}),
-        ...(actor.kind === 'user' && target.kind === 'group' ? {
-          ...(adapterFor(target)?.readConversationMember ? {
-            readMember: (userId: string, guard: () => boolean, signal: AbortSignal) => readGroupMember(target, userId, signal, () => isCurrent() && guard()),
-          } : {}),
-          ...(adapterFor(target)?.listConversationMembers ? {
-            listMembers: (guard: () => boolean, signal: AbortSignal) => readGroupMembers(target, signal, () => isCurrent() && guard()),
-          } : {}),
-          ...(typeof incoming._sendAgentToolMessage === 'function' ? {
-            async sendMessage(message: AgentToolMessage, guard: () => boolean, signal: AbortSignal): Promise<DeliveryReceipt> {
-              const current = () => !signal.aborted && isCurrent() && guard()
-              for (const id of message.mentionUserIds ?? []) {
-                await incoming._ensureAgentToolCurrent!()
-                if (!await readGroupMember(target, id, signal, current)) return { state: 'failed', code: 'member_unverified' }
-              }
-              await incoming._ensureAgentToolCurrent!()
-              if (!current()) return { state: 'failed', code: 'binding_changed' }
-              return incoming._sendAgentToolMessage!(message, current)
-            },
-          } : {}),
-        } : {}),
-        recordUsage(model, usage) {
-          options.recordTokens?.({ scope: simulationAddressKey(target), stage: 'agent-tool', model, usage })
-        },
-      }
-    },
-  })
-  const runtime = createSimulationRuntime({
-    supportsQqAction,
-    executeQzone: qqActions.executeQzone,
-    ...options,
-    ...(options.observeExecutionCurrent ? { observeCurrent } : {}),
-    logger, diagnostics,
-    withDiagnosticScope: (scope, operation, fn) => diagnostics.run(scope, operation, fn),
-    ...(options.failureNoticeFallback ? { failureNoticeFallback: options.failureNoticeFallback } : {}),
-    redis: storage,
-    durableIngress: true,
-    ...registeredTools,
-    isToolEnabled: switches.tool,
-    coreCapabilityTool,
-    extraToolsPlatformNeutral: true,
-    messageActions,
-    ...(options.interactions?.enabled === true ? { performInteractions,
-      supportsMessageRecall: (target: ConversationAddress) => interactionsCurrent() && target.kind === 'group' &&
-        !!adapterFor(target)?.actions.interact && !!adapterFor(target)?.readOwnMessage,
-      supportsGroupManagement: (target: ConversationAddress) => interactionsCurrent() && target.kind === 'group' &&
-        !!adapterFor(target)?.actions.interact && !!adapterFor(target)?.readConversationMember && !!adapterFor(target)?.listConversationMembers,
-      supportsInteractions: (target: ConversationAddress) => interactionsCurrent() && target.kind === 'group' &&
-        adapterFor(target)?.isReady() === true && !!adapterFor(target)?.actions.interact,
-    } : {}),
-    ...(options.adapters.some(adapter => adapter.listConversationMembers) ? { readGroupMembers } : {}),
-    handlesTarget: target => target.kind !== 'private' && !!adapterFor(target),
-    allowsSimulation: target => options.unifiedGroupChat === true || !options.useTextGroup?.(target),
-    allowsConversationAI,
-    ...(options.videoSearchProvider ? { resolveVideoCard: async (input: { readonly query?: string; readonly url?: string }, target: ConversationAddress,
-      context: import('../contracts/agentMediaRelay.js').AgentMediaResourceContext) => {
-      const binding = bindingFor(target)?.binding
-      if (!binding) throw new Error('视频查询会话不可用')
-      const token = agentBindingToken(binding), permission = activity.capture(target)
-      const current = () => observeCurrent(() => isRunning() && allowsConversationAI(target) && permission.isCurrent() && !context.signal.aborted &&
-        context.isCurrent() && options.isVideoSearchCurrent?.() !== false && bindingIsCurrent(target, token))
-      const ensure = async () => { if (!current()) throw new Error('视频查询权限已改变'); await context.ensureCurrent?.(); if (!current()) throw new Error('视频查询权限已改变') }
-      try {
-        await ensure()
-        const card = await options.videoSearchProvider!.resolve(input, { signal: AbortSignal.any([context.signal, permission.signal]), isCurrent: current, ensureCurrent: ensure })
-        await ensure()
-        return validateAgentVideoCard(card, text => options.allowsText?.(text, 'outgoing') !== false)
-      } finally { permission.release() }
-    } } : {}),
-    beginMemoryTurn,
-    ...(options.cognition?.enabled === true ? {
-      async readCognition(target: ConversationAddress, query: string, guard: CognitionGuard) {
-        const selected = bindingFor(target)
-        return selected ? cognition.recall({ agentId: selected.binding.agentId, conversation: target, text: query, excludeKinds: ['goal'] }, guard) : undefined
-      },
-      projectCognition: (input: import('../contracts/agentCognition.js').CognitionTurnProjection, guard: CognitionGuard) => cognition.projectTurn(input, guard),
-      consolidateCognition: (binding: AgentBindingSnapshot, guard: CognitionGuard, model: import('../contracts/agentCognition.js').CognitionConsolidator) => cognition.consolidate(binding.agentId, binding.target, guard, model),
-    } : {}),
-    isMemoryInputAvailable: account => !privacyBlocked(platformAccountKey(account)),
-    isAccountReady: account => isRunning() && adapters.get(platformAccountKey(account))?.isReady() === true,
-    async readSemanticMemory(target, query, guard, signal, excludeMessageIds) {
-      const selected = bindingFor(target)
-      return selected ? readDialogueMemory(selected.binding, query, guard, signal, excludeMessageIds) : undefined
-    },
-    ...(options.history?.enabled === true ? { async readHistory(target: ConversationAddress, input: Record<string, unknown>, source: AgentHistoryRequestSource, guard: () => boolean, signal?: AbortSignal) {
-      const selected = bindingFor(target)
-      if (!selected) throw new Error('历史查询的角色绑定不可用')
-      return history.read(selected.binding, input, source, guard, signal)
-    } } : {}),
-    ...(options.history?.enabled === true ? { async readUserStyleSources(target: ConversationAddress, days: number, guard: () => boolean, signal: AbortSignal) {
-      const selected = bindingFor(target)
-      if (!selected || target.kind !== 'group') throw new Error('口头禅来源会话不可用')
-      return history.readStyleSources(selected.binding, days, guard, signal)
-    } } : {}),
-    getStyleBotUserIds: () => [...adapters.values()].map(adapter => adapter.botUserId).filter((id): id is string => typeof id === 'string' && !!id),
-    getSelf: (_id, account) => {
-      const adapter = account && adapters.get(platformAccountKey(account))
-      return adapter ? { id: adapter.account.id, name: adapter.botName, userId: adapter.botUserId } : { id: '', name: '' }
-    },
-    getPersona: (_id, _self, target) => {
-      const persona = target && bindingFor(target)
-      if (!persona) throw new Error('独立宿主会话没有有效角色绑定')
-      return persona
-    },
-    loadDelegatedMemories: scope => typeof scope === 'string' ? [] : memories.store.load(scope),
-    getBoundTools: target => {
-      if (!adapterFor(target) || target.kind !== 'group') return []
-      const migrated = options.migratedGroupToolNames?.(target)
-      const tools = [new commitments.CommitmentTool(), new memories.DelegateMemoryTool(), ...(options.groupMemory?.enabled === true ? [groupKnowledge] : [])]
-      return migrated ? tools.filter(tool => migrated.includes(tool.name)) : tools
-    },
-    async readQuotedMessage(target, messageId, guard) {
-      const adapter = adapterFor(target)
-      const isCurrent = () => checkToolCurrent(() => isRunning() && adapter?.isReady() === true && conversationEnabled(target) &&
-        !textInboxFor(target) && guard.isCurrent?.() !== false)
-      if (!isMessageId(messageId) || !adapter?.readMessage || !isCurrent() || await inbox.isRecalled(target, messageId) || !isCurrent()) return undefined
-      const source = await adapter.readMessage(target, messageId, { isCurrent })
-      if (!source || source.messageId !== messageId || conversationAddressKey(source.conversation) !== conversationAddressKey(target) ||
-          matchPersonMemoryCommand(source.text) || await inbox.isRecalled(target, messageId) || !isCurrent() ||
-          options.allowsText?.(source.text, 'incoming') === false || !allowsFileNames(source)) return undefined
-      return mediaSafeMessage(source)
-    },
-    async readConversationMemory(target, viewer, guard) {
-      const selected = bindingFor(target)
-      if (!selected || guard?.() === false) return { digest: '', episodes: '' }
-      return conversationMemory.read(selected.binding, viewer, () => guard?.() !== false && isRunning(), { simulation: true })
-    },
-    readTopicContext,
-    webEvidenceEnabled, readWebEvidence,
-    async readGroupMemory(target, _viewer, sourceId, guard) {
-      const selected = bindingFor(target)
-      if (!selected || !guard()) return ''
-      return groupMemory.prepare(selected.binding, sourceId, guard)
-    },
-    async isGroupMemoryCurrent(target, expected, includeWorkflows, guard) {
-      const selected = bindingFor(target)
-      return !!selected && await groupMemory.isReadCurrent(selected.binding, expected, guard, includeWorkflows)
-    },
-    async recordGroupReply(target, guard) {
-      const selected = bindingFor(target)
-      if (selected) try { await groupMemory.confirmed(selected.binding, guard) } catch (error) { diagnostics.emit({ stage: 'memory', operation: 'group_learning_confirm', outcome: 'failed', code: 'confirmed_reply_record_failed', error }) }
-    },
-    async recordEpisode(input) {
-      const binding = input.binding
-      if (!binding || !input.source || !input.replyIds?.length || !input.isCurrent?.()) return
-      await conversationMemory.recordEpisode({ binding, source: input.source, at: input.at ?? (options.now?.() ?? Date.now()),
-        ...(input.userId ? { userId: input.userId } : {}), ...(input.userName ? { userName: input.userName } : {}),
-        summary: input.summary, reply: input.reply, messageIds: input.messageIds ?? [], replyIds: input.replyIds,
-      }, input.isCurrent)
-    },
-    supportsForwardRead: target => !!adapterFor(target)?.readForward,
-    async readForward(target, source, guard) {
-      const adapter = adapterFor(target)
-      const isCurrent = () => isRunning() && adapter?.isReady() === true && conversationEnabled(target) &&
-        !textInboxFor(target) && guard.isCurrent?.() !== false
-      if (!adapter?.readForward || !isCurrent() || !await inbox.canReply(target, source.messageId) || !isCurrent()) return undefined
-      const content = await adapter.readForward(target, source, { isCurrent })
-      if (!content || !await inbox.canReply(target, source.messageId) || !isCurrent()) return undefined
-      const entries = content.entries.filter(entry => !matchPersonMemoryCommand(entry.text) &&
-        options.allowsText?.(`${entry.senderName || ''}\n${entry.text}`, 'incoming') !== false)
-      return { entries: entries.map(entry => ({ ...entry, text: sanitizeAgentXiaohongshuShareText(entry.text),
-        ...(entry.senderName === undefined ? {} : { senderName: sanitizeAgentXiaohongshuShareText(entry.senderName) }) })), partial: content.partial || entries.length !== content.entries.length }
-    },
-    supportsMessageImages: target => (!!options.describeImages || !!options.collectMessageSticker) && !!adapterFor(target)?.readMessageImages,
-    async readMessageImages(target, source, guard) {
-      const adapter = adapterFor(target)
-      if (!adapter?.readMessageImages || target.kind === 'private') return undefined
-      const originalId = source.quotedMessageId ?? source.messageId
-      const isCurrent = () => observeCurrent(() => isRunning() && !guard.signal?.aborted && adapter.isReady() && conversationEnabled(target) &&
-        !textInboxFor(target) && guard.isCurrent?.() !== false)
-      const canRead = async () => isCurrent() && await inbox.canReply(target, source.messageId) &&
-        !(source.quotedMessageId && await inbox.isRecalled(target, source.quotedMessageId)) && isCurrent()
-      const reportFailure = guard.reportFailure
-      if (!await canRead()) { reportFailure?.({ code: 'image_source_changed' }); return undefined }
-      const images = await adapter.readMessageImages(target, originalId, {
-        isCurrent,
-        ...(guard.signal ? { signal: guard.signal } : {}),
-        ...(reportFailure ? { reportFailure } : {}),
-        async allowsSource(original) {
-          if (original.messageId !== originalId || conversationAddressKey(original.conversation) !== conversationAddressKey(target)) {
-            reportFailure?.({ code: 'image_source_mismatch' }); return false
-          }
-          if (options.allowsText?.(original.text, 'incoming') === false || !allowsFileNames(original)) {
-            reportFailure?.({ code: 'image_source_privacy_denied' }); return false
-          }
-          if (!await guard.allowsSource(original)) return false
-          if (await canRead()) return true
-          reportFailure?.({ code: 'image_source_changed' }); return false
-        },
-      })
-      if (!images) return undefined
-      if (await canRead()) return images
-      reportFailure?.({ code: 'image_source_changed' }); return undefined
-    },
-    async readMessageFile(target, source, fileIndex, guard) {
-      const adapter = adapterFor(target)
-      if (!adapter?.readMessageFile || target.kind !== 'group') return undefined
-      const originalId = source.quotedMessageId ?? source.messageId
-      const isCurrent = () => !guard.signal.aborted && isRunning() && adapterFor(target) === adapter && adapter.isReady() && conversationEnabled(target) && !textInboxFor(target) && guard.isCurrent()
-      const canRead = async () => isCurrent() && await inbox.canReply(target, source.messageId) &&
-        !(source.quotedMessageId && await inbox.isRecalled(target, source.quotedMessageId)) && isCurrent()
-      const ensureCurrent = async () => { await guard.ensureCurrent?.(); if (!await canRead()) throw new Error('文件来源已失效') }
-      if (!await canRead()) return undefined
-      const result = await adapter.readMessageFile(target, originalId, fileIndex, {
-        signal: guard.signal, isCurrent, ensureCurrent,
-        async allowsSource(original) {
-          return original.messageId === originalId && conversationAddressKey(original.conversation) === conversationAddressKey(target) &&
-            options.allowsText?.(original.text, 'incoming') !== false && allowsFileNames(original) && await guard.allowsSource(original) && await canRead()
-        },
-      })
-      await ensureCurrent()
-      return result ? validateAgentFileBytes(result) : undefined
-    },
-    async readMessageVideo(target, messageId, guard) {
-      const adapter = adapterFor(target)
-      if (!adapter?.readMessageVideo || target.kind !== 'group') return undefined
-      const isCurrent = () => checkToolCurrent(() => !guard.signal.aborted && isRunning() && adapterFor(target) === adapter && adapter.isReady() &&
-        conversationEnabled(target) && !textInboxFor(target) && guard.isCurrent())
-      const canRead = async () => isCurrent() && await inbox.canReply(target, messageId) && isCurrent()
-      const ensureCurrent = async () => { await guard.ensureCurrent?.(); if (!await canRead()) throw new Error('视频来源已失效') }
-      if (!await canRead()) return undefined
-      const result = await adapter.readMessageVideo(target, messageId, {
-        signal: guard.signal, isCurrent, ensureCurrent, ...(guard.inspectOnly ? { inspectOnly: true } : {}),
-        async allowsSource(original) {
-          return conversationAddressKey(original.conversation) === conversationAddressKey(target) && !!original.messageId &&
-            !matchPersonMemoryCommand(original.text) && !await inbox.isRecalled(target, original.messageId) && options.allowsText?.(original.text, 'incoming') !== false &&
-            allowsFileNames(original) && await guard.allowsSource(original) && await canRead()
-        },
-        async allowsForwardSource(source) {
-          return samePlatformNamespace(source.author, target.account) && Number.isSafeInteger(source.occurredAt) && source.occurredAt > 0 &&
-            await guard.allowsForwardSource(source) && await canRead()
-        },
-      })
-      await ensureCurrent()
-      return result
-    },
-    async listConversationFiles(target, guard) {
-      const adapter = adapterFor(target)
-      if (!adapter?.listConversationFiles || target.kind !== 'group') return undefined
-      const isCurrent = () => !guard.signal.aborted && isRunning() && adapterFor(target) === adapter && adapter.isReady() && conversationEnabled(target) && !textInboxFor(target) && guard.isCurrent()
-      const ensureCurrent = async () => { await guard.ensureCurrent?.(); if (!isCurrent()) throw new Error('文件目录权限已失效') }
-      await ensureCurrent()
-      const result = await adapter.listConversationFiles(target, { signal: guard.signal, isCurrent, ensureCurrent })
-      await ensureCurrent()
-      if (!result || conversationAddressKey(result.target) !== conversationAddressKey(target) || result.files.some(file => file.uploadedBy && !samePlatformNamespace(file.uploadedBy, target.account))) return undefined
-      if (result.files.some(file => options.allowsText?.(`${file.name}\n${file.folderPath}`, 'incoming') === false)) return undefined
-      return result
-    },
-    async readConversationFile(target, entry, guard) {
-      const adapter = adapterFor(target)
-      if (!adapter?.readConversationFile || target.kind !== 'group') return undefined
-      const isCurrent = () => !guard.signal.aborted && isRunning() && adapterFor(target) === adapter && adapter.isReady() && conversationEnabled(target) && !textInboxFor(target) && guard.isCurrent()
-      const ensureCurrent = async () => { await guard.ensureCurrent?.(); if (!isCurrent()) throw new Error('群文件权限已失效') }
-      await ensureCurrent()
-      const result = await adapter.readConversationFile(target, entry, {
-        signal: guard.signal, isCurrent, ensureCurrent,
-        async allowsFile(current) {
-          await ensureCurrent()
-          return options.allowsText?.(`${current.name}\n${current.folderPath}`, 'incoming') !== false &&
-            (!current.uploadedBy || samePlatformNamespace(current.uploadedBy, target.account)) && await guard.allowsFile(current) && isCurrent()
-        },
-      })
-      await ensureCurrent()
-      return result ? validateAgentFileBytes(result) : undefined
-    },
-    readPublicFile: (url, guard) => readAgentPublicFile(url, guard),
-    isMessageRecalled: (target, messageId) => inbox.isRecalled(target, messageId),
-    recalledMessageIds: inbox.recalledMessageIds,
-  })
+  function listRegisteredToolGroups() {
+    const names = (tools: readonly AgentTool[]) => [...new Set(tools.map(tool => tool.name))]
+    const builtIn = names([...memberTools, ...historyTools, ...(interactionsCurrent() ? interactionTools : []), ...qqActions.builtIn,
+      ...(options.deferredActions?.enabled === true && deferredHostCurrent() ? [deferredReminderTool] : []), ...(options.toolRegistry?.builtIn ?? [])])
+    const builtInNames = new Set(builtIn)
+    return { builtIn, custom: names(options.toolRegistry?.custom ?? []).filter(name => !builtInNames.has(name)), capabilities: coreCapabilities.listNames() }
+  }
+  function staticReminderBindingCurrent(binding: AgentBindingSnapshot) {
+    const { target } = binding
+    return isRunning() && adapterFor(target)?.isReady() === true && conversationEnabled(target) &&
+      allowsConversationAI(target) && bindingIsCurrent(target, agentBindingToken(binding)) && !privacyBlocked(platformAccountKey(target.account))
+  }
   async function verifyPersonalText(binding: AgentBindingSnapshot, proof: OwnTextDeliveryProof,
     signal: AbortSignal, guard: () => boolean) {
     const { target } = binding, adapter = adapterFor(target)
-    const current = () => guard() && !signal.aborted && adapterFor(target) === adapter && isPersonalBindingCurrent(binding)
+    const current = () => guard() && !signal.aborted && adapterFor(target) === adapter && staticReminderBindingCurrent(binding)
     if (!current()) return undefined
     const found = await adapter?.findOwnTextDelivery?.(target, proof, { signal, isCurrent: current })
     if (!found || !isMessageId(found.messageId) || conversationAddressKey(found.conversation) !== conversationAddressKey(target) ||
@@ -2380,39 +1964,25 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       return !isPersonMemoryRedacted({ ...proof, scene, excerpt: message.text }, message.text, redactions) &&
         !await inbox.isRecalled(target, proof.messageId) && current()
     },
-    verifyOwnedDelivery: (binding, proof) =>
-      verifyPersonalText(binding, proof, AbortSignal.any([toolCancellation.signal, AbortSignal.timeout(10_000)]), isRunning),
     verifyGroupDelivery: (binding, proof, signal, current) =>
       actionExecutor.run({ signal, isCurrent: current }, guard =>
         verifyPersonalText(binding, proof, AbortSignal.any([signal, toolCancellation.signal]), guard.isCurrent)),
     allowsExecution: target => switches.tool('commitmentTool', target) && allowsConversationAI(target),
     captureExecution: target => activity.capture(target),
-    isSimulationGroup: (_id, target) => target ? runtime.isConversationActive(target) : false,
-    waitForSimulation: true,
-    wakeSim: (id, card, runOptions, target) => runtime.wakeForCommitment(id, card, runOptions, target),
     loadConfig: () => ({}),
     ...(options.now ? { now: options.now } : {}),
   })
-  const personalContactKey = (binding: AgentBindingSnapshot) =>
-    'shiloh:personal-contact:v1:' + createHash('sha256').update(agentConversationKey(binding)).digest('hex')
-  const personalTargetList = (agentId: string) => (options.managementBindings?.list() ?? [])
-    .filter(binding => binding.agentId === agentId && binding.source === 'configured')
-  const personalTargetKey = (binding: AgentBindingSnapshot) =>
-    createHash('sha256').update(agentBindingIdentity(binding)).digest('hex').slice(0, 24)
-  const personalBindingFor = (agentId: string, key: string) => personalTargetList(agentId).find(binding => personalTargetKey(binding) === key)
-  function isPersonalBindingCurrent(binding: AgentBindingSnapshot) {
-    return isRunning() && adapterFor(binding.target)?.isReady() === true && conversationEnabled(binding.target) &&
-      allowsConversationAI(binding.target) && bindingIsCurrent(binding.target, agentBindingToken(binding)) &&
-      !privacyBlocked(platformAccountKey(binding.target.account))
-  }
+  const commitmentStore = commitments.store
   function capabilityBindingCurrent(binding: AgentBindingSnapshot) {
-    if (binding.source !== 'configured' || !isPersonalBindingCurrent(binding)) return false
-    const policy = defaultSimRuntimeConfig(options.getSection()).toolPolicy
+    const { target } = binding
+    if (binding.source !== 'configured' || !isRunning() || adapterFor(target)?.isReady() !== true || !conversationEnabled(target) ||
+        !allowsConversationAI(target) || !bindingIsCurrent(target, agentBindingToken(binding)) || privacyBlocked(platformAccountKey(target.account))) return false
+    const policy = readAgentRuntimePolicies(options.getSection()).toolPolicy
     return !policy.denyTools.includes(coreCapabilityToolName) &&
       (binding.target.kind !== 'group' || !policy.groups[binding.target.id]?.includes(coreCapabilityToolName))
   }
   function capabilityOrigin(binding: AgentBindingSnapshot): CoreCapabilityOrigin {
-    return { key: personalTargetKey(binding), revision: createHash('sha256').update(agentBindingToken(binding)).digest('hex') }
+    return { key: createHash('sha256').update(agentBindingIdentity(binding)).digest('hex').slice(0, 24), revision: createHash('sha256').update(agentBindingToken(binding)).digest('hex') }
   }
   function coreCapabilityTool(binding: AgentBindingSnapshot, message: CommitmentSourceMessage | undefined,
     current: () => boolean, protect: (check: () => Promise<boolean>) => void, allowsMutation?: () => boolean) {
@@ -2420,317 +1990,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     const trustedMessage = adapterFor(binding.target)?.readMessage && message
     return coreCapabilities.tool({ agentId: binding.agentId, origin: { ...origin, ...(trustedMessage ? { message: trustedMessage } : {}) },
       isCurrent: () => current() && capabilityBindingCurrent(binding), protect, ...(allowsMutation ? { allowsMutation } : {}) })
-  }
-
-  async function workSourceCurrent(agentId: string, origin: CoreCapabilityOrigin, inherited: AbortSignal, guard: () => boolean) {
-    const binding = personalBindingFor(agentId, origin.key), proof = origin.message
-    if (!binding || !proof || !isMessageId(proof.messageId) || capabilityOrigin(binding).revision !== origin.revision) return false
-    const { target } = binding, adapter = adapterFor(target)
-    const signal = AbortSignal.any([inherited, toolCancellation.signal, AbortSignal.timeout(5_000)])
-    const current = () => !signal.aborted && guard() && capabilityBindingCurrent(binding)
-    if (!adapter?.readMessage || !current() || proof.authorId === adapter.botUserId ||
-        target.kind === 'private' && privatePeerFor(target, adapter) !== proof.authorId ||
-        await inbox.isRecalled(target, proof.messageId)) return false
-    const message = await adapter.readMessage(target, proof.messageId, { signal, isCurrent: current })
-    if (!current() || !message || message.messageId !== proof.messageId || message.sender.id !== proof.authorId ||
-        !samePlatformNamespace(message.sender, target.account) || message.occurredAt !== proof.at ||
-        conversationAddressKey(message.conversation) !== conversationAddressKey(target) ||
-        !message.text.trim() || options.allowsText?.(message.text, 'incoming') === false) return false
-    const { botId, scene } = personMemoryAddress(target, proof.authorId)
-    const redactions = await personMemory.getRedactions({ identity: { botId, personaId: agentPersonaScopeId(agentId) }, subjectId: proof.authorId })
-    return !isPersonMemoryRedacted({ ...proof, scene, excerpt: message.text }, message.text, redactions) &&
-      !await inbox.isRecalled(target, proof.messageId) && current()
-  }
-  async function personalContactAllowed(binding: AgentBindingSnapshot) {
-    const { target } = binding, adapter = adapterFor(target)
-    if (!isPersonalBindingCurrent(binding)) return false
-    if (target.kind === 'group') return runtime.canInitiateGroupChat(target, true)
-    return target.kind === 'private' && !!privatePeerFor(target, adapter) && typeof adapter?.verifyPrivateFriend === 'function' &&
-      await storage.get(personalContactKey(binding)) !== 'off'
-  }
-  const socialGrants = options.personalSocial ?? []
-  const personalSpaceLedger = socialGrants.length ? createAgentQzoneLedger(storage) : undefined
-  const personalGrant = (binding: AgentBindingSnapshot) =>
-    socialGrants.find(row => row.agentId === binding.agentId && row.connectionId === binding.connectionId)
-  const emojiTool = () => options.toolRegistry?.builtIn?.find(tool => tool.name === 'sendLocalEmojiTool')
-  function personalSocialTools(binding: AgentBindingSnapshot) {
-    const grant = personalGrant(binding), adapter = adapterFor(binding.target)
-    const policy = normalizeSimToolPolicy(options.getSection().toolPolicy)
-    const permits = (tool: string) => !policy.denyTools.includes(tool) &&
-      (binding.target.kind !== 'group' || !policy.groups[binding.target.id]?.includes(tool))
-    return {
-      canReadSpace: !!adapter?.qzone && (binding.target.kind === 'group' ? grant?.interactQzone === true && !!adapter.readConversationMember && permits('simQzoneInteract') : grant?.readQzone === true),
-      canLikeProfile: grant?.likeProfile === true && interactionsCurrent() && !!adapter?.actions.interact && permits('likeTool') &&
-        (binding.target.kind === 'private' || !!adapter.readConversationMember),
-      canSendEmoji: grant?.sendEmoji === true && options.isLocalEmojiCurrent?.() !== false && !!emojiTool() && permits('sendLocalEmojiTool'),
-    }
-  }
-  function socialScope(binding: AgentBindingSnapshot, kind: 'read' | 'publish') {
-    const adapter = adapterFor(binding.target), provider = adapter?.qzone, ledger = personalSpaceLedger
-    const grant = personalGrant(binding)
-    if (!grant || !provider || !ledger || adapter.account.platform !== 'qq' ||
-        !(kind === 'read' ? personalSocialTools(binding).canReadSpace : grant.publishQzone)) return
-    const current = () => adapterFor(binding.target) === adapter && adapter.qzone === provider && isPersonalBindingCurrent(binding) &&
-      options.isQqActionsCurrent?.() !== false && (kind === 'publish' || personalSocialTools(binding).canReadSpace)
-    if (!current()) return
-    const space = createAgentQzoneRuntime({ ledger, provider,
-      personal: { read: grant.readQzone, publish: grant.publishQzone, interact: grant.interactQzone === true },
-      getLimits: () => defaultSimRuntimeConfig(options.getSection()).qzone,
-      diagnostics, ...(options.now ? { now: options.now } : {}) })
-    return { interact: grant.interactQzone === true, current, space }
-  }
-  function publicationBinding(id: string) {
-    return personalTargetList(id).find(binding => socialScope(binding, 'publish'))
-  }
-  async function personalSocialRecipient(binding: AgentBindingSnapshot, signal: AbortSignal, guard: () => boolean, source?: PersonalSocialSource) {
-    const { target } = binding, adapter = adapterFor(target)
-    const userId = target.kind === 'private' ? target.id : source?.message.authorId
-    if (target.account.platform !== 'qq' || !userId || userId === target.account.id || !isPlatformIdentifier(userId) ||
-        (target.kind === 'private' ? !adapter?.verifyPrivateFriend || privatePeerFor(target, adapter) !== userId : target.kind !== 'group' || !source)) return
-    const { botId, scene } = personMemoryAddress(target, target.kind === 'private' ? userId : undefined)
-    const subject = { identity: { botId, personaId: agentPersonaScopeId(binding.agentId) }, subjectId: userId }
-    const current = () => !signal.aborted && guard() && adapterFor(target) === adapter && isPersonalBindingCurrent(binding)
-    if (!current()) return
-    const redactions = await personMemory.getRedactions(subject)
-    let friendVerifiedUntil = 0
-    const authorize = async () => {
-      if (!current() || redactions.disabled || redactions.scenes.some(rule => rule.disabled && rule.scene.kind === scene.kind && rule.scene.id === scene.id) ||
-          !await personalContactAllowed(binding) || source && !await source.isCurrent() || !current()) return false
-      if ((await personMemory.getRedactions(subject)).revision !== redactions.revision || !current()) return false
-      if (target.kind === 'private' && Date.now() >= friendVerifiedUntil) {
-        if (!await adapter!.verifyPrivateFriend!(target, { signal, isCurrent: current }) || !current()) return false
-        friendVerifiedUntil = Date.now() + 2_000
-      }
-      return current()
-    }
-    return { userId, scene, redactions, current, authorize, refreshFriend() { friendVerifiedUntil = 0 } }
-  }
-  async function readPersonalSpace(id: string, key: string, signal: AbortSignal, guard: () => boolean, source?: PersonalSocialSource): Promise<PersonalSpaceView | undefined> {
-    const binding = personalBindingFor(id, key)
-    const scope = binding && socialScope(binding, 'read')
-    if (!binding || !scope) return
-    const { target } = binding
-    const recipient = await personalSocialRecipient(binding, signal, () => guard() && scope.current(), source)
-    if (!recipient) return
-    const { userId, current, authorize, scene, redactions } = recipient
-    const identity = 'personal:read:' + randomUUID()
-    const execute = (operation: AgentQzoneOperation) => scope.space.execute({ binding, identity, actor: { kind: 'autonomous' },
-      operation, signal, isCurrent: current, async ensureCurrent() {
-        if (!current()) throw new Error('空间访问授权已失效')
-      }, authorize, ...(target.kind === 'group' ? { readMember: (id, guard) => readGroupMember(target, id, guard.signal, guard.isCurrent) } : {}),
-      allowsText: async text => options.allowsText?.(text, 'outgoing') !== false && options.allowsToolInput?.(text) !== false,
-    })
-    const result = await execute({ kind: target.kind === 'private' ? 'read' : 'visit', userId })
-    recipient.refreshFriend()
-    if (result.state !== 'confirmed' || !result.feeds || !await authorize()) return
-    const visible = result.feeds.filter(feed => feed.text.trim() && options.allowsText?.(feed.text, 'incoming') !== false &&
-      options.allowsToolInput?.(feed.text) !== false &&
-      !isPersonMemoryRedacted({ scene, messageId: 'qzone:' + feed.postId, authorId: userId, at: feed.createdAt ?? 1,
-        excerpt: feed.text }, feed.text, redactions))
-    const posts = visible.map(({ text, createdAt }) => ({ text, ...(createdAt ? { createdAt } : {}) }))
-    const visitId = result.visitId
-    const react: PersonalSpaceView['react'] = scope.interact && visitId ? async (index, choice) => {
-      const post = visible[index]
-      if (!post) return 'failed'
-      const operation: AgentQzoneOperation = choice.kind === 'like' ? { kind: 'like', userId, postId: post.postId, visitId }
-        : { kind: 'comment', userId, postId: post.postId, visitId, text: prepareAgentQzoneText(choice.text, 'comment') }
-      recipient.refreshFriend()
-      const outcome = await actionExecutor.send('qzone:' + platformAccountKey(target.account), () => execute(operation))
-      return outcome.state
-    } : undefined
-    return { posts, isCurrent: authorize, ...(react ? { react } : {}) }
-  }
-  async function publishPersonalSpace(id: string, text: string, signal: AbortSignal, guard: () => boolean) {
-    const binding = publicationBinding(id)
-    const scope = binding && socialScope(binding, 'publish')
-    const body = prepareAgentQzoneText(text, 'publish')
-    if (!binding || !scope || personalTargetList(id).some(row => body.includes(row.target.id) || body.includes(row.target.account.id))) {
-      return { state: 'failed' as const }
-    }
-    const operation = { kind: 'publish', text: body } satisfies AgentQzoneOperation
-    const identity = 'personal:publish:' + createHash('sha256').update(body).digest('hex')
-    const current = () => !signal.aborted && guard() && scope.current()
-    const result = await actionExecutor.send('qzone:' + platformAccountKey(binding.target.account), () =>
-      scope.space.execute({ binding, identity, operation, actor: { kind: 'autonomous' }, signal, isCurrent: current,
-        async ensureCurrent() { if (!current()) throw new Error('空间发表授权已失效') },
-        authorize: async () => current(),
-        allowsText: async value => options.allowsText?.(value, 'outgoing') !== false && options.allowsToolInput?.(value) !== false,
-      }))
-    return result.state === 'confirmed' && result.postId ? { state: 'confirmed' as const, postId: result.postId }
-      : { state: result.state === 'unknown' ? 'unknown' as const : 'failed' as const }
-  }
-  async function likePersonalProfile(id: string, key: string, attempt: string, inherited: AbortSignal, guard: () => boolean, source?: PersonalSocialSource) {
-    const binding = personalBindingFor(id, key)
-    if (!binding || !personalSocialTools(binding).canLikeProfile) return 'failed'
-    const { target } = binding, signal = AbortSignal.any([inherited, toolCancellation.signal, AbortSignal.timeout(15_000)])
-    const recipient = await personalSocialRecipient(binding, signal, () => guard() && personalSocialTools(binding).canLikeProfile, source)
-    if (!recipient || !await recipient.authorize()) return 'failed'
-    const { userId, current, authorize } = recipient
-    const user = { ...target.account, id: userId }
-    const cooldownKey = 'shiloh:personal-profile-like:v1:' + createHash('sha256').update(JSON.stringify([platformAccountKey(target.account), userId])).digest('hex')
-    if (await storage.set(cooldownKey, '1', { NX: true, PX: 86_400_000 }) !== 'OK') return 'failed'
-    const result = await interactionWorkflow.execute({ binding, identity: 'personal:profile-like:' + attempt,
-      plan: { version: 1, kind: 'profile-like', operations: [{ kind: 'profile-like', user, count: 1 }] }, signal, isCurrent: current,
-      async ensureCurrent() { if (!await authorize()) throw new Error('资料点赞授权已失效') },
-      async validateOperation(operation) {
-        return operation.kind === 'profile-like' && operation.user.id === userId && operation.count === 1 &&
-          (target.kind === 'private' || !!await readGroupMember(target, userId, signal, current))
-      },
-      dispatch: (action, dispatchGuard) => messageActions.interact!(action, dispatchGuard),
-    })
-    return result.state
-  }
-  async function ensurePersonalGroupBudget(target: ConversationAddress) {
-    if (target.kind !== 'group') return
-    const allowance = await runtime.groupTextBudget(target, options.now?.() ?? Date.now())
-    if (allowance.dailyCostCny >= 0 && allowance.todayCostCny >= allowance.dailyCostCny ||
-        allowance.maxTurns >= 0 && allowance.carriedTurns >= allowance.maxTurns) throw new Error('本群预算已用完')
-  }
-  async function sendPersonalEmoji(id: string, key: string, query: string, inherited: AbortSignal, guard: () => boolean, source?: PersonalSocialSource): Promise<DeliveryReceipt> {
-    const binding = personalBindingFor(id, key), tool = emojiTool()
-    const unavailable = { state: 'failed', code: 'emoji_unavailable' } as const
-    if (!binding || !tool || !personalSocialTools(binding).canSendEmoji || options.allowsToolInput?.(query) === false) return unavailable
-    const { target } = binding, signal = AbortSignal.any([inherited, toolCancellation.signal, AbortSignal.timeout(90_000)])
-    const recipient = await personalSocialRecipient(binding, signal, () => guard() && personalSocialTools(binding).canSendEmoji && emojiTool() === tool, source)
-    if (!recipient) return unavailable
-    const { current, authorize } = recipient
-    const ensureCurrent = async () => { if (!await authorize()) throw new Error('表情包发送授权已失效') }
-    let receipt: DeliveryReceipt | undefined, selectedOnce = false, dispatched = false
-    await tool.execute({ tags: [], query }, { binding, actor: { kind: 'autonomous' }, signal, isCurrent: current, ensureCurrent,
-      recordUsage(model, usage) { options.recordTokens?.({ scope: 'agent:' + id, stage: 'agent-tool', model, usage }) },
-      async sendImage(value, selected) {
-        if (selectedOnce) return unavailable
-        selectedOnce = true
-        const isCurrent = () => current() && !selected?.signal.aborted && selected?.isCurrent() !== false
-        const ensureSend = async () => {
-          await ensureCurrent()
-          await selected?.ensureCurrent?.()
-          await ensurePersonalGroupBudget(target)
-          if (!isCurrent()) throw new Error('表情包或会话来源已失效')
-        }
-        const image = validateAgentToolImage(value)
-        try { await ensureSend() } catch { return unavailable }
-        dispatched = true
-        receipt = normalizeDeliveryReceipt(await messageActions.send({ version: 1, kind: 'message.send', target, binding,
-          parts: [{ kind: 'image', resource: { kind: 'reference', value: 'base64://' + image.base64 }, ...(image.presentation ? { presentation: image.presentation } : {}) }] },
-          { isCurrent, ensureCurrent: ensureSend, signal: selected ? AbortSignal.any([signal, selected.signal]) : signal }))
-        return receipt
-      },
-    })
-    return receipt ?? (dispatched ? { state: 'unknown' } : unavailable)
-  }
-  if (options.personalSeeds?.length) {
-    const publicSearch = options.toolRegistry?.builtIn?.find(tool => tool.name === 'searchInformationTool' && tool.effect === 'read')
-    personal = createAgentPersonalRuntime({
-      redis: storage, seeds: options.personalSeeds, ...(options.now ? { now: options.now } : {}),
-      isCurrent: isRunning,
-      model: (request, signal, current, ensureCurrent) => options.YTapi(request, options.getExecutionConfig(), signal, current, ensureCurrent),
-      allowsText: text => options.allowsToolInput?.(text) !== false && options.allowsText?.(text, 'outgoing') !== false,
-      async targets(agentId) {
-        const rows: Awaited<ReturnType<PersonalPorts['targets']>>[number][] = []
-        for (const binding of personalTargetList(agentId)) {
-          const { kind, id } = binding.target
-          if (kind === 'group' && isPersonalBindingCurrent(binding)) {
-            const history = await runtime.personalGroupActivity(binding.target)
-            if (history && isPersonalBindingCurrent(binding)) rows.push({ key: personalTargetKey(binding), kind, label: '群 ' + id, history, ...personalSocialTools(binding) })
-          } else if (kind === 'private' && await personalContactAllowed(binding)) {
-            const name = adapterFor(binding.target)?.conversationName?.(binding.target)
-            const label = name && options.allowsToolInput?.(name) !== false && options.allowsText?.(name, 'incoming') !== false ? name : '好友 ' + id
-            rows.push({ key: personalTargetKey(binding), kind, label, ...personalSocialTools(binding) })
-          }
-        }
-        return rows
-      },
-      async groupContext(agentId, key, guard) {
-        const binding = personalBindingFor(agentId, key)
-        if (!binding || binding.target.kind !== 'group' || !await personalContactAllowed(binding)) return undefined
-        const context = await runtime.readPersonalWorkContext(binding, () => guard() && isPersonalBindingCurrent(binding),
-          value => options.allowsText?.(value, 'incoming') !== false && options.allowsToolInput?.(value) !== false)
-        return context && { messages: context.messages, isCurrent: async () => await context.isCurrent() && await personalContactAllowed(binding) }
-      },
-      async reservation(agentId, key, goalId) {
-        const binding = personalBindingFor(agentId, key)
-        return binding && isPersonalBindingCurrent(binding) ? commitments.ownedReservation(binding, goalId) : undefined
-      },
-      async reserve(agentId, key, goalId, source, at, message, guard, contextCurrent) {
-        const binding = personalBindingFor(agentId, key)
-        const current = () => !!binding && guard() && isPersonalBindingCurrent(binding)
-        if (!binding || !current() || options.allowsText?.(message, 'outgoing') === false ||
-            !await personalContactAllowed(binding) || !await contextCurrent()) return undefined
-        const config = defaultSimRuntimeConfig(options.getSection())
-        if (config.toolPolicy.denyTools.includes('commitmentTool') || config.toolPolicy.groups[binding.target.id]?.includes('commitmentTool')) return undefined
-        return commitments.reserveOwned(binding, goalId, source, at, message, current)
-      },
-      async verifyContact(agentId, key, proof, signal, guard) {
-        const binding = personalBindingFor(agentId, key)
-        return binding ? verifyPersonalText(binding, proof, signal, guard) : undefined
-      },
-      async contact(agentId, key, text, inheritedSignal, guard, contextCurrent, beforeDispatch) {
-        const binding = personalBindingFor(agentId, key)
-        const clean = sanitizeFinalReplyText(text)
-        if (!binding || !clean) return { state: 'failed', code: 'contact_unavailable' }
-        const { target } = binding, adapter = adapterFor(target), token = agentBindingToken(binding)
-        const signal = AbortSignal.any([inheritedSignal, AbortSignal.timeout(15_000), toolCancellation.signal])
-        const current = () => !signal.aborted && guard() && adapterFor(target) === adapter &&
-          bindingIsCurrent(target, token) && isPersonalBindingCurrent(binding)
-        const ensureCurrent = async () => {
-          if (!current() || !await personalContactAllowed(binding)) throw new Error('主动联系权限已改变')
-          await ensurePersonalGroupBudget(target)
-          if (target.kind === 'private' && !await adapter?.verifyPrivateFriend?.(target, { signal, isCurrent: current })) {
-            throw new Error('好友关系未核实')
-          }
-          if (!current() || !await personalContactAllowed(binding) || contextCurrent && !await contextCurrent() || !current()) {
-            throw new Error('主动联系权限或本群资料已改变')
-          }
-        }
-        try { await ensureCurrent() } catch { return { state: 'failed', code: 'contact_unavailable' } }
-        return messageActions.send({ version: 1, kind: 'message.send', target, binding, parts: [{ kind: 'text', text: clean }] },
-          { isCurrent: current, ensureCurrent, signal, ...(beforeDispatch ? { beforeDispatch } : {}) })
-      },
-      ...(publicSearch ? { research: async (agentId: string, query: string, signal: AbortSignal, guard: () => boolean) => {
-        const binding = personalTargetList(agentId).find(row => bindingIsCurrent(row.target, agentBindingToken(row)))
-        if (!binding || options.allowsToolInput?.(query) === false) return undefined
-        const current = () => guard() && !signal.aborted && bindingIsCurrent(binding.target, agentBindingToken(binding))
-        const result = await publicSearch.execute({ query }, { binding, actor: { kind: 'autonomous' }, signal, isCurrent: current })
-        return current() && result.status === 'succeeded' ? result.content : undefined
-      } } : {}),
-      ...(options.codingWorker ? { coding: options.codingWorker } : {}),
-      capabilities: coreCapabilities,
-      ...(personalSpaceLedger ? { social: { revision(id) {
-        const grant = socialGrants.find(row => row.agentId === id && (row.readQzone || row.publishQzone || row.interactQzone || row.likeProfile || row.sendEmoji))
-        return grant && createHash('sha256').update(JSON.stringify(grant)).digest('hex')
-      }, canPublishSpace: id => !!publicationBinding(id),
-        publishSpace: publishPersonalSpace, readSpace: readPersonalSpace, likeProfile: likePersonalProfile, sendEmoji: sendPersonalEmoji } } : {}),
-      capabilityOrigin: (agentId, key) => {
-        const binding = personalBindingFor(agentId, key)
-        return binding && capabilityBindingCurrent(binding) ? capabilityOrigin(binding) : undefined
-      },
-      workSourceCurrent,
-      ...(options.personalToolAuthor ? { publishTool: options.personalToolAuthor } : {}),
-      ...(options.personalFollowFeed ? { followFeed: (url: string, isCurrent: () => boolean, signal: AbortSignal) =>
-        actionExecutor.run({ signal, isCurrent }, guard => options.personalFollowFeed!(url, guard.isCurrent, signal)) } : {}),
-      recordUsage: (agentId, stage, reply) => options.recordTokens?.({ scope: 'agent:' + agentId, stage, model: String(reply.model ?? ''), usage: reply.usage }),
-      completed: (operation, outcome, durationMs, code) => diagnostics.emit({ stage: 'runtime', operation, outcome,
-        ...(durationMs === undefined ? {} : { durationMs }), ...(code ? { code } : {}) }),
-      failed: (operation, error, code, details) => diagnostics.emit({ stage: 'runtime', operation, outcome: 'failed',
-        ...(code ? { code } : {}), ...(details ? { details } : {}), error }),
-    })
-  }
-
-  async function contactPreference(incoming: IncomingMessage, binding: AgentBindingSnapshot): Promise<boolean> {
-    if (!personal || incoming.conversation.kind !== 'private' || !incoming.messageId) return false
-    const text = incoming.text.trim().replace(/[。！!]+$/u, '')
-    const preference = /^(?:\.主动私聊\s*关|以后等我来找你|以后别主动私聊我|不要主动私聊我)$/u.test(text) ? 'off'
-      : /^(?:\.主动私聊\s*开|允许主动联系我|可以主动私聊我)$/u.test(text) ? 'on' : undefined
-    if (!preference) return false
-    const target = binding.target, token = agentBindingToken(binding)
-    const current = () => isRunning() && bindingIsCurrent(target, token) && privatePeerFor(target) === incoming.sender.id
-    if (current() && !await inbox.isRecalled(target, incoming.messageId) && current()) {
-      await storage.set(personalContactKey(binding), preference)
-      await messageActions.send({ version: 1, kind: 'message.send', target, binding,
-        parts: [{ kind: 'text', text: preference === 'off' ? '好，等你来找我。' : '好，有合适的话题我会来找你。' }] }, { isCurrent: current })
-    }
-    return true
   }
 
   const groupControlCurrent = (binding: AgentBindingSnapshot) => {
@@ -2759,7 +2018,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     if (!options.forbiddenInput || target.kind !== 'group' || !binding || !groupControlCurrent(binding) ||
         source.binding && !isSameBinding(source.binding, binding)) return
     const key = conversationAddressKey(target), account = platformAccountKey(target.account)
-    runtime.invalidateConversation(target)
     textConversation.invalidate(target)
     textTrigger.invalidate(target)
     for (const invalidate of pendingSends.get(key) ?? []) if (!controlPendingSends.has(invalidate)) invalidate()
@@ -2974,9 +2232,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   const management: AgentManagementModules | undefined = options.managementBindings && (() => {
     const bindings = options.managementBindings!
     const profiles = createAgentProfileManagement({ redis: storage, bindings, ...(options.now ? { now: options.now } : {}) })
-    // Reuse the runtime's exact store: cancellation must reach its in-flight invalidation listeners.
-    const trusteeship = createAgentTrusteeshipManagement({ store: commitments.store, redis: storage, bindings,
-      ...(options.now ? { now: options.now } : {}) })
     function authority(context: AgentManagementContext): AgentManagementContext {
       const signal = AbortSignal.any([context.signal, toolCancellation.signal, ...(options.signal ? [options.signal] : [])])
       const invalid = (): never => { throw new AgentManagementError('conflict') }
@@ -3046,38 +2301,17 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
         const finishAdmission = beginPrivacyAdmission(binding)
         try {
           const result = await action(guard); ensureBinding()
-          const invalidateProfileCognition = async () => {
-            const before = through
-            let sourceIds: string[] | undefined
-            if (operation === 'profiles.delete-field') {
-              const { botId, scene } = personMemoryAddress(binding.target, privatePeerFor(binding.target))
-              const redactions = await personMemory.getRedactions({ identity: { botId, personaId: agentPersonaScopeId(binding.agentId) }, subjectId: userId })
-              sourceIds = (await cognitionStore.read(binding.agentId)).sources.filter(source => source.status === 'active' && source.authorId === userId &&
-                conversationAddressKey(source.conversation) === conversationAddressKey(binding.target) &&
-                isPersonMemoryRedacted({ scene, authorId: userId, messageId: source.nativeId, at: source.occurredAt, excerpt: source.content }, source.content, redactions)).map(source => source.id)
-            }
-            if (!sourceIds || sourceIds.length) await cognition.invalidate(binding.agentId, {
-              id: cutoff ? `profile:${cutoff.operationId}` : `profile:${createHash('sha256').update(JSON.stringify([
-                operation, conversationAddressKey(binding.target), userId, before, sourceIds ?? null,
-              ])).digest('hex')}`,
-              account: binding.target.account, authorId: userId, conversation: binding.target, before,
-              ...(sourceIds ? { sourceIds } : {}),
-            }, { isCurrent: () => { try { ensureBinding(); return true } catch { return false } }, signal: guard.signal })
-          }
-          if (cleanupSubjectId !== undefined || result !== false && options.cognition?.enabled === true) {
-            const subject = { account: binding.target.account, agentId: binding.agentId, subjectId: cleanupSubjectId ?? userId, target: binding.target, through }
+          if (cleanupSubjectId !== undefined) {
+            const subject = { account: binding.target.account, agentId: binding.agentId, subjectId: cleanupSubjectId, target: binding.target, through }
             const cleanupGuard = sourceCleanupGuard(() => {
               try { ensureBinding(); return true } catch { return false }
             }, ensureBinding, guard.signal)
             const results = await Promise.allSettled([
-              ...(cleanupSubjectId !== undefined ? [
-                ...(options.localEmojiCleanup ? [completeLocalEmojiCleanup(cleanup => options.localEmojiCleanup!.purgeSubject(subject, cleanup), cleanupGuard)] : []),
-                completeSemanticMemoryCleanup(subject, cleanupGuard),
-                completeConversationMemoryCleanup(subject, cleanupGuard),
-                completeSourceMemoryCleanup(subject, cleanupGuard),
-                completeGroupMemoryCleanup(subject, cleanupGuard),
-              ] : []),
-              ...(options.cognition?.enabled === true ? [invalidateProfileCognition()] : []),
+              ...(options.localEmojiCleanup ? [completeLocalEmojiCleanup(cleanup => options.localEmojiCleanup!.purgeSubject(subject, cleanup), cleanupGuard)] : []),
+              completeSemanticMemoryCleanup(subject, cleanupGuard),
+              completeConversationMemoryCleanup(subject, cleanupGuard),
+              completeSourceMemoryCleanup(subject, cleanupGuard),
+              completeGroupMemoryCleanup(subject, cleanupGuard),
             ])
             const rejected = results.find(result => result.status === 'rejected')
             if (rejected?.status === 'rejected') throw rejected.reason
@@ -3093,34 +2327,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
         remove: (userId, context) => changeProfile(context, userId, 'profiles.delete', guard => profiles.remove(userId, guard), userId),
         removeField: (userId, field, value, context) => changeProfile(context, userId, 'profiles.delete-field', guard => profiles.removeField(userId, field, value, guard)),
       },
-      trusteeship: {
-        overview: context => invoke(context, async guard => ({ ...await trusteeship.overview(guard) })),
-        cancelCommitment: (scopeKey, id, context) => invoke(context, guard => trusteeship.cancelCommitment(scopeKey, id, guard)),
-        deleteDelegated: (scopeKey, id, context) => invoke(context, guard => trusteeship.deleteDelegated(scopeKey, id, guard)),
-        clearFailLog: context => invoke(context, guard => trusteeship.clearFailLog(guard)),
-      },
     } satisfies AgentManagementModules
   })()
-  const textPersonMemory = createTextPersonMemory({
-    redis: storage, memory: personMemory,
-    ...(options.personProfileExtract ? { extract: options.personProfileExtract } : {}),
-    config: () => options.memorySystem,
-    token: textBindingToken,
-    current(batch) {
-      const target = batch.binding.target
-      const selected = bindingFor(target)
-      return isRunning() && conversationEnabled(target) && !!textInboxFor(target) &&
-        !!selected && textBindingToken(selected.binding) === batch.token &&
-        (target.kind !== 'private' || privatePeerFor(target) === batch.subjectId && batch.peerId === batch.subjectId) &&
-        batch.messages.every(row => options.allowsText?.(row.text, 'incoming') !== false)
-    },
-    available: target => isRunning() && allowsConversationAI(target) && adapterFor(target)?.isReady() === true && !privacyBlocked(platformAccountKey(target.account)),
-    begin: beginMemoryTurn,
-    isRecalled: inbox.isRecalled,
-    logger, diagnostics,
-    ...(options.recordTokens ? { recordUsage: options.recordTokens } : {}),
-    ...(options.now ? { now: options.now } : {}),
-  })
+  const textPersonMemory = createTextPersonMemoryStore(storage)
   const conversationMemory = createConversationMemory({
     redis: storage, memory: personMemory,
     midterm: () => options.midtermMemory,
@@ -3131,7 +2340,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       const binding = bindingFor(target)?.binding
       return binding && { binding }
     },
-    available: target => isRunning() && allowsConversationAI(target) && adapterFor(target)?.isReady() === true && !privacyBlocked(platformAccountKey(target.account)),
+    available: target => usesTextMemory(target) && isRunning() && allowsConversationAI(target) &&
+      adapterFor(target)?.isReady() === true && !privacyBlocked(platformAccountKey(target.account)),
     privatePeer: privatePeerFor, isRecalled: inbox.isRecalled, recalledMessageIds: inbox.recalledMessageIds, begin: beginMemoryTurn,
     ...(options.observeExecutionCurrent ? { observeCurrent } : {}),
     isRunning, allowsText: text => options.allowsText?.(text, 'incoming') !== false && options.allowsText?.(text, 'outgoing') !== false,
@@ -3147,7 +2357,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     return conversationMemory.readTopic(binding, { query: text, authorId, messageId, existing, isCurrent: guard, ...(signal ? { signal } : {}),
       ...(/提醒|预约|待办|承诺|托付/u.test(text) ? { async commitments(): Promise<ConversationTopicCommitment[]> {
         const ensure = async () => { if (!guard()) throw new Error('话题承诺的会话授权已改变') }
-        const rows = await commitments.store.listActiveCommitments(ensure)
+        const rows = await commitmentStore.listActiveCommitments(ensure)
         return rows.filter(task => task.scope?.agentId === binding.agentId && task.creator_id === authorId &&
           conversationAddressKey(task.scope.target) === conversationAddressKey(binding.target) && task.bindingIdentity === agentBindingIdentity(binding))
           .map(task => ({ id: task.id, authorId, sourceId: task.groupSource?.messageId ?? task.privateRequest?.messageId ?? '',
@@ -3195,11 +2405,13 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       wakeMemoryTurns(key)
     }
   }
+  const historicalCognition = createHistoricalCognitionCleanup(storage)
   const sourceMemoryCleanup: AgentSourceMemoryCleanup = Object.freeze({
     purgeSubject: (input: AgentSourceMemoryPurgeSubject, authority: AgentSourceMemoryCleanupGuard) => runSourceCleanup(input, authority, async (selected, guard) => {
       const results = await Promise.allSettled([
-        history.purgeSubject(selected, guard), textPersonMemory.purgeSubject(selected, guard), memories.store.purgeSubject(selected, guard),
-        commitments.store.purgeSubject(selected, guard), webEvidence.purgeSubject(selected, guard),
+        history.purgeSubject(selected, guard), textPersonMemory.purgeSubject(selected, guard), delegatedMemoryStore.purgeSubject(selected, guard),
+        commitmentStore.purgeSubject(selected, guard), webEvidence.purgeSubject(selected, guard),
+        historicalCognition.purgeSubject(selected, guard),
       ])
       const rejected = results.find(result => result.status === 'rejected')
       if (rejected?.status === 'rejected') throw rejected.reason
@@ -3209,7 +2421,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   const groupMemoryCleanup: AgentGroupMemoryCleanup = Object.freeze({
     purgeSubject: (input: AgentSourceMemoryPurgeSubject, authority: AgentSourceMemoryCleanupGuard) => runSourceCleanup(input, authority, (selected, guard) => groupMemory.purgeSubject(selected, guard)),
   })
-  const authorizePrivateSource: NonNullable<Parameters<typeof createAgentSemanticMemory>[0]['authorizePrivateSource']> = async (viewer, source, subjectId, context) => {
+  const authorizePrivateSource: NonNullable<Parameters<typeof createAgentHistory>[0]['authorizePrivateSource']> = async (viewer, source, subjectId, context) => {
     const adapter = adapterFor(source.target)
     const viewerToken = agentBindingToken(viewer), sourceToken = agentBindingToken(source)
     const isCurrent = () => context.isCurrent() && isRunning() && viewer.target.kind === 'private' && source.target.kind === 'group' &&
@@ -3230,120 +2442,16 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     allowsText: text => options.allowsText?.(text, 'incoming') !== false && options.allowsText?.(text, 'outgoing') !== false,
     logger, diagnostics, ...(options.now ? { now: options.now } : {}),
   })
-  const semanticMemory = createAgentSemanticMemory({
-    redis: options.semanticRedis ?? storage, memory: personMemory, config: () => options.semanticMemory,
-    allowsAuthor: allowedAuthor,
-    get backend() { return options.semanticMemoryBackend },
-    resolve: target => isRunning() && conversationEnabled(target) ? bindingFor(target) : undefined,
-    available: target => allowsConversationAI(target) && adapterFor(target)?.isReady() === true && !privacyBlocked(platformAccountKey(target.account)),
-    privatePeer: privatePeerFor, isRecalled: inbox.isRecalled, recalledMessageIds: inbox.recalledMessageIds, begin: beginMemoryTurn,
-    async beginRecordsRead(binding) {
-      if (await inbox.next({ account: binding.target.account, kind: 'privacy' })) throw new Error('隐私清理正在恢复')
-      return captureMemoryTurn(binding, false)
-    }, isRunning,
-    ...(options.observeExecutionCurrent ? { observeCurrent } : {}),
-    authorizePrivateSource,
-    allowsText: text => options.allowsText?.(text, 'incoming') !== false && options.allowsText?.(text, 'outgoing') !== false,
-    logger, diagnostics, ...(options.now ? { now: options.now } : {}),
-  })
+  const historicalSemantic = createHistoricalSemanticCleanup(storage)
   const semanticMemoryCleanup: AgentSemanticMemoryCleanup = Object.freeze({
     async purgeSubject(input: AgentSemanticMemoryPurgeSubject, authority: AgentSemanticMemoryCleanupGuard): Promise<AgentSemanticMemoryCleanupReceipt> {
       const guard = sourceCleanupGuard(() => authority.isCurrent(), () => authority.ensureCurrent(), authority.signal)
       await guard.ensureCurrent()
-      const receipt = await semanticMemory.purgeSubject(input, guard)
+      const receipt = await historicalSemantic.purgeSubject(input, guard)
       await guard.ensureCurrent()
       return receipt
     },
   })
-  const cognitionCharacters = createCharacterStore({ redis: storage, ...(options.now ? { now: options.now } : {}) })
-  const cognitionStore = createCognitionStore(storage)
-  // Retention stays observable without flooding the journal: the first pass reports at once,
-  // later ones at most once an hour, with the total retired since the previous report.
-  let retentionReport = { at: Number.NEGATIVE_INFINITY, retired: 0 }
-  const reportCognitionRetention = (summary: CognitionRetentionSummary) => {
-    try {
-      const at = options.now?.() ?? Date.now()
-      retentionReport.retired += summary.retired
-      if (at - retentionReport.at < 3_600_000) return
-      diagnostics.emit({ stage: 'memory', operation: 'cognition_retention', outcome: 'succeeded',
-        code: summary.pressure ? 'cognition_sources_retired_under_pressure' : 'cognition_sources_expired',
-        details: { retiredRecords: retentionReport.retired, remainingRecords: summary.remaining } })
-      retentionReport = { at, retired: 0 }
-    } catch { /* Diagnostics never affect execution. */ }
-  }
-  const cognition = createAgentCognition({
-    redis: storage,
-    ...(options.cognition?.enabled === true ? {
-      retention: { retentionMs: (options.cognition.retentionDays ?? COGNITION_RETENTION_DAYS.fallback) * 86_400_000 },
-      onRetired: reportCognitionRetention,
-    } : {}),
-    async canUseNode(node, guard) {
-      const reference = cognitionCharacterReference(node)
-      if (!reference) return true
-      if (!guard.isCurrent() || guard.signal?.aborted) return false
-      const binding = bindingFor(node.conversation)?.binding
-      if (!binding) return false
-      const { botId, scene } = personMemoryAddress(node.conversation)
-      const character = await cognitionCharacters.load({ botId, personaId: agentPersonaScopeId(binding.agentId), groupId: scene.id })
-      if (reference.kind === 'memory') return activeCharacterMemories(character).some(memory => memory.id === reference.id && memory.content === node.content)
-      if (reference.kind === 'goal') return character.goals.some(goal => goal.id === reference.id && JSON.stringify({ title: goal.title, nextStep: goal.nextStep, status: goal.status, outcome: goal.lastOutcome ?? null }) === node.content)
-      return character.receipts.some(receipt => receipt.id === reference.id && receipt.status !== 'pending' &&
-        JSON.stringify({ toolName: receipt.toolName, status: receipt.status, summary: receipt.summary, goalId: receipt.goalId ?? null }) === node.content)
-    },
-    async canUseSource(source, guard) {
-      const target = source.conversation, selected = bindingFor(target)
-      if (options.cognition?.enabled !== true || !isRunning() || !guard.isCurrent() || guard.signal?.aborted || !selected ||
-          selected.binding.agentId !== source.agentId || adapterFor(target)?.isReady() !== true ||
-          !conversationEnabled(target) || !allowsConversationAI(target) ||
-          privacyBlocked(platformAccountKey(target.account))) return false
-      const { botId, scene } = personMemoryAddress(target, privatePeerFor(target))
-      const identity = { botId, personaId: agentPersonaScopeId(source.agentId) }
-      if (target.kind === 'private' && source.kind === 'message' && privatePeerFor(target) !== source.authorId) return false
-      if (source.kind !== 'receipt' && await inbox.isRecalled(target, source.nativeId)) return false
-      if (source.kind === 'receipt') {
-        const character = await cognitionCharacters.load({ botId, personaId: identity.personaId, groupId: scene.id })
-        if (!source.nativeId.startsWith('receipt:') || !character.receipts.some(receipt => receipt.id === source.nativeId.slice(8) && receipt.status !== 'pending' &&
-          JSON.stringify({ toolName: receipt.toolName, status: receipt.status, summary: receipt.summary, goalId: receipt.goalId ?? null }) === source.content)) return false
-      }
-      const sceneRule = await personMemory.getSceneRedactions({ identity, scene })
-      if (source.occurredAt <= sceneRule.forgottenBefore) return false
-      // A send may have used older profile/summary context without per-line references.
-      // Conservatively retire that derived expression on a privacy epoch change;
-      // raw evidence in unrelated scenes remains available under its own rules.
-      if (source.kind === 'self-expression' && source.occurredAt <= sceneRule.invalidatedAt) return false
-      for (const subjectId of new Set([source.authorId, ...source.participantIds])) {
-        const redactions = await personMemory.getRedactions({ identity, subjectId })
-        if (isPersonMemoryRedacted({ scene, authorId: subjectId, messageId: source.nativeId, at: source.occurredAt, excerpt: source.content }, source.content, redactions)) return false
-      }
-      return guard.isCurrent() && !guard.signal?.aborted && bindingFor(target)?.binding.agentId === source.agentId &&
-        !privacyBlocked(platformAccountKey(target.account))
-    },
-    allowsText: text => options.allowsText?.(text, 'incoming') !== false && options.allowsText?.(text, 'outgoing') !== false && options.allowsToolInput?.(text) !== false,
-    ...(options.now ? { now: options.now } : {}),
-  })
-  async function captureCognition(incoming: IncomingMessage, binding: AgentBindingSnapshot, guard: () => boolean): Promise<void> {
-    if (options.cognition?.enabled !== true || !incoming.messageId || incoming.parts.some(part => part.kind !== 'text' && part.kind !== 'mention')) return
-    const content = incoming.parts.filter(part => part.kind === 'text').map(part => part.text).join('').trim()
-    if (!content || content.length > 1600 || matchPersonMemoryCommand(content)) return
-    const nativeId = incoming.messageId
-    await diagnostics.withScope({ kind: 'conversation', binding, messageId: nativeId }, 'cognition_capture', async () => {
-      const started = performance.now()
-      try {
-        if (!guard()) return
-        const source: CognitionSource = { id: cognitionSourceId(binding.agentId, binding.target, 'message', nativeId),
-          agentId: binding.agentId, conversation: binding.target, kind: 'message', nativeId,
-          authorId: incoming.sender.id, occurredAt: incoming.occurredAt, content, revision: 1,
-          participantIds: [...new Set([incoming.sender.id, ...incoming.mentions.map(user => user.id)])], status: 'active' }
-        await cognition.record([source], { isCurrent: guard })
-      } catch (error) {
-        const details = agentErrorDetails(error)
-        const cancelled = details?.cause === 'cognition_authority_changed'
-        const unknown = details?.step === 'cognition_store_commit' && details.result === 'confirmation_pending'
-        diagnostics.emitFailure({ stage: 'memory', operation: 'cognition_capture', outcome: cancelled ? 'cancelled' : unknown ? 'unknown' : 'failed',
-          code: cancelled ? 'cognition_capture_cancelled' : 'cognition_capture_failed', error, durationMs: performance.now() - started })
-      }
-    }, true)
-  }
   const groupMemory = createGroupMemory({
     redis: storage, memory: personMemory, config: () => options.groupMemory,
     ...(options.groupMemoryModel ? { model: options.groupMemoryModel } : {}),
@@ -3355,7 +2463,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
         systemContent: selected.systemContent, binding: selected.binding }) }
     },
     botUserId: target => adapterFor(target)?.botUserId ?? '',
-    available: target => isRunning() && allowsConversationAI(target) && adapterFor(target)?.isReady() === true && !privacyBlocked(platformAccountKey(target.account)),
+    available: target => usesTextMemory(target) && isRunning() && allowsConversationAI(target) &&
+      adapterFor(target)?.isReady() === true && !privacyBlocked(platformAccountKey(target.account)),
     members: readGroupMembers, member: readGroupMember,
     isRecalled: inbox.isRecalled, begin: beginMemoryTurn, isRunning,
     allowsText: text => options.allowsText?.(text, 'incoming') !== false && options.allowsText?.(text, 'outgoing') !== false,
@@ -3390,18 +2499,17 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     ...(options.failureNoticeFallback ? { fallbackText: options.failureNoticeFallback } : {}),
     bindingToken: textBindingToken,
     groupToolNames: target => options.groupTextTools?.(target) ?? [],
-    privateToolNames: [...new Set([...(options.privateTextTools ?? []), ...(options.unifiedGroupChat ? ['commitmentTool'] : [])])],
+    privateToolNames: options.privateTextTools ?? [],
     isToolEnabled: switches.tool,
     registryTools(target) {
       if (!adapterFor(target)?.readMessage) return []
-      const config = defaultSimRuntimeConfig(options.getSection())
+      const config = readAgentRuntimePolicies(options.getSection())
       const surface = resolveSimToolSurface({ policy: config.toolPolicy, builtInNames: (options.toolRegistry?.builtIn ?? []).map(tool => tool.name),
         extraTools: config.extraTools, groupId: target.kind === 'group' ? target.id : '' })
       const denied = [...config.toolPolicy.denyTools, ...(target.kind === 'group' ? config.toolPolicy.groups[target.id] ?? [] : [])]
       return textRegistry.list().filter(tool => surface.includes(tool.name) && !denied.includes(tool.name))
     },
-    groupTools: createGroupTextTools({ diagnostics, commitment: new commitments.CommitmentTool(), memory: new memories.DelegateMemoryTool(),
-      privateScheduling: options.unifiedGroupChat === true,
+    groupTools: createGroupTextTools({ diagnostics,
       ...(options.groupMemory?.enabled === true ? { knowledge: groupKnowledge } : {}) }),
     ...(options.allowsToolInput ? { allowsToolInput: options.allowsToolInput } : {}),
     async videoSelection(incoming, binding) {
@@ -3580,7 +2688,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
         } } : {}),
       }
     },
-    learnConfirmed: (incoming, binding, isCurrent) => textPersonMemory.enqueue(incoming, binding, isCurrent),
     async readConversationMemory(incoming, viewer, isCurrent) {
       const selected = bindingFor(incoming.conversation)
       if (!selected) return { digest: '', episodes: '' }
@@ -3592,30 +2699,11 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       const selected = bindingFor(incoming.conversation)
       return selected ? groupMemory.prepare(selected.binding, incoming.messageId, isCurrent) : ''
     },
-    async readSemanticMemory(incoming, isCurrent, signal, excludeMessageIds) {
+    async readDialogueKnowledge(incoming, isCurrent, signal) {
       const selected = bindingFor(incoming.conversation)
       const query = incoming.parts.filter(part => part.kind === 'text').map(part => part.text).join('')
-      return selected ? readDialogueMemory(selected.binding, query, isCurrent, signal, [...new Set([...(excludeMessageIds ?? []), ...(incoming.messageId ? [incoming.messageId] : [])])],
-        incoming.conversation.kind === 'private' && incoming.messageId ? {
-          messageId: incoming.messageId, authorId: incoming.sender.id, at: incoming.occurredAt,
-        } : undefined) : undefined
+      return selected ? readDialogueKnowledge(selected.binding, query, isCurrent, signal) : undefined
     },
-    ...(options.cognition?.enabled === true ? {
-      async readCognition(incoming: IncomingMessage, guard: CognitionGuard) {
-        const selected = bindingFor(incoming.conversation)
-        return selected ? cognition.recall({ agentId: selected.binding.agentId, conversation: incoming.conversation, text: incoming.text }, guard) : undefined
-      },
-      async recordCognitionReply(incoming: IncomingMessage, binding: AgentBindingSnapshot, reply: string, replyId: string, guard: CognitionGuard, contextNodeIds: readonly string[]) {
-        if (!incoming.messageId || incoming.conversation.kind !== 'group') return
-        const { botId, scene } = personMemoryAddress(binding.target)
-        await cognition.projectTurn({ agentId: binding.agentId, conversation: binding.target,
-          character: { schemaVersion: 1, scope: { botId, personaId: agentPersonaScopeId(binding.agentId), groupId: scene.id }, revision: 0, paused: false, memories: [], goals: [], receipts: [] },
-          messageRefs: [{ seq: 0, messageId: incoming.messageId }], contextNodeIds,
-          preserveCharacter: true,
-          expressions: [{ messageId: replyId, content: reply, at: options.now?.() ?? Date.now(), participantIds: [binding.target.account.id] }],
-        }, guard)
-      },
-    } : {}),
     ...(options.history?.enabled === true ? { async readHistory(incoming: IncomingMessage, input: Record<string, unknown>, guard: () => boolean, signal?: AbortSignal) {
       const selected = bindingFor(incoming.conversation)
       if (!selected || !incoming.messageId) throw new Error('历史查询缺少当前真实消息')
@@ -3754,49 +2842,15 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   const staticKnowledge = options.chatCommands && createAgentStaticKnowledge({ store: storage,
     ...(options.chatCommands.knowledgeSeed ? { seed: options.chatCommands.knowledgeSeed } : {}),
     allowsText: text => options.allowsText?.(text, 'outgoing') !== false && options.allowsToolInput?.(text) !== false })
-  const styleLearning = options.chatCommands?.styleLearning && createAgentExpressionLearning({
-    store: storage, ...(options.now ? { now: options.now } : {}),
-    allowed: text => options.allowsText?.(text, 'outgoing') !== false && options.allowsToolInput?.(text) !== false,
-    ...(options.chatCommands.styleAllowed ? { allowedScope: options.chatCommands.styleAllowed } : {}),
-    history: (binding, after, guard, signal) => history.readStyleSources(binding, 7, guard, signal, 48, after),
-    ...(options.chatCommands.styleRoleSummary ? {
-      roleSources: () => options.managementBindings?.list() ?? [],
-      bindingCurrent: (binding: AgentBindingSnapshot) => isRunning() && bindingIsCurrent(binding.target, agentBindingToken(binding)),
-    } : {}),
-    async feedbackAllowed(binding, row) {
-      const { target } = binding
-      if (!allowedAuthor(binding, row.authorId) || await inbox.isRecalled(target, row.id)) return false
-      const { botId, scene } = personMemoryAddress(target, privatePeerFor(target))
-      const redactions = await personMemory.getRedactions({ identity: { botId, personaId: agentPersonaScopeId(binding.agentId) }, subjectId: row.authorId })
-      return bindingIsCurrent(target, agentBindingToken(binding)) && !isPersonMemoryRedacted({
-        scene, authorId: row.authorId, messageId: row.id, at: row.at, excerpt: row.text,
-      }, row.text, redactions)
-    },
-  })
-  async function readDialogueMemory(binding: AgentBindingSnapshot, query: string, guard: () => boolean, signal?: AbortSignal,
-    excludeMessageIds?: readonly string[], querySource?: import('../contracts/semanticMemory.js').AgentSemanticMemoryQuerySource) {
-    const semantic = await semanticMemory.read(binding, query, guard, signal, excludeMessageIds, querySource)
-    if (binding.target.account.platform !== 'qq') return semantic
-    const current = () => guard() && !signal?.aborted && bindingIsCurrent(binding.target, agentBindingToken(binding))
-    const knowledgeCurrent = () => current() && options.chatCommands?.knowledgeInDialogue?.(binding) === true
-    const [knowledge, expressions] = await Promise.all([
-      knowledgeCurrent() ? staticKnowledge?.project(binding, query, knowledgeCurrent).catch(error => {
-        diagnostics.emitFailure({ stage: 'memory', operation: 'static_knowledge_read', outcome: 'failed', code: 'static_knowledge_unavailable', error })
-        return undefined
-      }) : undefined,
-      styleLearning ? styleLearning.project(binding, current, signal).catch(error => {
-        diagnostics.emitFailure({ stage: 'memory', operation: 'expression_learning_read', outcome: 'failed', code: 'expression_learning_unavailable', error })
-        return undefined
-      }) : undefined,
-    ])
-    const projections = [knowledge, expressions].filter(item => !!item)
-    if (!projections.length) return semantic
-    return {
-      ...semantic, text: [...projections.map(item => item.text), semantic.text].filter(Boolean).join('\n\n'),
-      async isCurrent() {
-        const live = await Promise.all(projections.map(item => item.isCurrent()))
-        return live.every(Boolean) && (!semantic.text || await semantic.isCurrent())
-      },
+  async function readDialogueKnowledge(binding: AgentBindingSnapshot, query: string, guard: () => boolean, signal?: AbortSignal) {
+    if (binding.target.account.platform !== 'qq') return undefined
+    const current = () => guard() && !signal?.aborted && bindingIsCurrent(binding.target, agentBindingToken(binding)) &&
+      options.chatCommands?.knowledgeInDialogue?.(binding) === true
+    if (!current()) return undefined
+    try { return await staticKnowledge?.project(binding, query, current) }
+    catch (error) {
+      diagnostics.emitFailure({ stage: 'memory', operation: 'static_knowledge_read', outcome: 'failed', code: 'static_knowledge_unavailable', error })
+      return undefined
     }
   }
   const managementDenied = '此操作需要当前群管理权限。'
@@ -3978,20 +3032,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
         }
         return '没有本账号下可验证的负责人好友会话。'
       }
-      case 'simulation': {
-        if (!group) return '仿真群管理命令请在群聊中使用。'
-        if (!head || ['状态', 'status'].includes(head)) return runtime.groupStatus(address)
-        if (head === '记忆') return await recheckCommandManager(context) ? runtime.listMemories(address) : managementDenied
-        if (!await recheckCommandManager(context)) return managementDenied
-        await context.ensureCurrent()
-        if (head === '重置') return detail === '确认' ? runtime.resetGroup(address) : '发送 .仿真 重置 确认 以重置本群仿真会话。'
-        const mode = head === '模式' ? detail : head
-        if (['仅@', '仅被@', '关', '关闭', 'off'].includes(mode)) return runtime.setGroupReplyMode(address, 'atOnly')
-        if (['自主', '开', '开启', 'on'].includes(mode)) return runtime.setGroupReplyMode(address, 'auto')
-        if (mode === '活跃') return runtime.setGroupReplyMode(address, 'active')
-        return '用法：.仿真 状态｜记忆｜模式 仅@/自主/活跃｜重置 确认'
-      }
-      case 'affinity': return group ? runtime.listAffinity(address, subject) : '请在群里查看自己的互动关系。'
       case 'myMemory': {
         const request = { identity, subjectId: subject, scene, viewerUserId: subject, limit: 30 }
         if (!options.memorySystem?.enabled && options.getSection().enabled === false) return '本会话尚未启用记忆。'
@@ -4037,29 +3077,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
           return fresh.status === 'listed' && sample.every(entry => fresh.entries.some(row => row.id === entry.id && row.source.messageId === entry.source.messageId))
         })
         return sample.length ? sample.map(row => row.id + '　' + (row.text ?? row.subject ?? row.condition ?? '').slice(0, 180)).join('\n') : '本群暂无可见资料。'
-      }
-      case 'semantic': {
-        if (!group || !await recheckCommandManager(context)) return managementDenied
-        if (['评估', 'eval'].includes(head)) return 'Core v2 离线评估可用 scripts/semantic-memory-eval.mjs 运行，控制台可查看历史评估。'
-        if (['查询', 'search'].includes(head)) {
-          if (!detail) return '用法：.语义记忆 查询 <问题>'
-          const recall = await semanticMemory.read(binding, detail, context.isCurrent, signal)
-          context.protect(recall.isCurrent)
-          return recall.text || '没有匹配的本群资料。'
-        }
-        if (['忘记', 'forget', '想起', '强化', 'reinforce', '重建', '回填', 'rebuild'].includes(head))
-          return semanticMemory.administration.command(binding, head, detail, context)
-        if (['列表', 'list'].includes(head)) {
-          const records = async () => (await semanticMemory.administration.records(binding, context.isCurrent, detail, 0, signal)).rows
-          const rows = await records()
-          context.protect(async () => {
-            const fresh = await records()
-            return rows.every(row => fresh.some(item => item.id === row.id && item.text === row.text))
-          })
-          return rows.length ? rows.map(row => row.id + '　' + row.text.slice(0, 100)).join('\n') : '本群没有匹配的可见原文。'
-        }
-        const state = await semanticMemory.administration.records(binding, context.isCurrent, '', 0, signal)
-        return state.enabled ? '当前语义原文 ' + state.total + ' 条，已索引 ' + state.indexed + ' 条。' : '本群语义记忆未启用。'
       }
       case 'history': {
         if (!options.history?.enabled) return '会话历史未启用。'
@@ -4114,7 +3131,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
           }
           for (const selected of options.managementBindings?.list() ?? [binding]) {
             if (selected.target.account.platform !== 'qq') continue
-            runtime.invalidateConversation(selected.target)
             textTrigger.invalidate(selected.target)
           }
         }
@@ -4141,34 +3157,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
           }
         }
         return text
-      }
-      case 'style': {
-        if (!styleLearning || !styleLearning.isAllowed(binding)) return '表达学习尚未在本账号启用。'
-        if (name === '希洛反馈') return await styleLearning.feedback(binding, message, argument, context)
-          ? '已保存本会话的表达反馈。' : '请提供 240 字以内的反馈。'
-        const roleWide = name === '全局表达学习'
-        if (roleWide ? !operator : !group || !await recheckCommandManager(context)) return roleWide ? ownerDenied : managementDenied
-        const enabled = ['开', '开启', 'on'].includes(head)
-        if (enabled || ['关', '关闭', 'off'].includes(head)) return await styleLearning.setEnabled(binding, enabled, roleWide, context)
-          ? '表达学习已' + (enabled ? '开启。' : '关闭。') : '表达学习状态刚刚变化。'
-        if (head === '清空') return detail === '确认' && await styleLearning.clear(binding, context, roleWide)
-          ? (roleWide ? '已清空当前角色的通用表达汇总。' : '已清空本群表达样本。') : '请发送 .' + name + ' 清空 确认。'
-        if (!roleWide && ['屏蔽', '屏蔽词'].includes(head)) return await styleLearning.blockWord(binding, detail, context)
-          ? '已从本群表达参考中屏蔽该词。' : '请提供 20 字以内的词。'
-        if (roleWide) {
-          if (head && !['状态', '报告', '总结', '候选', '自主'].includes(head)) return '用法：.全局表达学习 状态｜报告｜总结｜候选｜开/关'
-          const report = await styleLearning.summarizeRole(binding, context.isCurrent, head === '总结' || head === '候选')
-          if (!report) return '表达来源刚刚变化，请再查询。'
-          context.protect(report.isCurrent)
-          if (!report.enabled) return '当前账号与角色的通用表达汇总已关闭。'
-          if (head === '候选') return report.candidates.map(row => row.label + '　' + row.scenes + ' 个群，' + row.authors + ' 位反馈者').join('\n') || '暂没有可核验的候选语气反馈。'
-          return ['当前角色的通用表达汇总已启用。', ...report.directions, ...(!report.directions.length ? ['暂没有多个群共同支持的反馈。'] : [])].join('\n')
-        }
-        const report = await styleLearning.summarize(binding, context.isCurrent, signal)
-        context.protect(report.isCurrent)
-        const state = '表达学习' + (report.enabled ? '已开启。' : '已关闭。')
-        return [state, '本群近期核验样本 ' + report.samples + ' 条，表达反馈 ' + report.feedbackCount + ' 条。',
-          ...report.words.map(row => row.word + '　' + row.count + ' 次'), ...report.directions].join('\n')
       }
       case 'emoji': {
         if (!operator) return ownerDenied
@@ -4421,9 +3409,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       adapter.redPackets?.revoke(target, event.messageId)
       bilibiliQuality?.invalidateSource(target, event.messageId)
       groupLogWorkflow.invalidate(target)
-      textPersonMemory.invalidate(target)
       conversationMemory.invalidate(target)
-      semanticMemory.invalidate(target)
       history.invalidate(target, event.messageId)
       groupMemory.invalidate(target)
       // A recalled source may have been retrieved by another turn in this account.
@@ -4431,13 +3417,11 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       for (const invalidate of pendingSends.get(conversationAddressKey(target)) ?? []) invalidate()
       for (const invalidate of pendingTools.get(conversationAddressKey(target)) ?? []) invalidate()
       // Each workflow revokes its in-memory owners synchronously. A failing ledger cannot prevent sibling fences.
+      const recalledBinding = bindingFor(target)?.binding
       const results = await Promise.allSettled([
         ...(options.localEmojiCleanup ? [completeLocalEmojiCleanup(guard =>
           options.localEmojiCleanup!.revokeSource({ target, messageId: event.messageId }, guard))] : []),
-        ...(options.cognition?.enabled === true && bindingFor(target) ? [cognition.invalidate(bindingFor(target)!.binding.agentId, {
-          id: `recall:${conversationAddressKey(target)}:${event.messageId}`, account: target.account, conversation: target, before: Number.MAX_SAFE_INTEGER,
-          sourceIds: ['message', 'self-expression'].map(kind => cognitionSourceId(bindingFor(target)!.binding.agentId, target, kind as 'message' | 'self-expression', event.messageId)),
-        }, { isCurrent: isRunning })] : []),
+        ...(recalledBinding ? [historicalCognition.revokeSource(recalledBinding.agentId, target, event.messageId, sourceCleanupGuard())] : []),
         ...(target.kind === 'group' ? [groupLogs.revokeSource(target, event.messageId), revokeDiceSource(target, event.messageId)] : []),
         ...(mediaRelayConfig.enabled ? [retryUnsent('recall_cancel_media', () => mediaOutbox.cancelSource(target, event.messageId))] : []),
         ...(torrentConfig.enabled ? [retryUnsent('recall_cancel_torrent', () => torrent.cancelSource(target, event.messageId))] : []),
@@ -4665,10 +3649,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
         completeGroupMemoryCleanup({ ...subject, through: incoming.occurredAt }, sourceCleanupGuard(() => true, async () => {
           if (await inbox.privacyCommandState(target, messageId, raw) !== 'applied') throw new Error('隐私指令尚未提交')
         })),
-        ...(options.cognition?.enabled === true ? [cognition.invalidate(originalAgentId, {
-          id: `privacy:${conversationAddressKey(target)}:${messageId}:${command}`, account: target.account, authorId: sender.id,
-          ...(kind === 'group' ? { conversation: target } : {}), before: incoming.occurredAt,
-        }, { isCurrent: isRunning })] : []),
         groupLogs.purgeSubject({ account: target.account, agentId: originalAgentId, subjectId: sender.id,
           ...(kind === 'group' ? { groupId: target.id } : {}) }),
         diceState.purgeSubject(subject), diceLedger.purgeSubject(subject),
@@ -5090,9 +4070,19 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   })
 
   async function reserveGroupTextTurn(target: ConversationAddress, now: number) {
-    const budget = await runtime.groupTextBudget(target, now)
-    if (budget.dailyCostCny > 0 && budget.todayCostCny >= budget.dailyCostCny) return false
-    return inbox.reserveGroupTextTurn(target, dayKey(now), budget.maxTurns, budget.minGapMs, budget.carriedTurns)
+    const groupId = simulationAddressKey(target), day = agentServiceDay(now)
+    const [overrides, raw] = await Promise.all([
+      storage.get('shiloh:sim:overrides'),
+      storage.get('shiloh:sim:g:' + groupId + ':budget-carryover'),
+    ])
+    const budget = readGroupTextBudget(options.getSection(), target, groupId, overrides)
+    const carried = raw === null ? undefined : JSON.parse(raw) as { day: string; turns: number; costCny: number }
+    if (raw !== null && (!carried || typeof carried.day !== 'string' || !Number.isSafeInteger(carried.turns) || carried.turns < 0 ||
+        !Number.isFinite(carried.costCny) || carried.costCny < 0)) throw new Error('?????????')
+    const used = carried?.day === day ? carried : undefined
+    const cost = Math.round(((options.getTodaySpendCny?.(groupId) ?? 0) + (used?.costCny ?? 0)) * 10_000) / 10_000
+    if (budget.dailyCostCny > 0 && cost >= budget.dailyCostCny) return false
+    return inbox.reserveGroupTextTurn(target, day, budget.maxTurns, budget.minGapMs, used?.turns ?? 0)
   }
 
   async function answerScoped(incoming: IncomingMessage, persona: ResolvePersona, adapter: PlatformConnectionAdapter): Promise<boolean> {
@@ -5252,12 +4242,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
               }
             }
           }
-        } else if (event.kind === 'recall') {
-          attempt.step = 'check_recall'
-          if (queue.kind === 'simulation' && target.kind !== 'private' && await inbox.isRecalled(target, event.messageId)) {
-            await runtime.handleRecall({ message_id: event.messageId }, target)
-          }
-        } else if (!request) {
+        } else if (event.kind !== 'recall' && !request) {
           const expectedQueue = textInboxFor(target)?.kind ?? 'simulation'
           const selectedPersona = conversationEnabled(target) && expectedQueue === queue.kind ? bindingFor(target) : undefined
           const gameMessage = event.kind === 'message' ? event.message : undefined
@@ -5267,8 +4252,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
             const messageId = event.kind === 'message' ? event.message.messageId : undefined
             attempt.scope = { kind: 'conversation', binding: persona.binding, ...(messageId ? { messageId } : {}) }
             if (event.kind === 'message' && (isMusicExtractionCandidate(event.message) || isMediaRelayCandidate(event.message) || isTorrentCandidate(event.message) || magnetSearchCurrent(target) && parseAgentMagnetSearchCommand(event.message.text)) && !adapter.isReady()) return
-            const claimed = event.kind === 'message' && (await contactPreference(event.message, persona.binding)
-              ? 'contact' : await inboxDispatch.claim(event.message, persona.binding))
+            const claimed = event.kind === 'message' && await inboxDispatch.claim(event.message, persona.binding)
             if (claimed && (claimed !== 'mediaRelay' || !options.unifiedGroupChat)) {
               // Commands with their own reply paths consume the message.
             } else if (options.isConversationOwnedByKernel?.(target, event.kind === 'message' ? event.message.sender.id : undefined) === true) {
@@ -5288,9 +4272,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
                 if (options.allowsText?.(incoming.text, 'incoming') !== false) {
                   attempt.step = 'capture_conversation'
                   await conversationMemory.capture(incoming, persona.binding, isCurrent)
-                  attempt.step = 'capture_semantic'
-                  await semanticMemory.capture(incoming, persona.binding, isCurrent)
-                  await captureCognition(incoming, persona.binding, isCurrent)
                   attempt.step = 'capture_history'
                   await diagnostics.withScope(attempt.scope, 'history_capture', () => history.capture(incoming, persona.binding, isCurrent), true)
                   attempt.step = 'capture_group'
@@ -5323,28 +4304,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
               } finally {
                 if (!handedToTrigger) memoryTurn.release()
               }
-            } else if (queue.kind === 'simulation' && event.kind === 'nudge' &&
-                'ingressId' in item.entry && isMessageId(item.entry.ingressId)) {
-              attempt.step = 'ingest'
-              await runtime.ingestNudge(event, { isCurrent: isRunning, binding: persona.binding, ingressId: item.entry.ingressId })
-            } else if (event.kind === 'message' && event.message.messageId && options.allowsText?.(event.message.text, 'incoming') !== false) {
-              attempt.step = 'check_recall'
-              if (!await inbox.isRecalled(target, event.message.messageId) && isRunning()) {
-                const { quote, ...incoming } = event.message
-                const isCurrent = () => isRunning() && bindingIsCurrent(target, agentBindingToken(persona.binding))
-                attempt.step = 'capture_conversation'
-                await conversationMemory.capture(incoming, persona.binding, isCurrent)
-                attempt.step = 'capture_semantic'
-                await semanticMemory.capture(incoming, persona.binding, isCurrent)
-                await captureCognition(incoming, persona.binding, isCurrent)
-                attempt.step = 'capture_history'
-                await diagnostics.withScope(attempt.scope, 'history_capture', () => history.capture(incoming, persona.binding, isCurrent), true)
-                attempt.step = 'capture_group'
-                await groupMemory.capture(incoming, persona.binding, isCurrent)
-                attempt.step = 'ingest'
-                await diagnostics.run(attempt.scope, 'simulation_ingest',
-                  () => runtime.ingest({ ...incoming, ...quoteReference(quote), binding: persona.binding }, { isCurrent: isRunning }), 'inbox')
-              }
             }
           }
         }
@@ -5353,13 +4312,9 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       attempt.step = 'acknowledge'
       const remaining = await inbox.acknowledge(item.raw, queue, setPrivacyPending)
       attempt.recovered()
-      if (!legacyRetired()) {
-        if (queue.kind === 'private' || queue.kind === 'group') void textPersonMemory.tick()
-        void conversationMemory.tick()
-        void semanticMemory.tick()
-        void history.tick()
-        void groupMemory.tick()
-      }
+      void conversationMemory.tick()
+      void history.tick()
+      void groupMemory.tick()
       // Yield a private slot after one message so a continuously busy chat
       // cannot monopolize it while other conversations are waiting.
       if ('conversationId' in queue) return remaining > 0
@@ -5426,8 +4381,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       } }
     let more = false
     const consumer = diagnostics.withScope(attempt.scope, operation, () => consumeInbox(queue, attempt).then(result => { more = result === true }).catch(error => {
-      const semanticCode = attempt.step === 'capture_semantic' ? semanticMemoryFailureCode(error, 'capture') : undefined
-      const code = semanticCode ?? `inbox_retry_${attempt.step}`
+      const code = `inbox_retry_${attempt.step}`
       const durationMs = performance.now() - attempt.startedAt
       const retryInMs = 1_000
       const scheduled = isRunning()
@@ -5494,21 +4448,12 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     failed: (operation, error) => diagnostics.emit({ stage: 'runtime', operation, outcome: 'failed', error }),
   })
   function *scheduledWork(): Iterable<AgentScheduledWork> {
-    if (personal && !legacyRetired()) {
-      yield* personal.dueEngineeringWork()
-      yield* personal.dueFollowWork()
-    }
     for (const adapter of adapters.values()) {
       if (!adapter.isReady() || !activityRecovered(adapter.account)) continue
       const scope = platformAccountKey(adapter.account)
       yield { kind: 'group_reminder_receipt_tick', scope, run: () => commitments.groupReminderReceiptTick(adapter.account) }
-      yield {
-        kind: 'commitment_tick', scope,
-        async run() {
-          await commitments.commitmentTick(adapter.account)
-          if (isRunning()) await deferredActions.tick(adapter.account)
-        },
-      }
+      yield { kind: 'commitment_tick', scope, run: () => commitments.commitmentTick(adapter.account) }
+      yield { kind: 'deferred_action_tick', scope, run: () => deferredActions.tick(adapter.account) }
     }
   }
 
@@ -5547,10 +4492,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       }
       if (!isRunning()) { await stop(); return }
       await bilibiliQuality?.start()
-      if (!legacyRetired()) await personal?.load()
       await chatCommands?.load(options.managementBindings?.list() ?? [])
-      if (!legacyRetired()) await runtime.start()
-      if (!isRunning()) { runtime.stop(); await stop(); return }
+      if (!isRunning()) { await stop(); return }
       await Promise.all([...adapters.values()].map(adapter => adapter.start(event => accept(adapter, event))))
       options.signal?.throwIfAborted()
       if (!isRunning()) return
@@ -5558,38 +4501,22 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       if (torrentConfig.enabled) await torrent.start()
       const recovered = kickInboxes()
       void recoverModeration()
-      let nextStyleSummary = Date.now() + 5_000
       maintenance = setInterval(() => {
-        const retired = legacyRetired()
         kickInboxes()
         void taskScheduler.tick(scheduledWork())
         if (mediaRelayConfig.enabled) void runMaintenance('media_outbox_tick', () => mediaOutbox.tick())
         if (torrentConfig.enabled) void runMaintenance('torrent_tick', () => torrent.tick())
-        if (!retired) {
-          void runMaintenance('person_memory_tick', () => textPersonMemory.tick())
-          void runMaintenance('conversation_memory_tick', () => conversationMemory.tick())
-          void runMaintenance('semantic_memory_tick', () => semanticMemory.tick())
-          void runMaintenance('history_tick', () => history.tick())
-          void runMaintenance('group_memory_tick', () => groupMemory.tick())
-          if (styleLearning && options.chatCommands?.styleRoleSummary && Date.now() >= nextStyleSummary) {
-            nextStyleSummary = Date.now() + 3_600_000
-            void runMaintenance('expression_summary_tick', () => styleLearning.tick(options.managementBindings?.list() ?? [], isRunning))
-          }
-          if (personal) void runMaintenance('personal_tick', () => personal!.tick())
-        }
+        void runMaintenance('conversation_memory_tick', () => conversationMemory.tick())
+        void runMaintenance('history_tick', () => history.tick())
+        void runMaintenance('group_memory_tick', () => groupMemory.tick())
       }, 1_000)
       maintenance.unref()
       await Promise.all(recovered)
       await Promise.all(kickInboxes())
       if (!isRunning()) return
-      if (!legacyRetired()) {
-        await runtime.sweepOnce()
-        await textPersonMemory.tick()
-        await conversationMemory.tick()
-        await semanticMemory.tick()
-        await history.tick()
-        await groupMemory.tick()
-      }
+      await conversationMemory.tick()
+      await history.tick()
+      await groupMemory.tick()
       if (isRunning()) void taskScheduler.tick(scheduledWork())
     } catch (error) {
       await stop()
@@ -5602,7 +4529,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     stopping = true
     const textDrained = textTrigger.stop()
     const deferredDrained = deferredActions.drain()
-    const personalDrained = personal?.stop()
     const moderationDrained = moderation?.stop()
     const groupControlDrained = groupControl?.stop()
     const chatCommandsDrained = chatCommands?.close()
@@ -5615,8 +4541,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     for (const waiter of privacyWaiters.values()) waiter.resolve()
     privacyWaiters.clear()
     for (const adapter of adapters.values()) adapter.stop()
-    runtime.stop()
-    shuttingDown = Promise.allSettled([textDrained, deferredDrained, personalDrained, moderationDrained, groupControlDrained, chatCommandsDrained, localEmojiIngress?.stop(), taskScheduler.drain(), ...pendingAdmissions, ...automaticQqWork.values(), ...recoveringAccounts.values(), ...privateDiscovery.values(), ...gameHandlers.map(handler => Promise.resolve().then(() => handler.stop())), ...consumers.values(), ...(bilibiliQuality ? [bilibiliQuality.stop()] : []), torrent.stop(), mediaOutbox.stop(), commitments.drainCommitmentTicks(), runtime.drain(), textPersonMemory.stop(), conversationMemory.stop(), semanticMemory.stop(), history.stop(), groupMemory.stop()]).then(async results => {
+    shuttingDown = Promise.allSettled([textDrained, deferredDrained, moderationDrained, groupControlDrained, chatCommandsDrained, localEmojiIngress?.stop(), taskScheduler.drain(), ...pendingAdmissions, ...automaticQqWork.values(), ...recoveringAccounts.values(), ...privateDiscovery.values(), ...gameHandlers.map(handler => Promise.resolve().then(() => handler.stop())), ...consumers.values(), ...(bilibiliQuality ? [bilibiliQuality.stop()] : []), torrent.stop(), mediaOutbox.stop(), commitments.drainCommitmentTicks(), conversationMemory.stop(), history.stop(), groupMemory.stop()]).then(async results => {
       for (const result of results) if (result.status === 'rejected') diagnostics.emit({ stage: 'runtime', operation: 'shutdown', outcome: 'failed', error: result.reason })
       await diagnostics.flush()
     })
@@ -5626,7 +4551,6 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   options.signal?.addEventListener('abort', () => { void stop() }, { once: true })
 
   return {
-    runtime,
     management,
     allowsKernelIncoming,
     ensureKernelIncoming,
@@ -5634,23 +4558,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     isExclusiveDeterministicCommand,
     buildKernelToolContext,
     ...(groupControl ? { groupControl: { read: groupControl.read, update: groupControl.update, corpus: groupControl.corpus, removeSample: groupControl.removeSample } } : {}),
-    ...(styleLearning ? { styleLearning } : {}),
-    listRegisteredToolNames: () => registeredTools.listRegistryToolNames().all,
-    listRegisteredToolGroups: () => {
-      const registry = registeredTools.listRegistryToolNames()
-      const builtInSet = new Set(registry.builtIn)
-      return {
-        builtIn: registry.builtIn,
-        custom: registry.all.filter(name => !builtInSet.has(name)),
-        capabilities: coreCapabilities.listNames(),
-      }
-    },
-    selfProfiles: (id: string) => personal?.profiles(id) ?? [],
-    personalWork: (id: string, visible: readonly AgentBindingSnapshot[]) =>
-      personal?.workSummary(id, key => visible.some(binding => binding.agentId === id && personalTargetKey(binding) === key)),
+    listRegisteredToolNames() { const { builtIn, custom } = listRegisteredToolGroups(); return [...builtIn, ...custom] },
+    listRegisteredToolGroups,
     /** Trusted host cleanup only; never installed as a model tool. */
     semanticMemoryCleanup,
-    semanticMemoryAdmin: semanticMemory.administration,
     conversationMemoryCleanup,
     sourceMemoryCleanup,
     groupMemoryCleanup,
@@ -5670,12 +4581,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
         void recoverModeration()
         void taskScheduler.tick(scheduledWork())
         if (torrentConfig.enabled) await torrent.tick()
-        if (!legacyRetired()) {
-          await runtime.sweepOnce()
-          await textPersonMemory.tick()
-          await conversationMemory.tick()
-          await groupMemory.tick()
-        }
+        await conversationMemory.tick()
+        await groupMemory.tick()
       }
     },
   }

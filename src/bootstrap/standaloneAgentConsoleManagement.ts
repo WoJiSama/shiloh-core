@@ -12,7 +12,7 @@ export function createStandaloneAgentConsoleManagement(options: {
   readonly management: AgentConsoleManagementModules
   readonly auth: Pick<AgentConsoleAuthPort, 'authorize' | 'isCurrent'>
   readonly observeCurrent?: (check: () => boolean) => boolean
-}): Pick<StandaloneAgentConsoleServicesPorts, 'profiles' | 'trusteeship'> {
+}): Pick<StandaloneAgentConsoleServicesPorts, 'profiles'> {
   const observe = options.observeCurrent ?? ((check: () => boolean) => check())
   function authority(context: AgentConsoleContext): AgentManagementContext {
     const fail = (): never => { throw new AgentConsoleError('conflict') }
@@ -60,18 +60,12 @@ export function createStandaloneAgentConsoleManagement(options: {
       throw error
     }
   }
-  const { profiles, trusteeship } = options.management
+  const { profiles } = options.management
   return {
     profiles: {
       list: context => invoke(context, guard => profiles.list(guard)),
       remove: (userId, context) => invoke(context, guard => profiles.remove(userId, guard)),
       removeField: (userId, field, value, context) => invoke(context, guard => profiles.removeField(userId, field, value, guard)),
-    },
-    trusteeship: {
-      overview: context => invoke(context, guard => trusteeship.overview(guard)),
-      cancelCommitment: (scopeKey, id, context) => invoke(context, guard => trusteeship.cancelCommitment(scopeKey, id, guard)),
-      deleteDelegated: (scopeKey, id, context) => invoke(context, guard => trusteeship.deleteDelegated(scopeKey, id, guard)),
-      clearFailLog: context => invoke(context, guard => trusteeship.clearFailLog(guard)),
     },
   }
 }

@@ -19,6 +19,7 @@ import { count, useOpsResource } from '../lib/operations'
 import { workspace, configurationLabel, canInspectQqLogin } from '../lib/workspace'
 import { connectionStateLabel } from '../lib/workspaceModel'
 import { accountReference, namedId } from '../lib/workspaceNames'
+import ShilohInnerLifeCard from '../components/ShilohInnerLifeCard.vue'
 import PageHeader from '../components/PageHeader.vue'
 import HostReadiness from '../components/HostReadiness.vue'
 import WorkspaceQqLogin from '../components/WorkspaceQqLogin.vue'
@@ -286,6 +287,7 @@ const readingSummary = computed(() => summary.loading.value && !summary.data.val
       </div>
 
       <div class="page-stack">
+        <ShilohInnerLifeCard />
         <section class="panel" aria-labelledby="overview-autonomy-title">
           <h2 id="overview-autonomy-title">主动智能与自省</h2>
           <RouterLink to="/memory?tab=goals" class="workspace-list-row">

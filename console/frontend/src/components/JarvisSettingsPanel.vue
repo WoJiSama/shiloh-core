@@ -16,7 +16,6 @@ import {
   type AutoCompleteOption
 } from 'naive-ui'
 import { WEB_SESSION_ID_PATTERN } from '../../../../src/contracts/jarvisWeb'
-import type { JarvisJournalSettings } from '../../../../src/contracts/jarvisSettings'
 import { useUnsavedGuard } from '../composables/useUnsavedGuard'
 import { ApiError } from '../lib/api'
 import { fetchJarvisDevices } from '../lib/jarvisApi'
@@ -24,8 +23,6 @@ import {
   fetchJarvisPersonas,
   fetchMountedExtensions,
   testJarvisMobilePush,
-  type ButlerBriefingSettings,
-  type ButlerMemoryConsolidationSettings,
   type CapabilityExtensionManifest,
   type GeofenceZone,
   type JarvisMcpServerSetting,
@@ -41,16 +38,9 @@ import {
 import {
   fetchJarvisMcpServers,
   probeJarvisMcpServer,
-  runJarvisBriefing,
-  type ButlerBriefingReport,
   type McpKernelServerStatus
 } from '../lib/jarvisPhase8Api'
-import type {
-  GoalTrackingSettings,
-  GroupGovernanceRule,
-  GroupGovernanceSettings,
-  WeeklyReflectionSettings
-} from '../lib/jarvisPhase9Api'
+import type { GroupGovernanceRule, GroupGovernanceSettings } from '../lib/jarvisPhase9Api'
 import { quietHoursError, useJarvisSettingsStore } from '../lib/jarvisSettingsStore'
 import { errorText, useOpsResource } from '../lib/operations'
 import { workspace } from '../lib/workspace'
@@ -60,13 +50,9 @@ type SettingsSection =
   | 'all'
   | 'personas'
   | 'qq'
-  | 'memory'
   | 'mcp'
   | 'runtime'
-  | 'goals'
-  | 'reflection'
   | 'governance'
-  | 'autonomy'
 
 const props = withDefaults(
   defineProps<{ section?: SettingsSection; layout?: 'stacked' | 'categorized' }>(),
@@ -75,8 +61,7 @@ const props = withDefaults(
 const emit = defineEmits<{ saved: [] }>()
 
 const runtimeCategories = [
-  { value: 'schedule', label: '安静时段与晨报' },
-  { value: 'persona', label: '人格拓展与同步' },
+  { value: 'schedule', label: '免打扰与安静时段' },
   { value: 'voice', label: '语音与唤醒' },
   { value: 'zones', label: '地理围栏' },
   { value: 'push', label: '主动推送渠道' }
@@ -92,10 +77,6 @@ function showsSection(section: Exclude<SettingsSection, 'all'>) {
 function showsRuntime(category: RuntimeCategory) {
   return showsSection('runtime') && (!categorized.value || runtimeCategory.value === category)
 }
-
-const showsGoals = computed(() => showsSection('goals') || props.section === 'autonomy')
-const showsReflection = computed(() => showsSection('reflection') || props.section === 'autonomy')
-const showsJournal = computed(() => showsSection('memory') || props.section === 'autonomy')
 
 type Editable<T> = { -readonly [K in keyof T]: T[K] }
 type NumberFields<T> = { -readonly [K in keyof T]: T[K] extends number ? T[K] | null : T[K] }
@@ -114,12 +95,6 @@ type QqKernelDraft = Omit<Editable<QqKernelSettings>, 'groupCooldownMs' | 'group
   wakeAliasesText: string
   groupPolicies: GroupPolicyDraft[]
 }
-type MemoryConsolidationDraft = Omit<
-  NumberFields<ButlerMemoryConsolidationSettings>,
-  'idleThresholdMs'
-> & {
-  idleThresholdMinutes: number | null
-}
 type McpServerDraft = Omit<Editable<JarvisMcpServerSetting>, 'args' | 'envNames'> & {
   rowKey: number
   argsText: string
@@ -134,11 +109,11 @@ type PersonaBindingRow = { rowKey: number; targetId: string; personaId: string }
 type PersonaBindingKind = 'devicePersonas' | 'groupPersonas' | 'sessionPersonas'
 
 interface SettingsDraft {
+  doNotDisturb: boolean
   quietHours: NumberFields<JarvisSettingsData['quietHours']>
   voice: Omit<Editable<JarvisSettingsData['voice']>, 'wakeWords'> & { wakeWords: string }
   zones: ZoneDraft[]
   pushChannels: ChannelDraft[]
-  personaExtensions: Required<Editable<JarvisSettingsData['personaExtensions']>>
   personaBindings: {
     defaultPersonaId: string
     devicePersonas: PersonaBindingRow[]
@@ -147,35 +122,10 @@ interface SettingsDraft {
   }
   qqOwnerMemorySync: boolean
   qqKernel: QqKernelDraft
-  memoryConsolidation: MemoryConsolidationDraft
-  briefing: NumberFields<ButlerBriefingSettings>
   mcpServers: McpServerDraft[]
-  goalTracking: NumberFields<GoalTrackingSettings>
-  weeklyReflection: NumberFields<WeeklyReflectionSettings>
   groupGovernance: { enabled: boolean; rules: GovernanceRuleDraft[] }
-  journal: NumberFields<JarvisJournalSettings>
 }
 
-const defaultJournal: JarvisJournalSettings = {
-  enabled: false,
-  hour: 22,
-  deliver: false,
-  respectQuietHours: true
-}
-const defaultGoalTracking: GoalTrackingSettings = {
-  enabled: false,
-  maxRunsPerDay: 4,
-  defaultIntervalHours: 12,
-  respectQuietHours: true,
-  notifyOnFindings: true
-}
-const defaultWeeklyReflection: WeeklyReflectionSettings = {
-  enabled: false,
-  dayOfWeek: 0,
-  hour: 20,
-  respectQuietHours: true,
-  deliverReport: true
-}
 const defaultGovernanceRule: GroupGovernanceRule = {
   groupId: '',
   enabled: true,
@@ -190,9 +140,6 @@ const defaultGovernanceRule: GroupGovernanceRule = {
   actionMode: 'warn',
   muteDurationSeconds: 600
 }
-const weekdayOptions = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'].map(
-  (label, value) => ({ label, value })
-)
 const governanceActionOptions: { value: GroupGovernanceRule['actionMode']; label: string }[] = [
   { value: 'warn', label: '警告提示' },
   { value: 'mute', label: '禁言/撤回' },
@@ -229,63 +176,25 @@ const bindingSections = [
   }
 ] as const
 
-const personaOptions = [
-  { key: 'mood', label: '情绪底色' },
-  { key: 'rhythm', label: '作息节律' },
-  { key: 'lifeInterests', label: '生活兴趣' }
-] as const
 const defaultQqKernel: QqKernelSettings = {
   enabled: true,
   ownerPrivateEnabled: true,
   groupChatEnabled: true,
   retireLegacyPersonaLoop: true,
-  defaultGroupParticipation: 'addressed_only',
+  defaultGroupParticipation: 'lightweight_natural',
   groupCooldownMs: 45000,
   wakeAliases: ['希洛', 'shiloh'],
   defaultGroupExtensions: ['qq-media-relay', 'qq-dice'],
   groupPolicies: []
 }
-const millisecondsPerMinute = 60_000
-const defaultMemoryConsolidation: ButlerMemoryConsolidationSettings = {
-  enabled: true,
-  idleThresholdMs: 600_000,
-  minMessagesToConsolidate: 6,
-  maxMessagesPerPass: 40,
-  updateRollingSummary: true,
-  extractFacts: true,
-  embedNewMemories: true
-}
-const defaultBriefing: ButlerBriefingSettings = {
-  enabled: false,
-  morningEnabled: true,
-  morningHour: 8,
-  eveningEnabled: true,
-  eveningHour: 21,
-  includeDevices: true,
-  includeCommitments: true,
-  includeTasks: true,
-  respectQuietHours: true
-}
-const memoryToggles = [
-  { key: 'updateRollingSummary', label: '更新滚动摘要' },
-  { key: 'extractFacts', label: '提取长期事实' },
-  { key: 'embedNewMemories', label: '为新记忆生成向量' }
-] as const
-const briefingToggles = [
-  { key: 'includeDevices', label: '包含设备状态' },
-  { key: 'includeCommitments', label: '包含待办与提醒' },
-  { key: 'includeTasks', label: '包含近期任务' },
-  { key: 'respectQuietHours', label: '遵守安静时段' }
-] as const
 const qqKernelToggles = [
-  { key: 'enabled', label: '启用 QQ 渠道 AgentKernel 接管' },
+  { key: 'enabled', label: '启用 QQ 对话' },
   { key: 'ownerPrivateEnabled', label: 'QQ 本人私聊管家（共享记忆 / 控设备 / QQ 内审批）' },
-  { key: 'groupChatEnabled', label: 'QQ 群聊安全隔离接入（public 域）' },
-  { key: 'retireLegacyPersonaLoop', label: '彻底退役旧拟人硬编码循环' }
+  { key: 'groupChatEnabled', label: '启用 QQ 群聊' }
 ] as const
 const groupParticipationOptions: { value: QqGroupParticipationMode; label: string }[] = [
-  { value: 'addressed_only', label: '仅 @ / 回复 / 唤醒词触发（推荐）' },
-  { value: 'lightweight_natural', label: '轻度自然参与（带冷却防刷屏）' }
+  { value: 'lightweight_natural', label: '轻度自然参与（默认）' },
+  { value: 'addressed_only', label: '仅在被提及时参与' }
 ]
 const riskTagTypes = {
   L0_READ: 'info',
@@ -407,9 +316,6 @@ const personaSelectOptions = computed(() => {
   return Array.from(map, ([value, label]) => ({ value, label }))
 })
 const loadingExtensions = ref(false)
-const briefingReport = shallowRef<ButlerBriefingReport>()
-const briefingError = ref('')
-const generatingBriefing = ref(false)
 const mcpStatuses = shallowRef<readonly McpKernelServerStatus[]>()
 const mcpStatusError = ref('')
 const loadingMcpServers = ref(false)
@@ -431,7 +337,7 @@ watch(
   { deep: true, flush: 'sync' }
 )
 watch(
-  () => [draft.value?.memoryConsolidation, draft.value?.briefing, draft.value?.mcpServers],
+  () => draft.value?.mcpServers,
   () => {
     includePhase8 = true
   },
@@ -447,15 +353,13 @@ watch(
 
 function applySnapshot(snapshot: JarvisSettingsSnapshot) {
   const { groupCooldownMs, ...qqKernel } = snapshot.qqKernel ?? defaultQqKernel
-  const { idleThresholdMs, ...memoryConsolidation } =
-    snapshot.memoryConsolidation ?? defaultMemoryConsolidation
   settingsSnapshot.value = snapshot
   draft.value = {
+    doNotDisturb: snapshot.doNotDisturb ?? false,
     quietHours: { ...snapshot.quietHours },
     voice: { ...snapshot.voice, wakeWords: snapshot.voice.wakeWords.join('\n') },
     zones: snapshot.zones.map((zone) => ({ ...zone, rowKey: ++nextRowKey })),
     pushChannels: snapshot.pushChannels.map((channel) => ({ ...channel, rowKey: ++nextRowKey })),
-    personaExtensions: { groupCulture: true, ...snapshot.personaExtensions },
     personaBindings: {
       defaultPersonaId: snapshot.personaBindings?.defaultPersonaId ?? 'default',
       devicePersonas: Object.entries(snapshot.personaBindings?.devicePersonas ?? {}).map(
@@ -480,11 +384,6 @@ function applySnapshot(snapshot: JarvisSettingsSnapshot) {
         disabledExtensions: policy.disabledExtensions && [...policy.disabledExtensions]
       }))
     },
-    memoryConsolidation: {
-      ...memoryConsolidation,
-      idleThresholdMinutes: idleThresholdMs / millisecondsPerMinute
-    },
-    briefing: { ...(snapshot.briefing ?? defaultBriefing) },
     mcpServers: (snapshot.mcpServers ?? []).map(({ args, envNames, ...server }) => ({
       ...server,
       rowKey: ++nextRowKey,
@@ -493,20 +392,14 @@ function applySnapshot(snapshot: JarvisSettingsSnapshot) {
         .join('\n'),
       envNamesText: (envNames ?? []).join(', ')
     })),
-    goalTracking: { ...(snapshot.goalTracking ?? defaultGoalTracking) },
-    weeklyReflection: { ...(snapshot.weeklyReflection ?? defaultWeeklyReflection) },
     groupGovernance: {
       enabled: snapshot.groupGovernance?.enabled ?? false,
       rules: (snapshot.groupGovernance?.rules ?? []).map(governanceRuleDraft)
-    },
-    journal: { ...(snapshot.journal ?? defaultJournal) }
+    }
   }
   baseline.value = JSON.stringify(draft.value)
   includeQqKernel = snapshot.qqKernel !== undefined
-  includePhase8 =
-    snapshot.memoryConsolidation !== undefined ||
-    snapshot.briefing !== undefined ||
-    snapshot.mcpServers !== undefined
+  includePhase8 = snapshot.mcpServers !== undefined
   includePersonaBindings = snapshot.personaBindings !== undefined
 }
 
@@ -659,24 +552,6 @@ function boundedInteger(value: number | null, min: number, max: number, label: s
   return number
 }
 
-function goalTrackingFrom(settings: SettingsDraft['goalTracking']): GoalTrackingSettings {
-  return {
-    ...settings,
-    maxRunsPerDay: boundedInteger(settings.maxRunsPerDay, 1, 12, '每日最多巡检次数'),
-    defaultIntervalHours: boundedInteger(settings.defaultIntervalHours, 1, 168, '默认巡检间隔')
-  }
-}
-
-function weeklyReflectionFrom(
-  settings: SettingsDraft['weeklyReflection']
-): WeeklyReflectionSettings {
-  return {
-    ...settings,
-    dayOfWeek: boundedInteger(settings.dayOfWeek, 0, 6, '每周复盘日'),
-    hour: boundedInteger(settings.hour, 0, 23, '复盘触发小时')
-  }
-}
-
 function groupGovernanceFrom(settings: SettingsDraft['groupGovernance']): GroupGovernanceSettings {
   const ids = new Set<string>()
   return {
@@ -767,34 +642,6 @@ function mcpServersFrom(servers: McpServerDraft[]): JarvisMcpServerSetting[] {
   })
 }
 
-function memorySettingsFrom(form: MemoryConsolidationDraft): ButlerMemoryConsolidationSettings {
-  const {
-    idleThresholdMinutes,
-    minMessagesToConsolidate,
-    maxMessagesPerPass,
-    ...memoryConsolidation
-  } = form
-  const minutes = numberField(idleThresholdMinutes, '空闲阈值')
-  if (minutes < 1 || minutes > 1440) throw new Error('空闲阈值须为 1 到 1440 分钟')
-  const minMessages = boundedInteger(minMessagesToConsolidate, 2, 100, '整理所需最少消息数')
-  const maxMessages = boundedInteger(maxMessagesPerPass, 4, 200, '单次处理消息上限')
-  if (maxMessages < minMessages) throw new Error('单次处理消息上限须大于或等于最少消息数')
-  return {
-    ...memoryConsolidation,
-    idleThresholdMs: Math.round(minutes * millisecondsPerMinute),
-    minMessagesToConsolidate: minMessages,
-    maxMessagesPerPass: maxMessages
-  }
-}
-
-function briefingSettingsFrom(form: SettingsDraft['briefing']): ButlerBriefingSettings {
-  return {
-    ...form,
-    morningHour: boundedInteger(form.morningHour, 0, 23, '晨报小时'),
-    eveningHour: boundedInteger(form.eveningHour, 0, 23, '复盘小时')
-  }
-}
-
 function qqKernelFrom(form: QqKernelDraft): QqKernelSettings {
   const { groupCooldownSeconds, wakeAliasesText, groupPolicies, ...settings } = form
   const groupCooldownMs = Math.round(numberField(groupCooldownSeconds, '主动插话防刷屏冷却') * 1000)
@@ -822,12 +669,13 @@ function qqKernelFrom(form: QqKernelDraft): QqKernelSettings {
 }
 
 function runtimeSettingsFrom(form: SettingsDraft) {
-  const { quietHours, voice, zones, pushChannels, qqOwnerMemorySync } = form
+  const { doNotDisturb, quietHours, voice, zones, pushChannels } = form
   const sleepFrom = boundedInteger(quietHours.sleepFrom, 0, 23, '起始小时')
   const sleepTo = boundedInteger(quietHours.sleepTo, 0, 23, '结束小时')
   const zoneIds = new Set<string>()
   const channelIds = new Set<string>()
   return {
+    doNotDisturb,
     quietHours: {
       enabled: quietHours.enabled,
       sleepFrom,
@@ -883,9 +731,7 @@ function runtimeSettingsFrom(form: SettingsDraft) {
         tokenEnv: envName(item.tokenEnv, '推送 Token'),
         enabled: item.enabled
       }
-    }),
-    qqOwnerMemorySync,
-    ...(includePhase8 ? { briefing: briefingSettingsFrom(form.briefing) } : {})
+    })
   }
 }
 
@@ -894,40 +740,16 @@ function settingsFromDraft(
   snapshot: JarvisSettingsSnapshot
 ): JarvisSettingsData {
   const { schema, version, updatedAt, ...settings } = snapshot
-  const { groupCulture, ...personaExtensions } = form.personaExtensions
   return {
     ...settings,
     ...(showsSection('runtime') ? runtimeSettingsFrom(form) : {}),
-    personaExtensions: {
-      ...(showsSection('runtime') ? personaExtensions : settings.personaExtensions),
-      groupCulture:
-        showsSection('runtime') || showsJournal.value
-          ? groupCulture === true && settings.personaExtensions.groupCulture === undefined
-            ? undefined
-            : groupCulture
-          : settings.personaExtensions.groupCulture
-    },
     ...(showsSection('personas') && includePersonaBindings
       ? { personaBindings: personaBindingsFrom(form.personaBindings) }
       : {}),
+    ...(showsSection('qq') ? { qqOwnerMemorySync: form.qqOwnerMemorySync } : {}),
     ...(showsSection('qq') && includeQqKernel ? { qqKernel: qqKernelFrom(form.qqKernel) } : {}),
-    ...(showsSection('memory') && includePhase8
-      ? { memoryConsolidation: memorySettingsFrom(form.memoryConsolidation) }
-      : {}),
     ...(showsSection('mcp') && includePhase8
       ? { mcpServers: mcpServersFrom(form.mcpServers) }
-      : {}),
-    ...(showsGoals.value &&
-    (snapshot.goalTracking ||
-      props.section === 'goals' ||
-      JSON.stringify(form.goalTracking) !== JSON.stringify(defaultGoalTracking))
-      ? { goalTracking: goalTrackingFrom(form.goalTracking) }
-      : {}),
-    ...(showsReflection.value &&
-    (snapshot.weeklyReflection ||
-      props.section === 'reflection' ||
-      JSON.stringify(form.weeklyReflection) !== JSON.stringify(defaultWeeklyReflection))
-      ? { weeklyReflection: weeklyReflectionFrom(form.weeklyReflection) }
       : {}),
     ...(showsSection('governance') &&
     (snapshot.groupGovernance ||
@@ -935,15 +757,6 @@ function settingsFromDraft(
       form.groupGovernance.enabled ||
       form.groupGovernance.rules.length)
       ? { groupGovernance: groupGovernanceFrom(form.groupGovernance) }
-      : {}),
-    ...(showsJournal.value &&
-    (snapshot.journal || JSON.stringify(form.journal) !== JSON.stringify(defaultJournal))
-      ? {
-          journal: {
-            ...form.journal,
-            hour: boundedInteger(form.journal.hour, 0, 23, '日记生成小时')
-          }
-        }
       : {})
   }
 }
@@ -1012,21 +825,6 @@ async function probeMcpServer(name: string) {
     if (!leaving) mcpStatusError.value = errorText(cause)
   } finally {
     probingMcpServer.value = undefined
-  }
-}
-
-async function generateBriefing() {
-  if (generatingBriefing.value) return
-  generatingBriefing.value = true
-  briefingReport.value = undefined
-  briefingError.value = ''
-  try {
-    const { report } = await runJarvisBriefing({ kind: 'manual', deliver: false, force: true })
-    if (!leaving) briefingReport.value = report
-  } catch (cause) {
-    if (!leaving) briefingError.value = errorText(cause)
-  } finally {
-    generatingBriefing.value = false
   }
 }
 
@@ -1146,84 +944,6 @@ onBeforeUnmount(() => {
         </button>
       </nav>
       <div class="settings-blocks">
-        <section v-if="showsGoals" class="settings-section" aria-label="目标主动追踪">
-          <h3 v-if="section !== 'goals'">目标主动追踪</h3>
-          <div class="settings-grid">
-            <NFormItem label="启用目标主动追踪">
-              <NSwitch v-model:value="draft.goalTracking.enabled" aria-label="启用目标主动追踪" />
-            </NFormItem>
-            <NFormItem label="遵守安静时段">
-              <NSwitch
-                v-model:value="draft.goalTracking.respectQuietHours"
-                aria-label="遵守安静时段"
-              />
-            </NFormItem>
-            <NFormItem label="每日最多巡检次数">
-              <NInputNumber
-                v-model:value="draft.goalTracking.maxRunsPerDay"
-                :min="1"
-                :max="12"
-                :precision="0"
-                :input-props="{ 'aria-label': '每日最多巡检次数' }"
-              />
-            </NFormItem>
-            <NFormItem label="默认巡检间隔（小时）">
-              <NInputNumber
-                v-model:value="draft.goalTracking.defaultIntervalHours"
-                :min="1"
-                :max="168"
-                :precision="0"
-                :input-props="{ 'aria-label': '默认巡检间隔（小时）' }"
-              />
-            </NFormItem>
-            <NFormItem label="有新进展时主动通知">
-              <NSwitch
-                v-model:value="draft.goalTracking.notifyOnFindings"
-                aria-label="有新进展时主动通知"
-              />
-            </NFormItem>
-          </div>
-        </section>
-        <section v-if="showsReflection" class="settings-section" aria-label="周度自省">
-          <h3 v-if="section !== 'reflection'">周度自省</h3>
-          <div class="settings-grid">
-            <NFormItem label="启用周度管家自省">
-              <NSwitch
-                v-model:value="draft.weeklyReflection.enabled"
-                aria-label="启用周度管家自省"
-              />
-            </NFormItem>
-            <NFormItem label="遵守安静时段">
-              <NSwitch
-                v-model:value="draft.weeklyReflection.respectQuietHours"
-                aria-label="遵守安静时段"
-              />
-            </NFormItem>
-            <NFormItem label="每周复盘日">
-              <NSelect
-                v-model:value="draft.weeklyReflection.dayOfWeek"
-                :options="weekdayOptions"
-                :virtual-scroll="false"
-                aria-label="每周复盘日"
-              />
-            </NFormItem>
-            <NFormItem label="复盘触发小时">
-              <NInputNumber
-                v-model:value="draft.weeklyReflection.hour"
-                :min="0"
-                :max="23"
-                :precision="0"
-                :input-props="{ 'aria-label': '复盘触发小时' }"
-              />
-            </NFormItem>
-            <NFormItem label="自动推送周报摘要">
-              <NSwitch
-                v-model:value="draft.weeklyReflection.deliverReport"
-                aria-label="自动推送周报摘要"
-              />
-            </NFormItem>
-          </div>
-        </section>
         <section v-if="showsSection('governance')" class="settings-section" aria-label="群治理">
           <h3 v-if="section === 'all'">群治理</h3>
           <div class="settings-heading">
@@ -1342,7 +1062,11 @@ onBeforeUnmount(() => {
           class="settings-section"
           aria-labelledby="quiet-hours-title"
         >
-          <h3 id="quiet-hours-title">安静时段</h3>
+          <h3 id="quiet-hours-title">免打扰与安静时段</h3>
+          <NFormItem label="免打扰">
+            <NSwitch v-model:value="draft.doNotDisturb" aria-label="免打扰" />
+          </NFormItem>
+          <p class="field-help">免打扰开启后暂停主动联系。也可以设置每天的安静时段。</p>
           <NFormItem label="启用安静时段">
             <NSwitch v-model:value="draft.quietHours.enabled" aria-label="启用安静时段" />
           </NFormItem>
@@ -1377,38 +1101,19 @@ onBeforeUnmount(() => {
         </section>
 
         <section
-          v-if="showsRuntime('persona')"
-          class="settings-section"
-          aria-labelledby="persona-title"
-        >
-          <h3 id="persona-title">人格扩展（正事自动让路）</h3>
-          <div class="settings-grid">
-            <NFormItem v-for="item in personaOptions" :key="item.key" :label="item.label">
-              <NSwitch v-model:value="draft.personaExtensions[item.key]" :aria-label="item.label" />
-            </NFormItem>
-            <NFormItem label="群文化与名场面感知">
-              <NSwitch
-                v-model:value="draft.personaExtensions.groupCulture"
-                aria-label="群文化与名场面感知"
-              />
-            </NFormItem>
-            <NFormItem label="QQ 本人私聊记忆同步">
-              <NSwitch v-model:value="draft.qqOwnerMemorySync" aria-label="QQ 本人私聊记忆同步" />
-            </NFormItem>
-          </div>
-        </section>
-
-        <section
           v-if="showsSection('qq')"
           class="settings-section"
           aria-labelledby="qq-kernel-title"
         >
-          <h3 id="qq-kernel-title">QQ 新内核与群聊扩展</h3>
+          <h3 id="qq-kernel-title">QQ 对话与群聊策略</h3>
           <div class="settings-grid">
             <NFormItem v-for="item in qqKernelToggles" :key="item.key" :label="item.label">
               <NSwitch v-model:value="draft.qqKernel[item.key]" :aria-label="item.label" />
             </NFormItem>
           </div>
+          <NFormItem label="QQ 本人私聊记忆同步">
+            <NSwitch v-model:value="draft.qqOwnerMemorySync" aria-label="QQ 本人私聊记忆同步" />
+          </NFormItem>
           <NFormItem label="默认群聊参与模式">
             <NSelect
               v-model:value="draft.qqKernel.defaultGroupParticipation"
@@ -1637,148 +1342,6 @@ onBeforeUnmount(() => {
                 >移除</NButton
               >
             </div>
-          </div>
-        </section>
-
-        <section
-          v-if="showsJournal"
-          class="settings-section"
-          aria-labelledby="journal-settings-title"
-        >
-          <h3 id="journal-settings-title">晚间日记</h3>
-          <div class="settings-grid">
-            <NFormItem label="自动生成晚间日记">
-              <NSwitch v-model:value="draft.journal.enabled" aria-label="自动生成晚间日记" />
-            </NFormItem>
-            <NFormItem label="日记生成小时">
-              <NInputNumber
-                v-model:value="draft.journal.hour"
-                :min="0"
-                :max="23"
-                :validator="Number.isInteger"
-                :input-props="{ 'aria-label': '日记生成小时' }"
-              />
-            </NFormItem>
-            <NFormItem label="推送日记">
-              <NSwitch v-model:value="draft.journal.deliver" aria-label="推送日记" />
-            </NFormItem>
-            <NFormItem label="日记遵守安静时段">
-              <NSwitch
-                v-model:value="draft.journal.respectQuietHours"
-                aria-label="日记遵守安静时段"
-              />
-            </NFormItem>
-            <NFormItem v-if="section !== 'all'" label="群文化与名场面感知">
-              <NSwitch
-                v-model:value="draft.personaExtensions.groupCulture"
-                aria-label="群文化与名场面感知"
-              />
-            </NFormItem>
-          </div>
-        </section>
-
-        <section
-          v-if="showsSection('memory')"
-          class="settings-section"
-          aria-labelledby="memory-consolidation-title"
-        >
-          <h3 id="memory-consolidation-title">自动记忆沉淀</h3>
-          <NFormItem label="启用空闲自动整理与事实沉淀">
-            <NSwitch
-              v-model:value="draft.memoryConsolidation.enabled"
-              aria-label="启用空闲自动整理与事实沉淀"
-            />
-          </NFormItem>
-          <NFormItem label="空闲阈值（分钟）">
-            <NInputNumber
-              v-model:value="draft.memoryConsolidation.idleThresholdMinutes"
-              :min="1"
-              :max="1440"
-              :input-props="{ 'aria-label': '空闲阈值（分钟）' }"
-            />
-          </NFormItem>
-          <div class="settings-grid">
-            <NFormItem label="整理所需最少消息数">
-              <NInputNumber
-                v-model:value="draft.memoryConsolidation.minMessagesToConsolidate"
-                :min="2"
-                :max="100"
-                :validator="Number.isInteger"
-                :input-props="{ 'aria-label': '整理所需最少消息数' }"
-              />
-            </NFormItem>
-            <NFormItem label="单次处理消息上限">
-              <NInputNumber
-                v-model:value="draft.memoryConsolidation.maxMessagesPerPass"
-                :min="4"
-                :max="200"
-                :validator="Number.isInteger"
-                :input-props="{ 'aria-label': '单次处理消息上限' }"
-              />
-            </NFormItem>
-            <NFormItem v-for="item in memoryToggles" :key="item.key" :label="item.label">
-              <NSwitch
-                v-model:value="draft.memoryConsolidation[item.key]"
-                :aria-label="item.label"
-              />
-            </NFormItem>
-          </div>
-        </section>
-
-        <section
-          v-if="showsRuntime('schedule')"
-          class="settings-section"
-          aria-labelledby="briefing-settings-title"
-        >
-          <h3 id="briefing-settings-title">管家晨报与晚间复盘</h3>
-          <NFormItem label="启用每日自动简报推送">
-            <NSwitch v-model:value="draft.briefing.enabled" aria-label="启用每日自动简报推送" />
-          </NFormItem>
-          <div class="settings-grid">
-            <NFormItem label="启用晨报">
-              <NSwitch v-model:value="draft.briefing.morningEnabled" aria-label="启用晨报" />
-            </NFormItem>
-            <NFormItem label="晨报小时">
-              <NInputNumber
-                v-model:value="draft.briefing.morningHour"
-                :min="0"
-                :max="23"
-                :validator="Number.isInteger"
-                :input-props="{ 'aria-label': '晨报小时' }"
-              />
-            </NFormItem>
-            <NFormItem label="启用晚间复盘">
-              <NSwitch v-model:value="draft.briefing.eveningEnabled" aria-label="启用晚间复盘" />
-            </NFormItem>
-            <NFormItem label="复盘小时">
-              <NInputNumber
-                v-model:value="draft.briefing.eveningHour"
-                :min="0"
-                :max="23"
-                :validator="Number.isInteger"
-                :input-props="{ 'aria-label': '复盘小时' }"
-              />
-            </NFormItem>
-            <NFormItem v-for="item in briefingToggles" :key="item.key" :label="item.label">
-              <NSwitch v-model:value="draft.briefing[item.key]" :aria-label="item.label" />
-            </NFormItem>
-          </div>
-          <div class="settings-heading">
-            <small class="muted">预览使用已保存的简报设置。</small>
-            <NButton
-              size="small"
-              secondary
-              :loading="generatingBriefing"
-              :disabled="busy"
-              @click="generateBriefing"
-            >
-              立即生成简报预览
-            </NButton>
-          </div>
-          <NAlert v-if="briefingError" type="error">{{ briefingError }}</NAlert>
-          <div v-if="briefingReport" class="briefing-preview" aria-live="polite">
-            <strong>{{ briefingReport.title }}</strong>
-            <pre>{{ briefingReport.content }}</pre>
           </div>
         </section>
 
@@ -2319,21 +1882,6 @@ onBeforeUnmount(() => {
   margin: 0;
   padding-inline-start: var(--sp-5);
   overflow-wrap: anywhere;
-}
-.briefing-preview {
-  min-width: 0;
-  padding: var(--sp-3);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-md);
-  background: var(--c-soft);
-  overflow-wrap: anywhere;
-}
-.briefing-preview pre {
-  max-height: 260px;
-  margin: var(--sp-2) 0 0;
-  overflow: auto;
-  white-space: pre-wrap;
-  font: inherit;
 }
 .mcp-status-list {
   display: grid;

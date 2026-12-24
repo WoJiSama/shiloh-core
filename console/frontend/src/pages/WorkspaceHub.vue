@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { NTag } from 'naive-ui'
-import { ArrowUpRight, ChevronRight } from 'lucide-vue-next'
+import { ArrowUpRight } from 'lucide-vue-next'
 import PageHeader from '../components/PageHeader.vue'
 import HostRestartButton from '../components/HostRestartButton.vue'
 import HostReadiness from '../components/HostReadiness.vue'
@@ -33,11 +33,8 @@ const entries = computed(() => {
     return compatibilityFeatures[props.section].map(
       (feature) => [feature, workspaceFeatures[feature]] as const
     )
-  return workspaceFeatureEntries('/' + props.section).filter(([, item]) => !('legacy' in item))
+  return workspaceFeatureEntries('/' + props.section)
 })
-const legacyEntries = workspaceFeatureEntries('/system').filter(
-  ([, item]) => 'legacy' in item && item.legacy
-)
 </script>
 <template>
   <div class="page-stack">
@@ -107,31 +104,12 @@ const legacyEntries = workspaceFeatureEntries('/system').filter(
         ><NTag size="small">{{ statusLabel(capability(item.operation).status) }}</NTag>
       </div>
     </section>
-    <details v-if="section === 'system'" class="panel legacy-modules">
-      <summary>
-        <ChevronRight :size="16" aria-hidden="true" />
-        遗留模块（已停用/兼容入口）
-      </summary>
-      <div class="legacy-module-list">
-        <RouterLink to="/robots" class="workspace-list-row">
-          <span class="row-main"
-            ><strong>机器人列表</strong><small>本人、会话、自我与行动</small></span
-          >
-          <ArrowUpRight :size="16" aria-hidden="true" />
-        </RouterLink>
-        <RouterLink
-          v-for="[feature, item] in legacyEntries"
-          :key="feature"
-          :to="workspaceFeaturePath(feature)"
-          class="workspace-list-row"
-        >
-          <span class="row-main"
-            ><strong>{{ item.label }}</strong
-            ><small>{{ item.hint }}</small></span
-          >
-          <ArrowUpRight :size="16" aria-hidden="true" />
-        </RouterLink>
-      </div>
-    </details>
+    <RouterLink v-if="section === 'system'" to="/robots" class="panel workspace-list-row">
+      <span class="row-main">
+        <strong>机器人列表</strong>
+        <small>本人档案、会话与自主工作</small>
+      </span>
+      <ArrowUpRight :size="16" aria-hidden="true" />
+    </RouterLink>
   </div>
 </template>

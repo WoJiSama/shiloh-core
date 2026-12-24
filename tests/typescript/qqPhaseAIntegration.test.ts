@@ -86,6 +86,7 @@ function createFixture(t: TestContext, options: {
   })
 
   const router = createQqAgentKernelRouter({
+    naturalDelayEnabled: false,
     agentId,
     ownerUserId,
     kernel,
@@ -839,6 +840,7 @@ test('Wave R1-A: replyToBot hydration, explicit empty quote options, intervening
     groupCooldownMs: 45_000,
   }
   const router = createQqAgentKernelRouter({
+    naturalDelayEnabled: false,
     agentId,
     ownerUserId,
     kernel,

@@ -130,6 +130,7 @@ test('P0-QQ1: concurrentInConversation deferMessageWork lets 2 rapid messages en
     },
   })
   const router = createQqAgentKernelRouter({
+    naturalDelayEnabled: false,
     agentId: 'shiloh-r1',
     ownerUserId,
     kernel,

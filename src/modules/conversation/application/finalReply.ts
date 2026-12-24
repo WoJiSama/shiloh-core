@@ -31,7 +31,7 @@ import type {ActionFactsEvent, ActionFactsQuery, TurnActionFacts} from '../../..
 import type {ChatProviderConfig, ChatRequestData} from '../../../contracts/modelGateway.js'
 import type {ExecutionOptions} from '../../../contracts/modelExecution.js'
 import {buildChatRequestData} from '../../models/domain/modelGateway.js'
-import { shouldSendErrorNotice } from '../../simulation/domain/safety.js'
+import { shouldSendErrorNotice } from '../domain/conversationInputSafety.js'
 import {isUnknownToolResult} from '../../tools/domain/toolResultGrounding.js'
 import {agentConversationKey} from '../../runtime/domain/agentBindings.js'
 export interface Message {role:string;content:string;tool_call_id?:string;name?:string}

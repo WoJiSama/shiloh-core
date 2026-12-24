@@ -5,13 +5,10 @@ import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js
 import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 
 const { createAgentRuntime } = await load('core/agentRuntime.js')
-const { createAgentBindingDirectory, agentBindingToken, agentPersonaScopeId, conversationAddressKey, platformAccountKey } = await load('modules/runtime/domain/agentBindings.js')
+const { createAgentBindingDirectory, conversationAddressKey, platformAccountKey } = await load('modules/runtime/domain/agentBindings.js')
 const { annotateAgentError, createAgentDiagnostics } = await load('modules/runtime/infrastructure/agentDiagnostics.js')
 const { createTextPersonMemoryStore } = await load('modules/memory/infrastructure/textPersonMemoryStore.js')
 const { createConversationMemoryStore, conversationMemoryId } = await load('modules/memory/infrastructure/conversationMemoryStore.js')
-const { createDefaultSimSession } = await load('modules/simulation/domain/simConfig.js')
-const { simulationAddressKey } = await load('modules/simulation/infrastructure/simulationAddress.js')
-const { simulationSessionKey, simulationBusyKey } = await load('modules/simulation/infrastructure/simSessionStore.js')
 const redisTest = { skip: !redisAvailable, timeout: 25_000 }
 const managementNames = ['jinyanTool', 'changeCardTool']
 const names = request => request.tools?.map(tool => tool.function.name) ?? []
@@ -19,7 +16,6 @@ const call = (name, args = {}) => ({ choices: [{ message: { role: 'assistant', c
   { id: name + '-call', type: 'function', function: { name, arguments: JSON.stringify(args) } },
 ] } }] })
 const answer = content => ({ choices: [{ message: { role: 'assistant', content } }] })
-const finish = () => call('simFinishTurn', { choice: 'silent', reason: '群管理运行测试结束' })
 const sourceKey = (target, id) => JSON.stringify([conversationAddressKey(target), id])
 const deferred = () => Promise.withResolvers()
 let fixtureId = 0
@@ -52,24 +48,17 @@ async function fixture(t, settings = {}) {
   ])
   const logger = { info: line => logs.push(line), warn: line => logs.push(line), error: line => logs.push(line) }
   const diagnostics = createAgentDiagnostics({ logger, now: () => clock, sink: { async append(event) { events.push(event); return true } } })
-  const queueKeys = ['group-text', 'private', 'privacy', 'simulation', 'group-log'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)
+  const queueKeys = ['group-text', 'private', 'privacy', 'group-log'].map(kind => redis.prefix + `agent:inbox:${kind}:${platformAccountKey(account)}`)
   const storage = settings.beforeEval ? { ...redis.storage, async eval(script, args) {
     settings.beforeEval(args)
     return redis.storage.eval(script, args)
   } } : redis.storage
-  if (settings.simulation) {
-    const initial = createDefaultSimSession(clock), binding = directory.resolve(group)
-    initial.bootstrapSent = true; initial.botId = account.id; initial.bindingToken = agentBindingToken(binding); initial.personaId = agentPersonaScopeId(binding.agentId)
-    initial.nextProactiveCheckAt = settings.proactive ? 0 : clock + 86_400_000
-    initial.wakeConfig.triggers = { ...initial.wakeConfig.triggers, probability: 0, question: false, nameMention: false, anyMessage: false }
-    await redis.storage.set(simulationSessionKey(simulationAddressKey(group)), JSON.stringify(initial))
-  }
   function makeHost() {
     return createAgentRuntime({ storage, isExecutionCurrent: redis.isCurrent, now: () => clock, diagnostics,
       ...(settings.fold ? { unifiedGroupChat: true, groupPolicy: () => ({ enabled: true, foldLongMessages: true, forwardFolded: true, maxLength: 100, maxLines: 0 }),
         localEmojiCleanup: { async revokeSource() { throw new Error('fixture cleanup failed') } } } : {}),
       interactions: { enabled: settings.enabled !== false }, isInteractionsCurrent: () => current,
-      privateChatEnabled: true, useTextGroup: target => target.kind === 'group' && !settings.simulation,
+      privateChatEnabled: true, useTextGroup: target => target.kind === 'group',
       groupTextTools: target => target.id === group.id ? settings.tools ?? managementNames : [],
       ...(settings.privateTools ? { privateTextTools: settings.privateTools } : {}),
       memorySystem: { enabled: true, userExtractDebounceSeconds: 0, userExtractMaxBatchMessages: 1 },
@@ -120,7 +109,7 @@ async function fixture(t, settings = {}) {
         rhythm: { enabled: false }, mood: { enabled: false }, personProfile: { enabled: false }, meme: { enabled: false }, userStyle: { enabled: false }, lifeThreads: { enabled: false },
         wake: { probability: 0, proactiveProbability: settings.proactive ? 1 : 0, proactiveIdleMs: 60_000, batchWindowMs: 1000, maxWakePerMinute: 100, maxWakePerHour: 100 },
         turn: { minSendGapMs: 0, maxTurnsPerDay: 1000, maxToolRounds: 5, maxSendsPerTurn: 3 },
-        toolPolicy: { mode: 'open', ...(settings.simulationAllow ? { allowTools: managementNames } : {}) } }),
+        toolPolicy: { mode: 'open' } }),
       getExecutionConfig: () => ({ providers: 'openai', useTools: true }),
       async YTapi(request, _config, signal, isCurrent, ensureCurrent) {
         await ensureCurrent?.(); if (signal?.aborted || isCurrent?.() === false) throw Error('stale management model')
@@ -139,21 +128,13 @@ async function fixture(t, settings = {}) {
     async recall(message) { sources.delete(sourceKey(message.conversation, message.messageId)); await accept({ kind: 'recall', target: message.conversation, messageId: message.messageId }) },
     async drained() {
       await waitFor(async () => Number(await redis.reader.eval("local n=0;for _,key in ipairs(KEYS) do n=n+redis.call('LLEN',key) end;return n", { keys: queueKeys, arguments: [] })) === 0, () => detail(f))
-      await host.runtime.drain()
-      if (settings.simulation) await waitFor(async () => !await redis.reader.exists(redis.prefix + simulationBusyKey(simulationAddressKey(group))), () => logs.join('\n'))
+
     },
     async send(text, extra) {
-      const before = requests.length, message = f.message(text, extra); await f.emit(message)
-      if (settings.simulation && message.directedToAccount) await waitFor(() => requests.length > before, () => detail(f))
+      const message = f.message(text, extra); await f.emit(message)
       await f.drained(); return message
     },
     async restart() { await host.stop(); host = makeHost(); await host.start() },
-    async session() { return JSON.parse(await redis.storage.get(simulationSessionKey(simulationAddressKey(group))) || 'null') },
-    async sweep() {
-      const before = requests.length; clock += 2 * 60 * 60_000; await host.runtime.sweepOnce()
-      await waitFor(async () => requests.length > before && !await redis.reader.exists(redis.prefix + simulationBusyKey(simulationAddressKey(group))), () => detail(f))
-      await host.runtime.drain()
-    },
     async records() {
       const rows = []
       for (const key of await redis.reader.keys(redis.prefix + 'agent:interaction:v1:*')) rows.push(JSON.parse(await redis.reader.get(key)))
@@ -171,7 +152,7 @@ async function fixture(t, settings = {}) {
 
 test('confirmed auto fold survives recall cleanup failure and retries only an unsent inbox write', redisTest, async t => {
   let attempts = 0
-  const f = await fixture(t, { fold: true, simulation: true, beforeEval(args) {
+  const f = await fixture(t, { fold: true, beforeEval(args) {
     if (args.keys[1]?.startsWith('agent:inbox:receipt:') && args.arguments[0]?.startsWith('{"event":{"kind":"recall"') && ++attempts === 1) {
       throw annotateAgentError(new Error('fixture queued write expired'), { cause: 'redis_command_queue_timeout', dispatched: false })
     }
@@ -337,81 +318,4 @@ test('text Core reauthorizes later mute operations after the first confirmed mem
   assert.deepEqual(await f.records(), [{ state: 'failed', completed: 1, requested: 3 }])
   await f.emit(original); await f.drained(); await f.restart(); await f.emit(original); await f.drained()
   assert.equal(f.attempts.length, 1); assert.equal(f.effects.length, 1); assert.equal(f.requests.length, 1)
-})
-
-test('simulation restricts both management tools by default despite an open ordinary tool policy', redisTest, async t => {
-  const f = await fixture(t, { simulation: true, model: () => finish() }); await f.send('普通真人群消息')
-  assert.equal(names(f.requests[0]).some(name => managementNames.includes(name)), false); assert.equal(f.attempts.length, 0)
-})
-
-for (const scenario of [successCases[0], successCases[4]]) test(`simulation explicit human allow confirms ${scenario.title} with the real requester`, redisTest, async t => {
-  const f = await fixture(t, { ...scenario.settings, simulation: true, simulationAllow: true,
-    model: (_request, index) => index === 1 ? call(scenario.tool, scenario.args) : finish(),
-  })
-  const original = await f.send(scenario.text)
-  assert.equal(f.effects.length, 1, detail(f)); assert.equal(f.sends.length, 0)
-  assert.equal(f.requests.length, 1, 'a successful group management effect must finish before another model call')
-  assert.deepEqual(f.effects[0].interaction.requester, f.sender); assert.equal(f.effects[0].interaction.kind, scenario.kind)
-  assert.deepEqual(await f.records(), [{ state: 'confirmed', completed: 1, requested: 1 }])
-  assert.deepEqual((await f.session()).confirmedMessageIds ?? [], [])
-  await f.emit(original); await f.drained(); await f.restart(); await f.emit(original); await f.drained()
-  assert.equal(f.attempts.length, 1); assert.equal(f.effects.length, 1); assert.equal(f.sends.length, 0)
-})
-
-test('simulation explicit allow never lends a background human source to autonomous management', redisTest, async t => {
-  const f = await fixture(t, { simulation: true, simulationAllow: true, proactive: true,
-    model: (_request, index) => index === 1 ? call('jinyanTool', { target: ['member-one'], time: 300 }) : finish(),
-  })
-  await f.send('群管理背景消息', { directedToAccount: false, mentions: [] }); assert.equal(f.requests.length, 0)
-  await f.sweep()
-  assert.equal(names(f.requests[0]).some(name => managementNames.includes(name)), false)
-  assert.equal(f.attempts.length, 0); assert.equal(f.effects.length, 0); assert.equal(f.sends.length, 0)
-})
-
-for (const receipt of ['confirmed', 'unknown']) test(`simulation ${receipt} management stops a second tool in the same model response`, redisTest, async t => {
-  const f = await fixture(t, { simulation: true, simulationAllow: true, receipt: { state: receipt },
-    model: (_request, index) => {
-      if (index > 1) return finish()
-      const response = call('jinyanTool', { target: ['member-one'], time: 300 })
-      response.choices[0].message.tool_calls.push({ id: 'second-card-call', type: 'function',
-        function: { name: 'changeCardTool', arguments: JSON.stringify({ target: 'human', cardName: '另一张名片' }) } })
-      return response
-    },
-  })
-  const original = await f.send('禁言 member-one 300秒，再把我的群名片改成 另一张名片')
-  assert.equal(f.attempts.length, 1, detail(f)); assert.equal(f.effects[0].interaction.kind, 'member-mute')
-  assert.equal(f.requests.length, 1); assert.equal(f.sends.length, 0)
-  assert.deepEqual(await f.records(), [{ state: receipt, completed: receipt === 'confirmed' ? 1 : 0, requested: 1 }])
-  assert.deepEqual((await f.session()).confirmedMessageIds ?? [], [])
-  await f.emit(original); await f.drained(); await f.restart(); await f.emit(original); await f.drained()
-  assert.equal(f.attempts.length, 1); assert.equal(f.requests.length, 1); assert.equal(f.sends.length, 0)
-})
-
-for (const terminal of ['failed', 'unknown']) test(`simulation partial management ${terminal} freezes remaining targets and every follow-up model`, redisTest, async t => {
-  const f = await fixture(t, { simulation: true, simulationAllow: true,
-    model: (_request, index) => index === 1 ? call('jinyanTool', { target: ['member-one', 'member-two', 'member-three'], time: 300 }) : finish(),
-    async interact(action, guard, run) {
-      await guard.ensureCurrent()
-      if (run.attempts.length === 1) { run.effects.push(structuredClone(action)); return { state: 'confirmed' } }
-      return terminal === 'unknown' ? { state: 'unknown' } : { state: 'failed', code: 'native_rejected' }
-    },
-  })
-  const original = await f.send('禁言 member-one、member-two 和 member-three 300秒')
-  assert.equal(f.attempts.length, 2, detail(f)); assert.equal(f.effects.length, 1); assert.equal(f.requests.length, 1); assert.equal(f.sends.length, 0)
-  assert.deepEqual(await f.records(), [{ state: terminal, completed: 1, requested: 3 }])
-  assert.deepEqual((await f.session()).confirmedMessageIds ?? [], [])
-  await f.emit(original); await f.drained(); await f.restart(); await f.emit(original); await f.drained()
-  assert.equal(f.attempts.length, 2); assert.equal(f.effects.length, 1); assert.equal(f.requests.length, 1); assert.equal(f.sends.length, 0)
-})
-
-test('simulation unknown first management effect freezes its remaining targets without another model or replay', redisTest, async t => {
-  const f = await fixture(t, { simulation: true, simulationAllow: true, receipt: { state: 'unknown' },
-    model: (_request, index) => index === 1 ? call('jinyanTool', { target: ['member-one', 'member-two'], time: 300 }) : finish(),
-  })
-  const original = await f.send('禁言 member-one 和 member-two 300秒')
-  assert.equal(f.attempts.length, 1, detail(f)); assert.equal(f.requests.length, 1); assert.equal(f.sends.length, 0)
-  assert.deepEqual(await f.records(), [{ state: 'unknown', completed: 0, requested: 2 }])
-  assert.deepEqual((await f.session()).confirmedMessageIds ?? [], [])
-  await f.emit(original); await f.drained(); await f.restart(); await f.emit(original); await f.drained()
-  assert.equal(f.attempts.length, 1); assert.equal(f.requests.length, 1); assert.equal(f.sends.length, 0)
 })

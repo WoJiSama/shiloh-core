@@ -54,7 +54,7 @@ export interface ChatTurnHost {
  getSmartState(groupId:ChatId|undefined,event:ChatTurnEvent):{lastBotReplyToUserId?:ChatId|null}|null;
  getPersonaFor(e:ChatTurnEvent):{name?:string;[key:string]:unknown};getPersonaSnapshotFor?(e:ChatTurnEvent):PersonaSnapshot;getChatConfig(e:ChatTurnEvent):ChatTurnConfig;
  memoryManager:{personMemory?:PersonMemoryStore;isMemorySourceAllowed?(identity:PersonMemoryIdentity,source:PersonMemorySource,text:string):Promise<boolean>;interpretGroupKnowledgeInstruction(context:unknown):Promise<GroupMemoryCommit>;commitGroupMemoryDecision(groupId:ChatId,decision:GroupMemoryCommit,context:Record<string,unknown>,isCurrent?:()=>boolean):Promise<GroupMemoryCommit>;seedFromConfig(groupId:ChatId,bindings:IdentityBinding[]):Promise<unknown>};
- emotionManager:unknown;expressionLearner:unknown;knowledgeSearcher:unknown;
+ emotionManager:unknown;knowledgeSearcher:unknown;
  getCurrentGroupContext(e:ChatTurnEvent):Promise<{groupId?:ChatId;groupName?:string;groupNotice?:unknown}>;getBasicGroupContext(e:ChatTurnEvent):{groupId?:ChatId;groupName?:string;groupNotice?:unknown};
  buildMergedDirectTriggerPrompt(e:ChatTurnEvent):string;
  messageManager:{getMessages(type:string|undefined,id:ChatId|undefined,options?:RecentOptions):Promise<{message_id?:unknown;source?:string;personaSource?:PersonaScope;forwardCompleteness?:import('./forwardContext.js').ForwardCompleteness;content?:string;at?:unknown;time?:unknown;sender:{user_id?:ChatId|undefined;nickname?:string|undefined;role?:string|undefined}}[]>};
@@ -76,9 +76,8 @@ export interface ChatTurnPorts {
  recordMainTurnUsage?(groupId:string,usage:unknown,model:string,ms:number,stage:'main'|'main_retry'):void;
  botIdentity(e:ChatTurnEvent):{uin:ChatId;nickname:string};cacheGroupName(groupId:ChatId,name:string):Promise<void>;loadTurnContinuity(context:{groupId:ChatId|undefined;userId:ChatId|undefined;botId:ChatId;persona?:PersonaIdentity;binding?:AgentBindingSnapshot}):Promise<{botId?:string;persona?:PersonaIdentity;lastReply?:string;intent?:string;tools?:unknown[];social?:SocialContinuity}|null>;
  resolveConversationContext(e:ChatTurnEvent):unknown;collectThinking(session:ChatTurnSession,message:ExecutionMessage,e:ChatTurnEvent):void;sendThinkingForward(host:ChatTurnHost,e:ChatTurnEvent,session:ChatTurnSession):Promise<unknown>;
- globalStyleLearnerManager:unknown;personProfileInjector:unknown;personaFeedbackManager:unknown;getMidtermMemoryManager():unknown;
+ personaFeedbackManager:unknown;getMidtermMemoryManager():unknown;
  formatGroupKnowledgeTeachingPrompt(entries:unknown[]):string;formatGroupWorkflowTeachingPrompt(entries:unknown[]):string;
- getSemanticMemoryRuntime():{indexer:{groupAllowed(groupId:ChatId|undefined):boolean};config:{rerankInChat?:boolean};retriever:{search(groupId:ChatId|undefined,text:string,options:{botId?:string;personaId?:string;allowLegacySourceIdentity?:boolean;rerank:boolean;filterSource?:(source:PersonMemorySource,text:string)=>Promise<boolean>}):Promise<SemanticMemoryResult>;searchPerson?(subjectId:string,text:string,options:{viewerUserId:string;botId:string;personaId:string;allowedGroupIds:string[];legacyGroupIds?:string[];filterSource?:(source:PersonMemorySource,text:string)=>Promise<boolean>;rerank?:boolean}):Promise<SemanticMemoryResult>;renderContext(result:SemanticMemoryResult):string}}|null;
  mcpManager:{getMCPSystemPrompts(context:unknown):string};recordActionOutcomes(session:ChatTurnSession,kind:string,entries:unknown[]):void;
  computeAddresseeSignal(options:unknown):unknown;buildAddresseePrompt(signal:unknown):string;
  resolveHistorySelectionBudget(config:unknown,options:unknown):{recentCount:number;relevantCount:number;maxMessages:number;mode:string};selectRelevantGroupHistory(messages:ChatTurnMessage[],options:unknown):ChatTurnMessage[];
@@ -90,7 +89,7 @@ export interface ChatTurnPorts {
  formatGroupContextImagePrompt(images:GroupAssets['images']):string;resolveGroupContextAssets(options:unknown):Promise<GroupAssets>;
  getGroupSocialPrompt(groupId:ChatId|undefined):string;getGroupTopicPrompt(groupId:ChatId|undefined):string;buildImageFailureReply(error:string):string;
  buildMissingImageAnalysisReply():string;shouldAskForMissingImageForVisualRequest(text:string):boolean;shouldRequireImageEditBase(text:string):boolean;shouldSkipIntentModel(options:unknown):boolean;containsInternalStatusLeak(text:string|undefined):boolean;
- noteInjectedChunks(event:ChatTurnEvent,items:SemanticMemoryResult['items']):void;resolveSingularOwnerMention(context:unknown):unknown;
+ resolveSingularOwnerMention(context:unknown):unknown;
  createOutboundArbiter(options:unknown):ChatArbiter;buildChatRequestData(config:ChatTurnConfig,messages:ChatTurnMessage[],tools:ToolDefinition[]|undefined,choice:ToolChoice):unknown;
  rollPersonaMood(persona:unknown,scope:ChatId|undefined):{name:string}|null;hasRecentPixivSearch(options:unknown):boolean;resolvePromptLayerProfile(options:unknown):{profile:string};
  resolveRecentBotImage(e:ChatTurnEvent,options:unknown):Promise<{image:string}|null>;resolveRecentUserImage(e:ChatTurnEvent,options:unknown):Promise<{image:string}|null>;
@@ -102,4 +101,3 @@ export interface ChatTurnPorts {
  formatIdentityBindingsPrompt(bindings:IdentityBinding[]|undefined,userId:ChatId|undefined):string;cardAcknowledgement(presentation:string):string;
  delay(ms:number):Promise<void>;getOrCreateGroupLimiter(limiters:Map<unknown,unknown>,groupId:ChatId|undefined,limit:number):<T>(job:()=>Promise<T>)=>Promise<T>;filterToolsForMessageIntent(tools:ToolDefinition[]|undefined,e:ChatTurnEvent,args:string,options:unknown):ToolDefinition[]
 }
-export interface SemanticMemoryResult {items:{vectorScore:number;[key:string]:unknown}[];elapsedMs?:number;vectorMs?:number;bm25Ms?:number;reason?:string}

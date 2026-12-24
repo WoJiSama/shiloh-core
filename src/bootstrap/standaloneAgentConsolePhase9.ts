@@ -14,6 +14,7 @@ export interface StandalonePhase9ConsolePorts {
   readonly reflectionService?: Pick<ButlerReflectionService, keyof ButlerReflectionServicePort>
   readonly getGovernanceStatus?: () => GroupGovernanceStatusSnapshot | Promise<GroupGovernanceStatusSnapshot>
   readonly livingMemory?: LivingMemoryStore
+  readonly tickInnerLife?: (signal: AbortSignal, isCurrent: () => boolean) => Promise<void>
   readonly journalService?: Pick<ShilohJournalService, 'generateTodayJournal' | 'getEntry' | 'listEntries'>
   readonly turnTraceStore?: KernelTurnTraceStorePort
   readonly agentId?: string
@@ -149,7 +150,32 @@ export function createStandalonePhase9ConsoleServices(ports: StandalonePhase9Con
     allowsText, now = Date.now,
   } = ports
   const screenText = (value: string): string => protectKernelText(value, allowsText)
+  async function readInnerLife() {
+    if (!livingMemory || !agentId) throw new AgentConsoleError('unavailable')
+    const state = await livingMemory.getInnerState(agentId)
+    if (!state) return { kind: 'json' as const, value: { state: null } }
+    const { energy, lastWakeAt, nextWakeAt, updatedAt, mood } = state
+    const view = {
+      energy, lastWakeAt, nextWakeAt, updatedAt,
+      currentActivity: screenText(state.currentActivity), currentThought: screenText(state.currentThought),
+      mood: mood && { axes: { ...mood.axes }, reasons: (mood.reasons ?? []).map(screenText), updatedAt: mood.updatedAt },
+      recentSlices: state.recentSlices.map(({ at, text }) => ({ at, text: screenText(text) })),
+    }
+    return { kind: 'json' as const, value: { state: view } }
+  }
   const handlers: Record<string, NonNullable<AgentConsoleService['handle']>> = {
+    async 'jarvis.inner-life.read'(_request, context) {
+      context.ensureCurrent()
+      return readInnerLife()
+    },
+    async 'jarvis.inner-life.tick'({ body }, context) {
+      if (!ports.tickInnerLife) throw new AgentConsoleError('unavailable')
+      if (body != null) jsonObject(body, [])
+      context.ensureCurrent()
+      await ports.tickInnerLife(context.signal, () => context.isCurrent())
+      context.ensureCurrent()
+      return readInnerLife()
+    },
     async 'jarvis.goals.read'(_request, context) {
       if (!goalTracker) throw new AgentConsoleError('unavailable')
       context.ensureCurrent()
@@ -422,7 +448,12 @@ export function createStandalonePhase9ConsoleServices(ports: StandalonePhase9Con
     return [{ ...service, maxBodyBytes: 16_384, async handle(request, context) {
       const allowedQuery = allowedQueryByOperation[service.operation] ?? []
       if (Object.keys(request.query).some(key => !allowedQuery.includes(key))) return invalidRequest()
-      return handle(request, context)
+      const result = await handle(request, context)
+      if (result.kind !== 'json' || !allowsText) return result
+      const safe = JSON.stringify(result.value, (_key, value: unknown) =>
+        typeof value === 'string' ? screenText(value) : value)
+      if (!allowsText(safe)) throw new AgentConsoleError('unavailable')
+      return { kind: 'json', value: JSON.parse(safe) as AgentConsoleJson }
     } } satisfies AgentConsoleService]
   })
 }

@@ -35,12 +35,7 @@ export interface AgentManagementModules {
     remove(userId: string, context: AgentManagementContext): Promise<boolean>
     removeField(userId: string, field: string, value: string | undefined, context: AgentManagementContext): Promise<unknown>
   }
-  readonly trusteeship: {
-    overview(context: AgentManagementContext): Promise<Record<string, unknown>>
-    cancelCommitment(scopeKey: string, id: string, context: AgentManagementContext): Promise<boolean>
-    deleteDelegated(scopeKey: string, id: string, context: AgentManagementContext): Promise<boolean>
-    clearFailLog(context: AgentManagementContext): Promise<boolean>
-  }
+
 }
 
 export class AgentManagementError extends Error {

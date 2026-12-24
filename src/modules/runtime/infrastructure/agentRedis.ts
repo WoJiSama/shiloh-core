@@ -1,5 +1,5 @@
 import { ClientClosedError, ClientOfflineError, ConnectionTimeoutError, createClient, ErrorReply,
-  SocketClosedUnexpectedlyError, SocketTimeoutError, TimeoutError, type RedisClientOptions } from '@redis/client'
+  SocketClosedUnexpectedlyError, TimeoutError, type RedisClientOptions } from '@redis/client'
 import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import type { AgentDiagnosticDetails } from '../../../contracts/agentDiagnostics.js'
@@ -8,8 +8,6 @@ import { annotateAgentError } from './agentDiagnostics.js'
 const heartbeatMs = 10_000
 const leaseMs = 45_000
 const commandTimeoutMs = 2_000
-const semanticSocketIdleMs = 15_000
-const semanticQueueLimit = 8
 const renewLease = `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('PEXPIRE', KEYS[1], ARGV[2]) end return 0`
 const releaseLease = `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0`
 const guardedWrite = `if redis.call('GET', KEYS[#KEYS]) ~= ARGV[#ARGV] then return redis.error_reply('agent host lease lost') end
@@ -51,11 +49,10 @@ export async function connectAgentRedis(url: string) {
   return client
 }
 
-type RedisCommandOperation = 'redis_command' | 'semantic_redis_command' | 'semantic_capture_redis_command'
+type RedisCommandOperation = 'redis_command'
 type RedisCommandStep = 'get' | 'get_many' | 'set' | 'del' | 'eval' | 'scan' | 'snapshot' | 'digest'
 type RedisFailureCode = 'redis_command_queue_timeout' | 'redis_connection_unavailable' | 'redis_command_rejected' |
-  'redis_command_queue_full' | 'redis_socket_idle_timeout' | 'redis_command_failed' | 'redis_reply_invalid' | 'redis_lease_lost'
-class SemanticRedisQueueFull extends Error {}
+  'redis_command_failed' | 'redis_reply_invalid' | 'redis_lease_lost'
 class RedisInvalidReply extends Error {}
 class RedisLeaseLost extends Error {}
 
@@ -124,23 +121,20 @@ export async function openAgentRedis({ url, instance, onLost, onCommandFailure, 
     }
     catch (error) {
       let code: RedisFailureCode = 'redis_command_failed'
-      if (error instanceof SemanticRedisQueueFull) code = 'redis_command_queue_full'
-      else if (error instanceof SocketTimeoutError && operation !== 'redis_command') code = 'redis_socket_idle_timeout'
-      else if (error instanceof TimeoutError) code = 'redis_command_queue_timeout'
+      if (error instanceof TimeoutError) code = 'redis_command_queue_timeout'
       else if (error instanceof ClientClosedError || error instanceof ClientOfflineError ||
         error instanceof SocketClosedUnexpectedlyError || error instanceof ConnectionTimeoutError) code = 'redis_connection_unavailable'
       else if (error instanceof ErrorReply) code = 'redis_command_rejected'
       else if (error instanceof RedisInvalidReply) code = 'redis_reply_invalid'
       else if (error instanceof RedisLeaseLost) code = 'redis_lease_lost'
-      const waiting = code === 'redis_command_queue_full' || code === 'redis_command_queue_timeout'
+      const waiting = code === 'redis_command_queue_timeout'
       // Node Redis removes a command from its write queue when this timer fires, so the command never
       // reached the socket. Re-issuing it once cannot repeat an effect, and keeps a stalled event loop
       // from dropping fences such as a cleared busy marker.
       const attempt = readAttempt ?? (operation === 'redis_command' ? 1 : undefined)
       const retryUnsent = attempt === 1 && code === 'redis_command_queue_timeout' && isCurrent()
-      const uncertain = code === 'redis_socket_idle_timeout' || error instanceof SocketClosedUnexpectedlyError
-      const limit = code === 'redis_command_queue_full' ? semanticQueueLimit : code === 'redis_command_queue_timeout' ?
-        commandTimeoutMs : code === 'redis_socket_idle_timeout' ? semanticSocketIdleMs : undefined
+      const uncertain = error instanceof SocketClosedUnexpectedlyError
+      const limit = code === 'redis_command_queue_timeout' ? commandTimeoutMs : undefined
       const durationMs = performance.now() - started
       let dispatchTiming: AgentDiagnosticDetails | undefined
       if (code === 'redis_command_queue_timeout' && dispatchTurn) {
@@ -221,66 +215,12 @@ export async function openAgentRedis({ url, instance, onLost, onCommandFailure, 
     },
   }
 
-  // Large semantic reads, intake and the host lease each have a socket queue.
-  // Every writer uses the same lease token.
-  function semanticConnection(operation: 'semantic_redis_command' | 'semantic_capture_redis_command') {
-    let connection: typeof client | undefined
-    let tail = Promise.resolve()
-    let pending = 0
-    function enqueue<T>(step: RedisCommandStep, run: (connection: typeof client) => Promise<T>): Promise<T> {
-      return observe(operation, step, async () => {
-        if (pending >= semanticQueueLimit) throw new SemanticRedisQueueFull()
-        pending++
-        const work = tail.then(async () => {
-          if (!isCurrent()) throw new RedisLeaseLost('独立宿主执行租约已失效')
-          if (!connection?.isReady) {
-            if (connection?.isOpen) connection.destroy()
-            connection = client.duplicate({ socket: { ...client.options.socket, socketTimeout: semanticSocketIdleMs } })
-            connection.on('error', () => {})
-            await connection.connect()
-          }
-          if (!isCurrent()) throw new RedisLeaseLost('独立宿主执行租约已失效')
-          return run(connection)
-        })
-        tail = work.then(() => {}, () => {})
-        try { return await work } finally { pending-- }
-      })
-    }
-    return {
-      storage: {
-        get: (name: string) => enqueue('get', connection => connection.get(key(name))),
-        getSnapshot: (names: string[]) => enqueue('snapshot', async connection => {
-          const request = connection.multi().get(leaseKey)
-          for (const name of names) request.get(key(name))
-          const [lease, ...values]: unknown[] = await request.exec()
-          if (lease !== token) { loseLease(); throw new RedisLeaseLost('独立宿主执行租约已失效') }
-          if (values.length !== names.length || !values.every((value): value is string | null => value === null || typeof value === 'string')) {
-            throw new RedisInvalidReply('Redis 快照读取结果无效')
-          }
-          return values
-        }),
-        matchesStringDigests: (names: string[], digests: string[]) =>
-          enqueue('digest', async connection => await connection.eval(matchStringDigests, { keys: names.map(key), arguments: digests }) === 1),
-        eval: (script: string, options: { keys: string[]; arguments: string[]; isCurrent?: () => boolean }) =>
-          enqueue('eval', connection => options.isCurrent?.() === false ? Promise.resolve(0) : evaluate(connection, script, options.keys, options.arguments)),
-      },
-      async close() {
-        if (connection?.isOpen) connection.destroy()
-        await tail
-      },
-    }
-  }
-  const semantic = semanticConnection('semantic_redis_command')
-  const capture = semanticConnection('semantic_capture_redis_command')
-
   return {
     storage,
-    semanticStorage: { ...semantic.storage, captureStorage: capture.storage },
     isCurrent,
     async close(): Promise<void> {
       running = false
       clearInterval(timer)
-      await Promise.all([semantic.close(), capture.close()])
       await heartbeat
       try { if (client.isReady) await client.eval(releaseLease, { keys: [leaseKey], arguments: [token] }) }
       finally { if (client.isOpen) await client.close() }

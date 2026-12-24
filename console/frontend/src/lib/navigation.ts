@@ -1,7 +1,4 @@
 import {
-  Sparkles,
-  IdCard,
-  AlarmClock,
   MessageCircle,
   Bot,
   Users,
@@ -15,9 +12,7 @@ import {
   Activity,
   Database,
   ImagePlus,
-  Waves,
   Coins,
-  ScrollText,
   LayoutDashboard,
   MonitorSmartphone,
   Settings2
@@ -43,11 +38,6 @@ export const navigation = [
       { path: '/persona', label: '人设与绑定', icon: Drama, hint: '人设库与身份分配' },
       { path: '/ai', label: 'AI 模型', icon: BrainCircuit, hint: '渠道与模型配置' },
       { path: '/commands', label: '命令 / 骰子', icon: Terminal, hint: '命令与规则管理' },
-      { path: '/semantic', label: '语义记忆', icon: Database, hint: '长期记忆与召回' },
-      { path: '/simulation', label: '自主仿真', icon: Waves, hint: 'AI 自主收发与唤醒管理' },
-      { path: '/person-profiles', label: '人物记忆', icon: IdCard, hint: '跨群档案与全局好感' },
-      { path: '/trusteeship', label: '托付数据', icon: ScrollText, hint: '定时承诺与委托记忆' },
-      { path: '/life', label: '作息与生活', icon: AlarmClock, hint: '生物钟与追番动态' },
       { path: '/games', label: '游戏', icon: Gamepad2, hint: '海龟汤题库审核与游戏参数' }
     ]
   },
@@ -57,8 +47,7 @@ export const navigation = [
       { path: '/pipeline', label: '消息与搬运', icon: Workflow, hint: '可靠管道与平台授权' },
       { path: '/risk', label: '风控策略', icon: ShieldCheck, hint: '审查、限流与通知' },
       { path: '/observe', label: '运行观测', icon: Activity, hint: '请求轨迹与失败原因' },
-      { path: '/tokens', label: '令牌与花费', icon: Coins, hint: '模型用量与金额' },
-      { path: '/style', label: '风格学习', icon: Sparkles, hint: '学到的表达策略与修剪' }
+      { path: '/tokens', label: '令牌与花费', icon: Coins, hint: '模型用量与金额' }
     ]
   },
   {
@@ -76,7 +65,7 @@ export const workspaceNavigation = [
     label: '总览',
     group: 'core',
     icon: LayoutDashboard,
-    hint: '全局态势、人设分发、设备与审批'
+    hint: '内在生活、人设分发、设备与审批'
   },
   {
     path: '/shiloh',
@@ -104,7 +93,7 @@ export const workspaceNavigation = [
     label: '记忆与知识',
     group: 'core',
     icon: Database,
-    hint: '长期语义记忆、晚间日记、轻挂念与项目知识库'
+    hint: '长期记忆、日记、轻挂念与项目知识库'
   },
   {
     path: '/channels',
@@ -132,7 +121,7 @@ export const workspaceNavigation = [
     label: '系统设置',
     group: 'ops',
     icon: Settings2,
-    hint: '全局策略、安静时段、推送、服务边界与遗留模块'
+    hint: '安静时段、免打扰、推送和服务边界'
   }
 ] as const
 
@@ -190,30 +179,6 @@ export const workspaceFeatures = {
     hint: '图片生成、编辑与历史',
     keywords: '生图 图片 绘图 图像 生成 编辑'
   },
-  simulation: {
-    label: '会话参与（已退役）',
-    group: '/system',
-    legacy: true,
-    operation: 'simulation.read',
-    hint: '各会话的参与方式、预算与自我记录',
-    keywords: '仿真 自主 会话 预算 回合'
-  },
-  'person-profiles': {
-    label: '人物记忆（已退役）',
-    group: '/system',
-    legacy: true,
-    operation: 'profiles.read',
-    hint: '按机器人与来源会话查看人物记录',
-    keywords: '人物 用户 画像 好感 记忆'
-  },
-  trusteeship: {
-    label: '托付与承诺（已退役）',
-    group: '/system',
-    legacy: true,
-    operation: 'trusteeship.read',
-    hint: '真实承诺、托付记忆与执行结果',
-    keywords: '托付 承诺 提醒 委托 定时任务'
-  },
   observe: {
     label: '运行观测',
     group: '/runtime',
@@ -241,30 +206,6 @@ export const workspaceFeatures = {
     operation: 'pipeline.read',
     hint: '消息任务与投递状态',
     keywords: '消息 搬运 投递 管道 任务'
-  },
-  life: {
-    label: '作息与生活（已退役）',
-    group: '/system',
-    legacy: true,
-    operation: 'life.read',
-    hint: '当前可用的作息记录与管理',
-    keywords: '作息 生物钟 生活 追番'
-  },
-  style: {
-    label: '表达学习（已退役）',
-    group: '/system',
-    legacy: true,
-    operation: 'style.read',
-    hint: '已有表达策略及其来源',
-    keywords: '风格 表达 学习 语言'
-  },
-  semantic: {
-    label: '记忆检索（已退役）',
-    group: '/system',
-    legacy: true,
-    operation: 'semantic.read',
-    hint: '当前宿主可用的检索管理',
-    keywords: '语义 记忆 检索 召回 搜索 向量'
   },
   'feature-switches': {
     label: '工具与功能开关',

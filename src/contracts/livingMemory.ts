@@ -1,10 +1,11 @@
 /**
- * Pure contracts for Living Memory (SQLite Schema v6):
+ * Pure contracts for Living Memory:
  * - Open Loops: gentle, time-windowed conversational follow-ups with strict trust-domain isolation
  * - Shiloh Journal: authentic daily evening journal grounded strictly in persisted real evidence
  * - Vibe Feedback Samples: persona/scope-scoped phrasing preferences for natural reply tone
  */
 import type { TrustDomain, UnifiedScopeKey } from './unifiedStorage.js'
+import type { SimMoodState } from './simulation.js'
 
 export type OpenLoopStatus = 'open' | 'mentioned' | 'resolved' | 'expired'
 export type VibeScopeKind = 'any' | 'owner' | 'private' | 'group' | 'device'
@@ -70,6 +71,7 @@ export interface VibeFeedbackSample {
   readonly note: string
   readonly enabled: boolean
   readonly createdAt: number
+  readonly sourceMessageId?: string
 }
 
 export interface VibeFeedbackSaveInput {
@@ -83,9 +85,34 @@ export interface VibeFeedbackSaveInput {
   readonly note?: string
   readonly enabled?: boolean
   readonly createdAt: number
+  readonly sourceMessageId?: string
+}
+
+export interface ShilohInnerState {
+  readonly agentId: string
+  readonly currentActivity: string
+  readonly currentThought: string
+  readonly energy: number
+  readonly mood: SimMoodState | null
+  readonly recentSlices: readonly { readonly at: number; readonly text: string }[]
+  readonly lastWakeAt: number | null
+  readonly nextWakeAt: number | null
+  readonly lastOutreachAt: number | null
+  readonly consecutiveUnansweredOutreach: number
+  readonly dailyOutreachDayKey: string
+  readonly dailyOutreachCount: number
+  readonly dailyWakeCount: number
+  readonly deferredThought: string | null
+  readonly updatedAt: number
 }
 
 export interface LivingMemoryStore {
+  // Shiloh Inner State
+  getInnerState(agentId: string): Promise<ShilohInnerState | null>
+  upsertInnerState(state: ShilohInnerState): Promise<void>
+  updateInnerState(agentId: string, now: number, update: (current: ShilohInnerState) => ShilohInnerState): Promise<ShilohInnerState>
+  recordOwnerReplied(agentId: string, now: number): Promise<void>
+
   // Open Loops
   createOpenLoop(input: OpenLoopCreateInput): Promise<{ readonly record: OpenLoopRecord; readonly created: boolean }>
   listDueOpenLoops(query: {

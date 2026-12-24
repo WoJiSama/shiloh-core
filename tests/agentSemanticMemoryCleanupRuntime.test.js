@@ -3,14 +3,14 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
-import { readPersistedSemanticState } from './helpers/semanticMemoryStorage.js'
+import { historicalVector, readPersistedSemanticState, seedPersistedSemanticState } from './helpers/semanticMemoryStorage.js'
 
 const [{ createAgentRuntime }, { createAgentBindingDirectory, agentPersonaScopeId, conversationAddressKey },
-  { createAgentSemanticMemoryStore, agentSemanticMemoryId }, { createAgentInbox },
+  { agentSemanticMemoryId }, { createAgentInbox },
   { createPersonMemoryStore }, { personMemoryAddress }, { personMemoryCommandText: commands },
   { AgentManagementError }] = await Promise.all([
   load('core/agentRuntime.js'), load('modules/runtime/domain/agentBindings.js'),
-  load('modules/memory/infrastructure/agentSemanticMemoryStore.js'), load('modules/runtime/infrastructure/agentInbox.js'),
+  load('modules/memory/infrastructure/historicalSemanticCleanup.js'), load('modules/runtime/infrastructure/agentInbox.js'),
   load('modules/memory/infrastructure/personMemoryStore.js'), load('modules/memory/infrastructure/personMemoryContext.js'),
   load('modules/memory/domain/personMemoryCommands.js'), load('contracts/agentManagement.js'),
 ])
@@ -20,8 +20,7 @@ const author = { ...account, id: '17006601' }, otherAuthor = { ...author, id: '1
 const group = { account, kind: 'group', id: '31006601' }, otherGroup = { ...group, id: '31006602' }
 const friend = { account, kind: 'private', id: author.id }
 const otherAccountGroup = { ...group, account: { ...account, id: '19006602' } }
-const PREFIX = 'agent:semantic-memory:v1', providerId = 'a'.repeat(64)
-const stateKey = (target = group, agentId = 'daily') => `${PREFIX}:state:${agentSemanticMemoryId({ target, agentId })}`
+const PREFIX = 'agent:semantic-memory:v1'
 const semanticRead = (script, args) => args.keys.some(key => key.startsWith(`${PREFIX}:state:`)) && !script.includes("redis.call('SET'")
 
 async function waitFor(probe, description) {
@@ -38,7 +37,8 @@ async function fixture(t, overrides = {}) {
   const storage = { ...redis.storage,
     async eval(script, args) { await hooks.beforeEval?.(script, args); return redis.storage.eval(script, args) },
   }
-  const store = createAgentSemanticMemoryStore(redis.storage), inbox = createAgentInbox(redis.storage)
+  const inbox = createAgentInbox(redis.storage)
+  const originalVectors = new Map()
   let now = Date.now(), serial = 0, revision = 0, live = true, directory
   const owners = new Map([group, otherGroup, friend, otherAccountGroup].map(target => [conversationAddressKey(target), 'daily']))
   function rebuild() {
@@ -63,7 +63,6 @@ async function fixture(t, overrides = {}) {
   }))
   const options = { storage, adapters, logger, now: () => now, signal: lifetime.signal,
     isExecutionCurrent: () => live && redis.isCurrent(), managementBindings: bindings, privateChatEnabled: true,
-    semanticMemory: { enabled: false },
     getSection: () => ({ enabled: true, allGroups: true, rhythm: { enabled: false }, reflection: { enabled: false },
       wake: { probability: 0, proactiveProbability: 0, batchWindowMs: 1000 }, turn: { minSendGapMs: 0 } }),
     getExecutionConfig: () => ({ useTools: false }),
@@ -101,12 +100,17 @@ async function fixture(t, overrides = {}) {
   async function seed(target = group, agentId = 'daily', rows = [{}]) {
     const id = agentSemanticMemoryId({ target, agentId })
     const saved = rows.map(row => ({ messageId: `semantic-${++serial}`, authorId: author.id, name: '来源作者', text: `真实持久来源-${serial}`,
-      at: now - 1000, vector: [1, 0], providerId, ...row }))
-    assert.equal(await store.update(id, () => ({ version: 1, id, scope: { target, agentId }, rows: saved })), true)
+      at: now - 1000, ...row }))
+    const vectors = Object.fromEntries(saved.map(row => [row.messageId, historicalVector(row)]))
+    for (const [messageId, vector] of Object.entries(vectors)) originalVectors.set(messageId, vector)
+    await seedPersistedSemanticState(redis.reader, redis.prefix, { version: 1, id, scope: { target, agentId }, rows: saved }, vectors)
     return saved
   }
   async function raw(target = group, agentId = 'daily') {
-    return readPersistedSemanticState(redis.reader, redis.prefix, agentSemanticMemoryId({ target, agentId }))
+    const saved = await readPersistedSemanticState(redis.reader, redis.prefix, agentSemanticMemoryId({ target, agentId }))
+    if (!saved) return undefined
+    assert.deepEqual(saved.vectors, Object.fromEntries(saved.state.rows.map(row => [row.messageId, originalVectors.get(row.messageId)])))
+    return saved.state
   }
   function message(target = group, command = 'forget', occurredAt = now) {
     const text = commands[command]
@@ -121,7 +125,7 @@ async function fixture(t, overrides = {}) {
     assert.equal(saved.saved, true, saved.reason)
     return saved.entry
   }
-  return { ...redis, storage, host, createHost, inbox, store, hooks, bindings, deliveries, authority, context, seed, raw, message, remember, releases,
+  return { ...redis, storage, host, createHost, inbox, hooks, bindings, deliveries, authority, context, seed, raw, message, remember, releases,
     emit: (event, index = 0) => handlers[index](event), get now() { return now }, advance(ms) { now += ms },
     rebind(target = group, agentId = 'other') { owners.set(conversationAddressKey(target), agentId); rebuild() },
     unbind(target = group) { owners.delete(conversationAddressKey(target)); rebuild() },

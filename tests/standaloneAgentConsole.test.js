@@ -78,11 +78,12 @@ test('the standalone HTTP boundary serves existing static assets and exposes kno
   const f = await fixture(t)
   assert.equal((await f.request('/', { token: false })).status, 200)
   assert.equal((await f.request('/api/tokens/summary', { token: false })).status, 401)
-  for (const pathname of ['/api/tokens/summary', '/api/overview/accounts', '/api/ai/config', '/api/health/alerts', '/api/qzone/bots']) {
+  for (const pathname of ['/api/tokens/summary', '/api/overview/accounts', '/api/ai/config', '/api/host/readiness', '/api/qzone/bots']) {
     assert.deepEqual((await f.request(pathname)).data, { error: 'unavailable' })
     assert.equal((await f.request(pathname)).status, 503)
   }
   assert.equal((await f.request('/api/not-an-operation')).status, 404)
+  assert.equal((await f.request('/api/health/alerts')).status, 404)
   assert.equal((await f.request('/shiloh/commands/api/config')).status, 404)
   assert.equal((await f.request('/api/tokens/summary', { method: 'POST' })).status, 405)
   assert.equal((await f.request('/src/contracts/agentConsole.ts')).status, 404)
@@ -340,7 +341,7 @@ test('retired execution leaves only authenticated workspace, config-state and me
       assert.throws(() => context.ensureCurrent(), { code: 'conflict' })
     }
   }
-  for (const pathname of ['/api/tokens/summary', '/api/bindings', '/api/simulation/overview', '/api/workspace/extra']) {
+  for (const pathname of ['/api/tokens/summary', '/api/bindings', '/api/persona/library', '/api/workspace/extra']) {
     assert.equal((await f.request(pathname)).status, 409)
   }
   assert.equal((await f.request('/api/accounts/action', { method: 'POST', body: {} })).status, 409)
@@ -384,25 +385,27 @@ test('retired host metadata reads still enforce permissions, secret filtering an
 
 test('conversation services require complete binding selectors and isolate equal group IDs across accounts', async t => {
   const received = []
-  const f = await fixture(t, [route('simulation.group-read', async (request, context) => {
+  const pathname = '/api/groups/310901/admin'
+  const f = await fixture(t, [route('group-admin.read', async (request, context) => {
     received.push({ request, context }); return json({ groupId: context.binding.target.id, account: context.binding.target.account.id })
-  }), route('simulation.group-write', async (request, context) => {
+  }), route('group-admin.write', async (request, context) => {
     context.ensureCurrent(); received.push({ request, context }); return json({ ok: true })
   })])
   for (const selected of f.bindings) {
-    const result = await f.request('/api/simulation/group?' + new URLSearchParams({ ...f.select(selected), group: selected.target.id }))
+    const result = await f.request(pathname + '?' + new URLSearchParams(f.select(selected)))
     assert.equal(result.status, 200); assert.equal(result.data.account, selected.target.account.id)
+    assert.equal(received.at(-1).request.params.groupId, selected.target.id)
     assert.deepEqual(received.at(-1).context.binding, selected); assert.equal(Object.isFrozen(received.at(-1).context.binding.target.account), true)
     assert.equal(Object.hasOwn(received.at(-1).request.query, 'scopeKey'), false)
   }
-  assert.equal((await f.request('/api/simulation/group?group=310901')).status, 400)
+  assert.equal((await f.request(pathname)).status, 400)
   for (const change of [{ revision: 'stale' }, { connectionId: 'wrong-connection' }, { personaId: 'wrong-persona' }, { id: 'wrong-id' }]) {
-    const stale = { ...f.bindings[0], ...change }, result = await f.request('/api/simulation/group?' + new URLSearchParams(f.select(stale)))
+    const stale = { ...f.bindings[0], ...change }, result = await f.request(pathname + '?' + new URLSearchParams(f.select(stale)))
     assert.equal(result.status, 409)
   }
-  assert.equal((await f.request('/api/simulation/group', { method: 'POST', body: { ...f.select(), action: 'disable' } })).status, 200)
+  assert.equal((await f.request(pathname, { method: 'PUT', body: f.select() })).status, 200)
   assert.equal(Object.hasOwn(received.at(-1).request.body, 'bindingToken'), false)
-  assert.equal((await f.request('/api/simulation/group?' + new URLSearchParams(f.select()), { method: 'POST', body: { ...f.select(f.bindings[1]), action: 'disable' } })).status, 400)
+  assert.equal((await f.request(pathname + '?' + new URLSearchParams(f.select()), { method: 'PUT', body: f.select(f.bindings[1]) })).status, 400)
 })
 
 test('permission denial and unavailable authorization prevent reads and side effects', async t => {
@@ -547,7 +550,7 @@ test('invalid or downgraded service declarations cannot reserve auth routes or r
   const f = await fixture(t)
   for (const services of [[custom('/api/auth/evil', async () => json({}))], [custom('/api/bindings', async () => json({}))],
     [custom('/api/work', async () => json({})), custom('/api/work', async () => json({}))],
-    [{ ...route('simulation.group-read', async () => json({})), scope: 'global' }],
+    [{ ...route('group-admin.read', async () => json({})), scope: 'global' }],
     [custom('/api/work', async () => json({}), 'global', 'POST', { maxBodyBytes: 1e9 })]]) {
     assert.throws(() => createStandaloneAgentConsole({ ...f.options, services }), /控制台服务/u)
   }

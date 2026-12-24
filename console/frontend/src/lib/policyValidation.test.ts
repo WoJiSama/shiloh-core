@@ -43,16 +43,7 @@ describe('policy validation', () => {
         fields('smartTrigger.maxDeferredMs', 'smartTrigger.repeatMinCount')
       )
     ).toHaveLength(2)
-    expect(
-      validatePolicyFields(
-        'memory',
-        {
-          'memorySystem.knowledgeDecisionInlineWaitMs': 600,
-          'memorySystem.knowledgeDecisionTimeoutMs': 500
-        },
-        fields('memorySystem.knowledgeDecisionTimeoutMs')
-      )
-    ).toHaveLength(1)
+
   })
 
   it('validates the dice timezone and directory only when edited', () => {

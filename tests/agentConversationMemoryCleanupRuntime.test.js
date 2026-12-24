@@ -265,7 +265,7 @@ test('cleanup cancels an old summary only after authorization and permits a new 
   await owner.recordEpisode({ binding: f.bindings.resolve(group), source: f.viewer(), at: f.now, userId: otherAuthor.id, userName: '另一位',
     summary: '新水位的有效情节', reply: '新的已确认回复', messageIds: [state.records.at(-1).messageId], replyIds: ['new-token-reply'] }, () => true)
   assert.equal((await f.raw()).episodes.at(-1).cleanupToken, token)
-  const visible = await owner.read(f.bindings.resolve(group), f.viewer(), () => true, { simulation: true })
+  const visible = await owner.read(f.bindings.resolve(group), f.viewer(), () => true, { query: '刚才发生了什么' })
   assert.match(visible.digest, /新水位后的其他人/u); assert.match(visible.episodes, /新水位的有效情节/u)
 })
 
@@ -301,7 +301,7 @@ test('a public cleanup starts a fresh debounce generation even after the prior s
     await owner.recordEpisode({ binding: f.bindings.resolve(group), source: f.viewer(), at: f.now, userId: author.id,
       summary: '截止之后正常建立的新情节', reply: '新水位允许的回复', messageIds: [message.messageId], replyIds: [`new-generation-${reset}`] }, () => true)
     assert.equal((await f.raw()).episodes.at(-1).cleanupToken, token)
-    const visible = await owner.read(f.bindings.resolve(group), f.viewer(), () => true, { simulation: true })
+    const visible = await owner.read(f.bindings.resolve(group), f.viewer(), () => true, { query: '刚才发生了什么' })
     assert.match(visible.digest, /截止之后允许记住/u); assert.match(visible.episodes, /截止之后正常建立/u)
   })
 })
@@ -439,7 +439,7 @@ test('a projection held after loading its aggregates is rejected if cleanup adva
   const f = await fixture(t), owner = f.createOwner(), entered = Promise.withResolvers(), release = Promise.withResolvers()
   f.releases.push(() => release.resolve()); await f.seed(); await f.host.start()
   f.hooks.beforeEpoch = async () => { entered.resolve(); await release.promise }
-  const pending = owner.read(f.bindings.resolve(group), f.viewer(), () => true, { simulation: true })
+  const pending = owner.read(f.bindings.resolve(group), f.viewer(), () => true, { query: '刚才发生了什么' })
   await entered.promise; await f.host.conversationMemoryCleanup.purgeSubject(f.input(), f.authority().value); release.resolve()
   assert.deepEqual(await pending, { digest: '', episodes: '' })
 })

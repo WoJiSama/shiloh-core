@@ -7,7 +7,7 @@ import {__resetPrivateChatForTest} from '../../src/modules/conversation/domain/p
 const logger={info(_m:string){},warn(_m:string){},mark(_m:string){}}
 function fixture(){
  const guard=createForbiddenWordGuard(logger),events:string[]=[]
- const runtime=createConversationEntryPolicy({logger,bot:()=>({uin:1}),...guard,getSemanticMemoryRuntime:()=>null,resolveNaturalDeltaForceToolCall:()=>null,shouldUseExcelWorkbookTool:()=>false,extractValidBtihMagnetUri:()=>null})
+ const runtime=createConversationEntryPolicy({logger,bot:()=>({uin:1}),...guard,resolveNaturalDeltaForceToolCall:()=>null,shouldUseExcelWorkbookTool:()=>false,extractValidBtihMagnetUri:()=>null})
  const group=createGroupRuntime<ReturnType<typeof setTimeout>,null,null>({now:()=>1,cancelTimer:clearTimeout,peekTopic:()=>null,peekSocial:()=>null})
  const host:EntryHost={config:{triggerPrefixes:['bot'],privateChat:{enabled:true,allowedUsers:['7'],cooldownSeconds:0},forbiddenWords:{words:['blocked'],replyText:'stop'}},
  isCommand:e=>runtime.isCommand(host,e),isUserBlacklisted:e=>runtime.isUserBlacklisted(host,e),handleForbiddenWordHit:e=>runtime.handleForbiddenWordHit(host,e),handleTool:async()=>{events.push('tool')},

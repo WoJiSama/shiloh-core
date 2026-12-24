@@ -5,13 +5,14 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 
 import { createStandaloneJarvisConsoleServices } from '../../src/bootstrap/standaloneAgentConsoleJarvis.js'
-import type { KernelModelRequest, KernelToolDefinition, StreamingModelProvider } from '../../src/contracts/agentKernel.js'
+import type { AgentKernel, KernelModelRequest, KernelToolDefinition, StreamingModelProvider } from '../../src/contracts/agentKernel.js'
 import type { JarvisEvent } from '../../src/contracts/eventBus.js'
 import type { QqIncomingTurnInput, QqKernelSettings } from '../../src/contracts/qqKernelChannel.js'
 import type { UnifiedScopeKey, UnifiedStoragePort } from '../../src/contracts/unifiedStorage.js'
 import { createJarvisEventBus } from '../../src/modules/events/infrastructure/jarvisEventBus.js'
 import { createAgentKernel, type AgentKernelOptions } from '../../src/modules/kernel/infrastructure/agentKernel.js'
 import { createJarvisBuiltinTools } from '../../src/modules/kernel/infrastructure/jarvisBuiltinTools.js'
+import { classifyKernelTurn } from '../../src/modules/kernel/domain/turnClassifier.js'
 import {
   DEFAULT_QQ_KERNEL_SETTINGS,
   evaluateQqParticipation,
@@ -29,8 +30,8 @@ const timestamp = 1_700_000_000_000
 const ownerScope = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: 'web:default' } satisfies UnifiedScopeKey
 const groupScope = { trustDomain: 'public', agentId, scopeKind: 'group', scopeId: 'group-1' } satisfies UnifiedScopeKey
 const group = { conversationKind: 'group', conversationId: groupScope.scopeId } as const
-const defaults = DEFAULT_QQ_KERNEL_SETTINGS
-const naturalSettings = { ...defaults, defaultGroupParticipation: 'lightweight_natural' } satisfies QqKernelSettings
+const defaults = { ...DEFAULT_QQ_KERNEL_SETTINGS, defaultGroupParticipation: 'addressed_only' } satisfies QqKernelSettings
+const naturalSettings = DEFAULT_QQ_KERNEL_SETTINGS
 
 function evaluate(overrides: Partial<Parameters<typeof evaluateQqParticipation>[0]> = {}) {
   return evaluateQqParticipation({
@@ -66,6 +67,7 @@ function fixture(t: TestContext, options: {
   })
   const router = createQqAgentKernelRouter({
     agentId, ownerUserId, kernel, storage, eventBus, now, getSettings: () => options.settings ?? defaults,
+    naturalDelayEnabled: false,
     ...(options.addressPreCheck ? { addressPreCheck: options.addressPreCheck } : {}),
     ...(options.ownerSessionId === undefined ? {} : { ownerSessionId: options.ownerSessionId }),
   })
@@ -106,6 +108,82 @@ function createPending(storage: UnifiedStoragePort, id: string, target: UnifiedS
     scheduleAt: timestamp, now: timestamp,
   })
 }
+
+test('casual QQ replies wait before sending and a recall cancels the pending reply', async t => {
+  const storage = createSqliteUnifiedStorage({ now: timestamp })
+  t.after(() => storage.close())
+  let beginSleep!: (delay: number) => void
+  const started = new Promise<number>(resolve => { beginSleep = resolve })
+  const never = new Promise<void>(() => {})
+  const reply = '想起上次那只猫趴在窗边晒太阳。它睡得一动不动，尾巴却一直晃。'
+  const kernel = stubReplyKernel(reply)
+  const router = createQqAgentKernelRouter({
+    agentId, ownerUserId, kernel, storage, now: () => timestamp, getSettings: () => defaults,
+    async sleep(ms) { beginSleep(ms); return never },
+  })
+  t.after(() => router.close?.())
+  let sends = 0
+  const outcome = router.handleIncomingMessage({
+    ...group, senderId: 'member', senderName: 'Member', text: '那只猫好可爱', mentionedBot: true,
+    platformMessageId: 'recall-while-typing', occurredAt: timestamp,
+    async sendReply() { sends++; return { state: 'sent', messageId: 'unexpected' } },
+  })
+  const delay = await started
+  assert.ok(delay >= 1_200 && delay <= 4_800)
+  assert.equal(sends, 0)
+  await router.handleRecall?.({ ...group, messageId: 'recall-while-typing', recalledAt: timestamp + 1 })
+  assert.equal((await outcome).delivery?.state, 'failed')
+  assert.equal(sends, 0)
+})
+
+function stubReplyKernel(replyText: string, useTool = false): AgentKernel {
+  return {
+    async runTurn(input) {
+      return {
+        turnId: input.turnId, classification: classifyKernelTurn(input), status: 'completed', replyText,
+        rounds: useTool ? 2 : 1, toolCallsExecuted: useTool ? 1 : 0, pendingApprovals: [],
+        suppressedPersonaExtensions: [], activePersonaExtensions: [],
+      }
+    },
+    async *streamTurn() { throw new Error('Unexpected streamed turn') },
+    async approvePendingAction() { throw new Error('Unexpected approval execution') },
+  }
+}
+
+test('QQ task, tool and approval replies skip pacing and true owner ingress resets unanswered outreach', async t => {
+  const storage = createSqliteUnifiedStorage({ now: timestamp })
+  t.after(() => storage.close())
+  const reply = '现在已经找到对应的条目。\n\n第二段正常解释具体结果。'
+  const task = '翻译这句话'
+  const cases = [
+    { text: task, useTool: false },
+    { text: '今天天气怎样？', useTool: true },
+    { text: '/approvals', useTool: false },
+  ]
+  for (const [index, { text, useTool }] of cases.entries()) {
+    const kernel = stubReplyKernel(reply, useTool)
+    const router = createQqAgentKernelRouter({
+      agentId, ownerUserId, kernel, storage, now: () => timestamp, getSettings: () => defaults,
+      ...(text === task ? { coalesce: { enabled: true, normalWindowMs: 15_000 } } : {}),
+      multiBeat: { delayEnabled: true },
+      async sleep() { assert.fail('Immediate turns must not invoke artificial pacing') },
+    })
+    await storage.living!.updateInnerState(agentId, timestamp, state => ({ ...state, consecutiveUnansweredOutreach: 2 }))
+    let sends = 0
+    try {
+      const result = await router.handleIncomingMessage({
+        conversationKind: 'private', conversationId: ownerUserId, senderId: ownerUserId, senderName: 'Owner',
+        text, occurredAt: timestamp, platformMessageId: `immediate-${index}`,
+        async sendReply() { sends++; return { state: 'sent', messageId: `immediate-reply-${index}` } },
+      })
+      assert.equal(result.replied, true)
+      assert.equal(sends, 1)
+      assert.equal((await storage.living!.getInnerState(agentId))?.consecutiveUnansweredOutreach, 0)
+    } finally {
+      router.close?.()
+    }
+  }
+})
 
 test('parses whole-message approval lists and approval commands', () => {
   for (const command of ['待审批', '审批列表', '/approvals']) {
@@ -545,7 +623,7 @@ test('QQ reminder requests execute once across live routers, replays, and SQLite
         else yield { type: 'text_delta', delta: '提醒已经登记。' }
       } },
     })
-    return { storage, router: createQqAgentKernelRouter({ agentId, ownerUserId, kernel, storage, getSettings: () => defaults }) }
+    return { storage, router: createQqAgentKernelRouter({ agentId, ownerUserId, kernel, storage, naturalDelayEnabled: false, getSettings: () => defaults }) }
   }
   function input(platformMessageId: string): QqIncomingTurnInput {
     return { accountId, conversationKind: 'private', conversationId: ownerUserId, binding: { agentId, personaId: 'default' },
@@ -675,4 +753,31 @@ test('the router leaves host commands unhandled and acknowledges the disabled ch
   assert.equal(f.router.getStats().bypassedAdminCommands, 1)
   assert.equal(f.requests.length, 0)
   assert.equal((await f.storage.health()).workingMessages, 0)
+})
+
+test('autonomous group replies recheck exact account scope, conversation freshness, cooldown and two unanswered posts', async t => {
+  const f = fixture(t, { settings: naturalSettings })
+  const accountId = '100001'
+  const groupId = group.conversationId
+  const scope = { ...groupScope, scopeId: 'qq:account:' + accountId + ':' + groupId }
+  const append = (at: number) => f.storage.working.appendMessage({ scope, senderId: 'friend', senderName: 'friend',
+    role: 'user', text: '来聊几句', createdAt: at })
+  let sent = 0
+  const publish = (fresh = true, account = accountId) => f.router.sendAmbientGroupText!({
+    scope, accountId: account, groupId, personaId: 'default', text: '刚好路过', isCurrent: () => true,
+    verify: async () => fresh, async send() { return { state: 'sent', messageId: 'ambient-' + (++sent) } },
+  })
+  await append(timestamp)
+  assert.equal(await publish(true, '100002'), false)
+  assert.equal(await publish(false), false)
+  assert.equal(await publish(), true)
+  f.advanceTime(1000)
+  await append(timestamp + 1000)
+  assert.equal(await publish(), false)
+  f.advanceTime(45_000)
+  assert.equal(await publish(), true)
+  f.advanceTime(46_000)
+  await append(timestamp + 92_000)
+  assert.equal(await publish(), false)
+  assert.equal(sent, 2)
 })

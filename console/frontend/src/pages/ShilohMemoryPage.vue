@@ -2,7 +2,6 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NTabPane, NTabs } from 'naive-ui'
-import JarvisSettingsPanel from '../components/JarvisSettingsPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ShilohGoalTrackerPanel from '../components/ShilohGoalTrackerPanel.vue'
 import ShilohJournalPanel from '../components/ShilohJournalPanel.vue'
@@ -17,7 +16,6 @@ const tabs = [
   'reflections',
   'journal',
   'open-loops',
-  'consolidation',
   'knowledge'
 ] as const
 const route = useRoute()
@@ -39,22 +37,17 @@ function selectTab(tab: string | number) {
       <NTabPane name="memories" tab="长期记忆" display-directive="show:lazy">
         <ShilohMemoryPanel />
       </NTabPane>
-      <NTabPane name="goals" tab="主动追踪" display-directive="show:lazy">
+      <NTabPane name="goals" tab="目标" display-directive="show:lazy">
         <ShilohGoalTrackerPanel />
       </NTabPane>
-      <NTabPane name="reflections" tab="周度自省" display-directive="show:lazy">
+      <NTabPane name="reflections" tab="自省" display-directive="show:lazy">
         <ShilohReflectionPanel />
       </NTabPane>
-      <NTabPane name="journal" tab="晚间日记" display-directive="show:lazy">
+      <NTabPane name="journal" tab="日记" display-directive="show:lazy">
         <ShilohJournalPanel />
       </NTabPane>
       <NTabPane name="open-loops" tab="轻挂念" display-directive="show:lazy">
         <ShilohOpenLoopsPanel />
-      </NTabPane>
-      <NTabPane name="consolidation" tab="自动沉淀策略" display-directive="show:lazy">
-        <section class="panel" aria-label="自动沉淀策略">
-          <JarvisSettingsPanel section="memory" />
-        </section>
       </NTabPane>
       <NTabPane name="knowledge" tab="项目知识库" display-directive="show:lazy">
         <ProjectKnowledge />

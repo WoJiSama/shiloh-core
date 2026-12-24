@@ -163,6 +163,7 @@ test('QQ routes a native quote and recovers earlier reply links from ambient rec
     formatUserMessage: ({ senderName, text }) => `${senderName} says ${text}`,
   })
   const router = createQqAgentKernelRouter({
+    naturalDelayEnabled: false,
     agentId, ownerUserId, kernel, storage, now: () => timestamp,
     getSettings: () => ({ ...DEFAULT_QQ_KERNEL_SETTINGS, enabled: true, groupCooldownMs: 0 }),
   })
@@ -571,6 +572,7 @@ test('QQ appends a resumed reply even when the settled approval breadcrumb canno
     }],
   })
   const router = createQqAgentKernelRouter({
+    naturalDelayEnabled: false,
     agentId, ownerUserId, kernel, storage, now: () => timestamp, resumeAfterApproval: true,
     getSettings: () => ({ ...DEFAULT_QQ_KERNEL_SETTINGS, enabled: true }),
   })

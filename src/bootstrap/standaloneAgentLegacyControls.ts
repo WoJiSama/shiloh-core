@@ -182,14 +182,6 @@ export function planStandaloneLegacyControls(options: {
   const currentBlacklist = adminRecord(host.userBlacklist), accounts = adminRecord(currentBlacklist.accounts)
   const copiesBlacklist = scopedBlacklist && !Object.hasOwn(accounts, accountId)
   if (copiesBlacklist) host.userBlacklist = { ...currentBlacklist, accounts: { ...accounts, [accountId]: ids(oldBlocklist.users, 200) } }
-  const oldStyle = adminRecord(settings.expressionLearning), oldRoleStyle = adminRecord(settings.globalStyleLearning)
-  const learning = selected.length > 0 && oldStyle.enabled === true && commandConfig.styleLearning === undefined
-  const roleSummary = selected.length > 0 && oldRoleStyle.enabled === true && oldRoleStyle.autoSummaryEnabled === true && commandConfig.styleRoleSummary === undefined
-  const oldReport = adminRecord(settings.mediaRelayAdminReport), reportGroup = qq(oldReport.groupId)
-  const healthReport = host.healthReport === undefined && oldReport.enabled !== false && reportGroup && mapped.has(reportGroup) &&
-    selected.some(row => row.target.kind === 'group' && row.target.id === reportGroup && legacy.resolve(row.target)?.agentId === row.agentId)
-  if (healthReport) host.healthReport = { enabled: true, connectionId: options.connection, groupId: reportGroup,
-    intervalHours: Math.min(168, Math.max(1, Math.floor(Number(oldReport.intervalHours) || 24))) }
   const oldRisk = adminRecord(settings.riskControl)
   const riskWords = (value: unknown) => Array.isArray(value) ? [...new Set(value.filter(word => boundedText(word, 128) && word.trim()))].slice(0, 200) : []
   const risk = host.riskControl === undefined && oldRisk.censorEnabled === true && target.connections.length === 1
@@ -200,8 +192,7 @@ export function planStandaloneLegacyControls(options: {
     previouslyConfiguredAdmins.includes(master.id)).map(master => master.id)
   const operatorCount = commandConfig.operators === undefined ? owners.length : 0
   host.groupAdmin = { ...groupAdmin, groups, ...(sampleSeeds.length ? { sampleSeeds } : {}) }
-  if (knowledgeCount || learning || roleSummary || operatorCount || diceReport.scenes) host.chatCommands = { ...commandConfig, ...(knowledgeCount ? { knowledge } : {}),
-    ...(learning ? { styleLearning: true, styleAccounts: [accountId] } : {}), ...(roleSummary ? { styleRoleSummary: true } : {}),
+  if (knowledgeCount || operatorCount || diceReport.scenes) host.chatCommands = { ...commandConfig, ...(knowledgeCount ? { knowledge } : {}),
     ...(operatorCount ? { operators: owners } : {}), ...(diceReport.scenes ? { diceScenes } : {}) }
   const sources = { ...destination.sources, host: encodeConfigJson(host) }
   createStandaloneAgentCandidateValidator(options.configPath, options.env, { requireCredentials: false })(sources)
@@ -218,5 +209,5 @@ export function planStandaloneLegacyControls(options: {
     groupsWithoutBinding: [...oldGroupIds].filter(id => !mapped.has(id)).length, sampleCount, skippedSamples: Object.values(skippedSamples).reduce((a, b) => a + b, 0),
     sampleSkipReasons: skippedSamples, knowledgeCount, ...(diceSource ? { dice: { ...diceReport, sourceSha256: hash(diceSource.source) } } : {}),
     userBlacklist: copiesBlacklist ? ids(oldBlocklist.users, 200).length : scopedBlacklist ? 'existing_account_policy' : 'empty',
-    learning, roleSummary, healthReport: healthReport === true, verifiedOperators: operatorCount }
+    verifiedOperators: operatorCount }
 }

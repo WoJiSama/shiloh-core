@@ -18,6 +18,8 @@ const item = {
     }
   }
 }
+const adminPath = '/api/groups/' + encodeURIComponent(scopeKey) + '/admin'
+const legacyPath = '/api/groups/999999/admin'
 const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
 beforeEach(() => {
   vi.resetModules()
@@ -26,38 +28,37 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('conversation binding API integration', () => {
-  it('sends automatic selectors on existing simulation requests with their JSON content type intact', async () => {
+  it('sends automatic selectors on group admin requests with their JSON content type intact', async () => {
     const fetcher = vi.fn(async (path, options?: RequestInit) =>
       path === '/api/bindings' ? response({ bindings: [item] }) : response({ message: 'done' })
     )
     vi.stubGlobal('fetch', fetcher)
     const { api } = await import('./api')
-    await api('/api/simulation/group', {
-      method: 'POST',
-      body: JSON.stringify({ group: scopeKey, action: 'pause' }),
+    await api(adminPath, {
+      method: 'PUT',
+      body: JSON.stringify({ baseRevision: 'draft-1' }),
       headers: { 'x-test': 'kept' }
     })
     expect(fetcher).toHaveBeenCalledTimes(2)
     const [path, request] = fetcher.mock.calls[1]
-    expect(path).toBe('/api/simulation/group')
+    expect(path).toBe(adminPath)
     expect(JSON.parse(String(request?.body))).toEqual({
-      group: scopeKey,
-      action: 'pause',
+      baseRevision: 'draft-1',
       scopeKey,
       bindingToken: 'latest-version'
     })
     expect((request?.headers as Headers).get('content-type')).toBe('application/json')
     expect((request?.headers as Headers).get('x-test')).toBe('kept')
   })
-  it('returns a 409 without a destructive request when a profile has no exact binding', async () => {
+  it('returns a 409 without a destructive request when a group has no exact binding', async () => {
     const fetcher = vi.fn(async (path: string, options?: RequestInit) =>
       response({ bindings: [item] })
     )
     vi.stubGlobal('fetch', fetcher)
     const { api, ApiError } = await import('./api')
-    const operation = api('/api/person-profiles/delete', {
-      method: 'POST',
-      body: '{"userId":"777"}'
+    const operation = api(legacyPath, {
+      method: 'PUT',
+      body: '{}'
     })
     await expect(operation).rejects.toBeInstanceOf(ApiError)
     await expect(operation).rejects.toMatchObject({ status: 409, details: { code: 'conflict' } })
@@ -73,9 +74,9 @@ describe('conversation binding API integration', () => {
     vi.stubGlobal('fetch', fetcher)
     const { api } = await import('./api')
     await expect(
-      api('/api/trusteeship/commitment-cancel', {
-        method: 'POST',
-        body: JSON.stringify({ scopeKey, bindingToken: 'old-row-version', id: 'task' })
+      api(adminPath, {
+        method: 'PUT',
+        body: JSON.stringify({ scopeKey, bindingToken: 'old-row-version', baseRevision: 'draft-1' })
       })
     ).rejects.toMatchObject({ status: 409 })
     expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body)).bindingToken).toBe(
@@ -88,14 +89,14 @@ describe('conversation binding API integration', () => {
     )
     vi.stubGlobal('fetch', fetcher)
     const { api } = await import('./api'),
-      options = { method: 'POST', body: '{"id":"legacy-task"}' }
-    await api('/api/trusteeship/commitment-cancel', options)
+      options = { method: 'PUT', body: '{"baseRevision":"legacy-draft"}' }
+    await api(legacyPath, options)
     expect(fetcher.mock.calls[1]?.[1]?.body).toBe(options.body)
-    await api('/api/person-profiles/delete', { method: 'POST', body: '{"userId":"777"}' })
+    await api(legacyPath)
     expect(fetcher.mock.calls.map((call) => call[0])).toEqual([
       '/api/bindings',
-      '/api/trusteeship/commitment-cancel',
-      '/api/person-profiles/delete'
+      legacyPath,
+      legacyPath
     ])
   })
   it('propagates independent 401/503 failures and sends no fallback mutation', async () => {
@@ -108,7 +109,7 @@ describe('conversation binding API integration', () => {
         vi.stubGlobal('fetch', fetcher)
         const { api } = await import('./api')
         await expect(
-          api('/api/simulation/group', { method: 'POST', body: '{"group":"999999"}' })
+          api('/api/simulation/group', { method: 'PUT', body: '{"group":"999999"}' })
         ).rejects.toMatchObject({ status })
         expect(fetcher).toHaveBeenCalledOnce()
       }
@@ -127,10 +128,10 @@ describe('conversation binding API integration', () => {
     vi.stubGlobal('fetch', fetcher)
     const { api } = await import('./api')
     await expect(
-      api('/api/person-profiles/delete', {
-        method: 'POST',
+      api(adminPath, {
+        method: 'PUT',
         signal: controller.signal,
-        body: JSON.stringify({ scopeKey, userId: '777' })
+        body: JSON.stringify({ scopeKey, baseRevision: 'draft-1' })
       })
     ).rejects.toMatchObject({ name: 'AbortError' })
     expect(fetcher).toHaveBeenCalledOnce()

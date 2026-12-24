@@ -1,7 +1,6 @@
 import test from "node:test"
 import { readPluginSources } from "./helpers/pluginSources.js"
 import assert from "node:assert/strict"
-import { createExpressionLearnerClass } from "../dist/backend/modules/memory/application/expressionLearner.js"
 
 async function loadRuntime(t) {
   if (!globalThis.logger) {
@@ -80,20 +79,4 @@ test("catalog change triggers a debounced schema refresh subscription", async t 
   // 防抖 10s 对测试太长：直接验证订阅存在且刷新幂等
   assert.ok(typeof tool.refreshSchema === "function")
   assert.doesNotThrow(() => tool.refreshSchema())
-})
-
-test("expression learner exposes group emoji layout stats", async () => {
-  const store = new Map([
-    ["ytbot:expression:group", JSON.stringify({ rhythmPatterns: { emojiOnly: 2, textEmoji: 3, emojiText: 1, textEmojiText: 2 } })]
-  ])
-  const Learner = createExpressionLearnerClass({
-    store: { get: async key => store.get(key) ?? null, set: async (key, value) => store.set(key, value) },
-    logger: { error() {}, info() {} },
-    fetch: async () => { throw new Error("unexpected model request") }
-  })
-  const learner = new Learner({ aiLearningEnabled: false })
-  assert.deepEqual(await learner.getGroupEmojiLayoutStats("group"), { samples: 8, emojiOnlyShare: 0.25, emojiOnly: 2, withText: 6 })
-  assert.equal(await learner.getGroupEmojiLayoutStats("empty"), null)
-  const testSrc = readPluginSources()
-  assert.ok(testSrc.includes("getGroupEmojiLayoutStats?.(groupId)"), "主链路消费该统计")
 })

@@ -201,16 +201,17 @@ describe('QQ kernel settings', () => {
     await flushPromises()
 
     const section = wrapper.get('section[aria-labelledby="qq-kernel-title"]')
+    expect(section.find('[aria-label="彻底退役旧拟人硬编码循环"]').exists()).toBe(false)
     const switches = section.findAll('[role="switch"]')
     expect(
       switches
         .slice(0, 4)
         .map((entry) => [entry.attributes('aria-label'), entry.attributes('aria-checked')])
     ).toEqual([
-      ['启用 QQ 渠道 AgentKernel 接管', 'true'],
+      ['启用 QQ 对话', 'true'],
       ['QQ 本人私聊管家（共享记忆 / 控设备 / QQ 内审批）', 'false'],
-      ['QQ 群聊安全隔离接入（public 域）', 'true'],
-      ['彻底退役旧拟人硬编码循环', 'true']
+      ['启用 QQ 群聊', 'true'],
+      ['QQ 本人私聊记忆同步', 'false']
     ])
     const checkboxes = section.findAll('[role="checkbox"]')
     expect(
@@ -226,8 +227,7 @@ describe('QQ kernel settings', () => {
       'L1_SAFE_WRITE'
     ])
 
-    await section.get('[role="switch"][aria-label="彻底退役旧拟人硬编码循环"]').trigger('click')
-    await selectOption(section, '默认群聊参与模式', '轻度自然参与（带冷却防刷屏）')
+    await selectOption(section, '默认群聊参与模式', '轻度自然参与（默认）')
     expect(section.text()).toContain(
       '@ 机器人、引用回复、句首叫名字或延续刚进行的对话均立即响应，不受冷却影响；名字在句中或句尾时会结合近期对话判断（如「咬咬希洛」）。防刷屏冷却与每小时上限仅限制无人点名时的主动插话，连续插话无人接茬时会自动收紧节奏并优先用表情表态。'
     )
@@ -244,7 +244,7 @@ describe('QQ kernel settings', () => {
     await button(section, '新增群策略').trigger('click')
     const group = section.get('[role="group"][aria-label="群策略 2"]')
     await group.get('input[aria-label="群号"]').setValue(' 123456789 ')
-    await selectOption(group, '群参与模式', '仅 @ / 回复 / 唤醒词触发（推荐）')
+    await selectOption(group, '群参与模式', '仅在被提及时参与')
     await selectOption(group, '为本群启用的扩展', 'QQ Dice')
     await selectOption(group, '为本群停用的扩展', 'QQ Games')
     await button(section, '新增群策略').trigger('click')
@@ -259,9 +259,9 @@ describe('QQ kernel settings', () => {
       expectedVersion: legacySettings.version,
       settings: {
         ...existingSettings,
+        doNotDisturb: false,
         qqKernel: {
           ...qqKernel,
-          retireLegacyPersonaLoop: false,
           defaultGroupParticipation: 'lightweight_natural',
           groupCooldownMs: 22750,
           wakeAliases: ['希洛', 'shiloh', '小希'],
@@ -322,16 +322,16 @@ describe('QQ kernel settings', () => {
     expect(wrapper.get('[role="checkbox"][aria-label="QQ Games"]').attributes('aria-checked')).toBe(
       'false'
     )
-    await wrapper.get('[role="switch"][aria-label="彻底退役旧拟人硬编码循环"]').trigger('click')
+    await wrapper.get('[role="switch"][aria-label="启用 QQ 群聊"]').trigger('click')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
     expect(savedPayload(fetchImpl).settings.qqKernel).toEqual({
       enabled: true,
       ownerPrivateEnabled: true,
-      groupChatEnabled: true,
-      retireLegacyPersonaLoop: false,
-      defaultGroupParticipation: 'addressed_only',
+      groupChatEnabled: false,
+      retireLegacyPersonaLoop: true,
+      defaultGroupParticipation: 'lightweight_natural',
       groupCooldownMs: 45000,
       wakeAliases: ['希洛', 'shiloh'],
       defaultGroupExtensions: ['qq-media-relay', 'qq-dice'],
@@ -343,14 +343,11 @@ describe('QQ kernel settings', () => {
 it.each([
   ['personas', ['persona-bindings-title']],
   ['qq', ['qq-kernel-title']],
-  ['memory', ['journal-settings-title', 'memory-consolidation-title']],
   ['mcp', ['mcp-settings-title']],
   [
     'runtime',
     [
       'quiet-hours-title',
-      'persona-title',
-      'briefing-settings-title',
       'voice-settings-title',
       'zones-title',
       'push-channels-title'
@@ -367,14 +364,16 @@ it.each([
       wrapper.findAll('.settings-section').map((block) => block.attributes('aria-labelledby'))
     ).toEqual(blockIds)
   } else {
-    expect(wrapper.findAll('.settings-section')).toHaveLength(14)
+    expect(wrapper.findAll('.settings-section')).toHaveLength(8)
   }
   await wrapper.get('form').trigger('submit')
   await flushPromises()
 
   expect(savedPayload(fetchImpl)).toEqual({
     expectedVersion: legacySettings.version,
-    settings: { ...existingSettings, personaBindings, qqKernel }
+    settings: { ...existingSettings, personaBindings, qqKernel,
+      ...(section === 'runtime' || section === 'all' ? { doNotDisturb: false } : {})
+    }
   })
 })
 
@@ -392,27 +391,26 @@ it('shares one read and serializes saves across mounted settings panels without 
   })
   vi.stubGlobal('fetch', fetchImpl)
   const runtime = mount(JarvisSettingsPanel, { props: { section: 'runtime' } })
-  const memory = mount(JarvisSettingsPanel, { props: { section: 'memory' } })
-  const sibling = mount(JarvisSettingsPanel, { props: { section: 'memory' } })
+  const governance = mount(JarvisSettingsPanel, { props: { section: 'governance' } })
+  const sibling = mount(JarvisSettingsPanel, { props: { section: 'governance' } })
   await flushPromises()
   expect(fetchImpl).toHaveBeenCalledTimes(1)
   expect(hasUnsavedChanges()).toBe(false)
 
-  const culture = '[role="switch"][aria-label="群文化与名场面感知"]'
-  const journal = '[role="switch"][aria-label="自动生成晚间日记"]'
-  expect(runtime.get(culture).attributes('aria-checked')).toBe('true')
-  await runtime.get(culture).trigger('click')
-  await memory.get(journal).trigger('click')
+  const dnd = '[role="switch"][aria-label="免打扰"]'
+  const governanceSwitch = '[role="switch"][aria-label="启用事件驱动群治理"]'
+  expect(runtime.get(dnd).attributes('aria-checked')).toBe('false')
+  await runtime.get(dnd).trigger('click')
+  await governance.get(governanceSwitch).trigger('click')
   expect(hasUnsavedChanges()).toBe(true)
-  await Promise.all([runtime.get('form').trigger('submit'), memory.get('form').trigger('submit')])
+  await Promise.all([runtime.get('form').trigger('submit'), governance.get('form').trigger('submit')])
   await flushPromises()
 
   const saves = fetchImpl.mock.calls.filter(([, options]) => options?.method === 'PUT')
   expect(saves.map(([, options]) => JSON.parse(String(options?.body)).expectedVersion)).toEqual([7, 8])
-  expect(snapshot.personaExtensions.groupCulture).toBe(false)
-  expect(snapshot.journal?.enabled).toBe(true)
-  expect(sibling.get(journal).attributes('aria-checked')).toBe('true')
-  expect(sibling.get(culture).attributes('aria-checked')).toBe('false')
+  expect(snapshot.doNotDisturb).toBe(true)
+  expect(snapshot.groupGovernance?.enabled).toBe(true)
+  expect(sibling.get(governanceSwitch).attributes('aria-checked')).toBe('true')
   expect(hasUnsavedChanges()).toBe(false)
 })
 

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import test from 'node:test'
 import sharp from 'sharp'
@@ -14,7 +13,6 @@ test('self-contained sharp card emits a bounded decoded JPEG and composites the 
  const rendered=await renderAgentPixivList(result(),scope(),options()),bytes=Buffer.from(rendered.base64,'base64'),metadata=await sharp(bytes).metadata()
  assert.equal(rendered.mime,'image/jpeg');assert.equal(metadata.format,'jpeg');assert.equal(metadata.width,1000);assert.equal(metadata.height,388);assert.ok(bytes.length<3*MiB)
  const pixel=await sharp(bytes).extract({left:150,top:200,width:1,height:1}).raw().toBuffer();assert.ok(pixel[0]>220);assert.ok(pixel[1]<20);assert.ok(pixel[2]<20)
- await writeFile('/tmp/shiloh-core-pixiv-search-card.jpg',bytes)
 })
 
 test('SVG escapes every untrusted field, contains no external resource elements and visibly labels order evidence and five-minute download behavior',()=>{

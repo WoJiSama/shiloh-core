@@ -8,7 +8,7 @@ import type { TurtleSoupLogger } from '../contracts/turtleSoup.js'
 import { createAgentTurtleSoup } from '../modules/games/infrastructure/agentTurtleSoup.js'
 import type { TurtleSoupModelCallOptions } from '../modules/games/infrastructure/turtleSoup/TurtleSoupGenerator.js'
 import { createAgentUmaRaceHandler } from '../modules/games/infrastructure/agentUmaRace.js'
-import { simulationAddressKey } from '../modules/simulation/infrastructure/simulationAddress.js'
+import { simulationAddressKey } from '../modules/runtime/domain/agentConversationStorageKey.js'
 import type { StandaloneGamesConfig } from './standaloneGamesConfig.js'
 
 export interface StandaloneGroupGamesOptions {

@@ -8,7 +8,7 @@ import { qqId, validateQqBindingAddress } from '../adapters/qqIdentity.js'
 import { agentConversationKey, agentPersonaScopeId, conversationAddressKey, decodeAgentConversationKey } from '../modules/runtime/domain/agentBindings.js'
 import { agentHistoryId, createAgentHistoryStore, AGENT_HISTORY_CLEANUP_KEY, type AgentHistoryRow } from '../modules/memory/infrastructure/agentHistoryStore.js'
 import { conversationCleanupAllows, parseConversationCleanup } from '../modules/memory/infrastructure/conversationMemoryCleanup.js'
-import { parseSemanticCleanup, semanticCleanupAllows, SEMANTIC_CLEANUP_KEY } from '../modules/memory/infrastructure/agentSemanticMemoryCleanup.js'
+import { parseSemanticCleanup, semanticCleanupAllows, SEMANTIC_CLEANUP_KEY } from '../modules/memory/infrastructure/historicalSemanticFences.js'
 import { createPersonMemoryStore } from '../modules/memory/infrastructure/personMemoryStore.js'
 import { personMemoryAddress } from '../modules/memory/infrastructure/personMemoryContext.js'
 import { isPersonMemoryRedacted } from '../modules/memory/domain/personMemory.js'
@@ -284,7 +284,6 @@ export async function stageStandaloneAgentArchiveMigration(options: StandaloneAg
       !object(marker.scope) || Object.keys(marker.scope).some(key => !['agentId', 'target'].includes(key)) || scopeKey(marker.scope) !== destinationKey ||
       !Array.isArray(marker.imported) || marker.imported.length > 2000) fail('原文交接记录无效')
   const receipts = new Map<string, Receipt>()
-  const portableRows: AgentHistoryRow[] = []
   for (const entry of marker.imported) {
     if (!object(entry) || Object.keys(entry).some(key => !['messageId', 'fingerprint', 'source'].includes(key)) || messageId(entry.messageId) !== entry.messageId ||
         typeof entry.fingerprint !== 'string' || !/^[a-f\d]{64}$/u.test(entry.fingerprint) || receipts.has(entry.messageId as string) || !object(entry.source) ||
@@ -359,7 +358,6 @@ export async function stageStandaloneAgentArchiveMigration(options: StandaloneAg
     const sourceFingerprint = fingerprint(row)
     if (receipt) {
       if (receipt.fingerprint !== sourceFingerprint) fail('原文交接来源已改变')
-      if (nextRows.has(mid)) portableRows.push(row)
       report.alreadyImported++; continue
     }
     const saved = nextRows.get(mid)
@@ -367,7 +365,7 @@ export async function stageStandaloneAgentArchiveMigration(options: StandaloneAg
     if (receipts.size >= 2000 || !saved && nextRows.size >= maximum) { skip('capacity'); continue }
     if (!await targetMemory.registerSource({ identity, subjectId: row.authorId, source }, current)) { skip('privacy'); continue }
     receipts.set(mid, { messageId: mid, fingerprint: sourceFingerprint, source: original.location })
-    nextRows.set(mid, row); portableRows.push(row); report.imported++
+    nextRows.set(mid, row); report.imported++
   }
   if (report.imported || report.removed) {
     const scope = { agentId: binding.agentId, target: structuredClone(binding.target) }
@@ -382,5 +380,5 @@ export async function stageStandaloneAgentArchiveMigration(options: StandaloneAg
   ensure()
   if (!disk.isCurrent()) fail('归档或遗忘文件在预览期间改变')
   for (const [key, check] of checks) options.checks.set(key, check)
-  return { report, portableRows, isCurrent: () => current() && disk.isCurrent() }
+  return { report, isCurrent: () => current() && disk.isCurrent() }
 }

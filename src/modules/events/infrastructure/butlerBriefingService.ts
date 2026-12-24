@@ -9,7 +9,7 @@ import type { DeviceNodeGateway } from '../../../contracts/deviceGateway.js'
 import type { CrossDeviceOrchestratorPort } from '../../../contracts/deviceOta.js'
 import type { UnifiedStoragePort } from '../../../contracts/unifiedStorage.js'
 import type { PersonaVoiceRenderer } from '../../persona/infrastructure/personaVoiceRenderer.js'
-import { isSleeping, isValidRhythmWindow } from '../../simulation/domain/rhythm.js'
+import { isSleeping, isValidRhythmWindow } from '../../persona/domain/rhythm.js'
 import { createAtomicJsonFile } from '../../storage/infrastructure/atomicJsonFile.js'
 
 interface QuietHours {

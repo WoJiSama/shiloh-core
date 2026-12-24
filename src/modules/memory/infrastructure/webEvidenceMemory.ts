@@ -6,12 +6,12 @@ import { WEB_EVIDENCE_CLEANUP_PARTITION, type PublicWebRead, type WebEvidenceQue
 import { isExplicitToolIntent, isRealtimeInfoRequest } from '../../conversation/domain/messageIntent.js'
 import { splitUnicodeText, safeTruncateUnicode } from '../../models/domain/unicodeText.js'
 import { agentBindingToken, agentPersonaScopeId, conversationAddressKey, isPlatformIdentifier, platformAccountKey } from '../../runtime/domain/agentBindings.js'
-import { sanitizeUntrustedText } from '../../simulation/domain/safety.js'
+import { sanitizeUntrustedText } from '../../conversation/domain/conversationInputSafety.js'
 import { isPersonMemoryRedacted } from '../domain/personMemory.js'
 import { hasTemporalDeixis } from '../domain/temporalDeixis.js'
 import { describeMemoryTime } from './engine/temporalContext.js'
 import { personMemoryAddress } from './personMemoryContext.js'
-import { tokenizeForBM25 } from './SemanticMemoryStore.js'
+import { tokenizeForBM25 } from '../domain/memoryTextTokens.js'
 
 export const WEB_EVIDENCE_KEY = 'agent:web-evidence:v1'
 const REVISION_KEY = `${WEB_EVIDENCE_KEY}:revision`

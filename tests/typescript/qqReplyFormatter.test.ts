@@ -2,10 +2,22 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   looksFormalOrStructuredReply,
+  naturalQqReplyDelayMs,
   planQqReplyDelivery,
   resolveQqEmojiReactionId,
   softenQqMarkdown,
 } from '../../src/modules/qqChannel/domain/qqReplyFormatter.js'
+
+test('natural pacing increases for longer replies, local late night and depleted energy', () => {
+  const at = Date.UTC(2026, 11, 24, 16)
+  const daytime = naturalQqReplyDelayMs('哈', at, 0, 100)
+  const night = naturalQqReplyDelayMs('哈', at, 8, 100)
+  const depleted = naturalQqReplyDelayMs('哈', at, 8, 0)
+  assert.ok(naturalQqReplyDelayMs('哈', at, 0, 100, '有点长的消息') > daytime)
+  assert.ok(daytime >= 1_200 && night > daytime && depleted > night)
+  assert.ok(naturalQqReplyDelayMs('一起吃面'.repeat(100), at, 8, 0) > depleted)
+  assert.equal(naturalQqReplyDelayMs('一起吃面'.repeat(100), at, 8, 0), 4_800)
+})
 
 test('looksFormalOrStructuredReply detects code fences, tables, display math, approvals, numbered tutorials, and formal cues', () => {
   assert.equal(looksFormalOrStructuredReply('看下这个：\n```ts\nconst x = 1\n```'), true)

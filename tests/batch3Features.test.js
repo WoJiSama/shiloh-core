@@ -39,57 +39,6 @@ test("formatAttentionHint:三档措辞与空钩子", async () => {
 
 // ── 记忆纠错闭环 ──
 
-test("resolveForgetTarget:无缓存/原始 id/空参三路径", async () => {
-  globalThis.plugin ||= class {}
-  globalThis.logger ||= { info() {}, warn() {}, error() {}, mark() {} }
-  const { resolveForgetTarget } = await import("./helpers/runtime/SemanticMemory.js")
-  const noCache = resolveForgetTarget("第1条", "gx")
-  assert.ok(noCache.error && noCache.error.includes("查询"))
-  assert.deepEqual(resolveForgetTarget("abc:123", "gx"), { id: "abc:123" })
-  assert.ok(resolveForgetTarget("", "gx").error)
-})
-
-test("纠错闭环集成:查询带序号与提示 → 忘记 第N条 → 越界报错", async () => {
-  globalThis.plugin ||= class {}
-  globalThis.logger ||= { info() {}, warn() {}, error() {}, mark() {} }
-  const { SemanticMemoryPlugin } = await import("./helpers/runtime/SemanticMemory.js")
-  const replies = []
-  const e = {
-    group_id: "gy",
-    isMaster: true,
-    sender: { role: "owner" },
-    reply: async text => { replies.push(String(text)) },
-    msg: ".语义记忆 查询 星露谷"
-  }
-  const runtime = {
-    config: { rerankEnabled: false },
-    retriever: {
-      search: async () => ({
-        items: [
-          { chunk: { id: "gy:1", text: "星露谷种田" }, vectorScore: 0.9, vectorRank: 1, bm25Rank: 1, rerankScore: null },
-          { chunk: { id: "gy:2", text: "星露谷联机" }, vectorScore: 0.8, vectorRank: 2, bm25Rank: 2, rerankScore: null }
-        ],
-        elapsedMs: 5, vectorMs: 2, bm25Ms: 1, rerankMs: 0, reranked: false, candidates: 2
-      }),
-      renderContext: ({ items }) => items.map(i => i.chunk.text).join("\n")
-    },
-    store: {
-      forgetChunk: async (groupId, id) => id === "gy:1"
-    }
-  }
-  const plugin = new SemanticMemoryPlugin()
-  // 直接调方法:handleCommand 的运行时单例门槛在测试环境不可注入,缓存闭环才是测试对象
-  await plugin.debugSearch(e, runtime, ".语义记忆 查询 星露谷")
-  assert.ok(replies[0].includes("#1"), "查询结果应带序号")
-  assert.ok(replies[0].includes("忘记 第N条"), "查询结果应提示纠错闭环用法")
-
-  await plugin.forgetChunk(e, runtime, ".语义记忆 忘记 第1条")
-  assert.ok(replies[1].includes("已忘记记忆 gy:1"), `实际回复:${replies[1]}`)
-
-  await plugin.forgetChunk(e, runtime, ".语义记忆 忘记 第5条")
-  assert.ok(replies[2].includes("超出范围"), `越界提示:${replies[2]}`)
-})
-
 
 test("resolveTalkValue:按群覆盖兼容数组(锅巴表单)与对象(手写 yaml)两种形态", async () => {
   globalThis.plugin ||= class {}

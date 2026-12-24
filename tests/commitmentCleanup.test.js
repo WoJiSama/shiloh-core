@@ -82,7 +82,7 @@ test('source ownership cannot be relabelled by update and tool registration reta
   await store.createCommitment(c)
   await assert.rejects(store.updateActive(c.id, current => ({ ...current, sourceAt: at + 1 })), /来源不可改变/u)
   assert.equal((await store.purgeSubject(selector(), guard())).cleanup, 'completed')
-  const runtime = createCommitmentRuntime({ redis: storage, logger, getBot: () => null, isSimulationGroup: () => true, wakeSim: async () => ({ status: 'succeeded', sent: 0 }), loadConfig: () => ({}), now: () => at + 10_000 })
+  const runtime = createCommitmentRuntime({ redis: storage, logger, getBot: () => null, loadConfig: () => ({}), now: () => at + 10_000 })
   const late = await new runtime.CommitmentTool().execute({ action: 'create', intent: 'late old request', deliver: 'static', static_message: 'old body',
     schedule_kind: 'once', schedule_time: new Date(at + 60_000).toISOString() }, { user_id: '900002', _agentBinding: binding, _agentToolRequest: { occurredAt: at } })
   assert.match(late, /error|失败|未创建/u); assert.deepEqual(await store.listActiveCommitments(), [])

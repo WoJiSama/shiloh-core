@@ -31,7 +31,7 @@ describe('standalone workspace navigation', () => {
     ])
   })
 
-  it('assigns all features to their domain and keeps retired features under system', () => {
+  it('assigns active features to their domains', () => {
     const groups = Object.fromEntries(
       ['/channels', '/personas', '/models', '/runtime', '/system'].map((group) => [
         group,
@@ -45,29 +45,8 @@ describe('standalone workspace navigation', () => {
       '/personas': ['persona'],
       '/models': ['ai', 'draw'],
       '/runtime': ['invocations', 'observe', 'tokens'],
-      '/system': [
-        'feature-switches',
-        'life',
-        'person-profiles',
-        'risk',
-        'semantic',
-        'simulation',
-        'style',
-        'trusteeship'
-      ]
+      '/system': ['feature-switches', 'risk']
     })
-    expect(
-      Object.entries(workspaceFeatures)
-        .filter(([, item]) => 'legacy' in item && item.legacy)
-        .map(([key, item]) => [key, item.group])
-    ).toEqual([
-      ['simulation', '/system'],
-      ['person-profiles', '/system'],
-      ['trusteeship', '/system'],
-      ['life', '/system'],
-      ['style', '/system'],
-      ['semantic', '/system']
-    ])
   })
 
   it('preserves the URL of every feature and keeps compatibility pages discoverable', () => {
@@ -100,17 +79,11 @@ describe('standalone workspace navigation', () => {
       '/persona',
       '/ai',
       '/commands',
-      '/semantic',
-      '/simulation',
-      '/person-profiles',
-      '/trusteeship',
-      '/life',
       '/games',
       '/pipeline',
       '/risk',
       '/observe',
       '/tokens',
-      '/style',
       '/draw'
     ])
   })

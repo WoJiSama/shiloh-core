@@ -140,7 +140,7 @@ node scripts/start-agent.mjs --config /path/to/agent-config.sqlite
 
 继续使用 hash 路由。希洛对话入口为 `/#/shiloh`，原 `/#/jarvis` 会重定向到该入口。原 `#/`、`#/persona`、`#/ai`、`#/draw`、`#/commands`、`#/observe`、`#/semantic` 地址保持可用。新增 `#/conversation`（对话设置）、`#/groups`、`#/group-admin`（群管理）、`#/pipeline`、`#/risk` 和 `#/bot/<QQ>` 等页面。
 
-命令 / 骰子与语义记忆已经使用原生 Vue 页面，通过现有 `/shiloh/*` API 代理访问 Yunzai；命令表、骰子回复、牌堆规则和表情包等能力沿用已有后端。骰子基础设置、对话追踪和记忆策略使用独立控制台配置 API，不依赖这些运营 API。运行观测 `#/observe` 展示聚合概览，`#/observe/details` 保留原工具的完整运行明细入口，可在嵌入页查看或在新窗口打开。
+命令 / 骰子使用原生 Vue 页面，通过 `/shiloh/commands/` API 代理访问 Yunzai；命令表、骰子回复、牌堆规则和表情包等能力沿用已有后端。骰子基础设置、对话追踪和记忆策略使用独立控制台配置 API。运行观测 `#/observe` 展示聚合概览，`#/observe/details` 经 `/shiloh/observe/` 访问完整运行明细，可在嵌入页查看或在新窗口打开。
 
 `#/observe/details` 在独立宿主中归属运行中心；当前独立宿主尚未提供完整明细服务，页面明确提示可用性，不请求插件模式的 Yunzai iframe。其他模块也按当前宿主实际报告的能力显示可用状态。
 
@@ -152,7 +152,7 @@ node scripts/start-agent.mjs --config /path/to/agent-config.sqlite
 
 账密登录使用服务端 scrypt 密码哈希和 HttpOnly、SameSite=Lax 的会话 Cookie；现有控制台令牌仍支持查询参数 `token` 和 `x-console-token`，方便脚本和受保护图片访问。浏览器进入带令牌链接后会移除地址栏中的查询参数。首次创建管理员、修改密码、退出登录沿用现有认证 API。
 
-已认证的 `/shiloh/*` 请求由控制台在服务端装配对应 Yunzai 页面凭据，不需要前端读取 `commands-web.json`。向 Yunzai 转发时剔除控制台令牌头、会话 Cookie 和 referer；`/api/apps` 返回不含页面令牌的路径。独立原工具使用自身页面令牌的访问方式仍兼容。
+已认证的 `/shiloh/commands/` 和 `/shiloh/observe/` 请求由控制台在服务端装配对应 Yunzai 页面凭据。向 Yunzai 转发时剔除控制台令牌头、会话 Cookie 和 referer；`/api/apps` 返回应用路径。独立原工具可继续使用自己的页面令牌。
 
 通用配置页以 `src/modules/config/domain/schemas/shared/` 为字段声明源，`models/configSchemas/` 提供独立导出，`message.yaml` 为持久化配置源。控制台已完整覆盖的对话、权限、模型、人设、管道、群管、骰子基础、追踪和记忆策略配置已从锅巴移除，清理台账见 `docs/console-guoba-migration.md`。锅巴只保留尚无控制台编辑入口的设置；其读取和保存也限定于剩余字段，旧页面提交已迁移字段时会拒绝保存并提示刷新。
 

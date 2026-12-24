@@ -12,7 +12,7 @@ import type { ConversationEpisodeInput, ConversationMemoryState, ConversationMem
 import type { AgentInboxRedis } from '../../runtime/infrastructure/agentInbox.js'
 import { agentErrorDetails, annotateAgentError, type AgentDiagnosticInput, type AgentDiagnostics } from '../../runtime/infrastructure/agentDiagnostics.js'
 import { agentBindingToken, agentPersonaScopeId, conversationAddressKey } from '../../runtime/domain/agentBindings.js'
-import { simulationAddressKey } from '../../simulation/infrastructure/simulationAddress.js'
+import { simulationAddressKey } from '../../runtime/domain/agentConversationStorageKey.js'
 import { isPersonMemoryRedacted } from '../domain/personMemory.js'
 import { personMemoryAddress, canReadUnattributedMemory } from './personMemoryContext.js'
 import { createConversationMemoryStore, conversationMemoryId } from './conversationMemoryStore.js'

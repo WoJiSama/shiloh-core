@@ -11,8 +11,7 @@ const event={group_id:'20',user_id:'10',self_id:'200',sender:{nickname:'tester'}
 function setup(options={}){
  const data=options.data||new Map(),clock={value:at},redis=options.redis||commitmentRedis(data,()=>clock.value),calls=[]
  const bot={uin:'200',sendApi:async(...args)=>{calls.push(args);return {retcode:0,data:{message_id:'m1'}}}}
- const ports={redis,logger:{info(){},warn(){},error(){}},getBot:id=>!id||id==='200'?bot:null,isSimulationGroup:()=>true,
- wakeSim:async(_gid,_card,opts)=>{assert.equal(await opts.beforeExecution(),true);return {status:'succeeded',sent:1}},loadConfig:()=>({}),now:()=>clock.value}
+ const ports={redis,logger:{info(){},warn(){},error(){}},getBot:id=>!id||id==='200'?bot:null,loadConfig:()=>({}),now:()=>clock.value}
  const runtime=createCommitmentRuntime(ports)
  return {data,clock,redis,calls,bot,ports,...runtime,tool:new runtime.CommitmentTool()}
 }
@@ -56,52 +55,53 @@ test('stale run owner cannot complete a task after a fresh claim acquired its ex
  assert.equal(await r.store.commitRunOutcome({...old,status:'completed'}),false)
  assert.equal((await r.store.getCommitment(old.id)).run_id,fresh.run_id)
 })
-test('agent dispatch does not complete until an actual execution outcome returns',async()=>{
- const r=setup();let finish,entered
- const started=new Promise(resolve=>entered=resolve)
- r.ports.wakeSim=async(_g,_c,opts)=>{assert.equal(await opts.beforeExecution(),true);entered();return new Promise(resolve=>finish=resolve)}
- const c=await create(r,{deliver:'agent'});r.clock.value+=11*60_000
- const pending=r.commitmentTick();await started
+test('static dispatch stays active until the platform confirms the send',async()=>{
+ const r=setup(), c=await create(r)
+ const delivery=Promise.withResolvers(), started=Promise.withResolvers()
+ r.bot.sendApi=async()=>{started.resolve();return delivery.promise}
+ r.clock.value+=11*60_000
+ const pending=r.commitmentTick()
+ await started.promise
  assert.equal((await r.store.getCommitment(c.id)).status,'active')
- finish({status:'succeeded',sent:1});await pending
+ delivery.resolve({retcode:0,data:{message_id:'m1'}})
+ await pending
  assert.equal((await r.store.getCommitment(c.id)).status,'completed')
 })
-test('a temporarily unavailable simulation releases an unstarted agent task for restart without spending a retry',async()=>{
- const r=setup(),c=await createBound(r,binding(),'agent')
- r.clock.value+=11*60_000
- let attempt=0
- const ports={...r.ports,resolveBinding:()=>binding(),waitForSimulation:true,
-  isSimulationGroup:()=>attempt!==0,
-  wakeSim:async(_group,_card,opts)=>{
-   if(attempt===1)return {status:'deferred',sent:0}
-   assert.equal(await opts.beforeExecution(),true)
-   return {status:'succeeded',sent:1}
-  },
+
+test('retired agent tasks have no renewal or delivery and preserve an unknown prior attempt',async()=>{
+ for(const started of [false,true]){
+  const r=setup(), task=await create(r)
+  r.data.set(prefix+'detail:'+task.id,JSON.stringify({...task,deliver:'agent',static_message:null,expiry_at:at+2*86400_000}))
+  assert.match(await r.tool.execute({action:'renew',commitment_id:task.id},event),/旧主动任务已停用/)
+  await r.commitmentTick()
+  assert.equal(r.calls.length,0)
+  r.clock.value+=11*60_000
+  if(started){
+   const [claim]=await r.store.takeDueCommitments(r.clock.value)
+   assert.equal(await r.store.refreshClaim(claim,r.clock.value,true),true)
+   r.clock.value+=COMMITMENT_LEASE_MS+1
+  }
+  await createCommitmentRuntime(r.ports).commitmentTick()
+  const saved=await r.store.getCommitment(task.id)
+  assert.equal(saved.status,started?'unknown':'cancelled')
+  if(!started)assert.match(saved.last_result,/旧主动任务已停用/)
+  assert.equal(r.calls.length,0)
  }
- for(attempt=0;attempt<2;attempt++){
-  await createCommitmentRuntime(ports).commitmentTick()
-  const pending=await r.store.getCommitment(c.id)
-  assert.equal(pending.status,'active')
-  assert.equal(pending.next_run_at,c.next_run_at)
-  assert.equal(pending.run_id,undefined)
-  assert.equal(pending.retry_count,0)
+})
+
+test('historical reminders with missing or blocked text do not dispatch',async()=>{
+ for(const static_message of [null,'[CQ:at,qq=all]']){
+  const r=setup(),c=await create(r)
+  r.data.set(prefix+'detail:'+c.id,JSON.stringify({...c,static_message}))
+  r.clock.value+=11*60_000
+  await r.commitmentTick()
+  const failed=await r.store.getCommitment(c.id)
+  assert.equal(failed.status,'failed')
+  assert.equal(failed.retry_count,0)
+  assert.equal(r.calls.length,0)
  }
- await createCommitmentRuntime(ports).commitmentTick()
- assert.equal((await r.store.getCommitment(c.id)).status,'completed')
 })
-test('an executing task cannot use a deferred outcome to replay',async()=>{
- const r=setup(),c=await createBound(r,binding(),'agent')
- r.clock.value+=11*60_000
- const worker=createCommitmentRuntime({...r.ports,resolveBinding:()=>binding(),
-  wakeSim:async(_group,_card,opts)=>{
-   assert.equal(await opts.beforeExecution(),true)
-   return {status:'deferred',sent:0}
-  },
- })
- await worker.commitmentTick()
- assert.equal((await r.store.getCommitment(c.id)).status,'unknown')
- assert.equal((await r.store.readFailLog()).length,1)
-})
+
 test('task list exposes unique full IDs for same-millisecond tasks and cancel remains usable',async()=>{
  const r=setup();await create(r);await create(r,{intent:'第二件事'})
  const active=await r.store.listActiveCommitments(),list=await r.tool.execute({action:'list'},event)
@@ -173,10 +173,10 @@ function binding(target=qqTarget,agentId='daily',revision='first'){
   bindings:[{connectionId:'main',kind:target.kind,conversationId:target.id,agentId}],
  },revision).resolve(target)
 }
-async function createBound(r,captured,deliver='static'){
+async function createBound(r,captured){
  const before=new Set((await r.store.listActiveCommitments()).map(c=>c.id))
  const result=await r.tool.execute({action:'create',intent:`${captured.target.account.platform}-${captured.agentId}-${captured.revision}`,schedule_kind:'once',
-  schedule_time:'2026-11-11T12:10:00+08:00',deliver,static_message:'喝水'}, {...event,_agentBinding:captured})
+  schedule_time:'2026-11-11T12:10:00+08:00',static_message:'喝水'}, {...event,_agentBinding:captured})
  assert.match(result,/已记下/)
  const record=(await r.store.listActiveCommitments()).find(c=>!before.has(c.id))
  assert.deepEqual(record.scope,{agentId:captured.agentId,target:captured.target})
@@ -209,19 +209,16 @@ test('durable commitments isolate the same role and IDs across platforms and rou
  assert.equal(r.calls.length,0,'no legacy send or rebinding notice')
 })
 
-test('a different role cannot inherit pending static or agent commitments after restart',async()=>{
- for(const deliver of ['static','agent']){
-  const r=setup()
-  const c=await createBound(r,binding(),deliver)
-  r.clock.value+=11*60_000
-  const replacement=createCommitmentRuntime({...r.ports,resolveBinding:()=>binding(qqTarget,'work','second'),
-   wakeSim:async()=>assert.fail('stale task cannot wake the new binding'),
-   messageActions:{async send(){assert.fail('stale task cannot send')}},
-  })
-  await replacement.commitmentTick()
-  assert.equal((await r.store.getCommitment(c.id)).status,'cancelled')
-  assert.equal(r.calls.length,0)
- }
+test('a different role cannot inherit a pending static commitment after restart',async()=>{
+ const r=setup()
+ const c=await createBound(r,binding())
+ r.clock.value+=11*60_000
+ const replacement=createCommitmentRuntime({...r.ports,resolveBinding:()=>binding(qqTarget,'work','second'),
+  messageActions:{async send(){assert.fail('stale task cannot send')}},
+ })
+ await replacement.commitmentTick()
+ assert.equal((await r.store.getCommitment(c.id)).status,'cancelled')
+ assert.equal(r.calls.length,0)
 })
 
 test('an unchanged task binding survives a configuration revision across restart',async()=>{

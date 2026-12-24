@@ -5,9 +5,6 @@ import { createAgentBindingDirectory, createAgentRuntime } from '../dist/backend
 import { agentBindingToken, conversationAddressKey, platformAccountKey } from '../dist/backend/modules/runtime/domain/agentBindings.js'
 import { createAgentInbox } from '../dist/backend/modules/runtime/infrastructure/agentInbox.js'
 import { createAgentInboxDispatch } from '../dist/backend/modules/runtime/application/agentInboxDispatch.js'
-import { createAgentDiagnostics } from '../dist/backend/modules/runtime/infrastructure/agentDiagnostics.js'
-import { simulationAddressKey } from '../dist/backend/modules/simulation/infrastructure/simulationAddress.js'
-import { simulationSessionKey } from '../dist/backend/modules/simulation/infrastructure/simSessionStore.js'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
 
 const makeTarget = namespace => ({ account: { platform: 'fixture', namespace, id: 'bot#1' }, kind: 'group', id: 'channel/42' })
@@ -160,6 +157,7 @@ test('Core ingests independent accounts while a quoted message stalls another ac
   const token = target => agentBindingToken(directory.resolve(target))
   const release = deferred()
   let entered = false
+  const replies = []
   function adapter(target, readMessage) {
     let accept
     return {
@@ -168,7 +166,7 @@ test('Core ingests independent accounts while a quoted message stalls another ac
       stop: () => {},
       isReady: () => Boolean(accept),
       async emit(event) { await accept(event) },
-      actions: { send: async () => { assert.fail('test events are only ingested') } },
+      actions: { send: async action => { replies.push(action); return { state: 'sent', messageId: `result-${replies.length}` } } },
       ...(readMessage ? { readMessage } : {}),
     }
   }
@@ -181,7 +179,7 @@ test('Core ingests independent accounts while a quoted message stalls another ac
   })
   const fast = adapter(second)
   const host = createAgentRuntime({
-    storage, isExecutionCurrent: isCurrent, adapters: [slow, fast],
+    storage, isExecutionCurrent: isCurrent, adapters: [slow, fast], useTextGroup: () => true,
     logger: { info() {}, warn() {}, error() {} },
     getSection: () => ({ wake: { batchWindowMs: 60_000 }, reflection: { enabled: false }, rhythm: { enabled: false } }),
     getExecutionConfig: () => ({}),
@@ -189,32 +187,31 @@ test('Core ingests independent accounts while a quoted message stalls another ac
       const binding = directory.resolve(target)
       return binding && { binding, persona: { name: 'fixture' }, systemContent: '' }
     },
-    YTapi: async () => ({ choices: [] }),
+    YTapi: async request => ({ choices: [{ message: { content: request.messages.filter(row => row.role === 'user').at(-1).content } }] }),
   })
-  const readSession = async target => JSON.parse(await reader.get(prefix + simulationSessionKey(simulationAddressKey(target))) ?? 'null')
   const inbox = createAgentInbox(storage)
-  const legacyKey = prefix + 'agent:inbox'
-  const slowEntry = { event: { kind: 'message', message: message(first, 'shared', 'first account', 'prior') }, bindingToken: token(first) }
+  const textQueue = target => ({ kind: 'group', account: target.account })
+  const textKey = target => `${prefix}agent:inbox:group-text:${platformAccountKey(target.account)}`
+  const deliveredTo = target => replies.filter(reply => conversationAddressKey(reply.target) === conversationAddressKey(target))
+    .map(reply => reply.parts.filter(part => part.kind === 'text').map(part => part.text).join(''))
+  const slowEntry = { event: { kind: 'message', message: message(first, 'shared', 'first account', 'prior') }, bindingToken: host.inboxBindingToken(directory.resolve(first), 'group') }
   const legacyRow = JSON.stringify(slowEntry)
-  // Simulate a receipt and a pending row from the previous process before upgrading.
-  await inbox.accept(slowEntry)
-  await reader.rename(prefix + simulationKey(first), legacyKey)
+  await inbox.accept(slowEntry, textQueue(first))
   let starting
   try {
     starting = host.start()
     await waitFor(() => entered, 'first account lookup')
-    assert.equal(await reader.exists(legacyKey), 0)
-    assert.equal(await reader.lIndex(prefix + simulationKey(first), 0), legacyRow)
+    assert.equal(await reader.lIndex(textKey(first), 0), legacyRow)
     await assert.rejects(inbox.accept(slowEntry, { kind: 'group', account: second.account }), /收件队列不匹配/u)
 
     await slow.emit({ kind: 'message', message: message(first, 'after', 'later in the first account') })
     await slow.emit(slowEntry.event)
     await fast.emit({ kind: 'message', message: message(second, 'shared', 'second account') })
     await fast.emit({ kind: 'message', message: message(first, 'wrong-account', 'foreign sender') })
-    const peerState = await waitFor(() => readSession(second), 'second account session while the first lookup is in flight')
-    assert.deepEqual(peerState.recent.map(entry => entry.text), ['second account'])
-    assert.equal(await readSession(first), null)
-    assert.equal(await reader.lLen(prefix + simulationKey(first)), 2)
+    await waitFor(() => deliveredTo(second).length === 1, 'second account reply while the first lookup is in flight')
+    assert.deepEqual(deliveredTo(second), ['second account'])
+    assert.deepEqual(deliveredTo(first), [])
+    assert.equal(await reader.lLen(textKey(first)), 2)
     assert.equal(await inbox.canReply(first, 'after'), true)
     assert.equal(await inbox.canReply(second, 'after'), false)
     assert.equal(await inbox.canReply(first, 'wrong-account'), false)
@@ -226,91 +223,25 @@ test('Core ingests independent accounts while a quoted message stalls another ac
       { event: { kind: 'message', message: { ...message(second, 'invalid-shape'), parts: null } }, bindingToken: token(second) },
       { event: { kind: 'message', message: { ...message(second, 'invalid-sender'), sender: { ...first.account, id: 'member#1' } } }, bindingToken: token(second) },
     ].map(entry => JSON.stringify(entry))
-    await reader.rPush(prefix + simulationKey(second), invalidReplay)
+    await reader.rPush(textKey(second), invalidReplay)
     await host.resumePendingWork()
-    await waitFor(async () => await reader.lLen(prefix + simulationKey(second)) === 0, 'wrong-account and invalid replay entries discarded')
-    assert.deepEqual((await readSession(second)).recent.map(entry => entry.text), ['second account'])
+    await waitFor(async () => await reader.lLen(textKey(second)) === 0, 'wrong-account and invalid replay entries discarded')
+    assert.deepEqual(deliveredTo(second), ['second account'])
     release.resolve()
     await starting
-    const firstState = await waitFor(async () => {
-      const state = await readSession(first)
-      return state?.recent.length === 2 ? state : undefined
-    }, 'first account resumes in FIFO order')
-    assert.deepEqual(firstState.recent.map(entry => entry.text), ['first account', 'later in the first account'])
-    assert.equal(await reader.lLen(prefix + simulationKey(first)), 0)
+    await waitFor(() => deliveredTo(first).length === 2, 'first account resumes in FIFO order')
+    assert.deepEqual(deliveredTo(first), ['first account', 'later in the first account'])
+    assert.equal(await reader.lLen(textKey(first)), 0)
     assert.equal(await inbox.canReply(first, 'shared'), true)
     assert.equal(await inbox.canReply(second, 'shared'), true)
 
     await slow.emit({ kind: 'recall', target: first, messageId: 'shared' })
-    await waitFor(async () => (await readSession(first))?.recent.length === 1, 'first account recall affects its own message')
-    assert.deepEqual((await readSession(second)).recent.map(entry => entry.text), ['second account'])
+    await waitFor(async () => !await inbox.canReply(first, 'shared'), 'first account recall affects its own message')
+    assert.deepEqual(deliveredTo(second), ['second account'])
     assert.equal(await inbox.canReply(first, 'shared'), false)
     assert.equal(await inbox.canReply(second, 'shared'), true)
   } finally {
     release.resolve()
     await Promise.allSettled([starting, host.stop()])
-  }
-})
-
-test('only sustained semantic storage inactivity triggers a retry and the original stays queued', { ...redisTest, timeout: 25_000 }, async t => {
-  const { reader, storage, prefix, isCurrent } = await createAgentRedisFixture(t, 'agent-inbox-semantic-timeout')
-  const directory = createAgentBindingDirectory({ version: 1, agents: [{ id: 'fixture', personaId: 'default' }],
-    connections: [{ id: 'fixture', platform: first.account.platform, namespace: first.account.namespace, accountId: first.account.id }],
-    bindings: [{ connectionId: 'fixture', kind: first.kind, conversationId: first.id, agentId: 'fixture' }],
-  }, 'inbox-semantic-timeout')
-  const binding = directory.resolve(first)
-  const stalled = deferred(), release = deferred(), failed = Promise.withResolvers()
-  const failures = []
-  const logger = { info() {}, warn() {}, error() {} }
-  const diagnostics = createAgentDiagnostics({ logger, onFailure(event) {
-    if (event.operation === 'consume_simulation') { failures.push(event); failed.resolve(event) }
-  } })
-  let accept, held = false
-  const host = createAgentRuntime({
-    storage, isExecutionCurrent: isCurrent, logger, diagnostics,
-    semanticMemory: { enabled: true },
-    semanticMemoryBackend: { id: 'a'.repeat(64), async embed(texts) { return texts.map(() => [1, 0]) } },
-    semanticRedis: { ...storage, async eval(script, input) {
-      if (!held && script.startsWith('return {redis.call') && input.keys[1]?.startsWith('agent:semantic-memory:v1:state:')) {
-        held = true
-        stalled.resolve()
-        await release.promise
-      }
-      return storage.eval(script, input)
-    } },
-    adapters: [{
-      id: 'fixture', account: first.account, botUserId: first.account.id, botName: 'fixture',
-      async start(handler) { accept = handler }, stop() {}, isReady: () => Boolean(accept),
-      actions: { async send() { assert.fail('test only ingests a message') } },
-    }],
-    getSection: () => ({ wake: { batchWindowMs: 60_000 }, reflection: { enabled: false }, rhythm: { enabled: false } }),
-    getExecutionConfig: () => ({}),
-    resolvePersona: target => {
-      const selected = directory.resolve(target)
-      return selected && { binding: selected, persona: { name: 'fixture' }, systemContent: '' }
-    },
-    YTapi: async () => ({ choices: [] }),
-  })
-  const item = message(first, 'slow-semantic-save', 'synthetic message for inbox retry')
-  item.directedToAccount = false
-  try {
-    await host.start()
-    await accept({ kind: 'message', message: item })
-    await stalled.promise
-    await delay(5250)
-    assert.deepEqual(failures, [], 'the old five-second total deadline must not abort a pending save')
-    const failure = await failed.promise
-    assert.equal(failure.code, 'semantic_capture_save_timeout')
-    assert.deepEqual(failure.scope, { kind: 'conversation', binding, messageId: item.messageId })
-    assert.ok(failure.durationMs >= 14_900)
-    const key = prefix + simulationKey(first)
-    assert.equal(await reader.lLen(key), 1)
-    release.resolve()
-    await waitFor(async () => await reader.lLen(key) === 0, 'semantic inbox retry acknowledgement')
-    const session = JSON.parse(await storage.get(simulationSessionKey(simulationAddressKey(first))))
-    assert.deepEqual(session.recent.map(row => row.messageId), [item.messageId])
-  } finally {
-    release.resolve()
-    await host.stop()
   }
 })
