@@ -253,16 +253,25 @@ const backupRoot = path.join(dataDir, 'backups')
 const backupDir = path.join(backupRoot, timestamp)
 await mkdir(backupDir, { recursive: true, mode: 0o700 })
 await chmod(backupRoot, 0o700)
+const searchDirs = [dataDir, path.join(dataDir, 'production'), path.join(path.dirname(dataDir), 'config')]
+let backedUp = 0
 for (const name of ['jarvis-unified.sqlite', 'agent-config.sqlite']) {
-  const source = path.join(dataDir, name)
-  try { if (!(await stat(source)).isFile()) continue } catch (error) { if (error?.code === 'ENOENT') continue; throw error }
+  let source = ''
+  for (const dir of searchDirs) {
+    const candidate = path.join(dir, name)
+    try { if ((await stat(candidate)).isFile()) { source = candidate; break } }
+    catch (error) { if (error?.code !== 'ENOENT') throw error }
+  }
+  if (!source) continue
   const destination = path.join(backupDir, name)
   const database = new DatabaseSync(source)
   try {
     database.exec("VACUUM INTO '" + destination.replaceAll("'", "''") + "'")
   } finally { database.close() }
   await chmod(destination, 0o600)
+  backedUp += 1
 }
+if (backedUp === 0) await rm(backupDir, { recursive: true, force: true })
 const entries = (await readdir(backupRoot, { withFileTypes: true }))
   .filter(entry => entry.isDirectory())
   .map(entry => entry.name)

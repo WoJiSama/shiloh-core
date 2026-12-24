@@ -253,6 +253,31 @@ test('production hot backup snapshots open WAL databases, restricts modes and ke
   }
 })
 
+test('production hot backup discovers nested data/production and sibling config databases', async t => {
+  const deployRoot = await scratch(t, 'shiloh-wave-r3-nested-backup-')
+  const dataDir = path.join(deployRoot, 'data')
+  const prodDir = path.join(dataDir, 'production')
+  const configDir = path.join(deployRoot, 'config')
+  await Promise.all([mkdir(prodDir, { recursive: true }), mkdir(configDir, { recursive: true })])
+  const jarvisDb = new DatabaseSync(path.join(prodDir, 'jarvis-unified.sqlite'))
+  const configDb = new DatabaseSync(path.join(configDir, 'agent-config.sqlite'))
+  try {
+    jarvisDb.exec('PRAGMA journal_mode=WAL; CREATE TABLE t (v TEXT); INSERT INTO t VALUES (\'unified\');')
+    configDb.exec('PRAGMA journal_mode=WAL; CREATE TABLE t (v TEXT); INSERT INTO t VALUES (\'config\');')
+    const script = renderSqliteHotBackupScript()
+    const timestamp = '20261224T070500Z'
+    await exec(process.execPath, ['--disable-warning=ExperimentalWarning', await fixtureFile(deployRoot, 'hot-backup.mjs', script), dataDir, timestamp], childOptions)
+    for (const [file, expected] of [['jarvis-unified.sqlite', 'unified'], ['agent-config.sqlite', 'config']] as const) {
+      const copy = new DatabaseSync(path.join(dataDir, 'backups', timestamp, file), { readOnly: true })
+      try { assert.equal(copy.prepare('SELECT v FROM t').get()?.v, expected) }
+      finally { copy.close() }
+    }
+  } finally {
+    jarvisDb.close()
+    configDb.close()
+  }
+})
+
 function shellFunction(name: string): string {
   const start = remoteDeploy.indexOf(`\n${name}() {\n`)
   const end = remoteDeploy.indexOf('\n}\n', start)

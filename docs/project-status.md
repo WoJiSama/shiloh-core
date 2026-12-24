@@ -23,7 +23,7 @@
 | `npm run console:check`、`npm run console:test`、`npm run console:build` | `vue-tsc --noEmit` 通过；Vitest **43 文件 562/562 项通过**；生产构建 8.15s 完成，首屏 JS 合计 `428.73 kB`（`index` `320.16 kB` + `vue` `108.57 kB`，gzip `135.79 kB`）。 |
 | `dotnet build tools/windows-companion/ShilohCompanion.csproj --no-restore` | Windows 桌面伴侣 C# 工程构建通过，**0 警告、0 错误**。 |
 
-以上「旁听语境自调节奏 + Wave R1–R4」全部为本地工作区已验证改动，尚未提交推送或部署至 `shiloh-prod`（生产目前仍运行 `a5e17b1`）；Linux 真实 Redis 集成测试、生产上线探针、真实 QQ 群与 Windows 桌宠端到端验收待部署后补齐。
+以上「旁听语境自调节奏 + Wave R1–R4」已于提交 `a536879` 推送至 `origin/main`，并通过隔离干净 worktree 执行 `scripts/deploy-production.mjs` 发布至 `shiloh-prod`（`/opt/shiloh-agent/releases/a5368790194fd283565f2e926a49f44b7cb2d880`）：`shiloh-agent.service` 启动并保持 `active`（`NRestarts=0`），`host/console_start`、`host/host_start` 与 `host/onebot_recovery` 均成功；控制台 8787 端口实测返回 `Content-Security-Policy`、`X-Frame-Options: DENY` 与 `Referrer-Policy: no-referrer`；Node OTA 清单已更新至 `0.0.1+a5368790194f`（`releaseId=a5368790194f-1798095666736`，320,341 字节，425 文件），`/api/jarvis/devices` 与 `/api/jarvis/devices/releases/latest` 探针通过。随后按线上实测发现，补充修复了 `deploy-production.mjs` 热备脚本对生产嵌套路径（`data/production/jarvis-unified.sqlite` 与 `config/agent-config.sqlite`）的自动发现，并在生产机实测完成一次在线 `VACUUM INTO` 热备。Linux 真实 Redis 集成测试、真实 QQ 群与 Windows 桌宠端到端体验验收仍待继续跟进。
 
 ## 2026-12-24 · 鲜活伴侣与群聊自然交互升级（Phase A–E）
 
