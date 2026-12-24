@@ -294,6 +294,47 @@ test('a failed video candidate remains observable when its existing authorized b
   assert.equal(f.events.some(event => event.code === 'video_plan_incomplete'), false); assertMetadataEvents(f)
 })
 
+test('authorized quality mode skips PCDN primaries, blocks their tokens from output, and recovers off-origin UPOS redirects via official mirrors', async t => {
+  const pathAndQuery = `/upgcxcode/98/58/44209995898/44209995898-1-64.mp4?token=${PRIVATE}`
+  const pcdn = `https://edge.mountaintoys.cn:4483${pathAndQuery}`
+  const hw = `https://upos-sz-mirrorhw.bilivideo.com${pathAndQuery}`
+  await t.test('recovers via mirrorcos while carrying authorization only to official bilivideo hosts', async t => {
+    const f = await fixture(t, {
+      playback: { durl: [{ order: 1, url: pcdn, backup_url: [hw], length: 60000, size: 64 }] },
+      respond: url => {
+        if (url.hostname === 'edge.mountaintoys.cn' || url.hostname.endsWith('.yirujs.com')) assert.fail('untrusted host must never be requested')
+        if (url.hostname === 'upos-sz-mirrorhw.bilivideo.com') return response('', 'text/plain', 302, { location: `https://zz12.yirujs.com${pathAndQuery}` })
+        if (url.hostname === 'upos-sz-mirrorcos.bilivideo.com') return response(video(), 'video/mp4')
+      },
+    })
+    const result = await f.prepare()
+    assert.equal(result.status, 'ready'); assert.equal(videos(result).length, 1)
+    const downloads = f.calls.filter(call => call.url.pathname.startsWith('/upgcxcode/'))
+    assert.deepEqual(downloads.map(call => call.url.hostname), ['upos-sz-mirrorhw.bilivideo.com', 'upos-sz-mirrorcos.bilivideo.com'])
+    assert.ok(downloads.every(call => call.policy.headers.Cookie === COOKIE))
+    assert.ok(f.events.some(event => event.code === 'video_candidate_failed' && event.details.cause === 'bilibili_redirect_invalid' && event.details.result === 'retry_scheduled'))
+    assert.ok(f.events.some(event => event.code === 'bilibili_candidate_recovered' && event.details.attempt === 2))
+    assertMetadataEvents(f)
+  })
+  await t.test('skipped PCDN query tokens still cannot be echoed in titles or format labels', async t => {
+    const pcdnSecret = 'PCDN_ONLY_SIGNED_SECRET'
+    const f = await fixture(t, {
+      metadata: { title: `echo ${pcdnSecret}` },
+      playback: { durl: [{ order: 1, url: `https://edge.mountaintoys.cn:4483/upgcxcode/a.mp4?upsig=${pcdnSecret}`, backup_url: [hw], length: 60000, size: 64 }] },
+    })
+    await failure(f.prepare())
+  })
+  await t.test('PCDN-only segments degrade cleanly to metadata-only without requesting PCDN', async t => {
+    const f = await fixture(t, {
+      playback: { durl: [{ order: 1, url: pcdn, backup_url: [], length: 60000, size: 64 }] },
+    })
+    const result = await f.prepare()
+    assert.equal(result.status, 'metadata-only'); assert.equal(videos(result).length, 0)
+    assert.equal(f.calls.some(call => call.url.hostname === 'edge.mountaintoys.cn'), false)
+    assert.match(result.infoText, /官方可下载资源/u)
+  })
+})
+
 const rejectingRelease = artifacts => ({ ...artifacts, async stage(...args) {
   const lease = await artifacts.stage(...args)
   return { ...lease, async release() { await lease.release(); throw Error(COOKIE + PRIVATE) } }

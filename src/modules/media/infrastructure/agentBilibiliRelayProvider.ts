@@ -39,6 +39,29 @@ const MAX_SECONDS = 1800, MAX_PARTS = 20
 // The optional cover and card plus one video and JPEG thumbnail per segment must fit
 // the artifact store's 128 descriptor limit. Text nodes do not consume artifacts.
 const MAX_VIDEOS = Math.floor(128 / 2)
+const UPOS_FALLBACK_MIRRORS = [
+  'upos-sz-mirrorcos.bilivideo.com',
+  'upos-sz-mirrorali.bilivideo.com',
+] as const
+function secretValuesFromReference(reference: string): string[] {
+  try {
+    const parsed = new URL(reference.startsWith('//') ? `https:${reference}` : reference)
+    return [reference, ...[...parsed.searchParams.values()].filter(value => value.length >= 8)]
+  } catch { return [reference] }
+}
+function uposMirrorFallbacks(candidateUrl: string): string[] {
+  let parsed: URL
+  try { parsed = bilibiliOfficialUrl(candidateUrl, 'video') } catch { return [] }
+  if (!/^upos-[a-z0-9-]+\.bilivideo\.com$/u.test(parsed.hostname) || !parsed.pathname.startsWith('/upgcxcode/')) return []
+  const fallbacks: string[] = []
+  for (const host of UPOS_FALLBACK_MIRRORS) {
+    if (host === parsed.hostname) continue
+    const alternate = new URL(parsed.href)
+    alternate.hostname = host
+    fallbacks.push(bilibiliOfficialUrl(alternate.href, 'video').href)
+  }
+  return fallbacks
+}
 const row = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 const list = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value.map(row) : []
 function positive(value: unknown): number {
@@ -55,7 +78,7 @@ function display(value: unknown, maximum: number, fallback = ''): string {
 const durationText = (duration: number) => { const total = Math.round(duration); return total >= 3600 ? `${Math.floor(total / 3600)}:${String(Math.floor(total % 3600 / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}` : `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}` }
 interface Part { page: number; cid: number; title: string; duration: number }
 interface Metadata { id: string; episode: boolean; pageUrl: string; title: string; description: string; owner: string; duration: number; partCount: number; parts: Part[]; cover: string; published: number; stats: Record<string, number> }
-interface Playback { resources: { url: string; backups: string[]; size: number; part: Part; index: number; quality: number; preview: boolean }[]; preview: boolean; login: boolean; restricted: boolean; overCapacity: boolean; notices: string[]; formats: string[]; qualities: { quality: number; label: string }[] }
+interface Playback { resources: { url: string; backups: string[]; size: number; part: Part; index: number; quality: number; preview: boolean }[]; references: string[]; preview: boolean; login: boolean; restricted: boolean; overCapacity: boolean; notices: string[]; formats: string[]; qualities: { quality: number; label: string }[] }
 export interface AgentBilibiliRelayProfile { readonly mode: 'automatic' | 'quality' | 'attachment'; readonly quality: number }
 export interface AgentBilibiliProfileProvider {
   prepare(input: AgentMediaShare, context: AgentMediaResourceContext): Promise<AgentPreparedBilibiliQuality>
@@ -263,7 +286,7 @@ function createProfileProvider(options: AgentBilibiliRelayProviderOptions, profi
       duration: episode ? nonnegative(data.duration ?? 0) / 1000 : nonnegative(data.duration ?? 0), partCount, parts, cover, published, stats }
   }
   async function playback(meta: Metadata, context: AgentMediaResourceContext, auth: string, capacity: number): Promise<Playback> {
-    const result: Playback = { resources: [], preview: false, login: false, restricted: false, overCapacity: false, notices: [], formats: [], qualities: [] }
+    const result: Playback = { resources: [], references: [], preview: false, login: false, restricted: false, overCapacity: false, notices: [], formats: [], qualities: [] }
     for (const part of meta.parts) {
       const url = meta.episode ? `https://api.bilibili.com/pgc/player/web/playurl?ep_id=${meta.id}&cid=${part.cid}&qn=${profile.quality}&fnval=0&fourk=0`
         : `https://api.bilibili.com/x/player/playurl?bvid=${meta.id}&cid=${part.cid}&qn=${profile.quality}&fnval=0&fourk=0`
@@ -282,8 +305,7 @@ function createProfileProvider(options: AgentBilibiliRelayProviderOptions, profi
         const references = [item.url, ...Array.isArray(item.backup_url) ? item.backup_url : []]
         return references.flatMap(reference => {
           if (typeof reference !== 'string') throw bilibiliFailure()
-          const url = bilibiliOfficialUrl(reference, 'video')
-          return [reference, ...[...url.searchParams.values()].filter(value => value.length >= 8)]
+          return secretValuesFromReference(reference)
         })
       })) : () => true
       let actualLabel = `qn=${quality}`
@@ -321,13 +343,17 @@ function createProfileProvider(options: AgentBilibiliRelayProviderOptions, profi
         if (typeof item.url !== 'string') throw bilibiliFailure()
         const rawBackups = item.backup_url === undefined ? [] : Array.isArray(item.backup_url) && item.backup_url.length <= 8 ? item.backup_url : undefined
         if (!rawBackups) throw bilibiliFailure()
+        const rawReferences = [item.url, ...rawBackups]
+        for (const value of rawReferences) {
+          if (typeof value !== 'string') throw bilibiliFailure()
+          if (strict) result.references.push(value)
+        }
         // Bilibili can list an unofficial PCDN primary alongside an official backup.
-        const [url, ...backups] = [item.url, ...rawBackups].filter((value): value is string => {
+        const [url, ...backups] = rawReferences.filter((value): value is string => {
           try {
-            if (typeof value !== 'string') throw bilibiliFailure()
             bilibiliOfficialUrl(value, 'video')
             return true
-          } catch (error) { if (strict) throw error; return false }
+          } catch { return false }
         })
         if (!url) {
           result.notices.push('B站未提供全部分段的官方可下载资源，未附带视频本体')
@@ -338,8 +364,14 @@ function createProfileProvider(options: AgentBilibiliRelayProviderOptions, profi
     }
     return result
   }
-  async function download(urls: string[], kind: 'video' | 'image', context: AgentMediaResourceContext, auth = '', expectedSize = 0): Promise<AgentMediaArtifactLease> {
-    for (const [index, url] of urls.entries()) {
+  async function download(urls: string[], kind: 'video' | 'image', context: AgentMediaResourceContext, auth = '', expectedSize = 0,
+    onCandidate?: (url: string) => void): Promise<AgentMediaArtifactLease> {
+    const candidates = [...urls]
+    const knownHosts = new Set(candidates.flatMap(candidate => {
+      try { return [new URL(candidate).hostname.toLowerCase()] } catch { return [] }
+    }))
+    for (let index = 0; index < candidates.length; index++) {
+      const url = candidates[index]!
       const guard = bilibiliGuard(context, kind === 'image' && cardRenderer === 'summary' ? Math.min(timeout, 10_000) : timeout)
       const maxBytes = kind === 'video' ? videoLimit : IMAGE_BYTES
       const attempt = index + 1, started = performance.now()
@@ -361,18 +393,31 @@ function createProfileProvider(options: AgentBilibiliRelayProviderOptions, profi
             throw annotateAgentError(bilibiliFailure(), { step: 'bilibili_video', cause: 'bilibili_length_mismatch', limit: expectedSize })
           }
           if (index) diagnose('bilibili_provider_download', 'bilibili_candidate_recovered', context,
-            { step: 'bilibili_' + kind, attempt, maxAttempts: urls.length, result: 'recovered' }, undefined, started)
+            { step: 'bilibili_' + kind, attempt, maxAttempts: candidates.length, result: 'recovered' }, undefined, started)
           return lease
         } catch (error) {
           try { await lease.release() } catch { diagnose('bilibili_provider_release', 'artifact_release_failed') }
           throw error
         }
       } catch (error) {
+        const failure = response?.failure() ?? error
+        const cause = describeBilibiliHttpFailure(failure)?.details.cause ?? agentErrorDetails(failure)?.cause
+        let active = false
+        try { active = !context.signal.aborted && context.isCurrent() === true } catch { active = false }
+        if (active && kind === 'video' && cause === 'bilibili_redirect_invalid') {
+          for (const fallback of uposMirrorFallbacks(url)) {
+            const host = new URL(fallback).hostname.toLowerCase()
+            if (knownHosts.has(host)) continue
+            knownHosts.add(host)
+            candidates.push(fallback)
+            onCandidate?.(fallback)
+          }
+        }
         diagnose('bilibili_provider_download', kind === 'video' ? 'video_candidate_failed' : 'image_candidate_failed',
-          context, { step, attempt, maxAttempts: urls.length,
-            ...(attempt < urls.length ? { result: 'retry_scheduled' } : {}),
+          context, { step, attempt, maxAttempts: candidates.length,
+            ...(attempt < candidates.length ? { result: 'retry_scheduled' } : {}),
             ...(guard.signal.reason instanceof DOMException && guard.signal.reason.name === 'TimeoutError' ? { cause: 'bilibili_http_timeout' } : {}),
-          }, response?.failure() ?? error, started, response?.status)
+          }, failure, started, response?.status)
         const current = bilibiliGuard(context, Math.min(timeout, 10_000)); try { await current.ensure() } finally { current.close() }
       } finally { try { await closeResponse(response) } finally { guard.close() } }
     }
@@ -429,7 +474,7 @@ function createProfileProvider(options: AgentBilibiliRelayProviderOptions, profi
           step = 'bilibili_authorized_playback'
           play = await playback(meta, guard.context, [cookie, buvid].filter(Boolean).join('; '), capacity); authorized = true
         }
-        if (strict) for (const resource of play.resources) outputReferences.push(resource.url, ...resource.backups)
+        if (strict) outputReferences.push(...play.references)
         lines.push(...new Set(play.notices))
         if ((authorized || strict) && play.preview) { status = 'restricted'; lines.push(authorized ? strict ? '已使用授权账号，但B站仍只提供试看资源，未附带视频本体' : '已使用授权账号复试，但B站仍只提供试看资源，未附带视频本体' : 'B站仅提供试看资源，未附带视频本体') }
         else if (!play.resources.length || play.notices.some(notice => !notice.includes('试看')) || play.resources.some(resource => resource.size > videoLimit)) {
@@ -442,7 +487,8 @@ function createProfileProvider(options: AgentBilibiliRelayProviderOptions, profi
           try {
             for (const resource of play.resources) {
               await guard.ensure()
-              const video = await download([resource.url, ...resource.backups], 'video', guard.context, authorized ? cookie : '', resource.size)
+              const video = await download([resource.url, ...resource.backups], 'video', guard.context, authorized ? cookie : '', resource.size,
+                strict ? candidate => { outputReferences.push(candidate) } : undefined)
               leases.push(video); videoLeases.push(video)
               let thumbnail: AgentMediaArtifactLease | undefined
               try { thumbnail = await prepareBilibiliThumbnail(video.artifact, { directory: options.directory, artifacts: options.artifacts, guard,
@@ -460,8 +506,7 @@ function createProfileProvider(options: AgentBilibiliRelayProviderOptions, profi
         }
       }
       step = 'bilibili_output_check'
-      const outputCheck = strict ? createAgentSecretTextCheck(outputReferences.flatMap(reference =>
-        [reference, ...[...new URL(reference).searchParams.values()].filter(value => value.length >= 8)])) : () => true
+      const outputCheck = strict ? createAgentSecretTextCheck(outputReferences.flatMap(secretValuesFromReference)) : () => true
       const outputAllowed = (value: string) => allowed(value) && outputCheck(value)
       const infoText = safe(lines.join('\n')), pageUrl = safe(meta.pageUrl)
       if (!outputAllowed(infoText) || !outputAllowed(pageUrl) || actualQualities.some(value => !outputAllowed(value.label))) throw bilibiliFailure()

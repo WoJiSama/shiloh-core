@@ -381,6 +381,83 @@ test('an untrusted CDN redirect uses only the official backup for the same segme
   assert.equal(f.events.some(event => event.code === 'video_plan_incomplete'), false)
 })
 
+test('an official UPOS mirror that redirects off-origin falls back to fixed cross-vendor official mirrors', async t => {
+  const body = mp4(88, 13)
+  const pathAndQuery = '/upgcxcode/06/93/44350049306/44350049306-1-16.mp4?e=1798089999&upsig=signed-token'
+  const pcdn = `https://edge.mountaintoys.cn:4483${pathAndQuery}`
+  const hw1 = `https://upos-sz-estghw.bilivideo.com${pathAndQuery}`
+  const hw2 = `https://upos-sz-mirrorhw.bilivideo.com${pathAndQuery}`
+  await t.test('recovers via mirrorcos and schedules retries for both rejected 302 mirrors', async t => {
+    const f = await fixture(t, {
+      play: { durl: [{ url: pcdn, backup_url: [hw1, hw2], length: 60000, size: body.length }] },
+      respond: async url => {
+        if (url.hostname === 'edge.mountaintoys.cn' || url.hostname.endsWith('.yirujs.com')) assert.fail('untrusted host must never be requested')
+        if (url.hostname === 'upos-sz-estghw.bilivideo.com') return response('', '', { status: 302, headers: { location: `https://zz10.yirujs.com${pathAndQuery}` } })
+        if (url.hostname === 'upos-sz-mirrorhw.bilivideo.com') return response('', '', { status: 302, headers: { location: `https://zz12.yirujs.com${pathAndQuery}` } })
+        if (url.hostname === 'upos-sz-mirrorcos.bilivideo.com') return response(body, 'video/mp4')
+      },
+    })
+    const prepared = await f.prepare()
+    assert.equal(prepared.status, 'ready')
+    assert.deepEqual(await f.read(prepared.plan.items[1].parts[0].artifact), body)
+    assert.deepEqual(f.requests.filter(request => request.url.includes('/upgcxcode/')).map(request => new URL(request.url).hostname), [
+      'upos-sz-estghw.bilivideo.com',
+      'upos-sz-mirrorhw.bilivideo.com',
+      'upos-sz-mirrorcos.bilivideo.com',
+    ])
+    assert.equal(f.lookups.some(host => host.includes('yirujs') || host.includes('mountaintoys')), false)
+    const failures = f.events.filter(event => event.code === 'video_candidate_failed')
+    assert.equal(failures.length, 2)
+    assert.ok(failures.every(event => event.httpStatus === 302 && event.details.cause === 'bilibili_redirect_invalid' && event.details.result === 'retry_scheduled'))
+    assert.ok(f.events.some(event => event.code === 'bilibili_candidate_recovered' && event.details.attempt === 3 && event.details.maxAttempts === 4))
+    assert.equal(f.events.some(event => event.code === 'video_plan_incomplete'), false)
+    await prepared.release(); await f.clean()
+  })
+  await t.test('falls through to mirrorali when mirrorcos fails and degrades cleanly if both fail', async t => {
+    for (const aliOk of [true, false]) await t.test(aliOk ? 'ali succeeds' : 'all fail', async t => {
+      const f = await fixture(t, {
+        play: { durl: [{ url: hw1, backup_url: [], length: 60000, size: body.length }] },
+        respond: async url => {
+          if (url.hostname === 'upos-sz-estghw.bilivideo.com') return response('', '', { status: 302, headers: { location: `https://zz10.yirujs.com${pathAndQuery}` } })
+          if (url.hostname === 'upos-sz-mirrorcos.bilivideo.com') return response('', '', { status: 503 })
+          if (url.hostname === 'upos-sz-mirrorali.bilivideo.com') return aliOk ? response(body, 'video/mp4') : response('', '', { status: 502 })
+        },
+      })
+      const prepared = await f.prepare()
+      assert.equal(prepared.status, aliOk ? 'ready' : 'metadata-only')
+      assert.deepEqual(f.requests.filter(request => request.url.includes('/upgcxcode/')).map(request => new URL(request.url).hostname), [
+        'upos-sz-estghw.bilivideo.com',
+        'upos-sz-mirrorcos.bilivideo.com',
+        'upos-sz-mirrorali.bilivideo.com',
+      ])
+      const failures = f.events.filter(event => event.code === 'video_candidate_failed')
+      if (aliOk) {
+        assert.deepEqual(await f.read(prepared.plan.items[1].parts[0].artifact), body)
+        assert.equal(failures.length, 2)
+        assert.ok(failures.every(event => event.details.result === 'retry_scheduled'))
+        assert.ok(f.events.some(event => event.code === 'bilibili_candidate_recovered' && event.details.attempt === 3))
+      } else {
+        assert.equal(failures.length, 3)
+        assert.equal(failures[2].details.result, undefined)
+        assert.ok(f.events.some(event => event.code === 'video_plan_incomplete'))
+      }
+      await prepared.release(); await f.clean()
+    })
+  })
+  await t.test('non-redirect failures on UPOS mirrors do not synthesize extra fallback hosts', async t => {
+    const f = await fixture(t, {
+      play: { durl: [{ url: hw1, backup_url: [], length: 60000, size: body.length }] },
+      respond: async url => url.hostname === 'upos-sz-estghw.bilivideo.com' ? response('', '', { status: 503 }) : undefined,
+    })
+    const prepared = await f.prepare()
+    assert.equal(prepared.status, 'metadata-only')
+    assert.deepEqual(f.requests.filter(request => request.url.includes('/upgcxcode/')).map(request => new URL(request.url).hostname), [
+      'upos-sz-estghw.bilivideo.com',
+    ])
+    await prepared.release(); await f.clean()
+  })
+})
+
 test('a header-valid short CDN body cannot satisfy the larger API size, and a complete backup can recover', async t => {
   for (const backup of [false, true]) await t.test(String(backup), async t => {
     const full = mp4(96, 17), f = await fixture(t, { play: { durl: [{ url: 'https://cn-test.bilivideo.com/short.mp4',
