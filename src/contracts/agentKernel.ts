@@ -237,16 +237,37 @@ export interface StreamingModelProvider {
 export interface ParticipationPreCheckInput {
   /** When present, decide whether the speaker is addressing this name. */
   readonly candidateAlias?: string
+  readonly mode?: 'address' | 'floor_followup' | 'ambient'
+  readonly activeFloor?: {
+    readonly lastInterlocutorId: string
+    readonly lastInterlocutorName: string
+    readonly lastBotTextExcerpt: string
+    readonly secondsSinceBotReply: number
+    readonly interveningOtherCount: number
+  }
+  readonly quotedTarget?: string
+  readonly mentionedNames?: readonly string[]
+  readonly hasImage?: boolean
   readonly scope: UnifiedScopeKey
   readonly senderId: string
   readonly senderName: string
   readonly text: string
-  readonly recentMessages: readonly { readonly senderName: string; readonly role: string; readonly text: string }[]
+  readonly recentMessages: readonly {
+    readonly senderName: string
+    readonly role: string
+    readonly text: string
+    readonly secondsAgo?: number
+    readonly replyTarget?: string
+  }[]
 }
 
 export interface ParticipationPreCheckResult {
   readonly shouldRespond: boolean
   readonly reason: string
+  readonly action?: 'silent' | 'react' | 'sticker' | 'reply'
+  readonly addressee?: 'bot' | 'other_human' | 'group_open' | 'unclear'
+  readonly confidence?: number
+  readonly emojiCue?: string
 }
 
 export type ParticipationPreCheck = (
@@ -283,6 +304,7 @@ export interface KernelTurnResult {
   readonly pendingApprovals: readonly PendingApprovalSummary[]
   readonly suppressedPersonaExtensions: readonly string[]
   readonly activePersonaExtensions: readonly string[]
+  readonly detectedMood?: 'idle' | 'happy' | 'amused' | 'curious' | 'cozy' | 'sleepy' | 'focused' | 'thinking' | 'alert'
   readonly usage?: KernelModelUsage
   readonly errorMessage?: string
 }

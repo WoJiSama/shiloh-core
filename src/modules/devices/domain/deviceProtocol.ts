@@ -260,6 +260,18 @@ export function parseDeviceGatewayFrame(raw: unknown): DeviceGatewayFrame {
         ...(checkInBubblesEnabled === undefined ? {} : { checkInBubblesEnabled }),
       }
     }
+    case 'companion_presence': {
+      checkFields(fields, ['type', 'focusState', 'ts'])
+      const { focusState, ts } = fields
+      if (focusState !== 'normal' && focusState !== 'deep_focus' && focusState !== 'fullscreen_game' && focusState !== 'away') {
+        throw new TypeError('Invalid companion focus state')
+      }
+      return {
+        type: fields.type,
+        focusState,
+        ts: readDeviceFrameInteger(ts, 'presence timestamp'),
+      }
+    }
     case 'task_submit': {
       checkFields(fields, ['type', 'taskId', 'title', 'targetDeviceId', 'instruction', 'priority'])
       const { taskId, title, targetDeviceId, instruction, priority } = fields

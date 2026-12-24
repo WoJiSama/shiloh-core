@@ -267,6 +267,12 @@ export const AGENT_CONSOLE_SERVICES: readonly AgentConsoleService[] = Object.fre
   ['POST', '/api/jarvis/reflections/run', 'jarvis.reflections.run'],
   ['POST', '/api/jarvis/reflections/:reportId/suggestions/:suggestionId', 'jarvis.reflections.resolve'],
   ['GET', '/api/jarvis/governance/status', 'jarvis.governance.read'],
+  ['GET', '/api/jarvis/journal', 'jarvis.journal.read'],
+  ['POST', '/api/jarvis/journal/generate', 'jarvis.journal.generate'],
+  ['GET', '/api/jarvis/vibe-samples', 'jarvis.vibe.read'],
+  ['POST', '/api/jarvis/vibe-samples', 'jarvis.vibe.save'],
+  ['DELETE', '/api/jarvis/vibe-samples/:id', 'jarvis.vibe.delete'],
+  ['GET', '/api/jarvis/open-loops', 'jarvis.open-loops.read'],
 ].map(([method, servicePath, operation, scope, body]) => Object.freeze({
   method: method as AgentConsoleMethod, path: servicePath!, operation: operation!, scope: (scope ?? 'global') as 'global' | 'conversation',
   ...(body ? { body: body as 'bytes', maxBodyBytes: 60 * 1024 * 1024 } : {}),

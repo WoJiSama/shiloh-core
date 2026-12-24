@@ -2,6 +2,20 @@
 
 本文按批次记录实现、验证和部署证据。生产观察对应当时的发布版本和观测窗口。
 
+## 2026-12-24 · 鲜活伴侣与群聊自然交互升级（Phase A–E）
+
+本地工作区交付了 Phase A–E 五阶段升级：QQ 群活跃发言池、确定性硬拒绝防火墙与结构化多方对象消歧预判、同人连发窄窗合并、Markdown 软化/多段拆发/条件引用、React-Only 表情表态与戳一戳互动、自然语言 L2 审批；内核去公文化提示词、融合闲聊/任务分类、流式隐藏 `[[mood:...]]` 情绪剥离与 4 轴情绪同步、说话人印象卡自动注入与全部 4 个人设扩展激活；全链路人设口吻统一渲染器（覆盖早晚简报、主人事件与群管理提醒，保留 `requiredTokens` 校验与确定性降级）；SQLite Schema v6 活记忆表（`open_loops`、`shiloh_journal_entries`、`vibe_feedback_samples`）、群名场面沉淀、主人单向 `shiloh_group_digest` / `shiloh_vibe_feedback` / `shiloh_journal_read` 工具、晚间日记服务及 6 条认证控制台路由；Windows 桌宠 4 种扩展情绪、文件/文字拖放（Drop-to-Shiloh）与心流守护（`companion_presence` 焦点状态暂缓与回归合并气泡）。对应安全边界已同步写入[安全基线](SECURITY_BASELINE.md#2026-12-24-鲜活伴侣与群聊自然交互phase-ae的安全边界)。
+
+| 本地验证 | 结果 |
+| --- | --- |
+| `npm run backend:typecheck`、`npm run test:boundaries` | 后端源码及测试 TypeScript 类型检查通过，架构边界检查通过（0 违规）。 |
+| `npm run backend:build` | 后端构建通过，TypeScript 5.9.3 生成 3,363 个文件。 |
+| `npm run eval:v2` | 8/8 场景通过（100%），耗时 164 ms。 |
+| 41 文件联合回归（`node scripts/backend-test.mjs`） | 覆盖全部 13 个 Phase A–E 新增测试文件及 28 个既有 v2/Phase 5/8/9/10/WP2–WP6/SQLite/设备/人设回归文件，448/448 项通过，失败、取消、跳过和待办均为 0。 |
+| `dotnet build tools/windows-companion/ShilohCompanion.csproj --no-restore` | Windows 桌面伴侣 C# 项目构建通过（0 错误；保留既有 WebView2/WindowsBase 依赖版本提示 1 条）。 |
+
+本批 Phase A–E 均为本地工作区实现与合成模型/适配器/桌面桥回归验证，尚未部署至生产宿主或完成真实线上 QQ 群、真实模型与 Windows 桌宠端到端体验验收。
+
 ## 2026-12-19 · Agent 工作流与模型配置
 
 控制台支持直接保存加密模型凭据、设置多渠道权重及限流退避。v2 同一回合保持渠道一致，已接入推理强度。Web 和配对设备按请求编号复用结果，SQLite v5 新增主人请求账本。多角色记忆整理和自省周报已分别按作用域和时间窗口校正。

@@ -12,6 +12,27 @@ internal sealed class PetWidgetForm : Form
     private const int PetLogicalWidth = 56;
     private const int PetLogicalHeight = 56;
     private const int PeekVisibleWidth = 24;
+    private const int MaxDropFiles = 4;
+    private const long MaxDropImageBytes = 2 * 1024 * 1024;
+    private const long MaxDropTextFileBytes = 64 * 1024;
+    private const int MaxDropTextChars = 16_000;
+    private const long PresenceHeartbeatMs = 60_000;
+    private static readonly Dictionary<string, string> DropImageMimes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [".png"] = "image/png",
+        [".jpg"] = "image/jpeg",
+        [".jpeg"] = "image/jpeg",
+        [".gif"] = "image/gif",
+        [".webp"] = "image/webp",
+        [".bmp"] = "image/bmp",
+    };
+    private static readonly HashSet<string> DropTextExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".txt", ".md", ".csv", ".tsv", ".log", ".json", ".xml", ".yaml", ".yml",
+        ".cs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs",
+        ".java", ".c", ".cpp", ".h", ".hpp", ".sql", ".sh", ".ps1", ".html", ".css",
+        ".ini", ".toml", ".cfg", ".conf",
+    };
     private const int HotkeyId = 1;
     private const uint MOD_ALT = 0x0001;
     private const uint MOD_CONTROL = 0x0002;
@@ -35,6 +56,7 @@ internal sealed class PetWidgetForm : Form
     private readonly SpeechBubbleForm bubble;
     private readonly CompanionChatForm chat;
     private readonly Timer animation = new() { Interval = 33 };
+    private readonly Timer presenceTimer = new() { Interval = 5000 };
     private readonly Stopwatch animationClock = Stopwatch.StartNew();
     private readonly NotifyIcon tray;
     private readonly Icon trayIcon;
@@ -65,6 +87,9 @@ internal sealed class PetWidgetForm : Form
     private bool pressing;
     private bool dragging;
     private bool pointerOver;
+    private bool dropHovering;
+    private string currentFocusState = "normal";
+    private long lastPresenceSentTick;
     private DockEdge dockEdge;
     private int peekOffset;
     private long peekAfter;
@@ -94,6 +119,7 @@ internal sealed class PetWidgetForm : Form
         TopMost = true;
         StartPosition = FormStartPosition.Manual;
         DoubleBuffered = true;
+        AllowDrop = true;
         SetStyle(ControlStyles.Selectable, false);
         Cursor = Cursors.Hand;
         ClientSize = new Size(PetLogicalWidth, PetLogicalHeight);
@@ -147,6 +173,7 @@ internal sealed class PetWidgetForm : Form
             RenderLayered();
         };
         animation.Tick += (_, _) => AnimatePet();
+        presenceTimer.Tick += (_, _) => PollPresence(force: false);
     }
 
     private int Scale(int value) => WindowPlacement.Scale(value, DeviceDpi);
@@ -178,6 +205,8 @@ internal sealed class PetWidgetForm : Form
         tray.Visible = true;
         bridge.Start();
         chat.Reload();
+        PollPresence(force: true);
+        presenceTimer.Start();
         if (show) ToggleChat();
         else tray.ShowBalloonTip(3000, "Shiloh 桌面伴侣已就绪",
             activeHotkey is { } hotkey ? $"按 {hotkey.Label} 或点击托盘图标打开对话面板" : "点击系统托盘图标打开对话面板",
@@ -375,6 +404,7 @@ internal sealed class PetWidgetForm : Form
         SetAvatar(null, null);
         queuedBubble = null;
         bubble.Dismiss();
+        if (session is not null) lastPresenceSentTick = 0;
     }
 
     private void ApplyState(CompanionState state)
@@ -462,10 +492,27 @@ internal sealed class PetWidgetForm : Form
         RenderLayered();
     }
 
+    private void PollPresence(bool force)
+    {
+        if (closing) return;
+        var next = NativeMethods.ClassifyFocusState(Environment.ProcessId);
+        var nowTick = Environment.TickCount64;
+        var changed = next != currentFocusState;
+        currentFocusState = next;
+        if (next == "fullscreen_game" && bubble.Visible && !bubble.IsPriority)
+            bubble.Dismiss();
+        if (bridge.Session is not null && (force || changed || nowTick - lastPresenceSentTick >= PresenceHeartbeatMs))
+        {
+            lastPresenceSentTick = nowTick;
+            _ = bridge.SendPresenceAsync(next);
+        }
+    }
+
     private void ShowBubble(CompanionBubble item)
     {
         WakePet();
-        if (preferences.MuteBubbles && !item.IsPriority || item.Category == "reply" && chat.Visible) return;
+        if ((preferences.MuteBubbles || currentFocusState == "fullscreen_game") && !item.IsPriority ||
+            item.Category == "reply" && chat.Visible) return;
         if (chat.IsCapturing)
         {
             if (queuedBubble?.IsPriority != true || item.IsPriority) queuedBubble = item;
@@ -613,6 +660,116 @@ internal sealed class PetWidgetForm : Form
         RenderLayered();
     }
 
+    protected override void OnDragEnter(DragEventArgs e)
+    {
+        base.OnDragEnter(e);
+        if (closing || e.Data is null ||
+            !(e.Data.GetDataPresent(DataFormats.FileDrop) ||
+              e.Data.GetDataPresent(DataFormats.UnicodeText) ||
+              e.Data.GetDataPresent(DataFormats.Text)))
+        {
+            e.Effect = DragDropEffects.None;
+            return;
+        }
+        e.Effect = DragDropEffects.Copy;
+        dropHovering = true;
+        WakePet();
+        RenderLayered();
+    }
+
+    protected override void OnDragLeave(EventArgs e)
+    {
+        base.OnDragLeave(e);
+        dropHovering = false;
+        WakePet();
+        RenderLayered();
+    }
+
+    protected override void OnDragDrop(DragEventArgs e)
+    {
+        base.OnDragDrop(e);
+        dropHovering = false;
+        WakePet();
+        RenderLayered();
+        if (closing || e.Data is null) return;
+
+        var items = ExtractDroppedItems(e.Data);
+        if (items.Count == 0) return;
+
+        var source = NativeMethods.CaptureExternalForegroundWindow(Environment.ProcessId) is { } w
+            ? new ExternalWindowSnapshot(w.AppName, w.Title, w.Pid, w.CapturedAt)
+            : null;
+        chat.OpenWithDroppedPayload(new DroppedPayload(items, source));
+    }
+
+    private static List<DroppedItem> ExtractDroppedItems(IDataObject data)
+    {
+        var items = new List<DroppedItem>();
+        if (data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] files)
+        {
+            foreach (var rawPath in files.Take(MaxDropFiles))
+            {
+                if (string.IsNullOrWhiteSpace(rawPath)) continue;
+                try
+                {
+                    if (Directory.Exists(rawPath))
+                    {
+                        items.Add(new DroppedItem("file_ref", Name: Path.GetFileName(rawPath), Path: rawPath));
+                        continue;
+                    }
+                    if (!File.Exists(rawPath)) continue;
+                    var info = new FileInfo(rawPath);
+                    var name = info.Name;
+                    var ext = info.Extension;
+                    if (DropImageMimes.TryGetValue(ext, out var mime) && info.Length > 0 && info.Length <= MaxDropImageBytes)
+                    {
+                        var bytes = File.ReadAllBytes(rawPath);
+                        items.Add(new DroppedItem("image", Name: name, Path: rawPath, Mime: mime,
+                            Base64: Convert.ToBase64String(bytes), SizeBytes: bytes.Length));
+                    }
+                    else if (DropTextExtensions.Contains(ext) && info.Length > 0 && info.Length <= MaxDropTextFileBytes)
+                    {
+                        var bytes = File.ReadAllBytes(rawPath);
+                        if (Array.IndexOf(bytes, (byte)0) < 0)
+                        {
+                            var text = System.Text.Encoding.UTF8.GetString(bytes);
+                            items.Add(new DroppedItem("text_file", Name: name, Path: rawPath, Mime: "text/plain",
+                                Base64: Convert.ToBase64String(bytes), Text: text, SizeBytes: bytes.Length));
+                        }
+                        else
+                        {
+                            items.Add(new DroppedItem("file_ref", Name: name, Path: rawPath, SizeBytes: info.Length));
+                        }
+                    }
+                    else
+                    {
+                        items.Add(new DroppedItem("file_ref", Name: name, Path: rawPath, SizeBytes: info.Length));
+                    }
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                {
+                    items.Add(new DroppedItem("file_ref", Name: Path.GetFileName(rawPath), Path: rawPath));
+                }
+            }
+            return items;
+        }
+
+        string? droppedText = null;
+        if (data.GetDataPresent(DataFormats.UnicodeText))
+            droppedText = data.GetData(DataFormats.UnicodeText) as string;
+        else if (data.GetDataPresent(DataFormats.Text))
+            droppedText = data.GetData(DataFormats.Text) as string;
+
+        if (!string.IsNullOrWhiteSpace(droppedText))
+        {
+            var trimmed = droppedText.Trim();
+            if (trimmed.Length > MaxDropTextChars) trimmed = trimmed[..MaxDropTextChars];
+            var kind = CompanionBridgeClient.TryHttpUrl(trimmed, out _) ? "url" : "text";
+            items.Add(new DroppedItem(kind, Text: trimmed));
+        }
+        return items;
+    }
+
     private void WakePet() => peekAfter = Environment.TickCount64 + 3000;
 
     private void AnimatePet()
@@ -625,9 +782,10 @@ internal sealed class PetWidgetForm : Form
             else FinishPress(Cursor.Position);
         }
 
-        var canPeek = preferences.EdgeAutoHide && dockEdge != DockEdge.None && !pressing && !pointerOver &&
+        var canPeek = preferences.EdgeAutoHide && dockEdge != DockEdge.None && !pressing && !pointerOver && !dropHovering &&
             !chat.Visible && !chat.IsCapturing && !bubble.Visible && !trayMenu.Visible;
-        var target = canPeek && Environment.TickCount64 >= peekAfter ? Math.Max(0, PetSize.Width - Scale(PeekVisibleWidth)) : 0;
+        var shouldPeek = currentFocusState == "fullscreen_game" || Environment.TickCount64 >= peekAfter;
+        var target = canPeek && shouldPeek ? Math.Max(0, PetSize.Width - Scale(PeekVisibleWidth)) : 0;
         var delta = target - peekOffset;
         if (!dragging && delta != 0)
         {
@@ -662,12 +820,13 @@ internal sealed class PetWidgetForm : Form
 
     private void PaintMinimalWidget(Graphics graphics)
     {
-        var tint = connected ? MoodPalette.Accent(mood) : Color.FromArgb(116, 128, 148);
+        var displayMood = dropHovering ? "curious" : mood;
+        var tint = connected ? MoodPalette.Accent(displayMood) : Color.FromArgb(116, 128, 148);
         if (avatar is { } image)
         {
             try
             {
-                PaintCustomAvatar(graphics, image, tint);
+                PaintCustomAvatar(graphics, image, tint, dropHovering);
                 return;
             }
             catch (Exception error) when (error is ArgumentException or ExternalException or OutOfMemoryException)
@@ -675,10 +834,10 @@ internal sealed class PetWidgetForm : Form
                 SetAvatar(null, null);
             }
         }
-        PaintMinimalFace(graphics, tint);
+        PaintMinimalFace(graphics, tint, displayMood);
     }
 
-    private static void PaintCustomAvatar(Graphics graphics, Image image, Color tint)
+    private static void PaintCustomAvatar(Graphics graphics, Image image, Color tint, bool highlight)
     {
         ImageAnimator.UpdateFrames(image);
         var rect = new RectangleF(4f, 4f, 48f, 48f);
@@ -700,14 +859,16 @@ internal sealed class PetWidgetForm : Form
         {
             graphics.Restore(previous);
         }
-        using var rim = new Pen(Color.FromArgb(190, tint), 1.3f);
+        using var rim = new Pen(Color.FromArgb(highlight ? 245 : 190, tint), highlight ? 2.0f : 1.3f);
         graphics.DrawEllipse(rim, rect);
     }
 
-    private void PaintMinimalFace(Graphics graphics, Color tint)
+    private void PaintMinimalFace(Graphics graphics, Color tint, string displayMood)
     {
         var time = animationClock.Elapsed.TotalSeconds;
-        var breath = (float)Math.Sin(time * (mood == "sleepy" ? 1.3 : 2.1)) * (mood == "sleepy" ? 0.45f : 0.75f);
+        var breathFreq = displayMood switch { "sleepy" => 1.3, "cozy" => 1.15, "amused" => 3.2, _ => 2.1 };
+        var breathAmp = displayMood switch { "sleepy" => 0.45f, "cozy" => 0.95f, "amused" => 0.85f, _ => 0.75f };
+        var breath = (float)Math.Sin(time * breathFreq) * breathAmp;
         var cx = PetLogicalWidth / 2f;
         var cy = PetLogicalHeight / 2f + breath;
         var radius = 23.5f;
@@ -720,12 +881,12 @@ internal sealed class PetWidgetForm : Form
         // Subtle dual-eye cursor gaze tracking with smooth damping.
         var targetX = 0f;
         var targetY = 0f;
-        if (mood == "thinking")
+        if (displayMood == "thinking")
         {
             targetX = 2.6f + (float)Math.Sin(time * 1.9) * 1.6f;
             targetY = -2.2f + (float)Math.Cos(time * 1.4) * 0.6f;
         }
-        else if (mood is "idle" or "happy" or "working")
+        else if (displayMood is "idle" or "happy" or "working" or "curious" or "focused")
         {
             var centerScreenX = Location.X + Width / 2f;
             var centerScreenY = Location.Y + Height / 2f;
@@ -737,6 +898,10 @@ internal sealed class PetWidgetForm : Form
                 var strength = MathF.Min(1f, dist / 260f);
                 targetX = (dx / dist) * 3.4f * strength;
                 targetY = (dy / dist) * 2.4f * strength;
+            }
+            if (displayMood == "curious")
+            {
+                targetY -= 0.7f;
             }
         }
         gazeX += (targetX - gazeX) * 0.18f;
@@ -751,6 +916,14 @@ internal sealed class PetWidgetForm : Form
             Color.FromArgb(245, 25, 31, 44), Color.FromArgb(248, 13, 17, 25), LinearGradientMode.Vertical))
         {
             graphics.FillEllipse(faceFill, faceRect);
+        }
+
+        // Focused mood: cool subtle concentric inner accent ring.
+        if (connected && displayMood == "focused")
+        {
+            var inner = RectangleF.Inflate(faceRect, -3.0f, -3.0f);
+            using var focusRing = new Pen(Color.FromArgb(95, tint), 1.0f);
+            graphics.DrawEllipse(focusRing, inner);
         }
 
         // Subtle inner top sheen for soft tactile depth.
@@ -772,7 +945,7 @@ internal sealed class PetWidgetForm : Form
         var leftX = cx - eyeGap + gazeX;
         var rightX = cx + eyeGap + gazeX;
         var eyeY = cy + 0.5f + gazeY;
-        var pulse = mood == "alert" ? (float)(0.78 + 0.22 * Math.Sin(time * 7.2)) : 1f;
+        var pulse = displayMood == "alert" ? (float)(0.78 + 0.22 * Math.Sin(time * 7.2)) : 1f;
         var eyeColor = connected
             ? Color.FromArgb((int)(242 * pulse), BlendLight(tint, 0.35f))
             : Color.FromArgb(175, 132, 144, 165);
@@ -785,40 +958,89 @@ internal sealed class PetWidgetForm : Form
             graphics.DrawLine(dimPen, leftX - 3.0f, eyeY, leftX + 3.0f, eyeY);
             graphics.DrawLine(dimPen, rightX - 3.0f, eyeY, rightX + 3.0f, eyeY);
         }
-        else if (mood == "happy" && blinkAmount < 0.35f)
+        else if (displayMood == "happy" && blinkAmount < 0.35f)
         {
             // Cute smiling crescent eyes (◠  ◠).
             PaintEyeArc(graphics, leftX, eyeY + 1.5f, 4.1f, -4.6f, eyeColor, glowColor);
             PaintEyeArc(graphics, rightX, eyeY + 1.5f, 4.1f, -4.6f, eyeColor, glowColor);
         }
-        else if (mood == "sleepy")
+        else if (displayMood == "amused")
+        {
+            // Joyful laughing crescent eyes (^  ^) with soft rosy cheeks.
+            PaintCheekBlush(graphics, leftX - 3.2f, eyeY + 5.2f, Color.FromArgb(72, 245, 132, 146));
+            PaintCheekBlush(graphics, rightX + 3.2f, eyeY + 5.2f, Color.FromArgb(72, 245, 132, 146));
+            PaintEyeArc(graphics, leftX, eyeY + 2.2f, 4.0f, -6.2f, eyeColor, glowColor);
+            PaintEyeArc(graphics, rightX, eyeY + 2.2f, 4.0f, -6.2f, eyeColor, glowColor);
+        }
+        else if (displayMood == "sleepy")
         {
             // Relaxed sleepy drooped eyes (◡  ◡).
             PaintEyeArc(graphics, leftX, eyeY - 0.5f, 3.8f, 3.4f, eyeColor, glowColor);
             PaintEyeArc(graphics, rightX, eyeY - 0.5f, 3.8f, 3.4f, eyeColor, glowColor);
         }
+        else if (displayMood == "cozy")
+        {
+            // Soft half-closed relaxed warm eyes with gentle warm cheek tint.
+            PaintCheekBlush(graphics, leftX - 3.0f, eyeY + 4.8f, Color.FromArgb(58, 240, 155, 155));
+            PaintCheekBlush(graphics, rightX + 3.0f, eyeY + 4.8f, Color.FromArgb(58, 240, 155, 155));
+            PaintEyeArc(graphics, leftX, eyeY + 0.6f, 4.0f, -2.0f, eyeColor, glowColor);
+            PaintEyeArc(graphics, rightX, eyeY + 0.6f, 4.0f, -2.0f, eyeColor, glowColor);
+        }
+        else if (displayMood == "curious")
+        {
+            // Wide bright curious eyes with subtle tilted gaze + small sparkle.
+            var open = Math.Max(0.18f, 1f - blinkAmount * 0.85f);
+            var eyeW = 6.6f;
+            var leftH = 10.2f * open;
+            var rightH = 9.4f * open;
+            PaintCuteEyeCapsule(graphics, leftX, eyeY - 0.7f, eyeW, leftH, eyeColor, glowColor, open > 0.55f);
+            PaintCuteEyeCapsule(graphics, rightX, eyeY + 0.7f, eyeW, rightH, eyeColor, glowColor, open > 0.55f);
+            var sparkleAlpha = (int)(175 + 75 * Math.Sin(time * 5.2));
+            PaintSparkle(graphics, cx + 15.2f, cy - 13.8f, 3.1f, Color.FromArgb(sparkleAlpha, BlendLight(tint, 0.55f)));
+        }
         else
         {
             var open = Math.Max(0.14f, 1f - blinkAmount * 0.88f);
-            var eyeW = mood == "alert" ? 6.6f : 6.0f;
-            var leftH = (mood == "alert" ? 9.8f : mood == "working" ? 7.2f : mood == "thinking" ? 9.4f : 8.8f) * open;
-            var rightH = (mood == "alert" ? 9.8f : mood == "working" ? 7.2f : mood == "thinking" ? 6.6f : 8.8f) * open;
+            var eyeW = displayMood == "alert" ? 6.6f : displayMood == "focused" ? 6.4f : 6.0f;
+            var leftH = (displayMood == "alert" ? 9.8f : displayMood == "working" ? 7.2f : displayMood == "focused" ? 6.2f : displayMood == "thinking" ? 9.4f : 8.8f) * open;
+            var rightH = (displayMood == "alert" ? 9.8f : displayMood == "working" ? 7.2f : displayMood == "focused" ? 6.2f : displayMood == "thinking" ? 6.6f : 8.8f) * open;
             PaintCuteEyeCapsule(graphics, leftX, eyeY, eyeW, leftH, eyeColor, glowColor, open > 0.55f);
             PaintCuteEyeCapsule(graphics, rightX, eyeY, eyeW, rightH, eyeColor, glowColor, open > 0.55f);
 
-            // Working mood: subtle crisp slanted brows/focus trim above the eyes.
-            if (mood == "working" && open > 0.45f)
+            // Working / focused moods: subtle crisp slanted focus trim above the eyes.
+            if (displayMood is "working" or "focused" && open > 0.45f)
             {
+                var slant = displayMood == "focused" ? 1.0f : 1.4f;
                 using var cut = new Pen(Color.FromArgb(245, 19, 24, 35), 2.1f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                graphics.DrawLine(cut, leftX - 3.5f, eyeY - leftH / 2f - 0.6f, leftX + 3.5f, eyeY - leftH / 2f + 1.4f);
-                graphics.DrawLine(cut, rightX - 3.5f, eyeY - rightH / 2f + 1.4f, rightX + 3.5f, eyeY - rightH / 2f - 0.6f);
+                graphics.DrawLine(cut, leftX - 3.5f, eyeY - leftH / 2f - 0.6f, leftX + 3.5f, eyeY - leftH / 2f + slant);
+                graphics.DrawLine(cut, rightX - 3.5f, eyeY - rightH / 2f + slant, rightX + 3.5f, eyeY - rightH / 2f - 0.6f);
             }
         }
 
         // Ultra-thin minimalist hairline rim reflecting mood.
-        var rimAlpha = pointerOver ? 235 : (mood == "alert" ? 230 : 145);
-        using var outerRim = new Pen(Color.FromArgb(rimAlpha, tint), pointerOver ? 1.5f : 1.15f);
+        var rimAlpha = dropHovering ? 245 : pointerOver ? 235 : (displayMood is "alert" or "focused" ? 225 : 145);
+        using var outerRim = new Pen(Color.FromArgb(rimAlpha, tint), dropHovering ? 1.9f : pointerOver ? 1.5f : 1.15f);
         graphics.DrawEllipse(outerRim, faceRect);
+    }
+
+    private static void PaintCheekBlush(Graphics graphics, float x, float y, Color color)
+    {
+        using var brush = new SolidBrush(color);
+        graphics.FillEllipse(brush, x - 3.2f, y - 1.8f, 6.4f, 3.6f);
+    }
+
+    private static void PaintSparkle(Graphics graphics, float x, float y, float radius, Color color)
+    {
+        var inner = radius * 0.34f;
+        var pts = new PointF[]
+        {
+            new(x, y - radius), new(x + inner, y - inner),
+            new(x + radius, y), new(x + inner, y + inner),
+            new(x, y + radius), new(x - inner, y + inner),
+            new(x - radius, y), new(x - inner, y - inner),
+        };
+        using var brush = new SolidBrush(color);
+        graphics.FillPolygon(brush, pts);
     }
 
     private static void PaintCuteEyeCapsule(Graphics graphics, float x, float y, float w, float h, Color core, Color glow, bool glint)
@@ -912,6 +1134,7 @@ internal sealed class PetWidgetForm : Form
             toggleWait?.Unregister(null);
             stopWait?.Unregister(null);
             animation.Dispose();
+            presenceTimer.Dispose();
             avatarRequest?.Cancel();
             SetAvatar(null, null);
             tray.Visible = false;
@@ -935,7 +1158,8 @@ internal sealed class PetWidgetForm : Form
 internal static class MoodPalette
 {
     internal static string Normalize(string? mood) =>
-        mood is "happy" or "thinking" or "working" or "alert" or "sleepy" ? mood : "idle";
+        mood is "happy" or "thinking" or "working" or "alert" or "sleepy" or
+                "curious" or "amused" or "cozy" or "focused" ? mood : "idle";
 
     internal static Color Accent(string? mood) => mood switch
     {
@@ -944,6 +1168,10 @@ internal static class MoodPalette
         "working" => Color.FromArgb(89, 179, 223),
         "alert" => Color.FromArgb(237, 157, 98),
         "sleepy" => Color.FromArgb(156, 163, 213),
+        "curious" => Color.FromArgb(92, 214, 214),
+        "amused" => Color.FromArgb(247, 178, 103),
+        "cozy" => Color.FromArgb(228, 168, 178),
+        "focused" => Color.FromArgb(100, 190, 248),
         _ => Color.FromArgb(117, 160, 231),
     };
 }

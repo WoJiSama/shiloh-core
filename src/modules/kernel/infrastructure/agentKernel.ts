@@ -40,6 +40,12 @@ import {
   composeKernelStaticSystemPrompt,
   composeKernelSystemPrompt,
 } from '../domain/turnClassifier.js'
+import { buildSpeakerCard } from '../../memory/domain/speakerCard.js'
+import {
+  createStreamingMoodTagFilter,
+  extractMoodTags,
+  type ExtendedMoodTag,
+} from '../../persona/domain/moodTagParser.js'
 
 export interface AgentKernelOptions extends AgentKernelDependencies {
   readonly personaPipeline?: PersonaExtensionPipeline
@@ -80,6 +86,17 @@ export interface AgentKernelOptions extends AgentKernelDependencies {
   readonly longTermRecallLimit?: number
   readonly minMemoryVectorSimilarity?: number
   readonly skipPhaticRecall?: boolean
+  readonly enableSpeakerCard?: boolean
+  readonly enableMoodTags?: boolean
+  readonly enableTonePolicy?: boolean
+  readonly onMoodDetected?: (mood: ExtendedMoodTag, scope: UnifiedScopeKey) => void | Promise<void>
+  readonly resolveDynamicSupplementalContext?: (input: {
+    readonly scope: UnifiedScopeKey
+    readonly senderId: string
+    readonly senderName: string
+    readonly classification: KernelTurnClassification
+    readonly now: number
+  }) => Promise<readonly string[] | undefined> | readonly string[] | undefined
   readonly onApprovalCreated?: (approval: Pick<CommitmentRecord, 'id' | 'agentId' | 'trustDomain' | 'createdAt'>) => void | Promise<void>
   readonly onToolExecution?: (event: KernelToolExecutionTelemetry) => void
   readonly onTurnFailure?: (failure: KernelTurnFailure, scope: UnifiedScopeKey) => void
@@ -460,6 +477,8 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     let hadToolFailure = false
     let suppressedPersonaExtensions: readonly string[] = []
     let activePersonaExtensions: readonly string[] = []
+    let detectedMood: ExtendedMoodTag | undefined
+    let sawStrippedMoodTag = false
     let usage: KernelModelUsage | undefined
     const pendingApprovals = new Map<string, PendingApprovalSummary>()
     const uncertainWrites: { name: string; args: Record<string, unknown> }[] = []
@@ -574,6 +593,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         })),
         suppressedPersonaExtensions,
         activePersonaExtensions,
+        ...(detectedMood === undefined ? {} : { detectedMood }),
         ...(usage ? { usage } : {}),
         ...(message === undefined ? {} : { errorMessage: message }),
       }
@@ -684,8 +704,28 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       assertCurrent()
       const embeddingConfigured = embeddingPort?.configured === true
       const skipPhaticRecall = options.skipPhaticRecall ?? embeddingConfigured
-      let memories: HybridSearchHit[] = []
-      if (!(skipPhaticRecall && !classification.taskFirst && isPhatic(input.text))) {
+      const loadSpeakerCard = async () => {
+        if (options.enableSpeakerCard === false || !input.senderId.trim()) return null
+        const [entries, redactions] = await Promise.all([
+          storage.longTerm.listEntries({
+            viewerScope: scope, subjectId: input.senderId, limit: 12, now: now(),
+            ...(input.platform === 'qq' && scope.scopeId.startsWith('qq:account:') ? { exactScopeOnly: true } : {}),
+          }),
+          storage.longTerm.getRedactions(scope.agentId, input.senderId),
+        ])
+        const card = buildSpeakerCard({
+          viewerScope: scope,
+          senderId: input.senderId,
+          senderName: input.senderName,
+          entries,
+          redactions,
+          now: now(),
+        })
+        if (!card || allowsOutputText?.(card.text) === false) return null
+        return card
+      }
+      const recallMemories = async (): Promise<HybridSearchHit[]> => {
+        if (skipPhaticRecall && !classification!.taskFirst && isPhatic(input.text)) return []
         let queryText = input.text
         if (isContextualFollowUp(input.text)) {
           let previous = findPreviousRecallMessage(recentMessages, incoming.seq)
@@ -705,20 +745,42 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
           await ensureCurrent()
           assertCurrent()
         }
-        memories = await storage.longTerm.hybridSearch({
+        const hits = await storage.longTerm.hybridSearch({
           viewerScope: scope, queryText, limit: options.longTermRecallLimit ?? 6, now: now(),
           minVectorSimilarity: options.minMemoryVectorSimilarity ?? 0.45,
           ...(input.platform === 'qq' && scope.scopeId.startsWith('qq:account:') ? { exactScopeOnly: true } : {}),
           ...(embedded ? { queryEmbedding: embedded.vector, embeddingModel: embedded.model } : {}),
         })
         if (options.onTurnTrace) {
-          recalledMemories = memories.map(({ entry, rrfScore, vectorScore, bm25Score }) => ({
+          recalledMemories = hits.map(({ entry, rrfScore, vectorScore, bm25Score }) => ({
             id: traceIdentifier(entry.id), rrfScore, vectorScore, bm25Score,
           }))
         }
+        return hits
       }
+      const [memories, speakerCard] = await Promise.all([
+        recallMemories(),
+        loadSpeakerCard(),
+      ])
       await ensureCurrent()
       assertCurrent()
+      const speakerCardIds = new Set(speakerCard ? speakerCard.memoryIds : [])
+      let supplementalBlocks: readonly string[] | undefined
+      if (options.resolveDynamicSupplementalContext) {
+        const resolved = await options.resolveDynamicSupplementalContext({
+          scope,
+          senderId: input.senderId,
+          senderName: input.senderName,
+          classification,
+          now: now(),
+        })
+        await ensureCurrent()
+        assertCurrent()
+        const screened = resolved
+          ?.map(block => block.trim())
+          .filter(block => block.length > 0 && allowsOutputText?.(block) !== false)
+        if (screened?.length) supplementalBlocks = screened
+      }
       const persona = await options.personaPipeline?.compose({
         platform: input.platform,
         scope,
@@ -773,7 +835,11 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       const references = {
         ...(persona ? { personaPromptBlock: persona.promptBlock } : {}),
         ...(session ? { workingSummary: session.activeSummary } : {}),
-        longTermMemoryLines: memories.map(({ entry }) => entry.content),
+        ...(speakerCard ? { speakerCardBlock: speakerCard.text } : {}),
+        ...(supplementalBlocks ? { supplementalBlocks } : {}),
+        longTermMemoryLines: memories
+          .filter(({ entry }) => !speakerCardIds.has(entry.id))
+          .map(({ entry }) => entry.content),
       }
       const timeAndTools = {
         ...(currentTimeLine === undefined ? {} : { currentTimeLine }),
@@ -781,7 +847,12 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         ...(discovery ? { toolDiscoveryHint: discovery.hint } : {}),
       }
       const dynamicBlock = options.isolateDynamicContext ? composeKernelDynamicContextBlock({ ...references, ...timeAndTools }) : ''
-      const systemInput = { baseSystemPrompt: resolvedBaseSystemPrompt, classification }
+      const systemInput = {
+        baseSystemPrompt: resolvedBaseSystemPrompt,
+        classification,
+        ...(options.enableMoodTags === true ? { enableMoodTags: true } : {}),
+        ...(options.enableTonePolicy === true ? { enableTonePolicy: true } : {}),
+      }
       const system: KernelModelMessage = {
         role: 'system',
         content: options.isolateDynamicContext ? composeKernelStaticSystemPrompt(systemInput) : [
@@ -933,7 +1004,9 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         if (synthesizing) turnMessages.push({ role: 'user', content: wrapUpPrompt })
         const awaitingApproval = pendingApprovals.size > 0
         const calls = createToolCallAccumulator()
+        const moodFilter = createStreamingMoodTagFilter()
         let roundText = ''
+        let roundRawText = ''
         let pendingAmbientText = ''
         let roundUsage: KernelModelUsage | undefined
         let finishReason: string | null = null
@@ -961,8 +1034,12 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
                 }
               }
               pendingAmbientText = ''
-              yield* emitReplyDelta(delta, round > 1 && !roundText)
-              roundText += delta
+              roundRawText += delta
+              const cleanDelta = moodFilter.push(delta)
+              if (cleanDelta) {
+                yield* emitReplyDelta(cleanDelta, round > 1 && !roundText)
+                roundText += cleanDelta
+              }
               break
             }
             case 'reasoning_delta':
@@ -1003,10 +1080,23 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         if (pendingAmbientText) {
           if (!toolCalls.length && pendingAmbientText.trim().toUpperCase() === noReplyMarker) return yield* skipTurn(ambientSkipReason)
           assertCurrent()
-          yield* emitReplyDelta(pendingAmbientText, round > 1)
-          assertCurrent()
-          roundText = pendingAmbientText
+          roundRawText += pendingAmbientText
+          const cleanAmbient = moodFilter.push(pendingAmbientText)
+          if (cleanAmbient) {
+            yield* emitReplyDelta(cleanAmbient, round > 1 && !roundText)
+            assertCurrent()
+            roundText += cleanAmbient
+          }
         }
+        const flushedMood = moodFilter.flush()
+        if (flushedMood.mood !== undefined) detectedMood = flushedMood.mood
+        if (flushedMood.text) {
+          assertCurrent()
+          yield* emitReplyDelta(flushedMood.text, round > 1 && !roundText)
+          assertCurrent()
+          roundText += flushedMood.text
+        }
+        if (roundRawText.length > roundText.length) sawStrippedMoodTag = true
         if (synthesizing) {
           reachedRoundLimit = !sanitizeReply(roundText).trim()
           break
@@ -1142,7 +1232,12 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       await ensureCurrent()
       await saveToolBreadcrumbs()
       assertCurrent()
-      const finalReply = sanitizeReply(replyText)
+      const finalExtracted = extractMoodTags(replyText)
+      if (finalExtracted.mood !== undefined) detectedMood = finalExtracted.mood
+      const finalCleaned = (sawStrippedMoodTag || finalExtracted.strippedCount > 0)
+        ? finalExtracted.cleanText.replace(/[ \t]+$/, '')
+        : finalExtracted.cleanText
+      const finalReply = sanitizeReply(finalCleaned)
       if (!reachedRoundLimit && finalReply.trim() && !input.deferAssistantPersistence) {
         const { record } = await storage.working.appendMessage({
           scope, senderId: scope.agentId, senderName: assistantSenderName, role: 'assistant', text: finalReply, createdAt: now(),
@@ -1180,6 +1275,10 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     }
 
     if (result.status !== 'aborted') reportTurnFailure()
+    if (options.onMoodDetected && result.status === 'completed' && result.detectedMood !== undefined) {
+      try { void Promise.resolve(options.onMoodDetected(result.detectedMood, scope)).catch(() => {}) }
+      catch { /* Mood observers cannot interrupt a turn. */ }
+    }
     if (deferred && result.status !== 'aborted' && result.errorMessage === undefined) {
       yield* screenedKernelDeltas('reasoning_delta', deferred.reasoning, screenText(deferred.reasoning.join('')))
       yield* screenedKernelDeltas('text_delta', deferred.text, result.replyText)

@@ -99,6 +99,7 @@ const maxRecentTasks = 40
 const maxReplyApprovals = 80
 const maxEventStreams = 16
 const avatarMoods = ['idle', 'happy', 'thinking', 'working', 'alert', 'sleepy'] as const satisfies readonly ShilohMoodKind[]
+const supportedMoods = [...avatarMoods, 'curious', 'amused', 'cozy', 'focused'] as const satisfies readonly ShilohMoodKind[]
 const avatarExtensions = ['gif', 'webp', 'png'] as const
 type AvatarExtension = typeof avatarExtensions[number]
 type RasterImage = { readonly bytes: Buffer; readonly mime: string }
@@ -143,7 +144,7 @@ async function readJson(request: IncomingMessage, maxBytes: number): Promise<Rec
   return data as Record<string, unknown>
 }
 
-function readFrame<T extends 'client_prompt' | 'task_submit' | 'approval_decision' | 'companion_set_session' | 'companion_request_history'>(
+function readFrame<T extends 'client_prompt' | 'task_submit' | 'approval_decision' | 'companion_set_session' | 'companion_request_history' | 'companion_presence'>(
   input: { type: T } & Record<string, unknown>,
 ): Frame<T> {
   try { return parseDeviceGatewayFrame(input) as Frame<T> } catch { throw new HttpError(400, 'invalid_request') }
@@ -189,7 +190,7 @@ function personaSlug(value: unknown): string | undefined {
 }
 
 function isAvatarMood(value: unknown): value is ShilohMoodKind {
-  return avatarMoods.some(mood => mood === value)
+  return supportedMoods.some(mood => mood === value)
 }
 
 const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
@@ -688,6 +689,16 @@ export async function createPcCompanionServer(options: PcCompanionServerOptions)
           node.requestCompanionHistory({ requestId: randomUUID(), sessionId: state.activeSessionId, limit: 40 }),
         ])
         return sendJson(response, 200, { ok: true })
+      case '/api/presence': {
+        const { type: _type, ...input } = readFrame({
+          type: 'companion_presence', focusState: body.focusState, ts: now(),
+        })
+        const sent = node.reportCompanionPresence
+          ? await node.reportCompanionPresence(input)
+          : await node.sendFrame({ type: 'companion_presence', ...input })
+        if (!sent) throw new HttpError(503, 'node_offline')
+        return sendJson(response, 200, { ok: true, focusState: input.focusState, ts: input.ts })
+      }
       case '/api/avatar':
         return sendJson(response, 200, await updateAvatar(body))
       case '/api/context/screen': {

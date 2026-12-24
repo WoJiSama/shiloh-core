@@ -9,7 +9,7 @@ import { QQ_VERTICAL_MANIFESTS, type QqVerticalId } from './qqVerticalCatalog.js
 // Prefer moderation and social matches when a name also contains a broader media or game term.
 const verticalToolPatterns: readonly [QqVerticalId, RegExp][] = [
   ['qq-group-admin', /\b(?:group ?admin|moderation|(?:un)?mute|kick|group ?log|jinyan|change ?card|recall)\b/u],
-  ['qq-social-qzone', /\b(?:qq? ?zone|gift|red ?packet|red ?bag|poke|like ?profile)\b|^like(?: tool)?$/u],
+  ['qq-social-qzone', /\b(?:qq? ?zone|gift|red ?packet|red ?bag|poke|like ?profile|reaction|emoji ?like)\b|^like(?: tool)?$/u],
   ['qq-torrent-magnet', /\b(?:torrent|magnet)\b/u],
   ['qq-dice', /\b(?:dice|roll|tarot|deck)\b/u],
   ['qq-games', /\b(?:turtle ?soup|games?|uma|delta ?force)\b/u],

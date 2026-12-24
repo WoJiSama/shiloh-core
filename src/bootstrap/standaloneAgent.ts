@@ -29,7 +29,7 @@ import {
 } from '../core/index.js'
 import type { KernelToolContext } from '../contracts/agentKernel.js'
 import type { AgentToolContext } from '../contracts/agentTool.js'
-import { isQqKernelConversation, routeStandaloneQqMessage } from './standaloneQqMessageIngress.js'
+import { isQqKernelConversation, routeStandaloneQqMessage, routeStandaloneQqNudge } from './standaloneQqMessageIngress.js'
 import { openStandaloneTorrent } from './standaloneTorrent.js'
 import { openStandaloneGroupLog } from './standaloneGroupLog.js'
 import { createStandaloneDiceRuntime } from './standaloneDice.js'
@@ -801,6 +801,54 @@ return 1`
                 }
               }
             }
+            if (event.kind === 'nudge' && jarvisRuntime?.qqRouter.handleIncomingNudge) {
+              const captured = config.resolvePersona(event.target)?.binding
+              const binding = captured?.connectionId === adapter.id ? captured : undefined
+              const token = binding && agentBindingToken(binding)
+              const bindingCurrent = () => token !== undefined && config.observeConfigCurrent(() => {
+                const current = config.resolvePersona(event.target)?.binding
+                return current !== undefined && agentBindingToken(current) === token
+              })
+              const handled = await routeStandaloneQqNudge(event, {
+                adapter,
+                ownerId: ownerMasterId,
+                signal: executionSignal,
+                settings: jarvisRuntime.getSettings().qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS,
+                router: binding ? jarvisRuntime.qqRouter : undefined,
+                ...(binding === undefined ? {} : { binding }),
+                allowsKernelNudge: () => bindingCurrent() && adapter.isReady() && storage?.isCurrent() === true,
+                async sendReply(replyText, signal, replyOptions) {
+                  const clean = replyText.trim()
+                  if (!clean || !allowsSecretText(clean)) return { state: 'failed', code: 'forbidden_text' }
+                  const isCurrent = () => !signal.aborted && storage?.isCurrent() === true && bindingCurrent() && adapter.isReady()
+                  const confirmed = { text: clean }
+                  const quoteId = replyOptions?.replyToMessageId
+                  const receipt = await qqKernelDelivery.run(confirmed, () => rawSend({
+                    version: 1, kind: 'message.send', target: event.target,
+                    parts: [{ kind: 'text', text: clean }],
+                    ...(quoteId ? { replyTo: quoteId } : {}),
+                    ...(binding === undefined ? {} : { binding }),
+                  }, { signal, isCurrent, async ensureCurrent() {
+                    if (!isCurrent()) throw new Error('QQ 戳一戳回复授权已失效')
+                  } }))
+                  return receipt.state === 'sent' ? { ...receipt, deliveredText: confirmed.text } : receipt
+                },
+                ...(adapter.actions.interact && binding && event.target.kind === 'group' ? {
+                  async sendPoke(userId, signal) {
+                    const isCurrent = () => !signal.aborted && storage?.isCurrent() === true && bindingCurrent() && adapter.isReady()
+                    if (!isCurrent()) return false
+                    const receipt = await adapter.actions.interact!({
+                      version: 1, kind: 'conversation.interact', target: event.target, binding,
+                      interaction: { kind: 'poke', user: { platform: 'qq', namespace: 'global', id: userId } },
+                    }, { signal, isCurrent, async ensureCurrent() {
+                      if (!isCurrent()) throw new Error('QQ 互动授权已失效')
+                    } })
+                    return receipt.state === 'confirmed'
+                  },
+                } : {}),
+              })
+              if (handled) return
+            }
             if (event.kind !== 'message') return accept(event)
             const msg = event.message
             const captured = config.resolvePersona(msg.conversation)?.binding
@@ -837,16 +885,19 @@ return 1`
                 })
                 return outcome.shortCircuitLlm
               },
-              async sendReply(replyText, signal) {
+              async sendReply(replyText, signal, replyOptions) {
                 const clean = replyText.trim()
                 if (!clean || !allowsSecretText(clean)) return { state: 'failed', code: 'forbidden_text' }
                 const isCurrent = () => !signal.aborted && storage?.isCurrent() === true && bindingCurrent() &&
                   host?.allowsKernelIncoming(msg) === true
                 const confirmed = { text: clean }
+                const quoteId = replyOptions !== undefined
+                  ? replyOptions.replyToMessageId
+                  : (msg.messageId && msg.conversation.kind === 'group' ? msg.messageId : undefined)
                 const receipt = await qqKernelDelivery.run(confirmed, () => rawSend({
                   version: 1, kind: 'message.send', target: msg.conversation,
                   parts: [{ kind: 'text', text: clean }],
-                  ...(msg.messageId && msg.conversation.kind === 'group' ? { replyTo: msg.messageId } : {}),
+                  ...(quoteId ? { replyTo: quoteId } : {}),
                   ...(binding === undefined ? {} : { binding }),
                 }, { signal, isCurrent, async ensureCurrent() {
                   if (!isCurrent() || !host) throw new Error('QQ 回复授权已失效')
@@ -854,6 +905,83 @@ return 1`
                 } }))
                 return receipt.state === 'sent' ? { ...receipt, deliveredText: confirmed.text } : receipt
               },
+              ...(adapter.actions.interact && binding ? {
+                async sendReaction(messageId, emojiId, signal) {
+                  const isCurrent = () => !signal.aborted && storage?.isCurrent() === true && bindingCurrent() &&
+                    host?.allowsKernelIncoming(msg) === true
+                  if (!isCurrent()) return false
+                  const receipt = await adapter.actions.interact!({
+                    version: 1, kind: 'conversation.interact', target: msg.conversation, binding,
+                    interaction: { kind: 'message-reaction', messageId, emojiId },
+                  }, { signal, isCurrent, async ensureCurrent() {
+                    if (!isCurrent() || !host) throw new Error('QQ 回应授权已失效')
+                    await host.ensureKernelIncoming(msg)
+                  } })
+                  return receipt.state === 'confirmed'
+                },
+              } : {}),
+              ...(adapter.actions.interact && binding && msg.conversation.kind === 'group' ? {
+                async sendPoke(userId, signal) {
+                  const isCurrent = () => !signal.aborted && storage?.isCurrent() === true && bindingCurrent() &&
+                    host?.allowsKernelIncoming(msg) === true
+                  if (!isCurrent()) return false
+                  const receipt = await adapter.actions.interact!({
+                    version: 1, kind: 'conversation.interact', target: msg.conversation, binding,
+                    interaction: { kind: 'poke', user: { platform: 'qq', namespace: 'global', id: userId } },
+                  }, { signal, isCurrent, async ensureCurrent() {
+                    if (!isCurrent() || !host) throw new Error('QQ 互动授权已失效')
+                    await host.ensureKernelIncoming(msg)
+                  } })
+                  return receipt.state === 'confirmed'
+                },
+              } : {}),
+              ...(config.tools.localEmoji.enabled && localEmoji?.builtIn[0] && binding && msg.messageId ? {
+                async sendSticker(cue, signal) {
+                  const tool = localEmoji!.builtIn[0]!
+                  const cleanCue = cue.trim().slice(0, 32)
+                  if (!cleanCue || !allowsSecretText(cleanCue) || !msg.messageId) return false
+                  const isCurrent = () => !signal.aborted && storage?.isCurrent() === true && bindingCurrent() &&
+                    host?.allowsKernelIncoming(msg) === true
+                  if (!isCurrent()) return false
+                  let sent = false
+                  const res = await tool.execute({ tags: [cleanCue], query: cleanCue }, {
+                    binding,
+                    actor: { kind: 'user', user: msg.sender },
+                    request: {
+                      messageId: msg.messageId,
+                      text: msg.text,
+                      occurredAt: msg.occurredAt,
+                      mentions: msg.mentions,
+                      ...(msg.quote?.author ? { replyAuthor: msg.quote.author } : {}),
+                      ...(msg.quote?.messageId ? { replyMessageId: msg.quote.messageId } : {}),
+                    },
+                    signal,
+                    isCurrent,
+                    async ensureCurrent() {
+                      if (!isCurrent() || !host) throw new Error('QQ 表情授权已失效')
+                      await host.ensureKernelIncoming(msg)
+                    },
+                    async sendImage(image, guard) {
+                      const sendCurrent = () => isCurrent() && !(guard?.signal.aborted) && guard?.isCurrent() !== false
+                      const receipt = await rawSend({
+                        version: 1, kind: 'message.send', target: msg.conversation, binding,
+                        parts: [{ kind: 'image', resource: { kind: 'reference', value: `base64://${image.base64}` },
+                          ...(image.presentation ? { presentation: image.presentation } : {}) }],
+                      }, {
+                        signal: guard?.signal ?? signal,
+                        isCurrent: sendCurrent,
+                        async ensureCurrent() {
+                          if (!sendCurrent() || !host) throw new Error('QQ 表情授权已失效')
+                          await host.ensureKernelIncoming(msg)
+                        },
+                      })
+                      if (receipt.state === 'sent') sent = true
+                      return receipt
+                    },
+                  })
+                  return sent && res.status === 'succeeded'
+                },
+              } : {}),
               mirrorOwnerMessage() {
                 if (!binding || jarvisRuntime?.storage.qq?.isLegacyOwner(adapter.account.id, binding.agentId) !== true) return
                 void jarvisRuntime?.ownerBridge.mirrorQqOwnerMessage({
@@ -1659,6 +1787,8 @@ return 1`
         ownerUserId: jarvisOwnerId,
         qqAgentIds: config.workspaceAgents.map(agent => agent.id),
         allowQqGroupPersonaOverride: config.connections.length === 1,
+        qqCoalesce: { enabled: true },
+        qqMultiBeatDelay: true,
         qqLegacyScopeOwner: config.connections.length === 1 && config.workspaceAgents.length === 1 ?
           { accountId: config.connections[0]!.connection.account.id, agentId: jarvisAgentId } : null,
         allowsText: allowsSecretText,

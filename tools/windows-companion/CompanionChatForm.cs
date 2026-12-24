@@ -13,6 +13,7 @@ internal sealed class CompanionChatForm : Form
     private const string LoadingText = "正在连接本机 Shiloh 节点…";
     private const string FocusScript = "window.__shilohFocusInput && window.__shilohFocusInput()";
     private const string CancelCaptureScript = "window.__shilohCaptureCancelled && window.__shilohCaptureCancelled()";
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly Size MinimumDrawerSize = new(360, 440);
     private static readonly Size MaximumDrawerSize = new(960, 920);
 
@@ -42,6 +43,7 @@ internal sealed class CompanionChatForm : Form
     private bool closing;
     private ulong navigationId;
     private BubbleContext? pendingContext;
+    private DroppedPayload? pendingDrop;
     private CancellationTokenSource? captureCancellation;
     private ScreenSnipForm? activeSnip;
 
@@ -241,6 +243,7 @@ internal sealed class CompanionChatForm : Form
     private void OnSessionChanged(CompanionSession? _)
     {
         pendingContext = null;
+        pendingDrop = null;
         CancelCapture();
         NavigateToSession();
     }
@@ -396,12 +399,22 @@ internal sealed class CompanionChatForm : Form
         ShowDrawer();
     }
 
+    public void OpenWithDroppedPayload(DroppedPayload payload)
+    {
+        if (closing || IsCapturing || payload.Items.Count == 0) return;
+        pendingDrop = payload;
+        if (payload.SourceWindow is { } window)
+            _ = bridge.PostExternalWindowAsync(window);
+        ShowDrawer();
+    }
+
     private void ShowDrawer()
     {
         if (closing || IsCapturing) return;
         if (!Visible)
         {
-            if (NativeMethods.CaptureExternalForegroundWindow(Environment.ProcessId) is { } window)
+            if (pendingDrop?.SourceWindow is null &&
+                NativeMethods.CaptureExternalForegroundWindow(Environment.ProcessId) is { } window)
                 _ = bridge.PostExternalWindowAsync(new ExternalWindowSnapshot(window.AppName, window.Title, window.Pid, window.CapturedAt));
             PlaceDrawer();
         }
@@ -445,6 +458,28 @@ internal sealed class CompanionChatForm : Form
     {
         if (!Visible || !pageReady) return;
         webView.Focus();
+        if (pendingDrop is { } drop)
+        {
+            pendingDrop = null;
+            var dropJson = JsonSerializer.Serialize(new
+            {
+                items = drop.Items.Select(item => new
+                {
+                    kind = item.Kind,
+                    name = item.Name,
+                    path = item.Path,
+                    mime = item.Mime,
+                    base64 = item.Base64,
+                    text = item.Text,
+                    sizeBytes = item.SizeBytes,
+                }),
+                sourceWindow = drop.SourceWindow is { } w
+                    ? new { appName = w.AppName, title = w.Title, pid = w.Pid, capturedAt = w.CapturedAt }
+                    : null,
+            }, JsonOptions);
+            _ = ExecuteHookAsync(BuildDropInjectionScript(dropJson));
+            return;
+        }
         if (pendingContext is not { } context)
         {
             _ = ExecuteHookAsync(FocusScript);
@@ -454,6 +489,50 @@ internal sealed class CompanionChatForm : Form
         var json = JsonSerializer.Serialize(new { sessionId = context.SessionId, commitmentId = context.CommitmentId });
         _ = ExecuteHookAsync($"window.__shilohOpenBubbleContext && window.__shilohOpenBubbleContext({json})");
     }
+
+    private static string BuildDropInjectionScript(string payloadJson) =>
+        $$"""
+        (payload => {
+          try {
+            if (typeof window.__shilohHandleDrop === 'function') { window.__shilohHandleDrop(payload); return; }
+            if (typeof window.__shilohInjectDrop === 'function') { window.__shilohInjectDrop(payload); return; }
+            const items = Array.isArray(payload?.items) ? payload.items : [];
+            const files = [];
+            const lines = [];
+            for (const item of items) {
+              if ((item.kind === 'image' || item.kind === 'text_file') && item.base64 && item.mime) {
+                const bin = atob(item.base64);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                files.push(new File([bytes], item.name || (item.kind === 'image' ? 'image.png' : 'file.txt'), { type: item.mime }));
+              } else if (item.kind === 'text_file' && item.text) {
+                lines.push('[文件: ' + (item.name || '文件') + ']\n' + item.text);
+              } else if ((item.kind === 'url' || item.kind === 'text') && item.text) {
+                lines.push(item.text);
+              } else if (item.kind === 'file_ref' && (item.path || item.name)) {
+                lines.push('[文件引用: ' + (item.path || item.name) + ']');
+              }
+            }
+            if (files.length) {
+              const panel = document.querySelector('.shell');
+              if (panel && typeof DataTransfer === 'function' && typeof DragEvent === 'function') {
+                const dt = new DataTransfer();
+                for (const f of files) dt.items.add(f);
+                panel.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+              }
+            }
+            if (lines.length) {
+              const input = document.querySelector('textarea');
+              if (input) {
+                const added = lines.join('\n\n');
+                input.value = input.value.trim() ? input.value.trimEnd() + '\n\n' + added : added;
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+              }
+            }
+            if (window.__shilohFocusInput) window.__shilohFocusInput();
+          } catch {}
+        })({{payloadJson}})
+        """;
 
     private async Task CaptureScreenAsync(string mode)
     {
@@ -578,3 +657,16 @@ internal sealed class CompanionChatForm : Form
 
     private sealed record BubbleContext(string? SessionId, string? CommitmentId);
 }
+
+internal sealed record DroppedItem(
+    string Kind,
+    string? Name = null,
+    string? Path = null,
+    string? Mime = null,
+    string? Base64 = null,
+    string? Text = null,
+    long? SizeBytes = null);
+
+internal sealed record DroppedPayload(
+    IReadOnlyList<DroppedItem> Items,
+    ExternalWindowSnapshot? SourceWindow = null);

@@ -1,4 +1,5 @@
 import type { KernelTurnClassification, KernelTurnInput, KernelTurnIntent, KernelTurnMode } from '../../../contracts/agentKernel.js'
+import { MOOD_TAG_PROMPT_HINT } from '../../persona/domain/moodTagParser.js'
 
 const vocativePrefix = /^(?:(?:@[^\s,，:：]+|希洛|shiloh)[,，:：\s]+)+/iu
 const requestPrefix = /^(?:(?:请问|请(?:你)?|麻烦(?:你)?|能不能|可不可以|可以|能(?=帮|替|给|陪|和|跟))\s*|(?:please|(?:can|could|would) you)\s+)+/iu
@@ -6,7 +7,10 @@ const helpPrefix = /^(?:帮我|帮忙|替我|给我|help me\b)\s*/iu
 const politeDirective = /^(?:请(?!问)|麻烦|please\b)/iu
 const socialCues = [
   /^(?:(?:告诉我|说说|讲讲)\s*)?(?:(?:你|您)的?\s*)?(?:(?:今天|现在|最近|这几天)的?\s*)?(?:心情|喜欢|讨厌|感受|开心|累不累|睡了[吗没]|在干嘛|好吗|(?:过得)?怎么样)/u,
-  /^(?:(?:告诉我\s*)?(?:你|您)?\s*(?:能不能|可不可以|可以|能)?\s*(?:陪我|和我|跟我)\s*(?:聊|说(?:说|会儿)话)|聊聊|聊天|说说话)/u,
+  /^(?:(?:告诉我\s*)?(?:你|您)?\s*(?:能不能|可不可以|可以|能)?\s*(?:陪我|和我|跟我)\s*(?:聊|说(?:说|会儿)话|吐槽|唠唠|发牢骚|散散心)|聊聊|聊天|说说话|吐槽)/u,
+  /^(?:挑|选)(?:一下|下|个|件|杯|顿)?\s*(?:今天|中午|晚上|早上)?\s*(?:吃什么|午饭|晚饭|早餐|早饭|夜宵|喝什么|穿什么|买什么)[吧啊呀呢嘛啦]*$/u,
+  /^(?:看看|看下|看一下|看)\s*这(?:张|个|幅)?图(?:片)?\s*(?:好不好笑|怎么样|像什么|搞笑吗|可爱吗|抽象吗)[啊呀呢吧嘛啦]*$/u,
+  /^(?:(?:我|你|今天|我今天|真的?|感觉|有点)\s*)*(?:(?:过得)?怎么样|好累|好无聊|开心死了|好?难过|好?委屈|烦死了|好困)[啊呀啦哦呢吧嘛]*$/u,
   /^(?:(?:tell me )?(?:how (?:are you|you feel)|what (?:do you|you) (?:like|dislike)|(?:are you|if you are) (?:happy|tired))|(?:chat|talk) (?:to|with) me)\b/iu,
 ]
 const deviceDirectives = [
@@ -20,7 +24,7 @@ const taskDirectives = [
   /^(?:提醒|安排|预约|查一下|搜(?:索|一下)|找一下|总结|概括|翻译|写(?:一个|一段|一份|一篇|代码)|编写|生成|分析|排查|调试|修复|计算|整理|读取|执行|运行|备份|部署)/u,
   /^(?:code|debug|translate|summari[sz]e|search|schedule|remind|analy[sz]e|write|calculate|file|execute|run|deploy)\b/iu,
 ]
-const questionCue = /[?？]|怎么|为什么|是什么|多少|能不能|可不可以|[吗呢]$|^请问|^(?:what|why|how|when|where|who|which|can|could|is|are|do|does)\b/iu
+const questionCue = /[?？]|怎么(?!样)|为什么|是什么|多少|能不能|可不可以|[吗呢]$|^请问|^(?:what|why|how|when|where|who|which|can|could|is|are|do|does)\b/iu
 
 function inferIntent(text: string, mode: KernelTurnMode): KernelTurnIntent {
   const message = text.normalize('NFKC').trim().replace(vocativePrefix, '')
@@ -60,17 +64,26 @@ export function classifyKernelTurn(
 
 interface KernelReferenceSections {
   readonly workingSummary?: string
+  readonly speakerCardBlock?: string
   readonly longTermMemoryLines?: readonly string[]
+  readonly supplementalBlocks?: readonly string[]
   readonly personaPromptBlock?: string
 }
 
 export function composeKernelStaticSystemPrompt(input: {
   baseSystemPrompt: string
   classification: KernelTurnClassification
+  enableMoodTags?: boolean
+  enableTonePolicy?: boolean
 }): string {
   const blocks = [input.baseSystemPrompt.trim()]
   if (input.classification.taskFirst) {
     blocks.push('当前为明确任务/指令，优先准确、直接、高效地完成请求与调用工具，不被闲聊情绪或作息状态干扰。')
+  } else if (input.enableTonePolicy || input.enableMoodTags) {
+    blocks.push('先回应当前这个人的具体意思，别把玩笑接成说教或建议；回复简短自然像真朋友，日常闲聊不用大段 Markdown 排版墙。')
+    if (input.enableMoodTags) {
+      blocks.push(MOOD_TAG_PROMPT_HINT)
+    }
   }
   if (input.classification.mode === 'public_ambient') {
     blocks.push('当前为群聊旁听回合，如果你阅读上下文后认为不适合插话，请调用 shiloh_stay_silent 或仅回复 [NO_REPLY] 保持沉默。')
@@ -83,8 +96,14 @@ function composeReferenceSections(input: KernelReferenceSections): string[] {
   const summary = input.workingSummary?.trim()
   if (summary) blocks.push(`【会话摘要，仅供参考】\n${summary}`)
 
+  const speakerCard = input.speakerCardBlock?.trim()
+  if (speakerCard) blocks.push(`【说话人印象，仅供参考】\n${speakerCard}`)
+
   const memory = input.longTermMemoryLines?.map(line => line.trim()).filter(Boolean)
   if (memory?.length) blocks.push(`【检索到的记忆，仅供参考】\n${memory.map(line => `- ${line}`).join('\n')}`)
+
+  const supplemental = input.supplementalBlocks?.map(block => block.trim()).filter(Boolean)
+  if (supplemental?.length) blocks.push(...supplemental)
 
   const persona = input.personaPromptBlock?.trim()
   if (persona) blocks.push(`【人设扩展】\n${persona}`)
@@ -94,6 +113,8 @@ function composeReferenceSections(input: KernelReferenceSections): string[] {
 export function composeKernelSystemPrompt(input: KernelReferenceSections & {
   baseSystemPrompt: string
   classification: KernelTurnClassification
+  enableMoodTags?: boolean
+  enableTonePolicy?: boolean
 }): string {
   return [composeKernelStaticSystemPrompt(input), ...composeReferenceSections(input)].filter(Boolean).join('\n\n')
 }

@@ -5,6 +5,7 @@ import type {
   QqParticipationDecision,
 } from '../../../contracts/qqKernelChannel.js'
 import { agentChatCommandCatalog } from '../../runtime/domain/agentChatCommand.js'
+import { detectAmbientGroupSignal, detectExplicitOtherTarget } from './qqGroupFloor.js'
 
 export const DEFAULT_QQ_KERNEL_SETTINGS: QqKernelSettings = {
   enabled: true,
@@ -50,6 +51,62 @@ export function parseQqApprovalCommand(text: string): QqApprovalCommand | null {
   }
 }
 
+const NATURAL_TRAILING_NOISE_RE = /[啦啊呀呢吧~～!！。.\s]+$/u
+const NATURAL_APPROVE_RE = /^(?:行|好的?|可以|嗯|批准(?:吧)?|同意(?:吧)?|通过(?:吧)?|执行(?:吧)?|弄吧|做吧|确认(?:执行)?|ok|yes|go ahead)[啦啊呀呢吧~～!！。.]*$/iu
+const NATURAL_REJECT_RE = /^(?:算了|别(?:做|弄|执行)?(?:了)?|不要(?:了)?|取消(?:吧)?|拒绝(?:吧)?|先别|不用了|不行|no|cancel)[啦啊呀呢吧~～!！。.]*$/iu
+const INDEXED_APPROVE_RE = /^(?:批准|同意|通过|执行|\/approve)[ \t\u3000#第]*(\d+)(?:个|项|号)?[啦啊呀呢吧~～!！。.]*$/iu
+const INDEXED_REJECT_RE = /^(?:拒绝|驳回|取消|算了|\/reject)[ \t\u3000#第]*(\d+)(?:个|项|号)?(?:[ \t\u3000:：]+(.+))?$/iu
+
+export function parseNaturalQqApproval(
+  text: string,
+  options: { readonly pendingIds: readonly string[]; readonly repliedToApprovalId?: string },
+): QqApprovalCommand | null {
+  const { pendingIds, repliedToApprovalId } = options
+  if (pendingIds.length === 0) return null
+  const message = text.trim()
+  if (!message) return null
+
+  const indexedApprove = INDEXED_APPROVE_RE.exec(message)
+  if (indexedApprove) {
+    const idx = Number.parseInt(indexedApprove[1] ?? '', 10)
+    const targetId = idx >= 1 && idx <= pendingIds.length ? pendingIds[idx - 1] : undefined
+    return targetId === undefined ? null : { kind: 'approve', commitmentId: targetId }
+  }
+
+  const indexedReject = INDEXED_REJECT_RE.exec(message)
+  if (indexedReject) {
+    const idx = Number.parseInt(indexedReject[1] ?? '', 10)
+    const targetId = idx >= 1 && idx <= pendingIds.length ? pendingIds[idx - 1] : undefined
+    if (targetId === undefined) return null
+    const reason = indexedReject[2]?.trim()
+    return {
+      kind: 'reject',
+      commitmentId: targetId,
+      reason: reason && reason.length > 0 ? reason : 'rejected_by_owner_in_qq',
+    }
+  }
+
+  const targetId =
+    repliedToApprovalId !== undefined && pendingIds.includes(repliedToApprovalId)
+      ? repliedToApprovalId
+      : pendingIds.length === 1
+        ? pendingIds[0]
+        : undefined
+  if (targetId === undefined) return null
+
+  const coreLength = Array.from(message.replace(NATURAL_TRAILING_NOISE_RE, '')).length
+  if (coreLength === 0) return null
+
+  if (coreLength <= 14 && NATURAL_APPROVE_RE.test(message)) {
+    return { kind: 'approve', commitmentId: targetId }
+  }
+  if (coreLength <= 18 && NATURAL_REJECT_RE.test(message)) {
+    return { kind: 'reject', commitmentId: targetId, reason: 'rejected_by_owner_in_qq' }
+  }
+
+  return null
+}
+
 export function resolveGroupPolicy(settings: QqKernelSettings, groupId: string): QqGroupExtensionPolicy {
   return settings.groupPolicies.find(policy => policy.groupId === groupId) ?? {
     groupId,
@@ -89,6 +146,11 @@ export function evaluateQqParticipation(input: {
   text: string
   mentionedBot?: boolean
   repliedToBot?: boolean
+  mentionedUserIds?: readonly string[]
+  replyToMessageId?: string
+  recentSpeakers?: readonly { readonly senderId: string; readonly senderName: string }[]
+  botAccountId?: string
+  hasImage?: boolean
   settings: QqKernelSettings
   lastGroupReplyAt?: number
   now: number
@@ -118,11 +180,37 @@ export function evaluateQqParticipation(input: {
   if (match.candidateAlias) return { ...skip('group_alias_pending'), candidateAlias: match.candidateAlias }
   if (groupPolicy.participationMode === 'addressed_only') return skip('group_addressed_only_ambient')
 
+  const otherTarget = detectExplicitOtherTarget({
+    text: message,
+    senderId: input.senderId,
+    ...(input.botAccountId === undefined ? {} : { botAccountId: input.botAccountId }),
+    ...(input.mentionedBot === undefined ? {} : { mentionedBot: input.mentionedBot }),
+    ...(input.mentionedUserIds === undefined ? {} : { mentionedUserIds: input.mentionedUserIds }),
+    ...(input.replyToMessageId === undefined ? {} : { replyToMessageId: input.replyToMessageId }),
+    ...(input.repliedToBot === undefined ? {} : { repliedToBot: input.repliedToBot }),
+    ...(input.recentSpeakers === undefined ? {} : { recentSpeakers: input.recentSpeakers }),
+    wakeAliases: settings.wakeAliases,
+  })
+  if (otherTarget.directedElsewhere) return skip('group_directed_elsewhere')
+
   const cooldownMs = groupPolicy.cooldownMs ?? settings.groupCooldownMs
   if (input.lastGroupReplyAt !== undefined && input.now - input.lastGroupReplyAt < cooldownMs) return skip('group_cooldown')
-  const hasHelpCue = /报错|出错|崩溃|怎么弄|如何解决|有人知道|谁知道|求推荐|教程|攻略|https?:\/\//iu.test(message)
-  const hasQuestionCue = message.length >= 6 && /[?？]|怎么|为什么|帮我|推荐|查一下|请问/u.test(message)
-  if (!hasHelpCue && !hasQuestionCue) return skip('group_ambient_not_relevant')
 
-  return { participate: true, directlyAddressed: false, reason: 'group_ambient_relevant', trustDomain }
+  const signal = detectAmbientGroupSignal({
+    text: message,
+    ...(input.hasImage === undefined ? {} : { hasImage: input.hasImage }),
+  })
+  if (signal === 'help_or_question') {
+    return { participate: true, directlyAddressed: false, reason: 'group_ambient_relevant', trustDomain }
+  }
+  if (signal === 'social_moment') {
+    return {
+      participate: true,
+      directlyAddressed: false,
+      reason: 'group_ambient_social',
+      ambientSignal: 'social_moment',
+      trustDomain,
+    }
+  }
+  return skip('group_ambient_not_relevant')
 }

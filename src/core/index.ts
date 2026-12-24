@@ -300,3 +300,34 @@ export {
   buildKernelPersonaSystemPrompt, formatKernelGroupUserMessage, resolveOwnerAccountId,
   type KernelPersonaPromptInput,
 } from '../modules/persona/domain/kernelPersonaPrompt.js'
+
+// Living Presence, Soul, Voice & Living Memory v2
+export type {
+  LivingMemoryStore, OpenLoopCreateInput, OpenLoopRecord, OpenLoopStatus,
+  ShilohJournalEntry, ShilohJournalSaveInput, VibeFeedbackSample, VibeFeedbackSaveInput, VibeScopeKind,
+} from '../contracts/livingMemory.js'
+export type { CompanionFocusState } from '../contracts/deviceGateway.js'
+export {
+  createGroupFloorTracker, detectAmbientGroupSignal, detectExplicitOtherTarget,
+  evaluateActiveFloorCandidate, shouldQuoteGroupReply,
+} from '../modules/qqChannel/domain/qqGroupFloor.js'
+export {
+  looksFormalOrStructuredReply, planQqReplyDelivery, resolveQqEmojiReactionId, softenQqMarkdown,
+} from '../modules/qqChannel/domain/qqReplyFormatter.js'
+export {
+  createQqMicroInteractionPolicy, isShortWakeSetupMessage,
+} from '../modules/qqChannel/domain/qqMicroInteractionPolicy.js'
+export {
+  createGroupHighlightDetector, isGroupHypeReaction,
+} from '../modules/qqChannel/domain/groupHighlightDetector.js'
+export { parseNaturalQqApproval } from '../modules/qqChannel/domain/qqParticipationPolicy.js'
+export {
+  createQqMessageCoalescer, mergeQqIncomingBatch,
+} from '../modules/qqChannel/infrastructure/qqMessageCoalescer.js'
+export {
+  EXTENDED_MOOD_TAGS, MOOD_TAG_PROMPT_HINT, createStreamingMoodTagFilter,
+  extractMoodTags, isExtendedMoodTag, mapMoodTagToAxesDelta,
+} from '../modules/persona/domain/moodTagParser.js'
+export { createPersonaVoiceRenderer } from '../modules/persona/infrastructure/personaVoiceRenderer.js'
+export { buildSpeakerCard } from '../modules/memory/domain/speakerCard.js'
+export { createShilohJournalService } from '../modules/memory/infrastructure/shilohJournalService.js'

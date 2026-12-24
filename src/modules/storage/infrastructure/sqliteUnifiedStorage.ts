@@ -1,6 +1,7 @@
 import type { UnifiedStorageHealth, UnifiedStoragePort } from '../../../contracts/unifiedStorage.js'
 import { createSqliteCommitmentStore } from './sqliteCommitmentStore.js'
 import { openUnifiedSqliteDatabase, type SqliteOpenOptions } from './sqliteDatabase.js'
+import { createSqliteLivingMemoryStore } from './sqliteLivingMemoryStore.js'
 import { createSqliteLongTermMemoryStore } from './sqliteLongTermMemoryStore.js'
 import { applyUnifiedSqliteMigrations, getUnifiedSqliteSchemaVersion } from './sqliteMigrations.js'
 import { createSqliteOwnerTurnRequestStore } from './sqliteOwnerTurnRequestStore.js'
@@ -35,6 +36,7 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
   const working = createSqliteWorkingMemoryStore(db)
   const longTerm = createSqliteLongTermMemoryStore(db)
   const commitments = createSqliteCommitmentStore(db)
+  const living = createSqliteLivingMemoryStore(db)
   let closed = false
 
   return {
@@ -44,6 +46,7 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
     qq: createSqliteQqMessageProcessingStore(db, working.appendInTransaction),
     longTerm,
     commitments,
+    living,
     async health(): Promise<UnifiedStorageHealth> {
       const schemaVersion = getUnifiedSqliteSchemaVersion(db)
       const workingMessages = readCount(db.prepare('SELECT COUNT(*) AS count FROM working_messages').get())

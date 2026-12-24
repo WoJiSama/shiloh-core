@@ -16,13 +16,16 @@ import type {
   UnifiedEmbeddingPort,
 } from '../contracts/butlerBrain.js'
 import type { CapabilityExtensionRegistry } from '../contracts/capabilityExtension.js'
-import type { DeviceGatewayFrame, DeviceNodeGateway } from '../contracts/deviceGateway.js'
+import type { DeviceGatewayFrame, DeviceNodeGateway, CompanionFocusState } from '../contracts/deviceGateway.js'
 import type { CrossDeviceOrchestratorPort, DeviceOtaServicePort } from '../contracts/deviceOta.js'
 import type { JarvisEvent, JarvisEventBus } from '../contracts/eventBus.js'
 import type { JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore } from '../contracts/jarvisSettings.js'
 import { WEB_SESSION_ID_PATTERN } from '../contracts/jarvisWeb.js'
+import type { VibeFeedbackSample } from '../contracts/livingMemory.js'
 import type { MobilePushProvider } from '../contracts/mobileCompanion.js'
+import type { GenericLifeInterest } from '../contracts/personaExtension.js'
 import type { QqKernelRouterPort } from '../contracts/qqKernelChannel.js'
+import type { SimMoodState } from '../contracts/simulation.js'
 import type { UnifiedScopeKey, UnifiedStoragePort } from '../contracts/unifiedStorage.js'
 import type { StreamingAsrProvider, StreamingTtsProvider, VoiceSessionController } from '../contracts/voiceSession.js'
 import {
@@ -34,12 +37,15 @@ import {
   createCrossDeviceOrchestrator,
   createDeviceNodeGateway,
   createDeviceOtaService,
+  createGroupCulturePersonaExtension,
   createJarvisBuiltinTools,
   createJarvisEventBus,
   createJarvisOwnerBridge,
   createKernelTurnTraceStore,
+  createLifeInterestsPersonaExtension,
   createLightweightParticipationPreCheck,
   createMobilePushRouter,
+  createMoodPersonaExtension,
   createOpenAiStreamingProvider,
   createOpenAiVoiceProviders,
   createPersonaExtensionPipeline,
@@ -64,11 +70,18 @@ import { screenKernelTraceIdentifier } from '../modules/kernel/domain/kernelOutp
 import { isWithinOwnerQuietHours } from '../modules/kernel/domain/goalTrackerPolicy.js'
 import { createButlerGoalTracker } from '../modules/kernel/infrastructure/butlerGoalTracker.js'
 import { createButlerReflectionService } from '../modules/memory/infrastructure/butlerReflectionService.js'
+import { createShilohJournalService, type ShilohJournalService } from '../modules/memory/infrastructure/shilohJournalService.js'
 import { createUnifiedEmbeddingAdapter, type UnifiedEmbeddingConfig } from '../modules/memory/infrastructure/unifiedEmbeddingAdapter.js'
 import { createAgentSecretTextCheck } from '../modules/messaging/infrastructure/agentSecretText.js'
 import { resolveChatCompletionUrl } from '../modules/models/domain/chatCompletionUrl.js'
+import { normalizeGenericLifeInterests } from '../modules/persona/domain/genericLifeInterests.js'
+import { mapMoodTagToAxesDelta, type ExtendedMoodTag } from '../modules/persona/domain/moodTagParser.js'
+import { createPersonaVoiceRenderer } from '../modules/persona/infrastructure/personaVoiceRenderer.js'
 import { createQqGroupGovernanceEngine } from '../modules/qqChannel/infrastructure/qqGroupGovernanceEngine.js'
 import type { AgentDiagnosticInput, AgentDiagnostics } from '../modules/runtime/infrastructure/agentDiagnostics.js'
+import { applyMoodUpdate, type MoodAxis } from '../modules/simulation/domain/mood.js'
+import { defaultSimRuntimeConfig } from '../modules/simulation/domain/simConfig.js'
+import { serializeUnifiedScopeKey } from '../modules/storage/domain/unifiedStorageDomain.js'
 import {
   createFileJarvisSettingsStore,
   DEFAULT_BUTLER_BRIEFING_SETTINGS,
@@ -80,6 +93,7 @@ import {
   DEFAULT_WEEKLY_REFLECTION_SETTINGS,
 } from '../modules/storage/infrastructure/jarvisSettingsStore.js'
 import { openSqliteDeviceStores } from '../modules/storage/infrastructure/sqliteDeviceStore.js'
+import { formatDueOpenLoopPrompt, formatVibeSamplesForPrompt } from '../modules/storage/infrastructure/sqliteLivingMemoryStore.js'
 import { createSqliteUnifiedStorage } from '../modules/storage/infrastructure/sqliteUnifiedStorage.js'
 import type { AgentMcpTools, openAgentMcpTools } from '../modules/tools/infrastructure/agentMcpTools.js'
 import { createStandaloneJarvisEventStreamService } from './standaloneAgentConsoleEvents.js'
@@ -135,6 +149,13 @@ export interface StandaloneJarvisRuntimeOptions {
   readonly resolveDiagnosticScope?: (platform: string, scope: UnifiedScopeKey,
     source?: Pick<KernelTurnInput, 'accountId' | 'connectionId' | 'conversationId'>) => AgentDiagnosticScope | undefined
   readonly extensionRegistry?: CapabilityExtensionRegistry
+  readonly enablePersonaVoice?: boolean
+  readonly qqCoalesce?: {
+    readonly enabled?: boolean
+    readonly wakeWindowMs?: number
+    readonly normalWindowMs?: number
+  }
+  readonly qqMultiBeatDelay?: boolean
   readonly wsDevicePath?: string
   readonly nodeReleaseDir?: string
   readonly now?: () => number
@@ -152,6 +173,7 @@ export interface StandaloneJarvisRuntime {
   readonly briefingService: ButlerBriefingServicePort
   readonly goalTracker: ButlerGoalTrackerPort
   readonly reflectionService: ButlerReflectionServicePort
+  readonly journalService?: ShilohJournalService
   readonly turnTraceStore: KernelTurnTraceStorePort
   readonly groupGovernanceEngine: QqGroupGovernanceEnginePort
   readonly mcpBridge: McpKernelBridgePort
@@ -212,6 +234,13 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const sessionAwareDevices = new Set<string>()
   const checkInBubblesEnabled = new Set<string>()
   const pendingSessionChanges = new Map<string, Promise<void>>()
+  const deviceFocusStates = new Map<string, CompanionFocusState>()
+  const deferredBubblesByDevice = new Map<string, CompanionBubble[]>()
+  const scopeMoods = new Map<string, SimMoodState>()
+  const maxScopeMoods = 256
+  const maxDeferredBubbles = 8
+  const moodHalfLifeMs = defaultSimRuntimeConfig().mood.halfLifeMs
+  let vibeSamplesCache: readonly VibeFeedbackSample[] = []
   let closed = false
   const dbDir = path.resolve(options.dataDir)
   mkdirSync(dbDir, { recursive: true })
@@ -335,6 +364,15 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     })
   }
 
+  const usePersonaVoice = options.enablePersonaVoice ?? Boolean(options.resolveParticipationBackend || options.participationPool)
+  let resolvedVoiceRenderer: ReturnType<typeof createPersonaVoiceRenderer> | undefined
+  const voiceRenderer = usePersonaVoice ? {
+    render: (request: Parameters<ReturnType<typeof createPersonaVoiceRenderer>['render']>[0]) =>
+      resolvedVoiceRenderer
+        ? resolvedVoiceRenderer.render(request)
+        : Promise.resolve({ text: request.fallbackText, renderedByModel: false, fallbackReason: 'provider_unavailable' }),
+  } : undefined
+
   const ownerBridge = createJarvisOwnerBridge({
     storage,
     agentId: options.agentId,
@@ -344,6 +382,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     getPushRouter: () => pushRouter,
     isQqMemorySyncEnabled: () => currentSettings.qqOwnerMemorySync,
     onOwnerEvent: broadcastOwnerEventBubble,
+    resolvePersonaName: () => resolvePersonaInfo(defaultSessionId).personaName,
+    ...(voiceRenderer ? { voiceRenderer } : {}),
     now,
   })
 
@@ -382,6 +422,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const groupGovernanceEngine = createQqGroupGovernanceEngine({
     agentId: options.agentId, ownerUserId: options.ownerUserId, eventBus,
     getSettings: () => currentSettings.groupGovernance ?? DEFAULT_GROUP_GOVERNANCE_SETTINGS,
+    ...(voiceRenderer ? { voiceRenderer } : {}),
     now,
   })
 
@@ -447,6 +488,14 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const resolveParticipationBackend = options.resolveParticipationBackend ?? options.resolveChatBackend
   const participationProvider = options.participationPool ? pooled(() => options.participationPool!)
     : options.resolveParticipationBackend ? observeModel(createModelProvider(resolveParticipationBackend)) : modelProvider
+  if (usePersonaVoice) {
+    resolvedVoiceRenderer = createPersonaVoiceRenderer({
+      modelProvider: participationProvider,
+      resolveModel: () => configuredModel(resolveParticipationBackend()),
+      resolveDefaultPersona: () => resolveSessionPersona(defaultSessionId)?.persona,
+      allowsText,
+    })
+  }
 
   const defaultNodeReleaseDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../node-release')
   const nodeReleaseDir = options.nodeReleaseDir ?? (env.SHILOH_NODE_RELEASE_DIR?.trim() || defaultNodeReleaseDir)
@@ -494,6 +543,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     getOtaService: () => deviceOtaService,
     getCrossDeviceOrchestrator: () => crossDeviceOrchestratorRef,
     goalTracker,
+    allowsText,
+    onVibeSamplesChanged: () => refreshVibeSamples(),
     now,
   })
   const qqRoleTools = new Map([...otherQqAgents].map(id => [id, createJarvisBuiltinTools({
@@ -502,13 +553,115 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     ...(options.webSearch ? { webSearch: options.webSearch } : {}), now,
   }).filter(tool => !tool.name.startsWith('jarvis_device_') && !tool.name.startsWith('shiloh_'))]))
 
+  function nudgeScopeMood(scope: UnifiedScopeKey, tag: ExtendedMoodTag): void {
+    const raw = mapMoodTagToAxesDelta(tag)
+    const deltas: Partial<Record<MoodAxis, number>> = {}
+    let hasDelta = false
+    for (const axis of ['joy', 'anger', 'sorrow', 'fear'] as const) {
+      const val = raw[axis]
+      if (val !== undefined && val !== 0) {
+        deltas[axis] = Math.round(val * 10)
+        hasDelta = true
+      }
+    }
+    if (!hasDelta) return
+    const key = serializeUnifiedScopeKey(scope)
+    const previous = scopeMoods.get(key) ?? null
+    const updated = applyMoodUpdate({
+      mood: previous,
+      deltas,
+      reason: tag,
+      now: now(),
+      halfLifeMs: moodHalfLifeMs,
+      maxStep: 2,
+    }).mood
+    if (scopeMoods.has(key)) scopeMoods.delete(key)
+    while (scopeMoods.size >= maxScopeMoods) {
+      const oldest = scopeMoods.keys().next().value
+      if (oldest === undefined) break
+      scopeMoods.delete(oldest)
+    }
+    scopeMoods.set(key, updated)
+  }
+
+  async function refreshVibeSamples(): Promise<void> {
+    if (!storage.living || closed) return
+    try {
+      vibeSamplesCache = await storage.living.listVibeSamples({ agentId, enabledOnly: true, limit: 50 })
+    } catch { /* Keep previous cache if living memory read fails transiently. */ }
+  }
+
   const personaPipeline = createPersonaExtensionPipeline({
     initialExtensions: [
+      createMoodPersonaExtension({
+        getMood: ctx => currentSettings.personaExtensions.mood
+          ? (scopeMoods.get(serializeUnifiedScopeKey(ctx.scope)) ?? null)
+          : null,
+        halfLifeMs: moodHalfLifeMs,
+      }),
       createRhythmPersonaExtension({
         getRhythm: () => currentSettings.personaExtensions.rhythm && currentSettings.quietHours.enabled
           ? { sleepFrom: currentSettings.quietHours.sleepFrom, sleepTo: currentSettings.quietHours.sleepTo }
           : null,
         timezoneOffsetHours: currentSettings.quietHours.timezoneOffsetHours,
+      }),
+      createGroupCulturePersonaExtension({
+        getGroupMemes: async ctx => {
+          const entries = await storage.longTerm.listEntries({
+            viewerScope: ctx.scope,
+            exactScopeOnly: true,
+            kinds: ['episode'],
+            statuses: ['active'],
+            limit: 12,
+            now: ctx.now,
+          })
+          return entries
+            .filter(entry => (entry.tags.includes('group_culture') || entry.tags.includes('group_lore')) && allowsText(entry.content))
+            .map(entry => entry.content)
+        },
+      }),
+      createLifeInterestsPersonaExtension({
+        getInterests: async ctx => {
+          if (!currentSettings.personaExtensions.lifeInterests) return []
+          const entries = await storage.longTerm.listEntries({
+            viewerScope: ctx.scope,
+            kinds: ['self_note'],
+            statuses: ['active'],
+            limit: 12,
+            now: ctx.now,
+          })
+          const parsed: GenericLifeInterest[] = []
+          for (const entry of entries) {
+            if (!entry.tags.includes('interest') && !entry.tags.includes('life_interest')) continue
+            if (!allowsText(entry.content)) continue
+            try {
+              const raw = JSON.parse(entry.content) as unknown
+              if (Array.isArray(raw)) {
+                parsed.push(...normalizeGenericLifeInterests(raw, 6))
+              } else if (raw && typeof raw === 'object') {
+                parsed.push(...normalizeGenericLifeInterests([raw], 1))
+              } else {
+                const title = entry.content.trim().slice(0, 60)
+                if (title) {
+                  parsed.push({
+                    id: entry.id, kind: 'custom', title, sourceId: entry.id,
+                    status: 'active', addedAt: entry.createdAt, lastSyncAt: entry.updatedAt, notes: [],
+                  })
+                }
+              }
+            } catch {
+              const title = entry.content.trim().slice(0, 60)
+              if (title) {
+                parsed.push({
+                  id: entry.id, kind: 'custom', title, sourceId: entry.id,
+                  status: 'active', addedAt: entry.createdAt, lastSyncAt: entry.updatedAt, notes: [],
+                })
+              }
+            }
+            if (parsed.length >= 6) break
+          }
+          return parsed.slice(0, 6)
+        },
       }),
     ],
   })
@@ -563,34 +716,50 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     const bindings = currentSettings.personaBindings ?? DEFAULT_PERSONA_BINDING_SETTINGS
     const defaultPersonaId = bindings.defaultPersonaId || 'default'
 
-    let selected: { readonly persona: PersonaText; readonly systemContent?: string } | null | undefined
+    let selected: { readonly id?: string; readonly persona: PersonaText; readonly systemContent?: string } | null | undefined
     const deviceId = input.scope.scopeKind === 'device'
       ? input.scope.scopeId
       : input.scope.scopeId.startsWith('device:')
         ? input.scope.scopeId.slice('device:'.length)
         : undefined
 
+    let resolvedPersonaId = input.personaId ?? defaultPersonaId
     if (input.platform === 'qq' && input.personaId) {
       const groupOverride = options.allowQqGroupPersonaOverride && input.scope.scopeKind === 'group' && input.conversationId &&
         Object.hasOwn(bindings.groupPersonas, input.conversationId) ? bindings.groupPersonas[input.conversationId] : undefined
+      if (groupOverride) resolvedPersonaId = groupOverride
       selected = (groupOverride ? catalog.resolvePersonaById(groupOverride) : undefined) ??
         catalog.resolveQqTurnPersona?.(input) ?? catalog.resolvePersonaById(input.personaId)
     } else if (deviceId) {
-      selected = resolveDevicePersona(deviceId)
+      const devicePersona = resolveDevicePersona(deviceId)
+      if (devicePersona?.id) resolvedPersonaId = devicePersona.id
+      selected = devicePersona
     } else if (input.scope.scopeKind === 'group') {
       const explicitId = bindings.groupPersonas[input.scope.scopeId]
       if (explicitId) {
+        resolvedPersonaId = explicitId
         selected = catalog.resolvePersonaById(explicitId) ?? catalog.resolvePersonaById(defaultPersonaId) ?? catalog.resolvePersonaById('default')
       } else {
-        selected = catalog.resolveQqGroupPersona?.(input.scope.scopeId)
+        const groupPersona = catalog.resolveQqGroupPersona?.(input.scope.scopeId)
+        if (groupPersona?.personaId) resolvedPersonaId = groupPersona.personaId
+        selected = groupPersona
           ?? catalog.resolvePersonaById(defaultPersonaId)
           ?? catalog.resolvePersonaById('default')
       }
     } else if (input.scope.scopeKind === 'owner' && input.scope.scopeId.startsWith('web:')) {
-      selected = resolveSessionPersona(input.scope.scopeId.slice(4))
+      const sessionPersona = resolveSessionPersona(input.scope.scopeId.slice(4))
+      if (sessionPersona?.id) resolvedPersonaId = sessionPersona.id
+      selected = sessionPersona
     } else selected = catalog.resolvePersonaById(defaultPersonaId) ?? catalog.resolvePersonaById('default')
 
     if (!selected) return undefined
+    const matchedVibeSamples = vibeSamplesCache.length > 0
+      ? formatVibeSamplesForPrompt(vibeSamplesCache.filter(sample =>
+          sample.enabled &&
+          (sample.personaId === 'default' || sample.personaId === resolvedPersonaId) &&
+          (sample.scopeKind === 'any' || sample.scopeKind === input.scope.scopeKind),
+        ))
+      : undefined
     return buildKernelPersonaSystemPrompt({
       persona: selected.persona,
       ...(selected.systemContent ? { systemContent: selected.systemContent } : {}),
@@ -598,6 +767,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       scopeKind: input.scope.scopeKind,
       platform: input.platform,
       taskFirst: input.classification.taskFirst,
+      ...(matchedVibeSamples && matchedVibeSamples.length > 0 ? { vibeSamples: matchedVibeSamples } : {}),
     })
   }
 
@@ -616,10 +786,30 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     defaultModel: options.resolveChatBackend().model?.trim() || 'gpt-4o-mini',
     baseSystemPrompt: options.baseSystemPrompt?.trim() || DEFAULT_JARVIS_PROMPT,
     isolateDynamicContext: true,
-    progressiveToolDiscoveryThreshold: 24,
+    progressiveToolDiscoveryThreshold: 28,
     timezoneOffsetHours: () => currentSettings.quietHours.timezoneOffsetHours,
     includeMessageTimestamps: true,
     persistToolBreadcrumbs: true,
+    enableSpeakerCard: true,
+    enableMoodTags: true,
+    enableTonePolicy: true,
+    onMoodDetected(mood, scope) {
+      nudgeScopeMood(scope, mood)
+      if (scope.trustDomain === 'owner') {
+        moodService.reportModelMood(mood)
+      }
+    },
+    async resolveDynamicSupplementalContext({ scope, senderId, classification, now: at }) {
+      if (!storage.living || classification.taskFirst || !senderId.trim()) return undefined
+      const due = await storage.living.listDueOpenLoops({ viewerScope: scope, subjectId: senderId, now: at, limit: 3 })
+      for (const loop of due) {
+        const prompt = formatDueOpenLoopPrompt(loop)
+        if (!prompt || !allowsText(prompt)) continue
+        await storage.living.updateOpenLoopStatus(loop.id, 'mentioned', at)
+        return [`【轻挂念，仅供参考】\n${prompt}`]
+      }
+      return undefined
+    },
     sanitizeOutput: sanitizeFinalReplyText,
     allowsOutputText: allowsText,
     ...(diagnostics ? {
@@ -686,7 +876,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         return [...tools, ...deviceTools, ...extTools, ...mcpTools]
       }
       return [
-        ...tools.filter(tool => tool.readOnly === true && !tool.name.startsWith('jarvis_device_') && tool.name !== 'shiloh_list_goals'),
+        ...tools.filter(tool => tool.readOnly === true && !tool.name.startsWith('jarvis_device_') && !tool.name.startsWith('shiloh_')),
         ...extTools.filter(tool => !tool.deviceTool),
         ...mcpTools,
       ]
@@ -715,6 +905,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     getSettings: () => currentSettings.briefing ?? DEFAULT_BUTLER_BRIEFING_SETTINGS,
     getQuietHours: () => currentSettings.quietHours,
     listRecentGoalFindings: () => goalTracker.listRecentGoalFindings(),
+    ...(voiceRenderer ? { voiceRenderer } : {}),
     deliverBriefing: async (report, signal) => {
       const receipt = await ownerBridge.deliverOwnerEvent({
         id: `briefing-${report.kind}-${report.generatedAt}`,
@@ -760,6 +951,21 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     now,
   })
 
+  const journalService = storage.living ? createShilohJournalService({
+    livingMemory: storage.living,
+    storage,
+    agentId: options.agentId,
+    getQuietHours: () => currentSettings.quietHours,
+    modelProvider: participationProvider,
+    resolveModel: () => configuredModel(resolveParticipationBackend()),
+    listRecentGoalFindings: async (since, through) =>
+      (await goalTracker.listRecentGoalFindings())
+        .filter(item => item.ranAt >= since && item.ranAt <= through)
+        .map(item => `${item.title}：${item.summary}`),
+    allowsText,
+    now,
+  }) : undefined
+
   const qqRouter = createQqAgentKernelRouter({
     agentId: options.agentId,
     ownerUserId: options.ownerUserId,
@@ -768,6 +974,29 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     eventBus,
     getSettings: () => currentSettings.qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS,
     addressPreCheck: participationPreCheck,
+    ...(options.qqCoalesce ? { coalesce: options.qqCoalesce } : {}),
+    ...(options.qqMultiBeatDelay ? { multiBeat: { enabled: true, delayEnabled: true } } : {}),
+    onGroupHighlight: async (trigger, scope) => {
+      if (scope.trustDomain !== 'public' || scope.scopeKind !== 'group') return
+      const excerpt = trigger.recentWindow
+        .filter(item => !item.isBot && item.text.trim())
+        .slice(-4)
+        .map(item => `${item.senderName}：${item.text.replace(/\s+/gu, ' ').trim().slice(0, 48)}`)
+        .join(' / ')
+        .slice(0, 220)
+      const content = excerpt ? `群名场面（${trigger.reactorCount}人互动）：${excerpt}` : ''
+      if (!content || !allowsText(content)) return
+      await storage.longTerm.upsertEntry({
+        scope,
+        kind: 'episode',
+        content,
+        epistemic: 'reported',
+        portable: false,
+        tags: ['group_lore', 'group_culture'],
+        provenance: { sourceScopeKey: serializeUnifiedScopeKey(scope), occurredAt: trigger.triggeredAt },
+        now: trigger.triggeredAt,
+      })
+    },
     onAddressCheck(input, code) {
       if (!diagnostics) return
       const scope: UnifiedScopeKey = { trustDomain: 'public', agentId: input.binding?.agentId ?? agentId,
@@ -953,8 +1182,49 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       mood: moodService.getSnapshot().mood, severity, ts: now(),
       ...(category === 'approval' && typeof commitmentId === 'string' && safeId(commitmentId) ? { commitmentId } : {}),
     }
-    await Promise.allSettled(ownerDeviceIds().filter(deviceId => category !== 'checkin' || checkInBubblesEnabled.has(deviceId))
-      .map(deviceId => sendOwnerFrame(deviceId, bubble)))
+    const targets = ownerDeviceIds().filter(deviceId => category !== 'checkin' || checkInBubblesEnabled.has(deviceId))
+    const immediate: string[] = []
+    for (const deviceId of targets) {
+      const focusState = deviceFocusStates.get(deviceId) ?? 'normal'
+      const shouldDefer = category !== 'approval' && severity !== 'critical' &&
+        (focusState === 'deep_focus' || focusState === 'fullscreen_game')
+      if (shouldDefer) {
+        let queue = deferredBubblesByDevice.get(deviceId)
+        if (!queue) {
+          queue = []
+          deferredBubblesByDevice.set(deviceId, queue)
+        }
+        if (queue.length >= maxDeferredBubbles) queue.shift()
+        queue.push(bubble)
+      } else {
+        immediate.push(deviceId)
+      }
+    }
+    await Promise.allSettled(immediate.map(deviceId => sendOwnerFrame(deviceId, bubble)))
+  }
+
+  async function handleCompanionPresence(deviceId: string, frame: Frame<'companion_presence'>): Promise<void> {
+    if (!isConnectedOwner(deviceId)) return
+    const previous = deviceFocusStates.get(deviceId) ?? 'normal'
+    deviceFocusStates.set(deviceId, frame.focusState)
+    const wasFocused = previous === 'deep_focus' || previous === 'fullscreen_game'
+    if (!wasFocused || frame.focusState !== 'normal') return
+    const deferred = deferredBubblesByDevice.get(deviceId)
+    if (!deferred || deferred.length === 0) return
+    deferredBubblesByDevice.delete(deviceId)
+    const merged: CompanionBubble = deferred.length === 1
+      ? deferred[0]!
+      : {
+          type: 'companion_bubble',
+          bubbleId: randomUUID(),
+          category: 'checkin',
+          title: displayText(`刚才有 ${deferred.length} 条消息`, 160),
+          message: displayText(deferred.map(item => `· ${item.title}：${item.message}`).join('\n'), 1_000),
+          mood: moodService.getSnapshot().mood,
+          severity: 'info',
+          ts: now(),
+        }
+    await sendOwnerFrame(deviceId, merged)
   }
 
   async function saveSessionPersona(deviceId: string, sessionId: string, personaId: string | null): Promise<boolean> {
@@ -1089,6 +1359,9 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       case 'companion_set_session':
         await queueSessionChange(device.deviceId, () => setCompanionSession(device.deviceId, frame))
         break
+      case 'companion_presence':
+        await handleCompanionPresence(device.deviceId, frame)
+        break
       case 'approval_decision':
         await decideCompanionApproval(device.deviceId, frame)
         break
@@ -1209,7 +1482,15 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       now,
     }),
     ...createStandalonePhase9ConsoleServices({
-      goalTracker, reflectionService, getGovernanceStatus: () => groupGovernanceEngine.getStatus(), allowsText, now,
+      goalTracker,
+      reflectionService,
+      getGovernanceStatus: () => groupGovernanceEngine.getStatus(),
+      ...(storage.living ? { livingMemory: storage.living } : {}),
+      ...(journalService ? { journalService } : {}),
+      agentId: options.agentId,
+      onVibeSamplesChanged: refreshVibeSamples,
+      allowsText,
+      now,
     }),
   ]
 
@@ -1225,6 +1506,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     briefingService,
     goalTracker,
     reflectionService,
+    ...(journalService ? { journalService } : {}),
     turnTraceStore,
     groupGovernanceEngine,
     mcpBridge,
@@ -1244,16 +1526,22 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       void settingsStore.load().then(snapshot => {
         if (!closed) applySettings(snapshot)
       }).catch(() => { /* Keep safe defaults if settings file cannot be read on startup. */ })
+      void refreshVibeSamples()
       scheduler.start()
       memoryConsolidator.start()
       briefingService.start()
       goalTracker.start()
       reflectionService.start()
+      journalService?.start()
     },
     async close() {
       if (closed) return
       closed = true
+      qqRouter.close?.()
       groupGovernanceEngine.close()
+      deviceFocusStates.clear()
+      deferredBubblesByDevice.clear()
+      scopeMoods.clear()
       detachInteractive()
       detachApprovalUpdates()
       detachMood()
@@ -1262,9 +1550,10 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       briefingService.stop()
       goalTracker.stop()
       reflectionService.stop()
+      journalService?.stop()
       memoryConsolidator.stop()
       scheduler.stop()
-      await Promise.all([goalTracker.waitForIdle(), reflectionService.waitForIdle()])
+      await Promise.all([goalTracker.waitForIdle(), reflectionService.waitForIdle(), journalService?.waitForIdle()])
       embeddingAdapter.dispose()
       await mcpBridge.close()
       await wsDeviceServer.close()

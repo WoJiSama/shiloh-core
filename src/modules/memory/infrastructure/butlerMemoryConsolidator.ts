@@ -46,16 +46,32 @@ interface ExtractedMemory {
   readonly supersedesId?: string
 }
 
+interface ExtractedOpenLoop {
+  readonly topic: string
+  readonly contextExcerpt?: string
+  readonly followUpHours: number
+  readonly expiresInDays: number
+  readonly sourceMessageId?: string
+  readonly subjectId?: string
+}
+
 const MAX_SUMMARY_LENGTH = 1_200
 const MAX_EXTRACTED_MEMORIES = 8
+const MAX_EXTRACTED_OPEN_LOOPS = 3
+const DEFAULT_OPEN_LOOP_FOLLOW_UP_HOURS = 18
+const DEFAULT_OPEN_LOOP_EXPIRES_DAYS = 7
+const HOUR_MS = 3_600_000
+const DAY_MS = 86_400_000
 const SESSION_PAGE_SIZE = 50
 const MEMORY_KINDS = ['person_fact', 'preference', 'relationship', 'episode', 'knowledge', 'self_note'] as const
 const factInstructions = [
   `In "memories", return an array of up to ${MAX_EXTRACTED_MEMORIES} durable memories directly supported by the new messages. Omit guesses and credentials.`,
   `Each memory has kind (${MEMORY_KINDS.join(', ')}), content (4 to 400 characters), importance, confidence, and tags.`,
+  'For public group sessions, you may optionally tag shared running jokes or norms as "group_lore" or "group_culture" on episode/knowledge memories.',
   'Set sourceMessageId to the exact transcript message ID that supports each memory. For personal facts or preferences, prefer the user message.',
   'For a memory about a participant, use their transcript senderId as subjectId.',
   'Omit memories already captured in existingMemories for the same person. If a new message updates or contradicts one, include supersedesId with its exact existing memory ID.',
+  `Optionally return "openLoops" (up to ${MAX_EXTRACTED_OPEN_LOOPS} items): upcoming personal events or concerns mentioned by a user that warrant a gentle follow-up later (e.g. exam, dentist, interview, waiting for package, fixing a bug tomorrow). Each item has topic (4-120 chars), optional contextExcerpt (<=160 chars), followUpHours (number 4..168, default ${DEFAULT_OPEN_LOOP_FOLLOW_UP_HOURS}), expiresInDays (number 2..14, default ${DEFAULT_OPEN_LOOP_EXPIRES_DAYS}), sourceMessageId, and subjectId.`,
 ].join('\n')
 
 function systemPrompt(updateSummary: boolean, extractFacts: boolean): string {
@@ -80,11 +96,42 @@ function clampRating(value: unknown, fallback: number): number {
   return typeof value === 'number' && !Number.isNaN(value) ? Math.max(0.1, Math.min(1, value)) : fallback
 }
 
-function parseModelOutput(output: string, factsOnly: boolean): { summary: string; memories: ExtractedMemory[] } | null {
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback
+}
+
+function parseOpenLoops(raw: unknown): ExtractedOpenLoop[] {
+  if (!Array.isArray(raw)) return []
+  const loops: ExtractedOpenLoop[] = []
+  for (const candidate of raw) {
+    if (!isRecord(candidate) || typeof candidate.topic !== 'string') continue
+    const topic = candidate.topic.trim()
+    if (topic.length < 4 || topic.length > 120) continue
+    const rawExcerpt = typeof candidate.contextExcerpt === 'string' ? candidate.contextExcerpt.trim().slice(0, 160) : ''
+    const sourceMessageId = typeof candidate.sourceMessageId === 'string' ? candidate.sourceMessageId.trim() : ''
+    const subjectId = typeof candidate.subjectId === 'string' ? candidate.subjectId.trim() : ''
+    loops.push({
+      topic,
+      ...(rawExcerpt ? { contextExcerpt: rawExcerpt } : {}),
+      followUpHours: clampNumber(candidate.followUpHours, 4, 168, DEFAULT_OPEN_LOOP_FOLLOW_UP_HOURS),
+      expiresInDays: clampNumber(candidate.expiresInDays, 2, 14, DEFAULT_OPEN_LOOP_EXPIRES_DAYS),
+      ...(sourceMessageId ? { sourceMessageId } : {}),
+      ...(subjectId ? { subjectId } : {}),
+    })
+    if (loops.length === MAX_EXTRACTED_OPEN_LOOPS) break
+  }
+  return loops
+}
+
+function parseModelOutput(output: string, factsOnly: boolean): {
+  summary: string
+  memories: ExtractedMemory[]
+  openLoops: ExtractedOpenLoop[]
+} | null {
   const payload = parseButlerJson(output)
   if (!isRecord(payload)) return null
 
-  const { summary, memories } = payload
+  const { summary, memories, openLoops } = payload
   if ((summary !== undefined && typeof summary !== 'string') || ((factsOnly || memories !== undefined) && !Array.isArray(memories))) {
     return null
   }
@@ -109,7 +156,11 @@ function parseModelOutput(output: string, factsOnly: boolean): { summary: string
     })
     if (extracted.length === MAX_EXTRACTED_MEMORIES) break
   }
-  return { summary: summary?.trim().slice(0, MAX_SUMMARY_LENGTH) ?? '', memories: extracted }
+  return {
+    summary: summary?.trim().slice(0, MAX_SUMMARY_LENGTH) ?? '',
+    memories: extracted,
+    openLoops: parseOpenLoops(openLoops),
+  }
 }
 
 function mergeDeterministicSummary(activeSummary: string, messages: readonly WorkingMessageRecord[]): string {
@@ -151,7 +202,7 @@ function skipped(scopeKey: string, skippedReason: string): ButlerConsolidationRu
 
 export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidatorOptions): ButlerMemoryConsolidatorPort {
   const {
-    storage: { working, longTerm }, agentId, getSettings, modelProvider, resolveModel, embeddingPort, retentionPolicy,
+    storage: { working, longTerm, living }, agentId, getSettings, modelProvider, resolveModel, embeddingPort, retentionPolicy,
     pollIntervalMs = 120_000, now = Date.now,
   } = options
   const agentIds = new Set([agentId, ...(options.additionalAgentIds ?? [])])
@@ -281,8 +332,57 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
     return { extractedMemories, embeddedMemories }
   }
 
+  async function persistOpenLoops(
+    session: WorkingSessionRecord,
+    messages: readonly WorkingMessageRecord[],
+    openLoops: readonly ExtractedOpenLoop[],
+    at: number,
+    redactions?: Awaited<ReturnType<typeof longTerm.getRedactions>>,
+  ): Promise<void> {
+    if (!living || !openLoops.length) return
+    const rules = redactions ?? await longTerm.getRedactions(session.scope.agentId)
+    const sourceMessages = new Map(messages.map(message => [message.id, message]))
+    const isPublic = session.scope.trustDomain === 'public'
+    for (const loop of openLoops) {
+      if (!loop.sourceMessageId) continue
+      const source = sourceMessages.get(loop.sourceMessageId)
+      if (!source || source.role !== 'user') continue
+      if (!isPublic && loop.subjectId && loop.subjectId !== source.senderId) continue
+      const subjectId = source.senderId
+      const provenance = {
+        sourceScopeKey: session.scopeKey,
+        messageId: source.id,
+        authorId: source.senderId,
+        excerpt: source.text.slice(0, 160),
+        occurredAt: source.createdAt,
+      }
+      if (isEntryRedactedByRules({
+        scope: session.scope,
+        scopeKey: session.scopeKey,
+        subjectId,
+        provenance,
+        createdAt: at,
+      }, rules)) continue
+      const followUpAfter = Math.round(source.createdAt + loop.followUpHours * HOUR_MS)
+      const expiresAt = Math.max(followUpAfter + HOUR_MS, Math.round(source.createdAt + loop.expiresInDays * DAY_MS))
+      if (expiresAt <= at) continue
+      await living.createOpenLoop({
+        agentId: session.scope.agentId,
+        scope: session.scope,
+        subjectId,
+        topic: loop.topic,
+        contextExcerpt: loop.contextExcerpt ?? source.text.trim().slice(0, 160),
+        followUpAfter,
+        expiresAt,
+        sourceMessageId: source.id,
+        now: at,
+      })
+    }
+  }
+
   async function retainIdleMemories(scope: UnifiedScopeKey, idle: boolean, at: number): Promise<void> {
     if (idle && retentionPolicy) await longTerm.applyRetention(scope, retentionPolicy, at).catch(() => {})
+    await living?.expireDueOpenLoops(at).catch(() => {})
   }
 
   async function saveFactProgress(session: WorkingSessionRecord, through: number, at: number, signal?: AbortSignal) {
@@ -353,6 +453,9 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
     if (lastMessage && extractFacts && extraction?.memories.length) {
       // Keep the cursor retryable until the facts have been written.
       counts = await persistMemories(session, messages, lastMessage, extraction.memories, settings.embedNewMemories, at, signal)
+    }
+    if (lastMessage && extractFacts && extraction?.openLoops.length) {
+      await persistOpenLoops(session, messages, extraction.openLoops, at)
     }
 
     let newSummaryLength = 0

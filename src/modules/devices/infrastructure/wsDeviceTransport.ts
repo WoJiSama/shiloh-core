@@ -14,7 +14,7 @@ type CompanionHistory = Extract<DeviceGatewayFrame, { type: 'companion_history' 
 const devicePlatforms = [
   'linux_server', 'nas', 'windows_pc', 'macos_pc', 'android', 'ios', 'smart_home', 'custom',
 ] as const satisfies readonly DevicePlatformKind[]
-const moods = ['idle', 'happy', 'thinking', 'working', 'alert', 'sleepy'] as const
+const moods = ['idle', 'happy', 'thinking', 'working', 'alert', 'sleepy', 'curious', 'amused', 'cozy', 'focused'] as const
 const activities = ['idle', 'listening', 'thinking', 'working', 'alert'] as const
 const bubbleCategories = ['reply', 'reminder', 'briefing', 'goal', 'approval', 'alert', 'checkin'] as const
 const bubbleSeverities = ['info', 'warn', 'critical'] as const

@@ -271,6 +271,59 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
       );
     `,
   },
+  {
+    version: 6,
+    name: 'living_memory_open_loops_journal_vibe',
+    sql: `
+      CREATE TABLE IF NOT EXISTS open_loops (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        scope_key TEXT NOT NULL,
+        trust_domain TEXT NOT NULL CHECK (trust_domain IN ('owner', 'public')),
+        subject_id TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        context_excerpt TEXT NOT NULL DEFAULT '',
+        follow_up_after INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'mentioned', 'resolved', 'expired')),
+        source_message_id TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_open_loops_due
+        ON open_loops (agent_id, scope_key, subject_id, status, follow_up_after);
+      CREATE INDEX IF NOT EXISTS idx_open_loops_expires
+        ON open_loops (status, expires_at);
+
+      CREATE TABLE IF NOT EXISTS shiloh_journal_entries (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        day_key TEXT NOT NULL,
+        entry_text TEXT NOT NULL,
+        mood TEXT NOT NULL DEFAULT 'cozy',
+        source_summary_json TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL,
+        UNIQUE (agent_id, day_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_journal_agent_day
+        ON shiloh_journal_entries (agent_id, day_key DESC);
+
+      CREATE TABLE IF NOT EXISTS vibe_feedback_samples (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        persona_id TEXT NOT NULL DEFAULT 'default',
+        scope_kind TEXT NOT NULL DEFAULT 'any' CHECK (scope_kind IN ('any', 'owner', 'private', 'group', 'device')),
+        scenario_tag TEXT NOT NULL DEFAULT '',
+        bad_example TEXT NOT NULL DEFAULT '',
+        preferred_example TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_vibe_samples_lookup
+        ON vibe_feedback_samples (agent_id, persona_id, enabled, created_at DESC);
+    `,
+  },
 ]
 
 export function applyUnifiedSqliteMigrations(db: DatabaseSync, now = Date.now()): number {

@@ -541,7 +541,10 @@ test('Phase 9 console HTTP, live settings, Owner chat tools, briefings and deliv
     const turn = { text: '帮我持续追踪 Beacon', directlyAddressed: true, occurredAt: sundayEvening, senderName: 'Owner' }
     const ownerTurn = await runtime.kernel.runTurn({ ...turn, scope: ownerScope, senderId: 'owner', turnId: 'p9-owner', platform: 'web' })
     assert.equal(ownerTurn.toolCallsExecuted, 1)
-    assert.deepEqual(toolExposures[0]?.filter(name => name.startsWith('shiloh_')), ['shiloh_list_goals', 'shiloh_manage_goal', 'shiloh_track_goal'])
+    assert.deepEqual(toolExposures[0]?.filter(name => name.startsWith('shiloh_')), [
+      'shiloh_group_digest', 'shiloh_vibe_feedback', 'shiloh_journal_read',
+      'shiloh_list_goals', 'shiloh_manage_goal', 'shiloh_track_goal',
+    ])
     toolExposures.length = 0
     const publicTurn = await runtime.kernel.runTurn({ ...turn, scope: publicScope, senderId: 'member', turnId: 'p9-public', platform: 'qq' })
     assert.equal(publicTurn.toolCallsExecuted, 0)

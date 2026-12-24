@@ -10,6 +10,7 @@ import type {
   QqGroupMessageGovernanceInput,
 } from '../../../contracts/butlerAutonomy.js'
 import type { JarvisEventBus } from '../../../contracts/eventBus.js'
+import type { PersonaVoiceRenderer } from '../../persona/infrastructure/personaVoiceRenderer.js'
 import {
   evaluateGroupMessageGovernance,
   findEnabledGovernanceRule,
@@ -47,11 +48,12 @@ export interface QqGroupGovernanceEngineOptions {
   readonly now?: () => number
   readonly generateCode?: () => string | number
   readonly onTimeout?: (event: GroupGovernanceAuditEvent) => void | Promise<void>
+  readonly voiceRenderer?: PersonaVoiceRenderer
 }
 
 export function createQqGroupGovernanceEngine(options: QqGroupGovernanceEngineOptions):
   QqGroupGovernanceEnginePort & { refreshSettings(): void } {
-  const { agentId, ownerUserId, eventBus, getSettings, now = Date.now, generateCode = () => randomInt(1000, 10_000), onTimeout } = options
+  const { agentId, ownerUserId, eventBus, getSettings, now = Date.now, generateCode = () => randomInt(1000, 10_000), onTimeout, voiceRenderer } = options
   const pendingChallenges = new Map<string, PendingChallenge>()
   const burstWindows = new Map<string, Map<string, number[]>>()
   const userWarnCooldowns = new Map<string, number>()
@@ -145,7 +147,24 @@ export function createQqGroupGovernanceEngine(options: QqGroupGovernanceEngineOp
 
   async function promptMember(input: QqGroupJoinEventInput, rule: GroupGovernanceRule, key: string, challenge: PendingChallenge) {
     const { code } = challenge
-    const sent = await sendText(input.sendGroupText, `欢迎入群！请在 ${rule.joinTimeoutSeconds} 秒内回复验证码 ${code} 完成入群验证。`)
+    const fallbackText = `欢迎入群！请在 ${rule.joinTimeoutSeconds} 秒内回复验证码 ${code} 完成入群验证。`
+    let text = fallbackText
+    if (voiceRenderer) {
+      try {
+        const rendered = await voiceRenderer.render({
+          kind: 'group_welcome',
+          facts: { timeoutSeconds: rule.joinTimeoutSeconds, verificationCode: code },
+          requiredTokens: [code],
+          fallbackText,
+          maxChars: 240,
+        })
+        if (rendered.text.trim() && rendered.text.includes(code)) text = rendered.text
+      } catch {
+        text = fallbackText
+      }
+      if (pendingChallenges.get(key) !== challenge) return { handled: true, dryRun: false }
+    }
+    const sent = await sendText(input.sendGroupText, text)
     if (!sent && pendingChallenges.get(key) === challenge) cancelChallenge(key, challenge)
     recordAudit(input, 'join_challenge', sent ? 'prompted' : 'error', false,
       sent ? 'Sent a join verification prompt' : 'Could not confirm delivery of the join verification prompt')
@@ -199,7 +218,29 @@ export function createQqGroupGovernanceEngine(options: QqGroupGovernanceEngineOp
     const escalate = rule.actionMode === 'kick'
     if (rule.actionMode === 'warn') {
       if (reserveWarning(key, at)) {
-        const sent = await sendText(input.sendGroupText, trigger === 'burst_flood' ? '请放慢发言速度，避免刷屏。' : '请勿在群内发送广告。')
+        const fallbackText = trigger === 'burst_flood' ? '请放慢发言速度，避免刷屏。' : '请勿在群内发送广告。'
+        let warningText = fallbackText
+        if (voiceRenderer) {
+          try {
+            const rendered = await voiceRenderer.render({
+              kind: 'governance_warn',
+              facts: {
+                groupId: input.groupId,
+                trigger,
+                ...(trigger === 'burst_flood' ? { burstMaxMessages: rule.burstMaxMessages, burstWindowSeconds: rule.burstWindowSeconds } : {}),
+              },
+              fallbackText,
+              maxChars: 200,
+            })
+            if (rendered.text.trim()) warningText = rendered.text
+          } catch {
+            warningText = fallbackText
+          }
+          if (closed || activeRule(input.groupId) !== rule) {
+            return { handled: false, shortCircuitLlm: false }
+          }
+        }
+        const sent = await sendText(input.sendGroupText, warningText)
         outcome = sent ? 'warned' : 'error'
         if (!sent) detail += '. Could not confirm warning delivery'
       } else {

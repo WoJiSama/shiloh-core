@@ -177,6 +177,118 @@ internal static class NativeMethods
         }
     }
 
+    private static readonly HashSet<string> ShellProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ShilohCompanion", "explorer", "SearchHost", "StartMenuExperienceHost",
+        "ShellExperienceHost", "TextInputHost", "LockApp",
+    };
+
+    private static readonly HashSet<string> ShellWindowClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
+    };
+
+    private static readonly HashSet<string> DeepFocusProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Code", "devenv", "rider64", "idea64", "pycharm64", "webstorm64", "goland64", "clion64",
+        "Cursor", "Antigravity", "WindowsTerminal", "Teams", "Zoom", "wemeetapp", "Feishu",
+    };
+
+    private const uint AwayIdleThresholdMs = 5u * 60u * 1000u;
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(nint window, out NativeRect rect);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(nint window);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconic(nint window);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetClassNameW", ExactSpelling = true)]
+    private static extern int GetClassName(nint window, StringBuilder className, int capacity);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetLastInputInfo(ref LastInputInfo info);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInputInfo
+    {
+        public uint CbSize;
+        public uint DwTime;
+    }
+
+    internal static uint GetUserIdleMilliseconds()
+    {
+        var info = new LastInputInfo { CbSize = (uint)Marshal.SizeOf<LastInputInfo>() };
+        if (!GetLastInputInfo(ref info)) return 0;
+        return unchecked((uint)Environment.TickCount - info.DwTime);
+    }
+
+    internal static bool IsExternalFullscreenAppActive(int selfPid)
+    {
+        var window = GetForegroundWindow();
+        if (window == 0 || !IsWindowVisible(window) || IsIconic(window)) return false;
+        if (GetWindowThreadProcessId(window, out var pid) == 0 || pid == 0 || pid > int.MaxValue || pid == selfPid)
+            return false;
+
+        var className = new StringBuilder(128);
+        if (GetClassName(window, className, className.Capacity) > 0 &&
+            ShellWindowClasses.Contains(className.ToString()))
+            return false;
+
+        try
+        {
+            using var process = Process.GetProcessById((int)pid);
+            if (ShellProcessNames.Contains(process.ProcessName)) return false;
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or Win32Exception)
+        {
+            return false;
+        }
+
+        if (!GetWindowRect(window, out var rect)) return false;
+        var bounds = Screen.FromHandle(window).Bounds;
+        return rect.Left <= bounds.Left && rect.Top <= bounds.Top &&
+               rect.Right >= bounds.Right && rect.Bottom >= bounds.Bottom;
+    }
+
+    internal static string ClassifyFocusState(int selfPid)
+    {
+        if (GetUserIdleMilliseconds() >= AwayIdleThresholdMs) return "away";
+        if (IsExternalFullscreenAppActive(selfPid)) return "fullscreen_game";
+
+        var window = GetForegroundWindow();
+        if (window != 0 && GetWindowThreadProcessId(window, out var pid) != 0 &&
+            pid != 0 && pid <= int.MaxValue && pid != selfPid)
+        {
+            try
+            {
+                using var process = Process.GetProcessById((int)pid);
+                if (DeepFocusProcessNames.Contains(process.ProcessName)) return "deep_focus";
+            }
+            catch (Exception error) when (error is ArgumentException or InvalidOperationException or Win32Exception)
+            {
+                // Transient process exit falls through to normal.
+            }
+        }
+
+        return "normal";
+    }
+
     internal static (string AppName, string Title, int Pid, long CapturedAt)? CaptureExternalForegroundWindow(int selfPid)
     {
         var window = GetForegroundWindow();

@@ -7,6 +7,7 @@ import type {
 import type { DeviceNodeGateway } from '../../../contracts/deviceGateway.js'
 import type { CrossDeviceOrchestratorPort } from '../../../contracts/deviceOta.js'
 import type { UnifiedStoragePort } from '../../../contracts/unifiedStorage.js'
+import type { PersonaVoiceRenderer } from '../../persona/infrastructure/personaVoiceRenderer.js'
 import { isSleeping, isValidRhythmWindow } from '../../simulation/domain/rhythm.js'
 import { createAtomicJsonFile } from '../../storage/infrastructure/atomicJsonFile.js'
 
@@ -28,6 +29,7 @@ export interface ButlerBriefingServiceOptions {
   readonly getSettings: () => ButlerBriefingSettings
   readonly getQuietHours: () => QuietHours
   readonly deliverBriefing?: (report: ButlerBriefingReport, signal?: AbortSignal) => Promise<boolean>
+  readonly voiceRenderer?: PersonaVoiceRenderer
   readonly pollIntervalMs?: number
   readonly now?: () => number
 }
@@ -84,7 +86,7 @@ function itemTitles(items: readonly { readonly title: string }[]): string {
 export function createButlerBriefingService(options: ButlerBriefingServiceOptions): ButlerBriefingServicePort {
   const {
     storage: { commitments }, stateFilePath, agentId, ownerUserId, deviceGateway, getCrossDeviceOrchestrator,
-    getSettings, getQuietHours, deliverBriefing, listRecentGoalFindings, pollIntervalMs = 60_000, now = Date.now,
+    getSettings, getQuietHours, deliverBriefing, listRecentGoalFindings, voiceRenderer, pollIntervalMs = 60_000, now = Date.now,
   } = options
   const file = stateFilePath === undefined ? undefined : createAtomicJsonFile(stateFilePath, decodeState, emptyState)
   let localState = emptyState()
@@ -153,22 +155,39 @@ export function createButlerBriefingService(options: ButlerBriefingServiceOption
     bullets.push(...goalBullets)
 
     const title = TITLES[kind]
+    const stats = {
+      upcomingCommitments: upcoming.length,
+      pendingApprovals: approvals.length + unknown.length,
+      onlineDevices,
+      offlineDevices,
+      recentTasks: tasks.length,
+    }
+    const fallbackContent = `${title}\n\n${bullets.length ? bullets.join('\n') : '目前暂无需要留意的事项。'}`
     const suppressedByQuietHours = deliver && !force && settings.respectQuietHours && quietHours.enabled
       && isValidRhythmWindow(quietHours) && isSleeping(localTime(at, quietHours.timezoneOffsetHours).hour, quietHours)
+    let content = fallbackContent
+    if (voiceRenderer && !suppressedByQuietHours && !signal?.aborted && (bullets.length > 0 || kind === 'morning' || kind === 'evening')) {
+      try {
+        const rendered = await voiceRenderer.render({
+          kind: kind === 'evening' ? 'evening_briefing' : 'morning_briefing',
+          facts: { kind, items: bullets, itemCount: bullets.length, stats },
+          fallbackText: fallbackContent,
+          maxChars: 650,
+          ...(signal ? { signal } : {}),
+        })
+        if (rendered.text.trim()) content = rendered.text
+      } catch {
+        content = fallbackContent
+      }
+    }
     const report: ButlerBriefingReport = {
       kind,
       generatedAt: at,
       title,
-      content: `${title}\n\n${bullets.length ? bullets.join('\n') : '目前暂无需要留意的事项。'}`,
+      content,
       delivered: false,
       suppressedByQuietHours,
-      stats: {
-        upcomingCommitments: upcoming.length,
-        pendingApprovals: approvals.length + unknown.length,
-        onlineDevices,
-        offlineDevices,
-        recentTasks: tasks.length,
-      },
+      stats,
     }
 
     const next: BriefingState = { ...state, lastReport: report,

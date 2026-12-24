@@ -11,6 +11,9 @@ export interface ShilohMoodSnapshot extends MoodState {
 const happyDurationMs = 45_000
 const thinking: MoodState = { mood: 'thinking', activity: 'thinking' }
 const idle: MoodState = { mood: 'idle', activity: 'idle' }
+const decayingMoods: ReadonlySet<ShilohMoodKind> = new Set([
+  'happy', 'amused', 'curious', 'cozy', 'focused', 'sleepy',
+])
 const activityPriority: Record<MoodState['activity'], number> = { idle: 0, listening: 1, thinking: 2, working: 3, alert: 4 }
 
 function classifyReply(text: string): ShilohMoodKind {
@@ -60,11 +63,19 @@ export function createShilohMoodService(options: {
     clearTimeout(decay)
     decay = undefined
     settled = state
-    if (state?.mood === 'happy') {
+    if (state && decayingMoods.has(state.mood)) {
       decay = setTimeout(() => settle(), happyDurationMs)
       decay.unref?.()
     }
     refresh()
+  }
+
+  function applyModelMood(mood: ShilohMoodKind, detail = ''): void {
+    if (mood === 'alert') settle(withDetail('alert', 'alert', detail))
+    else if (mood === 'working') settle(withDetail('working', 'working', detail))
+    else if (mood === 'thinking') settle(withDetail('thinking', 'thinking', detail))
+    else if (mood === 'idle') settle()
+    else settle(withDetail(mood, 'idle', detail))
   }
 
   function startTurn() {
@@ -109,14 +120,18 @@ export function createShilohMoodService(options: {
           case 'turn_complete': {
             const state = turns.get(id)
             turns.delete(id)
-            const { status, replyText } = event.result
+            const { status, replyText, detectedMood } = event.result
             if (status === 'failed') settle(withDetail('alert', 'alert', '回合执行失败'))
             else if (status === 'awaiting_approval') settle(approval ? state : withDetail('alert', 'alert', '等待审批'))
             else if (status === 'completed') {
-              const mood = classifyReply(companionDisplayText(replyText, allowsText))
-              if (mood === 'happy') settle({ mood, activity: 'idle' })
-              else if (mood === 'alert') settle(withDetail('alert', 'alert', '请留意回复'))
-              else settle()
+              if (detectedMood !== undefined) {
+                applyModelMood(detectedMood, detectedMood === 'alert' ? '请留意回复' : '')
+              } else {
+                const mood = classifyReply(companionDisplayText(replyText, allowsText))
+                if (mood === 'happy') settle({ mood, activity: 'idle' })
+                else if (mood === 'alert') settle(withDetail('alert', 'alert', '请留意回复'))
+                else settle()
+              }
             } else refresh()
             break
           }
@@ -134,6 +149,7 @@ export function createShilohMoodService(options: {
   return {
     startTurn,
     alert(detail = '') { if (!closed) settle(withDetail('alert', 'alert', detail)) },
+    reportModelMood(mood: ShilohMoodKind, detail = '') { if (!closed) applyModelMood(mood, detail) },
     getSnapshot: refresh,
     subscribe(listener: (state: ShilohMoodSnapshot) => void) {
       if (!closed) {

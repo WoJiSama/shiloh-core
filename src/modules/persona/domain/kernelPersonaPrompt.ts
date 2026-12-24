@@ -16,6 +16,24 @@ export interface KernelPersonaPromptInput {
   readonly scopeKind: UnifiedScopeKey['scopeKind']
   readonly platform: string
   readonly taskFirst: boolean
+  readonly vibeSamples?: readonly string[]
+}
+
+const MAX_VIBE_SAMPLES = 6
+
+function normalizeVibeSamples(samples: readonly string[] | undefined): string[] {
+  if (!Array.isArray(samples) || samples.length === 0) return []
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of samples) {
+    if (typeof raw !== 'string') continue
+    const cleaned = raw.replace(/\s+/gu, ' ').trim()
+    if (!cleaned || seen.has(cleaned)) continue
+    seen.add(cleaned)
+    result.push(cleaned)
+    if (result.length >= MAX_VIBE_SAMPLES) break
+  }
+  return result
 }
 
 function hasConfiguredPersonaContent(persona: PersonaText | null | undefined): boolean {
@@ -66,10 +84,14 @@ export function formatKernelGroupUserMessage(input: {
   readonly senderName: string
   readonly text: string
   readonly ownerUserId?: string
+  readonly compact?: boolean
 }): string {
   const senderId = sanitizeInlineLabel(input.senderId || 'unknown', 64) || 'unknown'
   const senderName = sanitizeInlineLabel(input.senderName || senderId, 64) || senderId
   const isVerifiedOwner = Boolean(input.ownerUserId && input.ownerUserId !== '[object Object]' && senderId === input.ownerUserId)
+  if (input.compact) {
+    return `[${senderName}${isVerifiedOwner ? '·本人' : ''}] ${input.text}`
+  }
   const identityNote = isVerifiedOwner ? '，已核验为本人' : ''
   return `[${senderName} (ID:${senderId}${identityNote})] ${input.text}`
 }
@@ -90,30 +112,34 @@ export function buildKernelPersonaSystemPrompt(input: KernelPersonaPromptInput):
     sections.push(`你是${fallbackName}，保持自然、真诚、简洁、可靠的交流风格。`)
   }
 
+  const vibeLines = normalizeVibeSamples(input.vibeSamples)
+  if (vibeLines.length > 0) {
+    sections.push([
+      '近期偏好表达示范（贴合这种自然口吻与长度）：',
+      ...vibeLines.map(sample => `- ${sample}`),
+    ].join('\n'))
+  }
+
   if (input.trustDomain === 'owner') {
     const channelLabel = input.scopeKind === 'device'
       ? '跨设备终端'
       : input.platform === 'qq'
-        ? 'QQ 私域直连'
+        ? 'QQ 私聊'
         : 'Web 控制台'
     sections.push([
-      '【运行能力与一致人格要求】',
-      `当前会话位于${channelLabel}，对话对象为已核验身份的本人。`,
-      '无论闲聊、查资料还是执行工具/设备任务，都必须始终保持上面绑定人设的身份、称呼关系与说话风格（绝不要擅自改口喊「主人」或套用机械客服腔）。',
-      '收到明确任务、查询或操控设备请求时，保持你的人设身份与称呼，收起多余铺垫，直接准确地调用工具并把结果说清楚。',
-      '你可以使用内置工具查询时间、读写长期记忆、安排定时/周期提醒、搜索资料并操控已配对设备；涉及 L2 高危设备操作前务必等待对方明确确认。',
+      `现在在${channelLabel}，对面就是已核验为本人的熟人。`,
+      '不管闲聊还是做事，都按上面设定的人设、关系和称呼自然相处，绝不要擅自改口喊「主人」或端着客服腔。',
+      '交办具体任务或查设备时干脆利落，先做事说清结果；L2 高危设备操作等对方明确点头再动。',
     ].join('\n'))
   } else if (input.scopeKind === 'group') {
     sections.push([
-      '【公开群聊上下文与隔离规则】',
-      '当前会话为公开群聊。每条用户消息前带有 [名片 (ID:xxx)] 发言人标识，请严格据此分辨是谁在说话。',
-      '若发言人标识包含「已核验为本人」，请按你人设设定中对应的关系和称呼自然称呼对方（例如设定中的称呼），绝不要喊「主人」或机械客服称呼。',
-      '无论群里闲聊还是帮忙处理请求，都始终保持当前绑定人设的身份与语气；同时严守隔离边界，绝不在公开群聊中泄露私域记忆或执行私域设备操控。',
+      '现在在公开群聊，每条消息前的 [名片 (ID:xxx)] 标明了说话人。',
+      '看到「已核验为本人」就按人设里对应的关系自然称呼，绝不要喊「主人」或机械客服称呼。',
+      '保持自己一贯的性格和语气；同时守好隐私边界，绝不在公开群聊中泄露私域记忆或操作私域设备。',
     ].join('\n'))
   } else {
     sections.push([
-      '【公开私聊隔离规则】',
-      '当前为公开域私聊，始终保持当前绑定人设的身份与语气；绝不泄露私域记忆，也不开放私域设备操控。',
+      '现在在公开私聊，保持自己一贯的人设与语气；绝不泄露私域记忆，也不操作私域设备。',
     ].join('\n'))
   }
 

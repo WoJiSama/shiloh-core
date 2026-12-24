@@ -3,6 +3,7 @@ import type { JarvisOwnerBridgeDeliveryReport } from '../../../contracts/jarvisS
 import type { MobilePushPayload } from '../../../contracts/mobileCompanion.js'
 import type { CommitmentRecord, UnifiedScopeKey, UnifiedStoragePort, WorkingMessageRecord } from '../../../contracts/unifiedStorage.js'
 import type { MobilePushRouter } from '../../mobile/infrastructure/mobilePushRouter.js'
+import type { PersonaVoiceRenderer } from '../../persona/infrastructure/personaVoiceRenderer.js'
 import type { CommitmentDispatchOutcome } from './proactiveScheduler.js'
 
 export interface JarvisOwnerBridgeOptions {
@@ -16,6 +17,8 @@ export interface JarvisOwnerBridgeOptions {
   readonly getPushRouter?: () => MobilePushRouter | undefined
   readonly isQqMemorySyncEnabled?: () => boolean
   readonly onOwnerEvent?: (event: JarvisEvent) => void | Promise<void>
+  readonly voiceRenderer?: PersonaVoiceRenderer
+  readonly resolvePersonaName?: () => string
   readonly now?: () => number
 }
 
@@ -61,8 +64,16 @@ function parsePayload(payloadJson: string): Record<string, unknown> | undefined 
 export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): JarvisOwnerBridge {
   const {
     storage, agentId, ownerUserId, defaultWebSessionId = 'default', sendQqOwnerText,
-    getPushRouter, isQqReminderAgent, isQqMemorySyncEnabled, onOwnerEvent, now = Date.now,
+    getPushRouter, isQqReminderAgent, isQqMemorySyncEnabled, onOwnerEvent, voiceRenderer, resolvePersonaName, now = Date.now,
   } = options
+  const getPersonaName = (): string => {
+    if (!resolvePersonaName) return 'Jarvis'
+    try {
+      return resolvePersonaName().trim() || '希洛'
+    } catch {
+      return '希洛'
+    }
+  }
   const webScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: `web:${defaultWebSessionId}` }
   const qqScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'private', scopeId: `qq:${ownerUserId}` }
 
@@ -70,7 +81,7 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
     event?: JarvisEvent, qqSource?: { accountId: string; agentId: string }): Promise<JarvisOwnerBridgeDeliveryReport> {
     const createdAt = now()
     const append = (notification: object) => storage.working.appendMessage({
-      scope: webScope, senderId: qqSource?.agentId ?? agentId, senderName: 'Jarvis', role: 'assistant', text, platformMessageId, createdAt,
+      scope: webScope, senderId: qqSource?.agentId ?? agentId, senderName: getPersonaName(), role: 'assistant', text, platformMessageId, createdAt,
       attachmentsJson: JSON.stringify({ notification }),
     })
     // Commit the timeline entry promptly. External channels are settled independently on the same entry.
@@ -123,7 +134,23 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
       if (event.agentId !== agentId) return { deliveredChannels: [], failedChannels: [], recordedInTimeline: false }
 
       const title = cleanTitle(event.title) || 'Jarvis 通知'
-      const text = notificationText(`[${severityLabels[event.severity]}] ${title}`, event.summary.trim())
+      const defaultText = notificationText(`[${severityLabels[event.severity]}] ${title}`, event.summary.trim())
+      let text = defaultText
+      const isGoalFinding = event.source === 'goal_tracker' || event.source === 'butler_goal_tracker'
+      if (voiceRenderer && !signal?.aborted && event.source !== 'butler_briefing' && event.severity === 'info' && isGoalFinding) {
+        try {
+          const rendered = await voiceRenderer.render({
+            kind: 'goal_finding',
+            facts: { title, summary: event.summary },
+            fallbackText: defaultText,
+            maxChars: 480,
+            ...(signal ? { signal } : {}),
+          })
+          if (rendered.text.trim()) text = clipText(rendered.text, notificationLimit)
+        } catch {
+          text = defaultText
+        }
+      }
       return deliver(text, {
         title: event.title, body: event.summary, severity: event.severity, category: event.category, deepLink,
         ...(event.dedupeKey ? { dedupeKey: event.dedupeKey } : {}), occurredAt: event.occurredAt,
@@ -154,7 +181,23 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
       const occurredAt = typeof event?.occurredAt === 'number' && Number.isInteger(event.occurredAt) ? event.occurredAt : record.scheduleAt
       const dedupeKey = typeof event?.dedupeKey === 'string' && event.dedupeKey.trim() ? event.dedupeKey : undefined
       const platformMessageId = `jarvis-commitment:${record.id}:${record.scheduleAt}`
-      const report = await deliver(notificationText(heading, note), {
+      const defaultText = notificationText(heading, note)
+      let text = defaultText
+      if (voiceRenderer && !signal?.aborted) {
+        try {
+          const rendered = await voiceRenderer.render({
+            kind: 'reminder',
+            facts: { title, note, severity, category },
+            fallbackText: defaultText,
+            maxChars: 420,
+            ...(signal ? { signal } : {}),
+          })
+          if (rendered.text.trim()) text = clipText(rendered.text, notificationLimit)
+        } catch {
+          text = defaultText
+        }
+      }
+      const report = await deliver(text, {
         title: clipText(title, 160), body: clipText(note || heading, 2_000), severity, category, deepLink, occurredAt,
         ...(dedupeKey === undefined ? {} : { dedupeKey }),
       }, platformMessageId, signal, {
@@ -175,7 +218,7 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
         const isUser = input.role === 'user'
         const { record, inserted } = await storage.working.appendMessage({
           scope: qqScope, senderId: isUser ? ownerUserId : agentId,
-          senderName: input.senderName?.trim() || (isUser ? 'Owner' : 'Jarvis'), role: input.role, text,
+          senderName: input.senderName?.trim() || (isUser ? 'Owner' : getPersonaName()), role: input.role, text,
           ...(input.platformMessageId === undefined ? {} : { platformMessageId: input.platformMessageId }),
           createdAt: input.createdAt ?? now(),
         })

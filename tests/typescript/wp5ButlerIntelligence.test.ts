@@ -374,7 +374,7 @@ test('Owner goal management covers updates, manual runs, and terminal states whi
 
   const legacyTools = createJarvisBuiltinTools({ storage, agentId, ownerUserId,
     goalTracker: { createGoal: tracker.createGoal, listGoals: tracker.listGoals } })
-  assert.deepEqual(legacyTools.filter(tool => tool.name.startsWith('shiloh_')).map(tool => tool.name), ['shiloh_list_goals', 'shiloh_track_goal'])
+  assert.deepEqual(legacyTools.filter(tool => tool.name.startsWith('shiloh_') && tool.name.includes('goal')).map(tool => tool.name), ['shiloh_list_goals', 'shiloh_track_goal'])
 })
 
 test('Goal research uses focused queries, enriches public evidence, and supersedes the last active finding', async t => {

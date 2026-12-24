@@ -4,6 +4,7 @@ import type { KernelToolContext, KernelToolDefinition, KernelToolExecutionResult
 import type { UnifiedEmbeddingPort } from '../../../contracts/butlerBrain.js'
 import type { DeviceNodeGateway } from '../../../contracts/deviceGateway.js'
 import type { CrossDeviceOrchestratorPort, DeviceOtaServicePort } from '../../../contracts/deviceOta.js'
+import type { VibeScopeKind } from '../../../contracts/livingMemory.js'
 import type { CommitmentRecord, UnifiedCommitmentStatus, UnifiedScopeKey, UnifiedStoragePort } from '../../../contracts/unifiedStorage.js'
 import { computeNextRecurringSchedule } from '../../events/domain/eventPolicy.js'
 import { canScopeReadLongTermEntry, serializeUnifiedScopeKey } from '../../storage/domain/unifiedStorageDomain.js'
@@ -23,10 +24,13 @@ export interface JarvisBuiltinToolsOptions {
   readonly getCrossDeviceOrchestrator?: () => CrossDeviceOrchestratorPort | undefined
   readonly goalTracker?: Pick<ButlerGoalTracker, 'createGoal' | 'listGoals'> &
     Partial<Pick<ButlerGoalTracker, 'setGoalStatus' | 'runGoalNow' | 'updateGoal'>>
+  readonly allowsText?: (text: string) => boolean
+  readonly onVibeSamplesChanged?: () => void | Promise<void>
   readonly now?: () => number
 }
 
 const memoryKinds = ['person_fact', 'preference', 'self_note', 'knowledge'] as const
+const vibeScopeKinds: readonly VibeScopeKind[] = ['any', 'owner', 'private', 'group', 'device']
 const activeCommitmentStatuses: readonly UnifiedCommitmentStatus[] = ['pending', 'awaiting_approval', 'claimed', 'executing']
 const maxMemoryLength = 1000
 const maxQueryLength = 400
@@ -35,6 +39,12 @@ const maxTitleLength = 160
 const maxCronLength = 128
 const maxResults = 20
 const maxWebResultLength = 8000
+const maxDigestGroups = 8
+const maxDigestMessageLength = 180
+const maxDigestHighlights = 6
+const maxDigestSummaryLength = 320
+const urlPattern = /https?:\/\/[^\s<>]+/iu
+const controlCharsPattern = /[\u0000-\u001f\u007f-\u009f]+/gu
 const goalStatusByAction = { pause: 'paused', resume: 'active', complete: 'completed', cancel: 'cancelled' } as const
 const goalActions = ['pause', 'resume', 'complete', 'cancel', 'run_now', 'update'] as const
 const hourMs = 3_600_000
@@ -61,6 +71,24 @@ function readLimit(value: unknown, fallback: number): number {
   if (value === undefined) return fallback
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new ToolInputError('Invalid limit')
   return Math.min(value, maxResults)
+}
+
+function readBoundedInt(value: unknown, field: string, min: number, max: number, fallback: number): number {
+  if (value === undefined) return fallback
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) {
+    throw new ToolInputError(`Invalid ${field}`)
+  }
+  return value
+}
+
+function truncateDigestText(text: string, maxLength: number): string {
+  return text.replace(controlCharsPattern, ' ').replace(/\s+/gu, ' ').trim().slice(0, maxLength)
+}
+
+function matchesDigestGroupId(scopeId: string, groupId: string): boolean {
+  return scopeId === groupId
+    || scopeId === `qq:shared:${groupId}`
+    || (scopeId.startsWith('qq:account:') && scopeId.endsWith(`:${groupId}`))
 }
 
 function readScheduleAtIso(value: unknown): number {
@@ -104,8 +132,8 @@ function reminderRequestIdentity({ platform, turnId, scope, senderId, clientTurn
 
 export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): readonly KernelToolDefinition[] {
   const {
-    storage: { longTerm, commitments }, agentId, ownerUserId, embeddingPort, timezoneOffsetHours, webSearch,
-    deviceGateway, getOtaService, getCrossDeviceOrchestrator, goalTracker, now = Date.now,
+    storage: { working, longTerm, commitments, living }, agentId, ownerUserId, embeddingPort, timezoneOffsetHours, webSearch,
+    deviceGateway, getOtaService, getCrossDeviceOrchestrator, goalTracker, allowsText, onVibeSamplesChanged, now = Date.now,
   } = options
   const ownerTarget: UnifiedScopeKey = { agentId, trustDomain: 'owner', scopeKind: 'owner', scopeId: ownerUserId }
   const tools: KernelToolDefinition[] = [
@@ -285,6 +313,148 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
         await context.ensureCurrent()
         const cancelled = await commitments.cancel(id, 'cancelled_by_owner', now())
         return cancelled ? succeeded(commitmentSummary(cancelled)) : failed('Commitment cannot be cancelled')
+      },
+    },
+    {
+      name: 'shiloh_group_digest',
+      description: 'Owner-only read-only digest of recent public group discussions visible to Shiloh (mentions of owner, active topics, shared links, and highlights). Strictly one-way: never exposes owner data to groups.',
+      parameters: objectParameters({
+        hours: { type: 'integer', minimum: 1, maximum: 72 },
+        groupId: textParameter(maxIdLength),
+        keyword: textParameter(120),
+        limitPerGroup: { type: 'integer', minimum: 1, maximum: 25 },
+      }),
+      riskTier: 'L0_READ',
+      readOnly: true,
+      async execute(input, context) {
+        if (context.scope.trustDomain !== 'owner' || context.scope.agentId !== agentId) {
+          return failed('Permission denied. Owner scope required')
+        }
+        const hours = readBoundedInt(input.hours, 'hours', 1, 72, 24)
+        const groupId = input.groupId === undefined ? undefined : readText(input.groupId, 'groupId', maxIdLength)
+        const keyword = input.keyword === undefined ? undefined : readText(input.keyword, 'keyword', 120)
+        const limitPerGroup = readBoundedInt(input.limitPerGroup, 'limitPerGroup', 1, 25, 12)
+        const at = now()
+        const cutoff = at - hours * hourMs
+        await context.ensureCurrent()
+        if (!working.listSessions) {
+          return succeeded({ hours, groupsScanned: 0, groups: [] })
+        }
+        const sessions = await working.listSessions({ trustDomain: 'public', agentId, scopeKind: 'group', limit: 30 })
+        const matchedSessions = groupId === undefined
+          ? sessions
+          : sessions.filter(session => matchesDigestGroupId(session.scope.scopeId, groupId))
+        const keywordLower = keyword?.toLowerCase()
+        const ownerLower = ownerUserId.trim().toLowerCase()
+        const groups: Array<{
+          scopeId: string
+          activeSummary: string
+          messageCount: number
+          highlights: Array<{ senderName: string; role: string; text: string; createdAt: number }>
+          recentMessages: Array<{ senderName: string; role: string; text: string; createdAt: number }>
+        }> = []
+
+        for (const session of matchedSessions) {
+          if (groups.length >= maxDigestGroups) break
+          const messages = await working.listRecentMessages(session.scope, {
+            limit: Math.max(limitPerGroup * 3, 60),
+            includeRecalled: false,
+            now: at,
+          })
+          const inWindow = messages.filter(message =>
+            message.recalledAt === null
+            && message.createdAt >= cutoff
+            && message.createdAt <= at
+            && allowsText?.(message.text) !== false
+            && (!keywordLower || message.text.toLowerCase().includes(keywordLower)),
+          )
+          if (!inWindow.length) continue
+          const formatMessage = (message: (typeof inWindow)[number]) => ({
+            senderName: truncateDigestText(message.senderName, 60),
+            role: message.role,
+            text: truncateDigestText(message.text, maxDigestMessageLength),
+            createdAt: message.createdAt,
+          })
+          const highlights = inWindow
+            .filter(message =>
+              (ownerLower.length > 0 && message.text.toLowerCase().includes(ownerLower))
+              || urlPattern.test(message.text),
+            )
+            .slice(-maxDigestHighlights)
+            .map(formatMessage)
+          const recentMessages = inWindow.slice(-limitPerGroup).map(formatMessage)
+          const safeSummary = allowsText?.(session.activeSummary) === false
+            ? ''
+            : truncateDigestText(session.activeSummary, maxDigestSummaryLength)
+          groups.push({
+            scopeId: session.scope.scopeId,
+            activeSummary: safeSummary,
+            messageCount: inWindow.length,
+            highlights,
+            recentMessages,
+          })
+        }
+        return succeeded({ hours, groupsScanned: matchedSessions.length, groups })
+      },
+    },
+    {
+      name: 'shiloh_vibe_feedback',
+      description: 'Owner-only tool to record a tone/style preference sample (vibe tuning) so Shiloh adapts her phrasing to your taste over time.',
+      parameters: objectParameters({
+        preferredExample: textParameter(240),
+        badExample: textParameter(240),
+        scenarioTag: textParameter(60),
+        scopeKind: { type: 'string', enum: vibeScopeKinds },
+        note: textParameter(160),
+        personaId: textParameter(80),
+      }, ['preferredExample']),
+      riskTier: 'L1_SAFE_WRITE',
+      async execute(input, context) {
+        if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
+        if (!living) return failed('Living memory store is unavailable')
+        const preferredExample = readText(input.preferredExample, 'preferredExample', 240)
+        const badExample = input.badExample === undefined ? undefined : readText(input.badExample, 'badExample', 240)
+        const scenarioTag = input.scenarioTag === undefined ? undefined : readText(input.scenarioTag, 'scenarioTag', 60)
+        const scopeKind = input.scopeKind === undefined
+          ? undefined
+          : vibeScopeKinds.find(candidate => candidate === input.scopeKind)
+        if (input.scopeKind !== undefined && !scopeKind) throw new ToolInputError('Invalid scopeKind')
+        const note = input.note === undefined ? undefined : readText(input.note, 'note', 160)
+        const personaId = input.personaId === undefined ? undefined : readText(input.personaId, 'personaId', 80)
+        for (const text of [preferredExample, badExample, scenarioTag, note]) {
+          if (text && allowsText?.(text) === false) return failed('Input rejected by safety policy')
+        }
+        await context.ensureCurrent()
+        const saved = await living.saveVibeSample({
+          agentId,
+          preferredExample,
+          ...(badExample === undefined ? {} : { badExample }),
+          ...(scenarioTag === undefined ? {} : { scenarioTag }),
+          ...(scopeKind === undefined ? {} : { scopeKind }),
+          ...(note === undefined ? {} : { note }),
+          ...(personaId === undefined ? {} : { personaId }),
+          createdAt: now(),
+        })
+        await onVibeSamplesChanged?.()
+        return succeeded({ id: saved.id, saved: true })
+      },
+    },
+    {
+      name: 'shiloh_journal_read',
+      description: "Owner-only read-only tool to view Shiloh's recent evening journal entries written from real interactions.",
+      parameters: objectParameters({
+        limit: { type: 'integer', minimum: 1, maximum: 30 },
+      }),
+      riskTier: 'L0_READ',
+      readOnly: true,
+      async execute(input, context) {
+        if (context.scope.trustDomain !== 'owner' || context.scope.agentId !== agentId) {
+          return failed('Permission denied. Owner scope required')
+        }
+        const limit = readBoundedInt(input.limit, 'limit', 1, 30, 7)
+        await context.ensureCurrent()
+        const entries = living ? await living.listJournalEntries({ agentId, limit }) : []
+        return succeeded({ entries })
       },
     },
   ]

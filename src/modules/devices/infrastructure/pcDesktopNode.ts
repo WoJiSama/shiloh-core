@@ -136,6 +136,7 @@ export interface PcDesktopNodeHandle extends PcDesktopNode {
   setCompanionSession(input: DeviceFramePayload<'companion_set_session'>): Promise<boolean>
   submitCrossDeviceTask(input: DeviceFramePayload<'task_submit'>): Promise<boolean>
   reportUpdateStatus(status: DeviceFramePayload<'update_status'>): Promise<boolean>
+  reportCompanionPresence?(input: DeviceFramePayload<'companion_presence'>): Promise<boolean>
 }
 
 async function defaultRunCommand(
@@ -1218,6 +1219,7 @@ export function createPcDesktopNode(options: PcDesktopNodeOptions): PcDesktopNod
     setCompanionSession: input => sendFrame({ ...input, type: 'companion_set_session' }),
     submitCrossDeviceTask: input => sendFrame({ ...input, type: 'task_submit' }),
     reportUpdateStatus: status => sendFrame({ ...status, type: 'update_status' }),
+    reportCompanionPresence: input => sendFrame({ ...input, type: 'companion_presence' }),
     getStatus() {
       return { deviceId, name, platform, connected: isConnected(), capabilities }
     },

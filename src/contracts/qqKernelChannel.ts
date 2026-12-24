@@ -44,6 +44,7 @@ export interface QqParticipationDecision {
   readonly directlyAddressed: boolean
   /** An in-message name needs an intent check before it can open a public turn. */
   readonly candidateAlias?: string
+  readonly ambientSignal?: 'help_or_question' | 'social_moment' | 'none'
   readonly reason: string
   readonly trustDomain: TrustDomain
   readonly bypassToHostAdmin?: boolean
@@ -70,12 +71,43 @@ export interface QqIncomingTurnInput {
   readonly signal?: AbortSignal
   readonly isCurrent?: () => boolean
   readonly ensureCurrent?: () => Promise<void>
-  readonly sendReply: (text: string) => Promise<QqReplyDeliveryReceipt | void>
+  readonly sendReply: (text: string, options?: { readonly replyToMessageId?: string }) => Promise<QqReplyDeliveryReceipt | void>
+  readonly sendReaction?: (messageId: string, emojiId: string) => Promise<boolean | void>
+  readonly sendPoke?: (userId: string) => Promise<boolean | void>
+  readonly sendSticker?: (cue: string) => Promise<boolean | void>
+}
+
+export interface QqIncomingNudgeInput {
+  readonly conversationKind: 'private' | 'group'
+  readonly conversationId: string
+  readonly senderId: string
+  readonly senderName: string
+  readonly connectionId?: string
+  readonly accountId?: string
+  readonly binding?: { readonly agentId: string; readonly personaId: string }
+  readonly occurredAt: number
+  readonly signal?: AbortSignal
+  readonly isCurrent?: () => boolean
+  readonly ensureCurrent?: () => Promise<void>
+  readonly sendReply: (text: string, options?: { readonly replyToMessageId?: string }) => Promise<QqReplyDeliveryReceipt | void>
+  readonly sendPoke?: (userId: string) => Promise<boolean | void>
+}
+
+export interface QqNudgeRouteOutcome {
+  readonly handled: boolean
+  readonly replied: boolean
+  readonly pokedBack?: boolean
+  readonly reason: string
+  readonly trustDomain?: TrustDomain
+  readonly delivery?: DeliveryReceipt
 }
 
 export interface QqKernelRouteOutcome {
   readonly handled: boolean
   readonly replied: boolean
+  readonly reactionSent?: boolean
+  readonly beatsSent?: number
+  readonly mergedCount?: number
   readonly reason: string
   readonly trustDomain?: TrustDomain
   readonly approvalAction?: 'list' | 'approve' | 'reject'
@@ -93,5 +125,7 @@ export interface QqKernelRouterStats {
 
 export interface QqKernelRouterPort {
   handleIncomingMessage(input: QqIncomingTurnInput): Promise<QqKernelRouteOutcome>
+  handleIncomingNudge?(input: QqIncomingNudgeInput): Promise<QqNudgeRouteOutcome>
+  close?(): void
   getStats(): QqKernelRouterStats
 }

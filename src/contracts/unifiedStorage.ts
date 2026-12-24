@@ -11,6 +11,8 @@
  *            and L0/L1/L2 action risk tiers)
  */
 
+import type { LivingMemoryStore } from './livingMemory.js'
+
 export type TrustDomain = 'owner' | 'public'
 export type UnifiedScopeKind = 'owner' | 'private' | 'group' | 'channel' | 'device'
 export type SqlDialect = 'sqlite' | 'postgres' | 'mysql'
@@ -459,6 +461,7 @@ export interface UnifiedStoragePort {
   readonly qq?: QqMessageProcessingStore
   readonly longTerm: LongTermMemoryStore
   readonly commitments: UnifiedCommitmentStore
+  readonly living?: LivingMemoryStore
   health(): Promise<UnifiedStorageHealth>
   close(): Promise<void>
 }

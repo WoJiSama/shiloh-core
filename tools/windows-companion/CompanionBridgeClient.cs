@@ -246,15 +246,20 @@ internal sealed class CompanionBridgeClient(string sessionFile, ISynchronizeInvo
     public Task<bool> PostExternalWindowAsync(ExternalWindowSnapshot window) =>
         PostJsonAsync("/api/context/external-window", window);
 
+    public Task<bool> SendPresenceAsync(string focusState, CancellationToken cancellationToken = default) =>
+        focusState is "normal" or "deep_focus" or "fullscreen_game" or "away"
+            ? PostJsonAsync("/api/presence", new { focusState }, cancellationToken)
+            : Task.FromResult(false);
+
     public Task<bool> PostApprovalAsync(string commitmentId, string action) =>
         action is "approve" or "reject" && !string.IsNullOrWhiteSpace(commitmentId)
             ? PostJsonAsync("/api/approval", new { commitmentId, action })
             : Task.FromResult(false);
 
-    private async Task<bool> PostJsonAsync<T>(string path, T payload)
+    private async Task<bool> PostJsonAsync<T>(string path, T payload, CancellationToken cancellationToken = default)
     {
         if (Session is not { } session || sessionCancellation is not { } cancellation) return false;
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token, cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
         using var request = CreateRequest(session, HttpMethod.Post, path);
         request.Content = JsonContent.Create(payload, options: JsonOptions);
@@ -272,7 +277,8 @@ internal sealed class CompanionBridgeClient(string sessionFile, ISynchronizeInvo
     public async Task<byte[]?> FetchAvatarBytesAsync(string personaId, string mood, CancellationToken cancellationToken = default)
     {
         if (Session is not { } session || sessionCancellation is not { } cancellation ||
-            mood is not ("idle" or "happy" or "thinking" or "working" or "alert" or "sleepy")) return null;
+            mood is not ("idle" or "happy" or "thinking" or "working" or "alert" or "sleepy" or
+                         "curious" or "amused" or "cozy" or "focused")) return null;
 
         if (!AvatarPersona.IsMatch(personaId) || personaId.Contains("..", StringComparison.Ordinal) ||
             personaId.EndsWith('.') || ReservedPersona.IsMatch(personaId)) personaId = "default";

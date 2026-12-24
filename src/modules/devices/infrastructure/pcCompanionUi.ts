@@ -71,6 +71,10 @@ const style = String.raw`
   .avatar[data-mood="working"] { --aura: light-dark(#156e9a,#78cfff); }
   .avatar[data-mood="alert"] { --aura: light-dark(#ab3956,#ff9da8); }
   .avatar[data-mood="sleepy"] { --aura: light-dark(#7553a1,#cdb1ff); }
+  .avatar[data-mood="curious"] { --aura: light-dark(#0f7d7a,#5eead4); }
+  .avatar[data-mood="amused"] { --aura: light-dark(#c2581d,#fdba74); }
+  .avatar[data-mood="cozy"] { --aura: light-dark(#a4566e,#f9a8d4); }
+  .avatar[data-mood="focused"] { --aura: light-dark(#2b5cb8,#93c5fd); }
   .avatar img { position: absolute; inset: 1px; width: calc(100% - 2px); height: calc(100% - 2px); border-radius: inherit; object-fit: cover; }
   .avatar svg { width: 100%; height: 100%; }
   .avatar-large { width: 66px; height: 66px; border-radius: 22px; margin-inline: auto; }
@@ -285,7 +289,12 @@ const script = String.raw`
       working: ['干活中', '干活', 'M20 29h6m12 0h6m-21 0v2m18-2v2', 'M28 36q4 3 8 0', 'm47 14 4-4-1 5h4l-5 6 1-6Z'],
       alert: ['待确认', '警惕', 'M22 26v5m20-5v5', 'M30 37a2 2 0 1 0 4 0 2 2 0 1 0-4 0', 'M51 12v5m0 4h.1'],
       sleepy: ['小憩中', '小憩', 'M19 29q4 4 8 0m10 0q4 4 8 0', 'M30 37q2-2 4 0', 'M45 16h5l-5 5h5m1-11h4l-4 4h4'],
+      curious: ['好奇', '好奇', 'M22 27v4m20-5v6', 'M30 37a2 2 0 1 0 4 0', 'M46 14q2-3 4 0'],
+      amused: ['开心打趣', '打趣', 'M19 31q3-5 7-1m12 1q3-5 7-1', 'M27 36q5 6 10 0', 'M48 16l2 2m-2 0l2-2'],
+      cozy: ['惬意', '惬意', 'M19 31q4-3 8 0m10 0q4-3 8 0', 'M29 37q3 2 6 0', 'M48 17c1-2 4-2 4 1'],
+      focused: ['专注', '专注', 'M20 29h6m12 0h6', 'M28 37h8', 'M47 15h6'],
     };
+    const avatarMoodKeys = ['idle', 'happy', 'thinking', 'working', 'alert', 'sleepy'];
     const statusLabels = { queued: '排队中', running: '执行中', awaiting_approval: '待批准', failed: '失败', completed: '已完成' };
     const contextLabels = { window: '上一窗口', clipboard: '剪贴板' };
     const imageExtensions = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
@@ -403,6 +412,30 @@ const script = String.raw`
       } else if (mood === 'sleepy') {
         drawing.append(
           svgNode('path', { d: 'M18 32Q22.5 37 27 32M37 32Q41.5 37 46 32', fill: 'none', stroke: 'var(--aura)', 'stroke-width': 2.8, 'stroke-linecap': 'round' }),
+        );
+      } else if (mood === 'amused') {
+        drawing.append(
+          svgNode('path', { d: 'M17 33Q22 25 27 31M37 32Q42 27 47 32', fill: 'none', stroke: 'var(--aura)', 'stroke-width': 3.2, 'stroke-linecap': 'round' }),
+          svgNode('path', { d: 'M29 40Q35 42 39 38', fill: 'none', stroke: 'var(--aura)', 'stroke-width': 2.2, 'stroke-linecap': 'round' }),
+        );
+      } else if (mood === 'cozy') {
+        drawing.append(
+          svgNode('path', { d: 'M18 33Q22.5 29 27 33M37 33Q41.5 29 46 33', fill: 'none', stroke: 'var(--aura)', 'stroke-width': 2.8, 'stroke-linecap': 'round' }),
+          svgNode('path', { d: 'M29 39Q32 42 35 39', fill: 'none', stroke: 'var(--aura)', 'stroke-width': 2, 'stroke-linecap': 'round' }),
+        );
+      } else if (mood === 'curious') {
+        drawing.append(
+          svgNode('rect', { x: 18, y: 25.5, width: 9, height: 13.5, rx: 4.5, fill: 'var(--aura)' }),
+          svgNode('rect', { x: 38.5, y: 28, width: 7.5, height: 9, rx: 3.75, fill: 'var(--aura)' }),
+          svgNode('circle', { cx: 21, cy: 29, r: 1.7, fill: '#ffffff', opacity: .92 }),
+          svgNode('circle', { cx: 41.2, cy: 30.8, r: 1.2, fill: '#ffffff', opacity: .9 }),
+        );
+      } else if (mood === 'focused') {
+        drawing.append(
+          svgNode('rect', { x: 17.5, y: 28.5, width: 10.5, height: 6.5, rx: 3.25, fill: 'var(--aura)' }),
+          svgNode('rect', { x: 36, y: 28.5, width: 10.5, height: 6.5, rx: 3.25, fill: 'var(--aura)' }),
+          svgNode('circle', { cx: 21, cy: 30.6, r: 1.2, fill: '#ffffff', opacity: .88 }),
+          svgNode('circle', { cx: 39.5, cy: 30.6, r: 1.2, fill: '#ffffff', opacity: .88 }),
         );
       } else {
         const dx = mood === 'thinking' ? 3 : 0;
@@ -1404,6 +1437,7 @@ const script = String.raw`
         sent = true;
         if (clearDraft) {
           command.value = '';
+          command.style.height = '';
           drafts.clear();
           renderDrafts();
         }
@@ -1453,7 +1487,8 @@ const script = String.raw`
     function renderSkins(persona, custom) {
       const focused = skinSlots.contains(document.activeElement) ? document.activeElement.dataset.skinControl : '';
       skinSlots.replaceChildren();
-      for (const [mood, labels] of Object.entries(moods)) {
+      for (const mood of avatarMoodKeys) {
+        const labels = moods[mood];
         const slot = element('div', 'skin-slot');
         const preview = element('span', 'avatar');
         paintAvatar(preview, mood, custom[mood] ? avatarUrl(persona, mood) : undefined);
@@ -1566,6 +1601,88 @@ const script = String.raw`
     };
     window.__shilohCaptureCancelled = () => {
       finishCapture();
+      window.__shilohFocusInput();
+    };
+    function autosizeCommand() {
+      command.style.height = 'auto';
+      const height = command.scrollHeight;
+      if (height > 0) command.style.height = Math.min(180, Math.max(46, height)) + 'px';
+    }
+    function sanitizeInline(value, limit) {
+      return typeof value === 'string' ? value.replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, limit) : '';
+    }
+    function formatDropSize(bytes) {
+      if (!Number.isFinite(bytes) || bytes <= 0) return '';
+      if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+      if (bytes >= 1024) return Math.max(1, Math.round(bytes / 1024)) + ' KB';
+      return Math.round(bytes) + ' B';
+    }
+    function decodeDropFile(item) {
+      if (typeof item.base64 !== 'string' || !item.base64 || typeof item.mime !== 'string') return;
+      const mime = sanitizeInline(item.mime, 128).toLowerCase();
+      if (!/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/u.test(mime)) return;
+      try {
+        const binary = atob(item.base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        const fallback = item.kind === 'image' ? 'image.png' : 'file.txt';
+        return new File([bytes], attachmentName(item.name, fallback), { type: mime });
+      } catch {
+        return;
+      }
+    }
+    window.__shilohHandleDrop = payload => {
+      const items = Array.isArray(payload?.items) ? payload.items : [];
+      if (!items.length) return;
+      if (!skinLayer.hidden) toggleSkins();
+      closeMenu();
+      const files = [];
+      const lines = [];
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
+        if (item.kind === 'image' || item.kind === 'text_file') {
+          const file = decodeDropFile(item);
+          if (file) {
+            files.push(file);
+            continue;
+          }
+          if (item.kind === 'text_file' && typeof item.text === 'string' && item.text.trim()) {
+            const label = attachmentName(item.name, '文件');
+            lines.push('[文件: ' + label + ']\n' + item.text);
+          }
+        } else if ((item.kind === 'url' || item.kind === 'text') && typeof item.text === 'string' && item.text.trim()) {
+          lines.push(item.text.trim());
+        } else if (item.kind === 'file_ref') {
+          const target = sanitizeInline(item.path, 512) || attachmentName(item.name, '');
+          if (target) {
+            const size = formatDropSize(item.sizeBytes);
+            lines.push('[文件引用: ' + target + (size ? ' (' + size + ')' : '') + ']');
+          }
+        }
+      }
+      if (!files.length && !lines.length) return;
+      const source = payload?.sourceWindow;
+      const appName = source && typeof source === 'object' ? sanitizeInline(source.appName, 80) : '';
+      const winTitle = source && typeof source === 'object' ? sanitizeInline(source.title, 80) : '';
+      if (appName && !command.value.trim()) {
+        lines.unshift('[来自 ' + appName + (winTitle ? ' · ' + winTitle : '') + ']');
+      }
+      if (lines.length) {
+        const added = lines.join('\n\n');
+        const current = command.value;
+        const next = current.trim() ? current.trimEnd() + '\n\n' + added : added;
+        command.value = next.slice(0, command.maxLength || 16000);
+        autosizeCommand();
+        command.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      const hint = '已接住拖入内容，按回车发送';
+      if (files.length) {
+        void attachFiles(files).then(() => {
+          if (announce.dataset.error !== 'true') feedback(hint);
+        });
+      } else {
+        feedback(hint);
+      }
       window.__shilohFocusInput();
     };
     window.__shilohOpenBubbleContext = ({ sessionId, commitmentId } = {}) => {

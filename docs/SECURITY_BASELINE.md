@@ -6,6 +6,14 @@
 
 独立 Shiloh v2 的 `AgentKernel` 适用下文的桌面伴侣、Jarvis 回合与审批、v2 记忆整理及 QQ 旁听条目。涉及 `simulation`、`cognition` 和旧 Redis 账本的规则适用于对应兼容路径。上线范围见项目进展。[v2 架构图谱](architecture/shiloh-v2-agent-architecture.md) · [项目进展](project-status.md)
 
+## 2026-12-24 鲜活伴侣与群聊自然交互（Phase A–E）的安全边界
+
+- **QQ 群多方对象消歧与真人化互动**：群活跃发言池（`qqGroupFloor`）与轻量预判仅读取同账号、同群的近期非撤回可见消息并限制长度与控制字符；硬拒绝防火墙在调用预判或主模型前确定性拦截明显指向他人的点名、二方互引与单人自语。同人短窗连发合并（`qqMessageCoalescer`）仅在同一账号、同一群、同一发送者内聚合，批次中任一消息撤回、取消或绑定失权即中止整批。多段拆发（multi-beat）在每一段实际外发前复核 `isCurrent`/`ensureCurrent` 与 `allowsSecretText`，任一段失败或失权立即停止后续分段。React-Only 表情表态、回戳与入站戳一戳（`nudge`）仅限当前有效绑定与合法目标，独立受冷却与每日配额约束；戳一戳事件无消息 ID，不授予依赖原消息的撤回或管理权限。自然语言 L2 审批仅在主人当前作用域存在唯一待审记录或显式引用该审批消息时才解析，存在歧义一律按普通对话处理，不自动放行。
+- **内核人格、说话人印象卡与隐藏情绪标记**：说话人印象卡按当前 `viewerScope` 与 `trustDomain` 检索（`qq:account:` 作用域强制 `exactScopeOnly` 隔离），自动排除已撤回或失效记忆，并与当轮召回按条目 ID 去重。流式隐藏情绪标记（`[[mood:...]]`）在分片输出与工作记忆持久化前完整剥离，不泄露至对外文本或持久化记录；仅当 `scope.trustDomain === 'owner'` 时驱动主人桌宠情绪同步。日常闲聊/任务融合分类与口吻提示不放宽任何工具权限、风险分级或动态上下文隔离边界。
+- **人设口吻统一渲染**：`personaVoiceRenderer` 对早晚简报、主人事件播报和群管理提醒均采用无工具轻量模型调用，输入素材与模型输出双重经过 `allowsText` 凭据检查；涉及入群验证码等精确信息的消息强制校验 `requiredTokens` 原样完整保留，模型超时、失败、含禁词或漏词时无条件降级回原确定性文案。静默时段被抑制的简报跳过模型渲染调用。
+- **活记忆 SQLite v6、单向隐私阀与控制台接口**：SQLite 迁移 v6 新增 `open_loops`、`shiloh_journal_entries` 和 `vibe_feedback_samples`。`open_loops` 沿用 `scope_key`/`trust_domain`/`subject_id` 边界并纳入 `redactSubject` 遗忘清理，到期挂念经 `allowsText` 过滤后仅在非任务回合按对象至多轻触一条。群名场面记录（`groupHighlightDetector`）严格绑定原 `public/group` 作用域（`portable: false`）并经 `allowsText` 过滤。内置工具 `shiloh_group_digest`、`shiloh_vibe_feedback`、`shiloh_journal_read` 严格要求 `trustDomain === 'owner'` 且在公共信任域按 `shiloh_*` 前缀完全隐藏；`shiloh_group_digest` 仅单向汇总公开群非撤回消息并经 `allowsText` 筛选，严禁反向将任何主人域数据带入群聊；`shiloh_vibe_feedback` 经 `allowsText` 核验后写入并同步刷新运行时缓存。晚间日记（`shilohJournalService`）受每日单次上限与 `allowsText` 约束。控制台新增的 6 条接口（`GET /api/jarvis/journal`、`POST /api/jarvis/journal/generate`、`GET/POST/DELETE /api/jarvis/vibe-samples*`、`GET /api/jarvis/open-loops`，均使用小写操作名）复用既有认证、16 KiB 请求体上限、查询参数白名单、`ensureCurrent` 与 `allowsText` 校验。
+- **Windows 桌面伴侣心流守护与拖放边界**：心流守护（`POST /api/presence` → `companion_presence` 帧，由 `deviceNodeGateway` 协议校验后转发）仅上报只读焦点枚举（`normal` / `deep_focus` / `fullscreen_game`），不采集窗口标题正文、不截屏且不监听按键；仅对已认证主人设备生效，期间暂缓普通气泡并在回到 `normal` 时合并推送一条，紧急告警（`critical`）与 L2 审批（`approval`）始终立即穿透不延迟。桌面宠物与聊天窗拖放（`AllowDrop` / `window.__shilohHandleDrop`）仅走本机回环伴侣服务，继续受既有附件 MIME 白名单、体积上限与出站脱敏约束。
+
 ## 2026-12-22 共用模块的权限边界
 
 - 模型控制台的协议、可编辑参数和写入路径由宿主 `standaloneModelSlots.ts` 声明。客户端只能提交目录中的能力和对应字段。保存沿用版本校验和原子提交，热更新仅替换当前能力及其明确关联的开关。读取结果不含明文或加密密钥。保留已存密钥须匹配同一实例、能力和完整服务地址。给备用渠道重新加权、排序或更换密钥时，仅从能识别的原渠道保留附加配置。

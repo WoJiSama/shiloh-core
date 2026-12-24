@@ -58,7 +58,19 @@ export interface DevicePairingTicket {
   readonly expiresAt: number
 }
 
-export type ShilohMoodKind = 'idle' | 'happy' | 'thinking' | 'working' | 'alert' | 'sleepy'
+export type ShilohMoodKind =
+  | 'idle'
+  | 'happy'
+  | 'thinking'
+  | 'working'
+  | 'alert'
+  | 'sleepy'
+  | 'curious'
+  | 'amused'
+  | 'cozy'
+  | 'focused'
+
+export type CompanionFocusState = 'normal' | 'deep_focus' | 'fullscreen_game' | 'away'
 
 export type DeviceGatewayFrame =
   | {
@@ -110,6 +122,11 @@ export type DeviceGatewayFrame =
       readonly sessionId?: string
       readonly personaId?: string | null
       readonly checkInBubblesEnabled?: boolean
+    }
+  | {
+      readonly type: 'companion_presence'
+      readonly focusState: CompanionFocusState
+      readonly ts: number
     }
   | {
       readonly type: 'client_reply'
@@ -274,7 +291,7 @@ export type DeviceGatewayFrame =
 export type DeviceInteractiveInboundFrame = Extract<
   DeviceGatewayFrame,
   { readonly type: 'client_prompt' | 'approval_decision' | 'companion_sync' | 'companion_request_history' |
-    'companion_set_session' | 'task_submit' | 'update_status' }
+    'companion_set_session' | 'companion_presence' | 'task_submit' | 'update_status' }
 >
 
 export interface KnownDeviceSummary {

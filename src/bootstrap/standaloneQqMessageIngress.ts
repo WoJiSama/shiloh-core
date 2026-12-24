@@ -1,7 +1,7 @@
 import sharp from 'sharp'
 import type { ConversationAddress, PlatformUserRef } from '../contracts/agentBinding.js'
 import type { KernelMessageAttachment } from '../contracts/agentKernel.js'
-import type { MessageImage, PlatformConnectionAdapter, PlatformConversationEvent } from '../contracts/platformConnection.js'
+import type { MessageImage, PlatformConnectionAdapter, PlatformConversationEvent, PlatformNudgeEvent } from '../contracts/platformConnection.js'
 import type { IncomingMessage } from '../contracts/platformMessage.js'
 import { MAX_QQ_TURN_IMAGES, type QqIncomingTurnInput, type QqKernelRouterPort, type QqKernelSettings, type QqReplyDeliveryReceipt } from '../contracts/qqKernelChannel.js'
 import { evaluateLegacyConversationBypass } from '../modules/conversation/domain/legacyPersonaRetirement.js'
@@ -41,8 +41,24 @@ interface QqMessageIngressOptions {
   allowsImageSource?(request: IncomingMessage, source: IncomingMessage): Promise<boolean>
   handleGovernance(message: IncomingMessage, isOwner: boolean): Promise<boolean>
   allowsSecretText(text: string): boolean
-  sendReply(text: string, signal: AbortSignal): Promise<QqReplyDeliveryReceipt | void>
+  sendReply(text: string, signal: AbortSignal, options?: { readonly replyToMessageId?: string }): Promise<QqReplyDeliveryReceipt | void>
+  sendReaction?(messageId: string, emojiId: string, signal: AbortSignal): Promise<boolean | void>
+  sendPoke?(userId: string, signal: AbortSignal): Promise<boolean | void>
+  sendSticker?(cue: string, signal: AbortSignal): Promise<boolean | void>
   mirrorOwnerMessage(): void
+}
+
+export interface QqNudgeIngressOptions {
+  readonly adapter: Pick<PlatformConnectionAdapter, 'id' | 'account'>
+  readonly settings: QqKernelSettings
+  readonly ownerId: string | undefined
+  readonly router: Pick<QqKernelRouterPort, 'handleIncomingNudge'> | undefined
+  readonly signal: AbortSignal
+  readonly binding?: QqIncomingTurnInput['binding']
+  allowsKernelNudge(event: PlatformNudgeEvent): boolean
+  ensureKernelNudge?(event: PlatformNudgeEvent): Promise<void>
+  sendReply(text: string, signal: AbortSignal, options?: { readonly replyToMessageId?: string }): Promise<QqReplyDeliveryReceipt | void>
+  sendPoke?(userId: string, signal: AbortSignal): Promise<boolean | void>
 }
 
 async function inlineImage({ mime, base64 }: MessageImage): Promise<KernelMessageAttachment | undefined> {
@@ -174,10 +190,39 @@ export async function routeStandaloneQqMessage(event: MessageEvent, options: QqM
       signal,
       isCurrent: () => options.allowsKernelIncoming(message),
       ...(options.ensureKernelIncoming ? { ensureCurrent: () => options.ensureKernelIncoming!(message) } : {}),
-      sendReply: text => options.sendReply(text, signal),
+      sendReply: (text, replyOptions) => options.sendReply(text, signal, replyOptions),
+      ...(options.sendReaction ? { sendReaction: (messageId, emojiId) => options.sendReaction!(messageId, emojiId, signal) } : {}),
+      ...(options.sendPoke ? { sendPoke: userId => options.sendPoke!(userId, signal) } : {}),
+      ...(options.sendSticker ? { sendSticker: cue => options.sendSticker!(cue, signal) } : {}),
     })
     if (!outcome.handled && isOwner && kind === 'private') options.mirrorOwnerMessage()
   }
   if (options.deferMessageWork) options.deferMessageWork(run)
   else await run()
+}
+
+export async function routeStandaloneQqNudge(event: PlatformNudgeEvent, options: QqNudgeIngressOptions): Promise<boolean> {
+  const { target, sender } = event
+  const { adapter, router, ownerId, signal } = options
+  if (!router?.handleIncomingNudge || (target.kind !== 'private' && target.kind !== 'group') ||
+      !isQqKernelConversation(target, sender.id, options.settings, ownerId) ||
+      signal.aborted || !options.allowsKernelNudge(event)) {
+    return false
+  }
+  const outcome = await router.handleIncomingNudge({
+    conversationKind: target.kind,
+    conversationId: target.id,
+    connectionId: adapter.id,
+    accountId: adapter.account.id,
+    ...(options.binding === undefined ? {} : { binding: options.binding }),
+    senderId: sender.id,
+    senderName: event.senderName ?? sender.id,
+    occurredAt: event.occurredAt,
+    signal,
+    isCurrent: () => options.allowsKernelNudge(event),
+    ...(options.ensureKernelNudge ? { ensureCurrent: () => options.ensureKernelNudge!(event) } : {}),
+    sendReply: (text, replyOptions) => options.sendReply(text, signal, replyOptions),
+    ...(options.sendPoke ? { sendPoke: userId => options.sendPoke!(userId, signal) } : {}),
+  })
+  return outcome.handled
 }
