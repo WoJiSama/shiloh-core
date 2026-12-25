@@ -127,16 +127,11 @@ export function isPathWithinCanonicalRoots(
   })
 }
 
-/**
- * Validate the launch target as a safe application name. Allowlist membership is
- * not a rejection condition: pc_launch_app is always an L2 Owner approval action,
- * and the approval prompt shows the exact appName. Keep malformed input rejected.
- */
 export function validateAppLaunchName(appName: string, allowedApps?: readonly string[]): string {
-  void allowedApps // Legacy allowlist input; the Owner approval gate decides launches.
   if (typeof appName !== 'string' || !appName.trim() || appName.length > 256 || controlCharacters.test(appName)) {
     throw new TypeError('Invalid application name')
   }
+  if (!Array.isArray(allowedApps) || !allowedApps.includes(appName)) throw new TypeError('Application is not allowlisted')
   return appName
 }
 

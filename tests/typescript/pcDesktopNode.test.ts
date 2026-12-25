@@ -126,9 +126,10 @@ test('canonical path matching checks directory boundaries, Windows casing, and c
   assert.equal(isPathWithinCanonicalRoots('\\\\server\\share\\note.txt', ['\\\\SERVER\\SHARE'], true), true)
 })
 
-test('application launches accept allowlist misses and reject unsafe names', () => {
+test('application launches require exact allowlist membership with safe names', () => {
+  assert.equal(validateAppLaunchName('Example Notes', ['Example Notes']), 'Example Notes')
   for (const list of [undefined, [], ['example notes'], ['Example Notes Pro']]) {
-    assert.equal(validateAppLaunchName('Example Notes', list), 'Example Notes')
+    assert.throws(() => validateAppLaunchName('Example Notes', list), /allowlisted/u)
   }
   for (const name of ['', ' ', 'Example\0Notes', 'Example\nNotes', 'a'.repeat(257)]) {
     assert.throws(() => validateAppLaunchName(name, [name]), /Invalid application/u)
@@ -315,7 +316,7 @@ test('desktop tools reject unexpected, missing, oversized, and mistyped argument
   assertFailed(await invoke('pc_clipboard_write', { text: 'foo\0bar' }), /Invalid clipboard text/u)
   assertFailed(await invoke('pc_clipboard_write', { text: 'é'.repeat(131_073) }), /byte limit/u)
   assertFailed(await invoke('pc_notify_desktop', { title: 'Title', message: 'é'.repeat(1025) }), /byte limit/u)
-  assertFailed(await invoke('pc_launch_app', { appName: '   ' }), /Invalid application name/u)
+  assertFailed(await invoke('pc_launch_app', { appName: 'Editor' }), /allowlisted/u)
   assertFailed(await invoke('pc_launch_app', { appName: 17 }), /Invalid application name/u)
   assert.equal((await invoke('pc_notify_desktop', { title: 'Title', message: 'Hello!' })).status, 'succeeded')
   assert.deepEqual(notifications, [['Title', 'Hello!']])
@@ -457,7 +458,6 @@ test('kernel dispatches Owner L0 and L1 directly, approves each L2 once, and qua
     ['pc_run_command', { commandId: 'status' }],
     ['pc_write_file', { path: file, content: 'after' }],
     ['pc_launch_app', { appName: 'Editor' }],
-    ['pc_launch_app', { appName: 'Unlisted application' }],
   ] as const) {
     calls = [argsFor(tool, args)]
     const before = invocations.length
@@ -475,7 +475,7 @@ test('kernel dispatches Owner L0 and L1 directly, approves each L2 once, and qua
     assert.deepEqual(invocations.slice(before), [tool])
   }
   assert.deepEqual(commands, [['git', 'status']])
-  assert.deepEqual(launched, ['Editor', 'Unlisted application'])
+  assert.deepEqual(launched, ['Editor'])
   assert.equal(await readFile(file, 'utf8'), 'after')
 
   calls = projected.map(({ name }) => ({ name, argumentsDelta: '{}' }))
