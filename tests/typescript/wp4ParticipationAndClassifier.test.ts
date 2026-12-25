@@ -403,3 +403,85 @@ test('standalone QQ runtime keeps all three ambient skip paths silent and leaves
   assert.deepEqual(replies, ['请参考软件的安装说明。'])
   assert.equal(runtime.qqRouter.getStats().groupTurns, 1)
 })
+
+test('standalone runtime decouples public QQ ambient replies from owner PC deep_focus and emits privacy-safe ambient diagnostics', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'shiloh-focus-decouple-'))
+  const replies: string[] = []
+  const diagnosticEvents: Array<{ stage: string; operation: string; outcome: string; code?: string; details?: Record<string, unknown> }> = []
+  const daytime = Date.UTC(2026, 11, 20, 6, 0, 0) // 14:00 UTC+8
+  const runtime = createStandaloneJarvisRuntime({
+    dataDir,
+    agentId,
+    ownerUserId,
+    now: () => daytime,
+    qqNaturalDelayEnabled: false,
+    qqAmbientGlance: { enabled: true, debounceMs: 0, intervalMs: 240_000 },
+    resolveChatBackend: () => ({ apiUrl: 'https://model.example.test/v1', model: 'test-model' }),
+    diagnostics: {
+      emit(event) {
+        diagnosticEvents.push({
+          stage: event.stage,
+          operation: event.operation,
+          outcome: event.outcome,
+          ...(event.code === undefined ? {} : { code: event.code }),
+          ...(event.details === undefined ? {} : { details: event.details as Record<string, unknown> }),
+        })
+      },
+      emitFailure(event) {
+        diagnosticEvents.push({ stage: event.stage, operation: event.operation, outcome: event.outcome })
+      },
+      withScope(_scope, _op, fn) { return fn() },
+    },
+    async fetch(_url, init) {
+      const req = JSON.parse(String(init?.body)) as { stream?: boolean }
+      if (!req.stream) {
+        return Response.json({
+          choices: [{ message: { content: JSON.stringify({ action: 'reply', addressee: 'group_open', reason: '聊下雪很有意思' }) } }],
+        })
+      }
+      return Response.json({ choices: [{ message: { content: '真下雪啦，出门记得穿防滑鞋。' } }] })
+    },
+  })
+  t.after(async () => {
+    await runtime.close()
+    await rm(dataDir, { recursive: true, force: true })
+  })
+
+  // Connect an owner PC device and put it in deep_focus
+  const ticket = runtime.deviceGateway.issuePairingTicket({
+    ownerUserId, deviceId: 'pc-focus-1', name: 'Dev PC', platform: 'windows_pc', now: daytime,
+  })
+  const auth = await runtime.deviceGateway.authenticateConnection({
+    type: 'auth_hello', deviceId: 'pc-focus-1', token: ticket.token, version: '1.0.0', capabilities: [],
+  }, { send() {}, close() {} }, daytime)
+  assert.equal(auth.ok, true)
+  runtime.deviceGateway.handleDeviceFrame('pc-focus-1', {
+    type: 'companion_presence', focusState: 'deep_focus', ts: daytime,
+  }, daytime)
+
+  // Public QQ group ambient message without keywords MUST still reply despite owner PC deep_focus
+  const outcome = await runtime.qqRouter.handleIncomingMessage({
+    ...groupMessage,
+    text: '今晚居然下雪了，好冷啊',
+    platformMessageId: 'focus-snow-1',
+    occurredAt: daytime,
+    async sendReply(reply) {
+      replies.push(reply)
+      return { state: 'sent', messageId: 'focus-reply-1' }
+    },
+  })
+  assert.equal(outcome.replied, true)
+  assert.equal(outcome.reason, 'group_ambient_glance')
+  assert.deepEqual(replies, ['真下雪啦，出门记得穿防滑鞋。'])
+
+  const ambientDiag = diagnosticEvents.find(e => e.operation === 'qq_ambient_decision')
+  assert.ok(ambientDiag)
+  assert.equal(ambientDiag.stage, 'runtime')
+  assert.equal(ambientDiag.outcome, 'succeeded')
+  assert.equal(ambientDiag.code, 'reply')
+  assert.equal(ambientDiag.details?.step, 'glance')
+  assert.equal(ambientDiag.details?.rule, 'reply')
+  assert.equal(ambientDiag.details?.field, 'group_open')
+  assert.equal(ambientDiag.details?.dispatched, true)
+  assert.doesNotMatch(JSON.stringify(ambientDiag), /下雪|防滑鞋/u)
+})

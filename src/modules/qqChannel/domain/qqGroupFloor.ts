@@ -8,6 +8,11 @@ export const DEFAULT_MAX_UNQUOTED_ELAPSED_MS = 25_000
 export const DEFAULT_REPLY_EXCERPT_MAX_LENGTH = 120
 export const DEFAULT_HOURLY_AMBIENT_LIMIT = 8
 export const DEFAULT_AMBIENT_WINDOW_MS = 60 * 60_000
+export const DEFAULT_AMBIENT_GLANCE_INTERVAL_MS = 4 * 60_000
+export const DEFAULT_AMBIENT_GLANCE_MAX_INTERVAL_MS = 30 * 60_000
+export const DEFAULT_AMBIENT_GLANCE_DEBOUNCE_MS = 6_000
+export const DEFAULT_AMBIENT_GLANCE_MAX_DEBOUNCE_MS = 15_000
+export const DEFAULT_AMBIENT_GLANCE_MIN_CHARS = 2
 const MAX_AMBIENT_REPLY_TIMESTAMPS = 64
 const MAX_RECENT_BOT_REPLY_IDS = 16
 
@@ -74,6 +79,9 @@ export interface GroupFloorTracker {
   recordUserMessage(input: RecordUserMessageInput): void
   recordBotReply(input: RecordBotReplyInput): void
   recordDirectEngagement(groupKey: string): void
+  getEffectiveGlanceIntervalMs(groupKey: string, now: number, baseIntervalMs: number): number
+  canGlanceAmbient(groupKey: string, now: number, baseIntervalMs: number): boolean
+  markAmbientGlanced(groupKey: string, at: number): void
   getAmbientRhythm(
     groupKey: string,
     now: number,
@@ -163,6 +171,7 @@ export interface ShouldQuoteGroupReplyInput {
 interface InternalGroupFloorState {
   lastReplyAt: number | undefined
   lastAmbientReplyAt: number | undefined
+  lastAmbientGlanceAt: number | undefined
   consecutiveUnansweredAmbient: number
   ambientReplyTimestamps: number[]
   lastInterlocutorId: string
@@ -225,6 +234,18 @@ function pruneAmbientTimestamps(state: InternalGroupFloorState, now: number): vo
   )
 }
 
+function currentUnansweredAmbient(state: InternalGroupFloorState, now: number): number {
+  if (state.consecutiveUnansweredAmbient <= 0) return 0
+  if (
+    state.lastAmbientReplyAt !== undefined &&
+    now >= state.lastAmbientReplyAt &&
+    now - state.lastAmbientReplyAt >= DEFAULT_AMBIENT_WINDOW_MS
+  ) {
+    state.consecutiveUnansweredAmbient = 0
+  }
+  return state.consecutiveUnansweredAmbient
+}
+
 export function createGroupFloorTracker(options: GroupFloorTrackerOptions = {}): GroupFloorTracker {
   const maxGroups = sanitizePositiveInt(options.maxGroups, DEFAULT_FLOOR_MAX_GROUPS)
   const maxSpeakersPerGroup = sanitizePositiveInt(options.maxSpeakersPerGroup, DEFAULT_MAX_SPEAKERS_PER_GROUP)
@@ -242,6 +263,7 @@ export function createGroupFloorTracker(options: GroupFloorTrackerOptions = {}):
     const created: InternalGroupFloorState = {
       lastReplyAt: undefined,
       lastAmbientReplyAt: undefined,
+      lastAmbientGlanceAt: undefined,
       consecutiveUnansweredAmbient: 0,
       ambientReplyTimestamps: [],
       lastInterlocutorId: '',
@@ -353,7 +375,9 @@ export function createGroupFloorTracker(options: GroupFloorTrackerOptions = {}):
       state.interveningOtherCount = 0
       state.interveningSameCount = 0
       state.totalInterveningMessages = 0
+      state.lastAmbientGlanceAt = input.repliedAt
       if (input.wasAmbient === true) {
+        currentUnansweredAmbient(state, input.repliedAt)
         state.lastAmbientReplyAt = input.repliedAt
         state.consecutiveUnansweredAmbient += 1
         pruneAmbientTimestamps(state, input.repliedAt)
@@ -372,6 +396,36 @@ export function createGroupFloorTracker(options: GroupFloorTrackerOptions = {}):
       state.consecutiveUnansweredAmbient = 0
     },
 
+    getEffectiveGlanceIntervalMs(groupKey: string, now: number, baseIntervalMs: number): number {
+      const normalizedBase = sanitizeNonNegative(baseIntervalMs, 0)
+      if (normalizedBase <= 0) return 0
+      const state = groups.get(groupKey)
+      const unanswered = state ? currentUnansweredAmbient(state, now) : 0
+      const multiplier = unanswered >= 2 ? 7.5 : unanswered === 1 ? 3 : 1
+      return Math.min(Math.max(DEFAULT_AMBIENT_GLANCE_MAX_INTERVAL_MS, normalizedBase), Math.round(normalizedBase * multiplier))
+    },
+
+    canGlanceAmbient(groupKey: string, now: number, baseIntervalMs: number): boolean {
+      const state = groups.get(groupKey)
+      if (!state || state.lastAmbientGlanceAt === undefined) return true
+      const normalizedBase = sanitizeNonNegative(baseIntervalMs, 0)
+      if (normalizedBase <= 0) return true
+      if (now < state.lastAmbientGlanceAt) return true
+      const unanswered = currentUnansweredAmbient(state, now)
+      const multiplier = unanswered >= 2 ? 7.5 : unanswered === 1 ? 3 : 1
+      const effectiveInterval = Math.min(
+        Math.max(DEFAULT_AMBIENT_GLANCE_MAX_INTERVAL_MS, normalizedBase),
+        Math.round(normalizedBase * multiplier),
+      )
+      return now - state.lastAmbientGlanceAt >= effectiveInterval
+    },
+
+    markAmbientGlanced(groupKey: string, at: number): void {
+      if (!groupKey) return
+      const state = getOrCreateGroup(groupKey)
+      state.lastAmbientGlanceAt = at
+    },
+
     getAmbientRhythm(
       groupKey: string,
       now: number,
@@ -388,6 +442,7 @@ export function createGroupFloorTracker(options: GroupFloorTrackerOptions = {}):
         }
       }
       pruneAmbientTimestamps(state, now)
+      const unanswered = currentUnansweredAmbient(state, now)
       const ambientRepliesInLastHour = state.ambientReplyTimestamps.length
       const secondsSinceLastAmbientReply =
         state.lastAmbientReplyAt !== undefined && now >= state.lastAmbientReplyAt
@@ -395,7 +450,7 @@ export function createGroupFloorTracker(options: GroupFloorTrackerOptions = {}):
           : undefined
       return {
         ...(secondsSinceLastAmbientReply !== undefined ? { secondsSinceLastAmbientReply } : {}),
-        consecutiveUnansweredAmbient: state.consecutiveUnansweredAmbient,
+        consecutiveUnansweredAmbient: unanswered,
         ambientRepliesInLastHour,
         hourlyAmbientLimit,
         hourlyLimitReached: ambientRepliesInLastHour >= hourlyAmbientLimit,

@@ -29,7 +29,16 @@ import { attachmentMetadata } from '../../kernel/domain/attachmentMetadata.js'
 import { classifyKernelTurn } from '../../kernel/domain/turnClassifier.js'
 import { serializeUnifiedScopeKey } from '../../storage/domain/unifiedStorageDomain.js'
 import { createGroupHighlightDetector, type GroupHighlightTrigger } from '../domain/groupHighlightDetector.js'
-import { createGroupFloorTracker, detectExplicitOtherTarget, evaluateActiveFloorCandidate, shouldQuoteGroupReply } from '../domain/qqGroupFloor.js'
+import {
+  createGroupFloorTracker,
+  DEFAULT_AMBIENT_GLANCE_DEBOUNCE_MS,
+  DEFAULT_AMBIENT_GLANCE_INTERVAL_MS,
+  DEFAULT_AMBIENT_GLANCE_MAX_DEBOUNCE_MS,
+  DEFAULT_AMBIENT_GLANCE_MIN_CHARS,
+  detectExplicitOtherTarget,
+  evaluateActiveFloorCandidate,
+  shouldQuoteGroupReply,
+} from '../domain/qqGroupFloor.js'
 import {
   createQqMicroInteractionPolicy,
   isShortWakeSetupMessage,
@@ -49,6 +58,25 @@ import {
   mergeQqIncomingBatch,
 } from './qqMessageCoalescer.js'
 
+export interface QqAmbientDecisionEvent {
+  readonly trigger: 'cue' | 'social' | 'glance'
+  readonly action: 'silent' | 'react' | 'sticker' | 'reply' | 'none'
+  readonly addressee?: 'bot' | 'other_human' | 'group_open' | 'unclear'
+  readonly outcome: 'reply' | 'reacted' | 'sticker' | 'silent' | 'paced' | 'quiet'
+  readonly reason: string
+}
+
+export interface QqAmbientGlanceOptions {
+  /** Pause-debounced, keyword-free room-glance sampling for open group chat. */
+  readonly enabled?: boolean
+  /** Natural pause after the latest open message before glancing (default 6_000 ms). */
+  readonly debounceMs?: number
+  /** Hard cap on burst wait from the first message in a burst (default 15_000 ms). */
+  readonly maxDebounceMs?: number
+  /** Minimum interval between glances per group before unanswered backoff (default 240_000 ms). */
+  readonly intervalMs?: number
+}
+
 export interface QqAgentKernelRouterOptions {
   readonly agentId: string
   readonly ownerUserId: string
@@ -59,6 +87,7 @@ export interface QqAgentKernelRouterOptions {
   readonly getSettings: () => QqKernelSettings
   readonly addressPreCheck?: ParticipationPreCheck
   readonly onAddressCheck?: (input: QqIncomingTurnInput, reason: string) => void
+  readonly onAmbientDecision?: (input: QqIncomingTurnInput, event: QqAmbientDecisionEvent) => void
   readonly resumeAfterApproval?: boolean
   readonly now?: () => number
   readonly onDelivery?: (input: QqIncomingTurnInput, receipt: DeliveryReceipt) => void
@@ -67,6 +96,7 @@ export interface QqAgentKernelRouterOptions {
     readonly wakeWindowMs?: number
     readonly normalWindowMs?: number
   }
+  readonly ambientGlance?: QqAmbientGlanceOptions
   readonly multiBeat?: {
     readonly enabled?: boolean
     readonly maxBeats?: number
@@ -234,6 +264,52 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
   const multiBeatMaxBeats = options.multiBeat?.maxBeats
   const multiBeatDelayEnabled = options.multiBeat?.delayEnabled ?? Boolean(options.sleep)
   const sleepFn = options.sleep ?? defaultSleep
+
+  const ambientGlanceEnabled = options.ambientGlance?.enabled === true
+  const ambientGlanceDebounceMs = options.ambientGlance?.debounceMs !== undefined && Number.isFinite(options.ambientGlance.debounceMs)
+    ? Math.max(0, options.ambientGlance.debounceMs)
+    : DEFAULT_AMBIENT_GLANCE_DEBOUNCE_MS
+  const ambientGlanceMaxDebounceMs = options.ambientGlance?.maxDebounceMs !== undefined && Number.isFinite(options.ambientGlance.maxDebounceMs)
+    ? Math.max(ambientGlanceDebounceMs, options.ambientGlance.maxDebounceMs)
+    : Math.max(DEFAULT_AMBIENT_GLANCE_MAX_DEBOUNCE_MS, ambientGlanceDebounceMs)
+  const ambientGlanceIntervalMs = options.ambientGlance?.intervalMs !== undefined && Number.isFinite(options.ambientGlance.intervalMs)
+    ? Math.max(0, options.ambientGlance.intervalMs)
+    : DEFAULT_AMBIENT_GLANCE_INTERVAL_MS
+
+  type AmbientGlanceStatus = 'ready' | 'superseded' | 'cancelled'
+  interface PendingAmbientGlance {
+    readonly openedAt: number
+    readonly hasPlatformMessageId: boolean
+    readonly flushUserMessage: () => Promise<void>
+    readonly resolve: (status: AmbientGlanceStatus) => void
+    timer?: ReturnType<typeof setTimeout>
+    settled: boolean
+  }
+  type RouteTurnResult =
+    | { readonly kind: 'done'; readonly outcome: QqKernelRouteOutcome }
+    | {
+        readonly kind: 'pending_glance'
+        readonly wait: () => Promise<AmbientGlanceStatus>
+        readonly resume: (status: AmbientGlanceStatus) => Promise<QqKernelRouteOutcome>
+      }
+  const pendingGlances = new Map<string, PendingAmbientGlance>()
+
+  function settlePendingGlance(
+    scopeKey: string,
+    expected: PendingAmbientGlance | undefined,
+    status: AmbientGlanceStatus,
+  ): PendingAmbientGlance | undefined {
+    const current = pendingGlances.get(scopeKey)
+    if (!current || (expected !== undefined && current !== expected) || current.settled) return undefined
+    current.settled = true
+    if (current.timer !== undefined) {
+      clearTimeout(current.timer)
+      delete current.timer
+    }
+    pendingGlances.delete(scopeKey)
+    current.resolve(status)
+    return current
+  }
 
   async function waitForReply(input: Pick<QqIncomingTurnInput, 'signal' | 'isCurrent' | 'ensureCurrent'>, delay: number): Promise<void> {
     await ensureCurrent(input)
@@ -485,6 +561,8 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
       readonly interveningOtherCount: number
     },
     ambientRhythm?: ParticipationPreCheckInput['ambientRhythm'],
+    ambientTrigger?: 'cue' | 'social' | 'glance',
+    excludeWorkingMessageId?: string,
   ): Promise<{ cancelled: true } | { cancelled: false; result?: ParticipationPreCheckResult }> {
     const current = () => {
       const settings = getSettings()
@@ -498,7 +576,14 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
     if (!options.addressPreCheck) return { cancelled: false }
 
     const currentNow = now()
-    const recentMessages = await storage.working.listRecentMessages(scope, { roles: ['user', 'assistant'], limit: 8, now: currentNow })
+    const rawRecent = await storage.working.listRecentMessages(scope, {
+      roles: ['user', 'assistant'],
+      limit: mode === 'ambient' ? 10 : 8,
+      now: currentNow,
+    })
+    const recentMessages = excludeWorkingMessageId !== undefined
+      ? rawRecent.filter(message => message.platformMessageId !== excludeWorkingMessageId)
+      : rawRecent
     try { await ensureCurrent(input) } catch { return { cancelled: true } }
     if (!current()) return { cancelled: true }
 
@@ -508,6 +593,7 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
       result = await options.addressPreCheck({
         scope,
         mode,
+        ...(ambientTrigger === undefined ? {} : { ambientTrigger }),
         senderId: input.senderId,
         senderName: input.senderName,
         text: input.text,
@@ -554,13 +640,13 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
     decision: QqParticipationDecision,
     legacyScope: boolean,
     sharedGroup: boolean,
-  ): Promise<QqKernelRouteOutcome> {
+  ): Promise<RouteTurnResult> {
     const { reason, trustDomain, candidateAlias } = decision
     let { participate, directlyAddressed } = decision
     const ambientBlocked = () => scope.scopeKind === 'group' && !directlyAddressed && options.allowAmbientReply?.() === false
-    if (reason === 'qq_kernel_disabled') return { handled: false, replied: false, reason }
+    if (reason === 'qq_kernel_disabled') return { kind: 'done', outcome: { handled: false, replied: false, reason } }
     if (!participate && (scope.scopeKind !== 'group' || reason === 'group_disabled')) {
-      return { handled: false, replied: false, reason, trustDomain }
+      return { kind: 'done', outcome: { handled: false, replied: false, reason, trustDomain } }
     }
 
     const outcome: {
@@ -573,7 +659,7 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
     } = { handled: true, replied: false, reason, trustDomain }
     const { signal, senderId, senderName, text, platformMessageId, replyToMessageId, quotedMessage, occurredAt,
       connectionId, accountId, mentionedUserIds } = input
-    if (!isCurrent(input)) return outcome
+    if (!isCurrent(input)) return { kind: 'done', outcome }
     const receivingAccount = accountId ?? ''
     const key = platformMessageId
       ? buildMessageKey(receivingAccount, input.conversationKind, input.conversationId, platformMessageId)
@@ -582,7 +668,24 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
     if (key !== undefined && platformMessageId !== undefined) {
       if (!storage.qq) throw new Error('QQ message processing storage is unavailable')
       const previous = storage.qq.claim({ key, scope, platformMessageId, legacyScope, now: now() })
-      if (previous) return { ...outcome, reason: 'duplicate_message', previousProcessing: previous }
+      if (previous) return { kind: 'done', outcome: { ...outcome, reason: 'duplicate_message', previousProcessing: previous } }
+    }
+
+    // Flush any pending glance leader to working memory first to preserve exact chronological order.
+    let inheritedGlanceOpenedAt: number | undefined
+    if (scope.scopeKind === 'group') {
+      const existingGlance = pendingGlances.get(scopeKey)
+      if (existingGlance) {
+        await existingGlance.flushUserMessage()
+        if (reason === 'group_directed_elsewhere') {
+          if (!existingGlance.hasPlatformMessageId) {
+            settlePendingGlance(scopeKey, existingGlance, 'cancelled')
+          }
+        } else {
+          inheritedGlanceOpenedAt = existingGlance.openedAt
+          settlePendingGlance(scopeKey, existingGlance, 'superseded')
+        }
+      }
     }
 
     // Snapshot floor before recording the current incoming message so intervening counts remain accurate.
@@ -633,7 +736,10 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
       ...(workingReplyToMessageId === undefined ? {} : { replyToMessageId: workingReplyToMessageId }),
     }
 
+    let ambientUserMessageAppended = false
     async function appendAmbientUserMessage(): Promise<void> {
+      if (ambientUserMessageAppended) return
+      ambientUserMessageAppended = true
       const metadata = input.attachments?.map(attachmentMetadata) ?? []
       const { inserted } = await storage.working.appendMessage({
         scope, senderId, senderName, role: 'user', text, createdAt: occurredAt,
@@ -753,229 +859,12 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
       }
     }
 
-    try {
-      if (trustDomain === 'owner' && senderId === ownerUserId) {
-        await storage.living?.recordOwnerReplied(scope.agentId, now()).catch(() => {})
-      }
-      // Check only after the message claim. A rejected name must not trigger another ambient check.
-      if (candidateAlias) {
-        outcome.reason = await checkAddress(input, scope, sharedGroup, candidateAlias)
-        try { options.onAddressCheck?.(input, outcome.reason) } catch { /* Diagnostics are best effort. */ }
-        if (outcome.reason === 'group_alias_cancelled') return await finish()
-        directlyAddressed = outcome.reason === 'group_alias_addressed'
-        participate = directlyAddressed
-      }
+    const emitAmbientDecision = (event: QqAmbientDecisionEvent): void => {
+      try { options.onAmbientDecision?.(input, event) } catch { /* Diagnostics are best effort. */ }
+    }
 
-      // Active Floor Disambiguation for unaddressed follow-ups in a group.
-      if (
-        scope.scopeKind === 'group' &&
-        !participate &&
-        !candidateAlias &&
-        (
-          outcome.reason === 'group_addressed_only_ambient' ||
-          outcome.reason === 'group_ambient_not_relevant' ||
-          outcome.reason === 'group_cooldown'
-        )
-      ) {
-        const settings = getSettings()
-        const floorDecision = evaluateActiveFloorCandidate({
-          snapshot: floorSnapshotBefore,
-          recentSpeakers: recentSpeakersBefore,
-          text,
-          senderId,
-          ...(accountId === undefined ? {} : { botAccountId: accountId }),
-          ...(input.mentionedBot === undefined ? {} : { mentionedBot: input.mentionedBot }),
-          ...(mentionedUserIds === undefined ? {} : { mentionedUserIds }),
-          ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
-          ...(input.repliedToBot === undefined ? {} : { repliedToBot: input.repliedToBot }),
-          wakeAliases: settings.wakeAliases,
-          now: now(),
-          ...(options.floorWindowMs === undefined ? {} : { floorWindowMs: options.floorWindowMs }),
-        })
-        const allowFloorInState =
-          floorDecision.eligible &&
-          (outcome.reason !== 'group_cooldown' || floorDecision.kind === 'same_interlocutor_followup')
-        if (allowFloorInState && options.addressPreCheck && floorSnapshotBefore) {
-          const check = await runStructuredPreCheck(input, scope, sharedGroup, 'floor_followup', {
-            lastInterlocutorId: floorSnapshotBefore.lastInterlocutorId,
-            lastInterlocutorName: floorSnapshotBefore.lastInterlocutorName,
-            lastBotTextExcerpt: floorSnapshotBefore.lastBotTextExcerpt,
-            secondsSinceBotReply: floorDecision.secondsSinceBotReply,
-            interveningOtherCount: floorSnapshotBefore.interveningOtherCount,
-          })
-          if (check.cancelled) return await finish()
-          if (check.result?.shouldRespond === true && check.result.action !== 'silent') {
-            participate = true
-            directlyAddressed = true
-            outcome.reason = 'group_floor_followup'
-          }
-        }
-      }
-
-      if (scope.scopeKind === 'group' && directlyAddressed) {
-        floorTracker.recordDirectEngagement(scopeKey)
-      }
-
-      // Ambient React-Only / Sticker Micro-Presence check & self-pacing guardrails.
-      let structuredAmbientPreChecked = false
-      if (scope.scopeKind === 'group' && participate && !directlyAddressed) {
-        if (ambientBlocked()) {
-          await appendAmbientUserMessage()
-          outcome.reason = 'group_ambient_quiet'
-          return await finish()
-        }
-        const ambientRhythmSnapshot = floorTracker.getAmbientRhythm(
-          scopeKey,
-          now(),
-          options.maxAmbientRepliesPerHour !== undefined ? { hourlyLimit: options.maxAmbientRepliesPerHour } : undefined,
-        )
-        const ambientRhythm: NonNullable<ParticipationPreCheckInput['ambientRhythm']> = {
-          ...(ambientRhythmSnapshot.secondsSinceLastAmbientReply === undefined
-            ? {}
-            : { secondsSinceLastAmbientReply: ambientRhythmSnapshot.secondsSinceLastAmbientReply }),
-          consecutiveUnansweredAmbient: ambientRhythmSnapshot.consecutiveUnansweredAmbient,
-          ambientRepliesInLastHour: ambientRhythmSnapshot.ambientRepliesInLastHour,
-          hourlyAmbientLimit: ambientRhythmSnapshot.hourlyAmbientLimit,
-        }
-        const maxUnanswered = options.maxConsecutiveUnansweredAmbient !== undefined && Number.isFinite(options.maxConsecutiveUnansweredAmbient)
-          ? Math.max(0, Math.floor(options.maxConsecutiveUnansweredAmbient))
-          : 2
-        const textReplyPacedReason = ambientRhythmSnapshot.hourlyLimitReached
-          ? 'group_ambient_hourly_cap'
-          : ambientRhythmSnapshot.consecutiveUnansweredAmbient >= maxUnanswered
-            ? 'group_ambient_self_paced'
-            : undefined
-
-        const isSocialAmbient = outcome.reason === 'group_ambient_social'
-        const shouldCheckRelevantAmbient =
-          outcome.reason === 'group_ambient_relevant' && Boolean(options.addressPreCheck && input.sendReaction)
-
-        if (isSocialAmbient) {
-          if (!options.addressPreCheck || (!input.sendReaction && !input.sendSticker) || !microPolicy.canReact(scopeKey, now())) {
-            await appendAmbientUserMessage()
-            return await finish()
-          }
-          const check = await runStructuredPreCheck(input, scope, sharedGroup, 'ambient', undefined, ambientRhythm)
-          if (check.cancelled) return await finish()
-          const verdict = check.result
-          if (verdict?.action === 'react' && verdict.shouldRespond === true) {
-            await appendAmbientUserMessage()
-            const emojiId = resolveQqEmojiReactionId(verdict.emojiCue)
-            if (emojiId && platformMessageId && input.sendReaction && !ambientBlocked() && microPolicy.canReact(scopeKey, now())) {
-              let reacted = false
-              try {
-                const res = await input.sendReaction(platformMessageId, emojiId)
-                reacted = res !== false
-              } catch {
-                reacted = false
-              }
-              if (reacted) {
-                microPolicy.recordReact(scopeKey, now())
-                outcome.reactionSent = true
-                outcome.reason = 'group_ambient_reacted'
-              }
-            }
-            return await finish()
-          }
-          if (verdict?.action === 'sticker' && verdict.shouldRespond === true && verdict.emojiCue) {
-            await appendAmbientUserMessage()
-            if (input.sendSticker && !ambientBlocked() && microPolicy.canReact(scopeKey, now())) {
-              let sent = false
-              try {
-                const res = await input.sendSticker(verdict.emojiCue)
-                sent = res !== false
-              } catch {
-                sent = false
-              }
-              if (sent) {
-                microPolicy.recordReact(scopeKey, now())
-                outcome.reactionSent = true
-                outcome.reason = 'group_ambient_reacted'
-              }
-            }
-            return await finish()
-          }
-          if (verdict?.action !== 'reply' || verdict.shouldRespond !== true) {
-            await appendAmbientUserMessage()
-            return await finish()
-          }
-          if (textReplyPacedReason) {
-            await appendAmbientUserMessage()
-            outcome.reason = textReplyPacedReason
-            return await finish()
-          }
-          structuredAmbientPreChecked = true
-        } else if (shouldCheckRelevantAmbient) {
-          if (textReplyPacedReason && !microPolicy.canReact(scopeKey, now())) {
-            await appendAmbientUserMessage()
-            outcome.reason = textReplyPacedReason
-            return await finish()
-          }
-          const check = await runStructuredPreCheck(input, scope, sharedGroup, 'ambient', undefined, ambientRhythm)
-          if (check.cancelled) return await finish()
-          const verdict = check.result
-          if (verdict?.action === 'react' && verdict.shouldRespond === true) {
-            await appendAmbientUserMessage()
-            const emojiId = resolveQqEmojiReactionId(verdict.emojiCue)
-            if (emojiId && platformMessageId && input.sendReaction && !ambientBlocked() && microPolicy.canReact(scopeKey, now())) {
-              let reacted = false
-              try {
-                const res = await input.sendReaction(platformMessageId, emojiId)
-                reacted = res !== false
-              } catch {
-                reacted = false
-              }
-              if (reacted) {
-                microPolicy.recordReact(scopeKey, now())
-                outcome.reactionSent = true
-                outcome.reason = 'group_ambient_reacted'
-              }
-            }
-            return await finish()
-          }
-          if (verdict?.action === 'sticker' && verdict.shouldRespond === true && verdict.emojiCue) {
-            await appendAmbientUserMessage()
-            if (input.sendSticker && !ambientBlocked() && microPolicy.canReact(scopeKey, now())) {
-              let sent = false
-              try {
-                const res = await input.sendSticker(verdict.emojiCue)
-                sent = res !== false
-              } catch {
-                sent = false
-              }
-              if (sent) {
-                microPolicy.recordReact(scopeKey, now())
-                outcome.reactionSent = true
-                outcome.reason = 'group_ambient_reacted'
-              }
-            }
-            return await finish()
-          }
-          if (verdict?.action === 'silent' || verdict?.shouldRespond === false) {
-            await appendAmbientUserMessage()
-            return await finish()
-          }
-          if (textReplyPacedReason) {
-            await appendAmbientUserMessage()
-            outcome.reason = textReplyPacedReason
-            return await finish()
-          }
-          if (verdict?.shouldRespond === true) {
-            structuredAmbientPreChecked = true
-          }
-        } else if (textReplyPacedReason) {
-          await appendAmbientUserMessage()
-          outcome.reason = textReplyPacedReason
-          return await finish()
-        }
-      }
-
+    async function executeKernelTurn(structuredAmbientPreChecked: boolean): Promise<QqKernelRouteOutcome> {
       const metadata = input.attachments?.map(attachmentMetadata) ?? []
-      if (!participate) {
-        await appendAmbientUserMessage()
-        return await finish()
-      }
-
       if (trustDomain === 'owner') {
         const command = await resolveOwnerApprovalCommand(text, scope, scopeKey, replyToMessageId)
         if (command) {
@@ -1028,6 +917,390 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
         hasPendingApproval: approvalInstructions.length > 0,
         ...(singlePendingId === undefined ? {} : { pendingApprovalCommitmentId: singlePendingId }),
       })
+    }
+
+    async function runAmbientEvaluationAndTurn(ambientTrigger: 'cue' | 'social' | 'glance'): Promise<QqKernelRouteOutcome> {
+      if (ambientBlocked()) {
+        await appendAmbientUserMessage()
+        outcome.reason = 'group_ambient_quiet'
+        emitAmbientDecision({ trigger: ambientTrigger, action: 'none', outcome: 'quiet', reason: 'group_ambient_quiet' })
+        return await finish()
+      }
+      const ambientRhythmSnapshot = floorTracker.getAmbientRhythm(
+        scopeKey,
+        now(),
+        options.maxAmbientRepliesPerHour !== undefined ? { hourlyLimit: options.maxAmbientRepliesPerHour } : undefined,
+      )
+      const ambientRhythm: NonNullable<ParticipationPreCheckInput['ambientRhythm']> = {
+        ...(ambientRhythmSnapshot.secondsSinceLastAmbientReply === undefined
+          ? {}
+          : { secondsSinceLastAmbientReply: ambientRhythmSnapshot.secondsSinceLastAmbientReply }),
+        consecutiveUnansweredAmbient: ambientRhythmSnapshot.consecutiveUnansweredAmbient,
+        ambientRepliesInLastHour: ambientRhythmSnapshot.ambientRepliesInLastHour,
+        hourlyAmbientLimit: ambientRhythmSnapshot.hourlyAmbientLimit,
+      }
+      const maxUnanswered = options.maxConsecutiveUnansweredAmbient !== undefined && Number.isFinite(options.maxConsecutiveUnansweredAmbient)
+        ? Math.max(0, Math.floor(options.maxConsecutiveUnansweredAmbient))
+        : 2
+      const textReplyPacedReason = ambientRhythmSnapshot.hourlyLimitReached
+        ? 'group_ambient_hourly_cap'
+        : ambientRhythmSnapshot.consecutiveUnansweredAmbient >= maxUnanswered
+          ? 'group_ambient_self_paced'
+          : undefined
+      const canMicroAct = Boolean((input.sendReaction || input.sendSticker) && microPolicy.canReact(scopeKey, now()))
+
+      const trySendReaction = async (emojiCue: string | undefined): Promise<boolean> => {
+        const emojiId = resolveQqEmojiReactionId(emojiCue)
+        if (!emojiId || !platformMessageId || !input.sendReaction || ambientBlocked() || !microPolicy.canReact(scopeKey, now())) {
+          return false
+        }
+        let reacted = false
+        try {
+          const res = await input.sendReaction(platformMessageId, emojiId)
+          reacted = res !== false
+        } catch {
+          reacted = false
+        }
+        if (reacted) {
+          microPolicy.recordReact(scopeKey, now())
+          outcome.reactionSent = true
+          outcome.reason = 'group_ambient_reacted'
+        }
+        return reacted
+      }
+
+      const trySendSticker = async (emojiCue: string | undefined): Promise<boolean> => {
+        if (!emojiCue || !input.sendSticker || ambientBlocked() || !microPolicy.canReact(scopeKey, now())) {
+          return false
+        }
+        let sent = false
+        try {
+          const res = await input.sendSticker(emojiCue)
+          sent = res !== false
+        } catch {
+          sent = false
+        }
+        if (sent) {
+          microPolicy.recordReact(scopeKey, now())
+          outcome.reactionSent = true
+          outcome.reason = 'group_ambient_reacted'
+        }
+        return sent
+      }
+
+      if (options.addressPreCheck) {
+        if (textReplyPacedReason && !canMicroAct) {
+          floorTracker.markAmbientGlanced(scopeKey, now())
+          await appendAmbientUserMessage()
+          outcome.reason = textReplyPacedReason
+          emitAmbientDecision({ trigger: ambientTrigger, action: 'none', outcome: 'paced', reason: textReplyPacedReason })
+          return await finish()
+        }
+        floorTracker.markAmbientGlanced(scopeKey, now())
+        const check = await runStructuredPreCheck(
+          input,
+          scope,
+          sharedGroup,
+          'ambient',
+          undefined,
+          ambientRhythm,
+          ambientTrigger,
+          ambientUserMessageAppended ? workingPlatformMessageId : undefined,
+        )
+        if (check.cancelled) return await finish()
+        const verdict = check.result
+        if (verdict?.action === 'react' && verdict.shouldRespond === true) {
+          await appendAmbientUserMessage()
+          const reacted = await trySendReaction(verdict.emojiCue)
+          emitAmbientDecision({
+            trigger: ambientTrigger,
+            action: 'react',
+            ...(verdict.addressee === undefined ? {} : { addressee: verdict.addressee }),
+            outcome: reacted ? 'reacted' : 'silent',
+            reason: reacted ? 'group_ambient_reacted' : 'react_unavailable',
+          })
+          return await finish()
+        }
+        if (verdict?.action === 'sticker' && verdict.shouldRespond === true && verdict.emojiCue) {
+          await appendAmbientUserMessage()
+          const sent = await trySendSticker(verdict.emojiCue)
+          emitAmbientDecision({
+            trigger: ambientTrigger,
+            action: 'sticker',
+            ...(verdict.addressee === undefined ? {} : { addressee: verdict.addressee }),
+            outcome: sent ? 'sticker' : 'silent',
+            reason: sent ? 'group_ambient_reacted' : 'sticker_unavailable',
+          })
+          return await finish()
+        }
+        if (!verdict || verdict.action === 'silent' || verdict.shouldRespond !== true) {
+          await appendAmbientUserMessage()
+          const silentReason =
+            !verdict || verdict.reason === 'precheck_failed_closed' || verdict.reason === 'precheck_model_unconfigured'
+              ? (verdict?.reason ?? 'precheck_failed_closed')
+              : 'precheck_silent'
+          emitAmbientDecision({
+            trigger: ambientTrigger,
+            action: verdict?.action ?? 'silent',
+            ...(verdict?.addressee === undefined ? {} : { addressee: verdict.addressee }),
+            outcome: 'silent',
+            reason: silentReason,
+          })
+          return await finish()
+        }
+        if (textReplyPacedReason) {
+          await appendAmbientUserMessage()
+          if (verdict.emojiCue && await trySendReaction(verdict.emojiCue)) {
+            emitAmbientDecision({
+              trigger: ambientTrigger,
+              action: 'react',
+              ...(verdict.addressee === undefined ? {} : { addressee: verdict.addressee }),
+              outcome: 'reacted',
+              reason: 'group_ambient_reacted',
+            })
+            return await finish()
+          }
+          outcome.reason = textReplyPacedReason
+          emitAmbientDecision({
+            trigger: ambientTrigger,
+            action: 'reply',
+            ...(verdict.addressee === undefined ? {} : { addressee: verdict.addressee }),
+            outcome: 'paced',
+            reason: textReplyPacedReason,
+          })
+          return await finish()
+        }
+        emitAmbientDecision({
+          trigger: ambientTrigger,
+          action: 'reply',
+          ...(verdict.addressee === undefined ? {} : { addressee: verdict.addressee }),
+          outcome: 'reply',
+          reason: outcome.reason,
+        })
+        return await executeKernelTurn(true)
+      }
+
+      if (outcome.reason === 'group_ambient_social') {
+        await appendAmbientUserMessage()
+        return await finish()
+      }
+      if (textReplyPacedReason) {
+        await appendAmbientUserMessage()
+        outcome.reason = textReplyPacedReason
+        emitAmbientDecision({ trigger: ambientTrigger, action: 'none', outcome: 'paced', reason: textReplyPacedReason })
+        return await finish()
+      }
+      return await executeKernelTurn(false)
+    }
+
+    try {
+      if (trustDomain === 'owner' && senderId === ownerUserId) {
+        await storage.living?.recordOwnerReplied(scope.agentId, now()).catch(() => {})
+      }
+      // Check only after the message claim. A rejected name must not trigger another ambient check.
+      if (candidateAlias) {
+        outcome.reason = await checkAddress(input, scope, sharedGroup, candidateAlias)
+        try { options.onAddressCheck?.(input, outcome.reason) } catch { /* Diagnostics are best effort. */ }
+        if (outcome.reason === 'group_alias_cancelled') return { kind: 'done', outcome: await finish() }
+        directlyAddressed = outcome.reason === 'group_alias_addressed'
+        participate = directlyAddressed
+      }
+
+      // Active Floor Disambiguation for unaddressed follow-ups in a group.
+      if (
+        scope.scopeKind === 'group' &&
+        !participate &&
+        !candidateAlias &&
+        (
+          outcome.reason === 'group_addressed_only_ambient' ||
+          outcome.reason === 'group_ambient_not_relevant' ||
+          outcome.reason === 'group_cooldown'
+        )
+      ) {
+        const settings = getSettings()
+        const floorDecision = evaluateActiveFloorCandidate({
+          snapshot: floorSnapshotBefore,
+          recentSpeakers: recentSpeakersBefore,
+          text,
+          senderId,
+          ...(accountId === undefined ? {} : { botAccountId: accountId }),
+          ...(input.mentionedBot === undefined ? {} : { mentionedBot: input.mentionedBot }),
+          ...(mentionedUserIds === undefined ? {} : { mentionedUserIds }),
+          ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
+          ...(input.repliedToBot === undefined ? {} : { repliedToBot: input.repliedToBot }),
+          wakeAliases: settings.wakeAliases,
+          now: now(),
+          ...(options.floorWindowMs === undefined ? {} : { floorWindowMs: options.floorWindowMs }),
+        })
+        const allowFloorInState =
+          floorDecision.eligible &&
+          (outcome.reason !== 'group_cooldown' || floorDecision.kind === 'same_interlocutor_followup')
+        if (allowFloorInState && options.addressPreCheck && floorSnapshotBefore) {
+          const check = await runStructuredPreCheck(input, scope, sharedGroup, 'floor_followup', {
+            lastInterlocutorId: floorSnapshotBefore.lastInterlocutorId,
+            lastInterlocutorName: floorSnapshotBefore.lastInterlocutorName,
+            lastBotTextExcerpt: floorSnapshotBefore.lastBotTextExcerpt,
+            secondsSinceBotReply: floorDecision.secondsSinceBotReply,
+            interveningOtherCount: floorSnapshotBefore.interveningOtherCount,
+          })
+          if (check.cancelled) return { kind: 'done', outcome: await finish() }
+          if (check.result?.shouldRespond === true && check.result.action !== 'silent') {
+            participate = true
+            directlyAddressed = true
+            outcome.reason = 'group_floor_followup'
+          }
+        }
+      }
+
+      if (scope.scopeKind === 'group' && directlyAddressed) {
+        floorTracker.recordDirectEngagement(scopeKey)
+      }
+
+      // Pause-debounced, keyword-free ambient glance for open group chat.
+      if (
+        scope.scopeKind === 'group' &&
+        !directlyAddressed &&
+        !candidateAlias &&
+        ambientGlanceEnabled &&
+        options.addressPreCheck &&
+        (
+          outcome.reason === 'group_ambient_not_relevant' ||
+          outcome.reason === 'group_ambient_relevant' ||
+          outcome.reason === 'group_ambient_social'
+        )
+      ) {
+        const liveSettings = getSettings()
+        const groupPolicy = resolveGroupPolicy(liveSettings, input.conversationId)
+        if (groupPolicy.participationMode === 'lightweight_natural') {
+          const visibleChars = Array.from(text.replace(/\s+/gu, '')).length
+          const hasMedia = hasImageAttachment(input) || input.attachments?.some(attachment => attachment.kind === 'video') === true
+          const worthGlancing = hasMedia || visibleChars >= DEFAULT_AMBIENT_GLANCE_MIN_CHARS || inheritedGlanceOpenedAt !== undefined
+          if (!worthGlancing) {
+            await appendAmbientUserMessage()
+            return { kind: 'done', outcome: await finish() }
+          }
+          if (ambientBlocked()) {
+            await appendAmbientUserMessage()
+            outcome.reason = 'group_ambient_quiet'
+            emitAmbientDecision({ trigger: 'glance', action: 'none', outcome: 'quiet', reason: 'group_ambient_quiet' })
+            return { kind: 'done', outcome: await finish() }
+          }
+          if (!floorTracker.canGlanceAmbient(scopeKey, now(), ambientGlanceIntervalMs)) {
+            await appendAmbientUserMessage()
+            outcome.reason = 'group_ambient_glance_cooldown'
+            return { kind: 'done', outcome: await finish() }
+          }
+          const rhythmSnap = floorTracker.getAmbientRhythm(
+            scopeKey,
+            now(),
+            options.maxAmbientRepliesPerHour !== undefined ? { hourlyLimit: options.maxAmbientRepliesPerHour } : undefined,
+          )
+          const maxUnanswered = options.maxConsecutiveUnansweredAmbient !== undefined && Number.isFinite(options.maxConsecutiveUnansweredAmbient)
+            ? Math.max(0, Math.floor(options.maxConsecutiveUnansweredAmbient))
+            : 2
+          const pacedReason = rhythmSnap.hourlyLimitReached
+            ? 'group_ambient_hourly_cap'
+            : rhythmSnap.consecutiveUnansweredAmbient >= maxUnanswered
+              ? 'group_ambient_self_paced'
+              : undefined
+          const canMicro = Boolean((input.sendReaction || input.sendSticker) && microPolicy.canReact(scopeKey, now()))
+          if (pacedReason && !canMicro) {
+            await appendAmbientUserMessage()
+            outcome.reason = pacedReason
+            emitAmbientDecision({ trigger: 'glance', action: 'none', outcome: 'paced', reason: pacedReason })
+            return { kind: 'done', outcome: await finish() }
+          }
+
+          const openedAt = inheritedGlanceOpenedAt ?? now()
+          const elapsedBurst = Math.max(0, now() - openedAt)
+          const waitMs = Math.min(ambientGlanceDebounceMs, Math.max(0, ambientGlanceMaxDebounceMs - elapsedBurst))
+          outcome.reason = 'group_ambient_glance'
+          if (waitMs > 0) {
+            let resolveWait!: (status: AmbientGlanceStatus) => void
+            const waitPromise = new Promise<AmbientGlanceStatus>(resolve => { resolveWait = resolve })
+            const pending: PendingAmbientGlance = {
+              openedAt,
+              hasPlatformMessageId: workingPlatformMessageId !== undefined,
+              flushUserMessage: appendAmbientUserMessage,
+              resolve: resolveWait,
+              settled: false,
+            }
+            const onAbort = () => { settlePendingGlance(scopeKey, pending, 'cancelled') }
+            const waitSignal = input.signal
+              ? AbortSignal.any([closeSignal.signal, input.signal])
+              : closeSignal.signal
+            if (waitSignal.aborted) {
+              if (isCurrent(input)) await appendAmbientUserMessage()
+              outcome.reason = 'group_ambient_cancelled'
+              return { kind: 'done', outcome: await finish() }
+            }
+            waitSignal.addEventListener('abort', onAbort, { once: true })
+            const timer = setTimeout(() => { settlePendingGlance(scopeKey, pending, 'ready') }, waitMs)
+            timer.unref?.()
+            pending.timer = timer
+            pendingGlances.set(scopeKey, pending)
+
+            return {
+              kind: 'pending_glance',
+              async wait() {
+                try {
+                  return await waitPromise
+                } finally {
+                  waitSignal.removeEventListener('abort', onAbort)
+                }
+              },
+              async resume(status) {
+                try {
+                  if (status === 'superseded') {
+                    await appendAmbientUserMessage()
+                    outcome.reason = 'group_ambient_coalesced'
+                    return await finish()
+                  }
+                  if (status === 'cancelled' || !isCurrent(input)) {
+                    if (isCurrent(input)) await appendAmbientUserMessage()
+                    outcome.reason = 'group_ambient_cancelled'
+                    return await finish()
+                  }
+                  const currentSettings = getSettings()
+                  const currentPolicy = resolveGroupPolicy(currentSettings, input.conversationId)
+                  const currentCooldown = currentPolicy.cooldownMs ?? currentSettings.groupCooldownMs
+                  const lastReply = storage.qq?.lastReplyAt(scope, receivingAccount)
+                  if (
+                    !currentSettings.enabled ||
+                    !currentSettings.groupChatEnabled ||
+                    !currentPolicy.enabled ||
+                    currentPolicy.participationMode !== 'lightweight_natural' ||
+                    ambientBlocked() ||
+                    (lastReply !== undefined && now() - lastReply < currentCooldown) ||
+                    !floorTracker.canGlanceAmbient(scopeKey, now(), ambientGlanceIntervalMs)
+                  ) {
+                    await appendAmbientUserMessage()
+                    outcome.reason = ambientBlocked() ? 'group_ambient_quiet' : 'group_ambient_glance_cooldown'
+                    return await finish()
+                  }
+                  return await runAmbientEvaluationAndTurn('glance')
+                } catch (error) {
+                  if (key !== undefined) storage.qq!.finish({ key, state: 'unknown', now: now() })
+                  throw error
+                }
+              },
+            }
+          }
+          return { kind: 'done', outcome: await runAmbientEvaluationAndTurn('glance') }
+        }
+      }
+
+      if (scope.scopeKind === 'group' && participate && !directlyAddressed) {
+        const ambientTrigger: 'cue' | 'social' = outcome.reason === 'group_ambient_social' ? 'social' : 'cue'
+        return { kind: 'done', outcome: await runAmbientEvaluationAndTurn(ambientTrigger) }
+      }
+
+      if (!participate) {
+        await appendAmbientUserMessage()
+        return { kind: 'done', outcome: await finish() }
+      }
+
+      return { kind: 'done', outcome: await executeKernelTurn(false) }
     } catch (error) {
       if (key !== undefined) storage.qq!.finish({ key, state: 'unknown', now: now() })
       throw error
@@ -1085,13 +1358,16 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
   async function processSingleInput(input: QqIncomingTurnInput): Promise<QqKernelRouteOutcome> {
     const settings = getSettings()
     const { scope, scopeKey, legacyScope, sharedGroup } = resolveScopeInfo(input, settings)
-    return enqueueScoped(scopeKey, async () => {
+    const initial = await enqueueScoped(scopeKey, async () => {
       const hydrated = await hydrateQuotedReply(input, scope, scopeKey, sharedGroup)
       const liveSettings = getSettings()
       const lastReplyAt = scope.scopeKind === 'group' ? storage.qq?.lastReplyAt(scope, hydrated.accountId ?? '') : undefined
       const recentSpeakers = scope.scopeKind === 'group' ? floorTracker.getRecentSpeakers(scopeKey, now()) : undefined
       return routeTurn(hydrated, scope, scopeKey, evaluate(hydrated, liveSettings, lastReplyAt, recentSpeakers), legacyScope, sharedGroup)
     })
+    if (initial.kind === 'done') return initial.outcome
+    const status = await initial.wait()
+    return enqueueScoped(scopeKey, () => initial.resume(status))
   }
 
   const coalesceEnabled = options.coalesce?.enabled === true
@@ -1405,6 +1681,9 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
     close(): void {
       coalescer?.close()
       closeSignal.abort()
+      for (const [scopeKey, pending] of [...pendingGlances.entries()]) {
+        settlePendingGlance(scopeKey, pending, 'cancelled')
+      }
       for (const controllers of activeMessages.values()) for (const controller of controllers) controller.abort()
     },
 

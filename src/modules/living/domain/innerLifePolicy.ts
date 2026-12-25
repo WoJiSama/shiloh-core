@@ -72,9 +72,12 @@ export function nextEnergy(current: number, hour: number, sleeping: boolean): nu
   return Math.round(current + (target - current) * (sleeping ? 0.7 : 0.35))
 }
 
+export function canActPublicly(at: number, bounds: LifeBoundaries): boolean {
+  return !bounds.doNotDisturb && !isWithinOwnerQuietHours(at, bounds.quietHours)
+}
+
 export function canInterrupt(at: number, bounds: LifeBoundaries): boolean {
-  return !bounds.doNotDisturb && bounds.focus !== 'deep_focus' && bounds.focus !== 'fullscreen_game' &&
-    !isWithinOwnerQuietHours(at, bounds.quietHours)
+  return canActPublicly(at, bounds) && bounds.focus !== 'deep_focus' && bounds.focus !== 'fullscreen_game'
 }
 
 export function canContactOwner(state: ShilohInnerState, at: number, bounds: LifeBoundaries): boolean {

@@ -58,7 +58,7 @@ import {
   type MobilePushRouter,
   type ProactiveScheduler,
 } from '../core/index.js'
-import { resolvePersonaName as personaDisplayName, type PersonaText } from '../modules/conversation/domain/personaSource.js'
+import { buildPersonaParticipationPrompt, resolvePersonaName as personaDisplayName, type PersonaText } from '../modules/conversation/domain/personaSource.js'
 import { sanitizeFinalReplyText } from '../modules/conversation/domain/replySanitizer.js'
 import { allowsCompanionIdentifier, companionDisplayText, companionToolLabel } from '../modules/devices/domain/companionPresentation.js'
 import { createShilohMoodService, type ShilohMoodSnapshot } from '../modules/devices/infrastructure/shilohMoodService.js'
@@ -164,6 +164,12 @@ export interface StandaloneJarvisRuntimeOptions {
     readonly enabled?: boolean
     readonly wakeWindowMs?: number
     readonly normalWindowMs?: number
+  }
+  readonly qqAmbientGlance?: {
+    readonly enabled?: boolean
+    readonly debounceMs?: number
+    readonly maxDebounceMs?: number
+    readonly intervalMs?: number
   }
   readonly qqMultiBeatDelay?: boolean
   readonly wsDevicePath?: string
@@ -332,10 +338,11 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   ) as AgentSecretTextCheck
 
   const isQuietHoursNow = () => isWithinOwnerQuietHours(now(), currentSettings.quietHours)
-  const allowAmbientReply = () => !closed && !transportsClosed && !currentSettings.doNotDisturb &&
-    !isQuietHoursNow() &&
-    ![...deviceFocusStates.values()].some(value => value === 'deep_focus' || value === 'fullscreen_game')
-  const canSendLifeUpdate = (text: string) => allowAmbientReply() && allowsText(text)
+  const isOwnerBusyOnDevice = () =>
+    [...deviceFocusStates.values()].some(value => value === 'deep_focus' || value === 'fullscreen_game')
+  const allowPublicAmbient = () => !closed && !transportsClosed && !currentSettings.doNotDisturb && !isQuietHoursNow()
+  const allowOwnerProactive = () => allowPublicAmbient() && !isOwnerBusyOnDevice()
+  const canSendLifeUpdate = (text: string) => allowOwnerProactive() && allowsText(text)
   const moodService = createShilohMoodService({ allowsText, isQuietHoursNow, now })
   const ownerScope = (sessionId: string): UnifiedScopeKey => ({ trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: `web:${sessionId}` })
   const activeSessionId = (deviceId: string) => companionActiveSessions.get(deviceId) ?? defaultSessionId
@@ -800,10 +807,32 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       : sanitizeFinalReplyText(text)
   }
 
+  function resolvePublicParticipationPersonaHint(): string | undefined {
+    const catalog = options.personaCatalog
+    const bindings = currentSettings.personaBindings ?? DEFAULT_PERSONA_BINDING_SETTINGS
+    const defaultPersonaId = bindings.defaultPersonaId || 'default'
+    const selected = catalog?.resolvePersonaById(defaultPersonaId) ?? catalog?.resolvePersonaById('default')
+    if (!selected?.persona) return undefined
+    const prompt = buildPersonaParticipationPrompt(selected.persona)
+    const parts: string[] = []
+    if (prompt.includes('\n')) {
+      parts.push(prompt.replace(/\s+/gu, ' ').trim())
+    }
+    const identity = typeof selected.persona.identity === 'string' ? selected.persona.identity.trim() : ''
+    const tone = typeof selected.persona.tone === 'string' ? selected.persona.tone.trim() : ''
+    if (!parts.length && (identity || tone)) {
+      const name = personaDisplayName(selected.persona)
+      parts.push([name, identity, tone].filter(Boolean).join('：'))
+    }
+    const hint = parts.join('；').trim()
+    return hint && allowsText(hint) ? hint : undefined
+  }
+
   const turnTraceStore = createKernelTurnTraceStore({ filePath: path.join(dbDir, 'kernel-turn-traces.json'), allowsText, now })
   const participationPreCheck = createLightweightParticipationPreCheck({
     modelProvider: participationProvider,
     resolveModel: () => configuredModel(resolveParticipationBackend()),
+    resolvePersonaHint: resolvePublicParticipationPersonaHint,
     allowsText,
   })
   const kernel = createAgentKernel({
@@ -1042,9 +1071,10 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     getSettings: () => currentSettings.qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS,
     addressPreCheck: participationPreCheck,
     timezoneOffsetHours: () => currentSettings.quietHours.timezoneOffsetHours,
-    allowAmbientReply,
+    allowAmbientReply: allowPublicAmbient,
     naturalDelayEnabled: options.qqNaturalDelayEnabled ?? true,
     ...(options.qqCoalesce ? { coalesce: options.qqCoalesce } : {}),
+    ...(options.qqAmbientGlance ? { ambientGlance: options.qqAmbientGlance } : {}),
     ...(options.qqMultiBeatDelay ? { multiBeat: { enabled: true, delayEnabled: true } } : {}),
     onGroupHighlight: async (trigger, scope) => {
       if (scope.trustDomain !== 'public' || scope.scopeKind !== 'group') return
@@ -1081,6 +1111,26 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       diagnostics.withScope(options.resolveDiagnosticScope?.('qq', scope, input) ?? { kind: 'host' }, 'qq_address_check', () => {
         diagnostics.emit({ stage: 'model', operation: 'qq_address_check', code,
           outcome: code === 'group_alias_unavailable' ? 'failed' : code === 'group_alias_cancelled' ? 'cancelled' : 'succeeded' })
+      })
+    },
+    onAmbientDecision(input, event) {
+      if (!diagnostics) return
+      const scope: UnifiedScopeKey = { trustDomain: 'public', agentId: input.binding?.agentId ?? agentId,
+        scopeKind: 'group', scopeId: input.conversationId }
+      diagnostics.withScope(options.resolveDiagnosticScope?.('qq', scope, input) ?? { kind: 'host' }, 'qq_ambient_decision', () => {
+        const outcome = event.reason === 'precheck_failed_closed' || event.reason === 'precheck_model_unconfigured'
+          ? 'failed'
+          : event.outcome === 'reply' || event.outcome === 'reacted' || event.outcome === 'sticker'
+            ? 'succeeded'
+            : 'cancelled'
+        const details: AgentDiagnosticDetails = {
+          step: event.trigger,
+          rule: event.action,
+          cause: event.reason,
+          ...(event.addressee === undefined ? {} : { field: event.addressee }),
+          dispatched: event.outcome === 'reply' || event.outcome === 'reacted' || event.outcome === 'sticker',
+        }
+        diagnostics.emit({ stage: 'runtime', operation: 'qq_ambient_decision', outcome, code: event.outcome, details })
       })
     },
     resumeAfterApproval: true,

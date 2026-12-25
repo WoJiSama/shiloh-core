@@ -1438,6 +1438,7 @@ return 1`
       qqAgentIds: config.workspaceAgents.map(agent => agent.id),
       allowQqGroupPersonaOverride: config.connections.length === 1,
       qqCoalesce: { enabled: true },
+      qqAmbientGlance: { enabled: true },
       qqMultiBeatDelay: true,
       qqLegacyScopeOwner: config.connections.length === 1 && config.workspaceAgents.length === 1 ?
         { accountId: config.connections[0]!.connection.account.id, agentId: jarvisAgentId } : null,

@@ -253,6 +253,7 @@ export interface ParticipationPreCheckInput {
   /** When present, decide whether the speaker is addressing this name. */
   readonly candidateAlias?: string
   readonly mode?: 'address' | 'floor_followup' | 'ambient'
+  readonly ambientTrigger?: 'cue' | 'social' | 'glance'
   readonly activeFloor?: {
     readonly lastInterlocutorId: string
     readonly lastInterlocutorName: string
@@ -287,6 +288,7 @@ export interface ParticipationPreCheckResult {
   readonly reason: string
   readonly action?: 'silent' | 'react' | 'sticker' | 'reply'
   readonly addressee?: 'bot' | 'other_human' | 'group_open' | 'unclear'
+  /** Optional legacy/informational field; participation gating is strictly categorical. */
   readonly confidence?: number
   readonly emojiCue?: string
 }

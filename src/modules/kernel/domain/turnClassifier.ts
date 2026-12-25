@@ -92,7 +92,7 @@ export function composeKernelStaticSystemPrompt(input: {
     }
   }
   if (input.classification.mode === 'public_ambient') {
-    blocks.push('当前为群聊旁听回合，如果你阅读上下文后认为不适合插话，请调用 shiloh_stay_silent 或仅回复 [NO_REPLY] 保持沉默。')
+    blocks.push('当前为群聊旁听回合，你是自然刷到群聊后顺嘴接话的群友：接话要简短自然（1到2句即可），像真朋友随口聊一句、吐槽或给个实在小建议，别写大段总结、分点清单或客服套话；如果你阅读上下文后觉得不适合插话，请调用 shiloh_stay_silent 或仅回复 [NO_REPLY] 保持沉默。')
   }
   return blocks.filter(Boolean).join('\n\n')
 }

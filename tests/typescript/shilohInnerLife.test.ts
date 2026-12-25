@@ -409,3 +409,37 @@ test('standalone channels enforce QQ account binding, Qzone double grant, conten
   live = false
   assert.equal(channel.isCurrent(), false)
 })
+
+test('owner deep_focus and fullscreen_game defer owner outreach without muting public browse_group or publish_qzone', async t => {
+  const f = fixture(t)
+  await f.storage.working.appendMessage({
+    scope: group, role: 'user', senderId: 'u', senderName: 'user', text: '今晚下雪了好冷', createdAt: morning,
+  })
+  f.changes.grant = true
+
+  for (const focus of ['deep_focus', 'fullscreen_game'] as const) {
+    f.changes.focus = focus
+    // Owner outreach is still deferred while owner is focused/gaming
+    await f.run(contact)
+    assert.equal(f.sent.length, 0)
+    assert.equal((await f.state()).deferredThought, '想听听你的意见')
+
+    // Public group browsing and Qzone remain allowed during owner focus
+    await f.run({ action: 'browse_group' }, { message: `下雪真好看-${focus}` })
+    await f.run({ action: 'publish_qzone' }, { message: `晴朗的一天-${focus}` })
+  }
+  assert.deepEqual(f.published, [
+    '下雪真好看-deep_focus',
+    '晴朗的一天-deep_focus',
+    '下雪真好看-fullscreen_game',
+    '晴朗的一天-fullscreen_game',
+  ])
+
+  // Global doNotDisturb still blocks public actions
+  f.changes.focus = 'normal'
+  f.changes.doNotDisturb = true
+  await f.run({ action: 'browse_group' })
+  await f.run({ action: 'publish_qzone' })
+  assert.equal(f.published.length, 4)
+  assert.equal(f.ticks.at(-1)?.reason, 'channel_unavailable')
+})

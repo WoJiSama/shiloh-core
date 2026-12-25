@@ -17,7 +17,7 @@ import {
   evaluateQqParticipation,
   parseNaturalQqApproval,
 } from '../../src/modules/qqChannel/domain/qqParticipationPolicy.js'
-import { createQqAgentKernelRouter, type QqAgentKernelRouterOptions } from '../../src/modules/qqChannel/infrastructure/qqAgentKernelRouter.js'
+import { createQqAgentKernelRouter, type QqAgentKernelRouterOptions, type QqAmbientDecisionEvent } from '../../src/modules/qqChannel/infrastructure/qqAgentKernelRouter.js'
 import { createLightweightParticipationPreCheck } from '../../src/modules/qqChannel/infrastructure/qqParticipationPreCheck.js'
 import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
 
@@ -46,6 +46,8 @@ function createFixture(t: TestContext, options: {
   streamReply?: (request: KernelModelRequest) => string
   streamToolFirst?: KernelToolDefinition
   coalesce?: QqAgentKernelRouterOptions['coalesce']
+  ambientGlance?: QqAgentKernelRouterOptions['ambientGlance']
+  onAmbientDecision?: QqAgentKernelRouterOptions['onAmbientDecision']
   multiBeat?: QqAgentKernelRouterOptions['multiBeat']
   sleep?: QqAgentKernelRouterOptions['sleep']
   microInteractionPolicy?: QqAgentKernelRouterOptions['microInteractionPolicy']
@@ -95,6 +97,8 @@ function createFixture(t: TestContext, options: {
     getSettings: () => options.settings ?? naturalSettings,
     ...(options.addressPreCheck ? { addressPreCheck: options.addressPreCheck } : {}),
     ...(options.coalesce ? { coalesce: options.coalesce } : {}),
+    ...(options.ambientGlance ? { ambientGlance: options.ambientGlance } : {}),
+    ...(options.onAmbientDecision ? { onAmbientDecision: options.onAmbientDecision } : {}),
     ...(options.multiBeat ? { multiBeat: options.multiBeat } : {}),
     ...(options.sleep ? { sleep: options.sleep } : {}),
     ...(options.microInteractionPolicy ? { microInteractionPolicy: options.microInteractionPolicy } : {}),
@@ -242,31 +246,40 @@ test('5-person group chatter enforces addressee disambiguation and active floor 
   assert.equal(f.modelRequests.length, 2)
 })
 
-test('multi-party pre-check fails closed on other_human, unclear, low confidence, and resolves valid react cue', async () => {
+test('multi-party pre-check uses categorical gating without confidence thresholds, supports persona hint, and preserves legacy fallback', async () => {
   const scope: UnifiedScopeKey = { trustDomain: 'public', agentId, scopeKind: 'group', scopeId: groupId }
+  const requests: KernelModelRequest[] = []
   const responses: string[] = [
     // other_human -> forced silent even if shouldRespond is true
-    JSON.stringify({ shouldRespond: true, action: 'reply', addressee: 'other_human', confidence: 0.99, reason: 'human' }),
+    JSON.stringify({ shouldRespond: true, action: 'reply', addressee: 'other_human', reason: 'human' }),
     // unclear -> forced silent
-    JSON.stringify({ shouldRespond: true, action: 'reply', addressee: 'unclear', confidence: 0.99, reason: 'unsure' }),
-    // floor_followup low confidence (< 0.75) -> forced silent
-    JSON.stringify({ shouldRespond: true, action: 'reply', addressee: 'bot', confidence: 0.7, reason: 'weak' }),
-    // floor_followup valid (>= 0.75)
-    JSON.stringify({ shouldRespond: true, action: 'reply', addressee: 'bot', confidence: 0.85, reason: 'clear' }),
+    JSON.stringify({ shouldRespond: true, action: 'reply', addressee: 'unclear', reason: 'unsure' }),
+    // floor_followup targeting group_open instead of bot -> forced silent
+    JSON.stringify({ action: 'reply', addressee: 'group_open', reason: 'not bot' }),
+    // floor_followup targeting bot with no confidence / shouldRespond -> allowed
+    JSON.stringify({ action: 'reply', addressee: 'bot', reason: 'clear followup' }),
     // ambient react invalid emoji cue -> forced silent
-    JSON.stringify({ shouldRespond: true, action: 'react', addressee: 'group_open', confidence: 0.9, emojiCue: 'unknown_xyz', reason: 'bad emoji' }),
-    // ambient react valid emoji cue -> allowed
-    JSON.stringify({ shouldRespond: true, action: 'react', addressee: 'group_open', confidence: 0.8, emojiCue: 'laugh', reason: 'funny' }),
-    // ambient reply too low confidence (< 0.80) -> forced silent
-    JSON.stringify({ shouldRespond: true, action: 'reply', addressee: 'group_open', confidence: 0.78, reason: 'weak help' }),
+    JSON.stringify({ action: 'react', addressee: 'group_open', emojiCue: 'unknown_xyz', reason: 'bad emoji' }),
+    // ambient react valid emoji cue without confidence -> allowed
+    JSON.stringify({ action: 'react', addressee: 'group_open', emojiCue: 'laugh', reason: 'funny' }),
+    // ambient reply with DeepSeek-style 0.72 confidence -> allowed (no hardcoded 0.80 gate)
+    JSON.stringify({ shouldRespond: true, action: 'reply', addressee: 'group_open', confidence: 0.72, reason: 'chair rec' }),
+    // ambient reply pure categorical without confidence or shouldRespond -> allowed
+    JSON.stringify({ action: 'reply', addressee: 'group_open', reason: 'natural banter' }),
+    // explicit shouldRespond: false still forces silent
+    JSON.stringify({ shouldRespond: false, action: 'reply', addressee: 'group_open', reason: 'explicit no' }),
     // legacy plain JSON fallback works cleanly
     JSON.stringify({ shouldRespond: true, reason: 'legacy mock' }),
   ]
   let idx = 0
+  let personaHint: string | undefined = '希洛：爱聊游戏、数码和日常趣事，不爱说教。'
   const check = createLightweightParticipationPreCheck({
     resolveModel: () => 'precheck-model',
+    resolvePersonaHint: () => personaHint,
+    allowsText: text => !text.includes('secret-token'),
     modelProvider: {
-      async *streamCompletion() {
+      async *streamCompletion(request) {
+        requests.push(request)
         yield { type: 'text_delta', delta: responses[idx++]! }
       },
     },
@@ -283,6 +296,7 @@ test('multi-party pre-check fails closed on other_human, unclear, low confidence
   const r1 = await check({ ...baseInput, mode: 'floor_followup' })
   assert.equal(r1.shouldRespond, false)
   assert.equal(r1.action, 'silent')
+  assert.match(requests[0]?.messages[0]?.content ?? '', /爱聊游戏、数码和日常趣事/u)
 
   const r2 = await check({ ...baseInput, mode: 'floor_followup' })
   assert.equal(r2.shouldRespond, false)
@@ -307,11 +321,22 @@ test('multi-party pre-check fails closed on other_human, unclear, low confidence
   assert.equal(r6.emojiCue, 'laugh')
 
   const r7 = await check({ ...baseInput, mode: 'ambient' })
-  assert.equal(r7.shouldRespond, false)
-  assert.equal(r7.action, 'silent')
+  assert.equal(r7.shouldRespond, true)
+  assert.equal(r7.action, 'reply')
+  assert.equal(r7.addressee, 'group_open')
 
-  const r8 = await check({ ...baseInput, mode: 'ambient' })
-  assert.deepEqual(r8, { shouldRespond: true, reason: 'legacy mock' })
+  personaHint = '含 secret-token 的内容'
+  const r8 = await check({ ...baseInput, mode: 'ambient', ambientTrigger: 'glance' })
+  assert.equal(r8.shouldRespond, true)
+  assert.equal(r8.action, 'reply')
+  assert.doesNotMatch(requests[7]?.messages[0]?.content ?? '', /secret-token/u)
+
+  const r9 = await check({ ...baseInput, mode: 'ambient' })
+  assert.equal(r9.shouldRespond, false)
+  assert.equal(r9.action, 'silent')
+
+  const r10 = await check({ ...baseInput, mode: 'ambient' })
+  assert.deepEqual(r10, { shouldRespond: true, reason: 'legacy mock' })
 })
 
 test('coalescer merges wake setup, follow-up text, and image into one kernel turn', async t => {
@@ -945,4 +970,140 @@ test('Wave R1-A: replyToBot hydration, explicit empty quote options, intervening
   }
   const visibleMessages = await storage.working.listRecentMessages(groupScope, { now: clock + 1000 })
   assert.equal(visibleMessages.some(m => m.platformMessageId === 'r1-intervene'), false)
+})
+
+test('ambientGlance aggregates keyword-free bursts on pause, applies unanswered backoff and hourly decay, handles recall/direct/@other/close, and emits safe telemetry', async t => {
+  const preCheckCalls: ParticipationPreCheckInput[] = []
+  const ambientEvents: QqAmbientDecisionEvent[] = []
+  let nextVerdict: ParticipationPreCheckResult = {
+    shouldRespond: true,
+    action: 'reply',
+    addressee: 'group_open',
+    reason: '下雪话题很有意思',
+  }
+  const f = createFixture(t, {
+    settings: { ...naturalSettings, groupCooldownMs: 45_000 },
+    ambientGlance: { enabled: true, debounceMs: 40, maxDebounceMs: 120, intervalMs: 4 * 60_000 },
+    onAmbientDecision: (_input, event) => { ambientEvents.push(event) },
+    async addressPreCheck(input) {
+      preCheckCalls.push(input)
+      return nextVerdict
+    },
+  })
+
+  // 1. Three rapid casual messages WITHOUT any keywords -> coalesced into ONE glance after pause
+  const p1 = f.sendGroup('alice', 'Alice', '卧槽', { platformMessageId: 'g-1' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const p2 = f.sendGroup('bob', 'Bob', '刚出门', { platformMessageId: 'g-2' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const p3 = f.sendGroup('alice', 'Alice', '外面居然下雪了', { platformMessageId: 'g-3' })
+  const [r1, r2, r3] = await Promise.all([p1, p2, p3])
+
+  assert.equal(r1.outcome.replied, false)
+  assert.equal(r1.outcome.reason, 'group_ambient_coalesced')
+  assert.equal(r2.outcome.replied, false)
+  assert.equal(r2.outcome.reason, 'group_ambient_coalesced')
+  assert.equal(r3.outcome.replied, true)
+  assert.equal(r3.outcome.reason, 'group_ambient_glance')
+  assert.equal(preCheckCalls.length, 1)
+  assert.equal(preCheckCalls[0]?.ambientTrigger, 'glance')
+  assert.deepEqual(preCheckCalls[0]?.recentMessages.map(m => m.text), ['卧槽', '刚出门'])
+  assert.equal(preCheckCalls[0]?.text, '外面居然下雪了')
+  assert.equal(f.modelRequests.length, 1)
+
+  // Privacy-safe ambient telemetry contains zero chat text
+  assert.deepEqual(ambientEvents, [{
+    trigger: 'glance',
+    action: 'reply',
+    addressee: 'group_open',
+    outcome: 'reply',
+    reason: 'group_ambient_glance',
+  }])
+  assert.doesNotMatch(JSON.stringify(ambientEvents), /下雪|卧槽|刚出门/u)
+
+  // Working memory keeps exact chronological order with zero duplicate rows
+  const groupScope: UnifiedScopeKey = {
+    trustDomain: 'public',
+    agentId,
+    scopeKind: 'group',
+    scopeId: `qq:account:${botAccountId}:${groupId}`,
+  }
+  const history = await f.storage.working.listRecentMessages(groupScope, { now: f.now() + 1_000 })
+  assert.deepEqual(history.map(m => `${m.role}:${m.text}`), [
+    'user:卧槽',
+    'user:刚出门',
+    'user:外面居然下雪了',
+    'assistant:好的，收到。',
+  ])
+
+  // 2. Unanswered ambient reply triggers 3x backoff (4m -> 12m): message at +5m stays in glance cooldown
+  f.advance(5 * 60_000)
+  const cooled = await f.sendGroup('bob', 'Bob', '今晚准备吃点热的', { platformMessageId: 'g-4' })
+  assert.equal(cooled.outcome.replied, false)
+  assert.equal(cooled.outcome.reason, 'group_ambient_glance_cooldown')
+  assert.equal(preCheckCalls.length, 1)
+
+  // 3. Past 12m backoff (+8m more -> 13m total): glances again; silent verdict resets glance timer without calling main LLM
+  f.advance(8 * 60_000)
+  nextVerdict = { shouldRespond: false, action: 'silent', addressee: 'group_open', reason: '平淡' }
+  const quietGlance = await f.sendGroup('bob', 'Bob', '顺便买杯热奶茶', { platformMessageId: 'g-5' })
+  assert.equal(quietGlance.outcome.replied, false)
+  assert.equal(preCheckCalls.length, 2)
+  assert.equal(preCheckCalls[1]?.ambientRhythm?.consecutiveUnansweredAmbient, 1)
+  assert.equal(f.modelRequests.length, 1)
+
+  // 4. After 61 minutes without ambient replies, consecutiveUnansweredAmbient decays naturally back to 0
+  f.advance(61 * 60_000)
+  nextVerdict = { shouldRespond: false, action: 'silent', addressee: 'group_open', reason: '潜水' }
+  await f.sendGroup('alice', 'Alice', '周末打算去爬山', { platformMessageId: 'g-6' })
+  assert.equal(preCheckCalls.length, 3)
+  assert.equal(preCheckCalls[2]?.ambientRhythm?.consecutiveUnansweredAmbient, 0)
+
+  // 5. Explicit @other NEVER triggers a glance
+  f.advance(5 * 60_000)
+  const otherTarget = await f.sendGroup('alice', 'Alice', '你晚上来打本吗', {
+    platformMessageId: 'g-7',
+    mentionedUserIds: ['bob'],
+    mentionedBot: false,
+  })
+  assert.equal(otherTarget.outcome.reason, 'group_directed_elsewhere')
+  assert.equal(preCheckCalls.length, 3)
+
+  // 6. Recall during debounce aborts pending glance cleanly with 0 LLM calls
+  const pRecall = f.sendGroup('alice', 'Alice', '发错群了马上撤回', { platformMessageId: 'g-recall' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  await f.router.handleRecall!({
+    conversationKind: 'group',
+    conversationId: groupId,
+    accountId: botAccountId,
+    messageId: 'g-recall',
+    recalledAt: f.now() + 10,
+  })
+  const recalledOutcome = await pRecall
+  assert.equal(recalledOutcome.outcome.replied, false)
+  assert.equal(recalledOutcome.outcome.reason, 'group_ambient_cancelled')
+  assert.equal(preCheckCalls.length, 3)
+
+  // 7. Direct @ arriving during debounce flushes earlier casual msg chronologically and cancels ambient glance
+  const pCasual = f.sendGroup('alice', 'Alice', '刚刚显卡风扇转得好响', { platformMessageId: 'g-before-direct' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const direct = await f.sendGroup('bob', 'Bob', '帮我看看这个报错', {
+    platformMessageId: 'g-direct',
+    mentionedBot: true,
+  })
+  const casualAfterDirect = await pCasual
+  assert.equal(direct.outcome.replied, true)
+  assert.equal(casualAfterDirect.outcome.reason, 'group_ambient_coalesced')
+  assert.equal(preCheckCalls.length, 3)
+  assert.equal(f.modelRequests.length, 2)
+  assert.ok(f.modelRequests[1]?.messages.some(m => typeof m.content === 'string' && m.content.includes('刚刚显卡风扇转得好响')))
+
+  // 8. router.close() resolves pending glance immediately without hanging
+  f.advance(5 * 60_000)
+  const pClosing = f.sendGroup('alice', 'Alice', '睡前随便聊聊', { platformMessageId: 'g-close' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  f.router.close?.()
+  const closedRes = await pClosing
+  assert.equal(closedRes.outcome.replied, false)
+  assert.equal(closedRes.outcome.reason, 'group_ambient_cancelled')
 })
