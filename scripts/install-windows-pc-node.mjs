@@ -178,6 +178,8 @@ async function supervise() {
   const logLine = line => logStream.write(\`[\${new Date().toISOString()}] \${line}\\n\`)
   let stopping = false
   let activeChild = null
+  let childRestartTimer = null
+  let companionRestartTimer = null
   let companionRestartAttempt = 0
 
   async function startCompanion() {
@@ -205,7 +207,8 @@ async function supervise() {
       if (stopping) return
       companionRestartAttempt = Math.min(companionRestartAttempt + 1, 6)
       const delayMs = 1_000 * 2 ** (companionRestartAttempt - 1)
-      setTimeout(() => { void startCompanion() }, delayMs).unref()
+      companionRestartTimer = setTimeout(() => { companionRestartTimer = null; void startCompanion() }, delayMs)
+      companionRestartTimer.unref?.()
     })
     companion.unref()
   }
@@ -213,6 +216,8 @@ async function supervise() {
   async function cleanupAndExit() {
     if (stopping) return
     stopping = true
+    if (childRestartTimer) { clearTimeout(childRestartTimer); childRestartTimer = null }
+    if (companionRestartTimer) { clearTimeout(companionRestartTimer); companionRestartTimer = null }
     activeChild?.kill('SIGTERM')
     try { await stopCompanion() } catch (error) { logLine(error.message) }
     await rm(pidPath, { force: true })
@@ -255,7 +260,11 @@ async function supervise() {
     child.once('close', (code, signal) => {
       activeChild = null
       logLine(\`PC desktop node exited (code=\${code ?? 'null'}, signal=\${signal ?? 'none'})\`)
-       if (!stopping) setTimeout(() => { void launchChild() }, 5000).unref()
+      if (!stopping) {
+        const restartDelayMs = code === 0 ? 1_000 : 5_000
+        // Keep the restart timer referenced so the supervisor stays alive while the child restarts after OTA.
+        childRestartTimer = setTimeout(() => { childRestartTimer = null; void launchChild() }, restartDelayMs)
+      }
     })
   }
 

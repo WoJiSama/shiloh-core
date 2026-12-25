@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFile, spawnSync } from 'node:child_process'
+import { execFile, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { access, link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -276,16 +276,34 @@ test('Windows installer writes a UTF-16LE BOM launcher and the supervisor resolv
   for (const release of [fallback, active, linked]) await fixtureFile(release, pcRunnerPath, runnerStub)
 
   async function assertLaunch(release: string, expectedInstallRoot = installRoot) {
-    const { stderr } = await exec(process.execPath, [supervisorPath], childOptions)
-    assert.equal(stderr, '')
     const invocationPath = path.join(release, 'invocation.json')
-    const invocation: { cwd: string; args: string[] } = JSON.parse(await readFile(invocationPath, 'utf8'))
-    assert.equal(await realpath(invocation.cwd), await realpath(release))
-    const rootIndex = invocation.args.indexOf('--install-root')
-    assert.ok(rootIndex >= 0)
-    assert.equal(invocation.args[rootIndex + 1], expectedInstallRoot)
-    await rm(invocationPath)
-    await rm(path.join(state, 'pc-node.lock'), { force: true })
+    const supervisor = spawn(process.execPath, [supervisorPath], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
+    let stderr = ''
+    supervisor.stderr?.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+    const exited = new Promise<void>(resolve => supervisor.once('close', () => resolve()))
+    try {
+      let raw = ''
+      for (let attempt = 0; attempt < 80; attempt++) {
+        try {
+          raw = await readFile(invocationPath, 'utf8')
+          if (raw.trim()) break
+        } catch { /* Wait for the supervised runner stub to write its receipt. */ }
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      assert.ok(raw.trim(), `Timed out waiting for ${invocationPath}`)
+      const invocation: { cwd: string; args: string[] } = JSON.parse(raw)
+      assert.equal(await realpath(invocation.cwd), await realpath(release))
+      const rootIndex = invocation.args.indexOf('--install-root')
+      assert.ok(rootIndex >= 0)
+      assert.equal(invocation.args[rootIndex + 1], expectedInstallRoot)
+    } finally {
+      supervisor.kill()
+      await exited
+      assert.equal(stderr, '')
+      await rm(invocationPath, { force: true })
+      await rm(path.join(state, 'pc-node.lock'), { force: true })
+      await rm(path.join(state, 'pc-node.pid'), { force: true })
+    }
   }
 
   await assertLaunch(fallback)
@@ -349,6 +367,48 @@ process.once('beforeExit', () => console.log(JSON.stringify({ companionStarts, d
   const result = await exec(process.execPath, ['--import', pathToFileURL(preload).href, supervisorPath], childOptions)
   assert.equal(result.stderr, '')
   assert.deepEqual(JSON.parse(result.stdout), { companionStarts: 4, delays: [1_000, 2_000, 1_000] })
+})
+
+test('the Windows supervisor stays alive across an OTA child exit and relaunches the new release', async t => {
+  const state = await scratch(t)
+  const fallback = path.join(state, 'fallback')
+  const upgraded = path.join(state, 'releases', 'v2')
+  const logFile = path.join(state, 'launch-order.txt')
+  await fixtureFile(fallback, 'scripts/run-pc-desktop-node.mjs', `
+import { appendFileSync, writeFileSync } from 'node:fs'
+appendFileSync(${JSON.stringify(logFile)}, 'fallback\\n')
+writeFileSync(${JSON.stringify(path.join(state, '.current-release'))}, ${JSON.stringify(upgraded + '\n')})
+process.exit(0)
+`)
+  await fixtureFile(upgraded, 'scripts/run-pc-desktop-node.mjs', `
+import { appendFileSync } from 'node:fs'
+appendFileSync(${JSON.stringify(logFile)}, 'upgraded\\n')
+`)
+  const { stdout } = await exec(process.execPath, [
+    path.join(checkout, 'scripts/install-windows-pc-node.mjs'),
+    '--url', 'wss://hub.example.invalid/ws/devices', '--device-id', 'wave-r3-ota-restart',
+    '--state-dir', state, '--install-root', state, '--release-dir', fallback, '--companion-port', '0',
+  ], childOptions)
+  const { supervisorPath } = JSON.parse(stdout)
+  const supervisor = spawn(process.execPath, [supervisorPath], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
+  let stderr = ''
+  supervisor.stderr?.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+  const exited = new Promise<void>(resolve => supervisor.once('close', () => resolve()))
+  try {
+    let lines: string[] = []
+    for (let attempt = 0; attempt < 120; attempt++) {
+      try {
+        lines = (await readFile(logFile, 'utf8')).trim().split(/\r?\n/u).filter(Boolean)
+        if (lines.length >= 2) break
+      } catch { /* Wait for both launches. */ }
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    assert.deepEqual(lines, ['fallback', 'upgraded'])
+  } finally {
+    supervisor.kill()
+    await exited
+    assert.equal(stderr, '')
+  }
 })
 
 test('production hot backup snapshots open WAL databases, restricts modes and keeps the ten newest backups', async t => {
