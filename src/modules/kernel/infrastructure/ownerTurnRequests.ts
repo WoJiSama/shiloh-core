@@ -53,7 +53,8 @@ export function createOwnerTurnCoordinator(
 
     const key = hash([platform, serializeUnifiedScopeKey(scope), senderId, clientTurnId, platformMessageId])
     const digest = hash([input.text, input.attachments?.map(({ kind, mime, name, url, base64 }) => [kind, mime, name, url, base64]) ?? [],
-      input.replyToMessageId, input.personaId, input.forcedIntent, input.delegationDepth])
+      input.replyToMessageId, input.personaId, input.forcedIntent, input.delegationDepth,
+      ...(input.targetDeviceId === undefined && input.taskId === undefined ? [] : [input.targetDeviceId, input.taskId])])
     const isCurrent = () => !input.signal?.aborted && input.isCurrent?.() !== false
     const result = (status: KernelTurnResult['status'], replyText = '', pendingApprovals: PendingApprovalSummary[] = []): KernelTurnResult => ({
       turnId: input.turnId, status, classification: classifyKernelTurn(input), replyText, pendingApprovals,

@@ -2,7 +2,7 @@
  * Phase 4 PC Desktop Control Node (Windows / macOS) contracts.
  *
  * Connects to the central Jarvis `DeviceNodeGateway` over reverse WebSocket,
- * enforcing canonical directory allowlists and L0/L1/L2 risk tiers.
+ * using risk tiers, canonical path checks, and Hub-issued approval.
  */
 import type { DevicePlatformKind, DeviceToolDescriptor } from './deviceGateway.js'
 
@@ -24,6 +24,12 @@ export type PcDesktopToolName =
   | 'pc_disk_usage'
   | 'pc_network_ports'
   | 'pc_search_files'
+  | 'pc_discover_software'
+  | 'pc_inspect_tool_help'
+  | 'pc_stat_path'
+  | 'pc_job_start'
+  | 'pc_job_status'
+  | 'pc_job_stop'
   | 'pc_open_target'
   | 'pc_media_control'
   | 'pc_kill_process'
@@ -37,18 +43,18 @@ export interface PcDesktopAllowedCommand {
   readonly executable: string
   /** Fixed base arguments prepended before any validated user arguments. */
   readonly baseArgs?: readonly string[]
-  /** Optional allowlist of additional argument prefixes/patterns; omitted means no extra args allowed. */
+  /** Legacy alias options, accepted for compatibility. All executions require Hub approval. */
   readonly allowExtraArgs?: boolean
   readonly maxExtraArgs?: number
   readonly description?: string
 }
 
 export interface PcDesktopAllowlistConfig {
-  /** Canonical roots for file tools, opening local targets, and an explicit shell working directory. */
+  /** Legacy defaults for file searches that omit a path. */
   readonly allowedRoots?: readonly string[]
-  /** Allowlisted application identifiers/names that `pc_launch_app` may start. */
+  /** Legacy option accepted for configuration compatibility. */
   readonly allowedApps?: readonly string[]
-  /** Allowlisted structured commands for `pc_run_command` (argv-only, never raw shell strings). */
+  /** Legacy aliases for `pc_run_command`. The tool also accepts an executable and argv. */
   readonly allowedCommands?: readonly PcDesktopAllowedCommand[]
   /** Maximum file read/write byte size (default 256 KiB, hard-capped at 2 MiB). */
   readonly maxFileBytes?: number
@@ -56,7 +62,7 @@ export interface PcDesktopAllowlistConfig {
   readonly maxDirEntries?: number
   /** Whether screen capture is explicitly enabled by the Owner (default false). */
   readonly allowScreenCapture?: boolean
-  /** Whether the Owner has enabled shell commands that still require individual approval (default false). */
+  /** Legacy option accepted for configuration compatibility. */
   readonly allowShellCommands?: boolean
 }
 

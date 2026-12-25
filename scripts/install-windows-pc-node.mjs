@@ -25,10 +25,10 @@ Options
   --release-dir <path>           Built Shiloh repository/release directory (default current repo)
   --node-bin <path>              Node.js executable path (default current process.execPath)
   --token-env <ENV_VAR>          Env var for initial pairing code (default ${defaultTokenEnv})
-  --allowed-roots <r1,r2>        Comma-separated directories allowed for file tools
-  --allowed-apps <a1,a2>         Comma-separated applications allowed for launch
+  --allowed-roots <r1,r2>        Default directories for searches without a path
+  --allowed-apps <a1,a2>         Accepted for compatibility
   --allow-screen-capture         Enable desktop screen capture capability
-  --allow-shell-commands         Enable shell commands that require Owner approval
+  --allow-shell-commands         Accepted for compatibility
   --show-ui-notifications        Show incoming Hub ui_notify frames as Windows balloon tips
   --companion-port <port>        Loopback companion port (default ${defaultCompanionPort}, 0 disables the server)
   --companion-exe <path>          Path to ShilohCompanion.exe (default <state-dir>/companion/ShilohCompanion.exe if present)

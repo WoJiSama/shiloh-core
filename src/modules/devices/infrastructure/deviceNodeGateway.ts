@@ -5,6 +5,7 @@ import type {
   DevicePlatformKind, DeviceToolDescriptor, DeviceTransportConnection, KnownDeviceSummary,
 } from '../../../contracts/deviceGateway.js'
 import type { DeviceRegistryStore } from '../../../contracts/deviceOta.js'
+import type { RemoteOpsStore } from '../../../contracts/unifiedStorage.js'
 import { createDefaultActionRiskPolicy } from '../domain/actionRiskPolicy.js'
 import { buildDeviceKernelToolName, parseDeviceGatewayFrame, validateDeviceId } from '../domain/deviceProtocol.js'
 
@@ -67,6 +68,7 @@ export interface DeviceNodeGatewayOptions {
   defaultInvokeTimeoutMs?: number
   now?: () => number
   registryStore?: DeviceRegistryStore
+  remoteOps?: RemoteOpsStore
   readonly onDeviceDisconnected?: (deviceId: string, reason?: string) => void
 }
 
@@ -132,6 +134,9 @@ export function createDeviceNodeGateway(options?: DeviceNodeGatewayOptions): Dev
     }
     const { signal } = context
     const { deviceId } = device.identity
+    if (context.targetDeviceId !== undefined && context.targetDeviceId !== deviceId) {
+      return Promise.resolve(failedResult('Device does not match the task target'))
+    }
     if (connected.get(deviceId) !== device || !device.identity.capabilities.includes(tool)) {
       return Promise.resolve(unknownResult('The projected device connection or capability has changed'))
     }
@@ -157,7 +162,16 @@ export function createDeviceNodeGateway(options?: DeviceNodeGatewayOptions): Dev
         let argumentsJson: string
         try {
           if (context.isCurrent() !== true) return settle(failedResult('Device invocation authority has expired'))
-          argumentsJson = JSON.stringify(input)
+          const args = { ...input }
+          // Never grant authority from a model field, including on older nodes.
+          if (tool.name.startsWith('pc_')) {
+            delete args.sensitiveReadApproved
+            delete args.approvedReadPath
+            delete args.leaseWorkingDir
+            delete args.approvalId
+            delete args.approvedByLeaseId
+          }
+          argumentsJson = JSON.stringify(args)
           if (typeof argumentsJson !== 'string') return settle(failedResult('Invalid device tool arguments'))
           await context.ensureCurrent()
           if (!device.pending.has(requestId)) return
@@ -169,8 +183,39 @@ export function createDeviceNodeGateway(options?: DeviceNodeGatewayOptions): Dev
         if (!device.identity.capabilities.includes(tool)) {
           return settle(unknownResult('The projected device capability has changed'))
         }
+        let authority: { sensitiveReadApproved?: true; approvedReadPath?: string; leaseWorkingDir?: string } = {}
+        if (tool.name.startsWith('pc_')) {
+          try {
+            // Re-read the exact lease after all async authority checks and immediately before dispatch.
+            const lease = context.currentTaskLease?.()
+            const decision = riskPolicy.evaluate({
+              trustDomain: context.trustDomain, scope: context.scope, deviceTool: true, deviceId,
+              toolName: buildDeviceKernelToolName(deviceId, tool.name), deviceToolName: tool.name,
+              ownerUserId: device.identity.ownerUserId, input: JSON.parse(argumentsJson), now: now(),
+              ...(context.taskId ? { taskId: context.taskId } : {}),
+              ...(lease ? { taskLeases: [lease] } : {}),
+              ...(tool.declaredRiskTier ? { declaredRiskTier: tool.declaredRiskTier } : {}),
+              ...(tool.readOnly === undefined ? {} : { readOnly: tool.readOnly }),
+              ...(tool.reversible === undefined ? {} : { reversible: tool.reversible }),
+            })
+            if (!decision.allowed) return settle(failedResult('Device action denied'))
+            if (context.currentTaskLease) {
+              if (!lease || decision.requiresApproval || decision.approvedByLeaseId !== lease.id) {
+                return settle(failedResult('LEASE_SCOPE_APPROVAL_REQUIRED: Task lease revoked, expired or out of scope.'))
+              }
+              authority = { leaseWorkingDir: lease.workingDir }
+            } else if (decision.requiresApproval || decision.riskTier === 'L2_CONFIRM_REQUIRED' || context.approvedReadPath) {
+              if (!context.approvalId) return settle(failedResult('Owner approval required for this PC action'))
+              if (tool.readOnly || tool.name === 'pc_open_target') {
+                authority = { sensitiveReadApproved: true, ...(context.approvedReadPath ? { approvedReadPath: context.approvedReadPath } : {}) }
+              }
+            }
+          } catch {
+            return settle(failedResult('Could not verify PC action authority'))
+          }
+        }
         try {
-          await device.transport.send({ type: 'invoke_tool', requestId, toolName: tool.name, argumentsJson, timeoutMs })
+          await device.transport.send({ type: 'invoke_tool', requestId, toolName: tool.name, argumentsJson, timeoutMs, ...authority })
         } catch {
           settle(unknownResult('Device transport failed before the tool result was received'))
         }
@@ -223,6 +268,11 @@ export function createDeviceNodeGateway(options?: DeviceNodeGatewayOptions): Dev
       })
       const device: ConnectedDevice = { identity, transport, pending: new Map(), authenticated: false }
       const previous = connected.get(deviceId)
+      if (matchedTicket) {
+        try { options?.remoteOps?.revokeDeviceLeases(deviceId, at) } catch {
+          return rejectAuthentication(transport, 'device_registry_error', 'Could not reset device authority')
+        }
+      }
       // Consume and rotate credentials synchronously before calling the transport.
       if (registryStore) {
         try {
@@ -317,6 +367,7 @@ export function createDeviceNodeGateway(options?: DeviceNodeGatewayOptions): Dev
     disconnectDevice,
 
     revokeDevice(deviceId, reason = 'device_revoked') {
+      options?.remoteOps?.revokeDeviceLeases(deviceId, now())
       const persistedRevoked = registryStore?.markRevoked(deviceId, now()) ?? false
       const ticketRemoved = pairing.delete(deviceId)
       const sessionRemoved = sessions.delete(deviceId)
@@ -382,11 +433,12 @@ export function createDeviceNodeGateway(options?: DeviceNodeGatewayOptions): Dev
       return reaped
     },
 
-    projectKernelTools({ ownerUserId }) {
+    projectKernelTools({ ownerUserId, targetDeviceId }) {
       const tools: KernelToolDefinition[] = []
       for (const device of connected.values()) {
         const { deviceId, name: deviceName, platform, capabilities } = device.identity
         if (!device.authenticated || device.identity.ownerUserId !== ownerUserId) continue
+        if (targetDeviceId !== undefined && deviceId !== targetDeviceId) continue
         const displayName = cleanDeviceDescription(deviceName) || deviceId
         const prefix = `[设备: ${displayName} (${deviceId}, ${platform})]`
         for (const capability of capabilities) {
@@ -395,6 +447,7 @@ export function createDeviceNodeGateway(options?: DeviceNodeGatewayOptions): Dev
             trustDomain: 'owner',
             scope: { trustDomain: 'owner', agentId: 'device-gateway', scopeKind: 'device', scopeId: deviceId },
             toolName: name,
+            deviceToolName: capability.name, deviceId, ownerUserId,
             deviceTool: true,
             ...(capability.declaredRiskTier === undefined ? {} : { declaredRiskTier: capability.declaredRiskTier }),
             ...(capability.readOnly === undefined ? {} : { readOnly: capability.readOnly }),
@@ -409,6 +462,7 @@ export function createDeviceNodeGateway(options?: DeviceNodeGatewayOptions): Dev
             riskTier: decision.requiresApproval ? 'L2_CONFIRM_REQUIRED' : decision.riskTier,
             deviceTool: true,
             deviceId,
+            ownerUserId, deviceName: displayName, deviceToolName: capability.name,
             ...(capability.readOnly === undefined ? {} : { readOnly: capability.readOnly }),
             ...(capability.reversible === undefined ? {} : { reversible: capability.reversible }),
             timeoutMs: capability.timeoutMs ?? invokeTimeoutMs,

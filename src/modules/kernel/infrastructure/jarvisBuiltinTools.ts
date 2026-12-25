@@ -11,6 +11,7 @@ import { canScopeReadLongTermEntry, serializeUnifiedScopeKey } from '../../stora
 import { GOAL_INTERVAL_LIMIT, GOAL_OBJECTIVE_LIMIT, GOAL_TITLE_LIMIT, validateGoalInput } from '../domain/goalTrackerPolicy.js'
 import { ToolInputError } from '../domain/toolInputError.js'
 import { GoalTrackerError, type ButlerGoalTracker } from './butlerGoalTracker.js'
+import { createRemoteOpsTools } from './remoteOpsTools.js'
 
 export interface JarvisBuiltinToolsOptions {
   readonly storage: UnifiedStoragePort
@@ -606,6 +607,9 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
   }
 
   if (deviceGateway) {
+    if (options.storage.remoteOps) {
+      tools.push(...createRemoteOpsTools(options.storage.remoteOps, deviceGateway, agentId, ownerUserId, now))
+    }
     tools.push({
       name: 'jarvis_device_list',
       description: 'List paired Owner devices (online and offline), versions, capabilities, and available OTA update version.',
@@ -619,7 +623,7 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
         const devices = (deviceGateway.listKnownDevices?.(ownerUserId)
           ?? deviceGateway.listConnectedDevices().filter(d => d.ownerUserId === ownerUserId).map(d => ({
             ...d, online: true, lastSeenAt: d.lastHeartbeatAt,
-          }))).map(d => ({
+          }))).filter(d => !context.targetDeviceId || d.deviceId === context.targetDeviceId).map(d => ({
           deviceId: d.deviceId,
           name: d.name,
           platform: d.platform,
@@ -649,7 +653,7 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
       riskTier: 'L1_SAFE_WRITE',
       async execute(input, context) {
         if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
-        if ((context.delegationDepth ?? 0) >= 1) return failed('Nested cross-device task dispatch is not allowed')
+        if (context.targetDeviceId || (context.delegationDepth ?? 0) >= 1) return failed('Nested cross-device task dispatch is not allowed')
         const orchestrator = getCrossDeviceOrchestrator()
         if (!orchestrator) return failed('Cross-device orchestrator is unavailable')
         const targetDeviceId = readText(input.targetDeviceId, 'targetDeviceId', 64)
@@ -686,6 +690,7 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
       async execute(input, context) {
         if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
         const ota = getOtaService()
+        if (context.targetDeviceId) return failed('Device updates are unavailable inside a targeted task')
         if (!ota) return failed('Device OTA service is unavailable')
         const rawIds = input.deviceIds
         const deviceIds = Array.isArray(rawIds) ? rawIds.map(id => readText(id, 'deviceId', 64)) : undefined

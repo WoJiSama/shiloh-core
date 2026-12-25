@@ -15,13 +15,14 @@ Options
   --platform <windows_pc|macos_pc> Device platform (defaults to the host platform)
   --token-env <ENV_VAR>           Variable holding the initial pairing credential
   --state-file <path>             Load and save the rotated session credential
+  --state-dir <dir>               Save background job receipts (defaults beside --state-file)
   --install-root <dir>            Enable OTA updates under this installation root
   --version <ver>                 Advertised version (defaults to the package version)
   --reconnect                     Enable automatic reconnection with exponential backoff
-  --allowed-roots <r1,r2>         Directories allowed for file tools
-  --allowed-apps <a1,a2>          Applications allowed for launch
+  --allowed-roots <r1,r2>         Default directories for searches without a path
+  --allowed-apps <a1,a2>          Accepted for compatibility
   --allow-screen-capture          Enable desktop screen capture
-  --allow-shell-commands          Enable shell commands that require Owner approval
+  --allow-shell-commands          Accepted for compatibility
   --show-ui-notifications         Show Hub ui_notify frames as desktop notifications
   --companion-port <port>         Enable the loopback companion (0 picks a free port)
   --companion-session-file <path> Save the companion session (defaults beside --state-file)
@@ -96,7 +97,7 @@ async function main(args) {
   let parsed
   try {
     const options = Object.fromEntries(
-      ['url', 'device-id', 'name', 'platform', 'token-env', 'state-file', 'install-root', 'version',
+      ['url', 'device-id', 'name', 'platform', 'token-env', 'state-file', 'state-dir', 'install-root', 'version',
         'allowed-roots', 'allowed-apps', 'companion-port', 'companion-session-file']
         .map(flag => [flag, { type: 'string' }]),
     )
@@ -112,7 +113,7 @@ async function main(args) {
   const { values } = parsed
   const {
     url, 'device-id': deviceId, name = deviceId, platform = hostPlatforms[process.platform], 'token-env': tokenEnv,
-    'state-file': stateFile = process.env.SHILOH_PC_NODE_STATE_FILE,
+    'state-file': stateFile = process.env.SHILOH_PC_NODE_STATE_FILE, 'state-dir': stateDirOption,
     'install-root': installRoot, version, reconnect = false,
     'show-ui-notifications': showUiNotifications = false,
     'companion-port': companionPortArg, 'companion-session-file': sessionFileArg,
@@ -122,8 +123,8 @@ async function main(args) {
     return fail('Provide an environment variable name for --token-env.')
   }
   if (platform !== 'windows_pc' && platform !== 'macos_pc') return fail('Use windows_pc or macos_pc for --platform.')
-  if (stateFile === '' || installRoot === '' || version === '') {
-    return fail('Provide a path for --state-file, --install-root, or --version.')
+  if (stateFile === '' || stateDirOption === '' || installRoot === '' || version === '') {
+    return fail('Provide a value for --state-file, --state-dir, --install-root, or --version.')
   }
   const companionPort = companionPortArg === undefined ? undefined : Number(companionPortArg)
   if (companionPort !== undefined && (!/^\d+$/u.test(companionPortArg) || companionPort > 65535)) {
@@ -191,6 +192,8 @@ async function main(args) {
     deviceId,
     name,
     platform,
+    stateDir: stateDirOption ?? (stateFile ? path.dirname(path.resolve(stateFile)) : undefined),
+    protectedPaths: [stateFile, companionSessionFile].filter(Boolean),
     version: currentVersion,
     token,
     autoReconnect: { enabled: reconnect, initialDelayMs: 2_000, maxDelayMs: 30_000 },

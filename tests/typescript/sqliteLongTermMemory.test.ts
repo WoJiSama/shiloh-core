@@ -229,8 +229,8 @@ test('v3 backfills active memories and preserves exact lexical scores over the v
   db.exec("UPDATE long_term_memories SET status = 'archived' WHERE id = 'inactive'")
   db.exec("UPDATE long_term_memories SET provenance_json = '{' WHERE id = 'owner'")
 
-  assert.equal(applyUnifiedSqliteMigrations(db, 200), 7)
-  assert.equal(applyUnifiedSqliteMigrations(db, 300), 7)
+  assert.equal(applyUnifiedSqliteMigrations(db, 200), 8)
+  assert.equal(applyUnifiedSqliteMigrations(db, 300), 8)
   const indexed = db.prepare('SELECT entry_id, tokens FROM long_term_memories_fts ORDER BY entry_id')
   assert.deepEqual(indexed.all().map(row => row.entry_id), ['cjk', 'other', 'owner', 'tags'])
   assert.equal(indexed.all()[0]?.tokens, '周末 末玩 玩星 星露 露谷 周一 一再 再玩 联机 save_slot')

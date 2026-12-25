@@ -151,7 +151,7 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
 
   async function runOwnerTurn(scopeId: string, turn: Pick<KernelTurnInput,
     'turnId' | 'platform' | 'text' | 'attachments' | 'occurredAt' | 'forcedIntent' | 'platformMessageId' | 'delegationDepth' |
-    'excludeToolNames' | 'isCurrent' | 'onReplay' | 'deviceRequest'
+    'excludeToolNames' | 'isCurrent' | 'onReplay' | 'deviceRequest' | 'targetDeviceId' | 'taskId'
   >, client?: ClientTurn): Promise<TurnOutcome> {
     const screener = createSlidingStreamScreener({
       ...(allowsText ? { allowsText } : {}),
@@ -298,13 +298,19 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
     }
     const participants = [...new Set([sourceDeviceId, targetDeviceId])]
     taskStore.create(queued)
+    if (targetDeviceId !== 'hub' && connectedDevice(targetDeviceId)?.ownerUserId !== ownerUserId) {
+      const reply = displayText(`目标设备 ${targetDeviceId} 已离线，本次任务未派发。`)
+      const task = updateTask(queued, 'failed', reply)
+      await send(sourceDeviceId, progress(task))
+      return { task, outcome: { status: 'failed', reply } }
+    }
     await Promise.all(participants.map(deviceId => send(deviceId, progress(queued))))
 
     const running = updateTask(queued, 'running')
     await Promise.all(participants.map(deviceId => send(deviceId, progress(running))))
     await send(sourceDeviceId, { type: 'presence_hint', state: 'working', detail: displayTitle, ts: running.updatedAt })
     const outcome = await runOwnerTurn(`device:${sourceDeviceId}`, {
-      turnId: taskId, platform: 'device', occurredAt: at, forcedIntent: 'explicit_task',
+      turnId: taskId, taskId, targetDeviceId, platform: 'device', occurredAt: at, forcedIntent: 'explicit_task',
       delegationDepth: 1, excludeToolNames: ['jarvis_device_dispatch_task'],
       text: `[跨设备任务 #${taskId}] 来源设备: ${sourceDeviceId} -> 目标设备: ${targetDeviceId}\n标题: ${title}\n指令: ${instruction}`,
       ...(attachments === undefined ? {} : { attachments }),
@@ -373,6 +379,7 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
         await send(deviceId, { type: 'presence_hint', state: 'thinking', ts: occurredAt })
         outcome = await runOwnerTurn(sessionId === undefined ? `device:${deviceId}` : `web:${sessionId}`, {
           turnId: randomUUID(), platform: sessionId === undefined ? 'device' : 'web', deviceRequest: true,
+          ...(input.targetDeviceId === undefined ? {} : { targetDeviceId: input.targetDeviceId }),
           isCurrent: () => connectedDevice(deviceId)?.ownerUserId === ownerUserId,
           onReplay() { replayed = true },
           platformMessageId: sessionId === undefined ? input.requestId : `device:${JSON.stringify([deviceId, input.requestId])}`,

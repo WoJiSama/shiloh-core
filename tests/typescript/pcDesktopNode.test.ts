@@ -12,6 +12,8 @@ import type { PcDesktopFileEntry, PcDesktopToolName } from '../../src/contracts/
 import { buildDeviceKernelToolName } from '../../src/modules/devices/domain/deviceProtocol.js'
 import {
   clampPcDirEntries,
+  classifyPcPathSensitivity,
+  isDestructiveCommandPattern,
   clampPcFileBytes,
   isPathWithinCanonicalRoots,
   PC_DESKTOP_TOOL_RISK,
@@ -38,6 +40,8 @@ const ownerContext: KernelToolContext = {
   isCurrent: () => true,
   ensureCurrent: async () => {},
 }
+
+const approvedOwnerContext = { ...ownerContext, approvalId: 'test-approved' }
 
 type LoopbackOptions = Omit<PcDesktopNodeOptions, 'deviceId' | 'name' | 'platform' | 'token' | 'connectTransport'>
 
@@ -73,6 +77,42 @@ async function tempDirectory(t: TestContext): Promise<string> {
   return directory
 }
 
+async function startDirectNode(t: TestContext, options: LoopbackOptions = {}) {
+  const gateway = createDeviceNodeGateway()
+  const { token } = gateway.issuePairingTicket(device)
+  const connector = createLoopbackDeviceConnector(gateway, device.deviceId)
+  type Invoke = Extract<DeviceGatewayFrame, { type: 'invoke_tool' }>
+  type Result = Extract<DeviceGatewayFrame, { type: 'tool_result' }>
+  let deliver!: (frame: DeviceGatewayFrame) => void
+  const pending = new Map<string, (frame: Result) => void>()
+  const node = createPcDesktopNode({
+    ...device, ...options, token,
+    async connectTransport(handlers) {
+      deliver = handlers.onFrame
+      const transport = await connector(handlers)
+      return {
+        ...transport,
+        send(frame) {
+          if (frame.type === 'tool_result') {
+            pending.get(frame.requestId)?.(frame)
+            pending.delete(frame.requestId)
+          }
+          return transport.send(frame)
+        },
+      }
+    },
+  })
+  t.after(() => node.disconnect())
+  assert.ok(await node.connect())
+  let sequence = 0
+  return (toolName: PcDesktopToolName, input: Record<string, unknown>, options: Partial<Invoke> = {}) =>
+    new Promise<Result>(resolve => {
+      const requestId = `direct-${++sequence}`
+      pending.set(requestId, resolve)
+      deliver({ type: 'invoke_tool', requestId, toolName, argumentsJson: JSON.stringify(input), timeoutMs: 6_000, ...options })
+    })
+}
+
 function assertFailed(result: KernelToolExecutionResult, message: RegExp): void {
   assert.equal(result.status, 'failed', result.content)
   assert.match(result.content, message)
@@ -83,12 +123,13 @@ test('desktop risk descriptors are complete and frozen', () => {
     L0_READ: [
       'pc_system_info', 'pc_list_dir', 'pc_read_file', 'pc_clipboard_read', 'pc_active_window', 'pc_capture_screen',
       'pc_process_list', 'pc_disk_usage', 'pc_network_ports', 'pc_search_files',
+      'pc_discover_software', 'pc_inspect_tool_help', 'pc_stat_path', 'pc_job_status',
     ],
-    L1_SAFE_WRITE: ['pc_clipboard_write', 'pc_notify_desktop', 'pc_open_target', 'pc_media_control'],
-    L2_CONFIRM_REQUIRED: ['pc_write_file', 'pc_launch_app', 'pc_run_command', 'pc_kill_process', 'pc_run_shell', 'pc_lock_screen'],
+    L1_SAFE_WRITE: ['pc_clipboard_write', 'pc_notify_desktop', 'pc_open_target', 'pc_media_control', 'pc_job_stop'],
+    L2_CONFIRM_REQUIRED: ['pc_write_file', 'pc_launch_app', 'pc_run_command', 'pc_kill_process', 'pc_run_shell', 'pc_lock_screen', 'pc_job_start'],
   } as const
   assert.ok(Object.isFrozen(PC_DESKTOP_TOOL_RISK))
-  assert.equal(Object.keys(PC_DESKTOP_TOOL_RISK).length, 20)
+  assert.equal(Object.keys(PC_DESKTOP_TOOL_RISK).length, 26)
   for (const [riskTier, names] of Object.entries(levels)) {
     for (const name of names) {
       const risk = PC_DESKTOP_TOOL_RISK[name]
@@ -110,6 +151,172 @@ test('filesystem limits use defaults, integral values, and hard bounds', () => {
   assert.equal(clampPcDirEntries(501), 500)
 })
 
+test('classifies credential paths and destructive command variants across platforms', () => {
+  for (const path of [
+    'C:\\Users\\Owner\\.ssh\\id_rsa', '/home/owner/.gnupg/log', '/home/owner/.aws/config',
+    '/Users/owner/.kube/config', '/home/owner/.npmrc', '/repo/.env.production', '/repo/credentials.json',
+    'C:\\Users\\Owner\\ShilohNode\\companion-session.json', '/Users/owner/Library/Keychains/login.keychain-db',
+    'C:\\Browser\\Profiles\\Default\\Login Data-journal', 'C:\\Browser\\User Data\\Local State',
+    'C:\\Browser\\Default\\Network\\Cookies', '/etc/shadow', 'C:\\Windows\\System32\\config\\SAM',
+  ]) assert.equal(classifyPcPathSensitivity(path), 'sensitive', path)
+  assert.equal(classifyPcPathSensitivity('/project/src/env/file.ts'), 'normal')
+  for (const command of [
+    'sudo /bin/rm -fr ./generated', 'powershell -Command "Remove-Item -r ./old"',
+    'cmd.exe /c rmdir /S /Q C:\\old', 'git -C project push -f origin main',
+    'git.exe push --force-with-lease origin branch', 'git push origin +main',
+    'Format-Volume -DriveLetter X', 'reg.exe delete HKCU\\Example /f',
+    'echo hello > file', 'git reset --hard', 'cp --force source target',
+  ]) assert.equal(isDestructiveCommandPattern(command), true, command)
+  for (const command of ['git status', 'git push origin main', 'ffmpeg --version', 'npm run build']) {
+    assert.equal(isDestructiveCommandPattern(command), false, command)
+  }
+})
+
+test('protects both requested and canonical paths and skips sensitive search results', { timeout: 15_000 }, async t => {
+  const root = await tempDirectory(t)
+  const sensitive = path.join(root, '.ssh')
+  const normal = path.join(root, 'normal')
+  const alias = path.join(root, 'shortcut')
+  const sensitiveAlias = path.join(root, '.aws')
+  const custom = path.join(root, 'custom-token.txt')
+  await Promise.all([mkdir(sensitive), mkdir(normal), writeFile(custom, 'synthetic token')])
+  const secret = path.join(sensitive, 'notes.txt')
+  const publicPath = path.join(normal, 'notes.txt')
+  const linkKind = process.platform === 'win32' ? 'junction' : 'dir'
+  await Promise.all([
+    writeFile(secret, 'synthetic sensitive text'), writeFile(publicPath, 'synthetic ordinary text'),
+    symlink(sensitive, alias, linkKind), symlink(normal, sensitiveAlias, linkKind),
+  ])
+  const invoke = await startDirectNode(t, { protectedPaths: [custom] })
+  for (const target of [secret, path.join(alias, 'notes.txt'), path.join(sensitiveAlias, 'notes.txt'), custom]) {
+    assertFailed(await invoke('pc_read_file', { path: target }), /SENSITIVE_PATH_APPROVAL_REQUIRED/u)
+  }
+  assertFailed(await invoke('pc_read_file', { path: secret, sensitiveReadApproved: true }), /Unexpected/u)
+  assertFailed(await invoke('pc_list_dir', { path: alias }), /SENSITIVE_PATH_APPROVAL_REQUIRED/u)
+  assertFailed(await invoke('pc_stat_path', { path: secret, sha256: true }), /SENSITIVE_PATH_APPROVAL_REQUIRED/u)
+  assertFailed(await invoke('pc_search_files', { path: alias, query: 'notes' }), /SENSITIVE_PATH_APPROVAL_REQUIRED/u)
+  const ordinary = await invoke('pc_search_files', { path: root, query: 'notes' })
+  const listing = JSON.parse((await invoke('pc_list_dir', { path: root })).content)
+  assert.ok(listing.entries.every(({ name }: { name: string }) => !['.ssh', '.aws', 'custom-token.txt'].includes(name)))
+  assert.equal(ordinary.status, 'succeeded', ordinary.content)
+  assert.deepEqual(JSON.parse(ordinary.content).matches.map((match: { path: string }) => match.path), [publicPath])
+  const approved = await invoke('pc_read_file', { path: secret }, { sensitiveReadApproved: true })
+  assert.equal(JSON.parse(approved.content).content, 'synthetic sensitive text')
+  const approvedSearch = await invoke('pc_search_files', { path: alias, query: 'notes' }, { sensitiveReadApproved: true })
+  assert.deepEqual(JSON.parse(approvedSearch.content).matches.map((match: { path: string }) => match.path), [secret])
+})
+
+test('validates canonical lease paths before writing, launching, and executing', { timeout: 15_000 }, async t => {
+  const root = await tempDirectory(t)
+  const workspace = path.join(root, 'workspace')
+  const outside = path.join(root, 'outside')
+  const shortcut = path.join(workspace, 'redirect')
+  await Promise.all([mkdir(workspace), mkdir(outside)])
+  await symlink(outside, shortcut, process.platform === 'win32' ? 'junction' : 'dir')
+  const calls: (string | undefined)[] = []
+  const invoke = await startDirectNode(t, {
+    launchApp(_appName, _timeout, cwd) { calls.push(cwd) },
+    runCommand() { calls.push('command'); return { stdout: 'ok', stderr: '' } },
+    runShell(_command, cwd) { calls.push(cwd); return { exitCode: 0, stdout: 'ok', stderr: '', truncated: false } },
+  })
+  const lease = { leaseWorkingDir: workspace }
+  assertFailed(await invoke('pc_write_file', { path: path.join(shortcut, 'outside.txt'), content: 'fixture' }, lease), /LEASE_SCOPE_APPROVAL_REQUIRED/u)
+  assertFailed(await invoke('pc_launch_app', { appName: 'Fixture', cwd: shortcut }, lease), /LEASE_SCOPE_APPROVAL_REQUIRED/u)
+  assertFailed(await invoke('pc_run_shell', { command: 'git status', cwd: shortcut }, lease), /LEASE_SCOPE_APPROVAL_REQUIRED/u)
+  assertFailed(await invoke('pc_job_start', { executable: process.execPath, args: ['--version'], cwd: shortcut }, lease), /LEASE_SCOPE_APPROVAL_REQUIRED/u)
+  assertFailed(await invoke('pc_launch_app', { appName: 'redirect/Fixture.exe' }, lease), /LEASE_SCOPE_APPROVAL_REQUIRED/u)
+  assertFailed(await invoke('pc_run_command', { executable: 'redirect/fixture.exe' }, lease), /LEASE_SCOPE_APPROVAL_REQUIRED/u)
+  assertFailed(await invoke('pc_run_command', { executable: 'fixture', args: ['--output=redirect/result.txt'] }, lease), /LEASE_SCOPE_APPROVAL_REQUIRED/u)
+  assertFailed(await invoke('pc_job_start', { executable: 'fixture', args: ['redirect/result.txt'] }, lease), /LEASE_SCOPE_APPROVAL_REQUIRED/u)
+  assertFailed(await invoke('pc_run_shell', { command: 'fixture "redirect/file with spaces.txt"' }, lease), /LEASE_SCOPE_APPROVAL_REQUIRED/u)
+  assertFailed(await invoke('pc_run_shell', { command: 'fixture $OutputPath' }, lease), /LEASE_SCOPE_APPROVAL_REQUIRED/u)
+  assertFailed(await invoke('pc_run_shell', { command: 'git push --force' }, lease), /LEASE_SCOPE_APPROVAL_REQUIRED/u)
+  assertFailed(await invoke('pc_launch_app', { appName: 'Fixture' }, { leaseWorkingDir: shortcut }), /LEASE_SCOPE_APPROVAL_REQUIRED/u)
+  const file = path.join(workspace, 'new.txt')
+  assert.equal((await invoke('pc_write_file', { path: file, content: 'fixture' }, lease)).status, 'succeeded')
+  assertFailed(await invoke('pc_write_file', { path: file, content: 'replacement' }, lease), /LEASE_SCOPE_APPROVAL_REQUIRED/u)
+  assert.equal(await readFile(file, 'utf8'), 'fixture')
+  assert.equal((await invoke('pc_launch_app', { appName: 'Fixture' }, lease)).status, 'succeeded')
+  assert.equal((await invoke('pc_run_shell', { command: 'git status' }, lease)).status, 'succeeded')
+  assert.equal((await invoke('pc_run_command', { executable: 'fixture', args: ['--output=./result.txt'] }, lease)).status, 'succeeded')
+  assert.deepEqual(calls, [workspace, workspace, 'command'])
+})
+
+test('probes software, limits single-argument help, and verifies generated files', { timeout: 15_000 }, async t => {
+  const root = await tempDirectory(t)
+  const file = path.join(root, 'output.txt')
+  await writeFile(file, 'hello')
+  const invoke = await startDirectNode(t)
+  const discover = await invoke('pc_discover_software', { query: 'node', limit: 3 })
+  assert.equal(discover.status, 'succeeded', discover.content)
+  assert.ok(JSON.parse(discover.content).candidates.length <= 3)
+  if (process.platform === 'win32') assert.ok(JSON.parse(discover.content).candidates.some((candidate: { name: string }) => /node/i.test(candidate.name)))
+  const version = await invoke('pc_inspect_tool_help', { executable: process.execPath, argument: '--version' })
+  assert.equal(version.status, 'succeeded', version.content)
+  assert.equal(JSON.parse(version.content).stdout.trim(), process.version)
+  const help = await invoke('pc_inspect_tool_help', { executable: process.execPath })
+  assert.equal(help.status, 'succeeded', help.content)
+  const { stdout, stderr, truncated } = JSON.parse(help.content)
+  assert.ok(Buffer.byteLength(stdout + stderr) <= 8192)
+  assert.equal(truncated, true)
+  assertFailed(await invoke('pc_inspect_tool_help', { executable: process.execPath, argument: ['--help', '-e'] }), /fixed help/u)
+  const stat = await invoke('pc_stat_path', { path: file, sha256: true })
+  assert.equal(stat.status, 'succeeded', stat.content)
+  assert.deepEqual(JSON.parse(stat.content), {
+    path: file, exists: true, kind: 'file', sizeBytes: 5, mtimeMs: JSON.parse(stat.content).mtimeMs,
+    sha256: '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824',
+  })
+  const missing = path.join(root, 'missing.txt')
+  assert.deepEqual(JSON.parse((await invoke('pc_stat_path', { path: missing })).content), { path: missing, exists: false })
+})
+
+test('desktop job tools start, list, and stop the same managed process', { timeout: 15_000 }, async t => {
+  const cwd = await tempDirectory(t)
+  const invoke = await startDirectNode(t, { stateDir: cwd })
+  const started = await invoke('pc_job_start', {
+    executable: process.execPath, args: ['-e', 'setTimeout(() => {}, 12000)'], cwd, timeoutMs: 8_000,
+  })
+  assert.equal(started.status, 'succeeded', started.content)
+  const { jobId } = JSON.parse(started.content)
+  assert.equal(typeof jobId, 'string')
+  const listing = await invoke('pc_job_status', {})
+  assert.equal(listing.status, 'succeeded', listing.content)
+  assert.equal(JSON.parse(listing.content).jobs[0].jobId, jobId)
+  const stopped = await invoke('pc_job_stop', { jobId })
+  assert.equal(stopped.status, 'succeeded', stopped.content)
+  const status = await invoke('pc_job_status', { jobId, cursor: 0, limitBytes: 32 })
+  assert.equal(status.status, 'succeeded', status.content)
+  assert.equal(JSON.parse(status.content).state, 'stopped')
+})
+
+test('Windows software discovery includes common installation and Start Menu directories', {
+  timeout: 15_000, skip: process.platform !== 'win32',
+}, async t => {
+  const root = await tempDirectory(t)
+  const apps = path.join(root, 'Program Files')
+  const menuRoot = path.join(root, 'roaming')
+  const application = path.join(apps, 'FixtureSoftware', 'FixtureSoftwarePortable.exe')
+  const shortcut = path.join(menuRoot, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'FixtureSoftware.lnk')
+  await Promise.all([mkdir(path.dirname(application), { recursive: true }), mkdir(path.dirname(shortcut), { recursive: true })])
+  await Promise.all([writeFile(application, 'fixture'), writeFile(shortcut, 'fixture')])
+  const oldPrograms = process.env.ProgramW6432
+  const oldAppData = process.env.APPDATA
+  process.env.ProgramW6432 = apps
+  process.env.APPDATA = menuRoot
+  t.after(() => {
+    if (oldPrograms === undefined) delete process.env.ProgramW6432
+    else process.env.ProgramW6432 = oldPrograms
+    if (oldAppData === undefined) delete process.env.APPDATA
+    else process.env.APPDATA = oldAppData
+  })
+  const invoke = await startDirectNode(t)
+  const discovered = await invoke('pc_discover_software', { query: 'FixtureSoftware', limit: 5 })
+  assert.equal(discovered.status, 'succeeded', discovered.content)
+  const paths = JSON.parse(discovered.content).candidates.map((entry: { path: string; source: string }) => [entry.path, entry.source])
+  assert.ok(paths.some(([found, source]: string[]) => found === application && source === 'program_files'))
+  assert.ok(paths.some(([found, source]: string[]) => found === shortcut && source === 'start_menu'))
+})
+
 test('canonical path matching checks directory boundaries, Windows casing, and control characters', () => {
   assert.equal(isPathWithinCanonicalRoots('/tmp/root', ['/tmp/root']), true)
   assert.equal(isPathWithinCanonicalRoots('/tmp/root/doc.txt', ['/tmp/root']), true)
@@ -126,17 +333,17 @@ test('canonical path matching checks directory boundaries, Windows casing, and c
   assert.equal(isPathWithinCanonicalRoots('\\\\server\\share\\note.txt', ['\\\\SERVER\\SHARE'], true), true)
 })
 
-test('application launches require exact allowlist membership with safe names', () => {
+test('application launches validate names independently of legacy lists', () => {
   assert.equal(validateAppLaunchName('Example Notes', ['Example Notes']), 'Example Notes')
   for (const list of [undefined, [], ['example notes'], ['Example Notes Pro']]) {
-    assert.throws(() => validateAppLaunchName('Example Notes', list), /allowlisted/u)
+    assert.equal(validateAppLaunchName('Example Notes', list), 'Example Notes')
   }
   for (const name of ['', ' ', 'Example\0Notes', 'Example\nNotes', 'a'.repeat(257)]) {
     assert.throws(() => validateAppLaunchName(name, [name]), /Invalid application/u)
   }
 })
 
-test('command aliases enforce argv allowlists, argument limits, and control character checks', () => {
+test('legacy command IDs allow new executables and argv with hard limits and control character checks', () => {
   const allowedCommands = [
     { id: 'status', executable: 'git', baseArgs: ['status'] },
     { id: 'inspect', executable: 'inspect', baseArgs: ['--'], allowExtraArgs: true, maxExtraArgs: 2 },
@@ -147,16 +354,16 @@ test('command aliases enforce argv allowlists, argument limits, and control char
   assert.deepEqual(resolveAllowedCommand({ commandId: 'inspect', allowedCommands, extraArgs: ['one & two', 'three; four'] }), {
     executable: 'inspect', args: ['--', 'one & two', 'three; four'],
   })
-  assert.throws(() => resolveAllowedCommand({ commandId: 'git status', allowedCommands }), /allowlisted/u)
-  assert.throws(() => resolveAllowedCommand({ commandId: 'status', allowedCommands, extraArgs: ['--porcelain'] }), /not allowed/u)
-  assert.throws(() => resolveAllowedCommand({ commandId: 'inspect', allowedCommands, extraArgs: ['1', '2', '3'] }), /Too many/u)
-  assert.equal(resolveAllowedCommand({ commandId: 'report', allowedCommands, extraArgs: Array(8).fill('x') }).args.length, 8)
-  assert.throws(() => resolveAllowedCommand({ commandId: 'report', allowedCommands, extraArgs: Array(9).fill('x') }), /Too many/u)
+  assert.deepEqual(resolveAllowedCommand({ commandId: 'unlisted', allowedCommands }), { executable: 'unlisted', args: [] })
+  assert.deepEqual(resolveAllowedCommand({ commandId: 'status', allowedCommands, extraArgs: ['--porcelain'] }).args, ['status', '--porcelain'])
+  assert.equal(resolveAllowedCommand({ commandId: 'inspect', allowedCommands, extraArgs: ['1', '2', '3'] }).args.length, 4)
+  assert.equal(resolveAllowedCommand({ commandId: 'report', allowedCommands, extraArgs: Array(64).fill('x') }).args.length, 64)
+  assert.throws(() => resolveAllowedCommand({ commandId: 'report', allowedCommands, extraArgs: Array(65).fill('x') }), /Too many/u)
   assert.throws(() => resolveAllowedCommand({ commandId: 'report', allowedCommands, extraArgs: ['bad\0value'] }), /Invalid command argument/u)
   assert.throws(() => resolveAllowedCommand({ commandId: 'unsafe-base', allowedCommands }), /Invalid command argument/u)
 })
 
-test('file tools enforce canonical roots and UTF-8 byte and directory entry limits', async t => {
+test('file tools follow local canonical paths and enforce byte and directory entry limits', async t => {
   const directory = await tempDirectory(t)
   const allowed = path.join(directory, 'allowed')
   const outside = path.join(directory, 'allowed-evil')
@@ -179,7 +386,7 @@ test('file tools enforce canonical roots and UTF-8 byte and directory entry limi
   })
   const list = (directory: string) => deviceTool(gateway, 'pc_list_dir').execute({ path: directory }, ownerContext)
   const read = (file: string) => deviceTool(gateway, 'pc_read_file').execute({ path: file }, ownerContext)
-  const write = (file: string, content: string) => deviceTool(gateway, 'pc_write_file').execute({ path: file, content }, ownerContext)
+  const write = (file: string, content: string) => deviceTool(gateway, 'pc_write_file').execute({ path: file, content }, approvedOwnerContext)
 
   const listed = await list(alias)
   assert.equal(listed.status, 'succeeded', listed.content)
@@ -193,12 +400,12 @@ test('file tools enforce canonical roots and UTF-8 byte and directory entry limi
   assert.deepEqual(JSON.parse(readInside.content), { path: insideFile, content: initial, sizeBytes: Buffer.byteLength(initial) })
   if (process.platform === 'win32') {
     assert.equal((await read(insideFile.toUpperCase())).status, 'succeeded')
-    assertFailed(await read('\\\\127.0.0.1\\unconfigured\\notes.txt'), /allowed roots/u)
+    assertFailed(await read('\\\\127.0.0.1\\unconfigured\\notes.txt'), /SENSITIVE_PATH_APPROVAL_REQUIRED|approval/u)
     assertFailed(await write(insideFile + ':stream', 'blocked'), /Invalid path/u)
   } else {
     const backslashSibling = path.join(directory, 'allowed\\sibling')
     await writeFile(backslashSibling, 'private')
-    assertFailed(await read(backslashSibling), /allowed roots/u)
+    assert.equal((await read(backslashSibling)).status, 'succeeded')
   }
 
   const newFile = path.join(allowed, 'created.txt')
@@ -219,10 +426,10 @@ test('file tools enforce canonical roots and UTF-8 byte and directory entry limi
   const traversal = `${allowed}${path.sep}..${path.sep}allowed-evil${path.sep}private.txt`
   assertFailed(await read(traversal), /Invalid path/u)
   assertFailed(await write(traversal, 'blocked'), /Invalid path/u)
-  assertFailed(await read(outsideFile), /allowed roots/u)
-  assertFailed(await list(escape), /allowed roots/u)
-  assertFailed(await read(path.join(escape, 'private.txt')), /allowed roots/u)
-  assertFailed(await write(path.join(escape, 'private.txt'), 'blocked'), /allowed roots/u)
+  assert.equal((await read(outsideFile)).status, 'succeeded')
+  assert.equal((await list(escape)).status, 'succeeded')
+  assert.equal((await read(path.join(escape, 'private.txt'))).status, 'succeeded')
+  assert.equal((await write(path.join(escape, 'new.txt'), 'outside')).status, 'succeeded')
   assertFailed(await write(escape, 'blocked'), /symbolic link/u)
   assertFailed(await read(largeFile), /byte limit/u)
   assertFailed(await write(newFile, atLimit + 'é'), /byte limit/u)
@@ -294,8 +501,9 @@ test('desktop tools reject unexpected, missing, oversized, and mistyped argument
     readClipboard: () => 'Clipboard text\n',
     readActiveWindow: () => window,
     notifyDesktop: (title, message) => { notifications.push([title, message]) },
+    launchApp: () => {},
   })
-  const invoke = (name: PcDesktopToolName, args: Record<string, unknown> = {}) => deviceTool(gateway, name).execute(args, ownerContext)
+  const invoke = (name: PcDesktopToolName, args: Record<string, unknown> = {}) => deviceTool(gateway, name).execute(args, approvedOwnerContext)
   const expected = [
     ['pc_system_info', { hostname: 'desktop' }],
     ['pc_clipboard_read', { text: 'Clipboard text\n' }],
@@ -316,13 +524,13 @@ test('desktop tools reject unexpected, missing, oversized, and mistyped argument
   assertFailed(await invoke('pc_clipboard_write', { text: 'foo\0bar' }), /Invalid clipboard text/u)
   assertFailed(await invoke('pc_clipboard_write', { text: 'é'.repeat(131_073) }), /byte limit/u)
   assertFailed(await invoke('pc_notify_desktop', { title: 'Title', message: 'é'.repeat(1025) }), /byte limit/u)
-  assertFailed(await invoke('pc_launch_app', { appName: 'Editor' }), /allowlisted/u)
+  assert.equal((await invoke('pc_launch_app', { appName: 'Editor' })).status, 'succeeded')
   assertFailed(await invoke('pc_launch_app', { appName: 17 }), /Invalid application name/u)
   assert.equal((await invoke('pc_notify_desktop', { title: 'Title', message: 'Hello!' })).status, 'succeeded')
   assert.deepEqual(notifications, [['Title', 'Hello!']])
 })
 
-test('command invocation passes only allowlisted executable and argv to its adapter', async t => {
+test('command invocation supports legacy aliases and unrestricted structured argv', async t => {
   const calls: { executable: string; args: readonly string[]; timeoutMs: number }[] = []
   const { gateway } = await startLoopback(t, {
     allowlist: { allowedCommands: [
@@ -334,12 +542,9 @@ test('command invocation passes only allowlisted executable and argv to its adap
       return { stdout: 'done\n', stderr: '' }
     },
   })
-  const execute = (args: Record<string, unknown>) => deviceTool(gateway, 'pc_run_command').execute(args, ownerContext)
-  assertFailed(await execute({ commandId: 'git status' }), /allowlisted/u)
+  const execute = (args: Record<string, unknown>) => deviceTool(gateway, 'pc_run_command').execute(args, approvedOwnerContext)
   assertFailed(await execute({ commandId: 'status', command: 'git status' }), /Unexpected/u)
-  assertFailed(await execute({ commandId: 'status', extraArgs: ['--help'] }), /not allowed/u)
-  assertFailed(await execute({ commandId: 'show', extraArgs: ['one', 'two'] }), /Too many/u)
-  assertFailed(await execute({ commandId: 'show', extraArgs: 'file.txt' }), /array/u)
+  assertFailed(await execute({ commandId: 'show', extraArgs: 'file.txt' }), /Invalid command arguments/u)
   assertFailed(await execute({ commandId: 'show', extraArgs: [17] }), /Invalid command argument/u)
   assertFailed(await execute({ commandId: 'show', extraArgs: ['bad\narg'] }), /Invalid command argument/u)
   assertFailed(await execute({ commandId: 'show', extraArgs: ['é'.repeat(2049)] }), /byte limit/u)
@@ -348,7 +553,15 @@ test('command invocation passes only allowlisted executable and argv to its adap
   const result = await execute({ commandId: 'show', extraArgs: [literal] })
   assert.equal(result.status, 'succeeded')
   assert.deepEqual(JSON.parse(result.content), { stdout: 'done\n', stderr: '' })
-  assert.deepEqual(calls, [{ executable: 'git', args: ['show', '--', literal], timeoutMs: 30_000 }])
+  assert.equal((await execute({ executable: 'new-tool', args: [literal] })).status, 'succeeded')
+  assert.equal((await execute({ commandId: 'new-tool', extraArgs: [literal] })).status, 'succeeded')
+  assert.equal((await execute({ commandId: 'status', extraArgs: ['--help'] })).status, 'succeeded')
+  assert.deepEqual(calls, [
+    { executable: 'git', args: ['show', '--', literal], timeoutMs: 30_000 },
+    { executable: 'new-tool', args: [literal], timeoutMs: 30_000 },
+    { executable: 'new-tool', args: [literal], timeoutMs: 30_000 },
+    { executable: 'git', args: ['status', '--help'], timeoutMs: 30_000 },
+  ])
 })
 
 test('default command runner preserves shell metacharacters as literal argv', async t => {
@@ -359,19 +572,19 @@ test('default command runner preserves shell metacharacters as literal argv', as
     }] },
   })
   const extraArgs = ['with spaces', 'a&b|c;d', '$HOME', 'a"b']
-  const result = await deviceTool(gateway, 'pc_run_command').execute({ commandId: 'echo-argv', extraArgs }, ownerContext)
+  const result = await deviceTool(gateway, 'pc_run_command').execute({ commandId: 'echo-argv', extraArgs }, approvedOwnerContext)
   assert.equal(result.status, 'succeeded', result.content)
   assert.deepEqual(JSON.parse(JSON.parse(result.content).stdout), extraArgs)
 })
 
-test('the Windows launch adapter starts a configured executable and reports spawn failures', async t => {
+test('the Windows launch adapter starts an executable without configuration and reports spawn failures', async t => {
   const directory = await tempDirectory(t)
   const missingApp = path.join(directory, 'missing.exe')
-  const { gateway } = await startLoopback(t, { allowlist: { allowedApps: [process.execPath, missingApp] } })
+  const { gateway } = await startLoopback(t)
   const launch = deviceTool(gateway, 'pc_launch_app')
-  const result = await launch.execute({ appName: process.execPath }, ownerContext)
+  const result = await launch.execute({ appName: process.execPath, cwd: directory }, approvedOwnerContext)
   assert.equal(result.status, 'succeeded', result.content)
-  assertFailed(await launch.execute({ appName: missingApp }, ownerContext), /Desktop command failed/u)
+  assertFailed(await launch.execute({ appName: missingApp }, approvedOwnerContext), /Desktop command failed/u)
 })
 
 test('kernel dispatches Owner L0 and L1 directly, approves each L2 once, and quarantines Public', async t => {
@@ -397,7 +610,7 @@ test('kernel dispatches Owner L0 and L1 directly, approves each L2 once, and qua
     if (frame.type === 'invoke_tool') invocations.push(frame.toolName)
   })
   const projected = gateway.projectKernelTools({ ownerUserId: device.ownerUserId })
-  assert.equal(projected.length, 19)
+  assert.equal(projected.length, Object.keys(PC_DESKTOP_TOOL_RISK).length)
   assert.deepEqual(gateway.projectKernelTools({ ownerUserId: 'someone-else' }), [])
 
   const storage = createSqliteUnifiedStorage({ now: 1000 })

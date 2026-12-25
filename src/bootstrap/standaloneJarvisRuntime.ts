@@ -65,6 +65,7 @@ import { createShilohMoodService, type ShilohMoodSnapshot } from '../modules/dev
 import { createWsDeviceServer, type WsDeviceServer } from '../modules/devices/infrastructure/wsDeviceServer.js'
 import { createMcpKernelBridge } from '../modules/extensions/infrastructure/mcpKernelBridge.js'
 import { screenKernelTraceIdentifier } from '../modules/kernel/domain/kernelOutput.js'
+import { storedRemoteApprovalSummary } from '../modules/kernel/domain/remoteApproval.js'
 import { isWithinOwnerQuietHours } from '../modules/kernel/domain/goalTrackerPolicy.js'
 import { createButlerGoalTracker } from '../modules/kernel/infrastructure/butlerGoalTracker.js'
 import { createButlerReflectionService } from '../modules/memory/infrastructure/butlerReflectionService.js'
@@ -274,6 +275,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   deviceStores.repairCorruptedOwnerUserId(options.ownerUserId)
   const deviceGateway = createDeviceNodeGateway({
     registryStore: deviceStores.registry,
+    ...(storage.remoteOps ? { remoteOps: storage.remoteOps } : {}),
     onDeviceDisconnected(deviceId) {
       deviceFocusStates.delete(deviceId)
       deferredBubblesByDevice.delete(deviceId)
@@ -813,7 +815,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     defaultModel: options.resolveChatBackend().model?.trim() || 'gpt-4o-mini',
     baseSystemPrompt: options.baseSystemPrompt?.trim() || DEFAULT_JARVIS_PROMPT,
     isolateDynamicContext: true,
-    progressiveToolDiscoveryThreshold: 28,
+    // Keep the same number of directly available extensions alongside the three remote operations tools.
+    progressiveToolDiscoveryThreshold: 31,
     timezoneOffsetHours: () => currentSettings.quietHours.timezoneOffsetHours,
     includeMessageTimestamps: true,
     persistToolBreadcrumbs: true,
@@ -908,7 +911,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       ? formatKernelGroupUserMessage({ senderId, senderName, text, ownerUserId: options.ownerUserId })
       : text,
     now,
-    toolResolver: ({ scope, platform }) => {
+    toolResolver: ({ scope, platform, targetDeviceId }) => {
       const qqSettings = currentSettings.qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS
       const extTools = options.extensionRegistry
         ? options.extensionRegistry.resolveTools({
@@ -921,7 +924,9 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       const available = platform === 'qq' && scope.agentId !== agentId ? qqRoleTools.get(scope.agentId) ?? [] : builtinTools
       const tools = options.canSearch?.(scope) === false ? available.filter(tool => tool.name !== 'jarvis_web_search') : available
       if (scope.trustDomain === 'owner') {
-        const deviceTools = scope.agentId === agentId ? deviceGateway.projectKernelTools({ ownerUserId: options.ownerUserId, now }) : []
+        const deviceTools = scope.agentId === agentId ? deviceGateway.projectKernelTools({
+          ownerUserId: options.ownerUserId, now, ...(targetDeviceId === undefined ? {} : { targetDeviceId }),
+        }) : []
         return [...tools, ...deviceTools, ...extTools, ...mcpTools]
       }
       return [
@@ -1214,7 +1219,11 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       })
     const [approvals, sessions] = await Promise.all([storage.commitments.list({ agentId, statuses: ['awaiting_approval'] }), listWebSessions()])
     const pendingApprovals = approvals.filter(record => record.trustDomain === 'owner' && safeId(record.id))
-      .map(({ id, title, riskTier, createdAt }) => ({ id, title: displayText(title) || displayText('Approval required'), riskTier, createdAt }))
+      .map(({ id, title, riskTier, createdAt, payloadJson }) => {
+        const summary = storedRemoteApprovalSummary(payloadJson)
+        return { id, title: displayText(title) || displayText('Approval required'), riskTier, createdAt,
+          ...(summary && allowsText(summary) ? { summary } : {}) }
+      })
     const availablePersonas = (options.personaCatalog?.listPersonas() ?? [{ id: 'default', name: '希洛' }])
       .filter(({ id }) => safeId(id)).slice(0, 128).map(({ id, name }) => ({ id, name: displayText(name, 80) || displayText('希洛') }))
     return { devices, recentTasks, pendingApprovals, availablePersonas, sessions }

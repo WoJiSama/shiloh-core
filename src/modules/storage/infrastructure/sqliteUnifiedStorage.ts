@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type {
   MemoryProvenance,
+  RemoteOpsStore,
   SubjectRedactionResult,
   UnifiedStorageHealth,
   UnifiedStoragePort,
@@ -13,6 +14,7 @@ import { createSqliteLongTermMemoryStore } from './sqliteLongTermMemoryStore.js'
 import { applyUnifiedSqliteMigrations, getUnifiedSqliteSchemaVersion } from './sqliteMigrations.js'
 import { createSqliteOwnerTurnRequestStore } from './sqliteOwnerTurnRequestStore.js'
 import { createSqliteQqMessageProcessingStore } from './sqliteQqMessageProcessingStore.js'
+import { createSqliteRemoteOpsStore } from './sqliteRemoteOpsStore.js'
 import { createSqliteWorkingMemoryStore } from './sqliteWorkingMemoryStore.js'
 
 export interface SqliteUnifiedStorageOptions extends Omit<SqliteOpenOptions, 'filename'> {
@@ -22,6 +24,7 @@ export interface SqliteUnifiedStorageOptions extends Omit<SqliteOpenOptions, 'fi
 
 export interface SqliteUnifiedStorage extends UnifiedStoragePort {
   readonly database: DatabaseSync
+  readonly remoteOps: RemoteOpsStore
   getDatabase(): DatabaseSync
 }
 
@@ -61,6 +64,7 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
     longTerm,
     commitments,
     living,
+    remoteOps: createSqliteRemoteOpsStore(db),
     async redactSubject({ agentId, subjectId, scope, disabled = true, now: at }): Promise<SubjectRedactionResult> {
       const validScope = scope ? assertValidUnifiedScopeKey(scope) : null
       if (validScope && validScope.agentId !== agentId) {

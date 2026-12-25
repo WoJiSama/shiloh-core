@@ -65,6 +65,7 @@ export function createKernelTurnTraceStore({ filePath, maxEntries = 400, allowsT
       toolCalls: trace.toolCalls.map(tool => {
         const summary = summarizeKernelTraceText(tool.errorSummary, allowsText)
         return { name: screen(tool.name), riskTier: tool.riskTier, status: tool.status, durationMs: tool.durationMs,
+          ...(tool.approvedByLeaseId ? { approvedByLeaseId: screen(tool.approvedByLeaseId) } : {}),
           ...(summary === undefined ? {} : { errorSummary: summary }) }
       }),
       pendingApprovalIds: trace.pendingApprovalIds.map(screen),

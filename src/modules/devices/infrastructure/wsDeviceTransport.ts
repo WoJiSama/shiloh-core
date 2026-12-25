@@ -109,7 +109,7 @@ function readCompanionDevice(value: unknown): CompanionState['devices'][number] 
 
 function readCompanionApproval(value: unknown): CompanionState['pendingApprovals'][number] {
   const fields = readFrameRecord(value)
-  checkFields(fields, ['id', 'title', 'riskTier', 'createdAt'])
+  checkFields(fields, ['id', 'title', 'riskTier', 'createdAt'], ['summary'])
   const { riskTier } = fields
   if (riskTier !== 'L0_READ' && riskTier !== 'L1_SAFE_WRITE' && riskTier !== 'L2_CONFIRM_REQUIRED') {
     throw new TypeError('Invalid approval risk tier')
@@ -118,6 +118,7 @@ function readCompanionApproval(value: unknown): CompanionState['pendingApprovals
     id: readDeviceFrameIdentifier(fields.id, 'commitment ID'),
     title: readFrameText(fields.title, 'approval title'),
     riskTier,
+    ...(fields.summary === undefined ? {} : { summary: readFrameText(fields.summary, 'approval summary') }),
     createdAt: readDeviceFrameInteger(fields.createdAt, 'approval creation timestamp'),
   }
 }
@@ -199,8 +200,15 @@ export function parseGatewayFrame(data: unknown): DeviceGatewayFrame {
       if (typeof fields.reason !== 'string') throw new TypeError('Invalid revocation')
       return { type: fields.type, reason: fields.reason }
     case 'invoke_tool': {
-      checkFields(fields, ['type', 'requestId', 'toolName', 'argumentsJson', 'timeoutMs'])
-      const { requestId, toolName, argumentsJson, timeoutMs } = fields
+      checkFields(fields, ['type', 'requestId', 'toolName', 'argumentsJson', 'timeoutMs'], ['sensitiveReadApproved', 'approvedReadPath', 'leaseWorkingDir'])
+      const { requestId, toolName, argumentsJson, timeoutMs, sensitiveReadApproved, approvedReadPath, leaseWorkingDir } = fields
+      if (sensitiveReadApproved !== undefined && sensitiveReadApproved !== true ||
+          approvedReadPath !== undefined && (!sensitiveReadApproved || typeof approvedReadPath !== 'string' ||
+            !approvedReadPath.trim() || approvedReadPath.length > 4096 || /\p{Cc}/u.test(approvedReadPath)) ||
+          leaseWorkingDir !== undefined && (sensitiveReadApproved || typeof leaseWorkingDir !== 'string' ||
+            !leaseWorkingDir.trim() || leaseWorkingDir.length > 4096 || /\p{Cc}/u.test(leaseWorkingDir))) {
+        throw new TypeError('Invalid device invocation authority')
+      }
       if (typeof argumentsJson !== 'string' || typeof timeoutMs !== 'number' ||
           !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) {
         throw new TypeError('Invalid invocation frame')
@@ -211,6 +219,9 @@ export function parseGatewayFrame(data: unknown): DeviceGatewayFrame {
         toolName: readIdentifier(toolName, 'tool name', 64),
         argumentsJson,
         timeoutMs,
+        ...(sensitiveReadApproved === true ? { sensitiveReadApproved } : {}),
+        ...(approvedReadPath === undefined ? {} : { approvedReadPath }),
+        ...(leaseWorkingDir === undefined ? {} : { leaseWorkingDir }),
       }
     }
     case 'client_reply': {

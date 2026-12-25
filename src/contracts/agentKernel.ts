@@ -8,6 +8,8 @@
  * 4. Pluggable Persona Extensions governed by the Task-First iron rule
  */
 import type { UnifiedEmbeddingPort } from './butlerBrain.js'
+import type { DeviceTaskBinding } from './deviceOta.js'
+import type { DeviceTaskLease } from './unifiedStorage.js'
 import type { JarvisChatAttachmentDto } from './jarvisWebAttachments.js'
 import type { ActionRiskTier, TrustDomain, UnifiedScopeKey, UnifiedStoragePort } from './unifiedStorage.js'
 
@@ -52,7 +54,7 @@ export interface KernelQuotedMessage {
   readonly text: string
 }
 
-export interface KernelTurnInput {
+export interface KernelTurnInput extends DeviceTaskBinding {
   readonly turnId: string
   readonly clientTurnId?: string
   /** A paired device can enter a Web session with its own request identifier. */
@@ -106,7 +108,11 @@ export interface KernelToolCall {
   readonly argumentsJson: string
 }
 
-export interface KernelToolContext {
+export interface KernelToolContext extends DeviceTaskBinding {
+  /** Only installed by the kernel for this specific dispatch. */
+  readonly approvalId?: string
+  readonly approvedReadPath?: string
+  readonly currentTaskLease?: () => DeviceTaskLease | undefined
   readonly turnId: string
   readonly clientTurnId?: string
   readonly platform: string
@@ -170,6 +176,9 @@ export interface KernelToolDefinition {
   /** True when this tool targets a connected physical/remote device node. */
   readonly deviceTool?: boolean
   readonly deviceId?: string
+  readonly deviceToolName?: string
+  readonly deviceName?: string
+  readonly ownerUserId?: string
   readonly readOnly?: boolean
   readonly reversible?: boolean
   readonly timeoutMs?: number
@@ -339,6 +348,7 @@ export interface KernelRecalledMemoryTrace {
 }
 
 export interface KernelToolCallTrace {
+  readonly approvedByLeaseId?: string
   readonly name: string
   readonly riskTier: ActionRiskTier
   readonly status: KernelToolExecutionResult['status'] | 'awaiting_approval'

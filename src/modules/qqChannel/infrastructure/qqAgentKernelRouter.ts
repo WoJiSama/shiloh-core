@@ -1014,8 +1014,8 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
       }
 
       // A saved approval survives an interrupted explanation. Never deliver the unfinished text.
-      const approvalInstructions = trustDomain === 'owner' ? result.pendingApprovals.map(({ commitmentId, toolName }) =>
-        `[待确认操作 ${commitmentId}] ${approvalTitle(toolName)}\n回复「批准 ${commitmentId}」或「拒绝 ${commitmentId}」`) : []
+      const approvalInstructions = trustDomain === 'owner' ? result.pendingApprovals.map(({ commitmentId, toolName, summary }) =>
+        `[待确认操作 ${commitmentId}] ${summary.startsWith('设备 ') ? summary : approvalTitle(toolName)}\n回复「批准 ${commitmentId}」或「拒绝 ${commitmentId}」`) : []
       const replyText = result.errorMessage === undefined ? sanitizeFinalReplyText(result.replyText).trim() : ''
       const finalReply = [replyText, ...approvalInstructions].filter(Boolean).join('\n\n')
       if (trustDomain === 'owner') stats.ownerTurns++

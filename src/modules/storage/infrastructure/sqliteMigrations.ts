@@ -348,6 +348,40 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
       ALTER TABLE vibe_feedback_samples ADD COLUMN source_message_id TEXT;
     `,
   },
+  {
+    version: 8,
+    name: 'device_task_leases_and_env_snapshots',
+    sql: `
+      CREATE TABLE device_task_leases (
+        id TEXT PRIMARY KEY NOT NULL,
+        scope_key TEXT NOT NULL,
+        owner_user_id TEXT NOT NULL,
+        task_id TEXT,
+        device_id TEXT NOT NULL,
+        working_dir TEXT NOT NULL,
+        allowed_tool_kinds_json TEXT NOT NULL,
+        constraints_json TEXT NOT NULL,
+        approval_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL CHECK (expires_at > created_at),
+        revoked_at INTEGER
+      );
+      CREATE INDEX idx_device_task_leases_scope
+        ON device_task_leases (owner_user_id, scope_key, task_id, expires_at) WHERE revoked_at IS NULL;
+      CREATE INDEX idx_device_task_leases_device
+        ON device_task_leases (device_id) WHERE revoked_at IS NULL;
+
+      CREATE TABLE device_env_snapshots (
+        device_id TEXT NOT NULL,
+        owner_user_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        query TEXT NOT NULL,
+        candidates_json TEXT NOT NULL,
+        checked_at INTEGER NOT NULL,
+        PRIMARY KEY (device_id, owner_user_id, agent_id, query)
+      );
+    `,
+  },
 ]
 
 export function applyUnifiedSqliteMigrations(db: DatabaseSync, now = Date.now()): number {

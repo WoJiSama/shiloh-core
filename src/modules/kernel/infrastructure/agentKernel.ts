@@ -24,6 +24,10 @@ import type {
   PendingApprovalSummary,
 } from '../../../contracts/agentKernel.js'
 import type { ActionRiskDecision, ActionRiskPolicy } from '../../../contracts/deviceGateway.js'
+import type { DeviceTaskBinding } from '../../../contracts/deviceOta.js'
+import { createDefaultActionRiskPolicy } from '../../devices/domain/actionRiskPolicy.js'
+import { describeRemoteApproval, isAbsoluteDevicePath, refusedReadPath } from '../domain/remoteApproval.js'
+import { recordSoftwareDiscovery } from './remoteOpsTools.js'
 import type { PersonaExtensionPipeline } from '../../../contracts/personaExtension.js'
 import type { CommitmentRecord, HybridSearchHit, UnifiedCommitmentStore, UnifiedScopeKey, WorkingMessageRecord } from '../../../contracts/unifiedStorage.js'
 import { safeTruncateUnicode } from '../../models/domain/unicodeText.js'
@@ -65,6 +69,7 @@ export interface AgentKernelOptions extends AgentKernelDependencies {
   }) => string
   readonly toolResolver?: (input: {
     platform: string
+    targetDeviceId?: string
     scope: UnifiedScopeKey
     classification: KernelTurnClassification
   }) => readonly KernelToolDefinition[]
@@ -194,6 +199,14 @@ function parseJsonObject(json: string): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
+function taskBinding({ taskId, targetDeviceId }: DeviceTaskBinding): DeviceTaskBinding {
+  return { ...(taskId === undefined ? {} : { taskId }), ...(targetDeviceId === undefined ? {} : { targetDeviceId }) }
+}
+
+function riskArguments(call: KernelToolCall): Record<string, unknown> | undefined {
+  try { return parseJsonObject(call.argumentsJson) } catch { return undefined } // parseTurnArguments reports malformed calls.
+}
+
 function parseWorkingAttachments(json: string | null): KernelMessageAttachment[] | undefined {
   if (!json) return undefined
   try {
@@ -227,11 +240,17 @@ function addUsage(total: KernelModelUsage | undefined, round: KernelModelUsage):
 function readApprovalPayload(record: CommitmentRecord) {
   if (record.kind !== 'deferred_action' || record.riskTier !== 'L2_CONFIRM_REQUIRED') return null
   try {
-    const { toolName, argumentsJson, turnId, callId, platform, accountId, connectionId, conversationId, personaId } = parseJsonObject(record.payloadJson)
+    const { toolName, argumentsJson, turnId, callId, platform, accountId, connectionId, conversationId, personaId,
+      targetDeviceId, taskId, remoteSummary, deviceOwnerId, approvedReadPath } = parseJsonObject(record.payloadJson)
     if (typeof toolName !== 'string' || typeof argumentsJson !== 'string' || typeof turnId !== 'string'
       || typeof callId !== 'string' || typeof platform !== 'string') return null
     if (record.idempotencyKey !== `kernel-l2:${turnId}:${callId}` || record.title !== toolName) return null
     return { toolName, argumentsJson, turnId, callId, platform,
+      ...(typeof targetDeviceId === 'string' ? { targetDeviceId } : {}),
+      ...(typeof deviceOwnerId === 'string' ? { deviceOwnerId } : {}),
+      ...(typeof taskId === 'string' ? { taskId } : {}),
+      ...(typeof remoteSummary === 'string' ? { remoteSummary } : {}),
+      ...(isAbsoluteDevicePath(approvedReadPath) ? { approvedReadPath } : {}),
       ...(typeof accountId === 'string' ? { accountId } : {}),
       ...(typeof conversationId === 'string' ? { conversationId } : {}),
       ...(typeof personaId === 'string' ? { personaId } : {}),
@@ -274,7 +293,7 @@ function prepareToolDiscovery(toolsByName: Map<string, KernelToolDefinition>, th
   const categories = new Map<string, number>()
   for (const tool of deferred) {
     toolsByName.delete(tool.name)
-    const searchText = [tool.name, tool.description, tool.deviceId].join('\n').normalize('NFKC').toLowerCase()
+    const searchText = [tool.name, tool.deviceToolName, tool.description, tool.deviceId].join('\n').normalize('NFKC').toLowerCase()
     catalog.set(tool.name, { tool, searchText })
     const category = tool.deviceTool || tool.name.startsWith('device__') ? '设备' : tool.name.startsWith('mcp_') ? 'MCP' : '扩展'
     categories.set(category, (categories.get(category) ?? 0) + 1)
@@ -380,6 +399,7 @@ async function executeToolWithTimeout(
 
 export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
   const { storage, embeddingPort, allowsOutputText, sanitizeOutput } = options
+  const defaultRiskPolicy = createDefaultActionRiskPolicy()
   const now = options.now ?? Date.now
   const configuredRounds = options.maxToolRounds ?? 6
   const maxToolRounds = Number.isNaN(configuredRounds) ? 6 : Math.min(12, Math.max(1, Math.trunc(configuredRounds)))
@@ -412,19 +432,39 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     return allowsOutputText?.(text) === false || allowsOutputText?.(quote) === false ? '' : quote
   }
 
-  function resolveTools(platform: string, scope: UnifiedScopeKey, classification: KernelTurnClassification) {
-    const tools = options.toolResolver?.({ platform, scope, classification }) ?? []
-    return new Map(tools.filter(tool => tool.name !== staySilentTool.name).map(tool => [tool.name, tool]))
+  function resolveTools(platform: string, scope: UnifiedScopeKey, classification: KernelTurnClassification, targetDeviceId?: string) {
+    const tools = options.toolResolver?.({ platform, scope, classification,
+      ...(targetDeviceId === undefined ? {} : { targetDeviceId }) }) ?? []
+    return new Map(tools.filter(tool => {
+      if (tool.name === staySilentTool.name) return false
+      if (tool.ownerUserId && scope.trustDomain !== 'owner') return false
+      if (targetDeviceId === undefined) return true
+      if (tool.name === 'jarvis_device_dispatch_task' || tool.name === 'jarvis_device_update') return false
+      return !tool.deviceTool || tool.deviceId === targetDeviceId
+    }).map(tool => [tool.name, tool]))
   }
 
-  function evaluateRisk(scope: UnifiedScopeKey, tool: KernelToolDefinition): ActionRiskDecision {
+  function activeLeases(input: KernelTurnInput) {
+    return storage.remoteOps?.listActiveTaskLeases({ ownerUserId: input.senderId, scope: input.scope, now: now(),
+      ...(input.taskId ? { taskId: input.taskId } : {}) }) ?? []
+  }
+
+  function evaluateRisk(scope: UnifiedScopeKey, tool: KernelToolDefinition, args?: Record<string, unknown>, turn?: KernelTurnInput): ActionRiskDecision {
     const deviceTool = tool.deviceTool === true
     const riskTier = tool.riskTier === 'L0_READ' || tool.riskTier === 'L1_SAFE_WRITE' ? tool.riskTier : 'L2_CONFIRM_REQUIRED'
-    if (options.riskPolicy) {
-      return options.riskPolicy.evaluate({
+    if (options.riskPolicy || tool.deviceToolName) {
+      const canUseLease = args && turn && deviceTool && tool.ownerUserId === turn.senderId && scope.trustDomain === 'owner' &&
+        riskTier === 'L2_CONFIRM_REQUIRED'
+      return (options.riskPolicy ?? defaultRiskPolicy).evaluate({
         trustDomain: scope.trustDomain,
         scope,
         toolName: tool.name,
+        ...(args ? { input: args } : {}),
+        ...(tool.deviceId ? { deviceId: tool.deviceId } : {}),
+        ...(tool.deviceToolName ? { deviceToolName: tool.deviceToolName } : {}),
+        ...(tool.ownerUserId ? { ownerUserId: tool.ownerUserId } : {}),
+        ...(turn?.taskId ? { taskId: turn.taskId } : {}),
+        ...(canUseLease ? { taskLeases: activeLeases(turn), now: now() } : {}),
         deviceTool,
         declaredRiskTier: riskTier,
         ...(tool.readOnly === undefined ? {} : { readOnly: tool.readOnly }),
@@ -448,11 +488,13 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     const payload = readApprovalPayload(record)
     if (!payload || payload.platform !== input.platform) return
     const { toolName, argumentsJson, callId } = payload
-    return { commitmentId: id, toolName, callId, argumentsJson: screenText(argumentsJson), summary: screenText(`Approval required for ${toolName}`) }
+    return { commitmentId: id, toolName, callId, argumentsJson: screenText(argumentsJson),
+      summary: screenText(payload.remoteSummary ?? `Approval required for ${toolName}`) }
   })
 
-  async function* streamTurn(input: KernelTurnInput, readOnlyTools = false): AsyncGenerator<KernelStreamEvent, KernelTurnResult, void> {
-    const stream = coordinateOwnerTurn(input, (turn, attempt) => executeTurn(turn, readOnlyTools, attempt))
+  type Continuation = { readonly leaseApprovalId?: string }
+  async function* streamTurn(input: KernelTurnInput, resume?: Continuation): AsyncGenerator<KernelStreamEvent, KernelTurnResult, void> {
+    const stream = coordinateOwnerTurn(input, (turn, attempt) => executeTurn(turn, resume, attempt))
     if (options.withExecutionScope) {
       const { platform, scope, accountId, connectionId, conversationId } = input
       options.withExecutionScope({ platform, scope,
@@ -468,7 +510,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     return yield* stream
   }
 
-  async function* executeTurn(input: KernelTurnInput, readOnlyTools: boolean, attempt?: OwnerTurnAttempt): AsyncGenerator<KernelStreamEvent, KernelTurnResult, void> {
+  async function* executeTurn(input: KernelTurnInput, resume?: Continuation, attempt?: OwnerTurnAttempt): AsyncGenerator<KernelStreamEvent, KernelTurnResult, void> {
     const startedAt = now()
     const scope = assertValidUnifiedScopeKey(input.scope)
     const toolTelemetry = { turnId: input.turnId, platform: input.platform, scope, phase: 'turn' } as const
@@ -535,7 +577,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       return screenKernelTraceIdentifier(value, allowsOutputText)
     }
 
-    function startToolTrace(call: KernelToolCall, riskTier: KernelToolCallTrace['riskTier']) {
+    function startToolTrace(call: KernelToolCall, riskTier: KernelToolCallTrace['riskTier'], approvedByLeaseId?: string) {
       if (!options.onTurnTrace) return undefined
       const toolStart = now()
       tracedTools.set(call, undefined)
@@ -543,6 +585,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         const durationMs = Math.max(0, now() - toolStart)
         const errorSummary = summarizeKernelTraceText(error, allowsOutputText, sanitizeOutput)
         tracedTools.set(call, { name: traceIdentifier(call.name), riskTier, status, durationMs,
+          ...(approvedByLeaseId ? { approvedByLeaseId: traceIdentifier(approvedByLeaseId) } : {}),
           ...(errorSummary === undefined ? {} : { errorSummary }) })
       }
     }
@@ -668,6 +711,12 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       await ensureCurrent()
       assertCurrent()
       classification = classifyKernelTurn(input)
+      // Only a new owner utterance can trigger revocation, never quotes or delegated instructions.
+      if (scope.trustDomain === 'owner' && !input.delegationDepth && !resume &&
+          /^(?:请|希洛[，, ]*)?(?:先别改了|先别修改|收回权限|撤销(?:本次)?(?:任务)?授权)(?:[，,。！!\s]|$)/u.test((input.sourceMessageText ?? input.text).trim())) {
+        storage.remoteOps?.revokeTaskLeases({ ownerUserId: input.senderId, scope, now: now(),
+          ...(input.taskId ? { taskId: input.taskId } : {}) })
+      }
       const ambient = classification.mode === 'public_ambient'
       yield { type: 'turn_classified', classification }
 
@@ -854,15 +903,20 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         activePersonaExtensions = persona.applied.map(item => item.extensionId)
       }
 
-      const toolsByName = resolveTools(input.platform, scope, classification)
+      const toolsByName = resolveTools(input.platform, scope, classification, input.targetDeviceId)
       if (ambient) toolsByName.set(staySilentTool.name, staySilentTool)
       const excludedToolNames = input.excludeToolNames ?? []
       for (const name of excludedToolNames) toolsByName.delete(name)
-      if (readOnlyTools) {
+      const resumedLease = resume?.leaseApprovalId
+        ? activeLeases(input).find(lease => lease.approvalId === resume.leaseApprovalId) : undefined
+      if (resume) {
         for (const tool of toolsByName.values()) {
+          if (resumedLease && tool.deviceId === resumedLease.deviceId && tool.deviceToolName &&
+              resumedLease.allowedToolKinds.includes(tool.deviceToolName)) continue
           if (!canRunReadOnly(tool, evaluateRisk(scope, tool))) toolsByName.delete(tool.name)
         }
       }
+      const deviceToolsAvailable = [...toolsByName.values()].some(tool => tool.deviceTool || tool.name === 'jarvis_request_task_lease')
       const threshold = options.progressiveToolDiscoveryThreshold
       const discovery = threshold !== undefined && Number.isInteger(threshold) && threshold > 0 && toolsByName.size > threshold &&
         !excludedToolNames.includes(discoverToolsName) && !toolsByName.has(discoverToolsName)
@@ -904,6 +958,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       const systemInput = {
         baseSystemPrompt: resolvedBaseSystemPrompt,
         classification,
+        deviceToolsAvailable,
         ...(options.enableMoodTags === true ? { enableMoodTags: true } : {}),
         ...(options.enableTonePolicy === true ? { enableTonePolicy: true } : {}),
       }
@@ -950,6 +1005,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
 
       const toolContext: KernelToolContext = {
         turnId: input.turnId,
+        ...taskBinding(input),
         ...(clientTurnId === undefined ? {} : { clientTurnId }),
         platform: input.platform,
         scope,
@@ -983,7 +1039,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       async function invokeTool(call: KernelToolCall, tool: KernelToolDefinition, decision: ActionRiskDecision) {
         const { riskTier } = decision
         const startedAt = now()
-        const finishTrace = startToolTrace(call, riskTier)
+        const finishTrace = startToolTrace(call, riskTier, decision.approvedByLeaseId)
         function report(outcome: KernelToolExecutionTelemetry['outcome'], code: KernelToolExecutionCode, error?: unknown): void {
           reportToolExecution({ ...toolTelemetry, toolName: tool.name, riskTier, outcome, code,
             durationMs: Math.max(0, now() - startedAt), ...(error === undefined ? {} : { error }) })
@@ -1008,7 +1064,10 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
           let code: KernelToolExecutionCode
           let toolError: unknown
           try {
-            const execution = await executeToolWithTimeout(tool, args, toolContext, riskTier, tool.timeoutMs ?? defaultToolTimeoutMs)
+            const context = decision.approvedByLeaseId ? {
+              ...toolContext, currentTaskLease: () => activeLeases(input).find(item => item.id === decision.approvedByLeaseId),
+            } : toolContext
+            const execution = await executeToolWithTimeout(tool, args, context, riskTier, tool.timeoutMs ?? defaultToolTimeoutMs)
             output = execution.output
             toolError = execution.timeoutError
             code = execution.timeoutError ? 'tool_timeout' : toolStatusCodes[output.status]
@@ -1028,6 +1087,9 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
           if (mayWrite && output.status === 'succeeded') confirmedWrite = true
           finishTrace?.(output.status, output.status === 'succeeded' ? undefined : output.content)
           await ensureCurrent()
+          if (storage.remoteOps && tool.deviceToolName === 'pc_discover_software' && output.status === 'succeeded') {
+            recordSoftwareDiscovery(storage.remoteOps, scope, tool, args.query, output.content, now(), allowsOutputText)
+          }
           report(output.status, code, toolError)
           return { executed: true, output }
         } catch (error) {
@@ -1173,39 +1235,47 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         const parallelReads = toolCalls.length > 1 ? toolCalls.flatMap(call => {
           const tool = toolsByName.get(call.name)
           if (tool?.riskTier !== 'L0_READ' || tool.readOnly !== true) return []
-          const decision = evaluateRisk(scope, tool)
+          const decision = evaluateRisk(scope, tool, riskArguments(call), input)
           return canRunReadOnly(tool, decision) ? [{ call, tool, decision }] : []
         }) : []
+        const parallelResults = new Map<KernelToolCall, Awaited<ReturnType<typeof invokeTool>>>()
         if (parallelReads.length === toolCalls.length) {
           for (const { call, decision } of parallelReads) {
             assertCurrent()
             yield { type: 'tool_call_start', callId: call.id, name: call.name, riskTier: decision.riskTier }
           }
           const outputs = await Promise.all(parallelReads.map(({ call, tool, decision }) => invokeTool(call, tool, decision)))
-          for (const [index, { call }] of parallelReads.entries()) {
-            assertCurrent()
-            const { output, executed } = outputs[index]!
-            yield toolResult(call, output, executed)
-          }
-          reachedRoundLimit = round === maxToolRounds
-          continue
+          parallelReads.forEach(({ call }, index) => parallelResults.set(call, outputs[index]!))
         }
 
         for (const call of toolCalls) {
           await ensureCurrent()
           assertCurrent()
           const tool = toolsByName.get(call.name)
-          const decision = tool && evaluateRisk(scope, tool)
-          const allowed = tool && decision?.allowed && (!readOnlyTools || canRunReadOnly(tool, decision))
-          const requiresApproval = decision?.requiresApproval || decision?.riskTier === 'L2_CONFIRM_REQUIRED' || tool?.riskTier === 'L2_CONFIRM_REQUIRED'
+          const decision = tool && evaluateRisk(scope, tool, riskArguments(call), input)
+          const allowed = tool && decision?.allowed && (!resume || canRunReadOnly(tool, decision) ||
+            resumedLease && (decision.approvedByLeaseId === resumedLease.id || decision.requiresApproval))
+          const requiresApproval = decision?.requiresApproval || (!decision?.approvedByLeaseId &&
+            (decision?.riskTier === 'L2_CONFIRM_REQUIRED' || tool?.riskTier === 'L2_CONFIRM_REQUIRED'))
+          let approvedReadPath: string | undefined
           if (tool && decision && allowed && !requiresApproval) {
-            yield { type: 'tool_call_start', callId: call.id, name: call.name, riskTier: decision.riskTier }
-            const execution = await invokeTool(call, tool, decision)
-            yield toolResult(call, execution.output, execution.executed)
-            continue
+            let execution = parallelResults.get(call)
+            if (!execution) {
+              yield { type: 'tool_call_start', callId: call.id, name: call.name, riskTier: decision.riskTier }
+              execution = await invokeTool(call, tool, decision)
+            }
+            // A canonical path or replace check is only possible on the target. This refusal
+            // precedes any write. Never retry a timeout, an unknown outcome or an ordinary error.
+            const needsConfirmation = decision.approvedByLeaseId && execution.output.status === 'failed' &&
+              execution.output.content.startsWith('LEASE_SCOPE_APPROVAL_REQUIRED:')
+            if (!resume || resumedLease) approvedReadPath = refusedReadPath(tool, execution.output)
+            if (!needsConfirmation && !approvedReadPath) {
+              yield toolResult(call, execution.output, execution.executed)
+              continue
+            }
           }
 
-          const finishTrace = startToolTrace(call, requiresApproval ? 'L2_CONFIRM_REQUIRED' : decision?.riskTier ?? 'L2_CONFIRM_REQUIRED')
+          const finishTrace = startToolTrace(call, requiresApproval || approvedReadPath ? 'L2_CONFIRM_REQUIRED' : decision?.riskTier ?? 'L2_CONFIRM_REQUIRED')
           let output: KernelToolExecutionResult
 
           if (!tool) {
@@ -1217,18 +1287,34 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
             reportToolExecution({ ...toolTelemetry, toolName: tool.name, riskTier: decision?.riskTier ?? tool.riskTier,
               outcome: 'failed', code: 'tool_permission_denied', durationMs: 0 })
           } else {
-            const { output: invalid } = parseTurnArguments(call, 'L2_CONFIRM_REQUIRED')
+            const { args, output: invalid } = parseTurnArguments(call, 'L2_CONFIRM_REQUIRED')
             if (invalid) {
               finishTrace?.('failed', 'Invalid tool arguments')
               yield toolResult(call, invalid)
               continue
             }
             const timestamp = now()
+            if (decision?.reason === 'sensitive_desktop_path' && !isAbsoluteDevicePath(args.path ?? args.target ?? args.executable)) {
+              finishTrace?.('failed', 'Absolute path required for sensitive access')
+              yield toolResult(call, { status: 'failed', content: '敏感路径需要单次审批，请提供目标设备上的完整绝对路径。' })
+              continue
+            }
+            const remoteSummary = describeRemoteApproval(tool, args, input.taskId, approvedReadPath)
+            if (remoteSummary && (screenText(remoteSummary) !== remoteSummary || remoteSummary.length > 32_000 ||
+                (tool.name === 'jarvis_request_task_lease' &&
+                  (input.senderId !== tool.ownerUserId || input.targetDeviceId && input.targetDeviceId !== args.deviceId)))) {
+              finishTrace?.('failed', 'Invalid approval scope or summary')
+              yield toolResult(call, { status: 'failed', content: '无法安全展示或匹配审批范围，未派发操作。' })
+              continue
+            }
             const payload = {
               toolName: tool.name, argumentsJson: call.argumentsJson, turnId: input.turnId, callId: call.id, platform: input.platform,
             }
+            const approvalTarget = input.targetDeviceId ?? (tool.name === 'jarvis_request_task_lease' ? args.deviceId : tool.deviceId)
             const payloadJson = JSON.stringify({ ...payload, accountId: input.accountId, connectionId: input.connectionId,
-              conversationId: input.conversationId, personaId: input.personaId })
+              conversationId: input.conversationId, personaId: input.personaId, ...taskBinding(input),
+              ...(remoteSummary && typeof approvalTarget === 'string' ? { targetDeviceId: approvalTarget } : {}),
+              ...(remoteSummary ? { remoteSummary, deviceOwnerId: tool.ownerUserId, approvedReadPath } : {}) })
             let record: CommitmentRecord
             try {
               assertCurrent()
@@ -1269,7 +1355,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
               output = { status: 'failed', content: `Approval for ${tool.name} already has status ${record.status}` }
             } else {
               finishTrace?.('awaiting_approval')
-              const summary = `Approval required for ${tool.name}`
+              const summary = remoteSummary ?? `Approval required for ${tool.name}`
               turnMessages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: screenText(summary) })
               if (!pendingApprovals.has(record.id)) {
                 const approval = { commitmentId: record.id, callId: call.id, toolName: tool.name, argumentsJson: call.argumentsJson, summary }
@@ -1367,8 +1453,8 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     return result
   }
 
-  async function runTurn(input: KernelTurnInput, onEvent?: (event: KernelStreamEvent) => void, readOnlyTools = false): Promise<KernelTurnResult> {
-    for await (const event of streamTurn(input, readOnlyTools)) {
+  async function runTurn(input: KernelTurnInput, onEvent?: (event: KernelStreamEvent) => void, resume?: Continuation): Promise<KernelTurnResult> {
+    for await (const event of streamTurn(input, resume)) {
       onEvent?.(event)
       if (event.type === 'turn_complete') return event.result
     }
@@ -1460,17 +1546,10 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
 
     const executeApprovedTool = async () => {
       const classification = classifyKernelTurn({ scope, directlyAddressed: true, text: '', forcedIntent: 'explicit_task' })
-      const tool = resolveTools(payload.platform, scope, classification).get(payload.toolName)
-      if (!tool) {
+      const tool = resolveTools(payload.platform, scope, classification, payload.targetDeviceId).get(payload.toolName)
+      if (!tool || (payload.deviceOwnerId && tool.ownerUserId !== payload.deviceOwnerId)) {
         report('failed', 'tool_unknown_name')
         return await fail(`Unknown tool: ${payload.toolName}`)
-      }
-
-      const decision = evaluateRisk(scope, tool)
-      riskTier = decision.riskTier
-      if (!decision.allowed) {
-        report('failed', 'tool_permission_denied')
-        return await fail(`Permission denied for ${tool.name}: ${decision.reason}`)
       }
 
       let args: Record<string, unknown>
@@ -1481,6 +1560,12 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         return await fail(`Invalid arguments for ${tool.name}: ${errorMessage(error)}`)
       }
 
+      const decision = evaluateRisk(scope, tool, args)
+      riskTier = decision.riskTier
+      if (!decision.allowed) {
+        report('failed', 'tool_permission_denied')
+        return await fail(`Permission denied for ${tool.name}: ${decision.reason}`)
+      }
       const timeoutMs = tool.timeoutMs ?? defaultToolTimeoutMs
       const dispatchAt = clock()
       const requiredUntil = dispatchAt + timeoutMs + approvalSettlementGraceMs
@@ -1501,6 +1586,8 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       }
       const context: KernelToolContext = {
         turnId: payload.turnId,
+        approvalId: commitmentId, ...taskBinding(payload),
+        ...(payload.approvedReadPath ? { approvedReadPath: payload.approvedReadPath } : {}),
         platform: payload.platform,
         scope,
         senderId: approval.approvedBy,
@@ -1569,11 +1656,13 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     } catch {
       // The commitment is already settled and remains the execution record.
     }
-    if (approval.resumeTurn !== true || status !== 'executed') return receipt
+    const leaseGranted = payload.toolName === 'jarvis_request_task_lease'
+    if (status !== 'executed' || (approval.resumeTurn !== true && !(leaseGranted && payload.taskId))) return receipt
 
     try {
       const continuation = await runTurn({
         turnId: `${payload.turnId}:approval:${commitmentId}`,
+        ...taskBinding(payload),
         platform: payload.platform,
         scope,
         ...(payload.accountId === undefined ? {} : { accountId: payload.accountId }),
@@ -1582,13 +1671,15 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         ...(payload.personaId === undefined ? {} : { personaId: payload.personaId }),
         deferAssistantPersistence: approval.deferAssistantPersistence === true ||
           (payload.platform === 'qq' && scope.scopeId.startsWith('qq:')),
-        senderId: scope.agentId,
+        senderId: leaseGranted ? record.createdBy : scope.agentId,
         senderName: 'system',
         directlyAddressed: true,
         forcedIntent: 'explicit_task',
         occurredAt: clock(),
-        text: screenText(`[系统通知：用户已批准并完成了工具 ${payload.toolName}（编号 ${commitmentId}），执行结果如下：\n${excerpt}\n请基于此结果向用户简要说明完成情况或继续后续必要的只读检查。]`),
-      }, undefined, true)
+        text: screenText(leaseGranted
+          ? `[主人批准了本次任务租约。请按原任务继续，遵守已批准的范围和约束。\n${output}]`
+          : `[系统通知：用户已批准并完成了工具 ${payload.toolName}（编号 ${commitmentId}），执行结果如下：\n${excerpt}\n请基于此结果向用户简要说明完成情况或继续后续必要的只读检查。]`),
+      }, undefined, leaseGranted ? { leaseApprovalId: commitmentId } : {})
       const followUpReply = continuation.status === 'completed' ? screenText(continuation.replyText.trim()) : ''
       return followUpReply ? { ...receipt, followUpReply } : receipt
     } catch {

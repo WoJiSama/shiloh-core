@@ -6,7 +6,7 @@
  * over authenticated reverse WebSocket tunnels with MCP-compatible capability manifests.
  */
 import type { KernelToolDefinition } from './agentKernel.js'
-import type { ActionRiskTier, TrustDomain, UnifiedScopeKey } from './unifiedStorage.js'
+import type { ActionRiskTier, DeviceTaskLease, TrustDomain, UnifiedScopeKey } from './unifiedStorage.js'
 
 export type DevicePlatformKind =
   | 'linux_server'
@@ -85,7 +85,18 @@ export type DeviceGatewayFrame =
   | { readonly type: 'register_capabilities'; readonly capabilities: readonly DeviceToolDescriptor[] }
   | { readonly type: 'heartbeat_ping'; readonly ts: number }
   | { readonly type: 'heartbeat_pong'; readonly ts: number }
-  | { readonly type: 'invoke_tool'; readonly requestId: string; readonly toolName: string; readonly argumentsJson: string; readonly timeoutMs: number }
+  | {
+      readonly type: 'invoke_tool'
+      readonly requestId: string
+      readonly toolName: string
+      readonly argumentsJson: string
+      readonly timeoutMs: number
+      /** Hub-issued authority, never part of the model's arguments. */
+      readonly sensitiveReadApproved?: true
+      /** Canonical target if the node detected a protected path behind a link or local setting. */
+      readonly approvedReadPath?: string
+      readonly leaseWorkingDir?: string
+    }
   | { readonly type: 'tool_result'; readonly requestId: string; readonly status: 'succeeded' | 'failed' | 'unknown'; readonly content: string }
   | { readonly type: 'revoke'; readonly reason: string }
   // Phase 6B Dual-Role Interactive Client & Cross-Device Orchestration frames
@@ -159,6 +170,7 @@ export type DeviceGatewayFrame =
       readonly pendingApprovals: readonly {
         readonly id: string
         readonly title: string
+        readonly summary?: string
         readonly riskTier: ActionRiskTier
         readonly createdAt: number
       }[]
@@ -313,6 +325,13 @@ export interface DeviceTransportConnection {
 }
 
 export interface ActionRiskEvaluationInput {
+  readonly input?: Readonly<Record<string, unknown>>
+  readonly deviceId?: string
+  readonly deviceToolName?: string
+  readonly ownerUserId?: string
+  readonly taskId?: string
+  readonly taskLeases?: readonly DeviceTaskLease[]
+  readonly now?: number
   readonly trustDomain: TrustDomain
   readonly scope: UnifiedScopeKey
   readonly toolName: string
@@ -323,6 +342,7 @@ export interface ActionRiskEvaluationInput {
 }
 
 export interface ActionRiskDecision {
+  readonly approvedByLeaseId?: string
   readonly allowed: boolean
   readonly riskTier: ActionRiskTier
   readonly requiresApproval: boolean
@@ -349,5 +369,5 @@ export interface DeviceNodeGateway {
   onInteractiveFrame?(listener: (device: DeviceNodeIdentity, frame: DeviceInteractiveInboundFrame) => void | Promise<void>): () => void
   reapStaleDevices(now: number, maxSilentMs?: number): readonly string[]
   /** Projects all currently connected devices' capabilities as risk-tagged `KernelToolDefinition`s for Owner turns. */
-  projectKernelTools(options: { readonly ownerUserId: string; readonly now?: () => number }): readonly KernelToolDefinition[]
+  projectKernelTools(options: { readonly ownerUserId: string; readonly targetDeviceId?: string; readonly now?: () => number }): readonly KernelToolDefinition[]
 }

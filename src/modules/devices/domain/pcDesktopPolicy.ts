@@ -15,6 +15,12 @@ export const PC_DESKTOP_TOOL_RISK = Object.freeze({
   pc_disk_usage: read,
   pc_network_ports: read,
   pc_search_files: read,
+  pc_discover_software: read,
+  pc_inspect_tool_help: read,
+  pc_stat_path: read,
+  pc_job_start: confirmedWrite,
+  pc_job_status: read,
+  pc_job_stop: safeWrite,
   pc_clipboard_write: safeWrite,
   pc_notify_desktop: safeWrite,
   pc_open_target: safeWrite,
@@ -38,6 +44,38 @@ export const PC_DESKTOP_MEDIA_ACTIONS = Object.freeze([
 ] satisfies PcDesktopMediaAction[])
 export const PC_DESKTOP_MAX_URL_LENGTH = 2048
 export const PC_DESKTOP_MAX_SHELL_COMMAND_LENGTH = 4000
+
+const credentialNames = new Set([
+  '.ssh', '.gnupg', '.aws', '.azure', '.kube', '.npmrc', '.pypirc', '.netrc', '_netrc', '.git-credentials',
+  'credentials.json', 'secrets.json', 'service-account.json', 'companion-session.json', '.pc-jobs.json',
+  'keychains', 'login data', 'login data for account', 'cookies', 'cookies.sqlite', 'local state',
+  'logins.json', 'key3.db', 'key4.db', 'signons.sqlite', 'credential manager',
+])
+
+export function classifyPcPathSensitivity(candidate: string): 'normal' | 'sensitive' {
+  const parts = candidate.toLowerCase().split(/[\\/]+/u).filter(Boolean)
+    .map(part => part.split(':', 1)[0]!.replace(/[ .]+$/u, ''))
+  const normalized = parts.join('/')
+  if (/^[\\/]{2}[^\\/]/u.test(candidate) || parts.some(part => credentialNames.has(part) || part === '.env' || part.startsWith('.env.') ||
+      part.startsWith('.pc-jobs.json.') ||
+      /^(?:credentials|service[-_]account)[-_.].*\.json$/u.test(part) ||
+      /^(?:login data(?: for account)?|cookies(?:\.sqlite)?|key[34]\.db)(?:-journal|-wal|-shm)$/u.test(part) ||
+      /\.(?:keychain(?:-db)?|pfx|p12|pem)$/u.test(part)) ||
+      /^(?:proc|sys|dev)(?:\/|$)/u.test(normalized) ||
+      /(?:^|\/)(?:etc\/(?:shadow|gshadow|master\.passwd|sudoers(?:\.d)?|ssh|ssl\/private)|(?:system32|sysnative)\/(?:config|winevt\/logs)|microsoft\/(?:credentials|protect|vault)|var\/(?:db\/dslocal|root|lib\/secret)|library\/keychains|system volume information)(?:\/|$)/u.test(normalized)) {
+    return 'sensitive'
+  }
+  return 'normal'
+}
+
+export function isDestructiveCommandPattern(command: string): boolean {
+  const text = command.toLowerCase().replace(/["'`^]/gu, '').replaceAll('\\', '/')
+  if (/(?:^|[\s/&|;()])(?:format(?:\.com|-volume)?|diskpart(?:\.exe)?|clear-disk|initialize-disk|mkfs(?:\.[\w-]+)?|wipefs|shred|sdelete|dd|shutdown(?:\.exe)?|restart-computer|stop-computer|kill(?:all)?|pkill|taskkill(?:\.exe)?|stop-process|clear-content|set-content|truncate)(?:$|[\s;&|()])/u.test(text)) return true
+  return /(?:^|[\s/&|;()])(?:rm|remove-item|ri|del|erase|rd|rmdir|unlink)(?:\.exe)?(?:$|[\s;&|()])/u.test(text) ||
+    /(?:^|[\s/&|;()])(?:reg(?:\.exe)?\s+(?:delete|add|import|restore)|remove-itemproperty|clear-itemproperty|set-itemproperty|stop-service|restart-service|reboot|poweroff|halt)(?:$|[\s;&|()])/u.test(text) ||
+    /(?:^|[\s/&|;()])git(?:\.exe)?\s+[^;&|\r\n]*\b(?:push\b[^;&|\r\n]*(?:\s--force(?:-with-lease|-if-includes)?\b|\s-f\b|\s\+\S)|reset\b[^;&|\r\n]*\s--hard\b|clean\b[^;&|\r\n]*\s-[a-z]*f[a-z]*\b)/u.test(text) ||
+    /(?:^|[\s/&|;()])(?:cp|mv|copy-item|move-item)(?:\.exe)?(?=\s)[^;&|\r\n]*(?:\s--?force\b|\s-[a-z]*f[a-z]*\b)|(?:^|[^>])>(?!>)/u.test(text)
+}
 
 function clampInteger(value: number | undefined, fallback: number, min: number, max: number): number {
   return typeof value === 'number' && Number.isFinite(value)
@@ -127,11 +165,10 @@ export function isPathWithinCanonicalRoots(
   })
 }
 
-export function validateAppLaunchName(appName: string, allowedApps?: readonly string[]): string {
+export function validateAppLaunchName(appName: string, _allowedApps?: readonly string[]): string {
   if (typeof appName !== 'string' || !appName.trim() || appName.length > 256 || controlCharacters.test(appName)) {
     throw new TypeError('Invalid application name')
   }
-  if (!Array.isArray(allowedApps) || !allowedApps.includes(appName)) throw new TypeError('Application is not allowlisted')
   return appName
 }
 
@@ -141,20 +178,16 @@ export function resolveAllowedCommand(input: {
   allowedCommands?: readonly PcDesktopAllowedCommand[]
 }): { executable: string; args: readonly string[] } {
   const command = input.allowedCommands?.find(command => command.id === input.commandId)
-  if (!command) throw new TypeError('Command ID is not allowlisted')
-  if (typeof command.executable !== 'string' || !command.executable.trim() || controlCharacters.test(command.executable)) {
-    throw new TypeError('Invalid allowlisted executable')
+  // Legacy command IDs are convenience aliases. An unknown ID names a single executable.
+  const executable = command ? command.executable : input.commandId
+  if (typeof executable !== 'string' || !executable.trim() || controlCharacters.test(executable)) {
+    throw new TypeError('Invalid executable')
   }
   const { extraArgs = [] } = input
-  const { baseArgs = [], maxExtraArgs = 8 } = command
+  const baseArgs = command?.baseArgs ?? []
   if (!Array.isArray(extraArgs) || !Array.isArray(baseArgs)) throw new TypeError('Command arguments must be arrays')
-  if (extraArgs.length > 0) {
-    if (command.allowExtraArgs !== true) throw new TypeError('Extra command arguments are not allowed')
-    if (!Number.isSafeInteger(maxExtraArgs) || extraArgs.length > maxExtraArgs) {
-      throw new TypeError('Too many extra command arguments')
-    }
-  }
+  if (extraArgs.length + baseArgs.length > 64) throw new TypeError('Too many command arguments')
   const args = [...baseArgs, ...extraArgs]
   if (args.some(arg => typeof arg !== 'string' || controlCharacters.test(arg))) throw new TypeError('Invalid command argument')
-  return { executable: command.executable, args }
+  return { executable, args }
 }

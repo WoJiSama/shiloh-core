@@ -462,6 +462,51 @@ export interface SubjectRedactionResult {
   readonly commitmentsCancelled: number
 }
 
+export interface DeviceTaskLease {
+  readonly id: string
+  readonly scope: UnifiedScopeKey
+  readonly ownerUserId: string
+  readonly taskId?: string
+  readonly deviceId: string
+  readonly workingDir: string
+  readonly allowedToolKinds: readonly string[]
+  readonly constraints: readonly string[]
+  readonly approvalId: string
+  readonly createdAt: number
+  readonly expiresAt: number
+  readonly revokedAt?: number
+}
+
+export interface DeviceEnvSnapshot {
+  readonly ownerUserId: string
+  readonly deviceId: string
+  readonly agentId: string
+  readonly checkedAt: number
+  readonly query: string
+  readonly candidates: readonly {
+    readonly name: string
+    readonly path: string
+    readonly source: string
+    readonly version?: string
+  }[]
+}
+
+export interface DeviceTaskLeaseScope {
+  readonly ownerUserId: string
+  readonly scope: UnifiedScopeKey
+  readonly taskId?: string
+  readonly now: number
+}
+
+export interface RemoteOpsStore {
+  createTaskLease(lease: DeviceTaskLease): void
+  listActiveTaskLeases(input: DeviceTaskLeaseScope): readonly DeviceTaskLease[]
+  revokeTaskLeases(input: DeviceTaskLeaseScope & { readonly id?: string }): number
+  revokeDeviceLeases(deviceId: string, now: number): void
+  saveEnvSnapshot(snapshot: DeviceEnvSnapshot): void
+  listEnvSnapshots(input: Pick<DeviceEnvSnapshot, 'agentId' | 'ownerUserId' | 'deviceId'>): readonly DeviceEnvSnapshot[]
+}
+
 export interface UnifiedStoragePort {
   readonly dialect: SqlDialect
   readonly working: WorkingMemoryStore
@@ -470,6 +515,7 @@ export interface UnifiedStoragePort {
   readonly longTerm: LongTermMemoryStore
   readonly commitments: UnifiedCommitmentStore
   readonly living?: LivingMemoryStore
+  readonly remoteOps?: RemoteOpsStore
   redactSubject?(input: {
     readonly agentId: string
     readonly subjectId: string

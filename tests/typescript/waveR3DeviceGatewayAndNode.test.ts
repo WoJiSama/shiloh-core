@@ -268,21 +268,26 @@ test('pc_search_files applies its file budget after matching filenames in a dire
   })
 })
 
-test('disconnect aborts the in-flight pc_search_files signal and suppresses its stale result', async t => {
+test('disconnect aborts the in-flight pc_search_files signal and suppresses its stale result', { timeout: 5000 }, async t => {
   const root = await searchDirectory(t)
   await writeFile(path.join(root, 'fixture.txt'), 'searchable')
   const defaultSearch = createPcDesktopAdapters('windows_pc').searchFiles
   let activeSignal: AbortSignal | undefined
   let pendingSearch: ReturnType<typeof defaultSearch> | undefined
+  let signalEntry!: () => void
+  const entered = new Promise<void>(resolve => { signalEntry = resolve })
   const desktop = await searchNode(t, {
     allowlist: { allowedRoots: [root] },
     searchFiles(options) {
       activeSignal = options.signal
       pendingSearch = defaultSearch(options)
+      signalEntry()
       return pendingSearch
     },
   })
   desktop.search('fixture')
+  // Path checks may await realpath before the search adapter receives the signal.
+  await entered
   assert.ok(activeSignal && pendingSearch)
   assert.equal(activeSignal.aborted, false)
   desktop.node.disconnect()

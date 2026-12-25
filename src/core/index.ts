@@ -208,7 +208,7 @@ export type {
 } from '../contracts/mobileCompanion.js'
 export {
   PC_DESKTOP_TOOL_RISK, clampPcDirEntries, clampPcFileBytes, isPathWithinCanonicalRoots,
-  resolveAllowedCommand, validateAppLaunchName,
+  classifyPcPathSensitivity, isDestructiveCommandPattern, resolveAllowedCommand, validateAppLaunchName,
 } from '../modules/devices/domain/pcDesktopPolicy.js'
 export {
   DEFAULT_WAKE_WORDS, createSentenceSpeechChunker, detectWakeWord, estimatePcm16RmsEnergy,

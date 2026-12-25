@@ -1,4 +1,7 @@
 import type { ActionRiskPolicy } from '../../../contracts/deviceGateway.js'
+import { DEVICE_TASK_LEASE_TOOL_KINDS, getPcParameterApprovalReason, selectTaskLease } from './taskLeasePolicy.js'
+
+const leaseToolKinds = new Set<string>(DEVICE_TASK_LEASE_TOOL_KINDS)
 
 export function createDefaultActionRiskPolicy(options?: {
   ownerAllowedL1Tools?: readonly string[]
@@ -11,7 +14,25 @@ export function createDefaultActionRiskPolicy(options?: {
       if (input.deviceTool === true && input.trustDomain !== 'owner') {
         return { allowed: false, riskTier: 'L2_CONFIRM_REQUIRED', requiresApproval: true, reason: 'device_tools_require_owner_trust_domain' }
       }
-      if (alwaysRequireApproval.has(input.toolName) || input.declaredRiskTier === 'L2_CONFIRM_REQUIRED') {
+      const toolName = input.deviceToolName ?? input.toolName
+      if (alwaysRequireApproval.has(input.toolName) || alwaysRequireApproval.has(toolName)) {
+        return { allowed: true, riskTier: 'L2_CONFIRM_REQUIRED', requiresApproval: true, reason: 'explicit_l2_confirmation_required' }
+      }
+      if (input.deviceTool === true) {
+        const approvalReason = getPcParameterApprovalReason(toolName, input.input ?? {})
+        if (approvalReason) {
+          return { allowed: true, riskTier: 'L2_CONFIRM_REQUIRED', requiresApproval: true, reason: approvalReason }
+        }
+        if (leaseToolKinds.has(toolName)) {
+          const lease = selectTaskLease(input, toolName)
+          if (lease) {
+            return { allowed: true, riskTier: 'L2_CONFIRM_REQUIRED', requiresApproval: false,
+              reason: 'active_device_task_lease', approvedByLeaseId: lease.id }
+          }
+          return { allowed: true, riskTier: 'L2_CONFIRM_REQUIRED', requiresApproval: true, reason: 'explicit_l2_confirmation_required' }
+        }
+      }
+      if (input.declaredRiskTier === 'L2_CONFIRM_REQUIRED') {
         return { allowed: true, riskTier: 'L2_CONFIRM_REQUIRED', requiresApproval: true, reason: 'explicit_l2_confirmation_required' }
       }
       if (input.deviceTool === true) {

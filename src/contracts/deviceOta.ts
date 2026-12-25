@@ -129,13 +129,18 @@ export interface DeviceOtaServicePort {
   listUpdates(options?: { readonly ownerUserId?: string; readonly deviceId?: string; readonly limit?: number }): readonly DeviceUpdateRecord[]
 }
 
-export interface CrossDeviceTaskSubmitInput {
+/** Selected by the authenticated entry point and carried through approval and continuation. */
+export interface DeviceTaskBinding {
+  readonly targetDeviceId?: string
+  readonly taskId?: string
+}
+
+export interface CrossDeviceTaskSubmitInput extends DeviceTaskBinding {
   readonly ownerUserId: string
   readonly sourceDeviceId: string
   readonly targetDeviceId: string
   readonly title: string
   readonly instruction: string
-  readonly taskId?: string
   readonly now?: number
 }
 

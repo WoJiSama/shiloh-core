@@ -72,7 +72,7 @@ async function startLoopback(t: TestContext, options: LoopbackOptions = {}) {
     async invoke(toolName: PcDesktopToolName, args: Record<string, unknown>) {
       const tool = project().find(candidate => candidate.name === buildDeviceKernelToolName(device.deviceId, toolName))
       assert.ok(tool, 'Expected projected tool ' + toolName)
-      return tool.execute(args, owner)
+      return tool.execute(args, { ...owner, approvalId: 'adapter-test' })
     },
     async deliverUnadvertised(toolName: PcDesktopToolName, args: Record<string, unknown>) {
       const result = new Promise<ToolResultFrame>(resolve => { onResult = resolve })
@@ -228,8 +228,9 @@ test('file search matches filename and text inside canonical roots and skips exc
     path: path.join(root, 'Report.md'), name: 'Report.md', sizeBytes: Buffer.byteLength('Quarterly NEEDLE'),
   })
   assert.equal((await search({ query: 'report', contentQuery: 'needle', limit: 1 })).truncated, true)
+  assert.deepEqual((await search({ query: 'report', path: outside })).matches.map(item => item.name), ['report-private.txt'])
   for (const args of [
-    {}, { query: '' }, { query: ' ' }, { query: 'a'.repeat(257) }, { query: 'bad\0name' }, { query: 'report', path: outside },
+    {}, { query: '' }, { query: ' ' }, { query: 'a'.repeat(257) }, { query: 'bad\0name' }, { query: 'report', path: false },
     { query: 'report', contentQuery: null }, { query: 'report', contentQuery: 'a'.repeat(1025) }, { query: 'report', limit: 51 },
   ]) failed(await invoke('pc_search_files', args))
 })
@@ -277,7 +278,7 @@ test('open target passes only validated web URLs and canonical local targets to 
     failed(await invoke('pc_open_target', { kind: 'url', target }), /HTTP/u)
   }
   for (const target of [outside, path.join(root, 'escape')]) {
-    failed(await invoke('pc_open_target', { kind: 'path', target }), /outside the allowed roots/u)
+    succeeded(await invoke('pc_open_target', { kind: 'path', target }))
   }
   for (const target of [executable, shortcut]) {
     failed(await invoke('pc_open_target', { kind: 'path', target }), /Executable and shortcut/u)
@@ -285,7 +286,8 @@ test('open target passes only validated web URLs and canonical local targets to 
   for (const args of [{ kind: 'url' }, { kind: 'https', target: url }, { kind: 'url', target: 4 }, { kind: 'url', target: url, extra: true }]) {
     failed(await invoke('pc_open_target', args))
   }
-  assert.deepEqual(opened, [{ kind: 'url', target: url }, { kind: 'path', target: doc }, { kind: 'path', target: root }])
+  assert.deepEqual(opened, [{ kind: 'url', target: url }, { kind: 'path', target: doc }, { kind: 'path', target: root },
+    { kind: 'path', target: outside }, { kind: 'path', target: outside }])
 })
 
 test('media controls use their explicit actions with validated volume steps', async t => {
@@ -334,7 +336,7 @@ test('kill process verifies the actual name and blocks protected processes regar
   assert.deepEqual(terminated, [{ pid: processId, name: 'Editor' }])
 })
 
-test('desktop shell is hidden and refuses authenticated invocations unless enabled', { timeout: 5000 }, async t => {
+test('desktop shell is available with legacy switches off and requires owner approval', { timeout: 5000 }, async t => {
   let runs = 0
   const runShell = () => { runs++; return emptyShellOutput }
   const nodes = [
@@ -342,13 +344,12 @@ test('desktop shell is hidden and refuses authenticated invocations unless enabl
     await startLoopback(t, { allowlist: { allowShellCommands: false }, runShell }),
   ]
   const name = buildDeviceKernelToolName(device.deviceId, 'pc_run_shell')
-  for (const { node, gateway, project, deliverUnadvertised } of nodes) {
-    assert.equal(node.getStatus().capabilities.some(tool => tool.name === 'pc_run_shell'), false)
-    assert.equal(gateway.listConnectedDevices()[0]?.capabilities.some(tool => tool.name === 'pc_run_shell'), false)
-    assert.equal(project().some(tool => tool.name === name), false)
-    failed(await deliverUnadvertised('pc_run_shell', { command: 'echo ready' }), /shell commands are disabled/u)
+  for (const { node, project } of nodes) {
+    assert.equal(node.getStatus().capabilities.some(tool => tool.name === 'pc_run_shell'), true)
+    const shell = project().find(tool => tool.name === name)
+    assert.equal(shell?.riskTier, 'L2_CONFIRM_REQUIRED')
+    failed(await shell.execute({ command: 'echo ready' }, owner), /approval/u)
   }
-  assert.throws(() => createPcDesktopAdapters('windows_pc').runShell('echo ready', undefined, 1000), /shell commands are disabled/u)
   assert.equal(runs, 0)
 })
 
@@ -379,7 +380,7 @@ test('enabled shell checks cwd and command limits, clamps timeouts, and caps com
   succeeded(await invoke('pc_run_shell', { command, timeoutMs: -500 }))
   succeeded(await invoke('pc_run_shell', { command, timeoutMs: 999_999 }))
   for (const cwd of [outside, escapingPath]) {
-    failed(await invoke('pc_run_shell', { command, cwd }), /outside the allowed roots/u)
+    succeeded(await invoke('pc_run_shell', { command, cwd }))
   }
   failed(await invoke('pc_run_shell', { command, cwd: file }), /working directory/u)
   for (const args of [
@@ -390,6 +391,8 @@ test('enabled shell checks cwd and command limits, clamps timeouts, and caps com
     { command, cwd: root, timeoutMs: 20_000 },
     { command, cwd: undefined, timeoutMs: 1_000 },
     { command, cwd: undefined, timeoutMs: 60_000 },
+    { command, cwd: outside, timeoutMs: 20_000 },
+    { command, cwd: outside, timeoutMs: 20_000 },
   ])
 })
 
@@ -595,7 +598,7 @@ test('native shell shares its output budget across both streams and reports exit
   await assert.rejects(desktop.runShell(wait, undefined, 1_000), /timed out/u)
 })
 
-test('Windows installer renders and persists the shell flag as an explicit boolean opt-in', async t => {
+test('Windows installer keeps parsing and persisting the legacy shell flag', async t => {
   const state = path.join(await scratchDirectory(t), 'PC state')
   const installer = fileURLToPath(new URL('../../../scripts/install-windows-pc-node.mjs', import.meta.url))
   function install(...flags: string[]) {

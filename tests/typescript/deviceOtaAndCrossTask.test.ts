@@ -466,6 +466,8 @@ test('cross-device tasks persist queued, running, and completed states and repor
   assert.deepEqual(states, ['queued', 'running', 'completed'])
   assert.deepEqual(taskStore.get(task.taskId), task)
   assert.equal(task.status, 'completed')
+  assert.equal(calls[0]?.targetDeviceId, targetDeviceId)
+  assert.equal(calls[0]?.taskId, task.taskId)
   assert.equal(task.resultSummary, 'Device is ready.')
   assert.equal(calls.length, 1)
   assert.deepEqual(calls[0]?.scope, { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: `device:${sourceDeviceId}` })
@@ -537,7 +539,16 @@ test('cross-device task validation enforces ownership and identical task IDs do 
   assert.equal(duplicate.taskId, completed.taskId)
   assert.equal(calls.length, 1)
   await assert.rejects(orchestrator.submitTask({ ...forHub, title: 'Other task' }), /task_id_conflict/u)
-  assert.equal((await orchestrator.submitTask({ ...taskInput, targetDeviceId: offlineDeviceId })).targetDeviceId, offlineDeviceId)
+  const offline = await orchestrator.submitTask({ ...taskInput, targetDeviceId: offlineDeviceId })
+  assert.equal(offline.targetDeviceId, offlineDeviceId)
+  assert.equal(offline.status, 'failed')
+  assert.match(offline.resultSummary ?? '', /离线/u)
+  assert.equal(calls.length, 1)
+  const prompt = await orchestrator.handleClientPrompt(sourceDeviceId, {
+    requestId: 'offline-request', targetDeviceId: offlineDeviceId, prompt: 'Check device',
+  })
+  assert.match(prompt.reply, /离线/u)
+  assert.equal(calls.length, 1)
 })
 
 test('device client prompts route to device chat, web sessions, or cross-device tasks', async () => {
@@ -565,6 +576,8 @@ test('device client prompts route to device chat, web sessions, or cross-device 
   assert.equal(calls[1]?.scope.scopeId, 'web:existing-session')
   assert.equal(calls[2]?.scope.scopeId, `device:${sourceDeviceId}`)
   assert.ok(calls[2]?.text.includes(`目标设备: ${targetDeviceId}`))
+  assert.equal(calls[0]?.targetDeviceId, sourceDeviceId)
+  assert.equal(calls[2]?.targetDeviceId, targetDeviceId)
   const task = orchestrator.listTasks({ deviceId: targetDeviceId })[0]
   assert.ok(task)
   assert.equal(targeted.taskId, task.taskId)
