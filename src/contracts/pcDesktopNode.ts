@@ -46,7 +46,7 @@ export interface PcDesktopAllowedCommand {
 export interface PcDesktopAllowlistConfig {
   /** Canonical roots for file tools, opening local targets, and an explicit shell working directory. */
   readonly allowedRoots?: readonly string[]
-  /** Allowlisted application identifiers/names that `pc_launch_app` may start. */
+  /** Legacy launch hint kept for node-config compatibility; launches now require Owner approval instead of allowlist rejection. */
   readonly allowedApps?: readonly string[]
   /** Allowlisted structured commands for `pc_run_command` (argv-only, never raw shell strings). */
   readonly allowedCommands?: readonly PcDesktopAllowedCommand[]

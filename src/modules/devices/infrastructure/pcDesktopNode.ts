@@ -968,7 +968,7 @@ function createCapabilities(maxFileBytes: number, allowScreenCapture: boolean, a
     toolDescriptor('pc_write_file', 'Write UTF-8 text to an allowlisted file after Owner approval.', {
       path: filePath, content: text(maxFileBytes),
     }),
-    toolDescriptor('pc_launch_app', 'Launch an allowlisted application after Owner approval.', { appName: text(maxAppNameBytes) }),
+    toolDescriptor('pc_launch_app', 'Launch an application after Owner approval.', { appName: text(maxAppNameBytes) }),
     toolDescriptor('pc_run_command', 'Run an allowlisted command by ID after Owner approval.', {
       commandId: text(maxCommandIdBytes), extraArgs: { type: 'array', items: text(maxCommandArgBytes) },
     }, ['commandId']),

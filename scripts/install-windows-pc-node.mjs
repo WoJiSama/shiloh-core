@@ -26,7 +26,7 @@ Options
   --node-bin <path>              Node.js executable path (default current process.execPath)
   --token-env <ENV_VAR>          Env var for initial pairing code (default ${defaultTokenEnv})
   --allowed-roots <r1,r2>        Comma-separated directories allowed for file tools
-  --allowed-apps <a1,a2>         Comma-separated applications allowed for launch
+  --allowed-apps <a1,a2>         Legacy launch allowlist input (accepted for compatibility)
   --allow-screen-capture         Enable desktop screen capture capability
   --allow-shell-commands         Enable shell commands that require Owner approval
   --show-ui-notifications        Show incoming Hub ui_notify frames as Windows balloon tips

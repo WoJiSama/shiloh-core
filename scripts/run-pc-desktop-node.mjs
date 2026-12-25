@@ -19,7 +19,7 @@ Options
   --version <ver>                 Advertised version (defaults to the package version)
   --reconnect                     Enable automatic reconnection with exponential backoff
   --allowed-roots <r1,r2>         Directories allowed for file tools
-  --allowed-apps <a1,a2>          Applications allowed for launch
+  --allowed-apps <a1,a2>          Legacy launch allowlist input (accepted for compatibility)
   --allow-screen-capture          Enable desktop screen capture
   --allow-shell-commands          Enable shell commands that require Owner approval
   --show-ui-notifications         Show Hub ui_notify frames as desktop notifications
