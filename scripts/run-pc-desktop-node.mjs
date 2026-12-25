@@ -161,6 +161,7 @@ async function main(args) {
   const hubBaseUrl = autoUpdaterModule?.deriveHubHttpBaseUrl(url)
   const allowScreenCapture = values['allow-screen-capture'] === true
   let credentialWrite = Promise.resolve()
+  let pendingOtaPromise = Promise.resolve()
   let companionStartup
   let companionServer
   let lastExternalWindow
@@ -178,6 +179,7 @@ async function main(args) {
     installRoot,
     hubBaseUrl,
     currentVersion,
+    entrypoint: 'scripts/run-pc-desktop-node.mjs',
     async onStatus(status) { await node.reportUpdateStatus(status) },
     async onRestartRequested() {
       await credentialWrite
@@ -197,14 +199,31 @@ async function main(args) {
       credentialWrite = credentialFile.saveDeviceCredential(stateFile, { deviceId, sessionToken })
       return credentialWrite.catch(() => console.error('Could not save the PC desktop device credential.'))
     } : undefined,
-    onConnectionStateChanged: companionModule ? connected => {
+    onConnectionStateChanged(connected) {
       companionServer?.setConnected(connected)
-      if (connected) {
+      if (!connected) return
+      // A reconnect can queue another attempt while receipt delivery or cleanup is still in progress.
+      pendingOtaPromise = pendingOtaPromise
+        .then(() => reportPendingOta(node, installRoot, currentVersion))
+        .catch(() => console.warn('Could not report the pending PC desktop update.'))
+      if (companionModule) {
         void node.requestCompanionSync(randomUUID())
         void node.requestCompanionHistory({ requestId: randomUUID(), limit: 40 })
       }
-    } : undefined,
-    onUpdateCommand: updater ? async frame => { await updater.applyUpdate(frame) } : undefined,
+    },
+    async onUpdateCommand(frame) {
+      if (updater) {
+        await updater.applyUpdate(frame)
+        return
+      }
+      await node.reportUpdateStatus({
+        updateId: frame.updateId,
+        phase: 'failed',
+        version: currentVersion,
+        detail: 'ota_disabled_missing_install_root',
+        ts: Date.now(),
+      })
+    },
     onClientReply: companionModule ? frame => companionServer.handleClientReply(frame) : undefined,
     onClientStreamDelta: companionModule ? frame => companionServer.handleClientStreamDelta(frame) : undefined,
     onClientToolEvent: companionModule ? frame => companionServer.handleClientToolEvent(frame) : undefined,
@@ -265,7 +284,7 @@ async function main(args) {
   const connected = await node.connect()
   if (companionModule && stopping) return
   if (connected) {
-    await reportPendingOta(node, installRoot, currentVersion)
+    await pendingOtaPromise
     console.log('PC desktop node connected.')
   }
   else if (!reconnect) {

@@ -58,8 +58,10 @@ test('mood：半衰期投影——joy 向基线 5 回归、负性轴向 1 回归
   // 归一化：垃圾输入 → null；数值夹取
   assert.equal(normalizeSimMood(null, 5_000), null)
   assert.equal(normalizeSimMood('junk', 5_000), null)
-  const normalized = normalizeSimMood({ axes: { joy: 99, anger: -5, sorrow: 3, fear: 1 }, updatedAt: 1_000 }, 5_000)
+  const normalized = normalizeSimMood({ axes: { joy: 99, anger: -5, sorrow: 3, fear: 1 }, updatedAt: 1_000,
+    reasons: ['甲', '乙', '甲', '丙', '乙', '丁', '戊', '己', '庚', '辛'] }, 5_000)
   assert.deepEqual(normalized?.axes, { joy: 10, anger: 1, sorrow: 3, fear: 1 })
+  assert.deepEqual(normalized?.reasons, ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛'])
 })
 
 test('mood：有界更新——单轴夹 ±maxStep，回合锚点包络防连环推高，理由入档', async () => {
@@ -82,6 +84,12 @@ test('mood：有界更新——单轴夹 ±maxStep，回合锚点包络防连环
   // 12h=两个半衰期：joy 8 → 5+(8-5)*0.25=5.75，再 +3 → round(8.75)=9
   assert.equal(r3.mood.axes.joy, 9)
   assert.deepEqual(r3.mood.reasons, ['第二天又开心', '又聊嗨了', '聊嗨了'])
+  const repeated = applyMoodUpdate({
+    mood: { axes: { joy: 5, anger: 1, sorrow: 1, fear: 1 }, updatedAt: now,
+      reasons: ['重复理由', '旧理由一', '旧理由二', '旧理由一', '旧理由三', '旧理由四', '旧理由五', '旧理由六', '旧理由七'] },
+    deltas: {}, reason: '重复理由', now: now + 1, halfLifeMs: halfLife, maxStep,
+  })
+  assert.deepEqual(repeated.mood.reasons, ['重复理由', '旧理由一', '旧理由二', '旧理由三', '旧理由四', '旧理由五', '旧理由六', '旧理由七'])
   // 未请求的轴保持投影值
   assert.equal(r3.mood.axes.anger, 1)
 })

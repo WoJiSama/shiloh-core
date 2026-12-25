@@ -74,6 +74,7 @@ const pidPath = path.join(stateDir, 'pc-node.pid')
  const lockPath = path.join(stateDir, 'pc-node.lock')
 const logPath = path.join(stateDir, 'pc-node.log')
 const config = JSON.parse(await readFile(configPath, 'utf8'))
+const installRoot = config.installRoot || stateDir
 
 async function readPid(file) {
   return Number((await readFile(file, 'utf8').catch(() => '')).trim())
@@ -125,9 +126,9 @@ async function rotateLogIfNeeded() {
   } catch { /* Log does not exist yet. */ }
 }
 
- function buildRunnerArgs(releaseDir) {
+function buildRunnerArgs(releaseDir) {
   const args = [
-     path.join(releaseDir, 'scripts', 'run-pc-desktop-node.mjs'),
+    path.join(releaseDir, 'scripts', 'run-pc-desktop-node.mjs'),
     '--url', config.url,
     '--device-id', config.deviceId,
     '--name', config.name,
@@ -135,7 +136,7 @@ async function rotateLogIfNeeded() {
     '--state-file', config.stateFile,
     '--token-env', config.tokenEnv,
     '--reconnect',
-     '--install-root', config.installRoot,
+    '--install-root', installRoot,
   ]
   if (config.allowedRoots?.length) args.push('--allowed-roots', config.allowedRoots.join(','))
   if (config.allowedApps?.length) args.push('--allowed-apps', config.allowedApps.join(','))
@@ -146,35 +147,6 @@ async function rotateLogIfNeeded() {
     args.push('--companion-port', String(config.companionPort), '--companion-session-file', config.companionSessionFile)
   }
   return args
-}
-
-async function startCompanion(logLine) {
-  const exe = config.companionExe
-  if (!exe || !(await stat(exe).catch(() => null))?.isFile()) return
-  if (isProcessAlive(await readPid(companionPidPath))) return
-  const env = { ...process.env }
-  for (const name of Object.keys(env)) {
-    if (name.toUpperCase() === config.tokenEnv?.toUpperCase()) delete env[name]
-  }
-  const companion = spawn(exe, ['--state-dir', stateDir, '--session-file', config.companionSessionFile], {
-    cwd: path.dirname(exe), detached: true, windowsHide: false, stdio: 'ignore', env,
-  })
-  companion.once('error', error => logLine(\`Could not start Shiloh companion (\${error.code ?? 'unknown'})\`))
-  const pid = companion.pid
-  if (!pid) return
-  const recorded = writeFile(companionPidPath, String(pid) + '\\n', 'utf8').catch(() => {
-    logLine('Could not record the Shiloh companion PID.')
-  })
-  companion.once('exit', async () => {
-    await recorded
-    if (await readPid(companionPidPath) === pid) await rm(companionPidPath, { force: true }).catch(() => {})
-     if (!stopping) {
-       companionRestartAttempt = Math.min(companionRestartAttempt + 1, 6)
-       const delayMs = Math.min(60_000, 1_000 * 2 ** (companionRestartAttempt - 1))
-       setTimeout(() => { void startCompanion(logLine) }, delayMs).unref()
-     }
-  })
-  companion.unref()
 }
 
 function stopWindowsProcess(pid, executable) {
@@ -206,7 +178,37 @@ async function supervise() {
   const logLine = line => logStream.write(\`[\${new Date().toISOString()}] \${line}\\n\`)
   let stopping = false
   let activeChild = null
-   let companionRestartAttempt = 0
+  let companionRestartAttempt = 0
+
+  async function startCompanion() {
+    const exe = config.companionExe
+    if (stopping || !exe || !(await stat(exe).catch(() => null))?.isFile()) return
+    if (isProcessAlive(await readPid(companionPidPath)) || stopping) return
+    const env = { ...process.env }
+    for (const name of Object.keys(env)) {
+      if (name.toUpperCase() === config.tokenEnv?.toUpperCase()) delete env[name]
+    }
+    const companion = spawn(exe, ['--state-dir', stateDir, '--session-file', config.companionSessionFile], {
+      cwd: path.dirname(exe), detached: true, windowsHide: false, stdio: 'ignore', env,
+    })
+    companion.once('error', error => logLine(\`Could not start Shiloh companion (\${error.code ?? 'unknown'})\`))
+    const pid = companion.pid
+    if (!pid) return
+    const startedAt = performance.now()
+    const recorded = writeFile(companionPidPath, String(pid) + '\\n', 'utf8').catch(() => {
+      logLine('Could not record the Shiloh companion PID.')
+    })
+    companion.once('exit', async () => {
+      if (performance.now() - startedAt >= 60_000) companionRestartAttempt = 0
+      await recorded
+      if (await readPid(companionPidPath) === pid) await rm(companionPidPath, { force: true }).catch(() => {})
+      if (stopping) return
+      companionRestartAttempt = Math.min(companionRestartAttempt + 1, 6)
+      const delayMs = 1_000 * 2 ** (companionRestartAttempt - 1)
+      setTimeout(() => { void startCompanion() }, delayMs).unref()
+    })
+    companion.unref()
+  }
 
   async function cleanupAndExit() {
     if (stopping) return
@@ -221,14 +223,18 @@ async function supervise() {
   process.once('SIGINT', cleanupAndExit)
   process.once('SIGTERM', cleanupAndExit)
 
-   async function resolveReleaseDir() {
-     try {
-       const pointer = (await readFile(path.join(config.installRoot, '.current-release'), 'utf8')).trim()
-       const candidate = path.resolve(config.installRoot, pointer)
-       if ((await stat(candidate)).isDirectory()) return candidate
-     } catch { /* Use the configured release until an OTA pointer is available. */ }
-     return config.releaseDir
-   }
+  async function resolveReleaseDir() {
+    try {
+      const pointer = (await readFile(path.join(installRoot, '.current-release'), 'utf8')).trim()
+      if (pointer) {
+        const candidate = path.resolve(installRoot, pointer)
+        if ((await stat(candidate)).isDirectory()) return candidate
+      }
+    } catch { /* A legacy current directory may still be available. */ }
+    const current = path.join(installRoot, 'current')
+    if ((await stat(current).catch(() => null))?.isDirectory()) return current
+    return config.releaseDir
+  }
 
    async function launchChild() {
     if (stopping) return
@@ -254,7 +260,7 @@ async function supervise() {
   }
 
   launchChild()
-  await startCompanion(logLine)
+  await startCompanion()
 }
 
 if (process.argv[2] === '--stop') {

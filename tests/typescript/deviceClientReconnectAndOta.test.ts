@@ -25,6 +25,7 @@ const pairingToken = 'fixture-pairing-token'
 const sessionToken = 'fixture-session-token'
 const otaToken = 'fixture-ota-token'
 const rootDir = fileURLToPath(new URL('../../../', import.meta.url))
+const pcRunner = path.join(rootDir, 'scripts/run-pc-desktop-node.mjs')
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
 
 async function temporaryDirectory(t: TestContext): Promise<string> {
@@ -320,7 +321,10 @@ test('Server Ops runner loads a saved credential and reports OTA progress before
   assert.equal(await activeRelease(installRoot), path.join(installRoot, 'releases/cli-release'))
 })
 
-test('PC desktop runner saves the rotated credential and prefers it on restart', { timeout: 10_000 }, async t => {
+test('PC desktop runner reports disabled OTA and saves the rotated credential for restart', { timeout: 10_000 }, async t => {
+  const checked = spawnSync(process.execPath, ['--check', pcRunner], { encoding: 'utf8', timeout: 5_000 })
+  assert.ifError(checked.error)
+  assert.equal(checked.status, 0, checked.stderr)
   const directory = await temporaryDirectory(t)
   const stateFile = path.join(directory, 'credentials.json')
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
@@ -330,19 +334,28 @@ test('PC desktop runner saves the rotated credential and prefers it on restart',
   })
   await once(server, 'listening')
   const tokens: string[] = []
+  const statuses: Extract<DeviceGatewayFrame, { type: 'update_status' }>[] = []
+  const update = {
+    type: 'update_command', updateId: 'disabled-pc-update', targetVersion: '2.0.0', releaseId: 'pc-release',
+    downloadPath: '/release.tar.gz', otaToken, sha256: 'a'.repeat(64), sizeBytes: 100,
+  } satisfies DeviceGatewayFrame
   server.on('connection', socket => socket.on('message', raw => {
     const frame = JSON.parse(raw.toString()) as DeviceGatewayFrame
     if (frame.type === 'auth_hello') {
       tokens.push(frame.token)
       socket.send(JSON.stringify({ type: 'auth_ok', deviceId, sessionToken, heartbeatIntervalMs: 30_000 }))
+      if (tokens.length === 1) socket.send(JSON.stringify(update))
+      else socket.close()
+    } else if (frame.type === 'update_status') {
+      statuses.push(frame)
       socket.close()
     }
   }))
 
   for (const token of [pairingToken, 'unused-pairing-token']) {
-    const child = spawn(process.execPath, [path.join(rootDir, 'scripts/run-pc-desktop-node.mjs'),
+    const child = spawn(process.execPath, [pcRunner,
       '--url', `ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws/devices`, '--device-id', deviceId,
-      '--platform', 'windows_pc', '--token-env', 'SHILOH_TEST_PC_TOKEN', '--state-file', stateFile,
+      '--platform', 'windows_pc', '--token-env', 'SHILOH_TEST_PC_TOKEN', '--state-file', stateFile, '--version', '1.0.0',
     ], { stdio: ['ignore', 'ignore', 'pipe'], signal: t.signal, env: { ...process.env, SHILOH_TEST_PC_TOKEN: token } })
     let stderr = ''
     child.stderr.setEncoding('utf8').on('data', data => { stderr += data })
@@ -351,6 +364,65 @@ test('PC desktop runner saves the rotated credential and prefers it on restart',
     assert.equal((await loadDeviceCredential(stateFile, deviceId))?.sessionToken, sessionToken)
   }
   assert.deepEqual(tokens, [pairingToken, sessionToken])
+  assert.deepEqual(statuses.map(({ ts, ...status }) => status), [{
+    type: 'update_status', updateId: update.updateId, phase: 'failed', version: '1.0.0', detail: 'ota_disabled_missing_install_root',
+  }])
+  assert.ok(Number.isSafeInteger(statuses[0]?.ts))
+})
+
+test('PC desktop runner retries a pending OTA receipt on reconnect with the companion disabled', { timeout: 10_000 }, async t => {
+  const installRoot = await temporaryDirectory(t)
+  const stateFile = path.join(installRoot, 'credentials.json')
+  const pending = path.join(installRoot, '.pending-ota.json')
+  const updateId = 'restarting-pc-update'
+  await saveDeviceCredential(stateFile, { deviceId, sessionToken })
+  await writeFile(pending, JSON.stringify({ updateId, targetVersion: '2.0.0' }))
+  const preload = path.join(installRoot, 'drop-first-status.mjs')
+  await writeFile(preload, `
+const send = WebSocket.prototype.send
+let dropped = false
+WebSocket.prototype.send = function (data) {
+  if (!dropped && JSON.parse(data).type === 'update_status') {
+    dropped = true
+    throw new Error('fixture transport failure')
+  }
+  return send.call(this, data)
+}
+`)
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  t.after(async () => {
+    for (const socket of server.clients) socket.terminate()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  })
+  await once(server, 'listening')
+  const statuses: Array<{ connection: number; frame: Extract<DeviceGatewayFrame, { type: 'update_status' }> }> = []
+  let connections = 0
+  server.on('connection', socket => {
+    const connection = ++connections
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString()) as DeviceGatewayFrame
+      if (frame.type === 'auth_hello') {
+        socket.send(JSON.stringify({ type: 'auth_ok', deviceId, sessionToken, heartbeatIntervalMs: 30_000 }))
+      } else if (frame.type === 'update_status') {
+        statuses.push({ connection, frame })
+        socket.send(JSON.stringify({ type: 'revoke', reason: 'fixture finished' }))
+      }
+    })
+  })
+
+  const child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, pcRunner,
+    '--url', `ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws/devices`, '--device-id', deviceId,
+    '--platform', 'windows_pc', '--state-file', stateFile, '--install-root', installRoot, '--version', '2.0.0', '--reconnect',
+  ], { stdio: ['ignore', 'ignore', 'pipe'], signal: t.signal })
+  let stderr = ''
+  child.stderr.setEncoding('utf8').on('data', data => { stderr += data })
+  const [code] = await once(child, 'close')
+  assert.equal(code, 0, stderr)
+  assert.equal(connections, 2)
+  assert.deepEqual(statuses.map(({ connection, frame: { ts, ...status } }) => ({ connection, status })), [{
+    connection: 2, status: { type: 'update_status', updateId, phase: 'succeeded', version: '2.0.0' },
+  }])
+  await assert.rejects(readFile(pending), { code: 'ENOENT' })
 })
 
 test('PC desktop node auto-reconnects with rotated token and exchanges interactive frames', { timeout: 10_000 }, async t => {

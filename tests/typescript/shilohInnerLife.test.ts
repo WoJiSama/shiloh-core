@@ -10,7 +10,7 @@ import type { KernelModelRequest, StreamingModelProvider } from '../../src/contr
 import type { UnifiedScopeKey } from '../../src/contracts/unifiedStorage.js'
 import { createJarvisOwnerBridge } from '../../src/modules/events/infrastructure/jarvisOwnerBridge.js'
 import { MAX_DAILY_WAKES, nextWakeDelay, parseLifeDecision, type FocusState } from '../../src/modules/living/domain/innerLifePolicy.js'
-import { createShilohInnerLifeEngine, type PublicLifeChannel } from '../../src/modules/living/infrastructure/shilohInnerLifeEngine.js'
+import { createShilohInnerLifeEngine, type InnerLifeTickEvent, type PublicLifeChannel } from '../../src/modules/living/infrastructure/shilohInnerLifeEngine.js'
 import { createShilohJournalService } from '../../src/modules/memory/infrastructure/shilohJournalService.js'
 import { createLivingStatePersonaExtension } from '../../src/modules/persona/infrastructure/builtinPersonaExtensions.js'
 import { readPersonalFollowFeed } from '../../src/modules/simulation/infrastructure/agentPersonalFollow.js'
@@ -34,7 +34,7 @@ const contact = { action: 'reach_out_owner', message: '[简报]想听听你的�
 function fixture(t: TestContext) {
   const storage = createSqliteUnifiedStorage()
   const living = storage.living!
-  const sent: string[] = [], published: string[] = [], requests: KernelModelRequest[] = []
+  const sent: string[] = [], published: string[] = [], requests: KernelModelRequest[] = [], ticks: InnerLifeTickEvent[] = []
   const changes = { focus: 'normal' as FocusState, doNotDisturb: false, at: morning, allowed: true, grant: false }
   const now = () => changes.at
   const queue: unknown[] = []
@@ -59,6 +59,7 @@ function fixture(t: TestContext) {
     modelProvider, allowsText })
   const engine = createShilohInnerLifeEngine({ agentId, ownerUserId, storage, living, journal, ownerBridge, allowsText,
     now, modelProvider, random: () => 0.5, boundaries: () => ({ ...changes, quietHours }),
+    onTick: event => { ticks.push(event) },
     group: () => channel, qzone: () => changes.grant ? channel : undefined,
     sources: { anime: {
       context: signal => ({ signal, isCurrent: () => changes.allowed, async ensureCurrent() {}, binding }),
@@ -73,10 +74,70 @@ function fixture(t: TestContext) {
       url: 'https://github.com/org/test/releases/tag/v12' }] },
   })
   t.after(async () => { engine.stop(); await engine.waitForIdle(); journal.stop(); await journal.waitForIdle(); await storage.close() })
-  return { engine, storage, living, changes, requests, sent, published, queue,
+  return { engine, storage, living, changes, requests, sent, published, queue, ticks,
     async run(...answers: unknown[]) { queue.push(...answers); await engine.tick() },
     async state() { return (await living.getInnerState(agentId))! } }
 }
+
+test('inner-life decisions receive day phase and elapsed recent slices', async t => {
+  const f = fixture(t)
+  await f.living.updateInnerState(agentId, morning, state => ({
+    ...state, recentSlices: [{ at: morning - 30 * 60_000, text: '之前的生活切片' }],
+  }))
+  await f.run({ action: 'continue_life', activity: '换个生活切片' })
+  const content = f.requests[0]?.messages.at(-1)?.content
+  const payload = JSON.parse(typeof content === 'string' ? content : '') as {
+    dayPhase: string
+    recentSlices: readonly { minutesAgo: number; text: string }[]
+  }
+  assert.equal(payload.dayPhase, '上午')
+  assert.deepEqual(payload.recentSlices, [{ minutesAgo: 30, text: '之前的生活切片' }])
+})
+
+test('inner-life does not stack consecutive slices with equivalent whitespace', async t => {
+  const f = fixture(t)
+  await f.run({ action: 'continue_life', activity: '靠在窗边  看书' })
+  f.changes.at += hour
+  await f.run({ action: 'continue_life', activity: '靠在窗边 看书' })
+  const slices = (await f.state()).recentSlices
+  assert.equal(slices.length, 1)
+  assert.equal(slices[0]?.at, f.changes.at)
+})
+
+test('inner-life accepts fenced JSON for public actions', async t => {
+  const f = fixture(t)
+  await f.storage.working.appendMessage({ scope: group, role: 'user', senderId: 'u', senderName: 'user',
+    text: '同群笑话', createdAt: morning })
+  await f.run({ action: 'browse_group' }, '```json\n{"message":"笑到了"}\n```')
+  assert.deepEqual(f.published, ['笑到了'])
+  f.changes.grant = true
+  await f.run({ action: 'publish_qzone' }, '```json\n{"message":"今天晴朗"}\n```')
+  assert.deepEqual(f.published, ['笑到了', '今天晴朗'])
+})
+
+test('inner-life tick telemetry contains only safe metadata for completed, quiet, skipped and failed wakes', async t => {
+  const f = fixture(t)
+  await f.run({ action: 'continue_life', activity: '私人活动', thought: '私人念头' })
+  await f.run({ action: 'browse_group' })
+  await f.run()
+  f.changes.at = morning + 14 * hour
+  await f.engine.tick()
+  const outcomes = f.ticks.map(event => event.outcome)
+  assert.ok(outcomes.includes('completed'))
+  assert.ok(outcomes.includes('skipped'))
+  assert.ok(outcomes.includes('failed'))
+  assert.ok(outcomes.includes('quiet'))
+  assert.doesNotMatch(JSON.stringify(f.ticks), /私人活动|私人念头/u)
+  for (const event of f.ticks) {
+    assert.equal(typeof event.action, 'string')
+    assert.equal(typeof event.energy, 'number')
+    assert.equal(typeof event.wakesToday, 'number')
+    assert.equal(typeof event.outreachesToday, 'number')
+    assert.equal('activity' in event, false)
+    assert.equal('thought' in event, false)
+    assert.equal('message' in event, false)
+  }
+})
 
 test('jitter, independent wake budget, strict model schema, single-flight and quiet overnight sleep', async t => {
   const f = fixture(t)

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFile, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { access, link, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { access, link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import type { DeviceGatewayFrame } from '../../src/contracts/deviceGateway.js'
 import { createDeviceAutoUpdater, verifyRelease } from '../../src/modules/devices/infrastructure/deviceAutoUpdater.js'
@@ -16,6 +16,7 @@ const exec = promisify(execFile)
 const childOptions = { encoding: 'utf8', timeout: 10_000, windowsHide: true } as const
 const companionPath = 'dist/backend/modules/devices/infrastructure/pcCompanionServer.js'
 const runnerPath = 'scripts/run-server-ops-node.mjs'
+const pcRunnerPath = 'scripts/run-pc-desktop-node.mjs'
 
 async function scratch(t: TestContext, prefix = 'shiloh-wave-r3-'): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), prefix))
@@ -113,6 +114,77 @@ const update = {
   downloadPath: '/updates/node.tar.gz', otaToken: 'fixture-ota-token',
 } satisfies Extract<DeviceGatewayFrame, { type: 'update_command' }>
 
+test('OTA verifies the configured PC entrypoint in the staged and active releases', async t => {
+  const installRoot = await scratch(t)
+  const verified: Array<{ dir: string; entrypoint: string | undefined }> = []
+  const updater = createDeviceAutoUpdater({
+    installRoot, currentVersion: '1.0.0', hubBaseUrl: 'https://hub.example.invalid', entrypoint: pcRunnerPath,
+    fetch: async () => new Response(archive),
+    async extractTarball(_tarball, dir) {
+      await fixtureFile(dir, 'package.json', '{"type":"module"}')
+      await fixtureFile(dir, pcRunnerPath, 'export const ready = true')
+    },
+    verifyRelease(dir, entrypoint) {
+      verified.push({ dir, entrypoint })
+      return verifyRelease(dir, entrypoint)
+    },
+  })
+  const releaseDir = path.join(installRoot, 'releases', update.releaseId)
+  const activePath = process.platform === 'win32' ? releaseDir : path.join(installRoot, 'current')
+  assert.deepEqual(await updater.applyUpdate(update), { ok: true, releaseDir })
+  assert.deepEqual(verified, [
+    { dir: releaseDir, entrypoint: path.join(releaseDir, pcRunnerPath) },
+    { dir: activePath, entrypoint: path.join(activePath, pcRunnerPath) },
+  ])
+})
+
+test('OTA rejects entrypoints outside the release or with unsafe path components', () => {
+  for (const entrypoint of ['', '../run.mjs', 'scripts/../run.mjs', 'scripts/.. /run.mjs',
+    'scripts\\..\\run.mjs', '/run.mjs', '\\run.mjs', 'C:/run.mjs', 'C:run.mjs']) {
+    assert.throws(() => createDeviceAutoUpdater({
+      installRoot: checkout, currentVersion: '1.0.0', hubBaseUrl: 'https://hub.example.invalid', entrypoint,
+    }), /Invalid OTA entrypoint/u, entrypoint)
+  }
+})
+
+test('Windows OTA uses and atomically replaces the pointer across consecutive updates', async t => {
+  const installRoot = await scratch(t)
+  const legacy = await fixtureFile(installRoot, 'current/legacy.txt', 'legacy release')
+  const pointer = path.join(installRoot, '.current-release')
+  const pending = path.join(installRoot, '.pending-ota.json')
+  const previousReleases: string[] = []
+  const updater = createDeviceAutoUpdater({
+    installRoot, currentVersion: '1.0.0', hubBaseUrl: 'https://hub.example.invalid',
+    fetch: async () => new Response(archive),
+    async extractTarball() {},
+    async verifyRelease() { return true },
+    async onRestartRequested() {
+      previousReleases.push(JSON.parse(await readFile(pending, 'utf8')).previousReleaseDir)
+    },
+  })
+  const first = path.join(installRoot, 'releases', update.releaseId)
+  const nextUpdate = { ...update, updateId: 'next-update', releaseId: 'next-release', targetVersion: '3.0.0' }
+  const second = path.join(installRoot, 'releases', nextUpdate.releaseId)
+  const firstPointer = path.join(installRoot, 'first-pointer-link')
+
+  // Select the Windows activation branch on every host, using real filesystem operations.
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  Object.defineProperty(process, 'platform', { value: 'win32' })
+  try {
+    assert.deepEqual(await updater.applyUpdate(update), { ok: true, releaseDir: first })
+    assert.equal(await readFile(pointer, 'utf8'), `${first}\n`)
+    await link(pointer, firstPointer)
+    assert.deepEqual(await updater.applyUpdate(nextUpdate), { ok: true, releaseDir: second })
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+
+  assert.equal(await readFile(pointer, 'utf8'), `${second}\n`)
+  assert.equal(await readFile(firstPointer, 'utf8'), `${first}\n`)
+  assert.equal(await readFile(legacy, 'utf8'), 'legacy release')
+  assert.deepEqual(previousReleases, [await realpath(path.dirname(legacy)), first])
+})
+
 for (const restartFails of [false, true]) {
   test(restartFails ? 'OTA rolls back the active release and removes the receipt when restart fails'
     : 'OTA atomically publishes the complete pending receipt before requesting restart', async t => {
@@ -173,12 +245,13 @@ for (const restartFails of [false, true]) {
   })
 }
 
-test('Windows installer writes a UTF-16LE BOM launcher and the supervisor follows the OTA pointer', async t => {
+test('Windows installer writes a UTF-16LE BOM launcher and the supervisor resolves current and legacy installs', async t => {
   const dir = await scratch(t)
   const state = path.join(dir, '用户 桌面')
   const installRoot = path.join(dir, '更新 目录')
   const fallback = path.join(dir, '初始 版本')
   const active = path.join(installRoot, 'releases', '活动 版本')
+  const linked = path.join(installRoot, 'releases', '旧 版本')
   const { stdout, stderr } = await exec(process.execPath, [
     path.join(checkout, 'scripts/install-windows-pc-node.mjs'),
     '--url', 'wss://hub.example.invalid/ws/devices', '--device-id', 'wave-r3-pc',
@@ -192,28 +265,90 @@ test('Windows installer writes a UTF-16LE BOM launcher and the supervisor follow
   assert.equal(launcher.subarray(2).toString('utf16le'),
     'Set WshShell = CreateObject("WScript.Shell")\r\n' +
     `WshShell.Run """${process.execPath}"" ""${supervisorPath}""", 0, False\r\n`)
-  assert.equal(JSON.parse(await readFile(configPath, 'utf8')).installRoot, installRoot)
+  const config = JSON.parse(await readFile(configPath, 'utf8'))
+  assert.equal(config.installRoot, installRoot)
+  assert.equal((await exec(process.execPath, ['--check', supervisorPath], childOptions)).stderr, '')
 
   const runnerStub = [
     "import { writeFileSync } from 'node:fs'",
     "writeFileSync('invocation.json', JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2) }))",
   ].join('\n')
-  for (const release of [fallback, active]) await fixtureFile(release, 'scripts/run-pc-desktop-node.mjs', runnerStub)
+  for (const release of [fallback, active, linked]) await fixtureFile(release, pcRunnerPath, runnerStub)
 
-  async function assertLaunch(release: string) {
+  async function assertLaunch(release: string, expectedInstallRoot = installRoot) {
     const { stderr } = await exec(process.execPath, [supervisorPath], childOptions)
     assert.equal(stderr, '')
-    const invocation: { cwd: string; args: string[] } = JSON.parse(await readFile(path.join(release, 'invocation.json'), 'utf8'))
-    assert.equal(invocation.cwd, release)
+    const invocationPath = path.join(release, 'invocation.json')
+    const invocation: { cwd: string; args: string[] } = JSON.parse(await readFile(invocationPath, 'utf8'))
+    assert.equal(await realpath(invocation.cwd), await realpath(release))
     const rootIndex = invocation.args.indexOf('--install-root')
     assert.ok(rootIndex >= 0)
-    assert.equal(invocation.args[rootIndex + 1], installRoot)
+    assert.equal(invocation.args[rootIndex + 1], expectedInstallRoot)
+    await rm(invocationPath)
+    await rm(path.join(state, 'pc-node.lock'), { force: true })
   }
 
   await assertLaunch(fallback)
-  await rm(path.join(state, 'pc-node.lock'), { force: true })
-  await fixtureFile(installRoot, '.current-release', 'releases/活动 版本\r\n')
+  await symlink(linked, path.join(installRoot, 'current'), process.platform === 'win32' ? 'junction' : 'dir')
+  await assertLaunch(linked)
+  const pointer = await fixtureFile(installRoot, '.current-release', 'releases/活动 版本\r\n')
   await assertLaunch(active)
+  await writeFile(pointer, 'releases/missing\n')
+  await assertLaunch(linked)
+  await writeFile(pointer, '\r\n')
+  await assertLaunch(linked)
+
+  delete config.installRoot
+  await writeFile(configPath, JSON.stringify(config))
+  await fixtureFile(state, '.current-release', `${active}\n`)
+  await assertLaunch(active, state)
+})
+
+test('the Windows supervisor backs off companion restarts and resets after a stable run', async t => {
+  const state = await scratch(t)
+  const { stdout } = await exec(process.execPath, [
+    path.join(checkout, 'scripts/install-windows-pc-node.mjs'),
+    '--url', 'wss://hub.example.invalid/ws/devices', '--device-id', 'wave-r3-pc',
+    '--state-dir', state, '--companion-exe', process.execPath,
+  ], childOptions)
+  const { supervisorPath } = JSON.parse(stdout)
+  // Drive child exits and elapsed time in the generated supervisor process.
+  const preload = await fixtureFile(state, 'companion-fixture.mjs', `
+import childProcess from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { syncBuiltinESMExports } from 'node:module'
+import { PassThrough } from 'node:stream'
+
+let companionStarts = 0
+let elapsed = 0
+const delays = []
+Object.defineProperty(performance, 'now', { value: () => elapsed })
+globalThis.setTimeout = (callback, ms) => {
+  delays.push(ms)
+  setImmediate(callback)
+  return { unref() {} }
+}
+childProcess.spawn = (_exe, args) => {
+  const child = new EventEmitter()
+  if (args[0] === '--state-dir') {
+    child.pid = process.pid
+    child.unref = () => {}
+    if (++companionStarts < 4) setImmediate(() => {
+      if (companionStarts === 3) elapsed += 60_000
+      child.emit('exit', 1)
+    })
+  } else {
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+  }
+  return child
+}
+syncBuiltinESMExports()
+process.once('beforeExit', () => console.log(JSON.stringify({ companionStarts, delays })))
+`)
+  const result = await exec(process.execPath, ['--import', pathToFileURL(preload).href, supervisorPath], childOptions)
+  assert.equal(result.stderr, '')
+  assert.deepEqual(JSON.parse(result.stdout), { companionStarts: 4, delays: [1_000, 2_000, 1_000] })
 })
 
 test('production hot backup snapshots open WAL databases, restricts modes and keeps the ten newest backups', async t => {

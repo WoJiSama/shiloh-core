@@ -26,9 +26,14 @@ export function normalizeSimMood(raw: unknown, now: number): SimMoodState | null
     axes[axis] = Number.isFinite(value) ? Math.min(10, Math.max(1, value)) : MOOD_RESTING[axis]
   }
   const updatedAt = Number(source.updatedAt)
-  const reasons = Array.isArray(source.reasons)
-    ? source.reasons.map(r => String(r || '').trim().slice(0, 60)).filter(Boolean).slice(0, 8)
-    : []
+  const reasons: string[] = []
+  if (Array.isArray(source.reasons)) {
+    for (const rawReason of source.reasons) {
+      const reason = String(rawReason || '').trim().slice(0, 60)
+      if (reason && !reasons.includes(reason)) reasons.push(reason)
+      if (reasons.length === 8) break
+    }
+  }
   return { axes, updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : now, ...(reasons.length ? { reasons } : {}) }
 }
 
@@ -101,7 +106,12 @@ export function applyMoodUpdate(input: {
     applied[axis] = axes[axis] - Math.round(projected[axis])
   }
   const reason = String(input.reason || '').trim().slice(0, 60)
-  const reasons = [...(reason ? [reason] : []), ...(input.mood?.reasons || [])].slice(0, 8)
+  const reasons: string[] = []
+  if (reason) reasons.push(reason)
+  for (const existing of input.mood?.reasons || []) {
+    if (existing !== reason && !reasons.includes(existing)) reasons.push(existing)
+    if (reasons.length === 8) break
+  }
   return { mood: { axes, updatedAt: input.now, ...(reasons.length ? { reasons } : {}) }, applied, capped }
 }
 

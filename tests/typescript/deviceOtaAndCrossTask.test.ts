@@ -190,17 +190,23 @@ test('OTA records a failed dispatch and revokes its download grant', async t => 
 })
 
 test('OTA ignores spoofed statuses and publishes Owner events once for terminal updates', async t => {
-  const { gateway } = gatewayFixture()
+  const { gateway, updateCommands } = gatewayFixture()
   const { releaseDir, manifest } = await releaseFixture(t)
   const eventBus = createJarvisEventBus({ now })
   const ota = createDeviceOtaService({ gateway, agentId, releaseDir, eventBus, now })
   const update = (await ota.triggerUpdate({ ownerUserId, confirmed: true, deviceIds: [sourceDeviceId] })).dispatched[0]
   assert.ok(update)
+  const command = updateCommands()[0]?.frame
+  assert.ok(command)
+  const server = createServer()
+  t.after(ota.attachHttpDownloadRoute(server))
+  const port = await listen(t, server)
   const status = { updateId: update.updateId, version: manifest.version, ts: timestamp }
   ota.handleUpdateStatus(targetDeviceId, { ...status, phase: 'succeeded' })
   ota.handleUpdateStatus(sourceDeviceId, { ...status, updateId: 'unknown', phase: 'failed' })
   assert.equal(ota.listUpdates()[0]?.status, 'queued')
   assert.equal(eventBus.getStats().published, 1)
+  assert.equal((await httpRequest(port, command.downloadPath, command.otaToken)).status, 200)
 
   for (const phase of ['downloading', 'verifying', 'applying', 'restarting', 'succeeded'] as const) {
     ota.handleUpdateStatus(sourceDeviceId, { ...status, phase })
@@ -208,6 +214,7 @@ test('OTA ignores spoofed statuses and publishes Owner events once for terminal 
   }
   ota.handleUpdateStatus(sourceDeviceId, { ...status, phase: 'failed' })
   assert.equal(ota.listUpdates()[0]?.status, 'succeeded')
+  assert.equal((await httpRequest(port, command.downloadPath, command.otaToken)).status, 401)
   const successEvent = eventBus.listRecent({ limit: 1 })[0]
   assert.equal(successEvent?.trustDomain, 'owner')
   assert.equal(successEvent?.severity, 'info')
@@ -226,6 +233,97 @@ test('OTA ignores spoofed statuses and publishes Owner events once for terminal 
     assert.equal(warning?.trustDomain, 'owner')
     assert.equal(warning?.payload.status, phase)
   }
+})
+
+test('OTA validates the stale update timeout', () => {
+  const { gateway } = gatewayFixture()
+  for (const staleUpdateTimeoutMs of [0, -1, 1.5, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => createDeviceOtaService({ gateway, agentId, staleUpdateTimeoutMs }), /Invalid OTA stale update timeout/u)
+  }
+})
+
+test('listing OTA updates expires a queued update once it exceeds the token TTL', async t => {
+  const { gateway } = gatewayFixture()
+  const { releaseDir } = await releaseFixture(t)
+  const tokenTtlMs = 100
+  let clock = timestamp
+  const eventBus = createJarvisEventBus({ now: () => clock })
+  const ota = createDeviceOtaService({ gateway, agentId, releaseDir, eventBus, tokenTtlMs, now: () => clock })
+  const { dispatched: [update] } = await ota.triggerUpdate({ ownerUserId, confirmed: true, deviceIds: [sourceDeviceId] })
+  assert.ok(update)
+
+  clock += tokenTtlMs
+  assert.deepEqual(ota.listUpdates({ ownerUserId }), [update])
+  clock++
+  const failed = { ...update, status: 'failed', detail: 'update_timeout', updatedAt: clock }
+  assert.deepEqual(ota.listUpdates({ ownerUserId, limit: 1 }), [failed])
+  assert.deepEqual(ota.listUpdates({ ownerUserId }), [failed])
+  assert.equal(eventBus.getStats().published, 2)
+  const warning = eventBus.listRecent({ limit: 1 })[0]
+  assert.equal(warning?.category, 'device_alert')
+  assert.equal(warning?.severity, 'warn')
+  assert.equal(warning?.payload.updateId, update.updateId)
+  assert.equal(warning?.payload.detail, 'update_timeout')
+})
+
+test('listing OTA updates expires a stalled download and revokes its remaining grant', async t => {
+  const { gateway, updateCommands } = gatewayFixture()
+  const { releaseDir } = await releaseFixture(t)
+  let clock = timestamp
+  const staleUpdateTimeoutMs = 150
+  const ota = createDeviceOtaService({ gateway, agentId, releaseDir, staleUpdateTimeoutMs, tokenTtlMs: 500, now: () => clock })
+  const { dispatched: [update] } = await ota.triggerUpdate({ ownerUserId, confirmed: true, deviceIds: [sourceDeviceId] })
+  const command = updateCommands()[0]?.frame
+  assert.ok(update && command)
+  clock += 50
+  ota.handleUpdateStatus(sourceDeviceId, { updateId: update.updateId, version: command.targetVersion, phase: 'downloading', ts: clock })
+  const server = createServer()
+  t.after(ota.attachHttpDownloadRoute(server))
+  const port = await listen(t, server)
+
+  clock += staleUpdateTimeoutMs
+  assert.equal(ota.listUpdates()[0]?.status, 'downloading')
+  assert.equal((await httpRequest(port, command.downloadPath, command.otaToken)).status, 200)
+  clock++
+  assert.deepEqual(ota.listUpdates(), [{ ...update, status: 'failed', detail: 'update_timeout', updatedAt: clock }])
+  assert.equal((await httpRequest(port, command.downloadPath, command.otaToken)).status, 401)
+})
+
+test('OTA expires overdue restarts during dispatch and status handling while accepting timely receipts', async t => {
+  const { gateway } = gatewayFixture()
+  const { releaseDir, manifest } = await releaseFixture(t)
+  let clock = timestamp
+  const staleUpdateTimeoutMs = 500
+  const eventBus = createJarvisEventBus({ now: () => clock })
+  const ota = createDeviceOtaService({ gateway, agentId, releaseDir, eventBus, staleUpdateTimeoutMs, tokenTtlMs: 100, now: () => clock })
+  const request = { ownerUserId, confirmed: true, deviceIds: [sourceDeviceId, targetDeviceId] }
+  const { dispatched: [overdue, timely] } = await ota.triggerUpdate(request)
+  assert.ok(overdue && timely)
+  for (const update of [overdue, timely]) {
+    ota.handleUpdateStatus(update.deviceId, { updateId: update.updateId, version: manifest.version, phase: 'restarting', ts: clock })
+  }
+
+  clock += staleUpdateTimeoutMs
+  ota.handleUpdateStatus(timely.deviceId, { updateId: timely.updateId, version: manifest.version, phase: 'succeeded', ts: clock })
+  assert.equal(ota.listUpdates({ deviceId: timely.deviceId })[0]?.status, 'succeeded')
+  assert.equal(ota.listUpdates({ deviceId: overdue.deviceId })[0]?.status, 'restarting')
+
+  clock++
+  const { dispatched: [retry] } = await ota.triggerUpdate({ ...request, deviceIds: [overdue.deviceId] })
+  assert.ok(retry)
+  const warning = eventBus.listRecent().find(event => event.payload.updateId === overdue.updateId)
+  assert.equal(warning?.severity, 'warn')
+  assert.equal(warning?.occurredAt, clock)
+  assert.deepEqual(ota.listUpdates({ deviceId: overdue.deviceId }), [
+    retry, { ...overdue, status: 'failed', detail: 'update_timeout', updatedAt: clock },
+  ])
+
+  ota.handleUpdateStatus(retry.deviceId, { updateId: retry.updateId, version: manifest.version, phase: 'restarting', ts: clock })
+  clock += staleUpdateTimeoutMs + 1
+  ota.handleUpdateStatus(retry.deviceId, { updateId: retry.updateId, version: manifest.version, phase: 'succeeded', ts: clock })
+  assert.deepEqual(ota.listUpdates({ deviceId: retry.deviceId, limit: 1 }), [
+    { ...retry, status: 'failed', detail: 'update_timeout', updatedAt: clock },
+  ])
 })
 
 test('the OTA HTTP route serves verified gzip twice and isolates matching requests from console listeners', async t => {

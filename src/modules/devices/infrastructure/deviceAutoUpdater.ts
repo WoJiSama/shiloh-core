@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, open, readFile, readlink, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
@@ -16,6 +16,7 @@ export interface DeviceAutoUpdaterOptions {
   readonly installRoot: string
   readonly hubBaseUrl: string
   readonly currentVersion: string
+  readonly entrypoint?: string
   readonly fetch?: typeof fetch
   readonly extractTarball?: (tarballPath: string, destDir: string) => Promise<void>
   readonly verifyRelease?: (releaseDir: string, entrypoint?: string) => Promise<boolean>
@@ -26,6 +27,7 @@ export interface DeviceAutoUpdaterOptions {
 }
 
 const execFileAsync = promisify(execFile)
+const defaultEntrypoint = 'scripts/run-server-ops-node.mjs'
 
 export function deriveHubHttpBaseUrl(wsUrl: string): string {
   const url = new URL(wsUrl)
@@ -36,15 +38,17 @@ export function deriveHubHttpBaseUrl(wsUrl: string): string {
   return url.origin
 }
 
+function isSafeReleasePath(name: string): boolean {
+  return name.length > 0 && !name.startsWith('/') && !/[\\:\u0000-\u001f\u007f]/u.test(name) &&
+    name.split('/').every(part => part !== '..' && (part === '.' || !/[. ]$/u.test(part)))
+}
+
 async function extractTarball(tarball: string, destDir: string): Promise<void> {
   const options = { shell: false as const, maxBuffer: 8 * 1024 * 1024, timeout: 60_000, killSignal: 'SIGKILL' as const }
   const { stdout: entries, stderr } = await execFileAsync('tar', ['-tzf', tarball], options)
   if (/removing leading/iu.test(stderr)) throw new Error('Unsafe path in release archive')
   for (const name of entries.split(/\r?\n/u).filter(Boolean)) {
-    if (name.startsWith('/') || /[\\:\u0000-\u001f\u007f]/u.test(name) ||
-        name.split('/').some(part => part === '..' || part !== '.' && /[. ]$/u.test(part))) {
-      throw new Error('Unsafe path in release archive')
-    }
+    if (!isSafeReleasePath(name)) throw new Error('Unsafe path in release archive')
   }
   // Link targets and special files are outside the release format.
   const { stdout: details } = await execFileAsync('tar', ['-tvzf', tarball], options)
@@ -61,7 +65,7 @@ async function importModuleCleanly(modulePath: string, args: readonly string[] =
   ], { shell: false, timeout: 15_000, killSignal: 'SIGKILL' })
 }
 
-export async function verifyRelease(releaseDir: string, entrypoint = path.join(releaseDir, 'scripts/run-server-ops-node.mjs')): Promise<boolean> {
+export async function verifyRelease(releaseDir: string, entrypoint = path.join(releaseDir, defaultEntrypoint)): Promise<boolean> {
   try {
     const pkg: unknown = JSON.parse(await readFile(path.join(releaseDir, 'package.json'), 'utf8'))
     if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) return false
@@ -120,16 +124,13 @@ async function readIfPresent(read: () => Promise<string>): Promise<string | unde
   }
 }
 
-function canUsePointerFallback(error: unknown): boolean {
-  return process.platform === 'win32' && error instanceof Error && 'code' in error &&
-    (error.code === 'EPERM' || error.code === 'EACCES' || error.code === 'ENOTSUP' || error.code === 'ENOSYS')
-}
-
 function errorDetail(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).slice(0, 500)
 }
 
 export function createDeviceAutoUpdater(options: DeviceAutoUpdaterOptions) {
+  const { entrypoint = defaultEntrypoint } = options
+  if (typeof entrypoint !== 'string' || !isSafeReleasePath(entrypoint)) throw new TypeError('Invalid OTA entrypoint')
   const installRoot = path.resolve(options.installRoot)
   const releasesDir = path.join(installRoot, 'releases')
   const currentPath = path.join(installRoot, 'current')
@@ -163,23 +164,21 @@ export function createDeviceAutoUpdater(options: DeviceAutoUpdaterOptions) {
     }
 
     const previousPointer = await readIfPresent(() => readFile(pointerPath, 'utf8'))
-    const previousLink = await readIfPresent(() => readlink(currentPath))
-    const previousReleaseDir = previousPointer === undefined
-      ? previousLink === undefined ? undefined : path.resolve(installRoot, previousLink)
-      : path.resolve(installRoot, previousPointer.trim())
-    if (previousPointer === undefined) {
-      try {
-        await replaceLink(releaseDir, 'next-link')
-        return {
-          verifyPath: async () => currentPath,
-          previousReleaseDir,
-          restore: () => previousLink === undefined ? unlink(currentPath) : replaceLink(previousLink, 'previous-link'),
-        }
-      } catch (error) {
-        if (!canUsePointerFallback(error)) throw error
+    // Windows can reject renaming over a directory symlink even when Developer Mode allows its creation.
+    if (previousPointer === undefined && process.platform !== 'win32') {
+      const previousLink = await readIfPresent(() => readlink(currentPath))
+      await replaceLink(releaseDir, 'next-link')
+      return {
+        verifyPath: async () => currentPath,
+        previousReleaseDir: previousLink === undefined ? undefined : path.resolve(installRoot, previousLink),
+        restore: () => previousLink === undefined ? unlink(currentPath) : replaceLink(previousLink, 'previous-link'),
       }
     }
 
+    let previousReleaseDir = previousPointer === undefined ? undefined : path.resolve(installRoot, previousPointer.trim())
+    if (previousPointer === undefined && (await stat(currentPath).catch(() => null))?.isDirectory()) {
+      previousReleaseDir = await realpath(currentPath).catch(() => undefined)
+    }
     await replacePointer(`${releaseDir}\n`, 'next-pointer')
     return {
       verifyPath: async () => path.resolve(installRoot, (await readFile(pointerPath, 'utf8')).replace(/\r?\n$/u, '')),
@@ -251,13 +250,14 @@ export function createDeviceAutoUpdater(options: DeviceAutoUpdaterOptions) {
       await mkdir(releaseDir)
       newRelease = releaseDir
       await extract(tarball, releaseDir)
-      if (!await verify(releaseDir, path.join(releaseDir, 'scripts/run-server-ops-node.mjs'))) {
+      if (!await verify(releaseDir, path.join(releaseDir, entrypoint))) {
         throw new Error('Staged release verification failed')
       }
 
       const activation = await activateRelease(releaseDir, staging)
       restore = activation.restore
-      if (!await verify(await activation.verifyPath(), path.join(releaseDir, 'scripts/run-server-ops-node.mjs'))) {
+      const activePath = await activation.verifyPath()
+      if (!await verify(activePath, path.join(activePath, entrypoint))) {
         throw new Error('Active release verification failed')
       }
 

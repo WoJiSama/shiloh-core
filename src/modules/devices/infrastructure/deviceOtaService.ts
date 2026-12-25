@@ -21,6 +21,7 @@ export interface DeviceOtaServiceOptions {
   readonly agentId: string
   readonly downloadPathPrefix?: string
   readonly tokenTtlMs?: number
+  readonly staleUpdateTimeoutMs?: number
   readonly now?: () => number
 }
 
@@ -111,11 +112,15 @@ export function createDeviceOtaService(options: DeviceOtaServiceOptions): Device
   attachHttpDownloadRoute(server: Server): () => void
   handleDownloadRequest(req: IncomingMessage, res: ServerResponse): Promise<boolean>
 } {
-  const { gateway, updateStore = createMemoryUpdateStore(), eventBus, agentId, tokenTtlMs = 5 * 60_000, now = Date.now } = options
+  const {
+    gateway, updateStore = createMemoryUpdateStore(), eventBus, agentId, tokenTtlMs = 5 * 60_000,
+    staleUpdateTimeoutMs = Math.max(tokenTtlMs, 10 * 60_000), now = Date.now,
+  } = options
   const releaseDir = options.releaseDir ? resolve(options.releaseDir) : undefined
   const prefix = (options.downloadPathPrefix ?? '/ws/devices/ota').replace(/\/+$/u, '')
   if (!prefix.startsWith('/') || prefix.startsWith('//') || /[?#\\]/u.test(prefix)) throw new TypeError('Invalid OTA download path prefix')
   if (!Number.isSafeInteger(tokenTtlMs) || tokenTtlMs <= 0) throw new TypeError('Invalid OTA token TTL')
+  if (!Number.isSafeInteger(staleUpdateTimeoutMs) || staleUpdateTimeoutMs <= 0) throw new TypeError('Invalid OTA stale update timeout')
   const grants = new Map<string, DownloadGrant>()
 
   function getLatestRelease(): NodeReleaseManifest | null {
@@ -137,6 +142,24 @@ export function createDeviceOtaService(options: DeviceOtaServiceOptions): Device
 
   async function publish(event: JarvisEventInput): Promise<void> {
     try { await eventBus?.publish(event) } catch { /* The update record remains available when event delivery fails. */ }
+  }
+
+  function reconcileStaleUpdates(at: number): void {
+    for (const record of updateStore.list({ limit: updateHistoryLimit })) {
+      if (terminalStatuses.has(record.status)) continue
+      const timeoutMs = record.status === 'queued' ? tokenTtlMs : staleUpdateTimeoutMs
+      if (at - record.updatedAt <= timeoutMs) continue
+
+      grants.delete(record.updateId)
+      if (!updateStore.updateStatus(record.updateId, 'failed', 'update_timeout', at)) continue
+      void publish({
+        category: 'device_alert', source: 'device_ota', severity: 'warn', title: 'Device update timed out',
+        summary: `Update for ${record.deviceId} timed out during ${record.status}`,
+        payload: { deviceId: record.deviceId, updateId: record.updateId, releaseId: record.releaseId,
+          status: 'failed', version: record.targetVersion, detail: 'update_timeout' },
+        trustDomain: 'owner', agentId, occurredAt: at,
+      })
+    }
   }
 
   function requestedRelease(req: IncomingMessage): string | undefined {
@@ -193,6 +216,8 @@ export function createDeviceOtaService(options: DeviceOtaServiceOptions): Device
     getLatestRelease,
     async triggerUpdate(request) {
       if (request.confirmed !== true) throw new Error('confirmation_required')
+      const startedAt = now()
+      reconcileStaleUpdates(startedAt)
       const manifest = getLatestRelease()
       if (!manifest) throw new Error('no_release_available')
       const ownerDevices = gateway.listConnectedDevices().filter(device => device.ownerUserId === request.ownerUserId)
@@ -202,7 +227,6 @@ export function createDeviceOtaService(options: DeviceOtaServiceOptions): Device
       const targets = request.deviceIds?.length ? [...new Set(request.deviceIds)] : request.allOutdated ? [...connected.keys()] : null
       if (!targets) throw new Error('no_target_devices')
 
-      const startedAt = now()
       const at = request.now ?? startedAt
       for (const [id, grant] of grants) {
         if (grant.expiresAt <= startedAt) grants.delete(id)
@@ -239,7 +263,10 @@ export function createDeviceOtaService(options: DeviceOtaServiceOptions): Device
         if (delivered) dispatched.push(record)
         else {
           grants.delete(updateId)
-          updateStore.updateStatus(updateId, 'failed', 'send_failed', Math.max(at, now()))
+          const latest = updateStore.get(updateId)
+          if (latest && !terminalStatuses.has(latest.status)) {
+            updateStore.updateStatus(updateId, 'failed', 'send_failed', Math.max(latest.updatedAt, now()))
+          }
           skipped.push({ deviceId, reason: 'send_failed' })
         }
       }
@@ -253,10 +280,15 @@ export function createDeviceOtaService(options: DeviceOtaServiceOptions): Device
       return { releaseId: manifest.releaseId, targetVersion: manifest.version, dispatched, skipped }
     },
     handleUpdateStatus(deviceId, status) {
+      const receivedAt = now()
+      reconcileStaleUpdates(receivedAt)
       const record = updateStore.get(status.updateId)
-      if (!record || record.deviceId !== deviceId || terminalStatuses.has(record.status)) return
-      const at = Math.max(record.updatedAt, now())
-      if (!updateStore.updateStatus(status.updateId, status.phase, status.detail, at) || !terminalStatuses.has(status.phase)) return
+      if (!record || record.deviceId !== deviceId) return
+      const terminal = terminalStatuses.has(status.phase)
+      if (terminal) grants.delete(status.updateId)
+      if (terminalStatuses.has(record.status)) return
+      const at = Math.max(record.updatedAt, receivedAt)
+      if (!updateStore.updateStatus(status.updateId, status.phase, status.detail, at) || !terminal) return
       void publish({
         category: 'device_alert', source: 'device_ota', severity: status.phase === 'succeeded' ? 'info' : 'warn',
         title: 'Device update finished', summary: `Update for ${deviceId}: ${status.phase}`,
@@ -264,7 +296,10 @@ export function createDeviceOtaService(options: DeviceOtaServiceOptions): Device
         trustDomain: 'owner', agentId, occurredAt: at,
       })
     },
-    listUpdates: options => updateStore.list(options),
+    listUpdates(options) {
+      reconcileStaleUpdates(now())
+      return updateStore.list(options)
+    },
     async handleDownloadRequest(req, res) {
       const releaseId = requestedRelease(req)
       if (releaseId === undefined) return false

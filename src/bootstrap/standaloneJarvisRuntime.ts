@@ -1103,6 +1103,21 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         focus: focus.includes('deep_focus') ? 'deep_focus' : focus.includes('fullscreen_game') ? 'fullscreen_game' :
           focus.includes('away') ? 'away' : 'normal' }
     },
+    onTick(event) {
+      if (!diagnostics) return
+      const diagnosticOutcome = event.outcome === 'failed' ? 'failed' : event.outcome === 'skipped' ? 'cancelled' : 'succeeded'
+      const safeCount = (value: number) => Number.isFinite(value) ? Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(value))) : 0
+      const details: AgentDiagnosticDetails = {
+        step: event.action,
+        ...(event.reason ? { cause: event.reason } : {}),
+        limit: safeCount(event.energy),
+        attempt: safeCount(event.wakesToday),
+        maxAttempts: safeCount(event.outreachesToday),
+        ...(event.delivered === undefined ? {} : { dispatched: event.delivered }),
+      }
+      reportDiagnostic({ stage: 'runtime', operation: 'inner_life_tick', outcome: diagnosticOutcome,
+        code: event.action, details })
+    },
     async goals(signal) {
       await goalTracker.tick({ signal, now: now() })
       const { goals } = await goalTracker.listGoals()
