@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { QUOTA_SQL } from './sqliteQuotaLedger.js'
 import { CLI_NODE_SQL } from '../../../contracts/cliNodeSchema.js'
 import { EXTERNAL_SESSION_SQL } from './sqliteExternalSessions.js'
 import { ARTIFACT_SCHEMA_SQL } from './sqliteArtifactService.js'
@@ -507,6 +508,32 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
       CREATE TABLE execution_reasons (
         tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, execution_id TEXT NOT NULL, reason TEXT NOT NULL,
         PRIMARY KEY(tenant_id,owner_user_id,execution_id)
+      ) STRICT;
+    `,
+  },
+  {
+    version: 15,
+    name: 'quota_governance',
+    sql: QUOTA_SQL + `
+      CREATE TRIGGER quota_execution_transition AFTER UPDATE OF status ON executions
+      WHEN NEW.status IN ('failed','succeeded','unknown','cancelled') AND OLD.status <> NEW.status
+      BEGIN
+        UPDATE quota_executions SET
+          state=CASE WHEN NEW.status='cancelled' AND OLD.status='queued' THEN 'released'
+                     WHEN NEW.status IN ('unknown','cancelled') THEN 'unknown' ELSE 'estimated' END,
+          settled_units=CASE WHEN NEW.status IN ('succeeded','failed') THEN reserved_units ELSE NULL END
+        WHERE tenant_id=NEW.tenant_id AND owner_user_id=NEW.owner_user_id AND execution_id=NEW.execution_id
+          AND state IN ('reserved','unknown');
+      END;
+      CREATE TABLE device_profile_reports (
+        tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, device_id TEXT NOT NULL,
+        version TEXT NOT NULL, process_state TEXT NOT NULL, config_state TEXT NOT NULL, received_at INTEGER NOT NULL,
+        PRIMARY KEY(tenant_id,owner_user_id,device_id)
+      ) STRICT;
+      CREATE TABLE cli_capabilities (
+        tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, device_id TEXT NOT NULL, provider TEXT NOT NULL,
+        version TEXT NOT NULL, capability TEXT NOT NULL, support TEXT NOT NULL, evidence TEXT NOT NULL, verified_at INTEGER NOT NULL,
+        PRIMARY KEY(tenant_id,owner_user_id,device_id,provider,version,capability)
       ) STRICT;
     `,
   },

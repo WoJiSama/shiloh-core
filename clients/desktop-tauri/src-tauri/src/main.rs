@@ -4,6 +4,7 @@ mod clipboard;
 mod collection;
 mod enrollment;
 mod jobs;
+mod profile;
 #[path = "../../../../protocol/v2/generated/device_protocol.rs"]
 mod protocol;
 mod screen;
@@ -119,7 +120,12 @@ fn submit_bootstrap(app: AppHandle) {
 fn install_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open Shiloh Desktop", true, None::<&str>)?;
     let hide = MenuItem::with_id(app, "hide", "Hide", true, None::<&str>)?;
+    #[cfg(target_os = "windows")]
+    let review = MenuItem::with_id(app, "review-agy-profile", "Review agy profile", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    #[cfg(target_os = "windows")]
+    let menu = Menu::with_items(app, &[&open, &hide, &review, &quit])?;
+    #[cfg(not(target_os = "windows"))]
     let menu = Menu::with_items(app, &[&open, &hide, &quit])?;
     let mut builder = TrayIconBuilder::with_id("shiloh-desktop")
         .tooltip("Shiloh Desktop")
@@ -131,6 +137,10 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
                 }
+            }
+            #[cfg(target_os = "windows")]
+            "review-agy-profile" => {
+                tauri::async_runtime::spawn(profile::review(app.clone()));
             }
             "quit" => app.exit(0),
             _ => {}
@@ -157,6 +167,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let (clipboard_state, clipboard_commands) = clipboard::ClipboardState::new();
     app.manage(clipboard_state);
     app.manage(screen::ScreenCapture::default());
+    let data_dir = app.path().app_local_data_dir()?;
+    app.manage(profile::Profiles::new(data_dir.clone()));
     if let Err(error) = install_tray(&handle) {
         eprintln!("Could not install the desktop tray: {error}");
     }
@@ -171,7 +183,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     open_window(&handle);
-    let data_dir = app.path().app_local_data_dir()?;
+    tauri::async_runtime::spawn(profile::supervise(handle.clone()));
     clipboard::monitor(handle.clone(), clipboard_commands);
     tauri::async_runtime::spawn(transport::supervise(handle.clone(), data_dir));
 

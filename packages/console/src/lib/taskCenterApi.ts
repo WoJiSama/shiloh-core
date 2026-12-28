@@ -46,8 +46,18 @@ export type TaskAction =
 const path = '/api/task-center'
 const requestOptions = { cache: 'no-store', redirect: 'error' } as const
 
+export interface QuotaSummary {
+  windows: Array<{
+    provider:string; quotaSubjectId:string; modelGroup:string; windowKind:string; windowIdentity:string
+    limit:number|null; officialUsed:number|null; observedUsed:number; estimatedUsed:number
+    inFlight:number; remaining:number; resetAt:number|null; cooldownUntil:number|null
+  }>
+  devices:Array<{ deviceId:string; version:string; processState:string; configState:string; receivedAt:number }>
+  capabilities:Array<{ deviceId:string; provider:string; version:string; capability:string; support:string; verifiedAt:number }>
+  suggestion?:{ profileId:string; provider:string; deviceId:string }
+}
 export function fetchTaskCenter(signal?: AbortSignal) {
-  return api<{ tasks: CenterTask[]; sessions: TaskSession[]; selfDeviceId: string }>(path, {
+  return api<{ tasks: CenterTask[]; sessions: TaskSession[]; selfDeviceId: string; quota?:QuotaSummary }>(path, {
     ...requestOptions,
     signal
   })

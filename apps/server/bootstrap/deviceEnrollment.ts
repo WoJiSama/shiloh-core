@@ -46,6 +46,7 @@ export function selectEnrollmentOrigin(canonical?: string, proxy?: string, conso
 type Options = {
   database: DatabaseSync; tenantId: string; ownerUserId: string; deviceId: string
   now(): number; env: Readonly<Record<string, string | undefined>>
+  profileReport?(id:string,data:Record<string,AgentConsoleJson>):AgentConsoleJson
   online(): string[]; disconnect(deviceId: string): void
 }
 interface DeviceRow {
@@ -53,7 +54,7 @@ interface DeviceRow {
   expiresAt: number; verificationCode: string | null; createdAt: number; preauthorized: number; tokenHash: string | null
 }
 
-export function createDeviceEnrollment({ database: db, tenantId, ownerUserId, deviceId: selfId, env, now, online, disconnect }: Options) {
+export function createDeviceEnrollment({ database: db, tenantId, ownerUserId, deviceId: selfId, env, now, online, disconnect, profileReport }: Options) {
   const environment = existsSync('/.dockerenv') || existsSync('/run/.containerenv') || !!env.container ? 'container' : 'process'
   const self = { deviceId: selfId, name: 'Hub', environment, kind: 'HubSelfNode' } as const
   const scope = [tenantId, ownerUserId] as const
@@ -208,11 +209,17 @@ export function createDeviceEnrollment({ database: db, tenantId, ownerUserId, de
       } else if (++row.calls > 120) return fail('unavailable')
       expire()
       if (path === '/device/v2/enroll' && !req.headers.authorization) return claim(data)
-      if (path !== '/device/v2/enrollment-status') return fail()
-      const { deviceId } = fields(data, ['deviceId'])
+      const report = path === '/device/v2/profiles/report'
+      if (!report && path !== '/device/v2/enrollment-status') return fail()
+      const body = fields(data,report ? ['deviceId','version','provider','processState','configState'] : ['deviceId'])
+      const { deviceId } = body
       const token = /^Bearer ([\w-]{43})$/u.exec(req.headers.authorization ?? '')?.[1]
       const device = typeof deviceId === 'string' ? get(deviceId) : undefined
       if (!token || !device || !matches(device.tokenHash,token)) return fail('forbidden')
+      if (report) {
+        if (!profileReport || device.status!=='approved' || device.preauthorized) return fail('forbidden')
+        return profileReport(device.deviceId,body)
+      }
       return { status: device.status }
     },
   }

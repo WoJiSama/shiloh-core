@@ -104,12 +104,21 @@ function readModel(value: unknown, section: ConsoleModelSlot | 'tools.images.gen
     throw new Error(`${section} 凭据声明无效`)
   }
   if (local && (model.apiKey !== undefined || stored && model.apiKeyEnv !== undefined)) throw new Error(`${section} 仅支持一种凭据来源`)
-  const keyName = stored ? '' : envName(model.apiKeyEnv)
+  const dynamic = typeof model.apiKeyEnv === 'string' && model.apiKeyEnv.startsWith('$')
+  const keyName = stored ? '' : envName(dynamic ? String(model.apiKeyEnv).slice(1) : model.apiKeyEnv)
   // A disabled feature validates declarations without reading credentials.
   const apiKey = !enabled ? '' : stored ? openModelKey({ ...local, slot: section, baseUrl: apiUrl.href }, model.apiKeySealed, requireCredentials) : env[keyName]?.trim() || ''
   if (enabled && requireCredentials && !apiKey) throw new Error(`环境变量 ${keyName} 缺少${endpoint ? '语义记忆' : '模型'} API Key`)
   if (endpoint && (apiKey.length > 8192 || /[\u0000-\u001f\u007f]/u.test(apiKey))) throw new Error(`${section} API Key 格式或长度无效`)
-  return { apiUrl: apiUrl.href, model: model.name.trim(), apiKey, apiKeyEnv: keyName,
+  return { apiUrl: apiUrl.href, model: model.name.trim(), apiKeyEnv: keyName,
+    get apiKey() {
+      if (!enabled || stored) return apiKey
+      const current = env[keyName]?.trim() || ''
+      if (!current && requireCredentials || current.length > 8192 || /[\u0000-\u001f\u007f]/u.test(current)) {
+        throw new Error('模型环境凭据不可用')
+      }
+      return current
+    },
     ...(searchMode ? { webSearch: searchMode } : {}),
     ...(section === 'model' && typeof model.reasoningEffort === 'string' ? { reasoningEffort: model.reasoningEffort } : {}) }
 }
@@ -603,6 +612,11 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
   const operationLogging = { maxFileBytes: Number(logging.maxFileBytes ?? 8 * 1024 * 1024), maxFiles: Number(logging.maxFiles ?? 14), retentionDays: Number(logging.retentionDays ?? 14) }
   const requireCredentials = options?.requireCredentials !== false
   type Backend = ReturnType<typeof readModel>
+  const strategy = env.SHILOH_API_STRATEGY ?? 'CacheFirst'
+  const stickiness = env.SHILOH_API_STICKINESS ?? 'Session'
+  if (strategy !== 'CacheFirst' && strategy !== 'Balance' && strategy !== 'PerformanceFirst' ||
+      stickiness !== 'Session' && stickiness !== 'Agent') throw new Error('模型路由策略无效')
+  const routing = { strategy, stickiness } as const
   function readPool(slot: PoolSlot) {
     // An unconfigured local installation can administer devices and settings offline.
     // The provider rejects an empty endpoint before dispatching any HTTP request.
@@ -615,7 +629,7 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
       const { weight = 1, ...provider } = object(row)
       if (typeof weight !== 'number' || provider.alternates !== undefined) throw new Error(`${slot} 模型渠道或权重无效`)
       return { weight, backend: readModel(provider, slot, env, requireCredentials, { directory: dataDir, instance }) }
-    }))
+    }), Date.now, routing)
   }
   const modelPools: Partial<Record<PoolSlot, ModelPool<Backend>>> & { model: ModelPool<Backend> } = { model: readPool('model') }
   function optionalModel(slot: PoolSlot) {

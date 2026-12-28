@@ -68,6 +68,7 @@ import type { ArtifactAuthorization, ArtifactService } from '../../../packages/c
 import { createSqliteArtifactService } from '../../../packages/core/storage-sqlite/storage/infrastructure/sqliteArtifactService.js'
 import { createExecutionStore, type ExecutionStore } from '../../../packages/core/storage-sqlite/storage/infrastructure/sqliteExecutionStore.js'
 import { createReadArtifactTool } from '../modules/kernel/infrastructure/readArtifactTool.js'
+import { createStandaloneQuota } from './standaloneQuota.js'
 import { createDeviceEnrollment } from './deviceEnrollment.js'
 import { createStandaloneWorkDispatcher } from './standaloneWorkDispatcher.js'
 import { createStandaloneDeviceV2 } from './standaloneDeviceV2.js'
@@ -116,6 +117,7 @@ import { createStandalonePhase9ConsoleServices } from './standaloneAgentConsoleP
 import { createStandaloneJarvisSettingsServices } from './standaloneAgentConsoleSettings.js'
 
 export interface StandaloneJarvisBackendConfig {
+  readonly apiKeyEnv?: string | undefined
   readonly apiUrl?: string | undefined
   readonly apiKey?: string | undefined
   readonly model?: string | undefined
@@ -314,11 +316,13 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     now,
   })
   const executionScope = { tenantId, ownerUserId }
+  const quota = createStandaloneQuota(storage.database,executionScope,now,env)
   const executions = createExecutionStore(storage.database)
   executions.recover({ ...executionScope, now: now() })
   let leaseTimer: ReturnType<typeof setInterval> | undefined
   const enrollment: ReturnType<typeof createDeviceEnrollment> = createDeviceEnrollment({
     ...executionScope, database: storage.database, deviceId: options.deviceId ?? 'hub', env, now,
+    profileReport:quota.report,
     online: () => wsDeviceV2.getConnectedDeviceIds(), disconnect: id => wsDeviceV2.revokeDevice(id),
   })
   const wsDeviceV2: ReturnType<typeof createStandaloneDeviceV2> = createStandaloneDeviceV2({
@@ -346,7 +350,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   function resolveSecretValues(): string[] {
     const secretEnvNames = [currentSettings.voice.apiKeyEnv, ...currentSettings.pushChannels.map(channel => channel.tokenEnv),
       ...(currentSettings.mcpServers ?? []).flatMap(server => [server.authTokenEnv, ...(server.envNames ?? [])])]
-    return [options.resolveChatBackend().apiKey, options.resolveParticipationBackend?.().apiKey, options.resolveEmbeddingBackend?.()?.apiKey,
+    const poolSecrets=[options.chatPool,options.participationPool].flatMap(pool=>pool?.entries.map(row=>row.backend.apiKey)??[])
+    return [...poolSecrets,options.resolveChatBackend().apiKey, options.resolveParticipationBackend?.().apiKey, options.resolveEmbeddingBackend?.()?.apiKey,
       ...secretEnvNames.map(name => name ? env[name] : undefined)].filter((value): value is string => Boolean(value))
   }
 
@@ -378,7 +383,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
 
   const jobs: ReturnType<typeof createStandaloneWorkDispatcher> = createStandaloneWorkDispatcher({
     db:storage.database, identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},
-    executions, now, signal:transportShutdown.signal, allowsText, env, send:wsDeviceV2.sendJob,
+    quota,executions, now, signal:transportShutdown.signal, allowsText, env, send:wsDeviceV2.sendJob,
     online:id=>wsDeviceV2.getConnectedDeviceIds().includes(id),
     allowed:(id,capability)=>enrollment.allows(id,capability) && !!storage.database.prepare(
       "SELECT 1 FROM enrolled_devices WHERE tenant_id=? AND owner_user_id=? AND device_id=? AND status='approved'"
@@ -578,7 +583,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         const provider = createOpenAiStreamingProvider({
           endpointUrl,
           ...(backend.apiKey ? { apiKey: backend.apiKey } : {}),
-          fetch: fetchDirect,
+          fetch: quota.transport(backend,fetchDirect),
           timeoutMs: 120_000,
         })
         const effort = request.reasoningEffort ?? backend.reasoningEffort ?? defaultEffort
@@ -591,7 +596,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   // Only the final error after routing is a model failure. A channel switch is an attempt.
   function observeModel(provider: StreamingModelProvider): StreamingModelProvider {
     return {
-      ...(provider.forTurn ? { forTurn: () => observeModel(provider.forTurn!()) } : {}),
+      ...(provider.forTurn ? { forTurn: (context?:{agentId:string;sessionId:string}) => observeModel(provider.forTurn!(context)) } : {}),
       async *streamCompletion(request, callOptions) {
         const startedAt = now()
         try {
@@ -617,9 +622,10 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   }
 
   const pooled = (read: () => ModelPool<StandaloneJarvisBackendConfig>) =>
-    observeModel(weightedStreamingProvider(read, (backend, pool) => createModelProvider(() => backend, pool.entries[0]?.backend.reasoningEffort), () => {
-      reportDiagnostic({ stage: 'model', operation: 'kernel_model_failover', outcome: 'started', code: 'rate_limit_retry', httpStatus: 429 })
-    }))
+    observeModel(weightedStreamingProvider(read, (backend, pool) => createModelProvider(() => backend, pool.entries[0]?.backend.reasoningEffort), httpStatus => {
+      reportDiagnostic({ stage: 'model', operation: 'kernel_model_failover', outcome: 'started',
+        code: httpStatus===429?'rate_limit_retry':'http_error',...httpStatus ? {httpStatus} : {} })
+    },quota.eligible))
   const modelProvider = options.chatPool ? pooled(() => options.chatPool!) : observeModel(createModelProvider(options.resolveChatBackend))
   const resolveParticipationBackend = options.resolveParticipationBackend ?? options.resolveChatBackend
   const participationProvider = options.participationPool ? pooled(() => options.participationPool!)

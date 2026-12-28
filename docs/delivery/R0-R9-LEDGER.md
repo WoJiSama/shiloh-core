@@ -145,7 +145,7 @@
 
 ## R6 · 会话中心与受控订阅作业
 
-提交 `feat(r6): govern external sessions and receipt-backed CLI jobs in Task Center`。覆盖 D5、D7、D15–D17、E2、E3、E6、E9、E12、E13、E20、E30。上游项目来源和许可核验见 [许可证台账](UPSTREAM-LICENSES.md)。
+提交 `71c0a285a8fef5778714168819649ba778c291bb` · `feat(r6): govern external sessions and receipt-backed CLI jobs in Task Center`。覆盖 D5、D7、D15–D17、E2、E3、E6、E9、E12、E13、E20、E30。上游项目来源和许可核验见 [许可证台账](UPSTREAM-LICENSES.md)。
 
 - SQLite v14 增加独立会话投影、内容授权、游标、作业意图、执行原因与三域写锁。默认仅记录统计，内容入库和发送给模型分别授权。撤权与旧代次阻断、档案绑定、轮转和恢复在存储层核验。晨报、手动归档、真实执行状态各自保存。
 - `standaloneWorkDispatcher.ts` 将主人委派、审批、并发调度、幂等执行、取消与只读核实接到同一执行库。旧跨设备对话无回执时保存 unknown。兼容 v1 的任务进度为 running，显示待核实。控制台 `/tasks` 展示会话、权限与执行记录。
@@ -161,3 +161,22 @@
 | `node --test --test-name-pattern="standalone butler runs each enabled schedule" …/phase3RuntimeWiring.test.js` | 5 次，两种装配合计 10/0/0 |
 | `npm run verify:phase` | 通过。含 backend:typecheck、test:boundaries 6/0/0 与协议校验、console:build/check/test 42 文件 524/0/0、test:portable 619 文件 6,068/0/19、附加 Chrome 4 文件 63/0/0，合计后端 623 文件 6,131/0/19。另 209 文件需要其他环境。迁移报告和离线评测通过 |
 | `npm run release:verify` | 通过，提交前本地工作树制品校验 |
+
+## R7a · 双轨路由与共享配额
+
+提交 `feat(r7a): route guarded model streams and reserve shared subscription quotas`。覆盖 D5、D6、D8、E13、E15、E24–E26 与 E30 的切号边界。版本溯源见 [上游台账](UPSTREAM-LICENSES.md)，计量语义和配置见 [QUOTAS.md](QUOTAS.md)。
+
+- `standaloneModelPool.ts` 与内核按真实会话或 Agent 选择粘性路由，共享请求计数和超时。控制台更改 URL 清除旧密钥引用与草稿。环境变量在使用时读取。原有两项 UI 用例隐含了编辑地址后继续使用旧密钥的假设，已改验显式重填及保留未改动渠道。
+- SQLite v15 中，`sqliteQuotaLedger.ts` 按租户、主人、供应商、共享主体、模型组、窗口类别及具体窗口预留与对账。`standaloneQuota.ts` 接入主对话 HTTP、版本化档案和任务中心。CLI 预留进审批事务，结算跟随执行状态，跨设备共享额度，未知结果不释放。经主机配置且确认累计语义的 API 请求头才会计入官方值。
+- `profile.rs` 上报 Windows 进程与专用配置状态，托盘本地确认后才允许三阶段更新通知偏好。其他平台未知即拒绝写入。未假设任何 CLI 支持多开、登录目录隔离或自动切换原生账号。可路由的 API 后端支持自动改选，订阅作业仅在独立核准的设备和档案中按短板额度择优，改变主体需新审批。本机原生 Codex 限一个登录档案。
+- 未连接真实供应商和账号。官方限额和窗口、设备隔离策略及 agy 使用许可需实测。无 Rust，未执行原生编译、测试、Windows 进程检测或托盘确认。
+
+| 实跑命令 | 结果 |
+| --- | --- |
+| `npm run test:r7a` | 12 文件，62/0/1，跳过 Redis 校验器。包括独立 SQLite 连接并发预留、旧窗口、断网、切号、回执、撤权 |
+| `npm run backend:typecheck`、`npm run console:check`、`npm run console:test` | 类型检查通过，控制台 42 文件 524/0/0 |
+| `node tests/hubConsoleSmoke.mjs` | 已认证标准 Hub 的 Chrome 实测通过，含窄屏任务中心额度面板 |
+| `node --test tests/r7aProfile.test.js tests/r5Desktop.test.js` | 10/0/0，限原生接口静态核对 |
+| `npm run eval:v2`、`npm run release:verify` | 离线场景 24/24，必过项 12/12，pass@3 与 pass^3 都为 1。提交前工作树制品通过 |
+| `node --test --test-concurrency=1 tests/agentMindMapRenderer.test.js tests/agentModrinthCardRenderer.test.js tests/agentTextImageRenderer.test.js tests/textImageDocument.browser.test.js` | 63/0/0，23.3 秒退出。首轮阶段门禁曾在 63 项断言后有两个测试工作进程未退出，终止受影响的本轮子进程后该轮按失败处理。Windows 离线夹具改为独立调试管道并禁用崩溃报告，附加浏览器测试串行运行。未改变产品、CI 或 portable 套件 |
+| `npm run verify:phase` | 复跑通过。类型、边界 6/0/0、协议生成、控制台构建/检查/测试 42 文件 524/0/0、迁移与离线评测通过。test:portable 624 文件 6,090/0/19，另 Chrome 4 文件 63/0/0。后端合计 6,153/0/19，环境限制 209 文件。独立 eval 与 release:verify 同步复跑通过 |

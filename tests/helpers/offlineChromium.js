@@ -11,7 +11,12 @@ export function launchOfflineFixture(options) {
   }
   return puppeteer.launch({
     ...options,
+    // Chrome crash handlers can inherit the test worker's pipes on Windows and
+    // keep the worker alive after Browser.close(). Use a private CDP pipe and
+    // disable crash reporting only for the local synthetic fixtures.
+    pipe: true,
     args: [...options.args ?? [], '--no-sandbox', '--disable-background-networking', '--disable-dev-shm-usage',
+      '--disable-crashpad-for-testing', '--disable-breakpad', '--disable-crash-reporter', '--disable-gpu',
       '--disable-extensions', '--disable-sync', '--no-first-run', '--host-resolver-rules=MAP * ~NOTFOUND'],
   })
 }

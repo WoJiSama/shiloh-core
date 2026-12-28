@@ -249,7 +249,7 @@ export interface StreamingModelCallOptions {
 
 export interface StreamingModelProvider {
   /** Bind a route once across all model and tool rounds of a turn. */
-  forTurn?(): StreamingModelProvider
+  forTurn?(context?: {agentId:string;sessionId:string}): StreamingModelProvider
   streamCompletion(
     request: KernelModelRequest,
     options?: StreamingModelCallOptions,

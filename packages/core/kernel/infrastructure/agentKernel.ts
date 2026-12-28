@@ -1111,7 +1111,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       }
 
       let reachedRoundLimit = false
-      const turnProvider = options.modelProvider.forTurn?.() ?? options.modelProvider
+      const turnProvider = options.modelProvider.forTurn?.({agentId:scope.agentId, sessionId:serializeUnifiedScopeKey(scope)}) ?? options.modelProvider
       for (let round = 1; round <= maxModelRounds; round++) {
         if (discovery?.discovered.length) {
           for (const tool of discovery.discovered.splice(0)) toolsByName.set(tool.name, tool)

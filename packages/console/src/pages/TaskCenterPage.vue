@@ -3,6 +3,7 @@ import { computed, reactive, ref } from 'vue'
 import { NAlert, NButton, NCard, NEmpty, NTabs, NTabPane, NTag, useDialog } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
 import PageState from '../components/PageState.vue'
+import QuotaStatus from '../components/QuotaStatus.vue'
 import TaskSessionCard from '../components/TaskSessionCard.vue'
 import { errorText, useOpsResource } from '../lib/operations'
 import {
@@ -391,6 +392,10 @@ function formatTime(value: number) {
                 @action="act"
               />
             </section>
+          </NTabPane>
+          <NTabPane name="quota" tab="额度与档案" display-directive="if">
+            <QuotaStatus v-if="data.quota" :summary="data.quota" />
+            <NEmpty v-else description="尚无额度记录" />
           </NTabPane>
         </NTabs>
       </template>

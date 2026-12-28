@@ -17,6 +17,8 @@ import type { ExecutionStore } from '../../../packages/core/storage-sqlite/stora
 import { authorizePlatformDelegation, createPlatformDelegationParent } from '../modules/runtime/domain/platformIdentity.js'
 import { v2JobSubject, type createStandaloneDeviceV2 } from './standaloneDeviceV2.js'
 
+import type { createStandaloneQuota } from './standaloneQuota.js'
+
 type Capability = 'session.index' | 'session.collect' | 'cli.resume'
 type Intent = { key: Key; capability: Capability; prompt?: string }
 type Authorized = Intent & { generation: number; profile: string }
@@ -33,6 +35,7 @@ interface Options {
   send: ReturnType<typeof createStandaloneDeviceV2>['sendJob']
   online(id: string): boolean
   allowed(id: string, capability: string): boolean
+  quota?: ReturnType<typeof createStandaloneQuota>
   executor?: Cli
   policies?: Partial<PlatformDelegationPolicies>
 }
@@ -102,7 +105,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
   const controllers = new Map<string,AbortController>()
   const local = (key:Key) => key.deviceId === self ? profiles.find(p => p.workspaceId === key.workspaceId &&
     p.profileId === key.profileId && p.provider === key.provider) : undefined
-  const signature = (key: Key) => digest(JSON.stringify(local(key) ?? [key.deviceId,key.profileId,key.workspaceId]))
+  const signature = (key: Key) => digest(JSON.stringify([local(key) ?? [key.deviceId,key.profileId,key.workspaceId],options.quota?.cliBinding(key)]))
   const lookup = (taskId:string) => ({...scope,taskId})
   const row = (taskId:string): Authorized | null => {
     const record = db.prepare('SELECT * FROM job_intents WHERE tenant_id=? AND owner_user_id=? AND task_id=?').get(...ids,taskId)
@@ -264,7 +267,10 @@ export function createStandaloneWorkDispatcher(options: Options) {
     const run = executions.approveAndDispatch({...scope,approvalId,executionId,leaseExpiresAt:task.deadlineMs,now:now()}, record => {
       if (!db.prepare('UPDATE execution_tasks SET remaining_budget=remaining_budget-1 WHERE tenant_id=? AND owner_user_id=? AND task_id=? AND remaining_budget>0')
           .run(...ids,taskId).changes) return deny()
-      if (intent.capability==='cli.resume') locks.acquire('session',resource(intent.key),record.executionId)
+      if (intent.capability==='cli.resume') {
+        locks.acquire('session',resource(intent.key),record.executionId)
+        options.quota?.reserveCli(intent.key,record.executionId)
+      }
     })
     const controller = new AbortController()
     controllers.set(executionId,controller)
@@ -344,7 +350,10 @@ export function createStandaloneWorkDispatcher(options: Options) {
       return {...task,status:approvalId ? 'pending' as const : executions.getTaskStatus(task),...code ? {reason:code} : {},...approvalId && intent ? {approvalId} : {},
         ...job ? {job} : {},runs:runs.map(r=>({...r,receipts:executions.listReceipts(r)}))}
     })
-    return {tasks,selfDeviceId:self,sessions:sessions.list().map(s=>({...s,modelGrantedUntil:sessions.modelGrantedUntil(s),
+    const suggestion=options.quota?.selectCli(profiles.filter(p=>p.cli && verified.has(signature({
+      ...p,deviceId:self,sessionId:'probe'
+    }))).map(({profileId,provider})=>({profileId,provider,deviceId:self})))
+    return {tasks,selfDeviceId:self,quota:options.quota && {...options.quota.summary(),suggestion},sessions:sessions.list().map(s=>({...s,modelGrantedUntil:sessions.modelGrantedUntil(s),
       nativeVerified:!!local(s)?.cli && verified.has(signature(s)) && verifiedSessions.has(binding(s))}))}
   }
   const verifiedSessions = new Set<string>()
@@ -357,6 +366,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
       if (p.cli) {
         const result = await cli.probe(p.profileId,p.workspaceId)
         guard()
+        options.quota?.probe(self,p.cli.version,p.cli.sha256,result)
         const sig = signature({...key,sessionId:'probe'})
         verified.delete(sig)
         if (result.supported) verified.add(sig)

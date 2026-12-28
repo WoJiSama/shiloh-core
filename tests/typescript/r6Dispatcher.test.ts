@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { test,type TestContext } from 'node:test'
 import { setImmediate as immediate } from 'node:timers/promises'
+import { createStandaloneQuota } from '../../apps/server/bootstrap/standaloneQuota.js'
 import { createStandaloneWorkDispatcher } from '../../apps/server/bootstrap/standaloneWorkDispatcher.js'
 import { WorkScheduler } from '../../packages/core/control-plane/jobs/workScheduler.js'
 import { openUnifiedSqliteDatabase } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteDatabase.js'
@@ -24,7 +25,11 @@ async function setup(t: TestContext, deny=false, remote?:string[]) {
   const calls:string[] = []
   let proof = false
   let stop: (() => void) | undefined
-  const jobs = createStandaloneWorkDispatcher({
+  const quota=createStandaloneQuota(db,identity,Date.now,{SHILOH_QUOTA_POLICIES:JSON.stringify([{
+    track:'cli',provider:'codex',deviceId:'self',profileId:'profile',quotaSubjectId:'shared',modelGroup:'general',
+    windows:[{kind:'5h',limit:2,anchorMs:0},{kind:'weekly',limit:10,anchorMs:0}]
+  }])})
+  const jobs = createStandaloneWorkDispatcher({quota,
     db,identity,executions,signal:controller.signal,now:Date.now,allowsText:s=>!s.includes('test_secret'),
     allowed:()=>!!remote,online:()=>!!remote,send:(deviceId,job)=>{
       if (!remote) return false
@@ -48,11 +53,11 @@ async function setup(t: TestContext, deny=false, remote?:string[]) {
   if (!deny) {await jobs.discover();await immediate()}
   const grant=()=>jobs.changeConsent(key,{model:true,content:true,expiresAt:Date.now()+600_000})
   const resume=()=>jobs.submit({capability:'cli.resume',key,prompt:'continue'})
-  return {jobs,key,db,calls,executions,grant,resume,proof:()=>{proof=true},finish:()=>stop?.()}
+  return {jobs,key,db,calls,executions,quota,grant,resume,proof:()=>{proof=true},finish:()=>stop?.()}
 }
 
 test('session single writer, independent archive and unknown reconciliation require durable native evidence',async t=>{
-  const {jobs,key,calls,executions,grant,resume,proof,finish}=await setup(t)
+  const {jobs,key,calls,executions,grant,resume,proof,finish,quota}=await setup(t)
   assert.throws(resume)
   grant()
   const a=resume(),b=resume()
@@ -70,6 +75,7 @@ test('session single writer, independent archive and unknown reconciliation requ
   assert.match(jobs.brief().join(' '),/待核实/)
   assert.throws(()=>jobs.retry(a.taskId))
   assert.throws(()=>jobs.reconcile(a.taskId,runId))
+  assert.deepEqual(quota.ledger.list().map(w=>w.inFlight),[1,1])
   proof()
   jobs.reconcile(a.taskId,runId)
   assert.deepEqual(calls,[runId])
@@ -82,6 +88,8 @@ test('session single writer, independent archive and unknown reconciliation requ
   assert.equal(executions.getExecution({...identity,executionId:next})?.status,'unknown')
   assert.throws(()=>jobs.retry(b.taskId))
   assert.equal(calls.length,2)
+  assert.deepEqual(quota.ledger.list().map(w=>[w.inFlight,w.estimatedUsed]),[[1,1],[1,1]])
+  assert.equal(jobs.snapshot().quota?.suggestion,undefined)
 })
 
 test('kernel tool only submits a new owner request and cannot mint an approval or nest',async t=>{

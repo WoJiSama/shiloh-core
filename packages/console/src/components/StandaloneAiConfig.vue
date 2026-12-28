@@ -119,7 +119,7 @@ function validate(row: Draft) {
     if (!row.apiKeyEnv) return '请填写 API Key 或改用环境变量'
     if (!sameEndpoint(row)) return '更换 API 地址后请填写 API Key，或选择要使用的环境变量'
   }
-  return /^[A-Z_][A-Z0-9_]{0,127}$/u.test(row.apiKeyEnv)
+  return /^\$?[A-Z_][A-Z0-9_]{0,127}$/u.test(row.apiKeyEnv)
     ? ''
     : '请填写有效的环境变量名，密钥请填入 API Key 栏'
 }
@@ -135,7 +135,7 @@ function payload(row: Draft) {
     if (row.apiKey.trim()) return { ...common, apiKey: row.apiKey.trim() }
     if (row.keyStored) return { ...common, keepKey: row.source }
   }
-  return { ...common, apiKeyEnv: row.apiKeyEnv }
+  return { ...common, apiKeyEnv: row.apiKeyEnv.replace(/^\$/u, '') }
 }
 const validation = computed(() => {
   if (!rows.value.length && !fallback.value && !capabilities.value?.removable) return '请至少保留一个渠道'
@@ -166,6 +166,18 @@ function addProvider() {
       weight: 1,
       editEnv: false
     })
+}
+function changeEndpoint(row: Draft, next: string) {
+  let changed = true
+  try { changed = new URL(row.baseUrl).href !== new URL(next).href } catch { /* clear on partial edits */ }
+  if (changed) {
+    row.apiKey = ''
+    row.apiKeyEnv = ''
+    row.keyStored = false
+    row.apiKeyConfigured = false
+    delete row.source
+  }
+  row.baseUrl = next
 }
 function switchCredential(row: Draft) {
   row.apiKey = ''
@@ -425,7 +437,8 @@ onBeforeUnmount(() => {
           <div class="form-field">
             <label :for="'model-url-' + index">API 地址</label>
             <NInput
-              v-model:value="row.baseUrl"
+              :value="row.baseUrl"
+              @update:value="changeEndpoint(row, $event)"
               :input-props="{ id: 'model-url-' + index }"
               :placeholder="baseUrlHint"
             />

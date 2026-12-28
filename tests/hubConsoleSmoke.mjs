@@ -66,6 +66,9 @@ try {
   }
   await page.goto(endpoint + '/#/tasks')
   await page.waitForSelector('.task-center .metrics')
+  await page.evaluate(() => [...document.querySelectorAll('.task-center .n-tabs-tab')].find(tab => tab.textContent.includes('额度与档案')).click())
+  await page.waitForSelector('.task-center [aria-label="额度与档案"]')
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth+1))
   await page.evaluate(() => [...document.querySelectorAll('.task-center .n-tabs-tab')].find(tab => tab.textContent.includes('会话中心')).click())
   const discovery = page.waitForResponse(r => r.url() === endpoint + '/api/task-center/action')
   await click('发现本机会话')

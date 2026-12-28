@@ -173,7 +173,9 @@ export function createStreamingModelRequestBudget(allowRetry: boolean): Streamin
   let signal: AbortSignal | undefined
   return {
     get attempts() { return attempts },
-    get remaining() { return signal?.aborted ? 0 : (allowRetry ? maxAttempts : 1) - attempts },
+    get remaining() {
+      return signal?.aborted || performance.now() - started >= shortestTimeout ? 0 : (allowRetry ? maxAttempts : 1) - attempts
+    },
     get signal() { return signal },
     limitTime(timeoutMs) {
       if (timeoutMs !== undefined && timeoutMs < shortestTimeout) {
@@ -186,6 +188,7 @@ export function createStreamingModelRequestBudget(allowRetry: boolean): Streamin
     },
     startAttempt() {
       signal?.throwIfAborted()
+      if (performance.now() - started >= shortestTimeout) throw new DOMException('Model request timed out', 'TimeoutError')
       if (!this.remaining) throw new Error('Model request attempt budget exhausted')
       attempts++
     },
@@ -292,8 +295,9 @@ export function createOpenAiStreamingProvider(options: {
           continue
         }
         const status = `${response.status} ${response.statusText}`.trim()
+        const retryAfter = response.headers.get('retry-after')
         throw Object.assign(new Error(`OpenAI request failed (HTTP ${status})${detail ? `: ${detail}` : ''}`),
-          { httpStatus: response.status, ...(response.status === 429 ? { retryAfter: response.headers.get('retry-after') } : {}) })
+          { httpStatus: response.status, ...(retryAfter !== null || response.status === 429 ? { retryAfter } : {}) })
       }
 
       for await (const chunk of readCompletion(response, signal, assertCurrent)) {

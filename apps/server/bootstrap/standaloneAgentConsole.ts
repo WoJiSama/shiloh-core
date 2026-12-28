@@ -211,7 +211,7 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
         if (!['http:', 'https:'].includes(origin.protocol) || origin.host !== req.headers.host) return fail('forbidden')
       }
     }
-    if (options.enrollment && ['/device/v2/enroll','/device/v2/enrollment-status'].includes(url.pathname)) {
+    if (options.enrollment && ['/device/v2/enroll','/device/v2/enrollment-status','/device/v2/profiles/report'].includes(url.pathname)) {
       if (req.method !== 'POST' || req.url !== url.pathname) return fail('invalid_request')
       const guard = hostGuard(AbortSignal.any([controller.signal, lifetime.signal, options.authority.signal]))
       const bytes = await readBody(req, 2048)

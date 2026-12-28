@@ -398,7 +398,10 @@ describe('standalone persistence page requests', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('已启用渠道 1 · old-model · HTTP 429')
     await input('standalone-model-name').setValue(savedRow.name)
+    await input('model-key-0').setValue('fixture-previous-key')
     await input('model-url-0').setValue('https://new.example')
+    expect((input('model-key-0').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.html()).not.toContain('fixture-previous-key')
     expect(wrapper.getComponent(SaveBar).props('disabled')).toBe(true)
     await input('model-key-0').setValue('fixture-model-secret')
     expect(wrapper.text()).not.toContain('HTTP 429')
@@ -431,9 +434,6 @@ describe('standalone persistence page requests', () => {
     await flushPromises()
     const click = (text: string) => wrapper.findAllComponents(NButton).find(button => button.text() === text)!.trigger('click')
     await click('移除')
-    await wrapper.get('input#model-url-0').setValue('https://other.example')
-    expect(wrapper.getComponent(SaveBar).props('disabled')).toBe(true)
-    await wrapper.get('input#model-url-0').setValue(existing.baseUrl)
     await click('添加渠道')
     expect(wrapper.getComponent(SaveBar).props('disabled')).toBe(true)
     wrapper.findAllComponents(NInputNumber)[0].vm.$emit('update:value', 3)
@@ -448,6 +448,10 @@ describe('standalone persistence page requests', () => {
       { baseUrl: existing.baseUrl, name: 'stored', keepKey: 1, weight: 3 },
       { baseUrl: 'https://other.example', name: 'second', apiKey: 'fixture-other-key' }
     ])
+    await wrapper.get('input#model-url-1').setValue('https://changed.example')
+    expect(wrapper.getComponent(SaveBar).props('disabled')).toBe(true)
+    await wrapper.get('input#model-url-1').setValue(existing.baseUrl)
+    expect(wrapper.getComponent(SaveBar).props('disabled')).toBe(true)
   })
   it('creates a vector service with explicit consent and preserves the search draft', async () => {
     const view = {
@@ -485,6 +489,9 @@ describe('standalone persistence page requests', () => {
     await wrapper.get('input#model-url-0').setValue('https://example.org/v1')
     expect(wrapper.getComponent(SaveBar).props('disabled')).toBe(true)
     await wrapper.get('input#model-url-0').setValue('https://example.org/v1/embeddings')
+    expect(wrapper.getComponent(SaveBar).props('disabled')).toBe(true)
+    expect((wrapper.get('input#model-key-0').element as HTMLInputElement).value).toBe('')
+    await wrapper.get('input#model-key-0').setValue('fixture-key')
     expect(wrapper.getComponent(SaveBar).props('disabled')).toBe(false)
     wrapper.getComponent(SaveBar).vm.$emit('save')
     await flushPromises()
