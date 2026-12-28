@@ -80,13 +80,13 @@ test('migrations v2 and v3 upgrade an existing unified database and reapply idem
     VALUES (?, ?, ?, ?, ?, ?, ?)
   `).run('legacy-session', 'owner', 'shiloh', 'owner', desktop.ownerUserId, 100, 100)
 
-  assert.equal(applyUnifiedSqliteMigrations(db, 200), 8)
+  assert.equal(applyUnifiedSqliteMigrations(db, 200), 9)
   const { registry, updates, tasks } = createSqliteDeviceStores(db)
   registry.upsert(registryRecord)
   updates.create(otaUpdate)
   tasks.create(crossDeviceTask)
 
-  assert.equal(applyUnifiedSqliteMigrations(db, 300), 8)
+  assert.equal(applyUnifiedSqliteMigrations(db, 300), 9)
   assert.deepEqual(db.prepare('SELECT * FROM schema_migrations ORDER BY version').all().map(row => ({ ...row })), [
     { version: 1, name: initial.name, applied_at: 100 },
     { version: 2, name: 'phase6b_device_registry_ota_and_tasks', applied_at: 200 },
@@ -96,6 +96,7 @@ test('migrations v2 and v3 upgrade an existing unified database and reapply idem
     { version: 6, name: 'living_memory_open_loops_journal_vibe', applied_at: 200 },
     { version: 7, name: 'shiloh_inner_state', applied_at: 200 },
     { version: 8, name: 'device_task_leases_and_env_snapshots', applied_at: 200 },
+    { version: 9, name: 'commitment_execution_routes_and_lease_fences', applied_at: 200 },
   ])
   assert.equal(db.prepare('SELECT scope_key FROM working_sessions').get()?.scope_key, 'legacy-session')
   assert.deepEqual(registry.get(desktop.deviceId), registryRecord)

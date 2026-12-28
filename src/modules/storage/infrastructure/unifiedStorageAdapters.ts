@@ -251,6 +251,7 @@ type DispatchOutcome =
   | { readonly status: 'unknown'; readonly reason: string }
 
 interface ClaimAndRunInput {
+  readonly worker?: 'device' | 'scheduler'
   readonly leaseOwner: string
   readonly leaseDurationMs: number
   readonly limit?: number
@@ -294,6 +295,7 @@ export function createUnifiedCommitmentBridge(storage: UnifiedStoragePort, defau
     }
     const result = await commitments.create({
       agentId, trustDomain: target.trustDomain, target, createdBy, kind, riskTier,
+      executionClass: kind === 'deferred_action' ? 'device_deferred_action' : 'reminder',
       title: resolvedTitle, payloadJson: JSON.stringify(payload),
       scheduleAt: time(scheduleAt ?? now, 'commitment schedule'), now,
       ...(explicitId === undefined ? {} : { id: explicitId }),
@@ -309,12 +311,16 @@ export function createUnifiedCommitmentBridge(storage: UnifiedStoragePort, defau
   async function claimAndRun(input: ClaimAndRunInput) {
     const now = input.now ?? Date.now
     const { leaseOwner } = input
+    const worker = input.worker ?? 'scheduler'
+    if (worker !== 'scheduler' && worker !== 'device') throw new Error('Unknown bridge worker')
     const claimed = await commitments.claimDue({
+      worker,
       now: now(), agentId, leaseOwner, leaseDurationMs: input.leaseDurationMs,
       ...(input.limit === undefined ? {} : { limit: input.limit }),
     })
     const results: { id: string; status: CommitmentRecord['status'] | 'lease_lost' }[] = []
     for (const record of claimed) {
+      if (record.executionClass !== (worker === 'device' ? 'device_deferred_action' : 'reminder')) continue
       const { id } = record
       const proof = createHash('sha256').update(JSON.stringify([
         id, record.targetScopeKey, record.kind, record.riskTier, record.title, record.payloadJson,

@@ -247,11 +247,11 @@ test('Memory health groups direct text and cosine matches and identifies stale l
 
 async function commitmentOutcome(storage: UnifiedStoragePort, status: 'completed' | 'failed' | 'unknown' | 'awaiting_approval', at: number) {
   const { record } = await storage.commitments.create({ agentId: ownerScope.agentId, trustDomain: 'owner', target: ownerScope,
-    createdBy: 'owner', kind: 'deferred_action', riskTier: status === 'awaiting_approval' ? 'L2_CONFIRM_REQUIRED' : 'L0_READ',
+    createdBy: 'owner', kind: 'deferred_action', executionClass: 'device_deferred_action', riskTier: status === 'awaiting_approval' ? 'L2_CONFIRM_REQUIRED' : 'L0_READ',
     title: `Fixture ${status}`, payloadJson: '{}', now: at, scheduleAt: at })
   if (status === 'awaiting_approval') return
   const leaseOwner = 'phase9-fixture'
-  await storage.commitments.claimDue({ id: record.id, now: at, leaseOwner, leaseDurationMs: 1000 })
+  await storage.commitments.claimDue({ worker: 'device', id: record.id, now: at, leaseOwner, leaseDurationMs: 1000 })
   await storage.commitments.beginExecution({ id: record.id, leaseOwner, now: at, preDispatchProofSha256: 'a'.repeat(64) })
   const outcome = { id: record.id, leaseOwner, now: at, reason: 'fixture' }
   if (status === 'completed') await storage.commitments.complete(outcome)

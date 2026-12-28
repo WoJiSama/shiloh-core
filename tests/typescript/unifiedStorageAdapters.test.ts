@@ -160,7 +160,7 @@ function fakeUnifiedStorage() {
         if (existing) return { record: existing, created: false }
         const { now, ...fields } = input
         const record: CommitmentRecord = {
-          ...fields, id: input.id ?? `job-${jobs.size + 1}`, targetScopeKey: serializeUnifiedScopeKey(input.target),
+          ...fields, executionClass: input.executionClass ?? 'reminder', id: input.id ?? `job-${jobs.size + 1}`, targetScopeKey: serializeUnifiedScopeKey(input.target),
           status: input.riskTier === 'L2_CONFIRM_REQUIRED' ? 'awaiting_approval' : 'pending',
           idempotencyKey: input.idempotencyKey ?? null, cronExpr: input.cronExpr ?? null,
           ...released, preDispatchProofSha256: null, resultJson: null, failureReason: null,
@@ -172,7 +172,7 @@ function fakeUnifiedStorage() {
       },
       async get(id) { return jobs.get(id) ?? null },
       async claimDue(input) {
-        const due = [...jobs.values()].filter(job => job.status === 'pending' && job.scheduleAt <= input.now &&
+        const due = [...jobs.values()].filter(job => job.executionClass === (input.worker === 'device' ? 'device_deferred_action' : 'reminder') && job.status === 'pending' && job.scheduleAt <= input.now &&
           job.attempts < job.maxAttempts && (input.agentId === undefined || job.agentId === input.agentId),
         ).sort((a, b) => a.scheduleAt - b.scheduleAt).slice(0, input.limit)
         return due.map(job => {
@@ -220,6 +220,7 @@ function fakeUnifiedStorage() {
       },
       list: unused,
       renewLease: unused,
+      approveAndClaim: unused, reconcile: unused,
       reapExpiredLeases: unused,
       reject: unused,
       cancel: unused,
@@ -391,7 +392,7 @@ test('L2 waits for approval and an ambiguous dispatch becomes unknown after proo
   const { record } = await bridge.createDeviceAction({
     id: 'l2-action', target: { kind: 'device', id: 'node-1' }, createdBy: 'owner-1', action: 'change_settings', now: 100,
   })
-  const worker = { leaseOwner: 'worker-1', leaseDurationMs: 50, now: () => 110 }
+  const worker = { worker: 'device' as const, leaseOwner: 'worker-1', leaseDurationMs: 50, now: () => 110 }
   const unexpected = async (): Promise<never> => assert.fail('The commitment must stay unclaimed')
   assert.deepEqual(await bridge.claimAndRun({ ...worker, run: unexpected }), [])
   assert.equal((await storage.commitments.approve(record.id, 105))?.status, 'pending')

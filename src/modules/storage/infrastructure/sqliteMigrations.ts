@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { legacyExecutionClass } from '../domain/commitmentRouting.js'
 import { runSqliteTransaction } from './sqliteDatabase.js'
 import { backfillSqliteLongTermMemoryIndex } from './sqliteLongTermMemoryStore.js'
 
@@ -382,7 +383,63 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
       );
     `,
   },
+  {
+    version: 9,
+    name: 'commitment_execution_routes_and_lease_fences',
+    sql: `
+      ALTER TABLE unified_commitments ADD COLUMN execution_class TEXT NOT NULL DEFAULT 'unclassified'
+        CHECK (execution_class IN ('reminder','approval_deferred_action','event_deferred_action','device_deferred_action','unclassified'));
+      UPDATE unified_commitments SET execution_class = 'reminder' WHERE kind <> 'deferred_action';
+      CREATE INDEX idx_commitments_route ON unified_commitments(execution_class, agent_id, schedule_at)
+        WHERE status = 'pending';
+      CREATE TABLE commitment_reconciliations (
+        commitment_id TEXT NOT NULL REFERENCES unified_commitments(id), version INTEGER NOT NULL,
+        source TEXT NOT NULL CHECK (source IN ('manual','receipt')), actor_id TEXT NOT NULL,
+        evidence_sha256 TEXT NOT NULL, outcome TEXT NOT NULL CHECK(outcome IN ('completed','failed')),
+        created_at INTEGER NOT NULL, PRIMARY KEY(commitment_id, version)
+      );
+      ALTER TABLE device_task_leases ADD COLUMN parent_task_id TEXT;
+      ALTER TABLE device_task_leases ADD COLUMN execution_subject TEXT;
+      ALTER TABLE device_task_leases ADD COLUMN workspace_id TEXT;
+      ALTER TABLE device_task_leases ADD COLUMN lease_generation INTEGER NOT NULL DEFAULT 1 CHECK (lease_generation >= 1);
+      CREATE INDEX idx_lease_parent ON device_task_leases(owner_user_id,scope_key,parent_task_id,task_id,device_id);
+    `,
+  },
 ]
+
+function migrateDeferredActions(db: DatabaseSync, now: number): void {
+  const rows = db.prepare(`
+    SELECT id, updated_at AS updatedAt, status, kind, title, payload_json AS payloadJson, created_by AS createdBy, result_json AS resultJson,
+           risk_tier AS riskTier, trust_domain AS trustDomain, agent_id AS agentId, idempotency_key AS idempotencyKey
+    FROM unified_commitments WHERE kind = 'deferred_action'
+  `).all() as unknown as (Parameters<typeof legacyExecutionClass>[0] & { id: string; updatedAt: number; status: string; resultJson: string | null })[]
+  const update = db.prepare(`
+    UPDATE unified_commitments SET execution_class = ?, status = ?, lease_owner = NULL, lease_until = NULL,
+      failure_reason = COALESCE(?,failure_reason), version = version + 1, updated_at = ? WHERE id = ?
+  `)
+  for (const row of rows) {
+    const route = legacyExecutionClass(row)
+    if (row.status === 'unknown') {
+      db.prepare("UPDATE unified_commitments SET execution_class = ?, lease_owner = NULL, lease_until = NULL WHERE id = ?")
+        .run(route, row.id)
+      continue
+    }
+    let status = row.status
+    if (route === 'unclassified' && status !== 'cancelled' && status !== 'failed') {
+      status = 'unknown'
+    } else if (status === 'completed' && route === 'approval_deferred_action') {
+      // The old scheduler wrote a delivery report, never a successful tool receipt.
+      try { if (JSON.parse(row.resultJson ?? 'null')?.status !== 'succeeded') status = 'unknown' }
+      catch { status = 'unknown' }
+    } else if (!['completed', 'cancelled', 'failed', 'unknown'].includes(status)) {
+      if (route === 'unclassified' || status === 'executing') status = 'unknown'
+      else if (route === 'approval_deferred_action') status = 'awaiting_approval'
+      else if (status === 'claimed') status = 'pending'
+    }
+    update.run(route, status, status === 'unknown' && row.status !== status ? 'migration_verification_required' : null,
+      status === row.status ? row.updatedAt : now, row.id)
+  }
+}
 
 export function applyUnifiedSqliteMigrations(db: DatabaseSync, now = Date.now()): number {
   db.exec(`
@@ -404,6 +461,7 @@ export function applyUnifiedSqliteMigrations(db: DatabaseSync, now = Date.now())
       if (findMigration.get(migration.version)) return
       db.exec(migration.sql)
       if (migration.version === 3) backfillSqliteLongTermMemoryIndex(db)
+      if (migration.version === 9) migrateDeferredActions(db, now)
       db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(
         migration.version,
         migration.name,

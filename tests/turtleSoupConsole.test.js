@@ -485,7 +485,15 @@ test("配置在准备和持久化之间被其他进程修改时，底层 snapsho
       await new Promise(resolve => setTimeout(resolve, 10))
     }
     external = YAML.stringify({pluginSettings:{unrelated:{changedDuringWrite:true}}})
-    fs.writeFileSync(file, external)
+    // Windows can briefly lock the source while the backup is being copied.
+    // Keep the writer lock held and require the external edit to actually land before releasing it.
+    for (;;) {
+      try { fs.writeFileSync(file, external); break }
+      catch (error) {
+        if (process.platform !== "win32" || error.code !== "EBUSY" || Date.now() - started >= 3000) throw error
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+    }
   } finally { fs.rmSync(lock, {recursive:true, force:true}) }
   const response = await pending
   assert.equal(response.status, 409)

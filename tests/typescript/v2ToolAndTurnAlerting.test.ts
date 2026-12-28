@@ -481,7 +481,7 @@ test('exhausting tool rounds with an empty summary alerts for the turn only', as
   const fixture = await alertFixture(t)
   const runtime = fixture.runtime({ fetch: async (_url, init) => {
     const { tools } = JSON.parse(String(init?.body)) as KernelModelRequest
-    return tools?.length ? modelReply('jarvis_current_time') : Response.json({ choices: [] })
+    return tools?.length ? modelReply('jarvis_current_time') : Response.json({ choices: [{ message: { content: '' }, finish_reason: 'stop' }] })
   } })
   const result = await runtime.kernel.runTurn(turn('round-limit'))
   assert.equal(result.status, 'failed')

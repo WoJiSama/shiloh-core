@@ -219,7 +219,7 @@ test('file-backed WAL preserves working memory and dispatch state across reopen'
 
     const reopened = openUnifiedSqliteDatabase({ filename })
     try {
-      assert.equal(applyUnifiedSqliteMigrations(reopened, 1), 8)
+      assert.equal(applyUnifiedSqliteMigrations(reopened, 1), 9)
       assert.equal(reopened.prepare('PRAGMA journal_mode').get()?.journal_mode, 'wal')
       const working = createSqliteWorkingMemoryStore(reopened)
       const commitments = createSqliteCommitmentStore(reopened)
@@ -466,10 +466,11 @@ test('explicit unknown transitions clear leases and allow completion after recon
   assert.equal(await store.fail({ id: report.id, leaseOwner, reason: 'Retry', retryAt: 103, now: 103 }), null)
   assert.deepEqual(await store.claimDue({ ...claimOptions, now: 103 }), [])
 
-  const resultJson = '{"verifiedReceipt":"delivered-1"}'
-  const reconciled = await store.complete({ id: report.id, leaseOwner: 'reconciler', resultJson, now: 104 })
+  assert.equal(await store.complete({ id: report.id, leaseOwner: 'reconciler', now: 104 }), null)
+  const reconciled = await store.reconcile({ id: report.id, expectedVersion: unknown.version, actorId: 'reconciler',
+    source: 'receipt', evidenceSha256: 'b'.repeat(64), now: 104, outcome: 'completed' })
   assert.equal(reconciled?.status, 'completed')
-  assert.equal(reconciled.resultJson, resultJson)
+  assert.equal(reconciled.resultJson, null)
   assert.equal(reconciled.preDispatchProofSha256, proof)
   assert.equal(reconciled.version, unknown.version + 1)
   assert.deepEqual(await store.claimDue({ ...claimOptions, now: 105 }), [])
@@ -532,10 +533,10 @@ test('cancellation and subject purge preserve completed and cancelled records an
   await store.create(commitment(groupA, { id: 'another-creator', createdBy: 'bob' }))
   await store.create(commitment(otherAgent, { id: 'another-agent' }))
 
-  assert.deepEqual(await store.purgeSubject('shiloh', 'alice', groupA, 104), { cancelled: 3 })
+  assert.deepEqual(await store.purgeSubject('shiloh', 'alice', groupA, 104), { cancelled: 2 })
   for (const id of ['executing', 'pending', 'awaiting']) {
     const purged = await store.get(id)
-    assert.equal(purged?.status, 'cancelled')
+    assert.equal(purged?.status, id === 'executing' ? 'unknown' : 'cancelled')
     assert.equal(purged.leaseOwner, null)
     assert.equal(purged.leaseUntil, null)
     assert.equal(purged.updatedAt, 104)
@@ -544,8 +545,12 @@ test('cancellation and subject purge preserve completed and cancelled records an
   assert.equal((await store.get('another-target'))?.status, 'pending')
   assert.deepEqual(await store.purgeSubject('shiloh', 'alice', undefined, 105), { cancelled: 1 })
   assert.deepEqual(await store.purgeSubject('shiloh', 'alice', undefined, 106), { cancelled: 0 })
-  assert.deepEqual(await store.get('completed'), completed)
-  assert.deepEqual(await store.get('cancelled'), cancelled)
+  for (const row of [completed, cancelled]) {
+    const erased = await store.get(row.id)
+    assert.equal(erased?.status, row.status)
+    assert.equal(erased.title, '[REDACTED]')
+    assert.equal(erased.payloadJson, '{}')
+  }
   assert.equal((await store.get('another-creator'))?.status, 'pending')
   assert.equal((await store.get('another-agent'))?.status, 'pending')
 })

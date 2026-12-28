@@ -7,7 +7,7 @@ import type {
   UnifiedStoragePort,
 } from '../../../contracts/unifiedStorage.js'
 import { assertValidUnifiedScopeKey, serializeUnifiedScopeKey } from '../domain/unifiedStorageDomain.js'
-import { createSqliteCommitmentStore } from './sqliteCommitmentStore.js'
+import { createSqliteCommitmentStore, redactCommitments } from './sqliteCommitmentStore.js'
 import { openUnifiedSqliteDatabase, runSqliteTransaction, type SqliteOpenOptions } from './sqliteDatabase.js'
 import { createSqliteLivingMemoryStore } from './sqliteLivingMemoryStore.js'
 import { createSqliteLongTermMemoryStore } from './sqliteLongTermMemoryStore.js'
@@ -158,22 +158,11 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
               .run(agentId, subjectId)
         const workingPurged = Number(workingResult.changes)
 
-        // 5. Cancel active unified_commitments created by subjectId (same semantics as sqliteCommitmentStore.purgeSubject).
-        const commitmentsResult = scopeKey !== null
-          ? db.prepare(`
-              UPDATE unified_commitments
-              SET status = 'cancelled', failure_reason = 'subject_purged', lease_owner = NULL, lease_until = NULL,
-                  version = version + 1, updated_at = ?
-              WHERE agent_id = ? AND created_by = ? AND status NOT IN ('completed', 'cancelled')
-                AND target_scope_key = ?
-            `).run(at, agentId, subjectId, scopeKey)
-          : db.prepare(`
-              UPDATE unified_commitments
-              SET status = 'cancelled', failure_reason = 'subject_purged', lease_owner = NULL, lease_until = NULL,
-                  version = version + 1, updated_at = ?
-              WHERE agent_id = ? AND created_by = ? AND status NOT IN ('completed', 'cancelled')
-            `).run(at, agentId, subjectId)
-        const commitmentsCancelled = Number(commitmentsResult.changes)
+        // Revoke only the affected authority and retain non-body evidence of possible side effects.
+        const commitmentsCancelled = redactCommitments(db, agentId, subjectId, scopeKey, at)
+        db.prepare(`UPDATE device_task_leases SET revoked_at = ? WHERE owner_user_id = ? AND revoked_at IS NULL
+          AND ${scopeKey === null ? 'instr(scope_key, ?) = 1' : 'scope_key = ?'}`)
+          .run(at, subjectId, scopeKey ?? `owner:${encodeURIComponent(agentId)}:`)
 
         return { longTermRedacted, openLoopsDeleted, workingPurged, commitmentsCancelled }
       })

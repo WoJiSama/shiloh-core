@@ -249,13 +249,13 @@ export function selectRetentionTargets(
 }
 
 const VALID_COMMITMENT_TRANSITIONS: Record<UnifiedCommitmentStatus, readonly UnifiedCommitmentStatus[]> = {
-  awaiting_approval: ['pending', 'cancelled'],
+  awaiting_approval: ['pending', 'claimed', 'cancelled'],
   pending: ['claimed', 'cancelled'],
-  claimed: ['executing', 'pending', 'failed', 'cancelled'],
+  claimed: ['executing', 'pending', 'awaiting_approval', 'failed', 'cancelled'],
   executing: ['completed', 'failed', 'unknown', 'pending'],
   completed: [],
   failed: ['pending', 'cancelled'],
-  unknown: ['completed', 'failed', 'cancelled'],
+  unknown: ['completed', 'failed'],
   cancelled: [],
 }
 

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 
 import type { JarvisEventBus } from '../../../contracts/eventBus.js'
 import type { CommitmentRecord, UnifiedStoragePort } from '../../../contracts/unifiedStorage.js'
+import { matchesEventRule, validateJarvisEventInput } from '../domain/eventPolicy.js'
 import { computeNextRecurringSchedule } from '../domain/eventPolicy.js'
 
 export type CommitmentDispatchOutcome =
@@ -38,6 +39,33 @@ export interface ProactiveScheduler {
 }
 
 export function createProactiveScheduler(options: ProactiveSchedulerOptions): ProactiveScheduler {
+  return createWorker(options, 'scheduler')
+}
+
+/** Only rule-backed notifications are allowed here. A queued event cannot start a tool or a Turn. */
+export function createDeferredEventWorker(options: Omit<ProactiveSchedulerOptions, 'dispatchCommitment' | 'additionalOwnerReminderAgentIds'> & {
+  readonly eventBus: JarvisEventBus
+  readonly deliver: (event: import('../../../contracts/eventBus.js').JarvisEvent) => Promise<boolean>
+}): ProactiveScheduler {
+  return createWorker({
+    ...options,
+    async dispatchCommitment(record) {
+      const payload = JSON.parse(record.payloadJson)
+      const rule = options.eventBus.listRules().find(r => r.id === payload.ruleId)
+      const event = validateJarvisEventInput(payload.event, record.id, record.scheduleAt)
+      if (!rule || rule.action !== 'enqueue_commitment' || payload.action !== rule.action ||
+          record.createdBy !== 'jarvis-event-bus' || event.agentId !== record.agentId || !matchesEventRule(rule, event) ||
+          record.idempotencyKey !== `jarvis-event:${JSON.stringify([event.trustDomain, event.id, rule.id, rule.action])}`) {
+        return { status: 'failed', reason: 'event_rule_no_longer_authorized' }
+      }
+      return await options.deliver(event)
+        ? { status: 'completed', resultJson: JSON.stringify({ deliveredEventId: event.id }) }
+        : { status: 'failed', reason: 'event_delivery_failed' }
+    },
+  }, 'event')
+}
+
+function createWorker(options: ProactiveSchedulerOptions, worker: 'scheduler' | 'event'): ProactiveScheduler {
   const {
     storage: { commitments }, eventBus, leaseOwner, leaseDurationMs = 60_000, batchLimit = 20,
     agentId, additionalOwnerReminderAgentIds, pollIntervalMs = 5_000, getTimezoneOffsetHours, dispatchCommitment, now = Date.now,
@@ -60,7 +88,7 @@ export function createProactiveScheduler(options: ProactiveSchedulerOptions): Pr
     }
 
     const claimed = await commitments.claimDue({
-      now: ts, leaseOwner, leaseDurationMs, limit: batchLimit,
+      worker, now: ts, leaseOwner, leaseDurationMs, limit: batchLimit,
       ...(agentId === undefined ? {} : { agentId }),
       ...(additionalOwnerReminderAgentIds === undefined ? {} : { additionalOwnerReminderAgentIds }),
     })
@@ -68,9 +96,10 @@ export function createProactiveScheduler(options: ProactiveSchedulerOptions): Pr
     let failedCount = 0
     let unknownCount = 0
     for (const record of claimed) {
+      if (record.executionClass !== (worker === 'event' ? 'event_deferred_action' : 'reminder')) continue
       const { id } = record
       const proof = createHash('sha256').update(JSON.stringify([
-        id, record.version, record.targetScopeKey, record.kind, record.riskTier,
+        id, record.executionClass, record.version, record.targetScopeKey, record.kind, record.riskTier,
         record.title, record.payloadJson, record.scheduleAt, leaseOwner,
       ])).digest('hex')
       const executing = await commitments.beginExecution({ id, leaseOwner, preDispatchProofSha256: proof, now: clock() })

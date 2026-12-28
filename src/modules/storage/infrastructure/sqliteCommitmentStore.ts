@@ -7,13 +7,14 @@ import {
   parseUnifiedScopeKey,
   serializeUnifiedScopeKey,
 } from '../domain/unifiedStorageDomain.js'
+import { executionClassFor, workerClasses } from '../domain/commitmentRouting.js'
 import { runSqliteTransaction } from './sqliteDatabase.js'
 
 type CommitmentRow = Omit<CommitmentRecord, 'target'>
 
 const selectCommitments = `
   SELECT id, agent_id AS "agentId", trust_domain AS "trustDomain", target_scope_key AS "targetScopeKey",
-         created_by AS "createdBy", kind, risk_tier AS "riskTier", title, payload_json AS "payloadJson",
+         created_by AS "createdBy", kind, execution_class AS "executionClass", risk_tier AS "riskTier", title, payload_json AS "payloadJson",
          idempotency_key AS "idempotencyKey", schedule_at AS "scheduleAt", cron_expr AS "cronExpr",
          status, lease_owner AS "leaseOwner", lease_until AS "leaseUntil",
          pre_dispatch_proof_sha256 AS "preDispatchProofSha256", result_json AS "resultJson",
@@ -23,7 +24,7 @@ const selectCommitments = `
 `
 
 const activeLease = "status IN ('claimed', 'executing') AND lease_owner = ? AND lease_until >= ?"
-const cancellable = "status NOT IN ('completed', 'cancelled')"
+const cancellable = "status IN ('pending','awaiting_approval','claimed')"
 const setCancelled = `
   SET status = 'cancelled', failure_reason = ?, lease_owner = NULL, lease_until = NULL,
       version = version + 1, updated_at = ?
@@ -31,6 +32,24 @@ const setCancelled = `
 
 function toCommitmentRecord(row: CommitmentRow): CommitmentRecord {
   return { ...row, target: parseUnifiedScopeKey(row.targetScopeKey) }
+}
+
+/** Runs in the caller's transaction, including the host's atomic subject erasure. */
+export function redactCommitments(db: DatabaseSync, agentId: string, createdBy: string, scopeKey: string | null, at: number): number {
+  const where = 'agent_id = ? AND created_by = ?' + (scopeKey === null ? '' : ' AND target_scope_key = ?')
+  const bindings = scopeKey === null ? [agentId, createdBy] : [agentId, createdBy, scopeKey]
+  const cancelled = db.prepare(`SELECT count(*) AS n FROM unified_commitments WHERE ${where} AND ${cancellable}`).get(...bindings)
+  db.prepare(`
+    UPDATE unified_commitments SET status = CASE WHEN ${cancellable} THEN 'cancelled'
+      WHEN status = 'executing' THEN 'unknown' ELSE status END,
+      title = '[REDACTED]', payload_json = '{}', result_json = NULL, cron_expr = NULL,
+      failure_reason = CASE WHEN status IN ('unknown','executing') THEN 'subject_purged_verification_required' ELSE 'subject_purged' END,
+      lease_owner = NULL, lease_until = NULL, version = version + 1, updated_at = ?
+    WHERE ${where} AND (title <> '[REDACTED]' OR payload_json <> '{}' OR result_json IS NOT NULL
+      OR failure_reason IS NULL OR failure_reason NOT IN ('subject_purged','subject_purged_verification_required')
+      OR status IN ('claimed','pending','awaiting_approval','executing'))
+  `).run(at, ...bindings)
+  return Number(cancelled?.n)
 }
 
 export function createSqliteCommitmentStore(db: DatabaseSync): UnifiedCommitmentStore {
@@ -52,7 +71,9 @@ export function createSqliteCommitmentStore(db: DatabaseSync): UnifiedCommitment
       if (input.trustDomain !== target.trustDomain) {
         throw new Error('Commitment trustDomain must match target.trustDomain')
       }
+      if (input.agentId !== target.agentId) throw new Error('Commitment agentId must match target.agentId')
       const targetScopeKey = serializeUnifiedScopeKey(target)
+      const executionClass = executionClassFor(input)
 
       return runSqliteTransaction(db, () => {
         if (input.idempotencyKey !== undefined) {
@@ -63,17 +84,18 @@ export function createSqliteCommitmentStore(db: DatabaseSync): UnifiedCommitment
         }
 
         const id = input.id ?? randomUUID()
-        const status = input.riskTier === 'L2_CONFIRM_REQUIRED' ? 'awaiting_approval' : 'pending'
+        const status = executionClass === 'unclassified' ? 'unknown' : input.riskTier === 'L2_CONFIRM_REQUIRED' ? 'awaiting_approval' : 'pending'
         db.prepare(`
           INSERT INTO unified_commitments (
             id, agent_id, trust_domain, target_scope_key, target_scope_kind, target_scope_id,
             created_by, kind, risk_tier, title, payload_json, idempotency_key,
-            schedule_at, cron_expr, status, max_attempts, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            schedule_at, cron_expr, status, max_attempts, created_at, updated_at, execution_class, failure_reason
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           id, input.agentId, target.trustDomain, targetScopeKey, target.scopeKind, target.scopeId,
           input.createdBy, input.kind, input.riskTier, input.title, input.payloadJson, input.idempotencyKey ?? null,
           input.scheduleAt, input.cronExpr ?? null, status, input.maxAttempts ?? 3, input.now, input.now,
+          executionClass, executionClass === 'unclassified' ? 'unclassified_deferred_action' : null,
         )
         const record = readCommitment(id)
         if (!record) throw new Error('Commitment missing after insert')
@@ -143,8 +165,11 @@ export function createSqliteCommitmentStore(db: DatabaseSync): UnifiedCommitment
       const limit = Number.isNaN(requestedLimit) ? 20 : Math.max(0, Math.min(100, Math.trunc(requestedLimit)))
       const leaseUntil = input.now + input.leaseDurationMs
       return runSqliteTransaction(db, () => {
-        const conditions = ["status = 'pending'", 'schedule_at <= ?']
-        const params: SQLInputValue[] = [input.now]
+        const worker = input.worker ?? 'scheduler'
+        if (!Object.hasOwn(workerClasses, worker) || !input.leaseOwner.trim() || !Number.isSafeInteger(leaseUntil) ||
+            input.leaseDurationMs <= 0) throw new TypeError('Invalid commitment worker or lease')
+        const conditions = ["status = 'pending'", 'schedule_at <= ?', 'execution_class = ?']
+        const params: SQLInputValue[] = [input.now, workerClasses[worker]]
         if (input.agentId !== undefined) {
           params.push(input.agentId)
           const extra = input.additionalOwnerReminderAgentIds ?? []
@@ -206,22 +231,20 @@ export function createSqliteCommitmentStore(db: DatabaseSync): UnifiedCommitment
            pre_dispatch_proof_sha256 = NULL, result_json = COALESCE(?, result_json)`
       const scheduleParams = nextScheduleAt === undefined ? [] : [nextScheduleAt]
 
-      // Workers may complete directly from claimed for work without external dispatch.
-      // For an unknown commitment, the caller must first verify delivery externally.
-      // Reconciliation may use a matching lease owner or an ownerless record. A new
-      // schedule supplied during reconciliation represents the next occurrence.
+      if (nextScheduleAt !== undefined && !Number.isSafeInteger(nextScheduleAt)) return null
       return updateCommitment(input.id, `
         UPDATE unified_commitments
         SET ${outcome}, lease_owner = NULL, lease_until = NULL, failure_reason = NULL,
             version = version + 1, updated_at = ?
-        WHERE id = ? AND (
-          (${activeLease}) OR (status = 'unknown' AND (lease_owner = ? OR lease_owner IS NULL))
-        )
-      `, ...scheduleParams, input.resultJson ?? null, input.now, input.id, input.leaseOwner, input.now, input.leaseOwner)
+        WHERE id = ? AND ${activeLease}
+          AND (status = 'executing' OR (execution_class = 'reminder' AND risk_tier = 'L0_READ'))
+          ${nextScheduleAt === undefined ? '' : "AND execution_class = 'reminder'"}
+      `, ...scheduleParams, input.resultJson ?? null, input.now, input.id, input.leaseOwner, input.now)
     },
 
     async fail(input) {
       const retryAt = input.retryAt
+      if (retryAt !== undefined && readCommitment(input.id)?.executionClass === 'approval_deferred_action') return null
       const outcome = retryAt === undefined
         ? "status = 'failed'"
         : `status = CASE WHEN attempts < max_attempts THEN 'pending' ELSE 'failed' END,
@@ -251,7 +274,8 @@ export function createSqliteCommitmentStore(db: DatabaseSync): UnifiedCommitment
       return runSqliteTransaction(db, () => {
         const requeued = db.prepare(`
           UPDATE unified_commitments
-          SET status = 'pending', lease_owner = NULL, lease_until = NULL, version = version + 1, updated_at = ?
+          SET status = CASE WHEN execution_class = 'approval_deferred_action' THEN 'awaiting_approval' ELSE 'pending' END,
+              lease_owner = NULL, lease_until = NULL, version = version + 1, updated_at = ?
           WHERE status = 'claimed' AND lease_until < ?
         `).run(now, now)
         const markedUnknown = db.prepare(`
@@ -264,11 +288,41 @@ export function createSqliteCommitmentStore(db: DatabaseSync): UnifiedCommitment
       })
     },
 
+    async reconcile(input) {
+      if (!['manual', 'receipt'].includes(input.source) || !['completed', 'failed'].includes(input.outcome) ||
+          !input.actorId.trim() || !/^[a-f0-9]{64}$/iu.test(input.evidenceSha256)) return null
+      return runSqliteTransaction(db, () => {
+        const changed = db.prepare(`
+          UPDATE unified_commitments SET status = ?, lease_owner = NULL, lease_until = NULL,
+            version = version + 1, updated_at = ?, failure_reason = ?
+          WHERE id = ? AND status = 'unknown' AND version = ?
+        `).run(input.outcome, input.now, input.outcome === 'failed' ? 'verified_failed' : null, input.id, input.expectedVersion)
+        if (!changed.changes) return null
+        db.prepare(`
+          INSERT INTO commitment_reconciliations
+          (commitment_id, version, source, actor_id, evidence_sha256, outcome, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `).run(input.id, input.expectedVersion, input.source, input.actorId, input.evidenceSha256, input.outcome, input.now)
+        return readCommitment(input.id)
+      })
+    },
+
+    async approveAndClaim(input) {
+      const until = input.now + input.leaseDurationMs
+      if (!input.leaseOwner.trim() || !Number.isSafeInteger(until) || input.leaseDurationMs <= 0) return null
+      return updateCommitment(input.id, `
+        UPDATE unified_commitments SET status = 'claimed', lease_owner = ?, lease_until = ?,
+          attempts = attempts + 1, version = version + 1, updated_at = ?
+        WHERE id = ? AND agent_id = ? AND version = ? AND status = 'awaiting_approval'
+          AND execution_class = 'approval_deferred_action' AND risk_tier = 'L2_CONFIRM_REQUIRED' AND schedule_at <= ?
+      `, input.leaseOwner, until, input.now, input.id, input.agentId, input.expectedVersion, input.now)
+    },
+
     async approve(id, now) {
       return updateCommitment(id, `
         UPDATE unified_commitments
         SET status = 'pending', version = version + 1, updated_at = ?
-        WHERE id = ? AND status = 'awaiting_approval'
+        WHERE id = ? AND status = 'awaiting_approval' AND execution_class NOT IN ('approval_deferred_action','unclassified')
       `, now, id)
     },
 
@@ -279,20 +333,22 @@ export function createSqliteCommitmentStore(db: DatabaseSync): UnifiedCommitment
     },
 
     async cancel(id, reason, now) {
-      return updateCommitment(id, `
-        UPDATE unified_commitments ${setCancelled} WHERE id = ? AND ${cancellable}
-      `, reason, now, id)
+      return runSqliteTransaction(db, () => {
+        const cancelled = db.prepare(`UPDATE unified_commitments ${setCancelled} WHERE id = ? AND ${cancellable}`).run(reason, now, id)
+        if (cancelled.changes) return readCommitment(id)
+        // Cancellation after dispatch can only withdraw authority. It cannot attest the external outcome.
+        db.prepare(`
+          UPDATE unified_commitments SET status = 'unknown', failure_reason = 'cancel_requested_after_dispatch',
+            lease_owner = NULL, lease_until = NULL, version = version + 1, updated_at = ?
+          WHERE id = ? AND status = 'executing'
+        `).run(now, id)
+        return null
+      })
     },
 
     async purgeSubject(agentId, createdBy, target, now = Date.now()) {
-      const params = ['subject_purged', now, agentId, createdBy]
-      if (target !== undefined) params.push(serializeUnifiedScopeKey(target))
-      const result = db.prepare(`
-        UPDATE unified_commitments ${setCancelled}
-        WHERE agent_id = ? AND created_by = ? AND ${cancellable}
-              ${target === undefined ? '' : 'AND target_scope_key = ?'}
-      `).run(...params)
-      return { cancelled: Number(result.changes) }
+      const scopeKey = target === undefined ? null : serializeUnifiedScopeKey(target)
+      return runSqliteTransaction(db, () => ({ cancelled: redactCommitments(db, agentId, createdBy, scopeKey, now) }))
     },
   }
 }

@@ -107,7 +107,6 @@ test('parses split CRLF SSE frames and assembles interleaved native tool calls',
         { index: 0, id: 'ca', function: { name: 're', arguments: '{"q":' } },
       ],
     } })}]}`, '',
-    'data: {broken json}', '',
     `data:${JSON.stringify({ choices: [{ delta: {
       reasoning: ' check', tool_calls: [
         { index: 0, id: 'll_read', function: { name: 'ad', arguments: '"雪"}' } },
@@ -136,12 +135,12 @@ test('parses split CRLF SSE frames and assembles interleaved native tool calls',
   ])
 })
 
-test('flushes an unterminated SSE frame and ignores malformed records', () => {
+test('flushes an unterminated marker and accepts standalone records without blank separators', () => {
   const parser = createSseStreamParser()
-  assert.deepEqual(parser.push('data: malformed\ndata:{"usage":{"input_tokens":0,"output_tokens":2}}\ndata:'), [])
+  assert.deepEqual(parser.push('data:{"choices":[{"finish_reason":"stop"}]}\ndata:{"usage":{"input_tokens":0,"output_tokens":2}}\ndata:'), [])
   assert.deepEqual(parser.push(' [DONE]'), [])
   assert.deepEqual(parser.flush(), [
-    { type: 'usage', usage: { inputTokens: 0, outputTokens: 2 } }, { type: 'done', finishReason: null },
+    { type: 'done', finishReason: 'stop' }, { type: 'usage', usage: { inputTokens: 0, outputTokens: 2 } },
   ])
   assert.deepEqual(parser.flush(), [])
 })
@@ -628,14 +627,21 @@ test('feeds denied, unknown, invalid and throwing tool outcomes back to the mode
   assert.deepEqual(events.flatMap(event => event.type === 'tool_call_result' ? [event.status] : []), ['failed', 'failed', 'failed', 'failed'])
 })
 
-test('an SSE ending before a finish marker cannot publish partial speech, text, or tool writes', async context => {
+for (const ending of [
+  { wire: '', error: /completion marker/u },
+  { wire: 'data: [DONE]\n\n', error: /completion marker/u },
+  { wire: 'data: {broken json}\n\ndata: [DONE]\n\n', error: /Malformed OpenAI/u },
+  { wire: 'data: {"choices":[{"delta":{"content":42}}]}\n\ndata: [DONE]\n\n', error: /Malformed OpenAI/u },
+  { wire: 'data: {"error":{"message":"rate limited","code":429}}\n\ndata: [DONE]\n\n', error: /upstream error/u },
+  { wire: 'data: {"choices":[{"finish_reason":"tool_calls"}]}\n\nevent: error\ndata: upstream failed\n\n', error: /upstream error/u },
+]) test('a broken SSE ending cannot publish partial speech, text, or tool writes (' + ending.error.source + ')', async context => {
   const events: KernelStreamEvent[] = []
   let actions = 0
   const provider = createOpenAiStreamingProvider({ endpointUrl, async fetch() {
     const delta = { content: 'Unfinished', reasoning_content: 'Thinking', tool_calls: [
       { id: 'a', function: { name: 'write', arguments: '{}' } },
     ] }
-    return new Response('data: ' + JSON.stringify({ choices: [{ delta }] }) + '\n\n',
+    return new Response('data: ' + JSON.stringify({ choices: [{ delta }] }) + '\n\n' + ending.wire,
       { headers: { 'Content-Type': 'text/event-stream' } })
   } })
   const { kernel, storage } = setupKernel(context, provider, {
@@ -646,7 +652,7 @@ test('an SSE ending before a finish marker cannot publish partial speech, text, 
   const result = await kernel.runTurn(turn(), event => events.push(event))
   assert.equal(result.status, 'failed')
   assert.equal(result.replyText, '')
-  assert.match(result.errorMessage ?? '', /completion marker/u)
+  assert.match(result.errorMessage ?? '', ending.error)
   assert.ok(!events.some(event => event.type === 'text_delta' || event.type === 'reasoning_delta'))
   assert.equal(actions, 0)
   assert.deepEqual((await storage.working.listRecentMessages(ownerScope)).map(message => message.role), ['user'])

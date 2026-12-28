@@ -63,7 +63,6 @@ test('OpenAI optional model controls preserve the default body and retry one com
   const checkedBeforePost: number[] = []
   let rejectedStatus: number | undefined
   let ensureChecks = 0
-  let canceledBodies = 0
   const provider = createOpenAiStreamingProvider({
     endpointUrl: 'https://fixture.example/v1/chat/completions',
     async fetch(_url, init) {
@@ -72,7 +71,7 @@ test('OpenAI optional model controls preserve the default body and retry one com
       if (rejectedStatus) {
         const status = rejectedStatus
         rejectedStatus = undefined
-        return new Response(new ReadableStream({ cancel() { canceledBodies++ } }), { status })
+        return Response.json({ error: { param: 'thinking', message: 'Unsupported parameter' } }, { status })
       }
       return modelReply('ready')
     },
@@ -99,7 +98,6 @@ test('OpenAI optional model controls preserve the default body and retry one com
     assert.deepEqual(bodies.splice(0).slice(1), [defaultBody])
     assert.deepEqual(checkedBeforePost, [1, 2])
   }
-  assert.equal(canceledBodies, 2)
 })
 
 test('OpenAI forwards configured reasoning effort except for explicitly disabled thinking', async () => {
@@ -270,7 +268,7 @@ test('OpenAI compatibility fallback checks authority and stops after the second 
     endpointUrl: 'https://fixture.example/v1/chat/completions',
     async fetch() {
       requests++
-      return new Response('Unsupported request', { status: 400 })
+      return new Response('Unsupported parameter: thinking', { status: 400 })
     },
   })
   const request = { model: 'fixture', messages: [], stream: false, disableThinking: true } as const
@@ -448,9 +446,9 @@ test('Goal research uses focused queries, enriches public evidence, and supersed
 
 async function failedCommitment(storage: UnifiedStoragePort, id: string, title: string, reason: string, time: number, unknown = false) {
   await storage.commitments.create({ id, title, agentId, target: ownerScope, trustDomain: 'owner', createdBy: ownerUserId,
-    kind: 'deferred_action', riskTier: 'L1_SAFE_WRITE', payloadJson: '{}', scheduleAt: time, now: time })
+    kind: 'deferred_action', executionClass: 'device_deferred_action', riskTier: 'L1_SAFE_WRITE', payloadJson: '{}', scheduleAt: time, now: time })
   const leaseOwner = 'wp5-fixture'
-  assert.ok(await storage.commitments.claimDue({ id, leaseOwner, now: time, leaseDurationMs: hour }))
+  assert.ok(await storage.commitments.claimDue({ worker: 'device', id, leaseOwner, now: time, leaseDurationMs: hour }))
   assert.ok(await storage.commitments.beginExecution({ id, leaseOwner, now: time, preDispatchProofSha256: 'a'.repeat(64) }))
   const outcome = { id, leaseOwner, now: time, reason }
   const settled = unknown ? await storage.commitments.markUnknown(outcome) : await storage.commitments.fail(outcome)

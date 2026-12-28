@@ -103,7 +103,8 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
   function progress(task: CrossDeviceTaskRecord): DeviceGatewayFrame {
     const { taskId, status, title, resultSummary, sourceDeviceId, targetDeviceId, updatedAt } = task
     return {
-      type: 'task_progress', taskId, status, summary: displayText(resultSummary ?? title, 'Cross-device task'), updatedAt,
+      type: 'task_progress', taskId, status: status === 'unknown' ? 'running' : status,
+      summary: displayText(status === 'unknown' ? '执行结果待核实，请勿重试。' : resultSummary ?? title, 'Cross-device task'), updatedAt,
       ...(allowsCompanionIdentifier(sourceDeviceId, allowsText) ? { sourceDeviceId } : {}),
       ...(allowsCompanionIdentifier(targetDeviceId, allowsText) ? { targetDeviceId } : {}),
     }
@@ -310,6 +311,10 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
     await Promise.all(participants.map(deviceId => send(deviceId, progress(running))))
     await send(sourceDeviceId, { type: 'presence_hint', state: 'working', detail: displayTitle, ts: running.updatedAt })
     const outcome = await runOwnerTurn(`device:${sourceDeviceId}`, {
+      ...(input.parentTaskId === undefined ? {} : { parentTaskId: input.parentTaskId }),
+      ...(input.executionSubject === undefined ? {} : { executionSubject: input.executionSubject }),
+      ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
+      ...(input.leaseGeneration === undefined ? {} : { leaseGeneration: input.leaseGeneration }),
       turnId: taskId, taskId, targetDeviceId, platform: 'device', occurredAt: at, forcedIntent: 'explicit_task',
       delegationDepth: 1, excludeToolNames: ['jarvis_device_dispatch_task'],
       text: `[跨设备任务 #${taskId}] 来源设备: ${sourceDeviceId} -> 目标设备: ${targetDeviceId}\n标题: ${title}\n指令: ${instruction}`,
@@ -360,7 +365,7 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
           }, input.attachments)
           taskId = result.task.taskId
           const { status, resultSummary } = result.task
-          outcome = result.outcome ?? (status === 'queued' || status === 'running'
+          outcome = result.outcome ?? (status === 'queued' || status === 'running' || status === 'unknown'
             ? { status: 'failed', reply: displayText('该任务仍在处理或结果尚未确认，请查看任务记录。') }
             : { status, reply: displayText(resultSummary ?? '') })
           return { reply: outcome.reply, taskId }

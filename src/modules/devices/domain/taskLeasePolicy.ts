@@ -161,14 +161,22 @@ function leaseCoversAction(lease: DeviceTaskLease, toolName: string, input: Read
 }
 
 export function selectTaskLease(input: ActionRiskEvaluationInput, toolName: string): DeviceTaskLease | undefined {
-  const { input: args, scope, ownerUserId, taskId, deviceId, taskLeases, now } = input
+  const { input: args, scope, ownerUserId, taskId, parentTaskId, executionSubject, workspaceId, deviceId, taskLeases, now } = input
   if (!args || !ownerUserId || !deviceId || now === undefined || !Number.isFinite(now) || scope.trustDomain !== 'owner' ||
       !leaseToolKinds.has(toolName)) return undefined
 
-  return taskLeases?.find(lease =>
+  const generation = input.leaseGeneration ?? 1
+  if (!Number.isSafeInteger(generation) || generation < 1 ||
+      (parentTaskId !== undefined && (!taskId || taskId === parentTaskId || !executionSubject || !workspaceId ||
+        input.leaseGeneration === undefined))) return undefined
+  const matches = taskLeases?.filter(lease =>
     lease.ownerUserId === ownerUserId && lease.deviceId === deviceId && lease.taskId === taskId &&
+    lease.parentTaskId === parentTaskId && lease.executionSubject === executionSubject && lease.workspaceId === workspaceId &&
+    (lease.leaseGeneration ?? 1) === generation &&
     lease.scope.trustDomain === scope.trustDomain && lease.scope.agentId === scope.agentId &&
     lease.scope.scopeKind === scope.scopeKind && lease.scope.scopeId === scope.scopeId &&
-    lease.revokedAt === undefined && lease.createdAt <= now && lease.expiresAt > now &&
-    lease.allowedToolKinds.includes(toolName) && leaseCoversAction(lease, toolName, args))
+    lease.revokedAt === undefined && lease.createdAt <= now && lease.expiresAt > now)
+  if (matches?.length !== 1) return undefined
+  const [lease] = matches
+  return lease?.allowedToolKinds.includes(toolName) && leaseCoversAction(lease, toolName, args) ? lease : undefined
 }

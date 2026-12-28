@@ -29,7 +29,7 @@ import { createDefaultActionRiskPolicy } from '../../devices/domain/actionRiskPo
 import { describeRemoteApproval, isAbsoluteDevicePath, refusedReadPath } from '../domain/remoteApproval.js'
 import { recordSoftwareDiscovery } from './remoteOpsTools.js'
 import type { PersonaExtensionPipeline } from '../../../contracts/personaExtension.js'
-import type { CommitmentRecord, HybridSearchHit, UnifiedCommitmentStore, UnifiedScopeKey, WorkingMessageRecord } from '../../../contracts/unifiedStorage.js'
+import type { CommitmentRecord, HybridSearchHit, UnifiedScopeKey, WorkingMessageRecord } from '../../../contracts/unifiedStorage.js'
 import { safeTruncateUnicode } from '../../models/domain/unicodeText.js'
 import { assertValidUnifiedScopeKey, serializeUnifiedScopeKey } from '../../storage/domain/unifiedStorageDomain.js'
 import { attachmentMetadata, isEphemeralQqImageUrl } from '../domain/attachmentMetadata.js'
@@ -199,8 +199,15 @@ function parseJsonObject(json: string): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
-function taskBinding({ taskId, targetDeviceId }: DeviceTaskBinding): DeviceTaskBinding {
-  return { ...(taskId === undefined ? {} : { taskId }), ...(targetDeviceId === undefined ? {} : { targetDeviceId }) }
+function taskBinding({ taskId, targetDeviceId, executionSubject, parentTaskId, workspaceId, leaseGeneration }: DeviceTaskBinding): DeviceTaskBinding {
+  return {
+    ...(taskId === undefined ? {} : { taskId }),
+    ...(targetDeviceId === undefined ? {} : { targetDeviceId }),
+    ...(executionSubject === undefined ? {} : { executionSubject }),
+    ...(parentTaskId === undefined ? {} : { parentTaskId }),
+    ...(workspaceId === undefined ? {} : { workspaceId }),
+    ...(leaseGeneration === undefined ? {} : { leaseGeneration }),
+  }
 }
 
 function riskArguments(call: KernelToolCall): Record<string, unknown> | undefined {
@@ -238,10 +245,10 @@ function addUsage(total: KernelModelUsage | undefined, round: KernelModelUsage):
 }
 
 function readApprovalPayload(record: CommitmentRecord) {
-  if (record.kind !== 'deferred_action' || record.riskTier !== 'L2_CONFIRM_REQUIRED') return null
+  if (record.executionClass !== 'approval_deferred_action' || record.kind !== 'deferred_action' || record.riskTier !== 'L2_CONFIRM_REQUIRED') return null
   try {
     const { toolName, argumentsJson, turnId, callId, platform, accountId, connectionId, conversationId, personaId,
-      targetDeviceId, taskId, remoteSummary, deviceOwnerId, approvedReadPath } = parseJsonObject(record.payloadJson)
+      targetDeviceId, taskId, parentTaskId, executionSubject, workspaceId, leaseGeneration, remoteSummary, deviceOwnerId, approvedReadPath } = parseJsonObject(record.payloadJson)
     if (typeof toolName !== 'string' || typeof argumentsJson !== 'string' || typeof turnId !== 'string'
       || typeof callId !== 'string' || typeof platform !== 'string') return null
     if (record.idempotencyKey !== `kernel-l2:${turnId}:${callId}` || record.title !== toolName) return null
@@ -249,6 +256,10 @@ function readApprovalPayload(record: CommitmentRecord) {
       ...(typeof targetDeviceId === 'string' ? { targetDeviceId } : {}),
       ...(typeof deviceOwnerId === 'string' ? { deviceOwnerId } : {}),
       ...(typeof taskId === 'string' ? { taskId } : {}),
+      ...(typeof parentTaskId === 'string' ? { parentTaskId } : {}),
+      ...(typeof executionSubject === 'string' ? { executionSubject } : {}),
+      ...(typeof workspaceId === 'string' ? { workspaceId } : {}),
+      ...(typeof leaseGeneration === 'number' ? { leaseGeneration } : {}),
       ...(typeof remoteSummary === 'string' ? { remoteSummary } : {}),
       ...(isAbsoluteDevicePath(approvedReadPath) ? { approvedReadPath } : {}),
       ...(typeof accountId === 'string' ? { accountId } : {}),
@@ -258,23 +269,6 @@ function readApprovalPayload(record: CommitmentRecord) {
   } catch {
     return null
   }
-}
-
-async function claimApprovedAction(
-  store: UnifiedCommitmentStore,
-  approved: CommitmentRecord,
-  leaseOwner: string,
-  now: number,
-): Promise<CommitmentRecord | undefined> {
-  const claimed = await store.claimDue({
-    id: approved.id,
-    now,
-    leaseOwner,
-    leaseDurationMs: approvalLeaseDurationMs,
-    limit: 1,
-    agentId: approved.agentId,
-  })
-  return claimed.find(record => record.id === approved.id)
 }
 
 function canRunReadOnly(tool: KernelToolDefinition, decision: ActionRiskDecision): boolean {
@@ -446,7 +440,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
 
   function activeLeases(input: KernelTurnInput) {
     return storage.remoteOps?.listActiveTaskLeases({ ownerUserId: input.senderId, scope: input.scope, now: now(),
-      ...(input.taskId ? { taskId: input.taskId } : {}) }) ?? []
+      ...taskBinding(input), ...(input.targetDeviceId ? { deviceId: input.targetDeviceId } : {}) }) ?? []
   }
 
   function evaluateRisk(scope: UnifiedScopeKey, tool: KernelToolDefinition, args?: Record<string, unknown>, turn?: KernelTurnInput): ActionRiskDecision {
@@ -463,7 +457,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         ...(tool.deviceId ? { deviceId: tool.deviceId } : {}),
         ...(tool.deviceToolName ? { deviceToolName: tool.deviceToolName } : {}),
         ...(tool.ownerUserId ? { ownerUserId: tool.ownerUserId } : {}),
-        ...(turn?.taskId ? { taskId: turn.taskId } : {}),
+        ...(turn ? taskBinding(turn) : {}),
         ...(canUseLease ? { taskLeases: activeLeases(turn), now: now() } : {}),
         deviceTool,
         declaredRiskTier: riskTier,
@@ -715,7 +709,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       if (scope.trustDomain === 'owner' && !input.delegationDepth && !resume &&
           /^(?:请|希洛[，, ]*)?(?:先别改了|先别修改|收回权限|撤销(?:本次)?(?:任务)?授权)(?:[，,。！!\s]|$)/u.test((input.sourceMessageText ?? input.text).trim())) {
         storage.remoteOps?.revokeTaskLeases({ ownerUserId: input.senderId, scope, now: now(),
-          ...(input.taskId ? { taskId: input.taskId } : {}) })
+          ...taskBinding(input), ...(input.targetDeviceId ? { deviceId: input.targetDeviceId } : {}) })
       }
       const ambient = classification.mode === 'public_ambient'
       yield { type: 'turn_classified', classification }
@@ -1135,7 +1129,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
           messages: compactKernelModelContext({ system, history, turn: turnMessages, maxChars: maxContextChars }),
           ...(modelTools.length && !awaitingApproval && !synthesizing ? { tools: modelTools } : {}),
           stream: true,
-        }, completionOptions)) {
+        }, { ...completionOptions, allowRetry: round === 1 && !resume })) {
           await ensureCurrent()
           assertCurrent()
           switch (chunk.type) {
@@ -1324,7 +1318,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
                 trustDomain: scope.trustDomain,
                 target: scope,
                 createdBy: input.senderId,
-                kind: 'deferred_action',
+                kind: 'deferred_action', executionClass: 'approval_deferred_action',
                 riskTier: 'L2_CONFIRM_REQUIRED',
                 title: tool.name,
                 payloadJson,
@@ -1507,12 +1501,11 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     const claim = approvalClaims.then(async () => {
       const timestamp = clock()
       if (record.scheduleAt > timestamp) return { status: 'failed', output: 'Commitment is not due' } as const
-      const approved = await store.approve(commitmentId, timestamp)
-      if (!approved) return { status: 'not_awaiting_approval' } as const
-      const action = await claimApprovedAction(store, approved, leaseOwner, timestamp)
-      if (action) return { status: 'claimed', action } as const
-      report('failed', 'tool_approval_failed')
-      return { status: 'failed', output: 'Could not claim the approved action' } as const
+      const action = await store.approveAndClaim({
+        id: commitmentId, agentId: record.agentId, expectedVersion: record.version,
+        leaseOwner, leaseDurationMs: approvalLeaseDurationMs, now: timestamp,
+      })
+      return action ? { status: 'claimed', action } as const : { status: 'not_awaiting_approval' } as const
     })
     approvalClaims = claim.then(() => {}, () => {})
     const claimed = await claim.catch(reportApprovalError)
@@ -1535,7 +1528,6 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     async function markUnknown(reason: string) {
       const output = screenText(reason)
       const settled = await store.markUnknown({ id: commitmentId, leaseOwner, reason: output, now: clock() })
-        ?? await store.get(commitmentId)
       return { status: 'unknown', output, settled: settled?.status === 'unknown' } as const
     }
     async function fail(reason: string) {

@@ -325,6 +325,10 @@ export interface DeviceTransportConnection {
 }
 
 export interface ActionRiskEvaluationInput {
+  readonly parentTaskId?: string
+  readonly executionSubject?: string
+  readonly workspaceId?: string
+  readonly leaseGeneration?: number
   readonly input?: Readonly<Record<string, unknown>>
   readonly deviceId?: string
   readonly deviceToolName?: string

@@ -1,4 +1,5 @@
 import type { StreamingModelProvider } from '../contracts/agentKernel.js'
+import { createStreamingModelRequestBudget } from '../modules/kernel/infrastructure/openaiStreamingProvider.js'
 
 export const maxModelProviders = 8
 export const maxModelWeight = 100
@@ -102,13 +103,19 @@ export function weightedStreamingProvider<T>(source: ModelPool<T> | (() => Model
     return {
       async *streamCompletion(request, options) {
         selected ??= pool.pick()
-        const firstRequest = !started
+        const allowRetry = !started && options?.allowRetry !== false && !request.messages?.some(message => message.role === 'tool')
         started = true
-        for (let attempt = 0; ; attempt++) {
-          let emitted = false
+        const requestBudget = options?.requestBudget ?? createStreamingModelRequestBudget(allowRetry)
+        const routedOptions = { ...options, allowRetry, requestBudget }
+        let failedOver = false
+        let emitted = false
+        for (;;) {
+          const attemptsBefore = requestBudget.attempts
           try {
-            for await (const chunk of provider(selected, pool).streamCompletion(request, options)) {
-              emitted = true
+            for await (const chunk of provider(selected, pool).streamCompletion(request, routedOptions)) {
+              emitted ||= chunk.type === 'tool_call_delta' ||
+                (chunk.type === 'text_delta' || chunk.type === 'reasoning_delta') && !!chunk.delta ||
+                chunk.type === 'usage' && Object.values(chunk.usage).some(value => value !== undefined)
               yield chunk
             }
             pool.succeeded(selected)
@@ -117,12 +124,15 @@ export function weightedStreamingProvider<T>(source: ModelPool<T> | (() => Model
             const failure = error as { httpStatus?: unknown; retryAfter?: unknown } | null
             if (failure?.httpStatus !== 429) throw error
             pool.limited(selected, failure.retryAfter)
-            if (!firstRequest || attempt !== 0 || emitted || !pool.available(selected) ||
+            // Providers that do not manage the transport budget represent one upstream attempt.
+            if (requestBudget.attempts === attemptsBefore && requestBudget.remaining > 0) requestBudget.startAttempt()
+            if (!allowRetry || failedOver || !requestBudget.remaining || emitted || !pool.available(selected) ||
                 options?.signal?.aborted || options?.isCurrent?.() === false) throw error
             await options?.ensureCurrent?.()
             options?.signal?.throwIfAborted()
-            if (options?.isCurrent?.() === false || !pool.available(selected)) throw error
+            if (options?.isCurrent?.() === false || !requestBudget.remaining || !pool.available(selected)) throw error
             selected = pool.pick(selected)
+            failedOver = true
             onFailover?.()
           }
         }

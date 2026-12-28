@@ -179,7 +179,7 @@ export {
 } from '../modules/events/domain/eventPolicy.js'
 export { createJarvisEventBus, type JarvisEventBusOptions } from '../modules/events/infrastructure/jarvisEventBus.js'
 export {
-  createProactiveScheduler, type CommitmentDispatchOutcome, type ProactiveScheduler,
+  createProactiveScheduler, createDeferredEventWorker, type CommitmentDispatchOutcome, type ProactiveScheduler,
   type ProactiveSchedulerOptions, type ProactiveSchedulerTickReport,
 } from '../modules/events/infrastructure/proactiveScheduler.js'
 export {

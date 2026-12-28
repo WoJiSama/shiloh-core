@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { legacyExecutionClass } from '../domain/commitmentRouting.js'
 import type {
   CommitmentCreateInput,
   LongTermMemoryInput,
@@ -550,7 +551,7 @@ export async function applyUnifiedImport(
       counts.commitments.alreadyPresent++
       continue
     }
-    const { created } = await storage.commitments.create(row.value)
+    const { created } = await storage.commitments.create({ ...row.value, executionClass: legacyExecutionClass(row.value) })
     counts.commitments[created ? 'imported' : 'alreadyPresent']++
   }
   return { version, planHash, appliedAt, counts, redactions, issues }

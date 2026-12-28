@@ -116,7 +116,7 @@ function createUpdates(db: DatabaseSync): DeviceUpdateStore {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   const get = db.prepare(`${selectUpdates} WHERE update_id = ?`)
-  const updateStatus = db.prepare('UPDATE device_ota_updates SET status = ?, detail = ?, updated_at = ? WHERE update_id = ?')
+  const updateStatus = db.prepare("UPDATE device_ota_updates SET status = ?, detail = ?, updated_at = ? WHERE update_id = ? AND status <> 'unknown'")
 
   return {
     create(record) {
@@ -146,7 +146,7 @@ function createTasks(db: DatabaseSync): CrossDeviceTaskStore {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   const get = db.prepare(`${selectTasks} WHERE task_id = ?`)
-  const updateStatus = db.prepare('UPDATE cross_device_tasks SET status = ?, result_summary = ?, updated_at = ? WHERE task_id = ?')
+  const updateStatus = db.prepare("UPDATE cross_device_tasks SET status = ?, result_summary = ?, updated_at = ? WHERE task_id = ? AND status <> 'unknown'")
 
   return {
     create(record) {

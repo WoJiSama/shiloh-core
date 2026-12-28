@@ -25,6 +25,7 @@ export type DeviceUpdateStatus =
   | 'succeeded'
   | 'rolled_back'
   | 'failed'
+  | 'unknown'
 
 export interface DeviceUpdateRecord {
   readonly updateId: string
@@ -45,6 +46,7 @@ export type CrossDeviceTaskStatus =
   | 'awaiting_approval'
   | 'completed'
   | 'failed'
+  | 'unknown'
 
 export interface CrossDeviceTaskRecord {
   readonly taskId: string
@@ -121,7 +123,7 @@ export interface DeviceOtaServicePort {
   triggerUpdate(request: DeviceOtaTriggerRequest): Promise<DeviceOtaTriggerResult>
   handleUpdateStatus(deviceId: string, status: {
     readonly updateId: string
-    readonly phase: Exclude<DeviceUpdateStatus, 'queued'>
+    readonly phase: Exclude<DeviceUpdateStatus, 'queued' | 'unknown'>
     readonly version: string
     readonly detail?: string
     readonly ts: number
@@ -131,6 +133,10 @@ export interface DeviceOtaServicePort {
 
 /** Selected by the authenticated entry point and carried through approval and continuation. */
 export interface DeviceTaskBinding {
+  readonly parentTaskId?: string
+  readonly executionSubject?: string
+  readonly workspaceId?: string
+  readonly leaseGeneration?: number
   readonly targetDeviceId?: string
   readonly taskId?: string
 }

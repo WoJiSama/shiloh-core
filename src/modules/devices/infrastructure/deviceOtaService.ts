@@ -10,7 +10,7 @@ import type { JarvisEventBus, JarvisEventInput } from '../../../contracts/eventB
 
 const releaseIdPattern = /^[a-zA-Z0-9._-]{1,64}$/u
 const sha256Pattern = /^[a-fA-F0-9]{64}$/u
-const terminalStatuses = new Set<DeviceUpdateStatus>(['succeeded', 'rolled_back', 'failed'])
+const terminalStatuses = new Set<DeviceUpdateStatus>(['succeeded', 'rolled_back', 'failed', 'unknown'])
 const updateHistoryLimit = 1000
 
 export interface DeviceOtaServiceOptions {

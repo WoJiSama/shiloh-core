@@ -168,6 +168,9 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
     },
 
     async dispatchScheduledCommitment(record, signal) {
+      if (record.executionClass !== 'reminder' || record.kind === 'deferred_action') {
+        return { status: 'failed', reason: 'wrong_commitment_handler' }
+      }
       const boundQqReminder = (record.kind === 'reminder' || record.kind === 'recurring_task') &&
         record.trustDomain === 'owner' && record.target.trustDomain === 'owner' && record.target.scopeKind === 'owner' &&
         record.target.scopeId === ownerUserId && isQqReminderAgent?.(record.agentId) === true

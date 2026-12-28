@@ -256,6 +256,35 @@ test('target binding survives lease approval and continuation, even with another
   assert.deepEqual(actions, ['pc-a/echo continued'])
 })
 
+test('parallel child leases survive approval continuation and can be revoked together by the parent', async t => {
+  const { root, run, approve, request, rounds, actions } = await setup(t)
+  const first = {
+    parentTaskId: 'parent', taskId: 'child-a', targetDeviceId: 'pc-a',
+    workspaceId: 'workspace-a', executionSubject: 'worker-a', leaseGeneration: 1,
+  }
+  const second = {
+    ...first, taskId: 'child-b', targetDeviceId: 'pc-b', workspaceId: 'workspace-b', executionSubject: 'worker-b',
+  }
+  const firstShell = call('pc_run_shell', { command: 'echo first', cwd: root })
+  const secondShell = call('pc_run_shell', { command: 'echo second', cwd: root }, 'pc-b')
+  const firstGrant = await run([request], first)
+  rounds.push([firstShell])
+  assert.equal((await approve(firstGrant.pendingApprovals[0]!.commitmentId, true)).status, 'executed')
+  const secondGrant = await run([{ ...request, args: { ...request.args, deviceId: 'pc-b' } }], second)
+  assert.equal((await approve(secondGrant.pendingApprovals[0]!.commitmentId)).status, 'executed')
+
+  assert.equal((await run([firstShell], first)).outputs[0]?.status, 'succeeded')
+  assert.equal((await run([secondShell], second)).outputs[0]?.status, 'succeeded')
+  assert.equal((await run([firstShell], { ...first, workspaceId: second.workspaceId })).pendingApprovals.length, 1)
+  const revoke = call('jarvis_revoke_task_lease', { revokeChildren: true })
+  assert.equal((await run([revoke], first)).outputs[0]?.status, 'failed')
+  const parentResult = await run([revoke], { taskId: first.parentTaskId })
+  assert.deepEqual(JSON.parse(parentResult.outputs[0]!.content), { revoked: 2 })
+  assert.equal((await run([firstShell], first)).pendingApprovals.length, 1)
+  assert.equal((await run([secondShell], second)).pendingApprovals.length, 1)
+  assert.deepEqual(actions, ['pc-a/echo first', 'pc-a/echo first', 'pc-b/echo second'])
+})
+
 test('software inventory is owner-only and offline queries label the last observation', { timeout: 20_000 }, async t => {
   const { run, a, store, gateway } = await setup(t)
   const discovery = await run([call('pc_discover_software', { query: 'node', limit: 4 })])

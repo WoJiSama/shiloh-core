@@ -10,6 +10,10 @@ interface LeaseRow {
   scope_key: string
   owner_user_id: string
   task_id: string | null
+  parent_task_id: string | null
+  execution_subject: string | null
+  workspace_id: string | null
+  lease_generation: number
   device_id: string
   working_dir: string
   allowed_tool_kinds_json: string
@@ -30,37 +34,77 @@ export function createSqliteRemoteOpsStore(db: DatabaseSync): RemoteOpsStore {
     createTaskLease(lease) {
       if (lease.scope.trustDomain !== 'owner') throw new TypeError('Device task leases require an owner scope')
       const scopeKey = serializeUnifiedScopeKey(lease.scope)
+      const { ownerUserId, taskId, parentTaskId, executionSubject, workspaceId, deviceId } = lease
+      const generation = lease.leaseGeneration ?? 1
+      if (!Number.isSafeInteger(generation) || generation < 1) throw new TypeError('Invalid task lease generation')
+      if (parentTaskId !== undefined && (!parentTaskId.trim() || !taskId?.trim() || taskId === parentTaskId ||
+          !executionSubject?.trim() || !workspaceId?.trim() || lease.leaseGeneration === undefined)) {
+        throw new TypeError('Parallel task leases require a distinct child task, execution subject, workspace and generation')
+      }
+      const binding = [ownerUserId, scopeKey, taskId ?? null, parentTaskId ?? null,
+        executionSubject ?? null, workspaceId ?? null, deviceId] as const
       runSqliteTransaction(db, () => {
-        if (lease.revokedAt === undefined) {
+        if (parentTaskId !== undefined && db.prepare(`
+          SELECT 1 FROM device_task_leases
+          WHERE owner_user_id = ? AND scope_key = ? AND task_id = ? AND parent_task_id = ?
+            AND (execution_subject IS NOT ? OR workspace_id IS NOT ? OR device_id <> ?)
+          LIMIT 1
+        `).get(...binding)) {
+          throw new TypeError('Parallel task lease bindings require separate child task IDs')
+        }
+        const previous = db.prepare(`
+          SELECT MAX(lease_generation) AS generation FROM device_task_leases
+          WHERE owner_user_id = ? AND scope_key = ? AND task_id IS ? AND parent_task_id IS ?
+            AND execution_subject IS ? AND workspace_id IS ? AND device_id = ?
+        `).get(...binding)
+        const previousGeneration = Number(previous?.generation ?? 0)
+        // Existing callers can renew implicit generation-1 grants.
+        if (generation <= previousGeneration && (lease.leaseGeneration !== undefined || previousGeneration !== 1)) {
+          throw new TypeError('Stale task lease generation')
+        }
+        if (lease.revokedAt === undefined || generation > previousGeneration) {
+          const revokedAt = lease.revokedAt === undefined ? lease.createdAt : lease.revokedAt
           db.prepare(`
             UPDATE device_task_leases SET revoked_at = ?
-            WHERE owner_user_id = ? AND scope_key = ? AND task_id IS ? AND revoked_at IS NULL
-          `).run(lease.createdAt, lease.ownerUserId, scopeKey, lease.taskId ?? null)
+            WHERE owner_user_id = ? AND scope_key = ? AND task_id IS ? AND parent_task_id IS ?
+              AND execution_subject IS ? AND workspace_id IS ? AND device_id = ? AND revoked_at IS NULL
+          `).run(revokedAt, ...binding)
         }
         db.prepare(`
           INSERT INTO device_task_leases (
             id, scope_key, owner_user_id, task_id, device_id, working_dir,
-            allowed_tool_kinds_json, constraints_json, approval_id, created_at, expires_at, revoked_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            allowed_tool_kinds_json, constraints_json, approval_id, created_at, expires_at, revoked_at,
+            parent_task_id, execution_subject, workspace_id, lease_generation
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           lease.id, scopeKey, lease.ownerUserId, lease.taskId ?? null, lease.deviceId, lease.workingDir,
           JSON.stringify(lease.allowedToolKinds), JSON.stringify(lease.constraints), lease.approvalId,
           lease.createdAt, lease.expiresAt, lease.revokedAt ?? null,
+          parentTaskId ?? null, executionSubject ?? null, workspaceId ?? null, generation,
         )
       })
     },
-    listActiveTaskLeases({ ownerUserId, scope, taskId, now }) {
+    listActiveTaskLeases({ ownerUserId, scope, taskId, parentTaskId, executionSubject, workspaceId, deviceId, leaseGeneration, now }) {
+      if (parentTaskId !== undefined && leaseGeneration === undefined) return []
       const rows = db.prepare(`
         SELECT * FROM device_task_leases
         WHERE owner_user_id = ? AND scope_key = ? AND task_id IS ?
+          AND parent_task_id IS ? AND execution_subject IS ? AND workspace_id IS ? AND lease_generation = ?
+          AND (? IS NULL OR device_id = ?)
           AND revoked_at IS NULL AND created_at <= ? AND expires_at > ?
         ORDER BY created_at DESC, id
-      `).all(ownerUserId, serializeUnifiedScopeKey(scope), taskId ?? null, now, now) as unknown as LeaseRow[]
+      `).all(ownerUserId, serializeUnifiedScopeKey(scope), taskId ?? null, parentTaskId ?? null, executionSubject ?? null,
+        workspaceId ?? null, leaseGeneration ?? 1, deviceId ?? null, deviceId ?? null, now, now) as unknown as LeaseRow[]
       return rows.map(row => ({
         id: row.id,
         scope: parseUnifiedScopeKey(row.scope_key),
         ownerUserId: row.owner_user_id,
         ...(row.task_id === null ? {} : { taskId: row.task_id }),
+        ...(row.parent_task_id === null ? {} : { parentTaskId: row.parent_task_id }),
+        ...(row.execution_subject === null ? {} : { executionSubject: row.execution_subject }),
+        ...(row.workspace_id === null ? {} : { workspaceId: row.workspace_id }),
+        ...(row.lease_generation === 1 && row.parent_task_id === null &&
+          row.execution_subject === null && row.workspace_id === null ? {} : { leaseGeneration: row.lease_generation }),
         deviceId: row.device_id,
         workingDir: row.working_dir,
         allowedToolKinds: JSON.parse(row.allowed_tool_kinds_json) as string[],
@@ -70,14 +114,26 @@ export function createSqliteRemoteOpsStore(db: DatabaseSync): RemoteOpsStore {
         expiresAt: row.expires_at,
       }))
     },
-    revokeTaskLeases({ ownerUserId, scope, taskId, id, now }) {
-      const whereId = id === undefined ? '' : ' AND id = ?'
-      // An owner revoking from the original conversation may no longer have a delegated task ID.
-      const whereTask = taskId === undefined ? '' : ' AND task_id = ?'
+    revokeTaskLeases({ ownerUserId, scope, taskId, parentTaskId, executionSubject, workspaceId, deviceId, leaseGeneration, id, now }) {
+      if (scope.trustDomain !== 'owner') return 0
+      // A task-bound caller is limited to its binding. A parent or conversation owner can revoke in bulk.
+      const bound = taskId !== undefined || executionSubject !== undefined || workspaceId !== undefined
+      if (bound && parentTaskId !== undefined && leaseGeneration === undefined) return 0
+      const filters: [string, string | number | null | undefined][] = [
+        ['task_id', taskId],
+        ['parent_task_id', bound ? parentTaskId ?? null : parentTaskId],
+        ['execution_subject', bound ? executionSubject ?? null : executionSubject],
+        ['workspace_id', bound ? workspaceId ?? null : workspaceId],
+        ['device_id', deviceId],
+        ['lease_generation', bound ? leaseGeneration ?? 1 : leaseGeneration],
+        ['id', id],
+      ]
+      const supplied = filters.filter((entry): entry is [string, string | number | null] => entry[1] !== undefined)
+      const predicates = supplied.map(([column]) => ` AND ${column} IS ?`).join('')
       const result = db.prepare(`
         UPDATE device_task_leases SET revoked_at = ?
-        WHERE owner_user_id = ? AND scope_key = ? AND revoked_at IS NULL${whereTask}${whereId}
-      `).run(now, ownerUserId, serializeUnifiedScopeKey(scope), ...(taskId === undefined ? [] : [taskId]), ...(id === undefined ? [] : [id]))
+        WHERE owner_user_id = ? AND scope_key = ? AND revoked_at IS NULL${predicates}
+      `).run(now, ownerUserId, serializeUnifiedScopeKey(scope), ...supplied.map(([, value]) => value))
       return Number(result.changes)
     },
     revokeDeviceLeases(deviceId, now) {

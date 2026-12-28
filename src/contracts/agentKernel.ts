@@ -233,8 +233,20 @@ export type ModelStreamChunk =
   | { readonly type: 'usage'; readonly usage: KernelModelUsage }
   | { readonly type: 'done'; readonly finishReason: string | null }
 
+export interface StreamingModelRequestBudget {
+  readonly attempts: number
+  readonly remaining: number
+  readonly signal: AbortSignal | undefined
+  limitTime(timeoutMs: number | undefined): AbortSignal | undefined
+  startAttempt(): void
+}
+
 export interface StreamingModelCallOptions {
   readonly signal?: AbortSignal
+  /** Compatibility retries and route changes are available only on the first model round. */
+  readonly allowRetry?: boolean
+  /** Shared by the router and its underlying transport for a single model round. */
+  readonly requestBudget?: StreamingModelRequestBudget
   onAttachmentsUnavailable?(which: 'images' | 'all'): Promise<void>
   isCurrent?(): boolean
   ensureCurrent?(): Promise<void>

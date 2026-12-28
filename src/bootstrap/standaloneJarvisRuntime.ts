@@ -47,7 +47,7 @@ import {
   createOpenAiStreamingProvider,
   createOpenAiVoiceProviders,
   createPersonaExtensionPipeline,
-  createProactiveScheduler,
+  createProactiveScheduler, createDeferredEventWorker,
   createQqAgentKernelRouter,
   createRhythmPersonaExtension,
   createVoiceSessionController,
@@ -1261,9 +1261,11 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     const recentTasks = crossDeviceOrchestrator.listTasks({ ownerUserId, limit: 15 })
       .filter(task => safeId(task.taskId) && safeId(task.targetDeviceId)).map(task => {
         const { taskId, title, targetDeviceId, status, resultSummary, updatedAt } = task
-        const summary = resultSummary && displayText(resultSummary)
+        const summary = status === 'unknown' ? displayText('执行结果待核实，请勿重试。') : resultSummary && displayText(resultSummary)
         return {
-          taskId, title: displayText(title) || displayText('Cross-device task'), targetDeviceId, status, updatedAt,
+          taskId, title: displayText(title) || displayText('Cross-device task'), targetDeviceId,
+          // Protocol v1 has no unknown state. Keep an unresolved task nonterminal on legacy clients.
+          status: status === 'unknown' ? 'running' as const : status, updatedAt,
           ...(summary ? { summary } : {}),
         }
       })
@@ -1557,6 +1559,14 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     dispatchCommitment: record => ownerBridge.dispatchScheduledCommitment(record),
   })
 
+  const eventWorker = createDeferredEventWorker({
+    storage, eventBus, agentId, now, leaseOwner: `standalone-events:${agentId}`, pollIntervalMs: 15_000,
+    async deliver(event) {
+      const result = await ownerBridge.deliverOwnerEvent(event)
+      return result.recordedInTimeline || result.deliveredChannels.length > 0
+    },
+  })
+
   function resolveLiveVoiceProviders() {
     const voice = currentSettings.voice
     if (!voice.enabled) return undefined
@@ -1741,6 +1751,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       journalService?.stop()
       memoryConsolidator.stop()
       scheduler.stop()
+      eventWorker.stop()
       voiceController.close()
       const sseCleanups = [...activeSseIterators].map(iterator =>
         Promise.resolve().then(() => iterator.return?.()).catch(() => {}),
@@ -1805,6 +1816,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         }
         if (closed || transportsClosed) return
         scheduler.start()
+        eventWorker.start()
         memoryConsolidator.start()
         await innerLife?.start()
       })()

@@ -22,6 +22,8 @@
     "backend:build": "node scripts/backend-build.mjs",
     "backend:test": "node scripts/backend-test.mjs",
     "test:all": "node scripts/backend-test.mjs --suite all",
+    "recovery": "node scripts/core-recovery.mjs",
+    "test:must-pass": "node scripts/backend-test.mjs --file tests/r0Streaming.test.js --file tests/r0Recovery.test.js --file tests/typescript/r0DeviceLease.test.ts --file tests/typescript/r0CommitmentSafety.test.ts --file tests/typescript/agentKernel.test.ts",
     "test:portable": "node scripts/backend-test.mjs --suite portable",
     "test:integration": "node scripts/backend-test.mjs --suite integration",
     "test:platform": "node scripts/backend-test.mjs --suite platform",

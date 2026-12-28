@@ -318,6 +318,8 @@ export interface LongTermMemoryStore {
 
 export type ActionRiskTier = 'L0_READ' | 'L1_SAFE_WRITE' | 'L2_CONFIRM_REQUIRED'
 export type CommitmentKind = 'reminder' | 'delegated_note' | 'deferred_action' | 'recurring_task'
+export type CommitmentExecutionClass = 'reminder' | 'approval_deferred_action' | 'event_deferred_action' | 'device_deferred_action' | 'unclassified'
+export type CommitmentWorker = 'scheduler' | 'event' | 'device'
 export type UnifiedCommitmentStatus =
   | 'pending'
   | 'awaiting_approval'
@@ -329,6 +331,7 @@ export type UnifiedCommitmentStatus =
   | 'cancelled'
 
 export interface CommitmentCreateInput {
+  readonly executionClass?: CommitmentExecutionClass
   readonly id?: string
   readonly agentId: string
   readonly trustDomain: TrustDomain
@@ -346,6 +349,7 @@ export interface CommitmentCreateInput {
 }
 
 export interface CommitmentRecord {
+  readonly executionClass: CommitmentExecutionClass
   readonly id: string
   readonly agentId: string
   readonly trustDomain: TrustDomain
@@ -397,6 +401,8 @@ export interface UnifiedCommitmentStore {
    * Increments `attempts` and sets `leaseOwner` / `leaseUntil`.
    */
   claimDue(input: {
+    /** Omitted only by legacy reminder workers. L2 kernel approvals require approveAndClaim. */
+    readonly worker?: CommitmentWorker
     readonly id?: string
     readonly now: number
     readonly leaseOwner: string
@@ -439,6 +445,24 @@ export interface UnifiedCommitmentStore {
    * - Expired `executing` (side effect outcome uncertain) -> transitioned to `unknown` (NEVER auto-replayed).
    */
   reapExpiredLeases(now: number): Promise<{ requeued: number; markedUnknown: number }>
+  approveAndClaim(input: {
+    readonly id: string
+    readonly agentId: string
+    readonly expectedVersion: number
+    readonly leaseOwner: string
+    readonly leaseDurationMs: number
+    readonly now: number
+  }): Promise<CommitmentRecord | null>
+  /** Trusted host only. Requires an independent receipt or human verification and a version fence. */
+  reconcile(input: {
+    readonly id: string
+    readonly expectedVersion: number
+    readonly actorId: string
+    readonly source: 'manual' | 'receipt'
+    readonly evidenceSha256: string
+    readonly outcome: 'completed' | 'failed'
+    readonly now: number
+  }): Promise<CommitmentRecord | null>
   approve(id: string, now: number): Promise<CommitmentRecord | null>
   reject(id: string, reason: string, now: number): Promise<CommitmentRecord | null>
   cancel(id: string, reason: string, now: number): Promise<CommitmentRecord | null>
@@ -463,6 +487,10 @@ export interface SubjectRedactionResult {
 }
 
 export interface DeviceTaskLease {
+  readonly parentTaskId?: string
+  readonly executionSubject?: string
+  readonly workspaceId?: string
+  readonly leaseGeneration?: number
   readonly id: string
   readonly scope: UnifiedScopeKey
   readonly ownerUserId: string
@@ -492,6 +520,11 @@ export interface DeviceEnvSnapshot {
 }
 
 export interface DeviceTaskLeaseScope {
+  readonly parentTaskId?: string
+  readonly executionSubject?: string
+  readonly workspaceId?: string
+  readonly leaseGeneration?: number
+  readonly deviceId?: string
   readonly ownerUserId: string
   readonly scope: UnifiedScopeKey
   readonly taskId?: string

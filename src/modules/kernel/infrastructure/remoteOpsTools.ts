@@ -11,6 +11,17 @@ const deviceIdParam = { type: 'string', minLength: 2, maxLength: 64 }
 const text = (value: unknown, limit: number): value is string =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= limit && !/[\p{Cc}\p{Cf}]/u.test(value)
 
+function leaseBinding(context: KernelToolContext) {
+  const { taskId, parentTaskId, executionSubject, workspaceId, leaseGeneration } = context
+  return {
+    ...(taskId === undefined ? {} : { taskId }),
+    ...(parentTaskId === undefined ? {} : { parentTaskId }),
+    ...(executionSubject === undefined ? {} : { executionSubject }),
+    ...(workspaceId === undefined ? {} : { workspaceId }),
+    ...(leaseGeneration === undefined ? {} : { leaseGeneration }),
+  }
+}
+
 function leaseRequest(input: Record<string, unknown>, at: number) {
   const { deviceId, workingDir, allowedToolKinds, durationMs = defaultDurationMs, expiresAt } = input
   const constraints = typeof input.constraints === 'string' ? [input.constraints] : input.constraints ?? []
@@ -69,21 +80,31 @@ export function createRemoteOpsTools(store: RemoteOpsStore, gateway: DeviceNodeG
         return failure('目标设备未声明所请求的能力。')
       }
       const id = randomUUID()
-      store.createTaskLease({ ...request, id, ownerUserId, scope: context.scope, createdAt, approvalId: context.approvalId,
-        ...(context.taskId ? { taskId: context.taskId } : {}) })
+      store.createTaskLease({ ...request, ...leaseBinding(context), id, ownerUserId, scope: context.scope,
+        createdAt, approvalId: context.approvalId })
       return success({ leaseId: id, ...request })
     },
   }, {
     name: 'jarvis_revoke_task_lease',
     description: '立即收回主人授权。省略 leaseId 撤销当前任务的租约，普通对话中撤销本会话全部租约。不会终止已启动的作业。',
     riskTier: 'L1_SAFE_WRITE', ownerUserId, reversible: true,
-    parameters: { type: 'object', additionalProperties: false, properties: { leaseId: { type: 'string', maxLength: 128 } } },
-    async execute({ leaseId }, context) {
+    parameters: { type: 'object', additionalProperties: false, properties: {
+      leaseId: { type: 'string', maxLength: 128 },
+      revokeChildren: { type: 'boolean', description: 'Revoke the child leases of the current parent task.' },
+    } },
+    async execute({ leaseId, revokeChildren }, context) {
       if (!owner(context)) return failure('需要主人身份。')
       if (leaseId !== undefined && !text(leaseId, 128)) throw new ToolInputError('Invalid lease ID')
+      if (revokeChildren !== undefined && typeof revokeChildren !== 'boolean') throw new ToolInputError('Invalid child revocation flag')
+      if (revokeChildren && (!context.taskId || context.parentTaskId !== undefined || leaseId !== undefined)) {
+        return failure('Child lease revocation requires the parent task')
+      }
       await context.ensureCurrent()
-      return success({ revoked: store.revokeTaskLeases({ ownerUserId, scope: context.scope, now: now(),
-        ...(context.taskId ? { taskId: context.taskId } : {}), ...(leaseId ? { id: leaseId } : {}) }) })
+      const filters = revokeChildren ? { parentTaskId: context.taskId! } : {
+        ...leaseBinding(context), ...(context.targetDeviceId === undefined ? {} : { deviceId: context.targetDeviceId }),
+        ...(leaseId ? { id: leaseId } : {}),
+      }
+      return success({ revoked: store.revokeTaskLeases({ ownerUserId, scope: context.scope, now: now(), ...filters }) })
     },
   }, {
     name: 'jarvis_device_env_snapshots',

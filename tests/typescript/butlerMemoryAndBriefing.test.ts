@@ -819,9 +819,9 @@ test('briefing reports live commitments, L2 approvals, devices and cross-device 
   await storage.commitments.create(commitment('l2', '确认设备更新', at + 48 * hour, { kind: 'deferred_action', riskTier: 'L2_CONFIRM_REQUIRED' }))
   const otherScope = { ...ownerScope, agentId: 'shiloh-other' }
   await storage.commitments.create(commitment('other-agent', '其他代理提醒', at + hour, { agentId: otherScope.agentId, target: otherScope }))
-  const { record: action } = await storage.commitments.create(commitment('unknown', '核实同步结果', at - 1, { kind: 'deferred_action' }))
+  const { record: action } = await storage.commitments.create(commitment('unknown', '核实同步结果', at - 1, { kind: 'deferred_action', executionClass: 'device_deferred_action' }))
   const leaseOwner = 'test-worker'
-  await storage.commitments.claimDue({ id: action.id, now: at, leaseOwner, leaseDurationMs: hour })
+  await storage.commitments.claimDue({ worker: 'device', id: action.id, now: at, leaseOwner, leaseDurationMs: hour })
   assert.ok(await storage.commitments.beginExecution({ id: action.id, leaseOwner, preDispatchProofSha256: 'a'.repeat(64), now: at }))
   assert.equal((await storage.commitments.markUnknown({ id: action.id, leaseOwner, reason: 'Uncertain result', now: at }))?.status, 'unknown')
 

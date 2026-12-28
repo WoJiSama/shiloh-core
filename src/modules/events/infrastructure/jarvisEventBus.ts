@@ -47,6 +47,7 @@ export function createJarvisEventBus(options: JarvisEventBusOptions = {}): Jarvi
       target,
       createdBy: 'jarvis-event-bus',
       kind: wakeAt === undefined ? 'deferred_action' : 'reminder',
+      executionClass: wakeAt === undefined ? 'event_deferred_action' : 'reminder',
       riskTier: 'L1_SAFE_WRITE',
       title: event.title,
       payloadJson: JSON.stringify({ event, ruleId: rule.id, action: rule.action }),
