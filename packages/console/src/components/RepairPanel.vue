@@ -301,7 +301,7 @@ function nextArtifact() {
 
     <template v-if="repairs && !error">
       <NCard v-for="plan in repairs.plans" :key="plan.id" size="small" :title="plan.id">
-        <p>批准后，目标设备可执行此 L2 有界修复，并向下列仓库和分支推送指定文件的变更。</p>
+        <p>批准后，目标设备可执行此需确认的有界修复，并向下列仓库和分支推送指定文件的变更。</p>
         <dl class="facts">
           <div>
             <dt>推送仓库</dt>
@@ -372,7 +372,7 @@ function nextArtifact() {
           <p v-else-if="task.deadlineMs <= now">申请已过截止时间。</p>
           <div v-if="confirmation?.action === 'approve' && confirmation.taskId === task.taskId">
             <p>
-              确认授权设备 {{ plan.deviceId }} 执行此 L2 修复并推送至 {{ plan.fullName }} ·
+              确认授权设备 {{ plan.deviceId }} 执行此需确认的修复并推送至 {{ plan.fullName }} ·
               {{ plan.target.targetRef }} · {{ plan.path }}？
             </p>
             <div class="actions">

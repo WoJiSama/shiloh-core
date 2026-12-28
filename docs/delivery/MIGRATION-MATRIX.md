@@ -1,0 +1,698 @@
+# 控制台迁移矩阵
+
+基准为 f705431c。表中路由是功能归属入口。旧链接和二级操作面板继续使用原路径。每项请求均须通过宿主当前登录态及 operation 授权。会话项还要检查当前绑定及修订号。所有写操作提交前复核，审批、设备和仓库权限由各服务独立判定。认证、文件传输和专用设备通道另受各自的入口守卫约束。
+
+## 原有操作（146）
+
+|操作与功能|HTTP 路径|权限范围|入口|
+|---|---|---|---|
+|workspace.read|GET /api/workspace|主人|/workspace|
+|repairs.list|GET /api/repairs|主人|/tasks|
+|repairs.action|POST /api/repairs|主人|/tasks|
+|cli-config.diagnostics|GET /api/cli-config|主人|/devices|
+|evaluations.list|GET /api/evaluations|主人|/settings|
+|evaluations.check|POST /api/evaluations/check|主人|/settings|
+|automation.list|GET /api/automation|主人|/tasks|
+|automation.decision|POST /api/automation|主人|/tasks|
+|development.list|GET /api/development|主人|/tasks|
+|development.action|POST /api/development|主人|/tasks|
+|tasks.list|GET /api/task-center|主人|/tasks|
+|tasks.action|POST /api/task-center/action|主人|/tasks|
+|tasks.read|POST /api/task-center/read|主人|/tasks|
+|nodes.list|GET /api/device-nodes|主人|/devices|
+|nodes.action|POST /api/device-nodes/action|主人|/devices|
+|enrollment.list|GET /api/enrollment|主人|/devices|
+|enrollment.invite|POST /api/enrollment/invite|主人|/devices|
+|enrollment.decision|POST /api/enrollment/decision|主人|/devices|
+|plugins.list|GET /api/plugins|主人|/plugins|
+|plugins.invoke|POST /api/plugins/invoke|主人|/plugins|
+|project-knowledge.read|GET /api/project-knowledge|主人|/settings|
+|project-knowledge.write|PUT /api/project-knowledge|主人|/settings|
+|project-knowledge.refresh|POST /api/project-knowledge/:repoId/refresh|主人|/settings|
+|overview.read|GET /api/overview|主人|/overview|
+|accounts.read|GET /api/overview/accounts|主人|/settings|
+|stats.read|GET /api/overview/stats|主人|/overview|
+|invocations.read|GET /api/runtime/invocations|主人|/settings|
+|sentinel.read|GET /api/sentinel|主人|/settings|
+|apps.read|GET /api/apps|主人|/settings|
+|accounts.action|POST /api/accounts/action|主人|/settings|
+|accounts.add|POST /api/accounts/add|主人|/settings|
+|accounts.managed|GET /api/accounts/managed|主人|/settings|
+|qq-login.read|GET /api/connections/:connectionId/qq-login/:accountId|主人|/plugins|
+|qq-login.refresh|POST /api/connections/:connectionId/qq-login/:accountId|主人|/plugins|
+|dingtalk-reply-policy.read|GET /api/connections/:connectionId/dingtalk-reply-policy|主人|/settings|
+|dingtalk-reply-policy.write|PUT /api/connections/:connectionId/dingtalk-reply-policy|主人|/settings|
+|bot-stats.read|GET /api/bot/stats|主人|/overview|
+|groups.read|GET /api/groups|主人|/plugins|
+|identities.read|GET /api/identities|主人|/workspace|
+|observe.read|GET /api/observe/summary|主人|/settings|
+|config.read|GET /api/config/:kind|主人|/settings|
+|config.write|PUT /api/config/:kind|主人|/settings|
+|config-state.read|GET /api/config-state|主人|/settings|
+|host.readiness|GET /api/host/readiness|主人|/settings|
+|host.restart|POST /api/host/restart|主人|/settings|
+|configuration.read|GET /api/configuration/catalog|主人|/settings|
+|configuration.preview|POST /api/configuration/preview|主人|/settings|
+|configuration.commit|POST /api/configuration/commit|主人|/settings|
+|group-admin.read|GET /api/groups/:groupId/admin|会话绑定|/plugins|
+|group-admin.write|PUT /api/groups/:groupId/admin|会话绑定|/plugins|
+|group-admin.live-read|GET /api/groups/:groupId/admin/live|会话绑定|/plugins|
+|group-admin.live-write|PUT /api/groups/:groupId/admin/live|会话绑定|/plugins|
+|group-admin.samples-read|GET /api/groups/:groupId/admin/samples|会话绑定|/plugins|
+|group-admin.samples-delete|DELETE /api/groups/:groupId/admin/samples/:sample|会话绑定|/plugins|
+|emoji.live-read|GET /api/groups/:groupId/emoji|会话绑定|/plugins|
+|emoji.live-write|POST /api/groups/:groupId/emoji|会话绑定|/plugins|
+|pipeline.read|GET /api/pipeline/jobs|主人|/settings|
+|persona.read|GET /api/persona/library|主人|/workspace|
+|persona.write|PUT /api/persona/library|主人|/workspace|
+|persona-accounts.read|GET /api/persona/accounts|主人|/workspace|
+|persona-assignments.read|GET /api/persona/assignments|主人|/workspace|
+|persona-assignments.write|PUT /api/persona/assignments|主人|/workspace|
+|providers.read|GET /api/ai/config|主人|/models|
+|providers.write|PUT /api/ai/config|主人|/models|
+|providers.probe|POST /api/ai/probe|主人|/models|
+|providers.probe-provider|POST /api/ai/probe-provider|主人|/models|
+|images.providers|GET /api/image/providers|主人|/models|
+|images.history|GET /api/image/history|主人|/plugins|
+|images.cancel|POST /api/image/cancel|主人|/plugins|
+|images.generate|POST /api/image/generate|主人|/plugins|
+|images.edit|POST /api/image/edit|主人|/plugins|
+|accounts.qrcode|GET /img/qrcode/:container|主人|/settings|
+|images.read|GET /img/:name|主人|/plugins|
+|tokens.summary|GET /api/tokens/summary|主人|/models|
+|tokens.series|GET /api/tokens/series|主人|/models|
+|tokens.recent|GET /api/tokens/recent|主人|/models|
+|profiles.read|GET /api/person-profiles|主人|/settings|
+|profiles.delete|POST /api/person-profiles/delete|会话绑定|/settings|
+|profiles.delete-field|POST /api/person-profiles/delete-field|会话绑定|/settings|
+|forgetting.read|GET /api/forgetting/:operationId|会话绑定|/settings|
+|turtle-soup.read|GET /api/games/turtle-soup/overview|会话绑定|/settings|
+|turtle-soup.candidates|GET /api/games/turtle-soup/candidates|会话绑定|/settings|
+|turtle-soup.rejected|GET /api/games/turtle-soup/rejected|会话绑定|/settings|
+|turtle-soup.audit|POST /api/games/turtle-soup/puzzles/:id/audit|会话绑定|/settings|
+|turtle-soup.status|PUT /api/games/turtle-soup/puzzles/:id/status|会话绑定|/settings|
+|turtle-soup.generate|POST /api/games/turtle-soup/generate|会话绑定|/settings|
+|turtle-soup.repair|POST /api/games/turtle-soup/puzzles/:id/repair|会话绑定|/tasks|
+|turtle-soup.recover|POST /api/games/turtle-soup/candidates/:id/recover|会话绑定|/settings|
+|turtle-soup.score|POST /api/games/turtle-soup/puzzles/:id/score|会话绑定|/settings|
+|turtle-soup.score-clear|DELETE /api/games/turtle-soup/puzzles/:id/score|会话绑定|/settings|
+|turtle-soup.delete|DELETE /api/games/turtle-soup/puzzles/:id|会话绑定|/settings|
+|qzone.accounts|GET /api/qzone/bots|主人|/plugins|
+|qzone.publish|POST /api/qzone/publish|主人|/plugins|
+|jarvis.sessions.read|GET /api/jarvis/sessions|主人|/workspace|
+|jarvis.sessions.rename|PUT /api/jarvis/sessions/:sessionId|主人|/workspace|
+|jarvis.messages.read|GET /api/jarvis/sessions/:sessionId/messages|主人|/workspace|
+|jarvis.messages.stream|GET /api/jarvis/sessions/:sessionId/messages/stream|主人|/workspace|
+|jarvis.chat.stream|POST /api/jarvis/chat/stream|主人|/workspace|
+|jarvis.approvals.read|GET /api/jarvis/approvals|主人|/tasks|
+|jarvis.approvals.approve|POST /api/jarvis/approvals/:id/approve|主人|/tasks|
+|jarvis.approvals.reject|POST /api/jarvis/approvals/:id/reject|主人|/tasks|
+|jarvis.devices.read|GET /api/jarvis/devices|主人|/devices|
+|jarvis.devices.pair|POST /api/jarvis/devices/pair|主人|/devices|
+|jarvis.devices.revoke|POST /api/jarvis/devices/:deviceId/revoke|主人|/devices|
+|jarvis.events.read|GET /api/jarvis/events|主人|/workspace|
+|jarvis.events.ingest|POST /api/jarvis/events/webhook/:source|主人|/workspace|
+|jarvis.voice.turn|POST /api/jarvis/voice/turn|主人|/workspace|
+|jarvis.mobile.zones.read|GET /api/jarvis/mobile/zones|主人|/workspace|
+|jarvis.mobile.location.ingest|POST /api/jarvis/mobile/location|主人|/workspace|
+|jarvis.mobile.push.test|POST /api/jarvis/mobile/push/test|主人|/workspace|
+|jarvis.events.stream|GET /api/jarvis/events/stream|主人|/workspace|
+|jarvis.settings.read|GET /api/jarvis/settings|主人|/workspace|
+|jarvis.settings.write|PUT /api/jarvis/settings|主人|/workspace|
+|jarvis.devices.release.read|GET /api/jarvis/devices/releases/latest|主人|/devices|
+|jarvis.devices.update|POST /api/jarvis/devices/update|主人|/devices|
+|jarvis.devices.updates.read|GET /api/jarvis/devices/updates|主人|/devices|
+|jarvis.devices.tasks.read|GET /api/jarvis/devices/tasks|主人|/tasks|
+|jarvis.devices.tasks.create|POST /api/jarvis/devices/tasks|主人|/tasks|
+|jarvis.devices.notify|POST /api/jarvis/devices/:deviceId/notify|主人|/devices|
+|jarvis.extensions.read|GET /api/jarvis/extensions|主人|/workspace|
+|jarvis.personas.read|GET /api/jarvis/personas|主人|/workspace|
+|jarvis.memories.read|GET /api/jarvis/memories|主人|/workspace|
+|jarvis.memories.write|PUT /api/jarvis/memories/:id|主人|/workspace|
+|jarvis.memories.delete|DELETE /api/jarvis/memories/:id|主人|/workspace|
+|jarvis.memories.consolidate|POST /api/jarvis/memories/consolidate|主人|/workspace|
+|jarvis.mcp.read|GET /api/jarvis/mcp/servers|主人|/workspace|
+|jarvis.mcp.probe|POST /api/jarvis/mcp/servers/:name/probe|主人|/workspace|
+|jarvis.briefing.run|POST /api/jarvis/briefing/run|主人|/tasks|
+|jarvis.goals.read|GET /api/jarvis/goals|主人|/tasks|
+|jarvis.goals.create|POST /api/jarvis/goals|主人|/tasks|
+|jarvis.goals.run|POST /api/jarvis/goals/:id/run|主人|/tasks|
+|jarvis.goals.status|POST /api/jarvis/goals/:id/status|主人|/tasks|
+|jarvis.reflections.read|GET /api/jarvis/reflections|主人|/workspace|
+|jarvis.reflections.run|POST /api/jarvis/reflections/run|主人|/workspace|
+|jarvis.reflections.resolve|POST /api/jarvis/reflections/:reportId/suggestions/:suggestionId|主人|/workspace|
+|jarvis.governance.read|GET /api/jarvis/governance/status|主人|/workspace|
+|jarvis.inner-life.read|GET /api/jarvis/inner-life|主人|/plugins|
+|jarvis.inner-life.tick|POST /api/jarvis/inner-life/tick|主人|/plugins|
+|jarvis.journal.read|GET /api/jarvis/journal|主人|/plugins|
+|jarvis.journal.generate|POST /api/jarvis/journal/generate|主人|/plugins|
+|jarvis.vibe.read|GET /api/jarvis/vibe-samples|主人|/plugins|
+|jarvis.vibe.save|POST /api/jarvis/vibe-samples|主人|/plugins|
+|jarvis.vibe.delete|DELETE /api/jarvis/vibe-samples/:id|主人|/plugins|
+|jarvis.open-loops.read|GET /api/jarvis/open-loops|主人|/workspace|
+|jarvis.open-loops.status|POST /api/jarvis/open-loops/:id/status|主人|/workspace|
+|jarvis.traces.read|GET /api/jarvis/traces|主人|/workspace|
+
+## 原有行为（537）
+
+基准由 Vitest JSON 报告逐例提取。测试保留原行为和断言，路径与公开标签随迁移更新。下表的测试文件均相对于 packages/console/src。新增的语言、查询、流和桌面边界测试位于 lib/phase2Foundation.test.ts 和 tests/r2Boundaries.test.js。跨域导航及各入口另由真实浏览器矩阵检查。
+
+|编号|入口|用例文件|回归用例|
+|---|---|---|---|
+|1|/workspace|router.test.ts|opens the Shiloh chat page and redirects legacy Jarvis links|
+|2|/workspace|router.test.ts|registers each first-class domain page with the standard workspace layout|
+|3|/settings|router.test.ts|retains compatibility routes for secondary pages and all standalone features|
+|4|/settings|router.test.ts|routes retired URL /simulation through the standard fallback|
+|5|/settings|router.test.ts|routes retired URL /life through the standard fallback|
+|6|/settings|router.test.ts|routes retired URL /person-profiles through the standard fallback|
+|7|/settings|router.test.ts|routes retired URL /trusteeship through the standard fallback|
+|8|/settings|router.test.ts|routes retired URL /style through the standard fallback|
+|9|/settings|router.test.ts|routes retired URL /semantic through the standard fallback|
+|10|/settings|lib/api.test.ts|upstream authentication failures keeps a valid console session when a proxied tool returns 401|
+|11|/settings|lib/api.test.ts|upstream authentication failures reports expiry when both the upstream request and console session are unauthorized|
+|12|/models|lib/api.test.ts|accepts a token link and removes it from the address even when browser storage is blocked|
+|13|/settings|lib/clientId.test.ts|HTTP draft identifiers creates unique UUIDs without randomUUID on insecure HTTP|
+|14|/plugins|lib/commands.test.ts|asset file identity rejects names the backend would silently collapse onto a different existing file|
+|15|/plugins|lib/commands.test.ts|asset file identity matches the backend basename constraints and extension whitelist|
+|16|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate validates a commit receipt before exposing it even before an epoch is established|
+|17|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate saves POST commit, validates its receipt, and blocks catalog and another preview immediately|
+|18|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate does not enter saving or change generation for POST preview|
+|19|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate leaves preview candidate_stale available for a fresh preview without a write ticket|
+|20|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate returns to active only after a new commit explicitly reports candidate_stale|
+|21|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate keeps a 409 unknown for /api/configuration/commit POST and receipt 0|
+|22|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate keeps a 409 unknown for /api/configuration/commit POST and receipt 1|
+|23|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate keeps a 409 unknown for /api/configuration/commit POST and receipt 2|
+|24|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate keeps a 409 unknown for /api/config/dice PUT and receipt 3|
+|25|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate locks an explicit offline-recovery response from /api/configuration/commit|
+|26|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate locks an explicit offline-recovery response from /api/configuration/preview|
+|27|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate locks an explicit offline-recovery response from /api/configuration/catalog|
+|28|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate keeps the commit result unknown for 503 commit_outcome_unknown|
+|29|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate keeps the commit result unknown for 503 unavailable|
+|30|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate retains an unknown commit after network failure and unlocks only a clean new process|
+|31|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate keeps a malformed commit receipt unknown: transaction ID missing|
+|32|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate keeps a malformed commit receipt unknown: view missing|
+|33|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate keeps a malformed commit receipt unknown: view exposes an unsupported connection field|
+|34|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate keeps a malformed commit receipt unknown: view and receipt revision mismatch|
+|35|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate keeps a malformed commit receipt unknown: view and receipt epoch mismatch|
+|36|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate does not let an old config-state response clear an unknown commit|
+|37|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate does not let a late commit receipt change the new process accepted while saving|
+|38|/tasks|lib/configurationGateApi.test.ts|configuration API epoch gate invalidates catalog reads refused by a retired execution epoch|
+|39|/tasks|lib/configurationGateApi.test.ts|offline configuration recovery after reload loads validated recovery metadata, keeps same-epoch checks locked, and provides no online recovery|
+|40|/tasks|lib/configurationGateApi.test.ts|offline configuration recovery after reload reuses process-state validation for workspace snapshots|
+|41|/plugins|lib/consoleBindings.test.ts|complete group administration selectors uses only an exact complete scope and keeps equal platform group IDs distinct|
+|42|/plugins|lib/consoleBindings.test.ts|complete group administration selectors adds selectors to query reads and leaves unrelated requests alone|
+|43|/models|lib/consoleBindings.test.ts|complete group administration selectors preserves displayed tokens and rejects conflicting, duplicate or invalid selectors|
+|44|/plugins|lib/consoleBindings.test.ts|complete group administration selectors pins displayed details across list refreshes until a successful detail reread|
+|45|/plugins|lib/consoleBindings.test.ts|complete group administration selectors captures the displayed version before background reads can change list pins|
+|46|/plugins|lib/consoleBindings.test.ts|complete group administration selectors falls back only on an initial directory 404|
+|47|/plugins|lib/consoleBindings.test.ts|complete group administration selectors does not fallback on authorization, service, network or malformed directory failures|
+|48|/plugins|lib/consoleBindings.test.ts|complete group administration selectors rejects a removed scope without selecting a replacement account or agent|
+|49|/plugins|lib/consoleBindingsApi.test.ts|conversation binding API integration sends automatic selectors on group admin requests with their JSON content type intact|
+|50|/plugins|lib/consoleBindingsApi.test.ts|conversation binding API integration returns a 409 without a destructive request when a group has no exact binding|
+|51|/models|lib/consoleBindingsApi.test.ts|conversation binding API integration preserves a row token and lets the independent server reject a stale binding|
+|52|/workspace|lib/consoleBindingsApi.test.ts|conversation binding API integration keeps legacy routes unchanged only after a 404 binding directory|
+|53|/tasks|lib/consoleBindingsApi.test.ts|conversation binding API integration propagates independent 401/503 failures and sends no fallback mutation|
+|54|/workspace|lib/consoleBindingsApi.test.ts|conversation binding API integration passes cancellation through the directory request and never starts the selected mutation after abort|
+|55|/tasks|lib/consoleRestart.test.ts|standalone configuration epoch gate accepts a changed live receipt only for supported pages at the active epoch and committed revision|
+|56|/tasks|lib/consoleRestart.test.ts|standalone configuration epoch gate only reconciles a lost live write after a clean active same-process observation|
+|57|/tasks|lib/consoleRestart.test.ts|standalone configuration epoch gate freezes all mutations during save and allows only status/auth to reconcile configuration|
+|58|/tasks|lib/consoleRestart.test.ts|standalone configuration epoch gate requires a real new process with matching loaded and stored revisions before unlocking|
+|59|/tasks|lib/consoleRestart.test.ts|standalone configuration epoch gate discards a read started before saving and does not freeze a no-change result|
+|60|/tasks|lib/consoleRestart.test.ts|standalone configuration epoch gate verifies that the replacement host loaded the committed revision|
+|61|/tasks|lib/consoleRestart.test.ts|standalone configuration epoch gate keeps network, conflict and postcommit failures uncertain without automatic retry|
+|62|/tasks|lib/consoleRestart.test.ts|standalone configuration epoch gate detects pending restart on page reload and rejects malformed save acknowledgements|
+|63|/tasks|lib/consoleRestart.test.ts|standalone configuration epoch gate treats commit as a write, preview as a non-write, and catalog as a configuration read|
+|64|/tasks|lib/consoleRestart.test.ts|standalone configuration epoch gate unlocks only a new commit explicitly rejected as candidate_stale|
+|65|/tasks|lib/consoleRestart.test.ts|standalone configuration epoch gate keeps recovery locked across same-epoch clean observations|
+|66|/tasks|lib/consoleRestart.test.ts|standalone configuration epoch gate retains offline recovery metadata discovered on reload and never unlocks that same epoch|
+|67|/tasks|lib/consoleRestart.test.ts|standalone configuration epoch gate does not let a stale save receipt or failure change an accepted newer epoch|
+|68|/tasks|lib/consoleRestart.test.ts|standalone configuration epoch gate locks a recovery response even outside a saving ticket|
+|69|/settings|lib/consoleRestart.test.ts|configuration process state parsing defaults old responses to a clean transaction and no recovery requirement|
+|70|/settings|lib/consoleRestart.test.ts|configuration process state parsing projects only validated transaction metadata|
+|71|/settings|lib/consoleRestart.test.ts|configuration process state parsing rejects malformed or contradictory recovery state 0|
+|72|/settings|lib/consoleRestart.test.ts|configuration process state parsing rejects malformed or contradictory recovery state 1|
+|73|/settings|lib/consoleRestart.test.ts|configuration process state parsing rejects malformed or contradictory recovery state 2|
+|74|/settings|lib/consoleRestart.test.ts|configuration process state parsing rejects malformed or contradictory recovery state 3|
+|75|/settings|lib/consoleRestart.test.ts|configuration process state parsing rejects malformed or contradictory recovery state 4|
+|76|/settings|lib/consoleRestart.test.ts|configuration process state parsing rejects malformed or contradictory recovery state 5|
+|77|/settings|lib/consoleRestart.test.ts|configuration process state parsing rejects malformed or contradictory recovery state 6|
+|78|/settings|lib/consoleRestart.test.ts|configuration process state parsing rejects malformed or contradictory recovery state 7|
+|79|/settings|lib/consoleRestart.test.ts|configuration process state parsing rejects malformed or contradictory recovery state 8|
+|80|/settings|lib/consoleRestart.test.ts|configuration process state parsing rejects malformed or contradictory recovery state 9|
+|81|/settings|lib/consoleRestart.test.ts|configuration process state parsing rejects malformed or contradictory recovery state 10|
+|82|/settings|lib/consoleRestart.test.ts|configuration process state parsing rejects malformed or contradictory recovery state 11|
+|83|/settings|lib/consoleRestart.test.ts|configuration process state parsing rejects malformed or contradictory recovery state 12|
+|84|/settings|lib/consoleRestart.test.ts|configuration process state parsing rejects malformed or contradictory recovery state 13|
+|85|/settings|lib/consoleRestart.test.ts|configuration process state parsing rejects malformed or contradictory recovery state 14|
+|86|/tasks|lib/developmentUi.test.ts|keeps comments local until selected and restricts write controls to the granted workspace false|
+|87|/tasks|lib/developmentUi.test.ts|keeps comments local until selected and restricts write controls to the granted workspace true|
+|88|/devices|lib/deviceNodes.test.ts|device node controls only offers advertised, ready SSH operations on eligible nodes|
+|89|/tasks|lib/deviceNodes.test.ts|device node controls waits for pending approvals, upgrades and unknown outcomes|
+|90|/devices|lib/deviceNodes.test.ts|device node controls allows both SSH retirement and final handover while protecting active upgrades|
+|91|/devices|lib/deviceNodes.test.ts|device node controls verifies a pin against the exact Ed25519 public key bytes|
+|92|/devices|lib/deviceNodes.test.ts|device node controls blocks device API requests without a secure browser context|
+|93|/plugins|lib/diceAssets.test.ts|rule import confirmation invalidates an earlier receipt when a newer precheck has the same package identity|
+|94|/plugins|lib/drawPage.test.ts|image cancellation ownership blocks starting another image while cancellation is pending even if the previous image has completed|
+|95|/plugins|lib/drawPage.test.ts|image cancellation ownership ignores an old cancellation dialog after its image completes and another image starts|
+|96|/tasks|lib/enrollmentUi.test.ts|Hub enrollment panel requires the matching six digits before approval and confirms revocation|
+|97|/devices|lib/enrollmentUi.test.ts|Hub enrollment panel keeps Linux preauthorization explicit and removes invitation material on hide|
+|98|/devices|lib/enrollmentUi.test.ts|Hub enrollment panel downloads the supplied bootstrap and clears invitations at expiration|
+|99|/devices|lib/enrollmentUi.test.ts|Hub enrollment panel expires pending registration locally and rejects eligible requests only after confirmation|
+|100|/settings|lib/evaluationReport.test.ts|EvaluationReport shows attempt outcomes, veto, metrics, and provenance with failure text escaped|
+|101|/tasks|lib/evaluationReport.test.ts|EvaluationReport posts only the selected gate identity and expected commit and renders fresh evidence|
+|102|/settings|lib/evaluationReport.test.ts|EvaluationReport shows a fixed loading error and can refresh|
+|103|/plugins|lib/featureSwitchesPage.test.ts|saves a selected group for automatic relay alongside the existing tool rule|
+|104|/settings|lib/featureSwitchesPage.test.ts|allows resetting every tool and feature to the same global default|
+|105|/plugins|lib/gamesPage.test.ts|海龟汤运营闭环 表格回调渲染的标题和操作区域应用组件布局样式|
+|106|/plugins|lib/gamesPage.test.ts|海龟汤运营闭环 重审后打开中的详情同步新结论并禁止直接投放|
+|107|/plugins|lib/gamesPage.test.ts|海龟汤运营闭环 低分必须附问题原因，提交后发送给评分API|
+|108|/plugins|lib/gamesPage.test.ts|海龟汤运营闭环 失败候选保留版本和问题，提供继续重试入口|
+|109|/plugins|lib/gamesPage.test.ts|海龟汤运营闭环 不可修复审核后即使发生技术故障，也不提供恢复入口|
+|110|/plugins|lib/groupAdminPage.test.ts|group administration draft lifecycle renders module tabs and bidirectional group links|
+|111|/plugins|lib/groupAdminPage.test.ts|group administration draft lifecycle sends only edited values and explicit resets, including a custom value equal to its default|
+|112|/plugins|lib/groupAdminPage.test.ts|group administration draft lifecycle restores legacy and custom fields while keeping each module enable flag|
+|113|/plugins|lib/groupAdminPage.test.ts|group administration draft lifecycle keeps hidden sub-tab drafts for 'group=123456'|
+|114|/plugins|lib/groupAdminPage.test.ts|group administration draft lifecycle keeps hidden sub-tab drafts for 'scope=defaults'|
+|115|/plugins|lib/groupAdminPage.test.ts|group administration draft lifecycle retains edits made during a save without resubmitting already saved values|
+|116|/plugins|lib/groupAdminPage.test.ts|group administration draft lifecycle keeps a conflicting reset when refreshing server defaults and uses the new revision|
+|117|/plugins|lib/groupAdminPage.test.ts|group administration draft lifecycle discards pre-refresh drafts while retaining new edits made during a group reload|
+|118|/plugins|lib/groupAdminPage.test.ts|group administration draft lifecycle cancels switching groups without losing the draft and loads another group only after confirmation|
+|119|/plugins|lib/groupAdminPage.test.ts|group administration draft lifecycle protects default-policy drafts when switching back to per-group configuration|
+|120|/plugins|lib/groupAdminPage.test.ts|group administration draft lifecycle refreshes default policies while keeping edits made after the reload request begins|
+|121|/plugins|lib/groupAdminPage.test.ts|group administration draft lifecycle guards a default-policy save even when the last draft edit is reverted during the request|
+|122|/plugins|lib/groupAdminPage.test.ts|group administration draft lifecycle aborts a prior group load and ignores its response after switching groups|
+|123|/plugins|lib/groupAdminPage.test.ts|group administration draft lifecycle aborts a departed save and does not apply its response to another group|
+|124|/plugins|lib/groupAdminPage.test.ts|group administration draft lifecycle opens group details from the management return link and exposes the matching management link|
+|125|/plugins|lib/groupAdminPage.test.ts|group administration payload semantics treats matching an inherited value as an explicit custom override|
+|126|/workspace|lib/identities.test.ts|updates names already on screen, retains full IDs and safely renders arbitrary nicknames|
+|127|/plugins|lib/identities.test.ts|adds group name hints to editable IDs while emitting only the raw value|
+|128|/plugins|lib/imageRequest.test.ts|image JSON body limit accepts a request at the server byte limit|
+|129|/plugins|lib/imageRequest.test.ts|image JSON body limit counts encoded content and all reference images before sending|
+|130|/settings|lib/invocationsPage.test.ts|standaloneInvocations helpers parses a valid report and rejects malformed payloads|
+|131|/settings|lib/invocationsPage.test.ts|standaloneInvocations helpers filters by kind, issue status, zero calls, and search query|
+|132|/settings|lib/invocationsPage.test.ts|standaloneInvocations helpers builds scoped API URLs and exposes invocations under /runtime navigation|
+|133|/workspace|lib/jarvisApi.test.ts|Jarvis Markdown parses closed fences, preserving code, and resumes at the next block|
+|134|/workspace|lib/jarvisApi.test.ts|Jarvis Markdown renders the contents of an unclosed fence while streaming|
+|135|/workspace|lib/jarvisApi.test.ts|Jarvis Markdown parses headings and separates ordered and unordered lists|
+|136|/workspace|lib/jarvisApi.test.ts|Jarvis Markdown parses code, bold, italic and HTTP(S) links|
+|137|/models|lib/jarvisApi.test.ts|Jarvis Markdown keeps unsafe links and HTML in text tokens|
+|138|/workspace|lib/jarvisApi.test.ts|streamJarvisChat decodes named frames one byte at a time, sends auth, and joins data lines|
+|139|/workspace|lib/jarvisApi.test.ts|streamJarvisChat dispatches a data-only frame and ignores malformed or incomplete frames|
+|140|/workspace|lib/jarvisApi.test.ts|streamJarvisChat surfaces errors emitted by the console transport|
+|141|/workspace|lib/jarvisApi.test.ts|streamJarvisChat cancels a pending read and releases the reader without dispatching after abort|
+|142|/workspace|lib/jarvisApi.test.ts|streamJarvisChat skips the request if the signal was already aborted|
+|143|/workspace|lib/jarvisApi.test.ts|streamJarvisChat reports a late unauthorized response after the chat stream is aborted|
+|144|/tasks|lib/jarvisApi.test.ts|renders streamed Markdown as safe DOM and keeps the inline approval receipt visible|
+|145|/workspace|lib/jarvisChatUi.test.ts|Web chat streaming performance retains the latest 100 live timeline entries in order|
+|146|/tasks|lib/jarvisChatUi.test.ts|Web chat streaming performance renders burst deltas once per frame and drains before approval, error, completion and EOF|
+|147|/workspace|lib/jarvisChatUi.test.ts|Web chat streaming performance backs off HTTP reconciliation while SSE is healthy and aborts hidden polling|
+|148|/workspace|lib/jarvisChatUi.test.ts|Web chat continuity shows where a created reminder will appear even when its output was redacted|
+|149|/workspace|lib/jarvisChatUi.test.ts|Web chat continuity reconciles local turns with stored rows and updates reminder delivery at the same sequence|
+|150|/workspace|lib/jarvisChatUi.test.ts|Web chat continuity opens a separate verification queue with the operation outcome and guidance|
+|151|/workspace|lib/jarvisChatUi.test.ts|Web chat continuity lets the user find an older session and load the first message from a long history|
+|152|/workspace|lib/jarvisChatUi.test.ts|Web chat continuity restores the selected session and draft, scopes stopping to the visible session and drops state on logout|
+|153|/workspace|lib/jarvisChatUi.test.ts|Web chat continuity previews each attachment, blocks oversized requests, and keeps the draft after a definite rejection|
+|154|/workspace|lib/jarvisChatUi.test.ts|Web chat continuity shows saved attachment access when opening history again|
+|155|/workspace|lib/jarvisInnerLifeUi.test.ts|shows owner state as text and updates the card after a single manual wake|
+|156|/workspace|lib/jarvisInnerLifeUi.test.ts|allows the first wake with no prior state and retains the empty view on failure|
+|157|/workspace|lib/jarvisInnerLifeUi.test.ts|rejects malformed state before the card formats timestamps|
+|158|/workspace|lib/jarvisPhase5Api.test.ts|Phase 5 SSE decodes incremental voice frames with mixed line endings and UTF-8 splits|
+|159|/workspace|lib/jarvisPhase5Api.test.ts|Phase 5 SSE cancels the voice reader and stops delivery during a multi-frame chunk|
+|160|/workspace|lib/jarvisPhase5Api.test.ts|Phase 5 SSE reads a split snapshot, a live event and a heartbeat, then aborts a pending read|
+|161|/workspace|lib/jarvisPhase5Api.test.ts|Phase 5 JSON requests loads and saves versioned settings and returns push receipts with console auth|
+|162|/workspace|lib/jarvisPhase5Api.test.ts|Phase 5 JSON requests reports HTTP errors and dispatches unauthorized only while current (aborted=false)|
+|163|/workspace|lib/jarvisPhase5Api.test.ts|Phase 5 JSON requests reports HTTP errors and dispatches unauthorized only while current (aborted=true)|
+|164|/workspace|lib/jarvisPhase5Api.test.ts|JarvisVoiceBar offers transcript voice turns over HTTP and interrupts an active stream|
+|165|/workspace|lib/jarvisPhase5Api.test.ts|JarvisVoiceBar uploads an Opus clip on release and stops the microphone track|
+|166|/workspace|lib/jarvisPhase5Api.test.ts|JarvisVoiceBar plays TTS in order and clears buffered audio when interrupted after the stream ends|
+|167|/workspace|lib/jarvisPhase5Api.test.ts|JarvisSettingsPanel edits quiet hours and toggles, saves with the loaded version and sends a test push|
+|168|/workspace|lib/jarvisPhase5Api.test.ts|JarvisSettingsPanel keeps edits visible on a conflict and reloads the current version for a retry|
+|169|/plugins|lib/jarvisPhase5Api.test.ts|updates the conversation and the drawer from voice and live events|
+|170|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API authenticates 'GET' '/api/jarvis/devices/releases/latest' and reads its response|
+|171|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API authenticates 'POST' '/api/jarvis/devices/update' and reads its response|
+|172|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API authenticates 'GET' '/api/jarvis/devices/updates?limit=4' and reads its response|
+|173|/tasks|lib/jarvisPhase6bApi.test.ts|Phase 6B device API authenticates 'GET' '/api/jarvis/devices/tasks?limit=7' and reads its response|
+|174|/tasks|lib/jarvisPhase6bApi.test.ts|Phase 6B device API authenticates 'POST' '/api/jarvis/devices/tasks' and reads its response|
+|175|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API authenticates 'POST' '/api/jarvis/devices/nas%2F%E5%AE%A2%E…' and reads its response|
+|176|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API preserves HTTP error details for 'GET' '/api/jarvis/devices/releases/latest'|
+|177|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API preserves HTTP error details for 'POST' '/api/jarvis/devices/update'|
+|178|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API preserves HTTP error details for 'GET' '/api/jarvis/devices/updates?limit=4'|
+|179|/tasks|lib/jarvisPhase6bApi.test.ts|Phase 6B device API preserves HTTP error details for 'GET' '/api/jarvis/devices/tasks?limit=7'|
+|180|/tasks|lib/jarvisPhase6bApi.test.ts|Phase 6B device API preserves HTTP error details for 'POST' '/api/jarvis/devices/tasks'|
+|181|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API preserves HTTP error details for 'POST' '/api/jarvis/devices/nas%2F%E5%AE%A2%E…'|
+|182|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API uses cookie credentials without a token or an omitted limit|
+|183|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API reports unauthorized responses even when the response has no JSON body|
+|184|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API marks any version mismatch when a release is available|
+|185|/devices|lib/jarvisPhase6bApi.test.ts|Shiloh device panel shows online and offline devices and confirms the batch update before dispatch|
+|186|/devices|lib/jarvisPhase6bApi.test.ts|Shiloh device panel requires a fresh confirmation if the selected device goes offline|
+|187|/devices|lib/jarvisPhase6bApi.test.ts|Shiloh device panel shows when no release is hosted and omits upgrade actions|
+|188|/devices|lib/jarvisPhase6bApi.test.ts|Shiloh device panel shows when a confirmed upgrade request fails to reach a device|
+|189|/tasks|lib/jarvisPhase6bApi.test.ts|Shiloh device panel submits a task to an online device and reloads task history with escaped results|
+|190|/devices|lib/jarvisPhase6bApi.test.ts|Shiloh device panel links device overrides and the inherited default persona to the bindings page|
+|191|/devices|lib/jarvisPhase6bApi.test.ts|Shiloh device panel sends a test bubble to an online device and emits revocation for an offline device|
+|192|/devices|lib/jarvisPhase6bApi.test.ts|Shiloh device panel pairs a new device and shows its one-time code|
+|193|/devices|lib/jarvisPhase6bApi.test.ts|Shiloh device panel keeps both device and chat templates free of the raw HTML directive|
+|194|/workspace|lib/jarvisPhase7Ui.test.ts|fetchMountedExtensions loads the catalog with console auth and parses the manifests|
+|195|/workspace|lib/jarvisPhase7Ui.test.ts|fetchMountedExtensions reports HTTP errors through the console API error type|
+|196|/workspace|lib/jarvisPhase7Ui.test.ts|fetchMountedExtensions rejects a response with a malformed extension list|
+|197|/plugins|lib/jarvisPhase7Ui.test.ts|QQ kernel settings renders the routing controls and saves the exact edited QQ kernel and group overrides|
+|198|/plugins|lib/jarvisPhase7Ui.test.ts|QQ kernel settings renders and saves settings while the catalog loads and falls back to an empty list on 404|
+|199|/plugins|lib/jarvisPhase7Ui.test.ts|QQ kernel settings starts with QQ defaults on a legacy snapshot and saves them after a QQ edit|
+|200|/workspace|lib/jarvisPhase7Ui.test.ts|preserves session bindings when saving section personas|
+|201|/plugins|lib/jarvisPhase7Ui.test.ts|preserves session bindings when saving section qq|
+|202|/workspace|lib/jarvisPhase7Ui.test.ts|preserves session bindings when saving section mcp|
+|203|/workspace|lib/jarvisPhase7Ui.test.ts|preserves session bindings when saving section runtime|
+|204|/workspace|lib/jarvisPhase7Ui.test.ts|preserves session bindings when saving section all|
+|205|/workspace|lib/jarvisPhase7Ui.test.ts|shares one read and serializes saves across mounted settings panels without dropping draft edits|
+|206|/devices|lib/jarvisPhase7Ui.test.ts|edits a session binding and suggests paired device IDs while accepting a custom ID|
+|207|/workspace|lib/jarvisPhase7Ui.test.ts|keeps edits when switching categories in the runtime form|
+|208|/workspace|lib/jarvisPhase7Ui.test.ts|keeps the edited frontend sources free of raw HTML directives|
+|209|/workspace|lib/jarvisPhase8Ui.test.ts|Phase 8 API encodes all memory filters, forwards the abort signal and omits an empty query string|
+|210|/workspace|lib/jarvisPhase8Ui.test.ts|Phase 8 API updates a memory by encoded ID with a JSON body|
+|211|/workspace|lib/jarvisPhase8Ui.test.ts|Phase 8 API deletes a memory by encoded ID without a body|
+|212|/workspace|lib/jarvisPhase8Ui.test.ts|Phase 8 API posts consolidation options or an empty JSON object|
+|213|/workspace|lib/jarvisPhase8Ui.test.ts|Phase 8 API gets the MCP server list with the supplied abort signal|
+|214|/workspace|lib/jarvisPhase8Ui.test.ts|Phase 8 API posts a probe by encoded MCP server name|
+|215|/workspace|lib/jarvisPhase8Ui.test.ts|keeps ../components/JarvisSettingsPanel.vue free of raw HTML directives and legacy names|
+|216|/workspace|lib/jarvisPhase8Ui.test.ts|keeps ../components/JarvisVoiceBar.vue free of raw HTML directives and legacy names|
+|217|/devices|lib/jarvisPhase8Ui.test.ts|keeps ../components/ShilohDevicePanel.vue free of raw HTML directives and legacy names|
+|218|/workspace|lib/jarvisPhase8Ui.test.ts|keeps ../components/ShilohMemoryPanel.vue free of raw HTML directives and legacy names|
+|219|/workspace|lib/jarvisPhase8Ui.test.ts|keeps ./jarvisApi.ts free of raw HTML directives and legacy names|
+|220|/workspace|lib/jarvisPhase8Ui.test.ts|keeps ./jarvisPhase5Api.ts free of raw HTML directives and legacy names|
+|221|/workspace|lib/jarvisPhase8Ui.test.ts|keeps ../pages/ConsoleFeaturePage.vue free of raw HTML directives and legacy names|
+|222|/workspace|lib/jarvisPhase8Ui.test.ts|keeps ../pages/JarvisChatPage.vue free of raw HTML directives and legacy names|
+|223|/plugins|lib/jarvisPhase8Ui.test.ts|keeps ../pages/ShilohChannelsPage.vue free of raw HTML directives and legacy names|
+|224|/devices|lib/jarvisPhase8Ui.test.ts|keeps ../pages/ShilohDevicesPage.vue free of raw HTML directives and legacy names|
+|225|/workspace|lib/jarvisPhase8Ui.test.ts|keeps ../pages/ShilohMemoryPage.vue free of raw HTML directives and legacy names|
+|226|/models|lib/jarvisPhase8Ui.test.ts|keeps ../pages/ShilohModelsPage.vue free of raw HTML directives and legacy names|
+|227|/workspace|lib/jarvisPhase8Ui.test.ts|keeps ../pages/ShilohPersonasPage.vue free of raw HTML directives and legacy names|
+|228|/workspace|lib/jarvisPhase8Ui.test.ts|keeps ../pages/WorkspaceHub.vue free of raw HTML directives and legacy names|
+|229|/workspace|lib/jarvisPhase8Ui.test.ts|opens the memory tab and reloads after editing, forgetting or consolidating a memory|
+|230|/tasks|lib/jarvisPhase8Ui.test.ts|saves MCP settings and preserves existing consolidation and briefing fields without tuning controls|
+|231|/workspace|lib/jarvisPhase8Ui.test.ts|sends an attachment with the fallback message when the draft is blank|
+|232|/workspace|lib/jarvisPhase8Ui.test.ts|rebases a session persona switch on conflict and clears only that override on reset|
+|233|/models|lib/jarvisPhase9Ui.test.ts|Phase 9 API sends GET requests with signals, a console token and the requested report limit|
+|234|/workspace|lib/jarvisPhase9Ui.test.ts|Phase 9 API sends the mutation payloads as JSON and encodes both report and suggestion IDs|
+|235|/workspace|lib/jarvisPhase9Ui.test.ts|Phase 9 API retains API errors and falls back to the HTTP status for non-JSON failures|
+|236|/tasks|lib/jarvisPhase9Ui.test.ts|creates, runs, pauses, resumes and confirms cancellation of a tracked goal|
+|237|/workspace|lib/jarvisPhase9Ui.test.ts|generates and switches reports, renders text literally, and resolves pending suggestions|
+|238|/workspace|lib/jarvisPhase9Ui.test.ts|renders live governance and the newest 20 audit entries, then refreshes after saving rules|
+|239|/workspace|lib/jarvisPhase9Ui.test.ts|Phase 9 settings preserves all live Phase 9 settings when a runtime setting is saved|
+|240|/workspace|lib/jarvisPhase9Ui.test.ts|Phase 9 settings adds only the mounted 'governance' section to an older snapshot|
+|241|/workspace|lib/jarvisPhase9Ui.test.ts|uses deep-link tabs and keeps other query parameters when the user switches tabs|
+|242|/tasks|lib/jarvisPhase9Ui.test.ts|links the live goal budget and latest pending suggestions from the overview|
+|243|/workspace|lib/jarvisPhase9Ui.test.ts|shows the count for 3 memories on the overview|
+|244|/workspace|lib/jarvisPhase9Ui.test.ts|shows the count for 200 memories on the overview|
+|245|/devices|lib/jarvisPhase9Ui.test.ts|requires explicit confirmation before sending a device revoke event|
+|246|/workspace|lib/jarvisPhase9Ui.test.ts|keeps the all section focused on boundaries and blocks an invalid quiet interval|
+|247|/plugins|lib/jarvisPhase9Ui.test.ts|generates a journal entry and renders the first-person text as plain text|
+|248|/workspace|lib/jarvisPhase9Ui.test.ts|sends open-loop status changes and updates the row returned by the service|
+|249|/plugins|lib/jarvisPhase9Ui.test.ts|adds, disables and confirms deletion of a vibe sample, and encodes list filters and delete IDs|
+|250|/workspace|lib/jarvisPhase9Ui.test.ts|shows turn latency, cache and tool statistics alongside recent trace rows|
+|251|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ../components/JarvisSettingsPanel.vue free of raw HTML, native selects and legacy labels|
+|252|/tasks|lib/jarvisPhase9Ui.test.ts|keeps ../components/ShilohGoalTrackerPanel.vue free of raw HTML, native selects and legacy labels|
+|253|/plugins|lib/jarvisPhase9Ui.test.ts|keeps ../components/ShilohGroupGovernancePanel.vue free of raw HTML, native selects and legacy labels|
+|254|/plugins|lib/jarvisPhase9Ui.test.ts|keeps ../components/ShilohJournalPanel.vue free of raw HTML, native selects and legacy labels|
+|255|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ../components/ShilohOpenLoopsPanel.vue free of raw HTML, native selects and legacy labels|
+|256|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ../components/ShilohReflectionPanel.vue free of raw HTML, native selects and legacy labels|
+|257|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ../components/ShilohTurnTracesPanel.vue free of raw HTML, native selects and legacy labels|
+|258|/plugins|lib/jarvisPhase9Ui.test.ts|keeps ../components/ShilohVibeSamplesPanel.vue free of raw HTML, native selects and legacy labels|
+|259|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ./jarvisPhase9Api.ts free of raw HTML, native selects and legacy labels|
+|260|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ../pages/AuthPage.vue free of raw HTML, native selects and legacy labels|
+|261|/plugins|lib/jarvisPhase9Ui.test.ts|keeps ../pages/ShilohChannelsPage.vue free of raw HTML, native selects and legacy labels|
+|262|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ../pages/ShilohMemoryPage.vue free of raw HTML, native selects and legacy labels|
+|263|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ../pages/WorkspaceOverview.vue free of raw HTML, native selects and legacy labels|
+|264|/plugins|lib/navigation.test.ts|standalone workspace navigation orders the direct pages under the two workspace groups|
+|265|/workspace|lib/navigation.test.ts|standalone workspace navigation assigns active features to their domains|
+|266|/workspace|lib/navigation.test.ts|standalone workspace navigation preserves the URL of every feature and keeps compatibility pages discoverable|
+|267|/plugins|lib/navigation.test.ts|standalone workspace navigation retains the plugin-mode sections and links|
+|268|/settings|lib/operations.test.ts|translates raw console errors and preserves existing descriptions|
+|269|/settings|lib/operations.test.ts|operations request lifecycle aborts an unmounted page and ignores a slow response even when the transport resolves|
+|270|/settings|lib/operations.test.ts|operations request lifecycle keeps the latest good result after refresh failure, and pauses polling while hidden|
+|271|/settings|lib/operations.test.ts|account operations requires confirmation, enforces the API limit, and suppresses duplicate submissions while busy|
+|272|/plugins|lib/packSchema.test.ts|Pack schema form renders and submits registered controls as typed values|
+|273|/plugins|lib/packSchema.test.ts|Pack schema form validates required whitespace and omits optional empty values|
+|274|/plugins|lib/packSchema.test.ts|Pack schema form rejects unsupported schema component|
+|275|/plugins|lib/packSchema.test.ts|Pack schema form rejects unsupported schema attributes|
+|276|/plugins|lib/packSchema.test.ts|Pack schema form rejects unsupported schema external URL|
+|277|/plugins|lib/packSchema.test.ts|Pack schema form rejects unsupported schema prototype key|
+|278|/plugins|lib/packSchema.test.ts|Pack schema form rejects unsupported schema duplicate keys|
+|279|/plugins|lib/packSchema.test.ts|Pack schema form rejects unsupported schema non-string options|
+|280|/plugins|lib/packSchema.test.ts|Pack schema form displays markup, URLs and expressions from the schema as text|
+|281|/plugins|lib/packSchema.test.ts|loads the inventory and submits the selected Pack through the console API|
+|282|/plugins|lib/policyPages.test.ts|migrated policy settings makes all dice fields reachable once, including advanced fields|
+|283|/settings|lib/policyPages.test.ts|migrated policy settings makes all tracking fields reachable once, including advanced fields|
+|284|/plugins|lib/policyPages.test.ts|migrated policy settings keeps newly added or renamed schema groups reachable|
+|285|/workspace|lib/policyPages.test.ts|migrated policy settings preserves independent conversation and tracking drafts while a tracking save completes on another tab|
+|286|/plugins|lib/policyPages.test.ts|migrated policy settings separates dice basics from reply templates and only loads basic settings when opened|
+|287|/settings|lib/policyPages.test.ts|migrated policy settings aborts an unfinished policy read when leaving and unregisters its draft guard|
+|288|/plugins|lib/policyValidation.test.ts|policy validation accepts cross-midnight ranges and rejects impossible clocks and duplicate group IDs|
+|289|/settings|lib/policyValidation.test.ts|policy validation compares partial edits against the other bound without blocking unrelated saves|
+|290|/plugins|lib/policyValidation.test.ts|policy validation validates the dice timezone and directory only when edited|
+|291|/tasks|lib/repairPanel.test.ts|RepairPanel requests a configured target and sends the scoped grant only after separate confirmation|
+|292|/tasks|lib/repairPanel.test.ts|RepairPanel disables stale approvals and requires a separate cancellation confirmation|
+|293|/tasks|lib/repairPanel.test.ts|RepairPanel offers read-only reconciliation for unknown outcomes and loads one untrusted text page at a time|
+|294|/workspace|lib/schemaPages.test.ts|configuration draft lifecycle renders readable task navigation labels in schema, persona and AI pages|
+|295|/models|lib/schemaPages.test.ts|configuration draft lifecycle shows model selection guidance for each legacy provider group|
+|296|/settings|lib/schemaPages.test.ts|configuration draft lifecycle retains an edit made while saving and only clears the submitted change|
+|297|/settings|lib/schemaPages.test.ts|configuration draft lifecycle keeps drafts across task tabs and sends explicit credential replacement without other untouched values|
+|298|/settings|lib/schemaPages.test.ts|configuration draft lifecycle cancelling the leave dialog does not reload or discard the draft|
+|299|/settings|lib/schemaPages.test.ts|configuration draft lifecycle preserves the draft after a conflict and allows rebasing onto a refreshed revision|
+|300|/plugins|lib/schemaPages.test.ts|HTTP creation actions adds channels, personas and schema rows without randomUUID|
+|301|/workspace|lib/schemaPages.test.ts|conversation settings keeps edits across purpose tabs and saves a Select choice without touching credentials|
+|302|/settings|lib/schemaState.test.ts|schema edit contracts starts credentials in keep mode without importing a server value into the draft|
+|303|/settings|lib/schemaState.test.ts|schema edit contracts rejects unknown components and enforces numeric bounds and schema step increments|
+|304|/settings|lib/schemaState.test.ts|schema edit contracts accepts configured Select options and rejects an unsupported selection|
+|305|/settings|lib/schemaState.test.ts|schema edit contracts validates required nested mood fields and probabilities|
+|306|/workspace|lib/schemaState.test.ts|AI credential and URL contracts keeps the stable server identity on reorder while never submitting its masked credential as a replacement|
+|307|/plugins|lib/schemaState.test.ts|AI credential and URL contracts previews chat, embedding and image edit URLs with their distinct completion rules|
+|308|/plugins|lib/schemaState.test.ts|AI credential and URL contracts refreshes untouched channel fields while retaining local edits, deletions and new channels|
+|309|/settings|lib/standaloneObserve.test.ts|standalone diagnostic response and ownership keeps old records unversioned and never infers a delivery receipt from operation completion|
+|310|/settings|lib/standaloneObserve.test.ts|standalone diagnostic response and ownership treats a real unknown receipt as unknown even when the callback completed|
+|311|/models|lib/standaloneObserve.test.ts|standalone diagnostic response and ownership uses the full current binding and opaque version token for navigation|
+|312|/settings|lib/standaloneObserve.test.ts|standalone diagnostic response and ownership does not combine equal trace and binding IDs across accounts or binding versions|
+|313|/settings|lib/standaloneObserve.test.ts|standalone diagnostic response and ownership rejects inconsistent selectors and incomplete current links before rendering|
+|314|/plugins|lib/standaloneObserve.test.ts|standalone diagnostic response and ownership preserves unavailable journal state without manufacturing zero failures or healthy status|
+|315|/settings|lib/standaloneObserve.test.ts|standalone diagnostic response and ownership accepts the actual saving window without presenting it as a loaded configuration|
+|316|/settings|lib/standaloneObserve.test.ts|standalone diagnostic response and ownership rejects duplicate records, invalid configuration state and unbounded responses|
+|317|/settings|lib/standaloneObserve.test.ts|standalone observation page displays measured and estimated context use, phase latency and priced-sample coverage|
+|318|/settings|lib/standaloneObserve.test.ts|standalone observation page looks up an exact query reference beyond the default list without claiming a complete history|
+|319|/settings|lib/standaloneObserve.test.ts|standalone observation page cancels replaced queries, clears old details and ignores late responses|
+|320|/settings|lib/standaloneObserve.test.ts|standalone observation page invalidates an in-flight lookup when authorization is no longer current|
+|321|/settings|lib/standaloneObserve.test.ts|standalone observation page discards old process results and cancels the active request on unmount|
+|322|/settings|lib/standaloneObserve.test.ts|standalone observation page loads one independent summary without rendering legacy 48-hour statistics|
+|323|/settings|lib/standaloneObserve.test.ts|standalone observation page filters the returned records by complete account and real outcome|
+|324|/workspace|lib/standaloneObserve.test.ts|standalone observation page opens an exact current conversation and isolates same-trace records from another account|
+|325|/plugins|lib/standaloneObserve.test.ts|standalone observation page preserves journal order for random IDs recorded in the same millisecond|
+|326|/settings|lib/standaloneObserve.test.ts|standalone observation page hides stale deep links and never equates missing host permissions with healthy logging|
+|327|/workspace|lib/standaloneObserve.test.ts|standalone observation page keeps observation read-only after retirement and retains authorization and workspace-error checks|
+|328|/settings|lib/standaloneObserve.test.ts|standalone observation page waits for host mode instead of sending a legacy request to a standalone response|
+|329|/plugins|lib/standaloneObserve.test.ts|standalone observation page retains the existing plugin observation response and page|
+|330|/workspace|lib/standalonePersistencePages.test.ts|standalone persistence page requests rechecks the generation at the workspace acceptance point after the loader settles|
+|331|/workspace|lib/standalonePersistencePages.test.ts|standalone persistence page requests rejects a sole old workspace read when a new epoch and unknown save have already been accepted|
+|332|/workspace|lib/standalonePersistencePages.test.ts|standalone persistence page requests ignores an out-of-order workspace and old config-state after an unknown save in a newer process|
+|333|/settings|lib/standalonePersistencePages.test.ts|standalone persistence page requests probes status before showing the shell and freezes a retired process after page reload|
+|334|/settings|lib/standalonePersistencePages.test.ts|standalone persistence page requests keeps the legacy shell usable when the status endpoint returns 404|
+|335|/settings|lib/standalonePersistencePages.test.ts|standalone persistence page requests freezes configuration reads rejected by a retired standalone epoch|
+|336|/settings|lib/standalonePersistencePages.test.ts|standalone persistence page requests uses the committed schema view, freezes globally and discards a late old read without another GET|
+|337|/settings|lib/standalonePersistencePages.test.ts|standalone persistence page requests keeps a draft and blocks retries after an unknown committed outcome|
+|338|/models|lib/standalonePersistencePages.test.ts|standalone persistence page requests renders a single environment-reference model and sends no raw key or legacy provider fields|
+|339|/models|lib/standalonePersistencePages.test.ts|standalone persistence page requests accepts a direct key and changed URL after a 429 on the old model, then clears the secret|
+|340|/plugins|lib/standalonePersistencePages.test.ts|standalone persistence page requests retains saved key references when adding, weighting and removing channels|
+|341|/settings|lib/standalonePersistencePages.test.ts|standalone persistence page requests creates a vector service with explicit consent and preserves the search draft|
+|342|/tasks|lib/standalonePersistencePages.test.ts|standalone persistence page requests shows task-specific advice on every Core model slot, including inherited development|
+|343|/models|lib/standalonePersistencePages.test.ts|standalone persistence page requests preserves another model slot draft and reloads only after a true new process|
+|344|/tasks|lib/standalonePersistencePages.test.ts|standalone persistence page requests shows the effective development model and saves its routing choice (configured=false)|
+|345|/tasks|lib/standalonePersistencePages.test.ts|standalone persistence page requests shows the effective development model and saves its routing choice (configured=true)|
+|346|/settings|lib/standalonePersistencePages.test.ts|standalone persistence page requests saves templates alone without legacy accounts or binding payloads|
+|347|/settings|lib/standalonePersistencePages.test.ts|standalone persistence page requests shows complete target ownership and saves only explicit existing agent assignments|
+|348|/settings|lib/standalonePipeline.test.ts|Core pipeline response projects metadata only and does not manufacture inbox timestamps or attempts|
+|349|/workspace|lib/standalonePipeline.test.ts|Core pipeline response rejects partial or conflicting account identities and unknown mode/version|
+|350|/plugins|lib/standalonePipeline.test.ts|Core pipeline response uses only each mode’s states while preserving the old plugin fields and retention|
+|351|/workspace|lib/standalonePipeline.test.ts|loads all states first, renders complete private identity and clears stale details when filtering|
+|352|/tasks|lib/taskCenterUi.test.ts|renders execution evidence and refreshes after a read-only reconciliation request|
+|353|/tasks|lib/taskCenterUi.test.ts|renders authorized content as text and clears it when revoking access|
+|354|/tasks|lib/taskCenterUi.test.ts|enables resume only for verified local Codex with an active model grant|
+|355|/tasks|lib/taskCenterUi.test.ts|discovers local sessions with an unparameterized action and leaves archived tasks visible|
+|356|/tasks|lib/taskCenterUi.test.ts|requires explicit external model confirmation before opening the approval dialog|
+|357|/models|lib/workspaceChangeModel.test.ts|configuration catalog contract keeps all source versions and distinct identities despite shared persona names|
+|358|/models|lib/workspaceChangeModel.test.ts|configuration catalog contract allows an empty agent list while preserving the existing QQ host connections|
+|359|/models|lib/workspaceChangeModel.test.ts|configuration catalog contract rejects missing read-set member|
+|360|/models|lib/workspaceChangeModel.test.ts|configuration catalog contract rejects missing restart guarantee|
+|361|/models|lib/workspaceChangeModel.test.ts|configuration catalog contract rejects missing atomic transaction guarantee|
+|362|/models|lib/workspaceChangeModel.test.ts|configuration catalog contract rejects unknown template reference|
+|363|/models|lib/workspaceChangeModel.test.ts|configuration catalog contract rejects duplicate agent identity|
+|364|/models|lib/workspaceChangeModel.test.ts|configuration catalog contract rejects duplicate named template display names|
+|365|/models|lib/workspaceChangeModel.test.ts|configuration catalog contract rejects duplicate connection identity|
+|366|/models|lib/workspaceChangeModel.test.ts|configuration catalog contract rejects duplicate QQ account on another connection|
+|367|/models|lib/workspaceChangeModel.test.ts|configuration catalog contract rejects empty connection directory|
+|368|/models|lib/workspaceChangeModel.test.ts|configuration catalog contract rejects numeric account identity|
+|369|/models|lib/workspaceChangeModel.test.ts|configuration catalog contract rejects leading-zero account alias|
+|370|/models|lib/workspaceChangeModel.test.ts|configuration catalog contract rejects foreign account namespace|
+|371|/models|lib/workspaceChangeModel.test.ts|configuration catalog contract rejects unknown transport|
+|372|/models|lib/workspaceChangeModel.test.ts|configuration catalog contract rejects existing URL exposed in safe catalog|
+|373|/models|lib/workspaceChangeModel.test.ts|configuration catalog contract rejects empty epoch|
+|374|/models|lib/workspaceChangeModel.test.ts|configuration catalog contract rejects oversized revision|
+|375|/models|lib/workspaceChangeModel.test.ts|configuration preview contract preserves the server candidate, complete source, field diffs and permission explanation|
+|376|/models|lib/workspaceChangeModel.test.ts|configuration preview contract accepts a new person and template with no invented connection or authorization|
+|377|/models|lib/workspaceChangeModel.test.ts|configuration preview contract accepts a complete captured host projection and permissions only for new conversations|
+|378|/models|lib/workspaceChangeModel.test.ts|configuration preview contract accepts agent creation with all pre-existing affected conversations and no new permissions|
+|379|/models|lib/workspaceChangeModel.test.ts|configuration preview contract keeps more than sixty-four existing conversations in the captured host impact|
+|380|/models|lib/workspaceChangeModel.test.ts|configuration preview contract supports a disabled private source only when it grants no tools|
+|381|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects missing server candidate|
+|382|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects missing candidate digest|
+|383|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects incomplete read-set|
+|384|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects non-restart preview|
+|385|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects invalid expiry|
+|386|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects empty diff|
+|387|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects duplicate changed field|
+|388|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects unknown change operation|
+|389|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects raw YAML file name|
+|390|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects undefined after projection|
+|391|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects nonfinite diff value|
+|392|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects oversized diff|
+|393|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects unknown affected person|
+|394|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects unknown affected connection|
+|395|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects account inconsistent with connection|
+|396|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects ambiguous bare group permission|
+|397|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects permission for another account in the same group|
+|398|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects duplicate permission explanation|
+|399|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects duplicate conversation source|
+|400|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects private mode for a group|
+|401|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects unknown permission mode|
+|402|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects duplicate declared tool|
+|403|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects more than ten thousand captured conversations|
+|404|/models|lib/workspaceChangeModel.test.ts|configuration preview contract rejects private-disabled permissions that still advertise a tool|
+|405|/models|lib/workspaceChangeModel.test.ts|configuration commit receipt contract retains the transaction receipt and safe catalog without claiming hot activation|
+|406|/models|lib/workspaceChangeModel.test.ts|configuration commit receipt contract rejects missing transaction|
+|407|/models|lib/workspaceChangeModel.test.ts|configuration commit receipt contract rejects missing catalog source version|
+|408|/models|lib/workspaceChangeModel.test.ts|configuration commit receipt contract rejects different projected revision|
+|409|/models|lib/workspaceChangeModel.test.ts|configuration commit receipt contract rejects different projected epoch|
+|410|/models|lib/workspaceChangeModel.test.ts|configuration commit receipt contract rejects missing restart|
+|411|/models|lib/workspaceChangeModel.test.ts|configuration commit receipt contract rejects fractional change count|
+|412|/models|lib/workspaceChangeModel.test.ts|configuration commit receipt contract rejects no-change new topology commit|
+|413|/models|lib/workspaceChangeModel.test.ts|configuration commit receipt contract rejects raw source bytes|
+|414|/workspace|lib/workspaceChanges.test.ts|configuration change session reads and candidates keeps a catalog 503 as failure and sends no preview from missing data|
+|415|/workspace|lib/workspaceChanges.test.ts|configuration change session reads and candidates submits only the server candidate and every read-set member, then waits for restart|
+|416|/workspace|lib/workspaceChanges.test.ts|configuration change session reads and candidates does not submit a candidate after it becomes expired|
+|417|/workspace|lib/workspaceChanges.test.ts|configuration change session reads and candidates does not submit a candidate after it becomes draft edited|
+|418|/workspace|lib/workspaceChanges.test.ts|configuration change session reads and candidates does not submit a candidate after it becomes generation changed|
+|419|/workspace|lib/workspaceChanges.test.ts|configuration change session reads and candidates does not submit a candidate after it becomes read-set changed|
+|420|/workspace|lib/workspaceChanges.test.ts|configuration change session reads and candidates requires reloading the catalog before previewing after a process-generation change|
+|421|/workspace|lib/workspaceChanges.test.ts|configuration change session reads and candidates discards a late preview after editing and preserves the later accepted candidate|
+|422|/workspace|lib/workspaceChanges.test.ts|configuration change session reads and candidates rejects a preview returned from a different read-set despite matching process and revision|
+|423|/workspace|lib/workspaceChanges.test.ts|configuration change session reads and candidates checks actual preview and commit authorization before starting each request|
+|424|/workspace|lib/workspaceChanges.test.ts|configuration change session transaction outcomes allows a new explicit preview after a confirmed precommit candidate_stale without resending|
+|425|/workspace|lib/workspaceChanges.test.ts|configuration change session transaction outcomes locks unclassified conflict against repeat commit, refresh and ordinary same-process state|
+|426|/workspace|lib/workspaceChanges.test.ts|configuration change session transaction outcomes locks network loss against repeat commit, refresh and ordinary same-process state|
+|427|/workspace|lib/workspaceChanges.test.ts|configuration change session transaction outcomes locks published outcome unknown against repeat commit, refresh and ordinary same-process state|
+|428|/workspace|lib/workspaceChanges.test.ts|configuration change session transaction outcomes locks recovery-required and gives an offline recovery instruction instead of retry|
+|429|/workspace|lib/workspaceChanges.test.ts|configuration change session transaction outcomes requires a clean new process and a freshly checked catalog before allowing a new operation|
+|430|/workspace|lib/workspaceChanges.test.ts|configuration change session transaction outcomes keeps the lock if the reloaded catalog still describes the old process|
+|431|/workspace|lib/workspaceChanges.test.ts|configuration change session cancellation and disposal cancels an unaccepted catalog read and ignores its late response|
+|432|/workspace|lib/workspaceChanges.test.ts|configuration change session cancellation and disposal cancels an uncommitted preview on close without issuing any commit|
+|433|/workspace|lib/workspaceChanges.test.ts|configuration change session cancellation and disposal does not abort pending writes or erase their unknown outcome when reads are cancelled|
+|434|/workspace|lib/workspaceChanges.test.ts|configuration change session cancellation and disposal retains the global unknown write lock after the local UI is disposed|
+|435|/plugins|lib/workspaceComponents.test.ts|makes an offline QQ sign-in visible on the overview and updates when OneBot connects|
+|436|/workspace|lib/workspaceComponents.test.ts|keeps a pending phone confirmation until the user requests a new QR code and allows retry|
+|437|/plugins|lib/workspaceComponents.test.ts|keeps pending QQ sign-in read-only without refresh permission|
+|438|/tasks|lib/workspaceComponents.test.ts|shows live devices, L2 approvals, vector index status and the resolved persona matrix|
+|439|/workspace|lib/workspaceComponents.test.ts|keeps workspace data visible when Jarvis summary requests fail|
+|440|/plugins|lib/workspaceComponents.test.ts|robot workspace components searches connections by conversation name and retains the full selector for equal group IDs|
+|441|/plugins|lib/workspaceComponents.test.ts|robot workspace components renders separate people sharing one template without inventing online or activity state|
+|442|/plugins|lib/workspaceComponents.test.ts|robot workspace components distinguishes same-name people and preserves connection identity on the overview|
+|443|/plugins|lib/workspaceComponents.test.ts|robot workspace components keeps opened editors mounted and inert after retirement so drafts survive|
+|444|/plugins|lib/workspaceComponents.test.ts|robot workspace components rejects a stale deep link without selecting another account that shares the same group|
+|445|/plugins|lib/workspaceComponents.test.ts|robot workspace components shows the interest update, source and unconfirmed share in the actions tab|
+|446|/plugins|lib/workspaceComponents.test.ts|robot workspace components returns from shared resources to the same robot and rejects stale or foreign selectors|
+|447|/plugins|lib/workspaceComponents.test.ts|robot workspace components opens the linked robot persona instead of the first template in the library|
+|448|/plugins|lib/workspaceComponents.test.ts|robot workspace components links dice and games to channels and preserves their compatibility overview|
+|449|/plugins|lib/workspaceComponents.test.ts|robot workspace components keeps the robot list and active system features|
+|450|/plugins|lib/workspaceComponents.test.ts|robot workspace components follows flat navigation, applies the chat layout and finds active modules and excludes retired pages|
+|451|/plugins|lib/workspaceComponents.test.ts|robot workspace components dismisses the mobile menu when the already open page is selected|
+|452|/plugins|lib/workspaceComponents.test.ts|robot workspace components logs out and clears workspace after changing password|
+|453|/models|lib/workspaceModel.test.ts|workspace response model keeps agents sharing a template and equal group IDs on separate accounts distinct|
+|454|/models|lib/workspaceModel.test.ts|workspace response model preserves exact authorized scopes without sharing permission across accounts or agents|
+|455|/models|lib/workspaceModel.test.ts|workspace response model rejects conversation capability authorization with missing|
+|456|/models|lib/workspaceModel.test.ts|workspace response model rejects conversation capability authorization with not an array|
+|457|/models|lib/workspaceModel.test.ts|workspace response model rejects conversation capability authorization with bare group ID|
+|458|/models|lib/workspaceModel.test.ts|workspace response model rejects conversation capability authorization with unknown account|
+|459|/models|lib/workspaceModel.test.ts|workspace response model rejects conversation capability authorization with unknown agent|
+|460|/models|lib/workspaceModel.test.ts|workspace response model rejects conversation capability authorization with non-string entry|
+|461|/models|lib/workspaceModel.test.ts|workspace response model rejects conversation capability authorization with duplicate scope|
+|462|/models|lib/workspaceModel.test.ts|workspace response model round-trips the exact scope and binding token through a deep link|
+|463|/models|lib/workspaceModel.test.ts|workspace response model keeps robot navigation independent of a shared template and encodes the agent ID|
+|464|/models|lib/workspaceModel.test.ts|workspace response model rejects an incomplete deep link with missing token|
+|465|/models|lib/workspaceModel.test.ts|workspace response model rejects an incomplete deep link with missing scope|
+|466|/models|lib/workspaceModel.test.ts|workspace response model rejects an incomplete deep link with array scope|
+|467|/models|lib/workspaceModel.test.ts|workspace response model rejects an incomplete deep link with array token|
+|468|/models|lib/workspaceModel.test.ts|workspace response model rejects an incomplete deep link with null token|
+|469|/models|lib/workspaceModel.test.ts|workspace response model rejects expired and cross-agent deep links without picking a matching group|
+|470|/models|lib/workspaceModel.test.ts|workspace response model rejects a token from before a binding revision change even when the scope is unchanged|
+|471|/models|lib/workspaceModel.test.ts|workspace response model rejects binding ownership, persona and connection identity mismatches|
+|472|/models|lib/workspaceModel.test.ts|workspace response model rejects a scope with inconsistent identity component 0|
+|473|/models|lib/workspaceModel.test.ts|workspace response model rejects a scope with inconsistent identity component 1|
+|474|/models|lib/workspaceModel.test.ts|workspace response model rejects a scope with inconsistent identity component 2|
+|475|/models|lib/workspaceModel.test.ts|workspace response model rejects a scope with inconsistent identity component 3|
+|476|/models|lib/workspaceModel.test.ts|workspace response model rejects a scope with inconsistent identity component 4|
+|477|/models|lib/workspaceModel.test.ts|workspace response model rejects a scope with inconsistent identity component 5|
+|478|/models|lib/workspaceModel.test.ts|workspace response model rejects duplicate agent IDs, connection IDs and complete conversation scopes|
+|479|/models|lib/workspaceModel.test.ts|workspace response model rejects a capability missing operation|
+|480|/models|lib/workspaceModel.test.ts|workspace response model rejects a capability missing scope|
+|481|/models|lib/workspaceModel.test.ts|workspace response model rejects a capability missing status|
+|482|/models|lib/workspaceModel.test.ts|workspace response model rejects a capability missing reason|
+|483|/models|lib/workspaceModel.test.ts|workspace response model rejects a capability missing effect|
+|484|/models|lib/workspaceModel.test.ts|workspace response model rejects a config state missing processEpoch|
+|485|/models|lib/workspaceModel.test.ts|workspace response model rejects a config state missing loadedRevision|
+|486|/models|lib/workspaceModel.test.ts|workspace response model rejects a config state missing storedRevision|
+|487|/models|lib/workspaceModel.test.ts|workspace response model rejects a config state missing requiresRestart|
+|488|/models|lib/workspaceModel.test.ts|workspace response model rejects a config state missing phase|
+|489|/models|lib/workspaceModel.test.ts|workspace response model preserves the capability status available|
+|490|/models|lib/workspaceModel.test.ts|workspace response model preserves the capability status forbidden|
+|491|/models|lib/workspaceModel.test.ts|workspace response model preserves the capability status unavailable|
+|492|/models|lib/workspaceModel.test.ts|workspace response model preserves the capability status restart-required|
+|493|/models|lib/workspaceModel.test.ts|workspace response model rejects an invalid capability status enabled|
+|494|/models|lib/workspaceModel.test.ts|workspace response model rejects an invalid capability status|
+|495|/models|lib/workspaceModel.test.ts|workspace response model rejects an invalid capability status null|
+|496|/models|lib/workspaceModel.test.ts|workspace response model rejects an invalid capability status true|
+|497|/models|lib/workspaceModel.test.ts|workspace response model rejects missing or inconsistent capability and process configuration state|
+|498|/workspace|lib/workspaceOnboarding.test.ts|workspace configuration onboarding saves reply rules directly from the DingTalk connection card|
+|499|/workspace|lib/workspaceOnboarding.test.ts|workspace configuration onboarding adds a second account to the same person with explicit sources and submits only the server candidate|
+|500|/workspace|lib/workspaceOnboarding.test.ts|workspace configuration onboarding creates a person with existing template as one candidate|
+|501|/workspace|lib/workspaceOnboarding.test.ts|workspace configuration onboarding creates a person with new template as one candidate|
+|502|/workspace|lib/workspaceOnboarding.test.ts|workspace configuration onboarding discards the reviewed candidate when a draft changes and ignores a late preview after closing|
+|503|/plugins|lib/workspaceOnboarding.test.ts|workspace configuration onboarding guards drawer close and navigation during a pending commit, then locks an unknown result|
+|504|/workspace|lib/workspaceOnboarding.test.ts|workspace configuration onboarding presents candidate_stale with its correct retry boundary|
+|505|/workspace|lib/workspaceOnboarding.test.ts|workspace configuration onboarding presents conflict with its correct retry boundary|
+|506|/workspace|lib/workspaceOnboarding.test.ts|workspace configuration onboarding presents configuration_recovery_required with its correct retry boundary|
+|507|/workspace|lib/workspaceOnboarding.test.ts|workspace configuration onboarding re-reads the catalog on a verified process reload while retaining the unfinished draft|
+|508|/plugins|lib/workspaceOnboarding.test.ts|workspace configuration onboarding requires read, preview and commit permissions for entry and preserves responsive drawer sizing|
+|509|/workspace|lib/workspaceOnboarding.test.ts|workspace configuration onboarding shows unavailable catalog as failure rather than an empty creation form|
+|510|/workspace|lib/workspaceStore.test.ts|workspace loading state uses legacy mode only for the first 404 response|
+|511|/workspace|lib/workspaceStore.test.ts|workspace loading state does not downgrade a known standalone store after a later 404|
+|512|/workspace|lib/workspaceStore.test.ts|workspace loading state does not silently swallow another 404 once legacy mode is already known|
+|513|/workspace|lib/workspaceStore.test.ts|workspace loading state reports an initial forbidden without entering legacy mode|
+|514|/workspace|lib/workspaceStore.test.ts|workspace loading state reports an initial unavailable without entering legacy mode|
+|515|/workspace|lib/workspaceStore.test.ts|workspace loading state reports an initial network failure without entering legacy mode|
+|516|/workspace|lib/workspaceStore.test.ts|workspace loading state keeps a clear error and the previous workspace on forbidden|
+|517|/workspace|lib/workspaceStore.test.ts|workspace loading state keeps a clear error and the previous workspace on unavailable|
+|518|/workspace|lib/workspaceStore.test.ts|workspace loading state keeps a clear error and the previous workspace on network failure|
+|519|/workspace|lib/workspaceStore.test.ts|workspace loading state rejects an initial malformed empty object without entering legacy mode|
+|520|/workspace|lib/workspaceStore.test.ts|workspace loading state rejects an initial malformed missing capability status without entering legacy mode|
+|521|/workspace|lib/workspaceStore.test.ts|workspace loading state rejects an initial malformed missing config state without entering legacy mode|
+|522|/workspace|lib/workspaceStore.test.ts|workspace loading state rejects an initial malformed inconsistent config state without entering legacy mode|
+|523|/workspace|lib/workspaceStore.test.ts|workspace loading state rejects an initial malformed unknown authorized scope without entering legacy mode|
+|524|/workspace|lib/workspaceStore.test.ts|workspace loading state rejects a malformed empty object without replacing the last good workspace|
+|525|/workspace|lib/workspaceStore.test.ts|workspace loading state rejects a malformed missing capability status without replacing the last good workspace|
+|526|/workspace|lib/workspaceStore.test.ts|workspace loading state rejects a malformed missing config state without replacing the last good workspace|
+|527|/workspace|lib/workspaceStore.test.ts|workspace loading state rejects a malformed inconsistent config state without replacing the last good workspace|
+|528|/workspace|lib/workspaceStore.test.ts|workspace loading state rejects a malformed unknown authorized scope without replacing the last good workspace|
+|529|/workspace|lib/workspaceStore.test.ts|workspace loading state clears a previous error only after a valid workspace has loaded|
+|530|/workspace|lib/workspaceStore.test.ts|workspace loading state forwards the abort signal to the injected loader|
+|531|/workspace|lib/workspaceStore.test.ts|workspace loading state discards an older result after a newer load has supplied the workspace|
+|532|/workspace|lib/workspaceStore.test.ts|workspace loading state discards an aborted result and a result arriving after reset|
+|533|/plugins|lib/workspaceStore.test.ts|workspace capability selection allows only the authorized complete scope for equal group IDs on different accounts|
+|534|/workspace|lib/workspaceStore.test.ts|workspace capability selection does not expose cached authorization as available after a failed refresh|
+|535|/workspace|lib/workspaceStore.test.ts|workspace capability selection requires restart even for an authorized scope while execution is retired|
+|536|/workspace|lib/workspaceStore.test.ts|workspace capability selection keeps installed read-only task observations available while execution is retired|
+|537|/workspace|lib/workspaceStore.test.ts|workspace capability selection reports an unknown operation as unavailable instead of granting it|

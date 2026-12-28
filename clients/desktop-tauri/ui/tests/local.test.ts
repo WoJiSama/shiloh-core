@@ -1,5 +1,5 @@
 ﻿import { describe, expect, it } from 'vitest'
-import { addToShelf, maxShelfItems, parseSkin, runTool, screenshotUrl, type ShelfEntry } from './local'
+import { addToShelf, maxShelfItems, parseSkin, runTool, screenshotUrl, type ShelfEntry } from '../src/local'
 
 describe('skin boundaries', () => {
   const valid = { version: 1, name: '小岛', accent: 'pine', figure: 'pet' }

@@ -122,3 +122,25 @@ test('Vue console script and setup imports follow aliases and external script so
     assert.match(diagnostics, /packages\/console\/src\/External\.vue:1: packages\/console cannot depend on apps\/server/);
   }
 });
+
+import { checkDesktopBundle } from '../scripts/desktop-bundle.mjs';
+
+test('desktop and shared UI cannot borrow libraries through a developer junction', t => {
+  const root = fixture(t, {
+    'clients/desktop-tauri/ui/src/App.vue': '<script setup>import { ref } from "vue"; import "naive-ui"</script>',
+    'clients/desktop-tauri/ui/src/nested/foo.ts': 'const lazy = import("lucide-vue-next");',
+    'packages/console/src/shared-ui/foo.ts': 'export type Q = import("vue-router").Route; import "../lib";',
+    'packages/console/src/lib.ts': 'export const instance = 1',
+    'packages/console/src/shared-ui/theme.css': '@import "naive-ui/reset.css";'
+  });
+  const errors = checkTree(root).join('\n');
+  for (const name of ['naive-ui', 'lucide-vue-next', 'vue-router', '../lib', 'reset.css']) assert.ok(errors.includes(name), errors);
+  assert.doesNotMatch(errors, /\(vue\)/);
+});
+
+test('desktop bundle verifies rendered modules and runtime identity', () => {
+  const vue = 'node_modules/@vue/runtime-core/dist/runtime-core.esm-bundler.js';
+  checkDesktopBundle([vue, vue]);
+  for (const bad of [[], [vue, 'elsewhere/' + vue], ...['naive-ui','vue-router','lucide-vue-next'].map(p => [vue, 'node_modules/' + p + '/index.js'])])
+    assert.throws(() => checkDesktopBundle(bad));
+});

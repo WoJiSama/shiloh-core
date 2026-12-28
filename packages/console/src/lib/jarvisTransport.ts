@@ -1,4 +1,5 @@
 import { ApiError } from './api'
+import { consoleFetch } from './transportFetch'
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -12,32 +13,20 @@ export function queryPath(path: string, query: Record<string, string | number | 
   return search.size ? `${path}?${search}` : path
 }
 
-function consoleToken(): string {
-  try {
-    return localStorage.getItem('shiloh-console-token') || ''
-  } catch {
-    return ''
-  }
-}
-
 export function createJarvisTransport({
   announceUnauthorizedAfterAbort = false,
   missingStreamMessage = '接口未返回事件流'
 } = {}) {
   async function request(path: string, init: RequestInit = {}, fetchImpl: typeof fetch = fetch) {
     const headers = new Headers(init.headers)
-    const token = consoleToken()
-    if (token) headers.set('x-console-token', token)
     if (!headers.has('accept')) headers.set('accept', 'application/json')
-    if (init.body) headers.set('content-type', 'application/json')
 
-    const response = await fetchImpl(path, {
+    const response = await consoleFetch(path, {
       ...init,
       headers,
-      credentials: 'same-origin',
       cache: 'no-store',
       redirect: 'error'
-    })
+    }, fetchImpl)
     if (response.ok) return response
 
     const data: unknown = await response.json().catch(() => undefined)
@@ -72,6 +61,7 @@ export function createJarvisTransport({
     let eventName = ''
     let dataLines: string[] = []
     let pendingLine = ''
+    let dataSize = 0
     let skipLeadingLf = false
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
     let cancellation: Promise<void> | undefined
@@ -87,6 +77,7 @@ export function createJarvisTransport({
         const name = eventName
         eventName = ''
         dataLines = []
+        dataSize = 0
         if (!data) return
         let payload: unknown
         try {
@@ -105,7 +96,11 @@ export function createJarvisTransport({
       const field = separator < 0 ? line : line.slice(0, separator)
       const value = separator < 0 ? '' : line.slice(separator + 1).replace(/^ /, '')
       if (field === 'event') eventName = value
-      if (field === 'data') dataLines.push(value)
+      if (field === 'data') {
+        dataSize += value.length + 1
+        if (dataSize > 1_048_576) throw new Error('Event stream frame exceeds its size limit')
+        dataLines.push(value)
+      }
     }
 
     function acceptChunk(chunk: string) {
@@ -115,16 +110,20 @@ export function createJarvisTransport({
       for (const separator of chunk.matchAll(/\r\n|[\r\n]/g)) {
         if (separator.index < from) continue
         const line = pendingLine + chunk.slice(from, separator.index)
+        if (line.length > 1_048_576) throw new Error('Event stream line exceeds its size limit')
         pendingLine = ''
         from = separator.index + separator[0].length
         acceptLine(line)
         if (signal?.aborted) return
       }
       pendingLine += chunk.slice(from)
+      if (pendingLine.length > 1_048_576) throw new Error('Event stream line exceeds its size limit')
     }
 
     try {
-      const response = await request(path, { ...init, headers: { accept: 'text/event-stream' } }, fetchImpl)
+      const headers = new Headers(init.headers)
+      headers.set('accept', 'text/event-stream')
+      const response = await request(path, { ...init, headers }, fetchImpl)
       reader = response.body?.getReader()
       if (signal?.aborted && !onAccepted) return
       if (!reader) throw new Error(missingStreamMessage)

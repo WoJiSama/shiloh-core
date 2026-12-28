@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { invoke, listen } from './bridge'
-import App from './App.vue'
+import { invoke, listen } from '../src/bridge'
+import App from '../src/App.vue'
 
-vi.mock('./bridge', () => ({ hasNative: true, invoke: vi.fn(), listen: vi.fn() }))
+vi.mock('../src/bridge', () => ({ hasNative: true, invoke: vi.fn(), listen: vi.fn() }))
 
 const events = new Map<string, (data: unknown) => void>()
 const stop = vi.fn()

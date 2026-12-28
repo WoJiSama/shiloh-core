@@ -13,7 +13,10 @@ const sourceExtension = /\.(?:[cm]?[jt]s|[jt]sx|vue)$/;
 const scriptKinds = { js: ts.ScriptKind.JS, jsx: ts.ScriptKind.JSX, ts: ts.ScriptKind.TS, tsx: ts.ScriptKind.TSX };
 const typescriptExtension = /\.(?:[cm]?ts|tsx)$/;
 const ignoredDirectories = new Set(['node_modules', 'dist', 'build', 'coverage', 'tests', '__tests__']);
+const sharedUi = 'packages/console/src/shared-ui/';
+const desktopUi = 'clients/desktop-tauri/ui/src/';
 const workspaceDependencies = {
+  'clients/desktop-tauri/ui': ['packages/console'],
   'packages/plugin-sdk': [],
   'packages/core/contracts': ['packages/plugin-sdk'],
   'packages/core/kernel': ['packages/core/contracts', 'packages/plugin-sdk'],
@@ -30,6 +33,7 @@ const relativePath = (root, path) => relative(root, path).replaceAll('\\', '/');
 const outsideRoot = path => path === '..' || path.startsWith('../') || isAbsolute(path);
 
 function workspaceLayer(path) {
+  if (path.startsWith(desktopUi)) return 'clients/desktop-tauri/ui';
   const match = /^(packages\/(?:core\/[^/]+|plugin-sdk|console)|apps\/server|plugins\/[^/]+)\//.exec(path);
   return match?.[1];
 }
@@ -176,9 +180,17 @@ function analyzeScript(path, text, root, getTarget, errors, lineOffset = 0, scri
 }
 
 function analyze(path, text, root, getTarget, errors) {
-  if (!path.endsWith('.vue')) return analyzeScript(path, text, root, getTarget, errors);
+  const restricted = path.startsWith(sharedUi) || path.startsWith(desktopUi);
+  if (!path.endsWith('.vue') && !path.endsWith('.css')) return analyzeScript(path, text, root, getTarget, errors);
   const filename = resolve(root, path);
   const file = analyzeScript(path, '', root, getTarget, errors);
+  if (restricted) {
+    for (const match of text.matchAll(/@import\s+(?:url\(\s*)?['"]?([^'"\s;)]+)/gi)) {
+      const specifier = match[1];
+      file.imports.push({ specifier, line: text.slice(0, match.index).split('\n').length, ...getTarget(filename, specifier) });
+    }
+  }
+  if (path.endsWith('.css')) return file;
   let parse;
   try {
     ({ parse } = createRequire(filename)('@vue/compiler-sfc'));
@@ -194,6 +206,9 @@ function analyze(path, text, root, getTarget, errors) {
   }
   const { descriptor, errors: parseErrors } = parse(text, { filename });
   for (const error of parseErrors) file.add(error.loc?.start.line ?? 1, error.message ?? error);
+  if (restricted) for (const block of [...descriptor.styles, descriptor.template]) {
+    if (block?.src) file.imports.push({specifier: block.src, line: block.loc.start.line, ...getTarget(filename, block.src)});
+  }
   for (const block of [descriptor.script, descriptor.scriptSetup]) {
     if (!block) continue;
     const script = analyzeScript(path, block.content, root, getTarget, errors, block.loc.start.line - 1, scriptKinds[block.lang ?? 'js']);
@@ -210,6 +225,14 @@ function enforce(file, { pure, core, layer, requireResolution }, onDependency) {
   for (const dependency of imports) {
     const { line, target, specifier, resolved } = dependency;
     const outside = target && outsideRoot(target);
+    if (file.source.startsWith(sharedUi) || file.source.startsWith(desktopUi)) {
+      const desktop = file.source.startsWith(desktopUi);
+      const local = specifier.startsWith('./') || specifier.startsWith('../');
+      const sharedEntry = desktop && (target === sharedUi + 'index.ts' || target === sharedUi + 'tokens.css');
+      if (local ? !resolved || !(sharedEntry || target?.startsWith(desktop ? desktopUi : sharedUi)) : specifier !== 'vue' || !!target) {
+        add(line, 'Restricted UI may only import vue, local files and the shared UI entry (' + specifier + ')');
+      }
+    }
     if (pure && (!target || outside || !pureSource.test(target))) {
       add(line, 'Domain/application/contracts may only import internal contracts and domain/application modules (' + specifier + ')');
     }
@@ -313,6 +336,7 @@ export function checkTree(root = process.cwd()) {
       files.set(target, analyze(target, readFileSync(resolve(root, target), 'utf8'), root, getTarget, errors));
     }
   }
+  for (const dir of [desktopUi, sharedUi]) walk(resolve(root, dir), /\.(?:[cm]?[jt]sx?|vue|css)$/);
   const coreDependencies = new Set([...files.keys()].filter(path => legacyCore.test(path)));
   for (const source of coreDependencies) {
     const file = files.get(source);

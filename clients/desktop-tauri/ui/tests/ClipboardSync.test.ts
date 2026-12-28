@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { invoke } from './bridge'
-import ClipboardSync from './ClipboardSync.vue'
+import { invoke } from '../src/bridge'
+import ClipboardSync from '../src/ClipboardSync.vue'
 
-vi.mock('./bridge', () => ({ invoke: vi.fn() }))
+vi.mock('../src/bridge', () => ({ invoke: vi.fn() }))
 
 const deviceId = 'fixture-device'
 const id = '765d99dc-cdda-4a53-ac33-f301986527d1'

@@ -97,7 +97,7 @@ function mutate(kind:string,details:Record<string,unknown>={}){return act(async(
  if(controller.signal.aborted)return
  const names:Record<string,string>={commit:'提交已选路径',edit:'保存编辑',push:'推送到指定分支',create:'创建隔离工作树',cleanup:'移除已验证的干净工作树'}
  const allowed=await new Promise<boolean>(done=>{
- dialog.warning({title:'L2 审批 · '+names[kind],content:[project.value?.repositoryId,workspaceId.value,worktreeId.value,'任务 '+taskId,'HEAD '+expected.head,'快照 '+expected.snapshot,JSON.stringify(details)].join(' · '),
+ dialog.warning({title:'高风险审批 · '+names[kind],content:[project.value?.repositoryId,workspaceId.value,worktreeId.value,'任务 '+taskId,'HEAD '+expected.head,'快照 '+expected.snapshot,JSON.stringify(details)].join(' · '),
  positiveText:'确认本次操作',negativeText:'放弃',maskClosable:false,closable:false,closeOnEsc:false,onPositiveClick:()=>{done(true)},onNegativeClick:()=>{done(false)}})
  })
  if(!allowed){await request('discard',{approvalId});return}

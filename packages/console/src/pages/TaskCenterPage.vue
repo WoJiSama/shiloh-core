@@ -171,6 +171,7 @@ function submitIndex() {
 function formatTime(value: number) {
   return new Date(value).toLocaleString('zh-CN')
 }
+const workspacePolicy = 'git-l2-v1'
 </script>
 
 <template>
@@ -226,7 +227,7 @@ function formatTime(value: number) {
                         (task.repairPlan ? '有界修复 · '+task.repairPlan : undefined) ??
                         (task.event ? '隔离分析 · '+task.event.ruleId+' · '+task.event.event : undefined) ??
                         task.branch?.node ??
-                        (task.policyVersion==='git-l2-v1' ? '工作区变更' : task.subject)
+                        (task.policyVersion === workspacePolicy ? '工作区变更' : task.subject)
                       }}
                     </h3>
                     <small class="muted"
@@ -340,7 +341,7 @@ function formatTime(value: number) {
                       </li>
                     </ul>
                     <NButton
-                      v-if="!task.repairPlan && !task.event && !task.branch && task.policyVersion !== 'git-l2-v1' && run.status === 'unknown'"
+                      v-if="!task.repairPlan && !task.event && !task.branch && task.policyVersion !== workspacePolicy && run.status === 'unknown'"
                       size="small"
                       :disabled="busy || loading"
                       @click="

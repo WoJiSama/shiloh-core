@@ -1,0 +1,38 @@
+﻿import * as common from './messages/common'
+import * as domains from './messages/domains'
+import * as publicMessages from './messages/public'
+
+const zhCN = { ...common.zhCN, ...domains.zhCN, ...publicMessages.zhCN }
+const enUS = { ...common.enUS, ...domains.enUS, ...publicMessages.enUS }
+
+export const locales = ['zh-CN', 'en-US'] as const
+export type Locale = (typeof locales)[number]
+export type MessageKey = keyof typeof zhCN
+export type MessageParam = string | number
+type Placeholders<Text extends string> =
+  Text extends `${string}{${infer Key}}${infer Rest}` ? Key | Placeholders<Rest> : never
+type Params<Key extends MessageKey> = Record<Placeholders<(typeof zhCN)[Key]>, MessageParam>
+export type MessageArguments<Key extends MessageKey> =
+  [Placeholders<(typeof zhCN)[Key]>] extends [never] ? [] : [params: Params<Key>]
+
+export function translate<Key extends MessageKey>(locale: Locale, key: Key, ...args: MessageArguments<Key>): string {
+  return interpolate(locale, key, args[0])
+}
+
+function interpolate(locale: Locale, key: MessageKey, params?: Readonly<Record<string, MessageParam>>): string {
+  const messages = locale === 'zh-CN' ? zhCN : enUS
+  return messages[key].replace(/\{(\w+)\}/g, (_, name: string) =>
+    Object.hasOwn(params ?? {}, name) ? String(params?.[name]) : '—',
+  )
+}
+
+export interface PublicMessage {
+  code: string
+  params?: Readonly<Record<string, MessageParam>>
+  retryable?: boolean
+}
+
+export function translatePublicMessage(locale: Locale, message: PublicMessage): string {
+  const key = `public.${message.code}`
+  return interpolate(locale, Object.hasOwn(publicMessages.zhCN, key) ? key as MessageKey : 'public.unknown', message.params)
+}

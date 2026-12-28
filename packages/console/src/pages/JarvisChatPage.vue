@@ -138,9 +138,9 @@ const toolStatuses = {
   unknown: { label: '未知', type: 'warning' }
 } as const
 const riskTiers = {
-  L0_READ: { label: 'L0', type: 'success' },
-  L1_SAFE_WRITE: { label: 'L1', type: 'info' },
-  L2_CONFIRM_REQUIRED: { label: 'L2', type: 'warning' }
+  L0_READ: { label: '只读', type: 'success' },
+  L1_SAFE_WRITE: { label: '可修改', type: 'info' },
+  L2_CONFIRM_REQUIRED: { label: '需确认', type: 'warning' }
 } as const
 const approvalStatuses = {
   pending: '待执行',
@@ -1443,11 +1443,11 @@ onBeforeUnmount(() => {
             size="small"
             secondary
             :aria-expanded="drawerOpen && drawerTab === 'approvals'"
-            :aria-label="`L2 待审批，${pendingCount} 项`"
+            :aria-label="`待审批，${pendingCount} 项`"
             @click="openDrawer('approvals')"
           >
             <ShieldAlert :size="15" class="toolbar-action-icon" aria-hidden="true" />
-            L2 待审批
+            待审批
           </NButton>
         </NBadge>
         <NBadge :value="unknownApprovals.length" :max="99" :offset="[-10, 0]" type="error" show-zero>
@@ -1709,7 +1709,7 @@ onBeforeUnmount(() => {
               >
                 <header class="card-heading">
                   <ShieldAlert :size="18" />
-                  <strong>L2 高危操作确认</strong>
+                  <strong>高风险操作确认</strong>
                   <NTag size="small" type="warning">{{
                     approvalStatus(approval.commitmentId)
                   }}</NTag>

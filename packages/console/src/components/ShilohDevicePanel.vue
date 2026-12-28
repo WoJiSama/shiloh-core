@@ -115,9 +115,9 @@ const updateStatuses: Record<DeviceUpdateStatus, StatusTag> = {
   failed: { label: '失败', type: 'error' }
 }
 const capabilityRisks = {
-  L0_READ: { label: 'L0', type: 'success' },
-  L1_SAFE_WRITE: { label: 'L1', type: 'info' },
-  L2_CONFIRM_REQUIRED: { label: 'L2', type: 'warning' }
+  L0_READ: { label: '只读', type: 'success' },
+  L1_SAFE_WRITE: { label: '可修改', type: 'info' },
+  L2_CONFIRM_REQUIRED: { label: '需确认', type: 'warning' }
 } as const
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
 

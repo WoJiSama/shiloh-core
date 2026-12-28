@@ -1,0 +1,77 @@
+﻿:root {
+  color-scheme: light;
+  --sh-bg: #f6f8fb;
+  --sh-sidebar: #ffffff;
+  --sh-card: #ffffff;
+  --sh-subtle: #f1f5f9;
+  --sh-border: #e2e8f0;
+  --sh-border-strong: #cbd5e1;
+  --sh-text: #0f172a;
+  --sh-text-2: #475569;
+  --sh-text-3: #64748b;
+  --sh-brand: #2563eb;
+  --sh-brand-soft: #eff6ff;
+  --sh-brand-border: #bfdbfe;
+  --sh-ok: #059669;
+  --sh-ok-soft: #ecfdf5;
+  --sh-warn: #d97706;
+  --sh-warn-soft: #fffbeb;
+  --sh-err: #dc2626;
+  --sh-err-soft: #fef2f2;
+  --sh-purple: #7c3aed;
+  --sh-purple-soft: #f5f3ff;
+  --sh-ring-track: #e2e8f0;
+  --sh-diff-add-bg: #ecfdf5;
+  --sh-diff-add-tx: #065f46;
+  --sh-diff-del-bg: #fef2f2;
+  --sh-diff-del-tx: #991b1b;
+  --sh-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.03);
+  --sh-font: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  --sh-font-mono: 'Cascadia Code', Consolas, ui-monospace, monospace;
+  --sh-radius: 12px;
+  --sh-radius-control: 8px;
+  --sh-brand-fill: #2563eb;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --sh-bg: #0b0e14;
+  --sh-sidebar: #10141d;
+  --sh-card: #141923;
+  --sh-subtle: #1b2230;
+  --sh-border: rgba(148, 163, 184, 0.14);
+  --sh-border-strong: rgba(148, 163, 184, 0.26);
+  --sh-text: #f1f5f9;
+  --sh-text-2: #cbd5e1;
+  --sh-text-3: #94a3b8;
+  --sh-brand: #60a5fa;
+  --sh-brand-soft: rgba(59, 130, 246, 0.14);
+  --sh-brand-border: rgba(96, 165, 250, 0.35);
+  --sh-ok: #34d399;
+  --sh-ok-soft: rgba(16, 185, 129, 0.14);
+  --sh-warn: #fbbf24;
+  --sh-warn-soft: rgba(245, 158, 11, 0.14);
+  --sh-err: #f87171;
+  --sh-err-soft: rgba(239, 68, 68, 0.15);
+  --sh-purple: #a78bfa;
+  --sh-purple-soft: rgba(139, 92, 246, 0.16);
+  --sh-ring-track: rgba(148, 163, 184, 0.2);
+  --sh-diff-add-bg: rgba(16, 185, 129, 0.14);
+  --sh-diff-add-tx: #6ee7b7;
+  --sh-diff-del-bg: rgba(239, 68, 68, 0.15);
+  --sh-diff-del-tx: #fca5a5;
+  --sh-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --sh-brand-fill: #2563eb;
+}
+
+.sh-card {
+  background: var(--sh-card);
+  border: 1px solid var(--sh-border);
+  border-radius: var(--sh-radius);
+  box-shadow: var(--sh-shadow);
+}
+
+.sh-focus-visible:focus-visible {
+  outline: 2px solid var(--sh-brand);
+  outline-offset: 3px;
+}

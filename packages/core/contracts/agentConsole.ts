@@ -301,6 +301,14 @@ export interface AgentConsolePorts {
   allowsResponse(body: string | Uint8Array, contentType: string): boolean
 }
 
+export interface PublicMessage {
+  readonly code: AgentConsoleErrorCode | PublicReasonCode
+  readonly params: Readonly<Record<string, string | number>>
+  readonly retryable: boolean
+}
+
+export type PublicReasonCode = 'probe_ok' | 'probe_failed' | 'not_configured' | 'session_default' | 'blocked' | 'complete' | 'unconfirmed'
+
 export type AgentConsoleErrorCode = 'unauthorized' | 'forbidden' | 'invalid_request' | 'conflict' | 'unavailable' |
   'not_found' | 'method_not_allowed' | 'body_too_large' | 'request_failed' | 'commit_outcome_unknown' | 'configuration_recovery_required' | 'candidate_stale'
 

@@ -74,7 +74,7 @@ export const workspaceNavigation = [
     label: '对话工作台',
     group: 'core',
     icon: MessageCircle,
-    hint: '全视口流式对话、按会话切人设与 L2 审批'
+    hint: '全视口流式对话、按会话切人设与 高风险审批'
   },
   {
     path: '/personas',

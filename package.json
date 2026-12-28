@@ -30,6 +30,8 @@
     "test:redis": "node scripts/backend-test.mjs --requires redis",
     "test:list": "node scripts/backend-test.mjs --list",
     "test:file": "node scripts/backend-test.mjs --file",
+    "i18n:check": "node scripts/check-i18n.mjs",
+    "jargon:check": "node scripts/check-jargon.mjs",
     "protocol:generate": "node scripts/generate-device-protocol.mjs",
     "protocol:check": "node scripts/generate-device-protocol.mjs --check",
     "scan:domain": "node scripts/scan-domain-terms.mjs",

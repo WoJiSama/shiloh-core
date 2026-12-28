@@ -1,29 +1,11 @@
-import { ref } from 'vue'
+﻿import { ref } from 'vue'
 import { ConsoleBindingError, createConsoleBindings } from './consoleBindings'
 import { consoleRestart, isConfigurationRead, isConfigurationWrite } from './consoleRestart'
 import { parseWorkspace } from './workspaceModel'
 import { parseConfigurationCommitResult } from './workspaceChangeModel'
-const TOKEN_KEY = 'shiloh-console-token'
-let storedToken = ''
-try {
-  storedToken = localStorage.getItem(TOKEN_KEY) || ''
-} catch {
-  /* Token links and cookie sessions also work when storage is blocked. */
-}
-try {
-  const url = new URL(location.href)
-  const queryToken = url.searchParams.get('token')
-  if (queryToken) {
-    storedToken = queryToken
-    try {
-      localStorage.setItem(TOKEN_KEY, queryToken)
-    } catch {}
-    url.searchParams.delete('token')
-    history.replaceState(history.state, '', url)
-  }
-} catch {
-  /* Cookie sessions work without local storage. */
-}
+import { consoleQueries } from './consoleQueries'
+import { clearConsoleToken, consoleFetch, consoleToken } from './transportFetch'
+
 export class ApiError extends Error {
   status: number
   details: Record<string, any>
@@ -34,11 +16,11 @@ export class ApiError extends Error {
   }
 }
 let sessionCheck: Promise<void> | null = null
-async function checkSession(headers: Headers) {
+async function checkSession(headers: HeadersInit | undefined) {
   if (!sessionCheck)
     sessionCheck = (async () => {
       try {
-        const response = await fetch('/api/auth/state', { headers, credentials: 'same-origin' })
+        const response = await consoleFetch('/api/auth/state', { headers })
         if (!response.ok) return
         const state = await response.json()
         if (!state.username && !state.tokenWorks)
@@ -52,15 +34,11 @@ async function checkSession(headers: Headers) {
   await sessionCheck
 }
 async function request<T = any>(path: string, options: RequestInit = {}): Promise<T> {
-  const headers = new Headers(options.headers)
-  if (options.body && !(options.body instanceof FormData) && !headers.has('content-type'))
-    headers.set('content-type', 'application/json')
-  if (storedToken) headers.set('x-console-token', storedToken)
-  const response = await fetch(path, { ...options, headers, credentials: 'same-origin' })
+  const response = await consoleFetch(path, options)
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
     if (response.status === 401 && !path.startsWith('/api/auth/')) {
-      if (path.startsWith('/shiloh/')) await checkSession(headers)
+      if (path.startsWith('/shiloh/')) await checkSession(options.headers)
       else window.dispatchEvent(new CustomEvent('console:unauthorized'))
     }
     throw new ApiError(response.status, data)
@@ -124,8 +102,7 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
 export async function downloadTransfer(objectId: string, ticket: string, signal: AbortSignal) {
   if (!/^[0-9a-f-]{36}$/u.test(objectId) || !/^[A-Za-z0-9_-]{43}$/u.test(ticket)) throw new Error('无效的下载凭证')
   const headers = new Headers({ 'x-shiloh-ticket': ticket, 'x-shiloh-transfer': '1' })
-  if (storedToken) headers.set('x-console-token', storedToken)
-  const response = await fetch('/api/transfers/files/' + objectId, {
+  const response = await consoleFetch('/api/transfers/files/' + objectId, {
     signal, headers, credentials: 'same-origin', redirect: 'error', cache: 'no-store'
   })
   if (!response.ok || response.headers.get('content-type') !== 'application/octet-stream' ||
@@ -137,16 +114,15 @@ export function imageUrl(path: string): string {
   if (!path || /^(data:|blob:)/.test(path)) return path
   const url = new URL(path, location.origin)
   if (url.origin !== location.origin) return path
-  if (storedToken && (url.pathname.startsWith('/img/') || url.pathname.startsWith('/shiloh/')))
-    url.searchParams.set('token', storedToken)
+  const token = consoleToken()
+  if (token && (url.pathname.startsWith('/img/') || url.pathname.startsWith('/shiloh/')))
+    url.searchParams.set('token', token)
   return `${url.pathname}${url.search}${url.hash}`
 }
 export function clearToken() {
-  storedToken = ''
+  clearConsoleToken()
   conversationBindings.reset()
-  try {
-    localStorage.removeItem(TOKEN_KEY)
-  } catch {}
+  consoleQueries.clear()
 }
 export interface AuthState {
   hasUser: boolean

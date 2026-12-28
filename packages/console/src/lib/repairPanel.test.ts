@@ -61,7 +61,7 @@ describe('RepairPanel', () => {
     const wrapper = mount(RepairPanel)
     await flushPromises()
     for (const text of [
-      'L2',
+      '需确认',
       'owner/project',
       'refs/heads/feature',
       'notes.md',

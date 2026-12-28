@@ -136,7 +136,7 @@ const metrics = computed(() => {
     },
     {
       to: '/shiloh',
-      label: '待审批 L2',
+      label: '待审批',
       icon: ShieldCheck,
       value: approvals.value ? count(approvals.value.length) : '—',
       detail: '等待人工确认'
@@ -371,14 +371,14 @@ const readingSummary = computed(() => summary.loading.value && !summary.data.val
             <span class="row-main"
               ><strong>{{ approval.title || approval.id }}</strong></span
             >
-            <NTag size="small" type="warning">L2 待审批</NTag>
+            <NTag size="small" type="warning">待审批</NTag>
           </div>
           <p v-if="!approvals?.length" class="empty-note">
             {{
               readingSummary
                 ? '正在读取审批队列'
                 : approvals
-                  ? '暂无待审批的 L2 请求'
+                  ? '暂无待审批的请求'
                   : '暂时无法读取审批状态'
             }}
           </p>
