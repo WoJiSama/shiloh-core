@@ -19,6 +19,6 @@ export const inspectionPack: ScenePack = {
     steps: [{ toolId: 'hub.health', input: 'request' }],
   }],
   ui: { title: '中台巡检', fields: [
-    { key: 'view', component: 'select', label: '统计指标', required: true, options: ['待核实执行', '在线设备'] },
+    { key: 'view', component: 'select', label: '统计指标', required: true, options: ['execution', 'device'] },
   ] },
 }

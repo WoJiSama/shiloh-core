@@ -151,8 +151,8 @@ export function createStandalonePlugins(options: PluginRuntimeOptions) {
     allowed: request => request.agentId === identity.agentId && request.principalId === identity.principalId,
     async execute(request) {
       const view = (request.input as Record<string, unknown>)?.view
-      if (view === '在线设备') return { metric: view, count: options.onlineCount() }
-      if (view !== '待核实执行') throw new Error('Unsupported inspection')
+      if (view === 'device' || view === '在线设备') return { metric: view, count: options.onlineCount() }
+      if (view !== 'execution' && view !== '待核实执行') throw new Error('Unsupported inspection')
       const row = db.prepare("SELECT COUNT(*) AS n FROM executions WHERE tenant_id=? AND owner_user_id=? AND status='unknown'")
         .get(tenantId, ownerUserId)
       return { metric: view, count: Number(row?.n) }

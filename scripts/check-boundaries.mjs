@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import { checkDesktopBundle } from './desktop-bundle.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
@@ -356,6 +357,20 @@ export function checkTree(root = process.cwd()) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const errors = checkTree();
+  if (process.argv.includes('--desktop')) {
+    const dist = new URL('../clients/desktop-tauri/ui/dist/', import.meta.url);
+    const manifest = JSON.parse(readFileSync(new URL('desktop-modules.json', dist), 'utf8'));
+    const chunks = readdirSync(new URL('assets/', dist)).filter(file => file.endsWith('.js')).sort().map(name => 'assets/' + name);
+    if (!chunks.length || JSON.stringify(chunks) !== JSON.stringify(Object.keys(manifest).sort())) errors.push('Incomplete desktop JS inventory');
+    const ids = [];
+    for (const name of chunks) {
+      const chunk = readFileSync(new URL(name, dist));
+      if (createHash('sha256').update(chunk).digest('hex') !== manifest[name]?.sha256) errors.push('Desktop asset differs from build ' + name);
+      ids.push(...(manifest[name]?.modules ?? []));
+    }
+    checkDesktopBundle(ids);
+    console.log('Desktop bundle verified: ' + chunks.length + ' JS chunks, one Vue runtime');
+  }
   if (errors.length) { console.error(errors.join('\n')); process.exitCode = 1; }
   else console.log('Backend source boundaries passed');
 }

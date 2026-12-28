@@ -155,8 +155,8 @@ test('batch scene compiles with both fixed locks and retries only the failed cou
         assert.equal(child.capabilityId, hubHealth.id)
         const { view } = child.input as { view: string }
         calls.push(view)
-        if (view === '待核实执行' && calls.length === 2) throw new Error('confirmed lookup failed')
-        return { metric: view, count: view === '在线设备' ? 3 : 2 }
+        if (view === 'execution' && calls.length === 2) throw new Error('confirmed lookup failed')
+        return { metric: view, count: view === 'device' ? 3 : 2 }
       }) },
     })
     assert.ok(getScenePackMetadata(plugin)?.['SKILL.md'])
@@ -171,6 +171,6 @@ test('batch scene compiles with both fixed locks and retries only the failed cou
         { id: 'summary', status: 'succeeded', attempt: 1 },
       ],
     })
-    assert.deepEqual(calls, ['在线设备', '待核实执行', '待核实执行'])
+    assert.deepEqual(calls, ['device', 'execution', 'execution'])
   } finally { db.close() }
 })

@@ -853,3 +853,7 @@ The desktop drains its live queue before final receipt, reports reconnect gaps a
 Compose runs one unprivileged Hub on loopback with a private state volume and a read-only root. The local node is confined to the container. A setup ticket expires in 30 minutes, applies only to first-account setup and never replaces a user database. View it only via the private console. The image build context excludes deployed state, dependency trees and operator credentials. Prebuilt mode requires a trusted release-manifest digest.
 
 The Bash and PowerShell launchers share the Node installer. Verify a detached Ed25519 signature with a separately trusted public key, then the archive SHA-256, member paths and manifest before switching the active version. Keep mutable state outside version directories. Rollback restores the previous software selection only. Restore a matching database backup before downgrading across schema versions. CI may prepare a candidate Rust lockfile. Protected signing requires a reviewed tracked lockfile and the release environment.
+
+## Desktop artifact and compatibility checks
+
+Recheck the compiled desktop JavaScript inventory and asset hashes with `node scripts/check-boundaries.mjs --desktop` after a production UI build. Relative package identities and hashed module identities distinguish duplicate Vue runtimes without publishing local paths. Inspection requests use the closed device and execution metric names. The two historical localized aliases remain limited to the corresponding read-only counts.

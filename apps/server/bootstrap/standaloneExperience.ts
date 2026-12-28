@@ -280,7 +280,7 @@ export function createStandaloneExperience(options:Options) {
     if (!active(scope)) return forbidden()
     return {
       entries:entries(scope).map(({id,bucket,summary,criteria})=>({id,bucket,summary,criteria:JSON.parse(criteria)})),
-      drafts:drafts(scope).map(row=>({id:row.id,source:row.source,bucket:row.bucket,summary:row.summary,criteria:JSON.parse(row.criteria),
+      drafts:drafts(scope).map(row=>({id:row.id,source:row.source??'manual',bucket:row.bucket,summary:row.summary,criteria:JSON.parse(row.criteria),
         mergeWith:mergeCandidates(scope,row).map(({id})=>id)})),
     }
   }

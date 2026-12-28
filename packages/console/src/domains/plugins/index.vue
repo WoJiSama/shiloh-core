@@ -18,6 +18,7 @@ const packLabels: Record<string, Record<string, 'pack.inspection.title' | 'pack.
   'pack.inspection.online' | 'pack.batchInspection.title' | 'pack.batchInspection.scope' | 'pack.batchInspection.hub'>> = {
   inspection: {
     title: 'pack.inspection.title', view: 'pack.inspection.view',
+    'view.execution': 'pack.inspection.pending', 'view.device': 'pack.inspection.online',
     'view.待核实执行': 'pack.inspection.pending', 'view.在线设备': 'pack.inspection.online',
   },
   'batch-inspection': {

@@ -83,6 +83,10 @@ test('cold boot without any provider, channel, Redis service or living persona s
     assert.equal(inspected.status, 200, JSON.stringify(inspection))
     assert.deepEqual(inspection.output, { metric: '在线设备', count: 0 })
     assert.equal(inspection.status, 'succeeded')
+    assert.deepEqual(packs.find(p=>p.id==='inspection').schema.fields[0].options,['execution','device'])
+    const current=await inspect({input:{view:'device'}})
+    assert.equal(current.status,200)
+    assert.deepEqual((await current.json()).output,{metric:'device',count:0})
     const scope = { ...config.identity, taskId: inspection.taskId, executionId: inspection.executionId }
     assert.equal(host.runtime.executions.getTaskStatus(scope), 'succeeded')
     assert.equal(host.runtime.executions.listReceipts(scope).length, 1)

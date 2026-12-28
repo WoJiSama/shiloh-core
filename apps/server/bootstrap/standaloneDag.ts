@@ -279,7 +279,7 @@ export function createStandaloneDag({ db, executions, now }: {
 
 export type StandaloneDag = ReturnType<typeof createStandaloneDag>
 
-const metrics = { device: '在线设备', execution: '待核实执行' } as const
+const metrics = { device: 'device', execution: 'execution' } as const
 const summaryCapability = 'hub-health-summary'
 
 export async function executeBatchInspection(
