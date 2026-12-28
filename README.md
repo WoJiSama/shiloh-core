@@ -1,12 +1,33 @@
 # 希洛（Shiloh v2）
 
+[English](README.en.md)
+
 **`shiloh-core`** 是可独立部署的 AI 管家和 QQ 群聊伙伴。她用同一个 `AgentKernel` 在 Web Hub、QQ 私聊和群聊、配对设备间处理对话、记忆、提醒和工具任务。
+
+## 安装与部署
+
+使用 Node.js 24 或更新版本运行跨平台安装器。准备发布归档、签名 SHA-256 文件、独立获取的 Ed25519 公钥及预填充的 npm 缓存。在已停止的 Hub 上升级，并将配置库和数据保存在发布目录之外。
+
+```sh
+bash install.sh --prefix "./shiloh-install" --offline-package ./shiloh-release.tar.gz \
+  --public-key ./shiloh-release.pub --npm-cache ./offline-npm-cache --dry-run
+```
+
+核对预览后移除 `--dry-run`。Windows 可在 PowerShell 5.1 或 PowerShell 7 使用同样的长选项。
+
+```powershell
+powershell -File .\install.ps1 --prefix "$env:LOCALAPPDATA\Shiloh" --offline-package .\shiloh-release.tar.gz --public-key .\shiloh-release.pub --npm-cache .\offline-npm-cache
+```
+
+安装器也支持 HTTPS 镜像、原子切换和回滚。使用 `--current` 查找活动发布目录，然后从该目录执行 `node scripts/start-agent.mjs --config <配置库路径>`。新装先运行同一命令并加上 `--init-standard`。[安装参数、签名格式和回滚](docs/deployment/install.md)
+
+单 Hub 容器使用 SQLite WAL 和独立持久卷，默认将宿主机端口绑定至回环。第一次设置使用短效一次性票据。Docker 和 Tauri 的外部环境验证状态见开发指南。[Docker 部署](docs/deployment/container.md) · [开发与贡献](CONTRIBUTING.md)
 
 ## 从哪里使用
 
 | 入口 | 可以做什么 |
 | --- | --- |
-| Web Hub | 登录后从 `/#/shiloh` 对话，查看记忆、目标进展、简报和待审批操作。配置语音服务后可以用语音发起回合。 |
+| Web Hub | 登录后从智能工作台对话，使用任务中心处理审批，在实时会话中观看已授权设备上的 CLI。配置语音服务后可以用语音发起回合。 |
 | QQ 私聊与群聊 | 通过 NapCat / OneBot v11 接入。配置主人的私聊可使用管家工具和审批，其余私聊及群聊使用公开信任域。群默认在被 @、引用或唤醒词点名时回复，可按群开启轻量自然参与，也可按需启用搬运、骰子或群治理等扩展。 |
 | 配对设备 | ServerOps 节点、Windows PC 与桌面伴侣、Home Assistant 智能家居桥接按设备能力接入。主人可调用已授权的设备工具、委派跨设备任务，并在配对桌面伴侣中发起对话或处理审批。 |
 
@@ -26,7 +47,7 @@ npm run agent:start
 
 已有配置直接启动，含旧渠道连接的 v1 配置自动按 `legacy-compatible` 运行。旧渠道仍使用原有 Redis 租约、队列和凭据。主人身份、迁移边界与恢复流程见 [R1 说明](docs/delivery/STANDARD.md)。[独立宿主配置](docs/architecture/agent-bindings.md#独立-qq-宿主) · [控制台使用说明](console/README.md)
 
-在「模型与工具 → AI 模型渠道」中可以直接填写 API Key 或引用环境变量，并按权重分配请求。保存后重启服务生效。[模型配置与密钥备份](console/README.md#独立-core-模型配置) · [Agent 工作流审计](docs/audits/agent-workflow-2026-12-19.md)
+在「模型集成」中分别管理官方订阅账号和 API 密钥池。官方 CLI 的登录凭据保留在设备上。API 密钥池通过 Hub 环境变量引用密钥，并可为推理、编码、视觉或压缩选择默认通道。旧配置仍可按原流程维护。[模型配置与密钥备份](console/README.md#独立-core-模型配置) · [Agent 工作流审计](docs/audits/agent-workflow-2026-12-19.md)
 
 ## 记忆、审批与管家后台
 
@@ -37,9 +58,18 @@ npm run agent:start
 
 [v2 架构图谱](docs/architecture/shiloh-v2-agent-architecture.md) · [运行规则](RULES.md) · [安全基线与数据出机](docs/SECURITY_BASELINE.md)
 
+## 主人工作流
+
+- 智能工作台将会话归属到角色，每条会话可选择一台设备作为焦点。任务中心集中显示任务、待审批操作和自动触发规则。
+- 实时会话可观看设备上的原厂 CLI，获准后可远程发起回合或停止执行。断开观看会保留该轮执行状态。设备接入与审批由 Hub 校验。
+- 空闲额度规则可在已配置的官方订阅窗口临近重置且余量充足时执行只读任务。待审经验由主人决定是否入库。后台主动通知默认静默。
+- 新渠道通过宿主验证的适配器接入。可参考 QQ 和示例插件。
+
+[架构、接口与调用示例](docs/architecture/phase2.md) · [渠道开发](docs/channels/README.md)
+
 ## 开发验证
 
-本地可用 `npm run test:portable` 运行便携测试。完整门禁、环境依赖及单文件执行命令见测试说明。[后端测试](docs/testing.md)
+本地可用 `npm run test:portable` 运行便携测试。完整门禁、环境依赖及单文件执行命令见测试说明。[后端测试](docs/testing.md) · [贡献指南](CONTRIBUTING.md)
 
 ## 历史兼容
 

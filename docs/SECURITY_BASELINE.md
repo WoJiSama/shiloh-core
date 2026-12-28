@@ -847,3 +847,9 @@ The Hub resolves both workspace selectors against the signed-in owner before rea
 Unsolicited notifications require a policy claim. An explicit delivery request comes from the trusted call site, never from an event payload. Explicit owner reminders retain their scheduled delivery. The opt-in x-shiloh-messages header returns a closed diagnostic code and safe parameters. Browser credentials, stream content and setup tickets must never appear in diagnostic parameters.
 
 The desktop drains its live queue before final receipt, reports reconnect gaps and discards stale watch frames. CLI execution remains limited to the locally enabled read-only Codex profile. Native approvals and IDE launch must stay unavailable on devices that cannot enforce those capabilities.
+
+## Phase 2 distribution and recovery
+
+Compose runs one unprivileged Hub on loopback with a private state volume and a read-only root. The local node is confined to the container. A setup ticket expires in 30 minutes, applies only to first-account setup and never replaces a user database. View it only via the private console. The image build context excludes deployed state, dependency trees and operator credentials. Prebuilt mode requires a trusted release-manifest digest.
+
+The Bash and PowerShell launchers share the Node installer. Verify a detached Ed25519 signature with a separately trusted public key, then the archive SHA-256, member paths and manifest before switching the active version. Keep mutable state outside version directories. Rollback restores the previous software selection only. Restore a matching database backup before downgrading across schema versions. CI may prepare a candidate Rust lockfile. Protected signing requires a reviewed tracked lockfile and the release environment.

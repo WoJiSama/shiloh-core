@@ -1,0 +1,31 @@
+services:
+  hub:
+    image: shiloh-hub:local
+    build:
+      context: .
+      args:
+        BUILD_PATH: source
+    init: true
+    user: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:mode=1777
+    ports:
+      - "127.0.0.1:${SHILOH_PORT:-8787}:8787"
+    volumes:
+      - hub-data:/var/lib/shiloh
+    environment:
+      SHILOH_SETUP_TICKET_FILE: /var/lib/shiloh/setup-ticket.json
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:8787/api/auth/state').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 4s
+      start_period: 20s
+      retries: 4
+    restart: unless-stopped
+volumes:
+  hub-data:

@@ -30,6 +30,8 @@
     "test:redis": "node scripts/backend-test.mjs --requires redis",
     "test:list": "node scripts/backend-test.mjs --list",
     "test:file": "node scripts/backend-test.mjs --file",
+    "test:phase2": "node scripts/backend-test.mjs --file tests/phase2Domain.test.js --file tests/phase2Install.test.js --file tests/phase2Deployment.test.js --file tests/r0Recovery.test.js --file tests/typescript/p2ChannelAdapter.test.ts --file tests/typescript/p2ContainerSetup.test.ts --file tests/typescript/p2LiveCli.test.ts --file tests/typescript/p2LiveRedaction.test.ts --file tests/typescript/p2Notifications.test.ts --file tests/typescript/p2Workspace.test.ts",
+    "test:phase2-browser": "node tests/phase2Browser.mjs",
     "i18n:check": "node scripts/check-i18n.mjs",
     "jargon:check": "node scripts/check-jargon.mjs",
     "protocol:generate": "node scripts/generate-device-protocol.mjs",

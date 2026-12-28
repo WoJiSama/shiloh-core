@@ -4,6 +4,10 @@ on:
   pull_request:
     paths:
       - 'clients/desktop-tauri/**'
+      - 'packages/console/src/shared-ui/**'
+      - 'scripts/desktop-bundle.*'
+      - 'protocol/v2/**'
+      - 'scripts/generate-device-protocol.mjs'
       - 'scripts/desktop-release.mjs'
       - 'tests/r5Signing.test.js'
       - '.github/workflows/desktop-release.yml'
@@ -54,9 +58,19 @@ jobs:
       - run: npm test --prefix ui
       - run: npm run --prefix ui build
       - run: node --test ../../tests/r5Signing.test.js
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
-      - run: cargo build --release --manifest-path src-tauri/Cargo.toml
+      - run: node ../../scripts/generate-device-protocol.mjs --check
+      - name: Generate candidate lock for review on first build
+        if: hashFiles('clients/desktop-tauri/src-tauri/Cargo.lock') == ''
+        run: cargo generate-lockfile --manifest-path src-tauri/Cargo.toml
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-lock-${{ matrix.platform }}
+          path: clients/desktop-tauri/src-tauri/Cargo.lock
+          if-no-files-found: error
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml
       - run: npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --bundles ${{ matrix.bundle }}
+      - run: git diff --exit-code -- src-tauri/Cargo.lock
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: unsigned-desktop-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -101,6 +115,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev
       - run: npm ci --prefix ui
+      - run: git ls-files --error-unmatch src-tauri/Cargo.lock
+      - run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
       - name: Build signed Windows application and installer
         if: runner.os == 'Windows'
         shell: pwsh
