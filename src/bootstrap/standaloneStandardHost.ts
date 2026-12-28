@@ -109,7 +109,8 @@ export async function openStandardHost(config: Config, options: {
     if (!current()) throw new Error('Host configuration changed during startup')
     const { agentId, ownerUserId } = config.identity
     runtime = createStandaloneJarvisRuntime({
-      tenantId: config.identity.tenantId, principalId: config.identity.principalId,
+      tenantId: config.identity.tenantId, principalId: config.identity.principalId, deviceId: config.identity.deviceId,
+      channels: { qq: false, dingtalk: false, voice: config.voiceChannel },
       dataDir: config.dataDir, agentId, ownerUserId, personaLiving: config.personaLiving,
       scopedOwner: lease.scopedOwner, qqLegacyScopeOwner: null, diagnostics, allowsText,
       resolveChatBackend: () => config.modelPools.model.entries[0]!.backend,

@@ -52,7 +52,7 @@ import {
 } from '../../persona/domain/moodTagParser.js'
 
 export interface AgentKernelOptions extends AgentKernelDependencies {
-  readonly personaPipeline?: PersonaExtensionPipeline
+  readonly personaPipeline?: PersonaExtensionPipeline | undefined
   readonly resolveBaseSystemPrompt?: (input: Pick<KernelTurnInput, 'accountId' | 'connectionId' | 'conversationId' | 'personaId'> & {
     readonly platform: string
     readonly scope: UnifiedScopeKey
@@ -67,6 +67,7 @@ export interface AgentKernelOptions extends AgentKernelDependencies {
     readonly senderName: string
     readonly text: string
   }) => string
+  readonly prepareTools?: () => Promise<void>
   readonly toolResolver?: (input: DeviceTaskBinding & {
     platform: string
     targetDeviceId?: string
@@ -491,6 +492,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
 
   type Continuation = { readonly leaseApprovalId?: string }
   async function* streamTurn(input: KernelTurnInput, resume?: Continuation): AsyncGenerator<KernelStreamEvent, KernelTurnResult, void> {
+    if (options.prepareTools) await options.prepareTools()
     const stream = coordinateOwnerTurn(input, (turn, attempt) => executeTurn(turn, resume, attempt))
     if (options.withExecutionScope) {
       const { platform, scope, accountId, connectionId, conversationId } = input
@@ -1542,6 +1544,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
 
     const executeApprovedTool = async () => {
       const classification = classifyKernelTurn({ scope, directlyAddressed: true, text: '', forcedIntent: 'explicit_task' })
+      if (options.prepareTools) await options.prepareTools()
       const tool = resolveTools(payload.platform, scope, classification, payload).get(payload.toolName)
       if (!tool || (payload.deviceOwnerId && tool.ownerUserId !== payload.deviceOwnerId)) {
         report('failed', 'tool_unknown_name')

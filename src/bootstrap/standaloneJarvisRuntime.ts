@@ -5,7 +5,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { types } from 'node:util'
 import { weightedStreamingProvider, type ModelPool } from './standaloneModelPool.js'
-import type { AgentConsoleService } from '../contracts/agentConsole.js'
+import { createStandalonePlugins, type ManagedChannel } from './standalonePlugins.js'
+import type { PluginHost } from '../modules/extensions/infrastructure/pluginHost.js'
+import { AgentConsoleError, type AgentConsoleService } from '../contracts/agentConsole.js'
 import type { AgentDiagnosticDetails, AgentDiagnosticScope } from '../contracts/agentDiagnostics.js'
 import type { AgentKernel, KernelToolContext, KernelTurnInput, KernelTurnTraceStorePort, StreamingModelProvider } from '../contracts/agentKernel.js'
 import type { ButlerGoalTrackerPort, ButlerReflectionServicePort, QqGroupGovernanceEnginePort } from '../contracts/butlerAutonomy.js'
@@ -127,6 +129,9 @@ export interface StandaloneJarvisPersonaCatalog {
 }
 
 export interface StandaloneJarvisRuntimeOptions {
+  readonly deviceId?: string
+  readonly channels?: { readonly qq: boolean; readonly dingtalk: boolean; readonly voice: boolean }
+  readonly stopChannel?: (platform: 'qq' | 'dingtalk') => void
   readonly tenantId?: string
   readonly principalId?: string
   readonly authorizeArtifact?: (request: ArtifactAuthorization) => boolean
@@ -205,6 +210,7 @@ export interface StandaloneJarvisRuntime {
   readonly groupGovernanceEngine: QqGroupGovernanceEnginePort
   readonly mcpBridge: McpKernelBridgePort
   readonly qqRouter: QqKernelRouterPort
+  readonly pluginHost: Pick<PluginHost, 'list' | 'stop' | 'isRunning'>
   readonly wsDeviceServer: WsDeviceServer
   readonly wsDeviceV2: ReturnType<typeof createStandaloneDeviceV2>
   readonly executions: ExecutionStore
@@ -259,6 +265,7 @@ function sanitizeDiagnosticOperation(name: string, prefix = ''): string {
 export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOptions): StandaloneJarvisRuntime {
   const now = options.now ?? Date.now
   const personaLiving = options.personaLiving ?? true
+  const channels = options.channels ?? { qq: true, dingtalk: false, voice: true }
   const env = options.env ?? process.env
   const { agentId, ownerUserId, diagnostics, tenantId = 'local', principalId = ownerUserId } = options
   const fetchDirect = options.fetchDirect ?? options.fetch
@@ -359,6 +366,22 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     },
   ) as AgentSecretTextCheck
 
+  const plugins = createStandalonePlugins({
+    identity: { tenantId, ownerUserId, principalId, agentId, deviceId: options.deviceId ?? 'hub' },
+    db: storage.database, executions, signal: transportShutdown.signal, now, allowsText,
+    onlineCount: () => new Set([...deviceGateway.listConnectedDevices().map(d => d.deviceId),
+      ...wsDeviceV2.getConnectedDeviceIds()]).size,
+    audit(plugin, phase, code) {
+      const logged = storage.database.prepare(`INSERT INTO plugin_audit
+        (tenant_id, owner_user_id, plugin_id, phase, code, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(tenantId, ownerUserId, plugin, phase, code, now())
+      if (Number(logged.lastInsertRowid) % 128 === 0) {
+        storage.database.prepare('DELETE FROM plugin_audit WHERE seq <= ?').run(Number(logged.lastInsertRowid) - 10_000)
+      }
+    },
+  })
+  let prepared: Promise<void> | undefined
+  const livingEnabled = () => personaLiving && (!prepared || plugins.host.isRunning('persona-living'))
   const isQuietHoursNow = () => isWithinOwnerQuietHours(now(), currentSettings.quietHours)
   const isOwnerBusyOnDevice = () =>
     [...deviceFocusStates.values()].some(value => value === 'deep_focus' || value === 'fullscreen_game')
@@ -367,7 +390,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const canDeliverButlerReport = (text: string) => allowProactive() && !isOwnerBusyOnDevice() && allowsText(text)
   const moodService = personaLiving ? createShilohMoodService({ allowsText, isQuietHoursNow, now }) : undefined
   const idleMood: ShilohMoodSnapshot = Object.freeze({ mood: 'idle', activity: 'idle', updatedAt: now() })
-  const getMoodSnapshot = () => moodService?.getSnapshot() ?? idleMood
+  const getMoodSnapshot = () => livingEnabled() ? moodService?.getSnapshot() ?? idleMood : idleMood
   const ownerScope = (sessionId: string): UnifiedScopeKey => ({ trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: `web:${sessionId}`, ...(options.scopedOwner ? { ownerUserId } : {}) })
   const activeSessionId = (deviceId: string) => companionActiveSessions.get(deviceId) ?? defaultSessionId
   const safeId = (id: string) => allowsCompanionIdentifier(id, allowsText)
@@ -451,7 +474,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     moodService?.getSnapshot()
     groupGovernanceEngine.refreshSettings()
     pushRouter = buildPushRouter(snapshot)
-    void mcpBridge.syncSettingsServers(snapshot.mcpServers ?? []).catch((error: unknown) => {
+    if (!prepared || plugins.host.isRunning('mcp-bridge')) void mcpBridge.syncSettingsServers(snapshot.mcpServers ?? []).catch((error: unknown) => {
       reportDiagnostic({ stage: 'tool', operation: 'mcp_settings_sync', outcome: 'failed', code: 'mcp_settings_sync_failed', error })
     })
   }
@@ -460,7 +483,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   let resolvedVoiceRenderer: ReturnType<typeof createPersonaVoiceRenderer> | undefined
   const voiceRenderer = usePersonaVoice ? {
     render: (request: Parameters<ReturnType<typeof createPersonaVoiceRenderer>['render']>[0]) =>
-      resolvedVoiceRenderer
+      livingEnabled() && resolvedVoiceRenderer
         ? resolvedVoiceRenderer.render(request)
         : Promise.resolve({ text: request.fallbackText, renderedByModel: false, fallbackReason: 'provider_unavailable' }),
   } : undefined
@@ -670,7 +693,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   }
 
   async function refreshVibeSamples(): Promise<void> {
-    if (!personaLiving || !storage.living || closed) return
+    if (!livingEnabled() || !storage.living || closed) return
     try {
       vibeSamplesCache = await storage.living.listVibeSamples({ agentId, enabledOnly: true, limit: 50 })
     } catch { /* Keep previous cache if living memory read fails transiently. */ }
@@ -715,7 +738,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
 
   function resolveDevicePersona(deviceId: string) {
     const catalog = options.personaCatalog
-    if (!catalog) return undefined
+    if (!catalog || !livingEnabled()) return undefined
     const bindings = currentSettings.personaBindings ?? DEFAULT_PERSONA_BINDING_SETTINGS
     const defaultPersonaId = bindings.defaultPersonaId || 'default'
     const boundId = Object.hasOwn(bindings.devicePersonas, deviceId) ? bindings.devicePersonas[deviceId] : undefined
@@ -763,6 +786,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     const bindings = currentSettings.personaBindings ?? DEFAULT_PERSONA_BINDING_SETTINGS
     const defaultPersonaId = bindings.defaultPersonaId || 'default'
 
+    if (!livingEnabled()) return undefined
     let selected: { readonly id?: string; readonly persona: PersonaText; readonly systemContent?: string } | null | undefined
     const deviceId = input.scope.scopeKind === 'device'
       ? input.scope.scopeId
@@ -834,6 +858,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   }
 
   function resolvePublicParticipationPersonaHint(): string | undefined {
+    if (!livingEnabled()) return undefined
     const catalog = options.personaCatalog
     const bindings = currentSettings.personaBindings ?? DEFAULT_PERSONA_BINDING_SETTINGS
     const defaultPersonaId = bindings.defaultPersonaId || 'default'
@@ -871,32 +896,34 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   })
   const readArtifact = createReadArtifactTool({ ...executionScope, principalId, service: artifacts })
   const kernel = createAgentKernel({
+    prepareTools: preparePlugins,
     storage,
     modelProvider,
     participationPreCheck,
     embeddingPort: embeddingAdapter,
-    ...(personaPipeline ? { personaPipeline } : {}),
+    get personaPipeline() { return livingEnabled() ? personaPipeline : undefined },
     defaultModel: options.resolveChatBackend().model?.trim() || 'gpt-4o-mini',
-    baseSystemPrompt: options.baseSystemPrompt?.trim() || (personaLiving ? DEFAULT_JARVIS_PROMPT :
-      '你是效率管家，清楚简洁地协助完成任务。操作前核对权限与范围，L2 操作须等待主人明确批准。未确认的结果必须说明待核实。'),
+    get baseSystemPrompt() { return (livingEnabled() && options.baseSystemPrompt?.trim()) || (livingEnabled() ? DEFAULT_JARVIS_PROMPT :
+      '你是效率管家，清楚简洁地协助完成任务。操作前核对权限与范围，L2 操作须等待主人明确批准。未确认的结果必须说明待核实。') },
     isolateDynamicContext: true,
     // Keep the same number of directly available extensions alongside the three remote operations tools.
     progressiveToolDiscoveryThreshold: 31,
     timezoneOffsetHours: () => currentSettings.quietHours.timezoneOffsetHours,
     includeMessageTimestamps: true,
     persistToolBreadcrumbs: true,
-    enableSpeakerCard: personaLiving,
-    enableMoodTags: personaLiving,
-    enableTonePolicy: personaLiving,
+    get enableSpeakerCard() { return livingEnabled() },
+    get enableMoodTags() { return livingEnabled() },
+    get enableTonePolicy() { return livingEnabled() },
     ...(moodService ? {
       async onMoodDetected(mood, scope) {
+        if (!livingEnabled()) return
         await nudgeScopeMood(scope, mood)
         if (scope.trustDomain === 'owner') {
           moodService.reportModelMood(mood)
         }
       },
       async resolveDynamicSupplementalContext({ turnId, scope, senderId, classification, now: at }) {
-        if (!storage.living || classification.taskFirst || !senderId.trim()) return undefined
+        if (!livingEnabled() || !storage.living || classification.taskFirst || !senderId.trim()) return undefined
         if (scope.trustDomain === 'owner' && scope.agentId === agentId && vibeSamplesCache.some(sample => sample.sourceMessageId)) {
           await refreshVibeSamples()
         }
@@ -915,6 +942,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         return undefined
       },
       async onTurnComplete(result, input) {
+        if (!livingEnabled()) return
         if (!closed && input.platform !== 'qq' && input.scope.trustDomain === 'owner' && input.senderId === ownerUserId &&
             !input.delegationDepth && input.scope.agentId === agentId) {
           await storage.living?.recordOwnerReplied(agentId, now())
@@ -979,17 +1007,23 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       : text,
     now,
     toolResolver: ({ scope, platform, targetDeviceId, taskId, executionId }) => {
-      const qqSettings = currentSettings.qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS
-      const extTools = options.extensionRegistry
-        ? options.extensionRegistry.resolveTools({
-          platform,
-          scope,
-          policy: resolveQqExtensionScopePolicy(qqSettings, scope),
-        }).tools
-        : []
-      const mcpTools = mcpBridge.resolveKernelTools(scope)
+      const extensions = () => options.extensionRegistry?.resolveTools({
+        platform, scope,
+        policy: resolveQqExtensionScopePolicy(currentSettings.qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS, scope),
+      }).tools ?? []
+      const resolved = extensions()
+      const isVertical = (name: string) => options.extensionRegistry?.listManifests().some(m =>
+        m.id.startsWith('qq-') && options.extensionRegistry?.get(m.id)?.tools.some(t => t.name === name)) === true
+      const extTools = [
+        ...plugins.project('qq-verticals', resolved.filter(t => isVertical(t.name)), extensions),
+        ...plugins.project('core-extensions', resolved.filter(t => !isVertical(t.name)), extensions),
+      ]
+      const mcp = () => mcpBridge.resolveKernelTools(scope)
+      const mcpTools = plugins.project('mcp-bridge', mcp(), mcp)
       const available = platform === 'qq' && scope.agentId !== agentId ? qqRoleTools.get(scope.agentId) ?? [] : builtinTools
-      const tools = options.canSearch?.(scope) === false ? available.filter(tool => tool.name !== 'jarvis_web_search') : available
+      const canSearch = options.canSearch?.(scope) !== false
+      const tools = available.filter(tool => (canSearch || tool.name !== 'jarvis_web_search') &&
+        (livingEnabled() || !['shiloh_vibe_feedback', 'shiloh_journal_read'].includes(tool.name)))
       if (scope.trustDomain === 'owner') {
         const deviceTools = scope.agentId === agentId ? deviceGateway.projectKernelTools({
           ownerUserId: options.ownerUserId, now, ...(targetDeviceId === undefined ? {} : { targetDeviceId }),
@@ -1010,7 +1044,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     storage,
     agentId: options.agentId,
     additionalAgentIds: [...otherQqAgents],
-    ownerUserId, allowsText, personaLiving, scopedOwner: options.scopedOwner === true,
+    ownerUserId, allowsText, get personaLiving() { return livingEnabled() }, scopedOwner: options.scopedOwner === true,
     ...(personaLiving ? { onVibeSamplesChanged: refreshVibeSamples } : {}),
     getSettings: () => currentSettings.memoryConsolidation ?? DEFAULT_BUTLER_MEMORY_SETTINGS,
     modelProvider,
@@ -1085,7 +1119,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     storage,
     agentId: options.agentId,
     getQuietHours: () => currentSettings.quietHours,
-    getEnabled: () => true,
+    getEnabled: livingEnabled,
     async deliverJournal(entry, signal) {
       if (!allowPublicAmbient() || !canDeliverButlerReport(entry.entryText)) return false
       const receipt = await ownerBridge.deliverOwnerEvent({
@@ -1106,7 +1140,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   }) : undefined
 
   const qqRouter = createQqAgentKernelRouter({
-    personaLiving,
+    get personaLiving() { return livingEnabled() },
     scopedOwner: options.scopedOwner === true,
     agentId: options.agentId,
     ownerUserId: options.ownerUserId,
@@ -1122,7 +1156,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     ...(options.qqAmbientGlance ? { ambientGlance: options.qqAmbientGlance } : {}),
     ...(options.qqMultiBeatDelay ? { multiBeat: { enabled: true, delayEnabled: true } } : {}),
     onGroupHighlight: async (trigger, scope) => {
-      if (!personaLiving || scope.trustDomain !== 'public' || scope.scopeKind !== 'group') return
+      if (!livingEnabled() || scope.trustDomain !== 'public' || scope.scopeKind !== 'group') return
       const nonBotMessages = trigger.recentWindow.filter(item => !item.isBot && item.text.trim())
       const primaryMessage = nonBotMessages.at(-1)
       const excerpt = nonBotMessages
@@ -1403,7 +1437,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     const title = displayText(event.title, 160) || displayText('希洛通知')
     const message = displayText(event.summary, 1_000) || title
     const commitmentId = event.payload.commitmentId ?? event.payload.id
-    if (category === 'alert' || category === 'approval') moodService?.alert(title)
+    if (livingEnabled() && (category === 'alert' || category === 'approval')) moodService?.alert(title)
     const bubble: CompanionBubble = {
       type: 'companion_bubble', bubbleId: safeId(event.id) ? event.id : randomUUID(), category, title, message,
       mood: getMoodSnapshot().mood, severity, ts: now(),
@@ -1615,7 +1649,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
 
   function resolveLiveVoiceProviders() {
     const voice = currentSettings.voice
-    if (!voice.enabled) return undefined
+    if (!plugins.host.isRunning('channel-voice') || !voice.enabled) return undefined
     const backend = options.resolveChatBackend()
     const rawUrl = voice.apiUrl?.trim() || backend.apiUrl?.trim()
     const apiKey = (voice.apiKeyEnv ? env[voice.apiKeyEnv]?.trim() : undefined) || backend.apiKey?.trim()
@@ -1660,7 +1694,31 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     now,
   })
 
+  if (!channels.qq) { qqRouter.close?.(); groupGovernanceEngine.close() }
+  if (!channels.voice) voiceController.close()
+
+  function preparePlugins(): Promise<void> {
+    if (prepared) return prepared
+    const hooks: ManagedChannel[] = []
+    if (personaLiving) hooks.push({
+      id: 'persona-living',
+      stop() { innerLife?.stop(); journalService?.stop() },
+      async idle() { await Promise.all([innerLife?.waitForIdle(), journalService?.waitForIdle()]) },
+      close() { detachMood?.(); moodService?.close() },
+    })
+    if (channels.qq) hooks.push({ id: 'channel-qq', stop() {
+      qqRouter.close?.()
+      groupGovernanceEngine.close()
+      options.stopChannel?.('qq')
+    } })
+    if (channels.dingtalk) hooks.push({ id: 'channel-dingtalk', stop() { options.stopChannel?.('dingtalk') } })
+    if (channels.voice) hooks.push({ id: 'channel-voice', stop() { voiceController.close() } })
+    prepared = plugins.start(hooks, channels.qq)
+    return prepared
+  }
+
   const rawServices: readonly AgentConsoleService[] = [
+    ...plugins.services,
     ...createStandaloneJarvisConsoleServices({
       scopedOwner: options.scopedOwner === true,
       agentId: options.agentId,
@@ -1679,7 +1737,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       scopedOwner: options.scopedOwner === true,
       agentId: options.agentId,
       ownerUserId: options.ownerUserId,
-      voiceController,
+      ...(channels.voice ? { voiceController } : {}),
       getZones: () => currentSettings.zones,
       eventBus,
       getPushRouter: () => pushRouter,
@@ -1747,6 +1805,12 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     return {
       ...service,
       async handle(request, context) {
+        if (service.operation.startsWith('plugins.')) await preparePlugins()
+        if ((service.operation.startsWith('jarvis.voice.') && !channels.voice) ||
+            (prepared && service.operation.startsWith('jarvis.voice.') && !plugins.host.isRunning('channel-voice')) ||
+            (prepared && /^jarvis\.(?:journal|vibe|inner-life)\./u.test(service.operation) && !plugins.host.isRunning('persona-living'))) {
+          throw new AgentConsoleError('unavailable')
+        }
         const combinedSignal = AbortSignal.any([context.signal, transportShutdown.signal])
         const response = await originalHandle(request, { ...context, signal: combinedSignal })
         if (response.kind !== 'sse') return response
@@ -1809,6 +1873,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       await Promise.allSettled([
         wsDeviceServer.close(),
         wsDeviceV2.close(),
+        plugins.host.close(),
         ...sseCleanups,
       ])
       for (const device of deviceGateway.listConnectedDevices()) {
@@ -1837,6 +1902,14 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     mcpBridge,
     qqRouter,
     wsDeviceServer, wsDeviceV2, executions, artifacts,
+    pluginHost: {
+      list: plugins.host.list, isRunning: plugins.host.isRunning,
+      async stop(id) {
+        if (id === 'channel-qq') await plugins.host.stop('qq-verticals')
+        await plugins.host.stop(id)
+        if (id === 'mcp-bridge') await mcpBridge.close()
+      },
+    },
     eventBus,
     ownerBridge,
     kernel,
@@ -1855,6 +1928,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       if (startPromise) return startPromise
       startPromise = (async () => {
         try {
+          await preparePlugins()
           await Promise.all([
             settingsStore.load().then(snapshot => {
               if (!closed && !transportsClosed) applySettings(snapshot)
@@ -1878,7 +1952,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         goalTracker.start()
         briefingService.start()
         reflectionService.start()
-        await innerLife?.start()
+        if (plugins.host.isRunning('persona-living')) await innerLife?.start()
       })()
       return startPromise
     },

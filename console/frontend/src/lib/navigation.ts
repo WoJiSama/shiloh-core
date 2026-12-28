@@ -15,6 +15,7 @@ import {
   Coins,
   LayoutDashboard,
   MonitorSmartphone,
+  Puzzle,
   Settings2
 } from 'lucide-vue-next'
 export const navigation = [
@@ -108,6 +109,13 @@ export const workspaceNavigation = [
     group: 'ops',
     icon: BrainCircuit,
     hint: 'AI 模型渠道、MCP 工具生态与创作工具'
+  },
+  {
+    path: '/plugins',
+    label: '插件与 Pack',
+    group: 'ops',
+    icon: Puzzle,
+    hint: '查看已注册的插件与能力并提交 Pack 任务'
   },
   {
     path: '/runtime',

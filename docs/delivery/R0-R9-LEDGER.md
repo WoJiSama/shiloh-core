@@ -53,7 +53,7 @@
 
 ## R2 · 执行权威、插件契约与设备 v2
 
-提交 `feat(r2): bind execution receipts to v2 devices and durable host contracts`。覆盖 D1、D2、D7 的设备通信基础、D12，E1、E3、E7、E11、E16、E18、E20、E21 的执行与证据基础，E28 的投递去重。
+提交 `fd3f19e1ef21c06fa08bf344417e53aa24b9cbd8` · `feat(r2): bind execution receipts to v2 devices and durable host contracts`。覆盖 D1、D2、D7 的设备通信基础、D12，E1、E3、E7、E11、E16、E18、E20、E21 的执行与证据基础，E28 的投递去重。
 
 - SQLite v11 在同库引入 `execution_tasks`、`execution_approvals`、`executions`、`execution_leases`、`execution_receipts`，复用承诺 ID。审批决定、派发与租约同事务，子任务绑定当前父执行及预算。终态证据不可更新或删除。宿主启动恢复、租约到期检查和离线还原均覆盖 v11。
 - 两种装配均接入 `standaloneDeviceV2`。协议 v1 文件无变更。独立 `/ws/devices/v2` 验证令牌摘要、设备与风险目录，发送前校验命令摘要并原子启动，重复回执幂等。TS/Rust 由同一 Schema 生成。详见 [设备协议](DEVICE-V2.md)。
@@ -70,3 +70,21 @@
 | `npm run test:portable` | 603 文件，6,017 项，5,998/0/19，跳过条件与 R0 相同 |
 
 本机无 Cargo 和 rustc，未在 Rust 运行时执行共享契约单测。已实测 TypeScript 解析、生成物一致性与本机回环双协议。v2 作业流按序校验，不作为终态证据。入网确认、设备端进程和 CLI 作业按后续阶段接入。
+
+## R3 · 插件与场景治理
+
+提交 `feat(r3): govern built-in plugins and locked scene packs through one host`。对应 D2、D3、D17、E10、E16、E17、E19。
+
+- `pluginHost.ts` 与 `standalonePlugins.ts` 负责八阶段生命周期、能力注册、失败回滚、撤权与出站复核。QQ 垂直工具、拟人伴侣、QQ、钉钉与语音实现按此顺序迁至插件目录，旧入口保留转发。标准装配默认关闭这些插件。SQLite v12 保存有限的技术审计。
+- `scenePack.ts` 将场景校验成宿主可识别的插件，经同一 WorkDispatcher 和权限检查调用已批准工具。禁执行脚本，漂移停止。内置 `inspection.count` 只读统计在线设备和待核实执行。控制台“插件”页从服务端获取清单并用五类白名单组件渲染。
+- 本轮只给主人显式触发的内置统计授权自动放行，其他场景创建审批请求后等待。没有动态加载第三方 JS 或自行安装 MCP 的接口。同进程插件需要同仓代码审查。插件管理不改变已有数据的保留和删除权限。
+
+| 实跑命令 | 结果 |
+| --- | --- |
+| `npm run backend:typecheck` | 两个 TS 工程通过 |
+| `npm run test:boundaries` | 静态分析、6/0/0 反向与正向测试及协议生成一致性通过 |
+| `npm run test:r3` | 13 文件，100 项，99/0/1，缺 Redis 校验器。含真实 HTTP 巡检、撤权、停用、遗忘、回执、锁漂移、渠道与告警兼容 |
+| `npm run console:check`、`npm run console:test`、`npm run console:build` | 类型与构建通过，40 文件 515/0/0 |
+| `npm run test:portable` | 606 文件，6,035 项，6,016/0/19，跳过条件与 R0 相同 |
+
+[插件使用与复核](PLUGINS.md)。

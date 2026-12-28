@@ -188,7 +188,7 @@ const introduced = {
 }
 function stateVersion(db) {
   const versions = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all()
-  requireCondition(versions.length >= 1 && versions.length <= 11 &&
+  requireCondition(versions.length >= 1 && versions.length <= 12 &&
     versions.every((row, index) => row.version === index + 1), 'Unsupported unified SQLite migration state')
   for (const [table, version] of Object.entries(introduced)) {
     if (versions.length >= version) db.prepare(freezeStatements[table])

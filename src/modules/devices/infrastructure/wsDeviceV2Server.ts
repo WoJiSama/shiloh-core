@@ -290,6 +290,7 @@ export function createWsDeviceV2Server(options: WsDeviceV2ServerOptions) {
       return detach
     },
     getConnectedCount: () => connections.size,
+    getConnectedDeviceIds: () => [...connections.keys()],
     revokeDevice(deviceId: string): void {
       const connection = connections.get(deviceId)
       if (connection) stop(connection)

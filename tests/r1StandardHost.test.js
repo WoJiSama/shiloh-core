@@ -66,6 +66,29 @@ test('cold boot without any provider, channel, Redis service or living persona s
         assert.deepEqual(result.connections, [])
       }
     }
+    assert.equal((await request('/api/plugins')).status, 401)
+    const list = await request('/api/plugins', { headers: { cookie } })
+    assert.equal(list.status, 200)
+    const { plugins, packs } = await list.json()
+    assert.ok(plugins.every(p => p.phase === 'running' && !/^channel-|^persona-|^qq-/u.test(p.id)))
+    assert.ok(packs.some(p => p.id === 'inspection' && p.schema.fields[0].key === 'view'))
+    const inspect = overrides => request('/api/plugins/invoke', {
+      method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ packId: 'inspection', capabilityId: 'inspection.count', input: { view: '在线设备' }, ...overrides }),
+    })
+    assert.equal((await inspect({ principalId: 'forged' })).status, 400)
+    assert.equal((await inspect({ capabilityId: 'hub.health' })).status, 400)
+    const inspected = await inspect({})
+    const inspection = await inspected.json()
+    assert.equal(inspected.status, 200, JSON.stringify(inspection))
+    assert.deepEqual(inspection.output, { metric: '在线设备', count: 0 })
+    assert.equal(inspection.status, 'succeeded')
+    const scope = { ...config.identity, taskId: inspection.taskId, executionId: inspection.executionId }
+    assert.equal(host.runtime.executions.getTaskStatus(scope), 'succeeded')
+    assert.equal(host.runtime.executions.listReceipts(scope).length, 1)
+    await host.runtime.pluginHost.stop('inspection')
+    assert.equal((await inspect({})).status, 503)
+    assert.equal((await request('/api/plugins', { headers: { cookie } }).then(r => r.json())).packs.some(p => p.id === 'inspection'), false)
     const providers = await (await request('/api/ai/config', { headers: { cookie } })).json()
     assert.deepEqual(providers.sections.model, [])
     const key = 'offline-setup-key-for-test'

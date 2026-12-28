@@ -586,7 +586,7 @@ describe('robot workspace components', () => {
     const current = () => nav.get('a.active').text()
     expect(nav.findAll('h2').map((heading) => heading.text())).toEqual(['核心中枢', '渠道与运维'])
     expect(nav.findAll('a').map((link) => link.attributes('href'))).toEqual([
-      '/', '/shiloh', '/personas', '/devices', '/memory', '/channels', '/models', '/runtime', '/system'
+      '/', '/shiloh', '/personas', '/devices', '/memory', '/channels', '/models', '/plugins', '/runtime', '/system'
     ])
     expect(nav.findAll('button')).toHaveLength(0)
     expect(shell.get('.brand').text()).toContain('Shiloh Hub')

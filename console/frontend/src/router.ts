@@ -24,6 +24,7 @@ export const router = createRouter({
     { path: '/memory', component: () => import('./pages/ShilohMemoryPage.vue') },
     { path: '/channels', component: () => import('./pages/ShilohChannelsPage.vue') },
     { path: '/models', component: () => import('./pages/ShilohModelsPage.vue') },
+    { path: '/plugins', component: () => import('./pages/PluginsPage.vue') },
     {
       path: '/bot/:qq(\\d{4,12})',
       component: () => import('./pages/LegacyBotRoute.vue'),

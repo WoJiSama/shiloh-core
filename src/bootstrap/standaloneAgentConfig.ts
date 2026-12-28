@@ -559,6 +559,8 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
   const assembly = raw.assembly === undefined ? (oldConfig ? 'legacy-compatible' : 'standard') : raw.assembly
   if (assembly !== 'standard' && assembly !== 'legacy-compatible') throw new Error('无效的宿主装配')
   if (raw.personaLiving !== undefined && typeof raw.personaLiving !== 'boolean') throw new Error('personaLiving 必须是布尔值')
+  if (raw.voiceChannel !== undefined && typeof raw.voiceChannel !== 'boolean') throw new Error('voiceChannel 必须是布尔值')
+  const voiceChannel = raw.voiceChannel ?? assembly === 'legacy-compatible'
   const personaLiving = raw.personaLiving ?? assembly === 'legacy-compatible'
   const dataDir = modelDataDir(file, instance, raw.dataDir)
   const games = readStandaloneGamesConfig(raw.games, { dataDir })
@@ -936,7 +938,7 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
   const directoryAgents = workspaceAgents.some(row => row.id === identity.agentId) ? workspaceAgents :
     Object.freeze([{ id: identity.agentId, name: identity.agentId, personaId: 'default', personaName: '效率管家' }, ...workspaceAgents])
   return { candidate, config: {
-    assembly, identity, qqOwners, personaLiving, legacyIdentity, usesChannelRuntime: declaredConnections.length > 0,
+    assembly, identity, qqOwners, personaLiving, voiceChannel, legacyIdentity, usesChannelRuntime: declaredConnections.length > 0,
     instance, dataDir, modelPools, games, groupPolicy, blockedQqUsers, operationLogging, simulation, memorySystem, midtermMemory, episodicMemory, groupMemory, semanticMemory,
     chatCommandOperators: Object.freeze([...new Set<string>(chatCommandOperators)]), listPersonas: library.list, resolvePersonaById: library.detailById,
     configuredKnowledge, configuredDiceScenes, commandMarkdown, qqOutbound, accountBlacklist, history, dice, diceEngineConfig, textTrigger, textTriggerModel, console: consoleConfig, musicExtraction, mediaRelay, bilibiliQuality, torrentDownload, groupLog, privateChatEnabled: privateChat.enabled === true, privateTextTools, execution, vision, tools, connections, dingtalkConnections, dingtalkMcp, memorySpaces, projectKnowledge, resolvePersona, checkBindings, forbiddenWords, featureSwitches,

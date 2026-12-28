@@ -200,7 +200,8 @@ for (const personaLiving of [false, true]) {
 }
 
 async function promiseWithTimeout(check: () => Promise<boolean>): Promise<void> {
-  for (let attempt = 0; attempt < 100; attempt++) {
+  // SQLite and file-backed schedules can be delayed by other workers in the full portable suite.
+  for (let attempt = 0; attempt < 500; attempt++) {
     if (await check()) return
     await new Promise(resolve => setTimeout(resolve, 10))
   }

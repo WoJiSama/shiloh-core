@@ -16,7 +16,8 @@ custom_tools/**/*.cjs
 .idea/
 reports/
 torrent-tool-*/
-plugins/
+/plugins/
+!/src/plugins/
 data/
 .shiloh-model-key
 .zcode/

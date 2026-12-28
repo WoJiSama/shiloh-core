@@ -839,7 +839,9 @@ return 1`
       return {
         ...adapter,
         start(accept) {
+          if (!jarvisRuntime?.pluginHost.isRunning('channel-qq')) throw new Error('QQ channel unavailable')
           return rawStart(async (event, deferMessageWork) => {
+            if (!jarvisRuntime?.pluginHost.isRunning('channel-qq')) return
             if (event.kind === 'recall' && jarvisRuntime?.qqRouter.handleRecall &&
                 (event.target.kind === 'private' || event.target.kind === 'group')) {
               const captured = config.resolvePersona(event.target)?.binding
@@ -1109,7 +1111,8 @@ return 1`
     })
     adapters.push(...config.dingtalkConnections.map(connection => createDingTalkConnection({ ...connection,
       getReplyPolicy: () => dingTalkReplyPolicies.current(connection.connection.id),
-      canUse: target => storage?.isCurrent() === true && config.isConfigCurrent() &&
+      canUse: target => jarvisRuntime?.pluginHost.isRunning('channel-dingtalk') === true &&
+        storage?.isCurrent() === true && config.isConfigCurrent() &&
         (target.kind !== 'private' || config.privateChatEnabled) && config.resolvePersona(target)?.binding.connectionId === connection.connection.id,
       onState(state) {
         diagnostics.emit({ stage: 'host', operation: 'dingtalk_connection', outcome: state === 'connected' ? 'succeeded' : 'failed',
@@ -1474,7 +1477,9 @@ return 1`
     mountQqVerticalExtensions(extensionRegistry, { 'qq-group-governance': [] })
     mountCoreCapabilityExtensionsFromLegacyTools({ registry: extensionRegistry, tools: extensionTools, buildLegacyContext })
     jarvisRuntime = createStandaloneJarvisRuntime({
-      tenantId: config.identity.tenantId, principalId: config.identity.principalId,
+      tenantId: config.identity.tenantId, principalId: config.identity.principalId, deviceId: config.identity.deviceId,
+      channels: { qq: config.connections.length > 0, dingtalk: config.dingtalkConnections.length > 0, voice: config.voiceChannel },
+      stopChannel(platform) { for (const adapter of adapters) if (adapter.account.platform === platform) adapter.stop() },
       personaLiving: config.personaLiving, scopedOwner: platformHost.scopedOwner,
       ...(config.personaLiving ? createStandaloneInnerLifeChannels({ config, adapters, agentId: jarvisAgentId, qzoneLedger, executionSignal,
         isCurrent: () => storage?.isCurrent() === true && config.isConfigCurrent(), allowsText: allowsMediaText,

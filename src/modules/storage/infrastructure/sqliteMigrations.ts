@@ -446,6 +446,17 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
     name: 'execution_authority_event_delivery_artifact_and_plugin_storage',
     sql: EXECUTION_SCHEMA_SQL + EVENT_DELIVERY_SCHEMA_SQL + ARTIFACT_SCHEMA_SQL + PLUGIN_SCHEMA_SQL,
   },
+  {
+    version: 12,
+    name: 'host_plugin_audit',
+    sql: `
+      CREATE TABLE plugin_audit (
+        seq INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL,
+        plugin_id TEXT NOT NULL, phase TEXT NOT NULL, code TEXT NOT NULL, created_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX plugin_audit_host ON plugin_audit(tenant_id, owner_user_id, seq);
+    `,
+  },
 ]
 
 function migrateDeferredActions(db: DatabaseSync, now: number): void {

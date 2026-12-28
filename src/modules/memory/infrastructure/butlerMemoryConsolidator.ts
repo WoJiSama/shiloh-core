@@ -242,9 +242,10 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
   const {
     storage: { working, longTerm }, agentId, ownerUserId, getSettings, modelProvider, resolveModel,
     embeddingPort, retentionPolicy, allowsText, onVibeSamplesChanged,
-    personaLiving = true, pollIntervalMs = 120_000, now = Date.now,
+    pollIntervalMs = 120_000, now = Date.now,
   } = options
-  const living = personaLiving ? options.storage.living : undefined
+  const personaEnabled = () => options.personaLiving !== false
+  const living = personaEnabled() ? options.storage.living : undefined
   const agentIds = new Set([agentId, ...(options.additionalAgentIds ?? [])])
   const activeScopes = new Map<string, Promise<ButlerConsolidationRunResult>>()
   const scanCursors = new Map<string, Pick<WorkingSessionRecord, 'updatedAt' | 'scopeKey'>>()
@@ -279,7 +280,7 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
       let output = ''
       for await (const chunk of modelProvider.streamCompletion({
         model: resolveModel?.().trim() || 'gpt-4o-mini',
-        messages: [{ role: 'system', content: systemPrompt(session.scope, updateSummary, extractFacts, personaLiving) }, { role: 'user', content: transcript }],
+        messages: [{ role: 'system', content: systemPrompt(session.scope, updateSummary, extractFacts, personaEnabled()) }, { role: 'user', content: transcript }],
         stream: false,
         temperature: 0.1,
         maxTokens: 2000,
@@ -535,7 +536,7 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
 
   async function retainIdleMemories(scope: UnifiedScopeKey, idle: boolean, at: number): Promise<void> {
     if (idle && retentionPolicy) await longTerm.applyRetention(scope, retentionPolicy, at).catch(() => {})
-    await living?.expireDueOpenLoops(at).catch(() => {})
+    if (personaEnabled()) await living?.expireDueOpenLoops(at).catch(() => {})
   }
 
   async function saveFactProgress(session: WorkingSessionRecord, through: number, at: number, deletionFence: DeletionFence, signal?: AbortSignal) {
@@ -626,7 +627,7 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
     if (lastMessage && extractFacts && extraction?.openLoops.length) {
       await persistOpenLoops(session, safeMessages, extraction.openLoops, at, deletionFence)
     }
-    if (extractFacts && personaLiving) counts.extractedMemories += await persistLivingMemories(session, safeMessages, extraction, at, deletionFence, signal)
+    if (extractFacts && personaEnabled()) counts.extractedMemories += await persistLivingMemories(session, safeMessages, extraction, at, deletionFence, signal)
 
     let newSummaryLength = 0
     if (!settings.updateRollingSummary) {
