@@ -101,3 +101,15 @@ npm.cmd run release:verify
 - 原生桌面需在 Windows、macOS 与 Linux 各自执行 `cargo test --manifest-path clients/desktop-tauri/src-tauri/Cargo.toml` 及同路径 `cargo build --release`，核对首次依赖锁和三端制品。还须验证安装、更新、来源签名、系统授权、TLS、离线重连、采集与停止、Windows 本机配置同步。旧伴侣和旧节点保留。
 - 业务复验需要另行准备获准测试身份与设备，核对官方 CLI 订阅、提供方限额和真实工作流检查。此次无真实账号、远端推送或生产访问。Git 使用隔离的本机临时仓库和模拟推送。没有可靠进程表时工作树回收应被拒绝。修复仅覆盖已声明的格式工具与目标路径，外部事件只申请元数据核对。
 - 提交前的发布校验验证临时工作树副本。干净提交的发布校验使用 `.release/<完整提交号>`。恢复验证要求独立目录，旧租约与授权失效，执行事实不得被清空或重放。线上切换前应另行复核 [安全基线](../SECURITY_BASELINE.md)、[许可](UPSTREAM-LICENSES.md) 与 [恢复](RECOVERY.md)。
+
+## 完整 Git Bundle 与本机证据
+
+交付目录包含 `shiloh-r0-r9.bundle`、`shiloh-r0-r9-verification.json`、`shiloh-r0-r9-evaluation.json`、`SHILOH-ACCEPTANCE.md` 和实跑日志。Bundle 包含 `main` 与 `feat/shiloh-platform-r0-r9` 的全部可达历史。构建输出、依赖缓存、测试数据、运行凭据与本机证据均不随源码检出。
+
+在受信任的本地仓库根目录运行下列命令，第二个参数为存有四件交付物和日志的目录。若仅携带四件交付物，可省略 `--logs`。核对外部提供的 Bundle SHA-256 和最终提交号后再使用。哈希用于发现内容不一致，来源身份仍需独立确认。
+
+```powershell
+node docs/delivery/verify-evidence.mjs .. --logs
+```
+
+脚本仅使用 Node 内置模块与本机 Git，检查交付摘要、可选日志摘要、评测轮次与必过项、阶段提交、两分支历史和验收索引。它在交付目录新建空白裸仓，执行 `git bundle verify`、解包并建立两个本地引用、`git fsck --full --strict` 和 `git diff --check`，保留恢复目录并输出路径。没有配置远端，也不检出或执行恢复仓内的代码。此步骤只检查交付材料，一次独立功能验收仍需运行前述门禁并完成实机测试。

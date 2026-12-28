@@ -256,7 +256,7 @@
 
 ## R7b-ext · 设备直连优先
 
-提交 `feat(r7b-ext): authenticate direct device transfers and arbitrate local relay fallback`。覆盖 D22、E32 及 D11、D20、E12、E16、E27、E30 延伸。[操作与复验](TRANSFERS.md)。
+提交 `3e36523724ef186224353931a2b0e15f0fe8ac6a` · `feat(r7b-ext): authenticate direct device transfers and arbitrate local relay fallback`。覆盖 D22、E32 及 D11、D20、E12、E16、E27、E30 延伸。[操作与复验](TRANSFERS.md)。
 
 - `directSignals.ts` 在 v20 登记同主人设备证书和有期限的候选端点，单次核销探活或文件票据。发布、定向中转与幂等回执受同一事务状态控制。撤权、遗忘和干净恢复会失效旧能力。临时文件不进入核心备份。
 - `directTransferEngine.ts` 与 `directTls.ts` 处理分流、缓存、竞速、双向 TLS 1.3、预认证限流、分块校验与独占发布。广播按 UTF-8 计至 256 KiB，直连默认 2 GiB，中转限 50 MiB 和 7 天。`direct*.rs` 与 `DeviceTransfer.vue` 提供设备本地收发、显式定向剪贴板发送、接收目录与独立公网开关。
@@ -271,3 +271,9 @@
 | `npm --prefix clients/desktop-tauri/ui run typecheck`、同目录 `test`、`build` 和 `node clients/desktop-tauri/smoke.mjs` | 类型检查、构建通过，3 文件 26/0/0，360×450、430×620、780×800 交互通过 |
 | `node --test tests/r5Desktop.test.js tests/r7bDesktop.test.js` | 9/0/0，含 IPC 权限、传输帧与初始化检查 |
 | `npm run eval:v2`、`npm run release:verify` | 8 场景 24/24，7 个必过项 21/21，pass@3 与 pass^3 均为 1，无否决。工作树发布校验通过 |
+
+## v2.4 结账与验收口径
+
+本轮以 v2.2 结账点 `9070000d4f8c7b43f7984a37f7d11e000c79bb18` 为起点，依次提交 R5-ext、R7b-ext 与验收文档。工作分支从 `main` 累计 15 项提交，含 13 个实现阶段与两次文档结账。上表均为对应阶段实跑，专项与全集存在交集，不能相加。两次提交前评测在当时工作树运行，报告中的提交号指向当时的父提交，源码摘要标识实际受测内容。
+
+最终证据随完整 Git Bundle 单独交付，避免在提交内部引用自身哈希。`shiloh-r0-r9-verification.json` 的 `head`、`shiloh-r0-r9-evaluation.json` 的 `provenance.codeCommit`、发布清单的 `commit` 和 Bundle 内演进分支必须一致。[55 条验收索引、实机边界与离线复验](ACCEPTANCE.md)。
