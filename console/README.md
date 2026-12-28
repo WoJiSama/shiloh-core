@@ -106,7 +106,7 @@ SQLite 配置需要 **Node 22.13 及以上**，建议使用受支持的 LTS。�
 
 ```sh
 npm ci
-npm --prefix console/frontend ci
+npm --prefix packages/console ci
 npm run agent:pack
 ```
 
@@ -154,7 +154,7 @@ node scripts/start-agent.mjs --config /path/to/agent-config.sqlite
 
 已认证的 `/shiloh/commands/` 和 `/shiloh/observe/` 请求由控制台在服务端装配对应 Yunzai 页面凭据。向 Yunzai 转发时剔除控制台令牌头、会话 Cookie 和 referer；`/api/apps` 返回应用路径。独立原工具可继续使用自己的页面令牌。
 
-通用配置页以 `src/modules/config/domain/schemas/shared/` 为字段声明源，`models/configSchemas/` 提供独立导出，`message.yaml` 为持久化配置源。控制台已完整覆盖的对话、权限、模型、人设、管道、群管、骰子基础、追踪和记忆策略配置已从锅巴移除，清理台账见 `docs/console-guoba-migration.md`。锅巴只保留尚无控制台编辑入口的设置；其读取和保存也限定于剩余字段，旧页面提交已迁移字段时会拒绝保存并提示刷新。
+通用配置页以 `apps/server/modules/config/domain/schemas/shared/` 和 `packages/core/contracts/modules/config/domain/schemas/shared/` 为字段声明源，`models/configSchemas/` 提供独立导出，`message.yaml` 为持久化配置源。控制台已完整覆盖的对话、权限、模型、人设、管道、群管、骰子基础、追踪和记忆策略配置已从锅巴移除，清理台账见 `docs/console-guoba-migration.md`。锅巴只保留尚无控制台编辑入口的设置；其读取和保存也限定于剩余字段，旧页面提交已迁移字段时会拒绝保存并提示刷新。
 
 控制台配置保存约定：
 
@@ -197,6 +197,6 @@ node --test tests/consolePolicyConfig.test.js tests/consoleConversationConfig.te
 
 浏览器回归先执行 `npm run console:build`，再运行 `npm run console:smoke`。默认使用系统 Google Chrome（macOS 路径），其他环境可通过 `CHROME_PATH` 指定可执行文件；输出报告与截图写入 `/tmp/shiloh-console-vue-review`，可通过 `CONSOLE_SMOKE_OUTPUT` 覆盖。夹具只读取默认 schema 与非密默认配置，不连接真实控制台、Redis、Docker 或外部模型。测试覆盖的界面行为不能代替实际服务联调。
 
-前端使用 `npm --prefix console/frontend run format` 与 `format:check` 统一源码格式。桌面侧栏底部显示构建 Git revision 和日期，鼠标悬停显示完整 UTC 构建时间。
+前端使用 `npm --prefix packages/console run format` 与 `format:check` 统一源码格式。桌面侧栏底部显示构建 Git revision 和日期，鼠标悬停显示完整 UTC 构建时间。
 
 规则包预检返回 `stageId`，原生页面与原工具确认时携带 `{ id, stageId }`。服务端在索引锁内比较暂存编号，预检被其他页面替换或已经确认时返回 409，不会导入与审核报告不一致的源码。无编号的旧客户端仍兼容。前端拒绝非法文件名，并在牌堆替换、规则确认及删除时给出确认提示。

@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {createPipelineForwardResolver} from '../../src/adapters/pipelineForwardContext.js'
-import {collectForwardContext, extractForwardIdsFromSegments} from '../../src/modules/conversation/infrastructure/groupContextResolver.js'
-import {findForwardCompleteness, formatForwardCompleteness, parseForwardCompleteness} from '../../src/modules/conversation/domain/forwardCompleteness.js'
+import {createPipelineForwardResolver} from '../../apps/server/adapters/pipelineForwardContext.js'
+import {collectForwardContext, extractForwardIdsFromSegments} from '../../apps/server/modules/conversation/infrastructure/groupContextResolver.js'
+import {findForwardCompleteness, formatForwardCompleteness, parseForwardCompleteness} from '../../apps/server/modules/conversation/domain/forwardCompleteness.js'
 
 const forward = [{type:'forward',id:'root'}]
 const envelope = {groupId:'42',message:forward}

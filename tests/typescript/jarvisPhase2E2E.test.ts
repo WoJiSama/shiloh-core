@@ -21,9 +21,9 @@ import {
   type ModelStreamChunk,
   type StreamingModelProvider,
   type UnifiedScopeKey,
-} from '../../src/core/index.js'
-import { serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+} from '../../apps/server/core/index.js'
+import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const agentId = 'shiloh-jarvis'
 const ownerUserId = 'owner-001'

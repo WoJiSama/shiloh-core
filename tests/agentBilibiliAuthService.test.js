@@ -1,27 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readFileSync } from 'node:fs'
 import fsPromises from 'node:fs/promises'
 import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import { keepEventLoopAlive } from './helpers/keepEventLoopAlive.js'
 
-const root = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || root)
-const sourceTest = process.env.SHILOH_AGENT_SOURCE_TEST === '1', ts = sourceTest ? (await import('typescript')).default : undefined, urls = new Map()
-function moduleUrl(relative) {
-  if (!sourceTest) return pathToFileURL(path.join(release, relative.replace(/^src\//u, 'dist/backend/').replace(/\.ts$/u, '.js'))).href
-  if (urls.has(relative)) return urls.get(relative)
-  const compiled = ts.transpileModule(readFileSync(path.join(root, relative), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
-  const code = compiled.replace(/(\bfrom\s+)(['"])(\.[^'"]+)\2/gu, (_all, from, quote, specifier) => {
-    const dependency = path.relative(root, path.resolve(root, path.dirname(relative), specifier))
-    return `${from}${quote}${/^agentBilibiliAuth/u.test(path.basename(dependency)) ? moduleUrl(dependency.replace(/\.js$/u, '.ts')) : pathToFileURL(path.join(root, dependency.replace(/^src\//u, 'dist/backend/'))).href}${quote}`
-  }).replaceAll('import.meta.url', JSON.stringify(pathToFileURL(path.join(root, relative)).href))
-  const url = `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`; urls.set(relative, url); return url
-}
-const { openAgentBilibiliAuthService } = await import(moduleUrl('src/modules/media/infrastructure/agentBilibiliAuthService.ts'))
+import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
+
+const { openAgentBilibiliAuthService } = await load('modules/media/infrastructure/agentBilibiliAuthService.js')
 const KEY = 'BILIBILI_QR_PRIVATE_1234567890123456', SESS = 'SESS_PRIVATE_123456789,1700000000,abc*11Cj', JCT = '0123456789abcdef0123456789abcdef', USER = '123456789'
 const COOKIE = `SESSDATA=${SESS}; bili_jct=${JCT}; DedeUserID=${USER}`, AT = 1_790_000_000_000
 const QR_URL = `https://passport.bilibili.com/h5-app/passport/login/scan?navhide=1&qrcode_key=${KEY}&from=main_web`
@@ -333,7 +321,7 @@ test('vault reports real temporary-unlink and handle-close failures while preser
 })
 
 test('vault still attempts temporary unlink after close EIO and observes both cleanup failures without masking close', async t => {
-  const { bilibiliAuthOwner, openAgentBilibiliAuthVault } = await import(moduleUrl('src/modules/media/infrastructure/agentBilibiliAuthVault.ts'))
+  const { bilibiliAuthOwner, openAgentBilibiliAuthVault } = await load('modules/media/infrastructure/agentBilibiliAuthVault.js')
   const original = { open: fsPromises.open, rename: fsPromises.rename, unlink: fsPromises.unlink }
   for (const unlinkFails of [false, true]) {
     const f = await fixture(t), vault = await openAgentBilibiliAuthVault(f.options)

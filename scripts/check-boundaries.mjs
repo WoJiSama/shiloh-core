@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,7 +7,7 @@ import { createRequire } from 'node:module';
 
 const legacyCore = /^src\/core\//;
 const legacyPlatform = /^src\/(?:adapters\/|bootstrap\/|modules\/(?:host|platform|qqTools)\/)/;
-const pureSource = /^src\/(?:contracts\/|modules\/[^/]+\/(?:domain|application)\/)/;
+const pureSource = /^(?:src|apps\/server|plugins\/[^/]+|packages\/(?:plugin-sdk|core\/(?:contracts|kernel)))\/(?:contracts\/|modules\/[^/]+\/(?:domain|application)\/)|^packages\/core\/(?:contracts\/(?!modules\/)|kernel\/domain\/|(?:control-plane|butler|storage-sqlite)\/[^/]+\/(?:domain|application)\/)/;
 const hostGlobals = new Set(['Bot', 'global', 'globalThis', 'process', 'pluginBridge']);
 const sourceExtension = /\.(?:[cm]?[jt]s|[jt]sx|vue)$/;
 const scriptKinds = { js: ts.ScriptKind.JS, jsx: ts.ScriptKind.JSX, ts: ts.ScriptKind.TS, tsx: ts.ScriptKind.TSX };
@@ -14,7 +15,7 @@ const typescriptExtension = /\.(?:[cm]?ts|tsx)$/;
 const ignoredDirectories = new Set(['node_modules', 'dist', 'build', 'coverage', 'tests', '__tests__']);
 const workspaceDependencies = {
   'packages/plugin-sdk': [],
-  'packages/core/contracts': [],
+  'packages/core/contracts': ['packages/plugin-sdk'],
   'packages/core/kernel': ['packages/core/contracts', 'packages/plugin-sdk'],
   'packages/core/control-plane': ['packages/core/contracts', 'packages/core/kernel', 'packages/plugin-sdk'],
   'packages/core/butler': ['packages/core/contracts', 'packages/core/kernel', 'packages/plugin-sdk'],
@@ -42,7 +43,7 @@ function createResolver(root, errors) {
   const moduleHost = { ...resolutionHost, fileExists: file => existsSync(vueSource(file)) || ts.sys.fileExists(file) };
   const report = diagnostic => errors.push(ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
   const workspaces = new Map();
-  const packageDirectories = Object.keys(workspaceDependencies);
+  const packageDirectories = [...Object.keys(workspaceDependencies), 'packages/core'];
   if (existsSync(resolve(root, 'plugins'))) {
     for (const entry of readdirSync(resolve(root, 'plugins'), { withFileTypes: true })) {
       if (entry.isDirectory()) packageDirectories.push('plugins/' + entry.name);
@@ -91,7 +92,7 @@ function createResolver(root, errors) {
     const resource = specifier.startsWith('file:') ? fileURLToPath(specifier) : specifier;
     const local = resource.startsWith('.') || isAbsolute(resource);
     const request = local ? resource.split(/[?#]/, 1)[0] : resource;
-    if (local && request.endsWith('.vue') && existsSync(resolve(dirname(filename), request))) {
+    if (local && (request.endsWith('.vue') || request.endsWith('.css')) && existsSync(resolve(dirname(filename), request))) {
       return { target: relativePath(root, realpathSync(resolve(dirname(filename), request))), resolved: true };
     }
     const resolved = ts.resolveModuleName(request, filename, options, moduleHost, undefined, undefined, mode).resolvedModule;
@@ -127,7 +128,7 @@ function analyzeScript(path, text, root, getTarget, errors, lineOffset = 0, scri
     if (local && !specifier.split(/[?#]/, 1)[0].endsWith('.js') && !workspaceLayer(source)) {
       add(line(node), 'Relative imports must use an explicit .js extension');
     }
-    imports.push({ specifier, line: line(node), ...getTarget(filename, specifier, mode) });
+    imports.push({ specifier, line: line(node), raw: specifier.endsWith('?raw'), ...getTarget(filename, specifier, mode) });
   };
   const visit = node => {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
@@ -148,7 +149,12 @@ function analyzeScript(path, text, root, getTarget, errors, lineOffset = 0, scri
         if (argument && ts.isStringLiteralLike(argument)) {
           record(node, argument.text, dynamic ? ts.ModuleKind.ESNext : ts.ModuleKind.CommonJS);
         } else {
-          computed.push({ line: line(node), kind: dynamic ? 'dynamic imports' : 'require calls' });
+          // One reviewed local-only loader supports the legacy owner's installed modules.
+          // Any source change, alias or different expression fails closed pending review.
+          const approvedLoader = source === 'apps/server/adapters/trustedLocalModule.ts' &&
+            dynamic && argument?.getText(file) === 'approved.href' &&
+            createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex') === 'e1df53f1c00fbdc5df502c1886d4d8090ee556a2b334e5c7759e827d231cd7ea';
+          if (!approvedLoader) computed.push({ line: line(node), kind: dynamic ? 'dynamic imports' : 'require calls' });
         }
       }
     }
@@ -179,7 +185,7 @@ function analyze(path, text, root, getTarget, errors) {
   } catch (error) {
     if (error.code !== 'MODULE_NOT_FOUND') throw error;
     try {
-      ({ parse } = createRequire(new URL('../console/frontend/package.json', import.meta.url))('@vue/compiler-sfc'));
+      ({ parse } = createRequire(new URL('../packages/console/package.json', import.meta.url))('@vue/compiler-sfc'));
     } catch (fallbackError) {
       if (fallbackError.code !== 'MODULE_NOT_FOUND') throw fallbackError;
       file.add(1, 'Install the Vue compiler to check this component');
@@ -220,7 +226,7 @@ function enforce(file, { pure, core, layer, requireResolution }, onDependency) {
       const allowed = layer.startsWith('plugins/') ? ['packages/plugin-sdk'] : workspaceDependencies[layer] ?? [];
       if (!target && (layer === 'packages/plugin-sdk' || layer === 'packages/core/contracts')) {
         add(line, layer + ' cannot depend on external modules (' + specifier + ')');
-      } else if (target && targetLayer !== layer && !allowed.includes(targetLayer)) {
+      } else if (target && targetLayer !== layer && !allowed.includes(targetLayer) && !(layer === 'apps/server' && targetLayer?.startsWith('plugins/'))) {
         add(line, layer + ' cannot depend on ' + (targetLayer ?? target) + ' (' + specifier + ')');
       } else if (target && !resolved && !dependency.workspace) {
         add(line, 'Workspace dependency ' + specifier + ' must resolve to source');
@@ -264,7 +270,8 @@ function reportCycles(files, errors) {
     if (done.has(source)) return;
     active.add(source);
     stack.push(source);
-    for (const { target, resolved, line } of files.get(source).imports) {
+    for (const { target, resolved, line, raw } of files.get(source).imports) {
+      if (raw && source.startsWith('packages/console/')) continue; // Vite text asset, still checked for forbidden imports.
       if (!resolved || !files.has(target)) continue;
       if (active.has(target)) {
         errors.push(source + ':' + line + ': Dependency cycle: ' + [...stack.slice(stack.indexOf(target)), target].join(' -> '));

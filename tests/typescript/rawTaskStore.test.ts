@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createRawTaskStore } from '../../src/adapters/rawTaskStore.js'
-import type { TaskWriteOptions } from '../../src/contracts/taskStore.js'
+import { createRawTaskStore } from '../../apps/server/adapters/rawTaskStore.js'
+import type { TaskWriteOptions } from '../../packages/core/contracts/taskStore.js'
 
 test('memory fallback preserves shared map, NX and delete receipts', async () => {
   const memory = new Map<string, string>()

@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { createImageService } from '../../src/modules/image/application/imageService.js'
-import type { ImageServicePorts } from '../../src/contracts/imageService.js'
+import { createImageService } from '../../apps/server/modules/image/application/imageService.js'
+import type { ImageServicePorts } from '../../packages/core/contracts/imageService.js'
 const candidate={apiUrl:'https://fixture.invalid',apiKey:'fixture',model:'gpt-image-2',name:'primary'}
 function fixture(fetcher:typeof fetch) {
  const ports:ImageServicePorts={fetch:fetcher,loadReference:async()=> 'data:image/png;base64,AQ==',encodeMultipart:async()=>({headers:{},body:'multipart'}),resolveImage:async image=>{if(image==='broken')throw new Error('invalid image');return new Uint8Array([1])},metadata:async()=>({width:900,height:1600})}
@@ -55,7 +55,7 @@ test('Grok default single-image payload omits n while explicit multi-image keeps
 })
 
 test('response body deadline fires without transport handles and releases its timer', () => {
- const serviceUrl = new URL('../../src/modules/image/application/imageService.js', import.meta.url).href
+ const serviceUrl = new URL('../../apps/server/modules/image/application/imageService.js', import.meta.url).href
  const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
   import { createImageService } from ${JSON.stringify(serviceUrl)}
   const service = createImageService({
@@ -74,7 +74,7 @@ test('response body deadline fires without transport handles and releases its ti
 })
 
 test('successful response and external cancellation clear long response deadlines', () => {
- const serviceUrl = new URL('../../src/modules/image/application/imageService.js', import.meta.url).href
+ const serviceUrl = new URL('../../apps/server/modules/image/application/imageService.js', import.meta.url).href
  const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
   import { createImageService } from ${JSON.stringify(serviceUrl)}
   const success = createImageService({ fetch: async () => new Response('complete') })

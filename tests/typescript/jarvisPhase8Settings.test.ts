@@ -3,13 +3,13 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
-import type { JarvisMcpServerSetting } from '../../src/contracts/butlerBrain.js'
-import type { JarvisSettingsData } from '../../src/contracts/jarvisSettings.js'
+import type { JarvisMcpServerSetting } from '../../packages/plugin-sdk/contracts/butlerBrain.js'
+import type { JarvisSettingsData } from '../../packages/plugin-sdk/contracts/jarvisSettings.js'
 import {
   createFileJarvisSettingsStore, DEFAULT_BUTLER_BRIEFING_SETTINGS, DEFAULT_BUTLER_MEMORY_SETTINGS,
   DEFAULT_GOAL_TRACKING_SETTINGS, DEFAULT_GROUP_GOVERNANCE_SETTINGS, DEFAULT_JARVIS_MCP_SERVERS, DEFAULT_JARVIS_SETTINGS,
   DEFAULT_JOURNAL_SETTINGS, DEFAULT_QQ_KERNEL_SETTINGS, DEFAULT_WEEKLY_REFLECTION_SETTINGS, validateJarvisSettingsData,
-} from '../../src/modules/storage/infrastructure/jarvisSettingsStore.js'
+} from '../../apps/server/modules/storage/infrastructure/jarvisSettingsStore.js'
 
 const timestamp = Date.parse('2026-01-02T20:03:04.000Z')
 const now = () => timestamp

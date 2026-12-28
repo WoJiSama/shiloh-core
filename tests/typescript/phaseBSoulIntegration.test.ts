@@ -7,21 +7,21 @@ import type {
   KernelTurnInput,
   KernelTurnResult,
   StreamingModelProvider,
-} from '../../src/contracts/agentKernel.js'
-import type { UnifiedScopeKey } from '../../src/contracts/unifiedStorage.js'
-import { createShilohMoodService, type ShilohMoodSnapshot } from '../../src/modules/devices/infrastructure/shilohMoodService.js'
+} from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
+import { createShilohMoodService, type ShilohMoodSnapshot } from '../../apps/server/modules/devices/infrastructure/shilohMoodService.js'
 import {
   classifyKernelTurn,
   composeKernelStaticSystemPrompt,
-} from '../../src/modules/kernel/domain/turnClassifier.js'
-import { createAgentKernel, type AgentKernelOptions } from '../../src/modules/kernel/infrastructure/agentKernel.js'
+} from '../../packages/plugin-sdk/modules/kernel/domain/turnClassifier.js'
+import { createAgentKernel, type AgentKernelOptions } from '../../packages/core/kernel/infrastructure/agentKernel.js'
 import {
   buildKernelPersonaSystemPrompt,
   formatKernelGroupUserMessage,
-} from '../../src/modules/persona/domain/kernelPersonaPrompt.js'
-import { MOOD_TAG_PROMPT_HINT, type ExtendedMoodTag } from '../../src/modules/persona/domain/moodTagParser.js'
-import { serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+} from '../../apps/server/modules/persona/domain/kernelPersonaPrompt.js'
+import { MOOD_TAG_PROMPT_HINT, type ExtendedMoodTag } from '../../packages/plugin-sdk/modules/persona/domain/moodTagParser.js'
+import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const agentId = 'phase-b-agent'
 const ownerUserId = '925640859'

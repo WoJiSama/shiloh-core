@@ -34,9 +34,9 @@ test("skipped turns sample shadow verification at a bounded rate", () => {
 })
 
 test("handleTool keeps the fast path and its prompt layer budget", () => {
-  const src = readSource("src/modules/tools/infrastructure/chatTurn.ts") // 主链路已迁 lib(P 重构)
-  // 闲聊快路的层裁剪已迁入 src/modules/conversation/infrastructure/turnPromptComposer.ts(提示词组装重构)
-  const composerSrc = readSource("src/modules/conversation/infrastructure/turnPromptComposer.ts")
+  const src = readSource("apps/server/modules/tools/infrastructure/chatTurn.ts") // 主链路已迁 lib(P 重构)
+  // 闲聊快路的层裁剪已迁入 apps/server/modules/conversation/infrastructure/turnPromptComposer.ts(提示词组装重构)
+  const composerSrc = readSource("apps/server/modules/conversation/infrastructure/turnPromptComposer.ts")
   assert.ok(src.includes("let skipIntentModel = shouldSkipIntentModel({"), "快路判定接入")
   assert.ok(src.includes('turnTrace.setIntent("chat", null, "fast_path_skip")'), "快路来源写入 trace")
   // Optional shadow evaluation is verified behaviorally in intentShadow.test.js;

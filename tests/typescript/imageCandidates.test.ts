@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { executeImageCandidates, ImageExecutionError } from '../../src/modules/image/application/executeCandidates.js';
-import type { ImageCandidatePorts } from '../../src/contracts/image.js';
+import { executeImageCandidates, ImageExecutionError } from '../../apps/server/modules/image/application/executeCandidates.js';
+import type { ImageCandidatePorts } from '../../packages/core/contracts/image.js';
 function ports(request: ImageCandidatePorts<string, string[]>['request'], signal?: AbortSignal): ImageCandidatePorts<string, string[]> {
   return { request, describe: item => item, identity: item => ({ providerId: item, model: 'model-' + item }),
     retryWithoutFormat: message => message.includes('response_format'), failureMessage: attempts => attempts.map(item => item.error).join(';'), now: () => 100, ...(signal ? { signal } : {}) };

@@ -8,7 +8,7 @@ import {
   detectExplicitOtherTarget,
   evaluateActiveFloorCandidate,
   shouldQuoteGroupReply,
-} from '../../src/modules/qqChannel/domain/qqGroupFloor.js'
+} from '../../plugins/channel-qq/modules/qqChannel/domain/qqGroupFloor.js'
 
 test('GroupFloorTracker 追踪活跃话轮、插话计数、摘要截断与 clearGroup', () => {
   const tracker = createGroupFloorTracker()

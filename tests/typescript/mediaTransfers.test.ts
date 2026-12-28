@@ -1,9 +1,9 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {createDouyinMessage} from '../../src/modules/media/infrastructure/douyinMessage.js'
-import {extractPlayUrlFromJson,extractNoteImagesFromJson} from '../../src/modules/media/infrastructure/douyinBrowserResolver.js'
-import {createTorrentDownloadTool} from '../../src/modules/media/infrastructure/TorrentDownloadTool.js'
-import {parseTorrentMetadata,normalizeTorrentDownloadConfig} from '../../src/modules/media/infrastructure/torrentDownload.js'
+import {createDouyinMessage} from '../../apps/server/modules/media/infrastructure/douyinMessage.js'
+import {extractPlayUrlFromJson,extractNoteImagesFromJson} from '../../apps/server/modules/media/infrastructure/douyinBrowserResolver.js'
+import {createTorrentDownloadTool} from '../../apps/server/modules/media/infrastructure/TorrentDownloadTool.js'
+import {parseTorrentMetadata,normalizeTorrentDownloadConfig} from '../../apps/server/modules/media/infrastructure/torrentDownload.js'
 const logger={info(_m:string){},warn(_m:string){}}
 test('douyin enrichment collapses concurrent requests and preserves static failure backoff',async()=>{
  let staticCalls=0,browserCalls=0
@@ -39,7 +39,7 @@ test('torrent listing fallback is restricted to preparation failures, never unce
  assert.equal(sends,4)
 })
 test('torrent event decoder preserves bound private file capabilities and sender identity',async()=>{
- const {parseTorrentEvent}=await import('../../src/modules/media/infrastructure/TorrentDownloadTool.js')
+ const {parseTorrentEvent}=await import('../../apps/server/modules/media/infrastructure/TorrentDownloadTool.js')
  const peer={calls:0,async sendFile(_file:string,_name:string){this.calls++;return true}}
  const event=parseTorrentEvent({reply:async()=>{},friend:peer,group:peer,sender:{user_id:42},_turnId:'turn',bot:{pickFriend:()=>peer}})
  await event.friend?.sendFile?.('/tmp/file','file')

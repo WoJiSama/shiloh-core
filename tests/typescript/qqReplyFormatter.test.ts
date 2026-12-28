@@ -6,7 +6,7 @@ import {
   planQqReplyDelivery,
   resolveQqEmojiReactionId,
   softenQqMarkdown,
-} from '../../src/modules/qqChannel/domain/qqReplyFormatter.js'
+} from '../../plugins/channel-qq/modules/qqChannel/domain/qqReplyFormatter.js'
 
 test('natural pacing increases for longer replies, local late night and depleted energy', () => {
   const at = Date.UTC(2026, 11, 24, 16)

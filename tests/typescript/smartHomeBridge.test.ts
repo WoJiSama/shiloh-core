@@ -4,23 +4,23 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import test from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import type { KernelStreamEvent } from '../../src/contracts/agentKernel.js'
-import type { DeviceGatewayFrame } from '../../src/contracts/deviceGateway.js'
-import type { JarvisEventInput } from '../../src/contracts/eventBus.js'
-import type { SmartHomeAdapter, SmartHomeEntity, SmartHomeSensorRule, SmartHomeServiceCall, SmartHomeToolName } from '../../src/contracts/smartHomeNode.js'
-import { buildDeviceKernelToolName } from '../../src/modules/devices/domain/deviceProtocol.js'
-import { createDeviceNodeGateway } from '../../src/modules/devices/infrastructure/deviceNodeGateway.js'
-import { createLoopbackDeviceConnector } from '../../src/modules/devices/infrastructure/serverOpsNode.js'
-import { createAgentKernel } from '../../src/modules/kernel/infrastructure/agentKernel.js'
+import type { KernelStreamEvent } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { DeviceGatewayFrame } from '../../packages/plugin-sdk/contracts/deviceGateway.js'
+import type { JarvisEventInput } from '../../packages/plugin-sdk/contracts/eventBus.js'
+import type { SmartHomeAdapter, SmartHomeEntity, SmartHomeSensorRule, SmartHomeServiceCall, SmartHomeToolName } from '../../packages/core/contracts/smartHomeNode.js'
+import { buildDeviceKernelToolName } from '../../packages/plugin-sdk/modules/devices/domain/deviceProtocol.js'
+import { createDeviceNodeGateway } from '../../packages/core/control-plane/devices/infrastructure/deviceNodeGateway.js'
+import { createLoopbackDeviceConnector } from '../../packages/core/control-plane/devices/infrastructure/serverOpsNode.js'
+import { createAgentKernel } from '../../packages/core/kernel/infrastructure/agentKernel.js'
 import {
   assessSmartHomeActionRisk,
   evaluateSmartHomeSensorRules,
   validateEntityId,
   validateServiceIdentifier,
-} from '../../src/modules/smarthome/domain/smartHomePolicy.js'
-import { createHomeAssistantAdapter } from '../../src/modules/smarthome/infrastructure/homeAssistantAdapter.js'
-import { createSmartHomeBridgeNode } from '../../src/modules/smarthome/infrastructure/smartHomeBridgeNode.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+} from '../../apps/server/modules/smarthome/domain/smartHomePolicy.js'
+import { createHomeAssistantAdapter } from '../../apps/server/modules/smarthome/infrastructure/homeAssistantAdapter.js'
+import { createSmartHomeBridgeNode } from '../../apps/server/modules/smarthome/infrastructure/smartHomeBridgeNode.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const device = { deviceId: 'home-01', name: 'Home Bridge', platform: 'smart_home', ownerUserId: 'owner-01' } as const
 const agentId = 'shiloh'

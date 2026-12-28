@@ -6,7 +6,7 @@ import {
   sanitizeMessagesForJson,
   sanitizeUnicodeText,
   splitUnicodeText
-} from "../../src/modules/models/domain/unicodeText.js"
+} from "../../packages/plugin-sdk/modules/models/domain/unicodeText.js"
 
 const LONE_SURROGATE_RE = /[\uD800-\uDFFF]/u
 

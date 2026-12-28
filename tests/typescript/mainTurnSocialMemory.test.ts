@@ -1,13 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {createChatTurn} from '../../src/modules/tools/infrastructure/chatTurn.js'
-import {createFinalReply, type FinalEvent, type FinalReplyHost} from '../../src/modules/conversation/application/finalReply.js'
-import {createPersonaSnapshot} from '../../src/modules/conversation/infrastructure/personaSnapshot.js'
-import {createTurnPromptComposer} from '../../src/modules/conversation/infrastructure/turnPromptComposer.js'
-import {buildTurnInteractionContext,withTurnSocialInterpretation} from '../../src/modules/conversation/domain/turnInteractionContext.js'
-import {collectForwardContext} from '../../src/modules/conversation/infrastructure/groupContextResolver.js'
-import type {ChatTurnEvent,ChatTurnHost,ChatTurnPorts,ChatTurnSession,PendingSocialState} from '../../src/contracts/chatTurn.js'
-import type {MemoryExtractionMessage,MemoryExtractionMeta} from '../../src/contracts/memoryEngine.js'
+import {createChatTurn} from '../../apps/server/modules/tools/infrastructure/chatTurn.js'
+import {createFinalReply, type FinalEvent, type FinalReplyHost} from '../../apps/server/modules/conversation/application/finalReply.js'
+import {createPersonaSnapshot} from '../../apps/server/modules/conversation/infrastructure/personaSnapshot.js'
+import {createTurnPromptComposer} from '../../apps/server/modules/conversation/infrastructure/turnPromptComposer.js'
+import {buildTurnInteractionContext,withTurnSocialInterpretation} from '../../packages/plugin-sdk/modules/conversation/domain/turnInteractionContext.js'
+import {collectForwardContext} from '../../apps/server/modules/conversation/infrastructure/groupContextResolver.js'
+import type {ChatTurnEvent,ChatTurnHost,ChatTurnPorts,ChatTurnSession,PendingSocialState} from '../../packages/core/contracts/chatTurn.js'
+import type {MemoryExtractionMessage,MemoryExtractionMeta} from '../../packages/core/contracts/memoryEngine.js'
 
 const captured = createPersonaSnapshot({botId:99,personaId:'first',persona:{name:'甲',tone:'简洁冷静'},systemContent:'甲的独立判断'})
 const replacement = createPersonaSnapshot({botId:99,personaId:'second',persona:{name:'乙',tone:'活泼直率'},systemContent:'乙的独立判断'})

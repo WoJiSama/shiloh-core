@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createProviderProbe } from '../../src/modules/models/application/aiProviderProbe.js'
-import { createChatFailureDiagnosis } from '../../src/modules/models/application/chatFailureDiagnosis.js'
+import { createProviderProbe } from '../../apps/server/modules/models/application/aiProviderProbe.js'
+import { createChatFailureDiagnosis } from '../../apps/server/modules/models/application/chatFailureDiagnosis.js'
 
 test('provider protocol retries unsupported max_tokens once via injected fetch', async () => {
   const bodies: object[] = []

@@ -1,10 +1,10 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {createConversationScheduling,type SchedulingHost,type ScheduledEvent} from '../../src/modules/conversation/infrastructure/conversationScheduling.js'
-import {createMutedGroupPolicy} from '../../src/modules/conversation/infrastructure/mutedGroupPolicy.js'
-import {createGroupRuntime} from '../../src/modules/runtime/application/groupRuntime.js'
-import {smartConversationKey} from '../../src/modules/conversation/domain/conversationIdentity.js'
-import type {ConversationState} from '../../src/modules/conversation/application/smartConversation.js'
+import {createConversationScheduling,type SchedulingHost,type ScheduledEvent} from '../../apps/server/modules/conversation/infrastructure/conversationScheduling.js'
+import {createMutedGroupPolicy} from '../../apps/server/modules/conversation/infrastructure/mutedGroupPolicy.js'
+import {createGroupRuntime} from '../../apps/server/modules/runtime/application/groupRuntime.js'
+import {smartConversationKey} from '../../apps/server/modules/conversation/domain/conversationIdentity.js'
+import type {ConversationState} from '../../apps/server/modules/conversation/application/smartConversation.js'
 const logger={info(_s:string){},warn(_s:string){},error(_s:string,_e?:unknown){}}
 const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms))
 function fixture(){

@@ -1,13 +1,13 @@
 ﻿import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { KernelToolContext } from '../../src/contracts/agentKernel.js'
-import type { ArtifactAuthorization, ArtifactPutInput } from '../../src/contracts/artifact.js'
-import { createReadArtifactTool } from '../../src/modules/kernel/infrastructure/readArtifactTool.js'
-import { serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
-import { ARTIFACT_SCHEMA_SQL, createSqliteArtifactService } from '../../src/modules/storage/infrastructure/sqliteArtifactService.js'
-import { openUnifiedSqliteDatabase } from '../../src/modules/storage/infrastructure/sqliteDatabase.js'
-import { EXECUTION_SCHEMA_SQL, createExecutionStore } from '../../src/modules/storage/infrastructure/sqliteExecutionStore.js'
+import type { KernelToolContext } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { ArtifactAuthorization, ArtifactPutInput } from '../../packages/core/contracts/artifact.js'
+import { createReadArtifactTool } from '../../apps/server/modules/kernel/infrastructure/readArtifactTool.js'
+import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { ARTIFACT_SCHEMA_SQL, createSqliteArtifactService } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteArtifactService.js'
+import { openUnifiedSqliteDatabase } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteDatabase.js'
+import { EXECUTION_SCHEMA_SQL, createExecutionStore } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteExecutionStore.js'
 
 const scope = { trustDomain: 'owner', agentId: 'agent', scopeKind: 'owner', scopeId: 'work', ownerUserId: 'owner' } as const
 const execution = {

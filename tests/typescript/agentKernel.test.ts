@@ -8,15 +8,15 @@ import type {
   KernelTurnInput,
   ModelStreamChunk,
   StreamingModelProvider,
-} from '../../src/contracts/agentKernel.js'
-import type { PersonaExtensionPipeline } from '../../src/contracts/personaExtension.js'
-import type { UnifiedScopeKey } from '../../src/contracts/unifiedStorage.js'
-import { createSseStreamParser, createToolCallAccumulator } from '../../src/modules/kernel/domain/sseStreamParser.js'
-import { classifyKernelTurn, composeKernelSystemPrompt } from '../../src/modules/kernel/domain/turnClassifier.js'
-import { createAgentKernel, type AgentKernelOptions } from '../../src/modules/kernel/infrastructure/agentKernel.js'
-import { createOpenAiStreamingProvider } from '../../src/modules/kernel/infrastructure/openaiStreamingProvider.js'
-import { serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+} from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { PersonaExtensionPipeline } from '../../packages/plugin-sdk/contracts/personaExtension.js'
+import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
+import { createSseStreamParser, createToolCallAccumulator } from '../../packages/core/kernel/domain/sseStreamParser.js'
+import { classifyKernelTurn, composeKernelSystemPrompt } from '../../packages/plugin-sdk/modules/kernel/domain/turnClassifier.js'
+import { createAgentKernel, type AgentKernelOptions } from '../../packages/core/kernel/infrastructure/agentKernel.js'
+import { createOpenAiStreamingProvider } from '../../packages/core/kernel/infrastructure/openaiStreamingProvider.js'
+import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const ownerScope = { trustDomain: 'owner', agentId: 'shiloh', scopeKind: 'private', scopeId: 'owner-dm' } satisfies UnifiedScopeKey
 const groupScope = { trustDomain: 'public', agentId: 'shiloh', scopeKind: 'group', scopeId: 'group-a' } satisfies UnifiedScopeKey

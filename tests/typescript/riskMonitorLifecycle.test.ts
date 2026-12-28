@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createLegacyRiskMonitor } from '../../src/adapters/riskSignalMonitor.js'
+import { createLegacyRiskMonitor } from '../../apps/server/adapters/riskSignalMonitor.js'
 test('risk notice installation is idempotent and an old cleanup cannot detach a newer listener', () => {
   const listeners = new Set<(event: unknown) => void>()
   const bot = { on: (_event: string, listener: (event: unknown) => void) => { listeners.add(listener) }, removeListener: (_event: string, listener: (event: unknown) => void) => { listeners.delete(listener) } }

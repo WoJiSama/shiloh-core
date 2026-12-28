@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { parseChatResponse } from '../../src/modules/models/domain/chatResponse.js'
-import { sanitizeJsonValue } from '../../src/modules/models/domain/unicodeText.js'
+import { parseChatResponse } from '../../apps/server/modules/models/domain/chatResponse.js'
+import { sanitizeJsonValue } from '../../packages/plugin-sdk/modules/models/domain/unicodeText.js'
 
 test('response boundary rejects malformed consumed fields', () => {
   for (const value of [null, { choices: 'bad' }, { choices: [null] }, { choices: [{ message: [] }] }, { choices: [{ message: { tool_calls: [null] } }] }, { choices: [{ message: { tool_calls: [{ function: { arguments: {} } }] } }] }]) {

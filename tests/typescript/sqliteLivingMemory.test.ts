@@ -4,23 +4,23 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import type { ModelStreamChunk, StreamingModelProvider } from '../../src/contracts/agentKernel.js'
-import type { JarvisQuietHoursSettings } from '../../src/contracts/jarvisSettings.js'
-import type { UnifiedScopeKey } from '../../src/contracts/unifiedStorage.js'
-import { createShilohJournalService } from '../../src/modules/memory/infrastructure/shilohJournalService.js'
-import { serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
-import { openUnifiedSqliteDatabase } from '../../src/modules/storage/infrastructure/sqliteDatabase.js'
+import type { ModelStreamChunk, StreamingModelProvider } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { JarvisQuietHoursSettings } from '../../packages/plugin-sdk/contracts/jarvisSettings.js'
+import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
+import { createShilohJournalService } from '../../plugins/persona-living/modules/memory/infrastructure/shilohJournalService.js'
+import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { openUnifiedSqliteDatabase } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteDatabase.js'
 import {
   createSqliteLivingMemoryStore,
   formatDueOpenLoopPrompt,
   formatVibeSamplesForPrompt,
-} from '../../src/modules/storage/infrastructure/sqliteLivingMemoryStore.js'
+} from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteLivingMemoryStore.js'
 import {
   applyUnifiedSqliteMigrations,
   getUnifiedSqliteSchemaVersion,
   UNIFIED_SQLITE_MIGRATIONS,
-} from '../../src/modules/storage/infrastructure/sqliteMigrations.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+} from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteMigrations.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const agentId = 'shiloh-living-test'
 const ownerScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: 'web:default' }

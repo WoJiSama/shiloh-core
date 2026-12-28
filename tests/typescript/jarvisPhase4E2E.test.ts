@@ -3,15 +3,15 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { createStandaloneAgentConsole } from '../../src/bootstrap/standaloneAgentConsole.js'
-import { createStandaloneJarvisConsoleServices } from '../../src/bootstrap/standaloneAgentConsoleJarvis.js'
-import { createStandalonePhase4ConsoleServices } from '../../src/bootstrap/standaloneAgentConsolePhase4.js'
-import type { AgentConsoleAuthPort } from '../../src/contracts/agentConsole.js'
-import type { StreamingModelProvider } from '../../src/contracts/agentKernel.js'
-import type { JarvisEvent } from '../../src/contracts/eventBus.js'
-import type { MobilePushPayload } from '../../src/contracts/mobileCompanion.js'
-import type { SmartHomeAdapter, SmartHomeServiceCall } from '../../src/contracts/smartHomeNode.js'
-import type { StreamingTtsProvider, VoiceSessionEvent } from '../../src/contracts/voiceSession.js'
+import { createStandaloneAgentConsole } from '../../apps/server/bootstrap/standaloneAgentConsole.js'
+import { createStandaloneJarvisConsoleServices } from '../../apps/server/bootstrap/standaloneAgentConsoleJarvis.js'
+import { createStandalonePhase4ConsoleServices } from '../../apps/server/bootstrap/standaloneAgentConsolePhase4.js'
+import type { AgentConsoleAuthPort } from '../../packages/core/contracts/agentConsole.js'
+import type { StreamingModelProvider } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { JarvisEvent } from '../../packages/plugin-sdk/contracts/eventBus.js'
+import type { MobilePushPayload } from '../../packages/plugin-sdk/contracts/mobileCompanion.js'
+import type { SmartHomeAdapter, SmartHomeServiceCall } from '../../packages/core/contracts/smartHomeNode.js'
+import type { StreamingTtsProvider, VoiceSessionEvent } from '../../packages/plugin-sdk/contracts/voiceSession.js'
 import {
   buildDeviceKernelToolName,
   createAgentKernel,
@@ -21,10 +21,10 @@ import {
   createMobilePushRouter,
   createSmartHomeBridgeNode,
   createVoiceSessionController,
-} from '../../src/core/index.js'
-import { createPcDesktopNode } from '../../src/modules/devices/infrastructure/pcDesktopNode.js'
-import { createLoopbackDeviceConnector } from '../../src/modules/devices/infrastructure/serverOpsNode.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+} from '../../apps/server/core/index.js'
+import { createPcDesktopNode } from '../../packages/core/control-plane/devices/infrastructure/pcDesktopNode.js'
+import { createLoopbackDeviceConnector } from '../../packages/core/control-plane/devices/infrastructure/serverOpsNode.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const consoleToken = 'phase4-omni-e2e-token'
 const agentId = 'shiloh-jarvis'

@@ -5,13 +5,13 @@ import type {
   LongTermMemoryEntry,
   MemoryRedactionRule,
   UnifiedScopeKey,
-} from '../../src/contracts/unifiedStorage.js'
-import { buildSpeakerCard } from '../../src/modules/memory/domain/speakerCard.js'
+} from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
+import { buildSpeakerCard } from '../../packages/core/kernel/modules/memory/domain/speakerCard.js'
 import {
   createGroupHighlightDetector,
   isGroupHypeReaction,
-} from '../../src/modules/qqChannel/domain/groupHighlightDetector.js'
-import { serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
+} from '../../plugins/channel-qq/modules/qqChannel/domain/groupHighlightDetector.js'
+import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
 
 const ownerScope: UnifiedScopeKey = { trustDomain: 'owner', agentId: 'shiloh', scopeKind: 'owner', scopeId: 'owner' }
 const groupA: UnifiedScopeKey = { trustDomain: 'public', agentId: 'shiloh', scopeKind: 'group', scopeId: 'group-a' }

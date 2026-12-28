@@ -3,9 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import type { JarvisEventInput } from '../../src/contracts/eventBus.js'
-import { createJarvisEventBus } from '../../src/modules/events/infrastructure/jarvisEventBus.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+import type { JarvisEventInput } from '../../packages/plugin-sdk/contracts/eventBus.js'
+import { createJarvisEventBus } from '../../packages/core/control-plane/events/infrastructure/jarvisEventBus.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const event: JarvisEventInput = {
   id: 'delivery', category: 'webhook', source: 'test', title: 'private title', summary: 'private body',

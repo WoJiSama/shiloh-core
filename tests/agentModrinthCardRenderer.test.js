@@ -1,3 +1,4 @@
+import { launchOfflineFixture } from './helpers/offlineChromium.js'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
@@ -208,7 +209,7 @@ test('real Chromium renders complete bilingual PNG with literal untrusted text a
   const observed = { requests: [], browserClosed: false }
   const original = 'A & B <img src="http://127.0.0.1:1/icon">\r\n  Exact English spacing.\n<script>fetch("file:///etc/passwd")</script>'
   const renderer = createAgentModrinthCardRenderer({ launch: async options => {
-    const browser = await puppeteer.launch({ ...options, executablePath: browserPath })
+    const browser = await launchOfflineFixture({ ...options, executablePath: browserPath })
     const newPage = browser.newPage.bind(browser), close = browser.close.bind(browser)
     browser.newPage = async () => {
       const page = await newPage(), screenshot = page.screenshot.bind(page)

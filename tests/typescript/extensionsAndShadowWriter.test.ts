@@ -1,20 +1,20 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { KernelToolContext, KernelToolDefinition } from '../../src/contracts/agentKernel.js'
-import type { AgentTool, AgentToolContext } from '../../src/contracts/agentTool.js'
-import type { CapabilityExtensionManifest } from '../../src/contracts/capabilityExtension.js'
-import type { PersonMemoryDraft, PersonMemoryScene } from '../../src/contracts/personMemory.js'
-import type { ActionRiskTier, TrustDomain, UnifiedStoragePort } from '../../src/contracts/unifiedStorage.js'
+import type { KernelToolContext, KernelToolDefinition } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { AgentTool, AgentToolContext } from '../../packages/plugin-sdk/contracts/agentTool.js'
+import type { CapabilityExtensionManifest } from '../../packages/plugin-sdk/contracts/capabilityExtension.js'
+import type { PersonMemoryDraft, PersonMemoryScene } from '../../packages/core/contracts/personMemory.js'
+import type { ActionRiskTier, TrustDomain, UnifiedStoragePort } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
 import {
   adaptLegacyAgentToolsToExtension,
   createCapabilityExtensionRegistry,
-} from '../../src/modules/extensions/infrastructure/capabilityExtensionRegistry.js'
+} from '../../packages/plugin-sdk/modules/extensions/infrastructure/capabilityExtensionRegistry.js'
 import {
   mountQqVerticalExtensions,
   QQ_VERTICAL_MANIFESTS,
-} from '../../src/modules/extensions/infrastructure/qqVerticalCatalog.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
-import { createUnifiedStorageShadowWriter } from '../../src/modules/storage/infrastructure/unifiedStorageShadowWriter.js'
+} from '../../plugins/qq-verticals/modules/extensions/infrastructure/qqVerticalCatalog.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
+import { createUnifiedStorageShadowWriter } from '../../packages/core/storage-sqlite/storage/infrastructure/unifiedStorageShadowWriter.js'
 
 const agentId = 'agent-1'
 const ownerId = 'owner-1'

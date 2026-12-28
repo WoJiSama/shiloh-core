@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {createRedisUtilities} from '../../src/modules/shared/infrastructure/redisUtilities.js'
+import {createRedisUtilities} from '../../apps/server/modules/shared/infrastructure/redisUtilities.js'
 
 test('Redis utility update ignores missing and malformed object shapes',async()=>{
  let value:string|null=null,writes=0

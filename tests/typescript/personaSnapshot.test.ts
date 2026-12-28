@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {createPersonaSnapshot} from '../../src/modules/conversation/infrastructure/personaSnapshot.js'
+import {createPersonaSnapshot} from '../../apps/server/modules/conversation/infrastructure/personaSnapshot.js'
 
 test('snapshot copies and freezes nested persona and guard values without changing live configuration', () => {
   const mood = {name:'愉快', hint:'轻快', probability:0.1}

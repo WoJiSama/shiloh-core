@@ -3,21 +3,21 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
-import { createStandaloneAgentConsole } from '../../src/bootstrap/standaloneAgentConsole.js'
-import { createStandaloneJarvisSettingsServices } from '../../src/bootstrap/standaloneAgentConsoleSettings.js'
-import type { AgentConsoleAuthPort, AgentConsoleService } from '../../src/contracts/agentConsole.js'
-import type { KernelToolContext } from '../../src/contracts/agentKernel.js'
-import type { AgentTool } from '../../src/contracts/agentTool.js'
-import type { JarvisSettingsData } from '../../src/contracts/jarvisSettings.js'
-import type { QqGroupExtensionPolicy, QqKernelSettings } from '../../src/contracts/qqKernelChannel.js'
-import type { UnifiedScopeKey } from '../../src/contracts/unifiedStorage.js'
+import { createStandaloneAgentConsole } from '../../apps/server/bootstrap/standaloneAgentConsole.js'
+import { createStandaloneJarvisSettingsServices } from '../../apps/server/bootstrap/standaloneAgentConsoleSettings.js'
+import type { AgentConsoleAuthPort, AgentConsoleService } from '../../packages/core/contracts/agentConsole.js'
+import type { KernelToolContext } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { AgentTool } from '../../packages/plugin-sdk/contracts/agentTool.js'
+import type { JarvisSettingsData } from '../../packages/plugin-sdk/contracts/jarvisSettings.js'
+import type { QqGroupExtensionPolicy, QqKernelSettings } from '../../packages/plugin-sdk/contracts/qqKernelChannel.js'
+import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
 import {
   categorizeLegacyQqTool, createQqExtensionRegistryFromLegacyTools, resolveQqExtensionScopePolicy,
-} from '../../src/modules/extensions/infrastructure/qqExtensionBridge.js'
-import { QQ_VERTICAL_MANIFESTS, type QqVerticalId } from '../../src/modules/extensions/infrastructure/qqVerticalCatalog.js'
+} from '../../apps/server/modules/extensions/infrastructure/qqExtensionBridge.js'
+import { QQ_VERTICAL_MANIFESTS, type QqVerticalId } from '../../plugins/qq-verticals/modules/extensions/infrastructure/qqVerticalCatalog.js'
 import {
   createFileJarvisSettingsStore, DEFAULT_JARVIS_SETTINGS, DEFAULT_QQ_KERNEL_SETTINGS, validateJarvisSettingsData,
-} from '../../src/modules/storage/infrastructure/jarvisSettingsStore.js'
+} from '../../apps/server/modules/storage/infrastructure/jarvisSettingsStore.js'
 
 const timestamp = Date.parse('2026-01-02T20:03:04.000Z')
 const now = () => timestamp

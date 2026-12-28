@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import type { AgentTool } from '../../src/contracts/agentTool.js'
-import type { UnifiedScopeKey } from '../../src/contracts/unifiedStorage.js'
-import { adaptLegacyAgentToolsToExtension } from '../../src/modules/extensions/infrastructure/capabilityExtensionRegistry.js'
+import type { AgentTool } from '../../packages/plugin-sdk/contracts/agentTool.js'
+import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
+import { adaptLegacyAgentToolsToExtension } from '../../packages/plugin-sdk/modules/extensions/infrastructure/capabilityExtensionRegistry.js'
 import {
   createQqExtensionRegistryFromLegacyTools, resolveQqExtensionScopePolicy,
-} from '../../src/modules/extensions/infrastructure/qqExtensionBridge.js'
-import { mountQqVerticalExtensions, QQ_VERTICAL_MANIFESTS } from '../../src/modules/extensions/infrastructure/qqVerticalCatalog.js'
-import { detectAmbientGroupSignal } from '../../src/modules/qqChannel/domain/qqGroupFloor.js'
-import { DEFAULT_QQ_KERNEL_SETTINGS } from '../../src/modules/qqChannel/domain/qqParticipationPolicy.js'
+} from '../../apps/server/modules/extensions/infrastructure/qqExtensionBridge.js'
+import { mountQqVerticalExtensions, QQ_VERTICAL_MANIFESTS } from '../../plugins/qq-verticals/modules/extensions/infrastructure/qqVerticalCatalog.js'
+import { detectAmbientGroupSignal } from '../../plugins/channel-qq/modules/qqChannel/domain/qqGroupFloor.js'
+import { DEFAULT_QQ_KERNEL_SETTINGS } from '../../plugins/channel-qq/modules/qqChannel/domain/qqParticipationPolicy.js'
 
 const groupScope = { agentId: 'agent', trustDomain: 'public', scopeKind: 'group', scopeId: '12345' } satisfies UnifiedScopeKey
 const mediaManifest = QQ_VERTICAL_MANIFESTS.find(manifest => manifest.id === 'qq-media-relay')!
@@ -114,6 +114,6 @@ test('bare media links avoid ambient cues while other URLs and accompanying ques
 })
 
 test('standalone runtime has no dependency on the retired autonomy or simulation modules', async () => {
-  const source = await readFile('src/core/agentRuntime.ts', 'utf8')
+  const source = await readFile('apps/server/core/agentRuntime.ts', 'utf8')
   assert.doesNotMatch(source, /createSimulationRuntime|createAgentPersonalRuntime|createAgentCognition/u)
 })

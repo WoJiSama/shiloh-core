@@ -95,7 +95,7 @@ function collectImports(file, text, isDeclaration, add) {
 const manifest = await verifyBackend(backend, { source: true })
 if (!/^[a-f0-9]{40}$/.test(manifest.commit)) throw new Error('Agent release requires a backend build from a Git checkout')
 const withCodingSource = process.argv.includes('--with-coding-source')
-const codingSourceFiles = ['src', 'tsconfig.backend.json', 'package.json', 'package-lock.json']
+const codingSourceFiles = ['packages/core', 'packages/plugin-sdk', 'apps/server', 'plugins', 'tsconfig.backend.json', 'package.json', 'package-lock.json']
 if (withCodingSource) {
   run('git', ['diff', '--quiet', manifest.commit, '--', ...codingSourceFiles])
   const untracked = run('git', ['ls-files', '--others', '--exclude-standard', '--', ...codingSourceFiles], { encoding: 'utf8', stdio: 'pipe' })
@@ -170,7 +170,7 @@ async function archiveRelease() {
 }
 
 try {
-  const frontend = path.join(root, 'console/frontend'), frontendOutput = path.join(frontend, 'dist')
+  const frontend = path.join(root, 'packages/console'), frontendOutput = path.join(root, 'console/frontend/dist')
   const frontendManifest = JSON.parse(await fs.readFile(path.join(frontendOutput, 'build-manifest.json'), 'utf8'))
   const frontendSources = await digestFiles(frontend, [
     ...await filesUnder(path.join(frontend, 'src')),

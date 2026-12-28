@@ -60,9 +60,9 @@ test("apply keeps declared order and reports omitted layers", () => {
 })
 
 test("handleTool resolves the layer profile before assembling prompts", () => {
-  const src = readSource("src/modules/tools/infrastructure/chatTurn.ts") // 主链路已迁 lib(P 重构)
-  // 层拼装已迁入 src/modules/conversation/infrastructure/turnPromptComposer.ts;主链路改为调用 composeTurnPromptLayers
-  const composerSrc = readSource("src/modules/conversation/infrastructure/turnPromptComposer.ts")
+  const src = readSource("apps/server/modules/tools/infrastructure/chatTurn.ts") // 主链路已迁 lib(P 重构)
+  // 层拼装已迁入 apps/server/modules/conversation/infrastructure/turnPromptComposer.ts;主链路改为调用 composeTurnPromptLayers
+  const composerSrc = readSource("apps/server/modules/conversation/infrastructure/turnPromptComposer.ts")
   const intentPos = src.indexOf("modelIntentDecision = await intentPromise")
   const profilePos = src.indexOf("session.promptLayerProfile = resolvePromptLayerProfile")
   const composePos = src.indexOf("await composeTurnPromptLayers({")
@@ -74,8 +74,8 @@ test("handleTool resolves the layer profile before assembling prompts", () => {
 })
 
 test("model image intent outranks conflicting regex routing", () => {
-  // 图像路由条件已迁入 src/modules/conversation/application/routeDecision.ts(规则表)
-  const routeSrc = readSource("src/modules/conversation/application/routeDecision.ts")
+  // 图像路由条件已迁入 apps/server/modules/conversation/application/routeDecision.ts(规则表)
+  const routeSrc = readSource("apps/server/modules/conversation/application/routeDecision.ts")
   assert.ok(
     routeSrc.includes("ctx.images?.length && (isImageAnalysisRequest(ctx.intentText) || ctx.modelIntent === \"image_analysis\")"),
     "识图路由：模型意图路径也要求有图，正则路径并入同一条件"

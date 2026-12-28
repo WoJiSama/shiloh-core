@@ -16,8 +16,10 @@ custom_tools/**/*.cjs
 .idea/
 reports/
 torrent-tool-*/
-/plugins/
-!/src/plugins/
+/packages/console/dist/
+/packages/console/.vite/
+/console/frontend/.dist-*
+/console/frontend/.smoke-output/
 data/
 .shiloh-model-key
 .zcode/

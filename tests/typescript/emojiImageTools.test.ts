@@ -1,10 +1,10 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {createBingImageSearchTool} from '../../src/modules/content/infrastructure/BingImageSearchTool.js'
-import {createEmojiSearchTool} from '../../src/modules/content/infrastructure/EmojiSearchTool.js'
-import {createSendLocalEmojiTool} from '../../src/modules/content/infrastructure/SendLocalEmojiTool.js'
-import {DEFAULT_EMOJI_CONFIG} from '../../src/modules/emoji/infrastructure/EmojiPackManager.js'
-import type {EmojiItem,EmojiSelection} from '../../src/contracts/emoji.js'
+import {createBingImageSearchTool} from '../../apps/server/modules/content/infrastructure/BingImageSearchTool.js'
+import {createEmojiSearchTool} from '../../apps/server/modules/content/infrastructure/EmojiSearchTool.js'
+import {createSendLocalEmojiTool} from '../../apps/server/modules/content/infrastructure/SendLocalEmojiTool.js'
+import {DEFAULT_EMOJI_CONFIG} from '../../apps/server/modules/emoji/infrastructure/EmojiPackManager.js'
+import type {EmojiItem,EmojiSelection} from '../../packages/core/contracts/emoji.js'
 
 test('Bing empty or duplicate responses terminate without manufacturing requested count',async()=>{
  let calls=0

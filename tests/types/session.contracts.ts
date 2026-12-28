@@ -1,5 +1,5 @@
-import { TURN_SESSION_FIELDS } from '../../src/modules/runtime/domain/turnSession.js'
-import type { TurnSession, TurnSessionStore } from '../../src/modules/runtime/domain/turnSession.js'
+import { TURN_SESSION_FIELDS } from '../../apps/server/modules/runtime/domain/turnSession.js'
+import type { TurnSession, TurnSessionStore } from '../../apps/server/modules/runtime/domain/turnSession.js'
 
 // Compiled only: the registry has no permissive string index and primitive fields are strict.
 export function sessionTypeContracts(session: TurnSession, store: TurnSessionStore): void {

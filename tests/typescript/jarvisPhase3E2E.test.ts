@@ -3,22 +3,22 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test, { type TestContext } from 'node:test'
-import { createStandaloneAgentConsole } from '../../src/bootstrap/standaloneAgentConsole.js'
-import { createStandaloneJarvisConsoleServices } from '../../src/bootstrap/standaloneAgentConsoleJarvis.js'
-import { createStandaloneJarvisRuntime } from '../../src/bootstrap/standaloneJarvisRuntime.js'
-import type { AgentConsoleAuthPort } from '../../src/contracts/agentConsole.js'
-import type { KernelStreamEvent, StreamingModelProvider } from '../../src/contracts/agentKernel.js'
-import type { JarvisEvent } from '../../src/contracts/eventBus.js'
-import type { JarvisApprovalItem, JarvisDeviceSummary } from '../../src/contracts/jarvisWeb.js'
+import { createStandaloneAgentConsole } from '../../apps/server/bootstrap/standaloneAgentConsole.js'
+import { createStandaloneJarvisConsoleServices } from '../../apps/server/bootstrap/standaloneAgentConsoleJarvis.js'
+import { createStandaloneJarvisRuntime } from '../../apps/server/bootstrap/standaloneJarvisRuntime.js'
+import type { AgentConsoleAuthPort } from '../../packages/core/contracts/agentConsole.js'
+import type { KernelStreamEvent, StreamingModelProvider } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { JarvisEvent } from '../../packages/plugin-sdk/contracts/eventBus.js'
+import type { JarvisApprovalItem, JarvisDeviceSummary } from '../../packages/plugin-sdk/contracts/jarvisWeb.js'
 import {
   buildDeviceKernelToolName,
   createAgentKernel,
   createDeviceNodeGateway,
   createJarvisEventBus,
   createProactiveScheduler,
-} from '../../src/core/index.js'
-import { createLoopbackDeviceConnector, createServerOpsNode } from '../../src/modules/devices/infrastructure/serverOpsNode.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+} from '../../apps/server/core/index.js'
+import { createLoopbackDeviceConnector, createServerOpsNode } from '../../packages/core/control-plane/devices/infrastructure/serverOpsNode.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const consoleToken = 'phase3-e2e-bearer-token'
 const agentId = 'shiloh-jarvis'

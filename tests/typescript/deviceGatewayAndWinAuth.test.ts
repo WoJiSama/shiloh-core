@@ -4,15 +4,15 @@ import { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFi
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { openStandaloneAgentConsoleAuth } from '../../src/bootstrap/standaloneAgentConsoleAuth.js'
-import type { StandaloneAgentConsoleAuth } from '../../src/bootstrap/standaloneAgentConsoleAuth.js'
-import type { KernelToolContext } from '../../src/contracts/agentKernel.js'
-import type { ActionRiskEvaluationInput, DeviceGatewayFrame, DeviceNodeGateway, DevicePairingRequest, DeviceToolDescriptor } from '../../src/contracts/deviceGateway.js'
-import { createDefaultActionRiskPolicy } from '../../src/modules/devices/domain/actionRiskPolicy.js'
+import { openStandaloneAgentConsoleAuth } from '../../apps/server/bootstrap/standaloneAgentConsoleAuth.js'
+import type { StandaloneAgentConsoleAuth } from '../../apps/server/bootstrap/standaloneAgentConsoleAuth.js'
+import type { KernelToolContext } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { ActionRiskEvaluationInput, DeviceGatewayFrame, DeviceNodeGateway, DevicePairingRequest, DeviceToolDescriptor } from '../../packages/plugin-sdk/contracts/deviceGateway.js'
+import { createDefaultActionRiskPolicy } from '../../packages/core/contracts/modules/devices/domain/actionRiskPolicy.js'
 import {
   buildDeviceKernelToolName, parseDeviceGatewayFrame, sanitizeDeviceCapabilities, validateDeviceId, validateDeviceToolDescriptor,
-} from '../../src/modules/devices/domain/deviceProtocol.js'
-import { createDeviceNodeGateway } from '../../src/modules/devices/infrastructure/deviceNodeGateway.js'
+} from '../../packages/plugin-sdk/modules/devices/domain/deviceProtocol.js'
+import { createDeviceNodeGateway } from '../../packages/core/control-plane/devices/infrastructure/deviceNodeGateway.js'
 
 const request = { deviceId: 'pc-01', name: 'Desktop', platform: 'windows_pc', ownerUserId: 'owner-01' } as const
 const readTool: DeviceToolDescriptor = {

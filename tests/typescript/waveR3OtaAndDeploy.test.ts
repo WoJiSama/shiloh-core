@@ -8,8 +8,8 @@ import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
-import type { DeviceGatewayFrame } from '../../src/contracts/deviceGateway.js'
-import { createDeviceAutoUpdater, verifyRelease } from '../../src/modules/devices/infrastructure/deviceAutoUpdater.js'
+import type { DeviceGatewayFrame } from '../../packages/plugin-sdk/contracts/deviceGateway.js'
+import { createDeviceAutoUpdater, verifyRelease } from '../../packages/core/control-plane/devices/infrastructure/deviceAutoUpdater.js'
 
 const checkout = fileURLToPath(new URL('../../../', import.meta.url))
 const exec = promisify(execFile)

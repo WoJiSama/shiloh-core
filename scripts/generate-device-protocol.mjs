@@ -163,7 +163,7 @@ mod tests {
 const rust = header + rustDefinitions.join('\n\n') + '\n\n' + rustFrames + '\n\n' + rustValidator + '\n' + rustTests
 
 for (const [path, content] of [
-  ['src/contracts/deviceProtocolV2.ts', ts],
+  ['packages/core/contracts/deviceProtocolV2.ts', ts],
   ['protocol/v2/generated/device_protocol.rs', rust],
 ]) {
   const target = new URL(path, root)

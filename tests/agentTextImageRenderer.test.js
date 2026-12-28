@@ -1,3 +1,4 @@
+import { launchOfflineFixture } from './helpers/offlineChromium.js'
 import assert from 'node:assert/strict'
 import {mkdtemp, readdir, rm} from 'node:fs/promises'
 import os from 'node:os'
@@ -206,7 +207,7 @@ test('real Chromium renders complete document and knowledge PNGs with local form
   const directory = await mkdtemp(path.join(os.tmpdir(), 'agent-text-images-')), originalCwd = process.cwd()
   const observed = [], requests = [], checkedTexts = []
   const renderer = createAgentTextImageRenderer({launch: async options => {
-    const browser = await puppeteer.launch({...options, ...(process.env.SHILOH_AGENT_TEST_CHROMIUM ? {executablePath: process.env.SHILOH_AGENT_TEST_CHROMIUM} : {})})
+    const browser = await launchOfflineFixture({...options, ...(process.env.SHILOH_AGENT_TEST_CHROMIUM ? {executablePath: process.env.SHILOH_AGENT_TEST_CHROMIUM} : {})})
     const newPage = browser.newPage.bind(browser)
     browser.newPage = async () => {
       const page = await newPage(), screenshot = page.screenshot.bind(page)
@@ -268,7 +269,7 @@ test('real Chromium cancellation closes a page returned after the abort and rele
   const controller = new AbortController()
   let ownedBrowser, ownedPage, receivedContent = false
   const renderer = createAgentTextImageRenderer({launch: async options => {
-    const browser = await puppeteer.launch({...options, ...(process.env.SHILOH_AGENT_TEST_CHROMIUM ? {executablePath: process.env.SHILOH_AGENT_TEST_CHROMIUM} : {})})
+    const browser = await launchOfflineFixture({...options, ...(process.env.SHILOH_AGENT_TEST_CHROMIUM ? {executablePath: process.env.SHILOH_AGENT_TEST_CHROMIUM} : {})})
     ownedBrowser = browser
     const newPage = browser.newPage.bind(browser)
     browser.newPage = async () => {
@@ -293,7 +294,7 @@ test('formatted visible text is checked before rasterization in chat, document a
       let screenshots = 0, checked = ''
       assert.ok(!text.includes(forbidden), 'the original text must reproduce formatting concatenation')
       const renderer = createAgentTextImageRenderer({launch: async options => {
-        const browser = await puppeteer.launch({...options, ...(process.env.SHILOH_AGENT_TEST_CHROMIUM ? {executablePath: process.env.SHILOH_AGENT_TEST_CHROMIUM} : {})})
+        const browser = await launchOfflineFixture({...options, ...(process.env.SHILOH_AGENT_TEST_CHROMIUM ? {executablePath: process.env.SHILOH_AGENT_TEST_CHROMIUM} : {})})
         const newPage = browser.newPage.bind(browser)
         browser.newPage = async () => {
           const page = await newPage(), screenshot = page.screenshot.bind(page)

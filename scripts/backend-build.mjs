@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { root, run, filesUnder, digestFiles, sourceHashes } from './lib/build-support.mjs'
+import { emitBackend } from './lib/emit-backend.mjs'
+import { root, filesUnder, digestFiles, sourceHashes } from './lib/build-support.mjs'
 
 if (Number(process.versions.node.split('.')[0]) < 22) throw new Error('Backend build requires Node >= 22')
 const temporary = await fs.mkdtemp(path.join(root, '.build-'))
@@ -9,7 +10,7 @@ const output = path.join(root, 'dist/backend')
 const previous = path.join(root, 'dist/backend.previous')
 try {
   const sourceSnapshot = await sourceHashes()
-  run(process.execPath, ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.backend.json', '--outDir', temporary])
+  emitBackend(root, temporary)
   if (JSON.stringify(sourceSnapshot) !== JSON.stringify(await sourceHashes())) throw new Error('Backend sources changed during build; rebuild required')
   const compiler = JSON.parse(await fs.readFile(path.join(root, 'node_modules/typescript/package.json'), 'utf8')).version
   const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' })

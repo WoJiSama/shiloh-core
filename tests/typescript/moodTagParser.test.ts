@@ -8,7 +8,7 @@ import {
   extractMoodTags,
   isExtendedMoodTag,
   mapMoodTagToAxesDelta,
-} from '../../src/modules/persona/domain/moodTagParser.js'
+} from '../../packages/plugin-sdk/modules/persona/domain/moodTagParser.js'
 
 test('EXTENDED_MOOD_TAGS and isExtendedMoodTag recognize all valid tags case-insensitively', () => {
   assert.deepEqual(EXTENDED_MOOD_TAGS, [

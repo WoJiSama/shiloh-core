@@ -1,8 +1,8 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {groundFinalReply} from '../../src/modules/conversation/application/groundedReply.js'
-import {buildTurnInteractionContext} from '../../src/modules/conversation/domain/turnInteractionContext.js'
-import type {TurnInteractionContext} from '../../src/contracts/turnInteraction.js'
+import {groundFinalReply} from '../../apps/server/modules/conversation/application/groundedReply.js'
+import {buildTurnInteractionContext} from '../../packages/plugin-sdk/modules/conversation/domain/turnInteractionContext.js'
+import type {TurnInteractionContext} from '../../packages/plugin-sdk/contracts/turnInteraction.js'
 
 const context = (): TurnInteractionContext => ({...buildTurnInteractionContext({rawUserText: '刚才改背景的图出来了吗？', botId: '99', speaker: {userId: '2'}}), actionFacts: {
   scope:{botId:'99',conversationId:'group:1',userId:'2'},observedAt:Date.now(),lookup:'ok',tasks:[]

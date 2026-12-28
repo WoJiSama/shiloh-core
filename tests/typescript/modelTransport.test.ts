@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { sideLLMCall } from '../../src/adapters/sideLLM.js'
-import { ThinkingProcessor } from '../../src/modules/models/domain/thinkingProcessor.js'
-import { sanitizeJsonValue, safeTruncateUnicode } from '../../src/modules/models/domain/unicodeText.js'
+import { sideLLMCall } from '../../apps/server/adapters/sideLLM.js'
+import { ThinkingProcessor } from '../../packages/plugin-sdk/modules/models/domain/thinkingProcessor.js'
+import { sanitizeJsonValue, safeTruncateUnicode } from '../../packages/plugin-sdk/modules/models/domain/unicodeText.js'
 
 test('side channel transport preserves request fields and validates empty responses', async () => {
   const fetchImpl: typeof fetch = async (_url, init) => {
@@ -63,7 +63,7 @@ test('thinking removal and Unicode normalization preserve visible text', () => {
 })
 
 test('model deadline covers stalled body after immediate headers and preserves cancellation reason', async () => {
-  const { createFetchWithTimeout } = await import('../../src/adapters/modelFetch.js')
+  const { createFetchWithTimeout } = await import('../../apps/server/adapters/modelFetch.js')
   const transport = createFetchWithTimeout(async () => new Response(new ReadableStream({ start() {} })))
   await assert.rejects(transport('https://fixture.invalid', {}, 10), /请求超过/)
   const controller = new AbortController()

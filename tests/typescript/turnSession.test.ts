@@ -3,8 +3,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { createTurnSessionStore, TURN_SESSION_FIELDS, TURN_SESSION_MAX, TURN_SESSION_TTL_MS } from '../../src/modules/runtime/domain/turnSession.js'
-import type { TurnSession, SessionId } from '../../src/modules/runtime/domain/turnSession.js'
+import { createTurnSessionStore, TURN_SESSION_FIELDS, TURN_SESSION_MAX, TURN_SESSION_TTL_MS } from '../../apps/server/modules/runtime/domain/turnSession.js'
+import type { TurnSession, SessionId } from '../../apps/server/modules/runtime/domain/turnSession.js'
 
 test('a default store initializes the turn fields and returns the same session by key', () => {
   const store = createTurnSessionStore()
@@ -110,7 +110,7 @@ test('default session capacity and TTL are bounded', () => {
 })
 
 test('conversation and tool session accesses match the session field registry', () => {
-  const root = fileURLToPath(new URL('../../../src/modules/', import.meta.url))
+  const root = fileURLToPath(new URL('../../../', import.meta.url))
   const sources: string[] = []
   function collectTyped(directory: string): void {
     for (const item of fs.readdirSync(directory, { withFileTypes: true })) {
@@ -119,8 +119,14 @@ test('conversation and tool session accesses match the session field registry', 
       else if (item.name.endsWith('.ts') && !item.name.endsWith('.d.ts')) sources.push(file)
     }
   }
-  collectTyped(path.join(root, 'conversation'))
-  collectTyped(path.join(root, 'tools'))
+  for (const group of ['apps/server/modules', 'packages/plugin-sdk/modules', 'packages/core/control-plane',
+    'packages/core/butler', 'packages/core/contracts/modules', 'packages/core/kernel/modules',
+    ...fs.readdirSync(path.join(root, 'plugins')).map(name => 'plugins/' + name + '/modules')]) {
+    for (const mod of ['conversation', 'tools']) {
+      const directory = path.join(root, group, mod)
+      if (fs.existsSync(directory)) collectTyped(directory)
+    }
+  }
 
   assert.equal(new Set(TURN_SESSION_FIELDS.map(field => field.name)).size, TURN_SESSION_FIELDS.length)
   const registered = new Set<string>(TURN_SESSION_FIELDS.map(field => field.name))
@@ -128,7 +134,7 @@ test('conversation and tool session accesses match the session field registry', 
   for (const file of sources) {
     const source = fs.readFileSync(file, 'utf8')
     // The MCP adapter owns a separate client session lifecycle.
-    if (file === path.join(root, 'tools', 'infrastructure', 'agentMcpTools.ts')) {
+    if (path.basename(file) === 'agentMcpTools.ts') {
       assert.match(source, /interface Session\b/u)
       assert.doesNotMatch(source, /\b(?:TurnSession|createTurnSessionStore|TURN_SESSION_FIELDS)\b/u)
       continue

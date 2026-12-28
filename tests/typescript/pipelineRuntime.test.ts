@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createPipelineRuntime } from '../../src/modules/messaging/infrastructure/runtime.js'
-import type { RuntimeAssemblyPorts, RuntimeBundle } from '../../src/contracts/pipelineRuntime.js'
+import { createPipelineRuntime } from '../../apps/server/modules/messaging/infrastructure/runtime.js'
+import type { RuntimeAssemblyPorts, RuntimeBundle } from '../../packages/core/contracts/pipelineRuntime.js'
 function fixture() {
  let installed:RuntimeBundle|null=null,created=0,stopped=0,adminStopped=0,failStart=false
  const store={},gateway={},bot={}

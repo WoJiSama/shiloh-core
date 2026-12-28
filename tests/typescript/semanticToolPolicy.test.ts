@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { hasSemanticPlannerCandidate, shouldRunSemanticToolPlanner } from '../../src/modules/tools/domain/semanticToolPolicy.js'
+import { hasSemanticPlannerCandidate, shouldRunSemanticToolPlanner } from '../../apps/server/modules/tools/domain/semanticToolPolicy.js'
 
 test('does not plan ordinary direct chat without a tool signal', () => {
   assert.equal(shouldRunSemanticToolPlanner({}), false)

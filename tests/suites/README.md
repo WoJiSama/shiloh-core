@@ -46,3 +46,9 @@
 - `agentBinding.test.js`、`agentTextRegistryTools.test.js`、`standaloneAgentConfigDatabase.test.js` 和 `standaloneAgentConsoleAuth.test.js` 的部分用例写入真实的宿主配置、事务或凭据文件。其余纯解析、路由及 SQLite 基础场景可独立执行。
 - 部分本地表情、媒体和配置文件测试将真实文件符号链接与其他断言混合。拆分时须保留真实文件链接，目录链接可在支持的平台使用 junction。`agentLocalEmojiMigration.test.js` 和 `agentLocalEmojiRuntime.test.js` 依照已有分支在具备权限时实际创建文件符号链接，Windows 无权限时仍运行硬链接、来源和路径验证。
 - `tests/typescript/phase10PcToolsV2.test.ts` 的三项原生设备验收按现有规则在 Windows 和 macOS 执行，其余用例在所有平台执行。原生部分仍适合后续独立拆分。
+
+## Windows 阶段验收
+
+`npm run verify:phase` 在非 CI 的 Windows 主机使用 `--phase`。它按上述预登记的能力清单报告缺失原因和涉及的每个文件，执行全部 portable 和具备所需能力的其他测试。未运行文件的数量和 Node 统计的单项 skip 分开记录。Chromium 可通过 `PUPPETEER_EXECUTABLE_PATH` 指向本地浏览器。该模式不改变显式选项、原有 `npm test`、CI 及 Linux 主机的完整文件选择。发布验收仍须在具备 POSIX、Redis、浏览器和压缩工具的 CI 主机上完成。
+
+在 Windows 嵌套隔离环境中，若已确认 Chrome GPU 子进程因访问被拒而退出，可在仅运行本地合成 HTML 渲染用例时显式设置 `SHILOH_TEST_ISOLATED_WINDOWS=1`。该选项沿用独立控制台冒烟测试的浏览器启动方式，在外层操作系统沙箱内为这些离线夹具禁用 Chromium 自有沙箱并拒绝域名解析。测试先断言产品端未传入禁用沙箱的选项，继续核对 DOM、离线资源、网络请求、取消与关闭。该路径在 CI 和产品中不可用。不得用于真实用户内容或外部页面。

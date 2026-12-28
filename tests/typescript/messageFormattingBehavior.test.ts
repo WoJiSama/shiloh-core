@@ -1,12 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createMessageFormatting } from '../../src/modules/conversation/application/messageFormatting.js'
-import type { FormatEvent, MessageFormattingPort } from '../../src/modules/conversation/application/messageFormatting.js'
+import { createMessageFormatting } from '../../apps/server/modules/conversation/application/messageFormatting.js'
+import type { FormatEvent, MessageFormattingPort } from '../../apps/server/modules/conversation/application/messageFormatting.js'
 import {
   extractForwardIdsFromSegments,
   extractReadableTextFromSegments,
   getReplyTargetUserId
-} from '../../src/modules/conversation/domain/messageSegments.js'
+} from '../../plugins/channel-qq/modules/conversation/domain/messageSegments.js'
 
 test('quoted video remains actionable with sender and URL in formatted context', async () => {
   const api = createMessageFormatting({ botId: () => 99, error() {} })

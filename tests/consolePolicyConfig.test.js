@@ -35,7 +35,7 @@ test("policy schemas expose 100 unique controls independently of Guoba and dedup
     assert.equal(new Set(names).size, entry.count, key)
     migrated.push(...names)
     assert.equal(fs.existsSync(new URL(`../models/Guoba/schemas/${key}.js`, import.meta.url)), false)
-    assert.equal(fs.existsSync(new URL(`../src/modules/config/domain/schemas/guoba/${key}.ts`, import.meta.url)), false)
+    assert.equal(fs.existsSync(new URL(`../apps/server/modules/config/domain/schemas/guoba/${key}.ts`, import.meta.url)), false)
   }
   assert.equal(new Set(migrated).size, 100)
   const remaining = new Set(guoba.flatMap(item => item.field ? [item.field] : []))

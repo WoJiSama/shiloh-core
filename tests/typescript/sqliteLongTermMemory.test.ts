@@ -9,11 +9,11 @@ import type {
   LongTermMemoryEntry,
   LongTermMemoryInput,
   UnifiedScopeKey,
-} from '../../src/contracts/unifiedStorage.js'
-import { scoreBm25Candidates, serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
-import { openUnifiedSqliteDatabase } from '../../src/modules/storage/infrastructure/sqliteDatabase.js'
-import { createSqliteLongTermMemoryStore } from '../../src/modules/storage/infrastructure/sqliteLongTermMemoryStore.js'
-import { applyUnifiedSqliteMigrations, UNIFIED_SQLITE_MIGRATIONS } from '../../src/modules/storage/infrastructure/sqliteMigrations.js'
+} from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
+import { scoreBm25Candidates, serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { openUnifiedSqliteDatabase } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteDatabase.js'
+import { createSqliteLongTermMemoryStore } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteLongTermMemoryStore.js'
+import { applyUnifiedSqliteMigrations, UNIFIED_SQLITE_MIGRATIONS } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteMigrations.js'
 
 const groupA: UnifiedScopeKey = { trustDomain: 'public', agentId: 'agent:one', scopeKind: 'group', scopeId: 'group:A' }
 const groupB: UnifiedScopeKey = { ...groupA, scopeId: 'group:B' }

@@ -1,5 +1,5 @@
-import { sendForwardBatches } from '../../src/modules/messaging/domain/forwardBatches.js'
-import { collectPluginExports, type PluginExport } from '../../src/modules/platform/domain/pluginExportLoader.js'
+import { sendForwardBatches } from '../../apps/server/modules/messaging/domain/forwardBatches.js'
+import { collectPluginExports, type PluginExport } from '../../apps/server/modules/platform/domain/pluginExportLoader.js'
 
 const options = { makeForward: (batch: number[]) => ({ batch }), send: (_payload: { batch: number[] }) => true }
 void sendForwardBatches([1, 2], options)

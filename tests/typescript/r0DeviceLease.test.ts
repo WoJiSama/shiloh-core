@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import type { ActionRiskEvaluationInput } from '../../src/contracts/deviceGateway.js'
-import type { DeviceTaskLease } from '../../src/contracts/unifiedStorage.js'
-import { selectTaskLease } from '../../src/modules/devices/domain/taskLeasePolicy.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+import type { ActionRiskEvaluationInput } from '../../packages/plugin-sdk/contracts/deviceGateway.js'
+import type { DeviceTaskLease } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
+import { selectTaskLease } from '../../packages/core/contracts/modules/devices/domain/taskLeasePolicy.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const scope = { trustDomain: 'owner', agentId: 'agent', scopeKind: 'owner', scopeId: 'web:owner' } as const
 const ownerUserId = 'owner'

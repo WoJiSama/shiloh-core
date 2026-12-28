@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import {mkdtemp, rm, writeFile, readFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import path from 'node:path'
-import {createSingleFlightResolver} from '../../src/modules/foundation/infrastructure/singleFlightResolver.js'
-import {withFileLock} from '../../src/modules/foundation/infrastructure/fileLock.js'
-import {removeToolPromptsFromMessages} from '../../src/modules/foundation/domain/textUtils.js'
+import {createSingleFlightResolver} from '../../apps/server/modules/foundation/infrastructure/singleFlightResolver.js'
+import {withFileLock} from '../../apps/server/modules/foundation/infrastructure/fileLock.js'
+import {removeToolPromptsFromMessages} from '../../apps/server/modules/foundation/domain/textUtils.js'
 
 test('single flight deduplicates pending work and expires cache before lookup', async () => {
  let now=0, calls=0
@@ -42,7 +42,7 @@ test('tool prompt removal preserves multimodal messages and unrelated sections',
 
 test('proxy fetch without proxy consumes local HTTP response and propagates callback error', async()=>{
  const {createServer}=await import('node:http')
- const {fetchWithProxy,resetProxiedFetchPool}=await import('../../src/modules/foundation/infrastructure/proxiedFetch.js')
+ const {fetchWithProxy,resetProxiedFetchPool}=await import('../../apps/server/modules/foundation/infrastructure/proxiedFetch.js')
  const server=createServer((_request,response)=>{response.writeHead(200,{'Content-Type':'application/json'});response.end('{"ok":true}')})
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))
  try{

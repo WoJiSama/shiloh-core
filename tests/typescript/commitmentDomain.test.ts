@@ -5,8 +5,8 @@ import test from 'node:test'
 import {
   advanceCommitmentAfterRun, buildMissAdmissionText, buildRenewalAskText, checkCommitmentCaps, computeNextDailyRun, daysUntilExpiry, formatCommitmentLine, formatScheduleText,
   isCommitmentExpired, normalizeSchedule, parseOnceTime, resolvedCommitmentConfig, shouldAskRenewal,
-} from '../../src/modules/commitments/domain/commitments.js'
-import type { CommitmentData } from '../../src/contracts/commitments.js'
+} from '../../apps/server/modules/commitments/domain/commitments.js'
+import type { CommitmentData } from '../../packages/core/contracts/commitments.js'
 
 // 北京时间 2026-11-09 12:00:00 = UTC 2026-11-09T04:00:00Z
 const NOON = Date.parse('2026-11-09T12:00:00+08:00')

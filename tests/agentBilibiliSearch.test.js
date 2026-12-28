@@ -1,28 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 
-// Verify built/installed code by default; opt into isolated source validation
-// without touching the shared build output while this batch is in progress.
-const root = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || root), urls = new Map()
-const ts = process.env.SHILOH_AGENT_SOURCE_TEST === '1' ? (await import('typescript')).default : undefined
-function sourceUrl(relative) {
-  if (!ts) return pathToFileURL(path.join(release, relative.replace(/^src\//u, 'dist/backend/').replace(/\.ts$/u, '.js'))).href
-  if (urls.has(relative)) return urls.get(relative)
-  const source = readFileSync(path.join(root, relative), 'utf8')
-  const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
-  const code = compiled.replace(/(\bfrom\s+)(['"])([^'"]+)\2/gu, (_all, from, quote, specifier) => {
-    if (!specifier.startsWith('.')) return `${from}${quote}${import.meta.resolve(specifier)}${quote}`
-    const dependency = path.relative(root, path.resolve(root, path.dirname(relative), specifier)).replace(/\.js$/u, '.ts')
-    return `${from}${quote}${sourceUrl(dependency)}${quote}`
-  })
-  const url = `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
-  urls.set(relative, url); return url
-}
-const { createAgentBilibiliSearchProvider } = await import(sourceUrl('src/modules/media/infrastructure/agentBilibiliSearch.ts'))
-const { bilibiliOfficialUrl } = await import(sourceUrl('src/modules/media/infrastructure/agentBilibiliRelayHttp.ts'))
+import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
+
+const { createAgentBilibiliSearchProvider } = await load('modules/media/infrastructure/agentBilibiliSearch.js')
+const { bilibiliOfficialUrl } = await load('modules/media/infrastructure/agentBilibiliRelayHttp.js')
 const FAILURE = 'B站视频查询失败：来源、网络或内容不符合要求'
 const FIRST = 'BV1xx411c7mD', SECOND = 'BV1yy411c7mE'
 const B3 = 'DEVICE_PRIVATE_3', B4 = 'DEVICE_PRIVATE_4'

@@ -1,31 +1,16 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import path from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import WebSocket, { WebSocketServer } from 'ws'
 
-const root = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || root)
-const sourceTest = process.env.SHILOH_AGENT_SOURCE_TEST === '1', ts = sourceTest ? (await import('typescript')).default : undefined, urls = new Map()
-function moduleUrl(relative) {
-  if (!sourceTest) return pathToFileURL(path.join(release, relative.replace(/^src\//u, 'dist/backend/').replace(/\.ts$/u, '.js'))).href
-  if (urls.has(relative)) return urls.get(relative)
-  const fresh = new Set(['qqBilibiliAuthDelivery', 'oneBotConnection'])
-  const compiled = ts.transpileModule(readFileSync(path.join(root, relative), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
-  const code = compiled.replace(/(\bfrom\s+)(['"])([^'"]+)\2/gu, (_all, from, quote, specifier) => {
-    if (!specifier.startsWith('.')) return `${from}${quote}${specifier.startsWith('node:') ? specifier : import.meta.resolve(specifier)}${quote}`
-    const dependency = path.relative(root, path.resolve(root, path.dirname(relative), specifier))
-    return `${from}${quote}${fresh.has(path.basename(dependency, '.js')) ? moduleUrl(dependency.replace(/\.js$/u, '.ts')) : pathToFileURL(path.join(root, dependency.replace(/^src\//u, 'dist/backend/'))).href}${quote}`
-  })
-  const url = `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`; urls.set(relative, url); return url
-}
-const { createQqBilibiliAuthDeliveryPort, QQ_BILIBILI_AUTH_TIMEOUT_MS } = await import(moduleUrl('src/adapters/qqBilibiliAuthDelivery.ts'))
-const { createOneBotConnection } = await import(moduleUrl('src/adapters/oneBotConnection.ts'))
+import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
+
+const { createQqBilibiliAuthDeliveryPort, QQ_BILIBILI_AUTH_TIMEOUT_MS } = await load('adapters/qqBilibiliAuthDelivery.js')
+const { createOneBotConnection } = await load('adapters/oneBotConnection.js')
 const qr = createRequire(import.meta.url)('qrcode'), PNG = await qr.toBuffer('synthetic requester QR', { type: 'png', width: 480, margin: 2 })
 const account = { platform: 'qq', namespace: 'global', id: '123456789' }, author = { platform: 'qq', namespace: 'global', id: '778899' }
 const target = { account, kind: 'group', id: '315320' }, AT = 1790000000000, TEXT = '请给我B站授权二维码'

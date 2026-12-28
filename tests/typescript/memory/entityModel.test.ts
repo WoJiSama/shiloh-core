@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { makeEntity, makeAlias, makeFact, slimEntityDoc, factShortId } from '../../../src/modules/memory/infrastructure/engine/entityModel.js'
+import { makeEntity, makeAlias, makeFact, slimEntityDoc, factShortId } from '../../../apps/server/modules/memory/infrastructure/engine/entityModel.js'
 import { createHash } from 'node:crypto'
 
 test('makeAlias produces slim shape, no bloat fields', () => {

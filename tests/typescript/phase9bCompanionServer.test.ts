@@ -14,10 +14,10 @@ import { fileURLToPath } from 'node:url'
 import { Script } from 'node:vm'
 import { WebSocketServer } from 'ws'
 import type { WebSocket } from 'ws'
-import type { DeviceGatewayFrame } from '../../src/contracts/deviceGateway.js'
-import { createPcCompanionServer } from '../../src/modules/devices/infrastructure/pcCompanionServer.js'
-import type { PcCompanionServerHandle, PcCompanionServerOptions } from '../../src/modules/devices/infrastructure/pcCompanionServer.js'
-import type { PcDesktopNodeHandle } from '../../src/modules/devices/infrastructure/pcDesktopNode.js'
+import type { DeviceGatewayFrame } from '../../packages/plugin-sdk/contracts/deviceGateway.js'
+import { createPcCompanionServer } from '../../packages/core/control-plane/devices/infrastructure/pcCompanionServer.js'
+import type { PcCompanionServerHandle, PcCompanionServerOptions } from '../../packages/core/control-plane/devices/infrastructure/pcCompanionServer.js'
+import type { PcDesktopNodeHandle } from '../../packages/core/control-plane/devices/infrastructure/pcDesktopNode.js'
 
 const deviceId = 'win-pc-main'
 const deviceName = 'Windows PC'
@@ -424,7 +424,7 @@ test('runner syncs on each authentication and cleans up the default session file
 })
 
 test('companion sources avoid unsafe DOM writes and legacy UI labels', async t => {
-  const sourceDir = resolve(root, 'src/modules/devices/infrastructure')
+  const sourceDir = resolve(root, 'packages/core/control-plane/devices/infrastructure')
   const serverSource = await readFile(join(sourceDir, 'pcCompanionServer.ts'), 'utf8')
   const uiSource = await readFile(join(sourceDir, 'pcCompanionUi.ts'), 'utf8')
   assert.match(serverSource, /server\.listen\(port, '127\.0\.0\.1'\)/u)

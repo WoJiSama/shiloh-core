@@ -5,11 +5,11 @@ import type {
   ModelStreamChunk,
   StreamingModelCallOptions,
   StreamingModelProvider,
-} from '../../src/contracts/agentKernel.js'
+} from '../../packages/plugin-sdk/contracts/agentKernel.js'
 import {
   createPersonaVoiceRenderer,
   type VoiceRenderKind,
-} from '../../src/modules/persona/infrastructure/personaVoiceRenderer.js'
+} from '../../apps/server/modules/persona/infrastructure/personaVoiceRenderer.js'
 
 interface RecordedCall {
   readonly request: KernelModelRequest

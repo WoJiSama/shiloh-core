@@ -4,12 +4,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import type { AgentConsoleAuthPort, AgentConsolePrincipal } from '../../src/contracts/agentConsole.js'
-import { createStandaloneAgentConsole } from '../../src/bootstrap/standaloneAgentConsole.js'
-import { createStandaloneJarvisRuntime } from '../../src/bootstrap/standaloneJarvisRuntime.js'
-import { loadDeviceCredential, saveDeviceCredential } from '../../src/modules/devices/infrastructure/deviceCredentialFile.js'
-import { createServerOpsNode } from '../../src/modules/devices/infrastructure/serverOpsNode.js'
-import { createWsDeviceClientTransport } from '../../src/modules/devices/infrastructure/wsDeviceTransport.js'
+import type { AgentConsoleAuthPort, AgentConsolePrincipal } from '../../packages/core/contracts/agentConsole.js'
+import { createStandaloneAgentConsole } from '../../apps/server/bootstrap/standaloneAgentConsole.js'
+import { createStandaloneJarvisRuntime } from '../../apps/server/bootstrap/standaloneJarvisRuntime.js'
+import { loadDeviceCredential, saveDeviceCredential } from '../../packages/core/control-plane/devices/infrastructure/deviceCredentialFile.js'
+import { createServerOpsNode } from '../../packages/core/control-plane/devices/infrastructure/serverOpsNode.js'
+import { createWsDeviceClientTransport } from '../../packages/core/control-plane/devices/infrastructure/wsDeviceTransport.js'
 
 const sha256 = (buf: Buffer) => createHash('sha256').update(buf).digest('hex')
 

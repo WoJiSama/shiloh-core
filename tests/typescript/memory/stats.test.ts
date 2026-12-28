@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { memStats } from '../../../src/modules/memory/infrastructure/engine/stats.js'
+import { memStats } from '../../../apps/server/modules/memory/infrastructure/engine/stats.js'
 
 beforeEach(() => memStats.reset())
 

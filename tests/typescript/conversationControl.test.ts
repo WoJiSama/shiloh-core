@@ -1,14 +1,14 @@
-import {smartConversationKey} from '../../src/modules/conversation/domain/conversationIdentity.js'
+import {smartConversationKey} from '../../apps/server/modules/conversation/domain/conversationIdentity.js'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {evaluatePrivateChatGate,__resetPrivateChatForTest} from '../../src/modules/conversation/domain/privateChat.js'
-import {createSmartDynamics} from '../../src/modules/conversation/domain/smartDynamics.js'
-import {createGroupRuntime} from '../../src/modules/runtime/application/groupRuntime.js'
-import {createSmartConversation,type SmartConversationHost,type ConversationState} from '../../src/modules/conversation/application/smartConversation.js'
-import {createStrictConversation,type StrictConversationHost} from '../../src/modules/conversation/infrastructure/strictConversation.js'
-import {createTimingGate,type TimingGateHost} from '../../src/modules/conversation/infrastructure/timingGate.js'
-import {createPersonaSnapshot} from '../../src/modules/conversation/infrastructure/personaSnapshot.js'
-import type {ConversationEvent} from '../../src/modules/conversation/application/smartConversation.js'
+import {evaluatePrivateChatGate,__resetPrivateChatForTest} from '../../apps/server/modules/conversation/domain/privateChat.js'
+import {createSmartDynamics} from '../../apps/server/modules/conversation/domain/smartDynamics.js'
+import {createGroupRuntime} from '../../apps/server/modules/runtime/application/groupRuntime.js'
+import {createSmartConversation,type SmartConversationHost,type ConversationState} from '../../apps/server/modules/conversation/application/smartConversation.js'
+import {createStrictConversation,type StrictConversationHost} from '../../apps/server/modules/conversation/infrastructure/strictConversation.js'
+import {createTimingGate,type TimingGateHost} from '../../apps/server/modules/conversation/infrastructure/timingGate.js'
+import {createPersonaSnapshot} from '../../apps/server/modules/conversation/infrastructure/personaSnapshot.js'
+import type {ConversationEvent} from '../../apps/server/modules/conversation/application/smartConversation.js'
 const logger={info(_m:string){},warn(_m:string){},error(_m:string,_e?:unknown){}}
 function state():ConversationState {
  const runtime=createGroupRuntime<ReturnType<typeof setTimeout>,null,null>({now:()=>1000,cancelTimer:clearTimeout,peekTopic:()=>null,peekSocial:()=>null})

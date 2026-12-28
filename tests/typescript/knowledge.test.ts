@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import {mkdtemp,rm,writeFile,readFile} from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
-import KnowledgeSearcher from '../../src/modules/knowledge/infrastructure/KnowledgeSearcher.js'
-import KnowledgeExpander from '../../src/modules/knowledge/infrastructure/KnowledgeExpander.js'
-import {parseEmbeddingResponse} from '../../src/modules/knowledge/domain/knowledgeData.js'
+import KnowledgeSearcher from '../../apps/server/modules/knowledge/infrastructure/KnowledgeSearcher.js'
+import KnowledgeExpander from '../../apps/server/modules/knowledge/infrastructure/KnowledgeExpander.js'
+import {parseEmbeddingResponse} from '../../apps/server/modules/knowledge/domain/knowledgeData.js'
 
 test('knowledge reader ignores malformed vectors and ranks finite matching records',async()=>{
  const dir=await mkdtemp(path.join(os.tmpdir(),'knowledge-types-')),dbPath=path.join(dir,'db.ndjson')

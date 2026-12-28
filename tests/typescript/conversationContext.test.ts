@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { resolveConversationContext } from '../../src/adapters/conversationContext.js'
+import { resolveConversationContext } from '../../apps/server/adapters/conversationContext.js'
 
 test('group identities isolate bots and group/private namespaces', () => {
   const group = resolveConversationContext({ self_id: 1, user_id: 2, group_id: 3 })!

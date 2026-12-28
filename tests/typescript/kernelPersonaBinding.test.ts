@@ -3,16 +3,16 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import type { AgentConsoleAuthPort, AgentConsolePrincipal } from '../../src/contracts/agentConsole.js'
-import type { JarvisSettingsSnapshot } from '../../src/contracts/jarvisSettings.js'
-import { createStandaloneAgentConsole } from '../../src/bootstrap/standaloneAgentConsole.js'
-import { createStandaloneJarvisRuntime } from '../../src/bootstrap/standaloneJarvisRuntime.js'
+import type { AgentConsoleAuthPort, AgentConsolePrincipal } from '../../packages/core/contracts/agentConsole.js'
+import type { JarvisSettingsSnapshot } from '../../packages/plugin-sdk/contracts/jarvisSettings.js'
+import { createStandaloneAgentConsole } from '../../apps/server/bootstrap/standaloneAgentConsole.js'
+import { createStandaloneJarvisRuntime } from '../../apps/server/bootstrap/standaloneJarvisRuntime.js'
 import {
   buildKernelPersonaSystemPrompt,
   formatKernelGroupUserMessage,
   resolveOwnerAccountId,
-} from '../../src/core/index.js'
-import { openSqliteDeviceStores } from '../../src/modules/storage/infrastructure/sqliteDeviceStore.js'
+} from '../../apps/server/core/index.js'
+import { openSqliteDeviceStores } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteDeviceStore.js'
 
 const shilohPersona = {
   name: '希洛',

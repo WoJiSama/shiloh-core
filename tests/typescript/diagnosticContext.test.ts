@@ -1,8 +1,8 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {buildDiagnosticContext, buildDiagnosticContextPrompt, buildDiagnosticFallbackReply, validateDiagnosticReply} from '../../src/modules/conversation/domain/diagnosticContext.js'
-import type {DiagnosticHistoryMessage} from '../../src/modules/conversation/domain/diagnosticContext.js'
-import type {TurnEvidence} from '../../src/contracts/turnInteraction.js'
+import {buildDiagnosticContext, buildDiagnosticContextPrompt, buildDiagnosticFallbackReply, validateDiagnosticReply} from '../../packages/plugin-sdk/modules/conversation/domain/diagnosticContext.js'
+import type {DiagnosticHistoryMessage} from '../../packages/plugin-sdk/modules/conversation/domain/diagnosticContext.js'
+import type {TurnEvidence} from '../../packages/plugin-sdk/contracts/turnInteraction.js'
 
 test('8529c94 operating temperature is a reading assessment rather than an observation of operation', () => {
   const context = buildDiagnosticContext({rawUserText:'CPU满载82℃，没有焦糊味，也没有冒烟，一直正常运行。我只想了解这个温度该怎么判断。',speakerId:'202'})!

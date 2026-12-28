@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { GroupModerationManager, getSegmentText } from '../../src/modules/groupAdmin/infrastructure/GroupModerationManager.js'
-import { AdCorpusStore } from '../../src/modules/groupAdmin/infrastructure/adCorpusStore.js'
-import { normalizeGroupModerationConfig } from '../../src/modules/groupAdmin/domain/groupModerationRules.js'
-import type { AdminEvent, AdminPorts, ModerationConfig } from '../../src/contracts/groupAdmin.js'
+import { GroupModerationManager, getSegmentText } from '../../apps/server/modules/groupAdmin/infrastructure/GroupModerationManager.js'
+import { AdCorpusStore } from '../../apps/server/modules/groupAdmin/infrastructure/adCorpusStore.js'
+import { normalizeGroupModerationConfig } from '../../apps/server/modules/groupAdmin/domain/groupModerationRules.js'
+import type { AdminEvent, AdminPorts, ModerationConfig } from '../../packages/core/contracts/groupAdmin.js'
 
 // 真实现场的纯视频消息：rkey URL 231 字符，整条 CQ 码 397 字符。
 // 修复前超长判定把它整条当可见文本计数，群阈值调低时视频消息会被误撤回

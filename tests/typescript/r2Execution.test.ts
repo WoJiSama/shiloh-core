@@ -1,9 +1,9 @@
 ﻿import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { ExecutionTaskInput } from '../../src/contracts/execution.js'
-import { openUnifiedSqliteDatabase } from '../../src/modules/storage/infrastructure/sqliteDatabase.js'
-import { createExecutionStore, EXECUTION_SCHEMA_SQL } from '../../src/modules/storage/infrastructure/sqliteExecutionStore.js'
+import type { ExecutionTaskInput } from '../../packages/core/contracts/execution.js'
+import { openUnifiedSqliteDatabase } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteDatabase.js'
+import { createExecutionStore, EXECUTION_SCHEMA_SQL } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteExecutionStore.js'
 
 const scope = { tenantId: 'tenant', ownerUserId: 'owner' }
 const task: ExecutionTaskInput = {

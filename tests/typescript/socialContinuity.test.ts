@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {recordTurnContinuity, loadTurnContinuity} from '../../src/modules/conversation/application/turnContinuity.js'
-import {buildSocialContinuity, buildTurnInteractionContext, buildTurnInteractionPrompt, withTurnInteractionEvidence, withTurnSocialInterpretation} from '../../src/modules/conversation/domain/turnInteractionContext.js'
+import {recordTurnContinuity, loadTurnContinuity} from '../../apps/server/modules/conversation/application/turnContinuity.js'
+import {buildSocialContinuity, buildTurnInteractionContext, buildTurnInteractionPrompt, withTurnInteractionEvidence, withTurnSocialInterpretation} from '../../packages/plugin-sdk/modules/conversation/domain/turnInteractionContext.js'
 
 const persona = {personaId: 'first', personaVersion: 'v2', personaName: '安序'}
 function redisFixture() {

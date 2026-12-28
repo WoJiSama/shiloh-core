@@ -67,7 +67,7 @@ test("违禁词作用域键:群=群号,私聊=用户号,锚点/中断在私聊�
 })
 
 test("主回合防护合同:私聊门禁双验/无工具/心情键/成员图防护/合并旁路(源码合同)", () => {
-  const chatTurn = readSource("src/modules/tools/infrastructure/chatTurn.ts")
+  const chatTurn = readSource("apps/server/modules/tools/infrastructure/chatTurn.ts")
   const testJs = readPluginSources()
 
   assert.ok(chatTurn.includes("evaluatePrivateChatGate({ config: host.config, e"), "主回合二次门禁(保护 #tool 直入)")
@@ -75,7 +75,7 @@ test("主回合防护合同:私聊门禁双验/无工具/心情键/成员图防�
   assert.ok(chatTurn.includes("sendLocalEmojiTool"), "私聊开放表情包工具")
   assert.ok(chatTurn.includes("isPrivateChat ? `private:${userId}` : groupId"), "心情冷却私聊按用户")
   assert.ok(chatTurn.includes("isPrivateChat ? null : (memberMap || await e.bot.pickGroup(groupId).getMemberMap())"), "私聊跳过群成员表")
-  assert.ok(readSource("src/modules/conversation/infrastructure/conversationEntryPolicy.ts").includes("markConversationInterrupted(scopeKey)"), "违禁词中断用作用域键")
+  assert.ok(readSource("apps/server/modules/conversation/infrastructure/conversationEntryPolicy.ts").includes("markConversationInterrupted(scopeKey)"), "违禁词中断用作用域键")
 })
 
 test("compiled strict entry routes private events before touching group state", async () => {
@@ -87,14 +87,14 @@ test("compiled strict entry routes private events before touching group state", 
 
 test("私聊体验优化:措辞/历史标题/引用概率/状态隔离", async () => {
   // 1. 消息格式化:私聊不带群身份、不说"在群里说"
-  const formatting = readSource("src/modules/conversation/application/messageFormatting.ts")
+  const formatting = readSource("apps/server/modules/conversation/application/messageFormatting.ts")
   assert.ok(formatting.includes('e?.message_type === "private"'), "格式化感知私聊")
   assert.ok(formatting.includes('"在群里"}说:'), "私聊措辞去掉'在群里'")
   // 2. 历史包装私聊标题
-  const intelligence = readSource("src/modules/conversation/domain/agentIntelligence.ts")
+  const intelligence = readSource("apps/server/modules/conversation/domain/agentIntelligence.ts")
   assert.ok(intelligence.includes("【私聊上下文】"), "历史标题有私聊变体")
   // 3. 引用概率:finalReply 私聊分支
-  const finalReply = readSource("src/modules/conversation/application/finalReply.ts")
+  const finalReply = readSource("apps/server/modules/conversation/application/finalReply.ts")
   assert.ok(finalReply.includes("resolveReplyQuoteChance"), "回复引用走场景分支")
   const { DEFAULT_PRIVATE_CHAT_CONFIG, normalizePrivateChatConfig } = await import("../dist/backend/modules/conversation/domain/privateChat.js")
   assert.equal(DEFAULT_PRIVATE_CHAT_CONFIG.quoteChance, 0.05, "私聊引用默认 0.05")
@@ -109,14 +109,14 @@ test("私聊体验优化:措辞/历史标题/引用概率/状态隔离", async (
   assert.ok(String(keyA).includes("private:111"), "键含 private:userId")
   assert.equal(smartConversationKey(123, { self_id: 10001 }), "bot:10001:group:123", "群聊键不变")
   // 5. 情绪作用域私聊隔离
-  const finalReplySrc = readSource("src/modules/conversation/application/finalReply.ts")
+  const finalReplySrc = readSource("apps/server/modules/conversation/application/finalReply.ts")
   assert.ok(finalReplySrc.includes("`private:${userId}` : groupId"), "情绪按 private:userId 隔离")
   // 6. 合并调度:私聊可合并+专属窗口
-  const scheduling = readSource("src/modules/conversation/infrastructure/conversationScheduling.ts")
+  const scheduling = readSource("apps/server/modules/conversation/infrastructure/conversationScheduling.ts")
   assert.ok(scheduling.includes('message_type === "private"'), "调度感知私聊")
-  const chatPluginSrc = readSource("src/modules/host/infrastructure/chatPlugin.ts")
+  const chatPluginSrc = readSource("apps/server/modules/host/infrastructure/chatPlugin.ts")
   assert.ok(chatPluginSrc.includes('e.message_type !== "private"'), "合并调度放行私聊")
   // 7. 指认跳过 + 系统提示词措辞
-  const chatTurnSrc = readSource("src/modules/tools/infrastructure/chatTurn.ts")
+  const chatTurnSrc = readSource("apps/server/modules/tools/infrastructure/chatTurn.ts")
   assert.ok(chatTurnSrc.includes('isPrivateChat ? "" : buildAddresseePrompt'), "私聊跳过群向指认提示")
 })

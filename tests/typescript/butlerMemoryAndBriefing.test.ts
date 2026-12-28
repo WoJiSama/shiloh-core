@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 
-import type { KernelModelRequest, StreamingModelProvider } from '../../src/contracts/agentKernel.js'
-import type { ButlerBriefingSettings, ButlerMemoryConsolidationSettings } from '../../src/contracts/butlerBrain.js'
-import type { KnownDeviceSummary } from '../../src/contracts/deviceGateway.js'
-import type { CrossDeviceTaskRecord } from '../../src/contracts/deviceOta.js'
-import type { CommitmentCreateInput, UnifiedScopeKey, UnifiedStoragePort, WorkingMessageRole } from '../../src/contracts/unifiedStorage.js'
-import { createDeviceNodeGateway } from '../../src/modules/devices/infrastructure/deviceNodeGateway.js'
-import { createButlerBriefingService, type ButlerBriefingServiceOptions } from '../../src/modules/events/infrastructure/butlerBriefingService.js'
-import { createButlerMemoryConsolidator } from '../../src/modules/memory/infrastructure/butlerMemoryConsolidator.js'
-import { createUnifiedEmbeddingAdapter, type UnifiedEmbeddingConfig } from '../../src/modules/memory/infrastructure/unifiedEmbeddingAdapter.js'
-import { serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+import type { KernelModelRequest, StreamingModelProvider } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { ButlerBriefingSettings, ButlerMemoryConsolidationSettings } from '../../packages/plugin-sdk/contracts/butlerBrain.js'
+import type { KnownDeviceSummary } from '../../packages/plugin-sdk/contracts/deviceGateway.js'
+import type { CrossDeviceTaskRecord } from '../../packages/core/contracts/deviceOta.js'
+import type { CommitmentCreateInput, UnifiedScopeKey, UnifiedStoragePort, WorkingMessageRole } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
+import { createDeviceNodeGateway } from '../../packages/core/control-plane/devices/infrastructure/deviceNodeGateway.js'
+import { createButlerBriefingService, type ButlerBriefingServiceOptions } from '../../packages/core/butler/events/infrastructure/butlerBriefingService.js'
+import { createButlerMemoryConsolidator } from '../../packages/core/butler/memory/infrastructure/butlerMemoryConsolidator.js'
+import { createUnifiedEmbeddingAdapter, type UnifiedEmbeddingConfig } from '../../apps/server/modules/memory/infrastructure/unifiedEmbeddingAdapter.js'
+import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const hour = 3_600_000
 const at = Date.UTC(2026, 11, 3, 4)

@@ -7,10 +7,10 @@ import type {
   PersonMemoryQueryResult,
   PersonMemoryScene,
   PersonMemorySource
-} from '../../src/contracts/personMemory.js'
-import { createPersonMemoryStore } from '../../src/modules/memory/infrastructure/personMemoryStore.js'
-import { isPersonMemoryRedacted, filterRedacted } from '../../src/modules/memory/domain/personMemory.js'
-import { canReadUnattributedMemory } from '../../src/modules/memory/infrastructure/personMemoryContext.js'
+} from '../../packages/core/contracts/personMemory.js'
+import { createPersonMemoryStore } from '../../apps/server/modules/memory/infrastructure/personMemoryStore.js'
+import { isPersonMemoryRedacted, filterRedacted } from '../../apps/server/modules/memory/domain/personMemory.js'
+import { canReadUnattributedMemory } from '../../apps/server/modules/memory/infrastructure/personMemoryContext.js'
 
 const identity = { botId: '90001', personaId: 'shiloh' }
 const person = '10001'

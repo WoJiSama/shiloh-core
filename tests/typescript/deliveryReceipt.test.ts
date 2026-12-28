@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { normalizeDeliveryReceipt } from '../../src/modules/messaging/domain/deliveryReceipt.js'
+import { normalizeDeliveryReceipt } from '../../plugins/channel-qq/modules/messaging/domain/deliveryReceipt.js'
 
 test('only a platform message id confirms delivery; unknown receipts never become success facts', () => {
   for (const value of [undefined, null, true, {}, { retcode: 0 }, { data: {} }, {message_id:0}, {message_id:'0'}, {message_id:' '}]) assert.deepEqual(normalizeDeliveryReceipt(value), { state: 'unknown' })

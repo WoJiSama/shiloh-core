@@ -4,7 +4,7 @@ import {
   buildAgentProgressContext,
   buildToolFailureReplyInstruction,
   selectAgentReplyContext
-} from "../../src/modules/conversation/domain/agentReplyComposer.js"
+} from "../../apps/server/modules/conversation/domain/agentReplyComposer.js"
 
 test("keeps system instructions and the current user turn for an agent follow-up", () => {
   const selected = selectAgentReplyContext([

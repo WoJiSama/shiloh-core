@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {createEmotionManagerClass} from '../../src/modules/memory/application/emotionManager.js'
+import {createEmotionManagerClass} from '../../apps/server/modules/memory/application/emotionManager.js'
 
 test('emotion persistence isolates bots and rejects malformed stored state', async () => {
  const data=new Map<string, string>(), errors: string[] = []

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { collectPluginExports } from '../../src/modules/platform/domain/pluginExportLoader.js'
+import { collectPluginExports } from '../../apps/server/modules/platform/domain/pluginExportLoader.js'
 
 class PluginBase {}
 class First extends PluginBase {}

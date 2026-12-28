@@ -12,17 +12,17 @@ import type {
   UnifiedScopeKey,
   UnifiedStoragePort,
   WorkingMessageRecord,
-} from '../../src/contracts/unifiedStorage.js'
+} from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
 import {
   canScopeReadLongTermEntry,
   isEntryRedactedByRules,
   serializeUnifiedScopeKey,
-} from '../../src/modules/storage/domain/unifiedStorageDomain.js'
+} from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
 import {
   createUnifiedCommitmentBridge,
   createUnifiedPersonMemoryBridge,
   toUnifiedScopeKeyFromLegacy,
-} from '../../src/modules/storage/infrastructure/unifiedStorageAdapters.js'
+} from '../../packages/core/storage-sqlite/storage/infrastructure/unifiedStorageAdapters.js'
 import {
   applyUnifiedImport,
   previewUnifiedImport,
@@ -30,7 +30,7 @@ import {
   type LegacyMigrationSnapshotV1,
   type LegacyPersonFactV1,
   type LegacyWorkingMessageV1,
-} from '../../src/modules/storage/infrastructure/unifiedStorageImporter.js'
+} from '../../packages/core/storage-sqlite/storage/infrastructure/unifiedStorageImporter.js'
 
 function fakeUnifiedStorage() {
   const messages = new Map<string, WorkingMessageRecord>()

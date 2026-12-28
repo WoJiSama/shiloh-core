@@ -89,7 +89,7 @@ test("config_default/commandGate.yaml 默认为空绑定(单号零影响)", asyn
 })
 
 test("命令门禁已接入 CommandHelp 应用", async () => {
-  const source = readSource("src/modules/host/infrastructure/CommandHelp.ts")
+  const source = readSource("apps/server/modules/host/infrastructure/CommandHelp.ts")
   assert.match(source, /guardCommand\(/)
 })
 

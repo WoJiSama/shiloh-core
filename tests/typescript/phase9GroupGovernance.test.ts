@@ -5,21 +5,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { WebSocket, WebSocketServer } from 'ws'
-import { createOneBotConnection } from '../../src/adapters/oneBotConnection.js'
-import { createStandaloneAgentConsole } from '../../src/bootstrap/standaloneAgentConsole.js'
-import { createStandalonePhase9ConsoleServices } from '../../src/bootstrap/standaloneAgentConsolePhase9.js'
-import type { AgentConsoleAuthPort } from '../../src/contracts/agentConsole.js'
+import { createOneBotConnection } from '../../apps/server/adapters/oneBotConnection.js'
+import { createStandaloneAgentConsole } from '../../apps/server/bootstrap/standaloneAgentConsole.js'
+import { createStandalonePhase9ConsoleServices } from '../../apps/server/bootstrap/standaloneAgentConsolePhase9.js'
+import type { AgentConsoleAuthPort } from '../../packages/core/contracts/agentConsole.js'
 import type {
   GroupGovernanceAuditEvent, GroupGovernanceRule, GroupGovernanceSettings, GroupGovernanceStatusSnapshot,
   QqGroupJoinEventInput, QqGroupMessageGovernanceInput,
-} from '../../src/contracts/butlerAutonomy.js'
-import type { JarvisEvent } from '../../src/contracts/eventBus.js'
-import type { IncomingMessage } from '../../src/contracts/platformMessage.js'
-import { createJarvisEventBus } from '../../src/modules/events/infrastructure/jarvisEventBus.js'
+} from '../../packages/plugin-sdk/contracts/butlerAutonomy.js'
+import type { JarvisEvent } from '../../packages/plugin-sdk/contracts/eventBus.js'
+import type { IncomingMessage } from '../../packages/plugin-sdk/contracts/platformMessage.js'
+import { createJarvisEventBus } from '../../packages/core/control-plane/events/infrastructure/jarvisEventBus.js'
 import {
   evaluateGroupMessageGovernance, findEnabledGovernanceRule, matchesAdKeyword, normalizeGovernanceCode, pruneBurstTimestamps,
-} from '../../src/modules/qqChannel/domain/qqGroupGovernancePolicy.js'
-import { createQqGroupGovernanceEngine } from '../../src/modules/qqChannel/infrastructure/qqGroupGovernanceEngine.js'
+} from '../../plugins/channel-qq/modules/qqChannel/domain/qqGroupGovernancePolicy.js'
+import { createQqGroupGovernanceEngine } from '../../apps/server/modules/qqChannel/infrastructure/qqGroupGovernanceEngine.js'
 
 const startAt = Date.parse('2026-12-04T02:00:00.000Z')
 const groupId = '10001'
@@ -448,10 +448,10 @@ test('the authenticated governance status route returns live availability, rules
 
 test('governance sources have no Redis or polling and Core has no legacy group-control tick', async () => {
   const sources = await Promise.all([
-    readFile('src/modules/qqChannel/domain/qqGroupGovernancePolicy.ts', 'utf8'),
-    readFile('src/modules/qqChannel/infrastructure/qqGroupGovernanceEngine.ts', 'utf8'),
+    readFile('plugins/channel-qq/modules/qqChannel/domain/qqGroupGovernancePolicy.ts', 'utf8'),
+    readFile('plugins/channel-qq/qqGroupGovernanceEngine.ts', 'utf8'),
   ])
   for (const source of sources) assert.doesNotMatch(source, /redis|\b(?:scanIterator|setInterval)\b/iu)
-  assert.doesNotMatch(await readFile('src/core/agentRuntime.ts', 'utf8'), /group_control_tick/u)
-  assert.doesNotMatch(await readFile('src/modules/groupAdmin/infrastructure/agentGroupControl.ts', 'utf8'), /scanIterator/u)
+  assert.doesNotMatch(await readFile('apps/server/core/agentRuntime.ts', 'utf8'), /group_control_tick/u)
+  assert.doesNotMatch(await readFile('apps/server/modules/groupAdmin/infrastructure/agentGroupControl.ts', 'utf8'), /scanIterator/u)
 })

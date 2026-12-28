@@ -15,11 +15,11 @@ jobs:
           cache: npm
           cache-dependency-path: |
             package-lock.json
-            console/frontend/package-lock.json
+            packages/console/package-lock.json
       - run: npm ci
         env:
           PUPPETEER_SKIP_DOWNLOAD: 'true'
-      - run: npm ci --prefix console/frontend
+      - run: npm ci --prefix packages/console
       - name: Install Chromium for rendering acceptance
         run: |
           sudo apt-get update
@@ -108,6 +108,7 @@ jobs:
           path: ${{ steps.agent-release.outputs.directory }}
           if-no-files-found: error
       - run: npm run release:pack
+      - run: npm run release:verify
       - uses: actions/upload-artifact@v4
         with:
           name: runtime-node-${{ matrix.node }}

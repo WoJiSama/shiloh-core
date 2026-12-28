@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { AUTHORITY_RANK, ROUTES, authorityRank, normalizeAlias, clamp, compactText } from '../../../src/modules/memory/infrastructure/engine/constants.js'
+import { AUTHORITY_RANK, ROUTES, authorityRank, normalizeAlias, clamp, compactText } from '../../../apps/server/modules/memory/infrastructure/engine/constants.js'
 
 test('authority rank ordering config>self>teaching>mention', () => {
   assert.ok(AUTHORITY_RANK.config > AUTHORITY_RANK.self)

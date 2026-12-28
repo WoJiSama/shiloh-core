@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { createPromptContext, type PromptContextHost, type PromptContextInput } from "../../src/modules/conversation/infrastructure/promptContext.js"
+import { createPromptContext, type PromptContextHost, type PromptContextInput } from "../../apps/server/modules/conversation/infrastructure/promptContext.js"
 
 function createPromptHost() {
   const api = createPromptContext({ formatAvatarDrawReferencePrompt: () => "", info() {} })

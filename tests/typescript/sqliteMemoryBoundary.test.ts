@@ -4,12 +4,12 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import type { UnifiedScopeKey } from '../../src/contracts/unifiedStorage.js'
-import { createButlerMemoryConsolidator } from '../../src/modules/memory/infrastructure/butlerMemoryConsolidator.js'
-import { serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
-import { openUnifiedSqliteDatabase } from '../../src/modules/storage/infrastructure/sqliteDatabase.js'
-import { UNIFIED_SQLITE_MIGRATIONS } from '../../src/modules/storage/infrastructure/sqliteMigrations.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
+import { createButlerMemoryConsolidator } from '../../packages/core/butler/memory/infrastructure/butlerMemoryConsolidator.js'
+import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { openUnifiedSqliteDatabase } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteDatabase.js'
+import { UNIFIED_SQLITE_MIGRATIONS } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteMigrations.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const agentId = 'memory-boundary'
 const qqScope: UnifiedScopeKey = { agentId, trustDomain: 'public', scopeKind: 'group', scopeId: 'qq:account:one:10' }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { createDeliveryGatewayModule } from '../../src/modules/messaging/infrastructure/deliveryGateway.js'
+import { createDeliveryGatewayModule } from '../../apps/server/modules/messaging/infrastructure/deliveryGateway.js'
 
 test('typed gateway preserves successful message identity and marks unknown receipt uncertain', async () => {
  const root = { uin: 1, sendApi: async () => ({ retcode: 0, data: { message_id: 'receipt-1' } }) }

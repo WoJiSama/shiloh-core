@@ -4,8 +4,8 @@ import {
   buildPersonaTonePrompt,
   enforcePersonaToneBoundary,
   resolvePersonaReplyMode
-} from "../../src/modules/conversation/domain/personaTonePolicy.js"
-import {buildTurnInteractionContext} from '../../src/modules/conversation/domain/turnInteractionContext.js'
+} from "../../packages/plugin-sdk/modules/conversation/domain/personaTonePolicy.js"
+import {buildTurnInteractionContext} from '../../packages/plugin-sdk/modules/conversation/domain/turnInteractionContext.js'
 
 test("uses a precise mode for explanations and technical questions", () => {
   assert.equal(resolvePersonaReplyMode({ userText: "解释一下 Redis 为什么连不上" }), "precise")

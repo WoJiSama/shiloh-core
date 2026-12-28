@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { classifyBoundary } from '../../../src/modules/memory/infrastructure/engine/boundary.js'
+import { classifyBoundary } from '../../../apps/server/modules/memory/infrastructure/engine/boundary.js'
 
 test('tool/system feedback -> drop', () => {
   assert.equal(classifyBoundary('[tool_result] 调用结果: ok').verdict, 'drop')

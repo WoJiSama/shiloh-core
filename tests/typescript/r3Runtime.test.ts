@@ -3,11 +3,11 @@ import test from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { KernelToolContext, KernelToolDefinition } from '../../src/contracts/agentKernel.js'
-import { createStandaloneJarvisRuntime } from '../../src/bootstrap/standaloneJarvisRuntime.js'
-import { createStandalonePlugins } from '../../src/bootstrap/standalonePlugins.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
-import { createExecutionStore } from '../../src/modules/storage/infrastructure/sqliteExecutionStore.js'
+import type { KernelToolContext, KernelToolDefinition } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import { createStandaloneJarvisRuntime } from '../../apps/server/bootstrap/standaloneJarvisRuntime.js'
+import { createStandalonePlugins } from '../../apps/server/bootstrap/standalonePlugins.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
+import { createExecutionStore } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteExecutionStore.js'
 
 const identity = { tenantId: 't', ownerUserId: 'o', agentId: 'a', principalId: 'p', deviceId: 'd' }
 const owner = { agentId: 'a', trustDomain: 'owner', scopeKind: 'owner', scopeId: 'web:default' } as const

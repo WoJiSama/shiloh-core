@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createLegacySharedRuntime } from '../../src/adapters/sharedRuntime.js'
-import type { MemoryCommandPort } from '../../src/contracts/sharedRuntime.js'
+import { createLegacySharedRuntime } from '../../apps/server/adapters/sharedRuntime.js'
+import type { MemoryCommandPort } from '../../packages/core/contracts/sharedRuntime.js'
 
 function managerFixture(): MemoryCommandPort & { secret: string; count: number } {
   return {

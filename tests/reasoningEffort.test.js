@@ -95,7 +95,7 @@ test("其他档位不受升档影响", () => {
 })
 
 test("主链路已把配置传入 deriveTurnPlanRequest", () => {
-  const src = readSource("src/modules/tools/infrastructure/chatTurn.ts")
+  const src = readSource("apps/server/modules/tools/infrastructure/chatTurn.ts")
   assert.ok(
     src.includes("deriveTurnPlanRequest(turnPlan, host.config)"),
     "主链路需传 config,否则 complexReasoningEffort 配置不生效"

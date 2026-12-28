@@ -1,13 +1,13 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
-import { root, run } from './lib/build-support.mjs'
+import { root, run, verifyBackend } from './lib/build-support.mjs'
 import { conditionalBackendCapabilities, missingBackendCapabilities } from './lib/backend-test-environment.mjs'
 import { parseBackendTestTimeout, runBackendTestFiles } from './lib/backend-test-process.mjs'
 import { backendTestPath, discoverBackendTests, selectBackendTests, verifyCompiledBackendTests } from './lib/backend-test-suites.mjs'
 
 const help = `Usage: node scripts/backend-test.mjs [--suite all|portable|integration|platform]
-       [--requires CAPABILITY] [--file SOURCE ...] [--list]
+       [--requires CAPABILITY] [--file SOURCE ...] [--phase] [--list]
 
 Run the complete backend suite by default. Use --list to show the selected source
 files and their environment requirements without compiling or running them.`
@@ -18,6 +18,7 @@ async function main() {
     requires: { type: 'string' },
     file: { type: 'string', multiple: true, default: [] },
     list: { type: 'boolean' },
+    phase: { type: 'boolean' },
     help: { type: 'boolean' },
   } })
   if (values.help) {
@@ -27,7 +28,7 @@ async function main() {
 
   const { suite, requires, file: files } = values
   const tests = await discoverBackendTests(root)
-  const selected = selectBackendTests(tests, { suite, requires, files })
+  let selected = selectBackendTests(tests, { suite, requires, files })
   if (values.list) {
     for (const { source, suite, requirements } of selected) {
       console.log([suite, source, requirements.join(',')].filter(Boolean).join('\t'))
@@ -56,9 +57,23 @@ async function main() {
   }
   for (const item of missing) console.warn(`Backend test requirement unavailable: ${detail(item)}`)
 
+  // The legacy platform fixtures require POSIX ownership or external binaries.
+  // Keep explicit selections and the full CI inventory strict.
+  const windowsPhase = values.phase && !targeted && !files.length && process.platform === 'win32' && !process.env.CI
+  if (windowsPhase) {
+    const unavailable = new Set(missing.flatMap(item => item.files))
+    const portable = selected.filter(test => !test.requirements.length)
+    if (!portable.length) throw new Error('Portable inventory incomplete')
+    selected = selected.filter(test => test.requirements.length && !unavailable.has(test.source))
+    console.warn('Windows phase: ' + unavailable.size + ' declared environment-dependent files unavailable, ' +
+      portable.length + ' portable files required. Full inventory remains mandatory in CI.')
+    run('npm', ['run', 'test:portable'])
+    if (!selected.length) return
+    await verifyBackend(undefined, { source: true })
+  }
   const typed = selected.filter(test => test.source.endsWith('.test.ts')).length
   console.log(`Selected ${selected.length} backend test files (${selected.length - typed} JS + ${typed} TypeScript) from ${suite}`)
-  run(process.execPath, ['scripts/backend-build.mjs'])
+  if (!windowsPhase) run(process.execPath, ['scripts/backend-build.mjs'])
   const output = typed ? await fs.mkdtemp(path.join(root, '.build-tests-')) : undefined
   try {
     if (output) {

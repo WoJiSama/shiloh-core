@@ -2,14 +2,14 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 
-import type { JarvisEvent, JarvisEventInput, JarvisEventRule } from '../../src/contracts/eventBus.js'
-import type { CommitmentCreateInput, UnifiedScopeKey } from '../../src/contracts/unifiedStorage.js'
+import type { JarvisEvent, JarvisEventInput, JarvisEventRule } from '../../packages/plugin-sdk/contracts/eventBus.js'
+import type { CommitmentCreateInput, UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
 import {
   SEVERITY_RANK, computeNextRecurringSchedule, matchesEventRule, shouldDeferForQuietHours, validateJarvisEventInput,
-} from '../../src/modules/events/domain/eventPolicy.js'
-import { createJarvisEventBus } from '../../src/modules/events/infrastructure/jarvisEventBus.js'
-import { createProactiveScheduler } from '../../src/modules/events/infrastructure/proactiveScheduler.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+} from '../../packages/core/control-plane/events/domain/eventPolicy.js'
+import { createJarvisEventBus } from '../../packages/core/control-plane/events/infrastructure/jarvisEventBus.js'
+import { createProactiveScheduler } from '../../packages/core/control-plane/events/infrastructure/proactiveScheduler.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const hour = 3_600_000
 const minute = 60_000

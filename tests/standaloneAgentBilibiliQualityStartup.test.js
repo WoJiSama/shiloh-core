@@ -5,35 +5,38 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { replaceStartupFunctions } from './helpers/standaloneStartupExports.mjs'
-import { importBilibiliHost } from './helpers/bilibiliQualitySource.mjs'
+import { agentHostModuleUrl, importBilibiliHost } from './helpers/bilibiliQualitySource.mjs'
 
 // Exercise the actual host composition with isolated service boundaries. Provider,
 // vault and bridge behavior are covered by their own real resource tests.
 const key = Symbol.for('shiloh-test.bilibili-quality-startup')
 const state = 'globalThis[Symbol.for("shiloh-test.bilibili-quality-startup")]'
+const oneBotImplementation = agentHostModuleUrl('plugins/channel-qq/oneBotConnection.js').href
+const oneBotFacade = agentHostModuleUrl('adapters/oneBotConnection.js').href
 registerHooks({ load(url, context, next) {
-  if (/\/(?:src|dist\/backend)\/core\/agentRuntime\.(?:ts|js)$/u.test(url)) {
+  if (url === agentHostModuleUrl('core/agentRuntime.js').href) {
     return replaceStartupFunctions(next(url, context), ['createAgentRuntime'], `
       export function createAgentRuntime(options) { const g = ${state}; g.core = options; g.events.push('core_create'); return {
       async start() { g.events.push('core_start'); g.onStart(options); process.emit('SIGTERM') }, async stop() { g.events.push('core_stop') } } }`)
   }
-  if (/\/modules\/runtime\/infrastructure\/agentRedis\.(?:ts|js)$/u.test(url)) {
+  if (url === agentHostModuleUrl('modules/runtime/infrastructure/agentRedis.js').href) {
     return replaceStartupFunctions(next(url, context), ['connectAgentRedis', 'openAgentRedis'], `
       export async function connectAgentRedis() { const g = ${state}; g.events.push('redis_check'); return { async ping() { return 'PONG' }, async close() { g.events.push('redis_check_close') } } }
       export async function openAgentRedis() { const g = ${state}; g.events.push('redis_open'); return { storage: { async get() { throw Error('startup cannot read state') }, async getMany(keys) { return keys.map(() => null) }, async eval() { throw Error('startup cannot write state') } }, isCurrent: () => true, async close() { g.events.push('redis_close') } } }`)
   }
   const result = next(url, context)
   let source = typeof result.source === 'string' ? result.source : Buffer.from(result.source ?? '').toString()
-  if (/\/bootstrap\/standaloneBilibiliQuality\.(?:ts|js)$/u.test(url)) {
+  if (url === agentHostModuleUrl('bootstrap/standaloneBilibiliQuality.js').href) {
     source = source.replace('export async function openStandaloneBilibiliAuth(', 'async function realOpenStandaloneBilibiliAuth(') + `
       export async function openStandaloneBilibiliAuth(options) { const g = ${state}; if (!options.config.enabled) return undefined;
         g.events.push('auth_open'); g.authOptions = options; options.registerSecrets(['DYNAMIC_AUTH_PRIVATE_012345']); return g.auth }`
-  } else if (/\/bootstrap\/standaloneMediaRelay\.(?:ts|js)$/u.test(url)) {
+  } else if (url === agentHostModuleUrl('bootstrap/standaloneMediaRelay.js').href) {
     source = source.replace('export async function openStandaloneMediaRelay(', 'async function realOpenStandaloneMediaRelay(') + `
       export async function openStandaloneMediaRelay(options) { const g = ${state}; g.events.push('media_open'); g.mediaOptions = options;
         if (g.failMedia) throw Error('synthetic media startup failure'); return { provider: {}, qualityProviderFor(binding) { g.providerBinding = binding; return g.qualityProvider },
           bridgeFor(id) { return { id } }, async close() { g.events.push('media_close') } } }`
-  } else if (/\/adapters\/oneBotConnection\.(?:ts|js)$/u.test(url)) {
+  } else if (url === oneBotImplementation ||
+      (url === oneBotFacade && source.includes('export function createOneBotConnection('))) {
     source = source.replace('export function createOneBotConnection(', 'function realCreateOneBotConnection(')
       .replace('export async function verifyOneBotLogin(', 'async function realVerifyOneBotLogin(') + `
       export function createOneBotConnection(options) { const g = ${state}; g.adapterOptions = options; return { account: options.connection.account, isReady: () => true, stop() { g.events.push('adapter_stop') } } }

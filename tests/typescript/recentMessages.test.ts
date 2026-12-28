@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createMessageManagerClass } from '../../src/modules/messaging/application/recentMessages.js'
-import type { MessageEvent, RecentMessagePorts } from '../../src/contracts/recentMessages.js'
-import type { PersonaScope } from '../../src/contracts/persona.js'
-import { KeyedSerialQueue } from '../../src/modules/messaging/infrastructure/keyedSerialQueue.js'
+import { createMessageManagerClass } from '../../apps/server/modules/messaging/application/recentMessages.js'
+import type { MessageEvent, RecentMessagePorts } from '../../packages/core/contracts/recentMessages.js'
+import type { PersonaScope } from '../../packages/plugin-sdk/contracts/persona.js'
+import { KeyedSerialQueue } from '../../apps/server/modules/messaging/infrastructure/keyedSerialQueue.js'
 
 test('compiled recent-message manager serializes concurrent writes and deduplicates events', async () => {
  const data = new Map<string,string>()

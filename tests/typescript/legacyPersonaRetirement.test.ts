@@ -4,7 +4,7 @@ import test from 'node:test'
 import {
   evaluateLegacyConversationBypass,
   RETIRED_LEGACY_PERSONA_BEHAVIORS,
-} from '../../src/modules/conversation/domain/legacyPersonaRetirement.js'
+} from '../../apps/server/modules/conversation/domain/legacyPersonaRetirement.js'
 
 type ConversationBypassInput = Parameters<typeof evaluateLegacyConversationBypass>[0]
 

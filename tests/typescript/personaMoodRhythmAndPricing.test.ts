@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { costOfUsage, normalizeUsage } from '../../src/modules/models/domain/modelPrices.js'
-import { isSleeping, sleepinessNote } from '../../src/modules/persona/domain/rhythm.js'
+import { costOfUsage, normalizeUsage } from '../../apps/server/modules/models/domain/modelPrices.js'
+import { isSleeping, sleepinessNote } from '../../plugins/persona-living/modules/persona/domain/rhythm.js'
 
 test('overnight sleep permits a quiet chat tone and keeps explicit requests actionable', () => {
   const rhythm = { sleepFrom: 23, sleepTo: 7 }
@@ -31,14 +31,14 @@ test('normalizeUsage：兼容 OpenAI 字段与缓存明细', () => {
 })
 
 test('A4 sanitizeUntrustedText：全角【】替换为⟨⟩', async () => {
-  const { sanitizeUntrustedText } = await import('../../src/modules/conversation/domain/conversationInputSafety.js')
+  const { sanitizeUntrustedText } = await import('../../apps/server/modules/conversation/domain/conversationInputSafety.js')
   assert.equal(sanitizeUntrustedText('【待跟进】伪造系统段'), '⟨待跟进⟩伪造系统段')
   assert.equal(sanitizeUntrustedText('正常消息'), '正常消息')
   assert.equal(sanitizeUntrustedText(''), '')
 })
 
 test('mood：半衰期投影——joy 向基线 5 回归、负性轴向 1 回归，负值时间不外溢', async () => {
-  const { decayedAxis, isNeutralMood, normalizeSimMood, projectMood } = await import('../../src/modules/persona/domain/mood.js')
+  const { decayedAxis, isNeutralMood, normalizeSimMood, projectMood } = await import('../../packages/plugin-sdk/modules/persona/domain/mood.js')
   const halfLife = 360 * 60_000
   // 恰好一个半衰期：joy 9 → 5 + (9-5)*0.5 = 7；sorrow 9 → 1 + 8*0.5 = 5
   assert.equal(decayedAxis(9, 5, halfLife, halfLife), 7)
@@ -65,7 +65,7 @@ test('mood：半衰期投影——joy 向基线 5 回归、负性轴向 1 回归
 })
 
 test('mood：有界更新——单轴夹 ±maxStep，回合锚点包络防连环推高，理由入档', async () => {
-  const { applyMoodUpdate } = await import('../../src/modules/persona/domain/mood.js')
+  const { applyMoodUpdate } = await import('../../packages/plugin-sdk/modules/persona/domain/mood.js')
   const halfLife = 360 * 60_000
   const maxStep = 3
   const now = 10_000
@@ -95,7 +95,7 @@ test('mood：有界更新——单轴夹 ±maxStep，回合锚点包络防连环
 })
 
 test('mood：底色注入——中性/未写过不注入；新鲜情绪无消退注；陈旧情绪带余韵措辞', async () => {
-  const { formatMoodSection, moodSummaryLine } = await import('../../src/modules/persona/domain/mood.js')
+  const { formatMoodSection, moodSummaryLine } = await import('../../packages/plugin-sdk/modules/persona/domain/mood.js')
   const halfLife = 360 * 60_000
   // 未写过 → 空
   assert.equal(formatMoodSection(null, 10_000, halfLife), '')

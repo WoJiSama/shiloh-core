@@ -2,11 +2,11 @@ import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
 import test, { type TestContext } from 'node:test'
 
-import type { StreamingModelProvider } from '../../src/contracts/agentKernel.js'
-import type { UnifiedScopeKey } from '../../src/contracts/unifiedStorage.js'
-import type { VoiceAudioFormat, VoiceAudioFrame, VoiceSessionEvent, VoiceTurnInput } from '../../src/contracts/voiceSession.js'
-import { createAgentKernel } from '../../src/modules/kernel/infrastructure/agentKernel.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+import type { StreamingModelProvider } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
+import type { VoiceAudioFormat, VoiceAudioFrame, VoiceSessionEvent, VoiceTurnInput } from '../../packages/plugin-sdk/contracts/voiceSession.js'
+import { createAgentKernel } from '../../packages/core/kernel/infrastructure/agentKernel.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 import {
   createSentenceSpeechChunker,
   DEFAULT_WAKE_WORDS,
@@ -14,9 +14,9 @@ import {
   estimatePcm16RmsEnergy,
   sanitizeTextForSpeech,
   validateVoiceAudioFrame,
-} from '../../src/modules/voice/domain/voiceTurnPolicy.js'
-import { createOpenAiVoiceProviders } from '../../src/modules/voice/infrastructure/openaiVoiceProviders.js'
-import { createVoiceSessionController } from '../../src/modules/voice/infrastructure/voiceSessionController.js'
+} from '../../plugins/channel-voice/modules/voice/domain/voiceTurnPolicy.js'
+import { createOpenAiVoiceProviders } from '../../apps/server/modules/voice/infrastructure/openaiVoiceProviders.js'
+import { createVoiceSessionController } from '../../apps/server/modules/voice/infrastructure/voiceSessionController.js'
 
 const scope = { trustDomain: 'owner', agentId: 'shiloh', scopeKind: 'private', scopeId: 'owner-voice' } satisfies UnifiedScopeKey
 const now = () => 2_000

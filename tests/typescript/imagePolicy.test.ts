@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readImageDimensions } from '../../src/modules/image/domain/imageDimensions.js'
-import { assertGrokImageRatio, applyImageAspectRatioToConfigs, resolveImageAspectRatioIntent } from '../../src/modules/image/domain/imageAspectRatio.js'
+import { readImageDimensions } from '../../packages/plugin-sdk/modules/image/domain/imageDimensions.js'
+import { assertGrokImageRatio, applyImageAspectRatioToConfigs, resolveImageAspectRatioIntent } from '../../apps/server/modules/image/domain/imageAspectRatio.js'
 
 test('zero canvas dimensions are invalid for PNG, GIF and JPEG', () => {
   const png = Buffer.alloc(24)

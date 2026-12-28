@@ -136,7 +136,7 @@ test('production deploy rejects unsafe SSH destinations, paths and systemd units
 })
 
 test('Phase 9B native and installation sources contain no legacy product names or credential literals', async () => {
-  const companionDir = join(root, 'tools/windows-companion')
+  const companionDir = join(root, 'clients/windows-companion')
   const nativeSources = (await readdir(companionDir)).filter(file => file.endsWith('.cs'))
   assert.ok(nativeSources.includes('Program.cs') && nativeSources.includes('CompanionChatForm.cs'))
   const prohibited = [

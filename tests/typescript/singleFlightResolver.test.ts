@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { createSingleFlightResolver } from "../../src/modules/foundation/infrastructure/singleFlightResolver.js"
+import { createSingleFlightResolver } from "../../apps/server/modules/foundation/infrastructure/singleFlightResolver.js"
 
 test("同 key 并发调用共享一次执行", async () => {
   let runs = 0

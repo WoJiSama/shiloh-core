@@ -5,12 +5,12 @@ import { join } from 'node:path'
 import test from 'node:test'
 import type { TestContext } from 'node:test'
 
-import type { CommitmentCreateInput, UnifiedScopeKey, WorkingMessageInput } from '../../src/contracts/unifiedStorage.js'
-import { serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
-import { createSqliteCommitmentStore } from '../../src/modules/storage/infrastructure/sqliteCommitmentStore.js'
-import { openUnifiedSqliteDatabase } from '../../src/modules/storage/infrastructure/sqliteDatabase.js'
-import { applyUnifiedSqliteMigrations } from '../../src/modules/storage/infrastructure/sqliteMigrations.js'
-import { createSqliteWorkingMemoryStore } from '../../src/modules/storage/infrastructure/sqliteWorkingMemoryStore.js'
+import type { CommitmentCreateInput, UnifiedScopeKey, WorkingMessageInput } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
+import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { createSqliteCommitmentStore } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteCommitmentStore.js'
+import { openUnifiedSqliteDatabase } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteDatabase.js'
+import { applyUnifiedSqliteMigrations } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteMigrations.js'
+import { createSqliteWorkingMemoryStore } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteWorkingMemoryStore.js'
 
 const groupA: UnifiedScopeKey = { trustDomain: 'public', agentId: 'shiloh', scopeKind: 'group', scopeId: 'group-a' }
 const groupB: UnifiedScopeKey = { ...groupA, scopeId: 'group-b' }

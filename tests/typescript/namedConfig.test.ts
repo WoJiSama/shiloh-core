@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createNamedConfig } from '../../src/modules/config/infrastructure/namedConfig.js'
-import { canManageThinkingForward, handleThinkingForwardCommand } from '../../src/modules/config/infrastructure/thinkingForwardSettings.js'
+import { createNamedConfig } from '../../apps/server/modules/config/infrastructure/namedConfig.js'
+import { canManageThinkingForward, handleThinkingForwardCommand } from '../../apps/server/modules/config/infrastructure/thinkingForwardSettings.js'
 
 test('named configs share repository atomic save, backup, update, delete and watcher lifecycle', async () => {
  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'named-config-'))
@@ -40,7 +40,7 @@ test('separate processes merge concurrent thinking settings without losing group
  const { spawn } = await import('node:child_process')
  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'thinking-concurrent-'))
  const file = path.join(dir, 'thinking-forward.json')
- const moduleUrl = new URL('../../src/modules/config/infrastructure/thinkingForwardSettings.js', import.meta.url).href
+ const moduleUrl = new URL('../../apps/server/modules/config/infrastructure/thinkingForwardSettings.js', import.meta.url).href
  try {
   await Promise.all(['100', '200'].map(group => new Promise<void>((resolve, reject) => {
    const source = `import { createThinkingForwardSettings } from ${JSON.stringify(moduleUrl)}; const store=createThinkingForwardSettings(${JSON.stringify(file)}); for(let n=0;n<20;n++) store.setEnabled(${JSON.stringify(group)},true)`

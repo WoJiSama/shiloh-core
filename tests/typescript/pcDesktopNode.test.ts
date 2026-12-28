@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { WebSocketServer } from 'ws'
-import type { KernelStreamEvent, KernelToolContext, KernelToolExecutionResult } from '../../src/contracts/agentKernel.js'
-import type { DeviceGatewayFrame, DeviceNodeGateway } from '../../src/contracts/deviceGateway.js'
-import type { PcDesktopFileEntry, PcDesktopToolName } from '../../src/contracts/pcDesktopNode.js'
-import { buildDeviceKernelToolName } from '../../src/modules/devices/domain/deviceProtocol.js'
+import type { KernelStreamEvent, KernelToolContext, KernelToolExecutionResult } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { DeviceGatewayFrame, DeviceNodeGateway } from '../../packages/plugin-sdk/contracts/deviceGateway.js'
+import type { PcDesktopFileEntry, PcDesktopToolName } from '../../packages/core/contracts/pcDesktopNode.js'
+import { buildDeviceKernelToolName } from '../../packages/plugin-sdk/modules/devices/domain/deviceProtocol.js'
 import {
   clampPcDirEntries,
   classifyPcPathSensitivity,
@@ -19,13 +19,13 @@ import {
   PC_DESKTOP_TOOL_RISK,
   resolveAllowedCommand,
   validateAppLaunchName,
-} from '../../src/modules/devices/domain/pcDesktopPolicy.js'
-import { createDeviceNodeGateway } from '../../src/modules/devices/infrastructure/deviceNodeGateway.js'
-import { createPcDesktopNode, type PcDesktopNodeOptions } from '../../src/modules/devices/infrastructure/pcDesktopNode.js'
-import { createLoopbackDeviceConnector } from '../../src/modules/devices/infrastructure/serverOpsNode.js'
-import { attachWsSocketToGateway, createWsDeviceClientTransport } from '../../src/modules/devices/infrastructure/wsDeviceTransport.js'
-import { createAgentKernel } from '../../src/modules/kernel/infrastructure/agentKernel.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+} from '../../packages/core/contracts/modules/devices/domain/pcDesktopPolicy.js'
+import { createDeviceNodeGateway } from '../../packages/core/control-plane/devices/infrastructure/deviceNodeGateway.js'
+import { createPcDesktopNode, type PcDesktopNodeOptions } from '../../packages/core/control-plane/devices/infrastructure/pcDesktopNode.js'
+import { createLoopbackDeviceConnector } from '../../packages/core/control-plane/devices/infrastructure/serverOpsNode.js'
+import { attachWsSocketToGateway, createWsDeviceClientTransport } from '../../packages/core/control-plane/devices/infrastructure/wsDeviceTransport.js'
+import { createAgentKernel } from '../../packages/core/kernel/infrastructure/agentKernel.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const device = { deviceId: 'pc-01', name: 'Owner desktop', platform: 'windows_pc', ownerUserId: 'owner-01' } as const
 const agentId = 'shiloh'

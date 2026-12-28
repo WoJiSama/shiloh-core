@@ -10,22 +10,13 @@ import { Readable } from 'node:stream'
 import { syncBuiltinESMExports } from 'node:module'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
-let providerUrl = pathToFileURL(path.join(release, 'dist/backend/modules/media/infrastructure/agentBilibiliRelayProvider.js')).href
-if (process.env.SHILOH_AGENT_SOURCE_TEST === '1') {
-  const ts = (await import('typescript')).default
-  const code = ts.transpileModule(await readFile(path.join(repo, 'src/modules/media/infrastructure/agentBilibiliRelayProvider.ts'), 'utf8'),
-    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
-    .replace(/(\bfrom\s+)(['"])(\.[^'"]+)\2/gu, (_all, from, quote, specifier) =>
-      `${from}${quote}${new URL(specifier, providerUrl).href}${quote}`)
-  providerUrl = `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
-}
-const { createAgentBilibiliRelayProvider } = await import(providerUrl)
-const { parseAgentBilibiliReference, validateAgentMediaShare } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/media/infrastructure/agentBilibiliRelayReference.js')).href)
-const { bilibiliGuard, createBilibiliHttp, describeBilibiliHttpFailure, lookupBilibiliViaAliDns, nativeAgentBilibiliRequest } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/media/infrastructure/agentBilibiliRelayHttp.js')).href)
-const { createAgentMediaArtifactStore } = await import(pathToFileURL(path.join(release, 'dist/backend/modules/media/infrastructure/agentMediaArtifactStore.js')).href)
+import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
+
+const { createAgentBilibiliRelayProvider } = await load('modules/media/infrastructure/agentBilibiliRelayProvider.js')
+const { parseAgentBilibiliReference, validateAgentMediaShare } = await load('modules/media/infrastructure/agentBilibiliRelayReference.js')
+const { bilibiliGuard, createBilibiliHttp, describeBilibiliHttpFailure, lookupBilibiliViaAliDns, nativeAgentBilibiliRequest } = await load('modules/media/infrastructure/agentBilibiliRelayHttp.js')
+const { createAgentMediaArtifactStore } = await load('modules/media/infrastructure/agentMediaArtifactStore.js')
 const MiB = 1024 * 1024
 const BV = 'BV1H7Gq6zEiC', EP = '1455179'
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6d8AAAAASUVORK5CYII=', 'base64')

@@ -11,7 +11,7 @@ import { verifyRelease } from './release.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const commitPattern = /^[a-f0-9]{40}$/u
-const sourceEntries = ['package.json', 'package-lock.json', 'tsconfig.backend.json', 'src/']
+const sourceEntries = ['package.json', 'package-lock.json', 'tsconfig.backend.json', 'packages/core', 'packages/plugin-sdk', 'apps/server', 'plugins']
 const chromiumLauncher = 'scripts/start-sandboxed-chromium.mjs'
 const nodeManifestFile = 'node-release-manifest.json'
 const verifyPaths = ['/api/jarvis/devices', '/api/jarvis/devices/releases/latest']
@@ -455,7 +455,8 @@ printf '%s\n' "$commit" > "$coding_stage/source-commit"
 reused_dependencies=0
 if [[ -f "$current/node_modules/typescript/bin/tsc" && -f "$current/node_modules/@types/node/package.json" &&
       -f "$current/node_modules/@types/ws/package.json" ]] &&
-   cmp -s "$current/package-lock.json" "$hub_stage/package-lock.json"; then
+   cmp -s "$current/package-lock.json" "$hub_stage/package-lock.json" &&
+   node -e 'const lock = require(process.argv[1]); process.exit(Object.keys(lock.packages || {}).some(name => !name.startsWith("node_modules/") && name.includes("/node_modules/")) ? 1 : 0)' "$hub_stage/package-lock.json"; then
   if cp -al -- "$(realpath "$current/node_modules")" "$hub_stage/node_modules"; then reused_dependencies=1
   else rm -rf -- "$hub_stage/node_modules"
   fi

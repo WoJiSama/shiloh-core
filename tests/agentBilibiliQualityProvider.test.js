@@ -6,27 +6,13 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
-const ts = process.env.SHILOH_AGENT_SOURCE_TEST === '1' ? (await import('typescript')).default : undefined
-const sourceModules = new Set(['agentBilibiliQualityProvider', 'agentBilibiliRelayProvider', 'agentBilibiliRelayHttp', 'agentBilibiliRelayThumbnail']), urls = new Map()
-async function moduleUrl(name) {
-  const compiledUrl = pathToFileURL(path.join(release, 'dist/backend/modules/media/infrastructure', name + '.js')).href
-  if (!ts || !sourceModules.has(name)) return compiledUrl
-  if (urls.has(name)) return urls.get(name)
-  let code = ts.transpileModule(await readFile(path.join(repo, 'src/modules/media/infrastructure', name + '.ts'), 'utf8'),
-    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
-  for (const match of [...code.matchAll(/(\bfrom\s+)(['"])(\.[^'"]+)\2/gu)]) {
-    const dependency = path.basename(match[3], '.js'), url = sourceModules.has(dependency) ? await moduleUrl(dependency) : new URL(match[3], compiledUrl).href
-    code = code.replace(match[0], `${match[1]}${match[2]}${url}${match[2]}`)
-  }
-  const url = `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`; urls.set(name, url); return url
-}
-const { createAgentBilibiliQualityProvider, createAgentBilibiliSearchAttachmentProvider } = await import(await moduleUrl('agentBilibiliQualityProvider'))
-const { createAgentBilibiliRelayProviderWithProfile } = await import(await moduleUrl('agentBilibiliRelayProvider'))
-const { createAgentMediaArtifactStore } = await import(await moduleUrl('agentMediaArtifactStore'))
-const { bilibiliGuard, createBilibiliHttp } = await import(await moduleUrl('agentBilibiliRelayHttp'))
+import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
+
+const { createAgentBilibiliQualityProvider, createAgentBilibiliSearchAttachmentProvider } = await load('modules/media/infrastructure/agentBilibiliQualityProvider.js')
+const { createAgentBilibiliRelayProviderWithProfile } = await load('modules/media/infrastructure/agentBilibiliRelayProvider.js')
+const { createAgentMediaArtifactStore } = await load('modules/media/infrastructure/agentMediaArtifactStore.js')
+const { bilibiliGuard, createBilibiliHttp } = await load('modules/media/infrastructure/agentBilibiliRelayHttp.js')
 const MiB = 1024 * 1024, BV = 'BV1H7Gq6zEiC', COOKIE = 'SESSDATA=AUTHORIZED_ACCOUNT_PRIVATE; bili_jct=CSRF_PRIVATE', PRIVATE = 'SIGNED_CDN_PRIVATE'
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6d8AAAAASUVORK5CYII=', 'base64')
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0])

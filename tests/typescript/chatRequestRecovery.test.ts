@@ -1,11 +1,11 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import type { ChatRequestData } from "../../src/contracts/modelGateway.js"
+import type { ChatRequestData } from "../../packages/plugin-sdk/contracts/modelGateway.js"
 import {
   buildChatRequestRecovery,
   classifyChatRequestFailure,
   executeChatRequestWithRecovery
-} from "../../src/modules/models/application/chatRequestRecovery.js"
+} from "../../apps/server/modules/models/application/chatRequestRecovery.js"
 
 const excelTool = { type: "function", function: { name: "excelWorkbookTool", parameters: { type: "object" } } }
 

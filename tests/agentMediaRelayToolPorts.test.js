@@ -1,34 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createAgentBindingDirectory } from '../dist/backend/core/index.js'
-import { agentPersonaScopeId, platformAccountKey } from '../dist/backend/modules/runtime/domain/agentBindings.js'
-import { createPersonMemoryStore } from '../dist/backend/modules/memory/infrastructure/personMemoryStore.js'
-import { personMemoryAddress } from '../dist/backend/modules/memory/infrastructure/personMemoryContext.js'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
 
-// Source mode checks coordinated port changes without mutating shared dist.
-// Release verification always imports the installed package's built modules.
-const repo = fileURLToPath(new URL('../', import.meta.url)), release = path.resolve(process.env.SHILOH_AGENT_RELEASE_DIR || repo)
-const sourceMode = process.env.SHILOH_AGENT_SOURCE_TEST === '1', sourceUrls = new Map()
-const ts = sourceMode ? (await import('typescript')).default : undefined
-const fresh = new Set(['agentRuntime', 'agentTools', 'groupTextTools', 'textConversation'])
-function sourceUrl(relative) {
-  if (sourceUrls.has(relative)) return sourceUrls.get(relative)
-  const compiled = ts.transpileModule(readFileSync(path.join(repo, relative), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
-  const code = compiled.replace(/(\bfrom\s+)(['"])(\.[^'"]+)\2/gu, (_all, from, quote, specifier) => {
-    const dependency = path.relative(repo, path.resolve(repo, path.dirname(relative), specifier))
-    const url = fresh.has(path.basename(dependency, '.js')) ? sourceUrl(dependency.replace(/\.js$/u, '.ts'))
-      : pathToFileURL(path.join(repo, dependency.replace(/^src\//u, 'dist/backend/'))).href
-    return `${from}${quote}${url}${quote}`
-  })
-  const url = `data:text/javascript;base64,${Buffer.from(`${code}\n//# sourceURL=${relative}`).toString('base64')}`
-  sourceUrls.set(relative, url); return url
-}
-const load = relative => import(sourceMode ? sourceUrl('src/' + relative.replace(/\.js$/u, '.ts')) : pathToFileURL(path.join(release, 'dist/backend', relative)).href)
+import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
+
+const repo = fileURLToPath(new URL('../', import.meta.url))
+const { createAgentBindingDirectory } = await load('core/index.js', { releaseRoot: repo })
+const { agentPersonaScopeId, platformAccountKey } = await load('modules/runtime/domain/agentBindings.js', { releaseRoot: repo })
+const { createPersonMemoryStore } = await load('modules/memory/infrastructure/personMemoryStore.js', { releaseRoot: repo })
+const { personMemoryAddress } = await load('modules/memory/infrastructure/personMemoryContext.js', { releaseRoot: repo })
 const { createAgentRuntime } = await load('core/agentRuntime.js')
 const { createAgentTools } = await load('modules/tools/infrastructure/agentTools.js')
 

@@ -1,32 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {readFileSync} from 'node:fs'
 import {mkdtemp,rm,stat} from 'node:fs/promises'
-import {registerHooks} from 'node:module'
 import {spawn,spawnSync} from 'node:child_process'
 import {once} from 'node:events'
 import {tmpdir} from 'node:os'
 import path from 'node:path'
-import {fileURLToPath,pathToFileURL} from 'node:url'
 import {setTimeout as delay} from 'node:timers/promises'
 import {createClient} from '@redis/client'
 import {commitmentRedis} from './helpers/commitmentRedis.js'
 
-const root=fileURLToPath(new URL('../',import.meta.url)),source=process.env.SHILOH_AGENT_SOURCE_TEST==='1'
-if(source){
-  const ts=(await import('typescript')).default,sourceRoot=pathToFileURL(path.join(root,'src')+path.sep).href
-  registerHooks({
-    resolve(specifier,context,next){
-      if(specifier.startsWith('.')&&context.parentURL?.startsWith(sourceRoot)&&specifier.endsWith('.js'))return next(new URL(specifier.replace(/\.js$/u,'.ts'),context.parentURL).href,context)
-      return next(specifier,context)
-    },
-    load(url,context,next){
-      if(url.startsWith(sourceRoot)&&url.endsWith('.ts'))return {format:'module',shortCircuit:true,source:ts.transpileModule(readFileSync(fileURLToPath(url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText}
-      return next(url,context)
-    },
-  })
-}
-const host=relative=>import(pathToFileURL(path.join(process.env.SHILOH_AGENT_RELEASE_DIR||root,source?'src':'dist/backend',relative.replace(/\.js$/u,source?'.ts':'.js'))).href)
+import { importBilibiliHost as host } from './helpers/bilibiliQualitySource.mjs'
+
 const {createAgentDeferredActionRuntime,createAgentDeferredReminderSender}=await host('modules/runtime/infrastructure/agentDeferredActionRuntime.js')
 const {createAgentDeferredActionExecutor,createAgentDeferredToolDefinition,createAgentDeferredMcpDefinition}=await host('modules/tools/infrastructure/agentDeferredActionExecutor.js')
 const {createAgentDeferredActionPolicy}=await host('modules/tools/infrastructure/agentDeferredActionPolicy.js')

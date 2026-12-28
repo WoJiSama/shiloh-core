@@ -73,7 +73,7 @@
 
 ## R3 · 插件与场景治理
 
-提交 `feat(r3): govern built-in plugins and locked scene packs through one host`。对应 D2、D3、D17、E10、E16、E17、E19。
+提交 `577d13162b284af89cc2232e6ed07924fec9a1c4` · `feat(r3): govern built-in plugins and locked scene packs through one host`。对应 D2、D3、D17、E10、E16、E17、E19。
 
 - `pluginHost.ts` 与 `standalonePlugins.ts` 负责八阶段生命周期、能力注册、失败回滚、撤权与出站复核。QQ 垂直工具、拟人伴侣、QQ、钉钉与语音实现按此顺序迁至插件目录，旧入口保留转发。标准装配默认关闭这些插件。SQLite v12 保存有限的技术审计。
 - `scenePack.ts` 将场景校验成宿主可识别的插件，经同一 WorkDispatcher 和权限检查调用已批准工具。禁执行脚本，漂移停止。内置 `inspection.count` 只读统计在线设备和待核实执行。控制台“插件”页从服务端获取清单并用五类白名单组件渲染。
@@ -88,3 +88,28 @@
 | `npm run test:portable` | 606 文件，6,035 项，6,016/0/19，跳过条件与 R0 相同 |
 
 [插件使用与复核](PLUGINS.md)。
+
+## R4 · 工作区与离线评测
+
+提交 `refactor(r4): split workspaces and enforce repeatable offline release gates`。对应 D1、D2、D3、D18 的离线门禁，E1、E13 的发布恢复、E14、4.4。
+
+- 实际后端源码分布到 SDK、五个核心内部层、服务端装配和六个官方插件。控制台迁至 `packages/console`，保留 `console/frontend/dist` 发布目录。现有 C# 伴侣在 `clients/windows-companion`。根锁文件用仓库内两份原锁文件合并，再经离线 npm 校验。
+- `workspace-layout.mjs` 与 `emit-backend.mjs` 映射旧入口，验证输出无冲突并重写 JS 与声明的静态路径。边界规则覆盖物理目录、旧本地加载器的固定源码、类型、别名、计算导入与循环。单独的工作树副本用于提交前发布校验，禁止将其安装或发布。部署计划只做本地 dry-run。详见 [工作区与复验](WORKSPACES.md)。
+- 离线评测对每个场景和安全项重复独立运行三次，绑定提交、源码及模型、规则、Prompt、场景和工具摘要。任何必过项失败均否决，平台 CI 保留完整后端测试清单及制品复验。
+
+| 实跑命令 | 结果 |
+| --- | --- |
+| `npm install --package-lock-only --offline --ignore-scripts --no-audit --no-fund` | 成功。原依赖 got、abbrev、nopt 对当前 Node 有引擎警告 |
+| `npm run backend:typecheck`、`npm run backend:build` | 两工程通过，1,101 个 TS 源对应 3,303 个输出 |
+| `npm run test:boundaries` | 图检查、6/0/0 和协议生成校验通过 |
+| `npm run test:r4` | 7 文件 46/0/0，含源码映射、篡改、审批红线、安装、回滚与离线部署计划 |
+| `npm run console:check`、`npm run console:test`、`npm run console:build` | 两项构建检查通过，40 文件 515/0/0 |
+| `node tests/consoleFrontendSmoke.mjs` | 本机 Chrome 回环，1440、736、320 三种宽度分别跑明暗主题及交互，每种宽度 113 项通过，合计 339 |
+| `node scripts/pack-agent.mjs` | 离线生成独立 Agent 和 Node OTA 包，包内清单与启动守卫校验通过 |
+| `npm run eval:v2` | 8 个计分场景 24/24，4 个必过项 12/12。pass@3 与 pass^3 均为 1，未触发否决 |
+| `npm run release:verify` | 本地临时制品校验通过，校验后自动删除 |
+| `node --test --test-timeout=60000 --test-concurrency=2 tests/agentModrinthCardRenderer.test.js tests/agentMindMapRenderer.test.js tests/agentTextImageRenderer.test.js tests/textImageDocument.browser.test.js` | 4 份真实浏览器和合成夹具测试，63/0/0 |
+| `npm run test:portable` | 由阶段命令调用，609 文件，6,046 项，6,027/0/19，跳过项同 R0 |
+| `npm run verify:phase` | 本机实际后端 613 文件，6,090/0/19，另有 209 个已声明缺失环境的文件未运行。前端 515/0/0，含类型、构建、迁移报告和离线评测 |
+
+本机 Windows 阶段命令按 `tests/suites/environment.json` 列出缺失能力与对应文件，包括 POSIX、Redis、符号链接、Info-ZIP、其他操作系统及已安装包。完整 CI 与原始 `npm test` 保留全清单，未在本机证明跨平台全清单通过。Chrome 与 Edge 的 GPU 子进程在当前受限身份下被拒绝访问。第一次阶段运行发生浏览器超时和一处旧构建提示断言失败。修正提示并在本地合成离线页面测试显式用 `SHILOH_TEST_ISOLATED_WINDOWS=1` 及本地 Chrome 路径，关闭这些夹具的浏览器内层沙箱。生产与 CI 的渲染器参数未变，须由 CI 在有原生浏览器沙箱的环境下复测。未执行任何真实部署或远程请求。

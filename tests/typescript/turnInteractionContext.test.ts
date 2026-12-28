@@ -2,8 +2,8 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import {buildSocialContinuity, buildTurnInteractionContext, buildTurnInteractionPrompt, withTurnInteractionEvidence, withTurnSocialInterpretation} from '../../src/modules/conversation/domain/turnInteractionContext.js'
-import type {InteractionKind, TurnEvidence} from '../../src/contracts/turnInteraction.js'
+import {buildSocialContinuity, buildTurnInteractionContext, buildTurnInteractionPrompt, withTurnInteractionEvidence, withTurnSocialInterpretation} from '../../packages/plugin-sdk/modules/conversation/domain/turnInteractionContext.js'
+import type {InteractionKind, TurnEvidence} from '../../packages/plugin-sdk/contracts/turnInteraction.js'
 
 interface Scenario {
   id: string

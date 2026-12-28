@@ -6,7 +6,7 @@ import type {
   MemoryRedactionRule,
   UnifiedCommitmentStatus,
   UnifiedScopeKey,
-} from '../../src/contracts/unifiedStorage.js'
+} from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
 import {
   assertValidUnifiedScopeKey,
   canScopeReadLongTermEntry,
@@ -19,7 +19,7 @@ import {
   selectRetentionTargets,
   serializeUnifiedScopeKey,
   tokenizeForSearch,
-} from '../../src/modules/storage/domain/unifiedStorageDomain.js'
+} from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
 
 const groupA: UnifiedScopeKey = { trustDomain: 'public', agentId: 'shiloh', scopeKind: 'group', scopeId: 'group-a' }
 const groupB: UnifiedScopeKey = { ...groupA, scopeId: 'group-b' }

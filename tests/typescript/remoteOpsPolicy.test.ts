@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
-import type { ActionRiskEvaluationInput } from '../../src/contracts/deviceGateway.js'
-import type { DeviceEnvSnapshot, DeviceTaskLease, UnifiedScopeKey } from '../../src/contracts/unifiedStorage.js'
-import { createDefaultActionRiskPolicy } from '../../src/modules/devices/domain/actionRiskPolicy.js'
-import { isValidLeaseWorkingDir } from '../../src/modules/devices/domain/taskLeasePolicy.js'
-import { applyUnifiedSqliteMigrations, UNIFIED_SQLITE_MIGRATIONS } from '../../src/modules/storage/infrastructure/sqliteMigrations.js'
-import { createSqliteRemoteOpsStore } from '../../src/modules/storage/infrastructure/sqliteRemoteOpsStore.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+import type { ActionRiskEvaluationInput } from '../../packages/plugin-sdk/contracts/deviceGateway.js'
+import type { DeviceEnvSnapshot, DeviceTaskLease, UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
+import { createDefaultActionRiskPolicy } from '../../packages/core/contracts/modules/devices/domain/actionRiskPolicy.js'
+import { isValidLeaseWorkingDir } from '../../packages/core/contracts/modules/devices/domain/taskLeasePolicy.js'
+import { applyUnifiedSqliteMigrations, UNIFIED_SQLITE_MIGRATIONS } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteMigrations.js'
+import { createSqliteRemoteOpsStore } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteRemoteOpsStore.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const scope: UnifiedScopeKey = { trustDomain: 'owner', agentId: 'agent-a', scopeKind: 'owner', scopeId: 'session-a' }
 const lease: DeviceTaskLease = {

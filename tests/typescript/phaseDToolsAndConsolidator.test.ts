@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
-import type { KernelToolContext, StreamingModelProvider } from '../../src/contracts/agentKernel.js'
-import type { ButlerMemoryConsolidationSettings } from '../../src/contracts/butlerBrain.js'
-import type { UnifiedScopeKey, UnifiedStoragePort } from '../../src/contracts/unifiedStorage.js'
-import { createJarvisBuiltinTools } from '../../src/modules/kernel/infrastructure/jarvisBuiltinTools.js'
-import { createButlerMemoryConsolidator } from '../../src/modules/memory/infrastructure/butlerMemoryConsolidator.js'
-import { normalizeGenericLifeInterests } from '../../src/modules/persona/domain/genericLifeInterests.js'
-import { serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+import type { KernelToolContext, StreamingModelProvider } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { ButlerMemoryConsolidationSettings } from '../../packages/plugin-sdk/contracts/butlerBrain.js'
+import type { UnifiedScopeKey, UnifiedStoragePort } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
+import { createJarvisBuiltinTools } from '../../apps/server/modules/kernel/infrastructure/jarvisBuiltinTools.js'
+import { createButlerMemoryConsolidator } from '../../packages/core/butler/memory/infrastructure/butlerMemoryConsolidator.js'
+import { normalizeGenericLifeInterests } from '../../packages/plugin-sdk/modules/persona/domain/genericLifeInterests.js'
+import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const hour = 3_600_000
 const day = 86_400_000

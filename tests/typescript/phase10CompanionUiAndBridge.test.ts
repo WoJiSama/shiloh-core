@@ -12,12 +12,12 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { Script } from 'node:vm'
 import { WebSocketServer } from 'ws'
-import type { DeviceGatewayFrame } from '../../src/contracts/deviceGateway.js'
-import type { PcDesktopWindowInfo } from '../../src/contracts/pcDesktopNode.js'
-import { createPcCompanionServer, pcCompanionContentSecurityPolicy } from '../../src/modules/devices/infrastructure/pcCompanionServer.js'
-import type { PcCompanionServerOptions } from '../../src/modules/devices/infrastructure/pcCompanionServer.js'
-import { pcCompanionHtml } from '../../src/modules/devices/infrastructure/pcCompanionUi.js'
-import type { PcDesktopNodeHandle } from '../../src/modules/devices/infrastructure/pcDesktopNode.js'
+import type { DeviceGatewayFrame } from '../../packages/plugin-sdk/contracts/deviceGateway.js'
+import type { PcDesktopWindowInfo } from '../../packages/core/contracts/pcDesktopNode.js'
+import { createPcCompanionServer, pcCompanionContentSecurityPolicy } from '../../packages/core/control-plane/devices/infrastructure/pcCompanionServer.js'
+import type { PcCompanionServerOptions } from '../../packages/core/control-plane/devices/infrastructure/pcCompanionServer.js'
+import { pcCompanionHtml } from '../../packages/core/control-plane/devices/infrastructure/pcCompanionUi.js'
+import type { PcDesktopNodeHandle } from '../../packages/core/control-plane/devices/infrastructure/pcDesktopNode.js'
 
 type Frame<T extends DeviceGatewayFrame['type']> = Extract<DeviceGatewayFrame, { type: T }>
 const deviceId = 'windows-owner'
@@ -462,7 +462,7 @@ test('new APIs require bridge credentials and reject cross-site navigation and r
 })
 
 test('the glass UI builds its DOM safely and serves script, style, image and native-hook contracts', async t => {
-  const source = await readFile(join(root, 'src/modules/devices/infrastructure/pcCompanionUi.ts'), 'utf8')
+  const source = await readFile(join(root, 'packages/core/control-plane/devices/infrastructure/pcCompanionUi.ts'), 'utf8')
   for (const content of [source, pcCompanionHtml]) {
     assert.doesNotMatch(content, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\b|new\s+Function|<select\b|new\s+Option|bl-chat|bl-agent|BL_CHAT|贾维斯/iu)
   }

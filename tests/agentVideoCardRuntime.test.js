@@ -1,33 +1,17 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { createAgentRedisFixture, redisAvailable } from './helpers/agentRedis.js'
-import { createAgentBindingDirectory, platformAccountKey } from '../dist/backend/modules/runtime/domain/agentBindings.js'
 
-// Build/package verification uses dist by default. Source mode is an explicit
-// development-only check and never writes shared build output.
-const root = fileURLToPath(new URL('../', import.meta.url)), urls = new Map()
-const sourceTest = process.env.SHILOH_AGENT_SOURCE_TEST === '1'
-const ts = sourceTest ? (await import('typescript')).default : undefined
-const moduleUrl = relative => sourceTest ? sourceUrl(relative) : pathToFileURL(path.join(root, relative.replace(/^src\//u, 'dist/backend/').replace(/\.ts$/u, '.js'))).href
-const fresh = new Set(['agentRuntime', 'agentTools', 'agentVideoCard', 'agentVideoSearchTools'])
-function sourceUrl(relative) {
-  if (urls.has(relative)) return urls.get(relative)
-  const compiled = ts.transpileModule(readFileSync(path.join(root, relative), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
-  const code = compiled.replace(/(\bfrom\s+)(['"])(\.[^'"]+)\2/gu, (_all, from, quote, specifier) => {
-    const dependency = path.relative(root, path.resolve(root, path.dirname(relative), specifier))
-    const url = fresh.has(path.basename(dependency, '.js')) ? sourceUrl(dependency.replace(/\.js$/u, '.ts')) : pathToFileURL(path.join(root, dependency.replace(/^src\//u, 'dist/backend/'))).href
-    return `${from}${quote}${url}${quote}`
-  })
-  const url = `data:text/javascript;base64,${Buffer.from(`${code}\n//# sourceURL=${relative.replace(/\.ts$/u, '.test-source.js')}`).toString('base64')}`
-  urls.set(relative, url); return url
-}
-const { createAgentRuntime } = await import(moduleUrl('src/core/agentRuntime.ts'))
-const { createAgentVideoSearchTools } = await import(moduleUrl('src/modules/media/infrastructure/agentVideoSearchTools.ts'))
-const { createAgentTools } = await import(moduleUrl('src/modules/tools/infrastructure/agentTools.ts'))
+import { importBilibiliHost } from './helpers/bilibiliQualitySource.mjs'
+
+const releaseRoot = fileURLToPath(new URL('../', import.meta.url))
+const load = relative => importBilibiliHost(relative, { releaseRoot })
+const { createAgentBindingDirectory, platformAccountKey } = await load('modules/runtime/domain/agentBindings.js')
+const { createAgentRuntime } = await load('core/agentRuntime.js')
+const { createAgentVideoSearchTools } = await load('modules/media/infrastructure/agentVideoSearchTools.js')
+const { createAgentTools } = await load('modules/tools/infrastructure/agentTools.js')
 const parameters = { type: 'object', properties: {}, required: [], additionalProperties: false }
 const card = { provider: 'bilibili', id: 'BV1xx411c7mD', title: '定向集成合成视频', author: '合成作者', durationSeconds: 123, pageUrl: 'https://www.bilibili.com/video/BV1xx411c7mD' }
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }

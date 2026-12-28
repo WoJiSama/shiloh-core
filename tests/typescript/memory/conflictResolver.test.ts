@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { resolveClaim } from '../../../src/modules/memory/infrastructure/engine/conflictResolver.js'
+import { resolveClaim } from '../../../apps/server/modules/memory/infrastructure/engine/conflictResolver.js'
 
 const A = { authority: 'mention', at: 100, by: ['x'] }   // 路人指认
 const B = { authority: 'self', at: 50, by: ['y'] }        // 本人自述（更旧但更权威）

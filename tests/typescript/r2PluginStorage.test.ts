@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { PluginData } from '../../src/contracts/pluginSdk.js'
-import { validatePluginId, validatePluginTable } from '../../src/modules/storage/domain/pluginNamespace.js'
-import { openUnifiedSqliteDatabase } from '../../src/modules/storage/infrastructure/sqliteDatabase.js'
-import { createSqlitePluginStorage, PLUGIN_SCHEMA_SQL, scrubSqlitePluginStorage } from '../../src/modules/storage/infrastructure/sqlitePluginStorage.js'
+import type { PluginData } from '../../packages/plugin-sdk/contracts/pluginSdk.js'
+import { validatePluginId, validatePluginTable } from '../../packages/core/contracts/modules/storage/domain/pluginNamespace.js'
+import { openUnifiedSqliteDatabase } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteDatabase.js'
+import { createSqlitePluginStorage, PLUGIN_SCHEMA_SQL, scrubSqlitePluginStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqlitePluginStorage.js'
 
 const scope = { tenantId: 'tenant', ownerUserId: 'owner', pluginId: 'official.fixture' }
 const options = { ...scope, tables: ['settings', 'cache'], isCurrent: () => true }

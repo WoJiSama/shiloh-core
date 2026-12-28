@@ -1,22 +1,22 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 
-import type { KernelModelRequest, StreamingModelProvider } from '../../src/contracts/agentKernel.js'
-import type { GroupGovernanceRule, GroupGovernanceSettings } from '../../src/contracts/butlerAutonomy.js'
-import type { ButlerBriefingSettings } from '../../src/contracts/butlerBrain.js'
-import type { JarvisEventInput } from '../../src/contracts/eventBus.js'
-import type { UnifiedScopeKey, UnifiedStoragePort } from '../../src/contracts/unifiedStorage.js'
-import { createDeviceNodeGateway } from '../../src/modules/devices/infrastructure/deviceNodeGateway.js'
-import { createButlerBriefingService } from '../../src/modules/events/infrastructure/butlerBriefingService.js'
-import { createJarvisEventBus } from '../../src/modules/events/infrastructure/jarvisEventBus.js'
-import { createJarvisOwnerBridge } from '../../src/modules/events/infrastructure/jarvisOwnerBridge.js'
+import type { KernelModelRequest, StreamingModelProvider } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { GroupGovernanceRule, GroupGovernanceSettings } from '../../packages/plugin-sdk/contracts/butlerAutonomy.js'
+import type { ButlerBriefingSettings } from '../../packages/plugin-sdk/contracts/butlerBrain.js'
+import type { JarvisEventInput } from '../../packages/plugin-sdk/contracts/eventBus.js'
+import type { UnifiedScopeKey, UnifiedStoragePort } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
+import { createDeviceNodeGateway } from '../../packages/core/control-plane/devices/infrastructure/deviceNodeGateway.js'
+import { createButlerBriefingService } from '../../packages/core/butler/events/infrastructure/butlerBriefingService.js'
+import { createJarvisEventBus } from '../../packages/core/control-plane/events/infrastructure/jarvisEventBus.js'
+import { createJarvisOwnerBridge } from '../../packages/core/control-plane/events/infrastructure/jarvisOwnerBridge.js'
 import {
   createPersonaVoiceRenderer,
   type PersonaVoiceRenderer,
   type VoiceRenderRequest,
-} from '../../src/modules/persona/infrastructure/personaVoiceRenderer.js'
-import { createQqGroupGovernanceEngine } from '../../src/modules/qqChannel/infrastructure/qqGroupGovernanceEngine.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+} from '../../apps/server/modules/persona/infrastructure/personaVoiceRenderer.js'
+import { createQqGroupGovernanceEngine } from '../../apps/server/modules/qqChannel/infrastructure/qqGroupGovernanceEngine.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const agentId = 'shiloh'
 const ownerUserId = 'owner-1'

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import type { AliasEntry, MemoryEntity } from '../../../src/contracts/memoryEngine.js'
-import { resolveMentions } from '../../../src/modules/memory/infrastructure/engine/mentionResolver.js'
+import type { AliasEntry, MemoryEntity } from '../../../packages/core/contracts/memoryEngine.js'
+import { resolveMentions } from '../../../apps/server/modules/memory/infrastructure/engine/mentionResolver.js'
 
 const metadata = { by: [], createdBy: '', sourceMessageId: '', proposalId: '' }
 const aliasDoc: Record<string, AliasEntry> = {

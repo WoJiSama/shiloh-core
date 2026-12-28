@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { extractImageResult } from '../../src/modules/image/domain/imageResult.js'
-import { selectImageEditBase, canUseRecentImage } from '../../src/modules/image/domain/imageSourcePolicy.js'
-import { classifyImageTaskPolicy } from '../../src/modules/image/domain/imageTaskPolicy.js'
-import { classifyImageFailure, buildImageFailureReply } from '../../src/modules/image/domain/imageFailurePolicy.js'
-import { buildVisibleFailureDetail } from '../../src/modules/models/domain/visibleFailure.js'
-import { serializeMultipartFormData } from '../../src/modules/image/infrastructure/multipartFormData.js'
+import { extractImageResult } from '../../apps/server/modules/image/domain/imageResult.js'
+import { selectImageEditBase, canUseRecentImage } from '../../apps/server/modules/image/domain/imageSourcePolicy.js'
+import { classifyImageTaskPolicy } from '../../packages/plugin-sdk/modules/image/domain/imageTaskPolicy.js'
+import { classifyImageFailure, buildImageFailureReply } from '../../apps/server/modules/image/domain/imageFailurePolicy.js'
+import { buildVisibleFailureDetail } from '../../apps/server/modules/models/domain/visibleFailure.js'
+import { serializeMultipartFormData } from '../../apps/server/modules/image/infrastructure/multipartFormData.js'
 
 test('image result extraction retains URI/base64 and rejects non-image prose', () => {
   assert.equal(extractImageResult('![image](data:image/png;base64,YQ==)'), 'base64://YQ==')

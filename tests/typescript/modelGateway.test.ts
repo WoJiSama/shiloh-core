@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createFetchWithTimeout } from '../../src/adapters/modelFetch.js'
-import type { ChatProviderConfig } from '../../src/contracts/modelGateway.js'
-import { classifyChatRequestFailure, executeChatRequestWithRecovery } from '../../src/modules/models/application/chatRequestRecovery.js'
-import { buildChatRequestData, resolveChatModel } from '../../src/modules/models/domain/modelGateway.js'
+import { createFetchWithTimeout } from '../../apps/server/adapters/modelFetch.js'
+import type { ChatProviderConfig } from '../../packages/plugin-sdk/contracts/modelGateway.js'
+import { classifyChatRequestFailure, executeChatRequestWithRecovery } from '../../apps/server/modules/models/application/chatRequestRecovery.js'
+import { buildChatRequestData, resolveChatModel } from '../../apps/server/modules/models/domain/modelGateway.js'
 
 const CONFIG: ChatProviderConfig = {
   providers: 'oneapi',
@@ -39,7 +39,7 @@ test('tools are injected only when enabled and selected, and a forced tool is fo
 
 test('the compiled default fetchWithTimeout uses the platform fetch', async () => {
   const artifactUrl = new URL('../../../dist/backend/adapters/modelFetch.js', import.meta.url)
-  const { fetchWithTimeout }: typeof import('../../src/adapters/modelFetch.js') = await import(artifactUrl.href)
+  const { fetchWithTimeout }: typeof import('../../apps/server/adapters/modelFetch.js') = await import(artifactUrl.href)
   const response = await fetchWithTimeout('data:text/plain,ok', { method: 'GET' }, 5000)
   assert.equal(response.status, 200)
 })

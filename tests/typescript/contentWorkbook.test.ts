@@ -1,9 +1,9 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
-import {createAiMindMapTool} from '../../src/modules/content/infrastructure/AiMindMapTool.js'
-import {createExcelWorkbookTool} from '../../src/modules/content/infrastructure/ExcelWorkbookTool.js'
-import {parseExcelEvent} from '../../src/modules/content/infrastructure/excelFileContext.js'
+import {createAiMindMapTool} from '../../apps/server/modules/content/infrastructure/AiMindMapTool.js'
+import {createExcelWorkbookTool} from '../../apps/server/modules/content/infrastructure/ExcelWorkbookTool.js'
+import {parseExcelEvent} from '../../apps/server/modules/content/infrastructure/excelFileContext.js'
 import ExcelJS from 'exceljs'
 
 test('Excel cache deduplicates loads and rejects failed load entries',async()=>{

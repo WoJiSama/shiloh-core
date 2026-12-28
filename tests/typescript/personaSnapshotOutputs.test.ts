@@ -1,14 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {withPersonaSnapshot} from '../../src/modules/conversation/domain/personaSnapshotConfig.js'
-import {createReplyRendering, type ReplyDeliveryPort, type ReplyEvent} from '../../src/modules/conversation/application/replyRendering.js'
-import {createForbiddenWordGuard} from '../../src/modules/conversation/domain/forbiddenWordGuard.js'
-import {BananaTool} from '../../src/modules/toolSupport/infrastructure/BananaTool.js'
-import {createGoogleImageAnalysisTool} from '../../src/modules/toolSupport/infrastructure/GoogleAnalysisTool.js'
-import {createGoogleImageEditTool} from '../../src/modules/toolSupport/infrastructure/GoogleImageEditTool.js'
-import {createPersonaFeedbackModule} from '../../src/modules/memory/infrastructure/personaFeedbackManager.js'
-import type {DrawBridge, DrawEvent} from '../../src/contracts/bananaTool.js'
-import type {PersonaSnapshot} from '../../src/contracts/persona.js'
+import {withPersonaSnapshot} from '../../apps/server/modules/conversation/domain/personaSnapshotConfig.js'
+import {createReplyRendering, type ReplyDeliveryPort, type ReplyEvent} from '../../apps/server/modules/conversation/application/replyRendering.js'
+import {createForbiddenWordGuard} from '../../apps/server/modules/conversation/domain/forbiddenWordGuard.js'
+import {BananaTool} from '../../apps/server/modules/toolSupport/infrastructure/BananaTool.js'
+import {createGoogleImageAnalysisTool} from '../../apps/server/modules/toolSupport/infrastructure/GoogleAnalysisTool.js'
+import {createGoogleImageEditTool} from '../../apps/server/modules/toolSupport/infrastructure/GoogleImageEditTool.js'
+import {createPersonaFeedbackModule} from '../../apps/server/modules/memory/infrastructure/personaFeedbackManager.js'
+import type {DrawBridge, DrawEvent} from '../../packages/core/contracts/bananaTool.js'
+import type {PersonaSnapshot} from '../../packages/plugin-sdk/contracts/persona.js'
 
 function snapshot(name: string, guard = true): PersonaSnapshot {
   return Object.freeze({botId: '99', personaId: name, personaVersion: 'v1', personaName: name,

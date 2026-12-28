@@ -4,15 +4,15 @@ import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import WebSocket from 'ws'
-import type { Job } from '../../src/contracts/deviceProtocolV2.js'
+import type { Job } from '../../packages/core/contracts/deviceProtocolV2.js'
 import {
   DEVICE_PROTOCOL_V2_MAX_FRAME_BYTES,
   deviceProtocolV2ReconnectDelay,
   isDeviceProtocolV2Endpoint,
   parseDeviceProtocolV2Frame,
   validateDeviceProtocolV2Frame,
-} from '../../src/modules/devices/domain/deviceProtocolV2.js'
-import { createWsDeviceV2Server } from '../../src/modules/devices/infrastructure/wsDeviceV2Server.js'
+} from '../../packages/core/control-plane/devices/domain/deviceProtocolV2.js'
+import { createWsDeviceV2Server } from '../../packages/core/control-plane/devices/infrastructure/wsDeviceV2Server.js'
 
 const samples = JSON.parse(readFileSync('protocol/v2/samples.json', 'utf8'))
 const hello = samples.valid.find((frame: { type: string }) => frame.type === 'hello')

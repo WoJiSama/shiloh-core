@@ -10,10 +10,10 @@
     "eval:tools": "node scripts/tool-exposure-eval.mjs",
     "eval:v2": "node scripts/v2-agent-eval.mjs",
     "persona:replay": "node scripts/personaReplay.mjs",
-    "console:dev": "npm --prefix console/frontend run dev",
+    "console:dev": "npm --prefix packages/console run dev",
     "console:build": "node scripts/console-build.mjs",
-    "console:check": "npm --prefix console/frontend run typecheck",
-    "console:test": "npm --prefix console/frontend test",
+    "console:check": "npm --prefix packages/console run typecheck",
+    "console:test": "npm --prefix packages/console test",
     "console:start": "node console/server.js",
     "console:smoke": "node tests/consoleFrontendSmoke.mjs",
     "agent:start": "node scripts/start-agent.mjs",
@@ -38,9 +38,10 @@
     "test:boundaries": "node scripts/check-boundaries.mjs && node --test tests/r2Boundaries.test.js && npm run protocol:check",
     "test:artifacts": "node --test tests/backendArtifacts.test.js",
     "migration:report": "node scripts/migration-report.mjs",
-    "verify:phase": "npm run backend:typecheck && npm run test:boundaries && npm run console:build && npm test && npm run console:check && npm run console:test && npm run migration:report",
+    "verify:phase": "npm run backend:typecheck && npm run test:boundaries && npm run console:build && npm run backend:test -- --phase && npm run console:check && npm run console:test && npm run migration:report && npm run eval:v2",
     "release:pack": "node scripts/release.mjs pack",
-    "release:verify": "node scripts/release.mjs verify"
+    "release:verify": "node scripts/release.mjs verify",
+    "test:r4": "node scripts/backend-test.mjs --file tests/typescript/r4Evaluation.test.ts --file tests/typescript/wp6TurnTraceAndEval.test.ts --file tests/r2Boundaries.test.js --file tests/backendArtifacts.test.js --file tests/migrationTooling.test.js --file tests/r4Release.test.js --file tests/r4Layout.test.js"
   },
   "repository": {
     "type": "git",
@@ -87,5 +88,11 @@
   },
   "engines": {
     "node": ">=22.15.0"
-  }
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/server",
+    "plugins/*",
+    "clients/*"
+  ]
 }

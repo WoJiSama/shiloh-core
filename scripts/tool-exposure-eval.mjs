@@ -22,7 +22,7 @@ export async function main(argv=process.argv.slice(2)){
   const sha=value=>createHash('sha256').update(value).digest('hex')
   const manifest=await fs.readFile(path.join(root,'dist/backend/manifest.json'))
   const fixtureFile=path.resolve(root,args.get('--fixtures')||'tests/fixtures/toolIntentScenarios.json')
-  report.provenance={runtime:'current compiled source',manifestSha256:sha(manifest),sourcesSha256:sha(JSON.stringify(JSON.parse(manifest).sources)),fixtureSha256:sha(await fs.readFile(fixtureFile)),evaluatorSha256:sha(await fs.readFile(path.join(root,'src/scripts/toolExposureEval.ts')))}
+  report.provenance={runtime:'current compiled source',manifestSha256:sha(manifest),sourcesSha256:sha(JSON.stringify(JSON.parse(manifest).sources)),fixtureSha256:sha(await fs.readFile(fixtureFile)),evaluatorSha256:sha(await fs.readFile(path.join(root,'apps/server/scripts/toolExposureEval.ts')))}
   console.log(api.formatExposureReport(report,{details:!flags.has('--summary')}))
   if(flags.has('--main-model')&&!flags.has('--live'))throw new Error('--main-model 需要同时传 --live')
   if(flags.has('--live')){

@@ -86,6 +86,6 @@ test('config services require revisions and reuse a real CAS repository without 
 })
 
 test('the neutral console source imports no plugin runtime, globals or service implementation', async () => {
-  const source = await readFile(new URL('../src/bootstrap/standaloneAgentConsole.ts', import.meta.url), 'utf8')
+  const source = await readFile(new URL('../apps/server/bootstrap/standaloneAgentConsole.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /globalThis\.|process\.env|YUNZAI|CONSOLE_PLUGIN_ROOT|message\.yaml|connectAgentRedis|consoleServer\.js/u)
 })

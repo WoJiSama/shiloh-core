@@ -19,7 +19,7 @@ test("plugin master switch treats false-like values as off", () => {
 
 test("AI conversation host delegates to guarded compiled entries", async () => {
   const {readSource}=await import('./helpers/pluginSources.js')
-  const source=readSource('src/modules/host/infrastructure/chatPlugin.ts')
+  const source=readSource('apps/server/modules/host/infrastructure/chatPlugin.ts')
   assert.match(source,/handleRandomReplySmartFn\(this,/)
   assert.match(source,/handleToolInnerFn\(this,/)
 })

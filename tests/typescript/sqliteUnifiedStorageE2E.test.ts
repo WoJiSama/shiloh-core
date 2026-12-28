@@ -6,20 +6,20 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
-import { openUnifiedSqliteDatabase } from '../../src/modules/storage/infrastructure/sqliteDatabase.js'
-import { UNIFIED_SQLITE_MIGRATIONS } from '../../src/modules/storage/infrastructure/sqliteMigrations.js'
-import { createSqliteWorkingMemoryStore } from '../../src/modules/storage/infrastructure/sqliteWorkingMemoryStore.js'
+import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
+import { openUnifiedSqliteDatabase } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteDatabase.js'
+import { UNIFIED_SQLITE_MIGRATIONS } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteMigrations.js'
+import { createSqliteWorkingMemoryStore } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteWorkingMemoryStore.js'
 import {
   createUnifiedCommitmentBridge,
   createUnifiedPersonMemoryBridge,
   toUnifiedScopeKeyFromLegacy,
-} from '../../src/modules/storage/infrastructure/unifiedStorageAdapters.js'
+} from '../../packages/core/storage-sqlite/storage/infrastructure/unifiedStorageAdapters.js'
 import {
   previewUnifiedImport,
   type LegacyMigrationSnapshotV1,
-} from '../../src/modules/storage/infrastructure/unifiedStorageImporter.js'
+} from '../../packages/core/storage-sqlite/storage/infrastructure/unifiedStorageImporter.js'
 
 const agentId = 'shiloh-e2e'
 const ownerUserId = 'owner-001'

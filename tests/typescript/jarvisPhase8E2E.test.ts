@@ -3,10 +3,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import type { AgentConsoleAuthPort, AgentConsolePrincipal } from '../../src/contracts/agentConsole.js'
-import type { AgentMcpTools } from '../../src/modules/tools/infrastructure/agentMcpTools.js'
-import { createStandaloneAgentConsole } from '../../src/bootstrap/standaloneAgentConsole.js'
-import { createStandaloneJarvisRuntime } from '../../src/bootstrap/standaloneJarvisRuntime.js'
+import type { AgentConsoleAuthPort, AgentConsolePrincipal } from '../../packages/core/contracts/agentConsole.js'
+import type { AgentMcpTools } from '../../packages/core/control-plane/tools/infrastructure/agentMcpTools.js'
+import { createStandaloneAgentConsole } from '../../apps/server/bootstrap/standaloneAgentConsole.js'
+import { createStandaloneJarvisRuntime } from '../../apps/server/bootstrap/standaloneJarvisRuntime.js'
 
 function createOwnerAuth(): AgentConsoleAuthPort {
   const principal: AgentConsolePrincipal = { id: 'owner-p8', username: 'owner', via: 'token' }

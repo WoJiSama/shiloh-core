@@ -6,20 +6,20 @@ import type {
   KernelToolDefinition,
   ParticipationPreCheckInput,
   ParticipationPreCheckResult,
-} from '../../src/contracts/agentKernel.js'
-import type { QqIncomingTurnInput, QqKernelSettings, QqReplyDeliveryReceipt } from '../../src/contracts/qqKernelChannel.js'
-import type { UnifiedScopeKey } from '../../src/contracts/unifiedStorage.js'
-import { categorizeLegacyQqTool } from '../../src/modules/extensions/infrastructure/qqExtensionBridge.js'
-import { createAgentKernel, type AgentKernelOptions } from '../../src/modules/kernel/infrastructure/agentKernel.js'
-import { createQqMicroInteractionPolicy } from '../../src/modules/qqChannel/domain/qqMicroInteractionPolicy.js'
+} from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { QqIncomingTurnInput, QqKernelSettings, QqReplyDeliveryReceipt } from '../../packages/plugin-sdk/contracts/qqKernelChannel.js'
+import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
+import { categorizeLegacyQqTool } from '../../apps/server/modules/extensions/infrastructure/qqExtensionBridge.js'
+import { createAgentKernel, type AgentKernelOptions } from '../../packages/core/kernel/infrastructure/agentKernel.js'
+import { createQqMicroInteractionPolicy } from '../../plugins/channel-qq/modules/qqChannel/domain/qqMicroInteractionPolicy.js'
 import {
   DEFAULT_QQ_KERNEL_SETTINGS,
   evaluateQqParticipation,
   parseNaturalQqApproval,
-} from '../../src/modules/qqChannel/domain/qqParticipationPolicy.js'
-import { createQqAgentKernelRouter, type QqAgentKernelRouterOptions, type QqAmbientDecisionEvent } from '../../src/modules/qqChannel/infrastructure/qqAgentKernelRouter.js'
-import { createLightweightParticipationPreCheck } from '../../src/modules/qqChannel/infrastructure/qqParticipationPreCheck.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+} from '../../plugins/channel-qq/modules/qqChannel/domain/qqParticipationPolicy.js'
+import { createQqAgentKernelRouter, type QqAgentKernelRouterOptions, type QqAmbientDecisionEvent } from '../../apps/server/modules/qqChannel/infrastructure/qqAgentKernelRouter.js'
+import { createLightweightParticipationPreCheck } from '../../apps/server/modules/qqChannel/infrastructure/qqParticipationPreCheck.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const agentId = 'phase-a-agent'
 const ownerUserId = 'owner-1'

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { sideLLMCall } from '../../src/adapters/sideLLM.js'
+import { sideLLMCall } from '../../apps/server/adapters/sideLLM.js'
 
 const okResponse = () => new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }))
 

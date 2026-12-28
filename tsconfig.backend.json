@@ -3,7 +3,7 @@
     "target": "ES2022",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "rootDir": "src",
+    "rootDir": ".",
     "outDir": "dist/backend",
     "strict": true,
     "noUncheckedIndexedAccess": true,
@@ -18,6 +18,9 @@
     "sourceMap": true
   },
   "include": [
-    "src/**/*.ts"
+    "packages/core/**/*.ts",
+    "packages/plugin-sdk/**/*.ts",
+    "apps/server/**/*.ts",
+    "plugins/**/*.ts"
   ]
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {createFileUtils,type FileEvent,type FileUtilsPorts} from '../../src/modules/shared/infrastructure/fileUtils.js'
+import {createFileUtils,type FileEvent,type FileUtilsPorts} from '../../apps/server/modules/shared/infrastructure/fileUtils.js'
 const quiet={debug(_s:string){},info(_s:string){},warn(_s:string){},error(_s:string){}}
 function fixture(overrides:Partial<FileUtilsPorts>={}){return createFileUtils({cwd:'/tmp',logger:quiet,mimeTypes:{extension:()=>false,lookup:()=>false},redis:{get:async()=>null,set:async()=>{}},callOneBotApi:async()=>({data:[]}),image:path=>path,makeForwardMsg:async(_e,messages)=>messages,classifyMessageSegmentMedia:seg=>seg.type==='image'?'image':'other',...overrides})}
 test('forward output is capped at 100 nodes and does not retry ambiguous delivery failure',async()=>{

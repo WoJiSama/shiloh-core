@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {buildSocialContinuity, buildTurnInteractionContext, buildTurnInteractionPrompt, withTurnInteractionEvidence, withTurnSocialInterpretation} from '../../src/modules/conversation/domain/turnInteractionContext.js'
-import {loadTurnContinuity, recordTurnContinuity} from '../../src/modules/conversation/application/turnContinuity.js'
+import {buildSocialContinuity, buildTurnInteractionContext, buildTurnInteractionPrompt, withTurnInteractionEvidence, withTurnSocialInterpretation} from '../../packages/plugin-sdk/modules/conversation/domain/turnInteractionContext.js'
+import {loadTurnContinuity, recordTurnContinuity} from '../../apps/server/modules/conversation/application/turnContinuity.js'
 
 const persona = {personaId: 'social-pragmatics', personaVersion: 'v1', personaName: '岚'}
 const scope = {botId: '99', persona, speaker: {userId: '202', name: '小禾'}, addressee: {targetKind: 'bot'}}

@@ -11,8 +11,8 @@ import {
   removeBotAnchors,
   formatMemberDisplayName,
   buildQqAvatarUrl
-} from "../../src/modules/conversation/domain/messageContext.js"
-import { sanitizePseudoToolLine, sanitizeFinalReplyText, stripCqMarkup } from "../../src/modules/conversation/domain/replySanitizer.js"
+} from "../../plugins/channel-qq/modules/conversation/domain/messageContext.js"
+import { sanitizePseudoToolLine, sanitizeFinalReplyText, stripCqMarkup } from "../../packages/plugin-sdk/modules/conversation/domain/replySanitizer.js"
 
 test("提及识别:bot 名与前缀锚点", () => {
   assert.equal(hasBotTextAnchor("希洛 在吗", "希洛", []), true)

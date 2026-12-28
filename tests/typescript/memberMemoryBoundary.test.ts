@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {resolveExplicitMemberTarget, resolveMemberInfoIntent, hasUnresolvedMemberReference, validateMemberQueryTarget} from '../../src/modules/tools/domain/memberMemoryIntent.js'
-import type { MemberQueryTargetValidation } from '../../src/modules/tools/domain/memberMemoryIntent.js'
-import type { SemanticMember } from '../../src/contracts/toolExecution.js'
+import {resolveExplicitMemberTarget, resolveMemberInfoIntent, hasUnresolvedMemberReference, validateMemberQueryTarget} from '../../packages/plugin-sdk/modules/tools/domain/memberMemoryIntent.js'
+import type { MemberQueryTargetValidation } from '../../packages/plugin-sdk/modules/tools/domain/memberMemoryIntent.js'
+import type { SemanticMember } from '../../packages/plugin-sdk/contracts/toolExecution.js'
 
 const memberMap = new Map([
   [123, {user_id: 123, nickname: '小明'}],

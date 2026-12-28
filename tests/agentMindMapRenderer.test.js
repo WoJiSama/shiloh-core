@@ -1,3 +1,4 @@
+import { launchOfflineFixture } from './helpers/offlineChromium.js'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
@@ -178,7 +179,7 @@ test('real Chromium renders local Markmap nodes, safe inline formatting and host
   const observed = { requests: [], closed: false }
   const markdown = '# 思维导图 **Plan**\n## a < b & c\n### 行内 `code` 与 *强调*\n## &lt;img src="http://127.0.0.1/private" onerror="alert(1)"&gt;\n## [链接](https://evil.example/steal)\n## ![图片](file:///etc/passwd)\n## &lt;/script&gt;&lt;script&gt;fetch("https://evil.example")&lt;/script&gt;'
   const renderer = createAgentMindMapRenderer({ launch: async options => {
-    const browser = await puppeteer.launch({ ...options, executablePath: browserPath })
+    const browser = await launchOfflineFixture({ ...options, executablePath: browserPath })
     const newPage = browser.newPage.bind(browser), close = browser.close.bind(browser)
     browser.newPage = async () => {
       const page = await newPage(), screenshot = page.screenshot.bind(page)
@@ -244,7 +245,7 @@ test('real Chromium cancellation during page admission closes its page and brows
   assert.ok(browserPath, 'Chromium is required for cancellation acceptance')
   const controller = new AbortController(), observed = { screenshots: 0, closed: false, pageClosed: false }
   const renderer = createAgentMindMapRenderer({ launch: async options => {
-    const browser = await puppeteer.launch({ ...options, executablePath: browserPath })
+    const browser = await launchOfflineFixture({ ...options, executablePath: browserPath })
     const newPage = browser.newPage.bind(browser), close = browser.close.bind(browser)
     browser.newPage = async () => {
       const page = await newPage(), screenshot = page.screenshot.bind(page)
@@ -267,7 +268,7 @@ test('real Chromium visible-text policy rejects formatting and entities before s
   for (const [markdown, forbidden] of [['# blo**ck**ed', 'blocked'], ['# blo&#99;ked', 'blocked'], ['# sec`ret`', 'secret']]) await t.test(markdown, async () => {
     let screenshots = 0, checked = '', closed = false
     const renderer = createAgentMindMapRenderer({ launch: async options => {
-      const browser = await puppeteer.launch({ ...options, executablePath: browserPath })
+      const browser = await launchOfflineFixture({ ...options, executablePath: browserPath })
       const newPage = browser.newPage.bind(browser), close = browser.close.bind(browser)
       browser.newPage = async () => {
         const page = await newPage(), screenshot = page.screenshot.bind(page)

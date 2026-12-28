@@ -6,6 +6,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { root, digestFiles, filesUnder, verifyBackend } from '../scripts/lib/build-support.mjs'
+import { backendOutput } from '../scripts/lib/workspace-layout.mjs'
 import { verifyRelease, installRelease, rollbackRelease, safePath, selectRuntimeFiles } from '../scripts/release.mjs'
 
 async function temporary(t) {
@@ -91,7 +92,7 @@ test('backend manifest rejects corrupted output and stale source fingerprints', 
   await verifyBackend(directory, { source: true })
   const filename = path.join(directory, 'manifest.json')
   const manifest = JSON.parse(await fs.readFile(filename, 'utf8'))
-  manifest.sources['src/stale.ts'] = 'stale'
+  manifest.sources['packages/core/stale.ts'] = 'stale'
   await fs.writeFile(filename, JSON.stringify(manifest))
   await assert.rejects(verifyBackend(directory, { source: true }), /source differs/)
   await write(directory, 'modules/messaging/domain/forwardBatches.js', 'corrupted')
@@ -179,7 +180,7 @@ test('registered pure compatibility entries load the exact emitted exports', asy
     assert.equal(verifyCompatibility(item, await fs.readFile(path.join(root, item.legacy), 'utf8')), true, item.legacy)
     const legacy = await import(new URL('../' + item.legacy, import.meta.url))
     const targets = await Promise.all([item.implementation, ...(item.additionalImplementations || [])].map(source =>
-      import(new URL('../' + source.replace(/^src\//, 'dist/backend/').replace(/\.ts$/, '.js'), import.meta.url))))
+      import(new URL('../dist/backend/' + backendOutput(source), import.meta.url))))
     for (const [name, value] of Object.entries(legacy)) {
       assert.ok(targets.some(target => Object.hasOwn(target, name) && target[name] === value), `${item.legacy}:${name}`)
     }

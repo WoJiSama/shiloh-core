@@ -7,20 +7,20 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import type { KernelStreamEvent, KernelToolContext, KernelToolExecutionResult } from '../../src/contracts/agentKernel.js'
-import type { DeviceGatewayFrame } from '../../src/contracts/deviceGateway.js'
-import type { PcDesktopToolName, PcDesktopWindowInfo } from '../../src/contracts/pcDesktopNode.js'
-import { companionToolLabel } from '../../src/modules/devices/domain/companionPresentation.js'
-import { buildDeviceKernelToolName } from '../../src/modules/devices/domain/deviceProtocol.js'
+import type { KernelStreamEvent, KernelToolContext, KernelToolExecutionResult } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { DeviceGatewayFrame } from '../../packages/plugin-sdk/contracts/deviceGateway.js'
+import type { PcDesktopToolName, PcDesktopWindowInfo } from '../../packages/core/contracts/pcDesktopNode.js'
+import { companionToolLabel } from '../../packages/plugin-sdk/modules/devices/domain/companionPresentation.js'
+import { buildDeviceKernelToolName } from '../../packages/plugin-sdk/modules/devices/domain/deviceProtocol.js'
 import {
   clampPcPortLimit, clampPcProcessLimit, clampPcSearchLimit, isProtectedProcessName,
   validateHttpTargetUrl, validateKillTarget, validateMediaAction, validateShellCommand,
-} from '../../src/modules/devices/domain/pcDesktopPolicy.js'
-import { createDeviceNodeGateway } from '../../src/modules/devices/infrastructure/deviceNodeGateway.js'
-import { createPcDesktopAdapters, createPcDesktopNode, type PcDesktopNodeOptions } from '../../src/modules/devices/infrastructure/pcDesktopNode.js'
-import { createLoopbackDeviceConnector } from '../../src/modules/devices/infrastructure/serverOpsNode.js'
-import { createAgentKernel } from '../../src/modules/kernel/infrastructure/agentKernel.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+} from '../../packages/core/contracts/modules/devices/domain/pcDesktopPolicy.js'
+import { createDeviceNodeGateway } from '../../packages/core/control-plane/devices/infrastructure/deviceNodeGateway.js'
+import { createPcDesktopAdapters, createPcDesktopNode, type PcDesktopNodeOptions } from '../../packages/core/control-plane/devices/infrastructure/pcDesktopNode.js'
+import { createLoopbackDeviceConnector } from '../../packages/core/control-plane/devices/infrastructure/serverOpsNode.js'
+import { createAgentKernel } from '../../packages/core/kernel/infrastructure/agentKernel.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const device = { deviceId: 'owner-pc.v2', name: 'Owner PC', platform: 'windows_pc', ownerUserId: 'pc-owner' } as const
 const owner: KernelToolContext = {

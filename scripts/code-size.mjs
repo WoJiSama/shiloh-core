@@ -52,7 +52,9 @@ async function measure(ref) {
     ten.add(name, code)
   }
   const finished = once(archive, 'finish')
-  archive.end(git('archive', '--format=tar', commit, 'src', 'console', 'utils', 'tools'))
+  const trees = new Set(git('ls-tree', '-d', '--name-only', commit).toString().trim().split('\n'))
+  const roots = ['src', 'console', 'utils', 'tools', 'packages', 'apps', 'plugins', 'clients'].filter(name => trees.has(name))
+  archive.end(git('archive', '--format=tar', commit, ...roots))
   await finished
   return { commit, files, lines, six: six.report(), ten: ten.report() }
 }

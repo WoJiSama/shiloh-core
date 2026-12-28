@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import type { KernelMessageAttachment } from '../../src/contracts/agentKernel.js'
-import { MAX_QQ_TURN_IMAGES, type QqIncomingTurnInput } from '../../src/contracts/qqKernelChannel.js'
+import type { KernelMessageAttachment } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import { MAX_QQ_TURN_IMAGES, type QqIncomingTurnInput } from '../../packages/plugin-sdk/contracts/qqKernelChannel.js'
 import {
   createQqMicroInteractionPolicy,
   isShortWakeSetupMessage,
-} from '../../src/modules/qqChannel/domain/qqMicroInteractionPolicy.js'
+} from '../../plugins/channel-qq/modules/qqChannel/domain/qqMicroInteractionPolicy.js'
 import {
   createQqMessageCoalescer,
   mergeQqIncomingBatch,
-} from '../../src/modules/qqChannel/infrastructure/qqMessageCoalescer.js'
+} from '../../plugins/channel-qq/modules/qqChannel/infrastructure/qqMessageCoalescer.js'
 
 function makeIncoming(overrides: Partial<QqIncomingTurnInput> = {}): QqIncomingTurnInput {
   return {

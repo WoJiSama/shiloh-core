@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import type { PluginData, PluginInvocation } from '../../src/contracts/pluginSdk.js'
-import type { PackTool, ScenePack } from '../../src/contracts/scenePack.js'
-import { compileScenePack, createScenePackToolLock, getScenePackMetadata } from '../../src/modules/extensions/infrastructure/scenePack.js'
+import type { PluginData, PluginInvocation } from '../../packages/plugin-sdk/contracts/pluginSdk.js'
+import type { PackTool, ScenePack } from '../../packages/plugin-sdk/contracts/scenePack.js'
+import { compileScenePack, createScenePackToolLock, getScenePackMetadata } from '../../packages/core/control-plane/extensions/infrastructure/scenePack.js'
 
 function fixture() {
   const lookup: PackTool = {

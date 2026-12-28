@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveImageGenerationConfigs, resolveImageEditConfigs, normalizeImageProviderParameter } from '../../src/modules/image/domain/providerConfig.js';
-import { generateImageWithFallbacks } from '../../src/modules/image/application/legacyImageGeneration.js';
+import { resolveImageGenerationConfigs, resolveImageEditConfigs, normalizeImageProviderParameter } from '../../apps/server/modules/image/domain/providerConfig.js';
+import { generateImageWithFallbacks } from '../../apps/server/modules/image/application/legacyImageGeneration.js';
 
 test('external malformed root and provider list values do not become phantom channels', () => {
   for (const value of [null, 1, 'invalid', [], { imageGenerationAiConfig: null }, { imageEditAiConfig: 42 }]) {

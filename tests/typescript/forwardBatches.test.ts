@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { sendForwardBatches } from '../../src/modules/messaging/domain/forwardBatches.js'
+import { sendForwardBatches } from '../../apps/server/modules/messaging/domain/forwardBatches.js'
 
 for (const [count, sizes] of [
   [100, [100]],

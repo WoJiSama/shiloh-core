@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-const companionDir = fileURLToPath(new URL('../../../tools/windows-companion/', import.meta.url))
+const companionDir = fileURLToPath(new URL('../../../clients/windows-companion/', import.meta.url))
 const readSource = (name: string) => readFile(join(companionDir, name), 'utf8')
 
 test('the Windows companion project targets PerMonitorV2 WinForms with the four native forms', async () => {

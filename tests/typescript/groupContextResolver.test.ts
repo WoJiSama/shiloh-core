@@ -1,8 +1,8 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import { collectForwardContext, formatGroupContextImagePrompt, normalizeMessageSegments, resolveGroupContextAssets } from '../../src/modules/conversation/infrastructure/groupContextResolver.js'
-import type { ContextRecord } from '../../src/modules/conversation/infrastructure/groupContextResolver.js'
-import {parseForwardCompleteness} from '../../src/modules/conversation/domain/forwardCompleteness.js'
+import { collectForwardContext, formatGroupContextImagePrompt, normalizeMessageSegments, resolveGroupContextAssets } from '../../apps/server/modules/conversation/infrastructure/groupContextResolver.js'
+import type { ContextRecord } from '../../apps/server/modules/conversation/infrastructure/groupContextResolver.js'
+import {parseForwardCompleteness} from '../../apps/server/modules/conversation/domain/forwardCompleteness.js'
 const forward = (id: string) => ({type:'forward', id})
 const node = (text: string, extra: Record<string, unknown>[] = []) => ({sender:{user_id:7, nickname:'speaker'}, message:[{type:'text', text}, ...extra]})
 const image = (url: string) => ({ type: 'image', url })

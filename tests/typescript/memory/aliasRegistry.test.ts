@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { upsertAlias, resolveAlias } from '../../../src/modules/memory/infrastructure/engine/aliasRegistry.js'
+import { upsertAlias, resolveAlias } from '../../../apps/server/modules/memory/infrastructure/engine/aliasRegistry.js'
 
 test('upsert new alias adds entry', () => {
   const doc = {}

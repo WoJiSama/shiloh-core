@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import type { KernelToolContext } from '../../src/contracts/agentKernel.js'
-import type { DeviceGatewayFrame, DeviceNodeGateway } from '../../src/contracts/deviceGateway.js'
-import type { JarvisEventInput } from '../../src/contracts/eventBus.js'
-import type { ServerOpsHealthSnapshot, ServerOpsToolName } from '../../src/contracts/serverOpsNode.js'
-import { buildDeviceKernelToolName } from '../../src/modules/devices/domain/deviceProtocol.js'
+import type { KernelToolContext } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { DeviceGatewayFrame, DeviceNodeGateway } from '../../packages/plugin-sdk/contracts/deviceGateway.js'
+import type { JarvisEventInput } from '../../packages/plugin-sdk/contracts/eventBus.js'
+import type { ServerOpsHealthSnapshot, ServerOpsToolName } from '../../packages/core/contracts/serverOpsNode.js'
+import { buildDeviceKernelToolName } from '../../packages/plugin-sdk/modules/devices/domain/deviceProtocol.js'
 import {
   clampJournalLines,
   evaluateServerHealthAlerts,
@@ -17,12 +17,12 @@ import {
   parseDockerPsOutput,
   validateContainerName,
   validateUnitName,
-} from '../../src/modules/devices/domain/serverOpsPolicy.js'
-import { createDeviceNodeGateway } from '../../src/modules/devices/infrastructure/deviceNodeGateway.js'
-import { createLoopbackDeviceConnector, createServerOpsNode } from '../../src/modules/devices/infrastructure/serverOpsNode.js'
-import { attachWsSocketToGateway, createWsDeviceClientTransport } from '../../src/modules/devices/infrastructure/wsDeviceTransport.js'
-import { createAgentKernel } from '../../src/modules/kernel/infrastructure/agentKernel.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+} from '../../packages/core/control-plane/devices/domain/serverOpsPolicy.js'
+import { createDeviceNodeGateway } from '../../packages/core/control-plane/devices/infrastructure/deviceNodeGateway.js'
+import { createLoopbackDeviceConnector, createServerOpsNode } from '../../packages/core/control-plane/devices/infrastructure/serverOpsNode.js'
+import { attachWsSocketToGateway, createWsDeviceClientTransport } from '../../packages/core/control-plane/devices/infrastructure/wsDeviceTransport.js'
+import { createAgentKernel } from '../../packages/core/kernel/infrastructure/agentKernel.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const device = { deviceId: 'nas-01', name: 'Backup NAS', platform: 'nas', ownerUserId: 'owner-01' } as const
 const agentId = 'shiloh'

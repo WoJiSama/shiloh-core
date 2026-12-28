@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { test, type TestContext } from 'node:test'
-import { createJarvisEventBus } from '../../src/modules/events/infrastructure/jarvisEventBus.js'
-import { createJarvisOwnerBridge } from '../../src/modules/events/infrastructure/jarvisOwnerBridge.js'
-import { createDeferredEventWorker, createProactiveScheduler } from '../../src/modules/events/infrastructure/proactiveScheduler.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
-import { applyUnifiedSqliteMigrations, UNIFIED_SQLITE_MIGRATIONS } from '../../src/modules/storage/infrastructure/sqliteMigrations.js'
-import { createUnifiedCommitmentBridge } from '../../src/modules/storage/infrastructure/unifiedStorageAdapters.js'
+import { createJarvisEventBus } from '../../packages/core/control-plane/events/infrastructure/jarvisEventBus.js'
+import { createJarvisOwnerBridge } from '../../packages/core/control-plane/events/infrastructure/jarvisOwnerBridge.js'
+import { createDeferredEventWorker, createProactiveScheduler } from '../../packages/core/control-plane/events/infrastructure/proactiveScheduler.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
+import { applyUnifiedSqliteMigrations, UNIFIED_SQLITE_MIGRATIONS } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteMigrations.js'
+import { createUnifiedCommitmentBridge } from '../../packages/core/storage-sqlite/storage/infrastructure/unifiedStorageAdapters.js'
 
 const target = { trustDomain: 'owner', agentId: 'a', scopeKind: 'owner', scopeId: 'o' } as const
 const common = { target, agentId: 'a', trustDomain: 'owner', createdBy: 'o', scheduleAt: 1, now: 1 } as const

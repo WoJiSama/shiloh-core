@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { recordEpisode, recallEpisodes, resetEpisodicMemoryForTests } from '../../src/modules/memory/infrastructure/episodicMemory.js'
+import { recordEpisode, recallEpisodes, resetEpisodicMemoryForTests } from '../../apps/server/modules/memory/infrastructure/episodicMemory.js'
 
 test('episodic caches isolate equal group ids in different data roots', () => {
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'episode-contract-'))

@@ -1,9 +1,9 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {createConversationEntryPolicy,type EntryHost} from '../../src/modules/conversation/infrastructure/conversationEntryPolicy.js'
-import {createForbiddenWordGuard} from '../../src/modules/conversation/domain/forbiddenWordGuard.js'
-import {createGroupRuntime} from '../../src/modules/runtime/application/groupRuntime.js'
-import {__resetPrivateChatForTest} from '../../src/modules/conversation/domain/privateChat.js'
+import {createConversationEntryPolicy,type EntryHost} from '../../apps/server/modules/conversation/infrastructure/conversationEntryPolicy.js'
+import {createForbiddenWordGuard} from '../../apps/server/modules/conversation/domain/forbiddenWordGuard.js'
+import {createGroupRuntime} from '../../apps/server/modules/runtime/application/groupRuntime.js'
+import {__resetPrivateChatForTest} from '../../apps/server/modules/conversation/domain/privateChat.js'
 const logger={info(_m:string){},warn(_m:string){},mark(_m:string){}}
 function fixture(){
  const guard=createForbiddenWordGuard(logger),events:string[]=[]

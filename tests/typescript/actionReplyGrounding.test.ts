@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {validateActionReply, buildActionReplyFallback} from '../../src/modules/conversation/domain/actionReplyGrounding.js'
-import type {TurnActionFacts, TurnTaskFact} from '../../src/contracts/turnActionFacts.js'
+import {validateActionReply, buildActionReplyFallback} from '../../apps/server/modules/conversation/domain/actionReplyGrounding.js'
+import type {TurnActionFacts, TurnTaskFact} from '../../packages/plugin-sdk/contracts/turnActionFacts.js'
 
 const fact = (overrides: Partial<TurnTaskFact> = {}): TurnTaskFact => ({
   taskId: 'job', requestMessageId: 'request', toolName: 'imageEdit', source: 'task_record', observedAt: Date.now(),

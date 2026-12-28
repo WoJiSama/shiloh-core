@@ -11,20 +11,22 @@ import YAML from 'yaml'
 // This suite deliberately loads source main, never a previously built release.
 const previousSourceTest = process.env.SHILOH_AGENT_SOURCE_TEST
 process.env.SHILOH_AGENT_SOURCE_TEST = '1'
-const { importBilibiliHost } = await import('./helpers/bilibiliQualitySource.mjs')
+const { agentHostModuleUrl, importBilibiliHost } = await import('./helpers/bilibiliQualitySource.mjs')
 if (previousSourceTest === undefined) delete process.env.SHILOH_AGENT_SOURCE_TEST
 else process.env.SHILOH_AGENT_SOURCE_TEST = previousSourceTest
 
 const key = Symbol.for('shiloh-test.dice-engine-startup'), state = 'globalThis[Symbol.for("shiloh-test.dice-engine-startup")]'
+const oneBotImplementation = agentHostModuleUrl('plugins/channel-qq/oneBotConnection.js').href
+const oneBotFacade = agentHostModuleUrl('adapters/oneBotConnection.js').href
 registerHooks({ load(url, context, next) {
-  if (/\/(?:src|dist\/backend)\/core\/agentRuntime\.(?:ts|js)$/u.test(url)) {
+  if (url === agentHostModuleUrl('core/agentRuntime.js').href) {
     return replaceStartupFunctions(next(url, context), ['createAgentRuntime'], `
       export function createAgentRuntime(options) { const g = ${state}; g.core = options; g.events.push('core_create'); return {
       runtime: { async runAdministration(_guard, run) { return run() } },
       async start() { g.events.push('core_start'); await g.onStart(options); process.emit('SIGTERM') },
       async stop() { g.events.push('core_stop') } } }`)
   }
-  if (/\/modules\/runtime\/infrastructure\/agentRedis\.(?:ts|js)$/u.test(url)) {
+  if (url === agentHostModuleUrl('modules/runtime/infrastructure/agentRedis.js').href) {
     return replaceStartupFunctions(next(url, context), ['connectAgentRedis', 'openAgentRedis'], `
       function unexpected(method) { const g = ${state}; g.storageCalls.push(method); throw Error('startup must not access dice state: ' + method) }
       const storage = Object.fromEntries(['get', 'mGet', 'set', 'del', 'eval'].map(method => [method, async () => unexpected(method)]));
@@ -39,19 +41,19 @@ registerHooks({ load(url, context, next) {
         storage, isCurrent: () => g.redisCurrent, async close() { g.events.push('redis_close') } } }`)
   }
   // Keep the real persistence/epoch implementation; replace only HTTP/auth I/O.
-  if (/\/bootstrap\/standaloneAgentConsole\.(?:ts|js)$/u.test(url)) {
+  if (url === agentHostModuleUrl('bootstrap/standaloneAgentConsole.js').href) {
     return replaceStartupFunctions(next(url, context), ['createStandaloneAgentConsole'], `
       import { createServer as createFixtureHttpServer } from 'node:http'
       export function createStandaloneAgentConsole(options) { const g = ${state}; g.console = options; return { server: createFixtureHttpServer(),
       async listen() { g.events.push('console_listen') }, async close() { g.events.push('console_close') } } }`)
   }
-  if (/\/bootstrap\/standaloneAgentConsoleAuth\.(?:ts|js)$/u.test(url)) {
+  if (url === agentHostModuleUrl('bootstrap/standaloneAgentConsoleAuth.js').href) {
     return replaceStartupFunctions(next(url, context), ['openStandaloneAgentConsoleAuth'], `
       export async function openStandaloneAgentConsoleAuth() { const g = ${state}; g.events.push('console_auth'); return {
       async authorize() { return 'allowed' }, isCurrent: () => true, async close() { g.events.push('console_auth_close') } } }`)
   }
   const result = next(url, context), source = typeof result.source === 'string' ? result.source : Buffer.from(result.source ?? '').toString()
-  if (/\/modules\/dice\/infrastructure\/agentDiceScriptProcess\.(?:ts|js)$/u.test(url)) {
+  if (url === agentHostModuleUrl('modules/dice/infrastructure/agentDiceScriptProcess.js').href) {
     const names = ['executeAgentDiceScript', 'executeAgentDiceScriptSync', 'executeDarwinAgentDiceScriptDiagnostic', 'executeDarwinAgentDiceScriptDiagnosticSync']
     let captured = source
     for (const name of names) {
@@ -62,7 +64,8 @@ registerHooks({ load(url, context, next) {
     return { ...result, source: captured + names.map(name => `\nexport function ${name}() {
       ${state}.scriptCalls.push('${name}'); throw Error('standalone YAML must not run executable rules') }`).join('') }
   }
-  if (!/\/adapters\/oneBotConnection\.(?:ts|js)$/u.test(url)) return result
+  if (url !== oneBotImplementation &&
+      !(url === oneBotFacade && source.includes('export function createOneBotConnection('))) return result
   assert.ok(source.includes('export function createOneBotConnection('))
   assert.ok(source.includes('export async function verifyOneBotLogin('))
   return { ...result, source: source.replace('export function createOneBotConnection(', 'function realCreateOneBotConnection(')

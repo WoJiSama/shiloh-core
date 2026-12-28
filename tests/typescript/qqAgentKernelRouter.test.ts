@@ -4,25 +4,25 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 
-import { createStandaloneJarvisConsoleServices } from '../../src/bootstrap/standaloneAgentConsoleJarvis.js'
-import type { AgentKernel, KernelModelRequest, KernelToolDefinition, StreamingModelProvider } from '../../src/contracts/agentKernel.js'
-import type { JarvisEvent } from '../../src/contracts/eventBus.js'
-import type { QqIncomingTurnInput, QqKernelSettings } from '../../src/contracts/qqKernelChannel.js'
-import type { UnifiedScopeKey, UnifiedStoragePort } from '../../src/contracts/unifiedStorage.js'
-import { createJarvisEventBus } from '../../src/modules/events/infrastructure/jarvisEventBus.js'
-import { createAgentKernel, type AgentKernelOptions } from '../../src/modules/kernel/infrastructure/agentKernel.js'
-import { createJarvisBuiltinTools } from '../../src/modules/kernel/infrastructure/jarvisBuiltinTools.js'
-import { classifyKernelTurn } from '../../src/modules/kernel/domain/turnClassifier.js'
+import { createStandaloneJarvisConsoleServices } from '../../apps/server/bootstrap/standaloneAgentConsoleJarvis.js'
+import type { AgentKernel, KernelModelRequest, KernelToolDefinition, StreamingModelProvider } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { JarvisEvent } from '../../packages/plugin-sdk/contracts/eventBus.js'
+import type { QqIncomingTurnInput, QqKernelSettings } from '../../packages/plugin-sdk/contracts/qqKernelChannel.js'
+import type { UnifiedScopeKey, UnifiedStoragePort } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
+import { createJarvisEventBus } from '../../packages/core/control-plane/events/infrastructure/jarvisEventBus.js'
+import { createAgentKernel, type AgentKernelOptions } from '../../packages/core/kernel/infrastructure/agentKernel.js'
+import { createJarvisBuiltinTools } from '../../apps/server/modules/kernel/infrastructure/jarvisBuiltinTools.js'
+import { classifyKernelTurn } from '../../packages/plugin-sdk/modules/kernel/domain/turnClassifier.js'
 import {
   DEFAULT_QQ_KERNEL_SETTINGS,
   evaluateQqParticipation,
   isHostAdminCommand,
   parseQqApprovalCommand,
   resolveGroupPolicy,
-} from '../../src/modules/qqChannel/domain/qqParticipationPolicy.js'
-import { createQqAgentKernelRouter } from '../../src/modules/qqChannel/infrastructure/qqAgentKernelRouter.js'
-import { serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+} from '../../plugins/channel-qq/modules/qqChannel/domain/qqParticipationPolicy.js'
+import { createQqAgentKernelRouter } from '../../apps/server/modules/qqChannel/infrastructure/qqAgentKernelRouter.js'
+import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const agentId = 'shiloh-test'
 const ownerUserId = 'qq-owner'

@@ -1,10 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createMemoryCommands } from '../../src/modules/memory/infrastructure/memoryCommands.js'
-import { createPersonaFeedbackModule } from '../../src/modules/memory/infrastructure/personaFeedbackManager.js'
-import type { MemoryCommandPort } from '../../src/contracts/sharedRuntime.js'
-import type { MemoryPersona } from '../../src/contracts/memoryEngine.js'
-import { agentBindingToken } from '../../src/modules/runtime/domain/agentBindings.js'
+import { createMemoryCommands } from '../../apps/server/modules/memory/infrastructure/memoryCommands.js'
+import { createPersonaFeedbackModule } from '../../apps/server/modules/memory/infrastructure/personaFeedbackManager.js'
+import type { MemoryCommandPort } from '../../packages/core/contracts/sharedRuntime.js'
+import type { MemoryPersona } from '../../packages/core/contracts/memoryEngine.js'
+import { agentBindingToken } from '../../packages/plugin-sdk/modules/runtime/domain/agentBindings.js'
 function fixture(options:Pick<Parameters<typeof createMemoryCommands>[0],'getPersonaSnapshotFor'|'restoreBinding'>={}) {
  let clears=0
  const memory:MemoryCommandPort={clearGroupRedis:async()=>0,adminClearMemories:async()=>{clears++;return{cleared:2}},adminStatus:async()=>({}),adminListMemories:async()=>({facts:[]}),getGroupWorkflowRules:async()=>[],getGroupKnowledgeEntries:async()=>[],adminDeleteGroupWorkflow:async()=>({deleted:false}),adminDeleteGroupKnowledge:async()=>({deleted:false}),adminDeleteMemory:async()=>({deleted:false}),clearUserMemory:async()=>({cleared:0}),adminSetUserMemoryEnabled:async()=>({enabled:true})}

@@ -2,7 +2,7 @@
 // 抖动区间、单号覆盖配置、fail-open。
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { computePacingDelayMs, DEFAULT_SEND_PACING_CONFIG, isPacedChannel, SendPacer } from "../../src/modules/conversation/domain/sendPacing.js"
+import { computePacingDelayMs, DEFAULT_SEND_PACING_CONFIG, isPacedChannel, SendPacer } from "../../apps/server/modules/conversation/domain/sendPacing.js"
 
 test("isPacedChannel:仅 agent_* 通道参与节流", () => {
   assert.equal(isPacedChannel("agent_text"), true)

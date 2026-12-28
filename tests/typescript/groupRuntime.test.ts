@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createGroupRuntime } from '../../src/modules/runtime/application/groupRuntime.js'
-import type { RuntimePorts } from '../../src/contracts/runtime.js'
+import { createGroupRuntime } from '../../apps/server/modules/runtime/application/groupRuntime.js'
+import type { RuntimePorts } from '../../packages/core/contracts/runtime.js'
 
 function fixture() {
   let now = 1000

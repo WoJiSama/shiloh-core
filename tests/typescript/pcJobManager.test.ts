@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { createPcJobManager } from '../../src/modules/devices/infrastructure/pcJobManager.js'
+import { createPcJobManager } from '../../packages/core/control-plane/devices/infrastructure/pcJobManager.js'
 
 const windows = process.platform === 'win32'
 const platform = windows ? 'windows_pc' : 'macos_pc'

@@ -5,8 +5,8 @@ import { performance } from 'node:perf_hooks'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 
-import { createStandaloneAgentConsole } from '../../src/bootstrap/standaloneAgentConsole.js'
-import { createStandaloneJarvisConsoleServices } from '../../src/bootstrap/standaloneAgentConsoleJarvis.js'
+import { createStandaloneAgentConsole } from '../../apps/server/bootstrap/standaloneAgentConsole.js'
+import { createStandaloneJarvisConsoleServices } from '../../apps/server/bootstrap/standaloneAgentConsoleJarvis.js'
 import type {
   AgentKernel,
   KernelModelRequest,
@@ -14,20 +14,20 @@ import type {
   KernelTurnInput,
   KernelTurnResult,
   StreamingModelProvider,
-} from '../../src/contracts/agentKernel.js'
-import type { DeviceGatewayFrame } from '../../src/contracts/deviceGateway.js'
-import type { JarvisWebServicePorts } from '../../src/contracts/jarvisWeb.js'
-import type { PersonaExtensionPipeline } from '../../src/contracts/personaExtension.js'
-import type { UnifiedScopeKey } from '../../src/contracts/unifiedStorage.js'
-import { sanitizeFinalReplyText } from '../../src/modules/conversation/domain/replySanitizer.js'
-import { createCrossDeviceOrchestrator } from '../../src/modules/devices/infrastructure/crossDeviceOrchestrator.js'
-import { createDeviceNodeGateway } from '../../src/modules/devices/infrastructure/deviceNodeGateway.js'
-import { createSlidingStreamScreener, resolveStreamHoldbackChars } from '../../src/modules/kernel/domain/kernelOutput.js'
-import { classifyKernelTurn } from '../../src/modules/kernel/domain/turnClassifier.js'
-import { createAgentKernel, type AgentKernelOptions } from '../../src/modules/kernel/infrastructure/agentKernel.js'
-import { createAgentSecretTextCheck } from '../../src/modules/messaging/infrastructure/agentSecretText.js'
-import { serializeUnifiedScopeKey } from '../../src/modules/storage/domain/unifiedStorageDomain.js'
-import { createSqliteUnifiedStorage } from '../../src/modules/storage/infrastructure/sqliteUnifiedStorage.js'
+} from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { DeviceGatewayFrame } from '../../packages/plugin-sdk/contracts/deviceGateway.js'
+import type { JarvisWebServicePorts } from '../../packages/plugin-sdk/contracts/jarvisWeb.js'
+import type { PersonaExtensionPipeline } from '../../packages/plugin-sdk/contracts/personaExtension.js'
+import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
+import { sanitizeFinalReplyText } from '../../packages/plugin-sdk/modules/conversation/domain/replySanitizer.js'
+import { createCrossDeviceOrchestrator } from '../../packages/core/control-plane/devices/infrastructure/crossDeviceOrchestrator.js'
+import { createDeviceNodeGateway } from '../../packages/core/control-plane/devices/infrastructure/deviceNodeGateway.js'
+import { createSlidingStreamScreener, resolveStreamHoldbackChars } from '../../packages/plugin-sdk/modules/kernel/domain/kernelOutput.js'
+import { classifyKernelTurn } from '../../packages/plugin-sdk/modules/kernel/domain/turnClassifier.js'
+import { createAgentKernel, type AgentKernelOptions } from '../../packages/core/kernel/infrastructure/agentKernel.js'
+import { createAgentSecretTextCheck } from '../../plugins/channel-qq/modules/messaging/infrastructure/agentSecretText.js'
+import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const agentId = 'wave-r2-agent'
 const ownerUserId = 'wave-r2-owner'

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import {createUmaRaceManager} from '../../src/modules/games/infrastructure/uma/UmaRaceManager.js'
-import {decodeUmaPoints} from '../../src/modules/games/infrastructure/uma/umaState.js'
+import {createUmaRaceManager} from '../../apps/server/modules/games/infrastructure/uma/UmaRaceManager.js'
+import {decodeUmaPoints} from '../../apps/server/modules/games/infrastructure/uma/umaState.js'
 test('Uma persistence preserves training and personality fields and rejects corrupt players',()=>{
  const fixture={players:{'1':{userId:'1',nickname:'user',points:25,wins:1,races:2,podiums:2,trainingPity:{basic:{speed:3}},uma:{name:'horse',personality:'calm',attributes:{speed:8},total:40,createdAt:'today',trait:{key:'calm',label:'calm',description:'calm',fit:{normal:4},tagFit:{corner:3},riskAdjust:0.04,luckBonus:2},proficiency:{steady:10}}}}}
  const value=decodeUmaPoints(fixture).players['1']!
@@ -45,7 +45,7 @@ test('Uma mutations serialize complete snapshots across managers and groups', as
 test('Uma point updates remain atomic across independent Node processes', async t => {
  const {spawn}=await import('node:child_process')
  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'uma-processes-'));t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}))
- const moduleUrl=new URL('../../src/modules/games/infrastructure/uma/UmaRaceManager.js',import.meta.url).href
+ const moduleUrl=new URL('../../apps/server/modules/games/infrastructure/uma/UmaRaceManager.js',import.meta.url).href
  const script=`import {createUmaRaceManager} from ${JSON.stringify(moduleUrl)};const {UmaRaceManager}=createUmaRaceManager({sendSmartReply:async()=>{}});const manager=new UmaRaceManager({cwd:${JSON.stringify(cwd)}});await Promise.all(Array.from({length:5},()=>manager.adjustScore({isMaster:true,msg:'.赛马娘 加积分 10001 1'})));`
  await Promise.all(Array.from({length:3},()=>new Promise<void>((resolve,reject)=>{
   const child=spawn(process.execPath,['--input-type=module','-e',script],{stdio:['ignore','pipe','pipe']})

@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import { backendOutput } from './lib/workspace-layout.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -9,20 +10,20 @@ import { checkTree } from './check-boundaries.mjs';
 export const baselineCommit = 'a93265cd94e2307504dad11d26351cf954cfc071';
 export const baselinePath = 'docs/architecture/migrations/source-baseline.json';
 export const migrations = [
-  { legacy: 'scripts/import-knowledge.js', implementation: 'src/scripts/importKnowledge.ts', kind: 'composition', reviewedSha256: 'f2ca3715699d58225b2d0270652e5835a3a899d44786b01f7e4f5dc3d3219852' },
-  { legacy: 'scripts/wipe-legacy-memory.js', implementation: 'src/scripts/wipeLegacyMemory.ts' },
-  { legacy: 'scripts/backfillBilibiliRecords.mjs', implementation: 'src/scripts/backfillBilibiliRecords.ts', kind: 'composition', reviewedSha256: 'dcb5ccb961ff0f5636cb54f79e1652ed1f0c5fd00a0a5bdd54a58d016da5b5ac' },
-  { legacy: 'scripts/enableExcelWorkbookTool.mjs', implementation: 'src/scripts/enableExcelWorkbookTool.ts', kind: 'composition', reviewedSha256: 'cb00b602303e4d73eba3ea0a9bfc90a67dba8d7c47cfab8dc448c9bf2a7f15ba' },
-  { legacy: 'scripts/turn-trace-report.mjs', implementation: 'src/scripts/turnTraceReport.ts', kind: 'composition', reviewedSha256: '05f9162c9022ebd16c881ccef8b87dabcea45a526f165aaae05066a3ddef7e14' },
-  {"legacy": "console/lib/frontendStatic.js", "implementation": "src/modules/platform/infrastructure/console/frontendStatic.ts", "kind": "composition", "reviewedSha256": "e19a94ad28815bdd157e667dec8d1299fa5793adee90eae85a816b07a0635f9d"},
-  {"legacy": "console/lib/redisClient.js", "implementation": "src/modules/platform/infrastructure/console/redisClient.ts", "kind": "composition", "reviewedSha256": "20c0b28b75c83c35a2cca3de0154ebaa2c8a51a8dfbe3c749ba185df43474804"},
-  {"legacy": "console/server.js", "implementation": "src/modules/platform/infrastructure/console/consoleServer.ts", "kind": "composition", "reviewedSha256": "d7627a4b858433d9020195b467ee81ffdcb7e4054da9397432583c6cde03be23"},
-  {"legacy": "utils/backendArtifactGuard.js", "implementation": "src/modules/platform/infrastructure/admin/backendArtifactGuard.ts", "kind": "composition", "reviewedSha256": "11d149fcad5907b551152e705f1a13900be5a661022675f7c3a34069a035b632"},
+  { legacy: 'scripts/import-knowledge.js', implementation: 'apps/server/scripts/importKnowledge.ts', kind: 'composition', reviewedSha256: 'f2ca3715699d58225b2d0270652e5835a3a899d44786b01f7e4f5dc3d3219852' },
+  { legacy: 'scripts/wipe-legacy-memory.js', implementation: 'apps/server/scripts/wipeLegacyMemory.ts' },
+  { legacy: 'scripts/backfillBilibiliRecords.mjs', implementation: 'apps/server/scripts/backfillBilibiliRecords.ts', kind: 'composition', reviewedSha256: 'dcb5ccb961ff0f5636cb54f79e1652ed1f0c5fd00a0a5bdd54a58d016da5b5ac' },
+  { legacy: 'scripts/enableExcelWorkbookTool.mjs', implementation: 'apps/server/scripts/enableExcelWorkbookTool.ts', kind: 'composition', reviewedSha256: 'cb00b602303e4d73eba3ea0a9bfc90a67dba8d7c47cfab8dc448c9bf2a7f15ba' },
+  { legacy: 'scripts/turn-trace-report.mjs', implementation: 'apps/server/scripts/turnTraceReport.ts', kind: 'composition', reviewedSha256: '05f9162c9022ebd16c881ccef8b87dabcea45a526f165aaae05066a3ddef7e14' },
+  {"legacy": "console/lib/frontendStatic.js", "implementation": "apps/server/modules/platform/infrastructure/console/frontendStatic.ts", "kind": "composition", "reviewedSha256": "e19a94ad28815bdd157e667dec8d1299fa5793adee90eae85a816b07a0635f9d"},
+  {"legacy": "console/lib/redisClient.js", "implementation": "apps/server/modules/platform/infrastructure/console/redisClient.ts", "kind": "composition", "reviewedSha256": "20c0b28b75c83c35a2cca3de0154ebaa2c8a51a8dfbe3c749ba185df43474804"},
+  {"legacy": "console/server.js", "implementation": "apps/server/modules/platform/infrastructure/console/consoleServer.ts", "kind": "composition", "reviewedSha256": "d7627a4b858433d9020195b467ee81ffdcb7e4054da9397432583c6cde03be23"},
+  {"legacy": "utils/backendArtifactGuard.js", "implementation": "apps/server/modules/platform/infrastructure/admin/backendArtifactGuard.ts", "kind": "composition", "reviewedSha256": "11d149fcad5907b551152e705f1a13900be5a661022675f7c3a34069a035b632"},
   // Reviewed composition only: capability injection belongs to adapters, business to application TS.
   // A changed shim must be reviewed and registered again; a matching filename is not sufficient.
-  { legacy: 'console/lib/schemaConfig.js', implementation: 'src/adapters/config/schemaConfig.ts' },
-  { legacy: 'console/lib/providerCredentials.js', implementation: 'src/adapters/config/providerCredentials.ts' },
-  { legacy: 'console/lib/pipelineJobs.js', implementation: 'src/modules/messaging/application/pipelineJobs.ts' },
+  { legacy: 'console/lib/schemaConfig.js', implementation: 'apps/server/adapters/config/schemaConfig.ts' },
+  { legacy: 'console/lib/providerCredentials.js', implementation: 'apps/server/adapters/config/providerCredentials.ts' },
+  { legacy: 'console/lib/pipelineJobs.js', implementation: 'apps/server/modules/messaging/application/pipelineJobs.ts' },
 ];
 export const bootstrapEntries = [
   // Reviewed 17fef9a against 5acd1ee: only four fixed, sanitized legacy-memory
@@ -104,7 +105,7 @@ export function classify(path) {
   if (/\.d\.(?:ts|mts|cts)$/.test(path)) return 'type-declaration';
   if (/(?:^|\/)(?:tests?|__tests__|fixtures)(?:\/|$)|\.(?:test|spec)\./.test(path)) return 'tests';
   if (/(?:^|\/)(?:examples?|samples?)(?:\/|$)/.test(path)) return 'examples';
-  if (path.startsWith('console/frontend/')) return 'frontend';
+  if (path.startsWith('console/frontend/') || path.startsWith('packages/console/')) return 'frontend';
   if (/^(?:scripts\/|.*\.config\.)/.test(path)) return 'tooling';
   if (/^(?:index\.js|guoba\.support\.js|standalone\/)/.test(path)) return 'entry';
   return 'business';
@@ -145,7 +146,7 @@ function structure(files) {
 export function verifyCompatibility(item, source) {
   if (item.kind === 'composition') return createHash('sha256').update(source.replace(/\r\n/g, '\n')).digest('hex') === item.reviewedSha256;
   const file = ts.createSourceFile(item.legacy, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  const emitted = [item.implementation, ...(item.additionalImplementations || [])].map(path => resolve(path.replace(/^src\//, 'dist/backend/').replace(/\.ts$/, '.js')));
+  const emitted = [item.implementation, ...(item.additionalImplementations || [])].map(path => resolve('dist/backend', backendOutput(path)));
   return file.parseDiagnostics.length === 0 && file.statements.length > 0 && file.statements.every(statement =>
     ts.isExportDeclaration(statement) && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier) &&
     emitted.includes(resolve(item.legacy, '..', statement.moduleSpecifier.text)));

@@ -1,8 +1,8 @@
 ﻿import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import type { OfficialPlugin, PluginContext, PluginInvocation, PluginPhase } from '../../src/contracts/pluginSdk.js'
-import { createPluginHost } from '../../src/modules/extensions/infrastructure/pluginHost.js'
+import type { OfficialPlugin, PluginContext, PluginInvocation, PluginPhase } from '../../packages/plugin-sdk/contracts/pluginSdk.js'
+import { createPluginHost } from '../../packages/core/control-plane/extensions/infrastructure/pluginHost.js'
 
 function fixture(overrides: Partial<OfficialPlugin> = {}): OfficialPlugin {
   return {

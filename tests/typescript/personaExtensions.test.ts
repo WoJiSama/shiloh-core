@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import type { GenericLifeInterest, LifeInterestKind, PersonaExtension, PersonaExtensionContext, PersonaPromptContribution } from '../../src/contracts/personaExtension.js'
-import { formatGenericLifeInterestsPrompt, mergeLifeInterestUpdate, normalizeGenericLifeInterests } from '../../src/modules/persona/domain/genericLifeInterests.js'
-import { assemblePersonaContributions, shouldAllowPersonaExtension } from '../../src/modules/persona/domain/personaArbiter.js'
+import type { GenericLifeInterest, LifeInterestKind, PersonaExtension, PersonaExtensionContext, PersonaPromptContribution } from '../../packages/plugin-sdk/contracts/personaExtension.js'
+import { formatGenericLifeInterestsPrompt, mergeLifeInterestUpdate, normalizeGenericLifeInterests } from '../../packages/plugin-sdk/modules/persona/domain/genericLifeInterests.js'
+import { assemblePersonaContributions, shouldAllowPersonaExtension } from '../../plugins/persona-living/modules/persona/domain/personaArbiter.js'
 import {
   createGroupCulturePersonaExtension,
   createLifeInterestsPersonaExtension,
   createMoodPersonaExtension,
   createQzonePersonaExtension,
   createRhythmPersonaExtension,
-} from '../../src/modules/persona/infrastructure/builtinPersonaExtensions.js'
-import { createPersonaExtensionPipeline } from '../../src/modules/persona/infrastructure/personaExtensionPipeline.js'
+} from '../../apps/server/modules/persona/infrastructure/builtinPersonaExtensions.js'
+import { createPersonaExtensionPipeline } from '../../apps/server/modules/persona/infrastructure/personaExtensionPipeline.js'
 
 const NOW = Date.UTC(2026, 11, 2, 18)
 const MINUTE_MS = 60_000

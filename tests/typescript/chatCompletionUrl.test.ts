@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { resolveChatCompletionUrl } from "../../src/modules/models/domain/chatCompletionUrl.js"
+import { resolveChatCompletionUrl } from "../../apps/server/modules/models/domain/chatCompletionUrl.js"
 
 test("normalizes OpenAI SDK base URLs for direct chat completion requests", () => {
   assert.equal(

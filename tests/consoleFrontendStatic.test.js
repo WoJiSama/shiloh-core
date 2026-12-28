@@ -49,7 +49,7 @@ test("missing frontend build yields actionable 503 and malformed paths yield 400
   const missing = response()
   serveFrontend({ method: "GET" }, missing, "/", "/nonexistent/console-build-fixture")
   assert.equal(missing.status, 503)
-  assert.match(missing.body, /npm --prefix console\/frontend run build/)
+  assert.match(missing.body, /npm ci && npm run console:build/)
   const malformed = response()
   serveFrontend({ method: "GET" }, malformed, "/assets/%zz", "/nonexistent/console-build-fixture")
   assert.equal(malformed.status, 400)

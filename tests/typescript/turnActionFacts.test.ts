@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {actionFactScope, buildTurnActionFactsPrompt, validateTurnActionFacts} from '../../src/modules/conversation/domain/turnActionFacts.js'
-import type {TurnActionFacts, TurnTaskFact} from '../../src/contracts/turnActionFacts.js'
+import {actionFactScope, buildTurnActionFactsPrompt, validateTurnActionFacts} from '../../packages/plugin-sdk/modules/conversation/domain/turnActionFacts.js'
+import type {TurnActionFacts, TurnTaskFact} from '../../packages/plugin-sdk/contracts/turnActionFacts.js'
 
 const now = 10_000_000
 const event = {self_id: 'bot-a', group_id: 'g', user_id: 'u'}

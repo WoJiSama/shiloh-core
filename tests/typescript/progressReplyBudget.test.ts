@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { reserveProgressReply } from "../../src/modules/conversation/domain/progressReplyBudget.js"
+import { reserveProgressReply } from "../../apps/server/modules/conversation/domain/progressReplyBudget.js"
 
 test("allows only one committed progress reply per conversation turn", () => {
   const event = { _progressReplyState: { sent: false, reserved: false } }
