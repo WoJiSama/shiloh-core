@@ -3,6 +3,7 @@ import { ACCOUNT_POOL_SQL } from './phase2AccountPool.js'
 import { IDLE_QUOTA_SQL } from './phase2IdleQuota.js'
 import { EXPERIENCE_SQL } from './phase2Experience.js'
 import { NOTIFICATIONS_SQL } from './phase2Notifications.js'
+import { CHANNELS_SQL } from './phase2Channels.js'
 import type { DatabaseSync } from 'node:sqlite'
 import { GIT_SCHEMA_SQL } from './sqliteGitSchema.js'
 import { REVIEW_SCHEMA_SQL } from './sqliteReviewSchema.js'
@@ -667,6 +668,7 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
   { version: 23, name: 'phase2_idlequota', sql: IDLE_QUOTA_SQL },
   { version: 24, name: 'phase2_experience', sql: EXPERIENCE_SQL },
   { version: 25, name: 'phase2_notifications', sql: NOTIFICATIONS_SQL },
+  { version: 26, name: 'phase2_channels', sql: CHANNELS_SQL },
 ]
 
 function migrateDeferredActions(db: DatabaseSync, now: number): void {

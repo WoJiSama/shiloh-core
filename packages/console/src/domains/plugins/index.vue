@@ -14,6 +14,20 @@ interface Inventory {
 interface Invocation { taskId: string; executionId?: string; status: string; output?: unknown }
 
 const { locale, t } = useUiPreferences()
+const packLabels: Record<string, Record<string, 'pack.inspection.title' | 'pack.inspection.view' | 'pack.inspection.pending' |
+  'pack.inspection.online' | 'pack.batchInspection.title' | 'pack.batchInspection.scope' | 'pack.batchInspection.hub'>> = {
+  inspection: {
+    title: 'pack.inspection.title', view: 'pack.inspection.view',
+    'view.待核实执行': 'pack.inspection.pending', 'view.在线设备': 'pack.inspection.online',
+  },
+  'batch-inspection': {
+    title: 'pack.batchInspection.title', scope: 'pack.batchInspection.scope', 'scope.hub': 'pack.batchInspection.hub',
+  },
+}
+function packLabel(id: string | undefined, key: string, fallback: string): string {
+  const labels = id && Object.hasOwn(packLabels, id) ? packLabels[id] : undefined
+  return labels && Object.hasOwn(labels, key) ? t(labels[key]) : fallback
+}
 const { data, error, loading, refresh } = useDomainResource<Inventory>('/api/plugins', 'plugins')
 const selectedId = ref('')
 const selected = computed(() => data.value?.packs.find((pack) => pack.capabilityId === selectedId.value) ?? data.value?.packs[0])
@@ -91,15 +105,15 @@ async function invoke() {
         <template v-else>
           <label class="domain-field">{{ t('plugins.actions') }}
             <select class="domain-input" :value="selected?.capabilityId" @change="selectedId = ($event.currentTarget as HTMLSelectElement).value">
-              <option v-for="pack in data.packs" :key="pack.capabilityId" :value="pack.capabilityId">{{ parsePackSchema(pack.schema)?.title ?? pack.id }}</option>
+              <option v-for="pack in data.packs" :key="pack.capabilityId" :value="pack.capabilityId">{{ packLabel(pack.id, 'title', parsePackSchema(pack.schema)?.title ?? pack.id) }}</option>
             </select>
           </label>
           <p v-if="!schema" class="domain-muted">{{ t('plugins.noSchema') }}</p>
           <form v-else class="domain-stack" @submit.prevent="invoke">
             <label v-for="field in schema.fields" :key="field.key" class="domain-field">
-              {{ field.label }}
+              {{ packLabel(selected?.id, field.key, field.label) }}
               <textarea v-if="field.component === 'textarea'" class="domain-input" :required="field.required" :value="String(fields[field.key] ?? '')" @input="setValue($event, field.key)" />
-              <select v-else-if="field.component === 'select'" class="domain-input" :required="field.required" :value="fields[field.key] ?? ''" @change="setValue($event, field.key)"><option value=""></option><option v-for="option in field.options" :key="option" :value="option">{{ option }}</option></select>
+              <select v-else-if="field.component === 'select'" class="domain-input" :required="field.required" :value="fields[field.key] ?? ''" @change="setValue($event, field.key)"><option value=""></option><option v-for="option in field.options" :key="option" :value="option">{{ packLabel(selected?.id, field.key + '.' + option, option) }}</option></select>
               <input v-else-if="field.component === 'toggle'" type="checkbox" :checked="Boolean(fields[field.key])" @change="setValue($event, field.key)" />
               <input v-else class="domain-input" :type="field.component === 'number' ? 'number' : 'text'" :required="field.required" :value="String(fields[field.key] ?? '')" @input="setValue($event, field.key)" />
             </label>

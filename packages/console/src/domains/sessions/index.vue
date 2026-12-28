@@ -7,7 +7,7 @@ import { formatRelativeTime, RawContent, useUiPreferences } from '../../shared-u
 import { post, publicError, taskStatus, useDomainResource } from '../resource'
 import '../domain.css'
 
-interface Snapshot { tasks: CenterTask[]; sessions: TaskSession[] }
+interface Snapshot { tasks: CenterTask[]; sessions: TaskSession[]; selfDeviceId: string }
 interface Cursor { watchId: string; epoch: number; seq: number }
 interface LiveEntry { seq: number; kind: string; text?: string; from?: number; to?: number; progress?: number }
 
@@ -24,10 +24,11 @@ const history = ref<SessionMessage[]>([])
 const live = ref<LiveEntry[]>([])
 const cursor = shallowRef<Cursor>()
 const liveState = ref<'idle' | 'watching' | 'disconnected' | 'ended'>('idle')
-const grantedContent = ref(true)
-const grantedModel = ref(true)
+const grantedContent = ref(false)
+const grantedModel = ref(false)
 const explicitRun = ref<{ taskId: string; executionId: string }>()
 const pending = ref<{ taskId: string; approvalId: string }>()
+const approvalConfirmed = ref(false)
 let stream: AbortController | undefined
 
 function keyOf({ workspaceId, deviceId, profileId, sessionId, provider }: TaskSession): SessionKey {
@@ -44,12 +45,12 @@ const matchingTasks = computed(() => {
   const session = selected.value
   if (!session) return []
   return (data.value?.tasks ?? []).filter((task) => task.workspaceId === session.workspaceId &&
-    task.job?.sessionId === session.sessionId && task.job?.profileId === session.profileId)
+    task.deviceId === session.deviceId && task.job?.sessionId === session.sessionId && task.job?.profileId === session.profileId)
 })
 const activeRun = computed(() => explicitRun.value ?? matchingTasks.value.flatMap((task) =>
   task.runs.filter((run) => run.status === 'running' || run.status === 'queued').map(({ executionId }) => ({ taskId: task.taskId, executionId })),
 )[0])
-const canTurn = computed(() => selected.value?.provider === 'codex' && selected.value.nativeVerified === true &&
+const canTurn = computed(() => selected.value?.provider === 'codex' && selected.value.remoteTurn === true &&
   (selected.value.modelGrantedUntil ?? 0) > Date.now())
 
 function stopWatching(clear = true) {
@@ -67,8 +68,15 @@ watch(selection, () => {
   history.value = []
   explicitRun.value = undefined
   pending.value = undefined
+  grantedContent.value = false
+  grantedModel.value = false
   prompt.value = ''
   actionError.value = undefined
+})
+watch(() => selected.value?.content, (allowed) => {
+  if (allowed) return
+  stopWatching()
+  history.value = []
 })
 onScopeDispose(stopWatching)
 
@@ -140,6 +148,7 @@ function submit() {
       action: 'submit', key: keyOf(session), capability: 'cli.turn', prompt: prompt.value.trim(),
     })
     if (selection.value !== identifier(session)) return
+    approvalConfirmed.value = false
     pending.value = result
     prompt.value = ''
   })
@@ -147,14 +156,14 @@ function submit() {
 
 function approve() {
   const request = pending.value
-  if (!request) return
+  if (!request || !approvalConfirmed.value) return
   return run(async () => {
     const session = selection.value
     const { executionId } = await action<{ executionId: string }>({ action: 'approve', ...request })
     if (selection.value !== session) return
     pending.value = undefined
     explicitRun.value = { taskId: request.taskId, executionId }
-    if (selected.value?.content) void watchRun()
+    if (selected.value?.content && selected.value.remoteWatch) void watchRun()
   })
 }
 
@@ -169,7 +178,7 @@ function reject() {
 
 function stopExecution() {
   const target = activeRun.value
-  if (!target || !window.confirm(t('sessions.stopConfirm'))) return
+  if (!target || !selected.value?.remoteInterrupt || !window.confirm(t('sessions.stopConfirm'))) return
   return run(async () => {
     await action({ action: 'interrupt', taskId: target.taskId })
     explicitRun.value = undefined
@@ -178,7 +187,7 @@ function stopExecution() {
 
 async function watchRun(resume = false) {
   const target = activeRun.value
-  if (!target || !selected.value?.content) return
+  if (!target || !selected.value?.content || !selected.value.remoteWatch) return
   stopWatching(!resume)
   const controller = new AbortController()
   stream = controller
@@ -248,7 +257,7 @@ const sectionLabels: Record<string, 'sessions.tool' | 'sessions.files'> = {
           v-for="session in sessions" :key="identifier(session)" type="button" class="domain-list-item"
           :aria-pressed="identifier(session) === selection" @click="selectedId = identifier(session)"
         >
-          <span class="domain-row domain-split"><strong>{{ session.provider }}</strong><span class="domain-badge" :data-tone="session.nativeVerified ? 'ok' : undefined">{{ t(session.nativeVerified ? 'sessions.verified' : 'sessions.unverified') }}</span></span>
+          <span class="domain-row domain-split"><strong>{{ session.provider }}</strong><span class="domain-badge" :data-tone="session.remoteTurn || session.nativeVerified ? 'ok' : undefined">{{ t(session.remoteTurn || session.nativeVerified ? 'sessions.verified' : 'sessions.unverified') }}</span></span>
           <span class="domain-muted domain-truncate">{{ session.deviceId }} · {{ formatRelativeTime(locale, session.updatedAt) }}</span>
           <span class="domain-muted">{{ t('sessions.messageCount', { count: session.count }) }}</span>
         </button>
@@ -260,7 +269,7 @@ const sectionLabels: Record<string, 'sessions.tool' | 'sessions.files'> = {
             <div><h2>{{ selected.provider }}</h2><p class="domain-muted domain-wrap">{{ selected.deviceId }}</p></div>
             <div class="domain-actions">
               <button type="button" class="domain-button" :disabled="busy" @click="toggleArchived">{{ t(selected.archived ? 'sessions.restore' : 'sessions.archive') }}</button>
-              <button v-if="selected.nativeVerified" type="button" class="domain-button" :disabled="busy" @click="openEditor">{{ t('sessions.openIde') }}</button>
+              <button v-if="selected.remoteIde && selected.content" type="button" class="domain-button" :disabled="busy" @click="openEditor">{{ t('sessions.openIde') }}</button>
             </div>
           </header>
           <details class="domain-details">
@@ -277,11 +286,11 @@ const sectionLabels: Record<string, 'sessions.tool' | 'sessions.files'> = {
           </details>
           <div class="domain-actions">
             <button v-if="selected.content" type="button" class="domain-button" :disabled="busy" @click="loadHistory">{{ t('sessions.history') }}</button>
-            <button v-if="selected.content && activeRun && liveState !== 'watching'" type="button" class="domain-button" @click="watchRun(liveState === 'disconnected')">
+            <button v-if="selected.content && selected.remoteWatch && activeRun && liveState !== 'watching'" type="button" class="domain-button" @click="watchRun(liveState === 'disconnected')">
               <Eye :size="15" />{{ t(liveState === 'disconnected' ? 'sessions.resume' : 'sessions.watch') }}
             </button>
             <button v-if="liveState === 'watching'" type="button" class="domain-button" @click="stopWatching()">{{ t('sessions.stopWatch') }}</button>
-            <button v-if="activeRun" type="button" class="domain-button" data-tone="err" :disabled="busy" @click="stopExecution">{{ t('sessions.stopRun') }}</button>
+            <button v-if="activeRun && selected.remoteInterrupt" type="button" class="domain-button" data-tone="err" :disabled="busy" @click="stopExecution">{{ t('sessions.stopRun') }}</button>
           </div>
           <p v-if="liveState === 'watching'" class="domain-row domain-muted" role="status"><Radio :size="15" />{{ t('sessions.streaming') }}</p>
           <p v-else-if="liveState === 'ended'" class="domain-muted" role="status">{{ t('sessions.ended') }}</p>
@@ -316,8 +325,9 @@ const sectionLabels: Record<string, 'sessions.tool' | 'sessions.files'> = {
           </form>
           <div v-if="pending" class="domain-stack">
             <p>{{ t('sessions.pending') }}</p>
+            <label><input v-model="approvalConfirmed" type="checkbox" /> {{ t('tasks.sessionApproval') }}</label>
             <div class="domain-actions">
-              <button type="button" class="domain-button" data-tone="brand" :disabled="busy" @click="approve">{{ t('common.approve') }}</button>
+              <button type="button" class="domain-button" data-tone="brand" :disabled="busy || !approvalConfirmed" @click="approve">{{ t('common.approve') }}</button>
               <button type="button" class="domain-button" :disabled="busy" @click="reject">{{ t('common.reject') }}</button>
             </div>
           </div>

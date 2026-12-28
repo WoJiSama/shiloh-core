@@ -15,6 +15,10 @@ export type { SessionKey, SessionMessage }
 
 export interface TaskSession extends ExternalSessionProjection {
   nativeVerified?: boolean
+  remoteTurn?: boolean
+  remoteWatch?: boolean
+  remoteInterrupt?: boolean
+  remoteIde?: boolean
   modelGrantedUntil?: number
 }
 

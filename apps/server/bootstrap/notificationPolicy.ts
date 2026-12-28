@@ -29,7 +29,7 @@ export function createNotificationPolicy(options:{
       context.ensureCurrent()
       return {kind:'json',value:read()}
     }},
-    {operation:'notifications.change',method:'POST',path:'/api/notifications',scope:'global',body:'json',maxBodyBytes:1024,
+    {operation:'notifications.change',method:'POST',path:'/api/notifications',scope:'global',maxBodyBytes:1024,
       async handle({body},context){
         if (!body || typeof body!=='object' || Array.isArray(body) || Object.keys(body).length!==5) throw new AgentConsoleError('invalid_request')
         const {alerts,morningBrief,morningTime,accountSwitch,revision}=body as Record<string,unknown>

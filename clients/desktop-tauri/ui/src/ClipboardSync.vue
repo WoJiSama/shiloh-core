@@ -1,4 +1,6 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
+import { RawContent, useUiPreferences } from '../../../../packages/console/src/shared-ui/index'
+
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { invoke } from './bridge'
 
@@ -24,6 +26,7 @@ type Command =
   | { action: 'publish'; mode: 'manual' | 'auto' }
   | { action: 'delete'; entryId: string }
 
+const { t, locale } = useUiPreferences()
 const props = defineProps<{ deviceId: string; active: boolean }>()
 const emit = defineEmits<{ monitoring: [enabled: boolean]; copy: [entry: Entry] }>()
 const entries = ref<Entry[]>([])
@@ -103,14 +106,14 @@ async function pull() {
     apply(page)
     if (!page.more) return
   }
-  if (!disposed) message.value = '还有同步记录，点击刷新继续。'
+  if (!disposed) message.value = t('desktop.moreSync')
 }
 
 async function flushDeletes() {
   for (const [entryId, started] of [...queued.value].slice(0, 16)) {
     if (disposed) return
     if (started + windowMs >= Date.now()) await call({ action: 'delete', entryId })
-    else message.value = '部分离线删除已过期，请刷新后检查。'
+    else message.value = t('desktop.expiredDeletes')
     tombstones.add(entryId)
     entries.value = entries.value.filter(entry => entry.entryId !== entryId)
     const remaining = new Map(queued.value)
@@ -134,10 +137,10 @@ async function run(action: () => Promise<void>) {
     const filtered = error === 'clipboard-filtered' || error === 'clipboard-http-403'
     if (!(filtered && auto.value)) {
       message.value = filtered
-        ? '此剪贴板内容不符合安全规则，未发送。'
+        ? t('desktop.syncFiltered')
         : error === 'clipboard-use-file-transfer' || error === 'clipboard-http-413'
-          ? '文本超过 256 KiB 的同步上限。请保存为文件，再使用「传文件」。'
-          : '同步暂不可用。已保存的离线删除将在恢复连接后重试。'
+          ? t('desktop.syncLimit')
+          : t('desktop.syncOffline')
     }
   } finally { busy.value = false }
 }
@@ -222,28 +225,28 @@ defineExpose({ clipboardChanged })
 
 <template>
   <section class="clipboard-sync card" aria-labelledby="clipboard-sync-title">
-    <h2 id="clipboard-sync-title">设备剪贴板同步</h2>
-    <p>每条文本上限 256 KiB。其他设备可以离线，恢复连接后可从 Hub 同步最近 7 天的记录。</p>
+    <h2 id="clipboard-sync-title">{{ t('desktop.syncTitle') }}</h2>
+    <p>{{ t('desktop.syncHint') }}</p>
     <div class="clipboard-sync-actions">
-      <button type="button" :disabled="busy" title="Alt+Shift+C" @click="publish('manual')">发送当前文本</button>
-      <button type="button" :disabled="busy" @click="refresh">刷新同步列表</button>
-      <button v-if="auto || hubAuto" type="button" :disabled="busy" @click="changeAuto(false)">关闭自动发送</button>
-      <button v-if="!auto" type="button" :disabled="busy" @click="consent = !consent">设置自动发送</button>
+      <button type="button" :disabled="busy" title="Alt+Shift+C" @click="publish('manual')">{{ t('desktop.publish') }}</button>
+      <button type="button" :disabled="busy" @click="refresh">{{ t('desktop.refreshSync') }}</button>
+      <button v-if="auto || hubAuto" type="button" :disabled="busy" @click="changeAuto(false)">{{ t('desktop.disableAuto') }}</button>
+      <button v-if="!auto" type="button" :disabled="busy" @click="consent = !consent">{{ t('desktop.setupAuto') }}</button>
     </div>
-    <p v-if="auto">此设备已开启自动发送。</p>
+    <p v-if="auto">{{ t('desktop.autoOn') }}</p>
     <div v-if="consent && !auto">
-      <p>开启后，此设备新复制且通过安全检查的文本会发送到已配对的 Hub。接收的文本需要手动复制。</p>
-      <button type="button" :disabled="busy" @click="changeAuto(true)">同意并开启自动发送</button>
+      <p>{{ t('desktop.autoConsent') }}</p>
+      <button type="button" :disabled="busy" @click="changeAuto(true)">{{ t('desktop.enableAuto') }}</button>
     </div>
     <p v-if="message" role="status">{{ message }}</p>
-    <p v-if="queued.size">等待同步的删除记录 {{ queued.size }} 条</p>
+    <p v-if="queued.size">{{ t('desktop.queuedDeletes', { count: queued.size }) }}</p>
     <ul v-if="shown.length" class="shelf">
       <li v-for="item in shown" :key="item.entryId" class="card">
-        <p class="entry">{{ item.text }}</p>
+        <RawContent class="entry" :text="item.text" />
         <div class="entry-meta">
-          <span>{{ item.sourceApp }} · {{ item.deviceId === deviceId ? '本机' : item.deviceId }} · {{ new Date(item.createdAt).toLocaleString() }}</span>
-          <button v-if="item.deviceId !== deviceId" type="button" @click="emit('copy', item)">复制同步文本</button>
-          <button type="button" :disabled="busy" @click="remove(item.entryId)">删除同步记录</button>
+          <span>{{ item.sourceApp }} · {{ item.deviceId === deviceId ? t('desktop.thisDevice') : item.deviceId }} · {{ new Date(item.createdAt).toLocaleString(locale) }}</span>
+          <button v-if="item.deviceId !== deviceId" type="button" @click="emit('copy', item)">{{ t('desktop.copySynced') }}</button>
+          <button type="button" :disabled="busy" @click="remove(item.entryId)">{{ t('desktop.removeSynced') }}</button>
         </div>
       </li>
     </ul>

@@ -1,5 +1,5 @@
 ﻿* { box-sizing: border-box; }
-:root { font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif; font-synthesis: none; }
+:root { font-family: var(--sh-font); font-synthesis: none; }
 body { margin: 0; background: transparent; }
 button, input, select, textarea { font: inherit; }
 button, select, summary, a, .file-button, input[type="checkbox"] { cursor: pointer; }
@@ -8,14 +8,14 @@ button, input, select, textarea, a, summary { outline-offset: 3px; }
 :focus-visible, .file-button:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 .shell {
-  --canvas: #f9fbf9;
-  --surface: #fff;
-  --ink: #18251f;
-  --muted: #51635b;
-  --line: #dbe4dc;
-  --accent: #24644d;
+  --canvas: var(--sh-bg);
+  --surface: var(--sh-card);
+  --ink: var(--sh-text);
+  --muted: var(--sh-text-3);
+  --line: var(--sh-border);
+  --accent: var(--sh-brand-fill);
   --accent-ink: #fff;
-  --tint: #e5f0e8;
+  --tint: var(--sh-brand-soft);
   color-scheme: light;
   color: var(--ink);
   background: var(--canvas);
@@ -34,22 +34,12 @@ button, input, select, textarea, a, summary { outline-offset: 3px; }
 
 .shell[data-theme="dark"] {
   color-scheme: dark;
-  --canvas: #151d19; --surface: #1d2722; --ink: #eef7f1; --muted: #b2c5b9; --line: #34433b;
-  --accent: #a1dfbc; --accent-ink: #15281e; --tint: #253d32;
+
+  --accent: var(--sh-brand); --accent-ink: var(--sh-bg);
 }
 .shell[data-theme="dark"][data-accent="violet"] { --accent: #d7b7ff; --tint: #36294b; }
 .shell[data-theme="dark"][data-accent="coral"] { --accent: #ffbfa6; --tint: #432d25; }
 .shell[data-theme="dark"][data-accent="blue"] { --accent: #a8d8fb; --tint: #213848; }
-@media (prefers-color-scheme: dark) {
-  .shell[data-theme="system"] {
-    color-scheme: dark;
-    --canvas: #151d19; --surface: #1d2722; --ink: #eef7f1; --muted: #b2c5b9; --line: #34433b;
-    --accent: #a1dfbc; --accent-ink: #15281e; --tint: #253d32;
-  }
-  .shell[data-theme="system"][data-accent="violet"] { --accent: #d7b7ff; --tint: #36294b; }
-  .shell[data-theme="system"][data-accent="coral"] { --accent: #ffbfa6; --tint: #432d25; }
-  .shell[data-theme="system"][data-accent="blue"] { --accent: #a8d8fb; --tint: #213848; }
-}
 
 .titlebar { display: flex; align-items: center; gap: 9px; min-height: 47px; padding: 5px 12px; border-bottom: 1px solid var(--line); user-select: none; }
 .brand { flex: 1; font-weight: 700; letter-spacing: .07em; }

@@ -5,11 +5,13 @@ import * as tasks from './messages/tasks'
 import * as devices from './messages/devices'
 import * as settings from './messages/settings'
 import * as plugins from './messages/plugins'
+import * as packs from './messages/packs'
 import * as workspace from './messages/workspace'
+import * as desktop from './messages/desktop'
 import * as publicMessages from './messages/public'
 
-const zhCN = { ...common.zhCN, ...domains.zhCN, ...models.zhCN, ...tasks.zhCN, ...devices.zhCN, ...settings.zhCN, ...plugins.zhCN, ...workspace.zhCN, ...publicMessages.zhCN }
-const enUS = { ...common.enUS, ...domains.enUS, ...models.enUS, ...tasks.enUS, ...devices.enUS, ...settings.enUS, ...plugins.enUS, ...workspace.enUS, ...publicMessages.enUS }
+const zhCN = { ...common.zhCN, ...domains.zhCN, ...models.zhCN, ...tasks.zhCN, ...devices.zhCN, ...settings.zhCN, ...plugins.zhCN, ...packs.zhCN, ...workspace.zhCN, ...desktop.zhCN, ...publicMessages.zhCN }
+const enUS = { ...common.enUS, ...domains.enUS, ...models.enUS, ...tasks.enUS, ...devices.enUS, ...settings.enUS, ...plugins.enUS, ...packs.enUS, ...workspace.enUS, ...desktop.enUS, ...publicMessages.enUS }
 
 export const locales = ['zh-CN', 'en-US'] as const
 export type Locale = (typeof locales)[number]

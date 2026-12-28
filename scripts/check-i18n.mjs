@@ -63,7 +63,17 @@ async function validate() {
   const contract = await readFile(join(root, 'packages/core/contracts/agentConsole.ts'), 'utf8')
   const declarations = contract.match(/export type (?:AgentConsoleErrorCode|PublicReasonCode) = [^;]+?(?=\n\n)/g)
   if (declarations?.length !== 2) throw new Error('Public message catalog missing')
-  const requiredCodes = ['unknown', 'status', ...declarations.flatMap(d => [...d.matchAll(/'([\w_]+)'/g)].map(m => m[1]))]
+  const contractPath = join(root, 'packages/core/contracts/agentConsole.ts')
+  const ast = ts.createSourceFile(contractPath, await readFile(contractPath, 'utf8'), ts.ScriptTarget.Latest, true)
+  const requiredCodes = ['unknown', 'status']
+  for (const type of ['AgentConsoleErrorCode', 'PublicReasonCode']) {
+    const declaration = ast.statements.find((node) => ts.isTypeAliasDeclaration(node) && node.name.text === type)
+    if (!declaration || !ts.isUnionTypeNode(declaration.type)) throw new Error('Missing public code declaration: ' + type)
+    for (const member of declaration.type.types) {
+      if (!ts.isLiteralTypeNode(member) || !ts.isStringLiteral(member.literal)) throw new Error('Expected literal public codes: ' + type)
+      requiredCodes.push(member.literal.text)
+    }
+  }
   for (const code of requiredCodes) {
     if (!keys.has(`public.${code}`)) problems.push(`missing public message ${code}`)
   }

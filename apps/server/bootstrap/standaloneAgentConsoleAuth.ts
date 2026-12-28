@@ -19,6 +19,8 @@ export interface StandaloneAgentConsoleAuthOptions {
   readonly legacyUserFile?: string
   /** Only the host may enable first-user setup; an existing user always prevents setup. */
   readonly allowSetup?: boolean
+  readonly containerSetup?: boolean
+  readonly setupTicket?: ReturnType<typeof import('./containerSetupTicket.js').readContainerSetupTicket>
   readonly policy?: {
     readonly operations: readonly string[]
     authorize(principal: AgentConsolePrincipal, operation: string, binding: AgentBindingSnapshot | undefined, guard: AgentConsoleGuard): Promise<Decision>
@@ -95,9 +97,10 @@ function cookieSid(header: string): string | undefined {
 }
 function credentials(value: AgentConsoleCredentials): AgentConsoleCredentials {
   const row = plain(value)
-  if (Object.keys(row).some(key => key !== 'token' && key !== 'cookie') || typeof row.token !== 'string' || row.token.length > 8192 ||
+  if (Object.keys(row).some(key => !['token','cookie','setupTicket'].includes(key)) || typeof row.token !== 'string' || row.token.length > 8192 ||
       typeof row.cookie !== 'string' || row.cookie.length > 16_384 || /[\r\n\u0000]/u.test(row.token + row.cookie)) return fail('invalid_request')
-  return { token: row.token, cookie: row.cookie }
+  if (row.setupTicket !== undefined && (typeof row.setupTicket !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(row.setupTicket))) return fail('invalid_request')
+  return { token: row.token, cookie: row.cookie, ...row.setupTicket === undefined ? {} : {setupTicket:row.setupTicket} }
 }
 function secureEqual(left: string, right: string): boolean {
   return timingSafeEqual(Buffer.from(digest(left), 'hex'), Buffer.from(digest(right), 'hex'))
@@ -124,6 +127,8 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
     const tokenEnv = options.tokenEnv
     if (tokenEnv !== undefined && !/^[A-Z_][A-Z0-9_]{0,127}$/u.test(tokenEnv)) return fail('invalid_request')
     const environment = options.env ?? process.env, authority = options.authority, allowSetup = options.allowSetup === true
+    const containerSetup = options.containerSetup === true
+    if (containerSetup && (allowSetup || tokenEnv !== undefined)) return fail('invalid_request')
     const ttl = options.sessionTtlMs ?? 7 * 86_400_000, secure = options.secureCookies === true
     if (!Number.isSafeInteger(ttl) || ttl < 1000 || ttl > 30 * 86_400_000) return fail('invalid_request')
     const policy = options.policy, operations = new Set(policy?.operations ?? [])
@@ -362,7 +367,8 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
           check(guard); const value = credentials(input), actor = session(value)?.principal
           const works = tokenWorks(value.token)
           check(guard)
-          return { hasUser: store.length > 0, username: actor?.username ?? null, tokenWorks: works, via: actor ? 'session' : works ? 'token' : null }
+          return { hasUser: store.length > 0, username: actor?.username ?? null, tokenWorks: works,
+            via: actor ? 'session' : works ? 'token' : null, ...containerSetup && !store.length ? {setupTicketRequired:true} : {} }
         } catch (error) { if (error instanceof AgentConsoleError) throw error; return fail('unavailable') }
       },
       async authenticate(input, guard) {
@@ -407,12 +413,15 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
           }
           if (action === 'setup') {
             if (store.length) return fail('conflict')
-            if (!allowSetup && !tokenWorks(value.token)) return fail('forbidden')
+            const setupAllowed = () => containerSetup ? options.setupTicket?.matches(value.setupTicket) === true : allowSetup || tokenWorks(value.token)
+            if (!setupAllowed()) return fail('forbidden')
             const name = username(body.username), secret = password(body.password), success = attempt(name), salt = randomBytes(16).toString('hex')
             const hashed = await hash(secret, salt, context, expected)
             check(context)
-            if (store.length || !allowSetup && !tokenWorks(value.token)) return fail('conflict')
-            write([{ username: name, salt, hash: hashed, createdAt: new Date(now()).toISOString() }], context)
+            if (store.length || !setupAllowed()) return fail('conflict')
+            write([{ username: name, salt, hash: hashed, createdAt: new Date(now()).toISOString() }], context,
+              containerSetup ? () => { if (!setupAllowed()) fail('conflict') } : undefined)
+            options.setupTicket?.consume()
             check(context); success(); return issueSession(name)
           }
           if (action === 'login') {
@@ -434,7 +443,7 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
           success(); return { username: user.username, cookie: setCookie('', 0) }
         } catch (error) { if (error instanceof AgentConsoleError) throw error; return fail('unavailable') }
       },
-      async close() { closed = true; revokeAll() },
+      async close() { closed = true; options.setupTicket?.consume(); revokeAll() },
     }
     return Object.freeze(result)
   } catch (error) { if (error instanceof AgentConsoleError) throw error; return fail('unavailable') }

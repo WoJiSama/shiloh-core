@@ -17,7 +17,7 @@ import { createStandaloneDag, executeBatchInspection } from './standaloneDag.js'
 import { hubHealth, inspectionPack } from '../../../plugins/hub-observer/index.js'
 
 export interface ManagedChannel {
-  readonly id: 'channel-qq' | 'channel-dingtalk' | 'channel-voice' | 'persona-living'
+  readonly id: 'channel-qq' | 'channel-dingtalk' | 'channel-voice' | 'channel-example' | 'persona-living'
   start?(): Promise<void> | void
   stop(): void
   idle?(): Promise<void>

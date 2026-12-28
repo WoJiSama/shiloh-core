@@ -401,11 +401,12 @@ export function createExecutionStore(db: DatabaseSync) {
       ORDER BY e.queued_at, e.execution_id`).all(...scopeKeys(input), ...filter) as unknown as ExecutionRecord[]
   }
 
-  function cancelTask(input: TaskLookup & ClockInput): number {
+  function cancelTask(input: TaskLookup & ClockInput, beforeCancel?: () => void): number {
     return runSqliteTransaction(db, () => {
       const root = getTask(input)
       if (!root) return 0
       const now = integer(input.now, root.createdAt)
+      beforeCancel?.()
       const scope = { tenantId: root.tenantId, ownerUserId: root.ownerUserId }
       const tasks = listTasks(scope)
       const descendants = new Set([root.taskId])

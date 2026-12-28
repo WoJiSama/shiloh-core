@@ -230,7 +230,7 @@ mod tests {
         fs::write(&p, format!("{first}{{")).unwrap();
         let mut grant = Grant { workspace_id: "ws".into(), profile_id: "owner".into(),
             session_id: "id".into(), expires_at: u64::MAX, root: root.clone(),
-            records: Some("records.jsonl".into()), export_messages: false, codex: None };
+            records: Some("records.jsonl".into()), export_messages: false, codex: None, remote_codex: None, ide: None };
         let initial = Cursor::default();
         let index = read_window(&grant, &initial, false).unwrap();
         assert!(!index.wire.contains("private") && !index.wire.contains("records") && !index.wire.contains("ok"));

@@ -126,6 +126,7 @@ export function clearToken() {
 }
 export interface AuthState {
   hasUser: boolean
+  setupTicketRequired?: boolean
   username: string | null
   tokenWorks: boolean
   via?: string

@@ -19,6 +19,7 @@ export interface StandaloneAgentConsoleConfig {
   readonly tokenEnv?: string
   readonly legacyUserFile?: string
   readonly allowSetup: boolean
+  readonly containerSetup: boolean
   readonly secureCookies: boolean
   readonly qqLogin: readonly StandaloneQqLoginConfig[]
 }
@@ -28,8 +29,8 @@ export function readStandaloneAgentConsoleConfig(value: unknown, options: {
 }): StandaloneAgentConsoleConfig {
   if (value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value))) throw new Error('console 必须是配置对象')
   const raw = (value ?? {}) as Record<string, unknown>
-  if (Object.keys(raw).some(key => !['enabled', 'host', 'port', 'frontendDir', 'userFile', 'tokenEnv', 'legacyUserFile', 'allowSetup', 'secureCookies', 'qqLogin'].includes(key)) ||
-      ['enabled', 'allowSetup', 'secureCookies'].some(key => raw[key] !== undefined && typeof raw[key] !== 'boolean')) throw new Error('console 包含无效字段')
+  if (Object.keys(raw).some(key => !['enabled', 'host', 'port', 'frontendDir', 'userFile', 'tokenEnv', 'legacyUserFile', 'allowSetup', 'containerSetup', 'secureCookies', 'qqLogin'].includes(key)) ||
+      ['enabled', 'allowSetup', 'containerSetup', 'secureCookies'].some(key => raw[key] !== undefined && typeof raw[key] !== 'boolean')) throw new Error('console 包含无效字段')
   const enabled = raw.enabled === true
   const host = raw.host === undefined ? '127.0.0.1' : raw.host
   if (typeof host !== 'string' || !['127.0.0.1', '::1', '0.0.0.0', '::'].includes(host)) throw new Error('console.host 仅支持显式监听地址')
@@ -41,6 +42,9 @@ export function readStandaloneAgentConsoleConfig(value: unknown, options: {
   if (enabled && tokenEnv && options.requireCredentials && !configuredToken) throw new Error('控制台令牌环境变量缺失')
   if (enabled && configuredToken && !/^[\x21-\x7e]{16,8192}$/u.test(configuredToken)) throw new Error('控制台令牌格式无效')
   if (raw.allowSetup === true && !['127.0.0.1', '::1'].includes(host)) throw new Error('console.allowSetup 仅允许回环地址')
+  if (raw.containerSetup === true && (raw.allowSetup === true || tokenEnv !== undefined || !['0.0.0.0','::'].includes(host))) {
+    throw new Error('Invalid container setup configuration')
+  }
   const loginRows = raw.qqLogin === undefined ? [] : raw.qqLogin
   if (!Array.isArray(loginRows) || loginRows.length > 32) throw new Error('console.qqLogin 需要至多 32 条 QQ 登录配置')
   const qqLogin = (loginRows as unknown[]).map((value): StandaloneQqLoginConfig => {
@@ -79,5 +83,5 @@ export function readStandaloneAgentConsoleConfig(value: unknown, options: {
   return Object.freeze({ enabled, host, port: Number(port),
     frontendDir: file('frontendDir', fileURLToPath(new URL('../../../console/frontend/dist/', import.meta.url))), userFile: file('userFile', path.join(options.dataDir, 'console', 'users.json')),
     ...(tokenEnv ? { tokenEnv } : {}), ...(raw.legacyUserFile === undefined ? {} : { legacyUserFile: file('legacyUserFile') }),
-    allowSetup: raw.allowSetup === true, secureCookies: raw.secureCookies === true, qqLogin: Object.freeze(qqLogin) })
+    allowSetup: raw.allowSetup === true, containerSetup: raw.containerSetup === true, secureCookies: raw.secureCookies === true, qqLogin: Object.freeze(qqLogin) })
 }

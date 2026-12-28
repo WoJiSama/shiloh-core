@@ -42,7 +42,7 @@ export function createWorkspaceSessions(db:DatabaseSync, owner:Owner, now:()=>nu
   const services:AgentConsoleService[]=[
     {operation:'workspace.sessions.read',method:'GET',path:'/api/workspace-sessions',scope:'global',
       async handle(_,context){context.ensureCurrent();return {kind:'json',value:list() as unknown as AgentConsoleJson}}},
-    {operation:'workspace.sessions.change',method:'POST',path:'/api/workspace-sessions',scope:'global',body:'json',maxBodyBytes:4096,
+    {operation:'workspace.sessions.change',method:'POST',path:'/api/workspace-sessions',scope:'global',maxBodyBytes:4096,
       async handle({body},context) {
         if (!body || typeof body!=='object' || Array.isArray(body)) return invalid()
         const data = body as Record<string,unknown>

@@ -47,6 +47,9 @@ import { createQqGroupLogDeliveryPort } from './adapters/qqGroupLogDelivery.js'
 import type { QqGroupLogBridge } from './adapters/qqGroupLogBridge.js'
 import { listenOneBotReverseSocket } from './adapters/oneBotReverseSocket.js'
 import { ONEBOT_MAX_PAYLOAD_BYTES } from './adapters/oneBotLimits.js'
+import { decodeOneBotMessage } from './adapter/inbound.js'
+import { createQqChannelAdapter } from './adapter/outbound.js'
+import type { ChannelAdapterV1 } from '../../packages/plugin-sdk/contracts/channelAdapterV1.js'
 
 export { createQqMediaRelayDeliveryPort, QQ_MEDIA_RELAY_SEND_TIMEOUT_MS } from './adapters/qqMediaRelayDelivery.js'
 export { createQqMediaShareReader, extractQqMediaShare, QQ_MEDIA_SHARE_READ_TIMEOUT_MS, QQ_MEDIA_SHARE_GET_MESSAGE_TIMEOUT_MS } from './adapters/qqMediaShare.js'
@@ -143,26 +146,7 @@ export function parseOneBotReverseUrl(value: string): URL {
 
 function decodeEvent(payload: Record<string, unknown>, accountId: string): PlatformConversationEvent | null {
   if (qqId(payload.self_id) !== accountId) return null
-  const kind = payload.message_type
-  const isFriend = kind === 'private' && payload.sub_type === 'friend' && payload.group_id == null
-  if (payload.post_type === 'message' && (kind === 'group' || isFriend)) {
-    const time = typeof payload.time === 'number' || (typeof payload.time === 'string' && /^\d+$/u.test(payload.time))
-      ? Number(payload.time) : NaN
-    if (!Number.isSafeInteger(time * 1000) || time <= 0) return null
-    const segments = typeof payload.message === 'string' ? parseCqMessage(payload.message) : payload.message
-    const message = decodeQqIncomingMessage({
-      self_id: payload.self_id, group_id: payload.group_id, user_id: payload.user_id, message_id: payload.message_id,
-      message_type: kind, time, sender: payload.sender, message: segments,
-    })
-    if (!message?.messageId || message.conversation.kind !== kind || message.sender.id === accountId) return null
-    const { quote, ...incoming } = message
-    // A reply segment identifies the source to verify. Its parameters alone
-    // do not prove the quoted author or the scope of any quoted text.
-    const hasReply = quote?.messageId || (Array.isArray(segments) && segments.some(part => record(part).type === 'reply'))
-    return { kind: 'message', message: { ...incoming,
-      ...(hasReply ? { quote: { parts: [], ...(quote?.messageId ? { messageId: quote.messageId } : {}) } } : {}),
-    } }
-  }
+  if (payload.post_type === 'message') return decodeOneBotMessage(payload,accountId)
   if (payload.post_type !== 'notice') return null
   if (payload.notice_type === 'group_increase' || payload.notice_type === 'group_decrease') {
     const target = resolveQqConversationAddress(payload), id = qqId(payload.user_id), time = payload.time
@@ -368,6 +352,7 @@ interface OneBotConnectionOptions extends OneBotEndpoint {
 
 interface OwnerAlertGuard { readonly signal: AbortSignal; isCurrent(): boolean }
 type OneBotAdapter = Omit<PlatformConnectionAdapter, 'start'> & {
+  readonly channelAdapter: ChannelAdapterV1
   start(accept: OneBotInboundHandler): Promise<void>
   sendOwnerAlert?(text: string, guard: OwnerAlertGuard): Promise<DeliveryReceipt>
   beginOwnerAlertDrain?(): (() => void) | undefined
@@ -1291,6 +1276,7 @@ function createOneBotSession(options: OneBotConnectionOptions) {
   }
 
   const adapter: OneBotAdapter = {
+    channelAdapter:createQqChannelAdapter(connection.account.id,{send:(action,guard)=>outbound.send(action,guard)}),
     ...connection,
     ...(nativeGift ? { gift: (action: Parameters<NonNullable<PlatformConnectionAdapter['gift']>>[0], input: AgentQzoneGuard) => {
       const guard = qqActionGuard(input)

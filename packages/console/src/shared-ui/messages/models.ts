@@ -1,6 +1,7 @@
-﻿export const zhCN = {
+export const zhCN = {
   "models.description": "管理订阅账号、API 密钥和模型路由。",
   "models.cli": "官方订阅号池",
+  "models.advanced": "高级模型管理",
   "models.api": "API 密钥池",
   "models.addCli": "添加订阅账号",
   "models.addApi": "添加 API 密钥",
@@ -67,6 +68,7 @@
 export const enUS = {
   "models.description": "Manage subscription accounts, API keys, and model routing.",
   "models.cli": "Subscription accounts",
+  "models.advanced": "Advanced model management",
   "models.api": "API keys",
   "models.addCli": "Add subscription account",
   "models.addApi": "Add API key",

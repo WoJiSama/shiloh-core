@@ -39,7 +39,7 @@ struct LivePipe {
     credits: u64,
     seq: u64,
     sent: u64,
-    previous: String,
+    recent: String,
 }
 
 impl LiveTurn {
@@ -74,11 +74,16 @@ impl LiveTurn {
         let (mut kind, mut text) = event;
         let seq = pipe.seq;
         pipe.seq += 1;
-        if !shareable(text) || !shareable(&format!("{}{}",pipe.previous,text)) {
+        let combined = format!("{}{}",pipe.recent,text);
+        if text.len() > 2048 || !shareable(&combined) {
             kind = CliLiveKind::Gap;
             text = "…";
+            pipe.recent.clear();
+        } else {
+            let mut offset = combined.len().saturating_sub(8192);
+            while !combined.is_char_boundary(offset) { offset += 1; }
+            pipe.recent = combined[offset..].to_owned();
         }
-        pipe.previous = if text.len() <= 2048 { text.to_owned() } else { String::new() };
         if pipe.watch.is_some() && pipe.credits > 0 && output.try_send(Frame::CliLive {
             execution_id:id.to_owned(), lease_generation:self.generation, seq, kind, text:text.to_owned(), progress:None,
         }).is_ok() {
@@ -97,7 +102,7 @@ impl LiveTurn {
 }
 
 fn shareable(text: &str) -> bool {
-    if text.len() > 4096 || text.chars().any(|c| c.is_control() || matches!(c,'\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}')) {
+    if text.chars().any(|c| c.is_control() || matches!(c,'\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}')) {
         return false;
     }
     let normalized = text.to_ascii_lowercase();

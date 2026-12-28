@@ -1,0 +1,166 @@
+﻿import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { afterEach, expect, it, vi } from 'vitest'
+import { consoleQueries } from '../lib/consoleQueries'
+import { useUiPreferences } from '../shared-ui'
+import Overview from './overview/index.vue'
+import Tasks from './tasks/index.vue'
+import Sessions from './sessions/index.vue'
+import Devices from './devices/index.vue'
+import Models from './models/index.vue'
+import Plugins from './plugins/index.vue'
+import Settings from './settings/index.vue'
+import Workspace from './workspace/index.vue'
+
+const pages = { overview: Overview, tasks: Tasks, sessions: Sessions, devices: Devices, models: Models, plugins: Plugins, settings: Settings, workspace: Workspace }
+const resources: Record<string, unknown> = {
+  '/api/workspace-sessions': { roles: [], sessions: [], devices: [] },
+  '/api/task-center': { tasks: [], sessions: [], selfDeviceId: 'hub' },
+  '/api/automation': { rules: [], records: [] },
+  '/api/device-nodes': { nodes: [], sshReady: false, upgradeReady: false },
+  '/api/enrollment': { self: { deviceId: 'hub', name: 'Hub', kind: 'HubSelfNode', environment: 'process' }, devices: [] },
+  '/api/account-pool': { settings: { cliStrategy: 'ordered', apiStrategy: 'Balance', accountSwitch: 'auto_quiet', scenes: {} }, entries: [] },
+  '/api/plugins': { plugins: [], packs: [] },
+  '/api/notifications': { alerts: false, accountSwitch: 'auto_quiet', morningBrief: false, morningTime: '08:00', revision: 0, items: [] },
+  '/api/experience': { entries: [], drafts: [] },
+}
+const titles = {
+  overview: 'Overview', tasks: 'Tasks', sessions: 'Live sessions', devices: 'Devices',
+  models: 'Model integrations', plugins: 'Plugins', settings: 'System and settings', workspace: 'Workspace',
+}
+function stubApi(overrides: Record<string, unknown> = {}) {
+  const get = vi.fn(async (path: string) => {
+    const body = Object.hasOwn(overrides, path) ? overrides[path] : resources[path]
+    return new Response(JSON.stringify(body), { status: body ? 200 : 404 })
+  })
+  vi.stubGlobal('fetch', get)
+  return get
+}
+
+async function openPage(domain: keyof typeof pages) {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
+  })
+  await router.push('/' + domain)
+  return mount(pages[domain], { global: { plugins: [router] } })
+}
+
+afterEach(() => {
+  consoleQueries.clear()
+  vi.unstubAllGlobals()
+  useUiPreferences().setLocale('zh-CN')
+})
+
+it.each(Object.keys(pages) as (keyof typeof pages)[])('renders the %s domain with real empty projections', async (domain) => {
+  stubApi()
+  useUiPreferences().setLocale('en-US')
+  const page = await openPage(domain)
+  try {
+    await flushPromises()
+    expect(page.get('h1').text()).toBe(titles[domain])
+    expect(page.find('[role="alert"]').exists()).toBe(false)
+    if (domain === 'overview' || domain === 'models') expect(page.findAll('svg[role="img"]').every((ring) => ring.attributes('aria-label')?.includes('Unknown'))).toBe(true)
+  } finally { page.unmount() }
+})
+
+it('posts the displayed notification revision and refreshes the saved server state', async () => {
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === '/api/notifications' && init?.method === 'POST') return new Response('{}')
+    return new Response(JSON.stringify(resources[path]))
+  })
+  vi.stubGlobal('fetch', fetch)
+  const page = await openPage('settings')
+  try {
+    await flushPromises()
+    await page.get('input[type="checkbox"]').setValue(true)
+    await page.get('form').trigger('submit')
+    await flushPromises()
+    const request = fetch.mock.calls.find(([path, init]) => path === '/api/notifications' && init?.method === 'POST')
+    expect(JSON.parse(String(request?.[1]?.body))).toEqual({
+      alerts: true, accountSwitch: 'auto_quiet', morningBrief: false, morningTime: '08:00', revision: 0,
+    })
+    expect(fetch.mock.calls.filter(([path, init]) => path === '/api/notifications' && !init?.method)).toHaveLength(2)
+  } finally { page.unmount() }
+})
+
+it('uses the remote capability projection and requests only the selected live execution', async () => {
+  const session = {
+    workspaceId: 'repo', deviceId: 'remote', profileId: 'codex', sessionId: 'native-session', provider: 'codex',
+    archived: false, briefing: false, updatedAt: Date.now(), count: 0, content: true,
+    nativeVerified: false, remoteTurn: true, remoteWatch: true, remoteInterrupt: true, remoteIde: false,
+    modelGrantedUntil: Date.now() + 60_000,
+  }
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === '/api/task-center/action') {
+      const action = JSON.parse(String(init?.body)).action
+      return new Response(JSON.stringify(action === 'submit'
+        ? { ok: true, taskId: 'task', approvalId: 'approval' }
+        : { ok: true, executionId: 'execution' }))
+    }
+    if (path === '/api/task-center/watch?executionId=execution') {
+      return new Response(
+        'event: watch\ndata: {"watchId":"watch","epoch":1,"seq":-1}\n\n' +
+        'event: live\ndata: {"watchId":"watch","epoch":1,"seq":0,"kind":"output","text":"device response"}\n\n' +
+        'event: live_end\ndata: {"watchId":"watch","epoch":1,"seq":0}\n\n',
+        { headers: { 'content-type': 'text/event-stream' } },
+      )
+    }
+    return new Response(JSON.stringify({ tasks: [], sessions: [session], selfDeviceId: 'hub' }))
+  })
+  vi.stubGlobal('fetch', fetch)
+  useUiPreferences().setLocale('en-US')
+  const page = await openPage('sessions')
+  try {
+    await flushPromises()
+    await page.get('textarea').setValue('inspect workspace')
+    await page.get('form').trigger('submit')
+    await flushPromises()
+    const approve = () => page.findAll('button').find((element) => element.text() === 'Approve')!
+    expect(approve().attributes('disabled')).toBeDefined()
+    await page.findAll('input[type="checkbox"]').at(-1)?.setValue(true)
+    await approve().trigger('click')
+    await flushPromises()
+    expect(page.get('[role="log"]').text()).toContain('device response')
+    expect(fetch.mock.calls.filter(([path]) => path.startsWith('/api/task-center/watch'))).toHaveLength(1)
+    const submission = fetch.mock.calls.find(([path]) => path === '/api/task-center/action')
+    expect(JSON.parse(String(submission?.[1]?.body))).toMatchObject({
+      action: 'submit', capability: 'cli.turn', key: { deviceId: 'remote', sessionId: 'native-session' },
+    })
+  } finally { page.unmount() }
+})
+
+it('reuses one idempotency key after an uncertain task submission', async () => {
+  const session = {
+    workspaceId: 'repo', deviceId: 'remote', profileId: 'codex', sessionId: 'native-session', provider: 'codex',
+    archived: false, briefing: false, updatedAt: Date.now(), count: 0, content: false, remoteTurn: true,
+    modelGrantedUntil: Date.now() + 60_000,
+  }
+  const submissions: { requestId: string }[] = []
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === '/api/task-center/action') {
+      submissions.push(JSON.parse(String(init?.body)))
+      return submissions.length === 1
+        ? new Response('{}', { status: 503 })
+        : new Response('{"ok":true,"taskId":"task","approvalId":"approval"}')
+    }
+    if (path === '/api/task-center') return new Response(JSON.stringify({ tasks: [], sessions: [session], selfDeviceId: 'hub' }))
+    return new Response(JSON.stringify(resources[path]))
+  })
+  vi.stubGlobal('fetch', fetch)
+  const page = await openPage('tasks')
+  try {
+    await flushPromises()
+    const form = page.get('dialog form')
+    await form.get('select').setValue(form.get('option:nth-child(2)').attributes('value'))
+    await form.get('textarea').setValue('inspect workspace')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(form.find('[role="alert"]').exists()).toBe(true)
+    await form.trigger('submit')
+    await flushPromises()
+    expect(submissions).toHaveLength(2)
+    expect(submissions[0].requestId).toMatch(/^[0-9a-f-]{36}$/)
+    expect(submissions[1]).toEqual(submissions[0])
+  } finally { page.unmount() }
+})

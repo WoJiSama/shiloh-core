@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ChevronDown, ChevronUp, Plus, RefreshCw } from 'lucide-vue-next'
@@ -78,7 +78,7 @@ function test(entry: Entry) {
 }
 
 function savePolicy() {
-  return perform(async () => { await save({ action: 'policy', ...policy }) })
+  return perform(async () => { await post(poolPath, { action: 'policy', ...policy }, [poolTag, 'notifications']) })
 }
 
 function setScene(scene: typeof scenes[number], event: Event) {
@@ -97,9 +97,10 @@ function setScene(scene: typeof scenes[number], event: Event) {
   <section class="domain">
     <header class="domain-header">
       <div><h1>{{ t('nav.models') }}</h1><p>{{ t('models.description') }}</p></div>
-      <div v-if="data" class="domain-actions">
-        <button class="domain-button" type="button" @click="open('cli')"><Plus :size="15" />{{ t('models.addCli') }}</button>
-        <button class="domain-button" data-tone="brand" type="button" @click="open('api')"><Plus :size="15" />{{ t('models.addApi') }}</button>
+      <div class="domain-actions">
+        <RouterLink class="domain-button" to="/manage/models">{{ t('models.advanced') }}</RouterLink>
+        <button v-if="data" class="domain-button" type="button" @click="open('cli')"><Plus :size="15" />{{ t('models.addCli') }}</button>
+        <button v-if="data" class="domain-button" data-tone="brand" type="button" @click="open('api')"><Plus :size="15" />{{ t('models.addApi') }}</button>
       </div>
     </header>
     <div class="domain-metrics">

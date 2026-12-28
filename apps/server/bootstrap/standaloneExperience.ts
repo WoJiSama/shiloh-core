@@ -81,6 +81,11 @@ function scopeMatches(criteria:Criteria,query:Query) {
   return true
 }
 
+function opposite(a:string,b:string) {
+  const negation=/(?:\b(?:never|not|avoid|disable|without)\b|\u4e0d|\u7981|\u907f\u514d)/iu
+  return negation.test(a)!==negation.test(b)
+}
+
 function similar(a:string,b:string) {
   const x=terms(a),y=terms(b)
   const intersection=[...x].filter(word=>y.has(word)).length
@@ -135,6 +140,7 @@ export function createStandaloneExperience(options:Options) {
   }
   function mergeCandidates(scope:ExperienceScope,draft:Row) {
     return entries(scope).filter(row=>row.bucket===draft.bucket && row.criteria===draft.criteria &&
+      !opposite(row.normalized,draft.normalized) &&
       ((draft.fingerprint!==null && row.fingerprint===draft.fingerprint) || similar(row.normalized,draft.normalized)>=0.85))
   }
   function decide(ticket:Generation,draftId:string,approve:boolean,mergeId?:string) {
@@ -256,7 +262,7 @@ export function createStandaloneExperience(options:Options) {
       if (!options.resolveScope) return forbidden()
       return {kind:'json',value:list(options.resolveScope(context))}
     }},
-    {operation:'experience.update',path:'/api/experience',scope:'global',method:'POST',body:'json',maxBodyBytes:8192,async handle(request,context){
+    {operation:'experience.update',path:'/api/experience',scope:'global',method:'POST',maxBodyBytes:8192,async handle(request,context){
       context.ensureCurrent()
       if (!options.resolveScope) return forbidden()
       const ticket=capture(options.resolveScope(context))

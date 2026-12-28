@@ -1,6 +1,7 @@
-﻿export const zhCN = {
+export const zhCN = {
   "tasks.description": "创建任务、批准执行并管理自动触发规则。",
   "tasks.all": "全部任务",
+  "tasks.advanced": "高级任务管理",
   "tasks.approvals": "待处理审批",
   "tasks.rules": "自动触发规则",
   "tasks.create": "新建任务",
@@ -21,6 +22,7 @@
   "tasks.cancelConfirm": "取消此任务？",
   "tasks.createHint": "在实时会话中选择已验证的 Codex 会话并授权后，即可提交远程任务。",
   "tasks.addIdle": "添加空闲额度规则",
+  "tasks.nativeReview": "在本机 Codex 中查看未完成工作",
   "tasks.editIdle": "编辑规则",
   "tasks.ruleId": "规则名称",
   "tasks.repository": "仓库",
@@ -40,6 +42,7 @@
 export const enUS = {
   "tasks.description": "Create tasks, approve execution, and manage automation rules.",
   "tasks.all": "All tasks",
+  "tasks.advanced": "Advanced task management",
   "tasks.approvals": "Pending approvals",
   "tasks.rules": "Automation rules",
   "tasks.create": "New task",
@@ -60,6 +63,7 @@ export const enUS = {
   "tasks.cancelConfirm": "Cancel this task?",
   "tasks.createHint": "Choose and authorize a verified Codex session in Live sessions to request remote execution.",
   "tasks.addIdle": "Add idle quota rule",
+  "tasks.nativeReview": "Review unfinished work in local Codex",
   "tasks.editIdle": "Edit rule",
   "tasks.ruleId": "Rule name",
   "tasks.repository": "Repository",

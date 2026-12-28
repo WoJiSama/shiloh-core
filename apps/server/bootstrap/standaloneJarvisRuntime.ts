@@ -4,6 +4,7 @@ import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { types } from 'node:util'
+import { createStandaloneChannelActions } from './standaloneChannelActions.js'
 import { createNotificationPolicy } from './notificationPolicy.js'
 import { createStandaloneExperience } from './standaloneExperience.js'
 import { createStandaloneIdleQuota } from './standaloneIdleQuota.js'
@@ -229,6 +230,7 @@ export interface StandaloneJarvisRuntime {
   readonly qqRouter: QqKernelRouterPort
   readonly pluginHost: Pick<PluginHost, 'list' | 'stop' | 'isRunning'>
   readonly wsDeviceServer: WsDeviceServer
+  readonly channelActions: ReturnType<typeof createStandaloneChannelActions>
   readonly notifications: ReturnType<typeof createNotificationPolicy>
   readonly jobs: ReturnType<typeof createStandaloneWorkDispatcher>
   readonly enrollment: ReturnType<typeof createDeviceEnrollment>
@@ -359,7 +361,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   })
   const wsDeviceV2: ReturnType<typeof createStandaloneDeviceV2> = createStandaloneDeviceV2({
     enrollment,
-    allowsText: value => allowsText(value),
+    allowsText: Object.defineProperty((value:string)=>allowsText(value),'maxSecretLength',{get:()=>allowsText.maxSecretLength??0}),
     persistWindow: (id,job,wire) => jobs.saveWindow(id,job,wire),
     ...executionScope, database: storage.database, registry: deviceStores.registry,
     now, v1Path: options.wsDevicePath ?? '/ws/devices',
@@ -451,6 +453,14 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     allowed:(id,capability)=>enrollment.allows(id,capability) && !!storage.database.prepare(
       "SELECT 1 FROM enrolled_devices WHERE tenant_id=? AND owner_user_id=? AND device_id=? AND status='approved'"
     ).get(tenantId,ownerUserId,id),
+  })
+  const channelActions = createStandaloneChannelActions({
+    db:storage.database,signal:transportShutdown.signal,now,allowsText,env,
+    authorize:({taskId,approvalId})=>jobs.approvalCurrent(taskId,approvalId),
+    apply:({taskId,approvalId,decision},claim)=>{
+      if (decision==='approve') jobs.approve(taskId,approvalId,claim)
+      else jobs.rejectApproval(taskId,approvalId,claim)
+    }
   })
   const development = createStandaloneDevelopment({
     db:storage.database, identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},
@@ -1855,6 +1865,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   function preparePlugins(): Promise<void> {
     if (prepared) return prepared
     const hooks: ManagedChannel[] = []
+    if (channelActions.hooks) hooks.push(channelActions.hooks)
     if (personaLiving) hooks.push({
       id: 'persona-living',
       stop() { innerLife?.stop(); journalService?.stop() },
@@ -1873,7 +1884,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   }
 
   const rawServices: readonly AgentConsoleService[] = [
-    ...experience.services, ...notifications.services,
+    ...channelActions.services, ...experience.services, ...notifications.services,
     ...workspaceSessions.services, ...accountPool.services, ...plugins.services, ...enrollment.services, ...deviceNodes.services, ...jobs.services, ...development.services, ...automation.services, ...evaluations.services, ...repairs.services,
     {...AGENT_CONSOLE_SERVICES.find(s=>s.operation==='cli-config.diagnostics')!,async handle(_request,context){
       context.ensureCurrent()
@@ -2065,7 +2076,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     groupGovernanceEngine,
     mcpBridge,
     qqRouter,
-    notifications,jobs, enrollment, automation, cliConfig, transfers, wsDeviceServer, wsDeviceV2, executions, artifacts,
+    channelActions,notifications,jobs, enrollment, automation, cliConfig, transfers, wsDeviceServer, wsDeviceV2, executions, artifacts,
     pluginHost: {
       list: plugins.host.list, isRunning: plugins.host.isRunning,
       async stop(id) {

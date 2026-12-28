@@ -8,6 +8,7 @@ import { openAgentOperationJournal } from '../../../plugins/channel-qq/modules/r
 import { createStandaloneAgentCandidateValidator, type readStandaloneAgentConfig } from './standaloneAgentConfig.js'
 import { nextStandaloneConfigDatabaseContent } from './standaloneAgentConfigDatabase.js'
 import { checkStandaloneAgentConfigDatabaseDestination, publishStandaloneAgentConfigDatabase } from './standaloneAgentConfigSources.js'
+import { readContainerSetupTicket } from './containerSetupTicket.js'
 import { acquirePlatformHost } from './platformHostAuthority.js'
 import { createStandaloneAgentConsole } from './standaloneAgentConsole.js'
 import { openStandaloneAgentConsoleAuth } from './standaloneAgentConsoleAuth.js'
@@ -19,14 +20,14 @@ import { createStandaloneJarvisRuntime } from './standaloneJarvisRuntime.js'
 
 type Config = ReturnType<typeof readStandaloneAgentConfig>
 
-export function initializeStandardHost(file: string) {
+export function initializeStandardHost(file: string, options:{container?:boolean}={}) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   const destination = checkStandaloneAgentConfigDatabaseDestination(file)
   const sources = {
     format: 'json' as const,
     host: JSON.stringify({ version: 1, instance: 'shiloh', assembly: 'standard', identity: {
       tenantId: 'shiloh', agentId: 'shiloh', ownerUserId: 'owner', deviceId: 'hub', principalId: 'owner',
-    }, console: { enabled: true, host: '127.0.0.1', port: 8787, allowSetup: true } }),
+    }, console: options.container ? {enabled:true,host:'0.0.0.0',port:8787,allowSetup:false,containerSetup:true} : { enabled: true, host: '127.0.0.1', port: 8787, allowSetup: true } }),
     bindings: JSON.stringify({ version: 1, agents: [{ id: 'shiloh', personaId: null }], connections: [], bindings: [] }),
     personas: undefined,
   }
@@ -59,7 +60,7 @@ export async function openStandardHost(config: Config, options: {
   let closing: Promise<void> | undefined
   const secrets = new Set(standaloneAgentSecrets(config, process.env))
   let permits = createAgentSecretTextCheck([...secrets])
-  const allowsText = (value: string) => permits(value)
+  const allowsText = Object.defineProperty((value:string) => permits(value),'maxSecretLength',{get:()=>permits.maxSecretLength??0})
   const diagnostics = createAgentDiagnostics({
     logger: console, allowsLabel: allowsText,
     sink: { async append(event, observe) { return await journal?.append(event, observe) ?? false } },
@@ -130,6 +131,7 @@ export async function openStandardHost(config: Config, options: {
     if (settings.enabled) {
       const bindings = createAgentManagementBindings(config.loadedBindings)
       auth = await openStandaloneAgentConsoleAuth({
+        ...(settings.containerSetup ? {containerSetup:true,setupTicket:readContainerSetupTicket(process.env.SHILOH_SETUP_TICKET_FILE)} : {}),
         userFile: settings.userFile, authority, allowSetup: settings.allowSetup, secureCookies: settings.secureCookies,
         ...(settings.tokenEnv ? { tokenEnv: settings.tokenEnv } : {}),
         ...(settings.legacyUserFile ? { legacyUserFile: settings.legacyUserFile } : {}),
@@ -148,7 +150,7 @@ export async function openStandardHost(config: Config, options: {
       ]
       services.push(createStandaloneAgentWorkspace({ bindings, auth, agents: () => config.workspaceAgents,
         connections: () => [], services: () => services, configState: persistence.state }))
-      server = createStandaloneAgentConsole({ cliBriefing:hub.wsDeviceV2.claimBriefing, cliConfig:hub.cliConfig, automation:hub.automation, transfers: hub.transfers, enrollment: hub.enrollment, frontendDir: settings.frontendDir, host: settings.host, port: settings.port,
+      server = createStandaloneAgentConsole({ channelActions:hub.channelActions, cliBriefing:hub.wsDeviceV2.claimBriefing, cliConfig:hub.cliConfig, automation:hub.automation, transfers: hub.transfers, enrollment: hub.enrollment, frontendDir: settings.frontendDir, host: settings.host, port: settings.port,
         authority, bindings, auth, services, execution: persistence.execution, commits: persistence.commits,
         allowsResponse: body => allowsText(typeof body === 'string' ? body : Buffer.from(body).toString('utf8')) })
       hub.wsDeviceServer.attachToHttpServer(server.server)

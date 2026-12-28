@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter, RouterView } from 'vue-router'
 import { NButton, NInput, NModal, NDrawer, NDrawerContent, NAlert, useMessage } from 'naive-ui'
@@ -27,11 +27,13 @@ import { pages } from '../lib/navigation'
 import { confirmLeave, installUnsavedDialog } from '../composables/useUnsavedGuard'
 import ConfigRestartBanner from './ConfigRestartBanner.vue'
 import { workspace } from '../lib/workspace'
+import { useConsoleEventRefresh } from '../composables/useConsoleEventRefresh'
 import { useUiPreferences } from '../shared-ui'
 const { locale, setLocale, t } = useUiPreferences()
 const compatible = workspace.mode.value === 'legacy'
 if (compatible) useOpsResource(refreshIdentities, 60000)
 else useOpsResource(signal => workspace.load(signal), 30000)
+useConsoleEventRefresh()
 defineProps<{ appearance: string }>()
 const build = __CONSOLE_BUILD__
 const emit = defineEmits<{ theme: []; logout: [] }>()
@@ -41,6 +43,7 @@ const route = useRoute(),
 installUnsavedDialog()
 
 const menuOpen = ref(false),
+  menuReady = ref(false),
   searchOpen = ref(false),
   query = ref(''),
   searchInput = ref<InstanceType<typeof NInput> | null>(null)
@@ -188,9 +191,9 @@ onBeforeUnmount(() => {
         <RouterView v-slot="{ Component, route: current }"><component :is="Component" :key="current.path"/></RouterView>
       </main>
     </div>
-    <NDrawer v-model:show="menuOpen" placement="left" :width="260">
+    <NDrawer v-model:show="menuOpen" placement="left" :width="260" @after-enter="menuReady = menuOpen" @after-leave="menuReady = false">
       <NDrawerContent title="Shiloh" closable>
-        <nav class="navigation" :aria-label="t('shell.menu')">
+        <nav class="navigation" :class="{ 'drawer-navigation-entering': !menuReady }" :aria-label="t('shell.menu')">
           <RouterLink v-for="item in shortcuts" :key="item.path" :to="item.path" class="nav-item" @click="menuOpen=false">
             <component :is="item.icon" :size="18"/>{{item.label}}
           </RouterLink>
@@ -249,5 +252,6 @@ onBeforeUnmount(() => {
 .sh-console .nav-item {gap:12px; min-height:43px;margin-bottom:4px;color:var(--sh-text-2)}
 .sh-console .nav-item.active {background:var(--sh-brand-soft);color:var(--sh-brand);font-weight:600}
 .workspace-content {min-width:0}
+.drawer-navigation-entering { visibility: hidden; }
 @media (max-width:540px){ .language svg,.breadcrumbs{display:none} .topbar-tools {gap:3px; margin-left:auto} }
 </style>

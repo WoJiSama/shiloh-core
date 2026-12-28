@@ -15,10 +15,13 @@ export function taskStatus(status: string): `status.${State}` {
 
 export function publicError(locale: Locale, error: unknown): string {
   if (error instanceof ApiError) {
-    const detail = error.details.message as PublicMessage | undefined
+    const detail = (error.details.publicMessage ?? error.details.message) as PublicMessage | undefined
     if (detail && typeof detail.code === 'string') return translatePublicMessage(locale, detail)
     if (typeof error.details.code === 'string') return translatePublicMessage(locale, { code: error.details.code })
     return translatePublicMessage(locale, { code: 'status', params: { status: error.status } })
+  }
+  if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') {
+    return translatePublicMessage(locale, { code: error.code })
   }
   return translatePublicMessage(locale, { code: 'unknown' })
 }

@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { CalendarClock, Plus, RefreshCw } from 'lucide-vue-next'
@@ -11,6 +11,7 @@ interface Snapshot { tasks: CenterTask[]; sessions: TaskSession[]; selfDeviceId:
 interface IdleSource {
   kind: 'idle_quota_window'; provider: string; deviceId: string; profileId: string
   window: '5h' | 'weekly'; withinMs: number; minimumRemainingPercent: number; interactiveReserve: number; units: number
+  template?: 'review_pending_work'; sessionId?: string
 }
 interface Rule {
   id: string; repositoryId: string; targetRef: string; workspaceId: string; version: string; approved: boolean
@@ -33,24 +34,30 @@ const ruleDialog = ref<HTMLDialogElement>()
 const selectedId = ref('')
 const chosenSession = ref('')
 const prompt = ref('')
+let createRequest: { fingerprint: string; id: string } | undefined
 const approvalConfirmed = ref(false)
 const tabs = ['all', 'approvals', 'rules'] as const
 const tab = computed(() => tabs.find((key) => key === route.query.view) ?? 'all')
 const rows = computed(() => (data.value?.tasks ?? []).filter((task) => tab.value !== 'approvals' || task.status === 'pending'))
 const selected = computed(() => rows.value.find((task) => task.taskId === selectedId.value) ?? rows.value[0])
 const candidates = computed(() => (data.value?.sessions ?? []).filter((session) => !session.archived && session.provider === 'codex' &&
-  session.deviceId !== data.value?.selfDeviceId && session.nativeVerified && (session.modelGrantedUntil ?? 0) > Date.now()))
+  session.remoteTurn === true && (session.modelGrantedUntil ?? 0) > Date.now()))
 watch(() => route.query.task, (id) => { if (typeof id === 'string') selectedId.value = id }, { immediate: true })
 watch(() => selected.value?.approvalId, () => { approvalConfirmed.value = false })
 
 const rule = reactive({
   id: '', repositoryId: '', targetRef: '', workspaceId: '', provider: 'codex', deviceId: '', profileId: '',
   window: '5h' as '5h' | 'weekly', within: 30, minimumRemainingPercent: 70, interactiveReserve: 10, units: 1,
+  nativeReview: false, nativeSessionId: '',
 })
 const ruleLabels: Record<Rule['source']['kind'], 'tasks.cron' | 'tasks.github' | 'tasks.webhook' | 'tasks.idle'> = {
   cron: 'tasks.cron', github: 'tasks.github', webhook: 'tasks.webhook', idle_quota_window: 'tasks.idle',
 }
 const editingRule = ref(false)
+const localSessions = computed(() => (data.value?.sessions ?? []).filter((item) =>
+  item.provider === 'codex' && item.deviceId === data.value?.selfDeviceId && item.nativeVerified && !item.archived &&
+  (item.modelGrantedUntil ?? 0) > Date.now(),
+))
 
 function selectTab(view: typeof tabs[number]) {
   void router.replace({ query: { ...route.query, view } })
@@ -77,7 +84,14 @@ function create() {
   const session = candidates.value.find((item) => JSON.stringify(sessionKey(item)) === chosenSession.value)
   if (!session || !prompt.value.trim()) return
   return perform(async () => {
-    const result = await taskAction<{ taskId: string }>({ action: 'submit', capability: 'cli.turn', key: sessionKey(session), prompt: prompt.value.trim() })
+    const key = sessionKey(session)
+    const instruction = prompt.value.trim()
+    const fingerprint = JSON.stringify({ key, instruction })
+    if (createRequest?.fingerprint !== fingerprint) createRequest = { fingerprint, id: crypto.randomUUID() }
+    const result = await taskAction<{ taskId: string }>({
+      action: 'submit', capability: 'cli.turn', key, prompt: instruction, requestId: createRequest.id,
+    })
+    createRequest = undefined
     selectedId.value = result.taskId
     selectTab('all')
     createDialog.value?.close()
@@ -103,9 +117,10 @@ function edit(item?: Rule) {
       id, repositoryId, targetRef, workspaceId, provider: source.provider, deviceId: source.deviceId, profileId: source.profileId,
       window: source.window, within: source.withinMs / 60_000, minimumRemainingPercent: source.minimumRemainingPercent,
       interactiveReserve: source.interactiveReserve, units: source.units,
+      nativeReview: source.template === 'review_pending_work', nativeSessionId: source.sessionId ?? '',
     })
   } else {
-    Object.assign(rule, { id: '', repositoryId: '', targetRef: '', workspaceId: '', provider: 'codex', deviceId: '', profileId: '', window: '5h', within: 30, minimumRemainingPercent: 70, interactiveReserve: 10, units: 1 })
+    Object.assign(rule, { id: '', repositoryId: '', targetRef: '', workspaceId: '', provider: 'codex', deviceId: '', profileId: '', window: '5h', within: 30, minimumRemainingPercent: 70, interactiveReserve: 10, units: 1, nativeReview: false, nativeSessionId: '' })
   }
   editingRule.value = Boolean(item)
   actionError.value = undefined
@@ -114,12 +129,19 @@ function edit(item?: Rule) {
 
 function saveRule() {
   return perform(async () => {
-    const { id, repositoryId, targetRef, workspaceId, provider, deviceId, profileId, window, within, minimumRemainingPercent, interactiveReserve, units } = rule
+    const { id, repositoryId, targetRef, workspaceId, provider, deviceId, profileId, window, within, minimumRemainingPercent, interactiveReserve, units, nativeReview, nativeSessionId } = rule
+    const session = nativeReview ? localSessions.value.find((item) => item.sessionId === nativeSessionId) : undefined
+    if (nativeReview && !session) return
     await post('/api/automation', {
       action: 'propose_idle',
       rule: {
-        id, repositoryId, targetRef, workspaceId,
-        source: { kind: 'idle_quota_window', provider, deviceId, profileId, window, withinMs: within * 60_000, minimumRemainingPercent, interactiveReserve, units },
+        id, repositoryId, targetRef, workspaceId: session?.workspaceId ?? workspaceId,
+        source: {
+          kind: 'idle_quota_window', provider: session?.provider ?? provider, deviceId: session?.deviceId ?? deviceId,
+          profileId: session?.profileId ?? profileId, window, withinMs: within * 60_000, minimumRemainingPercent,
+          interactiveReserve, units: session ? 1 : units,
+          ...(session ? { template: 'review_pending_work', sessionId: session.sessionId } : {}),
+        },
       },
     }, ['automation'])
     ruleDialog.value?.close()
@@ -141,6 +163,7 @@ const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'task
     <header class="domain-header">
       <div><h1>{{ t('nav.tasks') }}</h1><p>{{ t('tasks.description') }}</p></div>
       <div class="domain-actions">
+        <RouterLink class="domain-button" to="/manage/tasks">{{ t('tasks.advanced') }}</RouterLink>
         <button class="domain-button" type="button" @click="refresh"><RefreshCw :size="14" />{{ t('common.refresh') }}</button>
         <button class="domain-button" data-tone="brand" type="button" @click="createDialog?.showModal()"><Plus :size="15" />{{ t('tasks.create') }}</button>
       </div>
@@ -239,18 +262,25 @@ const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'task
         <h2>{{ t(editingRule ? 'tasks.editIdle' : 'tasks.addIdle') }}</h2>
         <p v-if="actionError" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
         <div class="domain-columns-even">
+          <label><input v-model="rule.nativeReview" type="checkbox" /> {{ t('tasks.nativeReview') }}</label>
+          <label v-if="rule.nativeReview" class="domain-field">{{ t('tasks.session') }}
+            <select v-model="rule.nativeSessionId" class="domain-input" required>
+              <option disabled value="">{{ t('tasks.chooseSession') }}</option>
+              <option v-for="session in localSessions" :key="session.sessionId" :value="session.sessionId">{{ session.workspaceId }} / {{ session.profileId }} / {{ session.sessionId }}</option>
+            </select>
+          </label>
           <label class="domain-field">{{ t('tasks.ruleId') }}<input v-model.trim="rule.id" :readonly="editingRule" class="domain-input" required /></label>
-          <label class="domain-field">{{ t('tasks.workspace') }}<input v-model.trim="rule.workspaceId" class="domain-input" required /></label>
+          <label v-if="!rule.nativeReview" class="domain-field">{{ t('tasks.workspace') }}<input v-model.trim="rule.workspaceId" class="domain-input" required /></label>
           <label class="domain-field">{{ t('tasks.repository') }}<input v-model.trim="rule.repositoryId" class="domain-input" required /></label>
           <label class="domain-field">{{ t('tasks.branch') }}<input v-model.trim="rule.targetRef" class="domain-input" required /></label>
-          <label class="domain-field">{{ t('models.provider') }}<input v-model.trim="rule.provider" class="domain-input" required /></label>
-          <label class="domain-field">{{ t('models.device') }}<input v-model.trim="rule.deviceId" class="domain-input" required /></label>
-          <label class="domain-field">{{ t('models.profile') }}<input v-model.trim="rule.profileId" class="domain-input" required /></label>
+          <label v-if="!rule.nativeReview" class="domain-field">{{ t('models.provider') }}<input v-model.trim="rule.provider" class="domain-input" required /></label>
+          <label v-if="!rule.nativeReview" class="domain-field">{{ t('models.device') }}<input v-model.trim="rule.deviceId" class="domain-input" required /></label>
+          <label v-if="!rule.nativeReview" class="domain-field">{{ t('models.profile') }}<input v-model.trim="rule.profileId" class="domain-input" required /></label>
           <label class="domain-field">{{ t('overview.remaining') }}<select v-model="rule.window" class="domain-input"><option value="5h">{{ t('models.fiveHours') }}</option><option value="weekly">{{ t('models.weekly') }}</option></select></label>
           <label class="domain-field">{{ t('tasks.within') }}<input v-model.number="rule.within" type="number" min="1" class="domain-input" required /></label>
           <label class="domain-field">{{ t('tasks.min') }}<input v-model.number="rule.minimumRemainingPercent" type="number" min="0" max="100" class="domain-input" required /></label>
           <label class="domain-field">{{ t('tasks.reserve') }}<input v-model.number="rule.interactiveReserve" type="number" min="0" class="domain-input" required /></label>
-          <label class="domain-field">{{ t('tasks.units') }}<input v-model.number="rule.units" type="number" min="1" class="domain-input" required /></label>
+          <label v-if="!rule.nativeReview" class="domain-field">{{ t('tasks.units') }}<input v-model.number="rule.units" type="number" min="1" class="domain-input" required /></label>
         </div>
         <div class="domain-actions">
           <button class="domain-button" data-tone="brand" type="submit" :disabled="busy">{{ t('common.save') }}</button>

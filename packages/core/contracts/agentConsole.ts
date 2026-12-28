@@ -135,6 +135,7 @@ export const AGENT_CONSOLE_SERVICES: readonly AgentConsoleService[] = Object.fre
   ['POST', '/api/experience', 'experience.update'],
   ['GET', '/api/notifications', 'notifications.read'],
   ['POST', '/api/notifications', 'notifications.change'],
+  ['POST', '/api/channels/approval/send', 'channels.approval.send'],
   ['GET', '/api/workspace', 'workspace.read'],
   ['GET', '/api/repairs', 'repairs.list'],
   ['POST', '/api/repairs', 'repairs.action'],

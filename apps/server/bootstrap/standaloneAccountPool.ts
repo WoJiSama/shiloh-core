@@ -265,7 +265,7 @@ export function createStandaloneAccountPool(options:Options) {
       context.ensureCurrent()
       return {kind:'json',value:list()}
     }},
-    {operation:'account-pool.update',path:'/api/account-pool',scope:'global',method:'POST',body:'json',maxBodyBytes:4096,async handle(request,context) {
+    {operation:'account-pool.update',path:'/api/account-pool',scope:'global',method:'POST',maxBodyBytes:4096,async handle(request,context) {
       return {kind:'json',value:mutate(request.body,()=>context.ensureCurrent())}
     }},
     {operation:'account-pool.probe',path:'/api/account-pool/:id/probe',scope:'global',method:'POST',async handle(request,context) {

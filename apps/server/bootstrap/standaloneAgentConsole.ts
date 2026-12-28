@@ -142,6 +142,7 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
   frontendDir: string; host?: string; port?: number
   cliConfig?: ReturnType<typeof import('./cliConfigSync.js').createCliConfigSync>
   cliBriefing?: ReturnType<typeof import('./standaloneDeviceV2.js').createStandaloneDeviceV2>['claimBriefing']
+  channelActions?: Pick<ReturnType<typeof import('./channelApprovalActions.js').createChannelApprovalActions>,'receive'>
   automation?: ReturnType<typeof import('./standaloneAutomation.js').createStandaloneAutomation>
   transfers?: ReturnType<typeof import('./standaloneTransfers.js').createStandaloneTransfers>
   enrollment?: {
@@ -208,6 +209,9 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
     if (!req.url?.startsWith('/') || req.url.startsWith('//') || req.url.length > 16_384) return fail('invalid_request')
     const url = new URL(req.url, 'http://console.invalid')
     if (url.hash || /%(?:2f|5c|00)/iu.test(url.pathname) || url.pathname.includes('\\')) return fail('invalid_request')
+    const setupTicket = req.headers['x-shiloh-setup-ticket']
+    if (setupTicket !== undefined && (typeof setupTicket !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(setupTicket) ||
+        req.method !== 'POST' || req.url !== '/api/auth/setup')) return fail('invalid_request')
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       if (req.headers['sec-fetch-site'] === 'cross-site') return fail('forbidden')
       if (req.headers.origin !== undefined) {
@@ -238,6 +242,21 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
         guard.ensureCurrent()
         return json(res, options.cliBriefing(req, body), 200, undefined, guard)
       } finally { bytes.fill(0) }
+    }
+    if (url.pathname.startsWith('/channel/v1/')) {
+      const source = /^\/channel\/v1\/([a-zA-Z0-9][a-zA-Z0-9._:-]{0,127})\/action$/u.exec(url.pathname)?.[1]
+      if (!options.channelActions || !source || req.url !== url.pathname || req.method !== 'POST') return fail('not_found')
+      if (!options.enrollment?.secure?.(req) || req.headers.authorization || req.headers.cookie ||
+          req.headers.origin || req.headers['x-console-token']) return fail('forbidden')
+      if (!/^application\/json(?:\s*;|$)/iu.test(req.headers['content-type'] ?? '')) return fail('invalid_request')
+      const execution = options.execution
+      const signal = AbortSignal.any([controller.signal,lifetime.signal,options.authority.signal,...execution ? [execution.signal] : []])
+      const guard = currentGuard(signal, () => authorityCurrent() && (!execution || execution.isCurrent()))
+      const raw = await readBody(req,4096)
+      try {
+        guard.ensureCurrent()
+        return json(res,options.channelActions.receive(source,req,raw,guard),200,undefined,guard)
+      } finally { raw.fill(0) }
     }
     if (url.pathname.startsWith('/hooks/')) {
       const endpoint = /^\/hooks\/([a-zA-Z0-9_-]{1,64})$/u.exec(url.pathname)
@@ -295,7 +314,8 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
       guard.ensureCurrent()
       if (typeof state.hasUser !== 'boolean' || typeof state.tokenWorks !== 'boolean' ||
           state.username !== null && typeof state.username !== 'string' || ![null, 'session', 'token'].includes(state.via)) return fail('request_failed')
-      return json(res, { hasUser: state.hasUser, username: state.username, tokenWorks: state.tokenWorks, via: state.via }, 200, credentials, guard)
+      return json(res, { hasUser: state.hasUser, username: state.username, tokenWorks: state.tokenWorks, via: state.via,
+        ...state.setupTicketRequired === true ? {setupTicketRequired:true} : {} }, 200, credentials, guard)
     }
     if (url.pathname.startsWith('/api/auth/')) {
       const action = url.pathname.slice('/api/auth/'.length) as AgentConsoleAuthAction
@@ -312,7 +332,8 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
       const context = { ...guard, ...(actor ? { principal: actor } : {}), isCurrent: current,
         ensureCurrent: () => { if (!current()) fail('conflict') } }
       context.ensureCurrent()
-      const result = await options.auth.run(action, Object.freeze(body), credentials, context)
+      const result = await options.auth.run(action, Object.freeze(body),
+        setupTicket ? Object.freeze({...credentials,setupTicket}) : credentials, context)
       // Logout/password may intentionally revoke this session; only host authority is checked afterward.
       guard.ensureCurrent()
       if (result.cookie !== undefined) {
@@ -324,7 +345,8 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
       if (result.message !== undefined) payload.message = token(result.message, 2000)
       // Serialize/filter first so a rejected auth result cannot issue a cookie.
       const serialized = JSON.stringify(payload)
-      if (exposesCredential(serialized, credentials, result.cookie, bodySecrets(body)) || !options.allowsResponse(serialized, 'application/json')) return fail('request_failed')
+      if (exposesCredential(serialized, credentials, result.cookie, [...bodySecrets(body),...setupTicket ? [setupTicket] : []]) ||
+          !options.allowsResponse(serialized, 'application/json')) return fail('request_failed')
       guard.ensureCurrent()
       if (result.cookie !== undefined) res.setHeader('set-cookie', result.cookie)
       return send(res, 200, serialized, 'application/json; charset=utf-8')

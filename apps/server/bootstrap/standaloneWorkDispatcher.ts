@@ -598,6 +598,15 @@ export function createStandaloneWorkDispatcher(options: Options) {
     executions.cancelTask({...lookup(taskId),now:now()})
     if (run?.status === 'queued') unlock(run,intent)
   }
+  function rejectApproval(taskId:string, approvalId:string, claim:()=>void) {
+    if (!approvalCurrent(taskId,approvalId)) return conflict()
+    const cancelled = executions.cancelTask({...lookup(taskId),now:now()},()=>{
+      if (!approvalCurrent(taskId,approvalId)) return conflict()
+      claim()
+    })
+    if (!cancelled) return conflict()
+    livePrompts.delete(taskId)
+  }
   function retry(taskId:string) {
     const intent = row(taskId)
     const previous = runHistory(taskId).at(-1)
@@ -681,7 +690,12 @@ export function createStandaloneWorkDispatcher(options: Options) {
       ...p,deviceId:self,sessionId:'probe'
     }))).map(({profileId,provider})=>({profileId,provider,deviceId:self})))
     return {tasks,selfDeviceId:self,quota:options.quota && {...options.quota.summary(),suggestion},sessions:sessions.list().map(s=>({...s,modelGrantedUntil:sessions.modelGrantedUntil(s),
-      nativeVerified:!!local(s)?.cli && verified.has(signature(s)) && verifiedSessions.has(binding(s))}))}
+      nativeVerified:!!local(s)?.cli && verified.has(signature(s)) && verifiedSessions.has(binding(s)),
+      remoteTurn:s.deviceId!==self && s.provider==='codex' && !!options.liveDevice && options.allowed(s.deviceId,'cli.turn.v1'),
+      remoteWatch:s.deviceId!==self && !!options.liveDevice && options.allowed(s.deviceId,'session.watch.v1') &&
+        options.allowed(s.deviceId,'session.live.v1'),
+      remoteInterrupt:s.deviceId!==self && !!options.liveDevice && options.allowed(s.deviceId,'cli.interrupt.v1'),
+      remoteIde:s.deviceId!==self && !!options.liveDevice && options.allowed(s.deviceId,'workspace.open_ide.v1')}))}
   }
   const verifiedSessions = new Set<string>()
   async function discover(guard:()=>void) {
@@ -858,7 +872,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
       return result
     }}
   }
-  return {scheduler,inspect,idleCliReady,services,tool,sessions,work,brief,expire,snapshot,submit,approve,approvalCurrent,cancel,retry,reconcile,saveWindow,changeConsent,
+  return {scheduler,inspect,idleCliReady,services,tool,sessions,work,brief,expire,snapshot,submit,approve,approvalCurrent,rejectApproval,cancel,retry,reconcile,saveWindow,changeConsent,
     discover:()=>discover(()=>{ if(signal.aborted) deny() }),
     async close() {
       livePrompts.clear()

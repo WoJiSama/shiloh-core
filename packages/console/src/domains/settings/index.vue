@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { reactive, ref, shallowRef, watch } from 'vue'
 import { Bell, BookOpen, Plus } from 'lucide-vue-next'
 import type { DeviceNodesSnapshot } from '../../lib/deviceNodes'
@@ -116,8 +116,8 @@ function promote(entry: Entry) {
         <h2>{{ t('settings.maintenance') }}</h2>
         <div class="domain-actions">
           <RouterLink to="/manage/settings" class="domain-button">{{ t('settings.backups') }}</RouterLink>
-          <RouterLink to="/manage/settings" class="domain-button">{{ t('settings.assessment') }}</RouterLink>
-          <RouterLink to="/manage/settings" class="domain-button">{{ t('settings.activity') }}</RouterLink>
+          <RouterLink to="/manage/tasks" class="domain-button">{{ t('settings.assessment') }}</RouterLink>
+          <RouterLink to="/observe" class="domain-button">{{ t('settings.activity') }}</RouterLink>
         </div>
       </article>
     </div>

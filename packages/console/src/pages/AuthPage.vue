@@ -1,13 +1,19 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { NButton, NInput, NAlert } from 'naive-ui'
 import { MessagesSquare, ArrowRight, LockKeyhole } from 'lucide-vue-next'
 import { api, clearToken } from '../lib/api'
-const props = defineProps<{ setup?: boolean }>()
+import { useUiPreferences } from '../shared-ui/preferences'
+const { locale } = useUiPreferences()
+const ticketText = computed(() => locale.value === 'zh-CN'
+  ? {label:'一次性设置票据',invalid:'请输入有效的一次性设置票据。'}
+  : {label:'One-time setup ticket',invalid:'Enter a valid one-time setup ticket.'})
+const props = defineProps<{ setup?: boolean; setupTicketRequired?: boolean }>()
 const emit = defineEmits<{ authenticated: [] }>()
 const username = ref(''),
   password = ref(''),
   repeat = ref(''),
+  setupTicket = ref(''),
   busy = ref(false),
   error = ref('')
 async function submit() {
@@ -22,10 +28,18 @@ async function submit() {
     return
   }
   busy.value = true
+  const ticket = setupTicket.value.trim()
+  setupTicket.value = ''
+  if (props.setup && props.setupTicketRequired && !/^[A-Za-z0-9_-]{43}$/u.test(ticket)) {
+    error.value = ticketText.value.invalid
+    busy.value = false
+    return
+  }
   try {
     clearToken()
     await api(`/api/auth/${props.setup ? 'setup' : 'login'}`, {
       method: 'POST',
+      ...(props.setup && props.setupTicketRequired ? { headers: { 'x-shiloh-setup-ticket': ticket } } : {}),
       body: JSON.stringify({ username: username.value.trim(), password: password.value })
     })
     password.value = ''
@@ -81,12 +95,15 @@ async function submit() {
             type="password"
             autocomplete="new-password"
             placeholder="再次输入密码" /></label
-        ><NAlert v-if="error" type="error" :show-icon="false" role="alert">{{ error }}</NAlert
+        ><label v-if="setup && setupTicketRequired" class="form-field">
+          <span>{{ ticketText.label }}</span>
+          <NInput v-model:value="setupTicket" type="password" autocomplete="off" :maxlength="43" />
+        </label><NAlert v-if="error" type="error" :show-icon="false" role="alert">{{ error }}</NAlert
         ><NButton type="primary" attr-type="submit" block size="large" :loading="busy"
           >{{ setup ? '创建账号' : '登录控制台'
           }}<template #icon><ArrowRight :size="17" /></template
         ></NButton>
-        <p class="token-hint">
+        <p v-if="!setupTicketRequired" class="token-hint">
           没有账号？支持令牌直入：在本页地址末尾加
           <code>?token=访问令牌</code> 即可进入（令牌见服务器 config/console.json）。
         </p>

@@ -64,6 +64,7 @@ onBeforeUnmount(() => window.removeEventListener('console:unauthorized', expired
           />
           <AuthPage
             v-else
+            :setup-ticket-required="authState?.setupTicketRequired === true"
             :setup="!authState?.hasUser"
             @authenticated="boot"
           /> </NDialogProvider></NNotificationProvider></NMessageProvider

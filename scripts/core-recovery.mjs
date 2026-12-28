@@ -165,6 +165,7 @@ function hasModelKey(value) {
 }
 
 const freezeStatements = {
+  channel_action_nonces: "DELETE FROM channel_action_nonces WHERE expires_at <= ?",
   notification_preferences: "UPDATE notification_preferences SET alerts=0,morning=0,revision=revision+1 WHERE ? >= 0",
   notification_deliveries: "DELETE FROM notification_deliveries WHERE ? >= 0",
   experience_promotions: "DELETE FROM experience_promotions WHERE ? >= 0",
@@ -212,6 +213,7 @@ const freezeStatements = {
   owner_turn_requests: "UPDATE owner_turn_requests SET state = 'unknown', updated_at = MAX(updated_at, ?) WHERE state IN ('processing', 'retryable')",
 }
 const introduced = {
+  channel_action_nonces: 26,
   notification_preferences: 25, notification_deliveries: 25,
   experience_promotions: 24, experience_drafts: 24, experience_entries: 24, experience_feedback: 24, experience_occurrences: 24, experience_encounters: 24,
   idle_quota_rules: 23, idle_quota_claims: 23,
@@ -230,7 +232,7 @@ const introduced = {
 }
 function stateVersion(db) {
   const versions = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all()
-  requireCondition(versions.length >= 1 && versions.length <= 25 &&
+  requireCondition(versions.length >= 1 && versions.length <= 26 &&
     versions.every((row, index) => row.version === index + 1), 'Unsupported unified SQLite migration state')
   for (const [table, version] of Object.entries(introduced)) {
     if (versions.length >= version) db.prepare(freezeStatements[table])

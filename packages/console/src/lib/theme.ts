@@ -1,4 +1,4 @@
-import type { GlobalThemeOverrides } from 'naive-ui'
+﻿import type { GlobalThemeOverrides } from 'naive-ui'
 import type { Theme } from '../shared-ui/preferences'
 
 export function naiveThemeOverrides(theme: Theme): GlobalThemeOverrides {
@@ -13,16 +13,16 @@ export function naiveThemeOverrides(theme: Theme): GlobalThemeOverrides {
       successColor: theme === 'dark' ? '#34d399' : '#059669',
       warningColor: theme === 'dark' ? '#fbbf24' : '#d97706',
       errorColor: theme === 'dark' ? '#f87171' : '#dc2626',
-      bodyColor: 'var(--sh-bg)',
-      cardColor: 'var(--sh-card)',
-      modalColor: 'var(--sh-card)',
-      popoverColor: 'var(--sh-card)',
-      borderColor: 'var(--sh-border)',
-      dividerColor: 'var(--sh-border)',
-      textColor1: 'var(--sh-text)',
-      textColor2: 'var(--sh-text-2)',
-      textColor3: 'var(--sh-text-3)',
-      borderRadius: 'var(--sh-radius-control)',
+      bodyColor: theme === 'dark' ? '#0b0e14' : '#f6f8fb',
+      cardColor: theme === 'dark' ? '#141923' : '#ffffff',
+      modalColor: theme === 'dark' ? '#141923' : '#ffffff',
+      popoverColor: theme === 'dark' ? '#141923' : '#ffffff',
+      borderColor: theme === 'dark' ? '#262c37' : '#e2e8f0',
+      dividerColor: theme === 'dark' ? '#262c37' : '#e2e8f0',
+      textColor1: theme === 'dark' ? '#f1f5f9' : '#0f172a',
+      textColor2: theme === 'dark' ? '#cbd5e1' : '#475569',
+      textColor3: theme === 'dark' ? '#94a3b8' : '#64748b',
+      borderRadius: '8px',
     },
   }
 }

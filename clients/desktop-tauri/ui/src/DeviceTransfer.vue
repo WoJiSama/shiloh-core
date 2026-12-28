@@ -1,7 +1,9 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
+import { useUiPreferences } from '../../../../packages/console/src/shared-ui/index'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { hasNative, invoke, type DirectPeer, type DirectState } from './bridge'
 
+const { locale, t } = useUiPreferences()
 const props = defineProps<{ paired: boolean; active: boolean }>()
 const state = ref<DirectState>()
 const enabled = ref(false)
@@ -14,14 +16,14 @@ const stateUnavailable = ref(false)
 let revision = 0
 let timer: ReturnType<typeof setInterval> | undefined
 
-const routes: Record<DirectPeer['route'], string> = {
-  lan: '局域网', mesh: 'Mesh 专网', public: '公网直连', hub: 'Hub 中转',
-}
-const phases: Record<string, string> = {
-  disabled: '直连接收已关闭', unavailable: '暂不可用', discovering: '正在查找路由',
-  ready: '可传输', sending: '正在传输', received: '已接收文件', failed: '传输失败',
-  sent: '已发送', cancelled: '已取消',
-}
+const routes = computed<Record<DirectPeer['route'], string>>(() => ({
+  lan: t('desktop.lan'), mesh: t('desktop.mesh'), public: t('desktop.public'), hub: t('desktop.relay'),
+}))
+const phases = computed<Record<string, string>>(() => ({
+  disabled: t('desktop.disabled'), unavailable: t('desktop.unavailable'), discovering: t('desktop.discovering'),
+  ready: t('desktop.ready'), sending: t('desktop.sending'), received: t('desktop.fileReceived'), failed: t('desktop.transferFailed'),
+  sent: t('desktop.sent'), cancelled: t('desktop.cancelled'),
+}))
 const dirty = computed(() => !!state.value && (
   enabled.value !== state.value.enabled || publicEnabled.value !== state.value.publicEnabled ||
   publicEndpoint.value !== state.value.publicEndpoint
@@ -29,11 +31,11 @@ const dirty = computed(() => !!state.value && (
 const directLimit = computed(() => {
   const bytes = state.value?.maxBytes ?? 2 * 1024 ** 3
   if (bytes % (1024 ** 3) === 0) return bytes / 1024 ** 3 + ' GiB'
-  return (bytes / 1024 ** 2).toLocaleString('zh-CN', { maximumFractionDigits: 2 }) + ' MiB'
+  return (bytes / 1024 ** 2).toLocaleString(locale.value, { maximumFractionDigits: 2 }) + ' MiB'
 })
-const status = computed(() => stateUnavailable.value ? '状态暂不可用' : state.value
-  ? phases[state.value.phase] ?? '正在检查'
-  : '正在读取')
+const status = computed(() => stateUnavailable.value ? t('desktop.statusUnknown') : state.value
+  ? phases.value[state.value.phase] ?? t('desktop.checking')
+  : t('desktop.reading'))
 
 function apply(next: DirectState, resetDraft = false) {
   const updateDraft = resetDraft || !dirty.value
@@ -87,20 +89,20 @@ function configure() {
     })
     if (props.paired) {
       apply(next, true)
-      message.value = '已保存此设备的接收设置。'
+      message.value = t('desktop.receiveSaved')
     }
-  }, '无法保存设置。请检查公网地址和端口，或稍后重试。')
+  }, t('desktop.receiveError'))
 }
 
 function sendFailure(error: unknown) {
   switch (error) {
-    case 'direct-relay-size-limit': return '超过 50 MiB 的文件无法通过 Hub 中转。请等待直连可用，或选择较小的文件。'
-    case 'direct-file-too-large': return `文件超过直连上限 ${directLimit.value}。请选择较小的文件。`
-    case 'direct-receipt-pending': return '接收设备已校验文件，正在等待最终回执。请先核对接收目录，避免重复发送。'
-    case 'direct-peer-denied': return '接收设备拒绝了传输。请确认设备仍已配对，并让接收方检查设置。'
-    case 'direct-clipboard-filtered': return '剪贴板为空，或内容未通过敏感信息、来源检查。请复制可分享的文本后重试。'
-    case 'direct-clipboard-unavailable': return '无法读取剪贴板。请确认包含文本，且大小在 1 MiB 以内。'
-    default: return '无法发送。请检查设备连接和内容大小后重试。'
+    case 'direct-relay-size-limit': return t('desktop.relayLimit')
+    case 'direct-file-too-large': return t('desktop.fileLimit', { limit: directLimit.value })
+    case 'direct-receipt-pending': return t('desktop.receiptPending')
+    case 'direct-peer-denied': return t('desktop.peerDenied')
+    case 'direct-clipboard-filtered': return t('desktop.textFiltered')
+    case 'direct-clipboard-unavailable': return t('desktop.textUnavailable')
+    default: return t('desktop.sendError')
   }
 }
 
@@ -114,7 +116,7 @@ function send(peer: DirectPeer, kind: 'file' | 'text') {
 }
 
 function openDirectory() {
-  return run('directory', async () => { await invoke('direct_open_received') }, '无法打开本机接收文件夹。')
+  return run('directory', async () => { await invoke('direct_open_received') }, t('desktop.directoryError'))
 }
 
 watch([() => props.paired, () => props.active], ([paired, active]) => {
@@ -139,67 +141,67 @@ onUnmounted(() => {
 <template>
   <section class="panel transfer" aria-labelledby="transfer-title">
     <div class="section-head">
-      <h2 id="transfer-title">设备传文件</h2>
-      <button v-if="hasNative && paired" type="button" :disabled="refreshing || operation === 'configure'" @click="refresh">刷新状态</button>
+      <h2 id="transfer-title">{{ t('desktop.transferTitle') }}</h2>
+      <button v-if="hasNative && paired" type="button" :disabled="refreshing || operation === 'configure'" @click="refresh">{{ t('desktop.refreshTransfer') }}</button>
     </div>
-    <p v-if="!hasNative" class="empty">请在桌面应用中使用设备传输。</p>
-    <p v-else-if="!paired" class="empty">配对此设备后，即可向其他已配对设备发送文件。</p>
+    <p v-if="!hasNative" class="empty">{{ t('desktop.desktopOnly') }}</p>
+    <p v-else-if="!paired" class="empty">{{ t('desktop.pairToTransfer') }}</p>
     <template v-else>
       <div class="transfer-summary card">
-        <p>可向指定设备手动发送文件或当前剪贴板文本。传输不会自动触发 AI 处理。</p>
+        <p>{{ t('desktop.transferHint') }}</p>
         <p class="transfer-status" role="status">{{ message || status }}</p>
       </div>
 
       <template v-if="state">
         <div class="section-head">
-          <h3>已配对设备</h3>
-          <span class="transfer-muted">直连上限 {{ directLimit }}</span>
+          <h3>{{ t('desktop.peers') }}</h3>
+          <span class="transfer-muted">{{ t('desktop.directLimit', { limit: directLimit }) }}</span>
         </div>
-        <p v-if="!state.peers.length" class="empty">暂无其他已配对设备。</p>
+        <p v-if="!state.peers.length" class="empty">{{ t('desktop.noPeers') }}</p>
         <ul v-else class="transfer-peers">
           <li v-for="peer in state.peers" :key="peer.deviceId" class="transfer-peer card">
             <div>
-              <strong>{{ peer.name || '已配对设备' }}</strong>
+              <strong>{{ peer.name || t('desktop.peers') }}</strong>
               <p class="transfer-muted">
-                {{ peer.online ? '在线' : '离线' }} · {{ routes[peer.route] }}
+                {{ t(peer.online ? 'common.online' : 'common.offline') }} · {{ routes[peer.route] }}
                 <span v-if="peer.rttMs != null"> · RTT {{ peer.rttMs }} ms</span>
               </p>
             </div>
             <div class="transfer-send-actions">
               <button type="button" :disabled="!!operation || stateUnavailable || (!peer.online && peer.route !== 'hub')"
-                :aria-label="`选文件发送给${peer.name || '已配对设备'}`" @click="send(peer, 'file')">选文件发送</button>
+                :aria-label="t('desktop.sendFileTo', { name: peer.name || t('desktop.peers') })" @click="send(peer, 'file')">{{ t('desktop.sendFile') }}</button>
               <button type="button" :disabled="!!operation || stateUnavailable || (!peer.online && peer.route !== 'hub')"
-                :aria-label="`发送当前剪贴板给${peer.name || '已配对设备'}`" @click="send(peer, 'text')">发剪贴板</button>
+                :aria-label="t('desktop.sendTextTo', { name: peer.name || t('desktop.peers') })" @click="send(peer, 'text')">{{ t('desktop.sendText') }}</button>
             </div>
           </li>
         </ul>
 
         <div class="section-head transfer-received">
-          <span>本机已接收 {{ state.received }} 个文件</span>
-          <button type="button" :disabled="!!operation" @click="openDirectory">打开接收文件夹</button>
+          <span>{{ t('desktop.received', { count: state.received }) }}</span>
+          <button type="button" :disabled="!!operation" @click="openDirectory">{{ t('desktop.inbox') }}</button>
         </div>
 
         <form class="transfer-config card" @submit.prevent="configure">
-          <h3>本机接收设置</h3>
-          <label class="toggle"><input v-model="enabled" type="checkbox" :disabled="!!operation">启用直连监听</label>
+          <h3>{{ t('desktop.receiveSettings') }}</h3>
+          <label class="toggle"><input v-model="enabled" type="checkbox" :disabled="!!operation">{{ t('desktop.enableDirect') }}</label>
           <label v-if="enabled" class="toggle">
-            <input v-model="publicEnabled" type="checkbox" :disabled="!!operation">允许公网直连
+            <input v-model="publicEnabled" type="checkbox" :disabled="!!operation">{{ t('desktop.allowPublic') }}
           </label>
           <label v-if="enabled && publicEnabled" class="transfer-endpoint">
-            公网地址和端口
+            {{ t('desktop.publicEndpoint') }}
             <input v-model="publicEndpoint" type="text" maxlength="300" required :disabled="!!operation"
-              autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="主机名:端口">
-            <span class="transfer-muted">填写可从公网访问的 IPv4、[IPv6] 或 DDNS 主机名及端口。</span>
+              autocomplete="off" autocapitalize="off" spellcheck="false" :placeholder="t('desktop.hostPort')">
+            <span class="transfer-muted">{{ t('desktop.publicHint') }}</span>
           </label>
-          <button class="primary" type="submit" :disabled="!!operation || !dirty || (enabled && publicEnabled && !publicEndpoint.trim())">保存接收设置</button>
+          <button class="primary" type="submit" :disabled="!!operation || !dirty || (enabled && publicEnabled && !publicEndpoint.trim())">{{ t('desktop.saveReceive') }}</button>
         </form>
       </template>
 
       <details class="card transfer-routes">
-        <summary>路由优先级与离线中转</summary>
-        <p>局域网 → Mesh 专网 → 公网直连 → Hub 中转。</p>
-        <p>直连默认上限 2 GiB，可调整。Hub 通过 TLS 传输，文件以普通文件存放在 Hub 本机磁盘，上限 50 MiB，保留 7 天。接收设备上线后可取回。</p>
-        <p>256 KiB 以内的文本可通过「剪贴板」经 Hub 离线同步。此页的定向剪贴板发送上限为 1 MiB，超过 256 KiB 的文本会保留原始 UTF-8 内容并作为 .bin 文件发送。</p>
+        <summary>{{ t('desktop.routes') }}</summary>
+        <p>{{ t('desktop.routeOrder') }}</p>
+        <p>{{ t('desktop.relayHint') }}</p>
+        <p>{{ t('desktop.clipboardHint') }}</p>
       </details>
     </template>
   </section>
