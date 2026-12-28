@@ -79,6 +79,11 @@ function createFixture(t, version) {
       }
       db.prepare("INSERT INTO event_deliveries VALUES (?, 'pending', 0, NULL, 'pending')").run('b'.repeat(64))
     }
+    if (version >= 13) db.exec(`
+      INSERT INTO device_invitations VALUES ('i','tenant','owner',NULL,'Desktop',0,0,9999999999999,1),
+        ('unused','tenant','owner','secret','Desktop',0,0,9999999999999,NULL);
+      INSERT INTO enrolled_devices VALUES ('new','tenant','owner','i','token','windows','Laptop',NULL,'approved',1,2);
+    `)
     if (version >= 10) db.exec("INSERT INTO platform_host VALUES (1,'tenant','owner','agent',1,'active',9999)")
     if (version >= 8) db.exec(`
       INSERT INTO device_task_leases(id, scope_key, owner_user_id, task_id, device_id, working_dir, allowed_tool_kinds_json, constraints_json,
@@ -93,7 +98,7 @@ function backup(fixture, ...extra) {
   return run('backup', '--offline', '--config', fixture.config, '--snapshot', fixture.snapshot, '--redis', 'absent', ...extra)
 }
 test('recovers a clean directory from real Core configuration and WAL-mode state at each supported recovery generation', t => {
-  for (const version of [1, 9, 10, 12]) {
+  for (const version of [1, 9, 10, 13]) {
     const fixture = createFixture(t, version)
     const { snapshot, restored, state } = fixture
     assert.equal(backup(fixture).code, 0)
@@ -118,6 +123,10 @@ test('recovers a clean directory from real Core configuration and WAL-mode state
       assert.deepEqual(db.prepare('SELECT artifact_id FROM execution_artifacts').all().map(r => r.artifact_id), ['include'])
       assert.equal(fs.readFileSync(path.join(snapshot, 'data', path.basename(state))).includes('artifact-content-exclude'), false)
       assert.equal(fs.readFileSync(state).includes('artifact-content-exclude'), true)
+    }
+    if (version >= 13) {
+      assert.equal(db.prepare("SELECT count(*) AS n FROM device_invitations WHERE secret_hash IS NOT NULL").get().n,0)
+      assert.equal(db.prepare("SELECT count(*) AS n FROM enrolled_devices WHERE status='revoked' AND token_hash IS NULL").get().n,1)
     }
     if (version >= 10) assert.equal(db.prepare('SELECT lease_id FROM platform_host').get().lease_id, null)
     if (version >= 9) {

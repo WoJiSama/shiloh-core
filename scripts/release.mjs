@@ -15,7 +15,7 @@ const runtimeEntries = new Set([
   'console/server.js', 'utils/backendArtifactGuard.js',
   'scripts/start-agent.mjs', 'scripts/start-sandboxed-chromium.mjs',
   'scripts/release.mjs', 'scripts/lib/build-support.mjs', 'scripts/lib/workspace-layout.mjs',
-  'scripts/core-recovery.mjs', 'scripts/shiloh-agent.service',
+  'scripts/core-recovery.mjs', 'scripts/host-agent.mjs', 'scripts/shiloh-agent.service',
 ])
 const runtimeDirectories = [
   /^assets\/images\/.+\.(?:jpe?g|png|gif|svg|webp)$/iu,

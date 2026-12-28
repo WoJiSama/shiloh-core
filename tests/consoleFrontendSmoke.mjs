@@ -73,6 +73,7 @@ const json = (res, data, status = 200) => { res.writeHead(status, { 'content-typ
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9zQAAAAASUVORK5CYII=', 'base64')
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1'), pathname = url.pathname
+  if (pathname === '/api/enrollment') return json(res, { self: { deviceId: 'self', kind: 'HubSelfNode', name: 'Hub', environment: 'process' }, devices: [], endpoint: 'http://127.0.0.1' })
   if (pathname === '/favicon.ico') { res.writeHead(204); res.end(); return }
   if (pathname === '/api/auth/state') return json(res, { hasUser: authMode !== 'setup', username: authMode === 'authenticated' ? 'fixture-admin' : null, tokenWorks: false })
   if (req.method === 'GET' && legacyProbePaths.has(pathname)) return json(res, { error: 'Standalone endpoint unavailable in plugin fixture' }, 404)

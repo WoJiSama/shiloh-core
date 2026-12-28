@@ -17,6 +17,8 @@ type DeviceReceipt = Omit<Receipt, 'type'> & { readonly deviceId: string }
 
 export interface WsDeviceV2ServerOptions {
   authenticate(deviceId: string, token: string): boolean
+  allowCapability?(deviceId: string, capability: string): boolean
+  trustedTransport?(request: IncomingMessage): boolean
   /** Commit/fingerprint this receipt atomically before returning. Throw on conflict or storage failure. */
   acceptReceipt(receipt: DeviceReceipt): 'accepted' | 'duplicate'
   /** Revalidate all dispatch claims and the effective negotiated risk tier against Hub state. */
@@ -230,6 +232,7 @@ export function createWsDeviceV2Server(options: WsDeviceV2ServerOptions) {
             return
           }
           const capabilities = negotiateDeviceProtocolV2Capabilities(frame.capabilities)
+            .filter(value => !options.allowCapability || options.allowCapability(deviceId,value.id))
           const old = connections.get(deviceId)
           if (old) stop(old)
           connection.identity = { deviceId, token, capabilities: new Map(capabilities.map(cap => [cap.id, cap.riskTier])) }
@@ -270,7 +273,8 @@ export function createWsDeviceV2Server(options: WsDeviceV2ServerOptions) {
         if (req.url !== DEVICE_PROTOCOL_V2_PATH) { rejectUpgrade(socket, '400 Bad Request'); return }
         const secure = (req.socket as TLSSocket).encrypted === true
         const localHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/iu.test(req.headers.host ?? '')
-        if (!secure && (!localHost || !isLoopback(req.socket.remoteAddress) || !isLoopback(req.socket.localAddress))) {
+        if (options.trustedTransport ? !options.trustedTransport(req) :
+            !secure && (!localHost || !isLoopback(req.socket.remoteAddress) || !isLoopback(req.socket.localAddress))) {
           rejectUpgrade(socket, '403 Forbidden')
           return
         }

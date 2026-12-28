@@ -91,7 +91,7 @@
 
 ## R4 · 工作区与离线评测
 
-提交 `refactor(r4): split workspaces and enforce repeatable offline release gates`。对应 D1、D2、D3、D18 的离线门禁，E1、E13 的发布恢复、E14、4.4。
+提交 `fc163c78360f055303ab36186b04c8ee4fc1edde` · `refactor(r4): split workspaces and enforce repeatable offline release gates`。对应 D1、D2、D3、D18 的离线门禁，E1、E13 的发布恢复、E14、4.4。
 
 - 实际后端源码分布到 SDK、五个核心内部层、服务端装配和六个官方插件。控制台迁至 `packages/console`，保留 `console/frontend/dist` 发布目录。现有 C# 伴侣在 `clients/windows-companion`。根锁文件用仓库内两份原锁文件合并，再经离线 npm 校验。
 - `workspace-layout.mjs` 与 `emit-backend.mjs` 映射旧入口，验证输出无冲突并重写 JS 与声明的静态路径。边界规则覆盖物理目录、旧本地加载器的固定源码、类型、别名、计算导入与循环。单独的工作树副本用于提交前发布校验，禁止将其安装或发布。部署计划只做本地 dry-run。详见 [工作区与复验](WORKSPACES.md)。
@@ -113,3 +113,32 @@
 | `npm run verify:phase` | 本机实际后端 613 文件，6,090/0/19，另有 209 个已声明缺失环境的文件未运行。前端 515/0/0，含类型、构建、迁移报告和离线评测 |
 
 本机 Windows 阶段命令按 `tests/suites/environment.json` 列出缺失能力与对应文件，包括 POSIX、Redis、符号链接、Info-ZIP、其他操作系统及已安装包。完整 CI 与原始 `npm test` 保留全清单，未在本机证明跨平台全清单通过。Chrome 与 Edge 的 GPU 子进程在当前受限身份下被拒绝访问。第一次阶段运行发生浏览器超时和一处旧构建提示断言失败。修正提示并在本地合成离线页面测试显式用 `SHILOH_TEST_ISOLATED_WINDOWS=1` 及本地 Chrome 路径，关闭这些夹具的浏览器内层沙箱。生产与 CI 的渲染器参数未变，须由 CI 在有原生浏览器沙箱的环境下复测。未执行任何真实部署或远程请求。
+
+## R5 · 设备接入、桌面工程与发行校验
+
+提交 `feat(r5): enroll owner-confirmed devices and ship the Tauri companion with release verification`。覆盖 D8–D14、E4、E5、E7、E8、E12 的本地边界、E13、E16、E18。保留两种旧端。
+
+- `apps/server/bootstrap/deviceEnrollment.ts`、两种宿主装配、协议 v2、SQLite v13 与恢复脚本分离逻辑自节点和实机。新增主人邀请和审批界面、一次性登记、撤权断连、设备端摘要校验、受限 Linux `scripts/host-agent.mjs`。原生采集端的游标以持久确认推进，消费方与回执同事务。R5 未接入会话消费者的宿主不会派发正文采集。
+- `clients/desktop-tauri` 包含 Tauri 2 工程、证书与本机密钥库、托盘、热键、透明窗、按需截图和剪贴板、受控采集、固定 CLI 程序与本地作业授权、异常恢复、重连和不可变更新校验。Vue 端含两套内置皮肤、有限 JSON 声明导入、本地剪贴栏、离线微工具与登记状态。发行流程、渠道和校验参见 [设备接入](DESKTOP.md) 与 [发行检查](DESKTOP-RELEASE.md)。
+- 本机未安装 `rustc` 和 `cargo`，未运行 `cargo build` 或 `cargo test`。本地只核验了静态契约与 TS 共享样本。13 项原生单测和 2 项生成协议测试待三端 CI 运行。尚无 Cargo.lock，首次可信构建后须核对并固定解析结果。无真实签名、打包、安装、原生深链接、系统凭据库、托盘、屏幕录制、系统热键及跨机 TLS 运行证明。Linux 的私有目录权限需原机测试。macOS 和 Linux 系统未提供剪贴板来源时使用 Unknown。实际官方 CLI 和登录环境待实测。发行工作流只上传 Actions 制品，不自动发布或安装。
+- 桌面前端离线安装时 `ws@8.22.0` 镜像未命中，使用本地已装控制台依赖的忽略目录联接完成测试与构建，保留独立锁文件。首次完整门禁在 MindMap 的浏览器断言通过后子进程未退出，停止该次测试。相同四个文件两路并发独立复验 63/0/0，Windows 阶段附加浏览器套件的并发上限调整为 2。与 R4 相同的浏览器隔离条件和环境缺项仍适用。
+
+| 实跑命令 | 结果 |
+| --- | --- |
+| `npm run backend:typecheck`、`npm run test:boundaries` | 类型通过，边界反例及正例 6/0/0，生成文件一致 |
+| `node --test tests/r5Enrollment.test.js`、编译后 `node --test .build-5w/tests/typescript/r5Window.test.js` | 回环首次确认、受限预授权及完整窗口持久回执共 3/0/0 |
+| `node --test tests/r5Desktop.test.js tests/r5Signing.test.js tests/r5Headless.test.js` | 18/0/0，含真实 Ed25519 校验、本地 HTTP 与 WebSocket |
+| `clients/desktop-tauri/ui` 中的 `npm run typecheck`、`npm test`、`npm run build` | 类型和生产构建通过，2 文件 21/0/0 |
+| `node clients/desktop-tauri/smoke.mjs` | 实际生产构建 360×450、430×620、780×800，通过三个窗口尺寸的离线交互和外发检查 |
+| `node tests/hubConsoleSmoke.mjs` | 实际标准 Hub 与生产控制台使用 Chrome 进行签发、核对和批准，1300、736、360 三种宽度通过 |
+
+第二次全量运行提高 portable 并发时，两个独立宿主夹具在 Windows 上触发配置路径有效性检查。系统临时目录祖先在本机不能 realpath。为冷启动夹具指定独立 `SHILOH_TEST_PRIVATE_ROOT`，与并发根目录内的文件增删隔离，未改变生产权限检查或放宽凭据要求。两份夹具源码复跑 6/0/0。
+
+| 最终复验 | 结果 |
+| --- | --- |
+| `npm run test:portable` | 614 文件，6,067 项，6,048/0/19。新增的过期与反代组合用例在后续专项执行 |
+| `npm run verify:phase` | 通过。含类型、边界、协议、控制台构建与检查、迁移报告和离线评测。可运行的后端 618 文件 6,111/0/19，另 209 文件受环境限制。控制台 41 文件 519/0/0 |
+| `node --test tests/r5Enrollment.test.js` | 3/0/0，覆盖过期、冒用 Host、可信代理和重复领取 |
+| `npm run test:r5` | 9 文件，39/0/1，跳过缺 Redis 校验器的恢复用例 |
+| `npm run eval:v2` | 8 个场景 24/24，4 个必过项 12/12。pass@3 与 pass^3 均为 1 |
+| `npm run release:verify` | 提交前独立本地工作树制品校验通过，未触碰远程或生产 |

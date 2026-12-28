@@ -457,6 +457,31 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
       CREATE INDEX plugin_audit_host ON plugin_audit(tenant_id, owner_user_id, seq);
     `,
   },
+  {
+    version: 13,
+    name: 'device_enrollment',
+    sql: `
+      CREATE TABLE hub_self_nodes (
+        tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, device_id TEXT NOT NULL UNIQUE,
+        environment TEXT NOT NULL CHECK(environment IN ('container','process')), started_at INTEGER NOT NULL,
+        PRIMARY KEY(tenant_id, owner_user_id)
+      ) STRICT;
+      CREATE TABLE device_invitations (
+        id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL,
+        secret_hash TEXT, kind TEXT NOT NULL CHECK(kind IN ('Desktop','HostAgent')),
+        preauthorized INTEGER NOT NULL CHECK(preauthorized IN (0,1)), created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL, claimed_at INTEGER
+      ) STRICT;
+      CREATE TABLE enrolled_devices (
+        device_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL,
+        invitation_id TEXT NOT NULL UNIQUE REFERENCES device_invitations(id), token_hash TEXT UNIQUE,
+        platform TEXT NOT NULL, name TEXT NOT NULL, verification_code TEXT,
+        status TEXT NOT NULL CHECK(status IN ('pending','approved','revoked','expired','denied')),
+        created_at INTEGER NOT NULL, decided_at INTEGER
+      ) STRICT;
+      CREATE INDEX enrollment_scope ON enrolled_devices(tenant_id,owner_user_id,status);
+    `,
+  },
 ]
 
 function migrateDeferredActions(db: DatabaseSync, now: number): void {

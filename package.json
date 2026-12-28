@@ -41,6 +41,7 @@
     "verify:phase": "npm run backend:typecheck && npm run test:boundaries && npm run console:build && npm run backend:test -- --phase && npm run console:check && npm run console:test && npm run migration:report && npm run eval:v2",
     "release:pack": "node scripts/release.mjs pack",
     "release:verify": "node scripts/release.mjs verify",
+    "test:r5": "node scripts/backend-test.mjs --file tests/r5Enrollment.test.js --file tests/typescript/r5Window.test.ts --file tests/r5Headless.test.js --file tests/r5Signing.test.js --file tests/r5Desktop.test.js --file tests/r0Recovery.test.js --file tests/typescript/r2DeviceAuthority.test.ts --file tests/typescript/wsDeviceV2Server.test.ts --file tests/typescript/wsDeviceServer.test.ts",
     "test:r4": "node scripts/backend-test.mjs --file tests/typescript/r4Evaluation.test.ts --file tests/typescript/wp6TurnTraceAndEval.test.ts --file tests/r2Boundaries.test.js --file tests/backendArtifacts.test.js --file tests/migrationTooling.test.js --file tests/r4Release.test.js --file tests/r4Layout.test.js"
   },
   "repository": {

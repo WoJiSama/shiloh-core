@@ -88,7 +88,10 @@ async function main() {
     process.once('SIGINT', interrupt)
     process.once('SIGTERM', terminate)
     try {
-      await runBackendTestFiles(testFiles, { concurrency, timeout, signal: controller.signal })
+      // Limit simultaneous Chromium instances on Windows. The portable and CI
+      // inventories keep the configured concurrency and the same assertions.
+      const workers = windowsPhase ? Math.min(2, concurrency) : concurrency
+      await runBackendTestFiles(testFiles, { concurrency: workers, timeout, signal: controller.signal })
     } finally {
       process.removeListener('SIGINT', interrupt)
       process.removeListener('SIGTERM', terminate)

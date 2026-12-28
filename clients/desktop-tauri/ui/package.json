@@ -1,0 +1,9 @@
+{
+  "name": "shiloh-desktop-ui",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {"dev":"vite --host localhost --port 1420 --strictPort","typecheck":"vue-tsc --noEmit","test":"vitest run","build":"vite build"},
+  "dependencies":{"vue":"^3.5.22"},
+  "devDependencies":{"@vitejs/plugin-vue":"^6.0.1","@vue/test-utils":"^2.4.6","happy-dom":"^20.0.2","typescript":"~5.9.3","vite":"^7.1.9","vitest":"^3.2.4","vue-tsc":"^3.1.1"}
+}

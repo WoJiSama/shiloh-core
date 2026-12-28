@@ -1789,7 +1789,7 @@ return 1`
         }), sharedGroup: binding => binding.target.kind === 'group' && config.memorySpaces.available(binding.target),
         services: () => services, configState: persistence.state }))
       services.push(...jarvisRuntime.services)
-      consoleHost = createStandaloneAgentConsole({ frontendDir: config.console.frontendDir, host: config.console.host, port: config.console.port,
+      consoleHost = createStandaloneAgentConsole({ enrollment: jarvisRuntime.enrollment, frontendDir: config.console.frontendDir, host: config.console.host, port: config.console.port,
         authority, bindings, auth: consoleAuth, services, execution: persistence.execution, commits: persistence.commits,
         ...(managedRestart ? { requestRestart } : {}),
         allowsResponse: body => allowsSecretText(typeof body === 'string' ? body : Buffer.from(body).toString('utf8')),

@@ -1,0 +1,30 @@
+﻿export interface DesktopState {
+  connected: boolean
+  deviceId?: string
+  verificationCode?: string
+  lastError?: string
+  phase: string
+}
+
+export interface ClipboardValue {
+  text: string
+  sourceApp: string
+  originId?: string
+}
+
+type StopListening = () => void
+interface NativeBridge {
+  core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> }
+  event: { listen<T>(name: string, callback: (event: { payload: T }) => void): Promise<StopListening> }
+}
+
+const native = (window as Window & { __TAURI__?: NativeBridge }).__TAURI__
+export const hasNative = Boolean(native)
+
+export function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  return native ? native.core.invoke<T>(command, args) : Promise.reject(new Error('桌面功能仅可在应用中使用'))
+}
+
+export function listen<T>(name: string, callback: (payload: T) => void): Promise<StopListening> {
+  return native ? native.event.listen<T>(name, event => callback(event.payload)) : Promise.resolve(() => {})
+}

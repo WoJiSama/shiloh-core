@@ -140,6 +140,10 @@ function compile(service: AgentConsoleService) {
 /** HTTP only: services own durable state, current authorization, config CAS and native dispatch. */
 export function createStandaloneAgentConsole(options: AgentConsolePorts & {
   frontendDir: string; host?: string; port?: number
+  enrollment?: {
+    bind(address: string, port: number): void
+    receive(path: string, req: http.IncomingMessage, data: AgentConsoleJson): AgentConsoleJson
+  }
   onRequestFailure?(status: number, code: string): void
 }) {
   function currentGuard(signal: AbortSignal, isCurrent: () => boolean): AgentConsoleGuard {
@@ -206,6 +210,14 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
         try { origin = new URL(req.headers.origin) } catch { return fail('forbidden') }
         if (!['http:', 'https:'].includes(origin.protocol) || origin.host !== req.headers.host) return fail('forbidden')
       }
+    }
+    if (options.enrollment && ['/device/v2/enroll','/device/v2/enrollment-status'].includes(url.pathname)) {
+      if (req.method !== 'POST' || req.url !== url.pathname) return fail('invalid_request')
+      const guard = hostGuard(AbortSignal.any([controller.signal, lifetime.signal, options.authority.signal]))
+      const bytes = await readBody(req, 2048)
+      guard.ensureCurrent()
+      const value = options.enrollment.receive(url.pathname, req, jsonBody(bytes, req.headers['content-type'] ?? ''))
+      return json(res, value, 200, undefined, guard)
     }
     const query: Record<string, string> = Object.create(null)
     for (const [key, value] of url.searchParams) {
@@ -486,7 +498,11 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
     if (listening) return listening
     listening = new Promise<AddressInfo>((resolve, reject) => {
       const error = (failure: Error) => { server.off('listening', ready); reject(failure) }
-      const ready = () => { server.off('error', error); if (!authorityCurrent()) { reject(new AgentConsoleError('unavailable')); stop(); return }; resolve(server.address() as AddressInfo) }
+      const ready = () => { server.off('error', error); if (!authorityCurrent()) { reject(new AgentConsoleError('unavailable')); stop(); return }
+        const address = server.address() as AddressInfo
+        options.enrollment?.bind(address.address, address.port)
+        resolve(address)
+      }
       server.once('error', error); server.once('listening', ready); server.listen(port, host)
     })
     return listening

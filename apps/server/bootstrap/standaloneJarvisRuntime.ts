@@ -68,6 +68,7 @@ import type { ArtifactAuthorization, ArtifactService } from '../../../packages/c
 import { createSqliteArtifactService } from '../../../packages/core/storage-sqlite/storage/infrastructure/sqliteArtifactService.js'
 import { createExecutionStore, type ExecutionStore } from '../../../packages/core/storage-sqlite/storage/infrastructure/sqliteExecutionStore.js'
 import { createReadArtifactTool } from '../modules/kernel/infrastructure/readArtifactTool.js'
+import { createDeviceEnrollment } from './deviceEnrollment.js'
 import { createStandaloneDeviceV2 } from './standaloneDeviceV2.js'
 import { createWsDeviceServer, type WsDeviceServer } from '../../../packages/core/control-plane/devices/infrastructure/wsDeviceServer.js'
 import { createMcpKernelBridge } from '../../../packages/core/control-plane/extensions/infrastructure/mcpKernelBridge.js'
@@ -212,6 +213,7 @@ export interface StandaloneJarvisRuntime {
   readonly qqRouter: QqKernelRouterPort
   readonly pluginHost: Pick<PluginHost, 'list' | 'stop' | 'isRunning'>
   readonly wsDeviceServer: WsDeviceServer
+  readonly enrollment: ReturnType<typeof createDeviceEnrollment>
   readonly wsDeviceV2: ReturnType<typeof createStandaloneDeviceV2>
   readonly executions: ExecutionStore
   readonly artifacts: ArtifactService
@@ -313,7 +315,12 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const executions = createExecutionStore(storage.database)
   executions.recover({ ...executionScope, now: now() })
   let leaseTimer: ReturnType<typeof setInterval> | undefined
+  const enrollment: ReturnType<typeof createDeviceEnrollment> = createDeviceEnrollment({
+    ...executionScope, database: storage.database, deviceId: options.deviceId ?? 'hub', env, now,
+    online: () => wsDeviceV2.getConnectedDeviceIds(), disconnect: id => wsDeviceV2.revokeDevice(id),
+  })
   const wsDeviceV2 = createStandaloneDeviceV2({
+    enrollment,
     ...executionScope, database: storage.database, registry: deviceStores.registry,
     now, v1Path: options.wsDevicePath ?? '/ws/devices',
   })
@@ -1718,7 +1725,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   }
 
   const rawServices: readonly AgentConsoleService[] = [
-    ...plugins.services,
+    ...plugins.services, ...enrollment.services,
     ...createStandaloneJarvisConsoleServices({
       scopedOwner: options.scopedOwner === true,
       agentId: options.agentId,
@@ -1901,7 +1908,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     groupGovernanceEngine,
     mcpBridge,
     qqRouter,
-    wsDeviceServer, wsDeviceV2, executions, artifacts,
+    enrollment, wsDeviceServer, wsDeviceV2, executions, artifacts,
     pluginHost: {
       list: plugins.host.list, isRunning: plugins.host.isRunning,
       async stop(id) {

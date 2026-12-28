@@ -1,0 +1,174 @@
+name: Desktop packages
+
+on:
+  pull_request:
+    paths:
+      - 'clients/desktop-tauri/**'
+      - 'scripts/desktop-release.mjs'
+      - 'tests/r5Signing.test.js'
+      - '.github/workflows/desktop-release.yml'
+  workflow_dispatch:
+    inputs:
+      previous_version:
+        description: Previously published version
+        required: true
+        type: string
+      sign_release:
+        description: Sign release packages
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  builds:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, platform: windows-x86_64, bundle: nsis, extension: exe, channel: stable }
+          - { os: macos-15, platform: macos-aarch64, bundle: dmg, extension: dmg, channel: preview }
+          - { os: macos-15-intel, platform: macos-x86_64, bundle: dmg, extension: dmg, channel: preview }
+          - { os: ubuntu-22.04, platform: linux-x86_64, bundle: deb, extension: deb, channel: preview }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: clients/desktop-tauri
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - run: rustup update stable
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev
+      - run: npm ci --prefix ui
+      - run: npm run --prefix ui typecheck
+      - run: npm test --prefix ui
+      - run: npm run --prefix ui build
+      - run: node --test ../../tests/r5Signing.test.js
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: cargo build --release --manifest-path src-tauri/Cargo.toml
+      - run: npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --bundles ${{ matrix.bundle }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-desktop-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: clients/desktop-tauri/src-tauri/target/release/bundle/${{ matrix.bundle }}
+          if-no-files-found: error
+
+  signed-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.sign_release && github.ref == 'refs/heads/main' && github.ref_protected
+    needs: builds
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, platform: windows-x86_64, bundle: nsis, extension: exe, channel: stable }
+          - { os: macos-15, platform: macos-aarch64, bundle: dmg, extension: dmg, channel: preview }
+          - { os: macos-15-intel, platform: macos-x86_64, bundle: dmg, extension: dmg, channel: preview }
+          - { os: ubuntu-22.04, platform: linux-x86_64, bundle: deb, extension: deb, channel: preview }
+    runs-on: ${{ matrix.os }}
+    environment: desktop-${{ matrix.channel }}
+    env:
+      SHILOH_RELEASE_PUBLIC_KEY: ${{ vars.SHILOH_RELEASE_PUBLIC_KEY }}
+      SHILOH_RELEASE_SOURCE: ${{ github.repository }}
+      PREVIOUS_VERSION: ${{ inputs.previous_version }}
+      PLATFORM: ${{ matrix.platform }}
+      BUNDLE: ${{ matrix.bundle }}
+      EXTENSION: ${{ matrix.extension }}
+      CHANNEL: ${{ matrix.channel }}
+    defaults:
+      run:
+        working-directory: clients/desktop-tauri
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - run: rustup update stable
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev
+      - run: npm ci --prefix ui
+      - name: Build signed Windows application and installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          if (!$env:SHILOH_RELEASE_PUBLIC_KEY -or $env:WINDOWS_TIMESTAMP_URL -notmatch '^https?://') { throw 'Configure the release public key and RFC 3161 timestamp service' }
+          $pfx = Join-Path $env:RUNNER_TEMP 'shiloh-signing.pfx'
+          $cert = @()
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX_BASE64))
+            $password = ConvertTo-SecureString -String $env:WINDOWS_SIGNING_PFX_PASSWORD -AsPlainText -Force
+            $cert = @(Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password | Where-Object HasPrivateKey)
+            Remove-Item -LiteralPath $pfx -Force
+            Remove-Item Env:\WINDOWS_SIGNING_PFX_BASE64, Env:\WINDOWS_SIGNING_PFX_PASSWORD
+            if ($cert.Count -ne 1) { throw 'Expected one Authenticode signing certificate' }
+            $config = @{ bundle = @{ windows = @{
+              certificateThumbprint = $cert[0].Thumbprint
+              digestAlgorithm = 'sha256'
+              timestampUrl = $env:WINDOWS_TIMESTAMP_URL
+              tsp = $true
+            } } } | ConvertTo-Json -Depth 5
+            $configPath = Join-Path $env:RUNNER_TEMP 'shiloh-tauri-signing.json'
+            Set-Content -LiteralPath $configPath -Value $config -Encoding utf8NoBOM
+            npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --bundles nsis --config $configPath
+            if ($LASTEXITCODE -ne 0) { throw 'Tauri bundle failed' }
+            $installers = @(Get-ChildItem -LiteralPath 'src-tauri/target/release/bundle/nsis' -File -Filter '*.exe')
+            if ($installers.Count -ne 1) { throw 'Expected one NSIS installer' }
+            foreach ($file in @('src-tauri/target/release/shiloh-desktop.exe', $installers[0].FullName)) {
+              $signature = Get-AuthenticodeSignature -LiteralPath $file
+              if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or $signature.SignerCertificate.Thumbprint -ne $cert[0].Thumbprint) {
+                throw "Invalid or untimestamped Authenticode signature on $file"
+              }
+            }
+          } finally {
+            Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
+            foreach ($entry in $cert) {
+              Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($entry.Thumbprint)" -DeleteKey
+            }
+          }
+      - name: Build preview package
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          test -n "$SHILOH_RELEASE_PUBLIC_KEY"
+          npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --bundles "$BUNDLE"
+      - name: Sign and verify release manifest
+        shell: bash
+        env:
+          SHILOH_RELEASE_PRIVATE_KEY: ${{ secrets.SHILOH_RELEASE_PRIVATE_KEY }}
+        run: |
+          printf '\n/clients/desktop-tauri/src-tauri/Cargo.lock\n' >> "$(git rev-parse --absolute-git-dir)/info/exclude"
+          shopt -s nullglob
+          packages=(src-tauri/target/release/bundle/"$BUNDLE"/*."$EXTENSION")
+          test "${#packages[@]}" -eq 1
+          output="$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = Windows ]; then
+            output="$(cygpath -u "$RUNNER_TEMP")"
+          fi
+          artifact="$output/shiloh-$PLATFORM.$EXTENSION"
+          cp "${packages[0]}" "$artifact"
+          node ../../scripts/desktop-release.mjs generate --artifact "$artifact" --directory "$output/signed-desktop" --channel "$CHANNEL" --platform "$PLATFORM" --source "$SHILOH_RELEASE_SOURCE" --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+          unset SHILOH_RELEASE_PRIVATE_KEY
+          node ../../scripts/desktop-release.mjs verify --directory "$output/signed-desktop" --channel "$CHANNEL" --platform "$PLATFORM" --source "$SHILOH_RELEASE_SOURCE" --commit "$GITHUB_SHA" --current-version "$PREVIOUS_VERSION"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: shiloh-${{ matrix.channel }}-${{ matrix.platform }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed-desktop/
+          if-no-files-found: error

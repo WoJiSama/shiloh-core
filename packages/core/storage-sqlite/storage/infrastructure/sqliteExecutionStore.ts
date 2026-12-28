@@ -348,7 +348,7 @@ export function createExecutionStore(db: DatabaseSync) {
       .run(now, ...scopeKeys(run), run.executionId)
   }
 
-  function acceptReceipt(input: ExecutionReceiptInput): 'accepted' | 'duplicate' {
+  function acceptReceipt(input: ExecutionReceiptInput, persistEvidence?: () => void): 'accepted' | 'duplicate' {
     return runSqliteTransaction(db, () => {
       const run = getExecution(input)
       if (!run || run.deviceId !== input.deviceId || run.leaseGeneration !== input.leaseGeneration) {
@@ -366,6 +366,7 @@ export function createExecutionStore(db: DatabaseSync) {
       requireLiveLease(input)
       if (run.status !== 'running' || run.startedAt === null) throw new Error('execution is not running')
       integer(input.now, run.startedAt)
+      if (persistEvidence && persistEvidence() !== undefined) throw new Error('synchronous evidence writer required')
       appendReceipt(input, 'device', null)
       settle(run, input.status, input.now, input.artifactId ?? null)
       return 'accepted'

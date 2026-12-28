@@ -12,7 +12,7 @@ const { nextStandaloneConfigDatabaseContent } = await load('bootstrap/standalone
 const { publishStandaloneAgentConfigDatabase } = await load('bootstrap/standaloneAgentConfigSources.js')
 
 function fixture(t) {
-  const root = fs.mkdtempSync(path.join(fs.realpathSync('.'), '.build-r1-standard-'))
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(process.env.SHILOH_TEST_PRIVATE_ROOT || '.'), '.build-r1-standard-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
   return path.join(root, 'agent-config.sqlite')
 }

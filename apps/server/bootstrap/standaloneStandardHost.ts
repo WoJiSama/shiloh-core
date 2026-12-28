@@ -148,7 +148,7 @@ export async function openStandardHost(config: Config, options: {
       ]
       services.push(createStandaloneAgentWorkspace({ bindings, auth, agents: () => config.workspaceAgents,
         connections: () => [], services: () => services, configState: persistence.state }))
-      server = createStandaloneAgentConsole({ frontendDir: settings.frontendDir, host: settings.host, port: settings.port,
+      server = createStandaloneAgentConsole({ enrollment: hub.enrollment, frontendDir: settings.frontendDir, host: settings.host, port: settings.port,
         authority, bindings, auth, services, execution: persistence.execution, commits: persistence.commits,
         allowsResponse: body => allowsText(typeof body === 'string' ? body : Buffer.from(body).toString('utf8')) })
       hub.wsDeviceServer.attachToHttpServer(server.server)

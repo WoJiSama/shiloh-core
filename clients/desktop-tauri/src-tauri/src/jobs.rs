@@ -1,0 +1,446 @@
+//! This node never interprets a Hub-supplied path, command line or program.
+//! Its per-device ledger survives socket replacement and process crashes.
+use crate::{
+    collection::{self, digest, Cursor, Grant},
+    now_ms,
+    protocol::{Capability, DeviceProtocolV2Frame as Frame, JobCapability, ReceiptStatus, RiskTier, StreamKind},
+};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    io::Read,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Mutex, MutexGuard},
+    time::Duration,
+};
+use tokio::{io::{AsyncReadExt, AsyncWriteExt}, process::Command, sync::{mpsc, oneshot}};
+
+type Result<T, E = String> = std::result::Result<T, E>;
+type Stop = (String, oneshot::Sender<()>);
+const DB_ERROR: &str = "device ledger unavailable";
+const DENIED: &str = "local capability unavailable";
+const MAX_PENDING: usize = 128;
+
+#[derive(Serialize, Deserialize)]
+struct Delivery {
+    key: String,
+    before: Cursor,
+    next: Cursor,
+    grant_hash: String,
+}
+
+pub struct Jobs {
+    directory: PathBuf,
+    ledger: Mutex<Connection>,
+    active: Mutex<HashMap<String, Stop>>,
+}
+
+fn encode<T: Serialize>(val: &T) -> Result<String> {
+    serde_json::to_string(val).map_err(|_| "invalid local record".into())
+}
+
+fn decode<T: serde::de::DeserializeOwned>(val: &str) -> Result<T> {
+    serde_json::from_str(val).map_err(|_| "invalid local record".into())
+}
+
+fn receipt(id: &str, generation: u64, status: ReceiptStatus, hash: String) -> Frame {
+    Frame::Receipt { execution_id: id.to_owned(), lease_generation: generation, status,
+        evidence_sha256: hash, artifact_id: None }
+}
+
+fn grants(root: &Path) -> Result<(Vec<Grant>, String)> {
+    let file = collection::local_file(&root.join("grants.json"))?;
+    let mut data = Vec::new();
+    file.take(262145).read_to_end(&mut data).map_err(|_| DENIED)?;
+    if data.len() > 262144 { return Err(DENIED.into()); }
+    let values: Vec<Grant> = serde_json::from_slice(&data).map_err(|_| DENIED)?;
+    if values.len() > 64 { return Err(DENIED.into()); }
+    Ok((values, digest(&data)))
+}
+
+fn authorized(root: &Path, frame: &Frame) -> Result<(Grant, String)> {
+    let Frame::Job { workspace_id, profile_id, session_id: Some(id), expires_at, .. } = frame else {
+        return Err(DENIED.into());
+    };
+    let (rules, hash) = grants(root)?;
+    let mut candidates = rules.into_iter().filter(|r| &r.workspace_id == workspace_id &&
+        &r.profile_id == profile_id && &r.session_id == id && r.expires_at >= *expires_at && r.expires_at > now_ms());
+    let rule = candidates.next().ok_or(DENIED)?;
+    if candidates.next().is_some() { return Err(DENIED.into()); }
+    Ok((rule, hash))
+}
+
+impl Jobs {
+    pub fn open(data_dir: &Path) -> Result<Self> {
+        let directory = collection::directory(data_dir)?;
+        let path = directory.join("jobs.sqlite");
+        if path.try_exists().map_err(|_| DB_ERROR)? { collection::local_file(&path)?; }
+        let mut db = Connection::open(path).map_err(|_| DB_ERROR)?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+            CREATE TABLE IF NOT EXISTS runs(
+                id TEXT PRIMARY KEY, generation INTEGER NOT NULL, request TEXT NOT NULL, expiry INTEGER NOT NULL,
+                receipt TEXT, acknowledged INTEGER NOT NULL DEFAULT 0, delivery TEXT, cursor_key TEXT UNIQUE
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS cursors(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;")
+            .map_err(|_| DB_ERROR)?;
+        let tx = db.transaction().map_err(|_| DB_ERROR)?;
+        {
+            let mut stmt = tx.prepare("SELECT id,generation FROM runs WHERE receipt IS NULL").map_err(|_| DB_ERROR)?;
+            let interrupted = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?,r.get::<_,u64>(1)?))).map_err(|_| DB_ERROR)?;
+            for row in interrupted {
+                let (id,generation) = row.map_err(|_| DB_ERROR)?;
+                let result = receipt(&id,generation,ReceiptStatus::Unknown,digest(b"interrupted"));
+                tx.execute("UPDATE runs SET receipt=?,cursor_key=NULL,delivery=NULL WHERE id=?",params![encode(&result)?,id])
+                    .map_err(|_| DB_ERROR)?;
+            }
+        }
+        tx.commit().map_err(|_| DB_ERROR)?;
+        Ok(Self { directory, ledger: Mutex::new(db), active: Mutex::new(HashMap::new()) })
+    }
+
+    fn db(&self) -> Result<MutexGuard<'_,Connection>> { self.ledger.lock().map_err(|_| DB_ERROR.into()) }
+
+    pub fn capabilities(&self) -> Vec<Capability> {
+        let mut caps = vec![
+            Capability { id: "device.status".into(), risk_tier: RiskTier::L0Read },
+            Capability { id: "task.receipt".into(), risk_tier: RiskTier::L0Read },
+        ];
+        if let Ok((grants, _)) = grants(&self.directory) {
+            let active = |g: &Grant| g.expires_at > now_ms();
+            if grants.iter().any(|g| active(g) && g.records.is_some()) {
+                caps.push(Capability { id: "session.index".into(), risk_tier: RiskTier::L0Read });
+            }
+            if grants.iter().any(|g| active(g) && g.records.is_some() && g.export_messages) {
+                caps.push(Capability { id: "session.collect".into(), risk_tier: RiskTier::L2ConfirmRequired });
+            }
+            if grants.iter().any(|g| active(g) && g.codex.is_some()) {
+                for name in ["cli.resume", "cli.cancel"] {
+                    caps.push(Capability { id: name.into(), risk_tier: RiskTier::L2ConfirmRequired });
+                }
+            }
+        }
+        caps
+    }
+
+    fn begin(&self, frame: &Frame, key: Option<&str>) -> Result<bool> {
+        let Frame::Job { execution_id, lease_generation, expires_at, .. } = frame else { return Err(DENIED.into()) };
+        if *expires_at <= now_ms() { return Err("expired lease".into()); }
+        let request = encode(frame)?;
+        let mut db = self.db()?;
+        let tx = db.transaction().map_err(|_| DB_ERROR)?;
+        let previous: Option<String> = tx.query_row("SELECT request FROM runs WHERE id=?", [execution_id], |r| r.get(0))
+            .optional().map_err(|_| DB_ERROR)?;
+        if let Some(existing) = previous {
+            if existing != request { return Err("conflicting execution identity".into()); }
+            return Ok(false);
+        }
+        tx.execute("UPDATE runs SET delivery=NULL,cursor_key=NULL WHERE expiry<=? AND delivery IS NOT NULL",[now_ms()])
+            .map_err(|_| DB_ERROR)?;
+        let pending: usize = tx.query_row("SELECT count(*) FROM runs WHERE acknowledged=0 AND expiry>?", [now_ms()],|r| r.get(0))
+            .map_err(|_| DB_ERROR)?;
+        if pending >= MAX_PENDING { return Err("receipt backpressure".into()); }
+        tx.execute("INSERT INTO runs(id,generation,request,expiry,cursor_key) VALUES(?,?,?,?,?)",
+            params![execution_id,lease_generation,request,expires_at,key]).map_err(|_| DB_ERROR)?;
+        tx.commit().map_err(|_| DB_ERROR)?;
+        Ok(true)
+    }
+
+    fn finish(&self, id: &str, frame: Frame, delivery: Option<Delivery>) -> Result<()> {
+        let metadata = delivery.as_ref().map(encode).transpose()?;
+        let updated = self.db()?.execute("UPDATE runs SET receipt=?,delivery=?,cursor_key=CASE WHEN ? IS NULL THEN NULL ELSE cursor_key END
+            WHERE id=? AND receipt IS NULL", params![encode(&frame)?,metadata,metadata,id]).map_err(|_| DB_ERROR)?;
+        if updated != 1 { return Err(DB_ERROR.into()); }
+        Ok(())
+    }
+
+    fn collect(&self, frame: &Frame, key: String, body: bool) -> Result<(String, Delivery)> {
+        let (grant, grant_hash) = authorized(&self.directory, frame)?;
+        let saved: Option<String> = self.db()?.query_row("SELECT value FROM cursors WHERE key=?", [&key], |r| r.get(0))
+            .optional().map_err(|_| DB_ERROR)?;
+        let before = saved.as_deref().map(decode::<Cursor>).transpose()?.unwrap_or_default();
+        let window = collection::read_window(&grant, &before, body)?;
+        let next = window.next.ok_or("missing cursor")?;
+        Ok((digest(window.wire.as_bytes()), Delivery { key, before, next, grant_hash }))
+    }
+
+    pub async fn handle(&self, frame: Frame, output: mpsc::Sender<Frame>) -> Result<()> {
+        if let Frame::Cancel { execution_id, task_id, lease_generation, workspace_id, profile_id,
+                expires_at, job_capability: JobCapability::CliResume, job_risk_tier: RiskTier::L2ConfirmRequired,
+                session_id, artifact_id, .. } = &frame {
+            let expected = Frame::Job { execution_id: execution_id.clone(), task_id: task_id.clone(),
+                lease_generation: *lease_generation, workspace_id: workspace_id.clone(), profile_id: profile_id.clone(),
+                expires_at: *expires_at, capability: JobCapability::CliResume, session_id: session_id.clone(),
+                artifact_id: artifact_id.clone() };
+            let mut active = self.active.lock().map_err(|_| DB_ERROR)?;
+            if *expires_at <= now_ms() || active.get(execution_id).map(|pair| &pair.0) != Some(&encode(&expected)?) {
+                return Err(DENIED.into());
+            }
+            if let Some((_,stop)) = active.remove(execution_id) { let _ = stop.send(()); }
+            return Ok(());
+        }
+        let Frame::Job { execution_id: id, lease_generation: generation, capability, expires_at,
+                    workspace_id, profile_id, session_id, artifact_id, .. } = &frame else { return Err(DENIED.into()) };
+        let collect = matches!(capability, JobCapability::SessionIndex | JobCapability::SessionCollect);
+        let key = if collect { Some(digest(encode(&(workspace_id,profile_id,session_id,capability))?.as_bytes())) } else { None };
+        if !self.begin(&frame,key.as_deref())? { return Ok(()); }
+        let mut delivery = None;
+        let mut state = ReceiptStatus::Succeeded;
+        let mut hash = digest(b"local-policy-denied");
+        if artifact_id.is_some() {
+            state = ReceiptStatus::Failed;
+        } else if let Some(key) = key {
+            match self.collect(&frame, key, *capability == JobCapability::SessionCollect) {
+                Ok((evidence, metadata)) => { hash = evidence; delivery = Some(metadata); }
+                Err(_) => { state = ReceiptStatus::Failed; }
+            }
+        } else if *capability == JobCapability::DeviceStatus {
+            hash = digest(format!("online:{}",std::env::consts::OS).as_bytes());
+        } else if *capability == JobCapability::CliResume {
+            let (stop, stopped) = oneshot::channel();
+            self.active.lock().map_err(|_| DB_ERROR)?.insert(id.clone(), (encode(&frame)?,stop));
+            let result = run_codex(&self.directory,&frame,id,*expires_at,stopped).await;
+            self.active.lock().map_err(|_| DB_ERROR)?.remove(id);
+            match result {
+                Ok((status,evidence)) => { state = status; hash = evidence; }
+                Err(_) => state = ReceiptStatus::Failed,
+            }
+        } else {
+            state = ReceiptStatus::Failed;
+        }
+        let result = receipt(id,*generation,state,hash);
+        self.finish(id,result.clone(),delivery)?;
+        // Best-effort wake-up only. The sender always fetches durable evidence
+        // and the corresponding acknowledged window from the ledger.
+        let _ = output.try_send(result);
+        Ok(())
+    }
+
+    pub fn unacknowledged(&self) -> Result<Vec<Frame>> {
+        let db = self.db()?;
+        let mut stmt = db.prepare("SELECT receipt FROM runs WHERE acknowledged=0 AND receipt IS NOT NULL AND expiry>? ORDER BY rowid LIMIT 128")
+            .map_err(|_| DB_ERROR)?;
+        let rows = stmt.query_map([now_ms()], |r| r.get::<_, String>(0)).map_err(|_| DB_ERROR)?;
+        rows.map(|s| decode(&s.map_err(|_| DB_ERROR)?)).collect()
+    }
+
+    pub fn pending_stream(&self, id: &str, generation: u64) -> Result<Vec<Frame>> {
+        let (request, evidence, metadata): (String,String,Option<String>) = self.db()?.query_row(
+            "SELECT request,receipt,delivery FROM runs WHERE id=? AND generation=? AND acknowledged=0 AND expiry>?",
+            params![id,generation,now_ms()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_| DB_ERROR)?;
+        let Some(saved) = metadata else { return Ok(vec![]) };
+        let delivery: Delivery = decode(&saved)?;
+        let frame: Frame = decode(&request)?;
+        let (grant, hash) = authorized(&self.directory,&frame)?;
+        if delivery.grant_hash != hash { return Err("grant changed".into()); }
+        let body = matches!(frame, Frame::Job { capability: JobCapability::SessionCollect, .. });
+        let window = collection::read_until(&grant,&delivery.before,body,Some(delivery.next.offset))?;
+        let Frame::Receipt { evidence_sha256, .. } = decode(&evidence)? else { return Err(DB_ERROR.into()) };
+        if window.next.as_ref() != Some(&delivery.next) || digest(window.wire.as_bytes()) != evidence_sha256 {
+            return Err("collection window changed".into());
+        }
+        let mut result = Vec::new();
+        let stream_id = uuid::Uuid::new_v4().to_string();
+        let mut chars = window.wire.chars().peekable();
+        while chars.peek().is_some() {
+            let mut text = String::new();
+            while let Some(c) = chars.peek() {
+                if text.len() + c.len_utf8() > 2048 { break; }
+                text.push(chars.next().ok_or(DB_ERROR)?);
+            }
+            result.push(Frame::Stream { stream_id: stream_id.clone(), sequence: result.len() as u64,
+                kind: StreamKind::Delta, text: Some(text), execution_id: id.into(), lease_generation: generation });
+        }
+        result.push(Frame::Stream { stream_id, sequence: result.len() as u64, kind: StreamKind::End, text: None,
+            execution_id: id.into(), lease_generation: generation });
+        Ok(result)
+    }
+
+    pub fn acknowledge(&self, id: &str, generation: u64) -> Result<()> {
+        let mut db = self.db()?;
+        let tx = db.transaction().map_err(|_| DB_ERROR)?;
+        let saved: Option<String> = tx.query_row("SELECT delivery FROM runs WHERE id=? AND generation=? AND receipt IS NOT NULL",
+            params![id,generation], |r| r.get(0)).map_err(|_| DB_ERROR)?;
+        if let Some(saved) = saved {
+            let delivery: Delivery = decode(&saved)?;
+            tx.execute("INSERT INTO cursors VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![delivery.key,encode(&delivery.next)?]).map_err(|_| DB_ERROR)?;
+        }
+        tx.execute("UPDATE runs SET acknowledged=1,delivery=NULL,cursor_key=NULL WHERE id=? AND generation=?",
+            params![id,generation]).map_err(|_| DB_ERROR)?;
+        tx.commit().map_err(|_| DB_ERROR)
+    }
+}
+
+async fn run_codex(root: &Path, frame: &Frame, id: &str, expiry: u64, mut stopped: oneshot::Receiver<()>) -> Result<(ReceiptStatus,String)> {
+    let (grant, grant_hash) = authorized(root,frame)?;
+    let cli = grant.codex.ok_or(DENIED)?;
+    if cli.execution_id != id || !cli.executable.is_absolute() ||
+        cli.executable.file_name().and_then(|v| v.to_str()) != Some(if cfg!(windows) { "codex.exe" } else { "codex" }) ||
+        cli.prompt.trim().is_empty() || cli.prompt.len() > 16_384 || cli.prompt.contains('\0') ||
+        cli.sha256.len() != 64 || uuid::Uuid::parse_str(&cli.session).is_err() {
+        return Err(DENIED.into());
+    }
+    let cwd = collection::directory(&grant.root)?;
+    let path = cli.executable;
+    let expected = cli.sha256;
+    let executable = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
+        let mut input = collection::local_file(&path)?;
+        let mut hasher = Sha256::new();
+        let mut buffer = [0u8; 65536];
+        if input.metadata().map_err(|_| DENIED)?.len() > 512 * 1024 * 1024 { return Err(DENIED.into()); }
+        let mut size = 0usize;
+        loop {
+            let n = input.read(&mut buffer).map_err(|_| DENIED)?;
+            if n == 0 { break; }
+            size += n;
+            if size > 512 * 1024 * 1024 { return Err(DENIED.into()); }
+            hasher.update(&buffer[..n]);
+        }
+        if hex::encode(hasher.finalize()) != expected { return Err(DENIED.into()); }
+        path.canonicalize().map_err(|_| DENIED.into())
+    }).await.map_err(|_| DENIED)??;
+    if expiry <= now_ms() || authorized(root,frame)?.1 != grant_hash ||
+        !matches!(stopped.try_recv(),Err(oneshot::error::TryRecvError::Empty)) {
+        return Err(DENIED.into());
+    }
+    // No shell, no native login material supplied by the Hub and no CLI stdout
+    // in the receipt. Prompt and session come exclusively from a local grant.
+    let mut command = Command::new(executable);
+    command.current_dir(cwd)
+        .args(["exec","--sandbox","read-only","resume","--json",&cli.session,"-"])
+        .env_remove("OPENAI_API_KEY").env_remove("CODEX_API_KEY")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    let mut child = command.spawn().map_err(|_| DENIED)?;
+    let outcome = {
+        let execution = async {
+            let mut stdin = child.stdin.take().ok_or(DENIED)?;
+            let mut stdout = child.stdout.take().ok_or(DENIED)?;
+            stdin.write_all(cli.prompt.as_bytes()).await.map_err(|_| DENIED)?;
+            stdin.shutdown().await.map_err(|_| DENIED)?;
+            drop(stdin);
+            let mut h = Sha256::new();
+            let mut reader = tokio::io::BufReader::new(&mut stdout);
+            let mut accepted = false;
+            let mut completed = false;
+            let mut total = 0;
+            loop {
+                let mut line = Vec::new();
+                let n = tokio::io::AsyncBufReadExt::read_until(&mut (&mut reader).take(65537),b'\n',&mut line)
+                    .await.map_err(|_| DENIED)?;
+                if n == 0 { break; }
+                total += n;
+                if n > 65536 || total > 2 * 1024 * 1024 || line.last() != Some(&b'\n') || completed { return Err(DENIED); }
+                let event: serde_json::Value = serde_json::from_slice(&line).map_err(|_| DENIED)?;
+                match event["type"].as_str() {
+                    Some("thread.started") if event["thread_id"].as_str() == Some(cli.session.as_str()) => accepted = true,
+                    Some("thread.started" | "error" | "turn.failed") | None => return Err(DENIED),
+                    Some("turn.completed") if accepted => completed = true,
+                    _ => {}
+                }
+                h.update(&line);
+            }
+            if !child.wait().await.map_err(|_| DENIED)?.success() || !completed { return Err(DENIED); }
+            Ok(hex::encode(h.finalize()))
+        };
+        let monitor = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if !matches!(authorized(root,frame),Ok((_,ref hash)) if hash == &grant_hash) { break; }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = &mut stopped => Err("cancel requested"),
+            _ = monitor => Err("grant lost"),
+            _ = tokio::time::sleep(Duration::from_millis(expiry.saturating_sub(now_ms()).min(300_000))) => Err("deadline"),
+            result = execution => result,
+        }
+    };
+    match outcome {
+        Ok(evidence) => Ok((ReceiptStatus::Succeeded,evidence)),
+        Err(_) => {
+            let _ = child.kill().await;
+            Ok((ReceiptStatus::Unknown,digest(b"unconfirmed-side-effects")))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> PathBuf {
+        let p = std::env::temp_dir().canonicalize().unwrap().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&p).unwrap();
+        p
+    }
+    fn job(capability: JobCapability) -> Frame {
+        Frame::Job { task_id: "t".into(), execution_id: "e".into(), lease_generation: 1,
+            workspace_id: "workspace".into(), profile_id: "default".into(), expires_at: now_ms()+60000,
+            capability, session_id: Some("session".into()), artifact_id: None }
+    }
+
+    #[tokio::test]
+    async fn duplicate_lease_and_crash_never_reexecute() {
+        let p = fixture();
+        let frame = job(JobCapability::DeviceStatus);
+        {
+            let jobs = Jobs::open(&p).unwrap();
+            assert!(jobs.begin(&frame,None).unwrap());
+            assert!(!jobs.begin(&frame,None).unwrap());
+            assert!(jobs.begin(&job(JobCapability::CliResume),None).is_err());
+        }
+        {
+            let jobs = Jobs::open(&p).unwrap();
+            jobs.handle(frame,mpsc::channel(1).0).await.unwrap();
+            assert!(matches!(&jobs.unacknowledged().unwrap()[0],Frame::Receipt { status: ReceiptStatus::Unknown,.. }));
+            assert!(jobs.acknowledge("e",2).is_err());
+            jobs.acknowledge("e",1).unwrap();
+            assert!(jobs.unacknowledged().unwrap().is_empty());
+        }
+        std::fs::remove_dir_all(p).unwrap();
+    }
+
+    #[tokio::test]
+    async fn unapproved_cli_never_starts() {
+        let root = fixture();
+        let jobs = Jobs::open(&root).unwrap();
+        assert_eq!(jobs.capabilities().len(),2);
+        jobs.handle(job(JobCapability::CliResume),mpsc::channel(1).0).await.unwrap();
+        assert!(matches!(&jobs.unacknowledged().unwrap()[0],Frame::Receipt { status: ReceiptStatus::Failed,.. }));
+        drop(jobs);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn local_cursor_requires_ack_and_replay_rechecks_grant() {
+        let p = fixture();
+        let rules = serde_json::json!([{
+            "workspaceId":"workspace","sessionId":"session","profileId":"default",
+            "root":p,"records":"log.jsonl","expiresAt":now_ms()+120000,"exportMessages":true
+        }]);
+        let grant = p.join("grants.json");
+        std::fs::write(&grant,rules.to_string()).unwrap();
+        let records = p.join("log.jsonl");
+        let line = "{\"role\":\"user\",\"content\":\"hello\"}\n";
+        std::fs::write(&records,line).unwrap();
+        let jobs = Jobs::open(&p).unwrap();
+        jobs.handle(job(JobCapability::SessionCollect),mpsc::channel(1).0).await.unwrap();
+        std::fs::write(&records,format!("{line}{line}")).unwrap();
+        let batch = jobs.pending_stream("e",1).unwrap();
+        assert!(matches!(&batch[0],Frame::Stream { text:Some(text),.. } if text.matches("hello").count()==1));
+        assert!(matches!(batch.last(),Some(Frame::Stream { kind:StreamKind::End,.. })));
+        let count = || jobs.db().unwrap().query_row("SELECT COUNT(*) FROM cursors",[],|r| r.get::<_,usize>(0)).unwrap();
+        assert_eq!(count(),0);
+        std::fs::remove_file(grant).unwrap();
+        assert!(jobs.pending_stream("e",1).is_err());
+        jobs.acknowledge("e",1).unwrap();
+        assert_eq!(count(),1);
+        drop(jobs);
+        std::fs::remove_dir_all(p).unwrap();
+    }
+}

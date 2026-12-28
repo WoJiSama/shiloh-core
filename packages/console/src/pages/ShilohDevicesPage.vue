@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive } from 'vue'
 import { useMessage } from 'naive-ui'
+import HubEnrollmentPanel from '../components/HubEnrollmentPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ShilohDevicePanel from '../components/ShilohDevicePanel.vue'
 import { fetchJarvisDevices, revokeJarvisDevice, type JarvisDeviceSummary } from '../lib/jarvisApi'
@@ -67,6 +68,7 @@ async function copyPairingCode(code: string) {
 <template>
   <div class="page-stack">
     <PageHeader title="设备与任务" description="管理配对设备、OTA 升级与跨设备任务。" />
+    <HubEnrollmentPanel @changed="devices.refresh" />
     <ShilohDevicePanel
       :devices="devices.data.value ?? []"
       :devices-loading="devices.loading.value && !devices.data.value"
