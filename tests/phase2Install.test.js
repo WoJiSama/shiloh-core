@@ -23,8 +23,8 @@ function entry(name,bytes,kind='0') {
 }
 function fixture(commit) {
   const files={
-    'package.json':'{}',
-    'package-lock.json':'{}',
+    'package.json':JSON.stringify({name:'shiloh-fixture',version:'1.0.0'}),
+    'package-lock.json':JSON.stringify({name:'shiloh-fixture',version:'1.0.0',lockfileVersion:3,requires:true,packages:{'':{name:'shiloh-fixture',version:'1.0.0'}}}),
     'console/frontend/dist/index.html':'index',
     'console/server.js':'console',
     'utils/backendArtifactGuard.js':'guard',
@@ -47,7 +47,7 @@ const result=(shell,args)=>{
 }
 function success(result) {
   assert.equal(result.status,0,result.stderr)
-  return result.stdout.trim()
+  return result.stdout.trim().split(/\r?\n/u).at(-1)
 }
 for (const shell of executables) test(shell.name+' installer keeps the active release through failed upgrades', async t=>{
   const work=await fs.mkdtemp(path.join(os.tmpdir(),'shiloh-install-'))
@@ -55,7 +55,7 @@ for (const shell of executables) test(shell.name+' installer keeps the active re
   const {publicKey,privateKey}=generateKeyPairSync('ed25519')
   const prefix=path.join(work,'install path')
   const archive=path.join(work,'release.tar.gz'), keyFile=path.join(work,'public.pem')
-  const args=['--prefix',prefix,'--offline-package',archive,'--public-key',keyFile,'--artifact-only']
+  const args=['--prefix',prefix,'--offline-package',archive,'--public-key',keyFile,'--npm-cache',path.join(work,'empty cache')]
   const use=(...extra)=>result(shell,[...args,...extra])
   const request=(...extra)=>result(shell,['--prefix',prefix,...extra])
   const preview=success(use('--dry-run'))

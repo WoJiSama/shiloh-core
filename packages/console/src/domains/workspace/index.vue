@@ -218,7 +218,7 @@ async function focus(event: Event) {
             <div v-if="liveReply" class="chat-bubble"><RawContent :text="liveReply" /></div>
             <p v-else-if="sending" class="domain-muted">{{ t('common.loading') }}</p>
           </div>
-          <RouterLink v-if="approvalNeeded" class="domain-button" to="/shiloh">{{ t('workspace.review') }}</RouterLink>
+          <RouterLink v-if="approvalNeeded" class="domain-button" :to="{ path: '/tasks', query: { view: 'approvals', sessionId: selected.sessionId, personaId: selected.personaId } }">{{ t('workspace.review') }}</RouterLink>
           <form class="domain-stack" @submit.prevent="send">
             <textarea v-model="question" class="domain-input" :placeholder="t('shell.prompt')" :aria-label="t('shell.prompt')" :disabled="sending" maxlength="16000" required />
             <div class="domain-actions">

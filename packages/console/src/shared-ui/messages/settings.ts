@@ -36,6 +36,8 @@ export const zhCN = {
   "settings.promoteConfirm": "向选定设备提交核心规范变更？",
   "settings.maintenance": "系统维护",
   "settings.assessment": "质量评测",
+  "settings.mustPass": "安全必过项",
+  "settings.veto": "安全检查未通过",
   "settings.backups": "备份与恢复",
   "settings.activity": "运行状态"
 } as const
@@ -78,6 +80,8 @@ export const enUS = {
   "settings.promoteConfirm": "Request a guidelines change on the selected device?",
   "settings.maintenance": "System maintenance",
   "settings.assessment": "Quality evaluation",
+  "settings.mustPass": "Mandatory safety checks",
+  "settings.veto": "Safety checks failed",
   "settings.backups": "Backup and recovery",
   "settings.activity": "Service activity"
 } as const satisfies Record<keyof typeof zhCN, string>

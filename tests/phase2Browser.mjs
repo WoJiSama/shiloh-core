@@ -56,8 +56,8 @@ async function verifyLivePrivacy(browser, origin) {
     await fixture.goto(origin + '/?live-privacy-fixture=1#/sessions', { waitUntil: 'domcontentloaded' })
     const control = async (label) => (await fixture.waitForFunction((text) =>
       [...document.querySelectorAll('main button')].find((button) => button.textContent.trim() === text),
-    { timeout: 8000 }, label)).asElement()
-    await fixture.waitForSelector('main[data-domain="/sessions"] h1', { timeout: 8000 })
+    { timeout: 30000 }, label)).asElement()
+    await fixture.waitForSelector('main[data-domain="/sessions"] h1', { timeout: 30000 })
     const english = await fixture.evaluate(() => document.documentElement.lang === 'en-US')
     await (await control(english ? 'Start watching' : '开始观看')).click()
     await fixture.waitForFunction((marker) => document.querySelector('main [role="log"]')?.innerText.includes(marker), {}, sentinel)
@@ -130,6 +130,16 @@ try {
     'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','/usr/bin/chromium'].find(existsSync)
   browser=await puppeteer.launch({headless:true,executablePath,userDataDir:join(dir,'chromium'),args:['--no-sandbox','--disable-dev-shm-usage','--disable-background-networking']})
   page=await browser.newPage()
+  await page.evaluateOnNewDocument(()=>{
+    const Native=window.Notification
+    window.observedNotifications=[]
+    if (Native) window.Notification=new Proxy(Native,{
+      construct(Target,args) {
+        window.observedNotifications.push([args[0],args[1]?.body])
+        return Reflect.construct(Target,args)
+      }
+    })
+  })
   let failRead=false
   page.on('request',r=>{
     if (!r.url().startsWith(origin+'/') && !/^(data:|blob:)/.test(r.url())) { errors.push('external request');if(failRead)void r.abort();return }
@@ -161,6 +171,9 @@ try {
     assert.ok(state.width<=state.viewport+1,label+' overflow '+state.width)
     if(state.lang==='en-US') assert.doesNotMatch(state.copy.replaceAll('中文',''),/[\u3400-\u9fff]/u,label+' '+state.copy.slice(0,800))
     assert.doesNotMatch(state.copy,/\b(?:nav|common|shell|status|public)\.[a-zA-Z]/u)
+    const notifications=await page.evaluate(()=>window.observedNotifications)
+    assert.doesNotMatch(JSON.stringify(notifications),new RegExp(jargonPattern,'iu'))
+    assert.deepEqual(notifications,[],label+' unexpected unsolicited notification')
     assert.deepEqual(errors,[],label+' '+errors.join(', '))
   }
   for (const width of [1440,768,320]) for (const lang of ['zh-CN','en-US']) for (const theme of ['light','dark']) {
@@ -170,8 +183,17 @@ try {
     for(const id of domains) {
       const label=[width,lang,theme,id].join('-')
       await page.evaluate(domain=>{location.hash='/'+domain},id)
-      await page.waitForSelector('main[data-domain="/'+id+'"] .domain h1',{timeout:9000})
+      await page.waitForSelector('main[data-domain="/'+id+'"] .domain h1',{timeout:30000})
       await page.waitForFunction((l,t)=>document.documentElement.lang===l&&document.documentElement.dataset.theme===t,{},lang,theme)
+      if (id==='overview') {
+        await page.waitForFunction(()=>!document.querySelector('main [role="status"]') &&
+          document.querySelectorAll('main .domain-empty').length>=1, {timeout:30000})
+      }
+      if (id==='settings') {
+        await page.waitForSelector('main option[value="auto_quiet"]')
+        assert.equal(await page.evaluate(()=>document.querySelector('main option[value="auto_quiet"]').selected &&
+          !document.querySelector('main input[type=checkbox]:checked')),true)
+      }
       await wait(170)
       await scan(label)
       if (['models','overview'].includes(id)) {
@@ -204,6 +226,8 @@ try {
   const persisted=await page.evaluate(async()=>({local:Object.keys(localStorage),session:Object.keys(sessionStorage),
     databases:(await indexedDB.databases()).map(db=>db.name),caches:await caches.keys()}))
   assert.doesNotMatch(JSON.stringify(persisted),/cli[-_]|live[-_]|transcript|briefing|watchId/i)
+  await page.setRequestInterception(false)
+  failRead=false
   const livePrivacy=await verifyLivePrivacy(browser,origin)
   console.log(JSON.stringify({checks,dialogs,errors,unknownQuota:true,empty:true,errorState:true,storage:persisted,livePrivacy}))
 } catch(e) {

@@ -12,6 +12,9 @@ const { locale, t } = useUiPreferences()
 const { data: work, error: workError, loading: workLoading } = useDomainResource<{ tasks: CenterTask[] }>('/api/task-center', 'task-center')
 const { data: devices, error: devicesError, loading: devicesLoading } = useDomainResource<DeviceNodesSnapshot>('/api/device-nodes', 'device-nodes')
 const { data: pool, error: poolError } = useDomainResource<Pool>(poolPath, poolTag)
+const { data: decisions, error: decisionsError } = useDomainResource<{ approvals: { id: string; status: string; title: string; createdAt: number }[] }>(
+  '/api/jarvis/approvals', 'conversation-approvals')
+const conversationApprovals = computed(() => decisions.value?.approvals.filter(item => item.status === 'awaiting_approval') ?? [])
 const tasks = computed(() => work.value?.tasks ?? [])
 const approvals = computed(() => tasks.value.filter((task) => task.status === 'pending'))
 const running = computed(() => tasks.value.filter((task) => task.status === 'queued' || task.status === 'running'))
@@ -19,13 +22,13 @@ const unfinished = computed(() => tasks.value.filter((task) => ['pending', 'queu
 const online = computed(() => devices.value?.nodes.filter((node) => node.online).length)
 const stats = computed(() => [
   { label: t('overview.active'), icon: Radio, count: work.value && running.value.length, to: { path: '/tasks', query: { view: 'all' } }, tone: 'brand' },
-  { label: t('overview.approvals'), icon: ClipboardList, count: work.value && approvals.value.length, to: { path: '/tasks', query: { view: 'approvals' } }, tone: 'warn' },
+  { label: t('overview.approvals'), icon: ClipboardList, count: work.value && decisions.value && approvals.value.length + conversationApprovals.value.length, to: { path: '/tasks', query: { view: 'approvals' } }, tone: 'warn' },
   { label: t('overview.devices'), icon: Monitor, count: online.value, to: '/devices', tone: 'ok' },
 ])
 const sections = computed(() => [
   { label: t('overview.openWork'), list: unfinished.value, to: '/tasks', icon: CheckCircle2 },
   { label: t('overview.active'), list: running.value, to: '/tasks', icon: Radio },
-  { label: t('overview.approvals'), list: approvals.value, to: { path: '/tasks', query: { view: 'approvals' } }, icon: ClipboardList },
+  { label: t('overview.approvals'), conversations: conversationApprovals.value, list: approvals.value, to: { path: '/tasks', query: { view: 'approvals' } }, icon: ClipboardList },
 ])
 </script>
 
@@ -60,8 +63,12 @@ const sections = computed(() => [
         </header>
         <p v-if="workError" class="domain-error" role="alert">{{ publicError(locale, workError) }}</p>
         <p v-else-if="workLoading && !work" role="status" class="domain-muted">{{ t('common.loading') }}</p>
-        <p v-else-if="!section.list.length" class="domain-empty">{{ t('common.empty') }}</p>
-        <RouterLink v-for="task in section.list.slice(0, 5)" :key="task.taskId" :to="{ path: '/tasks', query: { task: task.taskId } }" class="domain-row domain-split overview-link overview-item">
+        <p v-else-if="section.conversations && decisionsError" class="domain-error" role="alert">{{ publicError(locale, decisionsError) }}</p>
+        <p v-else-if="!section.list.length && !section.conversations?.length" class="domain-empty">{{ t('common.empty') }}</p>
+        <RouterLink v-for="item in section.conversations?.slice(0, 5)" :key="'conversation:' + item.id" :to="section.to" class="domain-row overview-link overview-item">
+          <span class="domain-truncate">{{ item.title }}</span>
+        </RouterLink>
+        <RouterLink v-for="task in section.list.slice(0, 5 - Math.min(5, section.conversations?.length ?? 0))" :key="task.taskId" :to="{ path: '/tasks', query: { task: task.taskId } }" class="domain-row domain-split overview-link overview-item">
           <span class="domain-truncate">{{ task.workspaceId }}<span class="domain-muted"> · {{ formatRelativeTime(locale, task.createdAt) }}</span></span>
           <span class="domain-badge" :data-tone="task.status === 'failed' ? 'err' : 'brand'">{{ t(taskStatus(task.status)) }}</span>
         </RouterLink>

@@ -368,3 +368,55 @@ test('repeated failures produce a fingerprint-only draft that needs an owner rem
   await invoke(service.services[1],{...action,remedy:'Check the package path.'})
   assert.ok(service.exactError(ticket,{executionId:'third',error,query:project,nextRoundApproved:true}).reference.includes('Check the package path.'))
 })
+
+test('concurrent idle claimants share one reset window and a single reservation',async t=>{
+  const {db,now}=fixture()
+  t.after(()=>db.close())
+  const quota=createStandaloneQuota(db,scope,now,{SHILOH_QUOTA_POLICIES:JSON.stringify([cli('one'),cli('two')])})
+  quota.report('one',{kind:'quota_windows',provider:'codex',profileId:'main',observedAt:now(),windows:[
+    {kind:'5h',limit:10,used:4,resetAt:18_000_000},{kind:'weekly',limit:100,used:20,resetAt:604_800_000},
+  ]})
+  const rule=createStandaloneIdleQuota(db,scope,now,quota)
+  assert.equal(rule.eligible('night',{...idle,interactiveReserve:5}),undefined)
+  const contenders=Array.from({length:12},(_,index)=>{
+    const spec={...idle,deviceId:index%2?'one':'two'}
+    const key=rule.eligible('night',spec).key
+    return Promise.resolve().then(()=>runSqliteTransaction(db,()=>rule.claim('night',spec,key,'task-'+index)))
+  })
+  const result=await Promise.allSettled(contenders)
+  assert.equal(result.filter(item=>item.status==='fulfilled').length,1)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM idle_quota_claims').get().n,1)
+  assert.deepEqual(quota.cliWindows(idle).map(item=>item.remaining),[4,78])
+})
+
+test('pool asks before switching, distinguishes desired profile from device confirmation and keeps upstream cooldown',async t=>{
+  const {db,now}=fixture()
+  t.after(()=>db.close())
+  const env={SHILOH_QUOTA_POLICIES:JSON.stringify([cli('one'),cli('two')])}
+  const quota=createStandaloneQuota(db,scope,now,env)
+  const pool=createStandaloneAccountPool({db,scope,now,env,quota,confirmCli:p=>p.deviceId==='two'})
+  const change=body=>invoke(pool.services.find(s=>s.operation==='account-pool.update'),body)
+  for (const deviceId of ['one','two']) await change({action:'add_cli',label:deviceId,provider:'codex',deviceId,
+    profileId:'main',quotaSubjectId:'owner-account'})
+  const [one,two]=pool.list().entries
+  assert.equal(one.confirmed,false)
+  assert.equal(two.confirmed,true)
+  await change({action:'policy',accountSwitch:'ask',cliStrategy:'ordered',apiStrategy:'Balance'})
+  assert.equal(pool.selectCli([cli('one'),cli('two')]),undefined)
+  await change({action:'current',id:one.id})
+  assert.equal(pool.settings().current,one.id)
+  assert.equal(pool.list().entries[0].confirmed,false)
+  assert.equal(pool.eligibleCli(cli('two')),false)
+  await change({action:'move',id:two.id,direction:-1})
+  assert.equal(pool.list().entries[0].id,two.id)
+  await change({action:'cooldown',id:one.id,until:now()+5000})
+  const [window]=quota.cliWindows(cli('one'))
+  quota.ledger.report(window,{upstreamNow:now(),cooldownUntil:now()+4000})
+  await change({action:'clear_cooldown',id:one.id})
+  assert.equal(quota.cliWindows(cli('one'))[0].remaining,0)
+  assert.equal(pool.selectCli([cli('one'),cli('two')]),undefined)
+  await change({action:'enable',id:one.id,enabled:false})
+  assert.equal(pool.eligibleCli(cli('one')),false)
+  await change({action:'remove',id:one.id})
+  assert.equal(pool.settings().current,undefined)
+})

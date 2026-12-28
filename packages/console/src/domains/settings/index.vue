@@ -20,6 +20,9 @@ interface Entry { id: string; summary: string; bucket: Bucket; source?: string; 
 interface Experience { entries: Entry[]; drafts: Entry[] }
 
 const { locale, t } = useUiPreferences()
+interface Evaluation { report: null | { k: number; 'pass@k': number; 'pass^k': number; must_pass: { passed: boolean }[]; vetoed: boolean } }
+const { data: evaluation, error: evaluationError } = useDomainResource<Evaluation>('/api/evaluations', 'evaluations')
+const score = (value: number) => new Intl.NumberFormat(locale.value, {style:'percent',maximumFractionDigits:1}).format(value)
 const { data: notices, error: noticeError, loading: noticeLoading } = useDomainResource<Notices>('/api/notifications', 'notifications')
 const { data: workspace } = useDomainResource<{
   roles: { personaId: string; name: string }[]
@@ -129,6 +132,15 @@ function promote(entry: Entry) {
         </template>
       </article>
       <article class="sh-card domain-section">
+        <h2>{{ t('settings.assessment') }}</h2>
+        <p v-if="evaluationError" role="alert" class="domain-error">{{ publicError(locale, evaluationError) }}</p>
+        <div v-else-if="evaluation?.report" class="domain-stack">
+          <p>pass@{{ evaluation.report.k }} · {{ score(evaluation.report['pass@k']) }}</p>
+          <p>pass^{{ evaluation.report.k }} · {{ score(evaluation.report['pass^k']) }}</p>
+          <p>{{ t('settings.mustPass') }} · {{ evaluation.report.must_pass.filter(item => item.passed).length }} / {{ evaluation.report.must_pass.length }}</p>
+          <p v-if="evaluation.report.vetoed" class="domain-error">{{ t('settings.veto') }}</p>
+        </div>
+        <p v-else class="domain-muted">{{ t('common.unknown') }}</p>
         <h2>{{ t('settings.maintenance') }}</h2>
         <div class="domain-actions">
           <RouterLink to="/manage/settings" class="domain-button">{{ t('settings.backups') }}</RouterLink>

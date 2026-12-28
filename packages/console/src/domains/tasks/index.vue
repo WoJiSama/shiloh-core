@@ -27,7 +27,24 @@ interface Automation {
 const route = useRoute()
 const router = useRouter()
 const { t, locale } = useUiPreferences()
-const { data, error, loading, refresh } = useDomainResource<Snapshot>('/api/task-center', 'task-center')
+const scopeQuery = computed(() => {
+  const {sessionId, personaId} = route.query
+  if (sessionId === undefined && personaId === undefined) return ''
+  if (typeof sessionId !== 'string' || typeof personaId !== 'string') return '?sessionId='
+  return '?' + new URLSearchParams({ sessionId, personaId })
+})
+interface ConversationApproval {
+  id: string; title: string; status: string; payloadJson: string; allowedActions: ('approve' | 'reject')[]
+}
+const { data, error, loading, refresh } = useDomainResource<Snapshot>(() => '/api/task-center' + scopeQuery.value, 'task-center')
+const { data: decisions, error: decisionError, refresh: refreshDecisions } = useDomainResource<{ approvals: ConversationApproval[] }>(
+  () => '/api/jarvis/approvals' + scopeQuery.value, 'conversation-approvals')
+const pendingDecisions = computed(() => decisions.value?.approvals.filter(item => item.status === 'awaiting_approval') ?? [])
+function decide(item: ConversationApproval, decision: 'approve' | 'reject') {
+  if (!item.allowedActions.includes(decision) || !window.confirm(t('tasks.confirmDecision'))) return
+  const path = '/api/jarvis/approvals/' + encodeURIComponent(item.id) + '/' + decision + scopeQuery.value
+  return perform(async () => { await post(path, {}, ['conversation-approvals', 'task-center']) })
+}
 const { data: automation, error: automationError, loading: automationLoading } = useDomainResource<Automation>('/api/automation', 'automation')
 const { data: roles } = useDomainResource<Roles>('/api/workspace-sessions', 'workspace-sessions')
 const chosenRole = ref('')
@@ -87,7 +104,7 @@ async function perform(work: () => Promise<void>) {
 }
 
 function taskAction<T>(body: object) {
-  return post<T>('/api/task-center/action', body, ['task-center'])
+  return post<T>('/api/task-center/action' + scopeQuery.value, body, ['task-center'])
 }
 
 function create() {
@@ -178,14 +195,27 @@ const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'task
       <div><h1>{{ t('nav.tasks') }}</h1><p>{{ t('tasks.description') }}</p></div>
       <div class="domain-actions">
         <RouterLink class="domain-button" to="/manage/tasks">{{ t('tasks.advanced') }}</RouterLink>
-        <button class="domain-button" type="button" @click="refresh"><RefreshCw :size="14" />{{ t('common.refresh') }}</button>
-        <button class="domain-button" data-tone="brand" type="button" @click="createDialog?.showModal()"><Plus :size="15" />{{ t('tasks.create') }}</button>
+        <button class="domain-button" type="button" @click="refresh(); refreshDecisions()"><RefreshCw :size="14" />{{ t('common.refresh') }}</button>
+        <RouterLink v-if="scopeQuery" to="/tasks" class="domain-button">{{ t('tasks.all') }}</RouterLink>
+        <button v-else class="domain-button" data-tone="brand" type="button" @click="createDialog?.showModal()"><Plus :size="15" />{{ t('tasks.create') }}</button>
       </div>
     </header>
     <nav class="domain-actions" :aria-label="t('nav.tasks')">
       <button v-for="view in tabs" :key="view" class="domain-button" type="button" :data-tone="tab === view ? 'brand' : undefined" :aria-pressed="tab === view" @click="selectTab(view)">{{ t(tabLabels[view]) }}</button>
     </nav>
     <p v-if="actionError && !createDialog?.open && !ruleDialog?.open" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
+    <article v-if="tab === 'approvals' && (pendingDecisions.length || decisionError)" class="sh-card domain-section">
+      <h2>{{ t('tasks.conversationApprovals') }}</h2>
+      <p v-if="decisionError" class="domain-error" role="alert">{{ publicError(locale, decisionError) }}</p>
+      <div v-for="item in pendingDecisions" :key="'conversation:' + item.id" class="domain-stack">
+        <RawContent :text="item.title" />
+        <details class="domain-details"><summary>{{ t('tasks.prompt') }}</summary><RawContent :text="item.payloadJson" /></details>
+        <div class="domain-actions">
+          <button v-if="item.allowedActions.includes('approve')" class="domain-button" type="button" :disabled="busy" @click="decide(item, 'approve')">{{ t('common.approve') }}</button>
+          <button v-if="item.allowedActions.includes('reject')" class="domain-button" type="button" :disabled="busy" @click="decide(item, 'reject')">{{ t('common.reject') }}</button>
+        </div>
+      </div>
+    </article>
     <template v-if="tab !== 'rules'">
       <p v-if="error" class="domain-error" role="alert">{{ publicError(locale, error) }}</p>
       <div class="domain-columns">

@@ -857,3 +857,9 @@ The Bash and PowerShell launchers share the Node installer. Verify a detached Ed
 ## Desktop artifact and compatibility checks
 
 Recheck the compiled desktop JavaScript inventory and asset hashes with `node scripts/check-boundaries.mjs --desktop` after a production UI build. Relative package identities and hashed module identities distinguish duplicate Vue runtimes without publishing local paths. Inspection requests use the closed device and execution metric names. The two historical localized aliases remain limited to the corresponding read-only counts.
+
+## Phase 2 closeout — task scope and approval surfaces
+
+The authenticated owner's task center can filter to a workspace only with both a session and its matching persona. A partial selector is invalid. Scoped results exclude unrelated tasks and the owner-wide session index. Scoped task actions require an allowed operation and the original matching binding. Viewing a live turn requires the current role binding and an active console grant at open and on reauthorization.
+
+Conversation approvals and execution decisions have separate endpoints and action sets. Render untrusted approval text as data. The server checks scope even if a client changes the selected task or conversation. An unreported budget or remaining quota is unknown and cannot authorize idle work. Browser regression checks use an isolated Hub and synthetic stream data. Never copy private transcripts or live credentials into delivery evidence.

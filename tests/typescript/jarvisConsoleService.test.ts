@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os'
 import test, { type TestContext } from 'node:test'
 import { createStandalonePhase9ConsoleServices } from '../../apps/server/bootstrap/standaloneAgentConsolePhase9.js'
 import { createStandaloneAgentConsole } from '../../apps/server/bootstrap/standaloneAgentConsole.js'
+import { createWorkspaceSessions } from '../../apps/server/bootstrap/standaloneWorkspaceSessions.js'
 import { createStandaloneJarvisConsoleServices } from '../../apps/server/bootstrap/standaloneAgentConsoleJarvis.js'
-import type { AgentConsoleAuthPort, AgentConsoleJson, AgentConsoleService, AgentConsoleSseEvent } from '../../packages/core/contracts/agentConsole.js'
+import type { AgentConsoleAuthPort, AgentConsoleRequest, AgentConsoleContext, AgentConsoleJson, AgentConsoleService, AgentConsoleSseEvent } from '../../packages/core/contracts/agentConsole.js'
 import type { KernelStreamEvent, KernelToolDefinition, StreamingModelProvider } from '../../packages/plugin-sdk/contracts/agentKernel.js'
 import type { DeviceGatewayFrame } from '../../packages/plugin-sdk/contracts/deviceGateway.js'
 import type { JarvisEvent, JarvisEventBus, JarvisEventPublishReceipt } from '../../packages/plugin-sdk/contracts/eventBus.js'
@@ -55,6 +56,7 @@ async function fixture(t: TestContext, options: {
 } = {}) {
   const now = () => timestamp
   const storage = createSqliteUnifiedStorage({ filename: ':memory:', now: now() })
+  const workspaceSessions = createWorkspaceSessions(storage.database,{agentId,ownerUserId,tenantId:'tenant'},now,()=>true)
   const deviceGateway = createDeviceNodeGateway({ now })
   const eventBus = mockEventBus()
   const modelProvider = options.modelProvider ?? { streamCompletion: () => assert.fail('Unexpected model call') }
@@ -80,7 +82,7 @@ async function fixture(t: TestContext, options: {
   const authority = new AbortController()
   const app = createStandaloneAgentConsole({
     frontendDir: tmpdir(), host: '127.0.0.1', port: 0, auth,
-    services: [...createStandaloneJarvisConsoleServices({ agentId, ownerUserId, storage, kernel, now,
+    services: [...createStandaloneJarvisConsoleServices({ agentId, ownerUserId, storage, kernel, now, workspaceSessions,
       ...(options.integrations === false ? {} : { deviceGateway, eventBus }),
       ...(options.listSessionIds ? { listSessionIds: options.listSessionIds } : {}) }), ...(options.extraServices ?? [])],
     bindings: { list: () => [], resolve: () => undefined },
@@ -103,7 +105,7 @@ async function fixture(t: TestContext, options: {
       signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     })
   }
-  return { app, storage, deviceGateway, eventBus, request }
+  return { app, storage, deviceGateway, eventBus, request, workspaceSessions }
 }
 
 async function* readSseFrames(response: Response): AsyncGenerator<{ name: string; data: unknown }> {
@@ -413,6 +415,24 @@ test('Jarvis lists L2 approvals, executes one concurrent approval, and rejects a
   ])
   const sessions = await (await f.request('/sessions')).json() as { sessions: JarvisSessionSummary[] }
   assert.deepEqual(sessions.sessions.map(session => session.sessionId), ['actions'])
+  const change=(body:AgentConsoleJson)=>f.workspaceSessions.services[1]!.handle!({body} as AgentConsoleRequest,
+    {ensureCurrent(){}} as AgentConsoleContext)
+  await change({action:'role',name:'Review'})
+  const personaId=String(f.workspaceSessions.list().roles[0]!.personaId)
+  for (const title of ['One','Two']) await change({action:'session',title,personaId})
+  const [a,b]=f.workspaceSessions.list().sessions
+  const selectors=(sessionId:string)=>'?'+new URLSearchParams({personaId,sessionId})
+  const response=await f.request('/chat/stream',{body:{sessionId:String(a!.sessionId),personaId,revision:1,text:'Review'}})
+  assert.equal(response.status,200)
+  let id:string|undefined
+  for await(const event of readKernelEvents(response)) if(event.type==='approval_required')id=event.commitmentId
+  assert.ok(id)
+  const item=await (await f.request('/approvals'+selectors(String(a!.sessionId)))).json() as typeof pending
+  assert.deepEqual(item.approvals.map(entry=>entry.id),[id])
+  assert.deepEqual(await (await f.request('/approvals'+selectors(String(b!.sessionId)))).json(),{approvals:[]})
+  assert.equal((await f.request('/approvals/'+id+'/approve'+selectors(String(b!.sessionId)),{body:{}})).status,404)
+  assert.equal((await f.request('/approvals/'+id+'/reject'+selectors(String(a!.sessionId)),{body:{}})).status,200)
+  assert.equal(executions,1)
 })
 
 test('Jarvis pairs, lists and revokes an authenticated device', { timeout: 10_000 }, async t => {

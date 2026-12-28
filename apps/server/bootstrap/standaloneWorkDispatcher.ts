@@ -659,7 +659,11 @@ export function createStandaloneWorkDispatcher(options: Options) {
       ...unfinished ? ['- 疑似待续接的外部会话有 '+unfinished+' 个，可在任务中心展开。'] : [],
     ]
   }
-  function snapshot() {
+  function matchesRole(taskId:string,role:RoleBinding) {
+    const bound=row(taskId)?.role
+    return !!bound && bound.sessionId===role.sessionId && bound.personaId===role.personaId
+  }
+  function snapshot(role?:RoleBinding) {
     const all = executions.listExecutions(scope)
     const repairPlans=new Map(db.prepare('SELECT task_id,plan_id FROM repair_grants WHERE tenant_id=? AND owner_user_id=?').all(...ids)
       .map(r=>[String(r.task_id),String(r.plan_id)]))
@@ -672,7 +676,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
       const definition=JSON.parse(String(row.definition_json)) as {nodes:{id:string;dependsOn:string[]}[]}
       for(const node of definition.nodes) branches.set('dag:'+digest(JSON.stringify([row.execution_id,node.id])),{node:node.id,dependencies:node.dependsOn})
     }
-    const tasks = executions.listTasks(scope).reverse().map(task => {
+    const tasks = executions.listTasks(scope).reverse().filter(task=>!role || matchesRole(task.taskId,role)).map(task => {
       const intent = row(task.taskId)
       const runs = all.filter(r => r.taskId===task.taskId).sort((a,b)=>a.attempt-b.attempt)
       const last = runs.at(-1)
@@ -687,6 +691,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
       return {...task,...repairPlans.has(task.taskId)?{repairPlan:repairPlans.get(task.taskId)}:{},...eventTasks.has(task.taskId)?{event:eventTasks.get(task.taskId)}:{},...branch?{branch:{...branch,evidencePending}}:{},status:approvalId ? 'pending' as const : executions.getTaskStatus(task),...code ? {reason:code} : {},...approvalId && intent ? {approvalId} : {},
         ...job ? {job} : {},runs:runs.map(r=>({...r,receipts:executions.listReceipts(r)}))}
     })
+    if (role) return {tasks,selfDeviceId:self,sessions:[]}
     const suggestion=(options.accountPool??options.quota)?.selectCli(profiles.filter(p=>p.cli && verified.has(signature({
       ...p,deviceId:self,sessionId:'probe'
     }))).map(({profileId,provider})=>({profileId,provider,deviceId:self})))
@@ -816,20 +821,33 @@ export function createStandaloneWorkDispatcher(options: Options) {
               !/^[1-9][0-9]{0,14}$/u.test(epoch ?? '') || !/^(?:-1|0|[1-9][0-9]{0,14})$/u.test(seq ?? ''))) return invalid()
           const run = executions.getExecution({...scope,executionId})
           const intent = run && row(run.taskId)
-          if (!intent || intent.capability !== 'cli.turn' || !sessions.hasGrant(intent.key,'console')) return deny()
+          if (!intent || intent.capability !== 'cli.turn' || !roleCurrent(intent) || !sessions.hasGrant(intent.key,'console')) return deny()
           const stream = options.liveDevice?.watchTurn(executionId,watchId ? {watchId,epoch:Number(epoch),seq:Number(seq)} : undefined,
             context.signal,async () => {
               try {
                 guard()
                 await context.reauthorize?.()
                 guard()
-                return sessions.hasGrant(intent.key,'console')
+                return roleCurrent(intent) && sessions.hasGrant(intent.key,'console')
               } catch { return false }
             })
           if (!stream) return conflict()
           return {kind:'sse',stream}
         }
-        if (service.operation==='tasks.list') result=snapshot()
+        const query=request.query??{}
+        let role:RoleBinding|undefined
+        if (Object.keys(query).length) {
+          const {sessionId,personaId}=query
+          if (Object.keys(query).length!==2 || !valid(sessionId) || !valid(personaId)) return invalid()
+          role=options.workspaceSessions?.bind(sessionId,personaId)
+          if (!role) return deny()
+          if (service.operation!=='tasks.list') {
+            const {action,taskId}=shape(request.body)
+            if (!valid(taskId) || !matchesRole(taskId,role) ||
+                !['approve','cancel','reconcile','retry','interrupt'].includes(String(action))) return deny()
+          }
+        }
+        if (service.operation==='tasks.list') result=snapshot(role)
         else if (service.operation==='tasks.read') {
           const {key}=shape(request.body,['key'])
           result={messages:sessions.read(parseKey(key),'console')}

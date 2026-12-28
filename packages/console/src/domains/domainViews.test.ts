@@ -16,6 +16,8 @@ const pages = { overview: Overview, tasks: Tasks, sessions: Sessions, devices: D
 const resources: Record<string, unknown> = {
   '/api/workspace-sessions': { roles: [], sessions: [], devices: [] },
   '/api/task-center': { tasks: [], sessions: [], selfDeviceId: 'hub' },
+  '/api/jarvis/approvals': { approvals: [] },
+  '/api/evaluations': { report: null, generatedAt: null, gates: [] },
   '/api/automation': { rules: [], records: [] },
   '/api/device-nodes': { nodes: [], sshReady: false, upgradeReady: false },
   '/api/enrollment': { self: { deviceId: 'hub', name: 'Hub', kind: 'HubSelfNode', environment: 'process' }, devices: [] },
@@ -247,5 +249,42 @@ it('binds task submission to the selected role conversation and focus device', a
       key: { deviceId: 'remote' },
       role: { personaId: 'role', sessionId: 'conversation', revision: 4 },
     })
+  } finally { page.unmount() }
+})
+
+it('keeps conversation approvals scoped on list and decision, and routes them independently of jobs', async () => {
+  const suffix = '?sessionId=one&personaId=review'
+  const fetch = vi.fn(async (path: string) => {
+    const body = path === '/api/jarvis/approvals' + suffix ? { approvals: [{
+      id: 'request', title: 'Review this action', status: 'awaiting_approval', payloadJson: '{}', allowedActions: ['reject'],
+    }] } : path.startsWith('/api/task-center') ? resources['/api/task-center'] : resources[path] ?? {}
+    return new Response(JSON.stringify(body))
+  })
+  vi.stubGlobal('fetch', fetch)
+  vi.stubGlobal('confirm', () => true)
+  useUiPreferences().setLocale('en-US')
+  const page = await openPage('tasks')
+  try {
+    await page.vm.$router.replace('/tasks' + suffix + '&view=approvals')
+    await flushPromises()
+    expect(page.text()).toContain('Review this action')
+    expect(fetch).toHaveBeenCalledWith('/api/task-center' + suffix, expect.anything())
+    await page.findAll('button').find(b => b.text() === 'Decline')!.trigger('click')
+    await flushPromises()
+    expect(fetch).toHaveBeenCalledWith('/api/jarvis/approvals/request/reject' + suffix, expect.objectContaining({ method: 'POST' }))
+    expect(fetch.mock.calls.some(([path]) => path === '/api/task-center/action')).toBe(false)
+  } finally { page.unmount() }
+})
+
+it('renders the authoritative evaluation report and mandatory safety outcome', async () => {
+  stubApi({'/api/evaluations':{report:{ k: 3, 'pass@k': 1, 'pass^k': 0.75, must_pass: [{passed:true},{passed:false}], vetoed:true }}})
+  useUiPreferences().setLocale('en-US')
+  const page = await openPage('settings')
+  try {
+    await flushPromises()
+    expect(page.text()).toContain('pass@3 · 100%')
+    expect(page.text()).toContain('pass^3 · 75%')
+    expect(page.text()).toContain('Mandatory safety checks · 1 / 2')
+    expect(page.text()).toContain('Safety checks failed')
   } finally { page.unmount() }
 })

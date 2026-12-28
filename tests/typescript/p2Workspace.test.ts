@@ -1,4 +1,6 @@
 import { test } from 'node:test'
+import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
+import { createStandaloneExperience } from '../../apps/server/bootstrap/standaloneExperience.js'
 import assert from 'node:assert/strict'
 import { createWorkspaceSessions } from '../../apps/server/bootstrap/standaloneWorkspaceSessions.js'
 import { applyUnifiedSqliteMigrations } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteMigrations.js'
@@ -36,4 +38,35 @@ test('workspace owner, role and focus are authoritative', async t=>{
   assert.equal(service.bind(id,a)?.revision,2)
   await assert.rejects(change(focus),/conflict/)
   assert.equal(service.bind('default',undefined),undefined)
+})
+
+test('the real subject erasure transaction clears all six experience tables and invalidates outstanding writers',async t=>{
+  const storage=createSqliteUnifiedStorage()
+  t.after(()=>storage.close())
+  const db=storage.database
+  const scope={tenantId:'tenant',ownerUserId:'owner',agentId:'agent',subjectId:'owner',personaId:'default',scopeKey:''}
+  const service=createStandaloneExperience({db,now:()=>10,allowsText:()=>true,resolveScope:()=>scope,
+    requestPromotion:async()=> 'confirmed'})
+  const mutate=(body:AgentConsoleRequest['body'])=>service.services[1]!.handle!({body,query:{}} as AgentConsoleRequest,
+    {ensureCurrent(){},signal:new AbortController().signal} as AgentConsoleContext)
+  const ticket=service.capture(scope)
+  const id=service.suggest(ticket,{bucket:'global_pref',summary:'Keep explanations short.',criteria:{}},'manual')
+  await mutate({action:'decision',id,approve:true})
+  await mutate({action:'promote',id,deviceId:'laptop'})
+  await mutate({action:'feedback',id,executionId:'first',helpful:true})
+  service.suggest(ticket,{bucket:'global_pref',summary:'Check the docs.',criteria:{}},'manual')
+  service.observeError(ticket,'a','missing package')
+  service.exactError(ticket,{executionId:'a',error:'missing package',query:{},nextRoundApproved:true})
+  const counts=()=>['entries','drafts','feedback','encounters','occurrences','promotions'].map(table=>
+    db.prepare('SELECT COUNT(*) AS n FROM experience_'+table).get()?.n)
+  assert.deepEqual(counts(),[1,1,1,1,1,1])
+  const forget=()=>storage.redactSubject!({agentId:'agent',subjectId:'owner',disabled:true,now:20})
+  db.exec("CREATE TEMP TRIGGER reject_erasure BEFORE DELETE ON experience_occurrences BEGIN SELECT RAISE(ABORT,'rollback fixture'); END")
+  await assert.rejects(forget(),/rollback fixture/)
+  assert.deepEqual(counts(),[1,1,1,1,1,1])
+  db.exec('DROP TRIGGER reject_erasure')
+  await forget()
+  assert.deepEqual(counts(),[0,0,0,0,0,0])
+  assert.throws(()=>service.briefing(ticket,{}))
+  assert.throws(()=>service.suggest(ticket,{bucket:'global_pref',summary:'late',criteria:{}},'manual'))
 })

@@ -32,6 +32,7 @@ export interface Entry {
 }
 
 export function remaining(window: Window): number | null {
+  if (window.officialUsed == null || window.resetAt == null || window.resetAt <= Date.now()) return null
   return window.limit && Number.isFinite(window.remaining) ? Math.max(0, Math.min(100, 100 * window.remaining / window.limit)) : null
 }
 
@@ -55,7 +56,7 @@ export function matchesFilter(entry: Entry, filter: Filter): boolean {
 export function tileQuota(pool: Pool | undefined, filter: Filter): number | null {
   if (!pool || filter === 'api') return null
   const subjects = new Map<string, number>()
-  for (const entry of pool.entries.filter((item) => item.enabled && matchesFilter(item, filter))) {
+  for (const entry of pool.entries.filter((item) => item.enabled && (item.localCooldownUntil ?? 0) <= Date.now() && matchesFilter(item, filter))) {
     const values = entry.windows.map(remaining)
     if (!values.length || values.some((value) => value === null)) continue
     const limit = Math.min(...values.filter((value) => value !== null))
