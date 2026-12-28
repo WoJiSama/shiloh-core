@@ -1,5 +1,5 @@
 import type { JarvisEvent, JarvisEventCategory, JarvisEventInput, JarvisEventRule, JarvisEventSeverity } from '../../../contracts/eventBus.js'
-import { isSleeping, isValidRhythmWindow, type RhythmWindow } from '../../persona/domain/rhythm.js'
+import { isInHourWindow, isValidHourWindow, type HourWindow } from '../../shared/domain/quietHours.js'
 
 export const SEVERITY_RANK: Readonly<Record<JarvisEventSeverity, number>> = Object.freeze({ info: 1, warn: 2, critical: 3 })
 
@@ -17,7 +17,7 @@ const RECURRING_INTERVALS = new Map([
 ])
 const INTERVAL_UNITS = { m: MINUTE_MS, h: HOUR_MS, d: DAY_MS }
 
-export interface QuietHours extends RhythmWindow {
+export interface QuietHours extends HourWindow {
   readonly timezoneOffsetHours?: number
 }
 
@@ -60,7 +60,7 @@ export function shouldDeferForQuietHours(input: {
   quietHours?: QuietHours | null
 }): { defer: false; wakeAt?: never } | { defer: true; wakeAt: number } {
   const { severity, respectQuietHours, now, quietHours } = input
-  if (severity === 'critical' || respectQuietHours === false || !quietHours || !isValidRhythmWindow(quietHours)) {
+  if (severity === 'critical' || respectQuietHours === false || !quietHours || !isValidHourWindow(quietHours)) {
     return { defer: false }
   }
 
@@ -69,7 +69,7 @@ export function shouldDeferForQuietHours(input: {
   if (!Number.isFinite(localNow)) return { defer: false }
   const localDayStart = Math.floor(localNow / DAY_MS) * DAY_MS
   const localHour = Math.floor((localNow - localDayStart) / HOUR_MS)
-  if (!isSleeping(localHour, quietHours)) return { defer: false }
+  if (!isInHourWindow(localHour, quietHours)) return { defer: false }
 
   const localWakeAt = localDayStart + quietHours.sleepTo * HOUR_MS
   const nextWakeAt = localWakeAt > localNow ? localWakeAt : localWakeAt + DAY_MS

@@ -14,6 +14,7 @@ const taskIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/u
 const taskHistoryLimit = 1000
 
 export interface CrossDeviceOrchestratorOptions {
+  readonly scopedOwner?: boolean
   readonly agentId: string
   readonly ownerUserId: string
   readonly kernel: AgentKernel
@@ -177,7 +178,7 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
 
     try {
       const stream = kernel.streamTurn({
-        ...turn, scope: { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId },
+        ...turn, scope: { trustDomain: 'owner', agentId, ...(options.scopedOwner ? { ownerUserId } : {}), scopeKind: 'owner', scopeId },
         senderId: ownerUserId, senderName: 'Owner', directlyAddressed: true,
         onReplay() { replayed = true; turn.onReplay?.() },
       })

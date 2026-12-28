@@ -12,6 +12,9 @@ import type { OpenLoopRecord, ShilohJournalEntry, VibeFeedbackSample } from '../
 import type { QqKernelRouterPort } from '../../src/contracts/qqKernelChannel.js'
 import type { UnifiedScopeKey } from '../../src/contracts/unifiedStorage.js'
 import { DEFAULT_QQ_KERNEL_SETTINGS } from '../../src/modules/qqChannel/domain/qqParticipationPolicy.js'
+import {
+  DEFAULT_BUTLER_BRIEFING_SETTINGS, DEFAULT_GOAL_TRACKING_SETTINGS, DEFAULT_WEEKLY_REFLECTION_SETTINGS,
+} from '../../src/modules/storage/infrastructure/jarvisSettingsStore.js'
 
 const agentId = 'shiloh-w3'
 const ownerUserId = 'owner-w3'
@@ -119,6 +122,90 @@ test('onMoodDetected updates both moodService and persona mood extension; open l
     await runtime.close()
   }
 })
+
+test('persona-free owner chat leaves the mood and living dialogue state untouched', async t => {
+  const prompts: string[] = []
+  const runtime = createStandaloneJarvisRuntime({
+    dataDir: await tempDir(t), agentId, ownerUserId, personaLiving: false, enablePersonaVoice: true, now: () => baseNow,
+    resolveChatBackend: () => ({ apiUrl: 'https://llm.example/v1', apiKey: 'test-key', model: 'test-model' }),
+    async fetch(_url, init) {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { messages: { content: string }[] }
+      prompts.push(body.messages.map(item => item.content).join('\n'))
+      return sseReply('Hello [[mood:happy]]')
+    },
+  })
+  try {
+    const livingMemory = runtime.storage.living
+    assert.ok(livingMemory)
+    for (const method of ['listVibeSamples', 'getInnerState', 'updateInnerState', 'listDueOpenLoops', 'recordOwnerReplied'] as const) {
+      const spy = t.mock.method(livingMemory, method)
+      t.after(() => assert.equal(spy.mock.callCount(), 0, method))
+    }
+    await runtime.start()
+    const result = await runtime.kernel.runTurn({
+      turnId: 'persona-off', platform: 'web', scope: ownerScope, senderId: ownerUserId, senderName: 'Owner',
+      text: 'Hello', directlyAddressed: true, occurredAt: baseNow,
+    })
+    assert.equal(result.replyText, 'Hello [[mood:happy]]')
+    assert.equal(result.detectedMood, undefined)
+    assert.deepEqual(result.activePersonaExtensions, [])
+    assert.equal(runtime.getMoodSnapshot().mood, 'idle')
+    assert.equal(prompts.length, 1)
+    assert.doesNotMatch(prompts[0] ?? '', /\[\[mood:/u)
+  } finally {
+    await runtime.close()
+  }
+})
+
+for (const personaLiving of [false, true]) {
+  test(`standalone butler runs each enabled schedule with personaLiving=${personaLiving}`, async t => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
+    let at = baseNow - 3_600_000
+    const runtimeDir = await tempDir(t)
+    const runtime = createStandaloneJarvisRuntime({
+      dataDir: runtimeDir, agentId, ownerUserId, personaLiving, now: () => at,
+      resolveChatBackend: () => ({}),
+      async fetch() { throw new Error('No model should be called') },
+    })
+    try {
+      assert.equal(Boolean(runtime.innerLife), personaLiving)
+      assert.equal(Boolean(runtime.journalService), personaLiving)
+      const { schema, version, updatedAt, ...settings } = await runtime.settingsStore.load()
+      const saved = await runtime.settingsStore.save({
+        ...settings,
+        quietHours: { enabled: true, sleepFrom: 11, sleepTo: 13, timezoneOffsetHours: 8 },
+        briefing: { ...DEFAULT_BUTLER_BRIEFING_SETTINGS, enabled: true, morningHour: 12, respectQuietHours: false },
+        goalTracking: { ...DEFAULT_GOAL_TRACKING_SETTINGS, enabled: true, respectQuietHours: false },
+        weeklyReflection: { ...DEFAULT_WEEKLY_REFLECTION_SETTINGS, enabled: true, respectQuietHours: false, dayOfWeek: 4, hour: 12 },
+      }, { expectedVersion: version })
+      assert.ok(saved.ok)
+      const goal = await runtime.goalTracker.createGoal({ title: 'Track releases', objective: 'Check release notes', intervalHours: 1 })
+      at = baseNow
+      await Promise.all([runtime.start(), runtime.start()])
+      t.mock.timers.tick(60_000)
+      await promiseWithTimeout(async () =>
+        (await runtime.goalTracker.listGoals()).goals[0]?.runCount === 1 &&
+        runtime.briefingService.getLastReport()?.delivered === true &&
+        (await runtime.reflectionService.listReports())[0]?.delivered === true)
+      t.mock.timers.tick(60_000)
+      await runtime.closeTransports()
+      const goals = await runtime.goalTracker.listGoals()
+      assert.equal(goals.goals.find(item => item.id === goal.id)?.runCount, 1)
+      assert.equal((await runtime.reflectionService.listReports()).length, 1)
+      assert.equal((await runtime.storage.working.listRecentMessages(ownerScope)).length, 2)
+    } finally {
+      await runtime.close()
+    }
+  })
+}
+
+async function promiseWithTimeout(check: () => Promise<boolean>): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (await check()) return
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.fail('Scheduled goal, briefing and weekly review did not complete')
+}
 
 test('companion_presence Flow Guard defers non-critical bubbles and flushes one merged summary on return to normal', async t => {
   const dir = await tempDir(t)

@@ -58,7 +58,7 @@ function readableEntry(
   return { scope, scopeKey: serializeUnifiedScopeKey(scope), portable, status: 'active', expiresAt: null }
 }
 
-test('owner sees both trust domains and public reads require scope match or portability within its agent', () => {
+test('legacy owner sees both trust domains and scoped viewers require exact matches', () => {
   assert.equal(canScopeReadLongTermEntry(owner, readableEntry(owner)), true)
   assert.equal(canScopeReadLongTermEntry(owner, readableEntry(groupB)), true)
   assert.equal(canScopeReadLongTermEntry(groupA, readableEntry(owner, true), { includePortableCrossScope: true }), false)
@@ -66,7 +66,15 @@ test('owner sees both trust domains and public reads require scope match or port
 
   assert.equal(canScopeReadLongTermEntry(groupA, readableEntry(groupB, true)), false)
   assert.equal(canScopeReadLongTermEntry(groupA, readableEntry(groupB), { includePortableCrossScope: true }), false)
-  assert.equal(canScopeReadLongTermEntry(groupA, readableEntry(groupB, true), { includePortableCrossScope: true }), true)
+  assert.equal(canScopeReadLongTermEntry(groupA, readableEntry(groupB, true), { includePortableCrossScope: true }), false)
+  assert.equal(canScopeReadLongTermEntry(owner, readableEntry(groupB), { exactScopeOnly: true }), false)
+  const scopedOwner = { ...owner, ownerUserId: 'Alice:operator' }
+  assert.deepEqual(parseUnifiedScopeKey(serializeUnifiedScopeKey(scopedOwner)), scopedOwner)
+  assert.equal(canScopeReadLongTermEntry(scopedOwner, readableEntry(scopedOwner)), true)
+  assert.equal(canScopeReadLongTermEntry(scopedOwner, readableEntry({ ...scopedOwner, ownerUserId: 'Bob' })), false)
+  assert.equal(canScopeReadLongTermEntry(scopedOwner, readableEntry({ ...scopedOwner, scopeId: 'another-session' })), false)
+  assert.equal(canScopeReadLongTermEntry(owner, readableEntry(scopedOwner)), false)
+  assert.throws(() => serializeUnifiedScopeKey({ ...groupA, ownerUserId: 'Alice' }), /Invalid ownerUserId/)
 
   const otherAgent = readableEntry({ ...groupB, agentId: 'other' }, true)
   assert.equal(canScopeReadLongTermEntry(owner, otherAgent), false)

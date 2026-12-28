@@ -45,7 +45,7 @@ export async function readAgentOperationJournal(options: AgentJournalReadOptions
     current()
     const root = await fs.lstat(dataDir); current()
     const own = await fs.lstat(directory); current()
-    if (!root.isDirectory() || root.isSymbolicLink() || !own.isDirectory() || own.isSymbolicLink() || (own.mode & 0o777) !== 0o700 ||
+    if (!root.isDirectory() || root.isSymbolicLink() || !own.isDirectory() || own.isSymbolicLink() || path.sep !== '\\' && (own.mode & 0o777) !== 0o700 ||
         rootIdentity && (rootIdentity.dev !== root.dev || rootIdentity.ino !== root.ino) ||
         directoryIdentity && (directoryIdentity.dev !== own.dev || directoryIdentity.ino !== own.ino)) throw failure()
     rootIdentity ??= { dev: root.dev, ino: root.ino }; directoryIdentity ??= { dev: own.dev, ino: own.ino }
@@ -65,7 +65,7 @@ export async function readAgentOperationJournal(options: AgentJournalReadOptions
       try {
         current()
         const stat = await handle.stat(); current()
-        if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o777) !== 0o600 || stat.size > 64 * MiB) throw failure()
+        if (!stat.isFile() || stat.nlink !== 1 || path.sep !== '\\' && (stat.mode & 0o777) !== 0o600 || stat.size > 64 * MiB) throw failure()
         const actual = await fs.lstat(filename); current()
         if (actual.isSymbolicLink() || stat.dev !== actual.dev || stat.ino !== actual.ino) throw failure()
         const length = Math.min(stat.size, remaining), start = stat.size - length, buffer = Buffer.alloc(length)
@@ -101,7 +101,7 @@ export async function readAgentOperationJournal(options: AgentJournalReadOptions
         const after = await handle.stat(); current()
         const visible = await fs.lstat(filename); current()
         if (after.size < stat.size || after.dev !== stat.dev || after.ino !== stat.ino || visible.isSymbolicLink() ||
-            visible.dev !== stat.dev || visible.ino !== stat.ino || visible.nlink !== 1 || (visible.mode & 0o777) !== 0o600) throw failure()
+            visible.dev !== stat.dev || visible.ino !== stat.ino || visible.nlink !== 1 || path.sep !== '\\' && (visible.mode & 0o777) !== 0o600) throw failure()
       } finally { await handle.close() }
       current()
     }

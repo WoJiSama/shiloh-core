@@ -22,6 +22,8 @@ export interface UnifiedScopeKey {
   readonly agentId: string
   readonly scopeKind: UnifiedScopeKind
   readonly scopeId: string
+  /** Authenticated owner identity for owner-domain memory scopes. */
+  readonly ownerUserId?: string
 }
 
 export type WorkingMessageRole = 'user' | 'assistant' | 'system' | 'tool'
@@ -90,11 +92,13 @@ export interface WorkingMemoryStore {
     readonly trustDomain: TrustDomain
     readonly agentId: string
     readonly scopeKind?: UnifiedScopeKind
+    readonly ownerUserId?: string
     readonly limit?: number
     readonly after?: { readonly updatedAt: number; readonly scopeKey: string }
   }): Promise<WorkingSessionRecord[]>
   listWebSessions?(filter: {
     readonly agentId: string
+    readonly ownerUserId?: string
     readonly limit: number
     readonly now: number
     readonly query?: string
@@ -114,6 +118,7 @@ export interface WorkingMemoryStore {
     readonly activeSummary: string
     readonly summaryThroughSeq: number
     readonly expectedVersion: number
+    readonly expectedDeletionGeneration?: number
     readonly metadataJson?: string
     readonly now: number
   }): Promise<{ ok: true; session: WorkingSessionRecord } | { ok: false; reason: 'version_conflict' }>
@@ -204,6 +209,8 @@ export interface LongTermMemoryInput {
   readonly subjectId?: string
   readonly content: string
   readonly epistemic: MemoryEpistemic
+  /** Snapshot obtained before asynchronous extraction. */
+  readonly expectedDeletionGeneration?: number
   readonly portable?: boolean
   readonly confidence?: number
   readonly importance?: number
@@ -285,6 +292,7 @@ export interface MemoryRetentionPolicy {
 }
 
 export interface LongTermMemoryStore {
+  getDeletionGeneration?(agentId: string): Promise<number>
   upsertEntry(input: LongTermMemoryInput): Promise<LongTermMemoryEntry>
   getEntry(id: string): Promise<LongTermMemoryEntry | null>
   listEntries(filter: {

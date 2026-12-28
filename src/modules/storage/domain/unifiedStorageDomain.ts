@@ -30,7 +30,13 @@ export function assertValidUnifiedScopeKey(scope: UnifiedScopeKey): UnifiedScope
   if (scope.trustDomain === 'public' && (scope.scopeKind === 'owner' || scope.scopeKind === 'device')) {
     throw new Error(`Public trustDomain cannot use scopeKind=${scope.scopeKind}`)
   }
-  return { trustDomain: scope.trustDomain, agentId, scopeKind: scope.scopeKind, scopeId }
+  const ownerUserId = scope.ownerUserId
+  if (ownerUserId !== undefined && (scope.trustDomain !== 'owner' || typeof ownerUserId !== 'string' ||
+      !SAFE_PART_RE.test(ownerUserId) || ownerUserId.trim() !== ownerUserId)) {
+    throw new Error('Invalid ownerUserId in UnifiedScopeKey')
+  }
+  return { trustDomain: scope.trustDomain, agentId, scopeKind: scope.scopeKind, scopeId,
+    ...(ownerUserId === undefined ? {} : { ownerUserId }) }
 }
 
 export function serializeUnifiedScopeKey(scope: UnifiedScopeKey): string {
@@ -40,45 +46,41 @@ export function serializeUnifiedScopeKey(scope: UnifiedScopeKey): string {
     encodeURIComponent(valid.agentId),
     valid.scopeKind,
     encodeURIComponent(valid.scopeId),
+    ...(valid.ownerUserId === undefined ? [] : [encodeURIComponent(valid.ownerUserId)]),
   ].join(':')
 }
 
 export function parseUnifiedScopeKey(serialized: string): UnifiedScopeKey {
   const parts = String(serialized || '').split(':')
-  if (parts.length !== 4) throw new Error(`Invalid serialized scope key: ${serialized}`)
-  const [trustDomain, encodedAgent, scopeKind, encodedScope] = parts as [TrustDomain, string, UnifiedScopeKind, string]
+  if (parts.length !== 4 && parts.length !== 5) throw new Error(`Invalid serialized scope key: ${serialized}`)
+  const [trustDomain, encodedAgent, scopeKind, encodedScope, encodedOwner] = parts as [TrustDomain, string, UnifiedScopeKind, string, string?]
   return assertValidUnifiedScopeKey({
     trustDomain,
     agentId: decodeURIComponent(encodedAgent),
     scopeKind,
     scopeId: decodeURIComponent(encodedScope),
+    ...(encodedOwner === undefined ? {} : { ownerUserId: decodeURIComponent(encodedOwner) }),
   })
 }
 
 /**
- * Dual trust-domain read guard:
- * - Owner trust domain may read Owner memories and Public memories belonging to the same agent.
- * - Public trust domain can NEVER read Owner-domain entries; it may only read entries from its
- *   exact scopeKey, or explicitly `portable === true` public entries when `includePortableCrossScope` is enabled.
+ * Public and owner-qualified scopes read their exact scene. Unqualified owner
+ * callers retain access to legacy entries for the same agent.
  */
 export function canScopeReadLongTermEntry(
   viewer: UnifiedScopeKey,
   entry: Pick<LongTermMemoryEntry, 'scope' | 'scopeKey' | 'portable' | 'status' | 'expiresAt'>,
-  options: { includePortableCrossScope?: boolean; now?: number } = {},
+  options: { includePortableCrossScope?: boolean; exactScopeOnly?: boolean; now?: number } = {},
 ): boolean {
   const validViewer = assertValidUnifiedScopeKey(viewer)
   if (entry.scope.agentId !== validViewer.agentId) return false
   if (entry.status !== 'active') return false
   if (options.now !== undefined && entry.expiresAt !== null && entry.expiresAt <= options.now) return false
 
-  if (validViewer.trustDomain === 'owner') {
-    return true
+  if (options.exactScopeOnly || validViewer.trustDomain === 'public' || validViewer.ownerUserId !== undefined) {
+    return entry.scopeKey === serializeUnifiedScopeKey(validViewer)
   }
-  // Public trust domain: strict quarantine from owner private domain.
-  if (entry.scope.trustDomain === 'owner') return false
-  const viewerKey = serializeUnifiedScopeKey(validViewer)
-  if (entry.scopeKey === viewerKey) return true
-  return options.includePortableCrossScope === true && entry.portable === true
+  return entry.scope.ownerUserId === undefined
 }
 
 /**

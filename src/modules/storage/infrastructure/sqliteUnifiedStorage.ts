@@ -15,7 +15,7 @@ import { applyUnifiedSqliteMigrations, getUnifiedSqliteSchemaVersion } from './s
 import { createSqliteOwnerTurnRequestStore } from './sqliteOwnerTurnRequestStore.js'
 import { createSqliteQqMessageProcessingStore } from './sqliteQqMessageProcessingStore.js'
 import { createSqliteRemoteOpsStore } from './sqliteRemoteOpsStore.js'
-import { createSqliteWorkingMemoryStore } from './sqliteWorkingMemoryStore.js'
+import { clearSubjectWorkingSummaries, createSqliteWorkingMemoryStore } from './sqliteWorkingMemoryStore.js'
 
 export interface SqliteUnifiedStorageOptions extends Omit<SqliteOpenOptions, 'filename'> {
   readonly filename?: string
@@ -105,8 +105,9 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
         const ltmRows = db.prepare(`
           SELECT id, subject_id, provenance_json
           FROM long_term_memories
-          WHERE agent_id = ?${scopeKey === null ? '' : ' AND scope_key = ?'}
-        `).all(...(scopeKey === null ? [agentId] : [agentId, scopeKey])) as Array<{
+          WHERE agent_id = ?${scopeKey === null ? '' : ` AND (scope_key = ? OR CASE WHEN json_valid(provenance_json)
+            THEN json_extract(provenance_json, '$.sourceScopeKey') = ? ELSE 0 END)`}
+        `).all(...(scopeKey === null ? [agentId] : [agentId, scopeKey, scopeKey])) as Array<{
           id: string
           subject_id: string | null
           provenance_json: string
@@ -151,6 +152,7 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
         `).run(agentId, agentId, subjectId, ...(scopeKey === null ? [] : [scopeKey]))
 
         // 4. Purge matching working_messages rows (same semantics as sqliteWorkingMemoryStore.purgeSubject).
+        clearSubjectWorkingSummaries(db, agentId, subjectId, scopeKey ?? undefined)
         const workingResult = scopeKey !== null
           ? db.prepare('DELETE FROM working_messages WHERE agent_id = ? AND sender_id = ? AND scope_key = ?')
               .run(agentId, subjectId, scopeKey)

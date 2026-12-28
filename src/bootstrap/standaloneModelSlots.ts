@@ -22,7 +22,7 @@ const semantic = (title: string, protocol: 'embedding' | 'rerank', suffix: strin
 const compatibilityNote = '此配置用于兼容流程。v2 的记忆整理和滚动摘要由主对话模型一起生成。'
 
 export const modelSlots = {
-  model: pool('主对话'),
+  model: pool('主对话', { showEmpty: true }),
   developmentModel: pool('开发', { fallbackConfigKey: 'model', strictFields: true }),
   'tools.search': { title: '联网搜索', protocol: 'openai', kind: 'search', showEmpty: true, removable: true,
     setting: { key: 'webSearch', path: ['tools', 'search', 'webSearch'], initial: 'auto', options: webSearchModes } },

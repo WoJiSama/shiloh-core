@@ -954,7 +954,7 @@ export function resolveStandaloneQqAlertOwner(connectionId: string, connections:
   if (!connection || connection.account.platform !== 'qq' || connection.account.namespace !== 'global' || masters.length !== 1 ||
       owner?.platform !== 'qq' || owner.namespace !== 'global' || qqId(owner.id) !== owner.id ||
       connections.some(candidate => candidate.account.platform === 'qq' && candidate.account.namespace === 'global' && candidate.account.id === owner.id)) {
-    throw new Error('QQ 主人告警需要一个有效 QQ 连接和唯一的 bilibiliQuality.masters 主人')
+    throw new Error('QQ 主人告警需要一个有效 QQ 连接和唯一的已登记 QQ 主人')
   }
   return owner
 }

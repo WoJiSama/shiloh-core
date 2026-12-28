@@ -16,7 +16,7 @@ export type ConfigDatabaseContent = {
 
 function open(file: string, readOnly: boolean): DatabaseSync {
   const sqlite = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite') | undefined
-  if (!sqlite) throw new Error('SQLite 配置需要 Node.js 22.13 或更高版本')
+  if (!sqlite) throw new Error('SQLite 配置需要 Node.js 22.15 或更高版本')
   const db = new sqlite.DatabaseSync(file, { readOnly })
   try {
     db.exec('PRAGMA trusted_schema = OFF')

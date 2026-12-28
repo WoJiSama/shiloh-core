@@ -116,25 +116,27 @@ test('superseding and upserting commit together and reject missing or foreign ID
   const { store } = openMemoryStore(t)
   const previous = await store.upsertEntry(memory(groupA, { id: 'previous' }))
   const foreign = await store.upsertEntry(memory(otherAgent, { id: 'foreign' }))
-  const replacement = memory(groupB, { id: 'replacement', supersedesId: previous.id, now: 2_000 })
+  const replacement = memory(groupA, { id: 'replacement', supersedesId: previous.id, now: 2_000 })
 
-  for (const supersedesId of ['missing', foreign.id]) {
-    await assert.rejects(store.upsertEntry({ ...replacement, supersedesId }), /must exist under the same agent/u)
+  const separate = await store.upsertEntry(memory(groupB, { id: 'separate' }))
+  for (const supersedesId of ['missing', foreign.id, separate.id]) {
+    await assert.rejects(store.upsertEntry({ ...replacement, supersedesId }), /same scope/u)
   }
   await assert.rejects(store.upsertEntry({ ...replacement, supersedesId: replacement.id! }), /supersede itself/u)
-  await assert.rejects(store.upsertEntry({ ...replacement, expectedSupersededVersion: previous.version }), /changed during consolidation/u)
+  await assert.rejects(store.upsertEntry(memory(groupB, { id: replacement.id!, supersedesId: previous.id, expectedSupersededVersion: previous.version })), /changed during consolidation/u)
   await assert.rejects(store.upsertEntry({ ...replacement, scope: groupA, expectedSupersededVersion: previous.version + 1 }),
     /changed during consolidation/u)
-  await assert.rejects(store.upsertEntry(memory(groupA, { id: foreign.id })), /belongs to another agent/u)
+  await assert.rejects(store.upsertEntry(memory(groupA, { id: foreign.id })), /belongs to another scope/u)
   await assert.rejects(store.upsertEntry({ ...replacement, epistemic: 'invalid' as LongTermMemoryInput['epistemic'] }), /CHECK constraint failed/u)
   assert.equal(await store.getEntry('replacement'), null)
+  assert.deepEqual(await store.getEntry(separate.id), separate)
   assert.deepEqual(await store.getEntry(previous.id), previous)
   assert.deepEqual(await store.getEntry(foreign.id), foreign)
 
   const saved = await store.upsertEntry(replacement)
   assert.equal(saved.supersedesId, previous.id)
   assert.deepEqual(await store.getEntry(previous.id), { ...previous, status: 'superseded', updatedAt: 2_000, version: 2 })
-  assert.deepEqual(entryIds(await store.listEntries({ viewerScope: owner })), [saved.id])
+  assert.deepEqual(entryIds(await store.listEntries({ viewerScope: owner })), [saved.id, separate.id])
   assert.deepEqual(entryIds(await store.listEntries({ viewerScope: groupA, statuses: ['superseded'] })), [previous.id])
 })
 
@@ -157,8 +159,8 @@ test('list and search enforce agent, trust domain, scope and portability', async
   assert.deepEqual(hitIds(await store.hybridSearch({ ...publicViewer, queryText: 'memory' })), ['own-scene'])
 
   const crossScope = { ...publicViewer, includePortableCrossScope: true }
-  assert.deepEqual(entryIds(await store.listEntries(crossScope)), ['portable-scene', 'own-scene'])
-  assert.deepEqual(hitIds(await store.hybridSearch({ ...crossScope, queryText: 'memory' })), ['portable-scene', 'own-scene'])
+  assert.deepEqual(entryIds(await store.listEntries(crossScope)), ['own-scene'])
+  assert.deepEqual(hitIds(await store.hybridSearch({ ...crossScope, queryText: 'memory' })), ['own-scene'])
   const invalidViewer = { viewerScope: { ...groupA, scopeId: ' ' } }
   await assert.rejects(store.listEntries(invalidViewer), /Invalid scopeId/u)
   await assert.rejects(store.hybridSearch({ ...invalidViewer, queryText: 'memory' }), /Invalid scopeId/u)
@@ -229,8 +231,8 @@ test('v3 backfills active memories and preserves exact lexical scores over the v
   db.exec("UPDATE long_term_memories SET status = 'archived' WHERE id = 'inactive'")
   db.exec("UPDATE long_term_memories SET provenance_json = '{' WHERE id = 'owner'")
 
-  assert.equal(applyUnifiedSqliteMigrations(db, 200), 9)
-  assert.equal(applyUnifiedSqliteMigrations(db, 300), 9)
+  assert.equal(applyUnifiedSqliteMigrations(db, 200), 10)
+  assert.equal(applyUnifiedSqliteMigrations(db, 300), 10)
   const indexed = db.prepare('SELECT entry_id, tokens FROM long_term_memories_fts ORDER BY entry_id')
   assert.deepEqual(indexed.all().map(row => row.entry_id), ['cjk', 'other', 'owner', 'tags'])
   assert.equal(indexed.all()[0]?.tokens, '周末 末玩 玩星 星露 露谷 周一 一再 再玩 联机 save_slot')
@@ -390,7 +392,7 @@ test('redactions honor the entry and provenance scenes, with monotonic cutoffs a
   await store.upsertEntry(memory(groupA, { id: 'a-unrelated', subjectId: 'user-y' }))
   await store.upsertEntry(memory(groupB, { id: 'b-subject', subjectId }))
   await store.upsertEntry(memory(groupB, { id: 'b-author', provenance: authorB }))
-  await store.upsertEntry(memory(groupB, { id: 'b-copy-from-a', provenance: authorA }))
+  await assert.rejects(store.upsertEntry(memory(groupB, { id: 'b-copy-from-a', provenance: authorA })), /provenance.*same scope/u)
   await store.upsertEntry(memory(otherAgent, { id: 'different-agent', subjectId }))
 
   const scopedRule = { agentId: groupA.agentId, subjectId, scopeKey, disabled: false, erasedBeforeAt: 1_100, updatedAt: 1_200 }
@@ -401,7 +403,7 @@ test('redactions honor the entry and provenance scenes, with monotonic cutoffs a
   assert.deepEqual(hitIds(await store.hybridSearch(groupBQuery)), ['b-author', 'b-subject'])
   await assert.rejects(store.upsertEntry(memory(groupA, { subjectId, now: 1_100 })), /redacted/u)
   await assert.rejects(store.upsertEntry(memory(groupA, { provenance: authorA, now: 1_300 })), /redacted/u)
-  await assert.rejects(store.upsertEntry(memory(groupB, { id: 'a-subject', now: 1_300 })), /redacted/u)
+  await assert.rejects(store.upsertEntry(memory(groupB, { id: 'a-subject', now: 1_300 })), /belongs to another scope/u)
   await store.upsertEntry(memory(groupA, { id: 'a-after-erasure', subjectId, now: 1_300 }))
 
   const disabledRule = { ...scopedRule, disabled: true, updatedAt: 1_400 }
@@ -410,7 +412,7 @@ test('redactions honor the entry and provenance scenes, with monotonic cutoffs a
   assert.deepEqual(hitIds(await store.hybridSearch({ viewerScope: groupA, queryText: 'memory' })), ['a-unrelated'])
   await assert.rejects(store.upsertEntry(memory(groupA, { subjectId, now: 1_500 })), /redacted/u)
   await assert.rejects(store.upsertEntry(memory(groupA, { provenance: { ...authorA, occurredAt: 1_500 }, now: 1_500 })), /redacted/u)
-  await assert.rejects(store.upsertEntry(memory(groupB, { provenance: { ...authorA, occurredAt: 1_500 }, now: 1_500 })), /redacted/u)
+  await assert.rejects(store.upsertEntry(memory(groupB, { provenance: { ...authorA, occurredAt: 1_500 }, now: 1_500 })), /provenance.*same scope/u)
   await store.upsertEntry(memory(groupB, { id: 'b-new', subjectId, provenance: { ...authorB, occurredAt: 1_500 }, now: 1_500 }))
   assert.deepEqual(hitIds(await store.hybridSearch(groupBQuery)), ['b-new', 'b-author', 'b-subject'])
 

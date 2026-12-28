@@ -78,6 +78,8 @@ export interface QqAmbientGlanceOptions {
 }
 
 export interface QqAgentKernelRouterOptions {
+  readonly scopedOwner?: boolean
+  readonly personaLiving?: boolean
   readonly agentId: string
   readonly ownerUserId: string
   readonly ownerSessionId?: string
@@ -265,7 +267,7 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
   const multiBeatDelayEnabled = options.multiBeat?.delayEnabled ?? Boolean(options.sleep)
   const sleepFn = options.sleep ?? defaultSleep
 
-  const ambientGlanceEnabled = options.ambientGlance?.enabled === true
+  const ambientGlanceEnabled = options.personaLiving !== false && options.ambientGlance?.enabled === true
   const ambientGlanceDebounceMs = options.ambientGlance?.debounceMs !== undefined && Number.isFinite(options.ambientGlance.debounceMs)
     ? Math.max(0, options.ambientGlance.debounceMs)
     : DEFAULT_AMBIENT_GLANCE_DEBOUNCE_MS
@@ -338,6 +340,7 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
   }
 
   async function firstReplyDelay(scope: UnifiedScopeKey, text: string, incoming = ''): Promise<number> {
+    if (options.personaLiving === false) return 0
     const state = await storage.living?.getInnerState(scope.agentId).catch(() => null)
     return naturalQqReplyDelayMs(text, now(), options.timezoneOffsetHours?.(), state?.energy, incoming)
   }
@@ -382,8 +385,8 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
   ): { scope: UnifiedScopeKey; scopeKey: string; legacyScope: boolean; sharedGroup: boolean } {
     const trustDomain = input.conversationKind === 'private' && input.senderId === ownerUserId ? 'owner' : 'public'
     const role = input.binding?.agentId ?? agentId
-    const sharedGroup = sharesGroupHistory(input, settings)
-    const legacyScope = !sharedGroup && (input.accountId === undefined || storage.qq?.isLegacyOwner(input.accountId, role) === true)
+    const sharedGroup = !options.scopedOwner && sharesGroupHistory(input, settings)
+    const legacyScope = !options.scopedOwner && !sharedGroup && (input.accountId === undefined || storage.qq?.isLegacyOwner(input.accountId, role) === true)
     const scopeKind = trustDomain === 'owner' ? 'owner' : input.conversationKind
     const scopeId = sharedGroup
       ? `qq:shared:${input.conversationId}`
@@ -394,7 +397,8 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
           : input.conversationKind === 'group'
             ? input.conversationId
             : input.senderId
-    const scope: UnifiedScopeKey = { trustDomain, agentId: role, scopeKind, scopeId }
+    const scope: UnifiedScopeKey = { trustDomain, agentId: role, scopeKind, scopeId,
+      ...(options.scopedOwner && trustDomain === 'owner' ? { ownerUserId } : {}) }
     return { scope, scopeKey: serializeUnifiedScopeKey(scope), legacyScope, sharedGroup }
   }
 
@@ -1095,7 +1099,7 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
 
     try {
       if (trustDomain === 'owner' && senderId === ownerUserId) {
-        await storage.living?.recordOwnerReplied(scope.agentId, now()).catch(() => {})
+        if (options.personaLiving !== false) await storage.living?.recordOwnerReplied(scope.agentId, now()).catch(() => {})
       }
       // Check only after the message claim. A rejected name must not trigger another ambient check.
       if (candidateAlias) {

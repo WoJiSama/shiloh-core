@@ -13,8 +13,9 @@ export interface SqliteOpenOptions {
 
 export function openUnifiedSqliteDatabase(options: SqliteOpenOptions): DatabaseSync {
   const sqlite = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite') | undefined
-  if (!sqlite) {
-    throw new Error('Unified SQLite storage requires Node.js >= 22.13 with built-in node:sqlite')
+  const [major, minor] = process.versions.node.split('.').map(Number)
+  if (!sqlite || major! < 22 || major === 22 && minor! < 15) {
+    throw new Error('Unified SQLite storage requires Node.js >= 22.15 with built-in node:sqlite')
   }
   const isMemory = options.filename === ':memory:'
   if (!isMemory && !options.readOnly) {

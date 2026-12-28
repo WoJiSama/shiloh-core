@@ -10,7 +10,21 @@
 | QQ 私聊与群聊 | 通过 NapCat / OneBot v11 接入。配置主人的私聊可使用管家工具和审批，其余私聊及群聊使用公开信任域。群默认在被 @、引用或唤醒词点名时回复，可按群开启轻量自然参与，也可按需启用搬运、骰子或群治理等扩展。 |
 | 配对设备 | ServerOps 节点、Windows PC 与桌面伴侣、Home Assistant 智能家居桥接按设备能力接入。主人可调用已授权的设备工具、委派跨设备任务，并在配对桌面伴侣中发起对话或处理审批。 |
 
-独立宿主按部署说明配置实例 Redis、QQ 账号与会话绑定、支持工具调用的聊天模型，并开启 `console.enabled`。从源码运行时先构建后端和控制台，再用 `npm run agent:start` 启动；具体配置与启动参数见宿主和控制台说明。[独立宿主配置](docs/architecture/agent-bindings.md#独立-qq-宿主) · [控制台使用说明](console/README.md)
+## 本地首次启动
+
+使用 Node.js 22.15 或更新版本。安装根工程和控制台依赖后执行
+
+```sh
+npm run backend:build
+npm run console:build
+node scripts/start-agent.mjs --init-standard
+node scripts/start-agent.mjs --check
+npm run agent:start
+```
+
+打开 [本地控制台](http://127.0.0.1:8787) 并立即创建主人账号。初始化只创建不存在的 `config/agent-config.sqlite`，首次设置仅允许回环监听。默认使用 `standard` 装配，支持无模型、无渠道、无 Redis 的设备管理和管家设置。模型功能须先在控制台配置渠道。请在受信任的单用户环境完成初始化，Windows 须使用仅主人、服务账户和受信任管理员可访问的本地 NTFS 目录。
+
+已有配置直接启动，含旧渠道连接的 v1 配置自动按 `legacy-compatible` 运行。旧渠道仍使用原有 Redis 租约、队列和凭据。主人身份、迁移边界与恢复流程见 [R1 说明](docs/delivery/STANDARD.md)。[独立宿主配置](docs/architecture/agent-bindings.md#独立-qq-宿主) · [控制台使用说明](console/README.md)
 
 在「模型与工具 → AI 模型渠道」中可以直接填写 API Key 或引用环境变量，并按权重分配请求。保存后重启服务生效。[模型配置与密钥备份](console/README.md#独立-core-模型配置) · [Agent 工作流审计](docs/audits/agent-workflow-2026-12-19.md)
 

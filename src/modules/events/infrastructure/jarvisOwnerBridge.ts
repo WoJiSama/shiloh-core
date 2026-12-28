@@ -7,6 +7,7 @@ import type { PersonaVoiceRenderer } from '../../persona/infrastructure/personaV
 import type { CommitmentDispatchOutcome } from './proactiveScheduler.js'
 
 export interface JarvisOwnerBridgeOptions {
+  readonly scopedOwner?: boolean
   readonly storage: UnifiedStoragePort
   readonly agentId: string
   readonly ownerUserId: string
@@ -74,8 +75,8 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
       return '希洛'
     }
   }
-  const webScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: `web:${defaultWebSessionId}` }
-  const qqScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'private', scopeId: `qq:${ownerUserId}` }
+  const webScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, ...(options.scopedOwner ? { ownerUserId } : {}), scopeKind: 'owner', scopeId: `web:${defaultWebSessionId}` }
+  const qqScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, ...(options.scopedOwner ? { ownerUserId } : {}), scopeKind: 'private', scopeId: `qq:${ownerUserId}` }
 
   async function deliver(text: string, payload: MobilePushPayload, platformMessageId: string, signal?: AbortSignal,
     event?: JarvisEvent, qqSource?: { accountId: string; agentId: string }): Promise<JarvisOwnerBridgeDeliveryReport> {

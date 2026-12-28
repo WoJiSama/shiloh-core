@@ -405,6 +405,38 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
       CREATE INDEX idx_lease_parent ON device_task_leases(owner_user_id,scope_key,parent_task_id,task_id,device_id);
     `,
   },
+  {
+    version: 10,
+    name: 'memory_scope_boundaries_and_deletion_generations',
+    sql: `
+      CREATE TABLE platform_host (
+        slot INTEGER PRIMARY KEY CHECK(slot = 1),
+        tenant_id TEXT NOT NULL,
+        owner_user_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        scoped_owner INTEGER NOT NULL CHECK(scoped_owner IN (0,1)),
+        lease_id TEXT,
+        lease_until INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE memory_deletion_generations (
+        agent_id TEXT PRIMARY KEY NOT NULL,
+        deletion_generation INTEGER NOT NULL CHECK (deletion_generation >= 0)
+      );
+      CREATE TRIGGER advance_memory_generation_on_rule_insert AFTER INSERT ON memory_redactions
+      BEGIN
+        INSERT INTO memory_deletion_generations (agent_id, deletion_generation) VALUES (NEW.agent_id, 1)
+        ON CONFLICT(agent_id) DO UPDATE SET deletion_generation = deletion_generation + 1;
+      END;
+      CREATE TRIGGER advance_memory_generation_on_rule_update AFTER UPDATE ON memory_redactions
+      BEGIN
+        INSERT INTO memory_deletion_generations (agent_id, deletion_generation) VALUES (NEW.agent_id, 1)
+        ON CONFLICT(agent_id) DO UPDATE SET deletion_generation = deletion_generation + 1;
+      END;
+      -- Keep the original scene and remove historic cross-scene eligibility.
+      UPDATE long_term_memories SET portable = 0, version = version + 1
+      WHERE trust_domain = 'public' AND portable = 1;
+    `,
+  },
 ]
 
 function migrateDeferredActions(db: DatabaseSync, now: number): void {

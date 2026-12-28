@@ -21,6 +21,7 @@ export interface ButlerGoalTrackerOptions {
   readonly filePath: string
   readonly storage: UnifiedStoragePort
   readonly agentId: string
+  readonly ownerUserId?: string
   readonly getSettings: () => GoalTrackingSettings
   readonly getQuietHours: () => JarvisQuietHoursSettings
   readonly embeddingPort?: UnifiedEmbeddingPort
@@ -170,7 +171,7 @@ export function createButlerGoalTracker(options: ButlerGoalTrackerOptions): Butl
     searchWeb, readWebPage, useObjectiveQueries = false, eventBus, deliverFinding, allowsText, pollIntervalMs = 60_000, now = Date.now } = options
   const file = createAtomicJsonFile<GoalState>(options.filePath, decodeState, () => ({ schema: 1, goals: [], dailyRuns: null }))
   const fileKey = normalizeGoalFileKey(options.filePath)
-  const scope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: 'web:default' }
+  const scope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: 'web:default', ...(options.ownerUserId === undefined ? {} : { ownerUserId: options.ownerUserId }) }
   const scopeKey = serializeUnifiedScopeKey(scope)
   let lifecycle = new AbortController()
   let timer: ReturnType<typeof setInterval> | undefined

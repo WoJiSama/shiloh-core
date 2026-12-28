@@ -5,7 +5,7 @@
 ## 备份
 
 1. 停止源 Core、计划任务、设备入口及其他写入进程，等待关闭完成。相关写入须在整个备份期间保持停机。
-2. Redis 管理员在应用写入停止后生成 RDB，例如使用 Redis 的 `SAVE`，等待保存完成，再将单一 RDB 文件放到管理员私有目录。使用兼容版本的 `redis-check-rdb`。即使启用 AOF，也须生成完整的 RDB。
+2. 无渠道的标准安装使用 `--redis absent`。使用 Redis 的环境中，Redis 管理员在应用写入停止后生成 RDB，例如使用 Redis 的 `SAVE`，等待保存完成，再将单一 RDB 文件放到管理员私有目录。使用兼容版本的 `redis-check-rdb`。即使启用 AOF，也须生成完整的 RDB。
 3. 核对本地数据与 RDB 来自同一停机窗口，再执行以下命令。
 
 ```sh
@@ -38,6 +38,8 @@ node scripts/core-recovery.mjs restore --snapshot /srv/backup/core-001 --root /s
 快照声明 `absent` 或 `external` 时省略校验程序参数。恢复工具重写配置的 `dataDir` 为恢复根下的 `data`，并生成 `recovery-report.json` 供核对冻结数量。配置入口使用恢复后的 `config/agent-config.sqlite`。以与快照匹配的版本在隔离环境部署。验证配置、记忆、回执、设备授权和任务状态。测试启动须使用测试身份和全新隔离 Redis，生产设备、平台和旧 Redis 应保持断开。
 
 恢复撤销旧设备注册凭据和任务租约，清除设备环境快照。承诺、跨设备任务、OTA、QQ 处理记录和主人回合中缺少可靠回执的在途记录置 `unknown`。较旧快照中的待执行计划及可重试主人请求也冻结，防止快照之后已执行的旧任务重放。保留已保存的终态和原有 `unknown`。查核外部回执后再做人工决策，任何新执行都须经正常入口并使用新标识。
+
+SQLite v10 恢复时清除 `platform_host` 的运行租约，保留原身份绑定、记忆分区和删除代次。
 
 游戏的原定时授权记录保留在 `game-quarantine/`，避免恢复环境启动后对原会话发送超时消息。其余持久游戏数据随备份恢复。
 

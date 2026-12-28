@@ -28,6 +28,7 @@ export interface OpenLoopRecord {
 }
 
 export interface OpenLoopCreateInput {
+  readonly expectedDeletionGeneration?: number
   readonly id?: string
   readonly agentId: string
   readonly scope: UnifiedScopeKey
@@ -75,6 +76,7 @@ export interface VibeFeedbackSample {
 }
 
 export interface VibeFeedbackSaveInput {
+  readonly expectedDeletionGeneration?: number
   readonly id?: string
   readonly agentId: string
   readonly personaId?: string

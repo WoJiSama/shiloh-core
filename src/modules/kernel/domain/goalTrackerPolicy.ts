@@ -1,6 +1,5 @@
 import type { GoalTrackFinding, GoalTrackingSettings, TrackedGoalDto } from '../../../contracts/butlerAutonomy.js'
-import type { JarvisQuietHoursSettings } from '../../../contracts/jarvisSettings.js'
-import { isSleeping, isValidRhythmWindow } from '../../persona/domain/rhythm.js'
+export { isWithinOwnerQuietHours } from '../../shared/domain/quietHours.js'
 
 export const GOAL_TITLE_LIMIT = 120
 export const GOAL_OBJECTIVE_LIMIT = 2000
@@ -34,11 +33,6 @@ export function validateGoalInput(input: {
     ...(intervalHours === undefined ? {} : { intervalHours }),
     ...(notifyOnChange === undefined ? {} : { notifyOnChange }),
   }
-}
-
-export function isWithinOwnerQuietHours(at: number, hours: JarvisQuietHoursSettings): boolean {
-  const localHour = new Date(at + hours.timezoneOffsetHours * HOUR_MS).getUTCHours()
-  return hours.enabled && isValidRhythmWindow(hours) && isSleeping(localHour, hours)
 }
 
 export function hasGoalRunBudget(runsToday: number, settings: GoalTrackingSettings): boolean {

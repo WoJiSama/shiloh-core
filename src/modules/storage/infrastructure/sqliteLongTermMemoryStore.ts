@@ -24,6 +24,7 @@ import {
   tokenizeForSearch,
 } from '../domain/unifiedStorageDomain.js'
 import { runSqliteTransaction } from './sqliteDatabase.js'
+import { advanceMemoryDeletionGeneration, assertMemoryDeletionGeneration, readMemoryDeletionGeneration } from './sqliteMemoryDeletion.js'
 
 type MemoryRow = {
   id: string
@@ -250,11 +251,16 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
       conditions.push('memory.scope_kind = ?')
       bindings.push(filter.entryScopeKind)
     }
-    if (filter.exactScopeOnly || viewer.trustDomain === 'public') {
-      const includePortable = !filter.exactScopeOnly && filter.includePortableCrossScope === true
-      conditions.push(includePortable ? '(memory.scope_key = ? OR memory.portable = 1)' : 'memory.scope_key = ?')
+    if (filter.exactScopeOnly || viewer.trustDomain === 'public' || viewer.ownerUserId !== undefined) {
+      conditions.push('memory.scope_key = ?')
       bindings.push(serializeUnifiedScopeKey(viewer))
+    } else {
+      conditions.push("length(memory.scope_key) - length(replace(memory.scope_key, ':', '')) = 3")
     }
+    conditions.push(`CASE
+      WHEN memory.trust_domain <> 'public' THEN 1
+      WHEN json_valid(memory.provenance_json) THEN json_extract(memory.provenance_json, '$.sourceScopeKey') = memory.scope_key
+      ELSE 0 END`)
     if (filter.kinds) {
       const kinds = [...new Set(filter.kinds)]
       conditions.push(`memory.kind IN (${kinds.map(() => '?').join(', ')})`)
@@ -348,9 +354,15 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
   }
 
   return {
+    async getDeletionGeneration(agentId) {
+      return readMemoryDeletionGeneration(db, agentId)
+    },
     async upsertEntry(input) {
       const scope = assertValidUnifiedScopeKey(input.scope)
       const scopeKey = serializeUnifiedScopeKey(scope)
+      if ((scope.trustDomain === 'public' || scope.ownerUserId !== undefined) && input.provenance.sourceScopeKey !== scopeKey) {
+        throw new Error('Long-term memory provenance must belong to the same scope')
+      }
       if (!input.content.trim()) throw new Error('Long-term memory content must be non-empty')
       if (!Number.isInteger(input.provenance.occurredAt)) throw new Error('Memory provenance.occurredAt must be a finite integer')
       if (input.epistemic === 'observed' && !input.provenance.receiptId?.trim()) {
@@ -361,9 +373,10 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
       const subjectId = input.subjectId ?? null
 
       return runSqliteTransaction(db, () => {
+        assertMemoryDeletionGeneration(db, scope.agentId, input.expectedDeletionGeneration)
         const previousRow = findEntryById.get(id) as MemoryRow | undefined
-        if (previousRow && previousRow.agent_id !== scope.agentId) {
-          throw new Error('Long-term memory ID already belongs to another agent')
+        if (previousRow && previousRow.scope_key !== scopeKey) {
+          throw new Error('Long-term memory ID already belongs to another scope')
         }
         const previous = previousRow ? toEntry(previousRow) : null
         const rules = readRedactions(scope.agentId)
@@ -377,15 +390,15 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
         if (input.supersedesId !== undefined) {
           const expected = input.expectedSupersededVersion
           const activeScopeCheck = expected === undefined ? '' : `
-            AND scope_key = ? AND status = 'active' AND version = ? AND (expires_at IS NULL OR expires_at > ?)
+            AND status = 'active' AND version = ? AND (expires_at IS NULL OR expires_at > ?)
           `
           const result = db.prepare(`
             UPDATE long_term_memories SET status = 'superseded', updated_at = ?, version = version + 1
-            WHERE id = ? AND agent_id = ? AND status != 'redacted' ${activeScopeCheck}
-          `).run(input.now, input.supersedesId, scope.agentId, ...(expected === undefined ? [] : [scopeKey, expected, input.now]))
+            WHERE id = ? AND scope_key = ? AND status != 'redacted' ${activeScopeCheck}
+          `).run(input.now, input.supersedesId, scopeKey, ...(expected === undefined ? [] : [expected, input.now]))
           if (Number(result.changes) !== 1) {
             throw new Error(expected === undefined
-              ? 'Superseded long-term memory entry must exist under the same agent and must not be redacted'
+              ? 'Superseded long-term memory entry must be in the same scope and eligible for supersession'
               : 'Superseded long-term memory entry changed during consolidation')
           }
           removeFromSearch(input.supersedesId)
@@ -516,8 +529,9 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
       return runSqliteTransaction(db, () => {
         writeRedaction({ agentId, subjectId, scopeKey, erasedBeforeAt: now, updatedAt: now })
         const rows = db.prepare(`
-          SELECT id, subject_id, provenance_json FROM long_term_memories WHERE agent_id = ?${scopeKey === null ? '' : ' AND scope_key = ?'}
-        `).all(...(scopeKey === null ? [agentId] : [agentId, scopeKey])) as SubjectPurgeRow[]
+          SELECT id, subject_id, provenance_json FROM long_term_memories WHERE agent_id = ?${scopeKey === null ? '' : ` AND (scope_key = ? OR CASE WHEN json_valid(provenance_json)
+            THEN json_extract(provenance_json, '$.sourceScopeKey') = ? ELSE 0 END)`}
+        `).all(...(scopeKey === null ? [agentId] : [agentId, scopeKey, scopeKey])) as SubjectPurgeRow[]
         const scrub = db.prepare(`
           UPDATE long_term_memories SET status = 'redacted', content = '', embedding_json = NULL, embedding_model = NULL,
             tags_json = '[]', provenance_json = ?, updated_at = ?, version = version + 1 WHERE id = ?
@@ -545,6 +559,7 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
           WHERE id = ? AND agent_id = ? AND status != 'redacted'
         `).run(JSON.stringify(provenance), now, id, agentId)
         removeFromSearch(id)
+        advanceMemoryDeletionGeneration(db, agentId)
         return Number(result.changes) === 1
       })
     },

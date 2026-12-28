@@ -61,6 +61,7 @@ function createFixture(t, version) {
     `)
     if (version >= 4) db.exec("INSERT INTO qq_message_processing VALUES ('qq','processing',NULL,0)")
     if (version >= 5) db.exec("INSERT INTO owner_turn_requests VALUES ('turn','digest','retryable',NULL,NULL,NULL,0)")
+    if (version >= 10) db.exec("INSERT INTO platform_host VALUES (1,'tenant','owner','agent',1,'active',9999)")
     if (version >= 8) db.exec(`
       INSERT INTO device_task_leases(id, scope_key, owner_user_id, task_id, device_id, working_dir, allowed_tool_kinds_json, constraints_json,
         approval_id, created_at, expires_at, revoked_at) VALUES ('lease','scope','owner','task','a','dir','[]','[]','approval',0,9,NULL);
@@ -73,8 +74,8 @@ function createFixture(t, version) {
 function backup(fixture, ...extra) {
   return run('backup', '--offline', '--config', fixture.config, '--snapshot', fixture.snapshot, '--redis', 'absent', ...extra)
 }
-test('recovers a clean directory from real Core configuration and WAL-mode state at both schema generations', t => {
-  for (const version of [1, 9]) {
+test('recovers a clean directory from real Core configuration and WAL-mode state at each supported recovery generation', t => {
+  for (const version of [1, 9, 10]) {
     const fixture = createFixture(t, version)
     const { snapshot, restored, state } = fixture
     assert.equal(backup(fixture).code, 0)
@@ -92,7 +93,8 @@ test('recovers a clean directory from real Core configuration and WAL-mode state
       ['active', 'unknown', 'offline_restore_unconfirmed', null], ['completed', 'completed', null, null],
       ['previous', 'unknown', 'original', null], ['queued', 'unknown', 'offline_restore_unconfirmed', null],
     ])
-    if (version === 9) {
+    if (version >= 10) assert.equal(db.prepare('SELECT lease_id FROM platform_host').get().lease_id, null)
+    if (version >= 9) {
       for (const table of ['device_task_leases', 'device_registry']) assert.ok(db.prepare('SELECT revoked_at FROM ' + table).get().revoked_at > 0)
       for (const table of ['cross_device_tasks', 'device_ota_updates']) assert.equal(db.prepare('SELECT status FROM ' + table).get().status, 'unknown')
       for (const table of ['qq_message_processing', 'owner_turn_requests']) assert.equal(db.prepare('SELECT state FROM ' + table).get().state, 'unknown')

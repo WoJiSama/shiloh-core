@@ -42,6 +42,7 @@ export async function exploreInterest(input: {
   const live = () => !signal.aborted && input.isCurrent?.() !== false
   let item = input.item
   if (!live() || scope.trustDomain !== 'owner' || !allows(item.title) || !allows(JSON.stringify(item))) return null
+  const generation = await storage.longTerm.getDeletionGeneration?.(scope.agentId)
   let notes: string[] = []
   if (item.kind === 'github' || item.kind === 'steam') {
     if (!item.sourceUrl || !allows(item.sourceUrl)) return null
@@ -71,6 +72,7 @@ export async function exploreInterest(input: {
   const { entry } = current
   const { authorId, messageId } = entry.provenance
   await storage.longTerm.upsertEntry({
+    ...(generation === undefined ? {} : { expectedDeletionGeneration: generation }),
     scope: entry.scope, ...(entry.subjectId ? { subjectId: entry.subjectId } : {}),
     kind: 'self_note', content, tags: ['life_interest', 'source_update'], portable: false, epistemic: 'observed',
     provenance: { sourceScopeKey: entry.scopeKey, occurredAt: now,

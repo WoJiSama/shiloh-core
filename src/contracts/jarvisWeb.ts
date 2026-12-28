@@ -90,6 +90,7 @@ export interface JarvisDeviceSummary {
 }
 
 export interface JarvisWebServicePorts {
+  readonly scopedOwner?: boolean
   readonly agentId: string
   readonly ownerUserId: string
   readonly kernel: AgentKernel

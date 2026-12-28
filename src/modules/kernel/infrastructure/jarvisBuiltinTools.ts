@@ -197,6 +197,7 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
         if (!kind) throw new ToolInputError('Invalid memory kind')
         const subjectId = input.subjectId === undefined ? undefined : readText(input.subjectId, 'subjectId', maxIdLength)
         const at = now()
+        const generation = await longTerm.getDeletionGeneration?.(context.scope.agentId)
         const provenance = { sourceScopeKey: serializeUnifiedScopeKey(context.scope), authorId: context.senderId, occurredAt: at }
         await context.ensureCurrent()
         const embedding = embeddingPort?.configured
@@ -204,6 +205,7 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
           : null
         await context.ensureCurrent()
         const entry = await longTerm.upsertEntry({ scope: context.scope, kind, content, epistemic: 'confirmed', provenance, now: at,
+          ...(generation === undefined ? {} : { expectedDeletionGeneration: generation }),
           ...(subjectId === undefined ? {} : { subjectId }),
           ...(embedding ? { embedding: embedding.vector, embeddingModel: embedding.model } : {}),
         })
@@ -221,7 +223,9 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
         const subjectId = input.subjectId === undefined ? undefined : readText(input.subjectId, 'subjectId', maxIdLength)
         const entry = await longTerm.getEntry(memoryId)
         if (!entry || entry.scope.agentId !== agentId || entry.scope.trustDomain !== 'owner' ||
-            (context.platform === 'qq' && context.scope.scopeId.startsWith('qq:account:') &&
+            entry.scope.ownerUserId !== context.scope.ownerUserId ||
+            ((context.scope.ownerUserId !== undefined ||
+              (context.platform === 'qq' && context.scope.scopeId.startsWith('qq:account:'))) &&
               entry.scopeKey !== serializeUnifiedScopeKey(context.scope))) return failed('Memory not found')
         const at = now()
         if (subjectId !== undefined) {

@@ -1,3 +1,4 @@
+import { resolvePlatformIdentity } from '../modules/runtime/domain/platformIdentity.js'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -551,6 +552,14 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
   const featureSwitches = normalizeAgentFeatureSwitches(raw.featureSwitches)
   if (raw.version !== 1 || typeof raw.instance !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(raw.instance)) throw new Error('独立宿主配置需要 version: 1 和有效的 instance')
   const instance = raw.instance
+  const declaredConnections = raw.connections === undefined ? [] : raw.connections
+  if (!Array.isArray(declaredConnections)) throw new Error('connections 必须是数组')
+  const hasChannels = declaredConnections.length > 0
+  const oldConfig = raw.assembly === undefined && declaredConnections.length > 0
+  const assembly = raw.assembly === undefined ? (oldConfig ? 'legacy-compatible' : 'standard') : raw.assembly
+  if (assembly !== 'standard' && assembly !== 'legacy-compatible') throw new Error('无效的宿主装配')
+  if (raw.personaLiving !== undefined && typeof raw.personaLiving !== 'boolean') throw new Error('personaLiving 必须是布尔值')
+  const personaLiving = raw.personaLiving ?? assembly === 'legacy-compatible'
   const dataDir = modelDataDir(file, instance, raw.dataDir)
   const games = readStandaloneGamesConfig(raw.games, { dataDir })
   const groupPolicy = readAgentGroupPolicy(raw.groupAdmin)
@@ -593,6 +602,11 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
   const requireCredentials = options?.requireCredentials !== false
   type Backend = ReturnType<typeof readModel>
   function readPool(slot: PoolSlot) {
+    // An unconfigured local installation can administer devices and settings offline.
+    // The provider rejects an empty endpoint before dispatching any HTTP request.
+    if (slot === 'model' && raw.model === undefined && assembly === 'standard' && !hasChannels) {
+      return createModelPool<Backend>([{ weight: 1, backend: { apiUrl: '', model: '', apiKey: '', apiKeyEnv: '' } }])
+    }
     const { alternates = [], ...primary } = object(raw[slot])
     if (!Array.isArray(alternates) || alternates.length >= describeModelSlot(slot).maxProviders) throw new Error(`${slot} 模型渠道数量无效`)
     return createModelPool([primary, ...alternates].map(row => {
@@ -627,7 +641,7 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
   const dice = readDice(raw.dice)
   const textTrigger = resolveAgentTextTriggerConfig(raw.textTrigger)
   const textTriggerModel = optionalModel('textTriggerModel')
-  const consoleConfig = readStandaloneAgentConsoleConfig(raw.console, { directory, dataDir, env, requireCredentials })
+  const consoleConfig = readStandaloneAgentConsoleConfig(assembly === 'standard' && raw.console === undefined ? { enabled: true, allowSetup: true } : raw.console, { directory, dataDir, env, requireCredentials })
   const musicExtraction = validateMusicExtractionConfig(raw.musicExtraction)
   const midtermMemory: MidtermMemoryConfig = readMemorySection(raw.midtermMemory, 'midtermMemory', ['enabled'], {
     minMessages: [4, 200], debounceMs: [5000, 3_600_000], maxSummaryChars: [120, 4000], bufferMaxLines: [50, 1000], retentionDays: [1, 30],
@@ -684,9 +698,8 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
     if (connection.personaId && !library.detailById(connection.personaId)) throw new Error('账号引用的人设不存在')
   }
   for (const binding of bindings.listBindings()) resolveConfiguredAgentPersona(binding, library.detailById)
-  if (!Array.isArray(raw.connections) || !raw.connections.length) throw new Error('独立宿主配置需要至少一个 connections 条目')
   const hostIds = new Set<string>()
-  const hostConnections = raw.connections.map(value => {
+  const hostConnections = declaredConnections.map(value => {
     const item = object(value)
     const connection: PlatformConnection | undefined = typeof item.id === 'string' ? bindings.connectionById(item.id) : undefined
     if (!connection || hostIds.has(connection.id)) throw new Error('宿主连接必须引用唯一、已登记的账号')
@@ -884,6 +897,7 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
       /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(forbiddenWords.replyText))) throw new Error('违禁词提示文字超限')
   const models: Partial<Record<ConsoleModelSlot, ConsoleModelView>> = {}
   for (const slot of Object.keys(modelPools) as PoolSlot[]) {
+    if (slot === 'model' && raw.model === undefined) continue
     const [primary, ...alternates] = modelPools[slot]!.entries.map(({ backend, weight }) => Object.freeze({
       baseUrl: backend.apiUrl, name: backend.model, apiKeyEnv: backend.apiKeyEnv, apiKeyConfigured: !!backend.apiKey,
       ...(!backend.apiKeyEnv ? { keyStored: true } : {}), ...(weight !== 1 ? { weight } : {}),
@@ -909,11 +923,24 @@ function decodeStandaloneAgentConfig(file: string, env: NodeJS.ProcessEnv, optio
     const personaName = typeof selected.persona.name === 'string' && selected.persona.name.trim() ? selected.persona.name.trim() : personaId
     return Object.freeze({ id, name: personaName, personaId, personaName })
   }))
+  // Only an unversioned v1 host may seed the identity from the old binding order.
+  // The host transaction pins this seed. Later business edits cannot transfer authority.
+  const legacyIdentity = oldConfig && raw.identity === undefined
+  const identity = resolvePlatformIdentity(legacyIdentity ? {
+    agentId: bindings.listAgents().at(0)?.id ?? instance,
+    ownerUserId: bilibiliQuality.masters.at(0)?.id ?? 'owner',
+  } : raw.identity, instance)
+  if (identity.agentId.length > 64) throw new Error('identity.agentId 过长')
+  const qqOwners = legacyIdentity ? bilibiliQuality.masters : /^[1-9]\d{4,11}$/u.test(identity.ownerUserId)
+    ? [{ platform: 'qq', namespace: 'global', id: identity.ownerUserId }] : []
+  const directoryAgents = workspaceAgents.some(row => row.id === identity.agentId) ? workspaceAgents :
+    Object.freeze([{ id: identity.agentId, name: identity.agentId, personaId: 'default', personaName: '效率管家' }, ...workspaceAgents])
   return { candidate, config: {
+    assembly, identity, qqOwners, personaLiving, legacyIdentity, usesChannelRuntime: declaredConnections.length > 0,
     instance, dataDir, modelPools, games, groupPolicy, blockedQqUsers, operationLogging, simulation, memorySystem, midtermMemory, episodicMemory, groupMemory, semanticMemory,
     chatCommandOperators: Object.freeze([...new Set<string>(chatCommandOperators)]), listPersonas: library.list, resolvePersonaById: library.detailById,
     configuredKnowledge, configuredDiceScenes, commandMarkdown, qqOutbound, accountBlacklist, history, dice, diceEngineConfig, textTrigger, textTriggerModel, console: consoleConfig, musicExtraction, mediaRelay, bilibiliQuality, torrentDownload, groupLog, privateChatEnabled: privateChat.enabled === true, privateTextTools, execution, vision, tools, connections, dingtalkConnections, dingtalkMcp, memorySpaces, projectKnowledge, resolvePersona, checkBindings, forbiddenWords, featureSwitches,
-    workspaceAgents,
+    workspaceAgents: directoryAgents,
     personalSocial,
     personalFollow: { enabled: personalFollow.enabled },
     loadedBindings: Object.freeze([...bindings.listBindings()]),

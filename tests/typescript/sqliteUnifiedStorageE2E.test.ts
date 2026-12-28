@@ -45,7 +45,7 @@ test('v4 reserves QQ processing durably while preserving the old scope and its a
 
   const storage = createSqliteUnifiedStorage({ filename })
   try {
-    assert.equal((await storage.health()).schemaVersion, 9)
+    assert.equal((await storage.health()).schemaVersion, 10)
     const qq = storage.qq!
     qq.configureLegacyOwner({ agentId, accountId: '11111' })
     assert.deepEqual(qq.claim({ key: 'previously-admitted', platformMessageId: 'legacy', scope, legacyScope: true, now: 102 }), { state: 'unknown' })
@@ -73,7 +73,7 @@ test('createSqliteUnifiedStorage integrates all 3 layers, bridges, tombstone gua
       assert.deepEqual(initialHealth, {
         ok: true,
         dialect: 'sqlite',
-        schemaVersion: 9,
+        schemaVersion: 10,
         workingMessages: 0,
         longTermActiveEntries: 0,
         pendingCommitments: 0,
@@ -133,7 +133,7 @@ test('createSqliteUnifiedStorage integrates all 3 layers, bridges, tombstone gua
           provenance: { sourceScopeKey: serializeUnifiedScopeKey(scopeA), occurredAt: 1_060 },
           now: 1_060,
         }),
-        /must not be redacted/u,
+        /eligible for supersession/u,
       )
       assert.equal((await storage.longTerm.getEntry('group-fact'))?.status, 'redacted')
 
@@ -196,7 +196,7 @@ test('createSqliteUnifiedStorage integrates all 3 layers, bridges, tombstone gua
       assert.deepEqual(liveHealth, {
         ok: true,
         dialect: 'sqlite',
-        schemaVersion: 9,
+        schemaVersion: 10,
         workingMessages: 1,
         longTermActiveEntries: 1,
         pendingCommitments: 1,
@@ -345,7 +345,7 @@ test('migrate-to-unified-sqlite CLI preview rejects unreceipted observed memory 
       assert.deepEqual(health, {
         ok: true,
         dialect: 'sqlite',
-        schemaVersion: 9,
+        schemaVersion: 10,
         workingMessages: 1,
         longTermActiveEntries: 2,
         pendingCommitments: 1,

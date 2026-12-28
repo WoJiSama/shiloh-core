@@ -1,18 +1,9 @@
 /** 生物节律（纯函数）：作息窗口判定、分时活跃系数、深夜/旧消息提示。 */
 
-export interface RhythmWindow { sleepFrom: number; sleepTo: number }
+import { isInHourWindow as isSleeping, type HourWindow as RhythmWindow } from '../../shared/domain/quietHours.js'
 
-export function isValidRhythmWindow(rhythm: { sleepFrom: unknown; sleepTo: unknown }): rhythm is RhythmWindow {
-  const { sleepFrom, sleepTo } = rhythm
-  return typeof sleepFrom === 'number' && Number.isInteger(sleepFrom) && sleepFrom >= 0 && sleepFrom < 24 &&
-    typeof sleepTo === 'number' && Number.isInteger(sleepTo) && sleepTo >= 0 && sleepTo <= 24 && sleepTo % 24 !== sleepFrom
-}
-
-/** 当前是否在睡眠窗口（小时，支持跨午夜：from 23 to 7） */
-export function isSleeping(hour: number, rhythm: RhythmWindow): boolean {
-  if (rhythm.sleepFrom < rhythm.sleepTo) return hour >= rhythm.sleepFrom && hour < rhythm.sleepTo
-  return hour >= rhythm.sleepFrom || hour < rhythm.sleepTo
-}
+export { isSleeping, type RhythmWindow }
+export { isValidHourWindow as isValidRhythmWindow } from '../../shared/domain/quietHours.js'
 
 /** 分时活跃系数（乘在概率触发上）：深夜低、工作时间中、傍晚高——像真人的在线曲线 */
 export function activityFactor(hour: number): number {

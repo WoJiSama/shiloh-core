@@ -165,6 +165,7 @@ function hasModelKey(value) {
 }
 
 const freezeStatements = {
+  platform_host: 'UPDATE platform_host SET lease_id = NULL, lease_until = 0 WHERE ? IS NOT NULL',
   device_task_leases: 'UPDATE device_task_leases SET revoked_at = ? WHERE revoked_at IS NULL',
   device_registry: 'UPDATE device_registry SET revoked_at = ?, updated_at = MAX(updated_at, ?) WHERE revoked_at IS NULL',
   device_env_snapshots: 'DELETE FROM device_env_snapshots WHERE ? IS NOT NULL',
@@ -175,12 +176,13 @@ const freezeStatements = {
   owner_turn_requests: "UPDATE owner_turn_requests SET state = 'unknown', updated_at = MAX(updated_at, ?) WHERE state IN ('processing', 'retryable')",
 }
 const introduced = {
+  platform_host: 10,
   unified_commitments: 1, cross_device_tasks: 2, device_ota_updates: 2, device_registry: 2,
   qq_message_processing: 4, owner_turn_requests: 5, device_task_leases: 8, device_env_snapshots: 8,
 }
 function stateVersion(db) {
   const versions = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all()
-  requireCondition(versions.length >= 1 && versions.length <= 9 &&
+  requireCondition(versions.length >= 1 && versions.length <= 10 &&
     versions.every((row, index) => row.version === index + 1), 'Unsupported unified SQLite migration state')
   for (const [table, version] of Object.entries(introduced)) {
     if (versions.length >= version) db.prepare(freezeStatements[table])

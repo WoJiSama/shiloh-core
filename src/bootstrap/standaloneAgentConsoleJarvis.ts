@@ -144,7 +144,8 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
   const { agentId, ownerUserId, storage, kernel, deviceGateway, eventBus, allowsText, sanitizeText } = ports
   const now = ports.now ?? Date.now
   const knownSessionIds = new Set(['default'])
-  const ownerScope = (id: string): UnifiedScopeKey => ({ trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: `web:${id}` })
+  const qualification = ports.scopedOwner ? { ownerUserId } : {}
+  const ownerScope = (id: string): UnifiedScopeKey => ({ trustDomain: 'owner', agentId, ...qualification, scopeKind: 'owner', scopeId: `web:${id}` })
 
   function screenText(text: string): string {
     return protectKernelText(text, allowsText)
@@ -166,7 +167,7 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
 
   async function readSession(id: string) {
     const scope = ownerScope(id)
-    const [stored] = await storage.working.listWebSessions?.({ agentId, scopeId: scope.scopeId, limit: 1, now: now() }) ?? []
+    const [stored] = await storage.working.listWebSessions?.({ agentId, ...qualification, scopeId: scope.scopeId, limit: 1, now: now() }) ?? []
     const session = stored ?? await storage.working.getSession(scope)
     return session && sessionSummary(id, session)
   }
@@ -376,7 +377,7 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
       if (search && search.length > 160) return invalidRequest()
       let summaries: JarvisSessionSummary[]
       if (storage.working.listWebSessions) {
-        const sessions = await storage.working.listWebSessions({ agentId, limit: limit + 1, now: now(),
+        const sessions = await storage.working.listWebSessions({ agentId, ...qualification, limit: limit + 1, now: now(),
           ...(after === undefined ? {} : { after }), ...(search ? { query: search } : {}) })
         summaries = sessions.flatMap(session => {
           const id = session.scope.scopeId.slice(4)

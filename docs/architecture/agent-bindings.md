@@ -178,7 +178,7 @@ npm ci --omit=dev --ignore-scripts
 npm start -- --config /path/to/agent-config.sqlite
 ```
 
-SQLite 配置使用 Node.js 22.13 或更高版本内置的 SQLite。发布包包含 Core、QQ 适配器、启动入口和依赖锁，启动时核对构建与发布清单。配置数据库、Redis 数据和 `dataDir` 放在发布包外，替换版本后继续沿用同一配置和存储分区。
+SQLite 配置使用 Node.js 22.15 或更高版本内置的 SQLite。发布包包含 Core、QQ 适配器、启动入口和依赖锁，启动时核对构建与发布清单。配置数据库、Redis 数据和 `dataDir` 放在发布包外，替换版本后继续沿用同一配置和存储分区。
 
 发布包的 `scripts/shiloh-agent.service` 使用独立的 `shiloh-agent` 用户和组。用服务的运行账号导入配置，保持配置目录及 `dataDir` 权限 `0700`，数据库和凭据文件 `0600`。发布目录由 root 管理。模板使用 `/opt/shiloh-agent/current`、`/opt/shiloh-agent/config/agent-config.sqlite` 及同目录的 `agent.env`。私有 HOME、XDG 和临时运行目录由 systemd 管理。
 

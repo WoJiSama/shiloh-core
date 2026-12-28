@@ -17,6 +17,7 @@ import {
   serializeUnifiedScopeKey,
 } from '../domain/unifiedStorageDomain.js'
 import { runSqliteTransaction } from './sqliteDatabase.js'
+import { assertMemoryDeletionGeneration } from './sqliteMemoryDeletion.js'
 
 const VALID_OPEN_LOOP_STATUSES = new Set<OpenLoopStatus>(['open', 'mentioned', 'resolved', 'expired'])
 const VALID_VIBE_SCOPE_KINDS = new Set<VibeScopeKind>(['any', 'owner', 'private', 'group', 'device'])
@@ -308,6 +309,7 @@ export function createSqliteLivingMemoryStore(db: DatabaseSync): LivingMemorySto
       const topicKey = normalizeTopicKey(topic)
 
       return runSqliteTransaction(db, () => {
+        assertMemoryDeletionGeneration(db, agentId, input.expectedDeletionGeneration)
         const activeRows = db.prepare(`
           SELECT * FROM open_loops
           WHERE agent_id = ? AND scope_key = ? AND subject_id = ?
@@ -522,6 +524,7 @@ export function createSqliteLivingMemoryStore(db: DatabaseSync): LivingMemorySto
       const sourceMessageId = input.sourceMessageId ?? null
 
       return runSqliteTransaction(db, () => {
+        assertMemoryDeletionGeneration(db, agentId, input.expectedDeletionGeneration)
         const existing = db.prepare('SELECT * FROM vibe_feedback_samples WHERE id = ?').get(id) as VibeRow | undefined
         if (existing && existing.agent_id !== agentId) {
           throw new Error('vibe_sample_agent_mismatch')

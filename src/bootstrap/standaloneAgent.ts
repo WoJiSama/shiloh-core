@@ -1,3 +1,5 @@
+import { acquirePlatformHost } from './platformHostAuthority.js'
+import { initializeStandardHost, openStandardHost } from './standaloneStandardHost.js'
 import { parseArgs } from 'node:util'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
@@ -23,7 +25,6 @@ import {
   createQqExtensionRegistryFromLegacyTools,
   mountCoreCapabilityExtensionsFromLegacyTools,
   mountQqVerticalExtensions,
-  resolveOwnerAccountId,
 } from '../core/index.js'
 import type { KernelToolContext } from '../contracts/agentKernel.js'
 import type { AgentTool, AgentToolContext } from '../contracts/agentTool.js'
@@ -131,6 +132,11 @@ const logger = {
 
 async function checkStandaloneQq(config: ReturnType<typeof readStandaloneAgentConfig>) {
   const bindings = config.checkBindings()
+  if (!config.usesChannelRuntime) {
+    if (!config.isConfigCurrent()) throw new Error('检查期间宿主配置已改变，请重试')
+    return { mode: 'check', instance: config.instance, assembly: config.assembly, redis: 'disabled',
+      privateChatEnabled: false, connections: [], consoleEnabled: config.console.enabled, personaLiving: config.personaLiving }
+  }
   const redis = await connectAgentRedis(config.redisUrl)
   try {
     if (await redis.ping() !== 'PONG') throw new Error('unexpected Redis response')
@@ -155,7 +161,7 @@ async function checkStandaloneQq(config: ReturnType<typeof readStandaloneAgentCo
 
 export async function main(argv: string[], options?: { readonly restartOnConfigSave?: boolean }): Promise<void> {
   const { values } = parseArgs({ args: argv, options: {
-    config: { type: 'string' }, help: { type: 'boolean', short: 'h' }, check: { type: 'boolean' },
+    config: { type: 'string' }, 'init-standard': { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, check: { type: 'boolean' },
     'import-config': { type: 'string' }, 'export-config': { type: 'string' },
     'inspect-config-transaction': { type: 'boolean' }, 'recover-config': { type: 'boolean' },
     'migrate-qq-state': { type: 'boolean' }, 'source-bindings': { type: 'string' }, 'source-config': { type: 'string' },
@@ -168,6 +174,7 @@ export async function main(argv: string[], options?: { readonly restartOnConfigS
     'include-message-archive': { type: 'boolean' }, 'source-archive-dir': { type: 'string' },
   } })
   if (values.help) {
+    console.log('本地初始化  node scripts/start-agent.mjs --init-standard [--config /path/to/agent-config.sqlite]')
     console.log('用法  node scripts/start-agent.mjs --config /path/to/agent-config.sqlite')
     console.log('检查  node scripts/start-agent.mjs --config /path/to/agent-config.sqlite --check')
     console.log('导入配置  node scripts/start-agent.mjs --config /path/to/agent-config.sqlite --import-config /path/to/agent-host.yaml [--apply]。也支持 JSON 配置包。')
@@ -184,6 +191,12 @@ export async function main(argv: string[], options?: { readonly restartOnConfigS
     return
   }
   const configPath = path.resolve(values.config ?? 'config/agent-config.sqlite')
+  if (values['init-standard']) {
+    if (Object.keys(values).some(key => !['init-standard', 'config'].includes(key))) throw new Error('初始化须单独运行')
+    initializeStandardHost(configPath)
+    console.log(JSON.stringify({ mode: 'initialized', assembly: 'standard', console: 'http://127.0.0.1:8787' }))
+    return
+  }
   if (values['plan-legacy-controls']) {
     const flags = ['config', 'plan-legacy-controls', 'source-config', 'source-bindings', 'connection', 'candidate',
       'legacy-ad-samples', 'legacy-knowledge-text', 'knowledge-binding', 'legacy-dice-state']
@@ -323,7 +336,7 @@ export async function main(argv: string[], options?: { readonly restartOnConfigS
   }
   let qqAlertOwner: ReturnType<typeof resolveStandaloneQqAlertOwner> | undefined
   try {
-    if (qqAlertConnection) qqAlertOwner = resolveStandaloneQqAlertOwner(qqAlertConnection, config.connections.map(({ connection }) => connection), config.bilibiliQuality.masters)
+    if (qqAlertConnection) qqAlertOwner = resolveStandaloneQqAlertOwner(qqAlertConnection, config.connections.map(({ connection }) => connection), config.qqOwners)
   } catch (error) {
     logger.error('[AgentAlerts] invalid_qq_owner (SHILOH_AGENT_ALERT_QQ_OWNER_CONNECTION)')
     throw error
@@ -343,7 +356,7 @@ export async function main(argv: string[], options?: { readonly restartOnConfigS
         logger.warn('[Agent] configuration_restart_revision_changed')
         return
       }
-      qqAlertOwner = qqAlertConnection ? resolveStandaloneQqAlertOwner(qqAlertConnection, config.connections.map(({ connection }) => connection), config.bilibiliQuality.masters) : undefined
+      qqAlertOwner = qqAlertConnection ? resolveStandaloneQqAlertOwner(qqAlertConnection, config.connections.map(({ connection }) => connection), config.qqOwners) : undefined
       alerts = webhookUrl ? createAgentAlertWebhook({ url: webhookUrl, logger, allowsLabel: label => allowsAlertLabel?.(label) !== false }) : undefined
     }
   } while (restart)
@@ -358,6 +371,37 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
   sessions: unknown
   setAlertLabelCheck(check: (label: string) => boolean): void
 }): Promise<{ revision: string; sessions: unknown } | undefined> {
+  if (!config.usesChannelRuntime) {
+    const stop = new AbortController()
+    let restartRevision: string | undefined
+    let sessions: unknown
+    let host: Awaited<ReturnType<typeof openStandardHost>> | undefined
+    const shutdown = () => { restartRevision = undefined; stop.abort() }
+    process.once('SIGINT', shutdown)
+    process.once('SIGTERM', shutdown)
+    try {
+      const allows = createAgentSecretTextCheck(standaloneAgentSecrets(config, process.env))
+      options.setAlertLabelCheck(allows)
+      host = await openStandardHost(config, {
+        signal: stop.signal, sessions: options.sessions,
+        onLost() { process.exitCode = 1; shutdown() },
+        ...(options.alerts ? { onFailure: options.alerts.report } : {}),
+        ...(options.restartOnConfigSave ? { onCommitted(revision: string) {
+          if (stop.signal.aborted) return
+          sessions = host?.captureSessions()
+          restartRevision = revision
+          stop.abort()
+        } } : {}),
+      })
+      logger.info('[Agent] 已启动')
+      if (!stop.signal.aborted) await new Promise<void>(resolve => stop.signal.addEventListener('abort', () => resolve(), { once: true }))
+    } finally {
+      process.removeListener('SIGINT', shutdown)
+      process.removeListener('SIGTERM', shutdown)
+      try { await host?.close() } finally { await options.alerts?.close() }
+    }
+    return restartRevision && !process.exitCode ? { revision: restartRevision, sessions } : undefined
+  }
   const { qqAlertOwner, qqAlertConnection, reloading } = options
   const managedRestart = process.env.SHILOH_AGENT_MANAGED_RESTART === '1' && !!process.env.INVOCATION_ID
   let alerts = options.alerts, allowsAlertLabel: ((label: string) => boolean) | undefined
@@ -439,6 +483,7 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
   const words = createForbiddenWordGuard({
     warn() { diagnostics.emit({ stage: 'host', operation: 'forbidden_word_config', outcome: 'failed', code: 'forbidden_regex_invalid' }) },
   })
+  let platformHost: ReturnType<typeof acquirePlatformHost> | undefined
   let startupStep = 'connect_redis'
   try {
     storage = await openAgentRedis({ url: config.redisUrl, instance: config.instance,
@@ -449,6 +494,7 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
         code: step === 'get' || step === 'get_many' ? 'redis_read_recovered' : 'redis_command_recovered',
         durationMs, details: { step, result: 'recovered', attempt: 2, maxAttempts: 2 } }),
     })
+    platformHost = acquirePlatformHost({ ...config, onLost: () => fail('[Agent] 本机执行租约丢失') })
     if (config.console.enabled) {
       traffic = createAgentTraffic(storage.storage)
       await traffic.start().catch(error => diagnostics.emit({ stage: 'host', operation: 'traffic_start', outcome: 'failed', error }))
@@ -680,7 +726,7 @@ if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[1]) then return 0 end
 redis.call('ZADD', KEYS[1], now, ARGV[2])
 redis.call('PEXPIRE', KEYS[1], 60000)
 return 1`
-    const ownerMasterId = resolveOwnerAccountId(config.bilibiliQuality.masters, '') || undefined
+    const ownerMasterId = config.qqOwners.at(0)?.id
     const governanceRuleFor = (groupId: string) => {
       const settings = jarvisRuntime?.getSettings().groupGovernance
       return settings && findEnabledGovernanceRule(settings, groupId)
@@ -1352,8 +1398,7 @@ return 1`
       getTodaySpendCny: ledger.todayCostOfScope,
     })
     termination.signal.throwIfAborted()
-    const jarvisAgentId = config.workspaceAgents[0]?.id ?? config.instance ?? 'shiloh'
-    const jarvisOwnerId = resolveOwnerAccountId(config.bilibiliQuality.masters, 'owner')
+    const { agentId: jarvisAgentId, ownerUserId: jarvisOwnerId } = config.identity
     const featurePolicy = createAgentFeatureSwitches(() => config.featureSwitches)
     const searchAllowed = (target: ConversationAddress) => !!config.tools.search && featurePolicy.tool('searchInformationTool', target)
     const webParserTool = builtInTools.find(tool => tool.name === 'webParserTool')
@@ -1429,9 +1474,10 @@ return 1`
     mountQqVerticalExtensions(extensionRegistry, { 'qq-group-governance': [] })
     mountCoreCapabilityExtensionsFromLegacyTools({ registry: extensionRegistry, tools: extensionTools, buildLegacyContext })
     jarvisRuntime = createStandaloneJarvisRuntime({
-      ...createStandaloneInnerLifeChannels({ config, adapters, agentId: jarvisAgentId, qzoneLedger, executionSignal,
+      personaLiving: config.personaLiving, scopedOwner: platformHost.scopedOwner,
+      ...(config.personaLiving ? createStandaloneInnerLifeChannels({ config, adapters, agentId: jarvisAgentId, qzoneLedger, executionSignal,
         isCurrent: () => storage?.isCurrent() === true && config.isConfigCurrent(), allowsText: allowsMediaText,
-        buildOwnerWebContext }),
+        buildOwnerWebContext }) : {}),
       dataDir: config.dataDir,
       agentId: jarvisAgentId,
       ownerUserId: jarvisOwnerId,
@@ -1805,6 +1851,7 @@ return 1`
         cleanup('ledger_flush', () => ledger.flush()),
       ])
       await cleanup('qq_alert_drain', () => qqAlertDrain)
+      await cleanup('platform_lease_close', () => platformHost?.close())
       await cleanup('redis_close', () => storage?.close())
     } finally {
       diagnostics.emit({ stage: 'host', operation: 'host_stop', outcome: clean ? 'succeeded' : 'failed' })

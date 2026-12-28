@@ -8,7 +8,7 @@
 
 ## R0 · 执行与恢复安全
 
-提交 `fix(r0): isolate execution authority and freeze uncertain outcomes`。覆盖 R0、E18、E25、E13 的恢复要求、E16 的宿主撤销和遗忘、E3 的审批领取事务、D18 与 4.4 的首批必过集。
+提交 `80e83023239dec79e0fbf6c4a2d5631278d4eb4c` · `fix(r0): isolate execution authority and freeze uncertain outcomes`。覆盖 R0、E18、E25、E13 的恢复要求、E16 的宿主撤销和遗忘、E3 的审批领取事务、D18 与 4.4 的首批必过集。
 
 在原始基线的编译副本上使用内存 SQLite 和本地合成流复现四项缺陷。日程轮询将已批准的动作记为完成，主体遗忘将执行中和待核实的动作都覆盖为取消，两个含错误的流产生成功结束标记，同一批次的两台设备只剩后授权的一台。
 
@@ -31,3 +31,22 @@
 | `git diff --cached --check` | 通过 |
 
 限制与操作选择：旧 v1 客户端无 `unknown` 枚举，以未完结状态和“待核实”摘要显示，Hub 保留事实。离线快照要求所有写入者已停止，恢复后未决计划一并冻结，避免重放快照后的副作用。真实 Redis RDB、真实设备与外部模型未联机验收。未部署或推送。
+
+## R1 · 无渠道启动与运行时解耦
+
+提交 `refactor(r1): decouple host identity, local startup and butler schedules`。覆盖 D3、D4、D17 的管家基础、E2、E11、E12 权限维度、E17、E30 记忆与删除保护，延续 R0 恢复门禁。
+
+- `standaloneAgentConfig`、`standaloneAgent`、`standaloneStandardHost` 与 `platformHostAuthority` 支持首次初始化、无模型/无渠道/无 Redis 启动，复用原认证、配置事务、设备和 Jarvis 服务。旧 v1 渠道配置自动兼容。租户、主人和主管家在首次运行时固定，不能通过调整业务设置更换数据目录归属。Node 最低版本统一为 22.15。
+- `platformIdentity` 校验五项身份，定义执行上下文与驻场亲和性，计算六方策略和父授权交集，继承取消信号与时间上限并原子预扣宿主内预算。授权计算器本身不派发作业。
+- `standaloneJarvisRuntime`、`quietHours`、内核、目标、简报与周期复盘使用独立调度。关闭拟人不再解析情绪标签或调用生活扩展。设备面板识别 R0 引入的待核实状态。
+- SQLite v10 迁移存量公开记忆，隔离主人与会话范围。删除代次在持久化事务内复核。Windows 配置路径检查、模型密钥封装和操作日志覆盖冷启动。详见 [启动说明](STANDARD.md) 和 [安全基线](../SECURITY_BASELINE.md)。
+
+| 实跑命令 | 结果 |
+| --- | --- |
+| `node scripts/start-agent.mjs --config <临时库> --init-standard`、同路径 `--check` | 2/0/0，输出 standard、Redis disabled、无渠道、拟人关闭 |
+| `node --test tests/r1StandardHost.test.js tests/r1WindowsConfig.test.js tests/platformIdentity.test.js tests/r0Recovery.test.js` | 17/0/1，含真实 HTTP 设置主人、工作区、设备、首个模型配置保存和密钥未明文落盘，缺少 Redis 校验器 |
+| `npm run backend:typecheck`、`npm run test:boundaries` | 两个 TS 工程和边界门禁通过 |
+| `npm run console:check`、`npm run console:test`、`npm run console:build` | 类型与构建通过，39 个文件 505/0/0 |
+| `npm run test:portable` | 596 文件，5,986 项，5,967/0/19。含本阶段新增身份、并发删除、迁移、管家与情绪标签测试 |
+
+首轮完整回归捕获编译后源文件变更、旧版迁移列表断言和目录并发变更。固定源文件、补齐 v10 断言并仅允许同一目录身份的时间戳复核后全量通过。跳过条件与 R0 相同。旧配置使用合成配置和离线回归，未登录真实 QQ、钉钉或连接生产 Redis。Windows 依赖私有本地 NTFS ACL，Node 无法同步目录项，旧 YAML 原地事务保持 POSIX 限定。

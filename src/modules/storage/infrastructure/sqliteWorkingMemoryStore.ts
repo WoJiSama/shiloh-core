@@ -14,6 +14,7 @@ import {
   serializeUnifiedScopeKey,
 } from '../domain/unifiedStorageDomain.js'
 import { runSqliteTransaction } from './sqliteDatabase.js'
+import { advanceMemoryDeletionGeneration, readMemoryDeletionGeneration } from './sqliteMemoryDeletion.js'
 
 type WorkingSessionRow = Omit<WorkingSessionRecord, 'scope'>
 type WorkingMessageRow = Omit<WorkingMessageRecord, 'scope'>
@@ -36,6 +37,27 @@ const selectMessages = `
 
 function toMessageRecord(row: WorkingMessageRow): WorkingMessageRecord {
   return { ...row, scope: parseUnifiedScopeKey(row.scopeKey) }
+}
+
+function restrictOwnerSessions(conditions: string[], params: SQLInputValue[], ownerUserId?: string): void {
+  if (ownerUserId === undefined) {
+    conditions.push("length(scope_key) - length(replace(scope_key, ':', '')) = 3")
+  } else {
+    const ownerSuffix = ':' + encodeURIComponent(ownerUserId)
+    conditions.push("length(scope_key) - length(replace(scope_key, ':', '')) = 4 AND substr(scope_key, -length(?)) = ?")
+    params.push(ownerSuffix, ownerSuffix)
+  }
+}
+
+export function clearSubjectWorkingSummaries(db: DatabaseSync, agentId: string, senderId: string, scopeKey?: string): void {
+  db.prepare(`
+    UPDATE working_sessions SET active_summary = '', summary_through_seq = 0,
+      metadata_json = CASE WHEN json_valid(metadata_json) THEN json_remove(metadata_json, '$.factsThroughSeq') ELSE '{}' END,
+      version = version + 1
+    WHERE agent_id = ? AND scope_key IN (
+      SELECT scope_key FROM working_messages WHERE agent_id = ? AND sender_id = ?${scopeKey === undefined ? '' : ' AND scope_key = ?'}
+    )
+  `).run(agentId, agentId, senderId, ...(scopeKey === undefined ? [] : [scopeKey]))
 }
 
 export function createSqliteWorkingMemoryStore(db: DatabaseSync): WorkingMemoryStore & {
@@ -141,6 +163,7 @@ export function createSqliteWorkingMemoryStore(db: DatabaseSync): WorkingMemoryS
     async listSessions(filter) {
       const conditions = ['trust_domain = ?', 'agent_id = ?']
       const params: SQLInputValue[] = [filter.trustDomain, filter.agentId]
+      if (filter.trustDomain === 'owner') restrictOwnerSessions(conditions, params, filter.ownerUserId)
       if (filter.scopeKind !== undefined) {
         conditions.push('scope_kind = ?')
         params.push(filter.scopeKind)
@@ -166,6 +189,7 @@ export function createSqliteWorkingMemoryStore(db: DatabaseSync): WorkingMemoryS
       const conditions = ["trust_domain = 'owner'", 'agent_id = ?', "scope_kind = 'owner'",
         "scope_id GLOB 'web:[A-Za-z0-9]*'", "substr(scope_id, 5) NOT GLOB '*[^A-Za-z0-9._-]*'", 'length(scope_id) <= 132']
       const params: SQLInputValue[] = [filter.now, filter.now, filter.agentId]
+      restrictOwnerSessions(conditions, params, filter.ownerUserId)
       if (filter.scopeId !== undefined) {
         conditions.push('scope_id = ?')
         params.push(filter.scopeId)
@@ -250,6 +274,8 @@ export function createSqliteWorkingMemoryStore(db: DatabaseSync): WorkingMemoryS
       const versionConflict = { ok: false, reason: 'version_conflict' } as const
 
       return runSqliteTransaction(db, () => {
+        if (input.expectedDeletionGeneration !== undefined &&
+            input.expectedDeletionGeneration !== readMemoryDeletionGeneration(db, scope.agentId)) return versionConflict
         if (input.expectedVersion === 0) {
           if (readSession(scopeKey)) return versionConflict
           db.prepare(`
@@ -290,17 +316,21 @@ export function createSqliteWorkingMemoryStore(db: DatabaseSync): WorkingMemoryS
       return runSqliteTransaction(db, () => {
         const messages = db.prepare('DELETE FROM working_messages WHERE scope_key = ?').run(scopeKey)
         const sessions = db.prepare('DELETE FROM working_sessions WHERE scope_key = ?').run(scopeKey)
+        advanceMemoryDeletionGeneration(db, scope.agentId)
         return { deletedMessages: Number(messages.changes), deletedSessions: Number(sessions.changes) }
       })
     },
 
     async purgeSubject(agentId, senderId, scope) {
-      const params = [agentId, senderId]
-      if (scope !== undefined) params.push(serializeUnifiedScopeKey(scope))
-      const result = db.prepare(`
-        DELETE FROM working_messages WHERE agent_id = ? AND sender_id = ?${scope === undefined ? '' : ' AND scope_key = ?'}
-      `).run(...params)
-      return { deletedMessages: Number(result.changes) }
+      const scopeKey = scope === undefined ? undefined : serializeUnifiedScopeKey(scope)
+      return runSqliteTransaction(db, () => {
+        clearSubjectWorkingSummaries(db, agentId, senderId, scopeKey)
+        const result = db.prepare(`
+          DELETE FROM working_messages WHERE agent_id = ? AND sender_id = ?${scopeKey === undefined ? '' : ' AND scope_key = ?'}
+        `).run(agentId, senderId, ...(scopeKey === undefined ? [] : [scopeKey]))
+        advanceMemoryDeletionGeneration(db, agentId)
+        return { deletedMessages: Number(result.changes) }
+      })
     },
   }
 }

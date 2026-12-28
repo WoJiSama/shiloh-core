@@ -100,6 +100,7 @@ const taskStatuses: Record<CrossDeviceTaskStatus, StatusTag> = {
   running: { label: '运行中', type: 'info' },
   awaiting_approval: { label: '待审批', type: 'warning' },
   completed: { label: '已完成', type: 'success' },
+  unknown: { label: '待核实', type: 'warning' },
   failed: { label: '失败', type: 'error' }
 }
 const updateStatuses: Record<DeviceUpdateStatus, StatusTag> = {
@@ -110,6 +111,7 @@ const updateStatuses: Record<DeviceUpdateStatus, StatusTag> = {
   restarting: { label: '重启中', type: 'info' },
   succeeded: { label: '已升级', type: 'success' },
   rolled_back: { label: '已回滚', type: 'warning' },
+  unknown: { label: '待核实', type: 'warning' },
   failed: { label: '失败', type: 'error' }
 }
 const capabilityRisks = {

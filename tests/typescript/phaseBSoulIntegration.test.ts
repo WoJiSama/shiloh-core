@@ -351,7 +351,7 @@ test('AgentKernel strips split streaming mood tags, emits clean text, fires onMo
       yield { type: 'text_delta', delta: '真有意思 [[mo' }
       yield { type: 'text_delta', delta: 'od:curious]]' }
     },
-  }, { allowsOutputText: () => true })
+  }, { allowsOutputText: () => true, enableMoodTags: true })
   const screenedEvents: KernelStreamEvent[] = []
   const screenedResult = await screenedKernel.runTurn(makeTurn({ turnId: 'mood-deferred', text: '这是什么' }), e => screenedEvents.push(e))
   assert.equal(screenedEvents.filter(e => e.type === 'text_delta').map(e => e.delta).join(''), '真有意思')
@@ -364,7 +364,7 @@ test('AgentKernel strips split streaming mood tags, emits clean text, fires onMo
       yield { type: 'text_delta', delta: '示例：' }
       yield { type: 'text_delta', delta: '`[[mood:happy]]`' }
     },
-  })
+  }, { enableMoodTags: true })
   const codeResult = await codeKernel.runTurn(makeTurn({ turnId: 'mood-code', text: '怎么写标记' }))
   assert.equal(codeResult.replyText, '示例：`[[mood:happy]]`')
   assert.equal(codeResult.detectedMood, undefined)
@@ -374,10 +374,28 @@ test('AgentKernel strips split streaming mood tags, emits clean text, fires onMo
     async *streamCompletion() {
       yield { type: 'text_delta', delta: '嘿嘿 [[mood:banana]]' }
     },
-  })
+  }, { enableMoodTags: true })
   const unknownResult = await unknownKernel.runTurn(makeTurn({ turnId: 'mood-unknown', text: '嗯' }))
   assert.equal(unknownResult.replyText, '嘿嘿')
   assert.equal(unknownResult.detectedMood, undefined)
+})
+
+test('AgentKernel leaves raw mood tags literal when mood parsing is disabled', async t => {
+  let detections = 0
+  const { kernel, storage } = kernelFixture(t, {
+    async *streamCompletion() {
+      yield { type: 'text_delta', delta: 'Example [[mo' }
+      yield { type: 'text_delta', delta: 'od:happy]]' }
+    },
+  }, { enableMoodTags: false, onMoodDetected() { detections++ } })
+  const events: KernelStreamEvent[] = []
+  const result = await kernel.runTurn(makeTurn({ turnId: 'mood-disabled', text: 'Give an example' }), e => events.push(e))
+  const literal = 'Example [[mood:happy]]'
+  assert.equal(events.filter(e => e.type === 'text_delta').map(e => e.delta).join(''), literal)
+  assert.equal(result.replyText, literal)
+  assert.equal(result.detectedMood, undefined)
+  assert.equal(detections, 0)
+  assert.equal((await storage.working.listRecentMessages(ownerScope)).at(-1)?.text, literal)
 })
 
 test('AgentKernel injects resolveDynamicSupplementalContext blocks and screens unsafe blocks', async t => {

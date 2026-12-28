@@ -167,10 +167,11 @@ export function createShilohJournalService(options: ShilohJournalServiceOptions)
       const sessions = await storage.working.listSessions({
         trustDomain: 'owner',
         agentId,
+        ...(ownerScope.ownerUserId === undefined ? {} : { ownerUserId: ownerScope.ownerUserId }),
         limit: OWNER_SESSION_SAMPLE_LIMIT,
       })
       const ownerSessions = sessions.filter(
-        session => session.scope.agentId === agentId && session.scope.trustDomain === 'owner',
+        session => session.scope.agentId === agentId && session.scope.trustDomain === 'owner' && session.scope.ownerUserId === ownerScope.ownerUserId,
       )
       if (ownerSessions.length > 0) {
         scopes = ownerSessions.map(session => session.scope)

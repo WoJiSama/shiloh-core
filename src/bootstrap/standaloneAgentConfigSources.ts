@@ -1,5 +1,6 @@
 import fs, { constants, type BigIntStats } from 'node:fs'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { isUtf8 } from 'node:buffer'
 import { createHash, randomUUID } from 'node:crypto'
 import { types } from 'node:util'
@@ -53,25 +54,66 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 const missing = (error: unknown) => !!error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'
 const identity = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino
 const stat = (name: string) => fs.lstatSync(name, { bigint: true })
+const windows = process.platform === 'win32'
+const safeFileFlags = windows ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK
+const reparseChecks = new Map<string, BigIntStats>()
+
+function windowsPathIsCanonical(name: string): boolean {
+  return fs.realpathSync.native(name).toLowerCase() === name.toLowerCase()
+}
+
+function validWindowsPath(absolute: string): boolean {
+  if (!/^[a-z]:\\/iu.test(absolute)) return false
+  return absolute.slice(3).split('\\').every(segment =>
+    !/[:<>"|?*]|[. ]$/u.test(segment) &&
+    !/^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])(?:\.|$)/iu.test(segment))
+}
+
+function windowsPathIsUnredirected(name: string, file: BigIntStats, attempts = 3): boolean {
+  if (!windowsPathIsCanonical(name)) return false
+  const cached = reparseChecks.get(name)
+  if (cached && identity(cached, file) && cached.ctimeNs === file.ctimeNs && cached.mode === file.mode) return true
+
+  // lstat identifies links and junctions; some other NTFS reparse tags still look like regular files.
+  const utility = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'fsutil.exe')
+  const query = spawnSync(utility, ['reparsepoint', 'query', name], { encoding: 'utf8', timeout: 5000, windowsHide: true })
+  const notAReparsePoint = query.status === 1 && /\b4390\b/u.test(query.stdout + query.stderr)
+  if (!notAReparsePoint) return false
+  const after = stat(name)
+  if (!identity(after, file) || after.mode !== file.mode || after.isSymbolicLink() || !windowsPathIsCanonical(name)) return false
+  // An unrelated child create/remove can advance an ancestor's NTFS timestamp.
+  // Retry the observation only on the same directory; never adopt a replacement.
+  if (after.ctimeNs !== file.ctimeNs) return attempts > 1 && after.isDirectory() &&
+    windowsPathIsUnredirected(name, after, attempts - 1)
+  if (reparseChecks.size >= 256) reparseChecks.clear()
+  reparseChecks.set(name, file)
+  return true
+}
+
 function rootFor(hostFile: string, allowCompanionFile = false): Root {
-  const absolute = path.resolve(hostFile), root = fs.realpathSync(path.dirname(absolute)), pins: Pin[] = []
-  const uid = process.getuid?.()
-  if (uid === undefined || /[\u0000-\u001f\u007f]/u.test(absolute) ||
+  const absolute = path.resolve(hostFile), pins: Pin[] = [], uid = process.getuid?.()
+  if ((!windows && uid === undefined) || /[\u0000-\u001f\u007f]/u.test(absolute) ||
       !allowCompanionFile && ['persona-library.yaml', 'agent-bindings.yaml'].includes(path.basename(absolute)) ||
       path.basename(absolute).startsWith('.agent-config.')) return fail('unavailable')
+  if (windows && !validWindowsPath(absolute)) return fail('unavailable')
+  const suppliedRoot = path.dirname(absolute)
+  const root = windows ? suppliedRoot : fs.realpathSync(suppliedRoot)
   for (let name = root; ; name = path.dirname(name)) {
     const current = stat(name)
-    if (!current.isDirectory() || current.isSymbolicLink() || current.uid !== BigInt(uid) && current.uid !== 0n ||
-        (current.mode & 0o022n) !== 0n && !(current.uid === 0n && (current.mode & 0o1000n) !== 0n)) return fail('unavailable')
+    if (!current.isDirectory() || current.isSymbolicLink() ||
+        (windows ? !windowsPathIsUnredirected(name, current) : current.uid !== BigInt(uid!) && current.uid !== 0n ||
+        (current.mode & 0o022n) !== 0n && !(current.uid === 0n && (current.mode & 0o1000n) !== 0n))) return fail('unavailable')
     pins.push({ name, stat: current })
     if (path.dirname(name) === name) break
   }
-  return { hostFile: path.join(root, path.basename(absolute)), root, pins }
+  const canonicalRoot = windows ? fs.realpathSync.native(root) : root
+  return { hostFile: path.join(canonicalRoot, path.basename(absolute)), root: canonicalRoot, pins }
 }
 function checkRoot(root: Root) {
   for (const pin of root.pins) {
     const current = stat(pin.name)
-    if (!identity(current, pin.stat) || !current.isDirectory() || current.isSymbolicLink() || current.uid !== pin.stat.uid || current.mode !== pin.stat.mode) fail()
+    if (!identity(current, pin.stat) || !current.isDirectory() || current.isSymbolicLink() ||
+        (windows ? !windowsPathIsUnredirected(pin.name, current) : current.uid !== pin.stat.uid || current.mode !== pin.stat.mode)) fail()
   }
 }
 function names(root: Root): Record<ConfigSourceName, string> {
@@ -80,14 +122,18 @@ function names(root: Root): Record<ConfigSourceName, string> {
 function readFile(name: string, optional: boolean, previous?: FileRead, limit = maximum): FileRead {
   let fd: number | undefined
   try {
-    fd = fs.openSync(name, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const pinned = windows ? stat(name) : undefined
+    if (pinned && (!pinned.isFile() || pinned.isSymbolicLink() || pinned.nlink !== 1n ||
+        !windowsPathIsUnredirected(name, pinned))) return fail('unavailable')
+    fd = fs.openSync(name, constants.O_RDONLY | safeFileFlags)
     const before = fs.fstatSync(fd, { bigint: true })
-    if (!before.isFile() || before.nlink !== 1n || before.uid !== BigInt(process.getuid!()) || before.size > BigInt(limit) ||
-        (before.mode & 0o022n) !== 0n || !sameConfigFileState(before, stat(name))) fail('unavailable')
+    if (!before.isFile() || before.nlink !== 1n || before.size > BigInt(limit) ||
+        (!windows && (before.uid !== BigInt(process.getuid!()) || (before.mode & 0o022n) !== 0n)) ||
+        (pinned && !sameSourceFileState(before, pinned)) || !sameSourceFileState(before, stat(name))) fail('unavailable')
     const bytes = fs.readFileSync(fd), after = fs.fstatSync(fd, { bigint: true })
-    if (bytes.length !== Number(after.size) || !sameConfigFileState(before, after) || !sameConfigFileState(after, stat(name))) fail()
+    if (bytes.length !== Number(after.size) || !sameSourceFileState(before, after) || !sameSourceFileState(after, stat(name))) fail()
     // Reuse decoded text and its digest only after observing and comparing every byte.
-    if (previous?.source !== undefined && sameConfigFileState(after, previous.stat) && bytes.equals(previous.bytes)) return previous
+    if (previous?.source !== undefined && sameSourceFileState(after, previous.stat) && bytes.equals(previous.bytes)) return previous
     if (!isUtf8(bytes)) fail()
     // Keep binding revisions identical to the runtime's agentBindingConfig reader.
     const nativeStamp = [after.dev, after.ino, after.size, after.mtimeNs, after.ctimeNs].join(':')
@@ -98,17 +144,27 @@ function readFile(name: string, optional: boolean, previous?: FileRead, limit = 
     return fail('unavailable')
   } finally { if (fd !== undefined) fs.closeSync(fd) }
 }
-function transactionRoot(root: Root): TransactionRoot { return { root: root.root, hostFile: root.hostFile, ensureRoot: () => checkRoot(root) } }
+function sameSourceFileState(left: BigIntStats, right: BigIntStats) {
+  // NTFS can update ctime when a read handle closes. Compare bytes independently.
+  return windows ? identity(left, right) && left.mtimeNs === right.mtimeNs && left.size === right.size &&
+    left.mode === right.mode && left.nlink === right.nlink : sameConfigFileState(left, right)
+}
 
-function privateFile(file: BigIntStats, links = 1n): boolean {
-  return file.isFile() && file.nlink === links && file.uid === BigInt(process.getuid!()) && (file.mode & 0o077n) === 0n
+function transactionRoot(root: Root): TransactionRoot {
+  if (windows) return fail('unavailable') // Legacy YAML transactions require POSIX semantics.
+  return { root: root.root, hostFile: root.hostFile, ensureRoot: () => checkRoot(root) }
+}
+
+function privateFile(name: string, file: BigIntStats, links = 1n): boolean {
+  return file.isFile() && !file.isSymbolicLink() && file.nlink === links &&
+    (windows ? windowsPathIsUnredirected(name, file) : file.uid === BigInt(process.getuid!()) && (file.mode & 0o077n) === 0n)
 }
 
 function databaseFiles(root: Root) {
   checkRoot(root)
-  const file = stat(root.hostFile)
-  const journal = fs.lstatSync(root.hostFile + '-journal', { bigint: true, throwIfNoEntry: false })
-  if (!privateFile(file) || journal && !privateFile(journal) ||
+  const file = stat(root.hostFile), journalName = root.hostFile + '-journal'
+  const journal = fs.lstatSync(journalName, { bigint: true, throwIfNoEntry: false })
+  if (!privateFile(root.hostFile, file) || journal && !privateFile(journalName, journal) ||
       ['-wal', '-shm'].some(suffix => fs.lstatSync(root.hostFile + suffix, { throwIfNoEntry: false }))) return fail('unavailable')
   return { file, journal }
 }
@@ -302,17 +358,17 @@ export function recoverStandaloneAgentConfigTransaction(hostFile: string, hooks:
   if (isStandaloneConfigDatabase(root.hostFile)) {
     hooks.ensureOfflineCurrent()
     const published = stat(root.hostFile)
-    const interruptedImport = privateFile(published, 2n)
+    const interruptedImport = privateFile(root.hostFile, published, 2n)
     if (interruptedImport) {
       // A crash between the no-replace publication and removal of its private staging name.
       const aliases = fs.readdirSync(root.root).filter(name => importStage.test(name)).map(name => path.join(root.root, name))
-        .filter(name => identity(stat(name), published))
+        .filter(name => { const candidate = stat(name); return identity(candidate, published) && privateFile(name, candidate, 2n) })
       const alias = aliases[0]
       if (aliases.length !== 1 || !alias) return fail()
       const db = openStandaloneConfigDatabase(root.hostFile, true)
       try { readStandaloneConfigDatabase(db) } finally { db.close() }
       hooks.ensureOfflineCurrent(); checkRoot(root)
-      if (!sameConfigFileState(published, stat(root.hostFile)) || !sameConfigFileState(published, stat(alias))) return fail()
+      if (!sameSourceFileState(published, stat(root.hostFile)) || !sameSourceFileState(published, stat(alias))) return fail()
       fs.unlinkSync(alias)
       syncConfigDirectory(root.root)
     }
@@ -384,6 +440,7 @@ export function checkStandaloneAgentConfigDatabaseDestination(file: string): str
 
 export function readStandaloneAgentConfigImportFile(file: string, allowCompanionFile = false): { readonly source: string; readonly isCurrent: () => boolean } {
   const root = rootFor(file, allowCompanionFile)
+  checkRoot(root)
   const input = readFile(root.hostFile, false, undefined, 8 * 1024 * 1024)
   return { source: input.source!, isCurrent: () => {
     checkRoot(root)
@@ -392,6 +449,8 @@ export function readStandaloneAgentConfigImportFile(file: string, allowCompanion
 }
 
 function syncConfigDirectory(root: string): void {
+  // Node cannot flush a directory handle on Windows. The staged file is flushed before publication.
+  if (windows) return
   const directory = fs.openSync(root, constants.O_RDONLY | constants.O_DIRECTORY)
   try { fs.fsyncSync(directory) } finally { fs.closeSync(directory) }
 }
@@ -405,9 +464,21 @@ function publishConfigFile(file: string, write: (stage: string) => void, ensureC
   fs.closeSync(fd)
   try {
     write(stage)
-    checkRoot(root)
     ensureCurrent()
-    if (!identity(staged, stat(stage))) return fail()
+    checkRoot(root)
+    const current = stat(stage)
+    if (!identity(staged, current) || !privateFile(stage, current)) return fail()
+    if (windows) {
+      const flush = fs.openSync(stage, 'r+')
+      try {
+        if (!sameSourceFileState(current, fs.fstatSync(flush, { bigint: true }))) return fail()
+        fs.fsyncSync(flush)
+      } finally { fs.closeSync(flush) }
+      checkRoot(root)
+      if (!sameSourceFileState(current, stat(stage))) return fail()
+    }
+    if (isStandaloneConfigDatabase(root.hostFile) &&
+        ['-journal', '-wal', '-shm'].some(suffix => fs.lstatSync(root.hostFile + suffix, { throwIfNoEntry: false }))) return fail()
     fs.linkSync(stage, root.hostFile)
   } finally {
     checkRoot(root)
@@ -425,7 +496,7 @@ export function publishStandaloneAgentConfigDatabase(file: string, content: Conf
 export function exportStandaloneAgentConfigFile(file: string, source: string, ensureCurrent: () => void): void {
   if (path.extname(file).toLowerCase() !== '.json' || Buffer.byteLength(source) > 8 * 1024 * 1024) return fail()
   publishConfigFile(file, stage => {
-    const fd = fs.openSync(stage, constants.O_WRONLY | constants.O_NOFOLLOW)
+    const fd = fs.openSync(stage, constants.O_WRONLY | (windows ? 0 : constants.O_NOFOLLOW))
     try { fs.writeFileSync(fd, source); fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
   }, ensureCurrent)
 }

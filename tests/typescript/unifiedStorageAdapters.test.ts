@@ -293,7 +293,7 @@ test('scene redactions hide facts and source authors in one group while a global
   const authoredByMember = fact('about someone else', groupA, 'member-2')
   await bridge.saveFact({ ...authoredByMember, source: { ...authoredByMember.source, authorId: 'member-1' } })
   const query = { subjectId: 'member-1', viewerUserId: 'member-2', now: 20 }
-  assert.deepEqual((await bridge.queryFacts({ ...query, scene: groupB })).map(row => row.id), ['portable from A', 'from B'])
+  assert.deepEqual((await bridge.queryFacts({ ...query, scene: groupB })).map(row => row.id), ['from B'])
   assert.equal((await bridge.disableUserInScene({ subjectId: 'member-1', scene: groupA, now: 15 })).scopeKey, serializeUnifiedScopeKey(scopeA))
   assert.deepEqual(await bridge.queryFacts({ ...query, scene: groupA }), [])
   assert.deepEqual(await bridge.queryFacts({ ...query, subjectId: 'member-2', scene: groupA }), [])
@@ -594,24 +594,25 @@ test('apply imports redactions first and produces a reproducible receipt on retr
   assert.deepEqual(receipt.redactions, { recorded: 1, alreadyPresent: 1 })
   assert.deepEqual(receipt.counts, {
     working: { valid: 3, skipped: 0, imported: 2, alreadyPresent: 0, redacted: 1 },
-    longTerm: { valid: 9, skipped: 1, imported: 5, alreadyPresent: 1, redacted: 3 },
+    longTerm: { valid: 8, skipped: 2, imported: 5, alreadyPresent: 1, redacted: 2 },
     commitments: { valid: 3, skipped: 1, imported: 2, alreadyPresent: 0, redacted: 1 },
   })
   assert.deepEqual(events, [
     'redact:member-1', 'append:earlier', 'append:later',
     'upsert:keep-fact', 'upsert:knowledge', 'upsert:approved-episode', 'upsert:indexed', 'create:keep-reminder', 'create:keep-note',
   ])
+  assert.equal(await storage.longTerm.getEntry(originalScope.id), null)
   assert.equal((await storage.longTerm.getEntry('keep-fact'))?.createdAt, 12)
   assert.equal((await storage.longTerm.getEntry('knowledge'))?.kind, 'cognition_node')
   assert.equal((await storage.commitments.get('keep-note'))?.kind, 'delegated_note')
   assert.equal((await storage.working.listRecentMessages(scopeB))[0]?.seq, 2)
-  assert.ok(receipt.issues.some(issue => issue.collection === 'personFacts' && issue.index === 2 && issue.code === 'redacted'))
+  assert.ok(receipt.issues.some(issue => issue.collection === 'personFacts' && issue.index === 2 && issue.code === 'invalid_record'))
 
   events.length = 0
   const replay = await applyUnifiedImport(storage, snapshot, { expectedPlanHash: planHash, now: 300 })
   assert.deepEqual(replay.counts, {
     working: { valid: 3, skipped: 0, imported: 0, alreadyPresent: 2, redacted: 1 },
-    longTerm: { valid: 9, skipped: 1, imported: 0, alreadyPresent: 6, redacted: 3 },
+    longTerm: { valid: 8, skipped: 2, imported: 0, alreadyPresent: 6, redacted: 2 },
     commitments: { valid: 3, skipped: 1, imported: 0, alreadyPresent: 2, redacted: 1 },
   })
   assert.deepEqual(replay.redactions, { recorded: 0, alreadyPresent: 2 })

@@ -180,12 +180,13 @@ function optional<Key extends string, Value>(row: Row, key: Key, decode: Decoder
 }
 
 function readScope(value: unknown, field: string): UnifiedScopeKey {
-  const scope = readObject(value, field, ['agentId', 'trustDomain', 'scopeKind', 'scopeId'])
+  const scope = readObject(value, field, ['agentId', 'trustDomain', 'scopeKind', 'scopeId', 'ownerUserId'])
   const valid = assertValidUnifiedScopeKey({
     agentId: readId(scope.agentId, `${field}.agentId`),
     trustDomain: readEnum(scope.trustDomain, `${field}.trustDomain`, trustDomains),
     scopeKind: readEnum(scope.scopeKind, `${field}.scopeKind`, scopeKinds),
     scopeId: readId(scope.scopeId, `${field}.scopeId`),
+    ...optional(scope, 'ownerUserId', readId),
   })
   serializeUnifiedScopeKey(valid)
   return valid
@@ -198,7 +199,9 @@ function readSerializedScope(value: unknown, field: string): UnifiedScopeKey {
 function readProvenance(value: unknown, scope: UnifiedScopeKey): MemoryProvenance {
   const row = readObject(value, 'provenance', ['sourceScopeKey', 'authorId', 'messageId', 'receiptId', 'excerpt', 'occurredAt'])
   const source = readSerializedScope(row.sourceScopeKey, 'provenance.sourceScopeKey')
-  if (source.agentId !== scope.agentId || (source.trustDomain === 'owner' && scope.trustDomain === 'public')) {
+  if (source.agentId !== scope.agentId ||
+      ((scope.trustDomain === 'public' || scope.ownerUserId !== undefined) &&
+        serializeUnifiedScopeKey(source) !== serializeUnifiedScopeKey(scope))) {
     throw new Error('provenance source is outside the memory trust boundary')
   }
   return {

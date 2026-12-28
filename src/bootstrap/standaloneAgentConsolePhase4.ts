@@ -13,6 +13,7 @@ const audioFormats = ['pcm16_16k', 'opus', 'mp3', 'wav'] as const satisfies read
 const severities = ['info', 'warn', 'critical'] as const
 
 export interface Phase4ConsoleServicePorts {
+  readonly scopedOwner?: boolean
   readonly agentId: string
   readonly ownerUserId: string
   readonly voiceController?: VoiceSessionController
@@ -123,7 +124,7 @@ export function createStandalonePhase4ConsoleServices(ports: Phase4ConsoleServic
       context.ensureCurrent()
       return { kind: 'sse', stream: streamVoice(voiceController.runVoiceTurn({
         turnId: randomUUID(),
-        scope: { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: `web:${sessionId}` },
+        scope: { trustDomain: 'owner', agentId, ...(ports.scopedOwner ? { ownerUserId } : {}), scopeKind: 'owner', scopeId: `web:${sessionId}` },
         senderId: ownerUserId, senderName: context.principal.username ?? 'Owner', occurredAt, signal: context.signal,
         isCurrent: () => context.isCurrent(), ensureCurrent: async () => { context.ensureCurrent() },
         ...(spokenText === undefined ? {} : { transcript: spokenText }), ...(audio === undefined ? {} : { audio }),

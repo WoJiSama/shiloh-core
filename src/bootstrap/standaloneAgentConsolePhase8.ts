@@ -18,6 +18,7 @@ import { assertValidUnifiedScopeKey } from '../modules/storage/domain/unifiedSto
 export interface StandalonePhase8ConsolePorts {
   readonly agentId: string
   readonly ownerUserId: string
+  readonly scopedOwner?: boolean
   readonly storage: UnifiedStoragePort
   readonly embeddingPort?: UnifiedEmbeddingPort
   readonly consolidator?: ButlerMemoryConsolidatorPort
@@ -98,12 +99,15 @@ export function createStandalonePhase8ConsoleServices(ports: StandalonePhase8Con
   const { agentId, storage, embeddingPort, consolidator, briefingService, mcpBridge, allowsText } = ports
   const now = ports.now ?? Date.now
   const screenText = (value: string): string => protectKernelText(value, allowsText)
-  const ownerScope = (scopeId: string): UnifiedScopeKey => ({ trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId })
+  const owner = ports.scopedOwner ? { ownerUserId: ports.ownerUserId } : {}
+  const ownerScope = (scopeId: string): UnifiedScopeKey => ({ trustDomain: 'owner', agentId, ...owner, scopeKind: 'owner', scopeId })
   let pendingMemoryMutation = Promise.resolve()
 
   async function editableMemory(id: string) {
     const existing = await storage.longTerm.getEntry(id)
-    if (!existing || existing.scope.agentId !== agentId || existing.status === 'redacted') throw new AgentConsoleError('not_found')
+    if (!existing || existing.scope.agentId !== agentId ||
+        (existing.scope.trustDomain === 'owner' && existing.scope.ownerUserId !== owner.ownerUserId) ||
+        existing.status === 'redacted') throw new AgentConsoleError('not_found')
     return existing
   }
 
@@ -154,16 +158,19 @@ export function createStandalonePhase8ConsoleServices(ports: StandalonePhase8Con
 
     async 'jarvis.memories.write'({ params, body }, context) {
       const id = memoryId(params.id)
-      await editableMemory(id)
+      const generation = await storage.longTerm.getDeletionGeneration?.(agentId)
+      const original = await editableMemory(id)
       const { content, tags, importance, kind } = readMemoryEdit(body)
       if (allowsText?.(content) === false || tags?.some(tag => allowsText?.(tag) === false)) return invalidRequest()
       const embedded = await embed(content, context)
       const saved = await mutateMemory(async () => {
         const existing = await editableMemory(id)
+        if (original.version !== existing.version || original.scopeKey !== existing.scopeKey) throw new AgentConsoleError('conflict')
         const embedding = embedded?.vector ?? (content === existing.content ? existing.embedding : null)
         const embeddingModel = embedded?.model ?? (content === existing.content ? existing.embeddingModel : null)
         context.ensureCurrent()
         return storage.longTerm.upsertEntry({ id, scope: existing.scope, content, kind: kind ?? existing.kind,
+          ...(generation === undefined ? {} : { expectedDeletionGeneration: generation }),
           epistemic: 'confirmed', portable: existing.portable, confidence: existing.confidence, provenance: existing.provenance,
           importance: importance ?? existing.importance, tags: tags ?? existing.tags, now: now(),
           ...(existing.subjectId === null ? {} : { subjectId: existing.subjectId }),

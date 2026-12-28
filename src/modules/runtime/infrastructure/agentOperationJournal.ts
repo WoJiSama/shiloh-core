@@ -176,16 +176,20 @@ export async function openAgentOperationJournal(options: AgentOperationJournalOp
     if (initial) await fs.mkdir(directory, { mode: 0o700 }).catch(error => { if (!(error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST')) throw error })
     const [root, own] = await Promise.all([fs.lstat(dataDir), fs.lstat(directory)])
     if (!root.isDirectory() || root.isSymbolicLink() || rootIdentity && (rootIdentity.dev !== root.dev || rootIdentity.ino !== root.ino)) throw failure()
-    if (!own.isDirectory() || own.isSymbolicLink() || (own.mode & 0o777) !== 0o700 || directoryIdentity && (directoryIdentity.dev !== own.dev || directoryIdentity.ino !== own.ino)) throw failure()
+    if (!own.isDirectory() || own.isSymbolicLink() || path.sep !== '\\' && (own.mode & 0o777) !== 0o700 || directoryIdentity && (directoryIdentity.dev !== own.dev || directoryIdentity.ino !== own.ino)) throw failure()
     rootIdentity ??= { dev: root.dev, ino: root.ino }; directoryIdentity ??= { dev: own.dev, ino: own.ino }
   }
   async function syncDirectory(): Promise<void> {
     await directories()
+    if (path.sep === '\\') {
+      if ((await fs.realpath(directory)).toLowerCase() !== directory.toLowerCase()) throw failure()
+      return
+    }
     const handle = await fs.open(directory, constants.O_RDONLY | constants.O_NOFOLLOW)
     try { await handle.sync() } finally { await handle.close() }
   }
   function validateFile(stat: Stats) {
-    if (!stat.isFile() || (stat.mode & 0o777) !== 0o600 || stat.nlink !== 1 || stat.size > 64 * MiB) throw failure()
+    if (!stat.isFile() || path.sep !== '\\' && (stat.mode & 0o777) !== 0o600 || stat.nlink !== 1 || stat.size > 64 * MiB) throw failure()
   }
   async function verifyPath(name: string, expected: { dev: number; ino: number; size: number }, advance?: (step: AgentJournalWriteStep) => void) {
     advance?.('journal_verify_directories')

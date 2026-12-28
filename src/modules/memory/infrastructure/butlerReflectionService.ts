@@ -24,6 +24,7 @@ export interface ButlerReflectionServiceOptions {
   readonly storage: UnifiedStoragePort
   readonly agentId: string
   readonly ownerUserId: string
+  readonly scopedOwner?: boolean
   readonly getSettings: () => WeeklyReflectionSettings
   readonly getQuietHours: () => JarvisQuietHoursSettings
   readonly getCrossDeviceOrchestrator?: () => CrossDeviceOrchestratorPort | undefined
@@ -212,7 +213,7 @@ export function createButlerReflectionService(options: ButlerReflectionServiceOp
     listRecentTurnFailures, embeddingPort, modelProvider, resolveModel, deliverReflection, allowsText, pollIntervalMs = 60_000, now = Date.now } = options
   const file = createAtomicJsonFile<ReflectionState>(options.filePath, decodeState, () => ({ schema: 1, reports: [], lastWeeklyRunAt: null }))
   const fileKey = normalizeFileKey(options.filePath)
-  const viewerScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: 'web:default' }
+  const viewerScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: 'web:default', ...(options.scopedOwner ? { ownerUserId } : {}) }
   let lifecycle = new AbortController()
   let timer: ReturnType<typeof setInterval> | undefined
   let scheduledRun: Promise<ButlerReflectionReport | null> | undefined

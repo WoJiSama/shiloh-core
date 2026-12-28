@@ -9,7 +9,7 @@ import type { DeviceNodeGateway } from '../../../contracts/deviceGateway.js'
 import type { CrossDeviceOrchestratorPort } from '../../../contracts/deviceOta.js'
 import type { UnifiedStoragePort } from '../../../contracts/unifiedStorage.js'
 import type { PersonaVoiceRenderer } from '../../persona/infrastructure/personaVoiceRenderer.js'
-import { isSleeping, isValidRhythmWindow } from '../../persona/domain/rhythm.js'
+import { isWithinOwnerQuietHours } from '../../shared/domain/quietHours.js'
 import { createAtomicJsonFile } from '../../storage/infrastructure/atomicJsonFile.js'
 
 interface QuietHours {
@@ -211,8 +211,7 @@ export function createButlerBriefingService(options: ButlerBriefingServiceOption
         recentTasks: tasks.length,
       }
       const fallbackContent = `${title}\n\n${bullets.length ? bullets.join('\n') : '目前暂无需要留意的事项。'}`
-      const suppressedByQuietHours = deliver && !force && settings.respectQuietHours && quietHours.enabled
-        && isValidRhythmWindow(quietHours) && isSleeping(localTime(at, quietHours.timezoneOffsetHours).hour, quietHours)
+      const suppressedByQuietHours = deliver && !force && settings.respectQuietHours && isWithinOwnerQuietHours(at, quietHours)
       let content = fallbackContent
       if (voiceRenderer && !suppressedByQuietHours && !signal?.aborted && (bullets.length > 0 || kind === 'morning' || kind === 'evening')) {
         try {

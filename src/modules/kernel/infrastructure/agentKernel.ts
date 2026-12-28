@@ -1114,7 +1114,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         if (synthesizing) turnMessages.push({ role: 'user', content: wrapUpPrompt })
         const awaitingApproval = pendingApprovals.size > 0
         const calls = createToolCallAccumulator()
-        const moodFilter = createStreamingMoodTagFilter()
+        const moodFilter = options.enableMoodTags === true ? createStreamingMoodTagFilter() : undefined
         let roundText = ''
         let roundRawText = ''
         let pendingAmbientText = ''
@@ -1145,7 +1145,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
               }
               pendingAmbientText = ''
               roundRawText += delta
-              const cleanDelta = moodFilter.push(delta)
+              const cleanDelta = moodFilter?.push(delta) ?? delta
               if (cleanDelta) {
                 yield* emitReplyDelta(cleanDelta, round > 1 && !roundText)
                 roundText += cleanDelta
@@ -1197,22 +1197,22 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
           if (!toolCalls.length && pendingAmbientText.trim().toUpperCase() === noReplyMarker) return yield* skipTurn(ambientSkipReason)
           assertCurrent()
           roundRawText += pendingAmbientText
-          const cleanAmbient = moodFilter.push(pendingAmbientText)
+          const cleanAmbient = moodFilter?.push(pendingAmbientText) ?? pendingAmbientText
           if (cleanAmbient) {
             yield* emitReplyDelta(cleanAmbient, round > 1 && !roundText)
             assertCurrent()
             roundText += cleanAmbient
           }
         }
-        const flushedMood = moodFilter.flush()
-        if (flushedMood.mood !== undefined) detectedMood = flushedMood.mood
-        if (flushedMood.text) {
+        const flushedMood = moodFilter?.flush()
+        if (flushedMood?.mood !== undefined) detectedMood = flushedMood.mood
+        if (flushedMood?.text) {
           assertCurrent()
           yield* emitReplyDelta(flushedMood.text, round > 1 && !roundText)
           assertCurrent()
           roundText += flushedMood.text
         }
-        if (roundRawText.length > roundText.length) sawStrippedMoodTag = true
+        if (moodFilter && roundRawText.length > roundText.length) sawStrippedMoodTag = true
         if (synthesizing) {
           reachedRoundLimit = !sanitizeReply(roundText).trim()
           break
@@ -1372,12 +1372,11 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       await ensureCurrent()
       await saveToolBreadcrumbs()
       assertCurrent()
-      const finalExtracted = extractMoodTags(replyText)
-      if (finalExtracted.mood !== undefined) detectedMood = finalExtracted.mood
-      const trimTrailingSpace = sawStrippedMoodTag || finalExtracted.strippedCount > 0
-      const finalCleaned = trimTrailingSpace
-        ? finalExtracted.cleanText.replace(/[ \t]+$/, '')
-        : finalExtracted.cleanText
+      const finalExtracted = options.enableMoodTags === true ? extractMoodTags(replyText) : undefined
+      if (finalExtracted?.mood !== undefined) detectedMood = finalExtracted.mood
+      const trimTrailingSpace = sawStrippedMoodTag || (finalExtracted?.strippedCount ?? 0) > 0
+      const finalText = finalExtracted?.cleanText ?? replyText
+      const finalCleaned = trimTrailingSpace ? finalText.replace(/[ \t]+$/, '') : finalText
       let pendingReasoningDeltas: readonly string[] = []
       let pendingTextDeltas: readonly string[] = []
       let finalReply: string
@@ -1437,7 +1436,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     }
 
     if (result.status !== 'aborted') reportTurnFailure()
-    if (options.onMoodDetected && result.status === 'completed' && result.detectedMood !== undefined) {
+    if (options.enableMoodTags === true && options.onMoodDetected && result.status === 'completed' && result.detectedMood !== undefined) {
       try { void Promise.resolve(options.onMoodDetected(result.detectedMood, scope)).catch(() => {}) }
       catch { /* Mood observers cannot interrupt a turn. */ }
     }

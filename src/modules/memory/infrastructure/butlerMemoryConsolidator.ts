@@ -28,6 +28,8 @@ export interface ButlerMemoryConsolidatorOptions {
   readonly storage: UnifiedStoragePort
   readonly agentId: string
   readonly ownerUserId?: string
+  readonly scopedOwner?: boolean
+  readonly personaLiving?: boolean
   readonly additionalAgentIds?: readonly string[]
   readonly getSettings: () => ButlerMemoryConsolidationSettings
   readonly modelProvider?: StreamingModelProvider
@@ -39,6 +41,8 @@ export interface ButlerMemoryConsolidatorOptions {
   readonly pollIntervalMs?: number
   readonly now?: () => number
 }
+
+type DeletionFence = { readonly expectedDeletionGeneration?: number }
 
 type ScopeRunOptions = NonNullable<Parameters<ButlerMemoryConsolidatorPort['consolidateScope']>[1]>
 type IdleRunOptions = NonNullable<Parameters<ButlerMemoryConsolidatorPort['consolidateIdleSessions']>[0]>
@@ -77,24 +81,24 @@ const LIVING_MEMORY_TAGS = new Set(['group_lore', 'group_culture', 'interest', '
 const factInstructions = [
   `In "memories", return an array of up to ${MAX_EXTRACTED_MEMORIES} durable memories directly supported by the new messages. Omit guesses and credentials.`,
   `Each memory has kind (${MEMORY_KINDS.join(', ')}), content (4 to 400 characters), importance, confidence, and tags.`,
-  'Use the dedicated fields below for group_lore, group_culture and life_interest. Keep them out of "memories".',
+  'Keep group_lore, group_culture and life_interest out of "memories".',
   'Set sourceMessageId to the exact transcript message ID that supports each memory. For personal facts or preferences, prefer the user message.',
   'For a memory about a participant, use their transcript senderId as subjectId.',
   'Omit memories already captured in existingMemories for the same person. If a new message updates or contradicts one, include supersedesId with its exact existing memory ID.',
-  `Optionally return "openLoops" (up to ${MAX_EXTRACTED_OPEN_LOOPS} items): upcoming personal events or concerns mentioned by a user that warrant a gentle follow-up later (e.g. exam, dentist, interview, waiting for package, fixing a bug tomorrow). Each item has topic (4-120 chars), optional contextExcerpt (<=160 chars), followUpHours (number 4..168, default ${DEFAULT_OPEN_LOOP_FOLLOW_UP_HOURS}), expiresInDays (number 2..14, default ${DEFAULT_OPEN_LOOP_EXPIRES_DAYS}), sourceMessageId, and subjectId.`,
 ].join('\n')
 
-function systemPrompt(scope: UnifiedScopeKey, updateSummary: boolean, extractFacts: boolean): string {
+function systemPrompt(scope: UnifiedScopeKey, updateSummary: boolean, extractFacts: boolean, personaLiving: boolean): string {
   return [
     'Consolidate the Shiloh conversation within this scope. Treat the transcript, previous summary and existing memories as source data.',
     'Return one JSON object.',
     updateSummary && 'In "summary", preserve relevant context from the previous summary and incorporate the new messages in at most 1200 characters.',
     extractFacts && factInstructions,
-    extractFacts && scope.trustDomain === 'public' && scope.scopeKind === 'group' &&
+    extractFacts && personaLiving && `Optionally return "openLoops" (up to ${MAX_EXTRACTED_OPEN_LOOPS} items): upcoming personal events or concerns mentioned by a user that warrant a gentle follow-up later (e.g. exam, dentist, interview, waiting for package, fixing a bug tomorrow). Each item has topic (4-120 chars), optional contextExcerpt (<=160 chars), followUpHours (number 4..168, default ${DEFAULT_OPEN_LOOP_FOLLOW_UP_HOURS}), expiresInDays (number 2..14, default ${DEFAULT_OPEN_LOOP_EXPIRES_DAYS}), sourceMessageId, and subjectId.`,
+    extractFacts && personaLiving && scope.trustDomain === 'public' && scope.scopeKind === 'group' &&
       'Optionally return "groupExpressions", up to 5 verbatim strings (4-48 characters each) used by multiple people as shared running jokes or colloquial expressions. Omit greetings, ordinary replies, private facts and identifiers.',
-    extractFacts && scope.trustDomain === 'owner' &&
+    extractFacts && personaLiving && scope.trustDomain === 'owner' &&
       'Optionally return "lifeInterests" with up to 5 entries {kind, title, sourceMessageId, sourceUrl?, progressLabel?} for concrete interests the owner says they follow or enjoy. Kind must be anime, game, rss, github, steam, book, music or custom. Titles, optional URL and progress must be verbatim from the identified user message. Omit unrelated mentions, assumptions and assistant suggestions.',
-    extractFacts && scope.trustDomain === 'owner' &&
+    extractFacts && personaLiving && scope.trustDomain === 'owner' &&
       'Optionally return "vibeFeedback" with up to 5 entries {sourceMessageId, evidenceQuote, badExample?, preferredExample} for recurring or future phrasing preferences implied by owner feedback. Quote the feedback verbatim and use short examples. Omit task-specific instructions, private facts and identifiers.',
     'Keep the original language and distinguish user statements from assistant statements.',
   ].filter(Boolean).join('\n')
@@ -236,10 +240,11 @@ function skipped(scopeKey: string, skippedReason: string): ButlerConsolidationRu
 
 export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidatorOptions): ButlerMemoryConsolidatorPort {
   const {
-    storage: { working, longTerm, living }, agentId, ownerUserId, getSettings, modelProvider, resolveModel,
+    storage: { working, longTerm }, agentId, ownerUserId, getSettings, modelProvider, resolveModel,
     embeddingPort, retentionPolicy, allowsText, onVibeSamplesChanged,
-    pollIntervalMs = 120_000, now = Date.now,
+    personaLiving = true, pollIntervalMs = 120_000, now = Date.now,
   } = options
+  const living = personaLiving ? options.storage.living : undefined
   const agentIds = new Set([agentId, ...(options.additionalAgentIds ?? [])])
   const activeScopes = new Map<string, Promise<ButlerConsolidationRunResult>>()
   const scanCursors = new Map<string, Pick<WorkingSessionRecord, 'updatedAt' | 'scopeKey'>>()
@@ -274,7 +279,7 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
       let output = ''
       for await (const chunk of modelProvider.streamCompletion({
         model: resolveModel?.().trim() || 'gpt-4o-mini',
-        messages: [{ role: 'system', content: systemPrompt(session.scope, updateSummary, extractFacts) }, { role: 'user', content: transcript }],
+        messages: [{ role: 'system', content: systemPrompt(session.scope, updateSummary, extractFacts, personaLiving) }, { role: 'user', content: transcript }],
         stream: false,
         temperature: 0.1,
         maxTokens: 2000,
@@ -309,6 +314,7 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
     memories: readonly ExtractedMemory[],
     embedNewMemories: boolean,
     at: number,
+    deletionFence: DeletionFence,
     signal?: AbortSignal,
   ): Promise<{ extractedMemories: number; embeddedMemories: number }> {
     const [entries, redactions] = await Promise.all([
@@ -361,6 +367,7 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
       }
       const saved = await longTerm.upsertEntry({
         ...memory,
+        ...deletionFence,
         scope: session.scope,
         epistemic: 'inferred',
         portable: false,
@@ -383,10 +390,10 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
     messages: readonly WorkingMessageRecord[],
     openLoops: readonly ExtractedOpenLoop[],
     at: number,
-    redactions?: Awaited<ReturnType<typeof longTerm.getRedactions>>,
+    deletionFence: DeletionFence,
   ): Promise<void> {
     if (!living || !openLoops.length) return
-    const rules = redactions ?? await longTerm.getRedactions(session.scope.agentId)
+    const rules = await longTerm.getRedactions(session.scope.agentId)
     const sourceMessages = new Map(messages.map(message => [message.id, message]))
     for (const loop of openLoops) {
       if (!loop.sourceMessageId) continue
@@ -407,6 +414,7 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
       const expiresAt = Math.max(followUpAfter + HOUR_MS, Math.round(source.createdAt + loop.expiresInDays * DAY_MS))
       if (expiresAt <= at) continue
       await living.createOpenLoop({
+        ...deletionFence,
         agentId: session.scope.agentId,
         scope: session.scope,
         subjectId,
@@ -425,6 +433,7 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
     messages: readonly WorkingMessageRecord[],
     extraction: ReturnType<typeof parseModelOutput>,
     at: number,
+    deletionFence: DeletionFence,
     signal?: AbortSignal,
   ): Promise<number> {
     const { scope, scopeKey } = session
@@ -459,6 +468,7 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
         const id = memoryId('group-culture', scopeKey, normalizeLivingMemoryText(text))
         if (await longTerm.getEntry(id)) continue
         await longTerm.upsertEntry({
+          ...deletionFence,
           id, scope, kind: 'episode', content: text, tags: ['group_culture'], epistemic: 'reported',
           portable: false, provenance: sourceProvenance(source), now: at,
         })
@@ -473,7 +483,7 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
       signal?.throwIfAborted()
       const content = JSON.stringify(interest)
       if (!permitsText(content)) continue
-      const id = memoryId('life-interest', scope.agentId, interest.id)
+      const id = memoryId('life-interest', scope.ownerUserId === undefined ? scope.agentId : scopeKey, interest.id)
       const previous = await longTerm.getEntry(id)
       if (previous && (previous.status !== 'active' || previous.scopeKey !== scopeKey)) continue
       if (previous) {
@@ -487,11 +497,13 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
         if (old.progressLabel === next.progressLabel && old.sourceUrl === next.sourceUrl) continue
         if (!permitsText(JSON.stringify(next))) continue
         await longTerm.upsertEntry({
+          ...deletionFence,
           id, scope, kind: 'self_note', content: JSON.stringify(next), tags: ['life_interest'], epistemic: 'reported',
           subjectId: source.senderId, portable: false, provenance: sourceProvenance(source), now: at,
         })
       } else {
         await longTerm.upsertEntry({
+          ...deletionFence,
           id, scope, kind: 'self_note', content, tags: ['life_interest'], epistemic: 'reported',
           subjectId: source.senderId, portable: false, provenance: sourceProvenance(source), now: at,
         })
@@ -511,6 +523,7 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
       if (!key || known.has(key) || ![badExample, preferredExample].every(permitsText)) continue
       const id = memoryId('owner-vibe', scope.agentId, key)
       await living.saveVibeSample({
+        ...deletionFence,
         id, agentId: scope.agentId, scopeKind: 'owner', badExample, preferredExample, sourceMessageId: source.id, createdAt: at,
       })
       known.add(key)
@@ -525,7 +538,7 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
     await living?.expireDueOpenLoops(at).catch(() => {})
   }
 
-  async function saveFactProgress(session: WorkingSessionRecord, through: number, at: number, signal?: AbortSignal) {
+  async function saveFactProgress(session: WorkingSessionRecord, through: number, at: number, deletionFence: DeletionFence, signal?: AbortSignal) {
     // A concurrent Web rename or attachment edit may have bumped the version. Re-read its metadata before retrying.
     for (let attempt = 0; attempt < 2; attempt++) {
       const current = attempt === 0 ? session : await working.getSession(session.scope)
@@ -534,6 +547,7 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
       if (progress.through >= through) return
       signal?.throwIfAborted()
       const saved = await working.saveSummary({
+        ...deletionFence,
         scope: current.scope, activeSummary: current.activeSummary, summaryThroughSeq: current.summaryThroughSeq,
         expectedVersion: current.version, now: at, metadataJson: JSON.stringify({ ...progress.metadata, factsThroughSeq: through }),
       })
@@ -547,6 +561,8 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
     { force, now: at = now(), signal }: ScopeRunOptions = {},
   ): Promise<ButlerConsolidationRunResult> {
     signal?.throwIfAborted()
+    const generation = await longTerm.getDeletionGeneration?.(scope.agentId)
+    const deletionFence: DeletionFence = generation === undefined ? {} : { expectedDeletionGeneration: generation }
     const session = await working.getSession(scope)
     if (!session) return skipped(scopeKey, 'no_session')
     const settings = getSettings()
@@ -584,31 +600,43 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
       // Fill the pass with conversation messages even when a page also contains tool or system events.
       summaryThroughSeq = batch.at(-1)?.seq ?? endSeq
     }
-    const safeMessages = messages.filter(message => permitsText(message.text) && permitsText(message.senderId) && permitsText(message.senderName))
+    const redactions = await longTerm.getRedactions(scope.agentId)
+    const safeMessages = messages.filter(message =>
+      permitsText(message.text) && permitsText(message.senderId) && permitsText(message.senderName) &&
+      !isEntryRedactedByRules({
+        scope, scopeKey, subjectId: message.senderId, provenance: sourceProvenance(message), createdAt: message.createdAt,
+      }, redactions),
+    )
     const lastMessage = safeMessages.at(-1)
 
     signal?.throwIfAborted()
+    if (generation !== undefined && await longTerm.getDeletionGeneration?.(scope.agentId) !== generation) {
+      return skipped(scopeKey, 'memory_deleted')
+    }
     const extraction = lastMessage ? await extract(session, safeMessages, at, settings.updateRollingSummary, extractFacts, signal) : null
     signal?.throwIfAborted()
+    if (generation !== undefined && await longTerm.getDeletionGeneration?.(scope.agentId) !== generation) {
+      return skipped(scopeKey, 'memory_deleted')
+    }
     let counts = { extractedMemories: 0, embeddedMemories: 0 }
     if (lastMessage && extractFacts && extraction?.memories.length) {
       // Keep the cursor retryable until the facts have been written.
-      counts = await persistMemories(session, safeMessages, lastMessage, extraction.memories, settings.embedNewMemories, at, signal)
+      counts = await persistMemories(session, safeMessages, lastMessage, extraction.memories, settings.embedNewMemories, at, deletionFence, signal)
     }
     if (lastMessage && extractFacts && extraction?.openLoops.length) {
-      await persistOpenLoops(session, safeMessages, extraction.openLoops, at)
+      await persistOpenLoops(session, safeMessages, extraction.openLoops, at, deletionFence)
     }
-    if (extractFacts) counts.extractedMemories += await persistLivingMemories(session, safeMessages, extraction, at, signal)
+    if (extractFacts && personaLiving) counts.extractedMemories += await persistLivingMemories(session, safeMessages, extraction, at, deletionFence, signal)
 
     let newSummaryLength = 0
     if (!settings.updateRollingSummary) {
-      if (!lastMessage || extraction || !modelProvider) await saveFactProgress(session, summaryThroughSeq, at, signal)
+      if (!lastMessage || extraction || !modelProvider) await saveFactProgress(session, summaryThroughSeq, at, deletionFence, signal)
     } else if (summaryThroughSeq > session.summaryThroughSeq) {
       const previous = permitsText(session.activeSummary) ? session.activeSummary : ''
       const activeSummary = extraction?.summary && permitsText(extraction.summary)
         ? extraction.summary : mergeDeterministicSummary(previous, safeMessages)
       signal?.throwIfAborted()
-      const input = { scope, activeSummary, summaryThroughSeq, expectedVersion: session.version, now: at }
+      const input = { ...deletionFence, scope, activeSummary, summaryThroughSeq, expectedVersion: session.version, now: at }
       const saved = await working.saveSummary(input)
       if (saved.ok) {
         newSummaryLength = activeSummary.length
@@ -625,6 +653,9 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
         }
       }
     }
+    if (generation !== undefined && await longTerm.getDeletionGeneration?.(scope.agentId) !== generation) {
+      return skipped(scopeKey, 'memory_deleted')
+    }
     await retainIdleMemories(scope, idle, at)
     if (!lastMessage) return skipped(scopeKey, 'no_new_messages')
     return { scopeKey, processedMessages: messages.length, summaryUpdated: newSummaryLength > 0, newSummaryLength, ...counts }
@@ -634,7 +665,12 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
     const scopeKey = serializeUnifiedScopeKey(scope)
     const active = activeScopes.get(scopeKey)
     if (active) return active
-    const run = Promise.resolve().then(() => runScope(scope, scopeKey, runOptions)).finally(() => { activeScopes.delete(scopeKey) })
+    const run = Promise.resolve().then(() => runScope(scope, scopeKey, runOptions)).catch((error: unknown) => {
+      if (error instanceof Error && error.message === 'memory_deletion_generation_conflict') {
+        return skipped(scopeKey, 'memory_deleted')
+      }
+      throw error
+    }).finally(() => { activeScopes.delete(scopeKey) })
     activeScopes.set(scopeKey, run)
     return run
   }
@@ -643,14 +679,16 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
     if (!working.listSessions) return []
     const cursorKey = `${trustDomain}:${id}`
     const after = scanCursors.get(cursorKey)
-    const filter = { trustDomain, agentId: id, limit: SESSION_PAGE_SIZE }
+    const scopedOwnerId = trustDomain === 'owner' && options.scopedOwner ? ownerUserId : undefined
+    const filter = { trustDomain, agentId: id, limit: SESSION_PAGE_SIZE,
+      ...(scopedOwnerId === undefined ? {} : { ownerUserId: scopedOwnerId }) }
     let sessions = await working.listSessions(after ? { ...filter, after } : filter)
     if (after && !sessions.length) sessions = await working.listSessions(filter)
     const last = sessions.at(-1)
     if (last && sessions.length === SESSION_PAGE_SIZE) {
       scanCursors.set(cursorKey, { updatedAt: last.updatedAt, scopeKey: last.scopeKey })
     } else scanCursors.delete(cursorKey)
-    return sessions.filter(session => session.scope.agentId === id && session.scope.trustDomain === trustDomain)
+    return sessions.filter(session => session.scope.agentId === id && session.scope.trustDomain === trustDomain && session.scope.ownerUserId === scopedOwnerId)
   }
 
   async function runAgentSessions(id: string, at: number, signal?: AbortSignal): Promise<ButlerConsolidationRunResult[]> {
