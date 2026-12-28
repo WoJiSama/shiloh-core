@@ -12,6 +12,7 @@ import {
   watch
 } from 'vue'
 import { ApiError } from '../lib/api'
+import DeviceNodesPanel from './DeviceNodesPanel.vue'
 import {
   decideEnrollment,
   fetchEnrollment,
@@ -452,6 +453,7 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
         </div>
       </article>
     </section>
+    <DeviceNodesPanel @changed="emit('changed')" />
   </section>
 </template>
 

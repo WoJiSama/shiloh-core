@@ -617,6 +617,25 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
       ) STRICT;
     `,
   },
+  {
+    version: 19,
+    name: 'pinned_ssh_nodes',
+    sql: `
+      CREATE TABLE ssh_nodes (
+        device_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL, principal_id TEXT NOT NULL, name TEXT NOT NULL,
+        fingerprint TEXT NOT NULL, binding TEXT NOT NULL UNIQUE, invitation_id TEXT UNIQUE,
+        state TEXT NOT NULL CHECK (state IN ('active','erasing','retired')), created_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE ssh_operations (
+        task_id TEXT PRIMARY KEY, device_id TEXT NOT NULL REFERENCES ssh_nodes(device_id),
+        operation TEXT NOT NULL, approval_id TEXT NOT NULL UNIQUE, path TEXT, digest TEXT, expires_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE ssh_audit (
+        device_id TEXT NOT NULL, actor_hash TEXT NOT NULL, action TEXT NOT NULL, at INTEGER NOT NULL
+      ) STRICT;
+    `,
+  },
 ]
 
 function migrateDeferredActions(db: DatabaseSync, now: number): void {

@@ -73,6 +73,12 @@ const json = (res, data, status = 200) => { res.writeHead(status, { 'content-typ
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9zQAAAAASUVORK5CYII=', 'base64')
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1'), pathname = url.pathname
+  if (pathname === '/api/device-nodes') return json(res, {
+    nodes: [{deviceId:'ssh-fixture',name:'Linux',platform:'linux',online:false,transport:'ssh',status:'on_demand',
+      fingerprint:'SHA256:'+'X'.repeat(43),upgrade:'idle',
+      capabilities:['exec','sftp_file_read','sftp_file_write','repo_diff'].map(id=>({id,riskTier:'L2_CONFIRM_REQUIRED'}))}],
+    sshReady:true,upgradeReady:true,
+  })
   if (pathname === '/api/enrollment') return json(res, { self: { deviceId: 'self', kind: 'HubSelfNode', name: 'Hub', environment: 'process' }, devices: [], endpoint: 'http://127.0.0.1' })
   if (pathname === '/favicon.ico') { res.writeHead(204); res.end(); return }
   if (pathname === '/api/auth/state') return json(res, { hasUser: authMode !== 'setup', username: authMode === 'authenticated' ? 'fixture-admin' : null, tokenWorks: false })

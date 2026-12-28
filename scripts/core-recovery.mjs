@@ -165,6 +165,8 @@ function hasModelKey(value) {
 }
 
 const freezeStatements = {
+  ssh_nodes: "UPDATE ssh_nodes SET state='retired',name='',invitation_id=NULL WHERE ? >= 0",
+  ssh_operations: "UPDATE ssh_operations SET path=NULL WHERE ? >= 0",
   repair_grants: "UPDATE repair_grants SET closed='restore' WHERE closed IS NULL AND ? >= 0",
   cli_config_sync_reports: 'DELETE FROM cli_config_sync_reports WHERE ? >= 0',
   gate_observations: 'DELETE FROM gate_observations WHERE ? >= 0',
@@ -194,6 +196,7 @@ const freezeStatements = {
   owner_turn_requests: "UPDATE owner_turn_requests SET state = 'unknown', updated_at = MAX(updated_at, ?) WHERE state IN ('processing', 'retryable')",
 }
 const introduced = {
+  ssh_nodes: 19, ssh_operations: 19,
   repair_grants: 18, cli_config_sync_reports: 18, gate_observations: 18, automation_rules: 18, review_authority: 17,
   quota_executions: 15, device_profile_reports: 15, cli_capabilities: 15,
   external_session_consent: 14, external_session_windows: 14, subscription_cli_execution: 14,
@@ -205,7 +208,7 @@ const introduced = {
 }
 function stateVersion(db) {
   const versions = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all()
-  requireCondition(versions.length >= 1 && versions.length <= 18 &&
+  requireCondition(versions.length >= 1 && versions.length <= 19 &&
     versions.every((row, index) => row.version === index + 1), 'Unsupported unified SQLite migration state')
   for (const [table, version] of Object.entries(introduced)) {
     if (versions.length >= version) db.prepare(freezeStatements[table])

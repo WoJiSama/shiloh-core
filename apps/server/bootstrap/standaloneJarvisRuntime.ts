@@ -70,6 +70,7 @@ import { createExecutionStore, type ExecutionStore } from '../../../packages/cor
 import { createReadArtifactTool } from '../modules/kernel/infrastructure/readArtifactTool.js'
 import { createStandaloneTransfers } from './standaloneTransfers.js'
 import { createStandaloneQuota } from './standaloneQuota.js'
+import { createStandaloneDeviceNodes } from './standaloneDeviceNodes.js'
 import { createDeviceEnrollment } from './deviceEnrollment.js'
 import { scheduledModel, priorities } from '../../../packages/core/control-plane/jobs/workScheduler.js'
 import { createStandaloneRepair } from './standaloneRepair.js'
@@ -313,7 +314,10 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const unifiedDbPath = path.join(dbDir, 'jarvis-unified.sqlite')
   const storage = createSqliteUnifiedStorage({ filename: unifiedDbPath, now: now(),
     afterGlobalErasure:(agent,subject)=>{
-      if(agent===agentId && (subject===principalId || subject===ownerUserId)) transfers.purgePending()
+      if(agent===agentId && (subject===principalId || subject===ownerUserId)) {
+        transfers.purgePending()
+        deviceNodes.purgePending()
+      }
     } })
   if (options.qqLegacyScopeOwner !== undefined) storage.qq?.configureLegacyOwner(options.qqLegacyScopeOwner)
   const otherQqAgents = new Set((options.qqAgentIds ?? []).filter(id => id !== options.agentId))
@@ -398,6 +402,10 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
 
   const transfers:ReturnType<typeof createStandaloneTransfers>=createStandaloneTransfers({
     db:storage.database, directory:dbDir,...executionScope,agentId,principalId,now,allowsText,signal:transportShutdown.signal,enrollment,
+  })
+  const deviceNodes:ReturnType<typeof createStandaloneDeviceNodes> = createStandaloneDeviceNodes({
+    db:storage.database, identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},
+    directory:dbDir,now,signal:transportShutdown.signal,allowsText,executions,env,enrollment,negotiated:wsDeviceV2.negotiatedCapabilities,
   })
   const jobs: ReturnType<typeof createStandaloneWorkDispatcher> = createStandaloneWorkDispatcher({
     db:storage.database, identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},
@@ -1795,7 +1803,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   }
 
   const rawServices: readonly AgentConsoleService[] = [
-    ...plugins.services, ...enrollment.services, ...jobs.services, ...development.services, ...automation.services, ...evaluations.services, ...repairs.services,
+    ...plugins.services, ...enrollment.services, ...deviceNodes.services, ...jobs.services, ...development.services, ...automation.services, ...evaluations.services, ...repairs.services,
     {...AGENT_CONSOLE_SERVICES.find(s=>s.operation==='cli-config.diagnostics')!,async handle(_request,context){
       context.ensureCurrent()
       return {kind:'json',value:cliConfig.diagnostics()}
@@ -1954,6 +1962,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       await Promise.allSettled([
         wsDeviceServer.close(),
         wsDeviceV2.close(),
+        deviceNodes.idle(),
         jobs.close(),
         repairs.idle(),
         plugins.host.close(),

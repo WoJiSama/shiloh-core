@@ -321,15 +321,17 @@ async function main() {
     return
   }
   const args = process.argv.slice(2)
-  if (args.length > 1 || (args.length === 1 && args[0] !== '--enroll-stdin')) {
-    console.error('Usage: node scripts/host-agent.mjs [--enroll-stdin]')
+  const enrolling = args[0] === '--enroll-stdin'
+  const enrollOnly = args.length === 2 && args[1] === '--enroll-only'
+  if (args.length && (!enrolling || (args.length !== 1 && !enrollOnly))) {
+    console.error('Usage: node scripts/host-agent.mjs [--enroll-stdin [--enroll-only]]')
     process.exitCode = 1
     return
   }
   const stateRoot = process.env.XDG_STATE_HOME
   const directory = join(stateRoot && isAbsolute(stateRoot) ? stateRoot : join(homedir(), '.local', 'state'), 'shiloh-host-agent')
   const store = createHostStore(directory)
-  if (args.length === 1) {
+  if (enrolling) {
     let bundle = ''
     process.stdin.setEncoding('utf8')
     for await (const chunk of process.stdin) {
@@ -338,6 +340,7 @@ async function main() {
     }
     await enrollHost(bundle, store)
     console.error('Linux host enrolled')
+    if (enrollOnly) return
   }
   const controller = new AbortController()
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => controller.abort())

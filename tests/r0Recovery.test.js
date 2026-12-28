@@ -84,6 +84,11 @@ function createFixture(t, version) {
       }
       db.prepare("INSERT INTO event_deliveries VALUES (?, 'pending', 0, NULL, 'pending')").run('b'.repeat(64))
     }
+    if (version >= 19) {
+      fs.mkdirSync(path.join(data,'ssh-private-v1'))
+      fs.writeFileSync(path.join(data,'ssh-private-v1','test.sealed'),'excluded-ciphertext')
+      db.exec("INSERT INTO ssh_nodes VALUES ('ssh1','tenant','owner','agent','principal','dev','pin','binding',NULL,'active',1)")
+    }
     if (version >= 13) db.exec(`
       INSERT INTO device_invitations VALUES ('i','tenant','owner',NULL,'Desktop',0,0,9999999999999,1),
         ('unused','tenant','owner','secret','Desktop',0,0,9999999999999,NULL);
@@ -103,7 +108,7 @@ function backup(fixture, ...extra) {
   return run('backup', '--offline', '--config', fixture.config, '--snapshot', fixture.snapshot, '--redis', 'absent', ...extra)
 }
 test('recovers a clean directory from real Core configuration and WAL-mode state at each supported recovery generation', t => {
-  for (const version of [1, 9, 10, 18]) {
+  for (const version of [1, 9, 10, 18, 19]) {
     const fixture = createFixture(t, version)
     const { snapshot, restored, state } = fixture
     assert.equal(backup(fixture).code, 0)
@@ -129,6 +134,10 @@ test('recovers a clean directory from real Core configuration and WAL-mode state
       assert.deepEqual(db.prepare('SELECT artifact_id FROM execution_artifacts').all().map(r => r.artifact_id), ['include'])
       assert.equal(fs.readFileSync(path.join(snapshot, 'data', path.basename(state))).includes('artifact-content-exclude'), false)
       assert.equal(fs.readFileSync(state).includes('artifact-content-exclude'), true)
+    }
+    if (version >= 19) {
+      for (const dir of [snapshot,restored]) assert.equal(fs.existsSync(path.join(dir,'data','ssh-private-v1')),false)
+      assert.equal(db.prepare('SELECT state FROM ssh_nodes').get().state,'retired')
     }
     if (version >= 13) {
       assert.equal(db.prepare("SELECT count(*) AS n FROM device_invitations WHERE secret_hash IS NOT NULL").get().n,0)

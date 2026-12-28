@@ -184,6 +184,11 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
           }
           db.prepare('UPDATE review_authority SET generation=generation+1 WHERE agent_id=? AND (owner_id=? OR principal_id=?)')
             .run(agentId,subjectId,subjectId)
+          db.prepare("UPDATE ssh_nodes SET state='erasing',name='' WHERE state='active' AND agent_id=? AND (principal_id=? OR owner_user_id=?)")
+            .run(agentId,subjectId,subjectId)
+          db.prepare("UPDATE ssh_operations SET path=NULL WHERE device_id IN (SELECT device_id FROM ssh_nodes WHERE state='erasing')").run()
+          db.prepare("UPDATE device_invitations SET secret_hash=NULL WHERE id IN (SELECT invitation_id FROM ssh_nodes WHERE state='erasing')").run()
+          db.prepare("UPDATE enrolled_devices SET status='revoked',token_hash=NULL,decided_at=? WHERE device_id IN (SELECT device_id FROM ssh_nodes WHERE state='erasing')").run(at)
           // External sessions are owner-level projections. Keep the non-body
           // execution ledger and generation tombstones when the owner forgets.
           const subject = "(json_extract(authority,'$[1]')=? OR json_extract(authority,'$[2]')=?)"

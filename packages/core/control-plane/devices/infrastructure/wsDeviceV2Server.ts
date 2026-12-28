@@ -295,6 +295,11 @@ export function createWsDeviceV2Server(options: WsDeviceV2ServerOptions) {
     },
     getConnectedCount: () => connections.size,
     getConnectedDeviceIds: () => [...connections.keys()],
+    negotiatedCapabilities(deviceId: string) {
+      const link = connections.get(deviceId)
+      if (!link || !authenticated(link)) return []
+      return Array.from(link.identity.capabilities, ([id, riskTier]) => ({ id, riskTier }))
+    },
     revokeDevice(deviceId: string): void {
       const connection = connections.get(deviceId)
       if (connection) stop(connection)

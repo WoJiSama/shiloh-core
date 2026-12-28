@@ -66,6 +66,27 @@ pub enum CancelCapability {
 }
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum DeviceTransport {
+    #[serde(rename = "desktop-tauri")]
+    DesktopTauri,
+    #[serde(rename = "headless-daemon")]
+    HeadlessDaemon,
+    #[serde(rename = "ssh")]
+    Ssh,
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceNode {
+    #[serde(rename = "deviceId")]
+    pub device_id: Identifier,
+    pub name: String,
+    pub platform: Identifier,
+    pub transport: DeviceTransport,
+    pub capabilities: Vec<Capability>,
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum DeviceProtocolV2Frame {
     #[serde(rename = "hello")]
@@ -277,6 +298,18 @@ fn valid_cancel(value: &serde_json::Value) -> bool {
 
 fn valid_cancel_capability(value: &serde_json::Value) -> bool {
     matches!(value.as_str(), Some("cli.cancel"))
+}
+
+fn valid_device_transport(value: &serde_json::Value) -> bool {
+    matches!(value.as_str(), Some("desktop-tauri" | "headless-daemon" | "ssh"))
+}
+
+fn valid_device_node(value: &serde_json::Value) -> bool {
+    value.get("deviceId").is_some_and(|field| valid_identifier(field))
+        && value.get("name").is_some_and(|field| field.as_str().is_some_and(|text| text.chars().count() >= 1 && text.chars().count() <= 64))
+        && value.get("platform").is_some_and(|field| valid_identifier(field))
+        && value.get("transport").is_some_and(|field| valid_device_transport(field))
+        && value.get("capabilities").is_some_and(|field| field.as_array().is_some_and(|items| items.len() <= 64 && items.iter().enumerate().all(|(index, item)| !items[..index].contains(item)) && items.iter().all(|item| valid_capability(item))))
 }
 
 impl DeviceProtocolV2Frame {

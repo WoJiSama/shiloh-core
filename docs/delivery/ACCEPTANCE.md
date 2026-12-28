@@ -1,4 +1,4 @@
-# v2.2 独立验收索引
+# v2.4 独立验收索引
 
 基准为 `main` 的 `d2227a53`，按 [交付账本](R0-R9-LEDGER.md) 中的提交依次验收。对照表列出实现位置、验证入口与适用边界。测试名省略目录与扩展名，JS 位于 `tests`，TS 位于 `tests/typescript`，桌面 UI 位于 `clients/desktop-tauri/ui`。涉及第三方账号、原生操作系统、真实签名和外部服务的项目保持待实测状态。
 
@@ -26,6 +26,7 @@
 | D18 | R4、R9 | 版本绑定离线报告、独立验收和受限修复。见 [自动化](AUTOMATION.md)、`r4Evaluation`、`r9Gate`、`r9Repair` |
 | D19 | R8 | 不可变行锚、评论批次和主人阻断、授权 Git。限当前 Hub 设备预先登记的仓库。见 [评审](DEVELOPMENT.md)、`r8Review` |
 | D20 | R7b–9 | 目录只读浏览、HTTP 互传、事件规则和配置版本诊断。见 `r7bTransfers`、`r8Hub`、`r9AutomationHub`、`r9CliConfigHub` |
+| D21 | R5-ext | 三类设备、带外确认、L2、签名升级、v2 上线、删钥。见 [接入手册](DEVICE-NODES.md)、`r5ExtNodes`、`deviceNodes` |
 
 ## 冻结工程约束
 
@@ -62,6 +63,7 @@
 | E28 | 定时任务与原文验签、限流、去重、受限申请与事件归并 | `r9Cron`、`r9Webhook`、`r9Dispatcher`、`r9AutomationHub` |
 | E29 | 纯文本、无脚本 Skill、获准引用、本地核准与版本诊断 | `r9ConfigSync`、`r9CliConfigHub`、`r9Desktop`。Windows 本地写入待验证 |
 | E30 | 删除代次、三态简报、同步最小化、工作树回收、切号准入、剪贴板墓碑 | `sqliteMemoryBoundary`、`r6Sessions`、`r8Git`、`r7aProfile`、`r7bClips` |
+| E31 | 双端固定、独立密文、断线冻结、最小能力上线换绑与紧急撤权 | `r5ExtSsh`、`r5ExtHeadless`、`r5ExtNodes`、`r0Recovery`。OpenSSH 实机与用户级 systemd 待 Linux 验证 |
 
 ## 复验步骤与证据判定
 
@@ -73,6 +75,7 @@ git log --oneline --reverse d2227a53..HEAD
 $env:BACKEND_TEST_TIMEOUT_MS = '150000'
 npm.cmd run verify:phase
 npm.cmd run test:boundaries
+npm.cmd run test:r5-ext
 npm.cmd run test:platform-security
 node tests/hubConsoleSmoke.mjs
 npm.cmd --prefix clients/desktop-tauri/ui run typecheck

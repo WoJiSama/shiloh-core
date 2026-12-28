@@ -1,6 +1,6 @@
-# Shiloh v2.2 交付账本
+# Shiloh v2.4 交付账本
 
-[D1–D20、R0 和 E1–E30 逐项验收索引与复验命令](ACCEPTANCE.md) · [上游许可](UPSTREAM-LICENSES.md) · [恢复](RECOVERY.md) · [安全基线](../SECURITY_BASELINE.md)
+[D1–D21、R0 和 E1–E31 逐项验收索引与复验命令](ACCEPTANCE.md) · [上游许可](UPSTREAM-LICENSES.md) · [恢复](RECOVERY.md) · [安全基线](../SECURITY_BASELINE.md)
 
 基线 `main` · `d2227a538f5185075d7354636c10b716dc8df396`
 
@@ -236,3 +236,20 @@
 | `npm run backend:build`、`npm run eval:v2`、`npm run release:verify` | 末尾空行清理后重建 3,405 个输出。独立评测 8 个场景 24/24，7 个必过项 21/21，pass@3 和 pass^3 均为 1，无否决。提交前本地工作树制品校验通过 |
 
 限制与复验范围见 [自动化说明](AUTOMATION.md)。只读 GitHub API、Webhook 和推送适配器用合成数据、本机回环或模拟服务验证。未请求真实 GitHub、推送、部署或登录第三方账户。真实权限范围、检查来源及发布身份需在获准环境复核。设备配置同步仅在 Windows 原生端提供受控落盘，其他平台关闭。缺少 Cargo 和 rustc，未在本机编译或运行 Rust，也没有执行原生签名与安装。设备撤权不能远程抹除离线副本。桌面 UI 依赖与 Chrome 隔离条件同 R5。
+
+## R5-ext · 三层设备接入
+
+承接 v2.2 结账提交 `9070000d4f8c7b43f7984a37f7d11e000c79bb18`。提交 `feat(r5-ext): pin SSH nodes and hand off verified Linux enrollments`。覆盖 D21、E31 及 E3、E4、E7、E16、E18 延伸。
+
+- `protocol/v2` 同步 TS 和 Rust 的设备类型，保留 v1 和 v2 既有帧。控制台 `DeviceNodesPanel` 与 `standaloneDeviceNodes` 提供三组设备、添加节点、审批、只读对账、换绑和紧急撤权。
+- `pinnedSsh`、`sshVault`、迁移 v19、宿主遗忘与恢复隔离。审批和未知结果沿用原执行账本，操作期间不向 Agent 暴露登录态。`headlessRelease`、`headless-release.mjs` 与独立 CI 工作流验证签名、来源、版本和 SHA-256，短效邀请绑定既有设备 ID。
+- Windows 隔离修复位于 `scripts/lib/backend-test-process.mjs` 和 `backend-test-root.mjs`。每批先创建全部独立目录，子进程按规范文件路径选取专用配置根，整批结束统一回收。保留祖先目录核验和并发门禁。8 个并发子进程使用同一相对配置目录名的专项断言通过。
+- [部署条件与复验边界](DEVICE-NODES.md)。Windows 使用可控 SSH 传输、SFTP 帧模拟、合成 Ed25519 签名包及真实回环 HTTP/WS。未登录实际服务器，未执行 Linux 原生安装、真实 CI 签名或 Rust 构建。校验器缺失、Windows 符号链接与 Linux 守护进程测试单列。
+
+| 实跑命令 | 结果 |
+| --- | --- |
+| `npm run test:r5-ext` | 7 文件，24/0/3 |
+| `node tests/hubConsoleSmoke.mjs`、`node tests/consoleFrontendSmoke.mjs` | 实际 Hub 注册与三类节点展示通过。明暗主题三宽度共 317 项通过，无缺失 API、外部请求或浏览器错误 |
+| `npm run verify:phase` | 通过。后端类型、边界 6/0/0、协议、控制台构建与检查、迁移和离线评测通过。portable 650 文件 6,217/0/21，另 Chrome 4 文件 63/0/0，控制台 46 文件 537/0/0。209 个环境依赖文件不具备运行条件 |
+| `npm run test:platform-security` | `BACKEND_TEST_CONCURRENCY=8`，43 文件 221/0/3。无需串行重跑 |
+| `npm run eval:v2`、`npm run release:verify` | 8 场景 24/24、7 项必过集 21/21，pass@3 与 pass^3 均为 1，无否决。提交前工作树制品通过 |

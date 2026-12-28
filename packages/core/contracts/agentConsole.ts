@@ -136,6 +136,8 @@ export const AGENT_CONSOLE_SERVICES: readonly AgentConsoleService[] = Object.fre
   ['GET', '/api/task-center', 'tasks.list'],
   ['POST', '/api/task-center/action', 'tasks.action'],
   ['POST', '/api/task-center/read', 'tasks.read'],
+  ['GET', '/api/device-nodes', 'nodes.list'],
+  ['POST', '/api/device-nodes/action', 'nodes.action'],
   ['GET', '/api/enrollment', 'enrollment.list'],
   ['POST', '/api/enrollment/invite', 'enrollment.invite'],
   ['POST', '/api/enrollment/decision', 'enrollment.decision'],

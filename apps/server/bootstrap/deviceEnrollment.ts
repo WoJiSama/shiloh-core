@@ -150,7 +150,11 @@ export function createDeviceEnrollment({ database: db, tenantId, ownerUserId, de
       if (!invite || !matches(invite.secret_hash, secret) || (invite.preauthorized && platform !== 'linux')) return fail('forbidden')
       if (db.prepare('SELECT 1 FROM enrolled_devices WHERE token_hash=?').get(tokenSha256)) return fail('conflict')
       const verificationCode = randomInt(1_000_000).toString().padStart(6,'0')
-      const deviceId = 'node-' + randomUUID()
+      // A signed upgrade owns exactly one invitation and reuses the logical node ID.
+      const upgrade = db.prepare('SELECT device_id,state FROM ssh_nodes WHERE tenant_id=? AND owner_user_id=? AND invitation_id=?')
+        .get(...scope,invitationId)
+      if (upgrade && (upgrade.state !== 'active' || !invite.preauthorized || invite.kind !== 'HostAgent')) return fail('forbidden')
+      const deviceId = upgrade ? String(upgrade.device_id) : 'node-' + randomUUID()
       const status = invite.preauthorized ? 'approved' : 'pending'
       db.prepare('UPDATE device_invitations SET claimed_at=?,secret_hash=NULL WHERE id=?').run(at,invitationId)
       db.prepare('INSERT INTO enrolled_devices VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(deviceId,...scope,invitationId,tokenSha256,
@@ -168,7 +172,15 @@ export function createDeviceEnrollment({ database: db, tenantId, ownerUserId, de
     },
   }))
   return {
-    services, self,
+    services, self, list,
+    revokeUpgrade(id:string) {
+      if(get(id)?.status==='approved') decide({decision:'revoke',deviceId:id})
+    },
+    upgradeOrigin: () => endpoint,
+    issueUpgrade() {
+      const invitation = issue({ kind:'HostAgent', preauthorizeLinux:true })
+      return { id: invitation.bootstrap.invitationId, bundle: Buffer.from(JSON.stringify(invitation.bootstrap)).toString('base64url') }
+    },
     bind(host: string, port: number) {
       const address = host.includes(':') ? '[' + host + ']' : host
       const candidates = Object.values(networkInterfaces()).flatMap(rows => rows ?? []).filter(r => !r.internal && r.family === 'IPv4')

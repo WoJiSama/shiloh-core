@@ -400,6 +400,48 @@
       "enum": [
         "cli.cancel"
       ]
+    },
+    "DeviceTransport": {
+      "enum": [
+        "desktop-tauri",
+        "headless-daemon",
+        "ssh"
+      ]
+    },
+    "DeviceNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deviceId",
+        "name",
+        "platform",
+        "transport",
+        "capabilities"
+      ],
+      "properties": {
+        "deviceId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "platform": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "transport": {
+          "$ref": "#/$defs/DeviceTransport"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Capability"
+          },
+          "maxItems": 64,
+          "uniqueItems": true
+        }
+      }
     }
   },
   "x-max-frame-bytes": 16384

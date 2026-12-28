@@ -30,7 +30,7 @@ const ts = header + tsDefinitions.join('\n\n') + '\n\nexport type DeviceProtocol
   '\n\nexport const deviceProtocolV2Schema = ' + JSON.stringify(schema, null, 2) + ' as const\n'
 
 function rustName(name) {
-  return name.split(/[_.]/).map(part => part[0].toUpperCase() + part.slice(1).toLowerCase()).join('')
+  return name.split(/[_.-]/).map(part => part[0].toUpperCase() + part.slice(1).toLowerCase()).join('')
 }
 
 function rustFieldName(name) {

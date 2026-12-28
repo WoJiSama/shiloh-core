@@ -79,7 +79,7 @@ function bodySecrets(input: unknown, privateField = false, output: string[] = []
   if (Array.isArray(input)) { for (const value of input) bodySecrets(value, privateField, output, depth + 1); return output }
   if (input && typeof input === 'object') {
     for (const [key, value] of Object.entries(input)) {
-      bodySecrets(value, privateField || /(?:^|[._-])(?:api[-_]?key|access[-_]?token|token|password|oldPassword|newPassword|secret|secrets|cookie|authorization)$/iu.test(key), output, depth + 1)
+      bodySecrets(value, privateField || /(?:^|[._-])(?:private[-_]?key|api[-_]?key|access[-_]?token|token|password|oldPassword|newPassword|secret|secrets|cookie|authorization)$/iu.test(key), output, depth + 1)
     }
   }
   return output
@@ -144,7 +144,7 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
   automation?: ReturnType<typeof import('./standaloneAutomation.js').createStandaloneAutomation>
   transfers?: ReturnType<typeof import('./standaloneTransfers.js').createStandaloneTransfers>
   enrollment?: {
-    secure?(req: http.IncomingMessage): boolean
+    secure?(req: http.IncomingMessage, consoleSession?: boolean): boolean
     bind(address: string, port: number): void
     receive(path: string, req: http.IncomingMessage, data: AgentConsoleJson): AgentConsoleJson
   }
@@ -383,13 +383,18 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
     const selected = candidates[0]
     if (!selected) return fail(matching.length ? 'method_not_allowed' : 'not_found')
     const { service } = selected
+    if (service.operation.startsWith('nodes.') && (!options.enrollment?.secure?.(req, true) ||
+        req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin' || Object.keys(query).length)) return fail('forbidden')
     const params: Record<string, string> = Object.create(null)
     selected.segments.forEach((segment, index) => { if (segment.param) params[segment.param] = token(segments[index], 256) })
     let body: Record<string, AgentConsoleJson> = Object.create(null) as Record<string, AgentConsoleJson>, bytes: Buffer | undefined
     if (service.method !== 'GET') {
       const input = await readBody(req, service.maxBodyBytes ?? 2 * 1024 * 1024)
       if (service.body === 'bytes') bytes = input
-      else body = jsonBody(input, req.headers['content-type'] ?? '')
+      else {
+        try { body = jsonBody(input, req.headers['content-type'] ?? '') }
+        finally { if (service.operation === 'nodes.action') input.fill(0) }
+      }
     }
     let binding: AgentBindingSnapshot | undefined
     if (service.scope === 'conversation') {

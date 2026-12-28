@@ -91,6 +91,16 @@ export interface Cancel {
 
 export type CancelCapability = "cli.cancel"
 
+export type DeviceTransport = "desktop-tauri" | "headless-daemon" | "ssh"
+
+export interface DeviceNode {
+  readonly deviceId: Identifier
+  readonly name: string
+  readonly platform: Identifier
+  readonly transport: DeviceTransport
+  readonly capabilities: readonly Capability[]
+}
+
 export type DeviceProtocolV2Frame = Hello | Welcome | Heartbeat | Stream | Receipt | ReceiptAck | Job | Cancel
 
 export const DEVICE_PROTOCOL_V2_MAX_FRAME_BYTES = 16384
@@ -497,6 +507,48 @@ export const deviceProtocolV2Schema = {
       "enum": [
         "cli.cancel"
       ]
+    },
+    "DeviceTransport": {
+      "enum": [
+        "desktop-tauri",
+        "headless-daemon",
+        "ssh"
+      ]
+    },
+    "DeviceNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deviceId",
+        "name",
+        "platform",
+        "transport",
+        "capabilities"
+      ],
+      "properties": {
+        "deviceId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "platform": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "transport": {
+          "$ref": "#/$defs/DeviceTransport"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Capability"
+          },
+          "maxItems": 64,
+          "uniqueItems": true
+        }
+      }
     }
   },
   "x-max-frame-bytes": 16384

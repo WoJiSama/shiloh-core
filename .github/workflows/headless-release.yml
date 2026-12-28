@@ -1,0 +1,75 @@
+name: Headless daemon release
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/headless-release.mjs'
+      - 'scripts/host-agent.mjs'
+      - 'apps/server/bootstrap/headlessRelease.ts'
+      - 'tests/r5ExtHeadless.test.js'
+      - 'package-lock.json'
+      - '.github/workflows/headless-release.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Headless daemon release version
+        required: true
+        type: string
+      sign_release:
+        description: Sign and publish an immutable GitHub Actions artifact
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.15.0'
+      - run: npm ci --ignore-scripts
+      - run: npm run backend:build
+      - run: node --test tests/r5ExtHeadless.test.js
+
+  signed-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.sign_release && github.ref == 'refs/heads/main' && github.ref_protected
+    needs: verify
+    runs-on: ubuntu-24.04
+    environment: headless-release
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.15.0'
+      - run: npm ci --ignore-scripts
+      - name: Sign release
+        env:
+          SHILOH_HEADLESS_RELEASE_PRIVATE_KEY: ${{ secrets.SHILOH_HEADLESS_RELEASE_PRIVATE_KEY }}
+          SHILOH_HEADLESS_RELEASE_PUBLIC_KEY: ${{ vars.SHILOH_HEADLESS_RELEASE_PUBLIC_KEY }}
+          SHILOH_HEADLESS_RELEASE_SOURCE: ${{ vars.SHILOH_HEADLESS_RELEASE_SOURCE }}
+          RELEASE_SOURCE: ${{ github.repository }}
+          RELEASE_COMMIT: ${{ github.sha }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          node scripts/headless-release.mjs --directory "$RUNNER_TEMP/headless-release" \
+            --source "$RELEASE_SOURCE" --commit "$RELEASE_COMMIT" --version "$RELEASE_VERSION"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: headless-daemon-${{ inputs.version }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/headless-release/headless.mjs
+            ${{ runner.temp }}/headless-release/manifest.json
+            ${{ runner.temp }}/headless-release/manifest.sig
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: false

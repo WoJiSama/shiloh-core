@@ -52,7 +52,7 @@ function createFakeProvider(responder: (userPayload: string) => string): {
   return { provider, calls }
 }
 
-test('schema v18 migrates cleanly from v1 on in-memory SQLite', () => {
+test('schema v19 migrates cleanly from v1 on in-memory SQLite', () => {
   const db = openUnifiedSqliteDatabase({ filename: ':memory:' })
   try {
     db.exec(`
@@ -68,11 +68,11 @@ test('schema v18 migrates cleanly from v1 on in-memory SQLite', () => {
     assert.equal(getUnifiedSqliteSchemaVersion(db), 1)
 
     const upgraded = applyUnifiedSqliteMigrations(db, 200)
-    assert.equal(upgraded, 18)
-    assert.equal(getUnifiedSqliteSchemaVersion(db), 18)
+    assert.equal(upgraded, 19)
+    assert.equal(getUnifiedSqliteSchemaVersion(db), 19)
 
     // Re-applying is idempotent
-    assert.equal(applyUnifiedSqliteMigrations(db, 300), 18)
+    assert.equal(applyUnifiedSqliteMigrations(db, 300), 19)
 
     const tables = (db.prepare(`
       SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (
