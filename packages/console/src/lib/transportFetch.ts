@@ -39,6 +39,7 @@ export function clearConsoleToken(): void {
 
 export function consoleFetch(path: string, init: RequestInit = {}, fetchImpl: typeof fetch = fetch): Promise<Response> {
   const headers = new Headers(init.headers)
+  headers.set('x-shiloh-messages','1')
   const credential = consoleToken()
   if (credential) headers.set('x-console-token', credential)
   if (init.body && !(init.body instanceof FormData) && !headers.has('content-type')) {

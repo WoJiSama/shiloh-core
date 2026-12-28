@@ -18,7 +18,7 @@ export interface ShilohJournalServiceOptions {
   readonly getJournalHour?: () => number
   readonly getDeliver?: () => boolean
   readonly getRespectQuietHours?: () => boolean
-  readonly deliverJournal?: (entry: ShilohJournalEntry, signal?: AbortSignal) => Promise<boolean>
+  readonly deliverJournal?: (entry: ShilohJournalEntry, signal?: AbortSignal, requested?: boolean) => Promise<boolean>
   readonly modelProvider?: StreamingModelProvider
   readonly resolveModel?: () => string
   readonly listRecentGoalFindings?: (sinceMs: number, throughMs: number) => Promise<readonly string[]> | readonly string[]
@@ -341,7 +341,7 @@ export function createShilohJournalService(options: ShilohJournalServiceOptions)
     const shouldDeliver = Boolean(deliverJournal) && !signal.aborted && ((scheduled && getDeliver()) || input.deliver === true)
     if (shouldDeliver && deliverJournal) {
       try {
-        await deliverJournal(saved, signal)
+        await deliverJournal(saved, signal, !scheduled && input.deliver === true)
       } catch {
         // Delivery failure must not roll back or fail an already persisted journal entry.
       }

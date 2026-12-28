@@ -46,6 +46,9 @@ test('container setup ticket only authorizes first-user setup and can succeed on
   assert.equal((await state(active.base,key)).status,400)
   assert.equal((await state(active.base,{'x-console-token':token})).status,200)
   assert.equal((await attempt(active.base)).status,403)
+  assert.deepEqual(await (await attempt(active.base,{'x-shiloh-messages':'1'})).json(),{
+    error:'forbidden',message:{code:'forbidden',params:{},retryable:false},
+  })
   assert.equal((await attempt(active.base,{'x-console-token':token})).status,403)
   assert.equal((await fetch(active.base+'/api/auth/setup?setupTicket='+token,
     {method:'POST',headers:key})).status,400)

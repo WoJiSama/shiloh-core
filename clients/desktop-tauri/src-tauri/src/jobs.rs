@@ -40,6 +40,7 @@ struct LivePipe {
     seq: u64,
     sent: u64,
     recent: String,
+    floor: u64,
 }
 
 impl LiveTurn {
@@ -47,9 +48,16 @@ impl LiveTurn {
         Self { generation, expiry, stop: Notify::new(), pipe: Mutex::new(LivePipe::default()) }
     }
 
-    pub fn watch(&self, start: bool, id: String, epoch: u64) {
+    pub fn watch(&self, start: bool, id: String, epoch: u64, after_seq: u64) {
         if let Ok(mut pipe) = self.pipe.lock() {
-            if start { pipe.watch = Some((id,epoch)); }
+            if start {
+                pipe.watch = Some((id,epoch));
+                // Reject queued output from a prior watch. Sequence zero is
+                // also the protocol's empty-cursor sentinel.
+                pipe.floor = pipe.seq.max(if after_seq == 0 { 0 } else { after_seq.saturating_add(1) });
+                let acknowledged = if after_seq == 0 { 0 } else { after_seq.saturating_add(1) };
+                pipe.sent = pipe.sent.min(acknowledged);
+            }
             else if pipe.watch.as_ref().is_some_and(|(key,e)| key == &id && *e == epoch) { pipe.watch = None; }
             else { return; }
             pipe.credits = 0;
@@ -69,13 +77,18 @@ impl LiveTurn {
         }
     }
 
-    fn emit(&self, id: &str, output: &mpsc::Sender<Frame>, event: (CliLiveKind, &str)) {
+    pub fn may_send(&self, seq: u64, kind: &CliLiveKind) -> bool {
+        self.pipe.lock().is_ok_and(|pipe| pipe.watch.is_some() && (seq >= pipe.floor || *kind == CliLiveKind::Gap))
+    }
+
+    fn emit(&self, id: &str, output: &mpsc::Sender<Frame>, event: (CliLiveKind, &str), device_secret: &str) {
         let Ok(mut pipe) = self.pipe.lock() else { return };
         let (mut kind, mut text) = event;
         let seq = pipe.seq;
         pipe.seq += 1;
         let combined = format!("{}{}",pipe.recent,text);
-        if text.len() > 2048 || !shareable(&combined) {
+        if text.is_empty() || text.len() > 2048 || !shareable(&combined) ||
+            (!device_secret.is_empty() && combined.contains(device_secret)) {
             kind = CliLiveKind::Gap;
             text = "…";
             pipe.recent.clear();
@@ -94,10 +107,23 @@ impl LiveTurn {
 
     fn flush_gap(&self, id: &str, output: &mpsc::Sender<Frame>) {
         let Ok(mut pipe) = self.pipe.lock() else { return };
+        pipe.recent.clear();
         if pipe.sent < pipe.seq && pipe.watch.is_some() && pipe.credits > 0 && output.try_send(Frame::CliLive {
             execution_id:id.to_owned(), lease_generation:self.generation, seq:pipe.seq-1,
             kind:CliLiveKind::Gap, text:"…".into(), progress:None,
         }).is_ok() { pipe.credits -= 1; pipe.sent = pipe.seq; }
+    }
+
+    pub fn catch_up(&self, id: &str, output: &mpsc::Sender<Frame>) {
+        let Ok(mut pipe) = self.pipe.lock() else { return };
+        if pipe.floor == 0 || pipe.sent >= pipe.floor || pipe.watch.is_none() || pipe.credits == 0 { return; }
+        if output.try_send(Frame::CliLive {
+            execution_id:id.to_owned(), lease_generation:self.generation, seq:pipe.floor-1,
+            kind:CliLiveKind::Gap, text:"…".into(), progress:None,
+        }).is_ok() {
+            pipe.credits -= 1;
+            pipe.sent = pipe.floor;
+        }
     }
 }
 
@@ -329,16 +355,16 @@ impl Jobs {
         let cwd = collection::directory(&grant.root)?;
         if !self.begin(&frame,None)? { return Ok(()); }
         let result: Result<(ReceiptStatus,String)> = async {
-            let prompt = claim_briefing(client,identity,briefing_id,briefing_sha256).await?;
+            let prompt = tokio::select! {
+                biased;
+                _ = live.stop.notified() => return Ok((ReceiptStatus::Failed,digest(b"interrupted"))),
+                result = claim_briefing(client,identity,briefing_id,briefing_sha256) => result?,
+            };
             let check = || matches!(authorized(&self.directory,&frame),Ok((_,ref current)) if current == &grant_hash);
-            if !check() || *expires_at <= now_ms() { return Err(DENIED.into()); }
+            if !check() || *expires_at <= now_ms() || prompt.contains(identity.token.as_str()) { return Err(DENIED.into()); }
             let stop = live.stop.notified();
-            let emit = |event: (CliLiveKind, &str)| live.emit(id,&output,event);
-            let (status,evidence) = execute_codex(executable,cwd,session_id,&prompt,*expires_at,stop,check,emit,true).await?;
-            if evidence == digest(b"interrupted") {
-                let _ = output.send(Frame::CliInterruptAck {execution_id:id.clone(),lease_generation:*generation}).await;
-            }
-            Ok((status,evidence))
+            let emit = |event: (CliLiveKind, &str)| live.emit(id,&output,event,&identity.token);
+            execute_codex(executable,cwd,session_id,&prompt,*expires_at,stop,check,emit,true).await
         }.await;
         live.flush_gap(id,&output);
         let (status,evidence) = result.unwrap_or((ReceiptStatus::Failed,digest(b"briefing-or-local-policy")));
@@ -420,7 +446,7 @@ impl Jobs {
     }
 }
 
-async fn claim_briefing(client: &reqwest::Client, identity: &Identity, id: &str, sha256: &str) -> Result<String> {
+async fn claim_briefing(client: &reqwest::Client, identity: &Identity, id: &str, sha256: &str) -> Result<zeroize::Zeroizing<String>> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Briefing { prompt: String }
@@ -428,12 +454,13 @@ async fn claim_briefing(client: &reqwest::Client, identity: &Identity, id: &str,
     let mut response = client.post(url).bearer_auth(&identity.token)
         .json(&serde_json::json!({"deviceId":identity.device_id.as_ref().ok_or(DENIED)?,"briefingId":id}))
         .send().await.map_err(|_| DENIED)?.error_for_status().map_err(|_| DENIED)?;
-    let mut body = Vec::new();
+    let mut body = zeroize::Zeroizing::new(Vec::new());
     while let Some(chunk) = response.chunk().await.map_err(|_| DENIED)? {
         if body.len() + chunk.len() > 98_320 { return Err(DENIED.into()); }
         body.extend_from_slice(&chunk);
     }
     let Briefing {prompt} = serde_json::from_slice(&body).map_err(|_| DENIED)?;
+    let prompt = zeroize::Zeroizing::new(prompt);
     if prompt.trim().is_empty() || prompt.len() > 16_384 || prompt.contains('\0') || digest(prompt.as_bytes()) != sha256 {
         return Err(DENIED.into());
     }
@@ -543,7 +570,9 @@ async fn execute_codex(
                     match (event["type"].as_str(),event["item"]["type"].as_str()) {
                         (Some("item.completed"),Some("agent_message")) => {
                             if let Some(text) = event["item"]["text"].as_str() {
-                                let kind = if text.trim_end().ends_with(['?','？']) { CliLiveKind::Question } else { CliLiveKind::Output };
+                                let kind = if matches!(text.trim_end().chars().last(),Some('?' | '？')) {
+                                    CliLiveKind::Question
+                                } else { CliLiveKind::Output };
                                 emit((kind,text));
                             }
                         }
@@ -586,6 +615,45 @@ async fn execute_codex(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_watch_drops_uncredited_output_and_reconnects_with_a_gap() {
+        let turn = LiveTurn::new(1,now_ms()+60_000);
+        let (tx,mut rx) = mpsc::channel(8);
+        turn.watch(true,"watch".into(),1,0);
+        turn.credit(1);
+        turn.emit("execution",&tx,(CliLiveKind::Output,"first"),"");
+        turn.emit("execution",&tx,(CliLiveKind::Output,"over budget"),"");
+        assert!(matches!(rx.try_recv().unwrap(),Frame::CliLive{seq:0,..}));
+        assert!(rx.try_recv().is_err());
+        turn.disconnected();
+        assert!(!turn.may_send(0,&CliLiveKind::Output));
+        turn.emit("execution",&tx,(CliLiveKind::Question,"while disconnected?"),"");
+        turn.watch(true,"watch".into(),1,0);
+        turn.credit(2);
+        turn.catch_up("execution",&tx);
+        assert!(matches!(rx.try_recv().unwrap(),Frame::CliLive{seq:2,kind:CliLiveKind::Gap,..}));
+        turn.emit("execution",&tx,(CliLiveKind::Output,"back"),"");
+        assert!(matches!(rx.try_recv().unwrap(),Frame::CliLive{seq:3,..}));
+        assert!(!turn.may_send(0,&CliLiveKind::Output));
+        turn.watch(false,"different".into(),1,0);
+        assert!(turn.may_send(3,&CliLiveKind::Output));
+        turn.watch(false,"watch".into(),1,0);
+        assert!(!turn.may_send(3,&CliLiveKind::Output));
+    }
+
+    #[test]
+    fn native_live_filter_checks_more_than_two_fragments() {
+        let turn = LiveTurn::new(1,now_ms()+60_000);
+        let (tx,mut rx) = mpsc::channel(8);
+        turn.watch(true,"watch".into(),1,0);
+        turn.credit(8);
+        for fragment in ["a","pi","_","key=value"] {
+            turn.emit("execution",&tx,(CliLiveKind::Output,fragment),"");
+        }
+        for _ in 0..3 { assert!(matches!(rx.try_recv().unwrap(),Frame::CliLive{kind:CliLiveKind::Output,..})); }
+        assert!(matches!(rx.try_recv().unwrap(),Frame::CliLive{kind:CliLiveKind::Gap,text,..} if !text.contains("value")));
+    }
     fn fixture() -> PathBuf {
         let p = std::env::temp_dir().canonicalize().unwrap().join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir(&p).unwrap();

@@ -1,4 +1,8 @@
 export const zhCN = {
+  "tasks.bindRole": "绑定角色（可选）",
+  "tasks.withoutRole": "不绑定角色",
+  "tasks.roleSession": "角色会话",
+  "tasks.chooseFocus": "请选择已在工作台绑定设备的角色会话。",
   "tasks.description": "创建任务、批准执行并管理自动触发规则。",
   "tasks.all": "全部任务",
   "tasks.advanced": "高级任务管理",
@@ -40,6 +44,10 @@ export const zhCN = {
 } as const
 
 export const enUS = {
+  "tasks.bindRole": "Link a role (optional)",
+  "tasks.withoutRole": "No role",
+  "tasks.roleSession": "Role conversation",
+  "tasks.chooseFocus": "Choose a role conversation with a device selected in Workspace.",
   "tasks.description": "Create tasks, approve execution, and manage automation rules.",
   "tasks.all": "All tasks",
   "tasks.advanced": "Advanced task management",

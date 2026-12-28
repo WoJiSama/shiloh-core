@@ -1,3 +1,4 @@
+import { enableOwnerAlerts } from './helpers/ownerNotifications.js'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -209,6 +210,7 @@ test('companion_presence Flow Guard defers non-critical bubbles and flushes one 
     resolveChatBackend: () => ({ apiUrl: 'https://llm.example/v1', apiKey: 'test-key', model: 'test-model' }),
     fetch: async () => sseReply('ok'),
   })
+  await enableOwnerAlerts(runtime)
   const sentFrames: DeviceGatewayFrame[] = []
   try {
     const ticket = runtime.deviceGateway.issuePairingTicket({
@@ -241,9 +243,9 @@ test('companion_presence Flow Guard defers non-critical bubbles and flushes one 
     // Non-critical scheduled bubbles must be deferred via ownerBridge.deliverOwnerEvent.
     await runtime.ownerBridge.deliverOwnerEvent({
       id: 'evt-briefing-1',
-      category: 'schedule',
-      source: 'butler_briefing',
-      severity: 'info',
+      category: 'ops_metric',
+      source: 'backup_monitor',
+      severity: 'warn',
       title: '晚间简报',
       summary: '今天已完成 2 项任务',
       payload: {},
@@ -253,9 +255,9 @@ test('companion_presence Flow Guard defers non-critical bubbles and flushes one 
     })
     await runtime.ownerBridge.deliverOwnerEvent({
       id: 'evt-goal-1',
-      category: 'schedule',
-      source: 'goal_tracker',
-      severity: 'info',
+      category: 'device_alert',
+      source: 'device_monitor',
+      severity: 'warn',
       title: '目标进展',
       summary: 'Aurora 发布了新版本',
       payload: {},

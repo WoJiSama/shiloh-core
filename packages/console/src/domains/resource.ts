@@ -1,4 +1,4 @@
-﻿import { onScopeDispose, ref, shallowRef } from 'vue'
+import { onScopeDispose, ref, shallowRef, toValue, watch, type MaybeRefOrGetter } from 'vue'
 import { ApiError } from '../lib/api'
 import { consoleQueries } from '../lib/consoleQueries'
 import { consoleTransport } from '../lib/consoleTransport'
@@ -26,7 +26,7 @@ export function publicError(locale: Locale, error: unknown): string {
   return translatePublicMessage(locale, { code: 'unknown' })
 }
 
-export function useDomainResource<T>(path: string, tag: string) {
+export function useDomainResource<T>(path: MaybeRefOrGetter<string>, tag: string) {
   const data = shallowRef<T>()
   const error = shallowRef<unknown>()
   const loading = ref(true)
@@ -36,7 +36,7 @@ export function useDomainResource<T>(path: string, tag: string) {
     loading.value = true
     error.value = undefined
     try {
-      const next = await consoleTransport.query<T>(path, [tag])
+      const next = await consoleTransport.query<T>(toValue(path), [tag])
       if (current === generation) data.value = next
     } catch (cause) {
       if (current === generation) error.value = cause
@@ -51,7 +51,10 @@ export function useDomainResource<T>(path: string, tag: string) {
     generation += 1
     unsubscribe()
   })
-  void load()
+  watch(() => toValue(path), () => {
+    data.value = undefined
+    void load()
+  }, { immediate: true, flush: 'sync' })
   return {
     data,
     error,

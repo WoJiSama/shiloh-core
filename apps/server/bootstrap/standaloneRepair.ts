@@ -18,6 +18,7 @@ interface Options {
   now():number;allowsText(text:string):boolean;config:string|undefined
   gates:Pick<ReturnType<typeof createStandaloneEvaluation>,'inspect'|'get'|'failureSummary'>
   development:Pick<ReturnType<typeof createStandaloneDevelopment>,'repairWorkspace'|'repairAuthority'>
+  captureLesson?():((input:{path:string;repositoryId:string;tool:RepairTool})=>void)|undefined
   poll?:(signal:AbortSignal)=>Promise<void>
 }
 interface Plan {
@@ -133,6 +134,7 @@ export function createStandaloneRepair(options:Options) {
     let run=initial,sha=target.expectedCommitSha,previous:string|undefined
     let artifactId:string|undefined,writing=false
     const patches:string[]=[]
+    const recordLesson=options.captureLesson?.()
     const check=()=>{
       const grant=lookup(taskId)
       if (stop.aborted || !live() || !grant || grant.closed!==null || grant.approved_by!==by || grant.authority_hash!==version ||
@@ -142,6 +144,10 @@ export function createStandaloneRepair(options:Options) {
     function finish(reason:string,result?:unknown) {
       settle(run,reason==='accepted'?'succeeded':'failed',reason,[sha,result],artifactId)
       close(taskId,reason)
+      if (reason==='accepted' && patches.length && previous && executions.getExecution(run)?.status==='succeeded') {
+        try { recordLesson?.({path:p.path,repositoryId:String(target.repositoryId),tool:p.tool}) }
+        catch { /* Draft creation never influences the execution receipt. */ }
+      }
     }
     try {
       for (;;) {

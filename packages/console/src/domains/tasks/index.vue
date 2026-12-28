@@ -7,6 +7,8 @@ import { formatDate, formatRelativeTime, RawContent, useUiPreferences, type Mess
 import { post, publicError, taskStatus, useDomainResource } from '../resource'
 import '../domain.css'
 
+interface RoleSession { sessionId: string; personaId: string; title: string; revision: number; focusDeviceId: string | null }
+interface Roles { roles: { personaId: string; name: string }[]; sessions: RoleSession[]; devices: { deviceId: string }[] }
 interface Snapshot { tasks: CenterTask[]; sessions: TaskSession[]; selfDeviceId: string }
 interface IdleSource {
   kind: 'idle_quota_window'; provider: string; deviceId: string; profileId: string
@@ -27,6 +29,12 @@ const router = useRouter()
 const { t, locale } = useUiPreferences()
 const { data, error, loading, refresh } = useDomainResource<Snapshot>('/api/task-center', 'task-center')
 const { data: automation, error: automationError, loading: automationLoading } = useDomainResource<Automation>('/api/automation', 'automation')
+const { data: roles } = useDomainResource<Roles>('/api/workspace-sessions', 'workspace-sessions')
+const chosenRole = ref('')
+const chosenRoleSession = ref('')
+const roleSessions = computed(() => roles.value?.sessions.filter((item) => item.personaId === chosenRole.value) ?? [])
+const roleSession = computed(() => roleSessions.value.find((item) => item.sessionId === chosenRoleSession.value))
+const focusedDevice = computed(() => roles.value?.devices.find((item) => item.deviceId === roleSession.value?.focusDeviceId)?.deviceId)
 const busy = ref(false)
 const actionError = shallowRef<unknown>()
 const createDialog = ref<HTMLDialogElement>()
@@ -40,8 +48,10 @@ const tabs = ['all', 'approvals', 'rules'] as const
 const tab = computed(() => tabs.find((key) => key === route.query.view) ?? 'all')
 const rows = computed(() => (data.value?.tasks ?? []).filter((task) => tab.value !== 'approvals' || task.status === 'pending'))
 const selected = computed(() => rows.value.find((task) => task.taskId === selectedId.value) ?? rows.value[0])
+watch(chosenRole, () => { chosenRoleSession.value = ''; chosenSession.value = '' })
+watch(chosenRoleSession, () => { chosenSession.value = '' })
 const candidates = computed(() => (data.value?.sessions ?? []).filter((session) => !session.archived && session.provider === 'codex' &&
-  session.remoteTurn === true && (session.modelGrantedUntil ?? 0) > Date.now()))
+  (!chosenRole.value || session.deviceId === focusedDevice.value) && session.remoteTurn === true && (session.modelGrantedUntil ?? 0) > Date.now()))
 watch(() => route.query.task, (id) => { if (typeof id === 'string') selectedId.value = id }, { immediate: true })
 watch(() => selected.value?.approvalId, () => { approvalConfirmed.value = false })
 
@@ -82,20 +92,24 @@ function taskAction<T>(body: object) {
 
 function create() {
   const session = candidates.value.find((item) => JSON.stringify(sessionKey(item)) === chosenSession.value)
-  if (!session || !prompt.value.trim()) return
+  const binding = roleSession.value
+  if (!session || !prompt.value.trim() || (chosenRole.value && (!binding || focusedDevice.value !== session.deviceId))) return
+  const role = binding && chosenRole.value ? { sessionId: binding.sessionId, personaId: binding.personaId, revision: binding.revision } : undefined
   return perform(async () => {
     const key = sessionKey(session)
     const instruction = prompt.value.trim()
-    const fingerprint = JSON.stringify({ key, instruction })
+    const fingerprint = JSON.stringify({ key, instruction, role })
     if (createRequest?.fingerprint !== fingerprint) createRequest = { fingerprint, id: crypto.randomUUID() }
     const result = await taskAction<{ taskId: string }>({
-      action: 'submit', capability: 'cli.turn', key, prompt: instruction, requestId: createRequest.id,
+      action: 'submit', capability: 'cli.turn', key, prompt: instruction, requestId: createRequest.id, ...(role ? { role } : {}),
     })
     createRequest = undefined
     selectedId.value = result.taskId
     selectTab('all')
     createDialog.value?.close()
     chosenSession.value = ''
+    chosenRole.value = ''
+    chosenRoleSession.value = ''
     prompt.value = ''
   })
 }
@@ -240,6 +254,13 @@ const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'task
       <form class="domain-section" @submit.prevent="create">
         <h2>{{ t('tasks.create') }}</h2>
         <p v-if="actionError" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
+        <label v-if="roles?.roles.length" class="domain-field">{{ t('tasks.bindRole') }}
+          <select v-model="chosenRole" class="domain-input"><option value="">{{ t('tasks.withoutRole') }}</option><option v-for="role in roles.roles" :key="role.personaId" :value="role.personaId">{{ role.name }}</option></select>
+        </label>
+        <label v-if="chosenRole" class="domain-field">{{ t('tasks.roleSession') }}
+          <select v-model="chosenRoleSession" class="domain-input"><option value="">{{ t('shell.start') }}</option><option v-for="item in roleSessions" :key="item.sessionId" :value="item.sessionId">{{ item.title }}</option></select>
+        </label>
+        <p v-if="chosenRole && !focusedDevice" class="domain-muted">{{ t('tasks.chooseFocus') }}</p>
         <template v-if="candidates.length">
           <label class="domain-field">{{ t('tasks.session') }}
             <select v-model="chosenSession" class="domain-input" required>

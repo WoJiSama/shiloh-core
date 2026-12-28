@@ -1,3 +1,4 @@
+import { enableOwnerAlerts } from './helpers/ownerNotifications.js'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
@@ -418,6 +419,7 @@ async function focusRuntime(t: TestContext) {
     finally { await rm(dataDir, { recursive: true, force: true }) }
   })
   await runtime.start()
+  await enableOwnerAlerts(runtime)
   const gateway = runtime.deviceGateway
   return {
     gateway,
@@ -426,7 +428,7 @@ async function focusRuntime(t: TestContext) {
     },
     notify(id: string) {
       return runtime.ownerBridge.deliverOwnerEvent({
-        id, agentId, trustDomain: 'owner', category: 'schedule', source: 'butler_briefing', severity: 'info',
+        id, agentId, trustDomain: 'owner', category: 'device_alert', source: 'device_monitor', severity: 'warn',
         title: id, summary: `Details for ${id}`, payload: {}, occurredAt: ts,
       })
     },

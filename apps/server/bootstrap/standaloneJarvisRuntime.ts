@@ -442,7 +442,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       scopeKey:bound ? serializeUnifiedScopeKey({trustDomain:'owner',agentId,ownerUserId,scopeKind:'owner',
         scopeId:'work:'+bound.personaId+':'+bound.sessionId}) : ''}
   }
-  const experience=createStandaloneExperience({db:storage.database,now,allowsText,resolveScope:()=>experienceScope(),
+  const experience=createStandaloneExperience({db:storage.database,now,allowsText,resolveScope:(_context,query)=>experienceScope(query.sessionId,query.personaId),
     requestPromotion:(...args)=>cliConfig.requestPromotion(...args)})
   const idleQuota=createStandaloneIdleQuota(storage.database,{...executionScope,agentId},now,quota)
   const jobs: ReturnType<typeof createStandaloneWorkDispatcher> = createStandaloneWorkDispatcher({
@@ -485,6 +485,17 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const repairs=createStandaloneRepair({
     db:storage.database, identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},
     now,signal:transportShutdown.signal,allowsText,executions,config:env.SHILOH_REPAIR_PLANS,development,gates:evaluations,
+    captureLesson() {
+      try {
+        const ticket=experience.capture(experienceScope())
+        return ({path,repositoryId,tool})=>{
+          const remedy={'strip-trailing-space':'Remove trailing whitespace','final-newline':'End the file with a newline',
+            'normalize-eol':'Normalize line endings'}[tool]
+          experience.suggest(ticket,{bucket:'repo_lesson',summary:remedy+' ('+path+')',
+            criteria:{repositoryId,path,keywords:[path.split('/').at(-1)!.slice(0,64)]}},'verified_repair')
+        }
+      } catch { return undefined }
+    },
   })
   const plugins = createStandalonePlugins({
     work:jobs.work,
@@ -797,9 +808,9 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       options.webSearch!(query, signal ?? new AbortController().signal) } : {}),
     ...(options.readWebPage ? { readWebPage: options.readWebPage } : {}),
     useObjectiveQueries: true,
-    deliverFinding: (event, signal) => !canDeliverButlerReport(event.summary)
+    deliverFinding: (event, signal, requested) => !canDeliverButlerReport(event.summary)
       ? Promise.resolve({ deliveredChannels: [], failedChannels: [], recordedInTimeline: false })
-      : ownerBridge.deliverOwnerEvent(event, signal),
+      : ownerBridge.deliverOwnerEvent(event, signal, requested),
     allowsText,
     now,
   })
@@ -1151,7 +1162,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       if (closed || approval.agentId !== agentId || approval.trustDomain !== 'owner') return
       publishApprovalUpdate(approval.id, 'awaiting_approval', 'kernel', approval.createdAt)
       const record = await storage.commitments.get(approval.id)
-      if (!record || record.status !== 'awaiting_approval') return
+      if (!record || record.status !== 'awaiting_approval' || !notifications.claim('approval',approval.id)) return
       await broadcastOwnerEventBubble({
         id: approval.id, category: 'approval_update', source: 'kernel', severity: 'warn',
         title: '等待审批', summary: companionToolLabel(record.title),
@@ -1161,7 +1172,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     onTurnTrace(trace) {
       if (trace.agentId === agentId || otherQqAgents.has(trace.agentId)) return turnTraceStore.record(trace)
     },
-    ...(personaLiving && options.personaCatalog ? { resolveBaseSystemPrompt: resolveTurnPersonaPrompt } : {}),
+    resolveBaseSystemPrompt: resolveTurnPersonaPrompt,
     resolveAssistantSenderName: scope => scope.trustDomain === 'owner' && scope.scopeKind === 'owner' && scope.scopeId.startsWith('web:')
       ? resolvePersonaInfo(scope.scopeId.slice(4)).personaName : undefined,
     formatUserMessage: ({ scope, senderId, senderName, text }) => scope.scopeKind === 'group'
@@ -1265,13 +1276,13 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     modelProvider:admitModel(compression,priorities.briefing),
     resolveModel: resolveAutonomyModel,
     embeddingPort: embeddingAdapter,
-    deliverReflection: async (report, signal) => {
+    deliverReflection: async (report, signal, requested) => {
       if (!canDeliverButlerReport(report.summary)) return false
       const receipt = await ownerBridge.deliverOwnerEvent({
         id: report.id, category: 'schedule', source: 'butler_reflection', severity: 'info',
         title: personaLiving ? '希洛管家自省' : '希洛管家周度回顾', summary: report.summary, payload: { kind: report.kind }, trustDomain: 'owner',
         agentId: options.agentId, occurredAt: report.generatedAt,
-      }, signal)
+      }, signal, requested)
       return receipt.deliveredChannels.length > 0 || receipt.recordedInTimeline
     },
     allowsText,
@@ -1285,13 +1296,13 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     agentId: options.agentId,
     getQuietHours: () => currentSettings.quietHours,
     getEnabled: livingEnabled,
-    async deliverJournal(entry, signal) {
+    async deliverJournal(entry, signal, requested) {
       if (!allowPublicAmbient() || !canDeliverButlerReport(entry.entryText)) return false
       const receipt = await ownerBridge.deliverOwnerEvent({
         id: 'journal-' + entry.dayKey, category: 'schedule', source: 'shiloh_journal', severity: 'info',
         title: '希洛日记 · ' + entry.dayKey, summary: entry.entryText, payload: { dayKey: entry.dayKey },
         trustDomain: 'owner', agentId, occurredAt: entry.createdAt,
-      }, signal)
+      }, signal, requested)
       return receipt.deliveredChannels.length > 0 || receipt.recordedInTimeline
     },
     modelProvider: admitModel(participation,priorities.briefing),
@@ -1703,7 +1714,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const detachApprovalUpdates = eventBus.subscribe(event => {
     if (!closed && event.category === 'approval_update' && event.agentId === agentId && event.trustDomain === 'owner') {
       void pushCompanionState().catch(() => { /* Devices can disconnect before refresh. */ })
-      if (event.severity === 'critical') return broadcastOwnerEventBubble(event)
+      if (event.severity === 'critical' && notifications.allow(event)) return broadcastOwnerEventBubble(event)
     }
   })
 

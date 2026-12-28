@@ -839,3 +839,11 @@ QQ 登录时，本机 NapCat WebUI 只接收宿主发出的鉴权和固定状态
 消息体不授予身份。渠道来源签名与宿主短效票据分别核验，必须匹配原始私聊卡片、账号、操作者、未变更审批和设备租约。允许和拒绝共用一次性随机数，认领与裁决同事务。禁用插件后清理在途授权。普通 QQ 文本不具备按钮审批能力。示例回调网关为独立进程。直播窗口在短暂合并后保留滚动检测上下文，迟到分片可使较早的不完整前缀已可见，禁止将凭据完整拼接输出。
 
 容器专用首次建号标记与普通主人登录隔离。仅明确新建的容器配置允许 POST setup 请求头的一次性票据，检查文件权限、有效期和用户存储锁。已建号不能再用票据。禁止把票据写入日志、URL、浏览器存储和常规控制台令牌。
+
+## Phase 2 integration — owner scopes, delivery and ephemeral data
+
+The Hub resolves both workspace selectors against the signed-in owner before reading or changing experience or role-specific approvals. Omitting both selects the owner view. A role can recall approved owner preferences but cannot edit them. The revision and focus are rechecked before dispatch. Briefings containing recalled notes live in bounded memory and expire with the offer. A restart requires a new offer. Repeated local errors contribute only a scoped fingerprint and require an owner-supplied remedy. A repair creates a draft only after a changed revision passes its gate and has a successful receipt. Neither path can approve a draft.
+
+Unsolicited notifications require a policy claim. An explicit delivery request comes from the trusted call site, never from an event payload. Explicit owner reminders retain their scheduled delivery. The opt-in x-shiloh-messages header returns a closed diagnostic code and safe parameters. Browser credentials, stream content and setup tickets must never appear in diagnostic parameters.
+
+The desktop drains its live queue before final receipt, reports reconnect gaps and discards stale watch frames. CLI execution remains limited to the locally enabled read-only Codex profile. Native approvals and IDE launch must stay unavailable on devices that cannot enforce those capabilities.

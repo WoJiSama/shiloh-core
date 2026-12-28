@@ -1,3 +1,4 @@
+import { enableOwnerAlerts } from './helpers/ownerNotifications.js'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -426,10 +427,16 @@ test('Proactive bubbles reach owner devices and respect quiet hours except for c
   const observer = await hub.connectDesktop('event-observer')
   assert.equal(await desktop.node.setCompanionSession({ requestId: 'checkins', checkInBubblesEnabled: true }), true)
   await desktop.state('checkins')
-  const deliver = (input: Partial<JarvisEvent>) => hub.runtime.ownerBridge.deliverOwnerEvent({
+  const deliver = (input: Partial<JarvisEvent>, requested = input.id?.startsWith('quiet-')!==true) => hub.runtime.ownerBridge.deliverOwnerEvent({
     id: 'briefing', agentId, trustDomain: 'owner', category: 'schedule', source: 'butler_briefing', severity: 'info',
     title: '今日简报', summary: '两项待办。', payload: {}, occurredAt: ts, ...input,
-  })
+  }, undefined, requested)
+  await deliver({id:'silent-briefing'},false)
+  await hub.runtime.eventBus.publish({ id:'silent-device-alert',category:'device_alert', source:'fixture', severity:'critical',
+    title:'Silent by default',summary:'Unsolicited',trustDomain:'owner',agentId })
+  await desktop.flush()
+  assert.deepEqual(desktop.received('companion_bubble'),[])
+  await enableOwnerAlerts(hub.runtime)
   await deliver({})
   await deliver({ id: 'goal', category: 'feed_update', source: 'butler_goal_tracker', title: '目标进展' })
   await deliver({ id: 'checkin', category: 'custom', source: 'checkin', title: '你还好吗？' })
@@ -472,6 +479,7 @@ test('Proactive bubbles reach owner devices and respect quiet hours except for c
 test('Split credentials, unsanitized tool text, and out-of-scope history stay off companion display frames', { timeout: 15_000 }, async t => {
   const hub = await openHub(t, () => modelReply([{ content: `前缀 ${hostSecret.slice(0, 14)}` }, { content: hostSecret.slice(14) }]))
   const desktop = await hub.connectDesktop()
+  await enableOwnerAlerts(hub.runtime)
   await hub.runtime.storage.working.appendMessage({ scope: ownerScope('default'), role: 'assistant', senderId: agentId,
     senderName: hostSecret, text: `<tool_call>{"arguments":"hidden-tool-payload"}</tool_call>\n说明文字`, createdAt: ts })
   await hub.runtime.storage.working.appendMessage({ scope: ownerScope('default'), role: 'tool', senderId: agentId,
@@ -502,6 +510,7 @@ test('Foreign devices cannot read or mutate owner sessions and receive no owner 
   const hub = await openHub(t, () => modelReply([{ content: 'Owner-only result' }]))
   const foreign = await hub.connectDesktop('foreign-pc', { owner: 'foreign-owner' })
   const desktop = await hub.connectDesktop()
+  await enableOwnerAlerts(hub.runtime)
   const reads = t.mock.method(hub.runtime.storage.working, 'listRecentMessages')
   const writes = t.mock.method(hub.runtime.settingsStore, 'save')
   assert.equal(await foreign.node.requestCompanionSync('foreign-sync'), true)

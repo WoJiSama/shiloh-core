@@ -6,7 +6,7 @@ import { types } from 'node:util'
 import type { AgentBindingSnapshot } from '../../../packages/plugin-sdk/contracts/agentBinding.js'
 import { AGENT_CONSOLE_SERVICES, AgentConsoleError, MAX_INSTALLED_CONSOLE_SERVICES } from '../../../packages/core/contracts/agentConsole.js'
 import type {
-  AgentConsoleAuthAction, AgentConsoleContext, AgentConsoleCredentials, AgentConsoleGuard, AgentConsoleJson,
+  PublicMessage, AgentConsoleAuthAction, AgentConsoleContext, AgentConsoleCredentials, AgentConsoleGuard, AgentConsoleJson,
   AgentConsoleMethod, AgentConsolePorts, AgentConsolePrincipal, AgentConsoleRequest, AgentConsoleResponse, AgentConsoleService,
 } from '../../../packages/core/contracts/agentConsole.js'
 import { serveFrontend } from '../modules/platform/infrastructure/console/frontendStatic.js'
@@ -15,6 +15,11 @@ import { createSynchronousGuard } from '../modules/runtime/domain/synchronousGua
 
 const statuses = { unauthorized: 401, forbidden: 403, invalid_request: 400, conflict: 409, unavailable: 503,
   not_found: 404, method_not_allowed: 405, body_too_large: 413, request_failed: 500, commit_outcome_unknown: 503, configuration_recovery_required: 503, candidate_stale: 409 } as const
+function publicError(req:http.IncomingMessage,code:keyof typeof statuses) {
+  if (req.headers['x-shiloh-messages']!=='1') return {error:code}
+  const message:PublicMessage={code,params:{},retryable:code==='unavailable'}
+  return {error:code,message}
+}
 const methods = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
 const authActions = new Set(['setup', 'login', 'logout', 'password'])
 const selectors = new Set(['scopeKey', 'bindingToken'])
@@ -449,7 +454,7 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
     const context: AgentConsoleContext = Object.freeze({ principal, ...(binding ? { binding } : {}), ...boundGuard(binding),
       ...(service.operation === 'tasks.watch' ? {reauthorize: () => authorize(service.operation,binding)} : {}) })
     context.ensureCurrent()
-    if (!service.handle) return send(res, 503, JSON.stringify({ error: 'unavailable' }), 'application/json; charset=utf-8', false)
+    if (!service.handle) return send(res, 503, JSON.stringify(publicError(req,'unavailable')), 'application/json; charset=utf-8', false)
     const request: AgentConsoleRequest = Object.freeze({ method: req.method as AgentConsoleMethod, pathname: url.pathname,
       params: Object.freeze(params), query: Object.freeze(query), body: Object.freeze(body), ...(bytes ? { bytes: Uint8Array.from(bytes), contentType: req.headers['content-type'] ?? '' } : {}) })
     const checkResponse = (serialized: string) => {
@@ -545,7 +550,7 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
     void handle(req, res, controller).catch(error => {
       if (res.headersSent || res.destroyed) { res.destroy(); return }
       const code = error instanceof AgentConsoleError && Object.hasOwn(statuses, error.code) ? error.code : 'request_failed'
-      send(res, statuses[code] ?? 500, JSON.stringify({ error: code, ...(['commit_outcome_unknown', 'configuration_recovery_required'].includes(code) ? { requiresRestart: true } : {}),
+      send(res, statuses[code] ?? 500, JSON.stringify({ ...publicError(req,code), ...(['commit_outcome_unknown', 'configuration_recovery_required'].includes(code) ? { requiresRestart: true } : {}),
         ...(code === 'configuration_recovery_required' ? { recoveryRequired: true } : {}) }), 'application/json; charset=utf-8', code)
     }).finally(() => { controller.abort(); active.delete(controller); res.off('close', disconnect) })
   })

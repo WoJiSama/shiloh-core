@@ -302,3 +302,69 @@ test('idle CLI requires a verified local session and runs the fixed template onc
   assert.equal(quota.cliWindows(source)[0].remaining,5)
   await work.close()
 })
+
+test('experience rejects forged query scopes, shares only approved base preferences and enforces both briefing limits',async t=>{
+  const {db,now,advance}=fixture()
+  t.after(()=>db.close())
+  const base={...scope,personaId:'default'}
+  const role={...scope,scopeKey:'work:role:one'}
+  const service=createStandaloneExperience({db,now,allowsText:()=>true,
+    resolveScope(_,query) {
+      if (!query.sessionId) return base
+      if (query.sessionId!=='one' || query.personaId!=='role') throw Error('forbidden')
+      return role
+    }})
+  const [read,write]=service.services
+  const bound={sessionId:'one',personaId:'role'}
+  const request=(query,body)=>write.handle({query,body},context)
+  for (const query of [{tenantId:'other'},{sessionId:'one'},{...bound,ownerUserId:'other'},{...bound,personaId:'other'}]) {
+    await assert.rejects(read.handle({query},context))
+    await assert.rejects(request(query,{action:'save',proposal:{bucket:'global_pref',summary:'test',criteria:{}}}))
+  }
+  const save=async(query,proposal)=>{
+    const draft=(await request(query,{action:'save',proposal})).value.drafts.find(row=>row.summary===proposal.summary)
+    await request(query,{action:'decision',id:draft.id,approve:true})
+    return draft.id
+  }
+  const shared=await save({},{bucket:'global_pref',summary:'Prefer plain language.',criteria:{}})
+  const criteria={environment:{os:'windows'}}
+  await save({},{bucket:'env_stack',summary:'Owner private note',criteria})
+  const ticket=service.capture(role)
+  assert.deepEqual(service.briefing(ticket,criteria).ids,[shared])
+  assert.equal((await read.handle({query:bound},context)).value.entries.length,0)
+  await assert.rejects(request(bound,{action:'feedback',id:shared,helpful:false,executionId:'x'}))
+  for (const summary of ['Test the release.','Read the audit log.','Validate versions.','Inspect disk space.','测'.repeat(440)]) {
+    await save(bound,{bucket:'env_stack',summary,criteria})
+  }
+  const result=service.briefing(ticket,criteria,8192)
+  assert.equal(result.ids.length,3)
+  const {getEncoding}=await import('js-tiktoken')
+  assert.ok(getEncoding('cl100k_base').encode(result.reference).length<=400)
+  assert.doesNotMatch(result.reference,/Owner private note|测/u)
+  advance(60*86_400_000+1)
+  service.maintain()
+  assert.equal(service.briefing(ticket,criteria).ids.length,0)
+  assert.ok(service.list(role).entries.every(row=>row.bucket==='cold_archive'))
+})
+
+test('repeated failures produce a fingerprint-only draft that needs an owner remedy',async t=>{
+  const {db,now}=fixture()
+  t.after(()=>db.close())
+  const service=createStandaloneExperience({db,now,allowsText:()=>true,resolveScope:()=>scope})
+  const ticket=service.capture(scope)
+  const project={repositoryId:'repo',path:'src/library'}
+  const error='unique-error-data-7c41081'
+  assert.equal(service.observeError(ticket,'first',error,project),false)
+  assert.equal(service.observeError(ticket,'first',error,project),false)
+  assert.equal(service.observeError(ticket,'other',error,{...project,repositoryId:'two'}),false)
+  assert.deepEqual(service.list(scope).drafts,[])
+  assert.equal(service.observeError(ticket,'second',error,project),true)
+  assert.equal(service.list(scope).entries.length,0)
+  const [draft]=service.list(scope).drafts
+  assert.equal(draft.source,'repeated_error')
+  assert.ok(!JSON.stringify(db.prepare('SELECT * FROM experience_drafts').all()).includes(error))
+  const action={action:'decision',id:draft.id,approve:true}
+  await assert.rejects(invoke(service.services[1],action))
+  await invoke(service.services[1],{...action,remedy:'Check the package path.'})
+  assert.ok(service.exactError(ticket,{executionId:'third',error,query:project,nextRoundApproved:true}).reference.includes('Check the package path.'))
+})

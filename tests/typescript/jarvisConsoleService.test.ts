@@ -161,7 +161,7 @@ test('Jarvis streams chat incrementally and reads it back from Owner Web working
 
   const clientTurnId = '61d21e46-7a95-11ee-b962-0242ac120002'
   const response = await f.request('/chat/stream', { body: { text: 'Hello Jarvis', clientTurnId, attachments: [{ kind: 'file', name: 'notes.txt' }] } })
-  assert.equal(response.headers.get('cache-control'), 'no-cache, no-transform')
+  assert.equal(response.headers.get('cache-control'), 'no-store, no-transform')
   assert.equal(response.headers.get('connection'), 'keep-alive')
   assert.equal(response.headers.get('x-accel-buffering'), 'no')
   assert.equal(response.headers.get('x-content-type-options'), 'nosniff')

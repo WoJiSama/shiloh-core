@@ -1,3 +1,4 @@
+import { enableOwnerAlerts } from './helpers/ownerNotifications.js'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -200,6 +201,7 @@ test('Phase 5 Live E2E: /ws/devices TCP ServerOpsNode + live /api/jarvis/events/
     })
     assert.equal(locRes.status, 200)
 
+    await enableOwnerAlerts(runtime)
     const alertRes = await api('/events/webhook/ops', {
       body: { title: '备份校验告警', summary: '昨日备份校验耗时偏高', severity: 'warn', category: 'ops_metric' },
     })

@@ -31,7 +31,7 @@ export interface ButlerGoalTrackerOptions {
   readonly readWebPage?: (url: string, signal?: AbortSignal) => Promise<string>
   readonly useObjectiveQueries?: boolean
   readonly eventBus?: JarvisEventBus
-  readonly deliverFinding?: (event: JarvisEvent, signal?: AbortSignal) => Promise<unknown>
+  readonly deliverFinding?: (event: JarvisEvent, signal?: AbortSignal, requested?: boolean) => Promise<unknown>
   readonly allowsText?: (text: string) => boolean
   readonly pollIntervalMs?: number
   readonly now?: () => number
@@ -431,7 +431,7 @@ export function createButlerGoalTracker(options: ButlerGoalTrackerOptions): Butl
     }
     if (!(scheduled && options.collectScheduledFindingsOnly) && finding.changed && goal.notifyOnChange && settings.notifyOnFindings && !suppressedByQuietHours && !signal.aborted) {
       ensureCurrent()
-      await deliverFinding?.(event, signal).catch(() => {})
+      await deliverFinding?.(event, signal, !scheduled).catch(() => {})
     }
     return result
   }

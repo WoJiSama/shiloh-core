@@ -25,7 +25,7 @@ export interface JarvisOwnerBridgeOptions {
 }
 
 export interface JarvisOwnerBridge {
-  deliverOwnerEvent(event: JarvisEvent, signal?: AbortSignal): Promise<JarvisOwnerBridgeDeliveryReport>
+  deliverOwnerEvent(event: JarvisEvent, signal?: AbortSignal, requested?: boolean): Promise<JarvisOwnerBridgeDeliveryReport>
   dispatchScheduledCommitment(record: CommitmentRecord, signal?: AbortSignal): Promise<CommitmentDispatchOutcome>
   mirrorQqOwnerMessage(input: {
     readonly role: 'user' | 'assistant'
@@ -80,8 +80,8 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
   const qqScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, ...(options.scopedOwner ? { ownerUserId } : {}), scopeKind: 'private', scopeId: `qq:${ownerUserId}` }
 
   async function deliver(text: string, payload: MobilePushPayload, platformMessageId: string, signal?: AbortSignal,
-    event?: JarvisEvent, qqSource?: { accountId: string; agentId: string }): Promise<JarvisOwnerBridgeDeliveryReport> {
-    const permitted = !event || !options.allowBackground || options.allowBackground(event)
+    event?: JarvisEvent, qqSource?: { accountId: string; agentId: string }, requested = false): Promise<JarvisOwnerBridgeDeliveryReport> {
+    const permitted = !signal?.aborted && (requested || !event || !options.allowBackground || options.allowBackground(event))
     const createdAt = now()
     const append = (notification: object) => storage.working.appendMessage({
       scope: webScope, senderId: qqSource?.agentId ?? agentId, senderName: getPersonaName(), role: 'assistant', text, platformMessageId, createdAt,
@@ -133,7 +133,7 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
   }
 
   return {
-    async deliverOwnerEvent(event, signal) {
+    async deliverOwnerEvent(event, signal, requested = false) {
       if (event.agentId !== agentId) return { deliveredChannels: [], failedChannels: [], recordedInTimeline: false }
 
       const title = cleanTitle(event.title) || 'Jarvis 通知'
@@ -167,7 +167,7 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
       return deliver(text, {
         title: event.title, body: voicedBody ?? event.summary, severity: event.severity, category: event.category, deepLink,
         ...(event.dedupeKey ? { dedupeKey: event.dedupeKey } : {}), occurredAt: event.occurredAt,
-      }, `jarvis-event:${event.id}`, signal, deliveryEvent)
+      }, `jarvis-event:${event.id}`, signal, deliveryEvent, undefined, requested)
     },
 
     async dispatchScheduledCommitment(record, signal) {
@@ -224,7 +224,7 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
       }, platformMessageId, signal, {
         id: platformMessageId, category: 'schedule', source: 'scheduler', severity, title, summary: voicedBody ?? (note || heading),
         payload: {}, trustDomain: record.trustDomain, agentId, occurredAt,
-      }, qqSource)
+      }, qqSource, !event && (record.kind === 'reminder' || record.kind === 'recurring_task'))
       return report.recordedInTimeline || report.deliveredChannels.length > 0
         ? { status: 'completed', resultJson: JSON.stringify(report) }
         : { status: 'failed', reason: 'owner_delivery_failed' }

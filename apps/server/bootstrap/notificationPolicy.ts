@@ -60,7 +60,7 @@ export function createNotificationPolicy(options:{
     if (event.trustDomain!=='owner'||event.agentId!==options.agentId) return false
     if (approved.delete(event)) return true
     if (event.category==='approval_update' && event.payload.status==='awaiting_approval') return claim('approval',event.id)
-    return event.severity==='critical' && ['device_alert','ops_metric'].includes(event.category) &&
+    return (event.severity==='critical' || event.severity==='warn') && ['device_alert','ops_metric','webhook'].includes(event.category) &&
       claim('service',event.dedupeKey??event.id)
   }
   function issue(kind:Kind,key:string,count=1) {

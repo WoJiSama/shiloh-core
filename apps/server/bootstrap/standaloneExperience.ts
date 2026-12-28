@@ -10,13 +10,13 @@ type Bucket = 'global_pref'|'env_stack'|'repo_lesson'|'cold_archive'
 type Criteria = {environment?:Record<string,string>; repositoryId?:string; path?:string; keywords?:string[]; major?:number}
 type Query = Criteria & {goal?:string}
 type Proposal = {bucket:Exclude<Bucket,'cold_archive'>;summary:string;criteria:Criteria;error?:string}
-type Row = {id:string;bucket:Bucket;summary:string;normalized:string;criteria:string;fingerprint:string|null;generation?:number}
+type Row = {id:string;bucket:Bucket;summary:string;normalized:string;criteria:string;fingerprint:string|null;generation?:number;source?:string;last_used_at:number;unhelpful_streak:number}
 type Candidate = {row:Row;score:number}
 interface Options {
   db:DatabaseSync
   now():number
   allowsText(text:string):boolean
-  resolveScope?(context:AgentConsoleContext):ExperienceScope
+  resolveScope?(context:AgentConsoleContext,query:Readonly<Record<string,string>>):ExperienceScope
   requestPromotion?(scope:ExperienceScope,input:{deviceId:string;entryId:string;reference:string;generation:number},signal:AbortSignal):Promise<string>
 }
 const filter='tenant_id=? AND owner_user_id=? AND agent_id=? AND persona_id=? AND subject_id=? AND scope_key=?'
@@ -126,16 +126,28 @@ export function createStandaloneExperience(options:Options) {
       return draftId
     })
   }
-  function observeError(ticket:Generation,executionId:string,error:string) {
+  function observeError(ticket:Generation,executionId:string,error:string,project?:Pick<Criteria,'repositoryId'|'path'>) {
     if (!id(executionId) || typeof error!=='string' || !error.trim() || error.length>2048) return invalid()
     return runSqliteTransaction(db,()=>{
       ensure(ticket)
-      const fingerprint=experienceFingerprint(error)
+      const fingerprint=digest(JSON.stringify([project?.repositoryId,project?.path,experienceFingerprint(error)]))
       db.prepare('INSERT OR IGNORE INTO experience_occurrences VALUES (?,?,?,?,?,?,?,?,?)')
         .run(...bind(ticket.scope),fingerprint,executionId,now())
       const result=db.prepare(`SELECT COUNT(*) AS count FROM experience_occurrences WHERE ${filter} AND fingerprint=?`)
         .get(...bind(ticket.scope),fingerprint)
-      return Number(result?.count)>=2
+      const repeat=Number(result?.count)>=2
+      if (repeat && project?.repositoryId && project.path) {
+        const key=experienceFingerprint(error)
+        if (![...entries(ticket.scope),...drafts(ticket.scope)].some(row=>row.fingerprint===key)) {
+          const {repositoryId,path}=project
+          const criteria={repositoryId,path,keywords:[path.split('/').at(-1)!.slice(0,64)]}
+          const p=proposal({bucket:'repo_lesson',criteria,summary:'Repeated failure '+key.slice(0,12)},allowsText)
+          db.prepare('INSERT OR IGNORE INTO experience_drafts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+            .run(...bind(ticket.scope),randomUUID(),p.bucket,p.summary,normalized(p.summary),JSON.stringify(p.criteria),
+              key,'repeated_error',ticket.generation,now())
+        }
+      }
+      return repeat
     })
   }
   function mergeCandidates(scope:ExperienceScope,draft:Row) {
@@ -143,11 +155,17 @@ export function createStandaloneExperience(options:Options) {
       !opposite(row.normalized,draft.normalized) &&
       ((draft.fingerprint!==null && row.fingerprint===draft.fingerprint) || similar(row.normalized,draft.normalized)>=0.85))
   }
-  function decide(ticket:Generation,draftId:string,approve:boolean,mergeId?:string) {
+  function decide(ticket:Generation,draftId:string,approve:boolean,mergeId?:string,remedy?:unknown) {
     return runSqliteTransaction(db,()=>{
       ensure(ticket)
       const draft=drafts(ticket.scope).find(row=>row.id===draftId)
       if (!draft || draft.generation!==ticket.generation) return missing()
+      if (approve && draft.source==='repeated_error') {
+        const p=proposal({bucket:draft.bucket,criteria:JSON.parse(draft.criteria),summary:remedy},allowsText)
+        if (p.summary===draft.summary) return invalid()
+        draft.summary=p.summary
+        draft.normalized=normalized(p.summary)
+      }
       const matches=mergeCandidates(ticket.scope,draft)
       const merge=matches.find(row=>row.id===mergeId)
       if (approve && ((matches.length>0 && !merge) || (mergeId!==undefined && !merge))) return conflict()
@@ -161,8 +179,11 @@ export function createStandaloneExperience(options:Options) {
             .get(ticket.scope.tenantId,ticket.scope.ownerUserId)?.count
           if (Number(count)>=10) return conflict()
         }
-        if (draft.bucket==='repo_lesson' && entries(ticket.scope).filter(row=>row.bucket==='repo_lesson' &&
-            (JSON.parse(row.criteria) as Criteria).repositoryId===criteria.repositoryId).length>=30) return conflict()
+        if (draft.bucket==='repo_lesson') {
+          const count=db.prepare("SELECT COUNT(*) AS n FROM experience_entries WHERE tenant_id=? AND owner_user_id=? AND bucket='repo_lesson' AND json_extract(criteria,'$.repositoryId')=?")
+            .get(ticket.scope.tenantId,ticket.scope.ownerUserId,criteria.repositoryId!)?.n
+          if (Number(count)>=30) return conflict()
+        }
         db.prepare('INSERT INTO experience_entries VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0)')
           .run(...bind(ticket.scope),draft.id,draft.bucket,draft.summary,draft.normalized,draft.criteria,draft.fingerprint,now())
       }
@@ -179,7 +200,12 @@ export function createStandaloneExperience(options:Options) {
     return runSqliteTransaction(db,()=>{
       ensure(ticket)
       const keywords=normalized(query.goal??'')
-      const candidates:Candidate[]=entries(ticket.scope)
+      // Only approved base preferences are shared. They are never exposed for editing in a role.
+      const base={...ticket.scope,personaId:'default',scopeKey:''}
+      const shared=ticket.scope.scopeKey && base.subjectId===base.ownerUserId && active(base)
+        ? entries(base).filter(row=>row.bucket==='global_pref') : []
+      const candidates:Candidate[]=[...entries(ticket.scope),...shared]
+        .filter(row=>row.unhelpful_streak<2 && row.last_used_at>=now()-60*86_400_000)
         .filter(row=>row.bucket!=='cold_archive')
         .flatMap(row=>{
           const criteria=JSON.parse(row.criteria) as Criteria
@@ -193,6 +219,7 @@ export function createStandaloneExperience(options:Options) {
       let reference=''
       for (const {row} of candidates) {
         if (selected.length===3) break
+        if (selected.some(item=>item.normalized===row.normalized)) continue
         if (row.bucket==='global_pref' && selected.some(item=>item.bucket==='global_pref')) continue
         const candidate=references([...selected,row],maxBytes)
         if (!candidate) continue
@@ -227,6 +254,7 @@ export function createStandaloneExperience(options:Options) {
     return runSqliteTransaction(db,()=>{
       ensure(ticket)
       if (!entries(ticket.scope).some(row=>row.id===entryId)) return missing()
+      nextMaintenance=0
       if (db.prepare('INSERT OR IGNORE INTO experience_feedback VALUES (?,?,?,?)').run(entryId,executionId,+helpful,now()).changes)
         db.prepare('UPDATE experience_entries SET unhelpful_streak=CASE WHEN ? THEN 0 ELSE unhelpful_streak+1 END WHERE id=?')
           .run(+helpful,entryId)
@@ -252,25 +280,28 @@ export function createStandaloneExperience(options:Options) {
     if (!active(scope)) return forbidden()
     return {
       entries:entries(scope).map(({id,bucket,summary,criteria})=>({id,bucket,summary,criteria:JSON.parse(criteria)})),
-      drafts:drafts(scope).map(row=>({id:row.id,bucket:row.bucket,summary:row.summary,criteria:JSON.parse(row.criteria),
+      drafts:drafts(scope).map(row=>({id:row.id,source:row.source,bucket:row.bucket,summary:row.summary,criteria:JSON.parse(row.criteria),
         mergeWith:mergeCandidates(scope,row).map(({id})=>id)})),
     }
   }
+  function selectedScope(context:AgentConsoleContext,query:Readonly<Record<string,string>>={}) {
+    if (!options.resolveScope) return forbidden()
+    if (Object.keys(query).length && (Object.keys(query).length!==2 || !id(query.sessionId) || !id(query.personaId))) return invalid()
+    return options.resolveScope(context,query)
+  }
   const services:AgentConsoleService[]=[
-    {operation:'experience.read',path:'/api/experience',scope:'global',method:'GET',async handle(_request,context){
+    {operation:'experience.read',path:'/api/experience',scope:'global',method:'GET',async handle(request,context){
       context.ensureCurrent()
-      if (!options.resolveScope) return forbidden()
-      return {kind:'json',value:list(options.resolveScope(context))}
+      return {kind:'json',value:list(selectedScope(context,request.query))}
     }},
     {operation:'experience.update',path:'/api/experience',scope:'global',method:'POST',maxBodyBytes:8192,async handle(request,context){
       context.ensureCurrent()
-      if (!options.resolveScope) return forbidden()
-      const ticket=capture(options.resolveScope(context))
+      const ticket=capture(selectedScope(context,request.query))
       const body=request.body
       if (!record(body)) return invalid()
       if (body.action==='save') suggest(ticket,body.proposal,'manual')
       else if (body.action==='decision' && id(body.id) && typeof body.approve==='boolean' &&
-          (body.mergeId===undefined || id(body.mergeId))) decide(ticket,body.id,body.approve,body.mergeId)
+          (body.mergeId===undefined || id(body.mergeId))) decide(ticket,body.id,body.approve,body.mergeId,body.remedy)
       else if (body.action==='feedback' && id(body.id) && id(body.executionId) && typeof body.helpful==='boolean')
         feedback(ticket,body.id,body.executionId,body.helpful)
       else if (body.action==='promote' && id(body.id) && id(body.deviceId)) {

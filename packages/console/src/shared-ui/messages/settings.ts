@@ -1,4 +1,6 @@
-﻿export const zhCN = {
+export const zhCN = {
+  "settings.experienceScope": "经验范围",
+  "settings.defaultExperience": "默认经验库",
   "settings.description": "管理通知、个人经验和系统维护。",
   "settings.notifications": "通知偏好",
   "settings.alerts": "高优先级预警",
@@ -12,6 +14,9 @@
   "settings.switch": "账号切换",
   "settings.experience": "个人经验库",
   "settings.drafts": "待审批草稿",
+  "settings.remedy": "同一问题重复发生。请填写经确认的解决方法",
+  "settings.helpful": "有帮助",
+  "settings.unhelpful": "无用或已过时",
   "settings.addExperience": "新增经验草稿",
   "settings.summary": "经验内容",
   "settings.bucket": "适用范围",
@@ -36,6 +41,8 @@
 } as const
 
 export const enUS = {
+  "settings.experienceScope": "Experience scope",
+  "settings.defaultExperience": "Default experience",
   "settings.description": "Manage notifications, personal experience, and system maintenance.",
   "settings.notifications": "Notification preferences",
   "settings.alerts": "High-priority alerts",
@@ -49,6 +56,9 @@ export const enUS = {
   "settings.switch": "Account switch",
   "settings.experience": "Personal experience",
   "settings.drafts": "Drafts awaiting approval",
+  "settings.remedy": "This issue recurred. Enter a verified solution",
+  "settings.helpful": "Helpful",
+  "settings.unhelpful": "Unhelpful or outdated",
   "settings.addExperience": "Add experience draft",
   "settings.summary": "Experience summary",
   "settings.bucket": "Applies to",

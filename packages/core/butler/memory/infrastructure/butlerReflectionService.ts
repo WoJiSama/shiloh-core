@@ -32,7 +32,7 @@ export interface ButlerReflectionServiceOptions {
   readonly embeddingPort?: UnifiedEmbeddingPort
   readonly modelProvider?: StreamingModelProvider
   readonly resolveModel?: () => string
-  readonly deliverReflection?: (report: ButlerReflectionReport, signal?: AbortSignal) => Promise<boolean>
+  readonly deliverReflection?: (report: ButlerReflectionReport, signal?: AbortSignal, requested?: boolean) => Promise<boolean>
   readonly allowsText?: (text: string) => boolean
   readonly pollIntervalMs?: number
   readonly now?: () => number
@@ -319,7 +319,7 @@ export function createButlerReflectionService(options: ButlerReflectionServiceOp
       if (!deliver || report.suppressedByQuietHours || signal.aborted || !deliverReflection ||
           (scheduled && !getSettings().enabled)) return report
       ensureCurrent()
-      const delivered = await deliverReflection(report, signal).catch(() => false)
+      const delivered = await deliverReflection(report, signal, !scheduled).catch(() => false)
       if (!delivered) return report
       let deliveredReport: ButlerReflectionReport = { ...report, delivered: true }
       await file.serialize(async () => {

@@ -16,7 +16,7 @@ const { data: taskCenter } = useDomainResource<{ sessions: TaskSession[] }>('/ap
 const route = useRoute()
 const filter = ref<Filter>()
 watch(() => route.query.provider, (provider) => {
-  filter.value = quotaTiles.find((tile) => tile.id === provider)?.id
+  filter.value = quotaTiles.find((tile) => tile.id === (provider === 'agy' ? 'gemini' : provider))?.id
 }, { immediate: true })
 const dialog = ref<HTMLDialogElement>()
 const track = ref<'cli' | 'api'>('cli')

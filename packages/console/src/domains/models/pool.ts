@@ -1,4 +1,4 @@
-﻿import type { QuotaSummary } from '../../lib/taskCenterApi'
+import type { QuotaSummary } from '../../lib/taskCenterApi'
 
 
 export const poolPath = '/api/account-pool'
@@ -35,21 +35,21 @@ export function remaining(window: Window): number | null {
   return window.limit && Number.isFinite(window.remaining) ? Math.max(0, Math.min(100, 100 * window.remaining / window.limit)) : null
 }
 
-type Filter = 'codex' | 'claude' | 'agy' | 'api'
+type Filter = 'codex' | 'claude' | 'gemini' | 'api'
 interface QuotaTile {
   id: Filter
-  label: 'models.codex' | 'models.claude' | 'models.agy' | 'models.apiQuota'
+  label: 'models.codex' | 'models.claude' | 'models.gemini' | 'models.apiQuota'
   tone: 'brand' | 'purple' | 'ok' | 'warn'
 }
 export const quotaTiles: readonly QuotaTile[] = [
   { id: 'codex', label: 'models.codex', tone: 'brand' },
+  { id: 'gemini', label: 'models.gemini', tone: 'ok' },
   { id: 'claude', label: 'models.claude', tone: 'purple' },
-  { id: 'agy', label: 'models.agy', tone: 'ok' },
   { id: 'api', label: 'models.apiQuota', tone: 'warn' },
 ]
 
 export function matchesFilter(entry: Entry, filter: Filter): boolean {
-  return filter === 'api' ? entry.track === 'api' : entry.track === 'cli' && entry.provider === filter
+  return filter === 'api' ? entry.track === 'api' : entry.track === 'cli' && (entry.provider === filter || filter === 'gemini' && entry.provider === 'agy')
 }
 
 export function tileQuota(pool: Pool | undefined, filter: Filter): number | null {

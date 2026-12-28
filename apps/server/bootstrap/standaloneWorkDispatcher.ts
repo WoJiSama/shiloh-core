@@ -201,7 +201,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
     const record = db.prepare('SELECT * FROM job_intents WHERE tenant_id=? AND owner_user_id=? AND task_id=?').get(...ids,taskId)
     if (!record) return null
     const intent = JSON.parse(String(record.request_json)) as Intent
-    const prompt = intent.capability === 'cli.turn' ? livePrompts.get(taskId)?.prompt : intent.prompt
+    const prompt = livePrompts.get(taskId)?.prompt ?? intent.prompt
     return {...intent,...prompt !== undefined ? {prompt} : {}, generation:Number(record.generation),profile:String(record.profile_digest)}
   }
   const runHistory = (taskId: string) => executions.listExecutions(scope).filter(r => r.taskId === taskId).sort((a,b) => a.attempt-b.attempt)
@@ -293,7 +293,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
     check({key,capability,generation,profile,initiatingAgentId:agentId,...prompt===undefined?{}:{prompt},...role?{role}:{}},
       taskId,randomUUID(),correlationId,deadlineMs)
     let experienceGeneration:number|undefined
-    if (prompt && role && options.experience && !resident(key)) {
+    if (prompt && options.experience && !resident(key)) {
       const scope=experienceContext(role)
       if (scope) {
         const ticket=options.experience.capture(scope)
@@ -309,7 +309,8 @@ export function createStandaloneWorkDispatcher(options: Options) {
       ...experienceGeneration===undefined?{}:{experienceGeneration}}
     check(intent,taskId,randomUUID(),correlationId,deadlineMs)
     for (const [id, entry] of livePrompts) if (entry.deadline <= now()) livePrompts.delete(id)
-    if (capability === 'cli.turn' && livePrompts.size >= 32) throw new AgentConsoleError('unavailable')
+    const ephemeral = capability==='cli.turn' || experienceGeneration!==undefined
+    if (ephemeral && livePrompts.size >= 32) throw new AgentConsoleError('unavailable')
     const subject = capability === 'cli.turn'
       ? v2TurnSubject(taskId,key.profileId,key.workspaceId,key.sessionId,digest(prompt!))
       : key.deviceId !== self
@@ -324,7 +325,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
           db.prepare('INSERT INTO job_intents VALUES (?,?,?,?,?,?)').run(...ids,taskId,
             JSON.stringify({key,capability,initiatingAgentId:agentId,...role?{role}:{},
               ...experienceGeneration===undefined?{}:{experienceGeneration},
-              ...capability!=='cli.turn' && prompt!==undefined?{prompt}:{},
+              ...!ephemeral && prompt!==undefined?{prompt}:{},
               ...requestId?{requestId,requestDigest}:{}}),generation,intent.profile)
           // The task and its first approval become visible together.
           db.prepare(`INSERT INTO execution_approvals
@@ -335,7 +336,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
       if (error===duplicate && prior) return prior
       throw error
     }
-    if (capability === 'cli.turn') livePrompts.set(taskId,{prompt:prompt!,deadline:deadlineMs})
+    if (ephemeral) livePrompts.set(taskId,{prompt:prompt!,deadline:deadlineMs})
     return {taskId,approvalId}
   }
 
@@ -433,7 +434,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
     if (usesModel(intent.capability)) locks.release('session',resource(intent.key),run.executionId)
   }
   function experienceFor(intent:Authorized) {
-    if (!intent.role || !options.experience || resident(intent.key)) return undefined
+    if (!options.experience || resident(intent.key)) return undefined
     const scope=experienceContext(intent.role)
     if (!scope) return undefined
     return {service:options.experience,ticket:options.experience.capture(scope)}
@@ -535,7 +536,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
         try {
           if (experience) {
             const {service,ticket}=experience
-            service.observeError(ticket,run.executionId,result.errorText)
+            service.observeError(ticket,run.executionId,result.errorText,local(intent.key)?.experience)
             recentErrors.delete(run.taskId)
             recentErrors.set(run.taskId,{executionId:run.executionId,fingerprint:experienceFingerprint(result.errorText),
               generation:ticket.generation,deadline:run.deadlineMs})
@@ -752,8 +753,9 @@ export function createStandaloneWorkDispatcher(options: Options) {
         const input=shape(data.role,['sessionId','personaId','revision'])
         if (!valid(input.sessionId) || !valid(input.personaId) || typeof input.revision!=='number' ||
             !Number.isSafeInteger(input.revision)) return invalid()
-        role=options.workspaceSessions?.bind(input.sessionId,input.personaId,input.revision)
-        if (!role) return deny()
+        const bound=options.workspaceSessions?.bind(input.sessionId,input.personaId,input.revision)
+        if (!bound) return deny()
+        role={sessionId:bound.sessionId,personaId:bound.personaId,revision:bound.revision,focusDeviceId:bound.focusDeviceId}
       }
       const key = parseKey(data.key)
       if (typeof capability !== 'string' || !operations.includes(capability as Capability)) return invalid()

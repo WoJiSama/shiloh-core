@@ -164,3 +164,88 @@ it('reuses one idempotency key after an uncertain task submission', async () => 
     expect(submissions[1]).toEqual(submissions[0])
   } finally { page.unmount() }
 })
+
+it('creates settings tabs only for enabled plugins and limits each pack to its declared capability', async () => {
+  stubApi({
+    '/api/plugins': {
+      plugins: [
+        { id: 'inspection', phase: 'running', kind: 'pack', version: '1', capabilities: ['inspection.count'] },
+        { id: 'third-party', enabled: true, kind: 'official', version: '1', capabilities: [] },
+        { id: 'disabled-plugin', phase: 'dispose', kind: 'pack', version: '1', capabilities: [] },
+      ],
+      packs: [
+        { id: 'inspection', capabilityId: 'inspection.count', schema: { title: 'Inspection', fields: [] } },
+        { id: 'inspection', capabilityId: 'unlisted', schema: { title: 'Unlisted', fields: [] } },
+      ],
+    },
+  })
+  useUiPreferences().setLocale('en-US')
+  const page = await openPage('plugins')
+  try {
+    await flushPromises()
+    const tabs = () => page.findAll('nav button')
+    expect(tabs().map((button) => button.text())).toEqual(['Installed plugins', 'Hub inspection', 'third-party'])
+    await tabs()[1].trigger('click')
+    expect(page.findAll('select option')).toHaveLength(1)
+    expect(page.get('form button').attributes('disabled')).toBeDefined()
+    await tabs()[2].trigger('click')
+    expect(page.text()).toContain('This plugin has no settings actions available.')
+    expect(page.find('form').exists()).toBe(false)
+  } finally { page.unmount() }
+})
+
+it('scopes experience reads to the selected workspace persona and session', async () => {
+  const fetch = stubApi({
+    '/api/workspace-sessions': {
+      roles: [{ personaId: 'role', name: 'Role' }],
+      sessions: [{ personaId: 'role', sessionId: 'conversation', title: 'Conversation' }],
+      devices: [],
+    },
+    '/api/experience?sessionId=conversation&personaId=role': {
+      entries: [{ id: 'scoped', bucket: 'global_pref', summary: 'Scoped experience' }], drafts: [],
+    },
+  })
+  const page = await openPage('settings')
+  try {
+    await flushPromises()
+    await page.get('select:has(optgroup)').setValue('conversation')
+    await flushPromises()
+    expect(fetch).toHaveBeenCalledWith('/api/experience?sessionId=conversation&personaId=role', expect.anything())
+    expect(page.text()).toContain('Scoped experience')
+  } finally { page.unmount() }
+})
+
+it('binds task submission to the selected role conversation and focus device', async () => {
+  const session = {
+    workspaceId: 'repo', deviceId: 'remote', profileId: 'codex', sessionId: 'native-session', provider: 'codex',
+    archived: false, updatedAt: Date.now(), remoteTurn: true, modelGrantedUntil: Date.now() + 60_000,
+  }
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === '/api/task-center/action') return new Response('{"ok":true,"taskId":"task","approvalId":"approval"}')
+    const body = path === '/api/workspace-sessions' ? {
+      roles: [{ personaId: 'role', name: 'Role' }],
+      sessions: [{ personaId: 'role', sessionId: 'conversation', title: 'Conversation', revision: 4, focusDeviceId: 'remote' }],
+      devices: [{ deviceId: 'remote' }],
+    } : path === '/api/task-center' ? { tasks: [], sessions: [session, { ...session, deviceId: 'other' }] } : resources[path]
+    return new Response(JSON.stringify(body))
+  })
+  vi.stubGlobal('fetch', fetch)
+  const page = await openPage('tasks')
+  try {
+    await flushPromises()
+    const form = page.get('dialog form')
+    await form.findAll('select')[0].setValue('role')
+    await form.findAll('select')[1].setValue('conversation')
+    const candidate = form.findAll('select')[2]
+    expect(candidate.findAll('option')).toHaveLength(2)
+    await candidate.setValue(candidate.findAll('option')[1].attributes('value'))
+    await form.get('textarea').setValue('inspect workspace')
+    await form.trigger('submit')
+    await flushPromises()
+    const submission = fetch.mock.calls.find(([path]) => path === '/api/task-center/action')
+    expect(JSON.parse(String(submission?.[1]?.body))).toMatchObject({
+      key: { deviceId: 'remote' },
+      role: { personaId: 'role', sessionId: 'conversation', revision: 4 },
+    })
+  } finally { page.unmount() }
+})

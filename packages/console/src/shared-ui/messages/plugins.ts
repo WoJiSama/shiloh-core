@@ -1,4 +1,6 @@
-﻿export const zhCN = {
+export const zhCN = {
+  "plugins.dynamicSettings": "插件设置",
+  "plugins.readOnly": "此插件没有可用的设置操作。",
   "plugins.description": "查看已注册的插件与渠道，并运行可用的插件能力。",
   "plugins.inventory": "插件清单",
   "plugins.actions": "可运行能力",
@@ -14,6 +16,8 @@
 } as const
 
 export const enUS = {
+  "plugins.dynamicSettings": "Plugin settings",
+  "plugins.readOnly": "This plugin has no settings actions available.",
   "plugins.description": "View registered plugins and channels and run available plugin actions.",
   "plugins.inventory": "Installed plugins",
   "plugins.actions": "Available actions",

@@ -1,14 +1,14 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { Package, Puzzle, RefreshCw } from 'lucide-vue-next'
 import { parsePackSchema, type PackInput } from '../../lib/packSchema'
-import { capability, workspace } from '../../lib/workspace'
+import { capability } from '../../lib/workspace'
 import { RawContent, useUiPreferences } from '../../shared-ui'
 import { post, publicError, taskStatus, useDomainResource } from '../resource'
 import '../domain.css'
 
 interface Inventory {
-  plugins: { id: string; version: string; kind: string; capabilities: string[] }[]
+  plugins: { id: string; version: string; kind: string; phase?: string; enabled?: boolean; capabilities: string[] }[]
   packs: { id: string; capabilityId: string; schema: unknown }[]
 }
 interface Invocation { taskId: string; executionId?: string; status: string; output?: unknown }
@@ -29,10 +29,33 @@ function packLabel(id: string | undefined, key: string, fallback: string): strin
   return labels && Object.hasOwn(labels, key) ? t(labels[key]) : fallback
 }
 const { data, error, loading, refresh } = useDomainResource<Inventory>('/api/plugins', 'plugins')
+const activeTab = ref('')
+const enabledPlugins = computed(() => (data.value?.plugins ?? []).filter((item) => item.enabled ?? item.phase === 'running'))
+const activePlugin = computed(() => enabledPlugins.value.find((item) => item.id === activeTab.value))
+watch(enabledPlugins, (plugins) => {
+  if (activeTab.value && !plugins.some((item) => item.id === activeTab.value)) activeTab.value = ''
+})
 const selectedId = ref('')
-const selected = computed(() => data.value?.packs.find((pack) => pack.capabilityId === selectedId.value) ?? data.value?.packs[0])
+const pluginPacks = computed(() => {
+  const plugin = activePlugin.value
+  return plugin ? data.value?.packs.filter((pack) => pack.id === plugin.id && plugin.capabilities.includes(pack.capabilityId)) ?? [] : []
+})
+const selected = computed(() => pluginPacks.value.find((pack) => pack.capabilityId === selectedId.value) ?? pluginPacks.value[0])
 const schema = computed(() => parsePackSchema(selected.value?.schema))
-const canRun = computed(() => !workspace.data.value || capability('plugins.invoke').status === 'available')
+const canRun = computed(() => capability('plugins.invoke').status === 'available')
+const builtinSettings = {
+  'channel-qq': { to: '/channels?tab=qq-kernel', operation: 'jarvis.settings.read' },
+  'channel-dingtalk': { to: '/connections', operation: 'workspace.read' },
+  'channel-voice': { to: '/channels', operation: 'jarvis.settings.read' },
+  'persona-living': { to: '/personas', operation: 'jarvis.personas.read' },
+  'qq-verticals': { to: '/channels?tab=governance', operation: 'workspace.read' },
+} as const
+const settingsLink = computed(() => {
+  const id = activePlugin.value?.id
+  if (!id || !Object.hasOwn(builtinSettings, id)) return undefined
+  const link = builtinSettings[id as keyof typeof builtinSettings]
+  return capability(link.operation).status === 'available' ? link.to : undefined
+})
 const fields = reactive<PackInput>(Object.create(null))
 const busy = ref(false)
 const actionError = shallowRef<unknown>()
@@ -88,6 +111,10 @@ async function invoke() {
       </div>
     </header>
     <p v-if="error || actionError" class="domain-error" role="alert">{{ publicError(locale, actionError ?? error) }}</p>
+    <nav v-if="enabledPlugins.length" class="domain-actions" :aria-label="t('plugins.dynamicSettings')">
+      <button class="domain-button" type="button" :aria-pressed="!activeTab" @click="activeTab = ''">{{ t('plugins.inventory') }}</button>
+      <button v-for="plugin in enabledPlugins" :key="plugin.id" class="domain-button" type="button" :aria-pressed="activeTab === plugin.id" :data-tone="activeTab === plugin.id ? 'brand' : undefined" @click="activeTab = plugin.id">{{ packLabel(plugin.id, 'title', plugin.id) }}</button>
+    </nav>
     <div class="domain-columns-even">
       <article class="sh-card domain-section">
         <h2 class="domain-row"><Puzzle :size="16" />{{ t('plugins.inventory') }}</h2>
@@ -99,13 +126,15 @@ async function invoke() {
           <div class="domain-actions"><span v-for="item in plugin.capabilities" :key="item" class="domain-badge">{{ item }}</span></div>
         </div>
       </article>
-      <article class="sh-card domain-section">
-        <h2 class="domain-row"><Package :size="16" />{{ t('plugins.actions') }}</h2>
-        <p v-if="!data?.packs.length" class="domain-empty">{{ t('common.empty') }}</p>
-        <template v-else>
+      <article v-if="activePlugin" class="sh-card domain-section">
+        <h2 class="domain-row"><Package :size="16" />{{ packLabel(activePlugin.id, 'title', activePlugin.id) }}</h2>
+        <p class="domain-muted">{{ t(labelFor(activePlugin.kind)) }} · {{ activePlugin.version }}</p>
+        <RouterLink v-if="settingsLink" class="domain-button" :to="settingsLink">{{ t('plugins.dynamicSettings') }}</RouterLink>
+        <p v-if="!pluginPacks.length && !settingsLink" class="domain-empty">{{ t('plugins.readOnly') }}</p>
+        <template v-if="pluginPacks.length">
           <label class="domain-field">{{ t('plugins.actions') }}
             <select class="domain-input" :value="selected?.capabilityId" @change="selectedId = ($event.currentTarget as HTMLSelectElement).value">
-              <option v-for="pack in data.packs" :key="pack.capabilityId" :value="pack.capabilityId">{{ packLabel(pack.id, 'title', parsePackSchema(pack.schema)?.title ?? pack.id) }}</option>
+              <option v-for="pack in pluginPacks" :key="pack.capabilityId" :value="pack.capabilityId">{{ packLabel(pack.id, 'title', parsePackSchema(pack.schema)?.title ?? pack.id) }}</option>
             </select>
           </label>
           <p v-if="!schema" class="domain-muted">{{ t('plugins.noSchema') }}</p>

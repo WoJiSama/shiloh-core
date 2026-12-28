@@ -348,9 +348,19 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
     }
   }
 
-  async function approvalForAgent(id: string) {
+  function approvalTarget(query:Readonly<Record<string,string>>) {
+    if (query.sessionId===undefined && query.personaId===undefined) return undefined
+    const id=identifier(query.sessionId,WEB_SESSION_ID_PATTERN)
+    const bound=ports.workspaceSessions?.bind(id,query.personaId)
+    if (!bound) throw new AgentConsoleError('forbidden')
+    return roleScope(id,bound.personaId)
+  }
+  async function approvalForAgent(id: string, query:Readonly<Record<string,string>>) {
+    const target=approvalTarget(query)
     const record = await storage.commitments.get(id)
-    if (!record || record.agentId !== agentId) throw new AgentConsoleError('not_found')
+    if (!record || record.agentId !== agentId || (target && (record.target.scopeId!==target.scopeId ||
+        record.target.scopeKind!==target.scopeKind || record.target.trustDomain!==target.trustDomain ||
+        record.target.ownerUserId!==target.ownerUserId || record.target.agentId!==target.agentId))) throw new AgentConsoleError('not_found')
     return record
   }
 
@@ -472,7 +482,8 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
     async 'jarvis.approvals.read'({ query }) {
       const includeResolved = query.includeResolved === 'true'
       const statuses = includeResolved ? [...pendingStatuses, ...resolvedStatuses] : pendingStatuses
-      const records = await storage.commitments.list({ agentId, statuses })
+      const target=approvalTarget(query)
+      const records = await storage.commitments.list({ agentId, statuses, ...(target ? {target} : {}) })
       const pending = records.filter(record => pendingStatuses.includes(record.status))
       const resolved = includeResolved ? records.filter(record => resolvedStatuses.includes(record.status))
         .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, recentResolvedLimit) : []
@@ -487,10 +498,10 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
       return { kind: 'json', value: { approvals } }
     },
 
-    async 'jarvis.approvals.approve'({ params, body }, context) {
+    async 'jarvis.approvals.approve'({ params, body, query }, context) {
       const id = text(params.id)
       const resume = jsonObject(body).resume === true
-      await approvalForAgent(id)
+      await approvalForAgent(id,query)
       const at = now()
       context.ensureCurrent()
       const { status, output, followUpReply } = await kernel.approvePendingAction(id, {
@@ -510,7 +521,7 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
       const id = text(request.params.id)
       const body = jsonObject(request.body)
       const reason = body.reason === undefined ? 'rejected_by_owner' : text(body.reason)
-      const record = await approvalForAgent(id)
+      const record = await approvalForAgent(id,request.query)
       if (record.status !== 'awaiting_approval') throw new AgentConsoleError('conflict')
       const at = now()
       context.ensureCurrent()

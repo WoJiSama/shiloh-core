@@ -176,7 +176,7 @@ impl Dispatch {
     }
 
     fn turn(&self, id: &str, generation: u64) -> Option<&LiveTurn> {
-        self.live.get(id).filter(|turn| turn.generation == generation && turn.expiry > now_ms()).map(AsRef::as_ref)
+        self.live.get(id).filter(|turn| turn.generation == generation && turn.expiry > now_ms()).map(|turn| turn.as_ref())
     }
 
     fn open_ide(&mut self, workspace_id: String, profile_id: String) {
@@ -247,6 +247,12 @@ fn show_indicator(app: &AppHandle, indicator: NotificationIndicator) {
         }
         let _ = tray.set_icon(Some(tauri::image::Image::new_owned(rgba,icon.width(),icon.height())));
     } else { let _ = tray.set_icon(Some(icon.clone())); }
+}
+
+fn advance_notification_revision(current: &mut Option<u64>, revision: u64) -> bool {
+    if (*current).is_some_and(|known| revision <= known) { return false; }
+    *current = Some(revision);
+    true
 }
 
 fn cap_name(capability: &JobCapability) -> &'static str {
@@ -352,7 +358,7 @@ async fn exchange(
     let mut awaiting_ack = HashSet::<ReceiptKey>::new();
     let mut streams_sent = 0;
     let receipts_enabled = negotiated.contains_key("task.receipt");
-    let mut notification_revision = 0;
+    let mut notification_revision = None;
 
     loop {
         tokio::select! {
@@ -386,26 +392,29 @@ async fn exchange(
                             Frame::Job { .. } | Frame::Cancel { .. } => {}
                             ref frame @ Frame::CliTurnOffer {expires_at,..}
                                 if receipts_enabled && expires_at > now_ms() && negotiated.contains_key("cli.turn.v1") => {
-                                dispatch.offer(frame.clone(),enrollment.client.clone(),identity.clone())?;
+                                dispatch.offer(frame.clone(),enrollment.client.clone(),(*identity).clone())?;
                             }
                             Frame::CliInterrupt {execution_id,lease_generation} if negotiated.contains_key("cli.interrupt.v1") => {
                                 if let Some(turn) = dispatch.turn(&execution_id,lease_generation) { turn.stop.notify_one(); }
                             }
-                            Frame::WatchStart {execution_id,lease_generation,watch_id,epoch,..} if negotiated.contains_key("session.watch.v1") => {
-                                if let Some(turn) = dispatch.turn(&execution_id,lease_generation) { turn.watch(true,watch_id,epoch); }
+                            Frame::CliTurnOffer {..} => {}
+                            Frame::WatchStart {execution_id,lease_generation,watch_id,epoch,after_seq} if negotiated.contains_key("session.watch.v1") => {
+                                if let Some(turn) = dispatch.turn(&execution_id,lease_generation) { turn.watch(true,watch_id,epoch,after_seq); }
                             }
                             Frame::WatchStop {execution_id,lease_generation,watch_id,epoch} if negotiated.contains_key("session.watch.v1") => {
-                                if let Some(turn) = dispatch.turn(&execution_id,lease_generation) { turn.watch(false,watch_id,epoch); }
+                                if let Some(turn) = dispatch.turn(&execution_id,lease_generation) { turn.watch(false,watch_id,epoch,0); }
                             }
                             Frame::LiveCredit {execution_id,lease_generation,credits} if negotiated.contains_key("session.live.v1") => {
-                                if let Some(turn) = dispatch.turn(&execution_id,lease_generation) { turn.credit(credits); }
+                                if let Some(turn) = dispatch.turn(&execution_id,lease_generation) {
+                                    turn.credit(credits);
+                                    turn.catch_up(&execution_id,&dispatch.sender);
+                                }
                             }
                             Frame::WorkspaceOpenIde {workspace_id,profile_id} if negotiated.contains_key("workspace.open_ide.v1") => {
                                 dispatch.open_ide(workspace_id,profile_id);
                             }
                             Frame::NotificationState {indicator,revision} if negotiated.contains_key("notification.state.v1") => {
-                                if revision > notification_revision {
-                                    notification_revision = revision;
+                                if advance_notification_revision(&mut notification_revision,revision) {
                                     show_indicator(app,indicator);
                                 }
                             }
@@ -420,14 +429,18 @@ async fn exchange(
                 }
                 send(socket, &Frame::Heartbeat { sent_at: now_ms() }).await?;
             }
-            _ = retry.tick(), receipts_enabled => {
-                transfer_receipt(socket, dispatch, &mut awaiting_ack, &mut streams_sent).await?;
+            _ = retry.tick(), receipts_enabled && dispatch.output.is_empty() => {
+                let interrupt_enabled = negotiated.contains_key("cli.interrupt.v1");
+                transfer_receipt(socket, dispatch, &mut awaiting_ack, &mut streams_sent, interrupt_enabled).await?;
             }
             Some(frame) = dispatch.output.recv() => {
                 match frame {
                     Frame::Receipt { .. } if receipts_enabled => retry.reset_immediately(),
-                    Frame::CliLive {..} if negotiated.contains_key("session.live.v1") => send(socket,&frame).await?,
-                    Frame::CliInterruptAck {..} if negotiated.contains_key("cli.interrupt.v1") => send(socket,&frame).await?,
+                    Frame::CliLive {ref execution_id,lease_generation,seq,ref kind,..}
+                        if negotiated.contains_key("session.live.v1") &&
+                            dispatch.turn(execution_id,lease_generation).is_some_and(|turn| turn.may_send(seq,kind)) => {
+                        send(socket,&frame).await?;
+                    }
                     Frame::WorkspaceOpenIdeAck {..} if negotiated.contains_key("workspace.open_ide.v1") => send(socket,&frame).await?,
                     _ => {}
                 }
@@ -441,6 +454,7 @@ async fn transfer_receipt(
     dispatch: &mut Dispatch,
     awaiting_ack: &mut HashSet<ReceiptKey>,
     streams_sent: &mut usize,
+    interrupt_enabled: bool,
 ) -> Result<(), ()> {
     let jobs = dispatch.jobs.clone();
     let pending = tokio::task::spawn_blocking(move || jobs.unacknowledged())
@@ -454,10 +468,15 @@ async fn transfer_receipt(
     let index = dispatch.retry_cursor % pending.len();
     dispatch.retry_cursor = index + 1;
     let receipt = &pending[index];
-    let Frame::Receipt { execution_id, lease_generation, .. } = receipt else {
+    let Frame::Receipt { execution_id, lease_generation, status, evidence_sha256, .. } = receipt else {
         return Err(());
     };
     let key = (execution_id.clone(), *lease_generation);
+    let interrupted = interrupt_enabled && *status == crate::protocol::ReceiptStatus::Failed &&
+        evidence_sha256 == &crate::collection::digest(b"interrupted");
+    if interrupted {
+        send(socket,&Frame::CliInterruptAck {execution_id:execution_id.clone(),lease_generation:*lease_generation}).await?;
+    }
 
     if awaiting_ack.contains(&key) {
         return send(socket, receipt).await;
@@ -516,5 +535,14 @@ mod tests {
             let duration = backoff(attempt);
             assert!((Duration::from_millis(250)..=Duration::from_secs(30)).contains(&duration));
         }
+    }
+
+    #[test]
+    fn tray_revision_accepts_zero_then_ignores_replays() {
+        let mut revision = None;
+        assert!(advance_notification_revision(&mut revision,0));
+        assert!(!advance_notification_revision(&mut revision,0));
+        assert!(advance_notification_revision(&mut revision,2));
+        assert!(!advance_notification_revision(&mut revision,1));
     }
 }

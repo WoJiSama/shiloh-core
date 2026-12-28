@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref, shallowRef, watch } from 'vue'
+import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { Bell, BookOpen, Plus } from 'lucide-vue-next'
 import type { DeviceNodesSnapshot } from '../../lib/deviceNodes'
 import { formatDate, RawContent, useUiPreferences } from '../../shared-ui'
@@ -16,12 +16,21 @@ interface Notices {
   items: { kind: NoticeKind; at: number; count: number }[]
 }
 type Bucket = 'global_pref' | 'env_stack' | 'repo_lesson' | 'cold_archive'
-interface Entry { id: string; summary: string; bucket: Bucket; mergeWith?: string[] }
+interface Entry { id: string; summary: string; bucket: Bucket; source?: string; criteria?: { path?: string }; mergeWith?: string[] }
 interface Experience { entries: Entry[]; drafts: Entry[] }
 
 const { locale, t } = useUiPreferences()
 const { data: notices, error: noticeError, loading: noticeLoading } = useDomainResource<Notices>('/api/notifications', 'notifications')
-const { data: experience, error: experienceError, loading: experienceLoading } = useDomainResource<Experience>('/api/experience', 'experience')
+const { data: workspace } = useDomainResource<{
+  roles: { personaId: string; name: string }[]
+  sessions: { personaId: string; sessionId: string; title: string }[]
+}>('/api/workspace-sessions', 'workspace-sessions')
+const experienceSessionId = ref('')
+const experiencePath = computed(() => {
+  const session = workspace.value?.sessions.find((item) => item.sessionId === experienceSessionId.value)
+  return '/api/experience' + (session ? '?' + new URLSearchParams({ sessionId: session.sessionId, personaId: session.personaId }) : '')
+})
+const { data: experience, error: experienceError, loading: experienceLoading } = useDomainResource<Experience>(experiencePath, 'experience')
 const { data: devices } = useDomainResource<DeviceNodesSnapshot>('/api/device-nodes', 'device-nodes')
 const noticeForm = reactive({ alerts: false, accountSwitch: 'auto_quiet' as Notices['accountSwitch'], morningBrief: false, morningTime: '08:00', revision: 0 })
 const entryForm = reactive({
@@ -36,6 +45,7 @@ const noticeSaved = ref(false)
 const busy = ref(false)
 const actionError = shallowRef<unknown>()
 const draftDialog = ref<HTMLDialogElement>()
+const remedies = reactive<Record<string, string>>(Object.create(null))
 const mergeTargets = reactive<Record<string, string>>(Object.create(null))
 const promotionTargets = reactive<Record<string, string>>(Object.create(null))
 watch(notices, (value) => {
@@ -68,7 +78,7 @@ function makeDraft() {
     const criteria = bucket === 'global_pref' ? {} : bucket === 'env_stack'
       ? { environment: { [environmentName]: environmentValue }, ...version }
       : { repositoryId, path, keywords: keywords.split(',').map((word) => word.trim()).filter(Boolean), ...version }
-    await post('/api/experience', {
+    await post(experiencePath.value, {
       action: 'save', proposal: { bucket, summary, criteria, ...(bucket !== 'global_pref' && error ? { error } : {}) },
     }, ['experience'])
     draftDialog.value?.close()
@@ -79,15 +89,21 @@ function makeDraft() {
 function decide(entry: Entry, approve: boolean) {
   return perform(async () => {
     const mergeId = mergeTargets[entry.id]
-    await post('/api/experience', { action: 'decision', id: entry.id, approve, ...(approve && mergeId ? { mergeId } : {}) }, ['experience'])
+    await post(experiencePath.value, { action: 'decision', id: entry.id, approve, ...(approve && entry.source === 'repeated_error' ? { remedy: remedies[entry.id] } : {}), ...(approve && mergeId ? { mergeId } : {}) }, ['experience'])
+    delete remedies[entry.id]
     delete mergeTargets[entry.id]
   })
 }
 
+function feedback(entry: Entry, helpful: boolean) {
+  return perform(async () => {
+    await post(experiencePath.value, { action: 'feedback', id: entry.id, executionId: crypto.randomUUID(), helpful }, ['experience'])
+  })
+}
 function promote(entry: Entry) {
   const deviceId = promotionTargets[entry.id]
   if (!deviceId || !window.confirm(t('settings.promoteConfirm'))) return
-  return perform(async () => { await post('/api/experience', { action: 'promote', id: entry.id, deviceId }, ['experience']) })
+  return perform(async () => { await post(experiencePath.value, { action: 'promote', id: entry.id, deviceId }, ['experience']) })
 }
 </script>
 
@@ -124,6 +140,14 @@ function promote(entry: Entry) {
     <article class="sh-card domain-section">
       <header class="domain-header">
         <h2 class="domain-row"><BookOpen :size="17" />{{ t('settings.experience') }}</h2>
+        <label v-if="workspace?.sessions.length" class="domain-field">{{ t('settings.experienceScope') }}
+          <select v-model="experienceSessionId" class="domain-input" :disabled="busy">
+            <option value="">{{ t('settings.defaultExperience') }}</option>
+            <optgroup v-for="role in workspace.roles" :key="role.personaId" :label="role.name">
+              <option v-for="session in workspace.sessions.filter((item) => item.personaId === role.personaId)" :key="session.sessionId" :value="session.sessionId">{{ session.title }}</option>
+            </optgroup>
+          </select>
+        </label>
         <button v-if="experience" type="button" class="domain-button" @click="draftDialog?.showModal()"><Plus :size="14" />{{ t('settings.addExperience') }}</button>
       </header>
       <p v-if="experienceError" class="domain-error" role="alert">{{ publicError(locale, experienceError) }}</p>
@@ -132,7 +156,11 @@ function promote(entry: Entry) {
       <h3 v-if="experience?.drafts.length">{{ t('settings.drafts') }}</h3>
       <div v-for="draft in experience?.drafts" :key="draft.id" class="experience-row domain-stack">
         <div><span class="domain-badge" data-tone="warn">{{ t(bucketLabels[draft.bucket]) }}</span></div>
-        <RawContent :text="draft.summary" />
+        <label v-if="draft.source === 'repeated_error'" class="domain-field">{{ t('settings.remedy') }}
+          <RawContent :text="draft.criteria?.path || ''" />
+          <input v-model="remedies[draft.id]" class="domain-input" maxlength="1200">
+        </label>
+        <RawContent v-else :text="draft.summary" />
         <label v-if="draft.mergeWith?.length" class="domain-field">{{ t('settings.merge') }}
           <select v-model="mergeTargets[draft.id]" class="domain-input">
             <option :value="undefined">{{ t('settings.noMerge') }}</option>
@@ -140,13 +168,17 @@ function promote(entry: Entry) {
           </select>
         </label>
         <div class="domain-actions">
-          <button type="button" class="domain-button" data-tone="brand" :disabled="busy" @click="decide(draft, true)">{{ t('common.approve') }}</button>
+          <button type="button" class="domain-button" data-tone="brand" :disabled="busy || (draft.source === 'repeated_error' && !remedies[draft.id]?.trim())" @click="decide(draft, true)">{{ t('common.approve') }}</button>
           <button type="button" class="domain-button" :disabled="busy" @click="decide(draft, false)">{{ t('common.reject') }}</button>
         </div>
       </div>
       <div v-for="entry in experience?.entries" :key="entry.id" class="experience-row domain-stack">
         <div><span class="domain-badge">{{ t(bucketLabels[entry.bucket]) }}</span></div>
         <RawContent :text="entry.summary" />
+        <div v-if="entry.bucket !== 'cold_archive'" class="domain-actions">
+          <button v-for="helpful in [true,false]" :key="String(helpful)" class="domain-button" :disabled="busy"
+            @click="feedback(entry, helpful)">{{ t(helpful ? 'settings.helpful' : 'settings.unhelpful') }}</button>
+        </div>
         <form v-if="entry.bucket === 'global_pref' && devices?.nodes.some((node) => node.online)" class="domain-actions" @submit.prevent="promote(entry)">
           <label class="domain-field">{{ t('models.device') }}<select v-model="promotionTargets[entry.id]" class="domain-input" required><option v-for="node in devices.nodes.filter((item) => item.online)" :key="node.deviceId" :value="node.deviceId">{{ node.name }}</option></select></label>
           <button type="submit" class="domain-button" :disabled="busy || !promotionTargets[entry.id]">{{ t('settings.promote') }}</button>
