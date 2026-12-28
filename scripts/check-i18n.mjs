@@ -61,7 +61,7 @@ async function validate() {
     }
   }
   const contract = await readFile(join(root, 'packages/core/contracts/agentConsole.ts'), 'utf8')
-  const declarations = contract.match(/export type (?:AgentConsoleErrorCode|PublicReasonCode) = [^;]+?(?=\n\n)/g)
+  const declarations = contract.match(/export type (?:AgentConsoleErrorCode|PublicReasonCode) = [^;]+?(?=\r?\n\r?\n)/g)
   if (declarations?.length !== 2) throw new Error('Public message catalog missing')
   const contractPath = join(root, 'packages/core/contracts/agentConsole.ts')
   const ast = ts.createSourceFile(contractPath, await readFile(contractPath, 'utf8'), ts.ScriptTarget.Latest, true)
