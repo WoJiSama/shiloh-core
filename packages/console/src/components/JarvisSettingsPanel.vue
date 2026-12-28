@@ -16,6 +16,7 @@ import {
   type AutoCompleteOption
 } from 'naive-ui'
 import { WEB_SESSION_ID_PATTERN } from '../../../plugin-sdk/contracts/jarvisWeb'
+import { usePluginLabels } from '../lib/pluginLabels'
 import { useUnsavedGuard } from '../composables/useUnsavedGuard'
 import { ApiError } from '../lib/api'
 import { fetchJarvisDevices } from '../lib/jarvisApi'
@@ -196,6 +197,7 @@ const groupParticipationOptions: { value: QqGroupParticipationMode; label: strin
   { value: 'lightweight_natural', label: '轻度自然参与（默认）' },
   { value: 'addressed_only', label: '仅在被提及时参与' }
 ]
+const { capabilityName, riskLabel } = usePluginLabels()
 const riskTagTypes = {
   L0_READ: 'info',
   L1_SAFE_WRITE: 'warning',
@@ -205,7 +207,7 @@ const mcpTransportOptions = (['http', 'sse', 'stdio'] as const).map((value) => (
   value,
   label: value
 }))
-const mcpRiskOptions = Object.keys(riskTagTypes).map((value) => ({ value, label: value }))
+const mcpRiskOptions = computed(() => Object.keys(riskTagTypes).map((value) => ({ value, label: riskLabel(value) })))
 const mcpTrustLabels = { owner: '本人私域', public: '公开群聊' } as const
 const mcpTrustOptions = Object.entries(mcpTrustLabels).map(([value, label]) => ({ value, label }))
 const mcpStates = {
@@ -1184,16 +1186,16 @@ onBeforeUnmount(() => {
               class="qq-extension-row"
             >
               <NCheckbox
-                :aria-label="extension.name"
-                :aria-description="extension.defaultRiskTier"
+                :aria-label="capabilityName(extension.name)"
+                :aria-description="riskLabel(extension.defaultRiskTier)"
                 :checked="defaultExtensionIds.has(extension.id)"
                 :disabled="busy"
                 @update:checked="setDefaultGroupExtensions([extension.id], $event)"
               >
-                {{ extension.name }}
+                {{ capabilityName(extension.name) }}
               </NCheckbox>
               <NTag size="small" :bordered="false" :type="riskTagTypes[extension.defaultRiskTier]">
-                {{ extension.defaultRiskTier }}
+                {{ riskLabel(extension.defaultRiskTier) }}
               </NTag>
             </div>
           </div>
@@ -1388,9 +1390,7 @@ onBeforeUnmount(() => {
                   mcpStates[server.state].label
                 }}</NTag>
                 <small class="muted">{{ mcpTrustLabels[server.trustDomain] }}</small>
-                <NTag size="small" :bordered="false" :type="riskTagTypes[server.defaultRiskTier]">{{
-                  server.defaultRiskTier
-                }}</NTag>
+                <NTag size="small" :bordered="false" :type="riskTagTypes[server.defaultRiskTier]">{{ riskLabel(server.defaultRiskTier) }}</NTag>
                 <small class="muted">{{ server.toolCount }} 个工具</small>
               </div>
             </li>

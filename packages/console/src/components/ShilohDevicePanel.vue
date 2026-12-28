@@ -12,6 +12,7 @@ import {
   NTag,
   useDialog
 } from 'naive-ui'
+import { usePluginLabels } from '../lib/pluginLabels'
 import { RouterLink } from 'vue-router'
 import {
   pairJarvisDevice,
@@ -114,11 +115,13 @@ const updateStatuses: Record<DeviceUpdateStatus, StatusTag> = {
   unknown: { label: '待核实', type: 'warning' },
   failed: { label: '失败', type: 'error' }
 }
-const capabilityRisks = {
-  L0_READ: { label: '只读', type: 'success' },
-  L1_SAFE_WRITE: { label: '可修改', type: 'info' },
-  L2_CONFIRM_REQUIRED: { label: '需确认', type: 'warning' }
+const { capabilityName, riskLabel } = usePluginLabels()
+const capabilityRiskTypes = {
+  L0_READ: 'success',
+  L1_SAFE_WRITE: 'info',
+  L2_CONFIRM_REQUIRED: 'warning'
 } as const
+const defaultRisk = 'L2_CONFIRM_REQUIRED'
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
 
 const historyLimit = 10
@@ -410,12 +413,12 @@ async function submitTask() {
                 :key="capability.name"
                 :title="capability.description"
               >
-                <span>{{ capability.name }}</span>
+                <span>{{ capabilityName(capability.name) }}</span>
                 <NTag
                   size="small"
-                  :type="capabilityRisks[capability.declaredRiskTier ?? 'L2_CONFIRM_REQUIRED'].type"
+                  :type="capabilityRiskTypes[capability.declaredRiskTier ?? defaultRisk]"
                 >
-                  {{ capabilityRisks[capability.declaredRiskTier ?? 'L2_CONFIRM_REQUIRED'].label }}
+                  {{ riskLabel(capability.declaredRiskTier ?? defaultRisk) }}
                 </NTag>
               </li>
             </ul>

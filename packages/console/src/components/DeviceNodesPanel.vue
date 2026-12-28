@@ -1,6 +1,7 @@
 ﻿<script setup lang="ts">
 import { NAlert, NButton } from 'naive-ui'
 import { computed, onDeactivated, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { usePluginLabels } from '../lib/pluginLabels'
 import { ApiError } from '../lib/api'
 import { useOpsResource } from '../lib/operations'
 import {
@@ -18,6 +19,7 @@ import {
   type PinnedHost
 } from '../lib/deviceNodes'
 
+const { capabilityName, riskLabel } = usePluginLabels()
 const emit = defineEmits<{ changed: [] }>()
 const secure = globalThis.isSecureContext
 const { data, error, loading, refresh, reset } = useOpsResource(async (signal) => {
@@ -383,7 +385,7 @@ function eraseSsh(node: DeviceNode) {
           能力
           {{
             node.capabilities
-              .map((item) => operationLabel(item.id) + ' (' + item.riskTier + ')')
+              .map((item) => capabilityName(operationLabel(item.id)) + ' (' + riskLabel(item.riskTier) + ')')
               .join('、')
           }}
         </p>

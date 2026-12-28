@@ -1,6 +1,6 @@
 // Production assets, real local standard host and a disposable SQLite database.
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync, existsSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import puppeteer from 'puppeteer'
@@ -8,6 +8,65 @@ import { initializeStandardHost, openStandardHost } from '../dist/backend/bootst
 import { readStandaloneAgentConfig } from '../dist/backend/bootstrap/standaloneAgentConfig.js'
 import { scanVisibleDom, jargonPattern } from '../scripts/check-jargon.mjs'
 
+
+// These expectations are independent of the app's translations and the jargon regex.
+// A loading state or a missing capability must not count as a passing scan.
+const pluginInventory = {
+  'zh-CN': {
+    '核心扩展': ['仅读取','受限修改','需要确认'],
+    'MCP 工具连接': ['仅读取','受限修改','需要确认'],
+    '中台状态监测': ['查看运行状态'],
+    '批量状态监测': ['汇总运行状态'],
+    '中台巡检': ['统计巡检指标'],
+    '批量中台巡检': ['查看巡检汇总'],
+  },
+  'en-US': {
+    'Core extensions': ['Read-only','Limited write','Needs confirmation'],
+    'MCP connector': ['Read-only','Limited write','Needs confirmation'],
+    'Hub monitoring': ['View hub health'],
+    'Batch monitoring': ['Summarize hub health'],
+    'Hub inspection': ['Count inspection results'],
+    'Batch hub inspection': ['View inspection summary'],
+  },
+}
+
+async function checkPluginLabels(page, lang, label, scan) {
+  const expected = pluginInventory[lang]
+  await page.waitForFunction(count => document.querySelectorAll('main .plugin-row h3').length >= count,
+    {}, Object.keys(expected).length)
+  const cards = await page.$$eval('main .plugin-row', rows => rows.map(row => ({
+    name: row.querySelector('h3').innerText.trim(),
+    badges: [...row.querySelectorAll('.domain-actions .domain-badge')].map(badge => badge.innerText.trim()),
+  })))
+  const tabs = await page.$$('main .domain > nav button')
+  const names = await Promise.all(tabs.map(tab => tab.evaluate(el => el.innerText.trim())))
+  assert.deepEqual(names.slice(1), cards.map(card => card.name), label+' tab titles')
+  for (const [name, badges] of Object.entries(expected)) {
+    assert.deepEqual(cards.find(card => card.name === name)?.badges, badges, label+' '+name)
+    const button = tabs[names.indexOf(name)]
+    await button.click()
+    await page.waitForFunction(title =>
+      document.querySelector('main article:nth-of-type(2) h2')?.innerText.trim() === title, {}, name)
+    await scan(label+' '+name)
+  }
+  await tabs[0].click()
+  await page.waitForSelector('main article:nth-of-type(2)', {hidden:true})
+  return Object.keys(expected).length
+}
+
+async function verifyScanner(browser) {
+  const probe = await browser.newPage()
+  try {
+    await probe.setContent('<span title="D1_foo" aria-description="E25_bar">core-extensions.L0_READ</span>' +
+      '<span aria-label="R5_ext">L1_SAFE_WRITE L2_CONFIRM_REQUIRED</span>' +
+      '<span hidden>L0_READ</span><span data-shiloh-raw-content>R0</span><p>Read-only model2</p>')
+    const matches = await probe.evaluate(scanVisibleDom, jargonPattern)
+    assert.deepEqual(matches.map(hit => hit.term).sort(), [
+      'D1', 'E25', 'L0_READ', 'L1_SAFE_WRITE', 'L2_CONFIRM_REQUIRED', 'R5',
+    ])
+    return matches.length
+  } finally { await probe.close() }
+}
 
 // Separate fixture page. The matrix above uses the real Hub and its actual device inventory.
 async function verifyLivePrivacy(browser, origin) {
@@ -129,6 +188,9 @@ try {
   const executablePath=process.env.CHROME_PATH||['C:/Program Files/Google/Chrome/Application/chrome.exe',
     'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','/usr/bin/chromium'].find(existsSync)
   browser=await puppeteer.launch({headless:true,executablePath,userDataDir:join(dir,'chromium'),args:['--no-sandbox','--disable-dev-shm-usage','--disable-background-networking']})
+  const scannerControls=await verifyScanner(browser)
+  const pluginScreenshots={}
+  let pluginTabs=0, pluginViews=0
   page=await browser.newPage()
   await page.evaluateOnNewDocument(()=>{
     const Native=window.Notification
@@ -196,6 +258,11 @@ try {
       }
       await wait(170)
       await scan(label)
+      if (id==='plugins') {
+        pluginTabs+=await checkPluginLabels(page,lang,label,scan)
+        pluginViews++
+        console.log('Plugin inventory',label,'and all six tabs passed')
+      }
       if (['models','overview'].includes(id)) {
         const rings=await page.$$eval('main svg[role=img] circle[stroke-dasharray="4 3"]',els=>els.length)
         assert.equal(rings,4,label+' unknown quota')
@@ -207,12 +274,18 @@ try {
         await page.keyboard.press('Escape')
         dialogs++
       }
-      if(width===1440&&theme==='light'&&lang==='zh-CN') await page.screenshot({path:join(target,id+'.png'),fullPage:true})
+      if(width===1440&&theme==='light'&&(lang==='zh-CN'||id==='plugins')) {
+        const name=lang==='zh-CN'?id+'.png':'plugins.en-US.png'
+        const bytes=await page.screenshot({path:join(target,name),fullPage:true})
+        if(id==='plugins') pluginScreenshots[name]=createHash('sha256').update(bytes).digest('hex')
+      }
       checks++
     }
     console.log('DOM',width,lang,theme,checks)
   }
   assert.equal(checks,96)
+  assert.equal(pluginViews,12)
+  assert.equal(pluginTabs,72)
   await page.keyboard.down('Control');await page.keyboard.press('k');await page.keyboard.up('Control')
   await page.waitForSelector('.search-modal input',{timeout:3000})
   await scan('commands')
@@ -236,7 +309,7 @@ try {
   await page.setBypassServiceWorker(false)
   failRead=false
   const livePrivacy=await verifyLivePrivacy(browser,origin)
-  console.log(JSON.stringify({checks,dialogs,errors,unknownQuota:true,empty:true,errorState:true,errorStatus:failure.status(),storage:persisted,livePrivacy}))
+  console.log(JSON.stringify({checks,dialogs,errors,scannerControls,pluginViews,pluginTabs,pluginScreenshots,unknownQuota:true,empty:true,errorState:true,errorStatus:failure.status(),storage:persisted,livePrivacy}))
 } catch(e) {
   if(page) {
     console.error(errors,await page.evaluate(()=>document.body.innerText.slice(0,1200)).catch(()=>''));await page.screenshot({path:join(target,'failure.png')}).catch(()=>{})

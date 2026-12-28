@@ -28,7 +28,7 @@
 | P2-E2 | 共享层和桌面源码裸包只允许 Vue，产物模块表与摘要校验单份 Vue，含反例 | `scripts/check-boundaries.mjs`、`scripts/desktop-bundle.mjs`、`tests/r2Boundaries.test.js` | boundaries, desktopartifacts |
 | P2-E3 | 双模式保留原入口，逐条对照基线测试和操作契约。旧壳及分期前端 API 文件已移除 | `docs/delivery/MIGRATION-MATRIX.md`、`packages/core/contracts/agentConsole.ts`、`tests/consoleFrontendSmoke.mjs` | phase, hub, smoke |
 | P2-E4 | 公开错误和原因通过 PublicMessage 传递，校验双语键、非空译文、插值及公开码；兼容调用仍可读取旧字段 | `scripts/check-i18n.mjs`、`packages/core/contracts/agentConsole.ts`、`packages/console/src/lib/phase2Foundation.test.ts` | i18n, phase, domfinal |
-| P2-E5 | 扫描 TS/Vue、词库及 Rust 托盘可见文案，浏览器检查正文、可访问属性和通知。用户原文显式隔离 | `scripts/check-jargon.mjs`、`tests/phase2Browser.mjs` | jargon, domfinal |
+| P2-E5 | 下划线划分内部编号。静态检查、浏览器正文与辅助属性共用规则。独立验证六个违规样本、两种语言的插件标题及徽章和 72 次标签切换 | `scripts/check-jargon.mjs`、`packages/console/src/lib/publicJargon.ts`、`packages/console/src/lib/pluginLabels.ts`、`tests/phase2Jargon.test.js`、`tests/phase2Browser.mjs` | phase, jargon, domfinal |
 | P2-E6 | 宿主核验主体、角色、会话、焦点设备和修订号。会话列表、任务、经验与对话审批按作用域读取和写入 | `apps/server/bootstrap/standaloneWorkspaceSessions.ts`、`apps/server/bootstrap/standaloneWorkDispatcher.ts`、`tests/typescript/jarvisConsoleService.test.ts` | phase, phase2 |
 | P2-E7 | 直播缓冲最多 32 个执行，单执行保留 32 个事件、32 KiB，另有限额的脱敏窗口。检查 SQLite、日志与浏览器存储 | `apps/server/bootstrap/liveSessionBroker.ts`、`tests/typescript/p2LiveRedaction.test.ts`、`tests/phase2Browser.mjs` | phase2, domfinal |
 | P2-E8 | v2 协商能力，TS/Rust 同源生成，按 watchId、epoch、seq 续看，以额度限流并报告 live_gap | `protocol/v2/schema.json`、`protocol/v2/generated/device_protocol.rs`、`scripts/generate-device-protocol.mjs` | protocol, phase2 |
@@ -53,7 +53,7 @@
 
 ## 本地复核
 
-从仓库根目录运行，要求 Node 24、Git、Windows PowerShell 5.1、Git Bash、本地 Chrome 和现有离线依赖。不得对开发仓的桌面依赖联接执行清理或安装。日志保存在忽略目录 `.build-p2/`，每道门禁对应 `<名称>.txt` 和 `<名称>.result`。额外的 Vitest JSON 用于逐项核对基准用例。浏览器报告在 `smoke/report.json`，八域截图在 `dom/`。
+从仓库根目录运行，要求 Node 24、Git、Windows PowerShell 5.1、Git Bash、本地 Chrome 和现有离线依赖。不得对开发仓的桌面依赖联接执行清理或安装。日志保存在忽略目录 `.build-p2/`，每道门禁对应 `<名称>.txt` 和 `<名称>.result`。额外的 Vitest JSON 用于逐项核对基准用例。浏览器报告在 `smoke/report.json`，八域截图在 `dom/`。插件中心另存 `dom/plugins.en-US.png`。核验时逐项比对命令的提交、时间及结果，校验两种语言的插件截图摘要。
 
 已有交付包与记录时使用只读比对模式。核验会在证据目录内创建独立的临时裸仓以检查全历史，保留供复查。不会改动工作仓的分支或配置。
 

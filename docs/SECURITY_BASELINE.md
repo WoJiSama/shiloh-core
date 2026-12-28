@@ -863,3 +863,9 @@ Recheck the compiled desktop JavaScript inventory and asset hashes with `node sc
 The authenticated owner's task center can filter to a workspace only with both a session and its matching persona. A partial selector is invalid. Scoped results exclude unrelated tasks and the owner-wide session index. Scoped task actions require an allowed operation and the original matching binding. Viewing a live turn requires the current role binding and an active console grant at open and on reauthorization.
 
 Conversation approvals and execution decisions have separate endpoints and action sets. Render untrusted approval text as data. The server checks scope even if a client changes the selected task or conversation. An unreported budget or remaining quota is unknown and cannot authorize idle work. Browser regression checks use an isolated Hub and synthetic stream data. Never copy private transcripts or live credentials into delivery evidence.
+
+## Plugin labels and permission identifiers
+
+Plugin identifiers, capability declarations and risk codes are protocol data. The console translates the names, capability badges and accessible descriptions shown to the owner. Plugin-supplied labels remain untrusted text. Unknown labels containing internal codes use a localized fallback. A displayed permission label never grants access. The original identifiers remain bound to selection, schema checks, host authorization and invocation. A language change cannot change the selected capability or the confirmation required by the host.
+
+The static checker and browser use the same rule for internal terms, including underscore-delimited identifiers. The browser separately checks the expected inventory labels in both languages after the Hub response and exercises the enabled plugin tabs. Public plugin metadata must stay inside the scan. Only explicit raw-content views may isolate user or tool output.

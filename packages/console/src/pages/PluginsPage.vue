@@ -9,6 +9,8 @@ import PageState from '../components/PageState.vue'
 import { api } from '../lib/api'
 import { errorText, useOpsResource } from '../lib/operations'
 import type { PackInput } from '../lib/packSchema'
+import { usePluginLabels } from '../lib/pluginLabels'
+import { useUiPreferences } from '../shared-ui'
 import { capability } from '../lib/workspace'
 
 interface Plugin {
@@ -37,6 +39,8 @@ interface Invocation {
   output?: unknown
 }
 
+const { pluginName, capabilityName, publicLabel } = usePluginLabels()
+const { t } = useUiPreferences()
 const canList = computed(() => capability('plugins.list').status === 'available')
 const canInvoke = computed(() => capability('plugins.invoke').status === 'available')
 const { data, loading, error, refresh, reset } = useOpsResource(async (signal) => {
@@ -128,22 +132,22 @@ async function invoke(input: PackInput) {
         <ul v-else class="plugin-list">
           <li v-for="plugin in data.plugins" :key="plugin.id" class="plugin-item">
             <div class="plugin-title">
-              <strong>{{ plugin.id }}</strong>
-              <NTag size="small" round>{{ plugin.version }}</NTag>
+              <strong>{{ pluginName(plugin.id) }}</strong>
+              <NTag size="small" round>{{ publicLabel(plugin.version, t('common.unknown')) }}</NTag>
             </div>
             <dl>
               <div>
                 <dt>类型</dt>
-                <dd>{{ plugin.kind }}</dd>
+                <dd>{{ publicLabel(plugin.kind, t('common.unknown')) }}</dd>
               </div>
               <div>
                 <dt>阶段</dt>
-                <dd>{{ plugin.phase }}</dd>
+                <dd>{{ publicLabel(plugin.phase, t('common.unknown')) }}</dd>
               </div>
             </dl>
             <ul v-if="plugin.capabilities.length" class="capabilities" aria-label="插件能力">
               <li v-for="id in plugin.capabilities" :key="id">
-                <code>{{ id }}</code>
+                <code>{{ capabilityName(id) }}</code>
               </li>
             </ul>
             <p v-else class="help-text">暂无已注册能力。</p>
@@ -159,11 +163,11 @@ async function invoke(input: PackInput) {
           <label for="plugin-pack-id">选择 Pack</label>
           <select id="plugin-pack-id" v-model="selectedPackId" :disabled="busy">
             <option v-for="pack in data.packs" :key="pack.capabilityId" :value="pack.capabilityId">
-              {{ pack.id }} · {{ pack.capabilityId }}
+              {{ pluginName(pack.id) }} · {{ capabilityName(pack.capabilityId) }}
             </option>
           </select>
           <p class="help-text">
-            能力 <code>{{ selected.capabilityId }}</code>
+            能力 <code>{{ capabilityName(selected.capabilityId) }}</code>
           </p>
           <CapabilityGate operation="plugins.invoke">
             <PackSchemaForm

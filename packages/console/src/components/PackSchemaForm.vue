@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref, useId, watch } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
+import { usePluginLabels } from '../lib/pluginLabels'
+import { useUiPreferences } from '../shared-ui'
 import { parsePackSchema, type PackInput } from '../lib/packSchema'
 
 const props = defineProps<{
@@ -10,6 +12,9 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ submit: [input: PackInput] }>()
 
+const { t } = useUiPreferences()
+const { publicLabel } = usePluginLabels()
+const fieldLabel = (text: string) => publicLabel(text, t('plugins.field'))
 const schema = computed(() => parsePackSchema(props.schema))
 const id = useId()
 const values = reactive(new Map<string, string | boolean>())
@@ -40,19 +45,19 @@ function submit() {
     }
     if (typeof value !== 'string' || value === '' || (field.required && !value.trim())) {
       if (!field.required) continue
-      error.value = `请填写「${field.label}」。`
+      error.value = `请填写「${fieldLabel(field.label)}」。`
       return
     }
     if (field.component === 'number') {
       const number = Number(value)
       if (!Number.isFinite(number)) {
-        error.value = `请输入有效的「${field.label}」。`
+        error.value = `请输入有效的「${fieldLabel(field.label)}」。`
         return
       }
       input[field.key] = number
     } else {
       if (field.component === 'select' && !field.options?.includes(value)) {
-        error.value = `请选择有效的「${field.label}」。`
+        error.value = `请选择有效的「${fieldLabel(field.label)}」。`
         return
       }
       input[field.key] = value
@@ -66,11 +71,11 @@ function submit() {
 <template>
   <NAlert v-if="!schema" type="warning" title="表单不可用"> 此 Pack 的表单定义无效。 </NAlert>
   <form v-else class="pack-schema-form" :aria-labelledby="`${id}-title`" @submit.prevent="submit">
-    <h3 :id="`${id}-title`">{{ schema.title }}</h3>
+    <h3 :id="`${id}-title`">{{ publicLabel(schema.title, t('plugins.unknownAction')) }}</h3>
     <fieldset :disabled="busy">
       <div v-for="(field, index) in schema.fields" :key="field.key" class="pack-schema-field">
         <label :for="`${id}-field-${index}`">
-          {{ field.label
+          {{ fieldLabel(field.label)
           }}<span v-if="field.required && field.component !== 'toggle'" aria-hidden="true"> *</span>
         </label>
         <textarea
@@ -90,7 +95,7 @@ function submit() {
         >
           <option value="">请选择</option>
           <option v-for="option in field.options" :key="option" :value="option">
-            {{ option }}
+            {{ publicLabel(option, t('plugins.option')) }}
           </option>
         </select>
         <input

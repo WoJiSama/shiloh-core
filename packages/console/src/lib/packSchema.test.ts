@@ -98,7 +98,7 @@ it('loads the inventory and submits the selected Pack through the console API', 
           version: '1.0.0',
           kind: 'core',
           phase: 'ready',
-          capabilities: ['check']
+          capabilities: ['check', 'diagnostics.L2_CONFIRM_REQUIRED']
         }
       ],
       packs: [
@@ -117,6 +117,8 @@ it('loads the inventory and submits the selected Pack through the console API', 
   await flushPromises()
   expect(api).toHaveBeenNthCalledWith(1, '/api/plugins', { signal: expect.any(AbortSignal) })
   expect(view.text()).toContain('diagnostics')
+  expect(view.text()).toContain('需要确认')
+  expect(view.text()).not.toContain('L2_CONFIRM_REQUIRED')
   expect(view.text()).toContain('基础检查')
   await view.get('#plugin-pack-id').setValue('detail')
   expect(view.text()).toContain('详细检查')

@@ -2,6 +2,7 @@
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { Package, Puzzle, RefreshCw } from 'lucide-vue-next'
 import { parsePackSchema, type PackInput } from '../../lib/packSchema'
+import { usePluginLabels } from '../../lib/pluginLabels'
 import { capability } from '../../lib/workspace'
 import { RawContent, useUiPreferences } from '../../shared-ui'
 import { post, publicError, taskStatus, useDomainResource } from '../resource'
@@ -14,20 +15,21 @@ interface Inventory {
 interface Invocation { taskId: string; executionId?: string; status: string; output?: unknown }
 
 const { locale, t } = useUiPreferences()
-const packLabels: Record<string, Record<string, 'pack.inspection.title' | 'pack.inspection.view' | 'pack.inspection.pending' |
-  'pack.inspection.online' | 'pack.batchInspection.title' | 'pack.batchInspection.scope' | 'pack.batchInspection.hub'>> = {
+const { pluginName, capabilityName, publicLabel } = usePluginLabels()
+const packLabels: Record<string, Record<string, 'pack.inspection.view' | 'pack.inspection.pending' |
+  'pack.inspection.online' | 'pack.batchInspection.scope' | 'pack.batchInspection.hub'>> = {
   inspection: {
-    title: 'pack.inspection.title', view: 'pack.inspection.view',
+    view: 'pack.inspection.view',
     'view.execution': 'pack.inspection.pending', 'view.device': 'pack.inspection.online',
     'view.待核实执行': 'pack.inspection.pending', 'view.在线设备': 'pack.inspection.online',
   },
   'batch-inspection': {
-    title: 'pack.batchInspection.title', scope: 'pack.batchInspection.scope', 'scope.hub': 'pack.batchInspection.hub',
+    scope: 'pack.batchInspection.scope', 'scope.hub': 'pack.batchInspection.hub',
   },
 }
 function packLabel(id: string | undefined, key: string, fallback: string): string {
   const labels = id && Object.hasOwn(packLabels, id) ? packLabels[id] : undefined
-  return labels && Object.hasOwn(labels, key) ? t(labels[key]) : fallback
+  return labels && Object.hasOwn(labels, key) ? t(labels[key]) : publicLabel(fallback, t(key.includes('.') ? 'plugins.option' : 'plugins.field'))
 }
 const { data, error, loading, refresh } = useDomainResource<Inventory>('/api/plugins', 'plugins')
 const activeTab = ref('')
@@ -113,29 +115,29 @@ async function invoke() {
     </header>
     <p v-if="error || actionError" class="domain-error" role="alert">{{ publicError(locale, actionError ?? error) }}</p>
     <nav v-if="enabledPlugins.length" class="domain-actions" :aria-label="t('plugins.dynamicSettings')">
-      <button class="domain-button" type="button" :aria-pressed="!activeTab" @click="activeTab = ''">{{ t('plugins.inventory') }}</button>
-      <button v-for="plugin in enabledPlugins" :key="plugin.id" class="domain-button" type="button" :aria-pressed="activeTab === plugin.id" :data-tone="activeTab === plugin.id ? 'brand' : undefined" @click="activeTab = plugin.id">{{ packLabel(plugin.id, 'title', plugin.id) }}</button>
+      <button class="domain-button" type="button" :aria-pressed="!activeTab" :data-tone="!activeTab ? 'brand' : undefined" @click="activeTab = ''">{{ t('plugins.inventory') }}</button>
+      <button v-for="plugin in enabledPlugins" :key="plugin.id" class="domain-button" type="button" :aria-pressed="activeTab === plugin.id" :data-tone="activeTab === plugin.id ? 'brand' : undefined" @click="activeTab = plugin.id">{{ pluginName(plugin.id) }}</button>
     </nav>
-    <div class="domain-columns-even">
+    <div :class="activePlugin ? 'domain-columns-even' : 'inventory'">
       <article class="sh-card domain-section">
         <h2 class="domain-row"><Puzzle :size="16" />{{ t('plugins.inventory') }}</h2>
         <p v-if="loading && !data" class="domain-muted" role="status">{{ t('common.loading') }}</p>
         <p v-else-if="!data?.plugins.length" class="domain-empty">{{ t('common.empty') }}</p>
         <div v-for="plugin in data?.plugins" :key="plugin.id" class="plugin-row domain-stack">
-          <div class="domain-row domain-split"><h3 class="domain-wrap">{{ plugin.id }}</h3><span class="domain-badge">{{ plugin.version }}</span></div>
+          <div class="domain-row domain-split"><h3 class="domain-wrap">{{ pluginName(plugin.id) }}</h3><span class="domain-badge">{{ publicLabel(plugin.version, t('common.unknown')) }}</span></div>
           <p class="domain-muted">{{ t(labelFor(plugin.kind)) }}</p>
-          <div class="domain-actions"><span v-for="item in plugin.capabilities" :key="item" class="domain-badge">{{ item }}</span></div>
+          <div class="domain-actions"><span v-for="item in plugin.capabilities" :key="item" class="domain-badge">{{ capabilityName(item) }}</span></div>
         </div>
       </article>
       <article v-if="activePlugin" class="sh-card domain-section">
-        <h2 class="domain-row"><Package :size="16" />{{ packLabel(activePlugin.id, 'title', activePlugin.id) }}</h2>
-        <p class="domain-muted">{{ t(labelFor(activePlugin.kind)) }} · {{ activePlugin.version }}</p>
+        <h2 class="domain-row"><Package :size="16" />{{ pluginName(activePlugin.id) }}</h2>
+        <p class="domain-muted">{{ t(labelFor(activePlugin.kind)) }} · {{ publicLabel(activePlugin.version, t('common.unknown')) }}</p>
         <RouterLink v-if="settingsLink" class="domain-button" :to="settingsLink">{{ t('plugins.dynamicSettings') }}</RouterLink>
         <p v-if="!pluginPacks.length && !settingsLink" class="domain-empty">{{ t('plugins.readOnly') }}</p>
         <template v-if="pluginPacks.length">
           <label class="domain-field">{{ t('plugins.actions') }}
             <select class="domain-input" :value="selected?.capabilityId" @change="selectedId = ($event.currentTarget as HTMLSelectElement).value">
-              <option v-for="pack in pluginPacks" :key="pack.capabilityId" :value="pack.capabilityId">{{ packLabel(pack.id, 'title', parsePackSchema(pack.schema)?.title ?? pack.id) }}</option>
+              <option v-for="pack in pluginPacks" :key="pack.capabilityId" :value="pack.capabilityId">{{ capabilityName(pack.capabilityId, parsePackSchema(pack.schema)?.title) }}</option>
             </select>
           </label>
           <p v-if="!schema" class="domain-muted">{{ t('plugins.noSchema') }}</p>
@@ -161,5 +163,8 @@ async function invoke() {
 </template>
 
 <style scoped>
+.inventory .domain-section { grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); }
+.inventory h2 { grid-column: 1 / -1; }
+.plugin-row .domain-badge { min-width: 0; overflow-wrap: anywhere; }
 .plugin-row { border: 1px solid var(--sh-border); border-radius: 8px; padding: 10px; }
 </style>

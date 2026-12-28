@@ -165,7 +165,12 @@ function inspectLogs(logs, cases, smoke, head) {
   const console = vitest(phase)
   assert.equal(console.tests,cases.numPassedTests)
   assert.equal(console.files,cases.testResults.length)
-  assert.ok(console.tests>=559)
+  assert.ok(console.tests>=560)
+  for (const name of ['public copy rejects risk enums', 'public copy accepts ordinary words', 'the static copy gate rejects rendered']) {
+    assert.ok(phase.split('\n').some(s=>s.startsWith('ok ') && s.includes(name) && !s.includes('# SKIP')),name)
+  }
+  assert.ok(cases.testResults.some(suite=>suite.assertionResults.some(test=>
+    test.fullName.includes('translates plugin tabs, details and risk badges') && test.status==='passed')))
   assert.match(phase,/pass@3=1\s+pass\^3=1\s+veto=false/u)
   const suites = {phase:{portable,browser,console,files,unavailableFiles:Number(selection[1])}}
   for (const [key,n] of Object.entries(minimum)) {
@@ -193,7 +198,7 @@ function inspectLogs(logs, cases, smoke, head) {
   assert.match(logs.boundaries,/Backend source boundaries passed/u)
   assert.match(logs.protocol,/generate-device-protocol\.mjs --check/u)
   const languages = logs.i18n.match(/Checked (\d+) bilingual message keys in (\d+) dictionaries/u)
-  assert.ok(languages && Number(languages[1])>=481 && Number(languages[2])>=11)
+  assert.ok(languages && Number(languages[1])>=502 && Number(languages[2])>=11)
   assert.match(logs.jargon,/No internal jargon found in checked public copy/u)
   const desktop = vitest(logs.desktoptest)
   assert.ok(desktop.tests>=26)
@@ -206,8 +211,11 @@ function inspectLogs(logs, cases, smoke, head) {
   assert.deepEqual([dom.checks,dom.dialogs,dom.errors,dom.empty,dom.errorState,dom.errorStatus,dom.unknownQuota],
     [96,24,[],true,true,503,true])
   assert.deepEqual(dom.livePrivacy,{mode:'production-page-browser-fixture',displayed:true,stopped:true,persisted:[]})
+  assert.deepEqual([dom.scannerControls,dom.pluginViews,dom.pluginTabs],[6,12,72])
+  assert.deepEqual(Object.keys(dom.pluginScreenshots).sort(),['plugins.en-US.png','plugins.png'])
   let total=0
   for (const width of [1440,768,320]) for (const lang of ['zh-CN','en-US']) for (const theme of ['light','dark']) {
+    assert.ok(logs.domfinal.includes('Plugin inventory '+[width,lang,theme,'plugins'].join('-')+' and all six tabs passed'))
     total+=8
     assert.ok(logs.domfinal.includes(['DOM',width,lang,theme,total].join(' ')))
   }
@@ -265,16 +273,14 @@ export async function verifyPhase2(args) {
   }
   const cases = JSON.parse(read('console-cases.json'))
   const coverage = inspectIndex(git,head,commands,cases)
-  const timestamps = new Map([head,runtime,tests].map(id=>[id,Number(git('show','-s','--format=%ct',id))*1000]))
+  const committedAt = Number(git('show','-s','--format=%ct',head))*1000
   for (const [name,command] of Object.entries({...commands,migration})) {
     assert.match(name,/^[a-zA-Z0-9]+$/u)
     const run = JSON.parse(read(name+'.result'))
     assert.equal(run.command,command,name)
     assert.equal(run.exit,0,name)
-    if (run.commit) assert.equal(run.commit,head,name)
-    const requires = ['pack','release','evaluation'].includes(name)?head:
-      ['phase','domfinal','migration'].includes(name)?tests:runtime
-    assert.ok(Date.parse(run.start)>=timestamps.get(requires) && Date.parse(run.end)>=Date.parse(run.start),
+    assert.equal(run.commit,head,name+' must be recorded at the delivery commit')
+    assert.ok(Date.parse(run.start)>=committedAt && Date.parse(run.end)>=Date.parse(run.start),
       'Invalid or stale run interval for '+name)
     const output = read(name+'.txt')
     assert.ok(output.trim(),name)
@@ -282,6 +288,11 @@ export async function verifyPhase2(args) {
     logs[name]=output.replace(/\x1b\[[0-9;]*m/gu,'')
   }
   const checks = inspectLogs(logs,cases,JSON.parse(read('smoke/report.json')),head)
+  for (const [name,sha256] of Object.entries(checks.dom.pluginScreenshots)) {
+    const key='dom/'+name
+    evidence[key]=hash(join(folder,key))
+    assert.equal(evidence[key],sha256,'Plugin screenshot differs from the browser run: '+name)
+  }
   const scores = inspectScores(JSON.parse(read('evaluation.json')),head)
   const releaseDir = resolve('.release',head)
   const manifest = await verifyRelease(releaseDir)

@@ -2,8 +2,8 @@
 import { createRequire } from 'node:module'
 import { extname, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-
-export const jargonPattern = String.raw`\b(?:L[0-2]|D(?:[1-9]|1\d|2[0-2])|E(?:[1-9]|[12]\d|3[0-2])|R[0-9]|Phase\s*\d+[a-z]?|Verify[- ]Repair|ReviewAnchor|WorkDispatcher)\b|自愈|短板桶`
+import { jargonPattern } from '../packages/console/src/lib/publicJargon.ts'
+export { jargonPattern }
 
 // Pass this function directly to Puppeteer's page.evaluate, with jargonPattern as its argument.
 export function scanVisibleDom(pattern, root = document.body) {
@@ -84,7 +84,7 @@ function scanVue(filename, text, report) {
     const expression = source.statements[0]
     if (expression && ts.isExpressionStatement(expression)) {
       const inner = expression.expression.expression
-      if (inner && !ts.isCallExpression(inner)) inspect(inner)
+      if (inner) inspect(inner)
     }
   }
   function visit(node) {

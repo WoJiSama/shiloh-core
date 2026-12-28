@@ -222,9 +222,12 @@ describe('QQ kernel settings', () => {
       ['QQ Games', 'false']
     ])
     expect(section.findAll('.qq-extension-list .n-tag').map((tag) => tag.text())).toEqual([
-      'L0_READ',
-      'L1_SAFE_WRITE',
-      'L1_SAFE_WRITE'
+      '仅读取',
+      '受限修改',
+      '受限修改'
+    ])
+    expect(checkboxes.map((box) => box.attributes('aria-description'))).toEqual([
+      '仅读取', '受限修改', '受限修改'
     ])
 
     await selectOption(section, '默认群聊参与模式', '轻度自然参与（默认）')

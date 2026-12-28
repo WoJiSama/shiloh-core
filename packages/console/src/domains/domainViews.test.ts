@@ -196,6 +196,48 @@ it('creates settings tabs only for enabled plugins and limits each pack to its d
   } finally { page.unmount() }
 })
 
+it('translates plugin tabs, details and risk badges without changing third-party action IDs', async () => {
+  const id = 'partner'
+  const capabilityId = 'partner.tools.L2_CONFIRM_REQUIRED'
+  stubApi({
+    '/api/plugins': {
+      plugins: [
+        { id: 'core-extensions', version: '1', phase: 'running', kind: 'official',
+          capabilities: ['core-extensions.L0_READ', 'core-extensions.L1_SAFE_WRITE', 'core-extensions.L2_CONFIRM_REQUIRED'] },
+        { id, version: '2', enabled: true, kind: 'pack',
+          capabilities: ['partner_L0_READ', 'partnerL1_SAFE_WRITE', capabilityId, 'partner.E25_hidden'] },
+      ],
+      packs: [{ id, capabilityId, schema: { title: 'R5_ext', fields: [
+        { key: 'choice', label: 'E25_bar', component: 'select', options: ['D1_foo'] },
+      ] } }],
+    },
+  })
+  const preferences = useUiPreferences()
+  preferences.setLocale('zh-CN')
+  const page = await openPage('plugins')
+  try {
+    await flushPromises()
+    const tabs = () => page.findAll('nav button')
+    const badges = () => page.findAll('.plugin-row .domain-actions .domain-badge').map(el => el.text())
+    expect(tabs().map(tab => tab.text())).toEqual(['插件清单', '核心扩展', id])
+    expect(badges()).toEqual(['仅读取', '受限修改', '需要确认', '仅读取', '受限修改', '需要确认', '其他操作'])
+    await tabs()[1].trigger('click')
+    expect(page.findAll('h2').at(-1)?.text()).toBe('核心扩展')
+    preferences.setLocale('en-US')
+    await flushPromises()
+    expect(page.findAll('h2').at(-1)?.text()).toBe('Core extensions')
+    expect(tabs()[1].text()).toBe('Core extensions')
+    expect(badges()).toEqual(['Read-only', 'Limited write', 'Needs confirmation',
+      'Read-only', 'Limited write', 'Needs confirmation', 'Other action'])
+    await tabs()[2].trigger('click')
+    const option = page.get('select option')
+    expect(option.text()).toBe('Needs confirmation')
+    expect(option.attributes('value')).toBe(capabilityId)
+    expect(page.get('form option:last-child').attributes('value')).toBe('D1_foo')
+    expect(page.text()).not.toMatch(/L[012]_|R5_ext|E25_|D1_foo|core-extensions/)
+  } finally { page.unmount() }
+})
+
 it('scopes experience reads to the selected workspace persona and session', async () => {
   const fetch = stubApi({
     '/api/workspace-sessions': {
