@@ -1,5 +1,7 @@
 # Shiloh v2.2 交付账本
 
+[D1–D20、R0 和 E1–E30 逐项验收索引与复验命令](ACCEPTANCE.md) · [上游许可](UPSTREAM-LICENSES.md) · [恢复](RECOVERY.md) · [安全基线](../SECURITY_BASELINE.md)
+
 基线 `main` · `d2227a538f5185075d7354636c10b716dc8df396`
 
 演进分支 `feat/shiloh-platform-r0-r9`。仅在本地实施与验证。原工作区的 Git 元数据只读，使用从该基线导出的完整本地 bundle 创建独立仓库。无远程配置。工具链为 Windows、Node 24.14.0、npm 11.9.0 和 TypeScript 5.9.3。
@@ -215,7 +217,7 @@
 
 ## R9 · 事件接入、独立验收与受限修复
 
-提交 `feat(r9): govern automation requests, independent checks and bounded repairs`。覆盖 D4、D17、D18、D20、E2、E3、E6、E9、E12、E13、E14、E16、E18、E20、E21、E22、E23、E28、E29、E30 及 4.4。[配置和复核步骤](AUTOMATION.md)。
+提交 `537d8e4a4d5c1955b090c05bddd6995b55123f23` · `feat(r9): govern automation requests, independent checks and bounded repairs`。覆盖 D4、D17、D18、D20、E2、E3、E6、E9、E12、E13、E14、E16、E18、E20、E21、E22、E23、E28、E29、E30 及 4.4。[配置和复核步骤](AUTOMATION.md)。
 
 1. R9a 在 SQLite v18 接入 `automationCron.ts`、`automationWebhook.ts` 与 `standaloneAutomation.ts`。主人授权后按规则处理带时区的定时任务与原始字节验签的 Webhook。投递去重、拒绝重放、同任务事件归并、限流和代理校验均有回归。外部事件仅申请隔离的 L0 元数据核对，派发时重算权限。
 2. R9b 通过 `verificationGate.ts`、`githubChecks.ts`、`standaloneEvaluation.ts` 和 `EvaluationReport.vue` 复核独立的检查结果和评测版本。门禁对当前引用、提交、可信工作流和完整的必需检查做前后复查。离线评测增加三项必过场景，分别核验独立门禁、有界修复和禁止配置执行代码。
