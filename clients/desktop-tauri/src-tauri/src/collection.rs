@@ -25,6 +25,15 @@ pub struct Grant {
     #[serde(default)]
     pub export_messages: bool,
     pub codex: Option<CodexGrant>,
+    pub remote_codex: Option<ExecutableGrant>,
+    pub ide: Option<ExecutableGrant>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExecutableGrant {
+    pub executable: PathBuf,
+    pub sha256: String,
 }
 
 #[derive(Clone, Deserialize)]

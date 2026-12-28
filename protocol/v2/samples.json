@@ -87,6 +87,74 @@
       "artifactId": "artifact-1"
     },
     {
+      "type": "cli_turn_offer",
+      "taskId": "taskId-1",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1,
+      "expiresAt": 1,
+      "workspaceId": "workspaceId-1",
+      "profileId": "profileId-1",
+      "sessionId": "sessionId-1",
+      "briefingId": "briefingId-1",
+      "briefingSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "type": "cli_interrupt",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1
+    },
+    {
+      "type": "cli_interrupt_ack",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1
+    },
+    {
+      "type": "cli_live",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1,
+      "seq": 1,
+      "kind": "output",
+      "text": "example",
+      "progress": 1
+    },
+    {
+      "type": "live_credit",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1,
+      "credits": 1
+    },
+    {
+      "type": "workspace_open_ide",
+      "workspaceId": "workspaceId-1",
+      "profileId": "profileId-1"
+    },
+    {
+      "type": "workspace_open_ide_ack",
+      "workspaceId": "workspaceId-1",
+      "profileId": "profileId-1",
+      "opened": "yes"
+    },
+    {
+      "type": "watch_start",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1,
+      "watchId": "watchId-1",
+      "epoch": 1,
+      "afterSeq": 1
+    },
+    {
+      "type": "watch_stop",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1,
+      "watchId": "watchId-1",
+      "epoch": 1
+    },
+    {
+      "type": "notification_state",
+      "indicator": "quiet",
+      "revision": 1
+    },
+    {
       "type": "receipt_ack",
       "executionId": "exec-1",
       "leaseGeneration": 2,
@@ -171,6 +239,84 @@
     {
       "type": "execute",
       "command": "arbitrary"
+    },
+    {
+      "type": "cli_turn_offer",
+      "taskId": "taskId-1",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1,
+      "expiresAt": 1,
+      "workspaceId": "workspaceId-1",
+      "profileId": "profileId-1",
+      "sessionId": "sessionId-1",
+      "briefingId": "briefingId-1",
+      "briefingSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "extra": true
+    },
+    {
+      "type": "cli_interrupt",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1,
+      "extra": true
+    },
+    {
+      "type": "cli_interrupt_ack",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1,
+      "extra": true
+    },
+    {
+      "type": "cli_live",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1,
+      "seq": 1,
+      "kind": "output",
+      "text": "example",
+      "progress": 1,
+      "extra": true
+    },
+    {
+      "type": "live_credit",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1,
+      "credits": 1,
+      "extra": true
+    },
+    {
+      "type": "workspace_open_ide",
+      "workspaceId": "workspaceId-1",
+      "profileId": "profileId-1",
+      "extra": true
+    },
+    {
+      "type": "workspace_open_ide_ack",
+      "workspaceId": "workspaceId-1",
+      "profileId": "profileId-1",
+      "opened": "yes",
+      "extra": true
+    },
+    {
+      "type": "watch_start",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1,
+      "watchId": "watchId-1",
+      "epoch": 1,
+      "afterSeq": 1,
+      "extra": true
+    },
+    {
+      "type": "watch_stop",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1,
+      "watchId": "watchId-1",
+      "epoch": 1,
+      "extra": true
+    },
+    {
+      "type": "notification_state",
+      "indicator": "quiet",
+      "revision": 1,
+      "extra": true
     }
   ],
   "invalidValues": [
@@ -310,6 +456,21 @@
       "status": "succeeded",
       "evidenceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "artifactId": null
+    },
+    {
+      "type": "cli_live",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1,
+      "seq": 1,
+      "kind": "output",
+      "text": "example",
+      "progress": 101
+    },
+    {
+      "type": "live_credit",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1,
+      "credits": 32769
     }
   ]
 }

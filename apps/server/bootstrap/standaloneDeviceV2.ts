@@ -1,8 +1,10 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, Server } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Duplex } from 'node:stream'
-import type { Cancel, Job, RiskTier } from '../../../packages/core/contracts/deviceProtocolV2.js'
+import type { Cancel, CliTurnOffer, Job, NotificationState, RiskTier } from '../../../packages/core/contracts/deviceProtocolV2.js'
+import { AgentConsoleError } from '../../../packages/core/contracts/agentConsole.js'
+import { LiveSessionBroker } from './liveSessionBroker.js'
 import type { DeviceRegistryStore } from '../../../packages/core/contracts/deviceOta.js'
 import { DEVICE_PROTOCOL_V2_PATH } from '../../../packages/core/control-plane/devices/domain/deviceProtocolV2.js'
 import { createWsDeviceV2Server } from '../../../packages/core/control-plane/devices/infrastructure/wsDeviceV2Server.js'
@@ -15,6 +17,7 @@ export interface StandaloneDeviceV2Options {
   readonly registry: DeviceRegistryStore
   readonly now: () => number
   readonly v1Path: string
+  readonly allowsText?: (text: string) => boolean
   /** Invoked synchronously inside the same transaction as a newly accepted receipt. */
   readonly persistWindow?: (deviceId: string, job: Job, wire: string) => void
   readonly enrollment?: {
@@ -25,6 +28,10 @@ export interface StandaloneDeviceV2Options {
 }
 
 const subjectPrefix = 'device-job-v2:'
+const turnPrefix = subjectPrefix + 'turn:'
+const hash = (text: string) => createHash('sha256').update(text).digest('hex')
+export const v2TurnSubject = (taskId: string, profileId: string, workspaceId: string, sessionId: string, briefingSha256: string) =>
+  turnPrefix + hash(JSON.stringify([taskId, profileId, workspaceId, sessionId, briefingSha256]))
 
 export function v2JobSubject(job: Job, riskTier: RiskTier): string {
   const claims = [
@@ -42,13 +49,75 @@ function subjectOf(dispatch: Job | Cancel, riskTier: RiskTier): string {
 
 /** Binds the v2 transport to the standalone owner's registered devices and execution ledger. */
 export function createStandaloneDeviceV2({
-  tenantId, ownerUserId, database, registry, now, v1Path, enrollment, persistWindow,
+  tenantId, ownerUserId, database, registry, now, v1Path, enrollment, persistWindow, allowsText = () => false,
 }: StandaloneDeviceV2Options) {
   const scope = { tenantId, ownerUserId }
   const executions = createExecutionStore(database)
   type Window = { job: Job; wire: string; complete: boolean; streamId?: string }
   const windows = new Map<string, Window>()
   const attachments = new Map<Server, () => void>()
+  const broker = new LiveSessionBroker(now, allowsText)
+  type Turn = {
+    deviceId: string; offer: CliTurnOffer; claimBy: number; prompt?: string; allowed: () => boolean
+    credits: number; stopping: boolean; acknowledged: boolean; settled?: (status: string) => void
+  }
+  const turns = new Map<string, Turn>()
+  const tickets = new Map<string, Turn>()
+  const ideRequests = new Map<string,(opened: boolean) => void>()
+  let notificationRevision = 0
+  const bindingOf = (turn: Turn) => ({
+    ...scope, executionId: turn.offer.executionId, leaseGeneration: turn.offer.leaseGeneration, deviceId: turn.deviceId,
+  })
+
+  function authenticate(deviceId: string, token: string) {
+    const enrolled = enrollment?.authenticate(deviceId, token)
+    if (enrolled !== undefined) return enrolled
+    const device = registry.get(deviceId)
+    return !!device && device.ownerUserId === ownerUserId && device.revokedAt == null &&
+      /^[a-f0-9]{64}(?![\s\S])/u.test(device.sessionTokenHashHex) &&
+      timingSafeEqual(Buffer.from(device.sessionTokenHashHex, 'hex'), createHash('sha256').update(token).digest())
+  }
+
+  function allowed(turn: Turn) {
+    const { deviceId, offer } = turn
+    return offer.expiresAt > now() && enrollment?.allows(deviceId,'cli.turn.v1') !== false && turn.allowed()
+  }
+
+  function revokeTurn(id: string) {
+    const turn = turns.get(id)
+    if (turn) {
+      delete turn.prompt
+      tickets.delete(turn.offer.briefingId)
+    }
+    turns.delete(id)
+    broker.revoke(id)
+  }
+
+  function prune() {
+    for (const [id, turn] of turns) {
+      if (!allowed(turn) || turn.prompt !== undefined && turn.claimBy <= now()) {
+        if (turn.prompt === undefined && !turn.stopping && executions.getExecution(bindingOf(turn))?.status === 'running') sendInterrupt(turn)
+        revokeTurn(id)
+      }
+    }
+    broker.prune()
+  }
+
+  function sendInterrupt(turn: Turn) {
+    return transport.sendLive(turn.deviceId, {type:'cli_interrupt',
+      executionId:turn.offer.executionId, leaseGeneration:turn.offer.leaseGeneration})
+  }
+
+  function watchChange(turn: Turn, watching: boolean, cursor: {watchId: string; epoch: number; afterSeq: number}) {
+    const {executionId,leaseGeneration} = turn.offer
+    const {watchId,epoch,afterSeq} = cursor
+    if (!allowed(turn) || executions.getExecution(bindingOf(turn))?.status !== 'running') return
+    const frame = watching ? {type:'watch_start' as const,executionId,leaseGeneration,watchId,epoch,afterSeq}
+      : {type:'watch_stop' as const,executionId,leaseGeneration,watchId,epoch}
+    turn.credits = 0
+    if (transport.sendLive(turn.deviceId,frame) && watching &&
+        transport.sendLive(turn.deviceId,{type:'live_credit',executionId,leaseGeneration,credits:16})) turn.credits = 16
+  }
 
   function hasOwnedArtifact(executionId: string, artifactId: string): boolean {
     return !!database.prepare(`SELECT 1 FROM execution_artifacts
@@ -60,13 +129,36 @@ export function createStandaloneDeviceV2({
   const transport = createWsDeviceV2Server({
     now,
     ...(enrollment ? { trustedTransport: enrollment.secure, allowCapability: enrollment.allows } : {}),
-    authenticate(deviceId, token) {
-      const enrolled = enrollment?.authenticate(deviceId, token)
-      if (enrolled !== undefined) return enrolled
-      const device = registry.get(deviceId)
-      if (!device || device.ownerUserId !== ownerUserId || device.revokedAt != null ||
-          !/^[a-f0-9]{64}(?![\s\S])/u.test(device.sessionTokenHashHex)) return false
-      return timingSafeEqual(Buffer.from(device.sessionTokenHashHex, 'hex'), createHash('sha256').update(token).digest())
+    authenticate,
+    onRevoked(deviceId) {
+      for (const [id, turn] of turns) if (turn.deviceId === deviceId) revokeTurn(id)
+    },
+    onConnect(deviceId) {
+      prune()
+      for (const [id, turn] of turns) {
+        if (turn.deviceId !== deviceId) continue
+        if (turn.stopping && !turn.acknowledged) sendInterrupt(turn)
+        broker.reconnect(id)
+      }
+    },
+    onLive(deviceId, frame) {
+      if (frame.type === 'workspace_open_ide_ack') {
+        ideRequests.get(JSON.stringify([deviceId,frame.workspaceId,frame.profileId]))?.(frame.opened === 'yes')
+        return
+      }
+      prune()
+      const turn = turns.get(frame.executionId)
+      if (!turn || turn.deviceId !== deviceId || turn.offer.leaseGeneration !== frame.leaseGeneration ||
+          executions.getExecution(bindingOf(turn))?.status !== 'running') return
+      if (frame.type === 'cli_interrupt_ack') {
+        if (turn.stopping) turn.acknowledged = true
+        return
+      }
+      if (!broker.watching(frame.executionId) || turn.credits <= 0) return
+      turn.credits--
+      if (!broker.push(frame.executionId,frame)) return
+      if (turn.credits <= 8 && transport.sendLive(deviceId,{type:'live_credit',executionId:frame.executionId,
+          leaseGeneration:frame.leaseGeneration,credits:8})) turn.credits += 8
     },
     authorizeJob(deviceId, job, riskTier) {
       if (job.type === 'job' && job.capability.startsWith('session.') && (!persistWindow || !job.sessionId)) return false
@@ -95,6 +187,7 @@ export function createStandaloneDeviceV2({
     acceptReceipt(receipt) {
       const run = executions.getExecution({ ...scope, executionId: receipt.executionId })
       if (!run?.subject.startsWith(subjectPrefix)) throw new Error('v2 execution subject required')
+      if (run.subject.startsWith(turnPrefix) && receipt.artifactId !== undefined) throw new Error('unexpected receipt artifact')
       const recorded = receipt.artifactId === undefined ? false : executions.listReceipts(run).some(entry =>
         entry.source === 'device' && entry.deviceId === receipt.deviceId && entry.leaseGeneration === receipt.leaseGeneration &&
         entry.artifactId === receipt.artifactId && entry.status === receipt.status && entry.evidenceSha256 === receipt.evidenceSha256)
@@ -110,6 +203,13 @@ export function createStandaloneDeviceV2({
         return persistWindow(receipt.deviceId, window.job, window.wire)
       })
       windows.delete(receipt.executionId)
+      const turn = turns.get(receipt.executionId)
+      if (turn?.deviceId === receipt.deviceId && turn.offer.leaseGeneration === receipt.leaseGeneration) {
+        broker.finish(receipt.executionId)
+        tickets.delete(turn.offer.briefingId)
+        delete turn.prompt
+        if (result === 'accepted') turn.settled?.(receipt.status)
+      }
       return result
     },
     onStream(deviceId, stream) {
@@ -142,6 +242,82 @@ export function createStandaloneDeviceV2({
 
   return {
     ...transport,
+    sendNotificationState(deviceId: string, indicator: NotificationState['indicator']) {
+      return transport.sendLive(deviceId,{type:'notification_state',indicator,revision:++notificationRevision})
+    },
+    openIde(deviceId: string, workspaceId: string, profileId: string, signal: AbortSignal) {
+      const id = JSON.stringify([deviceId,workspaceId,profileId])
+      if (signal.aborted || ideRequests.has(id) || ideRequests.size >= 16) return Promise.resolve(false)
+      return new Promise<boolean>(resolve => {
+        const stop = () => finish(false)
+        const timer = setTimeout(stop, 5000)
+        function finish(opened: boolean) {
+          clearTimeout(timer)
+          signal.removeEventListener('abort',stop)
+          ideRequests.delete(id)
+          resolve(opened)
+        }
+        signal.addEventListener('abort',stop,{once:true})
+        ideRequests.set(id,finish)
+        if (!transport.sendLive(deviceId,{type:'workspace_open_ide',workspaceId,profileId})) finish(false)
+      })
+    },
+    offerTurn(deviceId: string, claims: Omit<CliTurnOffer,'type'|'briefingId'|'briefingSha256'>, prompt: string,
+              isCurrent: () => boolean, settled?: Turn['settled']) {
+      prune()
+      const offer: CliTurnOffer = {type:'cli_turn_offer',...claims,briefingId:randomUUID(),briefingSha256:hash(prompt)}
+      const turn: Turn = {deviceId,offer,prompt,claimBy:Math.min(now()+30_000,offer.expiresAt),allowed:isCurrent,
+        credits:0,stopping:false,acknowledged:false,...settled ? {settled} : {}}
+      const run = executions.getExecution(bindingOf(turn))
+      const lease = executions.getLease(bindingOf(turn))
+      if (turns.size >= 32 || !allowsText(prompt) || !allowed(turn) || !run || !lease ||
+          run.deviceId !== deviceId || run.taskId !== offer.taskId || run.status !== 'queued' ||
+          lease.revokedAt !== null || lease.deviceId !== deviceId || lease.expiresAt !== offer.expiresAt ||
+          run.subject !== v2TurnSubject(offer.taskId,offer.profileId,offer.workspaceId,offer.sessionId,offer.briefingSha256)) return false
+      if (!broker.open(offer.executionId,offer.expiresAt,()=>allowed(turn),(watching,cursor)=>watchChange(turn,watching,cursor))) return false
+      turns.set(offer.executionId,turn)
+      tickets.set(offer.briefingId,turn)
+      if (transport.sendLive(deviceId,offer)) return true
+      revokeTurn(offer.executionId)
+      return false
+    },
+    claimBriefing(req: IncomingMessage, data: unknown) {
+      prune()
+      if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).length !== 2 ||
+          !('deviceId' in data) || typeof data.deviceId !== 'string' ||
+          !('briefingId' in data) || typeof data.briefingId !== 'string') throw new AgentConsoleError('invalid_request')
+      const token = /^Bearer ([!-~]{1,512})$/u.exec(req.headers.authorization ?? '')?.[1]
+      if (!token || !authenticate(data.deviceId,token)) throw new AgentConsoleError('unauthorized')
+      const turn = tickets.get(data.briefingId)
+      if (!turn || turn.deviceId !== data.deviceId || !turn.prompt || turn.prompt.includes(token) || !allowsText(turn.prompt) ||
+          !transport.negotiatedCapabilities(data.deviceId).some(cap => cap.id === 'cli.turn.v1')) throw new AgentConsoleError('forbidden')
+      const prompt = turn.prompt
+      delete turn.prompt
+      tickets.delete(data.briefingId)
+      if (executions.startExecution({...bindingOf(turn),now:now()}) !== 'started') {
+        revokeTurn(turn.offer.executionId)
+        throw new AgentConsoleError('conflict')
+      }
+      broker.reconnect(turn.offer.executionId)
+      return {prompt}
+    },
+    interruptTurn(executionId: string) {
+      prune()
+      const turn = turns.get(executionId)
+      if (!turn || executions.getExecution(bindingOf(turn))?.status !== 'running') return false
+      if (turn.stopping) return true
+      if (!sendInterrupt(turn)) return false
+      turn.stopping = true
+      return true
+    },
+    turnState(executionId: string) {
+      prune()
+      const turn = turns.get(executionId)
+      return turn ? { pendingClaim:turn.prompt !== undefined, stopping:turn.stopping, acknowledged:turn.acknowledged } : undefined
+    },
+    watchTurn: broker.watch.bind(broker),
+    revokeTurn,
+    prune,
     attachToHttpServer(server: Server): () => void {
       const existing = attachments.get(server)
       if (existing) return existing
@@ -167,6 +343,10 @@ export function createStandaloneDeviceV2({
     close() {
       for (const detach of attachments.values()) detach()
       windows.clear()
+      turns.clear()
+      tickets.clear()
+      for (const finish of ideRequests.values()) finish(false)
+      broker.clear()
       return transport.close()
     },
   }

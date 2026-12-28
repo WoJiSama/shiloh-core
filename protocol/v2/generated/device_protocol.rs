@@ -87,6 +87,44 @@ pub struct DeviceNode {
 }
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum CliLiveKind {
+    #[serde(rename = "output")]
+    Output,
+    #[serde(rename = "question")]
+    Question,
+    #[serde(rename = "tool_started")]
+    ToolStarted,
+    #[serde(rename = "tool_completed")]
+    ToolCompleted,
+    #[serde(rename = "goal_progress")]
+    GoalProgress,
+    #[serde(rename = "file_change_summary")]
+    FileChangeSummary,
+    #[serde(rename = "error")]
+    Error,
+    #[serde(rename = "gap")]
+    Gap,
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Opened {
+    #[serde(rename = "yes")]
+    Yes,
+    #[serde(rename = "no")]
+    No,
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum NotificationIndicator {
+    #[serde(rename = "quiet")]
+    Quiet,
+    #[serde(rename = "attention")]
+    Attention,
+    #[serde(rename = "approval")]
+    Approval,
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum DeviceProtocolV2Frame {
     #[serde(rename = "hello")]
@@ -188,6 +226,103 @@ pub enum DeviceProtocolV2Frame {
         #[serde(rename = "artifactId")]
         #[serde(skip_serializing_if = "Option::is_none")]
         artifact_id: Option<Identifier>,
+    },
+    #[serde(rename = "cli_turn_offer")]
+    CliTurnOffer {
+        #[serde(rename = "taskId")]
+        task_id: Identifier,
+        #[serde(rename = "executionId")]
+        execution_id: Identifier,
+        #[serde(rename = "leaseGeneration")]
+        lease_generation: u64,
+        #[serde(rename = "expiresAt")]
+        expires_at: u64,
+        #[serde(rename = "workspaceId")]
+        workspace_id: Identifier,
+        #[serde(rename = "profileId")]
+        profile_id: Identifier,
+        #[serde(rename = "sessionId")]
+        session_id: Identifier,
+        #[serde(rename = "briefingId")]
+        briefing_id: Identifier,
+        #[serde(rename = "briefingSha256")]
+        briefing_sha256: String,
+    },
+    #[serde(rename = "cli_interrupt")]
+    CliInterrupt {
+        #[serde(rename = "executionId")]
+        execution_id: Identifier,
+        #[serde(rename = "leaseGeneration")]
+        lease_generation: u64,
+    },
+    #[serde(rename = "cli_interrupt_ack")]
+    CliInterruptAck {
+        #[serde(rename = "executionId")]
+        execution_id: Identifier,
+        #[serde(rename = "leaseGeneration")]
+        lease_generation: u64,
+    },
+    #[serde(rename = "cli_live")]
+    CliLive {
+        #[serde(rename = "executionId")]
+        execution_id: Identifier,
+        #[serde(rename = "leaseGeneration")]
+        lease_generation: u64,
+        seq: u64,
+        kind: CliLiveKind,
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        progress: Option<u64>,
+    },
+    #[serde(rename = "live_credit")]
+    LiveCredit {
+        #[serde(rename = "executionId")]
+        execution_id: Identifier,
+        #[serde(rename = "leaseGeneration")]
+        lease_generation: u64,
+        credits: u64,
+    },
+    #[serde(rename = "workspace_open_ide")]
+    WorkspaceOpenIde {
+        #[serde(rename = "workspaceId")]
+        workspace_id: Identifier,
+        #[serde(rename = "profileId")]
+        profile_id: Identifier,
+    },
+    #[serde(rename = "workspace_open_ide_ack")]
+    WorkspaceOpenIdeAck {
+        #[serde(rename = "workspaceId")]
+        workspace_id: Identifier,
+        #[serde(rename = "profileId")]
+        profile_id: Identifier,
+        opened: Opened,
+    },
+    #[serde(rename = "watch_start")]
+    WatchStart {
+        #[serde(rename = "executionId")]
+        execution_id: Identifier,
+        #[serde(rename = "leaseGeneration")]
+        lease_generation: u64,
+        #[serde(rename = "watchId")]
+        watch_id: Identifier,
+        epoch: u64,
+        #[serde(rename = "afterSeq")]
+        after_seq: u64,
+    },
+    #[serde(rename = "watch_stop")]
+    WatchStop {
+        #[serde(rename = "executionId")]
+        execution_id: Identifier,
+        #[serde(rename = "leaseGeneration")]
+        lease_generation: u64,
+        #[serde(rename = "watchId")]
+        watch_id: Identifier,
+        epoch: u64,
+    },
+    #[serde(rename = "notification_state")]
+    NotificationState {
+        indicator: NotificationIndicator,
+        revision: u64,
     },
 }
 
@@ -312,6 +447,96 @@ fn valid_device_node(value: &serde_json::Value) -> bool {
         && value.get("capabilities").is_some_and(|field| field.as_array().is_some_and(|items| items.len() <= 64 && items.iter().enumerate().all(|(index, item)| !items[..index].contains(item)) && items.iter().all(|item| valid_capability(item))))
 }
 
+fn valid_cli_live_kind(value: &serde_json::Value) -> bool {
+    matches!(value.as_str(), Some("output" | "question" | "tool_started" | "tool_completed" | "goal_progress" | "file_change_summary" | "error" | "gap"))
+}
+
+fn valid_opened(value: &serde_json::Value) -> bool {
+    matches!(value.as_str(), Some("yes" | "no"))
+}
+
+fn valid_cli_turn_offer(value: &serde_json::Value) -> bool {
+    value.get("type").is_some_and(|field| field.as_str() == Some("cli_turn_offer"))
+        && value.get("taskId").is_some_and(|field| valid_identifier(field))
+        && value.get("executionId").is_some_and(|field| valid_identifier(field))
+        && value.get("leaseGeneration").is_some_and(|field| field.as_u64().is_some_and(|number| (1..=9007199254740991).contains(&number)))
+        && value.get("expiresAt").is_some_and(|field| field.as_u64().is_some_and(|number| (1..=9007199254740991).contains(&number)))
+        && value.get("workspaceId").is_some_and(|field| valid_identifier(field))
+        && value.get("profileId").is_some_and(|field| valid_identifier(field))
+        && value.get("sessionId").is_some_and(|field| valid_identifier(field))
+        && value.get("briefingId").is_some_and(|field| valid_identifier(field))
+        && value.get("briefingSha256").is_some_and(|field| field.as_str().is_some_and(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))))
+}
+
+fn valid_cli_interrupt(value: &serde_json::Value) -> bool {
+    value.get("type").is_some_and(|field| field.as_str() == Some("cli_interrupt"))
+        && value.get("executionId").is_some_and(|field| valid_identifier(field))
+        && value.get("leaseGeneration").is_some_and(|field| field.as_u64().is_some_and(|number| (1..=9007199254740991).contains(&number)))
+}
+
+fn valid_cli_interrupt_ack(value: &serde_json::Value) -> bool {
+    value.get("type").is_some_and(|field| field.as_str() == Some("cli_interrupt_ack"))
+        && value.get("executionId").is_some_and(|field| valid_identifier(field))
+        && value.get("leaseGeneration").is_some_and(|field| field.as_u64().is_some_and(|number| (1..=9007199254740991).contains(&number)))
+}
+
+fn valid_cli_live(value: &serde_json::Value) -> bool {
+    value.get("type").is_some_and(|field| field.as_str() == Some("cli_live"))
+        && value.get("executionId").is_some_and(|field| valid_identifier(field))
+        && value.get("leaseGeneration").is_some_and(|field| field.as_u64().is_some_and(|number| (1..=9007199254740991).contains(&number)))
+        && value.get("seq").is_some_and(|field| field.as_u64().is_some_and(|number| (0..=9007199254740991).contains(&number)))
+        && value.get("kind").is_some_and(|field| valid_cli_live_kind(field))
+        && value.get("text").is_some_and(|field| field.as_str().is_some_and(|text| text.chars().count() >= 1 && text.chars().count() <= 4096))
+        && value.get("progress").map_or(true, |field| field.as_u64().is_some_and(|number| (0..=100).contains(&number)))
+}
+
+fn valid_live_credit(value: &serde_json::Value) -> bool {
+    value.get("type").is_some_and(|field| field.as_str() == Some("live_credit"))
+        && value.get("executionId").is_some_and(|field| valid_identifier(field))
+        && value.get("leaseGeneration").is_some_and(|field| field.as_u64().is_some_and(|number| (1..=9007199254740991).contains(&number)))
+        && value.get("credits").is_some_and(|field| field.as_u64().is_some_and(|number| (0..=32768).contains(&number)))
+}
+
+fn valid_workspace_open_ide(value: &serde_json::Value) -> bool {
+    value.get("type").is_some_and(|field| field.as_str() == Some("workspace_open_ide"))
+        && value.get("workspaceId").is_some_and(|field| valid_identifier(field))
+        && value.get("profileId").is_some_and(|field| valid_identifier(field))
+}
+
+fn valid_workspace_open_ide_ack(value: &serde_json::Value) -> bool {
+    value.get("type").is_some_and(|field| field.as_str() == Some("workspace_open_ide_ack"))
+        && value.get("workspaceId").is_some_and(|field| valid_identifier(field))
+        && value.get("profileId").is_some_and(|field| valid_identifier(field))
+        && value.get("opened").is_some_and(|field| valid_opened(field))
+}
+
+fn valid_watch_start(value: &serde_json::Value) -> bool {
+    value.get("type").is_some_and(|field| field.as_str() == Some("watch_start"))
+        && value.get("executionId").is_some_and(|field| valid_identifier(field))
+        && value.get("leaseGeneration").is_some_and(|field| field.as_u64().is_some_and(|number| (1..=9007199254740991).contains(&number)))
+        && value.get("watchId").is_some_and(|field| valid_identifier(field))
+        && value.get("epoch").is_some_and(|field| field.as_u64().is_some_and(|number| (1..=9007199254740991).contains(&number)))
+        && value.get("afterSeq").is_some_and(|field| field.as_u64().is_some_and(|number| (0..=9007199254740991).contains(&number)))
+}
+
+fn valid_watch_stop(value: &serde_json::Value) -> bool {
+    value.get("type").is_some_and(|field| field.as_str() == Some("watch_stop"))
+        && value.get("executionId").is_some_and(|field| valid_identifier(field))
+        && value.get("leaseGeneration").is_some_and(|field| field.as_u64().is_some_and(|number| (1..=9007199254740991).contains(&number)))
+        && value.get("watchId").is_some_and(|field| valid_identifier(field))
+        && value.get("epoch").is_some_and(|field| field.as_u64().is_some_and(|number| (1..=9007199254740991).contains(&number)))
+}
+
+fn valid_notification_indicator(value: &serde_json::Value) -> bool {
+    matches!(value.as_str(), Some("quiet" | "attention" | "approval"))
+}
+
+fn valid_notification_state(value: &serde_json::Value) -> bool {
+    value.get("type").is_some_and(|field| field.as_str() == Some("notification_state"))
+        && value.get("indicator").is_some_and(|field| valid_notification_indicator(field))
+        && value.get("revision").is_some_and(|field| field.as_u64().is_some_and(|number| (0..=9007199254740991).contains(&number)))
+}
+
 impl DeviceProtocolV2Frame {
     pub fn decode(raw: &str) -> serde_json::Result<Self> {
         let invalid = || <serde_json::Error as serde::de::Error>::custom("invalid device protocol v2 frame");
@@ -326,6 +551,16 @@ impl DeviceProtocolV2Frame {
             Some("receipt_ack") => valid_receipt_ack(&value),
             Some("job") => valid_job(&value),
             Some("cancel") => valid_cancel(&value),
+            Some("cli_turn_offer") => valid_cli_turn_offer(&value),
+            Some("cli_interrupt") => valid_cli_interrupt(&value),
+            Some("cli_interrupt_ack") => valid_cli_interrupt_ack(&value),
+            Some("cli_live") => valid_cli_live(&value),
+            Some("live_credit") => valid_live_credit(&value),
+            Some("workspace_open_ide") => valid_workspace_open_ide(&value),
+            Some("workspace_open_ide_ack") => valid_workspace_open_ide_ack(&value),
+            Some("watch_start") => valid_watch_start(&value),
+            Some("watch_stop") => valid_watch_stop(&value),
+            Some("notification_state") => valid_notification_state(&value),
             _ => false,
         };
         if !valid { return Err(invalid()); }

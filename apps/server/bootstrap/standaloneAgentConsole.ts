@@ -141,6 +141,7 @@ function compile(service: AgentConsoleService) {
 export function createStandaloneAgentConsole(options: AgentConsolePorts & {
   frontendDir: string; host?: string; port?: number
   cliConfig?: ReturnType<typeof import('./cliConfigSync.js').createCliConfigSync>
+  cliBriefing?: ReturnType<typeof import('./standaloneDeviceV2.js').createStandaloneDeviceV2>['claimBriefing']
   automation?: ReturnType<typeof import('./standaloneAutomation.js').createStandaloneAutomation>
   transfers?: ReturnType<typeof import('./standaloneTransfers.js').createStandaloneTransfers>
   enrollment?: {
@@ -225,6 +226,19 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
       guard.ensureCurrent()
       return json(res,options.cliConfig.receive(req,body),200,undefined,guard)
     }
+    if (url.pathname === '/device/v2/cli-briefing') {
+      if (!options.cliBriefing || req.method !== 'POST' || req.url !== url.pathname) return fail('not_found')
+      if (!options.enrollment?.secure?.(req) || req.headers.origin || req.headers.cookie || req.headers['x-console-token']) return fail('forbidden')
+      const execution = options.execution
+      const signal = AbortSignal.any([controller.signal,lifetime.signal,options.authority.signal,...execution ? [execution.signal] : []])
+      const guard = currentGuard(signal, () => authorityCurrent() && (!execution || execution.isCurrent()))
+      const bytes = await readBody(req, 2048)
+      try {
+        const body = jsonBody(bytes, req.headers['content-type'] ?? '')
+        guard.ensureCurrent()
+        return json(res, options.cliBriefing(req, body), 200, undefined, guard)
+      } finally { bytes.fill(0) }
+    }
     if (url.pathname.startsWith('/hooks/')) {
       const endpoint = /^\/hooks\/([a-zA-Z0-9_-]{1,64})$/u.exec(url.pathname)
       if (!options.automation || !endpoint || req.method!=='POST' || req.url!==url.pathname) return fail('not_found')
@@ -264,6 +278,7 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
       if (Object.hasOwn(query, key) || key.length > 128 || value.length > 8192) return fail('invalid_request')
       query[key] = value
     }
+    if (url.pathname === '/api/task-center/watch' && Object.hasOwn(query,'token')) return fail('invalid_request')
     const headerToken = req.headers['x-console-token']
     if (headerToken !== undefined && typeof headerToken !== 'string' || headerToken && query.token && headerToken !== query.token) return fail('invalid_request')
     const credentials = Object.freeze({ token: headerToken || query.token || '', cookie: req.headers.cookie ?? '' })
@@ -409,7 +424,8 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
     } else if ([...selectors].some(key => Object.hasOwn(query, key) || Object.hasOwn(body, key))) return fail('invalid_request')
     for (const key of selectors) { delete query[key]; delete body[key] }
     await authorize(service.operation, binding)
-    const context: AgentConsoleContext = Object.freeze({ principal, ...(binding ? { binding } : {}), ...boundGuard(binding) })
+    const context: AgentConsoleContext = Object.freeze({ principal, ...(binding ? { binding } : {}), ...boundGuard(binding),
+      ...(service.operation === 'tasks.watch' ? {reauthorize: () => authorize(service.operation,binding)} : {}) })
     context.ensureCurrent()
     if (!service.handle) return send(res, 503, JSON.stringify({ error: 'unavailable' }), 'application/json; charset=utf-8', false)
     const request: AgentConsoleRequest = Object.freeze({ method: req.method as AgentConsoleMethod, pathname: url.pathname,
@@ -464,7 +480,7 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
           req.setTimeout(0)
           res.setTimeout?.(0)
           context.ensureCurrent()
-          res.writeHead(status, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform',
+          res.writeHead(status, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store, no-transform',
             connection: 'keep-alive', 'x-accel-buffering': 'no', ...securityHeaders })
           res.flushHeaders?.()
           await Promise.race([writeFrames(), aborted])

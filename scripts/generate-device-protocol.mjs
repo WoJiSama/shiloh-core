@@ -6,6 +6,15 @@ const schema = JSON.parse(readFileSync(new URL('protocol/v2/schema.json', root),
 const defs = schema.$defs
 const refName = field => field.$ref.slice('#/$defs/'.length)
 const frameNames = schema.oneOf.map(refName)
+const samples = JSON.parse(readFileSync(new URL('protocol/v2/samples.json', root), 'utf8'))
+const types = new Set()
+for (const name of frameNames) {
+  const frame = defs[name]
+  const type = frame.properties.type.const
+  if (!type || types.has(type) || frame.additionalProperties !== false || !frame.required.includes('type') ||
+      !samples.valid.some(item => item.type === type)) throw new Error('Missing or ambiguous strict frame: ' + name)
+  types.add(type)
+}
 const maxFrameBytes = schema['x-max-frame-bytes']
 const header = '// Generated from protocol/v2/schema.json. Run node scripts/generate-device-protocol.mjs.\n'
 const literals = field => (field.enum ?? [field.const]).map(value => JSON.stringify(value)).join(' | ')

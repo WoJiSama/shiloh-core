@@ -101,7 +101,91 @@ export interface DeviceNode {
   readonly capabilities: readonly Capability[]
 }
 
-export type DeviceProtocolV2Frame = Hello | Welcome | Heartbeat | Stream | Receipt | ReceiptAck | Job | Cancel
+export type CliLiveKind = "output" | "question" | "tool_started" | "tool_completed" | "goal_progress" | "file_change_summary" | "error" | "gap"
+
+export type Opened = "yes" | "no"
+
+export interface CliTurnOffer {
+  readonly type: "cli_turn_offer"
+  readonly taskId: Identifier
+  readonly executionId: Identifier
+  readonly leaseGeneration: number
+  readonly expiresAt: number
+  readonly workspaceId: Identifier
+  readonly profileId: Identifier
+  readonly sessionId: Identifier
+  readonly briefingId: Identifier
+  readonly briefingSha256: string
+}
+
+export interface CliInterrupt {
+  readonly type: "cli_interrupt"
+  readonly executionId: Identifier
+  readonly leaseGeneration: number
+}
+
+export interface CliInterruptAck {
+  readonly type: "cli_interrupt_ack"
+  readonly executionId: Identifier
+  readonly leaseGeneration: number
+}
+
+export interface CliLive {
+  readonly type: "cli_live"
+  readonly executionId: Identifier
+  readonly leaseGeneration: number
+  readonly seq: number
+  readonly kind: CliLiveKind
+  readonly text: string
+  readonly progress?: number
+}
+
+export interface LiveCredit {
+  readonly type: "live_credit"
+  readonly executionId: Identifier
+  readonly leaseGeneration: number
+  readonly credits: number
+}
+
+export interface WorkspaceOpenIde {
+  readonly type: "workspace_open_ide"
+  readonly workspaceId: Identifier
+  readonly profileId: Identifier
+}
+
+export interface WorkspaceOpenIdeAck {
+  readonly type: "workspace_open_ide_ack"
+  readonly workspaceId: Identifier
+  readonly profileId: Identifier
+  readonly opened: Opened
+}
+
+export interface WatchStart {
+  readonly type: "watch_start"
+  readonly executionId: Identifier
+  readonly leaseGeneration: number
+  readonly watchId: Identifier
+  readonly epoch: number
+  readonly afterSeq: number
+}
+
+export interface WatchStop {
+  readonly type: "watch_stop"
+  readonly executionId: Identifier
+  readonly leaseGeneration: number
+  readonly watchId: Identifier
+  readonly epoch: number
+}
+
+export type NotificationIndicator = "quiet" | "attention" | "approval"
+
+export interface NotificationState {
+  readonly type: "notification_state"
+  readonly indicator: NotificationIndicator
+  readonly revision: number
+}
+
+export type DeviceProtocolV2Frame = Hello | Welcome | Heartbeat | Stream | Receipt | ReceiptAck | Job | Cancel | CliTurnOffer | CliInterrupt | CliInterruptAck | CliLive | LiveCredit | WorkspaceOpenIde | WorkspaceOpenIdeAck | WatchStart | WatchStop | NotificationState
 
 export const DEVICE_PROTOCOL_V2_MAX_FRAME_BYTES = 16384
 
@@ -132,6 +216,36 @@ export const deviceProtocolV2Schema = {
     },
     {
       "$ref": "#/$defs/Cancel"
+    },
+    {
+      "$ref": "#/$defs/CliTurnOffer"
+    },
+    {
+      "$ref": "#/$defs/CliInterrupt"
+    },
+    {
+      "$ref": "#/$defs/CliInterruptAck"
+    },
+    {
+      "$ref": "#/$defs/CliLive"
+    },
+    {
+      "$ref": "#/$defs/LiveCredit"
+    },
+    {
+      "$ref": "#/$defs/WorkspaceOpenIde"
+    },
+    {
+      "$ref": "#/$defs/WorkspaceOpenIdeAck"
+    },
+    {
+      "$ref": "#/$defs/WatchStart"
+    },
+    {
+      "$ref": "#/$defs/WatchStop"
+    },
+    {
+      "$ref": "#/$defs/NotificationState"
     }
   ],
   "$defs": {
@@ -547,6 +661,335 @@ export const deviceProtocolV2Schema = {
           },
           "maxItems": 64,
           "uniqueItems": true
+        }
+      }
+    },
+    "CliLiveKind": {
+      "enum": [
+        "output",
+        "question",
+        "tool_started",
+        "tool_completed",
+        "goal_progress",
+        "file_change_summary",
+        "error",
+        "gap"
+      ]
+    },
+    "Opened": {
+      "enum": [
+        "yes",
+        "no"
+      ]
+    },
+    "CliTurnOffer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "taskId",
+        "executionId",
+        "leaseGeneration",
+        "expiresAt",
+        "workspaceId",
+        "profileId",
+        "sessionId",
+        "briefingId",
+        "briefingSha256"
+      ],
+      "properties": {
+        "type": {
+          "const": "cli_turn_offer"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "executionId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "leaseGeneration": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "expiresAt": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "workspaceId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "profileId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "briefingId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "briefingSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}(?![\\s\\S])"
+        }
+      }
+    },
+    "CliInterrupt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "executionId",
+        "leaseGeneration"
+      ],
+      "properties": {
+        "type": {
+          "const": "cli_interrupt"
+        },
+        "executionId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "leaseGeneration": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "CliInterruptAck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "executionId",
+        "leaseGeneration"
+      ],
+      "properties": {
+        "type": {
+          "const": "cli_interrupt_ack"
+        },
+        "executionId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "leaseGeneration": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "CliLive": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "executionId",
+        "leaseGeneration",
+        "seq",
+        "kind",
+        "text"
+      ],
+      "properties": {
+        "type": {
+          "const": "cli_live"
+        },
+        "executionId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "leaseGeneration": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "kind": {
+          "$ref": "#/$defs/CliLiveKind"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "progress": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        }
+      }
+    },
+    "LiveCredit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "executionId",
+        "leaseGeneration",
+        "credits"
+      ],
+      "properties": {
+        "type": {
+          "const": "live_credit"
+        },
+        "executionId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "leaseGeneration": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "credits": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 32768
+        }
+      }
+    },
+    "WorkspaceOpenIde": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "workspaceId",
+        "profileId"
+      ],
+      "properties": {
+        "type": {
+          "const": "workspace_open_ide"
+        },
+        "workspaceId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "profileId": {
+          "$ref": "#/$defs/Identifier"
+        }
+      }
+    },
+    "WorkspaceOpenIdeAck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "workspaceId",
+        "profileId",
+        "opened"
+      ],
+      "properties": {
+        "type": {
+          "const": "workspace_open_ide_ack"
+        },
+        "workspaceId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "profileId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "opened": {
+          "$ref": "#/$defs/Opened"
+        }
+      }
+    },
+    "WatchStart": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "executionId",
+        "leaseGeneration",
+        "watchId",
+        "epoch",
+        "afterSeq"
+      ],
+      "properties": {
+        "type": {
+          "const": "watch_start"
+        },
+        "executionId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "leaseGeneration": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "watchId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "afterSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "WatchStop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "executionId",
+        "leaseGeneration",
+        "watchId",
+        "epoch"
+      ],
+      "properties": {
+        "type": {
+          "const": "watch_stop"
+        },
+        "executionId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "leaseGeneration": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "watchId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "NotificationIndicator": {
+      "enum": [
+        "quiet",
+        "attention",
+        "approval"
+      ]
+    },
+    "NotificationState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "indicator",
+        "revision"
+      ],
+      "properties": {
+        "type": {
+          "const": "notification_state"
+        },
+        "indicator": {
+          "$ref": "#/$defs/NotificationIndicator"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       }
     }

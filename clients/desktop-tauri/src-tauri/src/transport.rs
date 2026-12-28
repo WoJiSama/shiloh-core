@@ -22,9 +22,9 @@ use tokio_tungstenite::{
 
 use crate::{
     enrollment::{self, Enrollment, Identity, Phase},
-    jobs::Jobs,
+    jobs::{Jobs, LiveTurn},
     now_ms,
-    protocol::{Capability, DeviceProtocolV2Frame as Frame, JobCapability, RiskTier, DEVICE_PROTOCOL_V2_MAX_FRAME_BYTES},
+    protocol::{Capability, DeviceProtocolV2Frame as Frame, JobCapability, NotificationIndicator, Opened, RiskTier, DEVICE_PROTOCOL_V2_MAX_FRAME_BYTES},
 };
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -115,6 +115,8 @@ async fn supervise_identity(app: &AppHandle, enrollment: &Enrollment, data_dir: 
         if let Some(dispatch) = runtime.as_mut() {
             let started = Instant::now();
             let _ = connect(app, enrollment, identity, dispatch).await;
+            for turn in dispatch.live.values() { turn.disconnected(); }
+            show_indicator(app, NotificationIndicator::Quiet);
             enrollment.set(app, Phase::Approved, Some(identity), false);
             if started.elapsed() >= HEARTBEAT_DEADLINE {
                 attempts = 0;
@@ -138,6 +140,7 @@ struct Dispatch {
     output: mpsc::Receiver<Frame>,
     retry_cursor: usize,
     tasks: JoinSet<()>,
+    live: HashMap<String,Arc<LiveTurn>>,
 }
 
 impl Dispatch {
@@ -151,7 +154,41 @@ impl Dispatch {
             output,
             retry_cursor: 0,
             tasks: JoinSet::new(),
+            live: HashMap::new(),
         }
+    }
+
+    fn offer(&mut self, frame: Frame, client: reqwest::Client, identity: Identity) -> Result<(), ()> {
+        let Frame::CliTurnOffer {execution_id,lease_generation,expires_at,..} = &frame else { return Err(()) };
+        while self.tasks.try_join_next().is_some() {}
+        self.live.retain(|_,turn| Arc::strong_count(turn) > 1);
+        if self.live.contains_key(execution_id) { return Ok(()); }
+        let permit = self.job_slots.clone().try_acquire_owned().map_err(|_| ())?;
+        let turn = Arc::new(LiveTurn::new(*lease_generation,*expires_at));
+        self.live.insert(execution_id.clone(),turn.clone());
+        let jobs = self.jobs.clone();
+        let output = self.sender.clone();
+        self.tasks.spawn(async move {
+            let _permit = permit;
+            let _ = jobs.handle_turn(frame,&client,&identity,&turn,output).await;
+        });
+        Ok(())
+    }
+
+    fn turn(&self, id: &str, generation: u64) -> Option<&LiveTurn> {
+        self.live.get(id).filter(|turn| turn.generation == generation && turn.expiry > now_ms()).map(AsRef::as_ref)
+    }
+
+    fn open_ide(&mut self, workspace_id: String, profile_id: String) {
+        while self.tasks.try_join_next().is_some() {}
+        let Ok(permit) = self.job_slots.clone().try_acquire_owned() else { return };
+        let jobs = self.jobs.clone();
+        let output = self.sender.clone();
+        self.tasks.spawn(async move {
+            let _permit = permit;
+            let opened = if jobs.open_ide(&workspace_id,&profile_id).await { Opened::Yes } else { Opened::No };
+            let _ = output.try_send(Frame::WorkspaceOpenIdeAck {workspace_id,profile_id,opened});
+        });
     }
 
     fn submit(&mut self, frame: Frame) -> Result<(), ()> {
@@ -184,6 +221,32 @@ impl Dispatch {
             }
         }
     }
+}
+
+fn show_indicator(app: &AppHandle, indicator: NotificationIndicator) {
+    let Some(tray) = app.tray_by_id("shiloh-desktop") else { return };
+    let Some(icon) = app.default_window_icon() else { return };
+    let color = match indicator {
+        NotificationIndicator::Quiet => None,
+        NotificationIndicator::Attention => Some([227,160,28,255]),
+        NotificationIndicator::Approval => Some([42,117,231,255]),
+    };
+    if let Some(color) = color {
+        let (width,height) = (icon.width() as usize,icon.height() as usize);
+        let mut rgba = icon.rgba().to_vec();
+        let radius = width.min(height) / 5;
+        if radius == 0 { return; }
+        let (cx,cy) = (width-radius,height-radius);
+        for y in height-2*radius..height {
+            for x in width-2*radius..width {
+                if x.abs_diff(cx).pow(2) + y.abs_diff(cy).pow(2) <= radius.pow(2) {
+                    let i = (y*width+x)*4;
+                    rgba[i..i+4].copy_from_slice(&color);
+                }
+            }
+        }
+        let _ = tray.set_icon(Some(tauri::image::Image::new_owned(rgba,icon.width(),icon.height())));
+    } else { let _ = tray.set_icon(Some(icon.clone())); }
 }
 
 fn cap_name(capability: &JobCapability) -> &'static str {
@@ -231,6 +294,7 @@ async fn connect(
     .map_err(|_| ())?;
 
     let mut offered = dispatch.jobs.capabilities();
+    offered.push(Capability {id:"notification.state.v1".into(),risk_tier:RiskTier::L0Read});
     if !offered.iter().any(|capability| capability.id == "task.receipt") {
         offered.push(Capability { id: "task.receipt".into(), risk_tier: RiskTier::L0Read });
     }
@@ -249,7 +313,7 @@ async fn connect(
     };
     let negotiated = negotiated(&offered, capabilities)?;
     enrollment.set(app, Phase::Approved, Some(identity), true);
-    exchange(&mut socket, dispatch, &negotiated).await
+    exchange(&mut socket, dispatch, &negotiated, app, enrollment, identity).await
 }
 
 async fn send(socket: &mut Socket, frame: &Frame) -> Result<(), ()> {
@@ -276,6 +340,9 @@ async fn exchange(
     socket: &mut Socket,
     dispatch: &mut Dispatch,
     negotiated: &HashMap<String, RiskTier>,
+    app: &AppHandle,
+    enrollment: &Enrollment,
+    identity: &Identity,
 ) -> Result<(), ()> {
     let mut heartbeat = time::interval(HEARTBEAT);
     heartbeat.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
@@ -285,6 +352,7 @@ async fn exchange(
     let mut awaiting_ack = HashSet::<ReceiptKey>::new();
     let mut streams_sent = 0;
     let receipts_enabled = negotiated.contains_key("task.receipt");
+    let mut notification_revision = 0;
 
     loop {
         tokio::select! {
@@ -316,6 +384,31 @@ async fn exchange(
                                 dispatch.submit(frame.clone())?;
                             }
                             Frame::Job { .. } | Frame::Cancel { .. } => {}
+                            ref frame @ Frame::CliTurnOffer {expires_at,..}
+                                if receipts_enabled && expires_at > now_ms() && negotiated.contains_key("cli.turn.v1") => {
+                                dispatch.offer(frame.clone(),enrollment.client.clone(),identity.clone())?;
+                            }
+                            Frame::CliInterrupt {execution_id,lease_generation} if negotiated.contains_key("cli.interrupt.v1") => {
+                                if let Some(turn) = dispatch.turn(&execution_id,lease_generation) { turn.stop.notify_one(); }
+                            }
+                            Frame::WatchStart {execution_id,lease_generation,watch_id,epoch,..} if negotiated.contains_key("session.watch.v1") => {
+                                if let Some(turn) = dispatch.turn(&execution_id,lease_generation) { turn.watch(true,watch_id,epoch); }
+                            }
+                            Frame::WatchStop {execution_id,lease_generation,watch_id,epoch} if negotiated.contains_key("session.watch.v1") => {
+                                if let Some(turn) = dispatch.turn(&execution_id,lease_generation) { turn.watch(false,watch_id,epoch); }
+                            }
+                            Frame::LiveCredit {execution_id,lease_generation,credits} if negotiated.contains_key("session.live.v1") => {
+                                if let Some(turn) = dispatch.turn(&execution_id,lease_generation) { turn.credit(credits); }
+                            }
+                            Frame::WorkspaceOpenIde {workspace_id,profile_id} if negotiated.contains_key("workspace.open_ide.v1") => {
+                                dispatch.open_ide(workspace_id,profile_id);
+                            }
+                            Frame::NotificationState {indicator,revision} if negotiated.contains_key("notification.state.v1") => {
+                                if revision > notification_revision {
+                                    notification_revision = revision;
+                                    show_indicator(app,indicator);
+                                }
+                            }
                             _ => return Err(()),
                         }
                     }
@@ -330,8 +423,14 @@ async fn exchange(
             _ = retry.tick(), receipts_enabled => {
                 transfer_receipt(socket, dispatch, &mut awaiting_ack, &mut streams_sent).await?;
             }
-            Some(Frame::Receipt { .. }) = dispatch.output.recv(), receipts_enabled => {
-                retry.reset_immediately();
+            Some(frame) = dispatch.output.recv() => {
+                match frame {
+                    Frame::Receipt { .. } if receipts_enabled => retry.reset_immediately(),
+                    Frame::CliLive {..} if negotiated.contains_key("session.live.v1") => send(socket,&frame).await?,
+                    Frame::CliInterruptAck {..} if negotiated.contains_key("cli.interrupt.v1") => send(socket,&frame).await?,
+                    Frame::WorkspaceOpenIdeAck {..} if negotiated.contains_key("workspace.open_ide.v1") => send(socket,&frame).await?,
+                    _ => {}
+                }
             }
         }
     }

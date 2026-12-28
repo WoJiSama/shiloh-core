@@ -1,9 +1,10 @@
 //! This node never interprets a Hub-supplied path, command line or program.
 //! Its per-device ledger survives socket replacement and process crashes.
 use crate::{
-    collection::{self, digest, Cursor, Grant},
+    collection::{self, digest, Cursor, ExecutableGrant, Grant},
+    enrollment::{self, Identity},
     now_ms,
-    protocol::{Capability, DeviceProtocolV2Frame as Frame, JobCapability, ReceiptStatus, RiskTier, StreamKind},
+    protocol::{Capability, CliLiveKind, DeviceProtocolV2Frame as Frame, JobCapability, ReceiptStatus, RiskTier, StreamKind},
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -16,13 +17,93 @@ use std::{
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
-use tokio::{io::{AsyncReadExt, AsyncWriteExt}, process::Command, sync::{mpsc, oneshot}};
+use tokio::{io::{AsyncReadExt, AsyncWriteExt}, process::Command, sync::{mpsc, oneshot, Notify}};
 
 type Result<T, E = String> = std::result::Result<T, E>;
 type Stop = (String, oneshot::Sender<()>);
 const DB_ERROR: &str = "device ledger unavailable";
 const DENIED: &str = "local capability unavailable";
 const MAX_PENDING: usize = 128;
+const MAX_LIVE_CREDITS: u64 = 32;
+
+pub struct LiveTurn {
+    pub generation: u64,
+    pub expiry: u64,
+    pub stop: Notify,
+    pipe: Mutex<LivePipe>,
+}
+
+#[derive(Default)]
+struct LivePipe {
+    watch: Option<(String, u64)>,
+    credits: u64,
+    seq: u64,
+    sent: u64,
+    previous: String,
+}
+
+impl LiveTurn {
+    pub fn new(generation: u64, expiry: u64) -> Self {
+        Self { generation, expiry, stop: Notify::new(), pipe: Mutex::new(LivePipe::default()) }
+    }
+
+    pub fn watch(&self, start: bool, id: String, epoch: u64) {
+        if let Ok(mut pipe) = self.pipe.lock() {
+            if start { pipe.watch = Some((id,epoch)); }
+            else if pipe.watch.as_ref().is_some_and(|(key,e)| key == &id && *e == epoch) { pipe.watch = None; }
+            else { return; }
+            pipe.credits = 0;
+        }
+    }
+
+    pub fn disconnected(&self) {
+        if let Ok(mut pipe) = self.pipe.lock() {
+            pipe.watch = None;
+            pipe.credits = 0;
+        }
+    }
+
+    pub fn credit(&self, credits: u64) {
+        if let Ok(mut pipe) = self.pipe.lock() {
+            if pipe.watch.is_some() { pipe.credits = pipe.credits.saturating_add(credits).min(MAX_LIVE_CREDITS); }
+        }
+    }
+
+    fn emit(&self, id: &str, output: &mpsc::Sender<Frame>, event: (CliLiveKind, &str)) {
+        let Ok(mut pipe) = self.pipe.lock() else { return };
+        let (mut kind, mut text) = event;
+        let seq = pipe.seq;
+        pipe.seq += 1;
+        if !shareable(text) || !shareable(&format!("{}{}",pipe.previous,text)) {
+            kind = CliLiveKind::Gap;
+            text = "…";
+        }
+        pipe.previous = if text.len() <= 2048 { text.to_owned() } else { String::new() };
+        if pipe.watch.is_some() && pipe.credits > 0 && output.try_send(Frame::CliLive {
+            execution_id:id.to_owned(), lease_generation:self.generation, seq, kind, text:text.to_owned(), progress:None,
+        }).is_ok() {
+            pipe.credits -= 1;
+            pipe.sent = pipe.seq;
+        }
+    }
+
+    fn flush_gap(&self, id: &str, output: &mpsc::Sender<Frame>) {
+        let Ok(mut pipe) = self.pipe.lock() else { return };
+        if pipe.sent < pipe.seq && pipe.watch.is_some() && pipe.credits > 0 && output.try_send(Frame::CliLive {
+            execution_id:id.to_owned(), lease_generation:self.generation, seq:pipe.seq-1,
+            kind:CliLiveKind::Gap, text:"…".into(), progress:None,
+        }).is_ok() { pipe.credits -= 1; pipe.sent = pipe.seq; }
+    }
+}
+
+fn shareable(text: &str) -> bool {
+    if text.len() > 4096 || text.chars().any(|c| c.is_control() || matches!(c,'\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}')) {
+        return false;
+    }
+    let normalized = text.to_ascii_lowercase();
+    !["api_key","api key","api-key","apikey","access_token","access token","access-token","accesstoken",
+      "authorization","password","secret","bearer ","sk-","-----begin"].iter().any(|marker| normalized.contains(marker))
+}
 
 #[derive(Serialize, Deserialize)]
 struct Delivery {
@@ -62,8 +143,10 @@ fn grants(root: &Path) -> Result<(Vec<Grant>, String)> {
 }
 
 fn authorized(root: &Path, frame: &Frame) -> Result<(Grant, String)> {
-    let Frame::Job { workspace_id, profile_id, session_id: Some(id), expires_at, .. } = frame else {
-        return Err(DENIED.into());
+    let (workspace_id,profile_id,id,expires_at) = match frame {
+        Frame::Job { workspace_id,profile_id,session_id:Some(id),expires_at,.. } |
+        Frame::CliTurnOffer { workspace_id,profile_id,session_id:id,expires_at,.. } => (workspace_id,profile_id,id,expires_at),
+        _ => return Err(DENIED.into()),
     };
     let (rules, hash) = grants(root)?;
     let mut candidates = rules.into_iter().filter(|r| &r.workspace_id == workspace_id &&
@@ -121,12 +204,24 @@ impl Jobs {
                     caps.push(Capability { id: name.into(), risk_tier: RiskTier::L2ConfirmRequired });
                 }
             }
+            if grants.iter().any(|g| active(g) && g.remote_codex.is_some()) {
+                for name in ["cli.turn.v1","cli.interrupt.v1","session.watch.v1","session.live.v1"] {
+                    caps.push(Capability { id:name.into(), risk_tier:RiskTier::L2ConfirmRequired });
+                }
+            }
+            if grants.iter().any(|g| active(g) && g.ide.is_some()) {
+                caps.push(Capability { id:"workspace.open_ide.v1".into(), risk_tier:RiskTier::L2ConfirmRequired });
+            }
         }
         caps
     }
 
     fn begin(&self, frame: &Frame, key: Option<&str>) -> Result<bool> {
-        let Frame::Job { execution_id, lease_generation, expires_at, .. } = frame else { return Err(DENIED.into()) };
+        let (execution_id,lease_generation,expires_at) = match frame {
+            Frame::Job {execution_id,lease_generation,expires_at,..} |
+            Frame::CliTurnOffer {execution_id,lease_generation,expires_at,..} => (execution_id,lease_generation,expires_at),
+            _ => return Err(DENIED.into()),
+        };
         if *expires_at <= now_ms() { return Err("expired lease".into()); }
         let request = encode(frame)?;
         let mut db = self.db()?;
@@ -218,6 +313,52 @@ impl Jobs {
         Ok(())
     }
 
+    pub async fn handle_turn(&self, frame: Frame, client: &reqwest::Client, identity: &Identity,
+                             live: &LiveTurn, output: mpsc::Sender<Frame>) -> Result<()> {
+        let Frame::CliTurnOffer {execution_id:id,lease_generation:generation,session_id,expires_at,
+            briefing_id,briefing_sha256,..} = &frame else { return Err(DENIED.into()) };
+        let (grant, grant_hash) = authorized(&self.directory,&frame)?;
+        let cli = grant.remote_codex.ok_or(DENIED)?;
+        if uuid::Uuid::parse_str(session_id).is_err() { return Err(DENIED.into()); }
+        let executable = verified_executable(cli, &["codex"]).await?;
+        let cwd = collection::directory(&grant.root)?;
+        if !self.begin(&frame,None)? { return Ok(()); }
+        let result: Result<(ReceiptStatus,String)> = async {
+            let prompt = claim_briefing(client,identity,briefing_id,briefing_sha256).await?;
+            let check = || matches!(authorized(&self.directory,&frame),Ok((_,ref current)) if current == &grant_hash);
+            if !check() || *expires_at <= now_ms() { return Err(DENIED.into()); }
+            let stop = live.stop.notified();
+            let emit = |event: (CliLiveKind, &str)| live.emit(id,&output,event);
+            let (status,evidence) = execute_codex(executable,cwd,session_id,&prompt,*expires_at,stop,check,emit,true).await?;
+            if evidence == digest(b"interrupted") {
+                let _ = output.send(Frame::CliInterruptAck {execution_id:id.clone(),lease_generation:*generation}).await;
+            }
+            Ok((status,evidence))
+        }.await;
+        live.flush_gap(id,&output);
+        let (status,evidence) = result.unwrap_or((ReceiptStatus::Failed,digest(b"briefing-or-local-policy")));
+        let receipt = receipt(id,*generation,status,evidence);
+        self.finish(id,receipt.clone(),None)?;
+        let _ = output.try_send(receipt);
+        Ok(())
+    }
+
+    pub async fn open_ide(&self, workspace: &str, profile: &str) -> bool {
+        let Ok((rules, grant_hash)) = grants(&self.directory) else { return false };
+        let mut matching = rules.into_iter().filter(|grant| grant.workspace_id == workspace &&
+            grant.profile_id == profile && grant.expires_at > now_ms() && grant.ide.is_some());
+        let Some(first) = matching.next() else { return false };
+        let config = first.ide.expect("matched a configured IDE");
+        if matching.any(|other| other.root != first.root || other.ide.as_ref().is_some_and(|ide|
+            ide.executable != config.executable || ide.sha256 != config.sha256)) { return false; }
+        let Ok(root) = collection::directory(&first.root) else { return false };
+        let Ok(executable) = verified_executable(config,&["code","cursor"]).await else { return false };
+        if first.expires_at <= now_ms() || !matches!(grants(&self.directory),Ok((_,ref current)) if current == &grant_hash) {
+            return false;
+        }
+        crate::workspace_ide::launch(executable,&root)
+    }
+
     pub fn unacknowledged(&self) -> Result<Vec<Frame>> {
         let db = self.db()?;
         let mut stmt = db.prepare("SELECT receipt FROM runs WHERE acknowledged=0 AND receipt IS NOT NULL AND expiry>? ORDER BY rowid LIMIT 128")
@@ -274,19 +415,35 @@ impl Jobs {
     }
 }
 
-async fn run_codex(root: &Path, frame: &Frame, id: &str, expiry: u64, mut stopped: oneshot::Receiver<()>) -> Result<(ReceiptStatus,String)> {
-    let (grant, grant_hash) = authorized(root,frame)?;
-    let cli = grant.codex.ok_or(DENIED)?;
-    if cli.execution_id != id || !cli.executable.is_absolute() ||
-        cli.executable.file_name().and_then(|v| v.to_str()) != Some(if cfg!(windows) { "codex.exe" } else { "codex" }) ||
-        cli.prompt.trim().is_empty() || cli.prompt.len() > 16_384 || cli.prompt.contains('\0') ||
-        cli.sha256.len() != 64 || uuid::Uuid::parse_str(&cli.session).is_err() {
+async fn claim_briefing(client: &reqwest::Client, identity: &Identity, id: &str, sha256: &str) -> Result<String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Briefing { prompt: String }
+    let url = enrollment::endpoint(&identity.hub,"/device/v2/cli-briefing")?;
+    let mut response = client.post(url).bearer_auth(&identity.token)
+        .json(&serde_json::json!({"deviceId":identity.device_id.as_ref().ok_or(DENIED)?,"briefingId":id}))
+        .send().await.map_err(|_| DENIED)?.error_for_status().map_err(|_| DENIED)?;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| DENIED)? {
+        if body.len() + chunk.len() > 98_320 { return Err(DENIED.into()); }
+        body.extend_from_slice(&chunk);
+    }
+    let Briefing {prompt} = serde_json::from_slice(&body).map_err(|_| DENIED)?;
+    if prompt.trim().is_empty() || prompt.len() > 16_384 || prompt.contains('\0') || digest(prompt.as_bytes()) != sha256 {
         return Err(DENIED.into());
     }
-    let cwd = collection::directory(&grant.root)?;
-    let path = cli.executable;
-    let expected = cli.sha256;
-    let executable = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
+    Ok(prompt)
+}
+
+async fn verified_executable(config: ExecutableGrant, names: &[&str]) -> Result<PathBuf> {
+    let path = config.executable;
+    let expected = config.sha256;
+    let name = path.file_name().and_then(|v| v.to_str()).ok_or(DENIED)?;
+    if !path.is_absolute() || !names.iter().any(|base| {
+        if cfg!(windows) { name.strip_suffix(".exe") == Some(*base) } else { name == *base }
+    }) || expected.len() != 64 { return Err(DENIED.into()); }
+    collection::directory(path.parent().ok_or(DENIED)?)?;
+    tokio::task::spawn_blocking(move || -> Result<PathBuf> {
         let mut input = collection::local_file(&path)?;
         let mut hasher = Sha256::new();
         let mut buffer = [0u8; 65536];
@@ -301,36 +458,58 @@ async fn run_codex(root: &Path, frame: &Frame, id: &str, expiry: u64, mut stoppe
         }
         if hex::encode(hasher.finalize()) != expected { return Err(DENIED.into()); }
         path.canonicalize().map_err(|_| DENIED.into())
-    }).await.map_err(|_| DENIED)??;
-    if expiry <= now_ms() || authorized(root,frame)?.1 != grant_hash ||
+    }).await.map_err(|_| DENIED)?
+}
+
+async fn run_codex(root: &Path, frame: &Frame, id: &str, expiry: u64, mut stopped: oneshot::Receiver<()>) -> Result<(ReceiptStatus,String)> {
+    let (grant, grant_hash) = authorized(root,frame)?;
+    let cli = grant.codex.ok_or(DENIED)?;
+    if cli.execution_id != id || !cli.executable.is_absolute() ||
+        cli.executable.file_name().and_then(|v| v.to_str()) != Some(if cfg!(windows) { "codex.exe" } else { "codex" }) ||
+        cli.prompt.trim().is_empty() || cli.prompt.len() > 16_384 || cli.prompt.contains('\0') ||
+        cli.sha256.len() != 64 || uuid::Uuid::parse_str(&cli.session).is_err() {
+        return Err(DENIED.into());
+    }
+    let cwd = collection::directory(&grant.root)?;
+    let executable = verified_executable(ExecutableGrant {executable:cli.executable,sha256:cli.sha256}, &["codex"]).await?;
+    let check = || matches!(authorized(root,frame),Ok((_,ref current)) if current == &grant_hash);
+    if expiry <= now_ms() || !check() ||
         !matches!(stopped.try_recv(),Err(oneshot::error::TryRecvError::Empty)) {
         return Err(DENIED.into());
     }
-    // No shell, no native login material supplied by the Hub and no CLI stdout
-    // in the receipt. Prompt and session come exclusively from a local grant.
+    execute_codex(executable,cwd,&cli.session,&cli.prompt,expiry,stopped,check,|_| {},false).await
+}
+
+async fn execute_codex(
+    executable: PathBuf, cwd: PathBuf, session: &str, prompt: &str, expiry: u64,
+    stopped: impl std::future::Future, check: impl Fn() -> bool,
+    emit: impl for<'a> Fn((CliLiveKind, &'a str)), live: bool,
+) -> Result<(ReceiptStatus,String)> {
     let mut command = Command::new(executable);
     command.env_clear();
     for name in ["HOME","USERPROFILE","SystemRoot","WINDIR","SystemDrive","TEMP","TMP","LOCALAPPDATA","APPDATA"] {
         if let Some(value) = std::env::var_os(name) { command.env(name,value); }
     }
-    command.current_dir(cwd)
+    command.current_dir(&cwd)
         .args(["--no-daemon","--ask-for-approval","never",
             "-c","model_provider=\"openai\"","-c","forced_login_method=\"chatgpt\"",
             "-c","chatgpt_base_url=\"https://chatgpt.com/backend-api/\"","-c","features.shell_tool=false",
             "-c","features.apps=false","-c","features.multi_agent=false","-c","features.multi_agent_v2=false",
             "-c","features.hooks=false","-c","sandbox_workspace_write.network_access=false"])
-        .args(["exec","--sandbox","read-only","--cd"]).arg(&grant.root)
-        .args(["resume","--ignore-user-config","--ignore-rules","--web-search","disabled","--json",&cli.session,"-"])
+        .args(["exec","--sandbox","read-only","--cd"]).arg(&cwd)
+        .args(["resume","--ignore-user-config","--ignore-rules","--web-search","disabled","--json",session,"-"])
         .env_remove("OPENAI_API_KEY").env_remove("CODEX_API_KEY")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(0x08000000);
     let mut child = command.spawn().map_err(|_| DENIED)?;
+    tokio::pin!(stopped);
+    let mut interrupted = false;
     let outcome = {
         let execution = async {
             let mut stdin = child.stdin.take().ok_or(DENIED)?;
             let mut stdout = child.stdout.take().ok_or(DENIED)?;
-            stdin.write_all(cli.prompt.as_bytes()).await.map_err(|_| DENIED)?;
+            stdin.write_all(prompt.as_bytes()).await.map_err(|_| DENIED)?;
             stdin.shutdown().await.map_err(|_| DENIED)?;
             drop(stdin);
             let mut h = Sha256::new();
@@ -348,27 +527,41 @@ async fn run_codex(root: &Path, frame: &Frame, id: &str, expiry: u64, mut stoppe
                 if n > 65536 || total > 2 * 1024 * 1024 || line.last() != Some(&b'\n') || completed { return Err(DENIED); }
                 let event: serde_json::Value = serde_json::from_slice(&line).map_err(|_| DENIED)?;
                 match event["type"].as_str() {
-                    Some("thread.started") if !accepted && event["thread_id"].as_str() == Some(cli.session.as_str()) => accepted = true,
+                    Some("thread.started") if !accepted && event["thread_id"].as_str() == Some(session) => accepted = true,
                     Some("thread.started" | "error" | "turn.failed") | None => return Err(DENIED),
                     Some("turn.started") if accepted && !started => started = true,
                     Some("turn.completed") if started => completed = true,
                     Some("turn.completed" | "turn.started") => return Err(DENIED),
                     _ => {}
                 }
-                h.update(&line);
+                if live && started && check() {
+                    match (event["type"].as_str(),event["item"]["type"].as_str()) {
+                        (Some("item.completed"),Some("agent_message")) => {
+                            if let Some(text) = event["item"]["text"].as_str() {
+                                let kind = if text.trim_end().ends_with(['?','？']) { CliLiveKind::Question } else { CliLiveKind::Output };
+                                emit((kind,text));
+                            }
+                        }
+                        (Some("item.started"),Some("command_execution" | "mcp_tool_call")) => emit((CliLiveKind::ToolStarted,"…")),
+                        (Some("item.completed"),Some("command_execution" | "mcp_tool_call")) => emit((CliLiveKind::ToolCompleted,"…")),
+                        (Some("item.completed"),Some("file_change")) => emit((CliLiveKind::FileChangeSummary,"…")),
+                        _ => {}
+                    }
+                }
+                if !live { h.update(&line); }
             }
             if !child.wait().await.map_err(|_| DENIED)?.success() || !completed { return Err(DENIED); }
-            Ok(hex::encode(h.finalize()))
+            Ok(if live { digest(b"completed") } else { hex::encode(h.finalize()) })
         };
         let monitor = async {
             loop {
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                if !matches!(authorized(root,frame),Ok((_,ref hash)) if hash == &grant_hash) { break; }
+                if !check() { break; }
             }
         };
         tokio::select! {
             biased;
-            _ = &mut stopped => Err("cancel requested"),
+            _ = &mut stopped => { interrupted = true; Err("cancel requested") },
             _ = monitor => Err("grant lost"),
             _ = tokio::time::sleep(Duration::from_millis(expiry.saturating_sub(now_ms()).min(300_000))) => Err("deadline"),
             result = execution => result,
@@ -377,7 +570,9 @@ async fn run_codex(root: &Path, frame: &Frame, id: &str, expiry: u64, mut stoppe
     match outcome {
         Ok(evidence) => Ok((ReceiptStatus::Succeeded,evidence)),
         Err(_) => {
-            let _ = child.kill().await;
+            if child.kill().await.is_ok() && live && interrupted {
+                return Ok((ReceiptStatus::Failed,digest(b"interrupted")));
+            }
             Ok((ReceiptStatus::Unknown,digest(b"unconfirmed-side-effects")))
         }
     }

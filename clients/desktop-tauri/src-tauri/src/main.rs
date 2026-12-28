@@ -15,6 +15,7 @@ mod profile;
 mod protocol;
 mod screen;
 mod transport;
+mod workspace_ide;
 mod update;
 
 use std::{

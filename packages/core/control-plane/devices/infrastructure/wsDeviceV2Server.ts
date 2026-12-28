@@ -2,7 +2,7 @@ import type { IncomingMessage, Server } from 'node:http'
 import type { Duplex } from 'node:stream'
 import type { TLSSocket } from 'node:tls'
 import WebSocket, { WebSocketServer } from 'ws'
-import type { Cancel, DeviceProtocolV2Frame, Job, Receipt, Stream } from '../../../contracts/deviceProtocolV2.js'
+import type { Cancel, CliInterrupt, CliInterruptAck, CliLive, CliTurnOffer, DeviceProtocolV2Frame, Job, LiveCredit, NotificationState, Receipt, Stream, WatchStart, WatchStop, WorkspaceOpenIde, WorkspaceOpenIdeAck } from '../../../contracts/deviceProtocolV2.js'
 import {
   DEVICE_PROTOCOL_V2_MAX_FRAME_BYTES,
   DEVICE_PROTOCOL_V2_PATH,
@@ -13,6 +13,20 @@ import {
 } from '../domain/deviceProtocolV2.js'
 
 type Dispatch = Job | Cancel
+type LiveSend = CliTurnOffer | CliInterrupt | LiveCredit | WatchStart | WatchStop | WorkspaceOpenIde | NotificationState
+type LiveReceive = CliLive | CliInterruptAck | WorkspaceOpenIdeAck
+const liveCapabilities = {
+  cli_turn_offer: 'cli.turn.v1',
+  cli_interrupt: 'cli.interrupt.v1',
+  cli_interrupt_ack: 'cli.interrupt.v1',
+  cli_live: 'session.live.v1',
+  live_credit: 'session.live.v1',
+  watch_start: 'session.watch.v1',
+  watch_stop: 'session.watch.v1',
+  workspace_open_ide: 'workspace.open_ide.v1',
+  workspace_open_ide_ack: 'workspace.open_ide.v1',
+  notification_state: 'notification.state.v1',
+} as const
 type DeviceReceipt = Omit<Receipt, 'type'> & { readonly deviceId: string }
 
 export interface WsDeviceV2ServerOptions {
@@ -27,6 +41,9 @@ export interface WsDeviceV2ServerOptions {
   startJob?(deviceId: string, job: Job): boolean
   /** Verify execution/lease ownership and accept this ordered stream fragment; false discards it. */
   onStream?(deviceId: string, stream: Stream): boolean
+  onLive?(deviceId: string, frame: LiveReceive): void
+  onConnect?(deviceId: string): void
+  onRevoked?(deviceId: string): void
   now?: () => number
   authenticationTimeoutMs?: number
   authorizationCheckMs?: number
@@ -111,6 +128,7 @@ export function createWsDeviceV2Server(options: WsDeviceV2ServerOptions) {
     try {
       if (connections.get(identity.deviceId) === connection && options.authenticate(identity.deviceId, identity.token) === true) return true
     } catch { /* Authorization lookup fails closed. */ }
+    if (connections.get(identity.deviceId) === connection) options.onRevoked?.(identity.deviceId)
     stop(connection)
     return false
   }
@@ -239,12 +257,23 @@ export function createWsDeviceV2Server(options: WsDeviceV2ServerOptions) {
           connections.set(deviceId, connection)
           clearTimeout(authTimer)
           enqueue(connection, { type: 'welcome', version: DEVICE_PROTOCOL_V2_VERSION, capabilities })
+          options.onConnect?.(deviceId)
           return
         }
 
         if (!authenticated(connection)) return
         if (frame.type === 'heartbeat') return
         if (frame.type === 'stream') { receiveStream(connection, frame); return }
+        if (frame.type === 'cli_live' || frame.type === 'cli_interrupt_ack' || frame.type === 'workspace_open_ide_ack') {
+          const { deviceId, capabilities } = connection.identity
+          const capability = liveCapabilities[frame.type]
+          if (!options.onLive || !capabilities.has(capability) || options.allowCapability?.(deviceId, capability) === false) {
+            stop(connection, 4002, 'frame_not_allowed')
+            return
+          }
+          options.onLive(deviceId, Object.freeze(frame))
+          return
+        }
         if (frame.type === 'receipt' && connection.identity.capabilities.has('task.receipt')) {
           const { executionId, leaseGeneration, status, evidenceSha256, artifactId } = frame
           const disposition = options.acceptReceipt({
@@ -301,8 +330,18 @@ export function createWsDeviceV2Server(options: WsDeviceV2ServerOptions) {
       return Array.from(link.identity.capabilities, ([id, riskTier]) => ({ id, riskTier }))
     },
     revokeDevice(deviceId: string): void {
+      options.onRevoked?.(deviceId)
       const connection = connections.get(deviceId)
       if (connection) stop(connection)
+    },
+    sendLive(deviceId: string, frame: LiveSend): boolean {
+      const connection = connections.get(deviceId)
+      if (!connection || !authenticated(connection)) return false
+      try {
+        const capability = liveCapabilities[frame.type]
+        if (!connection.identity.capabilities.has(capability) || options.allowCapability?.(deviceId, capability) === false) return false
+        return enqueue(connection, validateDeviceProtocolV2Frame(frame))
+      } catch { return false }
     },
     sendJob(deviceId: string, job: Dispatch): boolean {
       const connection = connections.get(deviceId)

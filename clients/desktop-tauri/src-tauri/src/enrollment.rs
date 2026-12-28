@@ -58,7 +58,7 @@ struct Invitation {
 #[serde(transparent)]
 struct ZeroizingString(String);
 
-#[derive(Deserialize, Serialize, ZeroizeOnDrop)]
+#[derive(Clone, Deserialize, Serialize, ZeroizeOnDrop)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Identity {
     pub hub: String,

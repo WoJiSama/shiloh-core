@@ -26,6 +26,7 @@ export interface AgentConsoleGuard {
 }
 
 export interface AgentConsoleContext extends AgentConsoleGuard {
+  readonly reauthorize?: () => Promise<void>
   readonly principal: AgentConsolePrincipal
   /** A current, complete host binding, including account, connection, agent, persona and revision.
    * Conversation services derive storage/native targets from this field, never a legacy bare group/body alias. */
@@ -133,6 +134,7 @@ export const AGENT_CONSOLE_SERVICES: readonly AgentConsoleService[] = Object.fre
   ['POST', '/api/automation', 'automation.decision'],
   ['GET', '/api/development', 'development.list'],
   ['POST', '/api/development', 'development.action'],
+  ['GET', '/api/task-center/watch', 'tasks.watch'],
   ['GET', '/api/task-center', 'tasks.list'],
   ['POST', '/api/task-center/action', 'tasks.action'],
   ['POST', '/api/task-center/read', 'tasks.read'],

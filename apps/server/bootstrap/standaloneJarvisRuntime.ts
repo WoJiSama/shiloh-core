@@ -344,6 +344,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   })
   const wsDeviceV2: ReturnType<typeof createStandaloneDeviceV2> = createStandaloneDeviceV2({
     enrollment,
+    allowsText: value => allowsText(value),
     persistWindow: (id,job,wire) => jobs.saveWindow(id,job,wire),
     ...executionScope, database: storage.database, registry: deviceStores.registry,
     now, v1Path: options.wsDevicePath ?? '/ws/devices',
@@ -410,7 +411,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   })
   const jobs: ReturnType<typeof createStandaloneWorkDispatcher> = createStandaloneWorkDispatcher({
     db:storage.database, identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},
-    quota,executions, now, signal:transportShutdown.signal, allowsText, env, send:wsDeviceV2.sendJob,
+    liveDevice:wsDeviceV2, quota,executions, now, signal:transportShutdown.signal, allowsText, env, send:wsDeviceV2.sendJob,
     online:id=>wsDeviceV2.getConnectedDeviceIds().includes(id),
     allowed:(id,capability)=>enrollment.allows(id,capability) && !!storage.database.prepare(
       "SELECT 1 FROM enrolled_devices WHERE tenant_id=? AND owner_user_id=? AND device_id=? AND status='approved'"
