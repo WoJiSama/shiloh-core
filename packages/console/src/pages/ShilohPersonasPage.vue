@@ -5,7 +5,7 @@ import { NTabPane, NTabs } from 'naive-ui'
 import JarvisSettingsPanel from '../components/JarvisSettingsPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ShilohVibeSamplesPanel from '../components/ShilohVibeSamplesPanel.vue'
-import type { JarvisPersonaOption } from '../lib/jarvisPhase5Api'
+import type { JarvisPersonaOption } from '../lib/preferencesApi'
 import ConsoleFeaturePage from './ConsoleFeaturePage.vue'
 
 const route = useRoute()

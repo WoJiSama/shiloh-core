@@ -1,0 +1,335 @@
+﻿<script setup lang="ts">
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { Eye, Radio, RefreshCw, Send } from 'lucide-vue-next'
+import type { CenterTask, SessionKey, SessionMessage, TaskSession } from '../../lib/taskCenterApi'
+import { consoleTransport } from '../../lib/consoleTransport'
+import { formatRelativeTime, RawContent, useUiPreferences } from '../../shared-ui'
+import { post, publicError, taskStatus, useDomainResource } from '../resource'
+import '../domain.css'
+
+interface Snapshot { tasks: CenterTask[]; sessions: TaskSession[] }
+interface Cursor { watchId: string; epoch: number; seq: number }
+interface LiveEntry { seq: number; kind: string; text?: string; from?: number; to?: number; progress?: number }
+
+const path = '/api/task-center'
+const tag = 'task-center'
+const { t, locale } = useUiPreferences()
+const { data, error, loading, refresh } = useDomainResource<Snapshot>(path, tag)
+const selectedId = ref('')
+const includeHidden = ref(false)
+const prompt = ref('')
+const busy = ref(false)
+const actionError = shallowRef<unknown>()
+const history = ref<SessionMessage[]>([])
+const live = ref<LiveEntry[]>([])
+const cursor = shallowRef<Cursor>()
+const liveState = ref<'idle' | 'watching' | 'disconnected' | 'ended'>('idle')
+const grantedContent = ref(true)
+const grantedModel = ref(true)
+const explicitRun = ref<{ taskId: string; executionId: string }>()
+const pending = ref<{ taskId: string; approvalId: string }>()
+let stream: AbortController | undefined
+
+function keyOf({ workspaceId, deviceId, profileId, sessionId, provider }: TaskSession): SessionKey {
+  return { workspaceId, deviceId, profileId, sessionId, provider }
+}
+function identifier(session: TaskSession) {
+  return JSON.stringify(keyOf(session))
+}
+
+const sessions = computed(() => (data.value?.sessions ?? []).filter((item) => includeHidden.value || !item.archived))
+const selected = computed(() => sessions.value.find((item) => identifier(item) === selectedId.value) ?? sessions.value[0])
+const selection = computed(() => selected.value ? identifier(selected.value) : '')
+const matchingTasks = computed(() => {
+  const session = selected.value
+  if (!session) return []
+  return (data.value?.tasks ?? []).filter((task) => task.workspaceId === session.workspaceId &&
+    task.job?.sessionId === session.sessionId && task.job?.profileId === session.profileId)
+})
+const activeRun = computed(() => explicitRun.value ?? matchingTasks.value.flatMap((task) =>
+  task.runs.filter((run) => run.status === 'running' || run.status === 'queued').map(({ executionId }) => ({ taskId: task.taskId, executionId })),
+)[0])
+const canTurn = computed(() => selected.value?.provider === 'codex' && selected.value.nativeVerified === true &&
+  (selected.value.modelGrantedUntil ?? 0) > Date.now())
+
+function stopWatching(clear = true) {
+  stream?.abort()
+  stream = undefined
+  liveState.value = 'idle'
+  if (clear) {
+    live.value = []
+    cursor.value = undefined
+  }
+}
+
+watch(selection, () => {
+  stopWatching()
+  history.value = []
+  explicitRun.value = undefined
+  pending.value = undefined
+  prompt.value = ''
+  actionError.value = undefined
+})
+onScopeDispose(stopWatching)
+
+async function run(work: () => Promise<void>) {
+  if (busy.value) return
+  busy.value = true
+  actionError.value = undefined
+  try {
+    await work()
+  } catch (cause) {
+    actionError.value = cause
+  } finally {
+    busy.value = false
+  }
+}
+
+function action<T>(body: object): Promise<T> {
+  return post<T>(path + '/action', body, [tag])
+}
+
+function discover() {
+  return run(async () => { await action({ action: 'discover' }) })
+}
+
+function setConsent(revoke: boolean) {
+  const session = selected.value
+  if (!session) return
+  return run(async () => {
+    const key = keyOf(session)
+    if (revoke) {
+      stopWatching()
+      history.value = []
+      await action({ action: 'revoke', key })
+    } else {
+      await action({ action: 'grant', key, content: grantedContent.value, model: grantedModel.value, expiresAt: Date.now() + 30 * 60_000 })
+    }
+  })
+}
+
+function loadHistory() {
+  const session = selected.value
+  if (!session) return
+  return run(async () => {
+    const result = await post<{ messages: SessionMessage[] }>(path + '/read', { key: keyOf(session) })
+    if (selection.value === identifier(session)) history.value = result.messages
+  })
+}
+
+function toggleArchived() {
+  const session = selected.value
+  if (!session) return
+  return run(async () => { await action({ action: 'display', key: keyOf(session), archived: !session.archived, briefing: session.briefing }) })
+}
+
+function openEditor() {
+  const session = selected.value
+  if (!session) return
+  return run(async () => {
+    const result = await action<{ opened: boolean }>({ action: 'open_ide', key: keyOf(session) })
+    if (!result.opened) throw new Error('Editor did not open')
+  })
+}
+
+function submit() {
+  const session = selected.value
+  if (!session || !canTurn.value || !prompt.value.trim()) return
+  return run(async () => {
+    const result = await action<{ taskId: string; approvalId: string }>({
+      action: 'submit', key: keyOf(session), capability: 'cli.turn', prompt: prompt.value.trim(),
+    })
+    if (selection.value !== identifier(session)) return
+    pending.value = result
+    prompt.value = ''
+  })
+}
+
+function approve() {
+  const request = pending.value
+  if (!request) return
+  return run(async () => {
+    const session = selection.value
+    const { executionId } = await action<{ executionId: string }>({ action: 'approve', ...request })
+    if (selection.value !== session) return
+    pending.value = undefined
+    explicitRun.value = { taskId: request.taskId, executionId }
+    if (selected.value?.content) void watchRun()
+  })
+}
+
+function reject() {
+  const request = pending.value
+  if (!request) return
+  return run(async () => {
+    await action({ action: 'cancel', taskId: request.taskId })
+    if (pending.value === request) pending.value = undefined
+  })
+}
+
+function stopExecution() {
+  const target = activeRun.value
+  if (!target || !window.confirm(t('sessions.stopConfirm'))) return
+  return run(async () => {
+    await action({ action: 'interrupt', taskId: target.taskId })
+    explicitRun.value = undefined
+  })
+}
+
+async function watchRun(resume = false) {
+  const target = activeRun.value
+  if (!target || !selected.value?.content) return
+  stopWatching(!resume)
+  const controller = new AbortController()
+  stream = controller
+  const query = new URLSearchParams({ executionId: target.executionId })
+  if (resume && cursor.value) {
+    query.set('watchId', cursor.value.watchId)
+    query.set('epoch', String(cursor.value.epoch))
+    query.set('seq', String(cursor.value.seq))
+  }
+  actionError.value = undefined
+  let ended = false
+  liveState.value = 'watching'
+  try {
+    await consoleTransport.stream(path + '/watch?' + query, { signal: controller.signal }, (event, payload) => {
+      if (stream !== controller) return
+      const { watchId, epoch, seq } = payload
+      if (typeof watchId !== 'string' || typeof epoch !== 'number' || typeof seq !== 'number') return
+      cursor.value = { watchId, epoch, seq }
+      if (event === 'live_end') ended = true
+      else if (event === 'live_gap' && typeof payload.from === 'number' && typeof payload.to === 'number') {
+        live.value = [...live.value.slice(-199), { seq, kind: 'gap', from: payload.from, to: payload.to }]
+      } else if (event === 'live' && typeof payload.kind === 'string' && typeof payload.text === 'string') {
+        live.value = [...live.value.slice(-199), {
+          seq, kind: payload.kind, text: payload.text,
+          progress: typeof payload.progress === 'number' ? payload.progress : undefined,
+        }]
+      }
+    })
+  } catch (cause) {
+    if (stream === controller) actionError.value = cause
+  } finally {
+    if (stream === controller) {
+      stream = undefined
+      liveState.value = ended ? 'ended' : 'disconnected'
+      if (ended) {
+        explicitRun.value = undefined
+        refresh()
+      }
+    }
+  }
+}
+
+const sectionLabels: Record<string, 'sessions.tool' | 'sessions.files'> = {
+  tool_started: 'sessions.tool',
+  tool_completed: 'sessions.tool',
+  file_change_summary: 'sessions.files',
+}
+</script>
+
+<template>
+  <section class="domain">
+    <header class="domain-header">
+      <div><h1>{{ t('nav.sessions') }}</h1><p>{{ t('sessions.description') }}</p></div>
+      <div class="domain-actions">
+        <button type="button" class="domain-button" @click="refresh"><RefreshCw :size="14" />{{ t('common.refresh') }}</button>
+        <button type="button" class="domain-button" data-tone="brand" :disabled="busy" @click="discover">{{ t('sessions.discover') }}</button>
+      </div>
+    </header>
+    <p v-if="error || actionError" class="domain-error" role="alert">{{ publicError(locale, actionError ?? error) }}</p>
+    <div class="domain-columns">
+      <aside class="sh-card domain-section">
+        <h2>{{ t('sessions.list') }}</h2>
+        <label class="domain-muted"><input v-model="includeHidden" type="checkbox" /> {{ t('sessions.showArchived') }}</label>
+        <p v-if="loading && !data" class="domain-muted" role="status">{{ t('common.loading') }}</p>
+        <p v-else-if="!sessions.length" class="domain-empty">{{ t('sessions.empty') }}</p>
+        <button
+          v-for="session in sessions" :key="identifier(session)" type="button" class="domain-list-item"
+          :aria-pressed="identifier(session) === selection" @click="selectedId = identifier(session)"
+        >
+          <span class="domain-row domain-split"><strong>{{ session.provider }}</strong><span class="domain-badge" :data-tone="session.nativeVerified ? 'ok' : undefined">{{ t(session.nativeVerified ? 'sessions.verified' : 'sessions.unverified') }}</span></span>
+          <span class="domain-muted domain-truncate">{{ session.deviceId }} · {{ formatRelativeTime(locale, session.updatedAt) }}</span>
+          <span class="domain-muted">{{ t('sessions.messageCount', { count: session.count }) }}</span>
+        </button>
+      </aside>
+      <article class="sh-card domain-section">
+        <p v-if="!selected" class="domain-empty">{{ t('sessions.select') }}</p>
+        <template v-else>
+          <header class="domain-header">
+            <div><h2>{{ selected.provider }}</h2><p class="domain-muted domain-wrap">{{ selected.deviceId }}</p></div>
+            <div class="domain-actions">
+              <button type="button" class="domain-button" :disabled="busy" @click="toggleArchived">{{ t(selected.archived ? 'sessions.restore' : 'sessions.archive') }}</button>
+              <button v-if="selected.nativeVerified" type="button" class="domain-button" :disabled="busy" @click="openEditor">{{ t('sessions.openIde') }}</button>
+            </div>
+          </header>
+          <details class="domain-details">
+            <summary>{{ t('sessions.grant') }}</summary>
+            <div class="domain-stack consent-panel">
+              <label><input v-model="grantedContent" type="checkbox" /> {{ t('sessions.allowContent') }}</label>
+              <label><input v-model="grantedModel" type="checkbox" /> {{ t('sessions.allowModel') }}</label>
+              <p class="domain-muted">{{ t('sessions.accessWindow') }}</p>
+              <div class="domain-actions">
+                <button type="button" class="domain-button" :disabled="busy || (!grantedContent && !grantedModel)" @click="setConsent(false)">{{ t('sessions.grant') }}</button>
+                <button v-if="selected.content || selected.modelGrantedUntil" type="button" class="domain-button" :disabled="busy" @click="setConsent(true)">{{ t('sessions.revoke') }}</button>
+              </div>
+            </div>
+          </details>
+          <div class="domain-actions">
+            <button v-if="selected.content" type="button" class="domain-button" :disabled="busy" @click="loadHistory">{{ t('sessions.history') }}</button>
+            <button v-if="selected.content && activeRun && liveState !== 'watching'" type="button" class="domain-button" @click="watchRun(liveState === 'disconnected')">
+              <Eye :size="15" />{{ t(liveState === 'disconnected' ? 'sessions.resume' : 'sessions.watch') }}
+            </button>
+            <button v-if="liveState === 'watching'" type="button" class="domain-button" @click="stopWatching()">{{ t('sessions.stopWatch') }}</button>
+            <button v-if="activeRun" type="button" class="domain-button" data-tone="err" :disabled="busy" @click="stopExecution">{{ t('sessions.stopRun') }}</button>
+          </div>
+          <p v-if="liveState === 'watching'" class="domain-row domain-muted" role="status"><Radio :size="15" />{{ t('sessions.streaming') }}</p>
+          <p v-else-if="liveState === 'ended'" class="domain-muted" role="status">{{ t('sessions.ended') }}</p>
+          <p v-else-if="liveState === 'disconnected'" class="domain-muted" role="status">{{ t('sessions.disconnected') }}</p>
+          <p v-else-if="!activeRun" class="domain-muted">{{ t('sessions.noRuns') }}</p>
+          <div v-if="history.length || live.length" class="live-transcript domain-stack" role="log" :aria-label="t('nav.sessions')">
+            <div v-for="(message, index) in history" :key="'history-' + index" class="live-message" :data-role="message.role">
+              <RawContent v-for="(block, blockIndex) in message.blocks" :key="blockIndex" :text="block.text" />
+            </div>
+            <template v-for="(entry, index) in live" :key="index + ':' + entry.seq">
+              <p v-if="entry.kind === 'gap'" class="domain-muted">{{ t('sessions.gap', { from: entry.from ?? 0, to: entry.to ?? 0 }) }}</p>
+              <details v-else-if="sectionLabels[entry.kind]" class="domain-details">
+                <summary>{{ t(sectionLabels[entry.kind]) }}</summary><RawContent :text="entry.text ?? ''" />
+              </details>
+              <div v-else-if="entry.kind === 'goal_progress'" class="live-message">
+                <strong>{{ t('sessions.progress') }}</strong>
+                <progress v-if="entry.progress !== undefined" class="domain-progress" :value="entry.progress" max="100" :aria-label="t('sessions.progress')" />
+                <RawContent :text="entry.text ?? ''" />
+              </div>
+              <div v-else class="live-message" :data-role="entry.kind === 'question' ? 'user' : 'assistant'">
+                <strong v-if="entry.kind === 'error'">{{ t('sessions.error') }}</strong>
+                <RawContent :text="entry.text ?? ''" />
+              </div>
+            </template>
+          </div>
+          <div v-if="matchingTasks.length" class="domain-actions">
+            <span v-for="task in matchingTasks.slice(0, 5)" :key="task.taskId" class="domain-badge">{{ t(taskStatus(task.status)) }}</span>
+          </div>
+          <form v-if="canTurn && !pending" class="domain-stack" @submit.prevent="submit">
+            <label class="domain-field">{{ t('sessions.reply') }}<textarea v-model="prompt" class="domain-input" maxlength="16000" required /></label>
+            <div><button type="submit" class="domain-button" data-tone="brand" :disabled="busy || !prompt.trim()"><Send :size="14" />{{ t('sessions.submit') }}</button></div>
+          </form>
+          <div v-if="pending" class="domain-stack">
+            <p>{{ t('sessions.pending') }}</p>
+            <div class="domain-actions">
+              <button type="button" class="domain-button" data-tone="brand" :disabled="busy" @click="approve">{{ t('common.approve') }}</button>
+              <button type="button" class="domain-button" :disabled="busy" @click="reject">{{ t('common.reject') }}</button>
+            </div>
+          </div>
+        </template>
+      </article>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.consent-panel { padding-top: 10px; }
+.live-transcript { max-height: 50vh; overflow: auto; overscroll-behavior: contain; }
+.live-message { border-radius: var(--sh-radius-control); background: var(--sh-subtle); padding: 10px; }
+.live-message[data-role='user'] { background: var(--sh-brand-soft); }
+</style>

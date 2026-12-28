@@ -124,6 +124,11 @@ export interface AgentConsoleService {
 
 /** Existing non-proxy operations. The standalone host supplies real handlers or leaves them explicitly unavailable. */
 export const AGENT_CONSOLE_SERVICES: readonly AgentConsoleService[] = Object.freeze([
+  ['GET', '/api/workspace-sessions', 'workspace.sessions.read'],
+  ['POST', '/api/workspace-sessions', 'workspace.sessions.change'],
+  ['GET', '/api/account-pool', 'account-pool.read'],
+  ['POST', '/api/account-pool', 'account-pool.update'],
+  ['POST', '/api/account-pool/:id/probe', 'account-pool.probe'],
   ['GET', '/api/workspace', 'workspace.read'],
   ['GET', '/api/repairs', 'repairs.list'],
   ['POST', '/api/repairs', 'repairs.action'],
@@ -309,7 +314,7 @@ export interface PublicMessage {
   readonly retryable: boolean
 }
 
-export type PublicReasonCode = 'probe_ok' | 'probe_failed' | 'not_configured' | 'session_default' | 'blocked' | 'complete' | 'unconfirmed'
+export type PublicReasonCode = 'permission_review' | 'probe_ok' | 'probe_failed' | 'not_configured' | 'session_default' | 'blocked' | 'complete' | 'unconfirmed'
 
 export type AgentConsoleErrorCode = 'unauthorized' | 'forbidden' | 'invalid_request' | 'conflict' | 'unavailable' |
   'not_found' | 'method_not_allowed' | 'body_too_large' | 'request_failed' | 'commit_outcome_unknown' | 'configuration_recovery_required' | 'candidate_stale'

@@ -395,7 +395,7 @@ export function createStandaloneAgentConsoleServices(ports: StandaloneAgentConso
       if (operation === 'profiles.delete') {
         const removed = await invoke(context, () => profiles!.remove!(userId, context))
         if (!removed) return fail('not_found')
-        return json({ ok: true, message: '已删除当前来源会话的人物记忆' })
+        return json({ ok: true, message: '已删除当前来源会话的人物记忆', publicMessage:{code:'complete',params:{},retryable:false} })
       }
       const field = identifier(body.field, 32)
       if (!['entries', 'interests', 'taboos', 'traits', 'facts', ...PERSON_MEMORY_CATEGORIES].includes(field)) return fail('invalid_request')

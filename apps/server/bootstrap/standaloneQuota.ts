@@ -44,7 +44,7 @@ function validateBindings(rows: Binding[]) {
       if (url.protocol!=='https:' && !(url.protocol==='http:' && ['localhost','[::1]','127.0.0.1'].includes(url.hostname)) ||
         url.username || url.password || url.hash || url.search) bad()
       b.baseUrl=url.href
-    } else if (!id(b.profileId)||!id(b.deviceId)||!['codex','claude','agy'].includes(b.provider)) bad()
+    } else if (!id(b.profileId)||!id(b.deviceId)||!['codex','claude','agy','gemini'].includes(b.provider)) bad()
     const binding=JSON.stringify(b.track==='api'?[b.track,b.baseUrl,b.model,b.keyEnv]:[b.track,b.provider,b.deviceId,b.profileId])
     if (bindings.has(binding)) bad()
     bindings.add(binding)
@@ -197,7 +197,35 @@ export function createStandaloneQuota(db:DatabaseSync, scope:Scope, now:()=>numb
     record(deviceId,'codex',label,'native_resume',label==='unknown'?'unknown':result.supported?'supported':
       result.reason.startsWith('unsupported_')?'unsupported':'temporarily_unavailable',digest([sha256,result.reason]))
   }
+  function reportCliWindows(deviceId:string,data:Record<string,AgentConsoleJson>):AgentConsoleJson {
+    const {provider,profileId,observedAt,windows:reports}=data
+    const timestamp=now()
+    if (!exact(data,['kind','provider','profileId','observedAt','windows']) ||
+        typeof provider!=='string' || typeof profileId!=='string' ||
+        typeof observedAt!=='number' || !Number.isSafeInteger(observedAt) ||
+        observedAt>timestamp+60_000 || observedAt<timestamp-5*60_000 || !Array.isArray(reports)) return denied()
+    const binding=cli({deviceId,provider,profileId})
+    if (!binding || reports.length!==binding.windows.length) return denied()
+    runSqliteTransaction(db,()=>{
+      const keys=windows(binding)
+      for (const [i,key] of keys.entries()) {
+        const rule=binding.windows[i]!
+        const value=reports.find(item=>item && typeof item==='object' && !Array.isArray(item) && 'kind' in item && item.kind===rule.kind)
+        if (!value || Array.isArray(value) || typeof value!=='object' ||
+            !exact(value,['kind','limit','used','resetAt']) || !('limit' in value) || !('used' in value) || !('resetAt' in value) ||
+            typeof value.limit!=='number' || !positive(value.limit) || value.limit>rule.limit ||
+            typeof value.used!=='number' || !Number.isSafeInteger(value.used) || value.used<0 || value.used>value.limit ||
+            value.resetAt!==Number(key.windowIdentity)+periods[rule.kind] ||
+            observedAt<Number(key.windowIdentity) || observedAt>=value.resetAt) return denied()
+        const previous=ledger.get(key)
+        ledger.report(key,{upstreamNow:observedAt,officialUsed:value.used,semantics:'cumulative',
+          limit:Math.min(value.limit,previous?.limit??rule.limit),resetAt:value.resetAt})
+      }
+    })
+    return {ok:true}
+  }
   function report(deviceId:string,data:Record<string,AgentConsoleJson>):AgentConsoleJson {
+    if (data.kind==='quota_windows') return reportCliWindows(deviceId,data)
     const {version:v,provider,processState,configState}=data
     if (provider!=='agy' || typeof v!=='string' || !semver(v) && v!=='unknown' ||
         typeof processState!=='string' || !['idle','running','unknown'].includes(processState) ||
@@ -219,6 +247,16 @@ export function createStandaloneQuota(db:DatabaseSync, scope:Scope, now:()=>numb
       FROM cli_capabilities WHERE tenant_id=? AND owner_user_id=? ORDER BY verified_at DESC LIMIT 100`).all(...ids)
     return {devices,capabilities,windows:ledger.list()}
   }
+  function bindingWindows(binding:Binding|undefined) {
+    if (!binding || binding.windows.some(window=>window.anchorMs>now())) return []
+    return windows(binding).flatMap(key=>{
+      const snapshot=ledger.get(key)
+      return snapshot ? [{...key,...snapshot}] : []
+    })
+  }
   return {eligible,transport,reserveCli,selectCli,probe,report,summary,ledger,
+    cliSubject:(profile:Profile)=>cli(profile)?.quotaSubjectId,
+    cliWindows:(profile:Profile)=>bindingWindows(cli(profile)),
+    apiWindows:(backend:Backend)=>bindingWindows(api(backend)),
     cliBinding:(profile:Profile)=>digest(cli(profile)??(governedCli?'unbound':'unmanaged'))}
 }

@@ -161,7 +161,7 @@ function replaceTemplates(doc: ReturnType<typeof document>, next: Data[]) {
 }
 interface Field { field: string; label: string; component: string; props?: Data; subFields?: Field[]; value: AgentConsoleJson; applyHint: string }
 function field(key: string, label: string, component: string, value: unknown, props?: Data, subFields?: Field[]): Field {
-  return { field: key, label, component, value: json(value), applyHint: '保存后重启服务生效', ...(props ? { props } : {}), ...(subFields ? { subFields } : {}) }
+  return { field: key, label, labelKey: key, component, value: json(value), applyHint: '保存后重启服务生效', ...(props ? { props } : {}), ...(subFields ? { subFields } : {}) }
 }
 function channels(model: ConsoleModelView | undefined) {
   return model ? [model, ...(model.alternates ?? [])] : []

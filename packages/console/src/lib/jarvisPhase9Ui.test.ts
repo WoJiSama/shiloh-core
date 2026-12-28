@@ -17,7 +17,7 @@ import ShilohMemoryPage from '../pages/ShilohMemoryPage.vue'
 import ShilohPersonasPage from '../pages/ShilohPersonasPage.vue'
 import WorkspaceOverview from '../pages/WorkspaceOverview.vue'
 import { ApiError } from './api'
-import type { JarvisSettingsSnapshot } from './jarvisPhase5Api'
+import type { JarvisSettingsSnapshot } from './preferencesApi'
 import {
   createJarvisGoal,
   fetchJarvisGoals,
@@ -33,7 +33,7 @@ import {
   type GroupGovernanceRule,
   type ShilohJournalEntry,
   type TrackedGoalDto
-} from './jarvisPhase9Api'
+} from './goalsApi'
 import { workspace } from './workspace'
 import { parseWorkspace } from './workspaceModel'
 
@@ -166,7 +166,7 @@ describe('Phase 9 API', () => {
   it('sends GET requests with signals, a console token and the requested report limit', async () => {
     localStorage.setItem('shiloh-console-token', 'phase9-token')
     vi.resetModules()
-    const client = await import('./jarvisPhase9Api')
+    const client = await import('./goalsApi')
     const lists: Record<string, object> = {
       '/api/jarvis/goals': { goals: [goal], runsToday: 1, maxRunsPerDay: 4 },
       '/api/jarvis/reflections?limit=12': { reports: [report] },
@@ -788,7 +788,7 @@ const phase9Sources = import.meta.glob<string>(
   [
     '../components/{JarvisSettingsPanel,ShilohGoalTrackerPanel,ShilohReflectionPanel,ShilohGroupGovernancePanel,ShilohJournalPanel,ShilohOpenLoopsPanel,ShilohVibeSamplesPanel,ShilohTurnTracesPanel}.vue',
     '../pages/{ShilohMemoryPage,ShilohChannelsPage,WorkspaceOverview,AuthPage}.vue',
-    './jarvisPhase9Api.ts'
+    './goalsApi.ts'
   ],
   { eager: true, query: '?raw', import: 'default' }
 )

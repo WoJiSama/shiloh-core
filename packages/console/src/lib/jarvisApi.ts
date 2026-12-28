@@ -37,6 +37,8 @@ export interface JarvisChatAttachment {
 }
 
 export interface JarvisChatInput {
+  readonly personaId?: string
+  readonly revision?: number
   readonly sessionId: string
   readonly text: string
   readonly clientTurnId?: string
@@ -103,10 +105,11 @@ export function renameJarvisSession(sessionId: string, title: string, options?: 
 export async function fetchJarvisMessages(
   sessionId: string,
   limit: number,
-  options?: QueryOptions & { beforeSeq?: number; afterSeq?: number }
+  options?: QueryOptions & { beforeSeq?: number; afterSeq?: number; personaId?:string }
 ) {
   const path = queryPath(`/api/jarvis/sessions/${encodeURIComponent(sessionId)}/messages`, {
     limit,
+    personaId: options?.personaId,
     beforeSeq: options?.beforeSeq,
     afterSeq: options?.afterSeq
   })

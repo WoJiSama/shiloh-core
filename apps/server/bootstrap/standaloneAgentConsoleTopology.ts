@@ -379,6 +379,6 @@ export function prepareStandaloneAgentTopologyChange(sources:ConfigSources,chang
       personas:personasChanged?serialize(data.library):sources.personas,bindings:serialize(data.bindings)}
     parse(next)
     const restartNote='提交后整个宿主的全部执行等待重启；bindings 版本变化，旧版本 grant 须重新核验，不自动重签。'
-    return {sources:next,changes,affected,permissions:permissions(data.rawHost,addedConversations).map(row=>({...row,note:row.note+restartNote}))}
+    return {sources:next,changes,affected,permissions:permissions(data.rawHost,addedConversations).map(row=>({...row,publicMessage:{code:'permission_review',params:{mode:row.mode},retryable:false},note:row.note+restartNote}))}
   })
 }

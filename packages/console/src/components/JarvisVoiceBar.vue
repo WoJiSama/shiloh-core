@@ -7,7 +7,7 @@ import {
   type JarvisVoiceTurnInput,
   type VoiceSessionEvent,
   type VoiceSessionState
-} from '../lib/jarvisPhase5Api'
+} from '../lib/preferencesApi'
 import { errorText } from '../lib/operations'
 
 const props = defineProps<{ sessionId: string; disabled?: boolean }>()

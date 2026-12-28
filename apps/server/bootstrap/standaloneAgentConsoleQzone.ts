@@ -10,7 +10,7 @@ import { normalizeAgentQzoneLimits, normalizeAgentQzoneReceipt, prepareAgentQzon
 const qqId = /^[1-9]\d{0,19}$/u
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
 const limits = normalizeAgentQzoneLimits()
-const failed = (qq: string, error: string) => ({ qq, ok: false, error })
+const failed = (qq: string, error: string) => ({ qq, ok: false, error, publicMessage:{code:'unconfirmed',params:{},retryable:false} })
 const uncertain = (qq: string) => failed(qq, '发布回执待确认，请先在 QQ 空间核对。')
 
 export function createStandaloneAgentConsoleQzone(options: {

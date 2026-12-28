@@ -10,7 +10,7 @@ import { isRecord, jarvisTransport } from './jarvisTransport'
 import type {
   ButlerMemoryConsolidationSettings,
   JarvisMcpServerSetting
-} from './jarvisPhase8Api'
+} from './memoryApi'
 
 export type { CapabilityExtensionManifest } from '../../../plugin-sdk/contracts/capabilityExtension'
 export type {
@@ -30,7 +30,7 @@ export type { VoiceSessionEvent, VoiceSessionState } from '../../../plugin-sdk/c
 export type {
   ButlerMemoryConsolidationSettings,
   JarvisMcpServerSetting
-} from './jarvisPhase8Api'
+} from './memoryApi'
 
 export interface JarvisSettingsData extends ContractSettingsData {
   readonly memoryConsolidation?: ButlerMemoryConsolidationSettings

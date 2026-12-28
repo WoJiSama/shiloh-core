@@ -1,3 +1,4 @@
+import type { AccountPoolScene, createStandaloneAccountPool } from './standaloneAccountPool.js'
 import type { ModelStreamChunk, StreamingModelProvider } from '../../../packages/plugin-sdk/contracts/agentKernel.js'
 import { createStreamingModelRequestBudget } from '../../../packages/core/kernel/infrastructure/openaiStreamingProvider.js'
 
@@ -174,10 +175,11 @@ export function weightedStreamingProvider<T>(
   provider: (backend: T, pool: ModelPool<T>) => StreamingModelProvider,
   onFailover?: (httpStatus?: number) => void,
   eligible?: (backend: T) => boolean,
+  preferred?: (backend: T) => boolean,
 ): StreamingModelProvider {
   function forTurn(context?: TurnContext): StreamingModelProvider {
     const pool = typeof source === 'function' ? source() : source
-    const strategy = context && pool.routing?.strategy
+    const strategy = pool.routing?.strategy
     let selected: T | undefined
     let started = false
     return {
@@ -186,7 +188,9 @@ export function weightedStreamingProvider<T>(
           options?.signal?.throwIfAborted()
           if (options?.isCurrent?.() === false) throw new DOMException('Model request authority revoked', 'AbortError')
         }
-        selected ??= pool.pick(undefined, eligible, context)
+        selected ??= preferred && pool.available(undefined,backend=>preferred(backend) && eligible?.(backend)!==false)
+          ? pool.pick(undefined,backend=>preferred(backend) && eligible?.(backend)!==false,context)
+          : pool.pick(undefined,eligible,context)
         const allowRetry = !started && options?.allowRetry !== false && !request.messages?.some(message => message.role === 'tool')
         started = true
         const requestBudget = options?.requestBudget ?? createStreamingModelRequestBudget(allowRetry)
@@ -251,4 +255,47 @@ export function weightedStreamingProvider<T>(
     }
   }
   return { forTurn, streamCompletion: (request, options) => forTurn().streamCompletion(request, options) }
+}
+
+type AccountPool = ReturnType<typeof createStandaloneAccountPool>
+type AccountBackend = ReturnType<AccountPool['apiEntries']>['entries'][number]['backend']
+
+/** Lazily capture one scene and one provider for every round of a turn. */
+export function accountPoolStreamingProvider(
+  accountPool:AccountPool,
+  scene:AccountPoolScene,
+  fallback:StreamingModelProvider,
+  create:(backend:AccountBackend,pool:ModelPool<AccountBackend>)=>StreamingModelProvider,
+  now:()=>number=Date.now,
+  onFailover?:(httpStatus?:number)=>void,
+):StreamingModelProvider {
+  const pools=new Map<AccountPoolScene,{signature:string;provider:StreamingModelProvider}>()
+  function resolve(routeScene:AccountPoolScene) {
+    const route=accountPool.apiEntries(routeScene)
+    if (!route.managed) return fallback
+    if (!route.entries.length) throw coolingError()
+    const signature=JSON.stringify([route.strategy,route.preferred,route.entries.map(({id,backend,weight})=>
+      [id,backend.apiUrl,backend.apiKeyEnv,backend.model,weight])])
+    const cached=pools.get(routeScene)
+    if (cached?.signature===signature) return cached.provider
+    const entries=route.entries.map(({backend,weight})=>({backend,weight}))
+    const pool=createModelPool(entries,now,{strategy:route.strategy,stickiness:'Session'})
+    const preferred=route.entries.find(entry=>entry.id===route.preferred)?.backend
+    const provider=weightedStreamingProvider(pool,create,onFailover,accountPool.eligibleApi,
+      preferred ? backend=>backend===preferred : undefined)
+    pools.set(routeScene,{signature,provider})
+    return provider
+  }
+  function forTurn(context?:TurnContext):StreamingModelProvider {
+    let selected:StreamingModelProvider|undefined
+    return {streamCompletion(request,options) {
+      if (!selected) {
+        const routeScene=request.messages.some(message=>message.attachments?.some(attachment=>attachment.kind==='image'))?'vision':scene
+        const provider=resolve(routeScene)
+        selected=provider.forTurn?.(context)??provider
+      }
+      return selected.streamCompletion(request,options)
+    }}
+  }
+  return {forTurn,streamCompletion:(request,options)=>forTurn().streamCompletion(request,options)}
 }

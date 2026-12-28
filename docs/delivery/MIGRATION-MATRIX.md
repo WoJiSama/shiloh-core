@@ -316,42 +316,42 @@
 |155|/workspace|lib/jarvisInnerLifeUi.test.ts|shows owner state as text and updates the card after a single manual wake|
 |156|/workspace|lib/jarvisInnerLifeUi.test.ts|allows the first wake with no prior state and retains the empty view on failure|
 |157|/workspace|lib/jarvisInnerLifeUi.test.ts|rejects malformed state before the card formats timestamps|
-|158|/workspace|lib/jarvisPhase5Api.test.ts|Phase 5 SSE decodes incremental voice frames with mixed line endings and UTF-8 splits|
-|159|/workspace|lib/jarvisPhase5Api.test.ts|Phase 5 SSE cancels the voice reader and stops delivery during a multi-frame chunk|
-|160|/workspace|lib/jarvisPhase5Api.test.ts|Phase 5 SSE reads a split snapshot, a live event and a heartbeat, then aborts a pending read|
-|161|/workspace|lib/jarvisPhase5Api.test.ts|Phase 5 JSON requests loads and saves versioned settings and returns push receipts with console auth|
-|162|/workspace|lib/jarvisPhase5Api.test.ts|Phase 5 JSON requests reports HTTP errors and dispatches unauthorized only while current (aborted=false)|
-|163|/workspace|lib/jarvisPhase5Api.test.ts|Phase 5 JSON requests reports HTTP errors and dispatches unauthorized only while current (aborted=true)|
-|164|/workspace|lib/jarvisPhase5Api.test.ts|JarvisVoiceBar offers transcript voice turns over HTTP and interrupts an active stream|
-|165|/workspace|lib/jarvisPhase5Api.test.ts|JarvisVoiceBar uploads an Opus clip on release and stops the microphone track|
-|166|/workspace|lib/jarvisPhase5Api.test.ts|JarvisVoiceBar plays TTS in order and clears buffered audio when interrupted after the stream ends|
-|167|/workspace|lib/jarvisPhase5Api.test.ts|JarvisSettingsPanel edits quiet hours and toggles, saves with the loaded version and sends a test push|
-|168|/workspace|lib/jarvisPhase5Api.test.ts|JarvisSettingsPanel keeps edits visible on a conflict and reloads the current version for a retry|
-|169|/plugins|lib/jarvisPhase5Api.test.ts|updates the conversation and the drawer from voice and live events|
-|170|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API authenticates 'GET' '/api/jarvis/devices/releases/latest' and reads its response|
-|171|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API authenticates 'POST' '/api/jarvis/devices/update' and reads its response|
-|172|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API authenticates 'GET' '/api/jarvis/devices/updates?limit=4' and reads its response|
-|173|/tasks|lib/jarvisPhase6bApi.test.ts|Phase 6B device API authenticates 'GET' '/api/jarvis/devices/tasks?limit=7' and reads its response|
-|174|/tasks|lib/jarvisPhase6bApi.test.ts|Phase 6B device API authenticates 'POST' '/api/jarvis/devices/tasks' and reads its response|
-|175|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API authenticates 'POST' '/api/jarvis/devices/nas%2F%E5%AE%A2%E…' and reads its response|
-|176|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API preserves HTTP error details for 'GET' '/api/jarvis/devices/releases/latest'|
-|177|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API preserves HTTP error details for 'POST' '/api/jarvis/devices/update'|
-|178|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API preserves HTTP error details for 'GET' '/api/jarvis/devices/updates?limit=4'|
-|179|/tasks|lib/jarvisPhase6bApi.test.ts|Phase 6B device API preserves HTTP error details for 'GET' '/api/jarvis/devices/tasks?limit=7'|
-|180|/tasks|lib/jarvisPhase6bApi.test.ts|Phase 6B device API preserves HTTP error details for 'POST' '/api/jarvis/devices/tasks'|
-|181|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API preserves HTTP error details for 'POST' '/api/jarvis/devices/nas%2F%E5%AE%A2%E…'|
-|182|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API uses cookie credentials without a token or an omitted limit|
-|183|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API reports unauthorized responses even when the response has no JSON body|
-|184|/devices|lib/jarvisPhase6bApi.test.ts|Phase 6B device API marks any version mismatch when a release is available|
-|185|/devices|lib/jarvisPhase6bApi.test.ts|Shiloh device panel shows online and offline devices and confirms the batch update before dispatch|
-|186|/devices|lib/jarvisPhase6bApi.test.ts|Shiloh device panel requires a fresh confirmation if the selected device goes offline|
-|187|/devices|lib/jarvisPhase6bApi.test.ts|Shiloh device panel shows when no release is hosted and omits upgrade actions|
-|188|/devices|lib/jarvisPhase6bApi.test.ts|Shiloh device panel shows when a confirmed upgrade request fails to reach a device|
-|189|/tasks|lib/jarvisPhase6bApi.test.ts|Shiloh device panel submits a task to an online device and reloads task history with escaped results|
-|190|/devices|lib/jarvisPhase6bApi.test.ts|Shiloh device panel links device overrides and the inherited default persona to the bindings page|
-|191|/devices|lib/jarvisPhase6bApi.test.ts|Shiloh device panel sends a test bubble to an online device and emits revocation for an offline device|
-|192|/devices|lib/jarvisPhase6bApi.test.ts|Shiloh device panel pairs a new device and shows its one-time code|
-|193|/devices|lib/jarvisPhase6bApi.test.ts|Shiloh device panel keeps both device and chat templates free of the raw HTML directive|
+|158|/workspace|lib/preferencesApi.test.ts|Phase 5 SSE decodes incremental voice frames with mixed line endings and UTF-8 splits|
+|159|/workspace|lib/preferencesApi.test.ts|Phase 5 SSE cancels the voice reader and stops delivery during a multi-frame chunk|
+|160|/workspace|lib/preferencesApi.test.ts|Phase 5 SSE reads a split snapshot, a live event and a heartbeat, then aborts a pending read|
+|161|/workspace|lib/preferencesApi.test.ts|Phase 5 JSON requests loads and saves versioned settings and returns push receipts with console auth|
+|162|/workspace|lib/preferencesApi.test.ts|Phase 5 JSON requests reports HTTP errors and dispatches unauthorized only while current (aborted=false)|
+|163|/workspace|lib/preferencesApi.test.ts|Phase 5 JSON requests reports HTTP errors and dispatches unauthorized only while current (aborted=true)|
+|164|/workspace|lib/preferencesApi.test.ts|JarvisVoiceBar offers transcript voice turns over HTTP and interrupts an active stream|
+|165|/workspace|lib/preferencesApi.test.ts|JarvisVoiceBar uploads an Opus clip on release and stops the microphone track|
+|166|/workspace|lib/preferencesApi.test.ts|JarvisVoiceBar plays TTS in order and clears buffered audio when interrupted after the stream ends|
+|167|/workspace|lib/preferencesApi.test.ts|JarvisSettingsPanel edits quiet hours and toggles, saves with the loaded version and sends a test push|
+|168|/workspace|lib/preferencesApi.test.ts|JarvisSettingsPanel keeps edits visible on a conflict and reloads the current version for a retry|
+|169|/plugins|lib/preferencesApi.test.ts|updates the conversation and the drawer from voice and live events|
+|170|/devices|lib/deviceControlApi.test.ts|Phase 6B device API authenticates 'GET' '/api/jarvis/devices/releases/latest' and reads its response|
+|171|/devices|lib/deviceControlApi.test.ts|Phase 6B device API authenticates 'POST' '/api/jarvis/devices/update' and reads its response|
+|172|/devices|lib/deviceControlApi.test.ts|Phase 6B device API authenticates 'GET' '/api/jarvis/devices/updates?limit=4' and reads its response|
+|173|/tasks|lib/deviceControlApi.test.ts|Phase 6B device API authenticates 'GET' '/api/jarvis/devices/tasks?limit=7' and reads its response|
+|174|/tasks|lib/deviceControlApi.test.ts|Phase 6B device API authenticates 'POST' '/api/jarvis/devices/tasks' and reads its response|
+|175|/devices|lib/deviceControlApi.test.ts|Phase 6B device API authenticates 'POST' '/api/jarvis/devices/nas%2F%E5%AE%A2%E…' and reads its response|
+|176|/devices|lib/deviceControlApi.test.ts|Phase 6B device API preserves HTTP error details for 'GET' '/api/jarvis/devices/releases/latest'|
+|177|/devices|lib/deviceControlApi.test.ts|Phase 6B device API preserves HTTP error details for 'POST' '/api/jarvis/devices/update'|
+|178|/devices|lib/deviceControlApi.test.ts|Phase 6B device API preserves HTTP error details for 'GET' '/api/jarvis/devices/updates?limit=4'|
+|179|/tasks|lib/deviceControlApi.test.ts|Phase 6B device API preserves HTTP error details for 'GET' '/api/jarvis/devices/tasks?limit=7'|
+|180|/tasks|lib/deviceControlApi.test.ts|Phase 6B device API preserves HTTP error details for 'POST' '/api/jarvis/devices/tasks'|
+|181|/devices|lib/deviceControlApi.test.ts|Phase 6B device API preserves HTTP error details for 'POST' '/api/jarvis/devices/nas%2F%E5%AE%A2%E…'|
+|182|/devices|lib/deviceControlApi.test.ts|Phase 6B device API uses cookie credentials without a token or an omitted limit|
+|183|/devices|lib/deviceControlApi.test.ts|Phase 6B device API reports unauthorized responses even when the response has no JSON body|
+|184|/devices|lib/deviceControlApi.test.ts|Phase 6B device API marks any version mismatch when a release is available|
+|185|/devices|lib/deviceControlApi.test.ts|Shiloh device panel shows online and offline devices and confirms the batch update before dispatch|
+|186|/devices|lib/deviceControlApi.test.ts|Shiloh device panel requires a fresh confirmation if the selected device goes offline|
+|187|/devices|lib/deviceControlApi.test.ts|Shiloh device panel shows when no release is hosted and omits upgrade actions|
+|188|/devices|lib/deviceControlApi.test.ts|Shiloh device panel shows when a confirmed upgrade request fails to reach a device|
+|189|/tasks|lib/deviceControlApi.test.ts|Shiloh device panel submits a task to an online device and reloads task history with escaped results|
+|190|/devices|lib/deviceControlApi.test.ts|Shiloh device panel links device overrides and the inherited default persona to the bindings page|
+|191|/devices|lib/deviceControlApi.test.ts|Shiloh device panel sends a test bubble to an online device and emits revocation for an offline device|
+|192|/devices|lib/deviceControlApi.test.ts|Shiloh device panel pairs a new device and shows its one-time code|
+|193|/devices|lib/deviceControlApi.test.ts|Shiloh device panel keeps both device and chat templates free of the raw HTML directive|
 |194|/workspace|lib/jarvisPhase7Ui.test.ts|fetchMountedExtensions loads the catalog with console auth and parses the manifests|
 |195|/workspace|lib/jarvisPhase7Ui.test.ts|fetchMountedExtensions reports HTTP errors through the console API error type|
 |196|/workspace|lib/jarvisPhase7Ui.test.ts|fetchMountedExtensions rejects a response with a malformed extension list|
@@ -378,7 +378,7 @@
 |217|/devices|lib/jarvisPhase8Ui.test.ts|keeps ../components/ShilohDevicePanel.vue free of raw HTML directives and legacy names|
 |218|/workspace|lib/jarvisPhase8Ui.test.ts|keeps ../components/ShilohMemoryPanel.vue free of raw HTML directives and legacy names|
 |219|/workspace|lib/jarvisPhase8Ui.test.ts|keeps ./jarvisApi.ts free of raw HTML directives and legacy names|
-|220|/workspace|lib/jarvisPhase8Ui.test.ts|keeps ./jarvisPhase5Api.ts free of raw HTML directives and legacy names|
+|220|/workspace|lib/jarvisPhase8Ui.test.ts|keeps ./preferencesApi.ts free of raw HTML directives and legacy names|
 |221|/workspace|lib/jarvisPhase8Ui.test.ts|keeps ../pages/ConsoleFeaturePage.vue free of raw HTML directives and legacy names|
 |222|/workspace|lib/jarvisPhase8Ui.test.ts|keeps ../pages/JarvisChatPage.vue free of raw HTML directives and legacy names|
 |223|/plugins|lib/jarvisPhase8Ui.test.ts|keeps ../pages/ShilohChannelsPage.vue free of raw HTML directives and legacy names|

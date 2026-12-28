@@ -17,7 +17,7 @@ import {
   fetchJarvisVibeSamples,
   saveJarvisVibeSample,
   type VibeFeedbackSample
-} from '../lib/jarvisPhase9Api'
+} from '../lib/goalsApi'
 import { errorText, useOpsResource } from '../lib/operations'
 
 const { data, loading, error, refresh } = useOpsResource((signal) =>

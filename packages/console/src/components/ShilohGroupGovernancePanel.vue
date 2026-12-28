@@ -6,7 +6,7 @@ import {
   fetchJarvisGovernanceStatus,
   type GroupGovernanceOutcome,
   type GroupGovernanceTrigger
-} from '../lib/jarvisPhase9Api'
+} from '../lib/goalsApi'
 import { count, useOpsResource } from '../lib/operations'
 import JarvisSettingsPanel from './JarvisSettingsPanel.vue'
 

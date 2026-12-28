@@ -438,6 +438,11 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     return new Map(tools.filter(tool => {
       if (tool.name === staySilentTool.name) return false
       if (tool.ownerUserId && scope.trustDomain !== 'owner') return false
+      if (scope.scopeKind === 'owner' && scope.scopeId.startsWith('work:')) {
+        // Device focus never grants a cross-device operation or an implicit target.
+        if (!targetDeviceId && tool.deviceTool) return false
+        if (/^jarvis_(device_|request_task_lease|dispatch_)/u.test(tool.name)) return false
+      }
       if (targetDeviceId === undefined) return true
       if (tool.name === 'jarvis_device_dispatch_task' || tool.name === 'jarvis_device_update') return false
       return !tool.deviceTool || tool.deviceId === targetDeviceId

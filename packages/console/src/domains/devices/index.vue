@@ -1,0 +1,163 @@
+﻿<script setup lang="ts">
+import { computed, reactive, ref, shallowRef } from 'vue'
+import { Laptop, RefreshCw, Server, Terminal } from 'lucide-vue-next'
+import { actOnDeviceNode, availableOperations, type DeviceNode, type DeviceNodesSnapshot } from '../../lib/deviceNodes'
+import type { EnrollmentDevice, EnrollmentInvite, EnrollmentKind, EnrollmentSnapshot } from '../../lib/enrollmentApi'
+import { consoleQueries } from '../../lib/consoleQueries'
+import { formatDate, RawContent, useUiPreferences } from '../../shared-ui'
+import { post, publicError, useDomainResource } from '../resource'
+import '../domain.css'
+
+const { locale, t } = useUiPreferences()
+const { data: nodeData, error: nodeError, loading: nodeLoading, refresh: refreshNodes } = useDomainResource<DeviceNodesSnapshot>('/api/device-nodes', 'device-nodes')
+const { data: enrollment, error: enrollmentError, loading: enrollmentLoading, refresh: refreshEnrollment } = useDomainResource<EnrollmentSnapshot>('/api/enrollment', 'enrollment')
+const busy = ref(false)
+const actionError = shallowRef<unknown>()
+const invite = shallowRef<EnrollmentInvite>()
+const copied = ref(false)
+const codes = reactive<Record<string, string>>(Object.create(null))
+const statusLabels = {
+  pending: 'status.pending', approved: 'devices.approved', revoked: 'devices.revoked', expired: 'devices.expired', denied: 'devices.denied',
+} as const
+const transports = [
+  { id: 'desktop-tauri', label: 'devices.desktop', icon: Laptop, kind: 'Desktop' },
+  { id: 'headless-daemon', label: 'devices.host', icon: Server, kind: 'HostAgent' },
+  { id: 'ssh', label: 'devices.ssh', icon: Terminal },
+] as const
+const visibleEnrollment = computed(() => enrollment.value?.devices.filter((item) => item.deviceId !== enrollment.value?.self.deviceId) ?? [])
+
+async function perform(work: () => Promise<void>) {
+  if (busy.value) return
+  actionError.value = undefined
+  busy.value = true
+  try { await work() }
+  catch (cause) { actionError.value = cause }
+  finally { busy.value = false }
+}
+
+function refresh() {
+  refreshNodes()
+  refreshEnrollment()
+}
+
+function newInvite(kind: EnrollmentKind) {
+  return perform(async () => {
+    invite.value = await post<EnrollmentInvite>('/api/enrollment/invite', { kind, preauthorizeLinux: false })
+    copied.value = false
+  })
+}
+
+function decide(device: EnrollmentDevice, decision: 'approve' | 'deny' | 'revoke') {
+  if (!window.confirm(t('devices.confirmAction'))) return
+  return perform(async () => {
+    await post('/api/enrollment/decision', {
+      deviceId: device.deviceId, decision, ...(decision === 'approve' ? { verificationCode: codes[device.deviceId]?.trim() } : {}),
+    }, ['device-nodes', 'enrollment'])
+    delete codes[device.deviceId]
+  })
+}
+
+function copy(text: string) {
+  return perform(async () => {
+    await navigator.clipboard.writeText(text)
+    copied.value = true
+  })
+}
+
+function canUpgrade(node: DeviceNode) {
+  return nodeData.value && availableOperations(node, nodeData.value, Date.now()).some((operation) => operation.id === 'upgrade')
+}
+
+function requestUpgrade(node: DeviceNode) {
+  return perform(async () => {
+    await actOnDeviceNode({ action: 'request', deviceId: node.deviceId, operation: 'upgrade' }, AbortSignal.timeout(15_000))
+    consoleQueries.invalidate(['device-nodes'])
+  })
+}
+
+function approveUpgrade(node: DeviceNode) {
+  if (!node.pending || !window.confirm(t('devices.confirmUpgrade'))) return
+  const { taskId, approvalId } = node.pending
+  return perform(async () => {
+    await actOnDeviceNode({ action: 'approve', deviceId: node.deviceId, taskId, approvalId }, AbortSignal.timeout(15_000))
+    consoleQueries.invalidate(['device-nodes', 'enrollment'])
+  })
+}
+</script>
+
+<template>
+  <section class="domain">
+    <header class="domain-header">
+      <div><h1>{{ t('nav.devices') }}</h1><p>{{ t('devices.description') }}</p></div>
+      <div class="domain-actions">
+        <button type="button" class="domain-button" @click="refresh"><RefreshCw :size="14" />{{ t('common.refresh') }}</button>
+        <RouterLink to="/manage/devices" class="domain-button">{{ t('devices.manage') }}</RouterLink>
+      </div>
+    </header>
+    <p v-if="actionError" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
+    <div class="domain-metrics">
+      <article v-for="transport in transports" :key="transport.id" class="sh-card domain-section">
+        <div class="domain-row"><component :is="transport.icon" :size="18" /><h2>{{ t(transport.label) }}</h2></div>
+        <strong v-if="nodeData" class="device-total domain-numeric">{{ nodeData.nodes.filter((item) => item.transport === transport.id).length }}</strong>
+        <div>
+          <button v-if="'kind' in transport && enrollment" type="button" class="domain-button" :disabled="busy" @click="newInvite(transport.kind)">{{ t('devices.invite') }}</button>
+          <RouterLink v-else-if="transport.id === 'ssh'" to="/manage/devices" class="domain-button">{{ t('devices.manage') }}</RouterLink>
+        </div>
+      </article>
+    </div>
+    <article v-if="invite" class="sh-card domain-section">
+      <header class="domain-header"><h2>{{ t('devices.invitation') }}</h2><button type="button" class="domain-button" @click="invite = undefined">{{ t('common.close') }}</button></header>
+      <p class="domain-muted">{{ t('devices.expires', { time: formatDate(locale, invite.bootstrap.expiresAt) }) }}</p>
+      <RawContent :text="invite.command ?? invite.deepLink" />
+      <div class="domain-actions">
+        <button type="button" class="domain-button" :disabled="busy || invite.bootstrap.expiresAt <= Date.now()" @click="copy(invite.command ?? invite.deepLink)">{{ t(invite.command ? 'devices.copyCommand' : 'devices.copyInvitation') }}</button>
+        <p v-if="copied" class="domain-muted" role="status">{{ t('devices.copied') }}</p>
+      </div>
+    </article>
+    <div class="domain-columns-even">
+      <article class="sh-card domain-section">
+        <h2>{{ t('devices.connected') }}</h2>
+        <p v-if="nodeError" class="domain-error" role="alert">{{ publicError(locale, nodeError) }}</p>
+        <p v-else-if="nodeLoading && !nodeData" class="domain-muted" role="status">{{ t('common.loading') }}</p>
+        <p v-else-if="!nodeData?.nodes.length" class="domain-empty">{{ t('common.empty') }}</p>
+        <div v-for="node in nodeData?.nodes" :key="node.deviceId" class="device-row domain-stack">
+          <div class="domain-row domain-split">
+            <div><h3 class="domain-wrap">{{ node.name }}</h3><p class="domain-muted domain-wrap">{{ node.platform }} · {{ node.deviceId }}</p></div>
+            <span class="domain-badge" :data-tone="node.online ? 'ok' : undefined">{{ t(node.online ? 'common.online' : 'common.offline') }}</span>
+          </div>
+          <p v-if="node.upgrade === 'pending'" class="domain-muted">{{ t('devices.upgradePending') }}</p>
+          <p v-if="node.fingerprint" class="domain-muted domain-wrap">{{ node.fingerprint }}</p>
+          <div v-if="canUpgrade(node) || node.pending?.operation === 'upgrade'" class="domain-actions">
+            <button v-if="canUpgrade(node)" type="button" class="domain-button" :disabled="busy" @click="requestUpgrade(node)">{{ t('devices.upgrade') }}</button>
+            <button v-else-if="node.pending?.operation === 'upgrade'" type="button" class="domain-button" :disabled="busy" @click="approveUpgrade(node)">{{ t('common.approve') }}</button>
+          </div>
+        </div>
+        <div><RouterLink to="/manage/devices" class="domain-button">{{ t('devices.transfers') }}</RouterLink></div>
+      </article>
+      <article class="sh-card domain-section">
+        <h2>{{ t('devices.enrollment') }}</h2>
+        <p v-if="enrollmentError" class="domain-error" role="alert">{{ publicError(locale, enrollmentError) }}</p>
+        <p v-else-if="enrollmentLoading && !enrollment" class="domain-muted" role="status">{{ t('common.loading') }}</p>
+        <template v-if="enrollment">
+          <div class="device-row domain-stack">
+            <span class="domain-muted">{{ t('devices.hub') }}</span><strong>{{ enrollment.self.name }}</strong><p v-if="enrollment.endpoint" class="domain-muted domain-wrap">{{ enrollment.endpoint }}</p>
+          </div>
+          <p v-if="!visibleEnrollment.length" class="domain-empty">{{ t('common.empty') }}</p>
+          <div v-for="device in visibleEnrollment" :key="device.deviceId" class="device-row domain-stack">
+            <div class="domain-row domain-split"><h3>{{ device.name }}</h3><span class="domain-badge">{{ t(statusLabels[device.status]) }}</span></div>
+            <form v-if="device.status === 'pending' && device.expiresAt > Date.now()" class="domain-stack" @submit.prevent="decide(device, 'approve')">
+              <label class="domain-field">{{ t('devices.code') }}<input v-model="codes[device.deviceId]" class="domain-input" maxlength="16" required autocomplete="off" /></label>
+              <div class="domain-actions"><button type="submit" class="domain-button" data-tone="brand" :disabled="busy">{{ t('common.approve') }}</button><button type="button" class="domain-button" :disabled="busy" @click="decide(device, 'deny')">{{ t('common.reject') }}</button></div>
+            </form>
+            <div v-else-if="device.status === 'approved'"><button type="button" class="domain-button" data-tone="err" :disabled="busy" @click="decide(device, 'revoke')">{{ t('devices.revoke') }}</button></div>
+          </div>
+        </template>
+      </article>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.device-total { font-size: 25px; }
+.device-row { border: 1px solid var(--sh-border); border-radius: 8px; padding: 10px; }
+</style>

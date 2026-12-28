@@ -8,7 +8,7 @@ import {
   type ButlerReflectionReport,
   type ReflectionSuggestionKind,
   type ReflectionSuggestionStatus
-} from '../lib/jarvisPhase9Api'
+} from '../lib/goalsApi'
 import { count, errorText, useOpsResource } from '../lib/operations'
 
 const reportLimit = 12

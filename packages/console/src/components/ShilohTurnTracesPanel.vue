@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { NButton, NEmpty, NTable, NTag } from 'naive-ui'
 import PageState from './PageState.vue'
-import { fetchJarvisTurnTraces, type KernelTurnTrace } from '../lib/jarvisPhase9Api'
+import { fetchJarvisTurnTraces, type KernelTurnTrace } from '../lib/goalsApi'
 import { count, useOpsResource } from '../lib/operations'
 
 const { data, loading, error, refresh } = useOpsResource((signal) =>

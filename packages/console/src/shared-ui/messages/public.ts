@@ -1,4 +1,5 @@
 ﻿export const zhCN = {
+  'public.permission_review': '重启后请重新核对会话权限（{mode}）',
   'public.probe_ok': '连接正常',
   'public.probe_failed': '连接测试失败',
   'public.not_configured': '尚未配置',
@@ -23,6 +24,7 @@
 } as const
 
 export const enUS = {
+  'public.permission_review': 'Review conversation permissions after restarting ({mode})',
   'public.probe_ok': 'Connected',
   'public.probe_failed': 'Connection test failed',
   'public.not_configured': 'Not configured',

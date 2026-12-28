@@ -140,11 +140,13 @@ function screenEventRecord(event: JarvisEvent, screen: (text: string) => string)
   }
 }
 
-export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePorts): readonly AgentConsoleService[] {
+export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePorts & {workspaceSessions?:ReturnType<typeof import('./standaloneWorkspaceSessions.js').createWorkspaceSessions>}): readonly AgentConsoleService[] {
   const { agentId, ownerUserId, storage, kernel, deviceGateway, eventBus, allowsText, sanitizeText } = ports
   const now = ports.now ?? Date.now
   const knownSessionIds = new Set(['default'])
   const qualification = ports.scopedOwner ? { ownerUserId } : {}
+  const roleScope = (id: string, personaId: string): UnifiedScopeKey =>
+    ({trustDomain:'owner', agentId, ownerUserId, scopeKind:'owner', scopeId:'work:'+personaId+':'+id})
   const ownerScope = (id: string): UnifiedScopeKey => ({ trustDomain: 'owner', agentId, ...qualification, scopeKind: 'owner', scopeId: `web:${id}` })
 
   function screenText(text: string): string {
@@ -160,6 +162,7 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
     const savedTitle = objectOrUndefined(parseStoredJson(session.metadataJson))?.webTitle
     const rawTitle = (typeof savedTitle === 'string' && savedTitle.trim()) || firstUserText || (id === 'default' ? '默认会话' : id)
     return {
+      ...(id==='default' && !firstUserText && !savedTitle ? {titleMessage:{code:'session_default',params:{},retryable:false}} : {}),
       sessionId: id, scopeKey, lastSeq, updatedAt, createdAt, activeSummary: sanitizeReply(activeSummary),
       title: compactText(screenText(rawTitle), WEB_CHAT_TITLE_LIMIT), preview: compactText(sanitizeReply(previewText ?? ''), 160),
     } satisfies JarvisSessionSummary
@@ -400,6 +403,7 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
 
     async 'jarvis.sessions.rename'({ params, body }, context) {
       const id = identifier(params.sessionId, WEB_SESSION_ID_PATTERN)
+      ports.workspaceSessions?.bind(id,undefined)
       const title = compactText(text(jsonObject(body).title, WEB_CHAT_TITLE_LIMIT), WEB_CHAT_TITLE_LIMIT)
       if (title !== screenText(title)) return invalidRequest()
       if (!storage.working.renameWebSession) throw new AgentConsoleError('unavailable')
@@ -410,7 +414,8 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
 
     async 'jarvis.messages.read'({ params, query }) {
       const id = identifier(params.sessionId, WEB_SESSION_ID_PATTERN)
-      const scope = ownerScope(id)
+      const bound = ports.workspaceSessions?.bind(id,query.personaId)
+      const scope = bound ? roleScope(id,bound.personaId) : ownerScope(id)
       const limit = pageLimit(query.limit)
       const beforeSeq = pageSequence(query.beforeSeq, 1)
       const afterSeq = pageSequence(query.afterSeq, 0)
@@ -418,7 +423,7 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
       // Sample the revision first so changes committed during the history read will be replayed by the stream.
       const revision = (await storage.working.getSession(scope))?.version ?? 0
       const [session, records] = await Promise.all([
-        readSession(id),
+        bound ? null : readSession(id),
         storage.working.listRecentMessages(scope, { limit: limit + 1, roles: ['user', 'assistant'], now: now(),
           ...(beforeSeq === undefined ? {} : { beforeSeq }), ...(afterSeq === undefined ? {} : { afterSeq }) }),
       ])
@@ -433,12 +438,20 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
 
     async 'jarvis.messages.stream'({ params, query }, context) {
       const id = identifier(params.sessionId, WEB_SESSION_ID_PATTERN)
+      ports.workspaceSessions?.bind(id,undefined)
       return { kind: 'sse', stream: streamMessageChanges(id, context.signal, pageSequence(query.afterRevision, 0)) }
     },
 
     async 'jarvis.chat.stream'(request, context) {
       const body = jsonObject(request.body)
       const id = identifier(body.sessionId === undefined ? 'default' : body.sessionId, WEB_SESSION_ID_PATTERN)
+      if (['targetDeviceId','agentId','ownerUserId','tenantId','focusDeviceId'].some(k=>Object.hasOwn(body,k))) return invalidRequest()
+      const bound = ports.workspaceSessions?.bind(id,body.personaId,body.revision)
+      if (bound && body.revision!==bound.revision) return invalidRequest()
+      const valid = () => {
+        if (!context.isCurrent()) return false
+        try { return !bound || !!ports.workspaceSessions?.bind(id,bound.personaId,bound.revision) } catch { return false }
+      }
       const message = text(body.text, 32_000)
       if (screenText(message) !== message) return invalidRequest()
       const attachments = chatAttachments(body.attachments)
@@ -448,10 +461,11 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
       context.ensureCurrent()
       if (!storage.working.listWebSessions) knownSessionIds.add(id)
       return { kind: 'sse', stream: streamChat({
-        turnId: randomUUID(), platform: 'web', scope: ownerScope(id), senderId: ownerUserId, senderName: context.principal.username ?? 'Owner',
+        turnId: randomUUID(), platform: 'web', scope: bound ? roleScope(id,bound.personaId) : ownerScope(id),
+        ...(bound ? {personaId:bound.personaId,...(bound.focusDeviceId?{targetDeviceId:bound.focusDeviceId}:{})} : {}), senderId: ownerUserId, senderName: context.principal.username ?? 'Owner',
         text: message, ...(attachments === undefined ? {} : { attachments }), directlyAddressed: true, occurredAt,
         ...(clientTurnId === undefined ? {} : { clientTurnId }),
-        signal: context.signal, isCurrent: () => context.isCurrent(), ensureCurrent: async () => { context.ensureCurrent() },
+        signal: context.signal, isCurrent: valid, ensureCurrent: async () => { context.ensureCurrent(); if (!valid()) throw new AgentConsoleError('conflict') },
       }, id) }
     },
 

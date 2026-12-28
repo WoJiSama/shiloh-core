@@ -29,7 +29,7 @@ import {
   triggerDeviceUpdate,
   type CrossDeviceTaskStatus,
   type DeviceUpdateStatus
-} from '../lib/jarvisPhase6bApi'
+} from '../lib/deviceControlApi'
 import { errorText, useOpsResource } from '../lib/operations'
 
 const props = defineProps<{

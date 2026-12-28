@@ -107,7 +107,7 @@ export function createStandaloneAgentConsoleGames(options: StandaloneGroupGamesO
   }
 
   async function runJob(scope: Selected, context: AgentConsoleContext, count: number, action: () => Promise<TurtleSoupPuzzle>) {
-    if (jobs.get(scope.directory)?.running) return response({ error: '已有生成或修复任务进行中' }, 409)
+    if (jobs.get(scope.directory)?.running) return response({ error: '已有生成或修复任务进行中', publicMessage:{code:'conflict',params:{},retryable:true} }, 409)
     const job: Job = { ...emptyJob, id: randomUUID(), running: true, total: count, log: [] }
     jobs.set(scope.directory, job)
     try {

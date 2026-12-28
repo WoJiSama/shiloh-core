@@ -6,7 +6,7 @@ import HubEnrollmentPanel from '../components/HubEnrollmentPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ShilohDevicePanel from '../components/ShilohDevicePanel.vue'
 import { fetchJarvisDevices, revokeJarvisDevice, type JarvisDeviceSummary } from '../lib/jarvisApi'
-import { fetchJarvisPersonas, fetchJarvisSettings } from '../lib/jarvisPhase5Api'
+import { fetchJarvisPersonas, fetchJarvisSettings } from '../lib/preferencesApi'
 import { errorText, useOpsResource } from '../lib/operations'
 
 const devices = useOpsResource((signal) => fetchJarvisDevices({ signal }), 10000)

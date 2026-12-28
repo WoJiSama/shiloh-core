@@ -1,3 +1,5 @@
+import { WORKSPACE_SQL } from './phase2Workspace.js'
+import { ACCOUNT_POOL_SQL } from './phase2AccountPool.js'
 import type { DatabaseSync } from 'node:sqlite'
 import { GIT_SCHEMA_SQL } from './sqliteGitSchema.js'
 import { REVIEW_SCHEMA_SQL } from './sqliteReviewSchema.js'
@@ -657,6 +659,8 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
       CREATE INDEX direct_transfer_expiry ON direct_transfers(expires_at);
     `,
   },
+  { version: 21, name: 'phase2_workspace', sql: WORKSPACE_SQL },
+  { version: 22, name: 'phase2_accountpool', sql: ACCOUNT_POOL_SQL },
 ]
 
 function migrateDeferredActions(db: DatabaseSync, now: number): void {

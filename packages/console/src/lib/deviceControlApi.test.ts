@@ -24,7 +24,7 @@ import {
   type DeviceUpdateRecord,
   type DeviceUpdateResponse,
   type NodeReleaseManifest
-} from './jarvisPhase6bApi'
+} from './deviceControlApi'
 
 enableAutoUnmount(afterEach)
 afterEach(() => {

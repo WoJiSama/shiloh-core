@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { NAlert, NButton, NEmpty, NSpin, NTag } from 'naive-ui'
-import { fetchJarvisJournal, generateJarvisJournal } from '../lib/jarvisPhase9Api'
+import { fetchJarvisJournal, generateJarvisJournal } from '../lib/goalsApi'
 import { errorText, useOpsResource } from '../lib/operations'
 
 const limit = 30

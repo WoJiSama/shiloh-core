@@ -10,8 +10,8 @@ import {
   type CapabilityExtensionManifest,
   type JarvisSettingsSnapshot,
   type QqKernelSettings
-} from './jarvisPhase5Api'
-import apiSource from './jarvisPhase5Api.ts?raw'
+} from './preferencesApi'
+import apiSource from './preferencesApi.ts?raw'
 import testSource from './jarvisPhase7Ui.test.ts?raw'
 
 enableAutoUnmount(afterEach)

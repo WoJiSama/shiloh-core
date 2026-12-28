@@ -5,7 +5,7 @@ import {
   fetchJarvisOpenLoops,
   setJarvisOpenLoopStatus,
   type OpenLoopStatus
-} from '../lib/jarvisPhase9Api'
+} from '../lib/goalsApi'
 import { errorText, useOpsResource } from '../lib/operations'
 
 const states = {

@@ -32,7 +32,7 @@ export function createStandaloneAgentConsoleProviderProbe(env: NodeJS.ProcessEnv
     ensure()
     if (pending) throw new AgentConsoleError('conflict')
     const key = model.apiKeyConfigured ? (model.keyStored ? storedKey : env[model.apiKeyEnv]?.trim()) : undefined
-    if (!key) return { results: [{ name, ok: false, ms: 0, detail: '该渠道的服务器凭据尚未配置' }] }
+    if (!key) return { results: [{ name, ok: false, ms: 0, message: {code:'not_configured',params:{},retryable:false}, detail: '该渠道的服务器凭据尚未配置' }] }
     const deadline = AbortSignal.timeout(TIMEOUT_MS)
     const signal = AbortSignal.any([context.signal, executionSignal, deadline])
     const { probeProvider } = createProviderProbe(async (url, request) => {
@@ -55,13 +55,13 @@ export function createStandaloneAgentConsoleProviderProbe(env: NodeJS.ProcessEnv
         const detail = ok ? '搜索服务已返回结果' : deadline.aborted ? '搜索请求超时' :
           failure?.code === 'search_balance_insufficient' ? '搜索渠道余额不足或资源包不可用，请充值或更换可用渠道' :
             failure?.httpStatus && failure.httpStatus >= 400 ? 'HTTP ' + failure.httpStatus : '搜索服务未返回有效结果'
-        return { results: [{ name, ok, ms: Date.now() - started, detail }] }
+        return { results: [{ name, ok, ms: Date.now() - started, detail, message:{code:ok?'probe_ok':'probe_failed',params:{},retryable:!ok} }] }
       }
       const outcome = await probeProvider({ apiUrl: model.baseUrl, model: name, name, apiKey: key }, protocol === 'openai' ? 'chat' : protocol, { timeoutMs: TIMEOUT_MS })
       ensure()
       const status = outcome.detail.match(/^HTTP [1-5]\d\d/u)?.[0]
       const detail = outcome.ok ? '模型已响应' : deadline.aborted ? '模型请求超时' : status || '模型未返回有效响应'
-      return { results: [{ name, ok: outcome.ok, ms: outcome.ms, detail }] }
+      return { results: [{ name, ok: outcome.ok, ms: outcome.ms, message:{code:outcome.ok?'probe_ok':'probe_failed',params:{},retryable:!outcome.ok}, detail }] }
     } finally {
       pending = false
     }

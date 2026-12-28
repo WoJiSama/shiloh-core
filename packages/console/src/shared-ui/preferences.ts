@@ -22,7 +22,7 @@ function savePreference(key: string, value: string): void {
 const localeKey = 'shiloh-ui-locale'
 const themeKey = 'shiloh-ui-theme'
 const locale = ref<Locale>(loadPreference(localeKey) === 'en-US' ? 'en-US' : 'zh-CN')
-const theme = ref<Theme>(loadPreference(themeKey) === 'dark' ? 'dark' : 'light')
+const theme = ref<Theme>((loadPreference(themeKey) ?? loadPreference('shiloh-console-theme')) === 'dark' ? 'dark' : 'light')
 
 function syncDocument() {
   const root = globalThis.document?.documentElement

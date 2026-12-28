@@ -4,7 +4,7 @@ import {
   saveJarvisSettings,
   type JarvisSettingsData,
   type JarvisSettingsSnapshot
-} from './jarvisPhase5Api'
+} from './preferencesApi'
 import { isRecord } from './jarvisTransport'
 import { errorText } from './operations'
 

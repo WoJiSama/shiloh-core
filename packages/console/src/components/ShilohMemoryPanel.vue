@@ -19,7 +19,7 @@ import {
   fetchJarvisMemories,
   updateJarvisMemory,
   type JarvisMemoryDto
-} from '../lib/jarvisPhase8Api'
+} from '../lib/memoryApi'
 import { ApiError } from '../lib/api'
 import { errorText, useOpsResource } from '../lib/operations'
 

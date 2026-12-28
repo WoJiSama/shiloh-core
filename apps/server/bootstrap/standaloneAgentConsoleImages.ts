@@ -165,7 +165,7 @@ export function createStandaloneAgentConsoleImages(options: AgentImageToolsOptio
       mode === 'edit' && references.length === 0 || mode === 'generate' && references.length !== 0) {
       throw new AgentConsoleError('invalid_request')
     }
-    if (running.size >= jobsLimit) return json({ error: '已有生图任务在进行中，请稍候再试' }, 409)
+    if (running.size >= jobsLimit) return json({ error: '已有生图任务在进行中，请稍候再试', publicMessage:{code:'conflict',params:{},retryable:true} }, 409)
     const job = { owner: context.principal.id, abort: new AbortController() }
     running.add(job)
     const signal = AbortSignal.any([context.signal, job.abort.signal])

@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import JarvisSettingsPanel from '../components/JarvisSettingsPanel.vue'
 import JarvisChatPage from '../pages/JarvisChatPage.vue'
 import ShilohMemoryPage from '../pages/ShilohMemoryPage.vue'
-import type { JarvisSettingsData, JarvisSettingsSnapshot } from './jarvisPhase5Api'
+import type { JarvisSettingsData, JarvisSettingsSnapshot } from './preferencesApi'
 import {
   consolidateJarvisMemories,
   deleteJarvisMemory,
@@ -24,7 +24,7 @@ import {
   type JarvisMcpServerSetting,
   type JarvisMemoryDto,
   type McpKernelServerStatus
-} from './jarvisPhase8Api'
+} from './memoryApi'
 
 enableAutoUnmount(afterEach)
 afterEach(() => vi.unstubAllGlobals())
@@ -203,7 +203,7 @@ const changedSources = import.meta.glob<string>(
   [
     '../components/{JarvisSettingsPanel,JarvisVoiceBar,ShilohDevicePanel,ShilohMemoryPanel}.vue',
     '../pages/{JarvisChatPage,ShilohPersonasPage,ShilohDevicesPage,ShilohMemoryPage,ShilohChannelsPage,ShilohModelsPage,WorkspaceHub,ConsoleFeaturePage}.vue',
-    './{jarvisApi,jarvisPhase5Api}.ts'
+    './{jarvisApi,preferencesApi}.ts'
   ],
   { eager: true, query: '?raw', import: 'default' }
 )

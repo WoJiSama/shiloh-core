@@ -335,7 +335,7 @@ export function createStandaloneAgentForgetOperations(options: {
           const result = field === undefined
             ? await runCleanup(await options.store.markCommitted(operationId, { impacts }, lease), context, binding, lease)
             : await checked(context, operationName, binding, () => finish(operationId, impacts, lease))
-          return { ok: true, message: result.phase === 'unknown' ? '来源删除已确认；部分关联清理尚未完成，可继续原请求' : '来源删除已确认；其他存储的完整清理证明暂不支持', ...(field === undefined ? {} : { profile: profileResult }), ...result } as unknown as Data
+          return { ok: true, publicMessage:{code:result.phase==='unknown'?'unconfirmed':'complete',params:{},retryable:false}, message: result.phase === 'unknown' ? '来源删除已确认；部分关联清理尚未完成，可继续原请求' : '来源删除已确认；其他存储的完整清理证明暂不支持', ...(field === undefined ? {} : { profile: profileResult }), ...result } as unknown as Data
         } catch (error) { await failed(operationId, error, lease); throw error }
       })
     },

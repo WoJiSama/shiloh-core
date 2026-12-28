@@ -112,7 +112,7 @@ function backup(fixture, ...extra) {
   return run('backup', '--offline', '--config', fixture.config, '--snapshot', fixture.snapshot, '--redis', 'absent', ...extra)
 }
 test('recovers a clean directory from real Core configuration and WAL-mode state at each supported recovery generation', t => {
-  for (const version of [1, 9, 10, 18, 19, 20]) {
+  for (const version of [1, 9, 10, 18, 19, 20, 21, 22]) {
     const fixture = createFixture(t, version)
     const { snapshot, restored, state } = fixture
     assert.equal(backup(fixture).code, 0)

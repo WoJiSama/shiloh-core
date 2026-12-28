@@ -34,13 +34,13 @@ import {
   type QqGroupExtensionPolicy,
   type QqGroupParticipationMode,
   type QqKernelSettings
-} from '../lib/jarvisPhase5Api'
+} from '../lib/preferencesApi'
 import {
   fetchJarvisMcpServers,
   probeJarvisMcpServer,
   type McpKernelServerStatus
-} from '../lib/jarvisPhase8Api'
-import type { GroupGovernanceRule, GroupGovernanceSettings } from '../lib/jarvisPhase9Api'
+} from '../lib/memoryApi'
+import type { GroupGovernanceRule, GroupGovernanceSettings } from '../lib/goalsApi'
 import { quietHoursError, useJarvisSettingsStore } from '../lib/jarvisSettingsStore'
 import { errorText, useOpsResource } from '../lib/operations'
 import { workspace } from '../lib/workspace'

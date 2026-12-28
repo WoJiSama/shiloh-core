@@ -51,6 +51,6 @@ export const isConsoleModelSlot = (key: string): key is ConsoleModelSlot => Obje
 export const isPoolSlot = (key: ConsoleModelSlot): key is PoolSlot => modelSlots[key].kind === 'pool'
 export function describeModelSlot(slot: ConsoleModelSlot) {
   const { kind, showEmpty, strictFields, setting, ...definition }: typeof modelSlots[ConsoleModelSlot] & SlotOptions = modelSlots[slot]
-  return { ...definition, showEmpty: !!(showEmpty || definition.fallbackConfigKey), strictFields, setting, path: slot.split('.'),
+  return { ...definition, titleKey:slot, showEmpty: !!(showEmpty || definition.fallbackConfigKey), strictFields, setting, path: slot.split('.'),
     maxProviders: kind === 'pool' ? maxModelProviders : 1, maxWeight: maxModelWeight }
 }

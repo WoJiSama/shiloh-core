@@ -9,7 +9,7 @@ import {
   setJarvisGoalStatus,
   type TrackedGoalDto,
   type TrackedGoalStatus
-} from '../lib/jarvisPhase9Api'
+} from '../lib/goalsApi'
 import { count, errorText, useOpsResource } from '../lib/operations'
 
 const goalStatuses = {

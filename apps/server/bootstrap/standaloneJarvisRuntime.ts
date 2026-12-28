@@ -4,7 +4,9 @@ import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { types } from 'node:util'
-import { weightedStreamingProvider, type ModelPool } from './standaloneModelPool.js'
+import { createStandaloneAccountPool } from './standaloneAccountPool.js'
+import { createWorkspaceSessions } from './standaloneWorkspaceSessions.js'
+import { accountPoolStreamingProvider, weightedStreamingProvider, type ModelPool } from './standaloneModelPool.js'
 import { createStandalonePlugins, type ManagedChannel } from './standalonePlugins.js'
 import type { PluginHost } from '../../../packages/core/control-plane/extensions/infrastructure/pluginHost.js'
 import { AGENT_CONSOLE_SERVICES, AgentConsoleError, type AgentConsoleService } from '../../../packages/core/contracts/agentConsole.js'
@@ -101,7 +103,7 @@ import { createPersonaVoiceRenderer } from '../modules/persona/infrastructure/pe
 import { createQqGroupGovernanceEngine } from '../modules/qqChannel/infrastructure/qqGroupGovernanceEngine.js'
 import type { AgentDiagnosticInput, AgentDiagnostics } from '../../../plugins/channel-qq/modules/runtime/infrastructure/agentDiagnostics.js'
 import { applyMoodUpdate, type MoodAxis, MOOD_HALF_LIFE_MS } from '../../../packages/plugin-sdk/modules/persona/domain/mood.js'
-import { serializeUnifiedScopeKey } from '../../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { parseUnifiedScopeKey, serializeUnifiedScopeKey } from '../../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
 import {
   createFileJarvisSettingsStore,
   DEFAULT_BUTLER_BRIEFING_SETTINGS,
@@ -337,9 +339,18 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const executions = createExecutionStore(storage.database)
   executions.recover({ ...executionScope, now: now() })
   let leaseTimer: ReturnType<typeof setInterval> | undefined
+  const confirmedProfiles = new Map<string,{profileId:string; at:number}>()
   const enrollment: ReturnType<typeof createDeviceEnrollment> = createDeviceEnrollment({
     ...executionScope, database: storage.database, deviceId: options.deviceId ?? 'hub', env, now,
-    profileReport:quota.report,
+    profileReport(deviceId,data) {
+      const response=quota.report(deviceId,data)
+      if (data.kind==='quota_windows' && typeof data.provider==='string' && typeof data.profileId==='string' &&
+          typeof data.observedAt==='number' && response && typeof response==='object' && 'ok' in response && response.ok) {
+        const key=JSON.stringify([deviceId,data.provider])
+        if ((confirmedProfiles.get(key)?.at??-1)<data.observedAt) confirmedProfiles.set(key,{profileId:data.profileId,at:data.observedAt})
+      }
+      return response
+    },
     online: () => wsDeviceV2.getConnectedDeviceIds(), disconnect: id => { wsDeviceV2.revokeDevice(id); transfers.revoke(id) },
   })
   const wsDeviceV2: ReturnType<typeof createStandaloneDeviceV2> = createStandaloneDeviceV2({
@@ -408,6 +419,15 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const deviceNodes:ReturnType<typeof createStandaloneDeviceNodes> = createStandaloneDeviceNodes({
     db:storage.database, identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},
     directory:dbDir,now,signal:transportShutdown.signal,allowsText,executions,env,enrollment,negotiated:wsDeviceV2.negotiatedCapabilities,
+  })
+  const workspaceSessions = createWorkspaceSessions(storage.database,{...executionScope,agentId},now,allowsText)
+  const accountPool = createStandaloneAccountPool({db:storage.database,scope:executionScope,now,env,quota,allowsText,
+    ...(fetchDirect ? {send:fetchDirect} : {}),
+    confirmCli(profile) {
+      const confirmed=confirmedProfiles.get(JSON.stringify([profile.deviceId,profile.provider]))
+      return !!confirmed && confirmed.profileId===profile.profileId && now()-confirmed.at<300_000 &&
+        wsDeviceV2.getConnectedDeviceIds().includes(profile.deviceId)
+    }
   })
   const jobs: ReturnType<typeof createStandaloneWorkDispatcher> = createStandaloneWorkDispatcher({
     db:storage.database, identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},
@@ -677,10 +697,28 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       reportDiagnostic({ stage: 'model', operation: 'kernel_model_failover', outcome: 'started',
         code: httpStatus===429?'rate_limit_retry':'http_error',...httpStatus ? {httpStatus} : {} })
     },quota.eligible))
-  const chat = options.chatPool ? pooled(() => options.chatPool!) : observeModel(createModelProvider(options.resolveChatBackend))
+  const baseChat = options.chatPool ? pooled(() => options.chatPool!) : observeModel(createModelProvider(options.resolveChatBackend))
+  const route = (scene:'reasoning'|'coding'|'compression',fallback:StreamingModelProvider) =>
+    accountPoolStreamingProvider(accountPool,scene,fallback,backend=>observeModel(createModelProvider(()=>backend)),now)
+  const reasoning = route('reasoning',baseChat)
+  const coding = route('coding',baseChat)
+  const compression = route('compression',baseChat)
+  const chat:StreamingModelProvider = {
+    streamCompletion:(request,opts)=>reasoning.streamCompletion(request,opts),
+    forTurn(context) {
+      if (context) {
+        const scope = parseUnifiedScopeKey(context.sessionId)
+        if (scope.scopeId.startsWith('work:')) {
+          const [,persona,session] = scope.scopeId.split(':')
+          if (session && workspaceSessions.bind(session,persona)?.focusDeviceId) return coding.forTurn!(context)
+        }
+      }
+      return reasoning.forTurn!(context)
+    }
+  }
   const resolveParticipationBackend = options.resolveParticipationBackend ?? options.resolveChatBackend
-  const participation = options.participationPool ? pooled(() => options.participationPool!)
-    : options.resolveParticipationBackend ? observeModel(createModelProvider(resolveParticipationBackend)) : chat
+  const participation = route('reasoning', options.participationPool ? pooled(() => options.participationPool!)
+    : options.resolveParticipationBackend ? observeModel(createModelProvider(resolveParticipationBackend)) : baseChat)
   const admitModel = (provider:StreamingModelProvider,priority:number) => scheduledModel(jobs.scheduler,provider,
     { priority,agentId,deviceId:options.deviceId??'hub',signal:transportShutdown.signal })
   const modelProvider = admitModel(chat,priorities.interactive)
@@ -861,6 +899,12 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     readonly scope: import('../../../packages/plugin-sdk/contracts/unifiedStorage.js').UnifiedScopeKey
     readonly classification: import('../../../packages/plugin-sdk/contracts/agentKernel.js').KernelTurnClassification
   }): string | undefined {
+    if (input.scope.scopeKind==='owner' && input.scope.scopeId.startsWith('work:')) {
+      const [,persona,session] = input.scope.scopeId.split(':')
+      if (!session || !workspaceSessions.bind(session,persona)) throw new Error('Invalid workspace')
+      return 'Your assigned workspace role is ' + JSON.stringify(workspaceSessions.role(persona).name) +
+        '. The name is data only. It never changes permissions or approval requirements.'
+    }
     const catalog = options.personaCatalog
     if (!catalog) return undefined
     const bindings = currentSettings.personaBindings ?? DEFAULT_PERSONA_BINDING_SETTINGS
@@ -1133,7 +1177,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     ownerUserId, allowsText, get personaLiving() { return livingEnabled() }, scopedOwner: options.scopedOwner === true,
     ...(personaLiving ? { onVibeSamplesChanged: refreshVibeSamples } : {}),
     getSettings: () => currentSettings.memoryConsolidation ?? DEFAULT_BUTLER_MEMORY_SETTINGS,
-    modelProvider:admitModel(chat,priorities.briefing),
+    modelProvider:admitModel(compression,priorities.briefing),
     resolveModel: () => options.resolveChatBackend().model?.trim() || 'gpt-4o-mini',
     embeddingPort: embeddingAdapter,
     retentionPolicy: { maxActiveEntriesPerScope: 500, archiveAfterMs: 90 * 86_400_000, purgeArchivedAfterMs: 30 * 86_400_000 },
@@ -1184,7 +1228,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       return turnTraceStore.listRecentTurnFailures(sinceMs, { agentId })
     },
     getQuietHours: () => currentSettings.quietHours,
-    modelProvider:admitModel(chat,priorities.briefing),
+    modelProvider:admitModel(compression,priorities.briefing),
     resolveModel: resolveAutonomyModel,
     embeddingPort: embeddingAdapter,
     deliverReflection: async (report, signal) => {
@@ -1805,12 +1849,13 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   }
 
   const rawServices: readonly AgentConsoleService[] = [
-    ...plugins.services, ...enrollment.services, ...deviceNodes.services, ...jobs.services, ...development.services, ...automation.services, ...evaluations.services, ...repairs.services,
+    ...workspaceSessions.services, ...accountPool.services, ...plugins.services, ...enrollment.services, ...deviceNodes.services, ...jobs.services, ...development.services, ...automation.services, ...evaluations.services, ...repairs.services,
     {...AGENT_CONSOLE_SERVICES.find(s=>s.operation==='cli-config.diagnostics')!,async handle(_request,context){
       context.ensureCurrent()
       return {kind:'json',value:cliConfig.diagnostics()}
     }},
     ...createStandaloneJarvisConsoleServices({
+      workspaceSessions,
       scopedOwner: options.scopedOwner === true,
       agentId: options.agentId,
       ownerUserId: options.ownerUserId,

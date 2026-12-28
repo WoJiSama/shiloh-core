@@ -17,7 +17,7 @@ import {
   type JarvisSettingsSnapshot,
   type MobilePushDeliveryReceipt,
   type VoiceSessionEvent
-} from './jarvisPhase5Api'
+} from './preferencesApi'
 
 const encoder = new TextEncoder()
 const voiceInput = { sessionId: 'default', transcript: '贾维斯，查看磁盘' }

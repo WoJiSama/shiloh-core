@@ -101,7 +101,7 @@ import {
   type JarvisLiveStreamEvent,
   type JarvisSettingsSnapshot,
   type VoiceSessionEvent
-} from '../lib/jarvisPhase5Api'
+} from '../lib/preferencesApi'
 
 type DrawerTab = 'approvals' | 'verification' | 'events'
 type ApprovalQueueItem = Pick<JarvisApprovalItem, 'id' | 'title' | 'status' | 'riskTier'> & {
