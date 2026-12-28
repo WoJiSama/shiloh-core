@@ -14,8 +14,12 @@ base64 = "0.22"
 ed25519-dalek = "2"
 futures-util = { version = "0.3", features = ["sink"] }
 hex = "0.4"
+if-addrs = "0.13"
 image = { version = "0.25", default-features = false, features = ["png"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+rfd = "0.15"
+rcgen = { version = "0.13", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "stream"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -23,11 +27,15 @@ same-file = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+socket2 = "0.5"
+tempfile = "3"
 tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+tokio-util = { version = "0.7", features = ["io"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }

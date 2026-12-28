@@ -110,7 +110,7 @@ test('clipboard validates input and bounds size of encoded pull pages', t => {
   assert.throws(() => f.store.handle(a, { ...manual(1), sourceApp: 'org.keepassxc.KeePassXC' }), { statusCode: 403 })
   assert.throws(() => f.store.handle(a, manual(1, 'api_key=synthetic-value')), { statusCode: 403 })
   assert.throws(() => f.store.handle(a, manual(1, 'blocked by policy')), { statusCode: 403 })
-  assert.throws(() => f.store.handle(a, manual(1, '🧰'.repeat(16385))), { statusCode: 400 })
+  assert.throws(() => f.store.handle(a, manual(1, '🧰'.repeat(65537))), { statusCode: 400 })
   assert.throws(() => f.pull(a, -1), { statusCode: 400 })
   assert.throws(() => f.pull(a, 1), { statusCode: 409 })
   for (let index = 0; index < 13; index++) f.store.handle(a, manual(index, '\u0001'.repeat(65536)))

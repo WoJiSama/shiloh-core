@@ -246,7 +246,7 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
         reply:value=>json(res,value,200,credentials,permission),
       })
     }
-    if (url.pathname.startsWith('/device/v2/files') || url.pathname==='/device/v2/clipboard') {
+    if (url.pathname.startsWith('/device/v2/files') || url.pathname==='/device/v2/clipboard' || url.pathname==='/device/v2/direct') {
       const execution=options.execution
       const signal=AbortSignal.any([controller.signal,lifetime.signal,options.authority.signal,...execution?[execution.signal]:[]])
       return transfer('/device/v2',currentGuard(signal,()=>authorityCurrent() && (!execution||execution.isCurrent())))

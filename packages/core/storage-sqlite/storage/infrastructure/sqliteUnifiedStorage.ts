@@ -184,6 +184,11 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
           }
           db.prepare('UPDATE review_authority SET generation=generation+1 WHERE agent_id=? AND (owner_id=? OR principal_id=?)')
             .run(agentId,subjectId,subjectId)
+          for(const table of ['direct_transfers','direct_devices']){
+            db.prepare(`DELETE FROM ${table} WHERE EXISTS(SELECT 1 FROM ephemeral_owner_cleanup o
+              WHERE o.tenant_id=${table}.tenant_id AND o.owner_user_id=${table}.owner_user_id
+              AND o.agent_id=? AND (o.owner_user_id=? OR o.principal_id=?))`).run(agentId,subjectId,subjectId)
+          }
           db.prepare("UPDATE ssh_nodes SET state='erasing',name='' WHERE state='active' AND agent_id=? AND (principal_id=? OR owner_user_id=?)")
             .run(agentId,subjectId,subjectId)
           db.prepare("UPDATE ssh_operations SET path=NULL WHERE device_id IN (SELECT device_id FROM ssh_nodes WHERE state='erasing')").run()

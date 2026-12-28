@@ -7,11 +7,13 @@ import { createHash } from 'node:crypto'
 import { AgentConsoleError, type AgentConsoleJson, type AgentConsoleGuard } from '../../../packages/core/contracts/agentConsole.js'
 import { createClipboardStore } from '../../../packages/core/control-plane/transfers/clipboardStore.js'
 import { createLocalObjectStore, LocalObjectStoreError, type LocalObjectRequest } from '../../../packages/core/control-plane/transfers/localObjectStore.js'
+import { createDirectSignals } from './directSignals.js'
 import type { createDeviceEnrollment } from './deviceEnrollment.js'
 
 type Options = {
   db:DatabaseSync; directory:string; tenantId:string; ownerUserId:string; agentId:string; principalId:string
   now():number; allowsText(text:string):boolean; signal:AbortSignal
+  maxDirectBytes?:number
   enrollment:ReturnType<typeof createDeviceEnrollment>
 }
 type Transport = {
@@ -50,7 +52,9 @@ export function createStandaloneTransfers(options:Options) {
   const clipRoot=join(root,'clipboard')
   let files:ReturnType<typeof createLocalObjectStore>|undefined
   let clips:ReturnType<typeof createClipboardStore>|undefined
-  const objects=()=>files??=createLocalObjectStore({root:objectRoot,now})
+  const objects=():ReturnType<typeof createLocalObjectStore>=>files??=createLocalObjectStore({root:objectRoot,now,
+    relayAllowed:(...args)=>direct.relayAllowed(...args)})
+  const direct=createDirectSignals({db,...owner,objects,now,allowsText,...options.maxDirectBytes===undefined?{}:{maxBytes:options.maxDirectBytes}})
   const clipboard=()=>clips??=createClipboardStore({root:clipRoot,now,allowsText})
   db.prepare('INSERT OR IGNORE INTO ephemeral_owner_cleanup(tenant_id,owner_user_id,agent_id,principal_id) VALUES (?,?,?,?)').run(...ids)
   const where=' WHERE tenant_id=? AND owner_user_id=? AND agent_id=? AND principal_id=?'
@@ -65,6 +69,7 @@ export function createStandaloneTransfers(options:Options) {
     if (!row) return deny()
     const generation=Number(row.generation)
     if (generation!==row.cleaned) {
+      direct.clear()
       if (files || existsSync(objectRoot)) objects().purge(owner)
       if (clips || existsSync(clipRoot)) clipboard().clearOwner(owner)
       if (!db.prepare('UPDATE ephemeral_owner_cleanup SET cleaned=generation'+where+' AND generation=?')
@@ -75,6 +80,7 @@ export function createStandaloneTransfers(options:Options) {
   function sweep() {
     purgePending()
     if (now()<nextSweep) return
+    direct.sweep()
     if (files || existsSync(objectRoot)) objects().sweep()
     if (clips || existsSync(clipRoot)) clipboard().sweep()
     nextSweep=now()+60_000
@@ -117,8 +123,15 @@ export function createStandaloneTransfers(options:Options) {
       if (token && raw.includes(token) || !allowsText(raw)) return deny()
       reply(value as AgentConsoleJson)
     }
+    if (path==='/direct') {
+      if(consoleSession || req.method!=='POST')return deny()
+      const body=await read(8192)
+      active()
+      if (token && JSON.stringify(body).includes(token))return deny()
+      return send(direct.handle(id,body))
+    }
     if (path==='/clipboard' && req.method==='POST') {
-      const body=await read(410_000)
+      const body=await read(6*256*1024+2048)
       active()
       if (body.action==='publish') {
         if (!allowsText(JSON.stringify(body)) || (token && JSON.stringify(body).includes(token)) ||
@@ -153,7 +166,11 @@ export function createStandaloneTransfers(options:Options) {
         if (req.headers['content-type']!=='application/octet-stream' ||
             !/^\d{1,9}$/u.test(req.headers['content-length']??'') || req.headers['transfer-encoding']) return invalid()
         const bytes=req.iterator({destroyOnReturn:false}) as AsyncIterable<Uint8Array>
-        return send(await objects().upload(actor,objectId,ticket,bytes,active))
+        const relay=direct.uploadGuard(objectId,id)
+        const object=await objects().upload(actor,objectId,ticket,bytes,()=>{active();relay?.check()})
+        if (object.transferId && !relay) return deny()
+        relay?.complete()
+        return send(object)
       }
       const {size,stream,object}=objects().download(actor,objectId,ticket,active)
       if (!allowsText(object.name)) return deny()

@@ -5,6 +5,9 @@ mod cli_config;
 mod clipboard;
 mod clipboard_sync;
 mod collection;
+mod direct;
+mod direct_tls;
+mod direct_wire;
 mod enrollment;
 mod jobs;
 mod profile;
@@ -178,6 +181,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(clipboard_sync::SyncState::default());
     app.manage(screen::ScreenCapture::default());
     let data_dir = app.path().app_local_data_dir()?;
+    app.manage(direct::Direct::new(data_dir.clone()));
+    tauri::async_runtime::spawn(direct::supervise(handle.clone()));
     app.manage(profile::Profiles::new(data_dir.clone()));
     if let Err(error) = install_tray(&handle) {
         eprintln!("Could not install the desktop tray: {error}");
@@ -277,6 +282,11 @@ fn main() {
             clipboard::write_clipboard,
             clipboard_sync::sync_clipboard,
             screen::capture_screen,
+            direct::direct_state,
+            direct::direct_configure,
+            direct::direct_send,
+            direct::direct_send_text,
+            direct::direct_open_received,
             hide_window,
         ])
         .build(tauri::generate_context!())

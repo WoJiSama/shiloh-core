@@ -68,7 +68,7 @@ test('v10 keeps historical portable public memories in their proven source scene
   }
   const storage = createSqliteUnifiedStorage({ filename })
   t.after(async () => { await storage.close(); rmSync(dir, { recursive: true, force: true }) })
-  assert.equal((await storage.health()).schemaVersion, 19)
+  assert.equal((await storage.health()).schemaVersion, 20)
   const originals = await storage.longTerm.listEntries({ viewerScope: qqScope })
   assert.equal(originals[0]?.id, 'legitimate')
   assert.equal(originals[0]?.portable, false)

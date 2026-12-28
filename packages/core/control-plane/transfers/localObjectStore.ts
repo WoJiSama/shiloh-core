@@ -13,6 +13,7 @@ export interface LocalObjectActor {
 
 export interface LocalObjectMetadata {
   objectId: string
+  transferId?: string
   name: string
   size: number
   sha256: string
@@ -21,7 +22,7 @@ export interface LocalObjectMetadata {
 }
 
 export type LocalObjectRequest =
-  | { operation: 'upload'; name: string; size: number; sha256: string }
+  | { operation: 'upload'; name: string; size: number; sha256: string; recipient?: string; transferId?: string }
   | { operation: 'download' | 'delete'; objectId: string }
 
 export interface LocalObjectStore {
@@ -51,10 +52,12 @@ interface Options {
   minFreeBytes?: number
   maxConcurrentUploads?: number
   ticketTtlMs?: number
+  relayAllowed?(objectId: string, transferId: string, from: string, to: string): boolean
 }
 
 interface StoredObject extends LocalObjectActor {
   metadata: LocalObjectMetadata
+  recipient?: string
 }
 
 interface Ticket {
@@ -184,6 +187,8 @@ export function createLocalObjectStore(options: Options): LocalObjectStore {
         data = JSON.parse(readFileSync(fd, 'utf8')) as StoredObject
       } finally { closeSync(fd) }
       const meta = data.metadata
+      if ((meta.transferId !== undefined || data.recipient !== undefined) &&
+          (!meta.transferId || !idPattern.test(meta.transferId) || typeof data.recipient !== 'string' || !data.recipient)) continue
       if (!validActor(data) || meta.objectId !== id || !Number.isSafeInteger(meta.size) || meta.size < 0 ||
           typeof meta.name !== 'string' || !hashPattern.test(meta.sha256) ||
           !Number.isSafeInteger(meta.createdAt) || !Number.isSafeInteger(meta.expiresAt) || meta.expiresAt <= now()) continue
@@ -214,9 +219,16 @@ export function createLocalObjectStore(options: Options): LocalObjectStore {
     for (const [id, object] of objects) if (object.metadata.expiresAt <= time) removeObject(id)
   }
 
+  function visible(actor:LocalObjectActor, object:StoredObject) {
+    if (!sameOwner(actor,object)) return false
+    const {transferId,objectId}=object.metadata
+    if (!transferId) return !object.recipient
+    return actor.deviceId===object.recipient && !!options.relayAllowed?.(objectId,transferId,object.deviceId,actor.deviceId)
+  }
+
   function owned(actor: LocalObjectActor, id: string) {
     const object = objects.get(id)
-    if (!object || !sameOwner(actor, object) || object.metadata.expiresAt <= now()) fail(404, 'object_not_found')
+    if (!object || !visible(actor, object) || object.metadata.expiresAt <= now()) fail(404, 'object_not_found')
     return object.metadata
   }
 
@@ -238,7 +250,7 @@ export function createLocalObjectStore(options: Options): LocalObjectStore {
   return {
     list(actor) {
       sweep()
-      return [...objects.values()].filter(object => sameOwner(actor, object)).map(object => ({ ...object.metadata }))
+      return [...objects.values()].filter(object => visible(actor, object)).map(object => ({ ...object.metadata }))
     },
     issue(actor, request) {
       sweep()
@@ -246,6 +258,8 @@ export function createLocalObjectStore(options: Options): LocalObjectStore {
       if (tickets.size >= 4096) fail(429, 'object_ticket_limit')
       let id: string
       if (request.operation === 'upload') {
+        if ((request.transferId !== undefined || request.recipient !== undefined) &&
+            (!request.transferId || !idPattern.test(request.transferId) || !request.recipient || !options.relayAllowed)) fail(400, 'invalid_recipient')
         if (!Number.isSafeInteger(request.size) || request.size < 0 || request.size > maxFileBytes) fail(413, 'object_size_limit')
         if (typeof request.name !== 'string' || request.name.length === 0 || request.name.length > 255 ||
             /[\x00-\x1f\x7f]/.test(request.name) || typeof request.sha256 !== 'string' ||
@@ -315,8 +329,8 @@ export function createLocalObjectStore(options: Options): LocalObjectStore {
         closeSync(fd)
         fd = undefined
         const createdAt = now()
-        const metadata = { objectId: id, name: request.name, size, sha256, createdAt, expiresAt: createdAt + retentionMs }
-        const object = { ...ticket.actor, metadata }
+        const metadata = { objectId: id, ...(request.transferId ? { transferId:request.transferId }:{}),name: request.name, size, sha256, createdAt, expiresAt: createdAt + retentionMs }
+        const object = { ...ticket.actor, metadata, ...(request.recipient ? {recipient:request.recipient} : {}) }
         const index = checkedOpen(pathFor(id, 'pending'), true)
         try {
           const contents = Buffer.from(JSON.stringify(object))

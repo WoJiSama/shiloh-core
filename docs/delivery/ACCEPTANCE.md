@@ -27,6 +27,7 @@
 | D19 | R8 | 不可变行锚、评论批次和主人阻断、授权 Git。限当前 Hub 设备预先登记的仓库。见 [评审](DEVELOPMENT.md)、`r8Review` |
 | D20 | R7b–9 | 目录只读浏览、HTTP 互传、事件规则和配置版本诊断。见 `r7bTransfers`、`r8Hub`、`r9AutomationHub`、`r9CliConfigHub` |
 | D21 | R5-ext | 三类设备、带外确认、L2、签名升级、v2 上线、删钥。见 [接入手册](DEVICE-NODES.md)、`r5ExtNodes`、`deviceNodes` |
+| D22 | R7b-ext | 设备页登记与文件直连、256 KiB 广播、路由探活及中转。见 [互传](TRANSFERS.md)、`r7bExtDirect`、`DeviceTransfer.vue` |
 
 ## 冻结工程约束
 
@@ -64,6 +65,7 @@
 | E29 | 纯文本、无脚本 Skill、获准引用、本地核准与版本诊断 | `r9ConfigSync`、`r9CliConfigHub`、`r9Desktop`。Windows 本地写入待验证 |
 | E30 | 删除代次、三态简报、同步最小化、工作树回收、切号准入、剪贴板墓碑 | `sqliteMemoryBoundary`、`r6Sessions`、`r8Git`、`r7aProfile`、`r7bClips` |
 | E31 | 双端固定、独立密文、断线冻结、最小能力上线换绑与紧急撤权 | `r5ExtSsh`、`r5ExtHeadless`、`r5ExtNodes`、`r0Recovery`。OpenSSH 实机与用户级 systemd 待 Linux 验证 |
+| E32 | 双端证书固定、一次票据、预认证限流、分块与整件摘要、发布互斥、回执和上限 | `directSignals.ts`、`directTls.ts`、`directTransferEngine.ts`、`r7bExtTls`、`r7bExtDirect`、原生 `direct*.rs`。回环 TLS 实测，跨公网及 Rust 待复验 |
 
 ## 复验步骤与证据判定
 
@@ -76,11 +78,18 @@ $env:BACKEND_TEST_TIMEOUT_MS = '150000'
 npm.cmd run verify:phase
 npm.cmd run test:boundaries
 npm.cmd run test:r5-ext
+npm.cmd run test:r7b-ext
+$env:BACKEND_TEST_CONCURRENCY = '8'
 npm.cmd run test:platform-security
+$env:BACKEND_TEST_CONCURRENCY = '6'
+npm.cmd run protocol:check
 node tests/hubConsoleSmoke.mjs
+$env:CHROME_PATH = $env:PUPPETEER_EXECUTABLE_PATH
+node tests/consoleFrontendSmoke.mjs
 npm.cmd --prefix clients/desktop-tauri/ui run typecheck
 npm.cmd --prefix clients/desktop-tauri/ui test
 npm.cmd --prefix clients/desktop-tauri/ui run build
+node clients/desktop-tauri/smoke.mjs
 npm.cmd run eval:v2 -- --k 3 --output ../shiloh-r0-r9-evaluation.json
 npm.cmd run release:verify
 ```
@@ -88,6 +97,7 @@ npm.cmd run release:verify
 - `verify:phase` 包括两项后端类型检查、依赖图和协议生成一致性、控制台构建、后端测试、控制台类型检查和单测、迁移报告及离线评测。最后复核安全项是否每次都通过，单项失败应否决。合并专项和阶段专项有重叠，不能相加作为独立覆盖量。
 - Windows 本地阶段命令执行 portable 全集和当前可用的环境套件，明确列出不可运行的文件数。环境登记见 `tests/suites/environment.json`。本机缺 Redis 及 RDB 校验器、文件符号链接权限、原生 POSIX、其他操作系统、Info-ZIP 和已安装发行版等条件。JS 公式用例另需可验证的进程总内存隔离。CI 仍保留全清单。
 - 本机使用 Node 24.14.0、npm 11.9.0、TypeScript 5.9.3，`BACKEND_TEST_CONCURRENCY=6`。Windows 需将 `SHILOH_TEST_PRIVATE_ROOT` 指向存在的本机私有临时目录，将 `PUPPETEER_EXECUTABLE_PATH` 和 `SHILOH_AGENT_TEST_CHROMIUM` 指向本机 Chrome。本次受限身份只在合成页面和回环测试使用 `SHILOH_TEST_ISOLATED_WINDOWS=1`，浏览器内层沙箱关闭。正常环境及 CI 请保留浏览器沙箱。
+- R5-ext 使用合成凭据、模拟 SSH 与回环 WebSocket 对照 [三种设备接入与换绑](DEVICE-NODES.md)。另在隔离 Linux 测试机验证 OpenSSH、用户服务、密钥隔离和真实来源制品。R7b-ext 在回环上跑真实 Hub 与双向 TLS，桌面界面 smoke 使用受控原生桥。另按 [互传](TRANSFERS.md) 在两台测试设备上核对 LAN、虚拟组网、IPv6、IPv4、DDNS、网卡切换、证书固定、断线与离线中转。
 - 原生桌面需在 Windows、macOS 与 Linux 各自执行 `cargo test --manifest-path clients/desktop-tauri/src-tauri/Cargo.toml` 及同路径 `cargo build --release`，核对首次依赖锁和三端制品。还须验证安装、更新、来源签名、系统授权、TLS、离线重连、采集与停止、Windows 本机配置同步。旧伴侣和旧节点保留。
 - 业务复验需要另行准备获准测试身份与设备，核对官方 CLI 订阅、提供方限额和真实工作流检查。此次无真实账号、远端推送或生产访问。Git 使用隔离的本机临时仓库和模拟推送。没有可靠进程表时工作树回收应被拒绝。修复仅覆盖已声明的格式工具与目标路径，外部事件只申请元数据核对。
 - 提交前的发布校验验证临时工作树副本。干净提交的发布校验使用 `.release/<完整提交号>`。恢复验证要求独立目录，旧租约与授权失效，执行事实不得被清空或重放。线上切换前应另行复核 [安全基线](../SECURITY_BASELINE.md)、[许可](UPSTREAM-LICENSES.md) 与 [恢复](RECOVERY.md)。

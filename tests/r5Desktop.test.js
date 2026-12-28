@@ -22,12 +22,17 @@ const acl = json('capabilities/default.json', native)
 const view = read('ui/src/App.vue', desktop)
 const sorted = values => [...values].sort()
 const allCommands = [
-  'capture_screen', 'desktop_state', 'enroll', 'hide_window',
+  'capture_screen', 'desktop_state', 'direct_configure', 'direct_open_received', 'direct_send', 'direct_send_text', 'direct_state', 'enroll', 'hide_window',
   'read_clipboard', 'set_clipboard_monitoring', 'sync_clipboard', 'write_clipboard',
 ]
 const commandArguments = {
   capture_screen: [],
   desktop_state: [],
+  direct_configure: ['enabled','publicEnabled','publicEndpoint'],
+  direct_open_received: [],
+  direct_send: ['toDeviceId'],
+  direct_send_text: ['toDeviceId'],
+  direct_state: [],
   enroll: ['bundle'],
   hide_window: [],
   read_clipboard: [],
@@ -37,7 +42,7 @@ const commandArguments = {
 }
 
 function appCalls(callee) {
-  return [view,read('ui/src/ClipboardSync.vue',desktop)].flatMap(component=>componentCalls(callee,component))
+  return [view,read('ui/src/ClipboardSync.vue',desktop),read('ui/src/DeviceTransfer.vue',desktop)].flatMap(component=>componentCalls(callee,component))
 }
 function componentCalls(callee,view) {
   const script = /<script\b[^>]*>([\s\S]*?)<\/script>/u.exec(view)?.[1]
@@ -58,7 +63,7 @@ function componentCalls(callee,view) {
 
 test('Vue calls only registered Tauri commands with matching argument names', () => {
   const nativeSignatures = new Map()
-  for (const source of [main, clipboard, clipboardSync, screen]) {
+  for (const source of [main, clipboard, clipboardSync, screen, read('direct.rs',rust)]) {
     const declarations = source.matchAll(/#\[tauri::command\]\s*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*\(([^)]*)\)/gu)
     for (const [, name, parameters] of declarations) {
       const argumentsFromWebview = [...parameters.matchAll(/\b(\w+)\s*:\s*(String|bool|Command)\b/gu)]

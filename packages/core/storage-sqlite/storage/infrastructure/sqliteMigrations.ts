@@ -636,6 +636,27 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
       ) STRICT;
     `,
   },
+  {
+    version: 20,
+    name: 'direct_transfers',
+    sql: `
+      CREATE TABLE direct_devices (
+        tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, device_id TEXT NOT NULL,
+        fingerprint TEXT NOT NULL, endpoints TEXT NOT NULL, last_seen INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, owner_user_id, device_id),
+        UNIQUE(tenant_id,owner_user_id,fingerprint)
+      ) STRICT;
+      CREATE TABLE direct_transfers (
+        tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, transfer_id TEXT NOT NULL,
+        sender TEXT NOT NULL, recipient TEXT NOT NULL, purpose TEXT NOT NULL CHECK(purpose IN ('probe','file')),
+        size INTEGER NOT NULL, sha256 TEXT NOT NULL, ticket_hash TEXT, from_pin TEXT, to_pin TEXT,
+        status TEXT NOT NULL CHECK(status IN ('issued','streaming','relay','relayed','sealed','delivered','revoked')),
+        created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, object_id TEXT UNIQUE, received_at INTEGER,
+        PRIMARY KEY (tenant_id, owner_user_id, transfer_id)
+      ) STRICT;
+      CREATE INDEX direct_transfer_expiry ON direct_transfers(expires_at);
+    `,
+  },
 ]
 
 function migrateDeferredActions(db: DatabaseSync, now: number): void {

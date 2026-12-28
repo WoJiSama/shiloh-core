@@ -20,6 +20,17 @@ beforeEach(() => {
 })
 
 describe('device clipboard', () => {
+  it('directs oversized text to explicit file transfer', async () => {
+    const view = open()
+    vi.mocked(invoke).mockRejectedValueOnce('clipboard-use-file-transfer')
+    await view.get('.clipboard-sync-actions button:first-child').trigger('click')
+    await flushPromises()
+    expect(view.get('[role=status]').text()).toContain('256 KiB')
+    expect(view.get('[role=status]').text()).toContain('「传文件」')
+    expect(invoke).toHaveBeenCalledTimes(1)
+    view.unmount()
+  })
+
   it('starts manually and uses the window shortcut without reading from the webview', async () => {
     vi.mocked(invoke).mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce(page)
     const view = open()

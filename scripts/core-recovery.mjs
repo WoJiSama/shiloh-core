@@ -165,6 +165,8 @@ function hasModelKey(value) {
 }
 
 const freezeStatements = {
+  direct_devices: "DELETE FROM direct_devices WHERE ? >= 0",
+  direct_transfers: "DELETE FROM direct_transfers WHERE ? >= 0",
   ssh_nodes: "UPDATE ssh_nodes SET state='retired',name='',invitation_id=NULL WHERE ? >= 0",
   ssh_operations: "UPDATE ssh_operations SET path=NULL WHERE ? >= 0",
   repair_grants: "UPDATE repair_grants SET closed='restore' WHERE closed IS NULL AND ? >= 0",
@@ -196,6 +198,7 @@ const freezeStatements = {
   owner_turn_requests: "UPDATE owner_turn_requests SET state = 'unknown', updated_at = MAX(updated_at, ?) WHERE state IN ('processing', 'retryable')",
 }
 const introduced = {
+  direct_devices: 20, direct_transfers: 20,
   ssh_nodes: 19, ssh_operations: 19,
   repair_grants: 18, cli_config_sync_reports: 18, gate_observations: 18, automation_rules: 18, review_authority: 17,
   quota_executions: 15, device_profile_reports: 15, cli_capabilities: 15,
@@ -208,7 +211,7 @@ const introduced = {
 }
 function stateVersion(db) {
   const versions = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all()
-  requireCondition(versions.length >= 1 && versions.length <= 19 &&
+  requireCondition(versions.length >= 1 && versions.length <= 20 &&
     versions.every((row, index) => row.version === index + 1), 'Unsupported unified SQLite migration state')
   for (const [table, version] of Object.entries(introduced)) {
     if (versions.length >= version) db.prepare(freezeStatements[table])
@@ -397,9 +400,14 @@ function backup(source, target, redis, rdb, checker) {
     if (unified) {
       const file = path.join(stage, stateFile)
       sqlite(file, db => {
-        if (stateVersion(db) < 11) return
+        const version = stateVersion(db)
+        if (version < 11) return
         // Filter the staged database only. Preserve the original digest for the final consistency check.
         db.exec('PRAGMA secure_delete = ON')
+        if (version >= 20) {
+          db.prepare(freezeStatements.direct_devices).run(Date.now())
+          db.prepare(freezeStatements.direct_transfers).run(Date.now())
+        }
         db.prepare(freezeStatements.execution_artifacts).run(Date.now())
         db.exec('VACUUM')
         integrity(db)

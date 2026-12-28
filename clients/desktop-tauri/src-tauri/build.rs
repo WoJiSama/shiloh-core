@@ -1,6 +1,11 @@
 fn main() {
     const COMMANDS: &[&str] = &[
         "desktop_state",
+        "direct_state",
+        "direct_configure",
+        "direct_open_received",
+        "direct_send",
+        "direct_send_text",
         "enroll",
         "set_clipboard_monitoring",
         "read_clipboard",

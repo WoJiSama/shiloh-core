@@ -11,10 +11,15 @@ type Row = { seq: number; entryId: string; deviceId: string; sourceApp: string; 
 
 const ttlMs = 7 * 24 * 60 * 60 * 1000
 const dbName = 'clipboard.sqlite'
-const maxTextBytes = 64 * 1024
+const maxTextBytes = 256 * 1024
 const maxPullBytes = 1024 * 1024
 const managerSource = /1password|onepassword|bitwarden|keepass|lastpass|dashlane|nordpass|proton[\s._-]*pass|roboform|enpass|password[\s._-]*(?:manager|safe|vault)|(?:apple|icloud|google|microsoft)[\s._-]*passwords?|^passwords$/iu
-const sensitiveText = /-----BEGIN (?:[\w ]+ )?PRIVATE KEY-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_|github_pat_|sk-(?:proj-)?|xox[baprs]-)[\w-]{12,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+\b|\b(?:bearer|basic)\s+[a-z0-9+/._=-]{8,}|\b(?:password|passwd|pwd|secret|(?:access|refresh)[ _-]?token|api[ _-]?key)\s*["']?\s*[:=]\s*\S+|[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]+@/iu
+const sensitiveText = /-----BEGIN (?:[\w ]+ )?PRIVATE KEY-----|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_|github_pat_|sk-(?:proj-)?|xox[baprs]-)[\w-]{12,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+\b|\b(?:bearer|basic)\s+[a-z0-9+/._=-]{8,}|\b(?:password|passwd|pwd|secret|(?:access|refresh)[ _-]?token|api[ _-]?key)\s*["']?\s*[:=]\s*\S+|[a-z][a-z0-9+.-]{0,31}:\/\/[^\s/@:]+:[^\s/@]+@/iu
+
+export function blockedClipboardContent(sourceApp:string,text:string) {
+  return !sourceApp.trim() || Buffer.byteLength(sourceApp)>128 || /[\x00-\x1f\x7f]/u.test(sourceApp) ||
+    !text.length || text.includes('\0') || managerSource.test(sourceApp.normalize('NFKC')) || sensitiveText.test(text)
+}
 
 function fail(statusCode: number, message: string): never {
   throw Object.assign(new Error(message), { statusCode })
@@ -184,7 +189,8 @@ export function createClipboardStore(options: { root: string; now: () => number;
         entryId: row.entryId, deviceId: row.deviceId, sourceApp: row.sourceApp, text: row.text, createdAt: row.createdAt,
       }
       remaining -= Buffer.byteLength(JSON.stringify(item)) + 1
-      if (remaining < 0) break
+      // A single valid 256 KiB item may expand to 1.5 MiB when JSON escapes control characters.
+      if (remaining < 0 && (result.entries.length || result.tombstones.length)) break
       if (typeof item === 'string') result.tombstones.push(item)
       else result.entries.push(item)
       result.cursor = row.seq
@@ -245,7 +251,7 @@ export function createClipboardStore(options: { root: string; now: () => number;
       }
       if (replay || existing?.text === null) return { ok: true }
       if (mode === 'auto' && !autoDevice.get(tenant, owner, device)) fail(403, 'Clipboard auto sync is disabled')
-      if (managerSource.test(sourceApp.normalize('NFKC')) || sensitiveText.test(text) || !options.allowsText(text)) {
+      if (blockedClipboardContent(sourceApp,text) || !options.allowsText(text)) {
         fail(403, 'Clipboard content is blocked')
       }
       if (existing) {

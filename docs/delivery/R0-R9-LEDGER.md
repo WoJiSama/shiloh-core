@@ -1,6 +1,6 @@
 # Shiloh v2.4 交付账本
 
-[D1–D21、R0 和 E1–E31 逐项验收索引与复验命令](ACCEPTANCE.md) · [上游许可](UPSTREAM-LICENSES.md) · [恢复](RECOVERY.md) · [安全基线](../SECURITY_BASELINE.md)
+[D1–D22、R0 和 E1–E32 逐项验收索引与复验命令](ACCEPTANCE.md) · [上游许可](UPSTREAM-LICENSES.md) · [恢复](RECOVERY.md) · [安全基线](../SECURITY_BASELINE.md)
 
 基线 `main` · `d2227a538f5185075d7354636c10b716dc8df396`
 
@@ -239,7 +239,7 @@
 
 ## R5-ext · 三层设备接入
 
-承接 v2.2 结账提交 `9070000d4f8c7b43f7984a37f7d11e000c79bb18`。提交 `feat(r5-ext): pin SSH nodes and hand off verified Linux enrollments`。覆盖 D21、E31 及 E3、E4、E7、E16、E18 延伸。
+承接 v2.2 结账提交 `9070000d4f8c7b43f7984a37f7d11e000c79bb18`。提交 `716e2234cfd76f5ed53a3b0089b3d3fecc2a16c2` · `feat(r5-ext): pin SSH nodes and hand off verified Linux enrollments`。覆盖 D21、E31 及 E3、E4、E7、E16、E18 延伸。
 
 - `protocol/v2` 同步 TS 和 Rust 的设备类型，保留 v1 和 v2 既有帧。控制台 `DeviceNodesPanel` 与 `standaloneDeviceNodes` 提供三组设备、添加节点、审批、只读对账、换绑和紧急撤权。
 - `pinnedSsh`、`sshVault`、迁移 v19、宿主遗忘与恢复隔离。审批和未知结果沿用原执行账本，操作期间不向 Agent 暴露登录态。`headlessRelease`、`headless-release.mjs` 与独立 CI 工作流验证签名、来源、版本和 SHA-256，短效邀请绑定既有设备 ID。
@@ -253,3 +253,21 @@
 | `npm run verify:phase` | 通过。后端类型、边界 6/0/0、协议、控制台构建与检查、迁移和离线评测通过。portable 650 文件 6,217/0/21，另 Chrome 4 文件 63/0/0，控制台 46 文件 537/0/0。209 个环境依赖文件不具备运行条件 |
 | `npm run test:platform-security` | `BACKEND_TEST_CONCURRENCY=8`，43 文件 221/0/3。无需串行重跑 |
 | `npm run eval:v2`、`npm run release:verify` | 8 场景 24/24、7 项必过集 21/21，pass@3 与 pass^3 均为 1，无否决。提交前工作树制品通过 |
+
+## R7b-ext · 设备直连优先
+
+提交 `feat(r7b-ext): authenticate direct device transfers and arbitrate local relay fallback`。覆盖 D22、E32 及 D11、D20、E12、E16、E27、E30 延伸。[操作与复验](TRANSFERS.md)。
+
+- `directSignals.ts` 在 v20 登记同主人设备证书和有期限的候选端点，单次核销探活或文件票据。发布、定向中转与幂等回执受同一事务状态控制。撤权、遗忘和干净恢复会失效旧能力。临时文件不进入核心备份。
+- `directTransferEngine.ts` 与 `directTls.ts` 处理分流、缓存、竞速、双向 TLS 1.3、预认证限流、分块校验与独占发布。广播按 UTF-8 计至 256 KiB，直连默认 2 GiB，中转限 50 MiB 和 7 天。`direct*.rs` 与 `DeviceTransfer.vue` 提供设备本地收发、显式定向剪贴板发送、接收目录与独立公网开关。
+- 同一回环用例两次传送 52,494,336 字节文件。一次正常完成，一次模拟末尾确认丢失，按已有回执确认，无 Hub 暂存目录。另测过期或伪造票据、错误证书、路由变更、掉线、超限及离线领取。使用真实本机 Hub 和回环 TLS，将候选私网地址映射到本机测试套接字。未实测跨机、公网、DDNS、2 GiB 持续吞吐及 OS 原生底座。Rust 工具链缺失，未运行 cargo test 或 build，桌面 smoke 模拟 IPC。
+- 在首轮评测前合入断连修复，构建指纹检查拒绝使用旧输出。执行 `npm run backend:build` 后顺序重跑以下门禁。Windows 环境限制同前，Redis 校验器缺失、文件符号链接权限和 Linux 运行条件分别计入跳过。
+
+| 实跑命令 | 结果 |
+| --- | --- |
+| `npm run test:r7b-ext` | 8 文件，42/0/1 |
+| `npm run verify:phase` | 后端双类型检查、边界 6/0/0、协议、控制台构建与类型检查、迁移与评测通过。portable 652 文件 6,234/0/21，Chrome 4 文件 63/0/0，控制台 46 文件 537/0/0。另 209 个环境依赖文件不可运行 |
+| `npm run test:platform-security` | 8 路并发，46 文件 239/0/3。另 `node --test --test-reporter=tap tests/r5ExtIsolation.test.js` 三轮全部通过，每轮 8 个子进程 |
+| `npm --prefix clients/desktop-tauri/ui run typecheck`、同目录 `test`、`build` 和 `node clients/desktop-tauri/smoke.mjs` | 类型检查、构建通过，3 文件 26/0/0，360×450、430×620、780×800 交互通过 |
+| `node --test tests/r5Desktop.test.js tests/r7bDesktop.test.js` | 9/0/0，含 IPC 权限、传输帧与初始化检查 |
+| `npm run eval:v2`、`npm run release:verify` | 8 场景 24/24，7 个必过项 21/21，pass@3 与 pass^3 均为 1，无否决。工作树发布校验通过 |

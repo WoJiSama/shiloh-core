@@ -135,7 +135,9 @@ async function run(action: () => Promise<void>) {
     if (!(filtered && auto.value)) {
       message.value = filtered
         ? '此剪贴板内容不符合安全规则，未发送。'
-        : '同步暂不可用。已保存的离线删除将在恢复连接后重试。'
+        : error === 'clipboard-use-file-transfer' || error === 'clipboard-http-413'
+          ? '文本超过 256 KiB 的同步上限。请保存为文件，再使用「传文件」。'
+          : '同步暂不可用。已保存的离线删除将在恢复连接后重试。'
     }
   } finally { busy.value = false }
 }
@@ -221,6 +223,7 @@ defineExpose({ clipboardChanged })
 <template>
   <section class="clipboard-sync card" aria-labelledby="clipboard-sync-title">
     <h2 id="clipboard-sync-title">设备剪贴板同步</h2>
+    <p>每条文本上限 256 KiB。其他设备可以离线，恢复连接后可从 Hub 同步最近 7 天的记录。</p>
     <div class="clipboard-sync-actions">
       <button type="button" :disabled="busy" title="Alt+Shift+C" @click="publish('manual')">发送当前文本</button>
       <button type="button" :disabled="busy" @click="refresh">刷新同步列表</button>

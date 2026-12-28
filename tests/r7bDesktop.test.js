@@ -22,5 +22,31 @@ test('clipboard sync is an allowlisted native command with an enrolled HTTPS tra
   assert.ok(JSON.parse(read('src-tauri/capabilities/default.json')).permissions.includes('allow-sync-clipboard'))
   const component = read('ui/src/ClipboardSync.vue')
   assert.match(component, /invoke<T>\('sync_clipboard'/)
-  assert.doesNotMatch(component, /fetch\(|Bearer|write_clipboard|transfer|assistant/i)
+  assert.match(component, /clipboard-use-file-transfer/)
+  assert.doesNotMatch(component.replaceAll('clipboard-use-file-transfer',''), /fetch\(|Bearer|write_clipboard|transfer|assistant|direct_send/i)
+})
+
+test('desktop direct transfer binds the native IPC, wire format and publication guards', () => {
+  const native = read('src-tauri/src/direct.rs')
+  const wire = read('src-tauri/src/direct_wire.rs')
+  const tls = read('src-tauri/src/direct_tls.rs')
+  const permissions = JSON.parse(read('src-tauri/capabilities/default.json')).permissions
+  for (const name of ['direct_state', 'direct_configure', 'direct_send', 'direct_send_text', 'direct_open_received']) {
+    assert.ok(read('src-tauri/src/main.rs').includes('direct::' + name))
+    assert.ok(read('src-tauri/build.rs').includes('"' + name + '"'))
+    assert.ok(permissions.includes('allow-' + name.replaceAll('_', '-')))
+  }
+  for (const name of ['send_gate', 'config_gate', 'commit_gate']) {
+    assert.ok(native.includes(name + ': AsyncMutex::new(())'))
+  }
+  assert.match(native, /RACE_BUDGET: Duration = Duration::from_millis\(1800\)/)
+  assert.match(native, /hub\.ack\(json!\(\{"action":"seal"[\s\S]*?fs::hard_link\(&part, &final_path\)[\s\S]*?"action":"receipt"/)
+  assert.match(native, /if \(!public && \(!private_ip\(ip\) \|\| !private_ip\(canonical\(local\.ip\(\)\)\)\)\)/)
+  assert.match(wire, /HEADER_LIMIT: usize = 2048/)
+  assert.match(wire, /CHUNK_BYTES: usize = 65_536/)
+  assert.match(wire, /Sha256::digest\(&chunk\[\.\.length\]\)/)
+  assert.match(tls, /fingerprint\(cert\) != self.pin/)
+  assert.equal(tls.match(/with_protocol_versions\(&\[&TLS13\]\)/g)?.length, 2)
+  assert.match(tls, /keyring::Entry::new/)
+  for (const module of [native, wire, tls]) assert.match(module, /#\[cfg\(test\)\]/)
 })

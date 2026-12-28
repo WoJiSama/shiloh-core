@@ -123,6 +123,9 @@ export function createDeviceEnrollment({ database: db, tenantId, ownerUserId, de
       const at = now()
       db.prepare('UPDATE enrolled_devices SET status=?,decided_at=?,verification_code=NULL WHERE device_id=?').run(status,at,deviceId)
       if (decision !== 'revoke') return
+      db.prepare('DELETE FROM direct_devices WHERE tenant_id=? AND owner_user_id=? AND device_id=?').run(...scope,deviceId)
+      db.prepare(`UPDATE direct_transfers SET status='revoked',ticket_hash=NULL WHERE tenant_id=? AND owner_user_id=?
+        AND (sender=? OR recipient=?) AND status NOT IN ('delivered','sealed')`).run(...scope,deviceId,deviceId)
       const byDevice = "json_extract(authority,'$[0]')=? AND json_extract(authority,'$[1]')=? AND json_extract(workspace,'$[1]')=?"
       db.prepare('UPDATE external_session_consent SET generation=generation+1,content=0,model=0,expires_at=0 WHERE '+byDevice)
         .run(...scope,deviceId)

@@ -12,6 +12,24 @@ export interface ClipboardValue {
   originId?: string
 }
 
+export interface DirectPeer {
+  deviceId: string
+  name: string
+  online: boolean
+  route: 'lan' | 'mesh' | 'public' | 'hub'
+  rttMs?: number
+}
+
+export interface DirectState {
+  enabled: boolean
+  publicEnabled: boolean
+  publicEndpoint: string
+  phase: string
+  peers: DirectPeer[]
+  maxBytes: number
+  received: number
+}
+
 type StopListening = () => void
 interface NativeBridge {
   core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> }

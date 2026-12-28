@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import ClipboardSync from './ClipboardSync.vue'
+import DeviceTransfer from './DeviceTransfer.vue'
 import { hasNative, invoke, listen, type ClipboardValue, type DesktopState } from './bridge'
 import {
   addToShelf, builtInSkins, isShelfEntry, maxShelfItems, maxSkinBytes, maxToolChars,
   parseSkin, runTool, screenshotUrl, toolOptions, type ShelfEntry, type Skin, type Tool,
 } from './local'
 
-const tabLabels = { shelf: '剪贴板', tools: '小工具', settings: '设置' }
+const tabLabels = { shelf: '剪贴板', tools: '小工具', transfer: '传文件', settings: '设置' }
 type Tab = keyof typeof tabLabels
 type Theme = 'system' | 'light' | 'dark'
 const phases: Record<string, string> = {
@@ -17,7 +18,7 @@ const phases: Record<string, string> = {
 const tab = ref<Tab>('shelf')
 const state = ref<DesktopState>({ connected: false, phase: 'unenrolled' })
 const message = ref('')
-const enrollmentFailure = '???????????????????'
+const enrollmentFailure = '设备配对失败，请重新生成邀请后重试。'
 const notice = computed(() => state.value.lastError ? enrollmentFailure : message.value)
 const maxInvitationBytes = 4096
 const syncMonitor = ref(false)
@@ -115,7 +116,7 @@ function setClipboardMonitoring(enabled: boolean) {
       return invoke<void>('set_clipboard_monitoring', { enabled })
     })
     .catch(() => {
-      if (!disposed && version === collectionVersion) message.value = '????????????'
+      if (!disposed && version === collectionVersion) message.value = '无法更新剪贴板监听设置。'
     })
 }
 function syncMonitoring(enabled: boolean) {
@@ -242,7 +243,7 @@ onUnmounted(() => {
         <div class="hero-copy">
           <h1 id="hero-title">{{ pairing ? '连接你的设备' : '桌面随手记' }}</h1>
           <p v-if="pairing">在控制台创建邀请，即可配对此设备。</p>
-          <p v-else>剪贴板、截图和离线小工具</p>
+          <p v-else>剪贴板、离线小工具和设备传输</p>
         </div>
         <div class="mascot" :class="skin.figure" aria-hidden="true">
           <span v-if="skin.figure === 'spark'">✦</span>
@@ -325,7 +326,7 @@ onUnmounted(() => {
         </form>
       </section>
 
-      <section v-else class="panel" aria-labelledby="settings-title">
+      <section v-else-if="tab === 'settings'" class="panel" aria-labelledby="settings-title">
         <h2 id="settings-title">外观</h2>
         <div class="settings-form">
           <label>主题<select v-model="theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
@@ -339,6 +340,7 @@ onUnmounted(() => {
           <p v-if="state.deviceId" class="device-id">设备 ID <code>{{ state.deviceId }}</code></p>
         </div>
       </section>
+      <DeviceTransfer v-show="tab === 'transfer'" :active="tab === 'transfer'" :paired="!pairing" :key="state.deviceId" />
       <ClipboardSync
         v-if="hasNative && state.phase === 'approved' && state.deviceId"
         v-show="tab === 'shelf'"

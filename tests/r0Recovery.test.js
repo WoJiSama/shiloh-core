@@ -84,6 +84,10 @@ function createFixture(t, version) {
       }
       db.prepare("INSERT INTO event_deliveries VALUES (?, 'pending', 0, NULL, 'pending')").run('b'.repeat(64))
     }
+    if (version >= 20) db.exec(`
+      INSERT INTO direct_devices VALUES ('tenant','owner','node','pin','[]',1);
+      INSERT INTO direct_transfers VALUES ('tenant','owner','t','a','b','file',12,'sha','digest','pin','pin2','issued',0,1,NULL,NULL);
+    `)
     if (version >= 19) {
       fs.mkdirSync(path.join(data,'ssh-private-v1'))
       fs.writeFileSync(path.join(data,'ssh-private-v1','test.sealed'),'excluded-ciphertext')
@@ -108,7 +112,7 @@ function backup(fixture, ...extra) {
   return run('backup', '--offline', '--config', fixture.config, '--snapshot', fixture.snapshot, '--redis', 'absent', ...extra)
 }
 test('recovers a clean directory from real Core configuration and WAL-mode state at each supported recovery generation', t => {
-  for (const version of [1, 9, 10, 18, 19]) {
+  for (const version of [1, 9, 10, 18, 19, 20]) {
     const fixture = createFixture(t, version)
     const { snapshot, restored, state } = fixture
     assert.equal(backup(fixture).code, 0)
@@ -134,6 +138,13 @@ test('recovers a clean directory from real Core configuration and WAL-mode state
       assert.deepEqual(db.prepare('SELECT artifact_id FROM execution_artifacts').all().map(r => r.artifact_id), ['include'])
       assert.equal(fs.readFileSync(path.join(snapshot, 'data', path.basename(state))).includes('artifact-content-exclude'), false)
       assert.equal(fs.readFileSync(state).includes('artifact-content-exclude'), true)
+    }
+    if (version >= 20) {
+      for (const table of ['direct_devices','direct_transfers']) {
+        assert.equal(db.prepare('SELECT count(*) n FROM '+table).get().n,0)
+        const staged = new DatabaseSync(path.join(snapshot,'data',path.basename(state)),{readOnly:true})
+        try { assert.equal(staged.prepare('SELECT count(*) n FROM '+table).get().n,0) } finally { staged.close() }
+      }
     }
     if (version >= 19) {
       for (const dir of [snapshot,restored]) assert.equal(fs.existsSync(path.join(dir,'data','ssh-private-v1')),false)

@@ -8,7 +8,8 @@ use uuid::Uuid;
 use crate::{clipboard::{self, ClipboardText}, enrollment::{self, Enrollment, Phase}};
 
 const PATH: &str = "/device/v2/clipboard";
-const MAX_REPLY: usize = 6 * 1024 * 1024;
+const MAX_REPLY: usize = 24 * 1024 * 1024;
+const MAX_SYNC_TEXT_BYTES: usize = 256 * 1024;
 const RETRY_WINDOW: Duration = Duration::from_secs(6 * 24 * 60 * 60);
 
 #[derive(Default)]
@@ -79,9 +80,17 @@ pub enum Reply {
 }
 
 fn safe(value: &ClipboardText, mode: Mode) -> bool {
-    if value.origin_id.is_some() || value.text.trim().is_empty() || value.text.len() > 64 * 1024
+    value.text.len() <= MAX_SYNC_TEXT_BYTES && safe_text(value, mode == Mode::Auto)
+}
+
+pub(crate) fn safe_for_direct(value: &ClipboardText) -> bool {
+    value.text.len() <= clipboard::MAX_TEXT_BYTES && safe_text(value, false)
+}
+
+fn safe_text(value: &ClipboardText, require_known_source: bool) -> bool {
+    if value.origin_id.is_some() || value.text.trim().is_empty()
         || value.source_app.trim().is_empty() || value.source_app.len() > 128
-        || (mode == Mode::Auto && value.source_app == "Unknown") {
+        || (require_known_source && value.source_app == "Unknown") {
         return false;
     }
 
@@ -205,6 +214,7 @@ pub async fn sync_clipboard(app: AppHandle, device_id: String, command: Command)
                 return Ok(Reply::Ack { ok: true });
             }
             if mode == Mode::Auto { local.baseline = None; }
+            if value.text.len() > MAX_SYNC_TEXT_BYTES { return Err("clipboard-use-file-transfer".into()); }
             if !safe(&value, mode) { return Err("clipboard-filtered".into()); }
             let reuse = local.publish.as_ref().is_some_and(|publish| publish.value == value);
             if reuse && local.publish.as_ref().is_some_and(|publish| publish.acknowledged) {
@@ -255,6 +265,25 @@ mod tests {
         text.source_app = "Editor.exe".into();
         text.text = "https://user:pass@hub.example".into();
         assert!(!safe(&text, Mode::Manual));
+    }
+
+    #[test]
+    fn direct_send_accepts_large_text_with_the_same_filter() {
+        let mut value = ClipboardText {
+            source_app: "Editor.exe".into(),
+            text: "notes and ideas ".repeat(20_000),
+            origin_id: None,
+        };
+        assert!(!safe(&value, Mode::Manual));
+        assert!(safe_for_direct(&value));
+        value.origin_id = Some(Uuid::nil().to_string());
+        assert!(!safe_for_direct(&value));
+        value.origin_id = None;
+        value.source_app = "Bitwarden.exe".into();
+        assert!(!safe_for_direct(&value));
+        value.source_app = "Editor.exe".into();
+        value.text.push_str(" access_token ");
+        assert!(!safe_for_direct(&value));
     }
 
     #[test]

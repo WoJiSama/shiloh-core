@@ -402,6 +402,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
 
   const transfers:ReturnType<typeof createStandaloneTransfers>=createStandaloneTransfers({
     db:storage.database, directory:dbDir,...executionScope,agentId,principalId,now,allowsText,signal:transportShutdown.signal,enrollment,
+    ...env.SHILOH_DIRECT_MAX_BYTES?{maxDirectBytes:Number(env.SHILOH_DIRECT_MAX_BYTES)}:{},
   })
   const deviceNodes:ReturnType<typeof createStandaloneDeviceNodes> = createStandaloneDeviceNodes({
     db:storage.database, identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},
