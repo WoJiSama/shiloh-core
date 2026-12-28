@@ -219,17 +219,24 @@ try {
   await page.keyboard.press('Escape')
   await wait(320)
   failRead=true
+  await page.setBypassServiceWorker(true)
   await page.setRequestInterception(true)
-  await page.goto(origin+'/?failure=1#/models',{waitUntil:'domcontentloaded'})
-  await page.waitForSelector('main [role=alert]',{timeout:6000})
+  const [failure] = await Promise.all([
+    page.waitForResponse(response=>response.url()===origin+'/api/account-pool'),
+    page.goto(origin+'/?failure=1#/models',{waitUntil:'domcontentloaded'}),
+  ])
+  assert.equal(failure.status(),503)
+  await page.waitForSelector('main[data-domain="/models"] [role=alert]',{visible:true})
+  assert.match(await page.$eval('main [role=alert]',el=>el.innerText),/The service is temporarily unavailable/u)
   await scan('failed account pool')
   const persisted=await page.evaluate(async()=>({local:Object.keys(localStorage),session:Object.keys(sessionStorage),
     databases:(await indexedDB.databases()).map(db=>db.name),caches:await caches.keys()}))
   assert.doesNotMatch(JSON.stringify(persisted),/cli[-_]|live[-_]|transcript|briefing|watchId/i)
   await page.setRequestInterception(false)
+  await page.setBypassServiceWorker(false)
   failRead=false
   const livePrivacy=await verifyLivePrivacy(browser,origin)
-  console.log(JSON.stringify({checks,dialogs,errors,unknownQuota:true,empty:true,errorState:true,storage:persisted,livePrivacy}))
+  console.log(JSON.stringify({checks,dialogs,errors,unknownQuota:true,empty:true,errorState:true,errorStatus:failure.status(),storage:persisted,livePrivacy}))
 } catch(e) {
   if(page) {
     console.error(errors,await page.evaluate(()=>document.body.innerText.slice(0,1200)).catch(()=>''));await page.screenshot({path:join(target,'failure.png')}).catch(()=>{})
