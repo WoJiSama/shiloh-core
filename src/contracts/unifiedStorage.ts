@@ -11,20 +11,11 @@
  *            and L0/L1/L2 action risk tiers)
  */
 
+import type { EventDeliveryStore } from './eventDelivery.js'
 import type { LivingMemoryStore } from './livingMemory.js'
 
-export type TrustDomain = 'owner' | 'public'
-export type UnifiedScopeKind = 'owner' | 'private' | 'group' | 'channel' | 'device'
-export type SqlDialect = 'sqlite' | 'postgres' | 'mysql'
-
-export interface UnifiedScopeKey {
-  readonly trustDomain: TrustDomain
-  readonly agentId: string
-  readonly scopeKind: UnifiedScopeKind
-  readonly scopeId: string
-  /** Authenticated owner identity for owner-domain memory scopes. */
-  readonly ownerUserId?: string
-}
+import type { TrustDomain, UnifiedScopeKind, SqlDialect, UnifiedScopeKey } from './unifiedScope.js'
+export type { TrustDomain, UnifiedScopeKind, SqlDialect, UnifiedScopeKey } from './unifiedScope.js'
 
 export type WorkingMessageRole = 'user' | 'assistant' | 'system' | 'tool'
 
@@ -549,6 +540,7 @@ export interface RemoteOpsStore {
 }
 
 export interface UnifiedStoragePort {
+  readonly deliveries?: EventDeliveryStore
   readonly dialect: SqlDialect
   readonly working: WorkingMemoryStore
   readonly ownerRequests?: OwnerTurnRequestStore

@@ -1,6 +1,6 @@
 import {executeAgentDiceScript,toAgentDiceScriptJson,captureAgentDiceScriptRunner,type AgentDiceScriptRunner} from './agentDiceScriptProcess.js'
 import type {RuleStored} from '../../../contracts/rulePack.js'
-import type {AgentDiceRuleContext,AgentDiceRuleEffect,AgentDiceRuleCards} from './agentDiceRules.js'
+import type {AgentDiceRuleContext,AgentDiceRuleEffect,AgentDiceRuleCards} from './agentDiceRuleTypes.js'
 
 export interface AgentDiceSealState {version:1;storage:Record<string,unknown>}
 interface SealInput {source:string;packId:string;command:string;args:string;state?:AgentDiceSealState;context:AgentDiceRuleContext;random:()=>number;players:Record<string,RuleStored>;cards?:AgentDiceRuleCards;scriptRunner?:AgentDiceScriptRunner}

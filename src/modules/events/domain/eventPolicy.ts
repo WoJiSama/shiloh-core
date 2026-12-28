@@ -27,6 +27,11 @@ function isBoundedText(value: unknown, maxLength: number): value is string {
 
 export function validateJarvisEventInput(input: JarvisEventInput, fallbackId: string, fallbackNow: number): JarvisEvent {
   const { category, severity, source, title, summary, agentId, trustDomain, scope, dedupeKey } = input
+  for (const value of [input.id, dedupeKey]) {
+    if (value !== undefined && (!isBoundedText(value, 512) || !value.trim() || /[\x00-\x1f]/u.test(value))) {
+      throw new TypeError('Invalid event identity')
+    }
+  }
   if (!EVENT_CATEGORIES.has(category)) throw new TypeError('Invalid event category')
   if (typeof severity !== 'string' || !Object.hasOwn(SEVERITY_RANK, severity)) throw new TypeError('Invalid event severity')
   if (!isBoundedText(source, 120) || !source.trim()) throw new TypeError('Invalid event source')

@@ -1474,6 +1474,7 @@ return 1`
     mountQqVerticalExtensions(extensionRegistry, { 'qq-group-governance': [] })
     mountCoreCapabilityExtensionsFromLegacyTools({ registry: extensionRegistry, tools: extensionTools, buildLegacyContext })
     jarvisRuntime = createStandaloneJarvisRuntime({
+      tenantId: config.identity.tenantId, principalId: config.identity.principalId,
       personaLiving: config.personaLiving, scopedOwner: platformHost.scopedOwner,
       ...(config.personaLiving ? createStandaloneInnerLifeChannels({ config, adapters, agentId: jarvisAgentId, qzoneLedger, executionSignal,
         isCurrent: () => storage?.isCurrent() === true && config.isConfigCurrent(), allowsText: allowsMediaText,
@@ -1790,6 +1791,7 @@ return 1`
         onRequestFailure: (httpStatus, code) => diagnostics.emit({ stage: 'host', operation: 'console_request',
           outcome: code === 'commit_outcome_unknown' ? 'unknown' : 'failed', httpStatus, code }) })
       jarvisRuntime.wsDeviceServer.attachToHttpServer(consoleHost.server)
+      jarvisRuntime.wsDeviceV2.attachToHttpServer(consoleHost.server)
       jarvisRuntime.deviceOtaService.attachHttpDownloadRoute(consoleHost.server)
       startupStep = 'start_console'
       await consoleHost.listen()

@@ -1,4 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { ARTIFACT_SCHEMA_SQL } from './sqliteArtifactService.js'
+import { EVENT_DELIVERY_SCHEMA_SQL } from './sqliteEventDeliveryStore.js'
+import { EXECUTION_SCHEMA_SQL } from './sqliteExecutionStore.js'
+import { PLUGIN_SCHEMA_SQL } from './sqlitePluginStorage.js'
 import { legacyExecutionClass } from '../domain/commitmentRouting.js'
 import { runSqliteTransaction } from './sqliteDatabase.js'
 import { backfillSqliteLongTermMemoryIndex } from './sqliteLongTermMemoryStore.js'
@@ -436,6 +440,11 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
       UPDATE long_term_memories SET portable = 0, version = version + 1
       WHERE trust_domain = 'public' AND portable = 1;
     `,
+  },
+  {
+    version: 11,
+    name: 'execution_authority_event_delivery_artifact_and_plugin_storage',
+    sql: EXECUTION_SCHEMA_SQL + EVENT_DELIVERY_SCHEMA_SQL + ARTIFACT_SCHEMA_SQL + PLUGIN_SCHEMA_SQL,
   },
 ]
 

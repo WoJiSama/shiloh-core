@@ -1,5 +1,5 @@
 import type { AgentBindingSnapshot, ConversationAddress, PlatformAccountRef, PlatformUserRef } from './agentBinding.js'
-import type { ConversationMemberSnapshot } from './platformConnection.js'
+import type { ConversationMemberSnapshot } from './platformSnapshots.js'
 
 /** No credentials, native payloads, positional deletion or visibility/image options. */
 export type AgentQzoneOperation =

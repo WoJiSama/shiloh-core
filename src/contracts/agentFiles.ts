@@ -1,5 +1,5 @@
 import type { ConversationAddress, PlatformUserRef } from './agentBinding.js'
-import type { IncomingMessage } from './platformMessage.js'
+import type { IncomingMessage } from './incomingMessage.js'
 
 /** In-memory only. Paths, provider URLs and file IDs never enter a model response. */
 export interface AgentFileBytes {

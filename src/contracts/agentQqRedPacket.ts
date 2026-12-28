@@ -89,15 +89,8 @@ export interface AgentRedPacketRequest {
   readonly packetRef?: string
 }
 
-export type AgentRedPacketPhase = 'claimed' | 'password_pending' | 'password_confirmed' | 'grab_pending' | 'finished'
-export interface AgentRedPacketResult {
-  readonly state: 'confirmed' | 'failed' | 'unknown' | 'cancelled' | 'skipped'
-  readonly phase: AgentRedPacketPhase
-  readonly code: string
-  readonly passwordConfirmed: boolean
-  readonly grabbed: boolean
-  readonly amountFen?: number
-}
+import type { AgentRedPacketResult } from './qqActionResults.js'
+export type { AgentRedPacketPhase, AgentRedPacketResult } from './qqActionResults.js'
 
 export interface AgentRedPacketRuntime {
   execute(context: AgentRedPacketContext, request?: AgentRedPacketRequest): Promise<AgentRedPacketResult>

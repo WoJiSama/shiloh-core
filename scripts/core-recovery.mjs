@@ -165,6 +165,11 @@ function hasModelKey(value) {
 }
 
 const freezeStatements = {
+  execution_leases: 'UPDATE execution_leases SET revoked_at = ? WHERE revoked_at IS NULL',
+  executions: "UPDATE executions SET status = 'unknown', finished_at = ? WHERE status IN ('queued','running')",
+  execution_approvals: "UPDATE execution_approvals SET status = 'cancelled', decided_at = ? WHERE status = 'pending'",
+  execution_artifacts: "DELETE FROM execution_artifacts WHERE backup_policy <> 'include' OR revoked_at IS NOT NULL OR expires_at <= ?",
+  event_deliveries: "UPDATE event_deliveries SET result = 'unknown' WHERE result = 'pending' AND ? IS NOT NULL",
   platform_host: 'UPDATE platform_host SET lease_id = NULL, lease_until = 0 WHERE ? IS NOT NULL',
   device_task_leases: 'UPDATE device_task_leases SET revoked_at = ? WHERE revoked_at IS NULL',
   device_registry: 'UPDATE device_registry SET revoked_at = ?, updated_at = MAX(updated_at, ?) WHERE revoked_at IS NULL',
@@ -176,13 +181,14 @@ const freezeStatements = {
   owner_turn_requests: "UPDATE owner_turn_requests SET state = 'unknown', updated_at = MAX(updated_at, ?) WHERE state IN ('processing', 'retryable')",
 }
 const introduced = {
+  execution_leases: 11, executions: 11, execution_approvals: 11, execution_artifacts: 11, event_deliveries: 11,
   platform_host: 10,
   unified_commitments: 1, cross_device_tasks: 2, device_ota_updates: 2, device_registry: 2,
   qq_message_processing: 4, owner_turn_requests: 5, device_task_leases: 8, device_env_snapshots: 8,
 }
 function stateVersion(db) {
   const versions = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all()
-  requireCondition(versions.length >= 1 && versions.length <= 10 &&
+  requireCondition(versions.length >= 1 && versions.length <= 11 &&
     versions.every((row, index) => row.version === index + 1), 'Unsupported unified SQLite migration state')
   for (const [table, version] of Object.entries(introduced)) {
     if (versions.length >= version) db.prepare(freezeStatements[table])
@@ -366,6 +372,20 @@ function backup(source, target, redis, rdb, checker) {
         if (category(name)) record(file, name, name === stateFile)
         else if (isDirectoryCandidate(relative)) assertPath(file, 'dir')
       }, isDirectoryCandidate)
+    }
+    const unified = files.find(entry => entry.path === stateFile)
+    if (unified) {
+      const file = path.join(stage, stateFile)
+      sqlite(file, db => {
+        if (stateVersion(db) < 11) return
+        // Filter the staged database only. Preserve the original digest for the final consistency check.
+        db.exec('PRAGMA secure_delete = ON')
+        db.prepare(freezeStatements.execution_artifacts).run(Date.now())
+        db.exec('VACUUM')
+        integrity(db)
+      }, false)
+      withoutSidecars(file)
+      Object.assign(unified, fileInfo(file))
     }
     files.sort((first, second) => first.path.localeCompare(second.path, 'en'))
     const manifest = {

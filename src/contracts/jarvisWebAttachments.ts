@@ -1,4 +1,3 @@
-import type { KernelMessageAttachment } from './agentKernel.js'
 
 export const WEB_CHAT_MAX_REQUEST_BYTES = 2 * 1024 * 1024
 export const WEB_CHAT_MAX_ATTACHMENTS = 8
@@ -82,4 +81,14 @@ export function readWebChatAttachmentMetadata(value: unknown): JarvisChatAttachm
     ...(typeof sizeBytes === 'number' && Number.isSafeInteger(sizeBytes) && sizeBytes >= 0 ? { sizeBytes } : {}),
     status: attachmentStatuses.find(candidate => candidate === status) ?? 'metadata_only',
   }
+}
+
+export interface KernelMessageAttachment {
+  readonly kind: 'image' | 'audio' | 'video' | 'file'
+  readonly mime?: string
+  readonly name?: string
+  readonly url?: string
+  readonly base64?: string
+  /** Web ingress's validated model access and safe history projection. */
+  readonly webMetadata?: JarvisChatAttachmentDto
 }

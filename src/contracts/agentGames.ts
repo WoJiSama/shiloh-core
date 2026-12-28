@@ -1,6 +1,6 @@
 import type { AgentBindingSnapshot } from './agentBinding.js'
-import type { IncomingMessage } from './platformMessage.js'
-import type { MessageImage } from './platformConnection.js'
+import type { IncomingMessage } from './incomingMessage.js'
+import type { MessageImage } from './platformSnapshots.js'
 import type { AgentDicePrivateRelayRequest, AgentDiceRelayGuard } from './agentDice.js'
 
 /** The same verified original-group relay envelope used by private dice results. */

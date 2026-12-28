@@ -1,6 +1,6 @@
 import sharp from 'sharp'
 import type { AgentMediaResourceContext } from '../../../contracts/agentMediaRelay.js'
-import type { AgentPixivSearchItem, AgentPixivSearchResult } from './agentPixivSearchProvider.js'
+import type { AgentPixivSearchItem, AgentPixivSearchResult } from './agentPixivSearchTypes.js'
 import { pixivSearchFailure, pixivSearchGuard, pixivSearchId, pixivSearchOfficialUrl } from './agentPixivSearchHttp.js'
 
 const MiB = 1024 * 1024, WIDTH = 1000, ROW = 142, HEADER = 128, FOOTER = 118, PIXELS = 16_000_000

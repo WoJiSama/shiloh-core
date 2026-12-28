@@ -1,5 +1,5 @@
 import type { AgentBindingSnapshot, PlatformUserRef } from './agentBinding.js'
-import type { IncomingMessage } from './platformMessage.js'
+import type { IncomingMessage } from './incomingMessage.js'
 
 /** Explicit host authorization for deterministic public group dice commands.
  * Character sheets, delegated/hidden rolls and custom rule packs are separate capabilities. */

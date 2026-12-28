@@ -1,0 +1,315 @@
+{
+  "valid": [
+    {
+      "type": "hello",
+      "versions": [
+        1,
+        2
+      ],
+      "deviceId": "device-1",
+      "token": "example-token",
+      "capabilities": [
+        {
+          "id": "task.receipt",
+          "riskTier": "L0_READ"
+        },
+        {
+          "id": "cli.resume",
+          "riskTier": "L0_READ"
+        }
+      ]
+    },
+    {
+      "type": "welcome",
+      "version": 2,
+      "capabilities": [
+        {
+          "id": "task.receipt",
+          "riskTier": "L0_READ"
+        },
+        {
+          "id": "cli.resume",
+          "riskTier": "L2_CONFIRM_REQUIRED"
+        }
+      ]
+    },
+    {
+      "type": "heartbeat",
+      "sentAt": 1790000000000
+    },
+    {
+      "type": "job",
+      "taskId": "task-1",
+      "executionId": "exec-1",
+      "leaseGeneration": 2,
+      "workspaceId": "workspace-1",
+      "profileId": "profile-1",
+      "expiresAt": 1800000000000,
+      "capability": "cli.resume",
+      "sessionId": "session-1"
+    },
+    {
+      "type": "cancel",
+      "taskId": "task-1",
+      "executionId": "exec-1",
+      "leaseGeneration": 2,
+      "workspaceId": "workspace-1",
+      "profileId": "profile-1",
+      "expiresAt": 1800000000000,
+      "capability": "cli.cancel",
+      "jobCapability": "cli.resume",
+      "jobRiskTier": "L2_CONFIRM_REQUIRED",
+      "sessionId": "session-1"
+    },
+    {
+      "type": "stream",
+      "streamId": "stream-1",
+      "executionId": "exec-1",
+      "leaseGeneration": 2,
+      "sequence": 0,
+      "kind": "delta",
+      "text": "session output"
+    },
+    {
+      "type": "stream",
+      "streamId": "stream-1",
+      "executionId": "exec-1",
+      "leaseGeneration": 2,
+      "sequence": 1,
+      "kind": "end"
+    },
+    {
+      "type": "receipt",
+      "executionId": "exec-1",
+      "leaseGeneration": 2,
+      "status": "succeeded",
+      "evidenceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "artifactId": "artifact-1"
+    },
+    {
+      "type": "receipt_ack",
+      "executionId": "exec-1",
+      "leaseGeneration": 2,
+      "disposition": "accepted"
+    }
+  ],
+  "invalidShape": [
+    {
+      "type": "hello",
+      "versions": [
+        1,
+        2
+      ],
+      "deviceId": "device-1",
+      "token": "example-token",
+      "capabilities": [
+        {
+          "id": "cli.resume",
+          "riskTier": "L0_READ",
+          "command": "arbitrary"
+        }
+      ]
+    },
+    {
+      "type": "receipt",
+      "executionId": "exec-1",
+      "leaseGeneration": 2,
+      "status": "succeeded",
+      "evidenceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "artifactId": "artifact-1",
+      "payload": "base64"
+    },
+    {
+      "type": "receipt",
+      "executionId": "exec-1",
+      "leaseGeneration": 2,
+      "status": "pending",
+      "evidenceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "artifactId": "artifact-1"
+    },
+    {
+      "type": "job",
+      "taskId": "task-1",
+      "executionId": "exec-1",
+      "leaseGeneration": 2,
+      "workspaceId": "workspace-1",
+      "profileId": "profile-1",
+      "expiresAt": 1800000000000,
+      "capability": "cli.resume",
+      "sessionId": "session-1",
+      "command": "arbitrary"
+    },
+    {
+      "type": "job",
+      "taskId": "task-1",
+      "executionId": "exec-1",
+      "leaseGeneration": 2,
+      "workspaceId": "workspace-1",
+      "profileId": "profile-1",
+      "expiresAt": 1800000000000,
+      "capability": "shell.exec",
+      "sessionId": "session-1"
+    },
+    {
+      "type": "job",
+      "taskId": "task-1",
+      "executionId": "exec-1",
+      "leaseGeneration": 2,
+      "workspaceId": "workspace-1",
+      "profileId": "profile-1",
+      "expiresAt": 1800000000000,
+      "capability": "cli.resume",
+      "sessionId": "session-1",
+      "payload": {
+        "code": "arbitrary"
+      }
+    },
+    {
+      "type": "file_upload",
+      "content": "base64"
+    },
+    {
+      "type": "execute",
+      "command": "arbitrary"
+    }
+  ],
+  "invalidValues": [
+    {
+      "type": "hello",
+      "versions": [],
+      "deviceId": "device-1",
+      "token": "example-token",
+      "capabilities": [
+        {
+          "id": "task.receipt",
+          "riskTier": "L0_READ"
+        },
+        {
+          "id": "cli.resume",
+          "riskTier": "L0_READ"
+        }
+      ]
+    },
+    {
+      "type": "hello",
+      "versions": [
+        2,
+        2
+      ],
+      "deviceId": "device-1",
+      "token": "example-token",
+      "capabilities": [
+        {
+          "id": "task.receipt",
+          "riskTier": "L0_READ"
+        },
+        {
+          "id": "cli.resume",
+          "riskTier": "L0_READ"
+        }
+      ]
+    },
+    {
+      "type": "hello",
+      "versions": [
+        1,
+        2
+      ],
+      "deviceId": "device-1",
+      "token": "a token",
+      "capabilities": [
+        {
+          "id": "task.receipt",
+          "riskTier": "L0_READ"
+        },
+        {
+          "id": "cli.resume",
+          "riskTier": "L0_READ"
+        }
+      ]
+    },
+    {
+      "type": "hello",
+      "versions": [
+        1,
+        2
+      ],
+      "deviceId": "x\n",
+      "token": "example-token",
+      "capabilities": [
+        {
+          "id": "task.receipt",
+          "riskTier": "L0_READ"
+        },
+        {
+          "id": "cli.resume",
+          "riskTier": "L0_READ"
+        }
+      ]
+    },
+    {
+      "type": "welcome",
+      "version": 1,
+      "capabilities": [
+        {
+          "id": "task.receipt",
+          "riskTier": "L0_READ"
+        },
+        {
+          "id": "cli.resume",
+          "riskTier": "L2_CONFIRM_REQUIRED"
+        }
+      ]
+    },
+    {
+      "type": "receipt",
+      "executionId": "exec-1",
+      "leaseGeneration": 2,
+      "status": "succeeded",
+      "evidenceSha256": "bad",
+      "artifactId": "artifact-1"
+    },
+    {
+      "type": "receipt",
+      "executionId": "exec-1",
+      "leaseGeneration": 0,
+      "status": "succeeded",
+      "evidenceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "artifactId": "artifact-1"
+    },
+    {
+      "type": "stream",
+      "streamId": "stream-1",
+      "executionId": "exec-1",
+      "leaseGeneration": 2,
+      "sequence": 0,
+      "kind": "delta"
+    },
+    {
+      "type": "stream",
+      "streamId": "stream-1",
+      "executionId": "exec-1",
+      "leaseGeneration": 2,
+      "sequence": 0,
+      "kind": "end",
+      "text": "session output"
+    },
+    {
+      "type": "stream",
+      "streamId": "stream-1",
+      "executionId": "exec-1",
+      "leaseGeneration": 2,
+      "sequence": 9007199254740992,
+      "kind": "delta",
+      "text": "session output"
+    },
+    {
+      "type": "receipt",
+      "executionId": "exec-1",
+      "leaseGeneration": 2,
+      "status": "succeeded",
+      "evidenceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "artifactId": null
+    }
+  ]
+}

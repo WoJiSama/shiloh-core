@@ -9,6 +9,7 @@ import type {
 import { assertValidUnifiedScopeKey, serializeUnifiedScopeKey } from '../domain/unifiedStorageDomain.js'
 import { createSqliteCommitmentStore, redactCommitments } from './sqliteCommitmentStore.js'
 import { openUnifiedSqliteDatabase, runSqliteTransaction, type SqliteOpenOptions } from './sqliteDatabase.js'
+import { createSqliteEventDeliveryStore } from './sqliteEventDeliveryStore.js'
 import { createSqliteLivingMemoryStore } from './sqliteLivingMemoryStore.js'
 import { createSqliteLongTermMemoryStore } from './sqliteLongTermMemoryStore.js'
 import { applyUnifiedSqliteMigrations, getUnifiedSqliteSchemaVersion } from './sqliteMigrations.js'
@@ -59,6 +60,7 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
     database: db,
     getDatabase: () => db,
     working,
+    deliveries: createSqliteEventDeliveryStore(db),
     ownerRequests: createSqliteOwnerTurnRequestStore(db),
     qq: createSqliteQqMessageProcessingStore(db, working.appendInTransaction),
     longTerm,
@@ -98,6 +100,9 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
           `).run(agentId, subjectId, redactionScopeKey, nextDisabled, nextErasedBeforeAt, nextUpdatedAt)
         }
 
+        db.prepare(`DELETE FROM execution_artifacts WHERE agent_id = ?
+          AND (principal_id = ? OR owner_user_id = ?) AND (? IS NULL OR scope_key = ?)`)
+          .run(agentId, subjectId, subjectId, scopeKey, scopeKey)
         // 2. Scrub long_term_memories + long_term_memories_fts for matching subject or provenance author.
         const hasFts = Boolean(
           db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'long_term_memories_fts'").get(),

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 import type { JarvisEvent, JarvisEventBus, JarvisEventRule, JarvisEventRuleAction } from '../../../contracts/eventBus.js'
 import type { UnifiedScopeKey, UnifiedStoragePort } from '../../../contracts/unifiedStorage.js'
@@ -6,6 +6,7 @@ import { matchesEventRule, shouldDeferForQuietHours, validateJarvisEventInput, t
 
 export interface JarvisEventBusOptions {
   readonly storage?: UnifiedStoragePort
+  readonly tenantId?: string
   readonly ownerScopeForAgent?: (agentId: string) => UnifiedScopeKey
   readonly initialRules?: readonly JarvisEventRule[]
   readonly maxRecentEvents?: number
@@ -28,7 +29,8 @@ export function createJarvisEventBus(options: JarvisEventBusOptions = {}): Jarvi
   const capacity = Number.isFinite(maxRecentEvents) ? Math.max(0, Math.trunc(maxRecentEvents)) : 200
   const recent: JarvisEvent[] = []
   let nextRecentIndex = 0
-  const seenKeys = new Map<string, number>()
+  // In-process event busses without persistence are only used by standalone consumers.
+  const ephemeral = storage?.deliveries ? undefined : new Map<string, number>()
   const listeners = new Set<Parameters<JarvisEventBus['subscribe']>[0]>()
   const rules = new Map(initialRules.map(rule => [rule.id, rule] as const))
   const stats = { published: 0, deduplicated: 0, deferred: 0, ruleErrors: 0 }
@@ -61,19 +63,30 @@ export function createJarvisEventBus(options: JarvisEventBusOptions = {}): Jarvi
     async publish(input) {
       const ts = now()
       const event = validateJarvisEventInput(input, randomUUID(), ts)
-      const cutoff = ts - dedupeWindowMs
-      for (const [key, seenAt] of seenKeys) {
-        if (seenAt <= cutoff) seenKeys.delete(key)
-      }
-      if (event.dedupeKey !== undefined && dedupeWindowMs > 0) {
-        const key = JSON.stringify([event.agentId, event.trustDomain, event.severity === 'critical', event.dedupeKey])
-        if (seenKeys.has(key)) {
+      const durable = input.id !== undefined
+      if (event.category === 'webhook' && storage?.deliveries && !durable) throw new TypeError('Delivery id required')
+      const windowed = !durable && event.dedupeKey !== undefined && dedupeWindowMs > 0
+      const claim = durable || windowed ? {
+        claimId: randomUUID(), now: ts, expiresAt: durable ? null : ts + dedupeWindowMs,
+        deliveryKey: createHash('sha256').update(JSON.stringify([
+          options.tenantId, event.agentId, event.trustDomain, event.scope?.scopeKind, event.scope?.scopeId,
+          event.scope?.ownerUserId, event.source,
+          ...(durable ? ['delivery', event.id] : ['window', event.severity === 'critical', event.dedupeKey]),
+        ])).digest('hex'),
+      } : undefined
+      if (claim) {
+        if (ephemeral) {
+          for (const [key, until] of ephemeral) if (until <= ts) ephemeral.delete(key)
+        }
+        const claimed = storage?.deliveries?.claim(claim) ?? !ephemeral?.has(claim.deliveryKey)
+        if (!claimed) {
           stats.deduplicated++
           return { event, deduplicated: true, matchedRuleIds: [], deferredForQuietHours: false, deliveredActions: [] }
         }
-        seenKeys.set(key, ts)
+        ephemeral?.set(claim.deliveryKey, claim.expiresAt ?? Infinity)
       }
 
+      let failed = false
       stats.published++
       if (capacity > 0) {
         recent[nextRecentIndex] = event
@@ -119,11 +132,13 @@ export function createJarvisEventBus(options: JarvisEventBusOptions = {}): Jarvi
               break
           }
         } catch {
+          failed = true
           stats.ruleErrors++
         }
       }
       if (deferredForQuietHours) stats.deferred++
-      await notifications
+      const results = await notifications
+      if (claim) storage?.deliveries?.settle(claim, failed || results.some(r => r.status === 'rejected') ? 'partial' : 'delivered')
       return { event, deduplicated: false, matchedRuleIds, deferredForQuietHours, deliveredActions }
     },
 

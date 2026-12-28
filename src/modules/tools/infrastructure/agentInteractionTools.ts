@@ -7,7 +7,7 @@ import type { ConversationMember, ConversationMemberSnapshot, ConversationMember
 import { conversationAddressKey, isPlatformAccount, isPlatformIdentifier, platformAccountKey, samePlatformNamespace } from '../../runtime/domain/agentBindings.js'
 import { groupManagementActionClauses, hasRecallActionIntent, isToolActionDenied } from '../../conversation/domain/toolActionPolicy.js'
 import { canApplyGroupManagement } from '../domain/agentGroupManagement.js'
-import { normalizeAgentInteractionResult, validateAgentInteraction, validateAgentInteractionPlan } from './agentInteractions.js'
+import { normalizeAgentInteractionResult, validateAgentInteraction, validateAgentInteractionPlan } from './agentInteractionValidation.js'
 
 const fail = (code: string): AgentToolResult => ({ status: 'failed', content: JSON.stringify({ state: 'failed', code, completed: 0, requested: 0 }) })
 const invalid = () => new Error('互动目标或请求不可用')

@@ -34,7 +34,7 @@
 
 ## R1 · 无渠道启动与运行时解耦
 
-提交 `refactor(r1): decouple host identity, local startup and butler schedules`。覆盖 D3、D4、D17 的管家基础、E2、E11、E12 权限维度、E17、E30 记忆与删除保护，延续 R0 恢复门禁。
+提交 `7c22eef5f103b8fe3edfe081e2db9d793dce5838` · `refactor(r1): decouple host identity, local startup and butler schedules`。覆盖 D3、D4、D17 的管家基础、E2、E11、E12 权限维度、E17、E30 记忆与删除保护，延续 R0 恢复门禁。
 
 - `standaloneAgentConfig`、`standaloneAgent`、`standaloneStandardHost` 与 `platformHostAuthority` 支持首次初始化、无模型/无渠道/无 Redis 启动，复用原认证、配置事务、设备和 Jarvis 服务。旧 v1 渠道配置自动兼容。租户、主人和主管家在首次运行时固定，不能通过调整业务设置更换数据目录归属。Node 最低版本统一为 22.15。
 - `platformIdentity` 校验五项身份，定义执行上下文与驻场亲和性，计算六方策略和父授权交集，继承取消信号与时间上限并原子预扣宿主内预算。授权计算器本身不派发作业。
@@ -50,3 +50,23 @@
 | `npm run test:portable` | 596 文件，5,986 项，5,967/0/19。含本阶段新增身份、并发删除、迁移、管家与情绪标签测试 |
 
 首轮完整回归捕获编译后源文件变更、旧版迁移列表断言和目录并发变更。固定源文件、补齐 v10 断言并仅允许同一目录身份的时间戳复核后全量通过。跳过条件与 R0 相同。旧配置使用合成配置和离线回归，未登录真实 QQ、钉钉或连接生产 Redis。Windows 依赖私有本地 NTFS ACL，Node 无法同步目录项，旧 YAML 原地事务保持 POSIX 限定。
+
+## R2 · 执行权威、插件契约与设备 v2
+
+提交 `feat(r2): bind execution receipts to v2 devices and durable host contracts`。覆盖 D1、D2、D7 的设备通信基础、D12，E1、E3、E7、E11、E16、E18、E20、E21 的执行与证据基础，E28 的投递去重。
+
+- SQLite v11 在同库引入 `execution_tasks`、`execution_approvals`、`executions`、`execution_leases`、`execution_receipts`，复用承诺 ID。审批决定、派发与租约同事务，子任务绑定当前父执行及预算。终态证据不可更新或删除。宿主启动恢复、租约到期检查和离线还原均覆盖 v11。
+- 两种装配均接入 `standaloneDeviceV2`。协议 v1 文件无变更。独立 `/ws/devices/v2` 验证令牌摘要、设备与风险目录，发送前校验命令摘要并原子启动，重复回执幂等。TS/Rust 由同一 Schema 生成。详见 [设备协议](DEVICE-V2.md)。
+- `sqliteEventDeliveryStore` 和事件总线持久化去重摘要与结果。跨连接、重启、延迟、不同租户及部分失败经过验证。证据仅经宿主明确授权后读写、出机或备份。另有 `read_artifact` 分页工具和内核单轮模型数据通道。普通对话和未授予证据权限的装配不暴露该工具。
+- `pluginSdk` 冻结生命周期和能力端口，`sqlitePluginStorage` 固定命名空间、配额与版本墓碑。静态门禁覆盖 TS 路径映射、类型、重导出、动态导入、循环依赖与 Vue 脚本。拆出底层类型与校验函数，清除首次扫描发现的 22 条旧回边。
+
+| 实跑命令 | 结果 |
+| --- | --- |
+| `npm run backend:typecheck` | 两个 TS 工程通过 |
+| `npm run test:boundaries` | 依赖图通过，6/0/0，含 `npm run protocol:check` 生成一致性 |
+| `npm run scan:domain` | 621 行词汇线索，仅作审查参考 |
+| `npm run test:r2` | 12 文件，106 项，105/0/1。含回环真实 WebSocket、9 例有效与 19 例无效协议样本、旧节点、SQLite 副本恢复、证据隔离及权限撤销。缺 Redis 校验器 |
+| `node --test tests/r0Recovery.test.js tests/r1StandardHost.test.js` | 源码模式 7/0/1，原库保留排除证据，快照字节中不含对应正文 |
+| `npm run test:portable` | 603 文件，6,017 项，5,998/0/19，跳过条件与 R0 相同 |
+
+本机无 Cargo 和 rustc，未在 Rust 运行时执行共享契约单测。已实测 TypeScript 解析、生成物一致性与本机回环双协议。v2 作业流按序校验，不作为终态证据。入网确认、设备端进程和 CLI 作业按后续阶段接入。

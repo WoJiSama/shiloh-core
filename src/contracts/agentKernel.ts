@@ -7,8 +7,8 @@
  * 3. Unified 3-layer relational storage (`UnifiedStoragePort`)
  * 4. Pluggable Persona Extensions governed by the Task-First iron rule
  */
-import type { UnifiedEmbeddingPort } from './butlerBrain.js'
-import type { DeviceTaskBinding } from './deviceOta.js'
+import type { UnifiedEmbeddingPort } from './unifiedEmbedding.js'
+import type { DeviceTaskBinding } from './deviceTaskBinding.js'
 import type { DeviceTaskLease } from './unifiedStorage.js'
 import type { JarvisChatAttachmentDto } from './jarvisWebAttachments.js'
 import type { ActionRiskTier, TrustDomain, UnifiedScopeKey, UnifiedStoragePort } from './unifiedStorage.js'
@@ -37,15 +37,8 @@ export interface KernelTurnClassification {
   readonly reason: string
 }
 
-export interface KernelMessageAttachment {
-  readonly kind: 'image' | 'audio' | 'video' | 'file'
-  readonly mime?: string
-  readonly name?: string
-  readonly url?: string
-  readonly base64?: string
-  /** Web ingress's validated model access and safe history projection. */
-  readonly webMetadata?: JarvisChatAttachmentDto
-}
+import type { KernelMessageAttachment } from './jarvisWebAttachments.js'
+export type { KernelMessageAttachment } from './jarvisWebAttachments.js'
 
 export interface KernelQuotedMessage {
   readonly messageId?: string
@@ -137,6 +130,8 @@ export interface KernelToolContext extends DeviceTaskBinding {
 }
 
 export interface KernelToolExecutionResult {
+  /** Ephemeral, model-authorized tool data. Never place in events, breadcrumbs or history. */
+  readonly modelContent?: string
   readonly status: 'succeeded' | 'failed' | 'unknown'
   readonly content: string
   readonly data?: unknown

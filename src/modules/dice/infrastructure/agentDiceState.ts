@@ -2,7 +2,9 @@ import { createHash, randomBytes } from 'node:crypto'
 import { types } from 'node:util'
 import type { AgentBindingSnapshot, ConversationAddress, PlatformAccountRef } from '../../../contracts/agentBinding.js'
 import { agentBindingIdentity, agentBindingToken, agentConversationKey, conversationAddressKey, isConversationAddress, isPlatformAccount, isPlatformIdentifier, platformAccountKey } from '../../runtime/domain/agentBindings.js'
-import { scrubAgentDicePrivateSource, scrubAgentDicePrivateSubject } from './agentDicePrivateDelivery.js'
+import { scrubAgentDicePrivateSource, scrubAgentDicePrivateSubject, type AgentDiceEffectReceipt } from './agentDicePrivateDelivery.js'
+
+export type { AgentDiceEffectReceipt } from './agentDicePrivateDelivery.js'
 
 export type AgentDiceStateJson = null | boolean | number | string | readonly AgentDiceStateJson[] | { readonly [key: string]: AgentDiceStateJson }
 export interface AgentDiceStateSource {
@@ -29,8 +31,6 @@ export interface AgentDiceStateClaim {
   readonly source: AgentDiceStateSource
   readonly snapshotRaw: string | null
 }
-export type AgentDiceEffectReceipt = { readonly state: 'sent'; readonly messageId: string } |
-  { readonly state: 'confirmed' | 'failed' | 'unknown' }
 export interface AgentDiceStatePrivateDelivery {
   readonly packId: string
   readonly deliveryId: string

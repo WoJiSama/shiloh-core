@@ -132,14 +132,8 @@ export interface DeviceOtaServicePort {
 }
 
 /** Selected by the authenticated entry point and carried through approval and continuation. */
-export interface DeviceTaskBinding {
-  readonly parentTaskId?: string
-  readonly executionSubject?: string
-  readonly workspaceId?: string
-  readonly leaseGeneration?: number
-  readonly targetDeviceId?: string
-  readonly taskId?: string
-}
+import type { DeviceTaskBinding } from './deviceTaskBinding.js'
+export type { DeviceTaskBinding } from './deviceTaskBinding.js'
 
 export interface CrossDeviceTaskSubmitInput extends DeviceTaskBinding {
   readonly ownerUserId: string

@@ -9,7 +9,10 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const cli = fileURLToPath(new URL('../scripts/core-recovery.mjs', import.meta.url))
-const migrations = fs.readFileSync(new URL('../src/modules/storage/infrastructure/sqliteMigrations.ts', import.meta.url), 'utf8')
+import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
+const { UNIFIED_SQLITE_MIGRATIONS: migrations } = await load('modules/storage/infrastructure/sqliteMigrations.js')
+const { createExecutionStore } = await load('modules/storage/infrastructure/sqliteExecutionStore.js')
+const { createSqliteArtifactService } = await load('modules/storage/infrastructure/sqliteArtifactService.js')
 function run(...args) {
   const result = spawnSync(process.execPath, ['--no-warnings', cli, ...args], { encoding: 'utf8' })
   assert.ifError(result.error)
@@ -41,8 +44,7 @@ function createFixture(t, version) {
   if (version) {
     const db = new DatabaseSync(state)
     db.exec('PRAGMA journal_mode = WAL; CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, name TEXT, applied_at INTEGER)')
-    const definitions = Array.from(migrations.matchAll(/version: (\d+),\s+name: '([^']+)',\s+sql: `([\s\S]+?)`,/gu))
-    for (const [, id, name, sql] of definitions.slice(0, version)) {
+    for (const { version: id, name, sql } of migrations.slice(0, version)) {
       db.exec(sql)
       db.prepare('INSERT INTO schema_migrations VALUES (?, ?, 0)').run(Number(id), name)
     }
@@ -61,6 +63,22 @@ function createFixture(t, version) {
     `)
     if (version >= 4) db.exec("INSERT INTO qq_message_processing VALUES ('qq','processing',NULL,0)")
     if (version >= 5) db.exec("INSERT INTO owner_turn_requests VALUES ('turn','digest','retryable',NULL,NULL,NULL,0)")
+    if (version >= 11) {
+      const run = { tenantId: 'tenant', ownerUserId: 'owner', principalId: 'principal', agentId: 'agent', taskId: 't',
+        executionId: 'e', deviceId: 'd', workspaceId: 'ws', correlationId: 'trace', approvalId: 'a' }
+      const store = createExecutionStore(db)
+      const now = Date.now()
+      store.createTask({ ...run, subject: 'op', policyVersion: 'p', now, deadlineMs: now + 120000, budgetUnits: 3, maxAttempts: 1 })
+      store.requestApproval({ ...run, expectedAttempt: 1, now })
+      store.approveAndDispatch({ ...run, leaseExpiresAt: now + 60000, now })
+      store.startExecution({ ...run, now, leaseGeneration: 1 })
+      const artifacts = createSqliteArtifactService(db, { authorize: () => true, allowsText: () => true, now: () => now })
+      for (const backupPolicy of ['exclude', 'include']) {
+        artifacts.put({ ...run, source: 'device', scopeKey: 'owner:agent:owner:root:owner', artifactId: backupPolicy,
+          text: 'artifact-content-' + backupPolicy, expiresAt: now + 60000, backupPolicy })
+      }
+      db.prepare("INSERT INTO event_deliveries VALUES (?, 'pending', 0, NULL, 'pending')").run('b'.repeat(64))
+    }
     if (version >= 10) db.exec("INSERT INTO platform_host VALUES (1,'tenant','owner','agent',1,'active',9999)")
     if (version >= 8) db.exec(`
       INSERT INTO device_task_leases(id, scope_key, owner_user_id, task_id, device_id, working_dir, allowed_tool_kinds_json, constraints_json,
@@ -75,7 +93,7 @@ function backup(fixture, ...extra) {
   return run('backup', '--offline', '--config', fixture.config, '--snapshot', fixture.snapshot, '--redis', 'absent', ...extra)
 }
 test('recovers a clean directory from real Core configuration and WAL-mode state at each supported recovery generation', t => {
-  for (const version of [1, 9, 10]) {
+  for (const version of [1, 9, 10, 11]) {
     const fixture = createFixture(t, version)
     const { snapshot, restored, state } = fixture
     assert.equal(backup(fixture).code, 0)
@@ -93,6 +111,14 @@ test('recovers a clean directory from real Core configuration and WAL-mode state
       ['active', 'unknown', 'offline_restore_unconfirmed', null], ['completed', 'completed', null, null],
       ['previous', 'unknown', 'original', null], ['queued', 'unknown', 'offline_restore_unconfirmed', null],
     ])
+    if (version >= 11) {
+      assert.equal(db.prepare('SELECT status FROM executions').get().status, 'unknown')
+      assert.ok(db.prepare('SELECT revoked_at FROM execution_leases').get().revoked_at > 0)
+      assert.equal(db.prepare('SELECT result FROM event_deliveries').get().result, 'unknown')
+      assert.deepEqual(db.prepare('SELECT artifact_id FROM execution_artifacts').all().map(r => r.artifact_id), ['include'])
+      assert.equal(fs.readFileSync(path.join(snapshot, 'data', path.basename(state))).includes('artifact-content-exclude'), false)
+      assert.equal(fs.readFileSync(state).includes('artifact-content-exclude'), true)
+    }
     if (version >= 10) assert.equal(db.prepare('SELECT lease_id FROM platform_host').get().lease_id, null)
     if (version >= 9) {
       for (const table of ['device_task_leases', 'device_registry']) assert.ok(db.prepare('SELECT revoked_at FROM ' + table).get().revoked_at > 0)

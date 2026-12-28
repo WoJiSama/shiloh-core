@@ -109,6 +109,7 @@ export async function openStandardHost(config: Config, options: {
     if (!current()) throw new Error('Host configuration changed during startup')
     const { agentId, ownerUserId } = config.identity
     runtime = createStandaloneJarvisRuntime({
+      tenantId: config.identity.tenantId, principalId: config.identity.principalId,
       dataDir: config.dataDir, agentId, ownerUserId, personaLiving: config.personaLiving,
       scopedOwner: lease.scopedOwner, qqLegacyScopeOwner: null, diagnostics, allowsText,
       resolveChatBackend: () => config.modelPools.model.entries[0]!.backend,
@@ -150,6 +151,7 @@ export async function openStandardHost(config: Config, options: {
         authority, bindings, auth, services, execution: persistence.execution, commits: persistence.commits,
         allowsResponse: body => allowsText(typeof body === 'string' ? body : Buffer.from(body).toString('utf8')) })
       hub.wsDeviceServer.attachToHttpServer(server.server)
+      hub.wsDeviceV2.attachToHttpServer(server.server)
       hub.deviceOtaService.attachHttpDownloadRoute(server.server)
       address = await server.listen()
     }

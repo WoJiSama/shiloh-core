@@ -1,5 +1,5 @@
 import type { PlatformUserRef } from './agentBinding.js'
-import type { IncomingMessage } from './platformMessage.js'
+import type { IncomingMessage } from './incomingMessage.js'
 import type { FileReadGuard } from './agentFiles.js'
 
 /** Owned, turn-local input. No native path, signed URL or platform file ID. */

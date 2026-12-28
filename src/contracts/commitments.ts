@@ -1,7 +1,7 @@
 // 固定文字提醒账本与历史记录结构。
 import type {AgentBindingSnapshot,AgentBindingTurn,AgentConversationScope,ConversationAddress} from './agentBinding.js'
 import type {MessageActionPort} from './platformMessage.js'
-import type {AgentDeferredActionData} from './agentDeferredAction.js'
+import type {AgentDeferredActionData} from './deferredActionData.js'
 export interface CommitmentScheduleOnce { kind:'once'; time:number }
 export interface CommitmentScheduleDaily { kind:'daily'; time:string }
 export type CommitmentSchedule = CommitmentScheduleOnce | CommitmentScheduleDaily

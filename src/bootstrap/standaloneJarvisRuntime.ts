@@ -62,6 +62,11 @@ import { buildPersonaParticipationPrompt, resolvePersonaName as personaDisplayNa
 import { sanitizeFinalReplyText } from '../modules/conversation/domain/replySanitizer.js'
 import { allowsCompanionIdentifier, companionDisplayText, companionToolLabel } from '../modules/devices/domain/companionPresentation.js'
 import { createShilohMoodService, type ShilohMoodSnapshot } from '../modules/devices/infrastructure/shilohMoodService.js'
+import type { ArtifactAuthorization, ArtifactService } from '../contracts/artifact.js'
+import { createSqliteArtifactService } from '../modules/storage/infrastructure/sqliteArtifactService.js'
+import { createExecutionStore, type ExecutionStore } from '../modules/storage/infrastructure/sqliteExecutionStore.js'
+import { createReadArtifactTool } from '../modules/kernel/infrastructure/readArtifactTool.js'
+import { createStandaloneDeviceV2 } from './standaloneDeviceV2.js'
 import { createWsDeviceServer, type WsDeviceServer } from '../modules/devices/infrastructure/wsDeviceServer.js'
 import { createMcpKernelBridge } from '../modules/extensions/infrastructure/mcpKernelBridge.js'
 import { screenKernelTraceIdentifier } from '../modules/kernel/domain/kernelOutput.js'
@@ -122,6 +127,9 @@ export interface StandaloneJarvisPersonaCatalog {
 }
 
 export interface StandaloneJarvisRuntimeOptions {
+  readonly tenantId?: string
+  readonly principalId?: string
+  readonly authorizeArtifact?: (request: ArtifactAuthorization) => boolean
   readonly dataDir: string
   readonly agentId: string
   readonly ownerUserId: string
@@ -198,6 +206,9 @@ export interface StandaloneJarvisRuntime {
   readonly mcpBridge: McpKernelBridgePort
   readonly qqRouter: QqKernelRouterPort
   readonly wsDeviceServer: WsDeviceServer
+  readonly wsDeviceV2: ReturnType<typeof createStandaloneDeviceV2>
+  readonly executions: ExecutionStore
+  readonly artifacts: ArtifactService
   readonly eventBus: JarvisEventBus
   readonly ownerBridge: JarvisOwnerBridge
   readonly kernel: AgentKernel
@@ -249,7 +260,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const now = options.now ?? Date.now
   const personaLiving = options.personaLiving ?? true
   const env = options.env ?? process.env
-  const { agentId, ownerUserId, diagnostics } = options
+  const { agentId, ownerUserId, diagnostics, tenantId = 'local', principalId = ownerUserId } = options
   const fetchDirect = options.fetchDirect ?? options.fetch
   const reportedModelErrors = new AsyncLocalStorage<Set<unknown>>()
   const activeTurnPersonaBlacklist = new AsyncLocalStorage<{ phrases: string[] }>()
@@ -290,6 +301,14 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       deferredBubblesByDevice.delete(deviceId)
     },
     now,
+  })
+  const executionScope = { tenantId, ownerUserId }
+  const executions = createExecutionStore(storage.database)
+  executions.recover({ ...executionScope, now: now() })
+  let leaseTimer: ReturnType<typeof setInterval> | undefined
+  const wsDeviceV2 = createStandaloneDeviceV2({
+    ...executionScope, database: storage.database, registry: deviceStores.registry,
+    now, v1Path: options.wsDevicePath ?? '/ws/devices',
   })
   const wsDeviceServer = createWsDeviceServer({
     gateway: deviceGateway,
@@ -462,6 +481,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   })
 
   const eventBus = createJarvisEventBus({
+    tenantId,
     storage,
     now,
     getQuietHours: () => currentSettings.quietHours.enabled
@@ -841,6 +861,15 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     ...(personaLiving ? { resolvePersonaHint: resolvePublicParticipationPersonaHint } : {}),
     allowsText,
   })
+  const artifacts = createSqliteArtifactService(storage.database, {
+    allowsText, now,
+    authorize(request) {
+      return !closed && !transportShutdown.signal.aborted && request.artifact.tenantId === tenantId &&
+        request.artifact.ownerUserId === ownerUserId && request.artifact.principalId === principalId &&
+        options.authorizeArtifact?.(request) === true
+    },
+  })
+  const readArtifact = createReadArtifactTool({ ...executionScope, principalId, service: artifacts })
   const kernel = createAgentKernel({
     storage,
     modelProvider,
@@ -949,7 +978,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       ? formatKernelGroupUserMessage({ senderId, senderName, text, ownerUserId: options.ownerUserId })
       : text,
     now,
-    toolResolver: ({ scope, platform, targetDeviceId }) => {
+    toolResolver: ({ scope, platform, targetDeviceId, taskId, executionId }) => {
       const qqSettings = currentSettings.qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS
       const extTools = options.extensionRegistry
         ? options.extensionRegistry.resolveTools({
@@ -965,7 +994,9 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         const deviceTools = scope.agentId === agentId ? deviceGateway.projectKernelTools({
           ownerUserId: options.ownerUserId, now, ...(targetDeviceId === undefined ? {} : { targetDeviceId }),
         }) : []
-        return [...tools, ...deviceTools, ...extTools, ...mcpTools]
+        const registered = [...tools, ...deviceTools, ...extTools, ...mcpTools].filter(tool => tool.name !== 'read_artifact')
+        if (taskId && executionId && options.authorizeArtifact && scope.agentId === agentId) registered.push(readArtifact)
+        return registered
       }
       return [
         ...tools.filter(tool => tool.readOnly === true && !tool.name.startsWith('jarvis_device_') && !tool.name.startsWith('shiloh_')),
@@ -1759,6 +1790,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     transportsClosed = true
     closingTransports = (async () => {
       transportShutdown.abort()
+      if (leaseTimer) clearInterval(leaseTimer)
       qqRouter.close?.()
       groupGovernanceEngine.close()
       innerLife?.stop()
@@ -1776,6 +1808,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       activeSseIterators.clear()
       await Promise.allSettled([
         wsDeviceServer.close(),
+        wsDeviceV2.close(),
         ...sseCleanups,
       ])
       for (const device of deviceGateway.listConnectedDevices()) {
@@ -1803,7 +1836,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     groupGovernanceEngine,
     mcpBridge,
     qqRouter,
-    wsDeviceServer,
+    wsDeviceServer, wsDeviceV2, executions, artifacts,
     eventBus,
     ownerBridge,
     kernel,
@@ -1832,6 +1865,13 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
           resolveReady()
         }
         if (closed || transportsClosed) return
+        leaseTimer = setInterval(() => {
+          try { executions.expireLeases({ ...executionScope, now: now() }) }
+          catch (error) {
+            reportDiagnostic({ stage: 'runtime', operation: 'execution_lease_expiry', outcome: 'failed', code: 'lease_expiry_failed', error }, true)
+          }
+        }, 15_000)
+        leaseTimer.unref()
         scheduler.start()
         eventWorker.start()
         memoryConsolidator.start()

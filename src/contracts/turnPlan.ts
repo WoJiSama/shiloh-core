@@ -1,5 +1,5 @@
 import type {InteractionKind} from './turnInteraction.js'
-import type {SemanticDecision} from './toolExecution.js'
+import type {SemanticDecision} from './semanticDecision.js'
 
 export type ToolChoice = string | {type?:string;function?:{name?:string}}
 export interface ForcedToolCall {id?:string;type?:string;function?:{name?:string;arguments?:string}}

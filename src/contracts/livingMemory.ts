@@ -4,7 +4,7 @@
  * - Shiloh Journal: authentic daily evening journal grounded strictly in persisted real evidence
  * - Vibe Feedback Samples: persona/scope-scoped phrasing preferences for natural reply tone
  */
-import type { TrustDomain, UnifiedScopeKey } from './unifiedStorage.js'
+import type { TrustDomain, UnifiedScopeKey } from './unifiedScope.js'
 import type { SimMoodState } from './simulation.js'
 
 export type OpenLoopStatus = 'open' | 'mentioned' | 'resolved' | 'expired'

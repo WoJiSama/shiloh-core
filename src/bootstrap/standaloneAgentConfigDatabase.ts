@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import type { ConfigSourceName, ConfigSources, SourceSnapshot } from './standaloneAgentConfigSources.js'
+import type { ConfigSourceName, ConfigSources, SourceSnapshot } from './standaloneAgentConfigTypes.js'
 
 const applicationId = 1397246275
 const sourceLimit = 2 * 1024 * 1024

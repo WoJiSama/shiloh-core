@@ -3,7 +3,7 @@ import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { AgentConsoleError } from '../contracts/agentConsole.js'
-import type { ConfigSources, ConfigSourceName, SourceSnapshot } from './standaloneAgentConfigSources.js'
+import type { ConfigSources, ConfigSourceName, SourceSnapshot } from './standaloneAgentConfigTypes.js'
 
 export interface ConfigTransactionHooks {
   ensureActorCurrent(): void

@@ -930,3 +930,36 @@ test('approved long-running tools retain a lease through their deadline and cann
     assert.equal(dispatches, 1)
   }
 })
+
+test('authorized artifact data goes to the current model round only and stays out of SSE, traces and working history', async t => {
+  const events: KernelStreamEvent[] = []
+  const marker = 'confidential evidence page'
+  let round = 0
+  const { kernel, storage } = setupKernel(t, {
+    async *streamCompletion(request) {
+      if (++round === 1) {
+        yield { type: 'tool_call_delta', index: 0, id: 'page', name: 'read_artifact', argumentsDelta: '{}' }
+        yield { type: 'done', finishReason: 'tool_calls' }
+      } else {
+        assert.equal(request.messages.at(-1)?.content, marker)
+        yield { type: 'text_delta', delta: 'Verified.' }
+        yield { type: 'done', finishReason: 'stop' }
+      }
+    },
+  }, {
+    persistToolBreadcrumbs: true,
+    toolResolver(input) {
+      assert.equal(input.executionId, 'run')
+      return [{ name: 'read_artifact', description: 'Read page', riskTier: 'L0_READ', readOnly: true,
+        parameters: { type: 'object', properties: {} },
+        async execute(_args, context) {
+          assert.equal(context.executionId, 'run')
+          return { status: 'succeeded', content: 'Page retrieved.', modelContent: marker }
+        } }]
+    },
+  })
+  const result = await kernel.runTurn(turn({ taskId: 'task', executionId: 'run' }), event => events.push(event))
+  assert.equal(result.status, 'completed')
+  assert.equal(round, 2)
+  assert.equal(JSON.stringify([result, events, await storage.working.listRecentMessages(ownerScope)]).includes(marker), false)
+})

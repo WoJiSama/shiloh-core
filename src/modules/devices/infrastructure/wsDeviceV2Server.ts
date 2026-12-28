@@ -1,0 +1,317 @@
+import type { IncomingMessage, Server } from 'node:http'
+import type { Duplex } from 'node:stream'
+import type { TLSSocket } from 'node:tls'
+import WebSocket, { WebSocketServer } from 'ws'
+import type { Cancel, DeviceProtocolV2Frame, Job, Receipt, Stream } from '../../../contracts/deviceProtocolV2.js'
+import {
+  DEVICE_PROTOCOL_V2_MAX_FRAME_BYTES,
+  DEVICE_PROTOCOL_V2_PATH,
+  DEVICE_PROTOCOL_V2_VERSION,
+  negotiateDeviceProtocolV2Capabilities,
+  parseDeviceProtocolV2Frame,
+  validateDeviceProtocolV2Frame,
+} from '../domain/deviceProtocolV2.js'
+
+type Dispatch = Job | Cancel
+type DeviceReceipt = Omit<Receipt, 'type'> & { readonly deviceId: string }
+
+export interface WsDeviceV2ServerOptions {
+  authenticate(deviceId: string, token: string): boolean
+  /** Commit/fingerprint this receipt atomically before returning. Throw on conflict or storage failure. */
+  acceptReceipt(receipt: DeviceReceipt): 'accepted' | 'duplicate'
+  /** Revalidate all dispatch claims and the effective negotiated risk tier against Hub state. */
+  authorizeJob?(deviceId: string, job: Dispatch, riskTier: JobRiskTier): boolean
+  /** Persist the start immediately before writing the frame, returning false on a duplicate or stale CAS. */
+  startJob?(deviceId: string, job: Job): boolean
+  /** Verify execution/lease ownership and accept this ordered stream fragment; false discards it. */
+  onStream?(deviceId: string, stream: Stream): boolean
+  now?: () => number
+  authenticationTimeoutMs?: number
+  authorizationCheckMs?: number
+  heartbeatMs?: number
+  maxConnections?: number
+  maxQueueFrames?: number
+  maxQueueBytes?: number
+}
+
+type JobRiskTier = Parameters<typeof negotiateDeviceProtocolV2Capabilities>[0][number]['riskTier']
+
+interface Identity {
+  readonly deviceId: string
+  readonly token: string
+  readonly capabilities: ReadonlyMap<string, JobRiskTier>
+}
+
+interface SendItem {
+  readonly data: string
+  readonly bytes: number
+  readonly dispatch?: Dispatch
+  rejected?: boolean
+}
+
+interface Connection {
+  readonly ws: WebSocket
+  readonly queue: SendItem[]
+  readonly streams: Map<string, { executionId: string; leaseGeneration: number; nextSequence: number | null }>
+  identity?: Identity
+  queuedBytes: number
+  sending: boolean
+  stopped: boolean
+}
+
+function rejectUpgrade(socket: Duplex, status: string): void {
+  socket.on('error', () => socket.destroy())
+  socket.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n', () => socket.destroy())
+}
+
+function isLoopback(address: string | undefined): boolean {
+  return address === '::1' || address === '127.0.0.1' || address === '::ffff:127.0.0.1'
+}
+
+export function createWsDeviceV2Server(options: WsDeviceV2ServerOptions) {
+  const {
+    now = Date.now,
+    authenticationTimeoutMs = 5_000,
+    authorizationCheckMs = 1_000,
+    heartbeatMs = 15_000,
+    maxConnections = 64,
+    maxQueueFrames = 32,
+    maxQueueBytes = 64 * 1024,
+  } = options
+  for (const value of [authenticationTimeoutMs, authorizationCheckMs, heartbeatMs, maxConnections, maxQueueFrames, maxQueueBytes]) {
+    if (!Number.isSafeInteger(value) || value < 1 || value > 2_147_483_647) throw new RangeError('Invalid device protocol v2 limit')
+  }
+
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: DEVICE_PROTOCOL_V2_MAX_FRAME_BYTES,
+    maxFragments: 256,
+    maxBufferedChunks: 256,
+    perMessageDeflate: false,
+    autoPong: false,
+  })
+  const attachments = new Map<Server, () => void>()
+  const connections = new Map<string, Connection>()
+  let closing: Promise<void> | undefined
+
+  function stop(connection: Connection, code?: number, reason?: string): void {
+    if (connection.stopped) return
+    connection.stopped = true
+    connection.queue.length = 0
+    connection.queuedBytes = 0
+    if (code) connection.ws.close(code, reason)
+    else connection.ws.terminate()
+  }
+
+  function authenticated(connection: Connection): connection is Connection & { identity: Identity } {
+    const { identity } = connection
+    if (connection.stopped || !identity) return false
+    try {
+      if (connections.get(identity.deviceId) === connection && options.authenticate(identity.deviceId, identity.token) === true) return true
+    } catch { /* Authorization lookup fails closed. */ }
+    stop(connection)
+    return false
+  }
+
+  function authorizedDispatch(connection: Connection & { identity: Identity }, dispatch: Dispatch): boolean {
+    const { deviceId, capabilities } = connection.identity
+    const riskTier = capabilities.get(dispatch.capability)
+    if (!riskTier || dispatch.expiresAt <= now()) return false
+    try { return options.authorizeJob?.(deviceId, dispatch, riskTier) === true } catch { return false }
+  }
+
+  function startJob(deviceId: string, job: Dispatch): boolean {
+    if (job.type !== 'job' || !options.startJob) return true
+    try { return options.startJob(deviceId, job) === true } catch { return false }
+  }
+
+  function flush(connection: Connection): void {
+    if (connection.sending || connection.stopped) return
+    while (connection.queue.length > 0) {
+      if (!authenticated(connection)) return
+      const item = connection.queue[0]!
+      if (item.dispatch && (!authorizedDispatch(connection, item.dispatch) ||
+          !startJob(connection.identity.deviceId, item.dispatch))) {
+        item.rejected = true
+        connection.queue.shift()
+        connection.queuedBytes -= item.bytes
+        continue
+      }
+
+      connection.sending = true
+      try {
+        connection.ws.send(item.data, error => {
+          connection.sending = false
+          if (connection.stopped) return
+          connection.queue.shift()
+          connection.queuedBytes -= item.bytes
+          if (error) stop(connection)
+          else flush(connection)
+        })
+      } catch {
+        stop(connection)
+      }
+      return
+    }
+  }
+
+  function enqueue(connection: Connection, frame: DeviceProtocolV2Frame, dispatch?: Dispatch): boolean {
+    if (connection.stopped) return false
+    if (frame.type === 'heartbeat' && connection.queue.length > 0) return false
+    const data = JSON.stringify(frame)
+    const bytes = Buffer.byteLength(data)
+    if (bytes > DEVICE_PROTOCOL_V2_MAX_FRAME_BYTES || connection.queue.length >= maxQueueFrames ||
+        connection.queuedBytes + bytes > maxQueueBytes) {
+      if (frame.type !== 'heartbeat') stop(connection, 4008, 'outbound_limit')
+      return false
+    }
+    const item: SendItem = { data, bytes, ...(dispatch ? { dispatch } : {}) }
+    connection.queue.push(item)
+    connection.queuedBytes += bytes
+    flush(connection)
+    return !connection.stopped && !item.rejected
+  }
+
+  function receiveStream(connection: Connection & { identity: Identity }, frame: Stream): void {
+    if (!options.onStream) return
+    const previous = connection.streams.get(frame.streamId)
+    if ((!previous && (frame.sequence !== 0 || connection.streams.size >= 256)) ||
+        (previous && (previous.executionId !== frame.executionId || previous.leaseGeneration !== frame.leaseGeneration ||
+          previous.nextSequence !== frame.sequence))) {
+      stop(connection, 4002, 'invalid_stream_sequence')
+      return
+    }
+    if (!options.onStream(connection.identity.deviceId, Object.freeze(frame))) return
+    const { executionId, leaseGeneration } = frame
+    connection.streams.set(frame.streamId, { executionId, leaseGeneration, nextSequence: frame.kind === 'end' ? null : frame.sequence + 1 })
+  }
+
+  function handleSocket(ws: WebSocket): void {
+    const connection: Connection = { ws, queue: [], streams: new Map(), queuedBytes: 0, sending: false, stopped: false }
+    const authTimer = setTimeout(() => stop(connection, 4003, 'authentication_timeout'), authenticationTimeoutMs)
+    const authCheck = setInterval(() => { if (connection.identity) authenticated(connection) }, authorizationCheckMs)
+    const heartbeat = setInterval(() => {
+      if (authenticated(connection)) enqueue(connection, { type: 'heartbeat', sentAt: now() })
+    }, heartbeatMs)
+    authTimer.unref()
+    authCheck.unref()
+    heartbeat.unref()
+    ws.on('close', () => {
+      clearTimeout(authTimer)
+      clearInterval(authCheck)
+      clearInterval(heartbeat)
+      stop(connection)
+      const id = connection.identity?.deviceId
+      if (id && connections.get(id) === connection) connections.delete(id)
+    })
+    ws.on('error', () => stop(connection))
+    ws.on('ping', data => {
+      if (connection.stopped || (connection.identity && !authenticated(connection))) return
+      if (ws.bufferedAmount + data.length + 14 > maxQueueBytes) {
+        stop(connection, 4008, 'outbound_limit')
+        return
+      }
+      ws.pong(data, false, error => { if (error) stop(connection) })
+    })
+    ws.on('message', (raw, isBinary) => {
+      if (connection.stopped) return
+      if (isBinary) { stop(connection, 4002, 'text_required'); return }
+      try {
+        const text = Buffer.isBuffer(raw) ? raw : Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw)
+        const frame = parseDeviceProtocolV2Frame(text.toString('utf8'))
+        if (!connection.identity) {
+          if (frame.type !== 'hello' || !frame.versions.includes(DEVICE_PROTOCOL_V2_VERSION)) {
+            stop(connection, 4002, 'unsupported_negotiation')
+            return
+          }
+          const { deviceId, token } = frame
+          if (options.authenticate(deviceId, token) !== true) {
+            stop(connection, 4003, 'authentication_failed')
+            return
+          }
+          const capabilities = negotiateDeviceProtocolV2Capabilities(frame.capabilities)
+          const old = connections.get(deviceId)
+          if (old) stop(old)
+          connection.identity = { deviceId, token, capabilities: new Map(capabilities.map(cap => [cap.id, cap.riskTier])) }
+          connections.set(deviceId, connection)
+          clearTimeout(authTimer)
+          enqueue(connection, { type: 'welcome', version: DEVICE_PROTOCOL_V2_VERSION, capabilities })
+          return
+        }
+
+        if (!authenticated(connection)) return
+        if (frame.type === 'heartbeat') return
+        if (frame.type === 'stream') { receiveStream(connection, frame); return }
+        if (frame.type === 'receipt' && connection.identity.capabilities.has('task.receipt')) {
+          const { executionId, leaseGeneration, status, evidenceSha256, artifactId } = frame
+          const disposition = options.acceptReceipt({
+            deviceId: connection.identity.deviceId, executionId, leaseGeneration, status, evidenceSha256,
+            ...(artifactId === undefined ? {} : { artifactId }),
+          })
+          if (disposition !== 'accepted' && disposition !== 'duplicate') { stop(connection); return }
+          enqueue(connection, { type: 'receipt_ack', executionId, leaseGeneration, disposition })
+          return
+        }
+        stop(connection, 4002, 'frame_not_allowed')
+      } catch { stop(connection, 4002, 'device_frame_rejected') }
+    })
+  }
+
+  return {
+    attachToHttpServer(server: Server): () => void {
+      const existing = attachments.get(server)
+      if (existing) return existing
+      function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+        const pathname = req.url?.split('?')[0]
+        if (pathname !== DEVICE_PROTOCOL_V2_PATH) {
+          if (server.listenerCount('upgrade') === 1) rejectUpgrade(socket, '404 Not Found')
+          return
+        }
+        if (req.url !== DEVICE_PROTOCOL_V2_PATH) { rejectUpgrade(socket, '400 Bad Request'); return }
+        const secure = (req.socket as TLSSocket).encrypted === true
+        const localHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/iu.test(req.headers.host ?? '')
+        if (!secure && (!localHost || !isLoopback(req.socket.remoteAddress) || !isLoopback(req.socket.localAddress))) {
+          rejectUpgrade(socket, '403 Forbidden')
+          return
+        }
+        if (closing || wss.clients.size >= maxConnections) {
+          rejectUpgrade(socket, '503 Service Unavailable')
+          return
+        }
+        wss.handleUpgrade(req, socket, head, handleSocket)
+      }
+      const detach = () => {
+        if (attachments.get(server) !== detach) return
+        attachments.delete(server)
+        server.off('upgrade', upgrade)
+      }
+      attachments.set(server, detach)
+      server.on('upgrade', upgrade)
+      return detach
+    },
+    getConnectedCount: () => connections.size,
+    revokeDevice(deviceId: string): void {
+      const connection = connections.get(deviceId)
+      if (connection) stop(connection)
+    },
+    sendJob(deviceId: string, job: Dispatch): boolean {
+      const connection = connections.get(deviceId)
+      if (!connection || !authenticated(connection)) return false
+      try {
+        const frame = validateDeviceProtocolV2Frame(JSON.parse(JSON.stringify(job)))
+        if ((frame.type !== 'job' && frame.type !== 'cancel') || !authorizedDispatch(connection, frame)) return false
+        if (connection.queue.some(({ dispatch }) => dispatch?.type === frame.type &&
+          dispatch.executionId === frame.executionId && dispatch.leaseGeneration === frame.leaseGeneration)) return false
+        return enqueue(connection, frame, frame)
+      } catch { return false }
+    },
+    close(): Promise<void> {
+      closing ??= new Promise<void>((resolve, reject) => {
+        wss.close(error => { if (error) reject(error); else resolve() })
+        for (const detach of attachments.values()) detach()
+        for (const ws of wss.clients) ws.terminate()
+      })
+      return closing
+    },
+  }
+}

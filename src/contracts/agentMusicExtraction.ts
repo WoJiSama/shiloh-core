@@ -1,5 +1,4 @@
 import type { AgentBindingSnapshot, ConversationAddress, PlatformUserRef } from './agentBinding.js'
-import type { AgentToolContext } from './agentTool.js'
 
 /** An already-visible official music reference; contains no native event or account credentials. */
 export interface AgentMusicShare {
@@ -29,4 +28,8 @@ export interface AgentMusicExtractionConfig {
   readonly operators: readonly PlatformUserRef[]
 }
 
-export type AgentMusicExtractionContext = Pick<AgentToolContext, 'signal' | 'isCurrent' | 'ensureCurrent'>
+export interface AgentMusicExtractionContext {
+  readonly signal: AbortSignal
+  isCurrent(): boolean
+  ensureCurrent?(): Promise<void>
+}

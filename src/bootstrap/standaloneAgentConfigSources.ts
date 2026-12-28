@@ -13,17 +13,9 @@ import { canReuseConfigMetadata, commitConfigTransaction, configMetadataReuseCut
 import type { ConfigRecoveryHooks, ConfigTransactionHooks, ConfigTransactionInspection, TransactionRoot } from './standaloneAgentConfigTransaction.js'
 export type { ConfigRecoveryHooks, ConfigTransactionHooks, ConfigTransactionInspection } from './standaloneAgentConfigTransaction.js'
 
-export type ConfigSourceName = 'host' | 'personas' | 'bindings'
-export type ConfigSources = Readonly<{ host: string; personas: string | undefined; bindings: string; format?: 'json' }>
-export interface SourceSnapshot {
-  readonly hostFile: string
-  readonly root: string
-  readonly revision: string
-  readonly versions: Readonly<Record<ConfigSourceName, string>>
-  readonly sources: ConfigSources
-  /** Opaque terminal transaction fence, also included in revision. */
-  readonly fence: string
-}
+import type { ConfigSourceName, ConfigSources, SourceSnapshot } from './standaloneAgentConfigTypes.js'
+export type { ConfigSourceName, ConfigSources, SourceSnapshot } from './standaloneAgentConfigTypes.js'
+
 interface Pin { readonly name: string; readonly stat: BigIntStats }
 interface Root { readonly hostFile: string; readonly root: string; readonly pins: readonly Pin[] }
 interface Guard { readonly signal: AbortSignal; ensureCurrent(): void }

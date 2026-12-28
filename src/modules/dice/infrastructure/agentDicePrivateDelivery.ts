@@ -5,9 +5,10 @@ import type {IncomingMessage} from '../../../contracts/platformMessage.js'
 import type {AgentDicePrivateRelayRequest} from '../../../contracts/agentDice.js'
 import {agentDiceSourceFingerprint} from './agentDiceSource.js'
 import {conversationAddressKey,isConversationAddress,isPlatformIdentifier} from '../../runtime/domain/agentBindings.js'
-import type {AgentDiceEffectReceipt} from './agentDiceState.js'
 
 export type {AgentDicePrivateRelayRequest,AgentDiceRelayGuard} from '../../../contracts/agentDice.js'
+export type AgentDiceEffectReceipt = { readonly state: 'sent'; readonly messageId: string } |
+  { readonly state: 'confirmed' | 'failed' | 'unknown' }
 export type AgentDicePrivateOrigin=AgentDicePrivateRelayRequest['origin']
 export interface AgentDicePrivateAttempt {readonly operationId:string;readonly index:number}
 export interface AgentDicePrivateDeliveryRef {readonly packId:string;readonly deliveryId:string;readonly originMessageId:string;readonly index:number}

@@ -49,11 +49,8 @@ export type AgentGiftReceipt =
   | { readonly state: 'failed'; readonly code?: string }
   | { readonly state: 'unknown' }
 
-export interface AgentGiftResult {
-  readonly state: 'confirmed' | 'failed' | 'unknown'
-  readonly completed: 0 | 1
-  readonly code?: string
-}
+import type { AgentGiftResult } from './qqActionResults.js'
+export type { AgentGiftResult } from './qqActionResults.js'
 
 export interface AgentGiftGuard {
   readonly signal: AbortSignal

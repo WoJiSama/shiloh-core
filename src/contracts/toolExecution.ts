@@ -40,7 +40,10 @@ export interface ToolSemanticContext {
  session?:{turnTrace?:{addModelCall(kind:string,duration:number):void;setToolRouting?(update:{planner?:{status:string;reason?:string}}):void}};
  prompt?:string;modelCommittedToDraw?:boolean
 }
-export interface SemanticDecision {intent:string;toolName?:string;params?:Record<string,unknown>;goal?:string}
+import type { SemanticDecision } from './semanticDecision.js'
+export type { SemanticDecision } from './semanticDecision.js'
+
+
 export interface SemanticToolHost {
  config:{intentAiConfig?:{intentAiUrl?:string;intentAiApikey?:string;intentAiModel?:string};toolsAiConfig?:{toolsAiUrl?:string;toolsAiApikey?:string;toolsAiModel?:string};persona?:unknown};
  toolInstances?:Record<string,unknown>;

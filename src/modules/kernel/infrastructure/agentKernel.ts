@@ -67,7 +67,7 @@ export interface AgentKernelOptions extends AgentKernelDependencies {
     readonly senderName: string
     readonly text: string
   }) => string
-  readonly toolResolver?: (input: {
+  readonly toolResolver?: (input: DeviceTaskBinding & {
     platform: string
     targetDeviceId?: string
     scope: UnifiedScopeKey
@@ -199,8 +199,9 @@ function parseJsonObject(json: string): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
-function taskBinding({ taskId, targetDeviceId, executionSubject, parentTaskId, workspaceId, leaseGeneration }: DeviceTaskBinding): DeviceTaskBinding {
+function taskBinding({ executionId, taskId, targetDeviceId, executionSubject, parentTaskId, workspaceId, leaseGeneration }: DeviceTaskBinding): DeviceTaskBinding {
   return {
+    ...(executionId === undefined ? {} : { executionId }),
     ...(taskId === undefined ? {} : { taskId }),
     ...(targetDeviceId === undefined ? {} : { targetDeviceId }),
     ...(executionSubject === undefined ? {} : { executionSubject }),
@@ -248,13 +249,14 @@ function readApprovalPayload(record: CommitmentRecord) {
   if (record.executionClass !== 'approval_deferred_action' || record.kind !== 'deferred_action' || record.riskTier !== 'L2_CONFIRM_REQUIRED') return null
   try {
     const { toolName, argumentsJson, turnId, callId, platform, accountId, connectionId, conversationId, personaId,
-      targetDeviceId, taskId, parentTaskId, executionSubject, workspaceId, leaseGeneration, remoteSummary, deviceOwnerId, approvedReadPath } = parseJsonObject(record.payloadJson)
+      targetDeviceId, taskId, executionId, parentTaskId, executionSubject, workspaceId, leaseGeneration, remoteSummary, deviceOwnerId, approvedReadPath } = parseJsonObject(record.payloadJson)
     if (typeof toolName !== 'string' || typeof argumentsJson !== 'string' || typeof turnId !== 'string'
       || typeof callId !== 'string' || typeof platform !== 'string') return null
     if (record.idempotencyKey !== `kernel-l2:${turnId}:${callId}` || record.title !== toolName) return null
     return { toolName, argumentsJson, turnId, callId, platform,
       ...(typeof targetDeviceId === 'string' ? { targetDeviceId } : {}),
       ...(typeof deviceOwnerId === 'string' ? { deviceOwnerId } : {}),
+      ...(typeof executionId === 'string' ? { executionId } : {}),
       ...(typeof taskId === 'string' ? { taskId } : {}),
       ...(typeof parentTaskId === 'string' ? { parentTaskId } : {}),
       ...(typeof executionSubject === 'string' ? { executionSubject } : {}),
@@ -426,8 +428,9 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
     return allowsOutputText?.(text) === false || allowsOutputText?.(quote) === false ? '' : quote
   }
 
-  function resolveTools(platform: string, scope: UnifiedScopeKey, classification: KernelTurnClassification, targetDeviceId?: string) {
-    const tools = options.toolResolver?.({ platform, scope, classification,
+  function resolveTools(platform: string, scope: UnifiedScopeKey, classification: KernelTurnClassification, binding: DeviceTaskBinding) {
+    const { targetDeviceId } = binding
+    const tools = options.toolResolver?.({ platform, scope, classification, ...taskBinding(binding),
       ...(targetDeviceId === undefined ? {} : { targetDeviceId }) }) ?? []
     return new Map(tools.filter(tool => {
       if (tool.name === staySilentTool.name) return false
@@ -897,7 +900,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         activePersonaExtensions = persona.applied.map(item => item.extensionId)
       }
 
-      const toolsByName = resolveTools(input.platform, scope, classification, input.targetDeviceId)
+      const toolsByName = resolveTools(input.platform, scope, classification, input)
       if (ambient) toolsByName.set(staySilentTool.name, staySilentTool)
       const excludedToolNames = input.excludeToolNames ?? []
       for (const name of excludedToolNames) toolsByName.delete(name)
@@ -1094,7 +1097,9 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
 
       function toolResult(call: KernelToolCall, output: KernelToolExecutionResult, executed = false): KernelStreamEvent {
         const content = screenText(truncateContextText(screenText(output.content), maxToolOutputChars))
-        turnMessages.push({ role: 'tool', toolCallId: call.id, name: call.name, content })
+        const modelContent = call.name === 'read_artifact' && executed && output.status === 'succeeded' && output.modelContent
+          ? screenText(truncateContextText(screenText(output.modelContent), maxToolOutputChars)) : content
+        turnMessages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: modelContent })
         if (output.status !== 'succeeded') hadToolFailure = true
         if (options.onTurnFailure && executed && output.status !== 'succeeded') failedTools.add(call.name)
         if (executed && options.persistToolBreadcrumbs) {
@@ -1537,7 +1542,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
 
     const executeApprovedTool = async () => {
       const classification = classifyKernelTurn({ scope, directlyAddressed: true, text: '', forcedIntent: 'explicit_task' })
-      const tool = resolveTools(payload.platform, scope, classification, payload.targetDeviceId).get(payload.toolName)
+      const tool = resolveTools(payload.platform, scope, classification, payload).get(payload.toolName)
       if (!tool || (payload.deviceOwnerId && tool.ownerUserId !== payload.deviceOwnerId)) {
         report('failed', 'tool_unknown_name')
         return await fail(`Unknown tool: ${payload.toolName}`)
