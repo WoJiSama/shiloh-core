@@ -12,6 +12,7 @@
     "allow-set-clipboard-monitoring",
     "allow-read-clipboard",
     "allow-write-clipboard",
+    "allow-sync-clipboard",
     "allow-capture-screen",
     "allow-hide-window"
   ]

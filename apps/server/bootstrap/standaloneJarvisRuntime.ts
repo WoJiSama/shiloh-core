@@ -68,6 +68,7 @@ import type { ArtifactAuthorization, ArtifactService } from '../../../packages/c
 import { createSqliteArtifactService } from '../../../packages/core/storage-sqlite/storage/infrastructure/sqliteArtifactService.js'
 import { createExecutionStore, type ExecutionStore } from '../../../packages/core/storage-sqlite/storage/infrastructure/sqliteExecutionStore.js'
 import { createReadArtifactTool } from '../modules/kernel/infrastructure/readArtifactTool.js'
+import { createStandaloneTransfers } from './standaloneTransfers.js'
 import { createStandaloneQuota } from './standaloneQuota.js'
 import { createDeviceEnrollment } from './deviceEnrollment.js'
 import { createStandaloneWorkDispatcher } from './standaloneWorkDispatcher.js'
@@ -218,6 +219,7 @@ export interface StandaloneJarvisRuntime {
   readonly wsDeviceServer: WsDeviceServer
   readonly jobs: ReturnType<typeof createStandaloneWorkDispatcher>
   readonly enrollment: ReturnType<typeof createDeviceEnrollment>
+  readonly transfers: ReturnType<typeof createStandaloneTransfers>
   readonly wsDeviceV2: ReturnType<typeof createStandaloneDeviceV2>
   readonly executions: ExecutionStore
   readonly artifacts: ArtifactService
@@ -301,7 +303,10 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   mkdirSync(dbDir, { recursive: true })
 
   const unifiedDbPath = path.join(dbDir, 'jarvis-unified.sqlite')
-  const storage = createSqliteUnifiedStorage({ filename: unifiedDbPath, now: now() })
+  const storage = createSqliteUnifiedStorage({ filename: unifiedDbPath, now: now(),
+    afterGlobalErasure:(agent,subject)=>{
+      if(agent===agentId && (subject===principalId || subject===ownerUserId)) transfers.purgePending()
+    } })
   if (options.qqLegacyScopeOwner !== undefined) storage.qq?.configureLegacyOwner(options.qqLegacyScopeOwner)
   const otherQqAgents = new Set((options.qqAgentIds ?? []).filter(id => id !== options.agentId))
   const deviceStores = openSqliteDeviceStores({ database: storage.database, now: now() })
@@ -323,7 +328,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const enrollment: ReturnType<typeof createDeviceEnrollment> = createDeviceEnrollment({
     ...executionScope, database: storage.database, deviceId: options.deviceId ?? 'hub', env, now,
     profileReport:quota.report,
-    online: () => wsDeviceV2.getConnectedDeviceIds(), disconnect: id => wsDeviceV2.revokeDevice(id),
+    online: () => wsDeviceV2.getConnectedDeviceIds(), disconnect: id => { wsDeviceV2.revokeDevice(id); transfers.revoke(id) },
   })
   const wsDeviceV2: ReturnType<typeof createStandaloneDeviceV2> = createStandaloneDeviceV2({
     enrollment,
@@ -381,6 +386,9 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     },
   ) as AgentSecretTextCheck
 
+  const transfers:ReturnType<typeof createStandaloneTransfers>=createStandaloneTransfers({
+    db:storage.database, directory:dbDir,...executionScope,agentId,principalId,now,allowsText,signal:transportShutdown.signal,enrollment,
+  })
   const jobs: ReturnType<typeof createStandaloneWorkDispatcher> = createStandaloneWorkDispatcher({
     db:storage.database, identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},
     quota,executions, now, signal:transportShutdown.signal, allowsText, env, send:wsDeviceV2.sendJob,
@@ -1929,7 +1937,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     groupGovernanceEngine,
     mcpBridge,
     qqRouter,
-    jobs, enrollment, wsDeviceServer, wsDeviceV2, executions, artifacts,
+    jobs, enrollment, transfers, wsDeviceServer, wsDeviceV2, executions, artifacts,
     pluginHost: {
       list: plugins.host.list, isRunning: plugins.host.isRunning,
       async stop(id) {
@@ -1971,6 +1979,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
           try {
             executions.expireLeases({ ...executionScope, now: now() })
             jobs.expire()
+            transfers.sweep()
           }
           catch (error) {
             reportDiagnostic({ stage: 'runtime', operation: 'execution_lease_expiry', outcome: 'failed', code: 'lease_expiry_failed', error }, true)
@@ -2014,6 +2023,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         ])
         embeddingAdapter.dispose()
         await mcpBridge.close()
+        transfers.close()
         deviceStores.close()
         await storage.close()
         await turnTraceStore.waitForIdle?.()

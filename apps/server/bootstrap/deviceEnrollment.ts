@@ -188,9 +188,9 @@ export function createDeviceEnrollment({ database: db, tenantId, ownerUserId, de
       const row = get(id)
       return !row || (row.status === 'approved' && (!row.preauthorized || ['device.status','task.receipt'].includes(capability)))
     },
-    secure(req: IncomingMessage) {
+    secure(req: IncomingMessage, consoleSession = false) {
       const host = req.headers.host
-      if (!host || req.headers.origin || req.headers.cookie) return false
+      if (!host || (!consoleSession && (req.headers.origin || req.headers.cookie))) return false
       if (proxy && req.socket.remoteAddress === env.SHILOH_TRUSTED_PROXY_IP?.trim() && req.headers['x-forwarded-proto'] === 'https' &&
           host === new URL(proxy).host && req.headers['x-forwarded-host'] === host) return true
       if ((req.socket as TLSSocket).encrypted) return host === new URL(endpoint ?? 'https://localhost').host

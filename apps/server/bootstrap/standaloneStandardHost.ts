@@ -134,7 +134,7 @@ export async function openStandardHost(config: Config, options: {
         ...(settings.tokenEnv ? { tokenEnv: settings.tokenEnv } : {}),
         ...(settings.legacyUserFile ? { legacyUserFile: settings.legacyUserFile } : {}),
         policy: {
-          operations: [...AGENT_CONSOLE_SERVICES.map(service => service.operation), 'bindings.list', 'bindings.read', 'agents.read', 'connections.read', 'observe.host'],
+          operations: [...AGENT_CONSOLE_SERVICES.map(service => service.operation), 'bindings.list', 'bindings.read', 'agents.read', 'connections.read', 'observe.host', 'transfers.files', 'transfers.clipboard'],
           authorize: async (_principal, _operation, binding) => binding ? 'denied' : 'allowed',
         },
       }, options.sessions)
@@ -148,7 +148,7 @@ export async function openStandardHost(config: Config, options: {
       ]
       services.push(createStandaloneAgentWorkspace({ bindings, auth, agents: () => config.workspaceAgents,
         connections: () => [], services: () => services, configState: persistence.state }))
-      server = createStandaloneAgentConsole({ enrollment: hub.enrollment, frontendDir: settings.frontendDir, host: settings.host, port: settings.port,
+      server = createStandaloneAgentConsole({ transfers: hub.transfers, enrollment: hub.enrollment, frontendDir: settings.frontendDir, host: settings.host, port: settings.port,
         authority, bindings, auth, services, execution: persistence.execution, commits: persistence.commits,
         allowsResponse: body => allowsText(typeof body === 'string' ? body : Buffer.from(body).toString('utf8')) })
       hub.wsDeviceServer.attachToHttpServer(server.server)

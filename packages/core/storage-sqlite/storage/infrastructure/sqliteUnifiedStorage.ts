@@ -19,6 +19,7 @@ import { createSqliteRemoteOpsStore } from './sqliteRemoteOpsStore.js'
 import { clearSubjectWorkingSummaries, createSqliteWorkingMemoryStore } from './sqliteWorkingMemoryStore.js'
 
 export interface SqliteUnifiedStorageOptions extends Omit<SqliteOpenOptions, 'filename'> {
+  readonly afterGlobalErasure?: (agentId:string,subjectId:string) => void
   readonly filename?: string
   readonly now?: number
 }
@@ -39,7 +40,7 @@ function readCount(row: Record<string, unknown> | undefined): number {
  * and binds Working Memory, Long-Term Memory, and Unified Commitments to the same database handle.
  */
 export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions = {}): SqliteUnifiedStorage {
-  const { now, filename = ':memory:', ...openOptions } = options
+  const { now, afterGlobalErasure, filename = ':memory:', ...openOptions } = options
   const db = openUnifiedSqliteDatabase({ ...openOptions, filename })
   try {
     if (!openOptions.readOnly) {
@@ -75,7 +76,7 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
       const scopeKey = validScope ? serializeUnifiedScopeKey(validScope) : null
       const redactionScopeKey = scopeKey ?? ''
 
-      return runSqliteTransaction(db, () => {
+      const result = runSqliteTransaction(db, () => {
         // 1. Upsert memory_redactions rule (empty string scope_key denotes global rule in SQLite schema).
         const previous = db.prepare(`
           SELECT disabled, erased_before_at, updated_at
@@ -188,6 +189,8 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
 
         return { longTermRedacted, openLoopsDeleted, workingPurged, commitmentsCancelled }
       })
+      if (scopeKey===null) afterGlobalErasure?.(agentId,subjectId)
+      return result
     },
     async health(): Promise<UnifiedStorageHealth> {
       const schemaVersion = getUnifiedSqliteSchemaVersion(db)

@@ -5,6 +5,7 @@ fn main() {
         "set_clipboard_monitoring",
         "read_clipboard",
         "write_clipboard",
+        "sync_clipboard",
         "capture_screen",
         "hide_window",
     ];

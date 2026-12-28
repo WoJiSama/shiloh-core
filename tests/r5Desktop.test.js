@@ -14,6 +14,7 @@ const json = (path, directory) => JSON.parse(read(path, directory))
 const main = read('main.rs', rust)
 const enrollment = read('enrollment.rs', rust)
 const clipboard = read('clipboard.rs', rust)
+const clipboardSync = read('clipboard_sync.rs', rust)
 const screen = read('screen.rs', rust)
 const transport = read('transport.rs', rust)
 const config = json('tauri.conf.json', native)
@@ -22,7 +23,7 @@ const view = read('ui/src/App.vue', desktop)
 const sorted = values => [...values].sort()
 const allCommands = [
   'capture_screen', 'desktop_state', 'enroll', 'hide_window',
-  'read_clipboard', 'set_clipboard_monitoring', 'write_clipboard',
+  'read_clipboard', 'set_clipboard_monitoring', 'sync_clipboard', 'write_clipboard',
 ]
 const commandArguments = {
   capture_screen: [],
@@ -31,10 +32,14 @@ const commandArguments = {
   hide_window: [],
   read_clipboard: [],
   set_clipboard_monitoring: ['enabled'],
+  sync_clipboard: ['command', 'deviceId'],
   write_clipboard: ['originId', 'text'],
 }
 
 function appCalls(callee) {
+  return [view,read('ui/src/ClipboardSync.vue',desktop)].flatMap(component=>componentCalls(callee,component))
+}
+function componentCalls(callee,view) {
   const script = /<script\b[^>]*>([\s\S]*?)<\/script>/u.exec(view)?.[1]
   assert.ok(script, 'The packaged Vue view has a script')
   const source = ts.createSourceFile('App.ts', script, ts.ScriptTarget.Latest, true)
@@ -53,10 +58,10 @@ function appCalls(callee) {
 
 test('Vue calls only registered Tauri commands with matching argument names', () => {
   const nativeSignatures = new Map()
-  for (const source of [main, clipboard, screen]) {
+  for (const source of [main, clipboard, clipboardSync, screen]) {
     const declarations = source.matchAll(/#\[tauri::command\]\s*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*\(([^)]*)\)/gu)
     for (const [, name, parameters] of declarations) {
-      const argumentsFromWebview = [...parameters.matchAll(/\b(\w+)\s*:\s*(String|bool)\b/gu)]
+      const argumentsFromWebview = [...parameters.matchAll(/\b(\w+)\s*:\s*(String|bool|Command)\b/gu)]
         .map(([, argument]) => argument.replace(/_([a-z])/gu, (_, letter) => letter.toUpperCase()))
       nativeSignatures.set(name, sorted(argumentsFromWebview))
     }

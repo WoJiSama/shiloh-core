@@ -164,7 +164,7 @@
 
 ## R7a · 双轨路由与共享配额
 
-提交 `feat(r7a): route guarded model streams and reserve shared subscription quotas`。覆盖 D5、D6、D8、E13、E15、E24–E26 与 E30 的切号边界。版本溯源见 [上游台账](UPSTREAM-LICENSES.md)，计量语义和配置见 [QUOTAS.md](QUOTAS.md)。
+提交 `d3e9dae891be57e345250866f7e86cb48ff98ae5` · `feat(r7a): route guarded model streams and reserve shared subscription quotas`。覆盖 D5、D6、D8、E13、E15、E24–E26 与 E30 的切号边界。版本溯源见 [上游台账](UPSTREAM-LICENSES.md)，计量语义和配置见 [QUOTAS.md](QUOTAS.md)。
 
 - `standaloneModelPool.ts` 与内核按真实会话或 Agent 选择粘性路由，共享请求计数和超时。控制台更改 URL 清除旧密钥引用与草稿。环境变量在使用时读取。原有两项 UI 用例隐含了编辑地址后继续使用旧密钥的假设，已改验显式重填及保留未改动渠道。
 - SQLite v15 中，`sqliteQuotaLedger.ts` 按租户、主人、供应商、共享主体、模型组、窗口类别及具体窗口预留与对账。`standaloneQuota.ts` 接入主对话 HTTP、版本化档案和任务中心。CLI 预留进审批事务，结算跟随执行状态，跨设备共享额度，未知结果不释放。经主机配置且确认累计语义的 API 请求头才会计入官方值。
@@ -180,3 +180,19 @@
 | `npm run eval:v2`、`npm run release:verify` | 离线场景 24/24，必过项 12/12，pass@3 与 pass^3 都为 1。提交前工作树制品通过 |
 | `node --test --test-concurrency=1 tests/agentMindMapRenderer.test.js tests/agentModrinthCardRenderer.test.js tests/agentTextImageRenderer.test.js tests/textImageDocument.browser.test.js` | 63/0/0，23.3 秒退出。首轮阶段门禁曾在 63 项断言后有两个测试工作进程未退出，终止受影响的本轮子进程后该轮按失败处理。Windows 离线夹具改为独立调试管道并禁用崩溃报告，附加浏览器测试串行运行。未改变产品、CI 或 portable 套件 |
 | `npm run verify:phase` | 复跑通过。类型、边界 6/0/0、协议生成、控制台构建/检查/测试 42 文件 524/0/0、迁移与离线评测通过。test:portable 624 文件 6,090/0/19，另 Chrome 4 文件 63/0/0。后端合计 6,153/0/19，环境限制 209 文件。独立 eval 与 release:verify 同步复跑通过 |
+
+## R7b · 文件互传与跨端剪贴板
+
+提交 `feat(r7b): isolate ticketed local file transfers and consent-based clipboard sync`。覆盖 D11、D20、E4、E11、E12、E16、E27、E30。协议、存储与部署详见 [本机互传](TRANSFERS.md) 和 [设备剪贴板](CLIPBOARD.md)。
+
+- `standaloneTransfers.ts`、`localObjectStore.ts`、`clipboardStore.ts` 仅开放设备授权或同源主人认证。随机对象 ID、一次性单设备票、逐段校验、限额预留、原子发布、TTL 与删除清理。临时正文、索引、缓存、缩略图和上传中间态独立存放，默认不入核心备份。SQLite v16 仅记录所有者清理代次。遗忘事务提交后同步清理，重启或下次读取前补偿。
+- `TransferPanel.vue` 在浏览器主动打开后读取。文件使用独立 HTTP，满足非回环 TLS 要求。原生 `clipboard_sync.rs` 和 Vue `ClipboardSync.vue` 仅在同意后传输文本。来源、去重、回放防环和离线墓碑与 AI、记忆、插件权限隔离。初始 IPC 测试清单缺少新组件和命令，已扩展解析实际 Vue/原生签名及 ACL，复跑 8/0/0。
+- 私有目录需由单 Hub 独占。Windows 检查目录链及句柄身份，不能替代 OS 目录权限。过滤器无法识别全部秘密。设备端每次启动重新授权自动同步，未知来源仅允许手动，快捷键作用于剪贴板窗口。长期去重摘要最多 131072 个，超限拒收。未操作真实剪贴板或账户，未运行 cargo 和实机托盘。
+
+| 实跑命令 | 结果 |
+| --- | --- |
+| `npm run verify:phase` | 通过。类型、边界 6/0/0、协议、迁移及离线评测均通过。test:portable 628 文件 6,105/0/19，附加 Chrome 4 文件 63/0/0，合计 6,168/0/19，另 209 文件受环境限制。控制台构建、检查、测试 42 文件 524/0/0 |
+| `npm --prefix clients/desktop-tauri/ui run typecheck`、`test`、`build` | 全通过，3 文件 24/0/0 |
+| `node tests/hubConsoleSmoke.mjs` | 真实本机 Hub 和 Chrome 通过，含上传文件、发送文本、HTML 转义和收起清空视图 |
+| `npm run test:r7b` | 8 文件，32/0/1，跳过 Redis 校验器，含独立 HTTP、回放、备份排除与撤权。最初回环夹具曾在 Windows 关闭宿主前清理临时目录，修正关闭次序后源码复验 2/0/0 |
+| `npm run eval:v2`、`npm run release:verify` | 场景 24/24，安全 12/12，pass@3 与 pass^3 均为 1，提交前本地制品校验通过 |

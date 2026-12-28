@@ -1601,7 +1601,7 @@ return 1`
     if (config.console.enabled) {
       const authority = consoleAuthority, persistence = consolePersistence!
       const bindings = managementBindings
-      const operations = [...AGENT_CONSOLE_SERVICES.map(service => service.operation), 'bindings.list', 'bindings.read', 'agents.read', 'connections.read', 'observe.host']
+      const operations = [...AGENT_CONSOLE_SERVICES.map(service => service.operation), 'bindings.list', 'bindings.read', 'agents.read', 'connections.read', 'observe.host', 'transfers.files', 'transfers.clipboard']
       consoleAuth = await openStandaloneAgentConsoleAuth({
         userFile: config.console.userFile,
         authority,
@@ -1789,7 +1789,7 @@ return 1`
         }), sharedGroup: binding => binding.target.kind === 'group' && config.memorySpaces.available(binding.target),
         services: () => services, configState: persistence.state }))
       services.push(...jarvisRuntime.services)
-      consoleHost = createStandaloneAgentConsole({ enrollment: jarvisRuntime.enrollment, frontendDir: config.console.frontendDir, host: config.console.host, port: config.console.port,
+      consoleHost = createStandaloneAgentConsole({ transfers: jarvisRuntime.transfers, enrollment: jarvisRuntime.enrollment, frontendDir: config.console.frontendDir, host: config.console.host, port: config.console.port,
         authority, bindings, auth: consoleAuth, services, execution: persistence.execution, commits: persistence.commits,
         ...(managedRestart ? { requestRestart } : {}),
         allowsResponse: body => allowsSecretText(typeof body === 'string' ? body : Buffer.from(body).toString('utf8')),

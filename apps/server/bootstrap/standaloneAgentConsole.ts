@@ -140,6 +140,7 @@ function compile(service: AgentConsoleService) {
 /** HTTP only: services own durable state, current authorization, config CAS and native dispatch. */
 export function createStandaloneAgentConsole(options: AgentConsolePorts & {
   frontendDir: string; host?: string; port?: number
+  transfers?: ReturnType<typeof import('./standaloneTransfers.js').createStandaloneTransfers>
   enrollment?: {
     bind(address: string, port: number): void
     receive(path: string, req: http.IncomingMessage, data: AgentConsoleJson): AgentConsoleJson
@@ -210,6 +211,23 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
         try { origin = new URL(req.headers.origin) } catch { return fail('forbidden') }
         if (!['http:', 'https:'].includes(origin.protocol) || origin.host !== req.headers.host) return fail('forbidden')
       }
+    }
+    function transfer(prefix:string, permission:AgentConsoleGuard, consoleId?:string, credentials?:AgentConsoleCredentials) {
+      if (!options.transfers || req.url!==url.pathname || !req.url.startsWith(prefix+'/')) return fail('not_found')
+      return options.transfers.handle({req,res,path:url.pathname.slice(prefix.length),guard:permission,
+        ...(consoleId===undefined?{}:{consoleId}),
+        read:async limit=>{
+          const data=jsonBody(await readBody(req,limit),req.headers['content-type']??'')
+          if (exposesCredential(JSON.stringify(data),credentials)) return fail('forbidden')
+          return data
+        },
+        reply:value=>json(res,value,200,credentials,permission),
+      })
+    }
+    if (url.pathname.startsWith('/device/v2/files') || url.pathname==='/device/v2/clipboard') {
+      const execution=options.execution
+      const signal=AbortSignal.any([controller.signal,lifetime.signal,options.authority.signal,...execution?[execution.signal]:[]])
+      return transfer('/device/v2',currentGuard(signal,()=>authorityCurrent() && (!execution||execution.isCurrent())))
     }
     if (options.enrollment && ['/device/v2/enroll','/device/v2/enrollment-status','/device/v2/profiles/report'].includes(url.pathname)) {
       if (req.method !== 'POST' || req.url !== url.pathname) return fail('invalid_request')
@@ -299,6 +317,12 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
       permissionGuard.ensureCurrent()
       if (result === 'unavailable') return fail('unavailable')
       if (result !== 'allowed') return fail('forbidden')
+    }
+    if (url.pathname.startsWith('/api/transfers/')) {
+      if (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site']!=='same-origin' ||
+        req.headers['x-shiloh-transfer']!=='1') return fail('forbidden')
+      await authorize(url.pathname==='/api/transfers/clipboard'?'transfers.clipboard':'transfers.files')
+      return transfer('/api/transfers',actorGuard,principal.id,credentials)
     }
     if (url.pathname === '/api/bindings') {
       if (req.method !== 'GET') return fail('method_not_allowed')

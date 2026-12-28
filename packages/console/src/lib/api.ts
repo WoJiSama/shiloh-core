@@ -121,6 +121,18 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
     throw error
   }
 }
+export async function downloadTransfer(objectId: string, ticket: string, signal: AbortSignal) {
+  if (!/^[0-9a-f-]{36}$/u.test(objectId) || !/^[A-Za-z0-9_-]{43}$/u.test(ticket)) throw new Error('无效的下载凭证')
+  const headers = new Headers({ 'x-shiloh-ticket': ticket, 'x-shiloh-transfer': '1' })
+  if (storedToken) headers.set('x-console-token', storedToken)
+  const response = await fetch('/api/transfers/files/' + objectId, {
+    signal, headers, credentials: 'same-origin', redirect: 'error', cache: 'no-store'
+  })
+  if (!response.ok || response.headers.get('content-type') !== 'application/octet-stream' ||
+      !response.headers.get('content-disposition')?.startsWith('attachment;')) throw new Error('下载失败，请刷新重试')
+  return response.arrayBuffer()
+}
+
 export function imageUrl(path: string): string {
   if (!path || /^(data:|blob:)/.test(path)) return path
   const url = new URL(path, location.origin)

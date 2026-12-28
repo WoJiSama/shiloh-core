@@ -537,6 +537,27 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
       ) STRICT;
     `,
   },
+  {
+    version: 16,
+    name: 'ephemeral_owner_cleanup',
+    sql: `
+      CREATE TABLE ephemeral_owner_cleanup (
+        tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, agent_id TEXT NOT NULL, principal_id TEXT NOT NULL,
+        generation INTEGER NOT NULL DEFAULT 0, cleaned INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(tenant_id,owner_user_id,agent_id,principal_id)
+      ) STRICT;
+      CREATE TRIGGER ephemeral_erasure_insert AFTER INSERT ON memory_redactions WHEN NEW.scope_key=''
+      BEGIN
+        UPDATE ephemeral_owner_cleanup SET generation=generation+1
+        WHERE agent_id=NEW.agent_id AND (principal_id=NEW.subject_id OR owner_user_id=NEW.subject_id);
+      END;
+      CREATE TRIGGER ephemeral_erasure_update AFTER UPDATE ON memory_redactions WHEN NEW.scope_key=''
+      BEGIN
+        UPDATE ephemeral_owner_cleanup SET generation=generation+1
+        WHERE agent_id=NEW.agent_id AND (principal_id=NEW.subject_id OR owner_user_id=NEW.subject_id);
+      END;
+    `,
+  },
 ]
 
 function migrateDeferredActions(db: DatabaseSync, now: number): void {

@@ -10,13 +10,13 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 
-#[derive(Serialize)]
+#[derive(PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardText {
-    text: String,
-    source_app: String,
+    pub(crate) text: String,
+    pub(crate) source_app: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    origin_id: Option<String>,
+    pub(crate) origin_id: Option<String>,
 }
 
 #[derive(Clone, PartialEq)]

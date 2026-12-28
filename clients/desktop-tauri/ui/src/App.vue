@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import ClipboardSync from './ClipboardSync.vue'
 import { hasNative, invoke, listen, type ClipboardValue, type DesktopState } from './bridge'
 import {
   addToShelf, builtInSkins, isShelfEntry, maxShelfItems, maxSkinBytes, maxToolChars,
@@ -19,6 +20,8 @@ const message = ref('')
 const enrollmentFailure = '???????????????????'
 const notice = computed(() => state.value.lastError ? enrollmentFailure : message.value)
 const maxInvitationBytes = 4096
+const syncMonitor = ref(false)
+const clipboardSync = ref<InstanceType<typeof ClipboardSync> | null>(null)
 const collect = ref(readSetting('collect') === 'on')
 const toolsEnabled = ref(readSetting('tools') === 'on')
 const theme = ref<Theme>(loadTheme())
@@ -85,7 +88,7 @@ watch(collect, value => {
   collectionVersion += 1
   save('collect', value ? 'on' : 'off')
   if (!value) clearShelf()
-  if (clipboardListening) setClipboardMonitoring(value)
+  if (clipboardListening) setClipboardMonitoring(value || syncMonitor.value)
 }, { flush: 'sync' })
 watch(shelf, value => save('shelf', JSON.stringify(value)))
 watch(sources, values => {
@@ -114,6 +117,13 @@ function setClipboardMonitoring(enabled: boolean) {
     .catch(() => {
       if (!disposed && version === collectionVersion) message.value = '????????????'
     })
+}
+function syncMonitoring(enabled: boolean) {
+  syncMonitor.value = enabled
+  if (clipboardListening) setClipboardMonitoring(collect.value || enabled)
+}
+function copySynced(entry: { text: string; sourceApp: string; entryId: string; createdAt: number }) {
+  return copy({ text: entry.text, sourceApp: entry.sourceApp, originId: entry.entryId, time: entry.createdAt })
 }
 async function onClipboardChanged() {
   if (!collect.value || disposed) return
@@ -191,7 +201,10 @@ onMounted(async () => {
   if (!hasNative) return
   const subscriptions = await Promise.allSettled([
     listen<DesktopState>('desktop-state', value => { stateVersion += 1; state.value = value }),
-    listen<null>('clipboard-changed', onClipboardChanged),
+    listen<null>('clipboard-changed', () => {
+      clipboardSync.value?.clipboardChanged()
+      void onClipboardChanged()
+    }),
     listen<string>('desktop-enrollment-error', () => {
       if (disposed) return
       stateVersion += 1
@@ -326,6 +339,16 @@ onUnmounted(() => {
           <p v-if="state.deviceId" class="device-id">设备 ID <code>{{ state.deviceId }}</code></p>
         </div>
       </section>
+      <ClipboardSync
+        v-if="hasNative && state.phase === 'approved' && state.deviceId"
+        v-show="tab === 'shelf'"
+        :key="state.deviceId"
+        ref="clipboardSync"
+        :active="tab === 'shelf'"
+        :device-id="state.deviceId"
+        @monitoring="syncMonitoring"
+        @copy="copySynced"
+      />
     </main>
   </div>
 </template>

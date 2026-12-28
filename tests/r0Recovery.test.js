@@ -38,6 +38,11 @@ function createFixture(t, version) {
   fs.writeFileSync(path.join(data, 'jarvis-settings.json'), '{}')
   fs.mkdirSync(path.join(data, '.agent-media-relay-artifacts'))
   fs.writeFileSync(path.join(data, '.agent-media-relay-artifacts', 'upload.mp4'), 'temporary')
+  for (const relative of ['objects/temporary.body','objects/temporary.meta','objects/test.thumbnail','objects/test.cache','objects/test.part','clipboard/clipboard.sqlite']) {
+    const target=path.join(data,'ephemeral-v2',relative)
+    fs.mkdirSync(path.dirname(target),{recursive:true})
+    fs.writeFileSync(target,'must-not-enter-core-backup')
+  }
   const game = path.join(data, 'games', 'a'.repeat(64), 'turtle-soup')
   fs.mkdirSync(game, { recursive: true })
   fs.writeFileSync(path.join(game, 'deadline-origins.json'), '{}')
@@ -98,7 +103,7 @@ function backup(fixture, ...extra) {
   return run('backup', '--offline', '--config', fixture.config, '--snapshot', fixture.snapshot, '--redis', 'absent', ...extra)
 }
 test('recovers a clean directory from real Core configuration and WAL-mode state at each supported recovery generation', t => {
-  for (const version of [1, 9, 10, 15]) {
+  for (const version of [1, 9, 10, 16]) {
     const fixture = createFixture(t, version)
     const { snapshot, restored, state } = fixture
     assert.equal(backup(fixture).code, 0)
@@ -106,6 +111,7 @@ test('recovers a clean directory from real Core configuration and WAL-mode state
     assert.equal(run('restore', '--snapshot', snapshot, '--root', restored).code, 0)
     assert.equal(run('restore', '--snapshot', snapshot, '--root', restored).code, 1)
     assert.equal(fs.existsSync(path.join(restored, 'data', '.agent-media-relay-artifacts')), false)
+    for (const dir of [snapshot,restored]) assert.equal(fs.existsSync(path.join(dir,'data','ephemeral-v2')),false)
     const deadline = path.join('a'.repeat(64), 'turtle-soup', 'deadline-origins.json')
     assert.equal(fs.existsSync(path.join(restored, 'data', 'games', deadline)), false)
     assert.equal(fs.existsSync(path.join(restored, 'game-quarantine', deadline)), true)

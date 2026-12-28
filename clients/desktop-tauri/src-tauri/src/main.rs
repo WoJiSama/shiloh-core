@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod clipboard;
+mod clipboard_sync;
 mod collection;
 mod enrollment;
 mod jobs;
@@ -166,6 +167,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(Enrollment::new().map_err(io::Error::other)?);
     let (clipboard_state, clipboard_commands) = clipboard::ClipboardState::new();
     app.manage(clipboard_state);
+    app.manage(clipboard_sync::SyncState::default());
     app.manage(screen::ScreenCapture::default());
     let data_dir = app.path().app_local_data_dir()?;
     app.manage(profile::Profiles::new(data_dir.clone()));
@@ -265,6 +267,7 @@ fn main() {
             clipboard::set_clipboard_monitoring,
             clipboard::read_clipboard,
             clipboard::write_clipboard,
+            clipboard_sync::sync_clipboard,
             screen::capture_screen,
             hide_window,
         ])
