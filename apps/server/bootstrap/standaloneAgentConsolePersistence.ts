@@ -159,7 +159,7 @@ function replaceTemplates(doc: ReturnType<typeof document>, next: Data[]) {
   })
   doc.set('personas', sequence)
 }
-interface Field { field: string; label: string; component: string; props?: Data; subFields?: Field[]; value: AgentConsoleJson; applyHint: string }
+interface Field { field: string; labelKey?: string; label: string; component: string; props?: Data; subFields?: Field[]; value: AgentConsoleJson; applyHint: string }
 function field(key: string, label: string, component: string, value: unknown, props?: Data, subFields?: Field[]): Field {
   return { field: key, label, labelKey: key, component, value: json(value), applyHint: '保存后重启服务生效', ...(props ? { props } : {}), ...(subFields ? { subFields } : {}) }
 }

@@ -4,6 +4,9 @@ import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { types } from 'node:util'
+import { createNotificationPolicy } from './notificationPolicy.js'
+import { createStandaloneExperience } from './standaloneExperience.js'
+import { createStandaloneIdleQuota } from './standaloneIdleQuota.js'
 import { createStandaloneAccountPool } from './standaloneAccountPool.js'
 import { createWorkspaceSessions } from './standaloneWorkspaceSessions.js'
 import { accountPoolStreamingProvider, weightedStreamingProvider, type ModelPool } from './standaloneModelPool.js'
@@ -226,6 +229,7 @@ export interface StandaloneJarvisRuntime {
   readonly qqRouter: QqKernelRouterPort
   readonly pluginHost: Pick<PluginHost, 'list' | 'stop' | 'isRunning'>
   readonly wsDeviceServer: WsDeviceServer
+  readonly notifications: ReturnType<typeof createNotificationPolicy>
   readonly jobs: ReturnType<typeof createStandaloneWorkDispatcher>
   readonly enrollment: ReturnType<typeof createDeviceEnrollment>
   readonly cliConfig: ReturnType<typeof createCliConfigSync>
@@ -423,14 +427,25 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const workspaceSessions = createWorkspaceSessions(storage.database,{...executionScope,agentId},now,allowsText)
   const accountPool = createStandaloneAccountPool({db:storage.database,scope:executionScope,now,env,quota,allowsText,
     ...(fetchDirect ? {send:fetchDirect} : {}),
+    onSwitch:current=>notifications.issue('switch',current+':'+now()),
     confirmCli(profile) {
       const confirmed=confirmedProfiles.get(JSON.stringify([profile.deviceId,profile.provider]))
       return !!confirmed && confirmed.profileId===profile.profileId && now()-confirmed.at<300_000 &&
         wsDeviceV2.getConnectedDeviceIds().includes(profile.deviceId)
     }
   })
+  const experienceScope = (sessionId?:string,personaId?:string) => {
+    const bound=sessionId ? workspaceSessions.bind(sessionId,personaId) : undefined
+    return {...executionScope,agentId,personaId:bound?.personaId??'default',subjectId:ownerUserId,
+      scopeKey:bound ? serializeUnifiedScopeKey({trustDomain:'owner',agentId,ownerUserId,scopeKind:'owner',
+        scopeId:'work:'+bound.personaId+':'+bound.sessionId}) : ''}
+  }
+  const experience=createStandaloneExperience({db:storage.database,now,allowsText,resolveScope:()=>experienceScope(),
+    requestPromotion:(...args)=>cliConfig.requestPromotion(...args)})
+  const idleQuota=createStandaloneIdleQuota(storage.database,{...executionScope,agentId},now,quota)
   const jobs: ReturnType<typeof createStandaloneWorkDispatcher> = createStandaloneWorkDispatcher({
     db:storage.database, identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},
+    accountPool, experience, experienceScope, workspaceSessions,
     liveDevice:wsDeviceV2, quota,executions, now, signal:transportShutdown.signal, allowsText, env, send:wsDeviceV2.sendJob,
     online:id=>wsDeviceV2.getConnectedDeviceIds().includes(id),
     allowed:(id,capability)=>enrollment.allows(id,capability) && !!storage.database.prepare(
@@ -442,7 +457,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     now,signal:transportShutdown.signal,allowsText,executions,config:env.SHILOH_REVIEW_WORKSPACES,
   })
   const automation=createStandaloneAutomation({
-    inspect:jobs.inspect,
+    idleQuota,idleCliReady:jobs.idleCliReady,inspect:jobs.inspect,
     db:storage.database,identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},
     now,signal:transportShutdown.signal,allowsText,executions,env,
   })
@@ -451,6 +466,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     now,signal:transportShutdown.signal,allowsText,env,fetch:fetchDirect,
   })
   const cliConfig=createCliConfigSync({db:storage.database,
+    allowsPromotion:id=>enrollment.allows(id,'config.sync'),
     identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},now,env,signal:transportShutdown.signal,allowsText,
     authenticate:(id,token)=>enrollment.authenticate(id,token)===true && enrollment.allows(id,'config.sync') &&
       !storage.database.prepare("SELECT 1 FROM memory_redactions WHERE agent_id=? AND subject_id IN (?,?) AND disabled=1 AND scope_key=''")
@@ -583,7 +599,15 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         : Promise.resolve({ text: request.fallbackText, renderedByModel: false, fallbackReason: 'provider_unavailable' }),
   } : undefined
 
-  const ownerBridge = createJarvisOwnerBridge({
+  const notifications: ReturnType<typeof createNotificationPolicy> = createNotificationPolicy({
+    db:storage.database,...executionScope,agentId,now,pool:accountPool,
+    quiet:()=>closed||transportsClosed||currentSettings.doNotDisturb===true,
+    offsetHours:()=>currentSettings.quietHours.timezoneOffsetHours,
+    light:state=>{for (const device of wsDeviceV2.getConnectedDeviceIds()) wsDeviceV2.sendNotificationState(device,state)},
+    deliver:event=>ownerBridge.deliverOwnerEvent(event,transportShutdown.signal)
+  })
+  const ownerBridge: JarvisOwnerBridge = createJarvisOwnerBridge({
+    allowBackground:notifications.allow,
     scopedOwner: options.scopedOwner === true,
     storage,
     agentId: options.agentId,
@@ -1849,6 +1873,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   }
 
   const rawServices: readonly AgentConsoleService[] = [
+    ...experience.services, ...notifications.services,
     ...workspaceSessions.services, ...accountPool.services, ...plugins.services, ...enrollment.services, ...deviceNodes.services, ...jobs.services, ...development.services, ...automation.services, ...evaluations.services, ...repairs.services,
     {...AGENT_CONSOLE_SERVICES.find(s=>s.operation==='cli-config.diagnostics')!,async handle(_request,context){
       context.ensureCurrent()
@@ -2040,7 +2065,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     groupGovernanceEngine,
     mcpBridge,
     qqRouter,
-    jobs, enrollment, automation, cliConfig, transfers, wsDeviceServer, wsDeviceV2, executions, artifacts,
+    notifications,jobs, enrollment, automation, cliConfig, transfers, wsDeviceServer, wsDeviceV2, executions, artifacts,
     pluginHost: {
       list: plugins.host.list, isRunning: plugins.host.isRunning,
       async stop(id) {
@@ -2086,6 +2111,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
             repairs.expire()
             transfers.sweep()
             automation.tick()
+            notifications.tick()
+            experience.maintain()
           }
           catch (error) {
             reportDiagnostic({ stage: 'runtime', operation: 'execution_lease_expiry', outcome: 'failed', code: 'lease_expiry_failed', error }, true)

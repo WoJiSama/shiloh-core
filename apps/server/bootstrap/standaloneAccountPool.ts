@@ -53,7 +53,7 @@ export function createStandaloneAccountPool(options:Options) {
       {cliStrategy:'ordered',apiStrategy:'Balance',accountSwitch:'auto_quiet',scenes:{}}
   }
   function save(value:Settings) {
-    db.prepare('INSERT OR REPLACE INTO account_pool_settings VALUES (?,?,?)').run(...ids,JSON.stringify(value))
+    db.prepare('INSERT INTO account_pool_settings VALUES (?,?,?) ON CONFLICT(tenant_id,owner_user_id) DO UPDATE SET settings=excluded.settings').run(...ids,JSON.stringify(value))
   }
   const cli=(row:Row):CliProfile=>({provider:row.provider,...JSON.parse(row.config)})
   function api(row:Row):ApiBackend|undefined {
@@ -275,5 +275,5 @@ export function createStandaloneAccountPool(options:Options) {
       return {kind:'json',value}
     }},
   ]
-  return {services,selectCli,eligibleCli,apiEntries,eligibleApi,list,settings}
+  return {services,setSwitch:(accountSwitch:Settings['accountSwitch'])=>save({...settings(),accountSwitch}),selectCli,eligibleCli,apiEntries,eligibleApi,list,settings}
 }

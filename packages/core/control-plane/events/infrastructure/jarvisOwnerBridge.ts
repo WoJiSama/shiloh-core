@@ -12,6 +12,7 @@ export interface JarvisOwnerBridgeOptions {
   readonly agentId: string
   readonly ownerUserId: string
   readonly defaultWebSessionId?: string
+  readonly allowBackground?: (event:JarvisEvent)=>boolean
   readonly sendQqOwnerText?: (text: string, signal?: AbortSignal, source?: { accountId: string; agentId: string }) =>
     Promise<boolean | void | 'unknown' | 'unavailable'>
   readonly isQqReminderAgent?: (agentId: string) => boolean
@@ -80,6 +81,7 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
 
   async function deliver(text: string, payload: MobilePushPayload, platformMessageId: string, signal?: AbortSignal,
     event?: JarvisEvent, qqSource?: { accountId: string; agentId: string }): Promise<JarvisOwnerBridgeDeliveryReport> {
+    const permitted = !event || !options.allowBackground || options.allowBackground(event)
     const createdAt = now()
     const append = (notification: object) => storage.working.appendMessage({
       scope: webScope, senderId: qqSource?.agentId ?? agentId, senderName: getPersonaName(), role: 'assistant', text, platformMessageId, createdAt,
@@ -90,10 +92,10 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
       Promise.resolve().then(() => append({ settled: false })),
     ] : [])
     const [push, qq] = await Promise.allSettled([
-      Promise.resolve().then(() => getPushRouter?.()?.send(payload, signal === undefined ? {} : { signal })),
-      Promise.resolve().then(() => sendQqOwnerText?.(text, signal, qqSource)),
+      Promise.resolve().then(() => permitted ? getPushRouter?.()?.send(payload, signal === undefined ? {} : { signal }) : undefined),
+      Promise.resolve().then(() => permitted ? sendQqOwnerText?.(text, signal, qqSource) : 'unavailable' as const),
       Promise.resolve().then(() => {
-        if (event?.trustDomain === 'owner' && !signal?.aborted) return onOwnerEvent?.(event)
+        if (permitted && event?.trustDomain === 'owner' && !signal?.aborted) return onOwnerEvent?.(event)
       }),
     ])
 

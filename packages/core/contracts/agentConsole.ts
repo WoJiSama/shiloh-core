@@ -14,6 +14,7 @@ export interface AgentConsolePrincipal {
 
 /** Only the authentication service receives browser cookies or the console token. */
 export interface AgentConsoleCredentials {
+  readonly setupTicket?:string
   readonly token: string
   readonly cookie: string
 }
@@ -36,6 +37,7 @@ export interface AgentConsoleContext extends AgentConsoleGuard {
 }
 
 export interface AgentConsoleAuthState {
+  readonly setupTicketRequired?:boolean
   readonly hasUser: boolean
   readonly username: string | null
   readonly tokenWorks: boolean
@@ -129,6 +131,10 @@ export const AGENT_CONSOLE_SERVICES: readonly AgentConsoleService[] = Object.fre
   ['GET', '/api/account-pool', 'account-pool.read'],
   ['POST', '/api/account-pool', 'account-pool.update'],
   ['POST', '/api/account-pool/:id/probe', 'account-pool.probe'],
+  ['GET', '/api/experience', 'experience.read'],
+  ['POST', '/api/experience', 'experience.update'],
+  ['GET', '/api/notifications', 'notifications.read'],
+  ['POST', '/api/notifications', 'notifications.change'],
   ['GET', '/api/workspace', 'workspace.read'],
   ['GET', '/api/repairs', 'repairs.list'],
   ['POST', '/api/repairs', 'repairs.action'],

@@ -416,6 +416,7 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
     alerts = createAgentFailureAlerts({ channel: 'qq', logger, allowsLabel: label => allowsAlertLabel?.(label) !== false,
       transportReady: () => !!finishOwnerAlertDrain || qqAlertAdapter?.isReady() === true,
       async deliver(batch, signal) {
+        if (!jarvisRuntime?.notifications.claim('service', JSON.stringify(batch))) return { state:'confirmed' }
         if (!qqAlertAdapter?.sendOwnerAlert) return { state: 'failed', code: 'owner_alert_unavailable' }
         const receipt = await qqAlertAdapter.sendOwnerAlert(formatQqOwnerAlerts(batch), { signal,
           isCurrent: () => storage?.isCurrent() === true && (termination.signal.aborted

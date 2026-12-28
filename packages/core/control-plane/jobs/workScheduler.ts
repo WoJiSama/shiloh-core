@@ -3,7 +3,7 @@ import type { StreamingModelProvider } from '../../../plugin-sdk/contracts/agent
 /** Lower numbers run first. FIFO within each priority among available slots. */
 export const priorities = { interactive: 0, explicit: 1, due: 2, briefing: 3, background: 4 } as const
 type Slot = { agentId: string; deviceId: string; profileId: string }
-type Admission = Slot & { signal: AbortSignal; priority: number }
+type Admission = Slot & { signal: AbortSignal; priority: number; preserveInteractive?:boolean }
 type Ticket = Admission & { run(): Promise<void>; dropped(): void }
 export class WorkScheduler {
   private readonly running = new Set<Ticket>()
@@ -15,7 +15,7 @@ export class WorkScheduler {
   }
   submit(ticket: Ticket) {
     if (this.closed || this.queue.length >= this.limits.pending || ticket.signal.aborted ||
-        !Number.isInteger(ticket.priority) || ticket.priority < 0 || ticket.priority > 4) return false
+        !Number.isInteger(ticket.priority) || ticket.priority < 0 || ticket.priority > 4 || (ticket.preserveInteractive && ticket.priority!==priorities.background)) return false
     this.queue.push(ticket)
     this.queue.sort((a,b) => a.priority - b.priority)
     queueMicrotask(() => this.pump())
@@ -47,8 +47,10 @@ export class WorkScheduler {
     })
   }
   private available(ticket: Ticket) {
-    return this.running.size < this.limits.global && (['agentId','deviceId','profileId'] as const).every(key =>
-      [...this.running].filter(row => row[key] === ticket[key]).length < this.limits[key])
+    const reserve=ticket.preserveInteractive?1:0
+    return this.running.size < this.limits.global-reserve && (['agentId','deviceId','profileId'] as const).every(key =>
+      [...this.running].filter(row => row[key] === ticket[key]).length < this.limits[key]-
+        (key==='profileId'?0:Math.min(reserve,this.limits[key]-1)))
   }
   private pump() {
     for (const row of [...this.queue]) {

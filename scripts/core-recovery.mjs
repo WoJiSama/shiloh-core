@@ -165,6 +165,16 @@ function hasModelKey(value) {
 }
 
 const freezeStatements = {
+  notification_preferences: "UPDATE notification_preferences SET alerts=0,morning=0,revision=revision+1 WHERE ? >= 0",
+  notification_deliveries: "DELETE FROM notification_deliveries WHERE ? >= 0",
+  experience_promotions: "DELETE FROM experience_promotions WHERE ? >= 0",
+  experience_drafts: "DELETE FROM experience_drafts WHERE created_at > ?",
+  experience_entries: "UPDATE experience_entries SET last_used_at=MIN(last_used_at,?)",
+  experience_feedback: "DELETE FROM experience_feedback WHERE created_at > ?",
+  experience_occurrences: "DELETE FROM experience_occurrences WHERE occurred_at > ?",
+  experience_encounters: "DELETE FROM experience_encounters WHERE occurred_at > ?",
+  idle_quota_rules: "DELETE FROM idle_quota_rules WHERE ? >= 0",
+  idle_quota_claims: "DELETE FROM idle_quota_claims WHERE created_at > ?",
   account_pool_entries: "UPDATE account_pool_entries SET enabled=0 WHERE ? >= 0",
   account_pool_settings: "DELETE FROM account_pool_settings WHERE ? >= 0",
   workspace_sessions: "UPDATE workspace_sessions SET focus_device_id=NULL,revision=revision+1 WHERE ? >= 0",
@@ -202,6 +212,9 @@ const freezeStatements = {
   owner_turn_requests: "UPDATE owner_turn_requests SET state = 'unknown', updated_at = MAX(updated_at, ?) WHERE state IN ('processing', 'retryable')",
 }
 const introduced = {
+  notification_preferences: 25, notification_deliveries: 25,
+  experience_promotions: 24, experience_drafts: 24, experience_entries: 24, experience_feedback: 24, experience_occurrences: 24, experience_encounters: 24,
+  idle_quota_rules: 23, idle_quota_claims: 23,
   account_pool_entries: 22, account_pool_settings: 22,
   workspace_sessions: 21, workspace_roles: 21,
   direct_devices: 20, direct_transfers: 20,
@@ -217,7 +230,7 @@ const introduced = {
 }
 function stateVersion(db) {
   const versions = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all()
-  requireCondition(versions.length >= 1 && versions.length <= 22 &&
+  requireCondition(versions.length >= 1 && versions.length <= 25 &&
     versions.every((row, index) => row.version === index + 1), 'Unsupported unified SQLite migration state')
   for (const [table, version] of Object.entries(introduced)) {
     if (versions.length >= version) db.prepare(freezeStatements[table])

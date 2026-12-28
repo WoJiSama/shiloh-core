@@ -10,6 +10,7 @@ import { authorizePlatformDelegation, createPlatformDelegationParent } from '../
 export interface AutomationDispatchInput {
   readonly taskId: string
   readonly ruleId: string
+  readonly idleTarget?: {deviceId:string;profileId:string;sessionId:string;provider:'codex';template:'review_pending_work'}
   readonly workspaceId: string
   readonly repositoryId: string
   readonly targetRef: string
@@ -38,7 +39,7 @@ const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 function metadata(input: AutomationDispatchInput) {
   return {
     taskId: input.taskId, ruleId: input.ruleId, workspaceId: input.workspaceId,
-    repositoryId: input.repositoryId, targetRef: input.targetRef, event: input.event,
+    repositoryId: input.repositoryId, targetRef: input.targetRef, event: input.event,...input.idleTarget?{idleTarget:input.idleTarget}:{},
     sha: input.sha ?? null, untrusted: input.untrusted, policyVersion: input.policyVersion,
     deadlineMs: input.deadlineMs,
   }

@@ -39,6 +39,7 @@ interface CliOutcome {
   status: 'succeeded' | 'failed' | 'unknown';
   evidenceSha256: string;
   reason: string;
+  errorText?:string;
 }
 
 interface CliProbe {
@@ -189,6 +190,7 @@ class NativeEvents {
   thread = false;
   turn = false;
   terminal = '';
+  errorText:string|undefined;
   invalid = false;
 
   constructor(private readonly sessionId: string) {}
@@ -230,6 +232,9 @@ class NativeEvents {
         case 'turn.failed':
           if (!this.turn || this.terminal) this.invalid = true;
           this.terminal = event.type;
+          if (event.type==='turn.failed' && event.error && typeof event.error==='object' &&
+              'message' in event.error && typeof event.error.message==='string' &&
+              event.error.message.length<=2048 && event.error.message.trim()) this.errorText=event.error.message;
           break;
         case 'error':
           this.invalid = true;
@@ -388,7 +393,10 @@ export class SubscriptionCliJobExecutor {
     if (!events.invalid && child.code === 0 && events.terminal === 'turn.completed') {
       return outcome('succeeded', 'native_turn_completed', child.digest);
     }
-    if (!events.invalid && events.terminal === 'turn.failed') return outcome('failed', 'native_turn_failed', child.digest);
+    if (!events.invalid && events.terminal === 'turn.failed') {
+      const failed=outcome('failed','native_turn_failed',child.digest)
+      return events.errorText ? {...failed,errorText:events.errorText} : failed
+    }
     return outcome('unknown', 'native_completion_unverified', child.digest);
   }
 }

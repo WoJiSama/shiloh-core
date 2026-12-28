@@ -1,9 +1,13 @@
-﻿import { createHash } from 'node:crypto'
+import { createHash } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { IncomingMessage } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
 import { AgentConsoleError, type AgentConsoleJson } from '../../../packages/core/contracts/agentConsole.js'
 import type { PlatformIdentity } from '../../../packages/core/contracts/platformIdentity.js'
 import { runSqliteTransaction } from '../../../packages/core/storage-sqlite/storage/infrastructure/sqliteDatabase.js'
+
+import { readMemoryDeletionGeneration } from '../../../packages/core/storage-sqlite/storage/infrastructure/sqliteMemoryDeletion.js'
+import type { ExperienceScope } from './standaloneExperience.js'
 
 const maxSnapshotBytes = 64 * 1024
 const identifier = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
@@ -29,6 +33,7 @@ interface Options {
   signal: AbortSignal
   allowsText(text: string): boolean
   authenticate(id: string, token: string): boolean
+  allowsPromotion?(id:string):boolean
 }
 
 function object(value: unknown, keys: string[]): value is Record<string, unknown> {
@@ -132,7 +137,7 @@ function drift(report: Report, snapshot: Snapshot | undefined): string {
   return report.digest === snapshot.digest ? 'in_sync' : 'diverged'
 }
 
-export function createCliConfigSync({ db, identity, env, now, signal, allowsText, authenticate }: Options) {
+export function createCliConfigSync({ db, identity, env, now, signal, allowsText, authenticate, allowsPromotion }: Options) {
   const source = identity.deviceId
   const scope = JSON.stringify([identity.tenantId, identity.ownerUserId, identity.agentId, source])
   const selectHead = db.prepare('SELECT generation,version,digest,policy_digest AS policyDigest FROM cli_config_sync_heads WHERE scope=?')
@@ -207,5 +212,34 @@ export function createCliConfigSync({ db, identity, env, now, signal, allowsText
     return { status, source, generation: snapshot?.generation ?? null, version: snapshot?.version ?? null, devices }
   }
 
-  return { receive, diagnostics }
+  async function requestPromotion(experience:ExperienceScope,
+    input:{deviceId:string;entryId:string;reference:string;generation:number},requestSignal:AbortSignal) {
+    const {deviceId,entryId,reference,generation}=input
+    if (!isIdentifier(deviceId) || !isIdentifier(entryId) || !isInertConfigText(reference) || !allowsText(reference) ||
+        experience.agentId!==identity.agentId || experience.tenantId!==identity.tenantId ||
+        experience.ownerUserId!==identity.ownerUserId || typeof allowsPromotion!=='function') throw new AgentConsoleError('forbidden')
+    const stop=AbortSignal.any([signal,requestSignal])
+    const deadline=now()+30_000
+    let expected:string|undefined
+    while (!stop.aborted && now()<deadline) {
+      const {manifest}=load()
+      if (!allowsPromotion(deviceId) || !manifest?.deviceIds.has(deviceId) || acceptHead(manifest,false)!=='ready' ||
+        readMemoryDeletionGeneration(db,identity.agentId)!==generation ||
+        db.prepare(`SELECT 1 FROM memory_redactions WHERE agent_id=? AND subject_id IN (?,?)
+          AND (scope_key='' OR scope_key=?) AND disabled=1`)
+          .get(identity.agentId,experience.subjectId,identity.ownerUserId,experience.scopeKey)) throw new AgentConsoleError('forbidden')
+      const item=manifest.snapshot.items.find(item=>item.kind==='prompt' && item.id===entryId && item.text===reference)
+      if (!item || (expected!==undefined && expected!==manifest.snapshot.digest)) throw new AgentConsoleError('conflict')
+      expected=manifest.snapshot.digest
+      const report=(readReports.all(scope) as unknown as Report[]).find(row=>row.deviceId===deviceId)
+      if (report?.state==='managed' && compare(report,manifest.snapshot)===0 && report.digest===expected) {
+        return checksum([scope,deviceId,entryId,expected])
+      }
+      await delay(350,undefined,{signal:stop})
+    }
+    stop.throwIfAborted()
+    throw new AgentConsoleError('unavailable')
+  }
+
+  return { receive, diagnostics, requestPromotion }
 }

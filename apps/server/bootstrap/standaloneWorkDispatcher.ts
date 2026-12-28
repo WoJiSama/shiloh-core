@@ -17,13 +17,16 @@ import type { ExecutionStore } from '../../../packages/core/storage-sqlite/stora
 import { authorizePlatformDelegation, createPlatformDelegationParent } from '../modules/runtime/domain/platformIdentity.js'
 import { v2JobSubject, v2TurnSubject, type createStandaloneDeviceV2 } from './standaloneDeviceV2.js'
 
-import { createAutomationDispatcher, type AutomationDispatchInput } from './automationDispatcher.js'
+import { automationSubject, createAutomationDispatcher, type AutomationDispatchInput } from './automationDispatcher.js'
+import type { createStandaloneAccountPool } from './standaloneAccountPool.js'
+import { experienceFingerprint, type createStandaloneExperience, type ExperienceScope } from './standaloneExperience.js'
 import type { createStandaloneQuota } from './standaloneQuota.js'
 
 type Capability = 'session.index' | 'session.collect' | 'cli.resume' | 'cli.turn'
-type Intent = { key: Key; capability: Capability; prompt?: string }
-type Authorized = Intent & { generation: number; profile: string; initiatingAgentId?:string }
-type Local = { workspaceId: string; profileId: string; provider: Key['provider']; exports: string; cli?: CliProfile }
+type RoleBinding = {sessionId:string;personaId:string;revision:number;focusDeviceId:string|null}
+type Intent = { key: Key; capability: Capability; prompt?: string; requestId?:string; role?:RoleBinding }
+type Authorized = Intent & { generation: number; profile: string; initiatingAgentId?:string; experienceGeneration?:number }
+type Local = { workspaceId: string; profileId: string; provider: Key['provider']; exports: string; cli?: CliProfile; experience?:{repositoryId:string;path:string;environment?:Record<string,string>;major?:number} }
 type Cli = Pick<SubscriptionCliJobExecutor,'probe'|'run'|'inspect'|'recover'>
 interface Options {
   db: DatabaseSync
@@ -38,6 +41,10 @@ interface Options {
   online(id: string): boolean
   allowed(id: string, capability: string): boolean
   quota?: ReturnType<typeof createStandaloneQuota>
+  accountPool?: ReturnType<typeof createStandaloneAccountPool>
+  experience?: ReturnType<typeof createStandaloneExperience>
+  experienceScope?(sessionId?:string,personaId?:string):ExperienceScope
+  workspaceSessions?: {bind(id:string,personaId:string,revision?:number):RoleBinding|undefined}
   executor?: Cli
   policies?: Partial<PlatformDelegationPolicies>
 }
@@ -51,6 +58,7 @@ const providers = ['codex','claude','agy','ide']
 const operations: Capability[] = ['session.index','session.collect','cli.resume','cli.turn']
 const usesModel = (capability: Capability) => capability === 'cli.resume' || capability === 'cli.turn'
 const policyVersion = 'job-readonly-v1'
+const idlePrompt = 'Review the current work in this session in read-only mode. Summarize pending work and blockers. Do not modify files, repository state, or remote services.'
 const fields = ['deviceId','profileId','workspaceId','sessionId','provider']
 function shape(data: unknown, keys?: string[]) {
   if (data === null || typeof data !== 'object' || Array.isArray(data) ||
@@ -69,7 +77,8 @@ function localSettings(json: string | undefined): Local[] {
   const ids = new Set<string>()
   return rows.map(value => {
     const item = shape(value)
-    const { workspaceId,profileId,provider,exports,cli } = shape(item,['workspaceId','profileId','provider','exports',...item.cli ? ['cli'] : []])
+    const { workspaceId,profileId,provider,exports,cli,experience } = shape(item,
+      ['workspaceId','profileId','provider','exports',...item.cli ? ['cli'] : [],...item.experience?['experience']:[]])
     if (!valid(workspaceId) || !valid(profileId) || !valid(provider) || !providers.includes(provider) ||
         typeof exports !== 'string' || !exports || ids.has(workspaceId)) return invalid()
     ids.add(workspaceId)
@@ -79,6 +88,20 @@ function localSettings(json: string | undefined): Local[] {
       if (provider !== 'codex' || typeof root !== 'string' || typeof executable !== 'string' ||
           typeof sha256 !== 'string' || typeof version !== 'string') return invalid()
       local.cli = { root,executable,sha256,version,profileId,workspaceId }
+    }
+    if (experience) {
+      const criteria=shape(experience)
+      const {repositoryId,path,environment,major}=shape(criteria,['repositoryId','path',
+        ...Object.hasOwn(criteria,'environment')?['environment']:[],...Object.hasOwn(criteria,'major')?['major']:[]])
+      if (!valid(repositoryId) || typeof path!=='string' || path.length>256 ||
+          path.split('/').some(part=>!part || part==='.' || part==='..' || /[\\:\p{Cc}]/u.test(part)) ||
+          (major!==undefined && (typeof major!=='number' || !Number.isSafeInteger(major) || major<0))) return invalid()
+      if (environment!==undefined) {
+        const env=shape(environment)
+        if (Object.keys(env).length>16 || !Object.entries(env).every(([k,v])=>valid(k) && valid(v))) return invalid()
+      }
+      local.experience={repositoryId,path,...environment===undefined?{}:{environment:environment as Record<string,string>},
+        ...major===undefined?{}:{major}}
     }
     return local
   })
@@ -140,15 +163,23 @@ export function createStandaloneWorkDispatcher(options: Options) {
   const automation=createAutomationDispatcher({db,identity,executions,signal,now,allowsText,
     ...options.policies?{policies:options.policies}:{}})
   const inspections=new Set<string>()
-  function inspect(request:AutomationDispatchInput,ensure:()=>void,settle:(status:ReturnType<typeof automation.execute>)=>void) {
+  function inspect(request:AutomationDispatchInput,ensure:()=>void,settle:(status:ReturnType<typeof automation.execute>,providerContacted?:boolean)=>void) {
     const {taskId}=request
     if(inspections.has(taskId))return
     inspections.add(taskId)
     const remove=()=>{inspections.delete(taskId)}
     // Queue saturation leaves the durable request pending for the next host tick.
     if(!scheduler.submit({...identity,signal,profileId:'event:'+request.ruleId,
-      priority:request.event==='cron'?priorities.due:priorities.background,dropped:remove,
-      async run(){try{settle(automation.execute(request,ensure))}finally{remove()}}
+      priority:request.event==='cron'?priorities.due:priorities.background,
+      preserveInteractive:request.event==='idle_quota_window',dropped:remove,
+      async run(){
+        try {
+          if (request.idleTarget) {
+            const result=await executeIdle(request,ensure)
+            settle(result.status,result.providerContacted)
+          } else settle(automation.execute(request,ensure))
+        } finally {remove()}
+      }
     }))remove()
   }
   const profiles = localSettings(options.env.SHILOH_SESSION_WORKSPACES)
@@ -157,6 +188,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
   const verified = new Set<string>()
   const controllers = new Map<string,AbortController>()
   const livePrompts = new Map<string,{prompt:string; deadline:number}>()
+  const recentErrors = new Map<string,{executionId:string;fingerprint:string;generation:number;deadline:number}>()
   const local = (key:Key) => key.deviceId === self ? profiles.find(p => p.workspaceId === key.workspaceId &&
     p.profileId === key.profileId && p.provider === key.provider) : undefined
   const signature = (key: Key) => {
@@ -178,6 +210,20 @@ export function createStandaloneWorkDispatcher(options: Options) {
   }
   const pending = (taskId:string) => db.prepare("SELECT approval_id FROM execution_approvals WHERE tenant_id=? AND owner_user_id=? AND task_id=? AND status='pending'")
     .get(...ids, taskId)?.approval_id as string | undefined
+  function experienceContext(role?:RoleBinding) {
+    return options.experienceScope?.(role?.sessionId,role?.personaId)
+  }
+  function roleCurrent(intent:Authorized) {
+    try {
+      if (intent.role && (!options.workspaceSessions?.bind(intent.role.sessionId,intent.role.personaId,intent.role.revision) ||
+          intent.role.focusDeviceId!==intent.key.deviceId)) return false
+      if (intent.experienceGeneration!==undefined) {
+        const scope=experienceContext(intent.role)
+        if (!scope || options.experience?.capture(scope).generation!==intent.experienceGeneration) return false
+      }
+      return true
+    } catch { return false }
+  }
   function current(intent: Authorized, deadline: number) {
     const { key,capability } = intent
     const receiver=resident(key)
@@ -186,6 +232,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
     if (signal.aborted || expiredAuthority() || now() >= deadline || signature(key) !== intent.profile || sessions.generation(key) !== intent.generation) return false
     if (key.deviceId === self ? !local(key) : !options.allowed(key.deviceId,capability === 'cli.turn' ? 'cli.turn.v1' : capability)) return false
     if (capability === 'session.collect') return sessions.hasGrant(key,'console')
+    if (usesModel(capability) && (!roleCurrent(intent) || options.accountPool?.eligibleCli(key)===false)) return false
     if (capability === 'cli.turn') return key.deviceId !== self && key.provider === 'codex' && !!options.liveDevice &&
       (sessions.modelGrantedUntil(key) ?? 0) >= deadline && !!intent.prompt && allowsText(intent.prompt)
     if (capability !== 'cli.resume') return true
@@ -212,17 +259,54 @@ export function createStandaloneWorkDispatcher(options: Options) {
         ...usesModel(capability) ? [{dimension:'send_to_model' as const,sensitivity:'personal' as const}] : []]})
     if (!decision.allowed) return deny()
   }
+  function submitted(requestId:string,signature:string) {
+    const match=db.prepare(`SELECT t.task_id AS taskId, a.approval_id AS approvalId,
+      json_extract(j.request_json,'$.requestDigest') AS requestDigest
+      FROM execution_tasks t JOIN job_intents j USING(tenant_id,owner_user_id,task_id)
+      JOIN execution_approvals a USING(tenant_id,owner_user_id,task_id)
+      WHERE t.tenant_id=? AND t.owner_user_id=? AND t.principal_id=? AND a.attempt=1
+        AND json_extract(j.request_json,'$.initiatingAgentId')=?
+        AND json_extract(j.request_json,'$.requestId')=?`).get(...ids,principalId,agentId,requestId)
+    if (!match) return undefined
+    if (match.requestDigest!==signature) return conflict()
+    return {taskId:String(match.taskId),approvalId:String(match.approvalId)}
+  }
   function submit(request: Intent) {
     const key = parseKey(request.key)
-    const { capability,prompt } = request
-    if (!operations.includes(capability) || !allowsText(JSON.stringify(key)) || (usesModel(capability)
+    const {capability,requestId,role}=request
+    let prompt=request.prompt
+    if (!operations.includes(capability) || !allowsText(JSON.stringify(key)) ||
+        (requestId!==undefined && !uuid.test(requestId)) || (role && !usesModel(capability)) || (usesModel(capability)
         ? !uuid.test(key.sessionId) || typeof prompt !== 'string' || !prompt.trim() || prompt.length>16384 || /[\u0000]/u.test(prompt)
         : prompt !== undefined)) return invalid()
+    const requestDigest=digest(JSON.stringify([key,capability,prompt,role??null]))
+    if (requestId) {
+      if (expiredAuthority() || signal.aborted) return deny()
+      const prior=submitted(requestId,requestDigest)
+      if (prior) return prior
+    }
     const generation = sessions.generation(key)
-    const data: Intent = {key,capability,...prompt === undefined ? {} : {prompt}}
-    const intent = {...data,initiatingAgentId:agentId,generation,profile:signature(key)}
-    const taskId = randomUUID(), correlationId = randomUUID()
-    const deadlineMs = Math.min(now()+300_000,usesModel(capability) ? sessions.modelGrantedUntil(key) ?? 0 : Infinity)
+    const taskId = randomUUID(), correlationId = randomUUID(), approvalId = randomUUID()
+    const requestedAt=now()
+    const deadlineMs = Math.min(requestedAt+300_000,usesModel(capability) ? sessions.modelGrantedUntil(key) ?? 0 : Infinity)
+    const profile=signature(key)
+    check({key,capability,generation,profile,initiatingAgentId:agentId,...prompt===undefined?{}:{prompt},...role?{role}:{}},
+      taskId,randomUUID(),correlationId,deadlineMs)
+    let experienceGeneration:number|undefined
+    if (prompt && role && options.experience && !resident(key)) {
+      const scope=experienceContext(role)
+      if (scope) {
+        const ticket=options.experience.capture(scope)
+        const note=options.experience.briefing(ticket,{...local(key)?.experience,goal:prompt})
+        if (note.reference && prompt.length+note.reference.length+2<=16384) {
+          prompt=prompt+'\n\n'+note.reference
+          experienceGeneration=ticket.generation
+        }
+      }
+    }
+    const data: Intent = {key,capability,...prompt === undefined ? {} : {prompt},...role?{role}:{}}
+    const intent = {...data,initiatingAgentId:agentId,generation,profile,
+      ...experienceGeneration===undefined?{}:{experienceGeneration}}
     check(intent,taskId,randomUUID(),correlationId,deadlineMs)
     for (const [id, entry] of livePrompts) if (entry.deadline <= now()) livePrompts.delete(id)
     if (capability === 'cli.turn' && livePrompts.size >= 32) throw new AgentConsoleError('unavailable')
@@ -231,14 +315,99 @@ export function createStandaloneWorkDispatcher(options: Options) {
       : key.deviceId !== self
       ? v2JobSubject(wireJob(taskId,'proposed',1,deadlineMs,data),capability === 'session.index' ? 'L0_READ' : 'L2_CONFIRM_REQUIRED')
       : 'job:' + digest(JSON.stringify([taskId,intent,identity,policyVersion,deadlineMs]))
-    const task = executions.createTask({ ...identity,agentId:resident(key)?.agentId??agentId,deviceId:key.deviceId,taskId,workspaceId:key.workspaceId,correlationId,
-      deadlineMs,now:now(),budgetUnits:3,maxAttempts:3,policyVersion,subject },() => {
-        db.prepare('INSERT INTO job_intents VALUES (?,?,?,?,?,?)').run(...ids,taskId,
-          JSON.stringify(capability === 'cli.turn' ? {key,capability,initiatingAgentId:agentId} : {...data,initiatingAgentId:agentId}),generation,intent.profile)
-      })
-    const approval = executions.requestApproval({...task,approvalId:randomUUID(),expectedAttempt:1,now:now()})
+    let prior:ReturnType<typeof submitted>
+    const duplicate=new Error('duplicate submission')
+    try {
+      executions.createTask({ ...identity,agentId:resident(key)?.agentId??agentId,deviceId:key.deviceId,taskId,workspaceId:key.workspaceId,correlationId,
+        deadlineMs,now:requestedAt,budgetUnits:3,maxAttempts:3,policyVersion,subject },() => {
+          if (requestId && (prior=submitted(requestId,requestDigest))) throw duplicate
+          db.prepare('INSERT INTO job_intents VALUES (?,?,?,?,?,?)').run(...ids,taskId,
+            JSON.stringify({key,capability,initiatingAgentId:agentId,...role?{role}:{},
+              ...experienceGeneration===undefined?{}:{experienceGeneration},
+              ...capability!=='cli.turn' && prompt!==undefined?{prompt}:{},
+              ...requestId?{requestId,requestDigest}:{}}),generation,intent.profile)
+          // The task and its first approval become visible together.
+          db.prepare(`INSERT INTO execution_approvals
+            (tenant_id,owner_user_id,approval_id,task_id,attempt,status,requested_at)
+            VALUES (?,?,?,?,1,'pending',?)`).run(...ids,approvalId,taskId,requestedAt)
+        })
+    } catch (error) {
+      if (error===duplicate && prior) return prior
+      throw error
+    }
     if (capability === 'cli.turn') livePrompts.set(taskId,{prompt:prompt!,deadline:deadlineMs})
-    return { taskId,approvalId:approval.approvalId }
+    return {taskId,approvalId}
+  }
+
+  function idleCliReady(target:NonNullable<AutomationDispatchInput['idleTarget']>,workspaceId:string,deadline:number) {
+    if (target.deviceId!==self || target.provider!=='codex' || target.template!=='review_pending_work' ||
+        !uuid.test(target.sessionId)) return false
+    const key={deviceId:self,provider:target.provider,profileId:target.profileId,sessionId:target.sessionId,workspaceId}
+    if (resident(key)!==undefined) return false
+    const intent={key,capability:'cli.resume' as const,prompt:idlePrompt,generation:sessions.generation(key),profile:signature(key)}
+    return current(intent,deadline)
+  }
+  async function executeIdle(input:AutomationDispatchInput,ensure:()=>void) {
+    const result=(status:'failed'|'unknown'|'succeeded'|'pending',providerContacted=false)=>({status,providerContacted})
+    const target=input.idleTarget!
+    const task=executions.getTask(lookup(input.taskId))
+    if (!task || task.subject!==automationSubject(input) || task.policyVersion!==input.policyVersion ||
+        task.deadlineMs!==input.deadlineMs || task.workspaceId!==input.workspaceId || task.agentId!==agentId ||
+        task.principalId!==principalId || task.deviceId!==self || task.budgetUnits!==1 || task.maxAttempts!==1) return result('failed')
+    const key={deviceId:self,provider:target.provider,profileId:target.profileId,sessionId:target.sessionId,workspaceId:task.workspaceId}
+    const intent:Authorized={key,capability:'cli.resume',prompt:idlePrompt,generation:sessions.generation(key),profile:signature(key)}
+    const executionId='idle-'+input.taskId
+    const guard=()=>{
+      ensure()
+      if (!idleCliReady(target,input.workspaceId,input.deadlineMs) || !current(intent,input.deadlineMs)) return deny()
+      check(intent,task.taskId,executionId,task.correlationId,task.deadlineMs)
+    }
+    const previous=executions.getExecution({...scope,executionId})
+    if (previous?.status==='succeeded' || previous?.status==='failed') return result(previous.status,true)
+    if (previous?.status==='unknown' || previous?.status==='running') return result('unknown',true)
+    if (previous?.status==='cancelled') return result('failed')
+    let run=previous
+    let started=false
+    let monitor:ReturnType<typeof setInterval>|undefined
+    try {
+      guard()
+      if (!run) {
+        const approvalId='idle-'+input.taskId
+        const priorApproval=executions.getApproval({...scope,approvalId})
+        if (!priorApproval) executions.requestApproval({...task,approvalId,expectedAttempt:1,now:now()})
+        guard()
+        run=executions.approveAndDispatch({...scope,approvalId,executionId,now:now(),leaseExpiresAt:task.deadlineMs},record=>{
+          const spent=db.prepare('UPDATE execution_tasks SET remaining_budget=0 WHERE tenant_id=? AND owner_user_id=? AND task_id=? AND remaining_budget=1')
+            .run(...ids,task.taskId)
+          if (!spent.changes) return deny()
+          locks.acquire('session',resource(key),record.executionId)
+        })
+      }
+      guard()
+      const lease={...scope,executionId,deviceId:self,leaseGeneration:run.leaseGeneration}
+      if (executions.startExecution({...lease,now:now()})!=='started') return result('pending')
+      started=true
+      const cancellation=new AbortController()
+      const stop=AbortSignal.any([signal,cancellation.signal,AbortSignal.timeout(Math.max(1,task.deadlineMs-now()))])
+      monitor=setInterval(()=>{try{guard()}catch{cancellation.abort()}},250)
+      monitor.unref()
+      const response=await cli.run({...lease,taskId:task.taskId,workspaceId:task.workspaceId,profileId:key.profileId,
+        sessionId:key.sessionId,prompt:idlePrompt,signal:stop,expiresAt:task.deadlineMs,modelEgress:true})
+      guard()
+      stop.throwIfAborted()
+      reason(run,response.reason)
+      executions.acceptReceipt({...lease,now:now(),status:response.status,evidenceSha256:response.evidenceSha256})
+      if (response.status!=='unknown') unlock(run,intent)
+      return result(response.status,true)
+    } catch {
+      if (run) {
+        executions.cancelTask({...lookup(task.taskId),now:now()})
+        if (!started) unlock(run,intent)
+      }
+      return result(started?'unknown':'failed',started)
+    } finally {
+      if (monitor) clearInterval(monitor)
+    }
   }
 
   function saveWindow(deviceId:string, job: Job, wire: string) {
@@ -263,6 +432,13 @@ export function createStandaloneWorkDispatcher(options: Options) {
   function unlock(run: ExecutionRecord,intent:Intent) {
     if (usesModel(intent.capability)) locks.release('session',resource(intent.key),run.executionId)
   }
+  function experienceFor(intent:Authorized) {
+    if (!intent.role || !options.experience || resident(intent.key)) return undefined
+    const scope=experienceContext(intent.role)
+    if (!scope) return undefined
+    return {service:options.experience,ticket:options.experience.capture(scope)}
+  }
+
   async function execute(run: ExecutionRecord, intent:Authorized, controller:AbortController) {
     const binding = {...scope,executionId:run.executionId,deviceId:run.deviceId,leaseGeneration:run.leaseGeneration}
     if (controller.signal.aborted || !row(run.taskId) || !current(intent,run.deadlineMs) ||
@@ -334,12 +510,39 @@ export function createStandaloneWorkDispatcher(options: Options) {
     },250)
     monitor.unref()
     try {
+      // Capture before the asynchronous wait so forgetting cannot revive an observation.
+      let experience:ReturnType<typeof experienceFor>
+      try { experience=experienceFor(intent) } catch { experience=undefined }
+      let prompt=intent.prompt!
+      const recent=recentErrors.get(run.taskId)
+      if (experience && recent && recent.generation===experience.ticket.generation && run.attempt>1 &&
+          runHistory(run.taskId).at(-2)?.executionId===recent.executionId) {
+        try {
+          const note=experience.service.exactFingerprint(experience.ticket,{executionId:recent.executionId,
+            fingerprint:recent.fingerprint,query:{...local(intent.key)?.experience,goal:prompt},nextRoundApproved:true})
+          if (note && prompt.length+note.reference.length+2<=16384 && allowsText(note.reference)) {
+            prompt=prompt+'\n\n'+note.reference
+          }
+        } catch { /* Optional references never change the approved operation. */ }
+      }
       const result = await cli.run({...binding,taskId:run.taskId,profileId:intent.key.profileId,workspaceId:run.workspaceId,
-        sessionId:intent.key.sessionId,prompt:intent.prompt!,signal:stop,expiresAt:run.deadlineMs,modelEgress:true})
+        sessionId:intent.key.sessionId,prompt,signal:stop,expiresAt:run.deadlineMs,modelEgress:true})
       reason(run,result.reason)
       if (stop.aborted || !current(intent,run.deadlineMs)) return conflict()
       executions.acceptReceipt({...binding,now:now(),status:result.status,evidenceSha256:result.evidenceSha256})
       if (result.status !== 'unknown') unlock(run,intent)
+      if (result.status==='failed' && result.errorText) {
+        try {
+          if (experience) {
+            const {service,ticket}=experience
+            service.observeError(ticket,run.executionId,result.errorText)
+            recentErrors.delete(run.taskId)
+            recentErrors.set(run.taskId,{executionId:run.executionId,fingerprint:experienceFingerprint(result.errorText),
+              generation:ticket.generation,deadline:run.deadlineMs})
+            if (recentErrors.size>128) recentErrors.delete(recentErrors.keys().next().value!)
+          }
+        } catch { /* Optional references never change execution settlement. */ }
+      }
     } finally { clearInterval(monitor) }
   }
   function dropped(run: ExecutionRecord, intent:Intent) {
@@ -351,13 +554,21 @@ export function createStandaloneWorkDispatcher(options: Options) {
     }
     controllers.delete(run.executionId)
   }
-  function approve(taskId:string,approvalId:string) {
+  function approvalCurrent(taskId:string,approvalId:string) {
+    const task=executions.getTask(lookup(taskId)), intent=row(taskId)
+    return !!(task && intent && task.cancelledAt===null && task.remainingBudget>0 &&
+      task.agentId===(resident(intent.key)?.agentId??agentId) && pending(taskId)===approvalId &&
+      task.principalId===principalId && task.policyVersion===policyVersion && current(intent,task.deadlineMs))
+  }
+  function approve(taskId:string,approvalId:string,claim?:()=>void) {
     const task = executions.getTask(lookup(taskId))
     const intent = row(taskId)
     if (!task || !intent || task.agentId!==(resident(intent.key)?.agentId??agentId) || pending(taskId)!==approvalId || task.principalId!==principalId || task.policyVersion!==policyVersion) return conflict()
+    if (!approvalCurrent(taskId,approvalId)) return conflict()
     const executionId = randomUUID()
     check(intent,taskId,executionId,task.correlationId,task.deadlineMs)
     const run = executions.approveAndDispatch({...scope,approvalId,executionId,leaseExpiresAt:task.deadlineMs,now:now()}, record => {
+      claim?.()
       if (!db.prepare('UPDATE execution_tasks SET remaining_budget=remaining_budget-1 WHERE tenant_id=? AND owner_user_id=? AND task_id=? AND remaining_budget>0')
           .run(...ids,taskId).changes) return deny()
       if (usesModel(intent.capability)) {
@@ -408,6 +619,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
   }
   function expire() {
     const at = now()
+    for (const [id,error] of recentErrors) if (error.deadline<=at) recentErrors.delete(id)
     options.liveDevice?.prune()
     for (const [id, entry] of livePrompts) if (entry.deadline <= at) livePrompts.delete(id)
     db.prepare(`UPDATE external_session_windows AS w SET messages=NULL WHERE messages IS NOT NULL AND EXISTS (
@@ -465,7 +677,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
       return {...task,...repairPlans.has(task.taskId)?{repairPlan:repairPlans.get(task.taskId)}:{},...eventTasks.has(task.taskId)?{event:eventTasks.get(task.taskId)}:{},...branch?{branch:{...branch,evidencePending}}:{},status:approvalId ? 'pending' as const : executions.getTaskStatus(task),...code ? {reason:code} : {},...approvalId && intent ? {approvalId} : {},
         ...job ? {job} : {},runs:runs.map(r=>({...r,receipts:executions.listReceipts(r)}))}
     })
-    const suggestion=options.quota?.selectCli(profiles.filter(p=>p.cli && verified.has(signature({
+    const suggestion=(options.accountPool??options.quota)?.selectCli(profiles.filter(p=>p.cli && verified.has(signature({
       ...p,deviceId:self,sessionId:'probe'
     }))).map(({profileId,provider})=>({profileId,provider,deviceId:self})))
     return {tasks,selfDeviceId:self,quota:options.quota && {...options.quota.summary(),suggestion},sessions:sessions.list().map(s=>({...s,modelGrantedUntil:sessions.modelGrantedUntil(s),
@@ -518,11 +730,22 @@ export function createStandaloneWorkDispatcher(options: Options) {
       exact()
       await discover(guard)
     } else if (data.action === 'submit') {
-      exact('key','capability',...usesModel(capability as Capability)?['prompt']:[])
+      exact('key','capability',...usesModel(capability as Capability)?['prompt']:[],
+        ...Object.hasOwn(data,'requestId')?['requestId']:[],...Object.hasOwn(data,'role')?['role']:[])
+      if (Object.hasOwn(data,'requestId') && (typeof data.requestId!=='string' || !uuid.test(data.requestId))) return invalid()
+      let role:RoleBinding|undefined
+      if (Object.hasOwn(data,'role')) {
+        const input=shape(data.role,['sessionId','personaId','revision'])
+        if (!valid(input.sessionId) || !valid(input.personaId) || typeof input.revision!=='number' ||
+            !Number.isSafeInteger(input.revision)) return invalid()
+        role=options.workspaceSessions?.bind(input.sessionId,input.personaId,input.revision)
+        if (!role) return deny()
+      }
       const key = parseKey(data.key)
       if (typeof capability !== 'string' || !operations.includes(capability as Capability)) return invalid()
-      const submitted = submit({key,capability:capability as Capability,...typeof prompt==='string'?{prompt}:{}})
-      if (capability==='cli.turn') return {ok:true,...submitted}
+      const submitted = submit({key,capability:capability as Capability,...typeof prompt==='string'?{prompt}:{},
+        ...typeof data.requestId==='string'?{requestId:data.requestId}:{},...role?{role}:{}})
+      if (capability==='cli.turn' || data.requestId) return {ok:true,...submitted}
     } else if (data.action === 'grant') {
       exact('key','content','model','expiresAt')
       if (typeof content!=='boolean' || typeof model!=='boolean' || typeof expiresAt!=='number') return invalid()
@@ -635,10 +858,11 @@ export function createStandaloneWorkDispatcher(options: Options) {
       return result
     }}
   }
-  return {scheduler,inspect,services,tool,sessions,work,brief,expire,snapshot,submit,approve,cancel,retry,reconcile,saveWindow,changeConsent,
+  return {scheduler,inspect,idleCliReady,services,tool,sessions,work,brief,expire,snapshot,submit,approve,approvalCurrent,cancel,retry,reconcile,saveWindow,changeConsent,
     discover:()=>discover(()=>{ if(signal.aborted) deny() }),
     async close() {
       livePrompts.clear()
+      recentErrors.clear()
       for (const controller of controllers.values()) controller.abort()
       await scheduler.close()
     }}
