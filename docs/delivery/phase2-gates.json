@@ -1,0 +1,23 @@
+{
+  "phase": "npm.cmd run verify:phase",
+  "security": "npm.cmd run test:platform-security",
+  "r5Ext": "npm.cmd run test:r5-ext",
+  "r7bExt": "npm.cmd run test:r7b-ext",
+  "phase2": "npm.cmd run test:phase2",
+  "boundaries": "npm.cmd run test:boundaries",
+  "i18n": "npm.cmd run i18n:check",
+  "jargon": "npm.cmd run jargon:check",
+  "protocol": "npm.cmd run protocol:check",
+  "desktopcheck": "npm.cmd --prefix clients/desktop-tauri/ui run typecheck",
+  "desktoptest": "npm.cmd --prefix clients/desktop-tauri/ui test",
+  "desktopbuild": "npm.cmd --prefix clients/desktop-tauri/ui run build",
+  "desktopsmoke": "node clients/desktop-tauri/smoke.mjs",
+  "fixture": "node --test tests/phase2Deployment.test.js tests/phase2Domain.test.js tests/phase2Install.test.js",
+  "desktopartifacts": "node scripts/check-boundaries.mjs --desktop",
+  "hub": "node tests/hubConsoleSmoke.mjs",
+  "domfinal": "npm.cmd run test:phase2-browser",
+  "smoke": "npm.cmd run console:smoke",
+  "pack": "npm.cmd run release:pack",
+  "release": "npm.cmd run release:verify",
+  "evaluation": "npm.cmd run eval:v2 -- --k 3 --output .build-p2/evaluation.json"
+}

@@ -5,6 +5,10 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
+if (process.argv[2] === '--phase2') {
+  const {verifyPhase2} = await import('./verify-phase2.mjs')
+  await verifyPhase2(process.argv.slice(3))
+} else {
 const folder = resolve(process.argv[2] || '..')
 const json = name => JSON.parse(readFileSync(join(folder, name), 'utf8').replace(/^\uFEFF/u, ''))
 const digest = file => createHash('sha256').update(readFileSync(file)).digest('hex')
@@ -67,3 +71,4 @@ for (const suite of ['portable', 'browser', 'security', 'r5Ext', 'r7bExt']) {
   assert.equal(result.tests, result.pass + result.skipped)
 }
 console.log(JSON.stringify({ head: record.head, commits: commits.length, coverage: ids.length, restored: directory }))
+}

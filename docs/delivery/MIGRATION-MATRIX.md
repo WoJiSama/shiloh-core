@@ -153,9 +153,44 @@
 |jarvis.open-loops.status|POST /api/jarvis/open-loops/:id/status|主人|/workspace|
 |jarvis.traces.read|GET /api/jarvis/traces|主人|/workspace|
 
+## 二期增量操作（11）
+
+按相同方法和路径与 `packages/core/contracts/agentConsole.ts` 比对。下表在登录与 operation 校验之上列出额外限制。归属入口表示操作所属领域，协议接口可供显式集成调用，不代表各页均有对应的快捷按钮。
+
+|操作与功能|HTTP 路径|权限范围|入口|
+|---|---|---|---|
+|workspace.sessions.read|GET /api/workspace-sessions|主人、当前代理|/workspace|
+|workspace.sessions.change|POST /api/workspace-sessions|主人、角色、焦点设备及更新修订号|/workspace|
+|account-pool.read|GET /api/account-pool|主人、脱敏账号及可见额度|/models|
+|account-pool.update|POST /api/account-pool|主人、策略与设备状态分离|/models|
+|account-pool.probe|POST /api/account-pool/:id/probe|主人、已有 API 通道|/models|
+|experience.read|GET /api/experience|主人或已绑定角色范围|/settings|
+|experience.update|POST /api/experience|主人审批、遗忘代次、受控设备升格|/settings|
+|notifications.read|GET /api/notifications|主人|/settings|
+|notifications.change|POST /api/notifications|主人、偏好修订号|/settings|
+|channels.approval.send|POST /api/channels/approval/send|主人、已注册渠道及当前审批|/plugins|
+|tasks.watch|GET /api/task-center/watch|主人、当前角色绑定和内容授权持续有效|/sessions|
+
+## 八域回归入口
+
+`packages/console/src/router.ts` 注册以下主路由。页面文件为 `packages/console/src/domains/<路由名>/index.vue`。所有路由均由 `tests/phase2Browser.mjs` 在已登录标准 Hub 上验证。兼容模式的历史操作面板与旧链接另由 `tests/consoleFrontendSmoke.mjs` 和下方逐例清单覆盖。旧测试标题保留了检索所需的历史命名。
+
+|入口|操作关联与新增验证|关键用例文件|
+|---|---|---|
+|/overview|tasks.list、jarvis.approvals.read、account-pool.read 与设备快照，分开统计两种审批，未知额度保留虚线|tests/phase2Browser.mjs、lib/phase2Foundation.test.ts|
+|/workspace|workspace.sessions.*、对话历史和单设备焦点，角色切换后按会话重取|tests/typescript/p2Workspace.test.ts、tests/typescript/jarvisConsoleService.test.ts|
+|/tasks|tasks.action、jarvis.approvals.*、automation.decision，抽屉幂等、独立决策和窗口防重|domains/domainViews.test.ts、tests/phase2Domain.test.js|
+|/sessions|tasks.list、tasks.read、tasks.watch 与 tasks.action，区分阅览、追问和中断|tests/typescript/p2LiveCli.test.ts、tests/typescript/p2LiveRedaction.test.ts|
+|/devices|设备接入、授权、传输与直连状态|tests/hubConsoleSmoke.mjs、lib/deviceNodes.test.ts|
+|/models|account-pool.*、订阅选择、API 探测与场景路由|tests/phase2Domain.test.js、tests/phase2Browser.mjs|
+|/plugins|已启用插件标签、受限动作与渠道适配|domains/domainViews.test.ts、tests/typescript/p2ChannelAdapter.test.ts|
+|/settings|evaluations.list、experience.*、notifications.*，实测评测结果与静默偏好|domains/domainViews.test.ts、tests/typescript/p2Notifications.test.ts、tests/typescript/p2Workspace.test.ts|
+
+`domains/` 与 `lib/` 相对于 `packages/console/src/`，其余用例路径相对于仓库根目录。浏览器矩阵验证八域新页面的语言和主题。保留的高级兼容面板包含中文，布局烟测不证明其所有内容均已英文化。
+
 ## 原有行为（537）
 
-基准由 Vitest JSON 报告逐例提取。测试保留原行为和断言，路径与公开标签随迁移更新。下表的测试文件均相对于 packages/console/src。新增的语言、查询、流和桌面边界测试位于 lib/phase2Foundation.test.ts 和 tests/r2Boundaries.test.js。跨域导航及各入口另由真实浏览器矩阵检查。
+基准由 Vitest JSON 报告逐例提取，冻结在 33eeabfa。文件 jarvisPhase5Api.test.ts、jarvisPhase6bApi.test.ts 分别更名为 preferencesApi.test.ts、deviceControlApi.test.ts。第 220、259 项的目标模块随实现改为 preferencesApi.ts、goalsApi.ts。核验按编号、路由、用例文件及去除首尾空白的完整标题对齐。测试保留原行为和断言，路径与公开标签随迁移更新。下表的测试文件均相对于 packages/console/src。新增的语言、查询、流和桌面边界测试位于 lib/phase2Foundation.test.ts 和 tests/r2Boundaries.test.js。跨域导航及各入口另由真实浏览器矩阵检查。
 
 |编号|入口|用例文件|回归用例|
 |---|---|---|---|
@@ -417,7 +452,7 @@
 |256|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ../components/ShilohReflectionPanel.vue free of raw HTML, native selects and legacy labels|
 |257|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ../components/ShilohTurnTracesPanel.vue free of raw HTML, native selects and legacy labels|
 |258|/plugins|lib/jarvisPhase9Ui.test.ts|keeps ../components/ShilohVibeSamplesPanel.vue free of raw HTML, native selects and legacy labels|
-|259|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ./jarvisPhase9Api.ts free of raw HTML, native selects and legacy labels|
+|259|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ./goalsApi.ts free of raw HTML, native selects and legacy labels|
 |260|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ../pages/AuthPage.vue free of raw HTML, native selects and legacy labels|
 |261|/plugins|lib/jarvisPhase9Ui.test.ts|keeps ../pages/ShilohChannelsPage.vue free of raw HTML, native selects and legacy labels|
 |262|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ../pages/ShilohMemoryPage.vue free of raw HTML, native selects and legacy labels|
