@@ -69,6 +69,7 @@ import { createSqliteArtifactService } from '../../../packages/core/storage-sqli
 import { createExecutionStore, type ExecutionStore } from '../../../packages/core/storage-sqlite/storage/infrastructure/sqliteExecutionStore.js'
 import { createReadArtifactTool } from '../modules/kernel/infrastructure/readArtifactTool.js'
 import { createDeviceEnrollment } from './deviceEnrollment.js'
+import { createStandaloneWorkDispatcher } from './standaloneWorkDispatcher.js'
 import { createStandaloneDeviceV2 } from './standaloneDeviceV2.js'
 import { createWsDeviceServer, type WsDeviceServer } from '../../../packages/core/control-plane/devices/infrastructure/wsDeviceServer.js'
 import { createMcpKernelBridge } from '../../../packages/core/control-plane/extensions/infrastructure/mcpKernelBridge.js'
@@ -202,9 +203,9 @@ export interface StandaloneJarvisRuntime {
   readonly extensionRegistry?: CapabilityExtensionRegistry
   readonly embeddingPort: UnifiedEmbeddingPort
   readonly memoryConsolidator: ButlerMemoryConsolidatorPort
-  readonly briefingService: ButlerBriefingServicePort
-  readonly goalTracker: ButlerGoalTrackerPort
-  readonly reflectionService: ButlerReflectionServicePort
+  readonly briefingService: ButlerBriefingServicePort & { waitForIdle(): Promise<void> }
+  readonly goalTracker: ButlerGoalTrackerPort & { waitForIdle(): Promise<void> }
+  readonly reflectionService: ButlerReflectionServicePort & { waitForIdle(): Promise<void> }
   readonly innerLife?: ReturnType<typeof createShilohInnerLifeEngine>
   readonly journalService?: ShilohJournalService
   readonly turnTraceStore: KernelTurnTraceStorePort
@@ -213,6 +214,7 @@ export interface StandaloneJarvisRuntime {
   readonly qqRouter: QqKernelRouterPort
   readonly pluginHost: Pick<PluginHost, 'list' | 'stop' | 'isRunning'>
   readonly wsDeviceServer: WsDeviceServer
+  readonly jobs: ReturnType<typeof createStandaloneWorkDispatcher>
   readonly enrollment: ReturnType<typeof createDeviceEnrollment>
   readonly wsDeviceV2: ReturnType<typeof createStandaloneDeviceV2>
   readonly executions: ExecutionStore
@@ -319,8 +321,9 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     ...executionScope, database: storage.database, deviceId: options.deviceId ?? 'hub', env, now,
     online: () => wsDeviceV2.getConnectedDeviceIds(), disconnect: id => wsDeviceV2.revokeDevice(id),
   })
-  const wsDeviceV2 = createStandaloneDeviceV2({
+  const wsDeviceV2: ReturnType<typeof createStandaloneDeviceV2> = createStandaloneDeviceV2({
     enrollment,
+    persistWindow: (id,job,wire) => jobs.saveWindow(id,job,wire),
     ...executionScope, database: storage.database, registry: deviceStores.registry,
     now, v1Path: options.wsDevicePath ?? '/ws/devices',
   })
@@ -373,7 +376,16 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     },
   ) as AgentSecretTextCheck
 
+  const jobs: ReturnType<typeof createStandaloneWorkDispatcher> = createStandaloneWorkDispatcher({
+    db:storage.database, identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},
+    executions, now, signal:transportShutdown.signal, allowsText, env, send:wsDeviceV2.sendJob,
+    online:id=>wsDeviceV2.getConnectedDeviceIds().includes(id),
+    allowed:(id,capability)=>enrollment.allows(id,capability) && !!storage.database.prepare(
+      "SELECT 1 FROM enrolled_devices WHERE tenant_id=? AND owner_user_id=? AND device_id=? AND status='approved'"
+    ).get(tenantId,ownerUserId,id),
+  })
   const plugins = createStandalonePlugins({
+    work:jobs.work,
     identity: { tenantId, ownerUserId, principalId, agentId, deviceId: options.deviceId ?? 'hub' },
     db: storage.database, executions, signal: transportShutdown.signal, now, allowsText,
     onlineCount: () => new Set([...deviceGateway.listConnectedDevices().map(d => d.deviceId),
@@ -1035,7 +1047,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         const deviceTools = scope.agentId === agentId ? deviceGateway.projectKernelTools({
           ownerUserId: options.ownerUserId, now, ...(targetDeviceId === undefined ? {} : { targetDeviceId }),
         }) : []
-        const registered = [...tools, ...deviceTools, ...extTools, ...mcpTools].filter(tool => tool.name !== 'read_artifact')
+        const registered = [...tools, ...deviceTools, ...extTools, ...mcpTools].filter(tool => tool.name !== 'read_artifact' && tool.name !== 'delegate_work')
+        if (scope.agentId === agentId && !taskId && !executionId) registered.push(jobs.tool)
         if (taskId && executionId && options.authorizeArtifact && scope.agentId === agentId) registered.push(readArtifact)
         return registered
       }
@@ -1062,6 +1075,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   })
 
   const briefingService = createButlerBriefingService({
+    listContinuation:jobs.brief,
     stateFilePath: path.join(dbDir, 'butler-briefing-state.json'),
     storage,
     agentId: options.agentId,
@@ -1725,7 +1739,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   }
 
   const rawServices: readonly AgentConsoleService[] = [
-    ...plugins.services, ...enrollment.services,
+    ...plugins.services, ...enrollment.services, ...jobs.services,
     ...createStandaloneJarvisConsoleServices({
       scopedOwner: options.scopedOwner === true,
       agentId: options.agentId,
@@ -1880,6 +1894,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       await Promise.allSettled([
         wsDeviceServer.close(),
         wsDeviceV2.close(),
+        jobs.close(),
         plugins.host.close(),
         ...sseCleanups,
       ])
@@ -1908,7 +1923,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     groupGovernanceEngine,
     mcpBridge,
     qqRouter,
-    enrollment, wsDeviceServer, wsDeviceV2, executions, artifacts,
+    jobs, enrollment, wsDeviceServer, wsDeviceV2, executions, artifacts,
     pluginHost: {
       list: plugins.host.list, isRunning: plugins.host.isRunning,
       async stop(id) {
@@ -1947,7 +1962,10 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         }
         if (closed || transportsClosed) return
         leaseTimer = setInterval(() => {
-          try { executions.expireLeases({ ...executionScope, now: now() }) }
+          try {
+            executions.expireLeases({ ...executionScope, now: now() })
+            jobs.expire()
+          }
           catch (error) {
             reportDiagnostic({ stage: 'runtime', operation: 'execution_lease_expiry', outcome: 'failed', code: 'lease_expiry_failed', error }, true)
           }

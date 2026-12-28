@@ -118,7 +118,7 @@ test('createSqliteUnifiedStorage exposes living memory store without altering he
   assert.deepEqual(await storage.health(), {
     ok: true,
     dialect: 'sqlite',
-    schemaVersion: 13,
+    schemaVersion: 14,
     workingMessages: 0,
     longTermActiveEntries: 0,
     pendingCommitments: 0,

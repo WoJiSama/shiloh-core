@@ -116,7 +116,7 @@
 
 ## R5 · 设备接入、桌面工程与发行校验
 
-提交 `feat(r5): enroll owner-confirmed devices and ship the Tauri companion with release verification`。覆盖 D8–D14、E4、E5、E7、E8、E12 的本地边界、E13、E16、E18。保留两种旧端。
+提交 `f643d5d21c9f4161f0810145bfc5dbac1206e0c4` · `feat(r5): enroll owner-confirmed devices and ship the Tauri companion with release verification`。覆盖 D8–D14、E4、E5、E7、E8、E12 的本地边界、E13、E16、E18。保留两种旧端。
 
 - `apps/server/bootstrap/deviceEnrollment.ts`、两种宿主装配、协议 v2、SQLite v13 与恢复脚本分离逻辑自节点和实机。新增主人邀请和审批界面、一次性登记、撤权断连、设备端摘要校验、受限 Linux `scripts/host-agent.mjs`。原生采集端的游标以持久确认推进，消费方与回执同事务。R5 未接入会话消费者的宿主不会派发正文采集。
 - `clients/desktop-tauri` 包含 Tauri 2 工程、证书与本机密钥库、托盘、热键、透明窗、按需截图和剪贴板、受控采集、固定 CLI 程序与本地作业授权、异常恢复、重连和不可变更新校验。Vue 端含两套内置皮肤、有限 JSON 声明导入、本地剪贴栏、离线微工具与登记状态。发行流程、渠道和校验参见 [设备接入](DESKTOP.md) 与 [发行检查](DESKTOP-RELEASE.md)。
@@ -142,3 +142,22 @@
 | `npm run test:r5` | 9 文件，39/0/1，跳过缺 Redis 校验器的恢复用例 |
 | `npm run eval:v2` | 8 个场景 24/24，4 个必过项 12/12。pass@3 与 pass^3 均为 1 |
 | `npm run release:verify` | 提交前独立本地工作树制品校验通过，未触碰远程或生产 |
+
+## R6 · 会话中心与受控订阅作业
+
+提交 `feat(r6): govern external sessions and receipt-backed CLI jobs in Task Center`。覆盖 D5、D7、D15–D17、E2、E3、E6、E9、E12、E13、E20、E30。上游项目来源和许可核验见 [许可证台账](UPSTREAM-LICENSES.md)。
+
+- SQLite v14 增加独立会话投影、内容授权、游标、作业意图、执行原因与三域写锁。默认仅记录统计，内容入库和发送给模型分别授权。撤权与旧代次阻断、档案绑定、轮转和恢复在存储层核验。晨报、手动归档、真实执行状态各自保存。
+- `standaloneWorkDispatcher.ts` 将主人委派、审批、并发调度、幂等执行、取消与只读核实接到同一执行库。旧跨设备对话无回执时保存 unknown。兼容 v1 的任务进度为 running，显示待核实。控制台 `/tasks` 展示会话、权限与执行记录。
+- [本机配置](SESSION-HUB.md) 说明官方 Codex 只读续聊边界。实测本机 `codex-cli 0.180.0-alpha.5.1` 的版本和帮助，未访问任何真实账户。完整闭环用隔离合成 CLI 子进程、真实 SQLite 与控制台验证。实际订阅登录、续聊、执行节点的 OS 只读和网络隔离仍需实机复验。Windows 不能保证终止整个后代进程树，无法确认即冻结，绝不靠自动重试解决。未运行 Rust 构建。
+
+首轮专项发现跨设备重复请求提示不一致，首轮全量回归中有三项依赖模型完成文本的旧断言。统一未知提示后把旧伴侣协议、离线场景和真实存储的核验一并加入 R6 专项。第二轮出现定时测试超时，改由三项服务自身的 waitForIdle 同步后逐项检查结果。远端作业占用并发名额直到收到回执、取消或过期，补测同档案排队与取消后冻结。
+
+| 实跑命令 | 结果 |
+| --- | --- |
+| `npm run test:r6` | 16 文件 97/0/1，跳过 Redis 校验器用例。含旧伴侣、跨设备、离线场景、任务与恢复回归 |
+| `node tests/hubConsoleSmoke.mjs` | 回环标准宿主、Chrome 认证、入网审批、任务中心和本机发现控件，三种宽度通过 |
+| `npm run eval:v2` | 场景 24/24，安全 12/12，pass@3 与 pass^3 均为 1 |
+| `node --test --test-name-pattern="standalone butler runs each enabled schedule" …/phase3RuntimeWiring.test.js` | 5 次，两种装配合计 10/0/0 |
+| `npm run verify:phase` | 通过。含 backend:typecheck、test:boundaries 6/0/0 与协议校验、console:build/check/test 42 文件 524/0/0、test:portable 619 文件 6,068/0/19、附加 Chrome 4 文件 63/0/0，合计后端 623 文件 6,131/0/19。另 209 文件需要其他环境。迁移报告和离线评测通过 |
+| `npm run release:verify` | 通过，提交前本地工作树制品校验 |

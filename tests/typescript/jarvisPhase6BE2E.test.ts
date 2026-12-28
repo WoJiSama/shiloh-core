@@ -243,7 +243,7 @@ test('Phase 6B E2E: device persists rotated token across hub restart, downloads 
         instruction: '汇报服务器健康摘要',
       })
       assert.equal(taskRes.status, 200)
-      assert.equal(taskRes.json.task.status, 'completed')
+      assert.equal(taskRes.json.task.status, 'unknown')
       assert.ok(stack2.getFetchCount() >= 1)
 
       const notifyRes = await stack2.api('/api/jarvis/devices/ops-srv-01/notify', {
@@ -258,7 +258,8 @@ test('Phase 6B E2E: device persists rotated token across hub restart, downloads 
       for (let i = 0; i < 20 && receivedNotifies.length === 0; i++) {
         await new Promise(r => setTimeout(r, 20))
       }
-      assert.ok(receivedProgress.some(p => p.status === 'completed'))
+      assert.ok(receivedProgress.some(p => p.status === 'running'))
+      assert.ok(!receivedProgress.some(p => p.status === 'completed'))
       assert.ok(receivedNotifies.some(n => n.title === '桌宠测试'))
     } finally {
       node2.disconnect('test_done')

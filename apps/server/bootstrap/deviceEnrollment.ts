@@ -122,6 +122,12 @@ export function createDeviceEnrollment({ database: db, tenantId, ownerUserId, de
       const at = now()
       db.prepare('UPDATE enrolled_devices SET status=?,decided_at=?,verification_code=NULL WHERE device_id=?').run(status,at,deviceId)
       if (decision !== 'revoke') return
+      const byDevice = "json_extract(authority,'$[0]')=? AND json_extract(authority,'$[1]')=? AND json_extract(workspace,'$[1]')=?"
+      db.prepare('UPDATE external_session_consent SET generation=generation+1,content=0,model=0,expires_at=0 WHERE '+byDevice)
+        .run(...scope,deviceId)
+      db.prepare('DELETE FROM external_sessions WHERE '+byDevice).run(...scope,deviceId)
+      db.prepare("UPDATE execution_approvals SET status='cancelled',decided_at=? WHERE tenant_id=? AND owner_user_id=? AND status='pending' AND task_id IN (SELECT task_id FROM execution_tasks WHERE tenant_id=? AND owner_user_id=? AND device_id=?)")
+        .run(at,...scope,...scope,deviceId)
       db.prepare("UPDATE executions SET status='unknown',finished_at=? WHERE tenant_id=? AND owner_user_id=? AND status IN ('queued','running') AND execution_id IN (SELECT execution_id FROM execution_leases WHERE tenant_id=? AND owner_user_id=? AND device_id=?)")
         .run(at,...scope,...scope,deviceId)
       db.prepare('UPDATE execution_leases SET revoked_at=? WHERE tenant_id=? AND owner_user_id=? AND device_id=? AND revoked_at IS NULL')

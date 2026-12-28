@@ -16,6 +16,7 @@ import {
   LayoutDashboard,
   MonitorSmartphone,
   Puzzle,
+  ListTodo,
   Settings2
 } from 'lucide-vue-next'
 export const navigation = [
@@ -88,6 +89,13 @@ export const workspaceNavigation = [
     group: 'core',
     icon: MonitorSmartphone,
     hint: '设备节点在线态势、OTA 升级与跨设备任务'
+  },
+  {
+    path: '/tasks',
+    label: '任务与会话',
+    group: 'core',
+    icon: ListTodo,
+    hint: '任务审批、执行回执与跨设备会话'
   },
   {
     path: '/memory',

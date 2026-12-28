@@ -309,8 +309,18 @@ async fn run_codex(root: &Path, frame: &Frame, id: &str, expiry: u64, mut stoppe
     // No shell, no native login material supplied by the Hub and no CLI stdout
     // in the receipt. Prompt and session come exclusively from a local grant.
     let mut command = Command::new(executable);
+    command.env_clear();
+    for name in ["HOME","USERPROFILE","SystemRoot","WINDIR","SystemDrive","TEMP","TMP","LOCALAPPDATA","APPDATA"] {
+        if let Some(value) = std::env::var_os(name) { command.env(name,value); }
+    }
     command.current_dir(cwd)
-        .args(["exec","--sandbox","read-only","resume","--json",&cli.session,"-"])
+        .args(["--no-daemon","--ask-for-approval","never",
+            "-c","model_provider=\"openai\"","-c","forced_login_method=\"chatgpt\"",
+            "-c","chatgpt_base_url=\"https://chatgpt.com/backend-api/\"","-c","features.shell_tool=false",
+            "-c","features.apps=false","-c","features.multi_agent=false","-c","features.multi_agent_v2=false",
+            "-c","features.hooks=false","-c","sandbox_workspace_write.network_access=false"])
+        .args(["exec","--sandbox","read-only","--cd"]).arg(&grant.root)
+        .args(["resume","--ignore-user-config","--ignore-rules","--web-search","disabled","--json",&cli.session,"-"])
         .env_remove("OPENAI_API_KEY").env_remove("CODEX_API_KEY")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     #[cfg(windows)]
@@ -326,6 +336,7 @@ async fn run_codex(root: &Path, frame: &Frame, id: &str, expiry: u64, mut stoppe
             let mut h = Sha256::new();
             let mut reader = tokio::io::BufReader::new(&mut stdout);
             let mut accepted = false;
+            let mut started = false;
             let mut completed = false;
             let mut total = 0;
             loop {
@@ -337,9 +348,11 @@ async fn run_codex(root: &Path, frame: &Frame, id: &str, expiry: u64, mut stoppe
                 if n > 65536 || total > 2 * 1024 * 1024 || line.last() != Some(&b'\n') || completed { return Err(DENIED); }
                 let event: serde_json::Value = serde_json::from_slice(&line).map_err(|_| DENIED)?;
                 match event["type"].as_str() {
-                    Some("thread.started") if event["thread_id"].as_str() == Some(cli.session.as_str()) => accepted = true,
+                    Some("thread.started") if !accepted && event["thread_id"].as_str() == Some(cli.session.as_str()) => accepted = true,
                     Some("thread.started" | "error" | "turn.failed") | None => return Err(DENIED),
-                    Some("turn.completed") if accepted => completed = true,
+                    Some("turn.started") if accepted && !started => started = true,
+                    Some("turn.completed") if started => completed = true,
+                    Some("turn.completed" | "turn.started") => return Err(DENIED),
                     _ => {}
                 }
                 h.update(&line);

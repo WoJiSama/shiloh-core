@@ -256,7 +256,7 @@ test('delegated turns exclude task dispatch and the dispatch tool independently 
   const task = await orchestrator.submitTask({
     ownerUserId, sourceDeviceId: 'hub', targetDeviceId: desktop.deviceId, title: 'First task', instruction: 'Check status',
   })
-  assert.equal(task.status, 'completed')
+  assert.equal(task.status, 'unknown')
   assert.equal(inputs.length, 1)
   assert.equal(inputs[0]?.delegationDepth, 1)
   assert.deepEqual(inputs[0]?.excludeToolNames, [dispatchName])

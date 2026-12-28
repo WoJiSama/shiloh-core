@@ -23,7 +23,7 @@ const writeInput: ActionRiskEvaluationInput = {
   taskLeases: [lease], declaredRiskTier: 'L2_CONFIRM_REQUIRED',
 }
 
-test('v13 migrates a v7 database and the unified adapter exposes remote operations', async () => {
+test('v14 migrates a v7 database and the unified adapter exposes remote operations', async () => {
   const db = new DatabaseSync(':memory:')
   try {
     db.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT, applied_at INTEGER)')
@@ -33,8 +33,8 @@ test('v13 migrates a v7 database and the unified adapter exposes remote operatio
     }
     db.prepare('INSERT INTO owner_turn_requests (request_key, input_digest, state, updated_at) VALUES (?, ?, ?, ?)')
       .run('old-request', 'old-digest', 'completed', 1)
-    assert.equal(applyUnifiedSqliteMigrations(db, 2), 13)
-    assert.equal(applyUnifiedSqliteMigrations(db, 3), 13)
+    assert.equal(applyUnifiedSqliteMigrations(db, 2), 14)
+    assert.equal(applyUnifiedSqliteMigrations(db, 3), 14)
     assert.ok(db.prepare('SELECT * FROM owner_turn_requests WHERE request_key = ?').get('old-request'))
     assert.deepEqual(createSqliteRemoteOpsStore(db).listActiveTaskLeases(leaseScope), [])
   } finally {
@@ -42,7 +42,7 @@ test('v13 migrates a v7 database and the unified adapter exposes remote operatio
   }
   const storage = createSqliteUnifiedStorage()
   try {
-    assert.equal((await storage.health()).schemaVersion, 13)
+    assert.equal((await storage.health()).schemaVersion, 14)
     assert.deepEqual(storage.remoteOps.listActiveTaskLeases(leaseScope), [])
   } finally {
     await storage.close()

@@ -503,7 +503,9 @@ async function coreToolsDevicesAndDiscovery(context: ScenarioContext) {
     const delegatedStart = requests.length
     const task = await orchestrator.submitTask({ ownerUserId, sourceDeviceId: 'hub', targetDeviceId: desktop.deviceId,
       title: 'Delegated disk check', instruction: 'Check disk space', taskId: 'eval-disk-task' })
-    assert.equal(task.status, 'completed')
+    assert.equal(task.status, 'unknown')
+    assert.match(task.resultSummary ?? '', /待核实/u)
+    assert.equal(orchestrator.listTasks({ ownerUserId })[0]?.status, 'unknown')
     assert.ok(!toolNames(requests[delegatedStart]).includes(dispatch))
     assert.equal(requests[delegatedStart + 1]?.messages.at(-1)?.content, `Unknown tool: ${dispatch}`)
 

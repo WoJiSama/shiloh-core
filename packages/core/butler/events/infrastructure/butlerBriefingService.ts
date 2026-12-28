@@ -20,6 +20,7 @@ interface QuietHours {
 }
 
 export interface ButlerBriefingServiceOptions {
+  readonly listContinuation?: () => readonly string[]
   readonly storage: UnifiedStoragePort
   readonly stateFilePath?: string
   readonly agentId: string
@@ -178,7 +179,7 @@ export function createButlerBriefingService(options: ButlerBriefingServiceOption
       const tasks = (getCrossDeviceOrchestrator?.()?.listTasks({ ownerUserId, limit: 10 }) ?? [])
         .filter(task => task.ownerUserId === ownerUserId)
 
-      const bullets: string[] = []
+      const bullets: string[] = kind === 'morning' ? [...options.listContinuation?.() ?? []] : []
       if (settings.includeCommitments) {
         if (upcoming.length) bullets.push(`- 未来 24 小时有 ${upcoming.length} 项提醒与承诺${itemTitles(upcoming)}。`)
         if (approvals.length) bullets.push(`- 待审批 ${approvals.length} 项${itemTitles(approvals)}。`)

@@ -325,10 +325,13 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
       ...(attachments === undefined ? {} : { attachments }),
     })
 
-    const summary = outcome.reply || 'Task completed'
-    const task = updateTask(running, outcome.status, summary)
+    // A completed conversation is not an execution receipt. V1 can display
+    // running for an unsettled job but cannot truthfully emit completed.
+    const unverified = outcome.status === 'completed'
+    const summary = unverified ? '会话已结束，外部执行结果待核实，请勿重复派发。' : outcome.reply || 'Task incomplete'
+    const task = updateTask(running, unverified ? 'unknown' : outcome.status, summary)
     await send(sourceDeviceId, progress(task))
-    await notify(sourceDeviceId, `${personaName} · ${displayTitle}`, { ...outcome, reply: summary })
+    await notify(sourceDeviceId, `${personaName} · ${displayTitle}`, { ...outcome, status: unverified ? 'failed' : outcome.status, reply: summary })
     await send(sourceDeviceId, { type: 'presence_hint', state: 'idle', ts: task.updatedAt })
     try {
       await eventBus?.publish({
@@ -337,7 +340,7 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
         trustDomain: 'owner', agentId, occurredAt: task.updatedAt,
       })
     } catch { /* The task result remains available when event delivery fails. */ }
-    return { task, outcome: { ...outcome, reply: summary } }
+    return { task, outcome: { ...outcome, status: unverified ? 'failed' : outcome.status, reply: summary } }
   }
 
   return {
@@ -370,7 +373,7 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
           taskId = result.task.taskId
           const { status, resultSummary } = result.task
           outcome = result.outcome ?? (status === 'queued' || status === 'running' || status === 'unknown'
-            ? { status: 'failed', reply: displayText('该任务仍在处理或结果尚未确认，请查看任务记录。') }
+            ? { status: 'failed', reply: displayText(status === 'unknown' ? '会话已结束，外部执行结果待核实，请勿重复派发。' : '该任务仍在处理或结果尚未确认，请查看任务记录。') }
             : { status, reply: displayText(resultSummary ?? '') })
           return { reply: outcome.reply, taskId }
         }

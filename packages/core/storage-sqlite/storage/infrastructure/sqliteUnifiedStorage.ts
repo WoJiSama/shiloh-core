@@ -103,6 +103,21 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
         db.prepare(`DELETE FROM execution_artifacts WHERE agent_id = ?
           AND (principal_id = ? OR owner_user_id = ?) AND (? IS NULL OR scope_key = ?)`)
           .run(agentId, subjectId, subjectId, scopeKey, scopeKey)
+        if (scopeKey === null) {
+          // External sessions are owner-level projections. Keep the non-body
+          // execution ledger and generation tombstones when the owner forgets.
+          const subject = "(json_extract(authority,'$[1]')=? OR json_extract(authority,'$[2]')=?)"
+          db.prepare('UPDATE external_session_consent SET generation=generation+1,content=0,model=0,expires_at=0 WHERE '+subject)
+            .run(subjectId,subjectId)
+          db.prepare('DELETE FROM external_sessions WHERE '+subject).run(subjectId,subjectId)
+          db.prepare(`DELETE FROM session_cursors WHERE owner_user_id=? OR EXISTS (
+            SELECT 1 FROM execution_tasks t WHERE t.tenant_id=session_cursors.tenant_id AND
+              t.owner_user_id=session_cursors.owner_user_id AND t.principal_id=? AND t.agent_id=?)`).run(subjectId,subjectId,agentId)
+          db.prepare(`DELETE FROM job_intents WHERE EXISTS (
+            SELECT 1 FROM execution_tasks t WHERE t.tenant_id=job_intents.tenant_id AND
+              t.owner_user_id=job_intents.owner_user_id AND t.task_id=job_intents.task_id
+              AND t.agent_id=? AND (t.principal_id=? OR t.owner_user_id=?))`).run(agentId,subjectId,subjectId)
+        }
         // 2. Scrub long_term_memories + long_term_memories_fts for matching subject or provenance author.
         const hasFts = Boolean(
           db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'long_term_memories_fts'").get(),

@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { CLI_NODE_SQL } from '../../../contracts/cliNodeSchema.js'
+import { EXTERNAL_SESSION_SQL } from './sqliteExternalSessions.js'
 import { ARTIFACT_SCHEMA_SQL } from './sqliteArtifactService.js'
 import { EVENT_DELIVERY_SCHEMA_SQL } from './sqliteEventDeliveryStore.js'
 import { EXECUTION_SCHEMA_SQL } from './sqliteExecutionStore.js'
@@ -480,6 +482,32 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
         created_at INTEGER NOT NULL, decided_at INTEGER
       ) STRICT;
       CREATE INDEX enrollment_scope ON enrolled_devices(tenant_id,owner_user_id,status);
+    `,
+  },
+  {
+    version: 14,
+    name: 'external_session_jobs',
+    sql: EXTERNAL_SESSION_SQL + CLI_NODE_SQL + `
+      CREATE TABLE job_intents (
+        tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, task_id TEXT NOT NULL,
+        request_json TEXT NOT NULL, generation INTEGER NOT NULL, profile_digest TEXT NOT NULL,
+        PRIMARY KEY(tenant_id, owner_user_id, task_id),
+        FOREIGN KEY(tenant_id,owner_user_id,task_id) REFERENCES execution_tasks
+      ) STRICT;
+      CREATE TABLE session_cursors (
+        tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, stream TEXT NOT NULL,
+        epoch INTEGER NOT NULL, offset INTEGER NOT NULL, fingerprint TEXT NOT NULL,
+        PRIMARY KEY(tenant_id,owner_user_id,stream)
+      ) STRICT;
+      CREATE TABLE writer_locks (
+        tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, domain TEXT NOT NULL CHECK(domain IN ('session','worktree','refs')),
+        resource TEXT NOT NULL, execution_id TEXT NOT NULL, acquired_at INTEGER NOT NULL,
+        PRIMARY KEY(tenant_id,owner_user_id,domain,resource)
+      ) STRICT;
+      CREATE TABLE execution_reasons (
+        tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, execution_id TEXT NOT NULL, reason TEXT NOT NULL,
+        PRIMARY KEY(tenant_id,owner_user_id,execution_id)
+      ) STRICT;
     `,
   },
 ]

@@ -183,10 +183,10 @@ for (const personaLiving of [false, true]) {
       at = baseNow
       await Promise.all([runtime.start(), runtime.start()])
       t.mock.timers.tick(60_000)
-      await promiseWithTimeout(async () =>
-        (await runtime.goalTracker.listGoals()).goals[0]?.runCount === 1 &&
-        runtime.briefingService.getLastReport()?.delivered === true &&
-        (await runtime.reflectionService.listReports())[0]?.delivered === true)
+      await Promise.all([runtime.goalTracker.waitForIdle(), runtime.briefingService.waitForIdle(), runtime.reflectionService.waitForIdle()])
+      assert.equal((await runtime.goalTracker.listGoals()).goals[0]?.runCount, 1)
+      assert.equal(runtime.briefingService.getLastReport()?.delivered, true)
+      assert.equal((await runtime.reflectionService.listReports())[0]?.delivered, true)
       t.mock.timers.tick(60_000)
       await runtime.closeTransports()
       const goals = await runtime.goalTracker.listGoals()
@@ -197,15 +197,6 @@ for (const personaLiving of [false, true]) {
       await runtime.close()
     }
   })
-}
-
-async function promiseWithTimeout(check: () => Promise<boolean>): Promise<void> {
-  // SQLite and file-backed schedules can be delayed by other workers in the full portable suite.
-  for (let attempt = 0; attempt < 500; attempt++) {
-    if (await check()) return
-    await new Promise(resolve => setTimeout(resolve, 10))
-  }
-  assert.fail('Scheduled goal, briefing and weekly review did not complete')
 }
 
 test('companion_presence Flow Guard defers non-critical bubbles and flushes one merged summary on return to normal', async t => {

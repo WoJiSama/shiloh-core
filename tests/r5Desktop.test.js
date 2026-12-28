@@ -207,7 +207,7 @@ test('receipt recovery and record delivery remain separate from local executable
   assert.equal(jobs.match(/Command::new\(/gu)?.length,1)
   assert.match(jobs,/cli\.execution_id != id/u)
   assert.match(jobs,/hex::encode\(hasher\.finalize\(\)\) != expected/u)
-  assert.match(jobs,/\.args\(\["exec","--sandbox","read-only","resume","--json",/u)
+  assert.match(jobs,/\.args\(\["exec","--sandbox","read-only","--cd"/u)
   assert.match(jobs,/\.kill_on_drop\(true\)/u)
   assert.match(jobs,/delivery\.grant_hash != hash/u)
   assert.match(jobs,/pub fn acknowledge[\s\S]*INSERT INTO cursors[\s\S]*tx\.commit\(\)/u)

@@ -234,7 +234,7 @@ export function createExecutionStore(db: DatabaseSync) {
     return previous
   }
 
-  function createTask(input: ExecutionTaskInput): ExecutionTask {
+  function createTask(input: ExecutionTaskInput, attach?: (task: ExecutionTask) => void): ExecutionTask {
     return runSqliteTransaction(db, () => {
       const now = integer(input.now)
       const task: ExecutionTask = {
@@ -269,6 +269,7 @@ export function createExecutionStore(db: DatabaseSync) {
         task.agentId, task.principalId, task.subject, task.workspaceId, task.deviceId, task.correlationId,
         task.policyVersion, task.deadlineMs, task.budgetUnits, task.remainingBudget, task.maxAttempts, now,
       )
+      if (attach && attach(task) !== undefined) throw new Error('synchronous task attachment required')
       return task
     })
   }
@@ -290,7 +291,7 @@ export function createExecutionStore(db: DatabaseSync) {
 
   function approveAndDispatch(input: ClockInput & {
     readonly approvalId: string; readonly executionId: string; readonly leaseExpiresAt: number;
-  }): ExecutionRecord {
+  }, reserve?: (run: ExecutionRecord) => void): ExecutionRecord {
     return runSqliteTransaction(db, () => {
       const approval = getApproval(input)
       const task = approval && getTask(approval)
@@ -310,7 +311,9 @@ export function createExecutionStore(db: DatabaseSync) {
         .run(...scopeKeys(input), executionId, task.taskId, approval.approvalId, approval.attempt, generation, now)
       db.prepare(`INSERT INTO execution_leases (tenant_id, owner_user_id, execution_id, device_id, lease_generation, expires_at)
         VALUES (?, ?, ?, ?, ?, ?)`).run(...scopeKeys(input), executionId, task.deviceId, generation, expiresAt)
-      return getExecution(input)!
+      const dispatched = getExecution(input)!
+      if (reserve && reserve(dispatched) !== undefined) throw new Error('synchronous lease reservation required')
+      return dispatched
     })
   }
 
@@ -474,7 +477,7 @@ export function createExecutionStore(db: DatabaseSync) {
           SELECT t.task_id, t.cancelled_at FROM execution_tasks t JOIN tree p ON t.parent_task_id = p.task_id
           WHERE ${taskScopeSql}
         )
-        SELECT CASE WHEN e.status = 'unknown' THEN 'unknown'
+        SELECT CASE WHEN e.status IN ('unknown','succeeded','failed') THEN e.status
           WHEN tree.cancelled_at IS NOT NULL THEN 'cancelled' ELSE COALESCE(e.status, 'pending') END AS status
         FROM tree LEFT JOIN executions e ON tree.task_id = e.task_id AND e.tenant_id = ? AND e.owner_user_id = ?
           AND e.attempt = (SELECT MAX(attempt) FROM executions WHERE tenant_id = e.tenant_id

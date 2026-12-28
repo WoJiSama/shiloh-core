@@ -165,6 +165,9 @@ function hasModelKey(value) {
 }
 
 const freezeStatements = {
+  external_session_consent: 'UPDATE external_session_consent SET generation=generation+1,content=0,model=0,expires_at=0 WHERE ? >= 0',
+  external_session_windows: 'UPDATE external_session_windows SET messages=NULL WHERE messages IS NOT NULL AND ? >= 0',
+  subscription_cli_execution: "UPDATE subscription_cli_execution SET status='unknown',reason='interrupted_by_restore',updated_at=? WHERE status='running'",
   device_invitations: 'UPDATE device_invitations SET secret_hash=NULL, expires_at=MIN(expires_at, ?)',
   enrolled_devices: "UPDATE enrolled_devices SET status='revoked', token_hash=NULL, verification_code=NULL, decided_at=? WHERE status IN ('approved','pending')",
   execution_leases: 'UPDATE execution_leases SET revoked_at = ? WHERE revoked_at IS NULL',
@@ -183,6 +186,7 @@ const freezeStatements = {
   owner_turn_requests: "UPDATE owner_turn_requests SET state = 'unknown', updated_at = MAX(updated_at, ?) WHERE state IN ('processing', 'retryable')",
 }
 const introduced = {
+  external_session_consent: 14, external_session_windows: 14, subscription_cli_execution: 14,
   device_invitations: 13, enrolled_devices: 13,
   execution_leases: 11, executions: 11, execution_approvals: 11, execution_artifacts: 11, event_deliveries: 11,
   platform_host: 10,
@@ -191,7 +195,7 @@ const introduced = {
 }
 function stateVersion(db) {
   const versions = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all()
-  requireCondition(versions.length >= 1 && versions.length <= 13 &&
+  requireCondition(versions.length >= 1 && versions.length <= 14 &&
     versions.every((row, index) => row.version === index + 1), 'Unsupported unified SQLite migration state')
   for (const [table, version] of Object.entries(introduced)) {
     if (versions.length >= version) db.prepare(freezeStatements[table])

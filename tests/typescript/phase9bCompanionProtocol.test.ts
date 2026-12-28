@@ -248,9 +248,10 @@ test('Desktop and Server Ops share the loopback gateway with persona replies, sy
   assert.ok(file.base64.length > 1024 * 1024)
   assert.equal(await owner.node.sendClientPrompt({ ...prompt, targetDeviceId: serverId, attachments: [screenshot, file] }), true)
   const task = await owner.reply(prompt.requestId)
-  assert.equal(task.status, 'completed')
+  assert.equal(task.status, 'failed')
   assert.equal(task.personaName, '星彩')
-  assert.equal(task.reply, 'Review complete.')
+  assert.equal(task.reply, '会话已结束，外部执行结果待核实，请勿重复派发。')
+  assert.equal(runtime.crossDeviceOrchestrator.listTasks()[0]?.status, 'unknown')
   assert.ok(task.taskId)
   const attachmentRequest = await waitFor(() => modelRequests.find(request => request.includes(screenshot.base64)))
   assert.match(attachmentRequest, /星彩/u)
@@ -295,7 +296,7 @@ test('Desktop and Server Ops share the loopback gateway with persona replies, sy
   assert.deepEqual(state.pendingApprovals.map(approval => approval.id).sort(), [toApprove.id, toReject].sort())
   assert.ok(state.pendingApprovals.every(approval => approval.riskTier === 'L2_CONFIRM_REQUIRED'))
   assert.deepEqual(state.recentTasks.find(record => record.taskId === task.taskId), {
-    taskId: task.taskId, title: prompt.prompt, targetDeviceId: serverId, status: 'completed', summary: task.reply,
+    taskId: task.taskId, title: prompt.prompt, targetDeviceId: serverId, status: 'running', summary: '执行结果待核实，请勿重试。',
     updatedAt: runtime.crossDeviceOrchestrator.listTasks()[0]?.updatedAt,
   })
 

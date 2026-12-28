@@ -440,7 +440,7 @@ function kernelFixture(...scenarios: TurnScenario[]) {
 
 const taskInput = { ownerUserId, sourceDeviceId, targetDeviceId, title: 'Check status', instruction: 'Report device status' }
 
-test('cross-device tasks persist queued, running, and completed states and report the result to the source', async () => {
+test('a completed model turn without a device receipt leaves the cross-device task unknown', async () => {
   const { gateway, frames } = gatewayFixture()
   const { kernel, calls } = kernelFixture({ deltas: ['Device is ', 'ready.'] })
   const eventBus = createJarvisEventBus({ now })
@@ -463,12 +463,12 @@ test('cross-device tasks persist queued, running, and completed states and repor
   }
   const orchestrator = createCrossDeviceOrchestrator({ agentId, ownerUserId, kernel, gateway, taskStore, eventBus, now })
   const task = await orchestrator.submitTask({ ...taskInput, taskId: 'status-task' })
-  assert.deepEqual(states, ['queued', 'running', 'completed'])
+  assert.deepEqual(states, ['queued', 'running', 'unknown'])
   assert.deepEqual(taskStore.get(task.taskId), task)
-  assert.equal(task.status, 'completed')
+  assert.equal(task.status, 'unknown')
   assert.equal(calls[0]?.targetDeviceId, targetDeviceId)
   assert.equal(calls[0]?.taskId, task.taskId)
-  assert.equal(task.resultSummary, 'Device is ready.')
+  assert.equal(task.resultSummary, '会话已结束，外部执行结果待核实，请勿重复派发。')
   assert.equal(calls.length, 1)
   assert.deepEqual(calls[0]?.scope, { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: `device:${sourceDeviceId}` })
   assert.equal(calls[0]?.senderId, ownerUserId)
@@ -476,13 +476,13 @@ test('cross-device tasks persist queued, running, and completed states and repor
   const source = frames.filter(entry => entry.deviceId === sourceDeviceId).map(entry => entry.frame)
   const target = frames.filter(entry => entry.deviceId === targetDeviceId).map(entry => entry.frame)
   assert.deepEqual(source.map(frame => frame.type), ['task_progress', 'task_progress', 'presence_hint', 'task_progress', 'ui_notify', 'presence_hint'])
-  assert.deepEqual(source.flatMap(frame => frame.type === 'task_progress' ? [frame.status] : []), states)
+  assert.deepEqual(source.flatMap(frame => frame.type === 'task_progress' ? [frame.status] : []), ['queued', 'running', 'running'])
   assert.deepEqual(target.flatMap(frame => frame.type === 'task_progress' ? [frame.status] : []), ['queued', 'running'])
   assert.deepEqual(source.flatMap(frame => frame.type === 'presence_hint' ? [frame.state] : []), ['working', 'idle'])
-  assert.deepEqual(source.flatMap(frame => frame.type === 'ui_notify' ? [frame.message] : []), ['Device is ready.'])
+  assert.deepEqual(source.flatMap(frame => frame.type === 'ui_notify' ? [frame.message] : []), [task.resultSummary])
   const event = eventBus.listRecent({ limit: 1 })[0]
   assert.equal(event?.trustDomain, 'owner')
-  assert.equal(event?.payload.status, 'completed')
+  assert.equal(event?.payload.status, 'unknown')
 })
 
 test('cross-device tasks preserve approval requests and record kernel failures', async () => {
@@ -535,7 +535,7 @@ test('cross-device task validation enforces ownership and identical task IDs do 
 
   const forHub = { ...taskInput, targetDeviceId: 'hub', taskId: 'repeat-task' }
   const [completed, duplicate] = await Promise.all([orchestrator.submitTask(forHub), orchestrator.submitTask(forHub)])
-  assert.equal(completed.status, 'completed')
+  assert.equal(completed.status, 'unknown')
   assert.equal(duplicate.taskId, completed.taskId)
   assert.equal(calls.length, 1)
   await assert.rejects(orchestrator.submitTask({ ...forHub, title: 'Other task' }), /task_id_conflict/u)
@@ -563,7 +563,7 @@ test('device client prompts route to device chat, web sessions, or cross-device 
     requestId: 'session-prompt', sessionId: 'existing-session', prompt: 'Continue the chat',
   }), { reply: 'Web reply' })
   const targeted = await orchestrator.handleClientPrompt(sourceDeviceId, { requestId: 'targeted-prompt', targetDeviceId, prompt: 'Check the PC' })
-  assert.equal(targeted.reply, 'Task reply')
+  assert.match(targeted.reply, /待核实/u)
   assert.deepEqual(await orchestrator.handleClientPrompt(sourceDeviceId, {
     requestId: 'targeted-prompt', targetDeviceId, prompt: 'Check the PC',
   }), targeted)
@@ -584,7 +584,7 @@ test('device client prompts route to device chat, web sessions, or cross-device 
   assert.equal(task.instruction, 'Check the PC')
   const source = frames.filter(entry => entry.deviceId === sourceDeviceId).map(entry => entry.frame)
   assert.deepEqual(source.flatMap(frame => frame.type === 'presence_hint' ? [frame.state] : []), ['thinking', 'idle', 'thinking', 'idle', 'working', 'idle'])
-  assert.deepEqual(source.flatMap(frame => frame.type === 'ui_notify' ? [frame.message] : []), ['Device reply', 'Web reply', 'Task reply'])
+  assert.deepEqual(source.flatMap(frame => frame.type === 'ui_notify' ? [frame.message] : []), ['Device reply', 'Web reply', targeted.reply])
 })
 
 async function consoleFixture(t: TestContext, ports: Phase6BConsoleServicePorts) {
@@ -648,7 +648,7 @@ test('all six Phase 6B console operations work through the authenticated HTTP se
   const submitted = await consoleRequest('/tasks', { targetDeviceId, title: 'Check device', instruction: 'Report status' })
   assert.equal(submitted.status, 200)
   assert.equal(submitted.body.ok, true)
-  assert.equal(submitted.body.task.status, 'completed')
+  assert.equal(submitted.body.task.status, 'unknown')
   assert.equal(submitted.body.task.sourceDeviceId, 'web-console')
   const next = await consoleRequest('/tasks', { targetDeviceId, sourceDeviceId, title: 'Check again', instruction: 'Report status again' })
   assert.equal(next.status, 200)

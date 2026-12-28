@@ -29,7 +29,10 @@ export interface ApprovedPackTool {
   execute(request: PluginInvocation): Promise<PluginData>
 }
 
+import type { WorkDispatcher } from '../../../packages/plugin-sdk/contracts/pluginSdk.js'
+
 interface PluginRuntimeOptions {
+  readonly work?: (host: WorkDispatcher) => WorkDispatcher
   readonly identity: PlatformIdentity
   readonly db: DatabaseSync
   readonly executions: ExecutionStore
@@ -173,7 +176,7 @@ export function createStandalonePlugins(options: PluginRuntimeOptions) {
         const executionId = context.executionId ?? context.approvalId ?? context.turnId
         try {
           const value = await ambient.run({ current, taskId, executionId, capabilities: new Set([capabilityId]), kernel: { context, tool } },
-            () => host.dispatch({
+            () => dispatcher.dispatch({
               ...scope, taskId, executionId, capabilityId, agentId: context.scope.agentId,
               principalId: context.trustDomain === 'owner' ? identity.principalId :
                 digest([context.platform, context.accountId, context.senderId, context.scope]),
@@ -187,6 +190,8 @@ export function createStandalonePlugins(options: PluginRuntimeOptions) {
       },
     }))
   }
+
+  const dispatcher = options.work?.(host) ?? host
 
   async function start(channels: readonly ManagedChannel[], verticals: boolean) {
     try {
@@ -227,7 +232,7 @@ export function createStandalonePlugins(options: PluginRuntimeOptions) {
       for (const source of [inspectionPack, ...options.packs ?? []]) {
         const plugin = compileScenePack(source, {
           resolveTool: id => trusted.get(id)?.describe(),
-          dispatcher: host, approvedMcp: id => options.approvedMcp?.(id) === true,
+          dispatcher, approvedMcp: id => options.approvedMcp?.(id) === true,
         })
         const pack = structuredClone(source)
         await host.installPack(plugin)
@@ -273,7 +278,7 @@ export function createStandalonePlugins(options: PluginRuntimeOptions) {
     const current = () => context.isCurrent() && !context.signal.aborted && !signal.aborted && now() < deadlineMs
     try {
       const output = await ambient.run({ current, taskId, executionId, capabilities: new Set([capabilityId, ...scene.steps.map(s => s.toolId)]) },
-        () => host.dispatch({ ...identity, taskId, executionId, correlationId, policyVersion,
+        () => dispatcher.dispatch({ ...identity, taskId, executionId, correlationId, policyVersion,
           signal: AbortSignal.any([signal, context.signal]), capabilityId, input }))
       context.ensureCurrent()
       executions.acceptReceipt({ ...binding, now: now(), status: 'succeeded', evidenceSha256: digest(output) })

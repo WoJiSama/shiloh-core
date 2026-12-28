@@ -21,6 +21,7 @@ export const router = createRouter({
     { path: '/jarvis', redirect: '/shiloh' },
     { path: '/personas', component: () => import('./pages/ShilohPersonasPage.vue') },
     { path: '/devices', component: () => import('./pages/ShilohDevicesPage.vue') },
+    { path: '/tasks', component: () => import('./pages/TaskCenterPage.vue') },
     { path: '/memory', component: () => import('./pages/ShilohMemoryPage.vue') },
     { path: '/channels', component: () => import('./pages/ShilohChannelsPage.vue') },
     { path: '/models', component: () => import('./pages/ShilohModelsPage.vue') },

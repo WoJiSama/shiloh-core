@@ -15,7 +15,7 @@ describe('standalone workspace navigation', () => {
     expect(
       workspaceNavigationGroups.map(({ label, items }) => [label, items.map((item) => item.path)])
     ).toEqual([
-      ['核心中枢', ['/', '/shiloh', '/personas', '/devices', '/memory']],
+      ['核心中枢', ['/', '/shiloh', '/personas', '/devices', '/tasks', '/memory']],
       ['渠道与运维', ['/channels', '/models', '/plugins', '/runtime', '/system']]
     ])
     expect(workspaceNavigation.map((item) => item.label)).toEqual([
@@ -23,6 +23,7 @@ describe('standalone workspace navigation', () => {
       '对话工作台',
       '人设与绑定',
       '设备与任务',
+      '任务与会话',
       '记忆与知识',
       '渠道与群聊',
       '模型与工具',

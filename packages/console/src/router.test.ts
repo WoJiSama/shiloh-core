@@ -22,6 +22,7 @@ it('registers each first-class domain page with the standard workspace layout', 
   const routes = {
     '/personas': () => import('./pages/ShilohPersonasPage.vue'),
     '/devices': () => import('./pages/ShilohDevicesPage.vue'),
+    '/tasks': () => import('./pages/TaskCenterPage.vue'),
     '/memory': () => import('./pages/ShilohMemoryPage.vue'),
     '/channels': () => import('./pages/ShilohChannelsPage.vue'),
     '/models': () => import('./pages/ShilohModelsPage.vue'),
