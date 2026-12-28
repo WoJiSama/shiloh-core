@@ -21,6 +21,7 @@ export interface TaskSession extends ExternalSessionProjection {
 export interface CenterTask extends ExecutionTask {
   status: 'pending' | ExecutionStatus
   reason?: string
+  branch?: {node:string; dependencies:string[]; evidencePending:boolean}
   approvalId?: string
   job?: {
     capability: string

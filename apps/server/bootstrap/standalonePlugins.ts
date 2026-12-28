@@ -12,6 +12,8 @@ import { createPluginHost } from '../../../packages/core/control-plane/extension
 import { compileScenePack, createScenePackToolLock, matchesPackSchema } from '../../../packages/core/control-plane/extensions/infrastructure/scenePack.js'
 import type { ExecutionStore } from '../../../packages/core/storage-sqlite/storage/infrastructure/sqliteExecutionStore.js'
 import { createSqlitePluginStorage } from '../../../packages/core/storage-sqlite/storage/infrastructure/sqlitePluginStorage.js'
+import { batchInspectionPack, hubBatchHealth } from '../../../plugins/batch-inspection/index.js'
+import { createStandaloneDag, executeBatchInspection } from './standaloneDag.js'
 import { hubHealth, inspectionPack } from '../../../plugins/hub-observer/index.js'
 
 export interface ManagedChannel {
@@ -129,6 +131,21 @@ export function createStandalonePlugins(options: PluginRuntimeOptions) {
     audit: event => options.audit(event.pluginId, event.phase, event.code),
   })
 
+  const dag = createStandaloneDag({db,executions,now})
+  const batch: ApprovedPackTool = {
+    describe: () => hubBatchHealth,
+    allowed: request => request.agentId === identity.agentId && request.principalId === identity.principalId &&
+      host.isRunning(hubHealth.source.id) && ambient.getStore()?.capabilities.has('batch-inspection.overview') === true,
+    async execute(request) {
+      const authority = ambient.getStore()
+      if (!authority?.current()) throw new Error('Stale DAG authority')
+      return executeBatchInspection(request, dag, child => {
+        if (child.capabilityId !== hubHealth.id || !authority.current()) throw new Error('Unapproved DAG capability')
+        return ambient.run({ taskId: child.taskId, executionId: child.executionId,
+          current: authority.current, capabilities: new Set([hubHealth.id]) }, () => dispatcher.dispatch(child))
+      })
+    },
+  }
   const inspection: ApprovedPackTool = {
     describe: () => hubHealth,
     allowed: request => request.agentId === identity.agentId && request.principalId === identity.principalId,
@@ -202,7 +219,7 @@ export function createStandalonePlugins(options: PluginRuntimeOptions) {
       }
       await host.installMcp(bridge('mcp-bridge'))
       const sources = new Map<string, Map<string, { definition: PackTool; expected: string; tool: ApprovedPackTool }>>()
-      for (const tool of [inspection, ...options.catalog ?? []]) {
+      for (const tool of [inspection, batch, ...options.catalog ?? []]) {
         const definition = tool.describe()
         if (trusted.has(definition.id)) throw new Error('Duplicate approved tool')
         if (definition.source.kind === 'mcp' && options.approvedMcp?.(definition.source.id) !== true) {
@@ -229,7 +246,7 @@ export function createStandalonePlugins(options: PluginRuntimeOptions) {
         if (kind === 'mcp') await host.installMcp(plugin)
         else await host.install(plugin)
       }
-      for (const source of [inspectionPack, ...options.packs ?? []]) {
+      for (const source of [inspectionPack, batchInspectionPack, ...options.packs ?? []]) {
         const plugin = compileScenePack(source, {
           resolveTool: id => trusted.get(id)?.describe(),
           dispatcher, approvedMcp: id => options.approvedMcp?.(id) === true,
@@ -258,6 +275,8 @@ export function createStandalonePlugins(options: PluginRuntimeOptions) {
     if (Buffer.byteLength(JSON.stringify(input)) > pack.budgets.maxInputBytes || !matchesPackSchema(scene.inputSchema, input)) {
       throw new AgentConsoleError('invalid_request')
     }
+    const isBatch = capabilityId === 'batch-inspection.overview' && packId === batchInspectionPack.manifest.id
+    if (isBatch && (input as Record<string, unknown>).scope !== 'hub') throw new AgentConsoleError('invalid_request')
     const taskId = randomUUID(), executionId = randomUUID(), approvalId = randomUUID(), correlationId = randomUUID()
     const policyVersion = digest([pack, declaration])
     context.ensureCurrent()
@@ -268,7 +287,7 @@ export function createStandalonePlugins(options: PluginRuntimeOptions) {
     executions.requestApproval({ ...scope, taskId, approvalId, expectedAttempt: 1, now: at })
     // Only the explicit, owner-initiated, read-only statistics policy grants unattended approval.
     if (declaration.risk !== 'L0_READ' || declaration.permissions.some(p => p !== 'hub.statistics') ||
-        scene.steps.some(step => step.toolId !== hubHealth.id)) {
+        scene.steps.some(step => step.toolId !== (isBatch ? hubBatchHealth.id : hubHealth.id))) {
       return { taskId, status: 'awaiting_approval' } as const
     }
     context.ensureCurrent()
@@ -281,8 +300,11 @@ export function createStandalonePlugins(options: PluginRuntimeOptions) {
         () => dispatcher.dispatch({ ...identity, taskId, executionId, correlationId, policyVersion,
           signal: AbortSignal.any([signal, context.signal]), capabilityId, input }))
       context.ensureCurrent()
-      executions.acceptReceipt({ ...binding, now: now(), status: 'succeeded', evidenceSha256: digest(output) })
-      return { taskId, executionId, status: 'succeeded', output } as const
+      const result = isBatch ? dag.inspect({ ...identity, taskId, executionId, correlationId, policyVersion,
+        signal, capabilityId, input })?.status : 'succeeded'
+      const status = result === 'succeeded' || result === 'failed' ? result : 'unknown'
+      executions.acceptReceipt({ ...binding, now: now(), status, evidenceSha256: digest(output) })
+      return { taskId, executionId, status:result ?? status, output } as const
     } catch {
       if (current()) executions.acceptReceipt({ ...binding, now: now(), status: 'failed', evidenceSha256: digest(['pack_failed', executionId]) })
       else executions.expireLeases({ ...scope, now: now() })

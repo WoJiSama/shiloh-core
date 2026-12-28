@@ -7,10 +7,13 @@ import puppeteer from 'puppeteer'
 import { initializeStandardHost, openStandardHost } from '../dist/backend/bootstrap/standaloneStandardHost.js'
 import { readStandaloneAgentConfig } from '../dist/backend/bootstrap/standaloneAgentConfig.js'
 
+import { reviewFixture } from './helpers/reviewFixture.mjs'
 const root = fs.mkdtempSync(path.join(fs.realpathSync(process.env.SHILOH_TEST_PRIVATE_ROOT || '.'), '.build-hub-ui-'))
 let host, browser
 try {
   const file = path.join(root,'agent-config.sqlite')
+  const review=reviewFixture(root)
+  process.env.SHILOH_REVIEW_WORKSPACES=review.config
   initializeStandardHost(file)
   const config = readStandaloneAgentConfig(file,{})
   config.console = { ...config.console, port: 0 }
@@ -94,8 +97,25 @@ try {
   await click('发现本机会话')
   assert.equal((await discovery).status(),200)
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth+1))
+  await page.setViewport({width:1300,height:850})
+  await page.evaluate(() => [...document.querySelectorAll('.task-center .n-tabs-tab')].find(tab => tab.textContent.includes('代码评审')).click())
+  await click('浏览目录')
+  await click('sample.txt')
+  await page.waitForFunction(()=>document.querySelector('.development pre')?.innerText.includes('<b>review</b>'))
+  assert.equal(await page.$('.development b'),null)
+  await click('查看变更')
+  await page.waitForSelector('.development .added')
+  await page.click('.development .added')
+  await page.type('.development textarea[aria-label="评审意见"]','review body')
+  await click('存为草稿')
+  await click('本地发布（1）')
+  await page.waitForFunction(()=>document.querySelector('.development article')?.innerText.includes('Open'))
+  for (const width of [1300,736,360]) {
+    await page.setViewport({width,height:800})
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Review '+width)
+  }
   assert.deepEqual(errors,[])
-  console.log('Passed authenticated Hub enrollment and approval at three widths')
+  console.log('Passed authenticated Hub enrollment, transfers, tasks and line review at three widths')
 } finally {
   await browser?.close()
   await host?.close()

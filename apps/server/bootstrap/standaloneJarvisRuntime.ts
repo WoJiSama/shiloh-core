@@ -71,6 +71,7 @@ import { createReadArtifactTool } from '../modules/kernel/infrastructure/readArt
 import { createStandaloneTransfers } from './standaloneTransfers.js'
 import { createStandaloneQuota } from './standaloneQuota.js'
 import { createDeviceEnrollment } from './deviceEnrollment.js'
+import { createStandaloneDevelopment } from './standaloneDevelopment.js'
 import { createStandaloneWorkDispatcher } from './standaloneWorkDispatcher.js'
 import { createStandaloneDeviceV2 } from './standaloneDeviceV2.js'
 import { createWsDeviceServer, type WsDeviceServer } from '../../../packages/core/control-plane/devices/infrastructure/wsDeviceServer.js'
@@ -396,6 +397,10 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     allowed:(id,capability)=>enrollment.allows(id,capability) && !!storage.database.prepare(
       "SELECT 1 FROM enrolled_devices WHERE tenant_id=? AND owner_user_id=? AND device_id=? AND status='approved'"
     ).get(tenantId,ownerUserId,id),
+  })
+  const development = createStandaloneDevelopment({
+    db:storage.database, identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},
+    now,signal:transportShutdown.signal,allowsText,executions,config:env.SHILOH_REVIEW_WORKSPACES,
   })
   const plugins = createStandalonePlugins({
     work:jobs.work,
@@ -955,7 +960,11 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
           moodService.reportModelMood(mood)
         }
       },
-      async resolveDynamicSupplementalContext({ turnId, scope, senderId, classification, now: at }) {
+    } : {}),
+      async resolveDynamicSupplementalContext(input) {
+        const comments=development.commentContext(input)
+        if (comments) return comments
+        const {turnId, scope, senderId, classification, now:at}=input
         if (!livingEnabled() || !storage.living || classification.taskFirst || !senderId.trim()) return undefined
         if (scope.trustDomain === 'owner' && scope.agentId === agentId && vibeSamplesCache.some(sample => sample.sourceMessageId)) {
           await refreshVibeSamples()
@@ -975,6 +984,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         return undefined
       },
       async onTurnComplete(result, input) {
+        development.finish(input.turnId)
         if (!livingEnabled()) return
         if (!closed && input.platform !== 'qq' && input.scope.trustDomain === 'owner' && input.senderId === ownerUserId &&
             !input.delegationDepth && input.scope.agentId === agentId) {
@@ -987,7 +997,6 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
           await storage.living.updateOpenLoopStatus(pendingLoop.loopId, 'mentioned', now())
         }
       },
-    } : {}),
     sanitizeOutput: sanitizeKernelOutput,
     allowsOutputText: allowsText,
     withExecutionScope(input, run) {
@@ -1061,8 +1070,9 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         const deviceTools = scope.agentId === agentId ? deviceGateway.projectKernelTools({
           ownerUserId: options.ownerUserId, now, ...(targetDeviceId === undefined ? {} : { targetDeviceId }),
         }) : []
-        const registered = [...tools, ...deviceTools, ...extTools, ...mcpTools].filter(tool => tool.name !== 'read_artifact' && tool.name !== 'delegate_work')
+        const registered = [...tools, ...deviceTools, ...extTools, ...mcpTools].filter(tool => tool.name !== 'read_artifact' && tool.name !== 'delegate_work' && tool.name !== 'review__reply')
         if (scope.agentId === agentId && !taskId && !executionId) registered.push(jobs.tool)
+        if (scope.agentId===agentId && !taskId && !executionId && platform==='web' && development.enabled()) registered.push(development.tool)
         if (taskId && executionId && options.authorizeArtifact && scope.agentId === agentId) registered.push(readArtifact)
         return registered
       }
@@ -1753,7 +1763,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   }
 
   const rawServices: readonly AgentConsoleService[] = [
-    ...plugins.services, ...enrollment.services, ...jobs.services,
+    ...plugins.services, ...enrollment.services, ...jobs.services, ...development.services,
     ...createStandaloneJarvisConsoleServices({
       scopedOwner: options.scopedOwner === true,
       agentId: options.agentId,
@@ -1979,6 +1989,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
           try {
             executions.expireLeases({ ...executionScope, now: now() })
             jobs.expire()
+            development.expire()
             transfers.sweep()
           }
           catch (error) {

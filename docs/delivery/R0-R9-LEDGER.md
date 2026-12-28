@@ -183,7 +183,7 @@
 
 ## R7b · 文件互传与跨端剪贴板
 
-提交 `feat(r7b): isolate ticketed local file transfers and consent-based clipboard sync`。覆盖 D11、D20、E4、E11、E12、E16、E27、E30。协议、存储与部署详见 [本机互传](TRANSFERS.md) 和 [设备剪贴板](CLIPBOARD.md)。
+提交 `204dfbd6424a9f317db5b0b17b762853ff32a641` · `feat(r7b): isolate ticketed local file transfers and consent-based clipboard sync`。覆盖 D11、D20、E4、E11、E12、E16、E27、E30。协议、存储与部署详见 [本机互传](TRANSFERS.md) 和 [设备剪贴板](CLIPBOARD.md)。
 
 - `standaloneTransfers.ts`、`localObjectStore.ts`、`clipboardStore.ts` 仅开放设备授权或同源主人认证。随机对象 ID、一次性单设备票、逐段校验、限额预留、原子发布、TTL 与删除清理。临时正文、索引、缓存、缩略图和上传中间态独立存放，默认不入核心备份。SQLite v16 仅记录所有者清理代次。遗忘事务提交后同步清理，重启或下次读取前补偿。
 - `TransferPanel.vue` 在浏览器主动打开后读取。文件使用独立 HTTP，满足非回环 TLS 要求。原生 `clipboard_sync.rs` 和 Vue `ClipboardSync.vue` 仅在同意后传输文本。来源、去重、回放防环和离线墓碑与 AI、记忆、插件权限隔离。初始 IPC 测试清单缺少新组件和命令，已扩展解析实际 Vue/原生签名及 ACL，复跑 8/0/0。
@@ -196,3 +196,19 @@
 | `node tests/hubConsoleSmoke.mjs` | 真实本机 Hub 和 Chrome 通过，含上传文件、发送文本、HTML 转义和收起清空视图 |
 | `npm run test:r7b` | 8 文件，32/0/1，跳过 Redis 校验器，含独立 HTTP、回放、备份排除与撤权。最初回环夹具曾在 Windows 关闭宿主前清理临时目录，修正关闭次序后源码复验 2/0/0 |
 | `npm run eval:v2`、`npm run release:verify` | 场景 24/24，安全 12/12，pass@3 与 pass^3 均为 1，提交前本地制品校验通过 |
+
+## R8 · 批量作业与研发评审
+
+提交 `feat(r8): run parallel task branches and review immutable workspace changes under approval`。覆盖 D17、D19、D20、E3、E9、E12、E16、E18、E19、E20、E23、E30。[本机授权、评审与回收操作说明](DEVELOPMENT.md)。
+
+- `standaloneDag.ts`、`plugins/batch-inspection` 和 `standalonePlugins.ts` 复用派发器、宿主出站检查、锁定工具、父子任务与不可变回执。批量场景独立读取两组指标，成功分支保留，单支确认失败仅重试一次，冲突待核实。SQLite v17 保留图定义和回执证据，不另建工作流状态机。
+- `workspaceReview.ts`、`standaloneDevelopment.ts`、`controlledGit.ts`、`DevelopmentPanel.vue` 实现文件边界、不可变行锚点、评论与主人阻断、版本绑定审批、工作树和三域写锁。评审从当前 Hub 所在执行设备的预配置工作区读取，未开放任意远程设备目录。仅显式双重授权的评论进入指定 Web 会话下一轮，降权或遗忘后失效。原始工作区和 Git 历史不随 Hub 备份。
+- 已验证本地仓库与模拟推送，未执行真实推送。Linux 进程表核验需实机复测，Windows 无可靠证据时拒绝删除。单正文 64 KiB，超过阈值和二进制仅元数据。前端聚合差异按共同前后缀划分，间隔改动可能显示中间未改行。首次在新分支发布前须审查登记基准的完整历史。
+
+| 实跑命令 | 结果 |
+| --- | --- |
+| `node tests/hubConsoleSmoke.mjs` | 真 Hub、生产构建和 Chrome 通过。三个视口、目录、差异转义、行评论与批量本地发布 |
+| `npm --prefix packages/console run test -- src/lib/developmentUi.test.ts src/lib/taskCenterUi.test.ts` | 2 文件 7/0/0 |
+| `npm run eval:v2`、`npm run release:verify` | 独立复跑通过。场景 24/24、安全 12/12、pass@3 与 pass^3 为 1，提交前验证本地制品 |
+| `npm run test:r8` | 8 文件 42/0/1。首轮旧版本恢复缺少 v17 表引入条件，修正后恢复单测 3/0/1、完整专项通过，跳过真实 Redis 校验器 |
+| `npm run verify:phase` | 通过。后端类型、边界 6/0/0、协议、迁移和评测通过，test:portable 632 文件 6,123/0/19，另 Chrome 4 文件 63/0/0。合计 6,186/0/19，209 文件受环境限制。控制台构建、检查、测试 43 文件 526/0/0 |

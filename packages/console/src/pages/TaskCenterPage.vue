@@ -3,6 +3,7 @@ import { computed, reactive, ref } from 'vue'
 import { NAlert, NButton, NCard, NEmpty, NTabs, NTabPane, NTag, useDialog } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
 import PageState from '../components/PageState.vue'
+import DevelopmentPanel from '../components/DevelopmentPanel.vue'
 import QuotaStatus from '../components/QuotaStatus.vue'
 import TaskSessionCard from '../components/TaskSessionCard.vue'
 import { errorText, useOpsResource } from '../lib/operations'
@@ -214,7 +215,8 @@ function formatTime(value: number) {
                       {{
                         taskNames[task.job?.capability ?? ''] ??
                         task.job?.capability ??
-                        task.subject
+                        task.branch?.node ??
+                        (task.policyVersion==='git-l2-v1' ? '工作区变更' : task.subject)
                       }}
                     </h3>
                     <small class="muted"
@@ -229,6 +231,8 @@ function formatTime(value: number) {
                   剩余预算 {{ task.remainingBudget }} · 最多 {{ task.maxAttempts }} 次尝试 · 截止
                   {{ formatTime(task.deadlineMs) }}
                 </p>
+                <p v-if="task.parentTaskId">父任务 {{ task.parentTaskId }} <span v-if="task.branch?.dependencies.length"> · 依赖 {{ task.branch.dependencies.join('、') }}</span></p>
+                <p v-if="task.branch?.evidencePending">证据冲突，等待核实，后续分支已暂停。</p>
                 <p v-if="task.reason">原因 {{ task.reason }}</p>
                 <p class="muted">策略版本 {{ task.policyVersion }}</p>
                 <template v-if="task.job">
@@ -271,14 +275,14 @@ function formatTime(value: number) {
                     >批准</NButton
                   >
                   <NButton
-                    v-if="['pending', 'queued', 'running'].includes(task.status)"
+                    v-if="task.job && ['pending', 'queued', 'running'].includes(task.status)"
                     size="small"
                     :disabled="busy || loading"
                     @click="act({ action: 'cancel', taskId: task.taskId })"
                     >取消任务</NButton
                   >
                   <NButton
-                    v-if="task.status === 'failed'"
+                    v-if="task.job && task.status === 'failed'"
                     size="small"
                     :disabled="busy || loading"
                     @click="act({ action: 'retry', taskId: task.taskId })"
@@ -323,7 +327,7 @@ function formatTime(value: number) {
                       </li>
                     </ul>
                     <NButton
-                      v-if="run.status === 'unknown'"
+                      v-if="!task.branch && task.policyVersion !== 'git-l2-v1' && run.status === 'unknown'"
                       size="small"
                       :disabled="busy || loading"
                       @click="
@@ -392,6 +396,9 @@ function formatTime(value: number) {
                 @action="act"
               />
             </section>
+          </NTabPane>
+          <NTabPane name="review" tab="代码评审" display-directive="if">
+            <DevelopmentPanel @change="refresh" />
           </NTabPane>
           <NTabPane name="quota" tab="额度与档案" display-directive="if">
             <QuotaStatus v-if="data.quota" :summary="data.quota" />

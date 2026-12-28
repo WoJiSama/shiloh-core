@@ -105,6 +105,13 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
           AND (principal_id = ? OR owner_user_id = ?) AND (? IS NULL OR scope_key = ?)`)
           .run(agentId, subjectId, subjectId, scopeKey, scopeKey)
         if (scopeKey === null) {
+          for (const table of ['workspace_review_threads','workspace_review_snapshots']) {
+            db.prepare(`DELETE FROM ${table} WHERE agent_id=? AND (owner_id=? OR EXISTS (
+              SELECT 1 FROM review_authority a WHERE a.tenant_id=${table}.tenant_id AND a.owner_id=${table}.owner_id
+              AND a.agent_id=${table}.agent_id AND a.principal_id=?))`).run(agentId,subjectId,subjectId)
+          }
+          db.prepare('UPDATE review_authority SET generation=generation+1 WHERE agent_id=? AND (owner_id=? OR principal_id=?)')
+            .run(agentId,subjectId,subjectId)
           // External sessions are owner-level projections. Keep the non-body
           // execution ledger and generation tombstones when the owner forgets.
           const subject = "(json_extract(authority,'$[1]')=? OR json_extract(authority,'$[2]')=?)"

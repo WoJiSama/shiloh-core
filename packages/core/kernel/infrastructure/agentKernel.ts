@@ -97,6 +97,8 @@ export interface AgentKernelOptions extends AgentKernelDependencies {
   readonly enableTonePolicy?: boolean
   readonly onMoodDetected?: (mood: ExtendedMoodTag, scope: UnifiedScopeKey) => void | Promise<void>
   readonly resolveDynamicSupplementalContext?: (input: {
+    readonly platform: string
+    readonly delegationDepth?: number
     readonly turnId: string
     readonly scope: UnifiedScopeKey
     readonly senderId: string
@@ -863,6 +865,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       const loadSupplementalBlocks = async (): Promise<readonly string[] | undefined> => {
         if (!options.resolveDynamicSupplementalContext) return undefined
         const resolved = await options.resolveDynamicSupplementalContext({
+          platform: input.platform, ...(input.delegationDepth ? {delegationDepth:input.delegationDepth}:{}),
           turnId: input.turnId,
           scope,
           senderId: input.senderId,

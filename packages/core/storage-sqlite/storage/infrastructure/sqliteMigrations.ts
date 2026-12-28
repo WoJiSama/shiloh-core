@@ -1,4 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { GIT_SCHEMA_SQL } from './sqliteGitSchema.js'
+import { REVIEW_SCHEMA_SQL } from './sqliteReviewSchema.js'
+import { DAG_SCHEMA_SQL } from './sqliteDagSchema.js'
 import { QUOTA_SQL } from './sqliteQuotaLedger.js'
 import { CLI_NODE_SQL } from '../../../contracts/cliNodeSchema.js'
 import { EXTERNAL_SESSION_SQL } from './sqliteExternalSessions.js'
@@ -556,6 +559,17 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
         UPDATE ephemeral_owner_cleanup SET generation=generation+1
         WHERE agent_id=NEW.agent_id AND (principal_id=NEW.subject_id OR owner_user_id=NEW.subject_id);
       END;
+    `,
+  },
+  {
+    version: 17,
+    name: 'task_branches_and_review',
+    sql: DAG_SCHEMA_SQL + REVIEW_SCHEMA_SQL + GIT_SCHEMA_SQL + `
+      CREATE TABLE review_authority (
+        tenant_id TEXT NOT NULL, owner_id TEXT NOT NULL, agent_id TEXT NOT NULL, principal_id TEXT NOT NULL,
+        generation INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (tenant_id,owner_id,agent_id)
+      ) STRICT;
     `,
   },
 ]

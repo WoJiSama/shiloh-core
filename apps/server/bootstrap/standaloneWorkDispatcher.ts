@@ -338,6 +338,11 @@ export function createStandaloneWorkDispatcher(options: Options) {
   }
   function snapshot() {
     const all = executions.listExecutions(scope)
+    const branches = new Map<string, { node:string; dependencies:string[] }>()
+    for (const row of db.prepare('SELECT execution_id,definition_json FROM execution_dags WHERE tenant_id=? AND owner_user_id=?').all(...ids)) {
+      const definition=JSON.parse(String(row.definition_json)) as {nodes:{id:string;dependsOn:string[]}[]}
+      for(const node of definition.nodes) branches.set('dag:'+digest(JSON.stringify([row.execution_id,node.id])),{node:node.id,dependencies:node.dependsOn})
+    }
     const tasks = executions.listTasks(scope).reverse().map(task => {
       const intent = row(task.taskId)
       const runs = all.filter(r => r.taskId===task.taskId).sort((a,b)=>a.attempt-b.attempt)
@@ -347,7 +352,10 @@ export function createStandaloneWorkDispatcher(options: Options) {
       const approvalId = pending(task.taskId)
       const job = intent && { capability:intent.capability,profileId:intent.key.profileId,sessionId:intent.key.sessionId,
         modelEgress:intent.capability==='cli.resume',...intent.prompt && approvalId && current(intent,task.deadlineMs) ? {prompt:intent.prompt} : {} }
-      return {...task,status:approvalId ? 'pending' as const : executions.getTaskStatus(task),...code ? {reason:code} : {},...approvalId && intent ? {approvalId} : {},
+      const branch=branches.get(task.taskId)
+      const evidencePending=!!(branch && last?.status==='unknown' && db.prepare("SELECT 1 FROM execution_dag_receipt_data WHERE tenant_id=? AND owner_user_id=? AND execution_id=? AND json_extract(data_json,'$.conflict')=1")
+        .get(...ids,last.executionId))
+      return {...task,...branch?{branch:{...branch,evidencePending}}:{},status:approvalId ? 'pending' as const : executions.getTaskStatus(task),...code ? {reason:code} : {},...approvalId && intent ? {approvalId} : {},
         ...job ? {job} : {},runs:runs.map(r=>({...r,receipts:executions.listReceipts(r)}))}
     })
     const suggestion=options.quota?.selectCli(profiles.filter(p=>p.cli && verified.has(signature({
