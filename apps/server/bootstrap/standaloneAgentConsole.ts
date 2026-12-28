@@ -140,8 +140,11 @@ function compile(service: AgentConsoleService) {
 /** HTTP only: services own durable state, current authorization, config CAS and native dispatch. */
 export function createStandaloneAgentConsole(options: AgentConsolePorts & {
   frontendDir: string; host?: string; port?: number
+  cliConfig?: ReturnType<typeof import('./cliConfigSync.js').createCliConfigSync>
+  automation?: ReturnType<typeof import('./standaloneAutomation.js').createStandaloneAutomation>
   transfers?: ReturnType<typeof import('./standaloneTransfers.js').createStandaloneTransfers>
   enrollment?: {
+    secure?(req: http.IncomingMessage): boolean
     bind(address: string, port: number): void
     receive(path: string, req: http.IncomingMessage, data: AgentConsoleJson): AgentConsoleJson
   }
@@ -211,6 +214,25 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
         try { origin = new URL(req.headers.origin) } catch { return fail('forbidden') }
         if (!['http:', 'https:'].includes(origin.protocol) || origin.host !== req.headers.host) return fail('forbidden')
       }
+    }
+    if (url.pathname==='/device/v2/cli-config') {
+      if (!options.cliConfig || !options.enrollment || req.method!=='POST' || req.url!==url.pathname) return fail('not_found')
+      if (!options.enrollment.secure?.(req) || req.headers['x-console-token']) return fail('forbidden')
+      const execution=options.execution
+      const signal=AbortSignal.any([controller.signal,lifetime.signal,options.authority.signal,...execution?[execution.signal]:[]])
+      const guard=currentGuard(signal,()=>authorityCurrent() && (!execution||execution.isCurrent()))
+      const body=jsonBody(await readBody(req,2048),req.headers['content-type']??'')
+      guard.ensureCurrent()
+      return json(res,options.cliConfig.receive(req,body),200,undefined,guard)
+    }
+    if (url.pathname.startsWith('/hooks/')) {
+      const endpoint = /^\/hooks\/([a-zA-Z0-9_-]{1,64})$/u.exec(url.pathname)
+      if (!options.automation || !endpoint || req.method!=='POST' || req.url!==url.pathname) return fail('not_found')
+      const execution=options.execution
+      const signal=AbortSignal.any([controller.signal,lifetime.signal,options.authority.signal,...execution?[execution.signal]:[]])
+      const guard=currentGuard(signal,()=>authorityCurrent() && (!execution||execution.isCurrent()))
+      const status=await options.automation.receive(req,endpoint[1]!,limit=>readBody(req,limit),guard)
+      return send(res,status,status===202?'{"accepted":true}':'{"accepted":false}','application/json; charset=utf-8')
     }
     function transfer(prefix:string, permission:AgentConsoleGuard, consoleId?:string, credentials?:AgentConsoleCredentials) {
       if (!options.transfers || req.url!==url.pathname || !req.url.startsWith(prefix+'/')) return fail('not_found')

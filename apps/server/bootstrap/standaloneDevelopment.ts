@@ -6,7 +6,7 @@ import type { PlatformIdentity } from '../../../packages/core/contracts/platform
 import type { ExecutionStore } from '../../../packages/core/storage-sqlite/storage/infrastructure/sqliteExecutionStore.js'
 import { WEB_SESSION_ID_PATTERN } from '../../../packages/plugin-sdk/contracts/jarvisWeb.js'
 import type { KernelToolDefinition } from '../../../packages/plugin-sdk/contracts/agentKernel.js'
-import { createControlledGit, createGitPushAdapter, createLocalWorktreeIdleCheck, type GitBinding, type GitVersion, type GitPushTarget } from './controlledGit.js'
+import { createControlledGit, createGitPushAdapter, createLocalWorktreeIdleCheck, type GitBinding, type GitVersion, type GitPushTarget, type ControlledGitPush } from './controlledGit.js'
 import { createWorkspaceReview } from './workspaceReview.js'
 import { safeRepositoryText } from './repositoryGit.js'
 
@@ -28,6 +28,7 @@ type Options = {
   allowsText: (value:string)=>boolean
   executions: ExecutionStore
   config: string | undefined
+  pushAdapter?: ControlledGitPush
 }
 type Input = Record<string,unknown>
 const hash = (value:unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -77,7 +78,7 @@ export function createStandaloneDevelopment(options: Options) {
   const list=projects(options.config)
   const targets=list.flatMap(p=>p.targets?.map(target=>({...target,workspaceId:p.workspaceId}))??[])
   const git=createControlledGit({db,scope,now,workspaces:list.map(p=>({...p,remoteIds:p.targets?.map(t=>t.remoteId)??[]})),
-    push:createGitPushAdapter(targets),worktreeIdle:createLocalWorktreeIdleCheck()})
+    push:options.pushAdapter??createGitPushAdapter(targets),worktreeIdle:createLocalWorktreeIdleCheck()})
   const ids=[tenantId,owner,agentId] as const
   db.prepare('INSERT INTO review_authority VALUES (?,?,?,?,0) ON CONFLICT DO NOTHING').run(...ids,principalId)
   function generation() {
@@ -189,7 +190,7 @@ export function createStandaloneDevelopment(options: Options) {
       default: return invalid()
     }
     if (change.kind!=='edit' && review.hasBlockers(owner)) return changed()
-    if (db.prepare("SELECT 1 FROM executions e JOIN execution_tasks t USING(tenant_id,owner_user_id,task_id) WHERE t.tenant_id=? AND t.owner_user_id=? AND t.workspace_id=? AND t.policy_version='git-l2-v1' AND e.status='unknown'")
+    if (db.prepare("SELECT 1 FROM executions e JOIN execution_tasks t USING(tenant_id,owner_user_id,task_id) WHERE t.tenant_id=? AND t.owner_user_id=? AND t.workspace_id=? AND t.policy_version IN ('git-l2-v1','verify-repair-v1') AND e.status='unknown'")
       .get(tenantId,owner,p.workspaceId)) return changed()
   }
   async function mutation(active:Active,action:string,data:Input,context:AgentConsoleContext) {
@@ -204,6 +205,9 @@ export function createStandaloneDevelopment(options: Options) {
     expire()
     function check() {
       context.ensureCurrent()
+      if (db.prepare(`SELECT 1 FROM repair_grants g JOIN execution_tasks t USING(tenant_id,owner_user_id,task_id)
+        WHERE t.tenant_id=? AND t.owner_user_id=? AND t.workspace_id=? AND g.closed IS NULL AND g.approved_by IS NOT NULL`)
+        .get(tenantId,owner,p.workspaceId))return changed()
       if (gen!==generation() || context.signal.aborted) return denied()
       checkWrite(active,change)
     }
@@ -328,6 +332,56 @@ export function createStandaloneDevelopment(options: Options) {
       }
     },
   }))
-  return {services,tool,commentContext,expire,finish:(turnId:string)=>turns.delete(turnId),
+  // Only the host uses this port. No repository name, root or URL is accepted from the repair agent.
+  function repairWorkspace(workspaceId:string,repositoryId:string,remoteId:string,ref:string,fullName:string,path:string) {
+    const active=resolve(workspaceId,'main')
+    const {p,binding,review}=active
+    const approved=p.targets?.some(target=>target.remoteId===remoteId && target.ref===ref &&
+      [`https://github.com/${fullName}`,`https://github.com/${fullName}.git`].includes(target.url))
+    if (!approved || p.repositoryId!==repositoryId || p.allowedPaths || !p.write) return denied()
+    const current=()=>{
+      generation()
+      if (review.hasBlockers(owner) || db.prepare(`SELECT 1 FROM executions e JOIN execution_tasks t
+        USING(tenant_id,owner_user_id,task_id) WHERE t.tenant_id=? AND t.owner_user_id=? AND t.workspace_id=?
+          AND t.policy_version='git-l2-v1' AND e.status IN ('queued','running','unknown')`)
+        .get(tenantId,owner,p.workspaceId)) return changed()
+    }
+    function version(){
+      current()
+      return git.repairVersion(binding,ref,path)
+    }
+    return {
+      version,
+      read(){
+        const observed=version()
+        const blob=review.preview(owner,{path})
+        if (blob.kind!=='text' || !blob.text || !allowsText(blob.text)) return denied()
+        return {version:observed,source:blob.text}
+      },
+      commit(expected:GitVersion,content:string,guard:()=>void) {
+        const edit={kind:'edit',path,content} as const
+        checkWrite(active,edit)
+        current();guard()
+        const edited=git.edit(binding,expected,edit)
+        const request={kind:'commit' as const,message:'Apply approved source formatting',paths:[path]}
+        checkWrite(active,request)
+        current();guard()
+        if(review.preview(owner,{path}).text!==content) return changed()
+        const committed=git.commit(binding,edited,request)
+        if(version().snapshot!==committed.snapshot) return changed()
+        return committed
+      },
+      push(expected:GitVersion,expectedRemote:string,guard:()=>void){
+        const request={kind:'push' as const,remoteId,ref,expectedRemote}
+        checkWrite(active,request)
+        return git.push(binding,expected,request,()=>{current();guard()})
+      },
+    }
+  }
+  function repairAuthority(workspaceId:string) {
+    const project=list.find(p=>p.workspaceId===workspaceId)
+    return hash([identity,project??null])
+  }
+  return {repairAuthority,repairWorkspace,services,tool,commentContext,expire,finish:(turnId:string)=>turns.delete(turnId),
     enabled:()=>list.some(p=>p.modelComments)}
 }

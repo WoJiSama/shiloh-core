@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { KernelToolDefinition } from '../../../packages/plugin-sdk/contracts/agentKernel.js'
 import type { WorkDispatcher } from '../../../packages/plugin-sdk/contracts/pluginSdk.js'
 import { AGENT_CONSOLE_SERVICES, AgentConsoleError, type AgentConsoleService, type AgentConsoleJson } from '../../../packages/core/contracts/agentConsole.js'
-import type { PlatformIdentity, PlatformDelegationPolicy, PlatformDelegationPolicies } from '../../../packages/core/contracts/platformIdentity.js'
+import type { PlatformAgentDefinition, PlatformIdentity, PlatformDelegationPolicy, PlatformDelegationPolicies } from '../../../packages/core/contracts/platformIdentity.js'
 import type { ExternalSessionKey as Key } from '../../../packages/core/contracts/externalSession.js'
 import type { ExecutionRecord } from '../../../packages/core/contracts/execution.js'
 import type { Job } from '../../../packages/core/contracts/deviceProtocolV2.js'
@@ -17,11 +17,12 @@ import type { ExecutionStore } from '../../../packages/core/storage-sqlite/stora
 import { authorizePlatformDelegation, createPlatformDelegationParent } from '../modules/runtime/domain/platformIdentity.js'
 import { v2JobSubject, type createStandaloneDeviceV2 } from './standaloneDeviceV2.js'
 
+import { createAutomationDispatcher, type AutomationDispatchInput } from './automationDispatcher.js'
 import type { createStandaloneQuota } from './standaloneQuota.js'
 
 type Capability = 'session.index' | 'session.collect' | 'cli.resume'
 type Intent = { key: Key; capability: Capability; prompt?: string }
-type Authorized = Intent & { generation: number; profile: string }
+type Authorized = Intent & { generation: number; profile: string; initiatingAgentId?:string }
 type Local = { workspaceId: string; profileId: string; provider: Key['provider']; exports: string; cli?: CliProfile }
 type Cli = Pick<SubscriptionCliJobExecutor,'probe'|'run'|'inspect'|'recover'>
 interface Options {
@@ -88,16 +89,63 @@ const wireJob = (taskId: string, executionId: string, leaseGeneration: number, e
   profileId:data.key.profileId,workspaceId:data.key.workspaceId,sessionId:data.key.sessionId,
 })
 
+/** A registered profile is closed to the primary agent, including when no affinity matches. */
+function jobAgents(config:string|undefined, identity:PlatformIdentity, allowsText:Options['allowsText']) {
+  const values:unknown=JSON.parse(config||'[]')
+  if (!Array.isArray(values) || values.length>64 || (values.length > 0 && !allowsText(JSON.stringify(values)))) return invalid()
+  const agents=new Set<string>([identity.agentId])
+  const rows=values.map((value):PlatformAgentDefinition & {operations:readonly Capability[]}=>{
+    const raw=shape(value)
+    const {agentId,specialization,profileId,affinity,operations:permitted}=shape(raw,
+      ['agentId','specialization','profileId','operations',...raw.affinity?['affinity']:[]])
+    if(!Array.isArray(permitted) || !permitted.length || new Set(permitted).size!==permitted.length ||
+      !permitted.every(name=>operations.includes(name)))return invalid()
+    if (!valid(agentId) || agentId.includes(':') || agents.has(agentId) || !valid(profileId) ||
+      typeof specialization!=='string' || !specialization.trim() || specialization.length>100 || /[\p{Cc}\p{Cf}]/u.test(specialization)) return invalid()
+    agents.add(agentId)
+    const limits=affinity ? shape(affinity) : {}
+    if (affinity && !Object.keys(limits).length) return invalid()
+    for(const [dimension,ids] of Object.entries(limits)){
+      if(!['deviceIds','workspaceIds'].includes(dimension) || !Array.isArray(ids) || !ids.length ||
+        ids.length>128 || !ids.every(valid) || new Set(ids).size!==ids.length)return invalid()
+    }
+    return {tenantId:identity.tenantId,ownerUserId:identity.ownerUserId,agentId,specialization,profileId,operations:permitted,
+      affinity:limits as NonNullable<PlatformAgentDefinition['affinity']>}
+  })
+  return (key:Pick<Key,'profileId'|'deviceId'|'workspaceId'>) => {
+    const bound=rows.filter(row=>row.profileId===key.profileId)
+    if(!bound.length)return undefined
+    const matches=bound.filter(({affinity})=>(!affinity?.deviceIds || affinity.deviceIds.includes(key.deviceId)) &&
+      (!affinity?.workspaceIds || affinity.workspaceIds.includes(key.workspaceId)))
+    return matches.length===1?matches[0]:null
+  }
+}
+
 export function createStandaloneWorkDispatcher(options: Options) {
   const { db,identity,executions,now,signal,allowsText } = options
   const { tenantId,ownerUserId,principalId,agentId,deviceId:self } = identity
   const scope = { tenantId,ownerUserId }
   const ids = [tenantId,ownerUserId] as const
-  const expiredAuthority = () => !!db.prepare("SELECT 1 FROM memory_redactions WHERE agent_id=? AND subject_id IN (?,?) AND disabled=1 AND scope_key=''")
-    .get(agentId,principalId,ownerUserId)
+  const resident=jobAgents(options.env.SHILOH_JOB_AGENTS,identity,allowsText)
+  const expiredAuthority = (agent=agentId) => !!db.prepare("SELECT 1 FROM memory_redactions WHERE agent_id=? AND subject_id IN (?,?) AND disabled=1 AND scope_key=''")
+    .get(agent,principalId,ownerUserId)
   const sessions = createExternalSessions(db,identity,now)
   const locks = createWriterLocks(db,scope,now)
   const scheduler = new WorkScheduler()
+  const automation=createAutomationDispatcher({db,identity,executions,signal,now,allowsText,
+    ...options.policies?{policies:options.policies}:{}})
+  const inspections=new Set<string>()
+  function inspect(request:AutomationDispatchInput,ensure:()=>void,settle:(status:ReturnType<typeof automation.execute>)=>void) {
+    const {taskId}=request
+    if(inspections.has(taskId))return
+    inspections.add(taskId)
+    const remove=()=>{inspections.delete(taskId)}
+    // Queue saturation leaves the durable request pending for the next host tick.
+    if(!scheduler.submit({...identity,signal,profileId:'event:'+request.ruleId,
+      priority:request.event==='cron'?priorities.due:priorities.background,dropped:remove,
+      async run(){try{settle(automation.execute(request,ensure))}finally{remove()}}
+    }))remove()
+  }
   const profiles = localSettings(options.env.SHILOH_SESSION_WORKSPACES)
   const cli: Cli = options.executor ?? new SubscriptionCliJobExecutor({db,now,profiles:profiles.flatMap(p => p.cli ? [p.cli] : [])})
   cli.recover()
@@ -105,7 +153,11 @@ export function createStandaloneWorkDispatcher(options: Options) {
   const controllers = new Map<string,AbortController>()
   const local = (key:Key) => key.deviceId === self ? profiles.find(p => p.workspaceId === key.workspaceId &&
     p.profileId === key.profileId && p.provider === key.provider) : undefined
-  const signature = (key: Key) => digest(JSON.stringify([local(key) ?? [key.deviceId,key.profileId,key.workspaceId],options.quota?.cliBinding(key)]))
+  const signature = (key: Key) => {
+    const receiver=resident(key)
+    return digest(JSON.stringify([local(key) ?? [key.deviceId,key.profileId,key.workspaceId],options.quota?.cliBinding(key),
+      ...receiver?[receiver]:[]]))
+  }
   const lookup = (taskId:string) => ({...scope,taskId})
   const row = (taskId:string): Authorized | null => {
     const record = db.prepare('SELECT * FROM job_intents WHERE tenant_id=? AND owner_user_id=? AND task_id=?').get(...ids,taskId)
@@ -119,6 +171,9 @@ export function createStandaloneWorkDispatcher(options: Options) {
     .get(...ids, taskId)?.approval_id as string | undefined
   function current(intent: Authorized, deadline: number) {
     const { key,capability } = intent
+    const receiver=resident(key)
+    if(receiver===null || (receiver && (!receiver.operations.includes(capability) || expiredAuthority(receiver.agentId))) ||
+      (intent.initiatingAgentId!==undefined && intent.initiatingAgentId!==agentId)) return false
     if (signal.aborted || expiredAuthority() || now() >= deadline || signature(key) !== intent.profile || sessions.generation(key) !== intent.generation) return false
     if (key.deviceId === self ? !local(key) : !options.allowed(key.deviceId,capability)) return false
     if (capability === 'session.collect') return sessions.hasGrant(key,'console')
@@ -137,7 +192,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
     const root = {identity,taskId:'owner-'+taskId,executionId:'origin-'+executionId,trustDomain:'owner' as const,
       sessionId:key.sessionId,profileId:key.profileId,workspaceId:key.workspaceId,correlationId}
     const parent = createPlatformDelegationParent(root,{deadlineMs,signal,budgetUnits:1},policy)
-    const decision = authorizePlatformDelegation({parent,context:{...root,identity:{...identity,deviceId:key.deviceId},
+    const decision = authorizePlatformDelegation({parent,context:{...root,identity:{...identity,agentId:resident(key)?.agentId??agentId,deviceId:key.deviceId},
       taskId,executionId,parentTaskId:root.taskId,parentExecutionId:root.executionId},deadlineMs,budgetUnits:1,signal,
       operation:capability,risk,policies:{owner:policy,initiatingAgent:policy,receivingAgent:policy,task:policy,device:policy,
         trustDomain:policy,...options.policies},
@@ -154,16 +209,16 @@ export function createStandaloneWorkDispatcher(options: Options) {
         : prompt !== undefined)) return invalid()
     const generation = sessions.generation(key)
     const data: Intent = {key,capability,...prompt === undefined ? {} : {prompt}}
-    const intent = {...data,generation,profile:signature(key)}
+    const intent = {...data,initiatingAgentId:agentId,generation,profile:signature(key)}
     const taskId = randomUUID(), correlationId = randomUUID()
     const deadlineMs = Math.min(now()+300_000,capability === 'cli.resume' ? sessions.modelGrantedUntil(key) ?? 0 : Infinity)
     check(intent,taskId,randomUUID(),correlationId,deadlineMs)
     const subject = key.deviceId !== self
       ? v2JobSubject(wireJob(taskId,'proposed',1,deadlineMs,data),capability === 'session.index' ? 'L0_READ' : 'L2_CONFIRM_REQUIRED')
       : 'job:' + digest(JSON.stringify([taskId,intent,identity,policyVersion,deadlineMs]))
-    const task = executions.createTask({ ...identity,deviceId:key.deviceId,taskId,workspaceId:key.workspaceId,correlationId,
+    const task = executions.createTask({ ...identity,agentId:resident(key)?.agentId??agentId,deviceId:key.deviceId,taskId,workspaceId:key.workspaceId,correlationId,
       deadlineMs,now:now(),budgetUnits:3,maxAttempts:3,policyVersion,subject },() => {
-        db.prepare('INSERT INTO job_intents VALUES (?,?,?,?,?,?)').run(...ids,taskId,JSON.stringify(data),generation,intent.profile)
+        db.prepare('INSERT INTO job_intents VALUES (?,?,?,?,?,?)').run(...ids,taskId,JSON.stringify({...data,initiatingAgentId:agentId}),generation,intent.profile)
       })
     const approval = executions.requestApproval({...task,approvalId:randomUUID(),expectedAttempt:1,now:now()})
     return { taskId,approvalId:approval.approvalId }
@@ -193,7 +248,8 @@ export function createStandaloneWorkDispatcher(options: Options) {
   }
   async function execute(run: ExecutionRecord, intent:Authorized, controller:AbortController) {
     const binding = {...scope,executionId:run.executionId,deviceId:run.deviceId,leaseGeneration:run.leaseGeneration}
-    if (controller.signal.aborted || !current(intent,run.deadlineMs)) return conflict()
+    if (controller.signal.aborted || !row(run.taskId) || !current(intent,run.deadlineMs) ||
+        run.agentId!==(resident(intent.key)?.agentId??agentId) || executions.getExecution(binding)?.status!=='queued') return conflict()
     if (run.deviceId !== self) {
       const frame = wireJob(run.taskId,run.executionId,run.leaseGeneration,run.deadlineMs,intent)
       if (!options.online(run.deviceId) || !options.send(run.deviceId,frame)) {
@@ -261,7 +317,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
   function approve(taskId:string,approvalId:string) {
     const task = executions.getTask(lookup(taskId))
     const intent = row(taskId)
-    if (!task || !intent || pending(taskId)!==approvalId || task.principalId!==principalId || task.policyVersion!==policyVersion) return conflict()
+    if (!task || !intent || task.agentId!==(resident(intent.key)?.agentId??agentId) || pending(taskId)!==approvalId || task.principalId!==principalId || task.policyVersion!==policyVersion) return conflict()
     const executionId = randomUUID()
     check(intent,taskId,executionId,task.correlationId,task.deadlineMs)
     const run = executions.approveAndDispatch({...scope,approvalId,executionId,leaseExpiresAt:task.deadlineMs,now:now()}, record => {
@@ -275,7 +331,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
     const controller = new AbortController()
     controllers.set(executionId,controller)
     const stop = AbortSignal.any([controller.signal,signal])
-    if (!scheduler.submit({...run,profileId:intent.key.profileId,signal:stop,priority:priorities.explicit,
+    if (!scheduler.submit({...run,profileId:intent.key.profileId,signal:stop,priority:intent.capability==='session.index'?priorities.background:priorities.explicit,
       run:async () => {
         try { await execute(run,intent,controller) } finally { controllers.delete(executionId) }
       },dropped:()=>dropped(run,intent)})) dropped(run,intent)
@@ -299,7 +355,8 @@ export function createStandaloneWorkDispatcher(options: Options) {
     const intent = row(taskId)
     const run = executions.getExecution({...scope,executionId})
     if (!run || run.taskId !== taskId || run.status!=='unknown' || run.deviceId!==self || !intent ||
-        intent.capability!=='cli.resume' || expiredAuthority() || signature(intent.key)!==intent.profile ||
+        intent.capability!=='cli.resume' || expiredAuthority() || expiredAuthority(run.agentId) || resident(intent.key)===null ||
+        run.agentId!==(resident(intent.key)?.agentId??agentId) || signature(intent.key)!==intent.profile ||
         intent.generation!==sessions.generation(intent.key) || !sessions.hasGrant(intent.key,'console') || !verified.has(intent.profile)) return conflict()
     const result = cli.inspect(executionId)
     if (!result || result.status === 'unknown') return conflict()
@@ -338,6 +395,12 @@ export function createStandaloneWorkDispatcher(options: Options) {
   }
   function snapshot() {
     const all = executions.listExecutions(scope)
+    const repairPlans=new Map(db.prepare('SELECT task_id,plan_id FROM repair_grants WHERE tenant_id=? AND owner_user_id=?').all(...ids)
+      .map(r=>[String(r.task_id),String(r.plan_id)]))
+    const eventTasks=new Map<string,{ruleId:string;event:string}>()
+    for(const r of db.prepare("SELECT task_id,json_extract(request,'$.event') AS event,rule_id FROM automation_deliveries WHERE tenant_id=? AND owner_user_id=? AND request IS NOT NULL AND result<>'associated'").all(...ids)){
+      eventTasks.set(String(r.task_id),{ruleId:String(r.rule_id),event:String(r.event)})
+    }
     const branches = new Map<string, { node:string; dependencies:string[] }>()
     for (const row of db.prepare('SELECT execution_id,definition_json FROM execution_dags WHERE tenant_id=? AND owner_user_id=?').all(...ids)) {
       const definition=JSON.parse(String(row.definition_json)) as {nodes:{id:string;dependsOn:string[]}[]}
@@ -355,7 +418,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
       const branch=branches.get(task.taskId)
       const evidencePending=!!(branch && last?.status==='unknown' && db.prepare("SELECT 1 FROM execution_dag_receipt_data WHERE tenant_id=? AND owner_user_id=? AND execution_id=? AND json_extract(data_json,'$.conflict')=1")
         .get(...ids,last.executionId))
-      return {...task,...branch?{branch:{...branch,evidencePending}}:{},status:approvalId ? 'pending' as const : executions.getTaskStatus(task),...code ? {reason:code} : {},...approvalId && intent ? {approvalId} : {},
+      return {...task,...repairPlans.has(task.taskId)?{repairPlan:repairPlans.get(task.taskId)}:{},...eventTasks.has(task.taskId)?{event:eventTasks.get(task.taskId)}:{},...branch?{branch:{...branch,evidencePending}}:{},status:approvalId ? 'pending' as const : executions.getTaskStatus(task),...code ? {reason:code} : {},...approvalId && intent ? {approvalId} : {},
         ...job ? {job} : {},runs:runs.map(r=>({...r,receipts:executions.listReceipts(r)}))}
     })
     const suggestion=options.quota?.selectCli(profiles.filter(p=>p.cli && verified.has(signature({
@@ -368,10 +431,12 @@ export function createStandaloneWorkDispatcher(options: Options) {
   async function discover(guard:()=>void) {
     for (const p of profiles) {
       const key = {deviceId:self,profileId:p.profileId,workspaceId:p.workspaceId,provider:p.provider}
+      const receiver=resident(key)
+      if (receiver===null || (receiver && !receiver.operations.includes('session.index')) || expiredAuthority(receiver?.agentId))continue
       const files = discoverSessionFiles(p.exports)
       if (files.length>128) throw new AgentConsoleError('unavailable')
       for (const s of sessions.list()) if (s.deviceId===self && s.workspaceId===p.workspaceId) verifiedSessions.delete(binding(s))
-      if (p.cli) {
+      if (p.cli && (!receiver || receiver.operations.includes('cli.resume'))) {
         const result = await cli.probe(p.profileId,p.workspaceId)
         guard()
         options.quota?.probe(self,p.cli.version,p.cli.sha256,result)
@@ -493,7 +558,7 @@ export function createStandaloneWorkDispatcher(options: Options) {
       return result
     }}
   }
-  return {services,tool,sessions,work,brief,expire,snapshot,submit,approve,cancel,retry,reconcile,saveWindow,changeConsent,
+  return {scheduler,inspect,services,tool,sessions,work,brief,expire,snapshot,submit,approve,cancel,retry,reconcile,saveWindow,changeConsent,
     discover:()=>discover(()=>{ if(signal.aborted) deny() }),
     async close() {
       for (const controller of controllers.values()) controller.abort()

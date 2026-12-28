@@ -3,6 +3,9 @@ import { computed, reactive, ref } from 'vue'
 import { NAlert, NButton, NCard, NEmpty, NTabs, NTabPane, NTag, useDialog } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
 import PageState from '../components/PageState.vue'
+import EvaluationReport from '../components/EvaluationReport.vue'
+import AutomationPanel from '../components/AutomationPanel.vue'
+import RepairPanel from '../components/RepairPanel.vue'
 import DevelopmentPanel from '../components/DevelopmentPanel.vue'
 import QuotaStatus from '../components/QuotaStatus.vue'
 import TaskSessionCard from '../components/TaskSessionCard.vue'
@@ -121,6 +124,7 @@ function eligibleForApproval(task: CenterTask) {
 
 function approve(task: CenterTask) {
   if (
+    task.repairPlan ||
     !task.approvalId ||
     !eligibleForApproval(task) ||
     (task.job?.modelEgress && !confirmedModelApprovals.value.has(task.approvalId))
@@ -140,7 +144,11 @@ function approve(task: CenterTask) {
     negativeText: '返回',
     onPositiveClick: () => {
       const current = data.value?.tasks.find(({ taskId }) => taskId === action.taskId)
-      if (current?.approvalId !== action.approvalId || !eligibleForApproval(current)) {
+      if (
+        current?.approvalId !== action.approvalId ||
+        current.repairPlan ||
+        !eligibleForApproval(current)
+      ) {
         actionError.value = '任务审批状态或授权已变更，请刷新后重试。'
         return
       }
@@ -215,12 +223,14 @@ function formatTime(value: number) {
                       {{
                         taskNames[task.job?.capability ?? ''] ??
                         task.job?.capability ??
+                        (task.repairPlan ? '有界修复 · '+task.repairPlan : undefined) ??
+                        (task.event ? '隔离分析 · '+task.event.ruleId+' · '+task.event.event : undefined) ??
                         task.branch?.node ??
                         (task.policyVersion==='git-l2-v1' ? '工作区变更' : task.subject)
                       }}
                     </h3>
                     <small class="muted"
-                      >{{ task.taskId }} · {{ task.workspaceId }} · {{ task.deviceId }}</small
+                      >{{ task.taskId }} · {{ task.workspaceId }} · {{ task.deviceId }} · {{ task.agentId }}</small
                     >
                   </div>
                   <NTag :type="statusTypes[task.status]" size="small">{{
@@ -261,8 +271,11 @@ function formatTime(value: number) {
                   续接审批需要已核验的本机 Codex 会话和有效的外部模型授权。
                 </p>
                 <div class="actions">
+                  <NButton v-if="task.repairPlan" size="small" @click="tab = 'repairs'">
+                    查看有界修复
+                  </NButton>
                   <NButton
-                    v-if="task.status === 'pending' && task.approvalId"
+                    v-if="!task.repairPlan && task.status === 'pending' && task.approvalId"
                     type="primary"
                     size="small"
                     :disabled="
@@ -327,7 +340,7 @@ function formatTime(value: number) {
                       </li>
                     </ul>
                     <NButton
-                      v-if="!task.branch && task.policyVersion !== 'git-l2-v1' && run.status === 'unknown'"
+                      v-if="!task.repairPlan && !task.event && !task.branch && task.policyVersion !== 'git-l2-v1' && run.status === 'unknown'"
                       size="small"
                       :disabled="busy || loading"
                       @click="
@@ -396,6 +409,15 @@ function formatTime(value: number) {
                 @action="act"
               />
             </section>
+          </NTabPane>
+          <NTabPane name="evaluations" tab="评测报告" display-directive="if">
+            <EvaluationReport />
+          </NTabPane>
+          <NTabPane name="automation" tab="事件规则" display-directive="if">
+            <AutomationPanel />
+          </NTabPane>
+          <NTabPane name="repairs" tab="修复与版本诊断" display-directive="if">
+            <RepairPanel @change="refresh" />
           </NTabPane>
           <NTabPane name="review" tab="代码评审" display-directive="if">
             <DevelopmentPanel @change="refresh" />

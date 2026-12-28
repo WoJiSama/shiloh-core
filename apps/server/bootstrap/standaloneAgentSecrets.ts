@@ -15,6 +15,8 @@ export function standaloneAgentSecrets(config: ReturnType<typeof readStandaloneA
     try { return [value, decodeURIComponent(value)] } catch { return [value] }
   }) : []
   return [
+    env.SHILOH_CHECKS_READ_TOKEN,
+    ...Object.keys(env).filter(name => name.startsWith('SHILOH_HOOK_')).map(name => env[name]),
     ...Object.values(config.modelPools).flatMap(pool => pool.entries.map(({ backend }) => backend.apiKey)),
     config.tools.localEmoji.analysis?.apiKey, config.tools.localEmoji.embedding?.apiKey, config.tools.localEmoji.tools?.apiKey,
     config.tools.search?.apiKey, config.tools.deltaForce?.apiKey, config.tools.github?.token,

@@ -7,11 +7,16 @@ import puppeteer from 'puppeteer'
 import { initializeStandardHost, openStandardHost } from '../dist/backend/bootstrap/standaloneStandardHost.js'
 import { readStandaloneAgentConfig } from '../dist/backend/bootstrap/standaloneAgentConfig.js'
 
+import { runV2AgentEvaluation } from '../dist/backend/modules/kernel/infrastructure/v2AgentEvaluation.js'
 import { reviewFixture } from './helpers/reviewFixture.mjs'
 const root = fs.mkdtempSync(path.join(fs.realpathSync(process.env.SHILOH_TEST_PRIVATE_ROOT || '.'), '.build-hub-ui-'))
 let host, browser
 try {
   const file = path.join(root,'agent-config.sqlite')
+  process.env.SHILOH_EVAL_REPORT=path.join(root,'offline.json')
+  fs.writeFileSync(process.env.SHILOH_EVAL_REPORT,JSON.stringify(await runV2AgentEvaluation()))
+  process.env.SHILOH_AUTOMATION_RULES=JSON.stringify([{id:'local',workspaceId:'local',repositoryId:'sample',targetRef:'refs/heads/main',
+    source:{kind:'cron',expression:'0 9 * * 1',timezone:'Asia/Shanghai',missed:'skip',retrigger:'skip',concurrency:1}}])
   const review=reviewFixture(root)
   process.env.SHILOH_REVIEW_WORKSPACES=review.config
   initializeStandardHost(file)
@@ -114,8 +119,27 @@ try {
     await page.setViewport({width,height:800})
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Review '+width)
   }
+  await page.setViewport({width:1300,height:800})
+  const switchTab=label=>page.evaluate(name=>[...document.querySelectorAll('.task-center .n-tabs-tab')].find(tab=>tab.textContent.includes(name)).click(),label)
+  await switchTab('事件规则')
+  await click('授权只读分析')
+  await click('确认授权')
+  await page.waitForFunction(()=>document.querySelector('.rules')?.innerText.includes('停用'))
+  await switchTab('修复与版本诊断')
+  await page.waitForFunction(()=>document.querySelector('.repair-panel')?.innerText.includes('未启用'))
+  for(const width of [1300,736,360]){
+    await page.setViewport({width,height:800})
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Repair '+width)
+  }
+  await page.setViewport({width:1300,height:800})
+  await switchTab('评测报告')
+  await page.waitForFunction(()=>document.querySelector('.evaluation')?.innerText.includes('unknown_write_overwrite'))
+  for(const width of [1300,736,360]){
+    await page.setViewport({width,height:800})
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Evaluation '+width)
+  }
   assert.deepEqual(errors,[])
-  console.log('Passed authenticated Hub enrollment, transfers, tasks and line review at three widths')
+  console.log('Passed authenticated Hub enrollment, transfers, tasks, line review, approvals, repair diagnostics and evaluations at three widths')
 } finally {
   await browser?.close()
   await host?.close()

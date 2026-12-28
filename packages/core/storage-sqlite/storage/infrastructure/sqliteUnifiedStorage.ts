@@ -34,6 +34,67 @@ function readCount(row: Record<string, unknown> | undefined): number {
   return Number(row?.count ?? 0)
 }
 
+/** Runs inside the global redaction transaction while job intent ownership is still available. */
+function revokeSubjectExecutions(db: DatabaseSync, agentId: string, subjectId: string, at: number): void {
+  const tree = `
+    WITH RECURSIVE affected(tenant_id, owner_user_id, task_id) AS (
+      SELECT t.tenant_id, t.owner_user_id, t.task_id
+      FROM execution_tasks t
+      LEFT JOIN job_intents j USING (tenant_id, owner_user_id, task_id)
+      WHERE ? IN (t.owner_user_id, t.principal_id)
+        AND (t.agent_id = ? OR CASE WHEN json_valid(j.request_json)
+          THEN json_extract(j.request_json, '$.initiatingAgentId') = ? END)
+      UNION
+      SELECT child.tenant_id, child.owner_user_id, child.task_id
+      FROM execution_tasks child
+      JOIN affected parent ON child.tenant_id = parent.tenant_id
+        AND child.owner_user_id = parent.owner_user_id AND child.parent_task_id = parent.task_id
+      WHERE ? IN (child.owner_user_id, child.principal_id)
+    )
+  `
+  const args = [subjectId, agentId, agentId, subjectId] as const
+  const affectedTask = '(tenant_id, owner_user_id, task_id) IN (SELECT * FROM affected)'
+  const activeExecutions = `
+    SELECT tenant_id, owner_user_id, execution_id FROM executions
+    WHERE ${affectedTask} AND status IN ('queued', 'running')
+  `
+
+  db.prepare(`${tree}
+    UPDATE execution_tasks AS task SET cancelled_at = max(?, created_at)
+    WHERE ${affectedTask} AND cancelled_at IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM executions e
+        WHERE e.tenant_id = task.tenant_id AND e.owner_user_id = task.owner_user_id AND e.task_id = task.task_id
+          AND (e.status IN ('succeeded', 'cancelled') OR (e.status = 'failed' AND e.attempt = task.max_attempts))
+      )
+  `).run(...args, at)
+  db.prepare(`${tree}
+    UPDATE execution_approvals SET status = 'cancelled', decided_at = max(?, requested_at)
+    WHERE ${affectedTask} AND status = 'pending'
+  `).run(...args, at)
+  // Keep locks for dispatched work whose side effects are still uncertain.
+  db.prepare(`${tree}
+    DELETE FROM writer_locks WHERE domain = 'session'
+      AND (tenant_id, owner_user_id, execution_id) IN (
+        ${activeExecutions} AND status = 'queued' AND started_at IS NULL
+      )
+  `).run(...args)
+  db.prepare(`${tree}
+    UPDATE execution_leases SET revoked_at = ?
+    WHERE revoked_at IS NULL AND (tenant_id, owner_user_id, execution_id) IN (${activeExecutions})
+  `).run(...args, at)
+  db.prepare(`${tree}
+    UPDATE executions
+    SET status = CASE WHEN status = 'queued' AND started_at IS NULL THEN 'cancelled' ELSE 'unknown' END,
+        finished_at = max(?, coalesce(started_at, queued_at))
+    WHERE ${affectedTask} AND status IN ('queued', 'running')
+  `).run(...args, at)
+  db.prepare(`${tree}
+    UPDATE repair_grants SET closed = 'revoked' WHERE ${affectedTask} AND closed IS NULL
+  `).run(...args)
+  db.prepare(`${tree} DELETE FROM job_intents WHERE ${affectedTask}`).run(...args)
+}
+
 /**
  * Creates a ready-to-use 3-layer UnifiedStoragePort backed by embedded SQLite (`node:sqlite`).
  * Opens the database in WAL mode with strict foreign keys, applies pending relational migrations,
@@ -105,6 +166,17 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
           AND (principal_id = ? OR owner_user_id = ?) AND (? IS NULL OR scope_key = ?)`)
           .run(agentId, subjectId, subjectId, scopeKey, scopeKey)
         if (scopeKey === null) {
+          db.prepare(`DELETE FROM cli_config_sync_reports WHERE json_extract(scope,'$[2]')=? AND
+            (json_extract(scope,'$[1]')=? OR EXISTS (SELECT 1 FROM review_authority a
+            WHERE a.tenant_id=json_extract(scope,'$[0]') AND a.owner_id=json_extract(scope,'$[1]')
+            AND a.agent_id=json_extract(scope,'$[2]') AND a.principal_id=?))`).run(agentId,subjectId,subjectId)
+          db.prepare(`DELETE FROM automation_rules WHERE agent_id=? AND (owner_user_id=? OR EXISTS (
+            SELECT 1 FROM review_authority a WHERE a.tenant_id=automation_rules.tenant_id AND a.owner_id=automation_rules.owner_user_id
+            AND a.agent_id=automation_rules.agent_id AND a.principal_id=?))`).run(agentId,subjectId,subjectId)
+          db.prepare(`UPDATE automation_deliveries SET request=NULL WHERE EXISTS(
+            SELECT 1 FROM execution_tasks t WHERE t.tenant_id=automation_deliveries.tenant_id AND
+            t.owner_user_id=automation_deliveries.owner_user_id AND t.task_id=automation_deliveries.task_id
+            AND t.agent_id=? AND (t.principal_id=? OR t.owner_user_id=?))`).run(agentId,subjectId,subjectId)
           for (const table of ['workspace_review_threads','workspace_review_snapshots']) {
             db.prepare(`DELETE FROM ${table} WHERE agent_id=? AND (owner_id=? OR EXISTS (
               SELECT 1 FROM review_authority a WHERE a.tenant_id=${table}.tenant_id AND a.owner_id=${table}.owner_id
@@ -121,10 +193,7 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
           db.prepare(`DELETE FROM session_cursors WHERE owner_user_id=? OR EXISTS (
             SELECT 1 FROM execution_tasks t WHERE t.tenant_id=session_cursors.tenant_id AND
               t.owner_user_id=session_cursors.owner_user_id AND t.principal_id=? AND t.agent_id=?)`).run(subjectId,subjectId,agentId)
-          db.prepare(`DELETE FROM job_intents WHERE EXISTS (
-            SELECT 1 FROM execution_tasks t WHERE t.tenant_id=job_intents.tenant_id AND
-              t.owner_user_id=job_intents.owner_user_id AND t.task_id=job_intents.task_id
-              AND t.agent_id=? AND (t.principal_id=? OR t.owner_user_id=?))`).run(agentId,subjectId,subjectId)
+          revokeSubjectExecutions(db, agentId, subjectId, at)
         }
         // 2. Scrub long_term_memories + long_term_memories_fts for matching subject or provenance author.
         const hasFts = Boolean(

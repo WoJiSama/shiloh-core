@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(any(target_os = "windows", test))]
+mod cli_config;
 mod clipboard;
 mod clipboard_sync;
 mod collection;
@@ -123,9 +125,11 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
     let hide = MenuItem::with_id(app, "hide", "Hide", true, None::<&str>)?;
     #[cfg(target_os = "windows")]
     let review = MenuItem::with_id(app, "review-agy-profile", "Review agy profile", true, None::<&str>)?;
+    #[cfg(target_os = "windows")]
+    let sync = MenuItem::with_id(app, "sync-cli-config", "Review and sync CLI configuration", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     #[cfg(target_os = "windows")]
-    let menu = Menu::with_items(app, &[&open, &hide, &review, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &hide, &review, &sync, &quit])?;
     #[cfg(not(target_os = "windows"))]
     let menu = Menu::with_items(app, &[&open, &hide, &quit])?;
     let mut builder = TrayIconBuilder::with_id("shiloh-desktop")
@@ -142,6 +146,10 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
             #[cfg(target_os = "windows")]
             "review-agy-profile" => {
                 tauri::async_runtime::spawn(profile::review(app.clone()));
+            }
+            #[cfg(target_os = "windows")]
+            "sync-cli-config" => {
+                tauri::async_runtime::spawn(cli_config::review(app.clone()));
             }
             "quit" => app.exit(0),
             _ => {}

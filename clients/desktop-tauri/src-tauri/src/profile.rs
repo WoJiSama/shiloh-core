@@ -308,7 +308,7 @@ fn observe(_data_dir: &std::path::Path) -> Observation {
 }
 
 #[cfg(target_os = "windows")]
-mod windows {
+pub(crate) mod windows {
     use std::{
         ffi::OsStr,
         fs::{File, OpenOptions},
@@ -364,15 +364,18 @@ mod windows {
         Ok(info)
     }
 
-    struct Directory {
-        path: PathBuf,
+    pub(crate) struct Directory {
+        pub(crate) path: PathBuf,
         // Handles deny delete sharing. Every ancestor stays pinned until the operation ends.
         _ancestors: Vec<File>,
     }
 
     impl Directory {
         fn open(data_dir: &Path) -> io::Result<Self> {
-            let path = data_dir.join(PROFILE_DIR);
+            Self::open_path(data_dir.join(PROFILE_DIR))
+        }
+
+        pub(crate) fn open_path(path: PathBuf) -> io::Result<Self> {
             let mut components = path.components();
             let Some(Component::Prefix(prefix)) = components.next() else { return Err(invalid()) };
             if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
@@ -406,8 +409,11 @@ mod windows {
         }
 
         fn read(&self, name: &str) -> io::Result<Option<ReadFile>> {
-            // Only the two mutable entries need delete sharing for the atomic rename.
-            let share = FILE_SHARE_READ | if matches!(name, CONFIG | RECEIPT) { FILE_SHARE_DELETE } else { 0 };
+            self.read_entry(name, LIMIT, matches!(name, CONFIG | RECEIPT))
+        }
+
+        pub(crate) fn read_entry(&self, name: &str, limit: u64, mutable: bool) -> io::Result<Option<ReadFile>> {
+            let share = FILE_SHARE_READ | if mutable { FILE_SHARE_DELETE } else { 0 };
             let mut handle = match OpenOptions::new().read(true)
                 .share_mode(share)
                 .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
@@ -419,11 +425,11 @@ mod windows {
             };
             let info = inspect(&handle, false)?;
             let length = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
-            if length > LIMIT {
+            if length > limit {
                 return Err(invalid());
             }
             let mut bytes = Vec::new();
-            (&mut handle).take(LIMIT + 1).read_to_end(&mut bytes)?;
+            (&mut handle).take(limit + 1).read_to_end(&mut bytes)?;
             if bytes.len() as u64 != length {
                 return Err(invalid());
             }
@@ -431,9 +437,13 @@ mod windows {
         }
 
         fn lock(&self) -> io::Result<File> {
+            self.lock_entry(LOCK)
+        }
+
+        pub(crate) fn lock_entry(&self, name: &str) -> io::Result<File> {
             let lock = OpenOptions::new().read(true).write(true).create(true)
                 .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-                .open(self.path.join(LOCK))?;
+                .open(self.path.join(name))?;
             let info = inspect(&lock, false)?;
             if info.nFileSizeHigh != 0 || info.nFileSizeLow != 0 {
                 return Err(invalid());
@@ -441,7 +451,7 @@ mod windows {
             Ok(lock)
         }
 
-        fn stage(&self, bytes: &[u8]) -> io::Result<StagedFile> {
+        pub(crate) fn stage(&self, bytes: &[u8]) -> io::Result<StagedFile> {
             let path = self.path.join(format!(".pending-{}", uuid::Uuid::new_v4()));
             let file = OpenOptions::new().write(true).create_new(true)
                 .access_mode(GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES)
@@ -456,8 +466,8 @@ mod windows {
         }
     }
 
-    struct ReadFile {
-        bytes: Vec<u8>,
+    pub(crate) struct ReadFile {
+        pub(crate) bytes: Vec<u8>,
         info: BY_HANDLE_FILE_INFORMATION,
         _handle: File,
     }
@@ -471,7 +481,7 @@ mod windows {
         }
     }
 
-    fn unchanged(before: &Option<ReadFile>, current: &Option<ReadFile>) -> bool {
+    pub(crate) fn unchanged(before: &Option<ReadFile>, current: &Option<ReadFile>) -> bool {
         match (before, current) {
             (Some(before), Some(current)) => before.same(current),
             (None, None) => true,
@@ -479,7 +489,7 @@ mod windows {
         }
     }
 
-    struct StagedFile {
+    pub(crate) struct StagedFile {
         file: File,
         pending: bool,
     }
@@ -494,7 +504,7 @@ mod windows {
     }
 
     impl StagedFile {
-        fn install(mut self, destination: &Path, replace: bool) -> io::Result<()> {
+        pub(crate) fn install(mut self, destination: &Path, replace: bool) -> io::Result<()> {
             let name = wide(destination.as_os_str());
             let mut info = RenameInfo {
                 // REPLACE_IF_EXISTS | POSIX_SEMANTICS permits replacing a name with live reader handles.
@@ -675,7 +685,7 @@ mod windows {
         observation
     }
 
-    fn message(body: &str, style: u32) -> i32 {
+    pub(crate) fn message(body: &str, style: u32) -> i32 {
         let title = wide(OsStr::new("Shiloh Desktop"));
         let body = wide(OsStr::new(body));
         unsafe { MessageBoxW(std::ptr::null_mut(), body.as_ptr(), title.as_ptr(), style | MB_SETFOREGROUND) }

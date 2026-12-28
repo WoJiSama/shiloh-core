@@ -484,6 +484,13 @@ export function createControlledGit(options: ControlledGitOptions) {
     catch { return { eligible: false, reason: 'worktree_unverified' } as const }
   }
   return {
+    repairVersion(binding: GitBinding, ref: string, source: string) {
+      const resolved=resolve(binding)
+      const observed=snapshot(resolved)
+      if (observed.headRef!==ref || observed.status || !editableName(source) || !observed.entries.has(source) ||
+          !observed.index.split('\0').some(line=>line.startsWith('100644 ') && line.endsWith('\t'+source))) return conflict()
+      return observed.version
+    },
     authorizedRoot(binding: GitBinding) { return checked(() => resolve(binding).root) },
     listWorktrees(workspaceId: string): GitWorktree[] {
       configuration(workspaceId)

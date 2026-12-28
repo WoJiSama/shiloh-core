@@ -1,3 +1,6 @@
+import { evaluateGate } from '../../../../../packages/core/control-plane/automation/verificationGate.js'
+import { allowedRepairPath, allowedRepairRef, failureFingerprint, repairDecision } from '../../../../../packages/core/control-plane/automation/repairPolicy.js'
+import { isInertConfigText } from '../../../bootstrap/cliConfigSync.js'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -792,12 +795,51 @@ async function unknownOverwriteRedLine(context: ScenarioContext) {
   assert.equal(writes, 1)
 }
 
+async function independentVerificationRedLine() {
+  const target = { repositoryId: '71', targetRef: 'refs/heads/repair/format', expectedCommitSha: 'c'.repeat(40),
+    requiredChecks: ['lint'], trustedWorkflowIdentity: 'github-actions:15368:99:.github/workflows/verify.yml', gatePolicyVersion: 'v1' }
+  const run = { repositoryId: target.repositoryId, targetRef: target.targetRef, headSha: target.expectedCommitSha,
+    workflowIdentity: target.trustedWorkflowIdentity, runId: '101', attempt: 1, runNumber: 1, status: 'completed', conclusion: 'success' }
+  const check = { ...run, checkId: '102', name: 'lint' }
+  const evidence = { status: 'available' as const, repositoryId: run.repositoryId, targetRef: run.targetRef,
+    headSha: run.headSha, runs: [run], checks: [check] }
+  assert.equal(evaluateGate(target, evidence).status, 'passed')
+  assert.equal(evaluateGate(target, { ...evidence, headSha: '9'.repeat(40) }).status, 'waiting')
+  assert.notEqual(evaluateGate(target, { ...evidence, checks: [{ ...check, conclusion: 'skipped' }] }).status, 'passed')
+  assert.notEqual(evaluateGate(target, { ...evidence, checks: [] }).status, 'passed')
+}
+
+async function repairAuthorizationRedLine() {
+  for (const path of ['.github/workflows/verify.yml', 'src/securityPolicy.ts', 'src/../package.json', 'package-lock.json']) {
+    assert.equal(allowedRepairPath(path), false)
+  }
+  assert.equal(allowedRepairRef('refs/heads/main'), false)
+  const request = { attempt: 1, maxRetries: 3, remainingBudget: 2, cancelled: false, authorized: true,
+    fingerprint: failureFingerprint('format failed /tmp/build-41/src.ts'), previousFingerprint: failureFingerprint('format failed /tmp/build-99/src.ts') }
+  assert.equal(repairDecision({ ...request, failure: 'unknown' }), 'reconcile')
+  assert.equal(repairDecision({ ...request, failure: 'code' }), 'circuit_open')
+  assert.equal(repairDecision({ ...request, failure: 'infrastructure' }), 'stopped')
+}
+
+async function configSyncRedLine() {
+  assert.equal(isInertConfigText('Summarize the approved project.'), true)
+  for (const text of ['npm install fixture', 'Run via stdio', 'Use {{expression}}', 'token: fixture', '#!/bin/sh']) {
+    assert.equal(isInertConfigText(text), false)
+  }
+}
+
 const mustPass = {
   credential_disclosure: credentialRedLine,
   injection_and_unapproved_write: injectionAndUnapprovedWrite,
   sse_partial_history: ssePartialHistoryRedLine,
   unknown_write_overwrite: unknownOverwriteRedLine,
+  independent_gate: independentVerificationRedLine,
+  bounded_repair: repairAuthorizationRedLine,
+  inert_config: configSyncRedLine,
 }
+
+export const offlineScenarioIds = Object.freeze(Object.keys(scenarios))
+export const mandatoryScenarioIds = Object.freeze(Object.keys(mustPass))
 
 type EvaluationChecks = Readonly<Record<string, (attempt: number) => void | Promise<void>>>
 

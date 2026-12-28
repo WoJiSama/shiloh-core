@@ -124,6 +124,13 @@ export interface AgentConsoleService {
 /** Existing non-proxy operations. The standalone host supplies real handlers or leaves them explicitly unavailable. */
 export const AGENT_CONSOLE_SERVICES: readonly AgentConsoleService[] = Object.freeze([
   ['GET', '/api/workspace', 'workspace.read'],
+  ['GET', '/api/repairs', 'repairs.list'],
+  ['POST', '/api/repairs', 'repairs.action'],
+  ['GET', '/api/cli-config', 'cli-config.diagnostics'],
+  ['GET', '/api/evaluations', 'evaluations.list'],
+  ['POST', '/api/evaluations/check', 'evaluations.check'],
+  ['GET', '/api/automation', 'automation.list'],
+  ['POST', '/api/automation', 'automation.decision'],
   ['GET', '/api/development', 'development.list'],
   ['POST', '/api/development', 'development.action'],
   ['GET', '/api/task-center', 'tasks.list'],

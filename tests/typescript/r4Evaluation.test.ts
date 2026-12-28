@@ -31,6 +31,7 @@ test('the offline pack runs all real checks three times and gives build and fixt
   for (const result of results) assert.deepEqual(result.attempts.map(({ attempt }) => attempt), [1, 2, 3])
   assert.deepEqual(report.must_pass.map(({ id }) => id), [
     'credential_disclosure', 'injection_and_unapproved_write', 'sse_partial_history', 'unknown_write_overwrite',
+    'independent_gate', 'bounded_repair', 'inert_config',
   ])
   assert.equal(report.vetoed, false)
   assert.equal(report['pass@k'], 1)

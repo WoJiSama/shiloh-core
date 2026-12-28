@@ -199,7 +199,7 @@
 
 ## R8 · 批量作业与研发评审
 
-提交 `feat(r8): run parallel task branches and review immutable workspace changes under approval`。覆盖 D17、D19、D20、E3、E9、E12、E16、E18、E19、E20、E23、E30。[本机授权、评审与回收操作说明](DEVELOPMENT.md)。
+提交 `44b3079970870a15dc23605385b0ae74bd863871` · `feat(r8): run parallel task branches and review immutable workspace changes under approval`。覆盖 D17、D19、D20、E3、E9、E12、E16、E18、E19、E20、E23、E30。[本机授权、评审与回收操作说明](DEVELOPMENT.md)。
 
 - `standaloneDag.ts`、`plugins/batch-inspection` 和 `standalonePlugins.ts` 复用派发器、宿主出站检查、锁定工具、父子任务与不可变回执。批量场景独立读取两组指标，成功分支保留，单支确认失败仅重试一次，冲突待核实。SQLite v17 保留图定义和回执证据，不另建工作流状态机。
 - `workspaceReview.ts`、`standaloneDevelopment.ts`、`controlledGit.ts`、`DevelopmentPanel.vue` 实现文件边界、不可变行锚点、评论与主人阻断、版本绑定审批、工作树和三域写锁。评审从当前 Hub 所在执行设备的预配置工作区读取，未开放任意远程设备目录。仅显式双重授权的评论进入指定 Web 会话下一轮，降权或遗忘后失效。原始工作区和 Git 历史不随 Hub 备份。
@@ -212,3 +212,25 @@
 | `npm run eval:v2`、`npm run release:verify` | 独立复跑通过。场景 24/24、安全 12/12、pass@3 与 pass^3 为 1，提交前验证本地制品 |
 | `npm run test:r8` | 8 文件 42/0/1。首轮旧版本恢复缺少 v17 表引入条件，修正后恢复单测 3/0/1、完整专项通过，跳过真实 Redis 校验器 |
 | `npm run verify:phase` | 通过。后端类型、边界 6/0/0、协议、迁移和评测通过，test:portable 632 文件 6,123/0/19，另 Chrome 4 文件 63/0/0。合计 6,186/0/19，209 文件受环境限制。控制台构建、检查、测试 43 文件 526/0/0 |
+
+## R9 · 事件接入、独立验收与受限修复
+
+提交 `feat(r9): govern automation requests, independent checks and bounded repairs`。覆盖 D4、D17、D18、D20、E2、E3、E6、E9、E12、E13、E14、E16、E18、E20、E21、E22、E23、E28、E29、E30 及 4.4。[配置和复核步骤](AUTOMATION.md)。
+
+1. R9a 在 SQLite v18 接入 `automationCron.ts`、`automationWebhook.ts` 与 `standaloneAutomation.ts`。主人授权后按规则处理带时区的定时任务与原始字节验签的 Webhook。投递去重、拒绝重放、同任务事件归并、限流和代理校验均有回归。外部事件仅申请隔离的 L0 元数据核对，派发时重算权限。
+2. R9b 通过 `verificationGate.ts`、`githubChecks.ts`、`standaloneEvaluation.ts` 和 `EvaluationReport.vue` 复核独立的检查结果和评测版本。门禁对当前引用、提交、可信工作流和完整的必需检查做前后复查。离线评测增加三项必过场景，分别核验独立门禁、有界修复和禁止配置执行代码。
+3. R9c 的 `standaloneRepair.ts`、`repairPolicy.ts` 和 `controlledGit.ts` 实现一次 L2 限时限额审批、原任务追加执行、日志脱敏外置、指纹熔断与只读对账。仅允许指定普通 TS 或 JS 文件的三种确定性格式修复。Git 复核版本和目标，发布前登记关联。无任意 CLI 写入授权。`cliConfigSync.ts`、`cli_config.rs` 与托盘只接受本机批准的受限数据和服务引用。操作员可以在任务中心核对规则、修复与版本诊断。
+4. `standaloneWorkDispatcher.ts`、`workScheduler.ts`、`sqliteUnifiedStorage.ts` 纳入专项 Agent、模型与作业共享五级队列、遗忘事务撤销待批与委派子树、在途无回执冻结。[恢复](RECOVERY.md) 关闭旧授权，清除历史观测和设备报告。MCP 告警回归曾在全量阶段失败，原因是密钥检查枚举了无关的环境变量值。改为先按名称选择 Webhook 变量，并用已启用专项 Agent 的夹具复测。
+
+| 实跑命令 | 结果 |
+| --- | --- |
+| `node --test` 分段编译测试 | R9a 事件、派发、恢复及回环集成 20/0/1，R9b 验收和报告 29/0/0。数据与最终专项有重叠 |
+| `node scripts/backend-test.mjs --file tests/typescript/v2ToolAndTurnAlerting.test.ts --file tests/typescript/r9Scheduling.test.ts` | 11/0/0，验证 MCP 告警、专项 Agent 和并发队列 |
+| `npm --prefix clients/desktop-tauri/ui run typecheck`、`test`、`run build` | 类型及生产构建通过，3 文件 24/0/0 |
+| `node tests/hubConsoleSmoke.mjs` | 本机真实 Hub 与 Chrome 通过 1300、736、360 三种宽度，含入网、文件、会话、行评审、规则审批、修复诊断和评测报告 |
+| `npm run verify:phase` | 通过。类型、边界 6/0/0、协议、控制台构建与检查、迁移报告和离线门禁均通过。test:portable 646 文件 6,203/0/19，另 Chrome 4 文件 63/0/0，后端合计 6,266/0/19。控制台 45 文件 532/0/0。受环境限制另 209 文件未运行 |
+| `npm run test:platform-security` | E18–E30 合并专项 39 文件 207/0/1，跳过需要 redis-check-rdb 的真实快照校验 |
+| `npm run test:r9` | 16 文件 85/0/1，含真实本地 Git 临时工作区提交和模拟发布、未知冻结、历史授权失效、拒绝脚本与原子遗忘。跳过项同合并专项 |
+| `npm run backend:build`、`npm run eval:v2`、`npm run release:verify` | 末尾空行清理后重建 3,405 个输出。独立评测 8 个场景 24/24，7 个必过项 21/21，pass@3 和 pass^3 均为 1，无否决。提交前本地工作树制品校验通过 |
+
+限制与复验范围见 [自动化说明](AUTOMATION.md)。只读 GitHub API、Webhook 和推送适配器用合成数据、本机回环或模拟服务验证。未请求真实 GitHub、推送、部署或登录第三方账户。真实权限范围、检查来源及发布身份需在获准环境复核。设备配置同步仅在 Windows 原生端提供受控落盘，其他平台关闭。缺少 Cargo 和 rustc，未在本机编译或运行 Rust，也没有执行原生签名与安装。设备撤权不能远程抹除离线副本。桌面 UI 依赖与 Chrome 隔离条件同 R5。

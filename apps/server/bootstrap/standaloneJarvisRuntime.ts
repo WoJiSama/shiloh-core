@@ -7,7 +7,7 @@ import { types } from 'node:util'
 import { weightedStreamingProvider, type ModelPool } from './standaloneModelPool.js'
 import { createStandalonePlugins, type ManagedChannel } from './standalonePlugins.js'
 import type { PluginHost } from '../../../packages/core/control-plane/extensions/infrastructure/pluginHost.js'
-import { AgentConsoleError, type AgentConsoleService } from '../../../packages/core/contracts/agentConsole.js'
+import { AGENT_CONSOLE_SERVICES, AgentConsoleError, type AgentConsoleService } from '../../../packages/core/contracts/agentConsole.js'
 import type { AgentDiagnosticDetails, AgentDiagnosticScope } from '../../../packages/plugin-sdk/contracts/agentDiagnostics.js'
 import type { AgentKernel, KernelToolContext, KernelTurnInput, KernelTurnTraceStorePort, StreamingModelProvider } from '../../../packages/plugin-sdk/contracts/agentKernel.js'
 import type { ButlerGoalTrackerPort, ButlerReflectionServicePort, QqGroupGovernanceEnginePort } from '../../../packages/plugin-sdk/contracts/butlerAutonomy.js'
@@ -71,6 +71,11 @@ import { createReadArtifactTool } from '../modules/kernel/infrastructure/readArt
 import { createStandaloneTransfers } from './standaloneTransfers.js'
 import { createStandaloneQuota } from './standaloneQuota.js'
 import { createDeviceEnrollment } from './deviceEnrollment.js'
+import { scheduledModel, priorities } from '../../../packages/core/control-plane/jobs/workScheduler.js'
+import { createStandaloneRepair } from './standaloneRepair.js'
+import { createCliConfigSync } from './cliConfigSync.js'
+import { createStandaloneEvaluation } from './standaloneEvaluation.js'
+import { createStandaloneAutomation } from './standaloneAutomation.js'
 import { createStandaloneDevelopment } from './standaloneDevelopment.js'
 import { createStandaloneWorkDispatcher } from './standaloneWorkDispatcher.js'
 import { createStandaloneDeviceV2 } from './standaloneDeviceV2.js'
@@ -220,6 +225,8 @@ export interface StandaloneJarvisRuntime {
   readonly wsDeviceServer: WsDeviceServer
   readonly jobs: ReturnType<typeof createStandaloneWorkDispatcher>
   readonly enrollment: ReturnType<typeof createDeviceEnrollment>
+  readonly cliConfig: ReturnType<typeof createCliConfigSync>
+  readonly automation: ReturnType<typeof createStandaloneAutomation>
   readonly transfers: ReturnType<typeof createStandaloneTransfers>
   readonly wsDeviceV2: ReturnType<typeof createStandaloneDeviceV2>
   readonly executions: ExecutionStore
@@ -357,7 +364,9 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     const secretEnvNames = [currentSettings.voice.apiKeyEnv, ...currentSettings.pushChannels.map(channel => channel.tokenEnv),
       ...(currentSettings.mcpServers ?? []).flatMap(server => [server.authTokenEnv, ...(server.envNames ?? [])])]
     const poolSecrets=[options.chatPool,options.participationPool].flatMap(pool=>pool?.entries.map(row=>row.backend.apiKey)??[])
-    return [...poolSecrets,options.resolveChatBackend().apiKey, options.resolveParticipationBackend?.().apiKey, options.resolveEmbeddingBackend?.()?.apiKey,
+    return [env.SHILOH_CHECKS_READ_TOKEN,
+      ...Object.keys(env).filter(name => name.startsWith('SHILOH_HOOK_')).map(name => env[name]),
+      ...poolSecrets,options.resolveChatBackend().apiKey, options.resolveParticipationBackend?.().apiKey, options.resolveEmbeddingBackend?.()?.apiKey,
       ...secretEnvNames.map(name => name ? env[name] : undefined)].filter((value): value is string => Boolean(value))
   }
 
@@ -401,6 +410,25 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const development = createStandaloneDevelopment({
     db:storage.database, identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},
     now,signal:transportShutdown.signal,allowsText,executions,config:env.SHILOH_REVIEW_WORKSPACES,
+  })
+  const automation=createStandaloneAutomation({
+    inspect:jobs.inspect,
+    db:storage.database,identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},
+    now,signal:transportShutdown.signal,allowsText,executions,env,
+  })
+  const evaluations=createStandaloneEvaluation({db:storage.database,
+    identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},
+    now,signal:transportShutdown.signal,allowsText,env,fetch:fetchDirect,
+  })
+  const cliConfig=createCliConfigSync({db:storage.database,
+    identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},now,env,signal:transportShutdown.signal,allowsText,
+    authenticate:(id,token)=>enrollment.authenticate(id,token)===true && enrollment.allows(id,'config.sync') &&
+      !storage.database.prepare("SELECT 1 FROM memory_redactions WHERE agent_id=? AND subject_id IN (?,?) AND disabled=1 AND scope_key=''")
+        .get(agentId,principalId,ownerUserId),
+  })
+  const repairs=createStandaloneRepair({
+    db:storage.database, identity:{...executionScope,principalId,agentId,deviceId:options.deviceId ?? 'hub'},
+    now,signal:transportShutdown.signal,allowsText,executions,config:env.SHILOH_REPAIR_PLANS,development,gates:evaluations,
   })
   const plugins = createStandalonePlugins({
     work:jobs.work,
@@ -639,10 +667,14 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       reportDiagnostic({ stage: 'model', operation: 'kernel_model_failover', outcome: 'started',
         code: httpStatus===429?'rate_limit_retry':'http_error',...httpStatus ? {httpStatus} : {} })
     },quota.eligible))
-  const modelProvider = options.chatPool ? pooled(() => options.chatPool!) : observeModel(createModelProvider(options.resolveChatBackend))
+  const chat = options.chatPool ? pooled(() => options.chatPool!) : observeModel(createModelProvider(options.resolveChatBackend))
   const resolveParticipationBackend = options.resolveParticipationBackend ?? options.resolveChatBackend
-  const participationProvider = options.participationPool ? pooled(() => options.participationPool!)
-    : options.resolveParticipationBackend ? observeModel(createModelProvider(resolveParticipationBackend)) : modelProvider
+  const participation = options.participationPool ? pooled(() => options.participationPool!)
+    : options.resolveParticipationBackend ? observeModel(createModelProvider(resolveParticipationBackend)) : chat
+  const admitModel = (provider:StreamingModelProvider,priority:number) => scheduledModel(jobs.scheduler,provider,
+    { priority,agentId,deviceId:options.deviceId??'hub',signal:transportShutdown.signal })
+  const modelProvider = admitModel(chat,priorities.interactive)
+  const participationProvider = admitModel(participation,priorities.interactive)
   if (usePersonaVoice) {
     resolvedVoiceRenderer = createPersonaVoiceRenderer({
       modelProvider: participationProvider,
@@ -675,7 +707,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     agentId: options.agentId,
     getSettings: () => currentSettings.goalTracking ?? DEFAULT_GOAL_TRACKING_SETTINGS,
     getQuietHours: () => currentSettings.quietHours,
-    modelProvider,
+    modelProvider:admitModel(chat,priorities.due),
     resolveModel: resolveAutonomyModel,
     embeddingPort: embeddingAdapter,
     eventBus,
@@ -1091,7 +1123,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     ownerUserId, allowsText, get personaLiving() { return livingEnabled() }, scopedOwner: options.scopedOwner === true,
     ...(personaLiving ? { onVibeSamplesChanged: refreshVibeSamples } : {}),
     getSettings: () => currentSettings.memoryConsolidation ?? DEFAULT_BUTLER_MEMORY_SETTINGS,
-    modelProvider,
+    modelProvider:admitModel(chat,priorities.briefing),
     resolveModel: () => options.resolveChatBackend().model?.trim() || 'gpt-4o-mini',
     embeddingPort: embeddingAdapter,
     retentionPolicy: { maxActiveEntriesPerScope: 500, archiveAfterMs: 90 * 86_400_000, purgeArchivedAfterMs: 30 * 86_400_000 },
@@ -1142,7 +1174,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       return turnTraceStore.listRecentTurnFailures(sinceMs, { agentId })
     },
     getQuietHours: () => currentSettings.quietHours,
-    modelProvider,
+    modelProvider:admitModel(chat,priorities.briefing),
     resolveModel: resolveAutonomyModel,
     embeddingPort: embeddingAdapter,
     deliverReflection: async (report, signal) => {
@@ -1174,7 +1206,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       }, signal)
       return receipt.deliveredChannels.length > 0 || receipt.recordedInTimeline
     },
-    modelProvider: participationProvider,
+    modelProvider: admitModel(participation,priorities.briefing),
     resolveModel: () => configuredModel(resolveParticipationBackend()),
     listRecentGoalFindings: async (since, through) =>
       (await goalTracker.listRecentGoalFindings())
@@ -1273,7 +1305,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
 
   const innerLife = storage.living && journalService ? createShilohInnerLifeEngine({
     agentId, ownerUserId, storage, living: storage.living, ownerBridge, journal: journalService, now, allowsText,
-    modelProvider: participationProvider, resolveModel: () => configuredModel(resolveParticipationBackend()),
+    modelProvider: admitModel(participation,priorities.background), resolveModel: () => configuredModel(resolveParticipationBackend()),
     ...(options.lifeSources ? { sources: options.lifeSources } : {}),
     ...(options.lifeQzone ? { qzone: options.lifeQzone } : {}),
     boundaries() {
@@ -1763,7 +1795,11 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   }
 
   const rawServices: readonly AgentConsoleService[] = [
-    ...plugins.services, ...enrollment.services, ...jobs.services, ...development.services,
+    ...plugins.services, ...enrollment.services, ...jobs.services, ...development.services, ...automation.services, ...evaluations.services, ...repairs.services,
+    {...AGENT_CONSOLE_SERVICES.find(s=>s.operation==='cli-config.diagnostics')!,async handle(_request,context){
+      context.ensureCurrent()
+      return {kind:'json',value:cliConfig.diagnostics()}
+    }},
     ...createStandaloneJarvisConsoleServices({
       scopedOwner: options.scopedOwner === true,
       agentId: options.agentId,
@@ -1919,6 +1955,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         wsDeviceServer.close(),
         wsDeviceV2.close(),
         jobs.close(),
+        repairs.idle(),
         plugins.host.close(),
         ...sseCleanups,
       ])
@@ -1947,7 +1984,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     groupGovernanceEngine,
     mcpBridge,
     qqRouter,
-    jobs, enrollment, transfers, wsDeviceServer, wsDeviceV2, executions, artifacts,
+    jobs, enrollment, automation, cliConfig, transfers, wsDeviceServer, wsDeviceV2, executions, artifacts,
     pluginHost: {
       list: plugins.host.list, isRunning: plugins.host.isRunning,
       async stop(id) {
@@ -1990,7 +2027,9 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
             executions.expireLeases({ ...executionScope, now: now() })
             jobs.expire()
             development.expire()
+            repairs.expire()
             transfers.sweep()
+            automation.tick()
           }
           catch (error) {
             reportDiagnostic({ stage: 'runtime', operation: 'execution_lease_expiry', outcome: 'failed', code: 'lease_expiry_failed', error }, true)

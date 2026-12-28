@@ -2,6 +2,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import { GIT_SCHEMA_SQL } from './sqliteGitSchema.js'
 import { REVIEW_SCHEMA_SQL } from './sqliteReviewSchema.js'
 import { DAG_SCHEMA_SQL } from './sqliteDagSchema.js'
+import { CONFIG_SYNC_SCHEMA_SQL } from './sqliteConfigSyncSchema.js'
+import { CRON_SCHEMA_SQL } from './sqliteCronSchema.js'
 import { QUOTA_SQL } from './sqliteQuotaLedger.js'
 import { CLI_NODE_SQL } from '../../../contracts/cliNodeSchema.js'
 import { EXTERNAL_SESSION_SQL } from './sqliteExternalSessions.js'
@@ -569,6 +571,49 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
         tenant_id TEXT NOT NULL, owner_id TEXT NOT NULL, agent_id TEXT NOT NULL, principal_id TEXT NOT NULL,
         generation INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (tenant_id,owner_id,agent_id)
+      ) STRICT;
+    `,
+  },
+  {
+    version: 18,
+    name: 'automation_authority',
+    sql: CRON_SCHEMA_SQL + CONFIG_SYNC_SCHEMA_SQL + `
+      CREATE TABLE repair_grants (
+        tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, task_id TEXT NOT NULL,
+        plan_id TEXT NOT NULL, authority_hash TEXT NOT NULL, approved_by TEXT, closed TEXT,
+        PRIMARY KEY (tenant_id,owner_user_id,task_id),
+        FOREIGN KEY (tenant_id,owner_user_id,task_id) REFERENCES execution_tasks
+      ) STRICT;
+      CREATE TABLE repair_attempts (
+        tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, execution_id TEXT NOT NULL,
+        revision TEXT, failure_digest TEXT, patch_digest TEXT, artifact_id TEXT,
+        PRIMARY KEY (tenant_id,owner_user_id,execution_id),
+        FOREIGN KEY (tenant_id,owner_user_id,execution_id) REFERENCES executions
+      ) STRICT;
+      CREATE TABLE gate_observations (
+        tenant_id TEXT NOT NULL,owner_user_id TEXT NOT NULL,gate_hash TEXT NOT NULL,
+        checked_at INTEGER NOT NULL,verdict TEXT NOT NULL,evidence_sha256 TEXT NOT NULL,
+        PRIMARY KEY (tenant_id,owner_user_id,gate_hash)
+      ) STRICT;
+      CREATE TABLE automation_rules (
+        tenant_id TEXT NOT NULL,owner_user_id TEXT NOT NULL,agent_id TEXT NOT NULL,rule_id TEXT NOT NULL,
+        version TEXT NOT NULL,approved_at INTEGER NOT NULL,approved_by TEXT NOT NULL,
+        PRIMARY KEY(tenant_id,owner_user_id,agent_id,rule_id)
+      ) STRICT;
+      CREATE TABLE automation_deliveries (
+        tenant_id TEXT NOT NULL,owner_user_id TEXT NOT NULL,rule_id TEXT NOT NULL,
+        delivery_hash TEXT NOT NULL,body_hash TEXT NOT NULL,version TEXT NOT NULL,task_id TEXT NOT NULL,
+        received_at INTEGER NOT NULL,request TEXT,result TEXT NOT NULL,
+        PRIMARY KEY(tenant_id,owner_user_id,rule_id,delivery_hash),
+        UNIQUE(tenant_id,owner_user_id,rule_id,body_hash),
+        FOREIGN KEY(tenant_id,owner_user_id,task_id) REFERENCES execution_tasks
+      ) STRICT;
+      CREATE INDEX automation_task ON automation_deliveries(tenant_id,owner_user_id,task_id);
+      CREATE TABLE automation_expected_events (
+        tenant_id TEXT NOT NULL,owner_user_id TEXT NOT NULL,repository_id TEXT NOT NULL,target_ref TEXT NOT NULL,
+        sha TEXT NOT NULL,task_id TEXT NOT NULL,
+        PRIMARY KEY(tenant_id,owner_user_id,repository_id,target_ref,sha),
+        FOREIGN KEY(tenant_id,owner_user_id,task_id) REFERENCES execution_tasks
       ) STRICT;
     `,
   },

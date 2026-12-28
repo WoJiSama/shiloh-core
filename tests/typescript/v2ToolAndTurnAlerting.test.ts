@@ -239,7 +239,10 @@ test('settings MCP open, probe, disconnect and sync failures are readable and do
   let onConnectionFailure: AgentMcpToolsOptions['onConnectionFailure']
   let retrying = false
   const runtime = fixture.runtime({
-    env: { get MCP_UNAVAILABLE_TOKEN(): string { throw new Error(errorText) } },
+    env: {
+      SHILOH_JOB_AGENTS: JSON.stringify([{ agentId: 'indexer', profileId: 'local', specialization: 'Index', operations: ['session.index'] }]),
+      get MCP_UNAVAILABLE_TOKEN(): string { throw new Error(errorText) },
+    },
     async openMcpTools(options) {
       const [name] = Object.keys(options?.servers ?? {})
       assert.ok(name)
