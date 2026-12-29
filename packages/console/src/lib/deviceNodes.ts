@@ -19,9 +19,13 @@ export type Operation = (typeof sshOperations)[number]['id']
 export interface DeviceNode {
   deviceId: string
   name: string
-  transport: (typeof deviceTransports)[number]['id']
+  transport: (typeof deviceTransports)[number]['id'] | 'workflow'
   platform: string
   online: boolean
+  workflowReady?: boolean
+  busy?: boolean
+  connectedAt?: number | null
+  disconnectedAt?: number | null
   capabilities: { id: string; riskTier: string }[]
   status: string
   fingerprint?: string

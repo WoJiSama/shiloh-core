@@ -6,6 +6,7 @@ export type EnrollmentDecision =
   { decision: 'approve'; verificationCode: string } | { decision: 'deny' | 'revoke' }
 
 export interface EnrollmentDevice {
+  configurationManaged?: boolean
   deviceId: string
   name: string
   platform: 'windows' | 'macos' | 'linux'
@@ -18,6 +19,7 @@ export interface EnrollmentDevice {
 }
 
 export interface EnrollmentSnapshot {
+  managedBy?: 'platform'
   self: {
     deviceId: string
     name: string

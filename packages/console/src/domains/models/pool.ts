@@ -6,6 +6,7 @@ export const poolTag = 'account-pool'
 export const scenes = ['reasoning', 'coding', 'vision', 'compression'] as const
 export type Window = QuotaSummary['windows'][number]
 export interface Pool {
+  managedBy?: 'platform'
   settings: {
     current?: string
     cliStrategy: 'ordered' | 'most_remaining'

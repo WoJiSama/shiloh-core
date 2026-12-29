@@ -6,6 +6,7 @@ import type { CenterTask, TaskSession } from '../../lib/taskCenterApi'
 import { formatDate, formatRelativeTime, RawContent, useUiPreferences, type MessageKey } from '../../shared-ui'
 import { post, publicError, taskStatus, useDomainResource } from '../resource'
 import '../domain.css'
+import WorkflowEditor from './workflow/WorkflowEditor.vue'
 
 interface RoleSession { sessionId: string; personaId: string; title: string; revision: number; focusDeviceId: string | null }
 interface Roles { roles: { personaId: string; name: string }[]; sessions: RoleSession[]; devices: { deviceId: string }[] }
@@ -61,7 +62,7 @@ const chosenSession = ref('')
 const prompt = ref('')
 let createRequest: { fingerprint: string; id: string } | undefined
 const approvalConfirmed = ref(false)
-const tabs = ['all', 'approvals', 'rules'] as const
+const tabs = ['all', 'approvals', 'rules', 'workflows'] as const
 const tab = computed(() => tabs.find((key) => key === route.query.view) ?? 'all')
 const rows = computed(() => (data.value?.tasks ?? []).filter((task) => tab.value !== 'approvals' || task.status === 'pending'))
 const selected = computed(() => rows.value.find((task) => task.taskId === selectedId.value) ?? rows.value[0])
@@ -186,7 +187,7 @@ function changeRule(item: Rule) {
   })
 }
 
-const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'tasks.rules' } as const satisfies Record<typeof tabs[number], MessageKey>
+const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'tasks.rules', workflows:'tasks.workflows' } as const satisfies Record<typeof tabs[number], MessageKey>
 </script>
 
 <template>
@@ -216,7 +217,8 @@ const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'task
         </div>
       </div>
     </article>
-    <template v-if="tab !== 'rules'">
+    <WorkflowEditor v-if="tab === 'workflows'" />
+    <template v-else-if="tab !== 'rules'">
       <p v-if="error" class="domain-error" role="alert">{{ publicError(locale, error) }}</p>
       <div class="domain-columns">
         <aside class="sh-card domain-section">

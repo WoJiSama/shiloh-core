@@ -7,6 +7,7 @@ import type { TaskSession } from '../../lib/taskCenterApi'
 import { formatDate, formatRelativeTime, QuotaRing, useUiPreferences } from '../../shared-ui'
 import { post, publicError, useDomainResource } from '../resource'
 import { matchesFilter, poolPath, poolTag, quotaTiles, remaining, scenes, tileQuota, type Entry, type Pool } from './pool'
+import PlatformAccountPool from './PlatformAccountPool.vue'
 import '../domain.css'
 
 type Filter = typeof quotaTiles[number]['id']
@@ -97,12 +98,13 @@ function setScene(scene: typeof scenes[number], event: Event) {
   <section class="domain">
     <header class="domain-header">
       <div><h1>{{ t('nav.models') }}</h1><p>{{ t('models.description') }}</p></div>
-      <div class="domain-actions">
+      <div v-if="data?.managedBy !== 'platform'" class="domain-actions">
         <RouterLink class="domain-button" to="/manage/models">{{ t('models.advanced') }}</RouterLink>
         <button v-if="data" class="domain-button" type="button" @click="open('cli')"><Plus :size="15" />{{ t('models.addCli') }}</button>
         <button v-if="data" class="domain-button" data-tone="brand" type="button" @click="open('api')"><Plus :size="15" />{{ t('models.addApi') }}</button>
       </div>
     </header>
+    <PlatformAccountPool />
     <div class="domain-metrics">
       <button v-for="tile in quotaTiles" :key="tile.id" class="domain-list-item quota-filter" type="button" :aria-pressed="filter === tile.id" @click="filter = filter === tile.id ? undefined : tile.id">
         <QuotaRing :value="tileQuota(data, tile.id)" :label="t(tile.label)" :tone="tile.tone" />
@@ -114,7 +116,7 @@ function setScene(scene: typeof scenes[number], event: Event) {
       {{ publicError(locale, error) }}<button class="domain-button" type="button" @click="refresh"><RefreshCw :size="14" />{{ t('common.retry') }}</button>
     </div>
     <p v-if="actionError && !dialog?.open" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
-    <template v-if="data">
+    <template v-if="data && data.managedBy !== 'platform'">
       <article v-for="kind in (['cli', 'api'] as const)" v-show="!filter || (filter === 'api') === (kind === 'api')" :key="kind" class="sh-card domain-section">
         <h2>{{ t(kind === 'cli' ? 'models.cli' : 'models.api') }}</h2>
         <p v-if="!accounts.some((entry) => entry.track === kind)" class="domain-empty">{{ t('common.empty') }}</p>

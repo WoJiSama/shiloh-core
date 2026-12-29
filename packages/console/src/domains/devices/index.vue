@@ -100,7 +100,7 @@ function approveUpgrade(node: DeviceNode) {
         <div class="domain-row"><component :is="transport.icon" :size="18" /><h2>{{ t(transport.label) }}</h2></div>
         <strong v-if="nodeData" class="device-total domain-numeric">{{ nodeData.nodes.filter((item) => item.transport === transport.id).length }}</strong>
         <div>
-          <button v-if="'kind' in transport && enrollment" type="button" class="domain-button" :disabled="busy" @click="newInvite(transport.kind)">{{ t('devices.invite') }}</button>
+          <button v-if="'kind' in transport && enrollment && (enrollment.managedBy !== 'platform' || enrollment.endpoint)" type="button" class="domain-button" :disabled="busy" @click="newInvite(transport.kind)">{{ t('devices.invite') }}</button>
           <RouterLink v-else-if="transport.id === 'ssh'" to="/manage/devices" class="domain-button">{{ t('devices.manage') }}</RouterLink>
         </div>
       </article>
@@ -122,9 +122,14 @@ function approveUpgrade(node: DeviceNode) {
         <p v-else-if="!nodeData?.nodes.length" class="domain-empty">{{ t('common.empty') }}</p>
         <div v-for="node in nodeData?.nodes" :key="node.deviceId" class="device-row domain-stack">
           <div class="domain-row domain-split">
-            <div><h3 class="domain-wrap">{{ node.name }}</h3><p class="domain-muted domain-wrap">{{ node.platform }} · {{ node.deviceId }}</p></div>
+            <div><h3 class="domain-wrap">{{ node.name }}</h3><p class="domain-muted domain-wrap">{{ [node.platform, node.deviceId].filter(Boolean).join(' · ') }}</p></div>
             <span class="domain-badge" :data-tone="node.online ? 'ok' : undefined">{{ t(node.online ? 'common.online' : 'common.offline') }}</span>
           </div>
+          <p v-if="node.transport === 'workflow' && node.online" class="domain-muted">
+            {{ t(node.busy ? 'devices.workflowBusy' : node.workflowReady ? 'devices.workflowReady' : 'devices.workflowUnavailable') }}
+          </p>
+          <p v-if="node.online && node.connectedAt" class="domain-muted">{{ t('devices.connectedAt', { time: formatDate(locale, node.connectedAt) }) }}</p>
+          <p v-else-if="!node.online && node.disconnectedAt" class="domain-muted">{{ t('devices.disconnectedAt', { time: formatDate(locale, node.disconnectedAt) }) }}</p>
           <p v-if="node.upgrade === 'pending'" class="domain-muted">{{ t('devices.upgradePending') }}</p>
           <p v-if="node.fingerprint" class="domain-muted domain-wrap">{{ node.fingerprint }}</p>
           <div v-if="canUpgrade(node) || node.pending?.operation === 'upgrade'" class="domain-actions">
@@ -149,7 +154,7 @@ function approveUpgrade(node: DeviceNode) {
               <label class="domain-field">{{ t('devices.code') }}<input v-model="codes[device.deviceId]" class="domain-input" maxlength="16" required autocomplete="off" /></label>
               <div class="domain-actions"><button type="submit" class="domain-button" data-tone="brand" :disabled="busy">{{ t('common.approve') }}</button><button type="button" class="domain-button" :disabled="busy" @click="decide(device, 'deny')">{{ t('common.reject') }}</button></div>
             </form>
-            <div v-else-if="device.status === 'approved'"><button type="button" class="domain-button" data-tone="err" :disabled="busy" @click="decide(device, 'revoke')">{{ t('devices.revoke') }}</button></div>
+            <div v-else-if="device.status === 'approved' && !device.configurationManaged"><button type="button" class="domain-button" data-tone="err" :disabled="busy" @click="decide(device, 'revoke')">{{ t('devices.revoke') }}</button></div>
           </div>
         </template>
       </article>
