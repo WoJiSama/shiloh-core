@@ -36,12 +36,13 @@ async function submit() {
     return
   }
   try {
-    clearToken()
+    if (!props.setup) clearToken()
     await api(`/api/auth/${props.setup ? 'setup' : 'login'}`, {
       method: 'POST',
       ...(props.setup && props.setupTicketRequired ? { headers: { 'x-shiloh-setup-ticket': ticket } } : {}),
       body: JSON.stringify({ username: username.value.trim(), password: password.value })
     })
+    if (props.setup) clearToken()
     password.value = ''
     repeat.value = ''
     emit('authenticated')
