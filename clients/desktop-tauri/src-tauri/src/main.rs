@@ -5,12 +5,14 @@ mod cli_config;
 mod clipboard;
 mod clipboard_sync;
 mod collection;
+mod companion;
 mod direct;
 mod direct_tls;
 mod direct_wire;
 mod enrollment;
 mod jobs;
 mod profile;
+mod pet_link;
 #[path = "../../../../protocol/v2/generated/device_protocol.rs"]
 mod protocol;
 mod screen;
@@ -67,16 +69,6 @@ fn open_window(app: &AppHandle) {
     }
 }
 
-fn toggle_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        if window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false) {
-            let _ = window.hide();
-        } else {
-            open_window(app);
-        }
-    }
-}
-
 fn submit_link(app: AppHandle, link: &str) {
     open_window(&app);
     let bundle = match enrollment::decode_link(link) {
@@ -126,6 +118,8 @@ fn submit_bootstrap(app: AppHandle) {
 
 fn install_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open Shiloh Desktop", true, None::<&str>)?;
+    let pet = MenuItem::with_id(app, "pet", "Show or hide companion / 显示或隐藏桌宠", true, None::<&str>)?;
+    let commander = MenuItem::with_id(app, "commander", "Quick controls / 快捷控制", true, None::<&str>)?;
     let hide = MenuItem::with_id(app, "hide", "Hide", true, None::<&str>)?;
     #[cfg(target_os = "windows")]
     let review = MenuItem::with_id(app, "review-agy-profile", "Review agy profile", true, None::<&str>)?;
@@ -133,15 +127,17 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
     let sync = MenuItem::with_id(app, "sync-cli-config", "Review and sync CLI configuration", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     #[cfg(target_os = "windows")]
-    let menu = Menu::with_items(app, &[&open, &hide, &review, &sync, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &pet, &commander, &hide, &review, &sync, &quit])?;
     #[cfg(not(target_os = "windows"))]
-    let menu = Menu::with_items(app, &[&open, &hide, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &pet, &commander, &hide, &quit])?;
     let mut builder = TrayIconBuilder::with_id("shiloh-desktop")
         .tooltip("Shiloh Desktop")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => open_window(app),
+            "pet" => companion::toggle_pet(app),
+            "commander" => companion::toggle_commander(app),
             "hide" => {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.hide();
@@ -164,7 +160,7 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
                 button_state: MouseButtonState::Up,
                 ..
             } = event {
-                toggle_window(tray.app_handle());
+                companion::toggle_pet(tray.app_handle());
             }
         });
     if let Some(icon) = app.default_window_icon() {
@@ -183,20 +179,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(screen::ScreenCapture::default());
     let data_dir = app.path().app_local_data_dir()?;
     app.manage(direct::Direct::new(data_dir.clone()));
+    app.manage(companion::Companion::new(data_dir.clone()));
+    app.manage(pet_link::PetLink::default());
     tauri::async_runtime::spawn(direct::supervise(handle.clone()));
     app.manage(profile::Profiles::new(data_dir.clone()));
     if let Err(error) = install_tray(&handle) {
         eprintln!("Could not install the desktop tray: {error}");
     }
-    let modifier = if cfg!(target_os = "macos") { Modifiers::SUPER } else { Modifiers::CONTROL };
-    let shortcut = Shortcut::new(Some(modifier | Modifiers::SHIFT), Code::Space);
-    if let Err(error) = app.global_shortcut().on_shortcut(shortcut, |app, _, event| {
-        if event.state == ShortcutState::Pressed {
-            toggle_window(app);
-        }
-    }) {
-        eprintln!("Could not register the desktop shortcut: {error}");
-    }
+    companion::install_shortcut(&handle);
+    companion::place_pet(&handle);
 
     open_window(&handle);
     tauri::async_runtime::spawn(profile::supervise(handle.clone()));
@@ -268,10 +259,25 @@ fn main() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(setup)
         .on_window_event(|window, event| {
-            if window.label() == "main" {
+            if window.label() == "capture-region" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    screen::cancel_selection(window.app_handle());
+                }
+            }
+            if matches!(window.label(), "main" | "pet" | "commander") {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                }
+            }
+        })
+        .on_webview_event(|webview, event| {
+            if webview.label() == "pet" {
+                if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                    let app = webview.app_handle().clone();
+                    let paths = paths.clone();
+                    tauri::async_runtime::spawn_blocking(move || companion::stage_drop(app, paths));
                 }
             }
         })
@@ -283,12 +289,24 @@ fn main() {
             clipboard::write_clipboard,
             clipboard_sync::sync_clipboard,
             screen::capture_screen,
+            screen::capture_displays,
+            screen::finish_region,
+            screen::cancel_region,
+            pet_link::pet_status,
+            pet_link::pet_action,
             direct::direct_state,
             direct::direct_configure,
             direct::direct_send,
             direct::direct_send_text,
             direct::direct_open_received,
             hide_window,
+            companion::open_companion_window,
+            companion::commander_shortcut,
+            companion::set_commander_shortcut,
+            companion::pet_surface,
+            companion::pet_dock,
+            companion::companion_discard_drop,
+            companion::companion_send_drop,
         ])
         .build(tauri::generate_context!())
         .expect("could not start Shiloh Desktop");

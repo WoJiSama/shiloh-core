@@ -352,7 +352,7 @@ impl Jobs {
     pub async fn handle_turn(&self, frame: Frame, client: &reqwest::Client, identity: &Identity,
                              live: &LiveTurn, output: mpsc::Sender<Frame>) -> Result<()> {
         let Frame::CliTurnOffer {execution_id:id,lease_generation:generation,session_id,expires_at,
-            briefing_id,briefing_sha256,adapter,mode,run_id,worktree_id,allow_native_subagents,continue_session,workflow_phase,workflow_resume_id,..} =
+            briefing_id,briefing_sha256,adapter,mode,run_id,worktree_id,allow_native_subagents,continue_session,workflow_phase,workflow_resume_id,child_id,..} =
             &frame else { return Err(DENIED.into()) };
         let (grant, grant_hash) = authorized(&self.directory,&frame)?;
         let adapter = adapter.as_deref().unwrap_or("codex");
@@ -367,7 +367,7 @@ impl Jobs {
             (workflow_phase.as_deref() == Some("execute") && !writes) { return Err(DENIED.into()); }
         if !matches!(adapter,"codex" | "agy" | "dsh") ||
             !matches!(mode,"read_only" | "controlled_write") || (subagents && !writes) ||
-            ((!writes) && (run_id.is_some() || worktree_id.is_some())) ||
+            ((!writes) && (run_id.is_some() || worktree_id.is_some() || child_id.is_some())) ||
             (adapter == "codex" && resume && resumed.map_or(true,|id| uuid::Uuid::parse_str(id).is_err())) ||
             (adapter == "agy" && (writes || resume)) { return Err(DENIED.into()); }
         let _agy_slot = if adapter == "agy" { Some(AGY_SLOT.try_lock().map_err(|_| DENIED)?) } else { None };
@@ -385,8 +385,8 @@ impl Jobs {
             if writes {
                 let expected_run = run_id.as_deref().ok_or(DENIED)?;
                 if cli.run_id.as_deref() != Some(expected_run) || worktree_id.is_none() ||
-                    cli.worktree_id.as_ref() != worktree_id.as_ref() { return Err(DENIED.into()); }
-                cwd = verified_worktree(&cwd,cli.worktree.as_deref().ok_or(DENIED)?,expected_run).await?;
+                    cli.worktree_id.as_ref() != worktree_id.as_ref() || cli.child_id.as_ref() != child_id.as_ref() { return Err(DENIED.into()); }
+                cwd = verified_worktree(&cwd,cli.worktree.as_deref().ok_or(DENIED)?,expected_run,child_id.as_deref()).await?;
             }
             let executable = verified_executable(ExecutableGrant { executable: cli.executable, sha256: cli.sha256 }, &[adapter]).await?;
             probe_adapter(&executable,adapter,&cli.version).await?;
@@ -414,7 +414,7 @@ impl Jobs {
             };
             let check = || matches!(authorized(&self.directory,&frame),Ok((_,ref current)) if current == &grant_hash);
             if writes {
-                cwd = verified_worktree(&workspace,&cwd,run_id.as_deref().ok_or(DENIED)?).await?;
+                cwd = verified_worktree(&workspace,&cwd,run_id.as_deref().ok_or(DENIED)?,child_id.as_deref()).await?;
             }
             if !check() || *expires_at <= now_ms() || prompt.contains(identity.token.as_str()) { return Err(DENIED.into()); }
             let stop = live.stop.notified();
@@ -603,9 +603,18 @@ async fn probe_adapter(executable: &Path, adapter: &str, version: &str) -> Resul
     }
     Ok(())
 }
-async fn verified_worktree(workspace: &Path, candidate: &Path, run_id: &str) -> Result<PathBuf> {
-    if run_id.is_empty() || run_id.len() > 80 || !run_id.as_bytes()[0].is_ascii_alphanumeric() ||
-        !run_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') { return Err(DENIED.into()); }
+fn valid_branch_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 80 && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+async fn verified_worktree(workspace: &Path, candidate: &Path, run_id: &str, child_id: Option<&str>) -> Result<PathBuf> {
+    if !valid_branch_id(run_id) || child_id.is_some_and(|child| !valid_branch_id(child)) { return Err(DENIED.into()); }
+    let branch = if let Some(child) = child_id {
+        format!("refs/heads/shiloh/subtask/{run_id}/{child}")
+    } else {
+        format!("refs/heads/shiloh/run/{run_id}")
+    };
     let root = collection::directory(candidate)?;
     if root == workspace || root.starts_with(workspace) || workspace.starts_with(&root) {
         return Err(DENIED.into());
@@ -625,7 +634,7 @@ async fn verified_worktree(workspace: &Path, candidate: &Path, run_id: &str) -> 
     let common = ["rev-parse","--path-format=absolute","--git-common-dir"];
     if Path::new(&top).canonicalize().map_err(|_| DENIED)? != root ||
         git(&root,&common).await? != git(workspace,&common).await? ||
-        git(&root,&["symbolic-ref","HEAD"]).await? != format!("refs/heads/shiloh/run/{run_id}") {
+        git(&root,&["symbolic-ref","HEAD"]).await? != branch {
         return Err(DENIED.into());
     }
     Ok(root)

@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "commander",
+  "description": "Quick controls window",
+  "windows": ["commander"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "allow-desktop-state",
+    "allow-pet-status",
+    "allow-pet-action",
+    "allow-capture-screen",
+    "allow-capture-displays",
+    "allow-direct-state",
+    "allow-open-companion-window",
+    "allow-hide-window"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "capture-region",
+  "description": "Confirm or cancel the local screen region selector",
+  "windows": ["capture-region"],
+  "permissions": ["allow-finish-region", "allow-cancel-region"]
+}

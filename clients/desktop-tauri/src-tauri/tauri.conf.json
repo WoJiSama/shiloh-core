@@ -22,6 +22,32 @@
       "decorations": false,
       "transparent": true,
       "visible": false
+    }, {
+      "label": "pet",
+      "url": "index.html?view=pet",
+      "title": "Shiloh Companion",
+      "width": 64,
+      "height": 64,
+      "transparent": true,
+      "decorations": false,
+      "alwaysOnTop": true,
+      "skipTaskbar": true,
+      "resizable": false,
+      "shadow": false,
+      "visible": false,
+      "focus": false
+    }, {
+      "label": "commander",
+      "url": "index.html?view=commander",
+      "title": "Shiloh Quick Controls",
+      "width": 430,
+      "height": 530,
+      "minWidth": 350,
+      "minHeight": 400,
+      "decorations": false,
+      "alwaysOnTop": true,
+      "skipTaskbar": true,
+      "visible": false
     }],
     "security": {
       "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"

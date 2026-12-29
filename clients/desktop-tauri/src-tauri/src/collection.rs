@@ -47,6 +47,7 @@ pub struct HostCliGrant {
     pub worktree: Option<PathBuf>,
     pub run_id: Option<String>,
     pub worktree_id: Option<String>,
+    pub child_id: Option<String>,
     #[serde(default)]
     pub allow_native_subagents: bool,
     /// Locally reviewed effective OS and adapter restrictions, for this exact hash.

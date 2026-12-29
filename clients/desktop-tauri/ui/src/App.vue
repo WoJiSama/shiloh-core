@@ -1,7 +1,8 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { RawContent, useUiPreferences } from '../../../../packages/console/src/shared-ui/index'
 
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useCompanionText, type CaptureResult } from './companion'
 import ClipboardSync from './ClipboardSync.vue'
 import DeviceTransfer from './DeviceTransfer.vue'
 import { hasNative, invoke, listen, type ClipboardValue, type DesktopState } from './bridge'
@@ -11,6 +12,9 @@ import {
 } from './local'
 
 const { t, locale, setLocale, theme, setTheme } = useUiPreferences()
+const { labels: companionLabels } = useCompanionText()
+const shortcut = ref('')
+const shortcutNotice = ref('')
 const tabLabels = computed(() => ({ shelf: t('desktop.clipboard'), tools: t('desktop.tools'), transfer: t('desktop.transfer'), settings: t('desktop.settings') }))
 type Tab = keyof typeof tabLabels.value
 const phases = computed<Record<string, string>>(() => ({
@@ -81,6 +85,13 @@ function loadShelf(): ShelfEntry[] {
     return Array.isArray(entries) ? entries.slice(0, maxShelfItems).filter(isShelfEntry) : []
   } catch { return [] }
 }
+watch(tab, value => {
+  if (value === 'settings' && hasNative && !shortcut.value) {
+    void invoke<string>('commander_shortcut').then(value => {
+      if (!disposed && typeof value === 'string') shortcut.value = value
+    }).catch(() => {})
+  }
+})
 watch(skinIndex, value => save('skin', value))
 watch(toolsEnabled, value => {
   save('tools', value ? 'on' : 'off')
@@ -184,9 +195,19 @@ async function enrollFromFile(event: Event) {
 async function capture() {
   if (capturing.value) return
   capturing.value = true
-  try { screenshot.value = screenshotUrl(await invoke<string>('capture_screen')) }
-  catch { message.value = t('desktop.captureFail') }
+  try { screenshot.value = screenshotUrl((await invoke<CaptureResult>('capture_screen')).png) }
+  catch (error) { if (error !== 'capture-cancelled') message.value = t('desktop.captureFail') }
   finally { capturing.value = false }
+}
+async function saveShortcut() {
+  try {
+    shortcut.value = await invoke<string>('set_commander_shortcut', { value: shortcut.value })
+    shortcutNotice.value = companionLabels.value.shortcutSaved
+  } catch { shortcutNotice.value = companionLabels.value.failed }
+}
+async function togglePet() {
+  try { await invoke('open_companion_window', { target: 'pet' }) }
+  catch { message.value = companionLabels.value.failed }
 }
 async function hide() {
   try { await invoke('hide_window') } catch { message.value = t('desktop.hideFail') }
@@ -223,6 +244,7 @@ onMounted(async () => {
     else unlisteners.push(subscription.value)
   }
   if (!disposed) {
+
     clipboardListening = subscriptions[1]?.status === 'fulfilled'
     if (clipboardListening && collect.value) setClipboardMonitoring(true)
     await refreshState()
@@ -310,7 +332,7 @@ onUnmounted(() => {
         </template>
         <div class="section-head screenshot-head">
           <h2>{{ t('desktop.screenshots') }}</h2>
-          <button type="button" :disabled="!hasNative || capturing" @click="capture">{{ capturing ? t('desktop.capturing') : t('desktop.capture') }}</button>
+          <button type="button" :disabled="!hasNative || capturing" @click="capture">{{ capturing ? t('desktop.capturing') : companionLabels.takeScreen }}</button>
         </div>
         <figure v-if="screenshot" class="screenshot">
           <img :src="screenshot" :alt="t('desktop.preview')">
@@ -343,6 +365,12 @@ onUnmounted(() => {
             <pre>{"version":1,"name":"Coral","accent":"coral","figure":"pet"}</pre>
             <p>{{ t('desktop.skinHint') }}</p>
           </details>
+          <template v-if="hasNative">
+            <button type="button" @click="togglePet">{{ companionLabels.companion }}</button>
+            <label>{{ companionLabels.shortcut }}<input v-model="shortcut" maxlength="64" :placeholder="companionLabels.shortcutHint"></label>
+            <button type="button" :disabled="!shortcut.trim()" @click="saveShortcut">{{ companionLabels.shortcutSave }}</button>
+            <p v-if="shortcutNotice" role="status">{{ shortcutNotice }}</p>
+          </template>
           <p v-if="state.deviceId" class="device-id">{{ t('desktop.deviceId') }} <code>{{ state.deviceId }}</code></p>
         </div>
       </section>

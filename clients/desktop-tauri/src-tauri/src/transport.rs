@@ -23,7 +23,7 @@ use tokio_tungstenite::{
 use crate::{
     enrollment::{self, Enrollment, Identity, Phase},
     jobs::{Jobs, LiveTurn},
-    now_ms,
+    now_ms, pet_link,
     protocol::{Capability, DeviceProtocolV2Frame as Frame, JobCapability, NotificationIndicator, Opened, RiskTier, DEVICE_PROTOCOL_V2_MAX_FRAME_BYTES},
 };
 
@@ -115,6 +115,7 @@ async fn supervise_identity(app: &AppHandle, enrollment: &Enrollment, data_dir: 
         if let Some(dispatch) = runtime.as_mut() {
             let started = Instant::now();
             let _ = connect(app, enrollment, identity, dispatch).await;
+            pet_link::detach(app);
             for turn in dispatch.live.values() { turn.disconnected(); }
             show_indicator(app, NotificationIndicator::Quiet);
             enrollment.set(app, Phase::Approved, Some(identity), false);
@@ -300,7 +301,11 @@ async fn connect(
     .map_err(|_| ())?;
 
     let mut offered = dispatch.jobs.capabilities();
+    if offered.iter().any(|capability| capability.id == "cli.turn.v1") {
+        offered.push(Capability { id:"cli.subtask.v1".into(),risk_tier:RiskTier::L2ConfirmRequired });
+    }
     offered.push(Capability {id:"notification.state.v1".into(),risk_tier:RiskTier::L0Read});
+    offered.push(Capability {id:pet_link::CAPABILITY.into(),risk_tier:RiskTier::L2ConfirmRequired});
     if !offered.iter().any(|capability| capability.id == "task.receipt") {
         offered.push(Capability { id: "task.receipt".into(), risk_tier: RiskTier::L0Read });
     }
@@ -359,6 +364,10 @@ async fn exchange(
     let mut streams_sent = 0;
     let receipts_enabled = negotiated.contains_key("task.receipt");
     let mut notification_revision = None;
+    let pet_enabled = negotiated.get(pet_link::CAPABILITY) == Some(&RiskTier::L2ConfirmRequired);
+    let (_idle_sender, mut pet_requests) = mpsc::channel(1);
+    if pet_enabled { pet_requests = pet_link::attach(app); }
+    let mut pet_replies = HashMap::<String, tokio::sync::oneshot::Sender<pet_link::PetReply>>::new();
 
     loop {
         tokio::select! {
@@ -390,8 +399,9 @@ async fn exchange(
                                 dispatch.submit(frame.clone())?;
                             }
                             Frame::Job { .. } | Frame::Cancel { .. } => {}
-                            ref frame @ Frame::CliTurnOffer {expires_at,..}
-                                if receipts_enabled && expires_at > now_ms() && negotiated.contains_key("cli.turn.v1") => {
+                            ref frame @ Frame::CliTurnOffer {expires_at,ref child_id,..}
+                                if receipts_enabled && expires_at > now_ms() && negotiated.contains_key("cli.turn.v1")
+                                    && (child_id.is_none() || negotiated.get("cli.subtask.v1") == Some(&RiskTier::L2ConfirmRequired)) => {
                                 dispatch.offer(frame.clone(),enrollment.client.clone(),(*identity).clone())?;
                             }
                             Frame::CliInterrupt {execution_id,lease_generation} if negotiated.contains_key("cli.interrupt.v1") => {
@@ -413,6 +423,14 @@ async fn exchange(
                             Frame::WorkspaceOpenIde {workspace_id,profile_id} if negotiated.contains_key("workspace.open_ide.v1") => {
                                 dispatch.open_ide(workspace_id,profile_id);
                             }
+                            Frame::PetState {revision,state,reason,run_id,step_id,challenge,title,enabled} if pet_enabled => {
+                                pet_link::update(app, enabled == Some(true), pet_link::PetSignal { revision,state,reason,run_id,step_id,challenge,title });
+                            }
+                            Frame::PetReply {request_id,ok,message,run_id} if pet_enabled => {
+                                if let Some(reply) = pet_replies.remove(&request_id) {
+                                    let _ = reply.send(pet_link::PetReply { ok,message,run_id });
+                                }
+                            }
                             Frame::NotificationState {indicator,revision} if negotiated.contains_key("notification.state.v1") => {
                                 if advance_notification_revision(&mut notification_revision,revision) {
                                     show_indicator(app,indicator);
@@ -421,6 +439,13 @@ async fn exchange(
                             _ => return Err(()),
                         }
                     }
+                }
+            }
+            Some(request) = pet_requests.recv(), if pet_enabled => {
+                pet_replies.retain(|_, reply| !reply.is_closed());
+                if pet_replies.len() < 8 && !request.reply.is_closed() && pet_link::can_send(app, &request.frame) {
+                    send(socket, &request.frame).await?;
+                    pet_replies.insert(request.id, request.reply);
                 }
             }
             _ = heartbeat.tick() => {

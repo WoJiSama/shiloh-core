@@ -1,0 +1,20 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "pet",
+  "description": "Local companion window controls and explicitly confirmed sends",
+  "windows": ["pet"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "allow-pet-status",
+    "allow-pet-action",
+    "allow-pet-surface",
+    "allow-pet-dock",
+    "allow-open-companion-window",
+    "allow-companion-send-drop",
+    "allow-companion-discard-drop",
+    "allow-direct-state",
+    "allow-hide-window"
+  ]
+}

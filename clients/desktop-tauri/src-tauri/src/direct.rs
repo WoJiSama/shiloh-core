@@ -1050,7 +1050,7 @@ async fn send_direct(
 
 async fn send_payload(
     app: &AppHandle, direct: &Direct, peer_id: &str,
-    mut file: impl AsyncRead + AsyncSeek + Unpin + Send + 'static,
+    mut file: impl AsyncRead + AsyncSeek + Unpin + Send + 'static, relay_only: bool,
 ) -> Result<(), String> {
     let hub = current_hub(app).await?;
     let PeersReply { peers, max_bytes } = fetch_peers(&hub).await?;
@@ -1060,7 +1060,7 @@ async fn send_payload(
     file.rewind().await.map_err(|_| "direct-file-unreadable")?;
     let pending = Pending { transfer_id: Uuid::new_v4(), sha256, size };
     let network = interfaces();
-    if !candidates(peer, &network).is_empty() {
+    if !relay_only && !candidates(peer, &network).is_empty() {
         let (host, device) = (hub.identity.hub.clone(), hub.device.clone());
         let credentials = tokio::task::spawn_blocking(move || Credentials::load(&host, &device)).await
             .map_err(|_| "direct-vault-unavailable")??;
@@ -1084,6 +1084,14 @@ async fn send_payload(
     upload_relay(&hub, peer, &pending, file).await
 }
 
+pub(crate) async fn send_companion_file(app: &AppHandle, peer_id: &str, data: Vec<u8>, relay_only: bool) -> Result<(), String> {
+    let direct = app.state::<Direct>();
+    let _guard = direct.send_gate.try_lock().map_err(|_| "direct-send-busy")?;
+    ensure_peer(&direct, peer_id)?;
+    direct.local().phase = "sending";
+    let result = send_payload(app, &direct, peer_id, std::io::Cursor::new(data), relay_only).await;
+    send_result(&direct, result).map(|_| ())
+}
 #[tauri::command]
 pub async fn direct_send(app: AppHandle, to_device_id: String) -> Result<DirectState, String> {
     let direct = app.state::<Direct>();
@@ -1108,7 +1116,7 @@ pub async fn direct_send(app: AppHandle, to_device_id: String) -> Result<DirectS
         if file.metadata().await.map_err(|_| "direct-file-unreadable")?.len() > max_bytes {
             return Err("direct-file-too-large".into());
         }
-        send_payload(&app, &direct, &to_device_id, file).await
+        send_payload(&app, &direct, &to_device_id, file, false).await
     }.await;
     send_result(&direct, result)
 }
@@ -1137,7 +1145,7 @@ pub async fn direct_send_text(app: AppHandle, to_device_id: String) -> Result<Di
         if !clipboard_sync::safe_for_direct(&clipboard) {
             return Err("direct-clipboard-filtered".into());
         }
-        send_payload(&app, &direct, &to_device_id, io::Cursor::new(clipboard.text.into_bytes())).await
+        send_payload(&app, &direct, &to_device_id, io::Cursor::new(clipboard.text.into_bytes()), false).await
     }.await;
     send_result(&direct, result)
 }

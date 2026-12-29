@@ -100,7 +100,7 @@ describe('desktop UI', () => {
     const view = mount(App)
     await flushPromises()
     expect(invoke).not.toHaveBeenCalledWith('capture_screen')
-    vi.mocked(invoke).mockResolvedValue('iVBORw0KGgoAAA=')
+    vi.mocked(invoke).mockResolvedValue({ id: 'preview', png: 'iVBORw0KGgoAAA=' })
     await view.get('.screenshot-head button').trigger('click')
     await flushPromises()
     expect(view.get('.screenshot img').attributes('src')).toBe('data:image/png;base64,iVBORw0KGgoAAA=')

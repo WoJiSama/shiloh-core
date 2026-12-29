@@ -19,6 +19,9 @@
     "allow-write-clipboard",
     "allow-sync-clipboard",
     "allow-capture-screen",
+    "allow-open-companion-window",
+    "allow-commander-shortcut",
+    "allow-set-commander-shortcut",
     "allow-hide-window"
   ]
 }
