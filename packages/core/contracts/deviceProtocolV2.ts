@@ -50,6 +50,8 @@ export interface Receipt {
   readonly status: ReceiptStatus
   readonly evidenceSha256: string
   readonly artifactId?: Identifier
+  readonly workflowPlan?: string
+  readonly workflowSessionId?: Identifier
 }
 
 export interface ReceiptAck {
@@ -116,6 +118,14 @@ export interface CliTurnOffer {
   readonly sessionId: Identifier
   readonly briefingId: Identifier
   readonly briefingSha256: string
+  readonly adapter?: "codex" | "agy" | "dsh"
+  readonly mode?: "read_only" | "controlled_write"
+  readonly allowNativeSubagents?: boolean
+  readonly continueSession?: boolean
+  readonly workflowPhase?: "plan" | "execute"
+  readonly workflowResumeId?: Identifier
+  readonly runId?: Identifier
+  readonly worktreeId?: Identifier
 }
 
 export interface CliInterrupt {
@@ -471,6 +481,14 @@ export const deviceProtocolV2Schema = {
         },
         "artifactId": {
           "$ref": "#/$defs/Identifier"
+        },
+        "workflowPlan": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        "workflowSessionId": {
+          "$ref": "#/$defs/Identifier"
         }
       }
     },
@@ -732,6 +750,83 @@ export const deviceProtocolV2Schema = {
         "briefingSha256": {
           "type": "string",
           "pattern": "^[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "adapter": {
+          "type": "string",
+          "enum": [
+            "codex",
+            "agy",
+            "dsh"
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "read_only",
+            "controlled_write"
+          ]
+        },
+        "allowNativeSubagents": {
+          "type": "boolean"
+        },
+        "continueSession": {
+          "type": "boolean"
+        },
+        "workflowPhase": {
+          "type": "string",
+          "enum": [
+            "plan",
+            "execute"
+          ]
+        },
+        "workflowResumeId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "runId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "worktreeId": {
+          "$ref": "#/$defs/Identifier"
+        }
+      },
+      "if": {
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "const": "controlled_write"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "adapter",
+          "runId",
+          "worktreeId"
+        ]
+      },
+      "else": {
+        "allOf": [
+          {
+            "not": {
+              "required": [
+                "runId"
+              ]
+            }
+          },
+          {
+            "not": {
+              "required": [
+                "worktreeId"
+              ]
+            }
+          }
+        ],
+        "properties": {
+          "allowNativeSubagents": {
+            "const": false
+          }
         }
       }
     },

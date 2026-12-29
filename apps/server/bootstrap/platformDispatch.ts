@@ -1,0 +1,110 @@
+import { createHash } from 'node:crypto'
+import type { PlatformIdentity } from '../../../packages/core/contracts/platformIdentity.js'
+import type { DataScope, SqlDatabase, SqlExecutor } from '../../../packages/core/contracts/persistence.js'
+import type { WorkflowClaim, WorkflowCompletion } from '../../../packages/core/contracts/workflows.js'
+import type { PlatformAuthority } from '../../../packages/core/storage-sql/sql/infrastructure/identity.js'
+import { createSqlExecutionStore, transactionExecutions, type ExecutionHooks, type HostFence } from '../../../packages/core/storage-sql/execution/infrastructure/execution.js'
+import type { AccountRepository } from '../../../packages/core/storage-sql/accounts/infrastructure/accounts.js'
+import { WorkflowEngine } from '../../../packages/core/control-plane/workflows/infrastructure/workflowEngine.js'
+
+export const digest = (value: string) => createHash('sha256').update(value).digest('hex')
+export async function platformDispatch(db: SqlDatabase, auth: PlatformAuthority, identity: PlatformIdentity,
+  lease: HostFence, budgets: AccountRepository, units: number) {
+  const budgetId = 'workflow-units'
+  const owner = auth.scope
+  await budgets.configureBudget(owner, budgetId, units)
+  const hooks: ExecutionHooks = {
+    async budget(tx, run, event, amount) {
+      if (!amount) return
+      const nowMs = Date.now(), reservationId = run.executionId
+      if (event === 'reserve') await budgets.reserveTx(tx, owner, {
+        reservationId, budgetId, amount, nowMs, accountId: run.deviceId, model: run.policyVersion,
+      })
+      else if (event === 'dispatch') {
+        if (!await budgets.dispatchTx(tx, owner, reservationId)) throw new Error('Reservation no longer current')
+      } else await budgets.settleTx(tx, owner, reservationId, event === 'refund' ?
+        { kind: 'refunded', proof: 'not_billed', nowMs } : event === 'freeze' ?
+        { kind: 'unknown', nowMs } : { kind: 'settled', amount, nowMs })
+    },
+  }
+  const executions = createSqlExecutionStore(db, hooks)
+  await executions.recover({ ...owner, hostLease: lease, now: Date.now() })
+  async function claimTx(tx: SqlExecutor, scope: DataScope, claim: WorkflowClaim) {
+    const store = transactionExecutions(tx, hooks)
+    const { node, runId, stepId, leaseId: executionId, leaseUntilMs } = claim
+    const target = node.target, deviceId = target?.deviceId ?? identity.deviceId
+    const workspaceId = target?.workspaceId ?? identity.agentId
+    const resource = digest(JSON.stringify([deviceId, workspaceId]))
+    const binding = { ...owner, now: Date.now() }
+    const budgetUnits = node.cost ?? 1
+    const subject = digest(JSON.stringify({ runId, stepId, node, blackboard: claim.blackboard }))
+    await store.createTask({ ...identity, ...binding, principalId:scope.actorUserId, deviceId, taskId:stepId, workspaceId,
+      correlationId:runId, policyVersion:target?.tool ?? 'agent', subject, maxAttempts:1, deadlineMs:leaseUntilMs, budgetUnits })
+    await store.requestApproval({ ...binding, taskId:stepId, approvalId:stepId, expectedAttempt:1 })
+    const exec = await store.approveAndDispatch({ ...binding, executionId, approvalId:stepId, hostLease:lease,
+      leaseExpiresAt:leaseUntilMs, budgetUnits, dispatchPayload:{ runId, stepId, subject },
+      ...(target?.permission === 'worktree' ? { writeLocks:{ worktree:resource, refs:resource,
+        session:digest(JSON.stringify([deviceId, target.tool, claim.sessionRef ?? runId])) } } : {}),
+    })
+    // All intent, approval and reservation state is durable before any external invocation.
+    await store.startExecution({ ...binding, executionId, deviceId, leaseGeneration:exec.leaseGeneration, hostLease:lease })
+  }
+  async function completeTx(tx: SqlExecutor, _scope: DataScope, claim: WorkflowClaim, result: WorkflowCompletion) {
+    const store = transactionExecutions(tx, hooks)
+    const now = Date.now()
+    const executionId = claim.leaseId
+    const exec = await store.getExecution({ ...owner, executionId }, tx)
+    if (!exec || exec.status === 'unknown' || exec.status === 'cancelled') {
+      if (result.status === 'unknown') return
+      throw new Error('Expired execution authority')
+    }
+    if (now >= claim.leaseUntilMs) {
+      await store.expireLeases({ ...owner, now })
+      return
+    }
+    await store.acceptReceipt({ ...owner, executionId, leaseGeneration:exec.leaseGeneration,
+      deviceId:exec.deviceId, status: result.status === 'unknown' ? 'unknown' : result.status === 'success' ? 'succeeded' : 'failed',
+      evidenceSha256:digest(JSON.stringify(result)), now }, result.notStarted ? {
+        budget:(sql,run,_event,amount)=>hooks.budget!(sql,run,'refund',amount),
+      } : hooks)
+  }
+  return { executions, executionsIn: (tx:SqlExecutor)=>transactionExecutions(tx,hooks),
+    engine: new WorkflowEngine(db, { authorizer:auth, onClaimTx:claimTx, onCompleteTx:completeTx }) }
+}
+
+export class WorkflowLive {
+  private readonly watchers = new Set<(key: string, text: string) => void>()
+  private readonly epoch = crypto.randomUUID()
+  constructor(private allows: (text: string) => boolean) {}
+  publish(runId: string, nodeId: string, text: string) {
+    if (!text || Buffer.byteLength(text) > 4096 || !this.allows(text) ||
+      /(?:bearer\s+|sk-[\w-]{8,}|eyJ[\w.-]{12,}|(?:token|password|api[_ -]?key|secret)\s*[:=]|[\x00-\x08\x0b-\x1f])/iu.test(text)) return
+    for (const fn of this.watchers) fn(runId + '\0' + nodeId, text)
+  }
+  async *stream(runId: string, nodeId: string, signal: AbortSignal) {
+    if (this.watchers.size >= 32) throw new Error('Too many watchers')
+    const key = runId + '\0' + nodeId
+    const pending: { data:{ epoch:string; seq:number; text:string } }[] = []
+    let seq = 0, wake: (() => void) | undefined
+    const accept = (source:string,text:string) => {
+      if (source !== key) return
+      if (pending.length === 32) pending.shift()
+      pending.push({ data:{ epoch:this.epoch, seq:++seq, text } })
+      wake?.()
+    }
+    const stop = () => wake?.()
+    this.watchers.add(accept)
+    signal.addEventListener('abort', stop, {once:true})
+    try {
+      while (!signal.aborted) {
+        if (!pending.length) await new Promise<void>(resolve => { wake = resolve })
+        wake = undefined
+        if (pending.length && !signal.aborted) yield pending.shift()!
+      }
+    } finally {
+      pending.length = 0
+      this.watchers.delete(accept)
+      signal.removeEventListener('abort', stop)
+    }
+  }
+}

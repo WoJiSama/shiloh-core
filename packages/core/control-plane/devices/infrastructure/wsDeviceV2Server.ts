@@ -27,6 +27,7 @@ const liveCapabilities = {
   workspace_open_ide_ack: 'workspace.open_ide.v1',
   notification_state: 'notification.state.v1',
 } as const
+type Awaitable<T> = T | Promise<T>
 type DeviceReceipt = Omit<Receipt, 'type'> & { readonly deviceId: string }
 
 export interface WsDeviceV2ServerOptions {
@@ -34,14 +35,14 @@ export interface WsDeviceV2ServerOptions {
   allowCapability?(deviceId: string, capability: string): boolean
   trustedTransport?(request: IncomingMessage): boolean
   /** Commit/fingerprint this receipt atomically before returning. Throw on conflict or storage failure. */
-  acceptReceipt(receipt: DeviceReceipt): 'accepted' | 'duplicate'
+  acceptReceipt(receipt: DeviceReceipt): Awaitable<'accepted' | 'duplicate'>
   /** Revalidate all dispatch claims and the effective negotiated risk tier against Hub state. */
-  authorizeJob?(deviceId: string, job: Dispatch, riskTier: JobRiskTier): boolean
+  authorizeJob?(deviceId: string, job: Dispatch, riskTier: JobRiskTier): Awaitable<boolean>
   /** Persist the start immediately before writing the frame, returning false on a duplicate or stale CAS. */
-  startJob?(deviceId: string, job: Job): boolean
+  startJob?(deviceId: string, job: Job): Awaitable<boolean>
   /** Verify execution/lease ownership and accept this ordered stream fragment; false discards it. */
-  onStream?(deviceId: string, stream: Stream): boolean
-  onLive?(deviceId: string, frame: LiveReceive): void
+  onStream?(deviceId: string, stream: Stream): Awaitable<boolean>
+  onLive?(deviceId: string, frame: LiveReceive): Awaitable<void>
   onConnect?(deviceId: string): void
   onRevoked?(deviceId: string): void
   now?: () => number
@@ -65,12 +66,22 @@ interface SendItem {
   readonly data: string
   readonly bytes: number
   readonly dispatch?: Dispatch
-  rejected?: boolean
+}
+
+interface WorkItem {
+  readonly bytes: number
+  readonly work: () => Awaitable<boolean>
+  readonly complete?: (processed: boolean) => void
+  readonly dispatch?: Dispatch
+  result?: boolean
 }
 
 interface Connection {
   readonly ws: WebSocket
   readonly queue: SendItem[]
+  readonly pending: WorkItem[]
+  pendingBytes: number
+  processing: boolean
   readonly streams: Map<string, { executionId: string; leaseGeneration: number; nextSequence: number | null }>
   identity?: Identity
   queuedBytes: number
@@ -116,6 +127,9 @@ export function createWsDeviceV2Server(options: WsDeviceV2ServerOptions) {
   function stop(connection: Connection, code?: number, reason?: string): void {
     if (connection.stopped) return
     connection.stopped = true
+    for (const work of connection.pending) work.complete?.(false)
+    connection.pending.length = 0
+    connection.pendingBytes = 0
     connection.queue.length = 0
     connection.queuedBytes = 0
     if (code) connection.ws.close(code, reason)
@@ -133,29 +147,54 @@ export function createWsDeviceV2Server(options: WsDeviceV2ServerOptions) {
     return false
   }
 
-  function authorizedDispatch(connection: Connection & { identity: Identity }, dispatch: Dispatch): boolean {
-    const { deviceId, capabilities } = connection.identity
-    const riskTier = capabilities.get(dispatch.capability)
-    if (!riskTier || dispatch.expiresAt <= now()) return false
-    try { return options.authorizeJob?.(deviceId, dispatch, riskTier) === true } catch { return false }
+  function after<T, R>(value: Awaitable<T>, complete: (resolved: T) => Awaitable<R>): Awaitable<R> {
+    return value instanceof Promise ? value.then(complete) : complete(value)
   }
 
-  function startJob(deviceId: string, job: Dispatch): boolean {
-    if (job.type !== 'job' || !options.startJob) return true
-    try { return options.startJob(deviceId, job) === true } catch { return false }
+  function drain(connection: Connection): void {
+    if (connection.processing || connection.stopped) return
+    const item = connection.pending[0]
+    if (!item) return
+    connection.processing = true
+    const finish = (result: boolean) => {
+      if (connection.stopped) return
+      connection.pending.shift()
+      connection.pendingBytes -= item.bytes
+      connection.processing = false
+      item.result = result
+      item.complete?.(result)
+      drain(connection)
+    }
+    const fail = () => stop(connection, 4002, 'device_frame_rejected')
+    try {
+      const result = item.work()
+      if (result instanceof Promise) void result.then(finish, fail)
+      else finish(result)
+    } catch { fail() }
+  }
+
+  function queueWork(connection: Connection, item: WorkItem): boolean {
+    if (connection.stopped) return false
+    if (connection.pending.length >= maxQueueFrames || connection.pendingBytes + item.bytes > maxQueueBytes) {
+      stop(connection, 4008, 'processing_limit')
+      return false
+    }
+    connection.pending.push(item)
+    connection.pendingBytes += item.bytes
+    drain(connection)
+    return !connection.stopped && item.result !== false
   }
 
   function flush(connection: Connection): void {
     if (connection.sending || connection.stopped) return
-    while (connection.queue.length > 0) {
+    if (connection.queue.length > 0) {
       if (!authenticated(connection)) return
       const item = connection.queue[0]!
-      if (item.dispatch && (!authorizedDispatch(connection, item.dispatch) ||
-          !startJob(connection.identity.deviceId, item.dispatch))) {
-        item.rejected = true
+      if (item.dispatch && item.dispatch.expiresAt <= now()) {
         connection.queue.shift()
         connection.queuedBytes -= item.bytes
-        continue
+        flush(connection)
+        return
       }
 
       connection.sending = true
@@ -189,25 +228,29 @@ export function createWsDeviceV2Server(options: WsDeviceV2ServerOptions) {
     connection.queue.push(item)
     connection.queuedBytes += bytes
     flush(connection)
-    return !connection.stopped && !item.rejected
+    return !connection.stopped
   }
 
-  function receiveStream(connection: Connection & { identity: Identity }, frame: Stream): void {
-    if (!options.onStream) return
+  function receiveStream(connection: Connection & { identity: Identity }, frame: Stream): Awaitable<boolean> {
+    if (!options.onStream) return true
     const previous = connection.streams.get(frame.streamId)
     if ((!previous && (frame.sequence !== 0 || connection.streams.size >= 256)) ||
         (previous && (previous.executionId !== frame.executionId || previous.leaseGeneration !== frame.leaseGeneration ||
           previous.nextSequence !== frame.sequence))) {
       stop(connection, 4002, 'invalid_stream_sequence')
-      return
+      return false
     }
-    if (!options.onStream(connection.identity.deviceId, Object.freeze(frame))) return
-    const { executionId, leaseGeneration } = frame
-    connection.streams.set(frame.streamId, { executionId, leaseGeneration, nextSequence: frame.kind === 'end' ? null : frame.sequence + 1 })
+    return after(options.onStream(connection.identity.deviceId, Object.freeze(frame)), accepted => {
+      if (accepted && !connection.stopped) {
+        const { executionId, leaseGeneration } = frame
+        connection.streams.set(frame.streamId, { executionId, leaseGeneration, nextSequence: frame.kind === 'end' ? null : frame.sequence + 1 })
+      }
+      return accepted
+    })
   }
 
   function handleSocket(ws: WebSocket): void {
-    const connection: Connection = { ws, queue: [], streams: new Map(), queuedBytes: 0, sending: false, stopped: false }
+    const connection: Connection = { ws, queue: [], pending: [], pendingBytes: 0, processing: false, streams: new Map(), queuedBytes: 0, sending: false, stopped: false }
     const authTimer = setTimeout(() => stop(connection, 4003, 'authentication_timeout'), authenticationTimeoutMs)
     const authCheck = setInterval(() => { if (connection.identity) authenticated(connection) }, authorizationCheckMs)
     const heartbeat = setInterval(() => {
@@ -236,57 +279,92 @@ export function createWsDeviceV2Server(options: WsDeviceV2ServerOptions) {
     ws.on('message', (raw, isBinary) => {
       if (connection.stopped) return
       if (isBinary) { stop(connection, 4002, 'text_required'); return }
-      try {
-        const text = Buffer.isBuffer(raw) ? raw : Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw)
-        const frame = parseDeviceProtocolV2Frame(text.toString('utf8'))
+      const data = Buffer.isBuffer(raw) ? raw : Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw)
+      queueWork(connection, { bytes: data.byteLength, work: () => {
+        const frame = parseDeviceProtocolV2Frame(data.toString('utf8'))
         if (!connection.identity) {
           if (frame.type !== 'hello' || !frame.versions.includes(DEVICE_PROTOCOL_V2_VERSION)) {
             stop(connection, 4002, 'unsupported_negotiation')
-            return
+            return false
           }
           const { deviceId, token } = frame
           if (options.authenticate(deviceId, token) !== true) {
             stop(connection, 4003, 'authentication_failed')
-            return
+            return false
           }
           const capabilities = negotiateDeviceProtocolV2Capabilities(frame.capabilities)
-            .filter(value => !options.allowCapability || options.allowCapability(deviceId,value.id))
+            .filter(value => !options.allowCapability || options.allowCapability(deviceId, value.id))
           const old = connections.get(deviceId)
           if (old) stop(old)
           connection.identity = { deviceId, token, capabilities: new Map(capabilities.map(cap => [cap.id, cap.riskTier])) }
           connections.set(deviceId, connection)
           clearTimeout(authTimer)
-          enqueue(connection, { type: 'welcome', version: DEVICE_PROTOCOL_V2_VERSION, capabilities })
+          if (!enqueue(connection, { type: 'welcome', version: DEVICE_PROTOCOL_V2_VERSION, capabilities })) return false
           options.onConnect?.(deviceId)
-          return
+          return true
         }
 
-        if (!authenticated(connection)) return
-        if (frame.type === 'heartbeat') return
-        if (frame.type === 'stream') { receiveStream(connection, frame); return }
+        if (!authenticated(connection)) return false
+        if (frame.type === 'heartbeat') return true
+        if (frame.type === 'stream') return receiveStream(connection, frame)
         if (frame.type === 'cli_live' || frame.type === 'cli_interrupt_ack' || frame.type === 'workspace_open_ide_ack') {
           const { deviceId, capabilities } = connection.identity
           const capability = liveCapabilities[frame.type]
           if (!options.onLive || !capabilities.has(capability) || options.allowCapability?.(deviceId, capability) === false) {
             stop(connection, 4002, 'frame_not_allowed')
-            return
+            return false
           }
-          options.onLive(deviceId, Object.freeze(frame))
-          return
+          return after(options.onLive(deviceId, Object.freeze(frame)), () => true)
         }
         if (frame.type === 'receipt' && connection.identity.capabilities.has('task.receipt')) {
-          const { executionId, leaseGeneration, status, evidenceSha256, artifactId } = frame
-          const disposition = options.acceptReceipt({
+          const { executionId, leaseGeneration, status, evidenceSha256, artifactId, workflowPlan, workflowSessionId } = frame
+          return after(options.acceptReceipt({
             deviceId: connection.identity.deviceId, executionId, leaseGeneration, status, evidenceSha256,
             ...(artifactId === undefined ? {} : { artifactId }),
+            ...(workflowPlan === undefined ? {} : { workflowPlan }),
+            ...(workflowSessionId === undefined ? {} : { workflowSessionId }),
+          }), disposition => {
+            if (disposition !== 'accepted' && disposition !== 'duplicate') { stop(connection); return false }
+            return enqueue(connection, { type: 'receipt_ack', executionId, leaseGeneration, disposition })
           })
-          if (disposition !== 'accepted' && disposition !== 'duplicate') { stop(connection); return }
-          enqueue(connection, { type: 'receipt_ack', executionId, leaseGeneration, disposition })
-          return
         }
         stop(connection, 4002, 'frame_not_allowed')
-      } catch { stop(connection, 4002, 'device_frame_rejected') }
+        return false
+      } })
     })
+  }
+
+  function queueJob(deviceId: string, job: Dispatch, complete?: (processed: boolean) => void): boolean {
+    const connection = connections.get(deviceId)
+    if (!connection || !authenticated(connection)) return false
+    try {
+      const encoded = JSON.stringify(job)
+      const frame = validateDeviceProtocolV2Frame(JSON.parse(encoded))
+      if (frame.type !== 'job' && frame.type !== 'cancel') return false
+      const riskTier = connection.identity.capabilities.get(frame.capability)
+      if (!riskTier || !options.authorizeJob || frame.expiresAt <= now()) return false
+      const duplicate = (item: { dispatch?: Dispatch }) => item.dispatch?.type === frame.type &&
+        item.dispatch.executionId === frame.executionId && item.dispatch.leaseGeneration === frame.leaseGeneration
+      if (connection.queue.some(duplicate) || connection.pending.some(duplicate)) return false
+      const bytes = Buffer.byteLength(encoded)
+      if (bytes > DEVICE_PROTOCOL_V2_MAX_FRAME_BYTES || connection.queue.length >= maxQueueFrames ||
+          connection.queuedBytes + bytes > maxQueueBytes) {
+        stop(connection, 4008, 'outbound_limit')
+        return false
+      }
+      return queueWork(connection, {
+        bytes, dispatch: frame, ...(complete ? { complete } : {}),
+        work: () => {
+          if (!authenticated(connection) || frame.expiresAt <= now()) return false
+          const authorized = options.authorizeJob!(deviceId, frame, riskTier)
+          return after(authorized, allowed => {
+            if (allowed !== true || frame.expiresAt <= now() || !authenticated(connection)) return false
+            const started = frame.type !== 'job' || !options.startJob ? true : options.startJob(deviceId, frame)
+            return after(started, committed => committed === true && frame.expiresAt > now() && enqueue(connection, frame, frame))
+          })
+        },
+      })
+    } catch { return false }
   }
 
   return {
@@ -340,19 +418,18 @@ export function createWsDeviceV2Server(options: WsDeviceV2ServerOptions) {
       try {
         const capability = liveCapabilities[frame.type]
         if (!connection.identity.capabilities.has(capability) || options.allowCapability?.(deviceId, capability) === false) return false
-        return enqueue(connection, validateDeviceProtocolV2Frame(frame))
+        const valid = validateDeviceProtocolV2Frame(frame)
+        return queueWork(connection, { bytes: Buffer.byteLength(JSON.stringify(valid)), work: () => {
+          if (!authenticated(connection) || options.allowCapability?.(deviceId, capability) === false) return false
+          return enqueue(connection, valid)
+        } })
       } catch { return false }
     },
     sendJob(deviceId: string, job: Dispatch): boolean {
-      const connection = connections.get(deviceId)
-      if (!connection || !authenticated(connection)) return false
-      try {
-        const frame = validateDeviceProtocolV2Frame(JSON.parse(JSON.stringify(job)))
-        if ((frame.type !== 'job' && frame.type !== 'cancel') || !authorizedDispatch(connection, frame)) return false
-        if (connection.queue.some(({ dispatch }) => dispatch?.type === frame.type &&
-          dispatch.executionId === frame.executionId && dispatch.leaseGeneration === frame.leaseGeneration)) return false
-        return enqueue(connection, frame, frame)
-      } catch { return false }
+      return queueJob(deviceId, job)
+    },
+    sendJobAsync(deviceId: string, job: Dispatch): Promise<boolean> {
+      return new Promise(resolve => { if (!queueJob(deviceId, job, resolve)) resolve(false) })
     },
     close(): Promise<void> {
       closing ??= new Promise<void>((resolve, reject) => {

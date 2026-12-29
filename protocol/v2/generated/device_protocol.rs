@@ -170,6 +170,12 @@ pub enum DeviceProtocolV2Frame {
         #[serde(rename = "artifactId")]
         #[serde(skip_serializing_if = "Option::is_none")]
         artifact_id: Option<Identifier>,
+        #[serde(rename = "workflowPlan")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        workflow_plan: Option<String>,
+        #[serde(rename = "workflowSessionId")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        workflow_session_id: Option<Identifier>,
     },
     #[serde(rename = "receipt_ack")]
     ReceiptAck {
@@ -247,6 +253,28 @@ pub enum DeviceProtocolV2Frame {
         briefing_id: Identifier,
         #[serde(rename = "briefingSha256")]
         briefing_sha256: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        adapter: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+        #[serde(rename = "allowNativeSubagents")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        allow_native_subagents: Option<bool>,
+        #[serde(rename = "continueSession")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        continue_session: Option<bool>,
+        #[serde(rename = "workflowPhase")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        workflow_phase: Option<String>,
+        #[serde(rename = "workflowResumeId")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        workflow_resume_id: Option<Identifier>,
+        #[serde(rename = "runId")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        run_id: Option<Identifier>,
+        #[serde(rename = "worktreeId")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        worktree_id: Option<Identifier>,
     },
     #[serde(rename = "cli_interrupt")]
     CliInterrupt {
@@ -390,6 +418,8 @@ fn valid_receipt(value: &serde_json::Value) -> bool {
         && value.get("status").is_some_and(|field| valid_receipt_status(field))
         && value.get("evidenceSha256").is_some_and(|field| field.as_str().is_some_and(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))))
         && value.get("artifactId").map_or(true, |field| valid_identifier(field))
+        && value.get("workflowPlan").map_or(true, |field| field.as_str().is_some_and(|text| text.chars().count() >= 1 && text.chars().count() <= 8192))
+        && value.get("workflowSessionId").map_or(true, |field| valid_identifier(field))
 }
 
 fn valid_receipt_ack(value: &serde_json::Value) -> bool {
@@ -466,6 +496,15 @@ fn valid_cli_turn_offer(value: &serde_json::Value) -> bool {
         && value.get("sessionId").is_some_and(|field| valid_identifier(field))
         && value.get("briefingId").is_some_and(|field| valid_identifier(field))
         && value.get("briefingSha256").is_some_and(|field| field.as_str().is_some_and(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))))
+        && value.get("adapter").map_or(true, |field| matches!(field.as_str(), Some("codex" | "agy" | "dsh")))
+        && value.get("mode").map_or(true, |field| matches!(field.as_str(), Some("read_only" | "controlled_write")))
+        && value.get("allowNativeSubagents").map_or(true, |field| field.is_boolean())
+        && value.get("continueSession").map_or(true, |field| field.is_boolean())
+        && value.get("workflowPhase").map_or(true, |field| matches!(field.as_str(), Some("plan" | "execute")))
+        && value.get("workflowResumeId").map_or(true, |field| valid_identifier(field))
+        && value.get("runId").map_or(true, |field| valid_identifier(field))
+        && value.get("worktreeId").map_or(true, |field| valid_identifier(field))
+        && (if value["mode"].as_str() == Some("controlled_write") { value.get("adapter").is_some() && value.get("runId").is_some() && value.get("worktreeId").is_some() } else { value.get("runId").is_none() && value.get("worktreeId").is_none() && value.get("allowNativeSubagents").map_or(true, |v| v.as_bool() == Some(false)) })
 }
 
 fn valid_cli_interrupt(value: &serde_json::Value) -> bool {

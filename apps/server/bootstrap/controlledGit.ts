@@ -38,6 +38,7 @@ export interface ControlledGitOptions {
   readonly now: () => number
   readonly workspaces: readonly GitWorkspace[]
   readonly push?: ControlledGitPush
+  /** Host-local process and directory-handle check. Uncertain or incomplete checks fail closed. */
   readonly worktreeIdle?: (binding: GitBinding, root: string) => boolean | undefined
   /** Shared R6 writer key, when the session is managed by that dispatcher. */
   readonly sessionResource?: (binding: GitBinding) => string
@@ -362,7 +363,7 @@ function editableName(name: string) {
     !/(?:^|\/)(?:\.[^/]+|(?:secrets?|credentials?)(?:[./]|$)|id_(?:rsa|ed25519)(?:[./]|$))/iu.test(name)
 }
 const worktreeColumns = 'workspace_id AS workspaceId, worktree_id AS worktreeId, task_id AS taskId, session_id AS sessionId, created_at AS createdAt'
-function registeredWorktree(resolved: Resolved) {
+function registeredWorktree(resolved: Resolved, branch?: string) {
   if (!resolved.record) return false
   const listing = git(resolved.root, ['worktree', 'list', '--porcelain', '-z']).output
   const blocks = listing.split('\0\0')
@@ -371,8 +372,9 @@ function registeredWorktree(resolved: Resolved) {
     const first = record[0]
     return !!first?.startsWith('worktree ') && samePath(first.slice(9), root)
   })
-  return records.length === 1 && records[0]?.includes('detached') && records[0].some(row => /^HEAD [a-f0-9]+$/u.test(row)) &&
-    !records[0].some(row => /^(?:locked|prunable|bare|branch)(?: |$)/u.test(row))
+  const record = records.length === 1 ? records[0] : undefined
+  return !!record && record.includes(branch ? 'branch ' + branch : 'detached') &&
+    record.some(row => /^HEAD [a-f0-9]+$/u.test(row)) && !record.some(row => /^(?:locked|prunable|bare)(?: |$)/u.test(row))
 }
 function inventoryMatches(root: string, tracked: Iterable<string>) {
   const paths = new Set<string>(['.git'])
@@ -410,10 +412,14 @@ export function createControlledGit(options: ControlledGitOptions) {
   const owner = [scope.tenantId, scope.ownerUserId] as const
   const writer = createWriterLocks(db, scope, now)
   const configurations = new Map<string, GitWorkspace>()
+  const roots = new Set<string>()
   for (const workspace of options.workspaces) {
     if (!identity.test(workspace.workspaceId) || configurations.has(workspace.workspaceId) || !path.isAbsolute(workspace.root) ||
       (workspace.worktreeDirectory !== undefined && !path.isAbsolute(workspace.worktreeDirectory)) ||
       workspace.remoteIds?.some(id => !identity.test(id))) return invalid()
+    const rootKey = keyPath(path.resolve(workspace.root))
+    if (roots.has(rootKey)) return invalid()
+    roots.add(rootKey)
     configurations.set(workspace.workspaceId, { ...workspace, ...(workspace.remoteIds ? { remoteIds: [...workspace.remoteIds] } : {}) })
   }
   const lookup = db.prepare(`SELECT ${worktreeColumns}, root, repository, head, snapshot FROM controlled_git_worktrees
@@ -558,21 +564,24 @@ export function createControlledGit(options: ControlledGitOptions) {
         } finally { release() }
       } catch (error) { return publicError(error) }
     },
-    createWorktree(binding: GitBinding, expected: GitVersion): { worktreeId: string; version: GitVersion } {
+    createWorktree(binding: GitBinding, expected: GitVersion, runId?: string): { worktreeId: string; version: GitVersion } {
       return write(binding, resolved => {
         if (resolved.record || !resolved.configuration.worktreeDirectory) return denied()
         const { version } = compare(resolved, expected)
         const directory = canonical(resolved.configuration.worktreeDirectory)
         if (!lstatSync(directory).isDirectory() || samePath(directory, resolved.root) || inside(resolved.root, directory)) return denied()
+        if (runId !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(runId)) return invalid()
+        const branch = runId === undefined ? undefined : 'shiloh/run/' + runId
         const worktreeId = randomUUID()
         const root = path.join(directory, worktreeId)
         if (optionalStat(root)) return conflict()
         insert.run(...owner, binding.workspaceId, worktreeId, binding.taskId, binding.sessionId, root,
           resolved.common, version.head, '', now())
-        git(resolved.root, ['worktree', 'add', '--detach', '--', root, version.head])
+        git(resolved.root, ['worktree', 'add', ...(branch ? ['-b', branch] : ['--detach']), '--', root, version.head])
         const created = resolve({ ...binding, worktreeId })
         const baseline = snapshot(created)
-        if (baseline.status || baseline.version.head !== version.head) return uncertain()
+        if (baseline.status || baseline.version.head !== version.head ||
+            (branch && !registeredWorktree(created, 'refs/heads/' + branch))) return uncertain()
         stamp.run(baseline.version.snapshot, ...owner, binding.workspaceId, worktreeId)
         return { worktreeId, version: baseline.version }
       })
@@ -601,6 +610,27 @@ export function createControlledGit(options: ControlledGitOptions) {
 /** Fail closed on systems without a process table or when a relevant process is opaque. */
 export function createLocalWorktreeIdleCheck(): NonNullable<ControlledGitOptions['worktreeIdle']> {
   return (_binding, root) => {
+    if (process.platform === 'win32') {
+      // Process enumeration can disprove idleness. Windows lacks a built-in cwd/handle listing
+      // that can prove idleness across all processes, so an unobserved holder remains uncertain.
+      try {
+        const system = process.env.SystemRoot
+        if (!system || !path.isAbsolute(system)) return undefined
+        const powershell = path.join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+        const script = "$ErrorActionPreference='Stop'; Get-CimInstance -ClassName Win32_Process | Select-Object -Property ExecutablePath | ConvertTo-Json -Compress"
+        const result = spawnSync(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
+          shell: false, windowsHide: true, encoding: 'utf8', timeout: 3000, maxBuffer: 2 * 1024 * 1024,
+        })
+        if (result.status !== 0) return undefined
+        const processes: unknown = JSON.parse(result.stdout)
+        if (!Array.isArray(processes)) return undefined
+        for (const entry of processes) {
+          if (typeof entry?.ExecutablePath === 'string' &&
+              (samePath(entry.ExecutablePath, root) || inside(root, entry.ExecutablePath))) return false
+        }
+      } catch { return undefined }
+      return undefined
+    }
     if (process.platform !== 'linux' || !process.getuid) return undefined
     try {
       const current = process.getuid()

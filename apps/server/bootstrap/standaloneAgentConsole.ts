@@ -145,15 +145,20 @@ function compile(service: AgentConsoleService) {
 /** HTTP only: services own durable state, current authorization, config CAS and native dispatch. */
 export function createStandaloneAgentConsole(options: AgentConsolePorts & {
   frontendDir: string; host?: string; port?: number
+  channelInbound?: (nodeId: string, headers: http.IncomingHttpHeaders, raw: Buffer, signal: AbortSignal) => Promise<void>
+  workflowGithub?: (request: http.IncomingMessage, raw: Buffer, workflowId: string) => Promise<void>
+  workflowQuota?: (raw:Buffer, signature:string|undefined)=>Promise<void>
   cliConfig?: ReturnType<typeof import('./cliConfigSync.js').createCliConfigSync>
-  cliBriefing?: ReturnType<typeof import('./standaloneDeviceV2.js').createStandaloneDeviceV2>['claimBriefing']
+  cliBriefing?: (req:http.IncomingMessage, body:Record<string, AgentConsoleJson>) => AgentConsoleJson | Promise<AgentConsoleJson>
+  secureBriefing?: (req:http.IncomingMessage) => boolean
+  secureNodeRead?: (req: http.IncomingMessage) => boolean
   channelActions?: Pick<ReturnType<typeof import('./channelApprovalActions.js').createChannelApprovalActions>,'receive'>
   automation?: ReturnType<typeof import('./standaloneAutomation.js').createStandaloneAutomation>
   transfers?: ReturnType<typeof import('./standaloneTransfers.js').createStandaloneTransfers>
   enrollment?: {
     secure?(req: http.IncomingMessage, consoleSession?: boolean): boolean
     bind(address: string, port: number): void
-    receive(path: string, req: http.IncomingMessage, data: AgentConsoleJson): AgentConsoleJson
+    receive(path: string, req: http.IncomingMessage, data: AgentConsoleJson): AgentConsoleJson | Promise<AgentConsoleJson>
   }
   onRequestFailure?(status: number, code: string): void
 }) {
@@ -237,7 +242,7 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
     }
     if (url.pathname === '/device/v2/cli-briefing') {
       if (!options.cliBriefing || req.method !== 'POST' || req.url !== url.pathname) return fail('not_found')
-      if (!options.enrollment?.secure?.(req) || req.headers.origin || req.headers.cookie || req.headers['x-console-token']) return fail('forbidden')
+      if (!(options.secureBriefing?.(req) ?? options.enrollment?.secure?.(req)) || req.headers.origin || req.headers.cookie || req.headers['x-console-token']) return fail('forbidden')
       const execution = options.execution
       const signal = AbortSignal.any([controller.signal,lifetime.signal,options.authority.signal,...execution ? [execution.signal] : []])
       const guard = currentGuard(signal, () => authorityCurrent() && (!execution || execution.isCurrent()))
@@ -245,10 +250,43 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
       try {
         const body = jsonBody(bytes, req.headers['content-type'] ?? '')
         guard.ensureCurrent()
-        return json(res, options.cliBriefing(req, body), 200, undefined, guard)
+        return json(res, await options.cliBriefing(req, body), 200, undefined, guard)
       } finally { bytes.fill(0) }
     }
+    if (url.pathname.startsWith('/workflow/v1/')) {
+      if (req.url==='/workflow/v1/quota' && req.method==='POST' && options.workflowQuota) {
+        const signature=req.headers['x-shiloh-quota-signature']
+        if (typeof signature!=='string' || req.headers.origin || req.headers.cookie || req.headers.authorization ||
+          req.headers['x-console-token'] || !authorityCurrent() || options.execution && !options.execution.isCurrent()) return fail('forbidden')
+        const raw=await readBody(req,2048)
+        try {
+          await options.workflowQuota(raw,signature)
+          return json(res,{accepted:true})
+        } catch {return fail('forbidden')} finally {raw.fill(0)}
+      }
+      const id=/^\/workflow\/v1\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\/github$/u.exec(url.pathname)?.[1]
+      if (!options.workflowGithub || !id || req.url!==url.pathname || req.method!=='POST') return fail('not_found')
+      if (req.headers.origin || req.headers.authorization || req.headers.cookie || req.headers['x-console-token']) return fail('forbidden')
+      const raw=await readBody(req,256*1024)
+      try {
+        if (!authorityCurrent() || options.execution && !options.execution.isCurrent()) return fail('conflict')
+        await options.workflowGithub(req,raw,id)
+        return json(res,{accepted:true})
+      } catch {return fail('forbidden')} finally {raw.fill(0)}
+    }
     if (url.pathname.startsWith('/channel/v1/')) {
+      const inbound = /^\/channel\/v1\/([a-zA-Z0-9][a-zA-Z0-9._:-]{0,127})\/inbound$/u.exec(url.pathname)?.[1]
+      if (inbound && options.channelInbound && req.url === url.pathname && req.method === 'POST') {
+        if (req.headers.origin || req.headers.authorization || req.headers.cookie || req.headers['x-console-token'] ||
+            !/^application\/json(?:\s*;|$)/iu.test(req.headers['content-type'] ?? '')) return fail('forbidden')
+        const signal = AbortSignal.any([controller.signal, lifetime.signal, options.authority.signal, AbortSignal.timeout(60000)])
+        const raw = await readBody(req, 16384)
+        try {
+          if (!authorityCurrent() || options.execution && !options.execution.isCurrent()) return fail('conflict')
+          await options.channelInbound(inbound, req.headers, raw, signal)
+          return json(res, { accepted: true })
+        } catch { return fail('forbidden') } finally { raw.fill(0) }
+      }
       const source = /^\/channel\/v1\/([a-zA-Z0-9][a-zA-Z0-9._:-]{0,127})\/action$/u.exec(url.pathname)?.[1]
       if (!options.channelActions || !source || req.url !== url.pathname || req.method !== 'POST') return fail('not_found')
       if (!options.enrollment?.secure?.(req) || req.headers.authorization || req.headers.cookie ||
@@ -260,7 +298,7 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
       const raw = await readBody(req,4096)
       try {
         guard.ensureCurrent()
-        return json(res,options.channelActions.receive(source,req,raw,guard),200,undefined,guard)
+        return json(res,await options.channelActions.receive(source,req,raw,guard),200,undefined,guard)
       } finally { raw.fill(0) }
     }
     if (url.pathname.startsWith('/hooks/')) {
@@ -294,15 +332,19 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
       const guard = hostGuard(AbortSignal.any([controller.signal, lifetime.signal, options.authority.signal]))
       const bytes = await readBody(req, 2048)
       guard.ensureCurrent()
-      const value = options.enrollment.receive(url.pathname, req, jsonBody(bytes, req.headers['content-type'] ?? ''))
-      return json(res, value, 200, undefined, guard)
+      try {
+        const value = await options.enrollment.receive(url.pathname, req, jsonBody(bytes, req.headers['content-type'] ?? ''))
+        guard.ensureCurrent()
+        return json(res, value, 200, undefined, guard)
+      } finally { bytes.fill(0) }
     }
     const query: Record<string, string> = Object.create(null)
     for (const [key, value] of url.searchParams) {
       if (Object.hasOwn(query, key) || key.length > 128 || value.length > 8192) return fail('invalid_request')
       query[key] = value
     }
-    if (url.pathname === '/api/task-center/watch' && Object.hasOwn(query,'token')) return fail('invalid_request')
+    if ((url.pathname === '/api/task-center/watch' || url.pathname.startsWith('/api/workflows') ||
+        url.pathname.startsWith('/api/platform/')) && Object.hasOwn(query,'token')) return fail('invalid_request')
     const headerToken = req.headers['x-console-token']
     if (headerToken !== undefined && typeof headerToken !== 'string' || headerToken && query.token && headerToken !== query.token) return fail('invalid_request')
     const credentials = Object.freeze({ token: headerToken || query.token || '', cookie: req.headers.cookie ?? '' })
@@ -385,8 +427,10 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
     if (url.pathname.startsWith('/api/transfers/')) {
       if (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site']!=='same-origin' ||
         req.headers['x-shiloh-transfer']!=='1') return fail('forbidden')
-      await authorize(url.pathname==='/api/transfers/clipboard'?'transfers.clipboard':'transfers.files')
-      return transfer('/api/transfers',actorGuard,principal.id,credentials)
+      if (options.transfers || url.pathname!=='/api/transfers/clipboard') {
+        await authorize(url.pathname==='/api/transfers/clipboard'?'transfers.clipboard':'transfers.files')
+        return transfer('/api/transfers',actorGuard,principal.id,credentials)
+      }
     }
     if (url.pathname === '/api/bindings') {
       if (req.method !== 'GET') return fail('method_not_allowed')
@@ -425,8 +469,15 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
     const selected = candidates[0]
     if (!selected) return fail(matching.length ? 'method_not_allowed' : 'not_found')
     const { service } = selected
-    if (service.operation.startsWith('nodes.') && (!options.enrollment?.secure?.(req, true) ||
-        req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin' || Object.keys(query).length)) return fail('forbidden')
+    if (service.operation.startsWith('nodes.')) {
+      const { origin, 'sec-fetch-site': site } = req.headers
+      const secure = options.secureNodeRead && service.operation === 'nodes.list' && req.method === 'GET'
+        ? principal.via === 'session' && !credentials.token && !req.headers.authorization &&
+          options.secureNodeRead(req) && (origin === undefined ||
+            origin === ((req.socket as import('node:tls').TLSSocket).encrypted ? 'https://' : 'http://') + req.headers.host)
+        : options.enrollment?.secure?.(req, true)
+      if (!secure || site && site !== 'same-origin' || Object.keys(query).length) return fail('forbidden')
+    }
     const params: Record<string, string> = Object.create(null)
     selected.segments.forEach((segment, index) => { if (segment.param) params[segment.param] = token(segments[index], 256) })
     let body: Record<string, AgentConsoleJson> = Object.create(null) as Record<string, AgentConsoleJson>, bytes: Buffer | undefined

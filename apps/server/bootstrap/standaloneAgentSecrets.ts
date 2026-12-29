@@ -1,5 +1,5 @@
 import { agentImageBackends } from '../modules/tools/infrastructure/agentImageTools.js'
-import type { readStandaloneAgentConfig } from './standaloneAgentConfig.js'
+import type { readStandaloneAgentConfig } from './standaloneAgentConfigReader.js'
 import { standaloneMagnetSearchSecrets } from './standaloneMagnetSearch.js'
 import { standaloneMediaRelaySecrets } from './standaloneMediaRelay.js'
 import { standalonePixivToolsSecrets } from './standalonePixiv.js'

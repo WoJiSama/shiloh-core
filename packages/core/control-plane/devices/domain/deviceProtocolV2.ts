@@ -31,6 +31,7 @@ type Schema = {
   readonly then?: Schema
   readonly else?: Schema
   readonly not?: Schema
+  readonly allOf?: readonly Schema[]
 }
 
 const definitions: Readonly<Record<string, Schema>> = deviceProtocolV2Schema.$defs
@@ -46,6 +47,8 @@ function matches(schema: Schema, value: unknown): boolean {
   if (schema.$ref) return matches(definitions[schema.$ref.slice(referencePrefix.length)]!, value)
   if (Object.hasOwn(schema, 'const')) return value === schema.const
   if (schema.enum) return schema.enum.includes(value)
+  if (schema.type === 'boolean') return typeof value === 'boolean'
+  if (schema.allOf && !schema.allOf.every(item => matches(item, value))) return false
   if (schema.type === 'string') {
     if (typeof value !== 'string') return false
     const length = [...value].length
@@ -105,6 +108,7 @@ const riskFloors = new Map<string, RiskTier>([
   ['session.watch.v1', 'L2_CONFIRM_REQUIRED'],
   ['session.live.v1', 'L2_CONFIRM_REQUIRED'],
   ['cli.turn.v1', 'L2_CONFIRM_REQUIRED'],
+  ['cli.workflow.v1', 'L2_CONFIRM_REQUIRED'],
   ['cli.interrupt.v1', 'L2_CONFIRM_REQUIRED'],
   ['cli.native_approval.v1', 'L2_CONFIRM_REQUIRED'],
   ['workspace.open_ide.v1', 'L2_CONFIRM_REQUIRED'],

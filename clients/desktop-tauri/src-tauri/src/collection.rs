@@ -26,6 +26,7 @@ pub struct Grant {
     pub export_messages: bool,
     pub codex: Option<CodexGrant>,
     pub remote_codex: Option<ExecutableGrant>,
+    pub host_cli: Option<HostCliGrant>,
     pub ide: Option<ExecutableGrant>,
 }
 
@@ -34,6 +35,23 @@ pub struct Grant {
 pub struct ExecutableGrant {
     pub executable: PathBuf,
     pub sha256: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostCliGrant {
+    pub adapter: String,
+    pub executable: PathBuf,
+    pub sha256: String,
+    pub version: String,
+    pub worktree: Option<PathBuf>,
+    pub run_id: Option<String>,
+    pub worktree_id: Option<String>,
+    #[serde(default)]
+    pub allow_native_subagents: bool,
+    /// Locally reviewed effective OS and adapter restrictions, for this exact hash.
+    #[serde(default)]
+    pub restricted_environment: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -230,7 +248,7 @@ mod tests {
         fs::write(&p, format!("{first}{{")).unwrap();
         let mut grant = Grant { workspace_id: "ws".into(), profile_id: "owner".into(),
             session_id: "id".into(), expires_at: u64::MAX, root: root.clone(),
-            records: Some("records.jsonl".into()), export_messages: false, codex: None, remote_codex: None, ide: None };
+            records: Some("records.jsonl".into()), export_messages: false, codex: None, remote_codex: None, host_cli: None, ide: None };
         let initial = Cursor::default();
         let index = read_window(&grant, &initial, false).unwrap();
         assert!(!index.wire.contains("private") && !index.wire.contains("records") && !index.wire.contains("ok"));

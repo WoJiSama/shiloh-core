@@ -1,0 +1,369 @@
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import type { PlatformIdentity } from '../../../packages/core/contracts/platformIdentity.js'
+import type { AuthorizationContext } from '../../../packages/core/contracts/authorization.js'
+import type { WorkflowClaim, WorkflowCompletion, WorkflowDecision, WorkflowRun } from '../../../packages/core/contracts/workflows.js'
+import { HybridCache } from '../../../packages/core/control-plane/cache/infrastructure/hybridCache.js'
+import { openDatabase, databaseUrl, poolSettings, type Database } from '../../../packages/core/storage-sql/sql/infrastructure/database.js'
+import { migratePlatform, migrateLog } from '../../../packages/core/storage-sql/sql/infrastructure/migrations.js'
+import { PlatformAuthority, ScopedDocuments } from '../../../packages/core/storage-sql/sql/infrastructure/identity.js'
+import { createSqlMemoryStorage } from '../../../packages/core/storage-sql/memory/infrastructure/memory.js'
+import { createSqlPlatformHostStore } from '../../../packages/core/storage-sql/execution/infrastructure/execution.js'
+import { AccountPoolRepository, AccountRepository } from '../../../packages/core/storage-sql/accounts/infrastructure/accounts.js'
+import { AsyncAccountControlPlane } from '../../../packages/core/storage-sql/accounts/infrastructure/accountControlPlane.js'
+import { openPlatformChannels } from './platformChannels.js'
+import { openPlatformModels } from './platformModels.js'
+import { createPlatformConversation } from './platformConversation.js'
+import { createPlatformPreferences, readPlatformNotificationPolicy } from './platformPreferences.js'
+import { createPlatformTriggers } from './platformTriggers.js'
+import { createPlatformDevices } from './platformDevices.js'
+import { platformEnrollment } from './platformEnrollment.js'
+import { createPlatformCli } from './platformCli.js'
+import { digest, platformDispatch, WorkflowLive } from './platformDispatch.js'
+
+type Options = {
+  identity: PlatformIdentity; dataDir: string; host: Record<string,unknown>; instance: string
+  personas?: unknown; bindings?: unknown
+  signal: AbortSignal; onLost(): void; env?: NodeJS.ProcessEnv
+}
+const partition = 'tenant_id=? AND owner_user_id=?'
+
+// Keep the session lock separate from the migration and host-lease transactions.
+// A crashed importer leaves its marker in place until verified publication.
+async function withStartupLock<T>(db:Database, url:string|undefined, settings:ReturnType<typeof poolSettings>, work:()=>Promise<T>) {
+  if (db.dialect==='sqlite') return work()
+  const lock=await openDatabase('',url,{...settings,max:1})
+  try {
+    return await lock.exclusive(async tx=>{
+      const mysql=tx.dialect==='mysql'
+      const key='shiloh-offline-state-v1'
+      const held=mysql ? Number((await tx.one('SELECT GET_LOCK(?,0) AS acquired',[key]))?.acquired)===1 :
+        (await tx.one('SELECT pg_try_advisory_lock(1397246275,31) AS acquired'))?.acquired===true
+      if (!held) throw new Error('Offline database operation in progress')
+      try {
+        if (await tx.one("SELECT 1 FROM information_schema.tables WHERE table_name='shiloh_offline_operation' AND table_schema="+
+          (mysql?'DATABASE()':'current_schema()'))) throw new Error('Incomplete offline database operation')
+        return await work()
+      } finally {
+        if (mysql) await tx.query('SELECT RELEASE_LOCK(?)',[key])
+        else await tx.query('SELECT pg_advisory_unlock(1397246275,31)')
+      }
+    },{deadlineMs:150000})
+  } finally { await lock.close() }
+}
+const scheduleMatches = (expression:string, now:Date) => {
+  const instant = [now.getUTCHours(),now.getUTCDate(),now.getUTCMonth()+1,now.getUTCDay()]
+  const parts = expression.split(' ')
+  return parts.length === 5 && [now.getUTCMinutes(),...instant].every((n,i) =>
+    parts[i]!.split(',').some(item => {
+      const [range,step='1']=item.split('/')
+      const [lo,hi]=range === '*' ? [0,Infinity] : range!.split('-').map(Number)
+      return n >= lo! && n <= (hi ?? lo!) && (n-lo!) % Number(step) === 0
+    }))
+}
+
+export async function openPlatformHub(options: Options) {
+  const { identity, dataDir, instance, host } = options
+  const env = options.env ?? process.env
+  const url = databaseUrl(env)
+  const settings = poolSettings(env)
+  const stop = new AbortController()
+  const signal = AbortSignal.any([options.signal,stop.signal])
+  signal.throwIfAborted()
+  const db = await openDatabase(path.join(dataDir,'shiloh-platform.sqlite'),url,settings)
+  const drain: (() => unknown)[] = [() => db.close()]
+  let closing: Promise<void> | undefined
+  function close() {
+    return closing ??= (async () => {
+      stop.abort()
+      const errors:unknown[]=[]
+      for (const action of drain.reverse()) {
+        try { await action() } catch (error) { errors.push(error) }
+      }
+      if (errors.length) throw new AggregateError(errors,'Platform shutdown incomplete')
+    })()
+  }
+  try {
+    let log:Database=db
+    if (env.LOG_DATABASE_URL && env.LOG_DATABASE_URL!==url) {
+      log=await openDatabase(path.join(dataDir,'shiloh-log.sqlite'),env.LOG_DATABASE_URL,settings)
+      drain.push(()=>log.close())
+      await withStartupLock(log,env.LOG_DATABASE_URL,settings,()=>migrateLog(log,'apply'))
+    }
+    const auth = new PlatformAuthority(db,identity)
+    const scope = auth.scope
+    const keys = [scope.tenantId,scope.ownerUserId]
+    const hosts = createSqlPlatformHostStore(db)
+    const acquired = await withStartupLock(db,url,settings,async()=>{
+      await migratePlatform(db,'apply')
+      return hosts.acquire({...scope,hostId:'platform',now:Date.now(),expiresAt:Date.now()+45000})
+    })
+    if (!acquired) throw new Error('Platform host already active')
+    const lease=acquired
+    drain.push(()=>hosts.release({...scope,...lease,now:Date.now()}))
+    let expires = lease.expiresAt, renewing=false
+    const current = () => !signal.aborted && Date.now() < expires
+    const lose = () => { if (!signal.aborted) { stop.abort(); options.onLost() } }
+    const heartbeat = setInterval(()=>{
+      if (!current()) return lose()
+      if (renewing) return
+      renewing=true
+      const now=Date.now()
+      void hosts.renew({...scope,...lease,now,expiresAt:now+45000}).then(ok=>{
+        if (ok && current()) expires=now+45000
+        else lose()
+      },lose).finally(()=>{renewing=false})
+    },10000)
+    heartbeat.unref()
+    drain.push(()=>clearInterval(heartbeat))
+    await auth.bootstrap()
+    const documents = new ScopedDocuments(db,scope)
+    const memory = createSqlMemoryStorage(db,scope)
+    const notice = async (kind:string, message:string, key:string=randomUUID()) => {
+      const id=digest(kind+'|'+key)
+      const suffix = db.dialect==='mysql' ? ' ON DUPLICATE KEY UPDATE notice_id=notice_id' :
+        ' ON CONFLICT (tenant_id,owner_user_id,notice_id) DO NOTHING'
+      await db.execute('INSERT INTO platform_notices (tenant_id,owner_user_id,actor_user_id,notice_id,notice_kind,payload_json,created_ms,delivered_ms) VALUES (?,?,?,?,?,?,?,0)'+suffix,
+        [...keys,scope.actorUserId,id,kind,JSON.stringify({message}),Date.now()])
+    }
+    const cache = new HybridCache({namespace:digest(JSON.stringify(keys)),...env.REDIS_URL?{url:env.REDIS_URL}:{},
+      notify:e=>notice(e,e==='redis_unavailable'?'缓存已切换为本机内存，主库继续服务。':'远程缓存已恢复。')})
+    drain.push(()=>cache.close())
+    await cache.start()
+    const pool = new AccountPoolRepository(db), budgets = new AccountRepository(db)
+    const accounts = new AsyncAccountControlPlane(pool,budgets,{cache:{
+      get:k=>cache.get(digest(k)),set:(k,v,ms)=>cache.set(digest(k),v,ms),
+    }})
+    const models = await openPlatformModels({db,scope,accounts,env,host,dataDir,instance,signal})
+    const conversation = createPlatformConversation({db, auth, memory, models, host, personas:options.personas, bindings:options.bindings})
+    const allowsText = models.allowsText
+    const {engine,executions,executionsIn} = await platformDispatch(db,auth,identity,lease,budgets,Number(env.SHILOH_WORKFLOW_UNIT_BUDGET ?? 1000))
+    const complete=(claim:WorkflowClaim,result:WorkflowCompletion)=>engine.complete(scope,claim.runId,claim.stepId,result)
+    const devices = createPlatformDevices({db,scope,env,signal,allowsText,complete})
+    drain.push(()=>devices.close())
+    const enrollment = await platformEnrollment({ db,auth,devices,current,selfId:identity.deviceId,publicOrigin:env.SHILOH_PUBLIC_ORIGIN })
+    const preferences = createPlatformPreferences({documents,allowsText,resolveExperienceScope:conversation.experienceScope,async noticeItems(){
+      const rows=await db.query<{notice_kind:string;created_ms:number}>(
+        'SELECT notice_kind,created_ms FROM platform_notices WHERE '+partition+' ORDER BY created_ms DESC LIMIT 50',keys)
+      return rows.map(row=>({kind:row.notice_kind,at:Number(row.created_ms),count:1}))
+    }})
+    const cli = createPlatformCli({deviceId:identity.deviceId,env,allowsText,experience:preferences.experience})
+    drain.push(()=>cli.close())
+    const live = new WorkflowLive(allowsText)
+    const jobs = new Map<string,Promise<void>>()
+    const inflight = new Map<string,AbortController>()
+    const scheduler=await auth.authenticatedOwner('scheduler','scheduler',signal)
+    const triggers=createPlatformTriggers({env,engine,scheduler,schedule,current,documents})
+    function schedule(runId:string) {
+      if (!current() || jobs.has(runId) || jobs.size>=8) return
+      const pending = advance(runId).catch(async ()=>{
+        if (current()) await notice('workflow_failure','工作流调度已暂停，请到任务中心核对。',runId).catch(()=>undefined)
+      }).finally(()=>jobs.delete(runId))
+      jobs.set(runId,pending)
+    }
+    async function decide(actor:AuthorizationContext,runId:string,decision:WorkflowDecision) {
+      await auth.authorize(actor,'approve',{kind:'workflow',id:runId})
+      if (decision.action==='mark_not_executed' && !decision.stepId) throw new Error('Select the unbilled execution')
+      const result=await db.transaction(async tx=>{
+        await auth.assertCurrent(tx,actor)
+        const run=await engine.decideTx(tx,actor,runId,decision)
+        if (decision.action==='mark_not_executed' && decision.stepId) {
+          const step=run.steps.find(s=>s.id===decision.stepId)
+          if (!step?.leaseId) throw new Error('Missing execution evidence')
+          await executionsIn(tx).reconcile({...scope,executionId:step.leaseId,now:Date.now(),source:'manual',
+            status:'failed',verifiedBy:actor.actorUserId,evidenceSha256:digest(JSON.stringify([actor.actorUserId,runId,decision]))},
+          {budget:async (sql,execution,_event,amount)=>{
+            if (amount) await budgets.settleTx(sql,scope,execution.executionId,{kind:'refunded',proof:'not_billed',nowMs:Date.now()})
+          }})
+        }
+        return run
+      })
+      if (decision.action==='stop') inflight.get(runId)?.abort()
+      else schedule(runId)
+      return result
+    }
+    const channels = await openPlatformChannels({db,scope,signal,env,handlers:{
+      authorize:(principalId,request)=>auth.authenticatedOwner('channel',principalId,request),
+      allowsText,
+      async handleMessage(text,actor,origin) {
+        await auth.authorize(actor,'execute',{kind:'agent',id:identity.agentId})
+        if (/^\/role(?:\s|$)/u.test(text)) {
+          const match = /^\/role ([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})\s+([\s\S]+)$/u.exec(text)
+          const { personas } = await conversation.personas()
+          if (text.trim() === '/role list') {
+            return personas.map(role => role.id + ' · ' + role.name).join('\n').slice(0, 1500)
+          }
+          if (!match || !match[2]!.trim() || !personas.some(role => role.id === match[1])) {
+            return '请用 /role list 查看角色，再发送 /role 角色编号 消息。'
+          }
+          return conversation.replyExternal(match[2]!,actor,origin,match[1])
+        }
+        return conversation.replyExternal(text,actor,origin)
+      },
+      async handleCommand(command,actor,origin) {
+        const {name,target,args}=command
+        if (name==='device' && target==='list') {
+          await auth.authorize(actor,'read',{kind:'device',id:'all'})
+          return devices.online().join(', ') || '当前没有在线电脑。'
+        }
+        if (name==='workflow' && target==='status') {
+          await auth.authorize(actor,'read',{kind:'workflow',id:args})
+          return (await engine.getRun(actor,args)).status
+        }
+        const workflowId=name==='device'?args:target
+        await auth.authorize(actor,'execute',{kind:'workflow',id:workflowId})
+        const definition=await engine.get(actor,workflowId)
+        if (name==='device' && (!devices.online().includes(target) ||
+          !definition.graph.nodes.some(n=>n.target?.deviceId===target))) throw new Error('Device not bound')
+        const requestId = digest(JSON.stringify(['channel', origin.nodeId, origin.address, origin.messageId]))
+        const run=await engine.trigger(actor,workflowId,{requestId},definition.hash)
+        schedule(run.id)
+        return '工作流已启动 '+run.id
+      },
+      async applyApproval(input,actor,tx) {
+        await auth.assertCurrent(tx,actor)
+        await engine.decideTx(tx,actor,input.taskId,{action:input.decision==='reject'?'stop':input.decision,stepId:input.approvalId})
+        return true
+      },
+      afterApproval(input) {
+        if (input.decision!=='reject') schedule(input.taskId)
+        else inflight.get(input.taskId)?.abort()
+      },
+      async webApprovalUrl(input) {
+        const destination = new URL('/',env.SHILOH_CONSOLE_URL ?? 'http://127.0.0.1:8787')
+        destination.hash='/tasks?view=workflows&runId='+encodeURIComponent(input.taskId)
+        return destination.href
+      },
+    }})
+    drain.push(()=>channels.close())
+    async function execute(claim:WorkflowClaim, abort:AbortSignal) {
+      const publish=(text:string)=>live.publish(claim.runId,claim.node.id,text)
+      const deadline=AbortSignal.timeout(Math.max(1,claim.leaseUntilMs-Date.now()))
+      const taskSignal=AbortSignal.any([signal,abort,deadline])
+      let result:WorkflowCompletion
+      try {
+        if (!current() || !await hosts.isCurrent({...lease,...scope,now:Date.now()})) throw new Error('Lost host lease')
+        taskSignal.throwIfAborted()
+        if (claim.node.kind==='agent') {
+          const inherited=claim.blackboard.input.at(-1)?.output.taskBook ?? claim.blackboard.trigger.taskBook
+          if (inherited && 'path' in inherited) throw new Error('Host task book resolution required')
+          const text=await models.chat([claim.node.goal,...inherited?[inherited.content]:[]].join('\n'),taskSignal,[],claim.runId)
+          if (!text || Buffer.byteLength(text)>8192) throw new Error('Task book too large')
+          result={leaseId:claim.leaseId,status:'success',output:{taskBook:{content:text,sha256:digest(text)}}}
+        } else {
+          const host = cli.eligible(claim) ? cli : devices
+          result=await host.execute(claim,taskSignal,publish)
+        }
+      } catch { result={leaseId:claim.leaseId,status:'unknown'} }
+      // Only retry the receipt. Execution is never repeated after an ambiguous result.
+      for (let attempt=0; current(); attempt++) {
+        try { await engine.complete(scheduler,claim.runId,claim.stepId,result); break }
+        catch (error) {
+          if (attempt>=2 || Date.now()>=claim.leaseUntilMs) throw error
+          await new Promise(resolve=>setTimeout(resolve,50*(attempt+1)))
+        }
+      }
+    }
+    async function advance(runId:string) {
+      const abort=new AbortController()
+      inflight.set(runId,abort)
+      try {
+        while (current() && !abort.signal.aborted) {
+          const batch:Promise<void>[]=[]
+          for(let i=0;i<4;i++) {
+            const observed=env.SHILOH_HOST_CLI_CONFIG ? await engine.getRun(scheduler,runId) : undefined
+            const needsSlot=observed?.steps.some(step=>step.state==='READY' && observed.graph.nodes.some(node=>
+              node.id===step.nodeId && node.target?.tool==='agy' && node.target.deviceId===identity.deviceId))
+            // Inspect native processes outside SQL. A busy editor leaves the step
+            // READY for the next scheduler tick without starting a lease or billing.
+            let release=needsSlot ? await cli.reserveAgySlot() : undefined
+            try {
+              const claim=await engine.claim(scheduler,runId,c=>cli.eligible(c) ?
+                (c.node.target?.tool!=='agy' || !!release) : devices.eligible(c) ||
+                  c.node.kind==='agent' && c.node.agentId===identity.agentId && !!c.node.goal)
+              if (!claim) break
+              const task=execute(claim,abort.signal)
+              if (claim.node.target?.tool==='agy' && cli.eligible(claim)) {
+                batch.push(task.finally(release))
+                release=undefined
+              } else batch.push(task)
+            } finally { release?.() }
+          }
+          if (!batch.length) break
+          const results=await Promise.allSettled(batch)
+          if(results.some(r=>r.status==='rejected')) throw new Error('Workflow receipt failed')
+        }
+        if (current()) await publishRun(await engine.getRun(scheduler,runId))
+      } finally { inflight.delete(runId) }
+    }
+    async function publishRun(run:WorkflowRun) {
+      if (run.status!=='PAUSED') return
+      for (const step of run.steps.filter(step=>step.state==='WAITING_APPROVAL')) {
+        const sent=await documents.read('approval_sent',step.id)
+        if (sent || !env.SHILOH_CHANNEL_NODES) continue
+        await channels.approval({taskId:run.id,approvalId:step.id,...(step.waitReason==='loop_limit'?{allowExtraRound:true}:{})},
+          step.waitReason==='loop_limit'?'已达循环上限，请裁决':'工作流等待确认',run.graph.title)
+        await documents.save('approval_sent',step.id,true,0)
+      }
+      await notice('workflow','工作流等待主人裁决。',run.id+'-'+run.steps.length)
+    }
+    async function flush() {
+      await accounts.flushAlerts(scope,alert=>notice('account_disabled','模型密钥已停用，请检查号池。',alert.alertId))
+      if (log!==db) await budgets.flushUsage(scope,log)
+      if (!env.SHILOH_CHANNEL_NODES) return
+      const prefs=await readPlatformNotificationPolicy(documents)
+      if (prefs.morningBrief && prefs.localTime===prefs.morningTime) {
+        await notice('morning_report','早上好。当前在线电脑 '+devices.online().length+' 台。',prefs.localDate)
+      }
+      if (prefs.quiet || !(prefs.alerts || prefs.morningBrief)) return
+      const filter=prefs.alerts && prefs.morningBrief ? '' : prefs.alerts ? " AND notice_kind<>'morning_report'" : " AND notice_kind='morning_report'"
+      const rows=await db.query<{notice_id:string;notice_kind:string;payload_json:string}>(
+        'SELECT notice_id,notice_kind,payload_json FROM platform_notices WHERE '+partition+' AND delivered_ms=0'+filter+' ORDER BY created_ms LIMIT 32',keys)
+      for(const row of rows) {
+        const morning=row.notice_kind==='morning_report'
+        await channels.notify({kind:morning?'morning_report':'notification',text:JSON.parse(row.payload_json).message})
+        await db.execute('UPDATE platform_notices SET delivered_ms=? WHERE '+partition+' AND notice_id=?',[Date.now(),...keys,row.notice_id])
+      }
+    }
+    let ticking:Promise<void>|undefined, lastProbe=Date.now(),pollAfter=''
+    let background:Promise<void>|undefined
+    async function maintenance() {
+      await flush()
+      if (Date.now()-lastProbe>=60000) {
+        lastProbe=Date.now()
+        await accounts.probeDue(scope,models.probe)
+      }
+    }
+    async function tick() {
+      // A disconnected notification channel or log database cannot starve dispatch.
+      if (!background) background=maintenance().catch(()=>undefined).finally(()=>{background=undefined})
+      await triggers.idle().catch(()=>undefined)
+      const clock=await readPlatformNotificationPolicy(documents)
+      const now=new Date(clock.localDate+'T'+clock.localTime+':00Z')
+      for(const {graph,hash} of await engine.list(scheduler)) {
+        const trigger=graph.nodes.find(n=>n.kind==='trigger')!
+        if(trigger.triggerMode==='schedule' && trigger.schedule && scheduleMatches(trigger.schedule,now)) {
+          const requestId=digest(graph.id+now.toISOString().slice(0,16))
+          schedule((await engine.trigger(scheduler,graph.id,{requestId},hash)).id)
+        }
+      }
+      const pending=await db.query<{run_id:string}>("SELECT run_id FROM workflow_runs WHERE "+partition+
+        " AND state_code IN ('RUNNING','PAUSED') AND run_id>? ORDER BY run_id LIMIT 8",[...keys,pollAfter])
+      pollAfter=pending.length===8 ? pending[7]!.run_id : ''
+      for(const row of pending) schedule(row.run_id)
+    }
+    const timer=setInterval(()=>{
+      if(!ticking && current()) ticking=tick().catch(()=>undefined).finally(()=>{ticking=undefined})
+    },10000)
+    timer.unref()
+    drain.push(async ()=>{
+      clearInterval(timer)
+      await Promise.allSettled([...jobs.values(),ticking,background])
+      if(log!==db) while((await budgets.flushUsage(scope,log))===100) { /* empty durable outbox */ }
+    })
+    return { auth,engine,pool,accounts,budgets,executions,devices,enrollment,channels,models,documents,memory,conversation,cache,live,
+      preferenceServices:preferences.services,github:triggers.github,observeQuota:triggers.observe,
+      schedule,decide,current,close,dialect:db.dialect }
+  } catch (error) { await close(); throw error }
+}
+export type PlatformHub = Awaited<ReturnType<typeof openPlatformHub>>

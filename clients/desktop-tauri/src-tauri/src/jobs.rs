@@ -24,6 +24,7 @@ type Stop = (String, oneshot::Sender<()>);
 const DB_ERROR: &str = "device ledger unavailable";
 const DENIED: &str = "local capability unavailable";
 const MAX_PENDING: usize = 128;
+static AGY_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const MAX_LIVE_CREDITS: u64 = 32;
 
 pub struct LiveTurn {
@@ -160,7 +161,7 @@ fn decode<T: serde::de::DeserializeOwned>(val: &str) -> Result<T> {
 
 fn receipt(id: &str, generation: u64, status: ReceiptStatus, hash: String) -> Frame {
     Frame::Receipt { execution_id: id.to_owned(), lease_generation: generation, status,
-        evidence_sha256: hash, artifact_id: None }
+        evidence_sha256: hash, artifact_id: None, workflow_plan: None, workflow_session_id: None }
 }
 
 fn grants(root: &Path) -> Result<(Vec<Grant>, String)> {
@@ -235,10 +236,14 @@ impl Jobs {
                     caps.push(Capability { id: name.into(), risk_tier: RiskTier::L2ConfirmRequired });
                 }
             }
-            if grants.iter().any(|g| active(g) && g.remote_codex.is_some()) {
+            if grants.iter().any(|g| active(g) && (g.remote_codex.is_some() ||
+                g.host_cli.as_ref().is_some_and(|cli| cli.restricted_environment))) {
                 for name in ["cli.turn.v1","cli.interrupt.v1","session.watch.v1","session.live.v1"] {
                     caps.push(Capability { id:name.into(), risk_tier:RiskTier::L2ConfirmRequired });
                 }
+            }
+            if grants.iter().any(|g| active(g) && g.host_cli.as_ref().is_some_and(|cli| cli.restricted_environment)) {
+                caps.push(Capability { id:"cli.workflow.v1".into(), risk_tier:RiskTier::L2ConfirmRequired });
             }
             if grants.iter().any(|g| active(g) && g.ide.is_some()) {
                 caps.push(Capability { id:"workspace.open_ide.v1".into(), risk_tier:RiskTier::L2ConfirmRequired });
@@ -347,13 +352,60 @@ impl Jobs {
     pub async fn handle_turn(&self, frame: Frame, client: &reqwest::Client, identity: &Identity,
                              live: &LiveTurn, output: mpsc::Sender<Frame>) -> Result<()> {
         let Frame::CliTurnOffer {execution_id:id,lease_generation:generation,session_id,expires_at,
-            briefing_id,briefing_sha256,..} = &frame else { return Err(DENIED.into()) };
+            briefing_id,briefing_sha256,adapter,mode,run_id,worktree_id,allow_native_subagents,continue_session,workflow_phase,workflow_resume_id,..} =
+            &frame else { return Err(DENIED.into()) };
         let (grant, grant_hash) = authorized(&self.directory,&frame)?;
-        let cli = grant.remote_codex.ok_or(DENIED)?;
-        if uuid::Uuid::parse_str(session_id).is_err() { return Err(DENIED.into()); }
-        let executable = verified_executable(cli, &["codex"]).await?;
-        let cwd = collection::directory(&grant.root)?;
+        let adapter = adapter.as_deref().unwrap_or("codex");
+        let mode = mode.as_deref().unwrap_or("read_only");
+        let writes = mode == "controlled_write";
+        let subagents = allow_native_subagents.unwrap_or(false);
+        let resume = continue_session.unwrap_or(true);
+        let planning = workflow_phase.as_deref() == Some("plan");
+        let resumed = workflow_resume_id.as_deref().or_else(|| resume.then_some(session_id.as_str()));
+        if workflow_phase.as_deref().is_some_and(|phase| !matches!(phase,"plan" | "execute")) ||
+            resumed.is_some_and(|id| !native_id(id)) || (planning && (writes || resume)) || (workflow_resume_id.is_some() && !resume) ||
+            (workflow_phase.as_deref() == Some("execute") && !writes) { return Err(DENIED.into()); }
+        if !matches!(adapter,"codex" | "agy" | "dsh") ||
+            !matches!(mode,"read_only" | "controlled_write") || (subagents && !writes) ||
+            ((!writes) && (run_id.is_some() || worktree_id.is_some())) ||
+            (adapter == "codex" && resume && resumed.map_or(true,|id| uuid::Uuid::parse_str(id).is_err())) ||
+            (adapter == "agy" && (writes || resume)) { return Err(DENIED.into()); }
+        let _agy_slot = if adapter == "agy" { Some(AGY_SLOT.try_lock().map_err(|_| DENIED)?) } else { None };
+        let workspace = collection::directory(&grant.root)?;
+        let mut cwd = workspace.clone();
+        let executable = if let Some(cli) = grant.host_cli {
+            if cli.adapter != adapter || !cli.restricted_environment || (subagents && !cli.allow_native_subagents) {
+                return Err(DENIED.into());
+            }
+            // Only Codex has verified per-turn sandbox flags. A fixed native
+            // environment may serve exactly the permission set reviewed locally.
+            if adapter != "codex" && (cli.allow_native_subagents != subagents ||
+                cli.run_id.is_some() != writes || cli.worktree.is_some() != writes ||
+                cli.worktree_id.is_some() != writes) { return Err(DENIED.into()); }
+            if writes {
+                let expected_run = run_id.as_deref().ok_or(DENIED)?;
+                if cli.run_id.as_deref() != Some(expected_run) || worktree_id.is_none() ||
+                    cli.worktree_id.as_ref() != worktree_id.as_ref() { return Err(DENIED.into()); }
+                cwd = verified_worktree(&cwd,cli.worktree.as_deref().ok_or(DENIED)?,expected_run).await?;
+            }
+            let executable = verified_executable(ExecutableGrant { executable: cli.executable, sha256: cli.sha256 }, &[adapter]).await?;
+            probe_adapter(&executable,adapter,&cli.version).await?;
+            executable
+        } else {
+            if adapter != "codex" || writes || !resume { return Err(DENIED.into()); }
+            verified_executable(grant.remote_codex.ok_or(DENIED)?, &["codex"]).await?
+        };
         if !self.begin(&frame,None)? { return Ok(()); }
+        let metadata = Mutex::new((None::<String>,None::<String>));
+        let observe = |session: Option<&str>, message: Option<&str>| {
+            if let Ok(mut pair) = metadata.lock() {
+                if let Some(session) = session { pair.0 = Some(session.to_owned()); }
+                if planning {
+                    if let Some(text) = message { pair.1 = if text.len() <= 8192 && !text.trim().is_empty() &&
+                        !text.contains(identity.token.as_str()) && text.lines().all(shareable) { Some(text.to_owned()) } else { None }; }
+                }
+            }
+        };
         let result: Result<(ReceiptStatus,String)> = async {
             let prompt = tokio::select! {
                 biased;
@@ -361,14 +413,32 @@ impl Jobs {
                 result = claim_briefing(client,identity,briefing_id,briefing_sha256) => result?,
             };
             let check = || matches!(authorized(&self.directory,&frame),Ok((_,ref current)) if current == &grant_hash);
+            if writes {
+                cwd = verified_worktree(&workspace,&cwd,run_id.as_deref().ok_or(DENIED)?).await?;
+            }
             if !check() || *expires_at <= now_ms() || prompt.contains(identity.token.as_str()) { return Err(DENIED.into()); }
             let stop = live.stop.notified();
             let emit = |event: (CliLiveKind, &str)| live.emit(id,&output,event,&identity.token);
-            execute_codex(executable,cwd,session_id,&prompt,*expires_at,stop,check,emit,true).await
+            if adapter == "codex" {
+                execute_codex(executable,cwd,resumed,&prompt,*expires_at,stop,check,emit,true,
+                    writes,subagents,observe).await
+            } else {
+                execute_headless(executable,cwd,adapter,resumed,&prompt,*expires_at,
+                    stop,check,emit,observe).await
+            }
         }.await;
         live.flush_gap(id,&output);
         let (status,evidence) = result.unwrap_or((ReceiptStatus::Failed,digest(b"briefing-or-local-policy")));
-        let receipt = receipt(id,*generation,status,evidence);
+        let (session,plan) = metadata.into_inner().map_err(|_| DENIED)?;
+        let mut receipt = receipt(id,*generation,status,evidence);
+        if let Frame::Receipt { status,workflow_plan,workflow_session_id,.. } = &mut receipt {
+            if matches!(status,ReceiptStatus::Succeeded) {
+                if planning && plan.is_none() { *status = ReceiptStatus::Failed; }
+                else if workflow_phase.is_some() || workflow_resume_id.is_some() || mode != "read_only" || continue_session.is_some() {
+                    *workflow_plan = plan; *workflow_session_id = session;
+                }
+            }
+        }
         self.finish(id,receipt.clone(),None)?;
         let _ = output.try_send(receipt);
         Ok(())
@@ -493,6 +563,245 @@ async fn verified_executable(config: ExecutableGrant, names: &[&str]) -> Result<
     }).await.map_err(|_| DENIED)?
 }
 
+// A single launch boundary for approved programs, read-only probes and Git metadata checks.
+fn local_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.env_clear().kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    command
+}
+
+async fn probe_adapter(executable: &Path, adapter: &str, version: &str) -> Result<()> {
+    if version.is_empty() || version.len() > 256 { return Err(DENIED.into()); }
+    let read = |args: Vec<&'static str>| async move {
+        let mut command = local_command(executable);
+        command.args(args).env_clear().kill_on_drop(true).stdin(Stdio::null()).stderr(Stdio::null());
+        for name in ["SystemRoot","WINDIR","SystemDrive","TEMP","TMP"] {
+            if let Some(value) = std::env::var_os(name) { command.env(name,value); }
+        }
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        let output = tokio::time::timeout(Duration::from_secs(3),command.output())
+            .await.map_err(|_| DENIED)?.map_err(|_| DENIED)?;
+        if !output.status.success() || output.stdout.len() > 256 * 1024 { return Err(DENIED); }
+        String::from_utf8(output.stdout).map_err(|_| DENIED)
+    };
+    if read(vec!["--version"]).await?.trim() != version { return Err(DENIED.into()); }
+    let usage = read(if adapter == "codex" { vec!["exec","--help"] } else { vec!["--help"] }).await?;
+    let expected: &[&str] = match adapter {
+        "codex" => &["--sandbox","read-only","workspace-write","--json"],
+        "agy" => &["--headless","--output-format","json","--prompt"],
+        "dsh" => &["--profile","headless","acp"],
+        _ => return Err(DENIED.into()),
+    };
+    if expected.iter().any(|flag| !usage.contains(*flag)) { return Err(DENIED.into()); }
+    if adapter == "codex" {
+        let resume = read(vec!["exec","resume","--help"]).await?;
+        if ["SESSION_ID","--ignore-user-config","--ignore-rules","--web-search","--json"]
+            .iter().any(|flag| !resume.contains(*flag)) { return Err(DENIED.into()); }
+    }
+    Ok(())
+}
+async fn verified_worktree(workspace: &Path, candidate: &Path, run_id: &str) -> Result<PathBuf> {
+    if run_id.is_empty() || run_id.len() > 80 || !run_id.as_bytes()[0].is_ascii_alphanumeric() ||
+        !run_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') { return Err(DENIED.into()); }
+    let root = collection::directory(candidate)?;
+    if root == workspace || root.starts_with(workspace) || workspace.starts_with(&root) {
+        return Err(DENIED.into());
+    }
+    async fn git(root: &Path, args: &[&str]) -> Result<String> {
+        let output = tokio::time::timeout(Duration::from_secs(3),local_command("git").args(args)
+            .current_dir(root).env("PATH",std::env::var_os("PATH").ok_or(DENIED)?)
+            .env("GIT_CONFIG_NOSYSTEM","1").env("GIT_CONFIG_GLOBAL",if cfg!(windows) { "NUL" } else { "/dev/null" })
+            .env("GIT_OPTIONAL_LOCKS","0").env("GIT_TERMINAL_PROMPT","0")
+            .env("GIT_ALLOW_PROTOCOL","").env("GIT_NO_LAZY_FETCH","1")
+            .stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).output()).await
+            .map_err(|_| DENIED)?.map_err(|_| DENIED)?;
+        if !output.status.success() || output.stdout.len() > 4096 { return Err(DENIED.into()); }
+        Ok(String::from_utf8(output.stdout).map_err(|_| DENIED)?.trim_end().to_owned())
+    }
+    let top = git(&root,&["rev-parse","--show-toplevel"]).await?;
+    let common = ["rev-parse","--path-format=absolute","--git-common-dir"];
+    if Path::new(&top).canonicalize().map_err(|_| DENIED)? != root ||
+        git(&root,&common).await? != git(workspace,&common).await? ||
+        git(&root,&["symbolic-ref","HEAD"]).await? != format!("refs/heads/shiloh/run/{run_id}") {
+        return Err(DENIED.into());
+    }
+    Ok(root)
+}
+
+fn native_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 96 && value.as_bytes()[0].is_ascii_alphanumeric() &&
+        value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b,b'.' | b'_' | b':' | b'-'))
+}
+
+fn native_command(program: PathBuf) -> Command {
+    let mut command = local_command(program);
+    #[cfg(unix)]
+    command.process_group(0);
+    command
+}
+
+async fn stop_native(child: &mut tokio::process::Child) -> bool {
+    if let Some(pid) = child.id() {
+        #[cfg(windows)]
+        if let Some(system) = std::env::var_os("SystemRoot") {
+            let exe = PathBuf::from(system).join("System32").join("taskkill.exe");
+            let mut kill = local_command(exe);
+            kill.args(["/pid",&pid.to_string(),"/t","/f"])
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            let _ = tokio::time::timeout(Duration::from_secs(2),kill.status()).await;
+        }
+        #[cfg(unix)]
+        {
+            let mut kill = local_command("/bin/kill");
+            kill.args(["-KILL","--",&format!("-{pid}")])
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            let _ = tokio::time::timeout(Duration::from_secs(2),kill.status()).await;
+        }
+    }
+    matches!(tokio::time::timeout(Duration::from_secs(2),child.kill()).await, Ok(Ok(())))
+}
+
+async fn execute_headless(
+    executable: PathBuf, cwd: PathBuf, adapter: &str, session: Option<&str>, prompt: &str, expiry: u64,
+    stopped: impl std::future::Future, check: impl Fn() -> bool,
+    emit: impl for<'a> Fn((CliLiveKind, &'a str)), observe: impl Fn(Option<&str>,Option<&str>),
+) -> Result<(ReceiptStatus,String)> {
+    if adapter == "agy" && !agy_idle().await { return Err(DENIED.into()); }
+    let mut command = native_command(executable);
+    command.current_dir(&cwd).env_clear().kill_on_drop(true)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    for name in ["HOME","USERPROFILE","SystemRoot","WINDIR","SystemDrive","TEMP","TMP","LOCALAPPDATA","APPDATA"] {
+        if let Some(value) = std::env::var_os(name) { command.env(name,value); }
+    }
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    if adapter == "agy" { command.args(["--headless","--output-format","json","--prompt","-"]); }
+    else { command.args(["--profile",if session.is_some() { "acp" } else { "headless" }]); }
+    let mut child = command.spawn().map_err(|_| DENIED)?;
+    let io = async {
+        use serde_json::{json, Value};
+        let mut input = child.stdin.take().ok_or(DENIED)?;
+        let mut output = tokio::io::BufReader::new(child.stdout.take().ok_or(DENIED)?);
+        let mut state = if session.is_some() { 1 } else { 0 };
+        let send = |value: Value| (value.to_string() + "\n").into_bytes();
+        if state == 1 {
+            input.write_all(&send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+                "protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"shiloh","version":"1"}}})))
+                .await.map_err(|_| DENIED)?;
+        } else {
+            input.write_all(prompt.as_bytes()).await.map_err(|_| DENIED)?;
+            input.shutdown().await.map_err(|_| DENIED)?;
+        }
+        let mut total = 0;
+        let mut terminal = None;
+        loop {
+            let mut line = Vec::new();
+            let size = tokio::io::AsyncBufReadExt::read_until(&mut (&mut output).take(65537),b'\n',&mut line)
+                .await.map_err(|_| DENIED)?;
+            if size == 0 { break; }
+            total += size;
+            if size > 65536 || total > 2 * 1024 * 1024 || terminal.is_some() { return Err(DENIED); }
+            let message: Value = serde_json::from_slice(&line).map_err(|_| DENIED)?;
+            if state == 0 {
+                if message["type"] != "result" { return Err(DENIED); }
+                terminal = match message["status"].as_str() {
+                    Some("success") => Some(ReceiptStatus::Succeeded),
+                    Some("error") => Some(ReceiptStatus::Failed),
+                    _ => return Err(DENIED),
+                };
+                observe(message["session_id"].as_str().filter(|id| native_id(id)),message["result"].as_str());
+                if let Some(text) = message["result"].as_str() { emit((CliLiveKind::Output,text)); }
+                continue;
+            }
+            if message["jsonrpc"] != "2.0" || message.get("error").is_some() { return Err(DENIED); }
+            if message["method"] == "session/request_permission" && message.get("id").is_some() {
+                input.write_all(&send(json!({"jsonrpc":"2.0","id":message["id"],"result":{"outcome":{"outcome":"cancelled"}}})))
+                    .await.map_err(|_| DENIED)?;
+                continue;
+            }
+            if state == 3 && message["method"] == "session/update" && message["params"]["sessionId"].as_str() == session {
+                continue;
+            }
+            match state {
+                1 if message["id"] == 1 && message["result"]["protocolVersion"] == 1 &&
+                    message["result"]["agentCapabilities"]["loadSession"] == true => {
+                    state = 2;
+                    input.write_all(&send(json!({"jsonrpc":"2.0","id":2,"method":"session/load",
+                        "params":{"sessionId":session,"cwd":cwd,"mcpServers":[]}}))).await.map_err(|_| DENIED)?;
+                }
+                2 if message["id"] == 2 && message["result"].is_object() => {
+                    state = 3;
+                    input.write_all(&send(json!({"jsonrpc":"2.0","id":3,"method":"session/prompt",
+                        "params":{"sessionId":session,"prompt":[{"type":"text","text":prompt}]}}))).await.map_err(|_| DENIED)?;
+                }
+                3 if message["id"] == 3 && message["result"]["stopReason"] == "end_turn" => {
+                    terminal = Some(ReceiptStatus::Succeeded);
+                    observe(session,None);
+                    input.shutdown().await.map_err(|_| DENIED)?;
+                }
+                _ => return Err(DENIED),
+            }
+        }
+        if !child.wait().await.map_err(|_| DENIED)?.success() { return Err(DENIED); }
+        terminal.ok_or(DENIED)
+    };
+    tokio::pin!(stopped);
+    let monitor = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if !check() { break; }
+        }
+    };
+    let status = tokio::select! {
+        biased;
+        _ = &mut stopped => Err(DENIED),
+        _ = monitor => Err(DENIED),
+        _ = tokio::time::sleep(Duration::from_millis(expiry.saturating_sub(now_ms()).min(300_000))) => Err(DENIED),
+        status = io => status,
+    };
+    match status {
+        Ok(ReceiptStatus::Succeeded) => Ok((ReceiptStatus::Succeeded,digest(b"native-completed"))),
+        Ok(_) => Ok((ReceiptStatus::Failed,digest(b"native-rejected"))),
+        Err(_) => { let _ = stop_native(&mut child).await; Ok((ReceiptStatus::Unknown,digest(b"unconfirmed-side-effects"))) }
+    }
+}
+async fn agy_idle() -> bool {
+    #[cfg(windows)]
+    {
+        let Some(system) = std::env::var_os("SystemRoot") else { return false; };
+        let executable = PathBuf::from(system).join("System32").join("tasklist.exe");
+        let output = tokio::time::timeout(Duration::from_secs(2), local_command(executable)
+            .env("SystemRoot",std::env::var_os("SystemRoot").ok_or(DENIED).unwrap_or_default())
+            .args(["/fo","csv","/nh"]).stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).output()).await;
+        let Ok(Ok(output)) = output else { return false; };
+        if !output.status.success() || output.stdout.len() > 2 * 1024 * 1024 { return false; }
+        let text = String::from_utf8_lossy(&output.stdout);
+        !text.is_empty() && text.lines().all(|line| {
+            let name = line.split(',').next().unwrap_or("").trim_matches('"').to_ascii_lowercase();
+            !name.is_empty() && !name.contains("antigravity") && name != "agy.exe"
+        })
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(entries) = std::fs::read_dir("/proc") else { return false; };
+        for entry in entries {
+            let Ok(entry) = entry else { return false; };
+            if !entry.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) { continue; }
+            match std::fs::read_to_string(entry.path().join("comm")) {
+                Ok(name) if name.trim().eq_ignore_ascii_case("agy") || name.to_ascii_lowercase().contains("antigravity") => return false,
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return false,
+                _ => {}
+            }
+        }
+        true
+    }
+    #[cfg(not(any(windows,target_os = "linux")))]
+    { false }
+}
+
 async fn run_codex(root: &Path, frame: &Frame, id: &str, expiry: u64, mut stopped: oneshot::Receiver<()>) -> Result<(ReceiptStatus,String)> {
     let (grant, grant_hash) = authorized(root,frame)?;
     let cli = grant.codex.ok_or(DENIED)?;
@@ -509,15 +818,16 @@ async fn run_codex(root: &Path, frame: &Frame, id: &str, expiry: u64, mut stoppe
         !matches!(stopped.try_recv(),Err(oneshot::error::TryRecvError::Empty)) {
         return Err(DENIED.into());
     }
-    execute_codex(executable,cwd,&cli.session,&cli.prompt,expiry,stopped,check,|_| {},false).await
+    execute_codex(executable,cwd,Some(cli.session.as_str()),&cli.prompt,expiry,stopped,check,|_| {},false,false,false,|_,_| {}).await
 }
 
 async fn execute_codex(
-    executable: PathBuf, cwd: PathBuf, session: &str, prompt: &str, expiry: u64,
+    executable: PathBuf, cwd: PathBuf, session: Option<&str>, prompt: &str, expiry: u64,
     stopped: impl std::future::Future, check: impl Fn() -> bool,
-    emit: impl for<'a> Fn((CliLiveKind, &'a str)), live: bool,
+    emit: impl for<'a> Fn((CliLiveKind, &'a str)), live: bool, writes: bool, subagents: bool,
+    observe: impl Fn(Option<&str>,Option<&str>),
 ) -> Result<(ReceiptStatus,String)> {
-    let mut command = Command::new(executable);
+    let mut command = native_command(executable);
     command.env_clear();
     for name in ["HOME","USERPROFILE","SystemRoot","WINDIR","SystemDrive","TEMP","TMP","LOCALAPPDATA","APPDATA"] {
         if let Some(value) = std::env::var_os(name) { command.env(name,value); }
@@ -525,12 +835,21 @@ async fn execute_codex(
     command.current_dir(&cwd)
         .args(["--no-daemon","--ask-for-approval","never",
             "-c","model_provider=\"openai\"","-c","forced_login_method=\"chatgpt\"",
-            "-c","chatgpt_base_url=\"https://chatgpt.com/backend-api/\"","-c","features.shell_tool=false",
-            "-c","features.apps=false","-c","features.multi_agent=false","-c","features.multi_agent_v2=false",
+            "-c","chatgpt_base_url=\"https://chatgpt.com/backend-api/\"","-c","features.apps=false",
             "-c","features.hooks=false","-c","sandbox_workspace_write.network_access=false"])
-        .args(["exec","--sandbox","read-only","--cd"]).arg(&cwd)
-        .args(["resume","--ignore-user-config","--ignore-rules","--web-search","disabled","--json",session,"-"])
-        .env_remove("OPENAI_API_KEY").env_remove("CODEX_API_KEY")
+        .arg("-c").arg(format!("features.shell_tool={writes}"))
+        .arg("-c").arg(format!("features.multi_agent={subagents}"))
+        .arg("-c").arg(format!("features.multi_agent_v2={subagents}"));
+    if writes {
+        command.args(["exec","--sandbox","workspace-write","--cd"]).arg(&cwd);
+    } else {
+        if subagents { return Err(DENIED.into()); }
+        command.args(["exec","--sandbox","read-only","--cd"]).arg(&cwd);
+    }
+    if session.is_some() { command.arg("resume"); }
+    command.args(["--ignore-user-config","--ignore-rules","--web-search","disabled","--json"]);
+    if let Some(id) = session { command.arg(id); }
+    command.arg("-").env_remove("OPENAI_API_KEY").env_remove("CODEX_API_KEY")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(0x08000000);
@@ -559,7 +878,11 @@ async fn execute_codex(
                 if n > 65536 || total > 2 * 1024 * 1024 || line.last() != Some(&b'\n') || completed { return Err(DENIED); }
                 let event: serde_json::Value = serde_json::from_slice(&line).map_err(|_| DENIED)?;
                 match event["type"].as_str() {
-                    Some("thread.started") if !accepted && event["thread_id"].as_str() == Some(session) => accepted = true,
+                    Some("thread.started") if !accepted && event["thread_id"].as_str().is_some_and(|actual|
+                        session.map_or_else(|| uuid::Uuid::parse_str(actual).is_ok(), |expected| actual == expected)) => {
+                        accepted = true;
+                        observe(event["thread_id"].as_str(),None);
+                    },
                     Some("thread.started" | "error" | "turn.failed") | None => return Err(DENIED),
                     Some("turn.started") if accepted && !started => started = true,
                     Some("turn.completed") if started => completed = true,
@@ -570,6 +893,7 @@ async fn execute_codex(
                     match (event["type"].as_str(),event["item"]["type"].as_str()) {
                         (Some("item.completed"),Some("agent_message")) => {
                             if let Some(text) = event["item"]["text"].as_str() {
+                                observe(None,Some(text));
                                 let kind = if matches!(text.trim_end().chars().last(),Some('?' | '？')) {
                                     CliLiveKind::Question
                                 } else { CliLiveKind::Output };
@@ -604,7 +928,7 @@ async fn execute_codex(
     match outcome {
         Ok(evidence) => Ok((ReceiptStatus::Succeeded,evidence)),
         Err(_) => {
-            if child.kill().await.is_ok() && live && interrupted {
+            if stop_native(&mut child).await && live && interrupted && !writes {
                 return Ok((ReceiptStatus::Failed,digest(b"interrupted")));
             }
             Ok((ReceiptStatus::Unknown,digest(b"unconfirmed-side-effects")))

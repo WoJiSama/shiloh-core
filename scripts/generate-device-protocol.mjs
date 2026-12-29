@@ -24,6 +24,7 @@ function tsType(field) {
   if (field.enum || Object.hasOwn(field, 'const')) return literals(field)
   if (field.type === 'array') return 'readonly ' + tsType(field.items) + '[]'
   if (field.type === 'integer') return 'number'
+  if (field.type === 'boolean') return 'boolean'
   if (field.type === 'string') return 'string'
   throw new TypeError('Unsupported schema field')
 }
@@ -50,6 +51,7 @@ function rustType(field) {
   if (field.$ref) return refName(field)
   if (field.type === 'array') return 'Vec<' + rustType(field.items) + '>'
   if (field.type === 'integer' || typeof field.const === 'number') return 'u64'
+  if (field.type === 'boolean') return 'bool'
   if (field.type === 'string') return 'String'
   throw new TypeError('Unsupported schema field')
 }
@@ -85,6 +87,7 @@ const rustStringPatterns = new Map([
 ])
 
 function rustChecks(field, input = 'value') {
+  if (field.type === 'boolean') return input + '.is_boolean()'
   if (field.$ref) return 'valid_' + rustFieldName(refName(field)).replace(/^_/, '') + '(' + input + ')'
   if (typeof field.const === 'number') return input + '.as_u64() == Some(' + field.const + ')'
   if (typeof field.const === 'string') return input + '.as_str() == Some(' + JSON.stringify(field.const) + ')'
@@ -123,10 +126,15 @@ function rustValidation(name, field) {
   })
   if (field.if) {
     const [key, spec] = Object.entries(field.if.properties)[0]
-    const [thenKey] = field.then.required
-    const [elseKey] = field.else.not.required
-    checks.push('(if ' + rustChecks(spec, 'value["' + key + '"]') + ' { value.get("' + thenKey +
-      '").is_some() } else { value.get("' + elseKey + '").is_none() })')
+    const required = field.then.required.map(k => 'value.get("' + k + '").is_some()')
+    const absent = (field.else.not ? [field.else.not] : field.else.allOf.map(item => item.not))
+      .map(item => 'value.get("' + item.required[0] + '").is_none()')
+    for (const [k, prop] of Object.entries(field.else.properties ?? {})) {
+      if (prop.const !== false) throw new Error('Unsupported conditional boolean')
+      absent.push('value.get("' + k + '").map_or(true, |v| v.as_bool() == Some(false))')
+    }
+    checks.push('(if ' + rustChecks(spec, 'value["' + key + '"]') + ' { ' + required.join(' && ') +
+      ' } else { ' + absent.join(' && ') + ' })')
   }
   return prefix + '    ' + checks.join('\n        && ') + '\n}'
 }

@@ -1,0 +1,325 @@
+import { createHash, randomUUID } from 'node:crypto'
+import type { DataScope, SqlDatabase } from '../../../packages/core/contracts/persistence.js'
+import { providerFailure, type ApiRoute, type AsyncAccountControlPlane } from '../../../packages/core/storage-sql/accounts/infrastructure/accountControlPlane.js'
+import type { AccountChannel, KeyFailure } from '../../../packages/core/storage-sql/accounts/infrastructure/accountPool.js'
+import { openModelKey } from './standaloneModelCredentials.js'
+
+const poolSlots = ['model', 'developmentModel', 'textTriggerModel', 'vision', 'personMemoryExtraction', 'midtermSummary', 'groupMemoryExtraction']
+const singleSlots = ['tools.search', 'semanticMemory.embedding', 'semanticMemory.rerank']
+const imageSlots = ['tools.images.generation', 'tools.images.edit']
+const budgetId = 'platform-model-calls'
+export const ownerChatAlias = 'platform-owner-chat'
+export type PlatformModelMessage = { readonly role: 'system' | 'user' | 'assistant'; readonly content: string }
+// Only explicitly provisioned model credentials may be read. Arbitrary process
+// environment variables and CLI secrets are never eligible for account keys.
+const environmentName = /^SHILOH_MODEL_[A-Z0-9_]{1,119}$/u
+const plain = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+const unsupported = () => new Error('Invalid platform model configuration')
+const unavailable = () => new Error('Platform model unavailable')
+
+interface ModelBinding {
+  channel: Extract<AccountChannel, { track: 'api' }>
+  credentialRef: string
+  resolve(): string | undefined
+}
+
+function endpoint(value: unknown): URL {
+  if (typeof value !== 'string' || value.length > 2048 || /[\s\\]/u.test(value)) throw unsupported()
+  let parsed: URL
+  try { parsed = new URL(value) } catch { throw unsupported() }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash ||
+    (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)))) throw unsupported()
+  return parsed
+}
+function apiPath(base: URL, resource: 'chat/completions' | 'models' | 'embeddings') {
+  const url = new URL(base)
+  const pathname = url.pathname.replace(/\/+$/u, '').replace(/\/(chat\/completions|embeddings|rerank|images\/(generations|edits)|models)$/u, '')
+  url.pathname = pathname + '/' + resource
+  return url
+}
+function safeId(value: unknown): value is string {
+  return typeof value === 'string' && !!value && value === value.trim() && [...value].length <= 128 && !/[\u0000-\u001f\ud800-\udfff]/u.test(value)
+}
+function credentials(value: string | undefined) {
+  const secret = value?.trim()
+  return secret && /^[\x21-\x7e]{1,8192}$/u.test(secret) ? secret : undefined
+}
+function locate(host: Record<string, unknown>, slot: string) {
+  let value: unknown = host
+  for (const segment of slot.split('.')) value = plain(value) ? value[segment] : undefined
+  return value
+}
+function provisionedEnvironmentName(slot: string, index: number, value: unknown) {
+  const configured = typeof value === 'string' ? value.replace(/^\$/u, '') : ''
+  if (configured === 'SHILOH_MODEL_CALL_BUDGET' || (environmentName.test(configured) && configured.length > 124)) throw unsupported()
+  return environmentName.test(configured)
+    ? configured : 'SHILOH_MODEL_V8_' + slot.replaceAll('.', '_').toUpperCase() + '_' + index
+}
+
+function configuration(host: Record<string, unknown>, env: NodeJS.ProcessEnv, directory: string, instance: string) {
+  const bindings: ModelBinding[] = []
+  const endpoints = new Map<string, URL>()
+  const secrets = new Set<string>()
+  function collect(slot: string, item: unknown, index: number) {
+    if (!plain(item)) throw unsupported()
+    const base = endpoint(item.baseUrl)
+    const model = typeof item.model === 'string' && imageSlots.includes(slot) ? item.model.trim() :
+      typeof item.name === 'string' ? item.name.trim() : ''
+    const ref = 'config:' + slot + ':' + index
+    const channelId = 'v8-' + createHash('sha256').update(JSON.stringify([slot, index])).digest('hex').slice(0, 32)
+    const weight = item.weight ?? 1
+    if (!safeId(model) || typeof weight !== 'number' || !Number.isSafeInteger(weight) || weight < 1 || weight > 100 ||
+      (item.apiKeySealed !== undefined && item.apiKeyEnv !== undefined) || item.apiKey !== undefined) throw unsupported()
+    let credentialRef: string
+    let resolve: ModelBinding['resolve']
+    if (item.apiKeySealed !== undefined) {
+      const key = credentials(openModelKey({ directory, instance, slot, baseUrl: base.href }, item.apiKeySealed, true))
+      if (!key) throw unsupported()
+      secrets.add(key)
+      credentialRef = ref
+      resolve = () => key
+    } else {
+      const name = provisionedEnvironmentName(slot, index, item.apiKeyEnv)
+      credentialRef = 'env:' + name
+      const issued = credentials(env[name])
+      if (issued) secrets.add(issued)
+      resolve = () => {
+        const value = credentials(env[name])
+        if (value) secrets.add(value)
+        return value
+      }
+    }
+    const aliases = Object.fromEntries([[slot, model], ['model', model]])
+    if (slot === 'model') aliases[ownerChatAlias] = model
+    if (Array.isArray(item.aliases)) {
+      for (const alias of item.aliases) {
+        if (!safeId(alias) || alias === ownerChatAlias) throw unsupported()
+        if (!Object.hasOwn(aliases, alias)) Object.defineProperty(aliases, alias, { value: model, enumerable: true, configurable: true })
+      }
+    }
+    const channel: ModelBinding['channel'] = {
+      channelId, track: 'api', provider: item.protocol === 'images' ? 'images' : 'openai', endpointRef: ref,
+      aliases, priority: imageSlots.includes(slot) ? index : 0, weight, enabled: !slot.startsWith('semanticMemory.') ||
+        locate(host, 'semanticMemory.enabled') === true,
+    }
+    endpoints.set(ref, base)
+    bindings.push({ channel, credentialRef, resolve })
+  }
+  for (const slot of poolSlots) {
+    const value = locate(host, slot)
+    if (value === undefined) continue
+    if (!plain(value)) throw unsupported()
+    const alternates = value.alternates ?? []
+    if (!Array.isArray(alternates) || alternates.length > 15) throw unsupported()
+    collect(slot, value, 0)
+    alternates.forEach((item, index) => collect(slot, item, index + 1))
+  }
+  for (const slot of singleSlots) {
+    const value = locate(host, slot)
+    if (value !== undefined) collect(slot, value, 0)
+  }
+  for (const slot of imageSlots) {
+    const value = locate(host, slot)
+    if (value === undefined) continue
+    const list = Array.isArray(value) ? value : [value]
+    if (!list.length || list.length > 8) throw unsupported()
+    list.forEach((item, index) => collect(slot, item, index))
+  }
+  return { bindings, endpoints, secrets }
+}
+
+async function boundedJson(response: Response): Promise<unknown> {
+  const stream = response.body?.getReader()
+  if (!stream) throw unavailable()
+  const parts: Uint8Array[] = []
+  let size = 0
+  try {
+    for (;;) {
+      const { done, value } = await stream.read()
+      if (done) break
+      size += value.byteLength
+      if (size > 256 * 1024) throw unavailable()
+      parts.push(value)
+    }
+  } finally { await stream.cancel() }
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts)))
+}
+
+// A plain 403 can be an unsupported model, a policy denial or a region limit.
+// Only a structured provider assertion can permanently quarantine this key.
+async function rejected(response: Response) {
+  const status = response.status
+  let failure = providerFailure(status)
+  if (status === 403) {
+    try {
+      const body = await boundedJson(response)
+      const code = plain(body) && plain(body.error) ? body.error.code : undefined
+      if (code === 'account_banned' || code === 'account_deactivated') failure = 'banned'
+      if (code === 'insufficient_balance' || code === 'billing_hard_limit_reached') failure = 'arrears'
+    } catch { /* An unreadable denial is not evidence for disabling an account. */ }
+  } else void response.body?.cancel().catch(() => {})
+  const kind = [400, 401, 402, 403, 404, 429].includes(status) ? 'not_billed' as const : 'unknown' as const
+  return { kind, ...(failure ? { failure } : {}) }
+}
+
+export async function openPlatformModels(options: {
+  db: SqlDatabase
+  scope: DataScope
+  accounts: AsyncAccountControlPlane
+  env: NodeJS.ProcessEnv
+  host: Record<string, unknown>
+  dataDir: string
+  instance: string
+  signal: AbortSignal
+  fetch?: typeof fetch
+}) {
+  const { scope, env, accounts, signal } = options
+  const send = options.fetch ?? fetch
+  const { bindings, endpoints, secrets } = configuration(options.host, env, options.dataDir, options.instance)
+  const byChannel = new Map(bindings.map(binding => [binding.channel.channelId, binding]))
+  const byEndpoint = new Map(bindings.map(binding=>[binding.channel.endpointRef,binding]))
+  const permitted = new Map<string,string>()
+  if (env.SHILOH_POOL_KEY_BINDINGS) {
+    const refs:unknown=JSON.parse(env.SHILOH_POOL_KEY_BINDINGS)
+    if (!plain(refs) || Object.keys(refs).length>256) throw unsupported()
+    for(const [name,ref] of Object.entries(refs)) {
+      if(!environmentName.test(name) || name.length>124 || name==='SHILOH_MODEL_CALL_BUDGET' ||
+        typeof ref!=='string' || !byEndpoint.has(ref)) throw unsupported()
+      const key=credentials(env[name])
+      if(!key) throw unsupported()
+      permitted.set('env:'+name,ref)
+      secrets.add(key)
+    }
+  }
+  const rawBudget = env.SHILOH_MODEL_CALL_BUDGET
+  const limit = rawBudget === undefined || rawBudget === '' ? 1000 : Number(rawBudget)
+  if (!Number.isSafeInteger(limit) || limit < 0 || (rawBudget && !/^\d+$/u.test(rawBudget))) throw unsupported()
+  signal.throwIfAborted()
+  const snapshot = await accounts.pool.snapshot(scope)
+  const existingChannels = new Map(snapshot.channels.map(channel => [channel.channelId, channel]))
+  const existingKeys = new Map(snapshot.keys.filter(key => key.keyId === 'legacy-v8').map(key => [key.channelId, key]))
+  for (const binding of bindings) {
+    signal.throwIfAborted()
+    const { channel, credentialRef } = binding
+    const previous = existingChannels.get(channel.channelId)
+    if (previous) {
+      if (previous.track !== 'api' || previous.endpointRef !== channel.endpointRef) throw unsupported()
+      if (channel.endpointRef.startsWith('config:model:') && previous.aliases[ownerChatAlias] !== (previous.aliases.model ?? channel.aliases.model)) {
+        await accounts.pool.saveChannel(scope, { ...previous, aliases: { ...previous.aliases, [ownerChatAlias]: previous.aliases.model ?? channel.aliases.model! } })
+      } else if (!channel.endpointRef.startsWith('config:model:') && Object.hasOwn(previous.aliases, ownerChatAlias)) {
+        const { [ownerChatAlias]: _untrusted, ...aliases } = previous.aliases
+        await accounts.pool.saveChannel(scope, { ...previous, aliases })
+      }
+    } else await accounts.pool.saveChannel(scope, channel)
+    if (existingKeys.get(channel.channelId)?.credentialRef !== credentialRef) {
+      await accounts.pool.saveKey(scope, channel.channelId, 'legacy-v8', credentialRef, Date.now())
+    }
+  }
+  const semantic = options.host.semanticMemory
+  const allowOwnerEmbedding = plain(semantic) && semantic.enabled === true && semantic.groupOnly === false &&
+    bindings.some(binding => binding.channel.endpointRef === 'config:semanticMemory.embedding:0')
+  if (allowOwnerEmbedding || bindings.some(binding => Object.hasOwn(binding.channel.aliases, ownerChatAlias))) {
+    const existing = await accounts.budgets.budget(scope, budgetId)
+    if (!existing || (rawBudget && existing.limit !== limit)) await accounts.budgets.configureBudget(scope, budgetId, limit)
+  }
+
+  function routeOf(route: ApiRoute) {
+    const fixed=byChannel.get(route.channel.channelId)
+    const binding = fixed ?? byEndpoint.get(route.channel.endpointRef)
+    if (!binding || route.channel.endpointRef !== binding.channel.endpointRef || !safeId(route.model)) return
+    let key: string | undefined
+    if (fixed && binding.credentialRef === route.key.credentialRef) key = binding.resolve()
+    else if (permitted.get(route.key.credentialRef)===binding.channel.endpointRef) {
+      const variable = route.key.credentialRef.slice(4)
+      if (environmentName.test(variable)) key = credentials(env[variable])
+    }
+    if (!key) return
+    secrets.add(key)
+    return { key, base: endpoints.get(binding.channel.endpointRef)!, binding }
+  }
+  const allowsText = (value: string) => {
+    for (const binding of bindings) binding.resolve()
+    for (const secret of secrets) if (value.includes(secret)) return false
+    return !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u.test(value)
+  }
+  Object.defineProperty(allowsText, 'maxSecretLength', { get: () => Math.max(0, ...Array.from(secrets, key => key.length)) })
+  const requestSignal = (requested: AbortSignal, timeout: number) => AbortSignal.any([requested, signal, AbortSignal.timeout(timeout)])
+  const headers = (key: string) => ({ authorization: 'Bearer ' + key, accept: 'application/json' })
+  return {
+    endpointRefs: [...endpoints.keys()],
+    allowsText,
+    hasEndpoint: (ref:string)=>byEndpoint.has(ref),
+    permitsKey: (ref:string,credential:string)=>permitted.get(credential)===ref,
+    async probe(route: ApiRoute, requested: AbortSignal): Promise<KeyFailure | undefined> {
+      const selected = routeOf(route)
+      if (!selected) return 'unauthorized'
+      try {
+        const response = await send(apiPath(selected.base, 'models'), {
+          method: 'GET', headers: headers(selected.key), signal: requestSignal(requested, 5000), redirect: 'error',
+        })
+        if (!response.ok) return (await rejected(response)).failure ?? 'unavailable'
+        await response.body?.cancel()
+        return undefined
+      } catch { return 'unavailable' }
+    },
+    async ownerQueryEmbedding(input: string, requested: AbortSignal) {
+      // Enabling group retrieval must never opt private messages into remote processing.
+      if (!allowOwnerEmbedding || !input.trim() || input.length > 512 || !allowsText(input)) return
+      const stop = requestSignal(requested, 5000)
+      stop.throwIfAborted()
+      const ref = 'config:semanticMemory.embedding:0'
+      return accounts.runApi<{ queryEmbedding: number[]; embeddingModel: string }>(scope, {
+        budgetId, reservationId: randomUUID(), model: 'semanticMemory.embedding', amount: 1,
+      }, async ({ route, commitOutput }) => {
+        const selected = routeOf(route)
+        if (!selected || route.channel.endpointRef !== ref || stop.aborted) return { kind: 'not_billed' }
+        const response = await send(apiPath(selected.base, 'embeddings'), {
+          method: 'POST', redirect: 'error', signal: stop, headers: { ...headers(selected.key), 'content-type': 'application/json' },
+          body: JSON.stringify({ model: route.model, input, encoding_format: 'float' }),
+        })
+        if (!response.ok) return rejected(response)
+        const payload = await boundedJson(response)
+        const first = plain(payload) && Array.isArray(payload.data) && payload.data.length === 1 ? payload.data[0] : undefined
+        const values: unknown = plain(first) ? first.embedding : undefined
+        if (!Array.isArray(values) || !values.length || values.length > 8192 || !values.every(Number.isFinite) ||
+          !plain(payload) || (payload.model !== undefined && payload.model !== route.model)) return { kind: 'unknown' }
+        commitOutput()
+        return { kind: 'success', amount: 1, value: { queryEmbedding: values, embeddingModel: route.model } }
+      }, route => route.channel.endpointRef === ref && routeOf(route) !== undefined)
+    },
+    async chat(text: string, requested: AbortSignal, context: readonly PlatformModelMessage[] = [], affinityId?:string): Promise<string> {
+      const input = text.trim()
+      if (!input || input.length > 32_000 || !allowsText(input) || context.length > 32 ||
+        context.reduce((size, message) => size + message.content.length, 0) > 32_000 ||
+        context.some(message => !allowsText(message.content))) throw unavailable()
+      const stop = requestSignal(requested, 45_000)
+      stop.throwIfAborted()
+      return accounts.runApi<string>(scope, { budgetId, reservationId: randomUUID(), model: ownerChatAlias, amount: 1,
+        ...(affinityId?{affinityId}:{}) },
+        async ({ route, commitOutput }) => {
+          if (stop.aborted) return { kind: 'not_billed' }
+          const selected = routeOf(route)
+          if (!selected || !selected.binding.channel.endpointRef.startsWith('config:model:')) {
+            return { kind: 'not_billed', failure: 'unauthorized' }
+          }
+          const url = apiPath(selected.base, 'chat/completions')
+          const body = JSON.stringify({ model: route.model, stream: false, messages: [...context, { role: 'user', content: input }] })
+          if (stop.aborted) return { kind: 'not_billed' }
+          // Invoking the transport is the last point where absence of a request is provable.
+          const response = await send(url, {
+            method: 'POST', redirect: 'error', signal: stop, headers: { ...headers(selected.key), 'content-type': 'application/json' },
+            body,
+          })
+          if (!response.ok) return rejected(response)
+          const payload = await boundedJson(response)
+          const choice = plain(payload) && Array.isArray(payload.choices) ? payload.choices[0] : undefined
+          const message = plain(choice) ? choice.message : undefined
+          const content = plain(message) ? message.content : undefined
+          if (typeof content !== 'string' || !content.trim()) return { kind: 'unknown' }
+          if (!allowsText(content)) return { kind: 'success', amount: 1, value: 'Model output was withheld.' }
+          commitOutput()
+          return { kind: 'success', amount: 1, value: content.trim() }
+        }, route => route.channel.endpointRef.startsWith('config:model:') && routeOf(route) !== undefined)
+    },
+  }
+}

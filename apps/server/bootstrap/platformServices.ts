@@ -1,0 +1,365 @@
+import { AGENT_CONSOLE_SERVICES, AgentConsoleError, type AgentConsoleContext, type AgentConsoleJson, type AgentConsoleRequest,
+  type AgentConsoleResponse, type AgentConsoleService } from '../../../packages/core/contracts/agentConsole.js'
+import type { AuthorizationContext, Permission, ResourceKind } from '../../../packages/core/contracts/authorization.js'
+import type { WorkflowDecision } from '../../../packages/core/contracts/workflows.js'
+import { exportWorkflowGraph, id, importWorkflowGraph, integer, record, validateGraph, validateTaskBook,
+  WorkflowError } from '../../../packages/core/control-plane/workflows/infrastructure/workflowGraph.js'
+import { workflowTemplates } from '../../../packages/core/control-plane/workflows/infrastructure/workflowTemplates.js'
+import type { PlatformHub } from './platformHub.js'
+import { ownerChatAlias } from './platformModels.js'
+import { randomUUID } from 'node:crypto'
+import { WEB_SESSION_ID_PATTERN } from '../../../packages/plugin-sdk/contracts/jarvisWeb.js'
+import { ConversationError } from './platformConversation.js'
+
+const max = Number.MAX_SAFE_INTEGER
+const invalid = () => new AgentConsoleError('invalid_request')
+const forbidden = () => new AgentConsoleError('forbidden')
+const notFound = () => new AgentConsoleError('not_found')
+const identifier = (value: unknown) => { id(value); return value }
+const number = (value: unknown, minimum = 0, maximum = max) => { integer(value, minimum, maximum); return value }
+const format = (value: unknown) => { if (value === 'yaml' || value === 'json') return value; throw invalid() }
+const hash = (value: unknown) => { if (typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value)) return value; throw invalid() }
+const mcpRun = (run: Awaited<ReturnType<PlatformHub['engine']['trigger']>>) => ({
+  id: run.id, workflowId: run.workflowId, status: run.status,
+  steps: run.steps.map(({ id, nodeId, state, waitReason }) => ({ id, nodeId, state, waitReason })),
+})
+const aliasesField = (value: unknown) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length > 128) throw invalid()
+  const entries = Object.entries(value)
+  const valid = (text: unknown): text is string => typeof text === 'string' && text.trim() === text && !!text &&
+    [...text].length <= 128 && !/[\u0000-\u001f\ud800-\udfff]/u.test(text)
+  if (entries.some(([alias, model]) => !valid(alias) || !valid(model))) throw invalid()
+  return Object.fromEntries(entries) as Record<string, string>
+}
+
+function json(value: unknown): AgentConsoleResponse {
+  return { kind: 'json', value: JSON.parse(JSON.stringify(value)) as AgentConsoleJson }
+}
+function decision(value: unknown): WorkflowDecision {
+  const { action, stepId } = record(value, ['action', 'stepId'])
+  if (action !== 'approve' && action !== 'retry' && action !== 'add_round' && action !== 'stop' && action !== 'mark_not_executed') {
+    throw invalid()
+  }
+  return stepId === undefined ? { action } : { action, stepId: identifier(stepId) }
+}
+
+export function platformServices(hub: PlatformHub, options: { conversation?: boolean } = {}): AgentConsoleService[] {
+  type Handler = (request: AgentConsoleRequest, actor: AuthorizationContext, guard: AgentConsoleContext) => Promise<AgentConsoleResponse>
+  function service(method: 'GET' | 'POST', path: string, operation: string, run: Handler): AgentConsoleService {
+    return {
+      method, path, operation, scope: 'global',
+      ...(method === 'POST' ? { maxBodyBytes: 128 * 1024 } : {}),
+      async handle(request, guard) {
+        try {
+          guard.ensureCurrent()
+          const token = guard.principal.via === 'token'
+          if (token && operation !== 'workflows.trigger' && operation !== 'workflows.run') throw forbidden()
+          if (method === 'POST' && !hub.models.allowsText(JSON.stringify(request.body))) throw invalid()
+          const actor = await hub.auth.authenticatedOwner(token ? 'mcp' : 'console', guard.principal.id, guard.signal)
+          guard.ensureCurrent()
+          const response = await run(request, actor, guard)
+          guard.ensureCurrent()
+          if (response.kind === 'json' && !hub.models.allowsText(JSON.stringify(response.value))) throw forbidden()
+          return response
+        } catch (cause) {
+          if (cause instanceof AgentConsoleError) throw cause
+          if (cause instanceof WorkflowError || cause instanceof ConversationError) throw new AgentConsoleError(cause.code)
+          throw new AgentConsoleError('request_failed')
+        }
+      },
+    }
+  }
+  async function permit(actor: AuthorizationContext, guard: AgentConsoleContext, permission: Permission,
+    kind: ResourceKind, id: string) {
+    try { await hub.auth.authorize(actor, permission, { kind, id }) } catch { throw forbidden() }
+    guard.ensureCurrent()
+  }
+  const workflow = (method: 'GET' | 'POST', route: string, run: Handler) =>
+    service(method, '/api/workflows' + (route ? '/' + route : ''), 'workflows.' + (route || 'list'), run)
+  const services = [
+    workflow('GET', '', async (request, actor, guard) => {
+      record(request.query, [])
+      await permit(actor, guard, 'read', 'workflow', 'all')
+      const definitions = await hub.engine.list(actor)
+      return json({ definitions, templates: workflowTemplates(), devices: hub.devices.online() })
+    }),
+    workflow('GET', 'run', async (request, actor, guard) => {
+      const { runId } = record(request.query, ['runId'])
+      const resolved = identifier(runId)
+      await permit(actor, guard, 'read', 'workflow', resolved)
+      const run = await hub.engine.getRun(actor, resolved)
+      if (!run) throw notFound()
+      return json(actor.source === 'mcp' ? mcpRun(run) : run)
+    }),
+    workflow('GET', 'runs', async (request, actor, guard) => {
+      const { workflowId } = record(request.query, ['workflowId'])
+      const resolved = identifier(workflowId)
+      await permit(actor, guard, 'read', 'workflow', resolved)
+      return json({ runs: await hub.engine.listRuns(actor, resolved) })
+    }),
+    workflow('GET', 'watch', async (request, actor, guard) => {
+      const { runId, nodeId } = record(request.query, ['runId', 'nodeId'])
+      const selectedRun = identifier(runId)
+      const selectedNode = identifier(nodeId)
+      await permit(actor, guard, 'watch', 'workflow', selectedRun)
+      const run = await hub.engine.getRun(actor, selectedRun)
+      if (!run?.graph.nodes.some(node => node.id === selectedNode && node.kind === 'cli')) throw notFound()
+      guard.ensureCurrent()
+      return { kind: 'sse', stream: hub.live.stream(selectedRun, selectedNode, guard.signal) }
+    }),
+    workflow('POST', 'save', async (request, actor, guard) => {
+      const { graph, expectedRevision } = record(request.body, ['graph', 'expectedRevision'])
+      const input = validateGraph(graph)
+      const revision = number(expectedRevision)
+      await permit(actor, guard, 'write', 'workflow', input.id)
+      return json(await hub.engine.save(actor, input, revision))
+    }),
+    workflow('POST', 'grant', async (request, actor, guard) => {
+      const { workflowId, hash: fingerprint, expectedGeneration, expiresMs } = record(request.body,
+        ['workflowId', 'hash', 'expectedGeneration', 'expiresMs'])
+      const resolved = identifier(workflowId)
+      const input = { hash: hash(fingerprint), expectedGeneration: number(expectedGeneration), expiresMs: number(expiresMs, 1) }
+      await permit(actor, guard, 'approve', 'workflow', resolved)
+      return json(await hub.engine.grant(actor, resolved, input))
+    }),
+    workflow('POST', 'revoke', async (request, actor, guard) => {
+      const { workflowId, expectedGeneration } = record(request.body, ['workflowId', 'expectedGeneration'])
+      const resolved = identifier(workflowId)
+      const generation = number(expectedGeneration)
+      await permit(actor, guard, 'approve', 'workflow', resolved)
+      return json(await hub.engine.revoke(actor, resolved, generation))
+    }),
+    workflow('POST', 'trigger', async (request, actor, guard) => {
+      const { workflowId, requestId, taskBook } = record(request.body, ['workflowId', 'requestId', 'taskBook'])
+      const resolved = identifier(workflowId)
+      const input = { requestId: identifier(requestId), ...(taskBook === undefined ? {} : { taskBook: validateTaskBook(taskBook) }) }
+      if (actor.source === 'mcp' && input.taskBook && 'path' in input.taskBook) throw forbidden()
+      await permit(actor, guard, 'execute', 'workflow', resolved)
+      const run = await hub.engine.trigger(actor, resolved, input)
+      guard.ensureCurrent()
+      hub.schedule(run.id)
+      return json(actor.source === 'mcp' ? mcpRun(run) : run)
+    }),
+    workflow('POST', 'decide', async (request, actor, guard) => {
+      const input = record(request.body, ['runId', 'decision'])
+      const resolved = identifier(input.runId)
+      const action = decision(input.decision)
+      await permit(actor, guard, 'approve', 'workflow', resolved)
+      return json(await hub.decide(actor, resolved, action))
+    }),
+    workflow('POST', 'import', async (request, actor, guard) => {
+      const { source, format: encoding } = record(request.body, ['source', 'format'])
+      if (typeof source !== 'string') throw invalid()
+      const graph = importWorkflowGraph(source, format(encoding))
+      if (!hub.models.allowsText(JSON.stringify(graph))) throw invalid()
+      await permit(actor, guard, 'write', 'workflow', graph.id)
+      return json(graph)
+    }),
+    workflow('POST', 'export', async (request, actor, guard) => {
+      const { graph, format: encoding } = record(request.body, ['graph', 'format'])
+      const validated = validateGraph(graph)
+      await permit(actor, guard, 'export', 'workflow', validated.id)
+      return json({ source: exportWorkflowGraph(validated, format(encoding)) })
+    }),
+    service('GET', '/api/platform/accounts', 'platform.accounts.read', async (request, actor, guard) => {
+      record(request.query, [])
+      await permit(actor, guard, 'read', 'account', 'pool')
+      const now = Date.now()
+      const [{ channels, keys }, hourly] = await Promise.all([hub.pool.snapshot(actor), hub.budgets.hourly(actor, Math.max(0, now - 7 * 86_400_000), now + 1)])
+      return json({
+        endpointRefs: hub.models.endpointRefs,
+        channels: channels.map(channel => {
+          if (channel.track === 'cli') return channel
+          const { endpointRef: _endpointRef, aliases, ...row } = channel
+          return { ...row, aliases: Object.fromEntries(Object.entries(aliases).filter(([alias]) => alias !== ownerChatAlias)) }
+        }),
+        keys: keys.map(({ channelId, keyId, state, reason, changedMs, cooldownUntil, latencyMs }) =>
+          ({ channelId, keyId, state, reason, changedMs, cooldownUntil, latencyMs })),
+        hourly: hourly.map(({ units, calls, ...row }) => ({ ...row, usedUnits: units, callCount: calls })),
+      })
+    }),
+    service('POST', '/api/platform/accounts', 'platform.accounts.update', async (request, actor, guard) => {
+      const body = record(request.body, ['action', 'channelId', 'keyId', 'priority', 'weight', 'aliases',
+        'provider', 'endpointRef', 'credentialRef', 'enabled'])
+      const channelId = identifier(body.channelId)
+      await permit(actor, guard, 'administer', 'account', channelId)
+      if (body.action === 'add-channel') {
+        record(body, ['action', 'channelId', 'provider', 'endpointRef', 'priority', 'weight', 'aliases', 'enabled'])
+        const provider = identifier(body.provider)
+        const endpointRef = identifier(body.endpointRef)
+        if (!hub.models.hasEndpoint(endpointRef) || channelId.startsWith('v8-')) throw invalid()
+        if (!/^config:(?:model|developmentModel|textTriggerModel|vision|personMemoryExtraction|midtermSummary|groupMemoryExtraction|tools\.search|tools\.images\.(?:generation|edit)|semanticMemory\.embedding|semanticMemory\.rerank):\d+$/u.test(endpointRef)) throw invalid()
+        const aliases = aliasesField(body.aliases)
+        const priority=number(body.priority)
+        const weight=number(body.weight,1,100)
+        if (typeof body.enabled !== 'boolean' || Object.hasOwn(aliases, ownerChatAlias)) throw invalid()
+        if (endpointRef.startsWith('config:model:') && aliases.model) aliases[ownerChatAlias]=aliases.model
+        await hub.pool.saveChannel(actor, { channelId, track: 'api', provider, endpointRef,
+          priority, weight, enabled: body.enabled, aliases },true)
+        return json({ ok: true })
+      }
+      if (body.action === 'add-key') {
+        record(body, ['action', 'channelId', 'keyId', 'credentialRef'])
+        const keyId = identifier(body.keyId)
+        if (typeof body.credentialRef !== 'string' || !/^env:SHILOH_MODEL_[A-Z0-9_]{1,119}$/u.test(body.credentialRef)) throw invalid()
+        const channel = (await hub.pool.snapshot(actor)).channels.find(row => row.channelId === channelId)
+        if (!channel || channel.track !== 'api') throw notFound()
+        if (keyId==='legacy-v8' || !hub.models.permitsKey(channel.endpointRef,body.credentialRef)) throw forbidden()
+        await hub.pool.saveKey(actor, channelId, keyId, body.credentialRef, Date.now())
+        return json({ ok: true })
+      }
+      if (body.action === 'route') {
+        record(body, ['action', 'channelId', 'priority', 'weight', 'aliases'])
+        const priority = number(body.priority)
+        const weight = number(body.weight, 1, 100)
+        const aliases = aliasesField(body.aliases)
+        if (Object.hasOwn(aliases, ownerChatAlias)) throw invalid()
+        const channel = (await hub.pool.snapshot(actor)).channels.find(row => row.channelId === channelId)
+        if (!channel) throw notFound()
+        guard.ensureCurrent()
+        if (channel.track === 'api') {
+          if (Object.hasOwn(channel.aliases, ownerChatAlias)) aliases[ownerChatAlias] = aliases.model ?? channel.aliases[ownerChatAlias]!
+          await hub.pool.saveChannel(actor, { ...channel, priority, weight, aliases })
+        } else {
+          if (Object.keys(aliases).length) throw invalid()
+          await hub.pool.saveChannel(actor, { ...channel, priority, weight })
+        }
+        return json({ ok: true })
+      }
+      record(body, ['action', 'channelId', 'keyId'])
+      const keyId = identifier(body.keyId)
+      if (body.action !== 'probe' && body.action !== 'enable' && body.action !== 'disable') throw invalid()
+      const state = await hub.pool.snapshot(actor)
+      if (!state.keys.some(key => key.channelId === channelId && key.keyId === keyId)) throw notFound()
+      guard.ensureCurrent()
+      if (body.action === 'probe') return json({ ok: true, reachable: await hub.accounts.probe(actor, channelId, keyId, hub.models.probe) })
+      await hub.pool.setKeyEnabled(actor, channelId, keyId, body.action === 'enable', Date.now())
+      return json({ ok: true })
+    }),
+  ]
+  if (!options.conversation) return services
+  const conversation = hub.conversation
+  const sid = (value: unknown) => {
+    if (typeof value !== 'string' || !WEB_SESSION_ID_PATTERN.test(value)) throw invalid()
+    return value
+  }
+  const text = (value: unknown, maximum: number) => {
+    if (typeof value !== 'string' || !value.trim() || value.length > maximum || !hub.models.allowsText(value)) throw invalid()
+    return value.trim()
+  }
+  const sequence = (value: unknown, minimum = 0) => {
+    if (value === undefined) return undefined
+    if (typeof value !== 'string' || !/^\d+$/u.test(value)) throw invalid()
+    return number(Number(value), minimum)
+  }
+  const page = (value: unknown) => Math.min(100, sequence(value, 1) ?? 50)
+  const workspace = async () => ({ ...await conversation.workspace(), devices: hub.devices.online().map(deviceId => ({ deviceId })) })
+  services.push(
+    service('GET', '/api/jarvis/sessions', 'jarvis.sessions.read', async (request, actor, guard) => {
+      const { cursor, q, limit } = record(request.query, ['cursor', 'q', 'limit'])
+      const parsed = cursor === undefined ? undefined : /^(\d+):([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/u.exec(String(cursor))
+      if (parsed === null) throw invalid()
+      const search = q === undefined ? undefined : text(q, 160)
+      await permit(actor, guard, 'read', 'session', 'all')
+      return json(await conversation.list({ limit: page(limit), ...(search ? { search } : {}), ...(parsed ? {
+        after: { updatedAt: number(Number(parsed[1])), scopeId: 'web:' + parsed[2] },
+      } : {}) }))
+    }),
+    { ...service('POST', '/api/jarvis/sessions/:sessionId', 'jarvis.sessions.rename', async (request, actor, guard) => {
+      const id = sid(request.params.sessionId)
+      const { title } = record(request.body, ['title'])
+      const value = text(title, 80)
+      await permit(actor, guard, 'write', 'session', id)
+      return json(await conversation.rename(id, value, actor))
+    }), method: 'PUT' },
+    service('GET', '/api/jarvis/sessions/:sessionId/messages', 'jarvis.messages.read', async (request, actor, guard) => {
+      const id = sid(request.params.sessionId)
+      const query = record(request.query, ['limit', 'beforeSeq', 'afterSeq', 'personaId'])
+      const beforeSeq = sequence(query.beforeSeq, 1)
+      const afterSeq = sequence(query.afterSeq)
+      if (beforeSeq !== undefined && afterSeq !== undefined) throw invalid()
+      await permit(actor, guard, 'read', 'session', id)
+      return json(await conversation.history(id, { limit: page(query.limit), ...(query.personaId === undefined ? {} : { personaId: sid(query.personaId) }),
+        ...(beforeSeq === undefined ? {} : { beforeSeq }), ...(afterSeq === undefined ? {} : { afterSeq }) }))
+    }),
+    service('GET', '/api/jarvis/sessions/:sessionId/messages/stream', 'jarvis.messages.stream', async (request, actor, guard) => {
+      const id = sid(request.params.sessionId)
+      const { afterRevision } = record(request.query, ['afterRevision'])
+      await permit(actor, guard, 'watch', 'session', id)
+      return { kind: 'sse', stream: conversation.watch(id, guard.signal, sequence(afterRevision)) }
+    }),
+    service('POST', '/api/jarvis/chat/stream', 'jarvis.chat.stream', async (request, actor, guard) => {
+      const input = record(request.body, ['sessionId', 'text', 'clientTurnId', 'personaId', 'revision', 'attachments'])
+      const id = sid(input.sessionId ?? 'default')
+      const message = text(input.text, 32_000)
+      if (input.attachments !== undefined && (!Array.isArray(input.attachments) || input.attachments.length)) throw invalid()
+      const turnId = input.clientTurnId === undefined ? randomUUID() : identifier(input.clientTurnId)
+      const personaId = input.personaId === undefined ? undefined : sid(input.personaId)
+      const revision = input.revision === undefined ? undefined : number(input.revision)
+      await permit(actor, guard, 'execute', 'session', id)
+      const stream = async function* () {
+        try {
+          guard.ensureCurrent()
+          const replyText = await conversation.replyWeb(actor, { id, text: message, turnId,
+            ...(personaId === undefined ? {} : { personaId }), ...(revision === undefined ? {} : { revision }) }, guard.principal.username ?? 'Owner')
+          guard.ensureCurrent()
+          yield { event: 'text_delta', data: { type: 'text_delta', delta: replyText } }
+          yield { event: 'turn_complete', data: { type: 'turn_complete', result: { turnId, replyText, status: 'completed', rounds: 1,
+            classification: { mode: 'owner_direct', intent: 'casual_chat', taskFirst: false, requiresParticipationPreCheck: false, reason: '' }, toolCallsExecuted: 0,
+            pendingApprovals: [], suppressedPersonaExtensions: [], activePersonaExtensions: [] } } }
+        } catch (error) {
+          if (guard.isCurrent()) yield { event: 'error', data: { type: 'error', code: error instanceof ConversationError ? error.code : 'request_failed', message: '' } }
+        }
+      }
+      return { kind: 'sse', stream: stream() }
+    }),
+    service('GET', '/api/jarvis/personas', 'jarvis.personas.read', async (request, actor, guard) => {
+      record(request.query, [])
+      await permit(actor, guard, 'read', 'agent', actor.agentId)
+      return json(await conversation.personas())
+    }),
+    service('GET', '/api/workspace-sessions', 'workspace.sessions.read', async (request, actor, guard) => {
+      record(request.query, [])
+      await permit(actor, guard, 'read', 'session', 'all')
+      return json(await workspace())
+    }),
+    service('POST', '/api/workspace-sessions', 'workspace.sessions.change', async (request, actor, guard) => {
+      const input = record(request.body, ['action', 'personaId', 'title', 'sessionId', 'revision', 'focusDeviceId'])
+      if (input.action === 'session') {
+        record(input, ['action', 'personaId', 'title'])
+        const id = 'ws-' + randomUUID()
+        await permit(actor, guard, 'write', 'session', id)
+        await conversation.bind(id, sid(input.personaId), 0, actor, text(input.title, 96))
+      } else if (input.action === 'focus') {
+        record(input, ['action', 'personaId', 'sessionId', 'revision', 'focusDeviceId'])
+        const id = sid(input.sessionId)
+        const target = input.focusDeviceId === null ? null : identifier(input.focusDeviceId)
+        if (target && !hub.devices.online().includes(target)) throw notFound()
+        await permit(actor, guard, 'write', 'session', id)
+        await conversation.focus(id, sid(input.personaId), number(input.revision, 1), target, actor)
+      } else throw invalid()
+      return json(await workspace())
+    }),
+  )
+  return services
+}
+
+export function createPlatformPersonaServices(hub: PlatformHub): AgentConsoleService[] {
+  return AGENT_CONSOLE_SERVICES.filter(service => service.operation === 'persona.read' || service.operation === 'persona.write').map(service => ({
+    ...service, ...(service.method === 'PUT' ? { maxBodyBytes: 1024 * 1024 } : {}),
+    async handle(request, context) {
+      if (context.principal.via !== 'session') throw new AgentConsoleError('forbidden')
+      if (Object.keys(request.query).length) throw invalid()
+      context.ensureCurrent()
+      const actor = await hub.auth.authenticatedOwner('console', context.principal.id, context.signal)
+      await hub.auth.authorize(actor, service.method === 'GET' ? 'read' : 'write', { kind: 'agent', id: actor.agentId })
+      context.ensureCurrent()
+      const data = service.method === 'GET' ? await hub.conversation.personaLibrary() :
+        { view: await hub.conversation.savePersonaLibrary(request.body, actor, () => context.ensureCurrent()), requiresRestart: false }
+      context.ensureCurrent()
+      const serialized = JSON.stringify(data)
+      if (!hub.models.allowsText(serialized)) throw new AgentConsoleError('forbidden')
+      return { kind: 'json' as const, value: JSON.parse(serialized) as AgentConsoleJson }
+    },
+  }))
+}

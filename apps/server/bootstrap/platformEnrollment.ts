@@ -1,0 +1,154 @@
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto'
+import type { IncomingMessage } from 'node:http'
+import { AgentConsoleError, AGENT_CONSOLE_SERVICES, type AgentConsoleService, type AgentConsoleJson } from '../../../packages/core/contracts/agentConsole.js'
+import type { SqlDatabase } from '../../../packages/core/contracts/persistence.js'
+import type { PlatformAuthority } from '../../../packages/core/storage-sql/sql/infrastructure/identity.js'
+import { pairedDeviceStore, type EnrollmentRecord } from '../../../packages/core/storage-sql/execution/infrastructure/deviceEnrollment.js'
+import type { createPlatformDevices } from './platformDevices.js'
+
+const digest = (s: string) => createHash('sha256').update(s).digest()
+const matches = (sha: string, text: string) => timingSafeEqual(Buffer.from(sha, 'hex'), digest(text))
+const invalid = (): never => { throw new AgentConsoleError('invalid_request') }
+const forbidden = (): never => { throw new AgentConsoleError('forbidden') }
+const conflict = (): never => { throw new AgentConsoleError('conflict') }
+const unavailable = (): never => { throw new AgentConsoleError('unavailable') }
+function record(data: AgentConsoleJson, names: string[]) {
+  if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).length !== names.length ||
+      names.some(name => !Object.hasOwn(data,name))) return invalid()
+  return data as Record<string, AgentConsoleJson>
+}
+
+type Ticket = { hash: string; expiresAt: number; kind: EnrollmentRecord['kind']; preauthorized: boolean }
+type Options = {
+  db: SqlDatabase; auth: PlatformAuthority; devices: ReturnType<typeof createPlatformDevices>
+  current(): boolean; selfId: string; publicOrigin: string | undefined
+}
+
+export async function platformEnrollment({ db, auth, devices, current, selfId, publicOrigin }: Options) {
+  const store = pairedDeviceStore(db, auth.scope)
+  // Only the digest of a 3 minute invitation is retained. Restart invalidates unclaimed invitations.
+  const tickets = new Map<string, Ticket>()
+  const issuance: number[] = []
+  let nextWindow = 0, calls = 0
+  let endpoint: string | undefined
+  if (publicOrigin) {
+    const origin = new URL(publicOrigin)
+    if (origin.origin !== publicOrigin || origin.protocol !== 'https:' &&
+        !(origin.protocol === 'http:' && ['127.0.0.1','[::1]','localhost'].includes(origin.hostname))) return unavailable()
+    endpoint = origin.origin
+  }
+  const register = (row: EnrollmentRecord) => {
+    const { deviceId, tokenSha256, name, platform, kind, createdAt } = row
+    devices.addPaired({ deviceId, tokenSha256, name, platform, kind, createdAt }, row.preauthorized)
+  }
+  for (const row of await store.list()) {
+    if (devices.isStatic(row.deviceId,row.tokenSha256) || row.deviceId === selfId) throw new Error('Conflicting paired device')
+    if (row.status === 'approved') register(row)
+  }
+  function issue(body: AgentConsoleJson) {
+    const { kind, preauthorizeLinux } = record(body,['kind','preauthorizeLinux'])
+    if ((kind !== 'Desktop' && kind !== 'HostAgent') || typeof preauthorizeLinux !== 'boolean' ||
+        (preauthorizeLinux && kind !== 'HostAgent')) return invalid()
+    const now = Date.now()
+    while (issuance.length && issuance[0]! <= now - 60000) issuance.shift()
+    for (const [id, row] of tickets) if (row.expiresAt <= now) tickets.delete(id)
+    if (!endpoint || issuance.length >= 20 || !current()) return unavailable()
+    issuance.push(now)
+    const bootstrap = { version: 2, hub: endpoint, invitationId: randomUUID(), secret: randomBytes(32).toString('base64url'), expiresAt: now + 180000 }
+    tickets.set(bootstrap.invitationId, { hash: digest(bootstrap.secret).toString('hex'), kind,
+      expiresAt: bootstrap.expiresAt, preauthorized: preauthorizeLinux })
+    const bundle = Buffer.from(JSON.stringify(bootstrap)).toString('base64url')
+    return { bootstrap, deepLink: 'shiloh://enroll?bundle=' + bundle,
+      ...(preauthorizeLinux ? { command: "node scripts/host-agent.mjs --enroll-stdin <<'SHILOH'\n" + bundle + "\nSHILOH" } : {}) }
+  }
+  async function claim(data: AgentConsoleJson) {
+    const { invitationId, secret, name, platform, tokenSha256 } = record(data,['invitationId','secret','name','platform','tokenSha256'])
+    if (typeof invitationId !== 'string' || typeof secret !== 'string' || !/^[a-zA-Z0-9_-]{43}$/u.test(secret) ||
+        typeof name !== 'string' || !/^[\p{L}\p{N}_. -]{1,64}$/u.test(name) || !name.trim() ||
+        (platform !== 'windows' && platform !== 'linux' && platform !== 'macos') ||
+        typeof tokenSha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(tokenSha256)) return invalid()
+    const ticket = tickets.get(invitationId)
+    if (!ticket || !matches(ticket.hash, secret) || ticket.expiresAt <= Date.now() ||
+        (ticket.preauthorized && platform !== 'linux')) return forbidden()
+    tickets.delete(invitationId)
+    const deviceId = 'node-' + randomUUID()
+    const verificationCode = randomInt(1000000).toString().padStart(6,'0')
+    const row: EnrollmentRecord = { deviceId, tokenSha256, platform, name: name.trim(), kind:ticket.kind, createdAt:Date.now(),
+      expiresAt:ticket.expiresAt, preauthorized:ticket.preauthorized, status:ticket.preauthorized?'approved':'pending',
+      ...(!ticket.preauthorized ? { verificationCode } : {}) }
+    await db.transaction(async tx => {
+      // Serialize simultaneous claims under the already-provisioned owner, including on remote databases.
+      const owner = await tx.one('SELECT user_id FROM platform_users WHERE tenant_id=? AND owner_user_id=? AND user_id=?' + tx.forUpdate,
+        [auth.scope.tenantId,auth.scope.ownerUserId,auth.scope.ownerUserId])
+      if (!owner || devices.isStatic(deviceId,tokenSha256) || (await store.list(tx)).some(other => other.tokenSha256 === tokenSha256)) return conflict()
+      if (!current() || ticket.expiresAt <= Date.now()) return forbidden()
+      await store.insert(tx,row)
+    })
+    if (ticket.preauthorized) register(row)
+    return { deviceId, verificationCode, status:row.status }
+  }
+  async function list(container: boolean) {
+    const rows = await store.list()
+    const result = devices.enrollmentList({ deviceId:selfId, kind:'HubSelfNode', name:selfId, environment:container?'container':'process' })
+    const links = new Map(result.devices.map(row => [row.deviceId,row.online]))
+    const dynamic = new Set(rows.map(row => row.deviceId))
+    return { ...result, ...(endpoint ? { endpoint } : {}), devices: [
+      ...rows.map(({deviceId,kind,platform,name,createdAt,expiresAt,status,verificationCode}) =>
+        ({deviceId,kind,platform,name,createdAt,expiresAt,status,online:links.get(deviceId) === true,...(verificationCode?{verificationCode}:{})})),
+      ...result.devices.filter(row => !dynamic.has(row.deviceId)).map(row => ({ ...row, configurationManaged: true })),
+    ] }
+  }
+  function services(container: boolean): AgentConsoleService[] {
+    return AGENT_CONSOLE_SERVICES.filter(s => s.operation.startsWith('enrollment.')).map(service => ({
+      ...service, maxBodyBytes: 2048,
+      async handle(req,guard) {
+        if (guard.principal.via !== 'session') return forbidden()
+        const actor = await auth.authenticatedOwner('console',guard.principal.id,guard.signal)
+        await auth.authorize(actor, service.method === 'GET' ? 'read' : 'administer',{kind:'device',id:selfId})
+        guard.ensureCurrent()
+        if (service.operation === 'enrollment.list') return {kind:'json', value: await list(container) as AgentConsoleJson}
+        if (service.operation === 'enrollment.invite') return {kind:'json', value:issue(req.body)}
+        if (service.operation !== 'enrollment.decision') return forbidden()
+        const approval = req.body && typeof req.body === 'object' && 'decision' in req.body && req.body.decision === 'approve'
+        const {deviceId,decision,verificationCode} = record(req.body,['deviceId','decision',...(approval ? ['verificationCode'] : [])])
+        if (typeof deviceId !== 'string' || !['approve','deny','revoke'].includes(String(decision)) || typeof decision !== 'string') return invalid()
+        const row = await db.transaction(async tx => {
+          await auth.assertCurrent(tx, actor)
+          const row = await store.read(deviceId,tx)
+          if (!row || row.status !== (decision==='revoke'?'approved':'pending') ||
+              decision === 'approve' && (!row.verificationCode || row.verificationCode !== verificationCode)) return conflict()
+          guard.ensureCurrent()
+          row.status = decision==='approve' ? 'approved' : decision==='deny' ? 'denied' : 'revoked'
+          delete row.verificationCode
+          await store.update(tx,row)
+          return row
+        })
+        if (row.status === 'approved') register(row)
+        if (row.status === 'revoked') devices.removePaired(row.deviceId)
+        return {kind:'json',value:{status:row.status}}
+      },
+    }))
+  }
+  return {
+    services,
+    bind(host: string, port: number) {
+      if (!publicOrigin && ['127.0.0.1','::1'].includes(host)) endpoint = 'http://' + (host === '::1' ? '[::1]' : host) + ':' + port
+    },
+    async receive(route:string, req:IncomingMessage, data:AgentConsoleJson): Promise<AgentConsoleJson> {
+      if (!current() || !endpoint || !devices.secure(req) || req.headers.origin || req.headers.cookie || req.headers['x-console-token'] ||
+          req.headers.forwarded || req.headers['x-forwarded-proto'] || req.headers['x-forwarded-for'] || req.headers['x-forwarded-host'] ||
+          req.headers.host !== new URL(endpoint).host) return forbidden()
+      const now = Date.now()
+      if (now >= nextWindow) { calls = 0; nextWindow = now + 60000 }
+      if (++calls > 120) return unavailable()
+      if (route === '/device/v2/enroll' && !req.headers.authorization) return claim(data)
+      if (route !== '/device/v2/enrollment-status') return forbidden()
+      const {deviceId} = record(data,['deviceId'])
+      const token = /^Bearer ([a-zA-Z0-9_-]{43})$/u.exec(req.headers.authorization ?? '')?.[1]
+      if (!token || typeof deviceId !== 'string') return forbidden()
+      const row = await store.read(deviceId)
+      if (!row || !matches(row.tokenSha256,token)) return forbidden()
+      return {status:row.status}
+    },
+  }
+}

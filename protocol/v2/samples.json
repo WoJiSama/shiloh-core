@@ -155,6 +155,35 @@
       "revision": 1
     },
     {
+      "type": "cli_turn_offer",
+      "taskId": "taskId-1",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1,
+      "expiresAt": 1,
+      "workspaceId": "workspaceId-1",
+      "profileId": "profileId-1",
+      "sessionId": "sessionId-1",
+      "briefingId": "briefingId-1",
+      "briefingSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "adapter": "codex",
+      "mode": "controlled_write",
+      "allowNativeSubagents": true,
+      "continueSession": true,
+      "workflowPhase": "execute",
+      "workflowResumeId": "native-1",
+      "runId": "run-1",
+      "worktreeId": "tree-1"
+    },
+    {
+      "type": "receipt",
+      "executionId": "exec-2",
+      "leaseGeneration": 1,
+      "status": "succeeded",
+      "workflowSessionId": "native-1",
+      "workflowPlan": "Review changes",
+      "evidenceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
       "type": "receipt_ack",
       "executionId": "exec-1",
       "leaseGeneration": 2,
@@ -471,6 +500,34 @@
       "executionId": "executionId-1",
       "leaseGeneration": 1,
       "credits": 32769
+    },
+    {
+      "type": "cli_turn_offer",
+      "taskId": "taskId-1",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1,
+      "expiresAt": 1,
+      "workspaceId": "workspaceId-1",
+      "profileId": "profileId-1",
+      "sessionId": "sessionId-1",
+      "briefingId": "briefingId-1",
+      "briefingSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mode": "read_only",
+      "allowNativeSubagents": true
+    },
+    {
+      "type": "cli_turn_offer",
+      "taskId": "taskId-1",
+      "executionId": "executionId-1",
+      "leaseGeneration": 1,
+      "expiresAt": 1,
+      "workspaceId": "workspaceId-1",
+      "profileId": "profileId-1",
+      "sessionId": "sessionId-1",
+      "briefingId": "briefingId-1",
+      "briefingSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "adapter": "dsh",
+      "mode": "controlled_write"
     }
   ]
 }

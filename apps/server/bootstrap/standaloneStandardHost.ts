@@ -1,24 +1,21 @@
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
-import { AGENT_CONSOLE_SERVICES, type AgentConsoleService } from '../../../packages/core/contracts/agentConsole.js'
-import { createAgentManagementBindings } from '../modules/runtime/infrastructure/agentManagementBindings.js'
-import { createAgentSecretTextCheck } from '../../../plugins/channel-qq/modules/messaging/infrastructure/agentSecretText.js'
-import { createAgentDiagnostics } from '../../../plugins/channel-qq/modules/runtime/infrastructure/agentDiagnostics.js'
-import { openAgentOperationJournal } from '../../../plugins/channel-qq/modules/runtime/infrastructure/agentOperationJournal.js'
-import { createStandaloneAgentCandidateValidator, type readStandaloneAgentConfig } from './standaloneAgentConfig.js'
-import { nextStandaloneConfigDatabaseContent } from './standaloneAgentConfigDatabase.js'
-import { checkStandaloneAgentConfigDatabaseDestination, publishStandaloneAgentConfigDatabase } from './standaloneAgentConfigSources.js'
+import { randomUUID } from 'node:crypto'
+import { AGENT_CONSOLE_SERVICES, type AgentConsoleJson } from '../../../packages/core/contracts/agentConsole.js'
+import { databaseUrl } from '../../../packages/core/storage-sql/sql/infrastructure/database.js'
+import { isStandaloneConfigDatabase, nextStandaloneConfigDatabaseContent } from './standaloneAgentConfigDatabase.js'
+import { checkStandaloneAgentConfigDatabaseDestination, publishStandaloneAgentConfigDatabase, readStandaloneAgentSourceSnapshot, isStandaloneAgentSourceSnapshotCurrent } from './standaloneAgentConfigSources.js'
+import { readConfigJson, readStandaloneConfigDocument } from './standaloneAgentConfigDocument.js'
+import { modelDataDir } from './standaloneModelCredentials.js'
+import { readStandaloneAgentConsoleConfig } from './standaloneAgentConsoleConfig.js'
+import { resolvePlatformIdentity } from '../modules/runtime/domain/platformIdentity.js'
 import { readContainerSetupTicket } from './containerSetupTicket.js'
-import { acquirePlatformHost } from './platformHostAuthority.js'
 import { createStandaloneAgentConsole } from './standaloneAgentConsole.js'
 import { openStandaloneAgentConsoleAuth } from './standaloneAgentConsoleAuth.js'
-import { createStandaloneAgentConsolePersistence } from './standaloneAgentConsolePersistence.js'
-import { createStandaloneAgentConsoleServices } from './standaloneAgentConsoleServices.js'
-import { createStandaloneAgentWorkspace } from './standaloneAgentWorkspace.js'
-import { standaloneAgentSecrets } from './standaloneAgentSecrets.js'
-import { createStandaloneJarvisRuntime } from './standaloneJarvisRuntime.js'
-
-type Config = ReturnType<typeof readStandaloneAgentConfig>
+import { openPlatformHub } from './platformHub.js'
+import { createPlatformPersonaServices, platformServices } from './platformServices.js'
+import { createPlatformOwnerData } from './platformOwnerData.js'
+import type { readStandaloneAgentConfig } from './standaloneAgentConfig.js'
 
 export function initializeStandardHost(file: string, options:{container?:boolean}={}) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
@@ -32,137 +29,125 @@ export function initializeStandardHost(file: string, options:{container?:boolean
     personas: undefined,
   }
   const content = nextStandaloneConfigDatabaseContent(sources)
-  createStandaloneAgentCandidateValidator(destination, process.env, { sourceSnapshot: {
-    hostFile: destination, sources, versions: content.versions,
-  } })(sources)
   publishStandaloneAgentConfigDatabase(destination, content, () => {})
 }
 
-/** Same kernel, device gateway, butler, auth, configuration CAS and console as a channel host. */
-export async function openStandardHost(config: Config, options: {
-  signal: AbortSignal
-  onLost(): void
-  sessions?: unknown
-  onCommitted?(revision: string): void
-  onFailure?: NonNullable<Parameters<typeof createAgentDiagnostics>[0]>['onFailure']
-}) {
-  if (config.usesChannelRuntime) throw new Error('Detected channel configuration in a local-only host')
-  config.checkBindings()
-  options.signal.throwIfAborted()
-  const lease = acquirePlatformHost({ ...config, onLost: options.onLost })
-  const shutdown = new AbortController()
-  const signal = AbortSignal.any([shutdown.signal, options.signal])
-  const authority = { signal, isCurrent: () => !signal.aborted && lease.isCurrent() }
-  let runtime: ReturnType<typeof createStandaloneJarvisRuntime> | undefined
-  let auth: Awaited<ReturnType<typeof openStandaloneAgentConsoleAuth>> | undefined
-  let server: ReturnType<typeof createStandaloneAgentConsole> | undefined
-  let journal: Awaited<ReturnType<typeof openAgentOperationJournal>> | undefined
-  let closing: Promise<void> | undefined
-  const secrets = new Set(standaloneAgentSecrets(config, process.env))
-  let permits = createAgentSecretTextCheck([...secrets])
-  const allowsText = Object.defineProperty((value:string) => permits(value),'maxSecretLength',{get:()=>permits.maxSecretLength??0})
-  const diagnostics = createAgentDiagnostics({
-    logger: console, allowsLabel: allowsText,
-    sink: { async append(event, observe) { return await journal?.append(event, observe) ?? false } },
-    ...(options.onFailure ? { onFailure: options.onFailure } : {}),
-    get configurationRevision() { return config.sourceSnapshot.revision },
+type FullConfig = ReturnType<typeof readStandaloneAgentConfig>
+type Options = Parameters<FullConfig['openLocalConsoleHost']>[1]
+/** Route fresh installations to the same SQLite host as remote databases.
+ * An existing pre-v27 store must never silently appear as a new empty workspace. */
+export function isStandardStartup(file: string) {
+  file = path.resolve(file)
+  if (!isStandaloneConfigDatabase(file) || !existsSync(file)) return false
+  const snapshot = readStandaloneAgentSourceSnapshot(file)
+  const raw = readConfigJson(snapshot.sources.host)
+  if (raw.assembly !== 'standard' || (Array.isArray(raw.connections) && raw.connections.length)) return false
+  if (typeof raw.instance !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/u.test(raw.instance)) throw new Error('Invalid standard instance')
+  return !existsSync(path.join(modelDataDir(file,raw.instance,raw.dataDir),'jarvis-unified.sqlite'))
+}
+export function readStandardConfig(file:string, env:NodeJS.ProcessEnv = process.env) {
+  const sourceSnapshot = readStandaloneAgentSourceSnapshot(path.resolve(file))
+  const raw = readConfigJson(sourceSnapshot.sources.host)
+  if (raw.assembly !== 'standard' || raw.version !== 1 || typeof raw.instance !== 'string' ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/u.test(raw.instance) ||
+    raw.connections !== undefined && (!Array.isArray(raw.connections) || raw.connections.length > 0)) throw new Error('Expected standalone standard configuration')
+  const identity = resolvePlatformIdentity(raw.identity,raw.instance)
+  const dataDir = modelDataDir(file,raw.instance,raw.dataDir)
+  if (existsSync(path.join(dataDir,'jarvis-unified.sqlite'))) throw new Error('Existing local data requires offline migration')
+  const settings = readStandaloneAgentConsoleConfig(raw.console ?? {enabled:true,allowSetup:true},{
+    directory:path.dirname(path.resolve(file)),dataDir,env,requireCredentials:true,
   })
-  const close = () => closing ??= (async () => {
-    shutdown.abort()
-    const errors: unknown[] = []
-    for (const step of [
-      () => runtime?.closeTransports(), () => server?.close(), () => runtime?.close(), () => auth?.close(),
-      () => diagnostics.flush(), async () => { if (journal && !await journal.close()) throw new Error('Journal flush failed') }, () => lease.close(),
-    ]) {
-      try { await step() } catch (error) { errors.push(error) }
-    }
-    if (errors.length) throw new AggregateError(errors, 'Failed to drain standard host')
+  return { sourceSnapshot,identity,instance:raw.instance,dataDir,console:settings,usesChannelRuntime:false,env }
+}
+
+export async function openStandardHost(config: FullConfig | ReturnType<typeof readStandardConfig>, options:Options) {
+  if (config.usesChannelRuntime) throw new Error('External transports must register separately')
+  const env = 'env' in config ? config.env : process.env
+  const url=databaseUrl(env)
+  // Existing local installations can supply the original console extensions. They cannot create a remote shadow database.
+  if (!url && 'openLocalConsoleHost' in config && !env.SHILOH_WORKFLOW_DEVICES_CONFIG) {
+    return config.openLocalConsoleHost(config,options)
+  }
+  const {identity,instance,sourceSnapshot,dataDir,console:settings}=config
+  const host = readStandaloneConfigDocument(sourceSnapshot.sources.host,sourceSnapshot.sources.format).toJS()
+  const source=sourceSnapshot.sources
+  const platform=await openPlatformHub({identity,instance,host,dataDir,env,signal:options.signal,onLost:options.onLost,
+    personas:readStandaloneConfigDocument(source.personas,source.format).toJS(),
+    bindings:readStandaloneConfigDocument(source.bindings,source.format).toJS()})
+  const authority={signal:options.signal,isCurrent:()=>platform.current() && isStandaloneAgentSourceSnapshotCurrent(sourceSnapshot)}
+  let auth:Awaited<ReturnType<typeof openStandaloneAgentConsoleAuth>>|undefined
+  let server:ReturnType<typeof createStandaloneAgentConsole>|undefined
+  let closed:Promise<void>|undefined
+  const close=()=>closed??=(async()=>{
+    try { await platform.devices.close(); await server?.close() }
+    finally { try { await auth?.close() } finally { await platform.close() } }
   })()
   try {
-    journal = await openAgentOperationJournal({ dataDir: config.dataDir, ...config.operationLogging, allowsText })
-    const persistence = createStandaloneAgentConsolePersistence({
-      enabled: config.console.enabled, hostFile: config.sourceSnapshot.hostFile, loaded: config.sourceSnapshot, authority,
-      ...(options.onCommitted ? { onCommitted(revision: string) {
-        // Keep authority valid until the committed response reaches its client.
-        void Promise.resolve(server?.close('restart')).then(() => options.onCommitted?.(revision)).catch(options.onLost)
-      } } : {}),
-      providerEnv: process.env,
-      prepareLiveUpdate(section, sources) {
-        const next = config.prepareLiveUpdate(section, sources)
-        const updated = createAgentSecretTextCheck([...secrets, ...next.secrets])
-        return snapshot => {
-          for (const value of next.secrets) if (value) secrets.add(value)
-          permits = updated
-          next.apply(snapshot)
-        }
-      },
-      resolveStoredProviderKey: (slot, index) => config.modelPools[slot]?.entries[index]?.backend.apiKey,
-      resolveServiceKey: slot => slot === 'tools.search' ? config.tools.search?.apiKey :
-        config.semanticMemory[slot === 'semanticMemory.embedding' ? 'embedding' : 'rerank']?.apiKey,
-      validateCandidate: createStandaloneAgentCandidateValidator(config.sourceSnapshot.hostFile, process.env, { sourceSnapshot: config.sourceSnapshot }),
-    })
-    const current = () => authority.isCurrent() && persistence.execution.isCurrent()
-    const executionSignal = AbortSignal.any([signal, persistence.execution.signal])
-    const guardedFetch: typeof fetch = (url, init) => {
-      if (!current()) throw new Error('Host authorization expired')
-      return fetch(url, { ...init, redirect: 'error', signal: init?.signal ? AbortSignal.any([executionSignal, init.signal]) : executionSignal })
+    const services=[...platformServices(platform,{conversation:true}), ...createPlatformPersonaServices(platform)]
+    const ownerOnly = [...platform.preferenceServices, ...createPlatformOwnerData(platform)]
+    for (const service of ownerOnly) services.push({...service,async handle(request,ctx){
+      if (ctx.principal.via==='token' || !service.handle) throw new Error('Owner console required')
+      const actor=await platform.auth.authenticatedOwner('console',ctx.principal.id,ctx.signal)
+      await platform.auth.authorize(actor,service.method==='GET'?'read':'write',{kind:'agent',id:identity.agentId})
+      ctx.ensureCurrent()
+      return service.handle(request,ctx)
+    }})
+    const epoch=randomUUID()
+    const state=()=>({processEpoch:epoch,loadedRevision:sourceSnapshot.revision,storedRevision:sourceSnapshot.revision,
+      phase:'active',requiresRestart:false})
+    const read=(operation:string, get:()=>unknown)=>{
+      const definition=AGENT_CONSOLE_SERVICES.find(s=>s.operation===operation)!
+      services.push({...definition,async handle(_,ctx){
+        const actor=await platform.auth.authenticatedOwner('console',ctx.principal.id,ctx.signal)
+        await platform.auth.authorize(actor,'read',{kind:'agent',id:identity.agentId})
+        const value=await get()
+        ctx.ensureCurrent()
+        return {kind:'json',value:value as AgentConsoleJson}
+      }})
     }
-    if (!current()) throw new Error('Host configuration changed during startup')
-    const { agentId, ownerUserId } = config.identity
-    runtime = createStandaloneJarvisRuntime({
-      tenantId: config.identity.tenantId, principalId: config.identity.principalId, deviceId: config.identity.deviceId,
-      channels: { qq: false, dingtalk: false, voice: config.voiceChannel },
-      dataDir: config.dataDir, agentId, ownerUserId, personaLiving: config.personaLiving,
-      scopedOwner: lease.scopedOwner, qqLegacyScopeOwner: null, diagnostics, allowsText,
-      resolveChatBackend: () => config.modelPools.model.entries[0]!.backend,
-      get chatPool() { return config.modelPools.model },
-      resolveEmbeddingBackend: () => {
-        const emb = config.semanticMemory.embedding
-        return config.semanticMemory.enabled && emb ? { apiUrl: emb.baseUrl, apiKey: emb.apiKey, model: emb.name } : null
-      },
-      fetch: guardedFetch, fetchDirect: guardedFetch,
+    read('host.readiness',()=>({ready:authority.isCurrent(),accounts:[],configuration:state(),managedRestart:false,
+      database:platform.dialect,cache:platform.cache.status()}))
+    read('config-state.read',state)
+    read('workspace.read',()=>({mode:'standalone',version:1,observedAt:Date.now(),revision:sourceSnapshot.revision,
+      agents:[{id:identity.agentId,name:identity.agentId,personaId:'default',personaName:identity.agentId,conversations:[]}],
+      connections:[],configState:state(),cognition:{status:'planned'},capabilities:services.map(s=>({operation:s.operation,
+        scope:s.scope,status:'available',effect:s.method==='GET'?'read':'write',reason:''}))}))
+    read('jarvis.devices.read',()=>({devices:platform.devices.status()}))
+    read('tasks.list',async()=>({tasks:await platform.executions.recentTaskCenter(identity),sessions:[],selfDeviceId:identity.deviceId}))
+    read('nodes.list',()=>platform.devices.nodesList())
+    services.push(...platform.enrollment.services(!!settings.containerSetup))
+    read('account-pool.read',async()=>{
+      const {channels, keys} = await platform.pool.snapshot(platform.auth.scope)
+      return {managedBy:'platform', settings:{cliStrategy:'ordered',apiStrategy:'CacheFirst',accountSwitch:'auto_quiet',scenes:{}},
+        entries:channels.map(channel=>({
+          id:channel.channelId,track:channel.track,provider:channel.provider,label:channel.channelId,
+          quotaSubjectId:channel.channelId,enabled:channel.enabled,windows:[],localCooldownUntil:null,
+          ...(channel.track==='api'?{model:channel.aliases.model,configured:keys.some(key=>key.channelId===channel.channelId)}:
+            {deviceId:channel.deviceId,profileId:channel.profileId}),
+        }))}
     })
-    const hub = runtime
-    executionSignal.addEventListener('abort', () => { void hub.closeTransports().catch(options.onLost) }, { once: true })
-    await hub.start()
-    executionSignal.throwIfAborted()
-    const settings = config.console
+    read('automation.list',async()=>({rules:(await platform.engine.list(platform.auth.scope)).map(item=>item.graph).filter(g=>
+      g.nodes.some(n=>n.triggerMode==='schedule')).map(g=>({id:g.id,source:{kind:'cron',expression:g.nodes.find(n=>n.kind==='trigger')?.schedule}})),records:[]}))
     let address
     if (settings.enabled) {
-      const bindings = createAgentManagementBindings(config.loadedBindings)
-      auth = await openStandaloneAgentConsoleAuth({
-        ...(settings.containerSetup ? {containerSetup:true,setupTicket:readContainerSetupTicket(process.env.SHILOH_SETUP_TICKET_FILE)} : {}),
-        userFile: settings.userFile, authority, allowSetup: settings.allowSetup, secureCookies: settings.secureCookies,
-        ...(settings.tokenEnv ? { tokenEnv: settings.tokenEnv } : {}),
-        ...(settings.legacyUserFile ? { legacyUserFile: settings.legacyUserFile } : {}),
-        policy: {
-          operations: [...AGENT_CONSOLE_SERVICES.map(service => service.operation), 'bindings.list', 'bindings.read', 'agents.read', 'connections.read', 'observe.host', 'transfers.files', 'transfers.clipboard'],
-          authorize: async (_principal, _operation, binding) => binding ? 'denied' : 'allowed',
-        },
-      }, options.sessions)
-      const services: AgentConsoleService[] = [
-        ...createStandaloneAgentConsoleServices({ bindings, auth, config: persistence.config,
-          providers: persistence.providers, configuration: persistence.configuration, configState: persistence.state, commits: persistence.commits }),
-        ...hub.services,
-        { ...AGENT_CONSOLE_SERVICES.find(service => service.operation === 'host.readiness')!, async handle(_request, context) {
-          return { kind: 'json', value: { ready: current(), accounts: [], configuration: persistence.state(context), managedRestart: false } }
-        } },
-      ]
-      services.push(createStandaloneAgentWorkspace({ bindings, auth, agents: () => config.workspaceAgents,
-        connections: () => [], services: () => services, configState: persistence.state }))
-      server = createStandaloneAgentConsole({ channelActions:hub.channelActions, cliBriefing:hub.wsDeviceV2.claimBriefing, cliConfig:hub.cliConfig, automation:hub.automation, transfers: hub.transfers, enrollment: hub.enrollment, frontendDir: settings.frontendDir, host: settings.host, port: settings.port,
-        authority, bindings, auth, services, execution: persistence.execution, commits: persistence.commits,
-        allowsResponse: body => allowsText(typeof body === 'string' ? body : Buffer.from(body).toString('utf8')) })
-      hub.wsDeviceServer.attachToHttpServer(server.server)
-      hub.wsDeviceV2.attachToHttpServer(server.server)
-      hub.deviceOtaService.attachHttpDownloadRoute(server.server)
-      address = await server.listen()
+      auth=await openStandaloneAgentConsoleAuth({
+        authority,userFile:settings.userFile,env,allowSetup:settings.allowSetup,secureCookies:settings.secureCookies,
+        ...(settings.tokenEnv?{tokenEnv:settings.tokenEnv}:{}),
+        ...(settings.containerSetup ? {containerSetup:true,setupTicket:readContainerSetupTicket(env.SHILOH_SETUP_TICKET_FILE)}:{}),
+        policy:{operations:[...services.map(s=>s.operation),'bindings.list','bindings.read'],
+          authorize:async(actor,operation,binding)=>binding || actor.via === 'token' &&
+            operation !== 'workflows.trigger' && operation !== 'workflows.run' ? 'denied' : 'allowed'},
+      },options.sessions)
+      server=createStandaloneAgentConsole({auth,services,authority,bindings:{list:()=>[],resolve:()=>undefined},
+        secureNodeRead:platform.devices.secure,enrollment:platform.enrollment,
+        frontendDir:settings.frontendDir,host:settings.host,port:settings.port,
+        channelInbound:platform.channels.receive,workflowGithub:platform.github,workflowQuota:platform.observeQuota,
+        cliBriefing:platform.devices.claimBriefing,secureBriefing:platform.devices.secure,
+        allowsResponse:body=>platform.models.allowsText(typeof body==='string'?body:Buffer.from(body).toString('utf8'))})
+      platform.devices.attachToHttpServer(server.server)
+      address=await server.listen()
     }
-    if (!current()) throw new Error('Host authorization expired')
-    diagnostics.emit({ stage: 'host', operation: 'host_start', outcome: 'succeeded' })
-    return { runtime: hub, address, close, captureSessions: () => auth?.captureRestartSessions() }
-  } catch (error) {
-    await close()
-    throw error
-  }
+    if (!authority.isCurrent()) throw new Error('Platform authority expired during startup')
+    return {runtime:{platform},address,close,captureSessions:()=>auth?.captureRestartSessions()}
+  } catch(error) { await close(); throw error }
 }

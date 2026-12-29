@@ -280,6 +280,14 @@
         },
         "artifactId": {
           "$ref": "#/$defs/Identifier"
+        },
+        "workflowPlan": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        "workflowSessionId": {
+          "$ref": "#/$defs/Identifier"
         }
       }
     },
@@ -541,6 +549,80 @@
         "briefingSha256": {
           "type": "string",
           "pattern": "^[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "adapter": {
+          "type": "string",
+          "enum": [
+            "codex",
+            "agy",
+            "dsh"
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "read_only",
+            "controlled_write"
+          ]
+        },
+        "allowNativeSubagents": {
+          "type": "boolean"
+        },
+        "continueSession": {
+          "type": "boolean"
+        },
+        "workflowPhase": {
+          "type": "string",
+          "enum": ["plan", "execute"]
+        },
+        "workflowResumeId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "runId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "worktreeId": {
+          "$ref": "#/$defs/Identifier"
+        }
+      },
+      "if": {
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "const": "controlled_write"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "adapter",
+          "runId",
+          "worktreeId"
+        ]
+      },
+      "else": {
+        "allOf": [
+          {
+            "not": {
+              "required": [
+                "runId"
+              ]
+            }
+          },
+          {
+            "not": {
+              "required": [
+                "worktreeId"
+              ]
+            }
+          }
+        ],
+        "properties": {
+          "allowNativeSubagents": {
+            "const": false
+          }
         }
       }
     },

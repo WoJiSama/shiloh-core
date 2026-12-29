@@ -4,8 +4,13 @@ let startupStage = 'artifacts'
 try {
   await ensureBackendArtifacts()
   startupStage = 'host'
-  const { main } = await import('../dist/backend/bootstrap/standaloneAgent.js')
-  await main(process.argv.slice(2), { restartOnConfigSave: true })
+  const { startStandard, useStandardStartup } = await import('./start-standard.mjs')
+  if (await useStandardStartup(process.argv.slice(2))) {
+    await startStandard(process.argv.slice(2))
+  } else {
+    const { main } = await import('../dist/backend/bootstrap/standaloneAgent.js')
+    await main(process.argv.slice(2), { restartOnConfigSave: true })
+  }
 } catch (error) {
   // Match known diagnostic classes, but never echo arbitrary exception content.
   const value = error && typeof error === 'object' ? Object.getOwnPropertyDescriptor(error, 'message')?.value : undefined
