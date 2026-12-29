@@ -168,6 +168,23 @@ test('WAL-mode config is rejected without SQLite creating sidecars beside an off
   assert.equal(existsSync(target), false)
 })
 
+test('non-rehearsal production migration succeeds when host.console declares tokenEnv', t => {
+  const { target, cli } = setup(t, host => {
+    host.console = { enabled: true, host: '0.0.0.0', port: 8787, tokenEnv: 'SHILOH_AGENT_CONSOLE_TOKEN', allowSetup: false }
+  }, ['--offline'])
+  for (const op of ['dry-run', 'apply', 'verify']) {
+    const res = cli(op, 're-seal', 'shiloh-production')
+    assert.equal(res.status, 0, op + ' ' + res.stderr)
+    assert.equal(JSON.parse(res.stdout).unresolvedCount, 0)
+  }
+  const parsed = backend.hostConfig.readStandardConfig(path.join(target, 'config', 'agent-config.sqlite'), {
+    SHILOH_AGENT_CONSOLE_TOKEN: 'test-production-console-token-1234',
+  })
+  assert.equal(parsed.console.host, '0.0.0.0')
+  assert.equal(parsed.console.port, 8787)
+  assert.equal(parsed.console.tokenEnv, 'SHILOH_AGENT_CONSOLE_TOKEN')
+})
+
 test('retired legacy QQ-era tool env slots are cleanly stripped while sealed keys inside them still block fail-closed', t => {
   const { target, cli } = setup(t, host => {
     host.tools.deltaForce = { enabled: true, apiKeyEnv: 'LEGACY_DELTA_FORCE_KEY' }

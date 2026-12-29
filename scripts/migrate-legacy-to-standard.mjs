@@ -202,7 +202,10 @@ function verifyConfig(backend, target, source, routes, host, documents, keyMode)
     targetKey = sourceKey ? modelKey(target.directory) : undefined
     if (sourceKey && targetKey && sourceKey.equals(targetKey) !== (keyMode === 'preserve-key')) block('target_key_mode_mismatch')
   } finally { sourceKey?.fill(0); targetKey?.fill(0) }
-  const parsed = backend.hostConfig.readStandardConfig(target.file, {})
+  const validationEnv = host.console?.tokenEnv
+    ? { [host.console.tokenEnv]: 'offline-migration-placeholder-token' }
+    : {}
+  const parsed = backend.hostConfig.readStandardConfig(target.file, validationEnv)
   if (parsed.instance !== target.instance || parsed.dataDir !== target.directory || !isDeepStrictEqual(
     { tenantId: parsed.identity.tenantId, ownerUserId: parsed.identity.ownerUserId, agentId: parsed.identity.agentId }, host.identity)) {
     block('target_config_verification_failed')
