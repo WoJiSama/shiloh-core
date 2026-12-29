@@ -18,7 +18,7 @@ function record(data: AgentConsoleJson, names: string[]) {
   return data as Record<string, AgentConsoleJson>
 }
 
-type Ticket = { hash: string; expiresAt: number; kind: EnrollmentRecord['kind']; preauthorized: boolean }
+type Ticket = { hash: string; expiresAt: number; kind: EnrollmentRecord['kind']; preauthorized: boolean; upgrade?: true }
 type Options = {
   db: SqlDatabase; auth: PlatformAuthority; devices: ReturnType<typeof createPlatformDevices>
   current(): boolean; selfId: string; publicOrigin: string | undefined
@@ -26,6 +26,7 @@ type Options = {
 
 export async function platformEnrollment({ db, auth, devices, current, selfId, publicOrigin }: Options) {
   const store = pairedDeviceStore(db, auth.scope)
+  const owner = [auth.scope.tenantId, auth.scope.ownerUserId] as const
   // Only the digest of a 3 minute invitation is retained. Restart invalidates unclaimed invitations.
   const tickets = new Map<string, Ticket>()
   const issuance: number[] = []
@@ -58,8 +59,60 @@ export async function platformEnrollment({ db, auth, devices, current, selfId, p
     tickets.set(bootstrap.invitationId, { hash: digest(bootstrap.secret).toString('hex'), kind,
       expiresAt: bootstrap.expiresAt, preauthorized: preauthorizeLinux })
     const bundle = Buffer.from(JSON.stringify(bootstrap)).toString('base64url')
-    return { bootstrap, deepLink: 'shiloh://enroll?bundle=' + bundle,
+    return { bootstrap, bundle, deepLink: 'shiloh://enroll?bundle=' + bundle,
       ...(preauthorizeLinux ? { command: "node scripts/host-agent.mjs --enroll-stdin <<'SHILOH'\n" + bundle + "\nSHILOH" } : {}) }
+  }
+  const upgradeReady = () => current() && endpoint?.startsWith('https:') === true
+  async function issueUpgrade() {
+    if (!upgradeReady()) return unavailable()
+    const { bootstrap, bundle } = issue({kind: 'HostAgent', preauthorizeLinux: true})
+    const ticket = tickets.get(bootstrap.invitationId)
+    if (!ticket) return unavailable()
+    ticket.upgrade = true
+    try {
+      await db.execute('INSERT INTO node_operations (tenant_id,owner_user_id,actor_user_id,record_id,state_code,revision_no,updated_ms,payload_json) VALUES (?,?,?,?,?,?,?,?)',
+        [...owner, auth.scope.actorUserId, upgradeKey(bootstrap.invitationId), 'upgrade_issued', 1, Date.now(),
+          JSON.stringify({ expiresAt: ticket.expiresAt })])
+    } catch (error) {
+      tickets.delete(bootstrap.invitationId)
+      throw error
+    }
+    return { invitationId: bootstrap.invitationId, bundle }
+  }
+  type UpgradeLink = { state_code: string; payload_json: string }
+  const upgradeKey = (invitationId: string) => 'upgrade-' + invitationId
+  async function upgradeStatus(invitationId: string): Promise<'pending' | 'online' | 'expired' | 'revoked'> {
+    const link = await db.one<UpgradeLink>('SELECT state_code,payload_json FROM node_operations WHERE tenant_id=? AND owner_user_id=? AND record_id=?',
+      [...owner, upgradeKey(invitationId)])
+    if (!link || link.state_code === 'upgrade_issued') return (tickets.get(invitationId)?.expiresAt ?? 0) > Date.now() ? 'pending' : 'expired'
+    if (link.state_code !== 'upgrade_claimed') return 'revoked'
+    const { deviceId } = JSON.parse(link.payload_json) as { deviceId: string }
+    const row = await store.read(deviceId)
+    if (!row || row.status !== 'approved' || !row.preauthorized || row.kind !== 'HostAgent' || row.platform !== 'linux') return 'revoked'
+    const connected = devices.nodesList().nodes.find(item => item.deviceId === deviceId && item.online)
+    const capabilities = connected?.capabilities ?? []
+    return capabilities.length === 2 && ['device.status', 'task.receipt'].every(id =>
+      capabilities.some(item => item.id === id && item.riskTier === 'L0_READ')) ? 'online' : 'pending'
+  }
+  async function revokeUpgrade(invitationId: string) {
+    tickets.delete(invitationId)
+    const deviceId = await db.transaction(async tx => {
+      const link = await tx.one<UpgradeLink>('SELECT state_code,payload_json FROM node_operations WHERE tenant_id=? AND owner_user_id=? AND record_id=?' + tx.forUpdate,
+        [...owner, upgradeKey(invitationId)])
+      if (!link || !['upgrade_issued', 'upgrade_claimed'].includes(link.state_code)) return
+      const { deviceId } = JSON.parse(link.payload_json) as { deviceId?: string }
+      if (deviceId && link.state_code === 'upgrade_claimed') {
+        const row = await store.read(deviceId, tx)
+        if (row?.preauthorized && row.kind === 'HostAgent') {
+          row.status = 'revoked'
+          await store.update(tx, row)
+        }
+      }
+      await tx.execute('UPDATE node_operations SET state_code=?,updated_ms=?,revision_no=revision_no+1 WHERE tenant_id=? AND owner_user_id=? AND record_id=?',
+        ['upgrade_revoked', Date.now(), ...owner, upgradeKey(invitationId)])
+      return deviceId
+    }, { mode: 'write' })
+    if (deviceId) devices.removePaired(deviceId)
   }
   async function claim(data: AgentConsoleJson) {
     const { invitationId, secret, name, platform, tokenSha256 } = record(data,['invitationId','secret','name','platform','tokenSha256'])
@@ -78,10 +131,15 @@ export async function platformEnrollment({ db, auth, devices, current, selfId, p
       ...(!ticket.preauthorized ? { verificationCode } : {}) }
     await db.transaction(async tx => {
       // Serialize simultaneous claims under the already-provisioned owner, including on remote databases.
-      const owner = await tx.one('SELECT user_id FROM platform_users WHERE tenant_id=? AND owner_user_id=? AND user_id=?' + tx.forUpdate,
+      const ownerRow = await tx.one('SELECT user_id FROM platform_users WHERE tenant_id=? AND owner_user_id=? AND user_id=?' + tx.forUpdate,
         [auth.scope.tenantId,auth.scope.ownerUserId,auth.scope.ownerUserId])
-      if (!owner || devices.isStatic(deviceId,tokenSha256) || (await store.list(tx)).some(other => other.tokenSha256 === tokenSha256)) return conflict()
+      if (!ownerRow || devices.isStatic(deviceId,tokenSha256) || (await store.list(tx)).some(other => other.tokenSha256 === tokenSha256)) return conflict()
       if (!current() || ticket.expiresAt <= Date.now()) return forbidden()
+      if (ticket.upgrade) {
+        const updated = await tx.execute('UPDATE node_operations SET state_code=?,updated_ms=?,revision_no=revision_no+1,payload_json=? WHERE tenant_id=? AND owner_user_id=? AND record_id=? AND state_code=?',
+          ['upgrade_claimed', Date.now(), JSON.stringify({ deviceId }), ...owner, upgradeKey(invitationId), 'upgrade_issued'])
+        if (updated !== 1) return forbidden()
+      }
       await store.insert(tx,row)
     })
     if (ticket.preauthorized) register(row)
@@ -107,7 +165,10 @@ export async function platformEnrollment({ db, auth, devices, current, selfId, p
         await auth.authorize(actor, service.method === 'GET' ? 'read' : 'administer',{kind:'device',id:selfId})
         guard.ensureCurrent()
         if (service.operation === 'enrollment.list') return {kind:'json', value: await list(container) as AgentConsoleJson}
-        if (service.operation === 'enrollment.invite') return {kind:'json', value:issue(req.body)}
+        if (service.operation === 'enrollment.invite') {
+          const { bundle: _bundle, ...invitation } = issue(req.body)
+          return {kind:'json', value:invitation}
+        }
         if (service.operation !== 'enrollment.decision') return forbidden()
         const approval = req.body && typeof req.body === 'object' && 'decision' in req.body && req.body.decision === 'approve'
         const {deviceId,decision,verificationCode} = record(req.body,['deviceId','decision',...(approval ? ['verificationCode'] : [])])
@@ -131,6 +192,7 @@ export async function platformEnrollment({ db, auth, devices, current, selfId, p
   }
   return {
     services,
+    issueUpgrade, upgradeReady, upgradeStatus, revokeUpgrade,
     bind(host: string, port: number) {
       if (!publicOrigin && ['127.0.0.1','::1'].includes(host)) endpoint = 'http://' + (host === '::1' ? '[::1]' : host) + ':' + port
     },

@@ -1,3 +1,12 @@
+import { coordinatorBus, childQuestion } from './coordinatorBus.js'
+import { createPlatformPet } from './platformPet.js'
+import { platformPolicy, platformInbox } from './platformPolicy.js'
+import { createDrafts } from './platformDrafts.js'
+import { createPlatformWorkspaceService } from './platformWorkspace.js'
+import { createPlatformNodeOperations } from './platformNodeOperations.js'
+import { createPlatformTransfers } from './platformTransfers.js'
+import { boundTargets, effectiveNode } from '../../../packages/core/control-plane/workflows/infrastructure/workflowGraph.js'
+import { platformRecords } from '../../../packages/core/storage-sql/sql/infrastructure/platformRecords.js'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { PlatformIdentity } from '../../../packages/core/contracts/platformIdentity.js'
@@ -147,13 +156,41 @@ export async function openPlatformHub(options: Options) {
         'SELECT notice_kind,created_ms FROM platform_notices WHERE '+partition+' ORDER BY created_ms DESC LIMIT 50',keys)
       return rows.map(row=>({kind:row.notice_kind,at:Number(row.created_ms),count:1}))
     }})
-    const cli = createPlatformCli({deviceId:identity.deviceId,env,allowsText,experience:preferences.experience})
+    const policy=platformPolicy(db,auth)
+    const draft=createDrafts(engine,models,policy,documents,schedule)
+    const inbox=()=>platformInbox(db,scope,devices.online().length)
+    const projects=createPlatformWorkspaceService({db,env,scope,allowsText,contextProvider:{
+      async getWorkspaceContext({repositoryIds,consumer}) {
+        const rules='Stay within the assigned checkout. Do not expose credentials, delete user files or publish changes.'
+        if (consumer?.includeExperience===false) return {rules}
+        const facts: Record<string,string> = {platform:process.platform,arch:process.arch,node:process.versions.node,
+          ...(consumer ? {tool:consumer.tool,device:consumer.device} : {})}
+        type Entry = {bucket:string;summary:string;criteria:{repositoryId?:string;environment?:Record<string,string>}}
+        const library=await documents.read<{entries:Entry[]}>('experience','owner')
+        const toolMemory=(library?.value.entries??[]).filter(entry=>{
+          if (entry.bucket==='global_pref') return true
+          if (entry.bucket==='repo_lesson') return repositoryIds.includes(entry.criteria.repositoryId??'')
+          if (entry.bucket!=='env_stack') return false
+          const criteria=Object.entries(entry.criteria.environment??{})
+          return criteria.length>0 && criteria.every(([key,value])=>Object.hasOwn(facts,key) && facts[key]===value)
+        }).map(entry=>entry.summary).filter(text=>Buffer.byteLength(text)<=1024 && allowsText(text)).slice(0,12)
+        return {rules,toolMemory}
+      }
+    }})
+    const nodes=createPlatformNodeOperations({db,scope,directory:dataDir,devices,enrollment,signal,env,allowsText})
+    const transfers=createPlatformTransfers({db,scope,directory:dataDir,devices,signal,env,allowsText})
+    drain.push(()=>transfers.close())
+    const enabled=async (id:string,hash:string)=>{
+      const rule=await platformRecords(db,scope,'automation_rules').get<{graphHash:string}>(id)
+      return !rule || rule.state==='enabled' && rule.value.graphHash===hash
+    }
+    const cli = createPlatformCli({workspaceService:projects,deviceId:identity.deviceId,env,allowsText,experience:preferences.experience})
     drain.push(()=>cli.close())
     const live = new WorkflowLive(allowsText)
     const jobs = new Map<string,Promise<void>>()
     const inflight = new Map<string,AbortController>()
     const scheduler=await auth.authenticatedOwner('scheduler','scheduler',signal)
-    const triggers=createPlatformTriggers({env,engine,scheduler,schedule,current,documents})
+    const triggers=createPlatformTriggers({env,engine,scheduler,schedule,current,documents,enabled})
     function schedule(runId:string) {
       if (!current() || jobs.has(runId) || jobs.size>=8) return
       const pending = advance(runId).catch(async ()=>{
@@ -182,11 +219,19 @@ export async function openPlatformHub(options: Options) {
       else schedule(runId)
       return result
     }
+    const pet=createPlatformPet({db,auth,signal,devices,engine,draft,inbox,schedule,decide,conversation,allowsText})
+    drain.push(pet.close)
     const channels = await openPlatformChannels({db,scope,signal,env,handlers:{
       authorize:(principalId,request)=>auth.authenticatedOwner('channel',principalId,request),
       allowsText,
       async handleMessage(text,actor,origin) {
         await auth.authorize(actor,'execute',{kind:'agent',id:identity.agentId})
+        if (text.startsWith('/draft ')) {
+          const result=await draft(actor,{prompt:text.slice(7),requestId:digest(origin.messageId)})
+          const url=new URL('/',env.SHILOH_CONSOLE_URL??'http://127.0.0.1:8787')
+          url.hash='/tasks?view=workflows&draftId='+encodeURIComponent(result.graph.id)
+          return result.graph.title+'\n'+url.href
+        }
         if (/^\/role(?:\s|$)/u.test(text)) {
           const match = /^\/role ([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})\s+([\s\S]+)$/u.exec(text)
           const { personas } = await conversation.personas()
@@ -214,7 +259,7 @@ export async function openPlatformHub(options: Options) {
         await auth.authorize(actor,'execute',{kind:'workflow',id:workflowId})
         const definition=await engine.get(actor,workflowId)
         if (name==='device' && (!devices.online().includes(target) ||
-          !definition.graph.nodes.some(n=>n.target?.deviceId===target))) throw new Error('Device not bound')
+          !boundTargets(definition.graph).some(n=>n.deviceId===target))) throw new Error('Device not bound')
         const requestId = digest(JSON.stringify(['channel', origin.nodeId, origin.address, origin.messageId]))
         const run=await engine.trigger(actor,workflowId,{requestId},definition.hash)
         schedule(run.id)
@@ -237,28 +282,64 @@ export async function openPlatformHub(options: Options) {
     }})
     drain.push(()=>channels.close())
     async function execute(claim:WorkflowClaim, abort:AbortSignal) {
-      const publish=(text:string)=>live.publish(claim.runId,claim.node.id,text)
+      const publish=(text:string)=>live.publish(claim.runId,claim.childId??claim.node.id,text)
       const deadline=AbortSignal.timeout(Math.max(1,claim.leaseUntilMs-Date.now()))
       const taskSignal=AbortSignal.any([signal,abort,deadline])
       let result:WorkflowCompletion
       try {
         if (!current() || !await hosts.isCurrent({...lease,...scope,now:Date.now()})) throw new Error('Lost host lease')
         taskSignal.throwIfAborted()
+        const bus=claim.node.coordinator ? coordinatorBus(claim,taskSignal,allowsText) : undefined
+        const instruction=bus?.prompt??(claim.childId?
+          'If blocked return JSON {"question":"...","category":"technical|product|permission"} in the taskBook. Do not expand your permissions.':'')
         if (claim.node.kind==='agent') {
           const inherited=claim.blackboard.input.at(-1)?.output.taskBook ?? claim.blackboard.trigger.taskBook
           if (inherited && 'path' in inherited) throw new Error('Host task book resolution required')
-          const text=await models.chat([claim.node.goal,...inherited?[inherited.content]:[]].join('\n'),taskSignal,[],claim.runId)
+          const key=[claim.runId,claim.laneId,claim.childId??(claim.node.fresh?claim.stepId:'')].join('-')
+          const goal=[claim.node.goal,...inherited?[inherited.content]:[],instruction].filter(Boolean).join('\n')
+          const text=claim.binding?.kind==='system' ? goal :
+            claim.binding?.kind==='role' ? await conversation.replyLane({...scheduler,signal:taskSignal},claim.binding.personaId,key,claim.stepId,goal) :
+            await models.chat(goal,taskSignal,[],key,claim.binding?.kind==='model'?claim.binding.model:undefined)
           if (!text || Buffer.byteLength(text)>8192) throw new Error('Task book too large')
-          result={leaseId:claim.leaseId,status:'success',output:{taskBook:{content:text,sha256:digest(text)}}}
+          result={leaseId:claim.leaseId,status:'success',output:{taskBook:{content:text,sha256:digest(text)},
+            ...(/^PASS\b/u.test(text)?{verdict:'PASS' as const}:/^FAIL\b/u.test(text)?{verdict:'FAIL' as const}:{})}}
         } else {
           const host = cli.eligible(claim) ? cli : devices
-          result=await host.execute(claim,taskSignal,publish)
+          const offered=instruction && host===cli ? {...claim,node:{...claim.node,goal:[claim.node.goal,instruction].join('\n')}}:claim
+          result=await host.execute(offered,taskSignal,publish)
+        }
+        if(bus && result.status==='success') {
+          try {result.dispatch=bus.submit(result)}
+          catch {result={leaseId:claim.leaseId,status:'failure',output:{errors:['invalid_dispatch']}}}
+        } else if(claim.childId && result.status==='success' && (claim.node.kind==='agent'||cli.eligible(claim))) {
+          const question=childQuestion(result,allowsText)
+          if(question) {
+            result.question={text:question.text}
+            if(question.technical && claim.mode!=='review') {
+              // Reserve a question against both limits before consulting a model. A failure escalates.
+              const consult=await engine.reserveConsultation(scheduler,claim)
+              if(consult) {
+                const {binding,goal}=consult
+                const prompt='Only clarify a technical detail within the original goal. For permission or product decisions reply ESCALATE.\n'+
+                  JSON.stringify({goal,question:question.text})
+                const answer=await (binding.kind==='role'?
+                  conversation.replyLane({...scheduler,signal:taskSignal},binding.personaId,claim.runId+'-questions',claim.stepId,prompt):
+                  models.chat(prompt,taskSignal,[],claim.runId,binding.kind==='model'?binding.model:undefined)).catch(()=>undefined)
+                if(answer && !/ESCALATE/iu.test(answer) && Buffer.byteLength(answer)<=1024 && allowsText(answer))
+                  result.question.answer=answer
+              }
+            }
+          }
         }
       } catch { result={leaseId:claim.leaseId,status:'unknown'} }
       // Only retry the receipt. Execution is never repeated after an ambiguous result.
       for (let attempt=0; current(); attempt++) {
         try { await engine.complete(scheduler,claim.runId,claim.stepId,result); break }
         catch (error) {
+          if (result.dispatch && error instanceof Error && 'code' in error && error.code==='invalid_request') {
+            result={leaseId:claim.leaseId,status:'failure',output:{errors:['rejected_dispatch']}}
+            continue
+          }
           if (attempt>=2 || Date.now()>=claim.leaseUntilMs) throw error
           await new Promise(resolve=>setTimeout(resolve,50*(attempt+1)))
         }
@@ -269,18 +350,29 @@ export async function openPlatformHub(options: Options) {
       inflight.set(runId,abort)
       try {
         while (current() && !abort.signal.aborted) {
+          const merge=await engine.claimMerge(scheduler,runId)
+          if(merge) {
+            const checked=await hosts.isCurrent({...lease,...scope,now:Date.now()})
+            if(!checked || abort.signal.aborted || !current() || Date.now()>=merge.deadline) break
+            const review=await projects.reviewSubtask({...merge,merge:true,signal:AbortSignal.any([signal,abort.signal])}).catch(()=>undefined)
+            await engine.finishMerge(scheduler,runId,merge.stepId,merge.attempt,
+              review?.merged?{task:review.expectedTaskHead,child:review.expectedChildHead}:undefined)
+            continue
+          }
           const batch:Promise<void>[]=[]
           for(let i=0;i<4;i++) {
             const observed=env.SHILOH_HOST_CLI_CONFIG ? await engine.getRun(scheduler,runId) : undefined
-            const needsSlot=observed?.steps.some(step=>step.state==='READY' && observed.graph.nodes.some(node=>
-              node.id===step.nodeId && node.target?.tool==='agy' && node.target.deviceId===identity.deviceId))
+            const needsSlot=observed?.steps.some(step=>{
+              const node=effectiveNode(observed,step)
+              return step.state==='READY' && node.target?.tool==='agy' && node.target.deviceId===identity.deviceId
+            })
             // Inspect native processes outside SQL. A busy editor leaves the step
             // READY for the next scheduler tick without starting a lease or billing.
             let release=needsSlot ? await cli.reserveAgySlot() : undefined
             try {
               const claim=await engine.claim(scheduler,runId,c=>cli.eligible(c) ?
-                (c.node.target?.tool!=='agy' || !!release) : devices.eligible(c) ||
-                  c.node.kind==='agent' && c.node.agentId===identity.agentId && !!c.node.goal)
+                (c.node.target?.tool!=='agy' || !!release) : (!c.node.coordinator && (!c.childId || c.node.target?.permission==='read-only') && devices.eligible(c)) ||
+                  c.node.kind==='agent' && (!!c.binding || c.node.agentId===identity.agentId) && !!c.node.goal)
               if (!claim) break
               const task=execute(claim,abort.signal)
               if (claim.node.target?.tool==='agy' && cli.eligible(claim)) {
@@ -297,8 +389,10 @@ export async function openPlatformHub(options: Options) {
       } finally { inflight.delete(runId) }
     }
     async function publishRun(run:WorkflowRun) {
+      if(run.status==='SUCCEEDED') pet.success()
+      else void pet.refresh()
       if (run.status!=='PAUSED') return
-      for (const step of run.steps.filter(step=>step.state==='WAITING_APPROVAL')) {
+      for (const step of run.steps.filter(step=>step.state==='WAITING_APPROVAL' && !step.mergeApproved && step.waitReason!=='question')) {
         const sent=await documents.read('approval_sent',step.id)
         if (sent || !env.SHILOH_CHANNEL_NODES) continue
         await channels.approval({taskId:run.id,approvalId:step.id,...(step.waitReason==='loop_limit'?{allowExtraRound:true}:{})},
@@ -308,7 +402,7 @@ export async function openPlatformHub(options: Options) {
       await notice('workflow','工作流等待主人裁决。',run.id+'-'+run.steps.length)
     }
     async function flush() {
-      await accounts.flushAlerts(scope,alert=>notice('account_disabled','模型密钥已停用，请检查号池。',alert.alertId))
+      await accounts.flushAlerts(scope,alert=>{pet.alert();return notice('account_disabled','模型密钥已停用，请检查号池。',alert.alertId)})
       if (log!==db) await budgets.flushUsage(scope,log)
       if (!env.SHILOH_CHANNEL_NODES) return
       const prefs=await readPlatformNotificationPolicy(documents)
@@ -342,7 +436,7 @@ export async function openPlatformHub(options: Options) {
       const now=new Date(clock.localDate+'T'+clock.localTime+':00Z')
       for(const {graph,hash} of await engine.list(scheduler)) {
         const trigger=graph.nodes.find(n=>n.kind==='trigger')!
-        if(trigger.triggerMode==='schedule' && trigger.schedule && scheduleMatches(trigger.schedule,now)) {
+        if(trigger.triggerMode==='schedule' && trigger.schedule && scheduleMatches(trigger.schedule,now) && await enabled(graph.id,hash)) {
           const requestId=digest(graph.id+now.toISOString().slice(0,16))
           schedule((await engine.trigger(scheduler,graph.id,{requestId},hash)).id)
         }
@@ -361,7 +455,7 @@ export async function openPlatformHub(options: Options) {
       await Promise.allSettled([...jobs.values(),ticking,background])
       if(log!==db) while((await budgets.flushUsage(scope,log))===100) { /* empty durable outbox */ }
     })
-    return { auth,engine,pool,accounts,budgets,executions,devices,enrollment,channels,models,documents,memory,conversation,cache,live,
+    return { db,auth,engine,pet,policy,inbox,projects,nodes,transfers,draft,pool,accounts,budgets,executions,devices,enrollment,channels,models,documents,memory,conversation,cache,live,
       preferenceServices:preferences.services,github:triggers.github,observeQuota:triggers.observe,
       schedule,decide,current,close,dialect:db.dialect }
   } catch (error) { await close(); throw error }

@@ -1,4 +1,6 @@
 import { readPlatformCiEvidence, validatePlatformCiPolicy, type PlatformCiPolicy } from './platformCiEvidence.js'
+import type { createPlatformWorkspaceService } from './platformWorkspace.js'
+import { workspaceContextPrompt } from './platformWorkspaceAssets.js'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
@@ -35,6 +37,7 @@ interface Settings {
   readonly fetchCi?: typeof fetch
   readonly inspectAgySlot?: () => Promise<boolean>
   readonly experience?: (claim: WorkflowClaim) => Promise<readonly string[]>
+  readonly workspaceService?: Pick<ReturnType<typeof createPlatformWorkspaceService>, 'resolveCliWorkspace'>
 }
 type Registry = Pick<ReturnType<typeof createHostCliAdapterRegistry>, 'run'> & { close?: () => void }
 function within(root: string, child: string) {
@@ -112,7 +115,9 @@ async function taskBookText(claim: WorkflowClaim, workspace: Workspace, signal: 
     return claim.node.goal
   }
   const book = validateTaskBook(supplied)
-  if ('content' in book) return book.content
+  const withLaneGoal = (content: string) => claim.laneId && claim.phase !== 'execute' && claim.node.goal?.trim()
+    ? claim.node.goal + '\n\n' + content : content
+  if ('content' in book) return withLaneGoal(book.content)
   if (!workspace.taskBookDirectory) throw new Error('host_cli_task_book_path_not_approved')
   const directory = await canonical(workspace.taskBookDirectory, 'directory')
   const file = path.resolve(directory, book.path)
@@ -121,7 +126,7 @@ async function taskBookText(claim: WorkflowClaim, workspace: Workspace, signal: 
   if (digest(content) !== book.sha256) throw new Error('host_cli_task_book_digest_mismatch')
   const text = decoder.decode(content)
   if (!text.trim() || text.includes('\0')) throw new Error('host_cli_task_book_invalid')
-  return text
+  return withLaneGoal(text)
 }
 
 function git(root: string, signal: AbortSignal, args: string[]) {
@@ -293,6 +298,8 @@ export function createPlatformCli(options: Settings, registry: Registry = create
     let worktreeRoot: string | undefined
     let activeKey: string | undefined
     let running = false
+    let managed: Awaited<ReturnType<NonNullable<Settings['workspaceService']>['resolveCliWorkspace']>> | undefined
+    let workspaceUncertain = false
     try {
       const workspace = (await config(signal)).find(item => item.workspaceId === target.workspaceId)
       const profile = workspace?.profiles[adapter]
@@ -302,16 +309,29 @@ export function createPlatformCli(options: Settings, registry: Registry = create
         return failure(claim, 'host_cli_profile_not_approved')
       }
       const root = await canonical(workspace.root, 'directory')
-      const prompt = await taskBookText(claim, workspace, signal)
+      let prompt = await taskBookText(claim, workspace, signal)
       if (!options.allowsText(prompt)) return failure(claim, 'host_cli_task_book_denied')
+      if (claim.workspace) {
+        if (!options.workspaceService) return failure(claim, 'host_cli_workspace_unavailable')
+        managed = await options.workspaceService.resolveCliWorkspace({ ...claim.workspace, runId: claim.runId, sourceRoot: root,taskBook:prompt,
+          consumer:{tool:target.tool,device:target.deviceId,includeExperience:target.includeExperience!==false} })
+        if (!samePath(root, managed.sourceRoot)) return failure(claim, 'host_cli_workspace_profile_mismatch')
+        const context = workspaceContextPrompt(
+          managed.context.taskContext?.join('')===prompt?{...managed.context,taskContext:[]}:managed.context,adapter,options.allowsText)
+        if (context && options.allowsText(prompt + context)) prompt += context
+      }
       // Bind native resume identifiers to adapter + device + workspace.
-      const sessionNamespace = digest(JSON.stringify([options.deviceId, target.workspaceId, adapter])).slice(0, 32)
+      const sessionNamespace = digest(JSON.stringify([options.deviceId, target.workspaceId, adapter,
+        ...(claim.laneId ? [claim.laneId, profile.sha256, profile.version, target.permission] : []),
+        ...(managed ? [managed.slotId] : [])])).slice(0, 32)
       const resumePrefix = 'cli-' + sessionNamespace + ':'
       const sessionId = target.continueSession && claim.sessionRef?.startsWith(resumePrefix)
         ? claim.sessionRef.slice(resumePrefix.length) : undefined
       if (target.continueSession && !sessionId) return failure(claim, 'host_cli_resume_binding_mismatch')
       if (signal.aborted || claim.leaseUntilMs <= Date.now()) return failure(claim, 'host_cli_lease_expired')
-      if (mode === 'controlled_write') {
+      if (mode === 'controlled_write' && managed) {
+        worktreeRoot = managed.worktreeRoot
+      } else if (mode === 'controlled_write') {
         const key = root + '\0' + claim.runId
         if (active.has(key)) return failure(claim, 'host_cli_worktree_busy')
         active.add(key)
@@ -324,8 +344,8 @@ export function createPlatformCli(options: Settings, registry: Registry = create
         worktreeRoot = await ensureWorktree(workspace, root, claim.runId, signal)
         paths.set(key, worktreeRoot)
       }
-      let reviewRoot=root
-      if (mode==='read_only' && workspace.worktreeDirectory && runIdPattern.test(claim.runId)) {
+      let reviewRoot = mode === 'read_only' && managed ? managed.worktreeRoot : root
+      if (!managed && mode==='read_only' && workspace.worktreeDirectory && runIdPattern.test(claim.runId)) {
         const existing=await lstat(path.join(workspace.worktreeDirectory,claim.runId)).catch(error=>{
           if(error.code!=='ENOENT') throw error
         })
@@ -334,7 +354,7 @@ export function createPlatformCli(options: Settings, registry: Registry = create
         }
       }
       const experience: string[] = []
-      if (target.includeExperience && adapter === 'codex' && options.experience) {
+      if (!managed && target.includeExperience && adapter === 'codex' && options.experience) {
         let remaining = 400
         for (const entry of (await options.experience(claim)).slice(0, 3)) {
           const cost = Buffer.byteLength(entry)
@@ -353,6 +373,7 @@ export function createPlatformCli(options: Settings, registry: Registry = create
         allowNativeSubagents,
         ...(experience.length ? { experience } : {}),
         runId: claim.runId, ...(worktreeRoot === undefined ? {} : { worktreeRoot }),
+        ...(managed ? { workspaceSlotId: managed.slotId, ...(managed.childId ? { workspaceChildId: managed.childId } : {}) } : {}),
         ...(sessionId === undefined ? {} : { sessionId }),
         profile: {
           executable: profile.executable, sha256: profile.sha256, version: profile.version,
@@ -362,7 +383,7 @@ export function createPlatformCli(options: Settings, registry: Registry = create
             if (facts.adapter !== adapter || facts.mode !== mode || facts.allowNativeSubagents !== allowNativeSubagents ||
                 !samePath(facts.workspaceRoot, worktreeRoot ?? reviewRoot)) return false
             const current = (await config(signal)).find(item => item.workspaceId === target.workspaceId)
-            return JSON.stringify(current) === JSON.stringify(workspace)
+            return JSON.stringify(current) === JSON.stringify(workspace) && (!managed || await managed.check())
           },
           ...(adapter === 'agy' ? { agyIdle: inspectSlot } : {}),
         },
@@ -370,6 +391,7 @@ export function createPlatformCli(options: Settings, registry: Registry = create
         onLive: text => { if (!signal.aborted) publish(text) },
         onFinal: text => { final = text },
       })
+      workspaceUncertain = native.status === 'unknown' || signal.aborted
       const artifacts = ['sha256:' + native.evidenceSha256]
       if (native.status !== 'succeeded') return {
         leaseId: claim.leaseId, status: native.status === 'unknown' ? 'unknown' : 'failure',
@@ -418,10 +440,12 @@ export function createPlatformCli(options: Settings, registry: Registry = create
         ...(ciGreen === undefined ? {} : { ciGreen }),
       } }
     } catch {
-      return failure(claim, running || worktreeRoot !== undefined ? 'host_cli_outcome_unverified' : 'host_cli_admission_failed',
-        running || worktreeRoot !== undefined ? 'unknown' : 'failure')
+      workspaceUncertain = running
+      const unknown = running || (!managed && worktreeRoot !== undefined)
+      return failure(claim, unknown ? 'host_cli_outcome_unverified' : 'host_cli_admission_failed', unknown ? 'unknown' : 'failure')
     } finally {
       if (activeKey) active.delete(activeKey)
+      await managed?.release(workspaceUncertain).catch(() => { /* An unresolved slot stays unavailable. */ })
     }
   }
   return { eligible, execute, reserveAgySlot, close: () => registry.close?.() }

@@ -1,3 +1,4 @@
+import { messageFile } from './platformAttachments.js'
 import { createHash, randomUUID } from 'node:crypto'
 import type { DataScope, SqlDatabase } from '../../../packages/core/contracts/persistence.js'
 import { providerFailure, type ApiRoute, type AsyncAccountControlPlane } from '../../../packages/core/storage-sql/accounts/infrastructure/accountControlPlane.js'
@@ -31,7 +32,7 @@ function endpoint(value: unknown): URL {
     (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)))) throw unsupported()
   return parsed
 }
-function apiPath(base: URL, resource: 'chat/completions' | 'models' | 'embeddings') {
+function apiPath(base: URL, resource: 'chat/completions' | 'models' | 'embeddings' | 'images/generations' | 'images/edits') {
   const url = new URL(base)
   const pathname = url.pathname.replace(/\/+$/u, '').replace(/\/(chat\/completions|embeddings|rerank|images\/(generations|edits)|models)$/u, '')
   url.pathname = pathname + '/' + resource
@@ -128,7 +129,7 @@ function configuration(host: Record<string, unknown>, env: NodeJS.ProcessEnv, di
   return { bindings, endpoints, secrets }
 }
 
-async function boundedJson(response: Response): Promise<unknown> {
+async function boundedJson(response: Response,limit=256*1024): Promise<unknown> {
   const stream = response.body?.getReader()
   if (!stream) throw unavailable()
   const parts: Uint8Array[] = []
@@ -138,7 +139,7 @@ async function boundedJson(response: Response): Promise<unknown> {
       const { done, value } = await stream.read()
       if (done) break
       size += value.byteLength
-      if (size > 256 * 1024) throw unavailable()
+      if (size > limit) throw unavailable()
       parts.push(value)
     }
   } finally { await stream.cancel() }
@@ -218,7 +219,7 @@ export async function openPlatformModels(options: {
   const semantic = options.host.semanticMemory
   const allowOwnerEmbedding = plain(semantic) && semantic.enabled === true && semantic.groupOnly === false &&
     bindings.some(binding => binding.channel.endpointRef === 'config:semanticMemory.embedding:0')
-  if (allowOwnerEmbedding || bindings.some(binding => Object.hasOwn(binding.channel.aliases, ownerChatAlias))) {
+  if (allowOwnerEmbedding || bindings.some(b=>b.channel.endpointRef.startsWith('config:tools.')) || bindings.some(binding => Object.hasOwn(binding.channel.aliases, ownerChatAlias))) {
     const existing = await accounts.budgets.budget(scope, budgetId)
     if (!existing || (rawBudget && existing.limit !== limit)) await accounts.budgets.configureBudget(scope, budgetId, limit)
   }
@@ -262,6 +263,49 @@ export async function openPlatformModels(options: {
         return undefined
       } catch { return 'unavailable' }
     },
+    async tool(tool:unknown,prompt:unknown,image:unknown,requested:AbortSignal) {
+      if(typeof tool!=='string'||!['tools.search',...imageSlots].includes(tool)||typeof prompt!=='string' ||
+        !prompt.trim() || Buffer.byteLength(prompt)>8192 || !allowsText(prompt)) throw unavailable()
+      const search=tool==='tools.search',edit=tool==='tools.images.edit'
+      if(edit!==!!image || image!==undefined && (!plain(image)||Object.keys(image).some(k=>!['name','base64'].includes(k)))) throw unavailable()
+      const file=plain(image)?messageFile(image.name,image.base64,allowsText):undefined
+      if(edit && !file?.data?.startsWith('data:image/png;')) throw unavailable()
+      const routeMatches=(route:ApiRoute)=>route.channel.endpointRef.startsWith('config:'+tool+':') && !!routeOf(route)
+      const stop=requestSignal(requested,search?30000:90000)
+      return accounts.runApi<{text?:string;image?:string}>(scope,{budgetId,reservationId:randomUUID(),model:tool,amount:1},
+        async ({route,commitOutput})=>{
+          const selected=routeOf(route)
+          if(stop.aborted||!selected||!routeMatches(route)) return {kind:'not_billed'}
+          const url=apiPath(selected.base,search?'chat/completions':edit?'images/edits':'images/generations')
+          const form=new FormData()
+          if(file?.data) {
+            form.append('model',route.model)
+            form.append('prompt',prompt)
+            form.append('response_format','b64_json')
+            form.append('image',new Blob([Uint8Array.from(Buffer.from(file.data.split(',')[1]!,'base64'))],{type:'image/png'}),'input.png')
+          }
+          const response=await send(url,{method:'POST',redirect:'error',signal:stop,
+            headers:{...headers(selected.key),...(!edit?{'content-type':'application/json'}:{})},
+            body:edit?form:JSON.stringify(search?{model:route.model,stream:false,messages:[{role:'user',content:prompt}]}:
+              {model:route.model,prompt,n:1,response_format:'b64_json'})})
+          if(!response.ok) return rejected(response)
+          const data=await boundedJson(response,search?256*1024:9*1024*1024)
+          if(!plain(data)) return {kind:'unknown'}
+          if(search) {
+            const choice=Array.isArray(data.choices)?data.choices[0]:undefined
+            const text=plain(choice)&&plain(choice.message)?choice.message.content:undefined
+            if(typeof text!=='string'||!text.trim()||!allowsText(text)) return {kind:'unknown'}
+            commitOutput()
+            return {kind:'success',amount:1,value:{text:text.slice(0,16384)}}
+          }
+          const item=Array.isArray(data.data)?data.data[0]:undefined
+          if(!plain(item) || typeof item.b64_json!=='string') return {kind:'unknown'}
+          const result=messageFile('generated.png',item.b64_json,allowsText)
+          if(!result.data) return {kind:'unknown'}
+          commitOutput()
+          return {kind:'success',amount:1,value:{image:result.data}}
+        },routeMatches)
+    },
     async ownerQueryEmbedding(input: string, requested: AbortSignal) {
       // Enabling group retrieval must never opt private messages into remote processing.
       if (!allowOwnerEmbedding || !input.trim() || input.length > 512 || !allowsText(input)) return
@@ -287,14 +331,14 @@ export async function openPlatformModels(options: {
         return { kind: 'success', amount: 1, value: { queryEmbedding: values, embeddingModel: route.model } }
       }, route => route.channel.endpointRef === ref && routeOf(route) !== undefined)
     },
-    async chat(text: string, requested: AbortSignal, context: readonly PlatformModelMessage[] = [], affinityId?:string): Promise<string> {
+    async chat(text: string, requested: AbortSignal, context: readonly PlatformModelMessage[] = [], affinityId?:string, alias=ownerChatAlias,images:readonly string[]=[]): Promise<string> {
       const input = text.trim()
       if (!input || input.length > 32_000 || !allowsText(input) || context.length > 32 ||
         context.reduce((size, message) => size + message.content.length, 0) > 32_000 ||
         context.some(message => !allowsText(message.content))) throw unavailable()
       const stop = requestSignal(requested, 45_000)
       stop.throwIfAborted()
-      return accounts.runApi<string>(scope, { budgetId, reservationId: randomUUID(), model: ownerChatAlias, amount: 1,
+      return accounts.runApi<string>(scope, { budgetId, reservationId: randomUUID(), model: alias, amount: 1,
         ...(affinityId?{affinityId}:{}) },
         async ({ route, commitOutput }) => {
           if (stop.aborted) return { kind: 'not_billed' }
@@ -303,7 +347,8 @@ export async function openPlatformModels(options: {
             return { kind: 'not_billed', failure: 'unauthorized' }
           }
           const url = apiPath(selected.base, 'chat/completions')
-          const body = JSON.stringify({ model: route.model, stream: false, messages: [...context, { role: 'user', content: input }] })
+          const contentParts=images.length ? [{type:'text',text:input},...images.map(url=>({type:'image_url',image_url:{url}}))] : input
+          const body = JSON.stringify({model:route.model,stream:false,messages:[...context,{role:'user',content:contentParts}]})
           if (stop.aborted) return { kind: 'not_billed' }
           // Invoking the transport is the last point where absence of a request is provable.
           const response = await send(url, {

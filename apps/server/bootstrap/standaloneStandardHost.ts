@@ -1,3 +1,5 @@
+import { createPlatformButler } from './platformButler.js'
+import { createPlatformPlugins } from './platformPlugins.js'
 import { existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -84,7 +86,7 @@ export async function openStandardHost(config: FullConfig | ReturnType<typeof re
   })()
   try {
     const services=[...platformServices(platform,{conversation:true}), ...createPlatformPersonaServices(platform)]
-    const ownerOnly = [...platform.preferenceServices, ...createPlatformOwnerData(platform)]
+    const ownerOnly = [...createPlatformButler(platform,platform.db,env),...createPlatformPlugins(platform,platform.db), ...platform.preferenceServices, ...createPlatformOwnerData(platform)]
     for (const service of ownerOnly) services.push({...service,async handle(request,ctx){
       if (ctx.principal.via==='token' || !service.handle) throw new Error('Owner console required')
       const actor=await platform.auth.authenticatedOwner('console',ctx.principal.id,ctx.signal)
@@ -113,8 +115,8 @@ export async function openStandardHost(config: FullConfig | ReturnType<typeof re
       connections:[],configState:state(),cognition:{status:'planned'},capabilities:services.map(s=>({operation:s.operation,
         scope:s.scope,status:'available',effect:s.method==='GET'?'read':'write',reason:''}))}))
     read('jarvis.devices.read',()=>({devices:platform.devices.status()}))
-    read('tasks.list',async()=>({tasks:await platform.executions.recentTaskCenter(identity),sessions:[],selfDeviceId:identity.deviceId}))
-    read('nodes.list',()=>platform.devices.nodesList())
+    read('tasks.list',async()=>({tasks:await platform.executions.recentTaskCenter(identity),sessions:(await platform.inbox()).sessions,selfDeviceId:identity.deviceId}))
+    read('nodes.list',()=>platform.nodes.list())
     services.push(...platform.enrollment.services(!!settings.containerSetup))
     read('account-pool.read',async()=>{
       const {channels, keys} = await platform.pool.snapshot(platform.auth.scope)
@@ -126,23 +128,21 @@ export async function openStandardHost(config: FullConfig | ReturnType<typeof re
             {deviceId:channel.deviceId,profileId:channel.profileId}),
         }))}
     })
-    read('automation.list',async()=>({rules:(await platform.engine.list(platform.auth.scope)).map(item=>item.graph).filter(g=>
-      g.nodes.some(n=>n.triggerMode==='schedule')).map(g=>({id:g.id,source:{kind:'cron',expression:g.nodes.find(n=>n.kind==='trigger')?.schedule}})),records:[]}))
     let address
     if (settings.enabled) {
       auth=await openStandaloneAgentConsoleAuth({
         authority,userFile:settings.userFile,env,allowSetup:settings.allowSetup,secureCookies:settings.secureCookies,
         ...(settings.tokenEnv?{tokenEnv:settings.tokenEnv}:{}),
         ...(settings.containerSetup ? {containerSetup:true,setupTicket:readContainerSetupTicket(env.SHILOH_SETUP_TICKET_FILE)}:{}),
-        policy:{operations:[...services.map(s=>s.operation),'bindings.list','bindings.read'],
+        policy:{operations:[...services.map(s=>s.operation),'bindings.list','bindings.read','transfers.files'],
           authorize:async(actor,operation,binding)=>binding || actor.via === 'token' &&
             operation !== 'workflows.trigger' && operation !== 'workflows.run' ? 'denied' : 'allowed'},
       },options.sessions)
       server=createStandaloneAgentConsole({auth,services,authority,bindings:{list:()=>[],resolve:()=>undefined},
-        secureNodeRead:platform.devices.secure,enrollment:platform.enrollment,
+        transfers:platform.transfers,secureNodeRead:platform.devices.secure,enrollment:platform.enrollment,
         frontendDir:settings.frontendDir,host:settings.host,port:settings.port,
         channelInbound:platform.channels.receive,workflowGithub:platform.github,workflowQuota:platform.observeQuota,
-        cliBriefing:platform.devices.claimBriefing,secureBriefing:platform.devices.secure,
+        petUpload:platform.pet.upload,cliBriefing:platform.devices.claimBriefing,secureBriefing:platform.devices.secure,
         allowsResponse:body=>platform.models.allowsText(typeof body==='string'?body:Buffer.from(body).toString('utf8'))})
       platform.devices.attachToHttpServer(server.server)
       address=await server.listen()

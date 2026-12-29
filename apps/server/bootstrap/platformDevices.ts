@@ -61,16 +61,16 @@ function devices(filename: string | undefined): DeviceConfiguration[] {
     if (!paired) tokens.add(entry.tokenSha256)
     const profiles = new Set<string>()
     for (const item of entry.workspaces) {
-      if (!shape(item, ['workspaceId', 'profileId', 'adapter', 'sessionId', 'allowWrite', 'allowNativeSubagents', 'worktreeId', 'runId']) ||
+      if (!shape(item, ['workspaceId', 'profileId', 'adapter', 'sessionId', 'allowWrite', 'allowNativeSubagents', 'worktreeId', 'runId', 'childId']) ||
           !id(item.workspaceId) || !id(item.profileId) || !['codex', 'agy', 'dsh'].includes(item.adapter) ||
-          !id(item.sessionId) ||
+          !id(item.sessionId) || (item.childId !== undefined && (!item.allowWrite || !id(item.childId))) ||
           (item.allowWrite !== undefined && typeof item.allowWrite !== 'boolean') ||
           (item.allowNativeSubagents !== undefined && typeof item.allowNativeSubagents !== 'boolean') ||
           (item.allowNativeSubagents && !item.allowWrite) ||
           (item.allowWrite ? !id(item.worktreeId) || !id(item.runId) : item.worktreeId !== undefined || item.runId !== undefined)) {
         throw new Error('Invalid workflow device profile')
       }
-      const key = JSON.stringify([item.workspaceId, item.adapter, item.runId ?? ''])
+      const key = JSON.stringify([item.workspaceId, item.adapter, item.runId ?? '', item.childId ?? ''])
       if (profiles.has(key)) throw new Error('Duplicate workflow device workspace')
       profiles.add(key)
     }
@@ -90,6 +90,7 @@ export function createPlatformDevices(options: {
   const store = createSqlExecutionStore(db)
   const profiles = devices(options.env.SHILOH_WORKFLOW_DEVICES_CONFIG)
   const configured = profiles.filter((device): device is WorkflowDevicePolicy => 'tokenSha256' in device)
+  const statusDevices=new Set<string>()
   const metadata = new Map(configured.map(entry => [entry.deviceId, {
     name: entry.name ?? entry.deviceId, platform: entry.platform ?? '', kind: entry.kind ?? 'Desktop',
     createdAt: entry.createdAt ?? null,
@@ -124,16 +125,19 @@ export function createPlatformDevices(options: {
   })
   return {
     ...bridge,
+    transferAllowed:(deviceId:string)=>metadata.get(deviceId)?.kind==='Desktop' && !statusDevices.has(deviceId),
     isStatic: (deviceId: string, tokenSha256: string) =>
       configured.some(item => item.deviceId === deviceId || item.tokenSha256 === tokenSha256),
     addPaired(device: Omit<WorkflowDevicePolicy, 'workspaces'>, statusOnly: boolean) {
       const profile = profiles.find(row => 'enrolled' in row && row.deviceId === device.deviceId)
       bridge.registerPaired({ ...device, workspaces: statusOnly ? [] : profile?.workspaces ?? [] })
+      if(statusOnly) statusDevices.add(device.deviceId)
       metadata.set(device.deviceId, {name:device.name ?? device.deviceId, platform:device.platform ?? '',
         kind:device.kind ?? 'Desktop', createdAt:device.createdAt ?? null})
     },
     removePaired(deviceId: string) {
       bridge.revokePaired(deviceId)
+      statusDevices.delete(deviceId)
       metadata.delete(deviceId)
     },
     nodesList() {

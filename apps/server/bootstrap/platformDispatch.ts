@@ -1,3 +1,4 @@
+import { platformPolicy, persistRun } from './platformPolicy.js'
 import { createHash } from 'node:crypto'
 import type { PlatformIdentity } from '../../../packages/core/contracts/platformIdentity.js'
 import type { DataScope, SqlDatabase, SqlExecutor } from '../../../packages/core/contracts/persistence.js'
@@ -34,7 +35,8 @@ export async function platformDispatch(db: SqlDatabase, auth: PlatformAuthority,
     const { node, runId, stepId, leaseId: executionId, leaseUntilMs } = claim
     const target = node.target, deviceId = target?.deviceId ?? identity.deviceId
     const workspaceId = target?.workspaceId ?? identity.agentId
-    const resource = digest(JSON.stringify([deviceId, workspaceId]))
+    const physical = claim.workspace ? [deviceId,claim.workspace.projectId,runId,claim.workspace.childId,claim.workspace.repositoryId] : [deviceId,workspaceId]
+    const resource = digest(JSON.stringify(physical))
     const binding = { ...owner, now: Date.now() }
     const budgetUnits = node.cost ?? 1
     const subject = digest(JSON.stringify({ runId, stepId, node, blackboard: claim.blackboard }))
@@ -43,8 +45,8 @@ export async function platformDispatch(db: SqlDatabase, auth: PlatformAuthority,
     await store.requestApproval({ ...binding, taskId:stepId, approvalId:stepId, expectedAttempt:1 })
     const exec = await store.approveAndDispatch({ ...binding, executionId, approvalId:stepId, hostLease:lease,
       leaseExpiresAt:leaseUntilMs, budgetUnits, dispatchPayload:{ runId, stepId, subject },
-      ...(target?.permission === 'worktree' ? { writeLocks:{ worktree:resource, refs:resource,
-        session:digest(JSON.stringify([deviceId, target.tool, claim.sessionRef ?? runId])) } } : {}),
+      ...(target?.permission === 'worktree' ? { writeLocks:{ worktree:resource, refs:digest(JSON.stringify(['ref',...physical])),
+        session:digest(JSON.stringify([deviceId,target.tool,workspaceId,claim.sessionRef ?? [runId,claim.laneId,claim.childId]])) } } : {}),
     })
     // All intent, approval and reservation state is durable before any external invocation.
     await store.startExecution({ ...binding, executionId, deviceId, leaseGeneration:exec.leaseGeneration, hostLease:lease })
@@ -69,7 +71,7 @@ export async function platformDispatch(db: SqlDatabase, auth: PlatformAuthority,
       } : hooks)
   }
   return { executions, executionsIn: (tx:SqlExecutor)=>transactionExecutions(tx,hooks),
-    engine: new WorkflowEngine(db, { authorizer:auth, onClaimTx:claimTx, onCompleteTx:completeTx }) }
+    engine: new WorkflowEngine(db, { authorizer:auth,policy:platformPolicy(db,auth).read,persistRun,onClaimTx:claimTx, onCompleteTx:completeTx }) }
 }
 
 export class WorkflowLive {

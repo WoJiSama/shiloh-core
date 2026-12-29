@@ -58,7 +58,7 @@ async function testIsolatedCore(directory) {
   await fs.copyFile(path.join(root,'protocol/v2/samples.json'),path.join(directory,'protocol/v2/samples.json'))
   const files = []
   for (const file of (await fs.readdir(tests)).sort()) {
-    if (!/^p3[A-Z]\w*\.test\.ts$/u.test(file)) continue
+    if (!/^p3(?:5)?[A-Z]\w*\.test\.ts$/u.test(file)) continue
     // These suites explicitly instantiate the external QQ reference adapter.
     // They run with the plugin present in the full Phase 3 suite.
     if (['p3ChannelGateway.test.ts','p3ChannelRegistry.test.ts'].includes(file)) continue
@@ -88,7 +88,7 @@ async function testIsolatedCore(directory) {
   }
   if (!files.length) throw new Error('Missing isolated core tests')
   const result = spawnSync(process.execPath,['--test','--test-reporter=tap','--test-concurrency=2',...files],{
-    cwd:directory,timeout:120000,encoding:'utf8',stdio:['ignore','pipe','inherit'],windowsHide:true,
+    cwd:directory,timeout:300000,encoding:'utf8',stdio:['ignore','pipe','inherit'],windowsHide:true,
   })
   if (result.error) throw result.error
   if (result.status !== 0) {

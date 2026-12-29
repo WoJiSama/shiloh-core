@@ -149,12 +149,13 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
   workflowGithub?: (request: http.IncomingMessage, raw: Buffer, workflowId: string) => Promise<void>
   workflowQuota?: (raw:Buffer, signature:string|undefined)=>Promise<void>
   cliConfig?: ReturnType<typeof import('./cliConfigSync.js').createCliConfigSync>
+  petUpload?: (req:http.IncomingMessage,body:Record<string,AgentConsoleJson>)=>Promise<{attachmentId:string}>
   cliBriefing?: (req:http.IncomingMessage, body:Record<string, AgentConsoleJson>) => AgentConsoleJson | Promise<AgentConsoleJson>
   secureBriefing?: (req:http.IncomingMessage) => boolean
   secureNodeRead?: (req: http.IncomingMessage) => boolean
   channelActions?: Pick<ReturnType<typeof import('./channelApprovalActions.js').createChannelApprovalActions>,'receive'>
   automation?: ReturnType<typeof import('./standaloneAutomation.js').createStandaloneAutomation>
-  transfers?: ReturnType<typeof import('./standaloneTransfers.js').createStandaloneTransfers>
+  transfers?: Pick<ReturnType<typeof import('./standaloneTransfers.js').createStandaloneTransfers>,'handle'>
   enrollment?: {
     secure?(req: http.IncomingMessage, consoleSession?: boolean): boolean
     bind(address: string, port: number): void
@@ -239,6 +240,17 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
       const body=jsonBody(await readBody(req,2048),req.headers['content-type']??'')
       guard.ensureCurrent()
       return json(res,options.cliConfig.receive(req,body),200,undefined,guard)
+    }
+    if (url.pathname==='/device/v2/pet/attachments') {
+      if (!options.petUpload || req.method!=='POST'||req.url!==url.pathname) return fail('not_found')
+      if(!options.secureBriefing?.(req)||req.headers.origin||req.headers.cookie||req.headers['x-console-token']||!authorityCurrent()) return fail('forbidden')
+      const bytes=await readBody(req,8*1024*1024+2048)
+      try {
+        if(!authorityCurrent()) return fail('forbidden')
+        const result=await options.petUpload(req,jsonBody(bytes,req.headers['content-type']??''))
+        if(!authorityCurrent()) return fail('forbidden')
+        return json(res,result)
+      } finally {bytes.fill(0)}
     }
     if (url.pathname === '/device/v2/cli-briefing') {
       if (!options.cliBriefing || req.method !== 'POST' || req.url !== url.pathname) return fail('not_found')

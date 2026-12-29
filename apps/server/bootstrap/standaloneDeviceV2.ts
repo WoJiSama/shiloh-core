@@ -142,6 +142,7 @@ export function createStandaloneDeviceV2({
       }
     },
     onLive(deviceId, frame) {
+      if (frame.type === 'pet_action') return // Standard host only.
       if (frame.type === 'workspace_open_ide_ack') {
         ideRequests.get(JSON.stringify([deviceId,frame.workspaceId,frame.profileId]))?.(frame.opened === 'yes')
         return

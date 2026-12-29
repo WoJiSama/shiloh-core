@@ -268,7 +268,7 @@ async function main(args) {
     const desktop = createPcDesktopAdapters(platform)
     const contextTimeoutMs = 30_000
     companionStartup = companionModule.createPcCompanionServer({
-      deviceId, deviceName: name, hubConsoleUrl: new URL('/#/shiloh', hubBaseUrl).href,
+      deviceId, deviceName: name, hubConsoleUrl: new URL('/#/workspace/chat', hubBaseUrl).href,
       node, port: companionPort, sessionFile: companionSessionFile, allowScreenCapture,
       avatarsDir: path.join(path.dirname(companionSessionFile), 'avatars'),
       readSystemInfo: desktop.readSystemInfo,

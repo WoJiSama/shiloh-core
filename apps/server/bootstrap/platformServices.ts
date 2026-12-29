@@ -1,8 +1,10 @@
+import { chatFiles } from './platformAttachments.js'
 import { AGENT_CONSOLE_SERVICES, AgentConsoleError, type AgentConsoleContext, type AgentConsoleJson, type AgentConsoleRequest,
   type AgentConsoleResponse, type AgentConsoleService } from '../../../packages/core/contracts/agentConsole.js'
 import type { AuthorizationContext, Permission, ResourceKind } from '../../../packages/core/contracts/authorization.js'
-import type { WorkflowDecision } from '../../../packages/core/contracts/workflows.js'
-import { exportWorkflowGraph, id, importWorkflowGraph, integer, record, validateGraph, validateTaskBook,
+import type { WorkflowDecision, WorkflowTrigger } from '../../../packages/core/contracts/workflows.js'
+import { childViews } from './platformPolicy.js'
+import { convertWorkflowGraph, exportWorkflowGraph, id, importWorkflowGraph, integer, record, validateGraph, validateTaskBook,
   WorkflowError } from '../../../packages/core/control-plane/workflows/infrastructure/workflowGraph.js'
 import { workflowTemplates } from '../../../packages/core/control-plane/workflows/infrastructure/workflowTemplates.js'
 import type { PlatformHub } from './platformHub.js'
@@ -36,7 +38,10 @@ function json(value: unknown): AgentConsoleResponse {
   return { kind: 'json', value: JSON.parse(JSON.stringify(value)) as AgentConsoleJson }
 }
 function decision(value: unknown): WorkflowDecision {
-  const { action, stepId } = record(value, ['action', 'stepId'])
+  const { action, stepId, answer } = record(value, ['action', 'stepId','answer'])
+  if(action==='answer' && typeof answer==='string' && answer.trim() && Buffer.byteLength(answer)<=1024)
+    return {action,stepId:identifier(stepId),answer}
+  if(answer!==undefined) throw invalid()
   if (action !== 'approve' && action !== 'retry' && action !== 'add_round' && action !== 'stop' && action !== 'mark_not_executed') {
     throw invalid()
   }
@@ -48,7 +53,7 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
   function service(method: 'GET' | 'POST', path: string, operation: string, run: Handler): AgentConsoleService {
     return {
       method, path, operation, scope: 'global',
-      ...(method === 'POST' ? { maxBodyBytes: 128 * 1024 } : {}),
+      ...(method === 'POST' ? { maxBodyBytes: operation==='jarvis.chat.stream' ? 2*1024*1024 : operation==='tools.run'?9*1024*1024:128 * 1024 } : {}),
       async handle(request, guard) {
         try {
           guard.ensureCurrent()
@@ -75,7 +80,7 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
     guard.ensureCurrent()
   }
   const workflow = (method: 'GET' | 'POST', route: string, run: Handler) =>
-    service(method, '/api/workflows' + (route ? '/' + route : ''), 'workflows.' + (route || 'list'), run)
+    service(method, '/api/workflows' + (route ? '/' + route : ''), 'workflows.' + (route==='draft'&&method==='GET'?'draft.read':route || 'list'), run)
   const services = [
     workflow('GET', '', async (request, actor, guard) => {
       record(request.query, [])
@@ -103,9 +108,53 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
       const selectedNode = identifier(nodeId)
       await permit(actor, guard, 'watch', 'workflow', selectedRun)
       const run = await hub.engine.getRun(actor, selectedRun)
-      if (!run?.graph.nodes.some(node => node.id === selectedNode && node.kind === 'cli')) throw notFound()
+      if (!run?.graph.nodes.some(node => node.id === selectedNode && ['cli','action','coordinator'].includes(node.kind)) && !run.steps.some(step=>step.childId===selectedNode)) throw notFound()
       guard.ensureCurrent()
       return { kind: 'sse', stream: hub.live.stream(selectedRun, selectedNode, guard.signal) }
+    }),
+    workflow('POST','convert',async(request,actor,guard)=>{
+      const graph=convertWorkflowGraph(record(request.body,['graph']).graph)
+      await permit(actor,guard,'read','workflow',graph.id)
+      return json(graph)
+    }),
+    workflow('GET','draft',async(request,actor,guard)=>{
+      const key=identifier(record(request.query,['id']).id)
+      await permit(actor,guard,'read','workflow',key)
+      const draft=await hub.documents.read<{graph:unknown}>('lane_draft',key)
+      if(!draft) throw notFound()
+      return json({graph:validateGraph(draft.value.graph)})
+    }),
+    workflow('POST','draft',async(request,actor,guard)=>{
+      await permit(actor,guard,'execute','workflow','draft')
+      return json(await hub.draft(actor,request.body))
+    }),
+    workflow('GET','children',async(request,actor,guard)=>{
+      const runId=identifier(record(request.query,['runId']).runId)
+      await permit(actor,guard,'read','workflow',runId)
+      return json({children:childViews(await hub.engine.getRun(actor,runId))})
+    }),
+    service('GET','/api/platform/inbox','platform.inbox',async(request,actor,guard)=>{
+      record(request.query,[])
+      await permit(actor,guard,'read','workflow','all')
+      return json(await hub.inbox())
+    }),
+    service('GET','/api/platform/policy','platform.policy.read',async(request,actor,guard)=>{
+      record(request.query,[])
+      await permit(actor,guard,'read','agent',actor.agentId)
+      return json(await hub.policy.read())
+    }),
+    service('POST','/api/platform/policy','platform.policy.change',async(request,actor,guard)=>{
+      await permit(actor,guard,'administer','agent',actor.agentId)
+      return json(await hub.policy.change(actor,request.body))
+    }),
+    service('GET','/api/projects','projects.read',async(request,actor,guard)=>{
+      record(request.query,[])
+      await permit(actor,guard,'read','agent',actor.agentId)
+      return json(await hub.projects.view())
+    }),
+    service('POST','/api/projects','projects.change',async(request,actor,guard)=>{
+      await permit(actor,guard,'administer','agent',actor.agentId)
+      return json(await hub.projects.action(request.body)??{ok:true})
     }),
     workflow('POST', 'save', async (request, actor, guard) => {
       const { graph, expectedRevision } = record(request.body, ['graph', 'expectedRevision'])
@@ -130,10 +179,12 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
       return json(await hub.engine.revoke(actor, resolved, generation))
     }),
     workflow('POST', 'trigger', async (request, actor, guard) => {
-      const { workflowId, requestId, taskBook } = record(request.body, ['workflowId', 'requestId', 'taskBook'])
-      const resolved = identifier(workflowId)
-      const input = { requestId: identifier(requestId), ...(taskBook === undefined ? {} : { taskBook: validateTaskBook(taskBook) }) }
-      if (actor.source === 'mcp' && input.taskBook && 'path' in input.taskBook) throw forbidden()
+      const { workflowId,...raw }=record(request.body,['workflowId','requestId','taskBook','revision','hash','bindings','mode'])
+      const resolved=identifier(workflowId)
+      const input=raw as WorkflowTrigger
+      if (input.taskBook!==undefined) validateTaskBook(input.taskBook)
+      if (actor.source==='mcp' && (input.bindings!==undefined || input.mode!==undefined ||
+        (input.taskBook && 'path' in input.taskBook))) throw forbidden()
       await permit(actor, guard, 'execute', 'workflow', resolved)
       const run = await hub.engine.trigger(actor, resolved, input)
       guard.ensureCurrent()
@@ -255,6 +306,25 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
   const page = (value: unknown) => Math.min(100, sequence(value, 1) ?? 50)
   const workspace = async () => ({ ...await conversation.workspace(), devices: hub.devices.online().map(deviceId => ({ deviceId })) })
   services.push(
+    service('POST','/api/platform/tools','tools.run',async(request,actor,guard)=>{
+      const {tool,prompt,image,confirm}=record(request.body,['tool','prompt','image','confirm'])
+      if(confirm!==true) throw forbidden()
+      await permit(actor,guard,'execute','account','pool')
+      return json(await hub.models.tool(tool,prompt,image,guard.signal))
+    }),
+    service('GET','/api/platform/pet','platform.pet.read',async(request,actor,guard)=>{
+      record(request.query,[])
+      await permit(actor,guard,'read','device','all')
+      return json(await hub.pet.view())
+    }),
+    service('POST','/api/platform/pet','platform.pet.change',async(request,actor,guard)=>{
+      await permit(actor,guard,'administer','device','all')
+      return json(await hub.pet.change(request.body))
+    }),
+    service('POST','/api/device-nodes/action','nodes.action',async(request,actor,guard)=>{
+      await permit(actor,guard,'administer','device','all')
+      return json(await hub.nodes.action(request.body,guard))
+    }),
     service('GET', '/api/jarvis/sessions', 'jarvis.sessions.read', async (request, actor, guard) => {
       const { cursor, q, limit } = record(request.query, ['cursor', 'q', 'limit'])
       const parsed = cursor === undefined ? undefined : /^(\d+):([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/u.exec(String(cursor))
@@ -292,7 +362,7 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
       const input = record(request.body, ['sessionId', 'text', 'clientTurnId', 'personaId', 'revision', 'attachments'])
       const id = sid(input.sessionId ?? 'default')
       const message = text(input.text, 32_000)
-      if (input.attachments !== undefined && (!Array.isArray(input.attachments) || input.attachments.length)) throw invalid()
+      const files=chatFiles(input.attachments,hub.models.allowsText)
       const turnId = input.clientTurnId === undefined ? randomUUID() : identifier(input.clientTurnId)
       const personaId = input.personaId === undefined ? undefined : sid(input.personaId)
       const revision = input.revision === undefined ? undefined : number(input.revision)
@@ -300,7 +370,7 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
       const stream = async function* () {
         try {
           guard.ensureCurrent()
-          const replyText = await conversation.replyWeb(actor, { id, text: message, turnId,
+          const replyText = await conversation.replyWeb(actor, { id, text: message, turnId,files,
             ...(personaId === undefined ? {} : { personaId }), ...(revision === undefined ? {} : { revision }) }, guard.principal.username ?? 'Owner')
           guard.ensureCurrent()
           yield { event: 'text_delta', data: { type: 'text_delta', delta: replyText } }

@@ -120,7 +120,7 @@ export function createPlatformPreferences(options: {
           Object.entries(match).every(([key, value]) => Object.hasOwn(facts, key) && facts[key] === value)
       }
       return item.bucket === 'global_pref' || item.bucket === 'repo_lesson' &&
-        item.criteria.repositoryId === claim.node.target?.workspaceId &&
+        item.criteria.repositoryId === (claim.workspace?.repositoryId ?? claim.node.target?.workspaceId) &&
         Array.isArray(item.criteria.keywords) && item.criteria.keywords.some(word => typeof word === 'string' && query.includes(normalize(word)))
     }).sort((a, b) => priority[b.bucket] - priority[a.bucket])
     let bytes = 0

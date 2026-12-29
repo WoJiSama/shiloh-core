@@ -1,3 +1,4 @@
+import { boundTargets } from '../../../packages/core/control-plane/workflows/infrastructure/workflowGraph.js'
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { AuthorizationContext } from '../../../packages/core/contracts/authorization.js'
@@ -66,6 +67,7 @@ export function createPlatformTriggers(options: {
   scheduler: AuthorizationContext
   schedule(runId: string): void
   current(): boolean
+  enabled?(id:string,hash:string):Promise<boolean>
   documents: Pick<ScopedDocuments, 'read' | 'save'>
   now?: () => number
 }) {
@@ -105,6 +107,7 @@ export function createPlatformTriggers(options: {
   }
   async function fire(rule: WorkflowDefinition, requestId: string) {
     assertCurrent()
+    if (options.enabled && !await options.enabled(rule.graph.id,rule.hash)) return
     const stored = await engine.trigger(scheduler, rule.graph.id, { requestId },rule.hash)
     assertCurrent()
     schedule(stored.id)
@@ -138,7 +141,7 @@ export function createPlatformTriggers(options: {
       const event = webhook.verify(req, spec, raw, env[policy.secretEnv] ?? '')
       if (event.repositoryId !== policy.repositoryId || event.targetRef !== policy.targetRef) error(403)
       const rule = await definition(workflowId, 'github')
-      if (event.untrusted && rule.graph.nodes.some(node => node.target && node.target.permission !== 'read-only')) error(403)
+      if (event.untrusted && (boundTargets(rule.graph).some(target=>target.permission!=='read-only') || rule.graph.nodes.some(node=>node.kind==='coordinator'))) error(403)
       const body = bodyDigest(raw)
       const requestId = digest(['workflow-github', workflowId, body])
       assertCurrent()
@@ -155,9 +158,10 @@ export function createPlatformTriggers(options: {
         const evidence = (await documents.read<WorkflowQuotaEvidence>('workflow_quota_evidence', evidenceId))?.value
         if (!fresh(evidence, rule, now())) continue
         const workflow = await definition(rule.workflowId, 'idle-quota')
-        const cli = workflow.graph.nodes.filter(node => node.kind === 'cli')
-        if (!cli.length || cli.length > rule.units || cli.some(node => node.target?.deviceId !== rule.deviceId || node.target.tool !== rule.provider ||
-          node.target.permission !== 'read-only' || node.target.continueSession === true) ||
+        const cli = boundTargets(workflow.graph)
+        if (workflow.graph.nodes.some(node=>node.kind==='coordinator') || workflow.graph.lanes?.some(l=>l.binding.kind==='cli' && l.continueSession!==false) ||
+          !cli.length || cli.length > rule.units || cli.some(target => target.deviceId !== rule.deviceId || target.tool !== rule.provider ||
+          target.permission !== 'read-only' || target.continueSession === true) ||
           workflow.graph.limits.maxBudget > rule.units || workflow.graph.limits.maxTimeMs > evidence.resetMs - now()) continue
         const latest = (await documents.read<WorkflowQuotaEvidence>('workflow_quota_evidence', evidenceId))?.value
         if (!fresh(latest, rule, now()) || latest.windowId !== evidence.windowId || workflow.graph.limits.maxTimeMs > latest.resetMs - now()) continue

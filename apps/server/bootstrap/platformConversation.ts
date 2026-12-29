@@ -1,3 +1,5 @@
+import type { MessageFile } from './platformAttachments.js'
+import { readWebChatAttachmentMetadata } from '../../../packages/plugin-sdk/contracts/jarvisWebAttachments.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { SqlDatabase, SqlExecutor } from '../../../packages/core/contracts/persistence.js'
@@ -37,8 +39,9 @@ function textFields(value: Record<string, unknown>) {
       typeof value[key] === 'string' ? [value[key] as string] : []).join('\n').slice(0, 4000)
 }
 function messageDto(record: WorkingMessageRecord, safe: (text: string) => string): JarvisChatMessageDto {
-  const { clientTurnId } = parseObject(record.attachmentsJson)
+  const { clientTurnId,files } = parseObject(record.attachmentsJson)
   return { id: record.id, seq: record.seq, role: record.role, senderId: record.senderId,
+     ...(Array.isArray(files)?{attachments:files.flatMap(item=>readWebChatAttachmentMetadata(item)??[])}:{}),
     senderName: safe(record.senderName), text: safe(record.text), createdAt: record.createdAt,
     ...(typeof clientTurnId === 'string' ? { clientTurnId } : {}) }
 }
@@ -149,11 +152,11 @@ export function createPlatformConversation(options: {
 
   async function perform(actor: AuthorizationContext, scope: UnifiedScopeKey, persona: Persona, text: string, turnId: string,
     senderName: string, session?: { id: string; requested?: string; expectedRevision?: number },
-    linkedHistory?: { scope: UnifiedScopeKey; messageId: string }, libraryRevision?: number) {
+    linkedHistory?: { scope: UnifiedScopeKey; messageId: string }, libraryRevision?: number, files: MessageFile[] = []) {
     verifyActor(actor)
     if (!text.trim() || text.length > 32_000 || !models.allowsText(text)) throw invalid()
     const key = hash([scope, turnId])
-    const fingerprint = hash([scope, turnId, text])
+    const fingerprint = hash([scope, turnId, text,...files.map(file=>file.digest)])
     const userId = 'u-' + key
     const assistantId = 'a-' + key
     const claim = await db.transaction(async tx => {
@@ -206,7 +209,7 @@ export function createPlatformConversation(options: {
       const used = hash([auth.agentId, persona.id])
       if (!await documents.read(personaUsedKind, used)) await documents.save(personaUsedKind, used, persona.id, 0)
       await store.working.appendMessage({ id: userId, scope, senderId: auth.scope.ownerUserId, senderName: safe(senderName),
-        role: 'user', text, createdAt: now(), attachmentsJson: JSON.stringify({ clientTurnId: turnId }) })
+        role: 'user', text, createdAt: now(), attachmentsJson: JSON.stringify({ clientTurnId: turnId,...(files.length?{files:files.map(file=>file.metadata)}:{}) }) })
       return { history, summary: previous?.activeSummary ?? '', legacySummary, generation: await store.longTerm.getDeletionGeneration!(auth.agentId) }
     }, { mode: 'write' })
     if ('replay' in claim) return safe(claim.replay!)
@@ -228,7 +231,8 @@ export function createPlatformConversation(options: {
     for (const record of claim.history) {
       if ((record.role === 'user' || record.role === 'assistant') && models.allowsText(record.text)) prompt.push({ role: record.role, content: record.text.slice(0, 1000) })
     }
-    const reply = safe(await models.chat(text, actor.signal, prompt, hash([scope,persona.id])))
+    const reply = safe(await models.chat([text,...files.filter(file=>file.text).map(file=>JSON.stringify({attachment:file.metadata.name,content:file.text}))].join('\n'),
+      actor.signal,prompt,hash([scope,persona.id]),undefined,files.flatMap(file=>file.data??[])))
     await db.transaction(async tx => {
       await auth.assertCurrent(tx, actor)
       const atomic = borrow(tx)
@@ -324,7 +328,13 @@ export function createPlatformConversation(options: {
       if (!result.ok) throw new ConversationError('conflict')
       return { session: await readSession(id, role) }
     },
-    async replyWeb(actor: AuthorizationContext, input: { id: string; text: string; turnId?: string; personaId?: string; revision?: number }, senderName: string) {
+    async replyLane(actor:AuthorizationContext,personaId:string,key:string,turnId:string,text:string) {
+      const current=await library.read()
+      const persona=personaRows(current.library).get(personaId)
+      if(!persona) throw new ConversationError('not_found')
+      return perform(actor,scene('workflow:'+hash([key,personaId])),persona,text,turnId,'Owner',undefined,undefined,current.revision)
+    },
+    async replyWeb(actor: AuthorizationContext, input: { id: string; text: string; turnId?: string; personaId?: string; revision?: number; files?:MessageFile[] }, senderName: string) {
       const role = await readRole(input.id, input.personaId)
       if (role && (input.personaId !== role.personaId || input.revision !== role.revision)) throw new ConversationError('conflict')
       const current = await library.read()
@@ -333,7 +343,7 @@ export function createPlatformConversation(options: {
       return perform(actor, roleScope(input.id, role), persona, input.text, input.turnId ?? randomUUID(), senderName, {
         id: input.id, ...(input.personaId === undefined ? {} : { requested: input.personaId }),
         ...(input.revision === undefined ? {} : { expectedRevision: input.revision }),
-      }, undefined, current.revision)
+      }, undefined, current.revision,input.files)
     },
     async replyExternal(text: string, actor: AuthorizationContext, origin: { nodeId: string; address: ChannelAddressV1; messageId: string }, personaId?: string) {
       if (actor.source !== 'channel' || origin.address.kind !== 'direct') throw new ConversationError('not_found')
