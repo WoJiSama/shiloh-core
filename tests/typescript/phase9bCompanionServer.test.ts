@@ -408,7 +408,7 @@ test('runner syncs on each authentication and cleans up the default session file
     return state.personaName === 'Persona 1' && state
   }, 'initial companion state')
   assert.equal(first.connected, true)
-  assert.equal(first.hubConsoleUrl, 'http://' + origin + '/#/shiloh')
+  assert.equal(first.hubConsoleUrl, 'http://' + origin + '/#/workspace/chat')
   assert.deepEqual(first.pendingApprovals, [pending])
 
   sockets[0]!.terminate()

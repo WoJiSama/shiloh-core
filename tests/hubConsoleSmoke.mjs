@@ -49,7 +49,7 @@ try {
     await handle.asElement().click()
     await handle.dispose()
   }
-  await page.goto(endpoint + '/#/manage/devices')
+  await page.goto(endpoint + '/#/devices/access')
   await click('生成一次性邀请')
   const link = await page.waitForFunction(() => [...document.querySelectorAll('input')].find(input => input.value.startsWith('shiloh://'))?.value)
   const encoded = new URL(await link.jsonValue()).searchParams.get('bundle')
@@ -95,7 +95,7 @@ try {
   }
   await click('收起并清空视图')
   await page.waitForFunction(()=>!document.querySelector('.transfer pre'))
-  await page.goto(endpoint + '/#/manage/tasks')
+  await page.goto(endpoint + '/#/tasks/automation')
   await page.waitForSelector('.task-center .metrics')
   await page.evaluate(() => [...document.querySelectorAll('.task-center .n-tabs-tab')].find(tab => tab.textContent.includes('额度与档案')).click())
   await page.waitForSelector('.task-center [aria-label="额度与档案"]')

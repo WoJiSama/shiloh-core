@@ -120,7 +120,7 @@ async function logEvidence(path, kind, matrix) {
             op.archived.devices !== 3 || op.excluded.qq_message_processing !== 10394 ||
             op.rows.entries !== 2648 || op.rows.sessions !== 28 || op.rows.messages !== 23504 ||
             op.rows.openLoops !== 153 || op.rows.commitments !== 28 || op.rows.innerStates !== 1 || op.rows.journals !== 4) ||
-          !recovery?.ok || recovery.dialect !== 'sqlite' || recovery.tables !== 47 || recovery.schemaVersion !== 30 ||
+          !recovery?.ok || recovery.dialect !== 'sqlite' || !((recovery.tables === 47 && recovery.schemaVersion === 30) || (recovery.tables === 65 && recovery.schemaVersion === 34)) ||
           !(recovery.rows >= 23504) || !(recovery.restored.postings > 0) ||
           operations.slice(1).some(op => op.verifiedPostings !== recovery.restored.postings) ||
           ['entries','sessions','messages','commitments'].some(key => recovery.restored[key] !== operations[2].rows[key])) throw new Error()
@@ -147,7 +147,7 @@ async function logEvidence(path, kind, matrix) {
       const expected = inventory.filter(test => /^tests\/(?:typescript\/)?p3[A-Z]\w*\.test\.(js|ts)$/u.test(test.source)).length
       if (groups.length !== 1 || !expected || selectedFiles !== expected) throw new Error()
       const isolated = JSON.parse(log.match(/^\{"entry":"standaloneStandardHost".*$/mu)?.[0])
-      const isolatedFiles = inventory.filter(test => /^tests\/typescript\/p3[A-Z]\w*\.test\.ts$/u.test(test.source) &&
+      const isolatedFiles = inventory.filter(test => /^tests\/typescript\/p3(?:5)?[A-Z]\w*\.test\.ts$/u.test(test.source) &&
         !/\/p3Channel(?:Gateway|Registry)\.test\.ts$/u.test(test.source)).length
       if (isolated.isolatedCore?.files !== isolatedFiles || !Number.isSafeInteger(isolated.isolatedCore.passed) ||
           isolated.isolatedCore.passed < isolatedFiles) throw new Error()

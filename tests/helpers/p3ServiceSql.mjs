@@ -32,13 +32,33 @@ export async function runSqlContract({ load, check, temporary, url }) {
     })
     await check('migration_plan_apply_verify', async () => {
       const plan = await migrations.migratePlatform(db, 'plan')
-      assert.equal(plan.latest, 30)
-      assert.deepEqual(plan.pending, [27, 28, 29, 30].slice(4 - plan.pending.length))
+      assert.equal(plan.latest, 34)
+      assert.deepEqual(plan.pending, [27, 28, 29, 30, 31, 32, 33, 34].slice(8 - plan.pending.length))
+      // On a fresh contract database exercise both sides of the shipped upgrade.
+      // Existing disposable databases may already contain some or all revisions.
+      let before
+      if(plan.pending.includes(30)) {
+        const {migrate}=await load('modules/sql/infrastructure/schema.js')
+        await migrate(db,'apply',migrations.platformMigrations.slice(0,4))
+        before=await db.query('SELECT schema_no,digest_hex FROM shiloh_schema_versions ORDER BY schema_no')
+        assert.equal(before.length,4)
+        await db.execute('INSERT INTO platform_documents ('+keys.join(',')+') VALUES (?,?,?,?,?,?,?,?)',
+          [...partition,scope.actorUserId,'phase35','retained',1,JSON.stringify({value:'保留🍀'}),Date.now()])
+        assert.deepEqual((await migrations.migratePlatform(db,'plan')).pending,[31,32,33,34])
+      }
       const applied = await Promise.all([migrations.migratePlatform(db, 'apply'), migrations.migratePlatform(db, 'apply')])
-      assert.equal(applied[0].pending.length + applied[1].pending.length, plan.pending.length)
+      assert.equal(applied[0].pending.length + applied[1].pending.length,before?4:plan.pending.length)
       assert.deepEqual((await migrations.migratePlatform(db, 'verify')).pending, [])
+      if(before) {
+        assert.deepEqual(await db.query('SELECT schema_no,digest_hex FROM shiloh_schema_versions WHERE schema_no<=30 ORDER BY schema_no'),before)
+        const row=await db.one('SELECT payload_json FROM platform_documents WHERE '+bindScope+' AND document_kind=? AND document_id=?',
+          [...partition,'phase35','retained'])
+        assert.deepEqual(JSON.parse(row.payload_json),{value:'保留🍀'})
+        assert.equal(await db.execute('DELETE FROM platform_documents WHERE '+bindScope+' AND document_kind=? AND document_id=?',
+          [...partition,'phase35','retained']),1)
+      }
       const rows = await db.query('SELECT schema_no FROM shiloh_schema_versions ORDER BY schema_no')
-      assert.deepEqual(rows.map(row => Number(row.schema_no)), [27, 28, 29, 30])
+      assert.deepEqual(rows.map(row => Number(row.schema_no)), [27, 28, 29, 30, 31, 32, 33, 34])
     })
     if (db.dialect === 'mysql') {
       await check('mysql_utf8mb4_transactional_probe', () => db.exclusive(tx => sql.checkMysql(tx)))

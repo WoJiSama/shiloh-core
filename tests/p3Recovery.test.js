@@ -40,7 +40,7 @@ test('platform logical archive restores frozen authority, workflow and unknown a
   } finally { await db.close() }
   const before = readFileSync(source)
   const report = await runPlatformRecovery(['backup', '--offline', '--snapshot', snapshot, '--file', source], options)
-  assert.equal(report.schemaVersion, 30)
+  assert.equal(report.schemaVersion, 34)
   assert.deepEqual(readFileSync(source), before)
   const verified = await runPlatformRecovery(['verify', '--snapshot', snapshot], options)
   assert.equal(verified.rows, report.rows)
@@ -50,7 +50,7 @@ test('platform logical archive restores frozen authority, workflow and unknown a
   await assert.rejects(runPlatformRecovery(['restore', '--offline', '--snapshot', snapshot, '--file', target], options), /already exists/u)
   const local = new DatabaseSync(target)
   try {
-    assert.equal(verifyPlatformState(local), 30)
+    assert.equal(verifyPlatformState(local), 34)
     assert.equal(local.prepare('SELECT state_code FROM account_reservations').get().state_code, 'UNKNOWN')
     assert.equal(local.prepare('SELECT held_units FROM account_budgets').get().held_units, 1)
     assert.ok(local.prepare('SELECT disabled_ms FROM channel_nodes').get().disabled_ms > 0)

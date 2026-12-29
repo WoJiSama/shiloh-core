@@ -1,0 +1,251 @@
+{
+  "scope": "local",
+  "trackB": "pending",
+  "nativeRust": "pending",
+  "releaseAccepted": false,
+  "gates": {
+    "backend:typecheck": {
+      "status": 0,
+      "finished": "2026-12-29T11:20:02.038Z",
+      "sha256": "ab66c92a2ef8336fb570ab0fa4b52e32d3dc4f591b6f2f8f24367ec976f8909c"
+    },
+    "backend:build": {
+      "status": 0,
+      "finished": "2026-12-29T11:19:49.525Z",
+      "sha256": "c9bb91d3180eea07d571ef3e16684de883c251a2bdab4a21daa865119240dcbb"
+    },
+    "test:boundaries": {
+      "status": 0,
+      "finished": "2026-12-29T11:20:09.964Z",
+      "sha256": "c9b9a9ca6f13b05b7c1559ef85b0bf2119eb746586dec1975570658a72c7c380"
+    },
+    "standard-runtime-dependency-check": {
+      "status": 0,
+      "finished": "2026-12-29T11:23:38.681Z",
+      "sha256": "e028a6bf2ac3e896b8f0a86382bac9858031019ad51c79b6d9e08f2a2ed9bc66"
+    },
+    "protocol:check": {
+      "status": 0,
+      "finished": "2026-12-29T11:19:29.242Z",
+      "sha256": "c6030107cea7e8551de2cb5cdcbe9ae95994b63d2ddb1ebf38d0b1e0f13f090b"
+    },
+    "i18n:check": {
+      "status": 0,
+      "finished": "2026-12-29T11:24:44.180Z",
+      "sha256": "3d786a2d028ef5909fa34a9981136655d768bd024cf2ccf079fe8e5aff763eca"
+    },
+    "jargon:check": {
+      "status": 0,
+      "finished": "2026-12-29T11:24:43.440Z",
+      "sha256": "88c997208bfcf405ac6033b146f52617ca21cff8b41238664022234d23f22719"
+    },
+    "console:check": {
+      "status": 0,
+      "finished": "2026-12-29T11:24:58.120Z",
+      "sha256": "d58d5864b1b05ebec91fb5c8915046122ef5006c15e71e3869b82a86f270bd82"
+    },
+    "console:test": {
+      "status": 0,
+      "finished": "2026-12-29T11:25:17.786Z",
+      "sha256": "11b77801c654d6d5804780d863e6c80ce863ec1a64ce245b1144b1268ead4159"
+    },
+    "console:build": {
+      "status": 0,
+      "finished": "2026-12-29T11:25:42.094Z",
+      "sha256": "4d473bd8659dc7ccc9118efd8a2405142a6d008fcc1de820ed37925d7da36b90"
+    },
+    "test:phase3": {
+      "status": 0,
+      "finished": "2026-12-29T11:26:58.924Z",
+      "sha256": "9672b0c3d439909fd4bcb356a8d0c7b8e7733163b38d245a7ae769a42323b6e4"
+    },
+    "test:phase3-browser": {
+      "status": 0,
+      "finished": "2026-12-29T11:26:36.721Z",
+      "sha256": "0df8dfc74a1bd3c2b0fd234d920adad21b63befb41559ead400cb0d6766ea97a"
+    },
+    "phase3:evidence": {
+      "status": 0,
+      "finished": "2026-12-29T11:26:37.312Z",
+      "sha256": "ca05ce204545b3cbadd5832ed96b11b2f8ef206c7affcff25ee05ed99c1c0057"
+    },
+    "test:platform-security": {
+      "status": 0,
+      "finished": "2026-12-29T11:27:27.673Z",
+      "sha256": "28a0af0b059da6e21d0bf4c667932c45e3914f9f6f09e7fb8142660b84b9edcd"
+    },
+    "eval:v2": {
+      "status": 0,
+      "finished": "2026-12-29T11:21:12.348Z",
+      "sha256": "80ed02f3559a3c15092f4e2c98b36a82d6189a53f2d92a7000e8ead26132e746"
+    },
+    "test:phase35": {
+      "status": 0,
+      "finished": "2026-12-29T11:22:56.427Z",
+      "sha256": "742a2ef31720743346ca6c7e93a93211838f0a1fda70acb687a415bd297383dc"
+    },
+    "test:phase35-browser": {
+      "status": 0,
+      "finished": "2026-12-29T11:26:11.575Z",
+      "sha256": "48d72ecc48dc3c48f7fbd3ee392a026e10086026fdddb216b6eeab57ff5a38c7"
+    },
+    "phase35:workspace": {
+      "status": 0,
+      "finished": "2026-12-29T11:24:35.835Z",
+      "sha256": "42d1e12059cc52f528d4759f1da3ec650963c32e862b3a0a6b75bbe31f8c0a40"
+    },
+    "phase35:migration-replay": {
+      "status": 0,
+      "finished": "2026-12-29T11:21:07.877Z",
+      "sha256": "c7d04dc45eeb89a1354b77bab8e33d1b41e187820ecc5cc884a4802e60721920"
+    },
+    "phase35:desktop": {
+      "status": 0,
+      "finished": "2026-12-29T11:19:43.966Z",
+      "sha256": "334a3466c73b9cc832a8035d1a65b6f820fab55fb974af329c90972f390afcd1"
+    }
+  },
+  "tests": {
+    "boundaries": {
+      "tests": 9,
+      "passed": 9,
+      "skipped": 0,
+      "reasons": []
+    },
+    "phase35": {
+      "tests": 31,
+      "passed": 31,
+      "skipped": 0,
+      "reasons": []
+    },
+    "workspace": {
+      "tests": 10,
+      "passed": 10,
+      "skipped": 0,
+      "reasons": []
+    },
+    "security": {
+      "tests": 242,
+      "passed": 239,
+      "skipped": 3,
+      "reasons": [
+        "validates a supplied real Redis RDB and keeps it quarantined",
+        "rejects symlinks in the selected release path",
+        "standalone Linux daemon enrolls from stdin and reconnects with stored identity"
+      ]
+    },
+    "console": {
+      "files": 52,
+      "passed": 573
+    },
+    "desktopUI": {
+      "files": 6,
+      "passed": 34
+    }
+  },
+  "previous": {
+    "sha256": "9672b0c3d439909fd4bcb356a8d0c7b8e7733163b38d245a7ae769a42323b6e4",
+    "counts": [
+      {
+        "tests": 86,
+        "passed": 86,
+        "skipped": 0
+      },
+      {
+        "tests": 8,
+        "passed": 8,
+        "skipped": 0
+      }
+    ],
+    "selectedFiles": 23,
+    "modules": 104,
+    "isolatedCore": {
+      "files": 22,
+      "passed": 85
+    },
+    "sqliteChecks": 8,
+    "operationNames": {
+      "installed": 79,
+      "priorMatrix": 157,
+      "sameName": 52,
+      "additional": 27,
+      "absentByName": 105
+    }
+  },
+  "migration": {
+    "ok": true,
+    "dialect": "sqlite",
+    "versions": [
+      30,
+      31,
+      32,
+      33,
+      34
+    ],
+    "legacyChecksums": 4,
+    "archives": 2,
+    "tables": 65,
+    "offlinePlans": [
+      "postgres",
+      "mysql"
+    ]
+  },
+  "isolated": {
+    "entry": "standaloneStandardHost",
+    "modules": 104,
+    "channelQq": 0,
+    "isolated": true,
+    "isolatedCore": {
+      "files": 22,
+      "passed": 85
+    }
+  },
+  "evaluation": {
+    "mode": "offline",
+    "passed": 8,
+    "mandatory": 7,
+    "veto": false
+  },
+  "browser": {
+    "sidebar": true,
+    "permissionModes": [
+      "review",
+      "fast",
+      "auto"
+    ],
+    "workbenchDraft": true,
+    "commandDraft": true,
+    "crossLaneDrag": true,
+    "loopEdgePresent": true,
+    "headerTool": "deepseekHarness",
+    "runRebinding": true,
+    "concurrentApprovalStatuses": [
+      200,
+      409
+    ],
+    "runChildCount": 2,
+    "retainedRunDeepLink": true,
+    "projectRepositories": [
+      "frontend",
+      "backend"
+    ],
+    "uniquePluginPin": true
+  },
+  "screenshots": {
+    "permission-light.zh-CN.png": "d569180b227862a3c2ca17a5f730da3dc9304052435bc3b50b4a7b6bc0119204",
+    "draft-light.zh-CN.png": "2f9ff3ecd2694d17108537678781019f91959c233c76a2e406556e169ab96adc",
+    "swimlanes-light.zh-CN.png": "ff69f70ccdc55c44fc45266a5ce83c60a4861bb257be0eab61c938c3083ef24b",
+    "run-tree-dark.en-US.png": "ca2001dbd2decada746e80b501f73b8ae8339bcf41226f0ef70b6e34c8a0d4d0",
+    "swimlanes-dark.en-US.png": "842f787429ebddc727d4a7c2545d1112ac8f1db18d5d5b707992a9783a56b151",
+    "projects-dark.en-US.png": "4f376bf8875237e94a8b08f3e9ba14096ca33c75505fd5eca330883a3cc81d7d"
+  },
+  "docs": {
+    "PHASE35-LEDGER.md": "c5185ee152e8ea67de59d3f8edb5d99588b098f84089fd2c82b4411e375193e7",
+    "PHASE35-DELIVERY.md": "6da4f242b3435581f3daac6768414def973f125cfc4488594f465152d161fb6c",
+    "MIGRATION-MATRIX.md": "121b1fccbe3f0f3679cf1f5eb0471f650016f2bcbc8be8aa60fd94765c33c160"
+  },
+  "manifests": {
+    "backend": "52a0f5fd3017a205cd25ce364731944de62e68b3f8c03a13e661b10297a67d03",
+    "console": "7d6e79861e9224a8646ff9d62d66c69b5ac33e40fadc2964a410cf6bcafbfc74"
+  }
+}

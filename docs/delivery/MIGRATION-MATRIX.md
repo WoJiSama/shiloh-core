@@ -1,5 +1,30 @@
 # 控制台迁移矩阵
 
+## v3.5 主库增量 v30 → v34
+
+基线为 `aef07b08`。增量只在 `packages/core/storage-sql/sql/infrastructure/migrations.ts` 的主库清单后追加。v27–v30 仍为 47 张业务表，升级后为 65 张，均不计版本账本。独立用量日志库继续使用自己的 v27 定义。新表以租户、主人、记录标识为主键，保留操作者、修订号、状态与更新时间，索引按主人与状态隔离。
+
+| 版本 | 新表 | 离线恢复后必须复核 |
+| --- | --- | --- |
+| v31 | `execution_policies`、`workflow_plans`、`platform_events`、`owner_decisions` | 撤销旧执行权限，冻结旧计划，旧批准不得续跑 |
+| v32 | `plugin_records`、`node_operations`、`attachment_records`、`butler_records`、`automation_rules`、`evaluation_records` | 禁用活动触发规则，使在途附件过期，节点写入结果不明时对账 |
+| v33 | `project_repositories`、`project_workspaces`、`project_slots`、`project_operations` | 隔离全部槽位，先验证本机绑定与磁盘身份 |
+| v34 | `coordinator_children`、`coordinator_questions`、`coordinator_merges`、`coordinator_reservations` | 冻结在途预算，待处理子任务标记未知，过期问题和合并意图须人工核对 |
+
+| 检查 | 本机证据 | 独立验收 |
+| --- | --- | --- |
+| SQLite 逐版升级 | `npm run phase35:migration-replay` 创建 v30 合成库，写入中文与补充平面字符，逐版 apply / verify，重复 apply 为空，四个历史摘要逐字比对，旧程序拒绝新账本 | 通过（2026-12-29 独立复跑通过，65 张业务表、2 份离线档恢复一致） |
+| PostgreSQL 16、MySQL 8.4 | 同一脚本用只读空账本执行两种方言的描述符、保留字、索引宽度与计划校验，未向数据库发出请求 | **通过**（2026-12-29 `shiloh-prod` 隔离真库实测：PostgreSQL 16.10 7/7 与 MySQL 8.4 9/9 全过，均含 v30 → `保留🍀` → 并发升级 v31–v34、4 条历史摘要保持与 MySQL DDL 重入；真实 76.8 MB 线上只读快照迁入 v34 PG 16 共 65 张业务表，连续两轮 `--verify` 核对 `verifiedPostings = 68,947` 一致、重复 `--apply` 拒绝、回环宿主监听 38787 返回 401，演练后已彻底清理归零） |
+| 恢复与冻结 | v30 与 v34 两份合成离线档分别校验并恢复至空 SQLite，验证旧数据及恢复后的权限、计划、槽位和子任务状态 | SQLite v30/v34 离线档恢复与状态冻结已通过；真生产正式切换备份恢复须由主人另行审批 |
+| 设备、缓存与外部能力 | 设备协议协商、一次性审批和离线 RESP 夹具独立验证 | **Redis 7.4.7 + PG 16 6/6 服务契约已于 2026-12-29 在 `shiloh-prod` 隔离实测通过**；真实 Redis RDB、实机设备重配对与 Tauri 原生 Rust 编译待单独见证 |
+
+### Track B 增量验收顺序
+
+1. 在隔离副本冻结写入、调度、渠道和出机能力，备份主库、独立日志库、受控配置与密钥，先证明可从备份恢复。记录 v30 的四条账本摘要、分区行数、索引统计及授权状态。保密材料不进入日志。
+2. 在隔离副本依次执行 `node scripts/migrate-platform.mjs --plan`、`--apply`、`--verify`。服务库由独立配置提供连接，SQLite 增加 `--file <副本>`。首次计划只含 31–34，复跑应无待执行版本。核对表结构、索引、旧记录及授权。普通升级与离线恢复的冻结行为须分开记录。
+3. 对照本次副本重查倒排索引、旧图导入和已保存版本。验证双端审批只生效一次、额度守恒、恢复后无自动重投、纯净宿主无 QQ 依赖。历史三期快照的 68,947 条倒排记录仅供追溯。
+4. 遇摘要不符、未对账写入、非预期授权或数据差异立即停止放量。保留现场，按已验证流程在独立目标恢复原 v30 备份并配套原构建。禁止手删版本记录或将旧程序直接接入 v34。复核人保管原始输出并决定切换。
+
 ## 三期旧快照迁移及隔离验收
 
 旧配置和业务库来自授权复核人的离线快照。规划源实例为 `qq-production`，隔离目标实例为 `shiloh-production`。实际源版本和记录计数据快照实测。合成夹具、本机回归、容器配置验证及源码扫描可以单列证据，均不计入真迁通过。

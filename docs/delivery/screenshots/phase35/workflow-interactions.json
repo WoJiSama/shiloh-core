@@ -1,0 +1,39 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 1000
+  },
+  "screenshots": [
+    "permission-light.zh-CN.png",
+    "draft-light.zh-CN.png",
+    "swimlanes-light.zh-CN.png",
+    "run-tree-dark.en-US.png",
+    "swimlanes-dark.en-US.png",
+    "projects-dark.en-US.png"
+  ],
+  "checks": {
+    "sidebar": true,
+    "permissionModes": [
+      "review",
+      "fast",
+      "auto"
+    ],
+    "workbenchDraft": true,
+    "commandDraft": true,
+    "crossLaneDrag": true,
+    "loopEdgePresent": true,
+    "headerTool": "deepseekHarness",
+    "runRebinding": true,
+    "concurrentApprovalStatuses": [
+      200,
+      409
+    ],
+    "runChildCount": 2,
+    "retainedRunDeepLink": true,
+    "projectRepositories": [
+      "frontend",
+      "backend"
+    ],
+    "uniquePluginPin": true
+  }
+}

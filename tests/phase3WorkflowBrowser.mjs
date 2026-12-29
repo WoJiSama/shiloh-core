@@ -158,7 +158,7 @@ try {
       }, { passive: true })
     }
   })
-  const navigate = () => page.goto(origin + '/#/tasks?view=workflows', { waitUntil: 'domcontentloaded' })
+  const navigate = () => page.goto(origin + '/#/tasks?view=workflows&editor=classic', { waitUntil: 'domcontentloaded' })
   await navigate()
   const password = 'Workflow-test-' + randomUUID()
   assert.equal(await page.evaluate(async secret => {

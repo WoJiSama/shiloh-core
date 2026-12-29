@@ -8,6 +8,12 @@
     "shiloh": "scripts/shiloh-workflow.mjs"
   },
   "scripts": {
+    "test:phase35": "node scripts/phase35-tests.mjs",
+    "test:phase35-browser": "node tests/phase35WorkflowBrowser.mjs",
+    "phase35:workspace": "node scripts/phase35-tests.mjs workspace",
+    "phase35:migration-replay": "node scripts/phase35-migration-replay.mjs",
+    "phase35:desktop": "npm --prefix clients/desktop-tauri/ui run typecheck && npm --prefix clients/desktop-tauri/ui test && npm --prefix clients/desktop-tauri/ui run build && node scripts/check-boundaries.mjs --desktop",
+    "phase35:evidence": "node scripts/verify-phase35-evidence.mjs",
     "standard:start": "node scripts/start-standard.mjs",
     "standard-runtime-dependency-check": "node scripts/standard-runtime-dependency-check.mjs",
     "test:phase3-browser": "node tests/phase3WorkflowBrowser.mjs",

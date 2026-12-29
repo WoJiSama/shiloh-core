@@ -128,7 +128,7 @@ test('Hub dispatch commits all intent and budget state once and refunds only aft
   await hub.close()
 })
 
-test('closed v30 hub survives core recovery while preauthorization and lease authority are frozen',async t=>{
+test('closed v34 hub survives core recovery while preauthorization and lease authority are frozen',async t=>{
   const {file,folder,options}=fixture(t)
   const hub=await openPlatformHub(options)
   try {
@@ -148,7 +148,7 @@ test('closed v30 hub survives core recovery while preauthorization and lease aut
   command('restore','--root',recovered)
   const db=new DatabaseSync(path.join(recovered,'data/shiloh-platform.sqlite'),{readOnly:true})
   try {
-    assert.equal(db.prepare('SELECT MAX(schema_no) AS n FROM shiloh_schema_versions').get().n,30)
+    assert.equal(db.prepare('SELECT MAX(schema_no) AS n FROM shiloh_schema_versions').get().n,34)
     assert.equal(db.prepare('SELECT grant_until_ms AS n FROM workflow_definitions').get().n,0)
     assert.equal(db.prepare('SELECT expires_at AS n FROM sql_platform_host').get().n,0)
   } finally { db.close() }
