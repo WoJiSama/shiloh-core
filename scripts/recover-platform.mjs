@@ -1,0 +1,187 @@
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync, linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { parseArgs } from 'node:util'
+import { assertPlatformOffline, claimOfflineTarget, completeOfflineTarget, finishOfflineTarget, freezePlatformSql, offlineDatabaseLock, platformTableNames }
+  from './lib/platform-recovery.mjs'
+
+const defaultBackend = fileURLToPath(new URL('../dist/backend/', import.meta.url))
+const digest = value => createHash('sha256').update(value).digest('hex')
+const scopeColumns = { tenant_id: 'id', owner_user_id: 'id', actor_user_id: 'id' }
+const assert = (value, message) => { if (!value) throw new Error(message) }
+function offlineFile(file) {
+  assert(lstatSync(file).isFile() && !lstatSync(file).isSymbolicLink(), 'Invalid recovery source')
+  assert(!['-wal', '-shm', '-journal'].some(suffix => existsSync(file + suffix)), 'Recovery requires a closed SQLite file')
+}
+function int(value) {
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value)
+  if (typeof value === 'bigint' || typeof value === 'string' && /^-?(?:0|[1-9]\d*)$/u.test(value)) {
+    const parsed = BigInt(value)
+    if (parsed >= -9223372036854775808n && parsed <= 9223372036854775807n) return parsed.toString()
+  }
+  throw new Error('Invalid recovery integer')
+}
+function encode(value, field) {
+  if (field === 'int') return int(value)
+  if (field === 'bytes' && value instanceof Uint8Array) return Buffer.from(value).toString('base64')
+  if (field === 'real' && typeof value === 'number' && Number.isFinite(value)) return value
+  if ((field === 'id' || field === 'text') && typeof value === 'string' &&
+    (field === 'text' || [...value].length <= 128)) return value
+  throw new Error('Invalid recovery field')
+}
+function decode(value, field) {
+  if (field === 'int') {
+    const parsed = BigInt(int(value))
+    const number = Number(parsed)
+    return Number.isSafeInteger(number) ? number : parsed
+  }
+  if (field === 'bytes') {
+    assert(typeof value === 'string', 'Invalid recovery bytes')
+    const data = Buffer.from(value, 'base64')
+    assert(data.toString('base64') === value, 'Invalid recovery bytes')
+    return data
+  }
+  return encode(value, field)
+}
+function fields(table) { return Object.entries({ ...scopeColumns, ...table.fields }) }
+async function pull(tx, tables) {
+  const result = []
+  const known = await platformTableNames(tx)
+  await assertPlatformOffline(tx, known)
+  assert(known.size === tables.length + 1 && tables.every(table => known.has(table.name)), 'Database contains unmanaged tables')
+  for (const table of tables) {
+    const columns = fields(table)
+    const rows = await tx.query('SELECT ' + columns.map(([name]) => name).join(', ') + ' FROM ' + table.name +
+      ' ORDER BY ' + ['tenant_id', 'owner_user_id', ...table.key].join(', '))
+    result.push({ name: table.name, rows: rows.map(row => columns.map(([name, field]) => encode(row[name], field))) })
+  }
+  return result
+}
+function readArchive(file, tables, schema) {
+  offlineFile(file)
+  const envelope = JSON.parse(readFileSync(file, 'utf8'))
+  assert(typeof envelope?.checksum === 'string' && envelope.payload &&
+    digest(JSON.stringify(envelope.payload)) === envelope.checksum, 'Recovery checksum mismatch')
+  const { format, schemaVersion, data } = envelope.payload
+  assert(format === 1 && schemaVersion === schema && Array.isArray(data) && data.length === tables.length, 'Unsupported recovery archive')
+  for (const [index, table] of tables.entries()) {
+    const columnTypes = fields(table)
+    const item = data[index]
+    assert(item?.name === table.name && Array.isArray(item.rows), 'Invalid recovery table')
+    const keys = new Set()
+    const keyNames = ['tenant_id', 'owner_user_id', ...table.key]
+    const keyPositions = keyNames.map(name => columnTypes.findIndex(([field]) => field === name))
+    for (const row of item.rows) {
+      assert(Array.isArray(row) && row.length === columnTypes.length, 'Invalid recovery row')
+      row.forEach((value, index) => decode(value, columnTypes[index][1]))
+      const key = JSON.stringify(keyPositions.map(position => row[position]))
+      assert(!keys.has(key), 'Recovery archive contains duplicate primary keys')
+      keys.add(key)
+    }
+  }
+  return data
+}
+async function restoreRows(db, data, tables, operationId) {
+  return db.transaction(async tx => {
+    for (const [index, table] of tables.entries()) {
+      const columns = fields(table)
+      assert(!await tx.one('SELECT 1 FROM ' + table.name + ' LIMIT 1'), 'Recovery target contains rows')
+      const sql = 'INSERT INTO ' + table.name + ' (' + columns.map(([column]) => column).join(', ') + ') VALUES (' +
+        columns.map(() => '?').join(', ') + ')'
+      for (const row of data[index].rows) await tx.execute(sql, columns.map(([, type], index) => decode(row[index], type)))
+      const count = await tx.one('SELECT COUNT(*) AS total_no FROM ' + table.name)
+      assert(Number(count.total_no) === data[index].rows.length, 'Recovery row count mismatch')
+    }
+    const frozen = await freezePlatformSql(tx, tables.map(table => table.name))
+    if (operationId) await completeOfflineTarget(tx, operationId)
+    return frozen
+  }, { mode: 'write', deadlineMs: 600_000 })
+}
+
+export async function runPlatformRecovery(args, { env = process.env, backendDirectory = defaultBackend } = {}) {
+  const [command, ...argv] = args
+  assert(['backup', 'verify', 'restore'].includes(command), 'Use backup, verify or restore')
+  const { values } = parseArgs({ args: argv, options: { offline: { type: 'boolean' }, snapshot: { type: 'string' },
+    file: { type: 'string' }, 'log-only': { type: 'boolean' } } })
+  assert(values.snapshot && (command === 'verify' || values.offline), 'Recovery requires --snapshot and explicit offline confirmation')
+  const load = name => import(pathToFileURL(path.join(backendDirectory, name)).href)
+  const [database, migrations, accounts] = await Promise.all([load('modules/sql/infrastructure/database.js'),
+    load('modules/sql/infrastructure/migrations.js'), load('modules/accounts/infrastructure/accountSchema.js')])
+  const versions = values['log-only'] ? [{ version: 27, tables: accounts.accountLogTables }] : migrations.platformMigrations
+  const migrate = values['log-only'] ? migrations.migrateLog : migrations.migratePlatform
+  const schemaVersion = versions.at(-1).version
+  const tables = versions.flatMap(version => version.tables)
+  const snapshot = path.resolve(values.snapshot)
+  if (command === 'verify') {
+    const data = readArchive(snapshot, tables, schemaVersion)
+    return { ok: true, schemaVersion, tables: data.length, rows: data.reduce((total, item) => total + item.rows.length, 0) }
+  }
+  const url = database.databaseUrl(env)
+  assert((url && !values.file && /^(?:postgres(?:ql)?|mysql):\/\//u.test(url)) || (!url && values.file), 'Specify one isolated database')
+  const filename = values.file ? path.resolve(values.file) : ''
+  assert(!filename || filename !== snapshot, 'Recovery paths must be distinct')
+  const open = file => database.openDatabase(file, url, database.poolSettings(env))
+  async function isolated(work) {
+    if (!url) return work()
+    const lockDb = await open('')
+    try { return await offlineDatabaseLock(lockDb, work) } finally { await lockDb.close() }
+  }
+  if (command === 'backup') {
+    assert(!existsSync(snapshot), 'Recovery archive already exists')
+    if (!url) offlineFile(filename)
+    // Opening a local repository may configure journal mode. Operate on a private copy.
+    const stage = !url ? mkdtempSync(path.join(path.dirname(snapshot), '.platform-backup-')) : undefined
+    const copy = stage ? path.join(stage, 'state.sqlite') : filename
+    try {
+      if (stage) {
+        writeFileSync(copy, readFileSync(filename), { flag: 'wx', mode: 0o600 })
+        offlineFile(filename)
+      }
+      const data = await isolated(async () => {
+        const db = await open(copy)
+        try {
+          await migrate(db, 'verify')
+          return await db.transaction(tx => pull(tx, tables), { mode: 'read', deadlineMs: 600_000 })
+        } finally { await db.close() }
+      })
+      const payload = { format: 1, schemaVersion, data }
+      const outputStage = stage ?? mkdtempSync(path.join(path.dirname(snapshot), '.platform-backup-'))
+      try {
+        const temp = path.join(outputStage, 'snapshot.json')
+        writeFileSync(temp, JSON.stringify({ checksum: digest(JSON.stringify(payload)), payload }), { flag: 'wx', mode: 0o600, flush: true })
+        linkSync(temp, snapshot)
+      } finally { if (!stage) rmSync(outputStage, { recursive: true, force: true }) }
+      return { ok: true, schemaVersion, tables: data.length, rows: data.reduce((total, item) => total + item.rows.length, 0) }
+    } finally { if (stage) rmSync(stage, { recursive: true, force: true }) }
+  }
+  const data = readArchive(snapshot, tables, schemaVersion)
+  assert(url || (!existsSync(filename) && !['-wal', '-shm', '-journal'].some(suffix => existsSync(filename + suffix))), 'Recovery target already exists')
+  const stage = !url ? mkdtempSync(path.join(path.dirname(filename), '.platform-restore-')) : undefined
+  const destination = stage ? path.join(stage, 'state.sqlite') : filename
+  try {
+    const frozen = await isolated(async tx => {
+      const operationId = url ? digest(JSON.stringify(['recovery', schemaVersion, data])) : undefined
+      const completed = operationId ? await claimOfflineTarget(tx, operationId, new Set(tables.map(table => table.name))) : false
+      const db = await open(destination)
+      try {
+        if (!url) assert((await platformTableNames(db)).size === 0, 'Recovery target must be empty')
+        await migrate(db, 'apply')
+        const counts = completed ? {} : await restoreRows(db, data, tables, operationId)
+        await migrate(db, 'verify')
+        if (tx) await finishOfflineTarget(tx)
+        return counts
+      } finally { await db.close() }
+    })
+    if (stage) {
+      offlineFile(destination)
+      linkSync(destination, filename)
+    }
+    return { ok: true, schemaVersion, tables: data.length, frozen }
+  } finally { if (stage) rmSync(stage, { recursive: true, force: true }) }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { console.log(JSON.stringify(await runPlatformRecovery(process.argv.slice(2)))) }
+  catch { console.error('Platform recovery failed. Check offline state, target isolation, archive integrity and schema.'); process.exitCode = 1 }
+}

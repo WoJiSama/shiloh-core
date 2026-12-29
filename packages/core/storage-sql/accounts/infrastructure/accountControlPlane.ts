@@ -1,0 +1,247 @@
+import type { DataScope } from '../../../contracts/persistence.js'
+import { AccountBudgetError, AccountRepository } from './accounts.js'
+import { AccountPoolRepository, type AccountChannel, type AccountKey, type KeyFailure,
+  type PoolAlert } from './accountPool.js'
+
+type ApiChannel = Extract<AccountChannel, { track: 'api' }>
+type CliChannel = Extract<AccountChannel, { track: 'cli' }>
+
+export interface AccountAffinityCache {
+  get(key: string): Promise<string | undefined | null>
+  set(key: string, channelId: string, ttlMs: number): Promise<unknown>
+}
+
+export interface ApiRoute {
+  readonly channel: ApiChannel
+  readonly key: AccountKey
+  readonly model: string
+}
+
+export type ApiResult<T> =
+  | { kind: 'success'; value: T; amount: number }
+  | { kind: 'not_billed'; failure?: KeyFailure; retryAfterMs?: number }
+  | { kind: 'unknown'; failure?: KeyFailure; retryAfterMs?: number }
+
+export interface ApiTurn {
+  reservationId: string
+  budgetId: string
+  model: string
+  amount: number
+  affinityId?: string
+}
+
+export interface ApiAttempt {
+  readonly route: ApiRoute
+  readonly reservationId: string
+  /** Call before publishing any meaningful output or invoking a tool with side effects. */
+  commitOutput(): void
+}
+
+type Options = {
+  now?: () => number
+  random?: () => number
+  cache?: AccountAffinityCache
+  affinityTtlMs?: number
+  cooldownMs?: number
+  probeIntervalMs?: number
+  probeTimeoutMs?: number
+}
+
+export function providerFailure(status: number, detail?: 'arrears' | 'banned'): KeyFailure | undefined {
+  if (detail) return detail
+  if (status === 401) return 'unauthorized'
+  if (status === 402) return 'arrears'
+  if (status === 429) return 'rate_limited'
+  if (status === 503) return 'unavailable'
+}
+
+export class AccountRouteError extends Error {
+  constructor(readonly code: 'no_route' | 'provider_rejected' | 'provider_usage_unknown') {
+    super(code)
+  }
+}
+
+export class AsyncAccountControlPlane {
+  private readonly now: () => number
+  private readonly random: () => number
+  private readonly affinityTtlMs: number
+  private readonly cooldownMs: number
+  private readonly probeIntervalMs: number
+  private readonly probeTimeoutMs: number
+
+  constructor(readonly pool: AccountPoolRepository, readonly budgets: AccountRepository, private readonly options: Options = {}) {
+    this.now = options.now ?? Date.now
+    this.random = options.random ?? Math.random
+    this.affinityTtlMs = options.affinityTtlMs ?? 30 * 60_000
+    this.cooldownMs = options.cooldownMs ?? 60_000
+    this.probeIntervalMs = options.probeIntervalMs ?? 5 * 60_000
+    this.probeTimeoutMs = options.probeTimeoutMs ?? 5_000
+  }
+
+  private affinityKey(scope: DataScope, affinityId: string | undefined, model: string, track: 'api' | 'cli') {
+    if (affinityId) return JSON.stringify([scope.tenantId, scope.ownerUserId, track, model, affinityId])
+  }
+
+  private async readAffinity(key: string | undefined) {
+    if (!key) return
+    try { return await this.options.cache?.get(key) } catch { return }
+  }
+
+  private async writeAffinity(key: string | undefined, channelId: string) {
+    if (!key) return
+    try { await this.options.cache?.set(key, channelId, this.affinityTtlMs) } catch { return }
+  }
+
+  private choose<T extends AccountChannel>(channels: readonly T[], affinity: string | undefined | null) {
+    if (!channels.length) return
+    const priority = Math.min(...channels.map(channel => channel.priority))
+    const current = channels.filter(channel => channel.priority === priority)
+    const pinned = current.find(channel => channel.channelId === affinity)
+    if (pinned) return pinned
+    let draw = this.random() * current.reduce((total, channel) => total + channel.weight, 0)
+    for (const candidate of current) {
+      draw -= candidate.weight
+      if (draw < 0) return candidate
+    }
+    return current.at(-1)
+  }
+
+  async selectCli(scope: DataScope, eligible: (channel: CliChannel) => boolean, affinityId?: string) {
+    const affinityKey = this.affinityKey(scope, affinityId, '', 'cli')
+    const snapshot = await this.pool.snapshot(scope)
+    const candidates = snapshot.channels.filter((channel): channel is CliChannel =>
+      channel.track === 'cli' && channel.enabled && eligible(channel))
+    const route = this.choose(candidates, await this.readAffinity(affinityKey))
+    if (route) await this.writeAffinity(affinityKey, route.channelId)
+    return route
+  }
+
+  private async pickApi(scope: DataScope, model: string, affinity: string | undefined | null, tried: ReadonlySet<string>,
+    eligible?: (route: ApiRoute) => boolean) {
+    const { channels, keys } = await this.pool.snapshot(scope)
+    const at = this.now()
+    const available = new Map<string, AccountKey[]>()
+    for (const key of keys) {
+      if ((key.state !== 'active' && key.state !== 'cooling') || key.cooldownUntil > at || tried.has(this.keyIdentity(key))) continue
+      const siblings = available.get(key.channelId) ?? []
+      siblings.push(key)
+      available.set(key.channelId, siblings)
+    }
+    const candidates = channels.filter((channel): channel is ApiChannel => {
+      if (channel.track !== 'api' || !channel.enabled || !Object.hasOwn(channel.aliases, model)) return false
+      const siblings = available.get(channel.channelId)
+      if (!siblings) return false
+      if (!eligible) return true
+      const usable = siblings.filter(key => eligible({ channel, key, model: channel.aliases[model]! }))
+      available.set(channel.channelId, usable)
+      return usable.length > 0
+    })
+    const channel = this.choose(candidates, affinity)
+    if (!channel) return
+    const siblings = available.get(channel.channelId)!
+    const key = siblings[Math.min(siblings.length - 1, Math.floor(this.random() * siblings.length))]!
+    return { channel, key, model: channel.aliases[model]! }
+  }
+
+  private keyIdentity(key: AccountKey) {
+    return JSON.stringify([key.channelId, key.keyId])
+  }
+
+  private delay(failure: KeyFailure, hintMs?: number) {
+    const delay = failure === 'rate_limited' || failure === 'unavailable' ? this.cooldownMs : this.probeIntervalMs
+    return Number.isSafeInteger(hintMs) ? Math.min(15 * 60_000, Math.max(delay, hintMs!)) : delay
+  }
+
+  async runApi<T>(scope: DataScope, turn: ApiTurn, attempt: (input: ApiAttempt) => Promise<ApiResult<T>>,
+    eligible?: (route: ApiRoute) => boolean): Promise<T> {
+    const affinityKey = this.affinityKey(scope, turn.affinityId, turn.model, 'api')
+    const affinity = await this.readAffinity(affinityKey)
+    const tried = new Set<string>()
+    let route = await this.pickApi(scope, turn.model, affinity, tried, eligible)
+    if (!route) throw new AccountRouteError('no_route')
+    const reservation = { ...turn, accountId: route.channel.channelId, nowMs: this.now() }
+    await this.budgets.db.transaction(async tx => {
+      await this.budgets.reserveTx(tx, scope, reservation)
+      if (!await this.budgets.dispatchTx(tx, scope, turn.reservationId)) throw new AccountBudgetError('reservation_conflict')
+    })
+
+    let outputCommitted = false
+    while (route) {
+      tried.add(this.keyIdentity(route.key))
+      let result: ApiResult<T>
+      try {
+        let live = true
+        try {
+          result = await attempt({ route, reservationId: turn.reservationId, commitOutput: () => {
+            if (!live) throw new AccountRouteError('provider_usage_unknown')
+            outputCommitted = true
+          } })
+        } finally { live = false }
+      } catch {
+        await this.budgets.settle(scope, turn.reservationId, { kind: 'unknown', nowMs: this.now() })
+        throw new AccountRouteError('provider_usage_unknown')
+      }
+      if (result.kind === 'success') {
+        if (!Number.isSafeInteger(result.amount) || result.amount < 0) {
+          await this.budgets.settle(scope, turn.reservationId, { kind: 'unknown', nowMs: this.now() })
+          throw new AccountRouteError('provider_usage_unknown')
+        }
+        await this.budgets.settle(scope, turn.reservationId, { kind: 'settled', amount: result.amount,
+          nowMs: this.now(), accountId: route.channel.channelId, model: turn.model })
+        await this.writeAffinity(affinityKey, route.channel.channelId)
+        return result.value
+      }
+      // After observed output a later rejection cannot prove that this turn
+      // incurred no charge. Never refund or attempt a second route in this case.
+      if (result.kind === 'unknown' || outputCommitted) {
+        await this.budgets.settle(scope, turn.reservationId, { kind: 'unknown', nowMs: this.now() })
+      }
+      if (result.failure) {
+        await this.pool.recordFailure(scope, route.key, result.failure, this.now(), this.delay(result.failure, result.retryAfterMs))
+      }
+      if (result.kind === 'unknown' || outputCommitted) throw new AccountRouteError('provider_usage_unknown')
+      if (!result.failure) break
+      route = await this.pickApi(scope, turn.model, affinity, tried, eligible)
+    }
+    await this.budgets.settle(scope, turn.reservationId, { kind: 'refunded', proof: 'not_billed', nowMs: this.now() })
+    throw new AccountRouteError('provider_rejected')
+  }
+
+  async probe(scope: DataScope, channelId: string, keyId: string,
+    check: (route: ApiRoute, signal: AbortSignal) => Promise<KeyFailure | undefined>, force = true) {
+    const started = this.now()
+    const candidate = await this.pool.claimProbe(scope, channelId, keyId, started, this.probeTimeoutMs, force)
+    if (!candidate || candidate.channel.track !== 'api') return false
+    const model = Object.values(candidate.channel.aliases)[0]
+    if (!model) return false
+    let failure: KeyFailure | undefined
+    const signal = AbortSignal.timeout(this.probeTimeoutMs)
+    let abort: (() => void) | undefined
+    try {
+      const timeout = new Promise<never>((_, reject) => {
+        abort = () => reject(signal.reason)
+        signal.addEventListener('abort', abort, { once: true })
+      })
+      failure = await Promise.race([check({ channel: candidate.channel, key: candidate.key, model }, signal), timeout])
+    } catch {
+      failure = 'unavailable'
+    } finally {
+      if (abort) signal.removeEventListener('abort', abort)
+    }
+    const now = this.now()
+    await this.pool.finishProbe(scope, candidate.key, now, Math.max(0, now - started), failure,
+      failure ? this.delay(failure) : this.cooldownMs)
+    return !failure
+  }
+
+  /** Call from a periodic control-plane job. Each probe holds a short fenced lease. */
+  async probeDue(scope: DataScope, check: Parameters<AsyncAccountControlPlane['probe']>[3]) {
+    const { keys } = await this.pool.snapshot(scope)
+    const due = keys.filter(key => key.state === 'disabled' && key.cooldownUntil <= this.now()).slice(0, 100)
+    for (const key of due) await this.probe(scope, key.channelId, key.keyId, check, false)
+  }
+
+  flushAlerts(scope: DataScope, deliver: (alert: PoolAlert) => Promise<void>) {
+    return this.pool.flushAlerts(scope, deliver)
+  }
+}

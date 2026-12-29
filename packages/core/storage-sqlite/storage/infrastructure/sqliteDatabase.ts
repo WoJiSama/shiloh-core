@@ -40,9 +40,16 @@ export function openUnifiedSqliteDatabase(options: SqliteOpenOptions): DatabaseS
 }
 
 export function runSqliteTransaction<T>(db: DatabaseSync, fn: () => T, mode: 'deferred' | 'immediate' = 'immediate'): T {
+  if (Object.prototype.toString.call(fn) === '[object AsyncFunction]') {
+    throw new TypeError('Async callback requires TransactionRunner.transaction')
+  }
   db.exec(mode === 'immediate' ? 'BEGIN IMMEDIATE' : 'BEGIN')
   try {
     const result = fn()
+    if (result != null && typeof (result as { then?: unknown }).then === 'function') {
+      void Promise.resolve(result).catch(() => undefined)
+      throw new TypeError('Promise returned from synchronous SQLite transaction')
+    }
     db.exec('COMMIT')
     return result
   } catch (error) {

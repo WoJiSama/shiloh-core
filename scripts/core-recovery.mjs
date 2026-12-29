@@ -5,14 +5,17 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'
 import { pathToFileURL } from 'node:url'
+import { freezePlatformState, verifyPlatformState } from './lib/platform-recovery.mjs'
 
 const configFile = 'config/agent-config.sqlite'
 const stateFile = 'data/jarvis-unified.sqlite'
+const platformFile = 'data/shiloh-platform.sqlite'
 const keyFile = 'data/.shiloh-model-key'
 const redisFile = 'redis-quarantine/dump.rdb'
 const manifestFile = 'manifest.json'
 const recoveryFiles = new Set(['.shiloh-model-key'])
 const stateFiles = new Set([
+  'shiloh-platform.sqlite',
   'jarvis-unified.sqlite', 'jarvis-settings.json', 'butler-goals.json', 'butler-briefing-state.json',
   'butler-reflections.json', 'kernel-turn-traces.json', 'console/users.json',
 ])
@@ -230,9 +233,12 @@ const introduced = {
   unified_commitments: 1, cross_device_tasks: 2, device_ota_updates: 2, device_registry: 2,
   qq_message_processing: 4, owner_turn_requests: 5, device_task_leases: 8, device_env_snapshots: 8,
 }
+// The bootstrap database is independent of the frozen unified history. Schema 27+
+// is verified against its own explicit ledger, including every installed physical table.
+const lastUnifiedVersion = Math.max(...Object.values(introduced))
 function stateVersion(db) {
   const versions = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all()
-  requireCondition(versions.length >= 1 && versions.length <= 26 &&
+  requireCondition(versions.length >= 1 && versions.length <= lastUnifiedVersion &&
     versions.every((row, index) => row.version === index + 1), 'Unsupported unified SQLite migration state')
   for (const [table, version] of Object.entries(introduced)) {
     if (versions.length >= version) db.prepare(freezeStatements[table])
@@ -275,6 +281,12 @@ function inspectPayload(root, entries) {
     sqlite(path.join(root, stateFile), db => {
       integrity(db)
       stateVersion(db)
+    })
+  }
+  if (entries.some(entry => entry.path === platformFile)) {
+    sqlite(path.join(root, platformFile), db => {
+      integrity(db)
+      requireCondition(verifyPlatformState(db) > lastUnifiedVersion, 'Invalid platform database')
     })
   }
   return config
@@ -411,9 +423,10 @@ function backup(source, target, redis, rdb, checker) {
     if (rdb) record(rdb, redisFile)
     if (present(data)) {
       withoutSidecars(path.join(data, 'jarvis-unified.sqlite'))
+      withoutSidecars(path.join(data, 'shiloh-platform.sqlite'))
       walk(data, (file, relative) => {
         const name = 'data/' + relative
-        if (category(name)) record(file, name, name === stateFile)
+        if (category(name)) record(file, name, name === stateFile || name === platformFile)
         else if (isDirectoryCandidate(relative)) assertPath(file, 'dir')
       }, isDirectoryCandidate)
     }
@@ -466,6 +479,8 @@ function restore(snapshot, target, checker) {
     fs.mkdirSync(path.join(stage, 'data'), { mode: 0o700, recursive: true })
     const state = path.join(stage, stateFile)
     const frozen = present(state) ? sqlite(state, recoverState, false) : {}
+    const platform = path.join(stage, platformFile)
+    if (present(platform)) frozen.platform = sqlite(platform, db => freezePlatformState(db), false)
     sqlite(path.join(stage, configFile), db => {
       const { host, row } = readConfig(db)
       const generation = randomUUID()
