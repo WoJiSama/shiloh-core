@@ -253,13 +253,13 @@ it('shows live devices, L2 approvals, vector index status and the resolved perso
   await flushPromises()
   expect(overview.get('h1').text()).toBe('全局态势总览')
   expect(overview.get('time').attributes('datetime')).toBe('1970-01-01T00:00:00.001Z')
-  expect(overview.get('a.n-button').attributes('href')).toBe('/shiloh')
+  expect(overview.get('a.n-button').attributes('href')).toBe('/workspace/chat')
   expect(overview.findAll('.workspace-metric').map((card) => [
     card.attributes('href'), card.get('strong').text()
   ])).toEqual([
     ['/devices', '1'],
     ['/channels', '2'],
-    ['/shiloh', '1'],
+    ['/workspace/chat', '1'],
     ['/shiloh?panel=verification', '1'],
     ['/memory', '1']
   ])
@@ -568,7 +568,7 @@ describe('robot workspace components', () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
-        { path: '/shiloh', component: { template: '<div />' }, meta: { flush: true } },
+        { path: '/workspace/chat', component: { template: '<div />' }, meta: { flush: true } },
         { path: '/robots/:id/:tab?', component: { template: '<div />' } },
         { path: '/:pathMatch(.*)*', component: { template: '<div />' } }
       ]
@@ -586,7 +586,7 @@ describe('robot workspace components', () => {
     const current = () => nav.get('a.active').text()
     expect(nav.findAll('h2').map((heading) => heading.text())).toEqual(['核心中枢', '渠道与运维'])
     expect(nav.findAll('a').map((link) => link.attributes('href'))).toEqual([
-      '/', '/shiloh', '/personas', '/devices', '/tasks', '/memory', '/channels', '/models', '/plugins', '/runtime', '/system'
+      '/', '/workspace/chat', '/personas', '/devices', '/tasks', '/memory', '/channels', '/models', '/plugins', '/runtime', '/system'
     ])
     expect(nav.findAll('button')).toHaveLength(0)
     expect(shell.get('.brand').text()).toContain('Shiloh Hub')
@@ -594,10 +594,10 @@ describe('robot workspace components', () => {
     expect(document.title).toContain('Shiloh Hub · 全局控制中枢')
     expect(current()).toBe('运行观测')
 
-    await nav.get('a[href="/shiloh"]').trigger('click')
+    await nav.get('a[href="/workspace/chat"]').trigger('click')
     await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/shiloh')
-    expect(nav.get('a[href="/shiloh"]').attributes('aria-current')).toBe('page')
+    expect(router.currentRoute.value.path).toBe('/workspace/chat')
+    expect(nav.get('a[href="/workspace/chat"]').attributes('aria-current')).toBe('page')
     expect(shell.get('main').classes()).toContain('workspace-content--flush')
     consoleRestart.state.phase = 'saving'
     await flushPromises()

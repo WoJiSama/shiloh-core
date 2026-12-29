@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { jargonPattern } from './publicJargon'
 import {
   navigation,
   workspaceFeatureEntries,
@@ -11,11 +12,21 @@ import {
 } from './navigation'
 
 describe('standalone workspace navigation', () => {
+  it('keeps phase and contract codes out of both languages without matching ordinary words', () => {
+    const internal = new RegExp(jargonPattern, 'iu')
+    for (const value of ['P3.5-7', 'P3.5-E14', '设计 D4', 'E501', 'L2_CONFIRM_REQUIRED', 'foo_E9']) {
+      expect(internal.test(value)).toBe(true)
+    }
+    for (const value of ['E2E', 'EXAMPLE501', '工作流编排', 'Project workspaces']) {
+      expect(internal.test(value)).toBe(false)
+    }
+  })
+
   it('orders the direct pages under the two workspace groups', () => {
     expect(
       workspaceNavigationGroups.map(({ label, items }) => [label, items.map((item) => item.path)])
     ).toEqual([
-      ['核心中枢', ['/', '/shiloh', '/personas', '/devices', '/tasks', '/memory']],
+      ['核心中枢', ['/', '/workspace/chat', '/personas', '/devices', '/tasks', '/memory']],
       ['渠道与运维', ['/channels', '/models', '/plugins', '/runtime', '/system']]
     ])
     expect(workspaceNavigation.map((item) => item.label)).toEqual([

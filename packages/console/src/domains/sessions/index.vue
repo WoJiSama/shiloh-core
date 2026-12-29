@@ -15,6 +15,10 @@ const path = '/api/task-center'
 const tag = 'task-center'
 const { t, locale } = useUiPreferences()
 const { data, error, loading, refresh } = useDomainResource<Snapshot>(path, tag)
+interface LiveWorkflowSession { id:string; runId:string; nodeId:string; deviceId:string; tool:string }
+const {data:workflowInbox} = useDomainResource<{sessions:LiveWorkflowSession[]}>('/api/platform/inbox','platform-inbox')
+const workflowSessions = computed(()=>workflowInbox.value?.sessions??[])
+const toolLabels = {codex:'Codex',agy:'Antigravity',deepseekHarness:'DeepSeek'} as const
 const selectedId = ref('')
 const includeHidden = ref(false)
 const prompt = ref('')
@@ -247,6 +251,13 @@ const sectionLabels: Record<string, 'sessions.tool' | 'sessions.files'> = {
       </div>
     </header>
     <p v-if="error || actionError" class="domain-error" role="alert">{{ publicError(locale, actionError ?? error) }}</p>
+    <article v-if="workflowSessions.length" class="sh-card domain-section">
+      <h2>{{ t('workbench.workflowSessions') }}</h2>
+      <div v-for="session in workflowSessions" :key="session.id" class="domain-row domain-split">
+        <div class="domain-stack"><strong>{{ toolLabels[session.tool as keyof typeof toolLabels] ?? t('common.unknown') }}</strong><span class="domain-muted domain-wrap">{{ session.deviceId }}</span></div>
+        <RouterLink class="domain-button" :to="{path:'/tasks',query:{view:'workflows',runId:session.runId,stepId:session.id}}">{{ t('common.details') }}</RouterLink>
+      </div>
+    </article>
     <div class="domain-columns">
       <aside class="sh-card domain-section">
         <h2>{{ t('sessions.list') }}</h2>

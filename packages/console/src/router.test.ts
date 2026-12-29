@@ -18,19 +18,11 @@ import ShilohModelsPage from './pages/ShilohModelsPage.vue'
 import PluginsPage from './pages/PluginsPage.vue'
 import { router } from './router'
 
-it('opens the Shiloh chat page and redirects legacy Jarvis links', async () => {
-  await router.push('/shiloh')
-  expect(window.location.hash).toBe('#/shiloh')
+it('opens a full conversation and retains its session deep link', async () => {
+  await router.push('/workspace/chat?session=default')
+  expect(window.location.hash).toBe('#/workspace/chat?session=default')
   expect(router.currentRoute.value.matched[0]?.components?.default).toBe(JarvisChatPage)
   expect(router.currentRoute.value.meta.flush).toBe(true)
-
-  await router.push('/jarvis?session=default')
-  expect(window.location.hash).toBe('#/shiloh?session=default')
-  expect(router.currentRoute.value).toMatchObject({
-    path: '/shiloh',
-    redirectedFrom: { path: '/jarvis' },
-    meta: { flush: true }
-  })
 })
 
 it('registers each first-class domain page with the standard workspace layout', async () => {
@@ -44,12 +36,12 @@ it('registers each first-class domain page with the standard workspace layout', 
     '/plugins': PluginsDomain,
     '/settings': SettingsDomain,
     '/personas': ShilohPersonasPage,
-    '/manage/devices': ShilohDevicesPage,
-    '/manage/tasks': TaskCenterPage,
+    '/devices/access': ShilohDevicesPage,
+    '/tasks/automation': TaskCenterPage,
     '/memory': ShilohMemoryPage,
     '/channels': ShilohChannelsPage,
-    '/manage/models': ShilohModelsPage,
-    '/manage/plugins': PluginsPage
+    '/models/providers': ShilohModelsPage,
+    '/plugins/extensions': PluginsPage
   }
   for (const [path, component] of Object.entries(routes)) {
     await router.push(path)

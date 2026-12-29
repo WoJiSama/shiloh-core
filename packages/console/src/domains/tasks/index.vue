@@ -40,6 +40,12 @@ interface ConversationApproval {
 const { data, error, loading, refresh } = useDomainResource<Snapshot>(() => '/api/task-center' + scopeQuery.value, 'task-center')
 const { data: decisions, error: decisionError, refresh: refreshDecisions } = useDomainResource<{ approvals: ConversationApproval[] }>(
   () => '/api/jarvis/approvals' + scopeQuery.value, 'conversation-approvals')
+interface WorkflowApproval { runId: string; stepId: string; title: string; reason: 'approval' | 'inconclusive' | 'loop_limit' | 'question' | 'merge'; revision: number }
+const workflowApprovalReasons = {
+  approval:'workbench.approvalAction', inconclusive:'workbench.approvalEvidence', loop_limit:'workbench.approvalRounds',
+  question:'workbench.approvalQuestion', merge:'workbench.approvalMerge',
+} as const
+const { data: workflowInbox } = useDomainResource<{ pending: WorkflowApproval[] }>('/api/platform/inbox', 'platform-inbox')
 const pendingDecisions = computed(() => decisions.value?.approvals.filter(item => item.status === 'awaiting_approval') ?? [])
 function decide(item: ConversationApproval, decision: 'approve' | 'reject') {
   if (!item.allowedActions.includes(decision) || !window.confirm(t('tasks.confirmDecision'))) return
@@ -195,7 +201,7 @@ const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'task
     <header class="domain-header">
       <div><h1>{{ t('nav.tasks') }}</h1><p>{{ t('tasks.description') }}</p></div>
       <div class="domain-actions">
-        <RouterLink class="domain-button" to="/manage/tasks">{{ t('tasks.advanced') }}</RouterLink>
+        <RouterLink class="domain-button" to="/tasks/automation">{{ t('tasks.advanced') }}</RouterLink>
         <button class="domain-button" type="button" @click="refresh(); refreshDecisions()"><RefreshCw :size="14" />{{ t('common.refresh') }}</button>
         <RouterLink v-if="scopeQuery" to="/tasks" class="domain-button">{{ t('tasks.all') }}</RouterLink>
         <button v-else class="domain-button" data-tone="brand" type="button" @click="createDialog?.showModal()"><Plus :size="15" />{{ t('tasks.create') }}</button>
@@ -205,6 +211,13 @@ const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'task
       <button v-for="view in tabs" :key="view" class="domain-button" type="button" :data-tone="tab === view ? 'brand' : undefined" :aria-pressed="tab === view" @click="selectTab(view)">{{ t(tabLabels[view]) }}</button>
     </nav>
     <p v-if="actionError && !createDialog?.open && !ruleDialog?.open" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
+    <article v-if="tab === 'approvals' && workflowInbox?.pending?.length" class="sh-card domain-section" data-testid="workflow-approval-inbox">
+      <h2>{{ t('tasks.workflows') }}</h2>
+      <div v-for="approval in workflowInbox?.pending" :key="approval.runId + ':' + approval.stepId" class="domain-row domain-split run-card">
+        <div><strong>{{ approval.title }}</strong><p class="domain-muted">{{ t(workflowApprovalReasons[approval.reason] ?? 'status.pending') }}</p></div>
+        <RouterLink class="domain-button" :to="{path:'/tasks',query:{view:'workflows',runId:approval.runId,stepId:approval.stepId}}">{{ t('common.details') }}</RouterLink>
+      </div>
+    </article>
     <article v-if="tab === 'approvals' && (pendingDecisions.length || decisionError)" class="sh-card domain-section">
       <h2>{{ t('tasks.conversationApprovals') }}</h2>
       <p v-if="decisionError" class="domain-error" role="alert">{{ publicError(locale, decisionError) }}</p>

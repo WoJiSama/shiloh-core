@@ -50,13 +50,13 @@ export function useConsoleEventRefresh() {
               schedule(['device-nodes', 'account-pool'])
               deviceCount = data.connectedDeviceCount
             }
-            if (type === 'snapshot') schedule(['task-center', 'notifications'])
+            if (type === 'snapshot') schedule(['task-center', 'conversation-approvals', 'notifications', 'platform-inbox'])
           }
           if (type === 'jarvis_event') {
             const event = data.event
             if (!event || typeof event !== 'object' || !('category' in event)) return
             if (event.category === 'device_alert') schedule(['device-nodes', 'enrollment', 'account-pool'])
-            if (event.category === 'approval_update') schedule(['task-center', 'notifications'])
+            if (event.category === 'approval_update') schedule(['task-center', 'conversation-approvals', 'notifications', 'platform-inbox'])
             if (event.category === 'schedule' || event.category === 'webhook') schedule(['automation', 'task-center'])
             if (event.category === 'ops_metric') schedule(['notifications'])
           }

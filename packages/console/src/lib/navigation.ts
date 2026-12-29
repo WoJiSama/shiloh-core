@@ -70,7 +70,7 @@ export const workspaceNavigation = [
     hint: '内在生活、人设分发、设备与审批'
   },
   {
-    path: '/shiloh',
+    path: '/workspace/chat',
     label: '对话工作台',
     group: 'core',
     icon: MessageCircle,

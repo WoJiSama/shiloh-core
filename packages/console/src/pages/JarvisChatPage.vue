@@ -609,7 +609,7 @@ function sessionFromRoute() {
 function selectSession(id: string) {
   changeActiveSession(id)
   if (compactViewport.matches) sessionsExpanded.value = false
-  if (router && route?.path === '/shiloh' && route.query.session !== id) {
+  if (router && route?.path === '/workspace/chat' && route.query.session !== id) {
     void router.push({ query: { ...route.query, session: id } })
   }
 }
@@ -689,7 +689,7 @@ async function subscribeToMessages(id: string, reconcile = true) {
 }
 
 watch(() => sessionFromRoute(), (id) => {
-  if (route?.path === '/shiloh' && id) changeActiveSession(id)
+  if (route?.path === '/workspace/chat' && id) changeActiveSession(id)
 })
 watch(() => route?.query.panel, (panel) => {
   if (panel === 'verification' || panel === 'approvals') openDrawer(panel)
@@ -1369,7 +1369,7 @@ onMounted(() => {
   const id = sessionFromRoute() ?? activeSessionId.value
   select(id)
   session.value.unreadReminders = 0
-  if (route?.path === '/shiloh' && route.query.session !== id) {
+  if (route?.path === '/workspace/chat' && route.query.session !== id) {
     void router?.replace({ query: { ...route.query, session: id } })
   }
   if (route?.query.panel === 'verification' || route?.query.panel === 'approvals') {

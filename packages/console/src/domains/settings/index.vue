@@ -143,8 +143,8 @@ function promote(entry: Entry) {
         <p v-else class="domain-muted">{{ t('common.unknown') }}</p>
         <h2>{{ t('settings.maintenance') }}</h2>
         <div class="domain-actions">
-          <RouterLink to="/manage/settings" class="domain-button">{{ t('settings.backups') }}</RouterLink>
-          <RouterLink to="/manage/tasks" class="domain-button">{{ t('settings.assessment') }}</RouterLink>
+          <RouterLink to="/system" class="domain-button">{{ t('settings.backups') }}</RouterLink>
+          <RouterLink to="/tasks/automation" class="domain-button">{{ t('settings.assessment') }}</RouterLink>
           <RouterLink to="/observe" class="domain-button">{{ t('settings.activity') }}</RouterLink>
         </div>
       </article>

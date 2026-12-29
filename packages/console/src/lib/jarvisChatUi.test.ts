@@ -387,14 +387,14 @@ describe('Web chat continuity', () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
-        { path: '/shiloh', component: JarvisChatPage },
+        { path: '/workspace/chat', component: JarvisChatPage },
         { path: '/devices', component: { template: '<p>设备</p>' } },
         { path: '/personas', component: { template: '<p>人设</p>' } },
         { path: '/memory', component: { template: '<p>记忆</p>' } },
         { path: '/system', component: { template: '<p>系统</p>' } }
       ]
     })
-    await router.push('/shiloh')
+    await router.push('/workspace/chat')
     const wrapper = mount(NMessageProvider, {
       slots: { default: () => h(RouterView) },
       global: { plugins: [router] }
@@ -416,7 +416,7 @@ describe('Web chat continuity', () => {
     expect(wrapper.text()).not.toContain('停止生成')
     expect(signal?.aborted).toBe(false)
     await router.push('/devices')
-    await router.push('/shiloh')
+    await router.push('/workspace/chat')
     await vi.waitFor(() => expect(router.currentRoute.value.query.session).toBe(second))
     expect(wrapper.get('textarea').element.value).toBe('B 的草稿')
     expect(signal?.aborted).toBe(false)
@@ -424,7 +424,7 @@ describe('Web chat continuity', () => {
     expect(signal?.aborted).toBe(true)
     await router.push('/devices')
     authState.value = { hasUser: true, username: 'another-chat-user', tokenWorks: false }
-    await router.push('/shiloh')
+    await router.push('/workspace/chat')
     await vi.waitFor(() => expect(router.currentRoute.value.query.session).toBe('default'))
     expect(wrapper.get('textarea').element.value).toBe('')
   })

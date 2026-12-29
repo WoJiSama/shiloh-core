@@ -1,10 +1,15 @@
 ﻿<script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
-import { MessageSquare, Plus, Send, Square } from 'lucide-vue-next'
+import { useRoute } from 'vue-router'
+import { MessageSquare, Plus, Send, Sparkles, Square } from 'lucide-vue-next'
 import { fetchJarvisMessages, streamJarvisChat, type JarvisChatMessageDto } from '../../lib/jarvisApi'
 import { RawContent, useUiPreferences } from '../../shared-ui'
 import { post, publicError, useDomainResource } from '../resource'
 import '../domain.css'
+import WorkflowDraftDialog from '../tasks/workflow/WorkflowDraftDialog.vue'
+const route = useRoute()
+const draftDialog = ref<InstanceType<typeof WorkflowDraftDialog>>()
+const projectId = computed(() => typeof route.query.projectId === 'string' ? route.query.projectId : '')
 
 interface Session { sessionId: string; personaId: string; title: string; focusDeviceId: string | null; revision: number }
 interface Workspace { roles: { personaId: string; name: string }[]; sessions: Session[]; devices: { deviceId: string }[] }
@@ -176,7 +181,9 @@ async function focus(event: Event) {
     <header class="domain-header">
       <div><h1>{{ t('nav.workspace') }}</h1><p>{{ t('workspace.description') }}</p></div>
       <div class="domain-actions">
-        <RouterLink class="domain-button" to="/shiloh">{{ t('shell.chatTools') }}</RouterLink>
+        <RouterLink v-if="projectId" class="domain-badge" to="/projects">{{ projectId }}</RouterLink>
+        <button type="button" class="domain-button" data-testid="workbench-workflow-draft" @click="draftDialog?.open(question, projectId)"><Sparkles :size="15" />{{ locale === 'zh-CN' ? '生成工作流草稿' : 'Generate workflow draft' }}</button>
+        <RouterLink class="domain-button" to="/workspace/chat">{{ t('shell.chatTools') }}</RouterLink>
         <button v-if="data" type="button" class="domain-button" data-tone="brand" @click="newItem()"><Plus :size="15" />{{ t('shell.role') }}</button>
       </div>
     </header>
@@ -229,6 +236,7 @@ async function focus(event: Event) {
         </template>
       </article>
     </div>
+    <WorkflowDraftDialog ref="draftDialog" />
     <dialog ref="form" class="sh-card workspace-dialog" :aria-label="t(createFor ? 'shell.newSession' : 'shell.role')">
       <form class="domain-section" @submit.prevent="create">
         <h2>{{ t(createFor ? 'shell.newSession' : 'shell.role') }}</h2>

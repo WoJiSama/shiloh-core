@@ -11,6 +11,12 @@ import '../domain.css'
 const { locale, t } = useUiPreferences()
 const { data: nodeData, error: nodeError, loading: nodeLoading, refresh: refreshNodes } = useDomainResource<DeviceNodesSnapshot>('/api/device-nodes', 'device-nodes')
 const { data: enrollment, error: enrollmentError, loading: enrollmentLoading, refresh: refreshEnrollment } = useDomainResource<EnrollmentSnapshot>('/api/enrollment', 'enrollment')
+const petTag = 'platform-pet'
+const { data: pets } = useDomainResource<{ deviceIds: string[] }>('/api/platform/pet', petTag)
+const petDevices = computed(() => new Set(pets.value?.deviceIds ?? []))
+function changePet(deviceId: string, enabled: boolean) {
+  return perform(async () => { pets.value = await post('/api/platform/pet', { deviceId, enabled }, [petTag]) })
+}
 const busy = ref(false)
 const actionError = shallowRef<unknown>()
 const invite = shallowRef<EnrollmentInvite>()
@@ -91,7 +97,7 @@ function approveUpgrade(node: DeviceNode) {
       <div><h1>{{ t('nav.devices') }}</h1><p>{{ t('devices.description') }}</p></div>
       <div class="domain-actions">
         <button type="button" class="domain-button" @click="refresh"><RefreshCw :size="14" />{{ t('common.refresh') }}</button>
-        <RouterLink to="/manage/devices" class="domain-button">{{ t('devices.manage') }}</RouterLink>
+        <RouterLink to="/devices/access" class="domain-button">{{ t('devices.manage') }}</RouterLink>
       </div>
     </header>
     <p v-if="actionError" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
@@ -101,7 +107,7 @@ function approveUpgrade(node: DeviceNode) {
         <strong v-if="nodeData" class="device-total domain-numeric">{{ nodeData.nodes.filter((item) => item.transport === transport.id).length }}</strong>
         <div>
           <button v-if="'kind' in transport && enrollment && (enrollment.managedBy !== 'platform' || enrollment.endpoint)" type="button" class="domain-button" :disabled="busy" @click="newInvite(transport.kind)">{{ t('devices.invite') }}</button>
-          <RouterLink v-else-if="transport.id === 'ssh'" to="/manage/devices" class="domain-button">{{ t('devices.manage') }}</RouterLink>
+          <RouterLink v-else-if="transport.id === 'ssh'" to="/devices/access" class="domain-button">{{ t('devices.manage') }}</RouterLink>
         </div>
       </article>
     </div>
@@ -116,7 +122,7 @@ function approveUpgrade(node: DeviceNode) {
     </article>
     <div class="domain-columns-even">
       <article class="sh-card domain-section">
-        <h2>{{ t('devices.connected') }}</h2>
+        <h2 id="desktop-companion">{{ t('devices.connected') }}</h2>
         <p v-if="nodeError" class="domain-error" role="alert">{{ publicError(locale, nodeError) }}</p>
         <p v-else-if="nodeLoading && !nodeData" class="domain-muted" role="status">{{ t('common.loading') }}</p>
         <p v-else-if="!nodeData?.nodes.length" class="domain-empty">{{ t('common.empty') }}</p>
@@ -125,6 +131,10 @@ function approveUpgrade(node: DeviceNode) {
             <div><h3 class="domain-wrap">{{ node.name }}</h3><p class="domain-muted domain-wrap">{{ [node.platform, node.deviceId].filter(Boolean).join(' · ') }}</p></div>
             <span class="domain-badge" :data-tone="node.online ? 'ok' : undefined">{{ t(node.online ? 'common.online' : 'common.offline') }}</span>
           </div>
+          <button v-if="node.transport === 'desktop-tauri' && pets" class="domain-button" type="button" data-testid="device-pet-toggle"
+            :disabled="busy" :aria-pressed="petDevices.has(node.deviceId)" @click="changePet(node.deviceId,!petDevices.has(node.deviceId))">
+            {{ t(petDevices.has(node.deviceId) ? 'workbench.disablePet' : 'workbench.enablePet') }}
+          </button>
           <p v-if="node.transport === 'workflow' && node.online" class="domain-muted">
             {{ t(node.busy ? 'devices.workflowBusy' : node.workflowReady ? 'devices.workflowReady' : 'devices.workflowUnavailable') }}
           </p>
@@ -137,7 +147,7 @@ function approveUpgrade(node: DeviceNode) {
             <button v-else-if="node.pending?.operation === 'upgrade'" type="button" class="domain-button" :disabled="busy" @click="approveUpgrade(node)">{{ t('common.approve') }}</button>
           </div>
         </div>
-        <div><RouterLink to="/manage/devices" class="domain-button">{{ t('devices.transfers') }}</RouterLink></div>
+        <div><RouterLink to="/devices/access" class="domain-button">{{ t('devices.transfers') }}</RouterLink></div>
       </article>
       <article class="sh-card domain-section">
         <h2>{{ t('devices.enrollment') }}</h2>

@@ -44,7 +44,7 @@ it('opens the event stream only for an authenticated, authorized standalone cons
     await nextTick()
     expect(stream).toHaveBeenCalledOnce()
     await vi.advanceTimersByTimeAsync(200)
-    expect(invalidate).toHaveBeenCalledExactlyOnceWith(['device-nodes', 'account-pool', 'task-center', 'notifications', 'enrollment'])
+    expect(invalidate).toHaveBeenCalledExactlyOnceWith(['device-nodes', 'account-pool', 'task-center', 'conversation-approvals', 'notifications', 'platform-inbox', 'enrollment'])
     authState.value = null
     await nextTick()
     expect(connection?.aborted).toBe(true)

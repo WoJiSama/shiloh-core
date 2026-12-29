@@ -1,34 +1,56 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { Play, Workflow, Monitor, ShieldCheck, Save, Undo2, Redo2, Scan, Wand2, Upload, Download, Plus, Minus, GitBranch, UserRoundCheck, CircleCheck, Copy, Check } from 'lucide-vue-next'
-import type { WorkflowDefinition, WorkflowGraph, WorkflowDecision, WorkflowNode, WorkflowRun } from '../../../../../core/contracts/workflows.js'
+import type { WorkflowDefinition, WorkflowGraph, WorkflowDecision, WorkflowBinding, WorkflowLane, WorkflowNode, WorkflowRun } from '../../../../../core/contracts/workflows.js'
 import { useUiPreferences } from '../../../shared-ui'
 import { api } from '../../../lib/api'
-import { post, publicError } from '../../resource'
+import { post, publicError, useDomainResource } from '../../resource'
 import WorkflowCanvas from './WorkflowCanvas.vue'
 import WorkflowPanel from './WorkflowPanel.vue'
 import WorkflowWatch from './WorkflowWatch.vue'
 import { localizeWorkflowTemplate } from './templateLocale'
-import { layoutGraph } from './canvasGeometry'
+import WorkflowLanePanel from './WorkflowLanePanel.vue'
+import WorkflowRunTree from './WorkflowRunTree.vue'
+import LaneBindingFields from './LaneBindingFields.vue'
+import { workflowDraft } from './workflowDraft'
+import { projectPath, projectTag, type ProjectInventory } from '../../workspace/projects'
+import { firstLaneY, layoutGraph, laneWidth } from './canvasGeometry'
 
 const { locale, theme } = useUiPreferences()
 const en = computed(()=>locale.value==='en-US')
 const dark = computed(()=>theme.value==='dark')
 const t = (zh:string, english:string) => en.value ? english : zh
 const route=useRoute()
+const router=useRouter()
+const projects=useDomainResource<ProjectInventory>(projectPath,projectTag)
 const base='/api/workflows'
 const draft=shallowRef<WorkflowGraph>()
 const definition=shallowRef<WorkflowDefinition>()
 const definitions=shallowRef<WorkflowDefinition[]>([])
 const templates=shallowRef<WorkflowGraph[]>([])
 const selected=ref('')
+const selectedLaneId=ref('')
+const selectedLane=computed(()=>draft.value?.lanes?.find(lane=>lane.id===selectedLaneId.value))
+const laneIndex=computed(()=>draft.value?.lanes?.findIndex(lane=>lane.id===selectedLaneId.value)??-1)
+const projectRepositories=computed(()=>{
+  const project=projects.data.value?.workspaces.find(item=>item.projectId===draft.value?.projectId)
+  return projects.data.value?.repositories.filter(item=>project?.repositoryIds.includes(item.repositoryId))??[]
+})
+const runDialog=ref<HTMLDialogElement>()
+const runMode=ref<''|'review'|'auto'|'fast'>('')
+const runBindings=shallowRef<Record<string,WorkflowBinding>>({})
+const expandedBinding=ref('')
+let triggerRequestId:string|undefined
 const running=ref(false)
 const run=shallowRef<WorkflowRun>()
 const runs=shallowRef<WorkflowRun[]>([])
 const graph=computed(()=>{
   const source=running.value && run.value ? run.value.graph : draft.value
-  return source && localizeWorkflowTemplate(source,en.value)
+  if(!source)return undefined
+  const plan=running.value?run.value?.plan:undefined
+  const view=plan&&source.lanes?{...source,lanes:source.lanes.map(lane=>({...lane,binding:plan.bindings[lane.id]??lane.binding}))}:source
+  return localizeWorkflowTemplate(view,en.value)
 })
 const watchId=ref('')
 const canvas=ref<InstanceType<typeof WorkflowCanvas>>()
@@ -79,7 +101,8 @@ async function load(g:WorkflowGraph, saved?:WorkflowDefinition) {
   definition.value=saved
   dirty.value=!saved
   expired=false
-  selected.value=g.nodes.find(n=>n.kind==='cli')?.id??''
+  selected.value=g.nodes.find(n=>n.kind==='cli'||n.kind==='action')?.id??''
+  selectedLaneId.value=''
   undo.value=[]
   redo.value=[]
   watchId.value=''
@@ -97,20 +120,39 @@ async function initialize(){
   const result=await api<{definitions:WorkflowDefinition[];templates:WorkflowGraph[]}>(base)
   templates.value=result.templates.map(g=>layoutGraph(localizeWorkflowTemplate(g,en.value)))
   definitions.value=result.definitions
+  const draftId=route.query.draftId
+  if(typeof draftId==='string'){
+    const pending=workflowDraft.value
+    if(pending?.graph.id===draftId){
+      workflowDraft.value=undefined
+      await load(pending.graph,pending.definition)
+    }else{
+      const external=await api<{graph:WorkflowGraph}>(base+'/draft?id='+encodeURIComponent(draftId))
+      await load(external.graph,result.definitions.find(item=>item.graph.id===external.graph.id))
+    }
+    return
+  }
   const requested=route.query.runId
   if(typeof requested==='string'){
     const current=await api<WorkflowRun>(base+'/run?runId='+encodeURIComponent(requested))
     await load(current.graph,result.definitions.find(item=>item.graph.id===current.workflowId))
+    if(!runs.value.some(item=>item.id===current.id))runs.value=[current,...runs.value]
     run.value=current
+    const step=current.steps.find(item=>item.id===route.query.stepId)
+    if(step)selected.value=step.nodeId
     running.value=true
+    await nextTick()
+    canvas.value?.fit()
     return
   }
   const saved=result.definitions[0]
-  await load(saved?.graph??templates.value[0]!,saved)
+  if(saved)await load(saved.graph,saved)
+  else if(route.query.editor==='classic' && templates.value[0])await load(templates.value[0])
+  else await newLaneWorkflow()
 }
 function revoke() {
   const item=definition.value
-  if (!item || expired) return
+  if (!item || expired || item.graph.version===2 || !item.grantExpiresMs && !revoking) return
   definition.value={...item,grantExpiresMs:0}
   revoking=(revoking ?? Promise.resolve()).then(async()=>{
     const current=definition.value
@@ -136,18 +178,113 @@ function history(back:boolean){
   from.value=from.value.slice(0,-1)
   edit(item,false)
 }
+async function newLaneWorkflow() {
+  const id='workflow-'+crypto.randomUUID()
+  const graph:WorkflowGraph={
+    version:2,id,title:t('新工作流', 'New workflow'),
+    lanes:[{id:'system',label:t('系统', 'System'),binding:{kind:'system'}}],
+    nodes:[
+      {id:'trigger',kind:'trigger',label:t('手动触发', 'Manual trigger'),laneId:'system',y:firstLaneY,triggerMode:'manual'},
+      {id:'finish',kind:'finish',label:t('完成', 'Finish'),laneId:'system',y:firstLaneY+110},
+    ],
+    edges:[{id:'start-finish',from:'trigger',to:'finish'}],
+    limits:{maxSteps:30,maxBudget:30,maxTimeMs:3600000},
+  }
+  await load(layoutGraph(graph))
+  selectedLaneId.value='system'
+}
+async function convert() {
+  if(!draft.value||draft.value.version===2)return
+  const converted=await post<WorkflowGraph>(base+'/convert',{graph:draft.value})
+  // Conversion preserves the source ID. Save it as the next revision when editing an existing definition.
+  undo.value=[...undo.value,draft.value]
+  redo.value=[]
+  revoke()
+  draft.value=layoutGraph(converted)
+  dirty.value=true
+  selected.value=''
+  selectedLaneId.value=converted.lanes?.[0]?.id??''
+  await nextTick()
+  canvas.value?.fit()
+}
+function addLane(){
+  const current=draft.value
+  if(!current?.lanes||current.lanes.length>=16)return
+  const lane:WorkflowLane={id:'lane-'+crypto.randomUUID().slice(0,10),label:t('新泳道', 'New lane'),binding:{kind:'system'}}
+  edit({...current,lanes:[...current.lanes,lane]})
+  selectedLaneId.value=lane.id
+  selected.value=''
+  void nextTick(()=>canvas.value?.fit())
+}
+function patchLane(lane:WorkflowLane){
+  const graph=draft.value
+  if(graph?.lanes)edit({...graph,lanes:graph.lanes.map(item=>item.id===lane.id?lane:item)})
+}
+function moveLane(id:string,destination:number){
+  const graph=draft.value
+  const lanes=[...graph?.lanes??[]]
+  const from=lanes.findIndex(lane=>lane.id===id)
+  if(!graph||from<0||destination<0||destination>=lanes.length||from===destination)return
+  const [lane]=lanes.splice(from,1)
+  lanes.splice(destination,0,lane!)
+  edit({...graph,lanes})
+}
+function removeLane(){
+  const graph=draft.value,id=selectedLaneId.value
+  if(!graph?.lanes||graph.lanes.length<=1||graph.nodes.some(node=>node.laneId===id||node.coordinator?.laneIds.includes(id)))return
+  edit({...graph,lanes:graph.lanes.filter(lane=>lane.id!==id)})
+  selectedLaneId.value=''
+}
+function selectLane(id:string){
+  if(running.value)return
+  selected.value=''
+  selectedLaneId.value=id
+}
 function add(kind:WorkflowNode['kind']){
   const g=draft.value
   if(!g)return
-  const labels={cli:t('电脑 CLI','Computer CLI'),if:t('条件判断','Condition'),approval:t('人工确认','Owner approval'),finish:t('汇总完成','Finish'),agent:t('智能体','Agent'),trigger:t('触发起点','Trigger')}
+  const labels={cli:t('电脑 CLI', 'Computer CLI'),if:t('条件判断', 'Condition'),approval:t('人工确认', 'Owner approval'),finish:t('完成', 'Finish'),agent:t('智能体', 'Agent'),trigger:t('触发', 'Trigger'),action:t('操作', 'Action'),coordinator:t('协调任务', 'Coordinator'),notify:t('通知', 'Notification')}
   const id='node-'+crypto.randomUUID().slice(0,10)
   const node:WorkflowNode={id,kind,label:labels[kind],x:160+(g.nodes.length%4)*240,y:Math.max(...g.nodes.map(n=>n.y??0))+160}
-  if(kind==='cli'){node.target={tool:'codex',deviceId:'select-device',workspaceId:'select-workspace',permission:'read-only'};node.goal=t('检查当前改动','Review current changes')}
+  if(kind==='cli'){node.target={tool:'codex',deviceId:'select-device',workspaceId:'select-workspace',permission:'read-only'};node.goal=t('检查当前改动', 'Review current changes')}
   if(kind==='if'){node.condition={kind:'exit-code',expected:0};node.loopLimit=2}
-  if(kind==='agent') node.agentId='shiloh'
+  if(kind==='agent')node.agentId='shiloh'
+  if(kind==='action')node.goal=t('检查当前改动','Review current changes')
+  if(kind==='coordinator')node.goal=t('总结项目状态','Summarize the project status')
+  if(g.version===2){
+    const preferred=kind==='action' ? g.lanes?.find(lane=>['cli','role','model'].includes(lane.binding.kind)) : undefined
+    const context=selectedLane.value??g.lanes?.find(l=>l.id===g.nodes.find(n=>n.id===selected.value)?.laneId)
+    const lane=kind==='action' && (!context || ['system','human'].includes(context.binding.kind))
+      ? preferred : context??g.lanes?.[0]
+    if(!lane)return
+    node.laneId=lane.id
+    node.x=(g.lanes?.indexOf(lane)??0)*laneWidth
+    node.y=Math.max(firstLaneY-132,...g.nodes.filter(n=>n.laneId===lane.id).map(n=>n.y??firstLaneY))+132
+    if(kind==='coordinator'){
+      const candidates=g.lanes?.filter((item)=>item.id!==lane.id&&['cli','role','model'].includes(item.binding.kind))??[]
+      node.coordinator={
+        laneIds:candidates.map(item=>item.id),
+        deviceIds:[...new Set(candidates.flatMap(item=>item.binding.kind==='cli'?[item.binding.target.deviceId]:item.binding.kind==='role'&&item.binding.deviceId?[item.binding.deviceId]:[]))],
+        tools:[...new Set(candidates.flatMap(item=>item.binding.kind==='cli'?[item.binding.target.tool]:[]))],
+        maxChildren:3,maxParallel:2,maxBudget:10,maxQuestions:2,
+      }
+    }
+  }
   edit({...g,nodes:[...g.nodes,node]})
+  selectedLaneId.value=''
   selected.value=id
   void nextTick(()=>canvas.value?.fit())
+}
+function project(value:string){
+  const graph=draft.value
+  if(!graph)return
+  const {projectId:_,...rest}=graph
+  const lanes=graph.lanes?.map(lane=>{
+    if(lane.binding.kind!=='cli')return lane
+    const {repositoryId:__,...binding}=lane.binding
+    return {...lane,binding}
+  })
+  edit({...rest,...(lanes?{lanes}:{}),...(value?{projectId:value}:{})})
 }
 function remove(){
   const g=draft.value,id=selected.value
@@ -177,12 +314,28 @@ async function grant(){
   if(!window.confirm(t('允许此版本在所选电脑和工作区内自动执行写入步骤，有效期 24 小时。编辑即撤销。','Allow writes for this version on its selected computers and workspaces for 24 hours? Any edit revokes this permission.')))return
   bind(await post<WorkflowDefinition>(base+'/grant',{workflowId:item.graph.id,hash:item.hash,expectedGeneration:item.grantGeneration,expiresMs:Date.now()+86400000}))
 }
+function configureRun(){
+  if(draft.value?.version!==2){void perform(start);return}
+  runMode.value=''
+  runBindings.value={}
+  expandedBinding.value=''
+  triggerRequestId=undefined
+  runDialog.value?.showModal()
+}
 async function start(){
   await save()
-  const current=await post<WorkflowRun>(base+'/trigger',{workflowId:draft.value!.id,requestId:crypto.randomUUID()})
+  const item=definition.value!
+  triggerRequestId??=crypto.randomUUID()
+  const current=await post<WorkflowRun>(base+'/trigger',{
+    workflowId:item.graph.id,requestId:triggerRequestId,
+    ...(item.graph.version===2?{revision:item.revision,hash:item.hash,bindings:runBindings.value,...(runMode.value?{mode:runMode.value}:{})}:{}),
+  },['platform-inbox','workflow-children','projects'])
+  triggerRequestId=undefined
+  runDialog.value?.close()
   run.value=current
   runs.value=[current,...runs.value]
   running.value=true
+  if(current.graph.version===2)await router.replace({query:{view:'workflows',runId:current.id}})
 }
 async function refresh(){
   const id=run.value?.id
@@ -192,9 +345,23 @@ async function refresh(){
   }catch(e){error.value=publicError(locale.value,e)}
 }
 async function decide(decision:WorkflowDecision){
-  if(!run.value||!window.confirm(t('确认执行此裁决？','Confirm this decision?')))return
-  run.value=await post<WorkflowRun>(base+'/decide',{runId:run.value.id,decision})
+  if(!run.value||decision.action!=='answer'&&!window.confirm(t('确认执行此裁决？','Confirm this decision?')))return
+  const id=run.value.id
+  try {
+    run.value=await post<WorkflowRun>(base+'/decide',{runId:id,decision},['platform-inbox','workflow-children'])
+  } catch(cause) {
+    const current=await api<WorkflowRun>(base+'/run?runId='+encodeURIComponent(id)).catch(()=>undefined)
+    if(current && run.value?.id===id)run.value=current
+    throw cause
+  }
 }
+watch(()=>[route.query.runId,route.query.draftId,route.query.stepId],()=>{
+  if(route.query.runId!==run.value?.id || typeof route.query.draftId==='string')void perform(initialize)
+  else {
+    const step=run.value?.steps.find(item=>item.id===route.query.stepId)
+    if(step)selected.value=step.nodeId
+  }
+})
 function changeMode(live:boolean){
   if(live&&!run.value)return
   watchId.value=''
@@ -266,16 +433,24 @@ onBeforeUnmount(()=>{clearInterval(interval);window.removeEventListener('keydown
         <button :class="{active:running}" data-testid="workflow-live-mode" :disabled="!run" @click="changeMode(true)">{{ t('运行实况','Live run') }}</button>
       </div>
       <span class="spacer"/>
+      <button data-testid="workflow-new-lanes" :disabled="busy" @click="perform(newLaneWorkflow)">{{ t('新建泳道工作流', 'New lane workflow') }}</button>
+      <button v-if="graph && graph.version!==2 && !running" data-testid="workflow-convert" :disabled="busy" @click="perform(convert)">{{ t('转换为泳道', 'Convert to lanes') }}</button>
       <button data-testid="workflow-save" :disabled="busy||running" @click="perform(save)"><Save :size="14"/>{{ dirty?t('保存','Save'):t('已保存','Saved') }}</button>
-      <button data-testid="workflow-grant" :class="{permitted:granted}" :disabled="busy||running" @click="perform(grant)"><ShieldCheck :size="14"/>{{ granted?t('撤销授权','Revoke'):t('预授权','Preapprove') }}</button>
-      <button class="primary" data-testid="workflow-run" :disabled="busy||running" @click="perform(start)"><Play :size="14"/>{{ t('运行','Run') }}</button>
+      <button v-if="graph?.version!==2" data-testid="workflow-grant" :class="{permitted:granted}" :disabled="busy||running" @click="perform(grant)"><ShieldCheck :size="14"/>{{ granted?t('撤销授权','Revoke'):t('预授权','Preapprove') }}</button>
+      <button class="primary" data-testid="workflow-run" :disabled="busy||running" @click="configureRun()"><Play :size="14"/>{{ t('运行','Run') }}</button>
     </div>
     <p v-if="error" class="domain-error" role="alert">{{ error }} <button @click="perform(initialize)">{{ t('重新载入','Reload') }}</button></p>
     <div v-if="graph" class="surface">
       <div class="drawing">
         <nav ref="toolbar" class="tools" :aria-label="t('画布工具','Canvas tools')">
           <template v-if="!running">
-            <button data-testid="workflow-add-cli" @click="add('cli')"><Monitor :size="15"/>{{ t('电脑 CLI','Computer CLI') }}</button>
+            <template v-if="graph.version===2">
+              <button data-testid="workflow-add-lane" :disabled="(graph.lanes?.length??0)>=16" @click="addLane"><Plus :size="15"/>{{ t('新增泳道', 'Add lane') }}</button>
+              <button data-testid="workflow-add-action" :disabled="!graph.lanes?.some(lane=>['cli','model','role'].includes(lane.binding.kind))" @click="add('action')">{{ t('操作', 'Action') }}</button>
+              <button data-testid="workflow-add-coordinator" :disabled="!graph.lanes?.some(lane=>['cli','role','model'].includes(lane.binding.kind))" @click="add('coordinator')">{{ t('协调任务', 'Coordinator') }}</button>
+              <button @click="add('notify')">{{ t('通知', 'Notification') }}</button>
+            </template>
+            <button v-else data-testid="workflow-add-cli" @click="add('cli')"><Monitor :size="15"/>{{ t('电脑 CLI','Computer CLI') }}</button>
             <button @click="add('if')"><GitBranch :size="15"/>IF</button>
             <button @click="add('approval')"><UserRoundCheck :size="15"/>{{ t('确认','Approval') }}</button>
             <button @click="add('finish')"><CircleCheck :size="15"/>{{ t('完成','Finish') }}</button>
@@ -293,10 +468,16 @@ onBeforeUnmount(()=>{clearInterval(interval);window.removeEventListener('keydown
           <button data-testid="workflow-fit" :title="t('居中全览','Fit to view')" @click="canvas?.fit()"><Scan :size="15"/></button>
         </nav>
         <WorkflowCanvas ref="canvas" :graph="graph" :selected="selected" :running="running" :run="run" :en="en" :dark="dark"
-          @change="editView" @select="selected=$event" @watch="watchId=$event"/>
+          @change="editView" @select="selected=$event; selectedLaneId=''" @lane="selectLane" @reorder-lane="moveLane" @watch="watchId=$event"/>
         <footer>
           <input v-if="!running" :disabled="busy" class="flow-name" data-testid="workflow-title" :aria-label="t('工作流名称','Workflow name')"
             :value="graph.title" maxlength="128" @change="rename" @keydown.enter="($event.target as HTMLInputElement).blur()">
+          <label v-if="graph.version===2 && !running" class="domain-row">{{ t('项目组', 'Project') }}
+            <select :value="graph.projectId??''" data-testid="workflow-project" @change="project(($event.currentTarget as HTMLSelectElement).value)">
+              <option value="">{{ t('未绑定', 'Unbound') }}</option>
+              <option v-for="item in projects.data.value?.workspaces" :key="item.projectId" :value="item.projectId">{{ item.projectId }}</option>
+            </select>
+          </label>
           <span>{{ graph.nodes.length }} {{ t('个节点','nodes') }} · {{ graph.edges.length }} {{ t('条连线','connections') }}</span>
           <button v-if="definition || running" data-testid="workflow-copy-id" :title="graph.id" @click="perform(copyId)">
             <Check v-if="copiedId===graph.id" :size="13"/><Copy v-else :size="13"/>{{ copiedId===graph.id?t('已复制编号','ID copied'):t('复制编号','Copy ID') }}
@@ -310,9 +491,39 @@ onBeforeUnmount(()=>{clearInterval(interval);window.removeEventListener('keydown
           </template>
         </footer>
       </div>
-      <WorkflowPanel :graph="graph" :selected="selected" :run="run" :running="running" :en="en" :dark="dark"
+      <WorkflowLanePanel v-if="selectedLane && !running" :lane="selectedLane" :index="laneIndex" :total="graph.lanes?.length??0"
+        :count="graph.nodes.filter(node=>node.laneId===selectedLaneId).length" :en="en" :repositories="projectRepositories"
+        @change="patchLane" @move="moveLane(selectedLaneId,laneIndex+$event)" @remove="removeLane" />
+      <WorkflowPanel v-else :graph="graph" :selected="selected" :run="run" :running="running" :en="en" :dark="dark"
         @change="editView" @remove="remove" @watch="watchId=$event" @decide="perform(()=>decide($event))"/>
     </div>
+    <WorkflowRunTree v-if="running && run?.graph.version===2" :run="run" :busy="busy" @decide="perform(()=>decide($event))" />
+    <dialog ref="runDialog" class="sh-card workflow-run-dialog" data-testid="workflow-run-dialog" :aria-label="t('配置本次运行', 'Configure run')" @cancel="busy && $event.preventDefault()">
+      <form class="domain-section" @submit.prevent="perform(start)">
+        <h2>{{ t('配置本次运行', 'Configure run') }}</h2>
+        <label class="domain-field">{{ t('本次执行权限','Run permissions') }}
+          <select v-model="runMode" data-testid="workflow-run-mode" class="domain-input" @change="triggerRequestId=undefined">
+            <option value="">{{t('继承全局设置','Inherit global mode')}}</option>
+            <option value="review">{{t('请求审阅','Request review')}}</option>
+            <option value="auto">{{t('自动判断','Automatic')}}</option>
+            <option value="fast">{{t('极速模式（受全局限制）','Turbo within global limits')}}</option>
+          </select>
+        </label>
+        <p class="domain-muted">{{ t('替换的绑定仅用于本次运行。已保存的工作流保留原绑定。', 'Apply replacement bindings to this run only. The saved workflow keeps its bindings.') }}</p>
+        <p v-if="error" role="alert" class="domain-error">{{ error }}</p>
+        <div v-for="lane in draft?.lanes" :key="lane.id" class="domain-details domain-stack">
+          <button type="button" :aria-expanded="expandedBinding===lane.id" @click="expandedBinding=expandedBinding===lane.id?'':lane.id">{{ lane.label }}</button>
+          <template v-if="expandedBinding===lane.id">
+            <LaneBindingFields :binding="runBindings[lane.id]??lane.binding" :en="en" :repositories="projectRepositories"
+              @change="runBindings={...runBindings,[lane.id]:$event};triggerRequestId=undefined" />
+          </template>
+        </div>
+        <div class="domain-actions">
+          <button class="primary" type="submit" data-testid="workflow-trigger-confirm" :disabled="busy"><Play :size="14"/>{{ t('保存并运行', 'Save and run') }}</button>
+          <button type="button" :disabled="busy" @click="runDialog?.close()">{{ t('取消', 'Cancel') }}</button>
+        </div>
+      </form>
+    </dialog>
     <WorkflowWatch v-if="watchId&&running&&run" :node-id="watchId" :run-id="run.id" :en="en" :dark="dark" @close="watchId=''"/>
   </section>
 </template>
@@ -346,4 +557,6 @@ footer select {font-size:12px;min-height:26px;padding:3px 6px}
 .flow-name {width:clamp(100px,15vw,182px);min-width:0;background:var(--wf-bg);color:var(--wf-ink);border:1px solid var(--wf-line);border-radius:6px;padding:6px 8px;font:inherit;text-overflow:ellipsis}
 .flow-name:focus {outline:2px solid var(--wf-blue)}
 @media (max-width:960px){.surface{grid-template-columns:1fr}.drawing :deep(.workflow-canvas){height:460px}}
+ .workflow-run-dialog { width:min(490px,calc(100vw - 30px)); max-height:86dvh; overflow:auto; padding:0; color:var(--sh-text); }
+ .workflow-run-dialog::backdrop { background:rgb(15 23 42 / 55%); }
 </style>

@@ -4,6 +4,7 @@ export const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     { path: '/overview', component: () => import('./domains/overview/index.vue') },
+    { path: '/projects', component: () => import('./domains/workspace/ProjectsPage.vue') },
     { path: '/workspace', component: () => import('./domains/workspace/index.vue') },
     { path: '/tasks', component: () => import('./domains/tasks/index.vue') },
     { path: '/sessions', component: () => import('./domains/sessions/index.vue') },
@@ -11,8 +12,7 @@ export const router = createRouter({
     { path: '/models', component: () => import('./domains/models/index.vue') },
     { path: '/plugins', component: () => import('./domains/plugins/index.vue') },
     { path: '/settings', component: () => import('./domains/settings/index.vue') },
-    { path: '/manage/settings', redirect: '/system' },
-    { path: '/manage/overview', component: () => import('./pages/WorkspaceOverview.vue') },
+    { path: '/overview/storage', component: () => import('./pages/WorkspaceOverview.vue') },
     { path: '/', component: () => import('./pages/ConsoleHome.vue') },
     { path: '/robots', component: () => import('./pages/WorkspaceRobots.vue') },
     { path: '/robots/:id/:tab?', component: () => import('./pages/WorkspaceRobot.vue') },
@@ -24,20 +24,19 @@ export const router = createRouter({
       props: { section }
     })),
     {
-      path: '/shiloh',
+      path: '/workspace/chat',
       component: () => import('./pages/JarvisChatPage.vue'),
       meta: { flush: true }
     },
-    { path: '/jarvis', redirect: '/shiloh' },
     { path: '/personas', component: () => import('./pages/ShilohPersonasPage.vue') },
-    { path: '/manage/devices', component: () => import('./pages/ShilohDevicesPage.vue') },
-    { path: '/manage/tasks', component: () => import('./pages/TaskCenterPage.vue') },
+    { path: '/devices/access', component: () => import('./pages/ShilohDevicesPage.vue') },
+    { path: '/tasks/automation', component: () => import('./pages/TaskCenterPage.vue') },
     { path: '/memory', component: () => import('./pages/ShilohMemoryPage.vue') },
     { path: '/channels', component: () => import('./pages/ShilohChannelsPage.vue') },
-    { path: '/manage/models', component: () => import('./pages/ShilohModelsPage.vue') },
-    { path: '/manage/plugins', component: () => import('./pages/PluginsPage.vue') },
+    { path: '/models/providers', component: () => import('./pages/ShilohModelsPage.vue') },
+    { path: '/plugins/extensions', component: () => import('./pages/PluginsPage.vue') },
     {
-      path: '/bot/:qq(\\d{4,12})',
+      path: '/robots/accounts/:qq(\\d{4,12})',
       component: () => import('./pages/LegacyBotRoute.vue'),
       props: true
     },

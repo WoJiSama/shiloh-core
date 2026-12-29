@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
-import { Package, Puzzle, RefreshCw } from 'lucide-vue-next'
+import { useRoute, useRouter } from 'vue-router'
+import { Package, Pin, PinOff, Puzzle, RefreshCw } from 'lucide-vue-next'
+import type { PluginPage } from '../../lib/shellNavigation'
 import { parsePackSchema, type PackInput } from '../../lib/packSchema'
 import { usePluginLabels } from '../../lib/pluginLabels'
 import { capability } from '../../lib/workspace'
@@ -10,6 +12,7 @@ import '../domain.css'
 
 interface Inventory {
   plugins: { id: string; version: string; kind: string; phase?: string; enabled?: boolean; capabilities: string[] }[]
+  pages?: PluginPage[]
   packs: { id: string; capabilityId: string; schema: unknown }[]
 }
 interface Invocation { taskId: string; executionId?: string; status: string; output?: unknown }
@@ -32,7 +35,26 @@ function packLabel(id: string | undefined, key: string, fallback: string): strin
   return labels && Object.hasOwn(labels, key) ? t(labels[key]) : publicLabel(fallback, t(key.includes('.') ? 'plugins.option' : 'plugins.field'))
 }
 const { data, error, loading, refresh } = useDomainResource<Inventory>('/api/plugins', 'plugins')
+const route = useRoute()
+const router = useRouter()
 const activeTab = ref('')
+const activePage = computed(() => data.value?.pages?.find(page => page.enabled && page.id === route.query.plugin))
+watch([activePage, () => route.query.plugin], ([page, key]) => {
+  activeTab.value = page?.pluginId ?? (typeof key === 'string' ? key : '')
+}, { immediate:true })
+function selectPlugin(id: string) {
+  const page = data.value?.pages?.find(page => page.enabled && page.pluginId === id)
+  activeTab.value = id
+  void router.replace({ query: id ? { plugin: page?.id ?? id } : {} })
+}
+async function pin(page: PluginPage) {
+  if (busy.value) return
+  busy.value = true
+  actionError.value = undefined
+  try { await post('/api/platform/pin', { id:page.id, pinned:!page.pinned }, ['plugins']) }
+  catch (cause) { actionError.value = cause }
+  finally { busy.value = false }
+}
 const enabledPlugins = computed(() => (data.value?.plugins ?? []).filter((item) => item.enabled ?? item.phase === 'running'))
 const activePlugin = computed(() => enabledPlugins.value.find((item) => item.id === activeTab.value))
 watch(enabledPlugins, (plugins) => {
@@ -109,14 +131,14 @@ async function invoke() {
       <div><h1>{{ t('nav.plugins') }}</h1><p>{{ t('plugins.description') }}</p></div>
       <div class="domain-actions">
         <button class="domain-button" type="button" @click="refresh"><RefreshCw :size="14" />{{ t('common.refresh') }}</button>
-        <RouterLink class="domain-button" to="/manage/plugins">{{ t('plugins.manage') }}</RouterLink>
+        <RouterLink class="domain-button" to="/plugins/extensions">{{ t('plugins.manage') }}</RouterLink>
         <RouterLink class="domain-button" to="/channels">{{ t('plugins.channels') }}</RouterLink>
       </div>
     </header>
     <p v-if="error || actionError" class="domain-error" role="alert">{{ publicError(locale, actionError ?? error) }}</p>
     <nav v-if="enabledPlugins.length" class="domain-actions" :aria-label="t('plugins.dynamicSettings')">
-      <button class="domain-button" type="button" :aria-pressed="!activeTab" :data-tone="!activeTab ? 'brand' : undefined" @click="activeTab = ''">{{ t('plugins.inventory') }}</button>
-      <button v-for="plugin in enabledPlugins" :key="plugin.id" class="domain-button" type="button" :aria-pressed="activeTab === plugin.id" :data-tone="activeTab === plugin.id ? 'brand' : undefined" @click="activeTab = plugin.id">{{ pluginName(plugin.id) }}</button>
+      <button class="domain-button" type="button" :aria-pressed="!activeTab" :data-tone="!activeTab ? 'brand' : undefined" @click="selectPlugin('')">{{ t('plugins.inventory') }}</button>
+      <button v-for="plugin in enabledPlugins" :key="plugin.id" class="domain-button" type="button" :aria-pressed="activeTab === plugin.id" :data-tone="activeTab === plugin.id ? 'brand' : undefined" @click="selectPlugin(plugin.id)">{{ pluginName(plugin.id) }}</button>
     </nav>
     <div :class="activePlugin ? 'domain-columns-even' : 'inventory'">
       <article class="sh-card domain-section">
@@ -132,6 +154,9 @@ async function invoke() {
       <article v-if="activePlugin" class="sh-card domain-section">
         <h2 class="domain-row"><Package :size="16" />{{ pluginName(activePlugin.id) }}</h2>
         <p class="domain-muted">{{ t(labelFor(activePlugin.kind)) }} · {{ publicLabel(activePlugin.version, t('common.unknown')) }}</p>
+        <button v-if="activePage" class="domain-button" type="button" data-testid="plugin-page-pin" :aria-pressed="activePage.pinned" :disabled="busy" @click="pin(activePage)">
+          <PinOff v-if="activePage.pinned" :size="15" /><Pin v-else :size="15" />{{ t(activePage.pinned ? 'workbench.unpin' : 'workbench.pin') }}
+        </button>
         <RouterLink v-if="settingsLink" class="domain-button" :to="settingsLink">{{ t('plugins.dynamicSettings') }}</RouterLink>
         <p v-if="!pluginPacks.length && !settingsLink" class="domain-empty">{{ t('plugins.readOnly') }}</p>
         <template v-if="pluginPacks.length">

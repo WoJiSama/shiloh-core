@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type { WorkflowEdge, WorkflowGraph, WorkflowNode, WorkflowPort, WorkflowRun, WorkflowVerdict } from '../../../../../core/contracts/workflows.js'
-import { anchor, curve, inside, layoutGraph, nearestPort, returnCurve, sides, size, snapDistance, snapGrid } from './canvasGeometry'
+import { anchor, curve, firstLaneY, inside, laneWidth, laneX, layoutGraph, nearestPort, returnCurve, sides, size, snapDistance, snapGrid } from './canvasGeometry'
 import type { Point } from './canvasGeometry'
 
 const props = defineProps<{ graph: WorkflowGraph; selected: string; running: boolean; run?: WorkflowRun | undefined; en: boolean; dark: boolean }>()
-const emit = defineEmits<{ change: [graph: WorkflowGraph]; select: [id: string]; watch: [nodeId: string] }>()
+const emit = defineEmits<{ change: [graph: WorkflowGraph]; select: [id: string]; watch: [nodeId: string]; lane: [id: string]; reorderLane: [id:string, index:number] }>()
 type Attachment = { nodeId: string; port: WorkflowPort }
 type Snap = Attachment & { point: Point }
 type Wire = { kind: 'wire'; anchor: Attachment; when?: WorkflowVerdict; edge?: WorkflowEdge; endpoint?: 'from' | 'to' }
@@ -16,6 +16,7 @@ const transform = ref({ x: 32, y: 32, zoom: 1 })
 const moving = shallowRef<{ nodeId: string; point: Point }>()
 const draft = shallowRef<{ wire: Wire; point: Point; snap?: Snap }>()
 const grabbed = ref(false)
+const draggedLane = ref('')
 let active: { pointer: number; start: Point; gesture: Gesture; moved: boolean } | undefined
 let frame = 0
 let latest: PointerEvent | undefined
@@ -23,15 +24,19 @@ let suppress = false
 let resize: ResizeObserver | undefined
 
 const tr = (zh: string, en: string) => props.en ? en : zh
+const lanes = computed(() => props.graph.version === 2 ? props.graph.lanes ?? [] : [])
+const laneIndexes = computed(() => new Map(lanes.value.map((lane, index) => [lane.id, index])))
 const cards = computed(() => props.graph.nodes.map((node, index) => ({
   node, box: {
-    ...(moving.value?.nodeId === node.id ? moving.value.point : { x: node.x ?? 48 + index * 256, y: node.y ?? 64 }),
+    ...(moving.value?.nodeId === node.id ? moving.value.point : { x: lanes.value.length ? laneX(laneIndexes.value.get(node.laneId ?? '') ?? 0, node.kind) : node.x ?? 48 + index * 256,
+      y: lanes.value.length ? Math.max(firstLaneY, node.y ?? firstLaneY + index * 125) : node.y ?? 64 }),
     ...size(node.kind),
   },
 })))
+const laneHeight = computed(() => Math.max(470, ...cards.value.map(({ box }) => box.y + box.height + 35)))
 const boxes = computed(() => new Map(cards.value.map(({ node, box }) => [node.id, box])))
 const nodes = computed(() => new Map(props.graph.nodes.map(node => [node.id, node])))
-const steps = computed(() => new Map((props.run?.steps ?? []).map(step => [step.nodeId, step])))
+const steps = computed(() => new Map((props.run?.steps ?? []).filter(step=>!step.childId && !step.resolution).map(step => [step.nodeId, step])))
 const port = (side: WorkflowPort['side']): WorkflowPort => ({ side, offset: 0.5 })
 
 function attachments(edge: WorkflowEdge) {
@@ -40,10 +45,11 @@ function attachments(edge: WorkflowEdge) {
   const sameColumn = Math.abs(from.x - to.x) < 100
   const down = to.y > from.y
   const vertical = edge.from !== edge.to && sameColumn && Math.abs(from.y - to.y) > 120
-  const rowReturn = edge.when === 'FAIL' && to.x < from.x && Math.abs(to.y - from.y) < 100
+  const columnReturn = edge.when === 'FAIL' && lanes.value.length > 0 && sameColumn && !down && edge.from !== edge.to
+  const rowReturn = edge.when === 'FAIL' && (lanes.value.length ? to.y <= from.y && !sameColumn : to.x < from.x && Math.abs(to.y - from.y) < 100)
   return {
-    from: { nodeId: edge.from, port: edge.fromPort ?? port(rowReturn ? 'top' : vertical ? down ? 'bottom' : 'top' : from.x <= to.x ? 'right' : 'left') },
-    to: { nodeId: edge.to, port: edge.toPort ?? port(edge.from === edge.to || rowReturn ? 'top' : vertical ? down ? 'top' : 'bottom' : from.x <= to.x ? 'left' : 'right') },
+    from: { nodeId: edge.from, port: edge.fromPort ?? port(columnReturn ? 'right' : rowReturn ? 'top' : vertical ? down ? 'bottom' : 'top' : from.x <= to.x ? 'right' : 'left') },
+    to: { nodeId: edge.to, port: edge.toPort ?? port(columnReturn ? 'right' : edge.from === edge.to || rowReturn ? 'top' : vertical ? down ? 'top' : 'bottom' : from.x <= to.x ? 'left' : 'right') },
   }
 }
 
@@ -51,6 +57,12 @@ function draw(from: Attachment, to: Attachment, returnEdge = false) {
   const a = boxes.value.get(from.nodeId), b = boxes.value.get(to.nodeId)
   if (!a || !b) return
   const start = anchor(a, from.port), end = anchor(b, to.port)
+  if (returnEdge && lanes.value.length && from.nodeId !== to.nodeId && from.port.side === 'right' && to.port.side === 'right') {
+    const outside = Math.max(start.x, end.x) + 34
+    const x = (start.x + end.x + 6 * outside) / 8
+    const y = (start.y + end.y) / 2
+    return { start, end, midpoint:{ x, y }, path:`M ${start.x} ${start.y} C ${outside} ${start.y}, ${outside} ${end.y}, ${end.x} ${end.y}` }
+  }
   if (returnEdge && from.nodeId !== to.nodeId && from.port.side === 'top' && to.port.side === 'top') {
     const relevant = cards.value.map(item => item.box).filter(box => box.x < Math.max(start.x, end.x) &&
       box.x + box.width > Math.min(start.x, end.x) && Math.abs(box.y - a.y) < 120)
@@ -115,6 +127,7 @@ function wheel(event: WheelEvent) {
 
 function fit() {
   const rects = cards.value.map(item => item.box)
+  if (lanes.value.length) rects.push({ x: 0, y: 0, width: laneWidth * lanes.value.length, height: laneHeight.value })
   if (!stage.value || !rects.length) return
   const left = Math.min(...rects.map(rect => rect.x)) - 42
   const top = Math.min(...rects.map(rect => rect.y)) - 42
@@ -201,7 +214,7 @@ function commitWire(wire: Wire, snap: Snap) {
   const edge: WorkflowEdge = { id: wire.edge?.id ?? (globalThis.crypto?.randomUUID?.() ?? 'edge-' + Date.now() + '-' + Math.random().toString(36).slice(2)),
     from: from.nodeId, to: to.nodeId, fromPort: from.port, toPort: to.port, ...(when ? { when } : {}) }
   if (props.graph.edges.some(item => item.id !== edge.id && item.from === edge.from && item.to === edge.to && item.when === edge.when)) return
-  const graphNodes = source.id === target.id && (source.kind === 'cli' || source.kind === 'if') && source.loopLimit === undefined
+  const graphNodes = source.id === target.id && (source.kind === 'cli' || source.kind === 'action' || source.kind === 'if') && source.loopLimit === undefined
     ? props.graph.nodes.map(node => node.id === source.id ? { ...node, loopLimit: 1 } : node) : props.graph.nodes
   emit('change', { ...props.graph, nodes: graphNodes,
     edges: wire.edge ? props.graph.edges.map(item => item.id === edge.id ? edge : item) : [...props.graph.edges, edge] })
@@ -218,8 +231,19 @@ function end(event: PointerEvent) {
     if (!props.running && gesture.kind === 'wire' && draft.value?.snap) commitWire(gesture, draft.value.snap)
     if (!props.running && gesture.kind === 'move' && moving.value) {
       const { nodeId, point } = moving.value
-      emit('change', { ...props.graph, nodes: props.graph.nodes.map(node => node.id === nodeId
-        ? { ...node, x: snapGrid(point.x), y: snapGrid(point.y) } : node) })
+      const node = nodes.value.get(nodeId)
+      if (node) {
+        const index = Math.max(0, Math.min(lanes.value.length - 1, Math.floor((point.x + size(node.kind).width / 2) / laneWidth)))
+        const lane = lanes.value[index]
+        const rejected = lane && (node.kind === 'action' && ['human','system'].includes(lane.binding.kind)
+          || node.kind === 'coordinator' && (lane.binding.kind === 'human' || node.coordinator?.laneIds.includes(lane.id)))
+        if (rejected) { cancel(); return }
+        const movedNode = lane
+          ? { ...node, laneId: lane.id, x: laneX(index, node.kind), y: Math.max(firstLaneY, snapGrid(point.y)) }
+          : { ...node, x: snapGrid(point.x), y: snapGrid(point.y) }
+        const next = { ...props.graph, nodes: props.graph.nodes.map(item => item.id === nodeId ? movedNode : item) }
+        emit('change', next)
+      }
       emit('select', nodeId)
     }
   }
@@ -236,11 +260,17 @@ function cancel() {
   grabbed.value = false
 }
 
+function dropLane(event:DragEvent,index:number){
+  if(props.running||!draggedLane.value)return
+  event.preventDefault()
+  emit('reorderLane',draggedLane.value,index)
+  draggedLane.value=''
+}
 function choose(id: string) { if (!suppress) emit('select', id) }
 function chooseNode(node: WorkflowNode) {
   if (suppress) return
   emit('select', node.id)
-  if (props.running && node.kind === 'cli') emit('watch', node.id)
+  if (props.running && (node.kind === 'cli' || node.kind === 'action' && lanes.value.find(lane => lane.id === node.laneId)?.binding.kind === 'cli')) emit('watch', node.id)
 }
 function keydown(event: KeyboardEvent) { if (event.key === 'Escape') cancel() }
 
@@ -298,6 +328,18 @@ watch(() => props.running, cancel)
     :aria-label="tr('工作流画布', 'Workflow canvas')" @wheel.prevent="wheel" @pointerdown="beginPan" @click.self="choose('')"
     :style="{ backgroundPosition: transform.x + 'px ' + transform.y + 'px', backgroundSize: (20 * transform.zoom) + 'px ' + (20 * transform.zoom) + 'px' }">
     <div class="world" :style="{ transform: 'translate(' + transform.x + 'px,' + transform.y + 'px) scale(' + transform.zoom + ')' }">
+      <div v-for="(lane, index) in lanes" :key="lane.id" class="lane-column" :data-lane-id="lane.id" :data-lane-kind="lane.binding.kind"
+        :style="{ left: index * laneWidth + 'px', width: laneWidth - 8 + 'px', height: laneHeight + 'px' }">
+        <button type="button" class="lane-header" :data-testid="'workflow-lane-' + lane.id"
+          :draggable="!running" @dragstart="draggedLane=lane.id; $event.dataTransfer?.setData('text/plain',lane.label)"
+          @dragend="draggedLane=''" @dragover.prevent @drop.stop="dropLane($event,index)"
+          @pointerdown.stop @click.stop="emit('lane', lane.id)">
+          <strong>{{ lane.label }}</strong>
+          <small>{{ lane.binding.kind === 'cli' ? lane.binding.target.deviceId + ' · ' + ({codex:'Codex',agy:'Antigravity',deepseekHarness:'DeepSeek'}[lane.binding.target.tool])
+            : lane.binding.kind === 'model' ? lane.binding.model : lane.binding.kind === 'role' ? lane.binding.personaId
+            : lane.binding.kind === 'human' ? tr('人工确认', 'Human review') : tr('系统步骤', 'System step') }}</small>
+        </button>
+      </div>
       <svg class="wires" aria-hidden="true">
         <g v-for="item in edges" :key="item.edge.id" :class="[item.edge.when?.toLowerCase(), { selected: selected === item.edge.id, lit: taken(item.edge) }]">
           <path class="edge-hit" :d="item.path" :data-edge-id="item.edge.id" @click.stop="choose(item.edge.id)" />
@@ -307,7 +349,7 @@ watch(() => props.running, cancel)
       </svg>
       <article v-for="{ node, box } in cards" :key="node.id" class="node"
         :class="[node.kind, state(node), { selected: selected === node.id, 'snap-target': draft?.snap?.nodeId === node.id }]"
-        :data-node-id="node.id" :style="{ left: box.x + 'px', top: box.y + 'px', width: box.width + 'px', height: box.height + 'px' }"
+        :data-node-id="node.id" :data-node-lane="node.laneId" :style="{ left: box.x + 'px', top: box.y + 'px', width: box.width + 'px', height: box.height + 'px' }"
         tabindex="0" role="button" :aria-label="node.label" :aria-pressed="selected === node.id"
         @pointerdown.stop="begin($event, { kind: 'move', nodeId: node.id, initial: box })" @click.stop="chooseNode(node)"
         @keydown.enter.self.prevent="chooseNode(node)" @keydown.space.self.prevent="chooseNode(node)">
@@ -318,8 +360,8 @@ watch(() => props.running, cancel)
           <div class="if-heading"><i aria-hidden="true"><span>IF</span></i><strong>{{ node.label }}</strong></div>
           <small>{{ node.loopLimit ? tr('≤' + node.loopLimit + ' 轮', '≤' + node.loopLimit + ' rounds') : tr('条件判断', 'Condition') }}</small>
         </template>
-        <template v-else-if="node.kind === 'cli' || node.kind === 'agent'">
-          <div class="heading"><small>{{ node.kind === 'cli' ? tr('电脑 CLI', 'Computer CLI') : tr('智能体', 'Agent') }}</small>
+        <template v-else-if="node.kind === 'cli' || node.kind === 'agent' || node.kind === 'action' || node.kind === 'coordinator' || node.kind === 'notify'">
+          <div class="heading"><small>{{ node.kind === 'cli' ? tr('电脑 CLI', 'Computer CLI') : node.kind === 'coordinator' ? tr('协调任务', 'Coordinator') : node.kind === 'notify' ? tr('通知', 'Notification') : node.kind === 'action' ? tr('操作', 'Action') : tr('智能体', 'Agent') }}</small>
             <span v-if="node.target" class="badge">{{ { agy: 'Antigravity', deepseekHarness: 'DeepSeek', codex: 'Codex' }[node.target.tool] }}</span></div>
           <strong>{{ node.label }}</strong><p v-if="node.goal">{{ node.goal }}</p>
           <small v-if="node.target" class="permission">{{ node.target.permission === 'read-only' ? tr('只读', 'Read-only') : tr('独立工作树', 'Isolated worktree') }}</small>
@@ -443,4 +485,11 @@ watch(() => props.running, cancel)
 .finish { border-left: 4px solid var(--green); background: var(--green-bg); }
 .port { position: absolute; box-sizing: border-box; z-index: 8; width: 12px; height: 12px; transform: translate(-50%, -50%); border: 2px solid var(--edge, var(--blue)); border-radius: 50%; padding: 0; opacity: .78; background: var(--paper); cursor: crosshair; }
 .port:hover, .port:focus-visible { background: var(--edge, var(--blue)); opacity: 1; outline: 3px solid var(--halo); }
+ .lane-column { position:absolute; top:0; background:color-mix(in srgb,var(--wf-bg) 88%, var(--wf-blue)); border:1px solid var(--wf-line); border-radius:10px; pointer-events:none; }
+ .lane-column[data-lane-kind=cli] { background:color-mix(in srgb,var(--wf-bg) 89%, #4686eb); }
+ .lane-column[data-lane-kind=role] { background:color-mix(in srgb,var(--wf-bg) 89%, #a66be5); }
+ .lane-column[data-lane-kind=human] { background:color-mix(in srgb,var(--wf-bg) 89%, #c68435); }
+ .lane-header { pointer-events:auto; width:100%; display:grid; gap:4px; padding:12px; text-align:left; background:var(--wf-bg); border:0; border-bottom:1px solid var(--wf-line); border-radius:9px 9px 0 0; color:var(--wf-ink); cursor:pointer; }
+ .lane-header small { color:var(--wf-muted); overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+ .node:is(.action,.coordinator,.notify),.card:is(.action,.coordinator,.notify) { border-radius:9px; padding:9px; }
 </style>

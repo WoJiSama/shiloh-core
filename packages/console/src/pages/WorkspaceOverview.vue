@@ -135,7 +135,7 @@ const metrics = computed(() => {
       detail: data.value ? `${count(connectedCount.value)} 条已连接` : '平台连接状态'
     },
     {
-      to: '/shiloh',
+      to: '/workspace/chat',
       label: '待审批',
       icon: ShieldCheck,
       value: approvals.value ? count(approvals.value.length) : '—',
@@ -171,7 +171,7 @@ const readingSummary = computed(() => summary.loading.value && !summary.data.val
         <time v-if="timestamp" class="muted tabular" :datetime="timestamp.toISOString()">
           更新于 {{ timeFormat.format(timestamp) }}
         </time>
-        <RouterLink to="/shiloh" custom v-slot="{ href, navigate }">
+        <RouterLink to="/workspace/chat" custom v-slot="{ href, navigate }">
           <NButton tag="a" :href="href" type="primary" icon-placement="right" @click="navigate">
             进入对话工作台
             <template #icon><ArrowRight :size="16" aria-hidden="true" /></template>

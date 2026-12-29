@@ -281,7 +281,7 @@ describe('Phase 5 JSON requests', () => {
       title: '测试',
       body: '测试内容',
       severity: 'warn',
-      deepLink: '/shiloh'
+      deepLink: '/workspace/chat'
     } as const
 
     await expect(fetchJarvisSettings({ signal: controller.signal })).resolves.toEqual(

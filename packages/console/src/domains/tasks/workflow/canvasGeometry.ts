@@ -9,6 +9,7 @@ export const sides = ['top', 'right', 'bottom', 'left'] as const
 export function size(kind: WorkflowNode['kind']) {
   if (kind === 'trigger') return { width: 144, height: 48 }
   if (kind === 'if') return { width: 132, height: 54 }
+  if (kind === 'action' || kind === 'coordinator' || kind === 'notify') return { width: 204, height: 94 }
   if (kind === 'cli' || kind === 'agent') return { width: 224, height: 116 }
   return { width: 168, height: 70 }
 }
@@ -104,7 +105,27 @@ export function returnCurve(from: Point, to: Point, ceiling: number) {
   return { path: 'M ' + svgPoint(from) + ' C ' + [left, right, to].map(svgPoint).join(', '), midpoint }
 }
 
+export const laneWidth = 258
+export const firstLaneY = 106
+export function laneX(index: number, kind: WorkflowNode['kind']) {
+  return index * laneWidth + (laneWidth - size(kind).width) / 2
+}
+
+export function layoutLanes(graph: WorkflowGraph): WorkflowGraph {
+  const positions = new Map<string, { x: number; y: number }>()
+  for (const [index, lane] of (graph.lanes ?? []).entries()) {
+    const nodes = graph.nodes.filter(node => node.laneId === lane.id).sort((a, b) => (a.y ?? 0) - (b.y ?? 0))
+    let y = firstLaneY
+    for (const node of nodes) {
+      positions.set(node.id, { x: laneX(index, node.kind), y })
+      y += size(node.kind).height + 44
+    }
+  }
+  return { ...graph, nodes: graph.nodes.map(node => ({ ...node, ...positions.get(node.id) })) }
+}
+
 export function layoutGraph(graph: WorkflowGraph): WorkflowGraph {
+  if (graph.version === 2) return layoutLanes(graph)
   const depth = new Map<string, number>()
   const incoming = new Map(graph.nodes.map(node => [node.id, 0]))
   function returns(source: string, target: string) {

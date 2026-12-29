@@ -2,14 +2,21 @@
 import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
 import { fetchDeviceNodes, type DeviceNode } from '../../../lib/deviceNodes'
 import type {
-  WorkflowCondition, WorkflowDecision, WorkflowEdge, WorkflowGraph, WorkflowNode, WorkflowRun,
-  WorkflowTarget, WorkflowTriggerMode, WorkflowVerdict,
+  CoordinatorFence, WorkflowCondition, WorkflowDecision, WorkflowEdge, WorkflowGraph, WorkflowNode, WorkflowRun,
+  WorkflowTarget, WorkflowTriggerMode, WorkflowVerdict, WorkflowTool,
 } from '../../../../../core/contracts/workflows.js'
 
 const props = defineProps<{ graph: WorkflowGraph; selected: string; running: boolean; run?: WorkflowRun | undefined; en: boolean; dark: boolean }>()
 const emit = defineEmits<{ change: [graph: WorkflowGraph]; remove: []; watch: [nodeId: string]; decide: [decision: WorkflowDecision] }>()
 const t = (english: string, chinese: string) => props.en ? english : chinese
-const graph = computed(() => props.running && props.run ? props.run.graph : props.graph)
+const graph = computed(() => {
+  if (!props.running || !props.run) return props.graph
+  const source = props.run.graph
+  const bindings = props.run.plan?.bindings
+  return bindings && source.lanes
+    ? { ...source, lanes:source.lanes.map(lane=>({...lane,binding:bindings[lane.id]??lane.binding})) }
+    : source
+})
 const devices = shallowRef<DeviceNode[]>([])
 const lookup = new AbortController()
 onMounted(async () => {
@@ -22,7 +29,7 @@ onMounted(async () => {
 onUnmounted(() => lookup.abort())
 const node = computed(() => graph.value.nodes.find(item => item.id === props.selected))
 const edge = computed(() => graph.value.edges.find(item => item.id === props.selected))
-const step = computed(() => props.run?.steps.filter(item => item.nodeId === node.value?.id && item.resolution !== 'replaced').at(-1))
+const step = computed(() => props.run?.steps.filter(item => item.nodeId === node.value?.id && !item.childId && item.resolution !== 'replaced').at(-1))
 const wait = computed(() => {
   const candidates = props.run?.steps.filter(item => item.resolution !== 'replaced' &&
     (item.state === 'WAITING_APPROVAL' || item.state === 'UNKNOWN' || item.state === 'FAILED')) ?? []
@@ -30,15 +37,46 @@ const wait = computed(() => {
 })
 const canAcceptVerdict = computed(() => wait.value?.waitReason === 'inconclusive' &&
   graph.value.edges.some(edge => edge.from === wait.value?.nodeId && edge.when === 'PASS'))
-const watched = computed(() => node.value?.kind === 'cli' ? node.value : graph.value.nodes.find(item => item.kind === 'cli'))
+const lane = computed(() => graph.value.lanes?.find(item => item.id === node.value?.laneId))
+const executable = (item: WorkflowNode) => item.kind === 'cli' || item.kind === 'action' &&
+  graph.value.lanes?.some(lane => lane.id === item.laneId && lane.binding.kind === 'cli')
+const watched = computed(() => node.value && executable(node.value) ? node.value : graph.value.nodes.find(executable))
+const coordinatorLanes = computed(() => graph.value.lanes?.filter(item => item.id !== node.value?.laneId && ['cli','role','model'].includes(item.binding.kind)) ?? [])
+const coordinatorTools: WorkflowTool[]=['codex','agy','deepseekHarness']
+function fence(patch: Partial<CoordinatorFence>) {
+  if(node.value?.coordinator)patchNode({coordinator:{...node.value.coordinator,...patch}})
+}
+function allowLane(id:string,include:boolean){
+  const current=node.value?.coordinator
+  if(!current)return
+  const ids=include?[...new Set([...current.laneIds,id])]:current.laneIds.filter(item=>item!==id)
+  const bindings=coordinatorLanes.value.filter(lane=>ids.includes(lane.id)).map(lane=>lane.binding)
+  const deviceIds=bindings.flatMap(binding=>binding.kind==='cli'?[binding.target.deviceId]:binding.kind==='role'&&binding.deviceId?[binding.deviceId]:[])
+  const tools=bindings.flatMap(binding=>binding.kind==='cli'?[binding.target.tool]:[])
+  fence({laneIds:ids,deviceIds:[...new Set(deviceIds)],tools:[...new Set(tools)]})
+}
+function allowTool(tool:WorkflowTool,include:boolean){
+  const tools=node.value?.coordinator?.tools??[]
+  fence({tools:include?[...new Set([...tools,tool])]:tools.filter(item=>item!==tool)})
+}
+function setNodeMode(event: Event) {
+  const selected=node.value
+  if(!selected||props.running)return
+  const mode=text(event)
+  const { mode: _previous,...rest }=selected
+  const next=mode==='auto'||mode==='fast'||mode==='review'?{...rest,mode:mode as 'auto'|'fast'|'review'}:rest
+  emit('change',{...props.graph,nodes:props.graph.nodes.map(item=>item.id===selected.id?next:item)})
+}
 const target = computed<WorkflowTarget>(() => node.value?.target ?? {
   deviceId: '', workspaceId: '', permission: 'read-only', tool: 'codex',
 })
+const executionTarget = computed(() => node.value?.target ?? (lane.value?.binding.kind === 'cli' ? lane.value.binding.target : undefined))
 const text = (event: Event) => (event.target as HTMLInputElement).value
 const checked = (event: Event) => (event.target as HTMLInputElement).checked
 const labelOf = (id: string) => graph.value.nodes.find(item => item.id === id)?.label ?? id
 const names = computed(() => ({
   trigger: t('Trigger', '触发'), cli: t('Host CLI', '电脑 CLI'), agent: t('Agent', '智能体'),
+  action: t('Action', '操作'), coordinator:t('Coordinator', '协调任务'), notify:t('Notification', '通知'),
   if: t('Check', '分支判断'), approval: t('Approval', '主人确认'), finish: t('Finish', '结束'),
 }))
 const states = computed<Record<string, string>>(() => ({
@@ -50,6 +88,7 @@ const verdicts = computed<Record<WorkflowVerdict, string>>(() => ({
   PASS: t('Pass', '通过'), FAIL: t('Fail', '未通过'), INCONCLUSIVE: t('Inconclusive', '证据不足'),
 }))
 const reasons = computed<Record<string, string>>(() => ({
+  question:t('A subtask needs an answer.', '子任务需要你的回复。'), merge:t('Review the child changes before merging.', '合并前请审阅子任务的改动。'),
   approval: t('This step needs your approval.', '该步骤需要你的确认。'),
   loop_limit: t('This check has reached its round limit.', '本轮检查已达到轮次上限。'),
   inconclusive: t('There is insufficient evidence for this check.', '现有证据不足以完成判断。'),
@@ -122,7 +161,7 @@ function decide(action: WorkflowDecision['action']) {
       <template v-else>
         <div class="surface run-summary">
           <strong>{{ node?.label ?? graph.title }}</strong>
-          <span v-if="node?.target">{{ node.target.deviceId === 'select-device' ? t('Choose a device', '请选择执行设备') : node.target.deviceId }} · {{ node.target.workspaceId === 'select-workspace' ? t('Choose a workspace', '请选择工作区') : node.target.workspaceId }}</span>
+          <span v-if="executionTarget">{{ executionTarget.deviceId === 'select-device' ? t('Choose a device', '请选择执行设备') : executionTarget.deviceId }} · {{ executionTarget.workspaceId === 'select-workspace' ? t('Choose a workspace', '请选择工作区') : executionTarget.workspaceId }}</span>
           <span v-if="step">{{ states[step.state] }}<template v-if="step.verdict"> · {{ verdicts[step.verdict] }}</template></span>
           <span>{{ t('Steps', '步数') }} {{ run.dispatchedSteps }} / {{ run.graph.limits.maxSteps }}  ·  {{ t('Budget', '预算') }} {{ run.budgetUsed }} / {{ run.graph.limits.maxBudget }}</span>
         </div>
@@ -151,7 +190,7 @@ function decide(action: WorkflowDecision['action']) {
           <strong>{{ t('Awaiting your decision', '等待你的裁决') }}</strong>
           <span v-if="wait">{{ labelOf(wait.nodeId) }} · {{ states[wait.state] }}</span>
           <span v-if="wait?.waitReason || run.pauseReason">{{ reasons[wait?.waitReason ?? run.pauseReason ?? ''] }}</span>
-          <button v-if="wait?.waitReason === 'approval'" class="action positive" type="button" data-testid="workflow-decision-approve" @click="decide('approve')">{{ t('Approve and continue', '批准并继续') }}</button>
+          <button v-if="wait?.waitReason === 'approval' || wait?.waitReason === 'merge'" class="action positive" type="button" data-testid="workflow-decision-approve" @click="decide('approve')">{{ t('Approve and continue', '批准并继续') }}</button>
           <button v-if="canAcceptVerdict" class="action positive" type="button" data-testid="workflow-decision-approve" @click="decide('approve')">{{ t('Confirm the check passed', '确认检查通过') }}</button>
           <button v-if="wait?.waitReason === 'loop_limit'" class="action primary" type="button" data-testid="workflow-decision-add_round" @click="decide('add_round')">{{ t('Allow one more round', '允许再跑一轮') }}</button>
           <button v-if="wait?.state === 'FAILED'" class="action" type="button" data-testid="workflow-decision-retry" @click="decide('retry')">{{ t('Retry failed step', '重试失败步骤') }}</button>
@@ -181,6 +220,21 @@ function decide(action: WorkflowDecision['action']) {
       <label class="field">{{ t('Name', '名称') }}
         <input data-testid="workflow-node-label" :value="node.label" maxlength="256" @change="patchNode({ label: text($event).trim() || node.label })">
       </label>
+      <template v-if="lane">
+        <p>{{ t('Lane', '泳道') }} · {{ lane.label }}</p>
+        <label class="field" v-if="node.kind==='action'||node.kind==='coordinator'">{{ t('Step permissions','本步执行权限') }}
+          <select data-testid="workflow-step-mode" :value="node.mode??''" @change="setNodeMode">
+            <option value="">{{ t('Inherit lane mode','继承泳道设置') }}</option>
+            <option value="review">{{ t('Request review','请求审阅') }}</option>
+            <option value="auto">{{ t('Automatic','自动判断') }}</option>
+            <option value="fast">{{ t('Turbo within allowed limits','极速模式（受上级限制）') }}</option>
+          </select>
+        </label>
+        <p class="domain-muted">{{ t('This step inherits its execution binding from the lane.', '此步骤继承泳道的执行配置。') }}</p>
+        <label v-if="node.kind==='action' && lane.binding.kind==='cli'">
+          <input type="checkbox" :checked="node.fresh" @change="patchNode({fresh:checked($event)})" /> {{ graph.projectId ? t('Start a fresh session and worktree', '新开会话并使用独立工作树') : t('Start a fresh session for this step', '此步骤开始新会话') }}
+        </label>
+      </template>
       <template v-if="node.kind === 'trigger'">
         <label class="field">{{ t('Trigger mode', '触发方式') }}
           <select data-testid="workflow-trigger-mode" :value="node.triggerMode ?? 'manual'" @change="triggerMode(text($event) as WorkflowTriggerMode)">
@@ -217,9 +271,20 @@ function decide(action: WorkflowDecision['action']) {
           </select>
         </label>
       </template>
-      <label v-if="['cli', 'agent', 'approval'].includes(node.kind)" class="field">
-        {{ t('Goal', '任务目标') }}<textarea :value="node.goal ?? ''" rows="4" maxlength="4096" data-testid="workflow-node-goal" @change="patchNode(text($event).trim() ? { goal: text($event) } : {})" />
+      <label v-if="['cli', 'agent', 'approval', 'action', 'notify', 'coordinator'].includes(node.kind)" class="field">
+        {{ t('Goal', '任务目标') }}<textarea :value="node.goal ?? ''" rows="4" maxlength="4096" data-testid="workflow-node-goal" @change="patchNode(text($event).trim() ? { goal: text($event) } : (node.goal ? { goal:node.goal } : {}))" />
       </label>
+      <fieldset v-if="node.coordinator" class="fence" data-testid="coordinator-fence">
+        <legend>{{ t('Child task limits', '子任务范围') }}</legend>
+        <strong>{{ t('Eligible lanes', '可派发泳道') }}</strong>
+        <label v-for="item in coordinatorLanes" :key="item.id"><input type="checkbox" :checked="node.coordinator.laneIds.includes(item.id)" @change="allowLane(item.id,checked($event))" /> {{ item.label }}</label>
+        <strong>{{ t('Eligible tools', '可用工具') }}</strong>
+        <label v-for="tool in coordinatorTools" :key="tool"><input type="checkbox" :checked="node.coordinator.tools.includes(tool)" @change="allowTool(tool,checked($event))" /> {{ tool === 'deepseekHarness' ? 'DeepSeek' : tool === 'agy' ? 'Antigravity' : 'Codex' }}</label>
+        <label class="field">{{ t('Maximum children', '最多子任务') }}<input type="number" min="1" max="16" :value="node.coordinator.maxChildren" @change="number($event,1,16)!==undefined && fence({maxChildren:number($event,1,16)!})" /></label>
+        <label class="field">{{ t('Parallel jobs', '并行任务数') }}<input type="number" min="1" max="8" :value="node.coordinator.maxParallel" @change="number($event,1,8)!==undefined && fence({maxParallel:number($event,1,8)!})" /></label>
+        <label class="field">{{ t('Task budget', '任务预算') }}<input type="number" min="1" max="1000" :value="node.coordinator.maxBudget" @change="number($event,1,1000)!==undefined && fence({maxBudget:number($event,1,1000)!})" /></label>
+        <label class="field">{{ t('Maximum questions', '最多提问数') }}<input type="number" min="0" max="4" :value="node.coordinator.maxQuestions ?? 2" @change="number($event,0,4)!==undefined && fence({maxQuestions:number($event,0,4)!})" /></label>
+      </fieldset>
       <label v-if="node.kind === 'agent'" class="field">{{ t('Agent', '智能体') }}
         <input :value="node.agentId ?? ''" data-testid="workflow-agent-id" @change="patchNode({ agentId: text($event).trim() })">
       </label>
@@ -281,4 +346,5 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .danger { color: var(--danger); }
 .remove { align-self: flex-end; }
 .decision { gap: 8px; border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+ .fence { border:1px solid var(--wf-line); border-radius:8px; padding:8px; display:grid; gap:6px; }
 </style>

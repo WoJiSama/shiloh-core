@@ -99,7 +99,7 @@ function setScene(scene: typeof scenes[number], event: Event) {
     <header class="domain-header">
       <div><h1>{{ t('nav.models') }}</h1><p>{{ t('models.description') }}</p></div>
       <div v-if="data?.managedBy !== 'platform'" class="domain-actions">
-        <RouterLink class="domain-button" to="/manage/models">{{ t('models.advanced') }}</RouterLink>
+        <RouterLink class="domain-button" to="/models/providers">{{ t('models.advanced') }}</RouterLink>
         <button v-if="data" class="domain-button" type="button" @click="open('cli')"><Plus :size="15" />{{ t('models.addCli') }}</button>
         <button v-if="data" class="domain-button" data-tone="brand" type="button" @click="open('api')"><Plus :size="15" />{{ t('models.addApi') }}</button>
       </div>
