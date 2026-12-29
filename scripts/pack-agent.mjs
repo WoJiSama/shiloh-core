@@ -58,8 +58,16 @@ const exports = {
   './mindmaps': 'modules/media/infrastructure/agentMindMapRenderer.js',
 }
 const runtimeFiles = new Set([...runtimeEntries, ...Object.values(exports)])
+runtimeFiles.add('bootstrap/standaloneStandardHost.js')
+runtimeFiles.add('plugins/channel-qq/adapter/gatewayAdapter.js')
+const platformScripts = [
+  'scripts/start-standard.mjs', 'scripts/shiloh-workflow.mjs', 'scripts/qq-gateway.mjs',
+  'scripts/probe-host-cli.mjs', 'scripts/recover-platform.mjs', 'scripts/migrate-platform.mjs',
+  'scripts/migrate-legacy-to-standard.mjs', 'scripts/lib/platform-recovery.mjs',
+  ...['config','backend','memory','offline'].map(name => 'scripts/lib/legacy-' + name + '.mjs'),
+]
 const declarations = new Set(Object.values(exports).map(name => name.replace(/\.js$/, '.d.ts')))
-const dependencies = new Set()
+const dependencies = new Set(['@modelcontextprotocol/sdk'])
 
 function isRuntimeImport(expression, requireAliases) {
   if (expression.kind === ts.SyntaxKind.ImportKeyword) return true
@@ -119,7 +127,8 @@ const [project, projectLock] = await Promise.all(['package.json', 'package-lock.
   .map(async name => JSON.parse(await fs.readFile(path.join(root, name), 'utf8'))))
 const packageJson = {
   name: 'shiloh-agent', version: project.version, private: true, type: 'module', license: project.license, engines: project.engines,
-  scripts: { start: 'node scripts/start-agent.mjs', recovery: 'node scripts/core-recovery.mjs' },
+  bin: project.bin,
+  scripts: { start: 'node scripts/start-agent.mjs', recovery: 'node scripts/core-recovery.mjs', 'standard:start': project.scripts['standard:start'] },
   files: ['dist/backend', 'console/frontend/dist', 'console/README.md', 'docs', 'node-release', 'scripts/start-agent.mjs', 'scripts/shiloh-agent.service', 'scripts/start-sandboxed-chromium.mjs', 'scripts/migrate-agent-emoji.mjs', 'scripts/migrate-to-unified-sqlite.mjs', 'scripts/core-recovery.mjs', 'scripts/host-agent.mjs', 'scripts/run-server-ops-node.mjs', 'scripts/run-pc-desktop-node.mjs', 'scripts/run-smarthome-bridge.mjs', 'scripts/install-local-ops-node.mjs', 'scripts/pack-node.mjs', 'scripts/import-legacy-console-resources.py', 'scripts/import-legacy-token-usage.py', 'scripts/archive-legacy-data.py', 'database_default/knowledge-base.txt', 'utils/backendArtifactGuard.js', 'release-manifest.json', 'npm-shrinkwrap.json'],
   exports: Object.fromEntries(Object.entries(exports).map(([key, name]) => [key, {
     types: `./dist/backend/${name.replace(/\.js$/, '.d.ts')}`, import: `./dist/backend/${name}`,
@@ -133,6 +142,7 @@ const packageJson = {
   })),
 }
 
+packageJson.files.push(...platformScripts)
 const releaseRoot = path.join(root, '.release')
 await fs.mkdir(releaseRoot, { recursive: true })
 const output = await fs.mkdtemp(path.join(releaseRoot, 'agent-'))
@@ -155,7 +165,7 @@ async function archiveRelease() {
       const name = path.relative(output, filename).replaceAll('\\', '/')
       const stat = await fs.stat(filename)
       // Win32 chmod cannot set the Unix execute bit. Set it in the tar header.
-      const mode = name === chromiumLauncherName || (stat.mode & 0o111) !== 0 ? 0o755 : 0o644
+      const mode = name === chromiumLauncherName || name === project.bin.shiloh || (stat.mode & 0o111) !== 0 ? 0o755 : 0o644
       await pipeline(createReadStream(filename), archive.entry({ name, mode, size: stat.size, mtime: stat.mtime }))
     }
     archive.finalize()
@@ -186,8 +196,12 @@ try {
   for (const name of frontendFiles) await copy(name, path.posix.join('console/frontend/dist', path.relative(frontendOutput, name)))
   const files = Object.fromEntries([...new Set([...runtimeFiles, ...declarations])].sort().map(file => [file, manifest.files[file]]))
   for (const name of Object.keys(files)) await copy(path.join(backend, name), `dist/backend/${name}`)
+  for (const name of platformScripts) await copy(path.join(root, name), name)
   for (const name of ['scripts/start-agent.mjs', 'scripts/shiloh-agent.service', 'scripts/start-sandboxed-chromium.mjs', 'scripts/migrate-agent-emoji.mjs', 'scripts/migrate-to-unified-sqlite.mjs', 'scripts/core-recovery.mjs', 'scripts/host-agent.mjs', 'scripts/run-server-ops-node.mjs', 'scripts/run-pc-desktop-node.mjs', 'scripts/run-smarthome-bridge.mjs', 'scripts/install-local-ops-node.mjs', 'scripts/pack-node.mjs', 'scripts/import-legacy-console-resources.py', 'scripts/import-legacy-token-usage.py', 'scripts/archive-legacy-data.py', 'database_default/knowledge-base.txt', 'utils/backendArtifactGuard.js', 'LICENSE']) await copy(path.join(root, name), name)
-  run(process.execPath, [path.join(root, 'scripts/pack-node.mjs'), '--out-dir', path.join(output, 'node-release')], { cwd: root })
+  // Keep stdout to one path. CI assigns the output directly to its candidate directory.
+  run(process.execPath, [path.join(root, 'scripts/pack-node.mjs'), '--out-dir', path.join(output, 'node-release')], {
+    cwd: root, stdio: ['ignore', 'ignore', 'inherit'],
+  })
   // Linux must execute this shebang even when the package is built from a Windows checkout.
   const chromiumLauncher = path.join(output, chromiumLauncherName)
   const launcherSource = await fs.readFile(chromiumLauncher, 'utf8')

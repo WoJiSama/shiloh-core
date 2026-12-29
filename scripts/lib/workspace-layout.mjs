@@ -9,7 +9,7 @@ export function backendOutput(source) {
   if (file.startsWith('packages/core/contracts/')) return file.replace(/^packages\/core\/(?:contracts\/(?=modules\/))?/, '')
   if (file.startsWith('packages/core/kernel/')) return file.replace(/^packages\/core\/kernel\//, rest =>
     file.slice(rest.length).startsWith('modules/') ? '' : 'modules/kernel/')
-  if (/^packages\/core\/(?:butler|control-plane|storage-sqlite)\//.test(file)) {
+  if (/^packages\/core\/(?:butler|control-plane|storage-sqlite|storage-sql)\//.test(file)) {
     return file.replace(/^packages\/core\/[^/]+\//, 'modules/')
   }
   if (/^plugins\/[^/]+\//.test(file)) return file.replace(/^plugins\/[^/]+\/(?=modules\/|adapters\/)/, '')

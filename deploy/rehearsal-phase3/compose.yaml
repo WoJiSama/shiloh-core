@@ -1,0 +1,121 @@
+name: shiloh-phase3-rehearsal
+
+services:
+  postgres:
+    image: postgres:16
+    profiles: [pg]
+    restart: "no"
+    cpus: 1.5
+    mem_limit: 2g
+    pids_limit: 128
+    environment:
+      POSTGRES_USER: rehearsal
+      POSTGRES_DB: shiloh_p3
+      POSTGRES_PASSWORD_FILE: /run/rehearsal/pg_password
+    tmpfs: ["/run/rehearsal:rw,noexec,nosuid,size=1m"]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        chmod 0755 /run/rehearsal
+        cp /run/secrets/init_sql /docker-entrypoint-initdb.d/01-rehearsal.sql
+        chown postgres:postgres /docker-entrypoint-initdb.d/01-rehearsal.sql
+        cp /run/secrets/pg_password /run/rehearsal/pg_password
+        chown postgres:postgres /run/rehearsal/pg_password
+        exec docker-entrypoint.sh "$$@"
+      - rehearsal
+    command: ["postgres", "-c", "shared_buffers=256MB", "-c", "max_connections=30", "-c", "log_statement=none"]
+    secrets: [pg_password, init_sql]
+    ports: ["127.0.0.1:35432:5432"]
+    volumes:
+      - ./state/postgres:/var/lib/postgresql/data
+    shm_size: 256m
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "rehearsal", "-d", "shiloh_p3"]
+      interval: 3s
+      timeout: 2s
+      retries: 25
+    logging: &bounded_logs
+      driver: json-file
+      options: {max-size: 8m, max-file: "2"}
+    networks: [isolated]
+
+  mysql:
+    image: mysql:8.4
+    profiles: [mysql]
+    restart: "no"
+    cpus: 1.5
+    mem_limit: 2600m
+    pids_limit: 128
+    environment:
+      MYSQL_DATABASE: shiloh_p3
+      MYSQL_USER: rehearsal
+      MYSQL_PASSWORD_FILE: /run/rehearsal/mysql_password
+      MYSQL_ROOT_PASSWORD_FILE: /run/rehearsal/mysql_root_password
+    tmpfs: ["/run/rehearsal:rw,noexec,nosuid,size=1m"]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        chmod 0755 /run/rehearsal
+        for name in mysql_password mysql_root_password; do
+          cp "/run/secrets/$$name" "/run/rehearsal/$$name"
+          chown mysql:mysql "/run/rehearsal/$$name"
+        done
+        exec docker-entrypoint.sh "$$@"
+      - rehearsal
+    command: ["--innodb-buffer-pool-size=384M", "--max-connections=25", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_bin", "--skip-log-bin"]
+    secrets: [mysql_password, mysql_root_password]
+    ports: ["127.0.0.1:33306:3306"]
+    volumes: ["./state/mysql:/var/lib/mysql"]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "--protocol=TCP", "--host=127.0.0.1", "--silent"]
+      interval: 4s
+      timeout: 3s
+      retries: 30
+    logging: *bounded_logs
+    networks: [isolated]
+
+  redis:
+    image: redis:7
+    profiles: [pg, mysql]
+    restart: "no"
+    cpus: 0.5
+    mem_limit: 512m
+    pids_limit: 32
+    tmpfs: ["/run/rehearsal:rw,noexec,nosuid,size=1m"]
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        chmod 0755 /run/rehearsal
+        cp /run/secrets/redis_conf /run/rehearsal/redis.conf
+        chown redis:redis /run/rehearsal/redis.conf
+        cp /run/secrets/redis_acl /run/rehearsal/redis_acl
+        chown redis:redis /run/rehearsal/redis_acl
+        exec docker-entrypoint.sh "$$@"
+      - rehearsal
+    command: ["redis-server", "/run/rehearsal/redis.conf", "--aclfile", "/run/rehearsal/redis_acl"]
+    secrets: [redis_acl, redis_conf]
+    ports: ["127.0.0.1:36379:6379"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli PING 2>&1 | grep -q '^NOAUTH'"]
+      interval: 3s
+      timeout: 2s
+      retries: 15
+    logging: *bounded_logs
+    networks: [isolated]
+
+secrets:
+  init_sql: {file: ./postgres-init.sql}
+  redis_conf: {file: ./redis.conf}
+  pg_password: {file: ./.secrets/pg}
+  mysql_password: {file: ./.secrets/mysql}
+  mysql_root_password: {file: ./.secrets/mysql-root}
+  redis_acl: {file: ./.secrets/redis-acl}
+
+networks:
+  isolated: {}

@@ -16,6 +16,10 @@ const runtimeEntries = new Set([
   'scripts/start-agent.mjs', 'scripts/start-sandboxed-chromium.mjs',
   'scripts/release.mjs', 'scripts/lib/build-support.mjs', 'scripts/lib/workspace-layout.mjs',
   'scripts/core-recovery.mjs', 'scripts/host-agent.mjs', 'scripts/shiloh-agent.service',
+  'scripts/start-standard.mjs', 'scripts/shiloh-workflow.mjs', 'scripts/qq-gateway.mjs',
+  'scripts/probe-host-cli.mjs', 'scripts/recover-platform.mjs', 'scripts/migrate-platform.mjs',
+  'scripts/migrate-legacy-to-standard.mjs', 'scripts/lib/platform-recovery.mjs',
+  ...['config','backend','memory','offline'].map(name => 'scripts/lib/legacy-' + name + '.mjs'),
 ])
 const runtimeDirectories = [
   /^assets\/images\/.+\.(?:jpe?g|png|gif|svg|webp)$/iu,

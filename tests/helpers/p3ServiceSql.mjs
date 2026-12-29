@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { readFile, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { DatabaseSync, backup } from 'node:sqlite'
+
+const scene = { trustDomain: 'public', agentId: 'fixture-agent', scopeKind: 'group', scopeId: 'scene-a' }
+const oldEvidence = 'synthetic-transaction-rollback'
+const keys = ['tenant_id', 'owner_user_id', 'actor_user_id', 'document_kind', 'document_id', 'revision_no', 'payload_json', 'updated_ms']
+
+export async function runSqlContract({ load, check, temporary, url }) {
+  const [sql, migrations, memory, account, execution, sdk] = await Promise.all([
+    load('modules/sql/infrastructure/database.js'), load('modules/sql/infrastructure/migrations.js'),
+    load('modules/memory/infrastructure/memory.js'), load('modules/accounts/infrastructure/accounts.js'),
+    load('modules/execution/infrastructure/execution.js'), load('modules/storage/domain/unifiedStorageDomain.js'),
+  ])
+  const primaryPath = path.join(temporary, 'primary.sqlite')
+  const scope = { tenantId: 'contract-' + randomUUID(), ownerUserId: 'fixture-owner', actorUserId: 'fixture-operator' }
+  const other = { ...scope, ownerUserId: 'other-owner' }
+  const partition = [scope.tenantId, scope.ownerUserId]
+  const bindScope = 'tenant_id=? AND owner_user_id=?'
+  const mysqlPublicKey = url?.protocol === 'mysql:' ? process.env.SQL_MYSQL_PUBLIC_KEY_FILE : undefined
+  const options = sql.poolSettings({ SQL_POOL_MAX: '4', SQL_CONNECT_MS: '3500',
+    ...(mysqlPublicKey ? { SQL_MYSQL_PUBLIC_KEY_FILE: mysqlPublicKey } : {}),
+  })
+  const dsn = url?.href
+  let db
+  try {
+    await check('primary_startup', async () => {
+      db = await sql.openDatabase(primaryPath, dsn, options)
+      assert.equal(db.dialect, url ? url.protocol === 'mysql:' ? 'mysql' : 'postgres' : 'sqlite')
+    })
+    await check('migration_plan_apply_verify', async () => {
+      const plan = await migrations.migratePlatform(db, 'plan')
+      assert.equal(plan.latest, 30)
+      assert.deepEqual(plan.pending, [27, 28, 29, 30].slice(4 - plan.pending.length))
+      const applied = await Promise.all([migrations.migratePlatform(db, 'apply'), migrations.migratePlatform(db, 'apply')])
+      assert.equal(applied[0].pending.length + applied[1].pending.length, plan.pending.length)
+      assert.deepEqual((await migrations.migratePlatform(db, 'verify')).pending, [])
+      const rows = await db.query('SELECT schema_no FROM shiloh_schema_versions ORDER BY schema_no')
+      assert.deepEqual(rows.map(row => Number(row.schema_no)), [27, 28, 29, 30])
+    })
+    if (db.dialect === 'mysql') {
+      await check('mysql_utf8mb4_transactional_probe', () => db.exclusive(tx => sql.checkMysql(tx)))
+      await check('mysql_ddl_reentry_after_partial_apply', async () => {
+        const name = 'p3_contract_' + randomUUID().replaceAll('-', '')
+        const migrations = [{ version: 27, tables: [{ name, fields: { record_id: 'id', counter_no: 'int' },
+          key: ['record_id'], indexes: [['counter_no']] }] }]
+        const ledger = 'p3_contract_ledger_' + name.slice(-20)
+        const { migrate } = await load('modules/sql/infrastructure/schema.js')
+        // Isolate only the ledger name for this synthetic schema failure/recovery exercise.
+        const scratch = { dialect: db.dialect, exclusive: (work, ...options) => db.exclusive(tx => {
+          const route = text => text.replaceAll('shiloh_schema_versions', ledger)
+          const bind = values => values?.map(value => value === 'shiloh_schema_versions' ? ledger : value)
+          return work({ ...tx, one: (text, values) => tx.one(route(text), bind(values)),
+            query: (text, values) => tx.query(route(text), bind(values)),
+            execute: (text, values) => tx.execute(route(text), bind(values)) })
+        }, ...options) }
+        try {
+          await db.execute('CREATE TABLE ' + name + ' (tenant_id VARCHAR(128) NOT NULL, owner_user_id VARCHAR(128) NOT NULL, ' +
+            'actor_user_id VARCHAR(128) NOT NULL, record_id VARCHAR(128) NOT NULL, counter_no BIGINT NOT NULL, ' +
+            'PRIMARY KEY (tenant_id,owner_user_id,record_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin')
+          assert.deepEqual((await migrate(scratch, 'plan', migrations)).pending, [27])
+          assert.deepEqual((await migrate(scratch, 'apply', migrations)).pending, [27])
+          assert.deepEqual((await migrate(scratch, 'verify', migrations)).pending, [])
+        } finally {
+          await db.execute('DROP TABLE IF EXISTS ' + name)
+          await db.execute('DROP TABLE IF EXISTS ' + ledger)
+        }
+      })
+    }
+
+    const put = (tx, documentId, content) => tx.execute('INSERT INTO platform_documents (' + keys.join(',') +
+      ') VALUES (?,?,?,?,?,?,?,?)', [...partition, scope.actorUserId, 'contract', documentId, 0, content, 0])
+    const read = (tx, documentId, lock = '') => tx.one('SELECT revision_no,payload_json FROM platform_documents WHERE ' +
+      bindScope + ' AND document_kind=? AND document_id=?' + lock, [...partition, 'contract', documentId])
+    await check('transaction_rollback_collation_and_unicode', async () => {
+      await assert.rejects(db.transaction(async tx => {
+        await put(tx, 'rollback', oldEvidence)
+        assert.equal((await read(tx, 'rollback')).payload_json, oldEvidence)
+        throw new Error(oldEvidence)
+      }), new RegExp(oldEvidence))
+      assert.equal(await read(db, 'rollback'), undefined)
+      await db.transaction(async tx => {
+        await put(tx, 'Accent', '中文😀')
+        await put(tx, 'accent', '区别😀')
+      })
+      assert.equal((await read(db, 'Accent')).payload_json, '中文😀')
+      assert.equal((await read(db, 'accent')).payload_json, '区别😀')
+      assert.equal(await read(db, 'ACCENT'), undefined)
+    })
+    await check('concurrent_transaction_writer_lock', async () => {
+      await put(db, 'counter', 'synthetic')
+      await Promise.all(Array.from({ length: 12 }, () => db.transaction(async tx => {
+        const current = await read(tx, 'counter', tx.forUpdate)
+        const incremented = Number(current.revision_no) + 1
+        assert.equal(await tx.execute('UPDATE platform_documents SET revision_no=? WHERE ' + bindScope +
+          ' AND document_kind=? AND document_id=?', [incremented, ...partition, 'contract', 'counter']), 1)
+      })))
+      assert.equal(Number((await read(db, 'counter')).revision_no), 12)
+      const host = execution.createSqlPlatformHostStore(db)
+      const lease = { ...scope, hostId: 'singleton', now: 1, expiresAt: 10 }
+      const contenders = await Promise.all([host.acquire(lease), host.acquire(lease)])
+      assert.equal(contenders.filter(Boolean).length, 1)
+      const original = contenders.find(Boolean)
+      const successor = await host.acquire({ ...lease, now: 10, expiresAt: 20 })
+      assert.equal(successor.generation, original.generation + 1)
+      assert.equal(await host.release({ ...lease, ...original }), false)
+      assert.equal(await host.isCurrent({ ...lease, ...successor, now: 11 }), true)
+    })
+
+    const storage = memory.createSqlMemoryStorage(db, scope)
+    const otherStorage = memory.createSqlMemoryStorage(db, other)
+    const entry = (id, content, subject = 'fixture-subject') => ({
+      id, content, scope: scene, subjectId: subject, kind: 'episode', epistemic: 'reported',
+      embedding: [1, 0], embeddingModel: 'fixture-model', now: 10,
+      provenance: { sourceScopeKey: sdk.serializeUnifiedScopeKey(scene), occurredAt: 10, authorId: subject },
+    })
+    const search = viewer => viewer.longTerm.hybridSearch({ viewerScope: scene, queryText: '北京烤鸭', now: 11 })
+    let retained
+    await check('partitioned_bm25_and_subject_erasure', async () => {
+      await storage.longTerm.upsertEntry(entry('erase', '北京烤鸭'))
+      retained = await storage.longTerm.upsertEntry(entry('keep', '北京烤鸭好吃', 'fixture-other'))
+      await otherStorage.longTerm.upsertEntry(entry('owner-private', '北京烤鸭'))
+      const hits = await search(storage)
+      assert.equal(hits.length, 2)
+      assert(hits.every(hit => hit.bm25Score > 0))
+      assert.deepEqual((await search(otherStorage)).map(hit => hit.entry.id), ['owner-private'])
+      const generation = await storage.longTerm.getDeletionGeneration(scene.agentId)
+      assert.equal((await storage.redactSubject({ agentId: scene.agentId, scope: scene, subjectId: 'fixture-subject', now: 12 })).longTermRedacted, 1)
+      assert.equal((await storage.longTerm.getEntry('erase'))?.content, '')
+      assert.equal(await db.one('SELECT record_id FROM p3_memory_postings WHERE ' + bindScope + ' AND record_id=?',
+        [...partition, 'erase']), undefined)
+      assert.deepEqual((await search(storage)).map(hit => hit.entry.id), ['keep'])
+      await assert.rejects(storage.longTerm.upsertEntry({ ...entry('stale', '北京烤鸭'), expectedDeletionGeneration: generation }))
+    })
+
+    await check('budget_reservation_cas_idempotence', async () => {
+      const repo = new account.AccountRepository(db)
+      const request = { reservationId: 'call', budgetId: 'quota', accountId: 'fixture', model: 'fixture-model', amount: 7, nowMs: 3_600_002 }
+      await repo.configureBudget(scope, 'quota', 10)
+      await assert.rejects(db.transaction(async tx => {
+        assert.equal(await repo.reserveTx(tx, scope, request), 'RESERVED')
+        throw new Error(oldEvidence)
+      }), new RegExp(oldEvidence))
+      assert.deepEqual(await repo.budget(scope, 'quota'), { held: 0, used: 0, limit: 10 })
+      const races = await Promise.allSettled([repo.reserve(scope, request), repo.reserve(scope, { ...request, reservationId: 'parallel' })])
+      assert.equal(races.filter(race => race.status === 'fulfilled').length, 1)
+      const winner = races[0].status === 'fulfilled' ? request : { ...request, reservationId: 'parallel' }
+      assert.equal(await repo.reserve(scope, winner), 'RESERVED')
+      assert.equal(await repo.dispatch(scope, winner.reservationId), true)
+      assert.equal(await repo.dispatch(scope, winner.reservationId), false)
+      const settlement = { kind: 'settled', amount: 5, nowMs: 3_600_010 }
+      for (let retry = 0; retry < 2; retry++) assert.equal(await repo.settle(scope, winner.reservationId, settlement), 'SETTLED')
+      assert.deepEqual(await repo.budget(scope, 'quota'), { held: 0, used: 5, limit: 10 })
+    })
+
+    await check('logical_backup_restore_and_search_rebuild', async () => {
+      const file = path.join(temporary, 'synthetic-snapshot.json')
+      await writeFile(file, JSON.stringify({ importId: 'contract-snapshot', entries: [retained] }), { mode: 0o600 })
+      const restore = memory.createSqlMemoryStorage(db, { ...scope, ownerUserId: 'restore-owner' })
+      const snapshot = JSON.parse(await readFile(file, 'utf8'))
+      assert.deepEqual(await restore.importSnapshot(snapshot), { imported: true })
+      assert.deepEqual(await restore.importSnapshot(snapshot), { imported: false })
+      assert.equal(await restore.verifySnapshot(snapshot), true)
+      assert.deepEqual((await search(restore)).map(hit => hit.entry.id), ['keep'])
+    })
+    if (db.dialect === 'sqlite') await check('sqlite_online_backup_restore_integrity', async () => {
+      const snapshotPath = path.join(temporary, 'backup.sqlite')
+      const handle = new DatabaseSync(primaryPath, { readOnly: true })
+      try { await backup(handle, snapshotPath) } finally { handle.close() }
+      const restored = await sql.openDatabase(snapshotPath)
+      try {
+        assert.deepEqual((await migrations.migratePlatform(restored, 'verify')).pending, [])
+        assert.equal((await restored.one('PRAGMA integrity_check')).integrity_check, 'ok')
+        assert.equal(Number((await read(restored, 'counter')).revision_no), 12)
+      } finally { await restored.close() }
+    })
+  } finally {
+    if (db) {
+      try {
+        if (url) {
+          // Table names come from the fixed repository schema. Only the synthetic tenant is removed.
+          for (const table of migrations.platformMigrations.flatMap(migration => migration.tables).reverse()) {
+            await db.execute('DELETE FROM ' + table.name + ' WHERE tenant_id=?', [scope.tenantId])
+          }
+        }
+      } finally { await db.close() }
+    }
+  }
+}

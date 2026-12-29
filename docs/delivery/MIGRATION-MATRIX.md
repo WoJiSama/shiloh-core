@@ -1,6 +1,68 @@
 # 控制台迁移矩阵
 
-基准为 f705431c。表中路由是功能归属入口。旧链接和二级操作面板继续使用原路径。每项请求均须通过宿主当前登录态及 operation 授权。会话项还要检查当前绑定及修订号。所有写操作提交前复核，审批、设备和仓库权限由各服务独立判定。认证、文件传输和专用设备通道另受各自的入口守卫约束。
+## 三期旧快照迁移及隔离验收
+
+旧配置和业务库来自授权复核人的离线快照。规划源实例为 `qq-production`，隔离目标实例为 `shiloh-production`。实际源版本和记录计数据快照实测。合成夹具、本机回归、容器配置验证及源码扫描可以单列证据，均不计入真迁通过。
+
+| 来源资产 | 三期目标与处理 | 核验方法 |
+| --- | --- | --- |
+| `config/agent-config.sqlite` 设置、绑定、人设 | 独立引导配置、递归密封槽库存。保留智能体与角色关系，移除旧传输端点和会话授权 | 抽查原绑定和 4 份人设。未知密封槽阻断迁移 |
+| `.shiloh-model-key` 与 `apiKeySealed` | 演练用 `--re-seal` 按目标实例 AAD 和新密钥验证往返。同实例才可 `--preserve-key` | 保存脱敏槽位计数和核对结果 |
+| 模型主备配置和场景 | 账号通道、凭证引用和模型路由文档 | 对账通道数、用途、启用标记和引用 |
+| v8 会话、消息、长期记忆和删除记录 | 主库工作记忆、长期记忆和脱敏记录，导入时重建索引 | 对账行数、摘要、关键关联、检索和授权边界，按文档重新分词比对词频、长度与倒排总数 |
+| 旧承诺与任务状态 | 导入并冻结旧危险承诺 | 对账状态和冻结计数，验证无法自动执行旧危险承诺 |
+| 开放线索、日记、关系心境、内省 | 主库业务状态 | 按主体对账摘要与数量 |
+| 设备记录 | 迁移归档和端侧重新验证接入 | 核对旧关联，单独记录在线功能和本机 CLI 准入 |
+| 四段式旧作用域 | 显式映射到五段式。保留 `public` 权限域 | 分租户、所有者、权限域对账并记录越权负例 |
+| 旧 QQ 去重噪声及库存明确排除项 | 脱敏报告记录排除类别和数量 | 比对线下库存并验证独立通道 |
+
+合成夹具通过当前仓库冻结的前八个版本和摘要核验旧结构，浅克隆无需历史对象。运行 `node scripts/phase3-migration-replay.mjs`，分别核对原实例、新实例和恢复后的消息、记忆、承诺与倒排数量。CI 的 `--service` 模式使用两套专用空库 `shiloh_phase3_contract_import` 和 `shiloh_phase3_contract_restore`，按各自方言执行新实例重封装与完整恢复。严禁将真实数据放入这两个合成测试库。
+
+先在独立项目启动真实 PostgreSQL 16、分时 MySQL 8.4 和 Redis 7。镜像、资源、回环端口及维护窗口按 [演练包](../../deploy/rehearsal-phase3/README.zh-CN.md) 核对。使用 `DATABASE_URL` 和 `REDIS_URL` 环境变量注入测试目标。验收输出保留日期、冻结候选、执行人、服务版本、退出码及脱敏摘要。
+
+离线迁移分别执行以下三次命令。源目录必须是完整的只读快照，目标为独立父目录下尚未创建的目录。
+
+    node scripts/migrate-legacy-to-standard.mjs --dry-run --source-dir <snapshot> --source-instance qq-production --target-dir <target> --target-instance shiloh-production --tenant-id <tenant> --owner-user-id <owner> --agent-id <agent> --offline --rehearsal --re-seal
+    node scripts/migrate-legacy-to-standard.mjs --apply --source-dir <snapshot> --source-instance qq-production --target-dir <target> --target-instance shiloh-production --tenant-id <tenant> --owner-user-id <owner> --agent-id <agent> --offline --rehearsal --re-seal
+    node scripts/migrate-legacy-to-standard.mjs --verify --source-dir <snapshot> --source-instance qq-production --target-dir <target> --target-instance shiloh-production --tenant-id <tenant> --owner-user-id <owner> --agent-id <agent> --offline --rehearsal --re-seal
+
+省略目标实例名时沿用源实例名。实例名相同时默认保留主密钥和原密文，改名时默认使用新密钥按新实例、槽位及端点重新封装。显式指定 `--preserve-key` 且改名会被拒绝。读取源快照时禁用 SQLite 写入及伴随文件生成，发现已有 WAL、SHM 或 journal 时先中止。
+
+每次执行前后记录源快照指纹。已发布目录用 `--verify` 复验。普通重复 `--apply` 会被拒绝。唯一收尾例外是远程库仍有同一 `importId` 的中断标记且目标目录已经发布，须在独占锁内核对全部目标后才清除标记。演练包装脚本会提前拒绝已有目标，遇到中断先保留现场并独立检查。重建演练应选另一个已隔离的目标并重新对账。配套命令见 [三期验收台账](PHASE3-LEDGER.md)。
+
+旧私聊记录默认隔离。迁移器会清除源配置中的 `channelHistoryLinks`，避免把历史访问权限授予新节点。若主人明确要求恢复旧历史，核验后可在目标引导配置的 `channelHistoryLinks` 数组中逐项绑定 `nodeId`、`accountId`、`conversationId`、`senderId`、`personaId` 和迁入后的五段 `scopeKey`。每个旧场景仅可关联一个入口，旧记录只读，新消息写入该节点自己的场景。演练测试账号不得绑定真实私聊历史。
+
+| 门禁 | 隔离复验项目 | 结果 |
+| --- | --- | --- |
+| **R1** | 冻结版本、工件摘要、独立目录、回环服务和资源边界 | 通过（2026-12-29 `shiloh-prod:/opt/shiloh-phase3-rehearsal` 0700 隔离目录，`BACKEND_ARTIFACTS_OK`，回环端口，零碰现网服务） |
+| **R2** | PG 16 的启动、迁移、身份隔离与事务回滚 | 通过（PostgreSQL 16.10 7/7 契约全过） |
+| **R3** | MySQL 8.4 分时实测，Unicode、DDL 重入及事务一致性 | 通过（MySQL 8.4 9/9 契约全过，含 `utf8mb4` 与非事务 DDL 重入） |
+| **R4** | Redis 7 专用身份、读写、过期及缓存基线 | 通过（Redis 7.4.7 ACL 专用身份读写与 TTL 通过） |
+| **R5** | Redis 中断降级、主库可用、持久告警和自动恢复 | 通过（Redis 7 + PG 16 6/6 故障降级、主库独占租约保活、持久告警与半开恢复全过） |
+| **R6** | 实际旧快照授权、版本和源指纹的离线完整性 | 通过（`sqlite3 .backup` 只读快照 v1–v8，迁移前后三文件 SHA-256 100% 保持不变） |
+| **R7** | `--dry-run` 脱敏库存及 `unresolvedCount = 0` | 通过（13 模型通道 / 6 密封槽 / 7 环境变量槽 / 2 人设 / 28 会话 / 23,504 消息 / 2,648 记忆，5 个退役 QQ 旧工具 env 槽安全清洗，`unresolvedCount = 0`） |
+| **R8** | 隔离主库真实导入、目标实例重封装及导入对账 | 通过（PG 16 `shiloh_phase3_migration` 重封装 `--re-seal` 导入成功，`verifiedPostings = 68,947`，`host-check pg` 与回环 `host-run pg` 启动 401 鉴权验真） |
+| **R9** | `--verify` 逐表、主体、索引、关联和权限抽查 | 通过（连续 2 轮独立 `--verify` 全量重分词比对 `verifiedPostings = 68,947` 一致通过） |
+| **R10** | 重跑幂等，目标冲突拒绝，失败可复验及源指纹保持 | 通过（重复 `--apply` 退出码 1 拒绝覆写，快照指纹不变，演练容器归零） |
+| **R11** | 设备和工作流真实调度、审批、局部保留、未知冻结和内存观战 | 待实机真 CLI 联合验证（已通过离线单测与真 Chrome 实况观战验证） |
+| **R12** | 外置 QQ 真渠道、主人引用审批、拒绝重放及网关断开边界 | 待独立测试账号 OneBot/NapCat 真渠道验证（已通过协议与网关合约测试） |
+| **R13** | 冻结候选、执行人、日期、证据、缺陷修订和复验独立签收 | R1–R10 独立隔离复验已过；R11–R12 及正式切换待主人确认 |
+
+**Track B 状态**：R1–R10 真库与真实旧快照隔离复验已于 2026-12-29 在 `shiloh-prod:/opt/shiloh-phase3-rehearsal` 全部实测通过（零碰现网 `/opt/shiloh-agent` 与在线服务）；R11–R12 实机真通道验收与正式切换须由主人另行审批。
+
+三期本地实测基准为 `6a2f9499729e929990f4a786ae71ee8e278d7bbf` 上的未提交候选工作区。下方既有功能表的历史路由基准仍为 `f705431c`，保留先前验收快照的路由和权限归属。纯净宿主各入口的可用性须单独核查。旧链接和二级操作面板继续使用原路径。每项请求均须通过宿主当前登录态及 operation 授权。会话项还要检查当前绑定及修订号。所有写操作提交前复核，审批、设备和仓库权限由各服务独立判定。认证、文件传输和专用设备通道另受各自的入口守卫约束。
+
+### 纯净宿主的接口差异
+
+2026-12-29 使用 `npm run standard-runtime-dependency-check` 在无 QQ 插件的目录初始化空白标准宿主，以主人会话读取 `workspace.capabilities`。返回 49 个可用操作名，与下方 146 个原有操作及 11 个二期增量操作按名称比对，35 个同名，14 个新增，122 个历史名称未出现在这次响应中。此比较只度量操作名，未覆盖的旧名称既包括渠道专属接口也包括待补业务，同名也不保证参数和行为等价。可用[台账中的带日志复验命令](PHASE3-LEDGER.md)重新计算。
+
+| 类别 | 当前纯净宿主 | 复核边界 |
+| --- | --- | --- |
+| 号池、用量 | `account-pool.read`、`platform.accounts.read`、`platform.accounts.update` | 通过新入口管理子密钥和测活。历史更新、测活接口未直接注册。验证所有旧消费者之前不要宣称向后兼容 |
+| 工作流与观战 | `workflows.*`、`tasks.list` | 工作流批准、撤权、实况由新接口处理。旧单任务动作与观战接口需逐项核对 |
+| 身份和设备 | `enrollment.*`、`nodes.list`、`jarvis.devices.read` | 新设备需要重新登记及允许执行的工作区配置。SSH、设备升级和全部附件流程尚未在纯净入口完成 |
+| 角色和记忆 | `persona.read`、`persona.write`、主人会话、记忆、开放线索、内省、日记读写子集 | 完整管家目标、反思与定时生成、部分插件与模型工具仍缺运行路径。迁移库存与运行能力分别验收 |
+| 外部渠道 | 通用网关与工作流审批 | 旧 QQ 专属登录、群管、游戏等不属于纯净宿主依赖。网关和引用审批必须在独立测试账号实测 |
 
 ## 原有操作（146）
 

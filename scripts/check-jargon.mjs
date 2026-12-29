@@ -41,7 +41,7 @@ const ts = require('typescript')
 const { parse } = require('vue/compiler-sfc')
 const { parse: parseTemplate, NodeTypes } = require('@vue/compiler-dom')
 const visibleAttributes = new Set(['title', 'label', 'description', 'message', 'placeholder', 'aria-label', 'aria-description', 'aria-valuetext', 'alt', 'text', 'content'])
-const visibleCalls = new Set(['success', 'warning', 'error', 'info', 'notify', 'alert', 'confirm', 'prompt'])
+const visibleCalls = new Set(['success', 'warning', 'error', 'info', 'notify', 'alert', 'confirm', 'prompt', 't', 'tr'])
 const hiddenIdentifiers = /^(?:\/[a-z0-9_-]+\/|https?:\/\/|[\w.-]+\.(?:vue|ts|json)$)/i
 
 function scanScript(filename, text, report, allStrings = false) {

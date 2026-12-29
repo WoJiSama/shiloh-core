@@ -4,7 +4,18 @@
   "type": "module",
   "version": "0.0.1",
   "main": "dist/backend/core/index.js",
+  "bin": {
+    "shiloh": "scripts/shiloh-workflow.mjs"
+  },
   "scripts": {
+    "standard:start": "node scripts/start-standard.mjs",
+    "standard-runtime-dependency-check": "node scripts/standard-runtime-dependency-check.mjs",
+    "test:phase3-browser": "node tests/phase3WorkflowBrowser.mjs",
+    "test:phase3": "node scripts/phase3-tests.mjs",
+    "phase3:services:sqlite": "node scripts/phase3-services.mjs --sqlite",
+    "phase3:services:sql": "node scripts/phase3-services.mjs --sql",
+    "phase3:services:redis": "node scripts/phase3-services.mjs --redis",
+    "phase3:evidence": "node scripts/verify-phase3-evidence.mjs --require-browser",
     "test": "npm run backend:test",
     "trace:report": "node scripts/turn-trace-report.mjs",
     "eval:tools": "node scripts/tool-exposure-eval.mjs",

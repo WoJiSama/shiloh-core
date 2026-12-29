@@ -1,6 +1,89 @@
 name: TypeScript migration gates
 on: [push, pull_request]
 jobs:
+  phase3-services:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: phase3
+          POSTGRES_DB: shiloh_p3
+          POSTGRES_PASSWORD: pg-contract-only
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U phase3 -d shiloh_p3"
+          --health-interval 5s --health-timeout 4s --health-retries 24
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: shiloh_p3
+          MYSQL_USER: phase3
+          MYSQL_PASSWORD: mysql-contract-only
+          MYSQL_ROOT_PASSWORD: mysql-root-contract-only
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1"
+          --health-interval 5s --health-timeout 4s --health-retries 30
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 4s --health-retries 24
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: 'true'
+      - run: npm run backend:build
+      - run: npm run standard-runtime-dependency-check
+      - run: node --test tests/p3Migration.test.js tests/p3Recovery.test.js
+      - run: node --test tests/phase3OfflineRedis.mjs
+      - run: node scripts/phase3-migration-replay.mjs
+      - run: npm run phase3:services:sqlite
+      - run: node tests/phase3SqlitePressure.mjs
+      - run: npm run phase3:services:sql
+        env:
+          DATABASE_URL: postgresql://phase3:pg-contract-only@127.0.0.1:5432/shiloh_p3
+      - name: PostgreSQL synthetic v8 import and full offline recovery
+        run: |
+          docker exec "$PG_SERVICE" createdb -U phase3 shiloh_phase3_contract_import
+          docker exec "$PG_SERVICE" createdb -U phase3 shiloh_phase3_contract_restore
+          node scripts/phase3-migration-replay.mjs --service
+        env:
+          PG_SERVICE: ${{ job.services.postgres.id }}
+          DATABASE_URL: postgresql://phase3:pg-contract-only@127.0.0.1:5432/shiloh_phase3_contract_import
+      - name: Check MySQL cold connection with the service public key
+        run: |
+          docker cp "$MYSQL_SERVICE:/var/lib/mysql/public_key.pem" "$SQL_MYSQL_PUBLIC_KEY_FILE"
+          npm run phase3:services:sql
+        env:
+          MYSQL_SERVICE: ${{ job.services.mysql.id }}
+          SQL_MYSQL_PUBLIC_KEY_FILE: ${{ runner.temp }}/phase3-mysql.pem
+          DATABASE_URL: mysql://phase3:mysql-contract-only@127.0.0.1:3306/shiloh_p3
+      - name: MySQL synthetic v8 import and full offline recovery
+        run: |
+          docker exec -i "$MYSQL_SERVICE" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' <<'SQL'
+          CREATE DATABASE shiloh_phase3_contract_import CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+          CREATE DATABASE shiloh_phase3_contract_restore CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin;
+          GRANT ALL ON shiloh_phase3_contract_import.* TO 'phase3'@'%';
+          GRANT ALL ON shiloh_phase3_contract_restore.* TO 'phase3'@'%';
+          SQL
+          node scripts/phase3-migration-replay.mjs --service
+        env:
+          MYSQL_SERVICE: ${{ job.services.mysql.id }}
+          SQL_MYSQL_PUBLIC_KEY_FILE: ${{ runner.temp }}/phase3-mysql.pem
+          DATABASE_URL: mysql://phase3:mysql-contract-only@127.0.0.1:3306/shiloh_phase3_contract_import
+      - run: npm run phase3:services:redis
+        env:
+          REDIS_URL: redis://127.0.0.1:6379/14
+          SHILOH_CONTRACT_PG_URL: postgresql://phase3:pg-contract-only@127.0.0.1:5432/shiloh_p3
   verify:
     runs-on: ubuntu-latest
     strategy:
@@ -56,6 +139,20 @@ jobs:
       - name: Check both locales, appearance modes, viewport widths and live privacy
         if: matrix.node == 24
         run: npm run test:phase2-browser
+      - name: Replay Phase 3 workflow editing, live views and permissions
+        if: matrix.node == 24
+        env:
+          SHILOH_BROWSER_EVIDENCE_DIR: ${{ runner.temp }}/phase3-browser
+        run: |
+          export CHROME_PATH="$(node --input-type=module -e 'import puppeteer from "puppeteer"; console.log(puppeteer.executablePath())')"
+          npm run test:phase3-browser
+          npm run phase3:evidence
+      - uses: actions/upload-artifact@v4
+        if: matrix.node == 24
+        with:
+          name: phase3-browser
+          path: ${{ runner.temp }}/phase3-browser
+          if-no-files-found: error
       - name: Install and test the independent Agent release
         id: agent-release
         shell: bash
@@ -67,6 +164,7 @@ jobs:
           agent_test_root=$(mktemp -d "$RUNNER_TEMP/shiloh-agent.XXXXXX")
           cp -R "$agent_artifact/." "$agent_test_root/"
           npm ci --prefix "$agent_test_root" --omit=dev --ignore-scripts
+          SHILOH_AGENT_RELEASE_DIR="$agent_test_root" node tests/phase3AgentPackage.mjs
           SHILOH_AGENT_RELEASE_DIR="$agent_test_root" node --test \
             tests/standaloneQqAgent.test.js tests/standaloneConsistency.test.js tests/standaloneQqCheck.test.js \
             tests/agentMemoryPrivacy.test.js tests/agentCommitmentAccounts.test.js tests/agentPackageConsumer.test.js \

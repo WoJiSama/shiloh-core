@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 
 const legacyCore = /^src\/core\//;
 const legacyPlatform = /^src\/(?:adapters\/|bootstrap\/|modules\/(?:host|platform|qqTools)\/)/;
-const pureSource = /^(?:src|apps\/server|plugins\/[^/]+|packages\/(?:plugin-sdk|core\/(?:contracts|kernel)))\/(?:contracts\/|modules\/[^/]+\/(?:domain|application)\/)|^packages\/core\/(?:contracts\/(?!modules\/)|kernel\/domain\/|(?:control-plane|butler|storage-sqlite)\/[^/]+\/(?:domain|application)\/)/;
+const pureSource = /^(?:src|apps\/server|plugins\/[^/]+|packages\/(?:plugin-sdk|core\/(?:contracts|kernel)))\/(?:contracts\/|modules\/[^/]+\/(?:domain|application)\/)|^packages\/core\/(?:contracts\/(?!modules\/)|kernel\/domain\/|(?:control-plane|butler|storage-sqlite|storage-sql)\/[^/]+\/(?:domain|application)\/)/;
 const hostGlobals = new Set(['Bot', 'global', 'globalThis', 'process', 'pluginBridge']);
 const sourceExtension = /\.(?:[cm]?[jt]s|[jt]sx|vue)$/;
 const scriptKinds = { js: ts.ScriptKind.JS, jsx: ts.ScriptKind.JSX, ts: ts.ScriptKind.TS, tsx: ts.ScriptKind.TSX };
@@ -24,10 +24,11 @@ const workspaceDependencies = {
   'packages/core/control-plane': ['packages/core/contracts', 'packages/core/kernel', 'packages/plugin-sdk'],
   'packages/core/butler': ['packages/core/contracts', 'packages/core/kernel', 'packages/plugin-sdk'],
   'packages/core/storage-sqlite': ['packages/core/contracts', 'packages/plugin-sdk'],
+  'packages/core/storage-sql': ['packages/core/contracts', 'packages/plugin-sdk'],
   'packages/console': ['packages/core/contracts', 'packages/plugin-sdk'],
   'apps/server': [
     'packages/core/contracts', 'packages/core/kernel', 'packages/core/control-plane',
-    'packages/core/butler', 'packages/core/storage-sqlite', 'packages/plugin-sdk'
+    'packages/core/butler', 'packages/core/storage-sqlite', 'packages/core/storage-sql', 'packages/plugin-sdk'
   ]
 };
 const relativePath = (root, path) => relative(root, path).replaceAll('\\', '/');
@@ -225,6 +226,14 @@ function enforce(file, { pure, core, layer, requireResolution }, onDependency) {
   const { imports, computed, identifiers, add } = file;
   for (const dependency of imports) {
     const { line, target, specifier, resolved } = dependency;
+    if (/^(?:pg|mysql2)(?:\/|$)/u.test(specifier) &&
+        !file.source.startsWith('packages/core/storage-sql/sql/infrastructure/')) {
+      add(line, 'SQL drivers must stay inside storage-sql infrastructure');
+    }
+    if (specifier === 'node:sqlite' && file.source.startsWith('packages/core/storage-sql/') &&
+        !file.source.startsWith('packages/core/storage-sql/sql/infrastructure/')) {
+      add(line, 'SQLite driver cannot be imported by a portable repository');
+    }
     const outside = target && outsideRoot(target);
     if (file.source.startsWith(sharedUi) || file.source.startsWith(desktopUi)) {
       const desktop = file.source.startsWith(desktopUi);

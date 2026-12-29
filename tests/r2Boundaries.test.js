@@ -66,12 +66,24 @@ test('allows the workspace dependency DAG before installing or building the pack
     'packages/core/butler/src/index.ts': 'export type { Plugin } from "@fixture/kernel";',
     'packages/core/control-plane/src/index.ts': 'export type { Plugin } from "@fixture/sdk";',
     'packages/core/storage-sqlite/src/index.ts': 'export type { Plugin } from "@fixture/sdk";',
+    'packages/core/storage-sql/src/index.ts': 'export type { Plugin } from "@fixture/sdk";',
     'packages/console/src/index.ts': 'export type { Id } from "@fixture/contracts";',
     'apps/server/src/index.ts': 'export type { Plugin } from "@fixture/kernel";',
     'plugins/weather/src/index.ts': 'export type { Plugin } from "@fixture/sdk";'
   });
   assert.deepEqual(checkTree(root), []);
 });
+
+test('relational drivers stay behind the infrastructure executor', t => {
+  const root = fixture(t, {
+    'packages/core/storage-sql/sql/infrastructure/database.ts': 'import "mysql2/promise"; import "pg";',
+    'packages/core/storage-sql/memory/infrastructure/bad.ts': 'import "node:sqlite";',
+    'apps/server/bootstrap/bad.ts': 'import "pg";',
+  })
+  const errors = checkTree(root)
+  assert.equal(errors.filter(s=>String(s).includes('SQL drivers must stay')).length,1)
+  assert.equal(errors.filter(s=>String(s).includes('SQLite driver cannot')).length,1)
+})
 
 test('rejects forbidden workspace dependencies, computed loading, and a same-layer barrel outside the source walk', t => {
   const root = fixture(t, {

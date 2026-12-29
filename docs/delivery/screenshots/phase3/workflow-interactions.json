@@ -1,0 +1,82 @@
+{
+  "dialogs": 1,
+  "screenshots": [
+    "workflow-edit-light.zh-CN.png",
+    "workflow-self-loop.zh-CN.png",
+    "workflow-live-light.zh-CN.png",
+    "workflow-edit-dark.en-US.png"
+  ],
+  "pointerEvents": {
+    "pointermove": 293,
+    "pointerdown": 31,
+    "pointerup": 46,
+    "wheel": 1
+  },
+  "viewport": {
+    "width": 1440,
+    "height": 1000
+  },
+  "templates": [
+    "requirements-review",
+    "nightly-ci",
+    "dual-review",
+    "idle-checkup"
+  ],
+  "ifAreaRatio": 0.2743226699205976,
+  "toggles": [
+    "cli-subagents",
+    "cli-continue",
+    "cli-experience"
+  ],
+  "tools": [
+    "codex",
+    "agy",
+    "deepseekHarness"
+  ],
+  "sameNodeAfterDrag": true,
+  "dragFrames": {
+    "sampled": 43,
+    "medianMs": 7,
+    "medianFps": 142.85714285714286,
+    "maxMs": 7.300000000000182
+  },
+  "handleLayer": 20,
+  "handleSides": [
+    "top",
+    "right",
+    "left",
+    "bottom"
+  ],
+  "magnet": {
+    "acceptedPx": 35,
+    "rejectedPx": 38
+  },
+  "wheelAnchorErrorPx": 0.00003937840999711641,
+  "zoomEndpointErrorPx": 0.000030517578125,
+  "importExport": [
+    "json",
+    "yaml"
+  ],
+  "grantRevocationSurvivesUndo": true,
+  "browserPlaybackPersisted": [],
+  "hostFilesInspected": {
+    "beforeClose": 7,
+    "afterClose": 5
+  },
+  "darkPills": [
+    {
+      "background": "rgb(37, 25, 64)",
+      "opacity": 1
+    },
+    {
+      "background": "rgb(16, 37, 28)",
+      "opacity": 1
+    }
+  ],
+  "independentTemplateCopy": true,
+  "approvalDeepLink": true,
+  "accountLocales": [
+    "en-US",
+    "zh-CN"
+  ]
+}

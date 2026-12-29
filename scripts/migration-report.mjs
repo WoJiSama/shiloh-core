@@ -26,10 +26,10 @@ export const migrations = [
   { legacy: 'console/lib/pipelineJobs.js', implementation: 'apps/server/modules/messaging/application/pipelineJobs.ts' },
 ];
 export const bootstrapEntries = [
-  // Reviewed 17fef9a against 5acd1ee: only four fixed, sanitized legacy-memory
-  // diagnostics were added. Artifact verification and main(argv) delegation stay
-  // here; command validation and migration remain in src/bootstrap TypeScript.
-  { legacy: 'scripts/start-agent.mjs', kind: 'composition', reason: 'Artifact-verified standalone Agent entry, committed configuration restart, and fixed sanitized startup diagnostics', reviewedSha256: 'e3268ecd7878d3e42e19305720a1de38d0470ba63514609420291ef75adc816d' },
+  // Phase 3 review against 6a2f9499: the two fixed imports follow the artifact guard.
+  // Explicit SQL configuration dispatches to start-standard without loading legacy transports.
+  // Both paths retain the fixed startup diagnostics and never print the connection string.
+  { legacy: 'scripts/start-agent.mjs', kind: 'composition', reason: 'Artifact-verified standalone entry with standard SQLite or remote host selection, local migration safeguards and sanitized diagnostics', reviewedSha256: '5987395239bb08a7fb1a9212e9e21b51009594651f88103074059b6c26853381' },
 ];
 // Paths added after the source baseline, verified against archive/legacy-yunzai-final.
 const phase1ArchiveAdditions = [
