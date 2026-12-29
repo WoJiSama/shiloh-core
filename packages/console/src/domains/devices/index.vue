@@ -31,6 +31,8 @@ const transports = [
   { id: 'ssh', label: 'devices.ssh', icon: Terminal },
 ] as const
 const visibleEnrollment = computed(() => enrollment.value?.devices.filter((item) => item.deviceId !== enrollment.value?.self.deviceId) ?? [])
+const insecureHttp = globalThis.isSecureContext === false
+const missingEndpoint = computed(() => enrollment.value?.managedBy === 'platform' && !enrollment.value?.endpoint)
 
 async function perform(work: () => Promise<void>) {
   if (busy.value) return
@@ -123,7 +125,8 @@ function approveUpgrade(node: DeviceNode) {
     <div class="domain-columns-even">
       <article class="sh-card domain-section">
         <h2 id="desktop-companion">{{ t('devices.connected') }}</h2>
-        <p v-if="nodeError" class="domain-error" role="alert">{{ publicError(locale, nodeError) }}</p>
+        <p v-if="nodeError && insecureHttp" class="domain-error" role="alert">{{ t('devices.secureGuide') }}</p>
+        <p v-else-if="nodeError" class="domain-error" role="alert">{{ publicError(locale, nodeError) }}</p>
         <p v-else-if="nodeLoading && !nodeData" class="domain-muted" role="status">{{ t('common.loading') }}</p>
         <p v-else-if="!nodeData?.nodes.length" class="domain-empty">{{ t('common.empty') }}</p>
         <div v-for="node in nodeData?.nodes" :key="node.deviceId" class="device-row domain-stack">
@@ -157,6 +160,7 @@ function approveUpgrade(node: DeviceNode) {
           <div class="device-row domain-stack">
             <span class="domain-muted">{{ t('devices.hub') }}</span><strong>{{ enrollment.self.name }}</strong><p v-if="enrollment.endpoint" class="domain-muted domain-wrap">{{ enrollment.endpoint }}</p>
           </div>
+          <p v-if="missingEndpoint" class="domain-muted">{{ t('devices.endpointMissing') }}</p>
           <p v-if="!visibleEnrollment.length" class="domain-empty">{{ t('common.empty') }}</p>
           <div v-for="device in visibleEnrollment" :key="device.deviceId" class="device-row domain-stack">
             <div class="domain-row domain-split"><h3>{{ device.name }}</h3><span class="domain-badge">{{ t(statusLabels[device.status]) }}</span></div>

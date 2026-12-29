@@ -29,7 +29,9 @@
   "devices.copyInvitation": "复制连接邀请",
   "devices.copyCommand": "复制安装命令",
   "devices.copied": "已复制",
-  "devices.secure": "请通过安全连接管理 SSH 设备。"
+  "devices.secure": "请通过安全连接管理 SSH 设备。",
+  "devices.secureGuide": "当前通过明文公网 HTTP 访问控制台，系统与浏览器已拦截节点读写以保护设备凭证。请二选一：① 立刻可用：在本地执行 ssh -L 8787:127.0.0.1:8787 root@服务器IP，再访问 http://127.0.0.1:8787；② 公网长期使用：通过 Caddy / Nginx 绑定 HTTPS 域名反代。",
+  "devices.endpointMissing": "暂未配置安全接入地址（SHILOH_PUBLIC_ORIGIN），因此无法生成设备连接邀请。请用 Caddy / Nginx 为中台绑定 HTTPS 域名，在服务器 hub.env 中设置 SHILOH_PUBLIC_ORIGIN=https://你的域名 并重启服务。"
 } as const
 
 export const enUS = {
@@ -63,5 +65,7 @@ export const enUS = {
   "devices.copyInvitation": "Copy connection invitation",
   "devices.copyCommand": "Copy install command",
   "devices.copied": "Copied",
-  "devices.secure": "Use a secure connection to manage SSH devices."
+  "devices.secure": "Use a secure connection to manage SSH devices.",
+  "devices.secureGuide": "This console is opened over plain public HTTP, so device node management is blocked to protect credentials. Either forward locally with `ssh -L 8787:127.0.0.1:8787 root@server` and open http://127.0.0.1:8787, or serve Shiloh behind HTTPS (Caddy/Nginx).",
+  "devices.endpointMissing": "A secure public origin (SHILOH_PUBLIC_ORIGIN) is not configured yet, so connection invitations cannot be issued. Put Shiloh behind an HTTPS domain, set SHILOH_PUBLIC_ORIGIN=https://your-domain in hub.env, and restart the service."
 } as const satisfies Record<keyof typeof zhCN, string>

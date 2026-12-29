@@ -8,10 +8,24 @@ import ShilohDevicePanel from '../components/ShilohDevicePanel.vue'
 import { fetchJarvisDevices, revokeJarvisDevice, type JarvisDeviceSummary } from '../lib/jarvisApi'
 import { fetchJarvisPersonas, fetchJarvisSettings } from '../lib/preferencesApi'
 import { errorText, useOpsResource } from '../lib/operations'
+import { capability, workspace } from '../lib/workspace'
 
-const devices = useOpsResource((signal) => fetchJarvisDevices({ signal }), 10000)
-const settings = useOpsResource((signal) => fetchJarvisSettings({ signal }))
-const catalog = useOpsResource((signal) => fetchJarvisPersonas({ signal }))
+const showLegacyPanel = computed(
+  () =>
+    workspace.mode.value !== 'standalone' ||
+    capability('jarvis.devices.pair').status === 'available' ||
+    capability('jarvis.devices.release.read').status === 'available'
+)
+const devices = useOpsResource(
+  (signal) => (showLegacyPanel.value ? fetchJarvisDevices({ signal }) : Promise.resolve([])),
+  10000
+)
+const settings = useOpsResource((signal) =>
+  showLegacyPanel.value ? fetchJarvisSettings({ signal }) : Promise.resolve(null)
+)
+const catalog = useOpsResource((signal) =>
+  showLegacyPanel.value ? fetchJarvisPersonas({ signal }) : Promise.resolve(null)
+)
 const personaNames = computed(
   () => new Map(catalog.data.value?.personas.map(({ id, name }) => [id, name]))
 )
@@ -68,10 +82,18 @@ async function copyPairingCode(code: string) {
 
 <template>
   <div class="page-stack">
-    <PageHeader title="设备与任务" description="管理配对设备、OTA 升级与跨设备任务。" />
+    <PageHeader
+      :title="showLegacyPanel ? '设备与任务' : '设备接入与传输'"
+      :description="
+        showLegacyPanel
+          ? '管理配对设备、OTA 升级与跨设备任务。'
+          : '发放一次性设备邀请、管理节点接入与跨设备文件 / 剪贴板互传。'
+      "
+    />
     <HubEnrollmentPanel @changed="devices.refresh" />
     <TransferPanel />
     <ShilohDevicePanel
+      v-if="showLegacyPanel"
       :devices="devices.data.value ?? []"
       :devices-loading="devices.loading.value && !devices.data.value"
       :devices-error="devices.error.value"

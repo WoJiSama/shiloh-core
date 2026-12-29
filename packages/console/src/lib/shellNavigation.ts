@@ -18,6 +18,7 @@ export const navigationSections: { label: LabelKey; links: NavLink[] }[] = [
       { to: '/overview', label: 'workbench.summary', icon: House },
       { to: '/workspace', label: 'nav.workspace', icon: MessageSquare },
       { to: '/tasks', label: 'workbench.tasks', icon: ListTodo, badge: 'approvals', children: [
+        { to: '/tasks', label: 'tasks.all' },
         { to: '/tasks?view=approvals', label: 'workbench.approvals', badge: 'approvals' },
         { to: '/tasks?view=workflows', label: 'tasks.workflows' },
         { to: '/tasks?view=rules', label: 'tasks.rules' }

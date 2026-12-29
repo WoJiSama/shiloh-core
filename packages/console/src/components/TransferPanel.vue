@@ -56,6 +56,7 @@ async function refresh(tab:'files'|'clipboard') {
   }
 }
 async function digest(bytes:ArrayBuffer) {
+  if (!globalThis.crypto?.subtle) throw new Error('当前为明文 HTTP 连接，浏览器已禁用安全校验接口；请改用 HTTPS 或通过 SSH 隧道打开 http://127.0.0.1:8787 后再试。')
   const hash=await crypto.subtle.digest('SHA-256',bytes)
   return Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('')
 }
@@ -90,6 +91,7 @@ async function fileAction(row:FileRow,operation:'delete'|'download') {
 }
 async function publish() {
   if (!text.value.trim()) return
+  if (!globalThis.crypto?.randomUUID) throw new Error('当前为明文 HTTP 连接，浏览器已禁用安全接口；请改用 HTTPS 或通过 SSH 隧道打开 http://127.0.0.1:8787 后再试。')
   await query('clipboard',{action:'publish',entryId:crypto.randomUUID(),mode:'manual',sourceApp:'Shiloh Console',text:text.value})
   text.value=''
   await refresh('clipboard')

@@ -24,6 +24,7 @@ function current(link: NavLink) {
   const destination = router.resolve(link.to)
   if (route.path === '/' && destination.path === '/overview') return true
   if (route.path !== destination.path || route.path === '/plugins' && route.query.plugin !== undefined) return false
+  if (destination.path === '/tasks' && destination.query.view === undefined && route.query.view === 'all') return true
   return destination.query.view === route.query.view
 }
 function sectionActive(link: NavLink) {
@@ -52,12 +53,17 @@ watch(() => route.path, () => {
       <div v-show="!closed.has(section.label)" class="section-links">
         <div v-for="link in section.links" :key="link.to">
           <div class="nav-parent" :class="{ active: sectionActive(link) }">
-            <RouterLink :to="link.to" :title="t(link.label)" :aria-label="t(link.label)" class="shell-link" @click="emit('navigate')">
+            <button v-if="link.children && !compact" type="button" class="shell-link branch-toggle"
+              :title="t(link.label)" :aria-label="t(link.label)"
+              :aria-expanded="openGroups.has(link.to)" @click="toggle(openGroups, link.to)">
+              <component :is="link.icon" :size="17" /><span class="nav-label">{{ t(link.label) }}</span>
+              <span v-if="count(link)" class="shell-count" :data-type="link.badge">{{ count(link) }}</span>
+              <ChevronDown :size="14" class="branch-chevron" />
+            </button>
+            <RouterLink v-else :to="link.to" :title="t(link.label)" :aria-label="t(link.label)" class="shell-link" @click="emit('navigate')">
               <component :is="link.icon" :size="17" /><span class="nav-label">{{ t(link.label) }}</span>
               <span v-if="count(link)" class="shell-count" :data-type="link.badge">{{ count(link) }}</span>
             </RouterLink>
-            <button v-if="link.children && !compact" type="button" class="branch-toggle" :aria-label="t(link.label)"
-              :aria-expanded="openGroups.has(link.to)" @click="toggle(openGroups, link.to)"><ChevronDown :size="14" /></button>
           </div>
           <div v-if="link.children && !compact" v-show="openGroups.has(link.to)" class="nav-children">
             <RouterLink v-for="child in link.children" :key="child.to" :to="child.to" class="shell-link"
@@ -81,18 +87,19 @@ watch(() => route.path, () => {
 <style scoped>
 .shell-navigation { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; display:grid; align-content:start; gap:10px; scrollbar-width:thin; }
 .shell-navigation section { display:grid; gap:4px; }
-.section-toggle,.branch-toggle { display:flex; align-items:center; justify-content:space-between; color:var(--sh-text-2); border:0; background:none; cursor:pointer; }
-.section-toggle { padding:5px 8px; font-size:11px; font-weight:650; letter-spacing:.03em; }
-[aria-expanded='false'] svg { transform:rotate(-90deg); }
+.section-toggle { display:flex; align-items:center; justify-content:space-between; color:var(--sh-text-2); border:0; background:none; cursor:pointer; padding:5px 8px; font-size:11px; font-weight:650; letter-spacing:.03em; }
+.section-toggle[aria-expanded='false'] svg,.branch-toggle[aria-expanded='false'] .branch-chevron { transform:rotate(-90deg); }
 .section-links { display:grid; gap:2px; }
 .nav-parent { display:flex; align-items:stretch; border-radius:7px; }
 .shell-link { color:var(--sh-text-2); padding:7px 9px; min-height:35px; display:flex; align-items:center; gap:9px; font-size:13px; border-radius:7px; flex:1; min-width:0; }
+.branch-toggle { width:100%; border:0; background:none; cursor:pointer; font:inherit; text-align:left; }
+.branch-chevron { flex:none; margin-left:auto; transition:transform .15s ease; }
+.shell-count + .branch-chevron { margin-left:2px; }
 .shell-link > svg { flex:none; }
 .shell-link > span:first-of-type { overflow:hidden; text-overflow:ellipsis; min-width:0; }
 .shell-link:hover,.branch-toggle:hover { background:var(--sh-subtle); color:var(--sh-text); }
 .nav-parent.active,.shell-link.active { color:var(--sh-brand); background:var(--sh-brand-soft); }
 .nav-parent.active > .shell-link { color:inherit; }
-.branch-toggle { padding:0 6px; border-radius:6px; }
 .nav-children { margin:3px 0 4px 17px; padding-left:6px; border-left:1px solid var(--sh-border); }
 .nav-children .shell-link { min-height:29px; padding-block:4px; font-size:12px; }
 .shell-count { margin-left:auto; background:#bb3545; color:white; padding:0 5px; border-radius:8px; min-width:16px; text-align:center; font-weight:650; font-size:10px; }

@@ -73,6 +73,9 @@ const devices = computed(() => {
 const invitationSeconds = computed(() =>
   Math.max(0, Math.ceil(((invite.value?.bootstrap.expiresAt ?? 0) - now.value) / 1000))
 )
+const missingEndpoint = computed(
+  () => snapshot.value?.managedBy === 'platform' && !snapshot.value?.endpoint
+)
 
 function currentStatus(device: EnrollmentDevice): EnrollmentStatus {
   return device.status === 'pending' && device.expiresAt <= now.value ? 'expired' : device.status
@@ -127,6 +130,8 @@ function failureMessage(error: unknown, fallback: string) {
     if (error.status === 403) return '当前账号无权管理设备登记。'
     if (error.status === 401) return '登录状态已失效，请重新登录。'
     if (error.status === 409) return '登记状态已变化，请刷新后核对。'
+    if (error.status === 503)
+      return '当前中枢尚未配置安全接入地址（SHILOH_PUBLIC_ORIGIN）或邀请签发过于频繁，请先配置 HTTPS 地址后重试。'
   }
   return fallback
 }
@@ -266,11 +271,14 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
         <strong>{{ snapshot.self.name }}</strong>
         <code class="muted">{{ snapshot.self.deviceId }}</code>
         <p class="muted">
-          {{ snapshot.self.environment === 'container' ? '容器内的 Hub 进程' : '本机 Hub 进程' }}。
-          宿主机权限由单独登记的 HostAgent 提供。
+          {{ snapshot.self.environment === 'container' ? '容器内的 Hub 进程' : '本机 Hub 进程' }}（云端中枢）。
+          中枢只负责统一编排与转发，不直接接管你的电脑或其它服务器；如需纳管设备，请在右侧生成一次性邀请，在目标设备上安装桌面客户端或宿主机代理完成登记。
         </p>
         <p v-if="snapshot.endpoint" class="muted">
           接入地址 <code>{{ snapshot.endpoint }}</code>
+        </p>
+        <p v-else-if="missingEndpoint" class="muted">
+          接入地址：尚未配置（需设置 HTTPS 地址 <code>SHILOH_PUBLIC_ORIGIN</code>）
         </p>
       </section>
 
@@ -288,18 +296,34 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
           </select>
         </label>
         <div class="enrollment-actions">
-          <NButton type="primary" :disabled="busy || !!loadError" @click="generate(false)">
+          <NButton
+            type="primary"
+            :disabled="busy || !!loadError || missingEndpoint"
+            @click="generate(false)"
+          >
             生成一次性邀请
           </NButton>
           <NButton
             v-if="kind === 'HostAgent' && !confirmingLinux"
             secondary
-            :disabled="busy || !!loadError"
+            :disabled="busy || !!loadError || missingEndpoint"
             @click="confirmingLinux = true"
           >
             Linux 无人值守预授权
           </NButton>
         </div>
+        <NAlert v-if="missingEndpoint" type="warning" title="需先配置安全接入地址，才能生成设备邀请">
+          <p>
+            <strong>原因：</strong>设备邀请内含一次性接入凭据，不能通过明文公网 HTTP 下发；当前服务器未配置
+            <code>SHILOH_PUBLIC_ORIGIN</code>，因此无法签发邀请。
+          </p>
+          <p>
+            <strong>解决方法：</strong>用 Caddy / Nginx 为中台绑定 HTTPS 域名并反代到
+            <code>127.0.0.1:8787</code>，在服务器 <code>hub.env</code> 中添加
+            <code>SHILOH_PUBLIC_ORIGIN=https://你的域名</code> 并重启服务；若仅本机调试，监听
+            <code>127.0.0.1:8787</code> 时会自动启用。
+          </p>
+        </NAlert>
         <div v-if="confirmingLinux" class="confirmation">
           <NAlert type="warning" title="确认跳过人工核对">
             持有此邀请的 Linux 宿主机代理可直接登记，仅获得只读的

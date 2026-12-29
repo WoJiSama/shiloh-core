@@ -299,7 +299,20 @@ function eraseSsh(node: DeviceNode) {
         >添加 SSH 设备</NButton
       >
     </header>
-    <NAlert v-if="error" type="error">{{ error }}</NAlert>
+    <NAlert v-if="!secure" type="warning" title="请通过 HTTPS 或本机安全连接管理设备节点">
+      <p>
+        <strong>原因：</strong>当前是通过明文 HTTP（非本机地址）访问控制台。为防止 SSH 私钥与节点凭证被窃听，且浏览器仅在 HTTPS 或
+        <code>localhost / 127.0.0.1</code> 下开放安全加密接口，节点管理已暂停。
+      </p>
+      <p>
+        <strong>怎么解决（二选一）：</strong>
+        ① <strong>立刻可用（无需域名）</strong>：在你自己电脑终端执行
+        <code>ssh -L 8787:127.0.0.1:8787 root@服务器IP</code>，然后浏览器打开
+        <code>http://127.0.0.1:8787</code>；
+        ② <strong>长期公网使用（推荐）</strong>：用 Caddy / Nginx 为中台绑定 HTTPS 域名反代到本机 8787 端口。
+      </p>
+    </NAlert>
+    <NAlert v-else-if="error" type="error">{{ error }}</NAlert>
     <p v-else-if="data && !data.sshReady">Hub 尚未启用 SSH 接入。</p>
 
     <form
