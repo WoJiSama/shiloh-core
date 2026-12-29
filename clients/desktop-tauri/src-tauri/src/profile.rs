@@ -226,8 +226,9 @@ impl Profiles {
                 .ok_or("Device enrollment is required")?
         };
         let device_id = identity.device_id.as_deref().ok_or("Device enrollment is required")?;
-        let url = enrollment::endpoint(&identity.hub, REPORT_PATH).map_err(|_| "Invalid Hub endpoint")?;
-        if url.scheme() != "https" {
+        let allow_http = enrollment::allows_http(&identity);
+        let url = enrollment::endpoint_for(&identity.hub, REPORT_PATH, allow_http).map_err(|_| "Invalid Hub endpoint")?;
+        if url.scheme() != "https" && !(url.scheme() == "http" && allow_http) {
             return Err("Profile reporting requires HTTPS");
         }
         let data_dir = self.data_dir.clone();

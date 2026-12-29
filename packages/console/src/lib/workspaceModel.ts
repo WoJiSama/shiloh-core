@@ -60,6 +60,7 @@ export interface ConsoleWorkspace {
   capabilities: WorkspaceCapability[]
   configState: ConfigProcessState
   cognition: { status: 'planned' }
+  allowInsecureHttp?: boolean
 }
 const fail = (): never => {
   throw new Error('工作区响应不完整或身份不一致，请刷新核对')
@@ -211,7 +212,8 @@ export function parseWorkspace(value: unknown): ConsoleWorkspace {
     connections,
     capabilities,
     configState,
-    cognition: { status: 'planned' }
+    cognition: { status: 'planned' },
+    ...(raw.allowInsecureHttp === true ? { allowInsecureHttp: true } : {})
   }
 }
 export function robotLabel(agent: WorkspaceAgent, agents: readonly WorkspaceAgent[]) {

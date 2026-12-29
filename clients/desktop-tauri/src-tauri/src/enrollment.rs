@@ -67,6 +67,17 @@ pub struct Identity {
     pub token: String,
     pub device_id: Option<String>,
     verification_code: Option<String>,
+    #[zeroize(skip)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_insecure_http: bool,
+}
+
+pub fn allow_insecure_http_env() -> bool {
+    std::env::var("SHILOH_ALLOW_INSECURE_HTTP").ok().as_deref() == Some("1")
+}
+
+pub fn allows_http(identity: &Identity) -> bool {
+    identity.allow_insecure_http || allow_insecure_http_env()
 }
 
 #[derive(Deserialize)]
@@ -202,7 +213,7 @@ fn is_token(token: &str) -> bool {
         && URL_SAFE_NO_PAD.decode(token).map(Zeroizing::new).is_ok_and(|bytes| bytes.len() == 32)
 }
 
-fn hub_origin(raw: &str) -> Result<Url, String> {
+fn hub_origin_with_policy(raw: &str, allow_http: bool) -> Result<Url, String> {
     let invalid = || "The invitation must specify a verified HTTPS Hub origin".to_string();
     if raw.is_empty()
         || raw.len() > 2048
@@ -221,6 +232,7 @@ fn hub_origin(raw: &str) -> Result<Url, String> {
             Some(Host::Domain("localhost")) => url.set_host(Some("127.0.0.1")).map_err(|_| invalid())?,
             Some(Host::Ipv4(address)) if address == std::net::Ipv4Addr::LOCALHOST => {}
             Some(Host::Ipv6(address)) if address.is_loopback() => {}
+            _ if allow_http => {}
             _ => return Err(invalid()),
         }
     } else if url.scheme() != "https" {
@@ -229,16 +241,25 @@ fn hub_origin(raw: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-pub fn endpoint(hub: &str, path: &str) -> Result<Url, String> {
-    hub_origin(hub)?.join(path).map_err(|_| "Invalid Hub endpoint".into())
+#[cfg_attr(not(test), allow(dead_code))]
+fn hub_origin(raw: &str) -> Result<Url, String> {
+    hub_origin_with_policy(raw, allow_insecure_http_env())
 }
 
-fn parse_invite(bundle: &str, now: u64) -> Result<(Invitation, Url), String> {
+pub fn endpoint_for(hub: &str, path: &str, allow_http: bool) -> Result<Url, String> {
+    hub_origin_with_policy(hub, allow_http)?.join(path).map_err(|_| "Invalid Hub endpoint".into())
+}
+
+pub fn endpoint(hub: &str, path: &str) -> Result<Url, String> {
+    endpoint_for(hub, path, allow_insecure_http_env())
+}
+
+fn parse_invite(bundle: &str, now: u64, allow_http: bool) -> Result<(Invitation, Url), String> {
     if bundle.len() > MAX_BUNDLE_BYTES {
         return Err("The invitation exceeds the size limit".into());
     }
     let invitation: Invitation = serde_json::from_str(bundle).map_err(|_| "Invalid invitation JSON")?;
-    let origin = hub_origin(&invitation.hub)?;
+    let origin = hub_origin_with_policy(&invitation.hub, allow_http)?;
     if invitation.version != 2 || invitation.invitation_id.is_nil() || !is_token(&invitation.secret.0) {
         return Err("Invalid V2 invitation".into());
     }
@@ -281,7 +302,7 @@ async fn response_json<T: DeserializeOwned>(response: reqwest::Response) -> Resu
 }
 
 pub async fn check_status(client: &Client, identity: &Identity) -> Result<Phase, String> {
-    let url = endpoint(&identity.hub, "/device/v2/enrollment-status")?;
+    let url = endpoint_for(&identity.hub, "/device/v2/enrollment-status", allows_http(identity))?;
     let response = client
         .post(url)
         .bearer_auth(&identity.token)
@@ -300,9 +321,13 @@ pub async fn check_status(client: &Client, identity: &Identity) -> Result<Phase,
 }
 
 pub async fn enroll_bundle(app: &AppHandle, bundle: &str) -> Result<(), String> {
+    enroll_bundle_with_options(app, bundle, allow_insecure_http_env()).await
+}
+
+pub async fn enroll_bundle_with_options(app: &AppHandle, bundle: &str, allow_http: bool) -> Result<(), String> {
     let enrollment = app.state::<Enrollment>();
     let _guard = enrollment.gate.lock().await;
-    let (invitation, origin) = parse_invite(bundle, crate::now_ms())?;
+    let (invitation, origin) = parse_invite(bundle, crate::now_ms(), allow_http)?;
     let prior = tokio::task::spawn_blocking(load)
         .await
         .map_err(|_| "Could not read the device identity")??;
@@ -313,7 +338,7 @@ pub async fn enroll_bundle(app: &AppHandle, bundle: &str) -> Result<(), String> 
     }
 
     enrollment.set(app, Phase::Enrolling, None, false);
-    let identity = match claim(&enrollment.client, invitation, origin, prior).await {
+    let identity = match claim(&enrollment.client, invitation, origin, prior, allow_http).await {
         Ok(identity) => identity,
         Err(error) => {
             enrollment.set(app, Phase::Error, None, false);
@@ -330,6 +355,7 @@ async fn claim(
     invitation: Invitation,
     origin: Url,
     prior: Option<Identity>,
+    allow_http: bool,
 ) -> Result<Identity, String> {
     let mut identity = match prior {
         Some(identity)
@@ -345,13 +371,14 @@ async fn claim(
                 token: URL_SAFE_NO_PAD.encode(&bytes[..]),
                 device_id: None,
                 verification_code: None,
+                allow_insecure_http: allow_http && origin.scheme() == "http",
             }
         }
     };
     identity = save(identity).await?;
     let digest = hex::encode(Sha256::digest(identity.token.as_bytes()));
     let response = client
-        .post(endpoint(&identity.hub, "/device/v2/enroll")?)
+        .post(endpoint_for(&identity.hub, "/device/v2/enroll", allows_http(&identity))?)
         .json(&ClaimRequest {
             invitation_id: invitation.invitation_id,
             secret: &invitation.secret.0,
@@ -399,6 +426,8 @@ mod tests {
         assert!(hub_origin("https://example.org:9443").is_ok());
         assert_eq!(hub_origin("http://localhost:8000").unwrap().as_str(), "http://127.0.0.1:8000/");
         assert!(hub_origin("http://[::1]:8000").is_ok());
+        assert!(hub_origin_with_policy("http://124.223.95.142:8787", false).is_err());
+        assert!(hub_origin_with_policy("http://124.223.95.142:8787", true).is_ok());
     }
 
     #[test]
@@ -418,7 +447,7 @@ mod tests {
             "secret": URL_SAFE_NO_PAD.encode([7; 32]),
             "expiresAt": 1000,
         });
-        assert!(parse_invite(&bundle.to_string(), 999).is_ok());
-        assert!(parse_invite(&bundle.to_string(), 1000).is_err());
+        assert!(parse_invite(&bundle.to_string(), 999, false).is_ok());
+        assert!(parse_invite(&bundle.to_string(), 1000, false).is_err());
     }
 }

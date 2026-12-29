@@ -30,8 +30,10 @@
   "devices.copyCommand": "复制安装命令",
   "devices.copied": "已复制",
   "devices.secure": "请通过安全连接管理 SSH 设备。",
-  "devices.secureGuide": "当前通过明文公网 HTTP 访问控制台，系统与浏览器已拦截节点读写以保护设备凭证。请二选一：① 立刻可用：在本地执行 ssh -L 8787:127.0.0.1:8787 root@服务器IP，再访问 http://127.0.0.1:8787；② 公网长期使用：通过 Caddy / Nginx 绑定 HTTPS 域名反代。",
-  "devices.endpointMissing": "暂未配置安全接入地址（SHILOH_PUBLIC_ORIGIN），因此无法生成设备连接邀请。请用 Caddy / Nginx 为中台绑定 HTTPS 域名，在服务器 hub.env 中设置 SHILOH_PUBLIC_ORIGIN=https://你的域名 并重启服务。"
+  "devices.secureGuide": "当前通过明文公网 HTTP 访问，节点管理已暂停。推荐使用免费 HTTPS（支持免费 IP 证书，无需买域名），或前往「系统设置」开启明文 HTTP 模式。",
+  "devices.endpointMissing": "暂未配置中枢接入地址，无法生成设备邀请。推荐配置免费 HTTPS 证书，或前往「系统设置」填写接入地址并按需开启明文 HTTP 模式。",
+  "devices.openTransportSettings": "前往安全设置 / 免费 HTTPS 教程",
+  "devices.insecureActive": "当前处于非加密 HTTP 模式，建议尽快切换免费 HTTPS 证书。"
 } as const
 
 export const enUS = {
@@ -66,6 +68,8 @@ export const enUS = {
   "devices.copyCommand": "Copy install command",
   "devices.copied": "Copied",
   "devices.secure": "Use a secure connection to manage SSH devices.",
-  "devices.secureGuide": "This console is opened over plain public HTTP, so device node management is blocked to protect credentials. Either forward locally with `ssh -L 8787:127.0.0.1:8787 root@server` and open http://127.0.0.1:8787, or serve Shiloh behind HTTPS (Caddy/Nginx).",
-  "devices.endpointMissing": "A secure public origin (SHILOH_PUBLIC_ORIGIN) is not configured yet, so connection invitations cannot be issued. Put Shiloh behind an HTTPS domain, set SHILOH_PUBLIC_ORIGIN=https://your-domain in hub.env, and restart the service."
+  "devices.secureGuide": "Opened over plain public HTTP, so device node management is paused. Set up free HTTPS (free IP certs require no domain) or enable plaintext HTTP mode in Settings.",
+  "devices.endpointMissing": "Hub public origin is not configured yet, so connection invitations cannot be issued. Set up free HTTPS or configure the origin and HTTP mode in Settings.",
+  "devices.openTransportSettings": "Security settings & free HTTPS guide",
+  "devices.insecureActive": "Plaintext HTTP mode is enabled. Switch to free HTTPS when ready."
 } as const satisfies Record<keyof typeof zhCN, string>

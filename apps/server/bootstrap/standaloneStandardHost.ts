@@ -111,6 +111,7 @@ export async function openStandardHost(config: FullConfig | ReturnType<typeof re
       database:platform.dialect,cache:platform.cache.status()}))
     read('config-state.read',state)
     read('workspace.read',()=>({mode:'standalone',version:1,observedAt:Date.now(),revision:sourceSnapshot.revision,
+      ...(platform.transport.current().allowInsecureHttp ? { allowInsecureHttp: true } : {}),
       agents:[{id:identity.agentId,name:identity.agentId,personaId:'default',personaName:identity.agentId,conversations:[]}],
       connections:[],configState:state(),cognition:{status:'planned'},capabilities:services.map(s=>({operation:s.operation,
         scope:s.scope,status:'available',effect:s.method==='GET'?'read':'write',reason:''}))}))

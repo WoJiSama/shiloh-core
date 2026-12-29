@@ -54,6 +54,9 @@ export const workspace = createWorkspaceStore(
   (value) => consoleRestart.process(value.configState),
   () => consoleRestart.state.generation
 )
+export function allowsInsecureHttp() {
+  return workspace.data.value?.allowInsecureHttp === true
+}
 export function capability(operation: string, scopeKey?: string): WorkspaceCapability {
   const item = workspace.data.value?.capabilities.find((item) => item.operation === operation)
   if (consoleRestart.blocked.value && !['observe.read', 'pipeline.read', 'host.readiness', 'host.restart'].includes(operation))

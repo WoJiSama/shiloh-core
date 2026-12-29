@@ -284,7 +284,7 @@ async fn connect(
     identity: &Identity,
     dispatch: &mut Dispatch,
 ) -> Result<(), ()> {
-    let mut url = enrollment::endpoint(&identity.hub, "/ws/devices/v2").map_err(|_| ())?;
+    let mut url = enrollment::endpoint_for(&identity.hub, "/ws/devices/v2", enrollment::allows_http(identity)).map_err(|_| ())?;
     let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
     url.set_scheme(scheme).map_err(|_| ())?;
     let config = WebSocketConfig::default()

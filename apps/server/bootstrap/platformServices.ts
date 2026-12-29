@@ -212,6 +212,32 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
       await permit(actor, guard, 'export', 'workflow', validated.id)
       return json({ source: exportWorkflowGraph(validated, format(encoding)) })
     }),
+    service('GET', '/api/platform/transport', 'platform.transport.read', async (request, actor, guard) => {
+      record(request.query, [])
+      await permit(actor, guard, 'read', 'agent', actor.agentId)
+      return json(await hub.transport.read())
+    }),
+    service('POST', '/api/platform/transport', 'platform.transport.update', async (request, actor, guard) => {
+      const body = record(request.body, ['allowInsecureHttp', 'publicOrigin', 'expectedRevision', 'confirmInsecureHttp'])
+      if (typeof body.allowInsecureHttp !== 'boolean' || typeof body.publicOrigin !== 'string' ||
+          (body.confirmInsecureHttp !== undefined && typeof body.confirmInsecureHttp !== 'boolean')) throw invalid()
+      const expectedRevision = number(body.expectedRevision)
+      await permit(actor, guard, 'administer', 'agent', actor.agentId)
+      try {
+        return json(await hub.transport.update(actor, {
+          allowInsecureHttp: body.allowInsecureHttp,
+          publicOrigin: body.publicOrigin,
+          expectedRevision,
+          ...(body.confirmInsecureHttp !== undefined ? { confirmInsecureHttp: body.confirmInsecureHttp } : {}),
+        }))
+      } catch (cause) {
+        const message = (cause as Error)?.message ?? ''
+        if (message === 'Concurrent document change') throw new AgentConsoleError('conflict')
+        if (message === 'forbidden') throw forbidden()
+        if (message === 'invalid_request') throw invalid()
+        throw cause
+      }
+    }),
     service('GET', '/api/platform/accounts', 'platform.accounts.read', async (request, actor, guard) => {
       record(request.query, [])
       await permit(actor, guard, 'read', 'account', 'pool')

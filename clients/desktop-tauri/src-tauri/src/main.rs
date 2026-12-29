@@ -51,9 +51,10 @@ fn desktop_state(enrollment: State<'_, Enrollment>) -> DesktopState {
 }
 
 #[tauri::command]
-async fn enroll(app: AppHandle, bundle: String) -> Result<(), String> {
+async fn enroll(app: AppHandle, bundle: String, allow_insecure_http: Option<bool>) -> Result<(), String> {
     let bundle = Zeroizing::new(bundle);
-    enrollment::enroll_bundle(&app, bundle.as_str()).await
+    let allow_http = allow_insecure_http.unwrap_or(false) || enrollment::allow_insecure_http_env();
+    enrollment::enroll_bundle_with_options(&app, bundle.as_str(), allow_http).await
 }
 
 #[tauri::command]

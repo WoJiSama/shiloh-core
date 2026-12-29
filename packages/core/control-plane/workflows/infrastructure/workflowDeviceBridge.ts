@@ -55,6 +55,9 @@ interface Options {
   readonly devices: readonly WorkflowDevicePolicy[]
   readonly signal: AbortSignal
   readonly allowsText: (text: string) => boolean
+  readonly allowInsecureHttp?: boolean | (() => boolean)
+  readonly trustedProxyHost?: () => string | undefined
+  readonly trustedProxyIp?: string
 }
 type Turn = {
   readonly deviceId: string
@@ -109,7 +112,7 @@ export class WorkflowDeviceError extends Error {
   constructor(readonly code: 'invalid_request' | 'unauthorized' | 'forbidden' | 'conflict' | 'unavailable') { super(code) }
 }
 
-export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText }: Options) {
+export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText, allowInsecureHttp = false, trustedProxyHost, trustedProxyIp }: Options) {
   const policies = new Map(devices.map(device => [device.deviceId, device]))
   const turns = new Map<string, Turn>()
   const tickets = new Map<string, Turn>()
@@ -176,8 +179,10 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
   }
 
   let petHandler: ((deviceId:string, action:PetAction)=>Promise<PetReply>) | undefined
+  const allowHttp = () => (typeof allowInsecureHttp === 'function' ? allowInsecureHttp() : allowInsecureHttp === true)
   const transport = createWsDeviceV2Server({
     authenticate,
+    trustedTransport: request => secure(request),
     allowCapability(deviceId, capability) {
       const policy = policies.get(deviceId)
       if (!policy) return false
@@ -339,9 +344,16 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
 
   function secure(request: IncomingMessage) {
     if ((request.socket as import('node:tls').TLSSocket).encrypted === true) return true
+    const host = request.headers.host ?? ''
     const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1']
-    return local.includes(request.socket.remoteAddress ?? '') && local.includes(request.socket.localAddress ?? '') &&
-      /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/iu.test(request.headers.host ?? '')
+    const remote = request.socket.remoteAddress ?? ''
+    const expectedProxyHost = trustedProxyHost?.()
+    if (expectedProxyHost && (trustedProxyIp ? remote === trustedProxyIp : local.includes(remote)) &&
+        request.headers['x-forwarded-proto'] === 'https' && host === expectedProxyHost) return true
+    if (allowHttp() && host && !/[\s\u0000-\u001f\u007f]/u.test(host) &&
+        !request.headers.forwarded && !request.headers['x-forwarded-proto']) return true
+    return local.includes(remote) && local.includes(request.socket.localAddress ?? '') &&
+      /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/iu.test(host)
   }
 
   async function claimBriefing(request: IncomingMessage, input: unknown) {

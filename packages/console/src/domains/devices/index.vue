@@ -3,6 +3,7 @@ import { computed, reactive, ref, shallowRef } from 'vue'
 import { Laptop, RefreshCw, Server, Terminal } from 'lucide-vue-next'
 import { actOnDeviceNode, availableOperations, type DeviceNode, type DeviceNodesSnapshot } from '../../lib/deviceNodes'
 import type { EnrollmentDevice, EnrollmentInvite, EnrollmentKind, EnrollmentSnapshot } from '../../lib/enrollmentApi'
+import { allowsInsecureHttp } from '../../lib/workspace'
 import { consoleQueries } from '../../lib/consoleQueries'
 import { formatDate, RawContent, useUiPreferences } from '../../shared-ui'
 import { post, publicError, useDomainResource } from '../resource'
@@ -32,6 +33,7 @@ const transports = [
 ] as const
 const visibleEnrollment = computed(() => enrollment.value?.devices.filter((item) => item.deviceId !== enrollment.value?.self.deviceId) ?? [])
 const insecureHttp = globalThis.isSecureContext === false
+const insecureAllowed = computed(() => allowsInsecureHttp() || enrollment.value?.allowInsecureHttp === true)
 const missingEndpoint = computed(() => enrollment.value?.managedBy === 'platform' && !enrollment.value?.endpoint)
 
 async function perform(work: () => Promise<void>) {
@@ -125,8 +127,12 @@ function approveUpgrade(node: DeviceNode) {
     <div class="domain-columns-even">
       <article class="sh-card domain-section">
         <h2 id="desktop-companion">{{ t('devices.connected') }}</h2>
-        <p v-if="nodeError && insecureHttp" class="domain-error" role="alert">{{ t('devices.secureGuide') }}</p>
+        <div v-if="nodeError && insecureHttp && !insecureAllowed" class="domain-stack">
+          <p class="domain-error" role="alert">{{ t('devices.secureGuide') }}</p>
+          <div><RouterLink to="/settings#transport-security" class="domain-button">{{ t('devices.openTransportSettings') }}</RouterLink></div>
+        </div>
         <p v-else-if="nodeError" class="domain-error" role="alert">{{ publicError(locale, nodeError) }}</p>
+        <p v-else-if="insecureHttp && insecureAllowed" class="domain-muted">{{ t('devices.insecureActive') }}</p>
         <p v-else-if="nodeLoading && !nodeData" class="domain-muted" role="status">{{ t('common.loading') }}</p>
         <p v-else-if="!nodeData?.nodes.length" class="domain-empty">{{ t('common.empty') }}</p>
         <div v-for="node in nodeData?.nodes" :key="node.deviceId" class="device-row domain-stack">
@@ -160,7 +166,10 @@ function approveUpgrade(node: DeviceNode) {
           <div class="device-row domain-stack">
             <span class="domain-muted">{{ t('devices.hub') }}</span><strong>{{ enrollment.self.name }}</strong><p v-if="enrollment.endpoint" class="domain-muted domain-wrap">{{ enrollment.endpoint }}</p>
           </div>
-          <p v-if="missingEndpoint" class="domain-muted">{{ t('devices.endpointMissing') }}</p>
+          <div v-if="missingEndpoint" class="domain-stack">
+            <p class="domain-muted">{{ t('devices.endpointMissing') }}</p>
+            <div><RouterLink to="/settings#transport-security" class="domain-button">{{ t('devices.openTransportSettings') }}</RouterLink></div>
+          </div>
           <p v-if="!visibleEnrollment.length" class="domain-empty">{{ t('common.empty') }}</p>
           <div v-for="device in visibleEnrollment" :key="device.deviceId" class="device-row domain-stack">
             <div class="domain-row domain-split"><h3>{{ device.name }}</h3><span class="domain-badge">{{ t(statusLabels[device.status]) }}</span></div>

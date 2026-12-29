@@ -486,7 +486,7 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
       const secure = options.secureNodeRead && service.operation === 'nodes.list' && req.method === 'GET'
         ? principal.via === 'session' && !credentials.token && !req.headers.authorization &&
           options.secureNodeRead(req) && (origin === undefined ||
-            origin === ((req.socket as import('node:tls').TLSSocket).encrypted ? 'https://' : 'http://') + req.headers.host)
+            origin === ((req.socket as import('node:tls').TLSSocket).encrypted || req.headers['x-forwarded-proto'] === 'https' ? 'https://' : 'http://') + req.headers.host)
         : options.enrollment?.secure?.(req, true)
       if (!secure || site && site !== 'same-origin' || Object.keys(query).length) return fail('forbidden')
     }

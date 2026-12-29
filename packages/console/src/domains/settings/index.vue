@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
-import { Bell, BookOpen, Plus } from 'lucide-vue-next'
+import { Bell, BookOpen, Plus, ShieldAlert } from 'lucide-vue-next'
+import { ApiError } from '../../lib/api'
+import { randomUuid } from '../../lib/browserCrypto'
 import type { DeviceNodesSnapshot } from '../../lib/deviceNodes'
+import { workspace as consoleWorkspace } from '../../lib/workspace'
 import { formatDate, RawContent, useUiPreferences } from '../../shared-ui'
 import { post, publicError, useDomainResource } from '../resource'
 import '../domain.css'
@@ -35,6 +38,45 @@ const experiencePath = computed(() => {
 })
 const { data: experience, error: experienceError, loading: experienceLoading } = useDomainResource<Experience>(experiencePath, 'experience')
 const { data: devices } = useDomainResource<DeviceNodesSnapshot>('/api/device-nodes', 'device-nodes')
+interface TransportSettings { allowInsecureHttp: boolean; publicOrigin: string; revision: number; envManaged?: boolean }
+const { data: transport, error: transportError } = useDomainResource<TransportSettings>('/api/platform/transport', 'platform-transport')
+const transportForm = reactive({ allowInsecureHttp: false, publicOrigin: '', revision: 0 })
+const transportSaved = ref(false)
+const browserIsSecure = globalThis.isSecureContext !== false
+const currentBrowserOrigin = typeof location !== 'undefined' && /^https?:/i.test(location.origin) ? location.origin : ''
+const visibleTransportError = computed(() =>
+  transportError.value && !(transportError.value instanceof ApiError && transportError.value.status === 404)
+    ? transportError.value
+    : undefined
+)
+const caddyIpSnippet = computed(() => {
+  const ip = locale.value === 'zh-CN' ? '你的服务器IP' : 'YOUR_SERVER_IP'
+  return `{
+  auto_https disable_redirects
+  default_sni ${ip}
+}
+${ip} {
+  tls {
+    issuer acme {
+      dir https://acme-v02.api.letsencrypt.org/directory
+      profile shortlived
+      disable_http_challenge
+    }
+  }
+  reverse_proxy 127.0.0.1:8787
+}`
+})
+const caddyDomainSnippet = `shiloh.example.com {
+  reverse_proxy 127.0.0.1:8787
+}`
+watch(transport, (value) => {
+  if (!value) return
+  Object.assign(transportForm, {
+    allowInsecureHttp: value.allowInsecureHttp,
+    publicOrigin: value.publicOrigin,
+    revision: value.revision,
+  })
+}, { immediate: true })
 const noticeForm = reactive({ alerts: false, accountSwitch: 'auto_quiet' as Notices['accountSwitch'], morningBrief: false, morningTime: '08:00', revision: 0 })
 const entryForm = reactive({
   summary: '', bucket: 'global_pref' as Exclude<Bucket, 'cold_archive'>, repositoryId: '', path: '', keywords: '',
@@ -98,9 +140,32 @@ function decide(entry: Entry, approve: boolean) {
   })
 }
 
+function saveTransport() {
+  if (!transport.value) return
+  const enablingHttp = transportForm.allowInsecureHttp && !transport.value.allowInsecureHttp
+  if (enablingHttp && !window.confirm(t('settings.transportConfirmHttp'))) return
+  transportSaved.value = false
+  return perform(async () => {
+    const saved = await post<TransportSettings>('/api/platform/transport', {
+      allowInsecureHttp: transportForm.allowInsecureHttp,
+      publicOrigin: transportForm.publicOrigin.trim(),
+      expectedRevision: transportForm.revision,
+      ...(enablingHttp ? { confirmInsecureHttp: true } : {}),
+    }, ['platform-transport', 'enrollment', 'device-nodes'])
+    transport.value = saved
+    await consoleWorkspace.load().catch(() => {})
+    transportSaved.value = true
+  })
+}
+
+function fillCurrentOrigin() {
+  if (!currentBrowserOrigin) return
+  transportForm.publicOrigin = currentBrowserOrigin
+}
+
 function feedback(entry: Entry, helpful: boolean) {
   return perform(async () => {
-    await post(experiencePath.value, { action: 'feedback', id: entry.id, executionId: crypto.randomUUID(), helpful }, ['experience'])
+    await post(experiencePath.value, { action: 'feedback', id: entry.id, executionId: randomUuid(), helpful }, ['experience'])
   })
 }
 function promote(entry: Entry) {
@@ -149,6 +214,56 @@ function promote(entry: Entry) {
         </div>
       </article>
     </div>
+    <article v-if="transport || visibleTransportError" id="transport-security" class="sh-card domain-section">
+      <h2 class="domain-row"><ShieldAlert :size="17" />{{ t('settings.transportTitle') }}</h2>
+      <p class="domain-muted">{{ t('settings.transportSummary') }}</p>
+      <p>
+        <span class="domain-badge" :data-tone="browserIsSecure ? 'ok' : 'warn'">
+          {{ t(browserIsSecure ? 'settings.transportSecureNow' : 'settings.transportInsecureNow') }}
+        </span>
+      </p>
+      <p v-if="visibleTransportError" class="domain-error" role="alert">{{ publicError(locale, visibleTransportError) }}</p>
+      <form v-if="transport" class="domain-stack" @submit.prevent="saveTransport">
+        <label class="transport-toggle">
+          <input v-model="transportForm.allowInsecureHttp" type="checkbox" :disabled="busy" />
+          <span>{{ t('settings.transportAllowHttp') }}</span>
+        </label>
+        <p class="domain-muted">{{ t('settings.transportAllowHttpHint') }}</p>
+        <label class="domain-field">
+          {{ t('settings.transportOrigin') }}
+          <div class="domain-actions">
+            <input
+              v-model="transportForm.publicOrigin"
+              class="domain-input transport-origin-input"
+              :placeholder="t('settings.transportOriginPlaceholder')"
+              :disabled="busy"
+              spellcheck="false"
+            />
+            <button v-if="currentBrowserOrigin" type="button" class="domain-button" :disabled="busy" @click="fillCurrentOrigin">
+              {{ t('settings.transportUseCurrent') }}
+            </button>
+          </div>
+        </label>
+        <div class="domain-actions">
+          <button type="submit" class="domain-button" data-tone="brand" :disabled="busy">{{ t('common.save') }}</button>
+          <p v-if="transportSaved" class="domain-muted" role="status">{{ t('settings.saved') }}</p>
+        </div>
+      </form>
+      <details class="https-guide" :open="!browserIsSecure || !transport?.publicOrigin">
+        <summary>{{ t('settings.httpsGuideSummary') }}</summary>
+        <div class="domain-stack https-guide-body">
+          <p class="domain-muted">{{ t('settings.httpsGuideIntro') }}</p>
+          <h3>{{ t('settings.httpsGuideIpTitle') }}</h3>
+          <p class="domain-muted">{{ t('settings.httpsGuideIpDesc') }}</p>
+          <RawContent :text="caddyIpSnippet" />
+          <h3>{{ t('settings.httpsGuideDomainTitle') }}</h3>
+          <p class="domain-muted">{{ t('settings.httpsGuideDomainDesc') }}</p>
+          <RawContent :text="caddyDomainSnippet" />
+          <h3>{{ t('settings.httpsGuideTunnelTitle') }}</h3>
+          <p class="domain-muted">{{ t('settings.httpsGuideTunnelDesc') }}</p>
+        </div>
+      </details>
+    </article>
     <article class="sh-card domain-section">
       <header class="domain-header">
         <h2 class="domain-row"><BookOpen :size="17" />{{ t('settings.experience') }}</h2>
@@ -227,6 +342,11 @@ function promote(entry: Entry) {
 
 <style scoped>
 .experience-row { padding: 10px; border: 1px solid var(--sh-border); border-radius: 8px; }
+.transport-toggle { display: flex; align-items: center; gap: 8px; font-weight: 550; cursor: pointer; }
+.transport-origin-input { flex: 1; min-width: 240px; }
+.https-guide { border: 1px solid var(--sh-border); border-radius: 8px; padding: 10px 12px; background: var(--sh-subtle); }
+.https-guide summary { cursor: pointer; font-weight: 600; }
+.https-guide-body { margin-top: 10px; }
 .experience-dialog { width: min(450px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 0; color: var(--sh-text); }
 .experience-dialog::backdrop { background: rgb(15 23 42 / 55%); }
 </style>

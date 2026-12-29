@@ -3,6 +3,7 @@ import { NAlert, NButton } from 'naive-ui'
 import { computed, onDeactivated, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { usePluginLabels } from '../lib/pluginLabels'
 import { ApiError } from '../lib/api'
+import { allowsInsecureHttp } from '../lib/workspace'
 import { useOpsResource } from '../lib/operations'
 import {
   actOnDeviceNode,
@@ -21,7 +22,9 @@ import {
 
 const { capabilityName, riskLabel } = usePluginLabels()
 const emit = defineEmits<{ changed: [] }>()
-const secure = globalThis.isSecureContext
+const browserSecure = globalThis.isSecureContext !== false
+const insecureAllowed = computed(() => allowsInsecureHttp())
+const secure = computed(() => browserSecure || insecureAllowed.value)
 const { data, error, loading, refresh, reset } = useOpsResource(async (signal) => {
   try {
     return await fetchDeviceNodes(signal)
@@ -110,7 +113,7 @@ function clearAdd() {
 }
 
 function failure(cause: unknown, fallback: string) {
-  if (!secure) return '请通过 HTTPS 或本机安全连接管理设备节点。'
+  if (!secure.value) return '请通过 HTTPS 或本机安全连接管理设备节点。'
   if (cause instanceof ApiError) {
     if (cause.status === 401) return '登录状态已失效，请重新登录。'
     if (cause.status === 403) return '当前账号无权执行此操作。'
@@ -158,7 +161,7 @@ async function perform(action: DeviceNodeAction, signal: AbortSignal) {
 }
 
 function send(action: DeviceNodeAction) {
-  if (off.value || !secure) return
+  if (off.value || !secure.value) return
   void perform(action, begin())
 }
 
@@ -173,7 +176,7 @@ function normalizeHost(fields: ReturnType<typeof blankHost>): PinnedHost {
 }
 
 async function addSsh() {
-  if (off.value || !secure || !data.value?.sshReady || !pinsConfirmed.value) return
+  if (off.value || !secure.value || !data.value?.sshReady || !pinsConfirmed.value) return
   const input = keyInput.value
   const file = input?.files?.[0]
   if (!input || !file) return
@@ -301,19 +304,23 @@ function eraseSsh(node: DeviceNode) {
     </header>
     <NAlert v-if="!secure" type="warning" title="请通过 HTTPS 或本机安全连接管理设备节点">
       <p>
-        <strong>原因：</strong>当前是通过明文 HTTP（非本机地址）访问控制台。为防止 SSH 私钥与节点凭证被窃听，且浏览器仅在 HTTPS 或
-        <code>localhost / 127.0.0.1</code> 下开放安全加密接口，节点管理已暂停。
+        <strong>原因：</strong>当前通过明文公网 HTTP 访问控制台，为保护 SSH 私钥与节点凭证，默认拦截节点读写。
       </p>
       <p>
-        <strong>怎么解决（二选一）：</strong>
-        ① <strong>立刻可用（无需域名）</strong>：在你自己电脑终端执行
-        <code>ssh -L 8787:127.0.0.1:8787 root@服务器IP</code>，然后浏览器打开
-        <code>http://127.0.0.1:8787</code>；
-        ② <strong>长期公网使用（推荐）</strong>：用 Caddy / Nginx 为中台绑定 HTTPS 域名反代到本机 8787 端口。
+        <strong>怎么解决（三选一）：</strong>
+        ① <strong>推荐：免费 HTTPS 证书</strong>（Let's Encrypt 免费 IP 证书无需域名，或自有域名 + Caddy 自动续期）；
+        ② <strong>立刻手动放开 HTTP</strong>：前往
+        <a href="#/settings">系统设置 → 传输安全</a>
+        开启「允许明文 HTTP 模式」并查看免费 HTTPS 配置教程；
+        ③ <strong>本机 SSH 隧道</strong>：本地执行 <code>ssh -L 8787:127.0.0.1:8787 root@服务器IP</code> 后访问 <code>http://127.0.0.1:8787</code>。
       </p>
     </NAlert>
-    <NAlert v-else-if="error" type="error">{{ error }}</NAlert>
-    <p v-else-if="data && !data.sshReady">Hub 尚未启用 SSH 接入。</p>
+    <NAlert v-else-if="!browserSecure && insecureAllowed" type="warning" title="当前通过非加密 HTTP 模式管理节点">
+      明文 HTTP 下上传的 SSH 私钥与凭证未加密传输；建议配好免费 HTTPS 后在
+      <a href="#/settings">系统设置</a> 关闭 HTTP 模式。
+    </NAlert>
+    <NAlert v-if="secure && error" type="error">{{ error }}</NAlert>
+    <p v-else-if="secure && data && !data.sshReady">Hub 尚未启用 SSH 接入。</p>
 
     <form
       v-if="adding && data?.sshReady"

@@ -149,7 +149,8 @@
   "desktop.textFiltered": "剪贴板为空，或内容未通过敏感信息、来源检查。请复制可分享的文本后重试。",
   "desktop.textUnavailable": "无法读取剪贴板。请确认包含文本，且大小在 1 MiB 以内。",
   "desktop.sendError": "无法发送。请检查设备连接和内容大小后重试。",
-  "desktop.directoryError": "无法打开本机接收文件夹。"
+  "desktop.directoryError": "无法打开本机接收文件夹。",
+  "desktop.allowInsecureHttp": "允许非加密 HTTP 连接（仅限受信任网络）"
 } as const
 
 export const enUS = {
@@ -303,5 +304,6 @@ export const enUS = {
   "desktop.textFiltered": "The clipboard is empty or failed the content and source checks. Copy shareable text and try again.",
   "desktop.textUnavailable": "Could not read the clipboard. Check that it contains up to 1 MiB of text.",
   "desktop.sendError": "Could not send. Check the device connection and content size, then try again.",
-  "desktop.directoryError": "Could not open this device's received files folder."
+  "desktop.directoryError": "Could not open this device's received files folder.",
+  "desktop.allowInsecureHttp": "Allow plaintext HTTP connection (trusted networks only)"
 } as const satisfies Record<keyof typeof zhCN, string>

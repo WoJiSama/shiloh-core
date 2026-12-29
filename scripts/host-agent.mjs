@@ -23,11 +23,13 @@ function fields(value, required, optional = []) {
     Object.keys(value).every(key => required.includes(key) || optional.includes(key))
 }
 
-function hubOrigin(value) {
+function hubOrigin(value, { allowInsecureHttp = false } = {}) {
   if (typeof value !== 'string') throw new Error('Invalid Hub origin')
   const url = new URL(value)
+  const loopbackHttp = url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+  const explicitHttp = allowInsecureHttp && url.protocol === 'http:' && Boolean(url.hostname)
   if (url.username || url.password || url.pathname !== '/' || url.search || url.hash ||
-      (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) {
+      (url.protocol !== 'https:' && !loopbackHttp && !explicitHttp)) {
     throw new Error('Invalid Hub origin')
   }
   return url.origin
@@ -46,7 +48,7 @@ function transportOptions(url) {
   return { rejectUnauthorized: true }
 }
 
-function decodeBootstrap(bundle, now) {
+function decodeBootstrap(bundle, now, { allowInsecureHttp = false } = {}) {
   const encoded = bundle.trim()
   if (!/^[\w-]{1,4096}$/u.test(encoded)) throw new Error('Invalid enrollment bundle')
   const bytes = Buffer.from(encoded, 'base64url')
@@ -56,7 +58,7 @@ function decodeBootstrap(bundle, now) {
       !identifier(value.invitationId) || !token(value.secret) || !number(value.expiresAt) || value.expiresAt <= now()) {
     throw new Error('Invalid or expired enrollment bundle')
   }
-  return { ...value, hub: hubOrigin(value.hub) }
+  return { ...value, hub: hubOrigin(value.hub, { allowInsecureHttp }) }
 }
 
 function enrollmentRequest(hub, body) {
@@ -92,9 +94,9 @@ function enrollmentRequest(hub, body) {
   })
 }
 
-export async function enrollHost(bundle, store, { now = Date.now, name = hostname() } = {}) {
+export async function enrollHost(bundle, store, { now = Date.now, name = hostname(), allowInsecureHttp = false } = {}) {
   if (store.identity()) throw new Error('Host is already enrolled')
-  const invitation = decodeBootstrap(bundle, now)
+  const invitation = decodeBootstrap(bundle, now, { allowInsecureHttp })
   const displayName = name.replace(/[^\p{L}\p{N}_. -]/gu, '-').slice(0, 64).trim() || 'Linux host'
   const credential = randomBytes(32).toString('base64url')
   const result = await enrollmentRequest(invitation.hub, {
@@ -108,7 +110,10 @@ export async function enrollHost(bundle, store, { now = Date.now, name = hostnam
       !identifier(result.deviceId) || result.status !== 'approved') {
     throw new Error('Preauthorized Linux invitation required')
   }
-  const identity = { hub: invitation.hub, deviceId: result.deviceId, token: credential }
+  const identity = {
+    hub: invitation.hub, deviceId: result.deviceId, token: credential,
+    ...(allowInsecureHttp && invitation.hub.startsWith('http://') ? { allowInsecureHttp: true } : {}),
+  }
   store.saveIdentity(identity)
   return identity
 }
@@ -213,8 +218,8 @@ function validAck(frame) {
     identifier(frame.executionId) && number(frame.leaseGeneration) && ['accepted', 'duplicate'].includes(frame.disposition)
 }
 
-function openSession(identity, store, { signal, now, report }) {
-  const url = new URL('/ws/devices/v2', hubOrigin(identity.hub))
+function openSession(identity, store, { signal, now, report, allowInsecureHttp = false }) {
+  const url = new URL('/ws/devices/v2', hubOrigin(identity.hub, { allowInsecureHttp }))
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   const socket = new WebSocket(url, {
     ...transportOptions(url),
@@ -292,14 +297,17 @@ function openSession(identity, store, { signal, now, report }) {
   })
 }
 
-export async function runHost(store, { signal, now = Date.now, report = () => {}, retry = delay } = {}) {
+export async function runHost(store, { signal, now = Date.now, report = () => {}, retry = delay, allowInsecureHttp = false } = {}) {
   const identity = store.identity()
-  if (!fields(identity, ['hub', 'deviceId', 'token']) || !identifier(identity.deviceId) || !token(identity.token)) {
+  if (!fields(identity, ['hub', 'deviceId', 'token'], ['allowInsecureHttp']) ||
+      (identity.allowInsecureHttp !== undefined && typeof identity.allowInsecureHttp !== 'boolean') ||
+      !identifier(identity.deviceId) || !token(identity.token)) {
     throw new Error('Valid enrolled identity required')
   }
+  const allowHttp = allowInsecureHttp || identity.allowInsecureHttp === true
   let ceiling = 1000
   while (!signal?.aborted) {
-    const { code, stable } = await openSession(identity, store, { signal, now, report })
+    const { code, stable } = await openSession(identity, store, { signal, now, report, allowInsecureHttp: allowHttp })
     if (signal?.aborted) return
     if (code === 4003) throw new Error('Hub rejected the device identity')
     if (stable) ceiling = 1000
@@ -320,14 +328,18 @@ async function main() {
     process.exitCode = 1
     return
   }
-  const args = process.argv.slice(2)
+  const rawArgs = process.argv.slice(2)
+  const allowInsecureFlag = rawArgs.includes('--allow-insecure-http')
+  const allowInsecureHttp = allowInsecureFlag || process.env.SHILOH_ALLOW_INSECURE_HTTP === '1'
+  const args = rawArgs.filter(arg => arg !== '--allow-insecure-http')
   const enrolling = args[0] === '--enroll-stdin'
   const enrollOnly = args.length === 2 && args[1] === '--enroll-only'
   if (args.length && (!enrolling || (args.length !== 1 && !enrollOnly))) {
-    console.error('Usage: node scripts/host-agent.mjs [--enroll-stdin [--enroll-only]]')
+    console.error('Usage: node scripts/host-agent.mjs [--allow-insecure-http] [--enroll-stdin [--enroll-only]]')
     process.exitCode = 1
     return
   }
+  if (allowInsecureHttp) console.error('Warning: plaintext HTTP mode enabled (--allow-insecure-http). Switch to HTTPS when ready.')
   const stateRoot = process.env.XDG_STATE_HOME
   const directory = join(stateRoot && isAbsolute(stateRoot) ? stateRoot : join(homedir(), '.local', 'state'), 'shiloh-host-agent')
   const store = createHostStore(directory)
@@ -338,13 +350,13 @@ async function main() {
       bundle += chunk
       if (bundle.length > 4096) throw new Error('Enrollment input too large')
     }
-    await enrollHost(bundle, store)
+    await enrollHost(bundle, store, { allowInsecureHttp })
     console.error('Linux host enrolled')
     if (enrollOnly) return
   }
   const controller = new AbortController()
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => controller.abort())
-  await runHost(store, { signal: controller.signal, report: message => console.error(message) })
+  await runHost(store, { signal: controller.signal, allowInsecureHttp, report: message => console.error(message) })
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

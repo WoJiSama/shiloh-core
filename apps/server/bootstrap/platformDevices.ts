@@ -84,6 +84,8 @@ export function createPlatformDevices(options: {
   env: NodeJS.ProcessEnv
   signal: AbortSignal
   allowsText: (text: string) => boolean
+  allowInsecureHttp?: boolean | (() => boolean)
+  trustedProxyHost?: () => string | undefined
   complete: (claim: WorkflowClaim, result: WorkflowCompletion) => Promise<unknown>
 }) {
   const { db, scope } = options
@@ -95,7 +97,11 @@ export function createPlatformDevices(options: {
     name: entry.name ?? entry.deviceId, platform: entry.platform ?? '', kind: entry.kind ?? 'Desktop',
     createdAt: entry.createdAt ?? null,
   }]))
+  const trustedProxyIp = options.env.SHILOH_TRUSTED_PROXY_IP?.trim() || undefined
   const bridge = createWorkflowDeviceBridge({ ...options, devices: configured,
+    allowInsecureHttp: options.allowInsecureHttp ?? (() => options.env.SHILOH_ALLOW_INSECURE_HTTP === '1'),
+    ...(options.trustedProxyHost ? { trustedProxyHost: options.trustedProxyHost } : {}),
+    ...(trustedProxyIp ? { trustedProxyIp } : {}),
     ledger: {
       async lease(claim, deviceId) {
         const executionId = claim.leaseId

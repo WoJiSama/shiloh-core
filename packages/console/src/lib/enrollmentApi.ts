@@ -27,6 +27,7 @@ export interface EnrollmentSnapshot {
     environment: 'container' | 'process'
   }
   endpoint?: string
+  allowInsecureHttp?: boolean
   devices: EnrollmentDevice[]
 }
 

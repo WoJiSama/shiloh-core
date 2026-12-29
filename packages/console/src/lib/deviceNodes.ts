@@ -1,4 +1,6 @@
 ﻿import { api } from './api'
+import { sha256Bytes } from './browserCrypto'
+import { allowsInsecureHttp } from './workspace'
 
 export const deviceTransports = [
   { id: 'desktop-tauri', label: '桌面客户端' },
@@ -73,12 +75,12 @@ export type DeviceNodeAction =
 const endpoint = '/api/device-nodes'
 
 export function fetchDeviceNodes(signal: AbortSignal) {
-  if (!globalThis.isSecureContext) throw new Error('insecure_context')
+  if (!globalThis.isSecureContext && !allowsInsecureHttp()) throw new Error('insecure_context')
   return api<DeviceNodesSnapshot>(endpoint, { signal, cache: 'no-store', redirect: 'error' })
 }
 
 export function actOnDeviceNode(action: DeviceNodeAction, signal: AbortSignal) {
-  if (!globalThis.isSecureContext) throw new Error('insecure_context')
+  if (!globalThis.isSecureContext && !allowsInsecureHttp()) throw new Error('insecure_context')
   return api<{ status: string; output?: string }>(`${endpoint}/action`, {
     signal,
     cache: 'no-store',
@@ -137,10 +139,7 @@ export async function verifyPinnedHost(host: PinnedHost) {
 
   const blob = atob(match[1])
   if (!blob.startsWith('\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20')) return false
-  const hash = await crypto.subtle.digest(
-    'SHA-256',
-    Uint8Array.from(blob, (byte) => byte.charCodeAt(0))
-  )
-  const fingerprint = btoa(String.fromCharCode(...new Uint8Array(hash))).replace(/=+$/, '')
+  const hash = await sha256Bytes(Uint8Array.from(blob, (byte) => byte.charCodeAt(0)))
+  const fingerprint = btoa(String.fromCharCode(...hash)).replace(/=+$/, '')
   return host.fingerprint === `SHA256:${fingerprint}`
 }

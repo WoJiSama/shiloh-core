@@ -120,10 +120,17 @@ fn safe_text(value: &ClipboardText, require_known_source: bool) -> bool {
     !(compact_number || (single_word && (letters_and_numbers || text.len() >= 20)))
 }
 
-fn endpoint(hub: &str) -> Result<reqwest::Url, String> {
-    let url = enrollment::endpoint(hub, PATH)?;
-    if url.scheme() != "https" { return Err("clipboard-https-required".into()); }
+fn endpoint_for(hub: &str, allow_http: bool) -> Result<reqwest::Url, String> {
+    let url = enrollment::endpoint_for(hub, PATH, allow_http)?;
+    if url.scheme() != "https" && !(url.scheme() == "http" && allow_http) {
+        return Err("clipboard-https-required".into());
+    }
     Ok(url)
+}
+
+#[cfg(test)]
+fn endpoint(hub: &str) -> Result<reqwest::Url, String> {
+    endpoint_for(hub, enrollment::allow_insecure_http_env())
 }
 
 async fn post(
@@ -133,7 +140,7 @@ async fn post(
     request: Request<'_>,
 ) -> Result<Reply, String> {
     let is_pull = matches!(request, Request::Pull { .. });
-    let mut response = enrollment.client.post(endpoint(&identity.hub)?)
+    let mut response = enrollment.client.post(endpoint_for(&identity.hub, enrollment::allows_http(identity))?)
         .bearer_auth(&identity.token)
         .header("x-shiloh-device", device)
         .json(&request)

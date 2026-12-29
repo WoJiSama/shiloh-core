@@ -55,6 +55,7 @@ const output = ref('')
 const screenshot = ref('')
 const capturing = ref(false)
 const enrolling = ref(false)
+const allowInsecureHttp = ref(false)
 let disposed = false
 let reading = false
 let collectionVersion = 0
@@ -187,7 +188,7 @@ async function enrollFromFile(event: Event) {
   enrolling.value = true
   message.value = ''
   try {
-    await invoke('enroll', { bundle: await file.text() })
+    await invoke('enroll', { bundle: await file.text(), ...(allowInsecureHttp.value ? { allowInsecureHttp: true } : {}) })
     await refreshState()
   } catch { message.value = t('desktop.invitationFail') }
   finally { enrolling.value = false }
@@ -371,6 +372,10 @@ onUnmounted(() => {
             <button type="button" :disabled="!shortcut.trim()" @click="saveShortcut">{{ companionLabels.shortcutSave }}</button>
             <p v-if="shortcutNotice" role="status">{{ shortcutNotice }}</p>
           </template>
+          <label v-if="hasNative" class="toggle">
+            <input v-model="allowInsecureHttp" type="checkbox" :disabled="enrolling">
+            {{ t('desktop.allowInsecureHttp') }}
+          </label>
           <p v-if="state.deviceId" class="device-id">{{ t('desktop.deviceId') }} <code>{{ state.deviceId }}</code></p>
         </div>
       </section>

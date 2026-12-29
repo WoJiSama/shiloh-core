@@ -375,8 +375,9 @@ mod windows {
             .map_err(|_| "Could not load desktop enrollment")?
             .ok_or("Desktop enrollment is required")?;
         let device_id = identity.device_id.as_deref().ok_or("Desktop enrollment is required")?;
-        let url = enrollment::endpoint(&identity.hub, ROUTE).map_err(|_| "Invalid Hub endpoint")?;
-        if url.scheme() != "https" {
+        let allow_http = enrollment::allows_http(&identity);
+        let url = enrollment::endpoint_for(&identity.hub, ROUTE, allow_http).map_err(|_| "Invalid Hub endpoint")?;
+        if url.scheme() != "https" && !(url.scheme() == "http" && allow_http) {
             return Err("CLI configuration sync requires HTTPS");
         }
         let root = app.path().app_local_data_dir().map_err(|_| STORAGE_ERROR)?;

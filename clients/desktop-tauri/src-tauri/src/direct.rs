@@ -317,8 +317,11 @@ struct Hub {
 
 impl Hub {
     fn url(&self, path: &str) -> Result<reqwest::Url, String> {
-        let url = enrollment::endpoint(&self.identity.hub, path)?;
-        if url.scheme() != "https" { return Err("direct-hub-https-required".into()); }
+        let allow_http = enrollment::allows_http(&self.identity);
+        let url = enrollment::endpoint_for(&self.identity.hub, path, allow_http)?;
+        if url.scheme() != "https" && !(url.scheme() == "http" && allow_http) {
+            return Err("direct-hub-https-required".into());
+        }
         Ok(url)
     }
 

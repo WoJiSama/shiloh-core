@@ -91,6 +91,9 @@ const badges = computed(() => ({
   sessions: inbox?.data.value?.sessions?.length ?? 0,
 }))
 const currentMode = computed(() => modes.find(mode => mode.id === policy?.data.value?.mode) ?? modes[1])
+const showInsecureHttpBanner = computed(() =>
+  !compatible && workspace.data.value?.allowInsecureHttp === true && globalThis.isSecureContext === false
+)
 const modeBusy = ref(false)
 async function setMode(mode: ExecutionMode) {
   const current = policy?.data.value
@@ -268,6 +271,10 @@ onBeforeUnmount(() => {
         </div>
       </header>
       <ConfigRestartBanner v-if="!compatible" />
+      <div v-if="showInsecureHttpBanner" class="insecure-http-banner" role="status">
+        <span>{{ t('settings.transportBanner') }}</span>
+        <RouterLink to="/settings#transport-security">{{ t('settings.transportBannerLink') }}</RouterLink>
+      </div>
       <main class="workspace-content" id="main-content" :data-domain="active?.path">
         <RouterView v-slot="{ Component, route: current }"><component :is="Component" :key="current.path"/></RouterView>
       </main>
@@ -351,6 +358,9 @@ onBeforeUnmount(() => {
 [data-compact] .brand-label { display:none; }
 [data-compact] .sidebar-footer .nav-item { justify-content:center; padding:6px 0; }
 .workspace-content { min-width:0; }
+.insecure-http-banner { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:8px 16px; background:#fef3c7; color:#78350f; border-bottom:1px solid #f59e0b; font-size:12px; }
+.insecure-http-banner a { color:inherit; font-weight:650; text-decoration:underline; white-space:nowrap; }
+[data-theme='dark'] .insecure-http-banner { background:#451a03; color:#fde68a; border-bottom-color:#b45309; }
 .topbar-tools { position:relative; gap:5px; }
 .top-action { display:inline-flex; align-items:center; gap:6px; min-height:32px; padding:4px 8px; border:1px solid transparent; border-radius:7px; background:transparent; color:var(--sh-text-2); cursor:pointer; white-space:nowrap; font-size:12px; }
 .top-action:hover,.top-action[aria-expanded='true'] { background:var(--sh-subtle); color:var(--sh-text); }

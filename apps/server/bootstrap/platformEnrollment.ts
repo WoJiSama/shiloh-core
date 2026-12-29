@@ -22,21 +22,33 @@ type Ticket = { hash: string; expiresAt: number; kind: EnrollmentRecord['kind'];
 type Options = {
   db: SqlDatabase; auth: PlatformAuthority; devices: ReturnType<typeof createPlatformDevices>
   current(): boolean; selfId: string; publicOrigin: string | undefined
+  allowInsecureHttp?: boolean | (() => boolean)
+  getPublicOrigin?: () => string | undefined
 }
 
-export async function platformEnrollment({ db, auth, devices, current, selfId, publicOrigin }: Options) {
+export async function platformEnrollment({ db, auth, devices, current, selfId, publicOrigin, allowInsecureHttp = false, getPublicOrigin }: Options) {
   const store = pairedDeviceStore(db, auth.scope)
   const owner = [auth.scope.tenantId, auth.scope.ownerUserId] as const
   // Only the digest of a 3 minute invitation is retained. Restart invalidates unclaimed invitations.
   const tickets = new Map<string, Ticket>()
   const issuance: number[] = []
   let nextWindow = 0, calls = 0
-  let endpoint: string | undefined
-  if (publicOrigin) {
-    const origin = new URL(publicOrigin)
-    if (origin.origin !== publicOrigin || origin.protocol !== 'https:' &&
-        !(origin.protocol === 'http:' && ['127.0.0.1','[::1]','localhost'].includes(origin.hostname))) return unavailable()
-    endpoint = origin.origin
+  const insecureHttp = () => (typeof allowInsecureHttp === 'function' ? allowInsecureHttp() : allowInsecureHttp === true)
+  let boundEndpoint: string | undefined
+  function parseOrigin(raw: string | undefined): string | undefined {
+    if (!raw) return undefined
+    let origin: URL
+    try { origin = new URL(raw) } catch { return undefined }
+    const loopbackHttp = origin.protocol === 'http:' && ['127.0.0.1','[::1]','localhost'].includes(origin.hostname)
+    const explicitHttp = insecureHttp() && origin.protocol === 'http:' && Boolean(origin.hostname)
+    if (origin.origin !== raw || (origin.protocol !== 'https:' && !loopbackHttp && !explicitHttp)) return undefined
+    return origin.origin
+  }
+  if (publicOrigin && !getPublicOrigin && !parseOrigin(publicOrigin)) return unavailable()
+  const resolveEndpoint = () => {
+    const configured = getPublicOrigin ? getPublicOrigin() : publicOrigin
+    if (configured) return parseOrigin(configured)
+    return boundEndpoint
   }
   const register = (row: EnrollmentRecord) => {
     const { deviceId, tokenSha256, name, platform, kind, createdAt } = row
@@ -53,16 +65,22 @@ export async function platformEnrollment({ db, auth, devices, current, selfId, p
     const now = Date.now()
     while (issuance.length && issuance[0]! <= now - 60000) issuance.shift()
     for (const [id, row] of tickets) if (row.expiresAt <= now) tickets.delete(id)
+    const endpoint = resolveEndpoint()
     if (!endpoint || issuance.length >= 20 || !current()) return unavailable()
     issuance.push(now)
     const bootstrap = { version: 2, hub: endpoint, invitationId: randomUUID(), secret: randomBytes(32).toString('base64url'), expiresAt: now + 180000 }
     tickets.set(bootstrap.invitationId, { hash: digest(bootstrap.secret).toString('hex'), kind,
       expiresAt: bootstrap.expiresAt, preauthorized: preauthorizeLinux })
     const bundle = Buffer.from(JSON.stringify(bootstrap)).toString('base64url')
+    const insecureFlag = insecureHttp() && endpoint.startsWith('http://') ? ' --allow-insecure-http' : ''
     return { bootstrap, bundle, deepLink: 'shiloh://enroll?bundle=' + bundle,
-      ...(preauthorizeLinux ? { command: "node scripts/host-agent.mjs --enroll-stdin <<'SHILOH'\n" + bundle + "\nSHILOH" } : {}) }
+      ...(preauthorizeLinux ? { command: "node scripts/host-agent.mjs" + insecureFlag + " --enroll-stdin <<'SHILOH'\n" + bundle + "\nSHILOH" } : {}) }
   }
-  const upgradeReady = () => current() && endpoint?.startsWith('https:') === true
+  const upgradeReady = () => {
+    const endpoint = resolveEndpoint()
+    return current() && (endpoint?.startsWith('https:') === true ||
+      (insecureHttp() && endpoint?.startsWith('http:') === true))
+  }
   async function issueUpgrade() {
     if (!upgradeReady()) return unavailable()
     const { bootstrap, bundle } = issue({kind: 'HostAgent', preauthorizeLinux: true})
@@ -150,7 +168,8 @@ export async function platformEnrollment({ db, auth, devices, current, selfId, p
     const result = devices.enrollmentList({ deviceId:selfId, kind:'HubSelfNode', name:selfId, environment:container?'container':'process' })
     const links = new Map(result.devices.map(row => [row.deviceId,row.online]))
     const dynamic = new Set(rows.map(row => row.deviceId))
-    return { ...result, ...(endpoint ? { endpoint } : {}), devices: [
+    const endpoint = resolveEndpoint()
+    return { ...result, ...(endpoint ? { endpoint } : {}), ...(insecureHttp() ? { allowInsecureHttp: true } : {}), devices: [
       ...rows.map(({deviceId,kind,platform,name,createdAt,expiresAt,status,verificationCode}) =>
         ({deviceId,kind,platform,name,createdAt,expiresAt,status,online:links.get(deviceId) === true,...(verificationCode?{verificationCode}:{})})),
       ...result.devices.filter(row => !dynamic.has(row.deviceId)).map(row => ({ ...row, configurationManaged: true })),
@@ -192,13 +211,16 @@ export async function platformEnrollment({ db, auth, devices, current, selfId, p
   }
   return {
     services,
+    secure: (req: IncomingMessage) => devices.secure(req),
     issueUpgrade, upgradeReady, upgradeStatus, revokeUpgrade,
     bind(host: string, port: number) {
-      if (!publicOrigin && ['127.0.0.1','::1'].includes(host)) endpoint = 'http://' + (host === '::1' ? '[::1]' : host) + ':' + port
+      if (['127.0.0.1','::1'].includes(host)) boundEndpoint = 'http://' + (host === '::1' ? '[::1]' : host) + ':' + port
     },
     async receive(route:string, req:IncomingMessage, data:AgentConsoleJson): Promise<AgentConsoleJson> {
+      const endpoint = resolveEndpoint()
+      const viaHttpsProxy = Boolean(endpoint?.startsWith('https://') && req.headers['x-forwarded-proto'] === 'https')
       if (!current() || !endpoint || !devices.secure(req) || req.headers.origin || req.headers.cookie || req.headers['x-console-token'] ||
-          req.headers.forwarded || req.headers['x-forwarded-proto'] || req.headers['x-forwarded-for'] || req.headers['x-forwarded-host'] ||
+          (!viaHttpsProxy && (req.headers.forwarded || req.headers['x-forwarded-proto'] || req.headers['x-forwarded-for'] || req.headers['x-forwarded-host'])) ||
           req.headers.host !== new URL(endpoint).host) return forbidden()
       const now = Date.now()
       if (now >= nextWindow) { calls = 0; nextWindow = now + 60000 }

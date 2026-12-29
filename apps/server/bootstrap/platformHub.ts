@@ -127,6 +127,68 @@ export async function openPlatformHub(options: Options) {
     drain.push(()=>clearInterval(heartbeat))
     await auth.bootstrap()
     const documents = new ScopedDocuments(db,scope)
+    type TransportDocument = { allowInsecureHttp?: boolean; publicOrigin?: string }
+    const envAllowInsecureHttp = env.SHILOH_ALLOW_INSECURE_HTTP === '1'
+    const envPublicOrigin = env.SHILOH_PUBLIC_ORIGIN?.trim() || undefined
+    const storedTransport = await documents.read<TransportDocument>('preferences', 'transport')
+    let transportState = {
+      allowInsecureHttp: storedTransport?.value.allowInsecureHttp ?? envAllowInsecureHttp,
+      publicOrigin: storedTransport?.value.publicOrigin ?? envPublicOrigin,
+      revision: storedTransport?.revision ?? 0,
+    }
+    const validateTransportOrigin = (raw: string | undefined, allowHttp: boolean): string | undefined => {
+      if (!raw) return undefined
+      if (raw.length > 256 || /[\s\u0000-\u001f\u007f]/u.test(raw)) throw new Error('invalid_request')
+      let parsed: URL
+      try { parsed = new URL(raw) } catch { throw new Error('invalid_request') }
+      const loopback = parsed.protocol === 'http:' && ['127.0.0.1','[::1]','localhost'].includes(parsed.hostname)
+      const explicitHttp = allowHttp && parsed.protocol === 'http:' && Boolean(parsed.hostname)
+      if (parsed.origin !== raw || (parsed.protocol !== 'https:' && !loopback && !explicitHttp)) {
+        throw new Error('invalid_request')
+      }
+      return parsed.origin
+    }
+    const transport = {
+      current: () => ({ ...transportState }),
+      read: async () => {
+        const latest = await documents.read<TransportDocument>('preferences', 'transport')
+        if (latest) {
+          transportState = {
+            allowInsecureHttp: latest.value.allowInsecureHttp ?? envAllowInsecureHttp,
+            publicOrigin: latest.value.publicOrigin ?? envPublicOrigin,
+            revision: latest.revision,
+          }
+        }
+        return {
+          allowInsecureHttp: transportState.allowInsecureHttp,
+          publicOrigin: transportState.publicOrigin ?? '',
+          revision: transportState.revision,
+          envManaged: envAllowInsecureHttp,
+        }
+      },
+      update: async (actor: AuthorizationContext, input: {
+        allowInsecureHttp: boolean; publicOrigin: string; expectedRevision: number; confirmInsecureHttp?: boolean
+      }) => {
+        if (actor.source !== 'console' || actor.role !== 'owner') throw new Error('forbidden')
+        if (input.allowInsecureHttp && !transportState.allowInsecureHttp && input.confirmInsecureHttp !== true) {
+          throw new Error('forbidden')
+        }
+        const trimmed = input.publicOrigin.trim()
+        const normalized = validateTransportOrigin(trimmed || undefined, input.allowInsecureHttp)
+        const nextDoc: TransportDocument = {
+          allowInsecureHttp: input.allowInsecureHttp,
+          ...(normalized ? { publicOrigin: normalized } : {}),
+        }
+        const revision = await documents.save('preferences', 'transport', nextDoc, input.expectedRevision)
+        transportState = { allowInsecureHttp: input.allowInsecureHttp, publicOrigin: normalized, revision }
+        return {
+          allowInsecureHttp: transportState.allowInsecureHttp,
+          publicOrigin: transportState.publicOrigin ?? '',
+          revision: transportState.revision,
+          envManaged: envAllowInsecureHttp,
+        }
+      },
+    }
     const memory = createSqlMemoryStorage(db,scope)
     const notice = async (kind:string, message:string, key:string=randomUUID()) => {
       const id=digest(kind+'|'+key)
@@ -148,9 +210,17 @@ export async function openPlatformHub(options: Options) {
     const allowsText = models.allowsText
     const {engine,executions,executionsIn} = await platformDispatch(db,auth,identity,lease,budgets,Number(env.SHILOH_WORKFLOW_UNIT_BUDGET ?? 1000))
     const complete=(claim:WorkflowClaim,result:WorkflowCompletion)=>engine.complete(scope,claim.runId,claim.stepId,result)
-    const devices = createPlatformDevices({db,scope,env,signal,allowsText,complete})
+    const trustedProxyHost = () => {
+      const origin = transportState.publicOrigin
+      if (!origin || !origin.startsWith('https://')) return undefined
+      try { return new URL(origin).host } catch { return undefined }
+    }
+    const devices = createPlatformDevices({db,scope,env,signal,allowsText,allowInsecureHttp:()=>transportState.allowInsecureHttp,trustedProxyHost,complete})
     drain.push(()=>devices.close())
-    const enrollment = await platformEnrollment({ db,auth,devices,current,selfId:identity.deviceId,publicOrigin:env.SHILOH_PUBLIC_ORIGIN })
+    const enrollment = await platformEnrollment({ db,auth,devices,current,selfId:identity.deviceId,
+      publicOrigin:envPublicOrigin,
+      allowInsecureHttp:()=>transportState.allowInsecureHttp,
+      getPublicOrigin:()=>transportState.publicOrigin })
     const preferences = createPlatformPreferences({documents,allowsText,resolveExperienceScope:conversation.experienceScope,async noticeItems(){
       const rows=await db.query<{notice_kind:string;created_ms:number}>(
         'SELECT notice_kind,created_ms FROM platform_notices WHERE '+partition+' ORDER BY created_ms DESC LIMIT 50',keys)
@@ -455,7 +525,7 @@ export async function openPlatformHub(options: Options) {
       await Promise.allSettled([...jobs.values(),ticking,background])
       if(log!==db) while((await budgets.flushUsage(scope,log))===100) { /* empty durable outbox */ }
     })
-    return { db,auth,engine,pet,policy,inbox,projects,nodes,transfers,draft,pool,accounts,budgets,executions,devices,enrollment,channels,models,documents,memory,conversation,cache,live,
+    return { db,auth,engine,pet,policy,transport,inbox,projects,nodes,transfers,draft,pool,accounts,budgets,executions,devices,enrollment,channels,models,documents,memory,conversation,cache,live,
       preferenceServices:preferences.services,github:triggers.github,observeQuota:triggers.observe,
       schedule,decide,current,close,dialect:db.dialect }
   } catch (error) { await close(); throw error }

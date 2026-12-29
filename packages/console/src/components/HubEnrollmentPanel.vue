@@ -76,6 +76,9 @@ const invitationSeconds = computed(() =>
 const missingEndpoint = computed(
   () => snapshot.value?.managedBy === 'platform' && !snapshot.value?.endpoint
 )
+const insecureHttpActive = computed(
+  () => snapshot.value?.allowInsecureHttp === true && Boolean(snapshot.value?.endpoint?.startsWith('http://'))
+)
 
 function currentStatus(device: EnrollmentDevice): EnrollmentStatus {
   return device.status === 'pending' && device.expiresAt <= now.value ? 'expired' : device.status
@@ -312,17 +315,25 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
             Linux 无人值守预授权
           </NButton>
         </div>
-        <NAlert v-if="missingEndpoint" type="warning" title="需先配置安全接入地址，才能生成设备邀请">
+        <NAlert v-if="missingEndpoint" type="warning" title="需先配置接入地址，才能生成设备邀请">
           <p>
-            <strong>原因：</strong>设备邀请内含一次性接入凭据，不能通过明文公网 HTTP 下发；当前服务器未配置
-            <code>SHILOH_PUBLIC_ORIGIN</code>，因此无法签发邀请。
+            <strong>原因：</strong>设备邀请内含一次性接入凭据，当前中枢尚未配置对外接入地址。
           </p>
           <p>
-            <strong>解决方法：</strong>用 Caddy / Nginx 为中台绑定 HTTPS 域名并反代到
-            <code>127.0.0.1:8787</code>，在服务器 <code>hub.env</code> 中添加
-            <code>SHILOH_PUBLIC_ORIGIN=https://你的域名</code> 并重启服务；若仅本机调试，监听
-            <code>127.0.0.1:8787</code> 时会自动启用。
+            <strong>推荐做法（免费 HTTPS）：</strong>使用免费的 Let's Encrypt IP 证书（无需买域名）或自有域名配合 Caddy 自动签发 HTTPS，然后在
+            <a href="#/settings">系统设置 → 传输安全</a>
+            填入 <code>https://...</code> 接入地址。
           </p>
+          <p>
+            <strong>如果暂时没有 HTTPS：</strong>也可前往
+            <a href="#/settings">系统设置 → 传输安全</a>
+            手动开启「允许明文 HTTP 模式」并填入当前 <code>http://</code> 地址即可全链路启用。
+          </p>
+        </NAlert>
+        <NAlert v-else-if="insecureHttpActive" type="warning" title="当前为非加密 HTTP 模式">
+          已启用明文 HTTP 邀请（<code>{{ snapshot.endpoint }}</code>）。桌面客户端登记时请勾选「允许非加密 HTTP 连接」，Linux 代理已自动附带
+          <code>--allow-insecure-http</code>；建议配置免费 HTTPS 证书后在
+          <a href="#/settings">系统设置</a> 关闭。
         </NAlert>
         <div v-if="confirmingLinux" class="confirmation">
           <NAlert type="warning" title="确认跳过人工核对">
