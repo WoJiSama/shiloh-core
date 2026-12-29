@@ -55,6 +55,15 @@
     },
     {
       "$ref": "#/$defs/NotificationState"
+    },
+    {
+      "$ref": "#/$defs/PetState"
+    },
+    {
+      "$ref": "#/$defs/PetAction"
+    },
+    {
+      "$ref": "#/$defs/PetReply"
     }
   ],
   "$defs": {
@@ -573,7 +582,10 @@
         },
         "workflowPhase": {
           "type": "string",
-          "enum": ["plan", "execute"]
+          "enum": [
+            "plan",
+            "execute"
+          ]
         },
         "workflowResumeId": {
           "$ref": "#/$defs/Identifier"
@@ -582,6 +594,9 @@
           "$ref": "#/$defs/Identifier"
         },
         "worktreeId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "childId": {
           "$ref": "#/$defs/Identifier"
         }
       },
@@ -881,6 +896,140 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        }
+      }
+    },
+    "PetState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "revision",
+        "state",
+        "reason"
+      ],
+      "properties": {
+        "type": {
+          "const": "pet_state"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "idle",
+            "working",
+            "alert",
+            "success"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "quiet",
+            "approval",
+            "loop",
+            "priority"
+          ]
+        },
+        "runId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "stepId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "challenge": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      }
+    },
+    "PetAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "requestId",
+        "action"
+      ],
+      "properties": {
+        "type": {
+          "const": "pet_action"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "approve",
+            "reject",
+            "add_round",
+            "status",
+            "chat",
+            "workflow",
+            "device",
+            "draft"
+          ]
+        },
+        "runId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "stepId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "challenge": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3200
+        },
+        "target": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "attachmentId": {
+          "$ref": "#/$defs/Identifier"
+        }
+      }
+    },
+    "PetReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "requestId",
+        "ok",
+        "message"
+      ],
+      "properties": {
+        "type": {
+          "const": "pet_reply"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3200
+        },
+        "runId": {
+          "$ref": "#/$defs/Identifier"
         }
       }
     }

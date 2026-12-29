@@ -58,13 +58,18 @@ async function pull(tx, tables) {
   }
   return result
 }
-function readArchive(file, tables, schema) {
+function readArchive(file, tables, schema, versions) {
   offlineFile(file)
   const envelope = JSON.parse(readFileSync(file, 'utf8'))
   assert(typeof envelope?.checksum === 'string' && envelope.payload &&
     digest(JSON.stringify(envelope.payload)) === envelope.checksum, 'Recovery checksum mismatch')
   const { format, schemaVersion, data } = envelope.payload
-  assert(format === 1 && schemaVersion === schema && Array.isArray(data) && data.length === tables.length, 'Unsupported recovery archive')
+  const archived = versions.filter(row => row.version <= schemaVersion)
+  const count = archived.flatMap(row => row.tables).length
+  assert(format === 1 && archived.at(-1)?.version === schemaVersion &&
+    (schemaVersion === schema || schemaVersion >= 30) && Array.isArray(data) && data.length === count, 'Unsupported recovery archive')
+  // Restore old rows against their exact frozen schema, then supply empty additive tables.
+  for (const table of tables.slice(count)) data.push({ name: table.name, rows: [] })
   for (const [index, table] of tables.entries()) {
     const columnTypes = fields(table)
     const item = data[index]
@@ -114,7 +119,7 @@ export async function runPlatformRecovery(args, { env = process.env, backendDire
   const tables = versions.flatMap(version => version.tables)
   const snapshot = path.resolve(values.snapshot)
   if (command === 'verify') {
-    const data = readArchive(snapshot, tables, schemaVersion)
+    const data = readArchive(snapshot, tables, schemaVersion, versions)
     return { ok: true, schemaVersion, tables: data.length, rows: data.reduce((total, item) => total + item.rows.length, 0) }
   }
   const url = database.databaseUrl(env)
@@ -155,7 +160,7 @@ export async function runPlatformRecovery(args, { env = process.env, backendDire
       return { ok: true, schemaVersion, tables: data.length, rows: data.reduce((total, item) => total + item.rows.length, 0) }
     } finally { if (stage) rmSync(stage, { recursive: true, force: true }) }
   }
-  const data = readArchive(snapshot, tables, schemaVersion)
+  const data = readArchive(snapshot, tables, schemaVersion, versions)
   assert(url || (!existsSync(filename) && !['-wal', '-shm', '-journal'].some(suffix => existsSync(filename + suffix))), 'Recovery target already exists')
   const stage = !url ? mkdtempSync(path.join(path.dirname(filename), '.platform-restore-')) : undefined
   const destination = stage ? path.join(stage, 'state.sqlite') : filename

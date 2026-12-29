@@ -1,6 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, Server } from 'node:http'
-import type { CliLive, CliTurnOffer } from '../../../contracts/deviceProtocolV2.js'
+import type { CliLive, CliTurnOffer, PetAction, PetState, PetReply } from '../../../contracts/deviceProtocolV2.js'
 import type { WorkflowClaim, WorkflowCompletion } from '../../../contracts/workflows.js'
 import { createWsDeviceV2Server } from '../../devices/infrastructure/wsDeviceV2Server.js'
 import { validateTaskBook } from './workflowGraph.js'
@@ -21,6 +21,7 @@ export type WorkflowDeviceProfile = {
   readonly allowNativeSubagents?: boolean
   readonly worktreeId?: string
   readonly runId?: string
+  readonly childId?: string
 }
 export type WorkflowDevicePolicy = {
   readonly deviceId: string
@@ -84,7 +85,7 @@ function routeProfile(policy: WorkflowDevicePolicy | undefined, claim: WorkflowC
       (claim.phase === 'execute' && target.permission !== 'worktree') ||
       (claim.phase === 'plan' && target.permission !== 'read-only')) return undefined
   const profile = policy.workspaces.find(item => item.workspaceId === target.workspaceId &&
-    item.adapter === adapters[target.tool] && (target.permission === 'worktree' ? item.runId === claim.runId : !item.runId))
+    item.adapter === adapters[target.tool] && (target.permission === 'worktree' ? item.runId === claim.runId && item.childId === claim.workspace?.childId : !item.runId))
   if (!profile || (target.permission === 'worktree' && (!profile.allowWrite || !profile.worktreeId ||
       profile.runId !== claim.runId)) || (target.allowNativeSubagents && (!profile.allowNativeSubagents || target.permission !== 'worktree')) ||
       (profile.adapter === 'agy' && (target.continueSession || target.permission !== 'read-only')) ||
@@ -131,7 +132,8 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
   function eligible(claim: WorkflowClaim) {
     const deviceId = claim.node.target?.deviceId
     return !closed && !signal.aborted && !!deviceId && !busy.has(deviceId) &&
-      !!routeProfile(policies.get(deviceId), claim) && connected(deviceId)
+      !!routeProfile(policies.get(deviceId), claim) && connected(deviceId) &&
+      (!claim.workspace?.childId || transport.negotiatedCapabilities(deviceId).some(cap=>cap.id==='cli.subtask.v1'))
   }
 
   function clear(turn: Turn, result: WorkflowCompletion) {
@@ -173,12 +175,15 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
     })) turn.credits += 16
   }
 
+  let petHandler: ((deviceId:string, action:PetAction)=>Promise<PetReply>) | undefined
   const transport = createWsDeviceV2Server({
     authenticate,
     allowCapability(deviceId, capability) {
       const policy = policies.get(deviceId)
       if (!policy) return false
       if (capability === 'device.status') return true
+      if (capability === 'desktop.pet.v1' || capability === 'notification.state.v1') return policy.kind !== 'HostAgent'
+      if (capability === 'cli.subtask.v1') return policy.workspaces.some(w => w.allowWrite && w.childId)
       return policy.workspaces.length > 0 && [...features, 'session.live.v1', 'session.watch.v1'].some(value => value === capability)
     },
     async acceptReceipt(input) {
@@ -219,6 +224,12 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
       return 'accepted'
     },
     onLive(deviceId, frame) {
+      if (frame.type === 'pet_action') {
+        if (petHandler) void petHandler(deviceId,frame).then(reply => {
+          if (!closed) transport.sendLive(deviceId,reply)
+        }).catch(()=>undefined)
+        return
+      }
       if (frame.type !== 'cli_live') return
       const turn = turns.get(frame.executionId)
       if (!turn || turn.deviceId !== deviceId || turn.offer.leaseGeneration !== frame.leaseGeneration ||
@@ -301,6 +312,7 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
         workspaceId: profile.workspaceId, profileId: profile.profileId, sessionId: profile.sessionId,
         briefingId: randomUUID(), briefingSha256: digest(prompt), adapter: profile.adapter, mode,
         continueSession: !!resumeId, allowNativeSubagents: target.allowNativeSubagents === true,
+        ...(profile.childId ? { childId:profile.childId } : {}),
         ...(claim.phase ? { workflowPhase: claim.phase } : {}),
         ...(resumeId ? { workflowResumeId: resumeId } : {}),
         ...(mode === 'controlled_write' ? { runId: claim.runId, worktreeId: profile.worktreeId! } : {}),
@@ -392,6 +404,11 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
     observations.delete(id)
     transport.revokeDevice(id)
   }
-  return { registerPaired, revokePaired, attachToHttpServer: (server: Server) => transport.attachToHttpServer(server), online: () =>
+  return {
+    onPet(handler: NonNullable<typeof petHandler>) { petHandler = handler },
+    petDevices: () => transport.getConnectedDeviceIds().filter(id => transport.negotiatedCapabilities(id).some(c=>c.id==='desktop.pet.v1')),
+    sendPet: (deviceId:string, frame:PetState) => transport.sendLive(deviceId,frame),
+    authenticate,
+    registerPaired, revokePaired, attachToHttpServer: (server: Server) => transport.attachToHttpServer(server), online: () =>
     transport.getConnectedDeviceIds().filter(deviceId => connected(deviceId)), status, eligible, execute, secure, claimBriefing, close }
 }

@@ -1,7 +1,7 @@
 import type { TableSpec } from './persistence.js'
 
 export type WorkflowVerdict = 'PASS' | 'FAIL' | 'INCONCLUSIVE'
-export type WorkflowNodeKind = 'trigger' | 'cli' | 'agent' | 'if' | 'approval' | 'finish'
+export type WorkflowNodeKind = 'trigger' | 'cli' | 'agent' | 'if' | 'approval' | 'finish' | 'action' | 'coordinator' | 'notify'
 export type WorkflowTool = 'agy' | 'codex' | 'deepseekHarness'
 export type WorkflowTriggerMode = 'manual' | 'schedule' | 'idle-quota' | 'github'
 export type WorkflowPort = { side: 'top' | 'right' | 'bottom' | 'left'; offset: number }
@@ -16,6 +16,37 @@ export type WorkflowTarget = {
   includeExperience?: boolean
 }
 
+export type ExecutionMode = 'review' | 'auto' | 'fast'
+export type WorkflowBinding =
+  | { kind: 'cli'; target: WorkflowTarget; repositoryId?: string }
+  | { kind: 'role'; personaId: string; deviceId?: string }
+  | { kind: 'model'; model: string }
+  | { kind: 'system' | 'human' }
+export type WorkflowLane = {
+  id: string
+  label: string
+  binding: WorkflowBinding
+  mode?: ExecutionMode
+  continueSession?: boolean
+}
+export type CoordinatorFence = {
+  deviceIds: string[]
+  laneIds: string[]
+  tools: WorkflowTool[]
+  maxChildren: number
+  maxParallel: number
+  maxBudget: number
+  maxQuestions?: number
+}
+export interface ExecutionPlan {
+  revision: number
+  hash: string
+  fingerprint: string
+  policyRevision: number
+  bindings: Record<string, WorkflowBinding>
+  mode: ExecutionMode
+  projectId?: string
+}
 export type WorkflowCondition =
   | { kind: 'exit-code'; expected: number }
   | { kind: 'ci-green' }
@@ -24,6 +55,10 @@ export type WorkflowCondition =
 export type WorkflowNode = {
   id: string
   kind: WorkflowNodeKind
+  laneId?: string
+  fresh?: boolean
+  mode?: ExecutionMode
+  coordinator?: CoordinatorFence
   label: string
   x?: number
   y?: number
@@ -47,6 +82,9 @@ export type WorkflowEdge = {
 }
 
 export type WorkflowGraph = {
+  version?: 2
+  lanes?: readonly WorkflowLane[]
+  projectId?: string
   id: string
   title: string
   nodes: readonly WorkflowNode[]
@@ -88,11 +126,23 @@ export type WorkflowRunState = 'RUNNING' | 'PAUSED' | 'SUCCEEDED' | 'STOPPED'
 export type WorkflowStep = {
   id: string
   nodeId: string
+  childId?: string
+  parentStepId?: string
+  childLaneId?: string
+  childGoal?: string
+  joined?: boolean
+  questions?: string[]
+  consulted?: boolean
+  mergeApproved?: boolean
+  mergeState?: 'pending'|'reviewing'|'conflict'|'integrated'
+  mergeHeads?: {task:string;child:string}
+  mergeAttempt?: number
+  decisionRevision?: number
   state: WorkflowStepState
   inputIds: string[]
   output?: WorkflowHandoff
   approved?: boolean
-  waitReason?: 'approval' | 'loop_limit' | 'inconclusive'
+  waitReason?: 'approval' | 'loop_limit' | 'inconclusive' | 'question' | 'merge'
   verdict?: WorkflowVerdict
   leaseId?: string
   leaseUntilMs?: number
@@ -102,6 +152,7 @@ export type WorkflowStep = {
 }
 
 export type WorkflowRun = {
+  plan?: ExecutionPlan
   id: string
   workflowId: string
   graph: WorkflowGraph
@@ -119,6 +170,11 @@ export type WorkflowRun = {
 }
 
 export type WorkflowClaim = {
+  laneId?: string
+  childId?: string
+  binding?: WorkflowBinding
+  mode?: ExecutionMode
+  workspace?: {projectId:string;repositoryId:string;slotId?:string;childId?:string;fresh?:boolean}
   runId: string
   stepId: string
   leaseId: string
@@ -135,11 +191,16 @@ export type WorkflowCompletion = {
   leaseId: string
   status: 'success' | 'failure' | 'unknown'
   output?: WorkflowHandoff
+  question?: {text:string;answer?:string}
+  dispatch?: readonly {laneId:string;goal:string}[]
 }
 
-export type WorkflowDecision = { action: 'approve' | 'retry' | 'add_round' | 'stop' | 'mark_not_executed'; stepId?: string }
+export type WorkflowDecision = { action: 'approve' | 'retry' | 'add_round' | 'stop' | 'mark_not_executed' | 'answer'; stepId?: string;answer?:string }
 export type WorkflowGrant = { hash: string; expectedGeneration: number; expiresMs: number }
-export type WorkflowTrigger = { requestId: string; taskBook?: WorkflowTaskBook }
+export type WorkflowTrigger = {
+  requestId: string; taskBook?: WorkflowTaskBook
+  revision?: number; hash?: string; bindings?: Record<string, WorkflowBinding>; mode?: ExecutionMode
+}
 
 export const workflowTables: readonly TableSpec[] = [
   { name: 'workflow_revisions', fields: { workflow_id:'id', revision_no:'int', graph_hash:'id', graph_json:'text' }, key:['workflow_id','revision_no'] },

@@ -275,6 +275,9 @@ pub enum DeviceProtocolV2Frame {
         #[serde(rename = "worktreeId")]
         #[serde(skip_serializing_if = "Option::is_none")]
         worktree_id: Option<Identifier>,
+        #[serde(rename = "childId")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        child_id: Option<Identifier>,
     },
     #[serde(rename = "cli_interrupt")]
     CliInterrupt {
@@ -351,6 +354,55 @@ pub enum DeviceProtocolV2Frame {
     NotificationState {
         indicator: NotificationIndicator,
         revision: u64,
+    },
+    #[serde(rename = "pet_state")]
+    PetState {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        enabled: Option<bool>,
+        revision: u64,
+        state: String,
+        reason: String,
+        #[serde(rename = "runId")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        run_id: Option<Identifier>,
+        #[serde(rename = "stepId")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        step_id: Option<Identifier>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        challenge: Option<Identifier>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    #[serde(rename = "pet_action")]
+    PetAction {
+        #[serde(rename = "requestId")]
+        request_id: Identifier,
+        action: String,
+        #[serde(rename = "runId")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        run_id: Option<Identifier>,
+        #[serde(rename = "stepId")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        step_id: Option<Identifier>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        challenge: Option<Identifier>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target: Option<Identifier>,
+        #[serde(rename = "attachmentId")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        attachment_id: Option<Identifier>,
+    },
+    #[serde(rename = "pet_reply")]
+    PetReply {
+        #[serde(rename = "requestId")]
+        request_id: Identifier,
+        ok: bool,
+        message: String,
+        #[serde(rename = "runId")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        run_id: Option<Identifier>,
     },
 }
 
@@ -504,6 +556,7 @@ fn valid_cli_turn_offer(value: &serde_json::Value) -> bool {
         && value.get("workflowResumeId").map_or(true, |field| valid_identifier(field))
         && value.get("runId").map_or(true, |field| valid_identifier(field))
         && value.get("worktreeId").map_or(true, |field| valid_identifier(field))
+        && value.get("childId").map_or(true, |field| valid_identifier(field))
         && (if value["mode"].as_str() == Some("controlled_write") { value.get("adapter").is_some() && value.get("runId").is_some() && value.get("worktreeId").is_some() } else { value.get("runId").is_none() && value.get("worktreeId").is_none() && value.get("allowNativeSubagents").map_or(true, |v| v.as_bool() == Some(false)) })
 }
 
@@ -576,6 +629,38 @@ fn valid_notification_state(value: &serde_json::Value) -> bool {
         && value.get("revision").is_some_and(|field| field.as_u64().is_some_and(|number| (0..=9007199254740991).contains(&number)))
 }
 
+fn valid_pet_state(value: &serde_json::Value) -> bool {
+    value.get("type").is_some_and(|field| field.as_str() == Some("pet_state"))
+        && value.get("enabled").map_or(true, |field| field.is_boolean())
+        && value.get("revision").is_some_and(|field| field.as_u64().is_some_and(|number| (0..=9007199254740991).contains(&number)))
+        && value.get("state").is_some_and(|field| matches!(field.as_str(), Some("idle" | "working" | "alert" | "success")))
+        && value.get("reason").is_some_and(|field| matches!(field.as_str(), Some("quiet" | "approval" | "loop" | "priority")))
+        && value.get("runId").map_or(true, |field| valid_identifier(field))
+        && value.get("stepId").map_or(true, |field| valid_identifier(field))
+        && value.get("challenge").map_or(true, |field| valid_identifier(field))
+        && value.get("title").map_or(true, |field| field.as_str().is_some_and(|text| text.chars().count() >= 1 && text.chars().count() <= 256))
+}
+
+fn valid_pet_action(value: &serde_json::Value) -> bool {
+    value.get("type").is_some_and(|field| field.as_str() == Some("pet_action"))
+        && value.get("requestId").is_some_and(|field| valid_identifier(field))
+        && value.get("action").is_some_and(|field| matches!(field.as_str(), Some("approve" | "reject" | "add_round" | "status" | "chat" | "workflow" | "device" | "draft")))
+        && value.get("runId").map_or(true, |field| valid_identifier(field))
+        && value.get("stepId").map_or(true, |field| valid_identifier(field))
+        && value.get("challenge").map_or(true, |field| valid_identifier(field))
+        && value.get("message").map_or(true, |field| field.as_str().is_some_and(|text| text.chars().count() >= 1 && text.chars().count() <= 3200))
+        && value.get("target").map_or(true, |field| valid_identifier(field))
+        && value.get("attachmentId").map_or(true, |field| valid_identifier(field))
+}
+
+fn valid_pet_reply(value: &serde_json::Value) -> bool {
+    value.get("type").is_some_and(|field| field.as_str() == Some("pet_reply"))
+        && value.get("requestId").is_some_and(|field| valid_identifier(field))
+        && value.get("ok").is_some_and(|field| field.is_boolean())
+        && value.get("message").is_some_and(|field| field.as_str().is_some_and(|text| text.chars().count() >= 1 && text.chars().count() <= 3200))
+        && value.get("runId").map_or(true, |field| valid_identifier(field))
+}
+
 impl DeviceProtocolV2Frame {
     pub fn decode(raw: &str) -> serde_json::Result<Self> {
         let invalid = || <serde_json::Error as serde::de::Error>::custom("invalid device protocol v2 frame");
@@ -600,6 +685,9 @@ impl DeviceProtocolV2Frame {
             Some("watch_start") => valid_watch_start(&value),
             Some("watch_stop") => valid_watch_stop(&value),
             Some("notification_state") => valid_notification_state(&value),
+            Some("pet_state") => valid_pet_state(&value),
+            Some("pet_action") => valid_pet_action(&value),
+            Some("pet_reply") => valid_pet_reply(&value),
             _ => false,
         };
         if !valid { return Err(invalid()); }

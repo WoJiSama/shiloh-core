@@ -9,6 +9,10 @@ const tablesByVersion = [
     'usage_hourly_rollup', 'usage_projection_outbox', 'account_scope_lock', 'usage_projected_events', 'usage_log_hourly_rollup'],
   ['workflow_revisions', 'workflow_definitions', 'workflow_runs', 'workflow_scope_lock', 'channel_nodes', 'channel_inbox', 'channel_challenges',
     'platform_notices', 'platform_devices'],
+  ['execution_policies', 'workflow_plans', 'platform_events', 'owner_decisions'],
+  ['plugin_records', 'node_operations', 'attachment_records', 'butler_records', 'automation_rules', 'evaluation_records'],
+  ['project_repositories', 'project_workspaces', 'project_slots', 'project_operations'],
+  ['coordinator_children', 'coordinator_questions', 'coordinator_merges', 'coordinator_reservations'],
 ]
 const ledger = 'shiloh_schema_versions'
 const marker = 'shiloh_offline_operation'
@@ -75,6 +79,18 @@ export async function matchesOfflineTarget(tx, fingerprint) {
 }
 export const finishOfflineTarget = tx => tx.execute('DROP TABLE ' + marker)
 const changes = {
+  execution_policies: ["state_code = 'revoked', revision_no = revision_no + 1", "state_code <> 'revoked'"],
+  workflow_plans: ["state_code = 'frozen'", "state_code IN ('active','sealed')"],
+  automation_rules: ["state_code = 'disabled', revision_no = revision_no + 1", "state_code IN ('active','enabled')"],
+  owner_decisions: ["state_code = 'expired'", "state_code IN ('pending','WAITING_APPROVAL')"],
+  attachment_records: ["state_code = 'expired'", "state_code IN ('ready','pet-pending') OR state_code LIKE 'xf:%'"],
+  project_slots: ["state_code = 'quarantined', revision_no = revision_no + 1", "state_code <> 'quarantined'"],
+  project_operations: ["state_code = 'unknown'", "state_code = 'running'"],
+  coordinator_children: ["state_code = 'UNKNOWN'", "state_code IN ('READY', 'RUNNING', 'WAITING_APPROVAL')"],
+  coordinator_questions: ["state_code = 'expired'", "state_code IN ('pending','waiting')"],
+  coordinator_merges: ["state_code = 'unknown'", "state_code IN ('running','pending','reviewing')"],
+  coordinator_reservations: ["state_code = 'frozen'", "state_code IN ('active','RUNNING','UNKNOWN')"],
+  node_operations: ["state_code = 'unknown'", "state_code IN ('running','pending')"],
   platform_users: ['policy_revision = policy_revision + 1, grant_generation = grant_generation + 1', '1 = 1'],
   identity_bindings: ['disabled_ms = ?', 'disabled_ms = 0', true],
   collaborator_grants: ['revoked_ms = ?', 'revoked_ms = 0', true],

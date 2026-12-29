@@ -3,9 +3,9 @@ import type { AuthorizationContext, Authorizer, Permission } from '../../../cont
 import type { DataScope, SqlDatabase, SqlExecutor } from '../../../contracts/persistence.js'
 import type {
   WorkflowBlackboard, WorkflowClaim, WorkflowCompletion, WorkflowDecision, WorkflowDefinition, WorkflowEdge,
-  WorkflowGrant, WorkflowGraph, WorkflowHandoff, WorkflowNode, WorkflowRun, WorkflowStep, WorkflowTrigger, WorkflowVerdict,
+  ExecutionMode, WorkflowGrant, WorkflowGraph, WorkflowHandoff, WorkflowNode, WorkflowRun, WorkflowStep, WorkflowTrigger, WorkflowVerdict,
 } from '../../../contracts/workflows.js'
-import { hashWorkflowValue, id, integer, loopEdges, reachable, record, reject, validateGraph, validateHandoff,
+import { effectiveNode, executionMode, resolveExecutionPlan, restrictMode, hashWorkflowValue, id, integer, loopEdges, reachable, record, reject, validateGraph, validateHandoff,
   validateTaskBook, WorkflowError } from './workflowGraph.js'
 
 export { workflowTables } from '../../../contracts/workflows.js'
@@ -22,6 +22,8 @@ type StoredRun = { request_hash: string; run_json: string }
 
 type Options = {
   now?: () => number
+  policy?: (tx:SqlExecutor) => Promise<{mode:ExecutionMode;revision:number}>
+  persistRun?: (tx:SqlExecutor,scope:DataScope,run:WorkflowRun,initial:boolean) => Promise<void>
   leaseMs?: number
   authorizer?: Authorizer & { assertCurrent?(tx: SqlExecutor, scope: AuthorizationContext): Promise<void> }
   /** Borrow the same SQL transaction for a durable dispatch intent and execution/lease locks. */
@@ -49,11 +51,11 @@ async function scopeLock(tx: SqlExecutor, scope: DataScope) {
 }
 
 function nodeFor(run: WorkflowRun, step: WorkflowStep) {
-  return run.graph.nodes.find(node => node.id === step.nodeId)!
+  return effectiveNode(run,step)
 }
 
 function enqueue(run: WorkflowRun, nodeId: string, inputId: string | undefined) {
-  const pending = run.steps.find(step => step.nodeId === nodeId && step.state === 'READY')
+  const pending = run.steps.find(step => !step.childId && step.nodeId === nodeId && step.state === 'READY')
   if (pending) {
     if (inputId && !pending.inputIds.includes(inputId)) pending.inputIds.push(inputId)
     return
@@ -62,6 +64,7 @@ function enqueue(run: WorkflowRun, nodeId: string, inputId: string | undefined) 
 }
 
 function sendEdges(run: WorkflowRun, step: WorkflowStep, edges: readonly WorkflowEdge[]) {
+  if (step.childId) return
   const kind = nodeFor(run, step).kind
   const inherited = (kind === 'if' || kind === 'approval') && step.inputIds.length > 0
   for (const edge of edges) {
@@ -160,6 +163,29 @@ function finishCli(run: WorkflowRun, step: WorkflowStep, success: boolean) {
   enqueue(run, node.id, step.id)
 }
 
+function joinChildren(run:WorkflowRun,step:WorkflowStep) {
+  const parent=run.steps.find(s=>s.id===step.parentStepId)!
+  const children=run.steps.filter(s=>s.parentStepId===parent.id && !s.resolution && s.phase!=='plan')
+  if(parent.joined || !children.length || !children.every(s=>s.state==='SUCCEEDED') ||
+    run.steps.some(s=>s.parentStepId===parent.id && !terminal(s))) return
+  parent.joined=true
+  const summary=children.map(s=>s.output?.summary??s.childGoal).join('\n')
+  // The coordinator proposal is private. Only the reviewed child results cross lanes.
+  parent.output={summary:Array.from(summary).slice(0,250).join('')}
+  finishNode(run,parent)
+}
+function resumeChild(run:WorkflowRun,step:WorkflowStep,answer:string) {
+  if(!step.childId || !step.questions?.length || !answer.trim() || Buffer.byteLength(answer)>1024 || answer.includes('\0'))
+    throw new WorkflowError('invalid_request')
+  const text=step.childGoal+'\n'+answer
+  if(Buffer.byteLength(text)>8192) reject('Answer too large')
+  step.resolution='replaced'
+  step.state='SUCCEEDED'
+  delete step.waitReason
+  run.steps.push({id:randomUUID(),nodeId:step.nodeId,state:'READY',inputIds:[step.parentStepId!],
+    childId:step.childId,parentStepId:step.parentStepId!,childLaneId:step.childLaneId!,childGoal:text,questions:[...step.questions]})
+}
+
 function updateStatus(run: WorkflowRun) {
   if (run.status === 'STOPPED') return
   if (run.pauseReason || run.steps.some(step => !terminal(step) &&
@@ -187,8 +213,11 @@ function advance(run: WorkflowRun, definition: WorkflowDefinition, now: number) 
   for (const step of run.steps) {
     if (step.state !== 'READY' || upstreamLive(run, step, forward)) continue
     const node = nodeFor(run, step)
+    const mode = executionMode(run,node)
     const needsApproval = node.kind === 'approval' ||
-      (node.target?.permission === 'worktree' && !activeApproval(definition, run, now))
+      (node.coordinator && mode==='review') ||
+      (node.target?.permission==='approve-write' && step.phase==='execute') ||
+      (node.target?.permission === 'worktree' && (run.plan ? mode!=='fast' : !activeApproval(definition, run, now)))
     if (needsApproval && !step.approved) {
       step.state = 'WAITING_APPROVAL'
       step.waitReason = 'approval'
@@ -212,6 +241,16 @@ function sameWorkspace(a: WorkflowNode, b: WorkflowNode) {
 
 function compatibleSession(run: WorkflowRun, step: WorkflowStep, node: WorkflowNode) {
   if (!node.target?.continueSession) return
+  if (run.plan) {
+    if (node.fresh || step.childId) return
+    const source = [...run.steps].reverse().find(s=>s.state==='SUCCEEDED' && !s.childId && s.phase!=='plan' &&
+      nodeFor(run,s).laneId===node.laneId && nodeFor(run,s).kind==='cli')
+    if (!source || !source.output?.sessionRef || nodeFor(run,source).fresh) return
+    const target=nodeFor(run,source).target
+    if (target?.permission===node.target.permission && sameWorkspace(node,nodeFor(run,source)) &&
+      target.tool===node.target.tool) return source.output.sessionRef
+    return
+  }
   for (const inputId of [...step.inputIds].reverse()) {
     const source = run.steps.find(input => input.id === inputId)
     if (!source?.output?.sessionRef) continue
@@ -226,8 +265,25 @@ function claimView(run: WorkflowRun, step: WorkflowStep): WorkflowClaim {
   const effective = node.target?.permission === 'approve-write'
     ? { ...node, target: { ...node.target, permission: step.phase === 'plan' ? 'read-only' as const : 'worktree' as const,
       ...(step.phase === 'plan' ? { allowNativeSubagents: false, continueSession: false } : {}) } } : node
+  const binding=node.laneId && run.plan?.bindings[node.laneId]
+  if (binding && effective.target && (!sessionRef || step.phase==='plan')) {
+    effective.target={...effective.target,continueSession:false}
+  }
+  const board=blackboard(run,step)
+  if (run.plan) {
+    // Native session identifiers are private to their lane and never part of a handoff.
+    const safe=(items:WorkflowBlackboard['input'])=>items.map(({output:{sessionRef:_,...output},...item})=>({...item,output}))
+    board.shared=step.childId?[]:safe(board.shared)
+    board.input=step.childId?(step.phase==='execute'?safe(board.input.filter(row=>run.steps.some(s=>s.id===row.stepId && s.childId===step.childId && s.phase==='plan'))):[]):safe(board.input)
+    if(step.childId) board.trigger={}
+  }
   return { runId: run.id, stepId: step.id, leaseId: step.leaseId!, leaseUntilMs: step.leaseUntilMs!,
-    node: effective, blackboard: blackboard(run, step), ...(step.phase ? { phase: step.phase } : {}),
+    ...(step.childId?{childId:step.childId}:{}),
+    ...(binding?{laneId:node.laneId!,binding,mode:executionMode(run,node)}:{}),
+    ...(run.plan?.projectId && binding && binding.kind==='cli' ? {workspace:{projectId:run.plan.projectId,
+      repositoryId:binding.repositoryId??binding.target.workspaceId,...(step.childId?{childId:step.childId}:{}),
+      ...(node.fresh && !step.childId?{fresh:true,childId:step.id}:{})}}:{}),
+    node: effective, blackboard: board, ...(step.phase ? { phase: step.phase } : {}),
     ...(sessionRef && step.phase !== 'plan' ? { sessionRef } : {}) }
 }
 
@@ -269,6 +325,7 @@ export class WorkflowEngine {
   }
 
   private async writeRun(tx: SqlExecutor, scope: DataScope, run: WorkflowRun) {
+    await this.options.persistRun?.(tx,scope,run,false)
     await tx.execute('UPDATE workflow_runs SET actor_user_id=?,state_code=?,run_json=? WHERE ' +
       filter + ' AND run_id=?', [scope.actorUserId, run.status, JSON.stringify(run), ...ownerKey(scope), run.id])
   }
@@ -355,12 +412,14 @@ export class WorkflowEngine {
   }
 
   async trigger(scope: WorkflowScope, workflowId: string, input: WorkflowTrigger, expectedHash?:string) {
-    record(input, ['requestId', 'taskBook'])
+    record(input, ['requestId', 'taskBook','bindings','revision','hash','mode'])
+    if(input.revision!==undefined) integer(input.revision,1,Number.MAX_SAFE_INTEGER)
+    if((input.revision===undefined)!==(input.hash===undefined)) reject('Expected revision and hash')
     const { requestId } = input
     id(requestId)
     const taskBook = input.taskBook === undefined ? undefined : structuredClone(validateTaskBook(input.taskBook))
     await this.authorize(scope, 'execute', workflowId)
-    const requestHash = hashWorkflowValue({ workflowId, taskBook })
+    const requestHash = hashWorkflowValue({ workflowId, taskBook, revision:input.revision, hash:input.hash, bindings:input.bindings, mode:input.mode })
     return this.db.transaction(async tx => {
       await this.authorizeCurrent(tx, scope)
       await scopeLock(tx, scope)
@@ -372,15 +431,29 @@ export class WorkflowEngine {
       const row = await this.definition(tx, scope, workflowId, true)
       if (!row) throw new WorkflowError('not_found')
       const definition = deserialize(row)
-      if (definition.hash!==hashWorkflowValue(definition.graph) || expectedHash && definition.hash!==expectedHash) {
+      if(input.revision!==undefined && input.revision!==definition.revision) {
+        const previous=await tx.one<StoredRevision>('SELECT revision_no,graph_hash,graph_json FROM workflow_revisions WHERE '+
+          filter+' AND workflow_id=? AND revision_no=?',[...ownerKey(scope),workflowId,input.revision])
+        if(!previous || previous.graph_hash!==input.hash) throw new WorkflowError('conflict')
+        Object.assign(definition,{graph:validateGraph(JSON.parse(previous.graph_json)),revision:input.revision,hash:previous.graph_hash,grantExpiresMs:0})
+      }
+      if (definition.hash!==hashWorkflowValue(definition.graph) || expectedHash && definition.hash!==expectedHash ||
+          input.hash!==undefined && input.hash!==definition.hash) {
         throw new WorkflowError('conflict')
       }
       const now = this.now()
       const run: WorkflowRun = { id: requestId, workflowId, graph: definition.graph, hash: definition.hash,
         grantGeneration: definition.grantGeneration, status: 'RUNNING', createdMs: now, deadlineMs: now + definition.graph.limits.maxTimeMs,
         steps: [], budgetUsed: 0, dispatchedSteps: 0, loopCounts: {}, ...(taskBook ? { taskBook } : {}) }
+      if(run.graph.version===2) {
+        if(!input.revision && !expectedHash) reject('Select a saved revision')
+        const policy=await this.options.policy?.(tx)??{mode:'auto',revision:0}
+        if('source' in scope && scope.source!=='console' && scope.source!=='device') policy.mode=restrictMode(policy.mode,'auto')
+        run.plan=resolveExecutionPlan(definition,input,policy)
+      } else if (input.bindings!==undefined || input.mode!==undefined) reject('Convert legacy graph first')
       enqueue(run, run.graph.nodes.find(node => node.kind === 'trigger')!.id, undefined)
       advance(run, definition, now)
+      await this.options.persistRun?.(tx,scope,run,true)
       await tx.execute('INSERT INTO workflow_runs (tenant_id,owner_user_id,actor_user_id,run_id,workflow_id,request_hash,state_code,run_json,created_ms) VALUES (?,?,?,?,?,?,?,?,?)',
         [...scopeKey(scope), requestId, workflowId, requestHash, run.status, JSON.stringify(run), now])
       return run
@@ -427,10 +500,26 @@ export class WorkflowEngine {
       const definition = deserialize(current)
       const now = this.now()
       await this.expireTx(tx, scope, run, now)
+      await this.checkPolicy(tx,run,definition)
       const result = await change(run, definition, now, tx)
-      await this.writeRun(tx, scope, run)
+      if (JSON.stringify(run)!==row.run_json) await this.writeRun(tx, scope, run)
       return result
     })
+  }
+
+  private async checkPolicy(tx:SqlExecutor,run:WorkflowRun,definition:WorkflowDefinition) {
+    if(!run.plan) return
+    const policy=await this.options.policy?.(tx)
+    const changed=run.grantGeneration!==definition.grantGeneration || (policy && policy.revision!==run.plan.policyRevision)
+    if(changed) {
+      run.plan.mode=restrictMode(run.plan.mode,policy?.mode,'auto')
+      if(policy) run.plan.policyRevision=policy.revision
+      run.grantGeneration=definition.grantGeneration
+      for(const step of run.steps) {
+        if(step.mergeState==='pending') delete step.mergeApproved
+        if(step.state==='READY' && step.approved) { delete step.approved;step.state='WAITING_APPROVAL';step.waitReason='approval' }
+      }
+    }
   }
 
   private async expireTx(tx: SqlExecutor, scope: DataScope, run: WorkflowRun, now: number) {
@@ -452,7 +541,15 @@ export class WorkflowEngine {
         const node = nodeFor(run, step)
         if (node.kind !== 'cli' && node.kind !== 'agent') continue
         if (node.target?.permission === 'approve-write' && !step.phase) step.phase = 'plan'
+        if (step.parentStepId) {
+          const parent=run.steps.find(s=>s.id===step.parentStepId)!
+          const fence=nodeFor(run,parent).coordinator!
+          const siblings=run.steps.filter(s=>s.parentStepId===parent.id)
+          if (siblings.filter(s=>s.state==='RUNNING'||s.state==='UNKNOWN').length>=fence.maxParallel) continue
+          if(siblings.reduce((n,s)=>n+Number(!!s.leaseId)+Number(!!s.consulted),0)>=fence.maxBudget) {run.pauseReason='budget_limit';updateStatus(run);return}
+        }
         if (run.steps.some(other => other.id !== step.id && (other.state === 'RUNNING' || other.state === 'UNKNOWN') &&
+            !(step.childId && other.childId && step.childId!==other.childId && run.plan?.projectId) &&
             sameWorkspace(node, nodeFor(run, other)) &&
             (node.target?.permission !== 'read-only' || nodeFor(run, other).target?.permission !== 'read-only'))) continue
         const leased: WorkflowStep = { ...step, state: 'RUNNING', leaseId: randomUUID(),
@@ -476,9 +573,60 @@ export class WorkflowEngine {
     })
   }
 
+  async reserveConsultation(scope:WorkflowScope,claim:WorkflowClaim) {
+    return this.changeRun(scope,claim.runId,'execute',run=>{
+      const step=run.steps.find(s=>s.id===claim.stepId && s.childId && s.leaseId===claim.leaseId && s.state==='RUNNING')
+      if(!step||step.consulted||!run.plan||run.pauseReason||run.status==='STOPPED') return
+      const parent=run.steps.find(s=>s.id===step.parentStepId)!
+      const node=nodeFor(run,parent)
+      const fence=node.coordinator!
+      const binding=run.plan.bindings[node.laneId!]!
+      const used=run.steps.filter(s=>s.parentStepId===parent.id).reduce((n,s)=>n+Number(!!s.leaseId)+Number(!!s.consulted),0)
+      if(binding.kind==='cli'||(step.questions?.length??0)>=(fence.maxQuestions??2) || used>=fence.maxBudget ||
+        run.budgetUsed>=run.graph.limits.maxBudget || run.dispatchedSteps>=run.graph.limits.maxSteps) return
+      step.consulted=true
+      run.budgetUsed++
+      run.dispatchedSteps++
+      return {binding,goal:node.goal!}
+    })
+  }
+
+  async claimMerge(scope:WorkflowScope,runId:string) {
+    return this.changeRun(scope,runId,'execute',(run,_definition,now)=>{
+      if(!run.plan?.projectId || run.status==='STOPPED' || run.pauseReason || now>=run.deadlineMs) return
+      const step=run.steps.find(s=>s.mergeState==='pending' && s.mergeApproved && s.waitReason==='merge')
+      if(!step || !step.childId || !step.childLaneId) return
+      const binding=run.plan.bindings[step.childLaneId]!
+      if(binding.kind!=='cli'||!binding.repositoryId) throw new WorkflowError('conflict')
+      step.mergeState='reviewing'
+      step.mergeAttempt=(step.mergeAttempt??0)+1
+      return {projectId:run.plan.projectId,runId,stepId:step.id,childId:step.childId,repositoryId:binding.repositoryId,
+        attempt:step.mergeAttempt,deadline:run.deadlineMs}
+    })
+  }
+  async finishMerge(scope:WorkflowScope,runId:string,stepId:string,attempt:number,heads?:{task:string;child:string}) {
+    return this.changeRun(scope,runId,'execute',(run,definition,now)=>{
+      const step=run.steps.find(s=>s.id===stepId)
+      if(!step || step.mergeState!=='reviewing' || attempt!==step.mergeAttempt) throw new WorkflowError('conflict')
+      delete step.mergeApproved
+      if(!heads) step.mergeState='conflict'
+      else {
+        step.mergeState='integrated'
+        step.mergeHeads=heads
+        if(run.status!=='STOPPED') {
+          step.state='SUCCEEDED'
+          delete step.waitReason
+          joinChildren(run,step)
+        }
+      }
+      advance(run,definition,now)
+      return run
+    })
+  }
+
   async complete(scope: WorkflowScope, runId: string, stepId: string, result: WorkflowCompletion) {
     id(stepId)
-    record(result, ['leaseId', 'status', 'output', 'notStarted'])
+    record(result, ['leaseId', 'status', 'output', 'notStarted','dispatch','question'])
     if (result.notStarted !== undefined && (result.notStarted !== true || result.status !== 'failure')) reject('Invalid dispatch proof')
     const { leaseId, status } = result
     id(leaseId)
@@ -486,7 +634,7 @@ export class WorkflowEngine {
     const output = result.output === undefined ? undefined : structuredClone(validateHandoff(result.output))
     const completion: WorkflowCompletion = { leaseId, status, ...(output ? { output } : {}),
       ...(result.notStarted ? { notStarted: true } : {}) }
-    const completionHash = hashWorkflowValue(completion)
+    const completionHash = hashWorkflowValue({...completion,dispatch:result.dispatch,question:result.question})
     const run = await this.changeRun(scope, runId, 'execute', async (run, definition, now, tx) => {
       const step = run.steps.find(item => item.id === stepId)
       if (!step || step.leaseId !== leaseId) throw new WorkflowError('conflict')
@@ -503,9 +651,29 @@ export class WorkflowEngine {
       step.state = next
       if (output) step.output = output
       if (run.status !== 'STOPPED') {
-        if (next === 'SUCCEEDED' && step.phase === 'plan') {
+        if(next==='SUCCEEDED' && result.question && step.childId) {
+          const question=record(result.question,['text','answer'])
+          if(typeof question.text!=='string'|| !question.text.trim() || Buffer.byteLength(question.text)>1024) reject('Invalid question')
+          const parent=run.steps.find(s=>s.id===step.parentStepId)!
+          const max=nodeFor(run,parent).coordinator!.maxQuestions??2
+          step.questions=[...step.questions??[],question.text]
+          step.state='WAITING_APPROVAL'
+          step.waitReason='question'
+          if(step.questions.length<=max && typeof question.answer==='string') resumeChild(run,step,question.answer)
+        } else if (next==='SUCCEEDED' && nodeFor(run,step).coordinator) {
+          this.expandCoordinator(run,step,result.dispatch)
+        } else if (step.childId && next==='SUCCEEDED' && step.phase!=='plan') {
+          const node=nodeFor(run,step)
+          if(node.target && node.target.permission!=='read-only') {
+            step.mergeState='pending'
+            step.mergeApproved=executionMode(run,node)==='fast'
+            step.state='WAITING_APPROVAL'
+            step.waitReason='merge'
+          } else joinChildren(run,step)
+        } else if (next === 'SUCCEEDED' && step.phase === 'plan') {
           const write: WorkflowStep = { id: randomUUID(), nodeId: step.nodeId, state: 'WAITING_APPROVAL',
-            inputIds: [...step.inputIds, step.id], phase: 'execute', waitReason: 'approval' }
+            inputIds: [...step.inputIds, step.id], phase: 'execute', waitReason: 'approval',
+            ...(step.childId?{childId:step.childId,parentStepId:step.parentStepId!,childLaneId:step.childLaneId!,childGoal:step.childGoal!}:{}) }
           run.steps.push(write)
         } else if (!completion.notStarted && nodeFor(run, step).kind === 'cli' && next !== 'UNKNOWN' && step.phase !== 'plan') {
           finishCli(run, step, next === 'SUCCEEDED')
@@ -518,6 +686,22 @@ export class WorkflowEngine {
     return run
   }
 
+  private expandCoordinator(run:WorkflowRun,step:WorkflowStep,dispatch:WorkflowCompletion['dispatch']) {
+    const node=nodeFor(run,step), fence=node.coordinator!
+    if (!Array.isArray(dispatch) || !dispatch.length || dispatch.length>fence.maxChildren || dispatch.length>fence.maxBudget ||
+        dispatch.length+run.budgetUsed>run.graph.limits.maxBudget ||
+        dispatch.length+run.dispatchedSteps>run.graph.limits.maxSteps) throw new WorkflowError('invalid_request')
+    if (step.childId || step.joined) reject('Nested dispatch forbidden')
+    for(const job of dispatch) {
+      record(job,['laneId','goal'])
+      if(!fence.laneIds.includes(job.laneId) || typeof job.goal!=='string'||!job.goal.trim() ||
+         Buffer.byteLength(job.goal)>4096 || job.goal.includes('\0')) reject('Invalid subtask')
+      const childId=randomUUID()
+      run.steps.push({id:childId,childId,parentStepId:step.id,nodeId:step.nodeId,
+        childLaneId:job.laneId,childGoal:job.goal,state:'READY',inputIds:[step.id]})
+    }
+  }
+
   async decide(scope: WorkflowScope, runId: string, decision: WorkflowDecision) {
     await this.accessRun(scope, runId, 'approve')
     return this.db.transaction(async tx => {
@@ -528,8 +712,8 @@ export class WorkflowEngine {
 
   /** Caller verifies authorization on the supplied transaction before consuming its approval nonce. */
   async decideTx(tx: SqlExecutor, scope: DataScope, runId: string, decision: WorkflowDecision) {
-    record(decision, ['action', 'stepId'])
-    if (!['approve', 'retry', 'add_round', 'stop', 'mark_not_executed'].includes(decision.action)) reject('Invalid decision')
+    record(decision, ['action', 'stepId','answer'])
+    if (!['approve', 'retry', 'add_round', 'stop', 'mark_not_executed','answer'].includes(decision.action)) reject('Invalid decision')
     if (decision.stepId !== undefined) id(decision.stepId)
     await scopeLock(tx, scope)
     const row = await this.runRow(tx, scope, runId, true)
@@ -540,11 +724,12 @@ export class WorkflowEngine {
     const definition = deserialize(current)
     const now = this.now()
     await this.expireTx(tx, scope, run, now)
+    await this.checkPolicy(tx,run,definition)
     const apply = () => {
       if (decision.action === 'stop') {
-        if (run.status === 'SUCCEEDED') throw new WorkflowError('conflict')
+        if (run.status === 'SUCCEEDED' || run.status==='STOPPED' && !!decision.stepId) throw new WorkflowError('conflict')
         if (decision.stepId && !run.steps.some(step => step.id === decision.stepId && !terminal(step) &&
-          (!('source' in scope) || scope.source !== 'channel' || step.state === 'WAITING_APPROVAL'))) {
+          (step.state === 'WAITING_APPROVAL' && !step.mergeApproved || !run.plan && (!('source' in scope) || !['channel','device'].includes(String(scope.source)))))) {
           throw new WorkflowError('conflict')
         }
         run.status = 'STOPPED'
@@ -558,8 +743,17 @@ export class WorkflowEngine {
       const step = decision.stepId ? candidates.find(candidate => candidate.id === decision.stepId) :
         candidates.length === 1 ? candidates[0] : undefined
       if (!step) throw new WorkflowError('conflict')
-      if (decision.action === 'approve') {
-        if (step.waitReason === 'approval') {
+      step.decisionRevision=(step.decisionRevision??0)+1
+      if (decision.action==='answer') {
+        if(step.waitReason!=='question'||typeof decision.answer!=='string') throw new WorkflowError('conflict')
+        resumeChild(run,step,decision.answer)
+      } else if (decision.action === 'approve') {
+        if(step.waitReason==='question') throw new WorkflowError('conflict')
+        if(step.waitReason==='merge') {
+          if(step.mergeApproved || step.mergeState==='reviewing'||(step.mergeAttempt??0)>=3) throw new WorkflowError('conflict')
+          step.mergeApproved=true
+          step.mergeState='pending'
+        } else if (step.waitReason === 'approval') {
           step.approved = true
           step.state = 'READY'
           delete step.waitReason
@@ -580,7 +774,8 @@ export class WorkflowEngine {
       } else if (decision.action === 'retry') {
         step.resolution = 'replaced'
         run.steps.push({ id: randomUUID(), nodeId: step.nodeId, state: 'READY', inputIds: [...step.inputIds],
-          ...(step.phase ? { phase: step.phase } : {}), ...(step.approved ? { approved: true } : {}) })
+          ...(step.childId?{childId:step.childId,parentStepId:step.parentStepId!,childLaneId:step.childLaneId!,childGoal:step.childGoal!}:{}),
+          ...(step.phase ? { phase: step.phase } : {}), ...(!run.plan && step.approved ? { approved: true } : {}) })
       } else {
         const edge = loopEdges(run.graph).find(edge => edge.from === step.nodeId)
         if (!edge || step.waitReason !== 'loop_limit') throw new WorkflowError('conflict')

@@ -5,6 +5,9 @@ import { DshAcpTurn } from './hostCliDsh.js'
 import { sensitiveCliText } from './cliLiveWindow.js'
 
 type Spawned = ReturnType<typeof launch>
+type ScopedAcpRequest = HostCliRequest & { workspaceSlotId?: string }
+const releasesProcess = (request: ScopedAcpRequest) =>
+  request.mode === 'controlled_write' || request.workspaceSlotId !== undefined
 function launch(file: string, cwd: string, env: NodeJS.ProcessEnv) {
   return spawn(file, ['--profile', 'acp'], {
     cwd, env, shell: false, windowsHide: true, detached: process.platform !== 'win32',
@@ -12,7 +15,7 @@ function launch(file: string, cwd: string, env: NodeJS.ProcessEnv) {
   })
 }
 type Pending = {
-  request: HostCliRequest
+  request: ScopedAcpRequest
   resolve: (outcome: HostCliOutcome) => void
   digest: ReturnType<typeof createHash>
   consumed: number
@@ -66,7 +69,7 @@ export function createDshAcpPool(now: () => number, environment: () => NodeJS.Pr
     const { request } = current
     const text = protocol.output
     protocol.output = undefined
-    if (request.mode === 'controlled_write') stop(entry, 'native_writer_completed', true)
+    if (releasesProcess(request)) stop(entry, 'native_turn_completed', true)
     else {
       entry.timer = setTimeout(() => stop(entry, 'native_idle'), Math.min(30_000, Math.max(1, entry.deadline - now())))
       entry.timer.unref()
@@ -88,7 +91,7 @@ export function createDshAcpPool(now: () => number, environment: () => NodeJS.Pr
     let pending = ''
     child.on('error', () => stop(entry, 'native_launch_failed'))
     child.on('close', code => {
-      if (code === 0 && entry.current?.request.mode === 'controlled_write' && entry.protocol.terminal) finish(entry)
+      if (code === 0 && entry.current && releasesProcess(entry.current.request) && entry.protocol.terminal) finish(entry)
       else stop(entry, 'native_completion_unverified', true)
     })
     child.stdin.on('error', () => stop(entry, 'native_input_failed'))
@@ -110,17 +113,17 @@ export function createDshAcpPool(now: () => number, environment: () => NodeJS.Pr
         }
         if (entry.protocol.terminal) {
           if (pending || decoder.decode()) throw new Error()
-          if (current.request.mode === 'controlled_write') child.stdin.end()
+          if (releasesProcess(current.request)) child.stdin.end()
           else finish(entry)
         }
       } catch { stop(entry, 'malformed_native_output') }
     })
   }
 
-  async function run(file: string, cwd: string, request: HostCliRequest): Promise<HostCliOutcome> {
+  async function run(file: string, cwd: string, request: ScopedAcpRequest): Promise<HostCliOutcome> {
     if (closed || request.signal.aborted || request.expiresAt <= now()) return reason('native_authority_expired')
     const key = JSON.stringify([file, request.profile.sha256, request.profile.version, request.runId, cwd,
-      request.mode, !!request.allowNativeSubagents])
+      request.mode, !!request.allowNativeSubagents, request.workspaceSlotId])
     let existing: Entry | undefined
     if (request.sessionId) {
       existing = [...entries].find(e => e.protocol.sessionId === request.sessionId)

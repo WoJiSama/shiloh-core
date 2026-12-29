@@ -15,6 +15,9 @@ const usage = 256 * 1024
 const outputLimit = 16 * 1024 * 1024
 const sessionPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u
 const runPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u
+const slotPattern = /^slot-[a-f0-9]{48}$/u
+const childPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/u
+type ManagedHostCliRequest = HostCliRequest & { workspaceSlotId?: string; workspaceChildId?: string }
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const result = (status: HostCliOutcome['status'], reason: string, evidenceSha256 = hash(reason)): HostCliOutcome =>
@@ -84,7 +87,7 @@ function codexArgs(request: Pick<HostCliRequest, 'mode' | 'allowNativeSubagents'
 }
 export { codexArgs as buildHostCodexArgs }
 
-async function verifyWorktree(request: HostCliRequest, workspace: string): Promise<string> {
+async function verifyWorktree(request: ManagedHostCliRequest, workspace: string): Promise<string> {
   if (!request.runId || !runPattern.test(request.runId) || !request.worktreeRoot) throw new Error('controlled_worktree_required')
   const root = await canonical(request.worktreeRoot, true)
   function git(cwd: string, args: string[]) {
@@ -100,7 +103,8 @@ async function verifyWorktree(request: HostCliRequest, workspace: string): Promi
     git(root, ['rev-parse', '--show-toplevel']), git(root, ['symbolic-ref', 'HEAD']),
   ])
   if (!samePath(path.normalize(top), root) || !samePath(path.normalize(common), path.normalize(workspaceCommon)) ||
-      branch !== 'refs/heads/shiloh/run/' + request.runId) throw new Error('controlled_worktree_binding_mismatch')
+      branch !== (request.workspaceChildId ? 'refs/heads/shiloh/subtask/' + request.runId + '/' + request.workspaceChildId :
+        'refs/heads/shiloh/run/' + request.runId)) throw new Error('controlled_worktree_binding_mismatch')
   return root
 }
 
@@ -173,7 +177,7 @@ export function createHostCliAdapterRegistry(now: () => number = Date.now) {
     }
   }
 
-  async function run(request: HostCliRequest): Promise<HostCliOutcome> {
+  async function run(request: ManagedHostCliRequest): Promise<HostCliOutcome> {
     const denied = (reason: string): HostCliOutcome => ({ ...result('failed', reason), notStarted: true })
     let launching = false
     const { adapter, profile, mode, sessionId, signal, expiresAt } = request
@@ -181,7 +185,11 @@ export function createHostCliAdapterRegistry(now: () => number = Date.now) {
         request.modelEgress !== true || typeof request.prompt !== 'string' || !request.prompt.trim() ||
         request.prompt.includes('\0') || Buffer.byteLength(request.prompt) > usage || !Number.isSafeInteger(expiresAt) ||
         (sessionId !== undefined && !sessionPattern.test(sessionId)) || (adapter === 'codex' && sessionId && !uuid.test(sessionId)) ||
-        (request.allowNativeSubagents && mode !== 'controlled_write')) return denied('invalid_native_request')
+        (request.allowNativeSubagents && mode !== 'controlled_write') ||
+        (request.workspaceSlotId !== undefined && !slotPattern.test(request.workspaceSlotId)) ||
+        (request.workspaceChildId !== undefined && (!request.workspaceSlotId || !childPattern.test(request.workspaceChildId)))) {
+      return denied('invalid_native_request')
+    }
     if (signal.aborted || expiresAt <= now()) return denied('native_authority_expired')
     if (adapter === 'agy' && (agyBusy || !profile.agyIdle)) return denied('agy_slot_unavailable')
     if (adapter !== 'codex' && (profile.restrictedMode !== mode ||

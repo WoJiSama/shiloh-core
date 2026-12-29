@@ -188,6 +188,23 @@
       "executionId": "exec-1",
       "leaseGeneration": 2,
       "disposition": "accepted"
+    },
+    {
+      "type": "pet_state",
+      "revision": 2,
+      "state": "idle",
+      "reason": "quiet"
+    },
+    {
+      "type": "pet_action",
+      "requestId": "pet-1",
+      "action": "status"
+    },
+    {
+      "type": "pet_reply",
+      "requestId": "pet-1",
+      "ok": true,
+      "message": "ok"
     }
   ],
   "invalidShape": [
@@ -346,6 +363,26 @@
       "indicator": "quiet",
       "revision": 1,
       "extra": true
+    },
+    {
+      "type": "pet_state",
+      "revision": 2,
+      "state": "idle",
+      "reason": "quiet",
+      "unexpected": true
+    },
+    {
+      "type": "pet_action",
+      "requestId": "pet-1",
+      "action": "status",
+      "unexpected": true
+    },
+    {
+      "type": "pet_reply",
+      "requestId": "pet-1",
+      "ok": true,
+      "message": "ok",
+      "unexpected": true
     }
   ],
   "invalidValues": [
@@ -528,6 +565,11 @@
       "briefingSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "adapter": "dsh",
       "mode": "controlled_write"
+    },
+    {
+      "type": "pet_action",
+      "requestId": "pet-2",
+      "action": "screenshot"
     }
   ]
 }

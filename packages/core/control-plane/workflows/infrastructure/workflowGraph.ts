@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { parse, stringify } from 'yaml'
-import type { WorkflowEdge, WorkflowGraph, WorkflowHandoff, WorkflowTaskBook } from '../../../contracts/workflows.js'
+import type { WorkflowEdge, WorkflowGraph, WorkflowHandoff, WorkflowTaskBook, WorkflowBinding, WorkflowLane, WorkflowDefinition, WorkflowTrigger, ExecutionMode, ExecutionPlan, WorkflowRun, WorkflowStep, WorkflowNode } from '../../../contracts/workflows.js'
 
 export class WorkflowError extends Error {
   constructor(readonly code: 'invalid_request' | 'forbidden' | 'not_found' | 'conflict', message: string = code) {
@@ -94,11 +94,36 @@ export function validateHandoff(value: unknown): WorkflowHandoff {
   return input as WorkflowHandoff
 }
 
-function validateNode(value: unknown) {
-  const node = record(value, ['id', 'kind', 'label', 'x', 'y', 'goal', 'target', 'condition', 'loopLimit', 'cost', 'agentId', 'triggerMode', 'schedule'])
+function validateNode(value: unknown, lanes?: readonly WorkflowLane[]) {
+  const node = record(value, ['id', 'kind', 'label', 'x', 'y', 'goal', 'target', 'condition', 'loopLimit', 'cost', 'agentId', 'triggerMode', 'schedule', ...(lanes ? ['laneId', 'fresh', 'mode', 'coordinator'] : [])])
   id(node.id)
   text(node.label, 256)
-  choice(node.kind, ['trigger', 'cli', 'agent', 'if', 'approval', 'finish'])
+  if (lanes) {
+    choice(node.kind,['action','coordinator','if','approval','trigger','finish','notify'])
+    const lane=lanes.find(item=>item.id===node.laneId)
+    if (!lane || Object.hasOwn(node,'target') || Object.hasOwn(node,'agentId')) reject('Only lanes bind actors')
+    if (node.mode!==undefined) validateMode(node.mode)
+    if (node.fresh!==undefined && typeof node.fresh!=='boolean') reject('Invalid isolation')
+    if (node.kind==='action' && ['human','system'].includes(lane.binding.kind)) reject('An action needs an executor')
+    if (node.kind==='coordinator') {
+      if (lane.binding.kind==='human') reject('Coordinator cannot use a manual lane')
+      const f=record(node.coordinator,['deviceIds','laneIds','tools','maxChildren','maxParallel','maxBudget','maxQuestions'])
+      for (const field of ['deviceIds','laneIds','tools']) {
+        const values=f[field]
+        array(values,64)
+        values.forEach(value=>id(value))
+        if (new Set(values).size!==values.length) reject('Duplicate coordinator target')
+      }
+      for (const tool of f.tools as string[]) choice(tool,['agy','codex','deepseekHarness'])
+      const targets=f.laneIds as string[]
+      if (!targets.length || targets.some(key=>key===lane.id || !lanes.some(l=>l.id===key))) reject('Invalid coordinator lane')
+      integer(f.maxChildren,1,32)
+      integer(f.maxParallel,1,Math.min(8,f.maxChildren))
+      integer(f.maxBudget,1,1e9)
+      if (f.maxQuestions!==undefined) integer(f.maxQuestions,0,4)
+      text(node.goal,4096)
+    } else if (node.coordinator!==undefined) reject('Unexpected coordinator')
+  } else choice(node.kind, ['trigger', 'cli', 'agent', 'if', 'approval', 'finish'])
   for (const position of [node.x, node.y]) {
     if (position !== undefined && (typeof position !== 'number' || !Number.isFinite(position) || Math.abs(position) > 1e6)) {
       reject('Invalid node position')
@@ -121,7 +146,7 @@ function validateNode(value: unknown) {
     id(node.agentId)
   }
   if (node.cost !== undefined) {
-    if (node.kind !== 'cli' && node.kind !== 'agent') reject('Unexpected node budget')
+    if (!['cli','agent','action','coordinator'].includes(String(node.kind))) reject('Unexpected node budget')
     integer(node.cost, 1, 1e9)
   }
   if (node.kind === 'trigger') {
@@ -142,7 +167,7 @@ function validateNode(value: unknown) {
     }
   } else if (node.condition !== undefined) reject('Unexpected IF settings')
   if (node.loopLimit !== undefined) {
-    if (node.kind !== 'if' && node.kind !== 'cli') reject('Unexpected loop bound')
+    if (node.kind !== 'if' && node.kind !== 'cli' && node.kind !== 'action') reject('Unexpected loop bound')
     integer(node.loopLimit, 1, 32)
   }
 }
@@ -173,11 +198,19 @@ export function reachable(edges: readonly WorkflowEdge[], from: string, to: stri
 
 export function loopEdges(graph: WorkflowGraph) {
   return graph.edges.filter(edge => (edge.when === 'FAIL' && reachable(graph.edges, edge.to, edge.from)) ||
-    (edge.from === edge.to && graph.nodes.some(node => node.id === edge.from && node.kind === 'cli')))
+    (edge.from === edge.to && graph.nodes.some(node => node.id === edge.from && (node.kind === 'cli' || node.kind === 'action'))))
 }
 
 export function validateGraph(value: unknown): WorkflowGraph {
-  const input = record(value, ['id', 'title', 'nodes', 'edges', 'limits'])
+  const input = record(value, ['id', 'title', 'nodes', 'edges', 'limits','version','lanes','projectId'])
+  let lanes:WorkflowLane[]|undefined
+  if(input.version===2) {
+    array(input.lanes,64)
+    if(!input.lanes.length) reject('Missing lanes')
+    lanes=input.lanes.map(validateLane)
+    if(new Set(lanes.map(l=>l.id)).size!==lanes.length) reject('Duplicate lane')
+    if(input.projectId!==undefined) id(input.projectId)
+  } else if(input.version!==undefined || input.lanes!==undefined || input.projectId!==undefined) reject('Unsupported workflow version')
   id(input.id)
   text(input.title, 256)
   const limits = record(input.limits, ['maxSteps', 'maxBudget', 'maxTimeMs'])
@@ -186,9 +219,10 @@ export function validateGraph(value: unknown): WorkflowGraph {
   integer(limits.maxTimeMs, 1000, 7 * 24 * 60 * 60_000)
   array(input.nodes, 64)
   array(input.edges, 192)
-  input.nodes.forEach(validateNode)
+  input.nodes.forEach(node=>validateNode(node,lanes))
   input.edges.forEach(validateEdge)
   const graph = input as unknown as WorkflowGraph
+  if (lanes) checkFence(graph, Object.fromEntries(lanes.map(l=>[l.id,l.binding])))
   const nodes = new Map(graph.nodes.map(node => [node.id, node]))
   const trigger = graph.nodes.filter(node => node.kind === 'trigger')
   if (trigger.length !== 1 || !graph.nodes.some(node => node.kind === 'finish') || nodes.size !== graph.nodes.length ||
@@ -231,4 +265,119 @@ export function exportWorkflowGraph(graph: WorkflowGraph, format: 'json' | 'yaml
   if (format !== 'json' && format !== 'yaml') reject('Invalid workflow format')
   const validated = validateGraph(graph)
   return format === 'json' ? JSON.stringify(validated, null, 2) : stringify(validated)
+}
+
+const modes = ['review','auto','fast'] as const
+export function validateMode(mode:unknown):asserts mode is ExecutionMode { choice(mode,modes) }
+export function restrictMode(base:ExecutionMode,...requested:(ExecutionMode|undefined)[]) {
+  return requested.reduce<ExecutionMode>((current,next)=>next && modes.indexOf(next)<modes.indexOf(current)?next:current,base)
+}
+function validateBinding(value:unknown):WorkflowBinding {
+  const b=record(value,['kind','target','deviceId','personaId','repositoryId','model'])
+  switch(b.kind) {
+    case 'cli': {
+      record(b,['kind','target','repositoryId'])
+      validateNode({id:'lane',label:'executor',kind:'cli',target:b.target})
+      if (b.repositoryId!==undefined) id(b.repositoryId)
+      const target=b.target as NonNullable<WorkflowNode['target']>
+      if (target.tool==='agy' && (target.permission!=='read-only'||target.continueSession)) reject('Unsupported CLI capability')
+      break
+    }
+    case 'role':
+      record(b,['kind','personaId','deviceId'])
+      id(b.personaId)
+      if (b.deviceId!==undefined) id(b.deviceId)
+      break
+    case 'model':
+      record(b,['kind','model'])
+      text(b.model,128)
+      break
+    case 'system': case 'human': record(b,['kind']); break
+    default: reject('Invalid lane binding')
+  }
+  return b as WorkflowBinding
+}
+function validateLane(value:unknown) {
+  const lane=record(value,['id','label','binding','mode','continueSession'])
+  id(lane.id)
+  text(lane.label,256)
+  if(lane.mode!==undefined) validateMode(lane.mode)
+  if(lane.continueSession!==undefined && typeof lane.continueSession!=='boolean') reject('Invalid lane continuity')
+  validateBinding(lane.binding)
+  return lane as WorkflowLane
+}
+function checkFence(graph:WorkflowGraph,bindings:Record<string,WorkflowBinding>) {
+  for (const node of graph.nodes) {
+    const fence=node.coordinator
+    if(!fence) continue
+    if(fence.maxBudget>graph.limits.maxBudget) reject('Coordinator exceeds run budget')
+    for (const key of fence.laneIds) {
+      const b=bindings[key]
+      if(!b || b.kind==='human'||b.kind==='system') reject('Invalid dispatch destination')
+      if(b.kind==='cli' && (!fence.deviceIds.includes(b.target.deviceId) || !fence.tools.includes(b.target.tool) ||
+        b.target.allowNativeSubagents || (b.target.permission!=='read-only' && (!graph.projectId || !b.repositoryId)))) reject('Outside dispatch fence')
+      if(b.kind==='role' && b.deviceId && !fence.deviceIds.includes(b.deviceId)) reject('Outside device fence')
+    }
+  }
+}
+export function convertWorkflowGraph(value:unknown):WorkflowGraph {
+  const graph=structuredClone(validateGraph(value))
+  if(graph.version===2) return graph
+  const lanes:WorkflowLane[]=[]
+  const mapping=new Map<string,string>()
+  const nodes=graph.nodes.map(({target,agentId,kind,...node},i):WorkflowNode=>{
+    const binding:WorkflowBinding=target ? {kind:'cli',target} : kind==='agent' ? {kind:'role',personaId:agentId??'default'} :
+      {kind:kind==='approval'?'human':'system'}
+    const key=hashWorkflowValue(binding)
+    let laneId=mapping.get(key)
+    if(!laneId) {
+      laneId='lane-'+(lanes.length+1)
+      mapping.set(key,laneId)
+      lanes.push({id:laneId,label:target?.tool??agentId??binding.kind,binding,
+        ...(target?{continueSession:target.continueSession===true}:{})})
+    }
+    return {...node,kind:kind==='cli'||kind==='agent'?'action':kind,laneId,x:lanes.findIndex(l=>l.id===laneId)*260+56,y:72+i*134}
+  })
+  return validateGraph({...graph,version:2,lanes,nodes})
+}
+export function resolveExecutionPlan(definition:Pick<WorkflowDefinition,'graph'|'revision'|'hash'>,input:WorkflowTrigger,
+  policy:{mode:ExecutionMode;revision:number}):ExecutionPlan {
+  const {graph,revision,hash}=definition
+  const lanes=graph.lanes??[]
+  const replacements=input.bindings===undefined ? {} : record(input.bindings,lanes.map(l=>l.id))
+  if (input.mode!==undefined) validateMode(input.mode)
+  if (graph.version===2 && !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/u.test(input.requestId)) reject('Unsafe task identifier')
+  const bindings=Object.fromEntries(lanes.map(lane=>{
+    const binding=Object.hasOwn(replacements,lane.id)?validateBinding(replacements[lane.id]):lane.binding
+    if ((['human','system'].includes(lane.binding.kind) || ['human','system'].includes(binding.kind)) && lane.binding.kind!==binding.kind)
+      reject('Incompatible lane binding')
+    return [lane.id,binding]
+  }))
+  checkFence(graph,bindings)
+  const snapshot={revision,hash,bindings,mode:restrictMode(policy.mode,input.mode),policyRevision:policy.revision,
+    ...(graph.projectId ? {projectId:graph.projectId}:{})}
+  return {...snapshot,fingerprint:hashWorkflowValue({...snapshot,taskBook:input.taskBook})}
+}
+export function effectiveNode(run:WorkflowRun, step:WorkflowStep):WorkflowNode {
+  const original=run.graph.nodes.find(item=>item.id===step.nodeId)!
+  if(!run.plan) return original
+  const laneId=step.childLaneId??original.laneId!
+  const binding=run.plan.bindings[laneId]!
+  if(!step.childId && original.kind!=='action' && original.kind!=='coordinator') return original
+  const node:WorkflowNode=step.childId?{id:original.id,kind:'action',label:original.label,laneId,goal:step.childGoal!,fresh:true}:original
+  if(binding.kind==='cli') {
+    const lane=run.graph.lanes!.find(item=>item.id===laneId)!
+    const target={...binding.target,continueSession:!node.fresh && binding.target.tool!=='agy' && lane.continueSession!==false}
+    if(original.kind==='coordinator') target.allowNativeSubagents=false
+    if(node.kind==='coordinator') { target.permission='read-only';target.continueSession=false }
+    return {...node,kind:'cli',target}
+  }
+  return {...node,kind:'agent',agentId:binding.kind==='role'?binding.personaId:'platform'}
+}
+export function executionMode(run:WorkflowRun,node:WorkflowNode):ExecutionMode {
+  return restrictMode(run.plan?.mode??'auto',run.graph.lanes?.find(l=>l.id===node.laneId)?.mode,node.mode)
+}
+export function boundTargets(graph:WorkflowGraph) {
+  return graph.lanes ? graph.lanes.flatMap(l=>l.binding.kind==='cli'?[l.binding.target]:[]) :
+    graph.nodes.flatMap(n=>n.target?[n.target]:[])
 }

@@ -2,7 +2,7 @@ import type { IncomingMessage, Server } from 'node:http'
 import type { Duplex } from 'node:stream'
 import type { TLSSocket } from 'node:tls'
 import WebSocket, { WebSocketServer } from 'ws'
-import type { Cancel, CliInterrupt, CliInterruptAck, CliLive, CliTurnOffer, DeviceProtocolV2Frame, Job, LiveCredit, NotificationState, Receipt, Stream, WatchStart, WatchStop, WorkspaceOpenIde, WorkspaceOpenIdeAck } from '../../../contracts/deviceProtocolV2.js'
+import type { PetState, PetAction, PetReply, Cancel, CliInterrupt, CliInterruptAck, CliLive, CliTurnOffer, DeviceProtocolV2Frame, Job, LiveCredit, NotificationState, Receipt, Stream, WatchStart, WatchStop, WorkspaceOpenIde, WorkspaceOpenIdeAck } from '../../../contracts/deviceProtocolV2.js'
 import {
   DEVICE_PROTOCOL_V2_MAX_FRAME_BYTES,
   DEVICE_PROTOCOL_V2_PATH,
@@ -13,8 +13,8 @@ import {
 } from '../domain/deviceProtocolV2.js'
 
 type Dispatch = Job | Cancel
-type LiveSend = CliTurnOffer | CliInterrupt | LiveCredit | WatchStart | WatchStop | WorkspaceOpenIde | NotificationState
-type LiveReceive = CliLive | CliInterruptAck | WorkspaceOpenIdeAck
+type LiveSend = PetState | PetReply | CliTurnOffer | CliInterrupt | LiveCredit | WatchStart | WatchStop | WorkspaceOpenIde | NotificationState
+type LiveReceive = PetAction | CliLive | CliInterruptAck | WorkspaceOpenIdeAck
 const liveCapabilities = {
   cli_turn_offer: 'cli.turn.v1',
   cli_interrupt: 'cli.interrupt.v1',
@@ -26,6 +26,7 @@ const liveCapabilities = {
   workspace_open_ide: 'workspace.open_ide.v1',
   workspace_open_ide_ack: 'workspace.open_ide.v1',
   notification_state: 'notification.state.v1',
+  pet_action: 'desktop.pet.v1', pet_reply: 'desktop.pet.v1', pet_state: 'desktop.pet.v1',
 } as const
 type Awaitable<T> = T | Promise<T>
 type DeviceReceipt = Omit<Receipt, 'type'> & { readonly deviceId: string }
@@ -307,7 +308,7 @@ export function createWsDeviceV2Server(options: WsDeviceV2ServerOptions) {
         if (!authenticated(connection)) return false
         if (frame.type === 'heartbeat') return true
         if (frame.type === 'stream') return receiveStream(connection, frame)
-        if (frame.type === 'cli_live' || frame.type === 'cli_interrupt_ack' || frame.type === 'workspace_open_ide_ack') {
+        if (frame.type === 'pet_action' || frame.type === 'cli_live' || frame.type === 'cli_interrupt_ack' || frame.type === 'workspace_open_ide_ack') {
           const { deviceId, capabilities } = connection.identity
           const capability = liveCapabilities[frame.type]
           if (!options.onLive || !capabilities.has(capability) || options.allowCapability?.(deviceId, capability) === false) {

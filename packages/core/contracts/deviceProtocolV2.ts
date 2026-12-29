@@ -126,6 +126,7 @@ export interface CliTurnOffer {
   readonly workflowResumeId?: Identifier
   readonly runId?: Identifier
   readonly worktreeId?: Identifier
+  readonly childId?: Identifier
 }
 
 export interface CliInterrupt {
@@ -195,7 +196,39 @@ export interface NotificationState {
   readonly revision: number
 }
 
-export type DeviceProtocolV2Frame = Hello | Welcome | Heartbeat | Stream | Receipt | ReceiptAck | Job | Cancel | CliTurnOffer | CliInterrupt | CliInterruptAck | CliLive | LiveCredit | WorkspaceOpenIde | WorkspaceOpenIdeAck | WatchStart | WatchStop | NotificationState
+export interface PetState {
+  readonly type: "pet_state"
+  readonly enabled?: boolean
+  readonly revision: number
+  readonly state: "idle" | "working" | "alert" | "success"
+  readonly reason: "quiet" | "approval" | "loop" | "priority"
+  readonly runId?: Identifier
+  readonly stepId?: Identifier
+  readonly challenge?: Identifier
+  readonly title?: string
+}
+
+export interface PetAction {
+  readonly type: "pet_action"
+  readonly requestId: Identifier
+  readonly action: "approve" | "reject" | "add_round" | "status" | "chat" | "workflow" | "device" | "draft"
+  readonly runId?: Identifier
+  readonly stepId?: Identifier
+  readonly challenge?: Identifier
+  readonly message?: string
+  readonly target?: Identifier
+  readonly attachmentId?: Identifier
+}
+
+export interface PetReply {
+  readonly type: "pet_reply"
+  readonly requestId: Identifier
+  readonly ok: boolean
+  readonly message: string
+  readonly runId?: Identifier
+}
+
+export type DeviceProtocolV2Frame = Hello | Welcome | Heartbeat | Stream | Receipt | ReceiptAck | Job | Cancel | CliTurnOffer | CliInterrupt | CliInterruptAck | CliLive | LiveCredit | WorkspaceOpenIde | WorkspaceOpenIdeAck | WatchStart | WatchStop | NotificationState | PetState | PetAction | PetReply
 
 export const DEVICE_PROTOCOL_V2_MAX_FRAME_BYTES = 16384
 
@@ -256,6 +289,15 @@ export const deviceProtocolV2Schema = {
     },
     {
       "$ref": "#/$defs/NotificationState"
+    },
+    {
+      "$ref": "#/$defs/PetState"
+    },
+    {
+      "$ref": "#/$defs/PetAction"
+    },
+    {
+      "$ref": "#/$defs/PetReply"
     }
   ],
   "$defs": {
@@ -787,6 +829,9 @@ export const deviceProtocolV2Schema = {
         },
         "worktreeId": {
           "$ref": "#/$defs/Identifier"
+        },
+        "childId": {
+          "$ref": "#/$defs/Identifier"
         }
       },
       "if": {
@@ -1085,6 +1130,140 @@ export const deviceProtocolV2Schema = {
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        }
+      }
+    },
+    "PetState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "revision",
+        "state",
+        "reason"
+      ],
+      "properties": {
+        "type": {
+          "const": "pet_state"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "idle",
+            "working",
+            "alert",
+            "success"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "quiet",
+            "approval",
+            "loop",
+            "priority"
+          ]
+        },
+        "runId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "stepId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "challenge": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      }
+    },
+    "PetAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "requestId",
+        "action"
+      ],
+      "properties": {
+        "type": {
+          "const": "pet_action"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "approve",
+            "reject",
+            "add_round",
+            "status",
+            "chat",
+            "workflow",
+            "device",
+            "draft"
+          ]
+        },
+        "runId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "stepId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "challenge": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3200
+        },
+        "target": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "attachmentId": {
+          "$ref": "#/$defs/Identifier"
+        }
+      }
+    },
+    "PetReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "requestId",
+        "ok",
+        "message"
+      ],
+      "properties": {
+        "type": {
+          "const": "pet_reply"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3200
+        },
+        "runId": {
+          "$ref": "#/$defs/Identifier"
         }
       }
     }
