@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/hespera/hespera-wordmark-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/hespera/hespera-wordmark-light.svg" />
+    <img alt="Hespera" src="./docs/assets/hespera/hespera-wordmark-dark.svg" width="380" />
+  </picture>
+</p>
+
 # Shiloh v2
 
 [简体中文](README.md)

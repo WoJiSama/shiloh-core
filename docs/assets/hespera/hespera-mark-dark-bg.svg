@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <linearGradient id="td-star" x1="176" y1="120" x2="340" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="48%" stop-color="#FDF4DC"/>
+      <stop offset="100%" stop-color="#EEB65A"/>
+    </linearGradient>
+    <linearGradient id="td-orbit" x1="256" y1="176" x2="256" y2="336" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#87A4DB" stop-opacity="0.38"/>
+      <stop offset="50%" stop-color="#B5CCF5" stop-opacity="0.72"/>
+      <stop offset="80%" stop-color="#EBF3FF" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#F7CE7D" stop-opacity="1"/>
+    </linearGradient>
+    <clipPath id="td-back"><rect x="0" y="0" width="512" height="256"/></clipPath>
+    <clipPath id="td-front"><rect x="0" y="256" width="512" height="256"/></clipPath>
+  </defs>
+
+  <g transform="rotate(-26 256 256)">
+    <ellipse cx="256" cy="256" rx="206" ry="79" stroke="url(#td-orbit)" stroke-width="9.5" clip-path="url(#td-back)"/>
+    <circle cx="179" cy="183" r="10.5" fill="#C8DEFF"/>
+  </g>
+
+  <path d="M 256 96 C 256 212, 290 256, 388 256 C 290 256, 256 300, 256 416 C 256 300, 222 256, 124 256 C 222 256, 256 212, 256 96 Z" fill="url(#td-star)"/>
+  <path d="M 256 156 C 256 228, 277 256, 334 256 C 277 256, 256 284, 256 356 C 256 284, 235 256, 178 256 C 235 256, 256 228, 256 156 Z" fill="#FFFFFF" opacity="0.72"/>
+
+  <g transform="rotate(-26 256 256)">
+    <ellipse cx="256" cy="256" rx="206" ry="79" stroke="url(#td-orbit)" stroke-width="9.5" clip-path="url(#td-front)"/>
+    <circle cx="436" cy="294" r="16" fill="#F8D080"/>
+    <circle cx="68" cy="288" r="12" fill="#D2E4FF"/>
+  </g>
+</svg>

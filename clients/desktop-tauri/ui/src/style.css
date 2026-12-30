@@ -42,8 +42,8 @@ button, input, select, textarea, a, summary { outline-offset: 3px; }
 .shell[data-theme="dark"][data-accent="blue"] { --accent: #a8d8fb; --tint: #213848; }
 
 .titlebar { display: flex; align-items: center; gap: 9px; min-height: 47px; padding: 5px 12px; border-bottom: 1px solid var(--line); user-select: none; }
-.brand { flex: 1; font-weight: 700; letter-spacing: .07em; }
-.brand-mark { color: var(--accent); display: inline-grid; place-items: center; width: 23px; height: 23px; background: var(--tint); border-radius: 7px; pointer-events: none; }
+.brand { flex: 1; display: inline-flex; align-items: center; gap: 7px; font-weight: 700; letter-spacing: .07em; }
+.brand-mark { display: inline-grid; place-items: center; width: 24px; height: 24px; background: transparent; border-radius: 6px; overflow: hidden; pointer-events: none; flex: none; }
 .status { color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
 .status i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 .status.online i { background: var(--accent); }

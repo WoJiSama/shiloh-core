@@ -6,6 +6,7 @@ import {
   type CaptureDisplay, type CaptureResult, type PetCommand, type PetReply, type PetStatus, type WorkflowOption,
 } from './companion'
 import { screenshotUrl } from './local'
+import HesperaMark from './HesperaMark.vue'
 
 interface ChatEntry {
   id: string
@@ -196,7 +197,7 @@ onUnmounted(() => { closed = true; dispose?.() })
 <template>
   <div class="commander-window" @keydown.esc="close">
     <header class="commander-header" data-tauri-drag-region>
-      <span class="commander-mark" data-tauri-drag-region aria-hidden="true">✦</span>
+      <span class="commander-mark" data-tauri-drag-region aria-hidden="true"><HesperaMark /></span>
       <h1 data-tauri-drag-region>{{ l.commander }}</h1>
       <button type="button" class="companion-icon" :aria-label="l.settings" @click="settings">⚙</button>
       <button type="button" @click="setLocale(locale === 'zh-CN' ? 'en-US' : 'zh-CN')">{{ locale === 'zh-CN' ? 'EN' : '中文' }}</button>

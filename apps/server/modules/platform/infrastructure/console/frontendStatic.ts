@@ -9,7 +9,16 @@ const MIME:Record<string,string> = {
   ".jpeg": "image/jpeg", ".webp": "image/webp", ".ico": "image/x-icon",
   ".woff": "font/woff", ".woff2": "font/woff2", ".map": "application/json; charset=utf-8"
 }
-const ROOT_PWA_FILES = new Set(["/manifest.webmanifest", "/sw.js"])
+const ROOT_PWA_FILES = new Set([
+  "/manifest.webmanifest",
+  "/sw.js",
+  "/favicon.svg",
+  "/favicon.ico",
+  "/favicon-32.png",
+  "/apple-touch-icon.png",
+  "/icon-192.png",
+  "/icon-512.png"
+])
 
 export function serveFrontend(req:import("node:http").IncomingMessage, res:import("node:http").ServerResponse, pathname:string, distDirectory:string) {
   const isRootPwa = ROOT_PWA_FILES.has(pathname)

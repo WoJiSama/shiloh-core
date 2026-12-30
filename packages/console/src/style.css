@@ -312,12 +312,12 @@ small {
 .brand-mark {
   width: var(--sp-8);
   height: var(--sp-8);
-  background: var(--c-selected);
-  color: var(--c-accent);
-  border: 1px solid var(--c-border-accent);
+  background: transparent;
+  border: 0;
   border-radius: var(--radius-md);
   display: grid;
   place-items: center;
+  overflow: hidden;
   flex: none;
 }
 .navigation {

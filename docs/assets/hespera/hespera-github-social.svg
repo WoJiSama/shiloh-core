@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" fill="none">
+  <defs>
+    <radialGradient id="og-bg" cx="26%" cy="44%" r="86%">
+      <stop offset="0%" stop-color="#1A2B5B"/>
+      <stop offset="48%" stop-color="#0A1022"/>
+      <stop offset="100%" stop-color="#04070F"/>
+    </radialGradient>
+    <radialGradient id="og-hero-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FAD48B" stop-opacity="0.24"/>
+      <stop offset="48%" stop-color="#5B80FF" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#0A1022" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="og-tile-bg" x1="120" y1="180" x2="400" y2="460" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D3166"/>
+      <stop offset="55%" stop-color="#0C142B"/>
+      <stop offset="100%" stop-color="#050914"/>
+    </linearGradient>
+    <linearGradient id="og-tile-rim" x1="120" y1="180" x2="400" y2="460" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E4EEFF" stop-opacity="0.46"/>
+      <stop offset="48%" stop-color="#7692C9" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FAD48B" stop-opacity="0.42"/>
+    </linearGradient>
+    <linearGradient id="og-star" x1="210" y1="230" x2="310" y2="410" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="48%" stop-color="#FDF4DC"/>
+      <stop offset="100%" stop-color="#EEB65A"/>
+    </linearGradient>
+    <linearGradient id="og-orbit" x1="260" y1="276" x2="260" y2="364" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7B96CC" stop-opacity="0.32"/>
+      <stop offset="50%" stop-color="#B0C8F2" stop-opacity="0.65"/>
+      <stop offset="80%" stop-color="#EAF2FF" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#F7CE7D" stop-opacity="1"/>
+    </linearGradient>
+    <linearGradient id="og-title" x1="468" y1="210" x2="960" y2="290" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="70%" stop-color="#E8F0FF"/>
+      <stop offset="100%" stop-color="#F8D896"/>
+    </linearGradient>
+    <radialGradient id="og-halo-gold" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FAD48B" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#FAD48B" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="og-halo-ice" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#C6DCFF" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#9BB8F0" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="og-tile-clip"><rect x="120" y="180" width="280" height="280" rx="66"/></clipPath>
+    <clipPath id="og-back"><rect x="120" y="180" width="280" height="140"/></clipPath>
+    <clipPath id="og-front"><rect x="120" y="320" width="280" height="140"/></clipPath>
+    <filter id="og-glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="6" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <!-- Deep celestial canvas -->
+  <rect width="1280" height="640" fill="url(#og-bg)"/>
+
+  <!-- Subtle architectural constellation backdrop arcs -->
+  <circle cx="260" cy="320" r="300" stroke="#9DB6E8" stroke-opacity="0.08" stroke-width="1.2"/>
+  <circle cx="260" cy="320" r="460" stroke="#9DB6E8" stroke-opacity="0.06" stroke-width="1.2"/>
+  <circle cx="260" cy="320" r="640" stroke="#FAD48B" stroke-opacity="0.05" stroke-width="1.2"/>
+  <circle cx="260" cy="320" r="240" fill="url(#og-hero-glow)"/>
+
+  <!-- Whisper-quiet starfield accents -->
+  <circle cx="92" cy="112" r="2.2" fill="#DCE8FF" opacity="0.55"/>
+  <circle cx="486" cy="94" r="1.8" fill="#F8DDA0" opacity="0.50"/>
+  <circle cx="1148" cy="134" r="2.6" fill="#DCE8FF" opacity="0.55"/>
+  <circle cx="1040" cy="528" r="2.2" fill="#F8DDA0" opacity="0.45"/>
+  <circle cx="164" cy="548" r="2" fill="#C4D7FF" opacity="0.45"/>
+  <circle cx="718" cy="130" r="1.6" fill="#C4D7FF" opacity="0.35"/>
+  <circle cx="1192" cy="382" r="1.8" fill="#C4D7FF" opacity="0.38"/>
+
+  <!-- Hero Orbital Star Tile (centered at 260, 320) -->
+  <g clip-path="url(#og-tile-clip)">
+    <rect x="120" y="180" width="280" height="280" fill="url(#og-tile-bg)"/>
+    <circle cx="260" cy="320" r="108" fill="url(#og-hero-glow)"/>
+
+    <g transform="rotate(-26 260 320)">
+      <ellipse cx="260" cy="320" rx="103" ry="39.5" stroke="url(#og-orbit)" stroke-width="4.2" clip-path="url(#og-back)"/>
+      <circle cx="221.4" cy="283.3" r="12" fill="url(#og-halo-ice)"/>
+      <circle cx="221.4" cy="283.3" r="4.8" fill="#C8DEFF"/>
+    </g>
+
+    <g filter="url(#og-glow)">
+      <path d="M 260 243 C 260 299, 276.5 320, 324 320 C 276.5 320, 260 341, 260 397 C 260 341, 243.5 320, 196 320 C 243.5 320, 260 299, 260 243 Z" fill="url(#og-star)"/>
+    </g>
+    <path d="M 260 272 C 260 307, 270 320, 298 320 C 270 320, 260 333, 260 368 C 260 333, 250 320, 222 320 C 250 320, 260 307, 260 272 Z" fill="#FFFFFF" opacity="0.72"/>
+
+    <g transform="rotate(-26 260 320)">
+      <ellipse cx="260" cy="320" rx="103" ry="39.5" stroke="url(#og-orbit)" stroke-width="4.4" clip-path="url(#og-front)"/>
+      <circle cx="350.2" cy="339.1" r="18" fill="url(#og-halo-gold)"/>
+      <circle cx="350.2" cy="339.1" r="7.6" fill="#F8D284"/>
+      <circle cx="165.8" cy="336.2" r="14" fill="url(#og-halo-ice)"/>
+      <circle cx="165.8" cy="336.2" r="5.8" fill="#D5E6FF"/>
+    </g>
+  </g>
+  <rect x="121" y="181" width="278" height="278" rx="65" stroke="url(#og-tile-rim)" stroke-width="2"/>
+
+  <!-- Right-side Hero Typography -->
+  <text x="466" y="216" font-family="'Segoe UI', Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="600" letter-spacing="4.2" fill="#F5CB7A">PERSONAL AI CONTROL PLANE</text>
+  <text x="462" y="314" font-family="'Segoe UI', Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="94" font-weight="600" letter-spacing="-2.2" fill="url(#og-title)">Hespera</text>
+  <text x="466" y="370" font-family="'Segoe UI', Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="25" font-weight="400" fill="#B5C6E4">Orchestrate your devices, native CLIs, quotas, and 24/7 tasks.</text>
+
+  <!-- Minimal capability pills (optically balanced left/right padding) -->
+  <g transform="translate(466, 412)">
+    <rect x="0" y="0" width="152" height="40" rx="20" fill="#132042" stroke="#395287" stroke-width="1.2"/>
+    <circle cx="22" cy="20" r="4" fill="#FAD48B"/>
+    <text x="36" y="25.5" font-family="'Segoe UI', Inter, -apple-system, Arial, sans-serif" font-size="15.5" font-weight="500" fill="#E6EEFF">Multi-Device</text>
+
+    <rect x="166" y="0" width="138" height="40" rx="20" fill="#132042" stroke="#395287" stroke-width="1.2"/>
+    <circle cx="188" cy="20" r="4" fill="#9AC0FF"/>
+    <text x="202" y="25.5" font-family="'Segoe UI', Inter, -apple-system, Arial, sans-serif" font-size="15.5" font-weight="500" fill="#E6EEFF">Native CLIs</text>
+
+    <rect x="318" y="0" width="156" height="40" rx="20" fill="#132042" stroke="#395287" stroke-width="1.2"/>
+    <circle cx="340" cy="20" r="4" fill="#FAD48B"/>
+    <text x="354" y="25.5" font-family="'Segoe UI', Inter, -apple-system, Arial, sans-serif" font-size="15.5" font-weight="500" fill="#E6EEFF">Smart Quotas</text>
+
+    <rect x="488" y="0" width="134" height="40" rx="20" fill="#132042" stroke="#395287" stroke-width="1.2"/>
+    <circle cx="510" cy="20" r="4" fill="#9AC0FF"/>
+    <text x="524" y="25.5" font-family="'Segoe UI', Inter, -apple-system, Arial, sans-serif" font-size="15.5" font-weight="500" fill="#E6EEFF">24/7 Tasks</text>
+  </g>
+</svg>

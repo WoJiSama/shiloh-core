@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <radialGradient id="bg" cx="34%" cy="24%" r="86%" fx="30%" fy="20%">
+      <stop offset="0%" stop-color="#1B2C5A"/>
+      <stop offset="52%" stop-color="#0B1226"/>
+      <stop offset="100%" stop-color="#050812"/>
+    </radialGradient>
+    <radialGradient id="aura" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FAD48B" stop-opacity="0.34"/>
+      <stop offset="46%" stop-color="#6B8CFF" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#0B1226" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="star" x1="176" y1="130" x2="340" y2="384" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="46%" stop-color="#FDF4DC"/>
+      <stop offset="100%" stop-color="#EEB65A"/>
+    </linearGradient>
+    <linearGradient id="star-inner" x1="256" y1="172" x2="256" y2="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#FFE6AE" stop-opacity="0.22"/>
+    </linearGradient>
+    <linearGradient id="orbit" x1="256" y1="184" x2="256" y2="328" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7B96CC" stop-opacity="0.30"/>
+      <stop offset="48%" stop-color="#A8C1EE" stop-opacity="0.62"/>
+      <stop offset="78%" stop-color="#E7F0FF" stop-opacity="0.94"/>
+      <stop offset="100%" stop-color="#F7CE7D" stop-opacity="0.98"/>
+    </linearGradient>
+    <radialGradient id="halo-gold" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FAD48B" stop-opacity="0.62"/>
+      <stop offset="55%" stop-color="#FAD48B" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#FAD48B" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="halo-ice" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#C6DCFF" stop-opacity="0.58"/>
+      <stop offset="55%" stop-color="#9BB8F0" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#9BB8F0" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="node-gold" cx="35%" cy="32%" r="68%">
+      <stop offset="0%" stop-color="#FFFDF5"/>
+      <stop offset="55%" stop-color="#F7CF7E"/>
+      <stop offset="100%" stop-color="#C98A2E"/>
+    </radialGradient>
+    <radialGradient id="node-ice" cx="35%" cy="32%" r="68%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="60%" stop-color="#C8DEFF"/>
+      <stop offset="100%" stop-color="#6F95D8"/>
+    </radialGradient>
+    <clipPath id="clip-back">
+      <rect x="0" y="0" width="512" height="256"/>
+    </clipPath>
+    <clipPath id="clip-front">
+      <rect x="0" y="256" width="512" height="256"/>
+    </clipPath>
+    <filter id="soft-glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="8" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="196" fill="url(#aura)"/>
+
+  <circle cx="102" cy="116" r="3" fill="#DCE8FF" opacity="0.62"/>
+  <circle cx="408" cy="114" r="2.4" fill="#F8DDA0" opacity="0.52"/>
+  <circle cx="396" cy="402" r="2.8" fill="#C4D7FF" opacity="0.52"/>
+
+  <g transform="rotate(-26 256 256)">
+    <ellipse cx="256" cy="256" rx="188" ry="72" stroke="url(#orbit)" stroke-width="7.5" clip-path="url(#clip-back)"/>
+    <circle cx="185.6" cy="189.2" r="22" fill="url(#halo-ice)"/>
+    <circle cx="185.6" cy="189.2" r="8.5" fill="url(#node-ice)"/>
+  </g>
+
+  <g filter="url(#soft-glow)">
+    <path d="M 256 116 C 256 218, 286 256, 372 256 C 286 256, 256 294, 256 396 C 256 294, 226 256, 140 256 C 226 256, 256 218, 256 116 Z" fill="url(#star)"/>
+  </g>
+  <path d="M 256 168 C 256 232, 274 256, 324 256 C 274 256, 256 280, 256 344 C 256 280, 238 256, 188 256 C 238 256, 256 232, 256 168 Z" fill="url(#star-inner)"/>
+
+  <g transform="rotate(-26 256 256)">
+    <ellipse cx="256" cy="256" rx="188" ry="72" stroke="url(#orbit)" stroke-width="7.5" clip-path="url(#clip-front)"/>
+    <circle cx="420.5" cy="290.8" r="32" fill="url(#halo-gold)"/>
+    <circle cx="420.5" cy="290.8" r="13.5" fill="url(#node-gold)"/>
+    <circle cx="84.4" cy="285.5" r="26" fill="url(#halo-ice)"/>
+    <circle cx="84.4" cy="285.5" r="10.5" fill="url(#node-ice)"/>
+  </g>
+</svg>

@@ -5,6 +5,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { clampPetOpacity, clampPetSize, useCompanionText, type CaptureResult } from './companion'
 import ClipboardSync from './ClipboardSync.vue'
 import DeviceTransfer from './DeviceTransfer.vue'
+import HesperaMark from './HesperaMark.vue'
 import {
   hasNative, invoke, listen,
   type ClipboardValue, type DesktopState, type PetPrefs, type UpdateInfo, type UpdateProgress,
@@ -458,7 +459,7 @@ onUnmounted(() => {
 <template>
   <div class="shell" :data-theme="theme" :data-accent="skin.accent">
     <header class="titlebar" data-tauri-drag-region>
-      <span class="brand" data-tauri-drag-region><span class="brand-mark" aria-hidden="true">✦</span> Shiloh</span>
+      <span class="brand" data-tauri-drag-region><span class="brand-mark" aria-hidden="true"><HesperaMark /></span> Shiloh</span>
       <button type="button" :aria-label="t('shell.language')" @click="setLocale(locale === 'zh-CN' ? 'en-US' : 'zh-CN')">{{ locale === 'zh-CN' ? 'EN' : '中文' }}</button>
       <span class="status" :class="{ online: state.connected }"><i aria-hidden="true"></i>{{ stateLabel }}</span>
       <button class="hide-button" type="button" :aria-label="t('desktop.hide')" :title="t('desktop.hide')" :disabled="!hasNative" @click="hide">－</button>

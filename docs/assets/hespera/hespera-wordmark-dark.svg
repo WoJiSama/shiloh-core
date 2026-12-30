@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 128" width="540" height="128" fill="none">
+  <defs>
+    <clipPath id="wd-clip"><rect x="12" y="12" width="104" height="104" rx="25"/></clipPath>
+    <radialGradient id="wd-bg" cx="34%" cy="24%" r="86%">
+      <stop offset="0%" stop-color="#1D3063"/>
+      <stop offset="54%" stop-color="#0B1226"/>
+      <stop offset="100%" stop-color="#050812"/>
+    </radialGradient>
+    <linearGradient id="wd-rim" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#DCE8FF" stop-opacity="0.44"/>
+      <stop offset="50%" stop-color="#6A85BC" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FAD48B" stop-opacity="0.40"/>
+    </linearGradient>
+    <radialGradient id="wd-aura" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FAD48B" stop-opacity="0.34"/>
+      <stop offset="50%" stop-color="#6B8CFF" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#0B1226" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wd-star" x1="46" y1="36" x2="84" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="48%" stop-color="#FDF4DC"/>
+      <stop offset="100%" stop-color="#EEB65A"/>
+    </linearGradient>
+    <linearGradient id="wd-orbit" x1="64" y1="48" x2="64" y2="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7B96CC" stop-opacity="0.32"/>
+      <stop offset="52%" stop-color="#B5CCF5" stop-opacity="0.68"/>
+      <stop offset="82%" stop-color="#E7F0FF" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#F7CE7D" stop-opacity="1"/>
+    </linearGradient>
+    <linearGradient id="wd-text" x1="140" y1="30" x2="430" y2="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="72%" stop-color="#E6EEFF"/>
+      <stop offset="100%" stop-color="#F7D593"/>
+    </linearGradient>
+    <clipPath id="wd-back"><rect x="0" y="0" width="128" height="64"/></clipPath>
+    <clipPath id="wd-front"><rect x="0" y="64" width="128" height="64"/></clipPath>
+  </defs>
+
+  <!-- Left icon tile -->
+  <g clip-path="url(#wd-clip)">
+    <rect x="12" y="12" width="104" height="104" fill="url(#wd-bg)"/>
+    <circle cx="64" cy="64" r="42" fill="url(#wd-aura)"/>
+    <g transform="rotate(-26 64 64)">
+      <ellipse cx="64" cy="64" rx="38.5" ry="14.8" stroke="url(#wd-orbit)" stroke-width="2" clip-path="url(#wd-back)"/>
+      <circle cx="49.5" cy="50.3" r="2" fill="#C8DEFF"/>
+    </g>
+    <path d="M 64 35 C 64 56.5, 70.2 64, 88 64 C 70.2 64, 64 71.5, 64 93 C 64 71.5, 57.8 64, 40 64 C 57.8 64, 64 56.5, 64 35 Z" fill="url(#wd-star)"/>
+    <g transform="rotate(-26 64 64)">
+      <ellipse cx="64" cy="64" rx="38.5" ry="14.8" stroke="url(#wd-orbit)" stroke-width="2.1" clip-path="url(#wd-front)"/>
+      <circle cx="97.8" cy="71.2" r="3.2" fill="#FAD48B"/>
+      <circle cx="28.8" cy="70.1" r="2.3" fill="#D5E6FF"/>
+    </g>
+  </g>
+  <rect x="12.75" y="12.75" width="102.5" height="102.5" rx="24.25" stroke="url(#wd-rim)" stroke-width="1.5"/>
+
+  <!-- Wordmark typography -->
+  <text x="140" y="72" font-family="'Segoe UI', Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="52" font-weight="600" letter-spacing="-0.8" fill="url(#wd-text)">Hespera</text>
+  <text x="143" y="100" font-family="'Segoe UI', Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" font-weight="500" letter-spacing="3.4" fill="#9BB0D4">PERSONAL AI CONTROL PLANE</text>
+</svg>
