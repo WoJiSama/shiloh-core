@@ -905,7 +905,7 @@ async fn accept(
         return Err(error);
     }
     stream.write_all(b"D").await.map_err(|_| "direct-disconnected")?;
-    stream.shutdown().await.map_err(|_| "direct-disconnected")
+    stream.shutdown().await.map_err(|_| "direct-disconnected".to_owned())
 }
 
 #[derive(Deserialize)]

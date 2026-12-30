@@ -20,7 +20,7 @@ pub const MAX_BUNDLE_BYTES: usize = 4096;
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopState {
-    connected: bool,
+    pub connected: bool,
     phase: Phase,
     #[serde(skip_serializing_if = "Option::is_none")]
     device_id: Option<String>,

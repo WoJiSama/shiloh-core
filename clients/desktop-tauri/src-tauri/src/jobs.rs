@@ -512,7 +512,7 @@ impl Jobs {
         }
         tx.execute("UPDATE runs SET acknowledged=1,delivery=NULL,cursor_key=NULL WHERE id=? AND generation=?",
             params![id,generation]).map_err(|_| DB_ERROR)?;
-        tx.commit().map_err(|_| DB_ERROR)
+        tx.commit().map_err(|_| DB_ERROR.to_owned())
     }
 }
 
