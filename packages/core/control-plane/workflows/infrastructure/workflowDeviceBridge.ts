@@ -2,6 +2,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, Server } from 'node:http'
 import type { CliLive, CliTurnOffer, PetAction, PetState, PetReply } from '../../../contracts/deviceProtocolV2.js'
 import type { WorkflowClaim, WorkflowCompletion } from '../../../contracts/workflows.js'
+import type { DataScope } from '../../../contracts/persistence.js'
 import { createWsDeviceV2Server } from '../../devices/infrastructure/wsDeviceV2Server.js'
 import { validateTaskBook } from './workflowGraph.js'
 import { cliLiveWindow, sensitiveCliText } from '../../jobs/cliLiveWindow.js'
@@ -44,17 +45,22 @@ export type DeviceReceipt = {
   workflowSessionId?: string
 }
 export interface WorkflowDeviceLedger {
-  lease(claim: WorkflowClaim, deviceId: string): Promise<number | undefined>
-  complete(claim: WorkflowClaim, result: WorkflowCompletion): Promise<void>
-  sessionPrefix(deviceId: string, executionId: string): Promise<string | undefined>
-  hasReceipt(input: DeviceReceipt, result: WorkflowCompletion): Promise<boolean>
+  lease(claim: WorkflowClaim, deviceId: string, scope: DataScope): Promise<number | undefined>
+  complete(claim: WorkflowClaim, result: WorkflowCompletion, scope: DataScope): Promise<void>
+  receiptScope(input: DeviceReceipt): Promise<DataScope | undefined>
+  sessionPrefixes(input: DeviceReceipt, scope: DataScope): Promise<readonly string[]>
+  hasReceipt(input: DeviceReceipt, scope: DataScope, results: readonly WorkflowCompletion[]): Promise<boolean>
 }
 
 interface Options {
   readonly ledger: WorkflowDeviceLedger
   readonly devices: readonly WorkflowDevicePolicy[]
+  readonly rootScope: DataScope
   readonly signal: AbortSignal
   readonly allowsText: (text: string) => boolean
+  readonly enabled: (deviceId: string) => boolean
+  readonly canExecute: (deviceId: string, scope: DataScope) => boolean
+  readonly privateDesktop: (deviceId: string) => boolean
   readonly allowInsecureHttp?: boolean | (() => boolean)
   readonly trustedProxyHost?: () => string | undefined
   readonly trustedProxyIp?: string
@@ -64,6 +70,7 @@ type Turn = {
   readonly offer: CliTurnOffer
   readonly leaseId: string
   readonly claim: WorkflowClaim
+  readonly scope: DataScope
   readonly claimBy: number
   readonly output: ReturnType<typeof cliLiveWindow>
   readonly complete: (result: WorkflowCompletion) => void
@@ -81,7 +88,7 @@ type Turn = {
   stop?: () => void
 }
 
-function routeProfile(policy: WorkflowDevicePolicy | undefined, claim: WorkflowClaim) {
+function routeProfile(policy: WorkflowDevicePolicy | undefined, claim: WorkflowClaim, scope: DataScope, legacy: boolean) {
   const target = claim.node.target
   if (!policy || claim.node.kind !== 'cli' || !target ||
       !['read-only', 'worktree'].includes(target.permission) || !Object.hasOwn(adapters, target.tool) ||
@@ -92,16 +99,19 @@ function routeProfile(policy: WorkflowDevicePolicy | undefined, claim: WorkflowC
   if (!profile || (target.permission === 'worktree' && (!profile.allowWrite || !profile.worktreeId ||
       profile.runId !== claim.runId)) || (target.allowNativeSubagents && (!profile.allowNativeSubagents || target.permission !== 'worktree')) ||
       (profile.adapter === 'agy' && (target.continueSession || target.permission !== 'read-only')) ||
-      (target.continueSession && !nativeSession(profile, claim, policy.deviceId))) return undefined
+      (target.continueSession && !nativeSession(profile, claim, policy.deviceId, scope, legacy))) return undefined
   return profile
 }
 
-export function sessionPrefix(deviceId: string, workspaceId: string, adapter: string) {
-  return 'device-' + digest(JSON.stringify([deviceId, workspaceId, adapter])).slice(0, 24) + ':'
+export function sessionPrefix(deviceId: string, workspaceId: string, adapter: string, scope?: DataScope) {
+  const namespace = scope ? [scope.tenantId, scope.ownerUserId, deviceId, workspaceId, adapter] : [deviceId, workspaceId, adapter]
+  return 'device-' + digest(JSON.stringify(namespace)).slice(0, 24) + ':'
 }
-function nativeSession(profile: WorkflowDeviceProfile, claim: WorkflowClaim, deviceId: string) {
-  const prefix = sessionPrefix(deviceId, profile.workspaceId, profile.adapter)
-  if (!claim.sessionRef?.startsWith(prefix)) return
+function nativeSession(profile: WorkflowDeviceProfile, claim: WorkflowClaim, deviceId: string, scope: DataScope, legacy: boolean) {
+  const prefixes = [sessionPrefix(deviceId, profile.workspaceId, profile.adapter, scope)]
+  if (legacy) prefixes.push(sessionPrefix(deviceId, profile.workspaceId, profile.adapter))
+  const prefix = prefixes.find(value => claim.sessionRef?.startsWith(value))
+  if (!prefix || !claim.sessionRef) return
   const id = claim.sessionRef.slice(prefix.length)
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(id)) return
   if (profile.adapter === 'codex' && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(id)) return
@@ -112,7 +122,10 @@ export class WorkflowDeviceError extends Error {
   constructor(readonly code: 'invalid_request' | 'unauthorized' | 'forbidden' | 'conflict' | 'unavailable') { super(code) }
 }
 
-export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText, allowInsecureHttp = false, trustedProxyHost, trustedProxyIp }: Options) {
+export function createWorkflowDeviceBridge({
+  ledger, devices, rootScope, signal, allowsText, enabled, canExecute, privateDesktop,
+  allowInsecureHttp = false, trustedProxyHost, trustedProxyIp,
+}: Options) {
   const policies = new Map(devices.map(device => [device.deviceId, device]))
   const turns = new Map<string, Turn>()
   const tickets = new Map<string, Turn>()
@@ -123,19 +136,19 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
 
   function authenticate(deviceId: string, token: string) {
     const device = policies.get(deviceId)
-    return !closed && !signal.aborted && !!device && /^[a-f0-9]{64}$/u.test(device.tokenSha256) &&
+    return !closed && !signal.aborted && enabled(deviceId) && !!device && /^[a-f0-9]{64}$/u.test(device.tokenSha256) &&
       timingSafeEqual(Buffer.from(device.tokenSha256, 'hex'), Buffer.from(digest(token), 'hex'))
   }
 
   function connected(deviceId: string, caps = transport.negotiatedCapabilities(deviceId)) {
-    return features.every(required => caps.some(cap => required === cap.id &&
+    return enabled(deviceId) && features.every(required => caps.some(cap => required === cap.id &&
       (required !== 'cli.turn.v1' || cap.riskTier === risk)))
   }
 
-  function eligible(claim: WorkflowClaim) {
+  function eligible(claim: WorkflowClaim, scope = rootScope) {
     const deviceId = claim.node.target?.deviceId
-    return !closed && !signal.aborted && !!deviceId && !busy.has(deviceId) &&
-      !!routeProfile(policies.get(deviceId), claim) && connected(deviceId) &&
+    return !closed && !signal.aborted && !!deviceId && !busy.has(deviceId) && canExecute(deviceId, scope) &&
+      !!routeProfile(policies.get(deviceId), claim, scope, scope.ownerUserId === rootScope.ownerUserId) && connected(deviceId) &&
       (!claim.workspace?.childId || transport.negotiatedCapabilities(deviceId).some(cap=>cap.id==='cli.subtask.v1'))
   }
 
@@ -148,8 +161,8 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
     delete turn.prompt
     turn.output.discard()
     tickets.delete(briefingId)
-    turns.delete(executionId)
-    if (turn.claimed) transport.sendLive(turn.deviceId, {
+    turns.delete(turn.deviceId)
+    if (turn.claimed && policies.has(turn.deviceId) && enabled(turn.deviceId)) transport.sendLive(turn.deviceId, {
       type: 'watch_stop', executionId, leaseGeneration, watchId: turn.watchId, epoch: 1,
     })
     turn.complete(result)
@@ -159,7 +172,7 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
     if (turn.settling) { turn.stopReason = reason; return }
     const { executionId, leaseGeneration } = turn.offer
     // A briefing which may have been released is never replayed after interruption.
-    if (turn.claimed || turn.claiming) {
+    if ((turn.claimed || turn.claiming) && policies.has(turn.deviceId) && enabled(turn.deviceId)) {
       transport.sendLive(turn.deviceId, { type: 'cli_interrupt', executionId, leaseGeneration })
     }
     clear(turn, freeze(turn.leaseId, turn.claimed || turn.claiming ? 'unknown' : 'failure', reason))
@@ -186,39 +199,46 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
     allowCapability(deviceId, capability) {
       const policy = policies.get(deviceId)
       if (!policy) return false
-      if (capability === 'device.status') return true
-      if (capability === 'desktop.pet.v1' || capability === 'notification.state.v1') return policy.kind !== 'HostAgent'
+      if (capability === 'device.status' || capability === 'task.receipt' && policy.kind === 'HostAgent') return true
+      if (capability === 'desktop.pet.v1' || capability === 'notification.state.v1') return privateDesktop(deviceId)
       if (capability === 'cli.subtask.v1') return policy.workspaces.some(w => w.allowWrite && w.childId)
       return policy.workspaces.length > 0 && [...features, 'session.live.v1', 'session.watch.v1'].some(value => value === capability)
     },
     async acceptReceipt(input) {
       if (input.artifactId !== undefined) throw new WorkflowDeviceError('forbidden')
-      const turn = turns.get(input.executionId)
       if ((input.workflowPlan !== undefined || input.workflowSessionId !== undefined) && input.status !== 'succeeded') {
         throw new WorkflowDeviceError('forbidden')
       }
+      const scope = await ledger.receiptScope(input)
+      if (!scope) throw new WorkflowDeviceError('conflict')
+      const turn = turns.get(input.deviceId)
       const plan = input.workflowPlan !== undefined
         ? validateTaskBook({ content: input.workflowPlan, sha256: digest(input.workflowPlan) }) : undefined
       if (plan && (!input.workflowPlan || sensitiveCliText.test(input.workflowPlan) || !allowsText(input.workflowPlan))) throw new WorkflowDeviceError('forbidden')
-      const stored = input.workflowSessionId !== undefined
-        ? await ledger.sessionPrefix(input.deviceId, input.executionId) : undefined
-      const sessionRef = stored && input.workflowSessionId ? stored + input.workflowSessionId : undefined
-      if (input.workflowSessionId && (!sessionRef || sessionRef.length > 128)) throw new WorkflowDeviceError('forbidden')
+      const prefixes = input.workflowSessionId === undefined ? [] : await ledger.sessionPrefixes(input, scope)
+      const sessionRefs = prefixes.map(prefix => prefix + input.workflowSessionId)
+      if (input.workflowSessionId && (!sessionRefs[0] || sessionRefs[0].length > 128)) throw new WorkflowDeviceError('forbidden')
       const status = input.status === 'succeeded' ? 'success' : input.status === 'failed' ? 'failure' : 'unknown'
       const result: WorkflowCompletion = { leaseId: input.executionId, status, output: {
         artifacts: ['sha256:' + input.evidenceSha256], ...(status === 'success' ? { exitCode: 0 } : {}),
-        ...(plan ? { taskBook: plan } : {}), ...(sessionRef ? { sessionRef } : {}),
+        ...(plan ? { taskBook: plan } : {}), ...(sessionRefs[0] ? { sessionRef: sessionRefs[0] } : {}),
       } }
-      if (await ledger.hasReceipt(input, result)) return 'duplicate'
-      if (!turn || turn.deviceId !== input.deviceId || turn.offer.leaseGeneration !== input.leaseGeneration ||
-          !turn.claimed || turn.signal.aborted || turn.offer.expiresAt <= Date.now()) throw new WorkflowDeviceError('conflict')
+      const historical = sessionRefs[1]
+      const accepted = historical
+        ? [result, { ...result, output: { ...result.output, sessionRef: historical } }]
+        : [result]
+      if (await ledger.hasReceipt(input, scope, accepted)) return 'duplicate'
+      if (!turn || turn.offer.executionId !== input.executionId || turn.offer.leaseGeneration !== input.leaseGeneration ||
+          turn.scope.ownerUserId !== scope.ownerUserId || turn.scope.actorUserId !== scope.actorUserId ||
+          !turn.claimed || turn.stopped || turn.signal.aborted || !canExecute(input.deviceId, scope) ||
+          turn.offer.expiresAt <= Date.now()) throw new WorkflowDeviceError('conflict')
       if ((plan && turn.claim.phase !== 'plan') || (turn.claim.phase === 'plan' && status === 'success' && !plan)) {
         throw new WorkflowDeviceError('conflict')
       }
       turn.settling = true
       try {
-        await ledger.complete(turn.claim, result)
-        if (!await ledger.hasReceipt(input, result)) throw new WorkflowDeviceError('conflict')
+        await ledger.complete(turn.claim, result, turn.scope)
+        if (!await ledger.hasReceipt(input, scope, [result])) throw new WorkflowDeviceError('conflict')
       } catch (error) {
         turn.settling = false
         if (turn.stopReason) stop(turn, turn.stopReason)
@@ -236,8 +256,8 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
         return
       }
       if (frame.type !== 'cli_live') return
-      const turn = turns.get(frame.executionId)
-      if (!turn || turn.deviceId !== deviceId || turn.offer.leaseGeneration !== frame.leaseGeneration ||
+      const turn = turns.get(deviceId)
+      if (!turn || turn.offer.executionId !== frame.executionId || turn.offer.leaseGeneration !== frame.leaseGeneration ||
           turn.offer.expiresAt <= Date.now() || turn.signal.aborted) return
       live(turn, frame)
     },
@@ -245,7 +265,8 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
       observations.set(deviceId, { connectedAt: Date.now(), disconnectedAt: null })
     },
     onRevoked(deviceId) {
-      for (const turn of turns.values()) if (turn.deviceId === deviceId) stop(turn, 'workflow_device_revoked')
+      const turn = turns.get(deviceId)
+      if (turn) stop(turn, 'workflow_device_revoked')
     },
   })
 
@@ -260,7 +281,7 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
     const attached = observeDisconnections()
     return [...policies.keys()].sort().map(deviceId => {
       const capabilities = transport.negotiatedCapabilities(deviceId)
-      const online = attached.has(deviceId) && transport.getConnectedDeviceIds().includes(deviceId) && !closed
+      const online = enabled(deviceId) && attached.has(deviceId) && transport.getConnectedDeviceIds().includes(deviceId) && !closed
       const observation = observations.get(deviceId)
       const active = online && busy.has(deviceId)
       return {
@@ -277,11 +298,12 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
   }, 250)
   liveness.unref()
 
-  async function execute(claim: WorkflowClaim, abort: AbortSignal, publish: (text: string) => void): Promise<WorkflowCompletion> {
+  async function execute(claim: WorkflowClaim, abort: AbortSignal, publish: (text: string) => void, scope = rootScope): Promise<WorkflowCompletion> {
     const deviceId = claim.node.target?.deviceId
     const target = claim.node.target
-    const profile = deviceId && routeProfile(policies.get(deviceId), claim)
-    if (!deviceId || !target || !profile || !eligible(claim)) {
+    const legacy = scope.ownerUserId === rootScope.ownerUserId
+    const profile = deviceId && routeProfile(policies.get(deviceId), claim, scope, legacy)
+    if (!deviceId || !target || !profile || !eligible(claim, scope)) {
       return freeze(claim.leaseId, 'failure', 'workflow_device_unavailable')
     }
     const now = Date.now()
@@ -306,10 +328,10 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
     const taskId = claim.stepId
     const executionId = claim.leaseId
     const mode = target.permission === 'worktree' ? 'controlled_write' : 'read_only'
-    const resumeId = target.continueSession ? nativeSession(profile, claim, deviceId) : undefined
+    const resumeId = target.continueSession ? nativeSession(profile, claim, deviceId, scope, legacy) : undefined
     try {
-      const leaseGeneration = await ledger.lease(claim, deviceId)
-      if (!leaseGeneration || closed || abort.aborted || !connected(deviceId)) {
+      const leaseGeneration = await ledger.lease(claim, deviceId, scope)
+      if (!leaseGeneration || closed || abort.aborted || !canExecute(deviceId, scope) || !connected(deviceId)) {
         return freeze(claim.leaseId, 'failure', 'workflow_device_unavailable')
       }
       const offer: CliTurnOffer = {
@@ -323,7 +345,7 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
         ...(mode === 'controlled_write' ? { runId: claim.runId, worktreeId: profile.worktreeId! } : {}),
       }
       const result = await new Promise<WorkflowCompletion>(complete => {
-        const turn: Turn = { deviceId, offer, leaseId: claim.leaseId, claim, output: cliLiveWindow(allowsText, publish), complete, prompt,
+        const turn: Turn = { deviceId, offer, leaseId: claim.leaseId, claim, scope, output: cliLiveWindow(allowsText, publish), complete, prompt,
           claimBy: Math.min(Date.now() + 30_000, leaseExpiresAt), signal: abort, claimed: false, claiming: false,
           stopped: false, watchId: randomUUID(), credits: 0, nextSeq: 0 }
         turn.stop = () => stop(turn, 'workflow_device_cancelled')
@@ -331,7 +353,7 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
         turn.timeout = setTimeout(expire, Math.max(1, turn.claimBy - Date.now()))
         turn.timeout.unref()
         abort.addEventListener('abort', turn.stop, { once: true })
-        turns.set(executionId, turn)
+        turns.set(deviceId, turn)
         tickets.set(offer.briefingId, turn)
         if (abort.aborted) turn.stop()
         else if (!transport.sendLive(deviceId, offer)) stop(turn, 'workflow_device_dispatch_rejected')
@@ -370,8 +392,9 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
     turn.claiming = true
     try {
       const { executionId, leaseGeneration } = turn.offer
-      if (await ledger.lease(turn.claim, turn.deviceId) !== leaseGeneration) throw new WorkflowDeviceError('conflict')
-      if (turn.stopped || Date.now() >= turn.offer.expiresAt || turn.signal.aborted || !connected(turn.deviceId)) {
+      if (await ledger.lease(turn.claim, turn.deviceId, turn.scope) !== leaseGeneration) throw new WorkflowDeviceError('conflict')
+      if (turn.stopped || Date.now() >= turn.offer.expiresAt || turn.signal.aborted ||
+          !canExecute(turn.deviceId, turn.scope) || !connected(turn.deviceId)) {
         throw new WorkflowDeviceError('conflict')
       }
       turn.claimed = true
@@ -421,6 +444,10 @@ export function createWorkflowDeviceBridge({ ledger, devices, signal, allowsText
     petDevices: () => transport.getConnectedDeviceIds().filter(id => transport.negotiatedCapabilities(id).some(c=>c.id==='desktop.pet.v1')),
     sendPet: (deviceId:string, frame:PetState) => transport.sendLive(deviceId,frame),
     authenticate,
-    registerPaired, revokePaired, attachToHttpServer: (server: Server) => transport.attachToHttpServer(server), online: () =>
+    registerPaired, revokePaired, disconnect: (id: string) => transport.revokeDevice(id),
+    cancelUser(userId: string) {
+      for (const turn of turns.values()) if (turn.scope.ownerUserId === userId) stop(turn, 'workflow_device_revoked')
+    },
+    attachToHttpServer: (server: Server) => transport.attachToHttpServer(server), online: () =>
     transport.getConnectedDeviceIds().filter(deviceId => connected(deviceId)), status, eligible, execute, secure, claimBriefing, close }
 }

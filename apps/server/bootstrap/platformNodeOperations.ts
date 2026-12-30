@@ -37,6 +37,7 @@ type Options = {
   devices: Pick<ReturnType<typeof createPlatformDevices>, 'nodesList'>
   signal: AbortSignal
   directory?: string
+  rootOwnerUserId?: string
   allowsText?: (text: string) => boolean
   now?: () => number
   transport?: SshTransport
@@ -96,7 +97,9 @@ export function createPlatformNodeOperations(options: Options) {
   const directory = options.directory ?? env.SHILOH_SSH_VAULT_DIRECTORY
   const volatileWrites = new Map<string, { content: string; expiresAt: number }>()
   let vault: ReturnType<typeof sshVault> | undefined
-  try { if (directory) vault = sshVault(directory, env.SHILOH_SSH_VAULT_KEY_FILE) }
+  // Preserve the pre-directory layout for the original owner. Every new user gets a separate vault.
+  const partition = options.rootOwnerUserId && scope.ownerUserId !== options.rootOwnerUserId ? digest(JSON.stringify(owner)) : undefined
+  try { if (directory) vault = sshVault(directory, env.SHILOH_SSH_VAULT_KEY_FILE, partition) }
   catch { /* Missing credential storage makes SSH management unavailable. */ }
   const ready = () => Boolean((options.transport || process.platform === 'linux') && vault?.ready())
   const allowsText = (content: string) => safeRepositoryText(content) && options.allowsText?.(content) !== false

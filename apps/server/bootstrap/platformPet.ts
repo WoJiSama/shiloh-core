@@ -9,14 +9,14 @@ import type { SqlDatabase } from '../../../packages/core/contracts/persistence.j
 import type { WorkflowEngine } from '../../../packages/core/control-plane/workflows/infrastructure/workflowEngine.js'
 import type { WorkflowDecision, WorkflowRun } from '../../../packages/core/contracts/workflows.js'
 import type { AuthorizationContext } from '../../../packages/core/contracts/authorization.js'
-import type { createPlatformDevices } from './platformDevices.js'
+import type { PlatformDeviceView } from './platformDevices.js'
 import type { platformInbox } from './platformPolicy.js'
 import type { createDrafts } from './platformDrafts.js'
 import type { createPlatformConversation } from './platformConversation.js'
 import { messageFile, type MessageFile } from './platformAttachments.js'
 
 type Control = {db:SqlDatabase;auth:PlatformAuthority;signal:AbortSignal;allowsText(text:string):boolean
-  devices:ReturnType<typeof createPlatformDevices>;engine:WorkflowEngine;draft:ReturnType<typeof createDrafts>
+  devices:PlatformDeviceView;engine:WorkflowEngine;draft:ReturnType<typeof createDrafts>
   conversation:ReturnType<typeof createPlatformConversation>;inbox:()=>ReturnType<typeof platformInbox>
   schedule(id:string):void;decide(actor:AuthorizationContext,id:string,decision:WorkflowDecision):Promise<WorkflowRun>}
 type Ticket={deviceId:string;expires:number;file:MessageFile;purpose:'draft'|'chat'}
@@ -148,7 +148,7 @@ export function createPlatformPet(options:Control) {
       return graph.title+' · '+graph.id
     }
     if(action.action!=='chat'||!action.message?.trim()&&!file) return deny()
-    const active=(await options.conversation.workspace()).sessions[0]
+    const active=(await options.conversation.workspace()).sessions.find(session=>session.focusDeviceId===deviceId)
     return options.conversation.replyWeb(actor,{id:active?.sessionId??'default',turnId:token,text:action.message?.trim()||'Review the attached file.',
       ...(active?{personaId:active.personaId,revision:active.revision}:{}),...(file?{files:[file]}:{})},'Owner')
   }

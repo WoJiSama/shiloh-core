@@ -1,13 +1,17 @@
 import { createHash } from 'node:crypto'
 import { lstatSync, openSync, closeSync, constants, fstatSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
+import { AgentConsoleError } from '../../../packages/core/contracts/agentConsole.js'
+import type { AuthorizationContext } from '../../../packages/core/contracts/authorization.js'
+import type { PetAction, PetReply, PetState } from '../../../packages/core/contracts/deviceProtocolV2.js'
 import type { WorkflowClaim, WorkflowCompletion } from '../../../packages/core/contracts/workflows.js'
 import { createSqlExecutionStore, transactionExecutions } from '../../../packages/core/storage-sql/execution/infrastructure/execution.js'
-import type { DataScope, SqlDatabase } from '../../../packages/core/contracts/persistence.js'
+import type { DataScope, SqlDatabase, SqlExecutor } from '../../../packages/core/contracts/persistence.js'
+import { hasCapability, ScopedDocuments } from '../../../packages/core/storage-sql/sql/infrastructure/identity.js'
 import {
-  createWorkflowDeviceBridge, sessionPrefix, type WorkflowDevicePolicy,
+  createWorkflowDeviceBridge, sessionPrefix, WorkflowDeviceError, type DeviceReceipt, type WorkflowDevicePolicy,
 } from '../../../packages/core/control-plane/workflows/infrastructure/workflowDeviceBridge.js'
-export { WorkflowDeviceError } from '../../../packages/core/control-plane/workflows/infrastructure/workflowDeviceBridge.js'
+export { WorkflowDeviceError }
 
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/u
 const hash = /^[a-f0-9]{64}$/u
@@ -19,6 +23,9 @@ function shape(value: unknown, keys: readonly string[]) {
   return !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every(key => keys.includes(key))
 }
 type DeviceConfiguration = WorkflowDevicePolicy | (Omit<WorkflowDevicePolicy, 'tokenSha256'> & { enrolled: true })
+type DevicePermission = 'read' | 'execute' | 'administer'
+type PetHandler = (deviceId: string, action: PetAction) => Promise<PetReply>
+type SelfNode = { deviceId: string; name: string; kind: 'HubSelfNode'; environment: 'container' | 'process' }
 function devices(filename: string | undefined): DeviceConfiguration[] {
   if (!filename) return []
   if (!path.isAbsolute(filename)) throw new Error('Workflow device configuration must be an absolute local path')
@@ -86,76 +93,237 @@ export function createPlatformDevices(options: {
   allowsText: (text: string) => boolean
   allowInsecureHttp?: boolean | (() => boolean)
   trustedProxyHost?: () => string | undefined
-  complete: (claim: WorkflowClaim, result: WorkflowCompletion) => Promise<unknown>
+  complete: (claim: WorkflowClaim, result: WorkflowCompletion, scope?: DataScope) => Promise<unknown>
 }) {
   const { db, scope } = options
   const store = createSqlExecutionStore(db)
   const profiles = devices(options.env.SHILOH_WORKFLOW_DEVICES_CONFIG)
   const configured = profiles.filter((device): device is WorkflowDevicePolicy => 'tokenSha256' in device)
-  const statusDevices=new Set<string>()
+  const staticIds = new Set(configured.map(device => device.deviceId))
+  const disabledNodes = new Set<string>()
+  let selfId: string | undefined
+  let controlWrite = Promise.resolve()
+  const documents = new ScopedDocuments(db, scope)
+  const isControlled = (deviceId: string) => staticIds.has(deviceId) || deviceId === selfId
+  const hostEnabled = () => selfId === undefined || !disabledNodes.has(selfId)
+  async function initializeControls(deviceId: string) {
+    if (!id(deviceId) || staticIds.has(deviceId)) throw new Error('Invalid HubSelfNode identity')
+    const state = await documents.read<string[]>('device-controls', 'disabled')
+    disabledNodes.clear()
+    for (const disabled of state?.value ?? []) if (staticIds.has(disabled) || disabled === deviceId) disabledNodes.add(disabled)
+    selfId = deviceId
+  }
+  const owners = new Map<string, string>()
+  const suspendedUsers = new Set<string>()
+  const restrictedUsers = new Set<string>()
+  const restrictedSsh = new Set<string>()
+  const statusDevices = new Set<string>()
+  const upgradeDevices = new Set<string>()
+  const petHandlers = new Map<string, PetHandler>()
   const metadata = new Map(configured.map(entry => [entry.deviceId, {
     name: entry.name ?? entry.deviceId, platform: entry.platform ?? '', kind: entry.kind ?? 'Desktop',
     createdAt: entry.createdAt ?? null,
   }]))
+  const enabled = (deviceId: string) => {
+    if (disabledNodes.has(deviceId)) return false
+    const userId = owners.get(deviceId)
+    if (userId === undefined) return true
+    const restricted = upgradeDevices.has(deviceId) ? restrictedSsh : restrictedUsers
+    return !suspendedUsers.has(userId) && !restricted.has(userId)
+  }
+  const privateDesktop = (deviceId: string) => owners.has(deviceId) && enabled(deviceId) &&
+    metadata.get(deviceId)?.kind === 'Desktop' && !statusDevices.has(deviceId)
+  const canExecute = (deviceId: string, subject: DataScope) =>
+    subject.tenantId === scope.tenantId && !suspendedUsers.has(subject.ownerUserId) &&
+    (staticIds.has(deviceId) || owners.get(deviceId) === subject.ownerUserId && enabled(deviceId))
+
+  async function receiptScope(input: Pick<DeviceReceipt, 'deviceId' | 'executionId' | 'leaseGeneration'>, sql: SqlExecutor = db) {
+    const rows = await sql.query<{ owner_user_id: string; actor_user_id: string }>(
+      'SELECT r.owner_user_id,r.actor_user_id FROM sql_exec_runs r JOIN sql_exec_leases l ON l.tenant_id=r.tenant_id ' +
+      'AND l.owner_user_id=r.owner_user_id AND l.execution_id=r.execution_id AND l.lease_generation=r.lease_generation ' +
+      'WHERE r.tenant_id=? AND r.execution_id=? AND r.lease_generation=? AND l.device_id=? LIMIT 2',
+      [scope.tenantId, input.executionId, input.leaseGeneration, input.deviceId])
+    if (rows.length === 1) {
+      const { owner_user_id: ownerUserId, actor_user_id: actorUserId } = rows[0]!
+      const subject = { tenantId: scope.tenantId, ownerUserId, actorUserId }
+      if (canExecute(input.deviceId, subject)) return subject
+    }
+  }
+
   const trustedProxyIp = options.env.SHILOH_TRUSTED_PROXY_IP?.trim() || undefined
-  const bridge = createWorkflowDeviceBridge({ ...options, devices: configured,
+  const bridge = createWorkflowDeviceBridge({ ...options, devices: configured, rootScope: scope, enabled, privateDesktop, canExecute,
     allowInsecureHttp: options.allowInsecureHttp ?? (() => options.env.SHILOH_ALLOW_INSECURE_HTTP === '1'),
     ...(options.trustedProxyHost ? { trustedProxyHost: options.trustedProxyHost } : {}),
     ...(trustedProxyIp ? { trustedProxyIp } : {}),
     ledger: {
-      async lease(claim, deviceId) {
+      async lease(claim, deviceId, subject) {
         const executionId = claim.leaseId
         return db.transaction(async tx => {
-          const run = await store.getExecution({ ...scope, executionId }, tx)
+          const run = await store.getExecution({ ...subject, executionId }, tx)
           if (!run || run.status !== 'running' || run.taskId !== claim.stepId || run.correlationId !== claim.runId ||
               run.deviceId !== deviceId || run.workspaceId !== claim.node.target?.workspaceId) return
-          const lease = await transactionExecutions(tx, {}).getLease({ ...scope, executionId, leaseGeneration: run.leaseGeneration })
+          const lease = await transactionExecutions(tx, {}).getLease({ ...subject, executionId, leaseGeneration: run.leaseGeneration })
           if (lease && lease.deviceId === deviceId && lease.revokedAt === null && lease.expiresAt > Date.now() &&
-              lease.expiresAt === claim.leaseUntilMs) return lease.leaseGeneration
+              lease.expiresAt === claim.leaseUntilMs) {
+            const durable = await receiptScope({ deviceId, executionId, leaseGeneration: lease.leaseGeneration }, tx)
+            if (durable?.ownerUserId === subject.ownerUserId && durable.actorUserId === subject.actorUserId) return lease.leaseGeneration
+          }
         }, { mode: 'read' })
       },
-      async complete(claim, result) { await options.complete(claim, result) },
-      async sessionPrefix(deviceId, executionId) {
-        const run = await store.getExecution({ ...scope, executionId })
-        if (!run || run.deviceId !== deviceId) return
+      async complete(claim, result, subject) { await options.complete(claim, result, subject) },
+      receiptScope,
+      async sessionPrefixes(input, subject) {
+        const run = await store.getExecution({ ...subject, executionId: input.executionId })
+        if (!run || run.deviceId !== input.deviceId || run.leaseGeneration !== input.leaseGeneration) return []
         const adapter = run.policyVersion === 'deepseekHarness' ? 'dsh' : run.policyVersion
-        if (adapter === 'codex' || adapter === 'agy' || adapter === 'dsh') return sessionPrefix(deviceId, run.workspaceId, adapter)
+        if (adapter !== 'codex' && adapter !== 'agy' && adapter !== 'dsh') return []
+        const prefixes = [sessionPrefix(input.deviceId, run.workspaceId, adapter, subject)]
+        if (subject.ownerUserId === scope.ownerUserId) prefixes.push(sessionPrefix(input.deviceId, run.workspaceId, adapter))
+        return prefixes
       },
-      async hasReceipt(input, result) {
-        const evidence = createHash('sha256').update(JSON.stringify(result)).digest('hex')
-        const receipts = await store.listReceipts({ ...scope, executionId: input.executionId })
+      async hasReceipt(input, subject, results) {
+        const evidence = results.map(result => createHash('sha256').update(JSON.stringify(result)).digest('hex'))
+        const receipts = await store.listReceipts({ ...subject, executionId: input.executionId })
         return receipts.some(item => item.source === 'device' && item.deviceId === input.deviceId &&
-          item.leaseGeneration === input.leaseGeneration && item.status === input.status && item.evidenceSha256 === evidence)
+          item.leaseGeneration === input.leaseGeneration && item.status === input.status && evidence.includes(item.evidenceSha256))
       },
     },
   })
+  bridge.onPet(async (deviceId, action) => {
+    const handler = privateDesktop(deviceId) ? petHandlers.get(owners.get(deviceId)!) : undefined
+    if (!handler) throw new WorkflowDeviceError('forbidden')
+    return handler(deviceId, action)
+  })
+
+  function view(actor?: AuthorizationContext) {
+    const subject = actor ?? scope
+    const inScope = () => actor === undefined || actor.tenantId === scope.tenantId && actor.ownerUserId === actor.actorUserId &&
+      !actor.signal.aborted && !suspendedUsers.has(actor.ownerUserId)
+    const privateAllowed = (deviceId: string) => inScope() && owners.get(deviceId) === subject.ownerUserId && enabled(deviceId) &&
+      (!actor || hasCapability(actor, 'personal.devices'))
+    const allows = (deviceId: string, permission: DevicePermission) => {
+      if (!inScope()) return false
+      if (!staticIds.has(deviceId)) return privateAllowed(deviceId)
+      return !actor || actor.role === 'owner' || actor.deviceAcl?.[deviceId]?.includes(permission) === true ||
+        permission !== 'execute' && hasCapability(actor, 'host.manage')
+    }
+    const canAdminister = (deviceId: string) => isControlled(deviceId) && inScope() &&
+      (!actor || actor.role === 'owner' || actor.deviceAcl?.[deviceId]?.includes('administer') === true ||
+        hasCapability(actor, 'host.manage'))
+    const status = () => bridge.status().filter(device => !actor || allows(device.deviceId, 'read'))
+    const transferAllowed = (deviceId: string) => privateAllowed(deviceId) && privateDesktop(deviceId)
+    return {
+      allows,
+      controls: () => [...staticIds, ...(selfId === undefined ? [] : [selfId])].filter(canAdminister)
+        .map(deviceId => ({ deviceId, enabled: enabled(deviceId) })),
+      setStaticEnabled(deviceId: string, active: boolean, assertCurrent: (tx: SqlExecutor) => Promise<void>) {
+        const write = controlWrite.then(async () => {
+          await db.transaction(async tx => {
+            await assertCurrent(tx)
+            if (!canAdminister(deviceId)) throw new AgentConsoleError('forbidden')
+            const writer = new ScopedDocuments(db, { ...scope, actorUserId: subject.actorUserId })
+            const state = await writer.read<string[]>('device-controls', 'disabled', tx)
+            const next = new Set(state?.value)
+            if (active) next.delete(deviceId)
+            else next.add(deviceId)
+            if (next.size !== (state?.value.length ?? 0)) {
+              await writer.save('device-controls', 'disabled', [...next], state?.revision ?? 0, tx)
+            }
+          }, { mode: 'write' })
+          if (active) disabledNodes.delete(deviceId)
+          else {
+            disabledNodes.add(deviceId)
+            if (staticIds.has(deviceId)) bridge.disconnect(deviceId)
+          }
+          return { deviceId, enabled: active }
+        })
+        controlWrite = write.then(() => {}, () => {})
+        return write
+      },
+      status,
+      online: () => bridge.online().filter(deviceId => allows(deviceId, 'execute')),
+      eligible(claim: WorkflowClaim) {
+        const deviceId = claim.node.target?.deviceId
+        return !!deviceId && allows(deviceId, 'execute') && bridge.eligible(claim, subject)
+      },
+      execute(claim: WorkflowClaim, abort: AbortSignal, publish: (text: string) => void): Promise<WorkflowCompletion> {
+        const deviceId = claim.node.target?.deviceId
+        if (!deviceId || !allows(deviceId, 'execute')) {
+          return Promise.resolve({ leaseId: claim.leaseId, status: 'failure', notStarted: true,
+            output: { errors: ['workflow_device_unavailable'] } })
+        }
+        return bridge.execute(claim, abort, publish, subject)
+      },
+      secure: bridge.secure,
+      authenticate: (deviceId: string, token: string) =>
+        (!actor || allows(deviceId, 'read')) && bridge.authenticate(deviceId, token),
+      transferAllowed,
+      petDevices: () => bridge.petDevices().filter(transferAllowed),
+      sendPet: (deviceId: string, frame: PetState) => transferAllowed(deviceId) && bridge.sendPet(deviceId, frame),
+      onPet(handler: PetHandler) {
+        if (inScope() && (!actor || hasCapability(actor, 'personal.devices'))) {
+          petHandlers.set(subject.ownerUserId, (deviceId, action) => {
+            if (!transferAllowed(deviceId)) throw new WorkflowDeviceError('forbidden')
+            return handler(deviceId, action)
+          })
+        }
+      },
+      nodesList() {
+        return { sshReady: false, upgradeReady: false, nodes: status().map(device => ({
+          ...device, name: metadata.get(device.deviceId)!.name, platform: metadata.get(device.deviceId)!.platform, transport: 'workflow' as const,
+          status: device.busy ? 'running' : device.online ? 'online' : 'offline',
+        })) }
+      },
+      enrollmentList(self: SelfNode) {
+        return { self, managedBy: 'platform' as const, devices: status().map(device => ({
+          ...device, ...metadata.get(device.deviceId)!, status: 'approved' as const, expiresAt: null,
+        })) }
+      },
+    }
+  }
+
   return {
-    ...bridge,
-    transferAllowed:(deviceId:string)=>metadata.get(deviceId)?.kind==='Desktop' && !statusDevices.has(deviceId),
+    ...view(),
+    initializeControls,
+    hostEnabled,
+    close: bridge.close,
+    attachToHttpServer: bridge.attachToHttpServer,
+    claimBriefing: bridge.claimBriefing,
+    forActor: (actor: AuthorizationContext) => view(actor),
+    ownerOf: (deviceId: string) => owners.get(deviceId),
+    staticIds: () => [...staticIds],
     isStatic: (deviceId: string, tokenSha256: string) =>
       configured.some(item => item.deviceId === deviceId || item.tokenSha256 === tokenSha256),
-    addPaired(device: Omit<WorkflowDevicePolicy, 'workspaces'>, statusOnly: boolean) {
+    addPaired(device: Omit<WorkflowDevicePolicy, 'workspaces'>, statusOnly: boolean, userId = scope.ownerUserId, upgrade = false) {
       const profile = profiles.find(row => 'enrolled' in row && row.deviceId === device.deviceId)
       bridge.registerPaired({ ...device, workspaces: statusOnly ? [] : profile?.workspaces ?? [] })
+      owners.set(device.deviceId, userId)
       if(statusOnly) statusDevices.add(device.deviceId)
+      if(upgrade) upgradeDevices.add(device.deviceId)
       metadata.set(device.deviceId, {name:device.name ?? device.deviceId, platform:device.platform ?? '',
         kind:device.kind ?? 'Desktop', createdAt:device.createdAt ?? null})
     },
     removePaired(deviceId: string) {
       bridge.revokePaired(deviceId)
+      owners.delete(deviceId)
       statusDevices.delete(deviceId)
+      upgradeDevices.delete(deviceId)
       metadata.delete(deviceId)
     },
-    nodesList() {
-      return { sshReady: false, upgradeReady: false, nodes: bridge.status().map(device => ({
-        ...device, name: metadata.get(device.deviceId)!.name, platform: metadata.get(device.deviceId)!.platform, transport: 'workflow' as const,
-        status: device.busy ? 'running' : device.online ? 'online' : 'offline',
-      })) }
+    suspendUser(userId: string) {
+      suspendedUsers.add(userId)
+      bridge.cancelUser(userId)
+      for (const [deviceId, owner] of owners) if (owner === userId) bridge.disconnect(deviceId)
     },
-    enrollmentList(self: { deviceId: string; name: string; kind: 'HubSelfNode'; environment: 'container' | 'process' }) {
-      return { self, managedBy: 'platform' as const, devices: bridge.status().map(device => ({
-        ...device, ...metadata.get(device.deviceId)!, status: 'approved' as const, expiresAt: null,
-      })) }
+    resumeUser(userId: string, personalAllowed = true, sshAllowed = true) {
+      suspendedUsers.delete(userId)
+      if (personalAllowed) restrictedUsers.delete(userId)
+      else restrictedUsers.add(userId)
+      if (sshAllowed) restrictedSsh.delete(userId)
+      else restrictedSsh.add(userId)
+      for (const [deviceId, owner] of owners) if (owner === userId && !enabled(deviceId)) bridge.disconnect(deviceId)
     },
   }
 }
+
+export type PlatformDeviceView = ReturnType<ReturnType<typeof createPlatformDevices>['forActor']>

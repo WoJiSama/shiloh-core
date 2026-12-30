@@ -75,6 +75,23 @@ test('standard host SSH operations persist scoped receipts, consume one approval
   assert.deepEqual(await readdir(path.dirname(sealed)), [])
 })
 
+test('new SSH vaults separate physical directories by tenant and user', async t => {
+  const fx = await fixture(t)
+  const transport: SshTransport = async () => ({ status: 'succeeded', output: 'ok' })
+  for (const [tenantId,ownerUserId] of [['one','alex'],['one','kim'],['two','alex']] as const) {
+    const auth = new PlatformAuthority(fx.db,{tenantId,ownerUserId,agentId:'agent'})
+    await auth.bootstrap()
+    const service = createPlatformNodeOperations({ ...fx, scope:auth.scope, rootOwnerUserId:'root', devices:emptyDevices, transport })
+    const added = await service.action({ action:'add', name:'fixture', target, privateKey, confirmed:true })
+    assert.ok('deviceId' in added && added.deviceId)
+    const partition = sha(JSON.stringify([tenantId,ownerUserId]))
+    const vault = path.join(fx.directory, 'ssh-private-v1-' + partition)
+    assert.deepEqual(await readdir(vault), [added.deviceId + '.sealed'])
+    assert.equal((await service.action({action:'status',deviceId:added.deviceId})).status,'succeeded')
+  }
+  assert.equal((await readdir(fx.directory)).length,3)
+})
+
 test('unknown SFTP writes freeze repeat execution and only a matching bounded read reconciles', async t => {
   const fx = await fixture(t)
   const calls: string[] = []
