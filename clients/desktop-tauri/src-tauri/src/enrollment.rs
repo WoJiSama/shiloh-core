@@ -208,6 +208,24 @@ fn store(identity: &Identity) -> Result<(), String> {
         .map_err(|_| "Could not save the device identity in the system credential vault".into())
 }
 
+pub fn delete_stored() -> Result<(), String> {
+    match keyring()?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err("Could not remove the device identity from the system credential vault".into()),
+    }
+}
+
+pub async fn unpair(app: &AppHandle) -> Result<(), String> {
+    let enrollment = app.state::<Enrollment>();
+    let _guard = enrollment.gate.lock().await;
+    tokio::task::spawn_blocking(delete_stored)
+        .await
+        .map_err(|_| "Could not remove the device identity")??;
+    enrollment.set(app, Phase::Unenrolled, None, false);
+    enrollment.changed.notify_one();
+    Ok(())
+}
+
 fn valid_device_id(id: &str) -> bool {
     Uuid::parse_str(id.strip_prefix("node-").unwrap_or(id)).is_ok_and(|uuid| !uuid.is_nil())
 }

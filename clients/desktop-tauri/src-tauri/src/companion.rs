@@ -1,12 +1,94 @@
-use std::{path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant}};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
-const PET_SIZE: u32 = 64;
+const DEFAULT_PET_SIZE: u32 = 72;
+const MIN_PET_SIZE: u32 = 48;
+const MAX_PET_SIZE: u32 = 144;
+const COMPACT_PAD: u32 = 12;
+const HOVER_MIN_WIDTH: u32 = 196;
+const HOVER_EXTRA_HEIGHT: u32 = 44;
+const EXPANDED_WIDTH: u32 = 320;
+const EXPANDED_HEIGHT: u32 = 380;
+const MAX_SKIN_FRAMES: usize = 32;
+const MAX_SKIN_JSON_BYTES: usize = 3_200_000;
 const MAX_DROP_BYTES: u64 = 6 * 1024 * 1024;
 const DROP_LIFETIME: Duration = Duration::from_secs(120);
+
+fn default_pet_size() -> u32 {
+    DEFAULT_PET_SIZE
+}
+
+fn default_pet_opacity() -> f64 {
+    1.0
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PetPrefs {
+    #[serde(default = "default_pet_size")]
+    pub size: u32,
+    #[serde(default = "default_pet_opacity")]
+    pub opacity: f64,
+    #[serde(default)]
+    pub orb: bool,
+    #[serde(default)]
+    pub docked: bool,
+    #[serde(default, skip_deserializing)]
+    pub passthrough: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<i32>,
+}
+
+impl Default for PetPrefs {
+    fn default() -> Self {
+        Self {
+            size: DEFAULT_PET_SIZE,
+            opacity: 1.0,
+            orb: false,
+            docked: false,
+            passthrough: false,
+            x: None,
+            y: None,
+        }
+    }
+}
+
+impl PetPrefs {
+    fn sanitize(&mut self) {
+        self.size = self.size.clamp(MIN_PET_SIZE, MAX_PET_SIZE);
+        self.opacity = if self.opacity.is_finite() {
+            self.opacity.clamp(0.35, 1.0)
+        } else {
+            1.0
+        };
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PetPrefsUpdate {
+    size: Option<u32>,
+    opacity: Option<f64>,
+    orb: Option<bool>,
+    docked: Option<bool>,
+    passthrough: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SurfaceMode {
+    Compact,
+    Hover,
+    Expanded,
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,15 +106,66 @@ struct StagedFile {
 
 pub(crate) struct Companion {
     shortcut_path: PathBuf,
+    prefs_path: PathBuf,
+    skin_path: PathBuf,
     shortcut: Mutex<Option<(Shortcut, String)>>,
+    prefs: Mutex<PetPrefs>,
+    surface_mode: Mutex<SurfaceMode>,
+    anchor: Mutex<Option<PhysicalPosition<i32>>>,
     dropped: Arc<Mutex<Option<StagedFile>>>,
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
+    std::fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(bytes)?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn load_prefs_file(path: &Path) -> PetPrefs {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return PetPrefs::default();
+    };
+    if raw.len() > 8192 {
+        return PetPrefs::default();
+    }
+    let mut prefs: PetPrefs = serde_json::from_str(&raw).unwrap_or_default();
+    prefs.passthrough = false;
+    prefs.sanitize();
+    prefs
+}
+
+fn save_prefs_file(path: &Path, prefs: &PetPrefs) -> Result<(), String> {
+    let mut persisted = prefs.clone();
+    persisted.passthrough = false;
+    persisted.sanitize();
+    let encoded = serde_json::to_vec(&persisted).map_err(|_| "prefs-save-failed")?;
+    write_atomic(path, &encoded).map_err(|_| "prefs-save-failed".into())
+}
+
+fn emit_prefs(app: &AppHandle, prefs: &PetPrefs) {
+    let _ = app.emit_to("pet", "pet-prefs", prefs.clone());
+    let _ = app.emit_to("main", "pet-prefs", prefs.clone());
 }
 
 impl Companion {
     pub(crate) fn new(root: PathBuf) -> Self {
+        let companion_dir = root.join("companion");
+        let prefs_path = companion_dir.join("prefs.json");
+        let skin_path = companion_dir.join("skin.json");
+        let prefs = load_prefs_file(&prefs_path);
+        let anchor = prefs.x.zip(prefs.y).map(|(x, y)| PhysicalPosition::new(x, y));
         Self {
             shortcut_path: root.join("commander-shortcut"),
+            prefs_path,
+            skin_path,
             shortcut: Mutex::new(None),
+            prefs: Mutex::new(prefs),
+            surface_mode: Mutex::new(SurfaceMode::Compact),
+            anchor: Mutex::new(anchor),
             dropped: Arc::new(Mutex::new(None)),
         }
     }
@@ -55,6 +188,7 @@ fn configure_macos_floating(window: &WebviewWindow) {
             const STATIONARY: usize = 1 << 4;
             const FULL_SCREEN_PRIMARY: usize = 1 << 7;
             const FULL_SCREEN_AUXILIARY: usize = 1 << 8;
+            const FLOATING_WINDOW_LEVEL: isize = 3;
             unsafe {
                 let current: usize = msg_send![ns_window, collectionBehavior];
                 let next = (current & !(MOVE_TO_ACTIVE_SPACE | FULL_SCREEN_PRIMARY))
@@ -62,6 +196,7 @@ fn configure_macos_floating(window: &WebviewWindow) {
                     | STATIONARY
                     | FULL_SCREEN_AUXILIARY;
                 let _: () = msg_send![ns_window, setCollectionBehavior: next];
+                let _: () = msg_send![ns_window, setLevel: FLOATING_WINDOW_LEVEL];
                 let _: () = msg_send![ns_window, setHidesOnDeactivate: Bool::NO];
             }
         }
@@ -104,18 +239,55 @@ pub(crate) fn toggle_pet(app: &AppHandle) {
     }
 }
 
+fn position_visible_on_any_monitor(window: &WebviewWindow, pos: PhysicalPosition<i32>, size: u32) -> bool {
+    let Ok(monitors) = window.available_monitors() else {
+        return false;
+    };
+    let half = (size / 2) as i32;
+    let cx = pos.x.saturating_add(half);
+    let cy = pos.y.saturating_add(half);
+    monitors.iter().any(|monitor| {
+        let area = monitor.work_area();
+        let right = area.position.x.saturating_add(area.size.width as i32);
+        let bottom = area.position.y.saturating_add(area.size.height as i32);
+        cx >= area.position.x && cx <= right && cy >= area.position.y && cy <= bottom
+    })
+}
+
 pub(crate) fn place_pet(app: &AppHandle) {
     let Some(window) = app.get_webview_window("pet") else { return };
     configure_floating_window(&window);
-    if let Ok(Some(monitor)) = window.primary_monitor() {
+    let state = app.state::<Companion>();
+    let prefs = state.prefs.lock().map(|guard| guard.clone()).unwrap_or_default();
+    let _ = apply_pet_surface(&window, &state, false, false);
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let compact_px = (f64::from(prefs.size + COMPACT_PAD) * scale).round().max(1.0) as u32;
+    let restored = prefs
+        .x
+        .zip(prefs.y)
+        .map(|(x, y)| PhysicalPosition::new(x, y))
+        .filter(|pos| position_visible_on_any_monitor(&window, *pos, compact_px));
+    if let Some(pos) = restored {
+        let _ = window.set_position(pos);
+        if let Ok(mut anchor) = state.anchor.lock() {
+            *anchor = Some(pos);
+        }
+    } else if let Ok(Some(monitor)) = window.primary_monitor() {
         let area = monitor.work_area();
-        let size = (f64::from(PET_SIZE) * monitor.scale_factor()).round() as i32;
-        let _ = window.set_position(PhysicalPosition::new(
-            area.position.x.saturating_add(area.size.width as i32).saturating_sub(size + 20),
-            area.position.y.saturating_add(area.size.height as i32).saturating_sub(size + 20),
-        ));
+        let size = (f64::from(prefs.size + COMPACT_PAD) * monitor.scale_factor()).round() as i32;
+        let pos = PhysicalPosition::new(
+            area.position.x.saturating_add(area.size.width as i32).saturating_sub(size + 24),
+            area.position.y.saturating_add(area.size.height as i32).saturating_sub(size + 24),
+        );
+        let _ = window.set_position(pos);
+        if let Ok(mut anchor) = state.anchor.lock() {
+            *anchor = Some(pos);
+        }
     }
-    let _ = pet_surface(window.clone(), false);
+    if prefs.docked {
+        let _ = pet_dock(window.clone(), true);
+    }
+    let _ = window.set_ignore_cursor_events(false);
     let _ = window.show();
 }
 
@@ -177,16 +349,7 @@ fn register_shortcut(app: &AppHandle, state: &Companion, value: &str, persist: b
         }
     }).map_err(|_| "shortcut-unavailable")?;
     if persist {
-        let result = (|| -> std::io::Result<()> {
-            use std::io::Write;
-            let parent = state.shortcut_path.parent().ok_or(std::io::ErrorKind::NotFound)?;
-            std::fs::create_dir_all(parent)?;
-            let mut file = tempfile::NamedTempFile::new_in(parent)?;
-            file.write_all(value.as_bytes())?;
-            file.persist(&state.shortcut_path)?;
-            Ok(())
-        })();
-        if result.is_err() {
+        if write_atomic(&state.shortcut_path, value.as_bytes()).is_err() {
             let _ = manager.unregister(next);
             return Err("shortcut-save-failed".into());
         }
@@ -210,26 +373,255 @@ pub(crate) async fn set_commander_shortcut(app: AppHandle, value: String) -> Res
 }
 
 #[tauri::command]
-pub(crate) fn pet_surface(window: WebviewWindow, expanded: bool) -> Result<(), String> {
-    let scale = window.scale_factor().map_err(|_| "window-unavailable")?;
-    let dimension = |value: u32| (f64::from(value) * scale).round() as u32;
-    let (width, height) = if expanded { (300, 305) } else { (PET_SIZE, PET_SIZE) };
-    let (width, height) = (dimension(width), dimension(height));
-    window.set_size(PhysicalSize::new(width, height)).map_err(|_| "window-unavailable")?;
-    if expanded {
-        let position = window.outer_position().map_err(|_| "window-unavailable")?;
-        if let Ok(Some(monitor)) = window.current_monitor() {
-            let area = monitor.work_area();
-            let right = area.position.x.saturating_add(area.size.width.saturating_sub(width) as i32);
-            let bottom = area.position.y.saturating_add(area.size.height.saturating_sub(height) as i32);
-            let x = position.x.clamp(area.position.x, right);
-            let y = position.y.clamp(area.position.y, bottom);
-            let _ = window.set_position(PhysicalPosition::new(x, y));
+pub(crate) fn pet_prefs(state: State<'_, Companion>) -> PetPrefs {
+    state.prefs.lock().map(|guard| guard.clone()).unwrap_or_default()
+}
+
+#[tauri::command]
+pub(crate) fn set_pet_prefs(app: AppHandle, state: State<'_, Companion>, prefs: PetPrefsUpdate) -> Result<PetPrefs, String> {
+    let mut size_changed = false;
+    let mut passthrough_changed = None;
+    let updated = {
+        let mut current = state.prefs.lock().map_err(|_| "prefs-unavailable")?;
+        if let Some(size) = prefs.size {
+            let clamped = size.clamp(MIN_PET_SIZE, MAX_PET_SIZE);
+            if current.size != clamped {
+                current.size = clamped;
+                size_changed = true;
+            }
+        }
+        if let Some(opacity) = prefs.opacity {
+            current.opacity = if opacity.is_finite() { opacity.clamp(0.35, 1.0) } else { 1.0 };
+        }
+        if let Some(orb) = prefs.orb {
+            current.orb = orb;
+        }
+        if let Some(docked) = prefs.docked {
+            current.docked = docked;
+        }
+        if let Some(passthrough) = prefs.passthrough {
+            if current.passthrough != passthrough {
+                current.passthrough = passthrough;
+                passthrough_changed = Some(passthrough);
+            }
+        }
+        current.sanitize();
+        save_prefs_file(&state.prefs_path, &current)?;
+        current.clone()
+    };
+    if let Some(enabled) = passthrough_changed {
+        if let Some(window) = app.get_webview_window("pet") {
+            let _ = window.set_ignore_cursor_events(enabled);
         }
     }
-    #[cfg(target_os = "windows")]
-    native_region(&window, width, height, expanded, None)?;
+    if size_changed {
+        if let Some(window) = app.get_webview_window("pet") {
+            let mode = state.surface_mode.lock().map(|m| *m).unwrap_or(SurfaceMode::Compact);
+            if mode == SurfaceMode::Compact {
+                let _ = apply_pet_surface(&window, &state, false, false);
+            }
+        }
+    }
+    emit_prefs(&app, &updated);
+    Ok(updated)
+}
+
+#[tauri::command]
+pub(crate) fn pet_save_position(window: WebviewWindow, state: State<'_, Companion>) -> Result<(), String> {
+    let mode = state.surface_mode.lock().map(|m| *m).unwrap_or(SurfaceMode::Compact);
+    if mode != SurfaceMode::Compact {
+        return Ok(());
+    }
+    let pos = window.outer_position().map_err(|_| "window-unavailable")?;
+    if let Ok(mut anchor) = state.anchor.lock() {
+        *anchor = Some(pos);
+    }
+    let updated = {
+        let mut current = state.prefs.lock().map_err(|_| "prefs-unavailable")?;
+        current.x = Some(pos.x);
+        current.y = Some(pos.y);
+        save_prefs_file(&state.prefs_path, &current)?;
+        current.clone()
+    };
+    emit_prefs(window.app_handle(), &updated);
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn pet_set_passthrough(app: AppHandle, state: State<'_, Companion>, enabled: bool) -> Result<bool, String> {
+    if let Some(window) = app.get_webview_window("pet") {
+        window.set_ignore_cursor_events(enabled).map_err(|_| "window-unavailable")?;
+    }
+    let updated = {
+        let mut current = state.prefs.lock().map_err(|_| "prefs-unavailable")?;
+        current.passthrough = enabled;
+        current.clone()
+    };
+    emit_prefs(&app, &updated);
+    Ok(enabled)
+}
+
+pub(crate) fn toggle_pet_passthrough(app: &AppHandle) {
+    let state = app.state::<Companion>();
+    let next = state.prefs.lock().map(|guard| !guard.passthrough).unwrap_or(false);
+    if let Some(window) = app.get_webview_window("pet") {
+        let _ = window.set_ignore_cursor_events(next);
+    }
+    if let Ok(mut current) = state.prefs.lock() {
+        current.passthrough = next;
+        emit_prefs(app, &current);
+    }
+}
+
+#[tauri::command]
+pub(crate) fn pet_start_drag(window: WebviewWindow) -> Result<(), String> {
+    window.start_dragging().map_err(|_| "window-unavailable".into())
+}
+
+fn validate_skin_frames(frames: &[String]) -> Result<(), String> {
+    if frames.is_empty() || frames.len() > MAX_SKIN_FRAMES {
+        return Err("skin-invalid".into());
+    }
+    let mut total_bytes = 0usize;
+    for frame in frames {
+        let valid_prefix = frame.starts_with("data:image/png;base64,") || frame.starts_with("data:image/gif;base64,");
+        if !valid_prefix || frame.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
+            return Err("skin-invalid".into());
+        }
+        total_bytes = total_bytes.saturating_add(frame.len());
+        if total_bytes > MAX_SKIN_JSON_BYTES {
+            return Err("skin-too-large".into());
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn pet_load_skin(state: State<'_, Companion>) -> Result<Vec<String>, String> {
+    let raw = match std::fs::read_to_string(&state.skin_path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err("skin-load-failed".into()),
+    };
+    if raw.len() > MAX_SKIN_JSON_BYTES + 4096 {
+        return Ok(Vec::new());
+    }
+    let frames: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+    if frames.is_empty() || validate_skin_frames(&frames).is_err() {
+        return Ok(Vec::new());
+    }
+    Ok(frames)
+}
+
+#[tauri::command]
+pub(crate) fn pet_save_skin(state: State<'_, Companion>, frames: Vec<String>) -> Result<(), String> {
+    validate_skin_frames(&frames)?;
+    let encoded = serde_json::to_vec(&frames).map_err(|_| "skin-save-failed")?;
+    if encoded.len() > MAX_SKIN_JSON_BYTES + 4096 {
+        return Err("skin-too-large".into());
+    }
+    write_atomic(&state.skin_path, &encoded).map_err(|_| "skin-save-failed".into())
+}
+
+#[tauri::command]
+pub(crate) fn pet_clear_skin(state: State<'_, Companion>) -> Result<(), String> {
+    match std::fs::remove_file(&state.skin_path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("skin-clear-failed".into()),
+    }
+}
+
+fn clamp_position(window: &WebviewWindow, pos: PhysicalPosition<i32>, width: u32, height: u32) -> PhysicalPosition<i32> {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return pos;
+    };
+    let area = monitor.work_area();
+    let max_x = area.position.x.saturating_add(area.size.width.saturating_sub(width) as i32);
+    let max_y = area.position.y.saturating_add(area.size.height.saturating_sub(height) as i32);
+    PhysicalPosition::new(
+        pos.x.clamp(area.position.x, max_x.max(area.position.x)),
+        pos.y.clamp(area.position.y, max_y.max(area.position.y)),
+    )
+}
+
+fn apply_pet_surface(window: &WebviewWindow, state: &Companion, expanded: bool, hover_bar: bool) -> Result<(), String> {
+    let scale = window.scale_factor().map_err(|_| "window-unavailable")?;
+    let dimension = |value: u32| (f64::from(value) * scale).round().max(1.0) as u32;
+    let pet_size = state
+        .prefs
+        .lock()
+        .map(|guard| guard.size.clamp(MIN_PET_SIZE, MAX_PET_SIZE))
+        .unwrap_or(DEFAULT_PET_SIZE);
+    let compact_logical = pet_size + COMPACT_PAD;
+    let compact_px = dimension(compact_logical);
+    let next_mode = if expanded {
+        SurfaceMode::Expanded
+    } else if hover_bar {
+        SurfaceMode::Hover
+    } else {
+        SurfaceMode::Compact
+    };
+    let prev_mode = state.surface_mode.lock().map(|guard| *guard).unwrap_or(SurfaceMode::Compact);
+    if prev_mode == SurfaceMode::Compact {
+        if let Ok(pos) = window.outer_position() {
+            if let Ok(mut anchor) = state.anchor.lock() {
+                *anchor = Some(pos);
+            }
+        }
+    }
+    let anchor = state
+        .anchor
+        .lock()
+        .ok()
+        .and_then(|guard| *guard)
+        .or_else(|| window.outer_position().ok());
+
+    let (width, height) = match next_mode {
+        SurfaceMode::Compact => (compact_px, compact_px),
+        SurfaceMode::Hover => (
+            dimension(compact_logical.max(HOVER_MIN_WIDTH)),
+            dimension(compact_logical + HOVER_EXTRA_HEIGHT),
+        ),
+        SurfaceMode::Expanded => (dimension(EXPANDED_WIDTH), dimension(EXPANDED_HEIGHT)),
+    };
+    window.set_size(PhysicalSize::new(width, height)).map_err(|_| "window-unavailable")?;
+
+    if let Some(anchor) = anchor {
+        match next_mode {
+            SurfaceMode::Hover => {
+                let dx = (width.saturating_sub(compact_px) / 2) as i32;
+                let dy = height.saturating_sub(compact_px) as i32;
+                let target = PhysicalPosition::new(anchor.x.saturating_sub(dx), anchor.y.saturating_sub(dy));
+                let _ = window.set_position(clamp_position(window, target, width, height));
+            }
+            SurfaceMode::Expanded => {
+                let _ = window.set_position(clamp_position(window, anchor, width, height));
+            }
+            SurfaceMode::Compact => {
+                if prev_mode != SurfaceMode::Compact {
+                    let _ = window.set_position(clamp_position(window, anchor, width, height));
+                }
+            }
+        }
+    }
+    if let Ok(mut mode) = state.surface_mode.lock() {
+        *mode = next_mode;
+    }
+    #[cfg(target_os = "windows")]
+    native_region(window, width, height, next_mode != SurfaceMode::Compact, None)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn pet_surface(window: WebviewWindow, expanded: bool, hover_bar: Option<bool>) -> Result<(), String> {
+    let state = window.app_handle().state::<Companion>();
+    apply_pet_surface(&window, &state, expanded, hover_bar.unwrap_or(false))
 }
 
 #[cfg(target_os = "windows")]
@@ -269,7 +661,8 @@ fn native_region(window: &WebviewWindow, width: u32, height: u32, expanded: bool
 
 #[tauri::command]
 pub(crate) fn pet_dock(window: WebviewWindow, docked: bool) -> Result<(), String> {
-    pet_surface(window.clone(), false)?;
+    let state = window.app_handle().state::<Companion>();
+    apply_pet_surface(&window, &state, false, false)?;
     let position = window.outer_position().map_err(|_| "window-unavailable")?;
     let size = window.outer_size().map_err(|_| "window-unavailable")?;
     let monitor = window.current_monitor().map_err(|_| "window-unavailable")?
@@ -287,7 +680,18 @@ pub(crate) fn pet_dock(window: WebviewWindow, docked: bool) -> Result<(), String
         (false, false) => right.saturating_sub(width),
     };
     let y = position.y.clamp(area.position.y, area.position.y.saturating_add(area.size.height.saturating_sub(size.height) as i32));
-    window.set_position(PhysicalPosition::new(x, y)).map_err(|_| "window-unavailable")?;
+    let next_pos = PhysicalPosition::new(x, y);
+    window.set_position(next_pos).map_err(|_| "window-unavailable")?;
+    if let Ok(mut anchor) = state.anchor.lock() {
+        *anchor = Some(next_pos);
+    }
+    if let Ok(mut current) = state.prefs.lock() {
+        current.docked = docked;
+        current.x = Some(next_pos.x);
+        current.y = Some(next_pos.y);
+        let _ = save_prefs_file(&state.prefs_path, &current);
+        emit_prefs(window.app_handle(), &current);
+    }
     #[cfg(target_os = "windows")]
     native_region(&window, size.width, size.height, false, docked.then_some(use_left))?;
     Ok(())
@@ -370,4 +774,46 @@ pub(crate) fn take_drop(app: &AppHandle, id: &str) -> Result<(String, Vec<u8>), 
 pub(crate) async fn companion_send_drop(app: AppHandle, id: String, target: String, relay: bool) -> Result<(), String> {
     let (_, data) = take_drop(&app, &id)?;
     crate::direct::send_companion_file(&app, &target, data, relay).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pet_prefs_sanitizes_bounds_and_resets_passthrough_on_load() {
+        let dir = std::env::temp_dir().join(format!("shiloh-pet-prefs-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("prefs.json");
+        let prefs = PetPrefs {
+            size: 300,
+            opacity: 0.1,
+            orb: true,
+            docked: true,
+            passthrough: true,
+            x: Some(120),
+            y: Some(240),
+        };
+        save_prefs_file(&path, &prefs).unwrap();
+        let loaded = load_prefs_file(&path);
+        assert_eq!(loaded.size, MAX_PET_SIZE);
+        assert!((loaded.opacity - 0.35).abs() < f64::EPSILON);
+        assert!(loaded.orb);
+        assert!(loaded.docked);
+        assert!(!loaded.passthrough);
+        assert_eq!(loaded.x, Some(120));
+        assert_eq!(loaded.y, Some(240));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skin_frame_validation_accepts_png_gif_and_rejects_untrusted_uris() {
+        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU2sAAAAASUVORK5CYII=".to_owned();
+        let gif = "data:image/gif;base64,R0lGODlhAQABAIABAP///wAAACwAAAAAAQABAAACAkQBADs=".to_owned();
+        assert!(validate_skin_frames(&[png.clone()]).is_ok());
+        assert!(validate_skin_frames(&[gif]).is_ok());
+        assert!(validate_skin_frames(&[]).is_err());
+        assert!(validate_skin_frames(&["https://example.invalid/pet.png".to_owned()]).is_err());
+        assert!(validate_skin_frames(&["data:image/svg+xml;base64,PHN2Zz4=".to_owned()]).is_err());
+        assert!(validate_skin_frames(&vec![png; MAX_SKIN_FRAMES + 1]).is_err());
+    }
 }

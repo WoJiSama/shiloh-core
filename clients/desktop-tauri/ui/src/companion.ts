@@ -14,6 +14,7 @@ export interface PetStatus { enabled: boolean; signal?: PetSignal }
 export interface PetReply { ok: boolean; message: string; runId?: string }
 export interface CaptureDisplay { id: number; name: string; width: number; height: number }
 export interface CaptureResult { id: string; png: string }
+export interface WorkflowOption { id: string; title: string }
 export interface PetCommand {
   action: 'approve' | 'reject' | 'add_round' | 'status' | 'chat' | 'device' | 'workflow' | 'draft'
   revision?: number
@@ -24,6 +25,35 @@ export interface PetCommand {
 }
 
 export function petAction(command: PetCommand) { return invoke<PetReply>('pet_action', { command }) }
+
+export function clampPetSize(value: unknown, fallback = 72): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.min(144, Math.max(48, Math.round(value)))
+}
+
+export function clampPetOpacity(value: unknown, fallback = 1): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.min(1, Math.max(0.35, Math.round(value * 100) / 100))
+}
+
+export function parseWorkflowList(raw: string): WorkflowOption[] {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed === '[]') return []
+  const seen = new Set<string>()
+  const items: WorkflowOption[] = []
+  for (const line of trimmed.split(/\r?\n/)) {
+    const clean = line.trim()
+    if (!clean) continue
+    const sep = clean.lastIndexOf(' · ')
+    if (sep <= 0) continue
+    const title = clean.slice(0, sep).trim()
+    const id = clean.slice(sep + 3).trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    items.push({ id, title: title || id })
+  }
+  return items
+}
 
 export function bubbleReason(signal?: PetSignal) {
   if (signal?.state !== 'alert') return undefined
@@ -47,12 +77,26 @@ const en = {
   companion: 'Shiloh companion', commander: 'Quick controls', settings: 'Desktop settings', close: 'Close',
   idle: 'Idle', working: 'Working', alert: 'Needs attention', success: 'Completed', hide: 'Hide companion',
   open: 'Open quick controls', dock: 'Dock at edge', undock: 'Undock', orb: 'Switch to orb', pet: 'Switch to companion',
+  passthrough: 'Click-through', passthroughOn: 'Click-through enabled', passthroughOff: 'Disable click-through',
+  passthroughHint: 'Use the tray icon to turn click-through off.',
+  petSize: 'Size', petOpacity: 'Opacity',
+  dragHint: 'Drag to move · Double-click for quick controls',
   skin: 'Import visual skin', resetSkin: 'Restore default skin', skinFailed: 'Choose a PNG, GIF, or up to 32 PNG frames. Total size limit is 2 MB.',
+  checkUpdate: 'Check for updates', checkingUpdate: 'Checking for updates…',
+  updateAvailable: 'Update ready', upToDate: 'You are on the latest version.',
+  installUpdate: 'Update & restart', later: 'Later',
+  downloadingUpdate: 'Downloading update…', installingUpdate: 'Installing update…', restartingUpdate: 'Restarting…',
+  updateFailed: 'Could not check or install the update. Try again later.',
   approval: 'Approval requested', loop: 'Workflow paused', priority: 'Priority update',
   approve: 'Approve', reject: 'Reject', details: 'Details', addRound: 'Add a round',
   chat: 'Chat', progress: 'Progress', devices: 'Devices', workflow: 'Workflows',
   offline: 'Quick controls are unavailable. Connect this desktop and allow companion controls in Shiloh.',
+  offlineGuide: 'Open Shiloh Console → Devices and allow companion controls for this desktop.',
+  chatHistory: 'Conversation', clearChat: 'Clear chat', you: 'You', assistant: 'Shiloh',
+  screenshotAttached: 'Screenshot attached', chatShortcutHint: 'Press Ctrl+Enter to send',
   status: 'Refresh progress', workflowList: 'Show saved workflows', workflowId: 'Saved workflow ID',
+  selectWorkflow: 'Saved workflow', manualWorkflow: 'Workflow ID', refreshWorkflows: 'Refresh list',
+  noWorkflows: 'No saved workflows yet', loadingWorkflows: 'Loading workflows…',
   startWorkflow: 'Start workflow', device: 'Device', runDevice: 'Run on device', message: 'Message to current role',
   send: 'Send', failed: 'Could not complete this action. Refresh and try again.',
   chooseScreen: 'Display', currentScreen: 'Current display', takeScreen: 'Select screenshot region', captureExplain: 'Drag to select a region. Press Esc to cancel.',
@@ -68,12 +112,26 @@ const zh: Record<keyof typeof en, string> = {
   companion: 'Shiloh 桌宠', commander: '快捷控制', settings: '桌面设置', close: '关闭',
   idle: '空闲', working: '工作中', alert: '需要关注', success: '已完成', hide: '隐藏桌宠',
   open: '打开快捷控制', dock: '停靠边缘', undock: '取消停靠', orb: '切换为悬浮球', pet: '切换为桌宠',
+  passthrough: '穿透点击', passthroughOn: '已开启穿透点击', passthroughOff: '关闭穿透点击',
+  passthroughHint: '开启后鼠标将穿透桌宠，可通过系统托盘图标关闭。',
+  petSize: '大小', petOpacity: '不透明度',
+  dragHint: '按住拖动 · 双击打开快捷控制',
   skin: '导入桌宠皮肤', resetSkin: '恢复默认皮肤', skinFailed: '请选择 PNG、GIF 或最多 32 帧 PNG，总大小上限为 2 MB。',
+  checkUpdate: '检查更新', checkingUpdate: '正在检查更新…',
+  updateAvailable: '发现新版本', upToDate: '已是最新版本。',
+  installUpdate: '立即更新并重启', later: '稍后',
+  downloadingUpdate: '正在下载更新…', installingUpdate: '正在安装更新…', restartingUpdate: '正在重启…',
+  updateFailed: '无法检查或安装更新，请稍后重试。',
   approval: '等待审批', loop: '工作流已暂停', priority: '重要更新',
   approve: '批准', reject: '拒绝', details: '详情', addRound: '增加一轮',
   chat: '对话', progress: '进度', devices: '设备', workflow: '工作流',
   offline: '快捷控制暂不可用。请连接此桌面，并在 Shiloh 中允许桌宠控制。',
+  offlineGuide: '请在 Shiloh 控制台 → 设备 中开启此桌面的桌宠控制权限。',
+  chatHistory: '对话记录', clearChat: '清空对话', you: '你', assistant: 'Shiloh',
+  screenshotAttached: '已附带截图', chatShortcutHint: '按 Ctrl+Enter 发送',
   status: '刷新进度', workflowList: '查看已保存的工作流', workflowId: '已保存的工作流编号',
+  selectWorkflow: '已保存的工作流', manualWorkflow: '工作流编号', refreshWorkflows: '刷新列表',
+  noWorkflows: '暂无已保存的工作流', loadingWorkflows: '正在加载工作流…',
   startWorkflow: '启动工作流', device: '设备', runDevice: '在设备上运行', message: '发送给当前角色的消息',
   send: '发送', failed: '操作失败，请刷新后重试。',
   chooseScreen: '显示器', currentScreen: '当前显示器', takeScreen: '选区截图', captureExplain: '拖动选择截图区域，按 Esc 取消。',

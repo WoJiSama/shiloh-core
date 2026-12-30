@@ -2,10 +2,13 @@
 import { RawContent, useUiPreferences } from '../../../../packages/console/src/shared-ui/index'
 
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useCompanionText, type CaptureResult } from './companion'
+import { clampPetOpacity, clampPetSize, useCompanionText, type CaptureResult } from './companion'
 import ClipboardSync from './ClipboardSync.vue'
 import DeviceTransfer from './DeviceTransfer.vue'
-import { hasNative, invoke, listen, type ClipboardValue, type DesktopState } from './bridge'
+import {
+  hasNative, invoke, listen,
+  type ClipboardValue, type DesktopState, type PetPrefs, type UpdateInfo, type UpdateProgress,
+} from './bridge'
 import {
   addToShelf, builtInSkins, isShelfEntry, maxShelfItems, maxSkinBytes, maxToolChars,
   parseSkin, runTool, screenshotUrl, toolOptions, type ShelfEntry, type Skin, type Tool,
@@ -58,8 +61,43 @@ const enrolling = ref(false)
 const inviteText = ref('')
 const maxPastedInvitationBytes = 6000
 const allowInsecureHttp = ref(false)
+
+const appVersion = ref('')
+const updateInfo = ref<UpdateInfo | null>(null)
+const updateProgress = ref<UpdateProgress | null>(null)
+const checkingUpdate = ref(false)
+const installingUpdate = ref(false)
+const updateChecked = ref(false)
+const updateError = ref('')
+const autostart = ref(false)
+const autostartBusy = ref(false)
+const petSize = ref(72)
+const petOpacity = ref(1)
+const petPassthrough = ref(false)
+const confirmingUnpair = ref(false)
+const unpairing = ref(false)
+
+const updateReady = computed(() => Boolean(updateInfo.value?.available && updateInfo.value.version))
+const updatePercent = computed(() => {
+  const progress = updateProgress.value
+  if (!progress) return undefined
+  if (progress.stage === 'installing' || progress.stage === 'restarting') return 100
+  if (progress.total && progress.total > 0) {
+    return Math.min(100, Math.max(0, Math.round((progress.downloaded / progress.total) * 100)))
+  }
+  return undefined
+})
+const updateProgressLabel = computed(() => {
+  const stage = updateProgress.value?.stage
+  if (stage === 'restarting') return t('desktop.restartingUpdate')
+  if (stage === 'installing') return t('desktop.installingUpdate')
+  const percent = updatePercent.value
+  return percent !== undefined ? t('desktop.downloadingPercent', { percent }) : t('desktop.downloadingUpdate')
+})
+
 let disposed = false
 let reading = false
+let settingsLoaded = false
 let collectionVersion = 0
 let stateVersion = 0
 let anotherClipboardEvent = false
@@ -88,12 +126,40 @@ function loadShelf(): ShelfEntry[] {
     return Array.isArray(entries) ? entries.slice(0, maxShelfItems).filter(isShelfEntry) : []
   } catch { return [] }
 }
+function applyPetPrefs(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return
+  const prefs = raw as Partial<PetPrefs>
+  if (typeof prefs.size === 'number') petSize.value = clampPetSize(prefs.size, petSize.value)
+  if (typeof prefs.opacity === 'number') petOpacity.value = clampPetOpacity(prefs.opacity, petOpacity.value)
+  if (typeof prefs.passthrough === 'boolean') petPassthrough.value = prefs.passthrough
+}
+async function loadSettingsData() {
+  if (!hasNative || disposed) return
+  const [shortcutRes, versionRes, autostartRes, prefsRes] = await Promise.allSettled([
+    shortcut.value ? Promise.resolve(shortcut.value) : invoke<string>('commander_shortcut'),
+    invoke<string>('app_version'),
+    invoke<boolean>('autostart_enabled'),
+    invoke<PetPrefs>('pet_prefs'),
+  ])
+  if (disposed) return
+  if (shortcutRes.status === 'fulfilled' && typeof shortcutRes.value === 'string') shortcut.value = shortcutRes.value
+  if (versionRes.status === 'fulfilled' && typeof versionRes.value === 'string') appVersion.value = versionRes.value
+  if (autostartRes.status === 'fulfilled' && typeof autostartRes.value === 'boolean') autostart.value = autostartRes.value
+  if (prefsRes.status === 'fulfilled') applyPetPrefs(prefsRes.value)
+  settingsLoaded = true
+}
 watch(tab, value => {
-  if (value === 'settings' && hasNative && !shortcut.value) {
-    void invoke<string>('commander_shortcut').then(value => {
-      if (!disposed && typeof value === 'string') shortcut.value = value
-    }).catch(() => {})
+  if (value === 'settings' && hasNative) {
+    if (!settingsLoaded) void loadSettingsData()
+    else if (!shortcut.value) {
+      void invoke<string>('commander_shortcut').then(v => {
+        if (!disposed && typeof v === 'string') shortcut.value = v
+      }).catch(() => {})
+    }
   }
+})
+watch(() => state.value.phase, phase => {
+  if (phase === 'unenrolled') confirmingUnpair.value = false
 })
 watch(skinIndex, value => save('skin', value))
 watch(toolsEnabled, value => {
@@ -236,6 +302,96 @@ async function togglePet() {
   try { await invoke('open_companion_window', { target: 'pet' }) }
   catch { message.value = companionLabels.value.failed }
 }
+async function checkUpdate() {
+  if (checkingUpdate.value || !hasNative) return
+  checkingUpdate.value = true
+  updateError.value = ''
+  try {
+    const info = await invoke<UpdateInfo>('check_update')
+    if (disposed) return
+    if (info && typeof info === 'object') {
+      updateInfo.value = info
+      if (info.currentVersion) appVersion.value = info.currentVersion
+      updateChecked.value = true
+    } else {
+      updateError.value = t('desktop.updateFail')
+    }
+  } catch {
+    updateError.value = t('desktop.updateFail')
+  } finally {
+    checkingUpdate.value = false
+  }
+}
+async function installUpdate() {
+  if (installingUpdate.value || !hasNative) return
+  installingUpdate.value = true
+  updateError.value = ''
+  try {
+    await invoke('install_update')
+  } catch {
+    installingUpdate.value = false
+    updateProgress.value = null
+    updateError.value = t('desktop.updateFail')
+  }
+}
+async function onAutostartChange(event: Event) {
+  const inputEl = event.currentTarget as HTMLInputElement
+  const desired = inputEl.checked
+  if (autostartBusy.value || !hasNative) return
+  autostartBusy.value = true
+  try {
+    const next = await invoke<boolean>('set_autostart', { enabled: desired })
+    autostart.value = typeof next === 'boolean' ? next : desired
+  } catch {
+    inputEl.checked = autostart.value
+    message.value = t('desktop.autostartFail')
+  } finally {
+    autostartBusy.value = false
+  }
+}
+function onPetSizeInput(event: Event) {
+  petSize.value = clampPetSize(Number((event.currentTarget as HTMLInputElement).value), petSize.value)
+}
+async function onPetSizeCommit(event: Event) {
+  const next = clampPetSize(Number((event.currentTarget as HTMLInputElement).value), petSize.value)
+  petSize.value = next
+  try { applyPetPrefs(await invoke<PetPrefs>('set_pet_prefs', { prefs: { size: next } })) }
+  catch { /* ignore */ }
+}
+function onPetOpacityInput(event: Event) {
+  petOpacity.value = clampPetOpacity(Number((event.currentTarget as HTMLInputElement).value) / 100, petOpacity.value)
+}
+async function onPetOpacityCommit(event: Event) {
+  const next = clampPetOpacity(Number((event.currentTarget as HTMLInputElement).value) / 100, petOpacity.value)
+  petOpacity.value = next
+  try { applyPetPrefs(await invoke<PetPrefs>('set_pet_prefs', { prefs: { opacity: next } })) }
+  catch { /* ignore */ }
+}
+async function onPetPassthroughChange(event: Event) {
+  const inputEl = event.currentTarget as HTMLInputElement
+  const desired = inputEl.checked
+  try {
+    const applied = await invoke<boolean>('pet_set_passthrough', { enabled: desired })
+    petPassthrough.value = typeof applied === 'boolean' ? applied : desired
+  } catch {
+    inputEl.checked = petPassthrough.value
+    message.value = companionLabels.value.failed
+  }
+}
+async function performUnpair() {
+  if (unpairing.value || !hasNative) return
+  unpairing.value = true
+  try {
+    await invoke('unpair_device')
+    confirmingUnpair.value = false
+    await refreshState()
+    message.value = t('desktop.unpairDone')
+  } catch {
+    message.value = t('desktop.unpairFail')
+  } finally {
+    unpairing.value = false
+  }
+}
 async function hide() {
   try { await invoke('hide_window') } catch { message.value = t('desktop.hideFail') }
 }
@@ -264,6 +420,22 @@ onMounted(async () => {
       stateVersion += 1
       state.value = { ...state.value, lastError: enrollmentFailure() }
     }),
+    listen<UpdateInfo>('update-available', value => {
+      if (disposed || !value || typeof value !== 'object') return
+      updateInfo.value = value
+      if (value.currentVersion) appVersion.value = value.currentVersion
+      updateChecked.value = true
+      updateError.value = ''
+    }),
+    listen<UpdateProgress>('update-progress', value => {
+      if (disposed || !value || typeof value !== 'object') return
+      updateProgress.value = value
+      installingUpdate.value = true
+    }),
+    listen<PetPrefs>('pet-prefs', value => {
+      if (disposed) return
+      applyPetPrefs(value)
+    }),
   ])
   for (const subscription of subscriptions) {
     if (subscription.status === 'rejected') message.value = t('desktop.listenFail')
@@ -271,7 +443,6 @@ onMounted(async () => {
     else unlisteners.push(subscription.value)
   }
   if (!disposed) {
-
     clipboardListening = subscriptions[1]?.status === 'fulfilled'
     if (clipboardListening && collect.value) setClipboardMonitoring(true)
     await refreshState()
@@ -343,8 +514,14 @@ onUnmounted(() => {
       </section>
 
       <nav class="tabs" :aria-label="t('desktop.features')">
-        <button v-for="(label, key) in tabLabels" :key="key" type="button" :aria-current="tab === key ? 'page' : undefined" @click="tab = key">{{ label }}</button>
+        <button v-for="(label, key) in tabLabels" :key="key" type="button" :aria-current="tab === key ? 'page' : undefined" @click="tab = key">
+          {{ label }}<span v-if="key === 'settings' && updateReady" class="tab-dot" aria-hidden="true"></span>
+        </button>
       </nav>
+      <div v-if="updateReady && tab !== 'settings'" class="update-banner" data-testid="update-banner" role="status">
+        <span>{{ t('desktop.updateBanner', { version: updateInfo!.version! }) }}</span>
+        <button type="button" @click="tab = 'settings'">{{ t('desktop.viewUpdate') }}</button>
+      </div>
       <p v-if="notice" class="notice" role="status">{{ notice }}</p>
 
       <section v-if="tab === 'shelf'" class="panel" aria-labelledby="shelf-title">
@@ -399,27 +576,112 @@ onUnmounted(() => {
       </section>
 
       <section v-else-if="tab === 'settings'" class="panel" aria-labelledby="settings-title">
-        <h2 id="settings-title">{{ t('desktop.appearance') }}</h2>
-        <div class="settings-form">
-          <label>{{ t('shell.theme') }}<select :value="theme" @change="setTheme(($event.currentTarget as HTMLSelectElement).value === 'dark' ? 'dark' : 'light')"><option value="light">{{ t('shell.light') }}</option><option value="dark">{{ t('shell.dark') }}</option></select></label>
-          <label>{{ t('desktop.skin') }}<select v-model="skinIndex"><option value="minimal">{{ t('desktop.minimal') }}</option><option value="pet">{{ t('desktop.pet') }}</option><option v-if="custom" value="custom">{{ custom.name }}</option></select></label>
-          <label class="file-button">{{ t('desktop.importSkin') }}<input type="file" accept=".json,application/json" @change="importSkin"></label>
-          <details>
-            <summary>{{ t('desktop.skinFormat') }}</summary>
-            <pre>{"version":1,"name":"Coral","accent":"coral","figure":"pet"}</pre>
-            <p>{{ t('desktop.skinHint') }}</p>
-          </details>
-          <template v-if="hasNative">
-            <button type="button" @click="togglePet">{{ companionLabels.companion }}</button>
-            <label>{{ companionLabels.shortcut }}<input v-model="shortcut" maxlength="64" :placeholder="companionLabels.shortcutHint"></label>
-            <button type="button" :disabled="!shortcut.trim()" @click="saveShortcut">{{ companionLabels.shortcutSave }}</button>
-            <p v-if="shortcutNotice" role="status">{{ shortcutNotice }}</p>
-          </template>
-          <label v-if="hasNative" class="toggle">
-            <input v-model="allowInsecureHttp" type="checkbox" :disabled="enrolling">
-            {{ t('desktop.allowInsecureHttp') }}
-          </label>
-          <p v-if="state.deviceId" class="device-id">{{ t('desktop.deviceId') }} <code>{{ state.deviceId }}</code></p>
+        <div class="settings-stack">
+          <div class="card settings-card">
+            <h2 id="settings-title">{{ t('desktop.appearance') }}</h2>
+            <div class="settings-form">
+              <label>{{ t('shell.theme') }}<select :value="theme" @change="setTheme(($event.currentTarget as HTMLSelectElement).value === 'dark' ? 'dark' : 'light')"><option value="light">{{ t('shell.light') }}</option><option value="dark">{{ t('shell.dark') }}</option></select></label>
+              <label>{{ t('desktop.skin') }}<select v-model="skinIndex"><option value="minimal">{{ t('desktop.minimal') }}</option><option value="pet">{{ t('desktop.pet') }}</option><option v-if="custom" value="custom">{{ custom.name }}</option></select></label>
+              <label class="file-button">{{ t('desktop.importSkin') }}<input type="file" accept=".json,application/json" @change="importSkin"></label>
+              <details>
+                <summary>{{ t('desktop.skinFormat') }}</summary>
+                <pre>{"version":1,"name":"Coral","accent":"coral","figure":"pet"}</pre>
+                <p>{{ t('desktop.skinHint') }}</p>
+              </details>
+            </div>
+          </div>
+
+          <div v-if="hasNative" class="card settings-card" data-testid="update-card">
+            <div class="section-head">
+              <h2>{{ t('desktop.updates') }}</h2>
+              <span v-if="appVersion || updateInfo?.currentVersion" class="version-pill" data-testid="app-version">
+                {{ t('desktop.currentVersion', { version: appVersion || updateInfo?.currentVersion || '' }) }}
+              </span>
+            </div>
+            <div class="settings-form">
+              <div class="invite-actions">
+                <button type="button" data-testid="check-update-btn" :disabled="checkingUpdate || installingUpdate" @click="checkUpdate">
+                  {{ checkingUpdate ? t('desktop.checkingUpdate') : t('desktop.checkUpdate') }}
+                </button>
+              </div>
+              <template v-if="updateReady">
+                <p class="update-title" data-testid="update-available-title">{{ t('desktop.updateAvailable', { version: updateInfo!.version! }) }}</p>
+                <p v-if="updateInfo?.notes" class="muted update-notes">{{ updateInfo.notes }}</p>
+                <div v-if="installingUpdate || updateProgress" class="progress-block" data-testid="update-progress">
+                  <p class="muted">{{ updateProgressLabel }}</p>
+                  <div class="progress-track" role="progressbar" :aria-valuenow="updatePercent" aria-valuemin="0" aria-valuemax="100">
+                    <span class="progress-fill" :class="{ indeterminate: updatePercent === undefined }" :style="{ width: (updatePercent ?? 40) + '%' }"></span>
+                  </div>
+                </div>
+                <button type="button" class="primary" data-testid="install-update-btn" :disabled="installingUpdate" @click="installUpdate">
+                  {{ t('desktop.installUpdate') }}
+                </button>
+              </template>
+              <p v-else-if="updateChecked && !updateError" class="muted" role="status">{{ t('desktop.upToDate') }}</p>
+              <p v-if="updateError" class="muted" role="status">{{ updateError }}</p>
+            </div>
+          </div>
+
+          <div v-if="hasNative" class="card settings-card">
+            <h2>{{ t('desktop.companionSettings') }}</h2>
+            <div class="settings-form">
+              <button type="button" @click="togglePet">{{ t('desktop.togglePet') }}</button>
+              <label class="slider-field">
+                <span class="section-head"><span>{{ t('desktop.petSize') }}</span><code>{{ petSize }}px</code></span>
+                <input type="range" min="48" max="144" step="4" :value="petSize" data-testid="settings-pet-size" @input="onPetSizeInput" @change="onPetSizeCommit">
+              </label>
+              <label class="slider-field">
+                <span class="section-head"><span>{{ t('desktop.petOpacity') }}</span><code>{{ Math.round(petOpacity * 100) }}%</code></span>
+                <input type="range" min="35" max="100" step="5" :value="Math.round(petOpacity * 100)" data-testid="settings-pet-opacity" @input="onPetOpacityInput" @change="onPetOpacityCommit">
+              </label>
+              <label class="toggle">
+                <input type="checkbox" :checked="petPassthrough" data-testid="settings-pet-passthrough" @change="onPetPassthroughChange">
+                {{ t('desktop.petPassthrough') }}
+              </label>
+              <p class="muted">{{ t('desktop.petPassthroughHint') }}</p>
+              <label>{{ companionLabels.shortcut }}<input v-model="shortcut" maxlength="64" :placeholder="companionLabels.shortcutHint"></label>
+              <button type="button" :disabled="!shortcut.trim()" @click="saveShortcut">{{ companionLabels.shortcutSave }}</button>
+              <p v-if="shortcutNotice" role="status">{{ shortcutNotice }}</p>
+            </div>
+          </div>
+
+          <div v-if="hasNative" class="card settings-card">
+            <h2>{{ t('desktop.startup') }}</h2>
+            <div class="settings-form">
+              <label class="toggle">
+                <input type="checkbox" :checked="autostart" :disabled="autostartBusy" data-testid="autostart-toggle" @change="onAutostartChange">
+                {{ t('desktop.autostart') }}
+              </label>
+              <label class="toggle">
+                <input v-model="allowInsecureHttp" type="checkbox" :disabled="enrolling">
+                {{ t('desktop.allowInsecureHttp') }}
+              </label>
+            </div>
+          </div>
+
+          <div v-if="hasNative && state.phase !== 'unenrolled'" class="card settings-card" data-testid="pairing-card">
+            <h2>{{ t('desktop.pairingSection') }}</h2>
+            <div class="settings-form">
+              <p v-if="state.deviceId" class="device-id">{{ t('desktop.deviceId') }} <code>{{ state.deviceId }}</code></p>
+              <template v-if="!confirmingUnpair">
+                <button type="button" class="danger" data-testid="unpair-button" :disabled="unpairing" @click="confirmingUnpair = true">
+                  {{ t('desktop.unpair') }}
+                </button>
+              </template>
+              <div v-else class="unpair-confirm" data-testid="unpair-confirm-box">
+                <p>{{ t('desktop.unpairConfirmText') }}</p>
+                <div class="invite-actions">
+                  <button type="button" class="danger" data-testid="unpair-confirm-button" :disabled="unpairing" @click="performUnpair">
+                    {{ unpairing ? t('desktop.unpairing') : t('desktop.unpairConfirm') }}
+                  </button>
+                  <button type="button" data-testid="unpair-cancel-button" :disabled="unpairing" @click="confirmingUnpair = false">
+                    {{ t('desktop.unpairCancel') }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p v-else-if="state.deviceId" class="device-id">{{ t('desktop.deviceId') }} <code>{{ state.deviceId }}</code></p>
         </div>
       </section>
       <DeviceTransfer v-show="tab === 'transfer'" :active="tab === 'transfer'" :paired="!pairing" :key="state.deviceId" />

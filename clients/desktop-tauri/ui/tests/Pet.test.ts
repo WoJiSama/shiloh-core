@@ -54,3 +54,143 @@ it('requires destination selection and explicit confirmation before sending a dr
   expect(invoke).toHaveBeenCalledWith('companion_send_drop', { id: 'drop-1', target: 'notebook', relay: true })
   view.unmount()
 })
+
+it('persists imported visual skins and clears them on reset', async () => {
+  const pngBytes = Uint8Array.from(Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU2sAAAAASUVORK5CYII=',
+    'base64',
+  ))
+  const savedFrame = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU2sAAAAASUVORK5CYII='
+  const decodeSpy = vi.spyOn(HTMLImageElement.prototype, 'decode').mockResolvedValue(undefined)
+  try {
+    const view = mount(Pet)
+    await flushPromises()
+    await view.get('.pet-avatar').trigger('click')
+    const input = view.get('.companion-file input[type=file]')
+    const file = new File([pngBytes], 'frame1.png', { type: 'image/png' })
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => pngBytes.buffer.slice(0) })
+    Object.defineProperty(input.element, 'files', { value: [file], configurable: true })
+    await input.trigger('change')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('pet_save_skin', { frames: [savedFrame] })
+    expect(view.get('.pet-avatar img').attributes('src')).toBe(savedFrame)
+
+    await view.get('.pet-avatar').trigger('click')
+    await view.get('[data-testid="pet-reset-skin"]').trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('pet_clear_skin')
+    expect(view.find('.pet-avatar img').exists()).toBe(false)
+    view.unmount()
+  } finally {
+    decodeSpy.mockRestore()
+  }
+})
+
+it('shows the update-ready bubble, supports one-click install and later dismiss', async () => {
+  const view = mount(Pet)
+  await flushPromises()
+  events.get('update-available')?.({
+    available: true,
+    currentVersion: '0.2.0',
+    version: '0.2.1',
+    notes: 'Smoother floating companion',
+  })
+  await flushPromises()
+  expect(view.get('[data-testid="pet-update-title"]').text()).toContain('v0.2.1')
+  expect(view.text()).toContain('Smoother floating companion')
+
+  await view.get('[data-testid="pet-later-update"]').trigger('click')
+  await flushPromises()
+  expect(view.find('.pet-content').exists()).toBe(false)
+
+  events.get('update-available')?.({
+    available: true,
+    currentVersion: '0.2.0',
+    version: '0.2.2',
+    notes: 'Newer update',
+  })
+  await flushPromises()
+  expect(view.get('[data-testid="pet-update-title"]').text()).toContain('v0.2.2')
+  await view.get('[data-testid="pet-install-update"]').trigger('click')
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith('install_update')
+
+  events.get('update-progress')?.({ downloaded: 40, total: 80, stage: 'downloading' })
+  await flushPromises()
+  expect(view.text()).toContain('50%')
+  view.unmount()
+})
+
+it('persists click-through, size, opacity preferences and supports direct body drag', async () => {
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === 'pet_status') return { enabled: true }
+    if (command === 'pet_prefs') return { size: 80, opacity: 0.9, orb: false, docked: false, passthrough: false }
+    if (command === 'set_pet_prefs') return { size: 100, opacity: 0.75, orb: false, docked: false, passthrough: false, ...(args?.prefs as object) }
+    if (command === 'pet_set_passthrough') return Boolean(args?.enabled)
+    return undefined
+  })
+  const view = mount(Pet)
+  await flushPromises()
+  expect(view.find('.pet-handle').exists()).toBe(false)
+
+  await view.get('.pet-avatar').trigger('pointerdown', { button: 0, clientX: 10, clientY: 10 })
+  await view.get('.pet-avatar').trigger('pointermove', { clientX: 25, clientY: 10 })
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith('pet_start_drag')
+  expect(invoke).toHaveBeenCalledWith('pet_save_position')
+  await view.get('.pet-avatar').trigger('click')
+  expect(view.find('.pet-content').exists()).toBe(false)
+
+  await view.get('.pet-avatar').trigger('click')
+  await flushPromises()
+  await view.get('[data-testid="pet-size-slider"]').setValue('104')
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith('set_pet_prefs', { prefs: { size: 104 } })
+
+  await view.get('[data-testid="pet-opacity-slider"]').setValue('70')
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith('set_pet_prefs', { prefs: { opacity: 0.7 } })
+
+  await view.get('[data-testid="pet-toggle-passthrough"]').trigger('click')
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith('pet_set_passthrough', { enabled: true })
+  view.unmount()
+})
+
+it('shows hover quick-action pill bar with debounce, opens commander on double-click, and hydrates saved skin', async () => {
+  vi.useFakeTimers()
+  const savedFrame = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU2sAAAAASUVORK5CYII='
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === 'pet_status') return { enabled: true }
+    if (command === 'pet_load_skin') return [savedFrame]
+    return undefined
+  })
+  try {
+    const view = mount(Pet)
+    await flushPromises()
+    expect(view.get('.pet-avatar img').attributes('src')).toBe(savedFrame)
+
+    await view.get('.pet-stage').trigger('mouseenter')
+    await flushPromises()
+    expect(view.find('.pet-hover-bar').exists()).toBe(true)
+    expect(invoke).toHaveBeenCalledWith('pet_surface', { expanded: false, hoverBar: true })
+
+    await view.get('[data-testid="pill-settings"]').trigger('click')
+    expect(invoke).toHaveBeenCalledWith('open_companion_window', { target: 'settings' })
+
+    await view.get('.pet-stage').trigger('mouseleave')
+    vi.advanceTimersByTime(100)
+    await flushPromises()
+    expect(view.find('.pet-hover-bar').exists()).toBe(true)
+    vi.advanceTimersByTime(100)
+    await flushPromises()
+    expect(view.find('.pet-hover-bar').exists()).toBe(false)
+    expect(invoke).toHaveBeenCalledWith('pet_surface', { expanded: false, hoverBar: false })
+
+    await view.get('.pet-avatar').trigger('dblclick')
+    expect(invoke).toHaveBeenCalledWith('open_companion_window', { target: 'commander' })
+    view.unmount()
+  } finally {
+    vi.useRealTimers()
+  }
+})

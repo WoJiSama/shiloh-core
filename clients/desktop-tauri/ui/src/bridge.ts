@@ -30,6 +30,30 @@ export interface DirectState {
   received: number
 }
 
+export interface UpdateInfo {
+  available: boolean
+  currentVersion: string
+  version?: string
+  notes?: string
+  date?: string
+}
+
+export interface UpdateProgress {
+  downloaded: number
+  total?: number
+  stage: 'downloading' | 'installing' | 'restarting'
+}
+
+export interface PetPrefs {
+  size: number
+  opacity: number
+  orb: boolean
+  docked: boolean
+  passthrough: boolean
+  x?: number
+  y?: number
+}
+
 type StopListening = () => void
 interface NativeBridge {
   core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> }

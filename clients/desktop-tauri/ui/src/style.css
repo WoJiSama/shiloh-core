@@ -47,7 +47,7 @@ button, input, select, textarea, a, summary { outline-offset: 3px; }
 .status { color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
 .status i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 .status.online i { background: var(--accent); }
-button, .file-button, input:not([type="file"], [type="checkbox"]), select, textarea {
+button, .file-button, input:not([type="file"], [type="checkbox"], [type="range"]), select, textarea {
   color: var(--ink);
   background: var(--surface);
   border: 1px solid var(--line);
@@ -84,8 +84,33 @@ h2 { font-size: 15px; line-height: 1.4; }
 .file-button { display: inline-flex; align-items: center; position: relative; width: fit-content; }
 .file-button input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: inherit; }
 .tabs { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 3px; margin-top: 11px; display: flex; gap: 3px; }
-.tabs button { flex: 1 1 0; border-color: transparent; background: transparent; }
+.tabs button { flex: 1 1 0; border-color: transparent; background: transparent; position: relative; }
 .tabs button[aria-current="page"] { font-weight: 700; background: var(--tint); color: var(--accent); }
+.tab-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--sh-purple); margin-left: 4px; vertical-align: super; }
+.update-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; padding: 7px 10px; border-radius: 9px; background: var(--sh-purple-soft); border: 1px solid var(--sh-purple); }
+.update-banner button { min-height: 28px; padding: 3px 9px; }
+.settings-stack { display: grid; gap: 10px; }
+.settings-card h2 { margin-bottom: 4px; }
+.version-pill { font-size: 12px; color: var(--muted); background: var(--tint); padding: 2px 8px; border-radius: 999px; }
+.muted { color: var(--muted); font-size: 12px; }
+.update-title { font-weight: 600; color: var(--accent); }
+.update-notes { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 90px; overflow: auto; }
+.progress-block { display: grid; gap: 4px; }
+.progress-track { height: 7px; border-radius: 999px; background: var(--tint); overflow: hidden; }
+.progress-fill { display: block; height: 100%; border-radius: 999px; background: var(--accent); transition: width 150ms ease; }
+.progress-fill.indeterminate { animation: app-indeterminate 1.4s ease-in-out infinite; }
+@keyframes app-indeterminate {
+  0% { transform: translateX(-60%); }
+  50% { transform: translateX(90%); }
+  100% { transform: translateX(180%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress-fill.indeterminate { animation: none; }
+}
+.slider-field input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+.danger { color: var(--sh-err); border-color: var(--sh-err); background: var(--sh-err-soft); width: fit-content; }
+.danger:hover:enabled { background: var(--sh-err); color: #fff; }
+.unpair-confirm { display: grid; gap: 8px; padding: 9px; border-radius: 8px; background: var(--sh-err-soft); border: 1px solid var(--sh-err); }
 .panel { margin-top: 14px; }
 .section-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .toggle { display: inline-flex; align-items: center; gap: 4px; min-height: 34px; }

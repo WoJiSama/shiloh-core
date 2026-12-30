@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest'
-import { bubbleReason, relativeRegion, type PetSignal } from '../src/companion'
+import { bubbleReason, clampPetOpacity, clampPetSize, parseWorkflowList, relativeRegion, type PetSignal } from '../src/companion'
 import { inspectImage, validateSkin } from '../src/companionSkin'
 
 const png = Uint8Array.from(Buffer.from(
@@ -27,6 +27,19 @@ describe('companion', () => {
       .toEqual(relativeRegion({ x: 450, y: 0 }, { x: 1500, y: 750 }, 1500, 1500))
     expect(relativeRegion({ x: 1, y: 1 }, { x: 3, y: 2 }, 500, 500)).toBeUndefined()
     expect(relativeRegion({ x: Infinity, y: 1 }, { x: 20, y: 20 }, 500, 500)).toBeUndefined()
+  })
+
+  it('parses title · id workflow lines and clamps companion size and opacity', () => {
+    expect(parseWorkflowList('[]')).toEqual([])
+    expect(parseWorkflowList('Nightly · Build · wf-1\nDeploy · wf-2\nDeploy · wf-2\nignored')).toEqual([
+      { id: 'wf-1', title: 'Nightly · Build' },
+      { id: 'wf-2', title: 'Deploy' },
+    ])
+    expect(clampPetSize(20)).toBe(48)
+    expect(clampPetSize(200)).toBe(144)
+    expect(clampPetSize(Number.NaN)).toBe(72)
+    expect(clampPetOpacity(0.1)).toBe(0.35)
+    expect(clampPetOpacity(1.5)).toBe(1)
   })
 })
 

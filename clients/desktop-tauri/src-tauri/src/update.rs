@@ -2,12 +2,200 @@ use std::{
     fs::File,
     io::{BufReader, Read},
     path::Path,
+    time::Duration,
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_updater::UpdaterExt;
+use url::Url;
+
+use crate::enrollment;
+
+const DEFAULT_UPDATER_ENDPOINTS: &[&str] = &[
+    "https://124.223.95.142:8788/downloads/latest.json",
+    "https://github.com/WoJiSama/shiloh-core/releases/latest/download/latest.json",
+];
+
+pub struct UpdaterState {
+    busy: tokio::sync::Mutex<()>,
+}
+
+impl Default for UpdaterState {
+    fn default() -> Self {
+        Self {
+            busy: tokio::sync::Mutex::new(()),
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub available: bool,
+    pub current_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateProgress {
+    downloaded: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total: Option<u64>,
+    stage: &'static str,
+}
+
+fn build_endpoints(paired_hub: Option<&str>) -> Vec<Url> {
+    let mut urls = Vec::new();
+    if let Some(hub) = paired_hub {
+        if let Ok(url) = enrollment::endpoint_for(hub, "/downloads/latest.json", false) {
+            if url.scheme() == "https" {
+                urls.push(url);
+            }
+        }
+    }
+    for raw in DEFAULT_UPDATER_ENDPOINTS {
+        if let Ok(url) = Url::parse(raw) {
+            if !urls.iter().any(|existing| existing == &url) {
+                urls.push(url);
+            }
+        }
+    }
+    urls
+}
+
+async fn resolve_endpoints() -> Vec<Url> {
+    let hub = tokio::task::spawn_blocking(|| {
+        enrollment::load().ok().flatten().map(|identity| identity.hub)
+    })
+    .await
+    .ok()
+    .flatten();
+    build_endpoints(hub.as_deref())
+}
+
+fn emit_update(app: &AppHandle, info: &UpdateInfo) {
+    let _ = app.emit_to("main", "update-available", info.clone());
+    let _ = app.emit_to("pet", "update-available", info.clone());
+}
+
+fn emit_progress(app: &AppHandle, progress: UpdateProgress) {
+    let _ = app.emit_to("main", "update-progress", progress.clone());
+    let _ = app.emit_to("pet", "update-progress", progress);
+}
+
+#[tauri::command]
+pub fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_owned()
+}
+
+pub async fn check_inner(app: &AppHandle) -> Result<UpdateInfo, String> {
+    let endpoints = resolve_endpoints().await;
+    let updater = app
+        .updater_builder()
+        .endpoints(endpoints)
+        .map_err(|_| "update-endpoint-invalid".to_owned())?
+        .build()
+        .map_err(|_| "update-unavailable".to_owned())?;
+    let current_version = env!("CARGO_PKG_VERSION").to_owned();
+    match updater.check().await.map_err(|_| "update-check-failed".to_owned())? {
+        Some(update) => {
+            let info = UpdateInfo {
+                available: true,
+                current_version,
+                version: Some(update.version),
+                notes: update.body,
+                date: update.date.map(|value| value.to_string()),
+            };
+            emit_update(app, &info);
+            Ok(info)
+        }
+        None => Ok(UpdateInfo {
+            available: false,
+            current_version,
+            version: None,
+            notes: None,
+            date: None,
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
+    check_inner(&app).await
+}
+
+#[tauri::command]
+pub async fn install_update(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<UpdaterState>();
+    let _guard = state.busy.try_lock().map_err(|_| "update-in-progress".to_owned())?;
+    let endpoints = resolve_endpoints().await;
+    let updater = app
+        .updater_builder()
+        .endpoints(endpoints)
+        .map_err(|_| "update-endpoint-invalid".to_owned())?
+        .build()
+        .map_err(|_| "update-unavailable".to_owned())?;
+    let Some(update) = updater.check().await.map_err(|_| "update-check-failed".to_owned())? else {
+        return Err("no-update-available".into());
+    };
+    emit_progress(&app, UpdateProgress {
+        downloaded: 0,
+        total: None,
+        stage: "downloading",
+    });
+    let app_for_progress = app.clone();
+    let app_for_finish = app.clone();
+    let mut downloaded: u64 = 0;
+    update
+        .download_and_install(
+            move |chunk_length, content_length| {
+                downloaded = downloaded.saturating_add(chunk_length as u64);
+                emit_progress(&app_for_progress, UpdateProgress {
+                    downloaded,
+                    total: content_length,
+                    stage: "downloading",
+                });
+            },
+            move || {
+                emit_progress(&app_for_finish, UpdateProgress {
+                    downloaded: 0,
+                    total: None,
+                    stage: "installing",
+                });
+            },
+        )
+        .await
+        .map_err(|_| "update-install-failed".to_owned())?;
+    emit_progress(&app, UpdateProgress {
+        downloaded: 0,
+        total: None,
+        stage: "restarting",
+    });
+    let app_restart = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        app_restart.restart();
+    });
+    Ok(())
+}
+
+pub async fn supervise_checks(app: AppHandle) {
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    loop {
+        let _ = check_inner(&app).await;
+        tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -209,5 +397,20 @@ mod tests {
         assert!(wrong_source.unwrap_err().contains("provenance"));
         assert!(replay.unwrap_err().contains("newer"));
         assert!(tampered_artifact.unwrap_err().contains("hash"));
+    }
+
+    #[test]
+    fn updater_endpoints_prefer_paired_https_hub_and_deduplicate() {
+        let custom = build_endpoints(Some("https://hub.example:9443"));
+        assert_eq!(custom[0].as_str(), "https://hub.example:9443/downloads/latest.json");
+        assert_eq!(custom.len(), 3);
+
+        let same_as_default = build_endpoints(Some("https://124.223.95.142:8788"));
+        assert_eq!(same_as_default[0].as_str(), "https://124.223.95.142:8788/downloads/latest.json");
+        assert_eq!(same_as_default.len(), 2);
+
+        let insecure_ignored = build_endpoints(Some("http://124.223.95.142:8787"));
+        assert_eq!(insecure_ignored[0].as_str(), "https://124.223.95.142:8788/downloads/latest.json");
+        assert_eq!(insecure_ignored.len(), 2);
     }
 }

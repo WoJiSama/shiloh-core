@@ -15,8 +15,26 @@ const { data: enrollment, error: enrollmentError, loading: enrollmentLoading, re
 const petTag = 'platform-pet'
 const { data: pets } = useDomainResource<{ deviceIds: string[] }>('/api/platform/pet', petTag)
 const petDevices = computed(() => new Set(pets.value?.deviceIds ?? []))
+const enablePetOnApprove = ref(true)
 function changePet(deviceId: string, enabled: boolean) {
   return perform(async () => { pets.value = await post('/api/platform/pet', { deviceId, enabled }, [petTag]) })
+}
+function isDesktopNode(node: DeviceNode) {
+  return node.transport === 'desktop-tauri' ||
+    (enrollment.value?.devices.some((device) => device.deviceId === node.deviceId && device.kind === 'Desktop') ?? false)
+}
+function isDesktopEnrollment(device: EnrollmentDevice) {
+  return device.kind === 'Desktop' ||
+    (device.kind !== 'HostAgent' && (device.platform === 'macos' || device.platform === 'windows' || device.platform === 'linux'))
+}
+function transportCount(transport: (typeof transports)[number]) {
+  if (!nodeData.value) return 0
+  if (transport.id === 'desktop-tauri') return nodeData.value.nodes.filter(isDesktopNode).length
+  if (transport.id === 'headless-daemon') {
+    return nodeData.value.nodes.filter((item) => item.transport === 'headless-daemon' ||
+      (item.transport === 'workflow' && (enrollment.value?.devices.some((device) => device.deviceId === item.deviceId && device.kind === 'HostAgent') ?? false))).length
+  }
+  return nodeData.value.nodes.filter((item) => item.transport === transport.id).length
 }
 const busy = ref(false)
 const actionError = shallowRef<unknown>()
@@ -119,6 +137,11 @@ function decide(device: EnrollmentDevice, decision: 'approve' | 'deny' | 'revoke
     }, ['device-nodes', 'enrollment'])
     delete codes[device.deviceId]
     if (decision === 'approve') {
+      if (isDesktopEnrollment(device) && enablePetOnApprove.value) {
+        try {
+          pets.value = await post<{ deviceIds: string[] }>('/api/platform/pet', { deviceId: device.deviceId, enabled: true }, [petTag])
+        } catch { /* Enrollment succeeded even if pet endpoint is unavailable in legacy mode */ }
+      }
       invite.value = undefined
       approvedNotice.value = t('devices.approvedSuccess', { name: device.name })
       setTimeout(() => { refreshNodes(); refreshEnrollment() }, 2000)
@@ -222,6 +245,10 @@ function approveUpgrade(node: DeviceNode) {
               autocomplete="off"
             />
           </label>
+          <label v-if="isDesktopEnrollment(device)" class="device-pet-option domain-row">
+            <input v-model="enablePetOnApprove" type="checkbox" data-testid="enable-pet-on-approve" />
+            <span>{{ t('devices.enablePetOnApprove') }}</span>
+          </label>
           <div class="domain-actions">
             <button type="submit" class="domain-button" data-tone="brand" :disabled="busy">{{ t('devices.approveNow') }}</button>
             <button type="button" class="domain-button" :disabled="busy" @click="decide(device, 'deny')">{{ t('common.reject') }}</button>
@@ -232,7 +259,7 @@ function approveUpgrade(node: DeviceNode) {
     <div class="domain-metrics">
       <article v-for="transport in transports" :key="transport.id" class="sh-card domain-section">
         <div class="domain-row"><component :is="transport.icon" :size="18" /><h2>{{ t(transport.label) }}</h2></div>
-        <strong v-if="nodeData" class="device-total domain-numeric">{{ nodeData.nodes.filter((item) => item.transport === transport.id).length }}</strong>
+        <strong v-if="nodeData" class="device-total domain-numeric">{{ transportCount(transport) }}</strong>
         <div>
           <button v-if="'kind' in transport && enrollment && (enrollment.managedBy !== 'platform' || enrollment.endpoint)" type="button" class="domain-button" :disabled="busy" @click="newInvite(transport.kind)">{{ t('devices.invite') }}</button>
           <RouterLink v-else-if="transport.id === 'ssh'" to="/devices/access" class="domain-button">{{ t('devices.manage') }}</RouterLink>
@@ -300,7 +327,7 @@ function approveUpgrade(node: DeviceNode) {
             <div><h3 class="domain-wrap">{{ node.name }}</h3><p class="domain-muted domain-wrap">{{ [node.platform, node.deviceId].filter(Boolean).join(' · ') }}</p></div>
             <span class="domain-badge" :data-tone="node.online ? 'ok' : undefined">{{ t(node.online ? 'common.online' : 'common.offline') }}</span>
           </div>
-          <button v-if="node.transport === 'desktop-tauri' && pets" class="domain-button" type="button" data-testid="device-pet-toggle"
+          <button v-if="isDesktopNode(node) && pets" class="domain-button" type="button" data-testid="device-pet-toggle"
             :disabled="busy" :aria-pressed="petDevices.has(node.deviceId)" @click="changePet(node.deviceId,!petDevices.has(node.deviceId))">
             {{ t(petDevices.has(node.deviceId) ? 'workbench.disablePet' : 'workbench.enablePet') }}
           </button>
@@ -345,6 +372,10 @@ function approveUpgrade(node: DeviceNode) {
             </div>
             <form v-if="device.status === 'pending' && device.expiresAt > now" class="domain-stack" @submit.prevent="decide(device, 'approve')">
               <label class="domain-field">{{ t('devices.code') }}<input v-model="codes[device.deviceId]" class="domain-input device-code-input" inputmode="numeric" maxlength="6" :placeholder="t('devices.codePlaceholder')" required autocomplete="off" /></label>
+              <label v-if="isDesktopEnrollment(device)" class="device-pet-option domain-row">
+                <input v-model="enablePetOnApprove" type="checkbox" data-testid="enrollment-enable-pet-on-approve" />
+                <span>{{ t('devices.enablePetOnApprove') }}</span>
+              </label>
               <div class="domain-actions"><button type="submit" class="domain-button" data-tone="brand" :disabled="busy">{{ t('devices.approveNow') }}</button><button type="button" class="domain-button" :disabled="busy" @click="decide(device, 'deny')">{{ t('common.reject') }}</button></div>
             </form>
             <div v-else-if="device.status === 'approved' && !device.configurationManaged"><button type="button" class="domain-button" data-tone="err" :disabled="busy" @click="decide(device, 'revoke')">{{ t('devices.revoke') }}</button></div>
@@ -379,6 +410,8 @@ function approveUpgrade(node: DeviceNode) {
   gap: 10px;
 }
 .device-approval-form .domain-field { flex: 1 1 180px; max-width: 240px; }
+.device-pet-option { font-size: 13px; cursor: pointer; min-height: 34px; user-select: none; }
+.device-pet-option input[type='checkbox'] { accent-color: var(--sh-brand); width: 15px; height: 15px; margin: 0; }
 .device-hub-code { padding: 6px 10px; border-radius: 8px; background: var(--sh-subtle); width: fit-content; }
 .device-code-value { font-family: ui-monospace, Consolas, monospace; font-size: 18px; letter-spacing: 0.18em; color: var(--sh-brand); }
 .device-code-input { font-family: ui-monospace, Consolas, monospace; font-size: 16px; letter-spacing: 0.14em; }

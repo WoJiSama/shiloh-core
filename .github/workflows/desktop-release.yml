@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'desktop-v*'
+      - 'desktop-mac-v*'
   pull_request:
     paths:
       - 'clients/desktop-tauri/**'
@@ -42,6 +43,7 @@ permissions:
 
 jobs:
   builds:
+    if: "!startsWith(github.ref, 'refs/tags/desktop-mac-')"
     strategy:
       fail-fast: false
       matrix:
@@ -121,9 +123,15 @@ jobs:
           fi
       - name: Bundle installer
         shell: bash
+        env:
+          BUNDLE: ${{ matrix.bundle }}
         run: |
           set +e
-          npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --bundles ${{ matrix.bundle }} > "$RUNNER_TEMP/tauri-build.log" 2>&1
+          bundles="$BUNDLE"
+          if [ "$BUNDLE" = "dmg" ]; then
+            bundles="app,dmg"
+          fi
+          npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --bundles "$bundles" > "$RUNNER_TEMP/tauri-build.log" 2>&1
           status=$?
           cat "$RUNNER_TEMP/tauri-build.log"
           if [ "$status" -ne 0 ]; then
@@ -154,16 +162,154 @@ jobs:
           fi
           mkdir -p "$output/release-assets"
           cp "${packages[0]}" "$output/release-assets/shiloh-desktop-$PLATFORM.$EXTENSION"
+          if [ "$BUNDLE" = "dmg" ] && [ -d "src-tauri/target/release/bundle/macos/Shiloh Desktop.app" ]; then
+            COPYFILE_DISABLE=1 tar -czf "$output/release-assets/shiloh-desktop-$PLATFORM.app.tar.gz" -C src-tauri/target/release/bundle/macos "Shiloh Desktop.app"
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-desktop-${{ matrix.platform }}
-          path: ${{ runner.temp }}/release-assets/shiloh-desktop-${{ matrix.platform }}.${{ matrix.extension }}
+          path: ${{ runner.temp }}/release-assets/*
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: unsigned-desktop-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: clients/desktop-tauri/src-tauri/target/release/bundle/${{ matrix.bundle }}
           if-no-files-found: error
+
+  build-mac:
+    if: startsWith(github.ref, 'refs/tags/desktop-mac-')
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: clients/desktop-tauri
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Ensure Rust stable toolchain
+        shell: bash
+        run: rustup update stable --no-self-update || rustc --version
+      - run: npm ci --prefix ui
+      - run: npm run --prefix ui typecheck
+      - run: npm test --prefix ui
+      - run: npm run --prefix ui build
+      - run: node --test ../../tests/r5Signing.test.js
+      - run: node ../../scripts/generate-device-protocol.mjs --check
+      - name: Generate candidate lock for macOS build
+        if: hashFiles('clients/desktop-tauri/src-tauri/Cargo.lock') == ''
+        run: cargo generate-lockfile --manifest-path src-tauri/Cargo.toml
+      - name: Run Rust tests
+        shell: bash
+        run: |
+          set +e
+          cargo test --locked --manifest-path src-tauri/Cargo.toml > "$RUNNER_TEMP/cargo-test.log" 2>&1
+          status=$?
+          cat "$RUNNER_TEMP/cargo-test.log"
+          if [ "$status" -ne 0 ]; then
+            node -e '
+              const fs = require("node:fs");
+              const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
+              const hits = lines.filter(l => /^error(\[E\d+\])?:|^\s*-->\s|^test .* FAILED$|^thread .* panicked at|^assertion/.test(l)).slice(0, 30);
+              for (const line of hits.length ? hits : lines.slice(-25)) {
+                if (line.trim()) console.log("::error::" + line.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A"));
+              }
+            ' "$RUNNER_TEMP/cargo-test.log"
+            exit "$status"
+          fi
+      - name: Build release binary
+        shell: bash
+        run: |
+          set +e
+          cargo build --release --locked --manifest-path src-tauri/Cargo.toml > "$RUNNER_TEMP/cargo-build.log" 2>&1
+          status=$?
+          cat "$RUNNER_TEMP/cargo-build.log"
+          if [ "$status" -ne 0 ]; then
+            node -e '
+              const fs = require("node:fs");
+              const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
+              const hits = lines.filter(l => /^error(\[E\d+\])?:|^\s*-->\s/.test(l)).slice(0, 30);
+              for (const line of hits.length ? hits : lines.slice(-25)) {
+                if (line.trim()) console.log("::error::" + line.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A"));
+              }
+            ' "$RUNNER_TEMP/cargo-build.log"
+            exit "$status"
+          fi
+      - name: Bundle macOS app and dmg
+        shell: bash
+        run: |
+          set +e
+          npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --bundles app,dmg > "$RUNNER_TEMP/tauri-build.log" 2>&1
+          status=$?
+          cat "$RUNNER_TEMP/tauri-build.log"
+          if [ "$status" -ne 0 ]; then
+            node -e '
+              const fs = require("node:fs");
+              const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
+              const hits = lines.filter(l => /error|failed|Error/i.test(l)).slice(-25);
+              for (const line of hits.length ? hits : lines.slice(-25)) {
+                if (line.trim()) console.log("::error::" + line.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A"));
+              }
+            ' "$RUNNER_TEMP/tauri-build.log"
+            exit "$status"
+          fi
+      - name: Stage macOS installer and updater archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(src-tauri/target/release/bundle/dmg/*.dmg)
+          test "${#packages[@]}" -eq 1
+          test -d "src-tauri/target/release/bundle/macos/Shiloh Desktop.app"
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          cp "${packages[0]}" "$RUNNER_TEMP/release-assets/shiloh-desktop-macos-aarch64.dmg"
+          COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/release-assets/shiloh-desktop-macos-aarch64.app.tar.gz" -C src-tauri/target/release/bundle/macos "Shiloh Desktop.app"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-desktop-mac-aarch64
+          path: ${{ runner.temp }}/release-assets/*
+          if-no-files-found: error
+
+  publish-mac-release:
+    if: startsWith(github.ref, 'refs/tags/desktop-mac-')
+    needs: build-mac
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-desktop-mac-aarch64
+          path: release-assets
+      - name: Publish macOS fast preview release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          (cd release-assets && sha256sum shiloh-desktop-* > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          cat > "$NOTES" <<EOF
+          ## Shiloh Desktop macOS Fast Build ($REF_NAME)
+
+          Built from commit \`$SHA\`:
+
+          - **macOS (Apple Silicon .dmg)**: \`shiloh-desktop-macos-aarch64.dmg\`
+          - **macOS In-App Updater Archive**: \`shiloh-desktop-macos-aarch64.app.tar.gz\`
+          - **Checksums**: \`SHA256SUMS.txt\`
+          EOF
+          if gh release view "$REF_NAME" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$REF_NAME" release-assets/* --repo "$REPO" --clobber
+            gh release edit "$REF_NAME" --repo "$REPO" --title "Shiloh Desktop $REF_NAME" --notes-file "$NOTES" --prerelease
+          else
+            gh release create "$REF_NAME" release-assets/* --repo "$REPO" --title "Shiloh Desktop $REF_NAME" --notes-file "$NOTES" --target "$SHA" --prerelease
+          fi
 
   publish-release:
     if: always() && (startsWith(github.ref, 'refs/tags/desktop-v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release))

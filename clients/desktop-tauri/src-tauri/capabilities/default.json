@@ -14,6 +14,12 @@
     "allow-direct-send",
     "allow-direct-send-text",
     "allow-enroll",
+    "allow-unpair-device",
+    "allow-app-version",
+    "allow-check-update",
+    "allow-install-update",
+    "allow-autostart-enabled",
+    "allow-set-autostart",
     "allow-set-clipboard-monitoring",
     "allow-read-clipboard",
     "allow-write-clipboard",
@@ -22,6 +28,12 @@
     "allow-open-companion-window",
     "allow-commander-shortcut",
     "allow-set-commander-shortcut",
+    "allow-pet-prefs",
+    "allow-set-pet-prefs",
+    "allow-pet-set-passthrough",
+    "allow-pet-load-skin",
+    "allow-pet-save-skin",
+    "allow-pet-clear-skin",
     "allow-hide-window"
   ]
 }

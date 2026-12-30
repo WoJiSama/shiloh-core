@@ -32,6 +32,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, State, WebviewWindow, WindowEvent,
 };
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use zeroize::Zeroizing;
 
 use enrollment::{DesktopState, Enrollment};
@@ -42,6 +43,19 @@ pub(crate) fn now_ms() -> u64 {
         .unwrap_or_default()
         .as_millis()
         .min(u128::from(u64::MAX)) as u64
+}
+
+#[cfg(target_os = "macos")]
+fn set_macos_dock_visible(app: &AppHandle, visible: bool) {
+    let policy = if visible {
+        tauri::ActivationPolicy::Regular
+    } else {
+        tauri::ActivationPolicy::Accessory
+    };
+    let _ = app.set_activation_policy(policy);
+    if let Ok(menu) = Menu::default(app) {
+        let _ = app.set_menu(menu);
+    }
 }
 
 #[tauri::command]
@@ -58,16 +72,56 @@ async fn enroll(app: AppHandle, bundle: String, allow_insecure_http: Option<bool
 }
 
 #[tauri::command]
-fn hide_window(window: WebviewWindow) -> Result<(), String> {
-    window.hide().map_err(|_| "Could not hide the desktop window".to_owned())
+async fn unpair_device(app: AppHandle) -> Result<(), String> {
+    enrollment::unpair(&app).await
 }
 
-fn open_window(app: &AppHandle) {
+#[tauri::command]
+fn autostart_enabled(app: AppHandle) -> Result<bool, String> {
+    app.autolaunch().is_enabled().map_err(|_| "autostart-unavailable".into())
+}
+
+#[tauri::command]
+fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let manager = app.autolaunch();
+    if enabled {
+        manager.enable().map_err(|_| "autostart-unavailable")?;
+    } else {
+        manager.disable().map_err(|_| "autostart-unavailable")?;
+    }
+    manager.is_enabled().map_err(|_| "autostart-unavailable".into())
+}
+
+#[tauri::command]
+fn hide_window(window: WebviewWindow) -> Result<(), String> {
+    let label = window.label().to_owned();
+    let app = window.app_handle().clone();
+    window.hide().map_err(|_| "Could not hide the desktop window".to_owned())?;
+    #[cfg(target_os = "macos")]
+    if label == "main" {
+        set_macos_dock_visible(&app, false);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (label, app);
+    Ok(())
+}
+
+pub(crate) fn open_window(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    set_macos_dock_visible(app, true);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
     }
+}
+
+fn hide_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    #[cfg(target_os = "macos")]
+    set_macos_dock_visible(app, false);
 }
 
 fn submit_link(app: AppHandle, link: &str) {
@@ -115,19 +169,21 @@ fn submit_bootstrap(app: AppHandle) {
 }
 
 fn install_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open Shiloh Desktop", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Open Shiloh Desktop / 打开主窗口", true, None::<&str>)?;
     let pet = MenuItem::with_id(app, "pet", "Show or hide companion / 显示或隐藏桌宠", true, None::<&str>)?;
+    let passthrough = MenuItem::with_id(app, "pet-passthrough", "Toggle click-through / 切换鼠标穿透", true, None::<&str>)?;
     let commander = MenuItem::with_id(app, "commander", "Quick controls / 快捷控制", true, None::<&str>)?;
-    let hide = MenuItem::with_id(app, "hide", "Hide", true, None::<&str>)?;
+    let check_update = MenuItem::with_id(app, "check-update", "Check for updates / 检查更新", true, None::<&str>)?;
+    let hide = MenuItem::with_id(app, "hide", "Hide window / 隐藏窗口", true, None::<&str>)?;
     #[cfg(target_os = "windows")]
     let review = MenuItem::with_id(app, "review-agy-profile", "Review agy profile", true, None::<&str>)?;
     #[cfg(target_os = "windows")]
     let sync = MenuItem::with_id(app, "sync-cli-config", "Review and sync CLI configuration", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit / 退出", true, None::<&str>)?;
     #[cfg(target_os = "windows")]
-    let menu = Menu::with_items(app, &[&open, &pet, &commander, &hide, &review, &sync, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &pet, &passthrough, &commander, &check_update, &hide, &review, &sync, &quit])?;
     #[cfg(not(target_os = "windows"))]
-    let menu = Menu::with_items(app, &[&open, &pet, &commander, &hide, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &pet, &passthrough, &commander, &check_update, &hide, &quit])?;
     let mut builder = TrayIconBuilder::with_id("shiloh-desktop")
         .tooltip("Shiloh Desktop")
         .menu(&menu)
@@ -135,12 +191,21 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => open_window(app),
             "pet" => companion::toggle_pet(app),
+            "pet-passthrough" => companion::toggle_pet_passthrough(app),
             "commander" => companion::toggle_commander(app),
-            "hide" => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.hide();
-                }
+            "check-update" => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(info) = update::check_inner(&handle).await {
+                        if !info.available {
+                            open_window(&handle);
+                        }
+                    } else {
+                        open_window(&handle);
+                    }
+                });
             }
+            "hide" => hide_main_window(app),
             #[cfg(target_os = "windows")]
             "review-agy-profile" => {
                 tauri::async_runtime::spawn(profile::review(app.clone()));
@@ -171,13 +236,9 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     #[cfg(target_os = "macos")]
-    {
-        app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-        if let Ok(menu) = Menu::default(&handle) {
-            let _ = app.set_menu(menu);
-        }
-    }
+    set_macos_dock_visible(&handle, false);
     app.manage(Enrollment::new().map_err(io::Error::other)?);
+    app.manage(update::UpdaterState::default());
     let (clipboard_state, clipboard_commands) = clipboard::ClipboardState::new();
     app.manage(clipboard_state);
     app.manage(clipboard_sync::SyncState::default());
@@ -195,8 +256,17 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     companion::configure_floating(&handle);
     companion::place_pet(&handle);
 
-    open_window(&handle);
+    let has_paired_device = enrollment::load()
+        .ok()
+        .flatten()
+        .and_then(|identity| identity.device_id)
+        .is_some();
+    if !has_paired_device {
+        open_window(&handle);
+    }
+
     tauri::async_runtime::spawn(profile::supervise(handle.clone()));
+    tauri::async_runtime::spawn(update::supervise_checks(handle.clone()));
     clipboard::monitor(handle.clone(), clipboard_commands);
     tauri::async_runtime::spawn(transport::supervise(handle.clone(), data_dir));
 
@@ -263,6 +333,8 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(setup)
         .on_window_event(|window, event| {
             if window.label() == "capture-region" {
@@ -275,6 +347,10 @@ fn main() {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                    #[cfg(target_os = "macos")]
+                    if window.label() == "main" {
+                        set_macos_dock_visible(window.app_handle(), false);
+                    }
                 }
             }
         })
@@ -290,6 +366,12 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             desktop_state,
             enroll,
+            unpair_device,
+            update::app_version,
+            update::check_update,
+            update::install_update,
+            autostart_enabled,
+            set_autostart,
             clipboard::set_clipboard_monitoring,
             clipboard::read_clipboard,
             clipboard::write_clipboard,
@@ -311,6 +393,14 @@ fn main() {
             companion::set_commander_shortcut,
             companion::pet_surface,
             companion::pet_dock,
+            companion::pet_prefs,
+            companion::set_pet_prefs,
+            companion::pet_save_position,
+            companion::pet_set_passthrough,
+            companion::pet_start_drag,
+            companion::pet_load_skin,
+            companion::pet_save_skin,
+            companion::pet_clear_skin,
             companion::companion_discard_drop,
             companion::companion_send_drop,
         ])

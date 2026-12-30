@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Shiloh Desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "app.shiloh.desktop",
   "build": {
     "beforeDevCommand": { "script": "npm run dev", "cwd": "../ui" },
@@ -26,8 +26,8 @@
       "label": "pet",
       "url": "index.html?view=pet",
       "title": "Shiloh Companion",
-      "width": 64,
-      "height": 64,
+      "width": 80,
+      "height": 80,
       "transparent": true,
       "decorations": false,
       "alwaysOnTop": true,
@@ -68,6 +68,13 @@
   "plugins": {
     "deep-link": {
       "desktop": { "schemes": ["shiloh"] }
+    },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEMwRThCNEFGMDQxM0UyMjgKUldRbzRoTUVyN1Rvd0s2VmJuZEV1cGZjSFF2VnIzaUtFZmZUWEVTQnBiVEhuaUtOa3lLRzZIRHMK",
+      "endpoints": [
+        "https://124.223.95.142:8788/downloads/latest.json",
+        "https://github.com/WoJiSama/shiloh-core/releases/latest/download/latest.json"
+      ]
     }
   }
 }

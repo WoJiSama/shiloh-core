@@ -32,7 +32,7 @@ describe('desktop UI', () => {
     expect(view.find('.verification').exists()).toBe(false)
     expect(view.text()).toContain('已连接')
     view.unmount()
-    expect(stop).toHaveBeenCalledTimes(3)
+    expect(stop).toHaveBeenCalledTimes(6)
   })
 
   it('collects and copies clipboard entries with origin only after opt in', async () => {
@@ -168,6 +168,107 @@ describe('desktop UI', () => {
     await flushPromises()
     expect(view.get('.transfer-status').text()).toContain('超过 50 MiB 的文件无法通过 Hub 中转')
     expect(view.find('.transfer input[type=file]').exists()).toBe(false)
+    view.unmount()
+  })
+
+  it('checks for updates, shows progress, and triggers one-click install', async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'desktop_state') return { phase: 'approved', connected: true, deviceId: 'dev-1' }
+      if (command === 'app_version') return '0.2.0'
+      if (command === 'autostart_enabled') return false
+      if (command === 'pet_prefs') return { size: 72, opacity: 1, orb: false, docked: false, passthrough: false }
+      if (command === 'commander_shortcut') return 'Ctrl+Shift+Space'
+      if (command === 'check_update') {
+        return { available: true, currentVersion: '0.2.0', version: '0.2.1', notes: 'Bug fixes and smoother pet drag' }
+      }
+      if (command === 'install_update') return undefined
+      return undefined
+    })
+    const view = mount(App)
+    await flushPromises()
+    await view.get('.tabs button:nth-child(4)').trigger('click')
+    await flushPromises()
+    expect(view.get('[data-testid="app-version"]').text()).toContain('0.2.0')
+    await view.get('[data-testid="check-update-btn"]').trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('check_update')
+    expect(view.get('[data-testid="update-available-title"]').text()).toContain('0.2.1')
+    expect(view.text()).toContain('Bug fixes and smoother pet drag')
+    await view.get('[data-testid="install-update-btn"]').trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('install_update')
+    events.get('update-progress')?.({ downloaded: 50, total: 100, stage: 'downloading' })
+    await view.vm.$nextTick()
+    expect(view.get('[data-testid="update-progress"]').text()).toContain('50%')
+    events.get('update-progress')?.({ downloaded: 100, total: 100, stage: 'restarting' })
+    await view.vm.$nextTick()
+    expect(view.get('[data-testid="update-progress"]').text()).toContain('正在重启')
+    view.unmount()
+  })
+
+  it('toggles autostart and companion preferences in settings', async () => {
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === 'desktop_state') return { phase: 'approved', connected: true, deviceId: 'dev-1' }
+      if (command === 'app_version') return '0.2.0'
+      if (command === 'autostart_enabled') return false
+      if (command === 'set_autostart') return Boolean(args?.enabled)
+      if (command === 'pet_prefs') return { size: 72, opacity: 1, orb: false, docked: false, passthrough: false }
+      if (command === 'set_pet_prefs') return { size: 96, opacity: 1, orb: false, docked: false, passthrough: false }
+      if (command === 'pet_set_passthrough') return Boolean(args?.enabled)
+      return undefined
+    })
+    const view = mount(App)
+    await flushPromises()
+    await view.get('.tabs button:nth-child(4)').trigger('click')
+    await flushPromises()
+    const autostartBox = view.get('[data-testid="autostart-toggle"]')
+    expect((autostartBox.element as HTMLInputElement).checked).toBe(false)
+    await autostartBox.setValue(true)
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('set_autostart', { enabled: true })
+
+    await view.get('[data-testid="settings-pet-size"]').setValue('96')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('set_pet_prefs', { prefs: { size: 96 } })
+
+    await view.get('[data-testid="settings-pet-passthrough"]').setValue(true)
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('pet_set_passthrough', { enabled: true })
+    view.unmount()
+  })
+
+  it('requires two-step inline confirmation before unpairing the device', async () => {
+    let phase = 'approved'
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'desktop_state') {
+        return phase === 'approved'
+          ? { phase: 'approved', connected: true, deviceId: 'dev-1' }
+          : { phase: 'unenrolled', connected: false }
+      }
+      if (command === 'unpair_device') {
+        phase = 'unenrolled'
+        return undefined
+      }
+      return undefined
+    })
+    const view = mount(App)
+    await flushPromises()
+    await view.get('.tabs button:nth-child(4)').trigger('click')
+    await flushPromises()
+    expect(view.find('[data-testid="unpair-confirm-box"]').exists()).toBe(false)
+    await view.get('[data-testid="unpair-button"]').trigger('click')
+    expect(view.find('[data-testid="unpair-confirm-box"]').exists()).toBe(true)
+    expect(invoke).not.toHaveBeenCalledWith('unpair_device')
+
+    await view.get('[data-testid="unpair-cancel-button"]').trigger('click')
+    expect(view.find('[data-testid="unpair-confirm-box"]').exists()).toBe(false)
+
+    await view.get('[data-testid="unpair-button"]').trigger('click')
+    await view.get('[data-testid="unpair-confirm-button"]').trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('unpair_device')
+    expect(view.find('.pairing').exists()).toBe(true)
+    expect(view.find('[data-testid="pairing-card"]').exists()).toBe(false)
     view.unmount()
   })
 })

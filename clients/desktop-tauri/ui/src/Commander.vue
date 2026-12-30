@@ -1,8 +1,19 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke, listen, type DirectState } from './bridge'
-import { petAction, useCompanionText, type CaptureDisplay, type CaptureResult, type PetCommand, type PetStatus } from './companion'
+import {
+  parseWorkflowList, petAction, useCompanionText,
+  type CaptureDisplay, type CaptureResult, type PetCommand, type PetReply, type PetStatus, type WorkflowOption,
+} from './companion'
 import { screenshotUrl } from './local'
+
+interface ChatEntry {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  hasScreenshot?: boolean
+  time: number
+}
 
 const { labels: l, locale, setLocale } = useCompanionText()
 const tabs = ['chat', 'progress', 'devices', 'workflow'] as const
@@ -13,38 +24,123 @@ const displays = ref<CaptureDisplay[]>([])
 const display = ref<number>()
 const target = ref('')
 const workflow = ref('')
+const workflows = ref<WorkflowOption[]>([])
+const workflowsLoaded = ref(false)
+const loadingWorkflows = ref(false)
 const message = ref('')
 const reply = ref('')
 const busy = ref(false)
 const photo = ref<{ id: string; url: string }>()
 const confirmed = ref(false)
+const history = ref<ChatEntry[]>([])
+const feedEl = ref<HTMLElement | null>(null)
+let nextChatId = 1
 let dispose: (() => void) | undefined
 let closed = false
 let activityVersion = 0
 
-async function call(command: PetCommand): Promise<boolean> {
-  if (busy.value || !state.value.enabled) return false
+const selectedWorkflowId = computed(() => (workflows.value.some(item => item.id === workflow.value) ? workflow.value : ''))
+
+watch(() => state.value.enabled, enabled => {
+  if (enabled && (tab.value === 'workflow' || tab.value === 'devices') && !workflowsLoaded.value) {
+    void loadWorkflows(false)
+  }
+})
+
+async function callRaw(command: PetCommand): Promise<PetReply | undefined> {
+  if (busy.value || !state.value.enabled) return undefined
   busy.value = true
   reply.value = ''
   try {
     const result = await petAction(command)
-    reply.value = result.ok ? result.message : l.value.failed
-    return result.ok
-  } catch { reply.value = l.value.failed; return false }
-  finally { busy.value = false }
+    if (!result.ok) reply.value = l.value.failed
+    return result
+  } catch {
+    reply.value = l.value.failed
+    return undefined
+  } finally {
+    busy.value = false
+  }
 }
+
+async function call(command: PetCommand): Promise<boolean> {
+  const result = await callRaw(command)
+  if (!result) return false
+  if (result.ok) reply.value = result.message
+  return result.ok
+}
+
+async function loadWorkflows(showNotice = false) {
+  if (busy.value || loadingWorkflows.value || !state.value.enabled) return
+  loadingWorkflows.value = true
+  try {
+    const result = await petAction({ action: 'workflow' })
+    if (closed) return
+    if (result.ok) {
+      workflows.value = parseWorkflowList(result.message)
+      workflowsLoaded.value = true
+      if (showNotice) reply.value = workflows.value.length ? '' : l.value.noWorkflows
+    } else if (showNotice) {
+      reply.value = l.value.failed
+    }
+  } catch {
+    if (showNotice) reply.value = l.value.failed
+  } finally {
+    loadingWorkflows.value = false
+  }
+}
+
+function onSelectWorkflow(event: Event) {
+  workflow.value = (event.currentTarget as HTMLSelectElement).value
+}
+
 function clearPhoto() { photo.value = undefined; confirmed.value = false }
+function clearHistory() { history.value = [] }
+
+async function scrollFeed() {
+  await nextTick()
+  const el = feedEl.value
+  if (el && typeof el.scrollTo === 'function') {
+    el.scrollTo({ top: el.scrollHeight })
+  } else if (el) {
+    el.scrollTop = el.scrollHeight
+  }
+}
+
 async function sendChat() {
   if (photo.value && !confirmed.value) return
-  if (!message.value.trim() && !photo.value) return
-  const succeeded = await call({
+  const text = message.value.trim()
+  if (!text && !photo.value) return
+  const hadScreenshot = Boolean(photo.value)
+  const screenshotId = photo.value?.id
+  const command: PetCommand = {
     action: 'chat',
-    message: message.value.trim() || undefined,
-    screenshotId: photo.value?.id,
-  })
+    ...(text ? { message: text } : {}),
+    ...(screenshotId ? { screenshotId } : {}),
+  }
+  const result = await callRaw(command)
   if (photo.value) clearPhoto()
-  if (succeeded) message.value = ''
+  if (result?.ok) {
+    history.value.push({
+      id: `msg-${nextChatId++}`,
+      role: 'user',
+      text: text || l.value.screenshotAttached,
+      hasScreenshot: hadScreenshot,
+      time: Date.now(),
+    })
+    if (result.message) {
+      history.value.push({
+        id: `msg-${nextChatId++}`,
+        role: 'assistant',
+        text: result.message,
+        time: Date.now(),
+      })
+    }
+    message.value = ''
+    void scrollFeed()
+  }
 }
+
 async function capture() {
   if (busy.value) return
   busy.value = true
@@ -55,22 +151,34 @@ async function capture() {
     reply.value = ''
   } catch (error) {
     if (error !== 'capture-cancelled') reply.value = l.value.captureFailed
+  } finally {
+    busy.value = false
   }
-  finally { busy.value = false }
 }
+
 async function refreshLocal() {
   await Promise.allSettled([
     invoke<DirectState>('direct_state').then(value => { peers.value = value.peers }),
     invoke<CaptureDisplay[]>('capture_displays').then(value => { displays.value = value }),
   ])
 }
+
 function navigate(next: typeof tabs[number]) {
   tab.value = next
   reply.value = ''
   if (next === 'devices' || next === 'chat') void refreshLocal()
+  if ((next === 'workflow' || next === 'devices') && state.value.enabled && !workflowsLoaded.value) {
+    void loadWorkflows(false)
+  }
 }
+
+function formatTime(time: number) {
+  return new Date(time).toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit' })
+}
+
 function close() { void invoke('hide_window').catch(() => {}) }
 function settings() { void invoke('open_companion_window', { target: 'settings' }).catch(() => {}) }
+
 onMounted(async () => {
   try {
     const stop = await listen<PetStatus>('pet-status', value => { activityVersion += 1; state.value = value })
@@ -98,27 +206,56 @@ onUnmounted(() => { closed = true; dispose?.() })
       <button v-for="item in tabs" :key="item" type="button" :aria-current="tab === item ? 'page' : undefined" :disabled="busy" @click="navigate(item)">{{ l[item] }}</button>
     </nav>
     <main class="commander-content">
-      <p v-if="!state.enabled" class="companion-note" role="status">{{ l.offline }}</p>
-      <form v-if="tab === 'chat'" class="companion-form" @submit.prevent="sendChat">
-        <label>{{ l.message }}<textarea v-model="message" maxlength="3200" rows="3" :disabled="busy || !state.enabled"></textarea></label>
-        <div class="companion-actions">
-          <label>{{ l.chooseScreen }}
-            <select v-model="display" :disabled="busy">
-              <option :value="undefined">{{ l.currentScreen }}</option>
-              <option v-for="item in displays" :key="item.id" :value="item.id">{{ item.name || (item.id + 1) }} ({{ item.width }} × {{ item.height }})</option>
-            </select>
-          </label>
-          <button type="button" :disabled="busy" @click="capture">{{ l.takeScreen }}</button>
+      <div v-if="!state.enabled" class="companion-note" role="status">
+        <p>{{ l.offline }}</p>
+        <p class="companion-note-hint">{{ l.offlineGuide }}</p>
+      </div>
+      <section v-if="tab === 'chat'" class="commander-chat">
+        <div v-if="history.length" class="commander-feed-head">
+          <span>{{ l.chatHistory }}</span>
+          <button type="button" class="commander-clear" data-testid="clear-chat" :disabled="busy" @click="clearHistory">{{ l.clearChat }}</button>
         </div>
-        <figure v-if="photo" class="companion-screenshot">
-          <img :src="photo.url" :alt="l.preview">
-          <figcaption>
-            <button type="button" :disabled="busy" @click="clearPhoto">{{ l.clearPreview }}</button>
-            <label class="companion-check"><input v-model="confirmed" type="checkbox" :disabled="busy || !state.enabled"> {{ l.confirmScreenshot }}</label>
-          </figcaption>
-        </figure>
-        <button class="companion-primary" type="submit" :disabled="busy || !state.enabled || (!photo && !message.trim()) || Boolean(photo && !confirmed)">{{ l.send }}</button>
-      </form>
+        <div v-if="history.length" ref="feedEl" class="commander-feed" data-testid="chat-history" aria-live="polite">
+          <article v-for="entry in history" :key="entry.id" class="commander-msg" :class="entry.role">
+            <header class="commander-msg-meta">
+              <strong>{{ entry.role === 'user' ? l.you : l.assistant }}</strong>
+              <span v-if="entry.hasScreenshot" class="commander-msg-tag">{{ l.screenshotAttached }}</span>
+              <time>{{ formatTime(entry.time) }}</time>
+            </header>
+            <p class="companion-wrap">{{ entry.text }}</p>
+          </article>
+        </div>
+        <form class="companion-form" @submit.prevent="sendChat">
+          <label>{{ l.message }}
+            <textarea
+              v-model="message"
+              maxlength="3200"
+              rows="3"
+              :placeholder="l.chatShortcutHint"
+              :disabled="busy || !state.enabled"
+              @keydown.ctrl.enter.prevent="sendChat"
+              @keydown.meta.enter.prevent="sendChat"
+            ></textarea>
+          </label>
+          <div class="companion-actions">
+            <label>{{ l.chooseScreen }}
+              <select v-model="display" :disabled="busy">
+                <option :value="undefined">{{ l.currentScreen }}</option>
+                <option v-for="item in displays" :key="item.id" :value="item.id">{{ item.name || (item.id + 1) }} ({{ item.width }} × {{ item.height }})</option>
+              </select>
+            </label>
+            <button type="button" :disabled="busy" @click="capture">{{ l.takeScreen }}</button>
+          </div>
+          <figure v-if="photo" class="companion-screenshot">
+            <img :src="photo.url" :alt="l.preview">
+            <figcaption>
+              <button type="button" :disabled="busy" @click="clearPhoto">{{ l.clearPreview }}</button>
+              <label class="companion-check"><input v-model="confirmed" type="checkbox" :disabled="busy || !state.enabled"> {{ l.confirmScreenshot }}</label>
+            </figcaption>
+          </figure>
+          <button class="companion-primary" type="submit" :disabled="busy || !state.enabled || (!photo && !message.trim()) || Boolean(photo && !confirmed)">{{ l.send }}</button>
+        </form>
+      </section>
       <section v-else-if="tab === 'progress'" class="companion-form">
         <p class="commander-state"><i :class="state.signal?.state || 'idle'"></i>{{ l[state.signal?.state || 'idle'] }}</p>
         <p v-if="state.signal?.title" class="companion-wrap">{{ state.signal.title }}</p>
@@ -132,12 +269,29 @@ onUnmounted(() => { closed = true; dispose?.() })
           <option value="" disabled>{{ l.device }}</option>
           <option v-for="peer in peers" :key="peer.deviceId" :value="peer.deviceId">{{ peer.name }}</option>
         </select></label>
-        <label>{{ l.workflowId }}<input v-model="workflow" maxlength="128" :disabled="busy"></label>
+        <div class="companion-actions">
+          <label class="workflow-picker">{{ l.selectWorkflow }}
+            <select data-testid="workflow-select" :value="selectedWorkflowId" :disabled="busy || loadingWorkflows || !workflows.length" @change="onSelectWorkflow">
+              <option value="" disabled>{{ loadingWorkflows ? l.loadingWorkflows : (workflows.length ? l.selectWorkflow : l.noWorkflows) }}</option>
+              <option v-for="item in workflows" :key="item.id" :value="item.id">{{ item.title }} ({{ item.id }})</option>
+            </select>
+          </label>
+          <button type="button" data-testid="refresh-workflows" :disabled="busy || loadingWorkflows || !state.enabled" @click="loadWorkflows(true)">{{ l.refreshWorkflows }}</button>
+        </div>
+        <label>{{ l.manualWorkflow }}<input v-model="workflow" maxlength="128" :placeholder="l.workflowId" :disabled="busy"></label>
         <button class="companion-primary" type="submit" :disabled="!target || !workflow.trim() || busy || !state.enabled">{{ l.runDevice }}</button>
       </form>
       <form v-else class="companion-form" @submit.prevent="call({ action: 'workflow', target: workflow.trim() })">
-        <button type="button" :disabled="busy || !state.enabled" @click="call({ action: 'workflow' })">{{ l.workflowList }}</button>
-        <label>{{ l.workflowId }}<input v-model="workflow" maxlength="128" :disabled="busy"></label>
+        <div class="companion-actions">
+          <label class="workflow-picker">{{ l.selectWorkflow }}
+            <select data-testid="workflow-select" :value="selectedWorkflowId" :disabled="busy || loadingWorkflows || !workflows.length" @change="onSelectWorkflow">
+              <option value="" disabled>{{ loadingWorkflows ? l.loadingWorkflows : (workflows.length ? l.selectWorkflow : l.noWorkflows) }}</option>
+              <option v-for="item in workflows" :key="item.id" :value="item.id">{{ item.title }} ({{ item.id }})</option>
+            </select>
+          </label>
+          <button type="button" data-testid="refresh-workflows" :disabled="busy || loadingWorkflows || !state.enabled" @click="loadWorkflows(true)">{{ l.refreshWorkflows }}</button>
+        </div>
+        <label>{{ l.manualWorkflow }}<input v-model="workflow" maxlength="128" :placeholder="l.workflowId" :disabled="busy"></label>
         <button class="companion-primary" type="submit" :disabled="!workflow.trim() || busy || !state.enabled">{{ l.startWorkflow }}</button>
       </form>
       <p v-if="reply" class="commander-reply companion-wrap" role="status">{{ reply }}</p>

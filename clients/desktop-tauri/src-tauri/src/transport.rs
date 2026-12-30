@@ -76,22 +76,47 @@ async fn supervise_identity(app: &AppHandle, enrollment: &Enrollment, data_dir: 
     let mut runtime = None;
     let mut attempts = 0;
     loop {
+        if enrollment.phase() == Phase::Unenrolled {
+            return;
+        }
         match enrollment::check_status(&enrollment.client, identity).await {
             Ok(Phase::Pending) => {
+                if enrollment.phase() == Phase::Unenrolled {
+                    return;
+                }
                 enrollment.set(app, Phase::Pending, Some(identity), false);
-                time::sleep(Duration::from_secs(3)).await;
+                tokio::select! {
+                    _ = enrollment.changed.notified() => {
+                        if enrollment.phase() == Phase::Unenrolled { return; }
+                    }
+                    _ = time::sleep(Duration::from_secs(3)) => {}
+                }
                 continue;
             }
             Ok(Phase::Approved) => {
+                if enrollment.phase() == Phase::Unenrolled {
+                    return;
+                }
                 enrollment.set(app, Phase::Approved, Some(identity), false);
             }
             Ok(phase) => {
+                if enrollment.phase() == Phase::Unenrolled {
+                    return;
+                }
                 enrollment.set(app, phase, Some(identity), false);
                 return;
             }
             Err(_) => {
+                if enrollment.phase() == Phase::Unenrolled {
+                    return;
+                }
                 enrollment.set(app, Phase::Error, Some(identity), false);
-                time::sleep(backoff(attempts)).await;
+                tokio::select! {
+                    _ = enrollment.changed.notified() => {
+                        if enrollment.phase() == Phase::Unenrolled { return; }
+                    }
+                    _ = time::sleep(backoff(attempts)) => {}
+                }
                 attempts = (attempts + 1).min(8);
                 continue;
             }
@@ -107,7 +132,12 @@ async fn supervise_identity(app: &AppHandle, enrollment: &Enrollment, data_dir: 
                 runtime = Some(Dispatch::new(jobs));
             } else {
                 enrollment.set(app, Phase::Error, Some(identity), false);
-                time::sleep(backoff(attempts)).await;
+                tokio::select! {
+                    _ = enrollment.changed.notified() => {
+                        if enrollment.phase() == Phase::Unenrolled { return; }
+                    }
+                    _ = time::sleep(backoff(attempts)) => {}
+                }
                 attempts = (attempts + 1).min(8);
                 continue;
             }
@@ -118,11 +148,19 @@ async fn supervise_identity(app: &AppHandle, enrollment: &Enrollment, data_dir: 
             pet_link::detach(app);
             for turn in dispatch.live.values() { turn.disconnected(); }
             show_indicator(app, NotificationIndicator::Quiet);
+            if enrollment.phase() == Phase::Unenrolled {
+                return;
+            }
             enrollment.set(app, Phase::Approved, Some(identity), false);
             if started.elapsed() >= HEARTBEAT_DEADLINE {
                 attempts = 0;
             }
-            dispatch.discard_disconnected_output(backoff(attempts)).await;
+            tokio::select! {
+                _ = enrollment.changed.notified() => {
+                    if enrollment.phase() == Phase::Unenrolled { return; }
+                }
+                _ = dispatch.discard_disconnected_output(backoff(attempts)) => {}
+            }
             attempts = (attempts + 1).min(8);
         }
     }
@@ -468,6 +506,11 @@ async fn exchange(
                     }
                     Frame::WorkspaceOpenIdeAck {..} if negotiated.contains_key("workspace.open_ide.v1") => send(socket,&frame).await?,
                     _ => {}
+                }
+            }
+            _ = enrollment.changed.notified() => {
+                if enrollment.phase() == Phase::Unenrolled {
+                    return Err(());
                 }
             }
         }
