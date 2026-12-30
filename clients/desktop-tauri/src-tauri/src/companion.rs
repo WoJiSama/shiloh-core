@@ -24,7 +24,7 @@ struct StagedFile {
 
 pub(crate) struct Companion {
     shortcut_path: PathBuf,
-    shortcut: Mutex<Option<Shortcut>>,
+    shortcut: Mutex<Option<(Shortcut, String)>>,
     dropped: Arc<Mutex<Option<StagedFile>>>,
 }
 
@@ -105,16 +105,24 @@ pub(crate) fn install_shortcut(app: &AppHandle) {
     }
 }
 
+fn has_modifier(value: &str) -> bool {
+    let mut parts = value.split('+').map(|part| part.trim().to_ascii_lowercase());
+    let Some(_) = parts.next_back() else { return false };
+    parts.any(|part| {
+        matches!(
+            part.as_str(),
+            "ctrl" | "control" | "alt" | "option" | "shift" | "super" | "meta" | "cmd" | "command" | "commandorcontrol" | "cmdorctrl"
+        )
+    })
+}
+
 fn register_shortcut(app: &AppHandle, state: &Companion, value: &str, persist: bool) -> Result<String, String> {
-    if value.len() > 64 {
+    if value.len() > 64 || !has_modifier(value) {
         return Err("shortcut-invalid".into());
     }
     let next: Shortcut = value.parse().map_err(|_| "shortcut-invalid")?;
-    if next.mods.is_empty() {
-        return Err("shortcut-invalid".into());
-    }
     let mut current = state.shortcut.lock().map_err(|_| "shortcut-unavailable")?;
-    if current.as_ref() == Some(&next) {
+    if current.as_ref().is_some_and(|(existing, _)| existing == &next) {
         return Ok(value.into());
     }
     let manager = app.global_shortcut();
@@ -138,7 +146,7 @@ fn register_shortcut(app: &AppHandle, state: &Companion, value: &str, persist: b
             return Err("shortcut-save-failed".into());
         }
     }
-    if let Some(previous) = current.replace(next) {
+    if let Some((previous, _)) = current.replace((next, value.into())) {
         let _ = manager.unregister(previous);
     }
     Ok(value.into())
@@ -146,7 +154,7 @@ fn register_shortcut(app: &AppHandle, state: &Companion, value: &str, persist: b
 
 #[tauri::command]
 pub(crate) fn commander_shortcut(state: State<'_, Companion>) -> String {
-    state.shortcut.lock().ok().and_then(|value| value.as_ref().map(ToString::to_string)).unwrap_or_default()
+    state.shortcut.lock().ok().and_then(|value| value.as_ref().map(|(_, label)| label.clone())).unwrap_or_default()
 }
 
 #[tauri::command]

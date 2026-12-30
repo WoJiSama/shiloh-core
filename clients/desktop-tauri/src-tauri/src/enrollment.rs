@@ -58,6 +58,10 @@ struct Invitation {
 #[serde(transparent)]
 struct ZeroizingString(String);
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Deserialize, Serialize, ZeroizeOnDrop)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Identity {
@@ -68,7 +72,7 @@ pub struct Identity {
     pub device_id: Option<String>,
     verification_code: Option<String>,
     #[zeroize(skip)]
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub allow_insecure_http: bool,
 }
 

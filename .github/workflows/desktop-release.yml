@@ -81,9 +81,60 @@ jobs:
           name: desktop-lock-${{ matrix.platform }}
           path: clients/desktop-tauri/src-tauri/Cargo.lock
           if-no-files-found: error
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
-      - run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml
-      - run: npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --bundles ${{ matrix.bundle }}
+      - name: Run Rust tests
+        shell: bash
+        run: |
+          set +e
+          cargo test --locked --manifest-path src-tauri/Cargo.toml > "$RUNNER_TEMP/cargo-test.log" 2>&1
+          status=$?
+          cat "$RUNNER_TEMP/cargo-test.log"
+          if [ "$status" -ne 0 ]; then
+            node -e '
+              const fs = require("node:fs");
+              const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
+              const hits = lines.filter(l => /^error(\[E\d+\])?:|^\s*-->\s|^test .* FAILED$|^thread .* panicked at|^assertion/.test(l)).slice(0, 30);
+              for (const line of hits.length ? hits : lines.slice(-25)) {
+                if (line.trim()) console.log("::error::" + line.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A"));
+              }
+            ' "$RUNNER_TEMP/cargo-test.log"
+            exit "$status"
+          fi
+      - name: Build release binary
+        shell: bash
+        run: |
+          set +e
+          cargo build --release --locked --manifest-path src-tauri/Cargo.toml > "$RUNNER_TEMP/cargo-build.log" 2>&1
+          status=$?
+          cat "$RUNNER_TEMP/cargo-build.log"
+          if [ "$status" -ne 0 ]; then
+            node -e '
+              const fs = require("node:fs");
+              const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
+              const hits = lines.filter(l => /^error(\[E\d+\])?:|^\s*-->\s/.test(l)).slice(0, 30);
+              for (const line of hits.length ? hits : lines.slice(-25)) {
+                if (line.trim()) console.log("::error::" + line.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A"));
+              }
+            ' "$RUNNER_TEMP/cargo-build.log"
+            exit "$status"
+          fi
+      - name: Bundle installer
+        shell: bash
+        run: |
+          set +e
+          npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --bundles ${{ matrix.bundle }} > "$RUNNER_TEMP/tauri-build.log" 2>&1
+          status=$?
+          cat "$RUNNER_TEMP/tauri-build.log"
+          if [ "$status" -ne 0 ]; then
+            node -e '
+              const fs = require("node:fs");
+              const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
+              const hits = lines.filter(l => /error|failed|Error/i.test(l)).slice(-25);
+              for (const line of hits.length ? hits : lines.slice(-25)) {
+                if (line.trim()) console.log("::error::" + line.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A"));
+              }
+            ' "$RUNNER_TEMP/tauri-build.log"
+            exit "$status"
+          fi
       - run: git diff --exit-code -- src-tauri/Cargo.lock
       - name: Stage normalized release installer
         shell: bash
