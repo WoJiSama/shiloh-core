@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -155,6 +156,7 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
   secureNodeRead?: (req: http.IncomingMessage) => boolean
   channelActions?: Pick<ReturnType<typeof import('./channelApprovalActions.js').createChannelApprovalActions>,'receive'>
   automation?: ReturnType<typeof import('./standaloneAutomation.js').createStandaloneAutomation>
+  consoleTransfers?: (principal:AgentConsolePrincipal,guard:AgentConsoleGuard)=>Promise<Pick<ReturnType<typeof import('./standaloneTransfers.js').createStandaloneTransfers>,'handle'>>
   transfers?: Pick<ReturnType<typeof import('./standaloneTransfers.js').createStandaloneTransfers>,'handle'>
   enrollment?: {
     secure?(req: http.IncomingMessage, consoleSession?: boolean): boolean
@@ -322,9 +324,11 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
       const status=await options.automation.receive(req,endpoint[1]!,limit=>readBody(req,limit),guard)
       return send(res,status,status===202?'{"accepted":true}':'{"accepted":false}','application/json; charset=utf-8')
     }
-    function transfer(prefix:string, permission:AgentConsoleGuard, consoleId?:string, credentials?:AgentConsoleCredentials) {
+    async function transfer(prefix:string, permission:AgentConsoleGuard, consoleId?:string, credentials?:AgentConsoleCredentials) {
       if (!options.transfers || req.url!==url.pathname || !req.url.startsWith(prefix+'/')) return fail('not_found')
-      return options.transfers.handle({req,res,path:url.pathname.slice(prefix.length),guard:permission,
+      const service=consoleId && options.consoleTransfers ? await options.consoleTransfers(principal,permission) : options.transfers
+      permission.ensureCurrent()
+      return service.handle({req,res,path:url.pathname.slice(prefix.length),guard:permission,
         ...(consoleId===undefined?{}:{consoleId}),
         read:async limit=>{
           const data=jsonBody(await readBody(req,limit),req.headers['content-type']??'')
@@ -384,6 +388,7 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
       const principal = await options.auth.authenticate(credentials, guard)
       guard.ensureCurrent()
       const actor = principal && principalCopy(principal)
+      if (req.headers['x-shiloh-session'] && (!actor || req.headers['x-shiloh-session']!==createHash('sha256').update(actor.id).digest('hex'))) return fail('unauthorized')
       if (action === 'password' && actor?.via !== 'session') return fail('unauthorized')
       const body = jsonBody(await readBody(req, 64 * 1024), req.headers['content-type'] ?? '')
       const fields = action==='register'?['username','password','code']:action === 'login' || action === 'setup' ? ['username', 'password'] : action === 'password' ? ['oldPassword', 'newPassword'] : []
@@ -415,6 +420,7 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
     guard.ensureCurrent()
     if (!authenticated) return fail('unauthorized')
     const principal = principalCopy(authenticated)
+    if (req.headers['x-shiloh-session'] && req.headers['x-shiloh-session']!==createHash('sha256').update(principal.id).digest('hex')) return fail('unauthorized')
     const identity=options.auth.identity?.(principal)
     if (identity) {
       res.setHeader('x-shiloh-tenant',encodeURIComponent(identity.tenantId))
@@ -539,6 +545,13 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
       if (options.commits?.isCommitted(result)) {
         const verified = options.commits.verify(result, context, true)
         return send(res, verified.status, verified.body, 'application/json; charset=utf-8')
+      }
+      // A successful self-change revokes the initiating session after the SQL commit.
+      // Only an empty acknowledgement may outlive it. Keep the host/request guard.
+      if (service.operation==='platform.users.change' && identity && body.userId===identity.userId &&
+          revoked?.aborted && result.kind==='json' && result.value && typeof result.value==='object' &&
+          'ok' in result.value && result.value.ok===true) {
+        return json(res,{ok:true},200,credentials,guard)
       }
       context.ensureCurrent()
       if (result.kind === 'sse') {

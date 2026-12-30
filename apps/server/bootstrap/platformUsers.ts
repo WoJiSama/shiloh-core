@@ -52,8 +52,13 @@ export class PlatformUsers {
       await this.docs.save('console_directory','imported',{version:1,source:legacy.length?'legacy':'new'},0,tx)
     })
   }
-  async hasUsers() { return !!(await this.db.one("SELECT 1 FROM identity_bindings WHERE "+partition+" AND binding_kind='console' LIMIT 1",this.keys)) }
-  async credential(name:string) {
+  async hasUsers() {
+    if (await this.db.one("SELECT 1 FROM identity_bindings WHERE "+partition+" AND binding_kind='console' LIMIT 1",this.keys)) return true
+    // A broken binding must never re-open first-time setup.
+    if (await this.docs.read('console_credential',this.keys[1])) throw new Error('Console owner binding is missing')
+    return false
+  }
+  async credential(name:string):Promise<{userId:string;revision:number;credential:ConsoleCredential}|undefined> {
     const row=await this.db.one<{user_id:string}>("SELECT user_id FROM identity_bindings WHERE "+partition+
       " AND binding_kind='console' AND binding_id=? AND disabled_ms=0",[...this.keys,binding(name)])
     if (!row) return
@@ -95,7 +100,7 @@ export class PlatformUsers {
       const rows=await this.rows(tx)
       let issuer=this.keys[1]
       if (code===undefined) {
-        if (rows.length) return conflict()
+        if (rows.length || await this.docs.read('console_credential',this.keys[1],tx)) return conflict()
       } else {
         if (!/^[A-Za-z0-9_-]{43}$/u.test(code)) return denied()
         const key=hash(code)

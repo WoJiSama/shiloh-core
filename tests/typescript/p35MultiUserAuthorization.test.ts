@@ -55,4 +55,8 @@ test('directory serializes invites, tenant grants and the last active administra
   assert.equal((await other.users.list(other.actor)).users.length,1)
   await auth.bootstrap()
   assert.equal(auth.rootScope.ownerUserId,'root')
+  await assert.rejects(new PlatformAuthority(db,{tenantId:'tenant',ownerUserId:userId,agentId:'agent'}).bootstrap(), /directory root/)
+  await db.execute("DELETE FROM identity_bindings WHERE tenant_id=? AND binding_kind='console'",['tenant'])
+  await assert.rejects(users.hasUsers(),/binding is missing/)
+  await assert.rejects(users.register(user,guard))
 })

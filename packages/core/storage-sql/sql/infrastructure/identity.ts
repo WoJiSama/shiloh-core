@@ -45,10 +45,12 @@ export class PlatformAuthority implements Authorizer {
     const { tenantId, ownerUserId } = this.rootScope
     if (this.scope.ownerUserId !== ownerUserId) throw new Error('Only the host can bootstrap')
     await this.db.transaction(async tx => {
+      const directory = await tx.one<{ owner_user_id:string }>(
+        "SELECT owner_user_id FROM platform_documents WHERE tenant_id=? AND document_kind='console_directory' AND document_id='imported'", [tenantId])
+      if (directory && directory.owner_user_id !== ownerUserId) throw new Error('Console directory root does not match the installation')
       const existing = await this.row(tx)
       if (!existing) {
-        if (await tx.one('SELECT 1 FROM platform_documents WHERE tenant_id=? AND owner_user_id=? AND document_kind=?',
-          [tenantId,ownerUserId,'console_directory'])) throw new Error('Missing directory anchor')
+        if (directory) throw new Error('Missing directory anchor')
         await tx.execute('INSERT INTO platform_users ' +
           '(tenant_id,owner_user_id,actor_user_id,user_id,user_role,policy_revision,grant_generation) VALUES (?,?,?,?,?,1,1)',
           [tenantId, ownerUserId, ownerUserId, ownerUserId, 'owner'])

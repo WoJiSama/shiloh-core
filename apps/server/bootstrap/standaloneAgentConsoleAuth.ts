@@ -8,13 +8,24 @@ import { AgentConsoleError } from '../../../packages/core/contracts/agentConsole
 import type { AgentConsoleAuthPort, AgentConsoleCredentials, AgentConsoleGuard, AgentConsoleJson, AgentConsolePrincipal } from '../../../packages/core/contracts/agentConsole.js'
 import { captureSynchronousGuardCheck, createSynchronousGuard, ensureSynchronousGuard } from '../modules/runtime/domain/synchronousGuard.js'
 
-import type { PlatformUsers } from './platformUsers.js'
 import type { ConsoleIdentity } from '../../../packages/core/contracts/agentConsole.js'
 
+/** Optional durable identity port. File-only consoles keep the original adapter. */
+interface ConsoleDirectory {
+  readonly keys: readonly [string,string]
+  initialized(): Promise<boolean>
+  initialize(legacy: readonly ConsoleCredential[]): Promise<void>
+  hasUsers(): Promise<boolean>
+  subscribe(onRevoked: (userId:string)=>void): ()=>void
+  identity(userId:string, revision?:number): Promise<ConsoleIdentity>
+  credential(username:string): Promise<{userId:string; revision:number; credential:ConsoleCredential} | undefined>
+  register(user:ConsoleCredential, guard:()=>void, code?:string): Promise<ConsoleIdentity>
+  password(identity:ConsoleIdentity, credential:ConsoleCredential, revision:number, guard:()=>void): Promise<void>
+}
 type Decision = 'allowed' | 'denied' | 'unavailable'
 export interface StandaloneAgentConsoleAuthOptions {
   /** A dedicated private directory is created with 0700 if absent. No plugin path is inferred. */
-  readonly directoryStore?: PlatformUsers
+  readonly directoryStore?: ConsoleDirectory
   readonly userFile: string
   readonly authority: { readonly signal: AbortSignal; isCurrent(): boolean }
   readonly tokenEnv?: string
@@ -377,6 +388,7 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
       attempts.set(key, local); return () => { attempts.delete(key); globalAttempts = { count: 0, firstAt: now(), lockedUntil: 0 } }
     }
     const hash = async (value: string, salt: string, guard: AgentConsoleGuard, expected: number) => {
+      if (passwordsPending >= maxFails) return fail('unauthorized')
       passwordsPending++
       try { const result = await hashPassword(value, salt); check(guard); if (generation !== expected) return fail('conflict'); return result }
       finally { passwordsPending-- }
@@ -445,9 +457,11 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
             return { cookie: setCookie('', 0) }
           }
           if (action==='register' && sql) {
-            const name=username(body.username), success=attempt(name)
-            const user=await newConsoleCredential(name,body.password)
-            const identity=await sql.register(user,()=>check(context),String(body.code))
+            if (typeof body.code!=='string' || !/^[A-Za-z0-9_-]{43}$/u.test(body.code)) return fail('forbidden')
+            const name=username(body.username), success=attempt(name), salt=randomBytes(16).toString('hex')
+            const hashed=await hash(password(body.password),salt,context,expected)
+            const user={username:name,salt,hash:hashed,createdAt:new Date(now()).toISOString()}
+            const identity=await sql.register(user,()=>check(context),body.code)
             check(context); success(); return issueSession(name,identity)
           }
           if (action === 'setup') {
