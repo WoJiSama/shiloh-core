@@ -83,6 +83,28 @@ describe('desktop UI', () => {
     view.unmount()
   })
 
+  it('submits pasted invitation JSON or shiloh:// link directly and supports one-click clipboard paste', async () => {
+    const view = mount(App)
+    await flushPromises()
+    const link = 'shiloh://enroll?bundle=eyJ2ZXJzaW9uIjoyfQ'
+    await view.get('.invite-input').setValue(`  ${link}  `)
+    await view.get('[data-testid="enroll-paste-submit"]').trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('enroll', { bundle: link })
+    expect((view.get('.invite-input').element as HTMLInputElement).value).toBe('')
+
+    const json = '{"version":2,"hub":"https://hub.example"}'
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'read_clipboard') return { text: json, sourceApp: 'Browser' }
+      return { phase: 'unenrolled', connected: false }
+    })
+    await view.get('[data-testid="enroll-clipboard-submit"]').trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('read_clipboard')
+    expect(invoke).toHaveBeenCalledWith('enroll', { bundle: json })
+    view.unmount()
+  })
+
   it('shows a startup enrollment failure from native state after an early event', async () => {
     vi.mocked(invoke).mockResolvedValueOnce({ phase: 'error', connected: false, lastError: 'native failure' })
     const view = mount(App)

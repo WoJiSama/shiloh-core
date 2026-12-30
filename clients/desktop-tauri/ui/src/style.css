@@ -78,6 +78,9 @@ h2 { font-size: 15px; line-height: 1.4; }
 .pairing p { margin-bottom: 8px; }
 .pairing h2 { margin-bottom: 3px; }
 .verification { display: block; font: 700 25px/1.5 ui-monospace, Consolas, monospace; letter-spacing: .19em; color: var(--accent); }
+.invite-paste { display: grid; gap: 8px; }
+.invite-input { width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.invite-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .file-button { display: inline-flex; align-items: center; position: relative; width: fit-content; }
 .file-button input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: inherit; }
 .tabs { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 3px; margin-top: 11px; display: flex; gap: 3px; }

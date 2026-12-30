@@ -1,6 +1,6 @@
 ﻿<script setup lang="ts">
-import { computed, reactive, ref, shallowRef } from 'vue'
-import { Download, Laptop, RefreshCw, Server, Terminal } from 'lucide-vue-next'
+import { computed, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
+import { BellRing, CheckCircle2, Copy, Download, Laptop, RefreshCw, Server, Terminal } from 'lucide-vue-next'
 import { actOnDeviceNode, availableOperations, type DeviceNode, type DeviceNodesSnapshot } from '../../lib/deviceNodes'
 import type { EnrollmentDevice, EnrollmentInvite, EnrollmentKind, EnrollmentSnapshot } from '../../lib/enrollmentApi'
 import { allowsInsecureHttp } from '../../lib/workspace'
@@ -20,10 +20,14 @@ function changePet(deviceId: string, enabled: boolean) {
 }
 const busy = ref(false)
 const actionError = shallowRef<unknown>()
+const codeError = ref('')
+const approvedNotice = ref('')
 const invite = shallowRef<EnrollmentInvite>()
-const copied = ref(false)
+const copiedMode = ref<'none' | 'link' | 'json' | 'command'>('none')
 const macFixCopied = ref(false)
+const now = ref(Date.now())
 const codes = reactive<Record<string, string>>(Object.create(null))
+const platformLabels = { windows: 'Windows', macos: 'macOS', linux: 'Linux' } as const
 const defaultReleaseBase = 'https://github.com/WoJiSama/shiloh-core/releases/latest/download'
 const releasesPageUrl = 'https://github.com/WoJiSama/shiloh-core/releases/latest'
 const macFixCommand = 'xattr -cr "/Applications/Shiloh Desktop.app"'
@@ -43,13 +47,42 @@ const transports = [
   { id: 'ssh', label: 'devices.ssh', icon: Terminal },
 ] as const
 const visibleEnrollment = computed(() => enrollment.value?.devices.filter((item) => item.deviceId !== enrollment.value?.self.deviceId) ?? [])
+const pendingDevices = computed(() => visibleEnrollment.value.filter((item) => item.status === 'pending' && item.expiresAt > now.value))
+const inviteSeconds = computed(() => Math.max(0, Math.ceil(((invite.value?.bootstrap.expiresAt ?? 0) - now.value) / 1000)))
 const insecureHttp = globalThis.isSecureContext === false
 const insecureAllowed = computed(() => allowsInsecureHttp() || enrollment.value?.allowInsecureHttp === true)
 const missingEndpoint = computed(() => enrollment.value?.managedBy === 'platform' && !enrollment.value?.endpoint)
 
+let tickTimer: ReturnType<typeof setInterval> | undefined
+let pollTimer: ReturnType<typeof setInterval> | undefined
+onMounted(() => {
+  tickTimer = setInterval(() => { now.value = Date.now() }, 1000)
+  pollTimer = setInterval(() => {
+    if (busy.value) return
+    if ((invite.value && invite.value.bootstrap.expiresAt > Date.now()) || pendingDevices.value.length > 0) {
+      refreshEnrollment()
+    }
+  }, 2500)
+})
+onUnmounted(() => {
+  if (tickTimer) clearInterval(tickTimer)
+  if (pollTimer) clearInterval(pollTimer)
+})
+
+function remainingSeconds(expiresAt: number) {
+  return Math.max(0, Math.ceil((expiresAt - now.value) / 1000))
+}
+
+function statusTone(status: EnrollmentDevice['status']) {
+  if (status === 'pending') return 'warn'
+  if (status === 'approved') return 'ok'
+  return undefined
+}
+
 async function perform(work: () => Promise<void>) {
   if (busy.value) return
   actionError.value = undefined
+  codeError.value = ''
   busy.value = true
   try { await work() }
   catch (cause) { actionError.value = cause }
@@ -63,25 +96,40 @@ function refresh() {
 
 function newInvite(kind: EnrollmentKind) {
   return perform(async () => {
+    approvedNotice.value = ''
     invite.value = await post<EnrollmentInvite>('/api/enrollment/invite', { kind, preauthorizeLinux: false })
-    copied.value = false
+    now.value = Date.now()
+    copiedMode.value = 'none'
   })
 }
 
 function decide(device: EnrollmentDevice, decision: 'approve' | 'deny' | 'revoke') {
-  if (!window.confirm(t('devices.confirmAction'))) return
+  if (decision === 'approve') {
+    const code = codes[device.deviceId]?.trim() ?? ''
+    if (!/^\d{6}$/.test(code) || (device.verificationCode && code !== device.verificationCode)) {
+      codeError.value = t('devices.codeMismatch')
+      return
+    }
+  } else if (!window.confirm(t('devices.confirmAction'))) {
+    return
+  }
   return perform(async () => {
     await post('/api/enrollment/decision', {
       deviceId: device.deviceId, decision, ...(decision === 'approve' ? { verificationCode: codes[device.deviceId]?.trim() } : {}),
     }, ['device-nodes', 'enrollment'])
     delete codes[device.deviceId]
+    if (decision === 'approve') {
+      invite.value = undefined
+      approvedNotice.value = t('devices.approvedSuccess', { name: device.name })
+      setTimeout(() => { refreshNodes(); refreshEnrollment() }, 2000)
+    }
   })
 }
 
-function copy(text: string) {
+function copy(text: string, mode: 'link' | 'json' | 'command' = 'link') {
   return perform(async () => {
     await navigator.clipboard.writeText(text)
-    copied.value = true
+    copiedMode.value = mode
   })
 }
 
@@ -135,6 +183,52 @@ function approveUpgrade(node: DeviceNode) {
       </div>
     </header>
     <p v-if="actionError" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
+    <p v-if="codeError" class="domain-error" role="alert">{{ codeError }}</p>
+    <p v-if="approvedNotice" class="device-approved-notice domain-row" role="status"><CheckCircle2 :size="16" /><span>{{ approvedNotice }}</span></p>
+    <section v-if="pendingDevices.length" class="device-approval-banner domain-stack" aria-live="polite" data-testid="pending-approval-banner">
+      <div class="domain-row domain-split">
+        <div class="domain-row">
+          <span class="device-pulse" aria-hidden="true" />
+          <BellRing :size="18" />
+          <div>
+            <h2>{{ t('devices.pendingTitle', { count: pendingDevices.length }) }}</h2>
+            <p class="domain-muted">{{ t('devices.pendingHint') }}</p>
+          </div>
+        </div>
+      </div>
+      <div v-for="device in pendingDevices" :key="device.deviceId" class="device-approval-item domain-stack">
+        <div class="domain-row domain-split">
+          <div class="domain-row">
+            <strong>{{ device.name }}</strong>
+            <span class="domain-badge">{{ platformLabels[device.platform] }}</span>
+            <span class="domain-badge" data-tone="warn">{{ t('status.pending') }}</span>
+          </div>
+          <span class="domain-muted domain-numeric">{{ t('devices.expiresIn', { seconds: remainingSeconds(device.expiresAt) }) }}</span>
+        </div>
+        <div v-if="device.verificationCode" class="device-hub-code domain-row">
+          <span class="domain-muted">{{ t('devices.hubCode') }}</span>
+          <strong class="device-code-value domain-numeric">{{ device.verificationCode }}</strong>
+        </div>
+        <form class="device-approval-form" @submit.prevent="decide(device, 'approve')">
+          <label class="domain-field">
+            {{ t('devices.code') }}
+            <input
+              v-model="codes[device.deviceId]"
+              class="domain-input device-code-input"
+              inputmode="numeric"
+              maxlength="6"
+              :placeholder="t('devices.codePlaceholder')"
+              required
+              autocomplete="off"
+            />
+          </label>
+          <div class="domain-actions">
+            <button type="submit" class="domain-button" data-tone="brand" :disabled="busy">{{ t('devices.approveNow') }}</button>
+            <button type="button" class="domain-button" :disabled="busy" @click="decide(device, 'deny')">{{ t('common.reject') }}</button>
+          </div>
+        </form>
+      </div>
+    </section>
     <div class="domain-metrics">
       <article v-for="transport in transports" :key="transport.id" class="sh-card domain-section">
         <div class="domain-row"><component :is="transport.icon" :size="18" /><h2>{{ t(transport.label) }}</h2></div>
@@ -146,13 +240,20 @@ function approveUpgrade(node: DeviceNode) {
       </article>
     </div>
     <article v-if="invite" class="sh-card domain-section">
-      <header class="domain-header"><h2>{{ t('devices.invitation') }}</h2><button type="button" class="domain-button" @click="invite = undefined">{{ t('common.close') }}</button></header>
-      <p class="domain-muted">{{ t('devices.expires', { time: formatDate(locale, invite.bootstrap.expiresAt) }) }}</p>
+      <header class="domain-header">
+        <div>
+          <h2>{{ t('devices.invitation') }}</h2>
+          <p class="domain-muted">{{ t('devices.expires', { time: formatDate(locale, invite.bootstrap.expiresAt) }) }} · {{ t('devices.expiresIn', { seconds: inviteSeconds }) }}</p>
+        </div>
+        <button type="button" class="domain-button" @click="invite = undefined">{{ t('common.close') }}</button>
+      </header>
+      <p class="domain-muted">{{ t('devices.waitingDevice') }}</p>
       <RawContent :text="invite.command ?? invite.deepLink" />
       <div class="domain-actions">
-        <button type="button" class="domain-button" data-tone="brand" :disabled="busy || invite.bootstrap.expiresAt <= Date.now()" @click="copy(invite.command ?? invite.deepLink)">{{ t(invite.command ? 'devices.copyCommand' : 'devices.copyInvitation') }}</button>
-        <button v-if="!invite.command" type="button" class="domain-button" :disabled="busy || invite.bootstrap.expiresAt <= Date.now()" @click="downloadBootstrap"><Download :size="14" />{{ t('devices.downloadJson') }}</button>
-        <p v-if="copied" class="domain-muted" role="status">{{ t('devices.copied') }}</p>
+        <button type="button" class="domain-button" data-tone="brand" :disabled="busy || inviteSeconds <= 0" @click="copy(invite.command ?? invite.deepLink, invite.command ? 'command' : 'link')"><Copy :size="14" />{{ t(invite.command ? 'devices.copyCommand' : 'devices.copyInvitation') }}</button>
+        <button v-if="!invite.command" type="button" class="domain-button" :disabled="busy || inviteSeconds <= 0" @click="copy(JSON.stringify(invite.bootstrap, null, 2), 'json')"><Copy :size="14" />{{ t('devices.copyJson') }}</button>
+        <button v-if="!invite.command" type="button" class="domain-button" :disabled="busy || inviteSeconds <= 0" @click="downloadBootstrap"><Download :size="14" />{{ t('devices.downloadJson') }}</button>
+        <p v-if="copiedMode !== 'none'" class="domain-muted" role="status">{{ t(copiedMode === 'json' ? 'devices.copiedJson' : copiedMode === 'link' ? 'devices.copiedLink' : 'devices.copied') }}</p>
       </div>
     </article>
     <article class="sh-card domain-section">
@@ -232,11 +333,19 @@ function approveUpgrade(node: DeviceNode) {
           <div v-if="!visibleEnrollment.length" class="domain-empty-box">
             <p>{{ t('devices.emptyEnrollment') }}</p>
           </div>
-          <div v-for="device in visibleEnrollment" :key="device.deviceId" class="device-row domain-stack">
-            <div class="domain-row domain-split"><h3>{{ device.name }}</h3><span class="domain-badge">{{ t(statusLabels[device.status]) }}</span></div>
-            <form v-if="device.status === 'pending' && device.expiresAt > Date.now()" class="domain-stack" @submit.prevent="decide(device, 'approve')">
-              <label class="domain-field">{{ t('devices.code') }}<input v-model="codes[device.deviceId]" class="domain-input" maxlength="16" required autocomplete="off" /></label>
-              <div class="domain-actions"><button type="submit" class="domain-button" data-tone="brand" :disabled="busy">{{ t('common.approve') }}</button><button type="button" class="domain-button" :disabled="busy" @click="decide(device, 'deny')">{{ t('common.reject') }}</button></div>
+          <div v-for="device in visibleEnrollment" :key="device.deviceId" class="device-row domain-stack" :class="{ 'device-row-pending': device.status === 'pending' && device.expiresAt > now }">
+            <div class="domain-row domain-split">
+              <div class="domain-row"><h3>{{ device.name }}</h3><span class="domain-muted">{{ platformLabels[device.platform] }}</span></div>
+              <span class="domain-badge" :data-tone="statusTone(device.status)">{{ t(statusLabels[device.status]) }}</span>
+            </div>
+            <div v-if="device.status === 'pending' && device.expiresAt > now && device.verificationCode" class="device-hub-code domain-row">
+              <span class="domain-muted">{{ t('devices.hubCode') }}</span>
+              <strong class="device-code-value domain-numeric">{{ device.verificationCode }}</strong>
+              <span class="domain-muted domain-numeric">· {{ t('devices.expiresIn', { seconds: remainingSeconds(device.expiresAt) }) }}</span>
+            </div>
+            <form v-if="device.status === 'pending' && device.expiresAt > now" class="domain-stack" @submit.prevent="decide(device, 'approve')">
+              <label class="domain-field">{{ t('devices.code') }}<input v-model="codes[device.deviceId]" class="domain-input device-code-input" inputmode="numeric" maxlength="6" :placeholder="t('devices.codePlaceholder')" required autocomplete="off" /></label>
+              <div class="domain-actions"><button type="submit" class="domain-button" data-tone="brand" :disabled="busy">{{ t('devices.approveNow') }}</button><button type="button" class="domain-button" :disabled="busy" @click="decide(device, 'deny')">{{ t('common.reject') }}</button></div>
             </form>
             <div v-else-if="device.status === 'approved' && !device.configurationManaged"><button type="button" class="domain-button" data-tone="err" :disabled="busy" @click="decide(device, 'revoke')">{{ t('devices.revoke') }}</button></div>
           </div>
@@ -249,5 +358,44 @@ function approveUpgrade(node: DeviceNode) {
 <style scoped>
 .device-total { font-size: 25px; }
 .device-row { border: 1px solid var(--sh-border); border-radius: 8px; padding: 10px; }
+.device-row-pending { border: 2px solid var(--sh-warn); background: var(--sh-warn-soft); }
 .device-mac-tip { border-top: 1px dashed var(--sh-border); padding-top: 10px; }
+.device-approval-banner {
+  padding: 16px;
+  border-radius: 12px;
+  border: 2px solid var(--sh-warn);
+  background: var(--sh-warn-soft);
+}
+.device-approval-item {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--sh-border-strong);
+  background: var(--sh-card);
+}
+.device-approval-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+.device-approval-form .domain-field { flex: 1 1 180px; max-width: 240px; }
+.device-hub-code { padding: 6px 10px; border-radius: 8px; background: var(--sh-subtle); width: fit-content; }
+.device-code-value { font-family: ui-monospace, Consolas, monospace; font-size: 18px; letter-spacing: 0.18em; color: var(--sh-brand); }
+.device-code-input { font-family: ui-monospace, Consolas, monospace; font-size: 16px; letter-spacing: 0.14em; }
+.device-approved-notice {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--sh-ok);
+  background: var(--sh-ok-soft);
+  color: var(--sh-ok);
+  font-weight: 600;
+}
+.device-pulse {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--sh-warn);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--sh-warn) 25%, transparent);
+  flex: none;
+}
 </style>

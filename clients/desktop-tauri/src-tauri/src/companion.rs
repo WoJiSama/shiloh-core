@@ -38,6 +38,44 @@ impl Companion {
     }
 }
 
+fn configure_floating_window(window: &WebviewWindow) {
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_visible_on_all_workspaces(true);
+    #[cfg(target_os = "macos")]
+    configure_macos_floating(window);
+}
+
+#[cfg(target_os = "macos")]
+fn configure_macos_floating(window: &WebviewWindow) {
+    use objc2::{msg_send, runtime::{AnyObject, Bool}};
+    if let Ok(ptr) = window.ns_window() {
+        if let Some(ns_window) = unsafe { (ptr as *const AnyObject).as_ref() } {
+            const CAN_JOIN_ALL_SPACES: usize = 1 << 0;
+            const MOVE_TO_ACTIVE_SPACE: usize = 1 << 1;
+            const STATIONARY: usize = 1 << 4;
+            const FULL_SCREEN_PRIMARY: usize = 1 << 7;
+            const FULL_SCREEN_AUXILIARY: usize = 1 << 8;
+            unsafe {
+                let current: usize = msg_send![ns_window, collectionBehavior];
+                let next = (current & !(MOVE_TO_ACTIVE_SPACE | FULL_SCREEN_PRIMARY))
+                    | CAN_JOIN_ALL_SPACES
+                    | STATIONARY
+                    | FULL_SCREEN_AUXILIARY;
+                let _: () = msg_send![ns_window, setCollectionBehavior: next];
+                let _: () = msg_send![ns_window, setHidesOnDeactivate: Bool::NO];
+            }
+        }
+    }
+}
+
+pub(crate) fn configure_floating(app: &AppHandle) {
+    for label in ["pet", "commander"] {
+        if let Some(window) = app.get_webview_window(label) {
+            configure_floating_window(&window);
+        }
+    }
+}
+
 fn show(window: &WebviewWindow) {
     let _ = window.unminimize();
     let _ = window.show();
@@ -49,6 +87,7 @@ pub(crate) fn toggle_commander(app: &AppHandle) {
         if window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false) {
             let _ = window.hide();
         } else {
+            configure_floating_window(&window);
             show(&window);
         }
     }
@@ -59,6 +98,7 @@ pub(crate) fn toggle_pet(app: &AppHandle) {
         if window.is_visible().unwrap_or(false) {
             let _ = window.hide();
         } else {
+            configure_floating_window(&window);
             let _ = window.show();
         }
     }
@@ -66,6 +106,7 @@ pub(crate) fn toggle_pet(app: &AppHandle) {
 
 pub(crate) fn place_pet(app: &AppHandle) {
     let Some(window) = app.get_webview_window("pet") else { return };
+    configure_floating_window(&window);
     if let Ok(Some(monitor)) = window.primary_monitor() {
         let area = monitor.work_area();
         let size = (f64::from(PET_SIZE) * monitor.scale_factor()).round() as i32;
@@ -82,7 +123,11 @@ pub(crate) fn place_pet(app: &AppHandle) {
 pub(crate) fn open_companion_window(app: AppHandle, target: String) -> Result<(), String> {
     match target.as_str() {
         "settings" => crate::open_window(&app),
-        "commander" => show(&app.get_webview_window("commander").ok_or("window-unavailable")?),
+        "commander" => {
+            let window = app.get_webview_window("commander").ok_or("window-unavailable")?;
+            configure_floating_window(&window);
+            show(&window);
+        }
         "pet" => toggle_pet(&app),
         _ => return Err("window-unavailable".into()),
     }

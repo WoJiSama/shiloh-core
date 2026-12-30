@@ -31,6 +31,7 @@
       "transparent": true,
       "decorations": false,
       "alwaysOnTop": true,
+      "visibleOnAllWorkspaces": true,
       "skipTaskbar": true,
       "resizable": false,
       "shadow": false,
@@ -46,6 +47,7 @@
       "minHeight": 400,
       "decorations": false,
       "alwaysOnTop": true,
+      "visibleOnAllWorkspaces": true,
       "skipTaskbar": true,
       "visible": false
     }],

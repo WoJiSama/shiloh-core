@@ -330,3 +330,38 @@ it('renders the authoritative evaluation report and mandatory safety outcome', a
     expect(page.text()).toContain('Safety checks failed')
   } finally { page.unmount() }
 })
+
+it('prominently surfaces pending device approvals at the top of Devices and approves matching 6-digit codes', async () => {
+  const pendingDevice = {
+    deviceId: 'node-mac-1', name: 'Shiloh Desktop', platform: 'macos', kind: 'Desktop',
+    status: 'pending', verificationCode: '482910', expiresAt: Date.now() + 120_000, createdAt: Date.now(), online: false,
+  }
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === '/api/enrollment/decision' && init?.method === 'POST') return new Response(JSON.stringify({ status: 'approved' }))
+    if (path === '/api/enrollment') {
+      return new Response(JSON.stringify({
+        self: { deviceId: 'hub', name: 'Hub', kind: 'HubSelfNode', environment: 'process' },
+        endpoint: 'https://124.223.95.142:8788',
+        devices: [pendingDevice],
+      }))
+    }
+    return new Response(JSON.stringify(resources[path] ?? {}))
+  })
+  vi.stubGlobal('fetch', fetch)
+  useUiPreferences().setLocale('en-US')
+  const page = await openPage('devices')
+  try {
+    await flushPromises()
+    const banner = page.get('[data-testid="pending-approval-banner"]')
+    expect(banner.text()).toContain('1 device awaiting approval')
+    expect(banner.text()).toContain('482910')
+    expect(banner.text()).toContain('macOS')
+    await banner.get('input').setValue('482910')
+    await banner.get('form').trigger('submit')
+    await flushPromises()
+    const decision = fetch.mock.calls.find(([path, init]) => path === '/api/enrollment/decision' && init?.method === 'POST')
+    expect(JSON.parse(String(decision?.[1]?.body))).toEqual({
+      deviceId: 'node-mac-1', decision: 'approve', verificationCode: '482910',
+    })
+  } finally { page.unmount() }
+})

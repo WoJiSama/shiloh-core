@@ -52,8 +52,9 @@ fn desktop_state(enrollment: State<'_, Enrollment>) -> DesktopState {
 #[tauri::command]
 async fn enroll(app: AppHandle, bundle: String, allow_insecure_http: Option<bool>) -> Result<(), String> {
     let bundle = Zeroizing::new(bundle);
+    let normalized = enrollment::normalize_input(bundle.as_str())?;
     let allow_http = allow_insecure_http.unwrap_or(false) || enrollment::allow_insecure_http_env();
-    enrollment::enroll_bundle_with_options(&app, bundle.as_str(), allow_http).await
+    enrollment::enroll_bundle_with_options(&app, normalized.as_str(), allow_http).await
 }
 
 #[tauri::command]
@@ -101,11 +102,8 @@ fn submit_bootstrap(app: AppHandle) {
         }).await;
 
         let result = match input {
-            Ok(Ok(bundle)) if bundle.trim_start().starts_with('{') => {
-                enrollment::enroll_bundle(&app, bundle.as_str()).await
-            }
-            Ok(Ok(bundle)) => match enrollment::decode_bundle(bundle.trim()) {
-                Ok(decoded) => enrollment::enroll_bundle(&app, decoded.as_str()).await,
+            Ok(Ok(bundle)) => match enrollment::normalize_input(bundle.as_str()) {
+                Ok(normalized) => enrollment::enroll_bundle(&app, normalized.as_str()).await,
                 Err(error) => Err(error),
             },
             _ => Err("Could not read an invitation from standard input".into()),
@@ -172,6 +170,13 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
+    #[cfg(target_os = "macos")]
+    {
+        app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        if let Ok(menu) = Menu::default(&handle) {
+            let _ = app.set_menu(menu);
+        }
+    }
     app.manage(Enrollment::new().map_err(io::Error::other)?);
     let (clipboard_state, clipboard_commands) = clipboard::ClipboardState::new();
     app.manage(clipboard_state);
@@ -187,6 +192,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("Could not install the desktop tray: {error}");
     }
     companion::install_shortcut(&handle);
+    companion::configure_floating(&handle);
     companion::place_pet(&handle);
 
     open_window(&handle);
@@ -312,10 +318,16 @@ fn main() {
         .expect("could not start Shiloh Desktop");
     app.run(|_app, _event| {
         #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Opened { urls } = _event {
-            if let Some(link) = urls.iter().find(|url| url.scheme() == "shiloh") {
-                submit_link(_app.clone(), link.as_str());
+        match _event {
+            tauri::RunEvent::Opened { urls } => {
+                if let Some(link) = urls.iter().find(|url| url.scheme() == "shiloh") {
+                    submit_link(_app.clone(), link.as_str());
+                }
             }
+            tauri::RunEvent::Reopen { .. } => {
+                open_window(_app);
+            }
+            _ => {}
         }
     });
 }

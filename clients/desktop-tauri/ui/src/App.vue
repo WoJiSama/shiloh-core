@@ -55,6 +55,8 @@ const output = ref('')
 const screenshot = ref('')
 const capturing = ref(false)
 const enrolling = ref(false)
+const inviteText = ref('')
+const maxPastedInvitationBytes = 6000
 const allowInsecureHttp = ref(false)
 let disposed = false
 let reading = false
@@ -179,19 +181,43 @@ async function importSkin(event: Event) {
     message.value = t('desktop.skinApplied')
   } catch (error) { message.value = (error as Error).message }
 }
+async function submitInvitation(raw: string, limit: number) {
+  const payload = raw.trim()
+  if (!payload || enrolling.value || !hasNative) return
+  if (payload.length > limit) { message.value = t('desktop.invitationSize'); return }
+  enrolling.value = true
+  message.value = ''
+  try {
+    await invoke('enroll', { bundle: payload, ...(allowInsecureHttp.value ? { allowInsecureHttp: true } : {}) })
+    await refreshState()
+  } catch { message.value = t('desktop.invitationFail') }
+  finally { enrolling.value = false }
+}
+async function enrollFromText() {
+  const payload = inviteText.value
+  inviteText.value = ''
+  await submitInvitation(payload, maxPastedInvitationBytes)
+}
+async function pasteAndEnroll() {
+  if (enrolling.value || !hasNative) return
+  let text = ''
+  try {
+    const value = await invoke<ClipboardValue>('read_clipboard')
+    if (typeof value?.text === 'string') text = value.text
+  } catch {
+    try { text = await navigator.clipboard.readText() } catch { text = '' }
+  }
+  if (!text.trim()) { message.value = t('desktop.pasteEmpty'); return }
+  inviteText.value = ''
+  await submitInvitation(text, maxPastedInvitationBytes)
+}
 async function enrollFromFile(event: Event) {
   const control = event.target as HTMLInputElement
   const file = control.files?.[0]
   control.value = ''
   if (!file || enrolling.value || !hasNative) return
   if (file.size > maxInvitationBytes) { message.value = t('desktop.invitationSize'); return }
-  enrolling.value = true
-  message.value = ''
-  try {
-    await invoke('enroll', { bundle: await file.text(), ...(allowInsecureHttp.value ? { allowInsecureHttp: true } : {}) })
-    await refreshState()
-  } catch { message.value = t('desktop.invitationFail') }
-  finally { enrolling.value = false }
+  await submitInvitation(await file.text(), maxInvitationBytes)
 }
 async function capture() {
   if (capturing.value) return
@@ -291,10 +317,27 @@ onUnmounted(() => {
           <p v-else-if="state.phase === 'enrolling'" role="status">{{ t('desktop.registering') }}</p>
           <template v-else>
             <p>{{ t('desktop.inviteHint', { scheme: 'shiloh://' }) }}</p>
-            <label class="file-button" :class="{ disabled: enrolling || !hasNative }">
-              {{ t('desktop.importInvite') }}
-              <input type="file" accept=".json,application/json" :disabled="enrolling || !hasNative" @change="enrollFromFile">
-            </label>
+            <div class="invite-paste">
+              <input
+                v-model="inviteText"
+                class="invite-input"
+                type="text"
+                :aria-label="t('desktop.pastePlaceholder')"
+                :placeholder="t('desktop.pastePlaceholder')"
+                :disabled="enrolling || !hasNative"
+                autocomplete="off"
+                spellcheck="false"
+                @keydown.enter.prevent="enrollFromText"
+              >
+              <div class="invite-actions">
+                <button class="primary" type="button" data-testid="enroll-paste-submit" :disabled="enrolling || !hasNative || !inviteText.trim()" @click="enrollFromText">{{ t('desktop.connectNow') }}</button>
+                <button type="button" data-testid="enroll-clipboard-submit" :disabled="enrolling || !hasNative" @click="pasteAndEnroll">{{ t('desktop.pasteAndConnect') }}</button>
+                <label class="file-button" :class="{ disabled: enrolling || !hasNative }">
+                  {{ t('desktop.importInvite') }}
+                  <input type="file" accept=".json,application/json" :disabled="enrolling || !hasNative" @change="enrollFromFile">
+                </label>
+              </div>
+            </div>
           </template>
         </template>
       </section>

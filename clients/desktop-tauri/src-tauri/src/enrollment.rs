@@ -294,6 +294,23 @@ pub fn decode_bundle(encoded: &str) -> Result<Zeroizing<String>, String> {
         .map_err(|_| invalid())
 }
 
+pub fn normalize_input(raw: &str) -> Result<Zeroizing<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Invalid invitation JSON".into());
+    }
+    if trimmed.starts_with('{') {
+        if trimmed.len() > MAX_BUNDLE_BYTES {
+            return Err("The invitation exceeds the size limit".into());
+        }
+        return Ok(Zeroizing::new(trimmed.to_owned()));
+    }
+    if trimmed.starts_with("shiloh://") {
+        return decode_link(trimmed);
+    }
+    decode_bundle(trimmed)
+}
+
 async fn response_json<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, String> {
     let mut response = response.error_for_status().map_err(|_| "The Hub rejected the request")?;
     let mut output = Zeroizing::new(Vec::new());
@@ -474,5 +491,17 @@ mod tests {
         let decoded: Identity = serde_json::from_str(&encoded).unwrap();
         assert!(allows_http(&decoded));
         assert!(hub_origin_with_policy(&decoded.hub, allows_http(&decoded)).is_ok());
+    }
+
+    #[test]
+    fn normalizes_json_deep_link_and_encoded_bundle() {
+        let json = r#"{"version":2,"hub":"https://hub.example"}"#;
+        let encoded = URL_SAFE_NO_PAD.encode(json);
+        let deep_link = format!("  shiloh://enroll?bundle={encoded}\n");
+        assert_eq!(normalize_input(&format!("  {json}  ")).unwrap().as_str(), json);
+        assert_eq!(normalize_input(&deep_link).unwrap().as_str(), json);
+        assert_eq!(normalize_input(&format!("\n{encoded}\n")).unwrap().as_str(), json);
+        assert!(normalize_input("   ").is_err());
+        assert!(normalize_input("not-valid-base64!!!").is_err());
     }
 }

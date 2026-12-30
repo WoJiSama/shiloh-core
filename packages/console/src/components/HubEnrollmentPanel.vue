@@ -178,15 +178,17 @@ async function generate(preauthorizeLinux: boolean) {
   }
 }
 
-async function copyInvite(field: 'deepLink' | 'command') {
+async function copyInvite(field: 'deepLink' | 'command' | 'json') {
   const value = invite.value
-  if (!value || value.bootstrap.expiresAt <= Date.now() || !value[field]) return
+  if (!value || value.bootstrap.expiresAt <= Date.now()) return
+  const payload = field === 'json' ? JSON.stringify(value.bootstrap, null, 2) : value[field]
+  if (!payload) return
   try {
-    await navigator.clipboard.writeText(value[field])
+    await navigator.clipboard.writeText(payload)
     if (invite.value === value)
       feedback.value = {
         type: 'success',
-        text: field === 'deepLink' ? '已复制邀请链接。' : '已复制启动命令。'
+        text: field === 'deepLink' ? '已复制邀请链接。' : field === 'json' ? '已复制邀请 JSON。' : '已复制启动命令。'
       }
   } catch {
     if (invite.value === value)
@@ -375,6 +377,10 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
         <NButton secondary @click="copyInvite('deepLink')">
           <template #icon><Clipboard :size="15" /></template>
           复制邀请链接
+        </NButton>
+        <NButton secondary @click="copyInvite('json')">
+          <template #icon><Clipboard :size="15" /></template>
+          复制邀请 JSON
         </NButton>
         <NButton secondary @click="downloadBootstrap">
           <template #icon><Download :size="15" /></template>
