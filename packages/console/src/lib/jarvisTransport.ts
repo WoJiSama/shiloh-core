@@ -1,3 +1,4 @@
+import { consoleSession,checkSessionLifetime } from './consoleSession'
 import { ApiError } from './api'
 import { consoleFetch } from './transportFetch'
 
@@ -41,8 +42,11 @@ export function createJarvisTransport({
   }
 
   async function requestJson<T>(path: string, init?: RequestInit, fetchImpl?: typeof fetch): Promise<T> {
+    const session=consoleSession()
     const response = await request(path, init, fetchImpl)
-    return (await response.json()) as T
+    const value=await response.json()
+    checkSessionLifetime(session.signal)
+    return value as T
   }
 
   function postJson<T>(path: string, input: object) {
@@ -55,7 +59,8 @@ export function createJarvisTransport({
     onFrame: (type: string, payload: Record<string, unknown>) => void,
     { fetchImpl, onAccepted }: { fetchImpl?: typeof fetch; onAccepted?: () => void } = {}
   ): Promise<void> {
-    const { signal } = init
+    const session=consoleSession()
+    const signal=session.epoch ? (init.signal ? AbortSignal.any([init.signal,session.signal]) : session.signal) : init.signal
     if (signal?.aborted) return
     const decoder = new TextDecoder()
     let eventName = ''
@@ -88,7 +93,7 @@ export function createJarvisTransport({
         if (!isRecord(payload)) return
         const type = name && name !== 'message' ? name : payload.type
         if (typeof type === 'string' && (payload.type === undefined || payload.type === type)) {
-          onFrame(type, payload)
+          if (!session.signal.aborted) onFrame(type, payload)
         }
         return
       }

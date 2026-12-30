@@ -1,11 +1,12 @@
-﻿import { api } from './api'
+﻿import { consoleSession } from './consoleSession'
+import { api } from './api'
 import { consoleQueries } from './consoleQueries'
 import { jarvisTransport } from './jarvisTransport'
 
 export const consoleTransport = {
   request: api,
   query<T>(path: string, tags: readonly string[]): Promise<T> {
-    return consoleQueries.get(path, tags, (signal) => api<T>(path, { signal }))
+    return consoleQueries.get(JSON.stringify([consoleSession().key,path]), tags, (signal) => api<T>(path, { signal }))
   },
   async mutate<T>(path: string, options: RequestInit, invalidate: readonly string[]): Promise<T> {
     const result = await api<T>(path, options)

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { Bell, BookOpen, Plus, ShieldAlert } from 'lucide-vue-next'
-import { ApiError } from '../../lib/api'
+import { ApiError, authState } from '../../lib/api'
 import { randomUuid } from '../../lib/browserCrypto'
 import type { DeviceNodesSnapshot } from '../../lib/deviceNodes'
 import { workspace as consoleWorkspace } from '../../lib/workspace'
@@ -23,6 +23,7 @@ interface Entry { id: string; summary: string; bucket: Bucket; source?: string; 
 interface Experience { entries: Entry[]; drafts: Entry[] }
 
 const { locale, t } = useUiPreferences()
+const canManageHost = computed(() => authState.value?.identity?.capabilities.includes('host.manage') ?? true)
 interface Evaluation { report: null | { k: number; 'pass@k': number; 'pass^k': number; must_pass: { passed: boolean }[]; vetoed: boolean } }
 const { data: evaluation, error: evaluationError } = useDomainResource<Evaluation>('/api/evaluations', 'evaluations')
 const score = (value: number) => new Intl.NumberFormat(locale.value, {style:'percent',maximumFractionDigits:1}).format(value)
@@ -39,7 +40,9 @@ const experiencePath = computed(() => {
 const { data: experience, error: experienceError, loading: experienceLoading } = useDomainResource<Experience>(experiencePath, 'experience')
 const { data: devices } = useDomainResource<DeviceNodesSnapshot>('/api/device-nodes', 'device-nodes')
 interface TransportSettings { allowInsecureHttp: boolean; publicOrigin: string; revision: number; envManaged?: boolean }
-const { data: transport, error: transportError } = useDomainResource<TransportSettings>('/api/platform/transport', 'platform-transport')
+const { data: transport, error: transportError } = canManageHost.value
+  ? useDomainResource<TransportSettings>('/api/platform/transport', 'platform-transport')
+  : { data: shallowRef<TransportSettings>(), error: shallowRef<unknown>() }
 const transportForm = reactive({ allowInsecureHttp: false, publicOrigin: '', revision: 0 })
 const transportSaved = ref(false)
 const browserIsSecure = globalThis.isSecureContext !== false
@@ -141,7 +144,7 @@ function decide(entry: Entry, approve: boolean) {
 }
 
 function saveTransport() {
-  if (!transport.value) return
+  if (!canManageHost.value || !transport.value) return
   const enablingHttp = transportForm.allowInsecureHttp && !transport.value.allowInsecureHttp
   if (enablingHttp && !window.confirm(t('settings.transportConfirmHttp'))) return
   transportSaved.value = false
@@ -214,7 +217,7 @@ function promote(entry: Entry) {
         </div>
       </article>
     </div>
-    <article v-if="transport || visibleTransportError" id="transport-security" class="sh-card domain-section">
+    <article v-if="canManageHost && (transport || visibleTransportError)" id="transport-security" class="sh-card domain-section">
       <h2 class="domain-row"><ShieldAlert :size="17" />{{ t('settings.transportTitle') }}</h2>
       <p class="domain-muted">{{ t('settings.transportSummary') }}</p>
       <p>

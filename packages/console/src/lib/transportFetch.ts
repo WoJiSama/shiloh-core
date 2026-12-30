@@ -1,3 +1,5 @@
+import { consoleSession,checkSessionLifetime } from './consoleSession'
+
 const tokenKey = 'shiloh-console-token'
 let token = ''
 
@@ -45,5 +47,12 @@ export function consoleFetch(path: string, init: RequestInit = {}, fetchImpl: ty
   if (init.body && !(init.body instanceof FormData) && !headers.has('content-type')) {
     headers.set('content-type', 'application/json')
   }
-  return fetchImpl(path, { ...init, headers, credentials: 'same-origin' })
+  const session=consoleSession()
+  if (!session.epoch || path==='/api/auth/state') return fetchImpl(path,{...init,headers,credentials:'same-origin'})
+  headers.set('x-shiloh-session',session.epoch)
+  const signal=init.signal?AbortSignal.any([session.signal,init.signal]):session.signal
+  return fetchImpl(path,{...init,headers,signal,credentials:'same-origin'}).then(response=>{
+    checkSessionLifetime(session.signal)
+    return response
+  })
 }

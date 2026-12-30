@@ -119,6 +119,10 @@ export function appendLiveMessages(view: SessionView, ...messages: TimelineMessa
 
 function authKey() {
   const state = authState.value
+  if (state?.identity) {
+    const { tenantId, userId, sessionEpoch } = state.identity
+    return 'user:' + JSON.stringify([tenantId, userId, sessionEpoch])
+  }
   if (state?.username) return `user:${state.username}`
   if (state?.tokenWorks) {
     try {

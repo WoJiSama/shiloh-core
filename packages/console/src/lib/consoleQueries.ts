@@ -65,13 +65,13 @@ export class ConsoleQueryCache {
     return () => { this.invalidationListeners.delete(listener) }
   }
 
-  clear(): void {
+  clear(notify=true): void {
     const tags = new Set<string>()
     for (const [key, entry] of this.entries) {
       for (const tag of entry.tags) tags.add(tag)
       this.remove(key)
     }
-    if (tags.size) for (const listener of this.invalidationListeners) listener([...tags])
+    if (notify && tags.size) for (const listener of this.invalidationListeners) listener([...tags])
   }
 
   private remove(key: string): void {

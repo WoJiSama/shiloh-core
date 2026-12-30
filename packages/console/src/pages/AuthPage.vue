@@ -1,53 +1,99 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { NButton, NInput, NAlert } from 'naive-ui'
 import { MessagesSquare, ArrowRight, LockKeyhole } from 'lucide-vue-next'
-import { api, clearToken } from '../lib/api'
+import { useRoute, useRouter } from 'vue-router'
+import { api, ApiError, clearToken } from '../lib/api'
+import { registerPlatformUser, validInviteCode, validPassword, validUsername } from '../lib/platformUsers'
 import { useUiPreferences } from '../shared-ui/preferences'
-const { locale } = useUiPreferences()
-const ticketText = computed(() => locale.value === 'zh-CN'
-  ? {label:'一次性设置票据',invalid:'请输入有效的一次性设置票据。'}
-  : {label:'One-time setup ticket',invalid:'Enter a valid one-time setup ticket.'})
+
+type AuthError = 'auth.credentialsRequired' | 'auth.usernameInvalid' | 'auth.passwordInvalid' | 'auth.passwordMismatch' |
+  'auth.inviteInvalid' | 'auth.inviteUnavailable' | 'auth.usernameTaken' | 'auth.ticketInvalid' | 'auth.signInFailed' |
+  'public.invalid_request' | 'public.request_failed'
+
+const { t } = useUiPreferences()
+const route = useRoute()
+const router = useRouter()
 const props = defineProps<{ setup?: boolean; setupTicketRequired?: boolean }>()
-const emit = defineEmits<{ authenticated: [] }>()
-const username = ref(''),
-  password = ref(''),
-  repeat = ref(''),
-  setupTicket = ref(''),
-  busy = ref(false),
-  error = ref('')
+const emit = defineEmits<{ authenticated: []; registered: [] }>()
+const username = ref('')
+const password = ref('')
+const repeat = ref('')
+const setupTicket = ref('')
+const inviteCode = ref('')
+const acceptingInvite = ref(false)
+const busy = ref(false)
+const error = ref<AuthError>()
+const mode = computed(() => props.setup ? 'setup' : acceptingInvite.value ? 'register' : 'login')
+const title = { setup: 'auth.setup', register: 'auth.register', login: 'auth.login' } as const
+const introduction = { setup: 'auth.setupIntro', register: 'auth.registerIntro', login: 'auth.loginIntro' } as const
+
+function chooseInvitation(enabled: boolean) {
+  if (busy.value) return
+  acceptingInvite.value = enabled
+  error.value = undefined
+  password.value = ''
+  repeat.value = ''
+  inviteCode.value = ''
+}
+
+watch(() => route.query.invite, (invite) => {
+  if (invite === undefined) return
+  const { invite: _, ...query } = route.query
+  void router.replace({ path: route.path, query, hash: route.hash })
+  if (props.setup || busy.value) return
+  chooseInvitation(true)
+  if (typeof invite === 'string' && validInviteCode(invite)) inviteCode.value = invite
+  else error.value = 'auth.inviteInvalid'
+}, { immediate: true })
+
+function authFailure(cause: unknown, action: typeof mode.value): AuthError {
+  if (cause instanceof ApiError) {
+    if (action === 'register' && cause.status === 403) return 'auth.inviteUnavailable'
+    if (action === 'register' && cause.status === 409) return 'auth.usernameTaken'
+    if (action === 'login' && (cause.status === 401 || cause.status === 403)) return 'auth.signInFailed'
+    if (cause.status === 400) return 'public.invalid_request'
+  }
+  return 'public.request_failed'
+}
+
 async function submit() {
   if (busy.value) return
-  error.value = ''
-  if (!username.value.trim() || !password.value) {
-    error.value = '请填写用户名和密码'
-    return
-  }
-  if (props.setup && (password.value.length < 8 || password.value !== repeat.value)) {
-    error.value = '密码至少 8 位，且两次输入需一致'
-    return
-  }
-  busy.value = true
+  error.value = undefined
+  const action = mode.value
+  const name = username.value.trim()
+  const secret = password.value
+  const code = inviteCode.value.trim()
   const ticket = setupTicket.value.trim()
-  setupTicket.value = ''
-  if (props.setup && props.setupTicketRequired && !/^[A-Za-z0-9_-]{43}$/u.test(ticket)) {
-    error.value = ticketText.value.invalid
-    busy.value = false
-    return
+  if (!name || !secret) {
+    error.value = 'auth.credentialsRequired'
+  } else if (action !== 'login') {
+    if (!validUsername(name)) error.value = 'auth.usernameInvalid'
+    else if (!validPassword(secret)) error.value = 'auth.passwordInvalid'
+    else if (secret !== repeat.value) error.value = 'auth.passwordMismatch'
+    else if (action === 'register' && !validInviteCode(code)) error.value = 'auth.inviteInvalid'
+    else if (action === 'setup' && props.setupTicketRequired && !validInviteCode(ticket)) error.value = 'auth.ticketInvalid'
   }
+  setupTicket.value = ''
+  if (error.value) return
+  busy.value = true
   try {
-    if (!props.setup) clearToken()
-    await api(`/api/auth/${props.setup ? 'setup' : 'login'}`, {
+    if (action !== 'setup') clearToken()
+    const credentials = { username: name, password: secret }
+    if (action === 'register') await registerPlatformUser({ ...credentials, code })
+    else await api(`/api/auth/${action}`, {
       method: 'POST',
-      ...(props.setup && props.setupTicketRequired ? { headers: { 'x-shiloh-setup-ticket': ticket } } : {}),
-      body: JSON.stringify({ username: username.value.trim(), password: password.value })
+      ...(action === 'setup' && props.setupTicketRequired ? { headers: { 'x-shiloh-setup-ticket': ticket } } : {}),
+      body: JSON.stringify(credentials)
     })
-    if (props.setup) clearToken()
+    if (action === 'setup') clearToken()
     password.value = ''
     repeat.value = ''
-    emit('authenticated')
-  } catch (e) {
-    error.value = (e as Error).message
+    inviteCode.value = ''
+    if (action === 'register') emit('registered')
+    else emit('authenticated')
+  } catch (cause) {
+    error.value = authFailure(cause, action)
   } finally {
     busy.value = false
   }
@@ -58,56 +104,51 @@ async function submit() {
     <section class="auth-intro">
       <div class="auth-brand"><MessagesSquare :size="30" />Shiloh Hub</div>
       <div>
-        <div class="eyebrow">SHILOH HUB · GLOBAL CONTROL PLANE</div>
-        <h1>全局中枢，一切井然有序。</h1>
-        <p>统一编排多场景人设、跨设备节点、长期记忆与消息渠道。</p>
+        <h1>{{ t('auth.headline') }}</h1>
+        <p>{{ t('auth.intro') }}</p>
       </div>
-      <span class="muted">Shiloh Hub · 全局控制中枢</span>
+      <span class="muted">{{ t('auth.brand') }}</span>
     </section>
     <section class="auth-card">
       <div class="auth-icon"><LockKeyhole :size="22" /></div>
-      <h2>{{ setup ? '设置管理员' : '欢迎回来' }}</h2>
-      <p class="muted">
-        {{
-          setup
-            ? '创建管理员账号，初始化你的 Shiloh Hub 控制中枢。'
-            : '登录 Shiloh Hub，管理人设、设备与渠道。'
-        }}
-      </p>
+      <h2>{{ t(title[mode]) }}</h2>
+      <p class="muted">{{ t(introduction[mode]) }}</p>
       <form @submit.prevent="submit">
-        <label class="form-field"
-          ><span>用户名</span
-          ><NInput
-            v-model:value="username"
-            autocomplete="username"
-            placeholder="输入用户名" /></label
-        ><label class="form-field"
-          ><span>密码</span
-          ><NInput
+        <label v-if="mode === 'register'" class="form-field">
+          <span>{{ t('members.inviteCode') }}</span>
+          <NInput v-model:value="inviteCode" type="password" autocomplete="off" :maxlength="43" :disabled="busy" />
+        </label>
+        <label class="form-field">
+          <span>{{ t('auth.username') }}</span>
+          <NInput v-model:value="username" autocomplete="username" :disabled="busy" />
+        </label>
+        <label class="form-field">
+          <span>{{ t('auth.password') }}</span>
+          <NInput
             v-model:value="password"
             type="password"
             show-password-on="click"
-            :autocomplete="setup ? 'new-password' : 'current-password'"
-            :placeholder="setup ? '至少 8 位' : '输入密码'" /></label
-        ><label v-if="setup" class="form-field"
-          ><span>确认密码</span
-          ><NInput
-            v-model:value="repeat"
-            type="password"
-            autocomplete="new-password"
-            placeholder="再次输入密码" /></label
-        ><label v-if="setup && setupTicketRequired" class="form-field">
-          <span>{{ ticketText.label }}</span>
-          <NInput v-model:value="setupTicket" type="password" autocomplete="off" :maxlength="43" />
-        </label><NAlert v-if="error" type="error" :show-icon="false" role="alert">{{ error }}</NAlert
-        ><NButton type="primary" attr-type="submit" block size="large" :loading="busy"
-          >{{ setup ? '创建账号' : '登录控制台'
-          }}<template #icon><ArrowRight :size="17" /></template
-        ></NButton>
-        <p v-if="!setupTicketRequired" class="token-hint">
-          没有账号？支持令牌直入：在本页地址末尾加
-          <code>?token=访问令牌</code> 即可进入（令牌见服务器 config/console.json）。
-        </p>
+            :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
+            :disabled="busy"
+          />
+        </label>
+        <label v-if="mode !== 'login'" class="form-field">
+          <span>{{ t('auth.repeatPassword') }}</span>
+          <NInput v-model:value="repeat" type="password" autocomplete="new-password" :disabled="busy" />
+        </label>
+        <label v-if="mode === 'setup' && setupTicketRequired" class="form-field">
+          <span>{{ t('auth.ticket') }}</span>
+          <NInput v-model:value="setupTicket" type="password" autocomplete="off" :maxlength="43" :disabled="busy" />
+        </label>
+        <NAlert v-if="error" type="error" :show-icon="false" role="alert">{{ t(error) }}</NAlert>
+        <NButton type="primary" attr-type="submit" block size="large" :loading="busy" :disabled="busy">
+          {{ t(mode === 'login' ? 'auth.signIn' : 'members.create') }}
+          <template #icon><ArrowRight :size="17" /></template>
+        </NButton>
+        <NButton v-if="mode !== 'setup'" text block :disabled="busy" @click="chooseInvitation(mode === 'login')">
+          {{ t(mode === 'login' ? 'auth.register' : 'auth.signIn') }}
+        </NButton>
+        <p v-if="mode === 'login'" class="token-hint">{{ t('auth.tokenHint', { example: '?token=…' }) }}</p>
       </form>
     </section>
   </main>
@@ -119,10 +160,5 @@ async function submit() {
   font-size: 12px;
   line-height: 1.6;
   text-align: center;
-}
-.token-hint code {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: rgba(128, 128, 128, 0.14);
 }
 </style>

@@ -1,4 +1,5 @@
-﻿import { ref } from 'vue'
+﻿import { checkSessionLifetime,consoleSession,switchSession,type ConsoleIdentity } from './consoleSession'
+import { ref } from 'vue'
 import { ConsoleBindingError, createConsoleBindings } from './consoleBindings'
 import { consoleRestart, isConfigurationRead, isConfigurationWrite } from './consoleRestart'
 import { parseWorkspace } from './workspaceModel'
@@ -34,8 +35,10 @@ async function checkSession(headers: HeadersInit | undefined) {
   await sessionCheck
 }
 async function request<T = any>(path: string, options: RequestInit = {}): Promise<T> {
+  const session=consoleSession()
   const response = await consoleFetch(path, options)
   const data = await response.json().catch(() => ({}))
+  checkSessionLifetime(session.signal)
   if (!response.ok) {
     if (response.status === 401 && !path.startsWith('/api/auth/')) {
       if (path.startsWith('/shiloh/')) await checkSession(options.headers)
@@ -49,6 +52,7 @@ const conversationBindings = createConsoleBindings((signal) =>
   request('/api/bindings', signal ? { signal } : {})
 )
 export async function api<T = any>(path: string, options: RequestInit = {}): Promise<T> {
+  const started=consoleSession()
   const method = options.method || 'GET'
   consoleRestart.assertAllowed(path, method)
   const generation = consoleRestart.state.generation
@@ -69,6 +73,7 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
     throw error
   }
   try {
+    checkSessionLifetime(started.signal)
     if (!ticket) consoleRestart.assertAllowed(path, method)
     let result: T = await request<T>(selected.path, selected.options)
     if (path === '/api/configuration/commit' && method.toUpperCase() === 'POST')
@@ -119,12 +124,17 @@ export function imageUrl(path: string): string {
     url.searchParams.set('token', token)
   return `${url.pathname}${url.search}${url.hash}`
 }
+export function resetSession(identity?:ConsoleIdentity) {
+  switchSession(identity)
+  conversationBindings.reset()
+  consoleQueries.clear(false)
+}
 export function clearToken() {
   clearConsoleToken()
-  conversationBindings.reset()
-  consoleQueries.clear()
+  resetSession()
 }
 export interface AuthState {
+  identity?:ConsoleIdentity
   hasUser: boolean
   setupTicketRequired?: boolean
   username: string | null

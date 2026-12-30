@@ -2,6 +2,7 @@
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Package, Pin, PinOff, Puzzle, RefreshCw } from 'lucide-vue-next'
+import { authState } from '../../lib/api'
 import type { PluginPage } from '../../lib/shellNavigation'
 import { parsePackSchema, type PackInput } from '../../lib/packSchema'
 import { usePluginLabels } from '../../lib/pluginLabels'
@@ -18,6 +19,10 @@ interface Inventory {
 interface Invocation { taskId: string; executionId?: string; status: string; output?: unknown }
 
 const { locale, t } = useUiPreferences()
+const canManageHost = computed(() => authState.value?.identity?.capabilities.includes('host.manage'))
+function isEnabled(plugin: Inventory['plugins'][number]) {
+  return plugin.enabled ?? plugin.phase === 'running'
+}
 const { pluginName, capabilityName, publicLabel } = usePluginLabels()
 const packLabels: Record<string, Record<string, 'pack.inspection.view' | 'pack.inspection.pending' |
   'pack.inspection.online' | 'pack.batchInspection.scope' | 'pack.batchInspection.hub'>> = {
@@ -55,7 +60,15 @@ async function pin(page: PluginPage) {
   catch (cause) { actionError.value = cause }
   finally { busy.value = false }
 }
-const enabledPlugins = computed(() => (data.value?.plugins ?? []).filter((item) => item.enabled ?? item.phase === 'running'))
+async function changePlugin(plugin: Inventory['plugins'][number]) {
+  if (!canManageHost.value || busy.value) return
+  busy.value = true
+  actionError.value = undefined
+  try { await post('/api/platform/plugins', { id: plugin.id, enabled: !isEnabled(plugin) }, ['plugins']) }
+  catch (cause) { actionError.value = cause }
+  finally { busy.value = false }
+}
+const enabledPlugins = computed(() => (data.value?.plugins ?? []).filter(isEnabled))
 const activePlugin = computed(() => enabledPlugins.value.find((item) => item.id === activeTab.value))
 watch(enabledPlugins, (plugins) => {
   if (activeTab.value && !plugins.some((item) => item.id === activeTab.value)) activeTab.value = ''
@@ -131,7 +144,7 @@ async function invoke() {
       <div><h1>{{ t('nav.plugins') }}</h1><p>{{ t('plugins.description') }}</p></div>
       <div class="domain-actions">
         <button class="domain-button" type="button" @click="refresh"><RefreshCw :size="14" />{{ t('common.refresh') }}</button>
-        <RouterLink class="domain-button" to="/plugins/extensions">{{ t('plugins.manage') }}</RouterLink>
+        <RouterLink v-if="canManageHost ?? true" class="domain-button" to="/plugins/extensions">{{ t('plugins.manage') }}</RouterLink>
         <RouterLink class="domain-button" to="/channels">{{ t('plugins.channels') }}</RouterLink>
       </div>
     </header>
@@ -148,6 +161,12 @@ async function invoke() {
         <div v-for="plugin in data?.plugins" :key="plugin.id" class="plugin-row domain-stack">
           <div class="domain-row domain-split"><h3 class="domain-wrap">{{ pluginName(plugin.id) }}</h3><span class="domain-badge">{{ publicLabel(plugin.version, t('common.unknown')) }}</span></div>
           <p class="domain-muted">{{ t(labelFor(plugin.kind)) }}</p>
+          <div v-if="canManageHost" class="domain-row domain-split">
+            <span>{{ t(isEnabled(plugin) ? 'plugins.enabled' : 'plugins.disabled') }}</span>
+            <button class="domain-button" type="button" data-testid="plugin-enable-toggle" :disabled="busy" @click="changePlugin(plugin)">
+              {{ t(isEnabled(plugin) ? 'plugins.disable' : 'plugins.enable') }}
+            </button>
+          </div>
           <div class="domain-actions"><span v-for="item in plugin.capabilities" :key="item" class="domain-badge">{{ capabilityName(item) }}</span></div>
         </div>
       </article>

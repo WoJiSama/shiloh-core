@@ -11,7 +11,8 @@ import {
   shallowRef,
   watch
 } from 'vue'
-import { ApiError } from '../lib/api'
+import { ApiError, authState } from '../lib/api'
+import { useUiPreferences } from '../shared-ui'
 import DeviceNodesPanel from './DeviceNodesPanel.vue'
 import {
   decideEnrollment,
@@ -25,6 +26,10 @@ import {
 } from '../lib/enrollmentApi'
 import { useOpsResource } from '../lib/operations'
 
+const { t } = useUiPreferences()
+const canPair = computed(() => authState.value?.identity?.capabilities.includes('personal.devices') ?? true)
+const canUseSsh = computed(() => authState.value?.identity?.capabilities.includes('host.ssh') ?? true)
+const canManageHost = computed(() => authState.value?.identity?.capabilities.includes('host.manage') ?? true)
 const emit = defineEmits<{ changed: [] }>()
 const resource = useOpsResource(async (signal) => {
   try {
@@ -63,10 +68,10 @@ const timeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeSt
 const devices = computed(() => {
   const list = snapshot.value?.devices ?? []
   return list
-    .filter((item) => item.deviceId !== snapshot.value?.self.deviceId)
+    .filter((item) => item.deviceId !== snapshot.value?.self?.deviceId)
     .sort((a, b) => {
       return (
-        Number(b.status === 'pending') - Number(a.status === 'pending') || b.createdAt - a.createdAt
+        Number(b.status === 'pending') - Number(a.status === 'pending') || (b.createdAt ?? 0) - (a.createdAt ?? 0)
       )
     })
 })
@@ -84,7 +89,7 @@ const desktopDownloadBase = computed(
 )
 
 function currentStatus(device: EnrollmentDevice): EnrollmentStatus {
-  return device.status === 'pending' && device.expiresAt <= now.value ? 'expired' : device.status
+  return device.status === 'pending' && (device.expiresAt ?? 0) <= now.value ? 'expired' : device.status
 }
 
 watch([devices, now], ([list]) => {
@@ -156,7 +161,7 @@ function endRequest(signal: AbortSignal) {
 }
 
 async function generate(preauthorizeLinux: boolean) {
-  if (!snapshot.value || loadError.value || busy.value) return
+  if (!canPair.value || !snapshot.value || loadError.value || busy.value) return
   if (preauthorizeLinux && (!confirmingLinux.value || kind.value !== 'HostAgent')) return
   confirmingLinux.value = false
   invite.value = null
@@ -207,7 +212,7 @@ function downloadBootstrap() {
 }
 
 async function decide(device: EnrollmentDevice, action: EnrollmentDecision['decision']) {
-  if (busy.value || loadError.value || device.deviceId === snapshot.value?.self.deviceId) return
+  if (!canPair.value || device.configurationManaged || busy.value || loadError.value || device.deviceId === snapshot.value?.self?.deviceId) return
   now.value = Date.now()
   if (currentStatus(device) !== (action === 'revoke' ? 'approved' : 'pending')) return
   let decision: EnrollmentDecision
@@ -268,7 +273,7 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
     <NAlert v-if="loadError" type="warning">{{ loadError }}</NAlert>
     <NSpin v-else-if="!snapshot && loading" size="small" aria-label="正在加载设备登记" />
     <div v-if="snapshot" class="enrollment-overview">
-      <section class="enrollment-card">
+      <section v-if="snapshot.self" class="enrollment-card">
         <div class="card-title">
           <Server :size="17" aria-hidden="true" />
           <h3>当前 Hub</h3>
@@ -288,7 +293,7 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
         </p>
       </section>
 
-      <section class="enrollment-card">
+      <section v-if="canPair" class="enrollment-card">
         <div class="card-title">
           <Laptop :size="17" aria-hidden="true" />
           <h3>添加设备</h3>
@@ -327,7 +332,7 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
             Linux 无人值守预授权
           </NButton>
         </div>
-        <NAlert v-if="missingEndpoint" type="warning" title="需先配置接入地址，才能生成设备邀请">
+        <NAlert v-if="missingEndpoint && canManageHost" type="warning" title="需先配置接入地址，才能生成设备邀请">
           <p>
             <strong>原因：</strong>设备邀请内含一次性接入凭据，当前中枢尚未配置对外接入地址。
           </p>
@@ -342,10 +347,11 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
             手动开启「允许明文 HTTP 模式」并填入当前 <code>http://</code> 地址即可全链路启用。
           </p>
         </NAlert>
+        <NAlert v-else-if="missingEndpoint" type="warning">{{ t('devices.enrollmentEndpointUnavailable') }}</NAlert>
         <NAlert v-else-if="insecureHttpActive" type="warning" title="当前为非加密 HTTP 模式">
           已启用明文 HTTP 邀请（<code>{{ snapshot.endpoint }}</code>）。桌面客户端登记时请勾选「允许非加密 HTTP 连接」，Linux 代理已自动附带
           <code>--allow-insecure-http</code>；建议配置免费 HTTPS 证书后在
-          <a href="#/settings">系统设置</a> 关闭。
+          <template v-if="canManageHost"><a href="#/settings">系统设置</a> 关闭。</template>
         </NAlert>
         <div v-if="confirmingLinux" class="confirmation">
           <NAlert type="warning" title="确认跳过人工核对">
@@ -409,6 +415,7 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
             >
           </div>
           <div class="enrollment-actions">
+            <NTag round size="small">{{ t(device.configurationManaged ? 'devices.staticOwnership' : 'devices.personalOwnership') }}</NTag>
             <NTag round size="small" :type="statuses[currentStatus(device)].type">
               {{ statuses[currentStatus(device)].label }}
             </NTag>
@@ -424,12 +431,12 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
         </header>
         <p class="muted device-meta">
           <code>{{ device.deviceId }}</code>
-          <time :datetime="new Date(device.createdAt).toISOString()">
+          <time v-if="device.createdAt !== undefined" :datetime="new Date(device.createdAt).toISOString()">
             {{ timeFormat.format(device.createdAt) }}
           </time>
         </p>
         <form
-          v-if="currentStatus(device) === 'pending'"
+          v-if="canPair && !device.configurationManaged && currentStatus(device) === 'pending'"
           class="verification"
           @submit.prevent="decide(device, 'approve')"
         >
@@ -469,7 +476,7 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
             </NButton>
           </div>
         </form>
-        <div v-else-if="currentStatus(device) === 'approved'" class="enrollment-actions">
+        <div v-else-if="canPair && !device.configurationManaged && currentStatus(device) === 'approved'" class="enrollment-actions">
           <NButton
             secondary
             type="error"
@@ -500,7 +507,7 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
         </div>
       </article>
     </section>
-    <DeviceNodesPanel @changed="emit('changed')" />
+    <DeviceNodesPanel v-if="canUseSsh" @changed="emit('changed')" />
   </section>
 </template>
 

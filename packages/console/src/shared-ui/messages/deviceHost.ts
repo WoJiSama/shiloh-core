@@ -1,0 +1,31 @@
+export const enUS = {
+  'devices.personalOwnership': 'Personal device',
+  'devices.staticOwnership': 'Host-configured device',
+  'devices.hubEndpoint': 'Device enrollment endpoint',
+  'devices.enrollmentEndpointUnavailable': 'Ask your Hub administrator to configure the enrollment endpoint.',
+  'devices.hostControls': 'Host device controls',
+  'devices.startNode': 'Enable device',
+  'devices.stopNode': 'Disable device',
+  'devices.nodeEnabled': 'Enabled',
+  'devices.nodeDisabled': 'Disabled',
+  'plugins.enabled': 'Enabled',
+  'plugins.disabled': 'Disabled',
+  'plugins.enable': 'Enable plugin',
+  'plugins.disable': 'Disable plugin',
+} as const
+
+export const zhCN = {
+  'devices.personalOwnership': '个人设备',
+  'devices.staticOwnership': '宿主配置设备',
+  'devices.hubEndpoint': '设备登记接入地址',
+  'devices.enrollmentEndpointUnavailable': '请联系 Hub 管理员配置设备登记接入地址。',
+  'devices.hostControls': '宿主设备控制',
+  'devices.startNode': '启用设备',
+  'devices.stopNode': '停用设备',
+  'devices.nodeEnabled': '已启用',
+  'devices.nodeDisabled': '已停用',
+  'plugins.enabled': '已启用',
+  'plugins.disabled': '已停用',
+  'plugins.enable': '启用插件',
+  'plugins.disable': '停用插件',
+} as const

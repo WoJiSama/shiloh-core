@@ -5,6 +5,7 @@ import { ApiError } from '../../lib/api'
 import { formatDate, useUiPreferences } from '../../shared-ui'
 import { post, publicError, useDomainResource } from '../resource'
 import { accountPoolPath, accountPoolTag, aliasText, readAliases, type AccountChannel, type AccountKey, type AccountPoolSnapshot } from './platformAccounts'
+import PlatformPrivateModels from './PlatformPrivateModels.vue'
 
 const { locale, t } = useUiPreferences()
 const { data, loading, error, refresh } = useDomainResource<AccountPoolSnapshot>(accountPoolPath, accountPoolTag)
@@ -13,10 +14,10 @@ const copy = {
     addChannel: '添加渠道', addKey: '添加凭据', channelId: '渠道标识', provider: '服务商', endpoint: '已配置的服务地址标识',
     choose: '选择已配置的服务', configure: '请先在宿主机配置模型服务。',
     reference: '填写已绑定的环境变量引用，例如 env:SHILOH_MODEL_API。请勿粘贴密钥。',
-    title: '模型号池', refresh: '刷新', api: 'API 渠道', cli: 'CLI 渠道', key: '凭据标识', active: '可用', cooling: '冷却中', disabled: '已停用',
+    title: '模型号池', refresh: '刷新', api: '共享 API 渠道', cli: 'CLI 渠道', key: '凭据标识', active: '可用', cooling: '冷却中', disabled: '已停用',
     manual: '手动停用', latency: '延迟', status: '状态', reason: '原因', cooldown: '冷却至', changed: '状态更新', route: '编辑路由',
     priority: '优先级', weight: '权重', aliases: '模型别名，每行填写「别名 = 模型」',
-    invalid: '请输入有效的优先级、权重和不重复的模型别名。', usage: '每小时用量', account: '账号', model: '模型',
+    invalid: '请输入有效的优先级、权重和模型。', account: '账号', model: '模型',
     hour: '小时', units: '计费用量', calls: '请求数', saved: '已更新号池', probed: '探测完成',
     unauthorized: '凭据验证失败', arrears: '欠费', banned: '账号被封禁', rate_limited: '请求受限', unavailable: '服务暂不可用',
   },
@@ -24,11 +25,11 @@ const copy = {
     addChannel: 'Add channel', addKey: 'Add credential', channelId: 'Channel ID', provider: 'Provider', endpoint: 'Configured endpoint ID',
     choose: 'Choose a configured service', configure: 'Set up a model provider on the host first.',
     reference: 'Enter a bound environment reference such as env:SHILOH_MODEL_API. Keep private keys out of this field.',
-    title: 'Model account pool', refresh: 'Refresh', api: 'API channels', cli: 'CLI channels', key: 'Credential ID', active: 'Available',
+    title: 'Model account pool', refresh: 'Refresh', api: 'Shared API channels', cli: 'CLI channels', key: 'Credential ID', active: 'Available',
     cooling: 'Cooling down', disabled: 'Disabled', manual: 'Manually disabled', latency: 'Latency', status: 'Status', reason: 'Reason',
     cooldown: 'Cooling until', changed: 'Status updated', route: 'Edit routing', priority: 'Priority', weight: 'Weight',
-    aliases: 'Model aliases, one “alias = model” per line', invalid: 'Enter a valid priority, weight, and unique model aliases.',
-    usage: 'Hourly usage', account: 'Account', model: 'Model', hour: 'Hour', units: 'Billed units', calls: 'Requests',
+    aliases: 'Model aliases, one “alias = model” per line', invalid: 'Enter a valid priority, weight, and model.',
+    account: 'Account', model: 'Model', hour: 'Hour', units: 'Billed units', calls: 'Requests',
     saved: 'Account pool updated', probed: 'Probe complete', unauthorized: 'Credential rejected', arrears: 'Payment overdue',
     banned: 'Account banned', rate_limited: 'Rate limited', unavailable: 'Service unavailable',
   },
@@ -44,19 +45,26 @@ const blankChannel = () => ({ channelId: '', provider: 'openai', endpointRef: ''
 const newChannel = ref(blankChannel())
 const newKey = ref<{ channelId: string; keyId: string; credentialRef: string }>()
 const editing = ref<{ channel: AccountChannel; priority: number; weight: number; aliases: string }>()
+const publicTracks = computed(() => data.value?.canManagePublic ? ['api', 'cli'] as const : ['api'] as const)
 const keysFor = (channel: AccountChannel) => data.value?.keys.filter(key => key.channelId === channel.channelId) ?? []
+const canRoute = (channel: AccountChannel) => !!data.value?.canRoutePublic && (data.value.canManagePublic || channel.track === 'api')
 const reasonLabel = (reason: string) => Object.hasOwn(labels.value, reason)
   ? labels.value[reason as keyof typeof labels.value] : t('common.unknown')
 
 function begin(channel: AccountChannel) {
+  if (!canRoute(channel)) return
   adding.value = false
   newKey.value = undefined
   invalid.value = false
   actionError.value = undefined
   success.value = undefined
-  editing.value = { channel, priority: channel.priority, weight: channel.weight, aliases: channel.track === 'api' ? aliasText(channel.aliases) : '' }
+  const aliases = channel.track === 'api'
+    ? data.value?.canManagePublic ? aliasText(channel.aliases) : channel.aliases.model ?? ''
+    : ''
+  editing.value = { channel, priority: channel.priority, weight: channel.weight, aliases }
 }
 function create(channelId?: string) {
+  if (!data.value?.canManagePublic) return
   invalid.value = false
   editing.value = undefined
   actionError.value = undefined
@@ -80,13 +88,18 @@ async function act(input: object, done: 'saved' | 'probed') {
 }
 async function saveRouting() {
   const draft = editing.value
-  if (!draft) return
+  if (!draft || !canRoute(draft.channel)) return
   invalid.value = false
   let aliases: Record<string, string>
   try {
     if (!Number.isSafeInteger(draft.priority) || draft.priority < 0 ||
       !Number.isSafeInteger(draft.weight) || draft.weight < 1 || draft.weight > 100) throw new Error('invalid_route')
-    aliases = readAliases(draft.aliases)
+    if (data.value?.canManagePublic) aliases = readAliases(draft.aliases)
+    else if (draft.channel.track === 'api' && draft.channel.aliases.model) {
+      const model = draft.aliases.trim()
+      if (!model || [...model].length > 128) throw new Error('invalid_route')
+      aliases = { model }
+    } else aliases = {}
   } catch {
     invalid.value = true
     return
@@ -96,6 +109,7 @@ async function saveRouting() {
   }
 }
 async function addChannel() {
+  if (!data.value?.canManagePublic) return
   const draft = newChannel.value
   invalid.value = false
   try {
@@ -106,13 +120,14 @@ async function addChannel() {
   } catch { invalid.value = true }
 }
 async function addKey() {
-  if (!newKey.value || !/^env:SHILOH_MODEL_[A-Z0-9_]+$/.test(newKey.value.credentialRef)) return
+  if (!data.value?.canManagePublic || !newKey.value || !/^env:SHILOH_MODEL_[A-Z0-9_]+$/.test(newKey.value.credentialRef)) return
   if (await act({ action: 'add-key', ...newKey.value }, 'saved')) {
     newKey.value = undefined
     await refresh()
   }
 }
 function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
+  if (!data.value?.canManagePublic) return
   invalid.value = false
   return act({ action, channelId: key.channelId, keyId: key.keyId }, action === 'probe' ? 'probed' : 'saved')
 }
@@ -131,10 +146,11 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
     <p v-if="actionError" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
     <p v-if="success" class="domain-muted" role="status">{{ labels[success] }}</p>
     <template v-if="data">
-      <section v-for="track in (['api', 'cli'] as const)" :key="track" class="domain-stack">
+      <PlatformPrivateModels v-if="data.canUsePrivate" :channels="data.privateChannels" />
+      <section v-for="track in publicTracks" :key="track" class="domain-stack">
         <h3>{{ labels[track] }}</h3>
-        <button v-if="track === 'api' && !adding" class="domain-button" type="button" :disabled="busy" @click="create()">{{ labels.addChannel }}</button>
-        <form v-if="track === 'api' && adding" class="pool-route" @submit.prevent="addChannel">
+        <button v-if="data.canManagePublic && track === 'api' && !adding" class="domain-button" type="button" :disabled="busy" @click="create()">{{ labels.addChannel }}</button>
+        <form v-if="data.canManagePublic && track === 'api' && adding" class="pool-route" @submit.prevent="addChannel">
           <label>{{ labels.channelId }}<input v-model.trim="newChannel.channelId" class="domain-input" required /></label>
           <label>{{ labels.provider }}<input v-model.trim="newChannel.provider" class="domain-input" required /></label>
           <label class="pool-aliases">{{ labels.endpoint }}
@@ -156,19 +172,23 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
             <div class="domain-wrap">
               <strong>{{ channel.provider }} · {{ channel.channelId }}</strong>
               <p v-if="channel.track === 'cli'" class="domain-muted">{{ channel.deviceId }} / {{ channel.profileId }}</p>
-              <p v-else-if="Object.keys(channel.aliases).length" class="domain-muted">{{ Object.keys(channel.aliases).join(' · ') }}</p>
+              <p v-else-if="data.canManagePublic && Object.keys(channel.aliases).length" class="domain-muted">{{ Object.keys(channel.aliases).join(' · ') }}</p>
+              <p v-else-if="channel.aliases.model" class="domain-muted">{{ channel.aliases.model }}</p>
               <p class="domain-muted">{{ labels.priority }} {{ channel.priority }} · {{ labels.weight }} {{ channel.weight }}</p>
             </div>
             <div class="domain-actions">
               <span class="domain-badge" :data-tone="channel.enabled ? 'ok' : undefined">{{ t(channel.enabled ? 'common.on' : 'common.off') }}</span>
-              <button class="domain-button" type="button" :disabled="busy" @click="begin(channel)">{{ labels.route }}</button>
+              <button v-if="canRoute(channel)" class="domain-button" type="button" :disabled="busy" @click="begin(channel)">{{ labels.route }}</button>
             </div>
           </div>
-          <form v-if="editing?.channel.channelId === channel.channelId" class="pool-route" @submit.prevent="saveRouting">
+          <form v-if="editing?.channel.channelId === channel.channelId && canRoute(channel)" class="pool-route" @submit.prevent="saveRouting">
             <label>{{ labels.priority }}<input v-model.number="editing.priority" class="domain-input" type="number" required min="0" step="1" /></label>
             <label>{{ labels.weight }}<input v-model.number="editing.weight" class="domain-input" type="number" required min="1" max="100" step="1" /></label>
-            <label v-if="channel.track === 'api'" class="pool-aliases">{{ labels.aliases }}
+            <label v-if="data.canManagePublic && channel.track === 'api'" class="pool-aliases">{{ labels.aliases }}
               <textarea v-model="editing.aliases" class="domain-input" rows="3" maxlength="33280"></textarea>
+            </label>
+            <label v-else-if="channel.track === 'api' && channel.aliases.model" class="pool-aliases">{{ labels.model }}
+              <input v-model.trim="editing.aliases" name="model" class="domain-input" maxlength="128" required />
             </label>
             <p v-if="invalid" class="domain-error pool-aliases" role="alert">{{ labels.invalid }}</p>
             <div class="domain-actions pool-aliases">
@@ -176,7 +196,7 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
               <button class="domain-button" type="button" :disabled="busy" @click="editing = undefined">{{ t('common.cancel') }}</button>
             </div>
           </form>
-          <div v-for="key in keysFor(channel)" :key="key.keyId" class="domain-row domain-split pool-key">
+          <div v-for="key in data.canManagePublic ? keysFor(channel) : []" :key="key.keyId" class="domain-row domain-split pool-key">
             <div class="domain-wrap">
               <p><strong>{{ labels.key }} {{ key.keyId }}</strong></p>
               <p v-if="key.changedMs" class="domain-muted">{{ labels.changed }} {{ formatDate(locale, key.changedMs) }}</p>
@@ -192,9 +212,9 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
               </button>
             </div>
           </div>
-          <button v-if="channel.track === 'api' && newKey?.channelId !== channel.channelId" class="domain-button" type="button"
+          <button v-if="data.canManagePublic && channel.track === 'api' && newKey?.channelId !== channel.channelId" class="domain-button" type="button"
             :disabled="busy" @click="create(channel.channelId)">{{ labels.addKey }}</button>
-          <form v-if="newKey && newKey.channelId === channel.channelId" class="pool-route pool-key" @submit.prevent="addKey">
+          <form v-if="data.canManagePublic && newKey && newKey.channelId === channel.channelId" class="pool-route pool-key" @submit.prevent="addKey">
             <label>{{ labels.key }}<input v-model.trim="newKey.keyId" class="domain-input" required /></label>
             <label class="pool-aliases">{{ labels.reference }}
               <input v-model.trim="newKey.credentialRef" class="domain-input" autocomplete="off" required pattern="env:SHILOH_MODEL_[A-Z0-9_]+" />
@@ -205,7 +225,7 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
         </div>
       </section>
       <section class="domain-stack" aria-labelledby="platform-accounts-usage">
-        <h3 id="platform-accounts-usage">{{ labels.usage }}</h3>
+        <h3 id="platform-accounts-usage">{{ t('privateModels.usage') }}</h3>
         <p v-if="!data.hourly.length" class="domain-muted">{{ t('common.empty') }}</p>
         <div v-else class="pool-usage">
           <table>
@@ -213,7 +233,9 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
               <th scope="col">{{ labels.units }}</th><th scope="col">{{ labels.calls }}</th></tr></thead>
             <tbody>
               <tr v-for="item in data.hourly" :key="JSON.stringify([item.hourMs, item.accountId, item.model])">
-                <td>{{ formatDate(locale, item.hourMs) }}</td><td>{{ item.accountId }}</td><td>{{ item.model }}</td>
+                <td>{{ formatDate(locale, item.hourMs) }}</td>
+                <td>{{ item.accountId.startsWith('private-v1:') ? t('privateModels.usageAccount') : item.accountId }}</td>
+                <td>{{ item.model === 'platform-owner-chat' ? t('privateModels.usageChat') : item.model }}</td>
                 <td>{{ item.usedUnits.toLocaleString(locale) }}</td><td>{{ item.callCount.toLocaleString(locale) }}</td>
               </tr>
             </tbody>

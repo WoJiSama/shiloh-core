@@ -230,6 +230,7 @@ onBeforeUnmount(() => {
       </div>
       <ConsoleSidebar :compact="compact" :badges="badges" :pins="pins" />
       <footer class="sidebar-footer">
+        <RouterLink v-if="authState?.identity?.role==='owner'" class="nav-item" to="/members" :title="t('nav.members')" :aria-label="t('nav.members')"><ShieldCheck :size="17" /><span class="brand-label">{{ t('nav.members') }}</span></RouterLink>
         <RouterLink class="nav-item" to="/settings" :title="t('nav.settings')" :aria-label="t('nav.settings')"><Settings :size="17" /><span class="brand-label">{{ t('nav.settings') }}</span></RouterLink>
         <small class="build-info">v3.5.0</small>
       </footer>
@@ -282,6 +283,7 @@ onBeforeUnmount(() => {
     <NDrawer v-model:show="menuOpen" placement="left" :width="260">
       <NDrawerContent title="Shiloh" closable>
         <ConsoleSidebar :badges="badges" :pins="pins" @navigate="menuOpen=false" />
+        <RouterLink v-if="authState?.identity?.role==='owner'" class="nav-item" to="/members" @click="menuOpen=false"><ShieldCheck :size="17" />{{ t('nav.members') }}</RouterLink>
         <RouterLink class="nav-item" to="/settings" @click="menuOpen=false"><Settings :size="17" />{{ t('nav.settings') }}</RouterLink>
       </NDrawerContent>
     </NDrawer>
