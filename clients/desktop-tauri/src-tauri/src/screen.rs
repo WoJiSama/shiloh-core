@@ -22,6 +22,7 @@ pub struct ScreenCapture {
 
 struct Selection {
     source: String,
+    epoch: Option<String>,
     started: Instant,
     display: PhysicalPosition<i32>,
     size: PhysicalSize<u32>,
@@ -30,6 +31,7 @@ struct Selection {
 
 struct Preview {
     id: String,
+    epoch: Option<String>,
     bytes: Vec<u8>,
     created: Instant,
 }
@@ -64,6 +66,7 @@ pub async fn capture_screen(window: WebviewWindow, display: Option<usize>) -> Re
         return Err("capture-focus".into());
     }
     let app = window.app_handle().clone();
+    let epoch = app.state::<crate::enrollment::Enrollment>().active_epoch();
     let monitor = if let Some(display) = display {
         window.available_monitors().map_err(|_| "capture-display")?.into_iter().nth(display)
     } else {
@@ -82,7 +85,7 @@ pub async fn capture_screen(window: WebviewWindow, display: Option<usize>) -> Re
         if selection.is_some() { return Err("capture-busy".into()); }
         if let Ok(mut preview) = capture.preview.lock() { *preview = None; }
         *selection = Some(Selection {
-            source: window.label().into(), started: Instant::now(), display: position, size, reply,
+            source: window.label().into(), epoch, started: Instant::now(), display: position, size, reply,
         });
     }
     let created = (|| -> tauri::Result<()> {
@@ -172,11 +175,14 @@ pub async fn finish_region(window: WebviewWindow, region: Region) -> Result<(), 
         }).await.unwrap_or_else(|_| Err("capture-unavailable".into()))
     } else { Err("capture-unavailable".into()) };
     let result = result.and_then(|bytes| {
+        if app.state::<crate::enrollment::Enrollment>().active_epoch() != selection.epoch {
+            return Err("capture-cancelled".into());
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let png = STANDARD.encode(&bytes);
         if selection.source == "commander" && !selection.reply.is_closed() {
             let mut preview = capture.preview.lock().map_err(|_| "capture-unavailable")?;
-            *preview = Some(Preview { id: id.clone(), bytes, created: Instant::now() });
+            *preview = Some(Preview { id: id.clone(), epoch: selection.epoch.clone(), bytes, created: Instant::now() });
         }
         Ok(CaptureResult { id, png })
     });
@@ -209,10 +215,15 @@ pub(crate) fn cancel_selection(app: &tauri::AppHandle) {
     }
 }
 
-pub(crate) fn take_preview(app: &tauri::AppHandle, id: &str) -> Result<(String, Vec<u8>), String> {
+pub(crate) fn clear_preview(app: &tauri::AppHandle) {
+    cancel_selection(app);
+    if let Ok(mut preview) = app.state::<ScreenCapture>().preview.lock() { *preview = None; }
+}
+
+pub(crate) fn take_preview(app: &tauri::AppHandle, id: &str, epoch: &str) -> Result<(String, Vec<u8>), String> {
     let state = app.state::<ScreenCapture>();
     let mut preview = state.preview.lock().map_err(|_| "capture-unavailable")?;
-    if preview.as_ref().is_none_or(|value| value.id != id || value.created.elapsed() > PREVIEW_LIMIT) {
+    if preview.as_ref().is_none_or(|value| value.id != id || value.epoch.as_deref() != Some(epoch) || value.created.elapsed() > PREVIEW_LIMIT) {
         return Err("capture-expired".into());
     }
     let value = preview.take().ok_or("capture-expired")?;

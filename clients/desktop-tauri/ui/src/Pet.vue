@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { invoke, listen, type DirectState } from './bridge'
+import { invoke, listen, type DesktopState, type DirectState } from './bridge'
 import { bubbleReason, petAction, useCompanionText, type PetCommand, type PetStatus } from './companion'
 import { loadVisualSkin } from './companionSkin'
 
@@ -23,6 +23,7 @@ const status = ref('')
 let timer: ReturnType<typeof setInterval> | undefined
 let closed = false
 let activityVersion = 0
+let pairingVersion = 0
 let skinVersion = 0
 const subscriptions: Array<() => void> = []
 const signal = computed(() => state.value.signal)
@@ -88,28 +89,31 @@ async function dock() {
 async function hide() { dismiss(); await invoke('hide_window').catch(() => {}) }
 async function act(action: PetCommand['action']) {
   if (busy.value || !signal.value) return
+  const version = pairingVersion
   busy.value = true
   const revision = signal.value.revision
   try {
     const reply = await petAction({ action, revision })
+    if (closed || version !== pairingVersion) return
     if (reply.ok && action !== 'status') muteRevision.value = revision
     status.value = reply.ok ? reply.message : l.value.failed
-  } catch { status.value = l.value.failed }
+  } catch { if (!closed && version === pairingVersion) status.value = l.value.failed }
   finally { busy.value = false }
 }
 async function sendDrop() {
   if (!drop.value || !destination.value || !confirmed.value || busy.value || (isDevice.value && !peer.value)) return
   const id = drop.value.id
+  const version = pairingVersion
   busy.value = true
   try {
     if (destination.value === 'direct' || destination.value === 'relay') {
       await invoke('companion_send_drop', { id, target: peer.value, relay: destination.value === 'relay' })
-      status.value = l.value.sendSuccess
+      if (!closed && version === pairingVersion) status.value = l.value.sendSuccess
     } else {
       const reply = await petAction({ action: destination.value, dropId: id })
-      status.value = reply.ok ? (reply.message || l.value.sendSuccess) : l.value.failed
+      if (!closed && version === pairingVersion) status.value = reply.ok ? (reply.message || l.value.sendSuccess) : l.value.failed
     }
-  } catch { status.value = l.value.failed }
+  } catch { if (!closed && version === pairingVersion) status.value = l.value.failed }
   finally { if (drop.value?.id === id) clearDrop(); busy.value = false }
 }
 async function subscribe<T>(name: string, fn: (payload: T) => void) {
@@ -119,13 +123,26 @@ async function subscribe<T>(name: string, fn: (payload: T) => void) {
 }
 onMounted(async () => {
   await Promise.allSettled([
+    subscribe<DesktopState>('desktop-state', value => {
+      if (closed || value.phase !== 'enrolling') return
+      pairingVersion += 1
+      activityVersion += 1
+      state.value = { enabled: false }
+      muteRevision.value = undefined
+      choices.value = []
+      status.value = ''
+      clearDrop()
+    }),
     subscribe<PetStatus>('pet-status', value => { activityVersion += 1; state.value = value }),
     subscribe<{ Ok?: Drop; Err?: string }>('companion-drop', value => {
       clearDrop()
       menu.value = false
       status.value = value.Err ? l.value.dropFailed : ''
       drop.value = value.Ok
-      if (value.Ok) void invoke<DirectState>('direct_state').then(value => { choices.value = value.peers }).catch(() => { choices.value = [] })
+      const version = pairingVersion
+      if (value.Ok) void invoke<DirectState>('direct_state').then(value => {
+        if (!closed && version === pairingVersion) choices.value = value.peers
+      }).catch(() => { if (!closed && version === pairingVersion) choices.value = [] })
     }),
   ])
   const version = activityVersion

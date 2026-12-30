@@ -1,6 +1,7 @@
 ﻿export interface DesktopState {
   connected: boolean
   deviceId?: string
+  enrollmentEpoch?: string
   verificationCode?: string
   lastError?: string
   phase: string

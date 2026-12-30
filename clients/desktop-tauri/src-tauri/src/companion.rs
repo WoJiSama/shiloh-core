@@ -20,6 +20,7 @@ struct StagedFile {
     preview: DropPreview,
     data: Vec<u8>,
     created: Instant,
+    epoch: String,
 }
 
 pub(crate) struct Companion {
@@ -251,6 +252,8 @@ pub(crate) fn pet_dock(window: WebviewWindow, docked: bool) -> Result<(), String
 pub(crate) fn stage_drop(app: AppHandle, paths: Vec<PathBuf>) {
     use std::io::Read;
     let result = (|| {
+        let enrollment = app.state::<crate::enrollment::Enrollment>();
+        let epoch = enrollment.active_epoch().ok_or("drop-invalid")?;
         let [path] = paths.as_slice() else { return Err("drop-one-file") };
         let name = path.file_name().and_then(|name| name.to_str()).filter(|name| !name.is_empty())
             .ok_or("drop-invalid")?.to_owned();
@@ -288,7 +291,8 @@ pub(crate) fn stage_drop(app: AppHandle, paths: Vec<PathBuf>) {
         let preview = DropPreview { id: uuid::Uuid::new_v4().to_string(), name, bytes: data.len() as u64 };
         let state = app.state::<Companion>();
         let mut staged = state.dropped.lock().map_err(|_| "drop-invalid")?;
-        *staged = Some(StagedFile { preview: preview.clone(), data, created: Instant::now() });
+        if enrollment.active_epoch().as_deref() != Some(epoch.as_str()) { return Err("drop-invalid"); }
+        *staged = Some(StagedFile { preview: preview.clone(), data, created: Instant::now(), epoch });
         Ok(preview)
     })();
     if let Ok(preview) = &result {
@@ -304,6 +308,10 @@ pub(crate) fn stage_drop(app: AppHandle, paths: Vec<PathBuf>) {
     let _ = app.emit_to("pet", "companion-drop", result);
 }
 
+pub(crate) fn clear_drop(app: &AppHandle) {
+    if let Ok(mut staged) = app.state::<Companion>().dropped.lock() { *staged = None; }
+}
+
 #[tauri::command]
 pub(crate) fn companion_discard_drop(state: State<'_, Companion>, id: String) {
     if let Ok(mut staged) = state.dropped.lock() {
@@ -311,10 +319,10 @@ pub(crate) fn companion_discard_drop(state: State<'_, Companion>, id: String) {
     }
 }
 
-pub(crate) fn take_drop(app: &AppHandle, id: &str) -> Result<(String, Vec<u8>), String> {
+pub(crate) fn take_drop(app: &AppHandle, id: &str, epoch: &str) -> Result<(String, Vec<u8>), String> {
     let state = app.state::<Companion>();
     let mut staged = state.dropped.lock().map_err(|_| "drop-invalid")?;
-    if staged.as_ref().is_none_or(|file| file.preview.id != id || file.created.elapsed() > DROP_LIFETIME) {
+    if staged.as_ref().is_none_or(|file| file.preview.id != id || file.epoch != epoch || file.created.elapsed() > DROP_LIFETIME) {
         return Err("drop-expired".into());
     }
     let file = staged.take().ok_or("drop-expired")?;
@@ -323,6 +331,7 @@ pub(crate) fn take_drop(app: &AppHandle, id: &str) -> Result<(String, Vec<u8>), 
 
 #[tauri::command]
 pub(crate) async fn companion_send_drop(app: AppHandle, id: String, target: String, relay: bool) -> Result<(), String> {
-    let (_, data) = take_drop(&app, &id)?;
-    crate::direct::send_companion_file(&app, &target, data, relay).await
+    let epoch = app.state::<crate::enrollment::Enrollment>().active_epoch().ok_or("drop-expired")?;
+    let (_, data) = take_drop(&app, &id, &epoch)?;
+    crate::direct::send_companion_file(&app, &epoch, &target, data, relay).await
 }

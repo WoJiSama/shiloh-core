@@ -72,7 +72,7 @@ pub async fn supervise(app: AppHandle, data_dir: PathBuf) {
 }
 
 async fn supervise_identity(app: &AppHandle, enrollment: &Enrollment, data_dir: &Path, identity: &Identity) {
-    let Some(device_id) = &identity.device_id else { return };
+    let Some(partition) = identity.storage_partition() else { return };
     let mut runtime = None;
     let mut attempts = 0;
     loop {
@@ -97,7 +97,7 @@ async fn supervise_identity(app: &AppHandle, enrollment: &Enrollment, data_dir: 
             }
         }
         if runtime.is_none() {
-            let device_dir = data_dir.join("devices").join(device_id);
+            let device_dir = data_dir.join("devices").join(&partition);
             let opened = tokio::task::spawn_blocking(move || {
                 std::fs::create_dir_all(&device_dir).map_err(|_| "Could not create device storage".to_string())?;
                 Jobs::open(&device_dir)
@@ -544,6 +544,14 @@ async fn transfer_receipt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v2_welcome_keeps_user_scope_off_the_wire() {
+        let welcome = r#"{"type":"welcome","version":2,"capabilities":[]}"#;
+        let scoped = r#"{"type":"welcome","version":2,"capabilities":[],"ownerUserId":"user-1"}"#;
+        assert!(matches!(decode_message(Some(Ok(Message::Text(welcome.into())))), Ok(Frame::Welcome { version: 2, .. })));
+        assert!(decode_message(Some(Ok(Message::Text(scoped.into())))).is_err());
+    }
 
     #[test]
     fn negotiation_rejects_downgrade_and_duplicates() {

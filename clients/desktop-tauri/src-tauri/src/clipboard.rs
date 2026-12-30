@@ -46,6 +46,7 @@ pub struct ClipboardState {
 
 pub enum ClipboardCommand {
     Read(tokio::sync::oneshot::Sender<Result<ClipboardText, String>>),
+    Rebaseline(tokio::sync::oneshot::Sender<()>),
     Write {
         text: String,
         origin_id: String,
@@ -168,6 +169,10 @@ pub fn monitor(app: AppHandle, commands: mpsc::Receiver<ClipboardCommand>) {
                 Ok(ClipboardCommand::Read(response)) => {
                     let _ = response.send(clipboard.read());
                 }
+                Ok(ClipboardCommand::Rebaseline(response)) => {
+                    clipboard.sample();
+                    let _ = response.send(());
+                }
                 Ok(ClipboardCommand::Write { text, origin_id, response }) => {
                     let result = clipboard.write(text, origin_id);
                     if result.is_ok() {
@@ -180,6 +185,13 @@ pub fn monitor(app: AppHandle, commands: mpsc::Receiver<ClipboardCommand>) {
             }
         }
     });
+}
+
+pub(crate) async fn rebaseline(app: AppHandle) {
+    let (response, waiting) = tokio::sync::oneshot::channel();
+    let commands = app.state::<ClipboardState>().commands.clone();
+    let _ = tokio::task::spawn_blocking(move || commands.send(ClipboardCommand::Rebaseline(response))).await;
+    let _ = waiting.await;
 }
 
 #[tauri::command]

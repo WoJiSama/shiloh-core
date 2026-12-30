@@ -4,7 +4,8 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { hasNative, invoke, type DirectPeer, type DirectState } from './bridge'
 
 const { locale, t } = useUiPreferences()
-const props = defineProps<{ paired: boolean; active: boolean }>()
+const props = defineProps<{ paired: boolean; active: boolean; enrollmentEpoch?: string }>()
+const enrollmentEpoch = props.enrollmentEpoch
 const state = ref<DirectState>()
 const enabled = ref(false)
 const publicEnabled = ref(false)
@@ -108,15 +109,18 @@ function sendFailure(error: unknown) {
 
 function send(peer: DirectPeer, kind: 'file' | 'text') {
   return run('send', async () => {
+    const args = { toDeviceId: peer.deviceId, ...(enrollmentEpoch ? { enrollmentEpoch } : {}) }
     const next = kind === 'file'
-      ? await invoke<DirectState>('direct_send', { toDeviceId: peer.deviceId })
-      : await invoke<DirectState>('direct_send_text', { toDeviceId: peer.deviceId })
+      ? await invoke<DirectState>('direct_send', args)
+      : await invoke<DirectState>('direct_send_text', args)
     if (props.paired) apply(next)
   }, sendFailure)
 }
 
 function openDirectory() {
-  return run('directory', async () => { await invoke('direct_open_received') }, t('desktop.directoryError'))
+  return run('directory', async () => {
+    await invoke('direct_open_received', enrollmentEpoch ? { enrollmentEpoch } : undefined)
+  }, t('desktop.directoryError'))
 }
 
 watch([() => props.paired, () => props.active], ([paired, active]) => {

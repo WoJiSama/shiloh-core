@@ -38,8 +38,8 @@ struct Stored {
 }
 
 impl Credentials {
-    pub fn load(hub: &str, device: &str) -> Result<Self, String> {
-        let account = format!("direct-v1-{}", hex::encode(Sha256::digest(format!("{hub}\n{device}"))));
+    pub fn load(hub: &str, partition: &str) -> Result<Self, String> {
+        let account = format!("direct-v1-{}", hex::encode(Sha256::digest(format!("{hub}\n{partition}"))));
         let entry = keyring::Entry::new("app.shiloh.desktop", &account).map_err(|_| "direct-vault-unavailable")?;
         let raw = match entry.get_password() {
             Ok(raw) => Zeroizing::new(raw),
