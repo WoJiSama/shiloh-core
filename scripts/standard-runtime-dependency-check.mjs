@@ -87,7 +87,9 @@ async function testIsolatedCore(directory) {
     files.push(entry)
   }
   if (!files.length) throw new Error('Missing isolated core tests')
-  const result = spawnSync(process.execPath,['--test','--test-reporter=tap','--test-concurrency=2',...files],{
+  // Avoid concurrent fixture churn under a pinned NTFS configuration root.
+  const isolatedWindows=process.platform==='win32' && !process.env.CI && process.env.SHILOH_TEST_ISOLATED_WINDOWS==='1'
+  const result = spawnSync(process.execPath,['--test','--test-reporter=tap','--test-concurrency='+ (isolatedWindows ? 1 : 2),...files],{
     cwd:directory,timeout:300000,encoding:'utf8',stdio:['ignore','pipe','inherit'],windowsHide:true,
   })
   if (result.error) throw result.error

@@ -12,6 +12,18 @@ const { AgentConsoleError } = await load('contracts/agentConsole.js')
 const { createSynchronousGuard } = await load('modules/runtime/domain/synchronousGuard.js')
 const empty = { token: '', cookie: '' }, token = 'synthetic-console-token-0267001188', secret = 'synthetic-password-one'
 const cookie = result => result.cookie.split(';')[0]
+// Node's Windows mode bits do not represent POSIX owner/group permissions.
+// Check the NTFS invariants used by the file adapter and retain Unix mode assertions.
+async function checkCredentialPath(file, mode) {
+  const stat = await lstat(file)
+  if (process.platform !== 'win32') assert.equal(stat.mode & 0o777, mode)
+  else {
+    assert.equal((await realpath(file)).toLowerCase(), path.resolve(file).toLowerCase())
+    assert.equal(stat.isSymbolicLink(), false)
+    if (mode === 0o700) assert.ok(stat.isDirectory())
+    else { assert.ok(stat.isFile()); assert.equal(stat.nlink, 1) }
+  }
+}
 function guard() {
   const controller = new AbortController()
   let current = true
@@ -51,11 +63,11 @@ test('explicit token env is the only credential read and default setup/permissio
   assert.equal(port.isCurrent(principal), true); assert.equal(await port.authorize(principal, 'config.read', undefined, guard()), 'denied')
   await port.run('logout', {}, { ...empty, token }, { ...guard(), principal }); assert.equal(port.isCurrent(principal), false)
   assert.equal((await port.authenticate({ ...empty, token }, guard())).via, 'token', 'logout revokes its issued identity while the explicit automation token remains configured')
-  assert.ok(reads.length > 0); assert.equal((await lstat(path.dirname(f.file))).mode & 0o777, 0o700)
+  assert.ok(reads.length > 0); await checkCredentialPath(path.dirname(f.file), 0o700)
   await assert.rejects(lstat(f.file), { code: 'ENOENT' })
 })
 
-test('a committed restart transfers only still-valid sessions with new request identities', { skip: process.platform === 'win32' }, async t => {
+test('a committed restart transfers only still-valid sessions with new request identities', async t => {
   const f = await fixture(t), old = await f.open({ sessionTtlMs: 1_000 })
   const supplied = { ...empty, cookie: cookie(await f.setup(old)) }
   const prior = await old.authenticate(supplied, guard())
@@ -181,7 +193,7 @@ test('first setup requires host permission or current token, writes 0600 hashes 
     assert.equal(result.username, 'admin'); assert.match(result.cookie, /^shiloh_console_sid=[a-f0-9]{64}; HttpOnly; SameSite=Lax; Path=\/; Max-Age=604800; Secure$/u)
     const raw = await readFile(f.file, 'utf8'), saved = JSON.parse(raw).users[0]
     assert.equal(saved.username, 'admin'); assert.equal(saved.hash.length, 128); assert.equal(raw.includes(secret), false); assert.equal(raw.includes(token), false)
-    assert.equal((await lstat(f.file)).mode & 0o777, 0o600); assert.equal((await lstat(f.file)).nlink, 1)
+    await checkCredentialPath(f.file, 0o600); assert.equal((await lstat(f.file)).nlink, 1)
     const principal = await port.authenticate({ ...empty, cookie: cookie(result) }, guard())
     assert.equal(principal.username, 'admin'); assert.equal(principal.via, 'session')
     await assert.rejects(f.setup(port), code('conflict')); assert.equal(await readFile(f.file, 'utf8'), raw)
@@ -193,8 +205,8 @@ test('legacy scrypt stores import only through an explicit path, remain read-onl
   await writeFile(legacyFile, original, { mode: 0o644 })
   const port = await f.open({ legacyUserFile: legacyFile })
   assert.deepEqual(JSON.parse(await readFile(f.file, 'utf8')), JSON.parse(original))
-  assert.equal(await readFile(legacyFile, 'utf8'), original); assert.equal((await lstat(legacyFile)).mode & 0o777, 0o644)
-  assert.equal((await lstat(f.file)).mode & 0o777, 0o600)
+  assert.equal(await readFile(legacyFile, 'utf8'), original); await checkCredentialPath(legacyFile, 0o644)
+  await checkCredentialPath(f.file, 0o600)
   assert.equal((await f.login(port, 'old-admin')).username, 'old-admin')
   const existing = await readFile(f.file, 'utf8')
   const reopened = await f.open({ legacyUserFile: path.join(f.root, 'intentionally-missing-source') })
@@ -313,10 +325,22 @@ test('concurrent first-user CAS never overwrites the other completed setup', asy
 })
 
 test('unsafe credential files and explicit legacy symlink/hardlink sources are rejected without modifying targets', async t => {
-  for (const kind of ['symlink', 'hardlink', 'permissions']) {
-    const f = await fixture(t), source = path.join(f.root, 'source.json'), original = oldStore()
-    await mkdir(path.dirname(f.file), { mode: 0o700 }); await writeFile(source, original, { mode: 0o600 })
-    if (kind === 'symlink') await symlink(source, f.file)
+  const windows = process.platform === 'win32'
+  for (const kind of ['symlink', 'hardlink', windows ? 'junction' : 'permissions']) {
+    const f = await fixture(t), original = oldStore()
+    const target = path.join(f.root, 'real-store')
+    await mkdir(target, { mode: 0o700 })
+    const source = path.join(target, 'users.json')
+    await writeFile(source, original, { mode: 0o600 })
+    if (kind !== 'junction') await mkdir(path.dirname(f.file), { mode: 0o700 })
+    if (kind === 'symlink') {
+      try { await symlink(source, f.file) } catch (error) {
+        if (!windows || error.code !== 'EPERM') throw error
+        t.diagnostic('Windows file symlink privilege unavailable. Testing directory redirection and hard links.')
+        // Reparse point at the file path, distinct from a redirected parent directory.
+        await symlink(target, f.file, 'junction')
+      }
+    } else if (kind === 'junction') await symlink(target, path.dirname(f.file), 'junction')
     else if (kind === 'hardlink') await link(source, f.file)
     else { await writeFile(f.file, original, { mode: 0o644 }); await chmod(f.file, 0o644) }
     await assert.rejects(f.open(), error => error instanceof AgentConsoleError)
@@ -339,7 +363,12 @@ test('store edits or directory replacement revoke all principals and never load 
 
 test('exclusive lock and final guard prevent overwriting path replacements before atomic commit', async t => {
   const f = await fixture(t), port = await f.open({ allowSetup: true }), marker = path.join(f.root, 'marker')
-  await writeFile(marker, 'untouched'); await symlink(marker, f.file + '.lock')
+  await writeFile(marker, 'untouched')
+  try { await symlink(marker, f.file + '.lock') } catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+    t.diagnostic('Windows file symlink privilege unavailable. Pinning the lock to the marker via a hard link.')
+    await link(marker, f.file + '.lock')
+  }
   await assert.rejects(f.setup(port, empty), code('conflict')); assert.equal(await readFile(marker, 'utf8'), 'untouched')
   await rm(f.file + '.lock'); await port.close()
   const reopened = await f.open({ allowSetup: true }), scope = guard(), replacement = JSON.stringify({ users: [] })
