@@ -178,7 +178,7 @@ jobs:
 
   build-mac:
     if: startsWith(github.ref, 'refs/tags/desktop-mac-')
-    runs-on: macos-14
+    runs-on: macos-15-intel
     defaults:
       run:
         working-directory: clients/desktop-tauri
@@ -189,9 +189,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
-      - name: Ensure Rust stable toolchain
+      - name: Ensure Rust stable toolchain and Apple Silicon target
         shell: bash
-        run: rustup update stable --no-self-update || rustc --version
+        run: |
+          rustup update stable --no-self-update || rustc --version
+          rustup target add aarch64-apple-darwin
       - run: npm ci --prefix ui
       - run: npm run --prefix ui typecheck
       - run: npm test --prefix ui
@@ -219,11 +221,11 @@ jobs:
             ' "$RUNNER_TEMP/cargo-test.log"
             exit "$status"
           fi
-      - name: Build release binary
+      - name: Build Apple Silicon release binary
         shell: bash
         run: |
           set +e
-          cargo build --release --locked --manifest-path src-tauri/Cargo.toml > "$RUNNER_TEMP/cargo-build.log" 2>&1
+          cargo build --release --locked --target aarch64-apple-darwin --manifest-path src-tauri/Cargo.toml > "$RUNNER_TEMP/cargo-build.log" 2>&1
           status=$?
           cat "$RUNNER_TEMP/cargo-build.log"
           if [ "$status" -ne 0 ]; then
@@ -237,11 +239,11 @@ jobs:
             ' "$RUNNER_TEMP/cargo-build.log"
             exit "$status"
           fi
-      - name: Bundle macOS app and dmg
+      - name: Bundle macOS Apple Silicon app and dmg
         shell: bash
         run: |
           set +e
-          npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --bundles app,dmg > "$RUNNER_TEMP/tauri-build.log" 2>&1
+          npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --target aarch64-apple-darwin --bundles app,dmg > "$RUNNER_TEMP/tauri-build.log" 2>&1
           status=$?
           cat "$RUNNER_TEMP/tauri-build.log"
           if [ "$status" -ne 0 ]; then
@@ -260,12 +262,14 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          packages=(src-tauri/target/release/bundle/dmg/*.dmg)
+          base="src-tauri/target/aarch64-apple-darwin/release/bundle"
+          packages=("$base"/dmg/*.dmg)
           test "${#packages[@]}" -eq 1
-          test -d "src-tauri/target/release/bundle/macos/Shiloh Desktop.app"
+          test -d "$base/macos/Shiloh Desktop.app"
+          file "$base/macos/Shiloh Desktop.app/Contents/MacOS/shiloh-desktop" | grep -q "arm64"
           mkdir -p "$RUNNER_TEMP/release-assets"
           cp "${packages[0]}" "$RUNNER_TEMP/release-assets/shiloh-desktop-macos-aarch64.dmg"
-          COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/release-assets/shiloh-desktop-macos-aarch64.app.tar.gz" -C src-tauri/target/release/bundle/macos "Shiloh Desktop.app"
+          COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/release-assets/shiloh-desktop-macos-aarch64.app.tar.gz" -C "$base/macos" "Shiloh Desktop.app"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-desktop-mac-aarch64
