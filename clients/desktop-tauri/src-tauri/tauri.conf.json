@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "app.shiloh.desktop",
   "build": {
-    "beforeDevCommand": { "script": "npm run dev", "cwd": "ui" },
+    "beforeDevCommand": { "script": "npm run dev", "cwd": "../ui" },
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": { "script": "npm run build", "cwd": "ui" },
+    "beforeBuildCommand": { "script": "npm run build", "cwd": "../ui" },
     "frontendDist": "../ui/dist"
   },
   "app": {
