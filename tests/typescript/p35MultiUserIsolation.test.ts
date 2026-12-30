@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
 import { initializeStandardHost, openStandardHost, readStandardConfig } from '../../apps/server/bootstrap/standaloneStandardHost.js'
 
 test('real standard HTTP sessions isolate two members, root, SSE, personal data and workflow leases', {timeout:30000},async t=>{
@@ -79,6 +80,43 @@ test('real standard HTTP sessions isolate two members, root, SSE, personal data 
   const runtime=host.runtime.platform!
   assert.ok('forUser' in runtime)
   const [va,vb]=await Promise.all([runtime.forUser(a.identity.userId),runtime.forUser(b.identity.userId)])
+  // The directory owner and members can reuse identical identifiers in private data.
+  const viewers = [
+    { cookie: owner, view: await runtime.forUser(config.identity.ownerUserId), marker: 'owner-domain' },
+    { cookie: alice, view: va, marker: 'alice-domain' },
+    { cookie: bob, view: vb, marker: 'bob-domain' },
+  ]
+  for (const { view, marker } of viewers) {
+    const { memory, auth } = view
+    const { agentId, scope: { ownerUserId } } = auth
+    const scope = { trustDomain: 'owner', ownerUserId, agentId, scopeKind: 'owner', scopeId: 'web:default' } as const
+    const id = 'same-id', now = Date.now()
+    await memory.longTerm.upsertEntry({ id, scope, content: marker, kind: 'episode', epistemic: 'reported',
+      provenance: { sourceScopeKey: serializeUnifiedScopeKey(scope), occurredAt: now }, now })
+    await memory.living.createOpenLoop({ id, scope, agentId, subjectId: 'subject', topic: marker,
+      followUpAfter: now, expiresAt: now + 60_000, now })
+    await memory.commitments.create({ id, target: scope, agentId, trustDomain: 'owner', createdBy: ownerUserId,
+      kind: 'deferred_action', riskTier: 'L2_CONFIRM_REQUIRED', title: marker, payloadJson: '{}', scheduleAt: now, now })
+    await memory.living.updateInnerState(agentId, now, state => ({ ...state, currentThought: marker }))
+    await memory.living.saveJournalEntry({ agentId, id, dayKey: '2026-12-29', entryText: marker, createdAt: now })
+  }
+  for (const { cookie, marker } of viewers) {
+    for (const route of ['memories', 'open-loops', 'approvals', 'inner-life', 'journal?dayKey=2026-12-29']) {
+      const response = JSON.stringify(await json('jarvis/' + route, cookie))
+      for (const other of viewers) assert.equal(response.includes(other.marker), marker === other.marker, route)
+    }
+  }
+  const reflection = await json('jarvis/reflections/run', alice, { kind: 'manual', deliver: true })
+  assert.equal((await json('jarvis/reflections', alice)).reports[0].id, reflection.report.id)
+  for (const cookie of [owner, bob]) assert.equal((await json('jarvis/reflections', cookie)).reports.length, 0)
+  for (const kind of ['morning', 'evening']) {
+    const { report } = await json('jarvis/briefing/run', alice, { kind, deliver: true })
+    assert.equal(report.kind, kind)
+    assert.equal(report.delivered, false)
+  }
+  const reports = await va.db.query<{ owner_user_id: string }>(
+    "SELECT owner_user_id FROM butler_records WHERE tenant_id=? AND state_code='briefing'", [a.identity.tenantId])
+  assert.deepEqual(reports.map(row => row.owner_user_id), [a.identity.userId, a.identity.userId])
   const template=(await json('workflows',alice)).templates[3]
   for (const [cookie,view,title] of [[alice,va,'Alice task'],[bob,vb,'Bob task']] as const) {
     await json('workflows/save',cookie,{graph:{...template,title},expectedRevision:0})
