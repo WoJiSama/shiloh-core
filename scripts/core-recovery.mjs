@@ -168,6 +168,8 @@ function hasModelKey(value) {
 }
 
 const freezeStatements = {
+  qq_pending_challenges: 'DELETE FROM qq_pending_challenges WHERE ? >= 0',
+  notification_attempts: "UPDATE notification_attempts SET state='unknown',updated_at=? WHERE state<>'sent'",
   channel_action_nonces: "DELETE FROM channel_action_nonces WHERE expires_at <= ?",
   notification_preferences: "UPDATE notification_preferences SET alerts=0,morning=0,revision=revision+1 WHERE ? >= 0",
   notification_deliveries: "DELETE FROM notification_deliveries WHERE ? >= 0",
@@ -216,6 +218,7 @@ const freezeStatements = {
   owner_turn_requests: "UPDATE owner_turn_requests SET state = 'unknown', updated_at = MAX(updated_at, ?) WHERE state IN ('processing', 'retryable')",
 }
 const introduced = {
+  qq_pending_challenges: 29, notification_attempts: 30,
   channel_action_nonces: 26,
   notification_preferences: 25, notification_deliveries: 25,
   experience_promotions: 24, experience_drafts: 24, experience_entries: 24, experience_feedback: 24, experience_occurrences: 24, experience_encounters: 24,
@@ -235,13 +238,18 @@ const introduced = {
 }
 // The bootstrap database is independent of the frozen unified history. Schema 27+
 // is verified against its own explicit ledger, including every installed physical table.
-const lastUnifiedVersion = Math.max(...Object.values(introduced))
+const lastUnifiedVersion = 30
 function stateVersion(db) {
   const versions = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all()
   requireCondition(versions.length >= 1 && versions.length <= lastUnifiedVersion &&
     versions.every((row, index) => row.version === index + 1), 'Unsupported unified SQLite migration state')
   for (const [table, version] of Object.entries(introduced)) {
     if (versions.length >= version) db.prepare(freezeStatements[table])
+  }
+  if (versions.length >= 29) db.prepare('SELECT binding_key, group_id, occurred_at, event_json FROM qq_governance_audit')
+  if (versions.length >= 30) {
+    db.prepare('SELECT occurrence_at FROM unified_commitments')
+    db.prepare('SELECT key_hash FROM commitment_retired_keys')
   }
   return versions.length
 }
@@ -286,7 +294,7 @@ function inspectPayload(root, entries) {
   if (entries.some(entry => entry.path === platformFile)) {
     sqlite(path.join(root, platformFile), db => {
       integrity(db)
-      requireCondition(verifyPlatformState(db) > lastUnifiedVersion, 'Invalid platform database')
+      requireCondition(verifyPlatformState(db) >= 27, 'Invalid platform database')
     })
   }
   return config

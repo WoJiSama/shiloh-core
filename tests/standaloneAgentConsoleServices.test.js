@@ -45,39 +45,8 @@ test('real standalone token ledger supplies totals, bounded series and recent ro
   assert.equal(summary.today.tokens, 120); assert.equal(summary.today.calls, 1); assert.equal(summary.today.byScopeTop[0].scope, agentConversationKey(binding()))
   const series = await f.call('tokens.series', { query: { hours: '24' } })
   assert.equal(series.hours, 24); assert.equal(series.buckets.reduce((total, row) => total + row.tokens, 0), 120)
-  assert.equal((await f.call('tokens.recent', { query: { limit: '1' } })).rows.length, 1)
-  for (const limit of ['0', '501', '1.5', 'NaN']) await assert.rejects(f.call('tokens.recent', { query: { limit } }), { code: 'invalid_request' })
   await assert.rejects(f.call('tokens.series', { query: { hours: '721' } }), { code: 'invalid_request' })
   assert.equal(await readFile(file, 'utf8'), before)
-})
-
-test('forget mutations and receipt reads preserve request IDs and the exact selected binding', async () => {
-  const calls = [], receipt = { version: 1, operationId: 'operation-1', phase: 'completed', usage: 'blocked', cleanup: 'completed', impacts: [] }
-  const f = fixture({
-    profiles: { remove: async () => { throw new Error('receipt owner must handle deletion') } },
-    forgetting: Object.fromEntries(['profile', 'read'].map(method => [method, async (...args) => {
-      args.at(-1).ensureCurrent(); calls.push({ method, args }); return receipt
-    }]))
-  })
-  const selected = f.bindings[1]
-  assert.deepEqual(await f.call('profiles.delete', { selected, body: { userId: 'person-1', requestId: 'request-1' } }), receipt)
-  assert.deepEqual(calls.at(-1).args[0], { userId: 'person-1', requestId: 'request-1' })
-  assert.deepEqual(await f.call('forgetting.read', { selected, params: { operationId: 'operation-1' } }), receipt)
-  assert.equal(calls.at(-1).args[0], 'operation-1')
-  for (const call of calls) assert.deepEqual(call.args.at(-1).binding, selected)
-  await assert.rejects(f.call('forgetting.read', { params: { operationId: 'operation-1' } }), { code: 'conflict' })
-})
-
-test('source entry deletion passes an exact entry ID and full binding to the Core profile port', async () => {
-  const calls = [], selected = binding()
-  const f = fixture({ profiles: { async removeField(userId, field, value, context) {
-    context.ensureCurrent(); calls.push({ userId, field, value, binding: context.binding }); return { userId, entries: [] }
-  } } })
-  const response = await f.call('profiles.delete-field', { selected, body: { userId: '330091', field: 'entries', value: 'source-entry-1' } })
-  assert.equal(response.ok, true); assert.deepEqual(response.profile.entries, [])
-  assert.deepEqual(calls, [{ userId: '330091', field: 'entries', value: 'source-entry-1', binding: selected }])
-  await assert.rejects(f.call('profiles.delete-field', { selected, body: { userId: '330091', field: 'entries' } }), { code: 'invalid_request' })
-  assert.equal(calls.length, 1)
 })
 
 test('persona and provider mappings pass exact CAS payloads to neutral ports without manufacturing config or secret placeholders', async () => {

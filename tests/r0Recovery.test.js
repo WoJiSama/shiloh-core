@@ -61,6 +61,8 @@ function createFixture(t, version) {
         ('previous','agent','owner','scope','owner','owner','owner','reminder','L0_READ','unknown','{}','three',9,'unknown',NULL,NULL,'original',0,0),
         ('completed','agent','owner','scope','owner','owner','owner','reminder','L0_READ','completed','{}','four',9,'completed',NULL,NULL,NULL,0,0);
     `)
+    if (version >= 29) db.exec("INSERT INTO qq_pending_challenges VALUES ('binding','group','user','id',9999999999999,'{}')")
+    if (version >= 30) db.exec("INSERT INTO notification_attempts VALUES ('tenant','owner','day','node','failed',1,1000,0)")
     if (version >= 2) db.exec(`
       INSERT INTO device_registry VALUES ('a','a','windows','owner','hash','1',0,0,0,NULL);
       INSERT INTO cross_device_tasks VALUES ('task','owner','a','a','title','instruction','running',NULL,0,0);
@@ -112,7 +114,7 @@ function backup(fixture, ...extra) {
   return run('backup', '--offline', '--config', fixture.config, '--snapshot', fixture.snapshot, '--redis', 'absent', ...extra)
 }
 test('recovers a clean directory from real Core configuration and WAL-mode state at each supported recovery generation', t => {
-  for (const version of [1, 9, 10, 18, 19, 20, 21, 22, 23, 24, 25, 26]) {
+  for (const version of [1, 9, 10, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]) {
     const fixture = createFixture(t, version)
     const { snapshot, restored, state } = fixture
     assert.equal(backup(fixture).code, 0)
@@ -126,6 +128,8 @@ test('recovers a clean directory from real Core configuration and WAL-mode state
     assert.equal(fs.existsSync(path.join(restored, 'game-quarantine', deadline)), true)
     assert.deepEqual(fs.readFileSync(path.join(restored, 'data', '.shiloh-model-key')), Buffer.alloc(32, 3))
     const db = new DatabaseSync(path.join(restored, 'data', path.basename(state)))
+    if (version >= 29) assert.equal(db.prepare('SELECT COUNT(*) AS n FROM qq_pending_challenges').get().n, 0)
+    if (version >= 30) assert.equal(db.prepare('SELECT state FROM notification_attempts').get().state, 'unknown')
     assert.deepEqual(db.prepare('SELECT id, status, failure_reason AS reason, lease_owner AS lease FROM unified_commitments ORDER BY id')
       .all().map(row => [row.id, row.status, row.reason, row.lease]), [
       ['active', 'unknown', 'offline_restore_unconfirmed', null], ['completed', 'completed', null, null],

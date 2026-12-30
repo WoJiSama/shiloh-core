@@ -9,7 +9,7 @@ import type {
 } from '../../packages/plugin-sdk/contracts/agentKernel.js'
 import type { QqIncomingTurnInput, QqKernelSettings, QqReplyDeliveryReceipt } from '../../packages/plugin-sdk/contracts/qqKernelChannel.js'
 import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
-import { categorizeLegacyQqTool } from '../../apps/server/modules/extensions/infrastructure/qqExtensionBridge.js'
+import { categorizeLegacyQqTool } from '../../plugins/qq-verticals/qqExtensionBridge.js'
 import { createAgentKernel, type AgentKernelOptions } from '../../packages/core/kernel/infrastructure/agentKernel.js'
 import { createQqMicroInteractionPolicy } from '../../plugins/channel-qq/modules/qqChannel/domain/qqMicroInteractionPolicy.js'
 import {
@@ -17,7 +17,7 @@ import {
   evaluateQqParticipation,
   parseNaturalQqApproval,
 } from '../../plugins/channel-qq/modules/qqChannel/domain/qqParticipationPolicy.js'
-import { createQqAgentKernelRouter, type QqAgentKernelRouterOptions, type QqAmbientDecisionEvent } from '../../apps/server/modules/qqChannel/infrastructure/qqAgentKernelRouter.js'
+import { createQqAgentKernelRouter, type QqAgentKernelRouterOptions, type QqAmbientDecisionEvent } from '../../plugins/channel-qq/qqAgentKernelRouter.js'
 import { createLightweightParticipationPreCheck } from '../../apps/server/modules/qqChannel/infrastructure/qqParticipationPreCheck.js'
 import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 

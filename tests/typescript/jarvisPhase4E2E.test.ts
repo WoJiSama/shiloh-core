@@ -17,7 +17,6 @@ import {
   createAgentKernel,
   createDeviceNodeGateway,
   createJarvisEventBus,
-  createMobileCompanionNode,
   createMobilePushRouter,
   createSmartHomeBridgeNode,
   createVoiceSessionController,
@@ -74,7 +73,7 @@ function createAuthPort(): AgentConsoleAuthPort {
   }
 }
 
-test('Phase 4 Omni-Device E2E: Voice SSE orchestrates Smart Home + PC Desktop, gates L2 door unlock, tracks Mobile geofence and bypasses quiet hours for critical leak alert', { timeout: 15_000 }, async () => {
+test('Phase 4 Omni-Device E2E: Voice SSE orchestrates Smart Home + PC Desktop, gates L2 door unlock and bypasses quiet hours for critical leak alert', { timeout: 15_000 }, async () => {
   const workspaceDir = mkdtempSync(path.join(tmpdir(), 'shiloh-p4-e2e-pc-'))
   const notePath = path.join(workspaceDir, 'todo.txt')
   writeFileSync(notePath, '今晚九点部署新版本。', 'utf8')
@@ -199,7 +198,6 @@ test('Phase 4 Omni-Device E2E: Voice SSE orchestrates Smart Home + PC Desktop, g
   }
   const voiceController = createVoiceSessionController({ kernel, ttsProvider, now })
 
-  const zones = [{ id: 'home', name: '家', kind: 'home' as const, latitude: 31.2304, longitude: 121.4737, radiusMeters: 150 }]
   const authority = new AbortController()
   const app = createStandaloneAgentConsole({
     frontendDir: tmpdir(),
@@ -208,7 +206,7 @@ test('Phase 4 Omni-Device E2E: Voice SSE orchestrates Smart Home + PC Desktop, g
     auth: createAuthPort(),
     services: [
       ...createStandaloneJarvisConsoleServices({ agentId, ownerUserId, storage, kernel, deviceGateway, eventBus, now }),
-      ...createStandalonePhase4ConsoleServices({ agentId, ownerUserId, voiceController, zones, eventBus, pushRouter, now }),
+      ...createStandalonePhase4ConsoleServices({ agentId, ownerUserId, voiceController, pushRouter, now }),
     ],
     bindings: { list: () => [], resolve: () => undefined },
     authority: { signal: authority.signal, isCurrent: () => !authority.signal.aborted },
@@ -217,7 +215,6 @@ test('Phase 4 Omni-Device E2E: Voice SSE orchestrates Smart Home + PC Desktop, g
 
   const pcTicket = deviceGateway.issuePairingTicket({ deviceId: 'pc-workstation', name: 'Work PC', platform: 'windows_pc', ownerUserId, now: currentTime })
   const haTicket = deviceGateway.issuePairingTicket({ deviceId: 'home-ha', name: 'Home HA', platform: 'smart_home', ownerUserId, now: currentTime })
-  const phoneTicket = deviceGateway.issuePairingTicket({ deviceId: 'iphone-owner', name: 'Owner iPhone', platform: 'ios', ownerUserId, now: currentTime })
 
   const pcNode = createPcDesktopNode({
     deviceId: 'pc-workstation',
@@ -245,22 +242,10 @@ test('Phase 4 Omni-Device E2E: Voice SSE orchestrates Smart Home + PC Desktop, g
     onEvent: async event => { await eventBus.publish(event) },
     now,
   })
-  const phoneNode = createMobileCompanionNode({
-    deviceId: 'iphone-owner',
-    name: 'Owner iPhone',
-    platform: 'ios',
-    agentId,
-    token: phoneTicket.token,
-    zones,
-    connectTransport: createLoopbackDeviceConnector(deviceGateway, 'iphone-owner'),
-    now,
-  })
-
   try {
     assert.equal(await pcNode.connect(), true)
     assert.equal(await haNode.connect(), true)
-    assert.equal(await phoneNode.connect(), true)
-    assert.equal(deviceGateway.listConnectedDevices().length, 3)
+    assert.equal(deviceGateway.listConnectedDevices().length, 2)
 
     const addr = await app.listen()
     const base = `http://127.0.0.1:${addr.port}/api/jarvis`
@@ -303,33 +288,20 @@ test('Phase 4 Omni-Device E2E: Voice SSE orchestrates Smart Home + PC Desktop, g
     assert.equal(haCalls.length, 2)
     assert.deepEqual(haCalls[1], { domain: 'lock', service: 'unlock', entityId: 'lock.front_door' })
 
-    // 3. Mobile geofence enter over HTTP -> coordinate-free Owner event (deferred during 01:00 quiet hours)
+    // 3. Critical smart-home water leak alert at 01:00 -> bypasses quiet hours and delivers immediately to Owner iPhone push!
     currentTime += 1_000
-    const locRes = await api('/mobile/location', {
-      deviceId: 'iphone-owner', latitude: 31.2304, longitude: 121.4737, recordedAt: currentTime,
-    })
-    assert.equal(locRes.status, 200)
-    const locJson = await locRes.json() as { transitions: Array<{ zoneId: string; transition: string }>; activeZoneIds: string[] }
-    assert.deepEqual(locJson.activeZoneIds, ['home'])
-    assert.equal(locJson.transitions[0]?.transition, 'enter')
-    assert.equal(pushedPayloads.length, 0, 'Non-critical geofence info must not wake Owner at 01:00')
-
-    // 4. Critical smart-home water leak alert at 01:00 -> bypasses quiet hours and delivers immediately to Owner iPhone push!
     const sensorEval = await haNode.evaluateSensors(currentTime)
     assert.equal(sensorEval.alerts.length, 1)
     assert.equal(pushedPayloads.length, 1)
     assert.equal(pushedPayloads[0]?.severity, 'critical')
     assert.equal(pushedPayloads[0]?.title, '厨房漏水告警')
 
-    // Verify all events visible and zero raw GPS coordinates leaked into EventBus
     const eventsJson = await (await api('/events')).json() as { events: JarvisEvent[] }
-    const serialized = JSON.stringify(eventsJson.events)
-    assert.ok(!serialized.includes('31.2304') && !serialized.includes('121.4737'), 'Raw GPS coordinates must never enter EventBus')
-    assert.equal(deferredPayloads.length, 0) // Deferred inside EventBus quiet-hours commitment before reaching pushRouter
+    assert.ok(eventsJson.events.length >= 1)
+    assert.equal(deferredPayloads.length, 0)
   } finally {
     pcNode.disconnect('done')
     haNode.disconnect('done')
-    phoneNode.disconnect('done')
     voiceController.close()
     await app.close()
     await storage.close()

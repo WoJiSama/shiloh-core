@@ -26,7 +26,6 @@ export interface QqKernelSettings {
   readonly enabled: boolean
   readonly ownerPrivateEnabled: boolean
   readonly groupChatEnabled: boolean
-  readonly retireLegacyPersonaLoop: boolean
   readonly defaultGroupParticipation: QqGroupParticipationMode
   readonly groupCooldownMs: number
   readonly wakeAliases: readonly string[]

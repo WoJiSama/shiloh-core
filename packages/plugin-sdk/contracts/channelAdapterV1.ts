@@ -26,7 +26,7 @@ export type ChannelOutboundV1 =
 
 export type ChannelDeliveryV1 =
   | { readonly status: 'sent'; readonly messageId: string }
-  | { readonly status: 'failed' }
+  | { readonly status: 'failed'; readonly uncertain?: boolean }
 
 export interface ChannelAdapterV1 {
   readonly version: 1

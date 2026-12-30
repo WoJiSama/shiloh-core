@@ -37,7 +37,7 @@
 - **授权**　委派计算器要求主人、发起与接收 Agent、任务、设备、信任域六项策略及父授权均准入。风险级别与执行、读取、出机、进模型、写记忆、跨插件的数据权限独立。拒绝变更租户、主人、主体、信任域及工作区，继承父取消信号和截止时间，按同一宿主内预算预扣。审批和实际派发仍须由可信宿主执行。
 - **存储**　公开范围的文本与向量召回须同时匹配原范围和来源。v10 清除历史公开记忆的可携带标志。新安装的主人私有记忆使用包含主人、Agent、会话的范围键。旧库只在原身份分区继续使用旧键。删除代次持久化在同库，抽取或嵌入前读取，写事务再次校验，删除后重启或重新允许也不接受旧草稿。
 - **首次设置**　初始控制台只监听回环地址。首次创建用户前，能访问该回环服务的本机用户可先完成注册，须隔离多用户系统。Windows SQLite 配置仅支持受信任的本地 NTFS 路径，运行账户需要权限读取祖先目录属性。系统 ACL 应防止其他账户读写、替换目录或注入重解析点。检查路径、重解析属性、文件身份、链接数与快照版本。Windows 的 Node 文件接口无法对目录执行 fsync，文件落盘后通过同卷硬链接拒绝覆盖既有配置。
-- **后台任务**　目标、简报及周期复盘分别由宿主按开关驱动。关闭拟人时停止生活引擎、情绪与日记路径。关闭情绪标签时内核保留原文并跳过标签解析和回调。
+- **后台任务**　旧版目标、自省与周期复盘已退役，宿主仅保留按开关驱动的晨报与 P2 提醒/记忆整理/群治理闭环。关闭拟人时停止情绪路径。关闭情绪标签时内核保留原文并跳过标签解析和回调。
 
 ## 2026-12-28 执行与恢复安全基线（R0）
 
@@ -50,18 +50,18 @@
 
 以下规则适用于本地 v2 工作树。文中关于旧仿真、风格学习、语义索引、角色图谱及托付的历史说明只用于核对旧版本和清理遗留数据。迁出文件与基线调用方见[依赖审计](legacy-v1-audit.md)。
 
-- **私域状态**　SQLite v7 按 `agent_id` 保存情绪、精力、活动、念头、最近八段生活记录、联系预算和下次苏醒时间。状态和日记按主人私域处理。公开提示只投影时段、精力和没有原因原文的情绪语调。主人的活动、念头、日记、挂念和兴趣不进入公开生成请求。精力和情绪不能修改任务权限、审批或执行顺序。
-- **模型与来源**　每次苏醒由无工具模型选择一个动作。私域决策可使用经筛选的主人近况、目标、到期挂念和活跃群摘录。群回复另起一次请求，只带目标群可见消息。空间文案另起一次请求，只带本地小时。模型不能指定探索网址、群号或发布账号。GitHub Releases 和 Steam 公告只使用已记录的项目地址，校验公网 DNS 并固定连接地址，逐跳核验目标并限制响应大小。B 站通过已绑定的公开追番提供器读取，只有通过筛选的官方更新可写成观察结果。外部源可见被查的项目或番剧，勿扰期间仍可进行后台阅读。
-- **整理与脱敏**　公开群表达须有同群至少三条消息、至少两位发言者的证据。写入不可携带的 `episode`，读取要求 `exactScopeOnly`。兴趣与口吻反馈只取主人真实发言，关联原消息并去重。整理候选逐条筛选并复查组合内容。模型产物、日记、笔记、发言和内在生活接口一律经 `allowsText` 检查。控制台 `GET /api/jarvis/inner-life` 和 `POST /api/jarvis/inner-life/tick` 沿用认证及授权复核，只展示必要状态，不返回暂缓念头、原始提示或外部凭据。
-- **打扰边界**　清醒时默认间隔 45–120 分钟，每个本地日最多苏醒 24 次。每次主动联系主人至少相隔 150 分钟，每日最多 3 次。连续 2 次未回就暂停，主人再次发言才重置未回计数。外发前原子预留额度，未知回执不自动重发。安静时段休眠，全局临时勿扰与夜间安静时段同时约束主人触达和公开社交互动；电脑深度专注（`deep_focus`）和全屏游戏（`fullscreen_game`）仅保护主人不被主动打扰（桌宠气泡、私聊联系、简报、自省、目标汇报），不静默公开 QQ 群旁听、逛群或空间发布。暂缓念头只在恢复正常后供重新判断。手动唤醒同样受预算和打扰约束，可能触发一次真实外发。用户明确要求的任务、审批和独立的安全告警保留原通路。
+- **私域状态**　SQLite v7 保留 `shiloh_inner_state` 按 `agent_id` 保存情绪与精力（供 `shilohMoodService`、桌面陪伴帧与对话节奏使用）。公开提示只投影时段、精力和没有原因原文的情绪语调。精力和情绪不能修改任务权限、审批或执行顺序。
+- **自主生活引擎退役**　自主生活引擎 `innerLife`（`shilohInnerLifeEngine` / `innerLifePolicy` / `standaloneInnerLifeChannels` / `agentPersonalFollow` / `publicFeed` / `exploreInterest`）及其控制台路由 `GET /api/jarvis/inner-life`、`POST /api/jarvis/inner-life/tick` 与卡片组件 `ShilohInnerLifeCard` 已于波次 3 移除，不再在后台发起自主唤醒、群旁发、空间发布或兴趣抓源。
+- **整理与脱敏**　公开群表达须有同群至少三条消息、至少两位发言者的证据。写入不可携带的 `episode`，读取要求 `exactScopeOnly`。兴趣与口吻反馈只取主人真实发言，关联原消息并去重。整理候选逐条筛选并复查组合内容。模型产物、笔记与发言一律经 `allowsText` 检查。
+- **打扰边界**　全局临时勿扰与夜间安静时段约束主动通知与公开社交互动；电脑深度专注（`deep_focus`）和全屏游戏（`fullscreen_game`）保护主人不被主动打扰（桌宠气泡、私聊联系等）。用户明确要求的任务、审批和独立的安全告警保留原通路。
 - **群和空间**　新设置默认轻度自然参与，尊重已有显式策略和单群例外。独立宿主启用去关键词化「停顿聚合扫屏」（`qqAmbientGlance`，默认停顿 6 秒 / 突发上限 15 秒 / 单群基础间隔 4 分钟，无人接茬自动拉长至 12–30 分钟并于 1 小时后自然回落）；多方预判改为纯分类判断（取消浮点 `confidence` 硬阈值，仅注入经 `allowsText` 筛选的公开人设偏好，绝不带入主人私域信息），并通过 `runtime/qq_ambient_decision` 仅上报脱敏枚举遥测而不记录聊天正文。主动群发必须有唯一有效绑定，复核可见消息、账号、群策略和冷却。默认冷却 45 秒，文字插话每小时上限 8 次，连续两次无人接话后收敛。空间发布必须同时具备连接的 `qqActions.qzone`、账号的 `personalSocial.publishQzone` 和可用适配器，按账号与日期通过原空间账本领取，拒绝重复或不确定的投递。
-- **退役与兼容**　旧人格开关只兼容读取，不能启动旧循环。旧 Redis 语义数据不再采集、嵌入或检索，原有模型凭据继续服务 v2。历史删除保留账号、会话、时间水位、授权复查和并发冲突校验。人物资料管理与遗忘重试仍能清理旧记录。旧定时主动任务不再执行，明确创建的静态提醒和已存在的未知回执仍受原有约束。
+- **退役与兼容**　旧 `settings.json` 中的 `personaExtensions`、`retireLegacyPersonaLoop`、`zones`、`qqKernel.retireLegacyPersonaLoop` 与 `journal` 仅在磁盘加载时静默剥离，新写入严格拒绝且不能启动旧循环。旧 Redis 语义数据不再采集、嵌入或检索，原有模型凭据继续服务 v2。历史删除保留账号、会话、时间水位、授权复查和并发冲突校验。人物资料管理与遗忘重试仍能在宿主侧清理旧记录（对应 4 条零调用控制台 HTTP 路由及 `GET /api/tokens/recent`、`POST /api/channels/approval/send`、`POST /api/jarvis/events/webhook/:source`、`GET /api/jarvis/mobile/zones`、`POST /api/jarvis/mobile/location` 已移除）。旧定时主动任务不再执行，明确创建的静态提醒和已存在的未知回执仍受原有约束。
 
 ## 2026-12-24 深度审计与系统加固（Wave R1–R4）的安全边界
 
 - **QQ 渠道入站解耦、审批防误触与扩展工具面**：OneBot 入站对 `message`、`nudge`、`membership` 均经独立异步通道执行（消息先并发进入 `qqMessageCoalescer` 合批，再按会话串行执行主回合），避免戳一戳或群管阻塞整号入站；合批消息保留主消息原始 `sourceMessageText`/`sourceOccurredAt` 专供工具来源核验，禁止合并跨对象引用或审批命令。`hydrateQuotedReply` 仅按同作用域近期可见记录（截断 200 字）与活跃发言池反查 `repliedToBot` 与被引用正文；开头显式 `@别名` 引用他人消息（如看图提问）保持直接唤醒，仅裸别名伴随点名或引用他人时降级待验证；`group_cooldown` 冷却期内仅允许当前原对话者（`same_interlocutor_followup`）进入活跃发言池续话，第三方旁听继续受冷却约束。自然语言 L2 审批要求 `targetScopeKey === scopeKey`、3 分钟窗口且最近一条消息为对应审批提示（0 条插话），极短口头禅（“好的/行/嗯/ok/算了”等）必须显式引用审批消息才放行。入群待验证成员同样受 `burst_flood` 与 `ad_guard` 约束，不因未验证而绕过广告/刷屏治理。v2 QQ 消息与戳一戳出站回复统一经 `allowsMediaText`（宿主凭据 + `forbiddenWords`）拦截。`qqExtensionBridge` 按会话强制校验 `featureSwitches.tools`，将带外部发送/发图副作用的扩展工具提升至 `L1_SAFE_WRITE`（`readOnly: false`），并把群专属扩展（`qq-games`/`qq-group-admin`/`qq-group-governance`）严格限制在 `scopeKind === 'group'`。原有 Redis 人格轮询与 `personal` 定时任务已移除。
-- **核心滑动窗真流式、原子遗忘与活记忆闭环**：`AgentKernel`、Web SSE 与跨设备流式推送统一使用 `createSlidingStreamScreener`（按 `AgentSecretTextCheck.maxSecretLength` 计算安全尾窗），安全前缀实时流式输出同时保证跨分片凭据绝不泄露、不拆裂 UTF-16 代理对与标签。`UnifiedStoragePort.redactSubject` 在单 SQLite 事务内原子写入 `memory_redactions`、擦除 `long_term_memories` 正文与向量/模型标识、删除 `open_loops` 并清理 `working_messages`/`commitments`，已接通 QQ 撤回、“忘掉我”与 `jarvis_memory_forget`；`listDueOpenLoops` 兜底核查 `memory_redactions`。轻挂念只在非空成功回复或主动投递有时间线记录或渠道回执后，从 `open` 变更为 `mentioned`。人设加载保留 `systemContent` 并将活跃人设 `blacklist` 经 `AsyncLocalStorage` 注入 `AgentKernel` 出口脱敏；`vibe_feedback_samples` 按 `agent_id` 强制归属校验（跨 Agent 修改/删除返回 409/404）；`allowsText` 凭据正则按密钥快照缓存并在热更新时自动失效。晚间日记由自主生活引擎决定是否生成，跨主人多会话采集，写入前复核 `ensureCurrent` 且对异常 JSON 降级，不落盘原始 JSON。无控制台模式下照常启动 `jarvisRuntime` 内核与 QQ 路由（仅不挂 HTTP 端口），停机时先排空传输与后台任务再关闭共享单句柄 SQLite。
-- **Web 控制台安全边界与前端瘦身**：语音回合（`jarvis.voice.turn` / `voiceSessionController`）对入站转写与出站 SSE/TTS 均执行 `allowsText` 与 `ensureCurrent`，内部错误统一收敛为固定公开文案。控制台审批、记忆、事件列表/SSE 与 Turn Trace 读接口逐条经 `protectKernelText` 脱敏，写接口（记忆/Webhook/推送/位置/设备任务/通知/口吻样例/轻挂念状态）均经 `allowsText` 与 `ensureCurrent` 校验；`frontendStatic` 响应附带 `Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`，HTML 响应附加严格 `Content-Security-Policy`（`default-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'`）。新增控制台接口 `POST /api/jarvis/open-loops/:id/status`（按 `agentId` 核验归属）与 `GET /api/jarvis/traces` 沿用既有认证、脱敏与取消约束；修改密码后强制退出僵尸会话，吊销设备须经二次确认。
+- **核心滑动窗真流式、原子遗忘与活记忆闭环**：`AgentKernel`、Web SSE 与跨设备流式推送统一使用 `createSlidingStreamScreener`（按 `AgentSecretTextCheck.maxSecretLength` 计算安全尾窗），安全前缀实时流式输出同时保证跨分片凭据绝不泄露、不拆裂 UTF-16 代理对与标签。`UnifiedStoragePort.redactSubject` 在单 SQLite 事务内原子写入 `memory_redactions`、擦除 `long_term_memories` 正文与向量/模型标识并清理 `working_messages`/`commitments`，已接通 QQ 撤回、“忘掉我”与 `jarvis_memory_forget`。人设加载保留 `systemContent` 并将活跃人设 `blacklist` 经 `AsyncLocalStorage` 注入 `AgentKernel` 出口脱敏；`vibe_feedback_samples` 按 `agent_id` 强制归属校验（跨 Agent 修改/删除返回 409/404）；`allowsText` 凭据正则按密钥快照缓存并在热更新时自动失效。无控制台模式下照常启动 `jarvisRuntime` 内核与 QQ 路由（仅不挂 HTTP 端口），停机时先排空传输与后台任务再关闭共享单句柄 SQLite。
+- **Web 控制台安全边界与前端瘦身**：语音回合（`jarvis.voice.turn` / `voiceSessionController`）对入站转写与出站 SSE/TTS 均执行 `allowsText` 与 `ensureCurrent`，内部错误统一收敛为固定公开文案。控制台审批、记忆、事件列表/SSE 与 Turn Trace 读接口逐条经 `protectKernelText` 脱敏，写接口（记忆/推送/设备任务/通知/口吻样例）均经 `allowsText` 与 `ensureCurrent` 校验；`frontendStatic` 响应附带 `Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`，HTML 响应附加严格 `Content-Security-Policy`（`default-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'`）。`GET /api/jarvis/traces` 沿用既有认证、脱敏与取消约束；修改密码后强制退出僵尸会话，吊销设备须经二次确认。
 - **设备网关、Windows 伴侣、Node OTA 与生产热备**：`wsDeviceTransport` 对未认证连接执行 10 秒超时（`4008 auth_timeout`）并每 30 秒自动清理失活连接；客户端心跳 pong 超时强制关闭僵尸连接并重连。`deviceNodeGateway` 凭据轮转在设备断线且尚未发回首帧时提供 5 分钟双槽恢复宽限，活跃连接存在时拒绝重放旧令牌，收到首帧或吊销设备后立即作废旧槽。`pcCompanionServer` 对 `/api/context/external-window` 强制校验 `Content-Type: application/json` 及 5 秒偏斜容差；Windows 伴侣心流守护使用 `SHQueryUserNotificationState` 与 `DWMWA_EXTENDED_FRAME_BOUNDS` 并在自身窗口激活时保态，设备断线时清理焦点与暂存气泡。`pack-node.mjs` 追踪全部传递依赖并写入 `+sha12` 版本号，`deviceAutoUpdater` 激活前真实导入入口与伴侣模块，重启后通过 `.pending-ota.json` 上报 `succeeded`；`deploy-production.mjs` 在重启前以 `VACUUM INTO` 热备 `jarvis-unified.sqlite` 与 `agent-config.sqlite`（`0600` 权限，保留 10 份），失败回滚后复核旧版本健康并自动清理旧发布目录（保留最新 5 份及当前/回滚目标）。
 
 ## 2026-12-24 鲜活伴侣与群聊自然交互（Phase A–E）的安全边界
@@ -69,7 +69,7 @@
 - **QQ 群多方对象消歧与真人化互动**：群活跃发言池（`qqGroupFloor`）与轻量预判仅读取同账号、同群的近期非撤回可见消息并限制长度与控制字符；硬拒绝防火墙在调用预判或主模型前确定性拦截明显指向他人的点名、二方互引与单人自语。未点名主动插话默认采用 45 秒防刷屏冷却（`groupCooldownMs`）、60 分钟滚动窗口上限（默认 8 次/小时）与连续无人接茬自调节奏（`ambientRhythm`；连续 2 次主动插话无人直接接茬或达到每小时上限时确定性阻断主动文字插话，仅在允许冷却内保留静默表态，且在不可表态时跳过预判模型调用；直接 @、引用、叫名、续话或戳一戳均不受此冷却与上限限制并清零无人接茬计数）。同人短窗连发合并（`qqMessageCoalescer`）仅在同一账号、同一群、同一发送者内聚合，批次中任一消息撤回、取消或绑定失权即中止整批。多段拆发（multi-beat）在每一段实际外发前复核 `isCurrent`/`ensureCurrent` 与 `allowsSecretText`，任一段失败或失权立即停止后续分段。React-Only 表情表态、回戳与入站戳一戳（`nudge`）仅限当前有效绑定与合法目标，独立受冷却与每日配额约束；戳一戳事件无消息 ID，不授予依赖原消息的撤回或管理权限。自然语言 L2 审批仅在主人当前作用域存在唯一待审记录或显式引用该审批消息时才解析，存在歧义一律按普通对话处理，不自动放行。
 - **内核人格、说话人印象卡与隐藏情绪标记**：说话人印象卡按当前 `viewerScope` 与 `trustDomain` 检索（`qq:account:` 作用域强制 `exactScopeOnly` 隔离），自动排除已撤回或失效记忆，并与当轮召回按条目 ID 去重。流式隐藏情绪标记（`[[mood:...]]`）在分片输出与工作记忆持久化前完整剥离，不泄露至对外文本或持久化记录；仅当 `scope.trustDomain === 'owner'` 时驱动主人桌宠情绪同步。日常闲聊/任务融合分类与口吻提示不放宽任何工具权限、风险分级或动态上下文隔离边界。
 - **人设口吻统一渲染**：`personaVoiceRenderer` 对早晚简报、主人事件播报和群管理提醒均采用无工具轻量模型调用，输入素材与模型输出双重经过 `allowsText` 凭据检查；涉及入群验证码等精确信息的消息强制校验 `requiredTokens` 原样完整保留，模型超时、失败、含禁词或漏词时无条件降级回原确定性文案。静默时段被抑制的简报跳过模型渲染调用。
-- **活记忆 SQLite v6、单向隐私阀与控制台接口**：SQLite 迁移 v6 新增 `open_loops`、`shiloh_journal_entries` 和 `vibe_feedback_samples`。`open_loops` 沿用 `scope_key`/`trust_domain`/`subject_id` 边界并纳入 `redactSubject` 遗忘清理，到期挂念经 `allowsText` 过滤后仅在非任务回合按对象至多轻触一条。群名场面记录（`groupHighlightDetector`）严格绑定原 `public/group` 作用域（`portable: false`）并经 `allowsText` 过滤。内置工具 `shiloh_group_digest`、`shiloh_vibe_feedback`、`shiloh_journal_read` 严格要求 `trustDomain === 'owner'` 且在公共信任域按 `shiloh_*` 前缀完全隐藏；`shiloh_group_digest` 仅单向汇总公开群非撤回消息并经 `allowsText` 筛选，严禁反向将任何主人域数据带入群聊；`shiloh_vibe_feedback` 经 `allowsText` 核验后写入并同步刷新运行时缓存。晚间日记（`shilohJournalService`）受每日单次上限与 `allowsText` 约束。控制台新增的 6 条接口（`GET /api/jarvis/journal`、`POST /api/jarvis/journal/generate`、`GET/POST/DELETE /api/jarvis/vibe-samples*`、`GET /api/jarvis/open-loops`，均使用小写操作名）复用既有认证、16 KiB 请求体上限、查询参数白名单、`ensureCurrent` 与 `allowsText` 校验。
+- **活记忆 SQLite 与单向隐私阀**：SQLite 保留 `shiloh_inner_state` 和 `vibe_feedback_samples`（历史 `shiloh_journal_entries` 与 `open_loops` 表已分别通过 v27、v28 迁移彻底移除）。群名场面记录（`groupHighlightDetector`）严格绑定原 `public/group` 作用域（`portable: false`）并经 `allowsText` 过滤。内置工具 `shiloh_group_digest`、`shiloh_vibe_feedback` 严格要求 `trustDomain === 'owner'` 且在公共信任域按 `shiloh_*` 前缀完全隐藏；`shiloh_group_digest` 仅单向汇总公开群非撤回消息并经 `allowsText` 筛选，严禁反向将任何主人域数据带入群聊；`shiloh_vibe_feedback` 经 `allowsText` 核验后写入并同步刷新运行时缓存。控制台接口（`GET/POST/DELETE /api/jarvis/vibe-samples*`，均使用小写操作名）复用既有认证、16 KiB 请求体上限、查询参数白名单、`ensureCurrent` 与 `allowsText` 校验。
 - **Windows 桌面伴侣心流守护与拖放边界**：心流守护（`POST /api/presence` → `companion_presence` 帧，由 `deviceNodeGateway` 协议校验后转发）仅上报只读焦点枚举（`normal` / `deep_focus` / `fullscreen_game`），不采集窗口标题正文、不截屏且不监听按键；仅对已认证主人设备生效，期间暂缓普通气泡并在回到 `normal` 时合并推送一条，紧急告警（`critical`）与 L2 审批（`approval`）始终立即穿透不延迟。桌面宠物与聊天窗拖放（`AllowDrop` / `window.__shilohHandleDrop`）仅走本机回环伴侣服务，继续受既有附件 MIME 白名单、体积上限与出站脱敏约束。
 
 ## 2026-12-22 共用模块的权限边界
@@ -572,12 +572,12 @@
 - SQLite v8 保存任务租约和经筛选的软件发现快照。同一主人、会话和任务的新租约替换上一份。主人说“先别改了”或“收回权限”会在本轮模型调用前撤销授权。`jarvis_revoke_task_lease` 可按 ID 撤销租约，省略 ID 时撤销当前任务租约，普通对话中撤销该会话的全部租约。已启动的作业可另按 `jobId` 停止。吊销设备配对同时废止该设备租约并清除环境快照。`jarvis_device_env_snapshots` 按主人、角色和设备读取最近最多 32 份历史查询结果，离线时只表示上次检查的结果。
 - Shiloh v2 的 AgentKernel 工具执行（含 L2 获批执行）、模型流与回合故障、控制台 MCP 启动连接、探测、断线和配置同步故障均经 `AgentDiagnostics` 写入 `operations/*.ndjson`。事件采用封闭字段结构，只保存受检且不超过 80 字符的操作标识、固定状态和原因码、追踪与归属元数据，以及适用的异常类别（`errorKind`）、HTTP 状态、耗时和固定步骤或处置。原始工具参数、提示词、工具输出、错误消息、响应正文、URL 和凭据均不进入事件。已绑定的 QQ 回合使用当前会话绑定归集调用统计，MCP 连接管理事件只进入诊断。
 - `createAgentFailureAlerts` 将 v2 的失败与结果待确认事件送至既有告警队列。同一回合内模型故障只告警一次。QQ 上的参数格式、未知工具和权限拒绝作为警告与已到期告警合并或延迟汇总，正常取消只记录本地诊断。
-- 独立 Jarvis 在实例数据目录原子保存最近 400 条结构化回合记录。召回记忆仅记录 ID 和分数，审批仅记录 ID。工具记录保存名称、风险、状态、耗时和经凭据检查及脱敏的有界错误摘要。反思沿用现有有界失败样本，重启后仍按当前 Agent 查询回合标识、平台、错误代码和失败工具名。
-- 启用的通用工具可装配到主人和公开回合。工具数超过 24 时，Jarvis 可将部分设备、MCP 和扩展工具延迟到本轮后续模型请求。`shiloh_discover_tools` 查询当前作用域为本轮装配的工具，每次至多启用 12 个，执行仍沿用现有权限和风险检查。
+- 独立 Jarvis 在实例数据目录原子保存最近 400 条结构化回合记录。召回记忆仅记录受检 ID、分数、实际注入途径与截断标记，审批仅记录 ID。工具记录保存名称、风险、状态、耗时和经凭据检查及脱敏的有界错误摘要。控制台仅为可公开的标识生成记忆定位链接，打开后仍需复核记忆的可见性。
+- 启用的通用工具可装配到主人和公开回合。工具数超过 31 时，Jarvis 可将部分设备、MCP 和扩展工具延迟到本轮后续模型请求。`shiloh_discover_tools` 查询当前作用域为本轮装配的工具，每次至多启用 12 个，执行仍沿用现有权限和风险检查。
 
 ### Shiloh v2 记忆整理与检索
 
-- 关闭事实提取和滚动摘要两项功能后不再调用整理模型。仅提取时通过会话元数据 `factsThroughSeq` 记录进度，恢复摘要后补齐尚未摘要的部分。按会话更新时间和范围键分页扫描，后台整理不改变会话列表的活跃排序。自省按最近更新的 200 条相关承诺抽样，候选重复记忆需校验主体，向量只在同模型间比较。
+- 关闭事实提取和滚动摘要两项功能后不再调用整理模型。仅提取时通过会话元数据 `factsThroughSeq` 记录进度，恢复摘要后补齐尚未摘要的部分。按会话更新时间和范围键分页扫描，后台整理不改变会话列表的活跃排序。整理候选去重校验主体。同一事实被模型标成不同类别时，保留第一条。
 
 - 整理器从本批工作消息解析 `sourceMessageId`，公开会话同批有多位用户且来源缺失或无效时跳过该条，其余情况保留优先回退至本批最后一条用户消息的规则。`provenance.authorId` 始终取宿主消息的 `senderId`，候选 `subjectId` 限于本批记录中出现的发言者 ID 或 `owner` 会话的 `scopeId`。公开域用户发言提取的人物事实和偏好绑定源消息作者。`purgeSubject` 按主体或作者对匹配条目清空正文、来源摘录与向量，并从 FTS5 移除，同时保存遗忘水位以拦截迟到重写。
 - 公开域正文和向量去重、替代均限定在同一主体，向量比较还要求相同嵌入模型。整理器只从同一范围的活跃条目中选择 `supersedesId`。替代与新写在同一事务中校验原条目范围、版本、活跃状态与有效期。`minVectorSimilarity` 按查询过滤低相似度的向量候选，关键词匹配仍可独立命中。访问范围和遗忘规则在召回时继续检查。
@@ -619,7 +619,7 @@ QQ 登录时，本机 NapCat WebUI 只接收宿主发出的鉴权和固定状态
 | **角色回放的现有模型 provider** | 合成群消息、配置人设、回放内角色记忆/目标/作品/订阅资料/工具定义，以及独立反思/实验审核请求；不加载真实群历史 | 仅手工执行 runner 时 | 不运行脚本；完整回放可传 `--dry-run` 完全离线，固定用例审核脚本仅手工实模执行；`--config-root` 指定配置来源，固定集 `--backend memory|main` 选择既有渠道；搜索/订阅/工作器始终合成 |
 | **embedding provider** | 语义记忆文本块（群聊归档内容） | 开（语义记忆启用时） | 关 memorySystem/semanticMemory |
 | **独立宿主显式 embedding / rerank 服务** | embedding 收到有效的顶层真人原文或获准查询；rerank 收到查询及最多20条有效候选原文。不发送来源身份、会话号、主提示词或工具；凭据仅用于鉴权 | 默认关闭，须 `semanticMemory.enabled: true` 和显式 embedding，rerank 另行声明 | 在 AI 模型页关闭向量检索并保存；来源、隐私、换绑和停止撤销本地等待及迟到使用，已提交服务的数据不能保证撤回 |
-| **Jarvis 已配置 embedding 服务** | `jarvis_memory_remember` 发送主人拟保存的正文，`jarvis_memory_search` 发送获准回合的检索词。自动召回发送检索文本，开启 `embedNewMemories` 的记忆整理发送待存记忆正文。身份、来源和范围元数据留在本地 | 启用向量检索且配置有效的向量 API 地址、密钥和模型，发生对应记忆操作 | 在控制台关闭向量检索并保存可停止新的 Jarvis 向量请求，关键词检索仍可用。关闭 `memoryConsolidation.embedNewMemories` 可单独停止整理候选的向量化 |
+| **Jarvis 已配置 embedding 服务** | `jarvis_memory_remember` 发送主人拟保存的正文，`jarvis_memory_search` 发送获准回合的检索词。自动召回和获准的控制台检索发送检索文本，编辑及开启 `embedNewMemories` 的整理发送待存记忆正文。主人确认批量补齐时，每次最多发送 20 条有效记忆正文。身份、来源和范围元数据留在本地 | 启用向量检索且配置有效的向量 API 地址、密钥和模型，发生对应记忆操作 | 在控制台关闭向量检索并保存可停止新的 Jarvis 向量请求，关键词检索仍可用。关闭 `memoryConsolidation.embedNewMemories` 可单独停止整理候选的向量化 |
 | **独立宿主主模型及已启用审核模型（显式历史）** | 本轮查询的有界原文、作者ID/显示名、时间、允许公开的来源会话/消息ID，以及可见事实；群内跨群可移植事实不含原来源。JSON结果最多8000字符，按来源返回后续游标，无额外embedding请求 | `history.enabled: true`，且当前真人由主模型选择 `chatHistoryTool`；群仿真还受普通工具策略限制 | 关闭 `history.enabled` 并重启停止采集与查询；删除会话绑定或关闭相应会话也停止使用。逐请求复核持久权限，已提交模型的数据不能保证撤回 |
 | **VLM（analysisAi）** | 表情包图片（入库打标）；主链路识图图片 | 开 | 关 emojiSystem / 识图工具 |
 | **Yunzai 搜索 provider**（searchInformation/webParser；仿真工具策略放通后，自主目标也可调用） | 搜索关键词/访问 URL（可能含群聊线索和目标内容） | 开 | 从 oneapi_tools 移除或在仿真 `toolPolicy` deny 对应工具，并移除显式追加放通项；关闭仿真停用其自主调用 |
@@ -718,7 +718,7 @@ QQ 登录时，本机 NapCat WebUI 只接收宿主发出的鉴权和固定状态
 - OneBot 进退群事件须来自已验证的接收账号，成员和时间字段符合平台合同。旧版待答题状态按当前绑定在实例 Redis 限时存放，事件和答案按实际来源去重。群内模板只使用许可的固定变量。加入时核验新成员仍在本群。答错发送配置提示，超时状态随 Redis 键到期清理。群内指令写入前核验来源、完整绑定、真实平台角色或明确配置的负责人，并用版本比较提交。控制台沿用认证会话和绑定授权。
 - 普通 OneBot 原消息读取保留 4,000 UTF-16 单元上限，群管专用读取上限为 22,000 单元。审核在普通对话和团录静默之前进行。有界 Redis 队列保存消息编号、作者、时间与摘要指纹，启动恢复时通过已验证的 OneBot 连接复核原群、原文与成员信息。待审核原文有效期两分钟。频次窗口最多保留十分钟。按动作先保存尝试标记，撤回、合并转发和私聊证据分别确认。结果不明时保持待核对回执。
 - 旧版自动撤回、禁言和审核模型默认关闭。开启动作后，仍须确认机器人的真实管理权限，以及目标是普通群成员。旧版自动禁言最长 120 秒。广告或广告样本命中的原文跳过正常折叠重发。私聊证据仅发送到已配置、仍在来源群且在同接收 QQ 账号下可核验的好友绑定。
-- `qq-group-governance` 需同时启用全局和单群规则，默认使用 `dryRun`，已验证的 Owner 豁免。启用新规则的群由 OneBot 事件触发治理。待验证、发言窗口和最近 100 条审计保存在内存中。验证计时器仅在等待回复时存在。演练只记录审计，实际处置复核接收账号、群绑定、来源和角色。只有当前单群规则授权的禁言时长可高于 120 秒，上限为 24 小时。实际验证超时和移除升级通知仅发至 Owner 渠道。
+- `qq-group-governance` 需同时启用全局和单群规则，默认使用 `dryRun`，已验证的 Owner 豁免。启用新规则的群由 OneBot 事件触发治理。发言窗口保存在内存中。独立宿主在统一 SQLite 库内按绑定保存待验证成员和最近 30 天的审计。验证计时器仅在等待回复时存在。演练只记录审计，实际处置复核接收账号、群绑定、来源和角色。只有当前单群规则授权的禁言时长可高于 120 秒，上限为 24 小时。实际验证超时与需要主人复核的处置通知仅发至 Owner 渠道。
 - 负责人 QQ 权限由 `chatCommands.operators` 配置。黑名单在实例 Redis 持久化，从正常入站、历史查询和语义检索排除命中作者；权利人隐私指令仍走独立授权路径。启用提示时，固定提示正文经过出站检查，来源须仍可核验。可选 QQ 投递限额按接收账号使用 Redis 滑动窗口，未知派发计入尝试。适配器只接受本账号的机器人禁言事件来约束当前群投递。
 - `userBlacklist.accounts` 导入按接收账号分区，群聊命令也写入对应账号。已保存的实例名单继续作为基础策略。可选双级 QQ 出站词表在 OneBot 派发前检查普通及合并消息文字，拦截优先，替换后再次核对词表与凭据。媒体段保持原有来源检查。
 - 同一账号、Agent 与人设的多个 QQ 群共同支持通用的固定语气类别时才向该角色的群回合投影。至少两个已绑定群、三个不同的反馈者。重新汇总与发送前检查来源绑定、作者黑名单、隐私状态及撤回。普通词汇和原始反馈留在当时的会话。`#观测日志` 仅提供当前绑定的安全回执摘要，负责人私聊还可查看同账号的连接诊断。
@@ -735,19 +735,29 @@ QQ 登录时，本机 NapCat WebUI 只接收宿主发出的鉴权和固定状态
 | 已绑定且显式声明的 QQ 管理群 | 定期异常健康报告的安全统计及固定告警类型。 | `healthReport.enabled` 启用。关闭或撤销相应会话绑定可停用。 |
 | `simulation.worker.endpoint` 声明的可信网关 | 固定的角色作用域、任务说明、可见依据索引、任务 ID 和可选环境凭据。 | `simulation.worker.enabled` 默认关闭。关闭功能或撤销执行权限停止派发。 |
 
-## Jarvis 目标追踪、每周自省与简报
+## Jarvis 主人控制台、提醒与通知晨报
 
-- 后台目标追踪、每周自省和简报默认关闭。控制台操作需通过现有认证，目标工具仅向 Owner 回合开放。目标、最近 12 份自省和最近一份简报使用 `dataDir` 下的 `0600` JSON 文件保存，每次替换前同步临时文件。目标追踪按主人时区计每日预算，生成的知识记忆与事件归属当前 Agent 的 Owner 范围。同一目标的新发现可替代同范围仍活跃的上一条发现。
-- 自省读取同一 Agent 的活跃记忆与承诺，以及主人的跨设备任务。回合失败证据只记录回合 ID、平台、错误代码、失败工具名和时间。重复记忆只在同一范围和类型内比较，应用前复查保留条目与候选。所有记忆整理建议须由主人在控制台逐条确认后才可脱敏删除或补写向量。
-- 定时简报在投递前持久化当天时段。重启后继续使用该记录，避免重复派发。简报可包含最近 24 小时内最多三条不同的目标进展。
+控制台使用现有认证、路由授权、请求大小上限和撤权检查。主人、租户及 Agent 由宿主确定。标准平台的主人数据路由只接受登录会话，每次写入在 SQL 事务中复核授权版本。响应仅包含展示所需字段，正文与外发数据按宿主凭据规则筛选。客户端提交的版本、标识和确认字段不能授予权限。
 
-| 数据出机目的地 | 数据 | 启用条件与停用 |
-| --- | --- | --- |
-| 已配置搜索服务 | 目标标题，以及包含额外关键词的目标描述前 100 字。 | 开启目标追踪或主人手动执行，且配置了搜索服务。移除搜索服务可停用。 |
-| 搜索结果指向的公共 HTTPS 网页 | 通过公共网页读取器请求首个通过地址检查的链接，复用 DNS 与重定向校验。 | 目标追踪执行且公共网页读取工具已启用。关闭网页读取工具可停用。 |
-| 已配置主模型 | 目标检查使用目标标题、描述、上一条发现、有界记忆、搜索结果和网页摘录。自省使用统计及七天内经过净化的失败样本，最多六项承诺、六项跨设备任务和八个回合。两类模型调用均无工具授权。 | 对应后台开关启用或主人手动执行。停止调度可关闭对应设置，移除提供方配置可停用对应调用。 |
-| 已配置向量模型 | 目标查询和新发现。自省建议获主人批准后，每条建议最多发送 20 条缺少向量的记忆。 | 已配置向量提供方并执行对应操作。 |
-| Owner Bridge 已配置的主人 QQ 与推送渠道 | 有变化的目标发现及选择投递的自省和简报。 | 受目标通知、自省、简报及主人免打扰设置控制。 |
+### 长期记忆与口吻
+
+- `GET /api/jarvis/memories` 支持状态、会话、条目 ID、关键词及分页。每页最多 200 条。控制台检索不更新最后访问时间。活跃数、缺向量数、单个范围最高活跃数和每范围软配额都按可见范围计算。向量打分最多取最近 200 条兼容候选，关键词独立召回。按 ID 定位仍执行来源及遗忘检查。标准平台仅开放当前主人的数据。
+- `PATCH /api/jarvis/memories/:id/status` 要求 `expectedVersion`。只允许在未过期且仍可见的活跃和归档记忆间转换。`superseded` 只保留替代历史，禁止恢复。`redacted` 不展示、不恢复。编辑或遗忘使用原有 PUT 和 DELETE 路由。
+- `POST /api/jarvis/memories/backfill` 要求主人登录会话、显式 `confirmed: true` 和有效向量出机授权。每次最多 20 条，逐条检查版本、有效期、遗忘代次和当前权限。向量服务只接收获准正文。群专用向量配置不开放主人私有内容。手动整理使用 `POST /api/jarvis/memories/consolidate`，按已验证的 Web 会话或工作区绑定确定范围。标准平台自动整理须显式开启，升级旧配置不会自动外发。空闲阈值以 `idleThresholdMs` 存储。
+- `jarvis_memory_remember` 在同 Agent、同范围、同类别及同主体内先匹配归一化正文，再比较同模型等维向量，阈值为 0.92。新条目可设置 1–3650 天有效期。命中刷新更新时间并保留原有效期。QQ 私聊镜像保留工作消息，长期片段须至少四个有效字符，按原始创建时间加 30 天过期。
+- 召回资料每条最多 280 个 UTF-16 码元，记忆块连标题及分隔符共 1200 个。口吻样例进入当轮参考资料，不能改变授权。每个 Agent 最多 50 条，停用项计入。容量不足时仅淘汰最早的自动样例。主人消息提取的样例保留来源，编辑不得扩权到公开群。撤回、遗忘及写操作失效缓存，另设 30 秒刷新期限。
+
+### 承诺与渠道
+
+- `GET /api/jarvis/commitments` 按主人、Agent 及绑定筛选，返回状态、排期、尝试次数、版本和可执行操作。三个 POST 路由 `/api/jarvis/commitments/:id/cancel`、`/api/jarvis/commitments/:id/retry`、`/api/jarvis/commitments/:id/reconcile` 均校验 `expectedVersion`。取消限待执行、已领取但未执行和待审批记录。手动重试限有明确渠道失败回执的低风险主人提醒，排除迁移记录、审批、设备动作、延迟事件及结果未知的任务。核实只处理 `unknown`，须提交确定结果和 SHA-256 证据摘要，核实主体取自宿主。
+- 主人指定的提醒可向已配置的主人 QQ、推送服务或受信渠道节点发送标题和有界正文。标准平台只派发宿主显式标记且归属匹配的提醒。移除渠道可停止后续发送。Web 时间线以承诺 ID 和原排期定位，先显示、后更新回执。断线按修订号重放。明确失败的渠道在 60 秒和 300 秒后重试，含首次最多三次。成功的渠道跳过，结果不明时冻结，周期提醒耗尽次数后暂停并告警。
+- 通知晨报默认关闭，遵守免打扰和静默时段。独立宿主向已配置渠道发送待办计数，标准平台向授权节点发送在线电脑数。补发窗口从本地计划时间起算 120 分钟，跨午夜仍以计划日去重。已确认的渠道不重发，未取得确定回执的派发不自动重试。离线恢复冻结未确认的派发和承诺。
+- 每六小时巡检超过 90 天的普通终态承诺，保留已有核实依据的记录和防重放摘要。未核实的记录不作终态清理。已退役的目标、自省及旧版简报不再提供调度或出机入口。
+
+### QQ 事件治理
+
+- `GET /api/jarvis/governance/status` 支持 `groupId` 过滤。按当前账号、Agent、主人和绑定区分群审计与待验证成员，审计滚动保留 30 天。控制台不返回验证码。`POST /api/jarvis/governance/challenges/resolve` 复核群、成员、挑战 ID、当前绑定及有效期，仅允许放行或取消验证，两者都消费挑战并记审计。正常重启恢复有效挑战，离线恢复清除待验证状态。
+- `kick` 仅保留协议值，含义为禁言并尝试撤回，通知主人复核。没有踢人入口。按群白名单只豁免刷屏和广告。广告支持包含、`exact:` 和受限 `regex:`，正则限制为平坦序列及至多一个有界重复。治理口吻渲染共用每分钟 10 次、并发 2 的额度，超限直接使用本地模板。
 
 ## 统一认知首版边界（2026-11-18，本地实现）
 

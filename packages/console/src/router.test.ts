@@ -58,7 +58,6 @@ it('retains compatibility routes for secondary pages and all standalone features
     '/robots/alice/actions',
     '/connections',
     '/connections/qq',
-    '/project-knowledge',
     '/features',
     '/resources',
     '/runtime',

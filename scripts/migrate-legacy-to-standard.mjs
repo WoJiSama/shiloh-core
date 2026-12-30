@@ -107,7 +107,7 @@ async function importDatabase(db, backend, input) {
 
 const snapshotTables = {
   sessions: 'sessions', messages: 'messages', entries: 'entries', redactions: 'rules',
-  commitments: 'commitments', openLoops: 'loops', journals: 'journal', vibes: 'vibes', innerStates: 'inner',
+  commitments: 'commitments', vibes: 'vibes', innerStates: 'inner',
 }
 
 async function verifyInventory(db, backend, input) {

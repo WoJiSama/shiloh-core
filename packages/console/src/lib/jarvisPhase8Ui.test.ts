@@ -244,14 +244,8 @@ it('opens the memory tab and reloads after editing, forgetting or consolidating 
     global: { plugins: [router], stubs: { teleport: true } }
   })
   await flushPromises()
-  expect(wrapper.findAll('.n-tabs-tab').map((tab) => tab.text())).toEqual([
-    '长期记忆',
-    '目标',
-    '自省',
-    '日记',
-    '轻挂念',
-    '项目知识库'
-  ])
+  expect(wrapper.find('.n-tabs-tab').exists()).toBe(false)
+  expect(wrapper.get('h1').text()).toBe('长期记忆')
   expect(fetchImpl).toHaveBeenCalledOnce()
 
   expect(wrapper.get('.memory-text').text()).toBe(memory.content)
@@ -316,7 +310,7 @@ it('opens the memory tab and reloads after editing, forgetting or consolidating 
   )
 })
 
-it('saves MCP settings and preserves existing consolidation and briefing fields without tuning controls', async () => {
+it('saves MCP settings and preserves existing consolidation fields without tuning controls', async () => {
   const stdioServer = {
     name: 'local',
     enabled: true,
@@ -335,26 +329,13 @@ it('saves MCP settings and preserves existing consolidation and briefing fields 
     updatedAt: 100,
     quietHours: { enabled: true, sleepFrom: 23, sleepTo: 7, timezoneOffsetHours: 8 },
     voice: { enabled: false, wakeWords: [], requireWakeWord: false, bargeInEnabled: true },
-    zones: [],
     pushChannels: [],
-    personaExtensions: { mood: true, rhythm: true, lifeInterests: true },
     qqOwnerMemorySync: true,
     memoryConsolidation: {
       enabled: true, idleThresholdMs: 750_000, minMessagesToConsolidate: 6, maxMessagesPerPass: 40,
       extractFacts: true, updateRollingSummary: true, embedNewMemories: true
     },
-    mcpServers: [stdioServer],
-    briefing: {
-      enabled: true,
-      morningEnabled: true,
-      morningHour: 6,
-      eveningEnabled: false,
-      eveningHour: 21,
-      includeDevices: true,
-      includeCommitments: true,
-      includeTasks: false,
-      respectQuietHours: true
-    }
+    mcpServers: [stdioServer]
   } satisfies JarvisSettingsSnapshot
   let probed = false
   const fetchImpl = vi.fn<typeof fetch>(async (path, init) => {
@@ -400,7 +381,6 @@ it('saves MCP settings and preserves existing consolidation and briefing fields 
     expectedVersion: 7,
     settings: {
       memoryConsolidation: { enabled: true, idleThresholdMs: 750_000 },
-      briefing: snapshot.briefing,
       mcpServers: [
         stdioServer,
         {
@@ -483,9 +463,7 @@ it('rebases a session persona switch on conflict and clears only that override o
     updatedAt: 100,
     quietHours: { enabled: true, sleepFrom: 23, sleepTo: 7, timezoneOffsetHours: 8 },
     voice: { enabled: false, wakeWords: [], requireWakeWord: false, bargeInEnabled: true },
-    zones: [],
     pushChannels: [],
-    personaExtensions: { mood: true, rhythm: true, lifeInterests: true },
     personaBindings: originalBindings,
     qqOwnerMemorySync: true
   }

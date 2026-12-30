@@ -7,8 +7,8 @@ import { computeNextRecurringSchedule } from '../domain/eventPolicy.js'
 
 export type CommitmentDispatchOutcome =
   | { readonly status: 'completed'; readonly resultJson?: string; readonly nextScheduleAt?: number }
-  | { readonly status: 'failed'; readonly reason: string; readonly retryAt?: number }
-  | { readonly status: 'unknown'; readonly reason: string }
+  | { readonly status: 'failed'; readonly reason: string; readonly retryAt?: number; readonly defer?: boolean; readonly resultJson?: string }
+  | { readonly status: 'unknown'; readonly reason: string; readonly resultJson?: string }
 
 export interface ProactiveSchedulerOptions {
   readonly storage: UnifiedStoragePort
@@ -18,6 +18,7 @@ export interface ProactiveSchedulerOptions {
   readonly batchLimit?: number
   readonly agentId?: string
   readonly additionalOwnerReminderAgentIds?: readonly string[]
+  readonly platformOwnerUserId?: string
   readonly pollIntervalMs?: number
   readonly getTimezoneOffsetHours?: () => number
   readonly dispatchCommitment: (record: CommitmentRecord) => Promise<CommitmentDispatchOutcome>
@@ -68,15 +69,25 @@ export function createDeferredEventWorker(options: Omit<ProactiveSchedulerOption
 function createWorker(options: ProactiveSchedulerOptions, worker: 'scheduler' | 'event'): ProactiveScheduler {
   const {
     storage: { commitments }, eventBus, leaseOwner, leaseDurationMs = 60_000, batchLimit = 20,
-    agentId, additionalOwnerReminderAgentIds, pollIntervalMs = 5_000, getTimezoneOffsetHours, dispatchCommitment, now = Date.now,
+    agentId, additionalOwnerReminderAgentIds, platformOwnerUserId, pollIntervalMs = 5_000, getTimezoneOffsetHours, dispatchCommitment, now = Date.now,
   } = options
+  if (platformOwnerUserId !== undefined && (!agentId || !platformOwnerUserId || worker !== 'scheduler')) {
+    throw new TypeError('Invalid platform reminder worker')
+  }
+  let cleanupAfter = 0
   let timer: ReturnType<typeof setInterval> | undefined
   let activeTick: Promise<ProactiveSchedulerTickReport> | undefined
 
   async function runTick(at?: number): Promise<ProactiveSchedulerTickReport> {
     const clock = () => at ?? now()
     const ts = clock()
-    const reaped = await commitments.reapExpiredLeases(ts)
+    const platform = platformOwnerUserId !== undefined && agentId !== undefined
+      ? { agentId, ownerUserId: platformOwnerUserId } : undefined
+    const reaped = await commitments.reapExpiredLeases(ts, platform)
+    if (worker === 'scheduler' && commitments.cleanupTerminal && ts >= cleanupAfter) {
+      await commitments.cleanupTerminal(ts)
+      cleanupAfter = ts + 6 * 60 * 60 * 1_000
+    }
     if (reaped.markedUnknown > 0) {
       await eventBus?.publish({
         category: 'approval_update', source: 'proactive-scheduler', severity: 'critical',
@@ -90,6 +101,7 @@ function createWorker(options: ProactiveSchedulerOptions, worker: 'scheduler' | 
     const claimed = await commitments.claimDue({
       worker, now: ts, leaseOwner, leaseDurationMs, limit: batchLimit,
       ...(agentId === undefined ? {} : { agentId }),
+      ...(platformOwnerUserId === undefined ? {} : { platformOwnerUserId }),
       ...(additionalOwnerReminderAgentIds === undefined ? {} : { additionalOwnerReminderAgentIds }),
     })
     let completedCount = 0
@@ -106,11 +118,13 @@ function createWorker(options: ProactiveSchedulerOptions, worker: 'scheduler' | 
       if (!executing) continue
 
       let reason = 'Could not record the commitment dispatch outcome'
+      let resultJson: string | undefined
       try {
         const outcome = await dispatchCommitment(executing)
         const lease = { id, leaseOwner, now: clock() }
         if (outcome.status === 'unknown') {
           reason = outcome.reason
+          resultJson = outcome.resultJson
         } else if (executing.leaseUntil !== null && executing.leaseUntil < lease.now) {
           reason = 'execution_lease_expired'
         } else if (outcome.status === 'completed') {
@@ -130,9 +144,21 @@ function createWorker(options: ProactiveSchedulerOptions, worker: 'scheduler' | 
           const settled = await commitments.fail({
             ...lease, reason: outcome.reason,
             ...(outcome.retryAt === undefined ? {} : { retryAt: outcome.retryAt }),
+            ...(outcome.defer ? { defer: true } : {}),
+            ...(outcome.resultJson === undefined ? {} : { resultJson: outcome.resultJson }),
           })
           if (settled) {
-            failedCount++
+            if (!outcome.defer) failedCount++
+            if (outcome.reason === 'owner_delivery_confirmed_failed') {
+              const paused = settled.status === 'failed' && executing.kind === 'recurring_task'
+              await eventBus?.publish({
+                category: 'approval_update', source: 'proactive-scheduler', severity: 'warn',
+                title: paused ? '周期提醒已暂停' : '提醒渠道投递失败',
+                summary: settled.status === 'pending' ? '已安排重试。' : '外部渠道重试已用尽，请检查任务与渠道。',
+                agentId: agentId ?? executing.agentId, trustDomain: 'owner', occurredAt: lease.now,
+                payload: { commitmentId: id, status: settled.status, ...(settled.status === 'pending' ? { retryAt: settled.scheduleAt } : {}) },
+              }).catch(() => {})
+            }
             continue
           }
         }
@@ -141,7 +167,9 @@ function createWorker(options: ProactiveSchedulerOptions, worker: 'scheduler' | 
       }
 
       const failedAt = clock()
-      const unknown = await commitments.markUnknown({ id, leaseOwner, reason, now: failedAt })
+      const unknown = await commitments.markUnknown({
+        id, leaseOwner, reason, ...(resultJson === undefined ? {} : { resultJson }), now: failedAt,
+      })
       if (unknown) unknownCount++
       await eventBus?.publish({
         category: 'approval_update', source: 'proactive-scheduler', severity: 'critical',

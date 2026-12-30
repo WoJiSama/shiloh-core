@@ -7,6 +7,7 @@ import { formatDate, formatRelativeTime, RawContent, useUiPreferences, type Mess
 import { post, publicError, taskStatus, useDomainResource } from '../resource'
 import '../domain.css'
 import WorkflowEditor from './workflow/WorkflowEditor.vue'
+import CommitmentPanel from './CommitmentPanel.vue'
 
 interface RoleSession { sessionId: string; personaId: string; title: string; revision: number; focusDeviceId: string | null }
 interface Roles { roles: { personaId: string; name: string }[]; sessions: RoleSession[]; devices: { deviceId: string }[] }
@@ -68,8 +69,9 @@ const chosenSession = ref('')
 const prompt = ref('')
 let createRequest: { fingerprint: string; id: string } | undefined
 const approvalConfirmed = ref(false)
-const tabs = ['all', 'approvals', 'rules', 'workflows'] as const
-const tab = computed(() => tabs.find((key) => key === route.query.view) ?? 'all')
+const tabs = ['all', 'approvals', 'rules', 'workflows', 'commitments'] as const
+const visibleTabs = computed(() => scopeQuery.value ? tabs.filter(view => view !== 'commitments') : tabs)
+const tab = computed(() => visibleTabs.value.find((key) => key === route.query.view) ?? 'all')
 const rows = computed(() => (data.value?.tasks ?? []).filter((task) => tab.value !== 'approvals' || task.status === 'pending'))
 const selected = computed(() => rows.value.find((task) => task.taskId === selectedId.value) ?? rows.value[0])
 watch(chosenRole, () => { chosenRoleSession.value = ''; chosenSession.value = '' })
@@ -193,7 +195,7 @@ function changeRule(item: Rule) {
   })
 }
 
-const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'tasks.rules', workflows:'tasks.workflows' } as const satisfies Record<typeof tabs[number], MessageKey>
+const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'tasks.rules', workflows:'tasks.workflows', commitments:'tasks.commitments' } as const satisfies Record<typeof tabs[number], MessageKey>
 </script>
 
 <template>
@@ -208,7 +210,7 @@ const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'task
       </div>
     </header>
     <nav class="domain-actions" :aria-label="t('nav.tasks')">
-      <button v-for="view in tabs" :key="view" class="domain-button" type="button" :data-tone="tab === view ? 'brand' : undefined" :aria-pressed="tab === view" @click="selectTab(view)">{{ t(tabLabels[view]) }}</button>
+      <button v-for="view in visibleTabs" :key="view" class="domain-button" type="button" :data-tone="tab === view ? 'brand' : undefined" :aria-pressed="tab === view" @click="selectTab(view)">{{ t(tabLabels[view]) }}</button>
     </nav>
     <p v-if="actionError && !createDialog?.open && !ruleDialog?.open" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
     <article v-if="tab === 'approvals' && workflowInbox?.pending?.length" class="sh-card domain-section" data-testid="workflow-approval-inbox">
@@ -231,6 +233,7 @@ const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'task
       </div>
     </article>
     <WorkflowEditor v-if="tab === 'workflows'" />
+    <CommitmentPanel v-else-if="tab === 'commitments'" />
     <template v-else-if="tab !== 'rules'">
       <p v-if="error" class="domain-error" role="alert">{{ publicError(locale, error) }}</p>
       <div class="domain-columns">

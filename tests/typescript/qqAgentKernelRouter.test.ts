@@ -20,7 +20,7 @@ import {
   parseQqApprovalCommand,
   resolveGroupPolicy,
 } from '../../plugins/channel-qq/modules/qqChannel/domain/qqParticipationPolicy.js'
-import { createQqAgentKernelRouter } from '../../apps/server/modules/qqChannel/infrastructure/qqAgentKernelRouter.js'
+import { createQqAgentKernelRouter } from '../../plugins/channel-qq/qqAgentKernelRouter.js'
 import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
 import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
@@ -150,7 +150,7 @@ function stubReplyKernel(replyText: string, useTool = false): AgentKernel {
   }
 }
 
-test('QQ task, tool and approval replies skip pacing and true owner ingress resets unanswered outreach', async t => {
+test('QQ task, tool and approval replies skip pacing', async t => {
   const storage = createSqliteUnifiedStorage({ now: timestamp })
   t.after(() => storage.close())
   const reply = '现在已经找到对应的条目。\n\n第二段正常解释具体结果。'
@@ -168,7 +168,6 @@ test('QQ task, tool and approval replies skip pacing and true owner ingress rese
       multiBeat: { delayEnabled: true },
       async sleep() { assert.fail('Immediate turns must not invoke artificial pacing') },
     })
-    await storage.living!.updateInnerState(agentId, timestamp, state => ({ ...state, consecutiveUnansweredOutreach: 2 }))
     let sends = 0
     try {
       const result = await router.handleIncomingMessage({
@@ -178,7 +177,6 @@ test('QQ task, tool and approval replies skip pacing and true owner ingress rese
       })
       assert.equal(result.replied, true)
       assert.equal(sends, 1)
-      assert.equal((await storage.living!.getInnerState(agentId))?.consecutiveUnansweredOutreach, 0)
     } finally {
       router.close?.()
     }

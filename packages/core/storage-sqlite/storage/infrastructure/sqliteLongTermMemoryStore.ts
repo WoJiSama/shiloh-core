@@ -15,7 +15,6 @@ import {
   assertValidUnifiedScopeKey,
   canScopeReadLongTermEntry,
   computeRrfScores,
-  cosineSimilarity,
   isEntryRedactedByRules,
   parseUnifiedScopeKey,
   scoreBm25Candidates,
@@ -23,6 +22,7 @@ import {
   serializeUnifiedScopeKey,
   tokenizeForSearch,
 } from '../../../../plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { isMemoryVectorCandidate, matchLongTermMemory, maxMemoryVectorCandidates, memoryHealth, memoryPageOffset, rankMemoryVectors } from '../../../../plugin-sdk/modules/storage/domain/longTermMemoryMatching.js'
 import { runSqliteTransaction } from './sqliteDatabase.js'
 import { advanceMemoryDeletionGeneration, assertMemoryDeletionGeneration, readMemoryDeletionGeneration } from './sqliteMemoryDeletion.js'
 
@@ -42,6 +42,7 @@ type MemoryRow = {
   supersedes_id: string | null
   tags_json: string
   embedding_json: string | null
+  embedding_dimensions?: number
   embedding_model: string | null
   created_at: number
   updated_at: number
@@ -131,24 +132,16 @@ function searchLimit(query: HybridSearchQuery): number {
   return Math.floor(clamp(query.limit, 1, 100, 10))
 }
 
-function rankSearchHits(entries: readonly LongTermMemoryEntry[], query: HybridSearchQuery): HybridSearchHit[] {
+function rankSearchHits(
+  entries: readonly LongTermMemoryEntry[],
+  query: HybridSearchQuery,
+  vectorScores: ReadonlyMap<string, number>,
+): HybridSearchHit[] {
   const bm25Scores = scoreBm25Candidates(query.queryText, entries.map(entry => ({
     id: entry.id,
     text: `${entry.content} ${entry.tags.join(' ')}`,
   })))
-  const vectorScores = new Map<string, number>()
-  const queryEmbedding = query.queryEmbedding
-  const threshold = query.minVectorSimilarity ?? 0
-  if (queryEmbedding?.length) {
-    for (const entry of entries) {
-      if (entry.embedding?.length !== queryEmbedding.length) continue
-      if (query.embeddingModel !== undefined && entry.embeddingModel !== null && query.embeddingModel !== entry.embeddingModel) continue
-      const similarity = cosineSimilarity(queryEmbedding, entry.embedding)
-      if (threshold > 0 ? similarity >= threshold : similarity > 0) vectorScores.set(entry.id, similarity)
-    }
-  }
-
-  const rrfScores = computeRrfScores([rankByScore(bm25Scores), rankByScore(vectorScores)], 60)
+  const rrfScores = computeRrfScores([rankByScore(bm25Scores), [...vectorScores.keys()]], 60)
   const hits: HybridSearchHit[] = []
   for (const entry of entries) {
     const rrfScore = rrfScores.get(entry.id)
@@ -158,7 +151,6 @@ function rankSearchHits(entries: readonly LongTermMemoryEntry[], query: HybridSe
   return hits.sort((a, b) => b.rrfScore - a.rrfScore
     || b.entry.importance - a.entry.importance
     || b.entry.updatedAt - a.entry.updatedAt)
-    .slice(0, searchLimit(query))
 }
 
 function createMemorySearchIndex(db: DatabaseSync) {
@@ -239,7 +231,8 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
     const viewer = assertValidUnifiedScopeKey(filter.viewerScope)
     if (!statuses.length || filter.kinds?.length === 0) return null
 
-    const distinctStatuses = [...new Set(statuses)]
+    const distinctStatuses = [...new Set(statuses.filter(status => status !== 'redacted'))]
+    if (!distinctStatuses.length) return null
     const conditions = ['memory.agent_id = ?', `memory.status IN (${distinctStatuses.map(() => '?').join(', ')})`]
     const bindings: SQLInputValue[] = [viewer.agentId, ...distinctStatuses]
     if (viewer.trustDomain === 'public') conditions.push("memory.trust_domain = 'public'")
@@ -251,7 +244,10 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
       conditions.push('memory.scope_kind = ?')
       bindings.push(filter.entryScopeKind)
     }
-    if (filter.exactScopeOnly || viewer.trustDomain === 'public' || viewer.ownerUserId !== undefined) {
+    const ownerWide = filter.ownerWide && !filter.exactScopeOnly && viewer.trustDomain === 'owner' && viewer.ownerUserId !== undefined
+    if (ownerWide) {
+      conditions.push("memory.trust_domain = 'owner'")
+    } else if (filter.exactScopeOnly || viewer.trustDomain === 'public' || viewer.ownerUserId !== undefined) {
       conditions.push('memory.scope_key = ?')
       bindings.push(serializeUnifiedScopeKey(viewer))
     } else {
@@ -266,53 +262,65 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
       conditions.push(`memory.kind IN (${kinds.map(() => '?').join(', ')})`)
       bindings.push(...kinds)
     }
+    if (filter.entryId !== undefined) {
+      conditions.push('memory.id = ?')
+      bindings.push(filter.entryId)
+    }
+    if (filter.missingEmbedding) conditions.push("(memory.embedding_json IS NULL OR memory.embedding_json = '[]')")
     if (filter.subjectId !== undefined) {
       conditions.push('memory.subject_id = ?')
       bindings.push(filter.subjectId)
     }
     if (filter.now !== undefined && !Number.isNaN(filter.now)) {
-      conditions.push('(memory.expires_at IS NULL OR memory.expires_at > ?)')
+      conditions.push(filter.includeExpiredHistory
+        ? "(memory.status <> 'active' OR memory.expires_at IS NULL OR memory.expires_at > ?)"
+        : '(memory.expires_at IS NULL OR memory.expires_at > ?)')
       bindings.push(filter.now)
     }
-    return { viewer, bindings, where: conditions.join(' AND ') }
+    return { viewer, ownerWide, bindings, where: conditions.join(' AND ') }
   }
 
-  function readVisibleEntries(
-    filter: ListFilter,
-    statuses: readonly MemoryLifecycleStatus[],
-    limit?: number,
-    cacheVectors = false,
-  ): LongTermMemoryEntry[] {
+  function* visibleRows(filter: ListFilter, statuses: readonly MemoryLifecycleStatus[], vectorMetadata = false): IterableIterator<MemoryRow> {
     const visibility = visibilityFilter(filter, statuses)
-    if (!visibility) return []
-    const { viewer, where, bindings } = visibility
+    if (!visibility) return
+    const { viewer, ownerWide, where, bindings } = visibility
     const includeEmbeddings = filter.includeEmbeddings !== false
     const selectClause = includeEmbeddings ? 'memory.*' : selectColumnsWithoutEmbedding
+    const dimensions = vectorMetadata ? ', COALESCE(json_array_length(memory.embedding_json), 0) AS embedding_dimensions' : ''
     const rows = db.prepare(`
-      SELECT ${selectClause} FROM long_term_memories AS memory WHERE ${where} ORDER BY memory.updated_at DESC, memory.id
+      SELECT ${selectClause}${dimensions} FROM long_term_memories AS memory WHERE ${where} ORDER BY memory.updated_at DESC, memory.id
     `).iterate(...bindings)
-    const entries: LongTermMemoryEntry[] = []
     let rules: MemoryRedactionRule[] | undefined
     for (const result of rows) {
       const row = result as MemoryRow
-      const entry = toEntry(row, includeEmbeddings ? (cacheVectors ? readCachedEmbedding(row) : undefined) : null)
+      const entry = toEntry(row, null)
       // SQL handles the requested lifecycle statuses before the domain visibility check.
-      if (!canScopeReadLongTermEntry(viewer, { ...entry, status: 'active' }, filter)) continue
+      if (ownerWide ? entry.scope.ownerUserId !== viewer.ownerUserId : !canScopeReadLongTermEntry(viewer, { ...entry, status: 'active', expiresAt: null }, filter)) continue
       // The open cursor keeps the rule lookup in the same SQLite read snapshot.
       rules ??= readRedactions(viewer.agentId)
       if (isEntryRedactedByRules(entry, rules)) continue
-      entries.push(entry)
-      if (entries.length === limit) break
+      yield row
     }
-    return entries
   }
 
-  function searchLexically(query: HybridSearchQuery): HybridSearchHit[] | undefined {
+  function readVisiblePage(filter: ListFilter, countAll: boolean) {
+    const entries: LongTermMemoryEntry[] = []
+    const offset = memoryPageOffset(filter.offset)
+    const limit = Math.floor(clamp(filter.limit, 1, 500, 50))
+    let total = 0
+    for (const row of visibleRows(filter, filter.statuses ?? ['active'])) {
+      if (total++ >= offset && entries.length < limit) entries.push(toEntry(row, readCachedEmbedding(row)))
+      if (!countAll && entries.length === limit) break
+    }
+    return { items: entries, total }
+  }
+
+  function searchLexically(query: HybridSearchQuery) {
     const visibility = visibilityFilter(query, ['active'])
-    if (!visibility) return []
-    const { viewer, where, bindings } = visibility
+    if (!visibility) return { items: [], total: 0 }
+    const { viewer, ownerWide, where, bindings } = visibility
     const allTokens = [...new Set(tokenizeForSearch(query.queryText))]
-    if (!allTokens.length) return []
+    if (!allTokens.length) return { items: [], total: 0 }
     const bounded = allTokens.length > maxFtsQueryTokens
     const tokens = bounded ? allTokens.slice(0, maxFtsQueryTokens) : allTokens
     // unicode61 treats standalone underscores as punctuation. Canonical BM25 can match them.
@@ -334,6 +342,7 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
     let totalLength = 0
     for (const result of rows) {
       const row = result as LexicalSearchRow
+      if (ownerWide && parseUnifiedScopeKey(row.scope_key).ownerUserId !== viewer.ownerUserId) continue
       if (rules.length && isEntryRedactedByRules({
         scope: parseUnifiedScopeKey(row.scope_key), scopeKey: row.scope_key, subjectId: row.subject_id,
         createdAt: row.created_at, provenance: JSON.parse(row.provenance_json) as MemoryProvenance,
@@ -344,19 +353,63 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
       if (row.matched_tokens !== null) candidates.push({ id: row.id, text: row.matched_tokens })
     }
     const bm25Scores = scoreBm25Candidates(bounded ? tokens.join(' ') : query.queryText, candidates, { documentCount, totalLength })
-    const ranking = rankByScore(bm25Scores).slice(0, searchLimit(query))
-    return [...computeRrfScores([ranking])].map(([id, rrfScore]) => ({
+    const offset = memoryPageOffset(query.offset)
+    const ranking = rankByScore(bm25Scores)
+    const items = ranking.slice(offset, offset + searchLimit(query)).map((id, index) => ({
       entry: toEntry(findEntryById.get(id) as MemoryRow),
       vectorScore: 0,
       bm25Score: bm25Scores.get(id)!,
-      rrfScore,
+      rrfScore: 1 / (61 + offset + index),
     }))
+    return { items, total: ranking.length }
+  }
+
+  function* matchingEntries(input: Pick<Parameters<LongTermMemoryStore['upsertEntry']>[0], 'scope' | 'kind' | 'subjectId' | 'now' | 'embedding'>) {
+    for (const row of visibleRows({ viewerScope: input.scope, exactScopeOnly: true, kinds: [input.kind], now: input.now,
+      ...(input.subjectId === undefined ? {} : { subjectId: input.subjectId }), includeEmbeddings: Boolean(input.embedding?.length),
+    }, ['active'])) yield toEntry(row)
+  }
+
+  function readSearchHit(id: string) {
+    const row = findEntryById.get(id) as MemoryRow
+    return toEntry(row, readCachedEmbedding(row))
+  }
+
+  function searchPage(query: HybridSearchQuery) {
+    return runSqliteTransaction(db, () => {
+      const filter = { ...query, offset: 0, now: query.now ?? Date.now() }
+      const statuses = query.statuses ?? ['active']
+      const lexicalHits = searchIndex && !query.queryEmbedding?.length &&
+        statuses.length === 1 && statuses[0] === 'active' ? searchLexically({ ...filter, offset: query.offset ?? 0 }) : undefined
+      if (lexicalHits) return lexicalHits
+      const documents: LongTermMemoryEntry[] = []
+      // Read embedding JSON only after the visibility, dimension, model and recency checks.
+      const candidateIds: string[] = []
+      const wantsVectors = Boolean(query.queryEmbedding?.length)
+      for (const row of visibleRows({ ...filter, includeEmbeddings: false }, statuses, wantsVectors)) {
+        documents.push(toEntry(row, null))
+        if (candidateIds.length < maxMemoryVectorCandidates &&
+          isMemoryVectorCandidate(query, row.embedding_dimensions ?? 0, row.embedding_model)) candidateIds.push(row.id)
+      }
+      const vectors = rankMemoryVectors(candidateIds.map(readSearchHit), query)
+      const hits = rankSearchHits(documents, query, vectors)
+      const offset = memoryPageOffset(query.offset)
+      const items = hits.slice(offset, offset + searchLimit(query)).map(hit => ({
+        ...hit, entry: readSearchHit(hit.entry.id),
+      }))
+      return { items, total: hits.length }
+    }, 'deferred')
   }
 
   return {
     async getDeletionGeneration(agentId) {
       return readMemoryDeletionGeneration(db, agentId)
     },
+    async findExactEntry(input) {
+      const exact = matchLongTermMemory(matchingEntries(input), { ...input, scopeKey: serializeUnifiedScopeKey(input.scope) }, true)
+      return exact ? readSearchHit(exact.id) : null
+    },
+
     async upsertEntry(input) {
       const scope = assertValidUnifiedScopeKey(input.scope)
       const scopeKey = serializeUnifiedScopeKey(scope)
@@ -385,6 +438,18 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
           || (previous && isEntryRedactedByRules(previous, rules))
           || isEntryRedactedByRules(proposed, rules)) {
           throw new Error('Cannot write a redacted long-term memory entry')
+        }
+
+        if (input.expectedVersion !== undefined && previous?.version !== input.expectedVersion) throw new Error('memory_version_conflict')
+        if (input.deduplicate && !previous && !input.supersedesId) {
+          const duplicate = matchLongTermMemory(matchingEntries(input), { ...input, scopeKey })
+          if (duplicate) {
+            const existing = toEntry(findEntryById.get(duplicate.id) as MemoryRow)
+            if (input.deduplicate === 'keep') return existing
+            const updatedAt = Math.max(duplicate.updatedAt, input.now)
+            db.prepare('UPDATE long_term_memories SET updated_at = ?, version = version + 1 WHERE id = ?').run(updatedAt, duplicate.id)
+            return { ...existing, updatedAt, version: existing.version + 1 }
+          }
         }
 
         if (input.supersedesId !== undefined) {
@@ -444,17 +509,45 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
     },
 
     async listEntries(filter) {
-      return readVisibleEntries(filter, filter.statuses ?? ['active'], Math.floor(clamp(filter.limit, 1, 500, 50)))
+      return readVisiblePage(filter, false).items
+    },
+
+    async getHealth(filter) {
+      const rows = visibleRows({ ...filter, includeEmbeddings: false }, ['active'], true)
+      return memoryHealth(rows, row => row.scope_key, row => !row.embedding_dimensions)
+    },
+
+    async listEntriesPage(filter) {
+      return readVisiblePage(filter, true)
+    },
+
+    async setEntryStatus(id, options) {
+      return runSqliteTransaction(db, () => {
+        const scopeKey = serializeUnifiedScopeKey(options.scope)
+        const agentId = options.scope.agentId
+        assertMemoryDeletionGeneration(db, agentId, options.expectedDeletionGeneration)
+        const from = options.status === 'active' ? 'archived' : 'active'
+        const row = findEntryById.get(id) as MemoryRow | undefined
+        if (!row || row.scope_key !== scopeKey || row.status !== from || row.version !== options.expectedVersion ||
+          (row.expires_at !== null && row.expires_at <= options.now)) return null
+        const entry = toEntry(row)
+        if (isEntryRedactedByRules(entry, readRedactions(agentId))) return null
+        db.prepare('UPDATE long_term_memories SET status = ?, updated_at = ?, version = version + 1 WHERE id = ?')
+          .run(options.status, options.now, id)
+        if (options.status === 'active') searchIndex?.insert(id, entry.content, entry.tags)
+        else removeFromSearch(id)
+        return { ...entry, status: options.status, updatedAt: options.now, version: entry.version + 1 }
+      })
+    },
+
+    async hybridSearchPage(query) {
+      return searchPage(query)
     },
 
     async hybridSearch(query) {
       const now = query.now
       const touchAccess = now !== undefined && query.touchAccess !== false
-      const hits = runSqliteTransaction(db, () => {
-        const filter = { ...query, now: now ?? Date.now() }
-        const lexicalHits = searchIndex && !query.queryEmbedding?.length ? searchLexically(filter) : undefined
-        return lexicalHits ?? rankSearchHits(readVisibleEntries(filter, ['active'], undefined, true), query)
-      }, 'deferred')
+      const { items: hits } = searchPage(query)
 
       if (!touchAccess || !hits.length) return hits
 
@@ -564,9 +657,10 @@ export function createSqliteLongTermMemoryStore(db: DatabaseSync): LongTermMemor
       })
     },
 
-    async addEntryEmbedding(id, { agentId, expectedVersion, embedding, embeddingModel, now }) {
+    async addEntryEmbedding(id, { agentId, expectedVersion, expectedDeletionGeneration, embedding, embeddingModel, now }) {
       if (!embedding.length || !embedding.every(Number.isFinite) || !embeddingModel.trim()) return false
       return runSqliteTransaction(db, () => {
+        assertMemoryDeletionGeneration(db, agentId, expectedDeletionGeneration)
         const row = findEntryById.get(id) as MemoryRow | undefined
         if (!row || row.agent_id !== agentId || row.status !== 'active' || row.version !== expectedVersion ||
             (row.expires_at !== null && row.expires_at <= now)) return false

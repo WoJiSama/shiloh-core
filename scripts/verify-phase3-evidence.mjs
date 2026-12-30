@@ -119,8 +119,8 @@ async function logEvidence(path, kind, matrix) {
             op.personas !== 4 || op.sealedSlots !== 12 || op.frozenCommitments !== 10 ||
             op.archived.devices !== 3 || op.excluded.qq_message_processing !== 10394 ||
             op.rows.entries !== 2648 || op.rows.sessions !== 28 || op.rows.messages !== 23504 ||
-            op.rows.openLoops !== 153 || op.rows.commitments !== 28 || op.rows.innerStates !== 1 || op.rows.journals !== 4) ||
-          !recovery?.ok || recovery.dialect !== 'sqlite' || !((recovery.tables === 47 && recovery.schemaVersion === 30) || (recovery.tables === 65 && recovery.schemaVersion === 34)) ||
+            op.rows.commitments !== 28 || op.rows.innerStates !== 1) ||
+          !recovery?.ok || recovery.dialect !== 'sqlite' || !((recovery.tables === 45 && recovery.schemaVersion === 30) || (recovery.tables === 63 && recovery.schemaVersion === 34)) ||
           !(recovery.rows >= 23504) || !(recovery.restored.postings > 0) ||
           operations.slice(1).some(op => op.verifiedPostings !== recovery.restored.postings) ||
           ['entries','sessions','messages','commitments'].some(key => recovery.restored[key] !== operations[2].rows[key])) throw new Error()

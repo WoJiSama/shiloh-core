@@ -8,6 +8,7 @@ import {
   NFormItem,
   NInput,
   NPopconfirm,
+  NSelect,
   NSpin,
   NSwitch,
   NTag
@@ -16,14 +17,37 @@ import {
   deleteJarvisVibeSample,
   fetchJarvisVibeSamples,
   saveJarvisVibeSample,
+  type VibeScopeKind,
   type VibeFeedbackSample
-} from '../lib/goalsApi'
+} from '../lib/vibeSamplesApi'
 import { errorText, useOpsResource } from '../lib/operations'
 
 const { data, loading, error, refresh } = useOpsResource((signal) =>
   fetchJarvisVibeSamples({ signal, limit: 200 })
 )
-const form = reactive({ preferredExample: '', badExample: '', scenarioTag: '' })
+const scopes: { value: VibeScopeKind; label: string }[] = [
+  { value: 'any', label: '所有场景' },
+  { value: 'owner', label: '主人私域' },
+  { value: 'private', label: '私聊' },
+  { value: 'group', label: '群聊' },
+  { value: 'device', label: '设备' }
+]
+const scopeLabel = (scope: VibeScopeKind) => scopes.find(option => option.value === scope)?.label
+const blankForm = () => ({
+  preferredExample: '', badExample: '', scenarioTag: '', note: '', personaId: 'default',
+  scopeKind: 'any' as VibeScopeKind,
+})
+const form = reactive(blankForm())
+const editing = ref<VibeFeedbackSample | null>(null)
+function startEdit(sample: VibeFeedbackSample) {
+  const { preferredExample, badExample, scenarioTag, note, personaId, scopeKind } = sample
+  Object.assign(form, { preferredExample, badExample, scenarioTag, note, personaId, scopeKind })
+  editing.value = sample
+}
+function clearForm() {
+  Object.assign(form, blankForm())
+  editing.value = null
+}
 const saving = ref(false)
 const actionError = ref('')
 const busy = computed(() => saving.value || loading.value)
@@ -41,24 +65,21 @@ async function mutate(action: () => Promise<void>) {
   }
 }
 
-function addSample() {
-  const preferredExample = form.preferredExample.trim()
-  if (!preferredExample) return
+function submitSample() {
+  if (!form.preferredExample.trim()) return
   return mutate(async () => {
-    const { sample } = await saveJarvisVibeSample({
-      preferredExample,
-      badExample: form.badExample.trim() || undefined,
-      scenarioTag: form.scenarioTag.trim() || undefined
-    })
-    form.preferredExample = form.badExample = form.scenarioTag = ''
-    data.value = { samples: [sample, ...(data.value?.samples ?? [])].slice(0, 200) }
+    await saveJarvisVibeSample({ ...form, id: editing.value?.id })
+    clearForm()
+    await refresh()
   })
 }
 
 function toggleSample(sample: VibeFeedbackSample, enabled: boolean) {
   return mutate(async () => {
-    const { agentId, createdAt, ...input } = sample
-    const result = await saveJarvisVibeSample({ ...input, enabled })
+    const { id, personaId, scopeKind, scenarioTag, badExample, preferredExample, note } = sample
+    const result = await saveJarvisVibeSample({
+      id, personaId, scopeKind, scenarioTag, badExample, preferredExample, note, enabled
+    })
     if (data.value) {
       data.value = {
         samples: data.value.samples.map((item) => (item.id === sample.id ? result.sample : item))
@@ -70,6 +91,7 @@ function toggleSample(sample: VibeFeedbackSample, enabled: boolean) {
 function removeSample(id: string) {
   return mutate(async () => {
     await deleteJarvisVibeSample(id)
+    if (editing.value?.id === id) clearForm()
     if (data.value) data.value = { samples: data.value.samples.filter((item) => item.id !== id) }
   })
 }
@@ -88,7 +110,7 @@ function removeSample(id: string) {
       size="small"
       :disabled="busy"
       :show-feedback="false"
-      @submit.prevent="addSample"
+      @submit.prevent="submitSample"
     >
       <NFormItem label="偏好的说法">
         <NInput
@@ -115,16 +137,26 @@ function removeSample(id: string) {
           v-model:value="form.scenarioTag"
           :maxlength="64"
           :input-props="{ 'aria-label': '场景标签' }"
-          placeholder="例如群聊接话"
+          placeholder="匹配时优先使用"
         />
       </NFormItem>
+      <NFormItem label="适用范围">
+        <NSelect v-model:value="form.scopeKind" :options="scopes" :disabled="busy || Boolean(editing?.sourceMessageId)" />
+      </NFormItem>
+      <NFormItem label="人设 ID">
+        <NInput v-model:value="form.personaId" :maxlength="160" />
+      </NFormItem>
+      <NFormItem label="备注">
+        <NInput v-model:value="form.note" :maxlength="200" />
+      </NFormItem>
+      <NButton v-if="editing" size="small" :disabled="busy" @click="clearForm">取消编辑</NButton>
       <NButton
         size="small"
         attr-type="submit"
         type="primary"
         :disabled="busy || !form.preferredExample.trim()"
       >
-        添加样例
+        {{ editing ? '保存样例' : '添加样例' }}
       </NButton>
     </NForm>
     <NAlert v-if="error || actionError" type="error">{{ actionError || error }}</NAlert>
@@ -135,6 +167,9 @@ function removeSample(id: string) {
         <NTag v-if="sample.scenarioTag" size="small" :bordered="false">{{
           sample.scenarioTag
         }}</NTag>
+        <p class="muted">{{ scopeLabel(sample.scopeKind) }} · {{ sample.personaId }} · {{ sample.sourceMessageId ? '自动提取' : '手动添加' }}</p>
+        <p v-if="sample.sourceMessageId" class="muted">来源消息 {{ sample.sourceMessageId }}</p>
+        <p v-if="sample.note" class="muted"><strong>备注</strong> {{ sample.note }}</p>
         <p><strong>偏好</strong> {{ sample.preferredExample }}</p>
         <p v-if="sample.badExample" class="muted"><strong>避免</strong> {{ sample.badExample }}</p>
       </div>
@@ -146,6 +181,7 @@ function removeSample(id: string) {
           :aria-label="`启用样例 ${sample.preferredExample}`"
           @update:value="toggleSample(sample, $event)"
         />
+        <NButton size="tiny" quaternary :disabled="busy" @click="startEdit(sample)">编辑</NButton>
         <NPopconfirm
           positive-text="确认删除"
           negative-text="取消"

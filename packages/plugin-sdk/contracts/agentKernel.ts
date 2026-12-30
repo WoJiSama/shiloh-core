@@ -350,6 +350,10 @@ export interface KernelTurnFailure {
 }
 
 export interface KernelRecalledMemoryTrace {
+  /** Omitted on traces written before prompt inclusion was measured. */
+  readonly injected?: boolean
+  readonly truncated?: boolean
+  readonly viaSpeakerCard?: boolean
   readonly id: string
   readonly rrfScore: number
   readonly vectorScore: number

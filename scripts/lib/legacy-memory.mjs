@@ -79,15 +79,6 @@ export function readLegacyMemory(file, importId, ownerUserId, domain) {
         attempts: row.attempts, maxAttempts: row.max_attempts, version: row.version + (freeze ? 1 : 0),
         createdAt: row.created_at, updatedAt: row.updated_at }
     })
-    const openLoops = select(db, 'open_loops', 'id').map(row => ({
-      ...scopeOf(row.scope_key, row), id: row.id, agentId: row.agent_id, trustDomain: row.trust_domain, subjectId: row.subject_id,
-      topic: row.topic, contextExcerpt: row.context_excerpt, followUpAfter: row.follow_up_after, expiresAt: row.expires_at, status: row.status,
-      sourceMessageId: row.source_message_id, createdAt: row.created_at, updatedAt: row.updated_at,
-    }))
-    const journals = select(db, 'shiloh_journal_entries', 'agent_id, day_key').map(row => ({
-      id: row.id, agentId: row.agent_id, dayKey: row.day_key, entryText: row.entry_text, mood: row.mood,
-      sourceSummaryJson: row.source_summary_json, createdAt: row.created_at,
-    }))
     const vibes = select(db, 'vibe_feedback_samples', 'id').map(row => ({
       id: row.id, agentId: row.agent_id, personaId: row.persona_id, scopeKind: row.scope_kind, scenarioTag: row.scenario_tag,
       badExample: row.bad_example, preferredExample: row.preferred_example, note: row.note, enabled: row.enabled === 1,
@@ -113,7 +104,7 @@ export function readLegacyMemory(file, importId, ownerUserId, domain) {
     const excluded = Object.fromEntries(['qq_message_processing', 'qq_reply_cooldowns', 'qq_legacy_scope_owner', 'owner_turn_requests']
       .map(table => [table, db.prepare('SELECT COUNT(*) AS count FROM ' + table).get().count]))
     return {
-      snapshot: { importId, sessions, messages, entries, redactions, commitments, openLoops, journals, vibes, innerStates },
+      snapshot: { importId, sessions, messages, entries, redactions, commitments, vibes, innerStates },
       archive, excluded, frozenCommitments, scopeCount: targetScopes.size,
     }
   } finally { db.close() }

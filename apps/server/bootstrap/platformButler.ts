@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, realpath } from 'node:fs/promises'
 import path from 'node:path'
@@ -7,23 +7,16 @@ import type { SqlDatabase, SqlExecutor, SqlValue } from '../../../packages/core/
 import type { WorkflowDefinition } from '../../../packages/core/contracts/workflows.js'
 import { evaluateGate, validateGateTarget, type GateEvidence, type GateTarget, type GateVerdict } from '../../../packages/core/control-plane/automation/verificationGate.js'
 import { platformRecords } from '../../../packages/core/storage-sql/sql/infrastructure/platformRecords.js'
-import type { ButlerReflectionReport, GoalTrackFinding, ReflectionSuggestion, TrackedGoalDto } from '../../../packages/plugin-sdk/contracts/butlerAutonomy.js'
-import type { ButlerBriefingReport } from '../../../packages/plugin-sdk/contracts/butlerBrain.js'
-import type { LongTermMemoryEntry } from '../../../packages/plugin-sdk/contracts/unifiedStorage.js'
-import { readPlatformNotificationPolicy } from './platformPreferences.js'
 import { createGitHubChecks } from './githubChecks.js'
 import { screenOfflineReport } from './offlineReport.js'
 import type { PlatformHub } from './platformHub.js'
 
 type Handler = NonNullable<AgentConsoleService['handle']>
-type Goal = { goal: TrackedGoalDto; evidence?: string }
-type Report<T> = { report: T; noticeId?: string }
 type Gate = { id: string; fullName: string; target: GateTarget }
 type Observation = { binding: string; verdict: GateVerdict; checkedAt: number }
 const day = 86_400_000, hour = 3_600_000, week = 7 * day
 const owner = 'tenant_id=? AND owner_user_id=?'
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
-const normalize = (value: string) => value.normalize('NFKC').trim().toLowerCase()
 function bad(): never { throw new AgentConsoleError('invalid_request') }
 function absent(): never { throw new AgentConsoleError('not_found') }
 function conflict(): never { throw new AgentConsoleError('conflict') }
@@ -37,11 +30,6 @@ function body(input: AgentConsoleJson | undefined, fields: readonly string[]): R
   if (typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !fields.includes(key))) return bad()
   return input as Record<string, AgentConsoleJson>
 }
-function flag(value: unknown, fallback = false) {
-  if (value !== undefined && typeof value !== 'boolean') return bad()
-  return value ?? fallback
-}
-function choice<T extends string>(value: unknown, values: readonly T[]): T { return values.find(item => item === value) ?? bad() }
 function integer(value: unknown, max: number) {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > max) return bad()
   return value
@@ -88,11 +76,10 @@ async function localReport(file: string | undefined, allowsText: (value: string)
 }
 
 export function createPlatformButler(hub: PlatformHub, db: SqlDatabase, env = process.env): AgentConsoleService[] {
-  const { auth, models: { allowsText }, documents } = hub
+  const { auth, models: { allowsText } } = hub
   const scope = auth.scope
   const keys = [scope.tenantId, scope.ownerUserId] as const
   const agentKey = createHash('sha256').update(auth.agentId).digest('hex')
-  const butler = platformRecords(db, scope, 'butler_records')
   const automation = platformRecords(db, scope, 'automation_rules')
   const evaluation = platformRecords(db, scope, 'evaluation_records')
   const gates = configuredGates(env, allowsText)
@@ -118,33 +105,6 @@ export function createPlatformButler(hub: PlatformHub, db: SqlDatabase, env = pr
     if (!allowsText(raw)) return denied()
     return { kind: 'json' as const, value: JSON.parse(raw) as AgentConsoleJson }
   }
-  function text(value: unknown, max: number) {
-    if (typeof value !== 'string' || !value.trim() || value.trim().length > max ||
-        /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u.test(value) || !allowsText(value)) return bad()
-    return value.trim()
-  }
-  async function queue(tx: SqlExecutor, noticeId: string, message: string, at: number) {
-    if (!allowsText(message)) return denied()
-    const suffix = tx.dialect === 'mysql' ? ' ON DUPLICATE KEY UPDATE notice_id=notice_id' :
-      ' ON CONFLICT (tenant_id,owner_user_id,notice_id) DO NOTHING'
-    const statement = 'INSERT INTO platform_notices (tenant_id,owner_user_id,actor_user_id,notice_id,notice_kind,payload_json,created_ms,delivered_ms) VALUES (?,?,?,?,?,?,?,0)'
-    await tx.execute(statement + suffix, [...keys, scope.actorUserId, noticeId, 'butler', JSON.stringify({ message }), at])
-  }
-  async function delivered(noticeId?: string) {
-    if (!noticeId) return false
-    const row = await db.one<{ delivered_ms: number | string }>(
-      'SELECT delivered_ms FROM platform_notices WHERE ' + owner + ' AND notice_id=?', [...keys, noticeId])
-    return Number(row?.delivered_ms ?? 0) > 0
-  }
-  async function settings() {
-    const stored = await documents.read<{ settings?: {
-      goalTracking?: { maxRunsPerDay?: number; defaultIntervalHours?: number; notifyOnFindings?: boolean }
-      briefing?: { includeCommitments?: boolean; includeDevices?: boolean; includeTasks?: boolean }
-    } }>('preferences', 'jarvis')
-    const goal = stored?.value.settings?.goalTracking
-    return { maxRunsPerDay: goal?.maxRunsPerDay ?? 4, intervalHours: goal?.defaultIntervalHours ?? 24,
-      notifyOnChange: goal?.notifyOnFindings ?? true, briefing: stored?.value.settings?.briefing }
-  }
   async function health(at: number) {
     const group = async (query: string, params: SqlValue[]) => new Map((await db.query<{ state: string; count: number | string }>(query, params))
       .map(row => [row.state, Number(row.count)]))
@@ -163,36 +123,6 @@ export function createPlatformButler(hub: PlatformHub, db: SqlDatabase, env = pr
       execution: { windowDays: 7, completedCommitments: c.get('completed') ?? 0, failedCommitments: c.get('failed') ?? 0,
         unknownCommitments: c.get('unknown') ?? 0, pendingApprovals: Number(pending?.count ?? 0) + (c.get('awaiting_approval') ?? 0),
         recentTasksCompleted: (e.get('succeeded') ?? 0) + (w.get('SUCCEEDED') ?? 0), recentTasksFailed: e.get('failed') ?? 0 } }
-  }
-  async function memoryHealth(at: number) {
-    const rows = await db.query<{ payload_json: string }>('SELECT payload_json FROM p3_memory_entries WHERE ' + owner +
-      ' AND agent_id=? AND record_state=? ORDER BY event_ms DESC,record_id LIMIT 2000', [...keys, agentKey, 'active'])
-    const entries = rows.map(row => (JSON.parse(row.payload_json) as { entry: LongTermMemoryEntry }).entry)
-      .filter(entry => entry.expiresAt === null || entry.expiresAt > at)
-    const fingerprints = new Map<string, number>()
-    let duplicates = 0
-    for (const entry of entries) {
-      const key = digest([entry.scopeKey, entry.kind, normalize(entry.content)])
-      const count = fingerprints.get(key) ?? 0
-      duplicates += count
-      fingerprints.set(key, count + 1)
-    }
-    return { totalActive: entries.length, ownerActive: entries.filter(entry => entry.scope.trustDomain === 'owner').length,
-      publicActive: entries.filter(entry => entry.scope.trustDomain === 'public').length,
-      missingEmbeddingCount: entries.filter(entry => entry.embedding === null).length, duplicateCandidatePairs: duplicates,
-      staleLowConfidenceCount: entries.filter(entry => entry.confidence < 0.35 && entry.updatedAt < at - 90 * day).length }
-  }
-  async function inspectGoal(tx: SqlExecutor, goal: TrackedGoalDto, definitions: WorkflowDefinition[]) {
-    const terms = normalize(goal.objective).split(/[^\p{L}\p{N}._:-]+/u)
-    const ids = definitions.filter(({ graph }) => normalize(graph.title) === normalize(goal.title) || terms.includes(normalize(graph.id)))
-      .map(({ graph }) => graph.id).slice(0, 32)
-    if (!ids.length) return { signature: digest([]), summary: 'No workflow matches the goal title or a workflow ID in its objective.' }
-    const rows = await tx.query<{ run_id: string; workflow_id: string; state_code: string }>('SELECT run_id,workflow_id,state_code FROM workflow_runs WHERE ' + owner +
-      ' AND workflow_id IN (' + ids.map(() => '?').join(',') + ') ORDER BY created_ms DESC,run_id DESC LIMIT 64', [...keys, ...ids])
-    const latest = new Map<string, typeof rows[number]>()
-    for (const row of rows) if (!latest.has(row.workflow_id)) latest.set(row.workflow_id, row)
-    return { signature: digest([...latest].sort(([a], [b]) => a.localeCompare(b))),
-      summary: ids.map(workflow => workflow + ': ' + (latest.get(workflow)?.state_code.toLowerCase() ?? 'no runs')).join('\n') }
   }
   function ruleSource(definition: WorkflowDefinition) {
     const trigger = definition.graph.nodes.find(node => node.kind === 'trigger')
@@ -294,144 +224,6 @@ export function createPlatformButler(hub: PlatformHub, db: SqlDatabase, env = pr
     'bot-stats.read': ({ query }, context) => {
       if (!/^[1-9]\d{4,11}$/u.test(query.qq ?? '')) return bad()
       return traffic(context, query, query.qq)
-    },
-    async 'jarvis.goals.read'(_request, context) {
-      await authority(context)
-      const config = await settings(), { localDate } = await readPlatformNotificationPolicy(documents)
-      const [goals, counter] = await Promise.all([butler.list<Goal>('goal', 128), butler.get<{ count: number }>('goal-day:' + localDate)])
-      return json({ goals: goals.map(row => row.value.goal), runsToday: counter?.value.count ?? 0, maxRunsPerDay: config.maxRunsPerDay })
-    },
-    async 'jarvis.goals.create'(request, context) {
-      const data = body(request.body, ['title', 'objective', 'intervalHours', 'notifyOnChange'])
-      const config = await settings(), at = Date.now()
-      const goal: TrackedGoalDto = { id: randomUUID(), title: text(data.title, 160), objective: text(data.objective, 2000),
-        intervalHours: data.intervalHours === undefined ? config.intervalHours : integer(data.intervalHours, 720),
-        status: 'active', notifyOnChange: flag(data.notifyOnChange, config.notifyOnChange), createdAt: at, updatedAt: at, nextRunAt: at, runCount: 0 }
-      await write(context, async tx => {
-        const store = platformRecords(tx, scope, 'butler_records')
-        if ((await store.list<Goal>('goal', 128)).length >= 128) return conflict()
-        await store.put('goal:' + goal.id, 'goal', { goal } satisfies Goal)
-      })
-      return json({ ok: true, goal })
-    },
-    async 'jarvis.goals.status'({ body: input, params }, context) {
-      const key = 'goal:' + id(params.id)
-      const status = choice(body(input, ['status']).status, ['active', 'paused', 'completed', 'cancelled'] as const)
-      return write(context, async tx => {
-        const store = platformRecords(tx, scope, 'butler_records')
-        const row = await store.get<Goal>(key, true) ?? absent(), goal = row.value.goal
-        if (goal.status === status) return json({ ok: true, goal })
-        if (goal.status === 'cancelled' || goal.status === 'completed') return conflict()
-        const at = Date.now(), updated = { ...goal, status, updatedAt: at, nextRunAt: status === 'active' ? at : goal.nextRunAt }
-        await store.put(row.id, 'goal', { ...row.value, goal: updated }, row.revision)
-        return json({ ok: true, goal: updated })
-      })
-    },
-    async 'jarvis.goals.run'({ body: input, params }, context) {
-      const key = 'goal:' + id(params.id), force = flag(body(input, ['force']).force, true)
-      const actor = await authority(context)
-      const [definitions, config, policy] = await Promise.all([hub.engine.list(actor), settings(), readPlatformNotificationPolicy(documents)])
-      return write(context, async tx => {
-        const store = platformRecords(tx, scope, 'butler_records')
-        const row = await store.get<Goal>(key, true) ?? absent(), goal = row.value.goal, at = Date.now()
-        if (goal.status !== 'active' || !force && goal.nextRunAt > at) return conflict()
-        const counterId = 'goal-day:' + policy.localDate
-        const counter = await store.get<{ count: number }>(counterId, true), count = counter?.value.count ?? 0
-        if (count >= config.maxRunsPerDay) return conflict()
-        const observed = await inspectGoal(tx, goal, definitions)
-        const finding: GoalTrackFinding = { ranAt: at, changed: observed.signature !== row.value.evidence, summary: observed.summary }
-        const updated = { ...goal, runCount: goal.runCount + 1, updatedAt: at, nextRunAt: at + goal.intervalHours * hour, lastFinding: finding }
-        await store.put(key, 'goal', { goal: updated, evidence: observed.signature }, row.revision)
-        await store.put(counterId, 'goal-day', { count: count + 1 }, counter?.revision)
-        if (finding.changed && goal.notifyOnChange && !policy.quiet) await queue(tx, digest([key, updated.runCount]), goal.title + '\n' + finding.summary, at)
-        return json({ ok: true, goal: updated, finding })
-      })
-    },
-    async 'jarvis.reflections.read'({ query }, context) {
-      await authority(context)
-      if (Object.keys(query).some(key => key !== 'limit')) return bad()
-      const records = await butler.list<Report<ButlerReflectionReport>>('reflection', queryNum(query.limit, 12, 50))
-      return json({ reports: await Promise.all(records.map(async ({ value }) => ({ ...value.report, delivered: await delivered(value.noticeId) }))) })
-    },
-    async 'jarvis.reflections.run'({ body: input }, context) {
-      await authority(context)
-      const data = body(input, ['kind', 'deliver', 'force'])
-      const kind = choice(data.kind ?? 'manual', ['weekly', 'manual'] as const), wantsDelivery = flag(data.deliver), force = flag(data.force)
-      const at = Date.now()
-      const [snapshot, memory, policy] = await Promise.all([health(at), memoryHealth(at), readPlatformNotificationPolicy(documents)])
-      const prior = (await butler.list<Report<ButlerReflectionReport>>('reflection', 20)).find(item =>
-        item.value.report.kind === kind && item.value.report.generatedAt >= at - (kind === 'weekly' ? week : hour))
-      if (prior && !force && (!wantsDelivery || prior.value.noticeId)) return json({
-        ok: true, report: { ...prior.value.report, delivered: await delivered(prior.value.noticeId) },
-      })
-      const suggestions: ReflectionSuggestion[] = []
-      if (snapshot.execution.pendingApprovals > 0) suggestions.push({ id: randomUUID(), kind: 'workflow_tip',
-        title: 'Review pending approvals', detail: 'Open Tasks and review the requests waiting for your decision.', status: 'pending' })
-      if (snapshot.execution.recentTasksFailed > 0 || snapshot.execution.unknownCommitments > 0) suggestions.push({
-        id: randomUUID(), kind: 'workflow_tip', title: 'Review unsuccessful work',
-        detail: 'Inspect failed tasks and commitments with unknown outcomes before retrying them.', status: 'pending',
-      })
-      const report: ButlerReflectionReport = {
-        id: randomUUID(), generatedAt: at, kind,
-        summary: snapshot.execution.recentTasksCompleted + ' tasks completed, ' + snapshot.execution.recentTasksFailed +
-          ' failed, and ' + snapshot.execution.pendingApprovals + ' approvals are pending.',
-        delivered: false, suppressedByQuietHours: wantsDelivery && policy.quiet, memoryHealth: memory,
-        executionHealth: snapshot.execution, suggestions,
-      }
-      const noticeId = wantsDelivery && !policy.quiet ? digest(['reflection', report.id]) : undefined
-      await write(context, async tx => {
-        await platformRecords(tx, scope, 'butler_records').put('reflection:' + report.id, 'reflection', { report, noticeId })
-        if (noticeId) await queue(tx, noticeId, report.summary, at)
-      })
-      return json({ ok: true, report })
-    },
-    async 'jarvis.reflections.resolve'({ body: input, params }, context) {
-      const key = 'reflection:' + id(params.reportId), suggestionId = id(params.suggestionId)
-      const action = choice(body(input, ['action']).action, ['apply', 'dismiss'] as const)
-      return write(context, async tx => {
-        const store = platformRecords(tx, scope, 'butler_records')
-        const row = await store.get<Report<ButlerReflectionReport>>(key, true) ?? absent()
-        const target = row.value.report.suggestions.find(suggestion => suggestion.id === suggestionId) ?? absent()
-        if (target.status !== 'pending' || target.kind !== 'workflow_tip') return conflict()
-        const at = Date.now(), status = action === 'apply' ? 'applied' : 'dismissed'
-        const report: ButlerReflectionReport = { ...row.value.report, suggestions: row.value.report.suggestions.map(suggestion =>
-          suggestion.id === target.id ? { ...suggestion, status, resolvedAt: at } : suggestion) }
-        await store.put(key, 'reflection', { ...row.value, report }, row.revision)
-        if (action === 'apply') await store.put('accepted-tip:' + suggestionId, 'accepted-tip',
-          { reportId: report.id, title: target.title, detail: target.detail, acceptedAt: at })
-        return json({ ok: true, report })
-      })
-    },
-    async 'jarvis.briefing.run'({ body: input }, context) {
-      await authority(context)
-      const data = body(input, ['kind', 'deliver', 'force'])
-      const kind = choice(data.kind ?? 'manual', ['morning', 'evening', 'manual'] as const)
-      const wantsDelivery = flag(data.deliver), force = flag(data.force, true), at = Date.now()
-      const [snapshot, policy, config] = await Promise.all([health(at), readPlatformNotificationPolicy(documents), settings()])
-      const key = 'briefing:' + kind + ':' + policy.localDate
-      const prior = await butler.get<Report<ButlerBriefingReport>>(key)
-      if (prior && !force && (!wantsDelivery || prior.value.noticeId)) return json({
-        ok: true, report: { ...prior.value.report, delivered: await delivered(prior.value.noticeId) },
-      })
-      const stats = { upcomingCommitments: snapshot.commitments, pendingApprovals: snapshot.execution.pendingApprovals,
-        onlineDevices: snapshot.devices.online, offlineDevices: snapshot.devices.offline,
-        recentTasks: snapshot.execution.recentTasksCompleted + snapshot.execution.recentTasksFailed }
-      const title = kind === 'morning' ? 'Morning briefing' : kind === 'evening' ? 'Evening recap' : 'Briefing'
-      const lines = [stats.pendingApprovals + ' approvals pending.']
-      if (config.briefing?.includeCommitments !== false) lines.push(stats.upcomingCommitments + ' commitments in progress or upcoming.')
-      if (config.briefing?.includeDevices !== false) lines.push(stats.onlineDevices + ' devices online, ' + stats.offlineDevices + ' offline.')
-      if (config.briefing?.includeTasks !== false) lines.push(stats.recentTasks + ' tasks reached a recorded outcome in the past week.')
-      const report: ButlerBriefingReport = { kind, generatedAt: at, title, content: lines.join('\n'), delivered: false,
-        suppressedByQuietHours: wantsDelivery && policy.quiet, stats }
-      const noticeId = wantsDelivery && !policy.quiet ? digest([key, at]) : undefined
-      await write(context, async tx => {
-        const store = platformRecords(tx, scope, 'butler_records')
-        const previous = await store.get<Report<ButlerBriefingReport>>(key, true)
-        if (previous?.revision !== prior?.revision) return conflict()
-        await store.put(key, 'briefing', { report, noticeId }, prior?.revision)
-        if (noticeId) await queue(tx, noticeId, title + '\n' + report.content, at)
-      })
-      return json({ ok: true, report })
     },
     async 'automation.list'(_request, context) {
       return json(await ruleSnapshot(await hub.engine.list(await authority(context))))

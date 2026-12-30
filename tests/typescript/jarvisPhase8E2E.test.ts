@@ -239,26 +239,9 @@ test('Phase 8 E2E: Multimodal vision pass-through, auto memory consolidation + v
     assert.equal(probeRes.status, 200)
     assert.equal(mcpProbed, 1)
 
-    // 6. Butler Briefing manual run over HTTP
-    await runtime.storage.commitments.create({
-      agentId: 'shiloh',
-      trustDomain: 'owner',
-      target: { trustDomain: 'owner', agentId: 'shiloh', scopeKind: 'owner', scopeId: 'web:default' },
-      createdBy: 'owner-1',
-      kind: 'reminder',
-      riskTier: 'L0_READ',
-      title: '下午三点同步项目进度',
-      payloadJson: JSON.stringify({ note: '同步项目进度' }),
-      scheduleAt: currentNow + 3_600_000,
-      now: currentNow,
-    })
+    // 6. Removed butler briefing route returns 404
     const briefRes = await api('POST', '/api/jarvis/briefing/run', { kind: 'morning', deliver: false, force: true })
-    assert.equal(briefRes.status, 200)
-    const brief = JSON.parse(briefRes.text) as { ok: boolean; report: { title: string; content: string; stats: { upcomingCommitments: number } } }
-    assert.equal(brief.ok, true)
-    assert.equal(brief.report.title, '希洛晨报')
-    assert.equal(brief.report.stats.upcomingCommitments, 1)
-    assert.match(brief.report.content, /下午三点同步项目进度/)
+    assert.equal(briefRes.status, 404)
 
     assert.ok(chatCalls >= 3)
     assert.ok(embedCalls >= 2)

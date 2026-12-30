@@ -300,15 +300,12 @@ async function settingsPath(t: TestContext) {
   return join(directory, 'nested', 'settings.json')
 }
 
-const zone = { id: 'home', name: 'Home', kind: 'home', latitude: 30, longitude: 120, radiusMeters: 200,
-  exitHysteresisMeters: 25 } as const
 const pushChannel = { id: 'alerts', name: 'Alerts', channel: 'ntfy', targetId: 'jarvis', url: 'https://push.example.test/jarvis',
   headerName: 'Authorization', tokenEnv: 'JARVIS_PUSH_TOKEN', enabled: true } as const
 const updatedSettings: JarvisSettingsData = {
   ...DEFAULT_JARVIS_SETTINGS,
   quietHours: { enabled: true, sleepFrom: 22, sleepTo: 8, timezoneOffsetHours: 5.5 },
   voice: { ...DEFAULT_JARVIS_SETTINGS.voice, enabled: true, apiUrl: 'http://localhost:8080/v1', apiKeyEnv: 'JARVIS_VOICE_KEY' },
-  zones: [zone],
   pushChannels: [pushChannel],
 }
 
@@ -360,10 +357,7 @@ test('Jarvis settings reject invalid fields, credentials, raw secrets and duplic
     ['push URL credentials', { ...updatedSettings, pushChannels: [{ ...pushChannel, url: 'https://owner:fixture@push.example.test' }] }],
     ['voice URL fragment', { ...updatedSettings, voice: { ...voice, apiUrl: 'https://voice.example.test/v1#' } }],
     ['unrecognized field', { ...updatedSettings, voice: { ...voice, apiKey: 'fixture-secret' } }],
-    ['duplicate zones', { ...updatedSettings, zones: [zone, { ...zone, name: 'Second zone' }] }],
     ['duplicate push channels', { ...updatedSettings, pushChannels: [pushChannel, { ...pushChannel, name: 'Second push channel' }] }],
-    ['invalid geofence coordinate', { ...updatedSettings, zones: [{ ...zone, latitude: 91 }] }],
-    ['zone count', { ...updatedSettings, zones: Array.from({ length: 33 }, (_, i) => ({ ...zone, id: `zone-${i}` })) }],
     ['channel count', { ...updatedSettings, pushChannels: Array.from({ length: 17 }, (_, i) => ({ ...pushChannel, id: `push-${i}` })) }],
     ['unexpected push type', { ...updatedSettings, pushChannels: [{ ...pushChannel, channel: 'email' }] }],
     ['invalid header name', { ...updatedSettings, pushChannels: [{ ...pushChannel, headerName: 'Invalid:Header' }] }],

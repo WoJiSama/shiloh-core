@@ -150,7 +150,7 @@ test('verify rejects a corrupt inverted index and unexpected extra records witho
   assert.doesNotMatch(damaged.stderr, /北京|conversation/u)
   await mutate('UPDATE p3_memory_postings SET frequency_no = frequency_no - 1')
   assert.equal(execute('verify').status, 0)
-  await mutate("INSERT INTO p3_memory_loops SELECT tenant_id,owner_user_id,actor_user_id,'orphan',agent_id,scene_id,event_ms,record_state,payload_json FROM p3_memory_loops")
+  await mutate("INSERT INTO p3_memory_entries SELECT tenant_id,owner_user_id,actor_user_id,'orphan',agent_id,scene_id,event_ms,record_state,payload_json FROM p3_memory_entries LIMIT 1")
   const extra = execute('verify')
   assert.equal(extra.status, 1)
   assert.match(extra.stderr, /target_memory_count_mismatch/u)

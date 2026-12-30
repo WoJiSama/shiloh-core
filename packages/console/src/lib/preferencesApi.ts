@@ -18,7 +18,6 @@ export type {
   JarvisPersonaBindingSettings
 } from '../../../plugin-sdk/contracts/jarvisSettings'
 export type {
-  GeofenceZone,
   MobilePushDeliveryReceipt
 } from '../../../plugin-sdk/contracts/mobileCompanion'
 export type {

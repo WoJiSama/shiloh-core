@@ -91,7 +91,7 @@ try {
     assert.equal((await call('enrollment')).devices[0].online,false)
   } finally { socket.terminate() }
   for (const endpoint of ['workspace','jarvis/sessions','jarvis/devices','platform/accounts','jarvis/memories',
-    'jarvis/open-loops','jarvis/journal','jarvis/inner-life','jarvis/approvals','task-center','workspace-sessions',
+    'jarvis/open-loops','jarvis/approvals','task-center','workspace-sessions',
     'account-pool','device-nodes','enrollment']) await call(endpoint)
   const {templates}=await call('workflows')
   const library = await call('persona/library')

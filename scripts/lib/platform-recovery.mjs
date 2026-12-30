@@ -1,7 +1,7 @@
 const tablesByVersion = [
   ['platform_users', 'identity_bindings', 'collaborator_grants', 'resource_acl', 'platform_documents'],
   ['p3_memory_sessions', 'p3_memory_messages', 'p3_memory_entries', 'p3_memory_rules', 'p3_memory_generations',
-    'p3_memory_commitments', 'p3_memory_reconciliations', 'p3_memory_loops', 'p3_memory_journal', 'p3_memory_vibes',
+    'p3_memory_commitments', 'p3_memory_reconciliations', 'p3_memory_vibes',
     'p3_memory_inner', 'p3_memory_imports', 'p3_memory_postings', 'p3_memory_guard', 'sql_platform_host',
     'sql_exec_scope', 'sql_exec_tasks', 'sql_exec_approvals', 'sql_exec_runs', 'sql_exec_leases', 'sql_exec_write_locks',
     'sql_exec_dispatch', 'sql_exec_receipts'],
@@ -105,7 +105,7 @@ const changes = {
   workflow_definitions: ['grant_until_ms = 0, grant_generation = grant_generation + 1', 'grant_until_ms <> 0'],
   channel_nodes: ['disabled_ms = ?, revision_no = revision_no + 1', 'disabled_ms = 0', true],
   channel_challenges: ['claimed_ms = ?, expires_ms = 0', 'claimed_ms = 0', true],
-  platform_notices: ['delivered_ms = -1', 'delivered_ms = 0'],
+  platform_notices: ['delivered_ms = -1', 'delivered_ms IN (0, -2)'],
   platform_devices: ['revoked_ms = ?', 'revoked_ms = 0', true],
 }
 const rowKeys = ['tenant_id', 'owner_user_id']

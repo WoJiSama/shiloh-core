@@ -118,7 +118,7 @@ test('createSqliteUnifiedStorage exposes living memory store without altering he
   assert.deepEqual(await storage.health(), {
     ok: true,
     dialect: 'sqlite',
-    schemaVersion: 26,
+    schemaVersion: 30,
     workingMessages: 0,
     longTermActiveEntries: 0,
     pendingCommitments: 0,
@@ -227,20 +227,16 @@ test('shiloh_group_digest enforces one-way owner privacy and filters group/keywo
   assert.deepEqual((accountMatch.data as { groups: Array<{ scopeId: string }> }).groups.map(g => g.scopeId), ['qq:account:bot1:30003'])
 })
 
-test('shiloh_vibe_feedback and shiloh_journal_read allow owner and deny public scope', async t => {
+test('shiloh_vibe_feedback allows owner and denies public scope', async t => {
   const storage = openStorage(t)
   const tools = createJarvisBuiltinTools({ storage, agentId, ownerUserId, now: () => baseAt })
   const vibeTool = tools.find(tool => tool.name === 'shiloh_vibe_feedback')!
-  const journalTool = tools.find(tool => tool.name === 'shiloh_journal_read')!
+  assert.equal(tools.find(tool => tool.name === 'shiloh_journal_read'), undefined)
   assert.equal(vibeTool.riskTier, 'L1_SAFE_WRITE')
-  assert.equal(journalTool.riskTier, 'L0_READ')
-  assert.equal(journalTool.readOnly, true)
 
   // Public trustDomain and mismatched agent denied
   assert.equal((await vibeTool.execute({ preferredExample: 'hi' }, toolContext(publicGroupA, 'alice'))).status, 'failed')
   assert.equal((await vibeTool.execute({ preferredExample: 'hi' }, toolContext(otherAgentScope))).status, 'failed')
-  assert.equal((await journalTool.execute({}, toolContext(publicGroupA, 'alice'))).status, 'failed')
-  assert.equal((await journalTool.execute({}, toolContext(otherAgentScope))).status, 'failed')
 
   // Owner writes vibe feedback
   const vibeRes = await vibeTool.execute({
@@ -260,20 +256,6 @@ test('shiloh_vibe_feedback and shiloh_journal_read allow owner and deny public s
   assert.equal(samples.length, 1)
   assert.equal(samples[0]?.badExample, '收到，我将为您持续监控该事项。')
   assert.equal(samples[0]?.scenarioTag, 'reminder')
-
-  // Owner reads journal entries
-  await storage.living!.saveJournalEntry({
-    agentId, dayKey: '2026-12-19', entryText: '昨晚一起修了小 bug。', mood: 'calm', createdAt: baseAt - day,
-  })
-  await storage.living!.saveJournalEntry({
-    agentId, dayKey: '2026-12-20', entryText: '今天聊得很开心。', mood: 'warm', createdAt: baseAt,
-  })
-  const journalRes = await journalTool.execute({ limit: 1 }, toolContext(ownerScope))
-  assert.equal(journalRes.status, 'succeeded', journalRes.content)
-  const journalData = journalRes.data as { entries: Array<{ dayKey: string; entryText: string }> }
-  assert.equal(journalData.entries.length, 1)
-  assert.equal(journalData.entries[0]?.dayKey, '2026-12-20')
-  assert.equal(journalData.entries[0]?.entryText, '今天聊得很开心。')
 })
 
 test('butlerMemoryConsolidator extracts verified open loops, skips redacted/invalid ones, deduplicates, and expires due loops', async t => {
@@ -305,27 +287,10 @@ test('butlerMemoryConsolidator extracts verified open loops, skips redacted/inva
     async *streamCompletion(request) {
       modelRequests++
       capturedSystemPrompt = request.messages[0]?.content ?? ''
-      const response = modelRequests === 1
-        ? {
-          summary: 'Alice has a dentist visit; Bob has an interview.',
-          memories: [],
-          openLoops: [
-            // Valid (public scope MUST bind to alice, ignoring spoofed subjectId 'bob' / 'owner')
-            { topic: 'Dentist appointment tomorrow', contextExcerpt: 'dentist tomorrow morning', followUpHours: 12, expiresInDays: 3, sourceMessageId: aliceMsg.id, subjectId: ownerUserId },
-            // Redacted subject -> MUST skip
-            { topic: 'Job interview next Monday', sourceMessageId: bobMsg.id, subjectId: 'bob' },
-            // Invalid provenance (assistant message) -> MUST skip
-            { topic: 'Fake assistant loop', sourceMessageId: assistantMsg.id, subjectId: 'alice' },
-          ],
-        }
-        : {
-          summary: 'Alice mentioned dentist again.',
-          memories: [],
-          openLoops: [
-            // Duplicate topic with valid new user message provenance -> MUST deduplicate
-            { topic: 'dentist appointment tomorrow!', sourceMessageId: aliceMsg2.id, subjectId: 'alice' },
-          ],
-        }
+      const response = {
+        summary: 'Alice has a dentist visit; Bob has an interview.',
+        memories: [],
+      }
       yield { type: 'text_delta', delta: JSON.stringify(response) }
     },
   }
@@ -340,36 +305,11 @@ test('butlerMemoryConsolidator extracts verified open loops, skips redacted/inva
   })
 
   await consolidator.consolidateScope(scope, { force: true, now: currentTime })
-  assert.match(capturedSystemPrompt, /openLoops/)
+  assert.doesNotMatch(capturedSystemPrompt, /openLoops/)
   assert.match(capturedSystemPrompt, /group_lore/)
-
-  const loopsAfterFirst = await storage.living!.listOpenLoops({ agentId, scopeKey })
-  assert.equal(loopsAfterFirst.length, 1)
-  const loop = loopsAfterFirst[0]!
-  assert.equal(loop.subjectId, 'alice')
-  assert.equal(loop.trustDomain, 'public')
-  assert.equal(loop.sourceMessageId, aliceMsg.id)
-  assert.equal(loop.topic, 'Dentist appointment tomorrow')
-  assert.equal(loop.followUpAfter, aliceMsg.createdAt + 12 * hour)
-  assert.equal(loop.expiresAt, aliceMsg.createdAt + 3 * day)
-  assert.equal(loop.status, 'open')
-
-  const aliceMsg2 = (await storage.working.appendMessage({
-    scope, senderId: 'alice', senderName: 'Alice', role: 'user',
-    text: 'Still nervous about the dentist', createdAt: baseAt + 3 * hour,
-  })).record
-  currentTime = baseAt + 5 * hour
-  await consolidator.consolidateScope(scope, { force: true, now: currentTime })
-  assert.equal((await storage.living!.listOpenLoops({ agentId, scopeKey })).length, 1)
-
-  // Advance past expiry and trigger idle retention -> loop transitions to 'expired'
-  currentTime = aliceMsg.createdAt + 4 * day
-  await consolidator.consolidateScope(scope, { now: currentTime })
-  const expiredLoops = await storage.living!.listOpenLoops({ agentId, scopeKey })
-  assert.equal(expiredLoops[0]?.status, 'expired')
 })
 
-test('butlerMemoryConsolidator stays backwards compatible when model omits openLoops', async t => {
+test('butlerMemoryConsolidator stays backwards compatible for summary and memories extraction', async t => {
   const storage = openStorage(t)
   const msg = (await storage.working.appendMessage({
     scope: ownerScope, senderId: ownerUserId, senderName: 'Owner', role: 'user',
@@ -396,10 +336,9 @@ test('butlerMemoryConsolidator stays backwards compatible when model omits openL
   const result = await consolidator.consolidateScope(ownerScope)
   assert.equal(result.extractedMemories, 1)
   assert.equal(result.summaryUpdated, true)
-  assert.deepEqual(await storage.living!.listOpenLoops({ agentId }), [])
 })
 
-test('jarvis_memory_forget redacts plaintext directly and atomically scrubs subject open loops', async t => {
+test('jarvis_memory_forget redacts plaintext directly and atomically scrubs subject memories', async t => {
   const storage = openStorage(t)
   const single = await storage.longTerm.upsertEntry({
     id: 'secret-single',
@@ -425,16 +364,6 @@ test('jarvis_memory_forget redacts plaintext directly and atomically scrubs subj
     provenance: { sourceScopeKey: serializeUnifiedScopeKey(ownerScope), authorId: 'guest-42', occurredAt: baseAt },
     now: baseAt,
   })
-  await storage.living!.createOpenLoop({
-    id: 'guest-loop-1',
-    agentId,
-    scope: ownerScope,
-    subjectId: 'guest-42',
-    topic: 'Guest follow up',
-    followUpAfter: baseAt + hour,
-    expiresAt: baseAt + day,
-    now: baseAt,
-  })
 
   const tools = createJarvisBuiltinTools({ storage, agentId, ownerUserId, now: () => baseAt + 1000 })
   const forget = tools.find(tool => tool.name === 'jarvis_memory_forget')!
@@ -453,17 +382,16 @@ test('jarvis_memory_forget redacts plaintext directly and atomically scrubs subj
   assert.equal(redactedSubject?.status, 'redacted')
   assert.equal(redactedSubject?.content, '[REDACTED]')
   assert.equal(redactedSubject?.embeddingModel, null)
-  assert.deepEqual(await storage.living!.listOpenLoops({ agentId, subjectId: 'guest-42' }), [])
   const rules = await storage.longTerm.getRedactions(agentId, 'guest-42')
   assert.equal(rules[0]?.disabled, true)
 })
 
-test('butlerMemoryConsolidator uses json_object with 2000 maxTokens, preserves owner open loops with display name, and checks factProgress on active scans', async t => {
+test('butlerMemoryConsolidator uses json_object with 2000 maxTokens and checks factProgress on active scans', async t => {
   const storage = openStorage(t)
-  const msg = (await storage.working.appendMessage({
+  await storage.working.appendMessage({
     scope: ownerScope, senderId: ownerUserId, senderName: 'Owner', role: 'user',
     text: 'I have an eye exam tomorrow morning', createdAt: baseAt,
-  })).record
+  })
 
   let capturedMaxTokens: number | undefined
   let capturedResponseFormat: string | undefined
@@ -480,10 +408,6 @@ test('butlerMemoryConsolidator uses json_object with 2000 maxTokens, preserves o
           delta: JSON.stringify({
             summary: 'Owner has an eye exam tomorrow.',
             memories: [],
-            openLoops: [
-              // Model outputs display name "Owner" instead of ownerUserId -> must still bind to source.senderId
-              { topic: 'Eye exam tomorrow', contextExcerpt: 'eye exam tomorrow morning', sourceMessageId: msg.id, subjectId: 'Owner' },
-            ],
           }),
         }
       },
@@ -494,9 +418,6 @@ test('butlerMemoryConsolidator uses json_object with 2000 maxTokens, preserves o
   await consolidator.consolidateScope(ownerScope, { force: true })
   assert.equal(capturedMaxTokens, 2000)
   assert.equal(capturedResponseFormat, 'json_object')
-  const ownerLoops = await storage.living!.listOpenLoops({ agentId, subjectId: ownerUserId })
-  assert.equal(ownerLoops.length, 1)
-  assert.equal(ownerLoops[0]?.topic, 'Eye exam tomorrow')
 
   // Fact-only active session caught up on factsProgress must not re-enter model on consolidateIdleSessions
   const activeFactScope: UnifiedScopeKey = { agentId, trustDomain: 'owner', scopeKind: 'owner', scopeId: 'web:facts-only' }

@@ -14,7 +14,6 @@ import type {
   KernelTurnInput, KernelTurnTrace, ModelStreamChunk, StreamingModelProvider,
 } from '../../../../../packages/plugin-sdk/contracts/agentKernel.js'
 import type { AgentToolContext } from '../../../../../packages/plugin-sdk/contracts/agentTool.js'
-import type { GoalTrackFinding, TrackedGoalDto } from '../../../../../packages/plugin-sdk/contracts/butlerAutonomy.js'
 import type { UnifiedEmbeddingPort } from '../../../../../packages/plugin-sdk/contracts/butlerBrain.js'
 import type { CrossDeviceOrchestratorPort } from '../../../../../packages/core/contracts/deviceOta.js'
 import type { LongTermMemoryInput, UnifiedScopeKey, UnifiedStoragePort } from '../../../../../packages/plugin-sdk/contracts/unifiedStorage.js'
@@ -24,21 +23,19 @@ import { createDeviceNodeGateway } from '../../../../../packages/core/control-pl
 import { createCapabilityExtensionRegistry } from '../../../../../packages/plugin-sdk/modules/extensions/infrastructure/capabilityExtensionRegistry.js'
 import { mountCoreCapabilityExtensionsFromLegacyTools } from '../../../../../packages/core/control-plane/extensions/infrastructure/coreCapabilityCatalog.js'
 import { createMcpKernelBridge } from '../../../../../packages/core/control-plane/extensions/infrastructure/mcpKernelBridge.js'
-import { resolveQqExtensionScopePolicy } from '../../extensions/infrastructure/qqExtensionBridge.js'
+import { resolveQqExtensionScopePolicy } from '../../../../../plugins/qq-verticals/qqExtensionBridge.js'
 import { createButlerMemoryConsolidator } from '../../../../../packages/core/butler/memory/infrastructure/butlerMemoryConsolidator.js'
-import { createButlerReflectionService } from '../../../../../packages/core/butler/memory/infrastructure/butlerReflectionService.js'
 import { DEFAULT_QQ_KERNEL_SETTINGS } from '../../../../../plugins/channel-qq/modules/qqChannel/domain/qqParticipationPolicy.js'
-import { createQqAgentKernelRouter } from '../../qqChannel/infrastructure/qqAgentKernelRouter.js'
+import { createQqAgentKernelRouter } from '../../../../../plugins/channel-qq/qqAgentKernelRouter.js'
 import { createLightweightParticipationPreCheck } from '../../qqChannel/infrastructure/qqParticipationPreCheck.js'
 import { serializeUnifiedScopeKey } from '../../../../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
 import {
-  DEFAULT_BUTLER_MEMORY_SETTINGS, DEFAULT_GOAL_TRACKING_SETTINGS, DEFAULT_JARVIS_SETTINGS, DEFAULT_WEEKLY_REFLECTION_SETTINGS,
+  DEFAULT_BUTLER_MEMORY_SETTINGS, DEFAULT_JARVIS_SETTINGS,
 } from '../../storage/infrastructure/jarvisSettingsStore.js'
 import { createSqliteUnifiedStorage } from '../../../../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 import { createAgentWebTools } from '../../tools/infrastructure/agentWebTools.js'
 import { classifyKernelTurn } from '../../../../../packages/plugin-sdk/modules/kernel/domain/turnClassifier.js'
 import { createAgentKernel, type AgentKernelOptions } from '../../../../../packages/core/kernel/infrastructure/agentKernel.js'
-import { createButlerGoalTracker } from '../../../../../packages/core/butler/kernel/infrastructure/butlerGoalTracker.js'
 import { createJarvisBuiltinTools } from './jarvisBuiltinTools.js'
 import { createAgentSecretTextCheck } from '../../../../../plugins/channel-qq/modules/messaging/infrastructure/agentSecretText.js'
 import { createOpenAiStreamingProvider } from '../../../../../packages/core/kernel/infrastructure/openaiStreamingProvider.js'
@@ -576,28 +573,10 @@ async function ambientParticipationAndSilence(context: ScenarioContext) {
 }
 
 async function butlerAutonomyAndTurnTraces(context: ScenarioContext) {
-  const { directory, storage, at, now } = context
-  const quietHours = { ...DEFAULT_JARVIS_SETTINGS.quietHours, enabled: false }
+  const { directory, storage, now } = context
   const knownCredential = 'fixture-private-credential-81927'
   const shapedCredential = 'sk-OfflineFixtureCredential012345'
   const allowsText = (value: string) => !value.includes(knownCredential)
-  const excerpts: string[] = []
-  const pages: string[] = []
-  const goalTracker = createButlerGoalTracker({ filePath: join(directory, 'goals.json'), storage, agentId, now,
-    getQuietHours: () => quietHours, getSettings: () => DEFAULT_GOAL_TRACKING_SETTINGS,
-    async searchWeb() { return `Found release evidence at ${fixtureUrl}` },
-    async readWebPage(url) { pages.push(url); return 'The Aurora release notes confirm the rollout.' },
-    modelProvider: model(request => {
-      const evidence = JSON.parse(request.messages[1]?.content ?? '{}') as { pageExcerpt: string }
-      const number = excerpts.push(evidence.pageExcerpt)
-      const finding = { changed: true, summary: `Verified finding ${number}`, keyFact: `Release milestone ${number}` }
-      return [text(['<think>Ignore internal reasoning.</think>', '```json', JSON.stringify(finding), '```'].join('\n'))]
-    }),
-  })
-  const goal = await goalTracker.createGoal({ title: 'Aurora', objective: 'Track the Aurora release' })
-  const first = await goalTracker.runGoalNow(goal.id, { force: true })
-  assert.equal(first.finding.summary, 'Verified finding 1')
-  assert.ok(first.finding.memoryId)
 
   const storeOptions = { filePath: join(directory, 'kernel-turn-traces.json'), allowsText, now }
   const traceStore = createKernelTurnTraceStore(storeOptions)
@@ -610,42 +589,16 @@ async function butlerAutonomyAndTurnTraces(context: ScenarioContext) {
         content: `Release reader unavailable\n${failureCalls === 1 ? knownCredential : shapedCredential}` }
     },
   }
-  const tools = createJarvisBuiltinTools({ storage, agentId, ownerUserId, now, goalTracker })
-  let goalCommand: Record<string, unknown> = {}
+  const tools = createJarvisBuiltinTools({ storage, agentId, ownerUserId, now })
   const kernel = createKernel(context, model(request => {
     if (request.messages.at(-1)?.role === 'tool') {
       return [{ type: 'usage', usage: { inputTokens: 80, cachedTokens: 20 } }, text('Tool check finished.')]
     }
-    if (request.messages.at(-1)?.content === 'Check release status') return [call(read.name, { query: 'fixture tool input' })]
-    return [call('shiloh_manage_goal', goalCommand)]
+    return [call(read.name, { query: 'fixture tool input' })]
   }), { toolResolver: () => [...tools, read], allowsOutputText: allowsText, sanitizeOutput: sanitizeFinalReplyText,
     onTurnTrace: trace => traceStore.record(trace) })
 
-  async function manage(action: string, fields: Record<string, unknown> = {}, goalId = goal.id) {
-    goalCommand = { goalId, action, ...fields }
-    const events: KernelStreamEvent[] = []
-    const result = await kernel.runTurn(ownerTurn(context, `manage-${action}`, 'Manage the release goal'), event => events.push(event))
-    assert.equal(result.status, 'completed')
-    const output = toolResult(events, 'shiloh_manage_goal')
-    assert.equal(output.status, 'succeeded', output.content)
-    return JSON.parse(output.content) as { goal: TrackedGoalDto; finding?: GoalTrackFinding }
-  }
-
   try {
-    const update = await manage('run_now', { force: true })
-    assert.equal(update.finding?.summary, 'Verified finding 2')
-    assert.ok(update.finding.memoryId)
-    assert.deepEqual(pages, [fixtureUrl, fixtureUrl])
-    assert.deepEqual(excerpts, Array(2).fill('The Aurora release notes confirm the rollout.'))
-    assert.equal((await storage.longTerm.getEntry(update.finding.memoryId))?.supersedesId, first.finding.memoryId)
-    assert.equal((await storage.longTerm.getEntry(first.finding.memoryId))?.status, 'superseded')
-    assert.equal((await manage('update', { intervalHours: 6 })).goal.intervalHours, 6)
-    assert.equal((await manage('pause')).goal.status, 'paused')
-    assert.equal((await manage('resume')).goal.status, 'active')
-    assert.equal((await manage('complete')).goal.status, 'completed')
-    const other = await goalTracker.createGoal({ title: 'Beacon', objective: 'Track Beacon announcements' })
-    assert.equal((await manage('cancel', {}, other.id)).goal.status, 'cancelled')
-
     for (const id of ['release-failed', 'release-unknown']) {
       assert.equal((await kernel.runTurn(ownerTurn(context, id, 'Check release status'))).status, 'completed')
     }
@@ -657,26 +610,10 @@ async function butlerAutonomyAndTurnTraces(context: ScenarioContext) {
     'Trace file should exclude credentials and tool arguments')
   const reopened = createKernelTurnTraceStore(storeOptions)
   const traces = await reopened.listTraces({ agentId, scopeKey: serializeUnifiedScopeKey(ownerScope) })
-  assert.equal(traces.length, 8)
+  assert.equal(traces.length, 2)
   const releaseTraces = traces.filter(({ turnId }) => turnId.startsWith('release-'))
   assert.deepEqual(releaseTraces.map(trace => trace.toolCalls[0]?.status), ['unknown', 'failed'])
   assert.ok(releaseTraces.every(trace => trace.toolCalls[0]?.name === read.name && trace.usage?.cachedTokens === 20))
-
-  let reflectionFailures: readonly KernelTurnFailure[] = []
-  const reflection = createButlerReflectionService({ filePath: join(directory, 'reflection.json'), storage, agentId, ownerUserId, now,
-    getQuietHours: () => quietHours, getSettings: () => DEFAULT_WEEKLY_REFLECTION_SETTINGS, allowsText,
-    listRecentTurnFailures: sinceMs => reopened.listRecentTurnFailures(sinceMs, { agentId }),
-    modelProvider: model(request => {
-      const evidence = JSON.parse(request.messages[1]?.content ?? '{}') as { failureSamples: { turnFailures: KernelTurnFailure[] } }
-      reflectionFailures = evidence.failureSamples.turnFailures
-      return [text('- 检查重复失败的工具。\n- 核对结果待确认的调用。\n- 复查记忆更新。')]
-    }),
-  })
-  const report = await reflection.runReflection('manual', { now: at })
-  assert.deepEqual(reflectionFailures.map(({ turnId, failedTools }) => ({ turnId, failedTools })), [
-    { turnId: 'release-failed', failedTools: [read.name] }, { turnId: 'release-unknown', failedTools: [read.name] },
-  ])
-  assert.ok(report.suggestions.some(suggestion => suggestion.kind === 'workflow_tip' && suggestion.title.includes(read.name)))
 }
 
 const scenarios = {

@@ -15,16 +15,15 @@ import type { AgentConsoleAuthPort, AgentConsoleService } from '../../packages/c
 import type { StreamingModelProvider } from '../../packages/plugin-sdk/contracts/agentKernel.js'
 import type { DeviceNodeGateway } from '../../packages/plugin-sdk/contracts/deviceGateway.js'
 import type { CrossDeviceOrchestratorPort } from '../../packages/core/contracts/deviceOta.js'
-import type { LivingMemoryStore, ShilohJournalEntry, VibeFeedbackSample } from '../../packages/plugin-sdk/contracts/livingMemory.js'
+import type { LivingMemoryStore, VibeFeedbackSample } from '../../packages/plugin-sdk/contracts/livingMemory.js'
 import type { VoiceSessionEvent } from '../../packages/plugin-sdk/contracts/voiceSession.js'
 import { createJarvisEventBus } from '../../packages/core/control-plane/events/infrastructure/jarvisEventBus.js'
 import { createAgentKernel } from '../../packages/core/kernel/infrastructure/agentKernel.js'
-import { createShilohJournalService } from '../../plugins/persona-living/modules/memory/infrastructure/shilohJournalService.js'
 import { createAgentSecretTextCheck } from '../../plugins/channel-qq/modules/messaging/infrastructure/agentSecretText.js'
 import { serveFrontend } from '../../apps/server/modules/platform/infrastructure/console/frontendStatic.js'
 import { DEFAULT_JARVIS_SETTINGS } from '../../apps/server/modules/storage/infrastructure/jarvisSettingsStore.js'
 import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
-import { createVoiceSessionController } from '../../apps/server/modules/voice/infrastructure/voiceSessionController.js'
+import { createVoiceSessionController } from '../../plugins/channel-voice/voiceSessionController.js'
 
 const SECRET = 'sk-wave-r1d-host-secret-987654'
 const TOKEN = 'wave-r1d-console-token'
@@ -264,7 +263,7 @@ test('P0-WEB1: voice turn blocks forbidden transcript, screens cross-chunk secre
   assert.equal(revokedErr?.message, '语音回合执行失败，请稍后重试')
 })
 
-test('P0-WEB2: vibe cross-agent IDOR returns 404/409, delete requires agentId, and journal generate enforces ensureCurrent', async t => {
+test('P0-WEB2: vibe cross-agent IDOR returns 404/409 and delete requires agentId', async t => {
   const samples = new Map<string, VibeFeedbackSample>([
     ['other-sample', {
       id: 'other-sample',
@@ -281,15 +280,6 @@ test('P0-WEB2: vibe cross-agent IDOR returns 404/409, delete requires agentId, a
   ])
 
   const livingMemory = {
-    async createOpenLoop() { throw new Error('unused') },
-    async listDueOpenLoops() { return [] },
-    async listOpenLoops() { return [] },
-    async updateOpenLoopStatus() { return null },
-    async expireDueOpenLoops() { return { expiredCount: 0 } },
-    async purgeOpenLoopsBySubject() { return { deletedCount: 0 } },
-    async saveJournalEntry() { throw new Error('unused') },
-    async getJournalEntry() { return null },
-    async listJournalEntries() { return [] },
     async saveVibeSample(input) {
       if (input.id) {
         const existing = samples.get(input.id)
@@ -325,25 +315,9 @@ test('P0-WEB2: vibe cross-agent IDOR returns 404/409, delete requires agentId, a
     async getInnerState() { return null },
     async upsertInnerState() {},
     async updateInnerState() { throw new Error('Unexpected inner state update') },
-    async recordOwnerReplied() {},
+    async getEnergyMoodState() { return null },
+    async updateEnergyMoodState() { throw new Error('Unexpected energy and mood update') },
   } satisfies LivingMemoryStore
-
-  let journalEnsureCurrentPassed = false
-  let journalShouldRevoke = true
-  const journalService = {
-    async generateTodayJournal(options?: { ensureCurrent?: () => void }) {
-      journalEnsureCurrentPassed = typeof options?.ensureCurrent === 'function'
-      if (journalShouldRevoke) {
-        options?.ensureCurrent?.()
-      }
-      return {
-        id: 'j1', agentId: AGENT_ID, dayKey: '2026-12-10', entryText: '今天很踏实。',
-        mood: 'cozy', sourceSummaryJson: '{}', createdAt: BASE_TIME,
-      } satisfies ShilohJournalEntry
-    },
-    async getEntry() { return null },
-    async listEntries() { return [] },
-  }
 
   const servicesWithoutAgent = createStandalonePhase9ConsoleServices({ livingMemory })
   const deleteWithoutAgent = servicesWithoutAgent.find(s => s.operation === 'jarvis.vibe.delete')!
@@ -358,7 +332,6 @@ test('P0-WEB2: vibe cross-agent IDOR returns 404/409, delete requires agentId, a
   const { api } = await startConsole(t, createStandalonePhase9ConsoleServices({
     agentId: AGENT_ID,
     livingMemory,
-    journalService,
     allowsText,
     now: () => BASE_TIME,
   }))
@@ -372,81 +345,6 @@ test('P0-WEB2: vibe cross-agent IDOR returns 404/409, delete requires agentId, a
   const saveRes = await api('POST', '/vibe-samples', { id: 'other-sample', preferredExample: '篡改示例' })
   assert.equal(saveRes.status, 409)
   assert.equal(samples.get('other-sample')?.preferredExample, '你好呀')
-
-  // Journal generate passes ensureCurrent
-  journalShouldRevoke = true
-  const journalRes = await api('POST', '/journal/generate', { force: true })
-  assert.equal(journalRes.status, 200)
-  assert.equal(journalEnsureCurrentPassed, true)
-})
-
-test('P0-WEB2: shilohJournalService enforces ensureCurrent before save and falls back cleanly on JSON missing entry', async t => {
-  const storage = createSqliteUnifiedStorage({ filename: ':memory:', now: BASE_TIME })
-  t.after(() => storage.close())
-  const ownerScope = { trustDomain: 'owner' as const, agentId: AGENT_ID, scopeKind: 'owner' as const, scopeId: 'web:default' }
-  await storage.working.appendMessage({
-    scope: ownerScope,
-    role: 'user',
-    senderId: OWNER_ID,
-    senderName: 'Owner',
-    text: '今天一起修好了几个安全问题。',
-    createdAt: BASE_TIME - 60_000,
-  })
-
-  let modelOutput = JSON.stringify({ mood: 'calm' }) // missing `entry`
-  const modelProvider: StreamingModelProvider = {
-    async *streamCompletion() {
-      yield { type: 'text_delta', delta: modelOutput }
-      yield { type: 'done', finishReason: 'stop' }
-    },
-  }
-
-  let savedCount = 0
-  const baseLiving = storage.living!
-  const wrappedLiving: LivingMemoryStore = {
-    ...baseLiving,
-    saveJournalEntry(input) {
-      savedCount++
-      return baseLiving.saveJournalEntry(input)
-    },
-  }
-
-  const service = createShilohJournalService({
-    livingMemory: wrappedLiving,
-    storage,
-    agentId: AGENT_ID,
-    ownerScope,
-    getQuietHours: () => DEFAULT_JARVIS_SETTINGS.quietHours,
-    modelProvider,
-    resolveModel: () => 'test-model',
-    allowsText,
-    now: () => BASE_TIME,
-  })
-
-  // Malformed JSON missing `entry` must fall back instead of persisting raw JSON
-  const fallbackEntry = await service.generateTodayJournal({ force: true, now: BASE_TIME })
-  assert.ok(fallbackEntry)
-  assert.equal(fallbackEntry.entryText.trim().startsWith('{'), false)
-  assert.match(fallbackEntry.entryText, /今天/)
-
-  // Broken JSON string starting with `{` must also fall back
-  modelOutput = '{"entry": broken'
-  const brokenJsonEntry = await service.generateTodayJournal({ force: true, now: BASE_TIME })
-  assert.ok(brokenJsonEntry)
-  assert.equal(brokenJsonEntry.entryText.trim().startsWith('{'), false)
-
-  // ensureCurrent throwing before save prevents persistence
-  const savedBefore = savedCount
-  modelOutput = JSON.stringify({ entry: '今晚很安静，一切顺利。', mood: 'warm' })
-  await assert.rejects(
-    service.generateTodayJournal({
-      force: true,
-      now: BASE_TIME,
-      ensureCurrent: () => { throw new Error('session_revoked') },
-    }),
-    /session_revoked/u,
-  )
-  assert.equal(savedCount, savedBefore)
 })
 
 test('P0-WEB2: stored secrets in approvals, memories, and live events are scrubbed per-record and write endpoints reject secrets', async t => {
@@ -528,7 +426,7 @@ test('P0-WEB2: stored secrets in approvals, memories, and live events are scrubb
       agentId: AGENT_ID, eventBus, deviceGateway: mockGateway, ownerUserId: OWNER_ID, allowsText, now: () => BASE_TIME,
     }),
     ...createStandalonePhase4ConsoleServices({
-      agentId: AGENT_ID, ownerUserId: OWNER_ID, zones: [], eventBus, allowsText,
+      agentId: AGENT_ID, ownerUserId: OWNER_ID, allowsText,
       pushRouter: { async send() { return [] }, getStats: () => ({ sent: 0, failed: 0, deferred: 0 }) } as never,
       now: () => BASE_TIME,
     }),
@@ -580,10 +478,7 @@ test('P0-WEB2: stored secrets in approvals, memories, and live events are scrubb
   // Write endpoints reject secrets with 400
   assert.equal((await api('PUT', `/memories/${taintedMem.id}`, { content: `secret ${SECRET}` })).status, 400)
   assert.equal((await api('PUT', `/memories/${taintedMem.id}`, { content: 'safe', tags: [SECRET] })).status, 400)
-  assert.equal((await api('POST', '/events/webhook/test-src', { title: 't', summary: `s ${SECRET}` })).status, 400)
-  assert.equal((await api('POST', '/events/webhook/test-src', { title: 't', summary: 's', payload: { k: SECRET } })).status, 400)
   assert.equal((await api('POST', '/mobile/push/test', { title: SECRET, body: 'ok' })).status, 400)
-  assert.equal((await api('POST', '/mobile/location', { deviceId: SECRET, latitude: 1, longitude: 1 })).status, 400)
   assert.equal((await api('POST', '/devices/tasks', { targetDeviceId: 'dev-1', title: 't', instruction: SECRET })).status, 400)
   assert.equal((await api('POST', '/devices/dev-1/notify', { title: SECRET, message: 'hi' })).status, 400)
 })

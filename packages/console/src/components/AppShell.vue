@@ -2,7 +2,7 @@
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter, RouterView } from 'vue-router'
 import { NButton, NInput, NModal, NDrawer, NDrawerContent, NAlert, useMessage } from 'naive-ui'
-import { ArrowUpRight, Boxes, ImagePlus, Check, ChevronDown, ChevronRight, Command, KeyRound, Languages,
+import { ArrowUpRight, ImagePlus, Check, ChevronDown, ChevronRight, Command, KeyRound, Languages,
   LockKeyhole, LogOut, Menu, MessageSquare, MessagesSquare, Moon, MoreHorizontal, Monitor, PanelLeft,
   Search, Settings, ShieldCheck, Sparkles, Sun, Zap } from 'lucide-vue-next'
 import { api, authState, clearToken } from '../lib/api'
@@ -18,6 +18,7 @@ import { workflowDraft } from '../domains/tasks/workflow/workflowDraft'
 import WorkflowDraftDialog from '../domains/tasks/workflow/WorkflowDraftDialog.vue'
 import PlatformToolDialog from './PlatformToolDialog.vue'
 import ConsoleSidebar from './ConsoleSidebar.vue'
+import HesperaMark from './HesperaMark.vue'
 import { navigationSections, settingsLink, type PluginPage } from '../lib/shellNavigation'
 import { post, publicError, useDomainResource } from '../domains/resource'
 import { usePluginLabels } from '../lib/pluginLabels'
@@ -56,8 +57,7 @@ const accounts = ref<any[]>([]),
   passwordError = ref('')
 const extras = computed(() => ([
   ['/workspace/chat','chatTools'], ['/personas','profiles'], ['/tasks/automation','automation'], ['/devices/access','access'],
-  ['/models/providers','integration'], ['/plugins/extensions','extension'], ['/memory','history'], ['/channels','connections'],
-  ['/overview/storage','storage']
+  ['/models/providers','integration'], ['/plugins/extensions','extension'], ['/memory','history'], ['/channels','connections']
 ] as const).map(([path,key])=>({path, label:t(`shell.${key}`), icon: ArrowUpRight, hint:t('shell.more')})))
 const navLinks = [...navigationSections.flatMap((section) => section.links.flatMap(link => [link, ...(link.children ?? [])])), settingsLink]
 const primary = computed(() => [...new Map(navLinks.map(link => [link.to, link])).values()].map(link => ({
@@ -123,7 +123,7 @@ const results = computed(() => {
     ...accounts.value
       .filter((item) => item.account)
       .map((item) => ({
-        path: `/robots/accounts/${item.account}`,
+        path: '/robots',
         label: botLabel(item.account, item.nickname),
         hint: '机器人账号',
         icon: MessagesSquare
@@ -225,7 +225,7 @@ onBeforeUnmount(() => {
   <div class="console-shell sh-console" :data-compact="compact || undefined">
     <aside class="desktop-sidebar">
       <div class="sidebar-brand">
-        <RouterLink to="/overview" class="brand" aria-label="Shiloh"><span class="brand-mark"><Boxes :size="21"/></span><span class="brand-label">Shiloh</span></RouterLink>
+        <RouterLink to="/overview" class="brand" aria-label="Shiloh"><span class="brand-mark"><HesperaMark /></span><span class="brand-label">Shiloh</span></RouterLink>
         <button class="top-action sidebar-toggle" type="button" :aria-label="t(compact ? 'workbench.expand' : 'workbench.collapse')" @click="compact = !compact"><PanelLeft :size="16" /></button>
       </div>
       <ConsoleSidebar :compact="compact" :badges="badges" :pins="pins" />
@@ -351,7 +351,7 @@ onBeforeUnmount(() => {
 .desktop-sidebar { padding:12px 10px; overflow:hidden; gap:12px; }
 .sidebar-brand { display:flex; align-items:center; justify-content:space-between; gap:4px; }
 .sh-console .brand { padding:0 4px; }
-.sh-console .brand-mark { background:var(--sh-brand);color:white; }
+.sh-console .brand-mark { background:transparent; border:0; padding:0; overflow:hidden; }
 .sidebar-footer { display:grid; gap:6px; border-top:1px solid var(--sh-border); padding-top:8px; }
 .sidebar-footer .build-info { margin:0; text-align:center; font-size:11px; }
 [data-compact] .sidebar-brand { flex-direction:column; }

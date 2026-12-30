@@ -194,6 +194,9 @@ export interface MemoryProvenance {
 }
 
 export interface LongTermMemoryInput {
+  /** Resolve a duplicate transactionally before inserting a new memory. */
+  readonly deduplicate?: 'refresh' | 'keep'
+  readonly expectedVersion?: number
   readonly id?: string
   readonly scope: UnifiedScopeKey
   readonly kind: LongTermMemoryKind
@@ -252,6 +255,9 @@ export interface MemoryRedactionRule {
 
 export interface HybridSearchQuery {
   readonly viewerScope: UnifiedScopeKey
+  readonly entryId?: string
+  readonly statuses?: readonly MemoryLifecycleStatus[]
+  readonly offset?: number
   readonly queryText: string
   readonly queryEmbedding?: readonly number[]
   readonly embeddingModel?: string
@@ -263,6 +269,9 @@ export interface HybridSearchQuery {
   readonly exactScopeOnly?: boolean
   readonly entryTrustDomain?: TrustDomain
   readonly entryScopeKind?: UnifiedScopeKind
+  /** Owner management view across scopes belonging to the same signed-in owner. */
+  readonly ownerWide?: boolean
+  readonly includeExpiredHistory?: boolean
   readonly limit?: number
   readonly now?: number
   /** Access timestamps are updated by default when now is supplied. */
@@ -282,23 +291,47 @@ export interface MemoryRetentionPolicy {
   readonly purgeArchivedAfterMs: number
 }
 
+export interface LongTermMemoryListFilter {
+  readonly viewerScope: UnifiedScopeKey
+  readonly kinds?: readonly LongTermMemoryKind[]
+  readonly subjectId?: string
+  readonly statuses?: readonly MemoryLifecycleStatus[]
+  readonly includePortableCrossScope?: boolean
+  readonly exactScopeOnly?: boolean
+  readonly entryTrustDomain?: TrustDomain
+  readonly entryScopeKind?: UnifiedScopeKind
+  /** Owner management view across scopes belonging to the same signed-in owner. */
+  readonly ownerWide?: boolean
+  readonly includeExpiredHistory?: boolean
+  readonly includeEmbeddings?: boolean
+  readonly limit?: number
+  readonly now?: number
+  readonly entryId?: string
+  readonly offset?: number
+  readonly missingEmbedding?: boolean
+}
+
+export interface MemoryResultPage<T> {
+  readonly items: T[]
+  readonly total: number
+}
+
 export interface LongTermMemoryStore {
   getDeletionGeneration?(agentId: string): Promise<number>
   upsertEntry(input: LongTermMemoryInput): Promise<LongTermMemoryEntry>
+  findExactEntry?(input: Pick<LongTermMemoryInput, 'scope' | 'kind' | 'subjectId' | 'content' | 'now'>): Promise<LongTermMemoryEntry | null>
   getEntry(id: string): Promise<LongTermMemoryEntry | null>
-  listEntries(filter: {
-    readonly viewerScope: UnifiedScopeKey
-    readonly kinds?: readonly LongTermMemoryKind[]
-    readonly subjectId?: string
-    readonly statuses?: readonly MemoryLifecycleStatus[]
-    readonly includePortableCrossScope?: boolean
-    readonly exactScopeOnly?: boolean
-    readonly entryTrustDomain?: TrustDomain
-    readonly entryScopeKind?: UnifiedScopeKind
-    readonly includeEmbeddings?: boolean
-    readonly limit?: number
-    readonly now?: number
-  }): Promise<LongTermMemoryEntry[]>
+  listEntries(filter: LongTermMemoryListFilter): Promise<LongTermMemoryEntry[]>
+  getHealth?(filter: LongTermMemoryListFilter): Promise<{ active: number; missingEmbeddings: number; peakScopeEntries: number }>
+  listEntriesPage?(filter: LongTermMemoryListFilter): Promise<MemoryResultPage<LongTermMemoryEntry>>
+  hybridSearchPage?(query: HybridSearchQuery): Promise<MemoryResultPage<HybridSearchHit>>
+  setEntryStatus?(id: string, options: {
+    readonly scope: UnifiedScopeKey
+    readonly expectedVersion: number
+    readonly expectedDeletionGeneration?: number
+    readonly status: 'active' | 'archived'
+    readonly now: number
+  }): Promise<LongTermMemoryEntry | null>
   hybridSearch(query: HybridSearchQuery): Promise<HybridSearchHit[]>
   recordRedaction(rule: Omit<MemoryRedactionRule, 'updatedAt'> & { readonly updatedAt: number }): Promise<MemoryRedactionRule>
   getRedactions(agentId: string, subjectId?: string): Promise<MemoryRedactionRule[]>
@@ -308,6 +341,7 @@ export interface LongTermMemoryStore {
   /** Adds a missing vector to the reviewed version without changing the memory content or lineage. */
   addEntryEmbedding?(id: string, options: {
     readonly agentId: string
+    readonly expectedDeletionGeneration?: number
     readonly expectedVersion: number
     readonly embedding: readonly number[]
     readonly embeddingModel: string
@@ -330,6 +364,8 @@ export type UnifiedCommitmentStatus =
   | 'cancelled'
 
 export interface CommitmentCreateInput {
+  /** Reserved for trusted platform authorization. */
+  readonly platformDispatch?: boolean
   readonly executionClass?: CommitmentExecutionClass
   readonly id?: string
   readonly agentId: string
@@ -348,6 +384,10 @@ export interface CommitmentCreateInput {
 }
 
 export interface CommitmentRecord {
+  readonly platformDispatch?: boolean
+  readonly imported?: boolean
+  /** Original due time for the current occurrence. Retries only move scheduleAt. */
+  readonly occurrenceAt?: number
   readonly executionClass: CommitmentExecutionClass
   readonly id: string
   readonly agentId: string
@@ -409,6 +449,7 @@ export interface UnifiedCommitmentStore {
     readonly limit?: number
     readonly agentId?: string
     readonly additionalOwnerReminderAgentIds?: readonly string[]
+    readonly platformOwnerUserId?: string
   }): Promise<CommitmentRecord[]>
   renewLease(id: string, leaseOwner: string, leaseUntil: number, now: number): Promise<boolean>
   /** Transitions `claimed` -> `executing` and persists pre-dispatch SHA-256 proof BEFORE side effects. */
@@ -430,12 +471,16 @@ export interface UnifiedCommitmentStore {
     readonly leaseOwner: string
     readonly reason: string
     readonly retryAt?: number
+    readonly resultJson?: string
+    /** Quiet hours defer the same occurrence without counting an attempt. */
+    readonly defer?: boolean
     readonly now: number
   }): Promise<CommitmentRecord | null>
   markUnknown(input: {
     readonly id: string
     readonly leaseOwner?: string
     readonly reason: string
+    readonly resultJson?: string
     readonly now: number
   }): Promise<CommitmentRecord | null>
   /**
@@ -443,7 +488,7 @@ export interface UnifiedCommitmentStore {
    * - Expired `claimed` (side effect never started) -> returned to `pending`.
    * - Expired `executing` (side effect outcome uncertain) -> transitioned to `unknown` (NEVER auto-replayed).
    */
-  reapExpiredLeases(now: number): Promise<{ requeued: number; markedUnknown: number }>
+  reapExpiredLeases(now: number, platform?: { readonly agentId: string; readonly ownerUserId: string }): Promise<{ requeued: number; markedUnknown: number }>
   approveAndClaim(input: {
     readonly id: string
     readonly agentId: string
@@ -464,7 +509,14 @@ export interface UnifiedCommitmentStore {
   }): Promise<CommitmentRecord | null>
   approve(id: string, now: number): Promise<CommitmentRecord | null>
   reject(id: string, reason: string, now: number): Promise<CommitmentRecord | null>
-  cancel(id: string, reason: string, now: number): Promise<CommitmentRecord | null>
+  cancel(id: string, reason: string, now: number, expectedVersion?: number): Promise<CommitmentRecord | null>
+  retryFailedReminder?(input: {
+    readonly id: string
+    readonly expectedVersion: number
+    readonly now: number
+    readonly requirePlatformDispatch?: boolean
+  }): Promise<CommitmentRecord | null>
+  cleanupTerminal?(now: number, limit?: number): Promise<number>
   purgeSubject(agentId: string, createdBy: string, target?: UnifiedScopeKey, now?: number): Promise<{ cancelled: number }>
 }
 

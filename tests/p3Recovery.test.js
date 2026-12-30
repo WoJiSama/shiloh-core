@@ -25,6 +25,10 @@ test('platform logical archive restores frozen authority, workflow and unknown a
     await db.execute('INSERT INTO platform_users VALUES (?,?,?,?,?,?,?)', [...scoped, 'owner', 'owner', 1, 1])
     await db.execute('INSERT INTO identity_bindings VALUES (?,?,?,?,?,?,?)', [...scoped, 'external', 'owner', 'channel', 0])
     await db.execute('INSERT INTO channel_nodes VALUES (?,?,?,?,?,?,?)', [...scoped, 'node', '{}', 1, 0])
+    for (const status of [-2, -1, 0, 42]) {
+      await db.execute('INSERT INTO platform_notices VALUES (?,?,?,?,?,?,?,?)',
+        [...scoped, 'notice-' + status, 'morning_report', '{"message":"synthetic"}', 1, status])
+    }
     await db.execute('INSERT INTO platform_devices VALUES (?,?,?,?,?,?,?)', [...scoped, 'node-1', '{}', 0, 1])
     await db.execute('INSERT INTO account_budgets VALUES (?,?,?,?,?,?,?)', [...scoped, 'budget', 5, 1, 0])
     await db.execute('INSERT INTO account_reservations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -46,11 +50,14 @@ test('platform logical archive restores frozen authority, workflow and unknown a
   assert.equal(verified.rows, report.rows)
   const restored = await runPlatformRecovery(['restore', '--offline', '--snapshot', snapshot, '--file', target], options)
   assert.equal(restored.frozen.p3_memory_commitments, 1)
+  assert.equal(restored.frozen.platform_notices, 2)
   assert.ok(!JSON.stringify(restored).includes('synthetic confidential title'))
   await assert.rejects(runPlatformRecovery(['restore', '--offline', '--snapshot', snapshot, '--file', target], options), /already exists/u)
   const local = new DatabaseSync(target)
   try {
     assert.equal(verifyPlatformState(local), 34)
+    assert.deepEqual(local.prepare('SELECT delivered_ms FROM platform_notices ORDER BY delivered_ms').all()
+      .map(row => row.delivered_ms), [-1, -1, -1, 42])
     assert.equal(local.prepare('SELECT state_code FROM account_reservations').get().state_code, 'UNKNOWN')
     assert.equal(local.prepare('SELECT held_units FROM account_budgets').get().held_units, 1)
     assert.ok(local.prepare('SELECT disabled_ms FROM channel_nodes').get().disabled_ms > 0)

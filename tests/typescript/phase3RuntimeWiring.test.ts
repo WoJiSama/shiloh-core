@@ -9,13 +9,10 @@ import { createStandaloneJarvisRuntime } from '../../apps/server/bootstrap/stand
 import { routeStandaloneQqMessage, routeStandaloneQqNudge } from '../../apps/server/bootstrap/standaloneQqMessageIngress.js'
 import type { AgentConsoleAuthPort, AgentConsolePrincipal } from '../../packages/core/contracts/agentConsole.js'
 import type { DeviceGatewayFrame } from '../../packages/plugin-sdk/contracts/deviceGateway.js'
-import type { OpenLoopRecord, ShilohJournalEntry, VibeFeedbackSample } from '../../packages/plugin-sdk/contracts/livingMemory.js'
+import type { VibeFeedbackSample } from '../../packages/plugin-sdk/contracts/livingMemory.js'
 import type { QqKernelRouterPort } from '../../packages/plugin-sdk/contracts/qqKernelChannel.js'
 import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
 import { DEFAULT_QQ_KERNEL_SETTINGS } from '../../plugins/channel-qq/modules/qqChannel/domain/qqParticipationPolicy.js'
-import {
-  DEFAULT_BUTLER_BRIEFING_SETTINGS, DEFAULT_GOAL_TRACKING_SETTINGS, DEFAULT_WEEKLY_REFLECTION_SETTINGS,
-} from '../../apps/server/modules/storage/infrastructure/jarvisSettingsStore.js'
 
 const agentId = 'shiloh-w3'
 const ownerUserId = 'owner-w3'
@@ -48,7 +45,7 @@ function sseReply(text: string): Response {
   return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
 }
 
-test('onMoodDetected updates both moodService and persona mood extension; open loops surface once', async t => {
+test('onMoodDetected updates both moodService and persona mood extension', async t => {
   const dir = await tempDir(t)
   const capturedPrompts: string[] = []
   let callIndex = 0
@@ -69,18 +66,8 @@ test('onMoodDetected updates both moodService and persona mood extension; open l
   })
   try {
     assert.ok(runtime.storage.living, 'SQLite v6 should expose living memory store')
-    const { record: loop } = await runtime.storage.living.createOpenLoop({
-      agentId,
-      scope: ownerScope,
-      subjectId: ownerUserId,
-      topic: '牙医复诊',
-      contextExcerpt: '约了周三下午去检查',
-      followUpAfter: baseNow - 60_000,
-      expiresAt: baseNow + 86_400_000,
-      now: baseNow - 120_000,
-    })
 
-    // Turn 1: emits [[mood:happy]] and surfaces the due open loop once.
+    // Turn 1: emits [[mood:happy]].
     const first = await runtime.kernel.runTurn({
       turnId: 'w3-turn-1',
       platform: 'web',
@@ -94,18 +81,12 @@ test('onMoodDetected updates both moodService and persona mood extension; open l
     assert.equal(first.status, 'completed')
     assert.equal(first.detectedMood, 'happy')
     assert.equal(first.replyText, '听起来超棒！')
-    assert.match(capturedPrompts[0] ?? '', /【轻挂念，仅供参考】/)
-    assert.match(capturedPrompts[0] ?? '', /牙医复诊/)
 
     // Allow fire-and-forget onMoodDetected hook to flush.
     await new Promise(resolve => setTimeout(resolve, 10))
     assert.equal(runtime.getMoodSnapshot().mood, 'happy')
 
-    const updatedLoop = (await runtime.storage.living.listOpenLoops({ agentId, subjectId: ownerUserId }))
-      .find(item => item.id === loop.id)
-    assert.equal(updatedLoop?.status, 'mentioned')
-
-    // Turn 2: mood persona extension is now active, and the mentioned open loop does NOT repeat.
+    // Turn 2: mood persona extension is now active.
     const second = await runtime.kernel.runTurn({
       turnId: 'w3-turn-2',
       platform: 'web',
@@ -118,7 +99,6 @@ test('onMoodDetected updates both moodService and persona mood extension; open l
     })
     assert.equal(second.status, 'completed')
     assert.ok(second.activePersonaExtensions.includes('mood'), `expected mood extension in ${second.activePersonaExtensions.join(',')}`)
-    assert.doesNotMatch(capturedPrompts[1] ?? '', /牙医复诊/)
   } finally {
     await runtime.close()
   }
@@ -138,7 +118,7 @@ test('persona-free owner chat leaves the mood and living dialogue state untouche
   try {
     const livingMemory = runtime.storage.living
     assert.ok(livingMemory)
-    for (const method of ['listVibeSamples', 'getInnerState', 'updateInnerState', 'listDueOpenLoops', 'recordOwnerReplied'] as const) {
+    for (const method of ['listVibeSamples', 'getEnergyMoodState', 'updateEnergyMoodState'] as const) {
       const spy = t.mock.method(livingMemory, method)
       t.after(() => assert.equal(spy.mock.callCount(), 0, method))
     }
@@ -157,48 +137,6 @@ test('persona-free owner chat leaves the mood and living dialogue state untouche
     await runtime.close()
   }
 })
-
-for (const personaLiving of [false, true]) {
-  test(`standalone butler runs each enabled schedule with personaLiving=${personaLiving}`, async t => {
-    t.mock.timers.enable({ apis: ['setInterval'] })
-    let at = baseNow - 3_600_000
-    const runtimeDir = await tempDir(t)
-    const runtime = createStandaloneJarvisRuntime({
-      dataDir: runtimeDir, agentId, ownerUserId, personaLiving, now: () => at,
-      resolveChatBackend: () => ({}),
-      async fetch() { throw new Error('No model should be called') },
-    })
-    try {
-      assert.equal(Boolean(runtime.innerLife), personaLiving)
-      assert.equal(Boolean(runtime.journalService), personaLiving)
-      const { schema, version, updatedAt, ...settings } = await runtime.settingsStore.load()
-      const saved = await runtime.settingsStore.save({
-        ...settings,
-        quietHours: { enabled: true, sleepFrom: 11, sleepTo: 13, timezoneOffsetHours: 8 },
-        briefing: { ...DEFAULT_BUTLER_BRIEFING_SETTINGS, enabled: true, morningHour: 12, respectQuietHours: false },
-        goalTracking: { ...DEFAULT_GOAL_TRACKING_SETTINGS, enabled: true, respectQuietHours: false },
-        weeklyReflection: { ...DEFAULT_WEEKLY_REFLECTION_SETTINGS, enabled: true, respectQuietHours: false, dayOfWeek: 4, hour: 12 },
-      }, { expectedVersion: version })
-      assert.ok(saved.ok)
-      const goal = await runtime.goalTracker.createGoal({ title: 'Track releases', objective: 'Check release notes', intervalHours: 1 })
-      at = baseNow
-      await Promise.all([runtime.start(), runtime.start()])
-      t.mock.timers.tick(60_000)
-      await Promise.all([runtime.goalTracker.waitForIdle(), runtime.briefingService.waitForIdle(), runtime.reflectionService.waitForIdle()])
-      assert.equal((await runtime.goalTracker.listGoals()).goals[0]?.runCount, 1)
-      assert.equal(runtime.briefingService.getLastReport()?.delivered, true)
-      assert.equal((await runtime.reflectionService.listReports())[0]?.delivered, true)
-      t.mock.timers.tick(60_000)
-      await runtime.closeTransports()
-      const goals = await runtime.goalTracker.listGoals()
-      assert.equal(goals.goals.find(item => item.id === goal.id)?.runCount, 1)
-      assert.equal((await runtime.reflectionService.listReports()).length, 1)
-      assert.equal((await runtime.storage.working.listRecentMessages(ownerScope)).length, 2)
-    } finally {
-      await runtime.close()
-    }
-  })
-}
 
 test('companion_presence Flow Guard defers non-critical bubbles and flushes one merged summary on return to normal', async t => {
   const dir = await tempDir(t)
@@ -313,6 +251,7 @@ test('Phase 9 console routes handle journal, vibe samples (flowing into persona 
   await mkdir(frontendDir)
   await writeFile(join(frontendDir, 'index.html'), '<!doctype html><title>Shiloh</title>')
   const capturedSystems: string[] = []
+  const capturedReferences: string[] = []
   const exposedPublicTools: string[][] = []
   const runtime = createStandaloneJarvisRuntime({
     dataDir: dir,
@@ -339,6 +278,7 @@ test('Phase 9 console routes handle journal, vibe samples (flowing into persona 
       }
       const sys = body.messages?.filter(m => m.role === 'system').map(m => m.content).join('\n') ?? ''
       capturedSystems.push(sys)
+      capturedReferences.push(body.messages?.filter(m => m.role === 'user' && m.content.includes('本轮参考上下文')).map(m => m.content).join('\n') ?? '')
       exposedPublicTools.push((body.tools ?? []).map(tool => tool.function.name))
       return sseReply('收到啦！')
     },
@@ -368,28 +308,10 @@ test('Phase 9 console routes handle journal, vibe samples (flowing into persona 
       return { status: res.status, value: await res.json() as T }
     }
 
-    // Seed message evidence + open loop for journal & openLoops routes.
+    // Seed message evidence.
     await runtime.storage.working.appendMessage({
       scope: ownerScope, senderId: ownerUserId, senderName: 'Owner', role: 'user', text: '今天把第三期联调跑通啦', createdAt: baseNow,
     })
-    await runtime.storage.living!.createOpenLoop({
-      agentId, scope: ownerScope, subjectId: ownerUserId, topic: '部署检查',
-      followUpAfter: baseNow + 3_600_000, expiresAt: baseNow + 86_400_000, now: baseNow,
-    })
-
-    // Journal generate & read
-    const generated = await api<{ ok: boolean; entry: ShilohJournalEntry }>('POST', '/journal/generate', { force: true })
-    assert.equal(generated.status, 200)
-    assert.equal(generated.value.ok, true)
-    assert.match(generated.value.entry.entryText, /今天聊得很开心/)
-    const journalList = await api<{ entries: ShilohJournalEntry[] }>('GET', '/journal?limit=5')
-    assert.equal(journalList.status, 200)
-    assert.equal(journalList.value.entries.length, 1)
-
-    // Open loops read
-    const loopsRes = await api<{ openLoops: OpenLoopRecord[] }>('GET', '/open-loops?status=open&limit=10')
-    assert.equal(loopsRes.status, 200)
-    assert.equal(loopsRes.value.openLoops[0]?.topic, '部署检查')
 
     // Vibe sample save -> flows immediately into persona prompt!
     const savedVibe = await api<{ ok: boolean; sample: VibeFeedbackSample }>('POST', '/vibe-samples', {
@@ -416,7 +338,8 @@ test('Phase 9 console routes handle journal, vibe samples (flowing into persona 
       directlyAddressed: true,
       occurredAt: baseNow + 10_000,
     })
-    assert.match(capturedSystems[0] ?? '', /嗨，刚忙完呀，找我有啥事？/)
+    assert.doesNotMatch(capturedSystems[0] ?? '', /嗨，刚忙完呀，找我有啥事？/)
+    assert.match(capturedReferences[0] ?? '', /嗨，刚忙完呀，找我有啥事？/)
 
     // Delete vibe sample
     const deleted = await api<{ ok: boolean }>('DELETE', `/vibe-samples/${savedVibe.value.sample.id}`)
@@ -432,7 +355,7 @@ test('Phase 9 console routes handle journal, vibe samples (flowing into persona 
       scope: publicScope,
       senderId: 'stranger-1',
       senderName: 'Stranger',
-      text: '查一下群摘要和日记',
+      text: '查一下群摘要',
       directlyAddressed: true,
       occurredAt: baseNow + 20_000,
     })

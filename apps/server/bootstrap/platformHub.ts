@@ -23,6 +23,9 @@ import { AsyncAccountControlPlane } from '../../../packages/core/storage-sql/acc
 import { openPlatformChannels } from './platformChannels.js'
 import { openPlatformModels } from './platformModels.js'
 import { createPlatformConversation } from './platformConversation.js'
+import { platformMemoryOperations } from './platformMemoryOperations.js'
+import { createPlatformReminders } from './platformReminders.js'
+import { flushPlatformNotices } from './platformNotifications.js'
 import { createPlatformPreferences, readPlatformNotificationPolicy } from './platformPreferences.js'
 import { createPlatformTriggers } from './platformTriggers.js'
 import { createPlatformDevices } from './platformDevices.js'
@@ -223,7 +226,7 @@ export async function openPlatformHub(options: Options) {
       getPublicOrigin:()=>transportState.publicOrigin })
     const preferences = createPlatformPreferences({documents,allowsText,resolveExperienceScope:conversation.experienceScope,async noticeItems(){
       const rows=await db.query<{notice_kind:string;created_ms:number}>(
-        'SELECT notice_kind,created_ms FROM platform_notices WHERE '+partition+' ORDER BY created_ms DESC LIMIT 50',keys)
+        'SELECT notice_kind,created_ms FROM platform_notices WHERE '+partition+' AND delivered_ms>0 ORDER BY created_ms DESC LIMIT 50',keys)
       return rows.map(row=>({kind:row.notice_kind,at:Number(row.created_ms),count:1}))
     }})
     const policy=platformPolicy(db,auth)
@@ -351,6 +354,24 @@ export async function openPlatformHub(options: Options) {
       },
     }})
     drain.push(()=>channels.close())
+    function ensureWorker() {
+      if (!current()) throw new Error('Platform lease expired')
+    }
+    const authorizedStorage = memory.forAuthorizedWrites(async tx => {
+      ensureWorker()
+      await auth.assertCurrent(tx, scheduler)
+      ensureWorker()
+    })
+    let workerSettings = await preferences.settings()
+    const maintenanceMemory = platformMemoryOperations({
+      auth, actor: scheduler, models, storage: authorizedStorage, ensureCurrent: ensureWorker,
+      settings: () => workerSettings.memoryConsolidation,
+    })
+    const reminders = createPlatformReminders({
+      storage: authorizedStorage, agentId: identity.agentId, ownerUserId: scope.ownerUserId, channels, signal, current, allowsText,
+      settings: preferences.settings, authorize: maintenanceMemory.authorize,
+      async alert(message, key) { pet.alert(); await notice('reminder_failure', message, key) },
+    })
     async function execute(claim:WorkflowClaim, abort:AbortSignal) {
       const publish=(text:string)=>live.publish(claim.runId,claim.childId??claim.node.id,text)
       const deadline=AbortSignal.timeout(Math.max(1,claim.leaseUntilMs-Date.now()))
@@ -474,23 +495,22 @@ export async function openPlatformHub(options: Options) {
     async function flush() {
       await accounts.flushAlerts(scope,alert=>{pet.alert();return notice('account_disabled','模型密钥已停用，请检查号池。',alert.alertId)})
       if (log!==db) await budgets.flushUsage(scope,log)
-      if (!env.SHILOH_CHANNEL_NODES) return
-      const prefs=await readPlatformNotificationPolicy(documents)
-      if (prefs.morningBrief && prefs.localTime===prefs.morningTime) {
-        await notice('morning_report','早上好。当前在线电脑 '+devices.online().length+' 台。',prefs.localDate)
-      }
-      if (prefs.quiet || !(prefs.alerts || prefs.morningBrief)) return
-      const filter=prefs.alerts && prefs.morningBrief ? '' : prefs.alerts ? " AND notice_kind<>'morning_report'" : " AND notice_kind='morning_report'"
-      const rows=await db.query<{notice_id:string;notice_kind:string;payload_json:string}>(
-        'SELECT notice_id,notice_kind,payload_json FROM platform_notices WHERE '+partition+' AND delivered_ms=0'+filter+' ORDER BY created_ms LIMIT 32',keys)
-      for(const row of rows) {
-        const morning=row.notice_kind==='morning_report'
-        await channels.notify({kind:morning?'morning_report':'notification',text:JSON.parse(row.payload_json).message})
-        await db.execute('UPDATE platform_notices SET delivered_ms=? WHERE '+partition+' AND notice_id=?',[Date.now(),...keys,row.notice_id])
-      }
+      await flushPlatformNotices({
+        db, scope, channels, current, policy: () => readPlatformNotificationPolicy(documents),
+        enqueue: notice, online: () => devices.online().length, alert: () => pet.alert(),
+      })
     }
     let ticking:Promise<void>|undefined, lastProbe=Date.now(),pollAfter=''
     let background:Promise<void>|undefined
+    let reminderTick: Promise<unknown> | undefined
+    let memoryTick: Promise<unknown> | undefined
+    let nextConsolidation = 0
+    async function consolidate() {
+      workerSettings = await preferences.settings()
+      if (workerSettings.memoryConsolidation.enabled && current()) {
+        await maintenanceMemory.consolidator.consolidateIdleSessions({ signal })
+      }
+    }
     async function maintenance() {
       await flush()
       if (Date.now()-lastProbe>=60000) {
@@ -500,7 +520,12 @@ export async function openPlatformHub(options: Options) {
     }
     async function tick() {
       // A disconnected notification channel or log database cannot starve dispatch.
-      if (!background) background=maintenance().catch(()=>undefined).finally(()=>{background=undefined})
+      if (!background) background=maintenance().catch(()=>pet.alert()).finally(()=>{background=undefined})
+      if (!reminderTick) reminderTick = reminders.tick().catch(() => pet.alert()).finally(() => { reminderTick = undefined })
+      if (!memoryTick && Date.now() >= nextConsolidation) {
+        nextConsolidation = Date.now() + 60_000
+        memoryTick = consolidate().catch(() => pet.alert()).finally(() => { memoryTick = undefined })
+      }
       await triggers.idle().catch(()=>undefined)
       const clock=await readPlatformNotificationPolicy(documents)
       const now=new Date(clock.localDate+'T'+clock.localTime+':00Z')
@@ -522,11 +547,11 @@ export async function openPlatformHub(options: Options) {
     timer.unref()
     drain.push(async ()=>{
       clearInterval(timer)
-      await Promise.allSettled([...jobs.values(),ticking,background])
+      await Promise.allSettled([...jobs.values(),ticking,background,reminderTick,memoryTick])
       if(log!==db) while((await budgets.flushUsage(scope,log))===100) { /* empty durable outbox */ }
     })
     return { db,auth,engine,pet,policy,transport,inbox,projects,nodes,transfers,draft,pool,accounts,budgets,executions,devices,enrollment,channels,models,documents,memory,conversation,cache,live,
-      preferenceServices:preferences.services,github:triggers.github,observeQuota:triggers.observe,
+      jarvisSettings: preferences.settings, preferenceServices:preferences.services,github:triggers.github,observeQuota:triggers.observe,
       schedule,decide,current,close,dialect:db.dialect }
   } catch (error) { await close(); throw error }
 }

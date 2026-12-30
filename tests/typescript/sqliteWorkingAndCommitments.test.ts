@@ -219,7 +219,7 @@ test('file-backed WAL preserves working memory and dispatch state across reopen'
 
     const reopened = openUnifiedSqliteDatabase({ filename })
     try {
-      assert.equal(applyUnifiedSqliteMigrations(reopened, 1), 26)
+      assert.equal(applyUnifiedSqliteMigrations(reopened, 1), 30)
       assert.equal(reopened.prepare('PRAGMA journal_mode').get()?.journal_mode, 'wal')
       const working = createSqliteWorkingMemoryStore(reopened)
       const commitments = createSqliteCommitmentStore(reopened)
@@ -289,7 +289,8 @@ test('commitment idempotency is per agent and an omitted key permits distinct co
   const original = await store.create(commitment(owner, { idempotencyKey: '', title: 'Original' }))
   assert.equal(original.created, true)
   assert.match(original.record.id, /^[0-9a-f-]{36}$/)
-  assert.deepEqual(await store.create(commitment(device, { idempotencyKey: '', title: 'Replacement' })), {
+  await assert.rejects(store.create(commitment(device, { idempotencyKey: '', title: 'Replacement' })), /another scope/u)
+  assert.deepEqual(await store.create(commitment(owner, { idempotencyKey: '', title: 'Replacement' })), {
     record: original.record, created: false,
   })
   const differentAgent = await store.create(commitment(otherAgent, { idempotencyKey: '' }))

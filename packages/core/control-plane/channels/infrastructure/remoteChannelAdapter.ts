@@ -46,12 +46,17 @@ export function createRemoteChannelAdapter(input: {
           headers: { 'content-type': 'application/json', 'x-shiloh-channel-timestamp': timestamp,
             'x-shiloh-channel-signature': channelSignature(input.signingKey, 'outbound', input.nodeId, timestamp, body) },
         })
-        if (!result.ok || Number(result.headers.get('content-length')) > 4096) {
+        if (!result.ok) {
           await result.body?.cancel()
-          return { status: 'failed' }
+          return result.status === 408 || result.status >= 500
+            ? { status: 'failed', uncertain: true } : { status: 'failed' }
+        }
+        if (Number(result.headers.get('content-length')) > 4096) {
+          await result.body?.cancel()
+          return { status: 'failed', uncertain: true }
         }
         const stream = result.body?.getReader()
-        if (!stream) return { status: 'failed' }
+        if (!stream) return { status: 'failed', uncertain: true }
         const chunks: Uint8Array[] = []
         let length = 0
         try {
@@ -59,14 +64,15 @@ export function createRemoteChannelAdapter(input: {
             const { done, value } = await stream.read()
             if (done) break
             length += value.byteLength
-            if (length > 4096) return { status: 'failed' }
+            if (length > 4096) return { status: 'failed', uncertain: true }
             chunks.push(value)
           }
         } finally { await stream.cancel() }
         const payload: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        if (record(payload) && payload.status === 'failed') return { status: 'failed' }
         return record(payload) && payload.status === 'sent' && safeId(payload.messageId)
-          ? { status: 'sent', messageId: payload.messageId } : { status: 'failed' }
-      } catch { return { status: 'failed' } }
+          ? { status: 'sent', messageId: payload.messageId } : { status: 'failed', uncertain: true }
+      } catch { return { status: 'failed', uncertain: true } }
     },
   }
 }

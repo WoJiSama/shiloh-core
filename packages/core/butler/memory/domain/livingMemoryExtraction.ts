@@ -1,3 +1,4 @@
+import { normalizeLivingMemoryText } from '../../../../plugin-sdk/modules/storage/domain/vibeSamples.js'
 import type { GenericLifeInterest } from '../../../../plugin-sdk/contracts/personaExtension.js'
 import type { WorkingMessageRecord } from '../../../../plugin-sdk/contracts/unifiedStorage.js'
 import { normalizeGenericLifeInterests } from '../../../../plugin-sdk/modules/persona/domain/genericLifeInterests.js'
@@ -11,9 +12,7 @@ function boundedText(value: unknown, limit: number): string {
   return text.length <= limit && !CONTROL_CHARS.test(text) ? text : ''
 }
 
-export function normalizeLivingMemoryText(text: string): string {
-  return text.normalize('NFKC').toLowerCase().replace(/[\p{P}\s]+/gu, '')
-}
+export { normalizeLivingMemoryText }
 
 function containsQuote(source: string, quote: string): boolean {
   const normalizedSource = source.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ')
@@ -143,7 +142,10 @@ export function statedVibePreferences(
   }
   for (const source of messages) {
     if (handled.has(source.id)) continue
-    const text = boundedText(source.text, 120)
+    const text = boundedText(source.text, 120).split(/[。！？!?；;]/u).find(clause =>
+      /(?:以后|今后|往后|从今|平时|每次|一直|长期|习惯|更喜欢|更偏好|默认)/u.test(clause)
+      && !/(?:这一次|这次|这一回|这回|仅本次|仅这次|就这次)/u.test(clause))
+    if (!text) continue
     const explicit = [
       [/别(?:这么|那么|太)?客气|别像客服|别用客服腔/u, '不用客套，像平常聊天一样说。'],
       [/直接说人话|说人话就好/u, '说得直白一点，先讲要点。'],

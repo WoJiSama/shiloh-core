@@ -81,6 +81,12 @@ export async function openPlatformChannels(options: {
       if (closed || typeof timestamp !== 'string' || typeof signature !== 'string') throw new Error('Channel request denied')
       await registry.receive(nodeId, { timestamp, signature }, raw, AbortSignal.any([options.signal, signal]))
     },
+    nodeIds: configs.map(config => config.nodeId),
+    async notifyNode(nodeId: string, notice: ChannelNotice): Promise<'sent' | 'failed' | 'unknown'> {
+      options.signal.throwIfAborted()
+      const result = await registry.sendNotice(nodeId, notice, options.signal)
+      return result.status === 'sent' ? 'sent' : result.uncertain ? 'unknown' : 'failed'
+    },
     notify: (notice: ChannelNotice) => sendAll(async node => (await registry.sendNotice(node, notice, options.signal)).status === 'sent'),
     approval: (input: ChannelApproval, title: string, body: string) => sendAll(async node =>
       (await registry.sendApproval(node, input, { title, body }, options.signal)).delivery.status === 'sent'),

@@ -196,7 +196,6 @@ export interface AgentRuntimeOptions {
   allowsToolInput?(input: string): boolean
   privateChatEnabled?: boolean
   privateTextTools?: readonly string[]
-  repositoryKnowledge?: import('../../../packages/core/contracts/repositoryKnowledge.js').RepositoryKnowledgePort
   dingtalkMcp?: import('../../../packages/core/contracts/repositoryKnowledge.js').RepositoryKnowledgePort
   sharedMemorySpaces?: Pick<Parameters<typeof createAgentSharedSpaces>[0], 'available' | 'scope'>
   useTextGroup?(target: ConversationAddress): boolean
@@ -4090,7 +4089,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     if (!messageId || options.allowsToolInput?.(incoming.text) === false ||
         !(target.kind === 'private' || incoming.directedToAccount || adapter.allowsReply?.(incoming) === true)) return false
     const providers = (incoming.text.startsWith(sharedSpaceGroupPrefix) ? [sharedSpaces] :
-      [options.repositoryKnowledge, options.dingtalkMcp, sharedSpaces]).filter(port => port?.available(target))
+      [options.dingtalkMcp, sharedSpaces]).filter(port => port?.available(target))
     if (!providers.length) return false
     if (!await inbox.isTextReplyPending(target, messageId)) return true
     const token = agentBindingToken(persona.binding)

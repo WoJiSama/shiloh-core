@@ -1,19 +1,23 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { RefreshCw } from 'lucide-vue-next'
-import { NAlert, NButton, NTag } from 'naive-ui'
+import { NAlert, NButton, NTag, NSelect, NPopconfirm } from 'naive-ui'
 import {
   fetchJarvisGovernanceStatus,
+  resolveJarvisGovernanceChallenge,
+  type GroupGovernancePendingVerification,
+  type GroupGovernanceChallengeResolution,
   type GroupGovernanceOutcome,
   type GroupGovernanceTrigger
-} from '../lib/goalsApi'
-import { count, useOpsResource } from '../lib/operations'
+} from '../lib/governanceApi'
+import { count, errorText, useOpsResource } from '../lib/operations'
 import JarvisSettingsPanel from './JarvisSettingsPanel.vue'
 
 const triggers: Record<GroupGovernanceTrigger, string> = {
   join_challenge: '入群验证',
   join_verified: '验证通过',
   join_timeout: '验证超时',
+  join_resolved: '主人处理验证',
   burst_flood: '刷屏防护',
   ad_guard: '广告拦截'
 }
@@ -23,6 +27,8 @@ const outcomes = {
   warned: { label: '已警告', type: 'warning' },
   muted: { label: '已禁言', type: 'warning' },
   recalled_and_muted: { label: '已撤回并禁言', type: 'warning' },
+  allowed: { label: '已放行', type: 'success' },
+  cancelled: { label: '已取消验证', type: 'default' },
   timeout_flagged: { label: '已记录超时', type: 'warning' },
   dry_run: { label: '仅记录', type: 'default' },
   error: { label: '处理失败', type: 'error' }
@@ -34,8 +40,11 @@ const modules = [
 ] as const
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' })
 
+const selectedGroup = ref<string | null>(null)
+const resolving = ref(false)
+const actionError = ref('')
 const { data, loading, error, refresh } = useOpsResource((signal) =>
-  fetchJarvisGovernanceStatus({ signal })
+  fetchJarvisGovernanceStatus({ signal, groupId: selectedGroup.value ?? undefined })
 )
 const groups = computed(() =>
   (data.value?.groups ?? [])
@@ -45,9 +54,35 @@ const groups = computed(() =>
       modules: modules.filter(({ key }) => group[key]).map(({ label }) => label)
     }))
 )
+const selectedOnly = (item: { groupId: string }) => !selectedGroup.value || item.groupId === selectedGroup.value
 const events = computed(() =>
-  [...(data.value?.events ?? [])].sort((a, b) => b.occurredAt - a.occurredAt).slice(0, 20)
+  (data.value?.events ?? []).filter(selectedOnly).sort((a, b) => b.occurredAt - a.occurredAt).slice(0, 20)
 )
+const pending = computed(() => (data.value?.pendingVerifications ?? []).filter(selectedOnly))
+const groupOptions = computed(() => (data.value?.groups ?? []).map(({ groupId }) =>
+  ({ value: groupId, label: `群 ${groupId}` })
+))
+
+function selectGroup(groupId: string | null) {
+  selectedGroup.value = groupId
+  actionError.value = ''
+  void refresh()
+}
+
+async function resolve(item: GroupGovernancePendingVerification, action: GroupGovernanceChallengeResolution['action']) {
+  if (resolving.value || loading.value) return
+  resolving.value = true
+  actionError.value = ''
+  try {
+    const { groupId, userId, challengeId } = item
+    await resolveJarvisGovernanceChallenge({ groupId, userId, challengeId, action })
+  } catch (cause) {
+    actionError.value = errorText(cause)
+  } finally {
+    await refresh()
+    resolving.value = false
+  }
+}
 </script>
 
 <template>
@@ -103,7 +138,41 @@ const events = computed(() =>
     </section>
 
     <section class="panel" aria-labelledby="governance-audit-title">
-      <h2 id="governance-audit-title">近期审计日志</h2>
+      <div class="panel-heading">
+        <h2 id="governance-audit-title">近期审计日志</h2>
+        <NSelect
+          class="governance-group-select"
+          :value="selectedGroup"
+          :options="groupOptions"
+          :disabled="loading || resolving"
+          clearable
+          placeholder="所有群"
+          aria-label="筛选审计与待验证列表的群"
+          @update:value="selectGroup"
+        />
+      </div>
+      <h3>待验证列表</h3>
+      <NAlert v-if="actionError" type="error">{{ actionError }}</NAlert>
+      <ul v-if="pending.length" class="governance-audit">
+        <li v-for="item in pending" :key="item.challengeId" class="governance-event">
+          <div class="governance-event-heading">
+            <div>群 {{ item.groupId }} · {{ item.userName || item.userId }}</div>
+            <time :datetime="new Date(item.expiresAt).toISOString()">{{ timeFormat.format(item.expiresAt) }} 到期</time>
+          </div>
+          <div class="toolbar">
+            <NTag v-if="item.dryRun" size="small" type="warning">安全演练</NTag>
+            <NButton size="small" secondary :disabled="loading || resolving" @click="resolve(item, 'allow')">放行</NButton>
+            <NPopconfirm positive-text="确认" negative-text="返回" @positive-click="resolve(item, 'cancel')">
+              <template #trigger>
+                <NButton size="small" :disabled="loading || resolving">取消验证并移出待验证列表</NButton>
+              </template>
+              取消这位成员的待验证状态？
+            </NPopconfirm>
+          </div>
+        </li>
+      </ul>
+      <p v-else class="empty-note">暂无待验证成员</p>
+      <h3>审计事件</h3>
       <ol v-if="events.length" class="governance-audit">
         <li v-for="event in events" :key="event.id" class="governance-event">
           <div class="governance-event-heading">
@@ -137,6 +206,9 @@ const events = computed(() =>
 </template>
 
 <style scoped>
+.governance-group-select {
+  width: min(100%, 18rem);
+}
 .governance-groups {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

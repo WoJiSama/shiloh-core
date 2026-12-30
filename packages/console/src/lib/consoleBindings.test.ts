@@ -57,7 +57,7 @@ describe('complete group administration selectors', () => {
     expect(query.get('scopeKey')).toBe(item.scopeKey)
     expect(query.get('bindingToken')).toBe(item.bindingToken)
 
-    const path = '/api/jarvis/inner-life/tick'
+    const path = '/api/jarvis/memories/consolidate'
     const options = { method: 'POST' }
     expect(await client.prepare(path, options)).toEqual({ path, options })
   })

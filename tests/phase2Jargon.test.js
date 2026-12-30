@@ -13,7 +13,7 @@ test('public copy rejects risk enums and engineering codes at underscore boundar
   for (const label of [
     'core-extensions.L0_READ', 'L1_SAFE_WRITE', 'L2_CONFIRM_REQUIRED',
     'third-party_L2_CONFIRM_REQUIRED', 'partnerL1_SAFE_WRITE', 'mcp-bridge.l1_safe_write',
-    'D1_foo', 'E25_bar', 'R5_ext', 'code_E32', 'P2-D8', 'P2-E1',
+    'D1_foo', 'E25_bar', 'R5_ext', 'code_E32', 'E33', 'E325', 'P2-D8', 'P2-E1',
     '（L2）', '需要L1确认', 'Phase9', 'Phase 5b', 'Phase_7_features',
     'Verify-Repair', 'verify repair', 'ReviewAnchor', 'WorkDispatcher', '自动自愈', '短板桶',
   ]) assert.match(label, forbidden, label)
@@ -30,7 +30,7 @@ test('public copy accepts ordinary words, longer identifiers and numbers outside
     'Read-only', 'Limited write', 'Needs confirmation', 'MCP connector', '仅读取', '受限修改', '需要确认',
     'Pick a phase', 'This is a multiphase update', 'Verify repairs', 'Review anchors',
     'workdispatcherTools', 'model2_version', 'user5_preferences', 'page25', 'Build1', 'D1st', 'L2cache',
-    'L3', 'L10', 'D0', 'D23', 'D123', 'E0', 'E33', 'E325', 'R10', 'R501', 'phase2beta',
+    'L3', 'L10', 'D0', 'D23', 'D123', 'E0', 'E33rd', 'sectionE325', 'R10', 'R501', 'phase2beta',
   ]) assert.doesNotMatch(label, forbidden, label)
 })
 

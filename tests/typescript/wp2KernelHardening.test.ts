@@ -14,7 +14,7 @@ import { classifyKernelTurn, composeKernelDynamicContextBlock } from '../../pack
 import { createAgentKernel, type AgentKernelOptions } from '../../packages/core/kernel/infrastructure/agentKernel.js'
 import { createAgentSecretTextCheck } from '../../plugins/channel-qq/modules/messaging/infrastructure/agentSecretText.js'
 import { DEFAULT_QQ_KERNEL_SETTINGS } from '../../plugins/channel-qq/modules/qqChannel/domain/qqParticipationPolicy.js'
-import { createQqAgentKernelRouter } from '../../apps/server/modules/qqChannel/infrastructure/qqAgentKernelRouter.js'
+import { createQqAgentKernelRouter } from '../../plugins/channel-qq/qqAgentKernelRouter.js'
 import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
 import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 

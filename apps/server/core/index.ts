@@ -148,8 +148,8 @@ export { formatGenericLifeInterestsPrompt, mergeLifeInterestUpdate, normalizeGen
 export {
   createGroupCulturePersonaExtension, createLifeInterestsPersonaExtension, createMoodPersonaExtension,
   createQzonePersonaExtension, createRhythmPersonaExtension,
-} from '../modules/persona/infrastructure/builtinPersonaExtensions.js'
-export { createPersonaExtensionPipeline } from '../modules/persona/infrastructure/personaExtensionPipeline.js'
+} from '../../../plugins/persona-living/builtinPersonaExtensions.js'
+export { createPersonaExtensionPipeline } from '../../../plugins/persona-living/personaExtensionPipeline.js'
 export { evaluateExtensionAvailability, filterExtensionTools, validateExtensionManifest } from '../../../packages/plugin-sdk/modules/extensions/domain/extensionPolicy.js'
 export { adaptLegacyAgentToolsToExtension, createCapabilityExtensionRegistry } from '../../../packages/plugin-sdk/modules/extensions/infrastructure/capabilityExtensionRegistry.js'
 export { CORE_CAPABILITY_MANIFESTS, mountCoreCapabilityExtensionsFromLegacyTools } from '../../../packages/core/control-plane/extensions/infrastructure/coreCapabilityCatalog.js'
@@ -158,7 +158,6 @@ export { createDefaultActionRiskPolicy } from '../../../packages/core/contracts/
 export { buildDeviceKernelToolName, parseDeviceGatewayFrame, sanitizeDeviceCapabilities, validateDeviceId, validateDeviceToolDescriptor } from '../../../packages/plugin-sdk/modules/devices/domain/deviceProtocol.js'
 export { createDeviceNodeGateway } from '../../../packages/core/control-plane/devices/infrastructure/deviceNodeGateway.js'
 export { createUnifiedCommitmentBridge, createUnifiedPersonMemoryBridge, toUnifiedScopeKeyFromLegacy } from '../../../packages/core/storage-sqlite/storage/infrastructure/unifiedStorageAdapters.js'
-export { createUnifiedStorageShadowWriter } from '../../../packages/core/storage-sqlite/storage/infrastructure/unifiedStorageShadowWriter.js'
 
 // Phase 3 Jarvis MVP: Unified Event Bus, Proactive Scheduler, Server/NAS Ops Policy & WebSocket Device Transport
 export type {
@@ -202,7 +201,7 @@ export type {
   SmartHomeRiskAssessment, SmartHomeSensorRule, SmartHomeServiceCall, SmartHomeServiceResult, SmartHomeToolName,
 } from '../../../packages/core/contracts/smartHomeNode.js'
 export type {
-  GeofenceTransition, GeofenceZone, MobileCalendarEvent, MobileCompanionNode, MobileCompanionNodeStatus,
+  MobileCalendarEvent, MobileCompanionNode, MobileCompanionNodeStatus,
   MobileCompanionToolName, MobileDeviceSnapshot, MobileLocationSample, MobilePlatform, MobilePushChannelKind,
   MobilePushDeliveryReceipt, MobilePushPayload, MobilePushProvider,
 } from '../../../packages/plugin-sdk/contracts/mobileCompanion.js'
@@ -214,8 +213,8 @@ export {
   DEFAULT_WAKE_WORDS, createSentenceSpeechChunker, detectWakeWord, estimatePcm16RmsEnergy,
   sanitizeTextForSpeech, validateVoiceAudioFrame,
 } from '../../../plugins/channel-voice/modules/voice/domain/voiceTurnPolicy.js'
-export { createVoiceSessionController, type VoiceSessionControllerOptions } from '../modules/voice/infrastructure/voiceSessionController.js'
-export { createOpenAiVoiceProviders, type OpenAiVoiceProviderOptions } from '../modules/voice/infrastructure/openaiVoiceProviders.js'
+export { createVoiceSessionController, type VoiceSessionControllerOptions } from '../../../plugins/channel-voice/voiceSessionController.js'
+export { createOpenAiVoiceProviders, type OpenAiVoiceProviderOptions } from '../../../plugins/channel-voice/openaiVoiceProviders.js'
 export {
   assessSmartHomeActionRisk, evaluateSmartHomeSensorRules, validateEntityId,
   validateServiceIdentifier, validateSmartHomeServiceCall,
@@ -223,13 +222,8 @@ export {
 export { createHomeAssistantAdapter, type HomeAssistantAdapterOptions } from '../modules/smarthome/infrastructure/homeAssistantAdapter.js'
 export { createSmartHomeBridgeNode, type SmartHomeBridgeNodeOptions } from '../modules/smarthome/infrastructure/smartHomeBridgeNode.js'
 export {
-  buildGeofenceEventInput, evaluateGeofenceTransitions, haversineDistanceMeters,
-  validateGeofenceZone, validateLocationSample, validateMobilePushPayload,
+  validateMobilePushPayload,
 } from '../../../packages/core/control-plane/mobile/domain/mobilePolicy.js'
-export {
-  createMobileCompanionNode, createMobileGeofenceTracker,
-  type MobileCompanionAdapters, type MobileCompanionNodeOptions,
-} from '../modules/mobile/infrastructure/mobileCompanionNode.js'
 export {
   createMobilePushRouter, createWebhookPushProvider,
   type MobilePushRouter, type MobilePushRouterOptions,
@@ -237,7 +231,7 @@ export {
 
 // Phase 5 Jarvis Live Operations: Built-in Core Tools, Owner Proactive Bridge & Live Settings Contracts
 export type {
-  JarvisLiveStreamEvent, JarvisOwnerBridgeDeliveryReport, JarvisPersonaExtensionSettings,
+  JarvisLiveStreamEvent, JarvisOwnerBridgeDeliveryReport,
   JarvisPushChannelSettings, JarvisQuietHoursSettings, JarvisSettingsData, JarvisSettingsSnapshot,
   JarvisSettingsStore, JarvisVoiceSettings,
 } from '../../../packages/plugin-sdk/contracts/jarvisSettings.js'
@@ -263,18 +257,17 @@ export type {
 export {
   DEFAULT_QQ_KERNEL_SETTINGS, evaluateQqParticipation, isHostAdminCommand, parseQqApprovalCommand, resolveGroupPolicy,
 } from '../../../plugins/channel-qq/modules/qqChannel/domain/qqParticipationPolicy.js'
-export { createQqAgentKernelRouter, type QqAgentKernelRouterOptions } from '../modules/qqChannel/infrastructure/qqAgentKernelRouter.js'
+export { createQqAgentKernelRouter, type QqAgentKernelRouterOptions } from '../../../plugins/channel-qq/qqAgentKernelRouter.js'
 export { createLightweightParticipationPreCheck } from '../modules/qqChannel/infrastructure/qqParticipationPreCheck.js'
 export {
   categorizeLegacyQqTool, createQqExtensionRegistryFromLegacyTools, resolveQqExtensionScopePolicy,
-} from '../modules/extensions/infrastructure/qqExtensionBridge.js'
+} from '../../../plugins/qq-verticals/qqExtensionBridge.js'
 export {
   RETIRED_LEGACY_PERSONA_BEHAVIORS, evaluateLegacyConversationBypass,
 } from '../modules/conversation/domain/legacyPersonaRetirement.js'
 
-// Phase 8 True-Butler Brain: Auto Memory Consolidation, Vector Hybrid Recall, Restrained Briefings & MCP Ecosystem
+// Phase 8 True-Butler Brain: Auto Memory Consolidation, Vector Hybrid Recall & MCP Ecosystem
 export type {
-  ButlerBriefingKind, ButlerBriefingReport, ButlerBriefingServicePort, ButlerBriefingSettings, ButlerBriefingStats,
   ButlerConsolidationRunResult, ButlerMemoryConsolidationSettings, ButlerMemoryConsolidatorPort,
   JarvisMcpServerSetting, JarvisMemoryDto, McpKernelBridgePort, McpKernelServerStatus,
   UnifiedEmbeddingPort, UnifiedEmbeddingResult,
@@ -283,17 +276,14 @@ export {
   createButlerMemoryConsolidator, type ButlerMemoryConsolidatorOptions,
 } from '../../../packages/core/butler/memory/infrastructure/butlerMemoryConsolidator.js'
 export {
-  createButlerBriefingService, type ButlerBriefingServiceOptions,
-} from '../../../packages/core/butler/events/infrastructure/butlerBriefingService.js'
-export {
   buildKernelPersonaSystemPrompt, formatKernelGroupUserMessage, resolveOwnerAccountId,
   type KernelPersonaPromptInput,
 } from '../modules/persona/domain/kernelPersonaPrompt.js'
 
 // Living Presence, Soul, Voice & Living Memory v2
 export type {
-  LivingMemoryStore, OpenLoopCreateInput, OpenLoopRecord, OpenLoopStatus,
-  ShilohJournalEntry, ShilohJournalSaveInput, VibeFeedbackSample, VibeFeedbackSaveInput, VibeScopeKind,
+  LivingMemoryStore,
+  VibeFeedbackSample, VibeFeedbackSaveInput, VibeScopeKind,
 } from '../../../packages/plugin-sdk/contracts/livingMemory.js'
 export type { CompanionFocusState } from '../../../packages/plugin-sdk/contracts/deviceGateway.js'
 export {
@@ -319,4 +309,3 @@ export {
 } from '../../../packages/plugin-sdk/modules/persona/domain/moodTagParser.js'
 export { createPersonaVoiceRenderer } from '../modules/persona/infrastructure/personaVoiceRenderer.js'
 export { buildSpeakerCard } from '../../../packages/core/kernel/modules/memory/domain/speakerCard.js'
-export { createShilohJournalService } from '../../../plugins/persona-living/modules/memory/infrastructure/shilohJournalService.js'

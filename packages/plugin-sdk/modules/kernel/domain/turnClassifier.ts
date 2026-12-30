@@ -67,6 +67,7 @@ interface KernelReferenceSections {
   readonly workingSummary?: string
   readonly speakerCardBlock?: string
   readonly longTermMemoryLines?: readonly string[]
+  readonly onMemoryIncluded?: (index: number, truncated: boolean) => void
   readonly supplementalBlocks?: readonly string[]
   readonly personaPromptBlock?: string
 }
@@ -97,6 +98,31 @@ export function composeKernelStaticSystemPrompt(input: {
   return blocks.filter(Boolean).join('\n\n')
 }
 
+const MEMORY_LINE_CHARS = 280
+const MEMORY_BLOCK_CHARS = 1200
+
+/** Counts UTF-16 units, including the heading, bullets and truncation mark.
+ * Never split an astral character. Keep indices aligned with the ranked hits. */
+export function composeMemoryReference(
+  lines: readonly string[],
+  included?: (index: number, truncated: boolean) => void,
+): string {
+  const heading = '【检索到的记忆，仅供参考】'
+  let block = heading
+  for (const [index, raw] of lines.entries()) {
+    const line = raw.trim()
+    if (!line) continue
+    const room = Math.min(MEMORY_LINE_CHARS, MEMORY_BLOCK_CHARS - block.length - 3)
+    if (room < 1) break
+    const truncated = line.length > room
+    const head = truncated ? line.slice(0, room - 1).replace(/[\uD800-\uDBFF]$/u, '').trimEnd() : line
+    if (!head) break
+    block += '\n- ' + head + (truncated ? '…' : '')
+    included?.(index, truncated)
+  }
+  return block === heading ? '' : block
+}
+
 function composeReferenceSections(input: KernelReferenceSections): string[] {
   const blocks: string[] = []
   const summary = input.workingSummary?.trim()
@@ -105,8 +131,8 @@ function composeReferenceSections(input: KernelReferenceSections): string[] {
   const speakerCard = input.speakerCardBlock?.trim()
   if (speakerCard) blocks.push(`【说话人印象，仅供参考】\n${speakerCard}`)
 
-  const memory = input.longTermMemoryLines?.map(line => line.trim()).filter(Boolean)
-  if (memory?.length) blocks.push(`【检索到的记忆，仅供参考】\n${memory.map(line => `- ${line}`).join('\n')}`)
+  const memory = composeMemoryReference(input.longTermMemoryLines ?? [], input.onMemoryIncluded)
+  if (memory) blocks.push(memory)
 
   const supplemental = input.supplementalBlocks?.map(block => block.trim()).filter(Boolean)
   if (supplemental?.length) blocks.push(...supplemental)

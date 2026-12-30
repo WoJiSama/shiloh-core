@@ -6,6 +6,7 @@
  * Web, QQ private, QQ group, and cross-device/desktop-pet turns — including task-first
  * tool execution turns — without injecting hardcoded "主人" labels.
  */
+import type { VibeFeedbackSample } from '../../../../../packages/plugin-sdk/contracts/livingMemory.js'
 import type { TrustDomain, UnifiedScopeKey } from '../../../../../packages/plugin-sdk/contracts/unifiedStorage.js'
 import { buildPersonaStyleOverride, renderPersonaTemplate, type PersonaText } from '../../../../../packages/plugin-sdk/modules/conversation/domain/personaSource.js'
 
@@ -16,24 +17,46 @@ export interface KernelPersonaPromptInput {
   readonly scopeKind: UnifiedScopeKey['scopeKind']
   readonly platform: string
   readonly taskFirst: boolean
-  readonly vibeSamples?: readonly string[]
 }
 
-const MAX_VIBE_SAMPLES = 6
-
-function normalizeVibeSamples(samples: readonly string[] | undefined): string[] {
-  if (!Array.isArray(samples) || samples.length === 0) return []
-  const seen = new Set<string>()
-  const result: string[] = []
-  for (const raw of samples) {
-    if (typeof raw !== 'string') continue
-    const cleaned = raw.replace(/\s+/gu, ' ').trim()
-    if (!cleaned || seen.has(cleaned)) continue
-    seen.add(cleaned)
-    result.push(cleaned)
-    if (result.length >= MAX_VIBE_SAMPLES) break
+export function selectKernelVibeSamples(samples: readonly VibeFeedbackSample[], input: {
+  readonly agentId: string
+  readonly personaId?: string
+  readonly scopeKind: UnifiedScopeKey['scopeKind']
+  readonly trustDomain: TrustDomain
+  readonly scenarioTag?: string
+}): VibeFeedbackSample[] {
+  const personaId = input.personaId ?? 'default'
+  const scenario = input.scenarioTag?.normalize('NFKC').trim().toLowerCase()
+  const relevant = (tag: string) => {
+    const normalized = tag.normalize('NFKC').trim().toLowerCase()
+    return Boolean(scenario && normalized && (scenario.includes(normalized) || normalized.includes(scenario)))
   }
-  return result
+  const rank = (sample: VibeFeedbackSample) =>
+    Number(sample.personaId === personaId) * 16
+    + Number(sample.scopeKind === input.scopeKind) * 8
+    + Number(relevant(sample.scenarioTag)) * 4
+    + Number(!sample.sourceMessageId)
+
+  return samples.filter(sample => sample.enabled && sample.agentId === input.agentId
+    && (sample.personaId === 'default' || sample.personaId === personaId)
+    && (!sample.sourceMessageId || (sample.scopeKind === 'owner' && input.trustDomain === 'owner'))
+    && (sample.scopeKind !== 'owner' || input.trustDomain === 'owner')
+    && (sample.scopeKind === 'any' || sample.scopeKind === input.scopeKind
+      || (sample.scopeKind === 'owner' && input.trustDomain === 'owner' && input.scopeKind !== 'group' && input.scopeKind !== 'channel')))
+    .sort((left, right) => rank(right) - rank(left))
+    .slice(0, 6)
+}
+
+export function formatKernelVibeSamples(samples: readonly VibeFeedbackSample[]): string[] {
+  const inline = (text: string, limit: number) => text.replace(/[\u0000-\u001f\u007f-\u009f\s]+/gu, ' ').trim().slice(0, limit)
+  return samples.slice(0, 6).map(sample => {
+    const preferred = inline(sample.preferredExample, 160)
+    const bad = inline(sample.badExample, 160)
+    const note = inline(sample.note, 80)
+    const example = bad ? `不要说「${bad}」，更适合「${preferred}」` : `可以说「${preferred}」`
+    return note ? `${example}（${note}）` : example
+  })
 }
 
 function hasConfiguredPersonaContent(persona: PersonaText | null | undefined): boolean {
@@ -110,14 +133,6 @@ export function buildKernelPersonaSystemPrompt(input: KernelPersonaPromptInput):
   } else {
     const fallbackName = String(input.persona?.name ?? '希洛').trim() || '希洛'
     sections.push(`你是${fallbackName}，保持自然、真诚、简洁、可靠的交流风格。`)
-  }
-
-  const vibeLines = normalizeVibeSamples(input.vibeSamples)
-  if (vibeLines.length > 0) {
-    sections.push([
-      '近期偏好表达示范（贴合这种自然口吻与长度）：',
-      ...vibeLines.map(sample => `- ${sample}`),
-    ].join('\n'))
   }
 
   if (input.trustDomain === 'owner') {

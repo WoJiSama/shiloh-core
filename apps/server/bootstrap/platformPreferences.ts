@@ -5,12 +5,12 @@ import {
 import type { WorkflowClaim } from '../../../packages/core/contracts/workflows.js'
 import type { ScopedDocuments } from '../../../packages/core/storage-sql/sql/infrastructure/identity.js'
 import type { JarvisSettingsData } from '../../../packages/plugin-sdk/contracts/jarvisSettings.js'
-import { DEFAULT_JARVIS_SETTINGS, validateJarvisSettingsData } from '../modules/storage/infrastructure/jarvisSettingsStore.js'
+import { DEFAULT_BUTLER_MEMORY_SETTINGS, DEFAULT_JARVIS_SETTINGS, validateJarvisSettingsData } from '../modules/storage/infrastructure/jarvisSettingsStore.js'
 
 type Documents = Pick<ScopedDocuments, 'read' | 'save'>
 type SwitchMode = 'ask' | 'auto_quiet' | 'auto_notify'
 type Notifications = { alerts: boolean; morningBrief: boolean; morningTime: string; accountSwitch: SwitchMode }
-type Settings = { settings: JarvisSettingsData; updatedAt: number }
+type Settings = { settings: JarvisSettingsData; updatedAt: number; automaticMemory?: boolean }
 type Bucket = 'global_pref' | 'env_stack' | 'repo_lesson' | 'cold_archive'
 type Entry = { id: string; bucket: Bucket; summary: string; criteria: Record<string, AgentConsoleJson>; feedback?: string[]; misses?: number }
 type Experience = { entries: Entry[]; drafts: Entry[] }
@@ -64,7 +64,11 @@ export function createPlatformPreferences(options: {
   }
   async function settings() {
     const stored = await documents.read<Settings>('preferences', 'jarvis')
-    return { ...(stored?.value.settings ?? DEFAULT_JARVIS_SETTINGS), schema: 1, version: stored?.revision ?? 0, updatedAt: stored?.value.updatedAt ?? 0 }
+    const value = stored?.value.settings ?? DEFAULT_JARVIS_SETTINGS
+    // Existing platform settings predate the automatic worker. Never opt old sessions into a new model call on upgrade.
+    return { ...value, memoryConsolidation: {
+      ...(value.memoryConsolidation ?? DEFAULT_BUTLER_MEMORY_SETTINGS), enabled: stored?.value.automaticMemory === true,
+    }, schema: 1, version: stored?.revision ?? 0, updatedAt: stored?.value.updatedAt ?? 0 }
   }
   async function notifications() {
     const { quiet, localDate, localTime, ...values } = await readPlatformNotificationPolicy(documents, now())
@@ -142,7 +146,8 @@ export function createPlatformPreferences(options: {
       let value: JarvisSettingsData
       try { value = validateJarvisSettingsData(body.settings, allowsText) } catch { return invalid() }
       const updatedAt = now()
-      const version = await save(ctx, 'preferences', 'jarvis', { settings: value, updatedAt }, body.expectedVersion)
+      const automaticMemory = Object.hasOwn(body.settings as object, 'memoryConsolidation') && value.memoryConsolidation?.enabled === true
+      const version = await save(ctx, 'preferences', 'jarvis', { settings: value, updatedAt, automaticMemory }, body.expectedVersion)
       return json({ ok: true, settings: { ...value, schema: 1, version, updatedAt } })
     },
     async 'notifications.read'() { return json(await notifications()) },

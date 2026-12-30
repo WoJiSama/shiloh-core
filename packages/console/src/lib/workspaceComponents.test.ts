@@ -1,21 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter, RouterLink } from 'vue-router'
-import { NButton, NDrawer, NInput } from 'naive-ui'
+import { NButton } from 'naive-ui'
 import WorkspaceRobots from '../pages/WorkspaceRobots.vue'
 import WorkspaceRobot from '../pages/WorkspaceRobot.vue'
-import WorkspaceOverview from '../pages/WorkspaceOverview.vue'
 import WorkspaceConnections from '../pages/WorkspaceConnections.vue'
 import WorkspaceHub from '../pages/WorkspaceHub.vue'
-import WorkspaceShell from '../components/WorkspaceShell.vue'
 import WorkspaceQqLogin from '../components/WorkspaceQqLogin.vue'
 import StandalonePersonaConfig from '../components/StandalonePersonaConfig.vue'
 import ConsoleFeaturePage from '../pages/ConsoleFeaturePage.vue'
-import EmbeddedPage from '../pages/EmbeddedPage.vue'
 import CapabilityGate from '../components/CapabilityGate.vue'
 import { workspace } from './workspace'
 import { consoleRestart } from './consoleRestart'
-import { api, authState, clearToken } from './api'
+import { api } from './api'
 import { parseWorkspace, robotLocation } from './workspaceModel'
 const { warning, notice } = vi.hoisted(() => ({ warning: vi.fn(), notice: vi.fn() }))
 vi.mock('./api', async () => ({
@@ -131,46 +128,6 @@ async function openQqLogin(connection: ReturnType<typeof offlineQqLogin>['select
   return wrapper
 }
 
-it('makes an offline QQ sign-in visible on the overview and updates when OneBot connects', async () => {
-  vi.stubGlobal('fetch', undefined)
-  const { snapshot, selected, path } = offlineQqLogin()
-  let state = 'login-required'
-  vi.mocked(api).mockImplementation(async (route, options) => {
-    if (route === '/api/workspace') return { ...snapshot, connections: snapshot.connections.map(
-      connection => connection === selected ? { ...connection, state: 'connected' } : connection) }
-    if (route.startsWith('/api/jarvis/')) throw new Error('接口不可用')
-    expect(route).toBe(path)
-    if (options?.method === 'POST') state = 'awaiting-scan'
-    return { accountId: selected.account.id, state, ...(state === 'awaiting-scan'
-      ? { qrImage: 'data:image/png;base64,aGVsbG8=', remainingMs: 100_000 } : {}) }
-  })
-  const wrapper = mount(WorkspaceOverview, { attachTo: document.body, global: { stubs: {
-    RouterLink: { template: '<a><slot /></a>' }, teleport: true,
-  } } })
-  wrappers.push(wrapper)
-  expect(wrapper.text()).toContain('QQ 连接已断开')
-  const scan = wrapper.findAll('button').find(button => button.text() === '扫码登录')
-  expect(scan).toBeDefined()
-  vi.useFakeTimers()
-  try {
-    await scan!.trigger('click')
-    await flushPromises()
-    expect(wrapper.get('img[alt="QQ 登录二维码"]').attributes('src')).toMatch(/^data:image\/png;base64,/)
-    const requests = vi.mocked(api).mock.calls.filter(([route, options]) => route === path && options?.method === 'POST')
-    expect(requests.map(([, options]) => options?.body)).toEqual(['{}'])
-    state = 'awaiting-confirmation'
-    await vi.advanceTimersByTimeAsync(3000)
-    await flushPromises()
-    expect(wrapper.find('img[alt="QQ 登录二维码"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('重新扫码')
-    state = 'connected'
-    await vi.advanceTimersByTimeAsync(3000)
-    await flushPromises()
-    expect(workspace.data.value?.connections[0]?.state).toBe('connected')
-    expect(wrapper.text()).not.toContain('QQ 连接已断开')
-  } finally { vi.useRealTimers() }
-})
-
 it('keeps a pending phone confirmation until the user requests a new QR code and allows retry', async () => {
   const { selected, path } = offlineQqLogin()
   const pending = { accountId: selected.account.id, state: 'awaiting-confirmation' }
@@ -204,93 +161,6 @@ it('keeps pending QQ sign-in read-only without refresh permission', async () => 
   expect(wrapper.text()).toContain('已扫码，请在手机 QQ 上确认。')
   expect(wrapper.text()).not.toContain('重新扫码')
   expect(api).toHaveBeenCalledTimes(1)
-})
-
-it('shows live devices, L2 approvals, vector index status and the resolved persona matrix', async () => {
-  const snapshot = data()
-  snapshot.connections[0]!.state = 'connected'
-  workspace.data.value = snapshot
-  const fetchSummary = vi.fn(async (path: string) => {
-    const responses: Record<string, unknown> = {
-      '/api/jarvis/approvals': {
-        approvals: [
-          { id: 'a1', title: '确认跨设备任务', status: 'awaiting_approval', riskTier: 'L2_CONFIRM_REQUIRED' },
-          { id: 'a2', title: '已处理任务', status: 'executed', riskTier: 'L2_CONFIRM_REQUIRED' },
-          { id: 'a3', title: '需核实的任务', status: 'unknown', riskTier: 'L2_CONFIRM_REQUIRED' }
-        ]
-      },
-      '/api/jarvis/settings': {
-        settings: { version: 4, personaBindings: {
-          defaultPersonaId: 'default',
-          devicePersonas: { laptop: 'work' },
-          groupPersonas: { '33001111': 'work' }
-        } }
-      },
-      '/api/jarvis/personas': {
-        available: true, personas: [{ id: 'default', name: '默认档案' }, { id: 'work', name: '工作档案' }]
-      }
-    }
-    return new Response(JSON.stringify(responses[path]), { status: Object.hasOwn(responses, path) ? 200 : 404 })
-  })
-  vi.stubGlobal('fetch', fetchSummary)
-  vi.mocked(api).mockImplementation(async (path) => {
-    if (path === '/api/jarvis/devices') return {
-      available: true,
-      devices: [
-        { deviceId: 'laptop', name: '办公电脑', platform: 'windows_pc', version: '2.4.0', online: true, capabilities: [{}, {}] },
-        { deviceId: 'phone', name: '手机', platform: 'android', version: '2.3.0', online: false, capabilities: [] }
-      ]
-    }
-    expect(path).toBe('/api/jarvis/memories?limit=200')
-    return { memories: [{ id: 'm1' }], total: 1, embeddingConfigured: true }
-  })
-  const router = createRouter({
-    history: createMemoryHistory(),
-    routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }]
-  })
-  await router.push('/')
-  const overview = page(WorkspaceOverview, {}, [router])
-  await flushPromises()
-  expect(overview.get('h1').text()).toBe('全局态势总览')
-  expect(overview.get('time').attributes('datetime')).toBe('1970-01-01T00:00:00.001Z')
-  expect(overview.get('a.n-button').attributes('href')).toBe('/workspace/chat')
-  expect(overview.findAll('.workspace-metric').map((card) => [
-    card.attributes('href'), card.get('strong').text()
-  ])).toEqual([
-    ['/devices', '1'],
-    ['/channels', '2'],
-    ['/workspace/chat', '1'],
-    ['/shiloh?panel=verification', '1'],
-    ['/memory', '1']
-  ])
-  expect(overview.get('.matrix-preview').text()).toContain('默认档案')
-  expect(overview.get('.matrix-preview').text()).toContain('办公电脑')
-  expect(overview.get('.matrix-preview').text()).toContain('工作档案')
-  expect(overview.get('.matrix-preview').text()).toContain('33001111')
-  expect(overview.get('a[href="/memory"]').text()).toContain('向量索引已启用')
-  expect(overview.text()).toContain('windows_pc · 2.4.0 · 2 项能力')
-  expect(overview.findAll('.status-dot[data-state="online"]')).toHaveLength(1)
-  expect(overview.findAll('.status-dot[data-state="offline"]')).toHaveLength(1)
-  expect(overview.text()).toContain('确认跨设备任务')
-  expect(overview.text()).not.toContain('已处理任务')
-  expect(overview.text()).toContain('控制中枢设置版本 4')
-})
-
-it('keeps workspace data visible when Jarvis summary requests fail', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })))
-  vi.mocked(api).mockImplementation(async (path) => {
-    if (path === '/api/jarvis/devices') return { available: false, devices: [] }
-    throw new TypeError('network unavailable')
-  })
-  const overview = page(WorkspaceOverview)
-  await flushPromises()
-  expect(overview.findAll('.workspace-metric strong').map((value) => value.text())).toEqual([
-    '—', '2', '—', '—', '—'
-  ])
-  expect(overview.text()).toContain('暂时无法读取人设绑定')
-  expect(overview.text()).toContain('暂时无法读取设备状态')
-  expect(overview.text()).toContain('暂时无法读取审批状态')
-  expect(overview.text()).toContain('已加载')
 })
 
 beforeEach(() => {
@@ -358,7 +228,7 @@ describe('robot workspace components', () => {
     expect(wrapper.text()).not.toContain('在线')
     expect(api).not.toHaveBeenCalled()
   })
-  it('distinguishes same-name people and preserves connection identity on the overview', async () => {
+  it('distinguishes same-name people across robot cards and detail view', async () => {
     vi.stubGlobal('fetch', undefined)
     const snapshot = data()
     snapshot.agents.forEach((agent) => (agent.name = '本地联调角色'))
@@ -367,11 +237,7 @@ describe('robot workspace components', () => {
     const labels = ['本地联调角色（本人标识 · alice）', '本地联调角色（本人标识 · bob）']
     const cards = page(WorkspaceRobots)
     expect(cards.findAll('h2').map((heading) => heading.text())).toEqual(labels)
-    const overview = page(WorkspaceOverview)
-    expect(overview.text()).toContain('同名连接（19001111）')
-    expect(overview.text()).toContain('同名连接（19002222）')
     cards.unmount()
-    overview.unmount()
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
@@ -383,24 +249,6 @@ describe('robot workspace components', () => {
     await router.isReady()
     const detail = page(WorkspaceRobot, {}, [router])
     expect(detail.find('h1').text()).toBe(labels[0])
-    vi.stubGlobal('__CONSOLE_BUILD__', { revision: 'test', at: '2026-11-18T00:00:00Z' })
-    vi.mocked(api).mockResolvedValue(snapshot)
-    const shell = mount(WorkspaceShell, {
-      props: { appearance: 'light' },
-      attachTo: document.body,
-      global: {
-        plugins: [router],
-        stubs: { RouterView: true }
-      }
-    })
-    wrappers.push(shell)
-    await flushPromises()
-    expect(shell.find('.breadcrumbs').text()).toContain(labels[0])
-    await shell.find('.search-trigger').trigger('click')
-    await flushPromises()
-    const search = document.body.querySelector('.search-results')
-    labels.forEach((label) => expect(search?.textContent).toContain(label))
-    expect(document.title).toContain(labels[0])
   })
   it('keeps opened editors mounted and inert after retirement so drafts survive', async () => {
     const wrapper = page(CapabilityGate, { operation: 'group-admin.read' })
@@ -560,173 +408,5 @@ describe('robot workspace components', () => {
     ])
     expect(hub.get('a[href="/robots"]').text()).toContain('机器人列表')
     expect(hub.find('details.legacy-modules').exists()).toBe(false)
-  })
-  it('follows flat navigation, applies the chat layout and finds active modules and excludes retired pages', async () => {
-    const snapshot = data()
-    vi.mocked(api).mockResolvedValue(snapshot)
-    vi.stubGlobal('__CONSOLE_BUILD__', { revision: 'test', at: '2026-11-18T00:00:00Z' })
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        { path: '/workspace/chat', component: { template: '<div />' }, meta: { flush: true } },
-        { path: '/robots/:id/:tab?', component: { template: '<div />' } },
-        { path: '/:pathMatch(.*)*', component: { template: '<div />' } }
-      ]
-    })
-    await router.push('/observe/details')
-    await router.isReady()
-    const shell = mount(WorkspaceShell, {
-      props: { appearance: 'light' },
-      attachTo: document.body,
-      global: { plugins: [router], stubs: { RouterView: true } }
-    })
-    wrappers.push(shell)
-    await flushPromises()
-    const nav = shell.get('nav[aria-label="主导航"]')
-    const current = () => nav.get('a.active').text()
-    expect(nav.findAll('h2').map((heading) => heading.text())).toEqual(['核心中枢', '渠道与运维'])
-    expect(nav.findAll('a').map((link) => link.attributes('href'))).toEqual([
-      '/', '/workspace/chat', '/personas', '/devices', '/tasks', '/memory', '/channels', '/models', '/plugins', '/runtime', '/system'
-    ])
-    expect(nav.findAll('button')).toHaveLength(0)
-    expect(shell.get('.brand').text()).toContain('Shiloh Hub')
-    expect(shell.get('.brand small').text()).toBe('全局控制中枢')
-    expect(document.title).toContain('Shiloh Hub · 全局控制中枢')
-    expect(current()).toBe('运行观测')
-
-    await nav.get('a[href="/workspace/chat"]').trigger('click')
-    await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/workspace/chat')
-    expect(nav.get('a[href="/workspace/chat"]').attributes('aria-current')).toBe('page')
-    expect(shell.get('main').classes()).toContain('workspace-content--flush')
-    consoleRestart.state.phase = 'saving'
-    await flushPromises()
-    expect(shell.find('.config-restart-banner').exists()).toBe(false)
-    consoleRestart.state.phase = 'restart-required'
-    await flushPromises()
-    expect(shell.get('.workspace-topbar + .config-restart-banner').text()).toContain('需重启服务后生效')
-    expect(shell.findAll('.config-restart-banner')).toHaveLength(1)
-    expect(shell.find('.config-restart-banner + main').exists()).toBe(true)
-    consoleRestart.state.phase = 'active'
-
-    await router.push('/commands')
-    await flushPromises()
-    expect(shell.get('main').classes()).not.toContain('workspace-content--flush')
-    expect(current()).toBe('渠道与群聊')
-    expect(shell.get('.breadcrumbs').text()).toContain('骰子')
-
-    await router.push('/ai/')
-    await flushPromises()
-    expect(current()).toBe('模型与工具')
-    expect(shell.get('.breadcrumbs').text()).toContain('模型资源')
-    const search = async (query: string) => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))
-      await flushPromises()
-      shell
-        .findAllComponents(NInput)
-        .find((input) => input.props('placeholder') === '模块、名字、连接或完整会话标识')!
-        .vm.$emit('update:value', query)
-      await flushPromises()
-      return document.querySelector('.search-results')!
-    }
-    const usage = await search('费用')
-    expect(usage.textContent).toContain('模型用量')
-    usage.querySelector('button')!.click()
-    await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/tokens')
-    expect(current()).toBe('运行观测')
-    expect(shell.get('.breadcrumbs').text()).toContain('模型用量')
-
-    const retired = await search('/trusteeship')
-    expect(retired.textContent).toContain('没有匹配结果')
-    const knowledge = await search('项目知识库')
-    knowledge.querySelector('button')!.click()
-    await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/project-knowledge')
-    expect(current()).toBe('记忆与知识')
-
-    const journal = await search('晚间日记')
-    journal.querySelector('button')!.click()
-    await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/memory')
-    expect(router.currentRoute.value.query).toEqual({ tab: 'journal' })
-    expect(current()).toBe('记忆与知识')
-
-    const details = page(EmbeddedPage, {}, [router])
-    expect(details.find('iframe').exists()).toBe(false)
-    expect(details.text()).toContain('尚未提供完整运行明细')
-  })
-  it('dismisses the mobile menu when the already open page is selected', async () => {
-    vi.mocked(api).mockResolvedValue(data())
-    vi.stubGlobal('__CONSOLE_BUILD__', { revision: 'test', at: '2026-11-18T00:00:00Z' })
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        { path: '/channels', component: { template: '<div />' } },
-        { path: '/:pathMatch(.*)*', component: { template: '<div />' } }
-      ]
-    })
-    await router.push('/channels')
-    const shell = mount(WorkspaceShell, {
-      props: { appearance: 'light' },
-      attachTo: document.body,
-      global: { plugins: [router] }
-    })
-    wrappers.push(shell)
-    await shell.get('[aria-label="打开导航"]').trigger('click')
-    await flushPromises()
-    expect(shell.getComponent(NDrawer).props('show')).toBe(true)
-    expect(document.body.textContent).toContain('Shiloh Hub')
-    const link = document.querySelector<HTMLAnchorElement>(
-      'nav[aria-label="移动主导航"] a[href="/channels"]'
-    )!
-    link.click()
-    await flushPromises()
-    expect(shell.getComponent(NDrawer).props('show')).toBe(false)
-    expect(router.currentRoute.value.path).toBe('/channels')
-  })
-  it('logs out and clears workspace after changing password', async () => {
-    vi.mocked(api).mockImplementation(async (path) => {
-      if (path === '/api/auth/password') return { ok: true }
-      return data()
-    })
-    vi.mocked(clearToken).mockClear()
-    authState.value = { username: 'admin', hasUser: true, tokenWorks: false } as any
-    vi.stubGlobal('__CONSOLE_BUILD__', { revision: 'test', at: '2026-11-18T00:00:00Z' })
-    try {
-      const router = createRouter({
-        history: createMemoryHistory(),
-        routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }]
-      })
-      await router.push('/')
-      const shell = mount(WorkspaceShell, {
-        props: { appearance: 'light' },
-        attachTo: document.body,
-        global: { plugins: [router] }
-      })
-      wrappers.push(shell)
-      await flushPromises()
-      await shell.get('[aria-label="修改密码"]').trigger('click')
-      await flushPromises()
-      const passwordInputs = shell
-        .findAllComponents(NInput)
-        .filter((input) => input.props('type') === 'password')
-      expect(passwordInputs).toHaveLength(2)
-      passwordInputs[0]!.vm.$emit('update:value', 'old-secret-1')
-      passwordInputs[1]!.vm.$emit('update:value', 'new-secret-2')
-      await flushPromises()
-      const form = document.querySelector<HTMLFormElement>('form.page-stack')!
-      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
-      await flushPromises()
-      expect(api).toHaveBeenCalledWith(
-        '/api/auth/password',
-        expect.objectContaining({ method: 'POST' })
-      )
-      expect(clearToken).toHaveBeenCalledTimes(1)
-      expect(workspace.data.value).toBeNull()
-      expect(shell.emitted('logout')).toHaveLength(1)
-    } finally {
-      authState.value = null
-    }
   })
 })

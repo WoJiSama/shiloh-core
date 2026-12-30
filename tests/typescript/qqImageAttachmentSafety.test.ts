@@ -14,7 +14,7 @@ import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifie
 import { createAgentKernel } from '../../packages/core/kernel/infrastructure/agentKernel.js'
 import { createOpenAiStreamingProvider } from '../../packages/core/kernel/infrastructure/openaiStreamingProvider.js'
 import { DEFAULT_QQ_KERNEL_SETTINGS } from '../../plugins/channel-qq/modules/qqChannel/domain/qqParticipationPolicy.js'
-import { createQqAgentKernelRouter } from '../../apps/server/modules/qqChannel/infrastructure/qqAgentKernelRouter.js'
+import { createQqAgentKernelRouter } from '../../plugins/channel-qq/qqAgentKernelRouter.js'
 import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const timestamp = 1_800_000_000_000

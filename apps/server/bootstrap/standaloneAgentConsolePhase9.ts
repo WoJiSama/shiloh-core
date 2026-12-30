@@ -1,21 +1,14 @@
 import { AGENT_CONSOLE_SERVICES, AgentConsoleError } from '../../../packages/core/contracts/agentConsole.js'
 import type { AgentConsoleJson, AgentConsoleService } from '../../../packages/core/contracts/agentConsole.js'
 import type { KernelTurnTrace, KernelTurnTraceStats, KernelTurnTraceStorePort } from '../../../packages/plugin-sdk/contracts/agentKernel.js'
-import type { ButlerGoalTrackerPort, ButlerReflectionServicePort, GroupGovernanceStatusSnapshot } from '../../../packages/plugin-sdk/contracts/butlerAutonomy.js'
-import type { LivingMemoryStore, OpenLoopRecord, OpenLoopStatus, VibeScopeKind } from '../../../packages/plugin-sdk/contracts/livingMemory.js'
-import { validateGoalInput } from '../../../packages/plugin-sdk/modules/kernel/domain/goalTrackerPolicy.js'
+import type { GroupGovernanceChallengeResolution, GroupGovernanceStatusSnapshot } from '../../../packages/plugin-sdk/contracts/butlerAutonomy.js'
+import type { LivingMemoryStore, VibeScopeKind } from '../../../packages/plugin-sdk/contracts/livingMemory.js'
 import { protectKernelText } from '../../../packages/plugin-sdk/modules/kernel/domain/kernelOutput.js'
-import { GoalTrackerError, type ButlerGoalTracker } from '../../../packages/core/butler/kernel/infrastructure/butlerGoalTracker.js'
-import { REFLECTION_REPORT_LIMIT, type ButlerReflectionService } from '../../../packages/core/butler/memory/infrastructure/butlerReflectionService.js'
-import type { ShilohJournalService } from '../../../plugins/persona-living/modules/memory/infrastructure/shilohJournalService.js'
 
 export interface StandalonePhase9ConsolePorts {
-  readonly goalTracker?: Pick<ButlerGoalTracker, keyof ButlerGoalTrackerPort>
-  readonly reflectionService?: Pick<ButlerReflectionService, keyof ButlerReflectionServicePort>
-  readonly getGovernanceStatus?: () => GroupGovernanceStatusSnapshot | Promise<GroupGovernanceStatusSnapshot>
+  readonly getGovernanceStatus?: (groupId?: string) => GroupGovernanceStatusSnapshot | Promise<GroupGovernanceStatusSnapshot>
+  readonly resolveGovernanceChallenge?: (input: GroupGovernanceChallengeResolution) => boolean | Promise<boolean>
   readonly livingMemory?: LivingMemoryStore
-  readonly tickInnerLife?: (signal: AbortSignal, isCurrent: () => boolean) => Promise<void>
-  readonly journalService?: Pick<ShilohJournalService, 'generateTodayJournal' | 'getEntry' | 'listEntries'>
   readonly turnTraceStore?: KernelTurnTraceStorePort
   readonly agentId?: string
   readonly onVibeSamplesChanged?: () => void | Promise<void>
@@ -27,10 +20,7 @@ export type Phase9ConsoleServicePorts = StandalonePhase9ConsolePorts
 
 const idPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/u
 const platformPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u
-const dayKeyPattern = /^\d{4}-\d{2}-\d{2}$/u
 const VIBE_SCOPE_KINDS: readonly VibeScopeKind[] = ['any', 'owner', 'private', 'group', 'device']
-const OPEN_LOOP_STATUSES: readonly OpenLoopStatus[] = ['open', 'mentioned', 'resolved', 'expired']
-const OPEN_LOOP_MUTATION_STATUSES = ['resolved', 'dismissed', 'expired', 'open'] as const
 const TRACE_STATUSES: readonly KernelTurnTrace['status'][] = ['completed', 'skipped', 'awaiting_approval', 'aborted', 'failed']
 const HOUR_MS = 3_600_000
 
@@ -58,13 +48,6 @@ function readId(value: string | undefined): string {
   return value !== undefined && idPattern.test(value) ? value : invalidRequest()
 }
 
-function readLimit(value: string | undefined): number {
-  if (value === undefined) return REFLECTION_REPORT_LIMIT
-  const limit = Number(value)
-  if (!/^\d{1,2}$/u.test(value) || limit < 1 || limit > REFLECTION_REPORT_LIMIT) return invalidRequest()
-  return limit
-}
-
 function readBoundedLimit(value: string | undefined, fallback: number, max: number): number {
   if (value === undefined) return fallback
   if (!/^\d{1,3}$/u.test(value)) return invalidRequest()
@@ -87,23 +70,6 @@ function readOptionalBoundedInt(value: string | undefined, min: number, max: num
   const parsed = Number(value)
   if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) return invalidRequest()
   return parsed
-}
-
-function scrubOpenLoop(loop: OpenLoopRecord, screenText: (text: string) => string): OpenLoopRecord {
-  return {
-    ...loop,
-    agentId: screenText(loop.agentId),
-    scopeKey: screenText(loop.scopeKey),
-    scope: {
-      ...loop.scope,
-      agentId: screenText(loop.scope.agentId),
-      scopeId: screenText(loop.scope.scopeId),
-    },
-    subjectId: screenText(loop.subjectId),
-    topic: screenText(loop.topic),
-    contextExcerpt: screenText(loop.contextExcerpt),
-    sourceMessageId: loop.sourceMessageId === null ? null : screenText(loop.sourceMessageId),
-  }
 }
 
 function scrubTrace(trace: KernelTurnTrace, screenText: (text: string) => string): KernelTurnTrace {
@@ -136,160 +102,40 @@ function scrubTraceStats(stats: KernelTurnTraceStats, screenText: (text: string)
   }
 }
 
-function handleGoalError(error: unknown): never {
-  if (error instanceof GoalTrackerError) {
-    throw new AgentConsoleError(error.code === 'goal_not_found' ? 'not_found' : 'conflict')
-  }
-  throw error
-}
-
 export function createStandalonePhase9ConsoleServices(ports: StandalonePhase9ConsolePorts): readonly AgentConsoleService[] {
   const {
-    goalTracker, reflectionService, getGovernanceStatus,
-    livingMemory, journalService, turnTraceStore, agentId, onVibeSamplesChanged,
+    getGovernanceStatus, resolveGovernanceChallenge,
+    livingMemory, turnTraceStore, agentId, onVibeSamplesChanged,
     allowsText, now = Date.now,
   } = ports
   const screenText = (value: string): string => protectKernelText(value, allowsText)
-  async function readInnerLife() {
-    if (!livingMemory || !agentId) throw new AgentConsoleError('unavailable')
-    const state = await livingMemory.getInnerState(agentId)
-    if (!state) return { kind: 'json' as const, value: { state: null } }
-    const { energy, lastWakeAt, nextWakeAt, updatedAt, mood } = state
-    const view = {
-      energy, lastWakeAt, nextWakeAt, updatedAt,
-      currentActivity: screenText(state.currentActivity), currentThought: screenText(state.currentThought),
-      mood: mood && { axes: { ...mood.axes }, reasons: (mood.reasons ?? []).map(screenText), updatedAt: mood.updatedAt },
-      recentSlices: state.recentSlices.map(({ at, text }) => ({ at, text: screenText(text) })),
-    }
-    return { kind: 'json' as const, value: { state: view } }
-  }
   const handlers: Record<string, NonNullable<AgentConsoleService['handle']>> = {
-    async 'jarvis.inner-life.read'(_request, context) {
+    async 'jarvis.governance.read'({ query }, context) {
+      const groupId = query.groupId === undefined ? undefined : readId(query.groupId)
       context.ensureCurrent()
-      return readInnerLife()
-    },
-    async 'jarvis.inner-life.tick'({ body }, context) {
-      if (!ports.tickInnerLife) throw new AgentConsoleError('unavailable')
-      if (body != null) jsonObject(body, [])
-      context.ensureCurrent()
-      await ports.tickInnerLife(context.signal, () => context.isCurrent())
-      context.ensureCurrent()
-      return readInnerLife()
-    },
-    async 'jarvis.goals.read'(_request, context) {
-      if (!goalTracker) throw new AgentConsoleError('unavailable')
-      context.ensureCurrent()
-      return { kind: 'json', value: await goalTracker.listGoals() as unknown as AgentConsoleJson }
-    },
-
-    async 'jarvis.goals.create'({ body }, context) {
-      if (!goalTracker) throw new AgentConsoleError('unavailable')
-      const { title, objective, intervalHours, notifyOnChange } = jsonObject(body, ['title', 'objective', 'intervalHours', 'notifyOnChange'])
-      let input: ReturnType<typeof validateGoalInput>
-      try { input = validateGoalInput({ title, objective, intervalHours, notifyOnChange }) } catch { return invalidRequest() }
-      if (allowsText?.(input.title) === false || allowsText?.(input.objective) === false) return invalidRequest()
-      context.ensureCurrent()
-      const goal = await goalTracker.createGoal({ ...input, now: now(), ensureCurrent: () => context.ensureCurrent() })
-      return { kind: 'json', value: { ok: true, goal: goal as unknown as AgentConsoleJson } }
-    },
-
-    async 'jarvis.goals.run'({ params, body }, context) {
-      if (!goalTracker) throw new AgentConsoleError('unavailable')
-      const id = readId(params.id)
-      const force = optionalBoolean(jsonObject(body, ['force']).force) ?? true
-      context.ensureCurrent()
-      try {
-        const result = await goalTracker.runGoalNow(id, { force, now: now(), signal: context.signal, ensureCurrent: () => context.ensureCurrent() })
-        return { kind: 'json', value: { ok: true, ...result } as unknown as AgentConsoleJson }
-      } catch (error) {
-        return handleGoalError(error)
-      }
-    },
-
-    async 'jarvis.goals.status'({ params, body }, context) {
-      if (!goalTracker) throw new AgentConsoleError('unavailable')
-      const id = readId(params.id)
-      const status = choice(jsonObject(body, ['status']).status, ['active', 'paused', 'completed', 'cancelled'])
-      context.ensureCurrent()
-      try {
-        const goal = await goalTracker.setGoalStatus(id, status, { now: now(), ensureCurrent: () => context.ensureCurrent() })
-        if (!goal) throw new AgentConsoleError('not_found')
-        return { kind: 'json', value: { ok: true, goal: goal as unknown as AgentConsoleJson } }
-      } catch (error) {
-        return handleGoalError(error)
-      }
-    },
-
-    async 'jarvis.reflections.read'({ query }, context) {
-      if (!reflectionService) throw new AgentConsoleError('unavailable')
-      const limit = readLimit(query.limit)
-      context.ensureCurrent()
-      const reports = await reflectionService.listReports(limit)
-      return { kind: 'json', value: { reports: reports as unknown as AgentConsoleJson } }
-    },
-
-    async 'jarvis.reflections.run'({ body }, context) {
-      if (!reflectionService) throw new AgentConsoleError('unavailable')
-      const request = jsonObject(body, ['kind', 'deliver', 'force'])
-      const kind = request.kind === undefined ? 'manual' : choice(request.kind, ['weekly', 'manual'])
-      const deliver = optionalBoolean(request.deliver) ?? false
-      const force = optionalBoolean(request.force) ?? false
-      context.ensureCurrent()
-      const report = await reflectionService.runReflection(kind, { deliver, force, now: now(), signal: context.signal,
-        ensureCurrent: () => context.ensureCurrent() })
-      return { kind: 'json', value: { ok: true, report: report as unknown as AgentConsoleJson } }
-    },
-
-    async 'jarvis.reflections.resolve'({ params, body }, context) {
-      if (!reflectionService) throw new AgentConsoleError('unavailable')
-      const reportId = readId(params.reportId)
-      const suggestionId = readId(params.suggestionId)
-      const action = choice(jsonObject(body, ['action']).action, ['apply', 'dismiss'])
-      context.ensureCurrent()
-      const result = await reflectionService.resolveSuggestion(reportId, suggestionId, action, { now: now(), signal: context.signal,
-        ensureCurrent: () => context.ensureCurrent() })
-      if (!result.ok) {
-        if (result.detail === 'not_found') throw new AgentConsoleError('not_found')
-        if (result.detail === 'embedding_unavailable' || result.detail === 'redaction_unavailable') throw new AgentConsoleError('unavailable')
-        throw new AgentConsoleError('conflict')
-      }
-      return { kind: 'json', value: result as unknown as AgentConsoleJson }
-    },
-
-    async 'jarvis.governance.read'(_request, context) {
-      context.ensureCurrent()
-      const status = await getGovernanceStatus?.()
+      const status = await getGovernanceStatus?.(groupId)
       return { kind: 'json', value: {
         available: Boolean(status), enabled: Boolean(status?.enabled),
-        groups: status?.groups.map(group => ({ ...group })) ?? [], events: status?.events.map(event => ({ ...event })) ?? [],
+        groups: status?.groups.map(group => ({ ...group })) ?? [],
+        events: status?.events.filter(event => groupId === undefined || event.groupId === groupId).map(event => ({ ...event })) ?? [],
+        pendingVerifications: status?.pendingVerifications?.filter(item => groupId === undefined || item.groupId === groupId)
+          .map(({ groupId, userId, userName, occurredAt, challengeId, expiresAt, dryRun }) => ({
+            groupId, userId, ...(userName === undefined ? {} : { userName }), occurredAt, challengeId, expiresAt, dryRun,
+          })) ?? [],
       } }
     },
 
-    async 'jarvis.journal.read'({ query }, context) {
-      if (!journalService && !(livingMemory && agentId)) throw new AgentConsoleError('unavailable')
-      context.ensureCurrent()
-      if (query.dayKey !== undefined) {
-        if (!dayKeyPattern.test(query.dayKey)) return invalidRequest()
-        const entry = journalService
-          ? await journalService.getEntry(query.dayKey)
-          : await livingMemory!.getJournalEntry(agentId!, query.dayKey)
-        return { kind: 'json', value: { entry: (entry ?? null) as unknown as AgentConsoleJson } }
+    async 'jarvis.governance.resolve'({ body }, context) {
+      if (!resolveGovernanceChallenge) throw new AgentConsoleError('unavailable')
+      const input = jsonObject(body, ['groupId', 'userId', 'challengeId', 'action'])
+      const id = (value: unknown) => readId(typeof value === 'string' ? value : undefined)
+      const resolution = {
+        groupId: id(input.groupId), userId: id(input.userId), challengeId: id(input.challengeId),
+        action: choice(input.action, ['allow', 'cancel'] as const),
       }
-      const limit = readBoundedLimit(query.limit, 30, 365)
-      const entries = journalService
-        ? await journalService.listEntries(limit)
-        : await livingMemory!.listJournalEntries({ agentId: agentId!, limit })
-      return { kind: 'json', value: { entries: entries as unknown as AgentConsoleJson } }
-    },
-
-    async 'jarvis.journal.generate'({ body }, context) {
-      if (!journalService) throw new AgentConsoleError('unavailable')
-      const force = optionalBoolean(jsonObject(body, ['force']).force) ?? true
       context.ensureCurrent()
-      const entry = await journalService.generateTodayJournal({
-        force, now: now(), signal: context.signal, ensureCurrent: () => context.ensureCurrent(),
-      })
-      return { kind: 'json', value: { ok: true, entry: (entry ?? null) as unknown as AgentConsoleJson } }
+      if (!await resolveGovernanceChallenge(resolution)) throw new AgentConsoleError('not_found')
+      return { kind: 'json', value: { ok: true } }
     },
 
     async 'jarvis.vibe.read'({ query }, context) {
@@ -332,7 +178,7 @@ export function createStandalonePhase9ConsoleServices(ports: StandalonePhase9Con
       let sample
       try {
         sample = await livingMemory.saveVibeSample({
-          ...(id !== undefined ? { id } : {}),
+          ...(id !== undefined ? { id, requireExisting: true } : {}),
           agentId,
           ...(personaId !== undefined ? { personaId } : {}),
           ...(scopeKind !== undefined ? { scopeKind } : {}),
@@ -344,8 +190,14 @@ export function createStandalonePhase9ConsoleServices(ports: StandalonePhase9Con
           createdAt: now(),
         })
       } catch (error) {
-        if (error instanceof Error && error.message === 'vibe_sample_agent_mismatch') {
-          throw new AgentConsoleError('conflict')
+        if (error instanceof Error) {
+          if (error.message === 'vibe_sample_missing' || error.message === 'vibe_sample_source_unavailable') {
+            throw new AgentConsoleError('not_found')
+          }
+          if (error.message === 'vibe_sample_scope_invalid') return invalidRequest()
+          if (['vibe_sample_agent_mismatch', 'vibe_sample_duplicate', 'vibe_sample_capacity'].includes(error.message)) {
+            throw new AgentConsoleError('conflict')
+          }
         }
         throw error
       }
@@ -361,42 +213,6 @@ export function createStandalonePhase9ConsoleServices(ports: StandalonePhase9Con
       if (!deleted) throw new AgentConsoleError('not_found')
       await onVibeSamplesChanged?.()
       return { kind: 'json', value: { ok: true } }
-    },
-
-    async 'jarvis.open-loops.read'({ query }, context) {
-      if (!livingMemory || !agentId) throw new AgentConsoleError('unavailable')
-      const limit = readBoundedLimit(query.limit, 50, 200)
-      const subjectId = query.subjectId !== undefined ? optionalString(query.subjectId, 160) : undefined
-      if (query.subjectId !== undefined && !subjectId) return invalidRequest()
-      const status = query.status !== undefined ? choice(query.status, OPEN_LOOP_STATUSES) : undefined
-      context.ensureCurrent()
-      const openLoops = await livingMemory.listOpenLoops({
-        agentId,
-        ...(subjectId !== undefined ? { subjectId } : {}),
-        ...(status !== undefined ? { statuses: [status] } : {}),
-        limit,
-      })
-      return {
-        kind: 'json',
-        value: { openLoops: openLoops.map(loop => scrubOpenLoop(loop, screenText)) as unknown as AgentConsoleJson },
-      }
-    },
-
-    async 'jarvis.open-loops.status'({ params, body }, context) {
-      if (!livingMemory || !agentId) throw new AgentConsoleError('unavailable')
-      const id = readId(params.id)
-      const requestedStatus = choice(jsonObject(body, ['status']).status, OPEN_LOOP_MUTATION_STATUSES)
-      const targetStatus: OpenLoopStatus = requestedStatus === 'dismissed' ? 'expired' : requestedStatus
-      context.ensureCurrent()
-      const ownedLoops = await livingMemory.listOpenLoops({ agentId, limit: 200 })
-      if (!ownedLoops.some(loop => loop.id === id)) throw new AgentConsoleError('not_found')
-      context.ensureCurrent()
-      const updated = await livingMemory.updateOpenLoopStatus(id, targetStatus, now())
-      if (!updated) throw new AgentConsoleError('not_found')
-      return {
-        kind: 'json',
-        value: { ok: true, openLoop: scrubOpenLoop(updated, screenText) as unknown as AgentConsoleJson },
-      }
     },
 
     async 'jarvis.traces.read'({ query }, context) {
@@ -435,10 +251,8 @@ export function createStandalonePhase9ConsoleServices(ports: StandalonePhase9Con
   }
 
   const allowedQueryByOperation: Readonly<Record<string, readonly string[]>> = {
-    'jarvis.reflections.read': ['limit'],
-    'jarvis.journal.read': ['dayKey', 'limit'],
+    'jarvis.governance.read': ['groupId'],
     'jarvis.vibe.read': ['personaId', 'scopeKind', 'enabledOnly', 'limit'],
-    'jarvis.open-loops.read': ['subjectId', 'status', 'limit'],
     'jarvis.traces.read': ['limit', 'platform', 'status', 'sinceHours'],
   }
 

@@ -17,6 +17,7 @@ import { createWsDeviceV2Server } from '../../packages/core/control-plane/device
 const samples = JSON.parse(readFileSync('protocol/v2/samples.json', 'utf8'))
 const hello = samples.valid.find((frame: { type: string }) => frame.type === 'hello')
 const receipt = samples.valid.find((frame: { type: string }) => frame.type === 'receipt')
+const receiptAck = samples.valid.find((frame: { type: string }) => frame.type === 'receipt_ack')
 const stream = samples.valid.find((frame: { type: string }) => frame.type === 'stream')
 const job: Job = samples.valid.find((frame: { type: string }) => frame.type === 'job')
 
@@ -99,14 +100,14 @@ test('v2 negotiates Hub risk floors, authorizes job claims and acknowledges dura
   assert.equal(instance.hub.sendJob(hello.deviceId, job), true)
   const [raw] = await delivered
   assert.deepEqual(parseDeviceProtocolV2Frame(String(raw)), job)
-  assert.deepEqual(await first.exchange(receipt), samples.valid.at(-1))
+  assert.deepEqual(await first.exchange(receipt), receiptAck)
   assert.equal(durable.size, 1)
 
   const replaced = once(first.socket, 'close')
   const reconnect = await instance.connect()
   await reconnect.exchange(hello)
   await replaced
-  assert.deepEqual(await reconnect.exchange(receipt), { ...samples.valid.at(-1), disposition: 'duplicate' })
+  assert.deepEqual(await reconnect.exchange(receipt), { ...receiptAck, disposition: 'duplicate' })
   assert.equal(durable.size, 1)
 })
 

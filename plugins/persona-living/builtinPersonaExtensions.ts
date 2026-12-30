@@ -1,5 +1,5 @@
 import type { GenericLifeInterest, PersonaExtension, PersonaExtensionContext } from '../../packages/plugin-sdk/contracts/personaExtension.js'
-import type { ShilohInnerState } from '../../packages/plugin-sdk/contracts/livingMemory.js'
+import type { EnergyMoodState } from '../../packages/plugin-sdk/contracts/livingMemory.js'
 import type { SimMoodState } from '../../packages/plugin-sdk/contracts/simulation.js'
 import { isNeutralMood, MOOD_AXES, MOOD_DECAY_NOTE_AFTER_MS, MOOD_HALF_LIFE_MS, MOOD_RESTING, projectMood } from '../../packages/plugin-sdk/modules/persona/domain/mood.js'
 import type { RhythmWindow } from './modules/persona/domain/rhythm.js'
@@ -104,21 +104,17 @@ export function createRhythmPersonaExtension(options: {
 }
 
 export function createLivingStatePersonaExtension(options: {
-  getState: (ctx: PersonaExtensionContext) => Promise<ShilohInnerState | null>
+  getState: (ctx: PersonaExtensionContext) => Promise<EnergyMoodState | null>
   timezoneOffsetHours: () => number
   allowsText: (text: string) => boolean
 }): PersonaExtension {
-  return createBuiltinExtension({ id: 'livingState', kind: 'rhythm', priority: 15, description: 'Current activity and energy' }, async ctx => {
+  return createBuiltinExtension({ id: 'livingState', kind: 'rhythm', priority: 15, description: 'Current time phase and energy' }, async ctx => {
     if (ctx.taskFirst) return null
     const hour = new Date(ctx.now + options.timezoneOffsetHours() * 3_600_000).getUTCHours()
     const phase = hour < 6 ? '夜深了' : hour < 10 ? '清晨慢慢醒来' : hour < 12 ? '上午' :
       hour < 14 ? '午间小歇' : hour < 18 ? '下午' : hour < 21 ? '傍晚放松下来' : '夜里渐渐安静'
     const state = await options.getState(ctx)
     const details = [phase, state ? '精力 ' + state.energy + '/100' : '']
-    if (state && ctx.trustDomain === 'owner' && ctx.scope.trustDomain === 'owner' && state.agentId === ctx.scope.agentId) {
-      const recent = [state.currentActivity, ...state.recentSlices.slice(-2).map(slice => slice.text)]
-      details.push(...new Set(recent.filter(text => text && options.allowsText(text)).map(text => text.slice(0, 100))))
-    }
     const content = '【此刻状态】' + details.filter(Boolean).join('，') + '。自然融入，不必每句报备。'
     return options.allowsText(content) ? content : null
   })

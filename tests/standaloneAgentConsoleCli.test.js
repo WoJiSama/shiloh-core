@@ -191,7 +191,7 @@ test('packaged standalone console checks without writes, serves authenticated AP
   assert.deepEqual(new Set(workspace.data.connections.map(row => row.account.id)), new Set(accounts))
   assert.ok(workspace.data.connections.every(row => row.state === 'connected' && row.conversationCount === 1))
   const capability = operation => workspace.data.capabilities.find(row => row.operation === operation)
-  for (const operation of ['workspace.read', 'pipeline.read', 'profiles.read', 'trusteeship.read', 'config-state.read', 'profiles.delete', 'commitments.cancel']) {
+  for (const operation of ['workspace.read', 'pipeline.read', 'trusteeship.read', 'config-state.read', 'commitments.cancel']) {
     assert.equal(capability(operation)?.status, 'available', operation)
   }
   assert.equal(capability('accounts.add')?.status, 'unavailable', 'a catalogue declaration is not an installed account handler')
@@ -199,23 +199,12 @@ test('packaged standalone console checks without writes, serves authenticated AP
   const pipeline = await f.request('/api/pipeline/jobs')
   assert.equal(pipeline.status, 200); assert.equal(pipeline.data.mode, 'standalone'); assert.deepEqual(pipeline.data.jobs, [])
   assert.equal(pipeline.data.processEpoch, workspace.data.configState.processEpoch)
-  assert.equal((await f.request('/api/person-profiles')).status, 200)
   assert.equal((await f.request('/api/trusteeship/overview')).status, 200)
   for (const item of entries) {
     assert.deepEqual(item.binding.target, { account: { platform: 'qq', namespace: 'global', id: item.binding.target.account.id }, kind: 'group', id: GROUP })
     assert.equal(item.binding.source, 'configured'); assert.equal(item.binding.agentId, 'daily')
   }
   const select = item => ({ scopeKey: item.scopeKey, bindingToken: item.bindingToken })
-  const receiptStore = createForgetOperationStore({ redis: f.reader, prefix: `${f.prefix}agent:forget-operation:v1` })
-  const created = await receiptStore.begin({ requestId: 'isolated-console-receipt', kind: 'person-profile', binding: first.binding, subject: { userId: 'fixture-person' } })
-  const terminal = await receiptStore.fail(created.operationId, { state: 'unknown', errorCode: 'ISOLATED_RECEIPT_FIXTURE' })
-  const receiptRoute = item => `/api/forgetting/${created.operationId}?${new URLSearchParams(select(item))}`
-  const receipt = await f.request(receiptRoute(first))
-  assert.equal(receipt.status, 200); assert.equal(receipt.data.operationId, terminal.operationId)
-  assert.equal(receipt.data.phase, 'unknown'); assert.equal(receipt.data.usage, 'unknown')
-  assert.equal((await f.request(receiptRoute(first), { token: false })).status, 401)
-  assert.equal((await f.request(receiptRoute(second))).status, 409)
-  assert.equal((await f.request(`/api/forgetting/00000000-0000-4000-8000-000000000000?${new URLSearchParams(select(first))}`)).status, 404)
   const detail = item => f.request('/api/simulation/group?' + new URLSearchParams(select(item)))
   const overview = await f.request('/api/simulation/overview')
   assert.equal(overview.status, 200); assert.equal(overview.data.enabled, true); assert.equal(overview.data.groups.length, 2)
@@ -261,10 +250,8 @@ test('packaged standalone console checks without writes, serves authenticated AP
   assert.equal(retiredWorkspace.data.configState.loadedRevision, workspace.data.configState.loadedRevision)
   assert.notEqual(retiredWorkspace.data.configState.storedRevision, workspace.data.configState.storedRevision)
   assert.deepEqual(retiredWorkspace.data.agents[0].conversations, workspace.data.agents[0].conversations, 'retired workspace keeps its loaded binding versions')
-  assert.equal(retiredWorkspace.data.capabilities.find(row => row.operation === 'profiles.read').status, 'restart-required')
   assert.equal(retiredWorkspace.data.capabilities.find(row => row.operation === 'pipeline.read').status, 'available')
   assert.equal((await f.request('/api/pipeline/jobs')).status, 200, 'durable task observations remain available after execution retirement')
-  assert.equal((await f.request('/api/person-profiles')).status, 409)
   assert.equal((await f.request('/api/trusteeship/overview')).status, 409)
   await f.stop(); await f.start()
   const restarted = await f.request('/api/config-state')

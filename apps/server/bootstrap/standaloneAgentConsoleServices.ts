@@ -6,7 +6,6 @@ import type { TokenLedger } from '../modules/models/infrastructure/tokenLedger.j
 import { agentBindingToken, agentConversationKey, decodeAgentConversationKey, isConversationAddress } from '../../../packages/plugin-sdk/modules/runtime/domain/agentBindings.js'
 import { createSynchronousGuard } from '../modules/runtime/domain/synchronousGuard.js'
 import { decodeSimulationAddressKey } from '../modules/runtime/domain/agentConversationStorageKey.js'
-import { PERSON_MEMORY_CATEGORIES } from '../modules/memory/domain/personMemory.js'
 import type { StandaloneAgentForgetOperations } from './standaloneAgentForgetOperations.js'
 import type { createAgentGroupControl } from '../modules/groupAdmin/infrastructure/agentGroupControl.js'
 import { defaultAgentGroupRules, readAgentGroupPolicyValues } from '../modules/groupAdmin/domain/agentGroupPolicy.js'
@@ -49,7 +48,7 @@ export interface StandaloneAgentConsoleConfigurationPort {
 export interface StandaloneAgentConsoleServicesPorts {
   readonly bindings: { list(): readonly AgentBindingSnapshot[]; resolve(target: ConversationAddress): AgentBindingSnapshot | undefined }
   readonly auth: Pick<AgentConsoleAuthPort, 'authorize'>
-  readonly ledger?: Pick<TokenLedger, 'summary' | 'series' | 'recent'>
+  readonly ledger?: Pick<TokenLedger, 'summary' | 'series'>
   readonly config?: Partial<StandaloneAgentConsoleConfigPort>
   readonly persona?: Partial<StandaloneAgentConsolePersonaPort>
   readonly providers?: Partial<StandaloneAgentConsoleProviderPort>
@@ -219,7 +218,6 @@ export function createStandaloneAgentConsoleServices(ports: StandaloneAgentConso
       const hours = queryNumber(request.query.hours, 24, 1, 720)
       return json({ hours, buckets: await invoke(context, () => ledger.series(hours)) })
     })
-    install('tokens.recent', async (request, context) => json({ rows: await invoke(context, () => ledger.recent(queryNumber(request.query.limit, 50, 1, 500))) }))
   }
   const config = ports.config
   const groupAdmin = ports.groupAdmin
@@ -364,50 +362,6 @@ export function createStandaloneAgentConsoleServices(ports: StandaloneAgentConso
     install('identities.read', async (_request, context) => json(await invoke(context, () => identities.read(context))))
     if (identities.groups) install('groups.read', async (_request, context) => json({ groups: await invoke(context, () => identities.groups!(context)) }))
   }
-  const profiles = ports.profiles
-  if (profiles?.list) install('profiles.read', async (_request, context) => {
-    const rows = await invoke(context, () => profiles.list!(context))
-    if (!Array.isArray(rows) || rows.length > 10_000) return fail('unavailable')
-    const output: Data[] = []
-    for (const row of rows) {
-      const projected = await project({ ...row.profile, binding: row.binding }, 'profiles.read', context)
-      context.ensureCurrent()
-      if (projected) output.push(projected)
-    }
-    for (const row of output) if (!rowBinding(row)) return fail('conflict')
-    return json({ profiles: output })
-  })
-  for (const operation of ['profiles.delete', 'profiles.delete-field'] as const) {
-    if (operation === 'profiles.delete' ? !profiles?.remove : !profiles?.removeField) continue
-    install(operation, async (request, context) => {
-      scoped(context); const body = data(request.body)
-      fields(body, operation === 'profiles.delete' ? ['userId', 'requestId'] : ['userId', 'field', 'value', 'requestId'])
-      const userId = identifier(body.userId, 128)
-      const requestId = body.requestId === undefined ? undefined : identifier(body.requestId, 256)
-      if (ports.forgetting?.profile) {
-        if (operation === 'profiles.delete') return json(await invoke(context, () => ports.forgetting!.profile!({ userId, ...(requestId ? { requestId } : {}) }, context)))
-        const field = identifier(body.field, 32)
-        if (!['entries', 'interests', 'taboos', 'traits', 'facts', ...PERSON_MEMORY_CATEGORIES].includes(field)) return fail('invalid_request')
-        const value = body.value === undefined ? undefined : text(body.value, 4000)
-        if (field === 'entries' && value === undefined) return fail('invalid_request')
-        return json(await invoke(context, () => ports.forgetting!.profile!({ userId, field, ...(value === undefined ? {} : { value }), ...(requestId ? { requestId } : {}) }, context)))
-      }
-      if (operation === 'profiles.delete') {
-        const removed = await invoke(context, () => profiles!.remove!(userId, context))
-        if (!removed) return fail('not_found')
-        return json({ ok: true, message: '已删除当前来源会话的人物记忆', publicMessage:{code:'complete',params:{},retryable:false} })
-      }
-      const field = identifier(body.field, 32)
-      if (!['entries', 'interests', 'taboos', 'traits', 'facts', ...PERSON_MEMORY_CATEGORIES].includes(field)) return fail('invalid_request')
-      const value = body.value === undefined ? undefined : text(body.value, 4000)
-      if (field === 'entries' && value === undefined) return fail('invalid_request')
-      return json({ ok: true, profile: await invoke(context, () => profiles!.removeField!(userId, field, value, context)) })
-    })
-  }
-  if (ports.forgetting?.read) install('forgetting.read', async (request, context) => {
-    const selected = scoped(context), operationId = identifier(request.params.operationId, 128)
-    return json(await invoke(context, () => ports.forgetting!.read!(operationId, { ...context, binding: selected.binding })))
-  })
   for (const service of ports.extra ?? []) {
     if (services.has(service.operation)) throw new Error('控制台真实服务重复装配')
     services.set(service.operation, Object.freeze({ ...service }))

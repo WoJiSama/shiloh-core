@@ -53,32 +53,7 @@ async function fixture(t: TestContext, env: NodeJS.ProcessEnv = {}) {
   return { db, scope, keys, documents, saveRun, call }
 }
 
-test('goals use owner workflow evidence and retain findings and daily run limits', async t => {
-  const { call, saveRun, documents } = await fixture(t)
-  await documents.save('preferences', 'jarvis', { settings: { ...DEFAULT_JARVIS_SETTINGS, goalTracking: { ...DEFAULT_JARVIS_SETTINGS.goalTracking, maxRunsPerDay: 3 } } }, 0)
-  await assert.rejects(call('jarvis.goals.create', { title: 'secret-fixture', objective: 'Track' }), { code: 'invalid_request' })
-  const { goal } = await call<{ goal: { id: string } }>('jarvis.goals.create', { title: 'Daily review', objective: 'Track daily-review', intervalHours: 12 })
-  const params = { id: goal.id }
-  await saveRun('RUNNING', Date.now() - 1000)
-  const first = await call<{ finding: { changed: boolean; summary: string } }>('jarvis.goals.run', { force: false }, params)
-  assert.equal(first.finding.changed, true)
-  assert.match(first.finding.summary, /running/u)
-  await assert.rejects(call('jarvis.goals.run', { force: false }, params), { code: 'conflict' })
-  const repeat = await call<typeof first>('jarvis.goals.run', { force: true }, params)
-  assert.equal(repeat.finding.changed, false)
-  await saveRun('SUCCEEDED')
-  const finished = await call<typeof first>('jarvis.goals.run', { force: true }, params)
-  assert.equal(finished.finding.changed, true)
-  assert.match(finished.finding.summary, /succeeded/u)
-  await assert.rejects(call('jarvis.goals.run', { force: true }, params), { code: 'conflict' })
-  const listed = await call<{ runsToday: number; goals: { runCount: number }[] }>('jarvis.goals.read')
-  assert.equal(listed.runsToday, 3)
-  assert.equal(listed.goals[0]?.runCount, 3)
-  await call('jarvis.goals.status', { status: 'paused' }, params)
-  await assert.rejects(call('jarvis.goals.run', { force: true }, params), { code: 'conflict' })
-})
-
-test('reflections, briefings, and statistics use persisted data', async t => {
+test('statistics use persisted data', async t => {
   const { call, db, keys, saveRun } = await fixture(t)
   await saveRun('SUCCEEDED')
   await db.execute('INSERT INTO sql_exec_approvals (tenant_id,owner_user_id,actor_user_id,approval_id,task_id,attempt_no,approval_state,requested_at,decided_at) VALUES (?,?,?,?,?,?,?,?,?)',
@@ -87,17 +62,6 @@ test('reflections, briefings, and statistics use persisted data', async t => {
   const digest = createHash('sha256').update('butler').digest('hex')
   await db.execute('INSERT INTO p3_memory_messages (tenant_id,owner_user_id,actor_user_id,record_id,agent_id,scene_id,event_ms,record_state,payload_json) VALUES (?,?,?,?,?,?,?,?,?)',
     [...keys, 'message-1', digest, 'scene', 1, 'user', JSON.stringify(row)])
-  const briefing = await call<{ report: { stats: { pendingApprovals: number; onlineDevices: number; recentTasks: number } } }>('jarvis.briefing.run')
-  assert.equal(briefing.report.stats.pendingApprovals, 1)
-  assert.equal(briefing.report.stats.onlineDevices, 1)
-  assert.equal(briefing.report.stats.recentTasks, 1)
-  const reflection = await call<{ report: { id: string; suggestions: { id: string }[] } }>('jarvis.reflections.run')
-  const suggestion = reflection.report.suggestions[0]!
-  const resolved = await call<{ report: { suggestions: { status: string }[] } }>('jarvis.reflections.resolve', { action: 'apply' },
-    { reportId: reflection.report.id, suggestionId: suggestion.id })
-  assert.equal(resolved.report.suggestions[0]?.status, 'applied')
-  const listed = await call<{ reports: { id: string }[] }>('jarvis.reflections.read')
-  assert.equal(listed.reports[0]?.id, reflection.report.id)
   const stats = await call<{ stats: { total: { recv: number } } }>('stats.read')
   assert.equal(stats.stats.total.recv, 1)
 })

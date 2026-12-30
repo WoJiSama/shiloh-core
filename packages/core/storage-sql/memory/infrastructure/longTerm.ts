@@ -1,12 +1,32 @@
 import { randomUUID } from 'node:crypto'
 import type { SqlExecutor } from '../../../contracts/persistence.js'
 import type { HybridSearchHit, LongTermMemoryEntry, LongTermMemoryStore, MemoryRedactionRule } from '../../../../plugin-sdk/contracts/unifiedStorage.js'
-import { canScopeReadLongTermEntry, computeRrfScores, cosineSimilarity, isEntryRedactedByRules,
-  parseUnifiedScopeKey, selectRetentionTargets, tokenizeForSearch } from '../../../../plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { canScopeReadLongTermEntry, computeRrfScores, isEntryRedactedByRules,
+  parseUnifiedScopeKey, scoreBm25Candidates, selectRetentionTargets, tokenizeForSearch } from '../../../../plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { isMemoryVectorCandidate, matchLongTermMemory, maxMemoryVectorCandidates, memoryHealth, memoryPageOffset, rankMemoryVectors } from '../../../../plugin-sdk/modules/storage/domain/longTermMemoryMatching.js'
 import { digest, limit, postings, scoped, tables, type MemoryContext } from './shared.js'
 
 type Filter = Parameters<LongTermMemoryStore['listEntries']>[0]
 interface IndexedEntry { entry: LongTermMemoryEntry; length: number }
+interface SearchDocument extends IndexedEntry { dimensions: number }
+
+function searchProjection(dialect: SqlExecutor['dialect']) {
+  if (dialect === 'postgres') {
+    const vector = "(payload_json::jsonb #> '{entry,embedding}')"
+    return {
+      payload: "(payload_json::jsonb #- '{entry,embedding}')::text",
+      dimensions: `CASE WHEN jsonb_typeof(${vector}) = 'array' THEN jsonb_array_length(${vector}) ELSE 0 END`,
+    }
+  }
+  return {
+    payload: dialect === 'mysql'
+      ? "CAST(JSON_REMOVE(payload_json, '$.entry.embedding') AS CHAR CHARACTER SET utf8mb4)"
+      : "json_remove(payload_json, '$.entry.embedding')",
+    dimensions: dialect === 'mysql'
+      ? "CASE WHEN JSON_TYPE(JSON_EXTRACT(payload_json, '$.entry.embedding')) = 'ARRAY' THEN JSON_LENGTH(payload_json, '$.entry.embedding') ELSE 0 END"
+      : "COALESCE(json_array_length(payload_json, '$.entry.embedding'), 0)",
+  }
+}
 
 export function createLongTerm(ctx: MemoryContext) {
   const { db, scene, rows, get, put, write, read, remove } = ctx
@@ -47,20 +67,48 @@ export function createLongTerm(ctx: MemoryContext) {
     })
   }
 
-  async function visible(sql: SqlExecutor, filter: Filter, statuses = filter.statuses ?? ['active']) {
+  async function visible(sql: SqlExecutor, filter: Filter) {
     const viewer = scene(filter.viewerScope)
-    const exact = filter.exactScopeOnly || viewer.scope.trustDomain === 'public' || viewer.scope.ownerUserId !== undefined
+    const ownerWide = filter.ownerWide && !filter.exactScopeOnly && viewer.scope.trustDomain === 'owner' && viewer.scope.ownerUserId !== undefined
+    const exact = filter.exactScopeOnly || viewer.scope.trustDomain === 'public' || (viewer.scope.ownerUserId !== undefined && !ownerWide)
+    const statuses = (filter.statuses ?? ['active']).filter(status => status !== 'redacted')
+    if (!statuses.length) return []
     const redactions = await rules(sql, viewer.scope.agentId)
-    return (await entries(sql, viewer.scope.agentId, exact ? viewer.sceneId : undefined))
-      .filter(({ entry }) =>
-        statuses.includes(entry.status) && (filter.kinds === undefined || filter.kinds.includes(entry.kind))
+    const { payload, dimensions } = searchProjection(sql.dialect)
+    const visibilityArgs = [...ctx.partition, digest(viewer.scope.agentId), ...statuses,
+      ...(exact ? [viewer.sceneId] : []), ...(filter.entryId === undefined ? [] : [filter.entryId])]
+    const projected = await sql.query<{ payload_json: string; dimensions: number }>(
+      `SELECT ${payload} AS payload_json, ${dimensions} AS dimensions FROM ${tables.entries} WHERE ${scoped} AND agent_id = ?
+        AND record_state IN (${statuses.map(() => '?').join(',')})` +
+        (exact ? ' AND scene_id = ?' : '') + (filter.entryId === undefined ? '' : ' AND record_id = ?'), visibilityArgs)
+    return projected.map((row): SearchDocument => {
+      const indexed = JSON.parse(row.payload_json) as IndexedEntry
+      return { entry: { ...indexed.entry, embedding: null }, length: indexed.length, dimensions: Number(row.dimensions) }
+    })
+      .filter(({ entry, dimensions }) =>
+        entry.status !== 'redacted' && statuses.includes(entry.status)
+        && (filter.entryId === undefined || filter.entryId === entry.id)
+        && (!filter.missingEmbedding || !dimensions) && (filter.kinds === undefined || filter.kinds.includes(entry.kind))
         && (filter.subjectId === undefined || filter.subjectId === entry.subjectId)
         && (filter.entryTrustDomain === undefined || filter.entryTrustDomain === entry.scope.trustDomain)
         && (filter.entryScopeKind === undefined || filter.entryScopeKind === entry.scope.scopeKind)
-        && canScopeReadLongTermEntry(viewer.scope, { ...entry, status: 'active' }, filter)
+        && (filter.now === undefined || entry.expiresAt === null || entry.expiresAt > filter.now ||
+          (filter.includeExpiredHistory && entry.status !== 'active'))
+        && (ownerWide ? entry.scope.trustDomain === 'owner' && entry.scope.ownerUserId === viewer.scope.ownerUserId
+          : canScopeReadLongTermEntry(viewer.scope, { ...entry, status: 'active', expiresAt: null }, filter))
         && (entry.scope.trustDomain !== 'public' || entry.provenance.sourceScopeKey === entry.scopeKey)
         && !isEntryRedactedByRules(entry, redactions))
       .sort((a, b) => b.entry.updatedAt - a.entry.updatedAt || compareId(a.entry.id, b.entry.id))
+  }
+
+  async function loadEntries(sql: SqlExecutor, ids: readonly string[]) {
+    const result = new Map<string, LongTermMemoryEntry>()
+    for (let start = 0; start < ids.length; start += maxMemoryVectorCandidates) {
+      const batch = ids.slice(start, start + maxMemoryVectorCandidates)
+      const records = await rows<IndexedEntry>(sql, tables.entries, ` AND record_id IN (${batch.map(() => '?').join(',')})`, batch)
+      for (const { id, value } of records) result.set(id, value.entry)
+    }
+    return result
   }
 
   const scrub = (sql: SqlExecutor, entry: LongTermMemoryEntry, now: number) => {
@@ -95,13 +143,16 @@ export function createLongTerm(ctx: MemoryContext) {
   }
   async function hybrid(sql: SqlExecutor, query: Parameters<LongTermMemoryStore['hybridSearch']>[0]) {
     const documents = await visible(sql, { ...query, now: query.now ?? Date.now() })
-    if (!documents.length) return []
+    if (!documents.length) return { items: [], total: 0 }
     const lengths = new Map(documents.map(({ entry, length }) => [entry.id, length]))
     const average = Math.max(1, documents.reduce((sum, document) => sum + document.length, 0) / documents.length)
-    const lexical = new Map<string, number>()
-    const vector = new Map<string, number>()
+    let lexical = new Map<string, number>()
     const tokens = [...new Set(tokenizeForSearch(query.queryText))]
-    for (const token of tokens) {
+    if (query.statuses?.some(status => status !== 'active')) {
+      lexical = scoreBm25Candidates(query.queryText, documents.map(({ entry }) => ({
+        id: entry.id, text: entry.content + ' ' + entry.tags.join(' '),
+      })))
+    } else for (const token of tokens) {
       const matched = (await sql.query<{ record_id: string; frequency_no: number }>('SELECT record_id, frequency_no FROM ' +
         postings + ' WHERE ' + scoped + ' AND term_id = ?', [...ctx.partition, digest(token)]))
         .filter(row => lengths.has(row.record_id))
@@ -112,29 +163,41 @@ export function createLongTerm(ctx: MemoryContext) {
         lexical.set(row.record_id, (lexical.get(row.record_id) ?? 0) + score)
       }
     }
-    const threshold = query.minVectorSimilarity ?? 0
+    // Only the most recent compatible visible vectors enter cosine scoring.
+    // The independent keyword ranking still covers the full visible corpus.
+    const candidateIds: string[] = []
     if (query.queryEmbedding?.length) {
-      for (const { entry } of documents) {
-        if (entry.embedding?.length !== query.queryEmbedding.length
-          || (query.embeddingModel !== undefined && entry.embeddingModel !== null && entry.embeddingModel !== query.embeddingModel)) continue
-        const score = cosineSimilarity(query.queryEmbedding, entry.embedding)
-        if (threshold > 0 ? score >= threshold : score > 0) vector.set(entry.id, score)
+      for (const { entry, dimensions } of documents) {
+        if (!isMemoryVectorCandidate(query, dimensions, entry.embeddingModel)) continue
+        candidateIds.push(entry.id)
+        if (candidateIds.length === maxMemoryVectorCandidates) break
       }
     }
-    const rank = (scores: Map<string, number>) => documents.filter(({ entry }) => scores.has(entry.id))
-      .sort((a, b) => scores.get(b.entry.id)! - scores.get(a.entry.id)!).map(({ entry }) => entry.id)
-    const fusion = computeRrfScores([rank(lexical), rank(vector)])
+    const candidates = await loadEntries(sql, candidateIds)
+    const vector = rankMemoryVectors(candidateIds.map(id => candidates.get(id)!), query)
+    const ranking = [...lexical].sort((a, b) => b[1] - a[1]).map(([id]) => id)
+    const fusion = computeRrfScores([ranking, [...vector.keys()]])
     const hits: HybridSearchHit[] = []
     for (const { entry } of documents) {
       const rrfScore = fusion.get(entry.id)
       if (rrfScore !== undefined) hits.push({ entry, rrfScore, bm25Score: lexical.get(entry.id) ?? 0, vectorScore: vector.get(entry.id) ?? 0 })
     }
-    return hits.sort((a, b) => b.rrfScore - a.rrfScore || b.entry.importance - a.entry.importance ||
-      b.entry.updatedAt - a.entry.updatedAt || compareId(a.entry.id, b.entry.id)).slice(0, limit(query.limit, 10))
+    const offset = memoryPageOffset(query.offset)
+    hits.sort((a, b) => b.rrfScore - a.rrfScore || b.entry.importance - a.entry.importance ||
+      b.entry.updatedAt - a.entry.updatedAt || compareId(a.entry.id, b.entry.id))
+    const page = hits.slice(offset, offset + limit(query.limit, 10))
+    const remaining = await loadEntries(sql, page.map(hit => hit.entry.id).filter(id => !candidates.has(id)))
+    return { items: page.map(hit => ({ ...hit, entry: candidates.get(hit.entry.id) ?? remaining.get(hit.entry.id)! })), total: hits.length }
   }
 
   const store: LongTermMemoryStore = {
     getDeletionGeneration: agentId => ctx.generation(db, agentId),
+    findExactEntry: input => read(async sql => {
+      const { scopeKey } = scene(input.scope)
+      const candidates = await visible(sql, { viewerScope: input.scope, exactScopeOnly: true, kinds: [input.kind], now: input.now })
+      const exact = matchLongTermMemory(candidates.map(({ entry }) => entry), { ...input, scopeKey }, true)
+      return exact ? find(sql, exact.id) : null
+    }),
     upsertEntry: input => write(async sql => {
       const { scope, scopeKey } = scene(input.scope)
       const id = input.id ?? randomUUID()
@@ -149,6 +212,7 @@ export function createLongTerm(ctx: MemoryContext) {
       await ctx.checkGeneration(sql, scope.agentId, input.expectedDeletionGeneration)
       const previous = await find(sql, id)
       if (previous && previous.scopeKey !== scopeKey) throw new Error('Long-term memory ID belongs to another scope')
+      if (input.expectedVersion !== undefined && previous?.version !== input.expectedVersion) throw new Error('memory_version_conflict')
       const entry: LongTermMemoryEntry = {
         id, scope, scopeKey, kind: input.kind, subjectId: input.subjectId ?? null, content: input.content,
         epistemic: input.epistemic, portable: input.portable ?? false, status: 'active',
@@ -161,6 +225,23 @@ export function createLongTerm(ctx: MemoryContext) {
       const redactions = await rules(sql, scope.agentId)
       if (previous?.status === 'redacted' || (previous && isEntryRedactedByRules(previous, redactions))
         || isEntryRedactedByRules(entry, redactions)) throw new Error('Cannot write a redacted long-term memory entry')
+      if (input.deduplicate && !previous && !input.supersedesId) {
+        const candidates = await visible(sql, { viewerScope: scope, exactScopeOnly: true, kinds: [input.kind], now: input.now })
+        const exact = matchLongTermMemory(candidates.map(candidate => candidate.entry), { ...entry, now: input.now }, true)
+        const dimensions = entry.embedding?.length
+        const semantic = !exact && dimensions && entry.embeddingModel
+          ? await loadEntries(sql, candidates.filter(candidate => candidate.entry.subjectId === entry.subjectId &&
+              candidate.dimensions === dimensions && candidate.entry.embeddingModel === entry.embeddingModel).map(candidate => candidate.entry.id))
+          : undefined
+        const duplicate = exact ? await find(sql, exact.id) :
+          semantic && matchLongTermMemory(semantic.values(), { ...entry, now: input.now })
+        if (duplicate) {
+          if (input.deduplicate === 'keep') return duplicate
+          const refreshed = { ...duplicate, updatedAt: Math.max(duplicate.updatedAt, input.now), version: duplicate.version + 1 }
+          await save(sql, refreshed, false)
+          return refreshed
+        }
+      }
       if (input.supersedesId !== undefined) {
         const target = await find(sql, input.supersedesId)
         if (!target || target.scopeKey !== scopeKey || target.status === 'redacted' ||
@@ -178,13 +259,37 @@ export function createLongTerm(ctx: MemoryContext) {
       if (entry && entry.status !== 'redacted' && isEntryRedactedByRules(entry, await rules(sql, entry.scope.agentId))) return null
       return entry
     }),
-    listEntries: filter => read(async sql => (await visible(sql, filter)).slice(0, limit(filter.limit, 50, 500))
-      .map(({ entry }) => filter.includeEmbeddings === false ? { ...entry, embedding: null } : entry)),
-    hybridSearch(query) {
-      if (query.now === undefined || query.touchAccess === false) return read(sql => hybrid(sql, query))
+    async listEntries(filter) {
+      return (await store.listEntriesPage!(filter)).items
+    },
+    getHealth: filter => read(async sql => memoryHealth(await visible(sql, { ...filter, statuses: ['active'] }),
+      row => row.entry.scopeKey, row => !row.dimensions)),
+    listEntriesPage: filter => read(async sql => {
+      const entries = await visible(sql, filter)
+      const offset = memoryPageOffset(filter.offset)
+      const page = entries.slice(offset, offset + limit(filter.limit, 50, 500)).map(({ entry }) => entry)
+      const full = filter.includeEmbeddings !== false ? await loadEntries(sql, page.map(entry => entry.id)) : undefined
+      const items = full ? page.map(entry => full.get(entry.id)!) : page
+      return { items, total: entries.length }
+    }),
+    hybridSearchPage: query => read(sql => hybrid(sql, query)),
+    setEntryStatus: (id, options) => write(async sql => {
+      const { scope, scopeKey } = scene(options.scope)
+      await ctx.checkGeneration(sql, scope.agentId, options.expectedDeletionGeneration)
+      const entry = await find(sql, id)
+      const from = options.status === 'active' ? 'archived' : 'active'
+      if (!entry || entry.scopeKey !== scopeKey || entry.status !== from || entry.version !== options.expectedVersion ||
+        (entry.expiresAt !== null && entry.expiresAt <= options.now) ||
+        isEntryRedactedByRules(entry, await rules(sql, scope.agentId))) return null
+      const saved = { ...entry, status: options.status, updatedAt: options.now, version: entry.version + 1 }
+      await save(sql, saved)
+      return saved
+    }),
+    async hybridSearch(query) {
+      if (query.now === undefined || query.touchAccess === false) return (await read(sql => hybrid(sql, query))).items
       const now = query.now
       return write(async sql => {
-        const hits = await hybrid(sql, query)
+        const { items: hits } = await hybrid(sql, query)
         for (const [index, hit] of hits.entries()) {
           if (hit.entry.lastAccessedAt !== null && now - hit.entry.lastAccessedAt < 60_000) continue
           const entry = { ...hit.entry, lastAccessedAt: now }
@@ -228,6 +333,7 @@ export function createLongTerm(ctx: MemoryContext) {
       return true
     }),
     addEntryEmbedding: (id, options) => write(async sql => {
+      await ctx.checkGeneration(sql, options.agentId, options.expectedDeletionGeneration)
       const entry = await find(sql, id)
       if (!entry || entry.scope.agentId !== options.agentId || entry.version !== options.expectedVersion ||
         entry.status !== 'active' || entry.embedding?.length || (entry.expiresAt !== null && entry.expiresAt <= options.now) ||

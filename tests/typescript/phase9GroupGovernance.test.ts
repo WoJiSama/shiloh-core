@@ -19,7 +19,10 @@ import { createJarvisEventBus } from '../../packages/core/control-plane/events/i
 import {
   evaluateGroupMessageGovernance, findEnabledGovernanceRule, matchesAdKeyword, normalizeGovernanceCode, pruneBurstTimestamps,
 } from '../../plugins/channel-qq/modules/qqChannel/domain/qqGroupGovernancePolicy.js'
-import { createQqGroupGovernanceEngine } from '../../apps/server/modules/qqChannel/infrastructure/qqGroupGovernanceEngine.js'
+import { openUnifiedSqliteDatabase } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteDatabase.js'
+import { applyUnifiedSqliteMigrations } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteMigrations.js'
+import { createSqliteGroupGovernanceStore } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteGroupGovernanceStore.js'
+import { createQqGroupGovernanceEngine } from '../../plugins/channel-qq/qqGroupGovernanceEngine.js'
 
 const startAt = Date.parse('2026-12-04T02:00:00.000Z')
 const groupId = '10001'
@@ -78,6 +81,72 @@ function trackTimers(t: TestContext) {
   return { active, scheduled: () => scheduled.mock.callCount(), unrefed: () => unrefCount, tick: (ms: number) => t.mock.timers.tick(ms) }
 }
 
+test('governance isolates voice concurrency and minute tokens per engine instance', async () => {
+  const rule = { ...baseRule, dryRun: false }
+  const firstWaiting: Array<() => void> = []
+  const secondWaiting: Array<() => void> = []
+  let firstCalls = 0
+  let secondCalls = 0
+  const settings = { enabled: true, rules: [rule] }
+  const makeOptions = (onCall: (resolve: () => void) => void) => ({
+    agentId: 'jarvis', ownerUserId, getSettings: () => settings, generateCode: () => 4321,
+    eventBus: createJarvisEventBus({}),
+    voiceRenderer: {
+      async render() {
+        await new Promise<void>(resolve => { onCall(resolve) })
+        return { text: '模型提示 4321', renderedByModel: true }
+      },
+    },
+  })
+  const first = createQqGroupGovernanceEngine(makeOptions(resolve => { firstCalls++; firstWaiting.push(resolve) }))
+  const second = createQqGroupGovernanceEngine(makeOptions(resolve => { secondCalls++; secondWaiting.push(resolve) }))
+  const firstSent: string[] = []
+  const secondSent: string[] = []
+  const join = (engine: typeof first, sent: string[], userId: string) => engine.handleMemberJoin({
+    groupId, userId, occurredAt: startAt, async sendGroupText(text) { sent.push(text) },
+  })
+  try {
+    // First engine hits its own concurrency cap of 2 and falls back locally
+    const f1 = join(first, firstSent, 'f-1')
+    const f2 = join(first, firstSent, 'f-2')
+    await join(first, firstSent, 'f-3')
+    assert.equal(firstCalls, 2)
+    assert.match(firstSent[0]!, /欢迎入群/u)
+    // Second engine has an independent concurrency cap of 2 and is unaffected by the first
+    const s1 = join(second, secondSent, 's-1')
+    const s2 = join(second, secondSent, 's-2')
+    await join(second, secondSent, 's-3')
+    assert.equal(secondCalls, 2)
+    assert.match(secondSent[0]!, /欢迎入群/u)
+    firstWaiting.splice(0).forEach(resolve => resolve())
+    secondWaiting.splice(0).forEach(resolve => resolve())
+    await Promise.all([f1, f2, s1, s2])
+    // Exhaust first engine's 10-token minute bucket
+    for (let index = 0; index < 8; index++) {
+      const pending = join(first, firstSent, `f-next-${index}`)
+      firstWaiting.shift()?.()
+      await pending
+    }
+    assert.equal(firstCalls, 10)
+    await join(first, firstSent, 'f-over-budget')
+    assert.match(firstSent.at(-1)!, /欢迎入群/u)
+    assert.equal(firstCalls, 10)
+    // Second engine still retains its own remaining 8 tokens
+    for (let index = 0; index < 8; index++) {
+      const pending = join(second, secondSent, `s-next-${index}`)
+      secondWaiting.shift()?.()
+      await pending
+    }
+    assert.equal(secondCalls, 10)
+    await join(second, secondSent, 's-over-budget')
+    assert.match(secondSent.at(-1)!, /欢迎入群/u)
+    assert.equal(secondCalls, 10)
+  } finally {
+    first.close()
+    second.close()
+  }
+})
+
 test('policy uses only opted-in group rules and accepts standalone verification codes', () => {
   const settings = { enabled: true, rules: [baseRule, { ...baseRule, groupId: 'disabled', enabled: false }] }
   assert.equal(findEnabledGovernanceRule(settings, groupId), baseRule)
@@ -118,6 +187,96 @@ test('policy prunes timestamps and detects burst and case-insensitive advertisin
     kind: 'violation', trigger: 'ad_guard', matchedKeyword: 'Promo', detail: 'Matched a configured advertising keyword', shortCircuitLlm: false,
   })
   assert.deepEqual(evaluateGroupMessageGovernance({ ...input, text: 'hello', now: startAt + 5001 }), { kind: 'allow' })
+})
+
+test('exact and restricted regex advertising keywords work with a verification-safe whitelist', () => {
+  assert.equal(matchesAdKeyword('promo code', ['exact:promo']), undefined)
+  assert.equal(matchesAdKeyword(' PROMO ', ['exact:promo']), 'exact:promo')
+  assert.equal(matchesAdKeyword('deal 042!', ['regex:deal [0-9]{3}!']), 'regex:deal [0-9]{3}!')
+  assert.equal(matchesAdKeyword('aaaa!', ['regex:^(a+)+$']), undefined)
+  assert.equal(matchesAdKeyword('aaabbb', ['regex:a{1,4}b{1,4}']), undefined)
+  const pending = { rule: { ...baseRule, dryRun: false, whitelistUserIds: [senderId] }, senderId,
+    text: 'promo', hasPendingChallenge: true, expectedCode: '4321', recentTimestamps: [startAt, startAt, startAt],
+    now: startAt, isOwner: false }
+  assert.deepEqual(evaluateGroupMessageGovernance(pending), { kind: 'verify_pending', shortCircuitLlm: true })
+  assert.equal(evaluateGroupMessageGovernance({ ...pending, text: '4321' }).kind, 'verify_passed')
+  assert.equal(evaluateGroupMessageGovernance({ ...pending, hasPendingChallenge: false }).kind, 'allow')
+})
+
+test('SQLite restores timed verifications and scopes audit and atomic resolution to the active binding', async t => {
+  const timers = trackTimers(t)
+  const db = openUnifiedSqliteDatabase({ filename: ':memory:' })
+  t.after(() => db.close())
+  applyUnifiedSqliteMigrations(db, startAt)
+  const persistence = createSqliteGroupGovernanceStore(db)
+  const a = { accountId: '100', agentId: 'secondary', ownerUserId, bindingId: 'binding-a' }
+  const b = { accountId: '200', agentId: 'jarvis', ownerUserId, bindingId: 'binding-b' }
+  const rules = [baseRule, { ...baseRule, groupId: 'other' }]
+  let active = [a, b]
+  const options = {
+    agentId: 'jarvis', ownerUserId, persistence, resolveBindings: () => active,
+    getSettings: () => ({ enabled: true, rules }), generateCode: () => '4321',
+    eventBus: createJarvisEventBus({}),
+  }
+  const first = createQqGroupGovernanceEngine(options)
+  const join = { groupId, userId: senderId, occurredAt: startAt, async sendGroupText() {} }
+  assert.equal((await first.handleMemberJoin(join)).handled, false)
+  assert.equal((await first.handleMemberJoin({ ...join, binding: a })).handled, true)
+  assert.equal((await first.handleMemberJoin({ ...join, binding: b })).handled, true)
+  assert.equal((await first.handleMemberJoin({ ...join, groupId: 'other', binding: a })).handled, true)
+  const [one, two] = first.getStatus(groupId).pendingVerifications!
+  assert.ok(one && two)
+  assert.notEqual(one.challengeId, two.challengeId)
+  assert.ok(first.getStatus(groupId).events.every(event => event.groupId === groupId))
+  assert.equal(JSON.stringify(first.getStatus()).includes('4321'), false)
+  first.close()
+  assert.equal(timers.active.size, 0)
+
+  const recovered = createQqGroupGovernanceEngine(options)
+  const duplicateWorker = createQqGroupGovernanceEngine(options)
+  t.after(() => { recovered.close(); duplicateWorker.close() })
+  assert.equal(recovered.getStatus(groupId).pendingVerifications?.length, 2)
+  assert.equal(recovered.resolveChallenge({ ...one, action: 'allow' }), true)
+  assert.equal(duplicateWorker.resolveChallenge({ ...one, action: 'cancel' }), false)
+  assert.equal(recovered.getStatus(groupId).events.filter(event => event.outcome === 'allowed').length, 1)
+  active = [a]
+  recovered.refreshSettings()
+  assert.equal(recovered.resolveChallenge({ ...two, action: 'allow' }), false)
+  active = [a, b]
+  recovered.refreshSettings()
+  assert.equal(recovered.getStatus(groupId).pendingVerifications?.length, 0)
+  timers.tick(30_000)
+  assert.equal(recovered.getStatus('other').events.filter(event => event.trigger === 'join_timeout').length, 1)
+  timers.tick(31 * 24 * 60 * 60 * 1000)
+  assert.deepEqual(recovered.getStatus(groupId).events, [])
+})
+
+test('reconciliation physically clears a challenge from a binding detached while the engine was stopped', async t => {
+  trackTimers(t)
+  const db = openUnifiedSqliteDatabase({ filename: ':memory:' })
+  t.after(() => db.close())
+  applyUnifiedSqliteMigrations(db, startAt)
+  const persistence = createSqliteGroupGovernanceStore(db)
+  const binding = { accountId: '100', agentId: 'jarvis', ownerUserId, bindingId: 'old' }
+  let bound = true
+  const options = {
+    agentId: 'jarvis', ownerUserId, persistence, resolveBindings: () => bound ? [binding] : [],
+    getSettings: () => settings, eventBus: createJarvisEventBus({}),
+  }
+  const settings = { enabled: true, rules: [baseRule] }
+  const first = createQqGroupGovernanceEngine(options)
+  assert.equal((await first.handleMemberJoin({ groupId, userId: senderId, occurredAt: startAt,
+    binding, async sendGroupText() {} })).handled, true)
+  first.close()
+  bound = false
+  const restarted = createQqGroupGovernanceEngine(options)
+  t.after(() => restarted.close())
+  restarted.refreshSettings()
+  assert.deepEqual(persistence.listPending(binding, groupId), [])
+  assert.equal(persistence.listAudit(binding, groupId, startAt)[0]?.outcome, 'cancelled')
+  bound = true
+  restarted.refreshSettings()
+  assert.deepEqual(restarted.getStatus(groupId).pendingVerifications, [])
 })
 
 test('disabled settings, unconfigured groups, and the verified Owner have no timer or moderation activity', async t => {
@@ -180,7 +339,7 @@ test('dry-run verification observes the challenge and reply without posting in t
   assert.deepEqual(await f.memberJoin(), { handled: true, code: '4321', dryRun: true })
   assert.equal((await f.message({ text: 'wrong' })).shortCircuitLlm, false)
   assert.deepEqual(await f.message({ text: '4321' }), {
-    handled: true, shortCircuitLlm: true, trigger: 'join_verified', outcome: 'verified',
+    handled: true, shortCircuitLlm: false, trigger: 'join_verified', outcome: 'verified',
   })
   assert.deepEqual(f.engine.getStatus().events.map(event => [event.trigger, event.outcome, event.dryRun]), [
     ['join_verified', 'verified', true], ['join_challenge', 'dry_run', true],
@@ -430,12 +589,16 @@ test('the authenticated governance status route returns live availability, rules
   const consoleHost = createStandaloneAgentConsole({ frontendDir, port: 0, auth,
     authority: { signal: authority.signal, isCurrent: () => !authority.signal.aborted },
     bindings: { list: () => [], resolve: () => undefined }, allowsResponse: () => true,
-    services: createStandalonePhase9ConsoleServices({ getGovernanceStatus: () => f.engine.getStatus() }),
+    services: createStandalonePhase9ConsoleServices({
+      getGovernanceStatus: groupId => f.engine.getStatus(groupId),
+      resolveGovernanceChallenge: input => f.engine.resolveChallenge(input),
+    }),
   })
   t.after(async () => { await consoleHost.close(); await rm(frontendDir, { recursive: true, force: true }) })
   await writeFile(join(frontendDir, 'index.html'), '<!doctype html><title>Shiloh</title>')
   const address = await consoleHost.listen()
-  const url = `http://${address.address}:${address.port}/api/jarvis/governance/status`
+  const base = `http://${address.address}:${address.port}/api/jarvis/governance`
+  const url = `${base}/status`
   assert.equal((await fetch(url)).status, 401)
   const response = await fetch(url, { headers: { 'x-console-token': 'console-governance-test' } })
   assert.equal(response.status, 200)
@@ -444,6 +607,17 @@ test('the authenticated governance status route returns live availability, rules
   assert.equal(status.enabled, true)
   assert.equal(status.groups[0]?.pendingVerifications, 1)
   assert.equal(status.events[0]?.trigger, 'join_challenge')
+  const challengeId = status.pendingVerifications?.[0]?.challengeId
+  assert.ok(challengeId)
+  const body = JSON.stringify({ groupId, userId: senderId, challengeId, action: 'cancel' })
+  const headers = { 'content-type': 'application/json', 'x-console-token': 'console-governance-test' }
+  assert.equal((await fetch(`${base}/challenges/resolve`, { method: 'POST', body })).status, 401)
+  const resolution = await fetch(`${base}/challenges/resolve`, { method: 'POST', headers, body })
+  assert.equal(resolution.status, 200)
+  assert.equal((await fetch(`${base}/challenges/resolve`, { method: 'POST', headers, body })).status, 404)
+  const otherGroup = await fetch(`${url}?groupId=elsewhere`, { headers })
+  assert.deepEqual((await otherGroup.json() as GroupGovernanceStatusSnapshot).events, [])
+  assert.equal(f.engine.getStatus().events[0]?.outcome, 'cancelled')
 })
 
 test('governance sources have no Redis or polling and Core has no legacy group-control tick', async () => {

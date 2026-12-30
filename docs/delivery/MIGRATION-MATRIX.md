@@ -36,7 +36,7 @@
 | 模型主备配置和场景 | 账号通道、凭证引用和模型路由文档 | 对账通道数、用途、启用标记和引用 |
 | v8 会话、消息、长期记忆和删除记录 | 主库工作记忆、长期记忆和脱敏记录，导入时重建索引 | 对账行数、摘要、关键关联、检索和授权边界，按文档重新分词比对词频、长度与倒排总数 |
 | 旧承诺与任务状态 | 导入并冻结旧危险承诺 | 对账状态和冻结计数，验证无法自动执行旧危险承诺 |
-| 开放线索、日记、关系心境、内省 | 主库业务状态 | 按主体对账摘要与数量 |
+| 开放线索、关系心境、内省 | 主库业务状态 | 按主体对账摘要与数量 |
 | 设备记录 | 迁移归档和端侧重新验证接入 | 核对旧关联，单独记录在线功能和本机 CLI 准入 |
 | 四段式旧作用域 | 显式映射到五段式。保留 `public` 权限域 | 分租户、所有者、权限域对账并记录越权负例 |
 | 旧 QQ 去重噪声及库存明确排除项 | 脱敏报告记录排除类别和数量 | 比对线下库存并验证独立通道 |
@@ -86,7 +86,7 @@
 | 号池、用量 | `account-pool.read`、`platform.accounts.read`、`platform.accounts.update` | 通过新入口管理子密钥和测活。历史更新、测活接口未直接注册。验证所有旧消费者之前不要宣称向后兼容 |
 | 工作流与观战 | `workflows.*`、`tasks.list` | 工作流批准、撤权、实况由新接口处理。旧单任务动作与观战接口需逐项核对 |
 | 身份和设备 | `enrollment.*`、`nodes.list`、`jarvis.devices.read` | 新设备需要重新登记及允许执行的工作区配置。SSH、设备升级和全部附件流程尚未在纯净入口完成 |
-| 角色和记忆 | `persona.read`、`persona.write`、主人会话、记忆、开放线索、内省、日记读写子集 | 完整管家目标、反思与定时生成、部分插件与模型工具仍缺运行路径。迁移库存与运行能力分别验收 |
+| 角色和记忆 | `persona.read`、`persona.write`、主人会话、记忆、开放线索、内省读写子集 | 完整管家目标、反思与定时生成、部分插件与模型工具仍缺运行路径。迁移库存与运行能力分别验收 |
 | 外部渠道 | 通用网关与工作流审批 | 旧 QQ 专属登录、群管、游戏等不属于纯净宿主依赖。网关和引用审批必须在独立测试账号实测 |
 
 ## 原有操作（146）
@@ -113,9 +113,6 @@
 |enrollment.decision|POST /api/enrollment/decision|主人|/devices|
 |plugins.list|GET /api/plugins|主人|/plugins|
 |plugins.invoke|POST /api/plugins/invoke|主人|/plugins|
-|project-knowledge.read|GET /api/project-knowledge|主人|/settings|
-|project-knowledge.write|PUT /api/project-knowledge|主人|/settings|
-|project-knowledge.refresh|POST /api/project-knowledge/:repoId/refresh|主人|/settings|
 |overview.read|GET /api/overview|主人|/overview|
 |accounts.read|GET /api/overview/accounts|主人|/settings|
 |stats.read|GET /api/overview/stats|主人|/overview|
@@ -220,24 +217,10 @@
 |jarvis.memories.consolidate|POST /api/jarvis/memories/consolidate|主人|/workspace|
 |jarvis.mcp.read|GET /api/jarvis/mcp/servers|主人|/workspace|
 |jarvis.mcp.probe|POST /api/jarvis/mcp/servers/:name/probe|主人|/workspace|
-|jarvis.briefing.run|POST /api/jarvis/briefing/run|主人|/tasks|
-|jarvis.goals.read|GET /api/jarvis/goals|主人|/tasks|
-|jarvis.goals.create|POST /api/jarvis/goals|主人|/tasks|
-|jarvis.goals.run|POST /api/jarvis/goals/:id/run|主人|/tasks|
-|jarvis.goals.status|POST /api/jarvis/goals/:id/status|主人|/tasks|
-|jarvis.reflections.read|GET /api/jarvis/reflections|主人|/workspace|
-|jarvis.reflections.run|POST /api/jarvis/reflections/run|主人|/workspace|
-|jarvis.reflections.resolve|POST /api/jarvis/reflections/:reportId/suggestions/:suggestionId|主人|/workspace|
 |jarvis.governance.read|GET /api/jarvis/governance/status|主人|/workspace|
-|jarvis.inner-life.read|GET /api/jarvis/inner-life|主人|/plugins|
-|jarvis.inner-life.tick|POST /api/jarvis/inner-life/tick|主人|/plugins|
-|jarvis.journal.read|GET /api/jarvis/journal|主人|/plugins|
-|jarvis.journal.generate|POST /api/jarvis/journal/generate|主人|/plugins|
 |jarvis.vibe.read|GET /api/jarvis/vibe-samples|主人|/plugins|
 |jarvis.vibe.save|POST /api/jarvis/vibe-samples|主人|/plugins|
 |jarvis.vibe.delete|DELETE /api/jarvis/vibe-samples/:id|主人|/plugins|
-|jarvis.open-loops.read|GET /api/jarvis/open-loops|主人|/workspace|
-|jarvis.open-loops.status|POST /api/jarvis/open-loops/:id/status|主人|/workspace|
 |jarvis.traces.read|GET /api/jarvis/traces|主人|/workspace|
 
 ## 二期增量操作（11）
@@ -435,9 +418,6 @@
 |152|/workspace|lib/jarvisChatUi.test.ts|Web chat continuity restores the selected session and draft, scopes stopping to the visible session and drops state on logout|
 |153|/workspace|lib/jarvisChatUi.test.ts|Web chat continuity previews each attachment, blocks oversized requests, and keeps the draft after a definite rejection|
 |154|/workspace|lib/jarvisChatUi.test.ts|Web chat continuity shows saved attachment access when opening history again|
-|155|/workspace|lib/jarvisInnerLifeUi.test.ts|shows owner state as text and updates the card after a single manual wake|
-|156|/workspace|lib/jarvisInnerLifeUi.test.ts|allows the first wake with no prior state and retains the empty view on failure|
-|157|/workspace|lib/jarvisInnerLifeUi.test.ts|rejects malformed state before the card formats timestamps|
 |158|/workspace|lib/preferencesApi.test.ts|Phase 5 SSE decodes incremental voice frames with mixed line endings and UTF-8 splits|
 |159|/workspace|lib/preferencesApi.test.ts|Phase 5 SSE cancels the voice reader and stops delivery during a multi-frame chunk|
 |160|/workspace|lib/preferencesApi.test.ts|Phase 5 SSE reads a split snapshot, a live event and a heartbeat, then aborts a pending read|
@@ -528,22 +508,16 @@
 |245|/devices|lib/jarvisPhase9Ui.test.ts|requires explicit confirmation before sending a device revoke event|
 |246|/workspace|lib/jarvisPhase9Ui.test.ts|keeps the all section focused on boundaries and blocks an invalid quiet interval|
 |247|/plugins|lib/jarvisPhase9Ui.test.ts|generates a journal entry and renders the first-person text as plain text|
-|248|/workspace|lib/jarvisPhase9Ui.test.ts|sends open-loop status changes and updates the row returned by the service|
 |249|/plugins|lib/jarvisPhase9Ui.test.ts|adds, disables and confirms deletion of a vibe sample, and encodes list filters and delete IDs|
 |250|/workspace|lib/jarvisPhase9Ui.test.ts|shows turn latency, cache and tool statistics alongside recent trace rows|
 |251|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ../components/JarvisSettingsPanel.vue free of raw HTML, native selects and legacy labels|
-|252|/tasks|lib/jarvisPhase9Ui.test.ts|keeps ../components/ShilohGoalTrackerPanel.vue free of raw HTML, native selects and legacy labels|
 |253|/plugins|lib/jarvisPhase9Ui.test.ts|keeps ../components/ShilohGroupGovernancePanel.vue free of raw HTML, native selects and legacy labels|
-|254|/plugins|lib/jarvisPhase9Ui.test.ts|keeps ../components/ShilohJournalPanel.vue free of raw HTML, native selects and legacy labels|
-|255|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ../components/ShilohOpenLoopsPanel.vue free of raw HTML, native selects and legacy labels|
-|256|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ../components/ShilohReflectionPanel.vue free of raw HTML, native selects and legacy labels|
 |257|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ../components/ShilohTurnTracesPanel.vue free of raw HTML, native selects and legacy labels|
 |258|/plugins|lib/jarvisPhase9Ui.test.ts|keeps ../components/ShilohVibeSamplesPanel.vue free of raw HTML, native selects and legacy labels|
 |259|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ./goalsApi.ts free of raw HTML, native selects and legacy labels|
 |260|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ../pages/AuthPage.vue free of raw HTML, native selects and legacy labels|
 |261|/plugins|lib/jarvisPhase9Ui.test.ts|keeps ../pages/ShilohChannelsPage.vue free of raw HTML, native selects and legacy labels|
 |262|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ../pages/ShilohMemoryPage.vue free of raw HTML, native selects and legacy labels|
-|263|/workspace|lib/jarvisPhase9Ui.test.ts|keeps ../pages/WorkspaceOverview.vue free of raw HTML, native selects and legacy labels|
 |264|/plugins|lib/navigation.test.ts|standalone workspace navigation orders the direct pages under the two workspace groups|
 |265|/workspace|lib/navigation.test.ts|standalone workspace navigation assigns active features to their domains|
 |266|/workspace|lib/navigation.test.ts|standalone workspace navigation preserves the URL of every feature and keeps compatibility pages discoverable|

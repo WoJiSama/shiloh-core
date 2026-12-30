@@ -1613,12 +1613,18 @@ onBeforeUnmount(() => {
                 <span v-if="entry.notification.failedChannels.length">
                   发送失败 {{ notificationTargets(entry.notification.failedChannels) }}
                 </span>
-                <span v-if="entry.notification.pendingChannels?.length">
-                  待核实 {{ notificationTargets(entry.notification.pendingChannels) }}
+                <span v-if="entry.notification.deferredChannels?.length">
+                  静默时段后投递 {{ notificationTargets(entry.notification.deferredChannels) }}
+                  <template v-if="entry.notification.deferredUntil !== undefined">{{ formatTime(entry.notification.deferredUntil) }}</template>
+                </span>
+                <span v-if="(entry.notification.unknownChannels ?? (entry.notification.deferredChannels ? [] : entry.notification.pendingChannels))?.length">
+                  待核实 {{ notificationTargets(entry.notification.unknownChannels ?? entry.notification.pendingChannels ?? []) }}
                 </span>
                 <span v-else-if="entry.notification.settled === false">外部渠道送达状态待核实</span>
                 <span v-else-if="entry.notification.deliveryKnown === false">外部渠道送达状态未记录</span>
-                <span v-else-if="!entry.notification.deliveredChannels.length && !entry.notification.failedChannels.length">
+                <span v-else-if="entry.notification.externalSuppressed">本次未启用外部投递</span>
+                <span v-else-if="entry.notification.externalConfigured === false">未配置可用的外部渠道</span>
+                <span v-else-if="!entry.notification.deliveredChannels.length && !entry.notification.failedChannels.length && !entry.notification.deferredChannels?.length">
                   未通过外部渠道发送
                 </span>
               </div>

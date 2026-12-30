@@ -5,12 +5,14 @@ import type { SqlExecutor } from '../../../packages/core/contracts/persistence.j
 import type { JarvisApprovalItem } from '../../../packages/plugin-sdk/contracts/jarvisWeb.js'
 import type { LongTermMemoryEntry, UnifiedCommitmentStatus } from '../../../packages/plugin-sdk/contracts/unifiedStorage.js'
 import type { UnifiedScopeKey } from '../../../packages/plugin-sdk/contracts/unifiedScope.js'
-import { parseUnifiedScopeKey, serializeUnifiedScopeKey } from '../../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { parseUnifiedScopeKey } from '../../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { ownerCommitmentConsole } from './ownerCommitmentConsole.js'
+import { createOwnerMemoryHandlers } from './ownerMemoryManagement.js'
+import { platformMemoryOperations } from './platformMemoryOperations.js'
+import { DEFAULT_BUTLER_MEMORY_SETTINGS } from '../modules/storage/infrastructure/jarvisSettingsStore.js'
 import type { PlatformHub } from './platformHub.js'
 
 const memoryKinds = ['person_fact', 'preference', 'relationship', 'episode', 'knowledge', 'self_note', 'cognition_node', 'semantic_chunk'] as const
-const loopStates = ['open', 'mentioned', 'resolved', 'expired'] as const
-const sceneKinds = ['owner', 'private', 'group', 'channel', 'device'] as const
 const pending = ['awaiting_approval', 'claimed', 'executing'] as const
 const resolved = ['completed', 'failed', 'unknown', 'cancelled'] as const
 const invalid = () => new AgentConsoleError('invalid_request')
@@ -22,11 +24,6 @@ function choice<T extends string>(value: string | undefined, values: readonly T[
   const result = values.find(candidate => candidate === value)
   if (!result) throw invalid()
   return result
-}
-function limit(value: string | undefined, fallback: number, maximum: number) {
-  if (value === undefined) return fallback
-  if (!/^\d{1,6}$/u.test(value)) throw invalid()
-  return Math.max(1, Math.min(maximum, Number(value)))
 }
 function text(value: string | undefined, maximum: number) {
   if (value === undefined) return undefined
@@ -43,8 +40,6 @@ export function createPlatformOwnerData(hub: PlatformHub): AgentConsoleService[]
   const owner = (value: UnifiedScopeKey) => value.trustDomain === 'owner' && value.ownerUserId === ownerUserId && value.agentId === agentId
   const safe = (value: string) => models.allowsText(value) ? value : '[withheld]'
   const safeJson = (value: string) => models.allowsText(value) ? value : '{}'
-  const loopDto = <T extends { topic: string; contextExcerpt: string }>(row: T) =>
-    ({ ...row, topic: safe(row.topic), contextExcerpt: safe(row.contextExcerpt) })
   function bodyFields(value: AgentConsoleJson, fields: readonly string[]) {
     if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !fields.includes(key))) throw invalid()
     return value as Readonly<Record<string, AgentConsoleJson>>
@@ -89,47 +84,30 @@ export function createPlatformOwnerData(hub: PlatformHub): AgentConsoleService[]
       confidence, importance, tags: tags.map(safe), hasEmbedding: !!embedding?.length, embeddingModel, createdAt, updatedAt,
       lastAccessedAt, expiresAt, version }
   }
+  async function ownerAccess(context: AgentConsoleContext) {
+    if (context.principal.via !== 'session') throw new AgentConsoleError('forbidden')
+    context.ensureCurrent()
+    const actor = await auth.authenticatedOwner('console', context.principal.id, context.signal)
+    const ensureCurrent = () => {
+      context.signal.throwIfAborted()
+      context.ensureCurrent()
+    }
+    const storage = memory.forAuthorizedWrites(async tx => {
+      ensureCurrent()
+      try { await auth.assertCurrent(tx, actor) } catch { throw new AgentConsoleError('forbidden') }
+      ensureCurrent()
+    })
+    return { actor, storage, ensureCurrent }
+  }
+  const commitments = ownerCommitmentConsole({
+    allowsText: models.allowsText,
+    async resolve(context) {
+      const { actor, storage, ensureCurrent } = await ownerAccess(context)
+      return { agentId, ownerUserId: actor.ownerUserId, commitments: storage.commitments, ensureCurrent, requirePlatformDispatch: true }
+    },
+  })
+  const sharedMemory = ['read', 'consolidate', 'backfill', 'status'].map(name => 'jarvis.memories.' + name)
   const handlers: Record<string, NonNullable<AgentConsoleService['handle']>> = {
-    async 'jarvis.memories.read'({ query }, context) {
-      queryKeys(query, ['q', 'trustDomain', 'scopeId', 'kind', 'limit'])
-      const domain = choice(query.trustDomain, ['owner', 'public'] as const)
-      const empty = { memories: [], total: 0, embeddingConfigured: false, embeddingModel: null }
-      if (domain === 'public') return { kind: 'json', value: empty }
-      const selected = text(query.scopeId, 160)
-      const search = text(query.q, 512)
-      const kind = choice(query.kind, memoryKinds)
-      const maximum = limit(query.limit, 50, 200)
-      const sessions = selected ? [] : await memory.working.listSessions!({ trustDomain: 'owner', agentId, ownerUserId, limit: 100 })
-      const scenes = new Map<string, UnifiedScopeKey>()
-      for (const value of [...(selected ? sceneKinds.map(kind => scope(selected, kind)) : [scope('web:default')]),
-        ...sessions.map(record => record.scope).filter(owner)]) scenes.set(serializeUnifiedScopeKey(value), value)
-      const matches: { entry: LongTermMemoryEntry; rank: number }[] = []
-      for (const viewerScope of scenes.values()) {
-        context.ensureCurrent()
-        const filter = { viewerScope, exactScopeOnly: true, entryTrustDomain: 'owner' as const, now: Date.now(), limit: maximum,
-          ...(kind ? { kinds: [kind] } : {}) }
-        if (search) {
-          const hits = await memory.longTerm.hybridSearch({ ...filter, queryText: search, touchAccess: false })
-          matches.push(...hits.filter(hit => owner(hit.entry.scope)).map(hit => ({ entry: hit.entry, rank: hit.bm25Score })))
-        } else {
-          const entries = await memory.longTerm.listEntries(filter)
-          matches.push(...entries.filter(entry => owner(entry.scope)).map(entry => ({ entry, rank: 0 })))
-        }
-      }
-      const memories = matches.sort((a, b) => b.rank - a.rank || b.entry.updatedAt - a.entry.updatedAt ||
-        (a.entry.id < b.entry.id ? -1 : a.entry.id === b.entry.id ? 0 : 1)).slice(0, maximum).map(({ entry }) => entryDto(entry))
-      return { kind: 'json', value: checked({ ...empty, memories, total: memories.length }) }
-    },
-    async 'jarvis.open-loops.read'({ query }) {
-      queryKeys(query, ['subjectId', 'status', 'limit'])
-      const subjectId = text(query.subjectId, 160)
-      const status = choice(query.status, loopStates)
-      const maximum = limit(query.limit, 50, 200)
-      const rows = await memory.living.listOpenLoops({ agentId, limit: 200,
-        ...(subjectId ? { subjectId } : {}), ...(status ? { statuses: [status] } : {}) })
-      return { kind: 'json', value: checked({ openLoops: rows.filter(row => owner(row.scope)).slice(0, maximum)
-        .map(loopDto) }) }
-    },
     async 'jarvis.memories.write'({ params, body, query }, context) {
       queryKeys(query, [])
       const input = bodyFields(body, ['content', 'tags', 'kind', 'importance', 'expectedVersion', 'expectedDeletionGeneration'])
@@ -160,39 +138,6 @@ export function createPlatformOwnerData(hub: PlatformHub): AgentConsoleService[]
       const { id: entryId, scopeKey, portable, scope: { trustDomain, scopeKind, scopeId } } = result.entry
       return { kind: 'json', value: checked({ ok: true, id: entryId, scope: { scopeKey, portable, trustDomain, scopeKind, scopeId } }) }
     },
-    async 'jarvis.open-loops.status'({ params, body, query }, context) {
-      queryKeys(query, [])
-      const input = bodyFields(body, ['status', 'expectedUpdatedAt', 'expectedDeletionGeneration'])
-      if (input.status !== 'dismissed' && input.status !== 'resolved' && input.status !== 'expired' && input.status !== 'open') throw invalid()
-      const expectedUpdatedAt = fence(input.expectedUpdatedAt, 0)
-      const expectedDeletionGeneration = fence(input.expectedDeletionGeneration, 0)
-      const result = await mutate(context, { action: 'loop', id: id(params.id), agentId, now: Date.now(),
-        status: input.status === 'dismissed' ? 'expired' : input.status, ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
-        ...(expectedDeletionGeneration === undefined ? {} : { expectedDeletionGeneration }) })
-      if (result.outcome !== 'loop') throw new AgentConsoleError('request_failed')
-      return { kind: 'json', value: checked({ ok: true, openLoop: loopDto(result.loop) }) }
-    },
-    async 'jarvis.inner-life.read'({ query }) {
-      queryKeys(query, [])
-      const row = await memory.living.getInnerState(agentId)
-      const state = row && row.agentId === agentId ? { currentActivity: safe(row.currentActivity), currentThought: safe(row.currentThought),
-        energy: row.energy, mood: row.mood && { ...row.mood, reasons: row.mood.reasons?.map(safe) },
-        recentSlices: row.recentSlices.map(slice => ({ ...slice, text: safe(slice.text) })),
-        nextWakeAt: row.nextWakeAt, lastWakeAt: row.lastWakeAt, updatedAt: row.updatedAt } : null
-      return { kind: 'json', value: checked({ state }) }
-    },
-    async 'jarvis.journal.read'({ query }) {
-      queryKeys(query, ['dayKey', 'limit'])
-      const scrub = <T extends { entryText: string; mood: string; sourceSummaryJson: string }>(row: T) =>
-        ({ ...row, entryText: safe(row.entryText), mood: safe(row.mood), sourceSummaryJson: safeJson(row.sourceSummaryJson) })
-      if (query.dayKey !== undefined) {
-        if (!/^\d{4}-\d{2}-\d{2}$/u.test(query.dayKey) || query.limit !== undefined) throw invalid()
-        const entry = await memory.living.getJournalEntry(agentId, query.dayKey)
-        return { kind: 'json', value: checked({ entry: entry?.agentId === agentId ? scrub(entry) : null }) }
-      }
-      const entries = await memory.living.listJournalEntries({ agentId, limit: limit(query.limit, 30, 365) })
-      return { kind: 'json', value: checked({ entries: entries.filter(row => row.agentId === agentId).map(scrub) }) }
-    },
     async 'jarvis.approvals.read'({ query }) {
       queryKeys(query, ['includeResolved', 'sessionId'])
       const include = choice(query.includeResolved, ['true', 'false'] as const) === 'true'
@@ -212,15 +157,38 @@ export function createPlatformOwnerData(hub: PlatformHub): AgentConsoleService[]
       return { kind: 'json', value: checked({ approvals }) }
     },
   }
-  return AGENT_CONSOLE_SERVICES.flatMap(definition => {
+  for (const operation of sharedMemory) {
+    handlers[operation] = async (request, context) => {
+      if (operation !== 'jarvis.memories.read') queryKeys(request.query, [])
+      const access = await ownerAccess(context)
+      const memorySettings = operation === 'jarvis.memories.consolidate'
+        ? (await hub.jarvisSettings()).memoryConsolidation : DEFAULT_BUTLER_MEMORY_SETTINGS
+      const { embeddingPort, consolidator, authorize } = platformMemoryOperations({
+        ...access, auth, models, settings: () => memorySettings,
+      })
+      const handlers = createOwnerMemoryHandlers({
+        agentId, ownerUserId, ownerOnly: true, scopedOwner: true, storage: access.storage, allowsText: models.allowsText,
+        embeddingPort, consolidator, authorizeMutation: authorize,
+        authorizeEmbedding: scope => owner(scope) && models.ownerEmbeddingConfigured === true,
+        async resolveSessionScope(sessionId) {
+          const resolved = await hub.conversation.memoryScope(sessionId).catch(() => undefined)
+          access.ensureCurrent()
+          return resolved && owner(resolved) ? resolved : undefined
+        },
+      })
+      const result = await handlers[operation]!(request, context)
+      return result.kind === 'json' ? { ...result, value: checked(result.value) } : result
+    }
+  }
+  return commitments.concat(AGENT_CONSOLE_SERVICES.flatMap<AgentConsoleService>(definition => {
     const handler = handlers[definition.operation]
     if (!handler) return []
-    return [{ ...definition, async handle(request, context) {
+    return [{ ...definition, maxBodyBytes: 16_384, async handle(request, context) {
       if (context.principal.via !== 'session') throw new AgentConsoleError('forbidden')
       context.ensureCurrent()
       const result = await handler(request, context)
       context.ensureCurrent()
       return result
     } }]
-  })
+  }))
 }

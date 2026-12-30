@@ -285,7 +285,7 @@ test('Web receives a scheduled reminder before external settlement and reconnect
     assert.equal(pending.messages[0]?.notification?.settled, false)
     assert.equal(pending.messages[0]?.notification?.kind, 'reminder')
     external.abort()
-    assert.equal((await outcome).status, 'completed')
+    assert.equal((await outcome).status, 'failed')
     const changed = await stream.next()
     assert.equal(changed.value?.name, 'messages_changed')
     const receipt = changed.value?.data as { lastSeq: number; changedMessages: JarvisChatMessageDto[] }
@@ -478,22 +478,16 @@ test('Jarvis pairs, lists and revokes an authenticated device', { timeout: 10_00
   assert.deepEqual(await (await f.request('/devices')).json(), { available: true, devices: [] })
 })
 
-test('Jarvis ingests and filters Owner events over HTTP', { timeout: 10_000 }, async t => {
+test('Jarvis filters Owner events over HTTP', { timeout: 10_000 }, async t => {
   const f = await fixture(t)
   const input = { title: 'Backup finished', summary: 'NAS backup succeeded', dedupeKey: 'nas-backup-1', payload: { files: 12 } }
-  const ingested = await f.request('/events/webhook/nas', { body: input })
-  assert.equal(ingested.status, 200)
-  const result = await ingested.json() as { ok: boolean; receipt: JarvisEventPublishReceipt }
-  assert.equal(result.ok, true)
-  assert.deepEqual(result.receipt.event, { ...input, id: 'event-1', source: 'nas', severity: 'info', category: 'webhook',
-    trustDomain: 'owner', agentId, occurredAt: timestamp })
-  assert.equal((await f.request('/events/webhook/nas', { body: { ...input, severity: 'warn', category: 'device_alert' } })).status, 200)
+  const first = await f.eventBus.publish({ ...input, source: 'nas', severity: 'info', category: 'webhook', trustDomain: 'owner', agentId, occurredAt: timestamp })
+  await f.eventBus.publish({ ...input, source: 'nas', severity: 'warn', category: 'device_alert', trustDomain: 'owner', agentId, occurredAt: timestamp })
   const recent = await f.request('/events?category=webhook&severity=info&limit=1')
   assert.equal(recent.status, 200)
-  assert.deepEqual(await recent.json(), { available: true, events: [result.receipt.event],
+  assert.deepEqual(await recent.json(), { available: true, events: [first.event],
     stats: { published: 2, deduplicated: 0, deferred: 0, ruleErrors: 0 } })
   assert.equal((await f.request('/events?severity=urgent')).status, 400)
-  assert.equal((await f.request('/events/webhook/nas', { body: { ...input, payload: [] } })).status, 400)
 })
 
 test('Jarvis requires authentication and terminates SSE on any credential-bearing frame', { timeout: 10_000 }, async t => {
@@ -604,41 +598,9 @@ test('Jarvis reports optional integrations as unavailable when they are omitted'
   const f = await fixture(t, { integrations: false })
   assert.deepEqual(await (await f.request('/devices')).json(), { available: false, devices: [] })
   assert.deepEqual(await (await f.request('/events')).json(), { available: false, events: [], stats: null })
-  for (const route of ['/devices/pair', '/devices/nas-home/revoke', '/events/webhook/nas']) {
+  for (const route of ['/devices/pair', '/devices/nas-home/revoke']) {
     const response = await f.request(route, { body: {} })
     assert.equal(response.status, 503)
     assert.deepEqual(await response.json(), { error: 'unavailable' })
-  }
-})
-
-test('inner-life HTTP endpoints require a current authenticated principal and accept only an empty wake request', async t => {
-  const storage = createSqliteUnifiedStorage()
-  const living = storage.living!
-  const extraServices = createStandalonePhase9ConsoleServices({
-    livingMemory: living, agentId, allowsText: text => !text.includes(hostSecret),
-    async tickInnerLife(signal, isCurrent) {
-      signal.throwIfAborted()
-      assert.equal(isCurrent(), true)
-      await living.updateInnerState(agentId, timestamp, state => ({
-        ...state, currentActivity: '在看书', currentThought: hostSecret, deferredThought: '未发送的文字',
-      }))
-    },
-  })
-  try {
-    const { request } = await fixture(t, { extraServices })
-    const path = '/inner-life'
-    const tick = path + '/tick'
-    assert.equal((await request(path, { authenticated: false })).status, 401)
-    assert.equal((await request(tick, { authenticated: false, method: 'POST' })).status, 401)
-    assert.equal((await request(tick, { body: { action: 'publish_qzone' } })).status, 400)
-    assert.deepEqual(await (await request(path)).json(), { state: null })
-    const wake = await request(tick, { method: 'POST' })
-    assert.equal(wake.status, 200)
-    const content = await wake.text()
-    assert.ok(!content.includes(hostSecret) && !content.includes('未发送的文字'))
-    assert.equal(JSON.parse(content).state.currentActivity, '在看书')
-    assert.deepEqual(await (await request(path)).json(), JSON.parse(content))
-  } finally {
-    await storage.close()
   }
 })

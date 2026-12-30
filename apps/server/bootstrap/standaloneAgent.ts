@@ -10,13 +10,9 @@ import { createDingTalkConnection } from '../adapters/dingTalkConnection.js'
 import type { PlatformConnectionAdapter } from '../../../packages/plugin-sdk/contracts/platformConnection.js'
 import { agentBindingToken, agentConversationKey, platformAccountKey } from '../../../packages/plugin-sdk/modules/runtime/domain/agentBindings.js'
 import { createSynchronousGuard } from '../modules/runtime/domain/synchronousGuard.js'
-import { createRepositoryGit } from './repositoryGit.js'
-import { openRepositoryKnowledge } from '../modules/knowledge/infrastructure/repositoryKnowledge.js'
-import { createStandaloneRepositoryConsole } from './standaloneRepositoryConsole.js'
 import { createStandaloneDingTalkMcp } from './standaloneDingTalkMcp.js'
 import { openStandaloneDingTalkReplyPolicies } from './standaloneDingTalkReplyPolicies.js'
 import { exportStandaloneAgentConfig, importStandaloneAgentConfig } from './standaloneAgentConfigImport.js'
-import { createStandaloneInnerLifeChannels } from './standaloneInnerLifeChannels.js'
 import { createAgentQzoneLedger } from '../modules/runtime/infrastructure/agentQzoneLedger.js'
 import {
   DEFAULT_QQ_KERNEL_SETTINGS,
@@ -479,7 +475,6 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
   let consolePersistence: ReturnType<typeof createStandaloneAgentConsolePersistence> | undefined
   let jarvisRuntime: StandaloneJarvisRuntime | undefined
   let adapters: PlatformConnectionAdapter[] = []
-  let repositories: Awaited<ReturnType<typeof openRepositoryKnowledge>> | undefined
   const ledger = createTokenLedger({ dataDir: config.dataDir, diagnostics })
   const words = createForbiddenWordGuard({
     warn() { diagnostics.emit({ stage: 'host', operation: 'forbidden_word_config', outcome: 'failed', code: 'forbidden_regex_invalid' }) },
@@ -695,16 +690,6 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
     }
     const allowsMediaText = (text: string) => allowsSecretText(text) &&
       (config.forbiddenWords.blockOutput === false || !words.findForbiddenWord(text, config.forbiddenWords))
-    if (config.projectKnowledge.enabled) {
-      const directory = path.join(config.dataDir, 'repositories')
-      repositories = await openRepositoryKnowledge({
-        directory, git: createRepositoryGit({ directory }), syncIntervalMs: config.projectKnowledge.syncIntervalMs,
-        ...(config.projectKnowledge.seed ? { seed: config.projectKnowledge.seed } : {}),
-        modelAllowed: config.projectKnowledge.allowModel, model: (request, guard) => runModel(request, guard),
-        allowsText: text => allowsSecretText(text) && !words.findForbiddenWord(text, config.forbiddenWords),
-        isCurrent: () => storage?.isCurrent() === true && config.isConfigCurrent(), signal: executionSignal,
-      })
-    }
     bilibiliAuthService = await openStandaloneBilibiliAuth({ config: config.bilibiliQuality, dataDir: config.dataDir, instance: config.instance,
       isLeaseCurrent: storage.isCurrent, registerSecrets: registerHostSecrets, secrets: hostSecrets, allowsText: allowsMediaText, diagnostics })
     if (config.mediaRelay.enabled || config.tools.pixiv?.enabled || config.bilibiliQuality.enabled || config.tools.videoSearch?.enabled && config.tools.videoSearch.attachments) mediaRelayHost = await openStandaloneMediaRelay({ config: config.mediaRelay,
@@ -728,6 +713,14 @@ redis.call('ZADD', KEYS[1], now, ARGV[2])
 redis.call('PEXPIRE', KEYS[1], 60000)
 return 1`
     const ownerMasterId = config.qqOwners.at(0)?.id
+    function governanceBinding(target: ConversationAddress, connectionId: string) {
+      const binding = config.resolvePersona(target)?.binding
+      if (!binding || binding.connectionId !== connectionId || target.kind !== 'group' || target.account.platform !== 'qq') return
+      return {
+        accountId: target.account.id, agentId: binding.agentId, ownerUserId: config.identity.ownerUserId,
+        bindingId: createHash('sha256').update(agentBindingToken(binding)).digest('hex'),
+      }
+    }
     const governanceRuleFor = (groupId: string) => {
       const settings = jarvisRuntime?.getSettings().groupGovernance
       return settings && findEnabledGovernanceRule(settings, groupId)
@@ -860,19 +853,21 @@ return 1`
             }
             if (event.kind === 'membership' && event.target.kind === 'group') {
               const rule = governanceRuleFor(event.target.id)
-              if (rule && jarvisRuntime) {
+              if (rule && jarvisRuntime && event.member.id !== ownerMasterId) {
                 const { guard, sendGroupText } = governanceActions(event.target, event.member, rule)
                 if (guard.isCurrent()) {
                   const engine = jarvisRuntime.groupGovernanceEngine
+                  const binding = governanceBinding(event.target, adapter.id)
+                  if (!binding) return
                   if (event.action === 'join') {
                     const runJoin = async () => {
                       if (!guard.isCurrent()) return
-                      await engine.handleMemberJoin({ groupId: event.target.id, userId: event.member.id, occurredAt: event.occurredAt, sendGroupText })
+                      await engine.handleMemberJoin({ binding, groupId: event.target.id, userId: event.member.id, occurredAt: event.occurredAt, sendGroupText })
                     }
                     if (deferMessageWork) deferMessageWork(runJoin)
                     else await runJoin()
                   } else {
-                    engine.handleMemberLeave(event.target.id, event.member.id, event.occurredAt)
+                    engine.handleMemberLeave(event.target.id, event.member.id, event.occurredAt, binding)
                   }
                 }
               }
@@ -965,7 +960,10 @@ return 1`
                 if (!rule || !jarvisRuntime) return false
                 const { guard, sendGroupText } = governanceActions(message.conversation, message.sender, rule)
                 if (!guard.isCurrent()) return false
+                const currentBinding = governanceBinding(message.conversation, adapter.id)
+                if (!currentBinding) return false
                 const outcome = await jarvisRuntime.groupGovernanceEngine.handleGroupMessage({
+                  binding: currentBinding,
                   groupId: message.conversation.id, senderId: message.sender.id, text: message.text, occurredAt: message.occurredAt, isOwner,
                   ...(message.senderName && allowsSecretText(message.senderName) ? { senderName: message.senderName } : {}),
                   sendGroupText,
@@ -1236,7 +1234,6 @@ return 1`
     }
     host = createAgentRuntime({
       storage: storage.storage, adapters, logger: safeLogger, diagnostics,
-      ...(repositories ? { repositoryKnowledge: repositories.knowledge } : {}),
       ...(config.memorySpaces.active ? { sharedMemorySpaces: {
         available: config.memorySpaces.available,
         scope: (target, actor) => config.memorySpaces.scope(target, actor, config.accountSettings(target)?.memorySpaceId),
@@ -1482,12 +1479,13 @@ return 1`
       channels: { qq: config.connections.length > 0, dingtalk: config.dingtalkConnections.length > 0, voice: config.voiceChannel },
       stopChannel(platform) { for (const adapter of adapters) if (adapter.account.platform === platform) adapter.stop() },
       personaLiving: config.personaLiving, scopedOwner: platformHost.scopedOwner,
-      ...(config.personaLiving ? createStandaloneInnerLifeChannels({ config, adapters, agentId: jarvisAgentId, qzoneLedger, executionSignal,
-        isCurrent: () => storage?.isCurrent() === true && config.isConfigCurrent(), allowsText: allowsMediaText,
-        buildOwnerWebContext }) : {}),
       dataDir: config.dataDir,
       agentId: jarvisAgentId,
       ownerUserId: jarvisOwnerId,
+      resolveGovernanceBindings: groupId => config.connections.flatMap(({ connection }) => {
+        const binding = governanceBinding({ account: connection.account, kind: 'group', id: groupId }, connection.id)
+        return binding ? [binding] : []
+      }),
       qqAgentIds: config.workspaceAgents.map(agent => agent.id),
       allowQqGroupPersonaOverride: config.connections.length === 1,
       qqCoalesce: { enabled: true },
@@ -1542,6 +1540,7 @@ return 1`
       get chatPool() { return pools.model },
       resolveParticipationBackend: () => (pools.textTriggerModel ?? pools.model).entries[0]!.backend,
       get participationPool() { return pools.textTriggerModel ?? pools.model },
+      embeddingGroupOnly: config.semanticMemory.groupOnly !== false,
       resolveEmbeddingBackend: () => {
         const emb = config.semanticMemory.embedding
         return config.semanticMemory.enabled && emb ? { apiUrl: emb.baseUrl, apiKey: emb.apiKey, model: emb.name } : null
@@ -1712,8 +1711,6 @@ return 1`
       // The workspace describes this process's loaded configuration, including after execution retires.
       const loadedBindings = managementBindings
       const services: AgentConsoleService[] = [...installed, ...dingTalkReplyPolicies.services]
-      if (repositories) services.push(...createStandaloneRepositoryConsole(repositories,
-        target => !!bindings.resolve(target) && adapters.some(adapter => adapter.id === bindings.resolve(target)!.connectionId)))
       if (accounts.available) {
         const operation = (name: string) => AGENT_CONSOLE_SERVICES.find(item => item.operation === name)!
         services.push({ ...operation('accounts.managed'), async handle(request, context) {
@@ -1855,7 +1852,6 @@ return 1`
         cleanup('file_text_cleanup', () => fileTextWorkspace?.close()),
         cleanup('local_emoji_close', () => localEmoji?.close()),
         cleanup('mcp_close', () => mcp?.close()),
-        cleanup('repository_knowledge_close', () => repositories?.close()),
         cleanup('ledger_flush', () => ledger.flush()),
       ])
       await cleanup('qq_alert_drain', () => qqAlertDrain)

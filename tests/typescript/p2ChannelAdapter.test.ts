@@ -2,10 +2,9 @@ import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import test from 'node:test'
 import { createChannelApprovalActions } from '../../apps/server/bootstrap/channelApprovalActions.js'
-import type { ChannelOutboundV1 } from '../../packages/plugin-sdk/contracts/channelAdapterV1.js'
+import type { ChannelAdapterV1, ChannelOutboundV1 } from '../../packages/plugin-sdk/contracts/channelAdapterV1.js'
 import { openUnifiedSqliteDatabase, runSqliteTransaction } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteDatabase.js'
 import { applyUnifiedSqliteMigrations } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteMigrations.js'
-import { createExampleChannel } from '../../plugins/channel-example/index.js'
 import { createQqChannelAdapter } from '../../plugins/channel-qq/adapter/outbound.js'
 
 test('QQ OneBot maps passive inbound events and sends structured text without treating plain messages as clicks', async () => {
@@ -52,13 +51,24 @@ test('two independently signed checks bind an action to an acknowledged direct d
         .run(decision==='approve'?'approved':'rejected',approvalId).changes,1)
     }),
   })
-  const source = 'channel-example'
-  const revoke = channels.register(source,{signingKey:key,owner:{address,senderId:'owner'},isCurrent:()=>true,
-    adapter:createExampleChannel(async (target,message)=>{
-      assert.deepEqual(target,address)
+  const source = 'test-channel'
+  const adapter: ChannelAdapterV1 = {
+    version: 1, id: source, supportsActions: true,
+    inbound(raw) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+      const r = raw as Record<string, unknown>
+      if (r.kind !== 'action' || !r.address || typeof r.senderId !== 'string' ||
+          typeof r.messageId !== 'string' || typeof r.sourceMessageId !== 'string' ||
+          typeof r.ticket !== 'string' || typeof r.forwarded !== 'boolean') return null
+      return raw as ReturnType<ChannelAdapterV1['inbound']>
+    },
+    async outbound(target, message) {
+      assert.deepEqual(target, address)
       last = message
-      return {status:'sent',messageId:'card-1'}
-    })})
+      return { status: 'sent', messageId: 'card-1' }
+    },
+  }
+  const revoke = channels.register(source, { signingKey: key, owner: { address, senderId: 'owner' }, isCurrent: () => true, adapter })
   const details = {title:'Review',body:'Task',approveLabel:'Approve',rejectLabel:'Reject'}
   assert.deepEqual(await channels.sendApproval(source,scope,details,guard.signal),
     {messageId:'card-1',expiresAt:time+300_000})

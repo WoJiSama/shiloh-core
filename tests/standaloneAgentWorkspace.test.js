@@ -115,11 +115,11 @@ test('unknown or mismatched connection and Agent ownership fail closed without g
 test('capabilities intersect the real catalog with installed handlers and scope each conversation authorization independently', async () => {
   const f = fixture()
   f.data.services = f.data.services.filter(row => row.operation !== 'overview.read')
-  f.data.services.push(definition('overview.read'), { ...definition('tokens.recent'), path: '/wrong', handle: async () => assert.fail('must not execute') },
+  f.data.services.push(definition('overview.read'), { ...definition('tokens.series'), path: '/wrong', handle: async () => assert.fail('must not execute') },
     { operation: 'fake.read', method: 'GET', path: '/fake', scope: 'global', handle: async () => assert.fail('must not execute') })
   f.decisions.set('group-admin.write:account-2', 'denied'); f.decisions.set('providers.probe:global', 'denied')
   const result = await f.call()
-  assert.equal(capability(result, 'overview.read').status, 'unavailable'); assert.equal(capability(result, 'tokens.recent').reason, 'handler-unavailable')
+  assert.equal(capability(result, 'overview.read').status, 'unavailable'); assert.equal(capability(result, 'tokens.series').reason, 'handler-unavailable')
   assert.equal(capability(result, 'fake.read'), undefined); assert.equal(capability(result, 'providers.probe').effect, 'write')
   assert.equal(capability(result, 'providers.probe').status, 'forbidden'); assert.equal(capability(result, 'group-admin.read').effect, 'read')
   assert.deepEqual(capability(result, 'group-admin.write').authorizedScopes, [agentConversationKey(f.rows[0])])

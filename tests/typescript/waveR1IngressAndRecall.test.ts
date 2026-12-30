@@ -10,7 +10,7 @@ import type { QqKernelRouterPort, QqKernelSettings } from '../../packages/plugin
 import { createJarvisEventBus } from '../../packages/core/control-plane/events/infrastructure/jarvisEventBus.js'
 import { createAgentKernel } from '../../packages/core/kernel/infrastructure/agentKernel.js'
 import { DEFAULT_QQ_KERNEL_SETTINGS } from '../../plugins/channel-qq/modules/qqChannel/domain/qqParticipationPolicy.js'
-import { createQqAgentKernelRouter } from '../../apps/server/modules/qqChannel/infrastructure/qqAgentKernelRouter.js'
+import { createQqAgentKernelRouter } from '../../plugins/channel-qq/qqAgentKernelRouter.js'
 import { mergeQqIncomingBatch } from '../../plugins/channel-qq/modules/qqChannel/infrastructure/qqMessageCoalescer.js'
 import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 

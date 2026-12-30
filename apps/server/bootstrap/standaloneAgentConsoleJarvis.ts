@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { setTimeout as delay } from 'node:timers/promises'
+import { compactText, streamTimelineChanges, timelineNotification } from './ownerTimeline.js'
 import { AGENT_CONSOLE_SERVICES, AgentConsoleError } from '../../../packages/core/contracts/agentConsole.js'
 import type { AgentConsoleJson, AgentConsoleService, AgentConsoleSseEvent } from '../../../packages/core/contracts/agentConsole.js'
 import type { KernelMessageAttachment, KernelTurnInput } from '../../../packages/plugin-sdk/contracts/agentKernel.js'
@@ -8,7 +8,7 @@ import type { JarvisEvent, JarvisEventCategory, JarvisEventSeverity } from '../.
 import { WEB_CHAT_TITLE_LIMIT, WEB_SESSION_ID_PATTERN } from '../../../packages/plugin-sdk/contracts/jarvisWeb.js'
 import type {
   JarvisApprovalItem, JarvisChatAttachmentDto, JarvisChatMessageDto, JarvisDeviceSummary, JarvisSessionSummary,
-  JarvisTimelineNotification, JarvisWebServicePorts,
+  JarvisWebServicePorts,
 } from '../../../packages/plugin-sdk/contracts/jarvisWeb.js'
 import { inspectWebChatAttachment, readWebChatAttachmentMetadata, WEB_CHAT_MAX_ATTACHMENTS, WEB_CHAT_MAX_REQUEST_BYTES } from '../../../packages/plugin-sdk/contracts/jarvisWebAttachments.js'
 import type { UnifiedCommitmentStatus, UnifiedScopeKey, WorkingMessageRecord, WorkingSessionRecord } from '../../../packages/plugin-sdk/contracts/unifiedStorage.js'
@@ -114,10 +114,6 @@ function objectOrUndefined(value: unknown): Record<string, unknown> | undefined 
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
 
-function compactText(value: string, limit: number): string {
-  return value.trim().replace(/\s+/gu, ' ').slice(0, limit).replace(/[\uD800-\uDBFF]$/u, '')
-}
-
 function screenJsonValue(value: unknown, screen: (text: string) => string): unknown {
   if (typeof value === 'string') return screen(value)
   if (Array.isArray(value)) return value.map(item => screenJsonValue(item, screen))
@@ -175,22 +171,6 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
     return session && sessionSummary(id, session)
   }
 
-  function toNotification(record: WorkingMessageRecord, metadata: Record<string, unknown> | undefined): JarvisTimelineNotification | undefined {
-    if (record.role !== 'assistant') return undefined
-    const kind = record.platformMessageId?.startsWith('jarvis-commitment:') ? 'reminder'
-      : record.platformMessageId?.startsWith('jarvis-event:') ? 'event' : undefined
-    if (!kind) return undefined
-    const notification = objectOrUndefined(metadata?.notification)
-    const channels = (value: unknown): string[] => Array.isArray(value) ? value.flatMap(item =>
-      typeof item === 'string' ? [compactText(sanitizeReply(item), 120)] : []) : []
-    return {
-      kind, status: 'recorded', deliveredChannels: channels(notification?.deliveredChannels),
-      failedChannels: channels(notification?.failedChannels), pendingChannels: channels(notification?.pendingChannels),
-      ...(!notification ? { deliveryKnown: false } : {}),
-      ...(notification?.settled === false ? { settled: false } : {}),
-    }
-  }
-
   function messageDto(record: WorkingMessageRecord): JarvisChatMessageDto {
     const { id, seq, role, senderId, senderName, text, createdAt, attachmentsJson } = record
     const parsed = parseStoredJson(attachmentsJson)
@@ -204,7 +184,7 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
           ...(item.mime === undefined ? {} : { mime: screenText(item.mime) }) }]
       }) : undefined
     const clientTurnId = metadata?.clientTurnId
-    const notification = toNotification(record, metadata)
+    const notification = timelineNotification(record, metadata, sanitizeReply)
     return {
       id, seq, role, senderId, senderName: screenText(senderName), text: role === 'user' ? screenText(text) : sanitizeReply(text), createdAt,
       ...(attachments?.length ? { attachments } : {}),
@@ -311,43 +291,6 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
     }
   }
 
-  async function* streamMessageChanges(id: string, signal: AbortSignal, afterRevision: number | undefined): AsyncGenerator<AgentConsoleSseEvent> {
-    let lastSeq: number | undefined
-    let revision = afterRevision
-    let unchangedChecks = 0
-    const scope = ownerScope(id)
-    const batchSize = 20
-    try {
-      while (!signal.aborted) {
-        const session = await storage.working.getSession(scope)
-        if (signal.aborted) break
-        const nextSeq = session?.lastSeq ?? 0
-        const head = session?.version ?? 0
-        if (nextSeq !== lastSeq || head !== revision) {
-          const reset = revision !== undefined && head < revision
-          const changes = revision !== undefined && head > revision
-            ? await storage.working.listWebMessageChanges?.(scope, { afterRevision: revision, throughRevision: head,
-              now: now(), limit: batchSize }) ?? [] : []
-          if (signal.aborted) break
-          revision = changes.length === batchSize ? changes.at(-1)!.revision : head
-          unchangedChecks = 0
-          lastSeq = nextSeq
-          yield { event: 'messages_changed', data: {
-            sessionId: id, lastSeq, revision, ...(reset ? { reset: true } : {}),
-            ...(changes.length ? { changedMessages: changes.map(({ record }) => messageDto(record)) } : {}),
-          } as unknown as AgentConsoleJson }
-          if (revision < head) continue
-        } else if (++unchangedChecks >= 10) {
-          unchangedChecks = 0
-          yield { event: 'heartbeat', data: { sessionId: id } }
-        }
-        await delay(1500, undefined, { signal })
-      }
-    } catch (error) {
-      if (!signal.aborted) throw error
-    }
-  }
-
   function approvalTarget(query:Readonly<Record<string,string>>) {
     if (query.sessionId===undefined && query.personaId===undefined) return undefined
     const id=identifier(query.sessionId,WEB_SESSION_ID_PATTERN)
@@ -449,7 +392,10 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
     async 'jarvis.messages.stream'({ params, query }, context) {
       const id = identifier(params.sessionId, WEB_SESSION_ID_PATTERN)
       ports.workspaceSessions?.bind(id,undefined)
-      return { kind: 'sse', stream: streamMessageChanges(id, context.signal, pageSequence(query.afterRevision, 0)) }
+      return { kind: 'sse', stream: streamTimelineChanges({
+        id, scope: ownerScope(id), working: storage.working, messageDto, now, signal: context.signal,
+        afterRevision: pageSequence(query.afterRevision, 0), pollMs: 1500,
+      }) }
     },
 
     async 'jarvis.chat.stream'(request, context) {
@@ -594,28 +540,6 @@ export function createStandaloneJarvisConsoleServices(ports: JarvisWebServicePor
         ...(category === undefined ? {} : { category }), ...(severity === undefined ? {} : { severity }) })
         .map(event => screenEventRecord(event, screenText))
       return { kind: 'json', value: { available: true, events: events as unknown as AgentConsoleJson, stats: eventBus.getStats() } }
-    },
-
-    async 'jarvis.events.ingest'(request, context) {
-      if (!eventBus) throw new AgentConsoleError('unavailable')
-      const source = identifier(request.params.source)
-      const body = jsonObject(request.body)
-      const title = text(body.title, 160)
-      const summary = text(body.summary, 2000)
-      const severity = choice(body.severity === undefined ? 'info' : body.severity, severities)
-      const category = choice(body.category === undefined ? 'webhook' : body.category, categories)
-      const dedupeKey = body.dedupeKey === undefined ? undefined : text(body.dedupeKey)
-      const payload = body.payload === undefined ? undefined : jsonObject(body.payload)
-      if (allowsText?.(title) === false || allowsText?.(summary) === false ||
-          (dedupeKey !== undefined && allowsText?.(dedupeKey) === false) ||
-          (payload !== undefined && allowsText?.(JSON.stringify(payload)) === false)) {
-        return invalidRequest()
-      }
-      const occurredAt = now()
-      context.ensureCurrent()
-      const receipt = await eventBus.publish({ trustDomain: 'owner', agentId, source, title, summary, severity, category,
-        ...(dedupeKey === undefined ? {} : { dedupeKey }), ...(payload === undefined ? {} : { payload }), occurredAt })
-      return { kind: 'json', value: { ok: true, receipt: receipt as unknown as AgentConsoleJson } }
     },
   }
 

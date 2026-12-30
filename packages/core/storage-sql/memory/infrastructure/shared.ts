@@ -12,8 +12,6 @@ export const tables = {
   generations: 'p3_memory_generations',
   commitments: 'p3_memory_commitments',
   reconciliations: 'p3_memory_reconciliations',
-  loops: 'p3_memory_loops',
-  journal: 'p3_memory_journal',
   vibes: 'p3_memory_vibes',
   inner: 'p3_memory_inner',
   imports: 'p3_memory_imports',
@@ -47,7 +45,7 @@ export function limit(value: number | undefined, fallback: number, max = 100): n
   return value === undefined || !Number.isFinite(value) ? fallback : Math.max(0, Math.min(max, Math.trunc(value)))
 }
 export interface RecordRow<T> { readonly id: string; readonly value: T }
-export function createContext(db: SqlDatabase, identity: DataScope) {
+export function createContext(db: SqlDatabase, identity: DataScope, authorizeWrite?: (sql: SqlExecutor) => Promise<void>) {
   const partition = [identity.tenantId, identity.ownerUserId] as const
   const bindings = [...partition, identity.actorUserId] as const
   bindings.forEach(validateId)
@@ -95,8 +93,11 @@ export function createContext(db: SqlDatabase, identity: DataScope) {
   }
   const write = <T>(work: (sql: SqlExecutor) => Promise<T>, authorize?: (sql: SqlExecutor) => Promise<void>) => db.transaction(async sql => {
     await authorize?.(sql)
+    await authorizeWrite?.(sql)
     await lock(sql)
-    return work(sql)
+    const result = await work(sql)
+    await authorizeWrite?.(sql)
+    return result
   }, { mode: 'write' })
   const read = <T>(work: (sql: SqlExecutor) => Promise<T>) => db.transaction(work, { mode: 'read' })
   const ruleId = (agentId: string, subjectId: string, scopeKey: string | null) => key(agentId, subjectId, scopeKey ?? '')

@@ -3,11 +3,8 @@ import test, { type TestContext } from 'node:test'
 
 import type { KernelModelRequest, StreamingModelProvider } from '../../packages/plugin-sdk/contracts/agentKernel.js'
 import type { GroupGovernanceRule, GroupGovernanceSettings } from '../../packages/plugin-sdk/contracts/butlerAutonomy.js'
-import type { ButlerBriefingSettings } from '../../packages/plugin-sdk/contracts/butlerBrain.js'
 import type { JarvisEventInput } from '../../packages/plugin-sdk/contracts/eventBus.js'
 import type { UnifiedScopeKey, UnifiedStoragePort } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
-import { createDeviceNodeGateway } from '../../packages/core/control-plane/devices/infrastructure/deviceNodeGateway.js'
-import { createButlerBriefingService } from '../../packages/core/butler/events/infrastructure/butlerBriefingService.js'
 import { createJarvisEventBus } from '../../packages/core/control-plane/events/infrastructure/jarvisEventBus.js'
 import { createJarvisOwnerBridge } from '../../packages/core/control-plane/events/infrastructure/jarvisOwnerBridge.js'
 import {
@@ -15,7 +12,7 @@ import {
   type PersonaVoiceRenderer,
   type VoiceRenderRequest,
 } from '../../apps/server/modules/persona/infrastructure/personaVoiceRenderer.js'
-import { createQqGroupGovernanceEngine } from '../../apps/server/modules/qqChannel/infrastructure/qqGroupGovernanceEngine.js'
+import { createQqGroupGovernanceEngine } from '../../plugins/channel-qq/qqGroupGovernanceEngine.js'
 import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const agentId = 'shiloh'
@@ -25,19 +22,6 @@ const hour = 3_600_000
 const ownerScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: ownerUserId }
 const webScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'owner', scopeId: 'web:default' }
 const qqScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scopeKind: 'private', scopeId: `qq:${ownerUserId}` }
-
-const briefingSettings: ButlerBriefingSettings = {
-  enabled: true,
-  morningEnabled: true,
-  morningHour: 7,
-  eveningEnabled: true,
-  eveningHour: 20,
-  includeDevices: true,
-  includeCommitments: true,
-  includeTasks: true,
-  respectQuietHours: false,
-}
-const quietHours = { enabled: false, sleepFrom: 23, sleepTo: 7, timezoneOffsetHours: 8 }
 
 const baseGovernanceRule: GroupGovernanceRule = {
   groupId: '10001',
@@ -76,16 +60,6 @@ function failingProvider(message = 'upstream down'): StreamingModelProvider {
   }
 }
 
-function hangingProvider(): StreamingModelProvider {
-  return {
-    async *streamCompletion(_request, options) {
-      await new Promise<never>((_resolve, reject) => {
-        options?.signal?.addEventListener('abort', () => reject(options.signal?.reason ?? new Error('aborted')), { once: true })
-      })
-    },
-  }
-}
-
 function recordingRenderer(handler: (request: VoiceRenderRequest) => string | Promise<string>): {
   readonly renderer: PersonaVoiceRenderer
   readonly requests: VoiceRenderRequest[]
@@ -101,103 +75,7 @@ function recordingRenderer(handler: (request: VoiceRenderRequest) => string | Pr
   return { renderer, requests }
 }
 
-test('briefing service voices morning and evening briefings and falls back cleanly on error or timeout', async t => {
-  const storage = openStorage(t)
-  await storage.commitments.create({
-    id: 'standup',
-    title: '早会对齐',
-    scheduleAt: at + hour,
-    agentId,
-    target: ownerScope,
-    trustDomain: 'owner',
-    createdBy: ownerUserId,
-    kind: 'reminder',
-    riskTier: 'L1_SAFE_WRITE',
-    payloadJson: '{}',
-    now: at - hour,
-  })
-
-  const voiced = recordingRenderer(req => (
-    req.kind === 'evening_briefing' ? '晚安啦，今天的事我都收好了，明天记得早会对齐。' : '早安呀，待会儿别忘了早会对齐，有需要叫我。'
-  ))
-  const service = createButlerBriefingService({
-    storage,
-    agentId,
-    ownerUserId,
-    deviceGateway: createDeviceNodeGateway(),
-    getSettings: () => briefingSettings,
-    getQuietHours: () => quietHours,
-    voiceRenderer: voiced.renderer,
-    now: () => at,
-  })
-
-  const morning = await service.generateBriefing('morning', { deliver: false })
-  assert.equal(morning.content, '早安呀，待会儿别忘了早会对齐，有需要叫我。')
-  assert.equal(voiced.requests[0]?.kind, 'morning_briefing')
-  assert.equal(voiced.requests[0]?.maxChars, 650)
-  assert.equal(voiced.requests[0]?.facts.itemCount, 1)
-  assert.match(String(voiced.requests[0]?.fallbackText), /^希洛晨报\n\n- 未来 24 小时有 1 项提醒与承诺/u)
-
-  const evening = await service.generateBriefing('evening', { deliver: false })
-  assert.equal(evening.content, '晚安啦，今天的事我都收好了，明天记得早会对齐。')
-  assert.equal(voiced.requests[1]?.kind, 'evening_briefing')
-
-  // Empty morning briefing still gets a warm greeting, whereas empty manual briefing stays deterministic.
-  const emptyStorage = openStorage(t)
-  const emptyVoiced = recordingRenderer(() => '早安，今天暂时没啥急事，好好放松吧。')
-  const emptyService = createButlerBriefingService({
-    storage: emptyStorage,
-    agentId,
-    ownerUserId,
-    deviceGateway: createDeviceNodeGateway(),
-    getSettings: () => briefingSettings,
-    getQuietHours: () => quietHours,
-    voiceRenderer: emptyVoiced.renderer,
-    now: () => at,
-  })
-  const emptyMorning = await emptyService.generateBriefing('morning', { deliver: false })
-  assert.equal(emptyMorning.content, '早安，今天暂时没啥急事，好好放松吧。')
-  assert.equal(emptyVoiced.requests.length, 1)
-
-  const emptyManual = await emptyService.generateBriefing('manual', { deliver: false })
-  assert.equal(emptyManual.content, '希洛即时简报\n\n目前暂无需要留意的事项。')
-  assert.equal(emptyVoiced.requests.length, 1)
-
-  // Timeout fallback via real PersonaVoiceRenderer.
-  const timeoutRenderer = createPersonaVoiceRenderer({
-    modelProvider: hangingProvider(),
-    resolveModel: () => 'test-model',
-    timeoutMs: 25,
-  })
-  const timeoutService = createButlerBriefingService({
-    storage,
-    agentId,
-    ownerUserId,
-    deviceGateway: createDeviceNodeGateway(),
-    getSettings: () => briefingSettings,
-    getQuietHours: () => quietHours,
-    voiceRenderer: timeoutRenderer,
-    now: () => at,
-  })
-  const timedOut = await timeoutService.generateBriefing('morning', { deliver: false })
-  assert.match(timedOut.content, /^希洛晨报\n\n- 未来 24 小时有 1 项提醒与承诺/u)
-
-  // Throwing voiceRenderer never breaks briefing generation.
-  const throwingService = createButlerBriefingService({
-    storage,
-    agentId,
-    ownerUserId,
-    deviceGateway: createDeviceNodeGateway(),
-    getSettings: () => briefingSettings,
-    getQuietHours: () => quietHours,
-    voiceRenderer: { async render() { throw new Error('boom') } },
-    now: () => at,
-  })
-  const recovered = await throwingService.generateBriefing('evening', { deliver: false })
-  assert.match(recovered.content, /^希洛晚间复盘\n\n- 未来 24 小时有 1 项提醒与承诺/u)
-})
-
-test('owner bridge voices reminders and info goal findings, keeps alerts crisp, and resolves persona name', async t => {
+test('owner bridge voices reminders, keeps alerts crisp, and resolves persona name', async t => {
   const storage = openStorage(t)
   const qqTexts: string[] = []
   const voiced = recordingRenderer(req => (
@@ -280,19 +158,13 @@ test('owner bridge voices reminders and info goal findings, keeps alerts crisp, 
     agentId,
   }
 
-  for (const input of [infoGoal, butlerGoal, briefingEvent, warnGoal, criticalAlert]) {
+  for (const input of [criticalAlert]) {
     const { event } = await bus.publish(input)
     await bridge.deliverOwnerEvent(event)
   }
 
-  assert.equal(voiced.requests.length, 3)
-  assert.equal(voiced.requests[1]?.kind, 'goal_finding')
-  assert.equal(voiced.requests[2]?.kind, 'goal_finding')
+  assert.equal(voiced.requests.length, 1)
   assert.deepEqual(qqTexts.slice(1), [
-    '刚替你瞄了一眼目标进展，周报素材已经整理好喽。',
-    '刚替你瞄了一眼目标进展，周报素材已经整理好喽。',
-    '早安，已经排好啦。',
-    '[警告] 目标任务异常\n拉取接口返回 503。',
     '[紧急] 磁盘已满\n/var/log 使用率 100%。',
   ])
 

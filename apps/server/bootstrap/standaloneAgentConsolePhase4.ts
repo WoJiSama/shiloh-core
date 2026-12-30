@@ -1,12 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { AGENT_CONSOLE_SERVICES, AgentConsoleError } from '../../../packages/core/contracts/agentConsole.js'
 import type { AgentConsoleJson, AgentConsoleService, AgentConsoleSseEvent } from '../../../packages/core/contracts/agentConsole.js'
-import type { JarvisEventBus } from '../../../packages/plugin-sdk/contracts/eventBus.js'
 import { WEB_SESSION_ID_PATTERN } from '../../../packages/plugin-sdk/contracts/jarvisWeb.js'
-import type { GeofenceZone } from '../../../packages/plugin-sdk/contracts/mobileCompanion.js'
 import type { VoiceAudioFormat, VoiceSessionController, VoiceSessionEvent, VoiceTurnConfig } from '../../../packages/plugin-sdk/contracts/voiceSession.js'
-import { buildGeofenceEventInput, validateMobilePushPayload } from '../../../packages/core/control-plane/mobile/domain/mobilePolicy.js'
-import { createMobileGeofenceTracker } from '../modules/mobile/infrastructure/mobileCompanionNode.js'
+import { validateMobilePushPayload } from '../../../packages/core/control-plane/mobile/domain/mobilePolicy.js'
 import type { MobilePushRouter } from '../../../packages/core/control-plane/mobile/infrastructure/mobilePushRouter.js'
 
 const audioFormats = ['pcm16_16k', 'opus', 'mp3', 'wav'] as const satisfies readonly VoiceAudioFormat[]
@@ -17,9 +14,6 @@ export interface Phase4ConsoleServicePorts {
   readonly agentId: string
   readonly ownerUserId: string
   readonly voiceController?: VoiceSessionController
-  readonly zones?: readonly GeofenceZone[]
-  readonly getZones?: () => readonly GeofenceZone[]
-  readonly eventBus?: Pick<JarvisEventBus, 'publish'>
   readonly pushRouter?: MobilePushRouter
   readonly getPushRouter?: () => MobilePushRouter | undefined
   readonly allowsText?: (text: string) => boolean
@@ -92,20 +86,8 @@ async function* streamVoice(events: AsyncIterable<VoiceSessionEvent>): AsyncGene
 }
 
 export function createStandalonePhase4ConsoleServices(ports: Phase4ConsoleServicePorts): readonly AgentConsoleService[] {
-  const { agentId, ownerUserId, voiceController, eventBus, now = Date.now } = ports
+  const { agentId, ownerUserId, voiceController, now = Date.now } = ports
   const resolvePushRouter = () => ports.getPushRouter ? ports.getPushRouter() : ports.pushRouter
-  let trackedZonesSignature: string | undefined
-  let geofences = ports.zones === undefined ? undefined : createMobileGeofenceTracker(ports.zones)
-  function currentGeofences() {
-    if (!ports.getZones) return geofences
-    const nextZones = ports.getZones()
-    const signature = JSON.stringify(nextZones)
-    if (geofences === undefined || signature !== trackedZonesSignature) {
-      geofences = createMobileGeofenceTracker(nextZones)
-      trackedZonesSignature = signature
-    }
-    return geofences
-  }
 
   const handlers: Record<string, NonNullable<AgentConsoleService['handle']>> = {
     async 'jarvis.voice.turn'(request, context) {
@@ -130,32 +112,6 @@ export function createStandalonePhase4ConsoleServices(ports: Phase4ConsoleServic
         ...(spokenText === undefined ? {} : { transcript: spokenText }), ...(audio === undefined ? {} : { audio }),
         ...(turnConfig === undefined ? {} : { config: turnConfig }),
       })) }
-    },
-
-    async 'jarvis.mobile.zones.read'() {
-      const tracker = currentGeofences()
-      return { kind: 'json', value: {
-        available: tracker !== undefined,
-        zones: (tracker?.zones ?? []) as unknown as AgentConsoleJson,
-        activeZonesByDevice: tracker?.listActiveZonesByDevice() ?? {},
-      } }
-    },
-
-    async 'jarvis.mobile.location.ingest'(request, context) {
-      const tracker = currentGeofences()
-      if (!tracker) throw new AgentConsoleError('unavailable')
-      const { deviceId, latitude, longitude, accuracyMeters, recordedAt } =
-        jsonObject(request.body, ['deviceId', 'latitude', 'longitude', 'accuracyMeters', 'recordedAt'])
-      if (typeof deviceId !== 'string' || typeof latitude !== 'number' || typeof longitude !== 'number' ||
-          accuracyMeters !== undefined && typeof accuracyMeters !== 'number' ||
-          recordedAt !== undefined && typeof recordedAt !== 'number') return invalidRequest()
-      if (ports.allowsText?.(deviceId) === false) return invalidRequest()
-      const sample = { deviceId, latitude, longitude, recordedAt: recordedAt ?? now(),
-        ...(accuracyMeters === undefined ? {} : { accuracyMeters }) }
-      context.ensureCurrent()
-      const { transitions, activeZoneIds } = validateInput(() => tracker.ingestLocation(sample))
-      if (eventBus) await Promise.all(transitions.map(transition => eventBus.publish(buildGeofenceEventInput({ agentId, transition }))))
-      return { kind: 'json', value: { ok: true, transitions: transitions as unknown as AgentConsoleJson, activeZoneIds } }
     },
 
     async 'jarvis.mobile.push.test'(request, context) {

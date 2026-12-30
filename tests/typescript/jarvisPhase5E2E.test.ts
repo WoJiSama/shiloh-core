@@ -141,7 +141,7 @@ test('Phase 5 Live E2E: /ws/devices TCP ServerOpsNode + live /api/jarvis/events/
     const devicesJson = await (await api('/devices')).json() as { devices: Array<{ deviceId: string }> }
     assert.deepEqual(devicesJson.devices.map(d => d.deviceId), ['prod-self'])
 
-    // 2. Load & hot-save Phase 5 settings with a geofence zone and webhook push channel
+    // 2. Load & hot-save Phase 5 settings with a webhook push channel
     const initialRes = await api('/settings')
     assert.equal(initialRes.status, 200)
     const initial = await initialRes.json() as { settings: JarvisSettingsSnapshot }
@@ -154,12 +154,10 @@ test('Phase 5 Live E2E: /ws/devices TCP ServerOpsNode + live /api/jarvis/events/
         settings: {
           quietHours: initial.settings.quietHours,
           voice: initial.settings.voice,
-          zones: [{ id: 'home', name: '家', kind: 'home', latitude: 31.2304, longitude: 121.4737, radiusMeters: 200, exitHysteresisMeters: 25 }],
           pushChannels: [{
             id: 'bark-1', name: 'Owner Phone', channel: 'bark', targetId: 'iphone-main',
             url: 'https://push.example.test/owner', tokenEnv: 'PUSH_SECRET_ENV', enabled: true,
           }],
-          personaExtensions: initial.settings.personaExtensions,
           qqOwnerMemorySync: true,
         },
       },
@@ -169,12 +167,7 @@ test('Phase 5 Live E2E: /ws/devices TCP ServerOpsNode + live /api/jarvis/events/
     assert.equal(saved.ok, true)
     assert.equal(saved.settings.version, 1)
 
-    // Verify hot-reload immediately reflected in GET /api/jarvis/mobile/zones
-    const zonesJson = await (await api('/mobile/zones')).json() as { available: boolean; zones: Array<{ id: string }> }
-    assert.equal(zonesJson.available, true)
-    assert.deepEqual(zonesJson.zones.map(z => z.id), ['home'])
-
-    // 3. Connect REAL live SSE stream GET /api/jarvis/events/stream and observe live push on location ingest + warning webhook!
+    // 3. Connect REAL live SSE stream GET /api/jarvis/events/stream and observe live push on warning event!
     const streamRes = await fetch(`${baseUrl}/events/stream`, {
       headers: { 'x-console-token': consoleToken },
       signal: streamAbort.signal,
@@ -184,7 +177,7 @@ test('Phase 5 Live E2E: /ws/devices TCP ServerOpsNode + live /api/jarvis/events/
       try {
         for await (const frame of readSseFrames(streamRes)) {
           receivedStreamEvents.push(frame.data as JarvisLiveStreamEvent)
-          if (receivedStreamEvents.filter(e => e.type === 'jarvis_event').length >= 2) {
+          if (receivedStreamEvents.filter(e => e.type === 'jarvis_event').length >= 1) {
             streamAbort.abort()
             break
           }
@@ -194,22 +187,23 @@ test('Phase 5 Live E2E: /ws/devices TCP ServerOpsNode + live /api/jarvis/events/
       }
     })()
 
-    // Wait briefly for initial snapshot, then trigger mobile geofence enter + warning webhook alert
+    // Wait briefly for initial snapshot, then publish warning event
     await new Promise(resolve => setTimeout(resolve, 40))
-    const locRes = await api('/mobile/location', {
-      body: { deviceId: 'iphone-main', latitude: 31.2304, longitude: 121.4737, recordedAt: currentTime },
-    })
-    assert.equal(locRes.status, 200)
-
     await enableOwnerAlerts(runtime)
-    const alertRes = await api('/events/webhook/ops', {
-      body: { title: '备份校验告警', summary: '昨日备份校验耗时偏高', severity: 'warn', category: 'ops_metric' },
+    await runtime.eventBus.publish({
+      trustDomain: 'owner',
+      agentId,
+      source: 'ops',
+      title: '备份校验告警',
+      summary: '昨日备份校验耗时偏高',
+      severity: 'warn',
+      category: 'ops_metric',
+      occurredAt: currentTime,
     })
-    assert.equal(alertRes.status, 200)
 
     await readerDone
     assert.equal(receivedStreamEvents[0]?.type, 'snapshot')
-    assert.equal(receivedStreamEvents.filter(e => e.type === 'jarvis_event').length, 2)
+    assert.equal(receivedStreamEvents.filter(e => e.type === 'jarvis_event').length, 1)
 
     // Verify warning alert automatically routed through OwnerBridge to BOTH QQ Owner & hot-reloaded Bark push with Bearer token!
     assert.equal(qqDeliveries.length, 1)

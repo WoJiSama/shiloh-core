@@ -1,12 +1,11 @@
-import type { GoalTrackingSettings, GroupGovernanceRule, GroupGovernanceSettings, WeeklyReflectionSettings } from '../../../../../packages/plugin-sdk/contracts/butlerAutonomy.js'
-import type { ButlerBriefingSettings, ButlerMemoryConsolidationSettings, JarvisMcpServerSetting } from '../../../../../packages/plugin-sdk/contracts/butlerBrain.js'
+import { isValidGovernanceAdKeyword } from '../../../../../plugins/channel-qq/modules/qqChannel/domain/qqGroupGovernancePolicy.js'
+import type { GroupGovernanceRule, GroupGovernanceSettings } from '../../../../../packages/plugin-sdk/contracts/butlerAutonomy.js'
+import type { ButlerMemoryConsolidationSettings, JarvisMcpServerSetting } from '../../../../../packages/plugin-sdk/contracts/butlerBrain.js'
 import type {
-  JarvisJournalSettings, JarvisPersonaBindingSettings, JarvisPushChannelSettings, JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore, JarvisVoiceSettings,
+  JarvisPersonaBindingSettings, JarvisPushChannelSettings, JarvisSettingsData, JarvisSettingsSnapshot, JarvisSettingsStore, JarvisVoiceSettings,
 } from '../../../../../packages/plugin-sdk/contracts/jarvisSettings.js'
 import { WEB_SESSION_ID_PATTERN } from '../../../../../packages/plugin-sdk/contracts/jarvisWeb.js'
-import type { GeofenceZone } from '../../../../../packages/plugin-sdk/contracts/mobileCompanion.js'
 import type { QqGroupExtensionPolicy, QqKernelSettings } from '../../../../../packages/plugin-sdk/contracts/qqKernelChannel.js'
-import { validateGeofenceZone } from '../../../../../packages/core/control-plane/mobile/domain/mobilePolicy.js'
 import { DEFAULT_WAKE_WORDS } from '../../../../../plugins/channel-voice/modules/voice/domain/voiceTurnPolicy.js'
 import { createAtomicJsonFile } from '../../../../../packages/core/kernel/modules/storage/infrastructure/atomicJsonFile.js'
 
@@ -14,7 +13,6 @@ export const DEFAULT_QQ_KERNEL_SETTINGS: QqKernelSettings = Object.freeze({
   enabled: true,
   ownerPrivateEnabled: true,
   groupChatEnabled: true,
-  retireLegacyPersonaLoop: true,
   defaultGroupParticipation: 'lightweight_natural',
   groupCooldownMs: 45_000,
   wakeAliases: Object.freeze(['希洛', 'shiloh']),
@@ -32,46 +30,11 @@ export const DEFAULT_BUTLER_MEMORY_SETTINGS: ButlerMemoryConsolidationSettings =
   embedNewMemories: true,
 })
 
-export const DEFAULT_BUTLER_BRIEFING_SETTINGS: ButlerBriefingSettings = Object.freeze({
-  enabled: false,
-  morningEnabled: true,
-  morningHour: 8,
-  eveningEnabled: true,
-  eveningHour: 21,
-  includeDevices: true,
-  includeCommitments: true,
-  includeTasks: true,
-  respectQuietHours: true,
-})
-
 export const DEFAULT_JARVIS_MCP_SERVERS: readonly JarvisMcpServerSetting[] = Object.freeze([])
-
-export const DEFAULT_GOAL_TRACKING_SETTINGS: GoalTrackingSettings = Object.freeze({
-  enabled: false,
-  maxRunsPerDay: 4,
-  defaultIntervalHours: 12,
-  respectQuietHours: true,
-  notifyOnFindings: true,
-})
-
-export const DEFAULT_WEEKLY_REFLECTION_SETTINGS: WeeklyReflectionSettings = Object.freeze({
-  enabled: false,
-  dayOfWeek: 0,
-  hour: 20,
-  respectQuietHours: true,
-  deliverReport: true,
-})
 
 export const DEFAULT_GROUP_GOVERNANCE_SETTINGS: GroupGovernanceSettings = Object.freeze({
   enabled: false,
   rules: Object.freeze([]),
-})
-
-export const DEFAULT_JOURNAL_SETTINGS: JarvisJournalSettings = Object.freeze({
-  enabled: true,
-  hour: 22,
-  deliver: false,
-  respectQuietHours: true,
 })
 
 export const DEFAULT_PERSONA_BINDING_SETTINGS: JarvisPersonaBindingSettings = Object.freeze({
@@ -86,31 +49,27 @@ export const DEFAULT_JARVIS_SETTINGS: JarvisSettingsData = Object.freeze({
   quietHours: Object.freeze({ enabled: true, sleepFrom: 23, sleepTo: 7, timezoneOffsetHours: 8 }),
   voice: Object.freeze({ enabled: false, asrModel: 'whisper-1', ttsModel: 'tts-1', ttsVoice: 'alloy', ttsFormat: 'mp3',
     wakeWords: Object.freeze([...DEFAULT_WAKE_WORDS]), requireWakeWord: false, bargeInEnabled: true }),
-  zones: Object.freeze([]),
   pushChannels: Object.freeze([]),
-  personaExtensions: Object.freeze({ mood: true, rhythm: true, lifeInterests: true, groupCulture: true }),
   personaBindings: DEFAULT_PERSONA_BINDING_SETTINGS,
   qqOwnerMemorySync: true,
   qqKernel: DEFAULT_QQ_KERNEL_SETTINGS,
   memoryConsolidation: DEFAULT_BUTLER_MEMORY_SETTINGS,
-  briefing: DEFAULT_BUTLER_BRIEFING_SETTINGS,
   mcpServers: DEFAULT_JARVIS_MCP_SERVERS,
-  goalTracking: DEFAULT_GOAL_TRACKING_SETTINGS,
-  weeklyReflection: DEFAULT_WEEKLY_REFLECTION_SETTINGS,
   groupGovernance: DEFAULT_GROUP_GOVERNANCE_SETTINGS,
-  journal: DEFAULT_JOURNAL_SETTINGS,
 })
 
 const settingsFields = [
-  'doNotDisturb', 'retireLegacyPersonaLoop', 'quietHours', 'voice', 'zones', 'pushChannels', 'personaExtensions', 'personaBindings', 'qqOwnerMemorySync', 'qqKernel',
-  'memoryConsolidation', 'briefing', 'mcpServers', 'goalTracking', 'weeklyReflection', 'groupGovernance', 'journal',
+  'doNotDisturb', 'quietHours', 'voice', 'pushChannels', 'personaBindings', 'qqOwnerMemorySync', 'qqKernel',
+  'memoryConsolidation', 'mcpServers', 'groupGovernance',
 ]
+const legacySettingsFields = [
+  'briefing', 'goalTracking', 'journal', 'personaExtensions', 'retireLegacyPersonaLoop', 'weeklyReflection', 'zones',
+] as const
 const personaBindingFields = ['defaultPersonaId', 'devicePersonas', 'groupPersonas', 'sessionPersonas']
 const voiceFields = ['enabled', 'apiUrl', 'apiKeyEnv', 'asrModel', 'ttsModel', 'ttsVoice', 'ttsFormat', 'wakeWords', 'requireWakeWord', 'bargeInEnabled']
-const zoneFields = ['id', 'name', 'kind', 'latitude', 'longitude', 'radiusMeters', 'exitHysteresisMeters']
 const pushFields = ['id', 'name', 'channel', 'targetId', 'url', 'headerName', 'tokenEnv', 'enabled']
 const qqKernelFields = [
-  'enabled', 'ownerPrivateEnabled', 'groupChatEnabled', 'retireLegacyPersonaLoop', 'defaultGroupParticipation',
+  'enabled', 'ownerPrivateEnabled', 'groupChatEnabled', 'defaultGroupParticipation',
   'groupCooldownMs', 'wakeAliases', 'defaultGroupExtensions', 'groupPolicies',
 ]
 const qqGroupPolicyFields = ['groupId', 'enabled', 'participationMode', 'cooldownMs', 'enabledExtensions', 'disabledExtensions', 'shareHistoryAcrossAccounts']
@@ -118,16 +77,9 @@ const memoryConsolidationFields = [
   'enabled', 'idleThresholdMs', 'minMessagesToConsolidate', 'maxMessagesPerPass',
   'extractFacts', 'updateRollingSummary', 'embedNewMemories',
 ]
-const briefingFields = [
-  'enabled', 'morningEnabled', 'morningHour', 'eveningEnabled', 'eveningHour',
-  'includeDevices', 'includeCommitments', 'includeTasks', 'respectQuietHours',
-]
-const goalTrackingFields = ['enabled', 'maxRunsPerDay', 'defaultIntervalHours', 'respectQuietHours', 'notifyOnFindings']
-const weeklyReflectionFields = ['enabled', 'dayOfWeek', 'hour', 'respectQuietHours', 'deliverReport']
-const journalFields = ['enabled', 'hour', 'deliver', 'respectQuietHours']
 const governanceRuleFields = [
   'groupId', 'enabled', 'joinVerificationEnabled', 'joinTimeoutSeconds', 'burstEnabled', 'burstMaxMessages',
-  'burstWindowSeconds', 'adGuardEnabled', 'adKeywords', 'actionMode', 'muteDurationSeconds', 'dryRun',
+  'burstWindowSeconds', 'adGuardEnabled', 'adKeywords', 'whitelistUserIds', 'actionMode', 'muteDurationSeconds', 'dryRun',
 ]
 const mcpServerFields = [
   'name', 'enabled', 'transport', 'baseUrl', 'authHeaderName', 'authTokenEnv', 'command', 'args', 'cwd', 'envNames',
@@ -226,12 +178,6 @@ function readVoice(input: unknown): JarvisVoiceSettings {
   }
 }
 
-function readZone(input: unknown): GeofenceZone {
-  const zone = validateGeofenceZone(readObject(input, 'zones', zoneFields) as unknown as GeofenceZone)
-  if (controlCharacters.test(zone.name)) return invalid('zones.name')
-  return zone
-}
-
 function readPushChannel(input: unknown): JarvisPushChannelSettings {
   const push = readObject(input, 'pushChannels', pushFields)
   const { tokenEnv, headerName } = push
@@ -270,13 +216,11 @@ function readQqGroupPolicy(input: unknown): QqGroupExtensionPolicy {
 
 function readQqKernelSettings(input: unknown): QqKernelSettings {
   const settings = readObject(input, 'qqKernel', qqKernelFields)
-  if (settings.retireLegacyPersonaLoop !== undefined) readBoolean(settings.retireLegacyPersonaLoop, 'qqKernel.retireLegacyPersonaLoop')
   const groupPolicies = readArray(settings.groupPolicies, 'qqKernel.groupPolicies', 200, readQqGroupPolicy)
   return {
     enabled: readBoolean(settings.enabled, 'qqKernel.enabled'),
     ownerPrivateEnabled: readBoolean(settings.ownerPrivateEnabled, 'qqKernel.ownerPrivateEnabled'),
     groupChatEnabled: readBoolean(settings.groupChatEnabled, 'qqKernel.groupChatEnabled'),
-    retireLegacyPersonaLoop: true,
     defaultGroupParticipation: readChoice(settings.defaultGroupParticipation, 'qqKernel.defaultGroupParticipation', qqParticipationModes),
     groupCooldownMs: readInteger(settings.groupCooldownMs, 'qqKernel.groupCooldownMs', 0, maxGroupCooldownMs),
     wakeAliases: readArray(settings.wakeAliases, 'qqKernel.wakeAliases', 16, alias => readText(alias, 'qqKernel.wakeAliases', 64)),
@@ -300,46 +244,6 @@ function readMemoryConsolidation(input: unknown): ButlerMemoryConsolidationSetti
   }
 }
 
-function readBriefing(input: unknown): ButlerBriefingSettings {
-  if (input === undefined) return DEFAULT_BUTLER_BRIEFING_SETTINGS
-  const settings = readObject(input, 'briefing', briefingFields)
-  return {
-    enabled: readBoolean(settings.enabled, 'briefing.enabled'),
-    morningEnabled: readBoolean(settings.morningEnabled, 'briefing.morningEnabled'),
-    morningHour: readInteger(settings.morningHour, 'briefing.morningHour', 0, 23),
-    eveningEnabled: readBoolean(settings.eveningEnabled, 'briefing.eveningEnabled'),
-    eveningHour: readInteger(settings.eveningHour, 'briefing.eveningHour', 0, 23),
-    includeDevices: readBoolean(settings.includeDevices, 'briefing.includeDevices'),
-    includeCommitments: readBoolean(settings.includeCommitments, 'briefing.includeCommitments'),
-    includeTasks: readBoolean(settings.includeTasks, 'briefing.includeTasks'),
-    respectQuietHours: readBoolean(settings.respectQuietHours, 'briefing.respectQuietHours'),
-  }
-}
-
-function readGoalTracking(input: unknown): GoalTrackingSettings {
-  if (input === undefined) return DEFAULT_GOAL_TRACKING_SETTINGS
-  const settings = readObject(input, 'goalTracking', goalTrackingFields)
-  return {
-    enabled: readBoolean(settings.enabled, 'goalTracking.enabled'),
-    maxRunsPerDay: readInteger(settings.maxRunsPerDay, 'goalTracking.maxRunsPerDay', 1, 12),
-    defaultIntervalHours: readInteger(settings.defaultIntervalHours, 'goalTracking.defaultIntervalHours', 1, 168),
-    respectQuietHours: readBoolean(settings.respectQuietHours, 'goalTracking.respectQuietHours'),
-    notifyOnFindings: readBoolean(settings.notifyOnFindings, 'goalTracking.notifyOnFindings'),
-  }
-}
-
-function readWeeklyReflection(input: unknown): WeeklyReflectionSettings {
-  if (input === undefined) return DEFAULT_WEEKLY_REFLECTION_SETTINGS
-  const settings = readObject(input, 'weeklyReflection', weeklyReflectionFields)
-  return {
-    enabled: readBoolean(settings.enabled, 'weeklyReflection.enabled'),
-    dayOfWeek: readInteger(settings.dayOfWeek, 'weeklyReflection.dayOfWeek', 0, 6),
-    hour: readInteger(settings.hour, 'weeklyReflection.hour', 0, 23),
-    respectQuietHours: readBoolean(settings.respectQuietHours, 'weeklyReflection.respectQuietHours'),
-    deliverReport: readBoolean(settings.deliverReport, 'weeklyReflection.deliverReport'),
-  }
-}
-
 function readGovernanceRule(input: unknown): GroupGovernanceRule {
   const field = 'groupGovernance.rules'
   const rule = readObject(input, field, governanceRuleFields)
@@ -354,7 +258,17 @@ function readGovernanceRule(input: unknown): GroupGovernanceRule {
     burstMaxMessages: readInteger(burstMaxMessages, `${field}.burstMaxMessages`, 3, 30),
     burstWindowSeconds: readInteger(burstWindowSeconds, `${field}.burstWindowSeconds`, 3, 120),
     adGuardEnabled: readBoolean(rule.adGuardEnabled, `${field}.adGuardEnabled`),
-    adKeywords: readArray(rule.adKeywords, `${field}.adKeywords`, 64, keyword => readText(keyword, `${field}.adKeywords`, 160)),
+    adKeywords: readArray(rule.adKeywords, `${field}.adKeywords`, 64, keyword => {
+      const text = readText(keyword, `${field}.adKeywords`, 160)
+      return isValidGovernanceAdKeyword(text) ? text : invalid(`${field}.adKeywords`)
+    }),
+    ...(rule.whitelistUserIds === undefined ? {} : {
+      whitelistUserIds: requireUniqueIds(
+        readArray(rule.whitelistUserIds, `${field}.whitelistUserIds`, 100, value => {
+          const id = readText(value, `${field}.whitelistUserIds`, 32)
+          return /^\d+$/u.test(id) ? id : invalid(`${field}.whitelistUserIds`)
+        }), `${field}.whitelistUserIds`, id => id),
+    }),
     actionMode: readChoice(actionMode, `${field}.actionMode`, ['warn', 'mute', 'kick']),
     muteDurationSeconds: readInteger(muteDurationSeconds, `${field}.muteDurationSeconds`, 60, 86_400),
     dryRun: readBoolean(dryRun, `${field}.dryRun`),
@@ -371,17 +285,6 @@ function readGroupGovernance(input: unknown, allowsText?: (text: string) => bool
   return {
     enabled: readBoolean(settings.enabled, 'groupGovernance.enabled'),
     rules: requireUniqueIds(rules, 'groupGovernance.rules.groupId', rule => rule.groupId),
-  }
-}
-
-function readJournal(input: unknown): JarvisJournalSettings {
-  if (input === undefined) return DEFAULT_JOURNAL_SETTINGS
-  const settings = readObject(input, 'journal', journalFields)
-  return {
-    enabled: readBoolean(settings.enabled, 'journal.enabled'),
-    hour: readInteger(settings.hour, 'journal.hour', 0, 23),
-    deliver: readBoolean(settings.deliver, 'journal.deliver'),
-    respectQuietHours: readBoolean(settings.respectQuietHours, 'journal.respectQuietHours'),
   }
 }
 
@@ -461,7 +364,6 @@ function readPersonaBindings(input: unknown): JarvisPersonaBindingSettings {
 export function validateJarvisSettingsData(input: unknown, allowsText?: (text: string) => boolean): JarvisSettingsData {
   const data = readObject(input, 'settings', settingsFields)
   const quietHours = readObject(data.quietHours, 'quietHours', ['enabled', 'sleepFrom', 'sleepTo', 'timezoneOffsetHours'])
-  const persona = readObject(data.personaExtensions ?? DEFAULT_JARVIS_SETTINGS.personaExtensions, 'personaExtensions', ['mood', 'rhythm', 'lifeInterests', 'groupCulture'])
   const { timezoneOffsetHours } = quietHours
   if (typeof timezoneOffsetHours !== 'number' || !Number.isFinite(timezoneOffsetHours) || timezoneOffsetHours < -12 || timezoneOffsetHours > 14) {
     return invalid('quietHours.timezoneOffsetHours')
@@ -481,25 +383,14 @@ export function validateJarvisSettingsData(input: unknown, allowsText?: (text: s
       timezoneOffsetHours,
     },
     voice: readVoice(data.voice),
-    zones: requireUniqueIds(readArray(data.zones, 'zones', 32, readZone), 'zones', zone => zone.id),
     pushChannels: requireUniqueIds(readArray(data.pushChannels, 'pushChannels', 16, readPushChannel), 'pushChannels', channel => channel.id),
-    personaExtensions: {
-      mood: readBoolean(persona.mood, 'personaExtensions.mood'),
-      rhythm: readBoolean(persona.rhythm, 'personaExtensions.rhythm'),
-      lifeInterests: readBoolean(persona.lifeInterests, 'personaExtensions.lifeInterests'),
-      groupCulture: persona.groupCulture === undefined ? true : readBoolean(persona.groupCulture, 'personaExtensions.groupCulture'),
-    },
     personaBindings: readPersonaBindings(data.personaBindings),
     qqOwnerMemorySync: readBoolean(data.qqOwnerMemorySync, 'qqOwnerMemorySync'),
     qqKernel: readQqKernelSettings(data.qqKernel === undefined ? DEFAULT_QQ_KERNEL_SETTINGS : data.qqKernel),
     memoryConsolidation: readMemoryConsolidation(data.memoryConsolidation),
-    briefing: readBriefing(data.briefing),
     mcpServers: data.mcpServers === undefined ? DEFAULT_JARVIS_MCP_SERVERS :
       requireUniqueIds(readArray(data.mcpServers, 'mcpServers', 8, readMcpServer), 'mcpServers.name', server => server.name),
-    goalTracking: readGoalTracking(data.goalTracking),
-    weeklyReflection: readWeeklyReflection(data.weeklyReflection),
     groupGovernance: readGroupGovernance(data.groupGovernance, allowsText),
-    journal: readJournal(data.journal),
   }
 }
 
@@ -510,14 +401,26 @@ export function createFileJarvisSettingsStore(options: {
 }): JarvisSettingsStore {
   const now = options.now ?? Date.now
   const file = createAtomicJsonFile<JarvisSettingsSnapshot>(options.filePath, (input) => {
-    const { schema, version, updatedAt, ...data } = readObject(input, 'snapshot', ['schema', 'version', 'updatedAt', ...settingsFields])
+    // Silently strip removed historical fields when loading legacy settings.json snapshots.
+    const {
+      schema,
+      version,
+      updatedAt,
+      briefing: _legacyBriefing,
+      goalTracking: _legacyGoalTracking,
+      journal: _legacyJournal,
+      personaExtensions: _legacyPersonaExtensions,
+      retireLegacyPersonaLoop: _legacyRetireLegacyPersonaLoop,
+      weeklyReflection: _legacyWeeklyReflection,
+      zones: _legacyZones,
+      ...data
+    } = readObject(input, 'snapshot', ['schema', 'version', 'updatedAt', ...settingsFields, ...legacySettingsFields])
     if (schema !== 1) return invalid('schema')
-    // Snapshot revisions used subsets of these fields. Keep strict validation for new API writes.
-    for (const key of ['personaExtensions', 'briefing', 'goalTracking', 'weeklyReflection', 'journal'] as const) {
-      const legacy = data[key]
-      if (legacy && typeof legacy === 'object' && !Array.isArray(legacy)) {
-        data[key] = { ...DEFAULT_JARVIS_SETTINGS[key], ...legacy }
-      }
+    if (data.qqKernel && typeof data.qqKernel === 'object' && !Array.isArray(data.qqKernel)) {
+      const { retireLegacyPersonaLoop: _legacyQqRetire, ...qqKernelRest } = readObject(
+        data.qqKernel, 'qqKernel', [...qqKernelFields, 'retireLegacyPersonaLoop'],
+      )
+      data.qqKernel = qqKernelRest
     }
     return { schema, version: readInteger(version, 'version'), updatedAt: readInteger(updatedAt, 'updatedAt'),
       ...validateJarvisSettingsData(data) }

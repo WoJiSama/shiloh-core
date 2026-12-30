@@ -25,7 +25,6 @@ import {
   fetchMountedExtensions,
   testJarvisMobilePush,
   type CapabilityExtensionManifest,
-  type GeofenceZone,
   type JarvisMcpServerSetting,
   type JarvisPersonaBindingSettings,
   type JarvisPersonaOption,
@@ -41,7 +40,7 @@ import {
   probeJarvisMcpServer,
   type McpKernelServerStatus
 } from '../lib/memoryApi'
-import type { GroupGovernanceRule, GroupGovernanceSettings } from '../lib/goalsApi'
+import type { GroupGovernanceRule, GroupGovernanceSettings } from '../lib/governanceApi'
 import { quietHoursError, useJarvisSettingsStore } from '../lib/jarvisSettingsStore'
 import { errorText, useOpsResource } from '../lib/operations'
 import { workspace } from '../lib/workspace'
@@ -64,7 +63,6 @@ const emit = defineEmits<{ saved: [] }>()
 const runtimeCategories = [
   { value: 'schedule', label: '免打扰与安静时段' },
   { value: 'voice', label: '语音与唤醒' },
-  { value: 'zones', label: '地理围栏' },
   { value: 'push', label: '主动推送渠道' }
 ] as const
 type RuntimeCategory = (typeof runtimeCategories)[number]['value']
@@ -81,7 +79,6 @@ function showsRuntime(category: RuntimeCategory) {
 
 type Editable<T> = { -readonly [K in keyof T]: T[K] }
 type NumberFields<T> = { -readonly [K in keyof T]: T[K] extends number ? T[K] | null : T[K] }
-type ZoneDraft = NumberFields<GeofenceZone> & { rowKey: number }
 type ChannelDraft = Editable<JarvisSettingsData['pushChannels'][number]> & { rowKey: number }
 type GroupPolicyDraft = Omit<
   Editable<QqGroupExtensionPolicy>,
@@ -104,6 +101,7 @@ type McpServerDraft = Omit<Editable<JarvisMcpServerSetting>, 'args' | 'envNames'
 type GovernanceRuleDraft = NumberFields<GroupGovernanceRule> & {
   rowKey: number
   adKeywordsText: string
+  whitelistUserIdsText: string
 }
 
 type PersonaBindingRow = { rowKey: number; targetId: string; personaId: string }
@@ -111,9 +109,10 @@ type PersonaBindingKind = 'devicePersonas' | 'groupPersonas' | 'sessionPersonas'
 
 interface SettingsDraft {
   doNotDisturb: boolean
+  memoryEnabled: boolean
+  memoryIdleMinutes: number | null
   quietHours: NumberFields<JarvisSettingsData['quietHours']>
   voice: Omit<Editable<JarvisSettingsData['voice']>, 'wakeWords'> & { wakeWords: string }
-  zones: ZoneDraft[]
   pushChannels: ChannelDraft[]
   personaBindings: {
     defaultPersonaId: string
@@ -144,7 +143,7 @@ const defaultGovernanceRule: GroupGovernanceRule = {
 const governanceActionOptions: { value: GroupGovernanceRule['actionMode']; label: string }[] = [
   { value: 'warn', label: '警告提示' },
   { value: 'mute', label: '禁言/撤回' },
-  { value: 'kick', label: '移出升级（禁言+提醒本人）' }
+  { value: 'kick', label: '禁言并尝试撤回，通知主人复核' }
 ]
 
 const bindingSections = [
@@ -181,7 +180,6 @@ const defaultQqKernel: QqKernelSettings = {
   enabled: true,
   ownerPrivateEnabled: true,
   groupChatEnabled: true,
-  retireLegacyPersonaLoop: true,
   defaultGroupParticipation: 'lightweight_natural',
   groupCooldownMs: 45000,
   wakeAliases: ['希洛', 'shiloh'],
@@ -217,12 +215,6 @@ const mcpStates = {
   unavailable: { label: '不可用', type: 'error' },
   disabled: { label: '已停用', type: 'default' }
 } as const
-const zoneKinds: { value: GeofenceZone['kind']; label: string }[] = [
-  { value: 'home', label: '家' },
-  { value: 'work', label: '工作地点' },
-  { value: 'commute', label: '通勤' },
-  { value: 'custom', label: '自定义' }
-]
 const channelKinds: ChannelDraft['channel'][] = [
   'webhook',
   'bark',
@@ -358,9 +350,10 @@ function applySnapshot(snapshot: JarvisSettingsSnapshot) {
   settingsSnapshot.value = snapshot
   draft.value = {
     doNotDisturb: snapshot.doNotDisturb ?? false,
+    memoryEnabled: snapshot.memoryConsolidation?.enabled ?? true,
+    memoryIdleMinutes: (snapshot.memoryConsolidation?.idleThresholdMs ?? 600000) / 60000,
     quietHours: { ...snapshot.quietHours },
     voice: { ...snapshot.voice, wakeWords: snapshot.voice.wakeWords.join('\n') },
-    zones: snapshot.zones.map((zone) => ({ ...zone, rowKey: ++nextRowKey })),
     pushChannels: snapshot.pushChannels.map((channel) => ({ ...channel, rowKey: ++nextRowKey })),
     personaBindings: {
       defaultPersonaId: snapshot.personaBindings?.defaultPersonaId ?? 'default',
@@ -406,7 +399,10 @@ function applySnapshot(snapshot: JarvisSettingsSnapshot) {
 }
 
 function governanceRuleDraft(rule: GroupGovernanceRule): GovernanceRuleDraft {
-  return { ...rule, rowKey: ++nextRowKey, adKeywordsText: rule.adKeywords.join(', ') }
+  return {
+    ...rule, rowKey: ++nextRowKey, adKeywordsText: rule.adKeywords.join('\n'),
+    whitelistUserIdsText: (rule.whitelistUserIds ?? []).join('\n')
+  }
 }
 
 function addGovernanceRule() {
@@ -486,18 +482,6 @@ function setGroupExtensionOverride(
   }
 }
 
-function addZone() {
-  draft.value?.zones.push({
-    rowKey: ++nextRowKey,
-    id: '',
-    name: '',
-    kind: 'custom',
-    latitude: null,
-    longitude: null,
-    radiusMeters: 100
-  })
-}
-
 function addChannel() {
   draft.value?.pushChannels.push({
     rowKey: ++nextRowKey,
@@ -558,7 +542,7 @@ function groupGovernanceFrom(settings: SettingsDraft['groupGovernance']): GroupG
   const ids = new Set<string>()
   return {
     enabled: settings.enabled,
-    rules: settings.rules.map(({ rowKey, groupId, adKeywordsText, ...rule }) => {
+    rules: settings.rules.map(({ rowKey, groupId, adKeywordsText, whitelistUserIdsText, ...rule }) => {
       const id = groupId.trim()
       if (!id || ids.has(id)) throw new Error('请为每条群治理规则填写唯一的群号')
       ids.add(id)
@@ -569,13 +553,10 @@ function groupGovernanceFrom(settings: SettingsDraft['groupGovernance']): GroupG
         burstMaxMessages: boundedInteger(rule.burstMaxMessages, 3, 30, '窗口内最多消息数'),
         burstWindowSeconds: boundedInteger(rule.burstWindowSeconds, 3, 120, '刷屏统计窗口'),
         muteDurationSeconds: boundedInteger(rule.muteDurationSeconds, 60, 86400, '禁言时长'),
-        adKeywords:
-          adKeywordsText === rule.adKeywords.join(', ')
-            ? rule.adKeywords
-            : adKeywordsText
-                .split(/[,，]/u)
-                .map((keyword) => keyword.trim())
-                .filter(Boolean)
+        adKeywords: adKeywordsText.split(/\r?\n/u).map((keyword) => keyword.trim()).filter(Boolean),
+        ...(!whitelistUserIdsText.trim() && rule.whitelistUserIds === undefined ? {} : {
+          whitelistUserIds: whitelistUserIdsText.split(/\r?\n/u).map((id) => id.trim()).filter(Boolean)
+        })
       }
     })
   }
@@ -671,10 +652,9 @@ function qqKernelFrom(form: QqKernelDraft): QqKernelSettings {
 }
 
 function runtimeSettingsFrom(form: SettingsDraft) {
-  const { doNotDisturb, quietHours, voice, zones, pushChannels } = form
+  const { doNotDisturb, quietHours, voice, pushChannels } = form
   const sleepFrom = boundedInteger(quietHours.sleepFrom, 0, 23, '起始小时')
   const sleepTo = boundedInteger(quietHours.sleepTo, 0, 23, '结束小时')
-  const zoneIds = new Set<string>()
   const channelIds = new Set<string>()
   return {
     doNotDisturb,
@@ -699,24 +679,6 @@ function runtimeSettingsFrom(form: SettingsDraft) {
       requireWakeWord: voice.requireWakeWord,
       bargeInEnabled: voice.bargeInEnabled
     },
-    zones: zones.map((zone) => {
-      const id = zone.id.trim()
-      const name = zone.name.trim()
-      if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(id) || zoneIds.has(id)) {
-        throw new Error('围栏 ID 须唯一，以字母或数字开头，可包含点、下划线和连字符')
-      }
-      if (!name) throw new Error('请填写围栏名称')
-      zoneIds.add(id)
-      return {
-        id,
-        name,
-        kind: zone.kind,
-        latitude: numberField(zone.latitude, '围栏纬度'),
-        longitude: numberField(zone.longitude, '围栏经度'),
-        radiusMeters: numberField(zone.radiusMeters, '围栏半径'),
-        exitHysteresisMeters: zone.exitHysteresisMeters
-      }
-    }),
     pushChannels: pushChannels.map((item) => {
       const id = item.id.trim()
       const name = item.name.trim()
@@ -745,6 +707,19 @@ function settingsFromDraft(
   return {
     ...settings,
     ...(showsSection('runtime') ? runtimeSettingsFrom(form) : {}),
+    ...(showsSection('runtime') && (snapshot.memoryConsolidation || !form.memoryEnabled || form.memoryIdleMinutes !== 10)
+      ? { memoryConsolidation: {
+          ...(snapshot.memoryConsolidation ?? {
+            minMessagesToConsolidate: 6, maxMessagesPerPass: 40, extractFacts: true,
+            updateRollingSummary: true, embedNewMemories: true
+          }),
+          enabled: form.memoryEnabled,
+          idleThresholdMs: boundedInteger(
+            Math.round(numberField(form.memoryIdleMinutes, '整理前空闲时间') * 60000),
+            60000, 86400000, '整理前空闲时间（毫秒）'
+          )
+        } }
+      : {}),
     ...(showsSection('personas') && includePersonaBindings
       ? { personaBindings: personaBindingsFrom(form.personaBindings) }
       : {}),
@@ -1024,10 +999,19 @@ onBeforeUnmount(() => {
               <NFormItem label="广告拦截">
                 <NSwitch v-model:value="rule.adGuardEnabled" aria-label="广告拦截" />
               </NFormItem>
-              <NFormItem label="广告关键词（逗号分隔）">
+              <NFormItem label="广告关键词（每行一个）">
                 <NInput
                   v-model:value="rule.adKeywordsText"
-                  :input-props="{ 'aria-label': '广告关键词（逗号分隔）' }"
+                  type="textarea"
+                  placeholder="普通包含匹配、exact:整句 或 regex:受限正则"
+                  :input-props="{ 'aria-label': '广告关键词（每行一个）' }"
+                />
+              </NFormItem>
+              <NFormItem label="刷屏和广告白名单（每行一个 QQ 号）">
+                <NInput
+                  v-model:value="rule.whitelistUserIdsText"
+                  type="textarea"
+                  :input-props="{ 'aria-label': '刷屏和广告白名单（每行一个 QQ 号）' }"
                 />
               </NFormItem>
               <NFormItem label="处置模式">
@@ -1102,6 +1086,17 @@ onBeforeUnmount(() => {
           <NAlert v-if="quietWarning" type="warning">{{ quietWarning }}</NAlert>
         </section>
 
+        <section v-if="showsRuntime('schedule')" class="settings-section" aria-labelledby="memory-consolidation-title">
+          <h3 id="memory-consolidation-title">长期记忆整理</h3>
+          <NFormItem label="自动整理会话记忆">
+            <NSwitch v-model:value="draft.memoryEnabled" aria-label="自动整理会话记忆" />
+          </NFormItem>
+          <NFormItem label="整理前空闲时间（分钟）">
+            <NInputNumber v-model:value="draft.memoryIdleMinutes" :min="1" :max="1440"
+              :input-props="{ 'aria-label': '整理前空闲时间（分钟）' }" />
+          </NFormItem>
+          <p class="field-help">会话达到空闲时间和消息数要求后，按配置提取事实、更新摘要。可在记忆页手动整理。</p>
+        </section>
         <section
           v-if="showsSection('qq')"
           class="settings-section"
@@ -1588,73 +1583,6 @@ onBeforeUnmount(() => {
             <NFormItem label="启用打断">
               <NSwitch v-model:value="draft.voice.bargeInEnabled" aria-label="启用打断" />
             </NFormItem>
-          </div>
-        </section>
-
-        <section
-          v-if="showsRuntime('zones')"
-          class="settings-section"
-          aria-labelledby="zones-title"
-        >
-          <header class="settings-heading">
-            <h3 id="zones-title">地理围栏</h3>
-            <NButton size="small" secondary :disabled="busy" @click="addZone">新增围栏</NButton>
-          </header>
-          <p v-if="!draft.zones.length" class="muted">暂无围栏</p>
-          <div v-for="(zone, index) in draft.zones" :key="zone.rowKey" class="settings-entry">
-            <div class="settings-grid">
-              <NFormItem label="围栏 ID">
-                <NInput
-                  v-model:value="zone.id"
-                  :maxlength="64"
-                  :input-props="{ 'aria-label': '围栏 ID' }"
-                />
-              </NFormItem>
-              <NFormItem label="名称">
-                <NInput
-                  v-model:value="zone.name"
-                  :maxlength="80"
-                  :input-props="{ 'aria-label': '围栏名称' }"
-                />
-              </NFormItem>
-              <NFormItem label="类型">
-                <NSelect v-model:value="zone.kind" :options="zoneKinds" aria-label="围栏类型" />
-              </NFormItem>
-              <NFormItem label="半径（米）">
-                <NInputNumber
-                  v-model:value="zone.radiusMeters"
-                  :min="20"
-                  :max="50000"
-                  :input-props="{ 'aria-label': '半径（米）' }"
-                />
-              </NFormItem>
-              <NFormItem label="纬度">
-                <NInputNumber
-                  v-model:value="zone.latitude"
-                  :min="-90"
-                  :max="90"
-                  :show-button="false"
-                  :input-props="{ 'aria-label': '纬度' }"
-                />
-              </NFormItem>
-              <NFormItem label="经度">
-                <NInputNumber
-                  v-model:value="zone.longitude"
-                  :min="-180"
-                  :max="180"
-                  :show-button="false"
-                  :input-props="{ 'aria-label': '经度' }"
-                />
-              </NFormItem>
-            </div>
-            <NButton
-              size="tiny"
-              secondary
-              type="error"
-              :disabled="busy"
-              @click="draft.zones.splice(index, 1)"
-              >删除围栏</NButton
-            >
           </div>
         </section>
 

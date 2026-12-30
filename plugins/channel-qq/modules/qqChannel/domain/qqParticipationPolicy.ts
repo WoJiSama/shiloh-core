@@ -11,7 +11,6 @@ export const DEFAULT_QQ_KERNEL_SETTINGS: QqKernelSettings = {
   enabled: true,
   ownerPrivateEnabled: true,
   groupChatEnabled: true,
-  retireLegacyPersonaLoop: true,
   defaultGroupParticipation: 'lightweight_natural',
   groupCooldownMs: 45_000,
   wakeAliases: ['希洛', 'shiloh'],

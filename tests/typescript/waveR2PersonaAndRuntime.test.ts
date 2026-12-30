@@ -8,28 +8,21 @@ import { createStandaloneAgentConsole } from '../../apps/server/bootstrap/standa
 import { createStandaloneJarvisRuntime } from '../../apps/server/bootstrap/standaloneJarvisRuntime.js'
 import type { AgentConsoleAuthPort } from '../../packages/core/contracts/agentConsole.js'
 import type { KernelModelRequest, ModelStreamChunk, StreamingModelProvider } from '../../packages/plugin-sdk/contracts/agentKernel.js'
-import type { ButlerBriefingSettings } from '../../packages/plugin-sdk/contracts/butlerBrain.js'
 import type { JarvisEvent } from '../../packages/plugin-sdk/contracts/eventBus.js'
 import type { MobilePushPayload, MobilePushProvider } from '../../packages/plugin-sdk/contracts/mobileCompanion.js'
 import type { PersonaExtensionContext } from '../../packages/plugin-sdk/contracts/personaExtension.js'
 import type { UnifiedScopeKey, UnifiedStoragePort } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
 import { createDeviceNodeGateway } from '../../packages/core/control-plane/devices/infrastructure/deviceNodeGateway.js'
-import { createButlerBriefingService } from '../../packages/core/butler/events/infrastructure/butlerBriefingService.js'
 import { createJarvisOwnerBridge } from '../../packages/core/control-plane/events/infrastructure/jarvisOwnerBridge.js'
-import { createButlerGoalTracker } from '../../packages/core/butler/kernel/infrastructure/butlerGoalTracker.js'
-import { createButlerReflectionService } from '../../packages/core/butler/memory/infrastructure/butlerReflectionService.js'
 import { createMobilePushRouter } from '../../packages/core/control-plane/mobile/infrastructure/mobilePushRouter.js'
 import {
+  createLivingStatePersonaExtension,
   createMoodPersonaExtension,
   createRhythmPersonaExtension,
-} from '../../apps/server/modules/persona/infrastructure/builtinPersonaExtensions.js'
-import { createPersonaExtensionPipeline } from '../../apps/server/modules/persona/infrastructure/personaExtensionPipeline.js'
+} from '../../plugins/persona-living/builtinPersonaExtensions.js'
+import { createPersonaExtensionPipeline } from '../../plugins/persona-living/personaExtensionPipeline.js'
 import { createPersonaVoiceRenderer } from '../../apps/server/modules/persona/infrastructure/personaVoiceRenderer.js'
-import {
-  DEFAULT_GOAL_TRACKING_SETTINGS,
-  DEFAULT_JARVIS_SETTINGS,
-  DEFAULT_WEEKLY_REFLECTION_SETTINGS,
-} from '../../apps/server/modules/storage/infrastructure/jarvisSettingsStore.js'
+import { DEFAULT_JARVIS_SETTINGS } from '../../apps/server/modules/storage/infrastructure/jarvisSettingsStore.js'
 import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const AGENT_ID = 'shiloh'
@@ -126,7 +119,7 @@ test('personaVoiceRenderer scales maxTokens from maxChars and falls back with tr
   })
 })
 
-test('jarvisOwnerBridge omits [信息] prefix for butler_briefing and forwards voiced text to push and onOwnerEvent', async t => {
+test('jarvisOwnerBridge forwards voiced reminder text to push and onOwnerEvent', async t => {
   const storage = openMemoryStorage(t)
   const qqSent: string[] = []
   const pushPayloads: MobilePushPayload[] = []
@@ -149,10 +142,7 @@ test('jarvisOwnerBridge omits [信息] prefix for butler_briefing and forwards v
     sendQqOwnerText: async text => { qqSent.push(text); return true },
     onOwnerEvent: event => { companionEvents.push(event) },
     voiceRenderer: {
-      async render(req) {
-        if (req.kind === 'goal_finding') {
-          return { text: '刚替你看了眼 Aurora，新版路线图已经公开啦。', renderedByModel: true }
-        }
+      async render() {
         return { text: '嘿，到点喝口水活动下肩膀咯～', renderedByModel: true }
       },
     },
@@ -160,40 +150,7 @@ test('jarvisOwnerBridge omits [信息] prefix for butler_briefing and forwards v
     now: () => BASE_NOW,
   })
 
-  // 1. butler_briefing must NOT have [信息] prefix prepended
-  await bridge.deliverOwnerEvent({
-    id: 'brief-1',
-    category: 'schedule',
-    source: 'butler_briefing',
-    severity: 'info',
-    title: '希洛晨报',
-    summary: '早安呀，今天挺轻松的，只有一场十点的站会。',
-    payload: {},
-    trustDomain: 'owner',
-    agentId: AGENT_ID,
-    occurredAt: BASE_NOW,
-  })
-  assert.equal(qqSent[0], '早安呀，今天挺轻松的，只有一场十点的站会。')
-  assert.doesNotMatch(qqSent[0] ?? '', /^\[信息\]/u)
-
-  // 2. goal_finding forwards voiced persona text to QQ, MobilePushPayload.body, and onOwnerEvent.summary
-  await bridge.deliverOwnerEvent({
-    id: 'goal-1',
-    category: 'feed_update',
-    source: 'butler_goal_tracker',
-    severity: 'info',
-    title: '目标追踪 · Aurora',
-    summary: 'Aurora 公布了新版路线图。',
-    payload: {},
-    trustDomain: 'owner',
-    agentId: AGENT_ID,
-    occurredAt: BASE_NOW + 1,
-  })
-  assert.equal(qqSent[1], '刚替你看了眼 Aurora，新版路线图已经公开啦。')
-  assert.equal(pushPayloads[1]?.body, '刚替你看了眼 Aurora，新版路线图已经公开啦。')
-  assert.equal(companionEvents[1]?.summary, '刚替你看了眼 Aurora，新版路线图已经公开啦。')
-
-  // 3. reminder forwards voiced persona text to QQ, MobilePushPayload.body, and onOwnerEvent.summary
+  // reminder forwards voiced persona text to QQ, MobilePushPayload.body, and onOwnerEvent.summary
   const { record: reminder } = await storage.commitments.create({
     agentId: AGENT_ID,
     trustDomain: 'owner',
@@ -208,9 +165,9 @@ test('jarvisOwnerBridge omits [信息] prefix for butler_briefing and forwards v
   })
   const dispatched = await bridge.dispatchScheduledCommitment(reminder)
   assert.equal(dispatched.status, 'completed')
-  assert.equal(qqSent[2], '嘿，到点喝口水活动下肩膀咯～')
-  assert.equal(pushPayloads[2]?.body, '嘿，到点喝口水活动下肩膀咯～')
-  assert.equal(companionEvents[2]?.summary, '嘿，到点喝口水活动下肩膀咯～')
+  assert.equal(qqSent[0], '嘿，到点喝口水活动下肩膀咯～')
+  assert.equal(pushPayloads[0]?.body, '嘿，到点喝口水活动下肩膀咯～')
+  assert.equal(companionEvents[0]?.summary, '嘿，到点喝口水活动下肩膀咯～')
 })
 
 test('createRhythmPersonaExtension honors dynamic timezoneOffsetHours updates and mood extension surfaces curious/cozy cues', async () => {
@@ -254,174 +211,58 @@ test('createRhythmPersonaExtension honors dynamic timezoneOffsetHours updates an
   }
 })
 
-test('butlerGoalTracker, butlerBriefingService, and butlerReflectionService do not block concurrent operations during slow LLM/network runs', async t => {
-  const dir = makeTempDir(t, 'shiloh-r2c-locks-')
-  const storage = openMemoryStorage(t)
-
-  // --- 1. butlerGoalTracker ---
-  let releaseGoalLlm!: () => void
-  let markGoalLlmStarted!: () => void
-  const onGoalLlmStarted = new Promise<void>(resolve => { markGoalLlmStarted = resolve })
-  const goalLlmBarrier = new Promise<void>(resolve => { releaseGoalLlm = resolve })
-
-  const goalTracker = createButlerGoalTracker({
-    filePath: path.join(dir, 'goals.json'),
-    storage,
-    agentId: AGENT_ID,
-    getSettings: () => ({ ...DEFAULT_GOAL_TRACKING_SETTINGS, enabled: true, maxRunsPerDay: 4 }),
-    getQuietHours: () => ({ enabled: false, sleepFrom: 23, sleepTo: 7, timezoneOffsetHours: 8 }),
-    modelProvider: {
-      async *streamCompletion() {
-        markGoalLlmStarted()
-        await goalLlmBarrier
-        yield { type: 'text_delta', delta: JSON.stringify({ changed: true, summary: '发现新进展' }) }
-        yield { type: 'done', finishReason: 'stop' }
-      },
+test('standalone vibe cache reads sourced samples once in 30s and drops recalled or forgotten sources immediately', async t => {
+  const dataDir = mkdtempSync(path.join(tmpdir(), 'shiloh-vibe-cache-'))
+  const prompts: string[] = []
+  let clock = BASE_NOW
+  const runtime = createStandaloneJarvisRuntime({
+    dataDir, agentId: AGENT_ID, ownerUserId: OWNER_ID, now: () => clock,
+    resolveChatBackend: () => ({ apiUrl: 'https://llm.example.test/v1/chat/completions', apiKey: 'test-api-key', model: 'test-model' }),
+    async fetch(_url, init) {
+      prompts.push(String(init?.body))
+      return sseResponse('收到啦')
     },
-    now: () => BASE_NOW,
   })
-
-  const g1 = await goalTracker.createGoal({ title: 'Goal One', objective: 'Track goal one' })
-  const slowGoalRun = goalTracker.runGoalNow(g1.id, { force: true })
-  await onGoalLlmStarted
-
-  // While slowGoalRun is blocked inside LLM, createGoal and setGoalStatus MUST finish immediately!
-  const g2 = await Promise.race([
-    goalTracker.createGoal({ title: 'Goal Two', objective: 'Created concurrently' }),
-    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('createGoal blocked behind slow runGoalNow')), 300)),
-  ])
-  assert.equal(g2.title, 'Goal Two')
-  const updatedG1 = await Promise.race([
-    goalTracker.updateGoal(g1.id, { notifyOnChange: false }),
-    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('updateGoal blocked behind slow runGoalNow')), 300)),
-  ])
-  assert.equal(updatedG1?.notifyOnChange, false)
-
-  releaseGoalLlm()
-  const goalResult = await slowGoalRun
-  assert.equal(goalResult.finding.changed, true)
-  // Concurrent edits (g2 creation and notifyOnChange=false on g1) must be preserved!
-  const listedGoals = await goalTracker.listGoals()
-  assert.equal(listedGoals.goals.length, 2)
-  assert.equal(listedGoals.goals.find(g => g.id === g1.id)?.notifyOnChange, false)
-
-  // --- 2. butlerBriefingService ---
-  let markVoiceStarted!: () => void
-  const onVoiceStarted = new Promise<void>(resolve => { markVoiceStarted = resolve })
-  let releaseVoice!: () => void
-  const voiceBarrier = new Promise<void>(resolve => { releaseVoice = resolve })
-  let useBarrier = true
-
-  const briefingSettings: ButlerBriefingSettings = {
-    enabled: true, morningEnabled: true, morningHour: 12, eveningEnabled: true, eveningHour: 20,
-    includeDevices: true, includeCommitments: true, includeTasks: true, respectQuietHours: false,
+  t.after(async () => {
+    await runtime.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  })
+  const { working, living } = runtime.storage
+  assert.ok(living)
+  const original = living.listVibeSamples.bind(living)
+  let reads = 0
+  living.listVibeSamples = filter => { reads++; return original(filter) }
+  const save = async (platformMessageId: string) => {
+    const { record } = await working.appendMessage({ scope: OWNER_SCOPE, senderId: OWNER_ID, senderName: 'Owner',
+      role: 'user', text: '以后要轻松些', platformMessageId, createdAt: clock })
+    return living.saveVibeSample({ agentId: AGENT_ID, preferredExample: 'marker-' + platformMessageId,
+      scopeKind: 'owner', sourceMessageId: record.id, createdAt: clock })
   }
-  const briefingService = createButlerBriefingService({
-    stateFilePath: path.join(dir, 'briefing.json'),
-    storage,
-    agentId: AGENT_ID,
-    ownerUserId: OWNER_ID,
-    deviceGateway: createDeviceNodeGateway(),
-    getSettings: () => briefingSettings,
-    getQuietHours: () => ({ enabled: false, sleepFrom: 23, sleepTo: 7, timezoneOffsetHours: 8 }),
-    voiceRenderer: {
-      async render(req) {
-        if (useBarrier) {
-          useBarrier = false
-          markVoiceStarted()
-          await voiceBarrier
-        }
-        return { text: `voiced:${req.kind}`, renderedByModel: true }
-      },
-    },
-    now: () => BASE_NOW,
-  })
-
-  const slowBriefing = briefingService.tick({ now: BASE_NOW })
-  await onVoiceStarted
-
-  // Overlapping scheduled tick for the same slot must return null immediately without hanging or double-sending
-  const duplicateTick = await Promise.race([
-    briefingService.tick({ now: BASE_NOW }),
-    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('concurrent tick blocked behind slow voice render')), 300)),
-  ])
-  assert.equal(duplicateTick, null)
-
-  // Manual preview briefing must also complete without blocking behind the slow scheduled voice render
-  const concurrentManual = await Promise.race([
-    briefingService.generateBriefing('manual', { deliver: false, now: BASE_NOW + 1 }),
-    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('manual briefing blocked behind slow tick')), 300)),
-  ])
-  assert.equal(concurrentManual.kind, 'manual')
-
-  releaseVoice()
-  const finishedMorning = await slowBriefing
-  assert.equal(finishedMorning?.kind, 'morning')
-  assert.equal(finishedMorning?.content, 'voiced:morning_briefing')
-  await briefingService.waitForIdle()
-
-  // --- 3. butlerReflectionService ---
-  let markReflectionLlm!: () => void
-  const onReflectionLlm = new Promise<void>(resolve => { markReflectionLlm = resolve })
-  let releaseReflectionLlm!: () => void
-  const reflectionBarrier = new Promise<void>(resolve => { releaseReflectionLlm = resolve })
-  let blockNextReflection = false
-
-  const reflectionService = createButlerReflectionService({
-    filePath: path.join(dir, 'reflections.json'),
-    storage,
-    agentId: AGENT_ID,
-    ownerUserId: OWNER_ID,
-    getSettings: () => ({ ...DEFAULT_WEEKLY_REFLECTION_SETTINGS, enabled: true }),
-    getQuietHours: () => ({ enabled: false, sleepFrom: 23, sleepTo: 7, timezoneOffsetHours: 8 }),
-    modelProvider: {
-      async *streamCompletion() {
-        if (blockNextReflection) {
-          blockNextReflection = false
-          markReflectionLlm()
-          await reflectionBarrier
-        }
-        yield { type: 'text_delta', delta: '- 记忆正常。\n- 执行稳定。\n- 暂无异常。' }
-        yield { type: 'done', finishReason: 'stop' }
-      },
-    },
-    now: () => BASE_NOW,
-  })
-
-  // Seed a stale memory so report #1 has a pending suggestion
-  await storage.longTerm.upsertEntry({
-    id: 'stale-mem-1',
-    scope: OWNER_SCOPE,
-    kind: 'knowledge',
-    content: '临时旧记录',
-    epistemic: 'reported',
-    confidence: 0.3,
-    importance: 0.1,
-    provenance: { sourceScopeKey: 'owner:shiloh:owner:web:default', occurredAt: BASE_NOW - 40 * 86_400_000 },
-    now: BASE_NOW - 40 * 86_400_000,
-  })
-  const initialReport = await reflectionService.runReflection('manual')
-  const staleSug = initialReport.suggestions.find(s => s.kind === 'archive_stale')
-  assert.ok(staleSug)
-
-  blockNextReflection = true
-  const slowReflection = reflectionService.runReflection('manual', { now: BASE_NOW + 10 })
-  await onReflectionLlm
-
-  // Resolving a suggestion on report #1 must NOT block behind slowReflection's LLM call!
-  const dismissed = await Promise.race([
-    reflectionService.resolveSuggestion(initialReport.id, staleSug.id, 'dismiss'),
-    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('resolveSuggestion blocked behind slow reflection')), 300)),
-  ])
-  assert.equal(dismissed.ok, true)
-
-  releaseReflectionLlm()
-  await slowReflection
-  const allReports = await reflectionService.listReports()
-  assert.equal(allReports.length, 2)
-  const savedInitial = allReports.find(r => r.id === initialReport.id)
-  assert.equal(savedInitial?.suggestions.find(s => s.id === staleSug.id)?.status, 'dismissed')
-  await reflectionService.waitForIdle()
+  await save('first-style')
+  await runtime.start()
+  const ask = async () => {
+    const turn = await runtime.kernel.runTurn({ turnId: 'vibe-' + prompts.length, platform: 'web', scope: OWNER_SCOPE,
+      senderId: OWNER_ID, senderName: 'Owner', text: '随便聊聊呀', directlyAddressed: true, occurredAt: clock })
+    assert.equal(turn.status, 'completed')
+    return prompts.at(-1) ?? ''
+  }
+  assert.match(await ask(), /marker-first-style/u)
+  clock += 29_999
+  assert.match(await ask(), /marker-first-style/u)
+  assert.equal(reads, 1)
+  clock++
+  assert.match(await ask(), /marker-first-style/u)
+  assert.equal(reads, 2)
+  assert.equal(await working.markRecalled(OWNER_SCOPE, 'first-style', clock), true)
+  assert.doesNotMatch(await ask(), /marker-first-style/u)
+  assert.equal(reads, 3)
+  await save('second-style')
+  assert.match(await ask(), /marker-second-style/u)
+  assert.equal(reads, 4)
+  await runtime.storage.redactSubject!({ agentId: AGENT_ID, subjectId: OWNER_ID, now: ++clock, scope: OWNER_SCOPE, disabled: false })
+  clock++
+  assert.doesNotMatch(await ask(), /marker-second-style/u)
+  assert.equal(reads, 5)
 })
 
 test('standaloneJarvisRuntime caches allowsText, enforces persona blacklist, isolates vibe samples by agentId, ignores obsolete groupCulture toggle, awaits ready, and drains closeTransports + close cleanly', { timeout: 15_000 }, async t => {
@@ -429,6 +270,7 @@ test('standaloneJarvisRuntime caches allowsText, enforces persona blacklist, iso
   const dataDir = path.join(dir, 'data')
   let apiKey = 'secret-alpha-12345'
   const capturedSystems: string[] = []
+  const references: string[] = []
   let nextReply = '好的呀，收到啦，这边帮你搞定！[[mood:curious]]'
 
   const runtime = createStandaloneJarvisRuntime({
@@ -453,6 +295,7 @@ test('standaloneJarvisRuntime caches allowsText, enforces persona blacklist, iso
       const body = JSON.parse(String(init?.body ?? '{}')) as { messages?: Array<{ role: string; content: string }> }
       const sys = body.messages?.find(m => m.role === 'system')?.content ?? ''
       capturedSystems.push(sys)
+      references.push(body.messages?.filter(m => m.role === 'user').map(m => m.content).join('\n') ?? '')
       return sseResponse(nextReply)
     },
     now: () => BASE_NOW,
@@ -462,10 +305,9 @@ test('standaloneJarvisRuntime caches allowsText, enforces persona blacklist, iso
     await runtime.close()
     rmSync(dir, { recursive: true, force: true })
   })
-  // Seed persisted settings (groupCulture = false) and a vibe sample for primary agent BEFORE start()
+  // Seed persisted settings and a vibe sample for primary agent BEFORE start()
   const savedSettings = await runtime.settingsStore.save({
     ...DEFAULT_JARVIS_SETTINGS,
-    personaExtensions: { mood: true, rhythm: true, lifeInterests: true, groupCulture: false },
   }, { expectedVersion: 0, now: BASE_NOW })
   assert.equal(savedSettings.ok, true)
 
@@ -494,7 +336,6 @@ test('standaloneJarvisRuntime caches allowsText, enforces persona blacklist, iso
   await runtime.start()
   await runtime.ready
   assert.equal(runtime.getSettings().version, 1)
-  assert.equal(runtime.getSettings().personaExtensions.groupCulture, false)
 
   // 2. Owner turn receives primary vibe sample, systemContent, strips persona.blacklist ('这边帮你'), and nudges curious mood out of deadzone
   const turn1 = await runtime.kernel.runTurn({
@@ -509,7 +350,8 @@ test('standaloneJarvisRuntime caches allowsText, enforces persona blacklist, iso
   })
   assert.equal(turn1.status, 'completed')
   assert.match(capturedSystems[0] ?? '', /希洛系统指令/u)
-  assert.match(capturedSystems[0] ?? '', /primary-agent-only-vibe-phrase/u)
+  assert.doesNotMatch(capturedSystems[0] ?? '', /primary-agent-only-vibe-phrase/u)
+  assert.match(references[0] ?? '', /primary-agent-only-vibe-phrase/u)
   assert.doesNotMatch(turn1.replyText, /这边帮你/u)
   assert.match(turn1.replyText, /搞定/u)
   assert.equal(turn1.detectedMood, 'curious')
@@ -544,6 +386,7 @@ test('standaloneJarvisRuntime caches allowsText, enforces persona blacklist, iso
     occurredAt: BASE_NOW + 2_000,
   })
   assert.equal(secondaryTurn.status, 'completed')
+  assert.doesNotMatch(references[2] ?? '', /primary-agent-only-vibe-phrase/u)
   assert.doesNotMatch(capturedSystems[2] ?? '', /primary-agent-only-vibe-phrase/u)
   assert.doesNotMatch(secondaryTurn.replyText, /禁用口癖/u)
 
@@ -638,26 +481,18 @@ test('standaloneJarvisRuntime caches allowsText, enforces persona blacklist, iso
   await runtime.close()
 })
 
-test('standaloneJarvisRuntime defers open-loop mention until onTurnComplete succeeds and wires journal delivery + turnTraceStore console route', { timeout: 15_000 }, async t => {
+test('standaloneJarvisRuntime wires turnTraceStore console route', { timeout: 15_000 }, async t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'shiloh-r2c-glue-'))
   const dataDir = path.join(dir, 'data')
-  const qqDeliveries: string[] = []
   let failModel = true
   const runtime = createStandaloneJarvisRuntime({
     dataDir,
     agentId: AGENT_ID,
     ownerUserId: OWNER_ID,
     resolveChatBackend: () => ({ apiUrl: 'https://llm.example.test/v1/chat/completions', apiKey: 'test-key-r2c', model: 'test-model' }),
-    sendQqOwnerText: async text => { qqDeliveries.push(text); return true },
-    fetch: async (_url, init) => {
-      const body = JSON.parse(String(init?.body ?? '{}')) as { stream?: boolean }
-      if (!body.stream) {
-        return Response.json({
-          choices: [{ message: { content: JSON.stringify({ entry: '今晚很安静，整理好了今天的对话。', mood: 'cozy' }) }, finish_reason: 'stop' }],
-        })
-      }
+    fetch: async () => {
       if (failModel) return new Response('upstream error', { status: 500 })
-      return sseResponse('牙医那边回来记得好好休息呀。')
+      return sseResponse('好好休息呀。')
     },
     now: () => BASE_NOW,
   })
@@ -666,18 +501,6 @@ test('standaloneJarvisRuntime defers open-loop mention until onTurnComplete succ
     rmSync(dir, { recursive: true, force: true })
   })
 
-  // Seed a due open loop for OWNER_ID
-  const { record: loop } = await runtime.storage.living!.createOpenLoop({
-    agentId: AGENT_ID,
-    scope: OWNER_SCOPE,
-    subjectId: OWNER_ID,
-    topic: '下午看牙医',
-    followUpAfter: BASE_NOW - 1_000,
-    expiresAt: BASE_NOW + 86_400_000,
-    now: BASE_NOW - 10_000,
-  })
-
-  // Turn 1 fails -> open loop MUST stay 'open' (NOT prematurely marked 'mentioned')
   const failedTurn = await runtime.kernel.runTurn({
     turnId: 'r2c-loop-fail',
     platform: 'web',
@@ -689,10 +512,7 @@ test('standaloneJarvisRuntime defers open-loop mention until onTurnComplete succ
     occurredAt: BASE_NOW,
   })
   assert.equal(failedTurn.status, 'failed')
-  const afterFail = await runtime.storage.living!.listOpenLoops({ agentId: AGENT_ID, statuses: ['open'] })
-  assert.equal(afterFail.some(item => item.id === loop.id), true)
 
-  // Turn 2 succeeds -> onTurnComplete marks open loop 'mentioned'
   failModel = false
   const okTurn = await runtime.kernel.runTurn({
     turnId: 'r2c-loop-ok',
@@ -705,14 +525,6 @@ test('standaloneJarvisRuntime defers open-loop mention until onTurnComplete succ
     occurredAt: BASE_NOW + 1_000,
   })
   assert.equal(okTurn.status, 'completed')
-  const afterOk = await runtime.storage.living!.listOpenLoops({ agentId: AGENT_ID, statuses: ['mentioned'] })
-  assert.equal(afterOk.some(item => item.id === loop.id), true)
-
-  // Journal delivery omits [信息] prefix and delivers first-person diary text
-  const journalEntry = await runtime.journalService!.generateTodayJournal({ force: true, deliver: true, now: BASE_NOW + 2_000 })
-  assert.ok(journalEntry)
-  assert.equal(qqDeliveries.at(-1), '今晚很安静，整理好了今天的对话。')
-  assert.doesNotMatch(qqDeliveries.at(-1) ?? '', /^\[信息\]/u)
 
   // Console jarvis.traces.read is wired to runtime.turnTraceStore
   await runtime.turnTraceStore.waitForIdle?.()
@@ -731,5 +543,47 @@ test('standaloneJarvisRuntime defers open-loop mention until onTurnComplete succ
   const tracePayload = traceRes.value as { traces: Array<{ turnId: string }>; stats: { totalTurns: number } }
   assert.ok(tracePayload.stats.totalTurns >= 2)
   assert.ok(tracePayload.traces.some(tr => tr.turnId === 'r2c-loop-ok'))
+})
+
+test('createLivingStatePersonaExtension injects time phase and energy without retired inner-life slices', async () => {
+  const ext = createLivingStatePersonaExtension({
+    getState: async () => ({
+      agentId: AGENT_ID,
+      currentActivity: '应被忽略的旧活动',
+      currentThought: '应被忽略的旧念头',
+      energy: 72,
+      mood: null,
+      recentSlices: [{ at: BASE_NOW - 1000, text: '应被忽略的旧切片' }],
+      lastWakeAt: null,
+      nextWakeAt: null,
+      lastOutreachAt: null,
+      consecutiveUnansweredOutreach: 0,
+      dailyOutreachDayKey: '2026-12-06',
+      dailyOutreachCount: 0,
+      dailyWakeCount: 0,
+      deferredThought: null,
+      updatedAt: BASE_NOW,
+    }),
+    timezoneOffsetHours: () => 8,
+    allowsText: text => !text.includes('forbidden'),
+  })
+  const ctx: PersonaExtensionContext = {
+    platform: 'web',
+    senderId: OWNER_ID,
+    senderName: 'Owner',
+    userText: '你好',
+    mode: 'owner_direct',
+    intent: 'casual_chat',
+    taskFirst: false,
+    now: BASE_NOW,
+    trustDomain: 'owner',
+    scope: OWNER_SCOPE,
+  }
+  const result = await ext.collectPrompt(ctx)
+  assert.ok(result)
+  assert.match(result.content, /午间小歇/u)
+  assert.match(result.content, /精力 72\/100/u)
+  assert.doesNotMatch(result.content, /应被忽略的旧活动|应被忽略的旧切片|应被忽略的旧念头/u)
+  assert.equal(await ext.collectPrompt({ ...ctx, taskFirst: true }), null)
 })
 

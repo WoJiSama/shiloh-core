@@ -59,8 +59,11 @@ export function createKernelTurnTraceStore({ filePath, maxEntries = 400, allowsT
         ...(usage.cachedTokens === undefined ? {} : { cachedTokens: usage.cachedTokens }),
         ...(usage.totalTokens === undefined ? {} : { totalTokens: usage.totalTokens }),
       } } : {}),
-      recalledMemories: trace.recalledMemories.map(({ id, rrfScore, vectorScore, bm25Score }) => ({
+      recalledMemories: trace.recalledMemories.map(({ id, rrfScore, vectorScore, bm25Score, injected, truncated, viaSpeakerCard }) => ({
         id: screen(id), rrfScore, vectorScore, bm25Score,
+        ...(typeof injected === 'boolean' ? { injected } : {}),
+        ...(typeof truncated === 'boolean' ? { truncated } : {}),
+        ...(viaSpeakerCard === true ? { viaSpeakerCard } : {}),
       })),
       toolCalls: trace.toolCalls.map(tool => {
         const summary = summarizeKernelTraceText(tool.errorSummary, allowsText)

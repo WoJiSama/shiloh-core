@@ -23,13 +23,50 @@ export function normalizeGovernanceCode(text: string): string {
   return /^[A-Za-z0-9]+$/u.test(code) ? code.toUpperCase() : ''
 }
 
-export function matchesAdKeyword(text: string, keywords: readonly string[]): string | undefined {
-  const normalized = text.trim().toLowerCase()
-  for (const keyword of keywords) {
-    const trimmed = keyword.trim()
-    if (trimmed && normalized.includes(trimmed.toLowerCase())) return trimmed
+/** The restricted grammar permits a flat sequence and at most one bounded repetition. */
+function compileAdRegex(pattern: string): RegExp | undefined {
+  if (!pattern || pattern.length > 96) return undefined
+  const token = /(?:\\[dDsSwW.^$*+?()[\]{}|\\-]|\[(?:\\[dDsSwW\]\\-]|[^\]\\\r\n])+\]|[^\\()[\]{}*+?|\r\n])(?:\{(\d{1,2})(?:,(\d{1,2}))?\})?/uy
+  let repetitions = 0
+  while (token.lastIndex < pattern.length) {
+    const match = token.exec(pattern)
+    if (!match) return undefined
+    const [, low, high] = match
+    if (low !== undefined && (++repetitions > 1 || Number(high ?? low) > 32 || Number(low) > Number(high ?? low))) return undefined
   }
-  return undefined
+  try {
+    return new RegExp(pattern, 'iu')
+  } catch {
+    return undefined
+  }
+}
+
+export function isValidGovernanceAdKeyword(keyword: string): boolean {
+  if (keyword.startsWith('regex:')) return Boolean(compileAdRegex(keyword.slice(6).trim()))
+  return Boolean((keyword.startsWith('exact:') ? keyword.slice(6) : keyword).trim())
+}
+
+type AdMatcher = { keyword: string; test(text: string): boolean }
+const adMatchers = new WeakMap<readonly string[], readonly AdMatcher[]>()
+
+export function matchesAdKeyword(text: string, keywords: readonly string[]): string | undefined {
+  let matchers = adMatchers.get(keywords)
+  if (!matchers) {
+    matchers = keywords.flatMap((keyword): AdMatcher[] => {
+      const trimmed = keyword.trim()
+      if (!trimmed) return []
+      if (trimmed.startsWith('regex:')) {
+        const regex = compileAdRegex(trimmed.slice(6).trim())
+        return regex ? [{ keyword: trimmed, test: text => regex.test(text.slice(0, 4096)) }] : []
+      }
+      const exact = trimmed.startsWith('exact:')
+      const expected = (exact ? trimmed.slice(6) : trimmed).trim().toLowerCase()
+      return expected ? [{ keyword: trimmed, test: text => exact ? text === expected : text.includes(expected) }] : []
+    })
+    adMatchers.set(keywords, matchers)
+  }
+  const normalized = text.trim().toLowerCase()
+  return matchers.find(matcher => matcher.test(normalized))?.keyword
 }
 
 export function pruneBurstTimestamps(timestamps: readonly number[], windowMs: number, now: number): readonly number[] {
@@ -63,14 +100,15 @@ export function evaluateGroupMessageGovernance(input: {
       return { kind: 'verify_passed', shortCircuitLlm: true }
     }
   }
-  if (rule.burstEnabled) {
+  const exempt = rule.whitelistUserIds?.includes(input.senderId) === true
+  if (rule.burstEnabled && !exempt) {
     const count = pruneBurstTimestamps(recentTimestamps, rule.burstWindowSeconds * 1000, now).length
     if (count >= rule.burstMaxMessages) return {
       kind: 'violation', trigger: 'burst_flood', shortCircuitLlm: !rule.dryRun,
       detail: `At least ${count} messages in ${rule.burstWindowSeconds} seconds`,
     }
   }
-  const matchedKeyword = rule.adGuardEnabled ? matchesAdKeyword(text, rule.adKeywords) : undefined
+  const matchedKeyword = rule.adGuardEnabled && !exempt ? matchesAdKeyword(text, rule.adKeywords) : undefined
   if (matchedKeyword !== undefined) return {
     kind: 'violation', trigger: 'ad_guard', matchedKeyword, shortCircuitLlm: !rule.dryRun,
     detail: 'Matched a configured advertising keyword',

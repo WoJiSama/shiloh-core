@@ -328,13 +328,6 @@ test('Phase 3 E2E: Proactive quiet-hours deferral, critical alert bypass, webhoo
   assert.equal(swRes.status, 200)
   assert.equal(swRes.headers.get('content-type'), 'text/javascript; charset=utf-8')
   assert.equal(swRes.headers.get('cache-control'), 'no-store')
-
-  const oversized = await fetch(`${baseUrl}/api/jarvis/events/webhook/github`, {
-    method: 'POST',
-    headers: { 'x-console-token': consoleToken, 'content-type': 'application/json' },
-    body: JSON.stringify({ title: 'x'.repeat(161), summary: 'too long title' }),
-  })
-  assert.equal(oversized.status, 400)
 })
 
 test('Phase 3 E2E: StandaloneJarvisRuntime mounts live services and restores SQLite sessions across restarts', { timeout: 15_000 }, async t => {

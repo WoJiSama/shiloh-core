@@ -15,8 +15,8 @@ import {
   sanitizeTextForSpeech,
   validateVoiceAudioFrame,
 } from '../../plugins/channel-voice/modules/voice/domain/voiceTurnPolicy.js'
-import { createOpenAiVoiceProviders } from '../../apps/server/modules/voice/infrastructure/openaiVoiceProviders.js'
-import { createVoiceSessionController } from '../../apps/server/modules/voice/infrastructure/voiceSessionController.js'
+import { createOpenAiVoiceProviders } from '../../plugins/channel-voice/openaiVoiceProviders.js'
+import { createVoiceSessionController } from '../../plugins/channel-voice/voiceSessionController.js'
 
 const scope = { trustDomain: 'owner', agentId: 'shiloh', scopeKind: 'private', scopeId: 'owner-voice' } satisfies UnifiedScopeKey
 const now = () => 2_000

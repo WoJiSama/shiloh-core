@@ -6,7 +6,7 @@ import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifie
 import { adaptLegacyAgentToolsToExtension } from '../../packages/plugin-sdk/modules/extensions/infrastructure/capabilityExtensionRegistry.js'
 import {
   createQqExtensionRegistryFromLegacyTools, resolveQqExtensionScopePolicy,
-} from '../../apps/server/modules/extensions/infrastructure/qqExtensionBridge.js'
+} from '../../plugins/qq-verticals/qqExtensionBridge.js'
 import { mountQqVerticalExtensions, QQ_VERTICAL_MANIFESTS } from '../../plugins/qq-verticals/modules/extensions/infrastructure/qqVerticalCatalog.js'
 import { detectAmbientGroupSignal } from '../../plugins/channel-qq/modules/qqChannel/domain/qqGroupFloor.js'
 import { DEFAULT_QQ_KERNEL_SETTINGS } from '../../plugins/channel-qq/modules/qqChannel/domain/qqParticipationPolicy.js'

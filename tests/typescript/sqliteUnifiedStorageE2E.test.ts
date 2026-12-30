@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
-import { fileURLToPath } from 'node:url'
-
+import { test } from 'node:test'
 import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
 import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 import { openUnifiedSqliteDatabase } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteDatabase.js'
@@ -16,10 +13,6 @@ import {
   createUnifiedPersonMemoryBridge,
   toUnifiedScopeKeyFromLegacy,
 } from '../../packages/core/storage-sqlite/storage/infrastructure/unifiedStorageAdapters.js'
-import {
-  previewUnifiedImport,
-  type LegacyMigrationSnapshotV1,
-} from '../../packages/core/storage-sqlite/storage/infrastructure/unifiedStorageImporter.js'
 
 const agentId = 'shiloh-e2e'
 const ownerUserId = 'owner-001'
@@ -45,7 +38,7 @@ test('v4 reserves QQ processing durably while preserving the old scope and its a
 
   const storage = createSqliteUnifiedStorage({ filename })
   try {
-    assert.equal((await storage.health()).schemaVersion, 26)
+    assert.equal((await storage.health()).schemaVersion, 30)
     const qq = storage.qq!
     qq.configureLegacyOwner({ agentId, accountId: '11111' })
     assert.deepEqual(qq.claim({ key: 'previously-admitted', platformMessageId: 'legacy', scope, legacyScope: true, now: 102 }), { state: 'unknown' })
@@ -73,7 +66,7 @@ test('createSqliteUnifiedStorage integrates all 3 layers, bridges, tombstone gua
       assert.deepEqual(initialHealth, {
         ok: true,
         dialect: 'sqlite',
-        schemaVersion: 26,
+        schemaVersion: 30,
         workingMessages: 0,
         longTermActiveEntries: 0,
         pendingCommitments: 0,
@@ -196,7 +189,7 @@ test('createSqliteUnifiedStorage integrates all 3 layers, bridges, tombstone gua
       assert.deepEqual(liveHealth, {
         ok: true,
         dialect: 'sqlite',
-        schemaVersion: 26,
+        schemaVersion: 30,
         workingMessages: 1,
         longTermActiveEntries: 1,
         pendingCommitments: 1,
@@ -205,158 +198,6 @@ test('createSqliteUnifiedStorage integrates all 3 layers, bridges, tombstone gua
     } finally {
       await storage.close()
       await storage.close() // idempotent close
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('migrate-to-unified-sqlite CLI preview rejects unreceipted observed memory and applies idempotently to real SQLite', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'shiloh-e2e-cli-'))
-  const snapshotPath = join(dir, 'snapshot.json')
-  const dbPath = join(dir, 'migrated.sqlite')
-  const scriptPath = fileURLToPath(new URL('../../../scripts/migrate-to-unified-sqlite.mjs', import.meta.url))
-  const scopeA = toUnifiedScopeKeyFromLegacy({ agentId, trustDomain: 'public', sceneKind: 'group', sceneId: groupA.id })
-  const scopeB = toUnifiedScopeKeyFromLegacy({ agentId, trustDomain: 'public', sceneKind: 'group', sceneId: groupB.id })
-  const scopeKeyA = serializeUnifiedScopeKey(scopeA)
-  const scopeKeyB = serializeUnifiedScopeKey(scopeB)
-
-  try {
-    // 1. Observed memory without receiptId is flagged invalid at preview stage
-    const invalidObserved = previewUnifiedImport({
-      version: 1,
-      episodes: [{
-        id: 'obs-missing-receipt',
-        scope: scopeB,
-        content: 'Unverified observation',
-        epistemic: 'observed',
-        createdAt: 100,
-        provenance: { sourceScopeKey: scopeKeyB, occurredAt: 100 },
-      }],
-    })
-    assert.equal(invalidObserved.counts.longTerm.valid, 0)
-    assert.equal(invalidObserved.counts.longTerm.skipped, 1)
-    assert.match(invalidObserved.issues[0]?.detail ?? '', /receiptId/u)
-
-    // 2. Real snapshot including messages WITHOUT platformMessageId and commitments WITHOUT idempotencyKey
-    const snapshot: LegacyMigrationSnapshotV1 = {
-      version: 1,
-      redactions: [{
-        agentId,
-        subjectId: 'opted-out-user',
-        scopeKey: scopeKeyA,
-        disabled: true,
-        erasedBeforeAt: 0,
-        updatedAt: 500,
-      }],
-      workingMessages: [
-        {
-          id: 'wm-no-platform-id',
-          scope: scopeB,
-          senderId: 'user-1',
-          senderName: 'Alice',
-          role: 'user',
-          text: '历史消息不带平台 ID',
-          createdAt: 100,
-        },
-        {
-          id: 'wm-blocked',
-          scope: scopeA,
-          senderId: 'opted-out-user',
-          senderName: 'OptedOut',
-          role: 'user',
-          text: '不应被复活',
-          createdAt: 110,
-        },
-      ],
-      personFacts: [
-        {
-          id: 'pf-valid',
-          scope: scopeB,
-          subjectId: 'user-1',
-          content: '喜欢猫',
-          epistemic: 'reported',
-          createdAt: 120,
-          provenance: { sourceScopeKey: scopeKeyB, authorId: 'user-1', occurredAt: 120 },
-        },
-      ],
-      episodes: [
-        {
-          id: 'ep-observed',
-          scope: scopeB,
-          content: '已核验的工具执行回执',
-          epistemic: 'observed',
-          createdAt: 130,
-          provenance: { sourceScopeKey: scopeKeyB, receiptId: 'rcpt-42', occurredAt: 130 },
-        },
-      ],
-      commitments: [
-        {
-          id: 'cm-no-idem',
-          agentId,
-          trustDomain: 'public',
-          target: scopeB,
-          createdBy: 'user-1',
-          kind: 'reminder',
-          riskTier: 'L1_SAFE_WRITE',
-          title: '喝水提醒',
-          payloadJson: '{"text":"喝水"}',
-          scheduleAt: 9_000,
-          createdAt: 140,
-          status: 'pending',
-        },
-      ],
-    }
-
-    writeFileSync(snapshotPath, JSON.stringify(snapshot, null, 2), 'utf8')
-
-    const previewRun = spawnSync(process.execPath, [scriptPath, '--preview', '--input', snapshotPath], { encoding: 'utf8' })
-    assert.equal(previewRun.status, 0, previewRun.stderr)
-    const preview = JSON.parse(previewRun.stdout) as { planHash: string; canApply: boolean }
-    assert.equal(preview.canApply, true)
-
-    const apply1 = spawnSync(process.execPath, [
-      scriptPath, '--apply', '--input', snapshotPath, '--plan-hash', preview.planHash, '--db', dbPath,
-    ], { encoding: 'utf8' })
-    assert.equal(apply1.status, 0, apply1.stderr)
-    const receipt1 = JSON.parse(apply1.stdout)
-    assert.equal(receipt1.counts.working.imported, 1)
-    assert.equal(receipt1.counts.working.redacted, 1)
-    assert.equal(receipt1.counts.longTerm.imported, 3) // 1 redaction + 1 personFact + 1 episode
-    assert.equal(receipt1.counts.commitments.imported, 1)
-
-    // Replay the exact same CLI --apply command against the real SQLite DB -> 100% idempotent!
-    const apply2 = spawnSync(process.execPath, [
-      scriptPath, '--apply', '--input', snapshotPath, '--plan-hash', preview.planHash, '--db', dbPath,
-    ], { encoding: 'utf8' })
-    assert.equal(apply2.status, 0, apply2.stderr)
-    const receipt2 = JSON.parse(apply2.stdout)
-    assert.equal(receipt2.counts.working.imported, 0)
-    assert.equal(receipt2.counts.working.alreadyPresent, 1)
-    assert.equal(receipt2.counts.longTerm.imported, 0)
-    assert.equal(receipt2.counts.longTerm.alreadyPresent, 3)
-    assert.equal(receipt2.counts.commitments.imported, 0)
-    assert.equal(receipt2.counts.commitments.alreadyPresent, 1)
-
-    // Reopen real SQLite DB and verify persisted rows + clean health()
-    const storage = createSqliteUnifiedStorage({ filename: dbPath })
-    try {
-      const health = await storage.health()
-      assert.deepEqual(health, {
-        ok: true,
-        dialect: 'sqlite',
-        schemaVersion: 26,
-        workingMessages: 1,
-        longTermActiveEntries: 2,
-        pendingCommitments: 1,
-        unknownCommitments: 0,
-      })
-      const recent = await storage.working.listRecentMessages(scopeB)
-      assert.equal(recent.length, 1)
-      assert.equal(recent[0]?.id, 'wm-no-platform-id')
-      assert.equal(recent[0]?.seq, 1) // sequence NOT bumped on replay!
-    } finally {
-      await storage.close()
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })

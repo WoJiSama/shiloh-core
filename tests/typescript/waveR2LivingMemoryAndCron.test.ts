@@ -7,20 +7,17 @@ import test, { type TestContext } from 'node:test'
 import { createStandaloneAgentConsole } from '../../apps/server/bootstrap/standaloneAgentConsole.js'
 import { createStandalonePhase9ConsoleServices } from '../../apps/server/bootstrap/standaloneAgentConsolePhase9.js'
 import type { AgentConsoleAuthPort, AgentConsoleService } from '../../packages/core/contracts/agentConsole.js'
-import type { KernelToolContext, KernelTurnTrace, KernelTurnTraceStats, KernelTurnTraceStorePort, StreamingModelProvider } from '../../packages/plugin-sdk/contracts/agentKernel.js'
-import type { JarvisQuietHoursSettings, JarvisSettingsData } from '../../packages/plugin-sdk/contracts/jarvisSettings.js'
-import type { ShilohJournalEntry } from '../../packages/plugin-sdk/contracts/livingMemory.js'
+import type { KernelToolContext, KernelTurnTrace, KernelTurnTraceStats, KernelTurnTraceStorePort } from '../../packages/plugin-sdk/contracts/agentKernel.js'
+import type { JarvisSettingsData } from '../../packages/plugin-sdk/contracts/jarvisSettings.js'
 import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
 import { computeNextRecurringSchedule } from '../../packages/core/control-plane/events/domain/eventPolicy.js'
 import { createProactiveScheduler } from '../../packages/core/control-plane/events/infrastructure/proactiveScheduler.js'
 import { createJarvisBuiltinTools } from '../../apps/server/modules/kernel/infrastructure/jarvisBuiltinTools.js'
-import { createShilohJournalService } from '../../plugins/persona-living/modules/memory/infrastructure/shilohJournalService.js'
 import { createAgentSecretTextCheck } from '../../plugins/channel-qq/modules/messaging/infrastructure/agentSecretText.js'
 import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
 import {
   createFileJarvisSettingsStore,
   DEFAULT_JARVIS_SETTINGS,
-  DEFAULT_JOURNAL_SETTINGS,
   validateJarvisSettingsData,
 } from '../../apps/server/modules/storage/infrastructure/jarvisSettingsStore.js'
 import { createSqliteLongTermMemoryStore } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteLongTermMemoryStore.js'
@@ -90,20 +87,11 @@ async function startConsole(t: TestContext, services: readonly AgentConsoleServi
   return { api, base }
 }
 
-test('jarvisSettingsStore validates journal, personaExtensions.groupCulture, quietHours bounds, and legacy JSON defaults', async t => {
-  assert.deepEqual(DEFAULT_JOURNAL_SETTINGS, { enabled: true, hour: 22, deliver: false, respectQuietHours: true })
-  assert.ok(Object.isFrozen(DEFAULT_JOURNAL_SETTINGS))
-  assert.equal(DEFAULT_JARVIS_SETTINGS.personaExtensions.groupCulture, true)
-  assert.equal(DEFAULT_JARVIS_SETTINGS.journal, DEFAULT_JOURNAL_SETTINGS)
-
-  // Valid explicit journal & groupCulture
-  const custom = validateJarvisSettingsData({
-    ...DEFAULT_JARVIS_SETTINGS,
-    personaExtensions: { mood: true, rhythm: false, lifeInterests: true, groupCulture: false },
-    journal: { enabled: true, hour: 21, deliver: true, respectQuietHours: false },
-  })
-  assert.equal(custom.personaExtensions.groupCulture, false)
-  assert.deepEqual(custom.journal, { enabled: true, hour: 21, deliver: true, respectQuietHours: false })
+test('jarvisSettingsStore validates quietHours bounds, rejects removed fields on writes, and silently strips legacy fields on load', async t => {
+  assert.equal('journal' in DEFAULT_JARVIS_SETTINGS, false)
+  assert.equal('personaExtensions' in DEFAULT_JARVIS_SETTINGS, false)
+  assert.equal('retireLegacyPersonaLoop' in DEFAULT_JARVIS_SETTINGS, false)
+  assert.equal('zones' in DEFAULT_JARVIS_SETTINGS, false)
 
   // quietHours rejects 24 and sleepFrom === sleepTo when enabled
   const baseQuiet = DEFAULT_JARVIS_SETTINGS.quietHours
@@ -128,198 +116,50 @@ test('jarvisSettingsStore validates journal, personaExtensions.groupCulture, qui
   assert.equal(disabledSame.quietHours.sleepFrom, 8)
   assert.equal(disabledSame.quietHours.sleepTo, 8)
 
-  // Invalid journal & groupCulture fields rejected
+  // New API writes strictly reject removed legacy fields
   for (const invalidData of [
-    { ...DEFAULT_JARVIS_SETTINGS, personaExtensions: { mood: true, rhythm: true, lifeInterests: true, groupCulture: 'yes' } },
-    { ...DEFAULT_JARVIS_SETTINGS, journal: null },
-    { ...DEFAULT_JARVIS_SETTINGS, journal: { ...DEFAULT_JOURNAL_SETTINGS, enabled: 1 } },
-    { ...DEFAULT_JARVIS_SETTINGS, journal: { ...DEFAULT_JOURNAL_SETTINGS, hour: 24 } },
-    { ...DEFAULT_JARVIS_SETTINGS, journal: { ...DEFAULT_JOURNAL_SETTINGS, hour: -1 } },
-    { ...DEFAULT_JARVIS_SETTINGS, journal: { ...DEFAULT_JOURNAL_SETTINGS, hour: 21.5 } },
-    { ...DEFAULT_JARVIS_SETTINGS, journal: { ...DEFAULT_JOURNAL_SETTINGS, deliver: 'true' } },
-    { ...DEFAULT_JARVIS_SETTINGS, journal: { ...DEFAULT_JOURNAL_SETTINGS, respectQuietHours: null } },
-    { ...DEFAULT_JARVIS_SETTINGS, journal: { ...DEFAULT_JOURNAL_SETTINGS, extra: true } },
+    { ...DEFAULT_JARVIS_SETTINGS, personaExtensions: { mood: true, rhythm: true, lifeInterests: true, groupCulture: true } },
+    { ...DEFAULT_JARVIS_SETTINGS, retireLegacyPersonaLoop: true },
+    { ...DEFAULT_JARVIS_SETTINGS, zones: [] },
+    { ...DEFAULT_JARVIS_SETTINGS, qqKernel: { ...DEFAULT_JARVIS_SETTINGS.qqKernel, retireLegacyPersonaLoop: true } },
+    { ...DEFAULT_JARVIS_SETTINGS, journal: { enabled: true, hour: 22, deliver: false, respectQuietHours: true } },
   ]) {
     assert.throws(() => validateJarvisSettingsData(invalidData), TypeError)
   }
 
-  // Backwards compatibility: persisted legacy JSON missing `journal` and `personaExtensions.groupCulture`
+  // Backwards compatibility: persisted legacy JSON containing removed fields loads cleanly without error
   const filePath = path.join(tempDir(t, 'shiloh-r2b-settings-'), 'jarvis-settings.json')
-  const { journal: _ignoredJournal, personaExtensions: fullPersona, ...restDefaults } = DEFAULT_JARVIS_SETTINGS
   const legacyPayload = {
     schema: 1,
     version: 3,
     updatedAt: 1_700_000_000_000,
-    ...restDefaults,
-    personaExtensions: {
-      mood: fullPersona.mood,
-      rhythm: fullPersona.rhythm,
-      lifeInterests: fullPersona.lifeInterests,
-    },
+    ...DEFAULT_JARVIS_SETTINGS,
+    journal: { enabled: true, hour: 21, deliver: true, respectQuietHours: false },
+    personaExtensions: { mood: true, rhythm: true, lifeInterests: true },
+    retireLegacyPersonaLoop: false,
+    zones: [{ id: 'home', name: 'Home', kind: 'home', latitude: 30, longitude: 120, radiusMeters: 100 }],
+    qqKernel: { ...DEFAULT_JARVIS_SETTINGS.qqKernel, retireLegacyPersonaLoop: false },
   }
   writeFileSync(filePath, JSON.stringify(legacyPayload), 'utf8')
 
   const store = createFileJarvisSettingsStore({ filePath, now: () => 1_700_000_001_000 })
   const loaded = await store.load()
   assert.equal(loaded.version, 3)
-  assert.equal(loaded.personaExtensions.groupCulture, true)
-  assert.deepEqual(loaded.journal, DEFAULT_JOURNAL_SETTINGS)
+  assert.equal('journal' in loaded, false)
+  assert.equal('personaExtensions' in loaded, false)
+  assert.equal('retireLegacyPersonaLoop' in loaded, false)
+  assert.equal('zones' in loaded, false)
+  assert.equal('retireLegacyPersonaLoop' in (loaded.qqKernel ?? {}), false)
 
   const { schema: _schema, version: _version, updatedAt: _updatedAt, ...loadedData } = loaded
-  const saved = await store.save(
-    {
-      ...loadedData,
-      journal: { enabled: true, hour: 20, deliver: true, respectQuietHours: false },
-      personaExtensions: { ...loadedData.personaExtensions, groupCulture: false },
-    } satisfies JarvisSettingsData,
-    { expectedVersion: 3 },
-  )
+  const saved = await store.save(loadedData satisfies JarvisSettingsData, { expectedVersion: 3 })
   assert.equal(saved.ok, true)
   const reopened = await createFileJarvisSettingsStore({ filePath }).load()
   assert.equal(reopened.version, 4)
-  assert.equal(reopened.personaExtensions.groupCulture, false)
-  assert.deepEqual(reopened.journal, { enabled: true, hour: 20, deliver: true, respectQuietHours: false })
-})
-
-test('shilohJournalService aggregates multi-session owner messages, respects dynamic hour/quiet hours, and delivers safely', async t => {
-  const storage = createSqliteUnifiedStorage({ filename: ':memory:', now: 1_000 })
-  t.after(() => storage.close())
-
-  const webDefaultScope: UnifiedScopeKey = { trustDomain: 'owner', agentId: AGENT_ID, scopeKind: 'owner', scopeId: 'web:default' }
-  const webProjectScope: UnifiedScopeKey = { trustDomain: 'owner', agentId: AGENT_ID, scopeKind: 'owner', scopeId: 'web:project-alpha' }
-  const qqOwnerScope: UnifiedScopeKey = { trustDomain: 'owner', agentId: AGENT_ID, scopeKind: 'private', scopeId: 'qq:owner:10001' }
-  const publicGroupScope: UnifiedScopeKey = { trustDomain: 'public', agentId: AGENT_ID, scopeKind: 'group', scopeId: 'group-public' }
-
-  // 2026-06-15 21:00 UTC+8 = 2026-06-15T13:00:00Z
-  const hour21Ms = Date.parse('2026-06-15T13:00:00Z')
-  // 2026-06-15 23:30 UTC+8 = 2026-06-15T15:30:00Z (quiet hours 23..7)
-  const quietHourMs = Date.parse('2026-06-15T15:30:00Z')
-
-  // Seed messages across 3 owner sessions + 1 public group + 1 secret message + 25 messages to verify latest-24 cap
-  await storage.working.appendMessage({
-    scope: webDefaultScope, senderId: OWNER_ID, senderName: 'Owner', role: 'user',
-    text: '最早的一条默认会话记录', createdAt: hour21Ms - 6 * HOUR_MS,
-  })
-  for (let i = 1; i <= 22; i++) {
-    await storage.working.appendMessage({
-      scope: webDefaultScope, senderId: OWNER_ID, senderName: 'Owner', role: 'user',
-      text: `默认会话进展 ${i}`, createdAt: hour21Ms - 5 * HOUR_MS + i * 60_000,
-    })
-  }
-  await storage.working.appendMessage({
-    scope: webProjectScope, senderId: OWNER_ID, senderName: 'Owner', role: 'user',
-    text: '在项目会话里完成了数据库索引优化', createdAt: hour21Ms - 2 * HOUR_MS,
-  })
-  await storage.working.appendMessage({
-    scope: qqOwnerScope, senderId: OWNER_ID, senderName: 'Owner', role: 'user',
-    text: 'QQ私聊说晚饭吃了牛肉面', createdAt: hour21Ms - HOUR_MS,
-  })
-  await storage.working.appendMessage({
-    scope: qqOwnerScope, senderId: OWNER_ID, senderName: 'Owner', role: 'user',
-    text: `QQ里的敏感秘钥 ${SECRET}`, createdAt: hour21Ms - 30 * 60_000,
-  })
-  await storage.working.appendMessage({
-    scope: publicGroupScope, senderId: 'stranger', senderName: 'Stranger', role: 'user',
-    text: '群聊里的外部消息不应进入主人日记', createdAt: hour21Ms - 10 * 60_000,
-  })
-
-  const capturedPayloads: string[] = []
-  const modelProvider: StreamingModelProvider = {
-    async *streamCompletion(request) {
-      const userPrompt = request.messages.find(msg => msg.role === 'user')?.content ?? ''
-      capturedPayloads.push(userPrompt)
-      yield {
-        type: 'text_delta',
-        delta: JSON.stringify({
-          entry: '今天在项目会话里完成了数据库索引优化，晚饭还吃了牛肉面，真踏实。',
-          mood: 'warm',
-        }),
-      }
-      yield { type: 'done', finishReason: 'stop' }
-    },
-  }
-
-  let enabled = true
-  let journalHour = 21
-  let deliver = true
-  let respectQuietHours = true
-  let deliverShouldThrow = false
-  const delivered: ShilohJournalEntry[] = []
-  const quietHours: JarvisQuietHoursSettings = { enabled: true, sleepFrom: 23, sleepTo: 7, timezoneOffsetHours: 8 }
-
-  const service = createShilohJournalService({
-    livingMemory: storage.living!,
-    storage,
-    agentId: AGENT_ID,
-    ownerScope: webDefaultScope,
-    getQuietHours: () => quietHours,
-    getEnabled: () => enabled,
-    getJournalHour: () => journalHour,
-    getDeliver: () => deliver,
-    getRespectQuietHours: () => respectQuietHours,
-    deliverJournal: async entry => {
-      delivered.push(entry)
-      if (deliverShouldThrow) throw new Error('push channel offline')
-      return true
-    },
-    modelProvider,
-    resolveModel: () => 'test-model',
-    allowsText,
-    now: () => hour21Ms,
-  })
-
-  // Wrong hour (20:00 != 21:00) skips scheduled tick
-  assert.equal(await service.tick({ now: hour21Ms - HOUR_MS }), null)
-  assert.equal(delivered.length, 0)
-
-  // Scheduled tick at 21:00 generates journal from all owner sessions and delivers once
-  const scheduled = await service.tick({ now: hour21Ms })
-  assert.ok(scheduled)
-  assert.equal(scheduled.dayKey, '2026-06-15')
-  assert.equal(delivered.length, 1)
-  assert.equal(delivered[0]?.id, scheduled.id)
-
-  const promptEvidence = capturedPayloads[0] ?? ''
-  assert.match(promptEvidence, /项目会话里完成了数据库索引优化/u)
-  assert.match(promptEvidence, /牛肉面/u)
-  assert.equal(promptEvidence.includes(SECRET), false)
-  assert.equal(promptEvidence.includes('群聊里的外部消息不应进入主人日记'), false)
-  // Capped to latest 24 messages (the earliest message among 25 clean owner messages was trimmed)
-  assert.equal(promptEvidence.includes('最早的一条默认会话记录'), false)
-  const summary = JSON.parse(scheduled.sourceSummaryJson) as { messageCount: number }
-  assert.equal(summary.messageCount, 24)
-
-  // Second scheduled tick same day is idempotent and does NOT re-deliver
-  assert.equal(await service.tick({ now: hour21Ms + 60_000 }), null)
-  assert.equal(delivered.length, 1)
-
-  // Delivery failure must NOT fail persistence on manual deliver=true
-  deliverShouldThrow = true
-  const forcedWithFailedDelivery = await service.generateTodayJournal({ force: true, deliver: true, now: hour21Ms })
-  assert.ok(forcedWithFailedDelivery)
-  assert.equal(delivered.length, 2)
-  assert.equal((await service.getEntry('2026-06-15'))?.id, forcedWithFailedDelivery.id)
-
-  // Dynamic journalHour + respectQuietHours = false allows scheduled tick during quiet hours (23:30)
-  const nextDayQuietMs = quietHourMs + DAY_MS
-  await storage.working.appendMessage({
-    scope: webProjectScope, senderId: OWNER_ID, senderName: 'Owner', role: 'user',
-    text: '第二天深夜也在写代码', createdAt: nextDayQuietMs - 10 * 60_000,
-  })
-  journalHour = 23
-  deliver = false
-  deliverShouldThrow = false
-  respectQuietHours = true
-  assert.equal(await service.tick({ now: nextDayQuietMs }), null)
-
-  respectQuietHours = false
-  const quietEntry = await service.tick({ now: nextDayQuietMs })
-  assert.ok(quietEntry)
-  assert.equal(quietEntry.dayKey, '2026-06-16')
-  // deliver=false -> no additional delivery call
-  assert.equal(delivered.length, 2)
-  enabled = false
-  assert.equal(await service.tick({ now: nextDayQuietMs + DAY_MS }), null)
+  assert.equal('journal' in reopened, false)
+  assert.equal('personaExtensions' in reopened, false)
+  assert.equal('retireLegacyPersonaLoop' in reopened, false)
+  assert.equal('zones' in reopened, false)
 })
 
 test('computeNextRecurringSchedule supports 5-field cron in local timezone, scheduler, and builtin reminder tool', async t => {
@@ -567,35 +407,10 @@ test('sqliteLongTermMemoryStore skips embeddings when includeEmbeddings=false, a
   assert.equal(observedFtsMatch.split(' OR ').length, 12)
 })
 
-test('Console Phase 9 supports open-loops status mutation with ownership enforcement and scrubbed traces read', async t => {
+test('Console Phase 9 supports scrubbed traces read', async t => {
   const storage = createSqliteUnifiedStorage({ filename: ':memory:', now: 1_000 })
   t.after(() => storage.close())
   const nowMs = Date.UTC(2026, 11, 20, 12, 0, 0)
-
-  const ownedScope: UnifiedScopeKey = { trustDomain: 'owner', agentId: AGENT_ID, scopeKind: 'owner', scopeId: 'web:default' }
-  const foreignScope: UnifiedScopeKey = { trustDomain: 'owner', agentId: OTHER_AGENT_ID, scopeKind: 'owner', scopeId: 'web:default' }
-
-  const ownedLoop = (await storage.living!.createOpenLoop({
-    id: 'loop-owned-1',
-    agentId: AGENT_ID,
-    scope: ownedScope,
-    subjectId: OWNER_ID,
-    topic: `核对账单 ${SECRET}`,
-    contextExcerpt: `备注 ${SECRET}`,
-    followUpAfter: nowMs + HOUR_MS,
-    expiresAt: nowMs + DAY_MS,
-    now: nowMs,
-  })).record
-  const foreignLoop = (await storage.living!.createOpenLoop({
-    id: 'loop-foreign-1',
-    agentId: OTHER_AGENT_ID,
-    scope: foreignScope,
-    subjectId: OWNER_ID,
-    topic: 'Foreign agent topic',
-    followUpAfter: nowMs + HOUR_MS,
-    expiresAt: nowMs + DAY_MS,
-    now: nowMs,
-  })).record
 
   const storedTraces: KernelTurnTrace[] = [
     {
@@ -718,67 +533,7 @@ test('Console Phase 9 supports open-loops status mutation with ownership enforce
     now: () => nowMs,
   }))
 
-  // 1. Open loops status: resolves, dismisses, reopens owned loop; scrubs stored secrets
-  const resolveRes = await api('POST', `/open-loops/${ownedLoop.id}/status`, { status: 'resolved' })
-  assert.equal(resolveRes.status, 200)
-  const resolvedRaw = await resolveRes.text()
-  assert.equal(resolvedRaw.includes(SECRET), false)
-  assert.ok(resolvedRaw.includes('已拦截'))
-  const resolvedJson = JSON.parse(resolvedRaw) as { ok: boolean; openLoop: { id: string; status: string } }
-  assert.equal(resolvedJson.ok, true)
-  assert.equal(resolvedJson.openLoop.status, 'resolved')
-
-  const dismissRes = await api('POST', `/open-loops/${ownedLoop.id}/status`, { status: 'dismissed' })
-  assert.equal(dismissRes.status, 200)
-  const dismissedJson = await dismissRes.json() as { ok: boolean; openLoop: { status: string } }
-  assert.equal(dismissedJson.ok, true)
-  assert.equal(dismissedJson.openLoop.status, 'expired')
-
-  const reopenRes = await api('POST', `/open-loops/${ownedLoop.id}/status`, { status: 'open' })
-  assert.equal(reopenRes.status, 200)
-  assert.equal((await reopenRes.json() as { openLoop: { status: string } }).openLoop.status, 'open')
-
-  // Foreign-agent loop returns 404 and remains untouched
-  const foreignRes = await api('POST', `/open-loops/${foreignLoop.id}/status`, { status: 'resolved' })
-  assert.equal(foreignRes.status, 404)
-  assert.equal((await storage.living!.listOpenLoops({ agentId: OTHER_AGENT_ID }))[0]?.status, 'open')
-
-  // Invalid status / body rejected with 400
-  assert.equal((await api('POST', `/open-loops/${ownedLoop.id}/status`, { status: 'invalid' })).status, 400)
-  assert.equal((await api('POST', `/open-loops/${ownedLoop.id}/status`, { status: 'resolved', extra: true })).status, 400)
-
-  // ensureCurrent revocation after ownership lookup blocks mutation
-  const statusService = createStandalonePhase9ConsoleServices({
-    livingMemory: storage.living!,
-    agentId: AGENT_ID,
-    allowsText,
-    now: () => nowMs,
-  }).find(service => service.operation === 'jarvis.open-loops.status')!
-  let ensureCalls = 0
-  await assert.rejects(
-    statusService.handle!(
-      {
-        method: 'POST',
-        pathname: `/api/jarvis/open-loops/${ownedLoop.id}/status`,
-        params: { id: ownedLoop.id },
-        query: {},
-        body: { status: 'resolved' },
-      },
-      {
-        principal: { id: OWNER_ID, username: 'Owner', via: 'token' },
-        signal: new AbortController().signal,
-        isCurrent: () => ensureCalls < 2,
-        ensureCurrent() {
-          ensureCalls++
-          if (ensureCalls >= 2) throw new Error('authority_revoked')
-        },
-      },
-    ),
-    /authority_revoked/u,
-  )
-  assert.equal((await storage.living!.listOpenLoops({ agentId: AGENT_ID }))[0]?.status, 'open')
-
-  // 2. Traces read: returns scrubbed traces + stats filtered by agentId and query parameters
+  // Traces read: returns scrubbed traces + stats filtered by agentId and query parameters
   const allTracesRes = await api('GET', '/traces')
   assert.equal(allTracesRes.status, 200)
   const allTracesText = await allTracesRes.text()

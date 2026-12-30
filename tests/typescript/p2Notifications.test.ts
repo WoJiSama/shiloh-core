@@ -18,12 +18,15 @@ test('all background destinations are silent by default, preferences are revisio
   const lights:string[]=[], deliveries:string[]=[]
   let muted=false
   const open=()=>createNotificationPolicy({db,...scope,now,pool,offsetHours:()=>8,quiet:()=>muted,
-    light:state=>lights.push(state),deliver:async e=>{deliveries.push(String(e.payload.kind))}})
+    light:state=>lights.push(state),deliver:async e=>{
+      deliveries.push(String(e.payload.kind))
+      return { deliveredChannels: [], failedChannels: [], recordedInTimeline: true }
+    }})
   const policy=open()
   const save=(body:AgentConsoleRequest['body'])=>policy.services[1]!.handle!({body} as AgentConsoleRequest,
     {ensureCurrent(){}} as AgentConsoleContext)
   for(const kind of ['failure','approval','switch','service'] as const) policy.issue(kind,kind)
-  policy.tick()
+  await policy.tick()
   assert.deepEqual([policy.read().items,lights,deliveries],[[],[],[]])
   const initial=policy.settings()
   assert.deepEqual(initial,{alerts:false,morningBrief:false,morningTime:'08:00',accountSwitch:'auto_quiet',revision:1})
@@ -31,8 +34,8 @@ test('all background destinations are silent by default, preferences are revisio
   await save({...initial,alerts:true,morningBrief:true,accountSwitch:'ask'})
   assert.equal(pool.settings().accountSwitch,'ask')
   await assert.rejects(save(initial),/conflict/)
-  policy.tick()
-  open().tick()
+  await policy.tick()
+  await open().tick()
   policy.issue('switch','sw1')
   policy.issue('approval','one')
   policy.issue('approval','one')

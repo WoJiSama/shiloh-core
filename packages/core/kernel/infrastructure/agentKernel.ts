@@ -59,6 +59,8 @@ export interface AgentKernelOptions extends AgentKernelDependencies {
     readonly senderId: string
     readonly senderName: string
     readonly classification: KernelTurnClassification
+    readonly userText: string
+    readonly addReferenceBlock: (text: string) => void
   }) => string | undefined
   readonly resolveAssistantSenderName?: (scope: UnifiedScopeKey) => string | undefined
   readonly formatUserMessage?: (input: {
@@ -89,6 +91,7 @@ export interface AgentKernelOptions extends AgentKernelDependencies {
   readonly sanitizeOutput?: (text: string) => string
   readonly allowsOutputText?: (text: string) => boolean
   readonly workingHistoryLimit?: number
+  readonly allowEmbedding?: (scope: UnifiedScopeKey) => boolean
   readonly longTermRecallLimit?: number
   readonly minMemoryVectorSimilarity?: number
   readonly skipPhaticRecall?: boolean
@@ -791,7 +794,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
 
       await ensureCurrent()
       assertCurrent()
-      const embeddingConfigured = embeddingPort?.configured === true
+      const embeddingConfigured = embeddingPort?.configured === true && options.allowEmbedding?.(scope) !== false
       const skipPhaticRecall = options.skipPhaticRecall ?? embeddingConfigured
       const loadSpeakerCard = async () => {
         if (options.enableSpeakerCard === false || !input.senderId.trim()) return null
@@ -862,7 +865,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         })
         if (options.onTurnTrace) {
           recalledMemories = hits.map(({ entry, rrfScore, vectorScore, bm25Score }) => ({
-            id: traceIdentifier(entry.id), rrfScore, vectorScore, bm25Score,
+            id: traceIdentifier(entry.id), rrfScore, vectorScore, bm25Score, injected: false,
           }))
         }
         return hits
@@ -932,7 +935,12 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
         type: 'function' as const, function: { name, description, parameters },
       }))
       let modelTools = toModelTools()
+      const turnReferences = [...(supplementalBlocks ?? [])]
       const resolvedBaseSystemPrompt = options.resolveBaseSystemPrompt?.({
+        userText: input.text,
+        addReferenceBlock(block) {
+          if (block.trim() && allowsOutputText?.(block) !== false) turnReferences.push(block.trim())
+        },
         platform: input.platform,
         scope,
         senderId: input.senderId,
@@ -947,14 +955,15 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       const offsetHours = options.timezoneOffsetHours?.()
       const offsetMinutes = Math.round((offsetHours ?? 0) * 60)
       const currentTimeLine = offsetHours === undefined ? undefined : currentLocalTime(now(), offsetMinutes)
+      const included = new Map<number, boolean>()
       const references = {
         ...(persona ? { personaPromptBlock: persona.promptBlock } : {}),
         ...(session ? { workingSummary: session.activeSummary } : {}),
         ...(speakerCard ? { speakerCardBlock: speakerCard.text } : {}),
-        ...(supplementalBlocks ? { supplementalBlocks } : {}),
-        longTermMemoryLines: memories
-          .filter(({ entry }) => !speakerCardIds.has(entry.id))
-          .map(({ entry }) => entry.content),
+        ...(turnReferences.length ? { supplementalBlocks: turnReferences } : {}),
+        longTermMemoryLines: memories.map(({ entry }) =>
+          speakerCardIds.has(entry.id) || allowsOutputText?.(entry.content) === false ? '' : entry.content),
+        onMemoryIncluded: (index: number, truncated: boolean) => included.set(index, truncated),
       }
       const timeAndTools = {
         ...(currentTimeLine === undefined ? {} : { currentTimeLine }),
@@ -1138,6 +1147,12 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
 
         await ensureCurrent()
         assertCurrent()
+        if (!rounds && recalledMemories.length) {
+          recalledMemories = recalledMemories.map((hit, index) => {
+            if (speakerCardIds.has(memories[index]!.entry.id)) return { ...hit, injected: true, viaSpeakerCard: true }
+            return included.has(index) ? { ...hit, injected: true, truncated: included.get(index)! } : hit
+          })
+        }
         rounds = round
         for await (const chunk of turnProvider.streamCompletion({
           model: options.defaultModel,

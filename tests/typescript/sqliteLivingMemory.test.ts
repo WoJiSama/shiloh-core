@@ -4,15 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import type { ModelStreamChunk, StreamingModelProvider } from '../../packages/plugin-sdk/contracts/agentKernel.js'
-import type { JarvisQuietHoursSettings } from '../../packages/plugin-sdk/contracts/jarvisSettings.js'
 import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
-import { createShilohJournalService } from '../../plugins/persona-living/modules/memory/infrastructure/shilohJournalService.js'
 import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
 import { openUnifiedSqliteDatabase } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteDatabase.js'
 import {
   createSqliteLivingMemoryStore,
-  formatDueOpenLoopPrompt,
   formatVibeSamplesForPrompt,
 } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteLivingMemoryStore.js'
 import {
@@ -20,6 +16,7 @@ import {
   getUnifiedSqliteSchemaVersion,
   UNIFIED_SQLITE_MIGRATIONS,
 } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteMigrations.js'
+import { statedVibePreferences } from '../../packages/core/butler/memory/domain/livingMemoryExtraction.js'
 import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 
 const agentId = 'shiloh-living-test'
@@ -28,31 +25,7 @@ const ownerDeviceScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, scope
 const groupAScope: UnifiedScopeKey = { trustDomain: 'public', agentId, scopeKind: 'group', scopeId: 'group-a' }
 const groupBScope: UnifiedScopeKey = { trustDomain: 'public', agentId, scopeKind: 'group', scopeId: 'group-b' }
 
-const defaultQuietHours: JarvisQuietHoursSettings = {
-  enabled: true,
-  sleepFrom: 23,
-  sleepTo: 7,
-  timezoneOffsetHours: 8,
-}
-
-function createFakeProvider(responder: (userPayload: string) => string): {
-  provider: StreamingModelProvider
-  calls: string[]
-} {
-  const calls: string[] = []
-  const provider: StreamingModelProvider = {
-    async *streamCompletion(request): AsyncIterable<ModelStreamChunk> {
-      const userMsg = request.messages.find(m => m.role === 'user')
-      const content = typeof userMsg?.content === 'string' ? userMsg.content : ''
-      calls.push(content)
-      yield { type: 'text_delta', delta: responder(content) }
-      yield { type: 'done', finishReason: 'stop' }
-    },
-  }
-  return { provider, calls }
-}
-
-test('schema v26 migrates cleanly from v1 on in-memory SQLite', () => {
+test('schema v28 migrates cleanly from v1 and drops legacy shiloh_journal_entries and open_loops', () => {
   const db = openUnifiedSqliteDatabase({ filename: ':memory:' })
   try {
     db.exec(`
@@ -68,20 +41,70 @@ test('schema v26 migrates cleanly from v1 on in-memory SQLite', () => {
     assert.equal(getUnifiedSqliteSchemaVersion(db), 1)
 
     const upgraded = applyUnifiedSqliteMigrations(db, 200)
-    assert.equal(upgraded, 26)
-    assert.equal(getUnifiedSqliteSchemaVersion(db), 26)
+    assert.equal(upgraded, 30)
+    assert.equal(getUnifiedSqliteSchemaVersion(db), 30)
 
     // Re-applying is idempotent
-    assert.equal(applyUnifiedSqliteMigrations(db, 300), 26)
+    assert.equal(applyUnifiedSqliteMigrations(db, 300), 30)
 
     const tables = (db.prepare(`
       SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (
         'open_loops', 'shiloh_inner_state', 'shiloh_journal_entries', 'vibe_feedback_samples'
       ) ORDER BY name
     `).all() as { name: string }[]).map(row => row.name)
-    assert.deepEqual(tables, ['open_loops', 'shiloh_inner_state', 'shiloh_journal_entries', 'vibe_feedback_samples'])
+    assert.deepEqual(tables, ['shiloh_inner_state', 'vibe_feedback_samples'])
   } finally {
     db.close()
+  }
+
+  // Upgrade path for an old database that already created shiloh_journal_entries and open_loops at v6
+  const legacyDb = openUnifiedSqliteDatabase({ filename: ':memory:' })
+  try {
+    legacyDb.exec(`
+      CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at INTEGER NOT NULL
+      );
+      CREATE TABLE shiloh_journal_entries (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        day_key TEXT NOT NULL,
+        entry_text TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX idx_journal_agent_day ON shiloh_journal_entries (agent_id, day_key DESC);
+      CREATE TABLE open_loops (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        scope_key TEXT NOT NULL,
+        trust_domain TEXT NOT NULL,
+        subject_id TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        context_excerpt TEXT NOT NULL DEFAULT '',
+        follow_up_after INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        source_message_id TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX idx_open_loops_due ON open_loops (agent_id, scope_key, subject_id, status, follow_up_after);
+      CREATE INDEX idx_open_loops_expires ON open_loops (status, expires_at);
+    `)
+    const pre27 = UNIFIED_SQLITE_MIGRATIONS.filter(m => m.version < 27)
+    for (const migration of pre27) {
+      legacyDb.exec(migration.sql)
+      legacyDb.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(migration.version, migration.name, 100)
+    }
+    assert.equal(applyUnifiedSqliteMigrations(legacyDb, 200), 30)
+    assert.equal(legacyDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'shiloh_journal_entries'").get(), undefined)
+    assert.equal(legacyDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_journal_agent_day'").get(), undefined)
+    assert.equal(legacyDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'open_loops'").get(), undefined)
+    assert.equal(legacyDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_open_loops_due'").get(), undefined)
+    assert.equal(legacyDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_open_loops_expires'").get(), undefined)
+  } finally {
+    legacyDb.close()
   }
 })
 
@@ -94,8 +117,7 @@ test('inner state updates atomically across connections and survives a restart',
     const left = first.living!
     const right = second.living!
     assert.equal(await left.getInnerState(agentId), null)
-    await left.recordOwnerReplied(agentId, 90)
-    assert.equal(await left.getInnerState(agentId), null)
+    assert.equal(await left.getEnergyMoodState(agentId), null)
     const slices = Array.from({ length: 10 }, (_, at) => ({ at, text: `slice ${at}` }))
     const mood = { updatedAt: 100, axes: { joy: 7, anger: 2, sorrow: 3, fear: 1 } }
     const state = await left.updateInnerState(agentId, 100, current => ({
@@ -106,7 +128,7 @@ test('inner state updates atomically across connections and survives a restart',
     await Promise.all([
       left.updateInnerState(agentId, 200, current => ({ ...current, dailyWakeCount: current.dailyWakeCount + 1 })),
       right.updateInnerState(agentId, 210, current => ({ ...current, dailyWakeCount: current.dailyWakeCount + 1 })),
-      right.recordOwnerReplied(agentId, 220),
+      right.updateEnergyMoodState(agentId, 220, current => ({ ...current, energy: 63 })),
     ])
     await assert.rejects(left.updateInnerState(agentId, 230, current => ({ ...current, agentId: 'other' })), /agentId/)
     await assert.rejects(left.upsertInnerState({ ...state, energy: Infinity }), /energy/)
@@ -115,130 +137,16 @@ test('inner state updates atomically across connections and survives a restart',
     const reopened = createSqliteUnifiedStorage({ filename })
     try {
       assert.deepEqual(await reopened.living!.getInnerState(agentId), {
-        ...state, consecutiveUnansweredOutreach: 0, dailyWakeCount: 2, updatedAt: 220,
+        ...state, energy: 63, dailyWakeCount: 2, updatedAt: 220,
       })
-      assert.equal((await reopened.living!.getInnerState('other'))?.energy, 0)
+      assert.deepEqual(await reopened.living!.getEnergyMoodState(agentId), { agentId, energy: 63, mood, updatedAt: 220 })
+      assert.equal((await reopened.living!.getEnergyMoodState('other'))?.energy, 0)
     } finally {
       await reopened.close()
     }
   } finally {
     await Promise.all([first.close(), second.close()])
     await rm(dir, { recursive: true, force: true })
-  }
-})
-
-test('open loops support dedupe, time windowing, trust-domain isolation, status transitions, expiry, and purge', async () => {
-  const db = openUnifiedSqliteDatabase({ filename: ':memory:' })
-  try {
-    applyUnifiedSqliteMigrations(db, 1_000)
-    const store = createSqliteLivingMemoryStore(db)
-
-    // Create owner open loop
-    const createdOwner = await store.createOpenLoop({
-      id: 'loop-owner-1',
-      agentId,
-      scope: ownerScope,
-      subjectId: 'owner-1',
-      topic: '明天面试',
-      contextExcerpt: '下午三点技术面',
-      followUpAfter: 2_000,
-      expiresAt: 10_000,
-      sourceMessageId: 'msg-1',
-      now: 1_000,
-    })
-    assert.equal(createdOwner.created, true)
-    assert.equal(createdOwner.record.status, 'open')
-
-    // Dedupe by normalized topic within active open loops for same (agentId, scopeKey, subjectId)
-    const duplicate = await store.createOpenLoop({
-      agentId,
-      scope: ownerScope,
-      subjectId: 'owner-1',
-      topic: '明天 面试！',
-      followUpAfter: 2_500,
-      expiresAt: 12_000,
-      now: 1_100,
-    })
-    assert.equal(duplicate.created, false)
-    assert.equal(duplicate.record.id, 'loop-owner-1')
-
-    // Create public open loops in group A and group B for same subjectId
-    const groupALoop = await store.createOpenLoop({
-      id: 'loop-group-a',
-      agentId,
-      scope: groupAScope,
-      subjectId: 'owner-1',
-      topic: '周末爬山',
-      followUpAfter: 2_000,
-      expiresAt: 8_000,
-      now: 1_000,
-    })
-    assert.equal(groupALoop.created, true)
-
-    await store.createOpenLoop({
-      id: 'loop-group-b',
-      agentId,
-      scope: groupBScope,
-      subjectId: 'owner-1',
-      topic: '项目汇报',
-      followUpAfter: 2_000,
-      expiresAt: 8_000,
-      now: 1_000,
-    })
-
-    // Before followUpAfter -> nothing due
-    assert.deepEqual(await store.listDueOpenLoops({ viewerScope: ownerScope, subjectId: 'owner-1', now: 1_999 }), [])
-    assert.deepEqual(await store.listDueOpenLoops({ viewerScope: groupAScope, subjectId: 'owner-1', now: 1_999 }), [])
-
-    // Strict isolation: owner viewer sees owner trustDomain across owner scopes (NOT public);
-    // public viewer sees ONLY exact scopeKey & public trustDomain
-    const ownerDue = await store.listDueOpenLoops({ viewerScope: ownerDeviceScope, subjectId: 'owner-1', now: 2_000 })
-    assert.deepEqual(ownerDue.map(l => l.id), ['loop-owner-1'])
-    const promptHint = formatDueOpenLoopPrompt(ownerDue[0]!)
-    assert.match(promptHint, /明天面试/u)
-    assert.match(promptHint, /下午三点技术面/u)
-
-    const groupADue = await store.listDueOpenLoops({ viewerScope: groupAScope, subjectId: 'owner-1', now: 2_000 })
-    assert.deepEqual(groupADue.map(l => l.id), ['loop-group-a'])
-
-    // At expiresAt -> no longer returned as due
-    assert.deepEqual(await store.listDueOpenLoops({ viewerScope: groupAScope, subjectId: 'owner-1', now: 8_000 }), [])
-
-    // Status transitions: mentioned -> resolved
-    const mentioned = await store.updateOpenLoopStatus('loop-owner-1', 'mentioned', 3_000)
-    assert.equal(mentioned?.status, 'mentioned')
-    assert.deepEqual(await store.listDueOpenLoops({ viewerScope: ownerScope, subjectId: 'owner-1', now: 3_100 }), [])
-
-    const resolved = await store.updateOpenLoopStatus('loop-owner-1', 'resolved', 3_200)
-    assert.equal(resolved?.status, 'resolved')
-
-    // Expiry sweep marks group A and group B expired at now=8_000, leaving resolved owner loop untouched
-    const expired = await store.expireDueOpenLoops(8_000)
-    assert.equal(expired.expiredCount, 2)
-    assert.equal(
-      (await store.listOpenLoops({ agentId, statuses: ['expired'] })).length,
-      2,
-    )
-    assert.equal(
-      (await store.listOpenLoops({ agentId, statuses: ['resolved'] }))[0]?.id,
-      'loop-owner-1',
-    )
-
-    // Purge by subject + scopeKey only deletes group A
-    const purgedGroupA = await store.purgeOpenLoopsBySubject({
-      agentId,
-      subjectId: 'owner-1',
-      scopeKey: serializeUnifiedScopeKey(groupAScope),
-    })
-    assert.equal(purgedGroupA.deletedCount, 1)
-    assert.equal((await store.listOpenLoops({ agentId, subjectId: 'owner-1' })).length, 2)
-
-    // Purge all remaining for subject
-    const purgedAll = await store.purgeOpenLoopsBySubject({ agentId, subjectId: 'owner-1' })
-    assert.equal(purgedAll.deletedCount, 2)
-    assert.deepEqual(await store.listOpenLoops({ agentId, subjectId: 'owner-1' }), [])
-  } finally {
-    db.close()
   }
 })
 
@@ -311,133 +219,47 @@ test('vibe feedback samples support CRUD, persona/scope filtering, enable toggle
   }
 })
 
-test('open loops do not resurrect mentioned or resolved topics before expiry and skip redacted subjects', async () => {
-  const storage = createSqliteUnifiedStorage({ filename: ':memory:', now: 1_000 })
+test('fallback vibe extraction requires durable feedback', async () => {
+  const storage = createSqliteUnifiedStorage({ filename: ':memory:' })
   try {
-    const living = storage.living!
-    const created = await living.createOpenLoop({
-      id: 'loop-dedupe-1',
-      agentId,
-      scope: ownerScope,
-      subjectId: 'owner-1',
-      topic: 'Dentist visit',
-      followUpAfter: 2_000,
-      expiresAt: 10_000,
-      now: 1_000,
-    })
-    assert.equal(created.created, true)
+    const source = async (text: string) => (await storage.working.appendMessage({
+      scope: ownerScope, senderId: 'owner', senderName: 'Owner', role: 'user', text, createdAt: 1,
+    })).record
+    const once = await source('这次别这么客气，直接说')
+    const separate = await source('以后再谈。别这么客气。')
+    const recurring = await source('以后别这么客气，直接说')
+    const results = statedVibePreferences(undefined, [once, separate, recurring])
+    assert.deepEqual(results.map(item => item.source.id), [recurring.id])
+  } finally {
+    await storage.close()
+  }
+})
 
-    await living.updateOpenLoopStatus('loop-dedupe-1', 'mentioned', 2_500)
-    const afterMentioned = await living.createOpenLoop({
-      agentId,
-      scope: ownerScope,
-      subjectId: 'owner-1',
-      topic: 'dentist visit!',
-      followUpAfter: 3_000,
-      expiresAt: 12_000,
-      now: 3_000,
-    })
-    assert.equal(afterMentioned.created, false)
-    assert.equal(afterMentioned.record.id, 'loop-dedupe-1')
-
-    await living.updateOpenLoopStatus('loop-dedupe-1', 'resolved', 3_500)
-    const afterResolved = await living.createOpenLoop({
-      agentId,
-      scope: ownerScope,
-      subjectId: 'owner-1',
-      topic: 'Dentist Visit',
-      followUpAfter: 4_000,
-      expiresAt: 14_000,
-      now: 4_000,
-    })
-    assert.equal(afterResolved.created, false)
-    assert.equal(afterResolved.record.id, 'loop-dedupe-1')
-
-    // After original expiresAt, the same topic may be created anew
-    const afterExpiry = await living.createOpenLoop({
-      id: 'loop-dedupe-2',
-      agentId,
-      scope: ownerScope,
-      subjectId: 'owner-1',
-      topic: 'Dentist Visit',
-      followUpAfter: 11_000,
-      expiresAt: 20_000,
-      now: 10_000,
-    })
-    assert.equal(afterExpiry.created, true)
-    assert.equal(afterExpiry.record.id, 'loop-dedupe-2')
-
-    // Redaction enforcement on listDueOpenLoops: scoped erased_before_at, scoped disabled, and global rule
-    const groupAScopeKey = serializeUnifiedScopeKey(groupAScope)
-    await living.createOpenLoop({
-      id: 'loop-ga-alice',
-      agentId,
-      scope: groupAScope,
-      subjectId: 'alice',
-      topic: 'Alice old topic',
-      followUpAfter: 2_000,
-      expiresAt: 20_000,
-      now: 1_000,
-    })
-    await living.createOpenLoop({
-      id: 'loop-gb-alice',
-      agentId,
-      scope: groupBScope,
-      subjectId: 'alice',
-      topic: 'Alice group B topic',
-      followUpAfter: 2_000,
-      expiresAt: 20_000,
-      now: 1_000,
-    })
-    await storage.longTerm.recordRedaction({
-      agentId,
-      subjectId: 'alice',
-      scopeKey: groupAScopeKey,
-      disabled: false,
-      erasedBeforeAt: 1_500,
-      updatedAt: 1_500,
-    })
-    assert.deepEqual(
-      await living.listDueOpenLoops({ viewerScope: groupAScope, subjectId: 'alice', now: 3_000 }),
-      [],
-    )
-    // Group B unaffected by Group A scoped redaction
-    assert.deepEqual(
-      (await living.listDueOpenLoops({ viewerScope: groupBScope, subjectId: 'alice', now: 3_000 })).map(l => l.id),
-      ['loop-gb-alice'],
-    )
-    // Newer loop created after erasedBeforeAt in Group A IS visible until disabled = true
-    await living.createOpenLoop({
-      id: 'loop-ga-alice-new',
-      agentId,
-      scope: groupAScope,
-      subjectId: 'alice',
-      topic: 'Alice new topic',
-      followUpAfter: 2_500,
-      expiresAt: 20_000,
-      now: 2_000,
-    })
-    assert.deepEqual(
-      (await living.listDueOpenLoops({ viewerScope: groupAScope, subjectId: 'alice', now: 3_000 })).map(l => l.id),
-      ['loop-ga-alice-new'],
-    )
-    // Global disabled rule hides loops across all scopes
-    await storage.longTerm.recordRedaction({
-      agentId,
-      subjectId: 'alice',
-      scopeKey: null,
-      disabled: true,
-      erasedBeforeAt: 0,
-      updatedAt: 3_000,
-    })
-    assert.deepEqual(
-      await living.listDueOpenLoops({ viewerScope: groupAScope, subjectId: 'alice', now: 3_000 }),
-      [],
-    )
-    assert.deepEqual(
-      await living.listDueOpenLoops({ viewerScope: groupBScope, subjectId: 'alice', now: 3_000 }),
-      [],
-    )
+test('vibe sample capacity includes disabled records and evicts the oldest automatic sample', async () => {
+  const storage = createSqliteUnifiedStorage({ filename: ':memory:' })
+  try {
+    const store = storage.living!
+    const sample = (id: string, at: number) => ({ id, agentId, preferredExample: `表达 ${id}`, createdAt: at })
+    for (const [id, at] of [['old', 1], ['new', 2]] as const) {
+      await storage.working.appendMessage({
+        id, scope: ownerScope, senderId: 'owner', senderName: 'Owner', role: 'user', text: '以后用这个语气', createdAt: at,
+      })
+      await store.saveVibeSample({ ...sample(id + '-vibe', at), scopeKind: 'owner', sourceMessageId: id, enabled: false })
+    }
+    for (let index = 0; index < 48; index++) await store.saveVibeSample({ ...sample(String(index), 3), enabled: false })
+    const original = await store.saveVibeSample({ ...sample('duplicate', 3), preferredExample: ' 表达 ０！ ' })
+    assert.equal(original.id, '0')
+    await store.saveVibeSample(sample('manual-49', 4))
+    const retained = await store.listVibeSamples({ agentId, limit: 100 })
+    assert.equal(retained.length, 50)
+    assert.equal(retained.some(item => item.id === 'old-vibe'), false)
+    assert.equal(retained.some(item => item.id === 'new-vibe'), true)
+    await assert.rejects(store.saveVibeSample({ ...sample('new-vibe', 5), scopeKind: 'group' }), /vibe_sample_scope_invalid/u)
+    const edited = await store.saveVibeSample({ ...sample('new-vibe', 5), note: '编辑' })
+    assert.equal(edited.sourceMessageId, 'new')
+    await store.saveVibeSample(sample('manual-50', 5))
+    await assert.rejects(store.saveVibeSample(sample('manual-51', 6)), /vibe_sample_capacity/u)
+    assert.equal((await store.listVibeSamples({ agentId, limit: 100 })).length, 50)
   } finally {
     await storage.close()
   }
@@ -516,27 +338,6 @@ test('storage.redactSubject atomically scrubs long-term memory, open loops, work
       now: 1_000,
     })
 
-    await storage.living!.createOpenLoop({
-      id: 'loop-alice-a',
-      agentId,
-      scope: groupAScope,
-      subjectId: 'alice',
-      topic: 'Matcha workshop',
-      followUpAfter: 2_000,
-      expiresAt: 20_000,
-      now: 1_000,
-    })
-    await storage.living!.createOpenLoop({
-      id: 'loop-alice-b',
-      agentId,
-      scope: groupBScope,
-      subjectId: 'alice',
-      topic: 'Group B workshop',
-      followUpAfter: 2_000,
-      expiresAt: 20_000,
-      now: 1_000,
-    })
-
     await storage.working.appendMessage({
       scope: groupAScope,
       senderId: 'alice',
@@ -590,7 +391,7 @@ test('storage.redactSubject atomically scrubs long-term memory, open loops, work
     })
     assert.deepEqual(result, {
       longTermRedacted: 1,
-      openLoopsDeleted: 1,
+      openLoopsDeleted: 0,
       workingPurged: 1,
       commitmentsCancelled: 1,
     })
@@ -604,9 +405,6 @@ test('storage.redactSubject atomically scrubs long-term memory, open loops, work
     assert.equal(scrubbed?.provenance.excerpt, undefined)
     assert.deepEqual(await storage.longTerm.hybridSearch({ viewerScope: groupAScope, queryText: 'matcha', now: 3_000 }), [])
     assert.equal((await storage.longTerm.getEntry(otherScopeLtm.id))?.status, 'active')
-
-    assert.deepEqual(await storage.living!.listOpenLoops({ agentId, scopeKey: scopeKeyA }), [])
-    assert.equal((await storage.living!.listOpenLoops({ agentId, scopeKey: scopeKeyB })).length, 1)
 
     const remainingMsgs = await storage.working.listRecentMessages(groupAScope, { now: 3_000 })
     assert.deepEqual(remainingMsgs.map(m => m.senderId), ['bob'])
@@ -642,145 +440,5 @@ test('storage.redactSubject atomically scrubs long-term memory, open loops, work
     assert.equal((await storage.longTerm.getEntry('ltm-alice-b-emb'))?.embedding, null)
   } finally {
     await storage.close()
-  }
-})
-
-test('shilohJournalService generates grounded daily journal, enforces idempotency, screens secrets, respects quiet hours, and skips empty days', async () => {
-  const storage = createSqliteUnifiedStorage({ filename: ':memory:', now: 1_000 })
-  const db = openUnifiedSqliteDatabase({ filename: ':memory:' })
-  try {
-    applyUnifiedSqliteMigrations(db, 1_000)
-    const livingMemory = createSqliteLivingMemoryStore(db)
-    const fake = createFakeProvider(() =>
-      JSON.stringify({
-        entry: '今天陪主人整理了书架，也把晚间复盘的提醒收尾了。能把这些小事一件件记住，感觉很踏实。',
-        mood: 'warm',
-      }),
-    )
-
-    // 2026-06-15 22:00 UTC+8 = 2026-06-15T14:00:00Z
-    const eveningMs = Date.parse('2026-06-15T14:00:00Z')
-    // 2026-06-15 23:30 UTC+8 = quiet hours
-    const quietMs = Date.parse('2026-06-15T15:30:00Z')
-
-    const service = createShilohJournalService({
-      livingMemory,
-      storage,
-      agentId,
-      ownerScope,
-      getQuietHours: () => defaultQuietHours,
-      modelProvider: fake.provider,
-      resolveModel: () => 'test-model',
-      allowsText: text => !text.includes('SECRET_TOKEN'),
-      listRecentGoalFindings: async () => ['发现书架整理进度已到 100%'],
-      now: () => eveningMs,
-    })
-
-    // 1. Empty day skips gracefully without calling model
-    const emptyService = createShilohJournalService({
-      livingMemory,
-      storage,
-      agentId,
-      ownerScope,
-      getQuietHours: () => defaultQuietHours,
-      modelProvider: fake.provider,
-      resolveModel: () => 'test-model',
-      now: () => eveningMs,
-    })
-    assert.equal(await emptyService.generateTodayJournal(), null)
-    assert.equal(fake.calls.length, 0)
-
-    // 2. Seed real owner evidence including one secret message that must be filtered out
-    await storage.working.appendMessage({
-      scope: ownerScope,
-      senderId: 'owner-1',
-      senderName: 'Owner',
-      role: 'user',
-      text: '今天终于把书架整理好了',
-      createdAt: eveningMs - 3_600_000,
-    })
-    await storage.working.appendMessage({
-      scope: ownerScope,
-      senderId: 'owner-1',
-      senderName: 'Owner',
-      role: 'user',
-      text: '我的密码是 SECRET_TOKEN',
-      createdAt: eveningMs - 1_800_000,
-    })
-    const cm = await storage.commitments.create({
-      id: 'cm-done-1',
-      agentId,
-      trustDomain: 'owner',
-      target: ownerScope,
-      createdBy: 'owner-1',
-      kind: 'reminder',
-      riskTier: 'L1_SAFE_WRITE',
-      title: '晚间复盘提醒',
-      payloadJson: '{}',
-      scheduleAt: eveningMs - 7_200_000,
-      now: eveningMs - 7_200_000,
-    })
-    assert.equal(cm.created, true)
-    await storage.commitments.claimDue({
-      id: 'cm-done-1',
-      now: eveningMs - 600_000,
-      leaseOwner: 'worker-1',
-      leaseDurationMs: 60_000,
-    })
-    await storage.commitments.complete({
-      id: 'cm-done-1',
-      leaseOwner: 'worker-1',
-      now: eveningMs - 500_000,
-    })
-    await storage.longTerm.upsertEntry({
-      scope: ownerScope,
-      kind: 'episode',
-      subjectId: 'owner-1',
-      content: '主人说最近晚上睡得比上周好一些',
-      epistemic: 'reported',
-      provenance: { sourceScopeKey: serializeUnifiedScopeKey(ownerScope), occurredAt: eveningMs - 1_200_000 },
-      now: eveningMs - 1_200_000,
-    })
-
-    // 3. Quiet hours suppresses non-forced generation
-    assert.equal(await service.generateTodayJournal({ now: quietMs }), null)
-    assert.equal(fake.calls.length, 0)
-
-    // 4. Generate today's journal: secret is screened out BEFORE reaching model prompt
-    const entry = await service.generateTodayJournal()
-    assert.ok(entry)
-    assert.equal(entry.dayKey, '2026-06-15')
-    assert.equal(entry.mood, 'warm')
-    assert.match(entry.entryText, /书架/u)
-    assert.equal(fake.calls.length, 1)
-    assert.equal(fake.calls[0]?.includes('SECRET_TOKEN'), false)
-    assert.match(fake.calls[0] ?? '', /整理好了/u)
-
-    // 5. Daily idempotency returns persisted entry without re-calling model
-    const replay = await service.generateTodayJournal()
-    assert.equal(replay?.id, entry.id)
-    assert.equal(fake.calls.length, 1)
-
-    // 6. Verify output secret screening: if model leaks secret, fallback safe text is saved instead
-    const leakingFake = createFakeProvider(() => JSON.stringify({ entry: '偷偷记下 SECRET_TOKEN', mood: 'cozy' }))
-    const leakService = createShilohJournalService({
-      livingMemory,
-      storage,
-      agentId,
-      ownerScope,
-      getQuietHours: () => defaultQuietHours,
-      modelProvider: leakingFake.provider,
-      resolveModel: () => 'test-model',
-      allowsText: text => !text.includes('SECRET_TOKEN'),
-      now: () => eveningMs,
-    })
-    const regenerated = await leakService.generateTodayJournal({ force: true })
-    assert.ok(regenerated)
-    assert.equal(regenerated.entryText.includes('SECRET_TOKEN'), false)
-    assert.equal(regenerated.id, entry.id) // upsert preserved day_key id
-    assert.equal((await service.listEntries(10)).length, 1)
-  } finally {
-    await storage.close()
-    db.close()
   }
 })

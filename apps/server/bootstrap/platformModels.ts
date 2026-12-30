@@ -306,9 +306,10 @@ export async function openPlatformModels(options: {
           return {kind:'success',amount:1,value:{image:result.data}}
         },routeMatches)
     },
-    async ownerQueryEmbedding(input: string, requested: AbortSignal) {
+    ownerEmbeddingConfigured: allowOwnerEmbedding,
+    async ownerQueryEmbedding(input: string, requested: AbortSignal, purpose: 'query' | 'memory' = 'query') {
       // Enabling group retrieval must never opt private messages into remote processing.
-      if (!allowOwnerEmbedding || !input.trim() || input.length > 512 || !allowsText(input)) return
+      if (!allowOwnerEmbedding || !input.trim() || input.length > (purpose === 'memory' ? 2000 : 512) || !allowsText(input)) return
       const stop = requestSignal(requested, 5000)
       stop.throwIfAborted()
       const ref = 'config:semanticMemory.embedding:0'

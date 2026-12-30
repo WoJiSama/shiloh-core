@@ -10,8 +10,8 @@ import {
   createMoodPersonaExtension,
   createQzonePersonaExtension,
   createRhythmPersonaExtension,
-} from '../../apps/server/modules/persona/infrastructure/builtinPersonaExtensions.js'
-import { createPersonaExtensionPipeline } from '../../apps/server/modules/persona/infrastructure/personaExtensionPipeline.js'
+} from '../../plugins/persona-living/builtinPersonaExtensions.js'
+import { createPersonaExtensionPipeline } from '../../plugins/persona-living/personaExtensionPipeline.js'
 
 const NOW = Date.UTC(2026, 11, 2, 18)
 const MINUTE_MS = 60_000

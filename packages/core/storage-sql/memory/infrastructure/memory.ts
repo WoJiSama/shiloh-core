@@ -2,7 +2,7 @@ import type { DataScope, SqlDatabase, SqlExecutor } from '../../../contracts/per
 import type { CommitmentRecord, LongTermMemoryEntry, MemoryRedactionRule, UnifiedStoragePort,
   WorkingMessageRecord, WorkingSessionRecord } from '../../../../plugin-sdk/contracts/unifiedStorage.js'
 import { isDeepStrictEqual } from 'node:util'
-import type { OpenLoopRecord, ShilohInnerState, ShilohJournalEntry, VibeFeedbackSample } from '../../../../plugin-sdk/contracts/livingMemory.js'
+import type { ShilohInnerState, VibeFeedbackSample } from '../../../../plugin-sdk/contracts/livingMemory.js'
 import { isEntryRedactedByRules } from '../../../../plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
 import { createCommitments } from './commitments.js'
 import { createLiving } from './living.js'
@@ -20,9 +20,7 @@ export interface MemorySnapshot {
   readonly entries?: readonly LongTermMemoryEntry[]
   readonly redactions?: readonly MemoryRedactionRule[]
   readonly commitments?: readonly CommitmentRecord[]
-  readonly openLoops?: readonly OpenLoopRecord[]
   readonly innerStates?: readonly ShilohInnerState[]
-  readonly journals?: readonly ShilohJournalEntry[]
   readonly vibes?: readonly VibeFeedbackSample[]
 }
 
@@ -31,13 +29,13 @@ function importedCommitment(commitment: CommitmentRecord): CommitmentRecord {
   const shouldFreeze = !terminal && (commitment.status === 'executing' || commitment.executionClass === 'unclassified' ||
     (commitment.status === 'claimed' && commitment.riskTier === 'L2_CONFIRM_REQUIRED'))
   const status = shouldFreeze ? 'unknown' : commitment.status === 'claimed' ? 'pending' : commitment.status
-  return { ...commitment, status, leaseOwner: null, leaseUntil: null,
+  return { ...commitment, imported: true, platformDispatch: false, status, leaseOwner: null, leaseUntil: null,
     failureReason: shouldFreeze ? 'migration_requires_reconciliation' : commitment.failureReason,
     version: commitment.version + (status === commitment.status ? 0 : 1) }
 }
 
-export function createSqlMemoryStorage(db: SqlDatabase, scope: DataScope) {
-  const ctx = createContext(db, scope)
+export function createSqlMemoryStorage(db: SqlDatabase, scope: DataScope, authorizeWrite?: (sql: SqlExecutor) => Promise<void>) {
+  const ctx = createContext(db, scope, authorizeWrite)
   const working = createWorking(ctx)
   const longTerm = createLongTerm(ctx)
   const commitments = createCommitments(ctx)
@@ -46,33 +44,18 @@ export function createSqlMemoryStorage(db: SqlDatabase, scope: DataScope) {
   const owns = (value: WorkingSessionRecord['scope'], agentId: string) =>
     value.trustDomain === 'owner' && value.ownerUserId === scope.ownerUserId && value.agentId === agentId
   type OwnerMutation = Mutation & ({ action: 'delete' } | { action: 'edit'; content: string;
-    kind?: LongTermMemoryEntry['kind']; importance?: number; tags?: readonly string[] } |
-    { action: 'loop'; status: 'open' | 'resolved' | 'expired'; expectedUpdatedAt?: number })
+    kind?: LongTermMemoryEntry['kind']; importance?: number; tags?: readonly string[] })
   async function mutateOwnerData(input: OwnerMutation, authorize: (tx: SqlExecutor) => Promise<void>) {
     return ctx.write(async tx => {
       const generation = await ctx.generation(tx, input.agentId)
       const missing = { outcome: 'not_found' } as const
       const conflict = { outcome: 'conflict' } as const
-      if (input.action === 'loop') {
-        const loop = await ctx.get<OpenLoopRecord>(tx, tables.loops, input.id)
-        if (!loop || !owns(loop.scope, input.agentId) || loop.agentId !== input.agentId || loop.trustDomain !== 'owner' ||
-          living.blocked(loop, await living.getRules(tx, input.agentId))) return missing
-        if ((input.expectedDeletionGeneration !== undefined && input.expectedDeletionGeneration !== generation) ||
-          (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== loop.updatedAt)) return conflict
-        if (loop.status === input.status) return { outcome: 'loop', loop } as const
-        if (loop.expiresAt <= input.now && input.status !== 'expired') return conflict
-        if (loop.status === 'expired' && input.status !== 'open') return conflict
-        if (loop.status === 'resolved' && input.status !== 'open') return conflict
-        const next = { ...loop, status: input.status, updatedAt: Math.max(loop.updatedAt + 1, input.now) }
-        await authorize(tx)
-        await living.saveLoop(tx, next)
-        return { outcome: 'loop', loop: next } as const
-      }
       const entry = await longTerm.find(tx, input.id)
       if (!entry || !owns(entry.scope, input.agentId) || entry.status === 'redacted' ||
         isEntryRedactedByRules(entry, await longTerm.rules(tx, input.agentId))) return missing
       if ((input.expectedVersion !== undefined && input.expectedVersion !== entry.version) ||
         (input.expectedDeletionGeneration !== undefined && input.expectedDeletionGeneration !== generation)) return conflict
+      if (entry.status === 'superseded') return conflict
       if (input.action === 'edit' && (entry.status !== 'active' || (entry.expiresAt !== null && entry.expiresAt <= input.now))) return conflict
       await authorize(tx)
       if (input.action === 'delete') {
@@ -102,7 +85,6 @@ export function createSqlMemoryStorage(db: SqlDatabase, scope: DataScope) {
       if (scene && scene.scope.agentId !== input.agentId) throw new Error('Redaction scene belongs to another agent')
       const scopeKey = scene?.scopeKey ?? null
       const { redactedEntries } = await longTerm.purge(sql, input.agentId, input.subjectId, scopeKey, input.now, input.disabled ?? true)
-      const { deletedCount } = await living.purge(sql, input.agentId, input.subjectId, scopeKey)
       const sourceMessages = new Set((await ctx.rows<WorkingMessageRecord>(sql, tables.messages, ' AND agent_id = ?', [digest(input.agentId)]))
         .map(row => row.value).filter(value => value.senderId === input.subjectId && (scopeKey === null || value.scopeKey === scopeKey))
         .map(value => value.id))
@@ -111,7 +93,7 @@ export function createSqlMemoryStorage(db: SqlDatabase, scope: DataScope) {
       }
       const { deletedMessages } = await working.purge(sql, input.agentId, input.subjectId, scopeKey)
       const { cancelled } = await commitments.purge(sql, input.agentId, input.subjectId, scopeKey, input.now)
-      return { longTermRedacted: redactedEntries, openLoopsDeleted: deletedCount, workingPurged: deletedMessages, commitmentsCancelled: cancelled }
+      return { longTermRedacted: redactedEntries, openLoopsDeleted: 0, workingPurged: deletedMessages, commitmentsCancelled: cancelled }
     }),
     health: () => ctx.read(async sql => {
       async function count(table: string, state?: string) {
@@ -215,6 +197,9 @@ export function createSqlMemoryStorage(db: SqlDatabase, scope: DataScope) {
         if (target.scope.agentId !== commitment.agentId || target.scope.trustDomain !== commitment.trustDomain) {
           throw new Error('Memory snapshot contains a commitment scene mismatch')
         }
+        if (await commitments.isRetired(sql, commitment.agentId, commitment.id, commitment.idempotencyKey)) {
+          throw new Error('Memory snapshot refers to a retired commitment')
+        }
         await insert(tables.commitments, commitment.id)
         const routeValid = commitment.kind !== 'deferred_action' ? commitment.executionClass === 'reminder'
           : commitment.executionClass !== 'reminder'
@@ -222,24 +207,10 @@ export function createSqlMemoryStorage(db: SqlDatabase, scope: DataScope) {
         await commitments.save(sql, importedCommitment(commitment))
         agents.add(commitment.agentId)
       }
-      for (const loop of snapshot.openLoops ?? []) {
-        const target = verifyScene(loop)
-        if (loop.agentId !== target.scope.agentId || loop.trustDomain !== target.scope.trustDomain ||
-          living.blocked(loop, await living.getRules(sql, loop.agentId))) throw new Error('Memory snapshot contains an invalid or redacted open loop')
-        await insert(tables.loops, loop.id)
-        await living.saveLoop(sql, loop)
-        agents.add(loop.agentId)
-      }
       for (const state of snapshot.innerStates ?? []) {
         await insert(tables.inner, digest(state.agentId))
         await living.saveInner(sql, state)
         agents.add(state.agentId)
-      }
-      for (const journal of snapshot.journals ?? []) {
-        validateId(journal.id)
-        await insert(tables.journal, key(journal.agentId, journal.dayKey))
-        await living.saveJournal(sql, journal)
-        agents.add(journal.agentId)
       }
       for (const vibe of snapshot.vibes ?? []) {
         await insert(tables.vibes, vibe.id)
@@ -269,12 +240,13 @@ export function createSqlMemoryStorage(db: SqlDatabase, scope: DataScope) {
         await matches(tables.messages, snapshot.messages, value => value.id) &&
         await matches(tables.rules, snapshot.redactions, value => ctx.ruleId(value.agentId, value.subjectId, value.scopeKey)) &&
         await matches(tables.commitments, snapshot.commitments, value => value.id, importedCommitment) &&
-        await matches(tables.loops, snapshot.openLoops, value => value.id) &&
-        await matches(tables.journal, snapshot.journals, value => key(value.agentId, value.dayKey)) &&
         await matches(tables.vibes, snapshot.vibes, value => value.id) &&
         await matches(tables.inner, snapshot.innerStates, value => digest(value.agentId))
     })
   }
-  return { ...store, importSnapshot, verifySnapshot, mutateOwnerData }
+  function forAuthorizedWrites(authorize: (sql: SqlExecutor) => Promise<void>): UnifiedStoragePort {
+    return createSqlMemoryStorage(db, scope, authorize)
+  }
+  return { ...store, importSnapshot, verifySnapshot, mutateOwnerData, forAuthorizedWrites }
 }
 export const createSqlUnifiedStorage = createSqlMemoryStorage

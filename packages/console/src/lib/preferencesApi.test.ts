@@ -75,19 +75,7 @@ const settingsSnapshot: JarvisSettingsSnapshot = {
     requireWakeWord: true,
     bargeInEnabled: true
   },
-  personaExtensions: { mood: false, rhythm: true, lifeInterests: true },
   qqOwnerMemorySync: false,
-  zones: [
-    {
-      id: 'home',
-      name: '家',
-      kind: 'home',
-      latitude: 31.2,
-      longitude: 121.5,
-      radiusMeters: 100,
-      exitHysteresisMeters: 30
-    }
-  ],
   pushChannels: [
     {
       id: 'phone',
@@ -500,9 +488,7 @@ describe('JarvisSettingsPanel', () => {
         settings: {
           quietHours: { ...settingsSnapshot.quietHours, enabled: true, sleepFrom: 22 },
           doNotDisturb: true,
-          personaExtensions: settingsSnapshot.personaExtensions,
           voice: { ...settingsSnapshot.voice, bargeInEnabled: false },
-          zones: settingsSnapshot.zones,
           pushChannels: settingsSnapshot.pushChannels,
           qqOwnerMemorySync: false
         }

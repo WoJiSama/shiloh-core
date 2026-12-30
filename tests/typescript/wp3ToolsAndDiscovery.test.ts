@@ -298,7 +298,7 @@ test('discovery is inactive at or below the threshold and with an unset or inval
 
 test('discovery unlocks matching device and MCP tools for subsequent rounds of the current turn', async t => {
   const active = Array.from({ length: 4 }, (_, index) => readTool(`active_${index}`))
-  const core = ['jarvis_current_time', 'shiloh_list_goals', 'webParserTool'].map(name => readTool(name))
+  const core = ['jarvis_current_time', 'shiloh_group_digest', 'webParserTool'].map(name => readTool(name))
   const device = readTool('device__living_2eroom__measure', { description: 'Read thermal status', deviceTool: true, deviceId: 'living.room' })
   const mcp = readTool('mcp_inventory_gateway_lookup', { description: 'Find equipment' })
   const extension = readTool('excelWorkbookTool')

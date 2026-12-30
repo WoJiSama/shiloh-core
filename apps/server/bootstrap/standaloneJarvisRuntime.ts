@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { types } from 'node:util'
 import { createStandaloneChannelActions } from './standaloneChannelActions.js'
+import { ownerCommitmentConsole } from './ownerCommitmentConsole.js'
 import { createNotificationPolicy } from './notificationPolicy.js'
 import { createStandaloneExperience } from './standaloneExperience.js'
 import { createStandaloneIdleQuota } from './standaloneIdleQuota.js'
@@ -16,9 +17,9 @@ import type { PluginHost } from '../../../packages/core/control-plane/extensions
 import { AGENT_CONSOLE_SERVICES, AgentConsoleError, type AgentConsoleService } from '../../../packages/core/contracts/agentConsole.js'
 import type { AgentDiagnosticDetails, AgentDiagnosticScope } from '../../../packages/plugin-sdk/contracts/agentDiagnostics.js'
 import type { AgentKernel, KernelToolContext, KernelTurnInput, KernelTurnTraceStorePort, StreamingModelProvider } from '../../../packages/plugin-sdk/contracts/agentKernel.js'
-import type { ButlerGoalTrackerPort, ButlerReflectionServicePort, QqGroupGovernanceEnginePort } from '../../../packages/plugin-sdk/contracts/butlerAutonomy.js'
+import { createSqliteGroupGovernanceStore } from '../../../packages/core/storage-sqlite/storage/infrastructure/sqliteGroupGovernanceStore.js'
+import type { GroupGovernanceBinding, QqGroupGovernanceEnginePort } from '../../../packages/plugin-sdk/contracts/butlerAutonomy.js'
 import type {
-  ButlerBriefingServicePort,
   ButlerMemoryConsolidatorPort,
   McpKernelBridgePort,
   UnifiedEmbeddingPort,
@@ -38,7 +39,6 @@ import {
   DEFAULT_QQ_KERNEL_SETTINGS,
   buildKernelPersonaSystemPrompt,
   createAgentKernel,
-  createButlerBriefingService,
   createButlerMemoryConsolidator,
   createCrossDeviceOrchestrator,
   createDeviceNodeGateway,
@@ -69,7 +69,7 @@ import {
 import { buildPersonaParticipationPrompt, resolvePersonaName as personaDisplayName, type PersonaText } from '../../../packages/plugin-sdk/modules/conversation/domain/personaSource.js'
 import { sanitizeFinalReplyText } from '../../../packages/plugin-sdk/modules/conversation/domain/replySanitizer.js'
 import { allowsCompanionIdentifier, companionDisplayText, companionToolLabel } from '../../../packages/plugin-sdk/modules/devices/domain/companionPresentation.js'
-import { createShilohMoodService, type ShilohMoodSnapshot } from '../modules/devices/infrastructure/shilohMoodService.js'
+import { createShilohMoodService, type ShilohMoodSnapshot } from '../../../plugins/persona-living/shilohMoodService.js'
 import type { ArtifactAuthorization, ArtifactService } from '../../../packages/core/contracts/artifact.js'
 import { createSqliteArtifactService } from '../../../packages/core/storage-sqlite/storage/infrastructure/sqliteArtifactService.js'
 import { createExecutionStore, type ExecutionStore } from '../../../packages/core/storage-sqlite/storage/infrastructure/sqliteExecutionStore.js'
@@ -91,35 +91,26 @@ import { createMcpKernelBridge } from '../../../packages/core/control-plane/exte
 import { screenKernelTraceIdentifier } from '../../../packages/plugin-sdk/modules/kernel/domain/kernelOutput.js'
 import { storedRemoteApprovalSummary } from '../../../packages/core/kernel/domain/remoteApproval.js'
 import { isWithinOwnerQuietHours } from '../../../packages/plugin-sdk/modules/shared/domain/quietHours.js'
-import { createButlerGoalTracker } from '../../../packages/core/butler/kernel/infrastructure/butlerGoalTracker.js'
-import { createButlerReflectionService } from '../../../packages/core/butler/memory/infrastructure/butlerReflectionService.js'
-import { createShilohJournalService, type ShilohJournalService } from '../../../plugins/persona-living/modules/memory/infrastructure/shilohJournalService.js'
 import { createUnifiedEmbeddingAdapter, type UnifiedEmbeddingConfig } from '../modules/memory/infrastructure/unifiedEmbeddingAdapter.js'
 import { createAgentSecretTextCheck, type AgentSecretTextCheck } from '../../../plugins/channel-qq/modules/messaging/infrastructure/agentSecretText.js'
 import { resolveChatCompletionUrl } from '../modules/models/domain/chatCompletionUrl.js'
 import { listLifeInterests } from '../../../plugins/persona-living/modules/living/infrastructure/lifeInterestSources.js'
-import { createShilohInnerLifeEngine, type InnerLifeOptions } from '../modules/living/infrastructure/shilohInnerLifeEngine.js'
-import { createLivingStatePersonaExtension } from '../modules/persona/infrastructure/builtinPersonaExtensions.js'
-import { resolveGroupPolicy } from '../../../plugins/channel-qq/modules/qqChannel/domain/qqParticipationPolicy.js'
-import type { DeliveryReceipt } from '../../../packages/plugin-sdk/contracts/delivery.js'
+import { createLivingStatePersonaExtension } from '../../../plugins/persona-living/builtinPersonaExtensions.js'
 import { mapMoodTagToAxesDelta, type ExtendedMoodTag } from '../../../packages/plugin-sdk/modules/persona/domain/moodTagParser.js'
 import { createPersonaVoiceRenderer } from '../modules/persona/infrastructure/personaVoiceRenderer.js'
-import { createQqGroupGovernanceEngine } from '../modules/qqChannel/infrastructure/qqGroupGovernanceEngine.js'
+import { createQqGroupGovernanceEngine } from '../../../plugins/channel-qq/qqGroupGovernanceEngine.js'
 import type { AgentDiagnosticInput, AgentDiagnostics } from '../../../plugins/channel-qq/modules/runtime/infrastructure/agentDiagnostics.js'
 import { applyMoodUpdate, type MoodAxis, MOOD_HALF_LIFE_MS } from '../../../packages/plugin-sdk/modules/persona/domain/mood.js'
 import { parseUnifiedScopeKey, serializeUnifiedScopeKey } from '../../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
 import {
   createFileJarvisSettingsStore,
-  DEFAULT_BUTLER_BRIEFING_SETTINGS,
   DEFAULT_BUTLER_MEMORY_SETTINGS,
-  DEFAULT_GOAL_TRACKING_SETTINGS,
   DEFAULT_GROUP_GOVERNANCE_SETTINGS,
   DEFAULT_JARVIS_SETTINGS,
   DEFAULT_PERSONA_BINDING_SETTINGS,
-  DEFAULT_WEEKLY_REFLECTION_SETTINGS,
 } from '../modules/storage/infrastructure/jarvisSettingsStore.js'
 import { openSqliteDeviceStores } from '../../../packages/core/storage-sqlite/storage/infrastructure/sqliteDeviceStore.js'
-import { formatDueOpenLoopPrompt, formatVibeSamplesForPrompt } from '../../../packages/core/storage-sqlite/storage/infrastructure/sqliteLivingMemoryStore.js'
+import { formatKernelVibeSamples, selectKernelVibeSamples } from '../modules/persona/domain/kernelPersonaPrompt.js'
 import { createSqliteUnifiedStorage } from '../../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 import type { AgentMcpTools, openAgentMcpTools } from '../../../packages/core/control-plane/tools/infrastructure/agentMcpTools.js'
 import { createStandaloneJarvisEventStreamService } from './standaloneAgentConsoleEvents.js'
@@ -162,6 +153,7 @@ export interface StandaloneJarvisRuntimeOptions {
   readonly chatPool?: ModelPool<StandaloneJarvisBackendConfig>
   readonly participationPool?: ModelPool<StandaloneJarvisBackendConfig> | undefined
   readonly resolveParticipationBackend?: () => StandaloneJarvisBackendConfig
+  readonly embeddingGroupOnly?: boolean
   readonly resolveEmbeddingBackend?: () => UnifiedEmbeddingConfig | null | undefined
   readonly hostMcp?: AgentMcpTools
   readonly openMcpTools?: typeof openAgentMcpTools
@@ -171,14 +163,8 @@ export interface StandaloneJarvisRuntimeOptions {
   readonly env?: Readonly<Record<string, string | undefined>>
   readonly sendQqOwnerText?: (text: string, signal?: AbortSignal, source?: { accountId: string; agentId: string }) =>
     Promise<boolean | void | 'unknown' | 'unavailable'>
-  readonly lifeSources?: InnerLifeOptions['sources']
-  readonly lifeQzone?: InnerLifeOptions['qzone']
-  readonly lifeGroup?: (scope: UnifiedScopeKey) => {
-    accountId: string; groupId: string; personaId: string
-    isCurrent(): boolean
-    send(text: string, signal: AbortSignal, current: () => boolean): Promise<DeliveryReceipt>
-  } | undefined
   readonly qqNaturalDelayEnabled?: boolean
+  readonly resolveGovernanceBindings?: (groupId: string) => readonly GroupGovernanceBinding[]
   readonly qqAgentIds?: readonly string[]
   readonly qqLegacyScopeOwner?: { readonly accountId: string; readonly agentId: string } | null
   readonly allowQqGroupPersonaOverride?: boolean
@@ -219,11 +205,6 @@ export interface StandaloneJarvisRuntime {
   readonly extensionRegistry?: CapabilityExtensionRegistry
   readonly embeddingPort: UnifiedEmbeddingPort
   readonly memoryConsolidator: ButlerMemoryConsolidatorPort
-  readonly briefingService: ButlerBriefingServicePort & { waitForIdle(): Promise<void> }
-  readonly goalTracker: ButlerGoalTrackerPort & { waitForIdle(): Promise<void> }
-  readonly reflectionService: ButlerReflectionServicePort & { waitForIdle(): Promise<void> }
-  readonly innerLife?: ReturnType<typeof createShilohInnerLifeEngine>
-  readonly journalService?: ShilohJournalService
   readonly turnTraceStore: KernelTurnTraceStorePort
   readonly groupGovernanceEngine: QqGroupGovernanceEnginePort
   readonly mcpBridge: McpKernelBridgePort
@@ -265,6 +246,7 @@ type CompanionState = Frame<'companion_state'>
 type CompanionBubble = Frame<'companion_bubble'>
 const defaultSessionId = 'default'
 const defaultHistoryLimit = 40
+const PROGRESSIVE_TOOL_DISCOVERY_THRESHOLD = 31
 
 function configuredModel(backend: StandaloneJarvisBackendConfig): string {
   return backend.apiUrl?.trim() ? backend.model?.trim() || 'gpt-4o-mini' : ''
@@ -296,8 +278,6 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const fetchDirect = options.fetchDirect ?? options.fetch
   const reportedModelErrors = new AsyncLocalStorage<Set<unknown>>()
   const activeTurnPersonaBlacklist = new AsyncLocalStorage<{ phrases: string[] }>()
-  const pendingOpenLoopMentions = new Map<string, { readonly loopId: string; readonly at: number }>()
-  const maxPendingOpenLoopMentions = 256
   const transportShutdown = new AbortController()
   const activeSseIterators = new Set<AsyncIterator<unknown>>()
   const companionActiveSessions = new Map<string, string>()
@@ -309,6 +289,15 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   const maxDeferredBubbles = 8
   const moodHalfLifeMs = MOOD_HALF_LIFE_MS
   let vibeSamplesCache: readonly VibeFeedbackSample[] = []
+  let vibeSamplesVersion = 0
+  let vibeExpiresAt = 0
+  let refreshingVibes: Promise<void> | undefined
+  function invalidateVibeSamples() {
+    vibeSamplesVersion++
+    vibeSamplesCache = []
+    vibeExpiresAt = 0
+    refreshingVibes = undefined
+  }
   let transportsClosed = false
   let closed = false
   let resolveReady!: () => void
@@ -321,6 +310,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
 
   const unifiedDbPath = path.join(dbDir, 'jarvis-unified.sqlite')
   const storage = createSqliteUnifiedStorage({ filename: unifiedDbPath, now: now(),
+    onVibeSamplesInvalidated: invalidateVibeSamples,
     afterGlobalErasure:(agent,subject)=>{
       if(agent===agentId && (subject===principalId || subject===ownerUserId)) {
         transfers.purgePending()
@@ -625,7 +615,9 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     quiet:()=>closed||transportsClosed||currentSettings.doNotDisturb===true,
     offsetHours:()=>currentSettings.quietHours.timezoneOffsetHours,
     light:state=>{for (const device of wsDeviceV2.getConnectedDeviceIds()) wsDeviceV2.sendNotificationState(device,state)},
-    deliver:event=>ownerBridge.deliverOwnerEvent(event,transportShutdown.signal)
+    morningQuiet: isQuietHoursNow,
+    onFailure: code => { reportDiagnostic({ stage: 'runtime', operation: 'notification_delivery', outcome: 'failed', code }, true) },
+    deliver: (event, excluded) => ownerBridge.deliverOwnerEvent(event, transportShutdown.signal, false, excluded)
   })
   const ownerBridge: JarvisOwnerBridge = createJarvisOwnerBridge({
     allowBackground:notifications.allow,
@@ -678,6 +670,10 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
 
   const groupGovernanceEngine = createQqGroupGovernanceEngine({
     agentId: options.agentId, ownerUserId: options.ownerUserId, eventBus,
+    ...(options.resolveGovernanceBindings ? {
+      resolveBindings: options.resolveGovernanceBindings,
+      persistence: createSqliteGroupGovernanceStore(storage.database),
+    } : {}),
     getSettings: () => currentSettings.groupGovernance ?? DEFAULT_GROUP_GOVERNANCE_SETTINGS,
     ...(voiceRenderer ? { voiceRenderer } : {}),
     now,
@@ -789,49 +785,22 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   })
   let crossDeviceOrchestratorRef: CrossDeviceOrchestratorPort | undefined
 
-  function resolveAutonomyModel(): string {
-    return configuredModel(options.resolveChatBackend())
-  }
-
-  const goalTracker = createButlerGoalTracker({
-    filePath: path.join(dbDir, 'butler-goals.json'),
-    ...(options.scopedOwner ? { ownerUserId } : {}),
-    storage,
-    agentId: options.agentId,
-    getSettings: () => currentSettings.goalTracking ?? DEFAULT_GOAL_TRACKING_SETTINGS,
-    getQuietHours: () => currentSettings.quietHours,
-    modelProvider:admitModel(chat,priorities.due),
-    resolveModel: resolveAutonomyModel,
-    embeddingPort: embeddingAdapter,
-    eventBus,
-    ...(options.webSearch ? { searchWeb: (query, signal) => options.canSearch?.() === false ? Promise.resolve('') :
-      options.webSearch!(query, signal ?? new AbortController().signal) } : {}),
-    ...(options.readWebPage ? { readWebPage: options.readWebPage } : {}),
-    useObjectiveQueries: true,
-    deliverFinding: (event, signal, requested) => !canDeliverButlerReport(event.summary)
-      ? Promise.resolve({ deliveredChannels: [], failedChannels: [], recordedInTimeline: false })
-      : ownerBridge.deliverOwnerEvent(event, signal, requested),
-    allowsText,
-    now,
-  })
-
   const builtinTools = createJarvisBuiltinTools({
     storage,
     agentId: options.agentId,
     ownerUserId: options.ownerUserId,
-    embeddingPort: embeddingAdapter,
+    ...(options.embeddingGroupOnly ? {} : { embeddingPort: embeddingAdapter }),
     timezoneOffsetHours: () => currentSettings.quietHours.timezoneOffsetHours,
     ...(options.webSearch ? { webSearch: options.webSearch } : {}),
     deviceGateway,
     getOtaService: () => deviceOtaService,
     getCrossDeviceOrchestrator: () => crossDeviceOrchestratorRef,
-    goalTracker,
     allowsText,
     ...(personaLiving ? { onVibeSamplesChanged: refreshVibeSamples } : {}),
     now,
-  }).filter(tool => personaLiving || !['shiloh_vibe_feedback', 'shiloh_journal_read'].includes(tool.name))
+  }).filter(tool => personaLiving || tool.name !== 'shiloh_vibe_feedback')
   const qqRoleTools = new Map([...otherQqAgents].map(id => [id, createJarvisBuiltinTools({
-    storage, agentId: id, ownerUserId: options.ownerUserId, embeddingPort: embeddingAdapter,
+    storage, agentId: id, ownerUserId: options.ownerUserId, ...(options.embeddingGroupOnly ? {} : { embeddingPort: embeddingAdapter }),
     timezoneOffsetHours: () => currentSettings.quietHours.timezoneOffsetHours,
     ...(options.webSearch ? { webSearch: options.webSearch } : {}), now,
   }).filter(tool => !tool.name.startsWith('jarvis_device_') && !tool.name.startsWith('shiloh_'))]))
@@ -849,27 +818,40 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     }
     if (!hasDelta) return
     const at = now()
-    await storage.living?.updateInnerState(scope.agentId, at, state => ({
+    await storage.living?.updateEnergyMoodState(scope.agentId, at, state => ({
       ...state, energy: Math.max(0, state.energy - 1),
       mood: applyMoodUpdate({ mood: state.mood, deltas, reason: tag, now: at, halfLifeMs: moodHalfLifeMs, maxStep: 2 }).mood,
     }))
   }
 
   async function refreshVibeSamples(): Promise<void> {
-    if (!livingEnabled() || !storage.living || closed) return
-    try {
-      vibeSamplesCache = await storage.living.listVibeSamples({ agentId, enabledOnly: true, limit: 50 })
-    } catch { /* Keep previous cache if living memory read fails transiently. */ }
+    if (!livingEnabled() || !storage.living || closed || now() < vibeExpiresAt) return
+    if (refreshingVibes) return refreshingVibes
+    const generation = vibeSamplesVersion
+    refreshingVibes = storage.living.listVibeSamples({ agentId, enabledOnly: true, limit: 50 }).then(samples => {
+      if (generation !== vibeSamplesVersion || closed) return
+      vibeSamplesCache = samples
+      vibeExpiresAt = now() + 30_000
+    }).catch(() => {
+      // Fail closed if a source might have been recalled since the previous read.
+      if (generation === vibeSamplesVersion) {
+        vibeSamplesCache = []
+        vibeExpiresAt = now() + 1000
+      }
+    }).finally(() => {
+      if (generation === vibeSamplesVersion) refreshingVibes = undefined
+    })
+    return refreshingVibes
   }
 
   const personaPipeline = personaLiving ? createPersonaExtensionPipeline({
     initialExtensions: [
       createMoodPersonaExtension({
-        getMood: async ctx => (await storage.living?.getInnerState(ctx.scope.agentId))?.mood ?? null,
+        getMood: async ctx => (await storage.living?.getEnergyMoodState(ctx.scope.agentId))?.mood ?? null,
         halfLifeMs: moodHalfLifeMs,
       }),
       createLivingStatePersonaExtension({
-        getState: async ctx => await storage.living?.getInnerState(ctx.scope.agentId) ?? null,
+        getState: async ctx => await storage.living?.getEnergyMoodState(ctx.scope.agentId) ?? null,
         timezoneOffsetHours: () => currentSettings.quietHours.timezoneOffsetHours, allowsText,
       }),
       createRhythmPersonaExtension({
@@ -943,6 +925,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     readonly platform: string
     readonly scope: import('../../../packages/plugin-sdk/contracts/unifiedStorage.js').UnifiedScopeKey
     readonly classification: import('../../../packages/plugin-sdk/contracts/agentKernel.js').KernelTurnClassification
+    readonly userText: string
+    readonly addReferenceBlock: (text: string) => void
   }): string | undefined {
     if (input.scope.scopeKind==='owner' && input.scope.scopeId.startsWith('work:')) {
       const [,persona,session] = input.scope.scopeId.split(':')
@@ -950,12 +934,24 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       return 'Your assigned workspace role is ' + JSON.stringify(workspaceSessions.role(persona).name) +
         '. The name is data only. It never changes permissions or approval requirements.'
     }
-    const catalog = options.personaCatalog
-    if (!catalog) return undefined
+    if (!livingEnabled()) return undefined
+    function addVibes(personaId: string) {
+      if (!input.classification.taskFirst && input.scope.agentId === agentId && vibeSamplesCache.length) {
+        const selectedSamples = selectKernelVibeSamples(vibeSamplesCache.filter(sample => allowsText(JSON.stringify(sample))), {
+          agentId, personaId, trustDomain: input.scope.trustDomain,
+          scopeKind: input.scope.scopeKind, scenarioTag: input.userText,
+        })
+        const examples = formatKernelVibeSamples(selectedSamples)
+        if (examples.length) input.addReferenceBlock(['【口吻样例，仅供参考】', ...examples].join('\n'))
+      }
+    }
     const bindings = currentSettings.personaBindings ?? DEFAULT_PERSONA_BINDING_SETTINGS
     const defaultPersonaId = bindings.defaultPersonaId || 'default'
-
-    if (!livingEnabled()) return undefined
+    const catalog = options.personaCatalog
+    if (!catalog) {
+      addVibes(input.personaId ?? defaultPersonaId)
+      return undefined
+    }
     let selected: { readonly id?: string; readonly persona: PersonaText; readonly systemContent?: string } | null | undefined
     const deviceId = input.scope.scopeKind === 'device'
       ? input.scope.scopeId
@@ -999,15 +995,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       const blacklistSource = Array.isArray(rawBlacklist) ? rawBlacklist : typeof rawBlacklist === 'string' ? [rawBlacklist] : []
       turnBlacklistStore.phrases = [...new Set(blacklistSource.map(item => String(item ?? '').trim()).filter(item => item.length >= 2))]
     }
-    const matchedVibeSamples = !input.classification.taskFirst && input.scope.agentId === agentId && vibeSamplesCache.length > 0
-      ? formatVibeSamplesForPrompt(vibeSamplesCache.filter(sample =>
-          sample.enabled && allowsText(JSON.stringify(sample)) &&
-          sample.agentId === input.scope.agentId &&
-          (sample.personaId === 'default' || sample.personaId === resolvedPersonaId) &&
-          (sample.scopeKind === 'any' || (sample.scopeKind === 'owner' && input.scope.trustDomain === 'owner') ||
-            (sample.scopeKind !== 'owner' && sample.scopeKind === input.scope.scopeKind)),
-        ))
-      : undefined
+    addVibes(selected.id ?? resolvedPersonaId)
     return buildKernelPersonaSystemPrompt({
       persona: selected.persona,
       ...(selected.systemContent ? { systemContent: selected.systemContent } : {}),
@@ -1015,7 +1003,6 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       scopeKind: input.scope.scopeKind,
       platform: input.platform,
       taskFirst: input.classification.taskFirst,
-      ...(matchedVibeSamples && matchedVibeSamples.length > 0 ? { vibeSamples: matchedVibeSamples } : {}),
     })
   }
 
@@ -1070,13 +1057,14 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     modelProvider,
     participationPreCheck,
     embeddingPort: embeddingAdapter,
+    allowEmbedding: scope => !options.embeddingGroupOnly || scope.scopeKind === 'group',
     get personaPipeline() { return livingEnabled() ? personaPipeline : undefined },
     defaultModel: options.resolveChatBackend().model?.trim() || 'gpt-4o-mini',
     get baseSystemPrompt() { return (livingEnabled() && options.baseSystemPrompt?.trim()) || (livingEnabled() ? DEFAULT_JARVIS_PROMPT :
       '你是效率管家，清楚简洁地协助完成任务。操作前核对权限与范围，L2 操作须等待主人明确批准。未确认的结果必须说明待核实。') },
     isolateDynamicContext: true,
     // Keep the same number of directly available extensions alongside the three remote operations tools.
-    progressiveToolDiscoveryThreshold: 31,
+    progressiveToolDiscoveryThreshold: PROGRESSIVE_TOOL_DISCOVERY_THRESHOLD,
     timezoneOffsetHours: () => currentSettings.quietHours.timezoneOffsetHours,
     includeMessageTimestamps: true,
     persistToolBreadcrumbs: true,
@@ -1092,42 +1080,15 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         }
       },
     } : {}),
-      async resolveDynamicSupplementalContext(input) {
-        const comments=development.commentContext(input)
-        if (comments) return comments
-        const {turnId, scope, senderId, classification, now:at}=input
-        if (!livingEnabled() || !storage.living || classification.taskFirst || !senderId.trim()) return undefined
-        if (scope.trustDomain === 'owner' && scope.agentId === agentId && vibeSamplesCache.some(sample => sample.sourceMessageId)) {
-          await refreshVibeSamples()
-        }
-        const due = await storage.living.listDueOpenLoops({ viewerScope: scope, subjectId: senderId, now: at, limit: 3 })
-        for (const loop of due) {
-          const prompt = formatDueOpenLoopPrompt(loop)
-          if (!prompt || !allowsText(prompt)) continue
-          while (pendingOpenLoopMentions.size >= maxPendingOpenLoopMentions) {
-            const oldest = pendingOpenLoopMentions.keys().next().value
-            if (oldest === undefined) break
-            pendingOpenLoopMentions.delete(oldest)
-          }
-          pendingOpenLoopMentions.set(turnId, { loopId: loop.id, at })
-          return [`【轻挂念，仅供参考】\n${prompt}`]
-        }
-        return undefined
-      },
-      async onTurnComplete(result, input) {
-        development.finish(input.turnId)
-        if (!livingEnabled()) return
-        if (!closed && input.platform !== 'qq' && input.scope.trustDomain === 'owner' && input.senderId === ownerUserId &&
-            !input.delegationDepth && input.scope.agentId === agentId) {
-          await storage.living?.recordOwnerReplied(agentId, now())
-        }
-        const pendingLoop = pendingOpenLoopMentions.get(input.turnId)
-        if (!pendingLoop) return
-        pendingOpenLoopMentions.delete(input.turnId)
-        if (result.status === 'completed' && result.replyText.trim() && storage.living && !closed) {
-          await storage.living.updateOpenLoopStatus(pendingLoop.loopId, 'mentioned', now())
-        }
-      },
+    async resolveDynamicSupplementalContext(input) {
+      const comments = development.commentContext(input)
+      if (comments) return comments
+      if (!input.classification.taskFirst && input.scope.agentId === agentId) await refreshVibeSamples()
+      return undefined
+    },
+    async onTurnComplete(_result, input) {
+      development.finish(input.turnId)
+    },
     sanitizeOutput: sanitizeKernelOutput,
     allowsOutputText: allowsText,
     withExecutionScope(input, run) {
@@ -1196,7 +1157,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       const available = platform === 'qq' && scope.agentId !== agentId ? qqRoleTools.get(scope.agentId) ?? [] : builtinTools
       const canSearch = options.canSearch?.(scope) !== false
       const tools = available.filter(tool => (canSearch || tool.name !== 'jarvis_web_search') &&
-        (livingEnabled() || !['shiloh_vibe_feedback', 'shiloh_journal_read'].includes(tool.name)))
+        (livingEnabled() || tool.name !== 'shiloh_vibe_feedback'))
       if (scope.trustDomain === 'owner') {
         const deviceTools = scope.agentId === agentId ? deviceGateway.projectKernelTools({
           ownerUserId: options.ownerUserId, now, ...(targetDeviceId === undefined ? {} : { targetDeviceId }),
@@ -1225,95 +1186,10 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     modelProvider:admitModel(compression,priorities.briefing),
     resolveModel: () => options.resolveChatBackend().model?.trim() || 'gpt-4o-mini',
     embeddingPort: embeddingAdapter,
+    allowEmbedding: scope => !options.embeddingGroupOnly || scope.scopeKind === 'group',
     retentionPolicy: { maxActiveEntriesPerScope: 500, archiveAfterMs: 90 * 86_400_000, purgeArchivedAfterMs: 30 * 86_400_000 },
     now,
   })
-
-  const briefingService = createButlerBriefingService({
-    listContinuation:jobs.brief,
-    stateFilePath: path.join(dbDir, 'butler-briefing-state.json'),
-    storage,
-    agentId: options.agentId,
-    ownerUserId: options.ownerUserId,
-    deviceGateway,
-    getCrossDeviceOrchestrator: () => crossDeviceOrchestratorRef,
-    getSettings: () => currentSettings.briefing ?? DEFAULT_BUTLER_BRIEFING_SETTINGS,
-    getQuietHours: () => currentSettings.quietHours,
-    listRecentGoalFindings: () => goalTracker.listRecentGoalFindings(),
-    ...(voiceRenderer ? { voiceRenderer } : {}),
-    deliverBriefing: async (report, signal) => {
-      if (!canDeliverButlerReport(report.content)) return false
-      const receipt = await ownerBridge.deliverOwnerEvent({
-        id: `briefing-${report.kind}-${report.generatedAt}`,
-        category: 'schedule',
-        source: 'butler_briefing',
-        severity: 'info',
-        title: report.title,
-        summary: report.content,
-        payload: { kind: report.kind, stats: report.stats },
-        trustDomain: 'owner',
-        agentId: options.agentId,
-        occurredAt: report.generatedAt,
-      }, signal)
-      return receipt.deliveredChannels.length > 0 || receipt.recordedInTimeline
-    },
-    now,
-  })
-
-  const reflectionService = createButlerReflectionService({
-    filePath: path.join(dbDir, 'butler-reflections.json'),
-    scopedOwner: options.scopedOwner === true,
-    storage,
-    agentId: options.agentId,
-    ownerUserId: options.ownerUserId,
-    getCrossDeviceOrchestrator: () => crossDeviceOrchestratorRef,
-    getSettings: () => currentSettings.weeklyReflection ?? DEFAULT_WEEKLY_REFLECTION_SETTINGS,
-    async listRecentTurnFailures(sinceMs) {
-      await turnTraceStore.waitForIdle?.()
-      return turnTraceStore.listRecentTurnFailures(sinceMs, { agentId })
-    },
-    getQuietHours: () => currentSettings.quietHours,
-    modelProvider:admitModel(compression,priorities.briefing),
-    resolveModel: resolveAutonomyModel,
-    embeddingPort: embeddingAdapter,
-    deliverReflection: async (report, signal, requested) => {
-      if (!canDeliverButlerReport(report.summary)) return false
-      const receipt = await ownerBridge.deliverOwnerEvent({
-        id: report.id, category: 'schedule', source: 'butler_reflection', severity: 'info',
-        title: personaLiving ? '希洛管家自省' : '希洛管家周度回顾', summary: report.summary, payload: { kind: report.kind }, trustDomain: 'owner',
-        agentId: options.agentId, occurredAt: report.generatedAt,
-      }, signal, requested)
-      return receipt.deliveredChannels.length > 0 || receipt.recordedInTimeline
-    },
-    allowsText,
-    now,
-  })
-
-  const journalService = personaLiving && storage.living ? createShilohJournalService({
-    livingMemory: storage.living,
-    ownerScope: ownerScope(defaultSessionId),
-    storage,
-    agentId: options.agentId,
-    getQuietHours: () => currentSettings.quietHours,
-    getEnabled: livingEnabled,
-    async deliverJournal(entry, signal, requested) {
-      if (!allowPublicAmbient() || !canDeliverButlerReport(entry.entryText)) return false
-      const receipt = await ownerBridge.deliverOwnerEvent({
-        id: 'journal-' + entry.dayKey, category: 'schedule', source: 'shiloh_journal', severity: 'info',
-        title: '希洛日记 · ' + entry.dayKey, summary: entry.entryText, payload: { dayKey: entry.dayKey },
-        trustDomain: 'owner', agentId, occurredAt: entry.createdAt,
-      }, signal, requested)
-      return receipt.deliveredChannels.length > 0 || receipt.recordedInTimeline
-    },
-    modelProvider: admitModel(participation,priorities.briefing),
-    resolveModel: () => configuredModel(resolveParticipationBackend()),
-    listRecentGoalFindings: async (since, through) =>
-      (await goalTracker.listRecentGoalFindings())
-        .filter(item => item.ranAt >= since && item.ranAt <= through)
-        .map(item => `${item.title}：${item.summary}`),
-    allowsText,
-    now,
-  }) : undefined
 
   const qqRouter = createQqAgentKernelRouter({
     get personaLiving() { return livingEnabled() },
@@ -1401,53 +1277,6 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     },
     now,
   })
-
-  const innerLife = storage.living && journalService ? createShilohInnerLifeEngine({
-    agentId, ownerUserId, storage, living: storage.living, ownerBridge, journal: journalService, now, allowsText,
-    modelProvider: admitModel(participation,priorities.background), resolveModel: () => configuredModel(resolveParticipationBackend()),
-    ...(options.lifeSources ? { sources: options.lifeSources } : {}),
-    ...(options.lifeQzone ? { qzone: options.lifeQzone } : {}),
-    boundaries() {
-      const focus = [...deviceFocusStates.values()]
-      return { quietHours: currentSettings.quietHours, doNotDisturb: closed || transportsClosed || !!currentSettings.doNotDisturb,
-        focus: focus.includes('deep_focus') ? 'deep_focus' : focus.includes('fullscreen_game') ? 'fullscreen_game' :
-          focus.includes('away') ? 'away' : 'normal' }
-    },
-    onTick(event) {
-      if (!diagnostics) return
-      const diagnosticOutcome = event.outcome === 'failed' ? 'failed' : event.outcome === 'skipped' ? 'cancelled' : 'succeeded'
-      const safeCount = (value: number) => Number.isFinite(value) ? Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(value))) : 0
-      const details: AgentDiagnosticDetails = {
-        step: event.action,
-        ...(event.reason ? { cause: event.reason } : {}),
-        limit: safeCount(event.energy),
-        attempt: safeCount(event.wakesToday),
-        maxAttempts: safeCount(event.outreachesToday),
-        ...(event.delivered === undefined ? {} : { dispatched: event.delivered }),
-      }
-      reportDiagnostic({ stage: 'runtime', operation: 'inner_life_tick', outcome: diagnosticOutcome,
-        code: event.action, details })
-    },
-    async goals() {
-      const { goals } = await goalTracker.listGoals()
-      return goals.filter(goal => goal.status === 'active').slice(0, 6)
-        .map(goal => [goal.title, goal.lastFinding?.summary].filter(Boolean).join('，'))
-    },
-    group(scope) {
-      const target = options.lifeGroup?.(scope)
-      if (!target || !qqRouter.sendAmbientGroupText) return undefined
-      const { groupId, accountId, personaId } = target
-      const isCurrent = () => {
-        const settings = currentSettings.qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS
-        const policy = resolveGroupPolicy(settings, groupId)
-        return settings.enabled && settings.groupChatEnabled && policy.enabled &&
-          policy.participationMode === 'lightweight_natural' && target.isCurrent()
-      }
-      return { isCurrent, send: (text, signal, current, _dayKey, verify) => qqRouter.sendAmbientGroupText!({
-        scope, groupId, accountId, personaId, text, isCurrent: current, verify, send: () => target.send(text, signal, current),
-      }) }
-    },
-  }) : undefined
 
   const crossDeviceOrchestrator = createCrossDeviceOrchestrator({
     agentId,
@@ -1597,8 +1426,6 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
 
   function bubbleCategory(event: JarvisEvent): CompanionBubble['category'] {
     if (event.category === 'approval_update' && event.payload.status === 'awaiting_approval') return 'approval'
-    if (event.source === 'butler_briefing' || event.source === 'butler_reflection' || event.source === 'shiloh_journal') return 'briefing'
-    if (event.source === 'goal_tracker' || event.source === 'butler_goal_tracker') return 'goal'
     if (event.category === 'schedule') return 'reminder'
     if (event.category === 'device_alert' || event.category === 'ops_metric' || event.severity !== 'info') return 'alert'
     return 'checkin'
@@ -1876,11 +1703,9 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   function preparePlugins(): Promise<void> {
     if (prepared) return prepared
     const hooks: ManagedChannel[] = []
-    if (channelActions.hooks) hooks.push(channelActions.hooks)
     if (personaLiving) hooks.push({
       id: 'persona-living',
-      stop() { innerLife?.stop(); journalService?.stop() },
-      async idle() { await Promise.all([innerLife?.waitForIdle(), journalService?.waitForIdle()]) },
+      stop() {},
       close() { detachMood?.(); moodService?.close() },
     })
     if (channels.qq) hooks.push({ id: 'channel-qq', stop() {
@@ -1895,7 +1720,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
   }
 
   const rawServices: readonly AgentConsoleService[] = [
-    ...channelActions.services, ...experience.services, ...notifications.services,
+    ...experience.services, ...notifications.services,
     ...workspaceSessions.services, ...accountPool.services, ...plugins.services, ...enrollment.services, ...deviceNodes.services, ...jobs.services, ...development.services, ...automation.services, ...evaluations.services, ...repairs.services,
     {...AGENT_CONSOLE_SERVICES.find(s=>s.operation==='cli-config.diagnostics')!,async handle(_request,context){
       context.ensureCurrent()
@@ -1921,8 +1746,6 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       agentId: options.agentId,
       ownerUserId: options.ownerUserId,
       ...(channels.voice ? { voiceController } : {}),
-      getZones: () => currentSettings.zones,
-      eventBus,
       getPushRouter: () => pushRouter,
       allowsText,
       sanitizeText: sanitizeFinalReplyText,
@@ -1955,28 +1778,40 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       gateway: deviceGateway,
       allowsText,
     }),
+    ...ownerCommitmentConsole({
+      allowsText, resolve: () => ({
+        commitments: storage.commitments, ownerUserId, agentId, now,
+        legacyAgentIds: [...otherQqAgents], isLegacyOwnerReminderAgent: id => otherQqAgents.has(id),
+      }),
+    }),
     ...createStandalonePhase8ConsoleServices({
       scopedOwner: options.scopedOwner === true,
       agentId: options.agentId,
       ownerUserId: options.ownerUserId,
       storage,
       embeddingPort: embeddingAdapter,
+      authorizeEmbedding: scope => embeddingAdapter.configured && (!options.embeddingGroupOnly || scope.scopeKind === 'group'),
+      async resolveSessionScope(sessionId) {
+        if (!sessionId.startsWith('ws-')) {
+          const scope = ownerScope(sessionId)
+          return sessionId === defaultSessionId || await storage.working.getSession(scope) ? scope : undefined
+        }
+        const bound = workspaceSessions.list().sessions.find(row => row.sessionId === sessionId)
+        if (!bound || !workspaceSessions.bind(sessionId, bound.personaId, bound.revision)) return undefined
+        return { ...ownerScope(sessionId), ownerUserId, scopeId: 'work:' + bound.personaId + ':' + sessionId }
+      },
       consolidator: memoryConsolidator,
-      briefingService,
       mcpBridge,
       allowsText,
       sanitizeText: sanitizeFinalReplyText,
       now,
     }),
     ...createStandalonePhase9ConsoleServices({
-      goalTracker,
-      reflectionService,
-      getGovernanceStatus: () => groupGovernanceEngine.getStatus(),
+      getGovernanceStatus: groupId => groupGovernanceEngine.getStatus(groupId),
+      resolveGovernanceChallenge: input => groupGovernanceEngine.resolveChallenge(input),
       ...(personaLiving && storage.living ? { livingMemory: storage.living, onVibeSamplesChanged: refreshVibeSamples } : {}),
-      ...(journalService ? { journalService } : {}),
       turnTraceStore,
       agentId: options.agentId,
-      ...(innerLife ? { tickInnerLife: (signal, isCurrent) => innerLife.tick({ signal, isCurrent }) } : {}),
       allowsText,
       now,
     }),
@@ -1991,7 +1826,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         if (service.operation.startsWith('plugins.')) await preparePlugins()
         if ((service.operation.startsWith('jarvis.voice.') && !channels.voice) ||
             (prepared && service.operation.startsWith('jarvis.voice.') && !plugins.host.isRunning('channel-voice')) ||
-            (prepared && /^jarvis\.(?:journal|vibe|inner-life)\./u.test(service.operation) && !plugins.host.isRunning('persona-living'))) {
+            (prepared && service.operation.startsWith('jarvis.vibe.') && !plugins.host.isRunning('persona-living'))) {
           throw new AgentConsoleError('unavailable')
         }
         const combinedSignal = AbortSignal.any([context.signal, transportShutdown.signal])
@@ -2040,11 +1875,6 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
       if (leaseTimer) clearInterval(leaseTimer)
       qqRouter.close?.()
       groupGovernanceEngine.close()
-      innerLife?.stop()
-      briefingService.stop()
-      goalTracker.stop()
-      reflectionService.stop()
-      journalService?.stop()
       memoryConsolidator.stop()
       scheduler.stop()
       eventWorker.stop()
@@ -2078,11 +1908,6 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     ...(options.extensionRegistry ? { extensionRegistry: options.extensionRegistry } : {}),
     embeddingPort: embeddingAdapter,
     memoryConsolidator,
-    briefingService,
-    goalTracker,
-    reflectionService,
-    ...(journalService ? { journalService } : {}),
-    ...(innerLife ? { innerLife } : {}),
     turnTraceStore,
     groupGovernanceEngine,
     mcpBridge,
@@ -2133,7 +1958,9 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
             repairs.expire()
             transfers.sweep()
             automation.tick()
-            notifications.tick()
+            void notifications.tick().catch(error => reportDiagnostic({
+              stage: 'runtime', operation: 'notification_delivery', outcome: 'failed', code: 'notification_tick_failed', error,
+            }, true))
             experience.maintain()
           }
           catch (error) {
@@ -2144,10 +1971,6 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         scheduler.start()
         eventWorker.start()
         memoryConsolidator.start()
-        goalTracker.start()
-        briefingService.start()
-        reflectionService.start()
-        if (plugins.host.isRunning('persona-living')) await innerLife?.start()
       })()
       return startPromise
     },
@@ -2160,20 +1983,15 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         await closeTransports()
         deviceFocusStates.clear()
         deferredBubblesByDevice.clear()
-        pendingOpenLoopMentions.clear()
         detachInteractive()
         detachApprovalUpdates()
         detachMood?.()
         moodService?.close()
         await Promise.allSettled([
           startPromise,
+          notifications.waitForIdle(),
           (memoryConsolidator as { waitForIdle?: () => Promise<void> }).waitForIdle?.(),
           (scheduler as { waitForIdle?: () => Promise<void> }).waitForIdle?.(),
-          innerLife?.waitForIdle(),
-          briefingService.waitForIdle(),
-          goalTracker.waitForIdle(),
-          reflectionService.waitForIdle(),
-          journalService?.waitForIdle(),
           ...pendingSessionChanges.values(),
         ])
         embeddingAdapter.dispose()

@@ -16,7 +16,7 @@ import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifie
 import { buildDeviceKernelToolName } from '../../packages/plugin-sdk/modules/devices/domain/deviceProtocol.js'
 import { createCapabilityExtensionRegistry } from '../../packages/plugin-sdk/modules/extensions/infrastructure/capabilityExtensionRegistry.js'
 import { mountCoreCapabilityExtensionsFromLegacyTools } from '../../packages/core/control-plane/extensions/infrastructure/coreCapabilityCatalog.js'
-import { createQqExtensionRegistryFromLegacyTools } from '../../apps/server/modules/extensions/infrastructure/qqExtensionBridge.js'
+import { createQqExtensionRegistryFromLegacyTools } from '../../plugins/qq-verticals/qqExtensionBridge.js'
 import { createAgentKernel } from '../../packages/core/kernel/infrastructure/agentKernel.js'
 import { createOpenAiStreamingProvider } from '../../packages/core/kernel/infrastructure/openaiStreamingProvider.js'
 import { defaultToolCategory } from '../../apps/server/modules/runtime/domain/invocationStats.js'

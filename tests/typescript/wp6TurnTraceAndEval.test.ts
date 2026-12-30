@@ -112,7 +112,7 @@ test('kernel traces capture sanitized recall, usage, approval IDs and measured t
   const [trace] = traces
   assert.ok(trace)
   assert.deepEqual(trace.recalledMemories, hits.map(({ entry, rrfScore, vectorScore, bm25Score }) => ({
-    id: entry.id, rrfScore, vectorScore, bm25Score,
+    id: entry.id, rrfScore, vectorScore, bm25Score, injected: true, truncated: false,
   })))
   assert.deepEqual(trace.toolCalls.map(({ name, riskTier, status, durationMs }) => ({ name, riskTier, status, durationMs })), [
     { name: 'read_inspection', riskTier: 'L0_READ', status: 'succeeded', durationMs: 7 },
@@ -230,18 +230,12 @@ test('atomic trace store retains newest turns, screens fields and aggregates per
   assert.ok(![hostCredential, shapedCredential, firstTool.argumentsJson, firstTool.output, recalled.content].some(value => raw.includes(value)))
 })
 
-test('standalone runtime drains traces on close and reflection reads persisted failures after restart', async t => {
+test('standalone runtime drains traces on close and persists turn traces across restart', async t => {
   const dataDir = await fixtureDirectory(t)
-  const sampled: KernelTurnFailure[][] = []
   const open = () => createStandaloneJarvisRuntime({ dataDir, agentId, ownerUserId, now: () => at,
     resolveChatBackend: () => ({ apiUrl: 'https://model.example.test/v1', model: 'offline-fixture', apiKey: hostCredential }),
     async fetch(_url, options) {
       const request = JSON.parse(String(options?.body)) as KernelModelRequest
-      if (!request.stream) {
-        const evidence = JSON.parse(request.messages[1]!.content!) as { failureSamples: { turnFailures: KernelTurnFailure[] } }
-        sampled.push(evidence.failureSamples.turnFailures)
-        return Response.json({ choices: [{ message: { content: '- 检查工具。\n- 核对回执。\n- 复查记忆。' } }] })
-      }
       if (request.messages.at(-1)?.role === 'tool') return Response.json({ choices: [{ message: { content: 'Tool check finished.' } }] })
       return Response.json({ choices: [{ message: { tool_calls: [{ id: 'fixture-call', type: 'function',
         function: { name: 'jarvis_memory_remember', arguments: '{}' } }] } }] })
@@ -260,12 +254,10 @@ test('standalone runtime drains traces on close and reflection reads persisted f
   const reopened = open()
   try {
     assert.deepEqual((await reopened.turnTraceStore.listTraces()).map(({ turnId }) => turnId), ['two', 'one'])
-    const report = await reopened.reflectionService.runReflection('manual')
-    assert.deepEqual(sampled, [[
+    assert.deepEqual(await reopened.turnTraceStore.listRecentTurnFailures(at - 1000, { agentId }), [
       { turnId: 'one', platform: 'web', failedTools: ['jarvis_memory_remember'], occurredAt: at },
       { turnId: 'two', platform: 'web', failedTools: ['jarvis_memory_remember'], occurredAt: at },
-    ]])
-    assert.ok(report.suggestions.some(({ kind, title }) => kind === 'workflow_tip' && title.includes('jarvis_memory_remember')))
+    ])
   } finally {
     await reopened.close()
   }

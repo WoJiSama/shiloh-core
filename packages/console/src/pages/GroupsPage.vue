@@ -133,7 +133,7 @@ const columns: DataTableColumns<Group> = [
             group.bots.map((qq) =>
               h(
                 RouterLink,
-                { to: `/robots/accounts/${qq}` },
+                { to: '/robots' },
                 { default: () => h(IdentityLabel, { kind: 'bot', id: qq }) }
               )
             )
@@ -284,7 +284,7 @@ const filterOptions = [
               <RouterLink
                 v-for="qq in detail.bots"
                 :key="qq"
-                :to="`/robots/accounts/${qq}`"
+                to="/robots"
                 @click="drawerOpen = false"
                 ><IdentityLabel kind="bot" :id="qq" /> <span>查看账号 →</span></RouterLink
               >

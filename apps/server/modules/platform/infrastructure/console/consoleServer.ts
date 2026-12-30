@@ -2019,10 +2019,6 @@ async function handleRequest(req:http.IncomingMessage, res:http.ServerResponse) 
       const hours = Math.min(24 * 30, Math.max(1, Number(url.searchParams.get("hours")) || 24))
       return sendJson(res, 200, { hours, buckets: tokens.series(hours) })
     }
-    if (url.pathname === "/api/tokens/recent" && req.method === "GET") {
-      if (!tokens) return sendJson(res, 503, { error: "令牌账本未启用" })
-      return sendJson(res, 200, { rows: tokens.recent(Math.min(500, Number(url.searchParams.get("limit")) || 50)) })
-    }
     if (url.pathname === "/api/groups" && req.method === "GET") {
       return sendJson(res, 200, await collectGroups())
     }

@@ -6,9 +6,9 @@ import test, { type TestContext } from 'node:test'
 import type { JarvisMcpServerSetting } from '../../packages/plugin-sdk/contracts/butlerBrain.js'
 import type { JarvisSettingsData } from '../../packages/plugin-sdk/contracts/jarvisSettings.js'
 import {
-  createFileJarvisSettingsStore, DEFAULT_BUTLER_BRIEFING_SETTINGS, DEFAULT_BUTLER_MEMORY_SETTINGS,
-  DEFAULT_GOAL_TRACKING_SETTINGS, DEFAULT_GROUP_GOVERNANCE_SETTINGS, DEFAULT_JARVIS_MCP_SERVERS, DEFAULT_JARVIS_SETTINGS,
-  DEFAULT_JOURNAL_SETTINGS, DEFAULT_QQ_KERNEL_SETTINGS, DEFAULT_WEEKLY_REFLECTION_SETTINGS, validateJarvisSettingsData,
+  createFileJarvisSettingsStore, DEFAULT_BUTLER_MEMORY_SETTINGS,
+  DEFAULT_GROUP_GOVERNANCE_SETTINGS, DEFAULT_JARVIS_MCP_SERVERS, DEFAULT_JARVIS_SETTINGS,
+  DEFAULT_QQ_KERNEL_SETTINGS, validateJarvisSettingsData,
 } from '../../apps/server/modules/storage/infrastructure/jarvisSettingsStore.js'
 
 const timestamp = Date.parse('2026-01-02T20:03:04.000Z')
@@ -21,10 +21,6 @@ const phase8Defaults = {
   memoryConsolidation: {
     enabled: true, idleThresholdMs: 600_000, minMessagesToConsolidate: 6, maxMessagesPerPass: 40,
     extractFacts: true, updateRollingSummary: true, embedNewMemories: true,
-  },
-  briefing: {
-    enabled: false, morningEnabled: true, morningHour: 8, eveningEnabled: true, eveningHour: 21,
-    includeDevices: true, includeCommitments: true, includeTasks: true, respectQuietHours: true,
   },
   mcpServers: [],
 }
@@ -61,17 +57,15 @@ test('A missing settings file loads the Phase 8 defaults', async t => {
   assert.deepEqual(await store.load(), { schema: 1, version: 0, updatedAt: 0, ...DEFAULT_JARVIS_SETTINGS, ...phase8Defaults })
 
   assert.equal(DEFAULT_JARVIS_SETTINGS.memoryConsolidation, DEFAULT_BUTLER_MEMORY_SETTINGS)
-  assert.equal(DEFAULT_JARVIS_SETTINGS.briefing, DEFAULT_BUTLER_BRIEFING_SETTINGS)
   assert.equal(DEFAULT_JARVIS_SETTINGS.mcpServers, DEFAULT_JARVIS_MCP_SERVERS)
   assert.ok(Object.isFrozen(DEFAULT_BUTLER_MEMORY_SETTINGS))
-  assert.ok(Object.isFrozen(DEFAULT_BUTLER_BRIEFING_SETTINGS))
   assert.ok(Object.isFrozen(DEFAULT_JARVIS_MCP_SERVERS))
 })
 
 test('Phase 5 and Phase 7 files load Phase 8 defaults and can be saved', async t => {
-  const { quietHours, voice, zones, pushChannels, personaExtensions } = DEFAULT_JARVIS_SETTINGS
+  const { quietHours, voice, pushChannels } = DEFAULT_JARVIS_SETTINGS
   const phase5: JarvisSettingsData = {
-    quietHours: { ...quietHours, sleepFrom: 22 }, voice, zones, pushChannels, personaExtensions, qqOwnerMemorySync: false,
+    quietHours: { ...quietHours, sleepFrom: 22 }, voice, pushChannels, qqOwnerMemorySync: false,
   }
   const phase7: JarvisSettingsData = { ...phase5, qqKernel: { ...DEFAULT_QQ_KERNEL_SETTINGS, groupCooldownMs: 30_000 } }
   const previousSettings = [[5, phase5], [7, phase7]] as const
@@ -84,8 +78,7 @@ test('Phase 5 and Phase 7 files load Phase 8 defaults and can be saved', async t
 
       const store = createFileJarvisSettingsStore({ filePath, now })
       const expected = { ...previous, doNotDisturb: false, qqKernel: settings.qqKernel ?? DEFAULT_QQ_KERNEL_SETTINGS, ...phase8Defaults,
-        goalTracking: DEFAULT_GOAL_TRACKING_SETTINGS, weeklyReflection: DEFAULT_WEEKLY_REFLECTION_SETTINGS,
-        groupGovernance: DEFAULT_GROUP_GOVERNANCE_SETTINGS, journal: DEFAULT_JOURNAL_SETTINGS }
+        groupGovernance: DEFAULT_GROUP_GOVERNANCE_SETTINGS }
       assert.deepEqual(await store.load(), expected)
 
       const snapshot = { ...expected, version: version + 1, updatedAt: timestamp }
@@ -148,10 +141,6 @@ test('Phase 8 settings round-trip across HTTP, SSE and stdio with version checks
       enabled: false, idleThresholdMs: 60_000, minMessagesToConsolidate: 100, maxMessagesPerPass: 100,
       extractFacts: false, updateRollingSummary: false, embedNewMemories: false,
     },
-    briefing: {
-      enabled: true, morningEnabled: false, morningHour: 0, eveningEnabled: false, eveningHour: 23,
-      includeDevices: false, includeCommitments: false, includeTasks: false, respectQuietHours: false,
-    },
     mcpServers: [httpServer, sseServer, stdioServer],
   }
 
@@ -169,19 +158,13 @@ test('Phase 8 settings round-trip across HTTP, SSE and stdio with version checks
   assert.deepEqual(await store.load(), updated)
 })
 
-test('Consolidation and briefing settings require booleans and bounded integers', () => {
+test('Consolidation settings require booleans and bounded integers', () => {
   const invalidSections = [
     ['memoryConsolidation', { ...DEFAULT_BUTLER_MEMORY_SETTINGS, minMessagesToConsolidate: 2 }, [
       ['enabled', 1], ['extractFacts', 'true'], ['updateRollingSummary', null], ['embedNewMemories', 0],
       ['idleThresholdMs', 59_999], ['idleThresholdMs', 86_400_001], ['idleThresholdMs', 60_000.5],
       ['minMessagesToConsolidate', 1], ['minMessagesToConsolidate', 101],
       ['maxMessagesPerPass', 3], ['maxMessagesPerPass', 201],
-    ]],
-    ['briefing', DEFAULT_BUTLER_BRIEFING_SETTINGS, [
-      ['enabled', 1], ['morningEnabled', 1], ['eveningEnabled', 1], ['includeDevices', 1],
-      ['includeCommitments', 1], ['includeTasks', 1], ['respectQuietHours', 1],
-      ['morningHour', -1], ['morningHour', 24], ['morningHour', 8.5],
-      ['eveningHour', -1], ['eveningHour', 24], ['eveningHour', '21'],
     ]],
   ] as const
 
@@ -264,4 +247,38 @@ test('Stdio settings enforce process, environment and transport requirements', (
     const settings = { ...DEFAULT_JARVIS_SETTINGS, mcpServers: [{ ...stdioServer, [field]: value }] }
     assert.throws(() => validateJarvisSettingsData(settings), invalidField(`mcpServers.${errorField}`), field)
   }
+})
+
+test('Legacy removed fields are silently stripped on load and retired toggles cannot revive v1', async t => {
+  const filePath = await settingsPath(t)
+  const { doNotDisturb: _missing, ...withoutDnd } = DEFAULT_JARVIS_SETTINGS
+  const legacy = {
+    schema: 1, version: 3, updatedAt: timestamp - 1,
+    ...withoutDnd,
+    retireLegacyPersonaLoop: false,
+    personaExtensions: { mood: false },
+    zones: [{ id: 'home', name: 'Home', kind: 'home', latitude: 30, longitude: 120, radiusMeters: 100 }],
+    briefing: { enabled: true, morningHour: 6 },
+    goalTracking: { enabled: true, maxRunsPerDay: 2 },
+    weeklyReflection: { enabled: true, hour: 19 },
+    journal: { enabled: false },
+    qqKernel: { ...DEFAULT_QQ_KERNEL_SETTINGS, retireLegacyPersonaLoop: false },
+  }
+  await writeFile(filePath, JSON.stringify(legacy), 'utf8')
+  const store = createFileJarvisSettingsStore({ filePath, now })
+  const loaded = await store.load()
+  const raw = loaded as unknown as Record<string, unknown>
+  assert.equal(loaded.doNotDisturb, false)
+  assert.equal('retireLegacyPersonaLoop' in raw, false)
+  assert.equal('personaExtensions' in raw, false)
+  assert.equal('zones' in raw, false)
+  assert.equal('briefing' in raw, false)
+  assert.equal('goalTracking' in raw, false)
+  assert.equal('weeklyReflection' in raw, false)
+  assert.equal('journal' in raw, false)
+  assert.equal(loaded.qqKernel?.defaultGroupParticipation, 'lightweight_natural')
+  assert.equal('retireLegacyPersonaLoop' in (loaded.qqKernel ?? {}), false)
+  const { schema: _s, version, updatedAt: _u, ...settings } = loaded
+  await store.save({ ...settings, doNotDisturb: true }, { expectedVersion: version })
+  assert.equal((await store.load()).doNotDisturb, true)
 })

@@ -28,6 +28,7 @@ export interface GroupGovernanceRule {
   readonly burstWindowSeconds: number
   readonly adGuardEnabled: boolean
   readonly adKeywords: readonly string[]
+  readonly whitelistUserIds?: readonly string[]
   readonly actionMode: 'warn' | 'mute' | 'kick'
   readonly muteDurationSeconds: number
   readonly dryRun: boolean
@@ -38,8 +39,8 @@ export interface GroupGovernanceSettings {
   readonly rules: readonly GroupGovernanceRule[]
 }
 
-export type GroupGovernanceTrigger = 'join_challenge' | 'join_verified' | 'join_timeout' | 'burst_flood' | 'ad_guard'
-export type GroupGovernanceOutcome = 'verified' | 'prompted' | 'warned' | 'muted' | 'recalled_and_muted' | 'timeout_flagged' | 'dry_run' | 'error'
+export type GroupGovernanceTrigger = 'join_challenge' | 'join_verified' | 'join_timeout' | 'join_resolved' | 'burst_flood' | 'ad_guard'
+export type GroupGovernanceOutcome = 'verified' | 'prompted' | 'warned' | 'muted' | 'recalled_and_muted' | 'timeout_flagged' | 'allowed' | 'cancelled' | 'dry_run' | 'error'
 
 export interface GroupGovernanceAuditEvent {
   readonly id: string
@@ -65,13 +66,51 @@ export interface GroupGovernanceGroupStatus {
   readonly recentTriggerCount: number
 }
 
+export interface GroupGovernanceBinding {
+  readonly accountId: string
+  readonly agentId: string
+  readonly ownerUserId: string
+  readonly bindingId: string
+}
+
+export interface GroupGovernancePendingVerification {
+  readonly challengeId: string
+  readonly groupId: string
+  readonly userId: string
+  readonly userName?: string
+  readonly occurredAt: number
+  readonly expiresAt: number
+  readonly dryRun: boolean
+}
+
+export interface GroupGovernanceChallenge extends GroupGovernancePendingVerification {
+  readonly code: string
+}
+
+export type GroupGovernanceChallengeResolution = Pick<GroupGovernancePendingVerification,
+  'challengeId' | 'groupId' | 'userId'> & { readonly action: 'allow' | 'cancel' }
+
+export interface GroupGovernancePersistencePort {
+  revokeDetached(ownerUserId: string,
+    active: readonly { readonly groupId: string; readonly binding: GroupGovernanceBinding }[], now: number): void
+  getPending(binding: GroupGovernanceBinding, groupId: string, userId: string): GroupGovernanceChallenge | undefined
+  listPending(binding: GroupGovernanceBinding, groupId: string): readonly GroupGovernanceChallenge[]
+  savePending(binding: GroupGovernanceBinding, challenge: GroupGovernanceChallenge): boolean
+  consumePending(binding: GroupGovernanceBinding, challenge: GroupGovernanceChallenge,
+    event?: GroupGovernanceAuditEvent): boolean
+  recordAudit(binding: GroupGovernanceBinding, event: GroupGovernanceAuditEvent, now: number): void
+  listAudit(binding: GroupGovernanceBinding, groupId: string, now: number): readonly GroupGovernanceAuditEvent[]
+}
+
 export interface GroupGovernanceStatusSnapshot {
   readonly enabled: boolean
   readonly groups: readonly GroupGovernanceGroupStatus[]
   readonly events: readonly GroupGovernanceAuditEvent[]
+  readonly pendingVerifications?: readonly GroupGovernancePendingVerification[]
 }
 
 export interface QqGroupJoinEventInput {
+  readonly binding?: GroupGovernanceBinding
   readonly groupId: string
   readonly userId: string
   readonly userName?: string
@@ -80,6 +119,7 @@ export interface QqGroupJoinEventInput {
 }
 
 export interface QqGroupMessageGovernanceInput {
+  readonly binding?: GroupGovernanceBinding
   readonly groupId: string
   readonly senderId: string
   readonly senderName?: string
@@ -92,11 +132,12 @@ export interface QqGroupMessageGovernanceInput {
 
 export interface QqGroupGovernanceEnginePort {
   handleMemberJoin(input: QqGroupJoinEventInput): Promise<{ readonly handled: boolean; readonly code?: string; readonly dryRun?: boolean }>
-  handleMemberLeave(groupId: string, userId: string, occurredAt: number): boolean
+  handleMemberLeave(groupId: string, userId: string, occurredAt: number, binding?: GroupGovernanceBinding): boolean
   handleGroupMessage(input: QqGroupMessageGovernanceInput): Promise<{
     readonly handled: boolean; readonly shortCircuitLlm: boolean; readonly trigger?: GroupGovernanceTrigger; readonly outcome?: GroupGovernanceOutcome
   }>
-  getStatus(): GroupGovernanceStatusSnapshot
+  getStatus(groupId?: string): GroupGovernanceStatusSnapshot
+  resolveChallenge(input: GroupGovernanceChallengeResolution): boolean
   close(): void
 }
 

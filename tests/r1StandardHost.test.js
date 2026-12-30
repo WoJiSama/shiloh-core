@@ -39,10 +39,7 @@ test('cold boot without any provider, channel, Redis service or living persona s
   const stopped = new AbortController()
   const host = await openStandardHost(config, { signal: stopped.signal, onLost: () => stopped.abort() })
   try {
-    assert.equal(host.runtime.innerLife, undefined)
-    assert.equal(host.runtime.journalService, undefined)
     assert.equal(host.runtime.getMoodSnapshot().mood, 'idle')
-    assert.ok(host.runtime.goalTracker && host.runtime.briefingService && host.runtime.reflectionService)
     const endpoint = 'http://127.0.0.1:' + host.address.port
     const request = (url, init) => fetch(endpoint + url, { signal: AbortSignal.timeout(10_000), ...init })
     if (fs.existsSync(path.join(config.console.frontendDir, 'index.html'))) {

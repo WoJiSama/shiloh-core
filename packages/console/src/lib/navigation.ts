@@ -99,10 +99,10 @@ export const workspaceNavigation = [
   },
   {
     path: '/memory',
-    label: '记忆与知识',
+    label: '长期记忆',
     group: 'core',
     icon: Database,
-    hint: '长期记忆、日记、轻挂念与项目知识库'
+    hint: '长期记忆检索与管理'
   },
   {
     path: '/channels',
@@ -140,24 +140,6 @@ export const workspaceNavigation = [
     hint: '安静时段、免打扰、推送和服务边界'
   }
 ] as const
-
-export const workspaceNavigationGroups = (
-  [
-    { group: 'core', label: '核心中枢' },
-    { group: 'ops', label: '渠道与运维' }
-  ] as const
-).map((section) => ({
-  ...section,
-  items: workspaceNavigation.filter((item) => item.group === section.group)
-}))
-
-export const workspaceSecondaryNavigation = [
-  { path: '/robots', label: '机器人列表', group: '/system', hint: '本人、会话、自我与行动' },
-  { path: '/connections', label: '连接', group: '/channels', hint: 'QQ 登录与会话接入' },
-  { path: '/features', label: '功能', group: '/channels', hint: '跑团骰娘与群游戏' },
-  { path: '/resources', label: '资源库', group: '/models', hint: '人设、模型与创作资源' },
-  { path: '/project-knowledge', label: '项目知识库', group: '/memory', hint: '代码仓库与会话授权' }
-]
 
 export const workspaceFeatures = {
   commands: {

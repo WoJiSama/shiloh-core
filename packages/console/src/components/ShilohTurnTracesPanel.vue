@@ -1,13 +1,24 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { NButton, NEmpty, NTable, NTag } from 'naive-ui'
 import PageState from './PageState.vue'
-import { fetchJarvisTurnTraces, type KernelTurnTrace } from '../lib/goalsApi'
+import { fetchJarvisTurnTraces, type KernelTurnTrace } from '../lib/turnTracesApi'
 import { count, useOpsResource } from '../lib/operations'
 
 const { data, loading, error, refresh } = useOpsResource((signal) =>
   fetchJarvisTurnTraces({ limit: 30, sinceHours: 24, signal })
 )
+const expanded = ref(new Set<string>())
+function toggle(id: string) {
+  if (!expanded.value.delete(id)) expanded.value.add(id)
+}
+function score(value: number) {
+  return Number.isFinite(value) ? value.toFixed(4) : '—'
+}
+// Opaque identifiers only. Screened placeholders and old malformed rows never enter a URL.
+function canLocate(id: string) {
+  return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(id) && !/^(?:redacted|withheld|blocked)$/iu.test(id)
+}
 const statusLabels = {
   completed: { label: '已完成', type: 'success' },
   skipped: { label: '已跳过', type: 'default' },
@@ -77,10 +88,12 @@ function duration(ms: number) {
                 <th>轮次</th>
                 <th>工具</th>
                 <th>耗时</th>
+                <th>参考资料</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="trace in data.traces" :key="trace.turnId">
+              <template v-for="trace in data.traces" :key="trace.turnId">
+              <tr>
                 <td>{{ time.format(trace.startedAt) }}</td>
                 <td>
                   <NTag size="small" :bordered="false" :type="statusLabels[trace.status].type">{{
@@ -97,7 +110,38 @@ function duration(ms: number) {
                   }}</small>
                 </td>
                 <td class="tabular">{{ duration(trace.durationMs) }}</td>
+                <td>
+                  <NButton size="tiny" secondary :aria-expanded="expanded.has(trace.turnId)" @click="toggle(trace.turnId)">
+                    {{ expanded.has(trace.turnId) ? '收起' : '详情' }} · {{ trace.recalledMemories?.length ?? 0 }} 条
+                  </NButton>
+                </td>
               </tr>
+              <tr v-if="expanded.has(trace.turnId)">
+                <td colspan="8">
+                  <div class="trace-detail">
+                    <strong>召回命中</strong>
+                    <span v-if="!trace.recalledMemories?.length" class="muted">未命中记忆</span>
+                    <div v-for="(hit, i) in trace.recalledMemories" :key="i" class="trace-hit tabular">
+                      <RouterLink v-if="canLocate(hit.id)" :to="{ path: '/memory', query: { id: hit.id } }">{{ hit.id }}</RouterLink>
+                      <span v-else>{{ hit.id }}</span>
+                      <span>RRF {{ score(hit.rrfScore) }}</span>
+                      <span>向量 {{ score(hit.vectorScore) }}</span>
+                      <span>BM25 {{ score(hit.bm25Score) }}</span>
+                      <NTag size="small" :type="hit.injected ? 'success' : 'default'">
+                        {{ hit.injected === undefined ? '未记录注入状态' : !hit.injected ? '未注入' :
+                          hit.viaSpeakerCard ? '经说话人印象注入' : hit.truncated ? '截断后注入' : '完整注入' }}
+                      </NTag>
+                    </div>
+                    <div v-for="(items, label) in { 激活的人设扩展: trace.activePersonaExtensions, 抑制的人设扩展: trace.suppressedPersonaExtensions }"
+                      :key="label" class="trace-hit">
+                      <strong>{{ label }}</strong>
+                      <NTag v-for="(item, i) in items" :key="i" size="small">{{ item }}</NTag>
+                      <span v-if="!items?.length" class="muted">无</span>
+                    </div>
+                  </div>
+                </td>
+              </tr>
+              </template>
             </tbody>
           </NTable>
         </div>
@@ -138,6 +182,19 @@ function duration(ms: number) {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
+}
+.trace-detail {
+  display: grid;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  background: var(--c-surface);
+}
+.trace-hit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+  overflow-wrap: anywhere;
 }
 .trace-table {
   overflow-x: auto;

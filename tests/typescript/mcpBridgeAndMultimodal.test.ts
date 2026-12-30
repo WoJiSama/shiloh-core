@@ -6,7 +6,7 @@ import { createStandalonePhase8ConsoleServices, type StandalonePhase8ConsolePort
 import type { AgentConsoleAuthPort, AgentConsoleMethod } from '../../packages/core/contracts/agentConsole.js'
 import type { KernelMessageAttachment, KernelModelRequest, KernelToolContext, KernelTurnInput } from '../../packages/plugin-sdk/contracts/agentKernel.js'
 import type { AgentTool, AgentToolContext } from '../../packages/plugin-sdk/contracts/agentTool.js'
-import type { ButlerBriefingServicePort, ButlerMemoryConsolidatorPort, JarvisMcpServerSetting, UnifiedEmbeddingPort } from '../../packages/plugin-sdk/contracts/butlerBrain.js'
+import type { ButlerMemoryConsolidatorPort, JarvisMcpServerSetting, UnifiedEmbeddingPort } from '../../packages/plugin-sdk/contracts/butlerBrain.js'
 import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
 import { createMcpKernelBridge } from '../../packages/core/control-plane/extensions/infrastructure/mcpKernelBridge.js'
 import { createAgentKernel } from '../../packages/core/kernel/infrastructure/agentKernel.js'
@@ -407,20 +407,7 @@ test('Phase 8 console runs all seven HTTP operations against SQLite and injected
   await mcpBridge.syncSettingsServers([{ name: 'catalog', enabled: true, transport: 'http', baseUrl: 'https://mcp.example.test/catalog',
     authTokenEnv: 'MCP_TOKEN', trustDomain: 'owner', defaultRiskTier: 'L0_READ' }])
 
-  const briefings: unknown[] = []
-  const briefingService: ButlerBriefingServicePort = {
-    async generateBriefing(kind, options) {
-      assert.ok(options?.signal)
-      options.signal.throwIfAborted()
-      briefings.push({ kind, deliver: options.deliver, force: options.force, now: options.now })
-      return { kind, generatedAt: options.now ?? 0, title: 'Daily review', content: 'The garage notes are current.',
-        delivered: options.deliver ?? false, suppressedByQuietHours: false,
-        stats: { upcomingCommitments: 0, pendingApprovals: 0, onlineDevices: 0, offlineDevices: 0, recentTasks: 0 } }
-    },
-    async tick() { return null }, getLastReport: () => null, start() {}, stop() {},
-  }
-
-  const request = await startConsole(t, { agentId, ownerUserId, storage, embeddingPort, consolidator, mcpBridge, briefingService, now: () => timestamp })
+  const request = await startConsole(t, { agentId, ownerUserId, storage, embeddingPort, consolidator, mcpBridge, now: () => timestamp })
   const listed = await request('/memories')
   assert.equal(listed.status, 200)
   assert.deepEqual(listed.json.memories.map(({ id }: { id: string }) => id), [edited.id, 'public-b', 'public-a'])
@@ -453,7 +440,7 @@ test('Phase 8 console runs all seven HTTP operations against SQLite and injected
   assert.equal(edit.json.memory.hasEmbedding, true)
   assert.equal(edit.json.memory.embeddingModel, embeddingModel)
   assert.deepEqual(await storage.longTerm.getEntry(edited.id), { ...edited, content: 'Replace wipers', tags: ['car'], importance: 0,
-    kind: 'self_note', epistemic: 'confirmed', embedding: [0, 1], lastAccessedAt: timestamp, updatedAt: timestamp, version: edited.version + 1 })
+    kind: 'self_note', epistemic: 'confirmed', embedding: [0, 1], lastAccessedAt: null, updatedAt: timestamp, version: edited.version + 1 })
   assert.deepEqual(embeddedTexts, ['vehicle maintenance', 'catalog', 'Replace wipers'])
   for (const body of [{}, { content: '   ' }, { content: 'x'.repeat(2_001) }, { content: 'ok', embedding: [1, 0] },
     { content: 'ok', tags: ['x'.repeat(49)] }, { content: 'ok', tags: [1] }, { content: 'ok', importance: 1.1 }, { content: 'ok', kind: 'invalid' }]) {
@@ -501,18 +488,6 @@ test('Phase 8 console runs all seven HTTP operations against SQLite and injected
   assert.equal(reloads, 2)
   assert.equal((await request('/mcp/servers/missing/probe', 'POST')).status, 404)
   assert.equal((await request('/mcp/servers/1invalid/probe', 'POST')).status, 400)
-
-  const manual = await request('/briefing/run', 'POST')
-  assert.equal(manual.status, 200)
-  assert.equal(manual.json.report.kind, 'manual')
-  assert.equal(manual.json.report.delivered, false)
-  const evening = await request('/briefing/run', 'POST', { kind: 'evening', deliver: true, force: false })
-  assert.equal(evening.json.report.kind, 'evening')
-  assert.equal(evening.json.report.delivered, true)
-  assert.deepEqual(briefings, [
-    { kind: 'manual', deliver: false, force: true, now: timestamp }, { kind: 'evening', deliver: true, force: false, now: timestamp },
-  ])
-  assert.equal((await request('/briefing/run', 'POST', { kind: 'invalid' })).status, 400)
 })
 
 test('Phase 8 console reports unavailable integrations while memory listing still works', async t => {
@@ -520,9 +495,10 @@ test('Phase 8 console reports unavailable integrations while memory listing stil
   t.after(() => storage.close())
   const request = await startConsole(t, { agentId, ownerUserId, storage, now: () => timestamp })
   assert.deepEqual(await request('/memories'), { status: 200,
-    json: { memories: [], total: 0, embeddingConfigured: false, embeddingModel: null } })
+    json: { memories: [], total: 0, offset: 0, limit: 50, embeddingConfigured: false, embeddingModel: null,
+      health: { active: 0, missingEmbeddings: 0, peakScopeEntries: 0, softQuota: 500, canBackfill: false } } })
   assert.deepEqual(await request('/mcp/servers'), { status: 200, json: { available: false, servers: [] } })
-  for (const path of ['/memories/consolidate', '/mcp/servers/catalog/probe', '/briefing/run']) {
+  for (const path of ['/memories/consolidate', '/mcp/servers/catalog/probe']) {
     assert.deepEqual(await request(path, 'POST'), { status: 503, json: { error: 'unavailable' } })
   }
 })

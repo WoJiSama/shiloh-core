@@ -1,5 +1,6 @@
+import { matchLongTermMemory, normalizeLongTermMemory } from '../../../../plugin-sdk/modules/storage/domain/longTermMemoryMatching.js'
 import pLimit from 'p-limit'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { StreamingModelProvider } from '../../../../plugin-sdk/contracts/agentKernel.js'
 import type {
   ButlerConsolidationRunResult,
@@ -19,7 +20,7 @@ import type {
   WorkingSessionRecord,
 } from '../../../../plugin-sdk/contracts/unifiedStorage.js'
 import { parseButlerJson } from '../../../../plugin-sdk/modules/kernel/infrastructure/butlerModelText.js'
-import { cosineSimilarity, isEntryRedactedByRules, serializeUnifiedScopeKey } from '../../../../plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
+import { isEntryRedactedByRules, serializeUnifiedScopeKey } from '../../../../plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
 import {
   normalizeLivingMemoryText, repeatedGroupExpressions, statedLifeInterests, statedVibePreferences,
 } from '../domain/livingMemoryExtraction.js'
@@ -35,6 +36,8 @@ export interface ButlerMemoryConsolidatorOptions {
   readonly modelProvider?: StreamingModelProvider
   readonly resolveModel?: () => string
   readonly embeddingPort?: UnifiedEmbeddingPort
+  readonly allowSession?: (scope: UnifiedScopeKey) => boolean
+  readonly allowEmbedding?: (scope: UnifiedScopeKey) => boolean
   readonly retentionPolicy?: MemoryRetentionPolicy
   readonly allowsText?: (text: string) => boolean
   readonly onVibeSamplesChanged?: () => void | Promise<void>
@@ -58,22 +61,8 @@ interface ExtractedMemory {
   readonly supersedesId?: string
 }
 
-interface ExtractedOpenLoop {
-  readonly topic: string
-  readonly contextExcerpt?: string
-  readonly followUpHours: number
-  readonly expiresInDays: number
-  readonly sourceMessageId?: string
-  readonly subjectId?: string
-}
-
 const MAX_SUMMARY_LENGTH = 1_200
 const MAX_EXTRACTED_MEMORIES = 8
-const MAX_EXTRACTED_OPEN_LOOPS = 3
-const DEFAULT_OPEN_LOOP_FOLLOW_UP_HOURS = 18
-const DEFAULT_OPEN_LOOP_EXPIRES_DAYS = 7
-const HOUR_MS = 3_600_000
-const DAY_MS = 86_400_000
 const SESSION_PAGE_SIZE = 50
 const GROUP_EXPRESSION_HISTORY = 100
 const MEMORY_KINDS = ['person_fact', 'preference', 'relationship', 'episode', 'knowledge', 'self_note'] as const
@@ -93,7 +82,6 @@ function systemPrompt(scope: UnifiedScopeKey, updateSummary: boolean, extractFac
     'Return one JSON object.',
     updateSummary && 'In "summary", preserve relevant context from the previous summary and incorporate the new messages in at most 1200 characters.',
     extractFacts && factInstructions,
-    extractFacts && personaLiving && `Optionally return "openLoops" (up to ${MAX_EXTRACTED_OPEN_LOOPS} items): upcoming personal events or concerns mentioned by a user that warrant a gentle follow-up later (e.g. exam, dentist, interview, waiting for package, fixing a bug tomorrow). Each item has topic (4-120 chars), optional contextExcerpt (<=160 chars), followUpHours (number 4..168, default ${DEFAULT_OPEN_LOOP_FOLLOW_UP_HOURS}), expiresInDays (number 2..14, default ${DEFAULT_OPEN_LOOP_EXPIRES_DAYS}), sourceMessageId, and subjectId.`,
     extractFacts && personaLiving && scope.trustDomain === 'public' && scope.scopeKind === 'group' &&
       'Optionally return "groupExpressions", up to 5 verbatim strings (4-48 characters each) used by multiple people as shared running jokes or colloquial expressions. Omit greetings, ordinary replies, private facts and identifiers.',
     extractFacts && personaLiving && scope.trustDomain === 'owner' &&
@@ -116,37 +104,9 @@ function clampRating(value: unknown, fallback: number): number {
   return typeof value === 'number' && !Number.isNaN(value) ? Math.max(0.1, Math.min(1, value)) : fallback
 }
 
-function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback
-}
-
-function parseOpenLoops(raw: unknown): ExtractedOpenLoop[] {
-  if (!Array.isArray(raw)) return []
-  const loops: ExtractedOpenLoop[] = []
-  for (const candidate of raw) {
-    if (!isRecord(candidate) || typeof candidate.topic !== 'string') continue
-    const topic = candidate.topic.trim()
-    if (topic.length < 4 || topic.length > 120) continue
-    const rawExcerpt = typeof candidate.contextExcerpt === 'string' ? candidate.contextExcerpt.trim().slice(0, 160) : ''
-    const sourceMessageId = typeof candidate.sourceMessageId === 'string' ? candidate.sourceMessageId.trim() : ''
-    const subjectId = typeof candidate.subjectId === 'string' ? candidate.subjectId.trim() : ''
-    loops.push({
-      topic,
-      ...(rawExcerpt ? { contextExcerpt: rawExcerpt } : {}),
-      followUpHours: clampNumber(candidate.followUpHours, 4, 168, DEFAULT_OPEN_LOOP_FOLLOW_UP_HOURS),
-      expiresInDays: clampNumber(candidate.expiresInDays, 2, 14, DEFAULT_OPEN_LOOP_EXPIRES_DAYS),
-      ...(sourceMessageId ? { sourceMessageId } : {}),
-      ...(subjectId ? { subjectId } : {}),
-    })
-    if (loops.length === MAX_EXTRACTED_OPEN_LOOPS) break
-  }
-  return loops
-}
-
 function parseModelOutput(output: string, factsOnly: boolean): {
   summary: string
   memories: ExtractedMemory[]
-  openLoops: ExtractedOpenLoop[]
   groupExpressions: unknown
   lifeInterests: unknown
   vibeFeedback: unknown
@@ -154,7 +114,7 @@ function parseModelOutput(output: string, factsOnly: boolean): {
   const payload = parseButlerJson(output)
   if (!isRecord(payload)) return null
 
-  const { summary, memories, openLoops } = payload
+  const { summary, memories } = payload
   if ((summary !== undefined && typeof summary !== 'string') || ((factsOnly || memories !== undefined) && !Array.isArray(memories))) {
     return null
   }
@@ -183,7 +143,6 @@ function parseModelOutput(output: string, factsOnly: boolean): {
   return {
     summary: summary?.trim().slice(0, MAX_SUMMARY_LENGTH) ?? '',
     memories: extracted,
-    openLoops: parseOpenLoops(openLoops),
     groupExpressions: payload.groupExpressions,
     lifeInterests: payload.lifeInterests,
     vibeFeedback: payload.vibeFeedback,
@@ -197,10 +156,6 @@ function mergeDeterministicSummary(activeSummary: string, messages: readonly Wor
     if (text) lines.push(`${message.role === 'user' ? '用户' : '希洛'}：${text}`)
   }
   return lines.filter(Boolean).join('\n').slice(-MAX_SUMMARY_LENGTH).trim()
-}
-
-function normalizeContent(content: string): string {
-  return content.trim().replace(/\s+/g, ' ').toLowerCase()
 }
 
 function memoryId(kind: string, scope: string, key: string): string {
@@ -298,7 +253,7 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
       const candidates = (items: unknown) => Array.isArray(items) ? screen(items) : []
       const safe = {
         summary: permitsText(parsed.summary) ? parsed.summary : '',
-        memories: screen(parsed.memories), openLoops: screen(parsed.openLoops),
+        memories: screen(parsed.memories),
         groupExpressions: candidates(parsed.groupExpressions), lifeInterests: candidates(parsed.lifeInterests),
         vibeFeedback: candidates(parsed.vibeFeedback),
       }
@@ -342,8 +297,12 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
         subjectId = source.senderId
       }
       const comparable = isPublic ? existing.filter(entry => entry.subjectId === (subjectId ?? null)) : existing
-      const normalized = normalizeContent(memory.content)
-      if (comparable.some(entry => normalizeContent(entry.content) === normalized)) continue
+      const matchInput = { ...memory, scopeKey: session.scopeKey, subjectId: subjectId ?? null, now: at }
+      // An extractor can label the very same fact twice. Keep its first label for this subject.
+      // Explicit saves and similarity matching still distinguish different kinds.
+      const normalized = normalizeLongTermMemory(memory.content)
+      if (comparable.some(entry => entry.scopeKey === session.scopeKey && entry.subjectId === matchInput.subjectId &&
+          normalizeLongTermMemory(entry.content) === normalized)) continue
       const superseded = comparable.find(entry => entry.id === supersedesId)
       const provenance = sourceProvenance(source)
       if (!permitsText(JSON.stringify({ memory, provenance }))) continue
@@ -354,7 +313,7 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
       signal?.throwIfAborted()
       let embedding: UnifiedEmbeddingResult | null = null
       try {
-        if (embedNewMemories && embeddingPort?.configured) {
+        if (embedNewMemories && embeddingPort?.configured && options.allowEmbedding?.(session.scope) !== false) {
           embedding = await embeddingPort.embed(memory.content, signal === undefined ? {} : { signal })
         }
       } catch {
@@ -363,13 +322,15 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
       signal?.throwIfAborted()
       if (!superseded && embedding) {
         const { model, vector } = embedding
-        if (comparable.some(entry => entry.kind === memory.kind && entry.embeddingModel === model
-          && entry.embedding && cosineSimilarity(vector, entry.embedding) >= 0.92)) continue
+        if (matchLongTermMemory(comparable, { ...matchInput, embedding: vector, embeddingModel: model })) continue
       }
+      const id = randomUUID()
       const saved = await longTerm.upsertEntry({
         ...memory,
+        id,
         ...deletionFence,
         scope: session.scope,
+        ...(superseded === undefined ? { deduplicate: 'keep' as const } : {}),
         epistemic: 'inferred',
         portable: false,
         provenance,
@@ -378,55 +339,13 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
         ...(embedding === null ? {} : { embedding: embedding.vector, embeddingModel: embedding.model }),
         now: at,
       })
+      if (saved.id !== id) continue
       if (superseded) existing = existing.filter(entry => entry.id !== superseded.id)
       existing.push(saved)
       extractedMemories++
       if (embedding !== null) embeddedMemories++
     }
     return { extractedMemories, embeddedMemories }
-  }
-
-  async function persistOpenLoops(
-    session: WorkingSessionRecord,
-    messages: readonly WorkingMessageRecord[],
-    openLoops: readonly ExtractedOpenLoop[],
-    at: number,
-    deletionFence: DeletionFence,
-  ): Promise<void> {
-    if (!living || !openLoops.length) return
-    const rules = await longTerm.getRedactions(session.scope.agentId)
-    const sourceMessages = new Map(messages.map(message => [message.id, message]))
-    for (const loop of openLoops) {
-      if (!loop.sourceMessageId) continue
-      const source = sourceMessages.get(loop.sourceMessageId)
-      if (!source || source.role !== 'user') continue
-      // In owner scope, models sometimes emit a display name (e.g. "Owner") instead of senderId; always bind to source.senderId.
-      const subjectId = source.senderId
-      const provenance = sourceProvenance(source)
-      if (!permitsText(JSON.stringify({ loop, provenance }))) continue
-      if (isEntryRedactedByRules({
-        scope: session.scope,
-        scopeKey: session.scopeKey,
-        subjectId,
-        provenance,
-        createdAt: at,
-      }, rules)) continue
-      const followUpAfter = Math.round(source.createdAt + loop.followUpHours * HOUR_MS)
-      const expiresAt = Math.max(followUpAfter + HOUR_MS, Math.round(source.createdAt + loop.expiresInDays * DAY_MS))
-      if (expiresAt <= at) continue
-      await living.createOpenLoop({
-        ...deletionFence,
-        agentId: session.scope.agentId,
-        scope: session.scope,
-        subjectId,
-        topic: loop.topic,
-        contextExcerpt: loop.contextExcerpt ?? source.text.trim().slice(0, 160),
-        followUpAfter,
-        expiresAt,
-        sourceMessageId: source.id,
-        now: at,
-      })
-    }
   }
 
   async function persistLivingMemories(
@@ -523,10 +442,15 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
       const key = normalizeLivingMemoryText(preferredExample)
       if (!key || known.has(key) || ![badExample, preferredExample].every(permitsText)) continue
       const id = memoryId('owner-vibe', scope.agentId, key)
-      await living.saveVibeSample({
-        ...deletionFence,
-        id, agentId: scope.agentId, scopeKind: 'owner', badExample, preferredExample, sourceMessageId: source.id, createdAt: at,
-      })
+      try {
+        await living.saveVibeSample({
+          ...deletionFence,
+          id, agentId: scope.agentId, scopeKind: 'owner', badExample, preferredExample, sourceMessageId: source.id, createdAt: at,
+        })
+      } catch (error) {
+        if (error instanceof Error && ['vibe_sample_capacity', 'vibe_sample_source_unavailable'].includes(error.message)) continue
+        throw error
+      }
       known.add(key)
       samplesChanged = true
     }
@@ -536,7 +460,6 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
 
   async function retainIdleMemories(scope: UnifiedScopeKey, idle: boolean, at: number): Promise<void> {
     if (idle && retentionPolicy) await longTerm.applyRetention(scope, retentionPolicy, at).catch(() => {})
-    if (personaEnabled()) await living?.expireDueOpenLoops(at).catch(() => {})
   }
 
   async function saveFactProgress(session: WorkingSessionRecord, through: number, at: number, deletionFence: DeletionFence, signal?: AbortSignal) {
@@ -624,9 +547,6 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
       // Keep the cursor retryable until the facts have been written.
       counts = await persistMemories(session, safeMessages, lastMessage, extraction.memories, settings.embedNewMemories, at, deletionFence, signal)
     }
-    if (lastMessage && extractFacts && extraction?.openLoops.length) {
-      await persistOpenLoops(session, safeMessages, extraction.openLoops, at, deletionFence)
-    }
     if (extractFacts && personaEnabled()) counts.extractedMemories += await persistLivingMemories(session, safeMessages, extraction, at, deletionFence, signal)
 
     let newSummaryLength = 0
@@ -664,10 +584,11 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
 
   function consolidateScope(scope: UnifiedScopeKey, runOptions?: ScopeRunOptions): Promise<ButlerConsolidationRunResult> {
     const scopeKey = serializeUnifiedScopeKey(scope)
+    if (options.allowSession?.(scope) === false) return Promise.resolve(skipped(scopeKey, 'unavailable'))
     const active = activeScopes.get(scopeKey)
     if (active) return active
     const run = Promise.resolve().then(() => runScope(scope, scopeKey, runOptions)).catch((error: unknown) => {
-      if (error instanceof Error && error.message === 'memory_deletion_generation_conflict') {
+      if (error instanceof Error && ['memory_deletion_generation_conflict', 'Memory deletion generation changed'].includes(error.message)) {
         return skipped(scopeKey, 'memory_deleted')
       }
       throw error
@@ -702,6 +623,7 @@ export function createButlerMemoryConsolidator(options: ButlerMemoryConsolidator
     ])
     const results: ButlerConsolidationRunResult[] = []
     for (const session of [...ownerSessions, ...publicSessions]) {
+      if (options.allowSession?.(session.scope) === false) continue
       const startSeq = settings.updateRollingSummary ? session.summaryThroughSeq : factProgress(session).through
       if (at - session.updatedAt < settings.idleThresholdMs
         && session.lastSeq - startSeq < activeCompactionThreshold(settings)) continue

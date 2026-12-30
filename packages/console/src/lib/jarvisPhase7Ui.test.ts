@@ -50,9 +50,7 @@ const catalog = { available: true, extensions }
 const existingSettings = {
   quietHours: { enabled: false, sleepFrom: 23, sleepTo: 7, timezoneOffsetHours: 8 },
   voice: { enabled: false, wakeWords: [], requireWakeWord: false, bargeInEnabled: true },
-  personaExtensions: { mood: false, rhythm: true, lifeInterests: true },
   qqOwnerMemorySync: false,
-  zones: [],
   pushChannels: []
 }
 const legacySettings = {
@@ -65,7 +63,6 @@ const qqKernel = {
   enabled: true,
   ownerPrivateEnabled: false,
   groupChatEnabled: true,
-  retireLegacyPersonaLoop: true,
   defaultGroupParticipation: 'addressed_only',
   groupCooldownMs: 15500,
   wakeAliases: ['希洛', 'shiloh'],
@@ -333,7 +330,6 @@ describe('QQ kernel settings', () => {
       enabled: true,
       ownerPrivateEnabled: true,
       groupChatEnabled: false,
-      retireLegacyPersonaLoop: true,
       defaultGroupParticipation: 'lightweight_natural',
       groupCooldownMs: 45000,
       wakeAliases: ['希洛', 'shiloh'],
@@ -351,8 +347,8 @@ it.each([
     'runtime',
     [
       'quiet-hours-title',
+      'memory-consolidation-title',
       'voice-settings-title',
-      'zones-title',
       'push-channels-title'
     ]
   ],

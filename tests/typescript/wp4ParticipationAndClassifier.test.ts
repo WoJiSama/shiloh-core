@@ -14,7 +14,7 @@ import { createLightweightParticipationPreCheck } from '../../apps/server/core/i
 import { classifyKernelTurn } from '../../packages/plugin-sdk/modules/kernel/domain/turnClassifier.js'
 import { createAgentKernel, type AgentKernelOptions } from '../../packages/core/kernel/infrastructure/agentKernel.js'
 import { DEFAULT_QQ_KERNEL_SETTINGS, evaluateQqParticipation } from '../../plugins/channel-qq/modules/qqChannel/domain/qqParticipationPolicy.js'
-import { createQqAgentKernelRouter } from '../../apps/server/modules/qqChannel/infrastructure/qqAgentKernelRouter.js'
+import { createQqAgentKernelRouter } from '../../plugins/channel-qq/qqAgentKernelRouter.js'
 import { DEFAULT_JARVIS_SETTINGS } from '../../apps/server/modules/storage/infrastructure/jarvisSettingsStore.js'
 import { createSqliteUnifiedStorage } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteUnifiedStorage.js'
 

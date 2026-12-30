@@ -43,6 +43,11 @@ export interface JarvisTimelineNotification {
   readonly deliveredChannels: readonly string[]
   readonly failedChannels: readonly string[]
   readonly pendingChannels?: readonly string[]
+  readonly unknownChannels?: readonly string[]
+  readonly deferredChannels?: readonly string[]
+  readonly deferredUntil?: number
+  readonly externalConfigured?: boolean
+  readonly externalSuppressed?: boolean
   readonly deliveryKnown?: boolean
   readonly settled?: boolean
 }

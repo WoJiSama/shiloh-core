@@ -6,8 +6,6 @@ import {
   workspaceFeaturePath,
   workspaceFeatures,
   workspaceNavigation,
-  workspaceNavigationGroups,
-  workspaceSecondaryNavigation,
   type WorkspaceFeature
 } from './navigation'
 
@@ -22,12 +20,10 @@ describe('standalone workspace navigation', () => {
     }
   })
 
-  it('orders the direct pages under the two workspace groups', () => {
-    expect(
-      workspaceNavigationGroups.map(({ label, items }) => [label, items.map((item) => item.path)])
-    ).toEqual([
-      ['核心中枢', ['/', '/workspace/chat', '/personas', '/devices', '/tasks', '/memory']],
-      ['渠道与运维', ['/channels', '/models', '/plugins', '/runtime', '/system']]
+  it('orders the direct workspace pages', () => {
+    expect(workspaceNavigation.map((item) => item.path)).toEqual([
+      '/', '/workspace/chat', '/personas', '/devices', '/tasks', '/memory',
+      '/channels', '/models', '/plugins', '/runtime', '/system'
     ])
     expect(workspaceNavigation.map((item) => item.label)).toEqual([
       '总览',
@@ -35,7 +31,7 @@ describe('standalone workspace navigation', () => {
       '人设与绑定',
       '设备与任务',
       '任务与会话',
-      '记忆与知识',
+      '长期记忆',
       '渠道与群聊',
       '模型与工具',
       '插件与 Pack',
@@ -62,19 +58,12 @@ describe('standalone workspace navigation', () => {
     })
   })
 
-  it('preserves the URL of every feature and keeps compatibility pages discoverable', () => {
+  it('preserves the URL of every feature', () => {
     for (const feature of Object.keys(workspaceFeatures) as WorkspaceFeature[]) {
       expect(workspaceFeaturePath(feature)).toBe(
         feature === 'groups' ? '/connections' : '/' + feature
       )
     }
-    expect(workspaceSecondaryNavigation.map((item) => item.path)).toEqual([
-      '/robots',
-      '/connections',
-      '/features',
-      '/resources',
-      '/project-knowledge'
-    ])
   })
 
   it('retains the plugin-mode sections and links', () => {

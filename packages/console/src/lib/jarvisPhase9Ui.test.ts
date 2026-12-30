@@ -5,35 +5,19 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import JarvisSettingsPanel from '../components/JarvisSettingsPanel.vue'
 import ShilohDevicePanel from '../components/ShilohDevicePanel.vue'
-import ShilohGoalTrackerPanel from '../components/ShilohGoalTrackerPanel.vue'
 import ShilohGroupGovernancePanel from '../components/ShilohGroupGovernancePanel.vue'
-import ShilohJournalPanel from '../components/ShilohJournalPanel.vue'
-import ShilohOpenLoopsPanel from '../components/ShilohOpenLoopsPanel.vue'
-import ShilohReflectionPanel from '../components/ShilohReflectionPanel.vue'
 import ShilohTurnTracesPanel from '../components/ShilohTurnTracesPanel.vue'
 import ShilohVibeSamplesPanel from '../components/ShilohVibeSamplesPanel.vue'
 import ShilohChannelsPage from '../pages/ShilohChannelsPage.vue'
 import ShilohMemoryPage from '../pages/ShilohMemoryPage.vue'
 import ShilohPersonasPage from '../pages/ShilohPersonasPage.vue'
-import WorkspaceOverview from '../pages/WorkspaceOverview.vue'
-import { ApiError } from './api'
 import type { JarvisSettingsSnapshot } from './preferencesApi'
 import {
-  createJarvisGoal,
-  fetchJarvisGoals,
   fetchJarvisGovernanceStatus,
-  fetchJarvisReflections,
-  fetchJarvisVibeSamples,
-  resolveJarvisReflectionSuggestion,
-  runJarvisGoal,
-  runJarvisReflection,
-  setJarvisGoalStatus,
-  type ButlerReflectionReport,
   type GroupGovernanceAuditEvent,
-  type GroupGovernanceRule,
-  type ShilohJournalEntry,
-  type TrackedGoalDto
-} from './goalsApi'
+  type GroupGovernanceRule
+} from './governanceApi'
+import { fetchJarvisVibeSamples } from './vibeSamplesApi'
 import { workspace } from './workspace'
 import { parseWorkspace } from './workspaceModel'
 
@@ -44,60 +28,6 @@ afterEach(() => {
   workspace.reset()
 })
 
-const goal = {
-  id: 'goal/一 #',
-  title: '追踪新版钉盘',
-  objective: '关注新版钉盘的公开发布信息',
-  intervalHours: 6,
-  status: 'active',
-  notifyOnChange: false,
-  runCount: 0,
-  nextRunAt: 1000,
-  createdAt: 800,
-  updatedAt: 800
-} satisfies TrackedGoalDto
-const finding = { ranAt: 1000, changed: true, summary: '找到发布计划' }
-const report = {
-  id: 'report/一 #',
-  kind: 'manual',
-  generatedAt: 2000,
-  delivered: false,
-  suppressedByQuietHours: false,
-  summary: '记忆与执行情况\n<img src="/sample.png"><strong>原样显示</strong>',
-  memoryHealth: {
-    totalActive: 11,
-    ownerActive: 8,
-    publicActive: 3,
-    missingEmbeddingCount: 5,
-    duplicateCandidatePairs: 2,
-    staleLowConfidenceCount: 1
-  },
-  executionHealth: {
-    windowDays: 7,
-    completedCommitments: 6,
-    failedCommitments: 2,
-    unknownCommitments: 1,
-    pendingApprovals: 0,
-    recentTasksCompleted: 4,
-    recentTasksFailed: 1
-  },
-  suggestions: [
-    {
-      id: 'merge/二 ?',
-      kind: 'merge_duplicate',
-      title: '合并相似偏好',
-      detail: '<strong>保留最近确认的偏好</strong>',
-      status: 'pending'
-    },
-    {
-      id: 'tip',
-      kind: 'workflow_tip',
-      title: '汇总跨设备失败',
-      detail: '每周检查待核实的执行记录',
-      status: 'pending'
-    }
-  ]
-} satisfies ButlerReflectionReport
 const rule = {
   groupId: '33001111',
   enabled: true,
@@ -115,31 +45,13 @@ const rule = {
 const baseSettings = {
   quietHours: { enabled: true, sleepFrom: 23, sleepTo: 7, timezoneOffsetHours: 8 },
   voice: { enabled: false, wakeWords: ['希洛'], requireWakeWord: true, bargeInEnabled: true },
-  zones: [],
   pushChannels: [],
-  personaExtensions: { mood: true, rhythm: true, lifeInterests: false },
   qqOwnerMemorySync: false
 } satisfies Omit<JarvisSettingsSnapshot, 'schema' | 'version' | 'updatedAt'>
 const phase9Settings = {
-  goalTracking: {
-    enabled: true,
-    maxRunsPerDay: 8,
-    defaultIntervalHours: 24,
-    respectQuietHours: false,
-    notifyOnFindings: true
-  },
-  weeklyReflection: {
-    enabled: true,
-    dayOfWeek: 6,
-    hour: 9,
-    respectQuietHours: true,
-    deliverReport: false
-  },
   groupGovernance: { enabled: true, rules: [rule] }
 } satisfies Partial<JarvisSettingsSnapshot>
 
-const goalPath = '/api/jarvis/goals/goal%2F%E4%B8%80%20%23'
-const reportPath = '/api/jarvis/reflections/report%2F%E4%B8%80%20%23'
 const governancePath = '/api/jarvis/governance/status'
 const settingsPath = '/api/jarvis/settings'
 
@@ -163,14 +75,11 @@ function button(wrapper: Pick<DOMWrapper<Element>, 'findAll'>, label: string) {
 }
 
 describe('Phase 9 API', () => {
-  it('sends GET requests with signals, a console token and the requested report limit', async () => {
+  it('sends GET requests with signals and a console token', async () => {
     localStorage.setItem('shiloh-console-token', 'phase9-token')
     vi.resetModules()
-    const client = await import('./goalsApi')
+    const client = await import('./governanceApi')
     const lists: Record<string, object> = {
-      '/api/jarvis/goals': { goals: [goal], runsToday: 1, maxRunsPerDay: 4 },
-      '/api/jarvis/reflections?limit=12': { reports: [report] },
-      '/api/jarvis/reflections': { reports: [report] },
       [governancePath]: { available: true, enabled: false, groups: [], events: [] }
     }
     const fetchImpl = mockFetch((path) => {
@@ -178,267 +87,31 @@ describe('Phase 9 API', () => {
       return Response.json(lists[path])
     })
     const { signal } = new AbortController()
-    await expect(client.fetchJarvisGoals({ signal })).resolves.toEqual(lists['/api/jarvis/goals'])
-    await expect(client.fetchJarvisReflections(12, { signal })).resolves.toEqual(
-      lists['/api/jarvis/reflections?limit=12']
-    )
-    await expect(client.fetchJarvisReflections()).resolves.toEqual(lists['/api/jarvis/reflections'])
     await expect(client.fetchJarvisGovernanceStatus({ signal })).resolves.toEqual(
       lists[governancePath]
     )
 
     expect(fetchImpl.mock.calls.map(([path]) => path)).toEqual(Object.keys(lists))
-    for (const [path, init] of fetchImpl.mock.calls) {
+    for (const [, init] of fetchImpl.mock.calls) {
       expect(init).toMatchObject({
         method: 'GET',
         credentials: 'same-origin',
         cache: 'no-store',
         redirect: 'error'
       })
-      expect(init?.signal).toBe(path === '/api/jarvis/reflections' ? undefined : signal)
+      expect(init?.signal).toBe(signal)
       expect(new Headers(init?.headers).get('x-console-token')).toBe('phase9-token')
     }
   })
 
-  it('sends the mutation payloads as JSON and encodes both report and suggestion IDs', async () => {
-    const replies = [
-      { ok: true, goal },
-      { ok: true, goal, finding },
-      { ok: true, goal, finding },
-      { ok: true, goal: { ...goal, status: 'paused' } },
-      { ok: true, report },
-      { ok: true, report },
-      { ok: true, report }
-    ]
-    const fetchImpl = mockFetch(() => Response.json(replies.shift()))
-    const input = {
-      title: goal.title,
-      objective: goal.objective,
-      intervalHours: 6,
-      notifyOnChange: false
-    }
-    await expect(createJarvisGoal(input)).resolves.toEqual({ ok: true, goal })
-    await expect(runJarvisGoal(goal.id)).resolves.toEqual({ ok: true, goal, finding })
-    await expect(runJarvisGoal(goal.id, false)).resolves.toEqual({ ok: true, goal, finding })
-    await expect(setJarvisGoalStatus(goal.id, 'paused')).resolves.toMatchObject({
-      goal: { status: 'paused' }
-    })
-    await expect(
-      runJarvisReflection({ kind: 'manual', force: true, deliver: false })
-    ).resolves.toEqual({ ok: true, report })
-    await expect(runJarvisReflection()).resolves.toEqual({ ok: true, report })
-    await expect(
-      resolveJarvisReflectionSuggestion(report.id, report.suggestions[0].id, 'apply')
-    ).resolves.toEqual({ ok: true, report })
-
-    expect(
-      fetchImpl.mock.calls.map(([path, init]) => [path, JSON.parse(String(init?.body))])
-    ).toEqual([
-      ['/api/jarvis/goals', input],
-      [goalPath + '/run', { force: true }],
-      [goalPath + '/run', { force: false }],
-      [goalPath + '/status', { status: 'paused' }],
-      ['/api/jarvis/reflections/run', { kind: 'manual', force: true, deliver: false }],
-      ['/api/jarvis/reflections/run', {}],
-      [reportPath + '/suggestions/merge%2F%E4%BA%8C%20%3F', { action: 'apply' }]
-    ])
-    for (const [, init] of fetchImpl.mock.calls) {
-      expect(init).toMatchObject({
-        method: 'POST',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        redirect: 'error'
-      })
-      expect(new Headers(init?.headers).get('content-type')).toBe('application/json')
-    }
-  })
-
-  it('retains API errors and falls back to the HTTP status for non-JSON failures', async () => {
-    const details = { code: 'conflict', error: '状态已更新' }
-    mockFetch((path) =>
-      path === governancePath
-        ? new Response('unavailable', { status: 503 })
-        : Response.json(details, { status: 409 })
-    )
-    const error = await fetchJarvisGoals().catch((cause) => cause)
-    expect(error).toBeInstanceOf(ApiError)
-    expect(error).toMatchObject({ status: 409, message: details.error, details })
+  it('falls back to the HTTP status for non-JSON failures', async () => {
+    mockFetch(() => new Response('unavailable', { status: 503 }))
     await expect(fetchJarvisGovernanceStatus()).rejects.toMatchObject({
       status: 503,
       message: '请求失败 (503)',
       details: {}
     })
   })
-})
-
-it('creates, runs, pauses, resumes and confirms cancellation of a tracked goal', async () => {
-  let goals: TrackedGoalDto[] = []
-  let runsToday = 1
-  const fetchImpl = mockFetch((path, init) => {
-    if (path === settingsPath) return replySettings()
-    if (path === '/api/jarvis/goals' && init?.method === 'GET') {
-      return Response.json({ goals, runsToday, maxRunsPerDay: 4 })
-    }
-    if (path === '/api/jarvis/goals' && init?.method === 'POST') {
-      goals = [goal]
-      return Response.json({ ok: true, goal })
-    }
-    if (path === goalPath + '/run') {
-      const updated = { ...goals[0]!, lastFinding: finding, runCount: 1 }
-      goals = [updated]
-      runsToday++
-      return Response.json({ ok: true, goal: updated, finding })
-    }
-    if (path === goalPath + '/status') {
-      const { status } = JSON.parse(String(init?.body))
-      const updated = { ...goals[0]!, status }
-      goals = [updated]
-      return Response.json({ ok: true, goal: updated })
-    }
-    throw new Error(`Unexpected goal request ${path}`)
-  })
-
-  const wrapper = mount(ShilohGoalTrackerPanel)
-  await flushPromises()
-  expect(wrapper.get('.goal-counters').text()).toContain('1 / 4')
-  expect(wrapper.text()).toContain('暂无追踪目标')
-  expect(button(wrapper, '创建目标').attributes('disabled')).toBeDefined()
-  await wrapper.get('input[aria-label="目标标题"]').setValue(` ${goal.title} `)
-  await wrapper.get('textarea[aria-label="追踪说明"]').setValue(goal.objective)
-  await wrapper.get('[role="switch"][aria-label="有变化时通知"]').trigger('click')
-  await wrapper.get('form.goal-form').trigger('submit')
-  await flushPromises()
-
-  expect(fetchImpl).toHaveBeenCalledWith(
-    '/api/jarvis/goals',
-    expect.objectContaining({
-      method: 'POST',
-      body: JSON.stringify({
-        title: goal.title,
-        objective: goal.objective,
-        notifyOnChange: false
-      })
-    })
-  )
-  expect(wrapper.get('input[aria-label="目标标题"]').element).toHaveProperty('value', '')
-  const card = wrapper.get('.goal-card')
-  expect(card.text()).toContain(goal.objective)
-  expect(card.text()).toContain('追踪中')
-
-  await button(card, '立即巡检').trigger('click')
-  await flushPromises()
-  expect(card.text()).toContain('已巡检 1 次 · 每 6 小时')
-  expect(card.text()).toContain('有新进展')
-  expect(card.text()).toContain(finding.summary)
-  expect(card.get('time').attributes('datetime')).toBe(new Date(finding.ranAt).toISOString())
-  expect(wrapper.get('.goal-counters').text()).toContain('2 / 4')
-
-  await button(card, '暂停').trigger('click')
-  await flushPromises()
-  expect(card.text()).toContain('已暂停')
-  expect(wrapper.get('.goal-counters').text()).toContain('追踪中 0')
-  await button(card, '恢复').trigger('click')
-  await flushPromises()
-  expect(card.text()).toContain('追踪中')
-  await button(card, '取消').trigger('click')
-  expect(card.text()).toContain('确认取消此目标？')
-  expect(goals[0]?.status).toBe('active')
-  await button(card, '保留目标').trigger('click')
-  await button(card, '取消').trigger('click')
-  await button(card, '确认取消').trigger('click')
-  await flushPromises()
-  expect(card.text()).toContain('已取消')
-  expect(card.findAll('button')).toHaveLength(0)
-  expect(
-    fetchImpl.mock.calls
-      .filter(([path]) => path === goalPath + '/status')
-      .map(([, init]) => JSON.parse(String(init?.body)))
-  ).toEqual([{ status: 'paused' }, { status: 'active' }, { status: 'cancelled' }])
-})
-
-it('generates and switches reports, renders text literally, and resolves pending suggestions', async () => {
-  const weeklyReport = {
-    ...report,
-    id: 'weekly',
-    kind: 'weekly',
-    generatedAt: 1500,
-    summary: '上周的记录',
-    suggestions: []
-  } satisfies ButlerReflectionReport
-  let currentReport: ButlerReflectionReport = report
-  const fetchImpl = mockFetch((path, init) => {
-    if (path === settingsPath) return replySettings()
-    if (path === '/api/jarvis/reflections?limit=12')
-      return Response.json({ reports: [weeklyReport] })
-    if (path === '/api/jarvis/reflections/run') return Response.json({ ok: true, report })
-    const suggestionPrefix = reportPath + '/suggestions/'
-    if (path.startsWith(suggestionPrefix)) {
-      const suggestionId = decodeURIComponent(path.slice(suggestionPrefix.length))
-      const { action } = JSON.parse(String(init?.body))
-      currentReport = {
-        ...currentReport,
-        suggestions: currentReport.suggestions.map((item) =>
-          item.id === suggestionId
-            ? { ...item, status: action === 'apply' ? 'applied' : 'dismissed' }
-            : item
-        )
-      }
-      return Response.json({ ok: true, report: currentReport })
-    }
-    throw new Error(`Unexpected reflection request ${path}`)
-  })
-  const wrapper = mount(ShilohReflectionPanel)
-  await flushPromises()
-  expect(wrapper.get('.reflection-summary').text()).toBe(weeklyReport.summary)
-  expect(wrapper.find('[aria-label="选择自省报告"]').exists()).toBe(false)
-  await button(wrapper, '立即生成自省报告').trigger('click')
-  await flushPromises()
-
-  expect(fetchImpl).toHaveBeenCalledWith(
-    '/api/jarvis/reflections/run',
-    expect.objectContaining({
-      method: 'POST',
-      body: JSON.stringify({ kind: 'manual', deliver: false, force: true })
-    })
-  )
-  const picker = wrapper.getComponent(NSelect)
-  expect(picker.props('value')).toBe(report.id)
-  expect(picker.props('options')).toHaveLength(2)
-  picker.vm.$emit('update:value', weeklyReport.id)
-  await nextTick()
-  expect(wrapper.get('.reflection-summary').text()).toBe(weeklyReport.summary)
-  picker.vm.$emit('update:value', report.id)
-  await nextTick()
-
-  const summary = wrapper.get('.reflection-summary')
-  expect(summary.text()).toBe(report.summary)
-  expect(summary.find('img, strong').exists()).toBe(false)
-  const metrics = wrapper.get('.reflection-metrics')
-  expect(metrics.findAll('dt')).toHaveLength(4)
-  expect(metrics.text()).toContain('私域 8 · 公开 3')
-  expect(metrics.text()).toContain('跨设备任务 4 / 1')
-  const [merge, tip] = wrapper.findAll('.reflection-suggestion')
-  expect(merge!.text()).toContain('合并重复')
-  expect(merge!.text()).toContain('待审阅')
-  expect(merge!.get('.reflection-suggestion-detail').text()).toBe(report.suggestions[0].detail)
-  expect(merge!.get('.reflection-suggestion-detail').find('strong').exists()).toBe(false)
-  await button(merge!, '采纳建议').trigger('click')
-  await flushPromises()
-  expect(merge!.text()).toContain('已采纳')
-  expect(merge!.findAll('button')).toHaveLength(0)
-  await button(tip!, '忽略').trigger('click')
-  await flushPromises()
-  expect(tip!.text()).toContain('已忽略')
-  expect(tip!.findAll('button')).toHaveLength(0)
-  expect(merge!.text()).toContain('已采纳')
-  expect(fetchImpl).toHaveBeenCalledWith(
-    reportPath + '/suggestions/merge%2F%E4%BA%8C%20%3F',
-    expect.objectContaining({ method: 'POST', body: '{"action":"apply"}' })
-  )
-  expect(fetchImpl).toHaveBeenCalledWith(
-    reportPath + '/suggestions/tip',
-    expect.objectContaining({ method: 'POST', body: '{"action":"dismiss"}' })
-  )
 })
 
 it('renders live governance and the newest 20 audit entries, then refreshes after saving rules', async () => {
@@ -564,8 +237,8 @@ it('renders live governance and the newest 20 audit entries, then refreshes afte
   for (const label of ['入群验证', '刷屏防护', '广告拦截']) {
     await editor.get(`[role="switch"][aria-label="${label}"]`).trigger('click')
   }
-  await editor.get('input[aria-label="广告关键词（逗号分隔）"]').setValue(' 推广，优惠券 ')
-  const action = wrapper.getComponent(NSelect)
+  await editor.get('textarea[aria-label="广告关键词（每行一个）"]').setValue(' 推广\n优惠券 ')
+  const action = editor.getComponent(NSelect)
   expect(action.props('options')?.map((option) => option.value)).toEqual(['warn', 'mute', 'kick'])
   action.vm.$emit('update:value', 'mute')
   await nextTick()
@@ -576,8 +249,6 @@ it('renders live governance and the newest 20 audit entries, then refreshes afte
     enabled: true,
     rules: [{ ...rule, actionMode: 'mute', adKeywords: ['推广', '优惠券'] }]
   })
-  expect(settings.goalTracking).toEqual(phase9Settings.goalTracking)
-  expect(settings.weeklyReflection).toEqual(phase9Settings.weeklyReflection)
   expect(wrapper.get('.governance-status').text()).toContain('已启用')
   const group = wrapper.get('.governance-group')
   for (const label of ['33001111', '安全演练', '入群验证', '刷屏防护', '广告拦截']) {
@@ -655,30 +326,15 @@ it('uses deep-link tabs and keeps other query parameters when the user switches 
       { path: '/:pathMatch(.*)*', component: { template: '<div />' } }
     ]
   })
-  await router.push('/memory?tab=goals&source=overview')
+  await router.push('/memory')
   const wrapper = mount(ShilohMemoryPage, {
     global: {
       plugins: [router],
-      stubs: {
-        ShilohMemoryPanel: true,
-        ShilohGoalTrackerPanel: true,
-        ShilohReflectionPanel: true,
-        ShilohJournalPanel: true,
-        ShilohOpenLoopsPanel: true
-      }
+      stubs: { ShilohMemoryPanel: true }
     }
   })
-  expect(wrapper.get('.n-tabs-tab--active').text()).toBe('目标')
-  await wrapper.get('.n-tabs-tab[data-name="reflections"]').trigger('click')
-  await flushPromises()
-  expect(router.currentRoute.value.query).toEqual({ tab: 'reflections', source: 'overview' })
-  expect(wrapper.get('.n-tabs-tab--active').text()).toBe('自省')
-  await router.push('/memory?tab=journal')
-  expect(wrapper.get('.n-tabs-tab--active').text()).toBe('日记')
-  await router.push('/memory?tab=open-loops')
-  expect(wrapper.get('.n-tabs-tab--active').text()).toBe('轻挂念')
-  await router.push('/memory?tab=unknown')
-  expect(wrapper.get('.n-tabs-tab--active').text()).toBe('长期记忆')
+  expect(wrapper.get('h1').text()).toBe('长期记忆')
+  expect(wrapper.find('.n-tabs-tab').exists()).toBe(false)
 
   await router.push('/channels?tab=governance')
   const channels = mount(ShilohChannelsPage, {
@@ -699,61 +355,6 @@ it('uses deep-link tabs and keeps other query parameters when the user switches 
     global: { plugins: [router], stubs: { ShilohVibeSamplesPanel: true } }
   })
   expect(personas.get('.n-tabs-tab--active').text()).toBe('口吻样例')
-})
-
-it('links the live goal budget and latest pending suggestions from the overview', async () => {
-  mockFetch((path) => {
-    if (path === '/api/jarvis/goals') {
-      return Response.json({
-        goals: [goal, { ...goal, id: 'paused', status: 'paused' }],
-        runsToday: 2,
-        maxRunsPerDay: 8
-      })
-    }
-    if (path === '/api/jarvis/reflections?limit=1') return Response.json({ reports: [report] })
-    return Response.json({ error: 'unavailable' }, { status: 503 })
-  })
-  const router = createRouter({
-    history: createMemoryHistory(),
-    routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }]
-  })
-  await router.push('/')
-  const wrapper = mount(WorkspaceOverview, {
-    global: { plugins: [router], stubs: { HostReadiness: true } }
-  })
-  await flushPromises()
-  const goals = wrapper.get('a[href="/memory?tab=goals"]')
-  expect(goals.text()).toContain('今日巡检 2 / 8')
-  expect(goals.get('strong.tabular').text()).toBe('1')
-  const reflections = wrapper.get('a[href="/memory?tab=reflections"]')
-  expect(reflections.text()).toContain('待审阅建议')
-  expect(reflections.get('strong.tabular').text()).toBe('2')
-})
-
-it.each([
-  [3, '3'],
-  [200, '200+']
-])('shows the count for %i memories on the overview', async (count, expected) => {
-  const fetchImpl = mockFetch((path) => {
-    if (path === '/api/jarvis/memories?limit=200') {
-      return Response.json({
-        memories: Array.from({ length: count }, (_, id) => ({ id })),
-        embeddingConfigured: true
-      })
-    }
-    return Response.json({ error: 'unavailable' }, { status: 503 })
-  })
-  const router = createRouter({
-    history: createMemoryHistory(),
-    routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }]
-  })
-  await router.push('/')
-  const wrapper = mount(WorkspaceOverview, {
-    global: { plugins: [router], stubs: { HostReadiness: true } }
-  })
-  await flushPromises()
-  expect(fetchImpl).toHaveBeenCalledWith('/api/jarvis/memories?limit=200', expect.anything())
-  expect(wrapper.get('.workspace-metric[href="/memory"] strong').text()).toBe(expected)
 })
 
 it('requires explicit confirmation before sending a device revoke event', async () => {
@@ -786,9 +387,9 @@ it('requires explicit confirmation before sending a device revoke event', async 
 
 const phase9Sources = import.meta.glob<string>(
   [
-    '../components/{JarvisSettingsPanel,ShilohGoalTrackerPanel,ShilohReflectionPanel,ShilohGroupGovernancePanel,ShilohJournalPanel,ShilohOpenLoopsPanel,ShilohVibeSamplesPanel,ShilohTurnTracesPanel}.vue',
-    '../pages/{ShilohMemoryPage,ShilohChannelsPage,WorkspaceOverview,AuthPage}.vue',
-    './goalsApi.ts'
+    '../components/{JarvisSettingsPanel,ShilohGroupGovernancePanel,ShilohVibeSamplesPanel,ShilohTurnTracesPanel}.vue',
+    '../pages/{ShilohMemoryPage,ShilohChannelsPage,AuthPage}.vue',
+    './{governance,vibeSamples,turnTraces}Api.ts'
   ],
   { eager: true, query: '?raw', import: 'default' }
 )
@@ -818,6 +419,10 @@ it('keeps the all section focused on boundaries and blocks an invalid quiet inte
     expect(labels).not.toContain(removed)
   }
   await wrapper.get('[role="switch"][aria-label="免打扰"]').trigger('click')
+  await wrapper.get('[role="switch"][aria-label="自动整理会话记忆"]').trigger('click')
+  const idle = wrapper.findAllComponents(NInputNumber)
+    .find(item => item.props('inputProps')?.['aria-label'] === '整理前空闲时间（分钟）')!
+  await idle.setValue(15, 'value')
   await wrapper.get('[role="switch"][aria-label="启用事件驱动群治理"]').trigger('click')
   await wrapper.get('form').trigger('submit')
   await flushPromises()
@@ -825,85 +430,33 @@ it('keeps the all section focused on boundaries and blocks an invalid quiet inte
   const save = fetchImpl.mock.calls.find(([, options]) => options?.method === 'PUT')![1]
   expect(JSON.parse(String(save?.body)).settings).toMatchObject({
     doNotDisturb: true,
+    memoryConsolidation: { enabled: false, idleThresholdMs: 900000 },
     groupGovernance: { enabled: true }
   })
 })
 
-it('generates a journal entry and renders the first-person text as plain text', async () => {
-  const entry: ShilohJournalEntry = {
-    id: 'today',
-    agentId: 'shiloh',
-    dayKey: '2026-12-24',
-    mood: '平静',
-    entryText: '我记下了今天的对话。<b>晚安</b>',
-    sourceSummaryJson: '{}',
-    createdAt: 100
-  }
-  const fetchImpl = mockFetch((path) =>
-    Response.json(path === '/api/jarvis/journal/generate' ? { ok: true, entry } : { entries: [] })
-  )
-  const wrapper = mount(ShilohJournalPanel)
-  await flushPromises()
-  expect(wrapper.text()).toContain('暂无日记')
-  await button(wrapper, '立即生成今日日记').trigger('click')
-  await flushPromises()
-  expect(fetchImpl).toHaveBeenCalledWith(
-    '/api/jarvis/journal?limit=30',
-    expect.objectContaining({ method: 'GET' })
-  )
-  expect(fetchImpl).toHaveBeenLastCalledWith(
-    '/api/jarvis/journal/generate',
-    expect.objectContaining({ method: 'POST', body: '{"force":true}' })
-  )
-  expect(wrapper.get('.journal-entry p').text()).toBe(entry.entryText)
-  expect(wrapper.get('.journal-entry p').find('b').exists()).toBe(false)
-})
-
-it('sends open-loop status changes and updates the row returned by the service', async () => {
-  const loop = {
-    id: 'loop/1',
-    topic: '跟进提案',
-    subjectId: '群友',
-    followUpAfter: 100,
-    status: 'mentioned'
-  }
-  const fetchImpl = mockFetch((path) =>
-    Response.json(
-      path.endsWith('/status')
-        ? { ok: true, openLoop: { ...loop, status: 'expired' } }
-        : { openLoops: [loop] }
-    )
-  )
-  const wrapper = mount(ShilohOpenLoopsPanel)
-  await flushPromises()
-  expect(wrapper.text()).toContain('已提及')
-  await button(wrapper, '忽略').trigger('click')
-  await flushPromises()
-  expect(fetchImpl).toHaveBeenLastCalledWith(
-    '/api/jarvis/open-loops/loop%2F1/status',
-    expect.objectContaining({ method: 'POST', body: '{"status":"dismissed"}' })
-  )
-  expect(wrapper.text()).toContain('已过期')
-})
-
 it('adds, disables and confirms deletion of a vibe sample, and encodes list filters and delete IDs', async () => {
+  let saved: Record<string, unknown> | undefined
   const fetchImpl = mockFetch((_path, init) => {
     if (init?.method === 'POST') {
-      return Response.json({
-        ok: true,
-        sample: {
+      saved = {
           id: 'sample/1',
           agentId: 'shiloh',
           personaId: 'default',
           scopeKind: 'any',
           note: '',
+          sourceMessageId: 'source/1',
           enabled: true,
           createdAt: 100,
           ...JSON.parse(String(init.body))
-        }
-      })
+      }
+      return Response.json({ ok: true, sample: saved })
     }
-    return Response.json(init?.method === 'DELETE' ? { ok: true } : { samples: [] })
+    if (init?.method === 'DELETE') {
+      saved = undefined
+      return Response.json({ ok: true })
+    }
+    return Response.json({ samples: saved ? [saved] : [] })
   })
   const wrapper = mount(ShilohVibeSamplesPanel, { global: { stubs: { teleport: true } } })
   await flushPromises()
@@ -924,6 +477,7 @@ it('adds, disables and confirms deletion of a vibe sample, and encodes list filt
     scenarioTag: '群聊',
     badExample: '收到指令'
   })
+  expect(update).not.toHaveProperty('sourceMessageId')
   expect(update).not.toHaveProperty('agentId')
   expect(update).not.toHaveProperty('createdAt')
   await fetchJarvisVibeSamples({ personaId: 'persona#1', enabledOnly: false })
@@ -965,12 +519,22 @@ it('shows turn latency, cache and tool statistics alongside recent trace rows', 
           rounds: 2,
           toolCallsExecuted: 1,
           toolCalls: [{ name: 'ping' }],
+          recalledMemories: [
+            { id: 'memory-one', rrfScore: 0.02, vectorScore: 0.93, bm25Score: 0.9, injected: true, truncated: true },
+            { id: '[内容包含敏感凭据，已拦截]', injected: false }
+          ],
+          activePersonaExtensions: ['mood'],
+          suppressedPersonaExtensions: ['rhythm'],
           durationMs: 300
         }
       ]
     })
   )
-  const wrapper = mount(ShilohTurnTracesPanel)
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/memory', component: ShilohMemoryPage }
+  ] })
+  await router.push('/memory')
+  const wrapper = mount(ShilohTurnTracesPanel, { global: { plugins: [router] } })
   await flushPromises()
   expect(fetchImpl).toHaveBeenCalledWith(
     '/api/jarvis/traces?limit=30&sinceHours=24',
@@ -980,6 +544,13 @@ it('shows turn latency, cache and tool statistics alongside recent trace rows', 
   expect(wrapper.text()).toContain('ping · 2 次')
   expect(wrapper.get('tbody').text()).toContain('群聊点名')
   expect(wrapper.get('tbody').text()).toContain('300 ms')
+  await wrapper.get('tbody button').trigger('click')
+  expect(wrapper.text()).toContain('截断后注入')
+  expect(wrapper.text()).toContain('未注入')
+  expect(wrapper.text()).toContain('0.9300')
+  expect(wrapper.text()).toContain('mood')
+  expect(wrapper.text()).toContain('rhythm')
+  expect(wrapper.findAll('tbody a').map(a => a.attributes('href'))).toEqual(['/memory?id=memory-one'])
 })
 
 it.each(Object.entries(phase9Sources))(

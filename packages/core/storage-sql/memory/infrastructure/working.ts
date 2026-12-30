@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { SqlExecutor } from '../../../contracts/persistence.js'
 import type { WorkingMemoryStore, WorkingMessageRecord, WorkingSessionRecord } from '../../../../plugin-sdk/contracts/unifiedStorage.js'
+import type { VibeFeedbackSample } from '../../../../plugin-sdk/contracts/livingMemory.js'
 import { digest, limit, tables, validateId, type MemoryContext } from './shared.js'
 
 type Scene = ReturnType<MemoryContext['scene']>
@@ -81,6 +82,9 @@ export function createWorking(ctx: MemoryContext) {
       const record = (await messages(sql, scene(input))).find(value => value.platformMessageId === platformMessageId)
       if (!record || record.recalledAt !== null) return false
       await saveMessage(sql, { ...record, recalledAt })
+      for (const { value } of await rows<VibeFeedbackSample>(sql, tables.vibes, ' AND agent_id = ?', [digest(record.scope.agentId)])) {
+        if (value.sourceMessageId === record.id) await remove(sql, tables.vibes, value.id)
+      }
       return true
     }),
     async listRecentMessages(input, options = {}) {

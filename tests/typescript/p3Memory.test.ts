@@ -52,15 +52,25 @@ test('subject erasure clears postings, messages, summaries, loops and source-lin
     const first = await storage.working.appendMessage({ id: 'message', scope: east, senderId: 'author',
       senderName: 'Author', role: 'user', text: 'private', createdAt: 10 })
     await storage.working.saveSummary({ scope: east, activeSummary: 'private summary', summaryThroughSeq: first.record.seq, expectedVersion: 1, now: 11 })
-    await storage.living.saveVibeSample({ id: 'vibe', agentId: 'agent', preferredExample: 'private phrase', sourceMessageId: 'message', createdAt: 10 })
-    await storage.living.createOpenLoop({ agentId: 'agent', scope: east, subjectId: 'author', topic: 'test', followUpAfter: 10, expiresAt: 30, now: 10 })
+    const vibe = { id: 'vibe', agentId: 'agent', preferredExample: 'private phrase', createdAt: 10 }
+    await assert.rejects(storage.living.saveVibeSample({ ...vibe, scopeKind: 'owner', sourceMessageId: 'message' }),
+      /vibe_sample_source_unavailable/u)
+    const ownerScope: UnifiedScopeKey = {
+      agentId: 'agent', scopeId: 'web:owner', scopeKind: 'owner', trustDomain: 'owner', ownerUserId: identity.ownerUserId,
+    }
+    await storage.working.appendMessage({ id: 'owner-message', scope: ownerScope, senderId: 'owner',
+      senderName: 'Owner', role: 'user', text: 'private', createdAt: 10 })
+    await storage.living.saveVibeSample({ ...vibe, scopeKind: 'owner', sourceMessageId: 'owner-message' })
+    await assert.rejects(storage.living.saveVibeSample({ ...vibe, scopeKind: 'group' }), /vibe_sample_scope_invalid/u)
     const generation = await storage.longTerm.getDeletionGeneration!('agent')
     const result = await storage.redactSubject({ agentId: 'agent', scope: east, subjectId: 'author', now: 20 })
-    assert.deepEqual(result, { longTermRedacted: 1, openLoopsDeleted: 1, workingPurged: 1, commitmentsCancelled: 0 })
+    assert.deepEqual(result, { longTermRedacted: 1, openLoopsDeleted: 0, workingPurged: 1, commitmentsCancelled: 0 })
     assert.equal((await storage.longTerm.getEntry('erased'))?.content, '')
     assert.equal((await storage.longTerm.getEntry('erased'))?.provenance.excerpt, undefined)
     assert.equal((await db.query('SELECT record_id FROM p3_memory_postings WHERE record_id = ?', ['erased'])).length, 0)
     assert.equal((await storage.working.getSession(east))?.activeSummary, '')
+    assert.equal((await storage.living.listVibeSamples({ agentId: 'agent' }))[0]?.sourceMessageId, 'owner-message')
+    await storage.redactSubject({ agentId: 'agent', scope: ownerScope, subjectId: 'owner', now: 20 })
     assert.deepEqual(await storage.living.listVibeSamples({ agentId: 'agent' }), [])
     assert.deepEqual(await storage.longTerm.hybridSearch({ viewerScope: east, queryText: '北京', now: 21 }), [])
     assert.equal((await storage.longTerm.hybridSearch({ viewerScope: west, queryText: '北京', now: 21 }))[0]?.entry.id, 'retained')

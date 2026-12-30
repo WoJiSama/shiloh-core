@@ -1,3 +1,4 @@
+import { matchLongTermMemory } from '../../../../../packages/plugin-sdk/modules/storage/domain/longTermMemoryMatching.js'
 import { createHash } from 'node:crypto'
 
 import type { KernelToolContext, KernelToolDefinition, KernelToolExecutionResult } from '../../../../../packages/plugin-sdk/contracts/agentKernel.js'
@@ -8,9 +9,7 @@ import type { VibeScopeKind } from '../../../../../packages/plugin-sdk/contracts
 import type { CommitmentRecord, UnifiedCommitmentStatus, UnifiedScopeKey, UnifiedStoragePort } from '../../../../../packages/plugin-sdk/contracts/unifiedStorage.js'
 import { computeNextRecurringSchedule } from '../../../../../packages/core/control-plane/events/domain/eventPolicy.js'
 import { canScopeReadLongTermEntry, serializeUnifiedScopeKey } from '../../../../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
-import { GOAL_INTERVAL_LIMIT, GOAL_OBJECTIVE_LIMIT, GOAL_TITLE_LIMIT, validateGoalInput } from '../../../../../packages/plugin-sdk/modules/kernel/domain/goalTrackerPolicy.js'
 import { ToolInputError } from '../../../../../packages/core/kernel/domain/toolInputError.js'
-import { GoalTrackerError, type ButlerGoalTracker } from '../../../../../packages/core/butler/kernel/infrastructure/butlerGoalTracker.js'
 import { createRemoteOpsTools } from '../../../../../packages/core/kernel/infrastructure/remoteOpsTools.js'
 
 export interface JarvisBuiltinToolsOptions {
@@ -24,8 +23,6 @@ export interface JarvisBuiltinToolsOptions {
   readonly deviceGateway?: DeviceNodeGateway
   readonly getOtaService?: () => DeviceOtaServicePort | undefined
   readonly getCrossDeviceOrchestrator?: () => CrossDeviceOrchestratorPort | undefined
-  readonly goalTracker?: Pick<ButlerGoalTracker, 'createGoal' | 'listGoals'> &
-    Partial<Pick<ButlerGoalTracker, 'setGoalStatus' | 'runGoalNow' | 'updateGoal'>>
   readonly allowsText?: (text: string) => boolean
   readonly onVibeSamplesChanged?: () => void | Promise<void>
   readonly now?: () => number
@@ -47,8 +44,6 @@ const maxDigestHighlights = 6
 const maxDigestSummaryLength = 320
 const urlPattern = /https?:\/\/[^\s<>]+/iu
 const controlCharsPattern = /[\u0000-\u001f\u007f-\u009f]+/gu
-const goalStatusByAction = { pause: 'paused', resume: 'active', complete: 'completed', cancel: 'cancelled' } as const
-const goalActions = ['pause', 'resume', 'complete', 'cancel', 'run_now', 'update'] as const
 const hourMs = 3_600_000
 const maxDateMs = 8_640_000_000_000_000
 const weekdayFormatter = new Intl.DateTimeFormat('en', { weekday: 'long', timeZone: 'UTC' })
@@ -135,7 +130,7 @@ function reminderRequestIdentity({ platform, turnId, scope, senderId, clientTurn
 export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): readonly KernelToolDefinition[] {
   const {
     storage: { working, longTerm, commitments, living }, agentId, ownerUserId, embeddingPort, timezoneOffsetHours, getTimezoneOffsetHours, webSearch,
-    deviceGateway, getOtaService, getCrossDeviceOrchestrator, goalTracker, allowsText, onVibeSamplesChanged, now = Date.now,
+    deviceGateway, getOtaService, getCrossDeviceOrchestrator, allowsText, onVibeSamplesChanged, now = Date.now,
   } = options
   const resolveTimezoneOffset = () => timezoneOffsetHours?.() ?? getTimezoneOffsetHours?.() ?? 8
   const ownerTarget: UnifiedScopeKey = { agentId, trustDomain: 'owner', scopeKind: 'owner', scopeId: ownerUserId }
@@ -186,9 +181,9 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
     },
     {
       name: 'jarvis_memory_remember',
-      description: 'Save a confirmed Owner memory. Defaults to a self note when no kind is specified.',
+      description: 'Save a confirmed Owner memory (default self note). Use expiresInDays for temporary facts.',
       parameters: objectParameters({ content: textParameter(maxMemoryLength), kind: { type: 'string', enum: memoryKinds },
-        subjectId: textParameter(maxIdLength) }, ['content']),
+        subjectId: textParameter(maxIdLength), expiresInDays: { type: 'integer', minimum: 1, maximum: 3650 } }, ['content']),
       riskTier: 'L1_SAFE_WRITE',
       async execute(input, context) {
         if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
@@ -196,20 +191,35 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
         const kind = input.kind === undefined ? 'self_note' : memoryKinds.find(candidate => candidate === input.kind)
         if (!kind) throw new ToolInputError('Invalid memory kind')
         const subjectId = input.subjectId === undefined ? undefined : readText(input.subjectId, 'subjectId', maxIdLength)
+        const { expiresInDays } = input
+        if (expiresInDays !== undefined && (typeof expiresInDays !== 'number' || !Number.isInteger(expiresInDays) ||
+          expiresInDays < 1 || expiresInDays > 3650)) throw new ToolInputError('Invalid expiresInDays')
         const at = now()
         const generation = await longTerm.getDeletionGeneration?.(context.scope.agentId)
         const provenance = { sourceScopeKey: serializeUnifiedScopeKey(context.scope), authorId: context.senderId, occurredAt: at }
         await context.ensureCurrent()
-        const embedding = embeddingPort?.configured
+        const writeInput = { scope: context.scope, kind, content, epistemic: 'confirmed' as const, provenance, now: at,
+          deduplicate: 'refresh' as const,
+          ...(generation === undefined ? {} : { expectedDeletionGeneration: generation }),
+          ...(subjectId === undefined ? {} : { subjectId }),
+          ...(expiresInDays === undefined ? {} : { expiresAt: at + expiresInDays * 86_400_000 }),
+        }
+        const exact = longTerm.findExactEntry
+          ? await longTerm.findExactEntry(writeInput)
+          : matchLongTermMemory(await longTerm.listEntries({ viewerScope: context.scope, exactScopeOnly: true,
+              kinds: [kind], now: at, includeEmbeddings: false, limit: 500,
+              ...(subjectId === undefined ? {} : { subjectId }),
+            }), { ...writeInput, scopeKey: provenance.sourceScopeKey }, true)
+        await context.ensureCurrent()
+        const embedding = !exact && embeddingPort?.configured
           ? await embeddingPort.embed(content, context.signal ? { signal: context.signal } : undefined).catch(() => null)
           : null
         await context.ensureCurrent()
-        const entry = await longTerm.upsertEntry({ scope: context.scope, kind, content, epistemic: 'confirmed', provenance, now: at,
-          ...(generation === undefined ? {} : { expectedDeletionGeneration: generation }),
-          ...(subjectId === undefined ? {} : { subjectId }),
+        const entry = await longTerm.upsertEntry({
+          ...writeInput,
           ...(embedding ? { embedding: embedding.vector, embeddingModel: embedding.model } : {}),
         })
-        return succeeded({ id: entry.id, kind: entry.kind, embedded: Boolean(embedding) })
+        return succeeded({ id: entry.id, kind: entry.kind, embedded: Boolean(entry.embedding?.length) })
       },
     },
     {
@@ -250,7 +260,6 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
               updatedAt: Math.max(at, previous?.updatedAt ?? at),
             })
             await longTerm.purgeSubject(agentId, subjectId, entry.scope, at)
-            await living?.purgeOpenLoopsBySubject({ agentId, subjectId, scopeKey: entry.scopeKey })
           }
         } else if (entry.status !== 'superseded' && entry.status !== 'redacted') {
           await context.ensureCurrent()
@@ -266,7 +275,7 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
     },
     {
       name: 'jarvis_reminder_create',
-      description: 'Create an Owner reminder or recurring task. An ISO time or delay can set the first run of a recurring task. Use the receipt to explain where the reminder will appear.',
+      description: 'Schedule an Owner reminder by ISO time, delay or cron. Use the receipt to explain delivery.',
       parameters: objectParameters({ title: textParameter(maxTitleLength), note: textParameter(maxMemoryLength),
         delaySeconds: { type: 'number', minimum: 0 }, scheduleAtIso: { type: 'string', format: 'date-time' },
         cronExpr: textParameter(maxCronLength) }, ['title']),
@@ -345,7 +354,7 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
     },
     {
       name: 'shiloh_group_digest',
-      description: 'Owner-only read-only digest of recent public group discussions visible to Shiloh (mentions of owner, active topics, shared links, and highlights). Strictly one-way: never exposes owner data to groups.',
+      description: 'Show the Owner recent public group mentions, topics, links and highlights. Read only.',
       parameters: objectParameters({
         hours: { type: 'integer', minimum: 1, maximum: 72 },
         groupId: textParameter(maxIdLength),
@@ -427,7 +436,7 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
     },
     {
       name: 'shiloh_vibe_feedback',
-      description: 'Owner-only tool to record a tone/style preference sample (vibe tuning) so Shiloh adapts her phrasing to your taste over time.',
+      description: 'Record an enduring tone or phrasing preference explicitly requested by the Owner.',
       parameters: objectParameters({
         preferredExample: textParameter(240),
         badExample: textParameter(240),
@@ -467,124 +476,7 @@ export function createJarvisBuiltinTools(options: JarvisBuiltinToolsOptions): re
         return succeeded({ id: saved.id, saved: true })
       },
     },
-    {
-      name: 'shiloh_journal_read',
-      description: "Owner-only read-only tool to view Shiloh's recent evening journal entries written from real interactions.",
-      parameters: objectParameters({
-        limit: { type: 'integer', minimum: 1, maximum: 30 },
-      }),
-      riskTier: 'L0_READ',
-      readOnly: true,
-      async execute(input, context) {
-        if (context.scope.trustDomain !== 'owner' || context.scope.agentId !== agentId) {
-          return failed('Permission denied. Owner scope required')
-        }
-        const limit = readBoundedInt(input.limit, 'limit', 1, 30, 7)
-        await context.ensureCurrent()
-        const entries = living ? await living.listJournalEntries({ agentId, limit }) : []
-        return succeeded({ entries })
-      },
-    },
   ]
-
-  if (goalTracker) {
-    tools.push({
-      name: 'shiloh_list_goals',
-      description: 'List the Owner’s tracked goals, latest findings, and daily goal tracking budget.',
-      parameters: objectParameters(),
-      riskTier: 'L0_READ',
-      readOnly: true,
-      async execute(input, context) {
-        if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
-        if (Object.keys(input).length) throw new ToolInputError('Unexpected list goals arguments')
-        await context.ensureCurrent()
-        return succeeded(await goalTracker.listGoals())
-      },
-    })
-    if (typeof goalTracker.setGoalStatus === 'function') tools.push({
-      name: 'shiloh_manage_goal',
-      description: 'Pause, resume, complete, cancel, run, or update an Owner tracked goal.',
-      parameters: objectParameters({
-        goalId: textParameter(maxIdLength),
-        action: { type: 'string', enum: goalActions },
-        intervalHours: { type: 'integer', minimum: 1, maximum: GOAL_INTERVAL_LIMIT },
-        notifyOnChange: { type: 'boolean' }, objective: { ...textParameter(GOAL_OBJECTIVE_LIMIT), minLength: 4 },
-        force: { type: 'boolean', description: 'Allow run_now to bypass the schedule, daily budget, disabled tracking, or quiet hours.' },
-      }, ['goalId', 'action']),
-      riskTier: 'L1_SAFE_WRITE',
-      timeoutMs: 120_000,
-      async execute(input, context) {
-        if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
-        const allowed = ['goalId', 'action', 'intervalHours', 'notifyOnChange', 'objective', 'force']
-        if (Object.keys(input).some(key => !allowed.includes(key))) throw new ToolInputError('Unexpected manage goal arguments')
-        const goalId = readText(input.goalId, 'goalId', maxIdLength)
-        const action = goalActions.find(value => value === input.action)
-        if (!action) throw new ToolInputError('Invalid goal action')
-        if (input.force !== undefined && typeof input.force !== 'boolean') throw new ToolInputError('Invalid force')
-        await context.ensureCurrent()
-        const ensureCurrent = () => {
-          context.signal?.throwIfAborted()
-          if (!context.isCurrent()) throw new Error('Goal management authority expired')
-        }
-        try {
-          if (action === 'run_now') {
-            if (!goalTracker.runGoalNow) return failed('Immediate goal runs are unavailable')
-            const { goal, finding } = await goalTracker.runGoalNow(goalId, {
-              force: input.force === true, now: now(), ...(context.signal ? { signal: context.signal } : {}), ensureCurrent,
-            })
-            return succeeded({ goal, finding })
-          }
-          if (action === 'update') {
-            if (!goalTracker.updateGoal) return failed('Goal updates are unavailable')
-            const { objective, intervalHours, notifyOnChange } = input
-            if (objective !== undefined && typeof objective !== 'string') throw new ToolInputError('Invalid objective')
-            if (intervalHours !== undefined && typeof intervalHours !== 'number') throw new ToolInputError('Invalid intervalHours')
-            if (notifyOnChange !== undefined && typeof notifyOnChange !== 'boolean') throw new ToolInputError('Invalid notifyOnChange')
-            const goal = await goalTracker.updateGoal(goalId, {
-              ...(objective === undefined ? {} : { objective }),
-              ...(intervalHours === undefined ? {} : { intervalHours }),
-              ...(notifyOnChange === undefined ? {} : { notifyOnChange }),
-            }, { now: now(), ensureCurrent })
-            return goal ? succeeded({ goal }) : failed('Goal not found')
-          }
-          const goal = await goalTracker.setGoalStatus!(goalId, goalStatusByAction[action], { now: now(), ensureCurrent })
-          return goal ? succeeded({ goal }) : failed('Goal not found')
-        } catch (error) {
-          if (error instanceof GoalTrackerError) return failed(error.code)
-          throw error
-        }
-      },
-    })
-    tools.push({
-      name: 'shiloh_track_goal',
-      description: 'Create a recurring Owner goal to monitor a topic for developments. Use when the Owner asks to keep tracking something, such as “帮我持续追踪”.',
-      parameters: objectParameters({ title: textParameter(GOAL_TITLE_LIMIT),
-        objective: { ...textParameter(GOAL_OBJECTIVE_LIMIT), minLength: 4 },
-        intervalHours: { type: 'integer', minimum: 1, maximum: GOAL_INTERVAL_LIMIT },
-        notifyOnChange: { type: 'boolean' },
-      }, ['title', 'objective']),
-      riskTier: 'L1_SAFE_WRITE',
-      async execute(input, context) {
-        if (!canWriteOwnerScope(context, agentId)) return failed('Permission denied. Owner scope required')
-        if (Object.keys(input).some(key => !['title', 'objective', 'intervalHours', 'notifyOnChange'].includes(key))) {
-          throw new ToolInputError('Unexpected track goal arguments')
-        }
-        let goal
-        try {
-          goal = validateGoalInput({ title: input.title, objective: input.objective, intervalHours: input.intervalHours,
-            notifyOnChange: input.notifyOnChange })
-        } catch (error) {
-          if (error instanceof TypeError) return failed(error.message)
-          throw error
-        }
-        await context.ensureCurrent()
-        return succeeded({ goal: await goalTracker.createGoal({ ...goal, now: now(), ensureCurrent: () => {
-          context.signal?.throwIfAborted()
-          if (!context.isCurrent()) throw new Error('Goal creation authority expired')
-        } }) })
-      },
-    })
-  }
 
   if (webSearch) {
     tools.push({

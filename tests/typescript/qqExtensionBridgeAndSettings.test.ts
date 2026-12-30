@@ -13,7 +13,7 @@ import type { QqGroupExtensionPolicy, QqKernelSettings } from '../../packages/pl
 import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
 import {
   categorizeLegacyQqTool, createQqExtensionRegistryFromLegacyTools, resolveQqExtensionScopePolicy,
-} from '../../apps/server/modules/extensions/infrastructure/qqExtensionBridge.js'
+} from '../../plugins/qq-verticals/qqExtensionBridge.js'
 import { QQ_VERTICAL_MANIFESTS, type QqVerticalId } from '../../plugins/qq-verticals/modules/extensions/infrastructure/qqVerticalCatalog.js'
 import {
   createFileJarvisSettingsStore, DEFAULT_JARVIS_SETTINGS, DEFAULT_QQ_KERNEL_SETTINGS, validateJarvisSettingsData,
@@ -74,7 +74,6 @@ const groupPolicy = {
 } satisfies QqGroupExtensionPolicy
 const customQqKernel: QqKernelSettings = {
   ...DEFAULT_QQ_KERNEL_SETTINGS,
-  retireLegacyPersonaLoop: true,
   defaultGroupParticipation: 'lightweight_natural',
   groupCooldownMs: 0,
   wakeAliases: ['助手', 'Jarvis'],
@@ -176,7 +175,7 @@ test('Phase 5 settings without qqKernel load with defaults and can still be save
   await writeFile(filePath, JSON.stringify(previous), 'utf8')
 
   const qqKernel = {
-    enabled: true, ownerPrivateEnabled: true, groupChatEnabled: true, retireLegacyPersonaLoop: true,
+    enabled: true, ownerPrivateEnabled: true, groupChatEnabled: true,
     defaultGroupParticipation: 'lightweight_natural', groupCooldownMs: 45_000, wakeAliases: ['希洛', 'shiloh'],
     defaultGroupExtensions: ['qq-media-relay', 'qq-dice'], groupPolicies: [],
   }
@@ -215,7 +214,7 @@ test('QQ kernel settings reject malformed fields and group policies', async t =>
     ['non-boolean enabled flag', { ...qq, enabled: 1 }],
     ['non-boolean owner private flag', { ...qq, ownerPrivateEnabled: 'yes' }],
     ['non-boolean group chat flag', { ...qq, groupChatEnabled: null }],
-    ['non-boolean persona retirement flag', { ...qq, retireLegacyPersonaLoop: {} }],
+    ['retired persona retirement flag', { ...qq, retireLegacyPersonaLoop: {} }],
     ['invalid default group participation mode', { ...qq, defaultGroupParticipation: 'always' }],
     ['negative default cooldown', { ...qq, groupCooldownMs: -1 }],
     ['fractional default cooldown', { ...qq, groupCooldownMs: 0.5 }],

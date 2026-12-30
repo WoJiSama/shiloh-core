@@ -84,6 +84,8 @@ export interface MobilePushDeliveryReceipt {
   readonly channel: MobilePushChannelKind
   readonly targetId: string
   readonly delivered: boolean
+  readonly status?: 'delivered' | 'rejected' | 'unknown' | 'deferred' | 'cancelled'
+  readonly wakeAt?: number
   readonly deferredForQuietHours?: boolean
   readonly deduplicated?: boolean
   readonly error?: string
@@ -92,7 +94,7 @@ export interface MobilePushDeliveryReceipt {
 export interface MobilePushProvider {
   readonly channel: MobilePushChannelKind
   readonly targetId: string
-  send(payload: MobilePushPayload, options?: { readonly signal?: AbortSignal }): Promise<{ readonly ok: boolean; readonly error?: string }>
+  send(payload: MobilePushPayload, options?: { readonly signal?: AbortSignal }): Promise<{ readonly ok: boolean; readonly error?: string; readonly unknown?: boolean }>
 }
 
 export interface MobileCompanionNodeStatus {

@@ -12,7 +12,6 @@ const pluginNames = {
   'qq-verticals': 'plugins.qqTools',
   'channel-dingtalk': 'plugins.dingtalk',
   'channel-voice': 'plugins.voice',
-  'channel-example': 'plugins.exampleChannel',
   'persona-living': 'plugins.persona',
 } as const satisfies Record<string, MessageKey>
 

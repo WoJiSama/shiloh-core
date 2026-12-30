@@ -294,39 +294,6 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
     version: 6,
     name: 'living_memory_open_loops_journal_vibe',
     sql: `
-      CREATE TABLE IF NOT EXISTS open_loops (
-        id TEXT PRIMARY KEY,
-        agent_id TEXT NOT NULL,
-        scope_key TEXT NOT NULL,
-        trust_domain TEXT NOT NULL CHECK (trust_domain IN ('owner', 'public')),
-        subject_id TEXT NOT NULL,
-        topic TEXT NOT NULL,
-        context_excerpt TEXT NOT NULL DEFAULT '',
-        follow_up_after INTEGER NOT NULL,
-        expires_at INTEGER NOT NULL,
-        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'mentioned', 'resolved', 'expired')),
-        source_message_id TEXT,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_open_loops_due
-        ON open_loops (agent_id, scope_key, subject_id, status, follow_up_after);
-      CREATE INDEX IF NOT EXISTS idx_open_loops_expires
-        ON open_loops (status, expires_at);
-
-      CREATE TABLE IF NOT EXISTS shiloh_journal_entries (
-        id TEXT PRIMARY KEY,
-        agent_id TEXT NOT NULL,
-        day_key TEXT NOT NULL,
-        entry_text TEXT NOT NULL,
-        mood TEXT NOT NULL DEFAULT 'cozy',
-        source_summary_json TEXT NOT NULL DEFAULT '{}',
-        created_at INTEGER NOT NULL,
-        UNIQUE (agent_id, day_key)
-      );
-      CREATE INDEX IF NOT EXISTS idx_journal_agent_day
-        ON shiloh_journal_entries (agent_id, day_key DESC);
-
       CREATE TABLE IF NOT EXISTS vibe_feedback_samples (
         id TEXT PRIMARY KEY,
         agent_id TEXT NOT NULL,
@@ -669,6 +636,60 @@ export const UNIFIED_SQLITE_MIGRATIONS: readonly SqliteSchemaMigration[] = [
   { version: 24, name: 'phase2_experience', sql: EXPERIENCE_SQL },
   { version: 25, name: 'phase2_notifications', sql: NOTIFICATIONS_SQL },
   { version: 26, name: 'phase2_channels', sql: CHANNELS_SQL },
+  {
+    version: 27,
+    name: 'drop_shiloh_journal_entries',
+    sql: `
+      DROP INDEX IF EXISTS idx_journal_agent_day;
+      DROP TABLE IF EXISTS shiloh_journal_entries;
+    `,
+  },
+  {
+    version: 28,
+    name: 'drop_shiloh_open_loops',
+    sql: `
+      DROP INDEX IF EXISTS idx_open_loops_due;
+      DROP INDEX IF EXISTS idx_open_loops_expires;
+      DROP TABLE IF EXISTS open_loops;
+    `,
+  },
+  {
+    version: 29,
+    name: 'qq_group_governance',
+    sql: `
+      CREATE TABLE qq_governance_audit (
+        id INTEGER PRIMARY KEY, binding_key TEXT NOT NULL, group_id TEXT NOT NULL,
+        occurred_at INTEGER NOT NULL, event_json TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX qq_audit_group ON qq_governance_audit(binding_key, group_id, occurred_at DESC);
+      CREATE INDEX qq_audit_recent ON qq_governance_audit(binding_key, occurred_at DESC);
+      CREATE INDEX qq_audit_expiry ON qq_governance_audit(occurred_at);
+      CREATE TABLE qq_pending_challenges (
+        binding_key TEXT NOT NULL, group_id TEXT NOT NULL, user_id TEXT NOT NULL,
+        challenge_id TEXT NOT NULL, expires_at INTEGER NOT NULL, challenge_json TEXT NOT NULL,
+        PRIMARY KEY(binding_key, group_id, user_id)
+      ) STRICT;
+      CREATE INDEX qq_challenge_expiry ON qq_pending_challenges(expires_at);
+    `,
+  },
+  {
+    version: 30,
+    name: 'reliable_owner_delivery',
+    sql: `
+      ALTER TABLE unified_commitments ADD COLUMN occurrence_at INTEGER;
+      CREATE INDEX commitment_retention ON unified_commitments(status, updated_at);
+      CREATE TABLE commitment_retired_keys (
+        key_hash TEXT PRIMARY KEY, retired_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE notification_attempts (
+        tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, delivery_id TEXT NOT NULL,
+        destination TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('sending','sent','failed','unknown')),
+        attempts INTEGER NOT NULL, retry_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        PRIMARY KEY (tenant_id, owner_user_id, delivery_id, destination)
+      ) STRICT;
+      CREATE INDEX notification_attempts_expiry ON notification_attempts(updated_at);
+    `,
+  },
 ]
 
 function migrateDeferredActions(db: DatabaseSync, now: number): void {

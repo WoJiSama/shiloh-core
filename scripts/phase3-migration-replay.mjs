@@ -32,7 +32,7 @@ if (process.platform === 'win32') {
 const root = mkdtempSync(path.join(temp, 'shiloh-phase3-replay-'))
 const source = path.join(root, 'source')
 const expected = { sessions: 28, messages: 23504, entries: 2648, redactions: 0, commitments: 28,
-  openLoops: 153, journals: 4, vibes: 0, innerStates: 1 }
+  vibes: 0, innerStates: 1 }
 const env = { ...process.env, DATABASE_URL: service?.href ?? '', SQL_DSN: '', LOG_DATABASE_URL: '', REDIS_URL: '' }
 const dialect = service ? service.protocol === 'mysql:' ? 'mysql' : 'postgres' : 'sqlite'
 try {
@@ -76,9 +76,9 @@ try {
     const archive = path.join(root, instance + '.backup.json')
     const backup = await runPlatformRecovery(['backup', '--offline', '--snapshot', archive,
       ...(!service ? ['--file', database] : [])], { env })
-    assert.equal(backend.migrations.platformMigrations.filter(row => row.version <= 30).flatMap(row => row.tables).length, 47)
+    assert.equal(backend.migrations.platformMigrations.filter(row => row.version <= 30).flatMap(row => row.tables).length, 45)
     assert.equal(backup.schemaVersion, 34)
-    assert.equal(backup.tables, 65)
+    assert.equal(backup.tables, 63)
     assert.ok(backup.rows >= expected.entries + expected.messages + results.operations.at(-1).verifiedPostings)
     assert.deepEqual(await runPlatformRecovery(['verify', '--snapshot', archive], { env }), backup)
     const restoredFile = path.join(root, instance + '.restored.sqlite')

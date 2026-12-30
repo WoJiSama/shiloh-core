@@ -9,7 +9,7 @@ import type {
   StreamingModelProvider,
 } from '../../packages/plugin-sdk/contracts/agentKernel.js'
 import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedStorage.js'
-import { createShilohMoodService, type ShilohMoodSnapshot } from '../../apps/server/modules/devices/infrastructure/shilohMoodService.js'
+import { createShilohMoodService, type ShilohMoodSnapshot } from '../../plugins/persona-living/shilohMoodService.js'
 import {
   classifyKernelTurn,
   composeKernelStaticSystemPrompt,
@@ -17,7 +17,7 @@ import {
 import { createAgentKernel, type AgentKernelOptions } from '../../packages/core/kernel/infrastructure/agentKernel.js'
 import {
   buildKernelPersonaSystemPrompt,
-  formatKernelGroupUserMessage,
+  formatKernelGroupUserMessage, formatKernelVibeSamples, selectKernelVibeSamples,
 } from '../../apps/server/modules/persona/domain/kernelPersonaPrompt.js'
 import { MOOD_TAG_PROMPT_HINT, type ExtendedMoodTag } from '../../packages/plugin-sdk/modules/persona/domain/moodTagParser.js'
 import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
@@ -132,31 +132,25 @@ test('Phase B classifier keeps everyday casual requests in casual_chat and techn
   }
 })
 
-test('Phase B persona prompt injects up to 6 vibe samples and stays warm and non-bureaucratic', () => {
+test('Phase B ranks up to six dynamic vibe samples and keeps the persona prefix stable', () => {
   const prompt = buildKernelPersonaSystemPrompt({
     persona: shilohPersona,
     trustDomain: 'owner',
     scopeKind: 'owner',
     platform: 'qq',
     taskFirst: false,
-    vibeSamples: [
-      '  今天吃点热乎的面吧  ',
-      '',
-      '今天吃点热乎的面吧',
-      '哈哈这波确实离谱',
-      '行，先帮你记着',
-      '歇会儿吧，别硬撑',
-      '没问题，马上去看',
-      '早啊，昨晚睡得好吗',
-      '第七条应该被截断',
-    ],
   })
 
-  assert.match(prompt, /近期偏好表达示范（贴合这种自然口吻与长度）/)
-  assert.match(prompt, /- 今天吃点热乎的面吧/)
-  assert.match(prompt, /- 早啊，昨晚睡得好吗/)
-  assert.doesNotMatch(prompt, /第七条应该被截断/)
-  assert.equal((prompt.match(/今天吃点热乎的面吧/g) ?? []).length, 1)
+  const inputs = Array.from({ length: 8 }, (_, index) => ({
+    id: String(index), agentId: 'jarvis', personaId: index === 7 ? 'specific' : 'default', scopeKind: 'any' as const,
+    scenarioTag: '', badExample: '', preferredExample: `语气样例 ${index}`, note: '', enabled: true, createdAt: index,
+  }))
+  const selected = selectKernelVibeSamples(inputs, {
+    agentId: 'jarvis', personaId: 'specific', scopeKind: 'owner', trustDomain: 'owner',
+  })
+  assert.deepEqual(selected.map(sample => sample.id), ['7', '0', '1', '2', '3', '4'])
+  assert.match(formatKernelVibeSamples(selected)[0]!, /语气样例 7/u)
+  assert.doesNotMatch(prompt, /语气样例/u)
   assert.match(prompt, /绝不要擅自改口喊「主人」/)
   assert.doesNotMatch(prompt, /主人的专属个人管家/)
   assert.doesNotMatch(prompt, /【运行能力与一致人格要求】/)

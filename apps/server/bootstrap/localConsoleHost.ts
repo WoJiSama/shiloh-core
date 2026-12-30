@@ -98,6 +98,7 @@ export async function openLocalConsoleHost(config: Config, options: {
       scopedOwner: lease.scopedOwner, qqLegacyScopeOwner: null, diagnostics, allowsText,
       resolveChatBackend: () => config.modelPools.model.entries[0]!.backend,
       get chatPool() { return config.modelPools.model },
+      embeddingGroupOnly: config.semanticMemory.groupOnly !== false,
       resolveEmbeddingBackend: () => {
         const emb = config.semanticMemory.embedding
         return config.semanticMemory.enabled && emb ? { apiUrl: emb.baseUrl, apiKey: emb.apiKey, model: emb.name } : null

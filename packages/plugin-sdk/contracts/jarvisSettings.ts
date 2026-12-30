@@ -4,9 +4,9 @@
  * Designed for safe browser configuration without ever persisting plaintext secrets
  * (credentials are always referenced by environment variable name or inherited from host config).
  */
-import type { GoalTrackingSettings, GroupGovernanceSettings, WeeklyReflectionSettings } from './butlerAutonomy.js'
-import type { ButlerBriefingSettings, ButlerMemoryConsolidationSettings, JarvisMcpServerSetting } from './butlerBrain.js'
-import type { GeofenceZone, MobilePushChannelKind } from './mobileCompanion.js'
+import type { GroupGovernanceSettings } from './butlerAutonomy.js'
+import type { ButlerMemoryConsolidationSettings, JarvisMcpServerSetting } from './butlerBrain.js'
+import type { MobilePushChannelKind } from './mobileCompanion.js'
 import type { QqKernelSettings } from './qqKernelChannel.js'
 import type { VoiceAudioFormat } from './voiceSession.js'
 
@@ -43,20 +43,6 @@ export interface JarvisPushChannelSettings {
   readonly enabled: boolean
 }
 
-export interface JarvisPersonaExtensionSettings {
-  readonly mood: boolean
-  readonly rhythm: boolean
-  readonly lifeInterests: boolean
-  readonly groupCulture?: boolean
-}
-
-export interface JarvisJournalSettings {
-  readonly enabled: boolean
-  readonly hour: number
-  readonly deliver: boolean
-  readonly respectQuietHours: boolean
-}
-
 export interface JarvisPersonaBindingSettings {
   /** Default persona ID for Web / Owner direct chats (e.g. 'default' -> 希洛). */
   readonly defaultPersonaId: string
@@ -72,19 +58,13 @@ export interface JarvisSettingsData {
   readonly doNotDisturb?: boolean
   readonly quietHours: JarvisQuietHoursSettings
   readonly voice: JarvisVoiceSettings
-  readonly zones: readonly GeofenceZone[]
   readonly pushChannels: readonly JarvisPushChannelSettings[]
-  readonly personaExtensions: JarvisPersonaExtensionSettings
   readonly personaBindings?: JarvisPersonaBindingSettings
   readonly qqOwnerMemorySync: boolean
   readonly qqKernel?: QqKernelSettings
   readonly memoryConsolidation?: ButlerMemoryConsolidationSettings
-  readonly briefing?: ButlerBriefingSettings
   readonly mcpServers?: readonly JarvisMcpServerSetting[]
-  readonly goalTracking?: GoalTrackingSettings
-  readonly weeklyReflection?: WeeklyReflectionSettings
   readonly groupGovernance?: GroupGovernanceSettings
-  readonly journal?: JarvisJournalSettings
 }
 
 export interface JarvisSettingsSnapshot extends JarvisSettingsData {
@@ -112,4 +92,9 @@ export interface JarvisOwnerBridgeDeliveryReport {
   readonly failedChannels: readonly string[]
   readonly recordedInTimeline: boolean
   readonly pendingChannels?: readonly string[]
+  readonly unknownChannels?: readonly string[]
+  readonly deferredUntil?: number
+  readonly deferredChannels?: readonly string[]
+  readonly externalConfigured?: boolean
+  readonly externalSuppressed?: boolean
 }

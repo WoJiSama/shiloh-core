@@ -15,7 +15,7 @@ import type { JarvisSettingsData, JarvisSettingsSnapshot } from '../../packages/
 import type { JarvisChatMessageDto } from '../../packages/plugin-sdk/contracts/jarvisWeb.js'
 import { buildDeviceKernelToolName, parseDeviceGatewayFrame } from '../../packages/plugin-sdk/modules/devices/domain/deviceProtocol.js'
 import { createPcDesktopNode, type PcDesktopNodeOptions } from '../../packages/core/control-plane/devices/infrastructure/pcDesktopNode.js'
-import { createShilohMoodService, type ShilohMoodSnapshot } from '../../apps/server/modules/devices/infrastructure/shilohMoodService.js'
+import { createShilohMoodService, type ShilohMoodSnapshot } from '../../plugins/persona-living/shilohMoodService.js'
 import { createWsDeviceClientTransport, parseGatewayFrame } from '../../packages/core/control-plane/devices/infrastructure/wsDeviceTransport.js'
 
 type Frame<T extends DeviceGatewayFrame['type']> = Extract<DeviceGatewayFrame, { type: T }>
@@ -428,17 +428,15 @@ test('Proactive bubbles reach owner devices and respect quiet hours except for c
   assert.equal(await desktop.node.setCompanionSession({ requestId: 'checkins', checkInBubblesEnabled: true }), true)
   await desktop.state('checkins')
   const deliver = (input: Partial<JarvisEvent>, requested = input.id?.startsWith('quiet-')!==true) => hub.runtime.ownerBridge.deliverOwnerEvent({
-    id: 'briefing', agentId, trustDomain: 'owner', category: 'schedule', source: 'butler_briefing', severity: 'info',
-    title: '今日简报', summary: '两项待办。', payload: {}, occurredAt: ts, ...input,
+    id: 'checkin', agentId, trustDomain: 'owner', category: 'custom', source: 'checkin', severity: 'info',
+    title: '你还好吗？', summary: '顺手问候一下。', payload: {}, occurredAt: ts, ...input,
   }, undefined, requested)
-  await deliver({id:'silent-briefing'},false)
+  await deliver({id:'silent-checkin'},false)
   await hub.runtime.eventBus.publish({ id:'silent-device-alert',category:'device_alert', source:'fixture', severity:'critical',
     title:'Silent by default',summary:'Unsolicited',trustDomain:'owner',agentId })
   await desktop.flush()
   assert.deepEqual(desktop.received('companion_bubble'),[])
   await enableOwnerAlerts(hub.runtime)
-  await deliver({})
-  await deliver({ id: 'goal', category: 'feed_update', source: 'butler_goal_tracker', title: '目标进展' })
   await deliver({ id: 'checkin', category: 'custom', source: 'checkin', title: '你还好吗？' })
   await desktop.receive('companion_bubble', frame => frame.category === 'checkin')
   const scheduled = await hub.runtime.storage.commitments.create({
@@ -450,7 +448,7 @@ test('Proactive bubbles reach owner devices and respect quiet hours except for c
   assert.equal(reminder.title, scheduled.record.title)
   assert.equal(reminder.message, '下午取包裹')
   await observer.receive('companion_bubble', frame => frame.category === 'reminder')
-  assert.deepEqual(observer.received('companion_bubble').map(frame => frame.category), ['briefing', 'goal', 'reminder'])
+  assert.deepEqual(observer.received('companion_bubble').map(frame => frame.category), ['reminder'])
 
   const quietTime = Date.UTC(2026, 11, 7, 16)
   hub.advanceTime(quietTime)

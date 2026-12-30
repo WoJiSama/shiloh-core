@@ -12,12 +12,10 @@ export const router = createRouter({
     { path: '/models', component: () => import('./domains/models/index.vue') },
     { path: '/plugins', component: () => import('./domains/plugins/index.vue') },
     { path: '/settings', component: () => import('./domains/settings/index.vue') },
-    { path: '/overview/storage', component: () => import('./pages/WorkspaceOverview.vue') },
     { path: '/', component: () => import('./pages/ConsoleHome.vue') },
     { path: '/robots', component: () => import('./pages/WorkspaceRobots.vue') },
     { path: '/robots/:id/:tab?', component: () => import('./pages/WorkspaceRobot.vue') },
     { path: '/connections/:id?', component: () => import('./pages/WorkspaceConnections.vue') },
-    { path: '/project-knowledge', component: () => import('./pages/ProjectKnowledge.vue') },
     ...(['features', 'resources', 'runtime', 'system'] as const).map((section) => ({
       path: '/' + section,
       component: () => import('./pages/WorkspaceHub.vue'),
@@ -35,11 +33,6 @@ export const router = createRouter({
     { path: '/channels', component: () => import('./pages/ShilohChannelsPage.vue') },
     { path: '/models/providers', component: () => import('./pages/ShilohModelsPage.vue') },
     { path: '/plugins/extensions', component: () => import('./pages/PluginsPage.vue') },
-    {
-      path: '/robots/accounts/:qq(\\d{4,12})',
-      component: () => import('./pages/LegacyBotRoute.vue'),
-      props: true
-    },
     {
       path: '/groups',
       component: () => import('./pages/ConsoleFeaturePage.vue'),

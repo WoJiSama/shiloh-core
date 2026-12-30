@@ -105,5 +105,23 @@ test('SQL conversation reconstructs scoped history, role, memory and a completed
     const iterator = second.watch('default', signal)
     assert.equal((await iterator.next()).value?.event, 'messages_changed')
     await iterator.return(undefined)
+
+    const { record } = await memory.working.appendMessage({ scope: scene, senderId: 'agent', senderName: 'Shiloh',
+      role: 'assistant', text: 'reminder', platformMessageId: 'jarvis-commitment:case:50',
+      attachmentsJson: JSON.stringify({ notification: { settled: false } }), createdAt: 50 })
+    const early = await second.history('default', { limit: 1 })
+    assert.equal(early.messages[0]?.notification?.settled, false)
+    await memory.working.updateMessageAttachments!(scene, record.id, JSON.stringify({
+      notification: { deliveredChannels: ['webhook:first'], failedChannels: ['webhook:second'] },
+    }), record.attachmentsJson)
+    const replay = second.watch('default', signal, early.revision)
+    const event = (await replay.next()).value
+    assert.equal(event?.event, 'messages_changed')
+    const final = await first.history('default', { limit: 1 })
+    assert.equal(final.messages[0]?.id, record.id)
+    assert.deepEqual(final.messages[0]?.notification?.deliveredChannels, ['webhook:first'])
+    assert.deepEqual(final.messages[0]?.notification?.failedChannels, ['webhook:second'])
+    assert.deepEqual(event?.data, { sessionId: 'default', lastSeq: record.seq, revision: final.revision, changedMessages: final.messages })
+    await replay.return(undefined)
   } finally { await db.close() }
 })

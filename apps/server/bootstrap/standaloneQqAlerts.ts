@@ -71,8 +71,6 @@ const operationNames = new Map(Object.entries({
   shiloh_discover_tools: '按需发现工具',
   shiloh_web_search: '公开联网搜索',
   jarvis_web_search: '公开联网搜索',
-  shiloh_manage_goal: '管理后台目标',
-  shiloh_list_goals: '查看后台目标',
   jarvis_memory_remember: '写入长期记忆',
   jarvis_memory_search: '检索长期记忆',
   jarvis_commitment_schedule: '创建日程与提醒',

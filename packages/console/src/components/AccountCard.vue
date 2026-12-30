@@ -34,7 +34,7 @@ const qrSrc = computed(() => {
     <div class="account-heading">
       <div class="account-avatar" aria-hidden="true">{{ (account.account || 'BT').slice(-2) }}</div>
       <div class="account-title">
-        <RouterLink v-if="account.account && !detail" :to="`/robots/accounts/${account.account}`"
+        <RouterLink v-if="account.account && !detail" to="/robots"
           ><IdentityLabel kind="bot" :id="account.account" :name="account.nickname" /></RouterLink
         ><strong v-else
           ><IdentityLabel
@@ -140,7 +140,7 @@ const qrSrc = computed(() => {
         >登录入口 ↗</NButton
       ><RouterLink
         v-if="account.account && !detail"
-        :to="`/robots/accounts/${account.account}`"
+        to="/robots"
         class="account-detail"
         >查看详情 →</RouterLink
       >

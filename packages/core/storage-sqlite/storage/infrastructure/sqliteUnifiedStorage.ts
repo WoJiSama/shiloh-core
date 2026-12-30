@@ -19,6 +19,8 @@ import { createSqliteRemoteOpsStore } from './sqliteRemoteOpsStore.js'
 import { clearSubjectWorkingSummaries, createSqliteWorkingMemoryStore } from './sqliteWorkingMemoryStore.js'
 
 export interface SqliteUnifiedStorageOptions extends Omit<SqliteOpenOptions, 'filename'> {
+  /** Invalidates in-process persona caches when a sample or its source changes. */
+  readonly onVibeSamplesInvalidated?: () => void
   readonly afterGlobalErasure?: (agentId:string,subjectId:string) => void
   readonly filename?: string
   readonly now?: number
@@ -101,7 +103,7 @@ function revokeSubjectExecutions(db: DatabaseSync, agentId: string, subjectId: s
  * and binds Working Memory, Long-Term Memory, and Unified Commitments to the same database handle.
  */
 export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions = {}): SqliteUnifiedStorage {
-  const { now, afterGlobalErasure, filename = ':memory:', ...openOptions } = options
+  const { now, afterGlobalErasure, onVibeSamplesInvalidated, filename = ':memory:', ...openOptions } = options
   const db = openUnifiedSqliteDatabase({ ...openOptions, filename })
   try {
     if (!openOptions.readOnly) {
@@ -115,6 +117,25 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
   const longTerm = createSqliteLongTermMemoryStore(db)
   const commitments = createSqliteCommitmentStore(db)
   const living = createSqliteLivingMemoryStore(db)
+  if (onVibeSamplesInvalidated) {
+    const invalidate = onVibeSamplesInvalidated
+    function changed<A extends unknown[], T>(method: (...args: A) => Promise<T>, affected: (value: T) => boolean = () => true) {
+      return async (...args: A) => {
+        const value = await method(...args)
+        if (affected(value)) invalidate()
+        return value
+      }
+    }
+    working.markRecalled = changed(working.markRecalled, Boolean)
+    working.pruneExpired = changed(working.pruneExpired, result => result.deletedMessages > 0)
+    working.purgeScope = changed(working.purgeScope)
+    working.purgeSubject = changed(working.purgeSubject)
+    longTerm.recordRedaction = changed(longTerm.recordRedaction)
+    longTerm.purgeSubject = changed(longTerm.purgeSubject)
+    living.saveVibeSample = changed(living.saveVibeSample)
+    living.setVibeSampleEnabled = changed(living.setVibeSampleEnabled, Boolean)
+    living.deleteVibeSample = changed(living.deleteVibeSample, Boolean)
+  }
   let closed = false
 
   return {
@@ -242,13 +263,8 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
           deleteFts?.run(row.id)
         }
 
-        // 3. Delete matching open_loops rows.
-        const openLoopsResult = scopeKey !== null
-          ? db.prepare('DELETE FROM open_loops WHERE agent_id = ? AND subject_id = ? AND scope_key = ?')
-              .run(agentId, subjectId, scopeKey)
-          : db.prepare('DELETE FROM open_loops WHERE agent_id = ? AND subject_id = ?')
-              .run(agentId, subjectId)
-        const openLoopsDeleted = Number(openLoopsResult.changes)
+        // 3. Open loops table removed in schema v28; keep contract field at 0.
+        const openLoopsDeleted = 0
 
         db.prepare(`
           DELETE FROM vibe_feedback_samples
@@ -275,6 +291,7 @@ export function createSqliteUnifiedStorage(options: SqliteUnifiedStorageOptions 
 
         return { longTermRedacted, openLoopsDeleted, workingPurged, commitmentsCancelled }
       })
+      onVibeSamplesInvalidated?.()
       if (scopeKey===null) afterGlobalErasure?.(agentId,subjectId)
       return result
     },

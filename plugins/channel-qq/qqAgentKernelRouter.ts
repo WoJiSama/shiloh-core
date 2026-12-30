@@ -341,7 +341,7 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
 
   async function firstReplyDelay(scope: UnifiedScopeKey, text: string, incoming = ''): Promise<number> {
     if (options.personaLiving === false) return 0
-    const state = await storage.living?.getInnerState(scope.agentId).catch(() => null)
+    const state = await storage.living?.getEnergyMoodState(scope.agentId).catch(() => null)
     return naturalQqReplyDelayMs(text, now(), options.timezoneOffsetHours?.(), state?.energy, incoming)
   }
 
@@ -1098,9 +1098,6 @@ export function createQqAgentKernelRouter(options: QqAgentKernelRouterOptions): 
     }
 
     try {
-      if (trustDomain === 'owner' && senderId === ownerUserId) {
-        if (options.personaLiving !== false) await storage.living?.recordOwnerReplied(scope.agentId, now()).catch(() => {})
-      }
       // Check only after the message claim. A rejected name must not trigger another ambient check.
       if (candidateAlias) {
         outcome.reason = await checkAddress(input, scope, sharedGroup, candidateAlias)

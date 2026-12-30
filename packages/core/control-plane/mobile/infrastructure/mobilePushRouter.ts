@@ -11,7 +11,7 @@ export interface MobilePushRouterOptions {
 }
 
 export interface MobilePushRouter {
-  send(payload: MobilePushPayload, options?: { readonly signal?: AbortSignal }): Promise<readonly MobilePushDeliveryReceipt[]>
+  send(payload: MobilePushPayload, options?: { readonly signal?: AbortSignal; readonly excludeTargets?: readonly string[] }): Promise<readonly MobilePushDeliveryReceipt[]>
 }
 
 export function createMobilePushRouter(options: MobilePushRouterOptions): MobilePushRouter {
@@ -20,47 +20,55 @@ export function createMobilePushRouter(options: MobilePushRouterOptions): Mobile
   if (!Number.isFinite(dedupeWindowMs) || dedupeWindowMs < 0) throw new TypeError('Invalid push dedupe window')
   const seenKeys = new Map<string, number>()
 
-  function undelivered(flags: Pick<MobilePushDeliveryReceipt, 'deduplicated' | 'deferredForQuietHours' | 'error'>) {
-    return providers.map(({ channel, targetId }) => ({ channel, targetId, delivered: false, ...flags }))
-  }
+  const inFlight = new Map<string, Promise<MobilePushDeliveryReceipt>>()
 
   return {
     async send(input, sendOptions) {
       const payload = validateMobilePushPayload(input)
-      if (sendOptions?.signal?.aborted) return undelivered({ error: 'Push delivery cancelled' })
+      const destinations = providers.filter(({ channel, targetId }) => !sendOptions?.excludeTargets?.includes(`${channel}:${targetId}`))
+      if (sendOptions?.signal?.aborted) {
+        return destinations.map(({ channel, targetId }) => ({ channel, targetId, delivered: false, status: 'cancelled' }))
+      }
 
       const sentAt = now()
       const cutoff = sentAt - dedupeWindowMs
       for (const [key, seenAt] of seenKeys) {
         if (seenAt <= cutoff) seenKeys.delete(key)
       }
-      const key = payload.dedupeKey === undefined || dedupeWindowMs === 0
-        ? undefined
-        : JSON.stringify([payload.severity === 'critical', payload.dedupeKey])
-      if (key !== undefined) {
-        if (seenKeys.has(key)) return undelivered({ deduplicated: true })
-        seenKeys.set(key, sentAt)
-      }
-
       const decision = shouldDeferForQuietHours({ severity: payload.severity, now: sentAt, quietHours: options.quietHours ?? null })
       if (decision.defer) {
-        try { await onDeferred?.(payload, decision.wakeAt) }
-        catch (error) {
-          if (key !== undefined && seenKeys.get(key) === sentAt) seenKeys.delete(key)
-          throw error
-        }
-        return undelivered({ deferredForQuietHours: true })
+        if (destinations.length) await onDeferred?.(payload, decision.wakeAt)
+        return destinations.map(({ channel, targetId }) => ({
+          channel, targetId, delivered: false, status: 'deferred', deferredForQuietHours: true, wakeAt: decision.wakeAt,
+        }))
       }
 
-      return Promise.all(providers.map(async provider => {
+      return Promise.all(destinations.map(async provider => {
         const { channel, targetId } = provider
-        try {
-          const result = await provider.send(payload, sendOptions)
-          return result.ok ? { channel, targetId, delivered: true }
-            : { channel, targetId, delivered: false, error: result.error ?? 'Push provider failed' }
-        } catch {
-          return { channel, targetId, delivered: false, error: 'Push provider failed' }
+        const key = payload.dedupeKey === undefined || dedupeWindowMs === 0
+          ? undefined : JSON.stringify([payload.severity === 'critical', payload.dedupeKey, channel, targetId])
+        if (key !== undefined) {
+          if (seenKeys.has(key)) return { channel, targetId, delivered: true, status: 'delivered' as const, deduplicated: true }
+          const active = inFlight.get(key)
+          if (active) return active
         }
+        const dispatch = Promise.resolve().then(async (): Promise<MobilePushDeliveryReceipt> => {
+          try {
+            const result = await provider.send(payload, sendOptions)
+            if (result.ok) {
+              if (key !== undefined) seenKeys.set(key, now())
+              return { channel, targetId, delivered: true, status: 'delivered' }
+            }
+            return { channel, targetId, delivered: false, status: result.unknown ? 'unknown' : 'rejected',
+              error: result.error ?? 'Push provider failed' }
+          } catch {
+            return { channel, targetId, delivered: false, status: 'unknown', error: 'Push provider outcome unknown' }
+          } finally {
+            if (key !== undefined) inFlight.delete(key)
+          }
+        })
+        if (key !== undefined) inFlight.set(key, dispatch)
+        return dispatch
       }))
     },
   }
@@ -99,9 +107,11 @@ export function createWebhookPushProvider(options: {
         const response = await fetcher(endpoint.href, { method: 'POST', redirect: 'error', signal,
           headers: new Headers(headers), body: JSON.stringify(payload) })
         void response.body?.cancel().catch(() => {})
-        return response.ok ? { ok: true } : { ok: false, error: `HTTP ${response.status}` }
+        if (response.ok) return { ok: true }
+        const unknown = response.status === 408 || response.status >= 500
+        return { ok: false, ...(unknown ? { unknown: true } : {}), error: `HTTP ${response.status}` }
       } catch {
-        return { ok: false, error: 'Push webhook request failed' }
+        return { ok: false, unknown: true, error: 'Push webhook outcome unknown' }
       }
     },
   }

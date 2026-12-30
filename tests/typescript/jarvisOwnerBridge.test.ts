@@ -64,14 +64,14 @@ test('Owner events reach QQ and mobile targets and write one Web timeline entry 
   })
   const { event } = await createJarvisEventBus({ now }).publish({ ...alert, payload: { internal: 'metadata' } })
   assert.deepEqual(await bridge.deliverOwnerEvent(event, signal), {
-    deliveredChannels: ['webhook:owner-phone', 'qq_owner'], failedChannels: ['webhook:owner-tablet'], recordedInTimeline: true,
+    deliveredChannels: ['webhook:owner-phone', 'qq_owner'], failedChannels: ['webhook:owner-tablet'], externalConfigured: true, recordedInTimeline: true,
   })
   assert.deepEqual(await bridge.deliverOwnerEvent(event, signal), {
-    deliveredChannels: ['qq_owner'], failedChannels: [], recordedInTimeline: true,
+    deliveredChannels: ['webhook:owner-phone', 'qq_owner'], failedChannels: ['webhook:owner-tablet'], externalConfigured: true, recordedInTimeline: true,
   })
 
   const text = `[警告] ${alert.title}\n${alert.summary}`
-  assert.deepEqual(qqTexts, [text, text])
+  assert.deepEqual(qqTexts, [text])
   assert.deepEqual(pushPayloads, [{
     title: alert.title, body: alert.summary, severity: alert.severity, category: alert.category,
     deepLink: '/#/jarvis', dedupeKey: alert.dedupeKey, occurredAt: timestamp,
@@ -93,7 +93,8 @@ test('a throwing QQ sender leaves mobile delivery and the Web timeline available
   })
   const { event } = await createJarvisEventBus({ now }).publish({ ...alert, summary: '🌙'.repeat(900) })
   assert.deepEqual(await bridge.deliverOwnerEvent(event), {
-    deliveredChannels: ['ntfy:owner'], failedChannels: ['qq_owner'], recordedInTimeline: true,
+    deliveredChannels: ['ntfy:owner'], failedChannels: [], pendingChannels: ['qq_owner'],
+    unknownChannels: ['qq_owner'], externalConfigured: true, recordedInTimeline: true,
   })
   const [entry] = await storage.working.listRecentMessages(webScope)
   assert.ok(entry)
@@ -142,7 +143,7 @@ test('the scheduler dispatches a quiet-hours event to the Owner at 07:00', async
   assert.deepEqual(qqTexts, [text])
   assert.deepEqual(pushPayloads, [{
     title: alert.title, body: alert.summary, severity: alert.severity, category: alert.category,
-    deepLink: '/#/jarvis', dedupeKey: alert.dedupeKey, occurredAt: receipt.event.occurredAt,
+    deepLink: '/#/jarvis', dedupeKey: `jarvis-commitment:${queued.id}:${wakeAt}`, occurredAt: receipt.event.occurredAt,
   }])
   const timeline = await storage.working.listRecentMessages(webScope)
   assert.deepEqual(timeline.map(entry => [entry.text, entry.platformMessageId, entry.createdAt]), [
@@ -151,8 +152,63 @@ test('the scheduler dispatches a quiet-hours event to the Owner at 07:00', async
   const settled = await storage.commitments.get(queued.id)
   assert.equal(settled?.status, 'completed')
   assert.deepEqual(JSON.parse(settled?.resultJson ?? 'null'), {
-    deliveredChannels: ['webhook:owner', 'qq_owner'], failedChannels: [], recordedInTimeline: true,
+    occurrenceAt: wakeAt,
+    notification: {
+      deliveredChannels: ['webhook:owner', 'qq_owner'], failedChannels: [], externalConfigured: true, recordedInTimeline: true,
+    },
   })
+})
+
+test('quiet hours defer the same occurrence without spending an attempt, then advance a successful recurrence', async t => {
+  const storage = openStorage(t)
+  let at = Date.UTC(2026, 11, 3, 23, 30)
+  const occurrenceAt = at
+  const wakeAt = Date.UTC(2026, 11, 4, 7)
+  let sends = 0
+  const router = createMobilePushRouter({
+    now: () => at, quietHours: { sleepFrom: 23, sleepTo: 7, timezoneOffsetHours: 0 },
+    providers: [{ channel: 'ntfy', targetId: 'phone', async send() { sends++; return { ok: true } } }],
+  })
+  const bridge = createJarvisOwnerBridge({ storage, agentId, ownerUserId, now: () => at, getPushRouter: () => router })
+  const scheduler = createProactiveScheduler({
+    storage, agentId, leaseOwner: 'quiet-test', now: () => at, dispatchCommitment: bridge.dispatchScheduledCommitment,
+  })
+  const { record } = await storage.commitments.create({
+    agentId, trustDomain: 'owner', target: webScope, createdBy: ownerUserId, kind: 'recurring_task',
+    riskTier: 'L1_SAFE_WRITE', title: 'Review tomorrow', payloadJson: '{}', cronExpr: '0 23 * * *',
+    scheduleAt: at, now: at,
+  })
+  await scheduler.tick()
+  const deferred = await storage.commitments.get(record.id)
+  assert.equal(deferred?.attempts, 0)
+  assert.equal(deferred?.scheduleAt, wakeAt)
+  assert.equal(deferred?.occurrenceAt, occurrenceAt)
+  const [entry] = await storage.working.listRecentMessages(webScope)
+  assert.equal(JSON.parse(entry?.attachmentsJson ?? '').notification.deferredUntil, wakeAt)
+  at = wakeAt
+  await scheduler.tick()
+  assert.equal(sends, 1)
+  const advanced = await storage.commitments.get(record.id)
+  assert.equal(advanced?.occurrenceAt, Date.UTC(2026, 11, 4, 23))
+  const timeline = await storage.working.listRecentMessages(webScope)
+  assert.deepEqual(timeline.map(message => message.id), [entry?.id])
+  assert.equal(JSON.parse(timeline[0]?.attachmentsJson ?? '').notification.deferredUntil, undefined)
+})
+
+test('an event replay retains success and uncertain outcomes on the original timeline receipt', async t => {
+  const storage = openStorage(t)
+  let unknownSends = 0
+  let goodSends = 0
+  const router = createMobilePushRouter({ now, providers: [
+    { channel: 'ntfy', targetId: 'phone', async send() { goodSends++; return { ok: true } } },
+    { channel: 'ntfy', targetId: 'tablet', async send() { unknownSends++; throw new Error('timeout') } },
+  ] })
+  const bridge = createJarvisOwnerBridge({ storage, agentId, ownerUserId, now, getPushRouter: () => router })
+  const { event } = await createJarvisEventBus({ now }).publish(alert)
+  const first = await bridge.deliverOwnerEvent(event)
+  const replay = await bridge.deliverOwnerEvent(event, undefined, true, ['ntfy:phone'])
+  assert.deepEqual(replay, first)
+  assert.deepEqual([goodSends, unknownSends], [1, 1])
 })
 
 test('scheduled reminders accept a note or malformed payload and can complete via Web alone', async t => {
@@ -164,7 +220,10 @@ test('scheduled reminders accept a note or malformed payload and can complete vi
     const outcome = await bridge.dispatchScheduledCommitment(record)
     assert.equal(outcome.status, 'completed')
     assert.deepEqual(JSON.parse(outcome.resultJson ?? 'null'), {
-      deliveredChannels: [], failedChannels: [], recordedInTimeline: true,
+      occurrenceAt: record.scheduleAt,
+      notification: {
+        deliveredChannels: [], failedChannels: [], externalConfigured: false, recordedInTimeline: true,
+      },
     })
   }
   const timeline = await storage.working.listRecentMessages({ ...webScope, scopeId: 'web:ops' })
@@ -185,13 +244,56 @@ test('commitment outcome reflects the surviving channels when the push router an
     getPushRouter() { throw new Error('Push configuration unavailable') },
     async sendQqOwnerText() { return qqAvailable },
   })
-  assert.deepEqual(await bridge.dispatchScheduledCommitment(record), { status: 'failed', reason: 'owner_delivery_failed' })
-  qqAvailable = true
-  const outcome = await bridge.dispatchScheduledCommitment(record)
-  assert.equal(outcome.status, 'completed')
-  assert.deepEqual(JSON.parse(outcome.resultJson ?? 'null'), {
-    deliveredChannels: ['qq_owner'], failedChannels: ['mobile_push'], recordedInTimeline: false,
+  const first = await bridge.dispatchScheduledCommitment(record)
+  assert.equal(first.status, 'unknown')
+  assert.equal(first.reason, 'owner_delivery_unknown')
+  assert.deepEqual(JSON.parse(first.resultJson ?? 'null'), {
+    occurrenceAt: timestamp,
+    notification: {
+      deliveredChannels: [], failedChannels: ['qq_owner'], pendingChannels: ['mobile_push'],
+      unknownChannels: ['mobile_push'], externalConfigured: true, recordedInTimeline: false,
+    },
   })
+  assert.doesNotMatch(first.resultJson ?? '', /Push configuration unavailable/u)
+  qqAvailable = true
+  const second = await bridge.dispatchScheduledCommitment(record)
+  assert.equal(second.status, 'unknown')
+  assert.equal(second.reason, 'owner_delivery_unknown')
+  assert.deepEqual(JSON.parse(second.resultJson ?? 'null'), {
+    occurrenceAt: timestamp,
+    notification: {
+      deliveredChannels: ['qq_owner'], failedChannels: [], pendingChannels: ['mobile_push'],
+      unknownChannels: ['mobile_push'], externalConfigured: true, recordedInTimeline: false,
+    },
+  })
+  assert.doesNotMatch(second.resultJson ?? '', /Push configuration unavailable/u)
+})
+
+test('all post-delivery commitment outcomes persist the unified occurrenceAt and notification shape without leaking secrets', async t => {
+  const storage = openStorage(t)
+  const secretError = 'Bearer sk-super-secret-token-value'
+  const record = await createReminder(storage, JSON.stringify({ note: 'sensitive note text' }), '私密提醒')
+  const pushRouter = createMobilePushRouter({
+    now,
+    providers: [{ channel: 'ntfy', targetId: 'phone', async send() { throw new Error(secretError) } }],
+  })
+  const bridge = createJarvisOwnerBridge({ storage, agentId, ownerUserId, now, getPushRouter: () => pushRouter })
+  const scheduler = createProactiveScheduler({
+    storage, agentId, leaseOwner: 'unknown-result-json-test', now, dispatchCommitment: bridge.dispatchScheduledCommitment,
+  })
+  assert.equal((await scheduler.tick()).unknownCount, 1)
+  const unknownRecord = await storage.commitments.get(record.id)
+  assert.equal(unknownRecord?.status, 'unknown')
+  assert.equal(unknownRecord?.failureReason, 'owner_delivery_unknown')
+  const parsed = JSON.parse(unknownRecord?.resultJson ?? 'null') as { occurrenceAt: number; notification: Record<string, unknown> }
+  assert.deepEqual(parsed, {
+    occurrenceAt: timestamp,
+    notification: {
+      deliveredChannels: [], failedChannels: [], pendingChannels: ['ntfy:phone'], unknownChannels: ['ntfy:phone'],
+      externalConfigured: true, recordedInTimeline: true,
+    },
+  })
+  assert.doesNotMatch(unknownRecord?.resultJson ?? '', /sk-super-secret|sensitive note text|私密提醒/u)
 })
 
 test('QQ mirroring deduplicates private turns and exposes searchable episodes to Owner Web', async t => {
@@ -253,6 +355,62 @@ test('QQ mirroring handles storage failures and repairs a missing episode on ret
   await storage.close()
   assert.deepEqual(await bridge.mirrorQqOwnerMessage(turn), { mirrored: false })
   assert.deepEqual(await bridge.getRecentQqOwnerContext(), [])
+})
+
+test('known failures retry the same occurrence without resending successful channels and pause a recurring reminder', async t => {
+  const storage = openStorage(t)
+  let time = timestamp
+  const clock = () => time
+  let accepted = 0
+  let rejected = 0
+  let qqSent = 0
+  const push = () => createMobilePushRouter({ now: clock, providers: [
+    { channel: 'ntfy', targetId: 'phone', async send() { accepted++; return { ok: true } } },
+    { channel: 'ntfy', targetId: 'tablet', async send() { rejected++; return { ok: false } } },
+  ] })
+  const bridge = createJarvisOwnerBridge({ storage, agentId, ownerUserId, now: clock, getPushRouter: push,
+    async sendQqOwnerText() { qqSent++; return true },
+  })
+  const scheduler = createProactiveScheduler({ storage, agentId, leaseOwner: 'retry-test', now: clock,
+    dispatchCommitment: bridge.dispatchScheduledCommitment,
+  })
+  const { record } = await storage.commitments.create({
+    agentId, trustDomain: 'owner', target: webScope, createdBy: ownerUserId, kind: 'recurring_task',
+    riskTier: 'L1_SAFE_WRITE', title: 'Check report', payloadJson: '{}', cronExpr: '0 9 * * *',
+    scheduleAt: time, now: time,
+  })
+  await scheduler.tick()
+  const [initial] = await storage.working.listRecentMessages(webScope)
+  assert.equal((await storage.commitments.get(record.id))?.scheduleAt, timestamp + 60_000)
+  time += 60_000
+  await scheduler.tick()
+  assert.equal((await storage.commitments.get(record.id))?.scheduleAt, timestamp + 360_000)
+  time += 300_000
+  await scheduler.tick()
+  const settled = await storage.commitments.get(record.id)
+  assert.equal(settled?.status, 'failed')
+  assert.equal(settled?.occurrenceAt, timestamp)
+  assert.equal(settled?.attempts, 3)
+  assert.deepEqual([accepted, rejected, qqSent], [1, 3, 1])
+  const timeline = await storage.working.listRecentMessages(webScope)
+  assert.deepEqual(timeline.map(entry => entry.id), [initial?.id])
+  assert.equal(timeline[0]?.platformMessageId, `jarvis-commitment:${record.id}:${timestamp}`)
+  assert.deepEqual(JSON.parse(timeline[0]?.attachmentsJson ?? '').notification.deliveredChannels, ['ntfy:phone', 'qq_owner'])
+})
+
+test('QQ mirror retains short working turns and never extends a retried episode', async t => {
+  const storage = openStorage(t)
+  let time = timestamp
+  const bridge = createJarvisOwnerBridge({ storage, agentId, ownerUserId, now: () => time })
+  for (const [index, text] of ['嗯 好', '🎉 😊 🐋 🛟', '1️⃣2️⃣3️⃣4️⃣', '备份完成'].entries()) {
+    assert.equal((await bridge.mirrorQqOwnerMessage({ role: 'user', text, platformMessageId: String(index) })).mirrored, true)
+  }
+  time += 1_000
+  await bridge.mirrorQqOwnerMessage({ role: 'user', text: '备份完成', platformMessageId: '3' })
+  assert.equal((await bridge.getRecentQqOwnerContext()).length, 4)
+  const episodes = await storage.longTerm.listEntries({ viewerScope: webScope, kinds: ['episode'], now: time })
+  assert.equal(episodes.length, 1)
+  assert.equal(episodes[0]?.expiresAt, timestamp + 30 * 24 * 60 * 60 * 1_000)
 })
 
 const installer = fileURLToPath(new URL('../../../scripts/install-local-ops-node.mjs', import.meta.url))
