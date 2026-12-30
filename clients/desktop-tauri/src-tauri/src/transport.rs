@@ -454,7 +454,7 @@ async fn exchange(
                 }
                 send(socket, &Frame::Heartbeat { sent_at: now_ms() }).await?;
             }
-            _ = retry.tick(), receipts_enabled && dispatch.output.is_empty() => {
+            _ = retry.tick(), if receipts_enabled && dispatch.output.is_empty() => {
                 let interrupt_enabled = negotiated.contains_key("cli.interrupt.v1");
                 transfer_receipt(socket, dispatch, &mut awaiting_ack, &mut streams_sent, interrupt_enabled).await?;
             }

@@ -61,7 +61,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
-      - run: rustup update stable
+      - name: Ensure Rust stable toolchain
+        shell: bash
+        run: rustup update stable --no-self-update || rustc --version
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -254,7 +256,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
-      - run: rustup update stable
+      - name: Ensure Rust stable toolchain
+        shell: bash
+        run: rustup update stable --no-self-update || rustc --version
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
