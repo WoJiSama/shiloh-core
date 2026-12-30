@@ -191,7 +191,9 @@ export async function openPlatformModels(options: {
   if (publicScope.tenantId !== scope.tenantId) throw unsupported()
   const isPublicOwner = publicScope.ownerUserId === scope.ownerUserId
   const personalEnabled = options.personalEnabled === true
-  const billPersonally = personalEnabled || !isPublicOwner
+  // Every actor view has a personal ledger, including a demoted directory owner.
+  // Only the standalone public pool bootstrap lacks both actor-view options.
+  const billPersonally = options.publicScope !== undefined || options.personalEnabled !== undefined
   const send = options.fetch ?? fetch
   const { bindings, endpoints, secrets } = configuration(options.host, env, options.dataDir, options.instance)
   const byChannel = new Map(bindings.map(binding => [binding.channel.channelId, binding]))
@@ -269,7 +271,7 @@ export async function openPlatformModels(options: {
     for (const secret of secrets) if (value.includes(secret)) return false
     return !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u.test(value)
   }
-  const ownPool = options.personalEnabled !== undefined || options.publicScope ? await openPrivateModelPool({ db: options.db, scope,
+  const ownPool = billPersonally ? await openPrivateModelPool({ db: options.db, scope,
     directory: options.dataDir, instance: options.instance, ownerChatAlias, allowsPublicText }) : undefined
   const allowsText = (value: string) => allowsPublicText(value) && (ownPool?.allowsPrivateText(value) ?? true)
   const publicSecretLength = () => Math.max(0, ...Array.from(secrets, key => key.length))

@@ -104,6 +104,23 @@ test('private model documents fence changes and bind every credential to its ten
   assert.equal((await aliceModels.changePrivate(save(channelId, aliceKey), authorize))[0]?.revision, 4)
 })
 
+test('the directory root still consumes a personal budget after private model access is revoked', async t => {
+  let calls = 0
+  const f = await fixture(t, async () => {
+    calls++
+    return Response.json(reply('public result'))
+  })
+  const caller = await f.open(root, false)
+  for (let i = 0; i < 4; i++) assert.equal(await caller.chat('question', f.signal), 'public result')
+  await assert.rejects(caller.chat('over budget', f.signal), /budget_exhausted/u)
+  assert.equal(calls, 4)
+  assert.deepEqual(await f.budgets.budget(root, publicBudget), { limit: 10, held: 0, used: 4 })
+  assert.deepEqual(await f.budgets.budget(root, personalBudget), { limit: 4, held: 0, used: 4 })
+  await f.budgets.rebuildHourly(root)
+  const total = (await f.budgets.hourly(root, 0, Date.now() + 1)).reduce((n, row) => n + row.calls, 0)
+  assert.equal(total, 4)
+})
+
 test('users race for public capacity while only the caller accrues reservations, hourly usage and projected logs', async t => {
   let callCount = 0
   const f = await fixture(t, async (url, init) => {
