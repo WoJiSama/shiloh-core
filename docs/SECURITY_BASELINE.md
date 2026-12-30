@@ -899,3 +899,7 @@ Before release, test native window permissions, screenshot cancellation, focus c
 恢复时冻结登录绑定、授权和邀请。停机并验证备份来源后，执行 `node scripts/recover-platform.mjs reactivate-owner --offline --file <数据库路径> --tenant <租户标识> --owner <既有管理员用户标识>`。远程库使用离线恢复配置替代文件参数。仅可激活首个恢复管理员，使用原密码登录，再逐一审核成员、设备与资源授权。
 
 标准宿主拒绝变更已导入目录的根标识。控制台身份绑定丢失时需离线检查数据，不能重开首设。邀请注册使用登录的并发散列上限，切换身份时旧页面携带的会话标识立即失效。
+
+工作区使用租户和用户标识派生独立的仓库缓存、工作树与归档路径。成员只能克隆获准的远程仓库，扫描和绑定另需 `host.workspace_scan`。宿主机 CLI 在共享硬件上保持工作树写入和 agy 槽位互斥。成员执行需要 `host.workspace` 和目标节点的 `execute` 授权。
+
+受托执行还需要运维方提供操作系统级隔离的启动器。将 `SHILOH_ISOLATED_CLI_ROOT` 指向绝对路径，每人的目录名取 UTF-8 编码的 `JSON.stringify([tenantId,userId])` 的 SHA-256 小写十六进制摘要。该目录下使用仅运维可写的 `config.json`、`bin`、`home` 与 `workspaces`，配置结构与宿主 CLI 相同。启动器按工具名存放在 bin 中，版本和摘要须与配置一致，工作区及独立 Git 数据目录位于 workspaces 下。每次启动和探测均使用独立的主目录与临时目录。隔离执行器应限制文件系统、进程和网络访问。只改变工作目录或环境变量无法提供操作系统隔离，未部署隔离执行器时请保持该变量为空。

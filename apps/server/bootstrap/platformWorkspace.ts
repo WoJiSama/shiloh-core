@@ -5,11 +5,13 @@ import os from 'node:os'
 import path from 'node:path'
 import type { DataScope, SqlDatabase, SqlExecutor } from '../../../packages/core/contracts/persistence.js'
 import { ScopedDocuments } from '../../../packages/core/storage-sql/sql/infrastructure/identity.js'
+import { platformHostActor, type HostActorOptions } from './platformHostActor.js'
 import { safeRepositoryText } from './repositoryGit.js'
 import { addWorkspaceExclude, mountWorkspaceAssets, readWorkspaceAssets, validateWorkspaceContext, workspaceAssetNamespace,
   type WorkspaceConsumer, type WorkspaceContext, type WorkspaceContextProvider } from './platformWorkspaceAssets.js'
-import { checkGitIdle, contains, missing, normalizeWorkspaceRemote, safePath, samePath, shaPattern, verifyBasis,
-  verifyRepository, verifyWindowsWorkspaceIdle, verifyWorktreePath, workspaceGit, workspaceStatus } from './platformWorkspaceGit.js'
+import { canCloneWorkspaceRemote, checkGitIdle, cloneWorkspaceRemote, contains, missing, normalizeWorkspaceRemote,
+  safePath, samePath, shaPattern, snapshotWorkspaceRepository, verifyBasis, verifyRepository, verifySnapshotBasis,
+  verifyWindowsWorkspaceIdle, verifyWorktreePath, workspaceGit, workspaceStatus } from './platformWorkspaceGit.js'
 
 export type { WorkspaceContextProvider } from './platformWorkspaceAssets.js'
 const identifier = /^[a-z0-9][a-z0-9_-]{0,63}$/u
@@ -23,7 +25,8 @@ const tables = {
 type Table = (typeof tables)[keyof typeof tables]
 type RecordRow = { record_id: string; state_code: string; revision_no: number | bigint; updated_ms: number | bigint; payload_json: string }
 type RecordData<T> = { id: string; status: string; revision: number; updatedMs: number; data: T }
-type Repository = { repositoryId: string; remote: string; basis: string; baseline?:string; location?: string; identity?: string; bare?: true }
+type Repository = { repositoryId: string; remote: string; basis: string; baseline?:string; location?: string;
+  identity?: string; bare?: true; sourceIdentity?: string; sourceKey?: string }
 type Project = { projectId: string; repositoryIds: string[]; assetRepositoryId?: string }
 type Checkout = { repositoryId: string; root: string; branch: string; basis: string }
 type Slot = { slotId: string; projectId: string; runId: string; childId?: string; root: string; repositories: Checkout[];
@@ -38,7 +41,7 @@ type ExperienceLibrary = {
 }
 type WorkspaceRequest = { consumer?:WorkspaceConsumer; taskBook?:string; projectId: string; repositoryId: string; runId: string; slotId?: string; childId?: string; fresh?: boolean; sourceRoot?: string }
 type SubtaskReview = { projectId: string; runId: string; childId: string; repositoryId: string; merge: boolean; deadline?: number; signal?: AbortSignal }
-type Options = {
+type Options = HostActorOptions & {
   db: SqlDatabase
   env: NodeJS.ProcessEnv
   scope: DataScope
@@ -91,11 +94,22 @@ export function createPlatformWorkspaceService(options: Options) {
   const { db, env, scope } = options
   const now = options.now ?? Date.now
   const owner = [scope.tenantId, scope.ownerUserId] as const
+  const access = platformHostActor(options, scope)
+  const ownerDirectory = hash(JSON.stringify(owner)).slice(0, 32)
   const documents = new ScopedDocuments(db, scope)
   const coordinatorMerges = new Map<string, Promise<unknown>>()
   const preparations = new Map<string, Promise<Slot>>()
+  const scanCandidates = new Map<string, { repositoryId: string; location: string; identity: string; expiresAt: number }>()
   const scopeFilter = 'tenant_id=? AND owner_user_id=?'
+  function requireWorkspace() {
+    if (!access.workspace) throw new Error('workspace_forbidden')
+  }
+  function requireScan() {
+    requireWorkspace()
+    if (!access.scan) throw new Error('workspace_scan_forbidden')
+  }
   async function get<T>(table: Table, recordId: string) {
+    requireWorkspace()
     const row = await db.one<RecordRow>(`SELECT record_id,state_code,revision_no,updated_ms,payload_json FROM ${table} WHERE ${scopeFilter} AND record_id=?`, [...owner, recordId])
     return row ? parse<T>(row) : undefined
   }
@@ -105,6 +119,7 @@ export function createPlatformWorkspaceService(options: Options) {
     return row
   }
   async function list<T>(table: Table) {
+    requireWorkspace()
     const rows = await db.query<RecordRow>(`SELECT record_id,state_code,revision_no,updated_ms,payload_json FROM ${table} WHERE ${scopeFilter} ORDER BY updated_ms,record_id`, owner)
     return rows.map(row => parse<T>(row))
   }
@@ -121,11 +136,25 @@ export function createPlatformWorkspaceService(options: Options) {
     if (changed !== 1) throw new Error('workspace_operation_conflict')
     return { id: current.id, status, revision: current.revision + 1, updatedMs, data }
   }
-  async function managedRoot() {
+  async function globalManagedRoot() {
     if (!env.SHILOH_WORKSPACE_MANAGED_ROOT) throw new Error('workspace_managed_root_unconfigured')
     return (await safePath(env.SHILOH_WORKSPACE_MANAGED_ROOT, 'directory')).path
   }
+  async function ownerRoot(root: string, create: boolean) {
+    if (access.rootLayout) return root
+    for (const name of ['.workspace-users', ownerDirectory]) {
+      root = path.join(root, name)
+      if (create) await mkdir(root, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error })
+      await safePath(root, 'directory')
+    }
+    return root
+  }
+  async function managedRoot() {
+    requireWorkspace()
+    return ownerRoot(await globalManagedRoot(), true)
+  }
   async function scanRoots() {
+    requireScan()
     const roots = (env.SHILOH_WORKSPACE_SCAN_ROOTS ?? '').split(path.delimiter).filter(Boolean)
     if (roots.length > 12) throw new Error('workspace_scan_roots_invalid')
     return Promise.all(roots.map(async root => (await safePath(root, 'directory')).path))
@@ -137,7 +166,7 @@ export function createPlatformWorkspaceService(options: Options) {
       if (process.platform !== 'win32' && ((await lstat(location)).mode & 0o077) !== 0) throw new Error('workspace_cache_permissions')
       return current.path
     }
-    if (explicit) return checkPrivate(explicit)
+    if (explicit) return ownerRoot(await checkPrivate(explicit), create)
     const home = (await safePath(os.homedir(), 'directory')).path
     let current = home
     for (const component of ['.shiloh', 'repo-cache']) {
@@ -145,12 +174,25 @@ export function createPlatformWorkspaceService(options: Options) {
       if (create) await mkdir(current, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error })
       await safePath(current, 'directory')
     }
-    return checkPrivate(current)
+    return ownerRoot(await checkPrivate(current), create)
   }
   async function enforceIsolation(location: string) {
-    const managed = await managedRoot()
+    const managed = await globalManagedRoot()
     if (contains(location, managed) || contains(managed, location)) throw new Error('workspace_roots_overlap')
   }
+  function repositoryView(data: Repository) {
+    if (access.trusted) return data
+    const { repositoryId, remote, basis, baseline } = data
+    return { repositoryId, remote, basis, ...(baseline ? { baseline } : {}) }
+  }
+  function slotView(slot: Slot) {
+    const { root, repositories, ...data } = slot
+    return { ...data, ...(access.trusted ? { root } : {}), repositories: repositories.map(({ root: checkoutRoot, ...checkout }) =>
+      ({ ...checkout, ...(access.trusted ? { root: checkoutRoot } : {}) })) }
+  }
+  const sourceKey = (location: string) => hash(process.platform === 'win32' ? location.toLowerCase() : location)
+  const cacheLocation = (root: string, repositoryId: string) => path.join(root,
+    (access.rootLayout ? hash(JSON.stringify([owner, repositoryId])) : hash(repositoryId).slice(0, 32)) + '.git')
   async function resolveBase(root:string,registration:Repository) {
     if(registration.basis) { await verifyBasis(root,registration.basis);return registration.basis }
     if(!registration.baseline) throw new Error('workspace_base_required')
@@ -165,10 +207,10 @@ export function createPlatformWorkspaceService(options: Options) {
     if (row.status !== 'bound' || !row.data.location) throw new Error('workspace_repository_unbound')
     const { data } = row
     if (data.bare) {
-      if (!samePath(data.location!, path.join(await cacheRoot(), hash(JSON.stringify([owner, repositoryId])) + '.git'))) {
+      if (!samePath(data.location!, cacheLocation(await cacheRoot(), repositoryId))) {
         throw new Error('workspace_cache_binding_mismatch')
       }
-    } else if (!(await scanRoots()).some(root => contains(root, data.location!))) {
+    } else if (!access.trusted || !(await scanRoots()).some(root => contains(root, data.location!))) {
       throw new Error('workspace_repository_root_unapproved')
     }
     await enforceIsolation(data.location!)
@@ -179,24 +221,25 @@ export function createPlatformWorkspaceService(options: Options) {
   }
 
   async function registerRepository(input: { repositoryId: unknown; remote: unknown; basis?: unknown; baseline?:unknown }) {
+    requireWorkspace()
     const repositoryId = id(input.repositoryId)
     const baseline=input.baseline===undefined?undefined:text(input.baseline,96)
     if(baseline!==undefined && !/^[a-zA-Z0-9][a-zA-Z0-9_./-]{0,95}$/u.test(baseline)) throw new Error('workspace_branch_invalid')
+    if (!access.trusted && baseline && /^shiloh\//iu.test(baseline)) throw new Error('workspace_branch_invalid')
     if(baseline) await workspaceGit(await managedRoot(),['check-ref-format','refs/heads/'+baseline])
     const data = { repositoryId, remote: normalizeWorkspaceRemote(text(input.remote,1024)),
       basis:baseline && (input.basis===undefined||input.basis==='')?'':sha(input.basis),...(baseline?{baseline}:{}) }
     const existing = await get<Repository>(tables.repository, repositoryId)
     if (existing) {
       if (existing.data.remote !== data.remote || existing.data.basis !== data.basis || existing.data.baseline!==data.baseline) throw new Error('workspace_repository_registration_conflict')
-      return existing.data
+      return repositoryView(existing.data)
     }
-    return (await insert(tables.repository, repositoryId, 'registered', data)).data
+    return repositoryView((await insert(tables.repository, repositoryId, 'registered', data)).data)
   }
-  async function scanRepository(repositoryId: string) {
-    const registration = await required<Repository>(tables.repository, id(repositoryId))
-    const { remote } = registration.data
-    const candidates = new Set<string>()
-    const managed = await managedRoot()
+  async function findScanCandidates(registration: Repository) {
+    const { remote } = registration
+    const candidates = new Map<string, string>()
+    const managed = await globalManagedRoot()
     const queue = (await scanRoots()).map(root => ({ root, depth: 0 }))
     let inspected = 0
     while (queue.length && inspected < 384 && candidates.size < 24) {
@@ -207,9 +250,10 @@ export function createPlatformWorkspaceService(options: Options) {
       if (dotGit) {
         try {
           await enforceIsolation(current.root)
-          await verifyRepository(current.root, remote)
-          await resolveBase(current.root,registration.data)
-          candidates.add(current.root)
+          const git = await verifyRepository(current.root, remote)
+          const basis = await resolveBase(git.root, registration)
+          if (!access.trusted) await verifySnapshotBasis(git.root, basis)
+          candidates.set(git.root, git.identity)
         } catch { /* Nonmatching or untrusted repositories are outside the candidate set. */ }
         continue
       }
@@ -222,46 +266,78 @@ export function createPlatformWorkspaceService(options: Options) {
         queue.push({ root: path.join(current.root, child.name), depth: current.depth + 1 })
       }
     }
-    return { repositoryId, candidates: [...candidates], canClone: !candidates.size && env.SHILOH_WORKSPACE_ALLOW_CLONE === '1' && remote.startsWith('https://') }
+    return candidates
+  }
+  async function scanRepository(repositoryId: string) {
+    requireScan()
+    const registration = await required<Repository>(tables.repository, id(repositoryId))
+    const found = await findScanCandidates(registration.data)
+    const candidates = access.trusted ? [...found.keys()] : [...found].map(([location, identity]) => {
+      if (scanCandidates.size >= 256) scanCandidates.delete(scanCandidates.keys().next().value!)
+      const token = 'candidate-' + randomUUID()
+      scanCandidates.set(token, { repositoryId, location, identity, expiresAt: now() + 15 * 60_000 })
+      return token
+    })
+    return { repositoryId, candidates, canClone: !candidates.length && env.SHILOH_WORKSPACE_ALLOW_CLONE === '1' &&
+      canCloneWorkspaceRemote(registration.data.remote, access.trusted) }
   }
   async function bindRepository(input: {repositoryId: string; location: unknown; confirmed?: unknown}) {
+    requireScan()
     confirmed(input.confirmed)
     const row = await required<Repository>(tables.repository, id(input.repositoryId))
-    const location = text(input.location, 4096)
+    const selection = text(input.location, 4096)
+    const candidate = access.trusted ? undefined : scanCandidates.get(selection)
+    if (candidate && (candidate.repositoryId !== row.id || candidate.expiresAt < now())) throw new Error('workspace_candidate_invalid')
+    const location = candidate?.location ?? selection
+    if (!path.isAbsolute(location) || !(await scanRoots()).some(root => contains(root, location))) throw new Error('workspace_repository_root_unapproved')
+    await enforceIsolation(location)
     if (row.status === 'bound') {
-      if (!row.data.location || !samePath(location, row.data.location)) throw new Error('workspace_repository_already_bound')
-      return (await repository(input.repositoryId)).data
+      if (access.trusted ? !row.data.location || !samePath(location, row.data.location) : row.data.sourceKey !== sourceKey(location)) {
+        throw new Error('workspace_repository_already_bound')
+      }
+      return repositoryView((await repository(input.repositoryId)).data)
     }
     if (row.status !== 'registered') throw new Error('workspace_repository_busy')
-    if (!(await scanRoots()).some(root => contains(root, location))) throw new Error('workspace_repository_root_unapproved')
-    await enforceIsolation(location)
     const git = await verifyRepository(location, row.data.remote)
-    await resolveBase(git.root,row.data)
+    if (candidate && candidate.identity !== git.identity) throw new Error('workspace_candidate_invalid')
+    const basis = await resolveBase(git.root,row.data)
     if ((await list<Repository>(tables.repository)).some(other => other.id !== row.id &&
-        (other.data.identity === git.identity || other.data.location &&
+        (other.data.identity === git.identity || other.data.sourceIdentity === git.identity || other.data.location &&
           (contains(other.data.location, git.root) || contains(git.root, other.data.location))))) {
       throw new Error('workspace_repository_alias')
     }
-    return (await change(tables.repository, row, 'bound', { ...row.data, location: git.root, identity: git.identity })).data
+    if (access.trusted) return repositoryView((await change(tables.repository, row, 'bound',
+      { ...row.data, location: git.root, identity: git.identity })).data)
+    await verifySnapshotBasis(git.root, basis)
+    return createCachedRepository(row, async destination => {
+      await snapshotWorkspaceRepository(git.root, destination, row.data.remote, basis, row.data.baseline)
+      if ((await verifyRepository(git.root, row.data.remote)).identity !== git.identity) throw new Error('workspace_repository_identity_changed')
+    }, { sourceIdentity: git.identity, sourceKey: sourceKey(git.root) })
   }
   async function cloneRepository(input: { repositoryId: string; confirmed?: unknown }) {
+    requireWorkspace()
     confirmed(input.confirmed)
     const row = await required<Repository>(tables.repository, id(input.repositoryId))
-    if (row.status !== 'registered' || env.SHILOH_WORKSPACE_ALLOW_CLONE !== '1' || !row.data.remote.startsWith('https://')) {
+    if (row.status !== 'registered' || env.SHILOH_WORKSPACE_ALLOW_CLONE !== '1' || !canCloneWorkspaceRemote(row.data.remote, access.trusted)) {
       throw new Error('workspace_clone_unavailable')
     }
-    if ((await scanRepository(input.repositoryId)).candidates.length) throw new Error('workspace_clone_local_candidate_exists')
+    if (access.scan && (await findScanCandidates(row.data)).size) throw new Error('workspace_clone_local_candidate_exists')
+    return createCachedRepository(row, (location, cache) => cloneWorkspaceRemote(cache, location, row.data.remote, access.trusted))
+  }
+  async function createCachedRepository(row: RecordData<Repository>, create: (location: string, cache: string) => Promise<unknown>,
+    source?: Pick<Repository, 'sourceIdentity' | 'sourceKey'>) {
     const cache = await cacheRoot(true)
     await enforceIsolation(cache)
-    if ((await scanRoots()).some(root => contains(root, cache) || contains(cache, root))) throw new Error('workspace_roots_overlap')
-    const location = path.join(cache, hash(JSON.stringify([owner, row.id])) + '.git')
+    if (access.scan && (await scanRoots()).some(root => contains(root, cache) || contains(cache, root))) throw new Error('workspace_roots_overlap')
+    const location = cacheLocation(cache, row.id)
     if (await lstat(location).catch(error => { if (!missing(error)) throw error })) throw new Error('workspace_cache_exists')
     const creating = await change(tables.repository, row, 'cloning')
     try {
-      await workspaceGit(cache, ['clone', '--bare', '--no-tags', '--template=', '--', row.data.remote, location], undefined, 'https')
+      await create(location, cache)
       const git = await verifyRepository(location, row.data.remote, true)
       await resolveBase(git.root,row.data)
-      return (await change(tables.repository, creating, 'bound', { ...row.data, location, identity: git.identity, bare: true })).data
+      return repositoryView((await change(tables.repository, creating, 'bound',
+        { ...row.data, ...source, location, identity: git.identity, bare: true })).data)
     } catch (error) {
       await change(tables.repository, creating, 'unknown').catch(() => {})
       throw error
@@ -868,6 +944,7 @@ export function createPlatformWorkspaceService(options: Options) {
   }
 
   async function expireCleanSlots(exclude?: string) {
+    requireWorkspace()
     const raw = env.SHILOH_WORKSPACE_IDLE_TTL_MS
     const ttl = Number(raw)
     if (!raw || !Number.isSafeInteger(ttl) || ttl < 1_000 || ttl > 30 * 86_400_000) return { expired: [] }
@@ -918,7 +995,7 @@ export function createPlatformWorkspaceService(options: Options) {
     const parent = path.join(await managedRoot(), '.workspace-archives')
     await mkdir(parent, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error })
     await safePath(parent, 'directory')
-    const archive = path.join(parent, row.id + '-' + randomUUID())
+    const archive = path.join(parent, (access.rootLayout ? row.id + '-' : '') + randomUUID())
     await mkdir(archive, { mode: 0o700 })
     const data = path.join(archive, 'files')
     await mkdir(data, { mode: 0o700 })
@@ -953,11 +1030,11 @@ export function createPlatformWorkspaceService(options: Options) {
     await copy(row.data.root, data, 0)
     for (const entry of snapshot.entries) {
       const pack = path.join(archive, entry.checkout.repositoryId + '.bundle')
-      await workspaceGit(entry.checkout.root, ['bundle', 'create', pack, 'refs/heads/' + entry.checkout.branch])
+      await workspaceGit(entry.git.root, ['bundle', 'create', pack, 'refs/heads/' + entry.checkout.branch])
       await safePath(pack, 'file')
       const packHandle = await open(pack, 'r+')
       try { await packHandle.sync() } finally { await packHandle.close() }
-      await workspaceGit(entry.checkout.root, ['bundle', 'verify', pack])
+      await workspaceGit(entry.git.root, ['bundle', 'verify', pack])
     }
     await mountArchiveManifest(archive, row.data, snapshot)
     return archive
@@ -1008,7 +1085,8 @@ export function createPlatformWorkspaceService(options: Options) {
       } else throw new Error('workspace_cleanup_root_changed')
       await change(tables.slot, locked, 'archived')
       await change(tables.operation, consuming, 'cleanup-completed')
-      return { slotId: row.id, status: 'archived', ...(archive ? { archive } : {}) }
+      return { slotId: row.id, status: 'archived', ...(archive && access.trusted ? { archive } : {}),
+        ...(archive && !access.trusted ? { archiveCreated: true } : {}) }
     } catch (error) {
       await change(tables.slot, locked, mutating ? 'unknown' : row.status).catch(() => {})
       if (consuming) await change(tables.operation, consuming, 'cleanup-failed').catch(() => {})
@@ -1085,7 +1163,7 @@ export function createPlatformWorkspaceService(options: Options) {
 
   async function getRun(input: { projectId: string; runId: string; childId?: string }) {
     const row = await required<Slot>(tables.slot, slotKey(id(input.projectId), runId(input.runId), input.childId === undefined ? undefined : id(input.childId)))
-    return { ...row.data, status: row.status, updatedMs: row.updatedMs }
+    return { ...slotView(row.data), status: row.status, updatedMs: row.updatedMs }
   }
   async function view() {
     const [repositories, workspaces, slots] = await Promise.all([
@@ -1093,9 +1171,9 @@ export function createPlatformWorkspaceService(options: Options) {
     ])
     return {
       repositories: repositories.map(row => ({ repositoryId: row.id, remote: row.data.remote, basis: row.data.basis,baseline:row.data.baseline,
-        ...(row.data.location ? { location: row.data.location } : {}), status: row.status })),
+        ...(access.trusted && row.data.location ? { location: row.data.location } : {}), status: row.status })),
       workspaces: workspaces.map(row => row.data),
-      slots: slots.map(row => ({ ...row.data, status: row.status, updatedMs: row.updatedMs })),
+      slots: slots.map(row => ({ ...slotView(row.data), status: row.status, updatedMs: row.updatedMs })),
     }
   }
   async function listProposals(projectId: string) {
@@ -1107,6 +1185,14 @@ export function createPlatformWorkspaceService(options: Options) {
       .filter(row => row.data.projectId === projectId).map(row => ({ proposalId: row.id, ...row.data })) }
   }
   async function action(input: unknown) {
+    requireWorkspace()
+    try { return await performAction(input) }
+    catch (error) {
+      if (access.trusted || error instanceof Error && /^workspace_[a-z_]+$/u.test(error.message)) throw error
+      throw new Error('workspace_host_operation_failed')
+    }
+  }
+  async function performAction(input: unknown) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('workspace_action_invalid')
     const value = input as Record<string, unknown>
     switch (value.action) {
@@ -1117,8 +1203,8 @@ export function createPlatformWorkspaceService(options: Options) {
       case 'registerWorkspace': return registerWorkspace({
         projectId: value.projectId, repositoryIds: value.repositoryIds, assetRepositoryId: value.assetRepositoryId,
       })
-      case 'prepareRun': return prepareRun({ projectId: id(value.projectId), runId: runId(value.runId),
-        ...(value.childId === undefined ? {} : { childId: id(value.childId) }), ...(value.fresh === true ? { fresh: true } : {}) })
+      case 'prepareRun': return slotView(await prepareRun({ projectId: id(value.projectId), runId: runId(value.runId),
+        ...(value.childId === undefined ? {} : { childId: id(value.childId) }), ...(value.fresh === true ? { fresh: true } : {}) }))
       case 'initializeWorkspace': return initializeWorkspace({ slotId: id(value.slotId), context: value.context })
       case 'mergeSubtask': return mergeSubtask({ slotId: id(value.slotId), repositoryId: id(value.repositoryId),
         expectedTaskHead: sha(value.expectedTaskHead), expectedChildHead: sha(value.expectedChildHead), confirmed: value.confirmed })
