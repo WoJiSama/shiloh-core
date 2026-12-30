@@ -891,3 +891,9 @@ Use separate, explicitly authorized scan and managed roots. Local repository ide
 Device pairing and companion control are separate grants. Decisions carry a device-bound challenge for the pending step. File receipts bind the sender, recipient and content. Imported skins use bounded local PNG or GIF data and cannot supply code, markup, SVG or remote resources. The capture command requires a visible focused desktop or command window. The selection window must complete its own foreground confirmation before capture. Sending a preview is a separate local decision. A server event cannot request screen capture.
 
 Before release, test native window permissions, screenshot cancellation, focus changes, shortcut collisions, mixed display scaling and click-through on the supported OS builds. A passing frontend bundle or generated protocol check does not establish these native properties.
+
+## 标准宿主的多用户目录
+
+标准宿主将 scrypt 凭据及用户授权存入 SQL。目录分区由安装时的租户和首位用户标识决定，角色变更不会移动数据。首次启动仅读取一次已有的单用户 users.json。邀请只持久化摘要，一天内可消费一次。备份含凭据摘要和密封配置，需限制读取，密封密钥独立保管。
+
+恢复时冻结登录绑定、授权和邀请。停机并验证备份来源后，执行 `node scripts/recover-platform.mjs reactivate-owner --offline --file <数据库路径> --tenant <租户标识> --owner <既有管理员用户标识>`。远程库使用离线恢复配置替代文件参数。仅可激活首个恢复管理员，使用原密码登录，再逐一审核成员、设备与资源授权。

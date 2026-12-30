@@ -79,7 +79,7 @@ test('migration plan, validation, owner identity stability and optimistic docume
   const actor = await auth.authenticatedOwner('console', 'transient', new AbortController().signal)
   assert.equal(actor.actorUserId, 'alice')
   await auth.authorize(actor, 'approve', { kind: 'workflow', id: 'sample' })
-  await assert.rejects(auth.authorize({ ...actor, role:'collaborator' }, 'approve', { kind: 'workflow', id: 'sample' }))
+  await assert.rejects(auth.authorize({ ...actor, role:'member' }, 'approve', { kind: 'workflow', id: 'sample' }))
   const docs = new ScopedDocuments(db, actor)
   await docs.save('settings','one',{ name: '中文🧩' },0)
   const results = await Promise.allSettled([1,2].map(n => docs.save('settings','one',{ n },1)))
