@@ -1,4 +1,7 @@
-﻿import * as common from './messages/common'
+﻿import * as deviceHost from './messages/deviceHost'
+import * as members from './messages/members'
+import * as privateModels from './messages/privateModels'
+import * as common from './messages/common'
 import * as domains from './messages/domains'
 import * as models from './messages/models'
 import * as tasks from './messages/tasks'
@@ -11,8 +14,8 @@ import * as desktop from './messages/desktop'
 import * as workbench from './messages/workbench'
 import * as publicMessages from './messages/public'
 
-const zhCN = { ...common.zhCN, ...domains.zhCN, ...models.zhCN, ...tasks.zhCN, ...devices.zhCN, ...settings.zhCN, ...plugins.zhCN, ...packs.zhCN, ...workspace.zhCN, ...desktop.zhCN, ...workbench.zhCN, ...publicMessages.zhCN }
-const enUS = { ...common.enUS, ...domains.enUS, ...models.enUS, ...tasks.enUS, ...devices.enUS, ...settings.enUS, ...plugins.enUS, ...packs.enUS, ...workspace.enUS, ...desktop.enUS, ...workbench.enUS, ...publicMessages.enUS }
+const zhCN = { ...deviceHost.zhCN, ...members.zhCN, ...privateModels.zhCN, ...common.zhCN, ...domains.zhCN, ...models.zhCN, ...tasks.zhCN, ...devices.zhCN, ...settings.zhCN, ...plugins.zhCN, ...packs.zhCN, ...workspace.zhCN, ...desktop.zhCN, ...workbench.zhCN, ...publicMessages.zhCN }
+const enUS = { ...deviceHost.enUS, ...members.enUS, ...privateModels.enUS, ...common.enUS, ...domains.enUS, ...models.enUS, ...tasks.enUS, ...devices.enUS, ...settings.enUS, ...plugins.enUS, ...packs.enUS, ...workspace.enUS, ...desktop.enUS, ...workbench.enUS, ...publicMessages.enUS }
 
 export const locales = ['zh-CN', 'en-US'] as const
 export type Locale = (typeof locales)[number]

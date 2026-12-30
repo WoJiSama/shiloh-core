@@ -25,6 +25,14 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   for(const name of names.length?names:gates) {
     const env={...process.env,NO_COLOR:'1',npm_config_offline:'true',BACKEND_TEST_CONCURRENCY:'3'}
     for(const key of Object.keys(env)) if(/^(DATABASE_URL|SQL_DSN|LOG_DATABASE_URL|REDIS_URL|SHILOH_(?!TEST_ISOLATED_WINDOWS$))/u.test(key)) delete env[key]
+    // Independent host fixtures create and remove sibling directories. NTFS changes
+    // the pinned parent timestamp, so serialize those files in the Windows sandbox.
+    if (process.platform==='win32' && !env.CI && env.SHILOH_TEST_ISOLATED_WINDOWS==='1') {
+      const temp=path.join(root,'reports','phase35-tmp')
+      fs.mkdirSync(temp,{recursive:true})
+      Object.assign(env,{TEMP:temp,TMP:temp,TMPDIR:temp})
+      if (name==='test:phase35') env.BACKEND_TEST_CONCURRENCY='1'
+    }
     if(name==='test:phase3-browser'||name==='phase3:evidence') env.SHILOH_BROWSER_EVIDENCE_DIR='reports/phase35-phase3-browser'
     const log=logName(name)
     const fd=fs.openSync(log,'w')

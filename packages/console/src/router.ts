@@ -11,6 +11,7 @@ export const router = createRouter({
     { path: '/devices', component: () => import('./domains/devices/index.vue') },
     { path: '/models', component: () => import('./domains/models/index.vue') },
     { path: '/plugins', component: () => import('./domains/plugins/index.vue') },
+    { path: '/members', component: () => import('./components/MemberManagement.vue') },
     { path: '/settings', component: () => import('./domains/settings/index.vue') },
     { path: '/', component: () => import('./pages/ConsoleHome.vue') },
     { path: '/robots', component: () => import('./pages/WorkspaceRobots.vue') },

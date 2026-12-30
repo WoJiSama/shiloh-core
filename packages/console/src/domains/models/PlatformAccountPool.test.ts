@@ -6,14 +6,21 @@ import { accountPoolPath, accountPoolTag, aliasText, readAliases, type AccountPo
 
 const transport = vi.hoisted(() => ({ query: vi.fn(), mutate: vi.fn() }))
 vi.mock('../../lib/consoleTransport', () => ({ consoleTransport: transport }))
-vi.mock('../../shared-ui', () => ({
-  useUiPreferences: () => ({ locale: ref('en-US'), t: (key: string) => key }),
-  formatDate: (_locale: string, timestamp: number) => String(timestamp),
-  translatePublicMessage: () => 'Unable to load account pool',
-}))
+vi.mock('../../shared-ui', async () => {
+  const { enUS } = await import('../../shared-ui/messages/privateModels')
+  return {
+    useUiPreferences: () => ({ locale: ref('en-US'), t: (key: string) => enUS[key as keyof typeof enUS] ?? key }),
+    formatDate: (_locale: string, timestamp: number) => String(timestamp),
+    translatePublicMessage: () => 'Unable to update account pool',
+  }
+})
 
 const data: AccountPoolSnapshot = {
   endpointRefs: ['config:model:0'],
+  privateChannels: [],
+  canManagePublic: true,
+  canRoutePublic: true,
+  canUsePrivate: false,
   channels: [{ channelId: 'api-fixture', provider: 'provider', track: 'api', aliases: { chat: 'model' }, enabled: true, weight: 3, priority: 1 }],
   keys: [{ channelId: 'api-fixture', keyId: 'key-fixture', state: 'active', reason: '', changedMs: 10, cooldownUntil: 0, latencyMs: 4 }],
   hourly: [{ accountId: 'fixture', model: 'model', hourMs: 1, usedUnits: 5, callCount: 2 }],
@@ -27,7 +34,7 @@ it('renders hourly usage and updates a credential with only its identifier', asy
   try {
     await flushPromises()
     expect(transport.query).toHaveBeenCalledWith(accountPoolPath, [accountPoolTag])
-    expect(wrapper.text()).toContain('Hourly usage')
+    expect(wrapper.text()).toContain('My hourly usage')
     expect(wrapper.text()).toContain('key-fixture')
     await wrapper.findAll('button').find(button => button.text() === 'models.probe')!.trigger('click')
     await flushPromises()
@@ -98,4 +105,79 @@ it('rejects duplicate aliases', () => {
   expect(readAliases(aliasText({ chat: 'model-v2', rank: 'model=v3' }))).toEqual({ chat: 'model-v2', rank: 'model=v3' })
   expect(() => readAliases('same = first\nsame = second')).toThrow('invalid_alias')
   expect(Object.hasOwn(readAliases('__proto__ = literal'), '__proto__')).toBe(true)
+})
+
+it('keeps private credentials write-only and clears the password field after each submission', async () => {
+  transport.query.mockResolvedValue({ ...data, canManagePublic: false, canRoutePublic: false, canUsePrivate: true })
+  transport.mutate.mockRejectedValueOnce(new Error('failed')).mockResolvedValue({})
+  const wrapper = mount(PlatformAccountPool)
+  try {
+    await flushPromises()
+    expect(wrapper.text()).toContain('Private models')
+    expect(wrapper.text()).not.toMatch(/key-fixture|Add channel|Add credential|Edit routing|CLI channels/u)
+    await wrapper.findAll('button').find(button => button.text() === 'Add private model')!.trigger('click')
+    await wrapper.get('input[name="baseUrl"]').setValue('https://provider.example/v1')
+    await wrapper.get('input[name="model"]').setValue('personal')
+    const password = wrapper.get('input[type="password"]')
+    await password.setValue('synthetic-api-key')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(password.element).toHaveProperty('value', '')
+    expect(wrapper.get('input[name="model"]').element).toHaveProperty('value', 'personal')
+    expect(wrapper.get('[role="alert"]').text()).toContain('Unable to update account pool')
+    await password.setValue('replacement-api-key')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(JSON.parse(transport.mutate.mock.calls[1]![1].body)).toEqual({ action: 'private-save',
+      baseUrl: 'https://provider.example/v1', model: 'personal', apiKey: 'replacement-api-key', enabled: true, expectedRevision: 0 })
+    expect(wrapper.find('input[type="password"]').exists()).toBe(false)
+    expect(wrapper.get('[role="status"]').text()).toBe('Private model saved')
+  } finally { wrapper.unmount() }
+})
+
+it('updates and removes a private model with its current revision', async () => {
+  const privateChannel = { channelId: 'own', baseUrl: 'https://provider.example/v1/', model: 'personal',
+    enabled: true, credentialConfigured: true, revision: 7 }
+  transport.query.mockResolvedValue({ ...data, canUsePrivate: true, privateChannels: [privateChannel] })
+  transport.mutate.mockResolvedValue({})
+  const wrapper = mount(PlatformAccountPool)
+  const button = (label: string) => wrapper.findAll('button').find(button => button.text() === label)!
+  try {
+    await flushPromises()
+    expect(wrapper.text()).toContain('API key saved')
+    await button('Edit').trigger('click')
+    expect(wrapper.get('input[type="password"]').element).toHaveProperty('value', '')
+    await wrapper.get('input[name="enabled"]').setValue(false)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(JSON.parse(transport.mutate.mock.calls[0]![1].body)).toEqual({ action: 'private-save', channelId: 'own',
+      baseUrl: privateChannel.baseUrl, model: privateChannel.model, enabled: false, expectedRevision: 7 })
+    await button('Remove').trigger('click')
+    expect(wrapper.text()).toContain('Remove this private model?')
+    expect(transport.mutate).toHaveBeenCalledTimes(1)
+    await wrapper.findAll('button').filter(button => button.text() === 'Remove')[1]!.trigger('click')
+    await flushPromises()
+    expect(JSON.parse(transport.mutate.mock.calls[1]![1].body)).toEqual({ action: 'private-delete', channelId: 'own', expectedRevision: 7 })
+  } finally { wrapper.unmount() }
+})
+
+it('lets members with routing access edit only the shared model, priority and weight', async () => {
+  transport.query.mockResolvedValue({ ...data, canManagePublic: false, canUsePrivate: false, channels: [
+    { ...data.channels[0], aliases: { model: 'shared-model', hidden: 'hidden-alias' } },
+  ] })
+  transport.mutate.mockResolvedValue({})
+  const wrapper = mount(PlatformAccountPool)
+  try {
+    await flushPromises()
+    expect(wrapper.text()).toContain('shared-model')
+    expect(wrapper.text()).not.toMatch(/hidden|Private models|key-fixture|Add channel|Add credential|CLI channels/u)
+    await wrapper.findAll('button').find(button => button.text() === 'Edit routing')!.trigger('click')
+    expect(wrapper.find('textarea').exists()).toBe(false)
+    await wrapper.get('input[name="model"]').setValue('shared-updated')
+    await wrapper.get('input[min="0"]').setValue('8')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(JSON.parse(transport.mutate.mock.calls[0]![1].body)).toEqual({ action: 'route', channelId: 'api-fixture',
+      priority: 8, weight: 3, aliases: { model: 'shared-updated' } })
+  } finally { wrapper.unmount() }
 })

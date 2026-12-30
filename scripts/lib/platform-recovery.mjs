@@ -92,6 +92,8 @@ const changes = {
   coordinator_reservations: ["state_code = 'frozen'", "state_code IN ('active','RUNNING','UNKNOWN')"],
   node_operations: ["state_code = 'unknown'", "state_code IN ('running','pending')"],
   platform_users: ['policy_revision = policy_revision + 1, grant_generation = grant_generation + 1', '1 = 1'],
+  resource_acl: ["permissions_json = '[]', revision_no = revision_no + 1", '1 = 1'],
+  platform_documents: ["document_kind = 'frozen_invite', revision_no = revision_no + 1", "document_kind = 'user_invite'"],
   identity_bindings: ['disabled_ms = ?', 'disabled_ms = 0', true],
   collaborator_grants: ['revoked_ms = ?', 'revoked_ms = 0', true],
   sql_platform_host: ["lease_token = '', expires_at = 0, generation_no = generation_no + 1", "lease_token <> '' OR expires_at <> 0"],

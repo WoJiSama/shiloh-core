@@ -1,4 +1,4 @@
-import { isValidGovernanceAdKeyword } from '../../../../../plugins/channel-qq/modules/qqChannel/domain/qqGroupGovernancePolicy.js'
+import { isValidGovernanceAdKeyword } from '../../../../../packages/plugin-sdk/modules/shared/domain/governanceAdKeyword.js'
 import type { GroupGovernanceRule, GroupGovernanceSettings } from '../../../../../packages/plugin-sdk/contracts/butlerAutonomy.js'
 import type { ButlerMemoryConsolidationSettings, JarvisMcpServerSetting } from '../../../../../packages/plugin-sdk/contracts/butlerBrain.js'
 import type {

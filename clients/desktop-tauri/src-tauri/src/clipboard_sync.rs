@@ -15,9 +15,15 @@ const RETRY_WINDOW: Duration = Duration::from_secs(6 * 24 * 60 * 60);
 #[derive(Default)]
 pub struct SyncState(Mutex<LocalSync>);
 
+impl SyncState {
+    pub(crate) async fn reset(&self) {
+        *self.0.lock().await = LocalSync::default();
+    }
+}
+
 #[derive(Default)]
 struct LocalSync {
-    device: String,
+    epoch: String,
     auto: bool,
     baseline: Option<ClipboardText>,
     publish: Option<Publish>,
@@ -170,28 +176,29 @@ async fn post(
 }
 
 #[tauri::command]
-pub async fn sync_clipboard(app: AppHandle, device_id: String, command: Command) -> Result<Reply, String> {
-    let state = app.state::<SyncState>();
-    let mut local = state.0.lock().await;
-    if local.device == device_id && matches!(command, Command::SetAuto { enabled: false }) {
-        local.auto = false;
-        local.baseline = None;
-        if local.publish.as_ref().is_some_and(|publish| publish.mode == Mode::Auto) {
-            local.publish = None;
-        }
-    }
+pub async fn sync_clipboard(app: AppHandle, device_id: String, enrollment_epoch: String, command: Command) -> Result<Reply, String> {
     let enrollment = app.state::<Enrollment>();
     // Serialize identity reads and authenticated requests against native re-enrollment.
     let _guard = enrollment.gate.lock().await;
     if enrollment.phase() != Phase::Approved { return Err("clipboard-unavailable".into()); }
     let identity = tokio::task::spawn_blocking(enrollment::load).await.ok()
         .and_then(Result::ok).flatten().ok_or("clipboard-unavailable")?;
-    if identity.device_id.as_deref() != Some(device_id.as_str()) {
+    if identity.device_id.as_deref() != Some(device_id.as_str()) ||
+        enrollment.active_epoch().as_deref() != Some(enrollment_epoch.as_str()) ||
+        identity.epoch().as_deref() != Some(enrollment_epoch.as_str()) {
         return Err("clipboard-unavailable".into());
     }
-
-    if local.device != device_id {
-        *local = LocalSync { device: device_id.clone(), ..LocalSync::default() };
+    let state = app.state::<SyncState>();
+    let mut local = state.0.lock().await;
+    if local.epoch != enrollment_epoch {
+        *local = LocalSync { epoch: enrollment_epoch, ..LocalSync::default() };
+    }
+    if matches!(command, Command::SetAuto { enabled: false }) {
+        local.auto = false;
+        local.baseline = None;
+        if local.publish.as_ref().is_some_and(|publish| publish.mode == Mode::Auto) {
+            local.publish = None;
+        }
     }
 
     match command {
@@ -217,7 +224,7 @@ pub async fn sync_clipboard(app: AppHandle, device_id: String, command: Command)
         Command::Publish { mode } => {
             if mode == Mode::Auto && !local.auto { return Err("clipboard-auto-disabled".into()); }
             let value = clipboard::read_clipboard(app.clone()).await?;
-            if value.origin_id.is_some() || (mode == Mode::Auto && local.baseline.as_ref() == Some(&value)) {
+            if value.origin_id.is_some() || (mode == Mode::Auto && local.baseline.as_ref().is_some_and(|baseline| baseline.text == value.text)) {
                 return Ok(Reply::Ack { ok: true });
             }
             if mode == Mode::Auto { local.baseline = None; }

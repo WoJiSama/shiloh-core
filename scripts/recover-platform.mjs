@@ -106,10 +106,11 @@ async function restoreRows(db, data, tables, operationId) {
 
 export async function runPlatformRecovery(args, { env = process.env, backendDirectory = defaultBackend } = {}) {
   const [command, ...argv] = args
-  assert(['backup', 'verify', 'restore'].includes(command), 'Use backup, verify or restore')
+  assert(['backup', 'verify', 'restore', 'reactivate-owner'].includes(command), 'Use backup, verify, restore or reactivate-owner')
   const { values } = parseArgs({ args: argv, options: { offline: { type: 'boolean' }, snapshot: { type: 'string' },
-    file: { type: 'string' }, 'log-only': { type: 'boolean' } } })
-  assert(values.snapshot && (command === 'verify' || values.offline), 'Recovery requires --snapshot and explicit offline confirmation')
+    tenant: { type: 'string' }, owner: { type: 'string' }, file: { type: 'string' }, 'log-only': { type: 'boolean' } } })
+  const activate = command === 'reactivate-owner'
+  assert(activate ? values.offline && values.tenant && values.owner && !values.snapshot && !values['log-only'] : values.snapshot && (command === 'verify' || values.offline), 'Recovery requires --snapshot and explicit offline confirmation')
   const load = name => import(pathToFileURL(path.join(backendDirectory, name)).href)
   const [database, migrations, accounts] = await Promise.all([load('modules/sql/infrastructure/database.js'),
     load('modules/sql/infrastructure/migrations.js'), load('modules/accounts/infrastructure/accountSchema.js')])
@@ -117,7 +118,7 @@ export async function runPlatformRecovery(args, { env = process.env, backendDire
   const migrate = values['log-only'] ? migrations.migrateLog : migrations.migratePlatform
   const schemaVersion = versions.at(-1).version
   const tables = versions.flatMap(version => version.tables)
-  const snapshot = path.resolve(values.snapshot)
+  const snapshot = activate ? undefined : path.resolve(values.snapshot)
   if (command === 'verify') {
     const data = readArchive(snapshot, tables, schemaVersion, versions)
     return { ok: true, schemaVersion, tables: data.length, rows: data.reduce((total, item) => total + item.rows.length, 0) }
@@ -131,6 +132,33 @@ export async function runPlatformRecovery(args, { env = process.env, backendDire
     if (!url) return work()
     const lockDb = await open('')
     try { return await offlineDatabaseLock(lockDb, work) } finally { await lockDb.close() }
+  }
+  if (activate) {
+    if (!url) offlineFile(filename)
+    return isolated(async () => {
+      const db = await open(filename)
+      try {
+        await migrate(db, 'verify')
+        return await db.transaction(async tx => {
+          await assertPlatformOffline(tx)
+          const args = [values.tenant, values.owner]
+          const rows = await tx.query("SELECT u.owner_user_id,b.binding_id FROM platform_users u JOIN identity_bindings b ON " +
+            "b.tenant_id=u.tenant_id AND b.owner_user_id=u.owner_user_id AND b.user_id=u.user_id " +
+            "WHERE u.tenant_id=? AND u.user_id=? AND u.user_role='owner' AND b.binding_kind='console' AND b.disabled_ms>0",args)
+          assert(rows.length === 1, 'Expected one frozen owner')
+          const keys = [values.tenant, rows[0].owner_user_id]
+          assert(!await tx.one("SELECT 1 FROM identity_bindings WHERE tenant_id=? AND owner_user_id=? AND binding_kind='console' AND disabled_ms=0",keys),
+            'Directory has already been reactivated')
+          assert(await tx.one("SELECT 1 FROM platform_documents WHERE tenant_id=? AND owner_user_id=? AND document_kind='console_credential' AND document_id=?",
+            [...keys, values.owner]), 'Existing credential required')
+          assert(await tx.execute('UPDATE identity_bindings SET disabled_ms=0 WHERE tenant_id=? AND owner_user_id=? AND binding_id=? AND disabled_ms>0',
+            [...keys,rows[0].binding_id]) === 1, 'Reactivation conflict')
+          await tx.execute('UPDATE platform_users SET policy_revision=policy_revision+1,grant_generation=grant_generation+1 WHERE tenant_id=? AND owner_user_id=? AND user_id=?',
+            [...keys,values.owner])
+          return { ok:true, tenantId:values.tenant, userId:values.owner }
+        }, {mode:'write'})
+      } finally { await db.close() }
+    })
   }
   if (command === 'backup') {
     assert(!existsSync(snapshot), 'Recovery archive already exists')

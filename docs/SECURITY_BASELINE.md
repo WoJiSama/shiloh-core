@@ -901,3 +901,29 @@ Use separate, explicitly authorized scan and managed roots. Local repository ide
 Device pairing and companion control are separate grants. Decisions carry a device-bound challenge for the pending step. File receipts bind the sender, recipient and content. Imported skins use bounded local PNG or GIF data and cannot supply code, markup, SVG or remote resources. The capture command requires a visible focused desktop or command window. The selection window must complete its own foreground confirmation before capture. Sending a preview is a separate local decision. A server event cannot request screen capture.
 
 Before release, test native window permissions, screenshot cancellation, focus changes, shortcut collisions, mixed display scaling and click-through on the supported OS builds. A passing frontend bundle or generated protocol check does not establish these native properties.
+
+## 标准宿主的多用户目录
+
+标准宿主将 scrypt 凭据及用户授权存入 SQL。目录分区由安装时的租户和首位用户标识决定，角色变更不会移动数据。首次启动仅读取一次已有的单用户 users.json。邀请只持久化摘要，一天内可消费一次。备份含凭据摘要和密封配置，需限制读取，密封密钥独立保管。
+
+恢复时冻结登录绑定、授权和邀请。停机并验证备份来源后，执行 `node scripts/recover-platform.mjs reactivate-owner --offline --file <数据库路径> --tenant <租户标识> --owner <既有管理员用户标识>`。远程库使用离线恢复配置替代文件参数。仅可激活首个恢复管理员，使用原密码登录，再逐一审核成员、设备与资源授权。
+
+标准宿主拒绝变更已导入目录的根标识。控制台身份绑定丢失时需离线检查数据，不能重开首设。邀请注册使用登录的并发散列上限，切换身份时旧页面携带的会话标识立即失效。
+
+工作区使用租户和用户标识派生独立的仓库缓存、工作树与归档路径。成员只能克隆获准的远程仓库，扫描和绑定另需 `host.workspace_scan`。宿主机 CLI 在共享硬件上保持工作树写入和 agy 槽位互斥。成员执行需要 `host.workspace` 和目标节点的 `execute` 授权。
+
+受托执行还需要运维方提供操作系统级隔离的启动器。将 `SHILOH_ISOLATED_CLI_ROOT` 指向绝对路径，每人的目录名取 UTF-8 编码的 `JSON.stringify([tenantId,userId])` 的 SHA-256 小写十六进制摘要。该目录下使用仅运维可写的 `config.json`、`bin`、`home` 与 `workspaces`，配置结构与宿主 CLI 相同。启动器按工具名存放在 bin 中，版本和摘要须与配置一致，工作区及独立 Git 数据目录位于 workspaces 下。每次启动和探测均使用独立的主目录与临时目录。隔离执行器应限制文件系统、进程和网络访问。只改变工作目录或环境变量无法提供操作系统隔离，未部署隔离执行器时请保持该变量为空。
+
+用户私有模型保存在个人分区，密钥采用版本化 AES-256-GCM，认证数据含租户、用户、渠道和规范化服务地址。地址只允许公网 HTTPS，发起请求时重新检查解析结果，固定连接地址并拒绝重定向。个人渠道未匹配时可使用共享渠道，已匹配的请求失败或结果不明时不跨池重放。公共容量与个人预算同时预留，仅个人产生用量统计。配置按 `SHILOH_PERSONAL_MODEL_CALL_BUDGET` 和 `SHILOH_MODEL_CALL_BUDGET` 分别控制。
+
+配对票据与发起人的授权版本绑定。静态节点的查看、执行、管理各需相应授权，管理可控制节点启停。节点委托不会授予他人的桌宠、剪切板和文件通道。回执通过租户、执行标识、租约代数和设备查验唯一归属。设备执行占用仍在物理节点上互斥。新用户的 SSH 密封文件按租户和用户摘要分目录，首位管理员沿用原目录。
+
+标准宿主按已认证的租户和用户分配业务视图，管理员只管理目录、公共模板与获授权的宿主资源。个人记忆、内在生活、工作流、审批、经验、离线评估、通知和传输服务各自使用用户分区。角色或授权变更在提交后立即撤销对应会话并终止流。不同用户分别生成晨报，原有外部渠道、Webhook 和自动化令牌继续绑定首位用户。插件启用态按租户共享，钉选和调用记录按用户隔离。
+
+桌面端按配对身份分隔任务、接收目录、直传证书、剪切板历史及待删除队列。已有设备保留原任务和接收目录。重新配对时失效的截图、草稿和拖入文件不可继续使用。配对标识仅在本地使用，设备协议仍采用严格的 v2 字段集合。
+
+控制台以租户、用户与会话标识区分缓存，登录变更时取消旧请求并重置页面。邀请链接通过浏览器片段传递，使用后清除。管理操作由服务端独立验证权限，控制台仅展示当前身份可以使用的功能。
+
+本地多用户浏览器回归仅访问回环测试宿主，使用两个浏览器上下文，并检验同一成员的两个页面在密码重置后退出。非 CI 的 Windows 隔离环境可显式设置 `SHILOH_TEST_ISOLATED_WINDOWS=1`，串行运行易受 NTFS 目录时间戳影响的套件。Windows 文件认证回归检查真实路径、目录重定向和硬链接，Unix 环境保留权限位断言。
+
+公共池调用同时检查个人预算与租户容量。这项检查与个人模型的开关独立，首位用户改为普通成员并关闭个人模型后也沿用个人预算。重建小时统计时每次请求只计一次。

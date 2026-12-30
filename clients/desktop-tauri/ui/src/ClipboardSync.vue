@@ -27,7 +27,7 @@ type Command =
   | { action: 'delete'; entryId: string }
 
 const { t, locale } = useUiPreferences()
-const props = defineProps<{ deviceId: string; active: boolean }>()
+const props = defineProps<{ deviceId: string; enrollmentEpoch?: string; active: boolean }>()
 const emit = defineEmits<{ monitoring: [enabled: boolean]; copy: [entry: Entry] }>()
 const entries = ref<Entry[]>([])
 const auto = ref(false)
@@ -35,7 +35,9 @@ const hubAuto = ref(false)
 const busy = ref(false)
 const message = ref('')
 const consent = ref(false)
-const queueKey = 'shiloh.desktop.clipboard-deletes.' + props.deviceId
+const enrollmentEpoch = props.enrollmentEpoch
+const deviceId = props.deviceId
+const queueKey = 'shiloh.desktop.clipboard-deletes.' + (enrollmentEpoch ?? deviceId)
 const retentionMs = 7 * 24 * 60 * 60 * 1000
 const windowMs = 6 * 24 * 60 * 60 * 1000
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -64,7 +66,7 @@ function saveDeletes(queue: Map<string, number>) {
 }
 
 function call<T>(command: Command): Promise<T> {
-  return invoke<T>('sync_clipboard', { deviceId: props.deviceId, command })
+  return invoke<T>('sync_clipboard', { deviceId, ...(enrollmentEpoch ? { enrollmentEpoch } : {}), command })
 }
 
 function apply(page: Page) {
@@ -114,6 +116,7 @@ async function flushDeletes() {
     if (disposed) return
     if (started + windowMs >= Date.now()) await call({ action: 'delete', entryId })
     else message.value = t('desktop.expiredDeletes')
+    if (disposed) return
     tombstones.add(entryId)
     entries.value = entries.value.filter(entry => entry.entryId !== entryId)
     const remaining = new Map(queued.value)

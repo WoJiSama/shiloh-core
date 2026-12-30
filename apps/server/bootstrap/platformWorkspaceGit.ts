@@ -1,14 +1,17 @@
 ﻿import { execFile } from 'node:child_process'
-import { realpath as nativeRealpath } from 'node:fs'
-import { lstat, readdir, readFile, realpath } from 'node:fs/promises'
+import { constants, realpath as nativeRealpath } from 'node:fs'
+import { access, lstat, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
+import { publicCloneHost, withWorkspaceCloneProxy } from './platformWorkspaceEgress.js'
 
 const exec = promisify(execFile)
 const realpathNative = promisify(nativeRealpath.native)
 const windows = process.platform === 'win32'
 const nullFile = windows ? 'NUL' : '/dev/null'
 const reparseCache = new Map<string, string>()
+let gitExecutable: Promise<string> | undefined
 export const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 'ENOENT'
 export const samePath = (a: string, b: string) => windows ? path.normalize(a).toLowerCase() === path.normalize(b).toLowerCase() : path.normalize(a) === path.normalize(b)
 export function contains(root: string, child: string) {
@@ -122,7 +125,16 @@ export function normalizeWorkspaceRemote(remote: string) {
   return `${protocol}://${protocol === 'ssh' ? 'git@' : ''}${host}${port === (protocol === 'https' ? 443 : 22) ? '' : ':' + port}/${repo}`
 }
 
-export async function workspaceGit(root: string, args: string[], signal?: AbortSignal, allowedProtocol = '') {
+async function resolveGitExecutable() {
+  for (const directory of (process.env.PATH ?? '').split(path.delimiter).filter(path.isAbsolute)) {
+    const candidate = path.join(directory, windows ? 'git.exe' : 'git')
+    if (!(await stat(candidate).catch(() => undefined))?.isFile()) continue
+    if (await access(candidate, constants.X_OK).then(() => true, () => false)) return realpath(candidate)
+  }
+  throw new Error('workspace_git_unavailable')
+}
+
+export async function workspaceGit(root: string, args: string[], signal?: AbortSignal, allowedProtocol = '', isolatedHome?: string) {
   const env: NodeJS.ProcessEnv = {}
   for (const key of ['PATH', 'SystemRoot', 'SystemDrive', 'WINDIR', 'TEMP', 'TMP']) {
     if (process.env[key] !== undefined) env[key] = process.env[key]
@@ -132,15 +144,34 @@ export async function workspaceGit(root: string, args: string[], signal?: AbortS
     GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: allowedProtocol, GIT_NO_LAZY_FETCH: '1',
     GIT_OPTIONAL_LOCKS: '0', GIT_NO_REPLACE_OBJECTS: '1', LC_ALL: 'C',
   })
-  const { stdout } = await exec('git', [
+  if (isolatedHome) Object.assign(env, { HOME: isolatedHome, USERPROFILE: isolatedHome })
+  // Resolve from the server PATH before a checkout can influence executable lookup.
+  const file = await (gitExecutable ??= resolveGitExecutable())
+  const { stdout } = await exec(file, [
     '-c', 'core.hooksPath=' + nullFile, '-c', 'core.fsmonitor=false', '-c', 'core.attributesFile=' + nullFile,
     '-c', 'core.excludesFile=' + nullFile, '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', '-c', 'credential.helper=',
     '-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=false', '-c', 'core.protectNTFS=true',
-    '-c', 'core.protectHFS=true', '-c', 'core.symlinks=false', '-c', 'commit.gpgsign=false',
+    '-c', 'core.protectHFS=true', '-c', 'core.symlinks=false', '-c', 'core.longpaths=true', '-c', 'commit.gpgsign=false',
     '-c', 'protocol.ext.allow=never', '-c', 'http.followRedirects=false',
     ...args,
   ], { cwd: root, env, signal, encoding: 'utf8', shell: false, windowsHide: true, timeout: allowedProtocol ? 90_000 : 15_000, maxBuffer: 8 * 1024 * 1024 })
   return stdout
+}
+
+export function canCloneWorkspaceRemote(remote: string, trusted: boolean) {
+  return remote.startsWith('https://') && (trusted || !!publicCloneHost(remote))
+}
+
+export async function cloneWorkspaceRemote(cache: string, location: string, remote: string, trusted: boolean) {
+  const args = ['clone', '--bare', '--no-tags', '--template=', '--', remote, location]
+  if (trusted) return workspaceGit(cache, args, undefined, 'https')
+  const host = publicCloneHost(remote)
+  if (!host) throw new Error('workspace_clone_remote_unapproved')
+  const isolatedHome = path.join(location, 'unused')
+  const isolated = '--git-dir=' + isolatedHome
+  // A CONNECT tunnel pins every request, including Git HTTP alternates, to the approved peer.
+  return withWorkspaceCloneProxy(host, proxy => workspaceGit(cache, [isolated, '-c', 'http.proxy=' + proxy,
+    '-c', 'http.sslVerify=true', ...args], undefined, 'https', isolatedHome))
 }
 
 export const shaPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u
@@ -177,6 +208,27 @@ export async function verifyRepository(root: string, remote: string, bare = fals
   const urls = (await workspaceGit(root, ['config', '--file', path.join(common, 'config'), '--no-includes', '--get-all', 'remote.origin.url'])).trimEnd().split('\n')
   if (urls.length !== 1 || normalizeWorkspaceRemote(urls[0]!.trimEnd()) !== remote) throw new Error('workspace_remote_mismatch')
   return { root: pinned.path, common, identity: gitIdentity.identity }
+}
+
+export async function verifySnapshotBasis(source: string, basis: string) {
+  const refs = (await workspaceGit(source, ['for-each-ref', '--contains=' + basis, '--format=%(refname)%00%(symref)',
+    'refs/heads', 'refs/remotes/origin'])).trim().split(/\r?\n/u)
+  if (!refs.some(ref => /^(?:refs\/heads\/|refs\/remotes\/origin\/)(?!shiloh\/)[^\0]+\0$/iu.test(ref))) {
+    throw new Error('workspace_basis_unavailable')
+  }
+}
+
+export async function snapshotWorkspaceRepository(source: string, location: string, remote: string, basis: string, baseline?: string) {
+  await verifySnapshotBasis(source, basis)
+  const ref = 'refs/heads/' + (baseline ?? 'shiloh-source')
+  const objectFormat = basis.length === 64 ? 'sha256' : 'sha1'
+  await mkdir(location, { mode: 0o700 })
+  await safePath(location, 'directory')
+  await workspaceGit(location, ['init', '--bare', '--template=', '--object-format=' + objectFormat])
+  await workspaceGit(location, ['fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--',
+    pathToFileURL(source).href, basis + ':' + ref], undefined, 'file')
+  await workspaceGit(location, ['symbolic-ref', 'HEAD', ref])
+  await workspaceGit(location, ['config', '--local', 'remote.origin.url', remote])
 }
 
 export function worktreeList(root: string) {

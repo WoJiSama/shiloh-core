@@ -17,7 +17,7 @@ export function platformPolicy(db:SqlDatabase,auth:PlatformAuthority) {
     const {mode,expectedRevision,confirmFast}=record(body,['mode','expectedRevision','confirmFast'])
     validateMode(mode)
     integer(expectedRevision,0,Number.MAX_SAFE_INTEGER)
-    if(actor.source!=='console'|| actor.role!=='owner'|| (mode==='fast' && confirmFast!==true)) throw new WorkflowError('forbidden')
+    if(actor.source!=='console'|| (mode==='fast' && confirmFast!==true)) throw new WorkflowError('forbidden')
     return db.transaction(async tx=>{
       await auth.assertCurrent(tx,actor)
       const old=await read(tx)

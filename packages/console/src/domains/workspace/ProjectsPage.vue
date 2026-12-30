@@ -1,14 +1,22 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { CircleCheck, FolderGit2, GitBranch, Plus, RefreshCw } from 'lucide-vue-next'
+import { authState } from '../../lib/api'
 import { RawContent, useUiPreferences } from '../../shared-ui'
 import { post, publicError, useDomainResource } from '../resource'
 import { projectPath, projectTag, type ProjectInventory } from './projects'
 import '../domain.css'
 
 const { locale, t } = useUiPreferences()
+const identity = computed(() => authState.value?.identity)
+const canManageWorkspace = computed(() => !identity.value || identity.value.role === 'owner' || identity.value.capabilities.includes('host.workspace'))
+const canScan = computed(() => canManageWorkspace.value && (!identity.value || identity.value.role === 'owner' || identity.value.capabilities.includes('host.workspace_scan')))
+const canSeeLocalPaths = computed(() => canScan.value && (!identity.value || identity.value.role === 'owner'))
 const say = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
-const { data, error, loading, refresh } = useDomainResource<ProjectInventory>(projectPath, projectTag)
+type Inventory = Omit<ProjectInventory, 'repositories'> & {
+  repositories: (ProjectInventory['repositories'][number] & { status?: string })[]
+}
+const { data, error, loading, refresh } = useDomainResource<Inventory>(projectPath, projectTag)
 const selected = ref('')
 const workspace = computed(() => data.value?.workspaces.find(item => item.projectId === selected.value) ?? data.value?.workspaces[0])
 const workspaceSlots = computed(() => data.value?.slots.filter(slot => slot.projectId === workspace.value?.projectId) ?? [])
@@ -35,7 +43,11 @@ async function refreshReview(projectId = workspace.value?.projectId) {
   const current = ++reviewGeneration
   reviewLoading.value = Boolean(projectId)
   reviewError.value = undefined
-  if (!projectId) { review.value = undefined; return }
+  if (!projectId || !canManageWorkspace.value) {
+    reviewLoading.value = false
+    review.value = undefined
+    return
+  }
   try {
     const result = await post<WorkspaceReview>(projectPath, { action:'listProposals', projectId })
     if (current === reviewGeneration) review.value = result
@@ -113,7 +125,7 @@ function open(kind: 'workspace' | 'repository' | 'binding', repositoryId = '', l
 }
 
 async function perform(action: () => Promise<void>) {
-  if (busy.value) return
+  if (!canManageWorkspace.value || busy.value) return
   busy.value = true
   actionError.value = undefined
   try { await action() } catch (cause) { actionError.value = cause }
@@ -129,6 +141,7 @@ function submit() {
       const { repositoryId, remote, basis } = form
       await post(projectPath, { action: 'registerRepository', repositoryId, remote, basis,...(form.baseline?{baseline:form.baseline}:{}) }, [projectTag])
     } else if (form.kind === 'binding') {
+      if (!canScan.value) return
       const { repositoryId, location, confirmed } = form
       await post(projectPath, { action: 'bindRepository', repositoryId, location, confirmed }, [projectTag])
     } else if (form.kind === 'facts' || form.kind === 'lesson') {
@@ -157,6 +170,10 @@ function submit() {
 }
 
 function scan() {
+  if (!canScan.value) return
+  form.location = ''
+  form.confirmed = false
+  canClone.value = false
   return perform(async () => {
     const result = await post<{ candidates: string[]; canClone?: boolean } | string[]>(projectPath, { action: 'scanRepository', repositoryId: form.repositoryId })
     candidates.value = Array.isArray(result) ? result : result.candidates
@@ -164,10 +181,10 @@ function scan() {
   })
 }
 
-function clone() {
-  if(!canClone.value || !window.confirm(say('确认将此远程仓库克隆到托管缓存？','Clone this remote repository into the managed cache?')))return
+function clone(repositoryId: string) {
+  if ((canScan.value && !canClone.value) || !window.confirm(say('确认将此远程仓库克隆到托管缓存？','Clone this remote repository into the managed cache?')))return
   return perform(async()=>{
-    await post(projectPath,{action:'cloneRepository',repositoryId:form.repositoryId,confirmed:true},[projectTag])
+    await post(projectPath,{action:'cloneRepository',repositoryId,confirmed:true},[projectTag])
     dialog.value?.close()
   })
 }
@@ -205,7 +222,7 @@ const dialogTitle = computed(() => ({
       <div><h1>{{ t('workbench.projects') }}</h1><p>{{ say('将多个代码仓库绑定到项目。运行时可为各仓库创建独立工作树。', 'Group repositories into a project. Runs can prepare a separate worktree for each repository.') }}</p></div>
       <div class="domain-actions">
         <button class="domain-button" type="button" @click="refresh(); refreshReview()"><RefreshCw :size="14" />{{ t('common.refresh') }}</button>
-        <button class="domain-button" data-tone="brand" type="button" data-testid="project-new" :disabled="!data" @click="open('workspace')"><Plus :size="15" />{{ say('新建项目组', 'New workspace') }}</button>
+        <button class="domain-button" data-tone="brand" type="button" v-if="canManageWorkspace" data-testid="project-new" :disabled="!data" @click="open('workspace')"><Plus :size="15" />{{ say('新建项目组', 'New workspace') }}</button>
       </div>
     </header>
     <p v-if="error || actionError && !dialog?.open" class="domain-error" role="alert">{{ publicError(locale, error ?? actionError) }}</p>
@@ -231,7 +248,7 @@ const dialogTitle = computed(() => ({
           <p v-if="initialized" role="status">{{ say('已装配工作空间上下文。','Workspace context initialized.') }}</p>
           <div class="domain-row domain-split domain-actions">
             <h3>{{ say('运行工作树', 'Run worktrees') }}</h3>
-            <button v-if="data?.slots.some(slot => slot.status==='idle' && !slot.childId)" class="domain-button" type="button" :disabled="busy" @click="expireSlots">
+            <button v-if="canManageWorkspace && data?.slots.some(slot => slot.status==='idle' && !slot.childId)" class="domain-button" type="button" :disabled="busy" @click="expireSlots">
               {{ say('清理过期的干净工作树','Expire clean worktrees') }}
             </button>
           </div>
@@ -240,9 +257,9 @@ const dialogTitle = computed(() => ({
             <summary>{{ slot.childId ?? slot.runId }} <span class="domain-badge">{{ slotStatus(slot.status) }}</span></summary>
             <div class="domain-stack slot-detail">
               <RouterLink class="domain-button" :to="{path:'/tasks',query:{view:'workflows',runId:slot.runId}}">{{ say('查看运行', 'View run') }}</RouterLink>
-              <div v-for="repository in slot.repositories" :key="repository.repositoryId" class="domain-wrap">{{ repository.repositoryId }} · {{ repository.branch }} · {{ repository.root }}</div>
-              <button v-if="['idle','dirty'].includes(slot.status) && !slot.initialized" class="domain-button" type="button" :disabled="busy" @click="initialize(slot.slotId)">{{ say('装配上下文', 'Initialize context') }}</button>
-              <button v-if="['idle','dirty'].includes(slot.status)" class="domain-button" type="button" :disabled="busy" @click="preview(slot.slotId)">{{ say('预览清理', 'Preview cleanup') }}</button>
+              <div v-for="repository in slot.repositories" :key="repository.repositoryId" class="domain-wrap">{{ repository.repositoryId }} · {{ repository.branch }}<template v-if="canSeeLocalPaths && repository.root"> · {{ repository.root }}</template></div>
+              <button v-if="canManageWorkspace && ['idle','dirty'].includes(slot.status) && !slot.initialized" class="domain-button" type="button" :disabled="busy" @click="initialize(slot.slotId)">{{ say('装配上下文', 'Initialize context') }}</button>
+              <button v-if="canManageWorkspace && ['idle','dirty'].includes(slot.status)" class="domain-button" type="button" :disabled="busy" @click="preview(slot.slotId)">{{ say('预览清理', 'Preview cleanup') }}</button>
             </div>
           </details>
         </article>
@@ -250,8 +267,8 @@ const dialogTitle = computed(() => ({
           <header class="domain-header">
             <h2>{{ say('项目知识与提案','Project knowledge and proposals') }}</h2>
             <div class="domain-actions">
-              <button type="button" class="domain-button" :disabled="busy" @click="openProposal('facts')">{{ say('提出项目事实','Propose project facts') }}</button>
-              <button type="button" class="domain-button" :disabled="busy" @click="openProposal('lesson')">{{ say('提出仓库经验','Propose repository lesson') }}</button>
+              <button type="button" class="domain-button" :disabled="busy" v-if="canManageWorkspace" @click="openProposal('facts')">{{ say('提出项目事实','Propose project facts') }}</button>
+              <button type="button" class="domain-button" :disabled="busy" v-if="canManageWorkspace" @click="openProposal('lesson')">{{ say('提出仓库经验','Propose repository lesson') }}</button>
             </div>
           </header>
           <details v-if="review?.facts" class="domain-details">
@@ -269,24 +286,25 @@ const dialogTitle = computed(() => ({
               <RawContent :text="item.summary" />
             </template>
             <div class="domain-actions">
-              <button class="domain-button" data-tone="brand" type="button" :disabled="busy" @click="decideProposal(item,'approve')">{{ t('common.approve') }}</button>
-              <button class="domain-button" type="button" :disabled="busy" @click="decideProposal(item,'reject')">{{ t('common.reject') }}</button>
+              <button class="domain-button" data-tone="brand" type="button" :disabled="busy" v-if="canManageWorkspace" @click="decideProposal(item,'approve')">{{ t('common.approve') }}</button>
+              <button class="domain-button" type="button" :disabled="busy" v-if="canManageWorkspace" @click="decideProposal(item,'reject')">{{ t('common.reject') }}</button>
             </div>
           </div>
         </article>
         <article class="sh-card domain-section">
           <header class="domain-header">
             <h2>{{ say('代码仓库', 'Repositories') }}</h2>
-            <button class="domain-button" type="button" data-testid="project-register-repository" :disabled="!data" @click="open('repository')"><Plus :size="14" />{{ say('登记仓库', 'Register repository') }}</button>
+            <button class="domain-button" type="button" v-if="canManageWorkspace" data-testid="project-register-repository" :disabled="!data" @click="open('repository')"><Plus :size="14" />{{ say('登记仓库', 'Register repository') }}</button>
           </header>
           <p v-if="data && !data.repositories.length" class="domain-empty">{{ t('common.empty') }}</p>
           <div v-for="repository in data?.repositories" :key="repository.repositoryId" :data-repository-id="repository.repositoryId" class="repository-row">
             <div class="domain-stack">
               <strong class="domain-row domain-wrap"><GitBranch :size="14" />{{ repository.repositoryId }}</strong>
               <span class="domain-muted domain-wrap">{{ repository.remote }} · {{ repository.baseline??repository.basis }}</span>
-              <span v-if="repository.location" class="domain-row domain-wrap"><CircleCheck :size="14" />{{ repository.location }}</span>
+              <span v-if="canSeeLocalPaths && repository.location" class="domain-row domain-wrap"><CircleCheck :size="14" />{{ repository.location }}</span>
             </div>
-            <button class="domain-button" type="button" data-testid="project-bind" @click="open('binding', repository.repositoryId, repository.location)">{{ say('绑定本地路径', 'Bind local checkout') }}</button>
+            <button v-if="canScan" class="domain-button" type="button" data-testid="project-bind" @click="open('binding', repository.repositoryId, canSeeLocalPaths ? repository.location : undefined)">{{ say('绑定本地仓库', 'Bind local checkout') }}</button>
+            <button v-else-if="canManageWorkspace && repository.status === 'registered'" class="domain-button" type="button" data-testid="project-clone" :disabled="busy" @click="clone(repository.repositoryId)">{{ say('克隆到托管缓存', 'Clone to managed cache') }}</button>
           </div>
         </article>
       </div>
@@ -316,12 +334,18 @@ const dialogTitle = computed(() => ({
           <label class="domain-field">{{ say('默认基线分支', 'Default base branch') }}<input v-model.trim="form.baseline" data-testid="project-baseline" class="domain-input" :required="!form.basis" maxlength="96" /></label>
           <label class="domain-field">{{ say('固定基准提交（可选）', 'Pinned commit (optional)') }}<input v-model.trim="form.basis" data-testid="project-basis" class="domain-input" :required="!form.baseline" pattern="[a-f0-9]{40,64}" maxlength="64" /></label>
         </template>
-        <template v-else-if="form.kind === 'binding'">
+        <template v-else-if="canScan && form.kind === 'binding'">
           <div class="domain-row domain-split"><strong>{{ form.repositoryId }}</strong><button class="domain-button" type="button" data-testid="project-scan" :disabled="busy" @click="scan">{{ say('查找本地仓库', 'Find local checkout') }}</button></div>
-          <label class="domain-field">{{ say('本地路径', 'Local path') }}<input v-model.trim="form.location" data-testid="project-location" class="domain-input" list="checkout-candidates" required @input="form.confirmed = false" /></label>
-          <button v-if="canClone" class="domain-button" type="button" :disabled="busy" @click="clone">{{ say('克隆到托管缓存', 'Clone to managed cache') }}</button>
-          <datalist id="checkout-candidates"><option v-for="location in candidates" :key="location" :value="location" /></datalist>
-          <label><input v-model="form.confirmed" type="checkbox" data-testid="project-confirm-binding" required /> {{ say('确认绑定此路径', 'Confirm binding to this path') }}</label>
+          <label v-if="canSeeLocalPaths" class="domain-field">{{ say('本地路径', 'Local path') }}<input v-model.trim="form.location" data-testid="project-location" class="domain-input" list="checkout-candidates" required @input="form.confirmed = false" /></label>
+          <label v-else class="domain-field">{{ say('本地仓库', 'Local checkout') }}
+            <select v-model="form.location" class="domain-input" required @change="form.confirmed = false">
+              <option value="">{{ say('请选择扫描结果', 'Select a scan result') }}</option>
+              <option v-for="(candidate, index) in candidates" :key="candidate" :value="candidate">{{ say(`候选仓库 ${index + 1}`, `Checkout ${index + 1}`) }}</option>
+            </select>
+          </label>
+          <button v-if="canClone" class="domain-button" type="button" data-testid="project-clone" :disabled="busy" @click="clone(form.repositoryId)">{{ say('克隆到托管缓存', 'Clone to managed cache') }}</button>
+          <datalist v-if="canSeeLocalPaths" id="checkout-candidates"><option v-for="location in candidates" :key="location" :value="location" /></datalist>
+          <label><input v-model="form.confirmed" type="checkbox" data-testid="project-confirm-binding" required /> {{ say('确认绑定此仓库', 'Confirm binding to this checkout') }}</label>
         </template>
         <template v-else-if="form.kind==='facts'">
           <label class="domain-field">{{ say('项目架构','Project architecture') }}<textarea v-model.trim="proposal.architecture" class="domain-input" required rows="6" maxlength="5400" /></label>

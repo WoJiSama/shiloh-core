@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { invoke, listen, type DirectState } from './bridge'
+import { invoke, listen, type DesktopState, type DirectState } from './bridge'
 import {
   parseWorkflowList, petAction, useCompanionText,
   type CaptureDisplay, type CaptureResult, type PetCommand, type PetReply, type PetStatus, type WorkflowOption,
@@ -36,9 +36,10 @@ const confirmed = ref(false)
 const history = ref<ChatEntry[]>([])
 const feedEl = ref<HTMLElement | null>(null)
 let nextChatId = 1
-let dispose: (() => void) | undefined
+const subscriptions: Array<() => void> = []
 let closed = false
 let activityVersion = 0
+let pairingVersion = 0
 
 const selectedWorkflowId = computed(() => (workflows.value.some(item => item.id === workflow.value) ? workflow.value : ''))
 
@@ -50,14 +51,16 @@ watch(() => state.value.enabled, enabled => {
 
 async function callRaw(command: PetCommand): Promise<PetReply | undefined> {
   if (busy.value || !state.value.enabled) return undefined
+  const version = pairingVersion
   busy.value = true
   reply.value = ''
   try {
     const result = await petAction(command)
+    if (closed || version !== pairingVersion) return undefined
     if (!result.ok) reply.value = l.value.failed
     return result
   } catch {
-    reply.value = l.value.failed
+    if (!closed && version === pairingVersion) reply.value = l.value.failed
     return undefined
   } finally {
     busy.value = false
@@ -73,10 +76,11 @@ async function call(command: PetCommand): Promise<boolean> {
 
 async function loadWorkflows(showNotice = false) {
   if (busy.value || loadingWorkflows.value || !state.value.enabled) return
+  const version = pairingVersion
   loadingWorkflows.value = true
   try {
     const result = await petAction({ action: 'workflow' })
-    if (closed) return
+    if (closed || version !== pairingVersion) return
     if (result.ok) {
       workflows.value = parseWorkflowList(result.message)
       workflowsLoaded.value = true
@@ -85,7 +89,7 @@ async function loadWorkflows(showNotice = false) {
       reply.value = l.value.failed
     }
   } catch {
-    if (showNotice) reply.value = l.value.failed
+    if (!closed && version === pairingVersion && showNotice) reply.value = l.value.failed
   } finally {
     loadingWorkflows.value = false
   }
@@ -112,6 +116,7 @@ async function sendChat() {
   if (photo.value && !confirmed.value) return
   const text = message.value.trim()
   if (!text && !photo.value) return
+  const version = pairingVersion
   const hadScreenshot = Boolean(photo.value)
   const screenshotId = photo.value?.id
   const command: PetCommand = {
@@ -120,6 +125,7 @@ async function sendChat() {
     ...(screenshotId ? { screenshotId } : {}),
   }
   const result = await callRaw(command)
+  if (closed || version !== pairingVersion) return
   if (photo.value) clearPhoto()
   if (result?.ok) {
     history.value.push({
@@ -144,22 +150,27 @@ async function sendChat() {
 
 async function capture() {
   if (busy.value) return
+  const version = pairingVersion
   busy.value = true
   clearPhoto()
   try {
     const result = await invoke<CaptureResult>('capture_screen', { display: display.value })
+    if (closed || version !== pairingVersion) return
     photo.value = { id: result.id, url: screenshotUrl(result.png) }
     reply.value = ''
   } catch (error) {
-    if (error !== 'capture-cancelled') reply.value = l.value.captureFailed
+    if (!closed && version === pairingVersion && error !== 'capture-cancelled') reply.value = l.value.captureFailed
   } finally {
     busy.value = false
   }
 }
 
 async function refreshLocal() {
+  const version = pairingVersion
   await Promise.allSettled([
-    invoke<DirectState>('direct_state').then(value => { peers.value = value.peers }),
+    invoke<DirectState>('direct_state').then(value => {
+      if (!closed && version === pairingVersion) peers.value = value.peers
+    }),
     invoke<CaptureDisplay[]>('capture_displays').then(value => { displays.value = value }),
   ])
 }
@@ -181,17 +192,38 @@ function close() { void invoke('hide_window').catch(() => {}) }
 function settings() { void invoke('open_companion_window', { target: 'settings' }).catch(() => {}) }
 
 onMounted(async () => {
+  await Promise.allSettled([
+    listen<DesktopState>('desktop-state', value => {
+      if (closed || (value.phase !== 'enrolling' && value.phase !== 'unenrolled')) return
+      pairingVersion += 1
+      activityVersion += 1
+      state.value = { enabled: false }
+      peers.value = []
+      target.value = ''
+      workflow.value = ''
+      workflows.value = []
+      workflowsLoaded.value = false
+      history.value = []
+      message.value = ''
+      reply.value = ''
+      clearPhoto()
+    }),
+    listen<PetStatus>('pet-status', value => { activityVersion += 1; state.value = value }),
+  ]).then(results => {
+    for (const result of results) {
+      if (result.status !== 'fulfilled') continue
+      if (closed) result.value()
+      else subscriptions.push(result.value)
+    }
+  })
   try {
-    const stop = await listen<PetStatus>('pet-status', value => { activityVersion += 1; state.value = value })
-    if (closed) stop()
-    else dispose = stop
     const version = activityVersion
     const value = await invoke<PetStatus>('pet_status')
     if (!closed && version === activityVersion) state.value = value
   } catch { /* Connection state remains unavailable. */ }
   if (!closed) await refreshLocal()
 })
-onUnmounted(() => { closed = true; dispose?.() })
+onUnmounted(() => { closed = true; subscriptions.forEach(stop => stop()) })
 </script>
 
 <template>

@@ -5,16 +5,18 @@ import TransferPanel from '../components/TransferPanel.vue'
 import HubEnrollmentPanel from '../components/HubEnrollmentPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ShilohDevicePanel from '../components/ShilohDevicePanel.vue'
+import { authState } from '../lib/api'
 import { fetchJarvisDevices, revokeJarvisDevice, type JarvisDeviceSummary } from '../lib/jarvisApi'
 import { fetchJarvisPersonas, fetchJarvisSettings } from '../lib/preferencesApi'
 import { errorText, useOpsResource } from '../lib/operations'
 import { capability, workspace } from '../lib/workspace'
 
+const canUsePersonalDevices = computed(() => authState.value?.identity?.capabilities.includes('personal.devices') ?? true)
 const showLegacyPanel = computed(
   () =>
-    workspace.mode.value !== 'standalone' ||
-    capability('jarvis.devices.pair').status === 'available' ||
-    capability('jarvis.devices.release.read').status === 'available'
+    canUsePersonalDevices.value && (workspace.mode.value !== 'standalone' ||
+      capability('jarvis.devices.pair').status === 'available' ||
+      capability('jarvis.devices.release.read').status === 'available')
 )
 const devices = useOpsResource(
   (signal) => (showLegacyPanel.value ? fetchJarvisDevices({ signal }) : Promise.resolve([])),
@@ -91,7 +93,7 @@ async function copyPairingCode(code: string) {
       "
     />
     <HubEnrollmentPanel @changed="devices.refresh" />
-    <TransferPanel />
+    <TransferPanel v-if="canUsePersonalDevices" />
     <ShilohDevicePanel
       v-if="showLegacyPanel"
       :devices="devices.data.value ?? []"

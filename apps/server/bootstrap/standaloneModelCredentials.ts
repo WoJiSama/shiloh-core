@@ -39,23 +39,55 @@ function context(binding: Binding) {
 }
 
 export function sealModelKey(binding: Binding, key: string): string {
+  return seal(binding.directory, context(binding), key)
+}
+
+function seal(directory: string, aad: Buffer, key: string) {
   const iv = randomBytes(12)
-  const cipher = createCipheriv('aes-256-gcm', masterKey(binding.directory, true), iv)
-  cipher.setAAD(context(binding))
+  const cipher = createCipheriv('aes-256-gcm', masterKey(directory, true), iv)
+  cipher.setAAD(aad)
   const encrypted = Buffer.concat([cipher.update(key, 'utf8'), cipher.final()])
   return Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64url')
+}
+
+function unseal(directory: string, aad: Buffer, sealed: string) {
+  const data = Buffer.from(sealed, 'base64url')
+  const decipher = createDecipheriv('aes-256-gcm', masterKey(directory, false), data.subarray(0, 12))
+  decipher.setAAD(aad)
+  decipher.setAuthTag(data.subarray(12, 28))
+  return Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]).toString('utf8')
 }
 
 export function openModelKey(binding: Binding, sealed: unknown, required: boolean): string {
   if (typeof sealed !== 'string' || !/^[A-Za-z0-9_-]{39,10960}$/u.test(sealed)) throw new Error('模型凭据格式无效')
   try {
-    const data = Buffer.from(sealed, 'base64url')
-    const decipher = createDecipheriv('aes-256-gcm', masterKey(binding.directory, false), data.subarray(0, 12))
-    decipher.setAAD(context(binding))
-    decipher.setAuthTag(data.subarray(12, 28))
-    return Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]).toString('utf8')
+    return unseal(binding.directory, context(binding), sealed)
   } catch {
     if (!required) return ''
     throw new Error('无法读取模型凭据，请检查实例数据目录中的模型密钥文件及渠道地址')
   }
+}
+
+interface PrivateBinding {
+  directory: string
+  instance: string
+  tenantId: string
+  ownerUserId: string
+  channelId: string
+  baseUrl: string
+}
+
+function privateContext(binding: PrivateBinding) {
+  return Buffer.from(JSON.stringify([
+    'shiloh-private-model-v1', binding.instance, binding.tenantId, binding.ownerUserId, binding.channelId, binding.baseUrl,
+  ]))
+}
+
+export function sealPrivateModelKey(binding: PrivateBinding, key: string) {
+  return 'v1.' + seal(binding.directory, privateContext(binding), key)
+}
+
+export function openPrivateModelKey(binding: PrivateBinding, sealed: unknown): string | undefined {
+  if (typeof sealed !== 'string' || !/^v1\.[A-Za-z0-9_-]{39,10960}$/u.test(sealed)) return
+  try { return unseal(binding.directory, privateContext(binding), sealed.slice(3)) } catch { return }
 }

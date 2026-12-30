@@ -25,6 +25,8 @@ pub struct DesktopState {
     #[serde(skip_serializing_if = "Option::is_none")]
     device_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    enrollment_epoch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     verification_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_error: Option<String>,
@@ -74,6 +76,27 @@ pub struct Identity {
     #[zeroize(skip)]
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_insecure_http: bool,
+    #[zeroize(skip)]
+    #[serde(default, skip_serializing_if = "is_false")]
+    scoped_storage: bool,
+}
+
+impl Identity {
+    pub(crate) fn epoch(&self) -> Option<String> {
+        let device = self.device_id.as_deref()?;
+        let mut digest = Sha256::new();
+        digest.update(b"shiloh-desktop-enrollment-v1\0");
+        digest.update(self.hub.as_bytes());
+        digest.update(b"\0");
+        digest.update(device.as_bytes());
+        digest.update(self.invitation_id.as_bytes());
+        digest.update(self.token.as_bytes());
+        Some(hex::encode(digest.finalize()))
+    }
+
+    pub(crate) fn storage_partition(&self) -> Option<String> {
+        if self.scoped_storage { self.epoch() } else { self.device_id.clone() }
+    }
 }
 
 pub fn allow_insecure_http_env() -> bool {
@@ -131,6 +154,7 @@ impl Enrollment {
                 connected: false,
                 phase: Phase::Unenrolled,
                 device_id: None,
+                enrollment_epoch: None,
                 verification_code: None,
                 last_error: None,
             }),
@@ -147,6 +171,11 @@ impl Enrollment {
 
     pub fn phase(&self) -> Phase {
         self.status().phase
+    }
+
+    pub(crate) fn active_epoch(&self) -> Option<String> {
+        let state = self.status();
+        if state.phase == Phase::Approved { state.enrollment_epoch.clone() } else { None }
     }
 
     pub fn report_error(&self, app: &AppHandle, error: String) {
@@ -167,6 +196,9 @@ impl Enrollment {
             connected,
             phase,
             device_id: identity.and_then(|entry| entry.device_id.clone()),
+            enrollment_epoch: identity
+                .filter(|_| matches!(phase, Phase::Pending | Phase::Approved | Phase::Error))
+                .and_then(Identity::epoch),
             verification_code: identity
                 .filter(|_| phase == Phase::Pending)
                 .and_then(|entry| entry.verification_code.clone()),
@@ -222,6 +254,10 @@ pub async fn unpair(app: &AppHandle) -> Result<(), String> {
         .await
         .map_err(|_| "Could not remove the device identity")??;
     enrollment.set(app, Phase::Unenrolled, None, false);
+    crate::companion::clear_drop(app);
+    crate::screen::clear_preview(app);
+    app.state::<crate::clipboard_sync::SyncState>().reset().await;
+    crate::clipboard::rebaseline(app.clone()).await;
     enrollment.changed.notify_one();
     Ok(())
 }
@@ -378,6 +414,10 @@ pub async fn enroll_bundle_with_options(app: &AppHandle, bundle: &str, allow_htt
     }
 
     enrollment.set(app, Phase::Enrolling, None, false);
+    crate::companion::clear_drop(app);
+    crate::screen::clear_preview(app);
+    app.state::<crate::clipboard_sync::SyncState>().reset().await;
+    crate::clipboard::rebaseline(app.clone()).await;
     let identity = match claim(&enrollment.client, invitation, origin, prior, allow_http).await {
         Ok(identity) => identity,
         Err(error) => {
@@ -404,6 +444,7 @@ async fn claim(
                 && identity.invitation_id == invitation.invitation_id =>
         {
             identity.allow_insecure_http |= allow_http && origin.scheme() == "http";
+            identity.scoped_storage = true;
             identity
         }
         _ => {
@@ -416,6 +457,7 @@ async fn claim(
                 device_id: None,
                 verification_code: None,
                 allow_insecure_http: allow_http && origin.scheme() == "http",
+                scoped_storage: true,
             }
         }
     };
@@ -504,11 +546,19 @@ mod tests {
             device_id: Some(format!("node-{}", Uuid::new_v4())),
             verification_code: None,
             allow_insecure_http: true,
+            scoped_storage: false,
         };
         let encoded = serde_json::to_string(&identity).unwrap();
         let decoded: Identity = serde_json::from_str(&encoded).unwrap();
         assert!(allows_http(&decoded));
         assert!(hub_origin_with_policy(&decoded.hub, allows_http(&decoded)).is_ok());
+        assert_eq!(decoded.storage_partition(), identity.device_id.clone());
+        assert_eq!(decoded.epoch(), identity.epoch());
+        let mut replacement = decoded.clone();
+        replacement.scoped_storage = true;
+        replacement.token = URL_SAFE_NO_PAD.encode([4; 32]);
+        assert_ne!(replacement.epoch(), identity.epoch());
+        assert_eq!(replacement.storage_partition(), replacement.epoch());
     }
 
     #[test]

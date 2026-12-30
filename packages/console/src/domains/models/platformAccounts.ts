@@ -16,7 +16,27 @@ export type AccountKey = {
   latencyMs: number
 }
 export type AccountUsage = { accountId: string; model: string; hourMs: number; usedUnits: number; callCount: number }
-export type AccountPoolSnapshot = { channels: AccountChannel[]; keys: AccountKey[]; hourly: AccountUsage[]; endpointRefs?: string[] }
+export type PrivateModelChannel = {
+  channelId: string
+  baseUrl: string
+  model: string
+  enabled: boolean
+  credentialConfigured: boolean
+  revision: number
+}
+export type PrivateModelChange =
+  | { action: 'private-save'; channelId?: string; baseUrl: string; model: string; enabled: boolean; apiKey?: string; expectedRevision: number }
+  | { action: 'private-delete'; channelId: string; expectedRevision: number }
+export type AccountPoolSnapshot = {
+  channels: AccountChannel[]
+  keys: AccountKey[]
+  hourly: AccountUsage[]
+  endpointRefs?: string[]
+  privateChannels: PrivateModelChannel[]
+  canManagePublic: boolean
+  canRoutePublic: boolean
+  canUsePrivate: boolean
+}
 export type NewApiChannel = { channelId: string; provider: string; endpointRef: string; priority: number; weight: number;
   enabled: boolean; aliases: Record<string, string> }
 

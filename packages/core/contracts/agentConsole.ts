@@ -3,7 +3,7 @@ import type { AgentProfileForgetCutoff } from './agentManagement.js'
 
 export type AgentConsoleJson = null | boolean | number | string | readonly AgentConsoleJson[] | { readonly [key: string]: AgentConsoleJson }
 export type AgentConsoleMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
-export type AgentConsoleAuthAction = 'setup' | 'login' | 'logout' | 'password'
+export type AgentConsoleAuthAction = 'setup' | 'register' | 'login' | 'logout' | 'password'
 
 /** Console identities are issued by the authentication service, never from request bodies. */
 export interface AgentConsolePrincipal {
@@ -36,7 +36,16 @@ export interface AgentConsoleContext extends AgentConsoleGuard {
   readonly profileForget?: AgentProfileForgetCutoff
 }
 
+export interface ConsoleIdentity {
+  readonly tenantId: string
+  readonly userId: string
+  readonly role: 'owner' | 'member'
+  readonly capabilities: readonly string[]
+  readonly policyRevision: number
+  readonly grantGeneration: number
+}
 export interface AgentConsoleAuthState {
+  readonly identity?: ConsoleIdentity & { readonly sessionEpoch: string }
   readonly setupTicketRequired?:boolean
   readonly hasUser: boolean
   readonly username: string | null
@@ -52,6 +61,8 @@ export interface AgentConsoleAuthResult {
 }
 
 export interface AgentConsoleAuthPort {
+  identity?(principal: AgentConsolePrincipal): ConsoleIdentity | undefined
+  sessionSignal?(principal: AgentConsolePrincipal): AbortSignal | undefined
   state(credentials: AgentConsoleCredentials, guard: AgentConsoleGuard): Promise<AgentConsoleAuthState>
   authenticate(credentials: AgentConsoleCredentials, guard: AgentConsoleGuard): Promise<AgentConsolePrincipal | undefined>
   run(action: AgentConsoleAuthAction, body: Readonly<Record<string, AgentConsoleJson>>, credentials: AgentConsoleCredentials,

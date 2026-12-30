@@ -89,7 +89,10 @@ export function createPersonaLibrary(documents: ScopedDocuments, auth: PlatformA
   }
   async function read(tx?: SqlExecutor) {
     const stored = await documents.read<PersonaLibrary>(personaLibraryKind, key, tx)
-    return { library: stored?.value ?? seed, revision: stored?.revision ?? 0 }
+    const original=stored?.value??seed
+    const library=auth.scope.ownerUserId===auth.rootScope.ownerUserId ? original :
+      {personas:original.personas,privateBinding:'',groupBindings:{},accountBindings:{}}
+    return {library,revision:stored?.revision??0}
   }
   const view = (library: PersonaLibrary, revision: number) => ({ ...library, revision: String(revision), basePersona: {
     name: safe(base.name, 200) ? base.name : auth.agentId,
@@ -97,6 +100,7 @@ export function createPersonaLibrary(documents: ScopedDocuments, auth: PlatformA
   } })
   async function save(value: unknown, actor: AuthorizationContext, transaction: <T>(work: (tx: SqlExecutor) => Promise<T>) => Promise<T>,
     guard: () => void) {
+    if (actor.role!=='owner') throw new AgentConsoleError('forbidden')
     if (!object(value) || Object.keys(value).some(key => !['personas','revision','groupBindings','accountBindings','privateBinding'].includes(key)) ||
       typeof value.revision !== 'string' || !/^(0|[1-9]\d{0,14})$/u.test(value.revision)) throw invalid()
     const expected = Number(value.revision)
@@ -113,9 +117,14 @@ export function createPersonaLibrary(documents: ScopedDocuments, auth: PlatformA
       if (typeof privateBinding !== 'string' || (privateBinding !== '' && !valid.has(privateBinding)) ||
         [...Object.values(groupBindings), ...Object.values(accountBindings)].some(role => !valid.has(role))) throw conflict()
       const next = { personas, groupBindings, accountBindings, privateBinding }
+      // A second administrator can edit shared templates, never the original user's bindings.
+      const original=auth.scope.ownerUserId===auth.rootScope.ownerUserId ? undefined :
+        (await documents.read<PersonaLibrary>(personaLibraryKind,key,tx))?.value??seed
+      if (original && [...Object.values(original.groupBindings),...Object.values(original.accountBindings),original.privateBinding]
+        .some(role=>role && !valid.has(role))) throw conflict()
       if ((await protectedRoles(current.library, tx)).some(role => !valid.has(role))) throw conflict()
       guard()
-      const revision = await documents.save(personaLibraryKind, key, next, current.revision, tx)
+      const revision = await documents.save(personaLibraryKind, key, original ? {...original,personas} : next, current.revision, tx)
       return view(next, revision)
     })
   }

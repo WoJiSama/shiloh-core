@@ -68,10 +68,10 @@ export function createPlatformConversation(options: {
   const agent = (Array.isArray(object(options.bindings).agents) ? object(options.bindings).agents as unknown[] : [])
     .map(object).find(value => value.id === auth.agentId)
   const historyLinks = new Map<string, { scope: UnifiedScopeKey; personaId: string; senderId: string }>()
-  const library = createPersonaLibrary(document, auth, options.personas, base, models.allowsText, async (previous, tx) => {
+  const library = createPersonaLibrary(new ScopedDocuments(db,auth.rootScope), auth, options.personas, base, models.allowsText, async (previous, tx) => {
     const oldBindings = [...Object.values(previous.accountBindings), ...Object.values(previous.groupBindings), previous.privateBinding]
-    const bound = await tx.query<{ payload_json: string }>('SELECT payload_json FROM platform_documents WHERE tenant_id=? AND owner_user_id=?' +
-      ' AND document_kind IN (?,?)', [auth.scope.tenantId, auth.scope.ownerUserId, bindingKind, personaUsedKind])
+    const bound = await tx.query<{ payload_json: string }>('SELECT payload_json FROM platform_documents WHERE tenant_id=?' +
+      ' AND document_kind IN (?,?)', [auth.scope.tenantId, bindingKind, personaUsedKind])
     const required = bound.map(row => {
       const value: unknown = JSON.parse(row.payload_json)
       return typeof value === 'string' ? value : (value as RoleBinding).personaId
@@ -96,7 +96,7 @@ export function createPlatformConversation(options: {
     return personas.get(mapped) ?? personas.get(defaultPersona)!
   }
   const linkedScopes = new Set<string>()
-  const configuredLinks = options.host.channelHistoryLinks
+  const configuredLinks = auth.scope.ownerUserId===auth.rootScope.ownerUserId ? options.host.channelHistoryLinks : undefined
   if (configuredLinks !== undefined && (!Array.isArray(configuredLinks) || configuredLinks.length > 64)) throw invalid()
   for (const value of configuredLinks ?? []) {
     const row = object(value)
@@ -129,7 +129,7 @@ export function createPlatformConversation(options: {
   function verifyActor(actor: AuthorizationContext) {
     actor.signal.throwIfAborted()
     if (actor.tenantId !== auth.scope.tenantId || actor.ownerUserId !== auth.scope.ownerUserId || actor.actorUserId !== auth.scope.ownerUserId ||
-      actor.agentId !== auth.agentId || actor.role !== 'owner' || actor.trustDomain !== 'owner') throw new ConversationError('not_found')
+      actor.agentId !== auth.agentId || actor.trustDomain !== 'owner') throw new ConversationError('not_found')
   }
   async function readRole(id: string, requested?: string) {
     sessionId(id)

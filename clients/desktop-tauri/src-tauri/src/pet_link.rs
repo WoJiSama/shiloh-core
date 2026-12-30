@@ -127,6 +127,8 @@ pub(crate) struct PetCommand {
 
 #[tauri::command]
 pub(crate) async fn pet_action(app: AppHandle, command: PetCommand) -> Result<PetReply, String> {
+    let enrollment = app.state::<Enrollment>();
+    let epoch = enrollment.active_epoch().ok_or("pet-offline")?;
     let link = app.state::<PetLink>();
     let (session, sender, signal) = {
         let state = link.0.lock().map_err(|_| "pet-offline")?;
@@ -153,19 +155,19 @@ pub(crate) async fn pet_action(app: AppHandle, command: PetCommand) -> Result<Pe
     }
     let attachment = match (drop_id, screenshot_id) {
         (None, None) => None,
-        (Some(id), None) if matches!(action.as_str(), "chat" | "draft") => Some(crate::companion::take_drop(&app, &id)?),
-        (None, Some(id)) if action == "chat" => Some(crate::screen::take_preview(&app, &id)?),
+        (Some(id), None) if matches!(action.as_str(), "chat" | "draft") => Some(crate::companion::take_drop(&app, &id, &epoch)?),
+        (None, Some(id)) if action == "chat" => Some(crate::screen::take_preview(&app, &id, &epoch)?),
         _ => return Err("pet-invalid".into()),
     };
     let attachment_id = if let Some((name, bytes)) = attachment {
         if action == "draft" && (bytes.len() > 8192 || std::str::from_utf8(&bytes).ok().is_none_or(|text| text.contains('\0'))) {
             return Err("pet-invalid".into());
         }
-        Some(upload(&app, &name, &bytes, &action).await?)
+        Some(upload(&app, &epoch, &name, &bytes, &action).await?)
     } else { None };
     {
         let state = link.0.lock().map_err(|_| "pet-offline")?;
-        if state.session != Some(session) || !state.status.enabled {
+        if state.session != Some(session) || !state.status.enabled || enrollment.active_epoch().as_deref() != Some(epoch.as_str()) {
             return Err("pet-offline".into());
         }
     }
@@ -184,7 +186,7 @@ pub(crate) async fn pet_action(app: AppHandle, command: PetCommand) -> Result<Pe
     tokio::time::timeout(Duration::from_secs(15), receive).await.map_err(|_| "pet-timeout")?.map_err(|_| "pet-offline".into())
 }
 
-async fn upload(app: &AppHandle, name: &str, bytes: &[u8], purpose: &str) -> Result<String, String> {
+async fn upload(app: &AppHandle, epoch: &str, name: &str, bytes: &[u8], purpose: &str) -> Result<String, String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Uploaded { attachment_id: String }
@@ -192,8 +194,10 @@ async fn upload(app: &AppHandle, name: &str, bytes: &[u8], purpose: &str) -> Res
     let enrollment = app.state::<Enrollment>();
     let identity = {
         let _guard = enrollment.gate.lock().await;
-        if !enrollment.snapshot().connected { return Err("pet-offline".into()); }
-        tokio::task::spawn_blocking(enrollment::load).await.map_err(|_| "pet-offline")??.ok_or("pet-offline")?
+        if !enrollment.snapshot().connected || enrollment.active_epoch().as_deref() != Some(epoch) { return Err("pet-offline".into()); }
+        let identity = tokio::task::spawn_blocking(enrollment::load).await.map_err(|_| "pet-offline")??.ok_or("pet-offline")?;
+        if identity.epoch().as_deref() != Some(epoch) { return Err("pet-offline".into()); }
+        identity
     };
     let url = enrollment::endpoint_for(&identity.hub, "/device/v2/pet/attachments", enrollment::allows_http(&identity))?;
     let mut response = enrollment.client.post(url)

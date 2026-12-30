@@ -6,7 +6,9 @@ export interface AuthorizationContext extends DataScope {
   readonly principalId: string
   readonly agentId: string
   readonly source: 'console' | 'device' | 'channel' | 'mcp' | 'scheduler'
-  readonly role: 'owner' | 'collaborator'
+  readonly role: 'owner' | 'member'
+  readonly capabilities?: readonly string[]
+  readonly deviceAcl?: Readonly<Record<string, readonly string[]>>
   readonly trustDomain: 'owner' | 'public'
   readonly policyRevision: number
   readonly grantGeneration: number

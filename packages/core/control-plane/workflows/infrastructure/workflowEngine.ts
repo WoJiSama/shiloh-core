@@ -302,7 +302,7 @@ export class WorkflowEngine {
     for (const value of scopeKey(scope)) id(value)
     if ('role' in scope) {
       scope.signal.throwIfAborted()
-      if (scope.trustDomain !== 'owner' || scope.role !== 'owner') throw new WorkflowError('forbidden')
+      if (scope.trustDomain !== 'owner' || (scope.role !== 'owner' && scope.role !== 'member') || scope.actorUserId !== scope.ownerUserId) throw new WorkflowError('forbidden')
       await this.options.authorizer?.authorize(scope, permission, { kind: 'workflow', id: workflowId })
     }
   }

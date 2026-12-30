@@ -13,14 +13,14 @@ export interface EnrollmentDevice {
   kind: EnrollmentKind
   status: EnrollmentStatus
   verificationCode?: string
-  expiresAt: number
-  createdAt: number
+  expiresAt: number | null
+  createdAt?: number
   online: boolean
 }
 
 export interface EnrollmentSnapshot {
   managedBy?: 'platform'
-  self: {
+  self?: {
     deviceId: string
     name: string
     kind: 'HubSelfNode'

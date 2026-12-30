@@ -14,6 +14,10 @@ export async function platformDispatch(db: SqlDatabase, auth: PlatformAuthority,
   const budgetId = 'workflow-units'
   const owner = auth.scope
   await budgets.configureBudget(owner, budgetId, units)
+  const checkScope=(scope:DataScope)=>{
+    if (scope.tenantId!==owner.tenantId || scope.ownerUserId!==owner.ownerUserId || scope.actorUserId!==owner.actorUserId)
+      throw new Error('Execution partition mismatch')
+  }
   const hooks: ExecutionHooks = {
     async budget(tx, run, event, amount) {
       if (!amount) return
@@ -37,6 +41,7 @@ export async function platformDispatch(db: SqlDatabase, auth: PlatformAuthority,
     const workspaceId = target?.workspaceId ?? identity.agentId
     const physical = claim.workspace ? [deviceId,claim.workspace.projectId,runId,claim.workspace.childId,claim.workspace.repositoryId] : [deviceId,workspaceId]
     const resource = digest(JSON.stringify(physical))
+    checkScope(scope)
     const binding = { ...owner, now: Date.now() }
     const budgetUnits = node.cost ?? 1
     const subject = digest(JSON.stringify({ runId, stepId, node, blackboard: claim.blackboard }))
@@ -51,7 +56,8 @@ export async function platformDispatch(db: SqlDatabase, auth: PlatformAuthority,
     // All intent, approval and reservation state is durable before any external invocation.
     await store.startExecution({ ...binding, executionId, deviceId, leaseGeneration:exec.leaseGeneration, hostLease:lease })
   }
-  async function completeTx(tx: SqlExecutor, _scope: DataScope, claim: WorkflowClaim, result: WorkflowCompletion) {
+  async function completeTx(tx: SqlExecutor, scope: DataScope, claim: WorkflowClaim, result: WorkflowCompletion) {
+    checkScope(scope)
     const store = transactionExecutions(tx, hooks)
     const now = Date.now()
     const executionId = claim.leaseId
@@ -77,15 +83,15 @@ export async function platformDispatch(db: SqlDatabase, auth: PlatformAuthority,
 export class WorkflowLive {
   private readonly watchers = new Set<(key: string, text: string) => void>()
   private readonly epoch = crypto.randomUUID()
-  constructor(private allows: (text: string) => boolean) {}
+  constructor(private allows: (text: string) => boolean, private readonly partition = '') {}
   publish(runId: string, nodeId: string, text: string) {
     if (!text || Buffer.byteLength(text) > 4096 || !this.allows(text) ||
       /(?:bearer\s+|sk-[\w-]{8,}|eyJ[\w.-]{12,}|(?:token|password|api[_ -]?key|secret)\s*[:=]|[\x00-\x08\x0b-\x1f])/iu.test(text)) return
-    for (const fn of this.watchers) fn(runId + '\0' + nodeId, text)
+    for (const fn of this.watchers) fn(this.partition + runId + '\0' + nodeId, text)
   }
   async *stream(runId: string, nodeId: string, signal: AbortSignal) {
     if (this.watchers.size >= 32) throw new Error('Too many watchers')
-    const key = runId + '\0' + nodeId
+    const key = this.partition + runId + '\0' + nodeId
     const pending: { data:{ epoch:string; seq:number; text:string } }[] = []
     let seq = 0, wake: (() => void) | undefined
     const accept = (source:string,text:string) => {

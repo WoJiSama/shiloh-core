@@ -48,6 +48,7 @@ export interface DeviceNodesSnapshot {
   nodes: DeviceNode[]
   sshReady: boolean
   upgradeReady: boolean
+  controls?: { deviceId: string; enabled: boolean }[]
 }
 
 export interface PinnedHost {
@@ -70,7 +71,7 @@ export type DeviceNodeAction =
   | { action: 'approve' | 'deny'; deviceId: string; taskId: string; approvalId: string }
   | { action: 'reconcile'; deviceId: string; taskId: string; executionId: string }
   | { action: 'retire-unknown'; deviceId: string; executionId: string }
-  | { action: 'erase' | 'status'; deviceId: string }
+  | { action: 'erase' | 'status' | 'start' | 'stop'; deviceId: string }
 
 const endpoint = '/api/device-nodes'
 

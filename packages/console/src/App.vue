@@ -3,8 +3,8 @@ import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, ref } from 
 import { NConfigProvider, NDialogProvider, NMessageProvider, NNotificationProvider, NGlobalStyle, darkTheme, zhCN, enUS, dateZhCN, dateEnUS } from 'naive-ui'
 import { useUiPreferences } from './shared-ui'
 import { naiveThemeOverrides } from './lib/theme'
-import { consoleQueries } from './lib/consoleQueries'
-import { api, ApiError, authState, clearToken } from './lib/api'
+import { announceSessionChange,sessionChangeKey } from './lib/consoleSession'
+import { api, ApiError, authState, clearToken, resetSession, type AuthState } from './lib/api'
 import AuthPage from './pages/AuthPage.vue'
 import PageState from './components/PageState.vue'
 import ConfigRestartBanner from './components/ConfigRestartBanner.vue'
@@ -20,12 +20,17 @@ const canEnterShell = computed(() =>
   Boolean(authState.value?.username) ||
   Boolean(authState.value?.tokenWorks && authState.value?.hasUser && !tokenSessionDenied.value)
 )
+let generation=0
 async function boot() {
+  const attempt=++generation
   loading.value = true
   error.value = ''
   tokenSessionDenied.value = false
   try {
-    authState.value = await api('/api/auth/state')
+    const state=await api<AuthState>('/api/auth/state')
+    if (generation!==attempt) return
+    resetSession(state.identity)
+    authState.value=state
     if (canEnterShell.value) {
       try {
         await workspace.load()
@@ -41,23 +46,53 @@ async function boot() {
       }
     }
   } catch (e) {
-    error.value = t('public.unavailable')
+    if (generation===attempt) error.value = t('public.unavailable')
   } finally {
-    loading.value = false
+    if (generation===attempt) loading.value = false
   }
 }
 function expired() {
-  consoleQueries.clear()
+  generation++
+  loading.value=false
+  resetSession()
   workspace.reset()
-  if (authState.value) authState.value = { ...authState.value, username: null, tokenWorks: false }
+  if (authState.value) authState.value = { ...authState.value, username: null, tokenWorks: false, identity:undefined }
+}
+function changed() {
+  announceSessionChange()
+  void boot()
+}
+function loggedOut() {
+  expired()
+  announceSessionChange()
+}
+function onStorage(event:StorageEvent) {
+  if (event.key!==sessionChangeKey) return
+  expired()
+  void boot()
+}
+async function checkIdentity() {
+  if (loading.value || !authState.value?.identity) return
+  const previous=authState.value.identity.sessionEpoch
+  const state=await api<AuthState>('/api/auth/state').catch(()=>undefined)
+  if (state && previous===authState.value?.identity?.sessionEpoch && previous!==state.identity?.sessionEpoch) {
+    expired()
+    void boot()
+  }
 }
 function toggleTheme() { setTheme(appearance.value === 'dark' ? 'light' : 'dark') }
 onMounted(() => {
   document.documentElement.dataset.theme = appearance.value
   boot()
+  window.addEventListener('storage',onStorage)
+  window.addEventListener('focus',checkIdentity)
   window.addEventListener('console:unauthorized', expired)
 })
-onBeforeUnmount(() => window.removeEventListener('console:unauthorized', expired))
+onBeforeUnmount(() => {
+  window.removeEventListener('storage',onStorage)
+  window.removeEventListener('focus',checkIdentity)
+  window.removeEventListener('console:unauthorized', expired)
+})
 </script>
 <template>
   <NConfigProvider
@@ -76,13 +111,15 @@ onBeforeUnmount(() => window.removeEventListener('console:unauthorized', expired
             v-else-if="canEnterShell"
             :appearance="appearance"
             @theme="toggleTheme"
-            @logout="expired"
+            :key="authState?.identity?.sessionEpoch"
+            @logout="loggedOut"
           />
           <AuthPage
             v-else
             :setup-ticket-required="authState?.setupTicketRequired === true"
             :setup="!authState?.hasUser"
-            @authenticated="boot"
+            @authenticated="changed"
+            @registered="changed"
           /> </NDialogProvider></NNotificationProvider></NMessageProvider
   ></NConfigProvider>
 </template>

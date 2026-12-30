@@ -1,6 +1,7 @@
 import { readPlatformCiEvidence, validatePlatformCiPolicy, type PlatformCiPolicy } from './platformCiEvidence.js'
 import type { createPlatformWorkspaceService } from './platformWorkspace.js'
 import { workspaceContextPrompt } from './platformWorkspaceAssets.js'
+import { platformHostActor, type HostActorOptions } from './platformHostActor.js'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
@@ -25,13 +26,17 @@ const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const worktreeOptions = ['-c', 'core.hooksPath=' + (process.platform === 'win32' ? 'NUL' : '/dev/null'),
   '-c', 'core.fsmonitor=false', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0',
   '-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=false', '-c', 'credential.helper=']
+const activeWorktrees = new Set<string>()
+let agyReservation: { owner: symbol } | undefined
+let agyExecuting = false
 
 type Profile = { executable: string; sha256: string; version: string; readOnly?: boolean; controlledWrite?: boolean;
   allowNativeSubagents?: boolean; restrictedMode?: HostCliMode; dshProfile?: 'headless' | 'acp' }
 type Workspace = { workspaceId: string; root: string; worktreeDirectory?: string; taskBookDirectory?: string; modelEgress: true;
   profiles: Partial<Record<HostCliKind, Profile>>; ci?: PlatformCiPolicy }
-interface Settings {
+interface Settings extends HostActorOptions {
   readonly deviceId: string
+  readonly hostEnabled?: () => boolean
   readonly env: NodeJS.ProcessEnv
   readonly allowsText: (text: string) => boolean
   readonly fetchCi?: typeof fetch
@@ -229,20 +234,29 @@ function failure(claim: WorkflowClaim, reason: string, status: 'failure' | 'unkn
     ...(status === 'failure' && reason !== 'host_cli_plan_missing' ? { notStarted: true } : {}) }
 }
 
-export function createPlatformCli(options: Settings, registry: Registry = createHostCliAdapterRegistry()) {
-  const configPath = options.env.SHILOH_HOST_CLI_CONFIG
-  const active = new Set<string>()
+export function createPlatformCli(options: Settings, suppliedRegistry?: Registry) {
+  const access = platformHostActor(options)
+  const actor = options.actor
+  const isolatedRoot = options.env.SHILOH_ISOLATED_CLI_ROOT
+  // Only the operator can provision a confined launcher and its pinned policy.
+  // A delegated subject never receives the installation's native profile or home.
+  const compartment = !access.trusted && actor && isolatedRoot && path.isAbsolute(isolatedRoot)
+    ? path.join(isolatedRoot, digest(JSON.stringify([actor.tenantId, actor.actorUserId]))) : undefined
+  const configPath = compartment ? path.join(compartment, 'config.json') : options.env.SHILOH_HOST_CLI_CONFIG
+  const registry: Registry = suppliedRegistry ?? createHostCliAdapterRegistry(Date.now, compartment ? path.join(compartment,'home') : undefined)
+  const reservationOwner = Symbol()
   const paths = new Map<string, string>()
   const repositories = new Map<string, Awaited<ReturnType<typeof repositoryIdentity>>>()
   const inspectSlot = options.inspectAgySlot ?? agyIdle
-  let reserved = false
   async function reserveAgySlot() {
-    if (!configPath || reserved) return
-    reserved = true
+    if (admissionDenied(options.deviceId) || !configPath || agyReservation || agyExecuting) return
+    const reservation = { owner: reservationOwner }
+    agyReservation = reservation
+    const release = () => { if (agyReservation === reservation) agyReservation = undefined }
     try {
-      if (await inspectSlot() === true) return () => { reserved = false }
+      if (await inspectSlot() === true) return release
     } catch { /* Uncertain native process state is not an idle slot. */ }
-    reserved = false
+    release()
   }
   async function checkRepositories(workspaces: Workspace[], signal: AbortSignal) {
     const checked = []
@@ -269,11 +283,16 @@ export function createPlatformCli(options: Settings, registry: Registry = create
   function eligible(claim: WorkflowClaim) {
     const node = claim.node
     return !!configPath && path.isAbsolute(configPath) && node.kind === 'cli' && node.target?.deviceId === options.deviceId &&
+      admissionDenied(node.target.deviceId) === undefined &&
       Object.hasOwn(tools, node.target.tool) && (node.target.permission === 'read-only' || node.target.permission === 'worktree') &&
       (!node.target.allowNativeSubagents || node.target.permission === 'worktree') &&
       (claim.phase !== 'plan' || node.target.permission === 'read-only') &&
       (claim.phase !== 'execute' || node.target.permission === 'worktree') &&
       (node.target.tool !== 'agy' || (node.target.permission === 'read-only' && !claim.sessionRef))
+  }
+  function admissionDenied(deviceId: string) {
+    if (actor?.signal.aborted || options.hostEnabled?.()===false || !access.canExecute(deviceId)) return 'host_cli_device_execute_forbidden'
+    if (!access.trusted && (!compartment || !access.workspace)) return 'host_cli_isolation_unavailable'
   }
 
   async function config(signal: AbortSignal) {
@@ -284,12 +303,33 @@ export function createPlatformCli(options: Settings, registry: Registry = create
       throw new Error('host_cli_config_not_owned')
     }
     const workspaces = parsePolicy(JSON.parse(decoder.decode(await readBounded(file, 128 * 1024, signal))))
+    if (compartment) {
+      const directories = [isolatedRoot!, compartment, path.join(compartment,'bin'), path.join(compartment,'home'), path.join(compartment,'workspaces')]
+      for (const directory of directories) {
+        const info = await stat(await canonical(directory, 'directory'))
+        if (process.platform !== 'win32' && (info.uid !== process.getuid?.() || (info.mode & 0o077))) throw new Error('host_cli_isolation_unavailable')
+      }
+      for (const workspace of workspaces) {
+        const roots = path.join(compartment,'workspaces')
+        if (workspace.ci || workspace.taskBookDirectory || !within(roots,workspace.root) ||
+            workspace.worktreeDirectory && !within(roots,workspace.worktreeDirectory)) throw new Error('host_cli_workspace_denied')
+        for (const [tool,profile] of Object.entries(workspace.profiles)) {
+          const binary = path.join(compartment,'bin',tool+(process.platform==='win32'?'.exe':''))
+          if (!samePath(profile.executable,binary) || profile.allowNativeSubagents) throw new Error('host_cli_launcher_denied')
+          const info = await stat(await canonical(binary,'file'))
+          if (process.platform!=='win32' && (info.uid!==process.getuid?.() || info.mode & 0o022)) throw new Error('host_cli_launcher_denied')
+        }
+      }
+    }
     await checkRepositories(workspaces, signal)
+    if (compartment) for (const {common} of repositories.values()) {
+      if (common && !within(path.join(compartment,'workspaces'),common)) throw new Error('host_cli_repository_denied')
+    }
     return workspaces
   }
 
   async function execute(claim: WorkflowClaim, signal: AbortSignal, publish: (text: string) => void): Promise<WorkflowCompletion> {
-    if (!eligible(claim)) return failure(claim, 'host_cli_not_eligible')
+    if (!eligible(claim)) return failure(claim, admissionDenied(claim.node.target?.deviceId ?? '') ?? 'host_cli_not_eligible')
     if (signal.aborted || claim.leaseUntilMs <= Date.now()) return failure(claim, 'host_cli_lease_expired')
     const target = claim.node.target!
     const adapter = tools[target.tool]
@@ -300,6 +340,18 @@ export function createPlatformCli(options: Settings, registry: Registry = create
     let running = false
     let managed: Awaited<ReturnType<NonNullable<Settings['workspaceService']>['resolveCliWorkspace']>> | undefined
     let workspaceUncertain = false
+    let releaseAgy: (() => void) | undefined
+    if (adapter === 'agy') {
+      if (agyReservation?.owner !== reservationOwner) {
+        releaseAgy = await reserveAgySlot()
+        if (!releaseAgy) return failure(claim, 'host_cli_agy_slot_unavailable')
+      }
+      if (agyExecuting) {
+        releaseAgy?.()
+        return failure(claim, 'host_cli_agy_slot_unavailable')
+      }
+      agyExecuting = true
+    }
     try {
       const workspace = (await config(signal)).find(item => item.workspaceId === target.workspaceId)
       const profile = workspace?.profiles[adapter]
@@ -321,7 +373,8 @@ export function createPlatformCli(options: Settings, registry: Registry = create
         if (context && options.allowsText(prompt + context)) prompt += context
       }
       // Bind native resume identifiers to adapter + device + workspace.
-      const sessionNamespace = digest(JSON.stringify([options.deviceId, target.workspaceId, adapter,
+      const sessionNamespace = digest(JSON.stringify([...(compartment && actor ? [actor.tenantId,actor.actorUserId] : []),
+        options.deviceId, target.workspaceId, adapter,
         ...(claim.laneId ? [claim.laneId, profile.sha256, profile.version, target.permission] : []),
         ...(managed ? [managed.slotId] : [])])).slice(0, 32)
       const resumePrefix = 'cli-' + sessionNamespace + ':'
@@ -333,9 +386,12 @@ export function createPlatformCli(options: Settings, registry: Registry = create
         worktreeRoot = managed.worktreeRoot
       } else if (mode === 'controlled_write') {
         const key = root + '\0' + claim.runId
-        if (active.has(key)) return failure(claim, 'host_cli_worktree_busy')
-        active.add(key)
-        activeKey = key
+        activeKey = process.platform === 'win32' ? key.toLowerCase() : key
+        if (activeWorktrees.has(activeKey)) {
+          activeKey = undefined
+          return failure(claim, 'host_cli_worktree_busy')
+        }
+        activeWorktrees.add(activeKey)
         const previous = paths.get(key)
         if (previous && (!workspace.worktreeDirectory || !samePath(path.join(workspace.worktreeDirectory, claim.runId), previous))) {
           return failure(claim, 'host_cli_worktree_binding_mismatch')
@@ -380,7 +436,7 @@ export function createPlatformCli(options: Settings, registry: Registry = create
           ...(profile.restrictedMode ? { restrictedMode: profile.restrictedMode, nativeSubagents: !!profile.allowNativeSubagents } : {}),
           ...(profile.dshProfile ? { dshProfile: profile.dshProfile } : {}),
           authorize: async facts => {
-            if (facts.adapter !== adapter || facts.mode !== mode || facts.allowNativeSubagents !== allowNativeSubagents ||
+            if (admissionDenied(target.deviceId) || facts.adapter !== adapter || facts.mode !== mode || facts.allowNativeSubagents !== allowNativeSubagents ||
                 !samePath(facts.workspaceRoot, worktreeRoot ?? reviewRoot)) return false
             const current = (await config(signal)).find(item => item.workspaceId === target.workspaceId)
             return JSON.stringify(current) === JSON.stringify(workspace) && (!managed || await managed.check())
@@ -444,8 +500,12 @@ export function createPlatformCli(options: Settings, registry: Registry = create
       const unknown = running || (!managed && worktreeRoot !== undefined)
       return failure(claim, unknown ? 'host_cli_outcome_unverified' : 'host_cli_admission_failed', unknown ? 'unknown' : 'failure')
     } finally {
-      if (activeKey) active.delete(activeKey)
-      await managed?.release(workspaceUncertain).catch(() => { /* An unresolved slot stays unavailable. */ })
+      try { await managed?.release(workspaceUncertain).catch(() => { /* An unresolved slot stays unavailable. */ }) }
+      finally {
+        if (activeKey) activeWorktrees.delete(activeKey)
+        if (adapter === 'agy') agyExecuting = false
+        releaseAgy?.()
+      }
     }
   }
   return { eligible, execute, reserveAgySlot, close: () => registry.close?.() }

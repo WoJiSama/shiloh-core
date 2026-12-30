@@ -1,4 +1,7 @@
 import type { GroupGovernanceRule, GroupGovernanceSettings } from '../../../../../packages/plugin-sdk/contracts/butlerAutonomy.js'
+import { compileGovernanceAdRegex, isValidGovernanceAdKeyword } from '../../../../../packages/plugin-sdk/modules/shared/domain/governanceAdKeyword.js'
+
+export { isValidGovernanceAdKeyword }
 
 const ruleIndexes = new WeakMap<GroupGovernanceSettings, ReadonlyMap<string, GroupGovernanceRule>>()
 
@@ -23,29 +26,6 @@ export function normalizeGovernanceCode(text: string): string {
   return /^[A-Za-z0-9]+$/u.test(code) ? code.toUpperCase() : ''
 }
 
-/** The restricted grammar permits a flat sequence and at most one bounded repetition. */
-function compileAdRegex(pattern: string): RegExp | undefined {
-  if (!pattern || pattern.length > 96) return undefined
-  const token = /(?:\\[dDsSwW.^$*+?()[\]{}|\\-]|\[(?:\\[dDsSwW\]\\-]|[^\]\\\r\n])+\]|[^\\()[\]{}*+?|\r\n])(?:\{(\d{1,2})(?:,(\d{1,2}))?\})?/uy
-  let repetitions = 0
-  while (token.lastIndex < pattern.length) {
-    const match = token.exec(pattern)
-    if (!match) return undefined
-    const [, low, high] = match
-    if (low !== undefined && (++repetitions > 1 || Number(high ?? low) > 32 || Number(low) > Number(high ?? low))) return undefined
-  }
-  try {
-    return new RegExp(pattern, 'iu')
-  } catch {
-    return undefined
-  }
-}
-
-export function isValidGovernanceAdKeyword(keyword: string): boolean {
-  if (keyword.startsWith('regex:')) return Boolean(compileAdRegex(keyword.slice(6).trim()))
-  return Boolean((keyword.startsWith('exact:') ? keyword.slice(6) : keyword).trim())
-}
-
 type AdMatcher = { keyword: string; test(text: string): boolean }
 const adMatchers = new WeakMap<readonly string[], readonly AdMatcher[]>()
 
@@ -56,7 +36,7 @@ export function matchesAdKeyword(text: string, keywords: readonly string[]): str
       const trimmed = keyword.trim()
       if (!trimmed) return []
       if (trimmed.startsWith('regex:')) {
-        const regex = compileAdRegex(trimmed.slice(6).trim())
+        const regex = compileGovernanceAdRegex(trimmed.slice(6).trim())
         return regex ? [{ keyword: trimmed, test: text => regex.test(text.slice(0, 4096)) }] : []
       }
       const exact = trimmed.startsWith('exact:')

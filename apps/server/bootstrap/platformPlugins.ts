@@ -2,6 +2,7 @@
 import { AgentConsoleError, type AgentConsoleContext, type AgentConsoleJson, type AgentConsoleService } from '../../../packages/core/contracts/agentConsole.js'
 import type { SqlDatabase, SqlExecutor } from '../../../packages/core/contracts/persistence.js'
 import { compileScenePack, matchesPackSchema } from '../../../packages/core/control-plane/extensions/infrastructure/scenePack.js'
+import { hasCapability } from '../../../packages/core/storage-sql/sql/infrastructure/identity.js'
 import { platformRecords } from '../../../packages/core/storage-sql/sql/infrastructure/platformRecords.js'
 import { batchInspectionPack, hubBatchHealth } from '../../../plugins/batch-inspection/index.js'
 import { hubHealth, inspectionPack } from '../../../plugins/hub-observer/index.js'
@@ -38,11 +39,13 @@ export function createPlatformPlugins(hub: PlatformHub, db: SqlDatabase): AgentC
   const scope = hub.auth.scope
   const owner = [scope.tenantId, scope.ownerUserId] as const
   const records = (sql: SqlExecutor) => platformRecords(sql, scope, 'plugin_records')
+  const shared=(sql:SqlExecutor)=>platformRecords(sql,{...hub.auth.rootScope,actorUserId:scope.actorUserId},'plugin_records')
   function ensure(guard: AgentConsoleContext) {
     guard.ensureCurrent()
     if (guard.principal.via !== 'session' || guard.signal.aborted || !hub.current()) throw new AgentConsoleError('forbidden')
   }
   async function lockOwner(sql: SqlExecutor) {
+    if (hub.scheduler) await hub.auth.assertCurrent(sql,hub.scheduler)
     const row = await sql.one('SELECT user_id FROM platform_users WHERE tenant_id=? AND owner_user_id=? AND user_id=?' + sql.forUpdate,
       [...owner, scope.ownerUserId])
     if (!row) throw new AgentConsoleError('forbidden')
@@ -54,8 +57,9 @@ export function createPlatformPlugins(hub: PlatformHub, db: SqlDatabase): AgentC
     const pages = []
     for (const entry of installed) {
       const { id, version, kind, capabilities } = entry.manifest
-      const record = await repo.get<Installation>(packageKey(id))
-      const configured = record ?? await repo.put(packageKey(id), 'enabled', { sha256: entry.sha256 })
+      const record = await shared(sql).get<Installation>(packageKey(id))
+      const configured = record ?? (scope.ownerUserId===hub.auth.rootScope.ownerUserId ?
+        await shared(sql).put(packageKey(id), 'enabled', {sha256:entry.sha256}) : {state:'enabled',value:{sha256:entry.sha256}})
       const enabled = configured.state === 'enabled' && configured.value.sha256 === entry.sha256
       const pin = enabled ? await repo.get<Pin>(pinKey(id)) : undefined
       plugins.push({ id, version, kind, enabled, phase: enabled ? 'running' : 'disabled', capabilities: enabled ? capabilities.map(item => item.id) : [] })
@@ -89,6 +93,25 @@ export function createPlatformPlugins(hub: PlatformHub, db: SqlDatabase): AgentC
         }, { mode: 'write', signal: guard.signal }))
       },
     },
+    { operation:'platform.plugins.change',method:'POST',path:'/api/platform/plugins',scope:'global',maxBodyBytes:512,
+      async handle(request,guard) {
+        exact(request.query,[])
+        const {id,enabled}=exact(request.body,['id','enabled'])
+        const plugin=installed.find(entry=>entry.manifest.id===id)
+        if (!plugin || typeof id!=='string' || typeof enabled!=='boolean') throw new AgentConsoleError('invalid_request')
+        ensure(guard)
+        const actor=await hub.auth.authenticatedOwner('console',guard.principal.id,guard.signal)
+        if (!hasCapability(actor,'host.manage')) throw new AgentConsoleError('forbidden')
+        await db.transaction(async tx=>{
+          await hub.auth.assertCurrent(tx,actor)
+          const store=shared(tx)
+          const prior=await store.get(packageKey(id),true)
+          ensure(guard)
+          await store.put(packageKey(id),enabled?'enabled':'disabled',{sha256:plugin.sha256},prior?.revision)
+        })
+        return json({id,enabled})
+      },
+    },
     { operation: 'platform.pin', method: 'POST', path: '/api/platform/pin', scope: 'global', maxBodyBytes: 512,
       async handle(request, guard) {
         exact(request.query, [])
@@ -99,11 +122,11 @@ export function createPlatformPlugins(hub: PlatformHub, db: SqlDatabase): AgentC
         await db.transaction(async tx => {
           await lockOwner(tx)
           const repo = records(tx)
-          const current = await repo.get<Installation>(packageKey(id))
+          const current = await shared(tx).get<Installation>(packageKey(id))
           if (current && (current.state !== 'enabled' || current.value.sha256 !== plugin.sha256)) throw new AgentConsoleError('unavailable')
           const prior = await repo.get<Pin>(pinKey(id))
           ensure(guard)
-          if (!current) await repo.put(packageKey(id), 'enabled', { sha256: plugin.sha256 })
+          if (!current && scope.ownerUserId===hub.auth.rootScope.ownerUserId) await shared(tx).put(packageKey(id), 'enabled', { sha256: plugin.sha256 })
           if (prior?.value.pinned !== pinned) await repo.put(pinKey(id), pinned ? 'pinned' : 'unpinned', { pinned }, prior?.revision)
           ensure(guard)
         }, { mode: 'write', signal: guard.signal })
@@ -127,7 +150,7 @@ export function createPlatformPlugins(hub: PlatformHub, db: SqlDatabase): AgentC
           await lockOwner(tx)
           const repo = records(tx)
           const key = packageKey(plugin.manifest.id)
-          const installation = await repo.get<Installation>(key)
+          const installation = await shared(tx).get<Installation>(key)
           if (installation && (installation.state !== 'enabled' || installation.value.sha256 !== plugin.sha256)) throw new AgentConsoleError('unavailable')
           ensure(guard)
           let output
@@ -145,7 +168,7 @@ export function createPlatformPlugins(hub: PlatformHub, db: SqlDatabase): AgentC
           if (Date.now() >= deadlineMs || Buffer.byteLength(text) > plugin.pack.budgets.maxOutputBytes ||
               !matchesPackSchema(scene.outputSchema, output) || !hub.models.allowsText(text)) throw new AgentConsoleError('unavailable')
           ensure(guard)
-          if (!installation) await repo.put(key, 'enabled', { sha256: plugin.sha256 })
+          if (!installation && scope.ownerUserId===hub.auth.rootScope.ownerUserId) await shared(tx).put(key, 'enabled', { sha256: plugin.sha256 })
           await repo.put('run-' + executionId, 'succeeded', {
             taskId, executionId, packId, capabilityId, manifestSha256: plugin.sha256, evidenceSha256: digest(output),
           })

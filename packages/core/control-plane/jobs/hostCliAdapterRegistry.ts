@@ -56,9 +56,16 @@ async function verify(adapter: HostCliKind, profile: HostCliProfile, signal: Abo
   if (digest.digest('hex') !== profile.sha256) throw new Error('native_hash_mismatch')
   return file
 }
-async function help(file: string, args: string[], signal: AbortSignal) {
+function runnerEnvironment(home?: string) {
+  if (!home) return cliEnvironment()
+  const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home,
+    LOCALAPPDATA: home, APPDATA: home }
+  for (const key of ['SystemRoot','WINDIR','SystemDrive']) if (process.env[key]) env[key] = process.env[key]
+  return env
+}
+async function help(file: string, args: string[], signal: AbortSignal, home?: string) {
   const { stdout } = await exec(file, args, {
-    env: cliEnvironment(), shell: false, windowsHide: true, signal, timeout: 3000, maxBuffer: usage, encoding: 'utf8',
+    env: runnerEnvironment(home), ...(home ? {cwd:home} : {}), shell: false, windowsHide: true, signal, timeout: 3000, maxBuffer: usage, encoding: 'utf8',
   })
   return stdout.trim()
 }
@@ -146,22 +153,22 @@ class NativeTurn {
   }
 }
 
-export function createHostCliAdapterRegistry(now: () => number = Date.now) {
-  const acp = createDshAcpPool(now, cliEnvironment, terminateNative)
+export function createHostCliAdapterRegistry(now: () => number = Date.now, isolatedHome?: string) {
+  const acp = createDshAcpPool(now, () => runnerEnvironment(isolatedHome), terminateNative)
   async function probe(adapter: HostCliKind, profile: HostCliProfile, signal: AbortSignal = new AbortController().signal) {
     try {
       if (!admitted.has(adapter)) throw new Error('invalid_native_adapter')
       const file = await verify(adapter, profile, signal)
-      if (await help(file, ['--version'], signal) !== profile.version) throw new Error('native_version_mismatch')
+      if (await help(file, ['--version'], signal, isolatedHome) !== profile.version) throw new Error('native_version_mismatch')
       if (adapter === 'codex') {
-        const execHelp = await help(file, ['exec', '--help'], signal)
-        const resumeHelp = await help(file, ['exec', 'resume', '--help'], signal)
+        const execHelp = await help(file, ['exec', '--help'], signal, isolatedHome)
+        const resumeHelp = await help(file, ['exec', 'resume', '--help'], signal, isolatedHome)
         if (!['--sandbox', 'read-only', 'workspace-write', '--json'].every(flag => execHelp.includes(flag)) ||
             !['--ignore-user-config', '--ignore-rules', '--web-search', '--json', 'SESSION_ID'].every(flag => resumeHelp.includes(flag))) {
           throw new Error('native_codex_contract_unverified')
         }
       } else {
-        const usageText = await help(file, ['--help'], signal)
+        const usageText = await help(file, ['--help'], signal, isolatedHome)
         if (adapter === 'agy' && !['--headless', '--output-format', 'json', '--prompt'].every(flag => usageText.includes(flag))) {
           throw new Error('native_agy_contract_unverified')
         }
@@ -215,7 +222,7 @@ export function createHostCliAdapterRegistry(now: () => number = Date.now) {
         : ['--profile', 'headless']
       launching = true
       if (adapter === 'dsh' && profile.dshProfile === 'acp') return await acp.run(file, cwd, request)
-      return await executeNative(file, cwd, args, request, now)
+      return await executeNative(file, cwd, args, request, now, isolatedHome)
     } catch { return launching ? result('unknown', 'native_launch_unverified') : denied('native_admission_failed') }
     finally { if (adapter === 'agy') agyBusy = false }
   }
@@ -235,12 +242,12 @@ function terminateNative(child: ChildProcess) {
   }
 }
 
-function executeNative(file: string, cwd: string, args: string[], request: HostCliRequest, now: () => number): Promise<HostCliOutcome> {
+function executeNative(file: string, cwd: string, args: string[], request: HostCliRequest, now: () => number, isolatedHome?: string): Promise<HostCliOutcome> {
   return new Promise(resolve => {
     const evidence = createHash('sha256')
     const decoder = new TextDecoder('utf-8', { fatal: true })
     const child = spawn(file, args, {
-      cwd, env: cliEnvironment(), shell: false, windowsHide: true, detached: process.platform !== 'win32',
+      cwd, env: runnerEnvironment(isolatedHome), shell: false, windowsHide: true, detached: process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'ignore'],
     })
     let consumed = 0

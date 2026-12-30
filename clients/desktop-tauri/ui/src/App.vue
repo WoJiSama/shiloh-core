@@ -33,12 +33,16 @@ const notice = computed(() => state.value.lastError ? enrollmentFailure() : mess
 const maxInvitationBytes = 4096
 const syncMonitor = ref(false)
 const clipboardSync = ref<InstanceType<typeof ClipboardSync> | null>(null)
-const collect = ref(readSetting('collect') === 'on')
+const enrollmentEpoch = computed(() => {
+  const epoch = state.value.enrollmentEpoch
+  return epoch && /^[a-f0-9]{64}$/.test(epoch) ? epoch : undefined
+})
+const collect = ref(false)
 const toolsEnabled = ref(readSetting('tools') === 'on')
 const custom = ref<Skin | null>(loadSkin())
 const skinIndex = ref(readSetting('skin') === 'custom' && custom.value ? 'custom' : readSetting('skin') === 'pet' ? 'pet' : 'minimal')
 const skin = computed(() => skinIndex.value === 'custom' && custom.value ? custom.value : builtInSkins[skinIndex.value === 'pet' ? 1 : 0]!)
-const shelf = ref<ShelfEntry[]>(loadShelf())
+const shelf = ref<ShelfEntry[]>([])
 const search = ref('')
 const source = ref('')
 const sources = computed(() => [...new Set(shelf.value.map(item => item.sourceApp))])
@@ -104,6 +108,8 @@ let stateVersion = 0
 let anotherClipboardEvent = false
 let clipboardListening = false
 let clipboardMonitoring = Promise.resolve()
+let shelfScope: string | undefined
+let restoringShelf = false
 const ownOrigins = new Set<string>()
 const unlisteners: Array<() => void> = []
 
@@ -118,9 +124,12 @@ function save(name: string, value: string) {
 function loadSkin(): Skin | null {
   try { return parseSkin(readSetting('custom') ?? '') } catch { return null }
 }
+function shelfSetting(name: string) {
+  return shelfScope && shelfScope !== 'local' ? name + '.' + shelfScope : name
+}
 function loadShelf(): ShelfEntry[] {
   if (!collect.value) return []
-  const stored = readSetting('shelf')
+  const stored = readSetting(shelfSetting('shelf'))
   if (!stored || stored.length > 1_250_000) return []
   try {
     const entries: unknown = JSON.parse(stored)
@@ -168,12 +177,15 @@ watch(toolsEnabled, value => {
   if (!value) { input.value = ''; output.value = '' }
 })
 watch(collect, value => {
+  if (restoringShelf) return
   collectionVersion += 1
-  save('collect', value ? 'on' : 'off')
+  save(shelfSetting('collect'), value ? 'on' : 'off')
   if (!value) clearShelf()
   if (clipboardListening) setClipboardMonitoring(value || syncMonitor.value)
 }, { flush: 'sync' })
-watch(shelf, value => save('shelf', JSON.stringify(value)))
+watch(shelf, value => {
+  if (!restoringShelf) save(shelfSetting('shelf'), JSON.stringify(value))
+}, { flush: 'sync' })
 watch(sources, values => {
   if (source.value && !values.includes(source.value)) source.value = ''
 })
@@ -182,11 +194,43 @@ watch([tool, input], () => { output.value = '' })
 function clearShelf() { shelf.value = []; source.value = ''; search.value = '' }
 function removeEntry(originId: string) { shelf.value = shelf.value.filter(item => item.originId !== originId) }
 
+function restoreShelf() {
+  const next = enrollmentEpoch.value ?? 'local'
+  if (shelfScope === next) return
+  restoringShelf = true
+  collectionVersion += 1
+  anotherClipboardEvent = false
+  ownOrigins.clear()
+  syncMonitor.value = false
+  if (next !== 'local') {
+    try {
+      localStorage.removeItem('shiloh.desktop.shelf')
+      localStorage.removeItem('shiloh.desktop.collect')
+    } catch { /* Storage may be disabled. */ }
+  }
+  if (shelfScope) {
+    input.value = ''
+    output.value = ''
+    screenshot.value = ''
+  }
+  shelfScope = next
+  clearShelf()
+  collect.value = readSetting(shelfSetting('collect')) === 'on'
+  shelf.value = loadShelf()
+  restoringShelf = false
+  if (clipboardListening) setClipboardMonitoring(collect.value)
+}
+
+function applyState(value: DesktopState) {
+  state.value = value
+  restoreShelf()
+}
+
 async function refreshState() {
   const version = stateVersion
   try {
     const current = await invoke<DesktopState>('desktop_state')
-    if (!disposed && stateVersion === version) state.value = current
+    if (!disposed && stateVersion === version) applyState(current)
   }
   catch { if (hasNative) message.value = t('desktop.connectionFail') }
 }
@@ -220,7 +264,7 @@ async function onClipboardChanged() {
       text: value.text, sourceApp: value.sourceApp.slice(0, 120) || t('desktop.unknownApp'),
       originId: value.originId || crypto.randomUUID(), time: Date.now(),
     })
-  } catch { message.value = t('desktop.clipboardReadFail') }
+  } catch { if (version === collectionVersion && !disposed) message.value = t('desktop.clipboardReadFail') }
   finally {
     reading = false
     if (anotherClipboardEvent) { anotherClipboardEvent = false; void onClipboardChanged() }
@@ -288,9 +332,12 @@ async function enrollFromFile(event: Event) {
 }
 async function capture() {
   if (capturing.value) return
+  const scope = shelfScope
   capturing.value = true
-  try { screenshot.value = screenshotUrl((await invoke<CaptureResult>('capture_screen')).png) }
-  catch (error) { if (error !== 'capture-cancelled') message.value = t('desktop.captureFail') }
+  try {
+    const result = await invoke<CaptureResult>('capture_screen')
+    if (scope === shelfScope) screenshot.value = screenshotUrl(result.png)
+  } catch (error) { if (scope === shelfScope && error !== 'capture-cancelled') message.value = t('desktop.captureFail') }
   finally { capturing.value = false }
 }
 async function saveShortcut() {
@@ -409,9 +456,13 @@ function timeLabel(time: number) {
 }
 
 onMounted(async () => {
-  if (!hasNative) return
+  if (!hasNative) { restoreShelf(); return }
   const subscriptions = await Promise.allSettled([
-    listen<DesktopState>('desktop-state', value => { stateVersion += 1; state.value = value }),
+    listen<DesktopState>('desktop-state', value => {
+      if (disposed) return
+      stateVersion += 1
+      applyState(value)
+    }),
     listen<null>('clipboard-changed', () => {
       clipboardSync.value?.clipboardChanged()
       void onClipboardChanged()
@@ -685,14 +736,16 @@ onUnmounted(() => {
           <p v-else-if="state.deviceId" class="device-id">{{ t('desktop.deviceId') }} <code>{{ state.deviceId }}</code></p>
         </div>
       </section>
-      <DeviceTransfer v-show="tab === 'transfer'" :active="tab === 'transfer'" :paired="!pairing" :key="state.deviceId" />
+      <DeviceTransfer v-show="tab === 'transfer'" :active="tab === 'transfer'" :paired="!pairing"
+        :key="enrollmentEpoch ?? state.deviceId" :enrollment-epoch="enrollmentEpoch" />
       <ClipboardSync
-        v-if="hasNative && state.phase === 'approved' && state.deviceId"
+        v-if="hasNative && state.phase === 'approved' && state.deviceId && enrollmentEpoch"
         v-show="tab === 'shelf'"
-        :key="state.deviceId"
+        :key="enrollmentEpoch"
         ref="clipboardSync"
         :active="tab === 'shelf'"
         :device-id="state.deviceId"
+        :enrollment-epoch="enrollmentEpoch"
         @monitoring="syncMonitoring"
         @copy="copySynced"
       />

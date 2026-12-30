@@ -14,7 +14,7 @@ export function useConsoleEventRefresh() {
       capability('jarvis.events.stream').status === 'available'
   })
 
-  watch(authorized, (enabled, _, onCleanup) => {
+  watch([authorized,()=>authState.value?.identity?.sessionEpoch], ([enabled], _, onCleanup) => {
     if (!enabled) return
     const controller = new AbortController()
     const pending = new Set<string>()

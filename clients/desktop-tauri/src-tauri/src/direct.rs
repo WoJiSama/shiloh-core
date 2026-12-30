@@ -101,7 +101,7 @@ struct Runtime {
     hub_max_bytes: u64,
     received: u64,
     generation: u64,
-    device: Option<String>,
+    epoch: Option<String>,
 }
 
 pub struct Direct {
@@ -127,7 +127,7 @@ impl Direct {
         Self {
             root, local: Mutex::new(Runtime {
                 settings, phase, peers: Vec::new(), seen: HashMap::new(), attempted: HashMap::new(), max_bytes,
-                hub_max_bytes: DEFAULT_MAX_BYTES, received: 0, generation: 0, device: None,
+                hub_max_bytes: DEFAULT_MAX_BYTES, received: 0, generation: 0, epoch: None,
             }),
             send_gate: AsyncMutex::new(()), config_gate: AsyncMutex::new(()),
             commit_gate: AsyncMutex::new(()), changed: Notify::new(),
@@ -138,9 +138,10 @@ impl Direct {
         self.local.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    fn snapshot(&self) -> DirectState {
+    fn snapshot(&self, epoch: Option<&str>) -> DirectState {
         let state = self.local();
-        let peers = state.peers.iter().map(|peer| {
+        let current = epoch.is_some() && state.epoch.as_deref() == epoch;
+        let peers = state.peers.iter().filter(|_| current).map(|peer| {
             let route = state.seen.get(&peer.device_id).filter(|seen| usable_seen(peer, seen));
             PeerView {
                 device_id: peer.device_id.clone(), name: peer.name.clone(), online: peer.online,
@@ -151,11 +152,13 @@ impl Direct {
         DirectState {
             enabled: state.settings.enabled, public_enabled: state.settings.public_enabled,
             public_endpoint: state.settings.public_endpoint.clone(),
-            phase: state.phase, peers, max_bytes: state.max_bytes.min(state.hub_max_bytes), received: state.received,
+            phase: if current { state.phase } else if state.settings.enabled { "unavailable" } else { "disabled" },
+            peers, max_bytes: state.max_bytes.min(state.hub_max_bytes),
+            received: if current { state.received } else { 0 },
         }
     }
 
-    fn receive_dir(&self, device: &str) -> PathBuf { self.root.join(device).join("received") }
+    fn receive_dir(&self, partition: &str) -> PathBuf { self.root.join(partition).join("received") }
 }
 
 fn usable_seen(peer: &Peer, seen: &Seen) -> bool {
@@ -165,11 +168,13 @@ fn usable_seen(peer: &Peer, seen: &Seen) -> bool {
 }
 
 #[tauri::command]
-pub fn direct_state(direct: State<'_, Direct>) -> DirectState { direct.snapshot() }
+pub fn direct_state(direct: State<'_, Direct>, enrollment: State<'_, Enrollment>) -> DirectState {
+    direct.snapshot(enrollment.active_epoch().as_deref())
+}
 
 #[tauri::command]
 pub async fn direct_configure(
-    direct: State<'_, Direct>, enabled: bool, public_enabled: bool, public_endpoint: String,
+    direct: State<'_, Direct>, enrollment: State<'_, Enrollment>, enabled: bool, public_enabled: bool, public_endpoint: String,
 ) -> Result<DirectState, String> {
     let _guard = direct.config_gate.lock().await;
     let endpoint = public_endpoint.trim();
@@ -190,7 +195,7 @@ pub async fn direct_configure(
         state.phase = if enabled { "discovering" } else { "disabled" };
     }
     direct.changed.notify_one();
-    Ok(direct.snapshot())
+    Ok(direct.snapshot(enrollment.active_epoch().as_deref()))
 }
 
 fn save_settings(root: &Path, value: &[u8]) -> io::Result<()> {
@@ -312,10 +317,16 @@ fn candidates(peer: &Peer, interfaces: &[Interface]) -> Vec<Endpoint> {
 struct Hub {
     identity: Identity,
     device: String,
+    epoch: String,
+    partition: String,
     client: reqwest::Client,
 }
 
 impl Hub {
+    fn is_current(&self, app: &AppHandle) -> bool {
+        app.state::<Enrollment>().active_epoch().as_deref() == Some(self.epoch.as_str())
+    }
+
     fn url(&self, path: &str) -> Result<reqwest::Url, String> {
         let allow_http = enrollment::allows_http(&self.identity);
         let url = enrollment::endpoint_for(&self.identity.hub, path, allow_http)?;
@@ -364,9 +375,12 @@ async fn current_hub(app: &AppHandle) -> Result<Hub, String> {
     let identity = tokio::task::spawn_blocking(enrollment::load).await
         .map_err(|_| "direct-unavailable")??.ok_or("direct-unavailable")?;
     let device = identity.device_id.clone().filter(|device| device_id_valid(device)).ok_or("direct-unavailable")?;
+    let epoch = identity.epoch().ok_or("direct-unavailable")?;
+    if enrollment.active_epoch().as_deref() != Some(epoch.as_str()) { return Err("direct-unavailable".into()); }
+    let partition = identity.storage_partition().ok_or("direct-unavailable")?;
     let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(4)).build().map_err(|_| "direct-hub-unavailable")?;
-    let hub = Hub { identity, device, client };
+    let hub = Hub { identity, device, epoch, partition, client };
     hub.url(DIRECT_PATH)?;
     Ok(hub)
 }
@@ -425,16 +439,18 @@ pub async fn supervise(app: AppHandle) {
     let direct = app.state::<Direct>();
     loop {
         if let Ok(hub) = current_hub(&app).await {
-            let device = hub.device.clone();
+            let partition = hub.partition.clone();
             let host = hub.identity.hub.clone();
-            if let Ok(Ok(credentials)) = tokio::task::spawn_blocking(move || Credentials::load(&host, &device)).await {
+            if let Ok(Ok(credentials)) = tokio::task::spawn_blocking(move || Credentials::load(&host, &partition)).await {
                 supervise_session(&app, &direct, Arc::new(hub), Arc::new(credentials)).await;
             }
         }
         {
             let mut local = direct.local();
             local.phase = "unavailable";
-            local.device = None;
+            local.epoch = None;
+            local.received = 0;
+            local.hub_max_bytes = DEFAULT_MAX_BYTES;
             local.peers.clear();
             local.seen.clear();
             local.attempted.clear();
@@ -447,7 +463,7 @@ pub async fn supervise(app: AppHandle) {
 }
 
 async fn supervise_session(app: &AppHandle, direct: &Direct, hub: Arc<Hub>, credentials: Arc<Credentials>) {
-    let directory = direct.receive_dir(&hub.device);
+    let directory = direct.receive_dir(&hub.partition);
     let previously_received = count_received(&directory).await;
     let fingerprint = credentials.fingerprint();
     let mut network = Vec::new();
@@ -460,13 +476,11 @@ async fn supervise_session(app: &AppHandle, direct: &Direct, hub: Arc<Hub>, cred
     let mut listen_error = false;
     {
         let mut local = direct.local();
-        local.device = Some(hub.device.clone());
+        local.epoch = Some(hub.epoch.clone());
         local.received = previously_received;
     }
     loop {
-        let Ok(active) = current_hub(app).await else { break };
-        if active.device != hub.device || active.identity.hub != hub.identity.hub
-            || active.identity.token != hub.identity.token { break; }
+        if !hub.is_current(app) { break; }
         let current = interfaces();
         let (settings, revision, max_bytes) = {
             let local = direct.local();
@@ -675,7 +689,7 @@ async fn refresh_routes(app: AppHandle, hub: Arc<Hub>, credentials: Arc<Credenti
     let direct = app.state::<Direct>();
     let Ok(PeersReply { peers, max_bytes }) = fetch_peers(&hub).await else {
         let mut local = direct.local();
-        if local.device.as_deref() == Some(hub.device.as_str()) && local.generation == generation {
+        if local.epoch.as_deref() == Some(hub.epoch.as_str()) && local.generation == generation {
             local.peers.clear();
             local.seen.clear();
         }
@@ -683,7 +697,7 @@ async fn refresh_routes(app: AppHandle, hub: Arc<Hub>, credentials: Arc<Credenti
     };
     let mut targets = {
         let mut local = direct.local();
-        if local.device.as_deref() != Some(hub.device.as_str()) || local.generation != generation { return; }
+        if local.epoch.as_deref() != Some(hub.epoch.as_str()) || local.generation != generation { return; }
         local.seen.retain(|id, seen| peers.iter().any(|peer| peer.device_id == *id && usable_seen(peer, seen)));
         local.attempted.retain(|id, at| at.elapsed() < ROUTE_TTL && peers.iter().any(|peer| peer.device_id == *id));
         let targets: Vec<_> = peers.iter().filter(|peer| !local.attempted.contains_key(&peer.device_id)
@@ -705,7 +719,7 @@ async fn refresh_routes(app: AppHandle, hub: Arc<Hub>, credentials: Arc<Credenti
     while let Some((id, result)) = work.next().await {
         let Ok(Some(seen)) = result else { continue; };
         let mut local = direct.local();
-        if local.device.as_deref() != Some(hub.device.as_str()) || local.generation != generation { return; }
+        if local.epoch.as_deref() != Some(hub.epoch.as_str()) || local.generation != generation { return; }
         local.seen.insert(id.clone(), seen);
     }
 }
@@ -822,7 +836,7 @@ async fn file_matches(path: &Path, pending: &Pending) -> Result<bool, String> {
 async fn finish(app: &AppHandle, hub: &Hub, directory: &Path, pending: Pending, staged: Option<tempfile::TempPath>) -> Result<(), String> {
     let direct = app.state::<Direct>();
     let _guard = direct.commit_gate.lock().await;
-    if direct.local().device.as_deref() != Some(hub.device.as_str()) {
+    if !hub.is_current(app) || direct.local().epoch.as_deref() != Some(hub.epoch.as_str()) {
         return Err("direct-unavailable".into());
     }
     controlled_directory(directory).and_then(|_| controlled_directory(&staging_dir(directory)))
@@ -863,7 +877,7 @@ async fn finish(app: &AppHandle, hub: &Hub, directory: &Path, pending: Pending, 
     let _ = fs::remove_file(&part).await;
     if !published {
         let mut local = direct.local();
-        if local.device.as_deref() == Some(hub.device.as_str()) {
+        if local.epoch.as_deref() == Some(hub.epoch.as_str()) {
             local.received += 1;
             if local.phase != "sending" { local.phase = "received"; }
         }
@@ -1052,29 +1066,31 @@ async fn send_direct(
 }
 
 async fn send_payload(
-    app: &AppHandle, direct: &Direct, peer_id: &str,
+    app: &AppHandle, hub: &Hub, direct: &Direct, peer_id: &str,
     mut file: impl AsyncRead + AsyncSeek + Unpin + Send + 'static, relay_only: bool,
 ) -> Result<(), String> {
-    let hub = current_hub(app).await?;
-    let PeersReply { peers, max_bytes } = fetch_peers(&hub).await?;
+    if !hub.is_current(app) { return Err("direct-unavailable".into()); }
+    let PeersReply { peers, max_bytes } = fetch_peers(hub).await?;
     let peer = peers.iter().find(|peer| peer.device_id == peer_id).ok_or("direct-peer-unavailable")?;
     let max_bytes = direct.local().max_bytes.min(max_bytes);
     let (size, sha256) = hash_file(&mut file, max_bytes).await?;
+    if !hub.is_current(app) { return Err("direct-unavailable".into()); }
     file.rewind().await.map_err(|_| "direct-file-unreadable")?;
     let pending = Pending { transfer_id: Uuid::new_v4(), sha256, size };
     let network = interfaces();
     if !relay_only && !candidates(peer, &network).is_empty() {
-        let (host, device) = (hub.identity.hub.clone(), hub.device.clone());
-        let credentials = tokio::task::spawn_blocking(move || Credentials::load(&host, &device)).await
+        let (host, partition) = (hub.identity.hub.clone(), hub.partition.clone());
+        let credentials = tokio::task::spawn_blocking(move || Credentials::load(&host, &partition)).await
             .map_err(|_| "direct-vault-unavailable")??;
         let cached = direct.local().seen.get(peer_id)
             .filter(|seen| usable_seen(peer, seen) && candidates(peer, &network).contains(&seen.endpoint)).cloned();
         let seen = match cached {
             Some(seen) => Some(seen),
-            None => race(&hub, &credentials, peer, &network).await.map_err(|_| "direct-peer-denied")?,
+            None => race(hub, &credentials, peer, &network).await.map_err(|_| "direct-peer-denied")?,
         };
         if let Some(seen) = seen {
-            match send_direct(&hub, &credentials, peer, &seen, &network, &pending, &mut file).await {
+            if !hub.is_current(app) { return Err("direct-unavailable".into()); }
+            match send_direct(hub, &credentials, peer, &seen, &network, &pending, &mut file).await {
                 Ok(()) => return Ok(()),
                 Err(Attempt::Denied) => return Err("direct-peer-denied".into()),
                 Err(Attempt::Network) => {
@@ -1084,27 +1100,34 @@ async fn send_payload(
             }
         }
     }
-    upload_relay(&hub, peer, &pending, file).await
+    if !hub.is_current(app) { return Err("direct-unavailable".into()); }
+    upload_relay(hub, peer, &pending, file).await
 }
 
-pub(crate) async fn send_companion_file(app: &AppHandle, peer_id: &str, data: Vec<u8>, relay_only: bool) -> Result<(), String> {
+pub(crate) async fn send_companion_file(app: &AppHandle, epoch: &str, peer_id: &str, data: Vec<u8>, relay_only: bool) -> Result<(), String> {
     let direct = app.state::<Direct>();
     let _guard = direct.send_gate.try_lock().map_err(|_| "direct-send-busy")?;
-    ensure_peer(&direct, peer_id)?;
+    let hub = current_hub(app).await?;
+    if hub.epoch != epoch { return Err("direct-unavailable".into()); }
+    ensure_peer(&direct, &hub, peer_id)?;
     direct.local().phase = "sending";
-    let result = send_payload(app, &direct, peer_id, std::io::Cursor::new(data), relay_only).await;
-    send_result(&direct, result).map(|_| ())
+    let result = send_payload(app, &hub, &direct, peer_id, std::io::Cursor::new(data), relay_only).await;
+    send_result(app, &hub, &direct, result).map(|_| ())
 }
 #[tauri::command]
-pub async fn direct_send(app: AppHandle, to_device_id: String) -> Result<DirectState, String> {
+pub async fn direct_send(app: AppHandle, to_device_id: String, enrollment_epoch: String) -> Result<DirectState, String> {
     let direct = app.state::<Direct>();
     let _guard = direct.send_gate.try_lock().map_err(|_| "direct-send-busy")?;
-    ensure_peer(&direct, &to_device_id)?;
+    let hub = current_hub(&app).await?;
+    if hub.epoch != enrollment_epoch { return Err("direct-unavailable".into()); }
+    ensure_peer(&direct, &hub, &to_device_id)?;
     let selected = rfd::AsyncFileDialog::new().set_title("Choose a file to send").pick_file().await;
     let Some(selected) = selected else {
+        if !hub.is_current(&app) { return Err("direct-unavailable".into()); }
         direct.local().phase = "cancelled";
-        return Ok(direct.snapshot());
+        return Ok(direct.snapshot(Some(&hub.epoch)));
     };
+    if !hub.is_current(&app) { return Err("direct-unavailable".into()); }
     direct.local().phase = "sending";
     let result = async {
         let path = selected.path();
@@ -1119,45 +1142,50 @@ pub async fn direct_send(app: AppHandle, to_device_id: String) -> Result<DirectS
         if file.metadata().await.map_err(|_| "direct-file-unreadable")?.len() > max_bytes {
             return Err("direct-file-too-large".into());
         }
-        send_payload(&app, &direct, &to_device_id, file, false).await
+        send_payload(&app, &hub, &direct, &to_device_id, file, false).await
     }.await;
-    send_result(&direct, result)
+    send_result(&app, &hub, &direct, result)
 }
 
-fn ensure_peer(direct: &Direct, id: &str) -> Result<(), String> {
-    if device_id_valid(id) && direct.local().peers.iter().any(|peer| peer.device_id == id) {
+fn ensure_peer(direct: &Direct, hub: &Hub, id: &str) -> Result<(), String> {
+    let local = direct.local();
+    if local.epoch.as_deref() == Some(hub.epoch.as_str()) && device_id_valid(id) && local.peers.iter().any(|peer| peer.device_id == id) {
         Ok(())
     } else {
         Err("direct-peer-unavailable".into())
     }
 }
 
-fn send_result(direct: &Direct, result: Result<(), String>) -> Result<DirectState, String> {
+fn send_result(app: &AppHandle, hub: &Hub, direct: &Direct, result: Result<(), String>) -> Result<DirectState, String> {
+    if !hub.is_current(app) { return Err("direct-unavailable".into()); }
     direct.local().phase = if result.is_ok() { "sent" } else { "failed" };
-    result.map(|_| direct.snapshot())
+    result.map(|_| direct.snapshot(Some(&hub.epoch)))
 }
 
 #[tauri::command]
-pub async fn direct_send_text(app: AppHandle, to_device_id: String) -> Result<DirectState, String> {
+pub async fn direct_send_text(app: AppHandle, to_device_id: String, enrollment_epoch: String) -> Result<DirectState, String> {
     let direct = app.state::<Direct>();
     let _guard = direct.send_gate.try_lock().map_err(|_| "direct-send-busy")?;
-    ensure_peer(&direct, &to_device_id)?;
+    let hub = current_hub(&app).await?;
+    if hub.epoch != enrollment_epoch { return Err("direct-unavailable".into()); }
+    ensure_peer(&direct, &hub, &to_device_id)?;
     direct.local().phase = "sending";
     let result = async {
         let clipboard = clipboard::read_clipboard(app.clone()).await.map_err(|_| "direct-clipboard-unavailable")?;
         if !clipboard_sync::safe_for_direct(&clipboard) {
             return Err("direct-clipboard-filtered".into());
         }
-        send_payload(&app, &direct, &to_device_id, io::Cursor::new(clipboard.text.into_bytes()), false).await
+        send_payload(&app, &hub, &direct, &to_device_id, io::Cursor::new(clipboard.text.into_bytes()), false).await
     }.await;
-    send_result(&direct, result)
+    send_result(&app, &hub, &direct, result)
 }
 
 #[tauri::command]
-pub async fn direct_open_received(app: AppHandle) -> Result<(), String> {
+pub async fn direct_open_received(app: AppHandle, enrollment_epoch: String) -> Result<(), String> {
     let direct = app.state::<Direct>();
     let hub = current_hub(&app).await?;
-    let directory = direct.receive_dir(&hub.device);
+    if hub.epoch != enrollment_epoch { return Err("direct-unavailable".into()); }
+    let directory = direct.receive_dir(&hub.partition);
     controlled_directory(&directory).map_err(|_| "direct-receive-unavailable")?;
     #[cfg(target_os = "windows")]
     let program = "explorer.exe";
@@ -1219,7 +1247,7 @@ mod tests {
     #[test]
     fn configured_defaults_leave_listener_and_public_route_disabled() {
         let root = tempfile::tempdir().unwrap();
-        let state = Direct::new(root.path().to_owned()).snapshot();
+        let state = Direct::new(root.path().to_owned()).snapshot(None);
         assert!(!state.enabled);
         assert!(!state.public_enabled);
         assert_eq!(state.phase, "disabled");

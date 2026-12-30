@@ -12,7 +12,7 @@ await verifyBackend(undefined, { source: true })
 const root = mkdtempSync(join(process.cwd(), '.build-35-'))
 const legacyChecksums = [
   'a2f289614d7ac451b525805b5d8e166b16b28142b606f1548d05ddb421c1502e',
-  '6bbaf9427f7039f3ef4c24076c8e1ebeb5f9fbf2a485b850dc59fdfd2ad7c394',
+  '1c834143254897fea3303319b19e2b1830eeac4d668ebdd18b5fc5284d34ce06',
   '837f099225825743be5c9cf15e5941cca513a45e8a7a35203f304270283ecadb',
   '5263f08f6f95f95a5ab489e2c1f03ba8780d14fe814839cf6c1c5482044856b7',
 ]
@@ -59,7 +59,7 @@ try {
     await migrate(db,'apply',v30)
     assert.deepEqual((await db.query(ledger)).map(r => r.digest_hex),legacyChecksums)
     const data = v30.flatMap(item => item.tables).map(({name}) => ({name,rows:[]}))
-    assert.equal(data.length,47)
+    assert.equal(data.length,45)
     const row = [...scope,'中文🍀','kind',1,'{}',1]
     await db.execute('INSERT INTO platform_documents VALUES (?,?,?,?,?,?,?,?)',row)
     data.find(t=>t.name==='platform_documents').rows.push(row)
@@ -80,7 +80,7 @@ try {
     await assert.rejects(migrate(db,'verify',v30),/Unknown schema/)
   } finally { await db.close() }
   const backup = await recovery(['backup','--offline','--snapshot',snapshot,'--file',filename])
-  assert.equal(backup.tables,65)
+  assert.equal(backup.tables,63)
   for (const archive of [snapshot,old]) {
     await recovery(['verify','--snapshot',archive])
     const target = archive+'.sqlite'
@@ -97,5 +97,5 @@ try {
       }
     } finally { await restored.close() }
   }
-  console.log(JSON.stringify({ok:true,dialect:'sqlite',versions:[30,31,32,33,34],legacyChecksums:4,archives:2,tables:65,offlinePlans:planned}))
+  console.log(JSON.stringify({ok:true,dialect:'sqlite',versions:[30,31,32,33,34],legacyChecksums:4,archives:2,tables:63,offlinePlans:planned}))
 } finally { rmSync(root,{recursive:true,force:true}) }

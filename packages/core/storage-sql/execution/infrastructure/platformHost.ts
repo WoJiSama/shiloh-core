@@ -10,6 +10,7 @@ export const hostTables = [
 ] as const satisfies readonly TableSpec[]
 
 export interface HostFence {
+  readonly hostScope?: DataScope
   readonly hostId: string
   readonly token: string
   readonly generation: number
@@ -42,9 +43,11 @@ export async function seed(tx: SqlExecutor, table: string, columns: string[], ke
 }
 
 export async function requireHost(tx: SqlExecutor, scope: DataScope, fence: HostFence, now: number) {
+  const host=fence.hostScope??scope
+  if (host.tenantId!==scope.tenantId) throw new Error('Invalid host tenant')
   const row = await tx.one('SELECT host_id FROM sql_platform_host WHERE ' + scopeSql +
     ' AND host_id=? AND lease_token=? AND generation_no=? AND expires_at>?' + tx.forUpdate,
-  [...scoped(scope), id(fence.hostId), id(fence.token), int(fence.generation, 1), int(now)])
+  [...scoped(host), id(fence.hostId), id(fence.token), int(fence.generation, 1), int(now)])
   if (!row) throw new Error('Platform host lease is stale')
 }
 

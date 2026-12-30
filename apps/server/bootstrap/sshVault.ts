@@ -29,8 +29,9 @@ function read(name:string) {
 /** Sealed records live outside the SQLite WAL and all Core recovery allowlists.
  * The root wrapping key is supplied as a private, independently managed 32-byte file.
  * Never memoize a cipher, decrypted target or SSH key. */
-export function sshVault(dataDir:string, keyFile:string|undefined) {
-  const root = path.join(fs.realpathSync.native(dataDir),'ssh-private-v1')
+export function sshVault(dataDir:string, keyFile:string|undefined, partition?:string) {
+  if (partition !== undefined && !/^[a-f0-9]{64}$/u.test(partition)) return invalid()
+  const root = path.join(fs.realpathSync.native(dataDir),partition ? 'ssh-private-v1-' + partition : 'ssh-private-v1')
   function ensure() {
     if (!fs.existsSync(root)) fs.mkdirSync(root,{mode:0o700})
     verify(root,true)
