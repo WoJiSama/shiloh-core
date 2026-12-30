@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto'
 import type { DataScope } from '../../../contracts/persistence.js'
-import { AccountBudgetError, AccountRepository } from './accounts.js'
+import { AccountBudgetError, AccountRepository, capacityReservationPrefix, type Settlement } from './accounts.js'
 import { AccountPoolRepository, type AccountChannel, type AccountKey, type KeyFailure,
   type PoolAlert } from './accountPool.js'
+import { lockScope, scopeKey } from './scoped.js'
 
 type ApiChannel = Extract<AccountChannel, { track: 'api' }>
 type CliChannel = Extract<AccountChannel, { track: 'cli' }>
@@ -35,6 +37,13 @@ export interface ApiAttempt {
   readonly reservationId: string
   /** Call before publishing any meaningful output or invoking a tool with side effects. */
   commitOutput(): void
+}
+
+interface ApiRouting {
+  billingScope?: DataScope
+  capacityBudgetId?: string
+  pool?: Pick<AccountPoolRepository, 'snapshot' | 'recordFailure'>
+  affinityPartition?: string
 }
 
 type Options = {
@@ -78,8 +87,8 @@ export class AsyncAccountControlPlane {
     this.probeTimeoutMs = options.probeTimeoutMs ?? 5_000
   }
 
-  private affinityKey(scope: DataScope, affinityId: string | undefined, model: string, track: 'api' | 'cli') {
-    if (affinityId) return JSON.stringify([scope.tenantId, scope.ownerUserId, track, model, affinityId])
+  private affinityKey(scope: DataScope, affinityId: string | undefined, model: string, track: 'api' | 'cli', partition?: string) {
+    if (affinityId) return JSON.stringify([scope.tenantId, scope.ownerUserId, track, model, affinityId, ...(partition ? [partition] : [])])
   }
 
   private async readAffinity(key: string | undefined) {
@@ -116,9 +125,10 @@ export class AsyncAccountControlPlane {
     return route
   }
 
-  private async pickApi(scope: DataScope, model: string, affinity: string | undefined | null, tried: ReadonlySet<string>,
+  private async pickApi(pool: NonNullable<ApiRouting['pool']>, scope: DataScope, model: string,
+    affinity: string | undefined | null, tried: ReadonlySet<string>,
     eligible?: (route: ApiRoute) => boolean) {
-    const { channels, keys } = await this.pool.snapshot(scope)
+    const { channels, keys } = await pool.snapshot(scope)
     const at = this.now()
     const available = new Map<string, AccountKey[]>()
     for (const key of keys) {
@@ -152,18 +162,45 @@ export class AsyncAccountControlPlane {
     return Number.isSafeInteger(hintMs) ? Math.min(15 * 60_000, Math.max(delay, hintMs!)) : delay
   }
 
-  async runApi<T>(scope: DataScope, turn: ApiTurn, attempt: (input: ApiAttempt) => Promise<ApiResult<T>>,
-    eligible?: (route: ApiRoute) => boolean): Promise<T> {
-    const affinityKey = this.affinityKey(scope, turn.affinityId, turn.model, 'api')
+  async runApi<T>(poolScope: DataScope, turn: ApiTurn, attempt: (input: ApiAttempt) => Promise<ApiResult<T>>,
+    eligible?: (route: ApiRoute) => boolean, routing: ApiRouting = {}): Promise<T> {
+    const billingScope = routing.billingScope ?? poolScope
+    const pool = routing.pool ?? this.pool
+    if (billingScope.tenantId !== poolScope.tenantId || turn.reservationId.startsWith(capacityReservationPrefix)) {
+      throw new AccountBudgetError('reservation_conflict')
+    }
+    const affinityKey = this.affinityKey(billingScope, turn.affinityId, turn.model, 'api', routing.affinityPartition)
     const affinity = await this.readAffinity(affinityKey)
     const tried = new Set<string>()
-    let route = await this.pickApi(scope, turn.model, affinity, tried, eligible)
+    let route = await this.pickApi(pool, poolScope, turn.model, affinity, tried, eligible)
     if (!route) throw new AccountRouteError('no_route')
     const reservation = { ...turn, accountId: route.channel.channelId, nowMs: this.now() }
+    const capacity = routing.capacityBudgetId === undefined ? undefined : {
+      ...reservation,
+      budgetId: routing.capacityBudgetId,
+      reservationId: capacityReservationPrefix + createHash('sha256')
+        .update(JSON.stringify([scopeKey(billingScope), turn.reservationId])).digest('hex'),
+    }
+    const lockLedgers = async (tx: Parameters<AccountRepository['reserveTx']>[0]) => {
+      if (!capacity) return
+      const [first, second] = billingScope.ownerUserId <= poolScope.ownerUserId ? [billingScope, poolScope] : [poolScope, billingScope]
+      await lockScope(tx, first)
+      if (first.ownerUserId !== second.ownerUserId) await lockScope(tx, second)
+    }
     await this.budgets.db.transaction(async tx => {
-      await this.budgets.reserveTx(tx, scope, reservation)
-      if (!await this.budgets.dispatchTx(tx, scope, turn.reservationId)) throw new AccountBudgetError('reservation_conflict')
+      await lockLedgers(tx)
+      await this.budgets.reserveTx(tx, billingScope, reservation)
+      if (!await this.budgets.dispatchTx(tx, billingScope, turn.reservationId)) throw new AccountBudgetError('reservation_conflict')
+      if (capacity) {
+        await this.budgets.reserveTx(tx, poolScope, capacity)
+        if (!await this.budgets.dispatchTx(tx, poolScope, capacity.reservationId)) throw new AccountBudgetError('reservation_conflict')
+      }
     })
+    const settle = (result: Settlement) => capacity ? this.budgets.db.transaction(async tx => {
+      await lockLedgers(tx)
+      await this.budgets.settleTx(tx, billingScope, turn.reservationId, result)
+      await this.budgets.settleTx(tx, poolScope, capacity.reservationId, result)
+    }) : this.budgets.settle(billingScope, turn.reservationId, result)
 
     let outputCommitted = false
     while (route) {
@@ -178,15 +215,15 @@ export class AsyncAccountControlPlane {
           } })
         } finally { live = false }
       } catch {
-        await this.budgets.settle(scope, turn.reservationId, { kind: 'unknown', nowMs: this.now() })
+        await settle({ kind: 'unknown', nowMs: this.now() })
         throw new AccountRouteError('provider_usage_unknown')
       }
       if (result.kind === 'success') {
         if (!Number.isSafeInteger(result.amount) || result.amount < 0) {
-          await this.budgets.settle(scope, turn.reservationId, { kind: 'unknown', nowMs: this.now() })
+          await settle({ kind: 'unknown', nowMs: this.now() })
           throw new AccountRouteError('provider_usage_unknown')
         }
-        await this.budgets.settle(scope, turn.reservationId, { kind: 'settled', amount: result.amount,
+        await settle({ kind: 'settled', amount: result.amount,
           nowMs: this.now(), accountId: route.channel.channelId, model: turn.model })
         await this.writeAffinity(affinityKey, route.channel.channelId)
         return result.value
@@ -194,16 +231,22 @@ export class AsyncAccountControlPlane {
       // After observed output a later rejection cannot prove that this turn
       // incurred no charge. Never refund or attempt a second route in this case.
       if (result.kind === 'unknown' || outputCommitted) {
-        await this.budgets.settle(scope, turn.reservationId, { kind: 'unknown', nowMs: this.now() })
+        await settle({ kind: 'unknown', nowMs: this.now() })
+        if (result.failure) {
+          await pool.recordFailure(poolScope, route.key, result.failure, this.now(), this.delay(result.failure, result.retryAfterMs)).catch(() => {})
+        }
+        throw new AccountRouteError('provider_usage_unknown')
       }
-      if (result.failure) {
-        await this.pool.recordFailure(scope, route.key, result.failure, this.now(), this.delay(result.failure, result.retryAfterMs))
-      }
-      if (result.kind === 'unknown' || outputCommitted) throw new AccountRouteError('provider_usage_unknown')
       if (!result.failure) break
-      route = await this.pickApi(scope, turn.model, affinity, tried, eligible)
+      try {
+        await pool.recordFailure(poolScope, route.key, result.failure, this.now(), this.delay(result.failure, result.retryAfterMs))
+        route = await this.pickApi(pool, poolScope, turn.model, affinity, tried, eligible)
+      } catch (error) {
+        await settle({ kind: 'refunded', proof: 'not_billed', nowMs: this.now() })
+        throw error
+      }
     }
-    await this.budgets.settle(scope, turn.reservationId, { kind: 'refunded', proof: 'not_billed', nowMs: this.now() })
+    await settle({ kind: 'refunded', proof: 'not_billed', nowMs: this.now() })
     throw new AccountRouteError('provider_rejected')
   }
 

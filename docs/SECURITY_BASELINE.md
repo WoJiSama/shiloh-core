@@ -903,3 +903,5 @@ Before release, test native window permissions, screenshot cancellation, focus c
 工作区使用租户和用户标识派生独立的仓库缓存、工作树与归档路径。成员只能克隆获准的远程仓库，扫描和绑定另需 `host.workspace_scan`。宿主机 CLI 在共享硬件上保持工作树写入和 agy 槽位互斥。成员执行需要 `host.workspace` 和目标节点的 `execute` 授权。
 
 受托执行还需要运维方提供操作系统级隔离的启动器。将 `SHILOH_ISOLATED_CLI_ROOT` 指向绝对路径，每人的目录名取 UTF-8 编码的 `JSON.stringify([tenantId,userId])` 的 SHA-256 小写十六进制摘要。该目录下使用仅运维可写的 `config.json`、`bin`、`home` 与 `workspaces`，配置结构与宿主 CLI 相同。启动器按工具名存放在 bin 中，版本和摘要须与配置一致，工作区及独立 Git 数据目录位于 workspaces 下。每次启动和探测均使用独立的主目录与临时目录。隔离执行器应限制文件系统、进程和网络访问。只改变工作目录或环境变量无法提供操作系统隔离，未部署隔离执行器时请保持该变量为空。
+
+用户私有模型保存在个人分区，密钥采用版本化 AES-256-GCM，认证数据含租户、用户、渠道和规范化服务地址。地址只允许公网 HTTPS，发起请求时重新检查解析结果，固定连接地址并拒绝重定向。个人渠道未匹配时可使用共享渠道，已匹配的请求失败或结果不明时不跨池重放。公共容量与个人预算同时预留，仅个人产生用量统计。配置按 `SHILOH_PERSONAL_MODEL_CALL_BUDGET` 和 `SHILOH_MODEL_CALL_BUDGET` 分别控制。

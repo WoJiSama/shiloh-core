@@ -30,6 +30,7 @@ type Hourly = Usage & { call_count: Numeric }
 
 const hourMs = 3_600_000
 const hour = (timestamp: Numeric) => Math.floor(Number(timestamp) / hourMs) * hourMs
+export const capacityReservationPrefix = 'capacity-v1:'
 
 export class AccountBudgetError extends Error {
   constructor(readonly code: 'budget_missing' | 'budget_exhausted' | 'reservation_missing' | 'reservation_conflict') {
@@ -159,7 +160,7 @@ export class AccountRepository {
     await tx.execute(`UPDATE account_reservations SET state_code=?,settled_units=?,finalized_ms=?,actor_user_id=?,
       settled_account_id=?,settled_model_id=? WHERE ${scopeFilter} AND reservation_id=?`,
     [next, amount, result.nowMs, scope.actorUserId, accountId, model, ...scopeKey(scope), reservationId])
-    if (next === 'SETTLED') {
+    if (next === 'SETTLED' && !reservationId.startsWith(capacityReservationPrefix)) {
       const event = { account_id: accountId, model_id: model, hour_ms: hour(result.nowMs), used_units: amount }
       await put(tx, 'usage_projection_outbox', scope, { event_id: reservationId }, { ...event, delivered_flag: 0 })
       await addUsage(tx, scope, 'usage_hourly_rollup', event)
@@ -176,7 +177,7 @@ export class AccountRepository {
       await lockScope(tx, scope)
       await tx.execute('DELETE FROM usage_hourly_rollup WHERE ' + scopeFilter, scopeKey(scope))
       const rows = await tx.query<ReservationRow>(`SELECT * FROM account_reservations WHERE ${scopeFilter}
-        AND state_code='SETTLED'` + tx.forUpdate, scopeKey(scope))
+        AND state_code='SETTLED' AND reservation_id NOT LIKE ?` + tx.forUpdate, [...scopeKey(scope), capacityReservationPrefix + '%'])
       for (const row of rows) {
         await addUsage(tx, { ...scope, actorUserId: row.actor_user_id }, 'usage_hourly_rollup', {
           account_id: row.settled_account_id, model_id: row.settled_model_id,
