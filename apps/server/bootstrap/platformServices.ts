@@ -1,3 +1,4 @@
+import { hasCapability } from '../../../packages/core/storage-sql/sql/infrastructure/identity.js'
 import { chatFiles } from './platformAttachments.js'
 import { AGENT_CONSOLE_SERVICES, AgentConsoleError, type AgentConsoleContext, type AgentConsoleJson, type AgentConsoleRequest,
   type AgentConsoleResponse, type AgentConsoleService } from '../../../packages/core/contracts/agentConsole.js'
@@ -59,7 +60,16 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
           guard.ensureCurrent()
           const token = guard.principal.via === 'token'
           if (token && operation !== 'workflows.trigger' && operation !== 'workflows.run') throw forbidden()
-          if (method === 'POST' && !hub.models.allowsText(JSON.stringify(request.body))) throw invalid()
+          if (method === 'POST') {
+            const data = request.body
+            if (operation === 'platform.accounts.update' && data && typeof data === 'object' &&
+                'action' in data && data.action === 'private-save') {
+              // A key may legitimately be re-entered. Metadata must remain safe for this user.
+              const {apiKey, ...metadata} = data
+              if (!hub.models.allowsText(JSON.stringify(metadata)) ||
+                  typeof apiKey==='string' && !hub.models.allowsPublicText(apiKey)) throw invalid()
+            } else if (!hub.models.allowsText(JSON.stringify(data))) throw invalid()
+          }
           const actor = await hub.auth.authenticatedOwner(token ? 'mcp' : 'console', guard.principal.id, guard.signal)
           guard.ensureCurrent()
           const response = await run(request, actor, guard)
@@ -144,16 +154,16 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
       return json(await hub.policy.read())
     }),
     service('POST','/api/platform/policy','platform.policy.change',async(request,actor,guard)=>{
-      await permit(actor,guard,'administer','agent',actor.agentId)
+      await permit(actor,guard,'write','agent',actor.agentId)
       return json(await hub.policy.change(actor,request.body))
     }),
     service('GET','/api/projects','projects.read',async(request,actor,guard)=>{
       record(request.query,[])
-      await permit(actor,guard,'read','agent',actor.agentId)
+      await permit(actor,guard,'read','workspace','all')
       return json(await hub.projects.view())
     }),
     service('POST','/api/projects','projects.change',async(request,actor,guard)=>{
-      await permit(actor,guard,'administer','agent',actor.agentId)
+      await permit(actor,guard,'write','workspace','all')
       return json(await hub.projects.action(request.body)??{ok:true})
     }),
     workflow('POST', 'save', async (request, actor, guard) => {
@@ -242,8 +252,16 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
       record(request.query, [])
       await permit(actor, guard, 'read', 'account', 'pool')
       const now = Date.now()
-      const [{ channels, keys }, hourly] = await Promise.all([hub.pool.snapshot(actor), hub.budgets.hourly(actor, Math.max(0, now - 7 * 86_400_000), now + 1)])
-      return json({
+      const [{ channels, keys }, hourly] = await Promise.all([hub.pool.snapshot(hub.auth.rootScope), hub.budgets.hourly(actor, Math.max(0, now - 7 * 86_400_000), now + 1)])
+      const metadata={canManagePublic:actor.role==='owner',canRoutePublic:hasCapability(actor,'host.manage'),
+        canUsePrivate:hasCapability(actor,'personal.models'),privateChannels:await hub.models.privateChannels?.()??[],
+        hourly:hourly.map(({units,calls,...row})=>({...row,usedUnits:units,callCount:calls}))}
+      if (actor.role!=='owner') return json({...metadata,keys:[],endpointRefs:[],
+        channels:channels.filter(channel=>channel.track==='api').map(channel=>({
+          channelId:channel.channelId,track:'api',enabled:channel.enabled,provider:channel.provider,
+          priority:channel.priority,weight:channel.weight,aliases:{model:channel.aliases.model}
+        }))})
+      return json({...metadata,
         endpointRefs: hub.models.endpointRefs,
         channels: channels.map(channel => {
           if (channel.track === 'cli') return channel
@@ -252,10 +270,27 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
         }),
         keys: keys.map(({ channelId, keyId, state, reason, changedMs, cooldownUntil, latencyMs }) =>
           ({ channelId, keyId, state, reason, changedMs, cooldownUntil, latencyMs })),
-        hourly: hourly.map(({ units, calls, ...row }) => ({ ...row, usedUnits: units, callCount: calls })),
       })
     }),
     service('POST', '/api/platform/accounts', 'platform.accounts.update', async (request, actor, guard) => {
+      const action=request.body && typeof request.body==='object' && 'action' in request.body ? request.body.action : undefined
+      if (action==='private-save'||action==='private-delete') {
+        if (!hasCapability(actor,'personal.models')) throw forbidden()
+        try {
+          const privateChannels=await hub.models.changePrivate(request.body,async tx=>{
+            await hub.auth.assertCurrent(tx,actor)
+            guard.ensureCurrent()
+          })
+          return json({ok:true,privateChannels})
+        } catch (error) {
+          if (error instanceof AgentConsoleError) throw error
+          if (error instanceof Error && error.message==='Concurrent document change') throw new AgentConsoleError('conflict')
+          if (error instanceof Error && ['Authorization denied','Inactive platform identity','forbidden'].includes(error.message)) throw forbidden()
+          throw invalid()
+        }
+      }
+      if (actor.role!=='owner' && (action!=='route'||!hasCapability(actor,'host.manage'))) throw forbidden()
+      const poolScope={...hub.auth.rootScope,actorUserId:actor.actorUserId}
       const body = record(request.body, ['action', 'channelId', 'keyId', 'priority', 'weight', 'aliases',
         'provider', 'endpointRef', 'credentialRef', 'enabled'])
       const channelId = identifier(body.channelId)
@@ -264,14 +299,14 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
         record(body, ['action', 'channelId', 'provider', 'endpointRef', 'priority', 'weight', 'aliases', 'enabled'])
         const provider = identifier(body.provider)
         const endpointRef = identifier(body.endpointRef)
-        if (!hub.models.hasEndpoint(endpointRef) || channelId.startsWith('v8-')) throw invalid()
+        if (!hub.models.hasEndpoint(endpointRef) || (channelId.startsWith('v8-') || channelId.startsWith('private-v1:'))) throw invalid()
         if (!/^config:(?:model|developmentModel|textTriggerModel|vision|personMemoryExtraction|midtermSummary|groupMemoryExtraction|tools\.search|tools\.images\.(?:generation|edit)|semanticMemory\.embedding|semanticMemory\.rerank):\d+$/u.test(endpointRef)) throw invalid()
         const aliases = aliasesField(body.aliases)
         const priority=number(body.priority)
         const weight=number(body.weight,1,100)
         if (typeof body.enabled !== 'boolean' || Object.hasOwn(aliases, ownerChatAlias)) throw invalid()
         if (endpointRef.startsWith('config:model:') && aliases.model) aliases[ownerChatAlias]=aliases.model
-        await hub.pool.saveChannel(actor, { channelId, track: 'api', provider, endpointRef,
+        await hub.pool.saveChannel(poolScope, { channelId, track: 'api', provider, endpointRef,
           priority, weight, enabled: body.enabled, aliases },true)
         return json({ ok: true })
       }
@@ -279,10 +314,10 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
         record(body, ['action', 'channelId', 'keyId', 'credentialRef'])
         const keyId = identifier(body.keyId)
         if (typeof body.credentialRef !== 'string' || !/^env:SHILOH_MODEL_[A-Z0-9_]{1,119}$/u.test(body.credentialRef)) throw invalid()
-        const channel = (await hub.pool.snapshot(actor)).channels.find(row => row.channelId === channelId)
+        const channel = (await hub.pool.snapshot(poolScope)).channels.find(row => row.channelId === channelId)
         if (!channel || channel.track !== 'api') throw notFound()
         if (keyId==='legacy-v8' || !hub.models.permitsKey(channel.endpointRef,body.credentialRef)) throw forbidden()
-        await hub.pool.saveKey(actor, channelId, keyId, body.credentialRef, Date.now())
+        await hub.pool.saveKey(poolScope, channelId, keyId, body.credentialRef, Date.now())
         return json({ ok: true })
       }
       if (body.action === 'route') {
@@ -291,26 +326,30 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
         const weight = number(body.weight, 1, 100)
         const aliases = aliasesField(body.aliases)
         if (Object.hasOwn(aliases, ownerChatAlias)) throw invalid()
-        const channel = (await hub.pool.snapshot(actor)).channels.find(row => row.channelId === channelId)
+        const channel = (await hub.pool.snapshot(poolScope)).channels.find(row => row.channelId === channelId)
         if (!channel) throw notFound()
         guard.ensureCurrent()
+        if (actor.role!=='owner') {
+          if (channel.track!=='api' || Object.keys(aliases).some(key=>key!=='model')) throw forbidden()
+          for (const [key,value] of Object.entries(channel.aliases)) if (key!=='model' || !aliases.model) aliases[key]=value
+        }
         if (channel.track === 'api') {
           if (Object.hasOwn(channel.aliases, ownerChatAlias)) aliases[ownerChatAlias] = aliases.model ?? channel.aliases[ownerChatAlias]!
-          await hub.pool.saveChannel(actor, { ...channel, priority, weight, aliases })
+          await hub.pool.saveChannel(poolScope, { ...channel, priority, weight, aliases })
         } else {
           if (Object.keys(aliases).length) throw invalid()
-          await hub.pool.saveChannel(actor, { ...channel, priority, weight })
+          await hub.pool.saveChannel(poolScope, { ...channel, priority, weight })
         }
         return json({ ok: true })
       }
       record(body, ['action', 'channelId', 'keyId'])
       const keyId = identifier(body.keyId)
       if (body.action !== 'probe' && body.action !== 'enable' && body.action !== 'disable') throw invalid()
-      const state = await hub.pool.snapshot(actor)
+      const state = await hub.pool.snapshot(poolScope)
       if (!state.keys.some(key => key.channelId === channelId && key.keyId === keyId)) throw notFound()
       guard.ensureCurrent()
-      if (body.action === 'probe') return json({ ok: true, reachable: await hub.accounts.probe(actor, channelId, keyId, hub.models.probe) })
-      await hub.pool.setKeyEnabled(actor, channelId, keyId, body.action === 'enable', Date.now())
+      if (body.action === 'probe') return json({ ok: true, reachable: await hub.accounts.probe(poolScope, channelId, keyId, hub.models.probe) })
+      await hub.pool.setKeyEnabled(poolScope, channelId, keyId, body.action === 'enable', Date.now())
       return json({ ok: true })
     }),
   ]
@@ -330,7 +369,7 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
     return number(Number(value), minimum)
   }
   const page = (value: unknown) => Math.min(100, sequence(value, 1) ?? 50)
-  const workspace = async () => ({ ...await conversation.workspace(), devices: hub.devices.online().map(deviceId => ({ deviceId })) })
+  const workspace = async () => ({ ...await conversation.workspace(), devices: hub.devices.online().filter(id=>hub.devices.transferAllowed(id)).map(deviceId => ({ deviceId })) })
   services.push(
     service('POST','/api/platform/tools','tools.run',async(request,actor,guard)=>{
       const {tool,prompt,image,confirm}=record(request.body,['tool','prompt','image','confirm'])
@@ -340,15 +379,25 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
     }),
     service('GET','/api/platform/pet','platform.pet.read',async(request,actor,guard)=>{
       record(request.query,[])
-      await permit(actor,guard,'read','device','all')
+      if (!hasCapability(actor,'personal.devices')) throw forbidden()
       return json(await hub.pet.view())
     }),
     service('POST','/api/platform/pet','platform.pet.change',async(request,actor,guard)=>{
-      await permit(actor,guard,'administer','device','all')
+      if (!hasCapability(actor,'personal.devices')) throw forbidden()
       return json(await hub.pet.change(request.body))
     }),
     service('POST','/api/device-nodes/action','nodes.action',async(request,actor,guard)=>{
-      await permit(actor,guard,'administer','device','all')
+      const command = request.body
+      if (command && typeof command==='object' && 'action' in command && (command.action==='start'||command.action==='stop')) {
+        const { deviceId } = record(command,['action','deviceId'])
+        const id = identifier(deviceId)
+        await permit(actor,guard,'administer','device',id)
+        return json(await hub.devices.setStaticEnabled(id,command.action==='start',async tx=>{
+          await hub.auth.assertCurrent(tx,actor)
+          guard.ensureCurrent()
+        }))
+      }
+      if (!hasCapability(actor,'host.ssh')) throw forbidden()
       return json(await hub.nodes.action(request.body,guard))
     }),
     service('GET', '/api/jarvis/sessions', 'jarvis.sessions.read', async (request, actor, guard) => {
@@ -430,7 +479,7 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
         record(input, ['action', 'personaId', 'sessionId', 'revision', 'focusDeviceId'])
         const id = sid(input.sessionId)
         const target = input.focusDeviceId === null ? null : identifier(input.focusDeviceId)
-        if (target && !hub.devices.online().includes(target)) throw notFound()
+        if (target && (!hub.devices.transferAllowed(target) || !hub.devices.online().includes(target))) throw notFound()
         await permit(actor, guard, 'write', 'session', id)
         await conversation.focus(id, sid(input.personaId), number(input.revision, 1), target, actor)
       } else throw invalid()
@@ -450,6 +499,7 @@ export function createPlatformPersonaServices(hub: PlatformHub): AgentConsoleSer
       const actor = await hub.auth.authenticatedOwner('console', context.principal.id, context.signal)
       await hub.auth.authorize(actor, service.method === 'GET' ? 'read' : 'write', { kind: 'agent', id: actor.agentId })
       context.ensureCurrent()
+      if (service.method!=='GET' && actor.role!=='owner') throw forbidden()
       const data = service.method === 'GET' ? await hub.conversation.personaLibrary() :
         { view: await hub.conversation.savePersonaLibrary(request.body, actor, () => context.ensureCurrent()), requiresRestart: false }
       context.ensureCurrent()

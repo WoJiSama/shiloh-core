@@ -15,7 +15,7 @@ export function createDrafts(engine:WorkflowEngine,models:Awaited<ReturnType<typ
     id(requestId)
     if (projectId!==undefined) id(projectId)
     if (typeof prompt!=='string' || !prompt.trim() || Buffer.byteLength(prompt)>8192 || !models.allowsText(prompt)) reject('Invalid goal')
-    const key=hashWorkflowValue([actor.source,actor.principalId,requestId])
+    const key=hashWorkflowValue([actor.tenantId,actor.actorUserId,actor.source,requestId])
     const fingerprint=hashWorkflowValue([prompt,projectId])
     const draftId='draft-'+key.slice(0,32)
     const old=await documents.read<{graph:WorkflowGraph;fingerprint:string}>('lane_draft',draftId)
@@ -23,7 +23,7 @@ export function createDrafts(engine:WorkflowEngine,models:Awaited<ReturnType<typ
     const before=await policy.read()
     async function generate(goal:string) {
       let steps:unknown[]=[goal]
-      if(models.endpointRefs.some(ref=>ref.startsWith('config:model:'))) {
+      if(models.endpointRefs.some(ref=>ref.startsWith('config:model:')) || (await models.privateChannels?.())?.some(row=>row.enabled)) {
         const response=await models.chat(goal,actor.signal,[{role:'system',
           content:'Return JSON only: {"steps":["goal"]}. Decompose the request into 1-8 precise sequential tasks for a reviewer. Each goal must fit 3000 UTF-8 bytes.'}])
         const proposal=record(JSON.parse(response),['steps'])

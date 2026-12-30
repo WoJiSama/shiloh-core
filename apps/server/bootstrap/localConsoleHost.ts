@@ -110,7 +110,7 @@ export async function openLocalConsoleHost(config: Config, options: {
     executionSignal.throwIfAborted()
     const host = readStandaloneConfigDocument(config.sourceSnapshot.sources.host,config.sourceSnapshot.sources.format).toJS()
     const source=config.sourceSnapshot.sources
-    platform = await openPlatformHub({identity:config.identity,instance:config.instance,host,dataDir:config.dataDir,signal:executionSignal,onLost:options.onLost,
+    platform = await openPlatformHub({legacyConsole:true,identity:config.identity,instance:config.instance,host,dataDir:config.dataDir,signal:executionSignal,onLost:options.onLost,
       personas:readStandaloneConfigDocument(source.personas,source.format).toJS(),
       bindings:readStandaloneConfigDocument(source.bindings,source.format).toJS()})
     const extended = platformServices(platform)
