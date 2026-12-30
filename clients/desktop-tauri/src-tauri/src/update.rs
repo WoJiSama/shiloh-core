@@ -75,7 +75,7 @@ fn build_endpoints(paired_hub: Option<&str>) -> Vec<Url> {
 
 async fn resolve_endpoints() -> Vec<Url> {
     let hub = tokio::task::spawn_blocking(|| {
-        enrollment::load().ok().flatten().map(|identity| identity.hub)
+        enrollment::load().ok().flatten().map(|identity| identity.hub.clone())
     })
     .await
     .ok()

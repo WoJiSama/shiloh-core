@@ -259,8 +259,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let has_paired_device = enrollment::load()
         .ok()
         .flatten()
-        .and_then(|identity| identity.device_id)
-        .is_some();
+        .is_some_and(|identity| identity.device_id.is_some());
     if !has_paired_device {
         open_window(&handle);
     }

@@ -467,9 +467,12 @@ pub(crate) fn toggle_pet_passthrough(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("pet") {
         let _ = window.set_ignore_cursor_events(next);
     }
-    if let Ok(mut current) = state.prefs.lock() {
+    let updated = state.prefs.lock().ok().map(|mut current| {
         current.passthrough = next;
-        emit_prefs(app, &current);
+        current.clone()
+    });
+    if let Some(updated) = updated {
+        emit_prefs(app, &updated);
     }
 }
 
