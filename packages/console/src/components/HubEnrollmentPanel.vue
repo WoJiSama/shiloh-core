@@ -79,6 +79,9 @@ const missingEndpoint = computed(
 const insecureHttpActive = computed(
   () => snapshot.value?.allowInsecureHttp === true && Boolean(snapshot.value?.endpoint?.startsWith('http://'))
 )
+const desktopDownloadBase = computed(
+  () => snapshot.value?.desktopDownloadBaseUrl || 'https://github.com/WoJiSama/shiloh-core/releases/latest/download'
+)
 
 function currentStatus(device: EnrollmentDevice): EnrollmentStatus {
   return device.status === 'pending' && device.expiresAt <= now.value ? 'expired' : device.status
@@ -298,6 +301,15 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
             <option value="Desktop">桌面客户端（Desktop）</option>
           </select>
         </label>
+        <div v-if="kind === 'Desktop'" class="desktop-downloads">
+          <p class="muted">还没有安装 Shiloh Desktop？直接下载安装包：</p>
+          <div class="enrollment-actions">
+            <a :href="`${desktopDownloadBase}/shiloh-desktop-macos-aarch64.dmg`" target="_blank" rel="noopener noreferrer">macOS (Apple Silicon .dmg)</a>
+            <a :href="`${desktopDownloadBase}/shiloh-desktop-macos-x86_64.dmg`" target="_blank" rel="noopener noreferrer">macOS (Intel .dmg)</a>
+            <a :href="`${desktopDownloadBase}/shiloh-desktop-windows-x86_64.exe`" target="_blank" rel="noopener noreferrer">Windows (.exe)</a>
+            <a :href="`${desktopDownloadBase}/shiloh-desktop-linux-x86_64.deb`" target="_blank" rel="noopener noreferrer">Linux (.deb)</a>
+          </div>
+        </div>
         <div class="enrollment-actions">
           <NButton
             type="primary"

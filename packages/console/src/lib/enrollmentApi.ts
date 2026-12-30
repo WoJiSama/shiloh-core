@@ -28,6 +28,7 @@ export interface EnrollmentSnapshot {
   }
   endpoint?: string
   allowInsecureHttp?: boolean
+  desktopDownloadBaseUrl?: string
   devices: EnrollmentDevice[]
 }
 

@@ -520,7 +520,7 @@ async fn claim_briefing(client: &reqwest::Client, identity: &Identity, id: &str,
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Briefing { prompt: String }
-    let url = enrollment::endpoint(&identity.hub,"/device/v2/cli-briefing")?;
+    let url = enrollment::endpoint_for(&identity.hub, "/device/v2/cli-briefing", enrollment::allows_http(identity))?;
     let mut response = client.post(url).bearer_auth(&identity.token)
         .json(&serde_json::json!({"deviceId":identity.device_id.as_ref().ok_or(DENIED)?,"briefingId":id}))
         .send().await.map_err(|_| DENIED)?.error_for_status().map_err(|_| DENIED)?;

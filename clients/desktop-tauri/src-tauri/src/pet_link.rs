@@ -195,7 +195,7 @@ async fn upload(app: &AppHandle, name: &str, bytes: &[u8], purpose: &str) -> Res
         if !enrollment.snapshot().connected { return Err("pet-offline".into()); }
         tokio::task::spawn_blocking(enrollment::load).await.map_err(|_| "pet-offline")??.ok_or("pet-offline")?
     };
-    let url = enrollment::endpoint(&identity.hub, "/device/v2/pet/attachments")?;
+    let url = enrollment::endpoint_for(&identity.hub, "/device/v2/pet/attachments", enrollment::allows_http(&identity))?;
     let mut response = enrollment.client.post(url)
         .timeout(Duration::from_secs(25))
         .bearer_auth(&identity.token)

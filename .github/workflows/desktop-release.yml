@@ -1,6 +1,9 @@
 name: Desktop packages
 
 on:
+  push:
+    tags:
+      - 'desktop-v*'
   pull_request:
     paths:
       - 'clients/desktop-tauri/**'
@@ -15,13 +18,24 @@ on:
     inputs:
       previous_version:
         description: Previously published version
-        required: true
+        required: false
+        default: '0.0.0'
         type: string
       sign_release:
         description: Sign release packages
-        required: true
+        required: false
         default: false
         type: boolean
+      publish_release:
+        description: Publish unsigned installers to GitHub Releases
+        required: false
+        default: true
+        type: boolean
+      release_tag:
+        description: GitHub Release tag (for manual publish, e.g. desktop-v0.1.0)
+        required: false
+        default: 'desktop-v0.1.0'
+        type: string
 
 permissions:
   contents: read
@@ -52,7 +66,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libclang-dev pkg-config
       - run: npm ci --prefix ui
       - run: npm run --prefix ui typecheck
       - run: npm test --prefix ui
@@ -71,11 +85,92 @@ jobs:
       - run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml
       - run: npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --bundles ${{ matrix.bundle }}
       - run: git diff --exit-code -- src-tauri/Cargo.lock
+      - name: Stage normalized release installer
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          BUNDLE: ${{ matrix.bundle }}
+          EXTENSION: ${{ matrix.extension }}
+        run: |
+          shopt -s nullglob
+          packages=(src-tauri/target/release/bundle/"$BUNDLE"/*."$EXTENSION")
+          test "${#packages[@]}" -eq 1
+          output="$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = Windows ]; then
+            output="$(cygpath -u "$RUNNER_TEMP")"
+          fi
+          mkdir -p "$output/release-assets"
+          cp "${packages[0]}" "$output/release-assets/shiloh-desktop-$PLATFORM.$EXTENSION"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-desktop-${{ matrix.platform }}
+          path: ${{ runner.temp }}/release-assets/shiloh-desktop-${{ matrix.platform }}.${{ matrix.extension }}
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: unsigned-desktop-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: clients/desktop-tauri/src-tauri/target/release/bundle/${{ matrix.bundle }}
           if-no-files-found: error
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/desktop-v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    needs: builds
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-desktop-*
+          merge-multiple: true
+          path: release-assets
+      - name: Generate checksums and publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          ls -la release-assets
+          (cd release-assets && sha256sum shiloh-desktop-* > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+          TAG="$REF_NAME"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="${INPUT_RELEASE_TAG:-desktop-v0.1.0}"
+          fi
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          cat > "$NOTES" <<EOF
+          ## Shiloh Desktop ($TAG)
+
+          Installers built from commit \`$SHA\`:
+
+          - **macOS (Apple Silicon / M1-M4)**: \`shiloh-desktop-macos-aarch64.dmg\`
+          - **macOS (Intel)**: \`shiloh-desktop-macos-x86_64.dmg\`
+          - **Windows (x64)**: \`shiloh-desktop-windows-x86_64.exe\`
+          - **Linux (Debian / Ubuntu x64)**: \`shiloh-desktop-linux-x86_64.deb\`
+          - **Checksums**: \`SHA256SUMS.txt\`
+
+          ### macOS First Launch Note (Unsigned Build)
+          If macOS warns that the app is damaged or from an unidentified developer, drag **Shiloh Desktop.app** into \`/Applications\` and run:
+          \`\`\`bash
+          xattr -cr "/Applications/Shiloh Desktop.app"
+          \`\`\`
+
+          ### Pairing With Your Shiloh Hub
+          1. Open your Shiloh Console → **设备管理** → click **生成连接邀请** (Desktop).
+          2. Download \`shiloh-enrollment.json\` (or copy the \`shiloh://enroll?bundle=...\` link).
+          3. In **Shiloh Desktop**, click **导入邀请文件** (Import invitation), then enter the 6-digit verification code in Console to approve.
+          EOF
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --repo "$REPO" --clobber
+            gh release edit "$TAG" --repo "$REPO" --title "Shiloh Desktop $TAG" --notes-file "$NOTES" --latest
+          else
+            gh release create "$TAG" release-assets/* --repo "$REPO" --title "Shiloh Desktop $TAG" --notes-file "$NOTES" --target "$SHA" --latest
+          fi
 
   signed-release:
     if: github.event_name == 'workflow_dispatch' && inputs.sign_release && github.ref == 'refs/heads/main' && github.ref_protected
@@ -113,7 +208,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libclang-dev pkg-config
       - run: npm ci --prefix ui
       - run: git ls-files --error-unmatch src-tauri/Cargo.lock
       - run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml

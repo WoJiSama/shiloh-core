@@ -169,7 +169,12 @@ export async function platformEnrollment({ db, auth, devices, current, selfId, p
     const links = new Map(result.devices.map(row => [row.deviceId,row.online]))
     const dynamic = new Set(rows.map(row => row.deviceId))
     const endpoint = resolveEndpoint()
-    return { ...result, ...(endpoint ? { endpoint } : {}), ...(insecureHttp() ? { allowInsecureHttp: true } : {}), devices: [
+    const rawDownloadBase = process.env.SHILOH_DESKTOP_DOWNLOAD_BASE_URL?.trim().replace(/\/+$/u, '')
+    const desktopDownloadBaseUrl = rawDownloadBase && (/^\/[a-zA-Z0-9._/-]*$/u.test(rawDownloadBase) || /^https:\/\/[^\s]+$/u.test(rawDownloadBase))
+      ? rawDownloadBase
+      : undefined
+    return { ...result, ...(endpoint ? { endpoint } : {}), ...(insecureHttp() ? { allowInsecureHttp: true } : {}),
+      ...(desktopDownloadBaseUrl ? { desktopDownloadBaseUrl } : {}), devices: [
       ...rows.map(({deviceId,kind,platform,name,createdAt,expiresAt,status,verificationCode}) =>
         ({deviceId,kind,platform,name,createdAt,expiresAt,status,online:links.get(deviceId) === true,...(verificationCode?{verificationCode}:{})})),
       ...result.devices.filter(row => !dynamic.has(row.deviceId)).map(row => ({ ...row, configurationManaged: true })),

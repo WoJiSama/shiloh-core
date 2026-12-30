@@ -186,7 +186,7 @@ pub fn load() -> Result<Option<Identity>, String> {
     };
     let identity: Identity =
         serde_json::from_str(raw.as_str()).map_err(|_| "Invalid stored device identity")?;
-    hub_origin(&identity.hub)?;
+    hub_origin_with_policy(&identity.hub, allows_http(&identity))?;
     if !is_token(&identity.token)
         || identity.device_id.as_ref().is_some_and(|id| !valid_device_id(id))
     {
@@ -250,6 +250,7 @@ pub fn endpoint_for(hub: &str, path: &str, allow_http: bool) -> Result<Url, Stri
     hub_origin_with_policy(hub, allow_http)?.join(path).map_err(|_| "Invalid Hub endpoint".into())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn endpoint(hub: &str, path: &str) -> Result<Url, String> {
     endpoint_for(hub, path, allow_insecure_http_env())
 }
@@ -358,10 +359,14 @@ async fn claim(
     allow_http: bool,
 ) -> Result<Identity, String> {
     let mut identity = match prior {
-        Some(identity)
+        Some(mut identity)
             if identity.device_id.is_none()
                 && identity.hub == origin.as_str()
-                && identity.invitation_id == invitation.invitation_id => identity,
+                && identity.invitation_id == invitation.invitation_id =>
+        {
+            identity.allow_insecure_http |= allow_http && origin.scheme() == "http";
+            identity
+        }
         _ => {
             let mut bytes = Zeroizing::new([0u8; 32]);
             OsRng.try_fill_bytes(&mut bytes[..]).map_err(|_| "Could not generate a device token")?;
@@ -449,5 +454,21 @@ mod tests {
         });
         assert!(parse_invite(&bundle.to_string(), 999, false).is_ok());
         assert!(parse_invite(&bundle.to_string(), 1000, false).is_err());
+    }
+
+    #[test]
+    fn identity_roundtrip_preserves_http_opt_in_policy() {
+        let identity = Identity {
+            hub: "http://124.223.95.142:8787/".into(),
+            invitation_id: Uuid::new_v4(),
+            token: URL_SAFE_NO_PAD.encode([3; 32]),
+            device_id: Some(format!("node-{}", Uuid::new_v4())),
+            verification_code: None,
+            allow_insecure_http: true,
+        };
+        let encoded = serde_json::to_string(&identity).unwrap();
+        let decoded: Identity = serde_json::from_str(&encoded).unwrap();
+        assert!(allows_http(&decoded));
+        assert!(hub_origin_with_policy(&decoded.hub, allows_http(&decoded)).is_ok());
     }
 }

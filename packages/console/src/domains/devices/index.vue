@@ -1,6 +1,6 @@
 ﻿<script setup lang="ts">
 import { computed, reactive, ref, shallowRef } from 'vue'
-import { Laptop, RefreshCw, Server, Terminal } from 'lucide-vue-next'
+import { Download, Laptop, RefreshCw, Server, Terminal } from 'lucide-vue-next'
 import { actOnDeviceNode, availableOperations, type DeviceNode, type DeviceNodesSnapshot } from '../../lib/deviceNodes'
 import type { EnrollmentDevice, EnrollmentInvite, EnrollmentKind, EnrollmentSnapshot } from '../../lib/enrollmentApi'
 import { allowsInsecureHttp } from '../../lib/workspace'
@@ -22,7 +22,18 @@ const busy = ref(false)
 const actionError = shallowRef<unknown>()
 const invite = shallowRef<EnrollmentInvite>()
 const copied = ref(false)
+const macFixCopied = ref(false)
 const codes = reactive<Record<string, string>>(Object.create(null))
+const defaultReleaseBase = 'https://github.com/WoJiSama/shiloh-core/releases/latest/download'
+const releasesPageUrl = 'https://github.com/WoJiSama/shiloh-core/releases/latest'
+const macFixCommand = 'xattr -cr "/Applications/Shiloh Desktop.app"'
+const downloadBaseUrl = computed(() => enrollment.value?.desktopDownloadBaseUrl || defaultReleaseBase)
+const downloadTargets = computed(() => [
+  { id: 'macos-arm', label: 'devices.downloadMacArm' as const, href: `${downloadBaseUrl.value}/shiloh-desktop-macos-aarch64.dmg` },
+  { id: 'macos-intel', label: 'devices.downloadMacIntel' as const, href: `${downloadBaseUrl.value}/shiloh-desktop-macos-x86_64.dmg` },
+  { id: 'windows', label: 'devices.downloadWin' as const, href: `${downloadBaseUrl.value}/shiloh-desktop-windows-x86_64.exe` },
+  { id: 'linux', label: 'devices.downloadLinux' as const, href: `${downloadBaseUrl.value}/shiloh-desktop-linux-x86_64.deb` },
+])
 const statusLabels = {
   pending: 'status.pending', approved: 'devices.approved', revoked: 'devices.revoked', expired: 'devices.expired', denied: 'devices.denied',
 } as const
@@ -74,6 +85,25 @@ function copy(text: string) {
   })
 }
 
+function copyMacFix() {
+  return perform(async () => {
+    await navigator.clipboard.writeText(macFixCommand)
+    macFixCopied.value = true
+  })
+}
+
+function downloadBootstrap() {
+  const bootstrap = invite.value?.bootstrap
+  if (!bootstrap || bootstrap.expiresAt <= Date.now()) return
+  const blob = new Blob([JSON.stringify(bootstrap, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'shiloh-enrollment.json'
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 function canUpgrade(node: DeviceNode) {
   return nodeData.value && availableOperations(node, nodeData.value, Date.now()).some((operation) => operation.id === 'upgrade')
 }
@@ -120,8 +150,31 @@ function approveUpgrade(node: DeviceNode) {
       <p class="domain-muted">{{ t('devices.expires', { time: formatDate(locale, invite.bootstrap.expiresAt) }) }}</p>
       <RawContent :text="invite.command ?? invite.deepLink" />
       <div class="domain-actions">
-        <button type="button" class="domain-button" :disabled="busy || invite.bootstrap.expiresAt <= Date.now()" @click="copy(invite.command ?? invite.deepLink)">{{ t(invite.command ? 'devices.copyCommand' : 'devices.copyInvitation') }}</button>
+        <button type="button" class="domain-button" data-tone="brand" :disabled="busy || invite.bootstrap.expiresAt <= Date.now()" @click="copy(invite.command ?? invite.deepLink)">{{ t(invite.command ? 'devices.copyCommand' : 'devices.copyInvitation') }}</button>
+        <button v-if="!invite.command" type="button" class="domain-button" :disabled="busy || invite.bootstrap.expiresAt <= Date.now()" @click="downloadBootstrap"><Download :size="14" />{{ t('devices.downloadJson') }}</button>
         <p v-if="copied" class="domain-muted" role="status">{{ t('devices.copied') }}</p>
+      </div>
+    </article>
+    <article class="sh-card domain-section">
+      <div class="domain-row domain-split">
+        <div>
+          <h2>{{ t('devices.downloadTitle') }}</h2>
+          <p class="domain-muted">{{ t('devices.downloadSubtitle') }}</p>
+        </div>
+        <a :href="releasesPageUrl" target="_blank" rel="noopener noreferrer" class="domain-button">{{ t('devices.downloadReleases') }}</a>
+      </div>
+      <div class="domain-actions">
+        <a v-for="target in downloadTargets" :key="target.id" :href="target.href" target="_blank" rel="noopener noreferrer" class="domain-button" :data-tone="target.id === 'macos-arm' ? 'brand' : undefined">
+          <Download :size="14" />{{ t(target.label) }}
+        </a>
+      </div>
+      <p class="domain-muted">{{ t('devices.pairSteps') }}</p>
+      <div class="device-mac-tip domain-stack">
+        <p class="domain-muted">{{ t('devices.macUnsignedHint') }}</p>
+        <div class="domain-actions">
+          <RawContent :text="macFixCommand" />
+          <button type="button" class="domain-button" :disabled="busy" @click="copyMacFix">{{ t(macFixCopied ? 'devices.macFixCopied' : 'devices.copyMacFix') }}</button>
+        </div>
       </div>
     </article>
     <div class="domain-columns-even">
@@ -196,4 +249,5 @@ function approveUpgrade(node: DeviceNode) {
 <style scoped>
 .device-total { font-size: 25px; }
 .device-row { border: 1px solid var(--sh-border); border-radius: 8px; padding: 10px; }
+.device-mac-tip { border-top: 1px dashed var(--sh-border); padding-top: 10px; }
 </style>
