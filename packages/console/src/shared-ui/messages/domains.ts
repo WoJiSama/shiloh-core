@@ -57,7 +57,14 @@
   "sessions.messageCount": "{count} 条消息",
   "sessions.unverified": "仅索引",
   "sessions.verified": "设备已验证",
-  "sessions.stopConfirm": "停止此执行？"
+  "sessions.stopConfirm": "停止此执行？",
+  "sessions.discoverNoDevices": "扫描完成：当前还没有在线设备。先接入你的电脑或服务器，即可在这里发现并接管实时会话。",
+  "sessions.discoverNoneFound": "扫描完成：已检查在线设备，暂未发现进行中的会话。你可以前往编排工作流发起执行。",
+  "sessions.discoverFound": "扫描完成：发现 {count} 个活跃会话。",
+  "sessions.emptyGuide": "还没有已接入设备的实时会话。先添加一台设备，或通过工作流发起执行。",
+  "sessions.emptySelectGuide": "当前没有可查看的会话。接入你的电脑或服务器后，设备上的实时会话与工作流进度会显示在这里。",
+  "sessions.connectDevice": "添加设备",
+  "sessions.openWorkflows": "编排工作流"
 } as const
 
 export const enUS = {
@@ -119,5 +126,12 @@ export const enUS = {
   "sessions.messageCount": "{count} messages",
   "sessions.unverified": "Index only",
   "sessions.verified": "Device verified",
-  "sessions.stopConfirm": "Stop this execution?"
+  "sessions.stopConfirm": "Stop this execution?",
+  "sessions.discoverNoDevices": "Scan complete: no devices are online yet. Connect a computer or server first to discover live sessions here.",
+  "sessions.discoverNoneFound": "Scan complete: checked online devices, no active sessions found yet. Start a workflow run to watch live output here.",
+  "sessions.discoverFound": "Scan complete: found {count} active sessions.",
+  "sessions.emptyGuide": "No live device sessions yet. Add a device first or start a workflow run.",
+  "sessions.emptySelectGuide": "No session to inspect yet. Once you connect a computer or server, its live sessions and workflow progress will appear here.",
+  "sessions.connectDevice": "Add device",
+  "sessions.openWorkflows": "Open workflows"
 } as const satisfies Record<keyof typeof zhCN, string>

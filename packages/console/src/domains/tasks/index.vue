@@ -237,14 +237,27 @@ const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'task
         <aside class="sh-card domain-section">
           <h2>{{ t(tabLabels[tab]) }}</h2>
           <p v-if="loading && !data" class="domain-muted" role="status">{{ t('common.loading') }}</p>
-          <p v-else-if="!rows.length" class="domain-empty">{{ t('common.empty') }}</p>
+          <div v-else-if="!rows.length" class="domain-empty-box">
+            <p>{{ t(tab === 'approvals' ? 'tasks.emptyApprovals' : 'tasks.emptyAll') }}</p>
+            <div class="domain-actions">
+              <button v-if="tab !== 'approvals'" class="domain-button" data-tone="brand" type="button" @click="selectTab('workflows')">{{ t('tasks.workflows') }}</button>
+              <button v-if="!scopeQuery && tab !== 'approvals'" class="domain-button" type="button" @click="createDialog?.showModal()"><Plus :size="14" />{{ t('tasks.create') }}</button>
+            </div>
+          </div>
           <button v-for="task in rows" :key="task.taskId" class="domain-list-item" type="button" :aria-pressed="selected?.taskId === task.taskId" @click="selectedId = task.taskId">
             <strong class="domain-truncate">{{ task.workspaceId }}</strong>
             <span class="domain-row domain-split"><span class="domain-muted">{{ formatRelativeTime(locale, task.createdAt) }}</span><span class="domain-badge">{{ t(taskStatus(task.status)) }}</span></span>
           </button>
         </aside>
         <article class="sh-card domain-section">
-          <p v-if="!selected" class="domain-empty">{{ t('tasks.select') }}</p>
+          <div v-if="!selected && !rows.length" class="domain-empty-box">
+            <p>{{ t('tasks.emptyDetailGuide') }}</p>
+            <div class="domain-actions">
+              <button class="domain-button" data-tone="brand" type="button" @click="selectTab('workflows')">{{ t('tasks.workflows') }}</button>
+              <RouterLink class="domain-button" to="/devices">{{ t('overview.addDevice') }}</RouterLink>
+            </div>
+          </div>
+          <p v-else-if="!selected" class="domain-empty">{{ t('tasks.select') }}</p>
           <template v-else>
             <header class="domain-header">
               <div><h2 class="domain-wrap">{{ selected.workspaceId }}</h2><p class="domain-muted domain-wrap">{{ selected.taskId }}</p></div>
@@ -279,7 +292,10 @@ const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'task
       <header class="domain-header"><h2>{{ t('tasks.rules') }}</h2><button v-if="automation" class="domain-button" type="button" @click="edit()"><CalendarClock :size="15" />{{ t('tasks.addIdle') }}</button></header>
       <p v-if="automationError" class="domain-error" role="alert">{{ publicError(locale, automationError) }}</p>
       <p v-else-if="automationLoading && !automation" class="domain-muted" role="status">{{ t('common.loading') }}</p>
-      <p v-else-if="!automation?.rules.length" class="domain-empty">{{ t('common.empty') }}</p>
+      <div v-else-if="!automation?.rules.length" class="domain-empty-box">
+        <p>{{ t('tasks.emptyRules') }}</p>
+        <button v-if="automation" class="domain-button" data-tone="brand" type="button" @click="edit()"><CalendarClock :size="15" />{{ t('tasks.addIdle') }}</button>
+      </div>
       <div v-for="item in automation?.rules" :key="item.id" class="run-card domain-stack">
         <div class="domain-row domain-split"><h3>{{ item.id }}</h3><span class="domain-badge" :data-tone="item.approved ? 'ok' : 'warn'">{{ t(item.approved ? 'common.on' : 'status.pending') }}</span></div>
         <p class="domain-muted domain-wrap">{{ t(ruleLabels[item.source.kind]) }} · {{ item.repositoryId }} · {{ item.targetRef }}</p>

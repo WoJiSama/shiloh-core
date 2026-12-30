@@ -3,7 +3,7 @@ import { createPlatformPlugins } from './platformPlugins.js'
 import { existsSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { AGENT_CONSOLE_SERVICES, type AgentConsoleJson } from '../../../packages/core/contracts/agentConsole.js'
+import { AGENT_CONSOLE_SERVICES, AgentConsoleError, type AgentConsoleJson } from '../../../packages/core/contracts/agentConsole.js'
 import { databaseUrl } from '../../../packages/core/storage-sql/sql/infrastructure/database.js'
 import { isStandaloneConfigDatabase, nextStandaloneConfigDatabaseContent } from './standaloneAgentConfigDatabase.js'
 import { checkStandaloneAgentConfigDatabaseDestination, publishStandaloneAgentConfigDatabase, readStandaloneAgentSourceSnapshot, isStandaloneAgentSourceSnapshotCurrent } from './standaloneAgentConfigSources.js'
@@ -117,6 +117,25 @@ export async function openStandardHost(config: FullConfig | ReturnType<typeof re
         scope:s.scope,status:'available',effect:s.method==='GET'?'read':'write',reason:''}))}))
     read('jarvis.devices.read',()=>({devices:platform.devices.status()}))
     read('tasks.list',async()=>({tasks:await platform.executions.recentTaskCenter(identity),sessions:(await platform.inbox()).sessions,selfDeviceId:identity.deviceId}))
+    const taskActionDef = AGENT_CONSOLE_SERVICES.find(s => s.operation === 'tasks.action')!
+    services.push({
+      ...taskActionDef,
+      async handle(request, ctx) {
+        if (ctx.principal.via === 'token') throw new AgentConsoleError('forbidden')
+        const body = request.body && typeof request.body === 'object' && !Array.isArray(request.body)
+          ? request.body as Record<string, AgentConsoleJson> : undefined
+        const action = typeof body?.action === 'string' ? body.action : ''
+        if (!action) throw new AgentConsoleError('invalid_request')
+        const actor = await platform.auth.authenticatedOwner('console', ctx.principal.id, ctx.signal)
+        await platform.auth.authorize(actor, action === 'discover' ? 'read' : 'write', { kind: 'agent', id: identity.agentId })
+        ctx.ensureCurrent()
+        if (action === 'discover') {
+          const { sessions } = await platform.inbox()
+          return { kind: 'json', value: { ok: true, discovered: sessions.length, onlineDevices: platform.devices.online().length } }
+        }
+        throw new AgentConsoleError('unavailable')
+      },
+    })
     read('nodes.list',()=>platform.nodes.list())
     services.push(...platform.enrollment.services(!!settings.containerSetup))
     read('account-pool.read',async()=>{

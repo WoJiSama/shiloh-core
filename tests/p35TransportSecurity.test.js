@@ -136,6 +136,13 @@ test('platform transport security switch defaults off, enforces explicit confirm
     })
     assert.equal(proxiedNodes.status, 200)
     assert.ok(Array.isArray(proxiedNodes.json.nodes))
+
+    // 8. Task center session discovery succeeds for owner console session instead of 403
+    const discoverRes = await req('/api/task-center/action', { action: 'discover' })
+    assert.equal(discoverRes.status, 200)
+    assert.equal(discoverRes.json.ok, true)
+    assert.equal(discoverRes.json.discovered, 0)
+    assert.equal(discoverRes.json.onlineDevices, 0)
   } finally {
     await host?.close()
     rmSync(dir, { recursive: true, force: true })

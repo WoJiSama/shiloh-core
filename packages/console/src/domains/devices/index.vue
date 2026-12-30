@@ -134,7 +134,13 @@ function approveUpgrade(node: DeviceNode) {
         <p v-else-if="nodeError" class="domain-error" role="alert">{{ publicError(locale, nodeError) }}</p>
         <p v-else-if="insecureHttp && insecureAllowed" class="domain-muted">{{ t('devices.insecureActive') }}</p>
         <p v-else-if="nodeLoading && !nodeData" class="domain-muted" role="status">{{ t('common.loading') }}</p>
-        <p v-else-if="!nodeData?.nodes.length" class="domain-empty">{{ t('common.empty') }}</p>
+        <div v-else-if="!nodeData?.nodes.length" class="domain-empty-box">
+          <p>{{ t('devices.emptyNodes') }}</p>
+          <div class="domain-actions">
+            <button v-if="enrollment && (enrollment.managedBy !== 'platform' || enrollment.endpoint)" type="button" class="domain-button" data-tone="brand" :disabled="busy" @click="newInvite('Desktop')">{{ t('devices.invite') }}</button>
+            <RouterLink to="/devices/access" class="domain-button">{{ t('devices.manage') }}</RouterLink>
+          </div>
+        </div>
         <div v-for="node in nodeData?.nodes" :key="node.deviceId" class="device-row domain-stack">
           <div class="domain-row domain-split">
             <div><h3 class="domain-wrap">{{ node.name }}</h3><p class="domain-muted domain-wrap">{{ [node.platform, node.deviceId].filter(Boolean).join(' · ') }}</p></div>
@@ -170,7 +176,9 @@ function approveUpgrade(node: DeviceNode) {
             <p class="domain-muted">{{ t('devices.endpointMissing') }}</p>
             <div><RouterLink to="/settings#transport-security" class="domain-button">{{ t('devices.openTransportSettings') }}</RouterLink></div>
           </div>
-          <p v-if="!visibleEnrollment.length" class="domain-empty">{{ t('common.empty') }}</p>
+          <div v-if="!visibleEnrollment.length" class="domain-empty-box">
+            <p>{{ t('devices.emptyEnrollment') }}</p>
+          </div>
           <div v-for="device in visibleEnrollment" :key="device.deviceId" class="device-row domain-stack">
             <div class="domain-row domain-split"><h3>{{ device.name }}</h3><span class="domain-badge">{{ t(statusLabels[device.status]) }}</span></div>
             <form v-if="device.status === 'pending' && device.expiresAt > Date.now()" class="domain-stack" @submit.prevent="decide(device, 'approve')">

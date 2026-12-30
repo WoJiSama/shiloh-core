@@ -1,11 +1,11 @@
 ﻿<script setup lang="ts">
 import { computed } from 'vue'
-import { ArrowUpRight, CheckCircle2, ClipboardList, Monitor, Radio } from 'lucide-vue-next'
+import { ArrowUpRight, CheckCircle2, ClipboardList, Monitor, Plus, Radio, Sparkles, Workflow } from 'lucide-vue-next'
 import type { CenterTask } from '../../lib/taskCenterApi'
 import type { DeviceNodesSnapshot } from '../../lib/deviceNodes'
 import { formatRelativeTime, QuotaRing, useUiPreferences } from '../../shared-ui'
 import { publicError, taskStatus, useDomainResource } from '../resource'
-import { poolPath, poolTag, quotaTiles, tileQuota, type Pool } from '../models/pool'
+import { matchesFilter, poolPath, poolTag, quotaTiles, tileQuota, type Pool } from '../models/pool'
 import '../domain.css'
 
 const { locale, t } = useUiPreferences()
@@ -20,15 +20,50 @@ const approvals = computed(() => tasks.value.filter((task) => task.status === 'p
 const running = computed(() => tasks.value.filter((task) => task.status === 'queued' || task.status === 'running'))
 const unfinished = computed(() => tasks.value.filter((task) => ['pending', 'queued', 'running', 'failed', 'unknown'].includes(task.status)))
 const online = computed(() => devices.value?.nodes.filter((node) => node.online).length)
+const deviceCount = computed(() => devices.value?.nodes.length ?? 0)
+const poolEntryCount = computed(() => pool.value?.entries.length ?? 0)
+const showOnboarding = computed(() =>
+  Boolean((devices.value && deviceCount.value === 0) || (work.value && tasks.value.length === 0))
+)
+function tileCount(id: (typeof quotaTiles)[number]['id']) {
+  return pool.value ? pool.value.entries.filter((entry) => matchesFilter(entry, id)).length : 0
+}
 const stats = computed(() => [
   { label: t('overview.active'), icon: Radio, count: work.value && running.value.length, to: { path: '/tasks', query: { view: 'all' } }, tone: 'brand' },
   { label: t('overview.approvals'), icon: ClipboardList, count: work.value && decisions.value && approvals.value.length + conversationApprovals.value.length, to: { path: '/tasks', query: { view: 'approvals' } }, tone: 'warn' },
   { label: t('overview.devices'), icon: Monitor, count: online.value, to: '/devices', tone: 'ok' },
 ])
 const sections = computed(() => [
-  { label: t('overview.openWork'), list: unfinished.value, to: '/tasks', icon: CheckCircle2 },
-  { label: t('overview.active'), list: running.value, to: '/tasks', icon: Radio },
-  { label: t('overview.approvals'), conversations: conversationApprovals.value, list: approvals.value, to: { path: '/tasks', query: { view: 'approvals' } }, icon: ClipboardList },
+  {
+    id: 'openWork' as const,
+    label: t('overview.openWork'),
+    list: unfinished.value,
+    to: '/tasks',
+    icon: CheckCircle2,
+    emptyText: t('overview.emptyOpenWork'),
+    primary: { label: t('overview.workspaceLink'), to: '/workspace' },
+    secondary: { label: t('overview.viewSessions'), to: '/sessions' },
+  },
+  {
+    id: 'active' as const,
+    label: t('overview.active'),
+    list: running.value,
+    to: '/tasks',
+    icon: Radio,
+    emptyText: t('overview.emptyActive'),
+    primary: { label: t('overview.newWorkflow'), to: { path: '/tasks', query: { view: 'workflows' } } },
+    secondary: { label: t('overview.newTask'), to: '/tasks' },
+  },
+  {
+    id: 'approvals' as const,
+    label: t('overview.approvals'),
+    conversations: conversationApprovals.value,
+    list: approvals.value,
+    to: { path: '/tasks', query: { view: 'approvals' } },
+    icon: ClipboardList,
+    emptyText: t('overview.emptyApprovals'),
+    primary: { label: t('overview.viewRules'), to: { path: '/tasks', query: { view: 'rules' } } },
+  },
 ])
 </script>
 
@@ -36,8 +71,55 @@ const sections = computed(() => [
   <section class="domain">
     <header class="domain-header">
       <div><h1>{{ t('nav.overview') }}</h1><p>{{ t('overview.description') }}</p></div>
-      <RouterLink class="domain-button" data-tone="brand" to="/workspace">{{ t('overview.workspaceLink') }}<ArrowUpRight :size="15" /></RouterLink>
+      <div class="domain-actions">
+        <RouterLink class="domain-button" to="/devices"><Plus :size="15" />{{ t('overview.addDevice') }}</RouterLink>
+        <RouterLink class="domain-button" data-tone="brand" to="/workspace">{{ t('overview.workspaceLink') }}<ArrowUpRight :size="15" /></RouterLink>
+      </div>
     </header>
+    <article v-if="showOnboarding" class="sh-card domain-section onboarding-card">
+      <header class="domain-header">
+        <div>
+          <h2 class="domain-row"><Sparkles :size="16" />{{ t('overview.getStarted') }}</h2>
+          <p class="domain-muted">{{ t('overview.getStartedDesc') }}</p>
+        </div>
+      </header>
+      <div class="onboarding-steps">
+        <div class="onboarding-step">
+          <div class="domain-row domain-split">
+            <h3>{{ t('overview.stepDeviceTitle') }}</h3>
+            <span class="domain-badge" :data-tone="deviceCount > 0 ? 'ok' : 'brand'">{{ t(deviceCount > 0 ? 'overview.stepDone' : 'overview.stepPending') }}</span>
+          </div>
+          <p class="domain-muted">{{ t('overview.stepDeviceDesc') }}</p>
+          <div class="domain-actions">
+            <RouterLink class="domain-button" :data-tone="deviceCount === 0 ? 'brand' : undefined" to="/devices"><Plus :size="14" />{{ t('overview.addDevice') }}</RouterLink>
+            <RouterLink class="domain-button" to="/devices/access">{{ t('overview.deviceAccess') }}</RouterLink>
+          </div>
+        </div>
+        <div class="onboarding-step">
+          <div class="domain-row domain-split">
+            <h3>{{ t('overview.stepModelsTitle') }}</h3>
+            <span class="domain-badge" :data-tone="poolEntryCount > 0 ? 'ok' : 'warn'">
+              {{ poolEntryCount > 0 ? t('overview.configuredCount', { count: poolEntryCount }) : t('overview.stepPending') }}
+            </span>
+          </div>
+          <p class="domain-muted">{{ t('overview.stepModelsDesc') }}</p>
+          <div class="domain-actions">
+            <RouterLink class="domain-button" to="/models">{{ t('overview.modelsLink') }}<ArrowUpRight :size="14" /></RouterLink>
+          </div>
+        </div>
+        <div class="onboarding-step">
+          <div class="domain-row domain-split">
+            <h3>{{ t('overview.stepWorkTitle') }}</h3>
+            <span class="domain-badge" :data-tone="tasks.length > 0 ? 'ok' : undefined">{{ t(tasks.length > 0 ? 'overview.stepDone' : 'overview.stepPending') }}</span>
+          </div>
+          <p class="domain-muted">{{ t('overview.stepWorkDesc') }}</p>
+          <div class="domain-actions">
+            <RouterLink class="domain-button" to="/workspace">{{ t('overview.workspaceLink') }}</RouterLink>
+            <RouterLink class="domain-button" :to="{ path: '/tasks', query: { view: 'workflows' } }"><Workflow :size="14" />{{ t('overview.newWorkflow') }}</RouterLink>
+          </div>
+        </div>
+      </div>
+    </article>
     <div class="domain-metrics">
       <RouterLink v-for="stat in stats" :key="stat.label" :to="stat.to" class="sh-card domain-section overview-link">
         <div class="domain-row domain-split"><span class="domain-badge stat-icon" :data-tone="stat.tone"><component :is="stat.icon" :size="17" /></span><ArrowUpRight :size="14" /></div>
@@ -51,7 +133,10 @@ const sections = computed(() => [
       <div class="domain-metrics">
         <RouterLink v-for="tile in quotaTiles" :key="tile.id" :to="{ path: '/models', query: { provider: tile.id } }" class="domain-row overview-link overview-ring">
           <QuotaRing :value="tileQuota(pool, tile.id)" :label="t(tile.label)" :tone="tile.tone" />
-          <strong>{{ t(tile.label) }}</strong>
+          <div class="ring-meta">
+            <strong>{{ t(tile.label) }}</strong>
+            <span v-if="pool" class="domain-muted">{{ tileCount(tile.id) > 0 ? t('overview.configuredCount', { count: tileCount(tile.id) }) : t('overview.setupHint') }}</span>
+          </div>
         </RouterLink>
       </div>
     </article>
@@ -64,7 +149,13 @@ const sections = computed(() => [
         <p v-if="workError" class="domain-error" role="alert">{{ publicError(locale, workError) }}</p>
         <p v-else-if="workLoading && !work" role="status" class="domain-muted">{{ t('common.loading') }}</p>
         <p v-else-if="section.conversations && decisionsError" class="domain-error" role="alert">{{ publicError(locale, decisionsError) }}</p>
-        <p v-else-if="!section.list.length && !section.conversations?.length" class="domain-empty">{{ t('common.empty') }}</p>
+        <div v-else-if="!section.list.length && !section.conversations?.length" class="domain-empty-box">
+          <p>{{ section.emptyText }}</p>
+          <div class="domain-actions">
+            <RouterLink class="domain-button" :to="section.primary.to">{{ section.primary.label }}</RouterLink>
+            <RouterLink v-if="section.secondary" class="domain-button" :to="section.secondary.to">{{ section.secondary.label }}</RouterLink>
+          </div>
+        </div>
         <RouterLink v-for="item in section.conversations?.slice(0, 5)" :key="'conversation:' + item.id" :to="section.to" class="domain-row overview-link overview-item">
           <span class="domain-truncate">{{ item.title }}</span>
         </RouterLink>
@@ -80,7 +171,13 @@ const sections = computed(() => [
         </header>
         <p v-if="devicesError" class="domain-error" role="alert">{{ publicError(locale, devicesError) }}</p>
         <p v-else-if="devicesLoading && !devices" role="status" class="domain-muted">{{ t('common.loading') }}</p>
-        <p v-else-if="!devices?.nodes.length" class="domain-empty">{{ t('common.empty') }}</p>
+        <div v-else-if="!devices?.nodes.length" class="domain-empty-box">
+          <p>{{ t('overview.emptyDevices') }}</p>
+          <div class="domain-actions">
+            <RouterLink class="domain-button" data-tone="brand" to="/devices"><Plus :size="14" />{{ t('overview.addDevice') }}</RouterLink>
+            <RouterLink class="domain-button" to="/devices/access">{{ t('overview.deviceAccess') }}</RouterLink>
+          </div>
+        </div>
         <div v-for="device in devices?.nodes.slice(0, 5)" :key="device.deviceId" class="domain-row domain-split overview-item">
           <div class="domain-truncate">{{ device.name }}<span class="domain-muted"> · {{ device.platform }}</span></div>
           <span class="domain-badge" :data-tone="device.online ? 'ok' : undefined">{{ t(device.online ? 'common.online' : 'common.offline') }}</span>
@@ -97,4 +194,9 @@ const sections = computed(() => [
 .stat-icon { padding: 7px; border-radius: 8px; }
 .stat-value { font-size: 27px; line-height: 1; }
 .overview-ring, .overview-item { padding: 10px; border: 1px solid var(--sh-border); border-radius: 8px; }
+.ring-meta { display: grid; gap: 2px; min-width: 0; }
+.onboarding-card { background: linear-gradient(180deg, var(--sh-brand-soft) 0%, var(--sh-card) 100%); border-color: var(--sh-brand-border); }
+.onboarding-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.onboarding-step { display: grid; gap: 10px; align-content: space-between; padding: 12px; border: 1px solid var(--sh-border); border-radius: 10px; background: var(--sh-card); }
+@media (max-width: 960px) { .onboarding-steps { grid-template-columns: minmax(0, 1fr); } }
 </style>

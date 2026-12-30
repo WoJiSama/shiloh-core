@@ -33,7 +33,9 @@
   "devices.secureGuide": "当前通过明文公网 HTTP 访问，节点管理已暂停。推荐使用免费 HTTPS（支持免费 IP 证书，无需买域名），或前往「系统设置」开启明文 HTTP 模式。",
   "devices.endpointMissing": "暂未配置中枢接入地址，无法生成设备邀请。推荐配置免费 HTTPS 证书，或前往「系统设置」填写接入地址并按需开启明文 HTTP 模式。",
   "devices.openTransportSettings": "前往安全设置 / 免费 HTTPS 教程",
-  "devices.insecureActive": "当前处于非加密 HTTP 模式，建议尽快切换免费 HTTPS 证书。"
+  "devices.insecureActive": "当前处于非加密 HTTP 模式，建议尽快切换免费 HTTPS 证书。",
+  "devices.emptyNodes": "还没有已连接的设备。在上方点击「生成连接邀请」接入桌面客户端或 Linux 节点，或进入高级管理添加 SSH 服务器。",
+  "devices.emptyEnrollment": "暂无待核对或已登记的设备。生成连接邀请并在目标设备发起登记后，会出现在这里。"
 } as const
 
 export const enUS = {
@@ -71,5 +73,7 @@ export const enUS = {
   "devices.secureGuide": "Opened over plain public HTTP, so device node management is paused. Set up free HTTPS (free IP certs require no domain) or enable plaintext HTTP mode in Settings.",
   "devices.endpointMissing": "Hub public origin is not configured yet, so connection invitations cannot be issued. Set up free HTTPS or configure the origin and HTTP mode in Settings.",
   "devices.openTransportSettings": "Security settings & free HTTPS guide",
-  "devices.insecureActive": "Plaintext HTTP mode is enabled. Switch to free HTTPS when ready."
+  "devices.insecureActive": "Plaintext HTTP mode is enabled. Switch to free HTTPS when ready.",
+  "devices.emptyNodes": "No devices connected yet. Create a connection invitation above for a desktop client or host agent, or open Advanced device management for SSH.",
+  "devices.emptyEnrollment": "No device registrations yet. Create an invitation and start enrollment on your target device to review it here."
 } as const satisfies Record<keyof typeof zhCN, string>

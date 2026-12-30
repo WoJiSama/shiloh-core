@@ -1,6 +1,6 @@
 ﻿<script setup lang="ts">
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
-import { Eye, Radio, RefreshCw, Send } from 'lucide-vue-next'
+import { Eye, Plus, Radio, RefreshCw, Send, Workflow } from 'lucide-vue-next'
 import type { CenterTask, SessionKey, SessionMessage, TaskSession } from '../../lib/taskCenterApi'
 import { consoleTransport } from '../../lib/consoleTransport'
 import { formatRelativeTime, RawContent, useUiPreferences } from '../../shared-ui'
@@ -24,6 +24,7 @@ const includeHidden = ref(false)
 const prompt = ref('')
 const busy = ref(false)
 const actionError = shallowRef<unknown>()
+const discoverNotice = ref('')
 const history = ref<SessionMessage[]>([])
 const live = ref<LiveEntry[]>([])
 const cursor = shallowRef<Cursor>()
@@ -97,12 +98,19 @@ async function run(work: () => Promise<void>) {
   }
 }
 
-function action<T>(body: object): Promise<T> {
-  return post<T>(path + '/action', body, [tag])
+function action<T>(body: object, extraTags: string[] = []): Promise<T> {
+  return post<T>(path + '/action', body, [tag, ...extraTags])
 }
 
 function discover() {
-  return run(async () => { await action({ action: 'discover' }) })
+  discoverNotice.value = ''
+  return run(async () => {
+    const result = await action<{ discovered?: number; onlineDevices?: number }>({ action: 'discover' }, ['platform-inbox'])
+    const count = result?.discovered ?? sessions.value.length
+    if (count > 0) discoverNotice.value = t('sessions.discoverFound', { count })
+    else if (result?.onlineDevices === 0) discoverNotice.value = t('sessions.discoverNoDevices')
+    else discoverNotice.value = t('sessions.discoverNoneFound')
+  })
 }
 
 function setConsent(revoke: boolean) {
@@ -251,6 +259,13 @@ const sectionLabels: Record<string, 'sessions.tool' | 'sessions.files'> = {
       </div>
     </header>
     <p v-if="error || actionError" class="domain-error" role="alert">{{ publicError(locale, actionError ?? error) }}</p>
+    <div v-else-if="discoverNotice" class="domain-empty-box" role="status">
+      <p>{{ discoverNotice }}</p>
+      <div class="domain-actions">
+        <RouterLink class="domain-button" data-tone="brand" to="/devices"><Plus :size="14" />{{ t('sessions.connectDevice') }}</RouterLink>
+        <RouterLink class="domain-button" :to="{ path: '/tasks', query: { view: 'workflows' } }"><Workflow :size="14" />{{ t('sessions.openWorkflows') }}</RouterLink>
+      </div>
+    </div>
     <article v-if="workflowSessions.length" class="sh-card domain-section">
       <h2>{{ t('workbench.workflowSessions') }}</h2>
       <div v-for="session in workflowSessions" :key="session.id" class="domain-row domain-split">
@@ -263,7 +278,10 @@ const sectionLabels: Record<string, 'sessions.tool' | 'sessions.files'> = {
         <h2>{{ t('sessions.list') }}</h2>
         <label class="domain-muted"><input v-model="includeHidden" type="checkbox" /> {{ t('sessions.showArchived') }}</label>
         <p v-if="loading && !data" class="domain-muted" role="status">{{ t('common.loading') }}</p>
-        <p v-else-if="!sessions.length" class="domain-empty">{{ t('sessions.empty') }}</p>
+        <div v-else-if="!sessions.length" class="domain-empty-box">
+          <p>{{ t('sessions.emptyGuide') }}</p>
+          <RouterLink class="domain-button" data-tone="brand" to="/devices"><Plus :size="14" />{{ t('sessions.connectDevice') }}</RouterLink>
+        </div>
         <button
           v-for="session in sessions" :key="identifier(session)" type="button" class="domain-list-item"
           :aria-pressed="identifier(session) === selection" @click="selectedId = identifier(session)"
@@ -274,7 +292,14 @@ const sectionLabels: Record<string, 'sessions.tool' | 'sessions.files'> = {
         </button>
       </aside>
       <article class="sh-card domain-section">
-        <p v-if="!selected" class="domain-empty">{{ t('sessions.select') }}</p>
+        <div v-if="!selected && !sessions.length" class="domain-empty-box">
+          <p>{{ t('sessions.emptySelectGuide') }}</p>
+          <div class="domain-actions">
+            <RouterLink class="domain-button" data-tone="brand" to="/devices"><Plus :size="14" />{{ t('sessions.connectDevice') }}</RouterLink>
+            <RouterLink class="domain-button" :to="{ path: '/tasks', query: { view: 'workflows' } }"><Workflow :size="14" />{{ t('sessions.openWorkflows') }}</RouterLink>
+          </div>
+        </div>
+        <p v-else-if="!selected" class="domain-empty">{{ t('sessions.select') }}</p>
         <template v-else>
           <header class="domain-header">
             <div><h2>{{ selected.provider }}</h2><p class="domain-muted domain-wrap">{{ selected.deviceId }}</p></div>

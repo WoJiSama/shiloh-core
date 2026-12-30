@@ -43,7 +43,11 @@ export const zhCN = {
   "tasks.webhook": "Webhook",
   "tasks.idle": "空闲额度",
   "tasks.ruleConfirm": "确认更改此规则的授权？",
-  "tasks.deliveries": "触发记录"
+  "tasks.deliveries": "触发记录",
+  "tasks.emptyAll": "还没有任务记录。你可以点击新建任务，或前往工作流编排创建自动化流水线。",
+  "tasks.emptyApprovals": "暂无待处理的任务审批。",
+  "tasks.emptyRules": "还没有配置自动触发规则。你可以添加空闲额度规则，在额度重置前自动安排待办任务。",
+  "tasks.emptyDetailGuide": "暂无可查看的任务。可以先接入设备，或直接用泳道画布编排你的第一个工作流。"
 } as const
 
 export const enUS = {
@@ -91,5 +95,9 @@ export const enUS = {
   "tasks.webhook": "Webhook",
   "tasks.idle": "Idle quota",
   "tasks.ruleConfirm": "Change approval for this rule?",
-  "tasks.deliveries": "Trigger history"
+  "tasks.deliveries": "Trigger history",
+  "tasks.emptyAll": "No tasks yet. Create a new task or compose a multi-step pipeline in Workflows.",
+  "tasks.emptyApprovals": "No pending task approvals right now.",
+  "tasks.emptyRules": "No automation rules configured yet. Add an idle quota rule to schedule work automatically.",
+  "tasks.emptyDetailGuide": "No tasks to inspect yet. Connect a device or compose your first workflow in the swimlane studio."
 } as const satisfies Record<keyof typeof zhCN, string>
