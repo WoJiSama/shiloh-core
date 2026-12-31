@@ -19,8 +19,24 @@ export const tables = {
 type RecordTable = typeof tables[keyof typeof tables]
 export const postings = 'p3_memory_postings'
 const guard = 'p3_memory_guard'
+// Keep the v28 migration table order immutable so existing SQL ledgers keep matching checksums
+// even after legacy loop/journal runtime code has been retired.
+const v28MemoryTableNames = [
+  tables.sessions,
+  tables.messages,
+  tables.entries,
+  tables.rules,
+  tables.generations,
+  tables.commitments,
+  tables.reconciliations,
+  'p3_memory_loops',
+  'p3_memory_journal',
+  tables.vibes,
+  tables.inner,
+  tables.imports,
+] as const
 export const memoryTables: readonly TableSpec[] = [
-  ...Object.values(tables).map(name => ({
+  ...v28MemoryTableNames.map(name => ({
     name, fields: recordFields, key: ['record_id'],
     indexes: [['agent_id', 'scene_id', 'event_ms'], ['record_state', 'event_ms']],
   })),
