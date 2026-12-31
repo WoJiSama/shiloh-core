@@ -14,7 +14,7 @@
   "devices.connected": "设备清单",
   "devices.workflowBusy": "正在执行工作流",
   "devices.workflowReady": "可以接收工作流任务",
-  "devices.workflowUnavailable": "当前连接不支持工作流",
+  "devices.workflowUnavailable": "已连接桌面管家（尚未配置本机工作流目录）",
   "devices.connectedAt": "连接于 {time}",
   "devices.disconnectedAt": "上次断开于 {time}",
   "devices.enrollment": "登记与授权",
@@ -42,6 +42,7 @@
   "devices.approveNow": "确认并批准接入",
   "devices.enablePetOnApprove": "同时启用桌宠与快捷控制",
   "devices.approvedSuccess": "已批准「{name}」接入，正在等待设备上线…",
+  "devices.approvedOnline": "「{name}」已上线并连接成功。",
   "devices.expiresIn": "剩余 {seconds} 秒",
   "devices.downloadTitle": "下载桌面客户端",
   "devices.downloadSubtitle": "安装 Shiloh Desktop 后即可接入当前中枢，支持远程会话、文件互传、剪贴板同步与桌面管家。",
@@ -51,7 +52,7 @@
   "devices.downloadLinux": "Linux (Debian/Ubuntu .deb)",
   "devices.downloadReleases": "全部版本 (GitHub Releases)",
   "devices.pairSteps": "接入步骤：1. 下载并安装对应系统的 Shiloh Desktop → 2. 点击上方「生成连接邀请」并复制邀请链接或 JSON → 3. 打开 Shiloh Desktop 直接粘贴邀请链接或 JSON（或点「从剪贴板粘贴」）即可连接，随后在本页顶部提示区输入 6 位验证码一键批准并启用桌宠。",
-  "devices.macUnsignedHint": "macOS 首次安装打开如提示“已损坏”或“无法验证开发者”，请将应用拖入「应用程序」后在终端运行一次下方命令放行（v0.2.0 及以上版本后续支持应用内一键更新，无需再次运行 xattr）：",
+  "devices.macUnsignedHint": "macOS 首次安装打开如提示“已损坏”或“无法验证开发者”，请将应用拖入「应用程序」后在终端运行一次下方命令放行（v0.2.0+ 支持应用内一键更新，无需再次运行 xattr）：",
   "devices.copyMacFix": "复制 macOS 放行命令",
   "devices.macFixCopied": "已复制放行命令",
   "devices.secure": "请通过安全连接管理 SSH 设备。",
@@ -60,7 +61,8 @@
   "devices.openTransportSettings": "前往安全设置 / 免费 HTTPS 教程",
   "devices.insecureActive": "当前处于非加密 HTTP 模式，建议尽快切换免费 HTTPS 证书。",
   "devices.emptyNodes": "还没有已连接的设备。在上方点击「生成连接邀请」接入桌面客户端或 Linux 节点，或进入高级管理添加 SSH 服务器。",
-  "devices.emptyEnrollment": "暂无待核对或已登记的设备。生成连接邀请并在目标设备发起登记后，会出现在这里。"
+  "devices.emptyEnrollment": "暂无待核对或已登记的设备。生成连接邀请并在目标设备发起登记后，会出现在这里。",
+  "devices.enrollmentHistory": "历史记录（{count} 条已撤销或已过期）"
 } as const
 
 export const enUS = {
@@ -79,7 +81,7 @@ export const enUS = {
   "devices.connected": "Connected devices",
   "devices.workflowBusy": "Running a workflow",
   "devices.workflowReady": "Can receive workflow tasks",
-  "devices.workflowUnavailable": "This connection does not support workflows",
+  "devices.workflowUnavailable": "Connected for companion controls (local workflow folders not configured yet)",
   "devices.connectedAt": "Connected at {time}",
   "devices.disconnectedAt": "Last disconnected at {time}",
   "devices.enrollment": "Enrollment and access",
@@ -107,6 +109,7 @@ export const enUS = {
   "devices.approveNow": "Confirm & approve",
   "devices.enablePetOnApprove": "Also enable desktop companion controls",
   "devices.approvedSuccess": "Approved \"{name}\". Waiting for it to come online…",
+  "devices.approvedOnline": "\"{name}\" is now online and connected.",
   "devices.expiresIn": "{seconds}s left",
   "devices.downloadTitle": "Download Desktop Client",
   "devices.downloadSubtitle": "Install Shiloh Desktop to pair this computer with your hub for remote sessions, file transfers, clipboard sync, and companion controls.",
@@ -125,5 +128,6 @@ export const enUS = {
   "devices.openTransportSettings": "Security settings & free HTTPS guide",
   "devices.insecureActive": "Plaintext HTTP mode is enabled. Switch to free HTTPS when ready.",
   "devices.emptyNodes": "No devices connected yet. Create a connection invitation above for a desktop client or host agent, or open Advanced device management for SSH.",
-  "devices.emptyEnrollment": "No device registrations yet. Create an invitation and start enrollment on your target device to review it here."
+  "devices.emptyEnrollment": "No device registrations yet. Create an invitation and start enrollment on your target device to review it here.",
+  "devices.enrollmentHistory": "History ({count} revoked or expired)"
 } as const satisfies Record<keyof typeof zhCN, string>

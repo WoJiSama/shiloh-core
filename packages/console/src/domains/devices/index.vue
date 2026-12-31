@@ -1,5 +1,5 @@
 ﻿<script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, shallowRef } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { BellRing, CheckCircle2, Copy, Download, Laptop, RefreshCw, Server, Terminal } from 'lucide-vue-next'
 import { authState } from '../../lib/api'
 import { actOnDeviceNode, availableOperations, type DeviceNode, type DeviceNodesSnapshot } from '../../lib/deviceNodes'
@@ -57,6 +57,9 @@ const busy = ref(false)
 const actionError = shallowRef<unknown>()
 const codeError = ref('')
 const approvedNotice = ref('')
+const approvedTarget = ref<{ deviceId: string; name: string; online: boolean } | null>(null)
+const approvedWaitMaxMs = 90_000
+let approvedWaitUntil = 0
 const invite = shallowRef<EnrollmentInvite>()
 const copiedMode = ref<'none' | 'link' | 'json' | 'command'>('none')
 const macFixCopied = ref(false)
@@ -86,6 +89,15 @@ const enrollmentById = computed(() => new Map(visibleEnrollment.value.map((devic
 const pendingDevices = computed(() => canPair.value
   ? visibleEnrollment.value.filter((item) => !item.configurationManaged && item.status === 'pending' && (item.expiresAt ?? 0) > now.value)
   : [])
+function isActiveEnrollment(device: EnrollmentDevice) {
+  return device.status === 'approved' || (device.status === 'pending' && (device.expiresAt ?? 0) > now.value)
+}
+function effectiveEnrollmentStatus(device: EnrollmentDevice): EnrollmentDevice['status'] {
+  if (device.status === 'pending' && (device.expiresAt ?? 0) <= now.value) return 'expired'
+  return device.status
+}
+const activeEnrollments = computed(() => visibleEnrollment.value.filter(isActiveEnrollment))
+const historicalEnrollments = computed(() => visibleEnrollment.value.filter((device) => !isActiveEnrollment(device)))
 const inviteSeconds = computed(() => Math.max(0, Math.ceil(((invite.value?.bootstrap.expiresAt ?? 0) - now.value) / 1000)))
 
 function canUsePet(node: DeviceNode) {
@@ -106,6 +118,49 @@ const missingEndpoint = computed(() => enrollment.value?.managedBy === 'platform
 
 let tickTimer: ReturnType<typeof setInterval> | undefined
 let pollTimer: ReturnType<typeof setInterval> | undefined
+let dismissNoticeTimer: ReturnType<typeof setTimeout> | undefined
+let approveRefreshTimer: ReturnType<typeof setTimeout> | undefined
+
+function clearDismissNoticeTimer() {
+  if (dismissNoticeTimer) {
+    clearTimeout(dismissNoticeTimer)
+    dismissNoticeTimer = undefined
+  }
+}
+
+function clearApproveRefreshTimer() {
+  if (approveRefreshTimer) {
+    clearTimeout(approveRefreshTimer)
+    approveRefreshTimer = undefined
+  }
+}
+
+function dismissApprovedNotice() {
+  clearDismissNoticeTimer()
+  clearApproveRefreshTimer()
+  approvedNotice.value = ''
+  approvedTarget.value = null
+  approvedWaitUntil = 0
+}
+
+function syncApprovedOnline() {
+  const target = approvedTarget.value
+  if (!target || target.online) return
+  if (!nodeData.value?.nodes.some((node) => node.deviceId === target.deviceId && node.online)) return
+  target.online = true
+  approvedWaitUntil = 0
+  clearApproveRefreshTimer()
+  approvedNotice.value = t('devices.approvedOnline', { name: target.name })
+  clearDismissNoticeTimer()
+  dismissNoticeTimer = setTimeout(() => {
+    dismissNoticeTimer = undefined
+    approvedNotice.value = ''
+    approvedTarget.value = null
+  }, 4000)
+}
+
+watch([nodeData, approvedTarget], syncApprovedOnline, { immediate: true })
+
 onMounted(() => {
   tickTimer = setInterval(() => { now.value = Date.now() }, 1000)
   pollTimer = setInterval(() => {
@@ -113,11 +168,16 @@ onMounted(() => {
     if ((invite.value && invite.value.bootstrap.expiresAt > Date.now()) || pendingDevices.value.length > 0) {
       refreshEnrollment()
     }
+    if (approvedTarget.value && !approvedTarget.value.online && Date.now() < approvedWaitUntil) {
+      refreshNodes()
+    }
   }, 2500)
 })
 onUnmounted(() => {
   if (tickTimer) clearInterval(tickTimer)
   if (pollTimer) clearInterval(pollTimer)
+  clearDismissNoticeTimer()
+  clearApproveRefreshTimer()
 })
 
 function remainingSeconds(expiresAt: number | null) {
@@ -148,7 +208,7 @@ function refresh() {
 function newInvite(kind: EnrollmentKind) {
   if (!canPair.value) return
   return perform(async () => {
-    approvedNotice.value = ''
+    dismissApprovedNotice()
     invite.value = await post<EnrollmentInvite>('/api/enrollment/invite', { kind, preauthorizeLinux: false })
     now.value = Date.now()
     copiedMode.value = 'none'
@@ -167,6 +227,10 @@ function decide(device: EnrollmentDevice, decision: 'approve' | 'deny' | 'revoke
     return
   }
   return perform(async () => {
+    if (decision === 'approve') {
+      clearDismissNoticeTimer()
+      clearApproveRefreshTimer()
+    }
     await post('/api/enrollment/decision', {
       deviceId: device.deviceId, decision, ...(decision === 'approve' ? { verificationCode: codes[device.deviceId]?.trim() } : {}),
     }, ['device-nodes', 'enrollment'])
@@ -178,8 +242,19 @@ function decide(device: EnrollmentDevice, decision: 'approve' | 'deny' | 'revoke
         } catch { /* Enrollment succeeded even if pet endpoint is unavailable in legacy mode */ }
       }
       invite.value = undefined
+      clearDismissNoticeTimer()
+      clearApproveRefreshTimer()
+      approvedWaitUntil = Date.now() + approvedWaitMaxMs
+      approvedTarget.value = { deviceId: device.deviceId, name: device.name, online: false }
       approvedNotice.value = t('devices.approvedSuccess', { name: device.name })
-      setTimeout(() => { refreshNodes(); refreshEnrollment() }, 2000)
+      syncApprovedOnline()
+      if (approvedTarget.value && !approvedTarget.value.online) {
+        approveRefreshTimer = setTimeout(() => {
+          approveRefreshTimer = undefined
+          refreshNodes()
+          refreshEnrollment()
+        }, 2000)
+      }
     }
   })
 }
@@ -243,7 +318,21 @@ function approveUpgrade(node: DeviceNode) {
     </header>
     <p v-if="actionError" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
     <p v-if="codeError" class="domain-error" role="alert">{{ codeError }}</p>
-    <p v-if="approvedNotice" class="device-approved-notice domain-row" role="status"><CheckCircle2 :size="16" /><span>{{ approvedNotice }}</span></p>
+    <div v-if="approvedNotice" class="device-approved-notice domain-row domain-split" role="status">
+      <div class="domain-row">
+        <CheckCircle2 :size="16" />
+        <span>{{ approvedNotice }}</span>
+      </div>
+      <button
+        type="button"
+        class="device-notice-close"
+        data-testid="dismiss-approved-notice"
+        :aria-label="t('common.close')"
+        @click="dismissApprovedNotice"
+      >
+        ×
+      </button>
+    </div>
     <section v-if="pendingDevices.length" class="device-approval-banner domain-stack" aria-live="polite" data-testid="pending-approval-banner">
       <div class="domain-row domain-split">
         <div class="domain-row">
@@ -408,10 +497,10 @@ function approveUpgrade(node: DeviceNode) {
             <p class="domain-muted">{{ t(canManageHost ? 'devices.endpointMissing' : 'devices.enrollmentEndpointUnavailable') }}</p>
             <div v-if="canManageHost"><RouterLink to="/settings#transport-security" class="domain-button">{{ t('devices.openTransportSettings') }}</RouterLink></div>
           </div>
-          <div v-if="!visibleEnrollment.length" class="domain-empty-box">
+          <div v-if="!activeEnrollments.length && !historicalEnrollments.length" class="domain-empty-box">
             <p>{{ t('devices.emptyEnrollment') }}</p>
           </div>
-          <div v-for="device in visibleEnrollment" :key="device.deviceId" class="device-row domain-stack" :class="{ 'device-row-pending': canPair && !device.configurationManaged && device.status === 'pending' && (device.expiresAt ?? 0) > now }">
+          <div v-for="device in activeEnrollments" :key="device.deviceId" class="device-row domain-stack" :class="{ 'device-row-pending': canPair && !device.configurationManaged && device.status === 'pending' && (device.expiresAt ?? 0) > now }">
             <div class="domain-row domain-split">
               <div class="domain-row"><h3>{{ device.name }}</h3><span v-if="device.platform" class="domain-muted">{{ platformLabels[device.platform] }}</span></div>
               <div class="domain-row">
@@ -434,6 +523,20 @@ function approveUpgrade(node: DeviceNode) {
             </form>
             <div v-else-if="canPair && device.status === 'approved' && !device.configurationManaged"><button type="button" class="domain-button" data-tone="err" :disabled="busy" @click="decide(device, 'revoke')">{{ t('devices.revoke') }}</button></div>
           </div>
+          <details v-if="historicalEnrollments.length" class="device-history domain-details" data-testid="enrollment-history">
+            <summary>{{ t('devices.enrollmentHistory', { count: historicalEnrollments.length }) }}</summary>
+            <div class="device-history-list domain-stack">
+              <div v-for="device in historicalEnrollments" :key="device.deviceId" class="device-row device-row-history domain-stack">
+                <div class="domain-row domain-split">
+                  <div class="domain-row"><h3>{{ device.name }}</h3><span v-if="device.platform" class="domain-muted">{{ platformLabels[device.platform] }}</span></div>
+                  <div class="domain-row">
+                    <span class="domain-badge">{{ t(device.configurationManaged ? 'devices.staticOwnership' : 'devices.personalOwnership') }}</span>
+                    <span class="domain-badge" :data-tone="statusTone(effectiveEnrollmentStatus(device))">{{ t(statusLabels[effectiveEnrollmentStatus(device)]) }}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
         </template>
       </article>
     </div>
@@ -476,6 +579,40 @@ function approveUpgrade(node: DeviceNode) {
   background: var(--sh-ok-soft);
   color: var(--sh-ok);
   font-weight: 600;
+}
+.device-notice-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  flex: none;
+}
+.device-notice-close:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.device-notice-close:focus-visible {
+  outline: 2px solid var(--sh-ok);
+  outline-offset: 2px;
+}
+.device-history > summary {
+  font-size: 13px;
+  color: var(--sh-text-2);
+}
+.device-history-list {
+  margin-top: 10px;
+}
+.device-row-history {
+  opacity: 0.82;
 }
 .device-pulse {
   width: 10px;

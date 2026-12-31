@@ -28,8 +28,31 @@ const phases = computed<Record<string, string>>(() => ({
 const tab = ref<Tab>('shelf')
 const state = ref<DesktopState>({ connected: false, phase: 'unenrolled' })
 const message = ref('')
-const enrollmentFailure = () => t('desktop.enrollFailure')
-const notice = computed(() => state.value.lastError ? enrollmentFailure() : message.value)
+const enrollmentErrorKeys = {
+  'enroll-invite-size': 'desktop.invitationSize',
+  'enroll-invite-format': 'desktop.enrollFormatError',
+  'enroll-https-required': 'desktop.enrollHttpsError',
+  'enroll-invite-expired': 'desktop.enrollExpiredError',
+  'enroll-already-paired': 'desktop.enrollAlreadyPaired',
+  'enroll-vault-unavailable': 'desktop.enrollVaultError',
+  'enroll-hub-unreachable': 'desktop.enrollHubUnreachable',
+  'enroll-hub-rejected': 'desktop.enrollHubRejected',
+} as const
+type EnrollmentErrorCode = keyof typeof enrollmentErrorKeys
+function mapEnrollmentError(raw: unknown, fallbackKey: 'desktop.invitationFail' | 'desktop.enrollFailure'): string {
+  const code = typeof raw === 'string'
+    ? raw.trim()
+    : (raw instanceof Error ? raw.message.trim() : '')
+  if (code in enrollmentErrorKeys) {
+    return t(enrollmentErrorKeys[code as EnrollmentErrorCode])
+  }
+  return t(fallbackKey)
+}
+const notice = computed(() =>
+  state.value.lastError
+    ? mapEnrollmentError(state.value.lastError, 'desktop.enrollFailure')
+    : message.value,
+)
 const maxInvitationBytes = 4096
 const syncMonitor = ref(false)
 const clipboardSync = ref<InstanceType<typeof ClipboardSync> | null>(null)
@@ -298,10 +321,11 @@ async function submitInvitation(raw: string, limit: number) {
   if (payload.length > limit) { message.value = t('desktop.invitationSize'); return }
   enrolling.value = true
   message.value = ''
+  if (state.value.lastError) state.value = { ...state.value, lastError: undefined }
   try {
     await invoke('enroll', { bundle: payload, ...(allowInsecureHttp.value ? { allowInsecureHttp: true } : {}) })
     await refreshState()
-  } catch { message.value = t('desktop.invitationFail') }
+  } catch (error) { message.value = mapEnrollmentError(error, 'desktop.invitationFail') }
   finally { enrolling.value = false }
 }
 async function enrollFromText() {
@@ -349,6 +373,17 @@ async function saveShortcut() {
 async function togglePet() {
   try { await invoke('open_companion_window', { target: 'pet' }) }
   catch { message.value = companionLabels.value.failed }
+}
+async function openCommander() {
+  try { await invoke('open_companion_window', { target: 'commander' }) }
+  catch { message.value = companionLabels.value.failed }
+}
+async function resetPetPosition() {
+  try {
+    const next = await invoke<PetPrefs>('pet_reset_position')
+    applyPetPrefs(next)
+    message.value = t('desktop.resetPetPositionDone')
+  } catch { message.value = companionLabels.value.failed }
 }
 async function checkUpdate() {
   if (checkingUpdate.value || !hasNative) return
@@ -455,7 +490,16 @@ function timeLabel(time: number) {
   return new Date(time).toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit' })
 }
 
+function onStorage(event: StorageEvent) {
+  if (event.key === 'shiloh-ui-theme' && (event.newValue === 'light' || event.newValue === 'dark')) {
+    setTheme(event.newValue)
+  } else if (event.key === 'shiloh-ui-locale' && (event.newValue === 'zh-CN' || event.newValue === 'en-US')) {
+    setLocale(event.newValue)
+  }
+}
+
 onMounted(async () => {
+  window.addEventListener('storage', onStorage)
   if (!hasNative) { restoreShelf(); return }
   const subscriptions = await Promise.allSettled([
     listen<DesktopState>('desktop-state', value => {
@@ -467,10 +511,11 @@ onMounted(async () => {
       clipboardSync.value?.clipboardChanged()
       void onClipboardChanged()
     }),
-    listen<string>('desktop-enrollment-error', () => {
+    listen<string>('desktop-enrollment-error', raw => {
       if (disposed) return
       stateVersion += 1
-      state.value = { ...state.value, lastError: enrollmentFailure() }
+      const code = typeof raw === 'string' && raw.trim() ? raw.trim() : 'unknown'
+      state.value = { ...state.value, lastError: code }
     }),
     listen<UpdateInfo>('update-available', value => {
       if (disposed || !value || typeof value !== 'object') return
@@ -502,6 +547,7 @@ onMounted(async () => {
 })
 onUnmounted(() => {
   disposed = true
+  window.removeEventListener('storage', onStorage)
   if (clipboardListening) setClipboardMonitoring(false)
   unlisteners.forEach(stop => stop())
 })
@@ -522,6 +568,11 @@ onUnmounted(() => {
           <h1 id="hero-title">{{ pairing ? t('desktop.title') : t('desktop.notes') }}</h1>
           <p v-if="pairing">{{ t('desktop.setup') }}</p>
           <p v-else>{{ t('desktop.subtitle') }}</p>
+          <div v-if="!pairing && hasNative" class="hero-actions">
+            <button type="button" class="hero-pill" data-testid="hero-commander" @click="openCommander">{{ t('desktop.heroCommander') }}</button>
+            <button type="button" class="hero-pill" data-testid="hero-toggle-pet" @click="togglePet">{{ t('desktop.heroTogglePet') }}</button>
+            <button type="button" class="hero-pill" data-testid="hero-reset-pet" @click="resetPetPosition">{{ t('desktop.heroResetPet') }}</button>
+          </div>
         </div>
         <div class="mascot" :class="skin.figure" aria-hidden="true">
           <span v-if="skin.figure === 'spark'">✦</span>
@@ -677,7 +728,10 @@ onUnmounted(() => {
           <div v-if="hasNative" class="card settings-card">
             <h2>{{ t('desktop.companionSettings') }}</h2>
             <div class="settings-form">
-              <button type="button" @click="togglePet">{{ t('desktop.togglePet') }}</button>
+              <div class="invite-actions">
+                <button type="button" @click="togglePet">{{ t('desktop.togglePet') }}</button>
+                <button type="button" data-testid="settings-pet-reset-pos" @click="resetPetPosition">{{ t('desktop.resetPetPosition') }}</button>
+              </div>
               <label class="slider-field">
                 <span class="section-head"><span>{{ t('desktop.petSize') }}</span><code>{{ petSize }}px</code></span>
                 <input type="range" min="48" max="144" step="4" :value="petSize" data-testid="settings-pet-size" @input="onPetSizeInput" @change="onPetSizeCommit">

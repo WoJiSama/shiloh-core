@@ -40,20 +40,66 @@ struct Stored {
 impl Credentials {
     pub fn load(hub: &str, partition: &str) -> Result<Self, String> {
         let account = format!("direct-v1-{}", hex::encode(Sha256::digest(format!("{hub}\n{partition}"))));
-        let entry = keyring::Entry::new("app.shiloh.desktop", &account).map_err(|_| "direct-vault-unavailable")?;
-        let raw = match entry.get_password() {
-            Ok(raw) => Zeroizing::new(raw),
-            Err(keyring::Error::NoEntry) => {
-                let credentials = Self::generate()?;
-                let stored = Stored {
-                    cert: URL_SAFE_NO_PAD.encode(credentials.cert.as_ref()),
-                    key: URL_SAFE_NO_PAD.encode(credentials.key.secret_der()),
-                };
-                let raw = Zeroizing::new(serde_json::to_string(&stored).map_err(|_| "direct-vault-invalid")?);
-                entry.set_password(&raw).map_err(|_| "direct-vault-unavailable")?;
-                return Ok(credentials);
+        #[cfg(target_os = "macos")]
+        let raw = {
+            let vault_path = crate::enrollment::vault_dir().map(|dir| dir.join(format!("{account}.json")));
+            let from_file = match vault_path.as_deref() {
+                Some(path) => crate::enrollment::read_private_vault(path).map_err(|_| "direct-vault-unavailable")?,
+                None => None,
+            };
+            if let Some(raw) = from_file {
+                raw
+            } else {
+                let legacy = keyring::Entry::new("app.shiloh.desktop", &account)
+                    .ok()
+                    .and_then(|entry| {
+                        let value = entry.get_password().ok().map(Zeroizing::new)?;
+                        if let Some(path) = vault_path.as_deref() {
+                            if crate::enrollment::write_private_vault(path, value.as_str()).is_ok() {
+                                let _ = entry.delete_credential();
+                            }
+                        }
+                        Some(value)
+                    });
+                if let Some(raw) = legacy {
+                    raw
+                } else {
+                    let credentials = Self::generate()?;
+                    let stored = Stored {
+                        cert: URL_SAFE_NO_PAD.encode(credentials.cert.as_ref()),
+                        key: URL_SAFE_NO_PAD.encode(credentials.key.secret_der()),
+                    };
+                    let raw = Zeroizing::new(serde_json::to_string(&stored).map_err(|_| "direct-vault-invalid")?);
+                    if let Some(path) = vault_path.as_deref() {
+                        crate::enrollment::write_private_vault(path, raw.as_str()).map_err(|_| "direct-vault-unavailable")?;
+                        if let Ok(entry) = keyring::Entry::new("app.shiloh.desktop", &account) {
+                            let _ = entry.delete_credential();
+                        }
+                    } else {
+                        let entry = keyring::Entry::new("app.shiloh.desktop", &account).map_err(|_| "direct-vault-unavailable")?;
+                        entry.set_password(raw.as_str()).map_err(|_| "direct-vault-unavailable")?;
+                    }
+                    return Ok(credentials);
+                }
             }
-            Err(_) => return Err("direct-vault-unavailable".into()),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let raw = {
+            let entry = keyring::Entry::new("app.shiloh.desktop", &account).map_err(|_| "direct-vault-unavailable")?;
+            match entry.get_password() {
+                Ok(raw) => Zeroizing::new(raw),
+                Err(keyring::Error::NoEntry) => {
+                    let credentials = Self::generate()?;
+                    let stored = Stored {
+                        cert: URL_SAFE_NO_PAD.encode(credentials.cert.as_ref()),
+                        key: URL_SAFE_NO_PAD.encode(credentials.key.secret_der()),
+                    };
+                    let raw = Zeroizing::new(serde_json::to_string(&stored).map_err(|_| "direct-vault-invalid")?);
+                    entry.set_password(&raw).map_err(|_| "direct-vault-unavailable")?;
+                    return Ok(credentials);
+                }
+                Err(_) => return Err("direct-vault-unavailable".into()),
+            }
         };
         let stored: Stored = serde_json::from_str(&raw).map_err(|_| "direct-vault-invalid")?;
         Ok(Self {

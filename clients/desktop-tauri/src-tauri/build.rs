@@ -32,6 +32,7 @@ fn main() {
         "pet_prefs",
         "set_pet_prefs",
         "pet_save_position",
+        "pet_reset_position",
         "pet_set_passthrough",
         "pet_start_drag",
         "pet_load_skin",

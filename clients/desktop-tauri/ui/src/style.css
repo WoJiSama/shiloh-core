@@ -58,7 +58,26 @@ button, .file-button, input:not([type="file"], [type="checkbox"], [type="range"]
 button:hover:enabled, .file-button:hover, .file-button:focus-within { background: var(--tint); }
 .hide-button { width: 30px; min-height: 28px; padding: 0; background: transparent; border-color: transparent; }
 main { flex: 1; overflow-y: auto; padding: 13px 14px 20px; }
-.hero { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 93px; padding: 13px; border-radius: 13px; background: var(--tint); }
+.hero { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 93px; padding: 14px; border-radius: 14px; background: var(--tint); border: 1px solid var(--line); }
+.hero-copy { flex: 1; min-width: 0; }
+.hero-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.hero-pill {
+  min-height: 28px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--sh-shadow);
+  transition: background 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+.hero-pill:hover:enabled {
+  background: var(--surface);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.hero-pill:active:enabled { transform: scale(0.97); }
 h1, h2, p, figure { margin: 0; }
 h1 { font-size: clamp(18px, 5vw, 24px); line-height: 1.25; margin-bottom: 5px; }
 h2 { font-size: 15px; line-height: 1.4; }

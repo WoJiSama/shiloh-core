@@ -1,21 +1,24 @@
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, State, WebviewWindow};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 const DEFAULT_PET_SIZE: u32 = 72;
 const MIN_PET_SIZE: u32 = 48;
 const MAX_PET_SIZE: u32 = 144;
-const COMPACT_PAD: u32 = 12;
-const HOVER_MIN_WIDTH: u32 = 196;
-const HOVER_EXTRA_HEIGHT: u32 = 44;
-const EXPANDED_WIDTH: u32 = 320;
-const EXPANDED_HEIGHT: u32 = 380;
+const COMPACT_MIN_WIDTH: u32 = 176;
+const COMPACT_SIDE_PAD: u32 = 44;
+const COMPACT_VERTICAL_PAD: u32 = 62;
+const EXPANDED_WIDTH: u32 = 304;
+const EXPANDED_HEIGHT: u32 = 368;
 const MAX_SKIN_FRAMES: usize = 32;
 const MAX_SKIN_JSON_BYTES: usize = 3_200_000;
 const MAX_DROP_BYTES: u64 = 6 * 1024 * 1024;
@@ -40,6 +43,8 @@ pub(crate) struct PetPrefs {
     pub orb: bool,
     #[serde(default)]
     pub docked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dock_side: Option<String>,
     #[serde(default, skip_deserializing)]
     pub passthrough: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -55,6 +60,7 @@ impl Default for PetPrefs {
             opacity: 1.0,
             orb: false,
             docked: false,
+            dock_side: None,
             passthrough: false,
             x: None,
             y: None,
@@ -70,6 +76,12 @@ impl PetPrefs {
         } else {
             1.0
         };
+        if !matches!(self.dock_side.as_deref(), Some("left" | "right")) {
+            self.dock_side = None;
+        }
+        if !self.docked {
+            self.dock_side = None;
+        }
     }
 }
 
@@ -86,7 +98,6 @@ pub(crate) struct PetPrefsUpdate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SurfaceMode {
     Compact,
-    Hover,
     Expanded,
 }
 
@@ -112,8 +123,14 @@ pub(crate) struct Companion {
     shortcut: Mutex<Option<(Shortcut, String)>>,
     prefs: Mutex<PetPrefs>,
     surface_mode: Mutex<SurfaceMode>,
-    anchor: Mutex<Option<PhysicalPosition<i32>>>,
+    expand_origin: Mutex<Option<PhysicalPosition<i32>>>,
+    suppress_move: AtomicBool,
     dropped: Arc<Mutex<Option<StagedFile>>>,
+}
+
+fn compact_logical_dimensions(pet_size: u32) -> (u32, u32) {
+    let clamped = pet_size.clamp(MIN_PET_SIZE, MAX_PET_SIZE);
+    ((clamped + COMPACT_SIDE_PAD).max(COMPACT_MIN_WIDTH), clamped + COMPACT_VERTICAL_PAD)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -158,7 +175,6 @@ impl Companion {
         let prefs_path = companion_dir.join("prefs.json");
         let skin_path = companion_dir.join("skin.json");
         let prefs = load_prefs_file(&prefs_path);
-        let anchor = prefs.x.zip(prefs.y).map(|(x, y)| PhysicalPosition::new(x, y));
         Self {
             shortcut_path: root.join("commander-shortcut"),
             prefs_path,
@@ -166,7 +182,8 @@ impl Companion {
             shortcut: Mutex::new(None),
             prefs: Mutex::new(prefs),
             surface_mode: Mutex::new(SurfaceMode::Compact),
-            anchor: Mutex::new(anchor),
+            expand_origin: Mutex::new(None),
+            suppress_move: AtomicBool::new(false),
             dropped: Arc::new(Mutex::new(None)),
         }
     }
@@ -240,13 +257,30 @@ pub(crate) fn toggle_pet(app: &AppHandle) {
     }
 }
 
-fn position_visible_on_any_monitor(window: &WebviewWindow, pos: PhysicalPosition<i32>, size: u32) -> bool {
+fn monitor_for_point(window: &WebviewWindow, cx: i32, cy: i32) -> Option<Monitor> {
+    if let Ok(monitors) = window.available_monitors() {
+        if let Some(found) = monitors.into_iter().find(|monitor| {
+            let area = monitor.work_area();
+            let right = area.position.x.saturating_add(area.size.width as i32);
+            let bottom = area.position.y.saturating_add(area.size.height as i32);
+            cx >= area.position.x && cx <= right && cy >= area.position.y && cy <= bottom
+        }) {
+            return Some(found);
+        }
+    }
+    window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())
+}
+
+fn position_visible_on_any_monitor(window: &WebviewWindow, pos: PhysicalPosition<i32>, width: u32, height: u32) -> bool {
     let Ok(monitors) = window.available_monitors() else {
         return false;
     };
-    let half = (size / 2) as i32;
-    let cx = pos.x.saturating_add(half);
-    let cy = pos.y.saturating_add(half);
+    let cx = pos.x.saturating_add((width / 2) as i32);
+    let cy = pos.y.saturating_add((height / 2) as i32);
     monitors.iter().any(|monitor| {
         let area = monitor.work_area();
         let right = area.position.x.saturating_add(area.size.width as i32);
@@ -255,41 +289,121 @@ fn position_visible_on_any_monitor(window: &WebviewWindow, pos: PhysicalPosition
     })
 }
 
+fn default_primary_position(window: &WebviewWindow, pet_size: u32) -> Option<PhysicalPosition<i32>> {
+    let monitor = window.primary_monitor().ok().flatten()?;
+    let area = monitor.work_area();
+    let (lw, lh) = compact_logical_dimensions(pet_size);
+    let scale = monitor.scale_factor();
+    let pw = (f64::from(lw) * scale).round() as i32;
+    let ph = (f64::from(lh) * scale).round() as i32;
+    let margin = (24.0 * scale).round() as i32;
+    Some(PhysicalPosition::new(
+        area.position.x.saturating_add(area.size.width as i32).saturating_sub(pw + margin),
+        area.position.y.saturating_add(area.size.height as i32).saturating_sub(ph + margin),
+    ))
+}
+
+fn set_position_suppressed(window: &WebviewWindow, state: &Companion, pos: PhysicalPosition<i32>) -> Result<(), String> {
+    state.suppress_move.store(true, Ordering::SeqCst);
+    let result = window.set_position(pos).map_err(|_| "window-unavailable".to_owned());
+    state.suppress_move.store(false, Ordering::SeqCst);
+    result
+}
+
+pub(crate) fn on_pet_moved(app: &AppHandle, pos: PhysicalPosition<i32>) {
+    let state = app.state::<Companion>();
+    if state.suppress_move.load(Ordering::SeqCst) {
+        return;
+    }
+    let mode = state.surface_mode.lock().map(|guard| *guard).unwrap_or(SurfaceMode::Compact);
+    if mode != SurfaceMode::Compact {
+        return;
+    }
+    if let Ok(mut current) = state.prefs.lock() {
+        if current.x == Some(pos.x) && current.y == Some(pos.y) {
+            return;
+        }
+        current.x = Some(pos.x);
+        current.y = Some(pos.y);
+        if current.docked {
+            current.docked = false;
+            current.dock_side = None;
+        }
+        let _ = save_prefs_file(&state.prefs_path, &current);
+    }
+}
+
 pub(crate) fn place_pet(app: &AppHandle) {
     let Some(window) = app.get_webview_window("pet") else { return };
     configure_floating_window(&window);
     let state = app.state::<Companion>();
     let prefs = state.prefs.lock().map(|guard| guard.clone()).unwrap_or_default();
-    let _ = apply_pet_surface(&window, &state, false, false);
+    let (lw, lh) = compact_logical_dimensions(prefs.size);
+    let _ = window.set_size(LogicalSize::new(f64::from(lw), f64::from(lh)));
     let scale = window.scale_factor().unwrap_or(1.0);
-    let compact_px = (f64::from(prefs.size + COMPACT_PAD) * scale).round().max(1.0) as u32;
+    let pw = (f64::from(lw) * scale).round().max(1.0) as u32;
+    let ph = (f64::from(lh) * scale).round().max(1.0) as u32;
     let restored = prefs
         .x
         .zip(prefs.y)
         .map(|(x, y)| PhysicalPosition::new(x, y))
-        .filter(|pos| position_visible_on_any_monitor(&window, *pos, compact_px));
+        .filter(|pos| position_visible_on_any_monitor(&window, *pos, pw, ph));
     if let Some(pos) = restored {
-        let _ = window.set_position(pos);
-        if let Ok(mut anchor) = state.anchor.lock() {
-            *anchor = Some(pos);
-        }
-    } else if let Ok(Some(monitor)) = window.primary_monitor() {
-        let area = monitor.work_area();
-        let size = (f64::from(prefs.size + COMPACT_PAD) * monitor.scale_factor()).round() as i32;
-        let pos = PhysicalPosition::new(
-            area.position.x.saturating_add(area.size.width as i32).saturating_sub(size + 24),
-            area.position.y.saturating_add(area.size.height as i32).saturating_sub(size + 24),
-        );
-        let _ = window.set_position(pos);
-        if let Ok(mut anchor) = state.anchor.lock() {
-            *anchor = Some(pos);
-        }
+        let _ = set_position_suppressed(&window, &state, pos);
+    } else if let Some(pos) = default_primary_position(&window, prefs.size) {
+        let _ = set_position_suppressed(&window, &state, pos);
+    }
+    #[cfg(target_os = "windows")]
+    if let Ok(size) = window.outer_size() {
+        let _ = native_region(&window, size.width, size.height, true, None);
     }
     if prefs.docked {
         let _ = pet_dock(window.clone(), true);
     }
     let _ = window.set_ignore_cursor_events(false);
     let _ = window.show();
+}
+
+pub(crate) fn reset_pet_position_inner(app: &AppHandle) -> Result<PetPrefs, String> {
+    let window = app.get_webview_window("pet").ok_or("window-unavailable")?;
+    let state = app.state::<Companion>();
+    configure_floating_window(&window);
+    let pet_size = state
+        .prefs
+        .lock()
+        .map(|guard| guard.size.clamp(MIN_PET_SIZE, MAX_PET_SIZE))
+        .unwrap_or(DEFAULT_PET_SIZE);
+    let (lw, lh) = compact_logical_dimensions(pet_size);
+    if let Ok(mut mode) = state.surface_mode.lock() {
+        *mode = SurfaceMode::Compact;
+    }
+    if let Ok(mut origin) = state.expand_origin.lock() {
+        *origin = None;
+    }
+    window
+        .set_size(LogicalSize::new(f64::from(lw), f64::from(lh)))
+        .map_err(|_| "window-unavailable")?;
+    let pos = default_primary_position(&window, pet_size).unwrap_or(PhysicalPosition::new(120, 120));
+    set_position_suppressed(&window, &state, pos)?;
+    let _ = window.set_ignore_cursor_events(false);
+    let _ = window.show();
+    let updated = {
+        let mut current = state.prefs.lock().map_err(|_| "prefs-unavailable")?;
+        current.docked = false;
+        current.dock_side = None;
+        current.passthrough = false;
+        current.x = Some(pos.x);
+        current.y = Some(pos.y);
+        save_prefs_file(&state.prefs_path, &current)?;
+        current.clone()
+    };
+    emit_prefs(app, &updated);
+    Ok(updated)
+}
+
+#[tauri::command]
+pub(crate) fn pet_reset_position(app: AppHandle) -> Result<PetPrefs, String> {
+    reset_pet_position_inner(&app)
 }
 
 #[tauri::command]
@@ -368,7 +482,6 @@ pub(crate) fn commander_shortcut(state: State<'_, Companion>) -> String {
 
 #[tauri::command]
 pub(crate) async fn set_commander_shortcut(app: AppHandle, value: String) -> Result<String, String> {
-    // The shortcut plugin marshals registration onto the main thread.
     let state = app.state::<Companion>();
     register_shortcut(&app, &state, value.trim(), true)
 }
@@ -399,6 +512,9 @@ pub(crate) fn set_pet_prefs(app: AppHandle, state: State<'_, Companion>, prefs: 
         }
         if let Some(docked) = prefs.docked {
             current.docked = docked;
+            if !docked {
+                current.dock_side = None;
+            }
         }
         if let Some(passthrough) = prefs.passthrough {
             if current.passthrough != passthrough {
@@ -419,7 +535,8 @@ pub(crate) fn set_pet_prefs(app: AppHandle, state: State<'_, Companion>, prefs: 
         if let Some(window) = app.get_webview_window("pet") {
             let mode = state.surface_mode.lock().map(|m| *m).unwrap_or(SurfaceMode::Compact);
             if mode == SurfaceMode::Compact {
-                let _ = apply_pet_surface(&window, &state, false, false);
+                let (lw, lh) = compact_logical_dimensions(updated.size);
+                let _ = window.set_size(LogicalSize::new(f64::from(lw), f64::from(lh)));
             }
         }
     }
@@ -434,13 +551,14 @@ pub(crate) fn pet_save_position(window: WebviewWindow, state: State<'_, Companio
         return Ok(());
     }
     let pos = window.outer_position().map_err(|_| "window-unavailable")?;
-    if let Ok(mut anchor) = state.anchor.lock() {
-        *anchor = Some(pos);
-    }
     let updated = {
         let mut current = state.prefs.lock().map_err(|_| "prefs-unavailable")?;
         current.x = Some(pos.x);
         current.y = Some(pos.y);
+        if current.docked {
+            current.docked = false;
+            current.dock_side = None;
+        }
         save_prefs_file(&state.prefs_path, &current)?;
         current.clone()
     };
@@ -536,15 +654,7 @@ pub(crate) fn pet_clear_skin(state: State<'_, Companion>) -> Result<(), String> 
     }
 }
 
-fn clamp_position(window: &WebviewWindow, pos: PhysicalPosition<i32>, width: u32, height: u32) -> PhysicalPosition<i32> {
-    let monitor = window
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| window.primary_monitor().ok().flatten());
-    let Some(monitor) = monitor else {
-        return pos;
-    };
+fn clamp_to_monitor(monitor: &Monitor, pos: PhysicalPosition<i32>, width: u32, height: u32) -> PhysicalPosition<i32> {
     let area = monitor.work_area();
     let max_x = area.position.x.saturating_add(area.size.width.saturating_sub(width) as i32);
     let max_y = area.position.y.saturating_add(area.size.height.saturating_sub(height) as i32);
@@ -554,78 +664,79 @@ fn clamp_position(window: &WebviewWindow, pos: PhysicalPosition<i32>, width: u32
     )
 }
 
-fn apply_pet_surface(window: &WebviewWindow, state: &Companion, expanded: bool, hover_bar: bool) -> Result<(), String> {
-    let scale = window.scale_factor().map_err(|_| "window-unavailable")?;
-    let dimension = |value: u32| (f64::from(value) * scale).round().max(1.0) as u32;
+fn apply_pet_surface(window: &WebviewWindow, state: &Companion, expanded: bool) -> Result<(), String> {
+    let prev_mode = state.surface_mode.lock().map(|guard| *guard).unwrap_or(SurfaceMode::Compact);
+    let next_mode = if expanded { SurfaceMode::Expanded } else { SurfaceMode::Compact };
+    // Never resize or reposition while staying compact (prevents hover jitter & multi-monitor teleport).
+    if prev_mode == SurfaceMode::Compact && next_mode == SurfaceMode::Compact {
+        return Ok(());
+    }
     let pet_size = state
         .prefs
         .lock()
         .map(|guard| guard.size.clamp(MIN_PET_SIZE, MAX_PET_SIZE))
         .unwrap_or(DEFAULT_PET_SIZE);
-    let compact_logical = pet_size + COMPACT_PAD;
-    let compact_px = dimension(compact_logical);
-    let next_mode = if expanded {
-        SurfaceMode::Expanded
-    } else if hover_bar {
-        SurfaceMode::Hover
+    let (compact_lw, compact_lh) = compact_logical_dimensions(pet_size);
+
+    if next_mode == SurfaceMode::Expanded {
+        let live_pos = window.outer_position().map_err(|_| "window-unavailable")?;
+        let live_size = window.outer_size().map_err(|_| "window-unavailable")?;
+        let cx = live_pos.x.saturating_add((live_size.width / 2) as i32);
+        let cy = live_pos.y.saturating_add((live_size.height / 2) as i32);
+        let monitor = monitor_for_point(window, cx, cy);
+        if prev_mode == SurfaceMode::Compact {
+            if let Ok(mut origin) = state.expand_origin.lock() {
+                *origin = Some(live_pos);
+            }
+        }
+        window
+            .set_size(LogicalSize::new(f64::from(EXPANDED_WIDTH), f64::from(EXPANDED_HEIGHT)))
+            .map_err(|_| "window-unavailable")?;
+        if let Some(monitor) = monitor {
+            let scale = monitor.scale_factor();
+            let exp_pw = (f64::from(EXPANDED_WIDTH) * scale).round() as u32;
+            let exp_ph = (f64::from(EXPANDED_HEIGHT) * scale).round() as u32;
+            let area = monitor.work_area();
+            let mid_x = area.position.x.saturating_add((area.size.width / 2) as i32);
+            let mid_y = area.position.y.saturating_add((area.size.height / 2) as i32);
+            // Grow inward from whichever screen corner the pet currently occupies so it stays anchored.
+            let target_x = if cx > mid_x {
+                live_pos.x.saturating_add(live_size.width as i32).saturating_sub(exp_pw as i32)
+            } else {
+                live_pos.x
+            };
+            let target_y = if cy > mid_y {
+                live_pos.y.saturating_add(live_size.height as i32).saturating_sub(exp_ph as i32)
+            } else {
+                live_pos.y
+            };
+            let clamped = clamp_to_monitor(&monitor, PhysicalPosition::new(target_x, target_y), exp_pw, exp_ph);
+            let _ = set_position_suppressed(window, state, clamped);
+        }
     } else {
-        SurfaceMode::Compact
-    };
-    let prev_mode = state.surface_mode.lock().map(|guard| *guard).unwrap_or(SurfaceMode::Compact);
-    if prev_mode == SurfaceMode::Compact {
-        if let Ok(pos) = window.outer_position() {
-            if let Ok(mut anchor) = state.anchor.lock() {
-                *anchor = Some(pos);
-            }
+        window
+            .set_size(LogicalSize::new(f64::from(compact_lw), f64::from(compact_lh)))
+            .map_err(|_| "window-unavailable")?;
+        let origin = state.expand_origin.lock().ok().and_then(|mut guard| guard.take());
+        if let Some(pos) = origin {
+            let _ = set_position_suppressed(window, state, pos);
         }
     }
-    let anchor = state
-        .anchor
-        .lock()
-        .ok()
-        .and_then(|guard| *guard)
-        .or_else(|| window.outer_position().ok());
 
-    let (width, height) = match next_mode {
-        SurfaceMode::Compact => (compact_px, compact_px),
-        SurfaceMode::Hover => (
-            dimension(compact_logical.max(HOVER_MIN_WIDTH)),
-            dimension(compact_logical + HOVER_EXTRA_HEIGHT),
-        ),
-        SurfaceMode::Expanded => (dimension(EXPANDED_WIDTH), dimension(EXPANDED_HEIGHT)),
-    };
-    window.set_size(PhysicalSize::new(width, height)).map_err(|_| "window-unavailable")?;
-
-    if let Some(anchor) = anchor {
-        match next_mode {
-            SurfaceMode::Hover => {
-                let dx = (width.saturating_sub(compact_px) / 2) as i32;
-                let dy = height.saturating_sub(compact_px) as i32;
-                let target = PhysicalPosition::new(anchor.x.saturating_sub(dx), anchor.y.saturating_sub(dy));
-                let _ = window.set_position(clamp_position(window, target, width, height));
-            }
-            SurfaceMode::Expanded => {
-                let _ = window.set_position(clamp_position(window, anchor, width, height));
-            }
-            SurfaceMode::Compact => {
-                if prev_mode != SurfaceMode::Compact {
-                    let _ = window.set_position(clamp_position(window, anchor, width, height));
-                }
-            }
-        }
-    }
     if let Ok(mut mode) = state.surface_mode.lock() {
         *mode = next_mode;
     }
     #[cfg(target_os = "windows")]
-    native_region(window, width, height, next_mode != SurfaceMode::Compact, None)?;
+    if let Ok(size) = window.outer_size() {
+        let _ = native_region(window, size.width, size.height, true, None);
+    }
     Ok(())
 }
 
 #[tauri::command]
-pub(crate) fn pet_surface(window: WebviewWindow, expanded: bool, hover_bar: Option<bool>) -> Result<(), String> {
+pub(crate) fn pet_surface(window: WebviewWindow, expanded: bool, _hover_bar: Option<bool>) -> Result<(), String> {
     let state = window.app_handle().state::<Companion>();
-    apply_pet_surface(&window, &state, expanded, hover_bar.unwrap_or(false))
+    apply_pet_surface(&window, &state, expanded)
 }
 
 #[cfg(target_os = "windows")]
@@ -666,38 +777,37 @@ fn native_region(window: &WebviewWindow, width: u32, height: u32, expanded: bool
 #[tauri::command]
 pub(crate) fn pet_dock(window: WebviewWindow, docked: bool) -> Result<(), String> {
     let state = window.app_handle().state::<Companion>();
-    apply_pet_surface(&window, &state, false, false)?;
+    apply_pet_surface(&window, &state, false)?;
     let position = window.outer_position().map_err(|_| "window-unavailable")?;
     let size = window.outer_size().map_err(|_| "window-unavailable")?;
-    let monitor = window.current_monitor().map_err(|_| "window-unavailable")?
-        .or(window.primary_monitor().map_err(|_| "window-unavailable")?).ok_or("window-unavailable")?;
+    let cx = position.x.saturating_add((size.width / 2) as i32);
+    let cy = position.y.saturating_add((size.height / 2) as i32);
+    let monitor = monitor_for_point(&window, cx, cy).ok_or("window-unavailable")?;
     let area = monitor.work_area();
     let left = area.position.x;
     let right = left.saturating_add(area.size.width as i32);
     let width = size.width as i32;
-    let center = position.x.saturating_add(width / 2);
-    let use_left = center <= left.saturating_add((area.size.width / 2) as i32);
+    let use_left = cx <= left.saturating_add((area.size.width / 2) as i32);
+    let inset = (16.0 * monitor.scale_factor()).round() as i32;
+    // Stay flush inside the monitor's work area so macOS never fights off-screen coordinates.
     let x = match (use_left, docked) {
-        (true, true) => left.saturating_sub(width / 2),
-        (true, false) => left,
-        (false, true) => right.saturating_sub(width / 2),
-        (false, false) => right.saturating_sub(width),
+        (true, true) => left,
+        (true, false) => left.saturating_add(inset),
+        (false, true) => right.saturating_sub(width),
+        (false, false) => right.saturating_sub(width).saturating_sub(inset),
     };
-    let y = position.y.clamp(area.position.y, area.position.y.saturating_add(area.size.height.saturating_sub(size.height) as i32));
+    let max_y = area.position.y.saturating_add(area.size.height.saturating_sub(size.height) as i32);
+    let y = position.y.clamp(area.position.y, max_y.max(area.position.y));
     let next_pos = PhysicalPosition::new(x, y);
-    window.set_position(next_pos).map_err(|_| "window-unavailable")?;
-    if let Ok(mut anchor) = state.anchor.lock() {
-        *anchor = Some(next_pos);
-    }
+    set_position_suppressed(&window, &state, next_pos)?;
     if let Ok(mut current) = state.prefs.lock() {
         current.docked = docked;
+        current.dock_side = docked.then(|| if use_left { "left".into() } else { "right".into() });
         current.x = Some(next_pos.x);
         current.y = Some(next_pos.y);
         let _ = save_prefs_file(&state.prefs_path, &current);
         emit_prefs(window.app_handle(), &current);
     }
-    #[cfg(target_os = "windows")]
-    native_region(&window, size.width, size.height, false, docked.then_some(use_left))?;
     Ok(())
 }
 
@@ -801,6 +911,7 @@ mod tests {
             opacity: 0.1,
             orb: true,
             docked: true,
+            dock_side: Some("right".into()),
             passthrough: true,
             x: Some(120),
             y: Some(240),
@@ -811,10 +922,18 @@ mod tests {
         assert!((loaded.opacity - 0.35).abs() < f64::EPSILON);
         assert!(loaded.orb);
         assert!(loaded.docked);
+        assert_eq!(loaded.dock_side.as_deref(), Some("right"));
         assert!(!loaded.passthrough);
         assert_eq!(loaded.x, Some(120));
         assert_eq!(loaded.y, Some(240));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compact_canvas_accommodates_hover_bar_and_pet_size() {
+        assert_eq!(compact_logical_dimensions(48), (176, 110));
+        assert_eq!(compact_logical_dimensions(72), (176, 134));
+        assert_eq!(compact_logical_dimensions(144), (188, 206));
     }
 
     #[test]

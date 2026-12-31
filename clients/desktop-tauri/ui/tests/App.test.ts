@@ -271,4 +271,68 @@ describe('desktop UI', () => {
     expect(view.find('[data-testid="pairing-card"]').exists()).toBe(false)
     view.unmount()
   })
+
+  it('maps allowlisted enrollment error codes to actionable messages without leaking unknown errors', async () => {
+    const view = mount(App)
+    await flushPromises()
+
+    vi.mocked(invoke).mockRejectedValueOnce('enroll-invite-expired')
+    await view.get('.invite-input').setValue('shiloh://enroll?bundle=expired')
+    await view.get('[data-testid="enroll-paste-submit"]').trigger('click')
+    await flushPromises()
+    expect(view.get('.notice').text()).toContain('此邀请已过期')
+
+    vi.mocked(invoke).mockRejectedValueOnce('enroll-already-paired')
+    await view.get('.invite-input').setValue('shiloh://enroll?bundle=paired')
+    await view.get('[data-testid="enroll-paste-submit"]').trigger('click')
+    await flushPromises()
+    expect(view.get('.notice').text()).toContain('本机已有配对记录')
+
+    vi.mocked(invoke).mockRejectedValueOnce('enroll-hub-unreachable')
+    await view.get('.invite-input').setValue('shiloh://enroll?bundle=offline')
+    await view.get('[data-testid="enroll-paste-submit"]').trigger('click')
+    await flushPromises()
+    expect(view.get('.notice').text()).toContain('无法连接到中枢服务器')
+
+    vi.mocked(invoke).mockRejectedValueOnce('secret-raw-backend-error-xyz')
+    await view.get('.invite-input').setValue('shiloh://enroll?bundle=unknown')
+    await view.get('[data-testid="enroll-paste-submit"]').trigger('click')
+    await flushPromises()
+    expect(view.get('.notice').text()).toContain('无法使用此邀请')
+    expect(view.text()).not.toContain('secret-raw-backend-error-xyz')
+
+    events.get('desktop-enrollment-error')?.('enroll-hub-rejected')
+    await view.vm.$nextTick()
+    expect(view.get('.notice').text()).toContain('中枢拒绝了此邀请')
+    view.unmount()
+  })
+
+  it('shows hero quick actions when connected and triggers pet_reset_position from hero and settings', async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'desktop_state') return { phase: 'approved', connected: true, deviceId: 'dev-1' }
+      if (command === 'pet_reset_position') return { size: 72, opacity: 1, orb: false, docked: false, passthrough: false }
+      if (command === 'pet_prefs') return { size: 72, opacity: 1, orb: false, docked: false, passthrough: false }
+      return undefined
+    })
+    const view = mount(App)
+    await flushPromises()
+
+    await view.get('[data-testid="hero-commander"]').trigger('click')
+    expect(invoke).toHaveBeenCalledWith('open_companion_window', { target: 'commander' })
+
+    await view.get('[data-testid="hero-toggle-pet"]').trigger('click')
+    expect(invoke).toHaveBeenCalledWith('open_companion_window', { target: 'pet' })
+
+    await view.get('[data-testid="hero-reset-pet"]').trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('pet_reset_position')
+
+    await view.get('.tabs button:nth-child(4)').trigger('click')
+    await flushPromises()
+    vi.mocked(invoke).mockClear()
+    await view.get('[data-testid="settings-pet-reset-pos"]').trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('pet_reset_position')
+    view.unmount()
+  })
 })

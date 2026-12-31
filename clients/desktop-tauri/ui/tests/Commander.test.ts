@@ -112,3 +112,57 @@ it('auto-fetches saved workflows when opening the workflow tab and populates the
   expect(view.get('.commander-reply').text()).toContain('Started wf-review')
   view.unmount()
 })
+
+it('renders progress summary metric cards instead of raw JSON and shows thinking state during chat', async () => {
+  let resolveChat: ((value: { ok: boolean; message: string }) => void) | undefined
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === 'pet_status') {
+      return { enabled: true, signal: { revision: 4, state: 'working', reason: 'quiet', runId: 'run-4', title: 'Deploying build' } }
+    }
+    if (command === 'capture_displays') return []
+    if (command === 'direct_state') return { peers: [] }
+    if (command === 'pet_action') {
+      const cmd = args?.command as { action?: string; revision?: number }
+      if (cmd?.action === 'status' && cmd.revision === undefined) {
+        return { ok: true, message: '{"active":2,"pending":1,"online":3}' }
+      }
+      if (cmd?.action === 'status' && cmd.revision === 4) {
+        return { ok: true, message: 'Step 2 of 4 running' }
+      }
+      if (cmd?.action === 'chat') {
+        return new Promise(resolve => { resolveChat = resolve })
+      }
+    }
+    return undefined
+  })
+  const view = mount(Commander)
+  await flushPromises()
+  expect(view.get('.commander-window').attributes('data-theme')).toMatch(/^(light|dark)$/)
+  expect(view.get('[data-testid="commander-status"]').classes()).toContain('online')
+
+  await view.get('textarea').setValue('Check cluster health')
+  const submitPromise = view.get('form').trigger('submit')
+  await view.vm.$nextTick()
+  expect(view.find('[data-testid="chat-thinking"]').exists()).toBe(true)
+  resolveChat?.({ ok: true, message: 'All nodes healthy' })
+  await submitPromise
+  await flushPromises()
+  expect(view.find('[data-testid="chat-thinking"]').exists()).toBe(false)
+
+  await view.get('.commander-tabs button:nth-child(2)').trigger('click')
+  await flushPromises()
+  await view.get('.companion-primary').trigger('click')
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith('pet_action', { command: { action: 'status' } })
+
+  const summary = view.get('[data-testid="progress-summary"]')
+  const values = summary.findAll('.progress-metric-value').map(el => el.text())
+  expect(values).toEqual(['2', '1', '3'])
+  expect(view.find('.commander-reply').exists()).toBe(false)
+  expect(view.text()).not.toContain('"active"')
+
+  await view.findAll('.companion-actions button')[1]!.trigger('click')
+  await flushPromises()
+  expect(view.get('.commander-reply').text()).toContain('Step 2 of 4 running')
+  view.unmount()
+})

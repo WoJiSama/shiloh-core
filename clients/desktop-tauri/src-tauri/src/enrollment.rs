@@ -1,4 +1,7 @@
-use std::sync::{Mutex, MutexGuard};
+#[cfg(any(target_os = "macos", test))]
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -15,7 +18,81 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 const KEYRING_SERVICE: &str = "app.shiloh.desktop";
 const KEYRING_ACCOUNT: &str = "device-v2";
+const MAX_VAULT_BYTES: usize = 16 * 1024;
 pub const MAX_BUNDLE_BYTES: usize = 4096;
+
+static VAULT_ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn init_storage(root: PathBuf) {
+    let _ = VAULT_ROOT.set(root);
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn vault_dir() -> Option<PathBuf> {
+    VAULT_ROOT.get().map(|root| root.join("vault"))
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn read_private_vault(path: &Path) -> Result<Option<Zeroizing<String>>, String> {
+    use std::io::Read;
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("enroll-vault-unavailable".into()),
+    };
+    if !metadata.is_file() || metadata.len() > MAX_VAULT_BYTES as u64 {
+        return Err("enroll-vault-unavailable".into());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).map_err(|_| "enroll-vault-unavailable")?;
+    let mut content = Zeroizing::new(String::new());
+    file.take((MAX_VAULT_BYTES + 1) as u64)
+        .read_to_string(&mut content)
+        .map_err(|_| "enroll-vault-unavailable")?;
+    if content.len() > MAX_VAULT_BYTES {
+        return Err("enroll-vault-unavailable".into());
+    }
+    Ok(Some(content))
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn write_private_vault(path: &Path, raw: &str) -> Result<(), String> {
+    use std::io::Write;
+    let parent = path.parent().ok_or("enroll-vault-unavailable")?;
+    std::fs::create_dir_all(parent).map_err(|_| "enroll-vault-unavailable")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+    }
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|_| "enroll-vault-unavailable")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|_| "enroll-vault-unavailable")?;
+    }
+    file.write_all(raw.as_bytes()).map_err(|_| "enroll-vault-unavailable")?;
+    file.as_file().sync_all().map_err(|_| "enroll-vault-unavailable")?;
+    file.persist(path).map_err(|_| "enroll-vault-unavailable")?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn remove_private_vault(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("enroll-vault-unavailable".into()),
+    }
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -211,39 +288,99 @@ impl Enrollment {
 
 fn keyring() -> Result<Entry, String> {
     Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
-        .map_err(|_| "Could not open the system credential vault".into())
+        .map_err(|_| "enroll-vault-unavailable".into())
 }
 
-pub fn load() -> Result<Option<Identity>, String> {
-    let raw = match keyring()?.get_password() {
-        Ok(raw) => Zeroizing::new(raw),
-        Err(keyring::Error::NoEntry) => return Ok(None),
-        Err(_) => return Err("Could not read the system credential vault".into()),
-    };
+fn parse_stored_identity(raw: &str) -> Result<Identity, String> {
     let identity: Identity =
-        serde_json::from_str(raw.as_str()).map_err(|_| "Invalid stored device identity")?;
+        serde_json::from_str(raw).map_err(|_| "Invalid stored device identity")?;
     hub_origin_with_policy(&identity.hub, allows_http(&identity))?;
     if !is_token(&identity.token)
         || identity.device_id.as_ref().is_some_and(|id| !valid_device_id(id))
     {
         return Err("Invalid stored device identity".into());
     }
-    Ok(Some(identity))
+    Ok(identity)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_vault_path() -> Option<PathBuf> {
+    vault_dir().map(|dir| dir.join("device-v2.json"))
+}
+
+pub fn load() -> Result<Option<Identity>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(path) = macos_vault_path() {
+            if let Some(raw) = read_private_vault(&path)? {
+                return parse_stored_identity(raw.as_str()).map(Some);
+            }
+        }
+        // Best-effort one-time migration from legacy macOS Keychain.
+        // Ad-hoc signed macOS upgrades change CDHash and may be denied by Keychain ACLs;
+        // treat unreadable legacy Keychain items as absent instead of blocking re-enrollment.
+        let Ok(entry) = keyring() else {
+            return Ok(None);
+        };
+        let raw = match entry.get_password() {
+            Ok(raw) => Zeroizing::new(raw),
+            Err(_) => return Ok(None),
+        };
+        let identity = parse_stored_identity(raw.as_str())?;
+        if let Some(path) = macos_vault_path() {
+            if write_private_vault(&path, raw.as_str()).is_ok() {
+                let _ = entry.delete_credential();
+            }
+        }
+        return Ok(Some(identity));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let raw = match keyring()?.get_password() {
+            Ok(raw) => Zeroizing::new(raw),
+            Err(keyring::Error::NoEntry) => return Ok(None),
+            Err(_) => return Err("enroll-vault-unavailable".into()),
+        };
+        parse_stored_identity(raw.as_str()).map(Some)
+    }
 }
 
 fn store(identity: &Identity) -> Result<(), String> {
     let raw = Zeroizing::new(
         serde_json::to_string(identity).map_err(|_| "Could not encode device identity")?,
     );
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(path) = macos_vault_path() {
+            write_private_vault(&path, raw.as_str())?;
+            if let Ok(entry) = keyring() {
+                let _ = entry.delete_credential();
+            }
+            return Ok(());
+        }
+    }
     keyring()?
         .set_password(raw.as_str())
-        .map_err(|_| "Could not save the device identity in the system credential vault".into())
+        .map_err(|_| "enroll-vault-unavailable".into())
 }
 
 pub fn delete_stored() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(path) = macos_vault_path() {
+            remove_private_vault(&path)?;
+        }
+        if let Ok(entry) = keyring() {
+            let _ = entry.delete_credential();
+        }
+        return Ok(());
+    }
+
+    #[cfg(not(target_os = "macos"))]
     match keyring()?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(_) => Err("Could not remove the device identity from the system credential vault".into()),
+        Err(_) => Err("enroll-vault-unavailable".into()),
     }
 }
 
@@ -252,7 +389,7 @@ pub async fn unpair(app: &AppHandle) -> Result<(), String> {
     let _guard = enrollment.gate.lock().await;
     tokio::task::spawn_blocking(delete_stored)
         .await
-        .map_err(|_| "Could not remove the device identity")??;
+        .map_err(|_| "enroll-vault-unavailable")??;
     enrollment.set(app, Phase::Unenrolled, None, false);
     crate::companion::clear_drop(app);
     crate::screen::clear_preview(app);
@@ -272,7 +409,7 @@ fn is_token(token: &str) -> bool {
 }
 
 fn hub_origin_with_policy(raw: &str, allow_http: bool) -> Result<Url, String> {
-    let invalid = || "The invitation must specify a verified HTTPS Hub origin".to_string();
+    let invalid = || "enroll-https-required".to_string();
     if raw.is_empty()
         || raw.len() > 2048
         || raw.bytes().any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
@@ -305,7 +442,7 @@ fn hub_origin(raw: &str) -> Result<Url, String> {
 }
 
 pub fn endpoint_for(hub: &str, path: &str, allow_http: bool) -> Result<Url, String> {
-    hub_origin_with_policy(hub, allow_http)?.join(path).map_err(|_| "Invalid Hub endpoint".into())
+    hub_origin_with_policy(hub, allow_http)?.join(path).map_err(|_| "enroll-https-required".into())
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -315,27 +452,27 @@ pub fn endpoint(hub: &str, path: &str) -> Result<Url, String> {
 
 fn parse_invite(bundle: &str, now: u64, allow_http: bool) -> Result<(Invitation, Url), String> {
     if bundle.len() > MAX_BUNDLE_BYTES {
-        return Err("The invitation exceeds the size limit".into());
+        return Err("enroll-invite-size".into());
     }
-    let invitation: Invitation = serde_json::from_str(bundle).map_err(|_| "Invalid invitation JSON")?;
+    let invitation: Invitation = serde_json::from_str(bundle).map_err(|_| "enroll-invite-format")?;
     let origin = hub_origin_with_policy(&invitation.hub, allow_http)?;
     if invitation.version != 2 || invitation.invitation_id.is_nil() || !is_token(&invitation.secret.0) {
-        return Err("Invalid V2 invitation".into());
+        return Err("enroll-invite-format".into());
     }
     if invitation.expires_at <= now || invitation.expires_at > 9_007_199_254_740_991 {
-        return Err("The invitation has expired or has an invalid expiration".into());
+        return Err("enroll-invite-expired".into());
     }
     Ok((invitation, origin))
 }
 
 pub fn decode_link(raw: &str) -> Result<Zeroizing<String>, String> {
-    let invalid = || "Invalid Shiloh enrollment link".to_string();
+    let invalid = || "enroll-invite-format".to_string();
     let encoded = raw.strip_prefix("shiloh://enroll?bundle=").ok_or_else(invalid)?;
     decode_bundle(encoded)
 }
 
 pub fn decode_bundle(encoded: &str) -> Result<Zeroizing<String>, String> {
-    let invalid = || "Invalid encoded Shiloh invitation".to_string();
+    let invalid = || "enroll-invite-format".to_string();
     if encoded.is_empty() || encoded.len() > MAX_BUNDLE_BYTES.div_ceil(3) * 4 {
         return Err(invalid());
     }
@@ -349,13 +486,13 @@ pub fn decode_bundle(encoded: &str) -> Result<Zeroizing<String>, String> {
 }
 
 pub fn normalize_input(raw: &str) -> Result<Zeroizing<String>, String> {
-    let trimmed = raw.trim();
+    let trimmed = raw.trim().trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
-        return Err("Invalid invitation JSON".into());
+        return Err("enroll-invite-format".into());
     }
     if trimmed.starts_with('{') {
         if trimmed.len() > MAX_BUNDLE_BYTES {
-            return Err("The invitation exceeds the size limit".into());
+            return Err("enroll-invite-size".into());
         }
         return Ok(Zeroizing::new(trimmed.to_owned()));
     }
@@ -366,15 +503,15 @@ pub fn normalize_input(raw: &str) -> Result<Zeroizing<String>, String> {
 }
 
 async fn response_json<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, String> {
-    let mut response = response.error_for_status().map_err(|_| "The Hub rejected the request")?;
+    let mut response = response.error_for_status().map_err(|_| "enroll-hub-rejected")?;
     let mut output = Zeroizing::new(Vec::new());
-    while let Some(chunk) = response.chunk().await.map_err(|_| "Could not read the Hub response")? {
+    while let Some(chunk) = response.chunk().await.map_err(|_| "enroll-hub-unreachable")? {
         if chunk.len() > 8192 - output.len() {
-            return Err("The Hub response exceeds the size limit".into());
+            return Err("enroll-hub-rejected".into());
         }
         output.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(output.as_slice()).map_err(|_| "Invalid Hub response".into())
+    serde_json::from_slice(output.as_slice()).map_err(|_| "enroll-hub-rejected".into())
 }
 
 pub async fn check_status(client: &Client, identity: &Identity) -> Result<Phase, String> {
@@ -385,14 +522,14 @@ pub async fn check_status(client: &Client, identity: &Identity) -> Result<Phase,
         .json(&serde_json::json!({ "deviceId": identity.device_id }))
         .send()
         .await
-        .map_err(|_| "Could not reach the Hub")?;
+        .map_err(|_| "enroll-hub-unreachable")?;
     if matches!(response.status(), reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN) {
         return Ok(Phase::Revoked);
     }
     let reply: StatusResponse = response_json(response).await?;
     match reply.status {
         Phase::Pending | Phase::Approved | Phase::Denied | Phase::Expired | Phase::Revoked => Ok(reply.status),
-        _ => Err("Invalid Hub enrollment status".into()),
+        _ => Err("enroll-hub-rejected".into()),
     }
 }
 
@@ -406,11 +543,11 @@ pub async fn enroll_bundle_with_options(app: &AppHandle, bundle: &str, allow_htt
     let (invitation, origin) = parse_invite(bundle, crate::now_ms(), allow_http)?;
     let prior = tokio::task::spawn_blocking(load)
         .await
-        .map_err(|_| "Could not read the device identity")??;
+        .map_err(|_| "enroll-vault-unavailable")??;
     if prior.as_ref().is_some_and(|identity| identity.device_id.is_some())
         && !matches!(enrollment.phase(), Phase::Denied | Phase::Expired | Phase::Revoked)
     {
-        return Err("This desktop already has an active device enrollment".into());
+        return Err("enroll-already-paired".into());
     }
 
     enrollment.set(app, Phase::Enrolling, None, false);
@@ -449,7 +586,7 @@ async fn claim(
         }
         _ => {
             let mut bytes = Zeroizing::new([0u8; 32]);
-            OsRng.try_fill_bytes(&mut bytes[..]).map_err(|_| "Could not generate a device token")?;
+            OsRng.try_fill_bytes(&mut bytes[..]).map_err(|_| "enroll-vault-unavailable")?;
             Identity {
                 hub: origin.to_string(),
                 invitation_id: invitation.invitation_id,
@@ -474,14 +611,14 @@ async fn claim(
         })
         .send()
         .await
-        .map_err(|_| "Could not reach the Hub")?;
+        .map_err(|_| "enroll-hub-unreachable")?;
     let reply: ClaimResponse = response_json(response).await?;
     if !matches!(reply.status, Phase::Pending | Phase::Approved)
         || !valid_device_id(&reply.device_id)
         || reply.verification_code.len() != 6
         || !reply.verification_code.bytes().all(|byte| byte.is_ascii_digit())
     {
-        return Err("Invalid Hub enrollment response".into());
+        return Err("enroll-hub-rejected".into());
     }
     identity.device_id = Some(reply.device_id);
     identity.verification_code = Some(reply.verification_code);
@@ -494,7 +631,7 @@ async fn save(identity: Identity) -> Result<Identity, String> {
         Ok(identity)
     })
     .await
-    .map_err(|_| "Could not save device identity")?
+    .map_err(|_| "enroll-vault-unavailable")?
 }
 
 #[cfg(test)]
@@ -507,12 +644,12 @@ mod tests {
             "http://example.org", "https://user@example.org", "https://example.org/foo",
             "https://example.org/?secret=yes", "https://example.org/#secret", "https://example.org\\foo",
         ] {
-            assert!(hub_origin(url).is_err(), "{url}");
+            assert_eq!(hub_origin(url).unwrap_err(), "enroll-https-required", "{url}");
         }
         assert!(hub_origin("https://example.org:9443").is_ok());
         assert_eq!(hub_origin("http://localhost:8000").unwrap().as_str(), "http://127.0.0.1:8000/");
         assert!(hub_origin("http://[::1]:8000").is_ok());
-        assert!(hub_origin_with_policy("http://124.223.95.142:8787", false).is_err());
+        assert_eq!(hub_origin_with_policy("http://124.223.95.142:8787", false).unwrap_err(), "enroll-https-required");
         assert!(hub_origin_with_policy("http://124.223.95.142:8787", true).is_ok());
     }
 
@@ -521,7 +658,7 @@ mod tests {
         let bundle = "{\"version\":2}";
         let raw = format!("shiloh://enroll?bundle={}", URL_SAFE_NO_PAD.encode(bundle));
         assert_eq!(decode_link(&raw).unwrap().as_str(), bundle);
-        assert!(decode_link(&(raw + "&extra=1")).is_err());
+        assert_eq!(decode_link(&(raw + "&extra=1")).unwrap_err(), "enroll-invite-format");
     }
 
     #[test]
@@ -534,7 +671,7 @@ mod tests {
             "expiresAt": 1000,
         });
         assert!(parse_invite(&bundle.to_string(), 999, false).is_ok());
-        assert!(parse_invite(&bundle.to_string(), 1000, false).is_err());
+        assert_eq!(parse_invite(&bundle.to_string(), 1000, false).unwrap_err(), "enroll-invite-expired");
     }
 
     #[test]
@@ -566,10 +703,34 @@ mod tests {
         let json = r#"{"version":2,"hub":"https://hub.example"}"#;
         let encoded = URL_SAFE_NO_PAD.encode(json);
         let deep_link = format!("  shiloh://enroll?bundle={encoded}\n");
-        assert_eq!(normalize_input(&format!("  {json}  ")).unwrap().as_str(), json);
+        assert_eq!(normalize_input(&format!("\u{feff}  {json}  ")).unwrap().as_str(), json);
         assert_eq!(normalize_input(&deep_link).unwrap().as_str(), json);
         assert_eq!(normalize_input(&format!("\n{encoded}\n")).unwrap().as_str(), json);
-        assert!(normalize_input("   ").is_err());
-        assert!(normalize_input("not-valid-base64!!!").is_err());
+        assert_eq!(normalize_input("   ").unwrap_err(), "enroll-invite-format");
+        assert_eq!(normalize_input("not-valid-base64!!!").unwrap_err(), "enroll-invite-format");
+    }
+
+    #[test]
+    fn private_vault_roundtrip_and_remove() {
+        let dir = std::env::temp_dir().join(format!("shiloh-vault-{}", Uuid::new_v4()));
+        let file = dir.join("vault").join("device-v2.json");
+        assert!(read_private_vault(&file).unwrap().is_none());
+        let identity = Identity {
+            hub: "https://hub.example/".into(),
+            invitation_id: Uuid::new_v4(),
+            token: URL_SAFE_NO_PAD.encode([9; 32]),
+            device_id: Some(format!("node-{}", Uuid::new_v4())),
+            verification_code: None,
+            allow_insecure_http: false,
+            scoped_storage: true,
+        };
+        let encoded = serde_json::to_string(&identity).unwrap();
+        write_private_vault(&file, &encoded).unwrap();
+        let loaded = read_private_vault(&file).unwrap().unwrap();
+        let parsed = parse_stored_identity(loaded.as_str()).unwrap();
+        assert_eq!(parsed.device_id, identity.device_id);
+        remove_private_vault(&file).unwrap();
+        assert!(read_private_vault(&file).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -15,6 +15,7 @@ async function mountDevices() {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   consoleQueries.clear()
   vi.unstubAllGlobals()
   useUiPreferences().setLocale('zh-CN')
@@ -374,6 +375,297 @@ describe('Devices domain pet toggle and 1-click approval', () => {
       await flushPromises()
 
       expect(postPaths).toEqual(['/api/enrollment/decision'])
+    } finally {
+      page.unmount()
+    }
+  })
+
+  it('transitions the approved banner to online when nodeData reports the device online and auto-dismisses after 4s', async () => {
+    vi.useFakeTimers({
+      toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'],
+    })
+    let approved = false
+    let deviceOnline = false
+    let nodeFetches = 0
+    const pendingDevice = {
+      deviceId: 'node-mac-online',
+      name: 'Shiloh Desktop',
+      platform: 'macos',
+      kind: 'Desktop',
+      status: 'pending',
+      verificationCode: '482910',
+      expiresAt: Date.now() + 120_000,
+      createdAt: Date.now(),
+      online: false,
+    }
+    const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/api/enrollment/decision' && init?.method === 'POST') {
+        approved = true
+        return new Response(JSON.stringify({ status: 'approved' }))
+      }
+      if (path === '/api/platform/pet') {
+        return new Response(JSON.stringify({ deviceIds: ['node-mac-online'] }))
+      }
+      if (path === '/api/enrollment') {
+        return new Response(JSON.stringify({
+          managedBy: 'platform',
+          self: { deviceId: 'hub', name: 'Hub', kind: 'HubSelfNode', environment: 'process' },
+          endpoint: 'https://hub.example.com',
+          devices: [{ ...pendingDevice, status: approved ? 'approved' : 'pending' }],
+        }))
+      }
+      if (path === '/api/device-nodes') {
+        nodeFetches += 1
+        return new Response(JSON.stringify({
+          sshReady: false,
+          upgradeReady: false,
+          nodes: deviceOnline
+            ? [{
+                deviceId: 'node-mac-online',
+                name: 'Shiloh Desktop',
+                transport: 'workflow',
+                platform: 'macos',
+                online: true,
+                workflowReady: false,
+                busy: false,
+                capabilities: [],
+                status: 'online',
+              }]
+            : [],
+        }))
+      }
+      return new Response('{}', { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetch)
+    useUiPreferences().setLocale('en-US')
+    const page = await mountDevices()
+    try {
+      await flushPromises()
+      const banner = page.get('[data-testid="pending-approval-banner"]')
+      await banner.get('input.device-code-input').setValue('482910')
+      await banner.get('form').trigger('submit')
+      await flushPromises()
+
+      expect(page.get('.device-approved-notice').text()).toContain('Approved "Shiloh Desktop". Waiting for it to come online…')
+      expect(page.get('[data-testid="dismiss-approved-notice"]').attributes('aria-label')).toBe('Close')
+
+      const fetchesBeforePoll = nodeFetches
+      await vi.advanceTimersByTimeAsync(2500)
+      await flushPromises()
+      expect(nodeFetches).toBeGreaterThan(fetchesBeforePoll)
+      expect(page.get('.device-approved-notice').text()).toContain('Waiting for it to come online')
+
+      deviceOnline = true
+      await vi.advanceTimersByTimeAsync(2500)
+      await flushPromises()
+
+      expect(page.get('.device-approved-notice').text()).toContain('"Shiloh Desktop" is now online and connected.')
+      expect(page.text()).toContain('Connected for companion controls (local workflow folders not configured yet)')
+
+      await vi.advanceTimersByTimeAsync(3999)
+      await flushPromises()
+      expect(page.find('.device-approved-notice').exists()).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(1)
+      await flushPromises()
+      expect(page.find('.device-approved-notice').exists()).toBe(false)
+    } finally {
+      page.unmount()
+    }
+  })
+
+  it('allows manually dismissing the approved banner via the close button', async () => {
+    vi.useFakeTimers({
+      toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'],
+    })
+    let approved = false
+    let nodeFetches = 0
+    const pendingDevice = {
+      deviceId: 'node-mac-dismiss',
+      name: 'Dismiss Desktop',
+      platform: 'macos',
+      kind: 'Desktop',
+      status: 'pending',
+      verificationCode: '314159',
+      expiresAt: Date.now() + 120_000,
+      createdAt: Date.now(),
+      online: false,
+    }
+    const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/api/enrollment/decision' && init?.method === 'POST') {
+        approved = true
+        return new Response(JSON.stringify({ status: 'approved' }))
+      }
+      if (path === '/api/platform/pet') {
+        return new Response(JSON.stringify({ deviceIds: [] }))
+      }
+      if (path === '/api/enrollment') {
+        return new Response(JSON.stringify({
+          self: { deviceId: 'hub', name: 'Hub', kind: 'HubSelfNode', environment: 'process' },
+          endpoint: 'https://hub.example.com',
+          devices: [{ ...pendingDevice, status: approved ? 'approved' : 'pending' }],
+        }))
+      }
+      if (path === '/api/device-nodes') {
+        nodeFetches += 1
+        return new Response(JSON.stringify({ nodes: [], sshReady: false, upgradeReady: false }))
+      }
+      return new Response('{}', { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetch)
+    useUiPreferences().setLocale('zh-CN')
+    const page = await mountDevices()
+    try {
+      await flushPromises()
+      const banner = page.get('[data-testid="pending-approval-banner"]')
+      await banner.get('input.device-code-input').setValue('314159')
+      await banner.get('form').trigger('submit')
+      await flushPromises()
+
+      expect(page.find('.device-approved-notice').exists()).toBe(true)
+      expect(page.get('[data-testid="dismiss-approved-notice"]').attributes('aria-label')).toBe('关闭')
+
+      await page.get('[data-testid="dismiss-approved-notice"]').trigger('click')
+      await flushPromises()
+
+      expect(page.find('.device-approved-notice').exists()).toBe(false)
+
+      const fetchesAfterDismiss = nodeFetches
+      await vi.advanceTimersByTimeAsync(5000)
+      await flushPromises()
+      expect(nodeFetches).toBe(fetchesAfterDismiss)
+    } finally {
+      page.unmount()
+    }
+  })
+
+  it('collapses revoked, denied, and expired enrollments into enrollment-history while keeping active ones visible', async () => {
+    const now = Date.now()
+    const fetch = vi.fn(async (path: string) => {
+      if (path === '/api/device-nodes') {
+        return new Response(JSON.stringify({
+          sshReady: false,
+          upgradeReady: false,
+          nodes: [
+            {
+              deviceId: 'approved-1',
+              name: 'Active MacBook',
+              transport: 'workflow',
+              platform: 'macos',
+              online: true,
+              workflowReady: false,
+              busy: false,
+              capabilities: [],
+              status: 'online',
+            },
+          ],
+        }))
+      }
+      if (path === '/api/enrollment') {
+        return new Response(JSON.stringify({
+          managedBy: 'platform',
+          self: { deviceId: 'hub', name: 'Hub', kind: 'HubSelfNode', environment: 'process' },
+          endpoint: 'https://hub.example.com',
+          devices: [
+            {
+              deviceId: 'approved-1',
+              name: 'Active MacBook',
+              platform: 'macos',
+              kind: 'Desktop',
+              status: 'approved',
+              expiresAt: now + 60_000,
+              createdAt: now - 10_000,
+              online: true,
+            },
+            {
+              deviceId: 'pending-active',
+              name: 'Fresh iMac',
+              platform: 'macos',
+              kind: 'Desktop',
+              status: 'pending',
+              verificationCode: '112233',
+              expiresAt: now + 120_000,
+              createdAt: now,
+              online: false,
+            },
+            {
+              deviceId: 'revoked-1',
+              name: 'Revoked Laptop',
+              platform: 'windows',
+              kind: 'Desktop',
+              status: 'revoked',
+              expiresAt: null,
+              createdAt: now - 50_000,
+              online: false,
+            },
+            {
+              deviceId: 'expired-1',
+              name: 'Expired Desktop',
+              platform: 'linux',
+              kind: 'Desktop',
+              status: 'expired',
+              expiresAt: now - 30_000,
+              createdAt: now - 60_000,
+              online: false,
+            },
+            {
+              deviceId: 'denied-1',
+              name: 'Denied Machine',
+              platform: 'windows',
+              kind: 'Desktop',
+              status: 'denied',
+              expiresAt: null,
+              createdAt: now - 40_000,
+              online: false,
+            },
+            {
+              deviceId: 'pending-expired',
+              name: 'Timed Out Pending',
+              platform: 'macos',
+              kind: 'Desktop',
+              status: 'pending',
+              verificationCode: '999000',
+              expiresAt: now - 5_000,
+              createdAt: now - 180_000,
+              online: false,
+            },
+          ],
+        }))
+      }
+      if (path === '/api/platform/pet') {
+        return new Response(JSON.stringify({ deviceIds: [] }))
+      }
+      return new Response('{}', { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetch)
+    useUiPreferences().setLocale('en-US')
+    const page = await mountDevices()
+    try {
+      await flushPromises()
+
+      const history = page.get('[data-testid="enrollment-history"]')
+      expect((history.element as HTMLDetailsElement).open).toBe(false)
+      expect(history.get('summary').text()).toBe('History (4 revoked or expired)')
+      expect(history.text()).toContain('Revoked Laptop')
+      expect(history.text()).toContain('Expired Desktop')
+      expect(history.text()).toContain('Denied Machine')
+      expect(history.text()).toContain('Timed Out Pending')
+      expect(history.text()).not.toContain('Active MacBook')
+      expect(history.text()).not.toContain('Fresh iMac')
+
+      const enrollmentCard = page.findAll('.domain-columns-even > article')[1]
+      const activeHeadings = enrollmentCard
+        .findAll(':scope > .device-row h3')
+        .map((el) => el.text())
+      expect(activeHeadings).toEqual(['Active MacBook', 'Fresh iMac'])
+
+      const timedOutRow = history.findAll('.device-row-history').find((row) => row.text().includes('Timed Out Pending'))
+      expect(timedOutRow?.text()).toContain('Expired')
+
+      useUiPreferences().setLocale('zh-CN')
+      await flushPromises()
+      expect(history.get('summary').text()).toBe('历史记录（4 条已撤销或已过期）')
+      expect(page.text()).toContain('已连接桌面管家（尚未配置本机工作流目录）')
     } finally {
       page.unmount()
     }

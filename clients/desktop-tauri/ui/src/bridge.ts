@@ -50,6 +50,7 @@ export interface PetPrefs {
   opacity: number
   orb: boolean
   docked: boolean
+  dockSide?: 'left' | 'right'
   passthrough: boolean
   x?: number
   y?: number

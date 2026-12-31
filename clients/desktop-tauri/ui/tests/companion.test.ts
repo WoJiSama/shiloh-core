@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest'
-import { bubbleReason, clampPetOpacity, clampPetSize, parseWorkflowList, relativeRegion, type PetSignal } from '../src/companion'
+import { bubbleReason, clampPetOpacity, clampPetSize, parseProgressSummary, parseWorkflowList, relativeRegion, type PetSignal } from '../src/companion'
 import { inspectImage, validateSkin } from '../src/companionSkin'
 
 const png = Uint8Array.from(Buffer.from(
@@ -40,6 +40,17 @@ describe('companion', () => {
     expect(clampPetSize(Number.NaN)).toBe(72)
     expect(clampPetOpacity(0.1)).toBe(0.35)
     expect(clampPetOpacity(1.5)).toBe(1)
+  })
+
+  it('parses valid progress summary JSON objects and rejects malformed or non-summary text', () => {
+    expect(parseProgressSummary('{"active":2,"pending":1,"online":3}')).toEqual({ active: 2, pending: 1, online: 3 })
+    expect(parseProgressSummary('  {"active":0,"pending":0,"online":0}  ')).toEqual({ active: 0, pending: 0, online: 0 })
+    expect(parseProgressSummary('{"active":-1,"pending":0,"online":1}')).toBeUndefined()
+    expect(parseProgressSummary('{"active":2,"pending":"1","online":3}')).toBeUndefined()
+    expect(parseProgressSummary('{"active":2,"pending":1}')).toBeUndefined()
+    expect(parseProgressSummary('[1,2,3]')).toBeUndefined()
+    expect(parseProgressSummary('Step 2 running')).toBeUndefined()
+    expect(parseProgressSummary('{invalid json}')).toBeUndefined()
   })
 })
 

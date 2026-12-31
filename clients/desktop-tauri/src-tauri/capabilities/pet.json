@@ -17,6 +17,7 @@
     "allow-pet-prefs",
     "allow-set-pet-prefs",
     "allow-pet-save-position",
+    "allow-pet-reset-position",
     "allow-pet-set-passthrough",
     "allow-pet-start-drag",
     "allow-pet-load-skin",

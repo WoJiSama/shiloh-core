@@ -1,5 +1,9 @@
+<script lang="ts">
+let nextStarId = 0
+</script>
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useUiPreferences } from '../../../../packages/console/src/shared-ui/index'
 import {
   invoke, listen,
   type DesktopState, type DirectState, type PetPrefs, type UpdateInfo, type UpdateProgress,
@@ -10,7 +14,9 @@ import {
 } from './companion'
 import { loadVisualSkin } from './companionSkin'
 
+const { theme, setTheme, setLocale } = useUiPreferences()
 const { labels: l } = useCompanionText()
+const starId = `pet-star-${++nextStarId}`
 interface Drop { id: string; name: string; bytes: number }
 
 const state = ref<PetStatus>({ enabled: false })
@@ -22,6 +28,7 @@ const confirmed = ref(false)
 const busy = ref(false)
 const menu = ref(false)
 const docked = ref(false)
+const dockSide = ref<'left' | 'right' | undefined>(undefined)
 const orb = ref(false)
 const passthrough = ref(false)
 const size = ref(72)
@@ -47,7 +54,7 @@ let skinVersion = 0
 let pointerStart: { x: number; y: number } | null = null
 let dragged = false
 let dragging = false
-let lastSurface = { expanded: false, hoverBar: false }
+let lastExpanded = false
 const subscriptions: Array<() => void> = []
 
 const signal = computed(() => state.value.signal)
@@ -85,6 +92,8 @@ function applyPrefs(raw: unknown) {
   if (typeof prefs.opacity === 'number') opacity.value = clampPetOpacity(prefs.opacity, opacity.value)
   if (typeof prefs.orb === 'boolean') orb.value = prefs.orb
   if (typeof prefs.docked === 'boolean') docked.value = prefs.docked
+  if (prefs.dockSide === 'left' || prefs.dockSide === 'right') dockSide.value = prefs.dockSide
+  else if (prefs.docked === false) dockSide.value = undefined
   if (typeof prefs.passthrough === 'boolean') passthrough.value = prefs.passthrough
 }
 
@@ -112,20 +121,14 @@ function onStageLeave() {
   }, 180)
 }
 
-watch([open, hoverBar], async ([isOpen, isHover]) => {
-  const nextExpanded = isOpen
-  const nextHoverBar = isOpen ? false : isHover
+watch(open, async (isOpen) => {
   if (isOpen && hoverBar.value) hoverBar.value = false
-  if (nextExpanded === lastSurface.expanded && nextHoverBar === lastSurface.hoverBar) return
-  const wasExpanded = lastSurface.expanded
-  lastSurface = { expanded: nextExpanded, hoverBar: nextHoverBar }
+  if (isOpen === lastExpanded) return
+  const wasExpanded = lastExpanded
+  lastExpanded = isOpen
   try {
-    if (nextExpanded) {
-      await invoke('pet_surface', { expanded: true })
-    } else {
-      await invoke('pet_surface', { expanded: false, hoverBar: nextHoverBar })
-      if (wasExpanded && docked.value) await invoke('pet_dock', { docked: true })
-    }
+    await invoke('pet_surface', { expanded: isOpen })
+    if (!isOpen && wasExpanded && docked.value) await invoke('pet_dock', { docked: true })
   } catch { /* The companion still works in its existing window. */ }
 })
 
@@ -175,6 +178,14 @@ function onWindowBlur() {
     void invoke('pet_save_position').catch(() => {})
   }
   pointerStart = null
+}
+
+function onStorage(event: StorageEvent) {
+  if (event.key === 'shiloh-ui-theme' && (event.newValue === 'light' || event.newValue === 'dark')) {
+    setTheme(event.newValue)
+  } else if (event.key === 'shiloh-ui-locale' && (event.newValue === 'zh-CN' || event.newValue === 'en-US')) {
+    setLocale(event.newValue)
+  }
 }
 
 function onAvatarClick() {
@@ -254,6 +265,19 @@ async function togglePassthrough() {
   } catch { status.value = l.value.failed }
 }
 
+async function resetPosition() {
+  try {
+    const next = await invoke<PetPrefs>('pet_reset_position')
+    docked.value = false
+    dockSide.value = undefined
+    passthrough.value = false
+    applyPrefs(next)
+    menu.value = false
+    clearHoverTimer()
+    hoverBar.value = false
+  } catch { status.value = l.value.failed }
+}
+
 async function checkUpdate() {
   if (checkingUpdate.value) return
   checkingUpdate.value = true
@@ -324,8 +348,10 @@ async function dock() {
     dismiss()
     clearHoverTimer()
     hoverBar.value = false
-    await invoke('pet_dock', { docked: next })
+    const prefs = await invoke<PetPrefs | void>('pet_dock', { docked: next })
     docked.value = next
+    if (!next) dockSide.value = undefined
+    if (prefs && typeof prefs === 'object') applyPrefs(prefs)
     void savePrefs({ docked: next })
   } catch { status.value = l.value.failed }
 }
@@ -371,6 +397,7 @@ async function subscribe<T>(name: string, fn: (payload: T) => void) {
 
 onMounted(async () => {
   window.addEventListener('blur', onWindowBlur)
+  window.addEventListener('storage', onStorage)
   await Promise.allSettled([
     subscribe<DesktopState>('desktop-state', value => {
       if (closed || (value.phase !== 'enrolling' && value.phase !== 'unenrolled')) return
@@ -428,6 +455,7 @@ onMounted(async () => {
 onUnmounted(() => {
   closed = true
   window.removeEventListener('blur', onWindowBlur)
+  window.removeEventListener('storage', onStorage)
   subscriptions.forEach(stop => stop())
   if (timer) clearInterval(timer)
   clearHoverTimer()
@@ -438,7 +466,15 @@ onUnmounted(() => {
 <template>
   <section
     class="pet-window"
-    :class="{ expanded: open, 'has-hover-bar': !open && hoverBar, passthrough }"
+    :data-theme="theme"
+    :class="{
+      expanded: open,
+      'has-hover-bar': !open && hoverBar,
+      passthrough,
+      docked: !open && docked,
+      'dock-left': !open && docked && dockSide === 'left',
+      'dock-right': !open && docked && dockSide === 'right',
+    }"
     :style="petStyle"
     @keydown.esc="dismiss"
   >
@@ -448,18 +484,80 @@ onUnmounted(() => {
       @mouseenter="onStageEnter"
       @mouseleave="onStageLeave"
     >
-      <div v-if="!open && hoverBar" class="pet-hover-bar" role="toolbar" :aria-label="l.commander">
-        <button type="button" class="pet-pill-btn" data-testid="pill-commander" :title="l.open" :aria-label="l.open" @click.stop="targetWindow('commander')">✦</button>
-        <button type="button" class="pet-pill-btn" data-testid="pill-settings" :title="l.settings" :aria-label="l.settings" @click.stop="targetWindow('settings')">⚙</button>
-        <button type="button" class="pet-pill-btn" data-testid="pill-dock" :title="docked ? l.undock : l.dock" :aria-label="docked ? l.undock : l.dock" @click.stop="dock">◧</button>
-        <button type="button" class="pet-pill-btn" data-testid="pill-passthrough" :title="passthrough ? l.passthroughOff : l.passthrough" :aria-label="passthrough ? l.passthroughOff : l.passthrough" @click.stop="togglePassthrough">◎</button>
+      <div
+        v-if="!open"
+        class="pet-hover-bar"
+        :class="{ visible: hoverBar }"
+        role="toolbar"
+        :aria-label="l.commander"
+        :aria-hidden="!hoverBar"
+      >
+        <button
+          type="button"
+          class="pet-pill-btn"
+          data-testid="pill-commander"
+          :tabindex="hoverBar ? 0 : -1"
+          :title="l.open"
+          :aria-label="l.open"
+          @click.stop="targetWindow('commander')"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 4.5A2.5 2.5 0 0 1 5.5 2h5A2.5 2.5 0 0 1 13 4.5v4A2.5 2.5 0 0 1 10.5 11H7l-3 2.5V11A2.5 2.5 0 0 1 3 8.5v-4Z" />
+            <path d="M6 6.5h4" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="pet-pill-btn"
+          data-testid="pill-settings"
+          :tabindex="hoverBar ? 0 : -1"
+          :title="l.settings"
+          :aria-label="l.settings"
+          @click.stop="targetWindow('settings')"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2.5 4.5h6.5m3.5 0h1M2.5 11.5h2m3.5 0h5.5" />
+            <circle cx="10.75" cy="4.5" r="1.5" />
+            <circle cx="6.25" cy="11.5" r="1.5" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="pet-pill-btn"
+          :class="{ active: docked }"
+          data-testid="pill-dock"
+          :tabindex="hoverBar ? 0 : -1"
+          :title="docked ? l.undock : l.dock"
+          :aria-label="docked ? l.undock : l.dock"
+          @click.stop="dock"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="2.5" width="12" height="11" rx="2" />
+            <path d="M10 2.5v11" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="pet-pill-btn"
+          :class="{ active: passthrough }"
+          data-testid="pill-passthrough"
+          :tabindex="hoverBar ? 0 : -1"
+          :title="passthrough ? l.passthroughOff : l.passthrough"
+          :aria-label="passthrough ? l.passthroughOff : l.passthrough"
+          @click.stop="togglePassthrough"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="5.5" stroke-dasharray="2.4 2.4" />
+            <circle cx="8" cy="8" r="1.8" />
+          </svg>
+        </button>
       </div>
       <div class="pet-head">
         <div class="pet-avatar-wrap">
           <button
             type="button"
             class="pet-avatar"
-            :class="[{ orb }, signal?.state ?? 'idle']"
+            :class="[{ orb, 'has-skin': !orb && skin.length > 0 }, badgeState]"
             :aria-label="l.companion + ' · ' + l[signal?.state ?? 'idle']"
             :title="l[signal?.state ?? 'idle'] + ' · ' + l.dragHint"
             @pointerdown="onAvatarPointerDown"
@@ -471,13 +569,137 @@ onUnmounted(() => {
             @contextmenu.prevent="menu = !menu"
           >
             <img v-if="!orb && skin.length" :src="skin[frame]" alt="">
-            <span v-else-if="orb" aria-hidden="true">✦</span>
-            <span v-else class="companion-face" aria-hidden="true"><i></i><i></i><b></b></span>
+            <svg
+              v-else-if="orb"
+              class="pet-orb-svg"
+              viewBox="0 0 96 96"
+              fill="none"
+              aria-hidden="true"
+            >
+              <defs>
+                <radialGradient :id="`${starId}-orb-aura`" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" style="stop-color: var(--pet-aura-core)" />
+                  <stop offset="60%" style="stop-color: var(--pet-aura-mid)" />
+                  <stop offset="100%" style="stop-color: transparent" />
+                </radialGradient>
+                <radialGradient :id="`${starId}-orb-glass`" cx="35%" cy="26%" r="74%">
+                  <stop offset="0%" style="stop-color: var(--pet-orb-hi)" />
+                  <stop offset="56%" style="stop-color: var(--pet-orb-mid)" />
+                  <stop offset="100%" style="stop-color: var(--pet-orb-lo)" />
+                </radialGradient>
+                <linearGradient :id="`${starId}-orb-rim`" x1="18" y1="14" x2="78" y2="82" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" style="stop-color: var(--pet-orb-rim-hi)" />
+                  <stop offset="55%" style="stop-color: var(--pet-orb-rim-mid)" />
+                  <stop offset="100%" style="stop-color: var(--pet-orb-rim-lo)" />
+                </linearGradient>
+                <linearGradient :id="`${starId}-orb-jewel`" x1="36" y1="28" x2="60" y2="68" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" style="stop-color: var(--pet-star-top)" />
+                  <stop offset="50%" style="stop-color: var(--pet-star-mid)" />
+                  <stop offset="100%" style="stop-color: var(--pet-star-bot)" />
+                </linearGradient>
+              </defs>
+              <circle class="pet-star-aura" cx="48" cy="48" r="44" :fill="`url(#${starId}-orb-aura)`" />
+              <circle class="pet-star-orb" cx="48" cy="48" r="32" :fill="`url(#${starId}-orb-glass)`" :stroke="`url(#${starId}-orb-rim)`" stroke-width="1.4" />
+              <path d="M 27 39 A 23 23 0 0 1 56 20" stroke="white" stroke-opacity="0.56" stroke-width="2.1" stroke-linecap="round" />
+              <path
+                class="pet-star-core"
+                d="M 48 31 C 48 41.5, 51 48, 61.5 48 C 51 48, 48 54.5, 48 65 C 48 54.5, 45 48, 34.5 48 C 45 48, 48 41.5, 48 31 Z"
+                :fill="`url(#${starId}-orb-jewel)`"
+              />
+            </svg>
+            <svg
+              v-else
+              class="pet-star-svg"
+              viewBox="0 0 96 96"
+              fill="none"
+              aria-hidden="true"
+            >
+              <defs>
+                <radialGradient :id="`${starId}-aura`" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" style="stop-color: var(--pet-aura-core)" />
+                  <stop offset="58%" style="stop-color: var(--pet-aura-mid)" />
+                  <stop offset="100%" style="stop-color: transparent" />
+                </radialGradient>
+                <radialGradient :id="`${starId}-glass`" cx="35%" cy="25%" r="76%">
+                  <stop offset="0%" style="stop-color: var(--pet-orb-hi)" />
+                  <stop offset="54%" style="stop-color: var(--pet-orb-mid)" />
+                  <stop offset="100%" style="stop-color: var(--pet-orb-lo)" />
+                </radialGradient>
+                <linearGradient :id="`${starId}-rim`" x1="18" y1="14" x2="78" y2="82" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" style="stop-color: var(--pet-orb-rim-hi)" />
+                  <stop offset="55%" style="stop-color: var(--pet-orb-rim-mid)" />
+                  <stop offset="100%" style="stop-color: var(--pet-orb-rim-lo)" />
+                </linearGradient>
+                <linearGradient :id="`${starId}-sheen`" x1="42" y1="15" x2="42" y2="39" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#ffffff" stop-opacity="0.34" />
+                  <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+                </linearGradient>
+                <linearGradient :id="`${starId}-star`" x1="34" y1="20" x2="62" y2="76" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" style="stop-color: var(--pet-star-top)" />
+                  <stop offset="48%" style="stop-color: var(--pet-star-mid)" />
+                  <stop offset="100%" style="stop-color: var(--pet-star-bot)" />
+                </linearGradient>
+                <linearGradient :id="`${starId}-orbit`" x1="14" y1="48" x2="82" y2="48" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" style="stop-color: var(--pet-orbit-a)" />
+                  <stop offset="52%" style="stop-color: var(--pet-orbit-b)" />
+                  <stop offset="100%" style="stop-color: var(--pet-orbit-c)" />
+                </linearGradient>
+                <clipPath :id="`${starId}-back`"><rect x="0" y="0" width="96" height="48" /></clipPath>
+                <clipPath :id="`${starId}-front`"><rect x="0" y="48" width="96" height="48" /></clipPath>
+              </defs>
+              <circle class="pet-star-aura" cx="48" cy="48" r="45" :fill="`url(#${starId}-aura)`" />
+              <circle class="pet-star-orb" cx="48" cy="48" r="35" :fill="`url(#${starId}-glass)`" :stroke="`url(#${starId}-rim)`" stroke-width="1.35" />
+              <ellipse cx="43" cy="27" rx="19" ry="10.5" :fill="`url(#${starId}-sheen)`" />
+              <path d="M 24 38 A 26 26 0 0 1 56 17" stroke="white" stroke-opacity="0.54" stroke-width="2" stroke-linecap="round" />
+              <path d="M 31 75 A 27 27 0 0 0 65 75" :stroke="`url(#${starId}-orbit)`" stroke-opacity="0.48" stroke-width="1.5" stroke-linecap="round" />
+              <g class="pet-star-orbit pet-star-orbit-back">
+                <ellipse
+                  cx="48"
+                  cy="48"
+                  rx="33.5"
+                  ry="11.5"
+                  :stroke="`url(#${starId}-orbit)`"
+                  stroke-width="1.7"
+                  :clip-path="`url(#${starId}-back)`"
+                />
+              </g>
+              <path
+                class="pet-star-core"
+                d="M 48 20 C 48 37, 53 48, 70 48 C 53 48, 48 59, 48 76 C 48 59, 43 48, 26 48 C 43 48, 48 37, 48 20 Z"
+                :fill="`url(#${starId}-star)`"
+              />
+              <path
+                class="pet-star-inner"
+                d="M 48 34 C 48 42.5, 50.5 48, 59 48 C 50.5 48, 48 53.5, 48 62 C 48 53.5, 45.5 48, 37 48 C 45.5 48, 48 42.5, 48 34 Z"
+                fill="white"
+                fill-opacity="0.72"
+              />
+              <g class="pet-star-orbit pet-star-orbit-front">
+                <ellipse
+                  cx="48"
+                  cy="48"
+                  rx="33.5"
+                  ry="11.5"
+                  :stroke="`url(#${starId}-orbit)`"
+                  stroke-width="2"
+                  :clip-path="`url(#${starId}-front)`"
+                />
+              </g>
+              <path
+                class="pet-star-sparkle pet-star-sparkle-a"
+                d="M 71 24.5 C 71 28, 72.1 29.2, 75.6 29.2 C 72.1 29.2, 71 30.4, 71 33.9 C 71 30.4, 69.9 29.2, 66.4 29.2 C 69.9 29.2, 71 28, 71 24.5 Z"
+              />
+              <circle class="pet-star-sparkle pet-star-sparkle-b" cx="25.5" cy="65.5" r="2.1" />
+            </svg>
           </button>
           <span class="pet-badge" :class="badgeState" aria-hidden="true"></span>
         </div>
         <div v-if="open" class="pet-handle" data-tauri-drag-region :title="l.companion"></div>
-        <button v-if="open" class="companion-icon" type="button" :aria-label="l.close" @click="dismiss">×</button>
+        <button v-if="open" class="companion-icon" type="button" :aria-label="l.close" @click="dismiss">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
+        </button>
       </div>
     </div>
     <div v-if="open" class="pet-content">
@@ -502,24 +724,34 @@ onUnmounted(() => {
         <button type="button" class="companion-primary" :disabled="!confirmed || busy || (isDevice && !peer)" @click="sendDrop">{{ l.confirmSend }}</button>
       </template>
       <template v-else-if="menu">
-        <button type="button" @click="targetWindow('commander')">{{ l.open }}</button>
-        <button type="button" @click="targetWindow('settings')">{{ l.settings }}</button>
-        <button type="button" data-testid="pet-toggle-orb" @click="toggleOrb">{{ orb ? l.pet : l.orb }}</button>
-        <button type="button" data-testid="pet-toggle-dock" @click="dock">{{ docked ? l.undock : l.dock }}</button>
-        <button type="button" data-testid="pet-toggle-passthrough" @click="togglePassthrough">{{ passthrough ? l.passthroughOff : l.passthrough }}</button>
+        <div class="pet-menu-group">
+          <button type="button" class="pet-menu-primary" @click="targetWindow('commander')">{{ l.open }}</button>
+          <button type="button" @click="targetWindow('settings')">{{ l.settings }}</button>
+          <button type="button" data-testid="pet-check-update" :disabled="checkingUpdate" @click="checkUpdate">{{ checkingUpdate ? l.checkingUpdate : l.checkUpdate }}</button>
+        </div>
+        <div class="pet-toggle-grid">
+          <button type="button" class="pet-toggle-tile" :aria-pressed="orb" data-testid="pet-toggle-orb" @click="toggleOrb">{{ orb ? l.pet : l.orb }}</button>
+          <button type="button" class="pet-toggle-tile" :aria-pressed="docked" data-testid="pet-toggle-dock" @click="dock">{{ docked ? l.undock : l.dock }}</button>
+          <button type="button" class="pet-toggle-tile" :aria-pressed="passthrough" data-testid="pet-toggle-passthrough" @click="togglePassthrough">{{ passthrough ? l.passthroughOff : l.passthrough }}</button>
+          <button type="button" class="pet-toggle-tile" data-testid="pet-reset-position" @click="resetPosition">{{ l.resetPosition }}</button>
+        </div>
         <p class="pet-hint">{{ l.passthroughHint }}</p>
-        <label class="pet-slider">
-          <span class="pet-slider-head"><span>{{ l.petSize }}</span><em>{{ size }}px</em></span>
-          <input type="range" min="48" max="144" step="4" :value="size" data-testid="pet-size-slider" @input="onSizeInput" @change="onSizeCommit">
-        </label>
-        <label class="pet-slider">
-          <span class="pet-slider-head"><span>{{ l.petOpacity }}</span><em>{{ Math.round(opacity * 100) }}%</em></span>
-          <input type="range" min="35" max="100" step="5" :value="Math.round(opacity * 100)" data-testid="pet-opacity-slider" @input="onOpacityInput" @change="onOpacityCommit">
-        </label>
-        <label class="companion-file">{{ l.skin }}<input type="file" accept=".png,.gif,image/png,image/gif" multiple @change="importSkin"></label>
-        <button v-if="skin.length" type="button" data-testid="pet-reset-skin" @click="resetSkin">{{ l.resetSkin }}</button>
-        <button type="button" data-testid="pet-check-update" :disabled="checkingUpdate" @click="checkUpdate">{{ checkingUpdate ? l.checkingUpdate : l.checkUpdate }}</button>
-        <button type="button" @click="hide">{{ l.hide }}</button>
+        <div class="pet-menu-section">
+          <span class="pet-section-label">{{ l.appearance }}</span>
+          <label class="pet-slider">
+            <span class="pet-slider-head"><span>{{ l.petSize }}</span><em>{{ size }}px</em></span>
+            <input type="range" min="48" max="144" step="4" :value="size" data-testid="pet-size-slider" @input="onSizeInput" @change="onSizeCommit">
+          </label>
+          <label class="pet-slider">
+            <span class="pet-slider-head"><span>{{ l.petOpacity }}</span><em>{{ Math.round(opacity * 100) }}%</em></span>
+            <input type="range" min="35" max="100" step="5" :value="Math.round(opacity * 100)" data-testid="pet-opacity-slider" @input="onOpacityInput" @change="onOpacityCommit">
+          </label>
+          <div class="pet-skin-row">
+            <label class="companion-file">{{ l.skin }}<input type="file" accept=".png,.gif,image/png,image/gif" multiple @change="importSkin"></label>
+            <button v-if="skin.length" type="button" data-testid="pet-reset-skin" @click="resetSkin">{{ l.resetSkin }}</button>
+          </div>
+        </div>
+        <button type="button" class="pet-hide-btn" @click="hide">{{ l.hide }}</button>
       </template>
       <template v-else-if="reason">
         <strong>{{ l[reason] }}</strong>

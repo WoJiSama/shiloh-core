@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useUiPreferences } from '../../../../packages/console/src/shared-ui/index'
 import { invoke, listen, type DesktopState, type DirectState } from './bridge'
 import {
-  parseWorkflowList, petAction, useCompanionText,
-  type CaptureDisplay, type CaptureResult, type PetCommand, type PetReply, type PetStatus, type WorkflowOption,
+  parseProgressSummary, parseWorkflowList, petAction, useCompanionText,
+  type CaptureDisplay, type CaptureResult, type PetCommand, type PetReply, type PetStatus,
+  type ProgressSummary, type WorkflowOption,
 } from './companion'
 import { screenshotUrl } from './local'
 import HesperaMark from './HesperaMark.vue'
@@ -16,6 +18,7 @@ interface ChatEntry {
   time: number
 }
 
+const { theme, setTheme } = useUiPreferences()
 const { labels: l, locale, setLocale } = useCompanionText()
 const tabs = ['chat', 'progress', 'devices', 'workflow'] as const
 const tab = ref<typeof tabs[number]>('chat')
@@ -30,7 +33,9 @@ const workflowsLoaded = ref(false)
 const loadingWorkflows = ref(false)
 const message = ref('')
 const reply = ref('')
+const progressSummary = ref<ProgressSummary | null>(null)
 const busy = ref(false)
+const chatBusy = ref(false)
 const photo = ref<{ id: string; url: string }>()
 const confirmed = ref(false)
 const history = ref<ChatEntry[]>([])
@@ -48,6 +53,14 @@ watch(() => state.value.enabled, enabled => {
     void loadWorkflows(false)
   }
 })
+
+function onStorage(event: StorageEvent) {
+  if (event.key === 'shiloh-ui-theme' && (event.newValue === 'light' || event.newValue === 'dark')) {
+    setTheme(event.newValue)
+  } else if (event.key === 'shiloh-ui-locale' && (event.newValue === 'zh-CN' || event.newValue === 'en-US')) {
+    setLocale(event.newValue)
+  }
+}
 
 async function callRaw(command: PetCommand): Promise<PetReply | undefined> {
   if (busy.value || !state.value.enabled) return undefined
@@ -70,7 +83,17 @@ async function callRaw(command: PetCommand): Promise<PetReply | undefined> {
 async function call(command: PetCommand): Promise<boolean> {
   const result = await callRaw(command)
   if (!result) return false
-  if (result.ok) reply.value = result.message
+  if (result.ok) {
+    if (command.action === 'status') {
+      const summary = parseProgressSummary(result.message)
+      if (summary) {
+        progressSummary.value = summary
+        reply.value = ''
+        return true
+      }
+    }
+    reply.value = result.message
+  }
   return result.ok
 }
 
@@ -124,7 +147,13 @@ async function sendChat() {
     ...(text ? { message: text } : {}),
     ...(screenshotId ? { screenshotId } : {}),
   }
-  const result = await callRaw(command)
+  chatBusy.value = true
+  let result: PetReply | undefined
+  try {
+    result = await callRaw(command)
+  } finally {
+    chatBusy.value = false
+  }
   if (closed || version !== pairingVersion) return
   if (photo.value) clearPhoto()
   if (result?.ok) {
@@ -192,6 +221,7 @@ function close() { void invoke('hide_window').catch(() => {}) }
 function settings() { void invoke('open_companion_window', { target: 'settings' }).catch(() => {}) }
 
 onMounted(async () => {
+  window.addEventListener('storage', onStorage)
   await Promise.allSettled([
     listen<DesktopState>('desktop-state', value => {
       if (closed || (value.phase !== 'enrolling' && value.phase !== 'unenrolled')) return
@@ -203,6 +233,7 @@ onMounted(async () => {
       workflow.value = ''
       workflows.value = []
       workflowsLoaded.value = false
+      progressSummary.value = null
       history.value = []
       message.value = ''
       reply.value = ''
@@ -223,17 +254,34 @@ onMounted(async () => {
   } catch { /* Connection state remains unavailable. */ }
   if (!closed) await refreshLocal()
 })
-onUnmounted(() => { closed = true; subscriptions.forEach(stop => stop()) })
+onUnmounted(() => {
+  closed = true
+  window.removeEventListener('storage', onStorage)
+  subscriptions.forEach(stop => stop())
+})
 </script>
 
 <template>
-  <div class="commander-window" @keydown.esc="close">
+  <div class="commander-window" :data-theme="theme" @keydown.esc="close">
     <header class="commander-header" data-tauri-drag-region>
       <span class="commander-mark" data-tauri-drag-region aria-hidden="true"><HesperaMark /></span>
       <h1 data-tauri-drag-region>{{ l.commander }}</h1>
-      <button type="button" class="companion-icon" :aria-label="l.settings" @click="settings">⚙</button>
-      <button type="button" @click="setLocale(locale === 'zh-CN' ? 'en-US' : 'zh-CN')">{{ locale === 'zh-CN' ? 'EN' : '中文' }}</button>
-      <button type="button" class="companion-icon" :aria-label="l.close" @click="close">×</button>
+      <span class="commander-conn-pill" :class="{ online: state.enabled }" data-testid="commander-status">
+        <i aria-hidden="true"></i>{{ state.enabled ? l.online : l.disconnected }}
+      </span>
+      <button type="button" class="companion-icon" :aria-label="l.settings" :title="l.settings" @click="settings">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2.5 4.5h6.5m3.5 0h1M2.5 11.5h2m3.5 0h5.5" />
+          <circle cx="10.75" cy="4.5" r="1.5" />
+          <circle cx="6.25" cy="11.5" r="1.5" />
+        </svg>
+      </button>
+      <button type="button" class="commander-locale-btn" @click="setLocale(locale === 'zh-CN' ? 'en-US' : 'zh-CN')">{{ locale === 'zh-CN' ? 'EN' : '中文' }}</button>
+      <button type="button" class="companion-icon" :aria-label="l.close" :title="l.close" @click="close">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+          <path d="M4 4l8 8M12 4l-8 8" />
+        </svg>
+      </button>
     </header>
     <nav class="commander-tabs" :aria-label="l.commander">
       <button v-for="item in tabs" :key="item" type="button" :aria-current="tab === item ? 'page' : undefined" :disabled="busy" @click="navigate(item)">{{ l[item] }}</button>
@@ -257,6 +305,10 @@ onUnmounted(() => { closed = true; subscriptions.forEach(stop => stop()) })
             </header>
             <p class="companion-wrap">{{ entry.text }}</p>
           </article>
+        </div>
+        <div v-if="chatBusy" class="commander-thinking" data-testid="chat-thinking" role="status" aria-live="polite">
+          <span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span>{{ l.thinking }}</span>
         </div>
         <form class="companion-form" @submit.prevent="sendChat">
           <label>{{ l.message }}
@@ -290,8 +342,24 @@ onUnmounted(() => { closed = true; subscriptions.forEach(stop => stop()) })
         </form>
       </section>
       <section v-else-if="tab === 'progress'" class="companion-form">
-        <p class="commander-state"><i :class="state.signal?.state || 'idle'"></i>{{ l[state.signal?.state || 'idle'] }}</p>
-        <p v-if="state.signal?.title" class="companion-wrap">{{ state.signal.title }}</p>
+        <div class="commander-status-card">
+          <p class="commander-state"><i :class="state.signal?.state || 'idle'"></i><span>{{ l[state.signal?.state || 'idle'] }}</span></p>
+          <p v-if="state.signal?.title" class="companion-wrap commander-state-title">{{ state.signal.title }}</p>
+        </div>
+        <div v-if="progressSummary" class="progress-summary-grid" data-testid="progress-summary">
+          <div class="progress-metric-card">
+            <span class="progress-metric-value">{{ progressSummary.active }}</span>
+            <span class="progress-metric-label">{{ l.activeTasks }}</span>
+          </div>
+          <div class="progress-metric-card" :class="{ attention: progressSummary.pending > 0 }">
+            <span class="progress-metric-value">{{ progressSummary.pending }}</span>
+            <span class="progress-metric-label">{{ l.pendingApprovals }}</span>
+          </div>
+          <div class="progress-metric-card" :class="{ positive: progressSummary.online > 0 }">
+            <span class="progress-metric-value">{{ progressSummary.online }}</span>
+            <span class="progress-metric-label">{{ l.onlineDevices }}</span>
+          </div>
+        </div>
         <div class="companion-actions">
           <button class="companion-primary" type="button" :disabled="busy || !state.enabled" @click="call({ action: 'status' })">{{ l.status }}</button>
           <button v-if="state.signal?.runId" type="button" :disabled="busy" @click="call({ action: 'status', revision: state.signal?.revision })">{{ l.details }}</button>

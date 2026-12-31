@@ -24,17 +24,21 @@ beforeEach(() => {
   })
 })
 
-it('waits quietly for an approval and sends the selected revision only after a click', async () => {
+it('waits quietly for an approval with luminous star default and sends the selected revision only after a click', async () => {
   const view = mount(Pet)
   await flushPromises()
   expect(view.find('.pet-content').exists()).toBe(false)
+  expect(view.find('.pet-star-svg').exists()).toBe(true)
+  expect(view.get('.pet-window').attributes('data-theme')).toMatch(/^(light|dark)$/)
   events.get('pet-status')?.({ enabled: true, signal: { revision: 8, state: 'alert', reason: 'approval', title: 'Merge branches?' } })
   await flushPromises()
+  expect(invoke).toHaveBeenCalledWith('pet_surface', { expanded: true })
   expect(view.text()).toContain('Merge branches?')
   expect(vi.mocked(invoke).mock.calls.some(([command]) => command === 'pet_action')).toBe(false)
   await view.get('.companion-primary').trigger('click')
   await flushPromises()
   expect(invoke).toHaveBeenCalledWith('pet_action', { command: { action: 'approve', revision: 8 } })
+  expect(invoke).toHaveBeenCalledWith('pet_surface', { expanded: false })
   expect(view.find('.pet-content').exists()).toBe(false)
   view.unmount()
 })
@@ -157,23 +161,28 @@ it('persists click-through, size, opacity preferences and supports direct body d
   view.unmount()
 })
 
-it('shows hover quick-action pill bar with debounce, opens commander on double-click, and hydrates saved skin', async () => {
+it('shows hover quick-action pill bar without calling pet_surface, supports reset position & dock side, opens commander on double-click, and hydrates saved skin', async () => {
   vi.useFakeTimers()
   const savedFrame = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU2sAAAAASUVORK5CYII='
   vi.mocked(invoke).mockImplementation(async (command) => {
     if (command === 'pet_status') return { enabled: true }
+    if (command === 'pet_prefs') return { size: 72, opacity: 1, orb: false, docked: true, dockSide: 'left', passthrough: false }
     if (command === 'pet_load_skin') return [savedFrame]
+    if (command === 'pet_reset_position') return { size: 72, opacity: 1, orb: false, docked: false, passthrough: false }
     return undefined
   })
   try {
     const view = mount(Pet)
     await flushPromises()
     expect(view.get('.pet-avatar img').attributes('src')).toBe(savedFrame)
+    expect(view.get('.pet-window').classes()).toContain('docked')
+    expect(view.get('.pet-window').classes()).toContain('dock-left')
+    expect(view.get('.pet-hover-bar').classes()).not.toContain('visible')
 
     await view.get('.pet-stage').trigger('mouseenter')
     await flushPromises()
-    expect(view.find('.pet-hover-bar').exists()).toBe(true)
-    expect(invoke).toHaveBeenCalledWith('pet_surface', { expanded: false, hoverBar: true })
+    expect(view.get('.pet-hover-bar').classes()).toContain('visible')
+    expect(vi.mocked(invoke).mock.calls.some(([command]) => command === 'pet_surface')).toBe(false)
 
     await view.get('[data-testid="pill-settings"]').trigger('click')
     expect(invoke).toHaveBeenCalledWith('open_companion_window', { target: 'settings' })
@@ -181,11 +190,19 @@ it('shows hover quick-action pill bar with debounce, opens commander on double-c
     await view.get('.pet-stage').trigger('mouseleave')
     vi.advanceTimersByTime(100)
     await flushPromises()
-    expect(view.find('.pet-hover-bar').exists()).toBe(true)
+    expect(view.get('.pet-hover-bar').classes()).toContain('visible')
     vi.advanceTimersByTime(100)
     await flushPromises()
-    expect(view.find('.pet-hover-bar').exists()).toBe(false)
-    expect(invoke).toHaveBeenCalledWith('pet_surface', { expanded: false, hoverBar: false })
+    expect(view.get('.pet-hover-bar').classes()).not.toContain('visible')
+    expect(vi.mocked(invoke).mock.calls.some(([command]) => command === 'pet_surface')).toBe(false)
+
+    await view.get('.pet-avatar').trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('pet_surface', { expanded: true })
+    await view.get('[data-testid="pet-reset-position"]').trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('pet_reset_position')
+    expect(view.get('.pet-window').classes()).not.toContain('docked')
 
     await view.get('.pet-avatar').trigger('dblclick')
     expect(invoke).toHaveBeenCalledWith('open_companion_window', { target: 'commander' })

@@ -171,6 +171,7 @@ fn submit_bootstrap(app: AppHandle) {
 fn install_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open Shiloh Desktop / 打开主窗口", true, None::<&str>)?;
     let pet = MenuItem::with_id(app, "pet", "Show or hide companion / 显示或隐藏桌宠", true, None::<&str>)?;
+    let reset_pet = MenuItem::with_id(app, "pet-reset", "Bring companion to main display / 找回桌宠到主屏", true, None::<&str>)?;
     let passthrough = MenuItem::with_id(app, "pet-passthrough", "Toggle click-through / 切换鼠标穿透", true, None::<&str>)?;
     let commander = MenuItem::with_id(app, "commander", "Quick controls / 快捷控制", true, None::<&str>)?;
     let check_update = MenuItem::with_id(app, "check-update", "Check for updates / 检查更新", true, None::<&str>)?;
@@ -181,9 +182,9 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
     let sync = MenuItem::with_id(app, "sync-cli-config", "Review and sync CLI configuration", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit / 退出", true, None::<&str>)?;
     #[cfg(target_os = "windows")]
-    let menu = Menu::with_items(app, &[&open, &pet, &passthrough, &commander, &check_update, &hide, &review, &sync, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &pet, &reset_pet, &passthrough, &commander, &check_update, &hide, &review, &sync, &quit])?;
     #[cfg(not(target_os = "windows"))]
-    let menu = Menu::with_items(app, &[&open, &pet, &passthrough, &commander, &check_update, &hide, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &pet, &reset_pet, &passthrough, &commander, &check_update, &hide, &quit])?;
     let mut builder = TrayIconBuilder::with_id("shiloh-desktop")
         .tooltip("Shiloh Desktop")
         .menu(&menu)
@@ -191,6 +192,7 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => open_window(app),
             "pet" => companion::toggle_pet(app),
+            "pet-reset" => { let _ = companion::reset_pet_position_inner(app); }
             "pet-passthrough" => companion::toggle_pet_passthrough(app),
             "commander" => companion::toggle_commander(app),
             "check-update" => {
@@ -237,13 +239,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     #[cfg(target_os = "macos")]
     set_macos_dock_visible(&handle, false);
+    let data_dir = app.path().app_local_data_dir()?;
+    enrollment::init_storage(data_dir.clone());
     app.manage(Enrollment::new().map_err(io::Error::other)?);
     app.manage(update::UpdaterState::default());
     let (clipboard_state, clipboard_commands) = clipboard::ClipboardState::new();
     app.manage(clipboard_state);
     app.manage(clipboard_sync::SyncState::default());
     app.manage(screen::ScreenCapture::default());
-    let data_dir = app.path().app_local_data_dir()?;
     app.manage(direct::Direct::new(data_dir.clone()));
     app.manage(companion::Companion::new(data_dir.clone()));
     app.manage(pet_link::PetLink::default());
@@ -342,6 +345,11 @@ fn main() {
                     screen::cancel_selection(window.app_handle());
                 }
             }
+            if window.label() == "pet" {
+                if let WindowEvent::Moved(position) = event {
+                    companion::on_pet_moved(window.app_handle(), *position);
+                }
+            }
             if matches!(window.label(), "main" | "pet" | "commander") {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
@@ -395,6 +403,7 @@ fn main() {
             companion::pet_prefs,
             companion::set_pet_prefs,
             companion::pet_save_position,
+            companion::pet_reset_position,
             companion::pet_set_passthrough,
             companion::pet_start_drag,
             companion::pet_load_skin,

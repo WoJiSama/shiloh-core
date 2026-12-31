@@ -15,6 +15,7 @@ export interface PetReply { ok: boolean; message: string; runId?: string }
 export interface CaptureDisplay { id: number; name: string; width: number; height: number }
 export interface CaptureResult { id: string; png: string }
 export interface WorkflowOption { id: string; title: string }
+export interface ProgressSummary { active: number; pending: number; online: number }
 export interface PetCommand {
   action: 'approve' | 'reject' | 'add_round' | 'status' | 'chat' | 'device' | 'workflow' | 'draft'
   revision?: number
@@ -55,6 +56,27 @@ export function parseWorkflowList(raw: string): WorkflowOption[] {
   return items
 }
 
+export function parseProgressSummary(raw: string): ProgressSummary | undefined {
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return undefined
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
+    const candidate = parsed as Record<string, unknown>
+    for (const key of ['active', 'pending', 'online'] as const) {
+      const value = candidate[key]
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined
+    }
+    return {
+      active: candidate.active as number,
+      pending: candidate.pending as number,
+      online: candidate.online as number,
+    }
+  } catch {
+    return undefined
+  }
+}
+
 export function bubbleReason(signal?: PetSignal) {
   if (signal?.state !== 'alert') return undefined
   const { reason } = signal
@@ -77,6 +99,7 @@ const en = {
   companion: 'Shiloh companion', commander: 'Quick controls', settings: 'Desktop settings', close: 'Close',
   idle: 'Idle', working: 'Working', alert: 'Needs attention', success: 'Completed', hide: 'Hide companion',
   open: 'Open quick controls', dock: 'Dock at edge', undock: 'Undock', orb: 'Switch to orb', pet: 'Switch to companion',
+  resetPosition: 'Reset position', appearance: 'Appearance',
   passthrough: 'Click-through', passthroughOn: 'Click-through enabled', passthroughOff: 'Disable click-through',
   passthroughHint: 'Use the tray icon to turn click-through off.',
   petSize: 'Size', petOpacity: 'Opacity',
@@ -90,6 +113,8 @@ const en = {
   approval: 'Approval requested', loop: 'Workflow paused', priority: 'Priority update',
   approve: 'Approve', reject: 'Reject', details: 'Details', addRound: 'Add a round',
   chat: 'Chat', progress: 'Progress', devices: 'Devices', workflow: 'Workflows',
+  online: 'Connected', disconnected: 'Offline', thinking: 'Thinking…',
+  activeTasks: 'Active tasks', pendingApprovals: 'Pending approvals', onlineDevices: 'Online devices',
   offline: 'Quick controls are unavailable. Connect this desktop and allow companion controls in Shiloh.',
   offlineGuide: 'Open Shiloh Console → Devices and allow companion controls for this desktop.',
   chatHistory: 'Conversation', clearChat: 'Clear chat', you: 'You', assistant: 'Shiloh',
@@ -112,6 +137,7 @@ const zh: Record<keyof typeof en, string> = {
   companion: 'Shiloh 桌宠', commander: '快捷控制', settings: '桌面设置', close: '关闭',
   idle: '空闲', working: '工作中', alert: '需要关注', success: '已完成', hide: '隐藏桌宠',
   open: '打开快捷控制', dock: '停靠边缘', undock: '取消停靠', orb: '切换为悬浮球', pet: '切换为桌宠',
+  resetPosition: '重置位置', appearance: '外观',
   passthrough: '穿透点击', passthroughOn: '已开启穿透点击', passthroughOff: '关闭穿透点击',
   passthroughHint: '开启后鼠标将穿透桌宠，可通过系统托盘图标关闭。',
   petSize: '大小', petOpacity: '不透明度',
@@ -125,6 +151,8 @@ const zh: Record<keyof typeof en, string> = {
   approval: '等待审批', loop: '工作流已暂停', priority: '重要更新',
   approve: '批准', reject: '拒绝', details: '详情', addRound: '增加一轮',
   chat: '对话', progress: '进度', devices: '设备', workflow: '工作流',
+  online: '已连接', disconnected: '未连接', thinking: '正在思考…',
+  activeTasks: '进行中任务', pendingApprovals: '待审批', onlineDevices: '在线设备',
   offline: '快捷控制暂不可用。请连接此桌面，并在 Shiloh 中允许桌宠控制。',
   offlineGuide: '请在 Shiloh 控制台 → 设备 中开启此桌面的桌宠控制权限。',
   chatHistory: '对话记录', clearChat: '清空对话', you: '你', assistant: 'Shiloh',
@@ -145,7 +173,7 @@ const zh: Record<keyof typeof en, string> = {
 }
 
 export function useCompanionText() {
-  const { locale, setLocale } = useUiPreferences()
+  const { locale, setLocale, theme, setTheme } = useUiPreferences()
   const labels = computed(() => locale.value === 'zh-CN' ? zh : en)
-  return { labels, locale, setLocale }
+  return { labels, locale, setLocale, theme, setTheme }
 }

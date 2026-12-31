@@ -30,6 +30,7 @@
     "allow-set-commander-shortcut",
     "allow-pet-prefs",
     "allow-set-pet-prefs",
+    "allow-pet-reset-position",
     "allow-pet-set-passthrough",
     "allow-pet-load-skin",
     "allow-pet-save-skin",
