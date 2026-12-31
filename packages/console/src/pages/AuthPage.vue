@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { NButton, NInput, NAlert } from 'naive-ui'
-import { MessagesSquare, ArrowRight, LockKeyhole } from 'lucide-vue-next'
+import { ArrowRight, LockKeyhole } from 'lucide-vue-next'
+import HesperaMark from '../components/HesperaMark.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, ApiError, clearToken } from '../lib/api'
 import { registerPlatformUser, validInviteCode, validPassword, validUsername } from '../lib/platformUsers'
@@ -102,7 +103,7 @@ async function submit() {
 <template>
   <main class="auth-page">
     <section class="auth-intro">
-      <div class="auth-brand"><MessagesSquare :size="30" />Shiloh Hub</div>
+      <div class="auth-brand"><span class="auth-brand-mark" aria-hidden="true"><HesperaMark /></span>Shiloh Hub</div>
       <div>
         <h1>{{ t('auth.headline') }}</h1>
         <p>{{ t('auth.intro') }}</p>

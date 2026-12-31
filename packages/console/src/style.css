@@ -546,7 +546,16 @@ small {
   gap: var(--sp-3);
   font-size: 24px;
   font-weight: 600;
-  color: var(--c-accent);
+  color: var(--c-text);
+}
+.auth-brand-mark {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: inline-grid;
+  place-items: center;
+  overflow: hidden;
+  flex: none;
 }
 .auth-card {
   padding: var(--sp-8);

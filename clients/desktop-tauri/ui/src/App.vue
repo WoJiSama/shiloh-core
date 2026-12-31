@@ -575,7 +575,7 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="mascot" :class="skin.figure" aria-hidden="true">
-          <span v-if="skin.figure === 'spark'">✦</span>
+          <HesperaMark v-if="skin.figure === 'spark'" />
           <span v-else class="pet-face"><i></i><i></i><b></b></span>
         </div>
       </section>

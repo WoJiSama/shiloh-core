@@ -281,7 +281,10 @@ onBeforeUnmount(() => {
       </main>
     </div>
     <NDrawer v-model:show="menuOpen" placement="left" :width="260">
-      <NDrawerContent title="Shiloh" closable>
+      <NDrawerContent closable>
+        <template #header>
+          <span class="drawer-brand"><span class="brand-mark"><HesperaMark /></span><span>Shiloh</span></span>
+        </template>
         <ConsoleSidebar :badges="badges" :pins="pins" @navigate="menuOpen=false" />
         <RouterLink v-if="authState?.identity?.role==='owner'" class="nav-item" to="/members" @click="menuOpen=false"><ShieldCheck :size="17" />{{ t('nav.members') }}</RouterLink>
         <RouterLink class="nav-item" to="/settings" @click="menuOpen=false"><Settings :size="17" />{{ t('nav.settings') }}</RouterLink>
@@ -354,6 +357,8 @@ onBeforeUnmount(() => {
 .sidebar-brand { display:flex; align-items:center; justify-content:space-between; gap:4px; }
 .sh-console .brand { padding:0 4px; }
 .sh-console .brand-mark { background:transparent; border:0; padding:0; overflow:hidden; }
+.drawer-brand { display:inline-flex; align-items:center; gap:10px; font-weight:650; }
+.drawer-brand .brand-mark { width:26px; height:26px; border-radius:7px; }
 .sidebar-footer { display:grid; gap:6px; border-top:1px solid var(--sh-border); padding-top:8px; }
 .sidebar-footer .build-info { margin:0; text-align:center; font-size:11px; }
 [data-compact] .sidebar-brand { flex-direction:column; }

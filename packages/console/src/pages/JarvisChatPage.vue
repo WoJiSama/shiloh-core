@@ -26,7 +26,6 @@ import {
   useMessage
 } from 'naive-ui'
 import {
-  Bot,
   Activity,
   Copy,
   File,
@@ -57,6 +56,7 @@ import {
   webChatRequestSize
 } from '../../../plugin-sdk/contracts/jarvisWebAttachments'
 import JarvisVoiceBar from '../components/JarvisVoiceBar.vue'
+import HesperaMark from '../components/HesperaMark.vue'
 import { ApiError } from '../lib/api'
 import { clientId } from '../lib/clientId'
 import { errorText, useOpsResource } from '../lib/operations'
@@ -1596,7 +1596,7 @@ onBeforeUnmount(() => {
             class="timeline-message"
             :class="{ 'user-message': entry.role === 'user' }"
           >
-            <span v-if="entry.role === 'assistant'" class="assistant-icon"><Bot :size="17" /></span>
+            <span v-if="entry.role === 'assistant'" class="assistant-icon"><HesperaMark /></span>
             <div class="message-body">
               <header class="message-meta">
                 <strong>{{ entry.name }}</strong>
@@ -2249,10 +2249,9 @@ onBeforeUnmount(() => {
   place-items: center;
   width: var(--sp-8);
   height: var(--sp-8);
-  border: 1px solid var(--c-border);
   border-radius: var(--radius-md);
-  background: var(--c-selected);
-  color: var(--c-accent);
+  overflow: hidden;
+  background: transparent;
 }
 .message-body {
   display: grid;

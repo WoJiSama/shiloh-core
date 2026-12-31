@@ -18,21 +18,23 @@
   --companion-update: #7c3aed;
   --companion-shadow: 0 14px 34px rgba(15, 23, 42, 0.15), 0 2px 8px rgba(15, 23, 42, 0.08);
   --companion-pill-shadow: 0 6px 18px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.08);
-  --pet-orb-hi: rgba(88, 134, 226, 0.86);
-  --pet-orb-mid: rgba(41, 76, 158, 0.86);
-  --pet-orb-lo: rgba(21, 41, 96, 0.9);
-  --pet-orb-rim-hi: rgba(255, 255, 255, 0.92);
-  --pet-orb-rim-mid: rgba(219, 234, 254, 0.56);
-  --pet-orb-rim-lo: rgba(147, 197, 253, 0.44);
+  --pet-orb-hi: #1e3368;
+  --pet-orb-mid: #0b1328;
+  --pet-orb-lo: #050914;
+  --pet-orb-rim-hi: rgba(255, 255, 255, 0.72);
+  --pet-orb-rim-mid: rgba(220, 232, 255, 0.36);
+  --pet-orb-rim-lo: rgba(248, 210, 130, 0.42);
   --pet-star-top: #ffffff;
-  --pet-star-mid: #eff6ff;
-  --pet-star-bot: #bfdbfe;
-  --pet-aura-core: rgba(96, 165, 250, 0.32);
-  --pet-aura-mid: rgba(147, 197, 253, 0.12);
-  --pet-orbit-a: rgba(219, 234, 254, 0.25);
-  --pet-orbit-b: rgba(255, 255, 255, 0.86);
-  --pet-orbit-c: rgba(147, 197, 253, 0.9);
-  --pet-sparkle: #eff6ff;
+  --pet-star-mid: #fdf4dc;
+  --pet-star-bot: #f2bd62;
+  --pet-aura-core: rgba(248, 210, 130, 0.28);
+  --pet-aura-mid: rgba(102, 144, 232, 0.14);
+  --pet-orbit-a: rgba(135, 164, 219, 0.42);
+  --pet-orbit-b: rgba(220, 232, 255, 0.92);
+  --pet-orbit-c: #f8d282;
+  --pet-node-gold: #fad48b;
+  --pet-node-star: #d2e4ff;
+  --pet-sparkle: #fdf4dc;
   color-scheme: light;
   color: var(--companion-text);
   font: 13px/1.45 var(--sh-font, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif);
@@ -60,21 +62,23 @@
   --companion-update: #a78bfa;
   --companion-shadow: 0 16px 38px rgba(0, 0, 0, 0.5), 0 2px 10px rgba(0, 0, 0, 0.3);
   --companion-pill-shadow: 0 8px 22px rgba(0, 0, 0, 0.45), 0 1px 4px rgba(0, 0, 0, 0.28);
-  --pet-orb-hi: rgba(54, 86, 162, 0.86);
-  --pet-orb-mid: rgba(23, 39, 82, 0.88);
-  --pet-orb-lo: rgba(11, 19, 42, 0.92);
-  --pet-orb-rim-hi: rgba(255, 255, 255, 0.8);
-  --pet-orb-rim-mid: rgba(186, 214, 255, 0.42);
-  --pet-orb-rim-lo: rgba(96, 165, 250, 0.35);
+  --pet-orb-hi: #1e3368;
+  --pet-orb-mid: #0b1328;
+  --pet-orb-lo: #050914;
+  --pet-orb-rim-hi: rgba(255, 255, 255, 0.68);
+  --pet-orb-rim-mid: rgba(220, 232, 255, 0.34);
+  --pet-orb-rim-lo: rgba(248, 210, 130, 0.4);
   --pet-star-top: #ffffff;
-  --pet-star-mid: #e6f2ff;
-  --pet-star-bot: #93c5fd;
-  --pet-aura-core: rgba(96, 165, 250, 0.38);
-  --pet-aura-mid: rgba(59, 130, 246, 0.14);
-  --pet-orbit-a: rgba(147, 197, 253, 0.22);
-  --pet-orbit-b: rgba(224, 242, 254, 0.92);
-  --pet-orbit-c: rgba(125, 211, 252, 0.85);
-  --pet-sparkle: #e0f2fe;
+  --pet-star-mid: #fdf4dc;
+  --pet-star-bot: #f2bd62;
+  --pet-aura-core: rgba(248, 210, 130, 0.32);
+  --pet-aura-mid: rgba(102, 144, 232, 0.16);
+  --pet-orbit-a: rgba(135, 164, 219, 0.42);
+  --pet-orbit-b: rgba(220, 232, 255, 0.92);
+  --pet-orbit-c: #f8d282;
+  --pet-node-gold: #fad48b;
+  --pet-node-star: #d2e4ff;
+  --pet-sparkle: #fdf4dc;
   color-scheme: dark;
 }
 
@@ -318,8 +322,8 @@
 
 .pet-star-orbit {
   transform-origin: 48px 48px;
-  transform: rotate(-24deg);
-  opacity: 0.76;
+  transform: rotate(-26deg);
+  opacity: 0.94;
   transition: opacity 180ms ease;
 }
 
@@ -348,14 +352,16 @@
 
 .pet-avatar.working {
   --pet-star-top: #ffffff;
-  --pet-star-mid: #bae6fd;
-  --pet-star-bot: #38bdf8;
-  --pet-aura-core: rgba(56, 189, 248, 0.5);
-  --pet-aura-mid: rgba(37, 99, 235, 0.2);
-  --pet-orbit-a: rgba(125, 211, 252, 0.32);
+  --pet-star-mid: #eef5ff;
+  --pet-star-bot: #93c5fd;
+  --pet-aura-core: rgba(125, 211, 252, 0.44);
+  --pet-aura-mid: rgba(59, 130, 246, 0.2);
+  --pet-orbit-a: rgba(147, 197, 253, 0.38);
   --pet-orbit-b: #ffffff;
-  --pet-orbit-c: #38bdf8;
-  --pet-sparkle: #bae6fd;
+  --pet-orbit-c: #fad48b;
+  --pet-node-gold: #fad48b;
+  --pet-node-star: #bae6fd;
+  --pet-sparkle: #e0f2fe;
 }
 
 .pet-avatar.alert {
@@ -364,33 +370,39 @@
   --pet-star-bot: #f59e0b;
   --pet-aura-core: rgba(251, 191, 36, 0.48);
   --pet-aura-mid: rgba(245, 158, 11, 0.18);
-  --pet-orbit-a: rgba(253, 230, 138, 0.3);
+  --pet-orbit-a: rgba(253, 230, 138, 0.34);
   --pet-orbit-b: #fffbeb;
   --pet-orbit-c: #fbbf24;
+  --pet-node-gold: #fbbf24;
+  --pet-node-star: #fde68a;
   --pet-sparkle: #fef3c7;
 }
 
 .pet-avatar.success {
-  --pet-star-top: #f0fdf9;
-  --pet-star-mid: #a7f3d0;
-  --pet-star-bot: #10b981;
-  --pet-aura-core: rgba(52, 211, 153, 0.46);
-  --pet-aura-mid: rgba(16, 185, 129, 0.18);
-  --pet-orbit-a: rgba(167, 243, 208, 0.3);
-  --pet-orbit-b: #ecfdf5;
-  --pet-orbit-c: #34d399;
-  --pet-sparkle: #d1fae5;
+  --pet-star-top: #ffffff;
+  --pet-star-mid: #fef3c7;
+  --pet-star-bot: #f5c35e;
+  --pet-aura-core: rgba(250, 212, 139, 0.54);
+  --pet-aura-mid: rgba(147, 197, 253, 0.2);
+  --pet-orbit-a: rgba(220, 232, 255, 0.45);
+  --pet-orbit-b: #fffbeb;
+  --pet-orbit-c: #fad48b;
+  --pet-node-gold: #ffe09a;
+  --pet-node-star: #e0f2fe;
+  --pet-sparkle: #fffbeb;
 }
 
 .pet-avatar.update {
-  --pet-star-top: #faf5ff;
-  --pet-star-mid: #ddd6fe;
-  --pet-star-bot: #8b5cf6;
-  --pet-aura-core: rgba(167, 139, 250, 0.48);
+  --pet-star-top: #ffffff;
+  --pet-star-mid: #ede9fe;
+  --pet-star-bot: #a78bfa;
+  --pet-aura-core: rgba(167, 139, 250, 0.46);
   --pet-aura-mid: rgba(124, 58, 237, 0.2);
-  --pet-orbit-a: rgba(221, 214, 254, 0.32);
+  --pet-orbit-a: rgba(221, 214, 254, 0.36);
   --pet-orbit-b: #f5f3ff;
-  --pet-orbit-c: #a78bfa;
+  --pet-orbit-c: #fad48b;
+  --pet-node-gold: #fad48b;
+  --pet-node-star: #ddd6fe;
   --pet-sparkle: #ede9fe;
 }
 
@@ -433,8 +445,8 @@
 }
 
 @keyframes pet-orbit-spin {
-  from { transform: rotate(-24deg); }
-  to { transform: rotate(336deg); }
+  from { transform: rotate(-26deg); }
+  to { transform: rotate(334deg); }
 }
 
 @keyframes pet-twinkle {

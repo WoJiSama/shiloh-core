@@ -597,15 +597,30 @@ onUnmounted(() => {
                   <stop offset="50%" style="stop-color: var(--pet-star-mid)" />
                   <stop offset="100%" style="stop-color: var(--pet-star-bot)" />
                 </linearGradient>
+                <linearGradient :id="`${starId}-orb-ring`" x1="22" y1="48" x2="74" y2="48" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" style="stop-color: var(--pet-orbit-a)" />
+                  <stop offset="55%" style="stop-color: var(--pet-orbit-b)" />
+                  <stop offset="100%" style="stop-color: var(--pet-orbit-c)" />
+                </linearGradient>
+                <clipPath :id="`${starId}-orb-back`"><rect x="0" y="0" width="96" height="48" /></clipPath>
+                <clipPath :id="`${starId}-orb-front`"><rect x="0" y="48" width="96" height="48" /></clipPath>
               </defs>
               <circle class="pet-star-aura" cx="48" cy="48" r="44" :fill="`url(#${starId}-orb-aura)`" />
-              <circle class="pet-star-orb" cx="48" cy="48" r="32" :fill="`url(#${starId}-orb-glass)`" :stroke="`url(#${starId}-orb-rim)`" stroke-width="1.4" />
-              <path d="M 27 39 A 23 23 0 0 1 56 20" stroke="white" stroke-opacity="0.56" stroke-width="2.1" stroke-linecap="round" />
+              <circle class="pet-star-orb" cx="48" cy="48" r="32" :fill="`url(#${starId}-orb-glass)`" :stroke="`url(#${starId}-orb-rim)`" stroke-width="1.35" />
+              <path d="M 27 39 A 23 23 0 0 1 56 20" stroke="white" stroke-opacity="0.34" stroke-width="1.8" stroke-linecap="round" />
+              <g class="pet-star-orbit pet-star-orbit-back">
+                <ellipse cx="48" cy="48" rx="24.5" ry="8.8" :stroke="`url(#${starId}-orb-ring)`" stroke-width="1.8" :clip-path="`url(#${starId}-orb-back)`" />
+              </g>
               <path
                 class="pet-star-core"
-                d="M 48 31 C 48 41.5, 51 48, 61.5 48 C 51 48, 48 54.5, 48 65 C 48 54.5, 45 48, 34.5 48 C 45 48, 48 41.5, 48 31 Z"
+                d="M 48 28 C 48 40, 51.5 48, 63 48 C 51.5 48, 48 56, 48 68 C 48 56, 44.5 48, 33 48 C 44.5 48, 48 40, 48 28 Z"
                 :fill="`url(#${starId}-orb-jewel)`"
               />
+              <g class="pet-star-orbit pet-star-orbit-front">
+                <ellipse cx="48" cy="48" rx="24.5" ry="8.8" :stroke="`url(#${starId}-orb-ring)`" stroke-width="1.8" :clip-path="`url(#${starId}-orb-front)`" />
+                <circle cx="69.6" cy="52.1" r="3.1" :fill="'var(--pet-node-gold)'" />
+                <circle cx="26.0" cy="51.8" r="2.2" :fill="'var(--pet-node-star)'" />
+              </g>
             </svg>
             <svg
               v-else
@@ -620,7 +635,7 @@ onUnmounted(() => {
                   <stop offset="58%" style="stop-color: var(--pet-aura-mid)" />
                   <stop offset="100%" style="stop-color: transparent" />
                 </radialGradient>
-                <radialGradient :id="`${starId}-glass`" cx="35%" cy="25%" r="76%">
+                <radialGradient :id="`${starId}-glass`" cx="34%" cy="24%" r="82%">
                   <stop offset="0%" style="stop-color: var(--pet-orb-hi)" />
                   <stop offset="54%" style="stop-color: var(--pet-orb-mid)" />
                   <stop offset="100%" style="stop-color: var(--pet-orb-lo)" />
@@ -631,17 +646,17 @@ onUnmounted(() => {
                   <stop offset="100%" style="stop-color: var(--pet-orb-rim-lo)" />
                 </linearGradient>
                 <linearGradient :id="`${starId}-sheen`" x1="42" y1="15" x2="42" y2="39" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#ffffff" stop-opacity="0.34" />
+                  <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22" />
                   <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
                 </linearGradient>
-                <linearGradient :id="`${starId}-star`" x1="34" y1="20" x2="62" y2="76" gradientUnits="userSpaceOnUse">
+                <linearGradient :id="`${starId}-star`" x1="34" y1="18" x2="62" y2="78" gradientUnits="userSpaceOnUse">
                   <stop offset="0%" style="stop-color: var(--pet-star-top)" />
                   <stop offset="48%" style="stop-color: var(--pet-star-mid)" />
                   <stop offset="100%" style="stop-color: var(--pet-star-bot)" />
                 </linearGradient>
-                <linearGradient :id="`${starId}-orbit`" x1="14" y1="48" x2="82" y2="48" gradientUnits="userSpaceOnUse">
+                <linearGradient :id="`${starId}-orbit`" x1="48" y1="36" x2="48" y2="60" gradientUnits="userSpaceOnUse">
                   <stop offset="0%" style="stop-color: var(--pet-orbit-a)" />
-                  <stop offset="52%" style="stop-color: var(--pet-orbit-b)" />
+                  <stop offset="58%" style="stop-color: var(--pet-orbit-b)" />
                   <stop offset="100%" style="stop-color: var(--pet-orbit-c)" />
                 </linearGradient>
                 <clipPath :id="`${starId}-back`"><rect x="0" y="0" width="96" height="48" /></clipPath>
@@ -650,8 +665,7 @@ onUnmounted(() => {
               <circle class="pet-star-aura" cx="48" cy="48" r="45" :fill="`url(#${starId}-aura)`" />
               <circle class="pet-star-orb" cx="48" cy="48" r="35" :fill="`url(#${starId}-glass)`" :stroke="`url(#${starId}-rim)`" stroke-width="1.35" />
               <ellipse cx="43" cy="27" rx="19" ry="10.5" :fill="`url(#${starId}-sheen)`" />
-              <path d="M 24 38 A 26 26 0 0 1 56 17" stroke="white" stroke-opacity="0.54" stroke-width="2" stroke-linecap="round" />
-              <path d="M 31 75 A 27 27 0 0 0 65 75" :stroke="`url(#${starId}-orbit)`" stroke-opacity="0.48" stroke-width="1.5" stroke-linecap="round" />
+              <path d="M 24 38 A 26 26 0 0 1 56 17" stroke="white" stroke-opacity="0.34" stroke-width="1.8" stroke-linecap="round" />
               <g class="pet-star-orbit pet-star-orbit-back">
                 <ellipse
                   cx="48"
@@ -659,20 +673,21 @@ onUnmounted(() => {
                   rx="33.5"
                   ry="11.5"
                   :stroke="`url(#${starId}-orbit)`"
-                  stroke-width="1.7"
+                  stroke-width="2.1"
                   :clip-path="`url(#${starId}-back)`"
                 />
+                <circle cx="21.6" cy="40.9" r="2.2" :fill="'var(--pet-node-star)'" opacity="0.88" />
               </g>
               <path
                 class="pet-star-core"
-                d="M 48 20 C 48 37, 53 48, 70 48 C 53 48, 48 59, 48 76 C 48 59, 43 48, 26 48 C 43 48, 48 37, 48 20 Z"
+                d="M 48 18 C 48 36, 53 48, 71 48 C 53 48, 48 60, 48 78 C 48 60, 43 48, 25 48 C 43 48, 48 36, 48 18 Z"
                 :fill="`url(#${starId}-star)`"
               />
               <path
                 class="pet-star-inner"
-                d="M 48 34 C 48 42.5, 50.5 48, 59 48 C 50.5 48, 48 53.5, 48 62 C 48 53.5, 45.5 48, 37 48 C 45.5 48, 48 42.5, 48 34 Z"
+                d="M 48 32 C 48 41.5, 50.8 48, 60 48 C 50.8 48, 48 54.5, 48 64 C 48 54.5, 45.2 48, 36 48 C 45.2 48, 48 41.5, 48 32 Z"
                 fill="white"
-                fill-opacity="0.72"
+                fill-opacity="0.62"
               />
               <g class="pet-star-orbit pet-star-orbit-front">
                 <ellipse
@@ -681,15 +696,14 @@ onUnmounted(() => {
                   rx="33.5"
                   ry="11.5"
                   :stroke="`url(#${starId}-orbit)`"
-                  stroke-width="2"
+                  stroke-width="2.1"
                   :clip-path="`url(#${starId}-front)`"
                 />
+                <circle cx="77.6" cy="53.4" r="3.9" :fill="'var(--pet-node-gold)'" />
+                <circle cx="17.9" cy="53.0" r="2.8" :fill="'var(--pet-node-star)'" />
               </g>
-              <path
-                class="pet-star-sparkle pet-star-sparkle-a"
-                d="M 71 24.5 C 71 28, 72.1 29.2, 75.6 29.2 C 72.1 29.2, 71 30.4, 71 33.9 C 71 30.4, 69.9 29.2, 66.4 29.2 C 69.9 29.2, 71 28, 71 24.5 Z"
-              />
-              <circle class="pet-star-sparkle pet-star-sparkle-b" cx="25.5" cy="65.5" r="2.1" />
+              <circle class="pet-star-sparkle pet-star-sparkle-a" cx="68.5" cy="24.5" r="1.4" />
+              <circle class="pet-star-sparkle pet-star-sparkle-b" cx="27.5" cy="68.5" r="1.2" />
             </svg>
           </button>
           <span class="pet-badge" :class="badgeState" aria-hidden="true"></span>

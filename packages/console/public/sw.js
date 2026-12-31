@@ -1,5 +1,5 @@
 const cachePrefix = 'shiloh-shell-'
-const cacheName = cachePrefix + 'v1'
+const cacheName = cachePrefix + 'v2'
 const appShell = new URL('./', self.location.href)
 
 async function fetchShell() {

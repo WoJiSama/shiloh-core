@@ -10,12 +10,12 @@ const style = String.raw`
     --line: light-dark(#d7e0ea, #2b3649);
     --text: light-dark(#19293d, #e9eff7);
     --muted: light-dark(#52627a, #9caec4);
-    --accent: light-dark(#146e67, #8bdfc8);
-    --accent-fill: light-dark(#187a70, #a3ead5);
-    --accent-text: light-dark(#fff, #112820);
-    --accent-wash: light-dark(#deefe9, #1b3838);
-    --warm: light-dark(#885515, #ffd096);
-    --warm-wash: light-dark(#fff2de, #362a25);
+    --accent: light-dark(#24428a, #f2c879);
+    --accent-fill: light-dark(#1b326b, #fad48b);
+    --accent-text: light-dark(#fff, #0b1226);
+    --accent-wash: light-dark(#e8eefb, #1a2748);
+    --warm: light-dark(#945916, #ffd48e);
+    --warm-wash: light-dark(#fff3df, #34291f);
     --danger: light-dark(#a1354a, #ff9da8);
     --shadow: 0 12px 32px #0003;
     font: 13px/1.5 "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
@@ -27,9 +27,9 @@ const style = String.raw`
   html, body { margin: 0; padding: 0; width: 100%; height: 100dvh; overflow: hidden; }
   body {
     display: grid; place-items: center; color: var(--text);
-    background: radial-gradient(ellipse at 50% 8%, light-dark(#eef7f7,#192a39), transparent 68%), var(--backdrop);
+    background: radial-gradient(ellipse at 50% 8%, light-dark(#ebf1fb,#162447), transparent 68%), var(--backdrop);
   }
-  [data-host="webview2"] body { background: light-dark(rgba(248, 250, 253, 0.88), rgba(15, 19, 28, 0.86)); }
+  [data-host="webview2"] body { background: light-dark(rgba(248, 250, 253, 0.88), rgba(11, 18, 38, 0.88)); }
   button, textarea { font: inherit; color: inherit; }
   button { cursor: pointer; }
   button:disabled { cursor: default; opacity: .48; }
@@ -39,11 +39,11 @@ const style = String.raw`
   .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .shell {
     position: relative; width: min(100%, 440px); height: min(100%, 620px); overflow: hidden;
-    background: radial-gradient(ellipse at 28% 0, light-dark(#eaf5f4,#192837), transparent 60%), var(--surface);
+    background: radial-gradient(ellipse at 28% 0, light-dark(#eaf0fb,#172546), transparent 60%), var(--surface);
   }
   [data-host="webview2"] .shell {
     width: 100%; height: 100%;
-    background: radial-gradient(ellipse at 28% 0, light-dark(#a5e3dc26,#5fa3c019), transparent 60%);
+    background: radial-gradient(ellipse at 28% 0, light-dark(#89a8e624,#4e76c81c), transparent 60%);
   }
   @media (min-width: 520px) and (min-height: 680px) {
     :root:not([data-host="webview2"]) .shell { border-radius: 22px; box-shadow: 0 24px 90px #05091136; }
@@ -59,20 +59,20 @@ const style = String.raw`
   [data-host="webview2"] .header { cursor: grab; }
   .header::after { content: ""; position: absolute; inset: auto 12px 0; height: 1px; background: var(--line); opacity: .65; }
   .avatar {
-    --aura: light-dark(#187a70, #8bdfc8);
+    --aura: light-dark(#2c4c9c, #f2c879);
     position: relative; display: grid; place-items: center; overflow: hidden; flex: none;
-    width: 32px; height: 32px; border-radius: 11px; background: var(--accent-wash);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--aura) 64%, transparent),
+    width: 32px; height: 32px; border-radius: 11px; background: #0b1328;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--aura) 52%, transparent),
       0 0 13px color-mix(in srgb, var(--aura) 24%, transparent);
     transition: box-shadow 220ms ease, background-color 220ms ease;
   }
-  .avatar[data-mood="happy"] { --aura: light-dark(#bc6919,#ffc174); }
+  .avatar[data-mood="happy"] { --aura: light-dark(#b8741e,#fad48b); }
   .avatar[data-mood="thinking"] { --aura: light-dark(#565cbc,#a6abff); }
-  .avatar[data-mood="working"] { --aura: light-dark(#156e9a,#78cfff); }
+  .avatar[data-mood="working"] { --aura: light-dark(#2462b8,#8dc6ff); }
   .avatar[data-mood="alert"] { --aura: light-dark(#ab3956,#ff9da8); }
   .avatar[data-mood="sleepy"] { --aura: light-dark(#7553a1,#cdb1ff); }
-  .avatar[data-mood="curious"] { --aura: light-dark(#0f7d7a,#5eead4); }
-  .avatar[data-mood="amused"] { --aura: light-dark(#c2581d,#fdba74); }
+  .avatar[data-mood="curious"] { --aura: light-dark(#2c5ea8,#93c5fd); }
+  .avatar[data-mood="amused"] { --aura: light-dark(#c26a1d,#fdba74); }
   .avatar[data-mood="cozy"] { --aura: light-dark(#a4566e,#f9a8d4); }
   .avatar[data-mood="focused"] { --aura: light-dark(#2b5cb8,#93c5fd); }
   .avatar img { position: absolute; inset: 1px; width: calc(100% - 2px); height: calc(100% - 2px); border-radius: inherit; object-fit: cover; }
@@ -400,56 +400,57 @@ const script = String.raw`
     function avatarUrl(id, mood) {
       return '/api/avatar/' + avatarSlug(id) + '/' + mood + '?v=' + state.avatarVersion;
     }
+    let mascotSeq = 0;
     function mascot(mood) {
-      const drawing = svgNode('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true', focusable: 'false' });
-      drawing.append(
-        svgNode('circle', { cx: 32, cy: 32, r: 27, fill: '#111622', stroke: 'var(--aura)', 'stroke-width': 1.8 }),
+      const id = 'hm-' + (++mascotSeq);
+      const drawing = svgNode('svg', { viewBox: '0 0 64 64', fill: 'none', 'aria-hidden': 'true', focusable: 'false' });
+      const defs = svgNode('defs');
+      const bg = svgNode('radialGradient', { id: id + '-bg', cx: '32%', cy: '24%', r: '88%' });
+      bg.append(
+        svgNode('stop', { offset: '0%', 'stop-color': '#1E3368' }),
+        svgNode('stop', { offset: '55%', 'stop-color': '#0B1328' }),
+        svgNode('stop', { offset: '100%', 'stop-color': '#050914' }),
       );
-      if (mood === 'happy') {
-        drawing.append(
-          svgNode('path', { d: 'M17 34Q22 25 27 34M37 34Q42 25 47 34', fill: 'none', stroke: 'var(--aura)', 'stroke-width': 3.2, 'stroke-linecap': 'round' }),
-        );
-      } else if (mood === 'sleepy') {
-        drawing.append(
-          svgNode('path', { d: 'M18 32Q22.5 37 27 32M37 32Q41.5 37 46 32', fill: 'none', stroke: 'var(--aura)', 'stroke-width': 2.8, 'stroke-linecap': 'round' }),
-        );
-      } else if (mood === 'amused') {
-        drawing.append(
-          svgNode('path', { d: 'M17 33Q22 25 27 31M37 32Q42 27 47 32', fill: 'none', stroke: 'var(--aura)', 'stroke-width': 3.2, 'stroke-linecap': 'round' }),
-          svgNode('path', { d: 'M29 40Q35 42 39 38', fill: 'none', stroke: 'var(--aura)', 'stroke-width': 2.2, 'stroke-linecap': 'round' }),
-        );
-      } else if (mood === 'cozy') {
-        drawing.append(
-          svgNode('path', { d: 'M18 33Q22.5 29 27 33M37 33Q41.5 29 46 33', fill: 'none', stroke: 'var(--aura)', 'stroke-width': 2.8, 'stroke-linecap': 'round' }),
-          svgNode('path', { d: 'M29 39Q32 42 35 39', fill: 'none', stroke: 'var(--aura)', 'stroke-width': 2, 'stroke-linecap': 'round' }),
-        );
-      } else if (mood === 'curious') {
-        drawing.append(
-          svgNode('rect', { x: 18, y: 25.5, width: 9, height: 13.5, rx: 4.5, fill: 'var(--aura)' }),
-          svgNode('rect', { x: 38.5, y: 28, width: 7.5, height: 9, rx: 3.75, fill: 'var(--aura)' }),
-          svgNode('circle', { cx: 21, cy: 29, r: 1.7, fill: '#ffffff', opacity: .92 }),
-          svgNode('circle', { cx: 41.2, cy: 30.8, r: 1.2, fill: '#ffffff', opacity: .9 }),
-        );
-      } else if (mood === 'focused') {
-        drawing.append(
-          svgNode('rect', { x: 17.5, y: 28.5, width: 10.5, height: 6.5, rx: 3.25, fill: 'var(--aura)' }),
-          svgNode('rect', { x: 36, y: 28.5, width: 10.5, height: 6.5, rx: 3.25, fill: 'var(--aura)' }),
-          svgNode('circle', { cx: 21, cy: 30.6, r: 1.2, fill: '#ffffff', opacity: .88 }),
-          svgNode('circle', { cx: 39.5, cy: 30.6, r: 1.2, fill: '#ffffff', opacity: .88 }),
-        );
-      } else {
-        const dx = mood === 'thinking' ? 3 : 0;
-        const dy = mood === 'thinking' ? -2 : 0;
-        const lh = mood === 'alert' ? 14 : mood === 'working' ? 10 : 12.5;
-        const rh = mood === 'thinking' ? 9.5 : lh;
-        const w = mood === 'alert' ? 9 : 8;
-        drawing.append(
-          svgNode('rect', { x: 22 - w / 2 + dx, y: 32 - lh / 2 + dy, width: w, height: lh, rx: w / 2, fill: 'var(--aura)' }),
-          svgNode('rect', { x: 42 - w / 2 + dx, y: 32 - rh / 2 + dy, width: w, height: rh, rx: w / 2, fill: 'var(--aura)' }),
-          svgNode('circle', { cx: 20.6 + dx, cy: 29.2 + dy, r: 1.5, fill: '#ffffff', opacity: .9 }),
-          svgNode('circle', { cx: 40.6 + dx, cy: 29.2 + dy, r: 1.5, fill: '#ffffff', opacity: .9 }),
-        );
-      }
+      const starGrad = svgNode('linearGradient', { id: id + '-star', x1: 20, y1: 12, x2: 46, y2: 52, gradientUnits: 'userSpaceOnUse' });
+      starGrad.append(
+        svgNode('stop', { offset: '0%', 'stop-color': '#FFFFFF' }),
+        svgNode('stop', { offset: '48%', 'stop-color': '#FDF4DC' }),
+        svgNode('stop', { offset: '100%', 'stop-color': mood === 'alert' ? '#FF9DA8' : '#F2BD62' }),
+      );
+      const orbitGrad = svgNode('linearGradient', { id: id + '-orbit', x1: 32, y1: 22, x2: 32, y2: 42, gradientUnits: 'userSpaceOnUse' });
+      orbitGrad.append(
+        svgNode('stop', { offset: '0%', 'stop-color': '#87A4DB', 'stop-opacity': '0.44' }),
+        svgNode('stop', { offset: '58%', 'stop-color': '#DCE8FF', 'stop-opacity': '0.94' }),
+        svgNode('stop', { offset: '100%', 'stop-color': '#F8D282' }),
+      );
+      const clipBack = svgNode('clipPath', { id: id + '-k' });
+      clipBack.append(svgNode('rect', { x: 0, y: 0, width: 64, height: 32 }));
+      const clipFront = svgNode('clipPath', { id: id + '-f' });
+      clipFront.append(svgNode('rect', { x: 0, y: 32, width: 64, height: 32 }));
+      defs.append(bg, starGrad, orbitGrad, clipBack, clipFront);
+
+      const backGroup = svgNode('g', { transform: 'rotate(-26 32 32)' });
+      backGroup.append(
+        svgNode('ellipse', { cx: 32, cy: 32, rx: 24.5, ry: 9.5, stroke: 'url(#' + id + '-orbit)', 'stroke-width': 2.5, 'clip-path': 'url(#' + id + '-k)' }),
+        svgNode('circle', { cx: 13.4, cy: 26.8, r: 1.7, fill: '#B9D4FF', opacity: .88 }),
+      );
+      const frontGroup = svgNode('g', { transform: 'rotate(-26 32 32)' });
+      frontGroup.append(
+        svgNode('ellipse', { cx: 32, cy: 32, rx: 24.5, ry: 9.5, stroke: 'url(#' + id + '-orbit)', 'stroke-width': 2.5, 'clip-path': 'url(#' + id + '-f)' }),
+        svgNode('circle', { cx: 53.6, cy: 36.6, r: 3.4, fill: '#FAD48B' }),
+        svgNode('circle', { cx: 9.8, cy: 35.8, r: 2.3, fill: '#D2E4FF' }),
+      );
+      drawing.append(
+        defs,
+        svgNode('rect', { width: 64, height: 64, rx: 14, fill: 'url(#' + id + '-bg)' }),
+        backGroup,
+        svgNode('path', {
+          d: 'M 32 10 C 32 25.5, 36.5 32, 50 32 C 36.5 32, 32 38.5, 32 54 C 32 38.5, 27.5 32, 14 32 C 27.5 32, 32 25.5, 32 10 Z',
+          fill: 'url(#' + id + '-star)',
+        }),
+        frontGroup,
+        svgNode('rect', { x: 1, y: 1, width: 62, height: 62, rx: 13, stroke: 'var(--aura)', 'stroke-opacity': mood === 'sleepy' ? 0.35 : 0.55, 'stroke-width': 1.2 }),
+      );
       return drawing;
     }
     function paintAvatar(node, mood, url) {
@@ -1847,6 +1848,7 @@ export const pcCompanionHtml = `<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Cdefs%3E%3CradialGradient id='b' cx='32%25' cy='24%25' r='88%25'%3E%3Cstop offset='0%25' stop-color='%231E3368'/%3E%3Cstop offset='55%25' stop-color='%230B1328'/%3E%3Cstop offset='100%25' stop-color='%23050914'/%3E%3C/radialGradient%3E%3ClinearGradient id='s' x1='20' y1='12' x2='46' y2='52' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%23FFFFFF'/%3E%3Cstop offset='48%25' stop-color='%23FDF4DC'/%3E%3Cstop offset='100%25' stop-color='%23F2BD62'/%3E%3C/linearGradient%3E%3ClinearGradient id='o' x1='32' y1='22' x2='32' y2='42' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%2387A4DB' stop-opacity='0.42'/%3E%3Cstop offset='58%25' stop-color='%23DCE8FF' stop-opacity='0.92'/%3E%3Cstop offset='100%25' stop-color='%23F8D282'/%3E%3C/linearGradient%3E%3CclipPath id='k'%3E%3Crect width='64' height='32'/%3E%3C/clipPath%3E%3CclipPath id='f'%3E%3Crect y='32' width='64' height='32'/%3E%3C/clipPath%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='url(%23b)'/%3E%3Cg transform='rotate(-26 32 32)'%3E%3Cellipse cx='32' cy='32' rx='24.5' ry='9.5' stroke='url(%23o)' stroke-width='2.6' clip-path='url(%23k)'/%3E%3C/g%3E%3Cpath d='M32 10C32 25.5 36.5 32 50 32C36.5 32 32 38.5 32 54C32 38.5 27.5 32 14 32C27.5 32 32 25.5 32 10Z' fill='url(%23s)'/%3E%3Cg transform='rotate(-26 32 32)'%3E%3Cellipse cx='32' cy='32' rx='24.5' ry='9.5' stroke='url(%23o)' stroke-width='2.6' clip-path='url(%23f)'/%3E%3Ccircle cx='53.6' cy='36.6' r='3.4' fill='%23FAD48B'/%3E%3Ccircle cx='9.8' cy='35.8' r='2.3' fill='%23D2E4FF'/%3E%3C/g%3E%3C/svg%3E">
   <title>希洛桌面伴侣</title>
   <script>${script}</script>
   <style>${style}</style>

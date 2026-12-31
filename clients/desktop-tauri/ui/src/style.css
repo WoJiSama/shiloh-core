@@ -83,8 +83,7 @@ h1 { font-size: clamp(18px, 5vw, 24px); line-height: 1.25; margin-bottom: 5px; }
 h2 { font-size: 15px; line-height: 1.4; }
 .hero p, .pairing p, .empty, details p, .device-id { color: var(--muted); }
 .mascot { flex: 0 0 51px; height: 51px; display: grid; place-items: center; color: var(--accent); }
-.spark { border: 1px solid var(--accent); border-radius: 15px; transform: rotate(8deg); }
-.spark span { font-size: 32px; transform: rotate(-8deg); }
+.spark { border-radius: 14px; overflow: hidden; box-shadow: 0 6px 18px rgba(11, 18, 38, 0.24); }
 .pet-face { width: 44px; height: 35px; position: relative; background: var(--accent); border-radius: 48% 48% 38% 38%; }
 .pet-face::before, .pet-face::after { content: ""; position: absolute; top: -7px; width: 15px; height: 16px; background: inherit; border-radius: 50% 52% 36% 42%; }
 .pet-face::before { left: 1px; transform: rotate(-20deg); }

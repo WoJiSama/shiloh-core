@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Timer = System.Windows.Forms.Timer;
@@ -945,27 +946,18 @@ internal sealed class PetWidgetForm : Form
     private void PaintMinimalFace(Graphics graphics, Color tint, string displayMood)
     {
         var time = animationClock.Elapsed.TotalSeconds;
-        var breathFreq = displayMood switch { "sleepy" => 1.3, "cozy" => 1.15, "amused" => 3.2, _ => 2.1 };
-        var breathAmp = displayMood switch { "sleepy" => 0.45f, "cozy" => 0.95f, "amused" => 0.85f, _ => 0.75f };
+        var breathFreq = displayMood switch { "sleepy" => 1.3, "cozy" => 1.15, "amused" => 3.0, _ => 2.1 };
+        var breathAmp = displayMood switch { "sleepy" => 0.45f, "cozy" => 0.9f, "amused" => 0.8f, _ => 0.7f };
         var breath = (float)Math.Sin(time * breathFreq) * breathAmp;
         var cx = PetLogicalWidth / 2f;
         var cy = PetLogicalHeight / 2f + breath;
         var radius = 23.5f;
         var faceRect = new RectangleF(cx - radius, cy - radius, radius * 2f, radius * 2f);
 
-        // Smooth natural blink every 4.3 seconds.
-        var blinkPhase = time % 4.3;
-        var blinkAmount = blinkPhase > 4.13 ? (float)Math.Sin(((blinkPhase - 4.13) / 0.17) * Math.PI) : 0f;
-
-        // Subtle dual-eye cursor gaze tracking with smooth damping.
+        // Subtle cursor parallax for the evening star and orbital nodes.
         var targetX = 0f;
         var targetY = 0f;
-        if (displayMood == "thinking")
-        {
-            targetX = 2.6f + (float)Math.Sin(time * 1.9) * 1.6f;
-            targetY = -2.2f + (float)Math.Cos(time * 1.4) * 0.6f;
-        }
-        else if (displayMood is "idle" or "happy" or "working" or "curious" or "focused")
+        if (connected)
         {
             var centerScreenX = Location.X + Width / 2f;
             var centerScreenY = Location.Y + Height / 2f;
@@ -974,191 +966,109 @@ internal sealed class PetWidgetForm : Form
             var dist = MathF.Sqrt(dx * dx + dy * dy);
             if (dist > 1f)
             {
-                var strength = MathF.Min(1f, dist / 260f);
-                targetX = (dx / dist) * 3.4f * strength;
-                targetY = (dy / dist) * 2.4f * strength;
-            }
-            if (displayMood == "curious")
-            {
-                targetY -= 0.7f;
+                var strength = MathF.Min(1f, dist / 280f);
+                targetX = (dx / dist) * 1.4f * strength;
+                targetY = (dy / dist) * 1.1f * strength;
             }
         }
-        gazeX += (targetX - gazeX) * 0.18f;
-        gazeY += (targetY - gazeY) * 0.18f;
+        gazeX += (targetX - gazeX) * 0.16f;
+        gazeY += (targetY - gazeY) * 0.16f;
 
-        // Soft ambient drop shadow beneath the round face.
-        using (var shadowBrush = new SolidBrush(Color.FromArgb(62, 4, 7, 14)))
+        // Soft ambient drop shadow beneath the midnight orb.
+        using (var shadowBrush = new SolidBrush(Color.FromArgb(68, 4, 7, 16)))
             graphics.FillEllipse(shadowBrush, cx - radius - 0.5f, cy - radius + 1.8f, (radius + 0.5f) * 2f, (radius + 0.5f) * 2f);
 
-        // Minimalist matte dark round face.
+        // Deep Hespera midnight space orb.
         using (var faceFill = new LinearGradientBrush(faceRect,
-            Color.FromArgb(245, 25, 31, 44), Color.FromArgb(248, 13, 17, 25), LinearGradientMode.Vertical))
+            Color.FromArgb(250, 30, 51, 104), Color.FromArgb(252, 7, 12, 26), LinearGradientMode.ForwardDiagonal))
         {
             graphics.FillEllipse(faceFill, faceRect);
         }
 
-        // Focused mood: cool subtle concentric inner accent ring.
-        if (connected && displayMood == "focused")
-        {
-            var inner = RectangleF.Inflate(faceRect, -3.0f, -3.0f);
-            using var focusRing = new Pen(Color.FromArgb(95, tint), 1.0f);
-            graphics.DrawEllipse(focusRing, inner);
-        }
-
-        // Subtle inner top sheen for soft tactile depth.
+        // Subtle top glass sheen.
         using (var sheenClip = new GraphicsPath())
         {
             sheenClip.AddEllipse(faceRect);
-            var saved = graphics.Save();
+            var savedSheen = graphics.Save();
             try
             {
                 graphics.SetClip(sheenClip);
-                using var sheenBrush = new SolidBrush(Color.FromArgb(16, 255, 255, 255));
-                graphics.FillEllipse(sheenBrush, cx - radius * 0.85f, cy - radius * 1.15f, radius * 1.7f, radius * 1.05f);
+                using var sheenBrush = new SolidBrush(Color.FromArgb(20, 255, 255, 255));
+                graphics.FillEllipse(sheenBrush, cx - radius * 0.82f, cy - radius * 1.12f, radius * 1.64f, radius * 1.02f);
             }
-            finally { graphics.Restore(saved); }
+            finally { graphics.Restore(savedSheen); }
         }
 
-        // Cute pair of expressive minimalist eyes inside the round face.
-        var eyeGap = 7.6f;
-        var leftX = cx - eyeGap + gazeX;
-        var rightX = cx + eyeGap + gazeX;
-        var eyeY = cy + 0.5f + gazeY;
-        var pulse = displayMood == "alert" ? (float)(0.78 + 0.22 * Math.Sin(time * 7.2)) : 1f;
-        var eyeColor = connected
-            ? Color.FromArgb((int)(242 * pulse), BlendLight(tint, 0.35f))
-            : Color.FromArgb(175, 132, 144, 165);
-        var glowColor = Color.FromArgb((int)(62 * pulse), tint);
+        var starCx = cx + gazeX;
+        var starCy = cy + gazeY;
+        var orbitAngle = displayMood is "working" or "thinking"
+            ? -26f + (float)((time * 28.0) % 360.0)
+            : -26f;
+        var orbitRx = 18.2f;
+        var orbitRy = 6.8f;
+        var orbitRect = new RectangleF(-orbitRx, -orbitRy, orbitRx * 2f, orbitRy * 2f);
+        var pulse = displayMood == "alert" ? (float)(0.8 + 0.2 * Math.Sin(time * 7.2)) : 1f;
+        var starAlpha = connected ? (int)(255 * pulse) : 165;
 
-        if (!connected)
+        // Back arc of the tilted Hespera orbital ring + distant satellite.
+        var savedBack = graphics.Save();
+        try
         {
-            // Calm offline resting eyes.
-            using var dimPen = new Pen(eyeColor, 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-            graphics.DrawLine(dimPen, leftX - 3.0f, eyeY, leftX + 3.0f, eyeY);
-            graphics.DrawLine(dimPen, rightX - 3.0f, eyeY, rightX + 3.0f, eyeY);
+            graphics.TranslateTransform(starCx, starCy);
+            graphics.RotateTransform(orbitAngle);
+            using var backPen = new Pen(Color.FromArgb(connected ? 120 : 70, 152, 184, 238), 1.65f)
+                { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            graphics.DrawArc(backPen, orbitRect, 180f, 180f);
+            using var distantNode = new SolidBrush(Color.FromArgb(connected ? 215 : 130, 185, 212, 255));
+            graphics.FillEllipse(distantNode, -14.3f - 1.3f, -4.1f - 1.3f, 2.6f, 2.6f);
         }
-        else if (displayMood == "happy" && blinkAmount < 0.35f)
-        {
-            // Cute smiling crescent eyes (◠  ◠).
-            PaintEyeArc(graphics, leftX, eyeY + 1.5f, 4.1f, -4.6f, eyeColor, glowColor);
-            PaintEyeArc(graphics, rightX, eyeY + 1.5f, 4.1f, -4.6f, eyeColor, glowColor);
-        }
-        else if (displayMood == "amused")
-        {
-            // Joyful laughing crescent eyes (^  ^) with soft rosy cheeks.
-            PaintCheekBlush(graphics, leftX - 3.2f, eyeY + 5.2f, Color.FromArgb(72, 245, 132, 146));
-            PaintCheekBlush(graphics, rightX + 3.2f, eyeY + 5.2f, Color.FromArgb(72, 245, 132, 146));
-            PaintEyeArc(graphics, leftX, eyeY + 2.2f, 4.0f, -6.2f, eyeColor, glowColor);
-            PaintEyeArc(graphics, rightX, eyeY + 2.2f, 4.0f, -6.2f, eyeColor, glowColor);
-        }
-        else if (displayMood == "sleepy")
-        {
-            // Relaxed sleepy drooped eyes (◡  ◡).
-            PaintEyeArc(graphics, leftX, eyeY - 0.5f, 3.8f, 3.4f, eyeColor, glowColor);
-            PaintEyeArc(graphics, rightX, eyeY - 0.5f, 3.8f, 3.4f, eyeColor, glowColor);
-        }
-        else if (displayMood == "cozy")
-        {
-            // Soft half-closed relaxed warm eyes with gentle warm cheek tint.
-            PaintCheekBlush(graphics, leftX - 3.0f, eyeY + 4.8f, Color.FromArgb(58, 240, 155, 155));
-            PaintCheekBlush(graphics, rightX + 3.0f, eyeY + 4.8f, Color.FromArgb(58, 240, 155, 155));
-            PaintEyeArc(graphics, leftX, eyeY + 0.6f, 4.0f, -2.0f, eyeColor, glowColor);
-            PaintEyeArc(graphics, rightX, eyeY + 0.6f, 4.0f, -2.0f, eyeColor, glowColor);
-        }
-        else if (displayMood == "curious")
-        {
-            // Wide bright curious eyes with subtle tilted gaze + small sparkle.
-            var open = Math.Max(0.18f, 1f - blinkAmount * 0.85f);
-            var eyeW = 6.6f;
-            var leftH = 10.2f * open;
-            var rightH = 9.4f * open;
-            PaintCuteEyeCapsule(graphics, leftX, eyeY - 0.7f, eyeW, leftH, eyeColor, glowColor, open > 0.55f);
-            PaintCuteEyeCapsule(graphics, rightX, eyeY + 0.7f, eyeW, rightH, eyeColor, glowColor, open > 0.55f);
-            var sparkleAlpha = (int)(175 + 75 * Math.Sin(time * 5.2));
-            PaintSparkle(graphics, cx + 15.2f, cy - 13.8f, 3.1f, Color.FromArgb(sparkleAlpha, BlendLight(tint, 0.55f)));
-        }
-        else
-        {
-            var open = Math.Max(0.14f, 1f - blinkAmount * 0.88f);
-            var eyeW = displayMood == "alert" ? 6.6f : displayMood == "focused" ? 6.4f : 6.0f;
-            var leftH = (displayMood == "alert" ? 9.8f : displayMood == "working" ? 7.2f : displayMood == "focused" ? 6.2f : displayMood == "thinking" ? 9.4f : 8.8f) * open;
-            var rightH = (displayMood == "alert" ? 9.8f : displayMood == "working" ? 7.2f : displayMood == "focused" ? 6.2f : displayMood == "thinking" ? 6.6f : 8.8f) * open;
-            PaintCuteEyeCapsule(graphics, leftX, eyeY, eyeW, leftH, eyeColor, glowColor, open > 0.55f);
-            PaintCuteEyeCapsule(graphics, rightX, eyeY, eyeW, rightH, eyeColor, glowColor, open > 0.55f);
+        finally { graphics.Restore(savedBack); }
 
-            // Working / focused moods: subtle crisp slanted focus trim above the eyes.
-            if (displayMood is "working" or "focused" && open > 0.45f)
-            {
-                var slant = displayMood == "focused" ? 1.0f : 1.4f;
-                using var cut = new Pen(Color.FromArgb(245, 19, 24, 35), 2.1f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                graphics.DrawLine(cut, leftX - 3.5f, eyeY - leftH / 2f - 0.6f, leftX + 3.5f, eyeY - leftH / 2f + slant);
-                graphics.DrawLine(cut, rightX - 3.5f, eyeY - rightH / 2f + slant, rightX + 3.5f, eyeY - rightH / 2f - 0.6f);
-            }
+        // Crisp 4-point Hespera evening star (ivory to warm champagne-gold).
+        var starR = displayMood == "sleepy" ? 13.0f : 14.5f;
+        using (var starPath = CreateFourPointStar(starCx, starCy, starR))
+        using (var starBrush = new LinearGradientBrush(
+            new RectangleF(starCx - starR, starCy - starR, starR * 2f, starR * 2f),
+            Color.FromArgb(starAlpha, 255, 255, 255),
+            Color.FromArgb(starAlpha, connected ? (displayMood == "alert" ? Color.FromArgb(255, 165, 130) : Color.FromArgb(242, 189, 98)) : Color.FromArgb(164, 178, 204)),
+            LinearGradientMode.ForwardDiagonal))
+        {
+            graphics.FillPath(starBrush, starPath);
         }
+
+        // Front arc of the tilted Hespera orbital ring + primary golden & ice-blue satellites.
+        var savedFront = graphics.Save();
+        try
+        {
+            graphics.TranslateTransform(starCx, starCy);
+            graphics.RotateTransform(orbitAngle);
+            using var frontPen = new Pen(Color.FromArgb(connected ? 235 : 120, 245, 215, 146), 1.8f)
+                { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            graphics.DrawArc(frontPen, orbitRect, 0f, 180f);
+            using var goldNode = new SolidBrush(Color.FromArgb(connected ? 255 : 160, 250, 212, 139));
+            graphics.FillEllipse(goldNode, 16.0f - 2.3f, 3.2f - 2.3f, 4.6f, 4.6f);
+            using var starNode = new SolidBrush(Color.FromArgb(connected ? 240 : 145, 210, 228, 255));
+            graphics.FillEllipse(starNode, -16.2f - 1.6f, 3.0f - 1.6f, 3.2f, 3.2f);
+        }
+        finally { graphics.Restore(savedFront); }
 
         // Ultra-thin minimalist hairline rim reflecting mood.
-        var rimAlpha = dropHovering ? 245 : pointerOver ? 235 : (displayMood is "alert" or "focused" ? 225 : 145);
+        var rimAlpha = dropHovering ? 245 : pointerOver ? 235 : (displayMood is "alert" or "focused" ? 225 : 155);
         using var outerRim = new Pen(Color.FromArgb(rimAlpha, tint), dropHovering ? 1.9f : pointerOver ? 1.5f : 1.15f);
         graphics.DrawEllipse(outerRim, faceRect);
     }
 
-    private static void PaintCheekBlush(Graphics graphics, float x, float y, Color color)
+    private static GraphicsPath CreateFourPointStar(float cx, float cy, float r)
     {
-        using var brush = new SolidBrush(color);
-        graphics.FillEllipse(brush, x - 3.2f, y - 1.8f, 6.4f, 3.6f);
+        var c = r * 0.22f;
+        var path = new GraphicsPath();
+        path.AddBezier(cx, cy - r, cx, cy - c, cx + c, cy, cx + r, cy);
+        path.AddBezier(cx + r, cy, cx + c, cy, cx, cy + c, cx, cy + r);
+        path.AddBezier(cx, cy + r, cx, cy + c, cx - c, cy, cx - r, cy);
+        path.AddBezier(cx - r, cy, cx - c, cy, cx, cy - c, cx, cy - r);
+        path.CloseFigure();
+        return path;
     }
-
-    private static void PaintSparkle(Graphics graphics, float x, float y, float radius, Color color)
-    {
-        var inner = radius * 0.34f;
-        var pts = new PointF[]
-        {
-            new(x, y - radius), new(x + inner, y - inner),
-            new(x + radius, y), new(x + inner, y + inner),
-            new(x, y + radius), new(x - inner, y + inner),
-            new(x - radius, y), new(x - inner, y - inner),
-        };
-        using var brush = new SolidBrush(color);
-        graphics.FillPolygon(brush, pts);
-    }
-
-    private static void PaintCuteEyeCapsule(Graphics graphics, float x, float y, float w, float h, Color core, Color glow, bool glint)
-    {
-        var glowRect = new RectangleF(x - w / 2f - 1.6f, y - h / 2f - 1.6f, w + 3.2f, h + 3.2f);
-        var coreRect = new RectangleF(x - w / 2f, y - h / 2f, w, h);
-        using (var glowPath = CreateCapsule(glowRect))
-        using (var glowBrush = new SolidBrush(glow))
-            graphics.FillPath(glowBrush, glowPath);
-        using (var corePath = CreateCapsule(coreRect))
-        using (var coreBrush = new SolidBrush(core))
-            graphics.FillPath(coreBrush, corePath);
-        if (glint && h >= 5.2f)
-        {
-            using var dot = new SolidBrush(Color.FromArgb(230, 255, 255, 255));
-            graphics.FillEllipse(dot, x - w * 0.24f, y - h * 0.28f, 2.0f, 2.0f);
-        }
-    }
-
-    private static void PaintEyeArc(Graphics graphics, float x, float y, float halfW, float curveY, Color core, Color glow)
-    {
-        using var arc = new GraphicsPath();
-        arc.AddBezier(x - halfW, y, x - halfW * 0.45f, y + curveY, x + halfW * 0.45f, y + curveY, x + halfW, y);
-        using var glowPen = new Pen(glow, 4.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        using var corePen = new Pen(core, 2.35f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        graphics.DrawPath(glowPen, arc);
-        graphics.DrawPath(corePen, arc);
-    }
-
-    private static GraphicsPath CreateCapsule(RectangleF rect)
-    {
-        var r = Math.Min(rect.Width, rect.Height) / 2f;
-        return CreateRoundedRect(rect, Math.Max(0.5f, r));
-    }
-
-    private static Color BlendLight(Color color, float amount) => Color.FromArgb(
-        (int)(color.R + (255 - color.R) * amount),
-        (int)(color.G + (255 - color.G) * amount),
-        (int)(color.B + (255 - color.B) * amount));
 
     private static GraphicsPath CreateRoundedRect(RectangleF bounds, float radius)
     {
@@ -1174,19 +1084,23 @@ internal sealed class PetWidgetForm : Form
 
     private static Icon CreateTrayIcon()
     {
+        using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("ShilohCompanion.hespera.ico");
+        if (stream is not null)
+        {
+            return new Icon(stream, new Size(32, 32));
+        }
+
         using var bitmap = new Bitmap(32, 32);
         using var graphics = Graphics.FromImage(bitmap);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var bgFill = new SolidBrush(Color.FromArgb(252, 16, 21, 31));
-        using var bgRim = new Pen(Color.FromArgb(215, 124, 156, 245), 1.6f);
-        graphics.FillEllipse(bgFill, 2f, 2f, 28f, 28f);
-        graphics.DrawEllipse(bgRim, 2f, 2f, 28f, 28f);
+        using var bgPath = CreateRoundedRect(new RectangleF(1f, 1f, 30f, 30f), 7f);
+        using var bgFill = new LinearGradientBrush(new RectangleF(1f, 1f, 30f, 30f),
+            Color.FromArgb(255, 30, 51, 104), Color.FromArgb(255, 7, 12, 26), LinearGradientMode.ForwardDiagonal);
+        graphics.FillPath(bgFill, bgPath);
 
-        using var eyeBrush = new SolidBrush(Color.FromArgb(245, 224, 236, 255));
-        using var leftEye = CreateCapsule(new RectangleF(9.2f, 11.4f, 4.4f, 8.6f));
-        using var rightEye = CreateCapsule(new RectangleF(18.4f, 11.4f, 4.4f, 8.6f));
-        graphics.FillPath(eyeBrush, leftEye);
-        graphics.FillPath(eyeBrush, rightEye);
+        using var starPath = CreateFourPointStar(16f, 16f, 10.5f);
+        using var starBrush = new SolidBrush(Color.FromArgb(255, 253, 244, 220));
+        graphics.FillPath(starBrush, starPath);
 
         var handle = bitmap.GetHicon();
         try
@@ -1244,15 +1158,15 @@ internal static class MoodPalette
 
     internal static Color Accent(string? mood) => mood switch
     {
-        "happy" => Color.FromArgb(96, 201, 155),
+        "happy" => Color.FromArgb(245, 206, 126),
         "thinking" => Color.FromArgb(153, 133, 226),
-        "working" => Color.FromArgb(89, 179, 223),
+        "working" => Color.FromArgb(118, 178, 242),
         "alert" => Color.FromArgb(237, 157, 98),
         "sleepy" => Color.FromArgb(156, 163, 213),
-        "curious" => Color.FromArgb(92, 214, 214),
-        "amused" => Color.FromArgb(247, 178, 103),
+        "curious" => Color.FromArgb(148, 194, 255),
+        "amused" => Color.FromArgb(247, 188, 112),
         "cozy" => Color.FromArgb(228, 168, 178),
-        "focused" => Color.FromArgb(100, 190, 248),
-        _ => Color.FromArgb(117, 160, 231),
+        "focused" => Color.FromArgb(112, 186, 248),
+        _ => Color.FromArgb(242, 200, 121),
     };
 }
