@@ -103,7 +103,7 @@ async function submit() {
 <template>
   <main class="auth-page">
     <section class="auth-intro">
-      <div class="auth-brand"><span class="auth-brand-mark" aria-hidden="true"><HesperaMark /></span>Shiloh Hub</div>
+      <div class="auth-brand"><span class="auth-brand-mark" aria-hidden="true"><HesperaMark /></span>Hespera</div>
       <div>
         <h1>{{ t('auth.headline') }}</h1>
         <p>{{ t('auth.intro') }}</p>

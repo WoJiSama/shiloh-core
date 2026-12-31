@@ -2,6 +2,7 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { NButton } from 'naive-ui'
 import { api } from '../lib/api'
+import { confirmAction } from '../lib/confirmDialog'
 import { capability, workspace } from '../lib/workspace'
 import { consoleRestart, parseConfigProcessState } from '../lib/consoleRestart'
 
@@ -11,7 +12,16 @@ const lifecycle = new AbortController()
 onBeforeUnmount(() => lifecycle.abort())
 
 async function restart() {
-  if (busy.value || !window.confirm('重启希洛 Core 并加载磁盘上的配置？')) return
+  if (
+    busy.value ||
+    !(await confirmAction({
+      title: '重启服务',
+      message: '重启 Hespera 服务并加载磁盘上的配置？',
+      confirmText: '确认重启',
+      cancelText: '取消',
+      danger: true,
+    }))
+  ) return
   busy.value = true
   feedback.value = ''
   const signal = lifecycle.signal

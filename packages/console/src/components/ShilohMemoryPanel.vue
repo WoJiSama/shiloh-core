@@ -11,8 +11,7 @@ import {
   NInputNumber,
   NSelect,
   NSpin,
-  NTag,
-  useMessage
+  NTag
 } from 'naive-ui'
 import { Search } from 'lucide-vue-next'
 import {
@@ -28,17 +27,9 @@ import {
 } from '../lib/memoryApi'
 import { ApiError } from '../lib/api'
 import { errorText, useOpsResource } from '../lib/operations'
+import { useSafeMessage, useShilohText } from '../lib/shilohI18n'
 
-const kindLabels: Record<JarvisMemoryDto['kind'], string> = {
-  person_fact: '人物事实',
-  preference: '偏好',
-  relationship: '关系',
-  episode: '经历',
-  knowledge: '知识',
-  self_note: '自我笔记',
-  cognition_node: '认知节点',
-  semantic_chunk: '语义片段'
-}
+const { s, fmt, formatDateTime, formatCount } = useShilohText()
 const filterKinds = [
   'person_fact',
   'preference',
@@ -49,37 +40,52 @@ const filterKinds = [
   'cognition_node',
   'semantic_chunk'
 ] as const
-const kindOptions = [
-  { value: '', label: '全部' },
-  ...filterKinds.map((value) => ({ value, label: kindLabels[value] }))
-]
-const trustDomainOptions = [
-  { value: 'owner', label: '本人私域记忆' },
-  { value: 'public', label: '公开群聊' }
-]
-const timeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
+const kindOptions = computed(() => [
+  { value: '', label: s.value.common.all },
+  ...filterKinds.map((value) => ({ value, label: s.value.memory.kinds[value] }))
+])
+const trustDomainOptions = computed(() => [
+  { value: 'owner', label: s.value.memory.domains.owner },
+  { value: 'public', label: s.value.memory.domains.public }
+])
 
 interface MemoryEditor {
   id: string
   content: string
   tags: string
-  importance: number | null
+  importancePercent: number | null
 }
 
-const toast = useMessage()
+const toast = useSafeMessage()
 const route = useRoute()
 const router = useRouter()
-const focusedId = computed(() => typeof route.query.id === 'string' && route.query.id.trim() ? route.query.id : undefined)
+const focusedId = computed(() =>
+  typeof route.query.id === 'string' && route.query.id.trim() ? route.query.id.trim() : undefined
+)
 const sessionId = ref('')
 const status = ref<MemoryStatus>('active')
-const statusOptions = [
-  { value: 'active', label: '活跃' },
-  { value: 'archived', label: '已归档' },
-  { value: 'superseded', label: '已替换' }
-]
+const statusOptions = computed(() => [
+  { value: 'active', label: s.value.memory.statuses.active },
+  { value: 'archived', label: s.value.memory.statuses.archived },
+  { value: 'superseded', label: s.value.memory.statuses.superseded }
+])
 const offset = ref(0)
 const confirmBackfill = ref(false)
-const sessionOptions = ref([{ value: '', label: '全部会话' }, { value: 'default', label: 'Web 默认会话' }])
+const customSessionOptions = ref<{ value: string; label: string }[]>([])
+const sessionOptions = computed(() => {
+  const base = [
+    { value: '', label: s.value.memory.allSessions },
+    { value: 'default', label: s.value.memory.defaultWebSession }
+  ]
+  const seen = new Set(base.map((item) => item.value))
+  for (const item of customSessionOptions.value) {
+    if (!seen.has(item.value)) {
+      base.push(item)
+      seen.add(item.value)
+    }
+  }
+  return base
+})
 const sessionCursor = ref<string | null>()
 let workspaceLoaded = false
 const sessionsLoading = ref(false)
@@ -87,7 +93,13 @@ const sessionController = new AbortController()
 let backfillController: AbortController | undefined
 
 function addSession(value: string, label: string) {
-  if (!sessionOptions.value.some(option => option.value === value)) sessionOptions.value.push({ value, label })
+  if (
+    value !== '' &&
+    value !== 'default' &&
+    !customSessionOptions.value.some((option) => option.value === value)
+  ) {
+    customSessionOptions.value.push({ value, label })
+  }
 }
 
 async function loadSessions() {
@@ -96,24 +108,36 @@ async function loadSessions() {
   const signal = sessionController.signal
   try {
     await Promise.allSettled([
-      sessionCursor.value === null ? undefined : fetchJarvisSessions({ signal, cursor: sessionCursor.value }).then(page => {
-        for (const session of page.sessions) addSession(session.sessionId, session.title || session.sessionId)
-        sessionCursor.value = page.nextCursor ?? null
-      }),
-      workspaceLoaded ? undefined : fetchMemoryWorkspaceSessions({ signal }).then(workspace => {
-        for (const session of workspace.sessions) {
-          const role = workspace.roles?.find(item => item.personaId === session.personaId)?.name
-          addSession(session.sessionId, role ? `${role} · ${session.title}` : session.title || session.sessionId)
-        }
-        workspaceLoaded = true
-      }).catch(cause => {
-        if (cause instanceof ApiError && cause.status === 404) workspaceLoaded = true
-      })
+      sessionCursor.value === null
+        ? undefined
+        : fetchJarvisSessions({ signal, cursor: sessionCursor.value }).then((page) => {
+            for (const session of page.sessions) {
+              addSession(session.sessionId, session.title || session.sessionId)
+            }
+            sessionCursor.value = page.nextCursor ?? null
+          }),
+      workspaceLoaded
+        ? undefined
+        : fetchMemoryWorkspaceSessions({ signal })
+            .then((workspace) => {
+              for (const session of workspace.sessions) {
+                const role = workspace.roles?.find((item) => item.personaId === session.personaId)?.name
+                addSession(
+                  session.sessionId,
+                  role ? `${role} · ${session.title}` : session.title || session.sessionId
+                )
+              }
+              workspaceLoaded = true
+            })
+            .catch((cause) => {
+              if (cause instanceof ApiError && cause.status === 404) workspaceLoaded = true
+            })
     ])
   } finally {
     sessionsLoading.value = false
   }
 }
+
 const query = ref('')
 const kind = ref('')
 const trustDomain = ref<JarvisMemoryDto['trustDomain']>('owner')
@@ -121,31 +145,58 @@ const groupScopeId = ref('')
 const editor = ref<MemoryEditor>()
 const confirmingId = ref<string>()
 const consolidation = ref<{ type: 'success' | 'info' | 'error'; text: string }>()
-const pending = ref<'save' | 'forget' | 'consolidate' | 'status' | 'backfill'>()
-const busy = computed(() => pending.value !== undefined)
+const pendingIds = ref<Record<string, 'save' | 'forget' | 'status'>>({})
+const consolidating = ref(false)
+const backfilling = ref(false)
+const globalBusy = computed(() => consolidating.value || backfilling.value)
 let submittedQuery = ''
 let submittedGroupScopeId = ''
 let leaving = false
 
+function itemPending(id: string) {
+  return pendingIds.value[id]
+}
+function isItemBusy(id: string) {
+  return globalBusy.value || Boolean(pendingIds.value[id])
+}
+function setItemPending(id: string, action?: 'save' | 'forget' | 'status') {
+  const next = { ...pendingIds.value }
+  if (action) next[id] = action
+  else delete next[id]
+  pendingIds.value = next
+}
+
 const { data, loading, error, reset } = useOpsResource((signal) =>
   fetchJarvisMemories(
-    focusedId.value ? { id: focusedId.value } : {
-      q: submittedQuery, kind: kind.value, trustDomain: trustDomain.value, status: status.value === 'active' ? undefined : status.value,
-      offset: offset.value || undefined,
-      scopeId: trustDomain.value === 'public' ? submittedGroupScopeId : undefined,
-      sessionId: trustDomain.value === 'owner' ? sessionId.value || undefined : undefined
-    },
+    focusedId.value
+      ? { id: focusedId.value }
+      : {
+          q: submittedQuery,
+          kind: kind.value,
+          trustDomain: trustDomain.value,
+          status: status.value === 'active' ? undefined : status.value,
+          offset: offset.value || undefined,
+          scopeId: trustDomain.value === 'public' ? submittedGroupScopeId : undefined,
+          sessionId: trustDomain.value === 'owner' ? sessionId.value || undefined : undefined
+        },
     { signal }
   )
 )
+
 const retrievalLabel = computed(() => {
-  if (!data.value?.embeddingConfigured) return 'BM25 关键词检索'
+  if (!data.value?.embeddingConfigured) return s.value.memory.keywordOnlyMode
   const model = data.value.embeddingModel
-  return model ? `向量混合召回已启用 (${model})` : '向量混合召回已启用'
+  return model
+    ? fmt(s.value.memory.smartMatchModeWithModel, { model })
+    : s.value.memory.smartMatchMode
 })
 
+const focusedMissing = computed(
+  () => Boolean(focusedId.value) && !loading.value && !error.value && data.value !== null && !data.value.memories.length
+)
+
 function search() {
-  if (busy.value) return
+  if (globalBusy.value) return
   offset.value = 0
   confirmBackfill.value = false
   submittedQuery = query.value.trim()
@@ -156,7 +207,7 @@ function search() {
 }
 
 function turnPage(step: number) {
-  if (busy.value || loading.value) return
+  if (globalBusy.value || loading.value) return
   offset.value = Math.max(0, offset.value + step * (data.value?.limit ?? 50))
   editor.value = undefined
   confirmingId.value = undefined
@@ -188,7 +239,7 @@ function edit(item: JarvisMemoryDto) {
     id: item.id,
     content: item.content,
     tags: item.tags.join(', '),
-    importance: item.importance
+    importancePercent: Math.round(item.importance * 100)
   }
 }
 
@@ -197,39 +248,54 @@ function confirmForget(id: string) {
   confirmingId.value = id
 }
 
+function isExpired(item: JarvisMemoryDto) {
+  return item.expiresAt != null && item.expiresAt <= Date.now()
+}
+
 function scopeLabel(scopeKind: JarvisMemoryDto['scopeKind'], scopeId: string): string {
-  if (scopeId === 'web:default') return 'Web 默认会话'
-  if (scopeId.startsWith('web:')) return `Web 会话 ${scopeId.slice(4)}`
-  if (scopeKind === 'group') return `群聊 ${scopeId}`
-  if (scopeKind === 'private') return `私聊 ${scopeId}`
-  if (scopeKind === 'device') return `设备 ${scopeId}`
+  if (scopeId === 'web:default') return s.value.memory.defaultWebSession
+  if (scopeId.startsWith('web:')) return fmt(s.value.memory.scopeWeb, { id: scopeId.slice(4) })
+  if (scopeKind === 'group') return fmt(s.value.memory.scopeGroup, { id: scopeId })
+  if (scopeKind === 'private') return fmt(s.value.memory.scopePrivate, { id: scopeId })
+  if (scopeKind === 'device') return fmt(s.value.memory.scopeDevice, { id: scopeId })
   return scopeId
 }
 
 function sourceLabel(item: JarvisMemoryDto): string {
   const stored = scopeLabel(item.scopeKind, item.scopeId)
   if (!item.sourceScopeKey || item.sourceScopeKey === item.scopeKey) return stored
-  const [, , kind, id] = item.sourceScopeKey.split(':')
+  const [, , kindPart, id] = item.sourceScopeKey.split(':')
   const kinds = ['group', 'private', 'device', 'owner', 'channel'] as const
-  const scopeKind = kinds.find(candidate => candidate === kind)
-  if (!scopeKind || !id) return '来源范围未记录'
+  const scopeKind = kinds.find((candidate) => candidate === kindPart)
+  if (!scopeKind || !id) return s.value.memory.sourceUnknown
   try {
     return scopeLabel(scopeKind, decodeURIComponent(id))
   } catch {
-    return '来源范围未记录'
+    return s.value.memory.sourceUnknown
   }
 }
 
-function effectLabel(item: Pick<JarvisMemoryDto, 'trustDomain' | 'scopeKind' | 'scopeId' | 'portable'>): string {
-  if (item.trustDomain === 'owner') return '主人对话'
+function effectLabel(
+  item: Pick<JarvisMemoryDto, 'trustDomain' | 'scopeKind' | 'scopeId' | 'portable'>
+): string {
+  if (item.trustDomain === 'owner') return s.value.memory.effectOwner
   const scope = scopeLabel(item.scopeKind, item.scopeId)
-  return item.portable ? `${scope}、主人对话及允许跨群召回的公开会话` : `${scope}及主人对话`
+  return item.portable
+    ? fmt(s.value.memory.effectPublicPortable, { scope })
+    : fmt(s.value.memory.effectPublicScoped, { scope })
 }
 
 async function saveEdit(item: JarvisMemoryDto) {
   const form = editor.value
-  if (busy.value || form?.id !== item.id || !form.content.trim() || form.importance === null) return
-  pending.value = 'save'
+  if (
+    isItemBusy(item.id) ||
+    form?.id !== item.id ||
+    !form.content.trim() ||
+    form.importancePercent === null
+  ) {
+    return
+  }
+  setItemPending(item.id, 'save')
   try {
     const tags =
       form.tags === item.tags.join(', ')
@@ -238,89 +304,114 @@ async function saveEdit(item: JarvisMemoryDto) {
             .split(/[,，]/u)
             .map((tag) => tag.trim())
             .filter(Boolean)
+    const importance = Math.max(0, Math.min(1, Math.round(form.importancePercent) / 100))
     const { memory } = await updateJarvisMemory(form.id, {
       content: form.content,
       tags,
-      importance: form.importance
+      importance
     })
     if (leaving) return
     editor.value = undefined
-    toast.success(`记忆已更新。${effectLabel(memory)}后续召回时将使用新内容。`)
+    toast.success(fmt(s.value.memory.updateSuccess, { scope: effectLabel(memory) }))
     reset()
   } catch (cause) {
     if (!leaving) toast.error(errorText(cause))
   } finally {
-    pending.value = undefined
+    setItemPending(item.id)
   }
 }
 
 async function forget(item: JarvisMemoryDto) {
-  if (busy.value || confirmingId.value !== item.id) return
-  pending.value = 'forget'
+  if (isItemBusy(item.id) || confirmingId.value !== item.id) return
+  setItemPending(item.id, 'forget')
   try {
     const { scope } = await deleteJarvisMemory(item.id)
     if (leaving) return
     confirmingId.value = undefined
-    toast.success(`记忆已遗忘。${effectLabel(scope ?? item)}后续召回时将跳过此条记忆。`)
+    toast.success(fmt(s.value.memory.forgetSuccess, { scope: effectLabel(scope ?? item) }))
     resetAfterRemoval()
   } catch (cause) {
     if (!leaving) toast.error(errorText(cause))
   } finally {
-    pending.value = undefined
+    setItemPending(item.id)
   }
 }
 
 async function consolidate() {
-  if (trustDomain.value !== 'owner' || busy.value || editor.value || confirmingId.value) return
-  pending.value = 'consolidate'
+  if (trustDomain.value !== 'owner' || globalBusy.value || editor.value || confirmingId.value) return
+  consolidating.value = true
   consolidation.value = undefined
   try {
     const selected = sessionId.value || 'default'
-    const label = sessionOptions.value.find(option => option.value === selected)?.label ?? selected
+    const label = sessionOptions.value.find((option) => option.value === selected)?.label ?? selected
     const { results } = await consolidateJarvisMemories({ sessionId: selected, force: true })
     if (leaving) return
     const result = results[0]
     if (!result) {
-      consolidation.value = { type: 'info', text: `${label}暂无可整理的消息。` }
+      consolidation.value = { type: 'info', text: fmt(s.value.memory.consolidateNone, { label }) }
     } else if (result.skippedReason) {
-      const reason = result.skippedReason === 'no_session' ? '暂无会话消息' : '暂无需要更新的消息'
-      consolidation.value = { type: 'info', text: `${label}${reason}，本次处理 0 条消息。` }
+      const reason =
+        result.skippedReason === 'no_session'
+          ? s.value.memory.consolidateNoSession
+          : s.value.memory.consolidateNoUpdate
+      consolidation.value = {
+        type: 'info',
+        text: fmt(s.value.memory.consolidateSkipped, { label, reason })
+      }
     } else {
-      const summary = result.summaryUpdated ? '摘要已更新' : '摘要维持现状'
-      consolidation.value = { type: 'success',
-        text: `${label}已处理 ${result.processedMessages} 条消息，提取 ${result.extractedMemories} 条记忆，${summary}。` }
+      const summary = result.summaryUpdated
+        ? s.value.memory.consolidateSummaryUpdated
+        : s.value.memory.consolidateSummaryKept
+      const text = fmt(s.value.memory.consolidateDone, {
+        label,
+        processed: result.processedMessages,
+        extracted: result.extractedMemories,
+        summary
+      })
+      consolidation.value = { type: 'success', text }
+      toast.success(text)
     }
     reset()
   } catch (cause) {
     if (!leaving) {
-      const detail = cause instanceof ApiError && cause.status === 503
-        ? '记忆整理服务当前不可用。' : '请稍后重试。'
-      consolidation.value = { type: 'error', text: `会话整理失败。${detail}` }
+      const detail =
+        cause instanceof ApiError && cause.status === 503
+          ? s.value.memory.consolidateUnavailable
+          : s.value.memory.consolidateRetry
+      consolidation.value = {
+        type: 'error',
+        text: fmt(s.value.memory.consolidateFailed, { detail })
+      }
     }
   } finally {
-    pending.value = undefined
+    consolidating.value = false
   }
 }
+
 async function changeStatus(item: JarvisMemoryDto) {
-  if (busy.value || (item.status !== 'active' && item.status !== 'archived')) return
-  pending.value = 'status'
+  if (isItemBusy(item.id) || isExpired(item) || (item.status !== 'active' && item.status !== 'archived')) {
+    return
+  }
+  setItemPending(item.id, 'status')
   try {
-    const status = item.status === 'active' ? 'archived' : 'active'
-    await changeJarvisMemoryStatus(item.id, { status, expectedVersion: item.version })
+    const nextStatus = item.status === 'active' ? 'archived' : 'active'
+    await changeJarvisMemoryStatus(item.id, { status: nextStatus, expectedVersion: item.version })
     if (!leaving) {
-      toast.success(status === 'archived' ? '记忆已归档。' : '记忆已恢复。')
+      toast.success(
+        nextStatus === 'archived' ? s.value.memory.archiveSuccess : s.value.memory.restoreSuccess
+      )
       resetAfterRemoval()
     }
   } catch (cause) {
     if (!leaving) toast.error(errorText(cause))
   } finally {
-    pending.value = undefined
+    setItemPending(item.id)
   }
 }
 
 async function backfill() {
-  if (!confirmBackfill.value || busy.value || !data.value?.health?.canBackfill) return
-  pending.value = 'backfill'
+  if (!confirmBackfill.value || globalBusy.value || !data.value?.health?.canBackfill) return
+  backfilling.value = true
   backfillController = new AbortController()
   try {
     const result = await backfillJarvisMemoryEmbeddings(
@@ -328,14 +419,19 @@ async function backfill() {
       { signal: backfillController.signal }
     )
     if (!leaving) {
-      toast.success(`已为 ${result.embedded} / ${result.attempted} 条记忆补齐向量。`)
+      toast.success(
+        fmt(s.value.memory.backfillSuccess, {
+          embedded: result.embedded,
+          attempted: result.attempted
+        })
+      )
       reset()
     }
   } catch (cause) {
     if (!leaving) toast.error(errorText(cause))
   } finally {
     confirmBackfill.value = false
-    pending.value = undefined
+    backfilling.value = false
     backfillController = undefined
   }
 }
@@ -344,160 +440,273 @@ async function backfill() {
 <template>
   <div class="memory-panel">
     <div v-if="focusedId" class="memory-toolbar">
-      <NButton size="small" secondary @click="clearFocusedId">查看全部记忆</NButton>
+      <NButton size="small" secondary @click="clearFocusedId">{{ s.memory.viewAll }}</NButton>
     </div>
     <div v-else class="memory-controls">
       <form class="memory-search" role="search" @submit.prevent="search">
         <NInput
           v-model:value="query"
-          placeholder="搜索长期记忆（支持关键词/语义向量）"
-          :input-props="{ 'aria-label': '搜索长期记忆' }"
-          :disabled="busy"
+          :placeholder="s.memory.searchPlaceholder"
+          :input-props="{ 'aria-label': s.memory.searchAria }"
+          :disabled="globalBusy"
           clearable
         >
           <template #prefix><Search :size="15" aria-hidden="true" /></template>
         </NInput>
-        <NButton attr-type="submit" type="primary" secondary :loading="loading" :disabled="busy"
-          >搜索</NButton
-        >
+        <NButton attr-type="submit" type="primary" secondary :loading="loading" :disabled="globalBusy">
+          {{ s.memory.searchBtn }}
+        </NButton>
       </form>
 
       <div class="memory-filters">
         <NSelect
           v-model:value="trustDomain"
           :options="trustDomainOptions"
-          :disabled="busy"
-          aria-label="记忆信任域"
+          :disabled="globalBusy"
+          :aria-label="s.memory.domainFilterAria"
         />
         <NSelect
           v-model:value="kind"
           :options="kindOptions"
-          :disabled="busy"
-          aria-label="记忆类型"
+          :disabled="globalBusy"
+          :aria-label="s.memory.kindFilterAria"
         />
-        <NSelect v-model:value="status" :options="statusOptions" :disabled="busy" aria-label="记忆状态" />
-        <NSelect v-if="trustDomain === 'owner'" v-model:value="sessionId" :options="sessionOptions"
-          :loading="sessionsLoading" :disabled="busy" aria-label="Web 会话" @update:show="(show) => show && loadSessions()" />
+        <NSelect
+          v-model:value="status"
+          :options="statusOptions"
+          :disabled="globalBusy"
+          :aria-label="s.memory.statusFilterAria"
+        />
+        <NSelect
+          v-if="trustDomain === 'owner'"
+          v-model:value="sessionId"
+          :options="sessionOptions"
+          :loading="sessionsLoading"
+          :disabled="globalBusy"
+          :aria-label="s.memory.sessionFilterAria"
+          @update:show="(show) => show && loadSessions()"
+        />
       </div>
-      <NButton v-if="trustDomain === 'owner' && sessionCursor" size="small" secondary
-        :loading="sessionsLoading" :disabled="busy" @click="loadSessions">加载更多会话</NButton>
+      <NButton
+        v-if="trustDomain === 'owner' && sessionCursor"
+        size="small"
+        secondary
+        :loading="sessionsLoading"
+        :disabled="globalBusy"
+        @click="loadSessions"
+      >
+        {{ s.memory.loadMoreSessions }}
+      </NButton>
       <form v-if="trustDomain === 'public'" class="memory-search" @submit.prevent="search">
         <NInput
           v-model:value="groupScopeId"
-          placeholder="全部公开群聊"
-          :input-props="{ 'aria-label': '群聊范围标识', maxlength: 160 }"
-          :disabled="busy"
+          :placeholder="s.memory.groupFilterPlaceholder"
+          :input-props="{ 'aria-label': s.memory.groupFilterAria, maxlength: 160 }"
+          :disabled="globalBusy"
           clearable
         />
-        <NButton attr-type="submit" :disabled="busy">按群聊范围筛选</NButton>
+        <NButton attr-type="submit" :disabled="globalBusy">{{ s.memory.groupFilterBtn }}</NButton>
       </form>
     </div>
 
     <div v-if="!focusedId" class="memory-toolbar">
-      <NTag
-        v-if="data"
-        class="retrieval-status"
-        size="small"
-        :type="data.embeddingConfigured ? 'success' : 'info'"
-      >
-        {{ retrievalLabel }}
-      </NTag>
+      <div class="memory-retrieval">
+        <NTag
+          v-if="data"
+          class="retrieval-status"
+          size="small"
+          :type="data.embeddingConfigured ? 'success' : 'info'"
+        >
+          {{ retrievalLabel }}
+        </NTag>
+        <details v-if="data" class="retrieval-details">
+          <summary>{{ s.memory.techRetrievalTitle }}</summary>
+          <small class="muted">
+            {{
+              data.embeddingConfigured
+                ? data.embeddingModel
+                  ? `${s.memory.techHybridDetail} (${data.embeddingModel})`
+                  : s.memory.techHybridDetail
+                : s.memory.techKeywordDetail
+            }}
+          </small>
+        </details>
+      </div>
       <NButton
         v-if="trustDomain === 'owner'"
         size="small"
         secondary
-        :loading="pending === 'consolidate'"
-        :disabled="busy || Boolean(editor || confirmingId)"
+        :loading="consolidating"
+        :disabled="globalBusy || Boolean(editor || confirmingId)"
         @click="consolidate"
       >
-        {{ sessionId ? '整理所选 Web 会话' : '整理 Web 默认会话' }}
+        {{ sessionId ? s.memory.consolidateSelected : s.memory.consolidateDefault }}
       </NButton>
-      <small v-else class="muted">记忆整理适用于 Web 默认会话及其他 Web 会话。</small>
+      <small v-else class="muted">{{ s.memory.consolidateHint }}</small>
     </div>
+
     <div v-if="data?.health && !focusedId" class="memory-toolbar">
       <small class="muted">
-        {{ data.health.active }} 条活跃记忆 · {{ data.health.missingEmbeddings }} 条缺向量
+        {{
+          fmt(s.memory.healthSummary, {
+            active: formatCount(data.health.active),
+            missing: formatCount(data.health.missingEmbeddings)
+          })
+        }}
         <span v-if="data.health.peakScopeEntries != null" class="memory-quota">
-          <meter :value="data.health.peakScopeEntries" :max="data.health.softQuota"
-            :high="data.health.softQuota * 0.9" :optimum="0" aria-label="单个范围最高使用量" />
-          单个范围最高 {{ data.health.peakScopeEntries }} / {{ data.health.softQuota }} 条
+          <meter
+            :value="data.health.peakScopeEntries"
+            :max="data.health.softQuota"
+            :high="data.health.softQuota * 0.9"
+            :optimum="0"
+            :aria-label="s.memory.peakQuotaAria"
+          />
+          {{
+            fmt(s.memory.peakQuotaLabel, {
+              peak: formatCount(data.health.peakScopeEntries),
+              quota: formatCount(data.health.softQuota)
+            })
+          }}
         </span>
       </small>
-      <NButton v-if="data.health.canBackfill && data.health.missingEmbeddings && !confirmBackfill" size="small" secondary
-        :disabled="busy" @click="confirmBackfill = true">补齐向量</NButton>
+      <NButton
+        v-if="data.health.canBackfill && data.health.missingEmbeddings && !confirmBackfill"
+        size="small"
+        secondary
+        :disabled="globalBusy"
+        @click="confirmBackfill = true"
+      >
+        {{ s.memory.backfillBtn }}
+      </NButton>
     </div>
-    <NAlert v-if="confirmBackfill" type="warning" title="确认补齐向量">
-      本次最多向已配置的向量服务发送 20 条缺少向量的记忆正文。
+
+    <NAlert v-if="confirmBackfill" type="warning" :title="s.memory.backfillTitle">
+      {{ s.memory.backfillDesc }}
       <div class="memory-actions">
-        <NButton size="small" type="primary" :loading="pending === 'backfill'" :disabled="busy" @click="backfill">确认补齐</NButton>
-        <NButton size="small" secondary :disabled="busy" @click="confirmBackfill = false">取消</NButton>
+        <NButton size="small" type="primary" :loading="backfilling" :disabled="backfilling" @click="backfill">
+          {{ s.memory.backfillConfirm }}
+        </NButton>
+        <NButton size="small" secondary :disabled="backfilling" @click="confirmBackfill = false">
+          {{ s.common.cancel }}
+        </NButton>
       </div>
     </NAlert>
+
     <NAlert v-if="consolidation && trustDomain === 'owner'" :type="consolidation.type" role="status">
       {{ consolidation.text }}
     </NAlert>
 
-    <NSpin v-if="loading" class="memory-state" size="small" aria-label="正在读取长期记忆" />
-    <NAlert v-else-if="error" type="error">{{ error }}</NAlert>
-    <NEmpty v-else-if="!data?.memories.length" class="memory-state" description="暂无长期记忆" />
+    <NSpin v-if="loading" class="memory-state" size="small" :aria-label="s.memory.loadingAria" />
+    <NAlert v-else-if="error" type="error">
+      <div class="memory-error-row">
+        <span>{{ error }}</span>
+        <NButton size="tiny" secondary @click="reset">{{ s.common.retry }}</NButton>
+      </div>
+    </NAlert>
+    <NAlert v-else-if="focusedMissing" type="warning" :title="s.memory.focusedNotFoundTitle">
+      <div class="memory-actions">
+        <span>{{ s.memory.focusedNotFoundDesc }}</span>
+        <NButton size="small" type="primary" secondary @click="clearFocusedId">
+          {{ s.memory.viewAll }}
+        </NButton>
+      </div>
+    </NAlert>
+    <NEmpty v-else-if="!data?.memories.length" class="memory-state" :description="s.memory.empty" />
 
     <div v-if="data?.memories.length" class="memory-list">
-      <article v-for="item in data.memories" :key="item.id" class="memory-card" :aria-current="focusedId === item.id || undefined">
+      <article
+        v-for="item in data.memories"
+        :key="item.id"
+        class="memory-card"
+        :aria-current="focusedId === item.id || undefined"
+      >
         <header class="memory-meta">
-          <NTag size="small" :bordered="false">{{ kindLabels[item.kind] }}</NTag>
+          <NTag size="small" :bordered="false">{{ s.memory.kinds[item.kind] }}</NTag>
           <NTag size="small" :type="item.trustDomain === 'owner' ? 'info' : 'default'">
-            {{ item.trustDomain === 'owner' ? '本人私域' : '群聊' }}
+            {{
+              item.trustDomain === 'owner'
+                ? s.memory.domains.ownerBadge
+                : s.memory.domains.publicBadge
+            }}
           </NTag>
-          <NTag v-if="item.status !== 'active'" size="small">{{ statusOptions.find(option => option.value === item.status)?.label }}</NTag>
-          <NTag v-if="item.hasEmbedding" size="small" type="success">已向量化</NTag>
-          <small class="muted">重要度 {{ Math.round(item.importance * 100) }}%</small>
-          <small class="muted">更新于 {{ timeFormat.format(item.updatedAt) }}</small>
-          <small v-if="item.expiresAt != null" class="muted">有效期至 {{ timeFormat.format(item.expiresAt) }}</small>
+          <NTag v-if="item.status !== 'active'" size="small">
+            {{ statusOptions.find((option) => option.value === item.status)?.label }}
+          </NTag>
+          <NTag v-if="isExpired(item)" size="small" type="warning">
+            {{ s.memory.expiredBadge }}
+          </NTag>
+          <NTag v-if="item.hasEmbedding" size="small" type="success">
+            {{ s.memory.indexedBadge }}
+          </NTag>
+          <small class="muted">
+            {{ fmt(s.memory.importanceLabel, { value: Math.round(item.importance * 100) }) }}
+          </small>
+          <small class="muted">
+            {{ fmt(s.memory.updatedAt, { time: formatDateTime(item.updatedAt) }) }}
+          </small>
+          <small v-if="item.expiresAt != null" class="muted">
+            {{ fmt(s.memory.expiresAt, { time: formatDateTime(item.expiresAt) }) }}
+          </small>
         </header>
         <dl class="memory-scope muted">
-          <div><dt>来源</dt><dd>{{ sourceLabel(item) }}</dd></div>
-          <div><dt>生效范围</dt><dd>{{ effectLabel(item) }}</dd></div>
+          <div>
+            <dt>{{ s.memory.sourceLabel }}</dt>
+            <dd>{{ sourceLabel(item) }}</dd>
+          </div>
+          <div>
+            <dt>{{ s.memory.effectScopeLabel }}</dt>
+            <dd>{{ effectLabel(item) }}</dd>
+          </div>
         </dl>
 
         <form v-if="editor?.id === item.id" class="memory-editor" @submit.prevent="saveEdit(item)">
-          <NFormItem label="记忆内容" :show-feedback="false">
+          <NFormItem :label="s.memory.editorContent" :show-feedback="false">
             <NInput
               v-model:value="editor.content"
               type="textarea"
               :autosize="{ minRows: 2, maxRows: 6 }"
-              :input-props="{ 'aria-label': '记忆内容' }"
-              :disabled="busy"
+              :input-props="{ 'aria-label': s.memory.editorContent }"
+              :disabled="isItemBusy(item.id)"
             />
           </NFormItem>
-          <NFormItem label="标签（逗号分隔）" :show-feedback="false">
+          <NFormItem :label="s.memory.editorTags" :show-feedback="false">
             <NInput
               v-model:value="editor.tags"
-              :input-props="{ 'aria-label': '标签（逗号分隔）' }"
-              :disabled="busy"
+              :input-props="{ 'aria-label': s.memory.editorTags }"
+              :disabled="isItemBusy(item.id)"
             />
           </NFormItem>
-          <NFormItem label="重要度" :show-feedback="false">
+          <NFormItem :label="s.memory.editorImportance" :show-feedback="false">
             <NInputNumber
-              v-model:value="editor.importance"
+              v-model:value="editor.importancePercent"
               :min="0"
-              :max="1"
-              :step="0.05"
-              :input-props="{ 'aria-label': '重要度' }"
-              :disabled="busy"
-            />
+              :max="100"
+              :step="5"
+              :precision="0"
+              :input-props="{ 'aria-label': s.memory.editorImportanceAria }"
+              :disabled="isItemBusy(item.id)"
+            >
+              <template #suffix>%</template>
+            </NInputNumber>
           </NFormItem>
           <div class="memory-actions">
             <NButton
               size="small"
               type="primary"
               attr-type="submit"
-              :loading="pending === 'save'"
-              :disabled="busy || !editor.content.trim() || editor.importance === null"
-              >保存</NButton
+              :loading="itemPending(item.id) === 'save'"
+              :disabled="isItemBusy(item.id) || !editor.content.trim() || editor.importancePercent === null"
             >
-            <NButton size="small" secondary :disabled="busy" @click="editor = undefined"
-              >取消</NButton
+              {{ s.common.save }}
+            </NButton>
+            <NButton
+              size="small"
+              secondary
+              :disabled="isItemBusy(item.id)"
+              @click="editor = undefined"
             >
+              {{ s.common.cancel }}
+            </NButton>
           </div>
         </form>
         <template v-else>
@@ -507,42 +716,73 @@ async function backfill() {
           </div>
           <div v-if="item.status === 'active' || item.status === 'archived'" class="memory-actions">
             <template v-if="confirmingId === item.id">
-              <small>遗忘后，{{ effectLabel(item) }}将停止召回这条长期记忆。历史消息仍可查阅。</small>
+              <small>{{ fmt(s.memory.forgetWarning, { scope: effectLabel(item) }) }}</small>
               <NButton
                 size="small"
                 type="error"
-                :loading="pending === 'forget'"
-                :disabled="busy"
+                :loading="itemPending(item.id) === 'forget'"
+                :disabled="isItemBusy(item.id)"
                 @click="forget(item)"
-                >确认遗忘</NButton
               >
-              <NButton size="small" secondary :disabled="busy" @click="confirmingId = undefined"
-                >取消</NButton
+                {{ s.memory.confirmForget }}
+              </NButton>
+              <NButton
+                size="small"
+                secondary
+                :disabled="isItemBusy(item.id)"
+                @click="confirmingId = undefined"
               >
+                {{ s.common.cancel }}
+              </NButton>
             </template>
             <template v-else>
-              <NButton v-if="item.status === 'active'" size="small" secondary :disabled="busy" @click="edit(item)">编辑</NButton>
-              <NButton size="small" secondary :loading="pending === 'status'" :disabled="busy || (item.expiresAt != null && item.expiresAt <= Date.now())" @click="changeStatus(item)">
-                {{ item.status === 'active' ? '归档' : '恢复' }}
+              <NButton
+                v-if="item.status === 'active'"
+                size="small"
+                secondary
+                :disabled="isItemBusy(item.id)"
+                @click="edit(item)"
+              >
+                {{ s.common.edit }}
+              </NButton>
+              <NButton
+                size="small"
+                secondary
+                :loading="itemPending(item.id) === 'status'"
+                :disabled="isItemBusy(item.id) || isExpired(item)"
+                :title="isExpired(item) ? s.memory.expiredCannotArchive : undefined"
+                @click="changeStatus(item)"
+              >
+                {{ item.status === 'active' ? s.memory.archiveBtn : s.memory.restoreBtn }}
               </NButton>
               <NButton
                 size="small"
                 type="error"
                 quaternary
-                :disabled="busy"
+                :disabled="isItemBusy(item.id)"
                 @click="confirmForget(item.id)"
-                >遗忘</NButton
               >
+                {{ s.memory.forgetBtn }}
+              </NButton>
             </template>
           </div>
         </template>
       </article>
     </div>
-    <div v-if="data?.total && !focusedId" class="memory-toolbar" aria-label="记忆分页">
-      <small class="muted">共 {{ data.total }} 条</small>
+
+    <div v-if="data?.total && !focusedId" class="memory-toolbar" :aria-label="s.pages.memoryTitle">
+      <small class="muted">{{ fmt(s.memory.totalCount, { total: formatCount(data.total) }) }}</small>
       <div class="memory-actions">
-        <NButton size="small" :disabled="busy || loading || offset === 0" @click="turnPage(-1)">上一页</NButton>
-        <NButton size="small" :disabled="busy || loading || offset + (data.limit ?? 50) >= data.total" @click="turnPage(1)">下一页</NButton>
+        <NButton size="small" :disabled="globalBusy || loading || offset === 0" @click="turnPage(-1)">
+          {{ s.memory.prevPage }}
+        </NButton>
+        <NButton
+          size="small"
+          :disabled="globalBusy || loading || offset + (data.limit ?? 50) >= data.total"
+          @click="turnPage(1)"
+        >
+          {{ s.memory.nextPage }}
+        </NButton>
       </div>
     </div>
   </div>
@@ -575,14 +815,22 @@ async function backfill() {
 .memory-meta,
 .memory-tags,
 .memory-toolbar,
-.memory-actions {
+.memory-actions,
+.memory-retrieval,
+.memory-error-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
 }
-.memory-toolbar {
+.memory-toolbar,
+.memory-error-row {
   justify-content: space-between;
+}
+.retrieval-details summary {
+  cursor: pointer;
+  color: var(--c-muted);
+  font-size: 12px;
 }
 .memory-quota {
   display: inline-flex;
@@ -618,7 +866,7 @@ async function backfill() {
 }
 .memory-scope div {
   display: grid;
-  grid-template-columns: 5em minmax(0, 1fr);
+  grid-template-columns: 5.5em minmax(0, 1fr);
 }
 .memory-scope dd {
   margin: 0;

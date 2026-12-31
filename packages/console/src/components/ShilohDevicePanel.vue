@@ -261,7 +261,7 @@ async function sendTestBubble(deviceId: string) {
   notifyFeedback.delete(deviceId)
   try {
     const receipt = await notifyDevice(deviceId, {
-      title: '希洛控制台',
+      title: 'Hespera 控制台',
       message: '这是一条测试气泡。',
       severity: 'info',
       mood: 'neutral'

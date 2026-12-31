@@ -7,7 +7,9 @@ import { robotLocation, selectConversation } from '../lib/workspaceModel'
 import CapabilityGate from '../components/CapabilityGate.vue'
 import SchemaPage from './SchemaPage.vue'
 import WorkspaceConnections from './WorkspaceConnections.vue'
-const props = defineProps<{ feature: WorkspaceFeature }>()
+const props = withDefaults(defineProps<{ feature: WorkspaceFeature; embedded?: boolean }>(), {
+  embedded: false
+})
 const StandaloneGroupAdminPage = defineAsyncComponent(() => import('./StandaloneGroupAdminPage.vue'))
 const StandaloneCommandsPage = defineAsyncComponent(() => import('./StandaloneCommandsPage.vue'))
 const mode = workspace.mode
@@ -71,7 +73,7 @@ const backLabel = computed(() =>
 </script>
 <template>
   <template v-if="mode === 'standalone'"
-    ><div v-if="route.path !== backTarget.path" class="feature-breadcrumb">
+    ><div v-if="!props.embedded && route.path !== backTarget.path" class="feature-breadcrumb">
       <RouterLink :to="backTarget">← 返回{{ backLabel }}</RouterLink>
     </div>
     <WorkspaceConnections v-if="props.feature === 'groups'" /><CapabilityGate

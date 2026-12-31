@@ -1,13 +1,26 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { NButton, NEmpty, NTable, NTag } from 'naive-ui'
+import { computed, ref, watch } from 'vue'
+import { NButton, NEmpty, NSelect, NTable, NTag } from 'naive-ui'
 import PageState from './PageState.vue'
 import { fetchJarvisTurnTraces, type KernelTurnTrace } from '../lib/turnTracesApi'
-import { count, useOpsResource } from '../lib/operations'
+import { useOpsResource } from '../lib/operations'
+import { useShilohText } from '../lib/shilohI18n'
 
-const { data, loading, error, refresh } = useOpsResource((signal) =>
-  fetchJarvisTurnTraces({ limit: 30, sinceHours: 24, signal })
+const { s, fmt, formatDateTimeMedium, formatPercent, formatCount, formatPlatform } = useShilohText()
+
+const sinceHours = ref<24 | 72 | 168>(24)
+const statusFilter = ref<'all' | KernelTurnTrace['status']>('all')
+const platformFilter = ref('all')
+
+const { data, loading, error, refresh, reset } = useOpsResource((signal) =>
+  fetchJarvisTurnTraces({ limit: 30, sinceHours: sinceHours.value, signal })
 )
+
+watch(sinceHours, () => {
+  expanded.value.clear()
+  reset()
+})
+
 const expanded = ref(new Set<string>())
 function toggle(id: string) {
   if (!expanded.value.delete(id)) expanded.value.add(id)
@@ -19,141 +32,283 @@ function score(value: number) {
 function canLocate(id: string) {
   return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(id) && !/^(?:redacted|withheld|blocked)$/iu.test(id)
 }
-const statusLabels = {
-  completed: { label: '已完成', type: 'success' },
-  skipped: { label: '已跳过', type: 'default' },
-  awaiting_approval: { label: '等待审批', type: 'warning' },
-  aborted: { label: '已中止', type: 'warning' },
-  failed: { label: '失败', type: 'error' }
+
+const rangeOptions = computed(() => [
+  { value: 24, label: s.value.traces.ranges.h24 },
+  { value: 72, label: s.value.traces.ranges.h72 },
+  { value: 168, label: s.value.traces.ranges.d7 }
+])
+const rangeLabel = computed(
+  () => rangeOptions.value.find((item) => item.value === sinceHours.value)?.label ?? `${sinceHours.value}h`
+)
+const statusTypes = {
+  completed: 'success',
+  skipped: 'default',
+  awaiting_approval: 'warning',
+  aborted: 'warning',
+  failed: 'error'
 } as const
-const modeLabels: Record<KernelTurnTrace['mode'], string> = {
-  owner_direct: '本人直聊',
-  public_addressed: '群聊点名',
-  public_ambient: '群聊主动参与'
-}
-const time = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' })
-const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 })
+const statusOptions = computed(() => [
+  { value: 'all', label: s.value.traces.allStatuses },
+  ...(['completed', 'skipped', 'awaiting_approval', 'aborted', 'failed'] as const).map((value) => ({
+    value,
+    label: s.value.traces.statuses[value]
+  }))
+])
+const platformOptions = computed(() => {
+  const seen = new Set<string>()
+  for (const trace of data.value?.traces ?? []) seen.add(trace.platform)
+  return [
+    { value: 'all', label: s.value.traces.allPlatforms },
+    ...Array.from(seen, (value) => ({ value, label: formatPlatform(value) }))
+  ]
+})
+
+const visibleTraces = computed(() =>
+  (data.value?.traces ?? []).filter((trace) => {
+    if (statusFilter.value !== 'all' && trace.status !== statusFilter.value) return false
+    if (platformFilter.value !== 'all' && trace.platform !== platformFilter.value) return false
+    return true
+  })
+)
+
 const stats = computed(() => data.value?.stats)
 const metrics = computed(() => {
   const summary = stats.value
   if (!summary) return []
   return [
-    { label: '总回合数', value: count(summary.totalTurns) },
-    { label: '平均耗时', value: duration(summary.avgDurationMs) },
-    { label: 'P50 耗时', value: duration(summary.p50DurationMs) },
-    { label: 'P95 耗时', value: duration(summary.p95DurationMs) },
+    { label: s.value.traces.totalTurns, value: formatCount(summary.totalTurns) },
+    { label: s.value.traces.avgDuration, value: duration(summary.avgDurationMs) },
+    { label: s.value.traces.p50Duration, value: duration(summary.p50DurationMs) },
+    { label: s.value.traces.p95Duration, value: duration(summary.p95DurationMs) },
     {
-      label: 'KV 缓存命中率',
-      value: summary.totalInputTokens ? percent.format(summary.cacheHitRatio) : '—'
+      label: s.value.traces.cacheHitRate,
+      value: summary.totalInputTokens ? formatPercent(summary.cacheHitRatio) : '—'
     }
   ]
 })
 
 function duration(ms: number) {
-  return `${count(Math.round(ms))} ms`
+  return `${formatCount(Math.round(ms))} ms`
+}
+
+function injectionLabel(hit: NonNullable<KernelTurnTrace['recalledMemories']>[number]) {
+  if (hit.injected === undefined) return s.value.traces.injectionUnknown
+  if (!hit.injected) return s.value.traces.notInjected
+  if (hit.viaSpeakerCard) return s.value.traces.injectedSpeaker
+  if (hit.truncated) return s.value.traces.injectedTruncated
+  return s.value.traces.injectedFull
+}
+
+function injectionReason(hit: NonNullable<KernelTurnTrace['recalledMemories']>[number]) {
+  if (hit.injected === undefined) return s.value.traces.reasonUnknown
+  if (!hit.injected) return s.value.traces.reasonSkipped
+  if (hit.viaSpeakerCard) return s.value.traces.reasonSpeaker
+  if (hit.truncated) return s.value.traces.reasonTruncated
+  return s.value.traces.reasonFull
 }
 </script>
 
 <template>
-  <section class="trace-panel" aria-label="回合追踪">
-    <header class="panel-heading">
-      <span class="muted">最近 24 小时 · 最多显示 30 条记录</span>
-      <NButton size="small" secondary :loading="loading" @click="refresh">刷新回合</NButton>
+  <section class="trace-panel" :aria-label="s.traces.sectionAria">
+    <header class="panel-heading trace-header">
+      <div class="trace-heading-meta">
+        <span class="muted">{{ fmt(s.traces.summaryWindow, { hours: rangeLabel, limit: 30 }) }}</span>
+        <div class="trace-shortcuts">
+          <RouterLink class="text-link" to="/personas?tab=vibe">{{ s.traces.jumpVibe }} →</RouterLink>
+          <RouterLink class="text-link" to="/channels?tab=governance">{{ s.traces.jumpGovernance }} →</RouterLink>
+        </div>
+      </div>
+      <div class="trace-toolbar">
+        <NSelect
+          v-model:value="sinceHours"
+          size="small"
+          class="trace-select"
+          :options="rangeOptions"
+          :aria-label="s.traces.rangeAria"
+        />
+        <NSelect
+          v-model:value="statusFilter"
+          size="small"
+          class="trace-select"
+          :options="statusOptions"
+          :aria-label="s.traces.statusFilterAria"
+        />
+        <NSelect
+          v-model:value="platformFilter"
+          size="small"
+          class="trace-select"
+          :options="platformOptions"
+          :aria-label="s.traces.platformFilterAria"
+        />
+        <NButton size="small" secondary :loading="loading" @click="refresh">
+          {{ s.traces.refreshBtn }}
+        </NButton>
+      </div>
     </header>
     <PageState :loading="loading && !data" :error="error" @retry="refresh">
-      <NEmpty v-if="data && !data.available" description="当前实例未启用回合追踪" />
+      <NEmpty v-if="data && !data.available" :description="s.traces.unavailable" />
       <template v-else-if="data?.available">
-        <dl v-if="stats" class="trace-metrics">
-          <div v-for="metric in metrics" :key="metric.label">
-            <dt>{{ metric.label }}</dt>
-            <dd class="tabular">{{ metric.value }}</dd>
+        <div v-if="stats" class="trace-summary-bar">
+          <div class="failed-tools">
+            <strong>{{ s.traces.topFailedTools }}</strong>
+            <NTag v-for="tool in stats.topFailedTools" :key="tool.name" size="small" type="warning">
+              {{ tool.name }} · {{ fmt(s.traces.toolCount, { count: formatCount(tool.count) }) }}
+            </NTag>
+            <span v-if="!stats.topFailedTools.length" class="muted">{{ s.traces.noFailedTools }}</span>
           </div>
-        </dl>
-        <div v-if="stats" class="failed-tools">
-          <strong>失败最多的工具</strong>
-          <NTag v-for="tool in stats.topFailedTools" :key="tool.name" size="small" type="warning">
-            {{ tool.name }} · {{ count(tool.count) }} 次
-          </NTag>
-          <span v-if="!stats.topFailedTools.length" class="muted">暂无失败记录</span>
+          <details class="trace-tech-metrics">
+            <summary>{{ s.traces.techMetricsTitle }}</summary>
+            <dl class="trace-metrics">
+              <div v-for="metric in metrics" :key="metric.label">
+                <dt>{{ metric.label }}</dt>
+                <dd class="tabular">{{ metric.value }}</dd>
+              </div>
+            </dl>
+          </details>
         </div>
-        <NEmpty v-if="!data.traces.length" description="暂无近期回合记录" />
-        <div v-else class="trace-table" role="region" aria-label="最近回合记录" tabindex="0">
-          <NTable size="small" :single-line="false" :bordered="false">
-            <thead>
-              <tr>
-                <th>时间</th>
-                <th>状态</th>
-                <th>平台</th>
-                <th>模式</th>
-                <th>轮次</th>
-                <th>工具</th>
-                <th>耗时</th>
-                <th>参考资料</th>
-              </tr>
-            </thead>
-            <tbody>
-              <template v-for="trace in data.traces" :key="trace.turnId">
-              <tr>
-                <td>{{ time.format(trace.startedAt) }}</td>
-                <td>
-                  <NTag size="small" :bordered="false" :type="statusLabels[trace.status].type">{{
-                    statusLabels[trace.status].label
-                  }}</NTag>
-                </td>
-                <td>{{ trace.platform }}</td>
-                <td>{{ modeLabels[trace.mode] }}</td>
-                <td>{{ count(trace.rounds) }}</td>
-                <td>
-                  {{ count(trace.toolCallsExecuted) }} 次
-                  <small v-if="trace.toolCalls.length">{{
-                    trace.toolCalls.map((tool) => tool.name).join('、')
-                  }}</small>
-                </td>
-                <td class="tabular">{{ duration(trace.durationMs) }}</td>
-                <td>
-                  <NButton size="tiny" secondary :aria-expanded="expanded.has(trace.turnId)" @click="toggle(trace.turnId)">
-                    {{ expanded.has(trace.turnId) ? '收起' : '详情' }} · {{ trace.recalledMemories?.length ?? 0 }} 条
-                  </NButton>
-                </td>
-              </tr>
-              <tr v-if="expanded.has(trace.turnId)">
-                <td colspan="8">
-                  <div class="trace-detail">
-                    <strong>召回命中</strong>
-                    <span v-if="!trace.recalledMemories?.length" class="muted">未命中记忆</span>
-                    <div v-for="(hit, i) in trace.recalledMemories" :key="i" class="trace-hit tabular">
-                      <RouterLink v-if="canLocate(hit.id)" :to="{ path: '/memory', query: { id: hit.id } }">{{ hit.id }}</RouterLink>
-                      <span v-else>{{ hit.id }}</span>
-                      <span>RRF {{ score(hit.rrfScore) }}</span>
-                      <span>向量 {{ score(hit.vectorScore) }}</span>
-                      <span>BM25 {{ score(hit.bm25Score) }}</span>
-                      <NTag size="small" :type="hit.injected ? 'success' : 'default'">
-                        {{ hit.injected === undefined ? '未记录注入状态' : !hit.injected ? '未注入' :
-                          hit.viaSpeakerCard ? '经说话人印象注入' : hit.truncated ? '截断后注入' : '完整注入' }}
+
+        <NEmpty v-if="!data.traces.length" :description="s.traces.empty" />
+        <NEmpty v-else-if="!visibleTraces.length" :description="s.traces.emptyFiltered" />
+        <template v-else>
+          <p class="scroll-hint">{{ s.common.scrollHint }}</p>
+          <div class="trace-table" role="region" :aria-label="s.traces.sectionAria" tabindex="0">
+            <NTable size="small" :single-line="false" :bordered="false">
+              <thead>
+                <tr>
+                  <th>{{ s.traces.colTime }}</th>
+                  <th>{{ s.traces.colStatus }}</th>
+                  <th>{{ s.traces.colPlatform }}</th>
+                  <th>{{ s.traces.colMode }}</th>
+                  <th>{{ s.traces.colRounds }}</th>
+                  <th>{{ s.traces.colTools }}</th>
+                  <th>{{ s.traces.colDuration }}</th>
+                  <th>{{ s.traces.colContext }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template v-for="trace in visibleTraces" :key="trace.turnId">
+                  <tr>
+                    <td>{{ formatDateTimeMedium(trace.startedAt) }}</td>
+                    <td>
+                      <NTag size="small" :bordered="false" :type="statusTypes[trace.status]">
+                        {{ s.traces.statuses[trace.status] }}
                       </NTag>
-                    </div>
-                    <div v-for="(items, label) in { 激活的人设扩展: trace.activePersonaExtensions, 抑制的人设扩展: trace.suppressedPersonaExtensions }"
-                      :key="label" class="trace-hit">
-                      <strong>{{ label }}</strong>
-                      <NTag v-for="(item, i) in items" :key="i" size="small">{{ item }}</NTag>
-                      <span v-if="!items?.length" class="muted">无</span>
-                    </div>
-                  </div>
-                </td>
-              </tr>
-              </template>
-            </tbody>
-          </NTable>
-        </div>
+                    </td>
+                    <td>{{ formatPlatform(trace.platform) }}</td>
+                    <td>{{ s.traces.modes[trace.mode] }}</td>
+                    <td>{{ formatCount(trace.rounds) }}</td>
+                    <td>
+                      {{ fmt(s.traces.toolCount, { count: formatCount(trace.toolCallsExecuted) }) }}
+                      <small v-if="trace.toolCalls.length">
+                        {{ trace.toolCalls.map((tool) => tool.name).join('、') }}
+                      </small>
+                    </td>
+                    <td class="tabular">{{ duration(trace.durationMs) }}</td>
+                    <td>
+                      <NButton
+                        size="tiny"
+                        secondary
+                        :aria-expanded="expanded.has(trace.turnId)"
+                        @click="toggle(trace.turnId)"
+                      >
+                        {{ expanded.has(trace.turnId) ? s.traces.collapseBtn : s.traces.detailBtn }}
+                        · {{ trace.recalledMemories?.length ?? 0 }}
+                      </NButton>
+                    </td>
+                  </tr>
+                  <tr v-if="expanded.has(trace.turnId)">
+                    <td colspan="8">
+                      <div class="trace-detail">
+                        <strong>{{ s.traces.memoryHitsTitle }}</strong>
+                        <span v-if="!trace.recalledMemories?.length" class="muted">
+                          {{ s.traces.noMemoryHits }}
+                        </span>
+                        <div v-for="(hit, i) in trace.recalledMemories" :key="i" class="trace-hit">
+                          <div class="trace-hit-main">
+                            <RouterLink v-if="canLocate(hit.id)" :to="{ path: '/memory', query: { id: hit.id } }">
+                              {{ hit.id }}
+                            </RouterLink>
+                            <span v-else>{{ hit.id }}</span>
+                            <NTag size="small" :type="hit.injected ? 'success' : 'default'">
+                              {{ injectionLabel(hit) }}
+                            </NTag>
+                            <small class="muted">{{ injectionReason(hit) }}</small>
+                          </div>
+                          <details class="trace-score-details tabular">
+                            <summary>{{ s.traces.techScoresTitle }}</summary>
+                            <span>RRF {{ score(hit.rrfScore) }}</span>
+                            <span>Vector {{ score(hit.vectorScore) }}</span>
+                            <span>BM25 {{ score(hit.bm25Score) }}</span>
+                          </details>
+                        </div>
+                        <div
+                          v-for="(items, label) in {
+                            [s.traces.activePersonaExt]: trace.activePersonaExtensions,
+                            [s.traces.suppressedPersonaExt]: trace.suppressedPersonaExtensions
+                          }"
+                          :key="label"
+                          class="trace-ext-row"
+                        >
+                          <strong>{{ label }}</strong>
+                          <NTag v-for="(item, i) in items" :key="i" size="small">{{ item }}</NTag>
+                          <span v-if="!items?.length" class="muted">{{ s.common.none }}</span>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </NTable>
+          </div>
+        </template>
       </template>
     </PageState>
   </section>
 </template>
 
 <style scoped>
-.trace-panel {
+.trace-panel,
+.trace-summary-bar {
   display: grid;
-  gap: var(--sp-4);
+  gap: var(--sp-3);
+}
+.trace-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+.trace-heading-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+}
+.trace-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  font-size: 13px;
+}
+.trace-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.trace-select {
+  min-width: 112px;
+}
+.trace-tech-metrics summary,
+.trace-score-details summary {
+  cursor: pointer;
+  color: var(--c-muted);
+  font-size: 12px;
+}
+.trace-tech-metrics[open] summary {
+  margin-bottom: var(--sp-2);
 }
 .trace-metrics {
   display: grid;
@@ -177,7 +332,8 @@ function duration(ms: number) {
   font-size: 18px;
   font-weight: 650;
 }
-.failed-tools {
+.failed-tools,
+.trace-ext-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -190,11 +346,33 @@ function duration(ms: number) {
   background: var(--c-surface);
 }
 .trace-hit {
+  display: grid;
+  gap: var(--sp-1);
+  padding-block: var(--sp-1);
+  border-bottom: 1px solid var(--c-border);
+  overflow-wrap: anywhere;
+}
+.trace-hit-main {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-3);
-  overflow-wrap: anywhere;
+  gap: var(--sp-2);
+}
+.trace-score-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  font-size: 12px;
+  color: var(--c-muted);
+}
+.trace-score-details[open] {
+  align-items: center;
+}
+.scroll-hint {
+  display: none;
+  margin: 0;
+  font-size: 12px;
+  color: var(--c-muted);
 }
 .trace-table {
   overflow-x: auto;
@@ -206,5 +384,10 @@ function duration(ms: number) {
   display: block;
   max-width: 24ch;
   overflow-wrap: anywhere;
+}
+@media (max-width: 720px) {
+  .scroll-hint {
+    display: block;
+  }
 }
 </style>

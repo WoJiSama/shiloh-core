@@ -17,7 +17,8 @@ const copy = {
     title: '模型号池', refresh: '刷新', api: '共享 API 渠道', cli: 'CLI 渠道', key: '凭据标识', active: '可用', cooling: '冷却中', disabled: '已停用',
     manual: '手动停用', latency: '延迟', status: '状态', reason: '原因', cooldown: '冷却至', changed: '状态更新', route: '编辑路由',
     priority: '优先级', weight: '权重', aliases: '模型别名，每行填写「别名 = 模型」',
-    invalid: '请输入有效的优先级、权重和模型。', account: '账号', model: '模型',
+    invalid: '请输入有效的优先级、权重和模型。', keyInvalid: '请填写凭据标识，并将引用格式设为 env:SHILOH_MODEL_...（大写字母、数字或下划线）。', account: '账号', model: '模型',
+    showAll: '展开全部 {count} 条', showLess: '收起',
     hour: '小时', units: '计费用量', calls: '请求数', saved: '已更新号池', probed: '探测完成',
     unauthorized: '凭据验证失败', arrears: '欠费', banned: '账号被封禁', rate_limited: '请求受限', unavailable: '服务暂不可用',
   },
@@ -29,6 +30,8 @@ const copy = {
     cooling: 'Cooling down', disabled: 'Disabled', manual: 'Manually disabled', latency: 'Latency', status: 'Status', reason: 'Reason',
     cooldown: 'Cooling until', changed: 'Status updated', route: 'Edit routing', priority: 'Priority', weight: 'Weight',
     aliases: 'Model aliases, one “alias = model” per line', invalid: 'Enter a valid priority, weight, and model.',
+    keyInvalid: 'Enter a credential ID and use the format env:SHILOH_MODEL_... (uppercase letters, digits, or underscores).',
+    showAll: 'Show all {count} rows', showLess: 'Show fewer',
     account: 'Account', model: 'Model', hour: 'Hour', units: 'Billed units', calls: 'Requests',
     saved: 'Account pool updated', probed: 'Probe complete', unauthorized: 'Credential rejected', arrears: 'Payment overdue',
     banned: 'Account banned', rate_limited: 'Rate limited', unavailable: 'Service unavailable',
@@ -38,6 +41,9 @@ const labels = computed(() => locale.value === 'zh-CN' ? copy['zh-CN'] : copy.en
 const hidden = computed(() => !data.value && error.value instanceof ApiError && [404, 501].includes(error.value.status))
 const actionError = shallowRef<unknown>()
 const invalid = ref(false)
+const keyInvalid = ref(false)
+const showAllHourly = ref(false)
+const HOURLY_PREVIEW_LIMIT = 10
 const success = ref<'saved' | 'probed'>()
 const busy = ref(false)
 const adding = ref(false)
@@ -51,11 +57,15 @@ const canRoute = (channel: AccountChannel) => !!data.value?.canRoutePublic && (d
 const reasonLabel = (reason: string) => Object.hasOwn(labels.value, reason)
   ? labels.value[reason as keyof typeof labels.value] : t('common.unknown')
 
+const visibleHourly = computed(() =>
+  showAllHourly.value ? (data.value?.hourly ?? []) : (data.value?.hourly ?? []).slice(0, HOURLY_PREVIEW_LIMIT)
+)
 function begin(channel: AccountChannel) {
   if (!canRoute(channel)) return
   adding.value = false
   newKey.value = undefined
   invalid.value = false
+  keyInvalid.value = false
   actionError.value = undefined
   success.value = undefined
   const aliases = channel.track === 'api'
@@ -66,6 +76,7 @@ function begin(channel: AccountChannel) {
 function create(channelId?: string) {
   if (!data.value?.canManagePublic) return
   invalid.value = false
+  keyInvalid.value = false
   editing.value = undefined
   actionError.value = undefined
   success.value = undefined
@@ -120,9 +131,12 @@ async function addChannel() {
   } catch { invalid.value = true }
 }
 async function addKey() {
-  if (!data.value?.canManagePublic || !newKey.value || !/^env:SHILOH_MODEL_[A-Z0-9_]+$/.test(newKey.value.credentialRef)) return
+  if (!data.value?.canManagePublic || !newKey.value) return
+  keyInvalid.value = !newKey.value.keyId.trim() || !/^env:SHILOH_MODEL_[A-Z0-9_]+$/.test(newKey.value.credentialRef)
+  if (keyInvalid.value) return
   if (await act({ action: 'add-key', ...newKey.value }, 'saved')) {
     newKey.value = undefined
+    keyInvalid.value = false
     await refresh()
   }
 }
@@ -148,8 +162,10 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
     <template v-if="data">
       <PlatformPrivateModels v-if="data.canUsePrivate" :channels="data.privateChannels" />
       <section v-for="track in publicTracks" :key="track" class="domain-stack">
-        <h3>{{ labels[track] }}</h3>
-        <button v-if="data.canManagePublic && track === 'api' && !adding" class="domain-button" type="button" :disabled="busy" @click="create()">{{ labels.addChannel }}</button>
+        <div class="domain-row domain-split">
+          <h3>{{ labels[track] }}</h3>
+          <button v-if="data.canManagePublic && track === 'api' && !adding" class="domain-button" data-tone="brand" type="button" :disabled="busy" @click="create()">{{ labels.addChannel }}</button>
+        </div>
         <form v-if="data.canManagePublic && track === 'api' && adding" class="pool-route" @submit.prevent="addChannel">
           <label>{{ labels.channelId }}<input v-model.trim="newChannel.channelId" class="domain-input" required /></label>
           <label>{{ labels.provider }}<input v-model.trim="newChannel.provider" class="domain-input" required /></label>
@@ -179,6 +195,8 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
             <div class="domain-actions">
               <span class="domain-badge" :data-tone="channel.enabled ? 'ok' : undefined">{{ t(channel.enabled ? 'common.on' : 'common.off') }}</span>
               <button v-if="canRoute(channel)" class="domain-button" type="button" :disabled="busy" @click="begin(channel)">{{ labels.route }}</button>
+              <button v-if="data.canManagePublic && channel.track === 'api' && newKey?.channelId !== channel.channelId" class="domain-button" type="button"
+                :disabled="busy" @click="create(channel.channelId)">{{ labels.addKey }}</button>
             </div>
           </div>
           <form v-if="editing?.channel.channelId === channel.channelId && canRoute(channel)" class="pool-route" @submit.prevent="saveRouting">
@@ -212,15 +230,14 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
               </button>
             </div>
           </div>
-          <button v-if="data.canManagePublic && channel.track === 'api' && newKey?.channelId !== channel.channelId" class="domain-button" type="button"
-            :disabled="busy" @click="create(channel.channelId)">{{ labels.addKey }}</button>
           <form v-if="data.canManagePublic && newKey && newKey.channelId === channel.channelId" class="pool-route pool-key" @submit.prevent="addKey">
-            <label>{{ labels.key }}<input v-model.trim="newKey.keyId" class="domain-input" required /></label>
+            <label>{{ labels.key }}<input v-model.trim="newKey.keyId" class="domain-input" required @input="keyInvalid = false" /></label>
             <label class="pool-aliases">{{ labels.reference }}
-              <input v-model.trim="newKey.credentialRef" class="domain-input" autocomplete="off" required pattern="env:SHILOH_MODEL_[A-Z0-9_]+" />
+              <input v-model.trim="newKey.credentialRef" class="domain-input" placeholder="env:SHILOH_MODEL_MAIN" autocomplete="off" required pattern="env:SHILOH_MODEL_[A-Z0-9_]+" @input="keyInvalid = false" />
             </label>
+            <p v-if="keyInvalid" class="domain-error pool-aliases" role="alert">{{ labels.keyInvalid }}</p>
             <button class="domain-button" type="submit" :disabled="busy">{{ t('common.save') }}</button>
-            <button class="domain-button" type="button" :disabled="busy" @click="newKey = undefined">{{ t('common.cancel') }}</button>
+            <button class="domain-button" type="button" :disabled="busy" @click="newKey = undefined; keyInvalid = false">{{ t('common.cancel') }}</button>
           </form>
         </div>
       </section>
@@ -232,7 +249,7 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
             <thead><tr><th scope="col">{{ labels.hour }}</th><th scope="col">{{ labels.account }}</th><th scope="col">{{ labels.model }}</th>
               <th scope="col">{{ labels.units }}</th><th scope="col">{{ labels.calls }}</th></tr></thead>
             <tbody>
-              <tr v-for="item in data.hourly" :key="JSON.stringify([item.hourMs, item.accountId, item.model])">
+              <tr v-for="item in visibleHourly" :key="JSON.stringify([item.hourMs, item.accountId, item.model])">
                 <td>{{ formatDate(locale, item.hourMs) }}</td>
                 <td>{{ item.accountId.startsWith('private-v1:') ? t('privateModels.usageAccount') : item.accountId }}</td>
                 <td>{{ item.model === 'platform-owner-chat' ? t('privateModels.usageChat') : item.model }}</td>
@@ -240,6 +257,11 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
               </tr>
             </tbody>
           </table>
+          <div v-if="data.hourly.length > HOURLY_PREVIEW_LIMIT" class="pool-usage-toggle">
+            <button class="domain-button" type="button" @click="showAllHourly = !showAllHourly">
+              {{ showAllHourly ? labels.showLess : labels.showAll.replace('{count}', String(data.hourly.length)) }}
+            </button>
+          </div>
         </div>
       </section>
     </template>
@@ -256,4 +278,6 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
 .pool-usage table { width: 100%; border-collapse: collapse; color: var(--sh-text); font-size: 13px; text-align: start; }
 .pool-usage th, .pool-usage td { padding: 8px 10px; border-bottom: 1px solid var(--sh-border); text-align: start; white-space: nowrap; }
 .pool-usage th { color: var(--sh-text-2); background: var(--sh-subtle); }
+.pool-usage-toggle { padding-top: 8px; }
+@media (max-width: 640px) { .pool-route { grid-template-columns: minmax(0, 1fr); } }
 </style>

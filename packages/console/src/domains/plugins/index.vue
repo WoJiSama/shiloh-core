@@ -144,7 +144,6 @@ async function invoke() {
       <div><h1>{{ t('nav.plugins') }}</h1><p>{{ t('plugins.description') }}</p></div>
       <div class="domain-actions">
         <button class="domain-button" type="button" @click="refresh"><RefreshCw :size="14" />{{ t('common.refresh') }}</button>
-        <RouterLink v-if="canManageHost ?? true" class="domain-button" to="/plugins/extensions">{{ t('plugins.manage') }}</RouterLink>
         <RouterLink class="domain-button" to="/channels">{{ t('plugins.channels') }}</RouterLink>
       </div>
     </header>
@@ -202,6 +201,9 @@ async function invoke() {
           </div>
         </template>
       </article>
+    </div>
+    <div v-if="canManageHost ?? true" class="domain-actions">
+      <RouterLink class="domain-button" to="/plugins/extensions">{{ t('plugins.manage') }}</RouterLink>
     </div>
   </section>
 </template>

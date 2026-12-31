@@ -6,8 +6,10 @@ import JarvisSettingsPanel from '../components/JarvisSettingsPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ShilohVibeSamplesPanel from '../components/ShilohVibeSamplesPanel.vue'
 import type { JarvisPersonaOption } from '../lib/preferencesApi'
+import { useShilohText } from '../lib/shilohI18n'
 import ConsoleFeaturePage from './ConsoleFeaturePage.vue'
 
+const { s } = useShilohText()
 const route = useRoute()
 const router = useRouter()
 const tabs = ['bindings', 'catalog', 'vibe'] as const
@@ -16,11 +18,11 @@ function selectTab(tab: string | number) {
   void router.replace({ query: { ...route.query, tab }, hash: route.hash })
 }
 const editor = ref<InstanceType<typeof JarvisSettingsPanel>>()
-const coverage = [
-  { field: 'devicePersonas', label: '设备覆盖数' },
-  { field: 'groupPersonas', label: '群聊覆盖数' },
-  { field: 'sessionPersonas', label: '会话覆盖数' }
-] as const
+const coverage = computed(() => [
+  { field: 'devicePersonas', label: s.value.pages.personaDeviceCoverage },
+  { field: 'groupPersonas', label: s.value.pages.personaGroupCoverage },
+  { field: 'sessionPersonas', label: s.value.pages.personaSessionCoverage }
+] as const)
 
 watch(tab, (value) => {
   if (value === 'bindings') void editor.value?.refreshPersonas()
@@ -34,17 +36,17 @@ function defaultName(id: string, personas: readonly JarvisPersonaOption[]) {
 <template>
   <div class="page-stack">
     <PageHeader
-      title="人设与绑定中心"
-      description="维护人设档案，为设备、群聊和 Web 会话分配人设。"
+      :title="s.pages.personasTitle"
+      :description="s.pages.personasDesc"
     />
     <NTabs :value="tab" class="domain-tabs" type="line" @update:value="selectTab">
-      <NTabPane name="bindings" tab="分发绑定矩阵" display-directive="show:lazy">
-        <section class="panel" aria-label="分发绑定矩阵">
+      <NTabPane name="bindings" :tab="s.pages.personaTabBindings" display-directive="show:lazy">
+        <section class="panel" :aria-label="s.pages.personaTabBindings">
           <JarvisSettingsPanel ref="editor" section="personas">
             <template #summary="{ bindings, personas, loaded }">
               <dl class="persona-summary">
                 <div>
-                  <dt>全局默认</dt>
+                  <dt>{{ s.pages.personaGlobalDefault }}</dt>
                   <dd>
                     {{
                       loaded ? defaultName(bindings?.defaultPersonaId ?? 'default', personas) : '—'
@@ -62,10 +64,10 @@ function defaultName(id: string, personas: readonly JarvisPersonaOption[]) {
           </JarvisSettingsPanel>
         </section>
       </NTabPane>
-      <NTabPane name="catalog" tab="人设档案库" display-directive="show:lazy">
-        <ConsoleFeaturePage feature="persona" />
+      <NTabPane name="catalog" :tab="s.pages.personaTabCatalog" display-directive="show:lazy">
+        <ConsoleFeaturePage feature="persona" :embedded="true" />
       </NTabPane>
-      <NTabPane name="vibe" tab="口吻样例" display-directive="show:lazy">
+      <NTabPane name="vibe" :tab="s.pages.personaTabVibe" display-directive="show:lazy">
         <ShilohVibeSamplesPanel />
       </NTabPane>
     </NTabs>

@@ -92,6 +92,46 @@ textarea.domain-input { min-height: 84px; resize: vertical; }
 .domain-details { border: 1px solid var(--sh-border); border-radius: var(--sh-radius-control); padding: 10px; }
 .domain-details > summary { cursor: pointer; font-weight: 600; }
 .domain-progress { width: 100%; accent-color: var(--sh-brand); }
+.domain-dialog {
+  width: min(520px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--sh-border);
+  border-radius: var(--sh-radius);
+  background: var(--sh-card);
+  color: var(--sh-text);
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.22);
+  overflow: auto;
+}
+:root[data-theme='dark'] .domain-dialog {
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+.domain-dialog::backdrop {
+  background: var(--sh-backdrop, rgba(15, 23, 42, 0.5));
+  backdrop-filter: blur(2px);
+}
+.domain-dialog > form,
+.domain-dialog .domain-section {
+  padding: 20px;
+  gap: 14px;
+}
+.domain-dialog h2 {
+  font-size: 17px;
+  font-weight: 660;
+  color: var(--sh-text);
+}
+.domain-dialog .domain-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  padding-top: 6px;
+}
+.hash-target-highlight {
+  scroll-margin-top: calc(var(--topbar-h, 56px) + 16px);
+}
 @media (max-width: 760px) {
   .domain-columns, .domain-columns-even { grid-template-columns: minmax(0, 1fr); }
+  .domain-dialog { width: calc(100vw - 24px); max-height: calc(100dvh - 24px); }
+  .domain-dialog > form,
+  .domain-dialog .domain-section { padding: 16px; }
 }

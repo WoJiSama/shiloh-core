@@ -3,6 +3,7 @@ import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMoun
 import { Link, UserPlus } from 'lucide-vue-next'
 import { publicError } from '../domains/resource'
 import { ApiError } from '../lib/api'
+import { copyText } from '../lib/copyText'
 import {
   changePlatformUser, fetchPlatformUsers, invitePlatformUser, memberInviteLink, validInviteCode, validPassword,
   validUsername, type PlatformUser, type PlatformUserChange, type PlatformUserDirectory, type PlatformUserInvite
@@ -145,12 +146,8 @@ function issueInvite() {
 
 async function copyInvitation(text: string) {
   const current = invite.value
-  try {
-    await navigator.clipboard.writeText(text)
-    if (invite.value === current) copyFeedback.value = 'members.copied'
-  } catch {
-    if (invite.value === current) copyFeedback.value = 'members.copyFailed'
-  }
+  const copied = await copyText(text)
+  if (invite.value === current) copyFeedback.value = copied ? 'members.copied' : 'members.copyFailed'
 }
 
 function saveEditor() {

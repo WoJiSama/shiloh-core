@@ -9,6 +9,8 @@ import JarvisSettingsPanel from '../components/JarvisSettingsPanel.vue'
 import WorkspaceTraffic from '../components/WorkspaceTraffic.vue'
 import { workspace, capability, configurationLabel } from '../lib/workspace'
 import { consoleRestart } from '../lib/consoleRestart'
+import { useShilohText } from '../lib/shilohI18n'
+const { s } = useShilohText()
 import {
   workspaceFeatureEntries,
   workspaceFeaturePath,
@@ -54,14 +56,14 @@ const entries = computed(() => {
       <HostRestartButton v-if="!consoleRestart.blocked.value && !data.configState.requiresRestart" />
       <HostReadiness />
       <details class="technical-details">
-        <summary>技术详情</summary>
+        <summary>{{ s.common.technicalDetails }}</summary>
         <dl>
-          <dt>进程版本</dt>
+          <dt>{{ s.pages.hubProcessVersion }}</dt>
           <dd>{{ data.configState.processEpoch }}</dd>
-          <dt>已加载</dt>
+          <dt>{{ s.pages.hubLoadedRevision }}</dt>
           <dd>{{ data.configState.loadedRevision }}</dd>
-          <dt>磁盘配置</dt>
-          <dd>{{ data.configState.storedRevision || '暂时无法核对' }}</dd>
+          <dt>{{ s.pages.hubStoredRevision }}</dt>
+          <dd>{{ data.configState.storedRevision || s.pages.hubStoredUnknown }}</dd>
         </dl>
       </details>
     </section>

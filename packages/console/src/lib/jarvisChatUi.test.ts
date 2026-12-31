@@ -489,4 +489,62 @@ describe('Web chat continuity', () => {
     await vi.waitFor(() => expect(wrapper.text()).toContain('agenda.pdf · 仅文件信息'))
     expect(wrapper.text()).toContain('photo.png · 无法读取内容')
   })
+
+  it('translates event severities and hides zero count badges in the toolbar', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (request) => {
+      const { pathname } = url(request)
+      if (pathname === '/api/jarvis/events') {
+        return Response.json({
+          events: [
+            { id: 'e1', category: 'system', severity: 'warn', title: '磁盘提醒', summary: '空间紧张', source: 'nas', occurredAt: 1000 },
+            { id: 'e2', category: 'system', severity: 'critical', title: '服务异常', summary: '需要检查', source: 'host', occurredAt: 2000 }
+          ]
+        })
+      }
+      return noRecords(pathname)
+    }))
+    const wrapper = openPage()
+    await flushPromises()
+    expect(wrapper.findAll('.toolbar-actions .n-badge-sup')).toHaveLength(0)
+    await wrapper.get('button[aria-label="事件流"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('提醒')
+    expect(wrapper.text()).toContain('重要')
+  })
+
+  it('uses exponential backoff for SSE reconnect and stops on HTTP 401', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    let streamCalls = 0
+    let return401 = false
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (request) => {
+      const { pathname } = url(request)
+      if (pathname === '/api/jarvis/sessions/default/messages/stream') {
+        streamCalls += 1
+        if (return401) return new Response(null, { status: 401 })
+        return new Response(null, { status: 500 })
+      }
+      if (pathname === '/api/jarvis/events/stream') return liveStream().response
+      return noRecords(pathname)
+    }))
+    openPage()
+    await flushPromises()
+    expect(streamCalls).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(streamCalls).toBe(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await flushPromises()
+    expect(streamCalls).toBe(2)
+
+    await vi.advanceTimersByTimeAsync(3999)
+    expect(streamCalls).toBe(2)
+    return401 = true
+    await vi.advanceTimersByTimeAsync(1)
+    await flushPromises()
+    expect(streamCalls).toBe(3)
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(streamCalls).toBe(3)
+  })
 })

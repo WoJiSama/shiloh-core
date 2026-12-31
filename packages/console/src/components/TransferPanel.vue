@@ -3,6 +3,7 @@ import { onBeforeUnmount, ref } from 'vue'
 import { NAlert, NButton, NCard, NEmpty, NInput, NPopconfirm, NSpace } from 'naive-ui'
 import { api, downloadTransfer } from '../lib/api'
 import { randomUuid, sha256Hex } from '../lib/browserCrypto'
+import { copyText } from '../lib/copyText'
 
 type FileRow = { objectId:string; name:string; sha256:string; size:number; expiresAt:number }
 type Clip = { entryId:string; text:string; sourceApp:string; deviceId:string; createdAt:number }
@@ -90,7 +91,7 @@ async function fileAction(row:FileRow,operation:'delete'|'download') {
 }
 async function publish() {
   if (!text.value.trim()) return
-  await query('clipboard',{action:'publish',entryId:randomUuid(),mode:'manual',sourceApp:'Shiloh Console',text:text.value})
+  await query('clipboard',{action:'publish',entryId:randomUuid(),mode:'manual',sourceApp:'Hespera Console',text:text.value})
   text.value=''
   await refresh('clipboard')
 }
@@ -99,7 +100,8 @@ async function removeClip(entry:Clip) {
   await refresh('clipboard')
 }
 async function copy(entry:Clip) {
-  await navigator.clipboard.writeText(entry.text)
+  const copied = await copyText(entry.text)
+  if (!copied) throw new Error('复制失败，请手动复制文本')
   notice.value='已复制到当前设备'
 }
 </script>

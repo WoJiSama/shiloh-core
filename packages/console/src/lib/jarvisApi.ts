@@ -78,7 +78,7 @@ const { requestJson, postJson, streamSse } = createJarvisTransport({
 async function requestList<T>(path: string, key: string, options?: QueryOptions): Promise<T[]> {
   const data = await requestJson<unknown>(path, options)
   const items = isRecord(data) ? data[key] : data
-  if (!Array.isArray(items)) throw new Error('Shiloh Hub 接口返回了无效的列表')
+  if (!Array.isArray(items)) throw new Error('Hespera Hub 接口返回了无效的列表')
   return items as T[]
 }
 
@@ -91,7 +91,7 @@ export async function fetchJarvisSessions(
     path,
     { signal: options?.signal }
   )
-  if (!Array.isArray(data.sessions)) throw new Error('Shiloh Hub 接口返回了无效的会话列表')
+  if (!Array.isArray(data.sessions)) throw new Error('Hespera Hub 接口返回了无效的会话列表')
   return data
 }
 
@@ -120,7 +120,7 @@ export async function fetchJarvisMessages(
     nextAfterSeq?: number | null
     revision?: number
   }>(path, { signal: options?.signal })
-  if (!Array.isArray(data.messages)) throw new Error('Shiloh Hub 接口返回了无效的消息列表')
+  if (!Array.isArray(data.messages)) throw new Error('Hespera Hub 接口返回了无效的消息列表')
   return data
 }
 

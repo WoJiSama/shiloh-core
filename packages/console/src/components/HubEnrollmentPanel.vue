@@ -12,6 +12,7 @@ import {
   watch
 } from 'vue'
 import { ApiError, authState } from '../lib/api'
+import { copyText } from '../lib/copyText'
 import { useUiPreferences } from '../shared-ui'
 import DeviceNodesPanel from './DeviceNodesPanel.vue'
 import {
@@ -26,7 +27,169 @@ import {
 } from '../lib/enrollmentApi'
 import { useOpsResource } from '../lib/operations'
 
-const { t } = useUiPreferences()
+const { locale, t } = useUiPreferences()
+const isEn = computed(() => locale.value === 'en-US')
+const copy = {
+  'zh-CN': {
+    loadFailed: '无法加载设备登记。请刷新后重试。',
+    title: 'Hub 设备登记',
+    subtitle: '发放一次性邀请，核对新设备并管理接入权限。',
+    refresh: '刷新登记',
+    loading: '正在加载设备登记',
+    currentHub: '当前 Hub',
+    localNode: '本机节点',
+    containerProcess: '容器内的 Hub 进程',
+    localProcess: '本机 Hub 进程',
+    hubNote: '（云端中枢）。中枢只负责统一编排与转发，不直接接管你的电脑或其它服务器；如需纳管设备，请在右侧生成一次性邀请，在目标设备上安装桌面客户端或宿主机代理完成登记。',
+    endpointLabel: '接入地址',
+    endpointMissing: '接入地址：尚未配置（需设置 HTTPS 地址',
+    addDevice: '添加设备',
+    inviteHint: '邀请有效期为 3 分钟，仅可使用一次。请只发给你要登记的设备。',
+    deviceType: '设备类型',
+    hostAgentOpt: '宿主机代理（HostAgent）',
+    desktopOpt: '桌面客户端（Desktop）',
+    downloadPrompt: '还没有安装 Hespera Desktop？直接下载安装包：',
+    generateInvite: '生成一次性邀请',
+    linuxPreauth: 'Linux 无人值守预授权',
+    missingEndpointTitle: '需先配置接入地址，才能生成设备邀请',
+    reasonLabel: '原因：',
+    missingEndpointReason: '设备邀请内含一次性接入凭据，当前中枢尚未配置对外接入地址。',
+    recommendedLabel: '推荐做法（免费 HTTPS）：',
+    recommendedDesc: '使用免费的 Let\'s Encrypt IP 证书（无需买域名）或自有域名配合 Caddy 自动签发 HTTPS，然后在',
+    transportLink: '系统设置 → 传输安全',
+    recommendedSuffix: '填入 https://... 接入地址。',
+    noHttpsLabel: '如果暂时没有 HTTPS：',
+    noHttpsDesc: '也可前往',
+    noHttpsSuffix: '手动开启「允许明文 HTTP 模式」并填入当前 http:// 地址即可全链路启用。',
+    insecureTitle: '当前为非加密 HTTP 模式',
+    insecurePrefix: '已启用明文 HTTP 邀请（',
+    insecureMid: '）。桌面客户端登记时请勾选「允许非加密 HTTP 连接」，Linux 代理已自动附带',
+    insecureSuffix: '；建议配置免费 HTTPS 证书后在',
+    settingsLink: '系统设置',
+    insecureClose: '关闭。',
+    confirmSkipTitle: '确认跳过人工核对',
+    confirmSkipDesc: '持有此邀请的 Linux 宿主机代理可直接登记，仅获得只读的 device.status 权限。请只在你控制的 Linux 主机上使用。',
+    confirmLinuxBtn: '确认生成 Linux 预授权',
+    cancel: '取消',
+    oneTimeInvite: '一次性邀请',
+    expiresIn: ' 秒后过期',
+    inviteLink: '邀请链接',
+    copyLink: '复制邀请链接',
+    copyJson: '复制邀请 JSON',
+    downloadJson: '下载引导 JSON',
+    hideInvite: '隐藏邀请',
+    linuxHint: '在目标 Linux 主机上运行。命令含一次性凭据。',
+    linuxAria: 'Linux 启动命令',
+    copyCommand: '复制启动命令',
+    recordsTitle: '登记记录',
+    noRecords: '暂无登记记录。生成邀请后，在目标设备上发起登记。',
+    online: '在线',
+    offline: '离线',
+    verifyHint: '核对目标设备显示的六位验证码。两端一致后，输入该设备上的验证码。',
+    hubShows: 'Hub 显示',
+    deviceCode: '设备上的六位验证码',
+    approve: '同意登记',
+    deny: '拒绝登记',
+    revoke: '撤销权限',
+    revokeConfirm: '撤销后，此设备将失去接入权限。重新接入需要再次登记。',
+    denyConfirm: '拒绝后，此设备需要新邀请才能重新发起登记。',
+    confirmRevoke: '确认撤销',
+    confirmDeny: '确认拒绝',
+    copiedLink: '已复制邀请链接。',
+    copiedJson: '已复制邀请 JSON。',
+    copiedCommand: '已复制启动命令。',
+    copyFailed: '无法访问剪贴板，请手动选择并复制。',
+    inviteExpired: '邀请已过期，请重新生成。',
+    inviteFailed: '生成邀请失败，请重试。',
+    codeMismatch: '两端的六位验证码必须完全一致。',
+    statusUpdated: '设备状态已更新为「{status}」。',
+    submitFailed: '提交失败，请刷新并检查设备状态。',
+    forbidden: '当前账号无权管理设备登记。',
+    unauthorized: '登录状态已失效，请重新登录。',
+    conflict: '登记状态已变化，请刷新后核对。',
+    unavailable: '当前中枢尚未配置安全接入地址（SHILOH_PUBLIC_ORIGIN）或邀请签发过于频繁，请先配置 HTTPS 地址后重试。',
+  },
+  'en-US': {
+    loadFailed: 'Could not load device registrations. Refresh and try again.',
+    title: 'Hub Enrollment',
+    subtitle: 'Issue one-time invitations, verify new devices, and manage access.',
+    refresh: 'Refresh',
+    loading: 'Loading device registrations',
+    currentHub: 'Current Hub',
+    localNode: 'This node',
+    containerProcess: 'Containerized Hub process',
+    localProcess: 'Local Hub process',
+    hubNote: ' (central hub). The hub coordinates and relays requests; to manage a computer or server, generate a one-time invitation on the right and install the desktop client or host agent on the target device.',
+    endpointLabel: 'Endpoint',
+    endpointMissing: 'Endpoint: not configured yet (set HTTPS',
+    addDevice: 'Add device',
+    inviteHint: 'Invitations expire in 3 minutes and can only be used once. Share only with the device you want to enroll.',
+    deviceType: 'Device type',
+    hostAgentOpt: 'Host Agent (HostAgent)',
+    desktopOpt: 'Desktop Client (Desktop)',
+    downloadPrompt: 'Haven’t installed Hespera Desktop yet? Download the installer:',
+    generateInvite: 'Create one-time invitation',
+    linuxPreauth: 'Linux unattended pre-authorization',
+    missingEndpointTitle: 'Configure a public endpoint before issuing invitations',
+    reasonLabel: 'Why: ',
+    missingEndpointReason: 'Device invitations contain a one-time credential, and this hub does not have a public endpoint configured yet.',
+    recommendedLabel: 'Recommended (free HTTPS): ',
+    recommendedDesc: 'Use a free Let’s Encrypt IP certificate (no domain needed) or your own domain with Caddy, then open ',
+    transportLink: 'Settings → Transport security',
+    recommendedSuffix: ' and enter the https://... origin.',
+    noHttpsLabel: 'No HTTPS yet? ',
+    noHttpsDesc: 'Open ',
+    noHttpsSuffix: ' to enable plaintext HTTP mode and enter your http:// origin.',
+    insecureTitle: 'Plaintext HTTP mode is active',
+    insecurePrefix: 'Plaintext HTTP invitations are enabled (',
+    insecureMid: '). Check "Allow plaintext HTTP connection" on desktop clients; Linux agents include ',
+    insecureSuffix: '. Switch to free HTTPS and turn this off in ',
+    settingsLink: 'Settings',
+    insecureClose: '.',
+    confirmSkipTitle: 'Confirm skipping manual verification',
+    confirmSkipDesc: 'A Linux host agent using this invitation can enroll directly with read-only device.status access. Use only on Linux hosts you control.',
+    confirmLinuxBtn: 'Confirm Linux pre-authorization',
+    cancel: 'Cancel',
+    oneTimeInvite: 'One-time invitation',
+    expiresIn: 's remaining',
+    inviteLink: 'Invitation link',
+    copyLink: 'Copy invitation link',
+    copyJson: 'Copy invitation JSON',
+    downloadJson: 'Download bootstrap JSON',
+    hideInvite: 'Hide invitation',
+    linuxHint: 'Run on the target Linux host. This command contains a one-time credential.',
+    linuxAria: 'Linux launch command',
+    copyCommand: 'Copy command',
+    recordsTitle: 'Registrations',
+    noRecords: 'No device registrations yet. Create an invitation and start enrollment on your target device.',
+    online: 'Online',
+    offline: 'Offline',
+    verifyHint: 'Compare the 6-digit code shown on the target device. Enter it once both sides match.',
+    hubShows: 'Hub shows',
+    deviceCode: '6-digit code on device',
+    approve: 'Approve',
+    deny: 'Decline',
+    revoke: 'Revoke access',
+    revokeConfirm: 'Revoking removes this device’s access. It must enroll again to reconnect.',
+    denyConfirm: 'Declining requires a new invitation to retry enrollment.',
+    confirmRevoke: 'Confirm revoke',
+    confirmDeny: 'Confirm decline',
+    copiedLink: 'Invitation link copied.',
+    copiedJson: 'Invitation JSON copied.',
+    copiedCommand: 'Launch command copied.',
+    copyFailed: 'Could not access the clipboard. Select and copy manually.',
+    inviteExpired: 'Invitation expired. Create a new one.',
+    inviteFailed: 'Could not create invitation. Try again.',
+    codeMismatch: 'Both 6-digit verification codes must match.',
+    statusUpdated: 'Device status updated to "{status}".',
+    submitFailed: 'Could not submit decision. Refresh and check device status.',
+    forbidden: 'You do not have permission to manage device enrollment.',
+    unauthorized: 'Your session expired. Sign in again.',
+    conflict: 'Enrollment status changed. Refresh to review.',
+    unavailable: 'Public origin (SHILOH_PUBLIC_ORIGIN) is not configured or rate limited. Configure HTTPS and try again.',
+  },
+} as const
+const c = computed(() => copy[locale.value])
 const canPair = computed(() => authState.value?.identity?.capabilities.includes('personal.devices') ?? true)
 const canUseSsh = computed(() => authState.value?.identity?.capabilities.includes('host.ssh') ?? true)
 const canManageHost = computed(() => authState.value?.identity?.capabilities.includes('host.manage') ?? true)
@@ -35,7 +198,7 @@ const resource = useOpsResource(async (signal) => {
   try {
     return await fetchEnrollment(signal)
   } catch (error) {
-    throw new Error(failureMessage(error, '无法加载设备登记。请刷新后重试。'))
+    throw new Error(failureMessage(error, c.value.loadFailed))
   }
 }, 5000)
 const snapshot = resource.data
@@ -52,19 +215,19 @@ const now = ref(Date.now())
 let request: AbortController | undefined
 let timer: ReturnType<typeof setInterval>
 
-const kindLabels = { HostAgent: '宿主机代理', Desktop: '桌面客户端' }
+const kindLabels = computed(() => ({
+  HostAgent: isEn.value ? 'Host agent' : '宿主机代理',
+  Desktop: isEn.value ? 'Desktop client' : '桌面客户端',
+}))
 const platformLabels = { windows: 'Windows', macos: 'macOS', linux: 'Linux' }
-const statuses: Record<
-  EnrollmentStatus,
-  { label: string; type: 'warning' | 'success' | 'default' }
-> = {
-  pending: { label: '等待核对', type: 'warning' },
-  approved: { label: '已授权', type: 'success' },
-  revoked: { label: '已撤销', type: 'default' },
-  expired: { label: '已过期', type: 'default' },
-  denied: { label: '已拒绝', type: 'default' }
-}
-const timeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
+const statuses = computed<Record<EnrollmentStatus, { label: string; type: 'warning' | 'success' | 'default' }>>(() => ({
+  pending: { label: isEn.value ? 'Pending review' : '等待核对', type: 'warning' },
+  approved: { label: isEn.value ? 'Approved' : '已授权', type: 'success' },
+  revoked: { label: isEn.value ? 'Revoked' : '已撤销', type: 'default' },
+  expired: { label: isEn.value ? 'Expired' : '已过期', type: 'default' },
+  denied: { label: isEn.value ? 'Declined' : '已拒绝', type: 'default' },
+}))
+const timeFormat = computed(() => new Intl.DateTimeFormat(locale.value, { dateStyle: 'short', timeStyle: 'short' }))
 const devices = computed(() => {
   const list = snapshot.value?.devices ?? []
   return list
@@ -138,11 +301,10 @@ onUnmounted(() => {
 
 function failureMessage(error: unknown, fallback: string) {
   if (error instanceof ApiError) {
-    if (error.status === 403) return '当前账号无权管理设备登记。'
-    if (error.status === 401) return '登录状态已失效，请重新登录。'
-    if (error.status === 409) return '登记状态已变化，请刷新后核对。'
-    if (error.status === 503)
-      return '当前中枢尚未配置安全接入地址（SHILOH_PUBLIC_ORIGIN）或邀请签发过于频繁，请先配置 HTTPS 地址后重试。'
+    if (error.status === 403) return c.value.forbidden
+    if (error.status === 401) return c.value.unauthorized
+    if (error.status === 409) return c.value.conflict
+    if (error.status === 503) return c.value.unavailable
   }
   return fallback
 }
@@ -171,12 +333,12 @@ async function generate(preauthorizeLinux: boolean) {
     if (signal.aborted) return
     now.value = Date.now()
     if (result.bootstrap.expiresAt > now.value) invite.value = result
-    else feedback.value = { type: 'error', text: '邀请已过期，请重新生成。' }
+    else feedback.value = { type: 'error', text: c.value.inviteExpired }
   } catch (error) {
     if (!signal.aborted)
       feedback.value = {
         type: 'error',
-        text: failureMessage(error, '生成邀请失败，请重试。')
+        text: failureMessage(error, c.value.inviteFailed)
       }
   } finally {
     endRequest(signal)
@@ -188,17 +350,14 @@ async function copyInvite(field: 'deepLink' | 'command' | 'json') {
   if (!value || value.bootstrap.expiresAt <= Date.now()) return
   const payload = field === 'json' ? JSON.stringify(value.bootstrap, null, 2) : value[field]
   if (!payload) return
-  try {
-    await navigator.clipboard.writeText(payload)
-    if (invite.value === value)
-      feedback.value = {
+  const ok = await copyText(payload)
+  if (invite.value !== value) return
+  feedback.value = ok
+    ? {
         type: 'success',
-        text: field === 'deepLink' ? '已复制邀请链接。' : field === 'json' ? '已复制邀请 JSON。' : '已复制启动命令。'
+        text: field === 'deepLink' ? c.value.copiedLink : field === 'json' ? c.value.copiedJson : c.value.copiedCommand
       }
-  } catch {
-    if (invite.value === value)
-      feedback.value = { type: 'error', text: '无法访问剪贴板，请手动选择并复制。' }
-  }
+    : { type: 'error', text: c.value.copyFailed }
 }
 
 function downloadBootstrap() {
@@ -221,7 +380,7 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
   if (action === 'approve') {
     const verificationCode = drafts[device.deviceId] ?? ''
     if (!/^\d{6}$/.test(verificationCode) || verificationCode !== device.verificationCode) {
-      feedback.value = { type: 'error', text: '两端的六位验证码必须完全一致。' }
+      feedback.value = { type: 'error', text: c.value.codeMismatch }
       return
     }
     decision = { decision: action, verificationCode }
@@ -240,13 +399,13 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
     emit('changed')
     feedback.value = {
       type: 'success',
-      text: `设备状态已更新为「${statuses[result.status].label}」。`
+      text: c.value.statusUpdated.replace('{status}', statuses.value[result.status].label)
     }
   } catch (error) {
     if (!signal.aborted) {
       feedback.value = {
         type: 'error',
-        text: failureMessage(error, '提交失败，请刷新并检查设备状态。')
+        text: failureMessage(error, c.value.submitFailed)
       }
       void resource.refresh()
     }
@@ -262,54 +421,53 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
       <div class="heading-copy">
         <span class="icon-tile" aria-hidden="true"><ShieldCheck :size="21" /></span>
         <div>
-          <h2 id="hub-enrollment-title">Hub 设备登记</h2>
-          <p class="muted">发放一次性邀请，核对新设备并管理接入权限。</p>
+          <h2 id="hub-enrollment-title">{{ c.title }}</h2>
+          <p class="muted">{{ c.subtitle }}</p>
         </div>
       </div>
       <NButton secondary size="small" :loading="loading" @click="resource.refresh">
         <template #icon><RefreshCw :size="14" /></template>
-        刷新登记
+        {{ c.refresh }}
       </NButton>
     </header>
 
     <NAlert v-if="loadError" type="warning">{{ loadError }}</NAlert>
-    <NSpin v-else-if="!snapshot && loading" size="small" aria-label="正在加载设备登记" />
+    <NSpin v-else-if="!snapshot && loading" size="small" :aria-label="c.loading" />
     <div v-if="snapshot" class="enrollment-overview">
       <section v-if="snapshot.self" class="enrollment-card">
         <div class="card-title">
           <Server :size="17" aria-hidden="true" />
-          <h3>当前 Hub</h3>
-          <NTag round size="small" type="info">本机节点</NTag>
+          <h3>{{ c.currentHub }}</h3>
+          <NTag round size="small" type="info">{{ c.localNode }}</NTag>
         </div>
         <strong>{{ snapshot.self.name }}</strong>
         <code class="muted">{{ snapshot.self.deviceId }}</code>
         <p class="muted">
-          {{ snapshot.self.environment === 'container' ? '容器内的 Hub 进程' : '本机 Hub 进程' }}（云端中枢）。
-          中枢只负责统一编排与转发，不直接接管你的电脑或其它服务器；如需纳管设备，请在右侧生成一次性邀请，在目标设备上安装桌面客户端或宿主机代理完成登记。
+          {{ snapshot.self.environment === 'container' ? c.containerProcess : c.localProcess }}{{ c.hubNote }}
         </p>
         <p v-if="snapshot.endpoint" class="muted">
-          接入地址 <code>{{ snapshot.endpoint }}</code>
+          {{ c.endpointLabel }} <code>{{ snapshot.endpoint }}</code>
         </p>
         <p v-else-if="missingEndpoint" class="muted">
-          接入地址：尚未配置（需设置 HTTPS 地址 <code>SHILOH_PUBLIC_ORIGIN</code>）
+          {{ c.endpointMissing }} <code>SHILOH_PUBLIC_ORIGIN</code>）
         </p>
       </section>
 
       <section v-if="canPair" class="enrollment-card">
         <div class="card-title">
           <Laptop :size="17" aria-hidden="true" />
-          <h3>添加设备</h3>
+          <h3>{{ c.addDevice }}</h3>
         </div>
-        <p class="muted">邀请有效期为 3 分钟，仅可使用一次。请只发给你要登记的设备。</p>
+        <p class="muted">{{ c.inviteHint }}</p>
         <label class="enrollment-field">
-          设备类型
+          {{ c.deviceType }}
           <select v-model="kind" :disabled="busy">
-            <option value="HostAgent">宿主机代理（HostAgent）</option>
-            <option value="Desktop">桌面客户端（Desktop）</option>
+            <option value="HostAgent">{{ c.hostAgentOpt }}</option>
+            <option value="Desktop">{{ c.desktopOpt }}</option>
           </select>
         </label>
         <div v-if="kind === 'Desktop'" class="desktop-downloads">
-          <p class="muted">还没有安装 Shiloh Desktop？直接下载安装包：</p>
+          <p class="muted">{{ c.downloadPrompt }}</p>
           <div class="enrollment-actions">
             <a :href="`${desktopDownloadBase}/shiloh-desktop-macos-aarch64.dmg`" target="_blank" rel="noopener noreferrer">macOS (Apple Silicon .dmg)</a>
             <a :href="`${desktopDownloadBase}/shiloh-desktop-macos-x86_64.dmg`" target="_blank" rel="noopener noreferrer">macOS (Intel .dmg)</a>
@@ -323,7 +481,7 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
             :disabled="busy || !!loadError || missingEndpoint"
             @click="generate(false)"
           >
-            生成一次性邀请
+            {{ c.generateInvite }}
           </NButton>
           <NButton
             v-if="kind === 'HostAgent' && !confirmingLinux"
@@ -331,40 +489,39 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
             :disabled="busy || !!loadError || missingEndpoint"
             @click="confirmingLinux = true"
           >
-            Linux 无人值守预授权
+            {{ c.linuxPreauth }}
           </NButton>
         </div>
-        <NAlert v-if="missingEndpoint && canManageHost" type="warning" title="需先配置接入地址，才能生成设备邀请">
+        <NAlert v-if="missingEndpoint && canManageHost" type="warning" :title="c.missingEndpointTitle">
           <p>
-            <strong>原因：</strong>设备邀请内含一次性接入凭据，当前中枢尚未配置对外接入地址。
+            <strong>{{ c.reasonLabel }}</strong>{{ c.missingEndpointReason }}
           </p>
           <p>
-            <strong>推荐做法（免费 HTTPS）：</strong>使用免费的 Let's Encrypt IP 证书（无需买域名）或自有域名配合 Caddy 自动签发 HTTPS，然后在
-            <a href="#/settings">系统设置 → 传输安全</a>
-            填入 <code>https://...</code> 接入地址。
+            <strong>{{ c.recommendedLabel }}</strong>{{ c.recommendedDesc }}
+            <RouterLink to="/settings#transport-security">{{ c.transportLink }}</RouterLink>
+            {{ c.recommendedSuffix }}
           </p>
           <p>
-            <strong>如果暂时没有 HTTPS：</strong>也可前往
-            <a href="#/settings">系统设置 → 传输安全</a>
-            手动开启「允许明文 HTTP 模式」并填入当前 <code>http://</code> 地址即可全链路启用。
+            <strong>{{ c.noHttpsLabel }}</strong>{{ c.noHttpsDesc }}
+            <RouterLink to="/settings#transport-security">{{ c.transportLink }}</RouterLink>
+            {{ c.noHttpsSuffix }}
           </p>
         </NAlert>
         <NAlert v-else-if="missingEndpoint" type="warning">{{ t('devices.enrollmentEndpointUnavailable') }}</NAlert>
-        <NAlert v-else-if="insecureHttpActive" type="warning" title="当前为非加密 HTTP 模式">
-          已启用明文 HTTP 邀请（<code>{{ snapshot.endpoint }}</code>）。桌面客户端登记时请勾选「允许非加密 HTTP 连接」，Linux 代理已自动附带
-          <code>--allow-insecure-http</code>；建议配置免费 HTTPS 证书后在
-          <template v-if="canManageHost"><a href="#/settings">系统设置</a> 关闭。</template>
+        <NAlert v-else-if="insecureHttpActive" type="warning" :title="c.insecureTitle">
+          {{ c.insecurePrefix }}<code>{{ snapshot.endpoint }}</code>{{ c.insecureMid }}
+          <code>--allow-insecure-http</code>{{ c.insecureSuffix }}
+          <template v-if="canManageHost"><RouterLink to="/settings#transport-security">{{ c.settingsLink }}</RouterLink> {{ c.insecureClose }}</template>
         </NAlert>
         <div v-if="confirmingLinux" class="confirmation">
-          <NAlert type="warning" title="确认跳过人工核对">
-            持有此邀请的 Linux 宿主机代理可直接登记，仅获得只读的
-            <code>device.status</code> 权限。请只在你控制的 Linux 主机上使用。
+          <NAlert type="warning" :title="c.confirmSkipTitle">
+            {{ c.confirmSkipDesc }}
           </NAlert>
           <div class="enrollment-actions">
             <NButton type="warning" :disabled="busy || !!loadError" @click="generate(true)">
-              确认生成 Linux 预授权
+              {{ c.confirmLinuxBtn }}
             </NButton>
-            <NButton secondary @click="confirmingLinux = false">取消</NButton>
+            <NButton secondary @click="confirmingLinux = false">{{ c.cancel }}</NButton>
           </div>
         </div>
       </section>
@@ -372,33 +529,33 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
 
     <div v-if="invite && invitationSeconds" class="enrollment-card invite-result">
       <div class="enrollment-heading">
-        <h3>一次性邀请</h3>
-        <NTag round size="small" type="warning">{{ invitationSeconds }} 秒后过期</NTag>
+        <h3>{{ c.oneTimeInvite }}</h3>
+        <NTag round size="small" type="warning">{{ invitationSeconds }}{{ c.expiresIn }}</NTag>
       </div>
       <label class="enrollment-field">
-        邀请链接
+        {{ c.inviteLink }}
         <input :value="invite.deepLink" readonly autocomplete="off" spellcheck="false" />
       </label>
       <div class="enrollment-actions">
         <NButton secondary @click="copyInvite('deepLink')">
           <template #icon><Clipboard :size="15" /></template>
-          复制邀请链接
+          {{ c.copyLink }}
         </NButton>
         <NButton secondary @click="copyInvite('json')">
           <template #icon><Clipboard :size="15" /></template>
-          复制邀请 JSON
+          {{ c.copyJson }}
         </NButton>
         <NButton secondary @click="downloadBootstrap">
           <template #icon><Download :size="15" /></template>
-          下载引导 JSON
+          {{ c.downloadJson }}
         </NButton>
-        <NButton text @click="invite = null">隐藏邀请</NButton>
+        <NButton text @click="invite = null">{{ c.hideInvite }}</NButton>
       </div>
       <template v-if="invite.command">
-        <p class="muted">在目标 Linux 主机上运行。命令含一次性凭据。</p>
-        <pre tabindex="0" aria-label="Linux 启动命令">{{ invite.command }}</pre>
+        <p class="muted">{{ c.linuxHint }}</p>
+        <pre tabindex="0" :aria-label="c.linuxAria">{{ invite.command }}</pre>
         <div class="enrollment-actions">
-          <NButton secondary @click="copyInvite('command')">复制启动命令</NButton>
+          <NButton secondary @click="copyInvite('command')">{{ c.copyCommand }}</NButton>
         </div>
       </template>
     </div>
@@ -406,8 +563,8 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
     <NAlert v-if="feedback" :type="feedback.type" role="status">{{ feedback.text }}</NAlert>
 
     <section v-if="snapshot" class="registrations" aria-labelledby="hub-enrollment-list">
-      <h3 id="hub-enrollment-list">登记记录</h3>
-      <p v-if="!devices.length" class="muted">暂无登记记录。生成邀请后，在目标设备上发起登记。</p>
+      <h3 id="hub-enrollment-list">{{ c.recordsTitle }}</h3>
+      <p v-if="!devices.length" class="muted">{{ c.noRecords }}</p>
       <article
         v-for="device in devices"
         :key="device.deviceId"
@@ -431,7 +588,7 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
               size="small"
               :type="device.online ? 'success' : 'default'"
             >
-              {{ device.online ? '在线' : '离线' }}
+              {{ device.online ? c.online : c.offline }}
             </NTag>
           </div>
         </header>
@@ -446,14 +603,14 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
           class="verification"
           @submit.prevent="decide(device, 'approve')"
         >
-          <p>核对目标设备显示的六位验证码。两端一致后，输入该设备上的验证码。</p>
+          <p>{{ c.verifyHint }}</p>
           <div v-if="device.verificationCode" class="verification-code">
-            <small class="muted">Hub 显示</small>
+            <small class="muted">{{ c.hubShows }}</small>
             <code>{{ device.verificationCode }}</code>
           </div>
           <div class="enrollment-actions">
             <label class="enrollment-field">
-              设备上的六位验证码
+              {{ c.deviceCode }}
               <input
                 v-model="drafts[device.deviceId]"
                 type="text"
@@ -471,14 +628,14 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
               attr-type="submit"
               :disabled="busy || !!loadError || !/^\d{6}$/.test(drafts[device.deviceId] ?? '')"
             >
-              同意登记
+              {{ c.approve }}
             </NButton>
             <NButton
               secondary
               :disabled="busy || !!loadError"
               @click="confirmation = { deviceId: device.deviceId, decision: 'deny' }"
             >
-              拒绝登记
+              {{ c.deny }}
             </NButton>
           </div>
         </form>
@@ -489,16 +646,12 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
             :disabled="busy || !!loadError"
             @click="confirmation = { deviceId: device.deviceId, decision: 'revoke' }"
           >
-            撤销权限
+            {{ c.revoke }}
           </NButton>
         </div>
         <div v-if="confirmation?.deviceId === device.deviceId" class="confirmation">
           <p>
-            {{
-              confirmation.decision === 'revoke'
-                ? '撤销后，此设备将失去接入权限。重新接入需要再次登记。'
-                : '拒绝后，此设备需要新邀请才能重新发起登记。'
-            }}
+            {{ confirmation.decision === 'revoke' ? c.revokeConfirm : c.denyConfirm }}
           </p>
           <div class="enrollment-actions">
             <NButton
@@ -506,9 +659,9 @@ async function decide(device: EnrollmentDevice, action: EnrollmentDecision['deci
               :disabled="busy || !!loadError"
               @click="decide(device, confirmation.decision)"
             >
-              {{ confirmation.decision === 'revoke' ? '确认撤销' : '确认拒绝' }}
+              {{ confirmation.decision === 'revoke' ? c.confirmRevoke : c.confirmDeny }}
             </NButton>
-            <NButton secondary @click="confirmation = undefined">取消</NButton>
+            <NButton secondary @click="confirmation = undefined">{{ c.cancel }}</NButton>
           </div>
         </div>
       </article>

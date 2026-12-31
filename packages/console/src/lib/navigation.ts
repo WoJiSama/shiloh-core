@@ -85,7 +85,7 @@ export const workspaceNavigation = [
   },
   {
     path: '/devices',
-    label: '设备与任务',
+    label: '设备管理',
     group: 'core',
     icon: MonitorSmartphone,
     hint: '设备节点在线态势、OTA 升级与跨设备任务'
@@ -113,7 +113,7 @@ export const workspaceNavigation = [
   },
   {
     path: '/models',
-    label: '模型与工具',
+    label: '模型与号池',
     group: 'ops',
     icon: BrainCircuit,
     hint: 'AI 模型渠道、MCP 工具生态与创作工具'

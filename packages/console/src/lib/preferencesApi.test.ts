@@ -501,7 +501,7 @@ describe('JarvisSettingsPanel', () => {
         expect.objectContaining({
           method: 'POST',
           body: JSON.stringify({
-            title: 'Shiloh Hub 测试推送',
+            title: 'Hespera Hub 测试推送',
             body: '这是一条推送渠道测试消息。',
             severity: 'info'
           })
@@ -526,6 +526,7 @@ describe('JarvisSettingsPanel', () => {
       .mockResolvedValueOnce(Response.json({ settings: current }))
       .mockResolvedValueOnce(Response.json({ settings: { ...current, version: 9 } }))
     vi.stubGlobal('fetch', fetchImpl)
+    vi.stubGlobal('confirm', vi.fn(() => true))
     const wrapper = mount(JarvisSettingsPanel, { props: { section: 'runtime' } })
     try {
       await flushPromises()

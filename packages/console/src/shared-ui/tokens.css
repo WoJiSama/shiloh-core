@@ -2,10 +2,14 @@
   color-scheme: light;
   --sh-bg: #f6f8fb;
   --sh-sidebar: #ffffff;
+  --sh-surface: #ffffff;
+  --sh-topbar: rgba(246, 248, 251, 0.88);
   --sh-card: #ffffff;
   --sh-subtle: #f1f5f9;
   --sh-border: #e2e8f0;
   --sh-border-strong: #cbd5e1;
+  --sh-border-hover: #cbd5e1;
+  --sh-backdrop: rgba(15, 23, 42, 0.45);
   --sh-text: #0f172a;
   --sh-text-2: #475569;
   --sh-text-3: #64748b;
@@ -29,6 +33,9 @@
   --sh-font: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
   --sh-font-mono: 'Cascadia Code', Consolas, ui-monospace, monospace;
   --sh-radius: 12px;
+  --sh-radius-sm: 6px;
+  --sh-radius-md: 10px;
+  --sh-radius-lg: 12px;
   --sh-radius-control: 8px;
   --sh-brand-fill: #2563eb;
 }
@@ -37,10 +44,14 @@
   color-scheme: dark;
   --sh-bg: #0b0e14;
   --sh-sidebar: #10141d;
+  --sh-surface: #141923;
+  --sh-topbar: rgba(11, 14, 20, 0.86);
   --sh-card: #141923;
   --sh-subtle: #1b2230;
   --sh-border: rgba(148, 163, 184, 0.14);
   --sh-border-strong: rgba(148, 163, 184, 0.26);
+  --sh-border-hover: rgba(148, 163, 184, 0.26);
+  --sh-backdrop: rgba(2, 6, 23, 0.65);
   --sh-text: #f1f5f9;
   --sh-text-2: #cbd5e1;
   --sh-text-3: #94a3b8;

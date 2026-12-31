@@ -10,11 +10,15 @@ import WorkspaceBindingAdd from '../components/WorkspaceBindingAdd.vue'
 import WorkspaceChannelSettings from '../components/WorkspaceChannelSettings.vue'
 import WorkspaceDingTalkReplyPolicy from '../components/WorkspaceDingTalkReplyPolicy.vue'
 import { api } from '../lib/api'
-import { useOpsResource } from '../lib/operations'
+import { confirmAction } from '../lib/confirmDialog'
+import { errorText, useOpsResource } from '../lib/operations'
+import { useSafeMessage, useShilohText } from '../lib/shilohI18n'
 import { workspace, capability } from '../lib/workspace'
 import { connectionStateLabel, robotLabel, robotLocation } from '../lib/workspaceModel'
 import { accountLabel, accountReference, conversationLabel, namedId } from '../lib/workspaceNames'
 const props = defineProps<{ accountId?: string }>()
+const { s } = useShilohText()
+const toast = useSafeMessage()
 const route = useRoute(),
   data = workspace.data,
   query = ref(''),
@@ -35,14 +39,31 @@ watch(() => [workspace.data.value?.observedAt, capability('accounts.managed').st
   else managedAccounts.reset()
 })
 async function operate(row: ManagedAccount, action: 'start' | 'stop' | 'restart') {
-  if (activeAction.value || (action !== 'start' && !window.confirm(`确认${action === 'stop' ? '停用' : '重启'}此 QQ 账号？`))) return
+  if (activeAction.value) return
+  if (action !== 'start') {
+    const confirmed = await confirmAction({
+      title: action === 'stop' ? s.value.pages.connStopTitle : s.value.pages.connRestartTitle,
+      message: action === 'stop' ? s.value.pages.connStopMessage : s.value.pages.connRestartMessage,
+      confirmText: action === 'stop' ? s.value.pages.connStopOk : s.value.pages.connRestartOk,
+      cancelText: s.value.common.cancel,
+      danger: action === 'stop'
+    })
+    if (!confirmed) return
+  }
   activeAction.value = row.connectionId
   accountError.value = ''
   try {
     await api('/api/accounts/action', { method: 'POST', body: JSON.stringify({
       connectionId: row.connectionId, accountId: row.accountId, action }) })
     await Promise.all([managedAccounts.refresh(), workspace.load()])
-  } catch (cause) { accountError.value = (cause as Error).message }
+    toast.success(
+      action === 'start'
+        ? s.value.pages.connActionStartSuccess
+        : action === 'stop'
+          ? s.value.pages.connActionStopSuccess
+          : s.value.pages.connActionRestartSuccess
+    )
+  } catch (cause) { accountError.value = errorText(cause) }
   finally { activeAction.value = '' }
 }
 async function provision() {

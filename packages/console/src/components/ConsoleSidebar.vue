@@ -102,8 +102,8 @@ watch(() => route.path, () => {
 .nav-parent.active > .shell-link { color:inherit; }
 .nav-children { margin:3px 0 4px 17px; padding-left:6px; border-left:1px solid var(--sh-border); }
 .nav-children .shell-link { min-height:29px; padding-block:4px; font-size:12px; }
-.shell-count { margin-left:auto; background:#bb3545; color:white; padding:0 5px; border-radius:8px; min-width:16px; text-align:center; font-weight:650; font-size:10px; }
-.shell-count[data-type='sessions'] { background:#2756a6; }
+.shell-count { margin-left:auto; background:var(--sh-err-soft); color:var(--sh-err); border:1px solid color-mix(in srgb, var(--sh-err) 35%, transparent); padding:0 5px; border-radius:8px; min-width:16px; text-align:center; font-weight:650; font-size:10px; }
+.shell-count[data-type='sessions'] { background:var(--sh-brand-soft); color:var(--sh-brand); border-color:var(--sh-brand-border); }
 [data-compact] .nav-label,[data-compact] .shell-count { display:none; }
 [data-compact] .section-toggle,[data-compact] .shell-link { justify-content:center; }
 </style>

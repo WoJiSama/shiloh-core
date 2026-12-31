@@ -9,7 +9,7 @@ const entries = workspaceFeatureEntries('/models')
 
 <template>
   <div class="page-stack">
-    <PageHeader title="模型与工具" description="管理 AI 模型渠道、生图工具和 MCP 服务。" />
+    <PageHeader title="模型与号池" description="管理 AI 模型渠道、生图工具和 MCP 服务。" />
     <div class="workspace-columns">
       <RouterLink
         v-for="[feature, item] in entries"

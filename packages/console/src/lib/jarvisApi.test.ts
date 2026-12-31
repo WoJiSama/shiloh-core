@@ -345,6 +345,7 @@ it('renders streamed Markdown as safe DOM and keeps the inline approval receipt 
 
   vi.stubGlobal('fetch', fetchImpl)
   const wrapper = mount(NMessageProvider, {
+    attachTo: document.body,
     slots: { default: () => h(JarvisChatPage) },
     global: { stubs: { RouterLink: RouterLinkStub } }
   })
@@ -371,6 +372,11 @@ it('renders streamed Markdown as safe DOM and keeps the inline approval receipt 
       .findAll('button')
       .find((button) => button.text() === '批准执行')!
       .trigger('click')
+    await flushPromises()
+    const confirmApprove = Array.from(document.body.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === '确认批准'
+    )
+    confirmApprove?.click()
     await flushPromises()
 
     expect(fetchImpl).toHaveBeenCalledWith(approvePath, expect.objectContaining({ method: 'POST' }))

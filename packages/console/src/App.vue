@@ -8,6 +8,7 @@ import { api, ApiError, authState, clearToken, resetSession, type AuthState } fr
 import AuthPage from './pages/AuthPage.vue'
 import PageState from './components/PageState.vue'
 import ConfigRestartBanner from './components/ConfigRestartBanner.vue'
+import ConfirmDialogHost from './components/ConfirmDialogHost.vue'
 import { workspace } from './lib/workspace'
 const AppShell = defineAsyncComponent(() => import('./components/AppShell.vue'))
 const loading = ref(true),
@@ -120,6 +121,8 @@ onBeforeUnmount(() => {
             :setup="!authState?.hasUser"
             @authenticated="changed"
             @registered="changed"
-          /> </NDialogProvider></NNotificationProvider></NMessageProvider
+          />
+          <ConfirmDialogHost />
+        </NDialogProvider></NNotificationProvider></NMessageProvider
   ></NConfigProvider>
 </template>

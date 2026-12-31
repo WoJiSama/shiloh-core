@@ -1,5 +1,6 @@
 import { onBeforeUnmount } from 'vue'
 import { useDialog } from 'naive-ui'
+import { confirmAction } from '../lib/confirmDialog'
 const guards = new Map<symbol, () => boolean>()
 let ask: (() => Promise<boolean>) | null = null
 export function hasUnsavedChanges() {
@@ -8,7 +9,15 @@ export function hasUnsavedChanges() {
 export async function confirmLeave() {
   return (
     !hasUnsavedChanges() ||
-    (ask ? await ask() : window.confirm('有未保存的修改，确定离开并放弃这些修改？'))
+    (ask
+      ? await ask()
+      : await confirmAction({
+          title: '修改尚未保存',
+          message: '有未保存的修改，确定离开并放弃这些修改？',
+          confirmText: '放弃并离开',
+          cancelText: '继续编辑',
+          danger: true
+        }))
   )
 }
 export function useUnsavedGuard(check: () => boolean) {

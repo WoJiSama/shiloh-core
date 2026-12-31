@@ -5,6 +5,8 @@ import { Play, Workflow, Monitor, ShieldCheck, Save, Undo2, Redo2, Scan, Wand2, 
 import type { WorkflowDefinition, WorkflowGraph, WorkflowDecision, WorkflowBinding, WorkflowLane, WorkflowNode, WorkflowRun } from '../../../../../core/contracts/workflows.js'
 import { useUiPreferences } from '../../../shared-ui'
 import { api } from '../../../lib/api'
+import { confirmAction } from '../../../lib/confirmDialog'
+import { copyText } from '../../../lib/copyText'
 import { post, publicError, useDomainResource } from '../../resource'
 import WorkflowCanvas from './WorkflowCanvas.vue'
 import WorkflowPanel from './WorkflowPanel.vue'
@@ -311,7 +313,13 @@ async function grant(){
   if(granted.value){revoke();await revoking;return}
   await save()
   const item=definition.value!
-  if(!window.confirm(t('允许此版本在所选电脑和工作区内自动执行写入步骤，有效期 24 小时。编辑即撤销。','Allow writes for this version on its selected computers and workspaces for 24 hours? Any edit revokes this permission.')))return
+  const confirmed = await confirmAction({
+    title: t('预授权','Preapprove'),
+    message: t('允许此版本在所选电脑和工作区内自动执行写入步骤，有效期 24 小时。编辑即撤销。','Allow writes for this version on its selected computers and workspaces for 24 hours? Any edit revokes this permission.'),
+    confirmText: t('预授权','Preapprove'),
+    cancelText: t('取消','Cancel'),
+  })
+  if(!confirmed)return
   bind(await post<WorkflowDefinition>(base+'/grant',{workflowId:item.graph.id,hash:item.hash,expectedGeneration:item.grantGeneration,expiresMs:Date.now()+86400000}))
 }
 function configureRun(){
@@ -345,7 +353,16 @@ async function refresh(){
   }catch(e){error.value=publicError(locale.value,e)}
 }
 async function decide(decision:WorkflowDecision){
-  if(!run.value||decision.action!=='answer'&&!window.confirm(t('确认执行此裁决？','Confirm this decision?')))return
+  if(!run.value)return
+  if(decision.action!=='answer'){
+    const confirmed = await confirmAction({
+      title: t('确认裁决','Confirm decision'),
+      message: t('确认执行此裁决？','Confirm this decision?'),
+      confirmText: t('确认','Confirm'),
+      cancelText: t('取消','Cancel'),
+    })
+    if(!confirmed)return
+  }
   const id=run.value.id
   try {
     run.value=await post<WorkflowRun>(base+'/decide',{runId:id,decision},['platform-inbox','workflow-children'])
@@ -405,8 +422,7 @@ function rename(event:Event){
 async function copyId(){
   if(!graph.value)return
   const id=graph.value.id
-  await navigator.clipboard.writeText(id)
-  copiedId.value=id
+  if(await copyText(id)) copiedId.value=id
 }
 onMounted(()=>{
   void perform(initialize)
@@ -529,8 +545,8 @@ onBeforeUnmount(()=>{clearInterval(interval);window.removeEventListener('keydown
 </template>
 
 <style scoped>
-.editor { --wf-line:#dfe5ee;--wf-ink:#1d2b42;--wf-muted:#5c6d86;--wf-soft:#edf2f9;--wf-bg:#fff;--wf-blue:#2259cd;display:grid;gap:12px;color:var(--wf-ink);min-width:0 }
-.dark {--wf-line:#343b52;--wf-ink:#edf1ff;--wf-muted:#adbad3;--wf-soft:#202840;--wf-bg:#151826;--wf-blue:#91baff;color-scheme:dark}
+.editor { --wf-line:var(--sh-border);--wf-ink:var(--sh-text);--wf-muted:var(--sh-text-3);--wf-soft:var(--sh-subtle);--wf-bg:var(--sh-card);--wf-blue:var(--sh-brand);display:grid;gap:12px;color:var(--wf-ink);min-width:0 }
+.dark {--wf-line:var(--sh-border);--wf-ink:var(--sh-text);--wf-muted:var(--sh-text-3);--wf-soft:var(--sh-subtle);--wf-bg:var(--sh-card);--wf-blue:var(--sh-brand);color-scheme:dark}
 .editor-bar,.tools,footer,.switch,button {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 .editor-bar {gap:10px}
 .brand {color:var(--wf-blue);display:inline-flex}
@@ -538,12 +554,12 @@ button,select {border-radius:8px;min-height:32px;border:1px solid var(--wf-line)
 button:hover:not(:disabled),select:hover {border-color:var(--wf-blue);color:var(--wf-blue)}
 button:disabled {opacity:.45;cursor:default}
 select {max-width:220px}
-button.primary {background:#2259cd;color:white;border-color:transparent;padding-inline:15px}
-button.primary:hover:not(:disabled){background:#1847ac;color:white}
-button.permitted {color:#158054}
+button.primary {background:var(--sh-brand-fill);color:white;border-color:transparent;padding-inline:15px}
+button.primary:hover:not(:disabled){background:var(--sh-brand-fill);filter:brightness(0.92);color:white}
+button.permitted {color:var(--sh-ok)}
 .switch {padding:3px;border-radius:10px;background:var(--wf-soft);gap:1px}
 .switch button {background:none;border:0;min-height:28px;border-radius:7px;padding:4px 12px}
-.switch .active {background:var(--wf-bg);box-shadow:0 1px 3px #131e3321;color:var(--wf-blue)}
+.switch .active {background:var(--wf-bg);box-shadow:var(--sh-shadow);color:var(--wf-blue)}
 .surface {display:grid;grid-template-columns:minmax(0,1fr) clamp(265px,23vw,324px);gap:12px;align-items:start;min-width:0}
 .drawing {background:var(--wf-bg);border:1px solid var(--wf-line);border-radius:15px;overflow:hidden;min-width:0}
 .tools,footer {padding:9px 11px;gap:4px}
@@ -557,6 +573,6 @@ footer select {font-size:12px;min-height:26px;padding:3px 6px}
 .flow-name {width:clamp(100px,15vw,182px);min-width:0;background:var(--wf-bg);color:var(--wf-ink);border:1px solid var(--wf-line);border-radius:6px;padding:6px 8px;font:inherit;text-overflow:ellipsis}
 .flow-name:focus {outline:2px solid var(--wf-blue)}
 @media (max-width:960px){.surface{grid-template-columns:1fr}.drawing :deep(.workflow-canvas){height:460px}}
- .workflow-run-dialog { width:min(490px,calc(100vw - 30px)); max-height:86dvh; overflow:auto; padding:0; color:var(--sh-text); }
- .workflow-run-dialog::backdrop { background:rgb(15 23 42 / 55%); }
+ .workflow-run-dialog { width:min(490px,calc(100vw - 30px)); max-height:86dvh; overflow:auto; padding:0; color:var(--sh-text); background:var(--sh-card); border:1px solid var(--sh-border); border-radius:var(--sh-radius); }
+ .workflow-run-dialog::backdrop { background:var(--sh-backdrop); }
 </style>

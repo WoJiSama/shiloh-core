@@ -3,6 +3,7 @@ import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { Bell, BookOpen, Plus, ShieldAlert } from 'lucide-vue-next'
 import { ApiError, authState } from '../../lib/api'
 import { randomUuid } from '../../lib/browserCrypto'
+import { confirmAction } from '../../lib/confirmDialog'
 import type { DeviceNodesSnapshot } from '../../lib/deviceNodes'
 import { workspace as consoleWorkspace } from '../../lib/workspace'
 import { formatDate, RawContent, useUiPreferences } from '../../shared-ui'
@@ -69,7 +70,7 @@ ${ip} {
   reverse_proxy 127.0.0.1:8787
 }`
 })
-const caddyDomainSnippet = `shiloh.example.com {
+const caddyDomainSnippet = `hespera.example.com {
   reverse_proxy 127.0.0.1:8787
 }`
 watch(transport, (value) => {
@@ -92,20 +93,50 @@ const bucketLabels = { global_pref: 'settings.global', env_stack: 'settings.envi
 const noticeSaved = ref(false)
 const busy = ref(false)
 const actionError = shallowRef<unknown>()
+const actionNotice = ref('')
 const draftDialog = ref<HTMLDialogElement>()
+const draftDialogOpen = ref(false)
 const remedies = reactive<Record<string, string>>(Object.create(null))
 const mergeTargets = reactive<Record<string, string>>(Object.create(null))
 const promotionTargets = reactive<Record<string, string>>(Object.create(null))
+const onlineDevices = computed(() => devices.value?.nodes.filter((item) => item.online) ?? [])
+watch([experience, onlineDevices], ([exp, online]) => {
+  if (online.length !== 1 || !exp) return
+  const onlyId = online[0]!.deviceId
+  for (const entry of exp.entries) {
+    if (entry.bucket === 'global_pref' && !promotionTargets[entry.id]) {
+      promotionTargets[entry.id] = onlyId
+    }
+  }
+}, { immediate: true })
 watch(notices, (value) => {
   if (!value) return
   const { items: _, ...settings } = value
   Object.assign(noticeForm, settings)
 }, { immediate: true })
 
+function openDraftDialog() {
+  actionError.value = undefined
+  draftDialogOpen.value = true
+  draftDialog.value?.showModal()
+}
+
+function closeDraftDialog() {
+  draftDialog.value?.close()
+  draftDialogOpen.value = false
+  actionError.value = undefined
+}
+
+function onDraftDialogClose() {
+  draftDialogOpen.value = false
+  actionError.value = undefined
+}
+
 async function perform(work: () => Promise<void>) {
   if (busy.value) return
   busy.value = true
   actionError.value = undefined
+  actionNotice.value = ''
   try { await work() }
   catch (cause) { actionError.value = cause }
   finally { busy.value = false }
@@ -129,8 +160,9 @@ function makeDraft() {
     await post(experiencePath.value, {
       action: 'save', proposal: { bucket, summary, criteria, ...(bucket !== 'global_pref' && error ? { error } : {}) },
     }, ['experience'])
-    draftDialog.value?.close()
+    closeDraftDialog()
     Object.assign(entryForm, { summary: '', bucket: 'global_pref', repositoryId: '', path: '', keywords: '', major: '', environmentName: '', environmentValue: '', error: '' })
+    actionNotice.value = t('settings.experienceSaved')
   })
 }
 
@@ -140,13 +172,23 @@ function decide(entry: Entry, approve: boolean) {
     await post(experiencePath.value, { action: 'decision', id: entry.id, approve, ...(approve && entry.source === 'repeated_error' ? { remedy: remedies[entry.id] } : {}), ...(approve && mergeId ? { mergeId } : {}) }, ['experience'])
     delete remedies[entry.id]
     delete mergeTargets[entry.id]
+    actionNotice.value = t(approve ? 'settings.experienceApproved' : 'settings.experienceRejected')
   })
 }
 
-function saveTransport() {
+async function saveTransport() {
   if (!canManageHost.value || !transport.value) return
   const enablingHttp = transportForm.allowInsecureHttp && !transport.value.allowInsecureHttp
-  if (enablingHttp && !window.confirm(t('settings.transportConfirmHttp'))) return
+  if (
+    enablingHttp &&
+    !(await confirmAction({
+      title: t('settings.transportTitle'),
+      message: t('settings.transportConfirmHttp'),
+      confirmText: t('common.confirm'),
+      cancelText: t('common.cancel'),
+      danger: true,
+    }))
+  ) return
   transportSaved.value = false
   return perform(async () => {
     const saved = await post<TransportSettings>('/api/platform/transport', {
@@ -169,19 +211,32 @@ function fillCurrentOrigin() {
 function feedback(entry: Entry, helpful: boolean) {
   return perform(async () => {
     await post(experiencePath.value, { action: 'feedback', id: entry.id, executionId: randomUuid(), helpful }, ['experience'])
+    actionNotice.value = t('settings.feedbackSaved')
   })
 }
-function promote(entry: Entry) {
+async function promote(entry: Entry) {
   const deviceId = promotionTargets[entry.id]
-  if (!deviceId || !window.confirm(t('settings.promoteConfirm'))) return
-  return perform(async () => { await post(experiencePath.value, { action: 'promote', id: entry.id, deviceId }, ['experience']) })
+  if (
+    !deviceId ||
+    !(await confirmAction({
+      title: t('settings.promote'),
+      message: t('settings.promoteConfirm'),
+      confirmText: t('common.confirm'),
+      cancelText: t('common.cancel'),
+    }))
+  ) return
+  return perform(async () => {
+    await post(experiencePath.value, { action: 'promote', id: entry.id, deviceId }, ['experience'])
+    actionNotice.value = t('settings.promoteSaved')
+  })
 }
 </script>
 
 <template>
   <section class="domain">
     <header class="domain-header"><div><h1>{{ t('nav.settings') }}</h1><p>{{ t('settings.description') }}</p></div></header>
-    <p v-if="actionError && !draftDialog?.open" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
+    <p v-if="actionError && !draftDialogOpen" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
+    <p v-if="actionNotice && !draftDialogOpen" class="domain-muted" role="status">{{ actionNotice }}</p>
     <div class="domain-columns-even">
       <article class="sh-card domain-section">
         <h2 class="domain-row"><Bell :size="17" />{{ t('settings.notifications') }}</h2>
@@ -203,10 +258,17 @@ function promote(entry: Entry) {
         <h2>{{ t('settings.assessment') }}</h2>
         <p v-if="evaluationError" role="alert" class="domain-error">{{ publicError(locale, evaluationError) }}</p>
         <div v-else-if="evaluation?.report" class="domain-stack">
-          <p>pass@{{ evaluation.report.k }} · {{ score(evaluation.report['pass@k']) }}</p>
-          <p>pass^{{ evaluation.report.k }} · {{ score(evaluation.report['pass^k']) }}</p>
+          <p>{{ t('settings.passRate', { k: evaluation.report.k }) }} · {{ score(evaluation.report['pass@k']) }}</p>
+          <p>{{ t('settings.consistentPassRate', { k: evaluation.report.k }) }} · {{ score(evaluation.report['pass^k']) }}</p>
           <p>{{ t('settings.mustPass') }} · {{ evaluation.report.must_pass.filter(item => item.passed).length }} / {{ evaluation.report.must_pass.length }}</p>
           <p v-if="evaluation.report.vetoed" class="domain-error">{{ t('settings.veto') }}</p>
+          <details class="domain-details">
+            <summary>{{ t('settings.evalTechnicalDetails') }}</summary>
+            <div class="domain-stack eval-tech-body">
+              <p class="domain-muted">pass@{{ evaluation.report.k }} · {{ score(evaluation.report['pass@k']) }}</p>
+              <p class="domain-muted">pass^{{ evaluation.report.k }} · {{ score(evaluation.report['pass^k']) }}</p>
+            </div>
+          </details>
         </div>
         <p v-else class="domain-muted">{{ t('common.unknown') }}</p>
         <h2>{{ t('settings.maintenance') }}</h2>
@@ -252,7 +314,7 @@ function promote(entry: Entry) {
           <p v-if="transportSaved" class="domain-muted" role="status">{{ t('settings.saved') }}</p>
         </div>
       </form>
-      <details class="https-guide" :open="!browserIsSecure || !transport?.publicOrigin">
+      <details class="https-guide" :open="!browserIsSecure && !transport?.publicOrigin">
         <summary>{{ t('settings.httpsGuideSummary') }}</summary>
         <div class="domain-stack https-guide-body">
           <p class="domain-muted">{{ t('settings.httpsGuideIntro') }}</p>
@@ -278,7 +340,7 @@ function promote(entry: Entry) {
             </optgroup>
           </select>
         </label>
-        <button v-if="experience" type="button" class="domain-button" @click="draftDialog?.showModal()"><Plus :size="14" />{{ t('settings.addExperience') }}</button>
+        <button v-if="experience" type="button" class="domain-button" @click="openDraftDialog"><Plus :size="14" />{{ t('settings.addExperience') }}</button>
       </header>
       <p v-if="experienceError" class="domain-error" role="alert">{{ publicError(locale, experienceError) }}</p>
       <p v-else-if="experienceLoading && !experience" class="domain-muted" role="status">{{ t('common.loading') }}</p>
@@ -309,13 +371,18 @@ function promote(entry: Entry) {
           <button v-for="helpful in [true,false]" :key="String(helpful)" class="domain-button" :disabled="busy"
             @click="feedback(entry, helpful)">{{ t(helpful ? 'settings.helpful' : 'settings.unhelpful') }}</button>
         </div>
-        <form v-if="entry.bucket === 'global_pref' && devices?.nodes.some((node) => node.online)" class="domain-actions" @submit.prevent="promote(entry)">
-          <label class="domain-field">{{ t('models.device') }}<select v-model="promotionTargets[entry.id]" class="domain-input" required><option v-for="node in devices.nodes.filter((item) => item.online)" :key="node.deviceId" :value="node.deviceId">{{ node.name }}</option></select></label>
+        <form v-if="entry.bucket === 'global_pref' && onlineDevices.length" class="domain-actions" @submit.prevent="promote(entry)">
+          <label class="domain-field">{{ t('models.device') }}
+            <select v-model="promotionTargets[entry.id]" class="domain-input" required>
+              <option disabled value="">{{ t('settings.selectDevice') }}</option>
+              <option v-for="node in onlineDevices" :key="node.deviceId" :value="node.deviceId">{{ node.name }}</option>
+            </select>
+          </label>
           <button type="submit" class="domain-button" :disabled="busy || !promotionTargets[entry.id]">{{ t('settings.promote') }}</button>
         </form>
       </div>
     </article>
-    <dialog ref="draftDialog" class="sh-card experience-dialog" :aria-label="t('settings.addExperience')">
+    <dialog ref="draftDialog" class="sh-card domain-dialog experience-dialog" :aria-label="t('settings.addExperience')" @close="onDraftDialogClose">
       <form class="domain-section" @submit.prevent="makeDraft">
         <h2>{{ t('settings.addExperience') }}</h2>
         <p v-if="actionError" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
@@ -336,7 +403,7 @@ function promote(entry: Entry) {
         </template>
         <div class="domain-actions">
           <button type="submit" class="domain-button" data-tone="brand" :disabled="busy">{{ t('common.save') }}</button>
-          <button type="button" class="domain-button" @click="draftDialog?.close()">{{ t('common.cancel') }}</button>
+          <button type="button" class="domain-button" @click="closeDraftDialog">{{ t('common.cancel') }}</button>
         </div>
       </form>
     </dialog>
@@ -350,6 +417,7 @@ function promote(entry: Entry) {
 .https-guide { border: 1px solid var(--sh-border); border-radius: 8px; padding: 10px 12px; background: var(--sh-subtle); }
 .https-guide summary { cursor: pointer; font-weight: 600; }
 .https-guide-body { margin-top: 10px; }
+.eval-tech-body { margin-top: 8px; }
 .experience-dialog { width: min(450px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 0; color: var(--sh-text); }
 .experience-dialog::backdrop { background: rgb(15 23 42 / 55%); }
 </style>

@@ -2,6 +2,7 @@
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ChevronDown, ChevronUp, Plus, RefreshCw } from 'lucide-vue-next'
+import { confirmAction } from '../../lib/confirmDialog'
 import { consoleTransport } from '../../lib/consoleTransport'
 import type { TaskSession } from '../../lib/taskCenterApi'
 import { formatDate, formatRelativeTime, QuotaRing, useUiPreferences } from '../../shared-ui'
@@ -20,9 +21,11 @@ watch(() => route.query.provider, (provider) => {
   filter.value = quotaTiles.find((tile) => tile.id === (provider === 'agy' ? 'gemini' : provider))?.id
 }, { immediate: true })
 const dialog = ref<HTMLDialogElement>()
+const dialogOpen = ref(false)
 const track = ref<'cli' | 'api'>('cli')
 const busy = ref(false)
 const actionError = shallowRef<unknown>()
+const actionNotice = ref('')
 const probes = reactive<Record<string, { reachable: boolean; latencyMs: number | null }>>({})
 const policy = reactive<Pick<Pool['settings'], 'cliStrategy' | 'apiStrategy' | 'accountSwitch'>>({
   cliStrategy: 'ordered', apiStrategy: 'Balance', accountSwitch: 'auto_quiet',
@@ -41,12 +44,25 @@ function open(nextTrack: 'cli' | 'api') {
   track.value = nextTrack
   Object.assign(form, { label: '', provider: nextTrack === 'cli' ? 'codex' : '', quotaSubjectId: '', deviceId: '', profileId: '', urlEnv: '', keyEnv: '', model: '' })
   actionError.value = undefined
+  dialogOpen.value = true
   dialog.value?.showModal()
+}
+
+function closeDialog() {
+  dialog.value?.close()
+  dialogOpen.value = false
+  actionError.value = undefined
+}
+
+function onDialogClose() {
+  dialogOpen.value = false
+  actionError.value = undefined
 }
 
 async function perform(work: () => Promise<void>) {
   if (busy.value) return
   actionError.value = undefined
+  actionNotice.value = ''
   busy.value = true
   try { await work() }
   catch (cause) { actionError.value = cause }
@@ -63,29 +79,50 @@ function add() {
     await save(track.value === 'cli' ? { action: 'add_cli', label, provider, quotaSubjectId, deviceId, profileId } :
       { action: 'add_api', label, provider, quotaSubjectId, model, keyEnv, urlEnv })
     filter.value = undefined
-    dialog.value?.close()
+    closeDialog()
+    actionNotice.value = t('models.saved')
   })
 }
 
-function update(entry: Entry, action: string, params: object = {}) {
-  if (action === 'remove' && !window.confirm(t('models.confirmRemove'))) return
-  return perform(async () => { await save({ id: entry.id, action, ...params }) })
+async function update(entry: Entry, action: string, params: object = {}) {
+  if (
+    action === 'remove' &&
+    !(await confirmAction({
+      title: t('common.remove'),
+      message: t('models.confirmRemove'),
+      confirmText: t('common.remove'),
+      cancelText: t('common.cancel'),
+      danger: true,
+    }))
+  ) return
+  return perform(async () => {
+    await save({ id: entry.id, action, ...params })
+    actionNotice.value = t(action === 'remove' ? 'models.removed' : 'models.saved')
+  })
 }
 
 function test(entry: Entry) {
   return perform(async () => {
-    probes[entry.id] = await consoleTransport.request(`${poolPath}/${encodeURIComponent(entry.id)}/probe`, { method: 'POST' })
+    const result = await consoleTransport.request<{ reachable: boolean; latencyMs: number | null }>(`${poolPath}/${encodeURIComponent(entry.id)}/probe`, { method: 'POST' })
+    probes[entry.id] = result
+    actionNotice.value = result.reachable ? t('models.probeOk', { latency: result.latencyMs ?? '—' }) : t('models.probeFail')
   })
 }
 
 function savePolicy() {
-  return perform(async () => { await post(poolPath, { action: 'policy', ...policy }, [poolTag, 'notifications']) })
+  return perform(async () => {
+    await post(poolPath, { action: 'policy', ...policy }, [poolTag, 'notifications'])
+    actionNotice.value = t('models.policySaved')
+  })
 }
 
 function setScene(scene: typeof scenes[number], event: Event) {
   const select = event.currentTarget as HTMLSelectElement
   return perform(async () => {
-    try { await save({ action: 'scene', scene, id: select.value || null }) }
+    try {
+      await save({ action: 'scene', scene, id: select.value || null })
+      actionNotice.value = t('models.sceneSaved')
+    }
     catch (cause) {
       select.value = data.value?.settings.scenes[scene] ?? ''
       throw cause
@@ -99,27 +136,30 @@ function setScene(scene: typeof scenes[number], event: Event) {
     <header class="domain-header">
       <div><h1>{{ t('nav.models') }}</h1><p>{{ t('models.description') }}</p></div>
       <div v-if="data?.managedBy !== 'platform'" class="domain-actions">
-        <RouterLink class="domain-button" to="/models/providers">{{ t('models.advanced') }}</RouterLink>
         <button v-if="data" class="domain-button" type="button" @click="open('cli')"><Plus :size="15" />{{ t('models.addCli') }}</button>
         <button v-if="data" class="domain-button" data-tone="brand" type="button" @click="open('api')"><Plus :size="15" />{{ t('models.addApi') }}</button>
       </div>
     </header>
-    <PlatformAccountPool />
     <div class="domain-metrics">
       <button v-for="tile in quotaTiles" :key="tile.id" class="domain-list-item quota-filter" type="button" :aria-pressed="filter === tile.id" @click="filter = filter === tile.id ? undefined : tile.id">
         <QuotaRing :value="tileQuota(data, tile.id)" :label="t(tile.label)" :tone="tile.tone" />
         <span><strong>{{ t(tile.label) }}</strong><span class="domain-muted quota-caption">{{ t(tile.id === 'api' ? 'models.monthly' : 'overview.remaining') }}</span></span>
       </button>
     </div>
+    <PlatformAccountPool />
     <p v-if="loading && !data" class="domain-muted" role="status">{{ t('common.loading') }}</p>
     <div v-if="error" class="domain-error domain-row domain-split" role="alert">
       {{ publicError(locale, error) }}<button class="domain-button" type="button" @click="refresh"><RefreshCw :size="14" />{{ t('common.retry') }}</button>
     </div>
-    <p v-if="actionError && !dialog?.open" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
+    <p v-if="actionError && !dialogOpen" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
+    <p v-if="actionNotice && !dialogOpen" class="domain-muted" role="status">{{ actionNotice }}</p>
     <template v-if="data && data.managedBy !== 'platform'">
       <article v-for="kind in (['cli', 'api'] as const)" v-show="!filter || (filter === 'api') === (kind === 'api')" :key="kind" class="sh-card domain-section">
         <h2>{{ t(kind === 'cli' ? 'models.cli' : 'models.api') }}</h2>
-        <p v-if="!accounts.some((entry) => entry.track === kind)" class="domain-empty">{{ t('common.empty') }}</p>
+        <div v-if="!accounts.some((entry) => entry.track === kind)" class="domain-empty-box">
+          <p>{{ t(kind === 'cli' ? 'models.emptyCli' : 'models.emptyApi') }}</p>
+          <button class="domain-button" data-tone="brand" type="button" @click="open(kind)"><Plus :size="14" />{{ t(kind === 'cli' ? 'models.addCli' : 'models.addApi') }}</button>
+        </div>
         <div v-for="entry in accounts.filter((item) => item.track === kind)" :key="entry.id" class="account-row domain-stack">
           <div class="domain-row domain-split">
             <div>
@@ -183,8 +223,11 @@ function setScene(scene: typeof scenes[number], event: Event) {
           </label>
         </article>
       </div>
+      <div class="domain-actions">
+        <RouterLink class="domain-button" to="/models/providers">{{ t('models.advanced') }}</RouterLink>
+      </div>
     </template>
-    <dialog ref="dialog" class="sh-card domain-dialog" :aria-label="t(track === 'cli' ? 'models.addCli' : 'models.addApi')">
+    <dialog ref="dialog" class="sh-card domain-dialog" :aria-label="t(track === 'cli' ? 'models.addCli' : 'models.addApi')" @close="onDialogClose">
       <form class="domain-section" @submit.prevent="add">
         <h2>{{ t(track === 'cli' ? 'models.addCli' : 'models.addApi') }}</h2>
         <p v-if="actionError" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
@@ -201,13 +244,19 @@ function setScene(scene: typeof scenes[number], event: Event) {
           <datalist id="model-profile-hints"><option v-for="id in new Set(profileHints.map((item) => item.profileId))" :key="id" :value="id" /></datalist>
         </template>
         <template v-else>
-          <label class="domain-field">{{ t('models.urlEnv') }}<input v-model.trim="form.urlEnv" class="domain-input" pattern="SHILOH_POOL_URL_[A-Z0-9_]{1,64}" required /></label>
-          <label class="domain-field">{{ t('models.keyEnv') }}<input v-model.trim="form.keyEnv" class="domain-input" pattern="SHILOH_POOL_KEY_[A-Z0-9_]{1,64}" required /></label>
+          <label class="domain-field">{{ t('models.urlEnv') }}
+            <input v-model.trim="form.urlEnv" class="domain-input" :placeholder="t('models.urlEnvPlaceholder')" pattern="SHILOH_POOL_URL_[A-Z0-9_]{1,64}" required />
+            <small class="domain-muted">{{ t('models.urlEnvHint') }}</small>
+          </label>
+          <label class="domain-field">{{ t('models.keyEnv') }}
+            <input v-model.trim="form.keyEnv" class="domain-input" :placeholder="t('models.keyEnvPlaceholder')" pattern="SHILOH_POOL_KEY_[A-Z0-9_]{1,64}" required />
+            <small class="domain-muted">{{ t('models.keyEnvHint') }}</small>
+          </label>
           <label class="domain-field">{{ t('models.model') }}<input v-model.trim="form.model" class="domain-input" maxlength="128" required /></label>
         </template>
         <div class="domain-actions">
           <button class="domain-button" data-tone="brand" type="submit" :disabled="busy">{{ t('common.save') }}</button>
-          <button class="domain-button" type="button" @click="dialog?.close()">{{ t('common.cancel') }}</button>
+          <button class="domain-button" type="button" @click="closeDialog">{{ t('common.cancel') }}</button>
         </div>
       </form>
     </dialog>

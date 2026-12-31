@@ -18,6 +18,7 @@ import {
   NDrawerContent,
   NEmpty,
   NInput,
+  NPopconfirm,
   NSelect,
   NSpin,
   NTabs,
@@ -29,6 +30,7 @@ import {
   Activity,
   Copy,
   File,
+  HelpCircle,
   Image,
   MessageSquare,
   Mic,
@@ -59,7 +61,9 @@ import JarvisVoiceBar from '../components/JarvisVoiceBar.vue'
 import HesperaMark from '../components/HesperaMark.vue'
 import { ApiError } from '../lib/api'
 import { clientId } from '../lib/clientId'
+import { copyText as copyToClipboard } from '../lib/copyText'
 import { errorText, useOpsResource } from '../lib/operations'
+import { useUiPreferences } from '../shared-ui'
 import {
   approveJarvisAction,
   fetchJarvisApprovals,
@@ -129,38 +133,59 @@ const maxMessageLength = 32000
 const historyPageSize = 100
 const syncInterval = 5000
 const reconciliationInterval = 30000
+const minReconnectDelay = 2000
+const maxReconnectDelay = 30000
 const eventLimit = 50
-const prompts = ['检查服务器状态', '查看 NAS 磁盘', '查看待审批操作']
-const toolStatuses = {
-  running: { label: '运行中', type: 'info' },
-  succeeded: { label: '已完成', type: 'success' },
-  failed: { label: '失败', type: 'error' },
-  unknown: { label: '未知', type: 'warning' }
-} as const
-const riskTiers = {
-  L0_READ: { label: '只读', type: 'success' },
-  L1_SAFE_WRITE: { label: '可修改', type: 'info' },
-  L2_CONFIRM_REQUIRED: { label: '需确认', type: 'warning' }
-} as const
-const approvalStatuses = {
-  pending: '待执行',
-  awaiting_approval: '待批准',
-  claimed: '准备执行',
-  executing: '执行中',
-  completed: '已完成',
-  failed: '失败',
-  unknown: '结果未知',
-  cancelled: '已拒绝',
-  executed: '已执行'
-} as const
+const { locale } = useUiPreferences()
+const isEn = computed(() => locale.value === 'en-US')
+const tr = (zh: string, en: string) => (isEn.value ? en : zh)
+const prompts = computed(() => isEn.value
+  ? ['Check server status', 'Inspect NAS storage', 'Review pending approvals']
+  : ['检查服务器状态', '查看 NAS 磁盘', '查看待审批操作'])
+const toolStatuses = computed(() => ({
+  running: { label: tr('运行中', 'Running'), type: 'info' },
+  succeeded: { label: tr('已完成', 'Completed'), type: 'success' },
+  failed: { label: tr('失败', 'Failed'), type: 'error' },
+  unknown: { label: tr('未知', 'Unknown'), type: 'warning' }
+}) as const)
+const riskTiers = computed(() => ({
+  L0_READ: { label: tr('只读', 'Read-only'), type: 'success' },
+  L1_SAFE_WRITE: { label: tr('可修改', 'Write'), type: 'info' },
+  L2_CONFIRM_REQUIRED: { label: tr('需确认', 'Confirm'), type: 'warning' }
+}) as const)
+const approvalStatuses = computed(() => ({
+  pending: tr('待执行', 'Pending'),
+  awaiting_approval: tr('待批准', 'Awaiting approval'),
+  claimed: tr('准备执行', 'Preparing'),
+  executing: tr('执行中', 'Executing'),
+  completed: tr('已完成', 'Completed'),
+  failed: tr('失败', 'Failed'),
+  unknown: tr('结果未知', 'Unknown'),
+  cancelled: tr('已拒绝', 'Declined'),
+  executed: tr('已执行', 'Executed')
+}) as const)
 const eventTypes = { info: 'info', warn: 'warning', critical: 'error' } as const
-const timeFormat = new Intl.DateTimeFormat('zh-CN', {
+const eventSeverityLabels = computed(() => ({
+  info: tr('信息', 'Info'),
+  warn: tr('提醒', 'Warning'),
+  critical: tr('重要', 'Critical')
+}) as const)
+const timeFormat = computed(() => new Intl.DateTimeFormat(locale.value, {
   month: '2-digit',
   day: '2-digit',
   hour: '2-digit',
   minute: '2-digit',
   hourCycle: 'h23'
-})
+}))
+const attachmentKeys = new WeakMap<DraftAttachment, string>()
+function fileKey(item: DraftAttachment) {
+  let key = attachmentKeys.get(item)
+  if (!key) {
+    key = clientId()
+    attachmentKeys.set(item, key)
+  }
+  return key
+}
 
 const toast = useMessage()
 const route = inject(routeLocationKey, undefined)
@@ -212,12 +237,12 @@ const globalPersonaId = computed(
 const globalPersonaName = computed(() => {
   const id = globalPersonaId.value
   if (catalog.data.value?.available) {
-    return personaNames.value.get(id) ?? personaNames.value.get('default') ?? '希洛'
+    return personaNames.value.get(id) ?? personaNames.value.get('default') ?? 'Hespera'
   }
-  return id === 'default' ? '希洛' : id
+  return id === 'default' ? 'Hespera' : id
 })
 const personaOptions = computed(() => [
-  { value: '', label: `跟随全局默认（${globalPersonaName.value}）` },
+  { value: '', label: isEn.value ? `Follow global default (${globalPersonaName.value})` : `跟随全局默认（${globalPersonaName.value}）` },
   ...Array.from(personaNames.value, ([value, label]) => ({ value, label }))
 ])
 
@@ -229,7 +254,7 @@ watch(settings.data, (snapshot) => {
 
 function sessionLabel(id: string) {
   return knownSessions.get(id)?.title || sessionViews.get(id)?.title ||
-    (id === defaultSession ? '默认会话' : '新会话')
+    (id === defaultSession ? tr('默认会话', 'Default chat') : tr('新会话', 'New chat'))
 }
 
 const sessionTitle = computed(() => sessionLabel(activeSessionId.value))
@@ -286,6 +311,9 @@ let lastMessageSync = 0
 let lastEventSync = 0
 let messageReconnect: ReturnType<typeof setTimeout> | undefined
 let eventsReconnect: ReturnType<typeof setTimeout> | undefined
+let messageReconnectDelay = minReconnectDelay
+let eventsReconnectDelay = minReconnectDelay
+let authBlocked = false
 let syncTimer: ReturnType<typeof setInterval> | undefined
 const composer = ref<InstanceType<typeof NInput> | null>(null)
 const attachmentInput = ref<HTMLInputElement | null>(null)
@@ -424,7 +452,7 @@ function toggleVoice() {
 }
 
 function formatTime(time?: number) {
-  return time ? timeFormat.format(time) : '—'
+  return time ? timeFormat.value.format(time) : '—'
 }
 
 function isNearTimelineEnd() {
@@ -645,7 +673,7 @@ function openTitleEditor() {
 }
 
 async function subscribeToMessages(id: string, reconcile = true) {
-  if (!visibleRequests || document.hidden || leaving) return
+  if (!visibleRequests || document.hidden || leaving || authBlocked) return
   messageRequests?.abort()
   clearTimeout(messageReconnect)
   messageStreamHealthy = false
@@ -653,10 +681,12 @@ async function subscribeToMessages(id: string, reconcile = true) {
   messageRequests = controller
   const { signal } = controller
   if (reconcile) await loadHistory(id)
-  if (signal.aborted || document.hidden) return
+  if (signal.aborted || document.hidden || authBlocked) return
   const view = sessionViews.get(id)!
+  let streamAuthFailed = false
   void streamJarvisMessages(id, ({ lastSeq, revision, changedMessages, reset }) => {
     messageStreamHealthy = true
+    messageReconnectDelay = minReconnectDelay
     if (reset) {
       view.historyEpoch += 1
       view.history = []
@@ -680,11 +710,19 @@ async function subscribeToMessages(id: string, reconcile = true) {
     }
     if (revision !== undefined) view.revision = Math.max(reset ? 0 : view.revision ?? 0, revision)
     if (!view.initialized || lastSeq > view.latestSeq) void loadHistory(id)
-  }, { signal, afterRevision: view.revision }).catch(() => {}).finally(() => {
-    if (signal.aborted || document.hidden) return
+  }, { signal, afterRevision: view.revision }).catch((cause) => {
+    if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) {
+      streamAuthFailed = true
+      authBlocked = true
+      toast.error(tr('登录状态已失效，请重新登录。', 'Session expired. Please sign in again.'))
+    }
+  }).finally(() => {
+    if (signal.aborted || document.hidden || streamAuthFailed || authBlocked) return
     messageStreamHealthy = false
     refreshMessageHistory()
-    messageReconnect = setTimeout(() => void subscribeToMessages(id, false), syncInterval)
+    const delay = messageReconnectDelay
+    messageReconnectDelay = Math.min(maxReconnectDelay, messageReconnectDelay * 2)
+    messageReconnect = setTimeout(() => void subscribeToMessages(id, false), delay)
   })
 }
 
@@ -736,6 +774,7 @@ watch(approvals.loading, (loading) => {
 
 function applyLiveEvent(frame: JarvisLiveStreamEvent) {
   eventStreamHealthy = true
+  eventsReconnectDelay = minReconnectDelay
   const reconnected = liveStreamDisconnected.value
   liveStreamDisconnected.value = false
   if (frame.type === 'snapshot' && Array.isArray(frame.data.events)) {
@@ -752,13 +791,22 @@ function applyLiveEvent(frame: JarvisLiveStreamEvent) {
 
 async function connectLiveEvents() {
   const signal = visibleRequests?.signal
-  if (!signal || signal.aborted || document.hidden) return
-  await streamJarvisLiveEvents({ onEvent: applyLiveEvent }, { signal }).catch(() => {})
-  if (signal.aborted || document.hidden) return
+  if (!signal || signal.aborted || document.hidden || authBlocked) return
+  let streamAuthFailed = false
+  await streamJarvisLiveEvents({ onEvent: applyLiveEvent }, { signal }).catch((cause) => {
+    if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) {
+      streamAuthFailed = true
+      authBlocked = true
+      toast.error(tr('登录状态已失效，请重新登录。', 'Session expired. Please sign in again.'))
+    }
+  })
+  if (signal.aborted || document.hidden || streamAuthFailed || authBlocked) return
   eventStreamHealthy = false
   liveStreamDisconnected.value = true
   refreshEventHistory()
-  eventsReconnect = setTimeout(connectLiveEvents, syncInterval)
+  const delay = eventsReconnectDelay
+  eventsReconnectDelay = Math.min(maxReconnectDelay, eventsReconnectDelay * 2)
+  eventsReconnect = setTimeout(connectLiveEvents, delay)
 }
 
 function canReview(item: JarvisApprovalItem) {
@@ -792,8 +840,8 @@ function canDecide(id: string, action: ApprovalAction) {
 
 function approvalStatus(id: string) {
   const decision = decisions.get(id)
-  if (decision?.pending) return decision.action === 'approve' ? '执行中' : '拒绝中'
-  return approvalStatuses[effectiveApprovalStatus(id)]
+  if (decision?.pending) return decision.action === 'approve' ? tr('执行中', 'Executing') : tr('拒绝中', 'Declining')
+  return approvalStatuses.value[effectiveApprovalStatus(id)]
 }
 
 function approvalOutput(id: string) {
@@ -855,28 +903,8 @@ async function decideApproval(id: string, action: ApprovalAction) {
 }
 
 async function copyText(text: string, label: string) {
-  try {
-    if (!navigator.clipboard) throw new Error('剪贴板不可用')
-    await navigator.clipboard.writeText(text)
-  } catch {
-    const field = document.createElement('textarea')
-    const focused = document.activeElement
-    field.value = text
-    field.style.position = 'fixed'
-    field.style.opacity = '0'
-    document.body.appendChild(field)
-    try {
-      field.select()
-      if (!document.execCommand('copy')) throw new Error('无法复制')
-    } catch {
-      toast.error('复制失败，请手动选中文本')
-      return
-    } finally {
-      field.remove()
-      if (focused instanceof HTMLElement) focused.focus()
-    }
-  }
-  toast.success(label)
+  if (await copyToClipboard(text)) toast.success(label)
+  else toast.error(tr('复制失败，请手动选中文本', 'Copy failed. Select the text manually.'))
 }
 
 function choosePrompt(prompt: string) {
@@ -1357,6 +1385,9 @@ function updateVisibility() {
   for (const flush of streamRendering.flushes) flush()
   lastMessageSync = lastEventSync = Date.now()
   eventStreamHealthy = false
+  messageReconnectDelay = minReconnectDelay
+  eventsReconnectDelay = minReconnectDelay
+  authBlocked = false
   const id = activeSessionId.value
   void subscribeToMessages(id)
   if (id !== defaultSession) void loadHistory(defaultSession)
@@ -1391,7 +1422,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="jarvis" aria-label="对话工作台">
+  <section class="jarvis" :aria-label="tr('对话工作台', 'Chat workbench')">
     <header class="jarvis-toolbar">
       <div class="toolbar-session">
         <NButton
@@ -1401,8 +1432,8 @@ onBeforeUnmount(() => {
           quaternary
           aria-controls="jarvis-sessions"
           :aria-expanded="sessionsExpanded"
-          :aria-label="sessionsExpanded ? '收起会话列表' : '展开会话列表'"
-          :title="sessionsExpanded ? '收起会话列表' : '展开会话列表'"
+          :aria-label="sessionsExpanded ? tr('收起会话列表', 'Hide sessions') : tr('展开会话列表', 'Show sessions')"
+          :title="sessionsExpanded ? tr('收起会话列表', 'Hide sessions') : tr('展开会话列表', 'Show sessions')"
           @click="sessionsExpanded = !sessionsExpanded"
         >
           <template #icon><PanelLeft :size="17" /></template>
@@ -1412,7 +1443,7 @@ onBeforeUnmount(() => {
           size="small"
           circle
           quaternary
-          aria-label="重命名会话"
+          :aria-label="tr('重命名会话', 'Rename session')"
           :disabled="Boolean(stream) || renaming || !knownSessions.has(activeSessionId)"
           @click="openTitleEditor"
         >
@@ -1421,7 +1452,7 @@ onBeforeUnmount(() => {
         <NSelect
           class="session-persona"
           size="small"
-          aria-label="当前会话人设"
+          :aria-label="tr('当前会话人设', 'Session persona')"
           :value="selectedPersonaId"
           :options="personaOptions"
           :loading="settings.loading.value || savingPersona"
@@ -1432,51 +1463,54 @@ onBeforeUnmount(() => {
         />
       </div>
       <div class="toolbar-actions">
-        <RouterLink to="/personas" class="toolbar-link" aria-label="人设与绑定" title="人设与绑定">
-          <Sparkles :size="15" aria-hidden="true" /><span>人设</span>
+        <RouterLink to="/personas" class="toolbar-link" :aria-label="tr('人设与绑定', 'Personas & bindings')" :title="tr('人设与绑定', 'Personas & bindings')">
+          <Sparkles :size="15" aria-hidden="true" /><span>{{ tr('人设', 'Personas') }}</span>
         </RouterLink>
-        <RouterLink to="/devices" class="toolbar-link" aria-label="设备与任务" title="设备与任务">
-          <MonitorSmartphone :size="15" aria-hidden="true" /><span>设备</span>
+        <RouterLink to="/devices" class="toolbar-link" :aria-label="tr('设备与任务', 'Devices & tasks')" :title="tr('设备与任务', 'Devices & tasks')">
+          <MonitorSmartphone :size="15" aria-hidden="true" /><span>{{ tr('设备', 'Devices') }}</span>
         </RouterLink>
-        <NBadge :value="pendingCount" :max="99" :offset="[-10, 0]" type="warning" show-zero>
+        <NBadge :value="pendingCount" :max="99" :offset="[-10, 0]" type="warning">
           <NButton
             size="small"
             secondary
             :aria-expanded="drawerOpen && drawerTab === 'approvals'"
-            :aria-label="`待审批，${pendingCount} 项`"
+            :aria-label="isEn ? `Pending approvals, ${pendingCount}` : `待审批，${pendingCount} 项`"
             @click="openDrawer('approvals')"
           >
             <ShieldAlert :size="15" class="toolbar-action-icon" aria-hidden="true" />
-            待审批
+            {{ tr('待审批', 'Approvals') }}
           </NButton>
         </NBadge>
-        <NBadge :value="unknownApprovals.length" :max="99" :offset="[-10, 0]" type="error" show-zero>
+        <NBadge :value="unknownApprovals.length" :max="99" :offset="[-10, 0]" type="error">
           <NButton
             size="small"
             secondary
             :aria-expanded="drawerOpen && drawerTab === 'verification'"
-            :aria-label="`待核实，${unknownApprovals.length} 项`"
+            :aria-label="isEn ? `Needs verification, ${unknownApprovals.length}` : `待核实，${unknownApprovals.length} 项`"
             @click="openDrawer('verification')"
-          >待核实</NButton>
+          >
+            <HelpCircle :size="15" class="toolbar-action-icon" aria-hidden="true" />
+            {{ tr('待核实', 'Verify') }}
+          </NButton>
         </NBadge>
         <NBadge :value="unreadEvents" :max="99" :offset="[-10, 0]" type="info">
           <NButton
             size="small"
             secondary
             :aria-expanded="drawerOpen && drawerTab === 'events'"
-            :aria-label="unreadEvents ? `事件流，${unreadEvents} 条未读事件` : '事件流'"
+            :aria-label="unreadEvents ? (isEn ? `Events, ${unreadEvents} unread` : `事件流，${unreadEvents} 条未读事件`) : tr('事件流', 'Events')"
             @click="openDrawer('events')"
           >
             <Activity :size="15" class="toolbar-action-icon" aria-hidden="true" />
-            事件流
+            {{ tr('事件流', 'Events') }}
           </NButton>
         </NBadge>
       </div>
     </header>
 
     <div v-if="unreadDefaultReminders" class="reminder-banner" role="status">
-      <span>Web 默认会话收到 {{ unreadDefaultReminders }} 条新提醒</span>
-      <NButton size="small" text type="primary" @click="selectSession(defaultSession)">查看提醒</NButton>
+      <span>{{ isEn ? `${unreadDefaultReminders} new reminder(s) in default chat` : `Web 默认会话收到 ${unreadDefaultReminders} 条新提醒` }}</span>
+      <NButton size="small" text type="primary" @click="selectSession(defaultSession)">{{ tr('查看提醒', 'View reminders') }}</NButton>
     </div>
 
     <form v-if="editingTitle" class="rename-session" @submit.prevent="saveTitle">
@@ -1485,13 +1519,13 @@ onBeforeUnmount(() => {
         size="small"
         autofocus
         :maxlength="WEB_CHAT_TITLE_LIMIT"
-        :input-props="{ 'aria-label': '会话标题' }"
-        placeholder="输入会话标题"
+        :input-props="{ 'aria-label': tr('会话标题', 'Session title') }"
+        :placeholder="tr('输入会话标题', 'Enter session title')"
       />
       <NButton size="small" type="primary" attr-type="submit" :loading="renaming" :disabled="!titleInput.trim()"
-        >保存标题</NButton
+        >{{ tr('保存标题', 'Save title') }}</NButton
       >
-      <NButton size="small" @click="editingTitle = false">取消</NButton>
+      <NButton size="small" @click="editingTitle = false">{{ tr('取消', 'Cancel') }}</NButton>
       <p v-if="titleError" class="danger-text" role="alert">{{ titleError }}</p>
     </form>
 
@@ -1500,26 +1534,26 @@ onBeforeUnmount(() => {
         v-show="sessionsExpanded"
         id="jarvis-sessions"
         class="sessions-panel"
-        aria-label="会话列表"
+        :aria-label="tr('会话列表', 'Sessions')"
       >
         <div class="sessions-content">
           <NButton type="primary" secondary block @click="newSession">
             <template #icon><Plus :size="17" /></template>
-            新会话
+            {{ tr('新会话', 'New chat') }}
           </NButton>
           <NInput
             v-model:value="search"
             size="small"
             clearable
             :maxlength="160"
-            :input-props="{ 'aria-label': '搜索会话' }"
-            placeholder="搜索会话"
+            :input-props="{ 'aria-label': tr('搜索会话', 'Search sessions') }"
+            :placeholder="tr('搜索会话', 'Search sessions')"
           />
-          <NAlert v-if="sessions.error.value" type="warning" title="无法读取会话">
+          <NAlert v-if="sessions.error.value" type="warning" :title="tr('无法读取会话', 'Unable to load sessions')">
             {{ sessions.error.value }}
-            <NButton text size="tiny" @click="sessions.refresh">重试</NButton>
+            <NButton text size="tiny" @click="sessions.refresh">{{ tr('重试', 'Retry') }}</NButton>
           </NAlert>
-          <ul class="session-list" aria-label="匹配的会话">
+          <ul class="session-list" :aria-label="tr('匹配的会话', 'Matching sessions')">
             <li v-for="item in sessionList" :key="item.id">
               <button
                 type="button"
@@ -1535,17 +1569,17 @@ onBeforeUnmount(() => {
                   <small v-if="item.lastSeq !== undefined || item.updatedAt">
                     {{ formatTime(item.updatedAt) }}
                   </small>
-                  <small v-else>暂无记录</small>
-                  <small v-if="item.generating"> · 正在生成</small>
+                  <small v-else>{{ tr('暂无记录', 'No messages') }}</small>
+                  <small v-if="item.generating"> · {{ tr('正在生成', 'Generating') }}</small>
                 </span>
               </button>
             </li>
             <li v-if="searchQuery && !sessionList.length && !sessions.loading.value" class="muted">
-              未找到匹配的会话
+              {{ tr('未找到匹配的会话', 'No matching sessions') }}
             </li>
             <li v-if="sessionCursor">
               <NButton size="small" secondary block :loading="loadingSessions" @click="loadMoreSessions"
-                >加载更多会话</NButton
+                >{{ tr('加载更多会话', 'Load more sessions') }}</NButton
               >
             </li>
             <li v-if="listError"><p class="danger-text" role="alert">{{ listError }}</p></li>
@@ -1553,7 +1587,7 @@ onBeforeUnmount(() => {
         </div>
       </aside>
 
-      <section class="chat-panel" aria-label="对话时间线与输入">
+      <section class="chat-panel" :aria-label="tr('对话时间线与输入', 'Conversation timeline and composer')">
         <div
           ref="timelineElement"
           class="timeline"
@@ -1566,7 +1600,7 @@ onBeforeUnmount(() => {
             secondary
             :loading="session.loadingOlder"
             @click="loadOlder"
-          >加载更早消息</NButton>
+          >{{ tr('加载更早消息', 'Load older messages') }}</NButton>
           <div v-if="session.classification" class="turn-classification">
             <NTag v-if="session.classification.taskFirst" type="info" size="small">Task-First</NTag>
             <NTag v-if="session.classification.mode === 'owner_direct'" size="small"
@@ -1574,19 +1608,19 @@ onBeforeUnmount(() => {
             >
           </div>
           <NSpin v-if="session.loading" class="timeline-state" size="small" />
-          <NAlert v-if="session.error" type="warning" title="无法读取对话记录">
+          <NAlert v-if="session.error" type="warning" :title="tr('无法读取对话记录', 'Unable to load conversation')">
             {{ session.error }}
             <NButton
               text
               size="small"
               @click="loadHistory(activeSessionId)"
-              >重试</NButton
+              >{{ tr('重试', 'Retry') }}</NButton
             >
           </NAlert>
           <NEmpty
             v-else-if="!session.loading && !timeline.length"
             class="timeline-state"
-            description="暂无对话消息"
+            :description="tr('暂无对话消息', 'No messages yet')"
           >
             <template #icon><MessageSquare :size="30" /></template>
           </NEmpty>
@@ -1596,7 +1630,7 @@ onBeforeUnmount(() => {
             class="timeline-message"
             :class="{ 'user-message': entry.role === 'user' }"
           >
-            <span v-if="entry.role === 'assistant'" class="assistant-icon"><HesperaMark /></span>
+            <span v-if="entry.role === 'assistant'" class="assistant-icon"><HesperaMark variant="mono" /></span>
             <div class="message-body">
               <header class="message-meta">
                 <strong>{{ entry.name }}</strong>
@@ -1637,10 +1671,10 @@ onBeforeUnmount(() => {
                 <template v-for="(block, index) in entry.blocks" :key="index">
                   <div v-if="block.type === 'code'" class="code-block">
                     <div class="code-header">
-                      <NTag size="small" :bordered="false">{{ block.language || '纯文本' }}</NTag>
-                      <NButton text size="small" @click="copyText(block.code, '已复制代码')">
+                      <NTag size="small" :bordered="false">{{ block.language || tr('纯文本', 'Plain text') }}</NTag>
+                      <NButton text size="small" @click="copyText(block.code, tr('已复制代码', 'Code copied'))">
                         <template #icon><Copy :size="14" /></template>
-                        复制代码
+                        {{ tr('复制代码', 'Copy code') }}
                       </NButton>
                     </div>
                     <pre><code>{{ block.code }}</code></pre>
@@ -1742,17 +1776,25 @@ onBeforeUnmount(() => {
                   {{ verificationGuide(approval.commitmentId) }}
                 </p>
                 <div v-else-if="effectiveApprovalStatus(approval.commitmentId) === 'awaiting_approval'" class="card-actions">
-                  <NButton
-                    size="small"
-                    type="warning"
-                    :disabled="!canDecide(approval.commitmentId, 'approve')"
-                    :loading="
-                      decisions.get(approval.commitmentId)?.pending &&
-                      decisions.get(approval.commitmentId)?.action === 'approve'
-                    "
-                    @click="decideApproval(approval.commitmentId, 'approve')"
-                    >批准执行</NButton
+                  <NPopconfirm
+                    :positive-text="tr('确认批准', 'Confirm approve')"
+                    :negative-text="tr('取消', 'Cancel')"
+                    @positive-click="decideApproval(approval.commitmentId, 'approve')"
                   >
+                    <template #trigger>
+                      <NButton
+                        size="small"
+                        type="warning"
+                        :disabled="!canDecide(approval.commitmentId, 'approve')"
+                        :loading="
+                          decisions.get(approval.commitmentId)?.pending &&
+                          decisions.get(approval.commitmentId)?.action === 'approve'
+                        "
+                        >{{ tr('批准执行', 'Approve') }}</NButton
+                      >
+                    </template>
+                    {{ tr('此操作属于高风险确认，确定立即批准执行吗？', 'This action requires confirmation. Approve execution now?') }}
+                  </NPopconfirm>
                   <NButton
                     size="small"
                     secondary
@@ -1762,7 +1804,7 @@ onBeforeUnmount(() => {
                       decisions.get(approval.commitmentId)?.action === 'reject'
                     "
                     @click="decideApproval(approval.commitmentId, 'reject')"
-                    >拒绝</NButton
+                    >{{ tr('拒绝', 'Decline') }}</NButton
                   >
                 </div>
               </article>
@@ -1818,8 +1860,8 @@ onBeforeUnmount(() => {
               >{{ prompt }}</NButton
             >
           </div>
-          <ul v-if="session.files.length" class="composer-attachments" aria-label="附件读取范围">
-            <li v-for="(item, index) in session.files" :key="index">
+          <ul v-if="session.files.length" class="composer-attachments" :aria-label="tr('附件读取范围', 'Attachment access')">
+            <li v-for="(item, index) in session.files" :key="fileKey(item)">
               <component :is="isImage(item.file) ? Image : File" :size="14" aria-hidden="true" />
               <span>{{ item.file.name }}</span>
               <small :class="{ 'danger-text': item.error || index >= WEB_CHAT_MAX_ATTACHMENTS }">
@@ -1843,8 +1885,8 @@ onBeforeUnmount(() => {
             :maxlength="maxMessageLength"
             :autosize="{ minRows: 2, maxRows: 5 }"
             :disabled="Boolean(stream)"
-            :input-props="{ 'aria-label': '对话消息' }"
-            :placeholder="session.files.length ? '可添加说明，也可直接发送附件' : '输入消息'"
+            :input-props="{ 'aria-label': tr('对话消息', 'Message') }"
+            :placeholder="session.files.length ? tr('可添加说明，也可直接发送附件', 'Add a note or send attachments directly') : tr('输入消息', 'Type a message')"
             @keydown="handleEnter"
           />
           <p v-if="session.composerError || attachmentProblem" class="danger-text" role="status">
@@ -1859,7 +1901,7 @@ onBeforeUnmount(() => {
               @click="attachmentInput?.click()"
             >
               <template #icon><Paperclip :size="16" /></template>
-              添加附件
+              {{ tr('添加附件', 'Attach') }}
             </NButton>
             <NButton
               size="small"
@@ -1870,9 +1912,9 @@ onBeforeUnmount(() => {
               @click="toggleVoice"
             >
               <template #icon><Mic :size="16" /></template>
-              语音输入
+              {{ tr('语音输入', 'Voice') }}
             </NButton>
-            <small class="composer-shortcut">Enter 发送 · Shift + Enter 换行</small>
+            <small class="composer-shortcut">{{ tr('Enter 发送 · Shift + Enter 换行', 'Enter to send · Shift + Enter for newline') }}</small>
             <NButton
               v-if="stream"
               size="small"
@@ -1882,7 +1924,7 @@ onBeforeUnmount(() => {
               @click="stream?.abort()"
             >
               <template #icon><Square :size="14" /></template>
-              停止生成
+              {{ tr('停止生成', 'Stop') }}
             </NButton>
             <NButton
               v-else
@@ -1897,7 +1939,7 @@ onBeforeUnmount(() => {
               "
             >
               <template #icon><Send :size="16" /></template>
-              发送
+              {{ tr('发送', 'Send') }}
             </NButton>
           </div>
         </form>
@@ -1905,9 +1947,9 @@ onBeforeUnmount(() => {
     </div>
 
     <NDrawer v-model:show="drawerOpen" placement="right" width="min(440px, 100vw)">
-      <NDrawerContent title="实时态势与审批" closable>
+      <NDrawerContent :title="tr('实时态势与审批', 'Live status & approvals')" closable>
         <NTabs v-model:value="drawerTab" type="line" animated>
-          <NTabPane name="approvals" :tab="`待审批 (${pendingCount})`">
+          <NTabPane name="approvals" :tab="isEn ? `Approvals (${pendingCount})` : `待审批 (${pendingCount})`">
             <div class="drawer-list">
               <NAlert v-if="approvals.error.value" type="warning">{{
                 approvals.error.value
@@ -1917,7 +1959,7 @@ onBeforeUnmount(() => {
                 class="timeline-state"
                 size="small"
               />
-              <NEmpty v-else-if="!reviewApprovals.length" description="暂无待审批操作" />
+              <NEmpty v-else-if="!reviewApprovals.length" :description="tr('暂无待审批操作', 'No pending approvals')" />
               <article v-for="item in reviewApprovals" :key="item.id" class="approval-card">
                 <header class="card-heading">
                   <strong>{{ item.title }}</strong>
@@ -1929,18 +1971,39 @@ onBeforeUnmount(() => {
                 <small v-if="item.createdAt" class="muted">{{ formatTime(item.createdAt) }}</small>
                 <p v-if="item.summary">{{ item.summary }}</p>
                 <details v-if="approvalArguments(item.id)">
-                  <summary>操作参数</summary>
+                  <summary>{{ tr('操作参数', 'Arguments') }}</summary>
                   <pre>{{ approvalArguments(item.id) }}</pre>
                 </details>
                 <details v-if="approvalOutput(item.id)" open>
-                  <summary>执行回执</summary>
+                  <summary>{{ tr('执行回执', 'Receipt') }}</summary>
                   <pre>{{ approvalOutput(item.id) }}</pre>
                 </details>
                 <p v-if="decisions.get(item.id)?.error" class="danger-text" role="alert">
                   {{ decisions.get(item.id)?.error }}
                 </p>
                 <div v-if="effectiveApprovalStatus(item.id) === 'awaiting_approval'" class="card-actions">
+                  <NPopconfirm
+                    v-if="item.riskTier === 'L2_CONFIRM_REQUIRED'"
+                    :positive-text="tr('确认批准', 'Confirm approve')"
+                    :negative-text="tr('取消', 'Cancel')"
+                    @positive-click="decideApproval(item.id, 'approve')"
+                  >
+                    <template #trigger>
+                      <NButton
+                        size="small"
+                        type="warning"
+                        :disabled="!canDecide(item.id, 'approve')"
+                        :loading="
+                          decisions.get(item.id)?.pending &&
+                          decisions.get(item.id)?.action === 'approve'
+                        "
+                        >{{ tr('批准执行', 'Approve') }}</NButton
+                      >
+                    </template>
+                    {{ tr('此操作属于高风险确认，确定立即批准执行吗？', 'This action requires confirmation. Approve execution now?') }}
+                  </NPopconfirm>
                   <NButton
+                    v-else
                     size="small"
                     type="warning"
                     :disabled="!canDecide(item.id, 'approve')"
@@ -1949,7 +2012,7 @@ onBeforeUnmount(() => {
                       decisions.get(item.id)?.action === 'approve'
                     "
                     @click="decideApproval(item.id, 'approve')"
-                    >批准执行</NButton
+                    >{{ tr('批准执行', 'Approve') }}</NButton
                   >
                   <NButton
                     size="small"
@@ -1959,44 +2022,44 @@ onBeforeUnmount(() => {
                       decisions.get(item.id)?.pending && decisions.get(item.id)?.action === 'reject'
                     "
                     @click="decideApproval(item.id, 'reject')"
-                    >拒绝</NButton
+                    >{{ tr('拒绝', 'Decline') }}</NButton
                   >
                 </div>
               </article>
             </div>
           </NTabPane>
 
-          <NTabPane name="verification" :tab="`待核实 (${unknownApprovals.length})`">
+          <NTabPane name="verification" :tab="isEn ? `Verify (${unknownApprovals.length})` : `待核实 (${unknownApprovals.length})`">
             <div class="drawer-list">
               <NAlert v-if="approvals.error.value" type="warning">{{ approvals.error.value }}</NAlert>
               <NSpin v-if="approvals.loading.value && !unknownApprovals.length" class="timeline-state" size="small" />
-              <NEmpty v-else-if="!unknownApprovals.length" description="暂无待核实事项" />
+              <NEmpty v-else-if="!unknownApprovals.length" :description="tr('暂无待核实事项', 'No items awaiting verification')" />
               <article v-for="item in unknownApprovals" :key="item.id" class="approval-card">
                 <header class="card-heading">
                   <strong>{{ item.title }}</strong>
-                  <NTag type="warning" size="small">结果未知</NTag>
+                  <NTag type="warning" size="small">{{ tr('结果未知', 'Unknown') }}</NTag>
                 </header>
                 <small v-if="allApprovals.get(item.id)?.updatedAt" class="muted">
-                  最近回执 {{ formatTime(allApprovals.get(item.id)?.updatedAt) }}
+                  {{ tr('最近回执', 'Latest receipt') }} {{ formatTime(allApprovals.get(item.id)?.updatedAt) }}
                 </small>
                 <details v-if="approvalArguments(item.id)">
-                  <summary>操作参数</summary>
+                  <summary>{{ tr('操作参数', 'Arguments') }}</summary>
                   <pre>{{ approvalArguments(item.id) }}</pre>
                 </details>
                 <details v-if="approvalOutput(item.id)" open>
-                  <summary>执行回执</summary>
+                  <summary>{{ tr('执行回执', 'Receipt') }}</summary>
                   <pre>{{ approvalOutput(item.id) }}</pre>
                 </details>
-                <p v-else class="muted">尚无可确认结果的执行回执</p>
+                <p v-else class="muted">{{ tr('尚无可确认结果的执行回执', 'No confirmed execution receipt yet') }}</p>
                 <p>{{ verificationGuide(item.id) }}</p>
               </article>
             </div>
           </NTabPane>
 
-          <NTabPane name="events" tab="事件流">
+          <NTabPane name="events" :tab="tr('事件流', 'Events')">
             <div class="drawer-list">
               <NAlert v-if="liveStreamDisconnected" type="info"
-                >实时事件流已断开，事件列表会定时刷新。</NAlert
+                >{{ tr('实时事件流已断开，事件列表会定时刷新。', 'Live event stream disconnected. Refreshing periodically.') }}</NAlert
               >
               <NAlert v-if="events.error.value" type="warning">{{ events.error.value }}</NAlert>
               <NSpin
@@ -2004,11 +2067,11 @@ onBeforeUnmount(() => {
                 class="timeline-state"
                 size="small"
               />
-              <NEmpty v-else-if="!recentEvents.length" description="暂无最近事件" />
+              <NEmpty v-else-if="!recentEvents.length" :description="tr('暂无最近事件', 'No recent events')" />
               <article v-for="event in recentEvents" :key="event.id" class="drawer-card">
                 <header class="card-heading">
                   <strong>{{ event.title }}</strong>
-                  <NTag size="small" :type="eventTypes[event.severity]">{{ event.severity }}</NTag>
+                  <NTag size="small" :type="eventTypes[event.severity]">{{ eventSeverityLabels[event.severity] }}</NTag>
                 </header>
                 <p>{{ event.summary }}</p>
                 <small class="muted">{{ event.source }} · {{ formatTime(event.occurredAt) }}</small>
@@ -2017,11 +2080,11 @@ onBeforeUnmount(() => {
           </NTabPane>
         </NTabs>
         <template #footer>
-          <nav class="drawer-links" aria-label="工作区页面">
-            <RouterLink to="/devices">设备</RouterLink>
-            <RouterLink to="/memory">记忆</RouterLink>
-            <RouterLink to="/personas">人设</RouterLink>
-            <RouterLink to="/system">系统</RouterLink>
+          <nav class="drawer-links" :aria-label="tr('工作区页面', 'Workspace pages')">
+            <RouterLink to="/devices">{{ tr('设备', 'Devices') }}</RouterLink>
+            <RouterLink to="/memory">{{ tr('记忆', 'Memory') }}</RouterLink>
+            <RouterLink to="/personas">{{ tr('人设', 'Personas') }}</RouterLink>
+            <RouterLink to="/system">{{ tr('系统', 'System') }}</RouterLink>
           </nav>
         </template>
       </NDrawerContent>
@@ -2249,9 +2312,12 @@ onBeforeUnmount(() => {
   place-items: center;
   width: var(--sp-8);
   height: var(--sp-8);
+  padding: 5px;
   border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text);
   overflow: hidden;
-  background: transparent;
 }
 .message-body {
   display: grid;
@@ -2483,8 +2549,19 @@ summary {
   color: var(--c-accent);
 }
 @media (max-width: 1024px) {
+  .jarvis-toolbar {
+    height: auto;
+    min-height: 52px;
+    flex-wrap: wrap;
+    padding-block: var(--sp-2);
+    gap: var(--sp-2);
+  }
+  .toolbar-actions {
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
   .session-persona {
-    width: 172px;
+    width: clamp(148px, 24vw, 206px);
   }
 }
 @media (max-width: 768px) {
@@ -2501,14 +2578,18 @@ summary {
   }
   .toolbar-session {
     flex-basis: 100%;
-    gap: var(--sp-1);
+    flex-wrap: wrap;
+    gap: var(--sp-1) var(--sp-2);
   }
   .toolbar-actions {
     max-width: 100%;
     flex-wrap: wrap;
   }
   .session-persona {
-    width: clamp(78px, 25vw, 172px);
+    flex: 1 1 140px;
+    min-width: 132px;
+    width: auto;
+    max-width: 240px;
   }
   .session-title {
     font-size: 13px;

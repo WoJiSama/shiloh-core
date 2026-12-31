@@ -7,6 +7,7 @@ import PageState from './PageState.vue'
 import ShilohTurnTracesPanel from './ShilohTurnTracesPanel.vue'
 import { api } from '../lib/api'
 import { count, useOpsResource } from '../lib/operations'
+import { useShilohText } from '../lib/shilohI18n'
 import { capability, workspace } from '../lib/workspace'
 import { consoleRestart } from '../lib/consoleRestart'
 import { robotLabel } from '../lib/workspaceModel'
@@ -31,6 +32,7 @@ function contextTokenLabel(sample: ContextMeasurement): string {
   return sample.estimatedInputTokens ? `${percentileLabel(sample.estimatedInputTokens)}（估算）` : '—'
 }
 
+const { s, fmt, formatDateTimeFull } = useShilohText()
 const query = ref(''),
   traceDraft = ref(''),
   traceId = ref(''),
@@ -41,7 +43,6 @@ const query = ref(''),
   outcome = ref('all'),
   selectedId = ref(''),
   drawerOpen = ref(false)
-const tracePanelOpen = ref(false)
 const readAccess = computed(() => capability('observe.read'))
 const epochCurrent = computed(
   () =>
@@ -151,7 +152,7 @@ function ownerLabel(event: DiagnosticEvent) {
   return owner && snapshot ? robotLabel(owner, snapshot.agents) : id
 }
 const agentOptions = computed(() => [
-  { label: '全部机器人本人', value: 'all' },
+  { label: s.value.observe.allAgents, value: 'all' },
   ...Array.from(
     new Set(
       events.value.flatMap((event) =>
@@ -166,7 +167,7 @@ const agentOptions = computed(() => [
   })
 ])
 const accountOptions = computed(() => [
-  { label: '全部连接账号', value: 'all' },
+  { label: s.value.observe.allAccounts, value: 'all' },
   ...Array.from(
     new Map(
       events.value.flatMap((event) => {
@@ -184,14 +185,14 @@ const accountOptions = computed(() => [
     ).values()
   )
 ])
-const outcomeOptions = [
-  { label: '全部状态', value: 'all' },
-  { label: '失败', value: 'failed' },
-  { label: '结果未知', value: 'unknown' },
-  { label: '已取消', value: 'cancelled' },
-  { label: '操作完成', value: 'succeeded' },
-  { label: '已开始', value: 'started' }
-]
+const outcomeOptions = computed(() => [
+  { label: s.value.observe.allOutcomes, value: 'all' },
+  { label: s.value.observe.outcomeOptions.failed, value: 'failed' },
+  { label: s.value.observe.outcomeOptions.unknown, value: 'unknown' },
+  { label: s.value.observe.outcomeOptions.cancelled, value: 'cancelled' },
+  { label: s.value.observe.outcomeOptions.succeeded, value: 'succeeded' },
+  { label: s.value.observe.outcomeOptions.started, value: 'started' }
+])
 const visible = computed(() =>
   events.value.filter((event) => {
     const search = query.value.trim().toLowerCase()
@@ -218,32 +219,32 @@ const timeline = computed(() =>
     : []
 )
 const metrics = computed(() => [
-  { label: '本次返回记录', value: events.value.length },
+  { label: s.value.observe.metricTotal, value: events.value.length },
   {
-    label: '失败记录',
+    label: s.value.observe.metricFailed,
     value: events.value.filter((event) => diagnosticStatus(event) === 'failed').length
   },
   {
-    label: '结果未知',
+    label: s.value.observe.metricUnknown,
     value: events.value.filter((event) => diagnosticStatus(event) === 'unknown').length
   },
   {
-    label: '已取消',
+    label: s.value.observe.metricCancelled,
     value: events.value.filter((event) => diagnosticStatus(event) === 'cancelled').length
   }
 ])
 const configurationLabel = computed(() => {
   const value = resource.data.value?.configuration
   return value?.phase === 'saving'
-    ? '配置正在保存'
+    ? s.value.observe.configSaving
     : value?.phase === 'uncertain'
-      ? '配置状态待核对'
+      ? s.value.observe.configUncertain
       : value?.requiresRestart
-        ? '配置已保存，等待重启加载'
-        : '当前配置已加载'
+        ? s.value.observe.configPendingRestart
+        : s.value.observe.configActive
 })
 function eventTime(at: number) {
-  return new Date(at).toLocaleString('zh-CN', { hour12: false })
+  return formatDateTimeFull(at)
 }
 function duration(event: DiagnosticEvent) {
   return event.durationMs === undefined
@@ -272,50 +273,48 @@ function detail(event: DiagnosticEvent) {
 <template>
   <div class="page-stack standalone-observe">
     <PageHeader
-      title="运行观测"
-      eyebrow="运行与排障"
-      description="从近期保存的操作记录，追踪完整会话、配置版本和平台回执。"
+      :title="s.observe.title"
+      :eyebrow="s.observe.eyebrow"
+      :description="s.observe.description"
     >
-      <template #actions><NButton @click="refreshRecords">刷新记录</NButton></template>
+      <template #actions><NButton @click="refreshRecords">{{ s.observe.refreshBtn }}</NButton></template>
     </PageHeader>
-    <details
-      v-if="mayRead"
-      class="panel trace-details"
-      @toggle="tracePanelOpen = ($event.currentTarget as HTMLDetailsElement).open"
-    >
-      <summary>回合追踪</summary>
-      <ShilohTurnTracesPanel v-if="tracePanelOpen" :key="accessKey" />
-    </details>
+    <section v-if="mayRead" class="panel trace-main-card" :aria-label="s.observe.turnTracesTitle">
+      <div class="panel-heading">
+        <h2 class="section-title">{{ s.observe.turnTracesTitle }}</h2>
+      </div>
+      <ShilohTurnTracesPanel :key="accessKey" />
+    </section>
     <form class="panel trace-lookup" @submit.prevent="lookupTrace">
-      <label class="section-title" for="observe-trace-reference">按查询编号查找</label>
+      <label class="section-title" for="observe-trace-reference">{{ s.observe.lookupLabel }}</label>
       <div class="trace-lookup-controls">
         <NInput
           v-model:value="traceDraft"
           clearable
-          :input-props="{ id: 'observe-trace-reference', 'aria-label': '查询编号' }"
-          placeholder="粘贴异常提示中的完整查询编号"
+          :input-props="{ id: 'observe-trace-reference', 'aria-label': s.observe.lookupAria }"
+          :placeholder="s.observe.lookupPlaceholder"
           :maxlength="128"
           :disabled="!mayRead"
         />
-        <NButton attr-type="submit" :disabled="!mayRead">查找记录</NButton>
+        <NButton attr-type="submit" :disabled="!mayRead">{{ s.observe.lookupBtn }}</NButton>
         <NButton
           v-if="traceId"
           attr-type="button"
           data-action="recent-observations"
           @click="recentRecords"
-          >返回近期记录</NButton
+          >{{ s.observe.recentBtn }}</NButton
         >
       </div>
       <p class="field-help">
-        在当前授权和日志保留范围内查找，仍受本次读取上限限制。
+        {{ s.observe.lookupHelp }}
         <span v-if="traceId"
-          >当前查询：<code>{{ traceId }}</code></span
+          >{{ s.observe.currentQuery }}<code>{{ traceId }}</code></span
         >
       </p>
     </form>
     <NAlert v-if="traceError" type="warning" :bordered="false">{{ traceError }}</NAlert>
     <NAlert v-if="resource.error.value && resource.data.value" type="warning" :bordered="false"
-      >刷新失败，当前展示上次同步的记录：{{ resource.error.value }}</NAlert
+      >{{ fmt(s.observe.refreshErrorWarning, { error: resource.error.value }) }}</NAlert
     >
     <PageState
       :loading="resource.loading.value && !resource.data.value"
@@ -330,37 +329,39 @@ function detail(event: DiagnosticEvent) {
           "
           type="warning"
           :bordered="false"
-          >{{ configurationLabel }}。以下记录保留事件发生时实际加载的版本。</NAlert
+          >{{ configurationLabel }}{{ s.observe.configAlertSuffix }}</NAlert
         >
         <section class="panel configuration-panel">
           <div class="panel-heading">
             <h2 class="section-title">{{ configurationLabel }}</h2>
-            <span class="field-help">{{ eventTime(resource.data.value.observedAt) }} 同步</span>
+            <span class="field-help">{{ fmt(s.observe.syncedAt, { time: eventTime(resource.data.value.observedAt) }) }}</span>
           </div>
-          <dl class="configuration-facts">
-            <div>
-              <dt>运行中版本</dt>
-              <dd>
-                <code>{{ resource.data.value.configuration.loadedRevision }}</code>
-              </dd>
-            </div>
-            <div>
-              <dt>已保存版本</dt>
-              <dd>
-                <code>{{ resource.data.value.configuration.storedRevision || '暂无法核对' }}</code>
-              </dd>
-            </div>
-          </dl>
+          <details class="technical-details">
+            <summary>{{ s.observe.configTechTitle }}</summary>
+            <dl class="configuration-facts">
+              <div>
+                <dt>{{ s.observe.loadedRevision }}</dt>
+                <dd>
+                  <code>{{ resource.data.value.configuration.loadedRevision }}</code>
+                </dd>
+              </div>
+              <div>
+                <dt>{{ s.observe.storedRevision }}</dt>
+                <dd>
+                  <code>{{ resource.data.value.configuration.storedRevision || s.observe.storedRevisionUnknown }}</code>
+                </dd>
+              </div>
+            </dl>
+          </details>
         </section>
         <NAlert v-if="!resource.data.value.journal.available" type="info" :bordered="false"
-          >未获宿主日志状态查看权限。仅展示已授权的运行记录。</NAlert
+          >{{ s.observe.journalUnavailable }}</NAlert
         >
         <NAlert v-else-if="resource.data.value.journal.degraded" type="warning" :bordered="false"
-          >操作日志处于降级状态，本进程已有
-          {{ count(resource.data.value.journal.failed) }} 次写入失败。当前记录可能不完整。</NAlert
+          >{{ fmt(s.observe.journalDegraded, { count: count(resource.data.value.journal.failed) }) }}</NAlert
         >
         <NAlert v-if="resource.data.value.scan.truncated" type="info" :bordered="false"
-          >已达到本次读取上限，较早记录未全部返回；这里的数量仅统计已返回记录。</NAlert
+          >{{ s.observe.scanTruncated }}</NAlert
         >
         <NAlert
           v-if="
@@ -369,9 +370,7 @@ function detail(event: DiagnosticEvent) {
           "
           type="warning"
           :bordered="false"
-          >本次读取跳过
-          {{ count(resource.data.value.scan.invalidRecords) }}
-          条损坏或无法验证的日志，未将其计为成功。</NAlert
+          >{{ fmt(s.observe.scanInvalid, { count: count(resource.data.value.scan.invalidRecords) }) }}</NAlert
         >
         <div class="observe-metrics">
           <div v-for="metric in metrics" :key="metric.label" class="panel metric">
@@ -379,13 +378,11 @@ function detail(event: DiagnosticEvent) {
             ><strong>{{ count(metric.value) }}</strong>
           </div>
         </div>
-        <section v-if="resource.data.value.contextMetrics?.length" class="panel events-panel">
-          <div class="panel-heading">
-            <div>
-              <h2 class="section-title">模型上下文</h2>
-              <p class="field-help">本次授权日志的 P50 / P95。回合列累计每条轨迹在该模型和渠道上的已采样请求。预算拒绝和超限响应计入超限次数。</p>
-            </div>
-          </div>
+        <details v-if="resource.data.value.contextMetrics?.length" class="panel events-panel trace-details">
+          <summary class="section-title">
+            {{ fmt(s.observe.contextMetricsSummary, { count: resource.data.value.contextMetrics.length }) }}
+          </summary>
+          <p class="field-help">{{ s.observe.contextMetricsHelp }}</p>
           <div class="table-scroll">
             <table class="events-table">
               <thead><tr><th>场景 / 模型</th><th>首轮</th><th>后续</th><th>回合累计</th><th>首轮请求体 / 提示词 / 工具字节 P95</th><th>裁剪与缓存</th></tr></thead>
@@ -404,40 +401,40 @@ function detail(event: DiagnosticEvent) {
               </tbody>
             </table>
           </div>
-        </section>
+        </details>
         <section class="panel events-panel">
           <div class="panel-heading">
             <div>
-              <h2 class="section-title">{{ traceId ? '查询编号的操作记录' : '近期操作' }}</h2>
+              <h2 class="section-title">{{ traceId ? s.observe.traceOpsTitle : s.observe.recentOpsTitle }}</h2>
               <p class="field-help">
-                筛选本次已返回记录。一次操作可能产生多条记录，记录数不等于聊天回合数。
+                {{ s.observe.opsHelp }}
               </p>
             </div>
             <span class="field-help"
-              >{{ count(visible.length) }} / {{ count(events.length) }} 条</span
+              >{{ count(visible.length) }} / {{ count(events.length) }}</span
             >
           </div>
           <p v-if="!resource.data.value.scan.hostCountersVisible" class="field-help">
-            仅展示已授权会话记录，未提供宿主日志扫描统计。
+            {{ s.observe.hostCountersHidden }}
           </p>
           <div class="event-filters">
             <NInput
               v-model:value="query"
               clearable
-              aria-label="搜索追踪编号或会话"
-              placeholder="搜索追踪编号、会话、操作或版本"
+              :aria-label="s.observe.searchAria"
+              :placeholder="s.observe.searchPlaceholder"
             /><NSelect
               v-model:value="agent"
               :options="agentOptions"
-              aria-label="按机器人本人筛选"
+              :aria-label="s.observe.allAgents"
             /><NSelect
               v-model:value="account"
               :options="accountOptions"
-              aria-label="按完整账号筛选"
+              :aria-label="s.observe.allAccounts"
             /><NSelect
               v-model:value="outcome"
               :options="outcomeOptions"
-              aria-label="按记录状态筛选"
+              :aria-label="s.observe.allOutcomes"
             />
           </div>
           <div v-if="visible.length" class="table-scroll">
@@ -614,6 +611,10 @@ function detail(event: DiagnosticEvent) {
 </template>
 
 <style scoped>
+.trace-main-card {
+  padding: 24px;
+  min-width: 0;
+}
 .trace-details summary {
   cursor: pointer;
   font-weight: 650;

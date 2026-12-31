@@ -219,9 +219,12 @@ it('renders live governance and the newest 20 audit entries, then refreshes afte
   expect(audit[0]!.get('.governance-audit-detail').find('strong').exists()).toBe(false)
   expect(audit[19]!.text()).toContain('用户 user-2')
   await wrapper.get('[role="switch"][aria-label="启用事件驱动群治理"]').trigger('click')
+  const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
   await button(wrapper, '新增群治理规则').trigger('click')
   await button(wrapper, '新增群治理规则').trigger('click')
   await button(wrapper.get('[aria-label="群治理规则 2"]'), '删除规则').trigger('click')
+  await flushPromises()
+  expect(confirmSpy).toHaveBeenCalled()
   expect(wrapper.find('[aria-label="群治理规则 2"]').exists()).toBe(false)
 
   const editor = wrapper.get('[aria-label="群治理规则 1"]')
@@ -257,6 +260,9 @@ it('renders live governance and the newest 20 audit entries, then refreshes afte
   expect(group.findAll('dd').map((number) => number.text())).toEqual(['2', '9'])
   expect(wrapper.find('select').exists()).toBe(false)
   expect(fetchImpl.mock.calls.filter(([path]) => path === governancePath)).toHaveLength(2)
+  await button(wrapper, '加载更多（剩余 2 条）').trigger('click')
+  await flushPromises()
+  expect(wrapper.findAll('.governance-event')).toHaveLength(22)
   await button(wrapper, '刷新').trigger('click')
   await flushPromises()
   expect(fetchImpl.mock.calls.filter(([path]) => path === governancePath)).toHaveLength(3)
@@ -531,7 +537,9 @@ it('shows turn latency, cache and tool statistics alongside recent trace rows', 
     })
   )
   const router = createRouter({ history: createMemoryHistory(), routes: [
-    { path: '/memory', component: ShilohMemoryPage }
+    { path: '/memory', component: ShilohMemoryPage },
+    { path: '/personas', component: ShilohPersonasPage },
+    { path: '/channels', component: ShilohChannelsPage }
   ] })
   await router.push('/memory')
   const wrapper = mount(ShilohTurnTracesPanel, { global: { plugins: [router] } })
@@ -545,12 +553,34 @@ it('shows turn latency, cache and tool statistics alongside recent trace rows', 
   expect(wrapper.get('tbody').text()).toContain('群聊点名')
   expect(wrapper.get('tbody').text()).toContain('300 ms')
   await wrapper.get('tbody button').trigger('click')
-  expect(wrapper.text()).toContain('截断后注入')
+  expect(wrapper.text()).toContain('已注入（已精简）')
   expect(wrapper.text()).toContain('未注入')
   expect(wrapper.text()).toContain('0.9300')
   expect(wrapper.text()).toContain('mood')
   expect(wrapper.text()).toContain('rhythm')
   expect(wrapper.findAll('tbody a').map(a => a.attributes('href'))).toEqual(['/memory?id=memory-one'])
+  expect(wrapper.text()).toContain('调整口吻样例')
+  expect(wrapper.text()).toContain('查看群治理')
+})
+
+it('warns before sending a test push with unsaved changes and surfaces extension load errors', async () => {
+  const fetchImpl = mockFetch((path) => {
+    if (path === settingsPath) return replySettings({ ...baseSettings, qqKernel: {
+      enabled: true, ownerPrivateEnabled: true, groupChatEnabled: true,
+      defaultGroupParticipation: 'lightweight_natural', groupCooldownMs: 45000,
+      wakeAliases: ['Hespera'], defaultGroupExtensions: [], groupPolicies: []
+    } })
+    if (path === '/api/jarvis/extensions') return new Response('boom', { status: 502 })
+    return Response.json({ receipts: [] })
+  })
+  const wrapper = mount(JarvisSettingsPanel, { props: { section: 'all' } })
+  await flushPromises()
+  expect(wrapper.text()).toContain('加载扩展包失败')
+  await wrapper.get('[role="switch"][aria-label="免打扰"]').trigger('click')
+  await button(wrapper, '发送测试推送').trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('请先保存配置后再发送测试推送')
+  expect(fetchImpl.mock.calls.some(([path]) => path === '/api/jarvis/mobile/push/test')).toBe(false)
 })
 
 it.each(Object.entries(phase9Sources))(

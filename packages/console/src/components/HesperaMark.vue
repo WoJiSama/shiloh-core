@@ -2,10 +2,53 @@
 let nextIconId = 0
 </script>
 <script setup lang="ts">
+withDefaults(defineProps<{ variant?: 'color' | 'mono' }>(), { variant: 'color' })
 const id = `hespera-mark-${++nextIconId}`
 </script>
 <template>
   <svg
+    v-if="variant === 'mono'"
+    xmlns="http://www.w3.org/2000/svg"
+    viewBox="0 0 64 64"
+    fill="none"
+    aria-hidden="true"
+    class="hespera-mark-svg hespera-mark-mono"
+  >
+    <defs>
+      <mask :id="`${id}-star-mask`" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+        <rect width="64" height="64" fill="#FFFFFF" />
+        <g transform="rotate(-26 32 32)">
+          <path d="M 58 32 A 26 10 0 0 1 6 32" stroke="#000000" stroke-width="7.4" fill="none" />
+        </g>
+      </mask>
+      <mask :id="`${id}-back-mask`" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+        <rect width="64" height="64" fill="#FFFFFF" />
+        <path
+          d="M 32 8 C 32 24.5, 36.8 32, 50.5 32 C 36.8 32, 32 39.5, 32 56 C 32 39.5, 27.2 32, 13.5 32 C 27.2 32, 32 24.5, 32 8 Z"
+          fill="#000000"
+          stroke="#000000"
+          stroke-width="4.2"
+          stroke-linejoin="round"
+        />
+      </mask>
+    </defs>
+    <g :mask="`url(#${id}-back-mask)`">
+      <g transform="rotate(-26 32 32)">
+        <path d="M 6 32 A 26 10 0 0 1 58 32" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" />
+      </g>
+    </g>
+    <path
+      d="M 32 9 C 32 25, 36.5 32, 50 32 C 36.5 32, 32 39, 32 55 C 32 39, 27.5 32, 14 32 C 27.5 32, 32 25, 32 9 Z"
+      fill="currentColor"
+      :mask="`url(#${id}-star-mask)`"
+    />
+    <g transform="rotate(-26 32 32)">
+      <path d="M 58 32 A 26 10 0 0 1 6 32" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" />
+      <circle cx="54.8" cy="36.8" r="4.3" fill="currentColor" />
+    </g>
+  </svg>
+  <svg
+    v-else
     xmlns="http://www.w3.org/2000/svg"
     viewBox="0 0 64 64"
     fill="none"

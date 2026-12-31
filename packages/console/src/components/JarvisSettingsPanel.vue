@@ -16,7 +16,10 @@ import {
   type AutoCompleteOption
 } from 'naive-ui'
 import { WEB_SESSION_ID_PATTERN } from '../../../plugin-sdk/contracts/jarvisWeb'
+import SaveBar from './SaveBar.vue'
+import { confirmAction } from '../lib/confirmDialog'
 import { usePluginLabels } from '../lib/pluginLabels'
+import { useSafeMessage, useShilohText } from '../lib/shilohI18n'
 import { useUnsavedGuard } from '../composables/useUnsavedGuard'
 import { ApiError } from '../lib/api'
 import { fetchJarvisDevices } from '../lib/jarvisApi'
@@ -59,13 +62,15 @@ const props = withDefaults(
   { section: 'all', layout: 'stacked' }
 )
 const emit = defineEmits<{ saved: [] }>()
+const { s, fmt } = useShilohText()
+const toast = useSafeMessage()
 
-const runtimeCategories = [
-  { value: 'schedule', label: '免打扰与安静时段' },
-  { value: 'voice', label: '语音与唤醒' },
-  { value: 'push', label: '主动推送渠道' }
-] as const
-type RuntimeCategory = (typeof runtimeCategories)[number]['value']
+const runtimeCategories = computed(() => [
+  { value: 'schedule' as const, label: s.value.settings.catSchedule },
+  { value: 'voice' as const, label: s.value.settings.catVoice },
+  { value: 'push' as const, label: s.value.settings.catPush }
+])
+type RuntimeCategory = 'schedule' | 'voice' | 'push'
 const runtimeCategory = ref<RuntimeCategory>('schedule')
 const categorized = computed(() => props.section === 'runtime' && props.layout === 'categorized')
 
@@ -140,41 +145,41 @@ const defaultGovernanceRule: GroupGovernanceRule = {
   actionMode: 'warn',
   muteDurationSeconds: 600
 }
-const governanceActionOptions: { value: GroupGovernanceRule['actionMode']; label: string }[] = [
-  { value: 'warn', label: '警告提示' },
-  { value: 'mute', label: '禁言/撤回' },
-  { value: 'kick', label: '禁言并尝试撤回，通知主人复核' }
-]
+const governanceActionOptions = computed((): { value: GroupGovernanceRule['actionMode']; label: string }[] => [
+  { value: 'warn', label: s.value.settings.govActionWarn },
+  { value: 'mute', label: s.value.settings.govActionMute },
+  { value: 'kick', label: s.value.settings.govActionKick }
+])
 
-const bindingSections = [
+const bindingSections = computed(() => [
   {
-    kind: 'devicePersonas',
-    title: '设备节点绑定',
-    add: '添加设备绑定',
+    kind: 'devicePersonas' as const,
+    title: s.value.settings.bindDevicesTitle,
+    add: s.value.settings.bindDevicesAdd,
     target: '设备 ID',
     persona: '设备绑定人设',
     placeholder: '选择已配对设备，或输入设备 ID',
-    empty: '暂无设备绑定'
+    empty: s.value.settings.bindDevicesEmpty
   },
   {
-    kind: 'groupPersonas',
-    title: 'QQ 群聊绑定',
-    add: '添加群绑定',
+    kind: 'groupPersonas' as const,
+    title: s.value.settings.bindGroupsTitle,
+    add: s.value.settings.bindGroupsAdd,
     target: 'QQ 群号',
     persona: '群绑定人设',
     placeholder: '选择已接入群聊，或输入 QQ 群号',
-    empty: '暂无群聊绑定'
+    empty: s.value.settings.bindGroupsEmpty
   },
   {
-    kind: 'sessionPersonas',
-    title: 'Web 会话绑定',
-    add: '添加会话绑定',
+    kind: 'sessionPersonas' as const,
+    title: s.value.settings.bindSessionsTitle,
+    add: s.value.settings.bindSessionsAdd,
     target: '会话 ID',
     persona: '会话绑定人设',
     placeholder: '例如 default 或工作台中的 web-… 会话 ID',
-    empty: '暂无会话绑定，会话跟随全局默认'
+    empty: s.value.settings.bindSessionsEmpty
   }
-] as const
+])
 
 const defaultQqKernel: QqKernelSettings = {
   enabled: true,
@@ -186,35 +191,40 @@ const defaultQqKernel: QqKernelSettings = {
   defaultGroupExtensions: ['qq-media-relay', 'qq-dice'],
   groupPolicies: []
 }
-const qqKernelToggles = [
-  { key: 'enabled', label: '启用 QQ 对话' },
-  { key: 'ownerPrivateEnabled', label: 'QQ 本人私聊管家（共享记忆 / 控设备 / QQ 内审批）' },
-  { key: 'groupChatEnabled', label: '启用 QQ 群聊' }
-] as const
-const groupParticipationOptions: { value: QqGroupParticipationMode; label: string }[] = [
-  { value: 'lightweight_natural', label: '轻度自然参与（默认）' },
-  { value: 'addressed_only', label: '仅在被提及时参与' }
-]
+const qqKernelToggles = computed(() => [
+  { key: 'enabled' as const, label: s.value.settings.qqToggleEnabled },
+  { key: 'ownerPrivateEnabled' as const, label: s.value.settings.qqToggleOwnerPrivate },
+  { key: 'groupChatEnabled' as const, label: s.value.settings.qqToggleGroupChat }
+])
+const groupParticipationOptions = computed((): { value: QqGroupParticipationMode; label: string }[] => [
+  { value: 'lightweight_natural', label: s.value.settings.qqModeNatural },
+  { value: 'addressed_only', label: s.value.settings.qqModeAddressed }
+])
 const { capabilityName, riskLabel } = usePluginLabels()
 const riskTagTypes = {
   L0_READ: 'info',
   L1_SAFE_WRITE: 'warning',
   L2_CONFIRM_REQUIRED: 'error'
 } as const
-const mcpTransportOptions = (['http', 'sse', 'stdio'] as const).map((value) => ({
-  value,
-  label: value
-}))
+const mcpTransportOptions = computed(() =>
+  (['http', 'sse', 'stdio'] as const).map((value) => ({
+    value,
+    label: s.value.settings.transportLabels[value]
+  }))
+)
 const mcpRiskOptions = computed(() => Object.keys(riskTagTypes).map((value) => ({ value, label: riskLabel(value) })))
-const mcpTrustLabels = { owner: '本人私域', public: '公开群聊' } as const
-const mcpTrustOptions = Object.entries(mcpTrustLabels).map(([value, label]) => ({ value, label }))
-const mcpStates = {
-  ready: { label: '就绪', type: 'success' },
-  connecting: { label: '连接中', type: 'info' },
-  retrying: { label: '重试中', type: 'warning' },
-  unavailable: { label: '不可用', type: 'error' },
-  disabled: { label: '已停用', type: 'default' }
-} as const
+const mcpTrustLabels = computed(() => ({
+  owner: s.value.settings.mcpTrustOwner,
+  public: s.value.settings.mcpTrustPublic
+}))
+const mcpTrustOptions = computed(() => Object.entries(mcpTrustLabels.value).map(([value, label]) => ({ value, label })))
+const mcpStates = computed(() => ({
+  ready: { label: s.value.settings.mcpStateReady, type: 'success' as const },
+  connecting: { label: s.value.settings.mcpStateConnecting, type: 'info' as const },
+  retrying: { label: s.value.settings.mcpStateRetrying, type: 'warning' as const },
+  unavailable: { label: s.value.settings.mcpStateUnavailable, type: 'error' as const },
+  disabled: { label: s.value.settings.mcpStateDisabled, type: 'default' as const }
+}))
 const channelKinds: ChannelDraft['channel'][] = [
   'webhook',
   'bark',
@@ -231,6 +241,18 @@ const store = useJarvisSettingsStore()
 const { loading, snapshot: liveSnapshot } = store
 const baseline = ref('')
 const dirty = computed(() => !!draft.value && JSON.stringify(draft.value) !== baseline.value)
+const dirtyCount = computed(() => {
+  if (!draft.value || !baseline.value) return 0
+  try {
+    const base = JSON.parse(baseline.value) as Record<string, unknown>
+    const current = draft.value as unknown as Record<string, unknown>
+    return Object.keys(current).filter(
+      (key) => JSON.stringify(current[key]) !== JSON.stringify(base[key])
+    ).length
+  } catch {
+    return dirty.value ? 1 : 0
+  }
+})
 useUnsavedGuard(() => dirty.value)
 const quietWarning = computed(() => {
   const hours = draft.value?.quietHours
@@ -251,13 +273,14 @@ const saved = ref(false)
 const pushReceipts = shallowRef<readonly MobilePushDeliveryReceipt[]>()
 const pushError = ref('')
 const mountedExtensions = shallowRef<CapabilityExtensionManifest[]>([])
+const extensionsError = ref('')
 const extensionIds = computed(() => mountedExtensions.value.map(({ id }) => id))
 const defaultExtensionIds = computed(() => new Set(draft.value?.qqKernel.defaultGroupExtensions))
 const extensionOptions = computed(() =>
   mountedExtensions.value.map(({ id, name }) => ({ value: id, label: name }))
 )
 const availablePersonas = shallowRef<readonly JarvisPersonaOption[]>([
-  { id: 'default', name: '希洛' }
+  { id: 'default', name: 'Hespera' }
 ])
 const knownDevices = useOpsResource((signal) =>
   showsSection('personas') ? fetchJarvisDevices({ signal }) : Promise.resolve([])
@@ -407,6 +430,84 @@ function governanceRuleDraft(rule: GroupGovernanceRule): GovernanceRuleDraft {
 
 function addGovernanceRule() {
   draft.value?.groupGovernance.rules.push(governanceRuleDraft(defaultGovernanceRule))
+}
+
+async function removeGovernanceRule(index: number) {
+  const rule = draft.value?.groupGovernance.rules[index]
+  if (!rule) return
+  const confirmed = await confirmAction({
+    title: s.value.settings.deleteRuleTitle,
+    message: fmt(s.value.settings.deleteRuleMsg, { id: rule.groupId || `#${index + 1}` }),
+    confirmText: s.value.common.delete,
+    cancelText: s.value.common.cancel,
+    danger: true
+  })
+  if (confirmed) draft.value?.groupGovernance.rules.splice(index, 1)
+}
+
+async function removeGroupPolicy(index: number) {
+  const policy = draft.value?.qqKernel.groupPolicies[index]
+  if (!policy) return
+  const confirmed = await confirmAction({
+    title: s.value.settings.deletePolicyTitle,
+    message: fmt(s.value.settings.deletePolicyMsg, { id: policy.groupId || `#${index + 1}` }),
+    confirmText: s.value.common.delete,
+    cancelText: s.value.common.cancel,
+    danger: true
+  })
+  if (confirmed) draft.value?.qqKernel.groupPolicies.splice(index, 1)
+}
+
+async function removeChannel(index: number) {
+  const channel = draft.value?.pushChannels[index]
+  if (!channel) return
+  const confirmed = await confirmAction({
+    title: s.value.settings.deleteChannelTitle,
+    message: fmt(s.value.settings.deleteChannelMsg, {
+      name: channel.name || channel.id || `#${index + 1}`
+    }),
+    confirmText: s.value.common.delete,
+    cancelText: s.value.common.cancel,
+    danger: true
+  })
+  if (confirmed) draft.value?.pushChannels.splice(index, 1)
+}
+
+async function removeMcpServer(index: number) {
+  const server = draft.value?.mcpServers[index]
+  if (!server) return
+  const confirmed = await confirmAction({
+    title: s.value.settings.deleteMcpTitle,
+    message: fmt(s.value.settings.deleteMcpMsg, {
+      name: server.name || `#${index + 1}`
+    }),
+    confirmText: s.value.common.delete,
+    cancelText: s.value.common.cancel,
+    danger: true
+  })
+  if (confirmed) draft.value?.mcpServers.splice(index, 1)
+}
+
+function discardDraft() {
+  if (settingsSnapshot.value) {
+    applySnapshot(settingsSnapshot.value)
+    problem.value = ''
+    saved.value = false
+  }
+}
+
+async function reloadWithConfirm() {
+  if (dirty.value || conflict.value) {
+    const confirmed = await confirmAction({
+      title: s.value.common.unsavedConfirmTitle,
+      message: s.value.common.unsavedConfirmMessage,
+      confirmText: s.value.common.unsavedConfirmOk,
+      cancelText: s.value.common.cancel,
+      danger: true
+    })
+    if (!confirmed) return
+  }
+  await load(true)
 }
 
 function addPersonaBindingRow(kind: PersonaBindingKind) {
@@ -743,11 +844,17 @@ async function loadMountedExtensions() {
   const controller = new AbortController()
   extensionsController = controller
   loadingExtensions.value = true
+  extensionsError.value = ''
   try {
     const { available, extensions } = await fetchMountedExtensions({ signal: controller.signal })
     if (!controller.signal.aborted) mountedExtensions.value = available ? extensions : []
-  } catch {
-    if (!controller.signal.aborted) mountedExtensions.value = []
+  } catch (cause) {
+    if (!controller.signal.aborted) {
+      mountedExtensions.value = []
+      if (!(cause instanceof ApiError && cause.status === 404)) {
+        extensionsError.value = fmt(s.value.settings.extensionsLoadError, { error: errorText(cause) })
+      }
+    }
   } finally {
     extensionsController = undefined
     loadingExtensions.value = false
@@ -839,6 +946,7 @@ async function save() {
     if (leaving) return
     applySnapshot(snapshot)
     saved.value = true
+    toast.success(s.value.settings.savedHint)
     emit('saved')
     if (showsSection('mcp') && (snapshot.mcpServers || props.section === 'mcp')) {
       void loadMcpServers()
@@ -860,13 +968,17 @@ async function save() {
 
 async function sendTestPush() {
   if (busy.value) return
-  testingPush.value = true
   pushReceipts.value = undefined
+  if (dirty.value) {
+    pushError.value = s.value.settings.dirtyPushHint
+    return
+  }
+  testingPush.value = true
   pushError.value = ''
   try {
     const receipts = await testJarvisMobilePush({
-      title: 'Shiloh Hub 测试推送',
-      body: '这是一条推送渠道测试消息。',
+      title: s.value.settings.testPushTitle,
+      body: s.value.settings.testPushBody,
       severity: 'info'
     })
     if (!leaving) pushReceipts.value = receipts
@@ -909,7 +1021,7 @@ onBeforeUnmount(() => {
     />
     <NSpin v-if="loading && !draft" size="small" class="settings-loading" />
     <div v-if="draft" class="settings-body" :class="{ categorized }">
-      <nav v-if="categorized" class="settings-categories" aria-label="运行策略类别">
+      <nav v-if="categorized" class="settings-categories" :aria-label="s.settings.categoriesAria">
         <button
           v-for="category in runtimeCategories"
           :key="category.value"
@@ -921,8 +1033,8 @@ onBeforeUnmount(() => {
         </button>
       </nav>
       <div class="settings-blocks">
-        <section v-if="showsSection('governance')" class="settings-section" aria-label="群治理">
-          <h3 v-if="section === 'all'">群治理</h3>
+        <section v-if="showsSection('governance')" class="settings-section" :aria-label="s.settings.secGovernance">
+          <h3 v-if="section === 'all'">{{ s.settings.secGovernance }}</h3>
           <div class="settings-heading">
             <NFormItem label="启用事件驱动群治理">
               <NSwitch
@@ -931,10 +1043,10 @@ onBeforeUnmount(() => {
               />
             </NFormItem>
             <NButton size="small" secondary :disabled="busy" @click="addGovernanceRule">
-              新增群治理规则
+              {{ s.settings.addGovernanceRule }}
             </NButton>
           </div>
-          <p v-if="!draft.groupGovernance.rules.length" class="muted">暂无群治理规则</p>
+          <p v-if="!draft.groupGovernance.rules.length" class="muted">{{ s.settings.noGovernanceRules }}</p>
           <div
             v-for="(rule, index) in draft.groupGovernance.rules"
             :key="rule.rowKey"
@@ -1037,7 +1149,7 @@ onBeforeUnmount(() => {
               tertiary
               type="error"
               :disabled="busy"
-              @click="draft.groupGovernance.rules.splice(index, 1)"
+              @click="removeGovernanceRule(index)"
             >
               删除规则
             </NButton>
@@ -1048,7 +1160,7 @@ onBeforeUnmount(() => {
           class="settings-section"
           aria-labelledby="quiet-hours-title"
         >
-          <h3 id="quiet-hours-title">免打扰与安静时段</h3>
+          <h3 id="quiet-hours-title">{{ s.settings.secQuietHours }}</h3>
           <NFormItem label="免打扰">
             <NSwitch v-model:value="draft.doNotDisturb" aria-label="免打扰" />
           </NFormItem>
@@ -1087,7 +1199,7 @@ onBeforeUnmount(() => {
         </section>
 
         <section v-if="showsRuntime('schedule')" class="settings-section" aria-labelledby="memory-consolidation-title">
-          <h3 id="memory-consolidation-title">长期记忆整理</h3>
+          <h3 id="memory-consolidation-title">{{ s.settings.secMemory }}</h3>
           <NFormItem label="自动整理会话记忆">
             <NSwitch v-model:value="draft.memoryEnabled" aria-label="自动整理会话记忆" />
           </NFormItem>
@@ -1102,7 +1214,7 @@ onBeforeUnmount(() => {
           class="settings-section"
           aria-labelledby="qq-kernel-title"
         >
-          <h3 id="qq-kernel-title">QQ 对话与群聊策略</h3>
+          <h3 id="qq-kernel-title">{{ s.settings.secQq }}</h3>
           <div class="settings-grid">
             <NFormItem v-for="item in qqKernelToggles" :key="item.key" :label="item.label">
               <NSwitch v-model:value="draft.qqKernel[item.key]" :aria-label="item.label" />
@@ -1130,7 +1242,7 @@ onBeforeUnmount(() => {
             <NFormItem label="唤醒别名（逗号分隔）">
               <NInput
                 v-model:value="draft.qqKernel.wakeAliasesText"
-                placeholder="希洛, shiloh"
+                :placeholder="s.settings.wakeAliasPlaceholder"
                 :input-props="{ 'aria-label': '唤醒别名（逗号分隔）' }"
               />
             </NFormItem>
@@ -1138,25 +1250,25 @@ onBeforeUnmount(() => {
 
           <p class="muted">
             @
-            机器人、引用回复、句首叫名字或延续刚进行的对话均立即响应，不受冷却影响；名字在句中或句尾时会结合近期对话判断（如「咬咬希洛」）。防刷屏冷却与每小时上限仅限制无人点名时的主动插话，连续插话无人接茬时会自动收紧节奏并优先用表情表态。
+            机器人、引用回复、句首叫名字或延续刚进行的对话均立即响应，不受冷却影响；名字在句中或句尾时会结合近期对话判断（如「咬咬 Hespera」）。防刷屏冷却与每小时上限仅限制无人点名时的主动插话，连续插话无人接茬时会自动收紧节奏并优先用表情表态。
           </p>
 
           <header class="settings-heading">
-            <h4 id="default-group-extensions-title">默认群聊扩展包</h4>
+            <h4 id="default-group-extensions-title">{{ s.settings.subDefaultExtensions }}</h4>
             <div v-if="mountedExtensions.length" class="settings-actions">
               <NButton
                 size="tiny"
                 secondary
                 :disabled="busy || extensionIds.every((id) => defaultExtensionIds.has(id))"
                 @click="setDefaultGroupExtensions(extensionIds, true)"
-                >全部启用</NButton
+                >{{ s.settings.enableAll }}</NButton
               >
               <NButton
                 size="tiny"
                 secondary
                 :disabled="busy || !extensionIds.some((id) => defaultExtensionIds.has(id))"
                 @click="setDefaultGroupExtensions(extensionIds, false)"
-                >全部停用</NButton
+                >{{ s.settings.disableAll }}</NButton
               >
             </div>
             <NButton
@@ -1166,7 +1278,7 @@ onBeforeUnmount(() => {
               :disabled="busy"
               :loading="loadingExtensions"
               @click="loadMountedExtensions"
-              >加载扩展包</NButton
+              >{{ s.settings.loadExtensions }}</NButton
             >
           </header>
           <div
@@ -1194,12 +1306,13 @@ onBeforeUnmount(() => {
               </NTag>
             </div>
           </div>
-          <p v-else-if="!loadingExtensions" class="muted">暂无可用的扩展包</p>
+          <NAlert v-if="extensionsError" type="error">{{ extensionsError }}</NAlert>
+          <p v-else-if="!loadingExtensions && !mountedExtensions.length" class="muted">{{ s.settings.noExtensions }}</p>
 
           <header class="settings-heading">
-            <h4>单独群策略</h4>
+            <h4>{{ s.settings.subGroupPolicies }}</h4>
             <NButton size="tiny" secondary :disabled="busy" @click="addGroupPolicy"
-              >新增群策略</NButton
+              >{{ s.settings.addGroupPolicy }}</NButton
             >
           </header>
           <div
@@ -1262,7 +1375,7 @@ onBeforeUnmount(() => {
               secondary
               type="error"
               :disabled="busy"
-              @click="draft.qqKernel.groupPolicies.splice(index, 1)"
+              @click="removeGroupPolicy(index)"
               >删除群策略</NButton
             >
           </div>
@@ -1273,13 +1386,13 @@ onBeforeUnmount(() => {
           class="settings-section"
           aria-labelledby="persona-bindings-title"
         >
-          <h3 id="persona-bindings-title">人设绑定</h3>
-          <NFormItem class="default-persona" label="全局默认人设">
+          <h3 id="persona-bindings-title">{{ s.settings.secPersonas }}</h3>
+          <NFormItem class="default-persona" :label="s.settings.globalDefaultPersona">
             <NSelect
               v-model:value="draft.personaBindings.defaultPersonaId"
               :options="personaSelectOptions"
               :virtual-scroll="false"
-              aria-label="全局默认人设"
+              :aria-label="s.settings.globalDefaultPersona"
             />
           </NFormItem>
           <div v-for="binding in bindingSections" :key="binding.kind" class="binding-section">
@@ -1347,9 +1460,9 @@ onBeforeUnmount(() => {
           class="settings-section"
           aria-labelledby="mcp-settings-title"
         >
-          <h3 id="mcp-settings-title">MCP 工具生态</h3>
+          <h3 id="mcp-settings-title">{{ s.settings.secMcp }}</h3>
           <header class="settings-heading">
-            <h4>运行状态</h4>
+            <h4>{{ s.settings.subMcpStatus }}</h4>
             <NButton
               size="small"
               secondary
@@ -1357,12 +1470,12 @@ onBeforeUnmount(() => {
               :disabled="busy || Boolean(probingMcpServer)"
               @click="loadMcpServers"
             >
-              刷新状态
+              {{ s.settings.refreshStatus }}
             </NButton>
           </header>
           <NAlert v-if="mcpStatusError" type="error">{{ mcpStatusError }}</NAlert>
           <p v-else-if="mcpStatuses && !mcpStatuses.length && !loadingMcpServers" class="muted">
-            暂无 MCP 服务
+            {{ s.settings.noMcpServers }}
           </p>
           <ul v-if="mcpStatuses?.length" class="mcp-status-list">
             <li v-for="server in mcpStatuses" :key="server.name" class="settings-entry mcp-status">
@@ -1374,7 +1487,7 @@ onBeforeUnmount(() => {
                   :loading="probingMcpServer === server.name"
                   :disabled="busy || loadingMcpServers || Boolean(probingMcpServer)"
                   @click="probeMcpServer(server.name)"
-                  >探活</NButton
+                  >{{ s.settings.probeServer }}</NButton
                 >
               </header>
               <div class="settings-actions">
@@ -1392,14 +1505,14 @@ onBeforeUnmount(() => {
           </ul>
 
           <header class="settings-heading">
-            <h4>服务配置</h4>
+            <h4>{{ s.settings.subMcpConfig }}</h4>
             <NButton
               size="small"
               secondary
               :disabled="busy || draft.mcpServers.length >= 8"
               @click="addMcpServer"
             >
-              添加 MCP 服务
+              {{ s.settings.addMcpServer }}
             </NButton>
           </header>
           <div
@@ -1513,7 +1626,7 @@ onBeforeUnmount(() => {
               secondary
               type="error"
               :disabled="busy"
-              @click="draft.mcpServers.splice(index, 1)"
+              @click="removeMcpServer(index)"
             >
               删除
             </NButton>
@@ -1525,7 +1638,7 @@ onBeforeUnmount(() => {
           class="settings-section"
           aria-labelledby="voice-settings-title"
         >
-          <h3 id="voice-settings-title">全双工语音设置</h3>
+          <h3 id="voice-settings-title">{{ s.settings.secVoice }}</h3>
           <NFormItem label="启用全双工语音">
             <NSwitch v-model:value="draft.voice.enabled" aria-label="启用全双工语音" />
           </NFormItem>
@@ -1538,7 +1651,7 @@ onBeforeUnmount(() => {
           <NFormItem label="语音密钥环境变量名">
             <NInput
               v-model:value="draft.voice.apiKeyEnv"
-              placeholder="例如 JARVIS_VOICE_API_KEY"
+              :placeholder="s.settings.voiceKeyPlaceholder"
               :input-props="{
                 'aria-label': '语音密钥环境变量名',
                 autocomplete: 'off',
@@ -1592,10 +1705,10 @@ onBeforeUnmount(() => {
           aria-labelledby="push-channels-title"
         >
           <header class="settings-heading">
-            <h3 id="push-channels-title">手机推送渠道</h3>
-            <NButton size="small" secondary :disabled="busy" @click="addChannel">新增渠道</NButton>
+            <h3 id="push-channels-title">{{ s.settings.secPush }}</h3>
+            <NButton size="small" secondary :disabled="busy" @click="addChannel">{{ s.settings.addChannel }}</NButton>
           </header>
-          <p v-if="!draft.pushChannels.length" class="muted">暂无推送渠道</p>
+          <p v-if="!draft.pushChannels.length" class="muted">{{ s.settings.noPushChannels }}</p>
           <div
             v-for="(channel, index) in draft.pushChannels"
             :key="channel.rowKey"
@@ -1625,7 +1738,7 @@ onBeforeUnmount(() => {
             <NFormItem label="Token 环境变量名">
               <NInput
                 v-model:value="channel.tokenEnv"
-                placeholder="例如 JARVIS_PUSH_TOKEN"
+                :placeholder="s.settings.pushTokenPlaceholder"
                 :input-props="{
                   'aria-label': 'Token 环境变量名',
                   autocomplete: 'off',
@@ -1638,7 +1751,7 @@ onBeforeUnmount(() => {
               secondary
               type="error"
               :disabled="busy"
-              @click="draft.pushChannels.splice(index, 1)"
+              @click="removeChannel(index)"
               >删除渠道</NButton
             >
           </div>
@@ -1650,7 +1763,7 @@ onBeforeUnmount(() => {
               :loading="testingPush"
               :disabled="busy"
               @click="sendTestPush"
-              >发送测试推送</NButton
+              >{{ s.settings.sendTestPush }}</NButton
             >
           </div>
           <NAlert v-if="pushError" type="error">{{ pushError }}</NAlert>
@@ -1667,9 +1780,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="settings-footer">
-      <NAlert v-if="conflict" type="warning"
-        >设置版本已更新。请重新加载最新设置，再重新应用你的修改。</NAlert
-      >
+      <NAlert v-if="conflict" type="warning">{{ s.settings.conflictAlert }}</NAlert>
       <NAlert v-if="problem" type="error">{{ problem }}</NAlert>
       <div class="settings-actions">
         <NButton
@@ -1678,13 +1789,22 @@ onBeforeUnmount(() => {
           type="primary"
           :loading="saving"
           :disabled="busy || conflict || Boolean(quietWarning)"
-          >保存设置</NButton
+          >{{ s.settings.saveBtn }}</NButton
         >
-        <NButton secondary :loading="loading" :disabled="busy" @click="load(true)"
-          >重新加载</NButton
+        <NButton secondary :loading="loading" :disabled="busy" @click="reloadWithConfirm"
+          >{{ s.common.reload }}</NButton
         >
-        <small v-if="saved" class="muted" role="status">已保存</small>
+        <small v-if="saved" class="muted" role="status">{{ s.settings.saved }}</small>
       </div>
+      <SaveBar
+        v-if="draft"
+        :dirty="dirtyCount"
+        :saving="saving"
+        :disabled="busy || conflict || Boolean(quietWarning)"
+        :saved="saved ? s.settings.savedHint : undefined"
+        @save="save"
+        @discard="discardDraft"
+      />
     </div>
   </NForm>
 </template>

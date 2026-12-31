@@ -250,9 +250,9 @@ it('opens the memory tab and reloads after editing, forgetting or consolidating 
 
   expect(wrapper.get('.memory-text').text()).toBe(memory.content)
   expect(wrapper.get('.memory-text').find('strong').exists()).toBe(false)
-  expect(wrapper.get('.memory-card').text()).toContain('本人私域')
-  expect(wrapper.get('[aria-label="记忆信任域"]').text()).toContain('本人私域记忆')
-  expect(wrapper.text()).toContain('向量混合召回已启用 (text-embedding-3-small)')
+  expect(wrapper.get('.memory-card').text()).toContain('私密')
+  expect(wrapper.get('[aria-label="记忆可见范围"]').text()).toContain('本人私密')
+  expect(wrapper.text()).toContain('智能语义匹配已启用 (text-embedding-3-small)')
   await wrapper.get('input[aria-label="搜索长期记忆"]').setValue('茉莉 & 茶')
   await wrapper.get('form[role="search"]').trigger('submit')
   await flushPromises()
@@ -262,7 +262,8 @@ it('opens the memory tab and reloads after editing, forgetting or consolidating 
   await button(wrapper, '编辑').trigger('click')
   await wrapper.get('textarea[aria-label="记忆内容"]').setValue('喜欢绿茶')
   await wrapper.get('input[aria-label="标签（逗号分隔）"]').setValue('茶, 偏好')
-  await wrapper.get('input[aria-label="重要度"]').setValue('0.5')
+  await wrapper.get('input[aria-label="重要度百分比"]').setValue('50')
+  await wrapper.get('input[aria-label="重要度百分比"]').trigger('blur')
   await wrapper.get('form.memory-editor').trigger('submit')
   await flushPromises()
   expect(fetchImpl).toHaveBeenCalledWith(
@@ -301,7 +302,7 @@ it('opens the memory tab and reloads after editing, forgetting or consolidating 
   await flushPromises()
   expect(wrapper.text()).toContain('记忆整理适用于 Web 默认会话')
   expect(wrapper.findAll('button').some((candidate) => candidate.text() === '整理 Web 默认会话')).toBe(false)
-  await wrapper.get('input[aria-label="群聊范围标识"]').setValue('group-a')
+  await wrapper.get('input[aria-label="按群聊筛选"]').setValue('group-a')
   await wrapper.findAll('form.memory-search')[1]!.trigger('submit')
   await flushPromises()
   expect(fetchImpl).toHaveBeenLastCalledWith(

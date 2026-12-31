@@ -16,7 +16,7 @@ export function queryPath(path: string, query: Record<string, string | number | 
 
 export function createJarvisTransport({
   announceUnauthorizedAfterAbort = false,
-  missingStreamMessage = '接口未返回事件流'
+  missingStreamMessage = '实时连接暂时中断，请重试'
 } = {}) {
   async function request(path: string, init: RequestInit = {}, fetchImpl: typeof fetch = fetch) {
     const headers = new Headers(init.headers)
@@ -133,7 +133,7 @@ export function createJarvisTransport({
       if (signal?.aborted && !onAccepted) return
       if (!reader) throw new Error(missingStreamMessage)
       const mime = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase()
-      if (mime && mime !== 'text/event-stream') throw new Error('接口未返回 SSE 响应')
+      if (mime && mime !== 'text/event-stream') throw new Error('实时连接暂时中断，请重试')
       onAccepted?.()
 
       signal?.addEventListener('abort', cancel, { once: true })

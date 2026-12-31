@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { workspaceFeaturePath, workspaceFeatures, type WorkspaceFeature } from './lib/navigation'
 import JarvisChatPage from './pages/JarvisChatPage.vue'
 import OverviewDomain from './domains/overview/index.vue'
@@ -16,7 +16,12 @@ import ShilohMemoryPage from './pages/ShilohMemoryPage.vue'
 import ShilohChannelsPage from './pages/ShilohChannelsPage.vue'
 import ShilohModelsPage from './pages/ShilohModelsPage.vue'
 import PluginsPage from './pages/PluginsPage.vue'
-import { router } from './router'
+import { router, scrollToHashOrTop } from './router'
+
+afterEach(() => {
+  vi.useRealTimers()
+  document.body.innerHTML = ''
+})
 
 it('opens a full conversation and retains its session deep link', async () => {
   await router.push('/workspace/chat?session=default')
@@ -81,3 +86,55 @@ it.each(['/simulation', '/life', '/person-profiles', '/trusteeship', '/style', '
     expect(router.currentRoute.value.path).toBe('/')
   }
 )
+
+it('scrolls to an existing hash anchor and applies a temporary highlight class', async () => {
+  vi.useFakeTimers()
+  const section = document.createElement('section')
+  section.id = 'transport-security'
+  const scrollIntoView = vi.fn()
+  section.scrollIntoView = scrollIntoView
+  document.body.appendChild(section)
+
+  const result = await scrollToHashOrTop('#transport-security')
+  expect(result).toBe(false)
+  expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ behavior: 'smooth', block: 'start' })
+  expect(section.classList.contains('hash-target-highlight')).toBe(true)
+
+  vi.advanceTimersByTime(1800)
+  expect(section.classList.contains('hash-target-highlight')).toBe(false)
+})
+
+it('waits briefly for async hash anchor elements before scrolling', async () => {
+  vi.useFakeTimers()
+  const pending = scrollToHashOrTop('#desktop-companion')
+  vi.advanceTimersByTime(150)
+
+  const section = document.createElement('section')
+  section.id = 'desktop-companion'
+  const scrollIntoView = vi.fn()
+  section.scrollIntoView = scrollIntoView
+  document.body.appendChild(section)
+
+  vi.advanceTimersByTime(50)
+  await expect(pending).resolves.toBe(false)
+  expect(scrollIntoView).toHaveBeenCalledOnce()
+  expect(section.classList.contains('hash-target-highlight')).toBe(true)
+})
+
+it('falls back to scrolling to top when a hash target never renders', async () => {
+  vi.useFakeTimers()
+  const pending = scrollToHashOrTop('#missing-anchor')
+  vi.advanceTimersByTime(550)
+  await expect(pending).resolves.toEqual({ top: 0 })
+})
+
+it('returns top 0 synchronously when route has no hash', () => {
+  type ScrollTo = Parameters<NonNullable<typeof router.options.scrollBehavior>>[0]
+  type ScrollFrom = Parameters<NonNullable<typeof router.options.scrollBehavior>>[1]
+  const result = router.options.scrollBehavior?.(
+    { ...router.resolve('/overview'), name: undefined } as unknown as ScrollTo,
+    { ...router.resolve('/'), name: undefined } as unknown as ScrollFrom,
+    null
+  )
+  expect(result).toEqual({ top: 0 })
+})

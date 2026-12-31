@@ -1,4 +1,4 @@
-import { Boxes, BrainCircuit, FolderGit2, House, ListTodo, MessageSquare, Monitor, Puzzle, Radio, Settings } from 'lucide-vue-next'
+import { Activity, Boxes, BrainCircuit, FolderGit2, House, ListTodo, MessageSquare, MessagesSquare, Monitor, Puzzle, Radio, Settings } from 'lucide-vue-next'
 import type { MessageArguments, MessageKey } from '../shared-ui/i18n'
 
 type LabelKey = { [Key in MessageKey]: MessageArguments<Key> extends [] ? Key : never }[MessageKey]
@@ -29,11 +29,9 @@ export const navigationSections: { label: LabelKey; links: NavLink[] }[] = [
   {
     label: 'workbench.resources',
     links: [
+      { to: '/devices', label: 'nav.devices', icon: Monitor },
+      { to: '/channels', label: 'workbench.channels', icon: MessagesSquare },
       { to: '/projects', label: 'workbench.projects', icon: FolderGit2 },
-      { to: '/devices', label: 'workbench.mesh', icon: Monitor, children: [
-        { to: '/devices', label: 'nav.devices' },
-        { to: '/channels', label: 'workbench.channels' }
-      ] },
       { to: '/models', label: 'workbench.pool', icon: Boxes, children: [
         { to: '/models', label: 'workbench.accounts' },
         { to: '/tokens', label: 'workbench.usage' }
@@ -44,7 +42,10 @@ export const navigationSections: { label: LabelKey; links: NavLink[] }[] = [
       ] }
     ]
   },
-  { label: 'workbench.plugins', links: [{ to: '/plugins', label: 'workbench.management', icon: Puzzle }] }
+  { label: 'workbench.plugins', links: [
+    { to: '/plugins', label: 'workbench.management', icon: Puzzle },
+    { to: '/observe', label: 'nav.observe', icon: Activity },
+  ] }
 ]
 
 export const settingsLink: NavLink = { to: '/settings', label: 'nav.settings', icon: Settings }

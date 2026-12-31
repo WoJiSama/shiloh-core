@@ -2,6 +2,7 @@
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { CircleCheck, FolderGit2, GitBranch, Plus, RefreshCw } from 'lucide-vue-next'
 import { authState } from '../../lib/api'
+import { confirmAction } from '../../lib/confirmDialog'
 import { RawContent, useUiPreferences } from '../../shared-ui'
 import { post, publicError, useDomainResource } from '../resource'
 import { projectPath, projectTag, type ProjectInventory } from './projects'
@@ -23,6 +24,7 @@ const workspaceSlots = computed(() => data.value?.slots.filter(slot => slot.proj
 const busy = ref(false)
 const actionError = shallowRef<unknown>()
 const dialog = ref<HTMLDialogElement>()
+const dialogOpen = ref(false)
 const form = reactive({ kind: 'workspace', projectId: '', assetRepositoryId:'', repositoryIds: [] as string[], repositoryId: '', remote: '', basis: '', baseline:'', location: '', confirmed: false })
 const candidates = ref<string[]>([])
 const canClone = ref(false)
@@ -71,10 +73,18 @@ function openProposal(kind: 'facts' | 'lesson') {
   form.kind = kind
   actionError.value = undefined
   cleanup.value = undefined
+  dialogOpen.value = true
   dialog.value?.showModal()
 }
-function decideProposal(item: Proposal, decision: 'approve' | 'reject') {
-  if (!window.confirm(decision === 'approve' ? say('批准此提案？','Approve this proposal?') : say('拒绝此提案？','Reject this proposal?'))) return
+async function decideProposal(item: Proposal, decision: 'approve' | 'reject') {
+  const confirmed = await confirmAction({
+    title: decision === 'approve' ? t('common.approve') : t('common.reject'),
+    message: decision === 'approve' ? say('批准此提案？','Approve this proposal?') : say('拒绝此提案？','Reject this proposal?'),
+    confirmText: decision === 'approve' ? t('common.approve') : t('common.reject'),
+    cancelText: t('common.cancel'),
+    danger: decision === 'reject',
+  })
+  if (!confirmed) return
   return perform(async () => {
     try {
       await post(projectPath, { action:'decideWorkspaceProposal', proposalId:item.proposalId, decision, confirmed:true }, ['experience'])
@@ -84,8 +94,15 @@ function decideProposal(item: Proposal, decision: 'approve' | 'reject') {
     } finally { await refreshReview() }
   })
 }
-function expireSlots() {
-  if (!window.confirm(say('按设置的保留期限清理所有项目中符合条件的干净工作树？','Expire eligible clean worktrees across all projects using the configured retention period?'))) return
+async function expireSlots() {
+  const confirmed = await confirmAction({
+    title: say('清理工作树','Expire worktrees'),
+    message: say('按设置的保留期限清理所有项目中符合条件的干净工作树？','Expire eligible clean worktrees across all projects using the configured retention period?'),
+    confirmText: t('common.confirm'),
+    cancelText: t('common.cancel'),
+    danger: true,
+  })
+  if (!confirmed) return
   return perform(async () => {
     const { expired } = await post<{ expired: string[] }>(projectPath, { action:'expireCleanSlots' }, [projectTag])
     resultNotice.value = expired.length
@@ -102,6 +119,7 @@ function initialize(slotId:string) {
   initialized.value = false
   Object.assign(context, {rules:'',architecture:'',toolMemory:'',taskContext:''})
   cleanup.value = undefined
+  dialogOpen.value = true
   dialog.value?.showModal()
 }
 interface CleanupPreview {
@@ -114,6 +132,17 @@ interface CleanupPreview {
 const cleanup = shallowRef<CleanupPreview>()
 const archive = ref(true)
 
+function closeDialog() {
+  if (dialog.value?.open) dialog.value.close()
+  dialogOpen.value = false
+  actionError.value = undefined
+}
+
+function onDialogClose() {
+  dialogOpen.value = false
+  actionError.value = undefined
+}
+
 function open(kind: 'workspace' | 'repository' | 'binding', repositoryId = '', location = '') {
   Object.assign(form, { kind, projectId: '', assetRepositoryId:'', repositoryIds: [], repositoryId, remote: '', basis: '', baseline:'', location, confirmed: false })
   actionError.value = undefined
@@ -121,6 +150,7 @@ function open(kind: 'workspace' | 'repository' | 'binding', repositoryId = '', l
   canClone.value = false
   initialized.value = false
   cleanup.value = undefined
+  dialogOpen.value = true
   dialog.value?.showModal()
 }
 
@@ -165,7 +195,7 @@ function submit() {
       const { slotId, token } = cleanup.value
       await post(projectPath, { action: 'applyCleanup', slotId, token, archive: archive.value }, [projectTag])
     }
-    dialog.value?.close()
+    closeDialog()
   })
 }
 
@@ -181,11 +211,18 @@ function scan() {
   })
 }
 
-function clone(repositoryId: string) {
-  if ((canScan.value && !canClone.value) || !window.confirm(say('确认将此远程仓库克隆到托管缓存？','Clone this remote repository into the managed cache?')))return
+async function clone(repositoryId: string) {
+  if (canScan.value && !canClone.value) return
+  const confirmed = await confirmAction({
+    title: say('克隆远程仓库','Clone repository'),
+    message: say('确认将此远程仓库克隆到托管缓存？','Clone this remote repository into the managed cache?'),
+    confirmText: t('common.confirm'),
+    cancelText: t('common.cancel'),
+  })
+  if (!confirmed) return
   return perform(async()=>{
     await post(projectPath,{action:'cloneRepository',repositoryId,confirmed:true},[projectTag])
-    dialog.value?.close()
+    closeDialog()
   })
 }
 function preview(slotId: string) {
@@ -194,6 +231,7 @@ function preview(slotId: string) {
     cleanup.value = result
     archive.value = true
     form.kind = 'cleanup'
+    dialogOpen.value = true
     dialog.value?.showModal()
   })
 }
@@ -225,7 +263,7 @@ const dialogTitle = computed(() => ({
         <button class="domain-button" data-tone="brand" type="button" v-if="canManageWorkspace" data-testid="project-new" :disabled="!data" @click="open('workspace')"><Plus :size="15" />{{ say('新建项目组', 'New workspace') }}</button>
       </div>
     </header>
-    <p v-if="error || actionError && !dialog?.open" class="domain-error" role="alert">{{ publicError(locale, error ?? actionError) }}</p>
+    <p v-if="error || actionError && !dialogOpen" class="domain-error" role="alert">{{ publicError(locale, error ?? actionError) }}</p>
     <p v-if="resultNotice" role="status" class="domain-muted">{{ resultNotice }}</p>
     <p v-if="loading && !data" class="domain-muted" role="status">{{ t('common.loading') }}</p>
     <div class="domain-columns">
@@ -309,7 +347,7 @@ const dialogTitle = computed(() => ({
         </article>
       </div>
     </div>
-    <dialog ref="dialog" class="sh-card project-dialog" :aria-label="dialogTitle">
+    <dialog ref="dialog" class="domain-dialog project-dialog" :aria-label="dialogTitle" @close="onDialogClose" @cancel="onDialogClose">
       <form class="domain-section" @submit.prevent="submit">
         <h2>{{ dialogTitle }}</h2>
         <p v-if="actionError" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
@@ -378,7 +416,7 @@ const dialogTitle = computed(() => ({
         </template>
         <div class="domain-actions">
           <button class="domain-button" data-tone="brand" type="submit" data-testid="project-submit" :disabled="busy || form.kind === 'workspace' && !form.repositoryIds.length">{{ form.kind==='facts' || form.kind==='lesson' ? say('提交审核','Submit for review') : t(cleanup ? 'common.confirm' : 'common.save') }}</button>
-          <button class="domain-button" type="button" @click="dialog?.close()">{{ t('common.cancel') }}</button>
+          <button class="domain-button" type="button" @click="closeDialog">{{ t('common.cancel') }}</button>
         </div>
       </form>
     </dialog>
@@ -390,8 +428,7 @@ const dialogTitle = computed(() => ({
 .repository-row { flex-wrap:wrap; border:1px solid var(--sh-border); border-radius:8px; padding:11px; }
 .repository-row > div { min-width:0; }
 .slot-detail { padding-top:8px; }
-.project-dialog { width:min(530px,calc(100% - 30px)); color:var(--sh-text); padding:0; }
-.project-dialog::backdrop { background:rgb(15 23 42 / 55%); }
+.project-dialog { width:min(530px,calc(100% - 30px)); }
 .project-dialog fieldset { border:1px solid var(--sh-border); border-radius:8px; }
 .cleanup-files { max-height:180px; overflow:auto; overflow-wrap:anywhere; }
 </style>

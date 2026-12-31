@@ -76,13 +76,65 @@ test('workspace sessions filter recall, paginate and require explicit vector bac
     await wrapper.findAll('button').find(button => button.text() === '下一页')?.trigger('click')
     await flushPromises()
     expect(fetcher.mock.calls.at(-1)?.[0]).toBe(`${pathname}?trustDomain=owner&offset=50&sessionId=ws-first`)
-    await wrapper.findAll('button').find(button => button.text() === '补齐向量')?.trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '补齐索引')?.trigger('click')
     expect(fetcher.mock.calls.some(([url]) => String(url).endsWith('/backfill'))).toBe(false)
     await wrapper.findAll('button').find(button => button.text() === '确认补齐')?.trigger('click')
     await flushPromises()
     const backfill = fetcher.mock.calls.find(([url]) => String(url).endsWith('/backfill'))
     expect(backfill?.[1]?.method).toBe('POST')
     expect(JSON.parse(String(backfill?.[1]?.body))).toEqual({ confirmed: true, sessionId: 'ws-first' })
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+test('missing focused memory shows clear notice and offers one-click view all reset', async () => {
+  const fetcher = vi.fn<typeof fetch>(async () => respond([]))
+  vi.stubGlobal('fetch', fetcher)
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/memory', component: ShilohMemoryPage }] })
+  await router.push('/memory?id=deleted-memory')
+  const wrapper = mount(NMessageProvider, {
+    slots: { default: () => h(ShilohMemoryPage) }, global: { plugins: [router], stubs: { teleport: true } }
+  })
+  try {
+    await flushPromises()
+    expect(wrapper.text()).toContain('未找到指定记忆，可能已被删除或已过期')
+    await wrapper.findAll('button').find(button => button.text() === '查看全部记忆')?.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query.id).toBeUndefined()
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+test('edits importance as percentage (0-100) and converts back to 0-1 on save', async () => {
+  const activeEntry = { ...entry, status: 'active' as const, importance: 0.75 }
+  const fetcher = vi.fn<typeof fetch>(async (request, init) => {
+    const url = new URL(String(request), 'http://localhost')
+    if (init?.method === 'PUT') {
+      const body = JSON.parse(String(init.body))
+      expect(body.importance).toBe(0.4)
+      return Response.json({ memory: { ...activeEntry, importance: 0.4 } })
+    }
+    return url.pathname === pathname ? respond([activeEntry]) : Response.json({ memory: activeEntry })
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/memory', component: ShilohMemoryPage }] })
+  await router.push('/memory')
+  const wrapper = mount(NMessageProvider, {
+    slots: { default: () => h(ShilohMemoryPage) }, global: { plugins: [router], stubs: { teleport: true } }
+  })
+  try {
+    await flushPromises()
+    expect(wrapper.text()).toContain('重要度 75%')
+    await wrapper.findAll('button').find(button => button.text() === '编辑')?.trigger('click')
+    await flushPromises()
+    const input = wrapper.get('input[aria-label="重要度百分比"]')
+    expect((input.element as HTMLInputElement).value).toBe('75')
+    await input.setValue('40')
+    await wrapper.get('form.memory-editor').trigger('submit')
+    await flushPromises()
+    expect(fetcher.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true)
   } finally {
     wrapper.unmount()
   }

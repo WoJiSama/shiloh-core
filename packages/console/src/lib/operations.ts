@@ -68,9 +68,21 @@ const apiErrorMessages = new Map([
   ['conflict', '当前状态与操作冲突，请刷新后重试。'],
   ['forbidden_text', '内容未通过安全检查，请修改后重试。'],
   ['forbidden', '当前账号无权执行此操作。'],
+  ['permission_denied', '当前账号无权执行此操作。'],
   ['unauthorized', '登录状态已失效，请重新登录。'],
+  ['session_expired', '登录状态已过期，请重新登录。'],
   ['not_found', '找不到所请求的记录或功能。'],
+  ['method_not_allowed', '当前接口不支持此操作。'],
   ['unavailable', '服务暂不可用，请稍后重试。'],
+  ['service_unavailable', '服务暂不可用，请稍后重试。'],
+  ['bad_gateway', '服务网关响应异常，请稍后重试。'],
+  ['gateway_timeout', '服务响应超时，请稍后重试。'],
+  ['internal_error', '服务内部出现异常，请稍后重试。'],
+  ['rate_limited', '操作过于频繁，请稍后再试。'],
+  ['too_many_requests', '操作过于频繁，请稍后再试。'],
+  ['timeout', '请求超时，请检查网络连接后重试。'],
+  ['request_timeout', '请求超时，请检查网络连接后重试。'],
+  ['network_error', '网络连接失败，请检查服务是否在线后重试。'],
   ['body_too_large', '提交的内容过大，请缩减后重试。'],
   ['request_failed', '请求失败，请稍后重试。'],
   ['commit_outcome_unknown', '无法确认保存结果，请重新加载并核对当前状态。'],
@@ -78,9 +90,40 @@ const apiErrorMessages = new Map([
   ['configuration_recovery_required', '配置需要恢复。请完成恢复后再试。']
 ])
 
+const networkErrorPattern =
+  /\b(?:failed to fetch|networkerror|load failed|fetch failed|econnrefused|err_network|err_internet_disconnected|network request failed)\b/i
+const timeoutErrorPattern =
+  /\b(?:aborterror|timeouterror|timed?\s*out|request timeout|the operation was aborted|the user aborted a request)\b/i
+const rawCodePattern = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/
+const rawStackOrTypeErrorPattern = /^(?:(?:Type|Syntax|Reference|Range|URI|Eval)Error:|[\s\S]*\n\s+at\s+)/
+const httpStatusPattern = /^(?:HTTP\s*)?([45]\d{2})(?:\s+[A-Za-z][A-Za-z\s-]*)?$/
+
 export function errorText(error: unknown) {
-  const message = error instanceof Error ? error.message : String(error)
-  return apiErrorMessages.get(message) ?? message
+  const name = error instanceof Error ? error.name : ''
+  const message = (error instanceof Error ? error.message : String(error ?? '')).trim()
+  if (!message) {
+    if (name === 'AbortError' || name === 'TimeoutError') return '请求超时，请检查网络连接后重试。'
+    return '操作未完成，请稍后重试。'
+  }
+  const mapped = apiErrorMessages.get(message)
+  if (mapped) return mapped
+  if (name === 'AbortError' || name === 'TimeoutError' || timeoutErrorPattern.test(message)) {
+    return '请求超时，请检查网络连接后重试。'
+  }
+  if (networkErrorPattern.test(message)) {
+    return '网络连接失败，请检查服务是否在线后重试。'
+  }
+  const httpMatch = httpStatusPattern.exec(message)
+  if (httpMatch) {
+    return `请求未完成（状态码 ${httpMatch[1]}），请稍后重试。`
+  }
+  if (rawCodePattern.test(message)) {
+    return '操作未完成，请刷新状态或稍后重试。'
+  }
+  if (rawStackOrTypeErrorPattern.test(message)) {
+    return '操作遇到异常，请刷新页面或稍后重试。'
+  }
+  return message
 }
 export function count(value: number | undefined) {
   return (value ?? 0).toLocaleString('zh-CN')

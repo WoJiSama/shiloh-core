@@ -8,10 +8,12 @@ import JarvisSettingsPanel from '../components/JarvisSettingsPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ShilohGroupGovernancePanel from '../components/ShilohGroupGovernancePanel.vue'
 import { workspaceFeatureEntries, workspaceFeaturePath } from '../lib/navigation'
+import { useShilohText } from '../lib/shilohI18n'
 import { capability, workspace } from '../lib/workspace'
 import { connectionStateLabel, statusLabel } from '../lib/workspaceModel'
 import { accountReference, namedId } from '../lib/workspaceNames'
 
+const { s, fmt } = useShilohText()
 const data = workspace.data
 const entries = workspaceFeatureEntries('/channels').filter(([feature]) => feature !== 'groups')
 const tabs = ['overview', 'qq-kernel', 'governance'] as const
@@ -26,15 +28,15 @@ function selectTab(tab: string | number) {
 
 <template>
   <div class="page-stack">
-    <PageHeader title="渠道与群聊" description="管理 QQ 登录、群聊规则与渠道功能。" />
+    <PageHeader :title="s.pages.channelsTitle" :description="s.pages.channelsDesc" />
     <NTabs class="domain-tabs" type="line" :value="activeTab" @update:value="selectTab">
-      <NTabPane name="overview" tab="连接与群功能" display-directive="show:lazy">
+      <NTabPane name="overview" :tab="s.pages.channelTabOverview" display-directive="show:lazy">
         <div class="page-stack">
           <section class="panel">
             <div class="panel-heading">
-              <h2>平台连接</h2>
+              <h2>{{ s.pages.platformConnections }}</h2>
               <RouterLink to="/connections" class="panel-link">
-                管理连接 <ArrowUpRight :size="16" aria-hidden="true" />
+                {{ s.pages.manageConnections }} <ArrowUpRight :size="16" aria-hidden="true" />
               </RouterLink>
             </div>
             <HostReadiness />
@@ -48,7 +50,7 @@ function selectTab(tab: string | number) {
                 <strong>{{ namedId(connection.id, connection.name) }}</strong>
                 <small
                   >{{ accountReference(connection.account) }} ·
-                  {{ connection.conversationCount }} 个会话</small
+                  {{ fmt(s.pages.conversationsSuffix, { count: connection.conversationCount }) }}</small
                 >
               </span>
               <span class="status-label">
@@ -57,7 +59,7 @@ function selectTab(tab: string | number) {
               </span>
             </RouterLink>
             <p v-if="!data?.connections.length" class="empty-note">
-              {{ data ? '尚无平台连接' : '暂时无法读取渠道连接' }}
+              {{ data ? s.pages.noConnections : s.pages.cannotReadConnections }}
             </p>
           </section>
           <div class="resource-grid">
@@ -68,7 +70,7 @@ function selectTab(tab: string | number) {
               class="panel resource-card"
             >
               <div class="panel-heading">
-                <h2>{{ feature === 'conversation' ? '对话设置' : item.label }}</h2>
+                <h2>{{ feature === 'conversation' ? s.pages.conversationSettings : item.label }}</h2>
                 <ArrowUpRight :size="16" aria-hidden="true" />
               </div>
               <p>{{ item.hint }}</p>
@@ -82,12 +84,12 @@ function selectTab(tab: string | number) {
           </div>
         </div>
       </NTabPane>
-      <NTabPane name="qq-kernel" tab="QQ 群策略" display-directive="show:lazy">
-        <section class="panel" aria-label="QQ 群策略">
+      <NTabPane name="qq-kernel" :tab="s.pages.channelTabQqKernel" display-directive="show:lazy">
+        <section class="panel" :aria-label="s.pages.channelTabQqKernel">
           <JarvisSettingsPanel section="qq" />
         </section>
       </NTabPane>
-      <NTabPane name="governance" tab="事件驱动群治理" display-directive="show:lazy">
+      <NTabPane name="governance" :tab="s.pages.channelTabGovernance" display-directive="show:lazy">
         <ShilohGroupGovernancePanel />
       </NTabPane>
     </NTabs>

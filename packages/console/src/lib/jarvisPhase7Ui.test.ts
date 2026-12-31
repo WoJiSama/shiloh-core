@@ -229,7 +229,7 @@ describe('QQ kernel settings', () => {
 
     await selectOption(section, '默认群聊参与模式', '轻度自然参与（默认）')
     expect(section.text()).toContain(
-      '@ 机器人、引用回复、句首叫名字或延续刚进行的对话均立即响应，不受冷却影响；名字在句中或句尾时会结合近期对话判断（如「咬咬希洛」）。防刷屏冷却与每小时上限仅限制无人点名时的主动插话，连续插话无人接茬时会自动收紧节奏并优先用表情表态。'
+      '@ 机器人、引用回复、句首叫名字或延续刚进行的对话均立即响应，不受冷却影响；名字在句中或句尾时会结合近期对话判断（如「咬咬 Hespera」）。防刷屏冷却与每小时上限仅限制无人点名时的主动插话，连续插话无人接茬时会自动收紧节奏并优先用表情表态。'
     )
     const cooldown = section.get<HTMLInputElement>('input[aria-label="主动插话防刷屏冷却（秒）"]')
     expect(cooldown.element.value).toBe('15.5')
@@ -248,9 +248,11 @@ describe('QQ kernel settings', () => {
     await selectOption(group, '为本群启用的扩展', 'QQ Dice')
     await selectOption(group, '为本群停用的扩展', 'QQ Games')
     await button(section, '新增群策略').trigger('click')
+    vi.stubGlobal('confirm', vi.fn(() => true))
     await button(section.get('[role="group"][aria-label="群策略 3"]'), '删除群策略').trigger(
       'click'
     )
+    await flushPromises()
 
     await button(wrapper, '保存设置').trigger('click')
     await flushPromises()

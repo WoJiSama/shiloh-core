@@ -6,6 +6,7 @@ import HubEnrollmentPanel from '../components/HubEnrollmentPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import ShilohDevicePanel from '../components/ShilohDevicePanel.vue'
 import { authState } from '../lib/api'
+import { copyText } from '../lib/copyText'
 import { fetchJarvisDevices, revokeJarvisDevice, type JarvisDeviceSummary } from '../lib/jarvisApi'
 import { fetchJarvisPersonas, fetchJarvisSettings } from '../lib/preferencesApi'
 import { errorText, useOpsResource } from '../lib/operations'
@@ -48,7 +49,7 @@ const revoking = reactive(new Set<string>())
 const message = useMessage()
 
 function personaLabel(id: string) {
-  return personaNames.value.get(id) ?? (id === 'default' ? '希洛' : id)
+  return personaNames.value.get(id) ?? (id === 'default' ? 'Hespera' : id)
 }
 
 async function revoke(device: JarvisDeviceSummary) {
@@ -73,19 +74,16 @@ async function revoke(device: JarvisDeviceSummary) {
 }
 
 async function copyPairingCode(code: string) {
-  try {
-    await navigator.clipboard.writeText(code)
-    message.success('已复制配对码')
-  } catch {
-    message.error('无法复制配对码，可选中后手动复制。')
-  }
+  const ok = await copyText(code)
+  if (ok) message.success('已复制配对码')
+  else message.error('无法复制配对码，可选中后手动复制。')
 }
 </script>
 
 <template>
   <div class="page-stack">
     <PageHeader
-      :title="showLegacyPanel ? '设备与任务' : '设备接入与传输'"
+      :title="showLegacyPanel ? '设备管理' : '设备接入与传输'"
       :description="
         showLegacyPanel
           ? '管理配对设备、OTA 升级与跨设备任务。'

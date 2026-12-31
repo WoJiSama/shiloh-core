@@ -10,6 +10,7 @@ import DevelopmentPanel from '../components/DevelopmentPanel.vue'
 import QuotaStatus from '../components/QuotaStatus.vue'
 import TaskSessionCard from '../components/TaskSessionCard.vue'
 import { errorText, useOpsResource } from '../lib/operations'
+import { useUiPreferences } from '../shared-ui'
 import {
   fetchTaskCenter,
   getSessionKey,
@@ -20,6 +21,9 @@ import {
 } from '../lib/taskCenterApi'
 
 const { data, error, loading, refresh, updatedAt } = useOpsResource(fetchTaskCenter)
+const { locale } = useUiPreferences()
+const isEn = computed(() => locale.value === 'en-US')
+const tr = (zh: string, en: string) => (isEn.value ? en : zh)
 const dialog = useDialog()
 const busy = ref(false)
 const actionError = ref('')
@@ -41,15 +45,15 @@ const keyFields = [
   ['profileId', '配置档案 ID'],
   ['sessionId', '会话 ID']
 ] as const
-const statusLabels: Record<CenterTask['status'], string> = {
-  pending: '待审批',
-  queued: '排队中',
-  running: '执行中',
-  succeeded: '已成功',
-  failed: '已失败',
-  unknown: '结果未知',
-  cancelled: '已取消'
-}
+const statusLabels = computed<Record<CenterTask['status'], string>>(() => ({
+  pending: tr('待审批', 'Pending approval'),
+  queued: tr('排队中', 'Queued'),
+  running: tr('执行中', 'Running'),
+  succeeded: tr('已成功', 'Succeeded'),
+  failed: tr('已失败', 'Failed'),
+  unknown: tr('结果未知', 'Unknown'),
+  cancelled: tr('已取消', 'Cancelled')
+}))
 const statusTypes = {
   pending: 'warning',
   queued: 'info',
@@ -169,7 +173,7 @@ function submitIndex() {
 }
 
 function formatTime(value: number) {
-  return new Date(value).toLocaleString('zh-CN')
+  return new Date(value).toLocaleString(locale.value)
 }
 const workspacePolicy = 'git-l2-v1'
 </script>
@@ -177,46 +181,46 @@ const workspacePolicy = 'git-l2-v1'
 <template>
   <div class="page-stack task-center">
     <PageHeader
-      title="任务与会话"
-      description="审批跨设备任务、核对执行回执，按会话管理内容与模型授权。"
+      :title="tr('任务与会话', 'Tasks & Sessions')"
+      :description="tr('审批跨设备任务、核对执行回执，按会话管理内容与模型授权。', 'Approve cross-device tasks, verify receipts, and manage session access.')"
     >
       <template #actions>
-        <span v-if="updatedAt" class="muted">更新于 {{ updatedAt }}</span>
-        <NButton :loading="loading" :disabled="busy" @click="refresh">刷新</NButton>
+        <span v-if="updatedAt" class="muted">{{ tr('更新于', 'Updated') }} {{ updatedAt }}</span>
+        <NButton :loading="loading" :disabled="busy" @click="refresh">{{ tr('刷新', 'Refresh') }}</NButton>
       </template>
     </PageHeader>
-    <NAlert v-if="error && data" type="error" title="刷新失败">{{ error }}</NAlert>
-    <NAlert v-if="actionError" type="error" title="操作失败">{{ actionError }}</NAlert>
+    <NAlert v-if="error && data" type="error" :title="tr('刷新失败', 'Refresh failed')">{{ error }}</NAlert>
+    <NAlert v-if="actionError" type="error" :title="tr('操作失败', 'Action failed')">{{ actionError }}</NAlert>
     <NAlert v-else-if="actionNotice" type="success" role="status">{{ actionNotice }}</NAlert>
     <PageState :loading="loading && !data" :error="!data ? error : ''" @retry="refresh">
       <template v-if="data">
-        <div class="metrics" aria-label="任务与会话概览">
+        <div class="metrics" :aria-label="tr('任务与会话概览', 'Tasks and sessions summary')">
           <div>
-            <span>待审批</span><strong>{{ pending }}</strong>
+            <span>{{ tr('待审批', 'Pending approval') }}</span><strong>{{ pending }}</strong>
           </div>
           <div>
-            <span>结果未知</span><strong>{{ unknown }}</strong>
+            <span>{{ tr('结果未知', 'Unknown') }}</span><strong>{{ unknown }}</strong>
           </div>
           <div>
-            <span>已索引会话</span><strong>{{ data.sessions.length }}</strong>
+            <span>{{ tr('已索引会话', 'Indexed sessions') }}</span><strong>{{ data.sessions.length }}</strong>
           </div>
         </div>
         <NTabs v-model:value="tab" type="line" animated>
-          <NTabPane name="tasks" tab="任务中心">
+          <NTabPane name="tasks" :tab="tr('任务中心', 'Task Center')">
             <section class="results" aria-label="任务中心">
               <div class="toolbar">
-                <p class="muted">按执行状态查找任务，展开查看尝试和证据。</p>
+                <p class="muted">{{ tr('按执行状态查找任务，展开查看尝试和证据。', 'Filter tasks by status and expand to inspect attempts and receipts.') }}</p>
                 <label
-                  >状态
+                  >{{ tr('状态', 'Status') }}
                   <select v-model="statusFilter">
-                    <option value="all">全部</option>
+                    <option value="all">{{ tr('全部', 'All') }}</option>
                     <option v-for="(label, status) in statusLabels" :key="status" :value="status">
                       {{ label }}
                     </option>
                   </select>
                 </label>
               </div>
-              <NEmpty v-if="!tasks.length" description="暂无符合条件的任务" />
+              <NEmpty v-if="!tasks.length" :description="tr('暂无符合条件的任务', 'No matching tasks')" />
               <NCard v-for="task in tasks" :key="task.taskId" size="small">
                 <div class="item-heading">
                   <div>
@@ -358,7 +362,7 @@ const workspacePolicy = 'git-l2-v1'
               </NCard>
             </section>
           </NTabPane>
-          <NTabPane name="sessions" tab="会话中心" display-directive="if">
+          <NTabPane name="sessions" :tab="tr('会话中心', 'Sessions')" display-directive="if">
             <section class="results" aria-label="会话中心">
               <NCard size="small" title="发现本机会话">
                 <p class="muted">在已授权的本地导出文件中查找会话。</p>
@@ -411,21 +415,21 @@ const workspacePolicy = 'git-l2-v1'
               />
             </section>
           </NTabPane>
-          <NTabPane name="evaluations" tab="评测报告" display-directive="if">
+          <NTabPane name="evaluations" :tab="tr('评测报告', 'Evaluations')" display-directive="if">
             <EvaluationReport />
           </NTabPane>
-          <NTabPane name="automation" tab="事件规则" display-directive="if">
+          <NTabPane name="automation" :tab="tr('事件规则', 'Automation')" display-directive="if">
             <AutomationPanel />
           </NTabPane>
-          <NTabPane name="repairs" tab="修复与版本诊断" display-directive="if">
+          <NTabPane name="repairs" :tab="tr('修复与版本诊断', 'Repairs & Diagnostics')" display-directive="if">
             <RepairPanel @change="refresh" />
           </NTabPane>
-          <NTabPane name="review" tab="代码评审" display-directive="if">
+          <NTabPane name="review" :tab="tr('代码评审', 'Code Review')" display-directive="if">
             <DevelopmentPanel @change="refresh" />
           </NTabPane>
-          <NTabPane name="quota" tab="额度与档案" display-directive="if">
+          <NTabPane name="quota" :tab="tr('额度与档案', 'Quota & Profiles')" display-directive="if">
             <QuotaStatus v-if="data.quota" :summary="data.quota" />
-            <NEmpty v-else description="尚无额度记录" />
+            <NEmpty v-else :description="tr('尚无额度记录', 'No quota records yet')" />
           </NTabPane>
         </NTabs>
       </template>

@@ -14,6 +14,8 @@ import {
 } from '../lib/workspaceModel'
 import { accountLabel, conversationLabel, namedId } from '../lib/workspaceNames'
 import PageHeader from '../components/PageHeader.vue'
+import { useShilohText } from '../lib/shilohI18n'
+const { s, locale } = useShilohText()
 const route = useRoute(),
   router = useRouter(),
   data = workspace.data
@@ -84,7 +86,14 @@ const actionNames = { contact: '联系', reserve: '预约登记', research: '检
   'profile-like': '给资料点赞', emoji: '发表情包' }
 const actionStates = { pending: '待回执', confirmed: '已确认', failed: '失败', unknown: '待核实' }
 const engineeringStates = { queued: '等待开发工作器', running: '开发工作器处理中', confirmed: '结果已记录', failed: '失败', unknown: '结果待核实' }
-const beijingTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Shanghai' })
+const beijingTime = computed(
+  () =>
+    new Intl.DateTimeFormat(locale.value, {
+      dateStyle: 'short',
+      timeStyle: 'short',
+      timeZone: 'Asia/Shanghai'
+    })
+)
 const selection = computed(() => {
   try {
     return {
@@ -184,11 +193,11 @@ watch(
               初始人设「{{ agent.personaName }}」。在「自我与记忆」中查看她现在的档案。
             </p>
             <details class="technical-details">
-              <summary>技术详情</summary>
+              <summary>{{ s.common.technicalDetails }}</summary>
               <dl>
-                <dt>agentId</dt>
+                <dt>{{ s.pages.robotAgentIdLabel }}</dt>
                 <dd>{{ agent.id }}</dd>
-                <dt>personaId</dt>
+                <dt>{{ s.pages.robotPersonaIdLabel }}</dt>
                 <dd>{{ agent.personaId }}</dd>
               </dl>
             </details>

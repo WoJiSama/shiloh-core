@@ -394,7 +394,7 @@ describe('standalone observation page', () => {
   })
   it('loads one independent summary without rendering legacy 48-hour statistics', async () => {
     const wrapper = await page()
-    expect(api).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(api).mock.calls.filter(([path]) => String(path).startsWith('/api/observe/'))).toHaveLength(1)
     expect(wrapper.text()).not.toContain('近 48 小时')
     expect(wrapper.text()).toContain('记录数不等于聊天回合数')
     expect(wrapper.findAll('[data-event-id]')).toHaveLength(4)
@@ -405,7 +405,7 @@ describe('standalone observation page', () => {
   })
   it('filters the returned records by complete account and real outcome', async () => {
     const wrapper = await page(),
-      filters = wrapper.findAllComponents(NSelect)
+      filters = wrapper.get('.events-panel').findAllComponents(NSelect)
     filters[1].vm.$emit('update:value', JSON.stringify(['qq', 'global', '10002']))
     await flushPromises()
     expect(
@@ -493,7 +493,7 @@ describe('standalone observation page', () => {
     expect(wrapper.find('[aria-busy="true"]').exists()).toBe(true)
     workspace.mode.value = 'standalone'
     await flushPromises()
-    expect(api).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(api).mock.calls.filter(([path]) => String(path).startsWith('/api/observe/'))).toHaveLength(1)
   })
   it('retains the existing plugin observation response and page', async () => {
     workspace.mode.value = 'legacy'
@@ -516,6 +516,6 @@ describe('standalone observation page', () => {
     const wrapper = await page()
     expect(wrapper.text()).toContain('近 48 小时归档')
     expect(wrapper.find('.standalone-observe').exists()).toBe(false)
-    expect(api).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(api).mock.calls.filter(([path]) => String(path).startsWith('/api/observe/'))).toHaveLength(1)
   })
 })

@@ -202,9 +202,8 @@ describe('Devices domain pet toggle and 1-click approval', () => {
       await flushPromises()
       const banner = page.get('[data-testid="pending-approval-banner"]')
       const bannerCheckbox = banner.get('[data-testid="enable-pet-on-approve"]')
-      const listCheckbox = page.get('[data-testid="enrollment-enable-pet-on-approve"]')
       expect((bannerCheckbox.element as HTMLInputElement).checked).toBe(true)
-      expect((listCheckbox.element as HTMLInputElement).checked).toBe(true)
+      expect(page.find('[data-testid="enrollment-enable-pet-on-approve"]').exists()).toBe(false)
       expect(banner.text()).toContain('Also enable desktop companion controls')
 
       await banner.get('input.device-code-input').setValue('482910')
@@ -269,7 +268,7 @@ describe('Devices domain pet toggle and 1-click approval', () => {
       await flushPromises()
       const banner = page.get('[data-testid="pending-approval-banner"]')
       await banner.get('[data-testid="enable-pet-on-approve"]').setValue(false)
-      expect((page.get('[data-testid="enrollment-enable-pet-on-approve"]').element as HTMLInputElement).checked).toBe(false)
+      expect(page.find('[data-testid="enrollment-enable-pet-on-approve"]').exists()).toBe(false)
 
       await banner.get('input.device-code-input').setValue('123456')
       await banner.get('form').trigger('submit')
@@ -653,11 +652,12 @@ describe('Devices domain pet toggle and 1-click approval', () => {
       expect(history.text()).not.toContain('Active MacBook')
       expect(history.text()).not.toContain('Fresh iMac')
 
-      const enrollmentCard = page.findAll('.domain-columns-even > article')[1]
-      const activeHeadings = enrollmentCard
-        .findAll(':scope > .device-row h3')
+      const fleetCard = page.get('[data-testid="device-fleet-card"]')
+      const activeHeadings = fleetCard
+        .findAll('[data-testid="device-item"] h3')
         .map((el) => el.text())
-      expect(activeHeadings).toEqual(['Active MacBook', 'Fresh iMac'])
+      expect(activeHeadings).toEqual(['Active MacBook'])
+      expect(page.get('[data-testid="pending-approval-banner"]').text()).toContain('Fresh iMac')
 
       const timedOutRow = history.findAll('.device-row-history').find((row) => row.text().includes('Timed Out Pending'))
       expect(timedOutRow?.text()).toContain('Expired')
@@ -666,6 +666,83 @@ describe('Devices domain pet toggle and 1-click approval', () => {
       await flushPromises()
       expect(history.get('summary').text()).toBe('历史记录（4 条已撤销或已过期）')
       expect(page.text()).toContain('已连接桌面管家（尚未配置本机工作流目录）')
+    } finally {
+      page.unmount()
+    }
+  })
+
+  it('keeps Add Device downloads and invitations inside the Add Device dialog instead of crowding the main device list', async () => {
+    const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/api/enrollment/invite' && init?.method === 'POST') {
+        return new Response(JSON.stringify({
+          deepLink: 'shiloh://enroll?token=test-token',
+          bootstrap: { expiresAt: Date.now() + 180_000 },
+        }))
+      }
+      if (path === '/api/device-nodes') {
+        return new Response(JSON.stringify({
+          sshReady: true,
+          upgradeReady: false,
+          nodes: [
+            {
+              deviceId: 'node-desktop-1',
+              name: 'My Mac',
+              transport: 'workflow',
+              platform: 'macos',
+              online: true,
+              workflowReady: true,
+              busy: false,
+              capabilities: [],
+              status: 'online',
+            },
+          ],
+        }))
+      }
+      if (path === '/api/enrollment') {
+        return new Response(JSON.stringify({
+          managedBy: 'platform',
+          self: { deviceId: 'hub', name: 'Hub', kind: 'HubSelfNode', environment: 'process' },
+          endpoint: 'https://hub.example.com',
+          devices: [
+            {
+              deviceId: 'node-desktop-1',
+              name: 'My Mac',
+              platform: 'macos',
+              kind: 'Desktop',
+              status: 'approved',
+              expiresAt: Date.now() + 60_000,
+              createdAt: Date.now(),
+              online: true,
+            },
+          ],
+        }))
+      }
+      if (path === '/api/platform/pet') {
+        return new Response(JSON.stringify({ deviceIds: [] }))
+      }
+      return new Response('{}', { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetch)
+    useUiPreferences().setLocale('en-US')
+    const page = await mountDevices()
+    try {
+      await flushPromises()
+      const fleet = page.get('[data-testid="device-fleet-card"]')
+      expect(fleet.text()).toContain('My Mac')
+      expect(fleet.text()).toContain('Revoke access')
+      expect(fleet.text()).not.toContain('Download Desktop Client')
+
+      const dialog = page.get('[data-testid="add-device-dialog"]')
+      expect(dialog.attributes('open')).toBeUndefined()
+
+      await page.get('[data-testid="open-add-device"]').trigger('click')
+      await flushPromises()
+      expect(dialog.attributes('open')).toBeDefined()
+      expect(dialog.text()).toContain('Download Desktop Client')
+
+      await dialog.get('[data-testid="generate-invite-btn"]').trigger('click')
+      await flushPromises()
+      expect(dialog.get('[data-testid="device-invite-result"]').text()).toContain('shiloh://enroll?token=test-token')
     } finally {
       page.unmount()
     }

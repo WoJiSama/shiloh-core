@@ -26,12 +26,21 @@ it('translates raw console errors and preserves existing descriptions', () => {
   const codes = [
     'invalid_request', 'version_conflict', 'conflict', 'forbidden_text', 'forbidden',
     'unauthorized', 'not_found', 'unavailable', 'body_too_large', 'request_failed',
-    'commit_outcome_unknown', 'candidate_stale', 'configuration_recovery_required'
+    'commit_outcome_unknown', 'candidate_stale', 'configuration_recovery_required',
+    'method_not_allowed', 'rate_limited', 'timeout', 'network_error', 'internal_error'
   ]
   for (const code of codes) expect(errorText(new Error(code))).toMatch(/\p{Script=Han}/u)
   expect(errorText('version_conflict')).toBe('数据已更新，请重新加载后再保存。')
   expect(errorText(new Error('此设备已经断开。'))).toBe('此设备已经断开。')
   expect(errorText('unexpected details')).toBe('unexpected details')
+  expect(errorText(new TypeError('Failed to fetch'))).toContain('网络连接失败')
+  expect(errorText(new Error('NetworkError when attempting to fetch resource.'))).toContain('网络连接失败')
+  expect(errorText(new Error('Load failed'))).toContain('网络连接失败')
+  expect(errorText(new DOMException('The operation was aborted', 'AbortError'))).toContain('请求超时')
+  expect(errorText(new DOMException('Timed out', 'TimeoutError'))).toContain('请求超时')
+  expect(errorText(new Error('HTTP 502 Bad Gateway'))).toContain('502')
+  expect(errorText(new Error('unmapped_backend_code'))).toBe('操作未完成，请刷新状态或稍后重试。')
+  expect(errorText(new Error('TypeError: Cannot read properties of undefined'))).toBe('操作遇到异常，请刷新页面或稍后重试。')
 })
 
 describe('operations request lifecycle', () => {

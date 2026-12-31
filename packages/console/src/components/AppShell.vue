@@ -6,6 +6,7 @@ import { ArrowUpRight, ImagePlus, Check, ChevronDown, ChevronRight, Command, Key
   LockKeyhole, LogOut, Menu, MessageSquare, MessagesSquare, Moon, MoreHorizontal, Monitor, PanelLeft,
   Search, Settings, ShieldCheck, Sparkles, Sun, Zap } from 'lucide-vue-next'
 import { api, authState, clearToken } from '../lib/api'
+import { confirmAction } from '../lib/confirmDialog'
 import { useOpsResource } from '../lib/operations'
 import {
   identities,
@@ -46,7 +47,10 @@ const menuOpen = ref(false),
   compact = ref(false),
   searchOpen = ref(false),
   query = ref(''),
+  selectedIndex = ref(0),
   searchInput = ref<InstanceType<typeof NInput> | null>(null)
+const buildInfo = typeof __CONSOLE_BUILD__ !== 'undefined' ? __CONSOLE_BUILD__.revision : ''
+const buildAt = typeof __CONSOLE_BUILD__ !== 'undefined' ? __CONSOLE_BUILD__.at : ''
 const platformToolDialog = ref<InstanceType<typeof PlatformToolDialog>>()
 const workflowDraftDialog = ref<InstanceType<typeof WorkflowDraftDialog>>()
 const accounts = ref<any[]>([]),
@@ -55,15 +59,27 @@ const accounts = ref<any[]>([]),
   oldPassword = ref(''),
   newPassword = ref(''),
   passwordError = ref('')
-const extras = computed(() => ([
-  ['/workspace/chat','chatTools'], ['/personas','profiles'], ['/tasks/automation','automation'], ['/devices/access','access'],
-  ['/models/providers','integration'], ['/plugins/extensions','extension'], ['/memory','history'], ['/channels','connections']
-] as const).map(([path,key])=>({path, label:t(`shell.${key}`), icon: ArrowUpRight, hint:t('shell.more')})))
+const extras = computed(() => {
+  const base: { path: string; label: string; icon: typeof ArrowUpRight; hint: string }[] = ([
+    ['/workspace/chat','chatTools'], ['/personas','profiles'], ['/tasks/automation','automation'], ['/devices/access','access'],
+    ['/models/providers','integration'], ['/plugins/extensions','extension'], ['/memory','history'], ['/channels','connections']
+  ] as const).map(([path,key])=>({path, label:t(`shell.${key}`), icon: ArrowUpRight, hint:t('shell.more')}))
+  if (authState?.value?.identity?.role === 'owner') {
+    base.push({ path: '/members', label: t('nav.members'), icon: ShieldCheck, hint: t('shell.more') })
+  }
+  return base
+})
 const navLinks = [...navigationSections.flatMap((section) => section.links.flatMap(link => [link, ...(link.children ?? [])])), settingsLink]
 const primary = computed(() => [...new Map(navLinks.map(link => [link.to, link])).values()].map(link => ({
-  path: link.to, label: t(link.label), icon: link.icon ?? ArrowUpRight, hint: 'Shiloh'
+  path: link.to, label: t(link.label), icon: link.icon ?? ArrowUpRight, hint: 'Hespera'
 })))
-const shortcuts = computed(() => [...primary.value, ...extras.value, ...(compatible ? pages : [])])
+const shortcuts = computed(() => {
+  const seen = new Map<string, { path: string; label: string; icon: any; hint: string }>()
+  for (const item of [...primary.value, ...extras.value, ...(compatible ? pages : [])]) {
+    if (!seen.has(item.path)) seen.set(item.path, item)
+  }
+  return [...seen.values()]
+})
 const active = computed(() => shortcuts.value.find(item => (route.query.view && item.path === route.path + '?view=' + route.query.view) || item.path === route.fullPath)
   ?? shortcuts.value.find(item => item.path === (route.path === '/' && !compatible ? '/overview' : route.path)))
 const popup = ref<'permission' | 'options'>()
@@ -99,7 +115,13 @@ async function setMode(mode: ExecutionMode) {
   const current = policy?.data.value
   if (!current || !policy || modeBusy.value) return
   if (current.mode === mode) { popup.value = undefined; return }
-  if (mode === 'fast' && !window.confirm(t('workbench.turboDescription'))) return
+  if (mode === 'fast' && !(await confirmAction({
+    title: t('workbench.turbo'),
+    message: t('workbench.turboDescription'),
+    confirmText: t('common.confirm'),
+    cancelText: t('common.cancel'),
+    danger: true,
+  }))) return
   modeBusy.value = true
   try {
     policy.data.value = await post<Policy>('/api/platform/policy', {
@@ -125,21 +147,25 @@ const results = computed(() => {
       .map((item) => ({
         path: '/robots',
         label: botLabel(item.account, item.nickname),
-        hint: '机器人账号',
+        hint: t('shell.robotAccount'),
         icon: MessagesSquare
       })),
     ...identities.value.groups.map((group) => ({
       path: '/groups?group=' + group.id,
       label: groupLabel(group.id),
-      hint: '群聊',
+      hint: t('shell.groupChat'),
       icon: MessagesSquare
     }))
   ]
   const q = query.value.trim().toLowerCase()
   return choices.filter((item) => !q || `${item.label} ${item.hint}`.toLowerCase().includes(q))
 })
+watch([results, searchOpen], () => {
+  selectedIndex.value = 0
+})
 function search() {
   query.value = ''
+  selectedIndex.value = 0
   searchOpen.value = true
   if (!compatible) return
   api('/api/overview/accounts')
@@ -147,6 +173,23 @@ function search() {
       accounts.value = data.accounts || []
     })
     .catch(() => {})
+}
+function onSearchKeydown(event: KeyboardEvent) {
+  const total = results.value.length
+  if (!total) return
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    selectedIndex.value = (selectedIndex.value + 1) % total
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    selectedIndex.value = (selectedIndex.value - 1 + total) % total
+  } else if (event.key === 'Enter') {
+    const item = results.value[selectedIndex.value]
+    if (item) {
+      event.preventDefault()
+      choose(item.path)
+    }
+  }
 }
 function keydown(event: KeyboardEvent) {
   if (event.key === 'Escape') popup.value = undefined
@@ -166,7 +209,7 @@ async function logout() {
     clearToken()
     emit('logout')
   } catch (e) {
-    message.error((e as Error).message)
+    message.error(publicError(locale.value, e))
   }
 }
 async function changePassword() {
@@ -189,7 +232,7 @@ async function changePassword() {
     clearToken()
     emit('logout')
   } catch (e) {
-    passwordError.value = (e as Error).message
+    passwordError.value = publicError(locale.value, e)
   } finally {
     passwordBusy.value = false
   }
@@ -203,7 +246,7 @@ watch(
   () => {
     menuOpen.value = false
     popup.value = undefined
-    document.title = `${active.value?.label || 'Shiloh'} · Shiloh`
+    document.title = `${active.value?.label || 'Hespera'} · Hespera`
   },
   { immediate: true }
 )
@@ -225,20 +268,20 @@ onBeforeUnmount(() => {
   <div class="console-shell sh-console" :data-compact="compact || undefined">
     <aside class="desktop-sidebar">
       <div class="sidebar-brand">
-        <RouterLink to="/overview" class="brand" aria-label="Shiloh"><span class="brand-mark"><HesperaMark /></span><span class="brand-label">Shiloh</span></RouterLink>
+        <RouterLink to="/overview" class="brand" aria-label="Hespera"><span class="brand-mark"><HesperaMark /></span><span class="brand-label">Hespera</span></RouterLink>
         <button class="top-action sidebar-toggle" type="button" :aria-label="t(compact ? 'workbench.expand' : 'workbench.collapse')" @click="compact = !compact"><PanelLeft :size="16" /></button>
       </div>
       <ConsoleSidebar :compact="compact" :badges="badges" :pins="pins" />
       <footer class="sidebar-footer">
         <RouterLink v-if="authState?.identity?.role==='owner'" class="nav-item" to="/members" :title="t('nav.members')" :aria-label="t('nav.members')"><ShieldCheck :size="17" /><span class="brand-label">{{ t('nav.members') }}</span></RouterLink>
         <RouterLink class="nav-item" to="/settings" :title="t('nav.settings')" :aria-label="t('nav.settings')"><Settings :size="17" /><span class="brand-label">{{ t('nav.settings') }}</span></RouterLink>
-        <small class="build-info">v3.5.0</small>
+        <small v-if="buildInfo" class="build-info" :title="buildAt">{{ buildInfo }}</small>
       </footer>
     </aside>
     <div class="workspace">
       <header class="workspace-topbar">
         <NButton quaternary circle class="mobile-menu-button" :aria-label="t('shell.menu')" @click="menuOpen=true"><Menu :size="20"/></NButton>
-        <div class="breadcrumbs"><span>Shiloh</span><ChevronRight :size="14"/><strong>{{active?.label}}</strong></div>
+        <div class="breadcrumbs"><span>Hespera</span><ChevronRight :size="14"/><strong>{{active?.label}}</strong></div>
         <div ref="tools" class="topbar-tools">
           <button v-if="policy" type="button" class="top-action mode-button" :data-mode="currentMode.id" :aria-expanded="popup === 'permission'"
             :aria-label="t('workbench.permissions')" @click="togglePopup('permission')">
@@ -264,7 +307,7 @@ onBeforeUnmount(() => {
               <Monitor :size="17" />{{ t('workbench.desktopSettings') }}
             </RouterLink>
             <button v-if="!compatible" type="button" class="popover-row" @click="popup=undefined; platformToolDialog?.open('tools.search')">
-              <ImagePlus :size="17" />{{ locale==='zh-CN' ? '运行工具' : 'Run a tool' }}
+              <ImagePlus :size="17" />{{ t('shell.runTool') }}
             </button>
             <button v-if="authState?.username" type="button" class="popover-row" @click="popup=undefined; passwordOpen=true"><KeyRound :size="17" />{{t('shell.changePassword')}}</button>
             <button type="button" class="popover-row" @click="logout"><LogOut :size="17" />{{t('shell.logout')}}</button>
@@ -283,7 +326,7 @@ onBeforeUnmount(() => {
     <NDrawer v-model:show="menuOpen" placement="left" :width="260">
       <NDrawerContent closable>
         <template #header>
-          <span class="drawer-brand"><span class="brand-mark"><HesperaMark /></span><span>Shiloh</span></span>
+          <span class="drawer-brand"><span class="brand-mark"><HesperaMark /></span><span>Hespera</span></span>
         </template>
         <ConsoleSidebar :badges="badges" :pins="pins" @navigate="menuOpen=false" />
         <RouterLink v-if="authState?.identity?.role==='owner'" class="nav-item" to="/members" @click="menuOpen=false"><ShieldCheck :size="17" />{{ t('nav.members') }}</RouterLink>
@@ -301,24 +344,34 @@ onBeforeUnmount(() => {
         v-model:value="query"
         :placeholder="t('shell.search')"
         clearable
+        @keydown="onSearchKeydown"
         ><template #prefix><Search :size="16" /></template
       ></NInput>
-      <div class="search-results">
+      <div class="search-results" role="listbox">
         <button v-if="!compatible" type="button" data-testid="command-workflow-draft" @click="searchOpen=false; workflowDraftDialog?.open(query)">
-          <Sparkles :size="17" /><span>{{ locale === 'zh-CN' ? '生成工作流草稿' : 'Generate workflow draft' }}</span><ArrowUpRight :size="15" />
+          <Sparkles :size="17" /><span>{{ t('shell.workflowDraft') }}</span><ArrowUpRight :size="15" />
         </button>
         <template v-if="!compatible">
           <button type="button" @click="searchOpen=false; platformToolDialog?.open('tools.search',query)">
-            <Search :size="17" /><span>{{ locale==='zh-CN' ? '搜索' : 'Search with tools' }}</span><ArrowUpRight :size="15" />
+            <Search :size="17" /><span>{{ t('shell.toolSearch') }}</span><ArrowUpRight :size="15" />
           </button>
           <button type="button" @click="searchOpen=false; platformToolDialog?.open('tools.images.generation',query)">
-            <ImagePlus :size="17" /><span>{{ locale==='zh-CN' ? '生成图像' : 'Generate image' }}</span><ArrowUpRight :size="15" />
+            <ImagePlus :size="17" /><span>{{ t('shell.genImage') }}</span><ArrowUpRight :size="15" />
           </button>
           <button type="button" @click="searchOpen=false; platformToolDialog?.open('tools.images.edit',query)">
-            <ImagePlus :size="17" /><span>{{ locale==='zh-CN' ? '编辑图像' : 'Edit image' }}</span><ArrowUpRight :size="15" />
+            <ImagePlus :size="17" /><span>{{ t('shell.editImage') }}</span><ArrowUpRight :size="15" />
           </button>
         </template>
-        <button v-for="result in results" :key="result.path" @click="choose(result.path)">
+        <button
+          v-for="(result, index) in results"
+          :key="`${result.path}:${result.label}`"
+          type="button"
+          role="option"
+          :aria-selected="index === selectedIndex"
+          :class="{ 'is-selected': index === selectedIndex }"
+          @mouseenter="selectedIndex = index"
+          @click="choose(result.path)"
+        >
           <component :is="result.icon" :size="17" /><span
             >{{ result.label }}<small>{{ result.hint }}</small></span
           ><ArrowUpRight :size="15" />
@@ -365,9 +418,9 @@ onBeforeUnmount(() => {
 [data-compact] .brand-label { display:none; }
 [data-compact] .sidebar-footer .nav-item { justify-content:center; padding:6px 0; }
 .workspace-content { min-width:0; }
-.insecure-http-banner { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:8px 16px; background:#fef3c7; color:#78350f; border-bottom:1px solid #f59e0b; font-size:12px; }
-.insecure-http-banner a { color:inherit; font-weight:650; text-decoration:underline; white-space:nowrap; }
-[data-theme='dark'] .insecure-http-banner { background:#451a03; color:#fde68a; border-bottom-color:#b45309; }
+.insecure-http-banner { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:8px 16px; background:var(--sh-warn-soft); color:var(--sh-text); border-bottom:1px solid var(--sh-warn); font-size:12px; }
+.insecure-http-banner a { color:var(--sh-warn); font-weight:650; text-decoration:underline; white-space:nowrap; }
+.search-results button.is-selected { background:var(--sh-brand-soft); outline:1px solid var(--sh-brand-border); }
 .topbar-tools { position:relative; gap:5px; }
 .top-action { display:inline-flex; align-items:center; gap:6px; min-height:32px; padding:4px 8px; border:1px solid transparent; border-radius:7px; background:transparent; color:var(--sh-text-2); cursor:pointer; white-space:nowrap; font-size:12px; }
 .top-action:hover,.top-action[aria-expanded='true'] { background:var(--sh-subtle); color:var(--sh-text); }

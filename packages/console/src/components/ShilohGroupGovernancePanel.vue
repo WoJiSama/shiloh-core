@@ -10,77 +10,139 @@ import {
   type GroupGovernanceOutcome,
   type GroupGovernanceTrigger
 } from '../lib/governanceApi'
-import { count, errorText, useOpsResource } from '../lib/operations'
+import { errorText, useOpsResource } from '../lib/operations'
+import { useSafeMessage, useShilohText } from '../lib/shilohI18n'
 import JarvisSettingsPanel from './JarvisSettingsPanel.vue'
 
-const triggers: Record<GroupGovernanceTrigger, string> = {
-  join_challenge: '入群验证',
-  join_verified: '验证通过',
-  join_timeout: '验证超时',
-  join_resolved: '主人处理验证',
-  burst_flood: '刷屏防护',
-  ad_guard: '广告拦截'
-}
-const outcomes = {
-  verified: { label: '已验证', type: 'success' },
-  prompted: { label: '已提示', type: 'info' },
-  warned: { label: '已警告', type: 'warning' },
-  muted: { label: '已禁言', type: 'warning' },
-  recalled_and_muted: { label: '已撤回并禁言', type: 'warning' },
-  allowed: { label: '已放行', type: 'success' },
-  cancelled: { label: '已取消验证', type: 'default' },
-  timeout_flagged: { label: '已记录超时', type: 'warning' },
-  dry_run: { label: '仅记录', type: 'default' },
-  error: { label: '处理失败', type: 'error' }
-} as const satisfies Record<GroupGovernanceOutcome, { label: string; type: string }>
-const modules = [
-  { key: 'joinVerificationEnabled', label: '入群验证' },
-  { key: 'burstEnabled', label: '刷屏防护' },
-  { key: 'adGuardEnabled', label: '广告拦截' }
-] as const
-const timeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' })
+const { s, fmt, formatDateTimeMedium, formatCount } = useShilohText()
+const toast = useSafeMessage()
 
+const outcomeTypes = {
+  verified: 'success',
+  prompted: 'info',
+  warned: 'warning',
+  muted: 'warning',
+  recalled_and_muted: 'warning',
+  allowed: 'success',
+  cancelled: 'default',
+  timeout_flagged: 'warning',
+  dry_run: 'default',
+  error: 'error'
+} as const satisfies Record<GroupGovernanceOutcome, string>
+const moduleKeys = ['joinVerificationEnabled', 'burstEnabled', 'adGuardEnabled'] as const
+const triggerKeys: readonly GroupGovernanceTrigger[] = [
+  'join_challenge',
+  'join_verified',
+  'join_timeout',
+  'join_resolved',
+  'burst_flood',
+  'ad_guard'
+]
+const outcomeKeys: readonly GroupGovernanceOutcome[] = [
+  'verified',
+  'prompted',
+  'warned',
+  'muted',
+  'recalled_and_muted',
+  'allowed',
+  'cancelled',
+  'timeout_flagged',
+  'dry_run',
+  'error'
+]
+
+const PAGE_SIZE = 20
 const selectedGroup = ref<string | null>(null)
-const resolving = ref(false)
+const triggerFilter = ref<string | null>(null)
+const outcomeFilter = ref<string | null>(null)
+const visibleLimit = ref(PAGE_SIZE)
+const resolvingIds = ref<Record<string, boolean>>({})
 const actionError = ref('')
+
 const { data, loading, error, refresh } = useOpsResource((signal) =>
   fetchJarvisGovernanceStatus({ signal, groupId: selectedGroup.value ?? undefined })
 )
+
 const groups = computed(() =>
   (data.value?.groups ?? [])
     .filter(({ enabled }) => enabled)
     .map((group) => ({
       ...group,
-      modules: modules.filter(({ key }) => group[key]).map(({ label }) => label)
+      modules: moduleKeys
+        .filter((key) => group[key])
+        .map((key) => s.value.governance.modules[key])
     }))
 )
-const selectedOnly = (item: { groupId: string }) => !selectedGroup.value || item.groupId === selectedGroup.value
-const events = computed(() =>
-  (data.value?.events ?? []).filter(selectedOnly).sort((a, b) => b.occurredAt - a.occurredAt).slice(0, 20)
+
+const selectedOnly = (item: { groupId: string }) =>
+  !selectedGroup.value || item.groupId === selectedGroup.value
+
+const filteredEvents = computed(() =>
+  (data.value?.events ?? [])
+    .filter(selectedOnly)
+    .filter((event) => !triggerFilter.value || event.trigger === triggerFilter.value)
+    .filter((event) => !outcomeFilter.value || event.outcome === outcomeFilter.value)
+    .sort((a, b) => b.occurredAt - a.occurredAt)
 )
+const events = computed(() => filteredEvents.value.slice(0, visibleLimit.value))
+const remainingEvents = computed(() => Math.max(0, filteredEvents.value.length - events.value.length))
 const pending = computed(() => (data.value?.pendingVerifications ?? []).filter(selectedOnly))
-const groupOptions = computed(() => (data.value?.groups ?? []).map(({ groupId }) =>
-  ({ value: groupId, label: `群 ${groupId}` })
-))
+
+const groupOptions = computed(() =>
+  (data.value?.groups ?? []).map(({ groupId }) => ({
+    value: groupId,
+    label: fmt(s.value.governance.groupLabel, { id: groupId })
+  }))
+)
+const triggerOptions = computed(() =>
+  triggerKeys.map((value) => ({ value, label: s.value.governance.triggers[value] }))
+)
+const outcomeOptions = computed(() =>
+  outcomeKeys.map((value) => ({ value, label: s.value.governance.outcomes[value] }))
+)
 
 function selectGroup(groupId: string | null) {
   selectedGroup.value = groupId
+  visibleLimit.value = PAGE_SIZE
   actionError.value = ''
   void refresh()
 }
 
-async function resolve(item: GroupGovernancePendingVerification, action: GroupGovernanceChallengeResolution['action']) {
-  if (resolving.value || loading.value) return
-  resolving.value = true
+function resetPageLimit() {
+  visibleLimit.value = PAGE_SIZE
+}
+
+function scrollToSettings() {
+  const target = document.getElementById('governance-settings-title')
+  target?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+}
+
+function isResolving(challengeId: string) {
+  return Boolean(resolvingIds.value[challengeId])
+}
+
+async function resolve(
+  item: GroupGovernancePendingVerification,
+  action: GroupGovernanceChallengeResolution['action']
+) {
+  if (isResolving(item.challengeId) || loading.value) return
+  resolvingIds.value = { ...resolvingIds.value, [item.challengeId]: true }
   actionError.value = ''
   try {
     const { groupId, userId, challengeId } = item
     await resolveJarvisGovernanceChallenge({ groupId, userId, challengeId, action })
+    toast.success(
+      action === 'allow'
+        ? s.value.governance.allowSuccess
+        : s.value.governance.cancelChallengeSuccess
+    )
   } catch (cause) {
     actionError.value = errorText(cause)
   } finally {
     await refresh()
-    resolving.value = false
+    const next = { ...resolvingIds.value }
+    delete next[item.challengeId]
+    resolvingIds.value = next
   }
 }
 </script>
@@ -90,29 +152,35 @@ async function resolve(item: GroupGovernancePendingVerification, action: GroupGo
     <section class="panel governance-status" aria-labelledby="governance-status-title">
       <div class="panel-heading">
         <div class="toolbar">
-          <h2 id="governance-status-title">群治理状态</h2>
+          <h2 id="governance-status-title">{{ s.governance.statusTitle }}</h2>
           <NTag v-if="data" size="small" :type="data.enabled ? 'success' : 'default'">
-            {{ data.enabled ? '已启用' : '未启用' }}
+            {{ data.enabled ? s.common.enabled : s.common.disabled }}
           </NTag>
         </div>
         <NButton size="small" secondary :loading="loading" :disabled="loading" @click="refresh">
           <template #icon><RefreshCw :size="14" aria-hidden="true" /></template>
-          刷新
+          {{ s.common.refresh }}
         </NButton>
       </div>
-      <NAlert v-if="error" type="error" title="无法读取群治理状态">{{ error }}</NAlert>
-      <p v-if="loading && !data" class="empty-note" role="status">正在读取群治理状态</p>
-      <p v-else-if="data && !data.available" class="empty-note">群治理服务暂不可用</p>
+      <NAlert v-if="error" type="error" :title="s.governance.loadErrorTitle">{{ error }}</NAlert>
+      <p v-if="loading && !data" class="empty-note" role="status">{{ s.governance.loadingStatus }}</p>
+      <p v-else-if="data && !data.available" class="empty-note">{{ s.governance.unavailable }}</p>
       <template v-else-if="data">
         <div v-if="groups.length" class="governance-groups">
           <article v-for="group in groups" :key="group.groupId" class="governance-group">
             <div class="panel-heading">
-              <h3 class="tabular">群 {{ group.groupId }}</h3>
+              <h3 class="tabular">{{ fmt(s.governance.groupLabel, { id: group.groupId }) }}</h3>
               <NTag
                 size="small"
                 :type="!data.enabled ? 'default' : group.dryRun ? 'warning' : 'success'"
               >
-                {{ !data.enabled ? '已停用' : group.dryRun ? '安全演练' : '执行中' }}
+                {{
+                  !data.enabled
+                    ? s.common.stopped
+                    : group.dryRun
+                      ? s.governance.dryRun
+                      : s.governance.active
+                }}
               </NTag>
             </div>
             <div v-if="group.modules.length" class="toolbar">
@@ -120,94 +188,194 @@ async function resolve(item: GroupGovernancePendingVerification, action: GroupGo
                 {{ module }}
               </NTag>
             </div>
-            <p v-else class="muted">暂无启用的治理模块</p>
+            <p v-else class="muted">{{ s.governance.noModules }}</p>
             <dl class="governance-counts tabular">
               <div>
-                <dt>待验证人数</dt>
-                <dd>{{ count(group.pendingVerifications) }}</dd>
+                <dt>{{ s.governance.pendingCount }}</dt>
+                <dd>{{ formatCount(group.pendingVerifications) }}</dd>
               </div>
               <div>
-                <dt>近期触发次数</dt>
-                <dd>{{ count(group.recentTriggerCount) }}</dd>
+                <dt>{{ s.governance.recentTriggers }}</dt>
+                <dd>{{ formatCount(group.recentTriggerCount) }}</dd>
               </div>
             </dl>
           </article>
         </div>
-        <p v-else class="empty-note">暂无已启用的群治理规则</p>
+        <div v-else class="governance-empty-rules">
+          <p class="empty-note">{{ s.governance.emptyRules }}</p>
+          <NButton size="small" type="primary" secondary @click="scrollToSettings">
+            {{ s.governance.createRuleBtn }}
+          </NButton>
+        </div>
       </template>
     </section>
 
     <section class="panel" aria-labelledby="governance-audit-title">
-      <div class="panel-heading">
-        <h2 id="governance-audit-title">近期审计日志</h2>
-        <NSelect
-          class="governance-group-select"
-          :value="selectedGroup"
-          :options="groupOptions"
-          :disabled="loading || resolving"
-          clearable
-          placeholder="所有群"
-          aria-label="筛选审计与待验证列表的群"
-          @update:value="selectGroup"
-        />
+      <div class="panel-heading governance-audit-header">
+        <h2 id="governance-audit-title">{{ s.governance.auditTitle }}</h2>
+        <div class="governance-filters">
+          <NSelect
+            class="governance-group-select"
+            :value="selectedGroup"
+            :options="groupOptions"
+            :disabled="loading"
+            clearable
+            :placeholder="s.governance.allGroups"
+            :aria-label="s.governance.groupFilterAria"
+            @update:value="selectGroup"
+          />
+          <NSelect
+            v-model:value="triggerFilter"
+            class="governance-filter-select"
+            :options="triggerOptions"
+            clearable
+            :placeholder="s.governance.allTriggers"
+            :aria-label="s.governance.triggerFilterAria"
+            @update:value="resetPageLimit"
+          />
+          <NSelect
+            v-model:value="outcomeFilter"
+            class="governance-filter-select"
+            :options="outcomeOptions"
+            clearable
+            :placeholder="s.governance.allOutcomes"
+            :aria-label="s.governance.outcomeFilterAria"
+            @update:value="resetPageLimit"
+          />
+        </div>
       </div>
-      <h3>待验证列表</h3>
+      <h3>{{ s.governance.pendingListTitle }}</h3>
       <NAlert v-if="actionError" type="error">{{ actionError }}</NAlert>
       <ul v-if="pending.length" class="governance-audit">
         <li v-for="item in pending" :key="item.challengeId" class="governance-event">
           <div class="governance-event-heading">
-            <div>群 {{ item.groupId }} · {{ item.userName || item.userId }}</div>
-            <time :datetime="new Date(item.expiresAt).toISOString()">{{ timeFormat.format(item.expiresAt) }} 到期</time>
+            <div>
+              {{ fmt(s.governance.groupLabel, { id: item.groupId }) }} ·
+              {{ item.userName || item.userId }}
+            </div>
+            <time :datetime="new Date(item.expiresAt).toISOString()">
+              {{ fmt(s.governance.expiresAt, { time: formatDateTimeMedium(item.expiresAt) }) }}
+            </time>
           </div>
           <div class="toolbar">
-            <NTag v-if="item.dryRun" size="small" type="warning">安全演练</NTag>
-            <NButton size="small" secondary :disabled="loading || resolving" @click="resolve(item, 'allow')">放行</NButton>
-            <NPopconfirm positive-text="确认" negative-text="返回" @positive-click="resolve(item, 'cancel')">
+            <NTag v-if="item.dryRun" size="small" type="warning">{{ s.governance.dryRun }}</NTag>
+            <NButton
+              size="small"
+              secondary
+              :loading="isResolving(item.challengeId)"
+              :disabled="loading || isResolving(item.challengeId)"
+              @click="resolve(item, 'allow')"
+            >
+              {{ s.governance.allowBtn }}
+            </NButton>
+            <NPopconfirm
+              :positive-text="s.common.confirm"
+              :negative-text="s.common.back"
+              @positive-click="resolve(item, 'cancel')"
+            >
               <template #trigger>
-                <NButton size="small" :disabled="loading || resolving">取消验证并移出待验证列表</NButton>
+                <NButton
+                  size="small"
+                  :disabled="loading || isResolving(item.challengeId)"
+                >
+                  {{ s.governance.cancelChallengeBtn }}
+                </NButton>
               </template>
-              取消这位成员的待验证状态？
+              {{ s.governance.cancelChallengeMessage }}
             </NPopconfirm>
           </div>
         </li>
       </ul>
-      <p v-else class="empty-note">暂无待验证成员</p>
-      <h3>审计事件</h3>
-      <ol v-if="events.length" class="governance-audit">
-        <li v-for="event in events" :key="event.id" class="governance-event">
-          <div class="governance-event-heading">
-            <div class="toolbar">
-              <NTag size="small" :bordered="false">{{ triggers[event.trigger] }}</NTag>
-              <NTag size="small" :type="outcomes[event.outcome].type">
-                {{ outcomes[event.outcome].label }}
-              </NTag>
-              <NTag v-if="event.dryRun" size="small" type="warning">安全演练</NTag>
+      <p v-else class="empty-note">{{ s.governance.noPending }}</p>
+      <h3>{{ s.governance.auditEventsTitle }}</h3>
+      <template v-if="events.length">
+        <ol class="governance-audit">
+          <li v-for="event in events" :key="event.id" class="governance-event">
+            <div class="governance-event-heading">
+              <div class="toolbar">
+                <NTag size="small" :bordered="false">
+                  {{ s.governance.triggers[event.trigger] }}
+                </NTag>
+                <NTag size="small" :type="outcomeTypes[event.outcome]">
+                  {{ s.governance.outcomes[event.outcome] }}
+                </NTag>
+                <NTag v-if="event.dryRun" size="small" type="warning">
+                  {{ s.governance.dryRun }}
+                </NTag>
+              </div>
+              <time class="muted tabular" :datetime="new Date(event.occurredAt).toISOString()">
+                {{ formatDateTimeMedium(event.occurredAt) }}
+              </time>
             </div>
-            <time class="muted tabular" :datetime="new Date(event.occurredAt).toISOString()">
-              {{ timeFormat.format(event.occurredAt) }}
-            </time>
-          </div>
-          <div class="muted tabular">群 {{ event.groupId }} · 用户 {{ event.userId }}</div>
-          <p class="governance-audit-detail">{{ event.detail }}</p>
-        </li>
-      </ol>
+            <div class="muted tabular">
+              {{ fmt(s.governance.groupLabel, { id: event.groupId }) }} ·
+              {{ fmt(s.governance.userLabel, { id: event.userId }) }}
+            </div>
+            <p class="governance-audit-detail">{{ event.detail }}</p>
+          </li>
+        </ol>
+        <div class="governance-audit-footer">
+          <small class="muted">
+            {{
+              fmt(s.governance.showingCount, {
+                shown: formatCount(events.length),
+                total: formatCount(filteredEvents.length)
+              })
+            }}
+          </small>
+          <NButton
+            v-if="remainingEvents > 0"
+            size="small"
+            secondary
+            @click="visibleLimit += PAGE_SIZE"
+          >
+            {{ fmt(s.governance.loadMore, { count: formatCount(remainingEvents) }) }}
+          </NButton>
+        </div>
+      </template>
       <p v-else class="empty-note">
         {{
-          data?.available ? '暂无审计事件' : loading ? '正在读取审计日志' : '暂时无法读取审计日志'
+          !data?.available
+            ? loading
+              ? s.governance.loadingAudit
+              : s.governance.auditUnavailable
+            : (data.events.length > 0)
+              ? s.governance.noAuditFiltered
+              : s.governance.noAudit
         }}
       </p>
     </section>
 
     <section class="panel" aria-labelledby="governance-settings-title">
-      <h2 id="governance-settings-title">群治理规则</h2>
+      <h2 id="governance-settings-title">{{ s.governance.rulesTitle }}</h2>
       <JarvisSettingsPanel section="governance" @saved="refresh" />
     </section>
   </div>
 </template>
 
 <style scoped>
-.governance-group-select {
-  width: min(100%, 18rem);
+.governance-audit-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  align-items: center;
+  justify-content: space-between;
+}
+.governance-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+.governance-group-select,
+.governance-filter-select {
+  min-width: 150px;
+}
+.governance-empty-rules {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
 }
 .governance-groups {
   display: grid;
@@ -270,6 +438,14 @@ async function resolve(item: GroupGovernancePendingVerification, action: GroupGo
 }
 .governance-audit-detail {
   white-space: pre-wrap;
+}
+.governance-audit-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
 }
 @media (max-width: 1024px) {
   .governance-groups {
