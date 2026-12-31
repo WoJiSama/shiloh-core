@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useUiPreferences } from '../../../../packages/console/src/shared-ui/index'
 import { invoke, listen, type DesktopState, type DirectState } from './bridge'
 import {
-  parseProgressSummary, parseWorkflowList, petAction, useCompanionText,
+  parseProgressSummary, parseWorkflowList, petAction, readSelectedSkinAccent, useCompanionText,
   type CaptureDisplay, type CaptureResult, type PetCommand, type PetReply, type PetStatus,
   type ProgressSummary, type WorkflowOption,
 } from './companion'
@@ -20,6 +20,7 @@ interface ChatEntry {
 
 const { theme, setTheme } = useUiPreferences()
 const { labels: l, locale, setLocale } = useCompanionText()
+const skinAccent = ref(readSelectedSkinAccent())
 const tabs = ['chat', 'progress', 'devices', 'workflow'] as const
 const tab = ref<typeof tabs[number]>('chat')
 const state = ref<PetStatus>({ enabled: false })
@@ -59,6 +60,8 @@ function onStorage(event: StorageEvent) {
     setTheme(event.newValue)
   } else if (event.key === 'shiloh-ui-locale' && (event.newValue === 'zh-CN' || event.newValue === 'en-US')) {
     setLocale(event.newValue)
+  } else if (event.key === 'shiloh.desktop.skin' || event.key === 'shiloh.desktop.custom') {
+    skinAccent.value = readSelectedSkinAccent()
   }
 }
 
@@ -155,8 +158,8 @@ async function sendChat() {
     chatBusy.value = false
   }
   if (closed || version !== pairingVersion) return
-  if (photo.value) clearPhoto()
   if (result?.ok) {
+    if (photo.value) clearPhoto()
     history.value.push({
       id: `msg-${nextChatId++}`,
       role: 'user',
@@ -262,9 +265,9 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="commander-window" :data-theme="theme" @keydown.esc="close">
+  <div class="commander-window" :data-theme="theme" :data-accent="skinAccent" @keydown.esc="close">
     <header class="commander-header" data-tauri-drag-region>
-      <span class="commander-mark" data-tauri-drag-region aria-hidden="true"><HesperaMark /></span>
+      <span class="commander-mark" data-tauri-drag-region aria-hidden="true"><HesperaMark variant="mono" /></span>
       <h1 data-tauri-drag-region>{{ l.commander }}</h1>
       <span class="commander-conn-pill" :class="{ online: state.enabled }" data-testid="commander-status">
         <i aria-hidden="true"></i>{{ state.enabled ? l.online : l.disconnected }}
@@ -366,6 +369,11 @@ onUnmounted(() => {
         </div>
       </section>
       <form v-else-if="tab === 'devices'" class="companion-form" @submit.prevent="call({ action: 'device', target, message: workflow.trim() })">
+        <div v-if="!peers.length" class="companion-empty-card" data-testid="devices-empty" role="status">
+          <p><strong>{{ l.noDevicesTitle }}</strong></p>
+          <p class="companion-note-hint">{{ l.noDevicesHint }}</p>
+          <button type="button" data-testid="refresh-devices" :disabled="busy" @click="refreshLocal">{{ l.refreshDevices }}</button>
+        </div>
         <label>{{ l.device }}<select v-model="target" :disabled="busy">
           <option value="" disabled>{{ l.device }}</option>
           <option v-for="peer in peers" :key="peer.deviceId" :value="peer.deviceId">{{ peer.name }}</option>

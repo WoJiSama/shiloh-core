@@ -335,4 +335,115 @@ describe('desktop UI', () => {
     expect(invoke).toHaveBeenCalledWith('pet_reset_position')
     view.unmount()
   })
+
+  it('displays Hespera brand, keeps inviteText on failure, and retries with inline HTTP toggle', async () => {
+    const view = mount(App)
+    await flushPromises()
+    expect(view.get('.brand').text()).toContain('Hespera')
+    expect(view.get('.brand').text()).not.toContain('Shiloh')
+    expect(view.find('[data-testid="inline-http-option"]').exists()).toBe(false)
+
+    const httpInvite = 'http://192.168.1.20:8080/enroll?bundle=lan1'
+    await view.get('.invite-input').setValue(httpInvite)
+    expect(view.find('[data-testid="inline-http-option"]').exists()).toBe(true)
+
+    vi.mocked(invoke).mockRejectedValueOnce('enroll-https-required')
+    await view.get('[data-testid="enroll-paste-submit"]').trigger('click')
+    await flushPromises()
+    expect((view.get('.invite-input').element as HTMLInputElement).value).toBe(httpInvite)
+    expect(view.get('.notice').text()).toContain('HTTPS')
+
+    await view.get('[data-testid="inline-http-toggle"]').setValue(true)
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'enroll') return undefined
+      return { phase: 'pending', connected: false, verificationCode: '123456' }
+    })
+    await view.get('[data-testid="inline-http-retry"]').trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('enroll', { bundle: httpInvite, allowInsecureHttp: true })
+    expect(view.find('.verification').exists()).toBe(true)
+
+    view.unmount()
+  })
+
+  it('preserves pasted clipboard invitation in input on failure and shows inline HTTP toggle on enroll-https-required', async () => {
+    const view = mount(App)
+    await flushPromises()
+    const bundle = 'shiloh://enroll?bundle=http-inside'
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'read_clipboard') return { text: bundle, sourceApp: 'Browser' }
+      if (command === 'enroll') throw 'enroll-https-required'
+      return { phase: 'unenrolled', connected: false }
+    })
+    await view.get('[data-testid="enroll-clipboard-submit"]').trigger('click')
+    await flushPromises()
+    expect((view.get('.invite-input').element as HTMLInputElement).value).toBe(bundle)
+    expect(view.find('[data-testid="inline-http-option"]').exists()).toBe(true)
+
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'enroll') return undefined
+      return { phase: 'unenrolled', connected: false }
+    })
+    await view.get('[data-testid="inline-http-toggle"]').setValue(true)
+    await view.get('[data-testid="inline-http-retry"]').trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('enroll', { bundle, allowInsecureHttp: true })
+    expect((view.get('.invite-input').element as HTMLInputElement).value).toBe('')
+    view.unmount()
+  })
+
+  it('keeps paired devices out of the re-pair form during transient reconnect errors', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({
+      phase: 'error',
+      connected: false,
+      deviceId: 'node-12345678-1234-4234-8234-1234567890ab',
+      lastError: 'enroll-reconnecting',
+    })
+    const view = mount(App)
+    await flushPromises()
+    expect(view.get('#hero-title').text()).toContain('已配对（正在重连）')
+    expect(view.get('.status').text()).toContain('正在重连')
+    expect(view.find('.invite-input').exists()).toBe(false)
+    expect(view.find('.notice').exists()).toBe(false)
+    expect(view.text()).toContain('node-12345678-1234-4234-8234-1234567890ab')
+
+    events.get('desktop-state')?.({
+      phase: 'error',
+      connected: false,
+      deviceId: 'node-12345678-1234-4234-8234-1234567890ab',
+      lastError: 'enroll-hub-unreachable',
+    })
+    await view.vm.$nextTick()
+    expect(view.find('.invite-input').exists()).toBe(false)
+    expect(view.get('.notice').text()).toContain('无法连接到中枢服务器')
+    view.unmount()
+  })
+
+  it('preserves stored credentials on vault errors and explains macOS legacy Keychain lock clearly', async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'desktop_state') {
+        return { phase: 'error', connected: false, lastError: 'enroll-identity-invalid' }
+      }
+      return undefined
+    })
+    const corruptView = mount(App)
+    await flushPromises()
+    expect(corruptView.get('#hero-title').text()).toContain('无法读取本机配对凭证')
+    expect(corruptView.get('.notice').text()).toContain('无法解析')
+    expect(corruptView.find('.invite-input').exists()).toBe(false)
+    corruptView.unmount()
+
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'desktop_state') {
+        return { phase: 'error', connected: false, lastError: 'enroll-vault-legacy-locked' }
+      }
+      return undefined
+    })
+    const lockedView = mount(App)
+    await flushPromises()
+    expect(lockedView.get('#hero-title').text()).toContain('无法读取本机配对凭证')
+    expect(lockedView.get('.notice').text()).toContain('macOS 钥匙串')
+    expect(lockedView.find('.invite-input').exists()).toBe(true)
+    lockedView.unmount()
+  })
 })

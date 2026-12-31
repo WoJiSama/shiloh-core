@@ -8,8 +8,8 @@
   --companion-line-strong: rgba(15, 23, 42, 0.17);
   --companion-text: #0f172a;
   --companion-muted: #526075;
-  --companion-accent: #2563eb;
-  --companion-accent-soft: rgba(37, 99, 235, 0.12);
+  --companion-accent: var(--accent, var(--sh-brand-fill, #2563eb));
+  --companion-accent-soft: var(--tint, rgba(37, 99, 235, 0.12));
   --companion-accent-ink: #ffffff;
   --companion-ok: #059669;
   --companion-ok-soft: rgba(5, 150, 105, 0.12);
@@ -52,8 +52,8 @@
   --companion-line-strong: rgba(226, 232, 240, 0.22);
   --companion-text: #f1f5f9;
   --companion-muted: #94a3b8;
-  --companion-accent: #60a5fa;
-  --companion-accent-soft: rgba(96, 165, 250, 0.16);
+  --companion-accent: var(--accent, var(--sh-brand, #60a5fa));
+  --companion-accent-soft: var(--tint, rgba(96, 165, 250, 0.16));
   --companion-accent-ink: #0b1220;
   --companion-ok: #34d399;
   --companion-ok-soft: rgba(52, 211, 153, 0.16);
@@ -81,6 +81,26 @@
   --pet-sparkle: #fdf4dc;
   color-scheme: dark;
 }
+
+.pet-window[data-accent="violet"],
+.commander-window[data-accent="violet"],
+.region-overlay[data-accent="violet"] { --accent: #63478e; --tint: #efe8f9; }
+.pet-window[data-accent="coral"],
+.commander-window[data-accent="coral"],
+.region-overlay[data-accent="coral"] { --accent: #9b422e; --tint: #f9e9e1; }
+.pet-window[data-accent="blue"],
+.commander-window[data-accent="blue"],
+.region-overlay[data-accent="blue"] { --accent: #286089; --tint: #e4eff9; }
+
+.pet-window[data-theme="dark"][data-accent="violet"],
+.commander-window[data-theme="dark"][data-accent="violet"],
+:root[data-theme="dark"] .region-overlay[data-accent="violet"] { --accent: #d7b7ff; --tint: #36294b; }
+.pet-window[data-theme="dark"][data-accent="coral"],
+.commander-window[data-theme="dark"][data-accent="coral"],
+:root[data-theme="dark"] .region-overlay[data-accent="coral"] { --accent: #ffbfa6; --tint: #432d25; }
+.pet-window[data-theme="dark"][data-accent="blue"],
+.commander-window[data-theme="dark"][data-accent="blue"],
+:root[data-theme="dark"] .region-overlay[data-accent="blue"] { --accent: #a8d8fb; --tint: #213848; }
 
 .pet-window {
   background: transparent;
@@ -506,6 +526,18 @@
   gap: 5px;
 }
 
+.pet-menu-alert {
+  background: var(--companion-warn-soft) !important;
+  border-color: var(--companion-warn) !important;
+  color: var(--companion-warn) !important;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pet-menu-alert:hover:enabled {
+  filter: brightness(0.97);
+}
+
 .pet-toggle-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -729,9 +761,10 @@
 .commander-mark {
   display: inline-grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
+  width: 20px;
+  height: 20px;
+  color: var(--companion-ink);
+  border-radius: 6px;
   overflow: hidden;
   flex: none;
   pointer-events: none;
@@ -935,6 +968,15 @@
 }
 
 .companion-note-hint { margin-top: 4px; font-size: 12px; color: var(--companion-muted); }
+.companion-empty-card {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  padding: 10px 11px;
+  border-radius: 11px;
+  background: var(--companion-control);
+  border: 1px dashed var(--companion-line-strong);
+}
 .commander-state { display: flex; gap: 8px; align-items: center; font-weight: 500; }
 .commander-state i { background: var(--companion-muted); border-radius: 50%; width: 8px; height: 8px; flex: none; }
 .commander-state i.working { background: var(--companion-accent); }

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest'
-import { bubbleReason, clampPetOpacity, clampPetSize, parseProgressSummary, parseWorkflowList, relativeRegion, type PetSignal } from '../src/companion'
+import { bubbleReason, clampPetOpacity, clampPetSize, parseProgressSummary, parseWorkflowList, readSelectedSkinAccent, relativeRegion, type PetSignal } from '../src/companion'
 import { inspectImage, validateSkin } from '../src/companionSkin'
 
 const png = Uint8Array.from(Buffer.from(
@@ -51,6 +51,19 @@ describe('companion', () => {
     expect(parseProgressSummary('[1,2,3]')).toBeUndefined()
     expect(parseProgressSummary('Step 2 running')).toBeUndefined()
     expect(parseProgressSummary('{invalid json}')).toBeUndefined()
+  })
+
+  it('reads the selected main-window skin accent with safe fallback', () => {
+    localStorage.clear()
+    expect(readSelectedSkinAccent()).toBe('pine')
+    localStorage.setItem('shiloh.desktop.skin', 'pet')
+    expect(readSelectedSkinAccent()).toBe('violet')
+    localStorage.setItem('shiloh.desktop.skin', 'custom')
+    localStorage.setItem('shiloh.desktop.custom', JSON.stringify({ version: 1, name: 'Blue', accent: 'blue', figure: 'spark' }))
+    expect(readSelectedSkinAccent()).toBe('blue')
+    localStorage.setItem('shiloh.desktop.custom', '{bad json')
+    expect(readSelectedSkinAccent()).toBe('pine')
+    localStorage.clear()
   })
 })
 

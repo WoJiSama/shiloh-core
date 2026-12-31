@@ -35,9 +35,12 @@ const enrollmentErrorKeys = {
   'enroll-invite-expired': 'desktop.enrollExpiredError',
   'enroll-already-paired': 'desktop.enrollAlreadyPaired',
   'enroll-vault-unavailable': 'desktop.enrollVaultError',
+  'enroll-vault-legacy-locked': 'desktop.enrollVaultLegacyLocked',
+  'enroll-identity-invalid': 'desktop.enrollIdentityInvalid',
   'enroll-hub-unreachable': 'desktop.enrollHubUnreachable',
   'enroll-hub-rejected': 'desktop.enrollHubRejected',
 } as const
+const vaultErrorCodes = new Set(['enroll-vault-unavailable', 'enroll-vault-legacy-locked', 'enroll-identity-invalid'])
 type EnrollmentErrorCode = keyof typeof enrollmentErrorKeys
 function mapEnrollmentError(raw: unknown, fallbackKey: 'desktop.invitationFail' | 'desktop.enrollFailure'): string {
   const code = typeof raw === 'string'
@@ -49,7 +52,7 @@ function mapEnrollmentError(raw: unknown, fallbackKey: 'desktop.invitationFail' 
   return t(fallbackKey)
 }
 const notice = computed(() =>
-  state.value.lastError
+  state.value.lastError && state.value.lastError !== 'enroll-reconnecting'
     ? mapEnrollmentError(state.value.lastError, 'desktop.enrollFailure')
     : message.value,
 )
@@ -72,8 +75,18 @@ const sources = computed(() => [...new Set(shelf.value.map(item => item.sourceAp
 const filtered = computed(() => shelf.value.filter(item => (!source.value || item.sourceApp === source.value) &&
   item.text.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())))
 const pairing = computed(() => state.value.phase !== 'approved')
+const pairedOffline = computed(() => state.value.phase === 'error' && Boolean(state.value.deviceId))
+const vaultBlocked = computed(() =>
+  state.value.phase === 'error' && !state.value.deviceId && vaultErrorCodes.has(state.value.lastError ?? ''),
+)
+const legacyVaultLocked = computed(() => vaultBlocked.value && state.value.lastError === 'enroll-vault-legacy-locked')
+const showPairingForm = computed(() => !pairedOffline.value && (!vaultBlocked.value || legacyVaultLocked.value))
 const code = computed(() => state.value.phase === 'pending' && /^\d{6}$/.test(state.value.verificationCode ?? '') ? state.value.verificationCode : '')
-const stateLabel = computed(() => state.value.connected ? t('desktop.paired') : phases.value[state.value.phase] ?? t('common.offline'))
+const stateLabel = computed(() => {
+  if (state.value.connected) return t('desktop.paired')
+  if (pairedOffline.value) return t('desktop.enrollReconnecting')
+  return phases.value[state.value.phase] ?? t('common.offline')
+})
 
 const tool = ref<Tool>('json-format')
 const toolLabels = {
@@ -87,8 +100,17 @@ const screenshot = ref('')
 const capturing = ref(false)
 const enrolling = ref(false)
 const inviteText = ref('')
+const lastEnrollErrorCode = ref('')
 const maxPastedInvitationBytes = 6000
 const allowInsecureHttp = ref(false)
+function isHttpEnrollmentError(raw: unknown): boolean {
+  const code = typeof raw === 'string' ? raw.trim() : (raw instanceof Error ? raw.message.trim() : '')
+  return code === 'enroll-https-required' || /https[-_ ]?required|insecure[-_ ]?http|not[-_ ]?https/i.test(code)
+}
+const isHttpInvite = computed(() => inviteText.value.trim().toLowerCase().startsWith('http://'))
+const showInlineHttpOption = computed(() =>
+  isHttpInvite.value || isHttpEnrollmentError(lastEnrollErrorCode.value) || isHttpEnrollmentError(state.value.lastError),
+)
 
 const appVersion = ref('')
 const updateInfo = ref<UpdateInfo | null>(null)
@@ -315,23 +337,30 @@ async function importSkin(event: Event) {
     message.value = t('desktop.skinApplied')
   } catch (error) { message.value = (error as Error).message }
 }
-async function submitInvitation(raw: string, limit: number) {
+async function submitInvitation(raw: string, limit: number): Promise<boolean> {
   const payload = raw.trim()
-  if (!payload || enrolling.value || !hasNative) return
-  if (payload.length > limit) { message.value = t('desktop.invitationSize'); return }
+  if (!payload || enrolling.value || !hasNative) return false
+  if (payload.length > limit) { message.value = t('desktop.invitationSize'); return false }
   enrolling.value = true
   message.value = ''
   if (state.value.lastError) state.value = { ...state.value, lastError: undefined }
   try {
     await invoke('enroll', { bundle: payload, ...(allowInsecureHttp.value ? { allowInsecureHttp: true } : {}) })
+    lastEnrollErrorCode.value = ''
     await refreshState()
-  } catch (error) { message.value = mapEnrollmentError(error, 'desktop.invitationFail') }
+    return true
+  } catch (error) {
+    lastEnrollErrorCode.value = typeof error === 'string'
+      ? error.trim()
+      : (error instanceof Error ? error.message.trim() : '')
+    message.value = mapEnrollmentError(error, 'desktop.invitationFail')
+    return false
+  }
   finally { enrolling.value = false }
 }
 async function enrollFromText() {
-  const payload = inviteText.value
-  inviteText.value = ''
-  await submitInvitation(payload, maxPastedInvitationBytes)
+  const ok = await submitInvitation(inviteText.value, maxPastedInvitationBytes)
+  if (ok) inviteText.value = ''
 }
 async function pasteAndEnroll() {
   if (enrolling.value || !hasNative) return
@@ -343,8 +372,9 @@ async function pasteAndEnroll() {
     try { text = await navigator.clipboard.readText() } catch { text = '' }
   }
   if (!text.trim()) { message.value = t('desktop.pasteEmpty'); return }
-  inviteText.value = ''
-  await submitInvitation(text, maxPastedInvitationBytes)
+  const ok = await submitInvitation(text, maxPastedInvitationBytes)
+  if (ok) inviteText.value = ''
+  else inviteText.value = text.trim()
 }
 async function enrollFromFile(event: Event) {
   const control = event.target as HTMLInputElement
@@ -515,6 +545,7 @@ onMounted(async () => {
       if (disposed) return
       stateVersion += 1
       const code = typeof raw === 'string' && raw.trim() ? raw.trim() : 'unknown'
+      lastEnrollErrorCode.value = code
       state.value = { ...state.value, lastError: code }
     }),
     listen<UpdateInfo>('update-available', value => {
@@ -556,7 +587,7 @@ onUnmounted(() => {
 <template>
   <div class="shell" :data-theme="theme" :data-accent="skin.accent">
     <header class="titlebar" data-tauri-drag-region>
-      <span class="brand" data-tauri-drag-region><span class="brand-mark" aria-hidden="true"><HesperaMark /></span> Shiloh</span>
+      <span class="brand" data-tauri-drag-region><span class="brand-mark" aria-hidden="true"><HesperaMark variant="mono" /></span> Hespera</span>
       <button type="button" :aria-label="t('shell.language')" @click="setLocale(locale === 'zh-CN' ? 'en-US' : 'zh-CN')">{{ locale === 'zh-CN' ? 'EN' : '中文' }}</button>
       <span class="status" :class="{ online: state.connected }"><i aria-hidden="true"></i>{{ stateLabel }}</span>
       <button class="hide-button" type="button" :aria-label="t('desktop.hide')" :title="t('desktop.hide')" :disabled="!hasNative" @click="hide">－</button>
@@ -565,8 +596,10 @@ onUnmounted(() => {
     <main>
       <section class="hero" aria-labelledby="hero-title">
         <div class="hero-copy">
-          <h1 id="hero-title">{{ pairing ? t('desktop.title') : t('desktop.notes') }}</h1>
-          <p v-if="pairing">{{ t('desktop.setup') }}</p>
+          <h1 id="hero-title">{{ pairedOffline ? t('desktop.pairedOfflineTitle') : vaultBlocked ? t('desktop.vaultBlockedTitle') : pairing ? t('desktop.title') : t('desktop.notes') }}</h1>
+          <p v-if="pairedOffline">{{ t('desktop.pairedOfflineHint') }}</p>
+          <p v-else-if="vaultBlocked">{{ t('desktop.vaultPreservedHint') }}</p>
+          <p v-else-if="pairing">{{ t('desktop.setup') }}</p>
           <p v-else>{{ t('desktop.subtitle') }}</p>
           <div v-if="!pairing && hasNative" class="hero-actions">
             <button type="button" class="hero-pill" data-testid="hero-commander" @click="openCommander">{{ t('desktop.heroCommander') }}</button>
@@ -585,6 +618,13 @@ onUnmounted(() => {
           <h2>{{ t('desktop.checkCode') }}</h2>
           <p>{{ t('desktop.codeHint') }}</p>
           <strong class="verification">{{ code }}</strong>
+        </template>
+        <template v-else-if="pairedOffline">
+          <p role="status">{{ t('desktop.pairedOfflineHint') }}</p>
+          <p v-if="state.deviceId" class="device-id">{{ t('desktop.deviceId') }} <code>{{ state.deviceId }}</code></p>
+        </template>
+        <template v-else-if="!showPairingForm">
+          <p role="status">{{ t('desktop.vaultPreservedHint') }}</p>
         </template>
         <template v-else>
           <p v-if="state.phase === 'pending'" role="status">{{ t('desktop.awaiting') }}</p>
@@ -610,6 +650,21 @@ onUnmounted(() => {
                   {{ t('desktop.importInvite') }}
                   <input type="file" accept=".json,application/json" :disabled="enrolling || !hasNative" @change="enrollFromFile">
                 </label>
+              </div>
+              <div v-if="showInlineHttpOption" class="inline-http-option" data-testid="inline-http-option">
+                <label class="toggle">
+                  <input v-model="allowInsecureHttp" type="checkbox" data-testid="inline-http-toggle" :disabled="enrolling">
+                  {{ locale === 'zh-CN' ? '允许非加密 HTTP 连接（仅限受信任局域网）' : 'Allow unencrypted HTTP connection (trusted LAN only)' }}
+                </label>
+                <button
+                  type="button"
+                  class="inline-http-retry"
+                  data-testid="inline-http-retry"
+                  :disabled="enrolling || !hasNative || !inviteText.trim()"
+                  @click="enrollFromText"
+                >
+                  {{ locale === 'zh-CN' ? '重试连接' : 'Retry connection' }}
+                </button>
               </div>
             </div>
           </template>

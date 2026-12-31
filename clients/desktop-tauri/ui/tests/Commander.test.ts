@@ -166,3 +166,53 @@ it('renders progress summary metric cards instead of raw JSON and shows thinking
   expect(view.get('.commander-reply').text()).toContain('Step 2 of 4 running')
   view.unmount()
 })
+
+it('keeps the screenshot preview and confirmation checked when sending fails, and clears them on retry success', async () => {
+  localStorage.setItem('shiloh.desktop.skin', 'pet')
+  let attempts = 0
+  vi.mocked(invoke).mockImplementation(async command => {
+    if (command === 'pet_status') return { enabled: true }
+    if (command === 'capture_displays') return [{ id: 0, name: 'Display', width: 1920, height: 1080 }]
+    if (command === 'direct_state') return { peers: [] }
+    if (command === 'capture_screen') return { id: 'retry-preview', png: 'iVBORw0KGgoAAA=' }
+    if (command === 'pet_action') {
+      attempts += 1
+      return attempts === 1 ? { ok: false, message: 'Temporary error' } : { ok: true, message: 'Sent ok' }
+    }
+    return undefined
+  })
+  const view = mount(Commander)
+  await flushPromises()
+  expect(view.get('.commander-window').attributes('data-accent')).toBe('violet')
+
+  await view.get('form .companion-actions button').trigger('click')
+  await flushPromises()
+  await view.get('figure input[type=checkbox]').setValue(true)
+  await view.get('form').trigger('submit')
+  await flushPromises()
+
+  expect(view.find('figure').exists()).toBe(true)
+  expect((view.get('figure input[type=checkbox]').element as HTMLInputElement).checked).toBe(true)
+  expect(view.get('.commander-reply').text()).toBeTruthy()
+
+  await view.get('form').trigger('submit')
+  await flushPromises()
+  expect(view.find('figure').exists()).toBe(false)
+  localStorage.clear()
+  view.unmount()
+})
+
+it('shows an actionable empty state on the devices tab when no peers are discovered and lets users refresh', async () => {
+  const view = mount(Commander)
+  await flushPromises()
+  await view.get('.commander-tabs button:nth-child(3)').trigger('click')
+  await flushPromises()
+
+  const empty = view.get('[data-testid="devices-empty"]')
+  expect(empty.text()).toContain('Hespera')
+  vi.mocked(invoke).mockClear()
+  await view.get('[data-testid="refresh-devices"]').trigger('click')
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith('direct_state')
+  view.unmount()
+})

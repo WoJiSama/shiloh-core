@@ -82,6 +82,10 @@ pub(crate) fn write_private_vault(path: &Path, raw: &str) -> Result<(), String> 
     file.write_all(raw.as_bytes()).map_err(|_| "enroll-vault-unavailable")?;
     file.as_file().sync_all().map_err(|_| "enroll-vault-unavailable")?;
     file.persist(path).map_err(|_| "enroll-vault-unavailable")?;
+    #[cfg(unix)]
+    if let Ok(dir) = std::fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
     Ok(())
 }
 
@@ -142,7 +146,7 @@ fn is_false(value: &bool) -> bool {
 }
 
 #[derive(Clone, Deserialize, Serialize, ZeroizeOnDrop)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Identity {
     pub hub: String,
     #[zeroize(skip)]
@@ -269,6 +273,17 @@ impl Enrollment {
     }
 
     pub fn set(&self, app: &AppHandle, phase: Phase, identity: Option<&Identity>, connected: bool) {
+        self.set_with_error(app, phase, identity, connected, None);
+    }
+
+    pub fn set_with_error(
+        &self,
+        app: &AppHandle,
+        phase: Phase,
+        identity: Option<&Identity>,
+        connected: bool,
+        last_error: Option<String>,
+    ) {
         let state = DesktopState {
             connected,
             phase,
@@ -279,10 +294,40 @@ impl Enrollment {
             verification_code: identity
                 .filter(|_| phase == Phase::Pending)
                 .and_then(|entry| entry.verification_code.clone()),
-            last_error: None,
+            last_error,
         };
         *self.status() = state.clone();
         let _ = app.emit("desktop-state", state);
+    }
+
+    pub fn seed_startup_state(&self, load_result: Result<&Option<Identity>, &str>) {
+        let next = match load_result {
+            Ok(Some(identity)) if identity.device_id.is_some() => DesktopState {
+                connected: false,
+                phase: Phase::Error,
+                device_id: identity.device_id.clone(),
+                enrollment_epoch: identity.epoch(),
+                verification_code: None,
+                last_error: Some("enroll-reconnecting".into()),
+            },
+            Ok(_) => DesktopState {
+                connected: false,
+                phase: Phase::Unenrolled,
+                device_id: None,
+                enrollment_epoch: None,
+                verification_code: None,
+                last_error: None,
+            },
+            Err(error) => DesktopState {
+                connected: false,
+                phase: Phase::Error,
+                device_id: None,
+                enrollment_epoch: None,
+                verification_code: None,
+                last_error: Some(error.to_owned()),
+            },
+        };
+        *self.status() = next;
     }
 }
 
@@ -293,14 +338,53 @@ fn keyring() -> Result<Entry, String> {
 
 fn parse_stored_identity(raw: &str) -> Result<Identity, String> {
     let identity: Identity =
-        serde_json::from_str(raw).map_err(|_| "Invalid stored device identity")?;
+        serde_json::from_str(raw).map_err(|_| "enroll-identity-invalid")?;
     hub_origin_with_policy(&identity.hub, allows_http(&identity))?;
     if !is_token(&identity.token)
         || identity.device_id.as_ref().is_some_and(|id| !valid_device_id(id))
     {
-        return Err("Invalid stored device identity".into());
+        return Err("enroll-identity-invalid".into());
     }
     Ok(identity)
+}
+
+#[cfg(any(target_os = "macos", test))]
+enum LegacyReadError {
+    NoEntry,
+    LockedOrDenied,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn load_from_vault_or_legacy<R, D>(
+    vault_path: Option<&Path>,
+    read_legacy: R,
+    delete_legacy: D,
+) -> Result<Option<Identity>, String>
+where
+    R: FnOnce() -> Result<Zeroizing<String>, LegacyReadError>,
+    D: FnOnce(),
+{
+    if let Some(path) = vault_path {
+        if let Some(raw) = read_private_vault(path)? {
+            return parse_stored_identity(raw.as_str()).map(Some);
+        }
+    }
+    // One-time migration from legacy macOS Keychain.
+    // Ad-hoc signed macOS upgrades change CDHash and may be denied by Keychain ACLs;
+    // distinguish truly absent (NoEntry) from denied/locked so the UI never silently
+    // pretends a paired device was never enrolled.
+    let raw = match read_legacy() {
+        Ok(raw) => raw,
+        Err(LegacyReadError::NoEntry) => return Ok(None),
+        Err(LegacyReadError::LockedOrDenied) => return Err("enroll-vault-legacy-locked".into()),
+    };
+    let identity = parse_stored_identity(raw.as_str())?;
+    if let Some(path) = vault_path {
+        if write_private_vault(path, raw.as_str()).is_ok() {
+            delete_legacy();
+        }
+    }
+    Ok(Some(identity))
 }
 
 #[cfg(target_os = "macos")]
@@ -311,28 +395,24 @@ fn macos_vault_path() -> Option<PathBuf> {
 pub fn load() -> Result<Option<Identity>, String> {
     #[cfg(target_os = "macos")]
     {
-        if let Some(path) = macos_vault_path() {
-            if let Some(raw) = read_private_vault(&path)? {
-                return parse_stored_identity(raw.as_str()).map(Some);
-            }
-        }
-        // Best-effort one-time migration from legacy macOS Keychain.
-        // Ad-hoc signed macOS upgrades change CDHash and may be denied by Keychain ACLs;
-        // treat unreadable legacy Keychain items as absent instead of blocking re-enrollment.
-        let Ok(entry) = keyring() else {
-            return Ok(None);
-        };
-        let raw = match entry.get_password() {
-            Ok(raw) => Zeroizing::new(raw),
-            Err(_) => return Ok(None),
-        };
-        let identity = parse_stored_identity(raw.as_str())?;
-        if let Some(path) = macos_vault_path() {
-            if write_private_vault(&path, raw.as_str()).is_ok() {
-                let _ = entry.delete_credential();
-            }
-        }
-        return Ok(Some(identity));
+        let path = macos_vault_path();
+        let entry = keyring().ok();
+        return load_from_vault_or_legacy(
+            path.as_deref(),
+            || match entry.as_ref() {
+                Some(entry) => match entry.get_password() {
+                    Ok(raw) => Ok(Zeroizing::new(raw)),
+                    Err(keyring::Error::NoEntry) => Err(LegacyReadError::NoEntry),
+                    Err(_) => Err(LegacyReadError::LockedOrDenied),
+                },
+                None => Err(LegacyReadError::LockedOrDenied),
+            },
+            || {
+                if let Some(entry) = entry.as_ref() {
+                    let _ = entry.delete_credential();
+                }
+            },
+        );
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -541,9 +621,16 @@ pub async fn enroll_bundle_with_options(app: &AppHandle, bundle: &str, allow_htt
     let enrollment = app.state::<Enrollment>();
     let _guard = enrollment.gate.lock().await;
     let (invitation, origin) = parse_invite(bundle, crate::now_ms(), allow_http)?;
-    let prior = tokio::task::spawn_blocking(load)
+    let prior = match tokio::task::spawn_blocking(load)
         .await
-        .map_err(|_| "enroll-vault-unavailable")??;
+        .map_err(|_| "enroll-vault-unavailable".to_string())?
+    {
+        Ok(prior) => prior,
+        // On macOS upgrades where a legacy Keychain item is locked by a changed ad-hoc CDHash,
+        // allow explicit user-initiated re-enrollment to write a fresh private vault file.
+        Err(error) if error == "enroll-vault-legacy-locked" => None,
+        Err(error) => return Err(error),
+    };
     if prior.as_ref().is_some_and(|identity| identity.device_id.is_some())
         && !matches!(enrollment.phase(), Phase::Denied | Phase::Expired | Phase::Revoked)
     {
@@ -731,6 +818,119 @@ mod tests {
         assert_eq!(parsed.device_id, identity.device_id);
         remove_private_vault(&file).unwrap();
         assert!(read_private_vault(&file).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_identity_without_optional_fields_and_future_fields_load_cleanly() {
+        let id = Uuid::new_v4();
+        let dev = format!("node-{}", Uuid::new_v4());
+        let token = URL_SAFE_NO_PAD.encode([5; 32]);
+        let v01 = serde_json::json!({
+            "hub": "https://hub.example/",
+            "invitationId": id,
+            "token": token,
+            "deviceId": dev,
+            "verificationCode": "123456"
+        })
+        .to_string();
+        let parsed = parse_stored_identity(&v01).unwrap();
+        assert_eq!(parsed.device_id.as_deref(), Some(dev.as_str()));
+        assert!(!parsed.allow_insecure_http);
+        assert!(!parsed.scoped_storage);
+        assert_eq!(parsed.storage_partition().as_deref(), Some(dev.as_str()));
+
+        let future = serde_json::json!({
+            "hub": "https://hub.example/",
+            "invitationId": id,
+            "token": token,
+            "deviceId": dev,
+            "allowInsecureHttp": false,
+            "scopedStorage": true,
+            "futureVersionField": "kept-forward-compatible"
+        })
+        .to_string();
+        let parsed_future = parse_stored_identity(&future).unwrap();
+        assert_eq!(parsed_future.device_id.as_deref(), Some(dev.as_str()));
+        assert!(parsed_future.scoped_storage);
+        assert_eq!(parsed_future.storage_partition(), parsed_future.epoch());
+
+        assert_eq!(parse_stored_identity("{not-json").err().as_deref(), Some("enroll-identity-invalid"));
+    }
+
+    #[test]
+    fn macos_vault_migration_distinguishes_absent_locked_and_corrupt_entries() {
+        let dir = std::env::temp_dir().join(format!("shiloh-migrate-{}", Uuid::new_v4()));
+        let file = dir.join("vault").join("device-v2.json");
+        let identity = Identity {
+            hub: "https://hub.example/".into(),
+            invitation_id: Uuid::new_v4(),
+            token: URL_SAFE_NO_PAD.encode([8; 32]),
+            device_id: Some(format!("node-{}", Uuid::new_v4())),
+            verification_code: None,
+            allow_insecure_http: false,
+            scoped_storage: true,
+        };
+        let encoded = serde_json::to_string(&identity).unwrap();
+
+        // Missing vault + NoEntry -> Ok(None)
+        assert!(load_from_vault_or_legacy(
+            Some(&file),
+            || Err(LegacyReadError::NoEntry),
+            || panic!("must not delete when absent"),
+        )
+        .unwrap()
+        .is_none());
+
+        // Missing vault + ACL/locked Keychain -> explicit error instead of silent Ok(None)
+        assert_eq!(
+            load_from_vault_or_legacy(
+                Some(&file),
+                || Err(LegacyReadError::LockedOrDenied),
+                || panic!("must not delete locked legacy entry"),
+            )
+            .err()
+            .as_deref(),
+            Some("enroll-vault-legacy-locked")
+        );
+
+        // Missing vault + readable legacy entry -> migrates to file and deletes legacy once
+        let mut deleted = false;
+        let migrated = load_from_vault_or_legacy(
+            Some(&file),
+            || Ok(Zeroizing::new(encoded.clone())),
+            || { deleted = true; },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(migrated.device_id, identity.device_id);
+        assert!(deleted);
+        assert!(file.is_file());
+
+        // Existing vault file wins without touching legacy Keychain
+        let from_file = load_from_vault_or_legacy(
+            Some(&file),
+            || panic!("must not touch legacy keychain when vault file exists"),
+            || panic!("must not delete legacy keychain when vault file exists"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(from_file.device_id, identity.device_id);
+
+        // Corrupt vault file fails with enroll-identity-invalid and preserves the file on disk
+        std::fs::write(&file, "{corrupt").unwrap();
+        assert_eq!(
+            load_from_vault_or_legacy(
+                Some(&file),
+                || panic!("must not fall back when vault file exists"),
+                || panic!("must not delete"),
+            )
+            .err()
+            .as_deref(),
+            Some("enroll-identity-invalid")
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{corrupt");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

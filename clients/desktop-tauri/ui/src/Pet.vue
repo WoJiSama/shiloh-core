@@ -9,13 +9,14 @@ import {
   type DesktopState, type DirectState, type PetPrefs, type UpdateInfo, type UpdateProgress,
 } from './bridge'
 import {
-  bubbleReason, clampPetOpacity, clampPetSize, petAction, useCompanionText,
+  bubbleReason, clampPetOpacity, clampPetSize, petAction, readSelectedSkinAccent, useCompanionText,
   type PetCommand, type PetStatus,
 } from './companion'
 import { loadVisualSkin } from './companionSkin'
 
 const { theme, setTheme, setLocale } = useUiPreferences()
-const { labels: l } = useCompanionText()
+const { labels: l, locale } = useCompanionText()
+const skinAccent = ref(readSelectedSkinAccent())
 const starId = `pet-star-${++nextStarId}`
 interface Drop { id: string; name: string; bytes: number }
 
@@ -58,6 +59,14 @@ let lastExpanded = false
 const subscriptions: Array<() => void> = []
 
 const signal = computed(() => state.value.signal)
+const pendingAlertReason = computed(() => state.value.enabled ? bubbleReason(signal.value) : undefined)
+const showPendingAlertEntry = computed(() => Boolean(pendingAlertReason.value))
+const pendingAlertLabel = computed(() => {
+  const base = pendingAlertReason.value === 'approval' ? l.value.viewPendingApproval : l.value.viewPendingAlert
+  const title = signal.value?.title?.trim()
+  if (!title) return base
+  return locale.value === 'zh-CN' ? `${base}（${title}）` : `${base} (${title})`
+})
 const reason = computed(() => !state.value.enabled || muteRevision.value === signal.value?.revision ? undefined : bubbleReason(signal.value))
 const hasUpdate = computed(() => Boolean(updateInfo.value?.available && (updateInfo.value.version ?? 'latest') !== mutedUpdateVersion.value))
 const updateBubble = computed(() => Boolean(hasUpdate.value || installingUpdate.value))
@@ -119,6 +128,13 @@ function onStageLeave() {
     leaveTimer = undefined
     hoverBar.value = false
   }, 180)
+}
+
+function onStageFocusOut(event: FocusEvent) {
+  const currentTarget = event.currentTarget as HTMLElement | null
+  const nextTarget = event.relatedTarget as Node | null
+  if (currentTarget && nextTarget && currentTarget.contains(nextTarget)) return
+  onStageLeave()
 }
 
 watch(open, async (isOpen) => {
@@ -185,6 +201,8 @@ function onStorage(event: StorageEvent) {
     setTheme(event.newValue)
   } else if (event.key === 'shiloh-ui-locale' && (event.newValue === 'zh-CN' || event.newValue === 'en-US')) {
     setLocale(event.newValue)
+  } else if (event.key === 'shiloh.desktop.skin' || event.key === 'shiloh.desktop.custom') {
+    skinAccent.value = readSelectedSkinAccent()
   }
 }
 
@@ -334,6 +352,13 @@ function clearDrop() {
   confirmed.value = false
 }
 
+function reopenAlert() {
+  muteRevision.value = undefined
+  menu.value = false
+  status.value = ''
+  clearDrop()
+}
+
 function dismiss() {
   if (signal.value) muteRevision.value = signal.value.revision
   if (!installingUpdate.value && hasUpdate.value) mutedUpdateVersion.value = updateInfo.value?.version ?? 'latest'
@@ -467,6 +492,7 @@ onUnmounted(() => {
   <section
     class="pet-window"
     :data-theme="theme"
+    :data-accent="skinAccent"
     :class="{
       expanded: open,
       'has-hover-bar': !open && hoverBar,
@@ -483,6 +509,8 @@ onUnmounted(() => {
       :class="{ expanded: open }"
       @mouseenter="onStageEnter"
       @mouseleave="onStageLeave"
+      @focusin="onStageEnter"
+      @focusout="onStageFocusOut"
     >
       <div
         v-if="!open"
@@ -738,6 +766,15 @@ onUnmounted(() => {
         <button type="button" class="companion-primary" :disabled="!confirmed || busy || (isDevice && !peer)" @click="sendDrop">{{ l.confirmSend }}</button>
       </template>
       <template v-else-if="menu">
+        <button
+          v-if="showPendingAlertEntry"
+          type="button"
+          class="pet-menu-alert"
+          data-testid="pet-reopen-alert"
+          @click="reopenAlert"
+        >
+          {{ pendingAlertLabel }}
+        </button>
         <div class="pet-menu-group">
           <button type="button" class="pet-menu-primary" @click="targetWindow('commander')">{{ l.open }}</button>
           <button type="button" @click="targetWindow('settings')">{{ l.settings }}</button>

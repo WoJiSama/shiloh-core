@@ -43,7 +43,7 @@ button, input, select, textarea, a, summary { outline-offset: 3px; }
 
 .titlebar { display: flex; align-items: center; gap: 9px; min-height: 47px; padding: 5px 12px; border-bottom: 1px solid var(--line); user-select: none; }
 .brand { flex: 1; display: inline-flex; align-items: center; gap: 7px; font-weight: 700; letter-spacing: .07em; }
-.brand-mark { display: inline-grid; place-items: center; width: 24px; height: 24px; background: transparent; border-radius: 6px; overflow: hidden; pointer-events: none; flex: none; }
+.brand-mark { display: inline-grid; place-items: center; width: 20px; height: 20px; background: transparent; color: var(--ink); border-radius: 6px; overflow: hidden; pointer-events: none; flex: none; }
 .status { color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
 .status i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 .status.online i { background: var(--accent); }
@@ -99,6 +99,19 @@ h2 { font-size: 15px; line-height: 1.4; }
 .invite-paste { display: grid; gap: 8px; }
 .invite-input { width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
 .invite-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.inline-http-option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--sh-warn-soft);
+  border: 1px solid var(--sh-warn);
+}
+.inline-http-option .toggle { min-height: 28px; font-size: 12px; }
+.inline-http-retry { min-height: 28px; padding: 3px 10px; font-size: 12px; }
 .file-button { display: inline-flex; align-items: center; position: relative; width: fit-content; }
 .file-button input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: inherit; }
 .tabs { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 3px; margin-top: 11px; display: flex; gap: 3px; }

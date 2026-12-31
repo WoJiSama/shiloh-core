@@ -47,19 +47,22 @@ pub async fn supervise(app: AppHandle, data_dir: PathBuf) {
         // Serialize the read with enrollment so a freshly written credential is observed.
         let current = {
             let _guard = enrollment.gate.lock().await;
-            tokio::task::spawn_blocking(enrollment::load).await
+            tokio::task::spawn_blocking(enrollment::load)
+                .await
+                .map_err(|_| "enroll-vault-unavailable".to_string())
+                .and_then(|result| result)
         };
         match current {
-            Ok(Ok(Some(identity))) if identity.device_id.is_some() => {
+            Ok(Some(identity)) if identity.device_id.is_some() => {
                 supervise_identity(&app, &enrollment, &data_dir, &identity).await;
             }
-            Ok(Ok(_)) => {
+            Ok(_) => {
                 if enrollment.phase() != Phase::Error {
                     enrollment.set(&app, Phase::Unenrolled, None, false);
                 }
             }
-            _ => {
-                enrollment.set(&app, Phase::Error, None, false);
+            Err(error) => {
+                enrollment.set_with_error(&app, Phase::Error, None, false, Some(error));
                 tokio::select! {
                     _ = enrollment.changed.notified() => {}
                     _ = time::sleep(Duration::from_secs(5)) => {}
@@ -106,11 +109,11 @@ async fn supervise_identity(app: &AppHandle, enrollment: &Enrollment, data_dir: 
                 enrollment.set(app, phase, Some(identity), false);
                 return;
             }
-            Err(_) => {
+            Err(error) => {
                 if enrollment.phase() == Phase::Unenrolled {
                     return;
                 }
-                enrollment.set(app, Phase::Error, Some(identity), false);
+                enrollment.set_with_error(app, Phase::Error, Some(identity), false, Some(error));
                 tokio::select! {
                     _ = enrollment.changed.notified() => {
                         if enrollment.phase() == Phase::Unenrolled { return; }
@@ -131,7 +134,7 @@ async fn supervise_identity(app: &AppHandle, enrollment: &Enrollment, data_dir: 
             if let Ok(Ok(jobs)) = opened {
                 runtime = Some(Dispatch::new(jobs));
             } else {
-                enrollment.set(app, Phase::Error, Some(identity), false);
+                enrollment.set_with_error(app, Phase::Error, Some(identity), false, Some("enroll-vault-unavailable".into()));
                 tokio::select! {
                     _ = enrollment.changed.notified() => {
                         if enrollment.phase() == Phase::Unenrolled { return; }

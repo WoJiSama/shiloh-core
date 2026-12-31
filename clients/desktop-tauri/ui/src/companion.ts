@@ -1,6 +1,7 @@
 import { computed } from 'vue'
 import { useUiPreferences } from '../../../../packages/console/src/shared-ui/index'
 import { invoke } from './bridge'
+import { builtInSkins, parseSkin, type Palette } from './local'
 
 export interface PetSignal {
   revision: number
@@ -95,8 +96,19 @@ export function relativeRegion(start: { x: number; y: number }, end: { x: number
   }
 }
 
+export function readSelectedSkinAccent(): Palette {
+  try {
+    const selected = localStorage.getItem('shiloh.desktop.skin')
+    if (selected === 'pet') return builtInSkins[1]!.accent
+    if (selected === 'custom') {
+      return parseSkin(localStorage.getItem('shiloh.desktop.custom') ?? '').accent
+    }
+  } catch { /* Ignore disabled or malformed storage. */ }
+  return builtInSkins[0]!.accent
+}
+
 const en = {
-  companion: 'Shiloh companion', commander: 'Quick controls', settings: 'Desktop settings', close: 'Close',
+  companion: 'Hespera companion', commander: 'Quick controls', settings: 'Desktop settings', close: 'Close',
   idle: 'Idle', working: 'Working', alert: 'Needs attention', success: 'Completed', hide: 'Hide companion',
   open: 'Open quick controls', dock: 'Dock at edge', undock: 'Undock', orb: 'Switch to orb', pet: 'Switch to companion',
   resetPosition: 'Reset position', appearance: 'Appearance',
@@ -111,18 +123,22 @@ const en = {
   downloadingUpdate: 'Downloading update…', installingUpdate: 'Installing update…', restartingUpdate: 'Restarting…',
   updateFailed: 'Could not check or install the update. Try again later.',
   approval: 'Approval requested', loop: 'Workflow paused', priority: 'Priority update',
+  viewPendingApproval: 'View pending approval', viewPendingAlert: 'View pending alert',
   approve: 'Approve', reject: 'Reject', details: 'Details', addRound: 'Add a round',
   chat: 'Chat', progress: 'Progress', devices: 'Devices', workflow: 'Workflows',
   online: 'Connected', disconnected: 'Offline', thinking: 'Thinking…',
   activeTasks: 'Active tasks', pendingApprovals: 'Pending approvals', onlineDevices: 'Online devices',
-  offline: 'Quick controls are unavailable. Connect this desktop and allow companion controls in Shiloh.',
-  offlineGuide: 'Open Shiloh Console → Devices and allow companion controls for this desktop.',
-  chatHistory: 'Conversation', clearChat: 'Clear chat', you: 'You', assistant: 'Shiloh',
+  offline: 'Quick controls are unavailable. Connect this desktop and allow companion controls in Hespera.',
+  offlineGuide: 'Open Hespera Console → Devices and allow companion controls for this desktop.',
+  chatHistory: 'Conversation', clearChat: 'Clear chat', you: 'You', assistant: 'Hespera',
   screenshotAttached: 'Screenshot attached', chatShortcutHint: 'Press Ctrl+Enter to send',
   status: 'Refresh progress', workflowList: 'Show saved workflows', workflowId: 'Saved workflow ID',
   selectWorkflow: 'Saved workflow', manualWorkflow: 'Workflow ID', refreshWorkflows: 'Refresh list',
   noWorkflows: 'No saved workflows yet', loadingWorkflows: 'Loading workflows…',
   startWorkflow: 'Start workflow', device: 'Device', runDevice: 'Run on device', message: 'Message to current role',
+  noDevicesTitle: 'No paired devices found',
+  noDevicesHint: 'Pair another device in Hespera Console, or make sure devices are online on the same LAN, then refresh.',
+  refreshDevices: 'Refresh devices',
   send: 'Send', failed: 'Could not complete this action. Refresh and try again.',
   chooseScreen: 'Display', currentScreen: 'Current display', takeScreen: 'Select screenshot region', captureExplain: 'Drag to select a region. Press Esc to cancel.',
   confirmCapture: 'Capture region', cancel: 'Cancel', preview: 'Screenshot preview', clearPreview: 'Discard preview',
@@ -134,7 +150,7 @@ const en = {
   shortcutHint: 'Use a key combination such as Ctrl+Shift+Space.', captureFailed: 'Could not capture the selected region.',
 }
 const zh: Record<keyof typeof en, string> = {
-  companion: 'Shiloh 桌宠', commander: '快捷控制', settings: '桌面设置', close: '关闭',
+  companion: 'Hespera 桌宠', commander: '快捷控制', settings: '桌面设置', close: '关闭',
   idle: '空闲', working: '工作中', alert: '需要关注', success: '已完成', hide: '隐藏桌宠',
   open: '打开快捷控制', dock: '停靠边缘', undock: '取消停靠', orb: '切换为悬浮球', pet: '切换为桌宠',
   resetPosition: '重置位置', appearance: '外观',
@@ -149,18 +165,22 @@ const zh: Record<keyof typeof en, string> = {
   downloadingUpdate: '正在下载更新…', installingUpdate: '正在安装更新…', restartingUpdate: '正在重启…',
   updateFailed: '无法检查或安装更新，请稍后重试。',
   approval: '等待审批', loop: '工作流已暂停', priority: '重要更新',
+  viewPendingApproval: '查看待审批', viewPendingAlert: '查看待处理提醒',
   approve: '批准', reject: '拒绝', details: '详情', addRound: '增加一轮',
   chat: '对话', progress: '进度', devices: '设备', workflow: '工作流',
   online: '已连接', disconnected: '未连接', thinking: '正在思考…',
   activeTasks: '进行中任务', pendingApprovals: '待审批', onlineDevices: '在线设备',
-  offline: '快捷控制暂不可用。请连接此桌面，并在 Shiloh 中允许桌宠控制。',
-  offlineGuide: '请在 Shiloh 控制台 → 设备 中开启此桌面的桌宠控制权限。',
-  chatHistory: '对话记录', clearChat: '清空对话', you: '你', assistant: 'Shiloh',
+  offline: '快捷控制暂不可用。请连接此桌面，并在 Hespera 中允许桌宠控制。',
+  offlineGuide: '请在 Hespera 控制台 → 设备 中开启此桌面的桌宠控制权限。',
+  chatHistory: '对话记录', clearChat: '清空对话', you: '你', assistant: 'Hespera',
   screenshotAttached: '已附带截图', chatShortcutHint: '按 Ctrl+Enter 发送',
   status: '刷新进度', workflowList: '查看已保存的工作流', workflowId: '已保存的工作流编号',
   selectWorkflow: '已保存的工作流', manualWorkflow: '工作流编号', refreshWorkflows: '刷新列表',
   noWorkflows: '暂无已保存的工作流', loadingWorkflows: '正在加载工作流…',
   startWorkflow: '启动工作流', device: '设备', runDevice: '在设备上运行', message: '发送给当前角色的消息',
+  noDevicesTitle: '暂未发现已配对设备',
+  noDevicesHint: '请先在 Hespera 控制台完成设备配对，或确认其他设备已上线并处于同一局域网后刷新重试。',
+  refreshDevices: '刷新设备',
   send: '发送', failed: '操作失败，请刷新后重试。',
   chooseScreen: '显示器', currentScreen: '当前显示器', takeScreen: '选区截图', captureExplain: '拖动选择截图区域，按 Esc 取消。',
   confirmCapture: '截取所选区域', cancel: '取消', preview: '截图预览', clearPreview: '丢弃预览',

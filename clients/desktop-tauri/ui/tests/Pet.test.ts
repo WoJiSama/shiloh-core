@@ -211,3 +211,65 @@ it('shows hover quick-action pill bar without calling pet_surface, supports rese
     vi.useRealTimers()
   }
 })
+
+it('reopens a muted approval alert from the top of the menu and syncs skin accent', async () => {
+  localStorage.setItem('shiloh.desktop.skin', 'custom')
+  localStorage.setItem('shiloh.desktop.custom', JSON.stringify({ version: 1, name: 'Coral', accent: 'coral', figure: 'pet' }))
+  const view = mount(Pet)
+  await flushPromises()
+  expect(view.get('.pet-window').attributes('data-accent')).toBe('coral')
+
+  events.get('pet-status')?.({ enabled: true, signal: { revision: 12, state: 'alert', reason: 'approval', title: 'Deploy v2?' } })
+  await flushPromises()
+  expect(view.text()).toContain('Deploy v2?')
+
+  // Dismiss (mute) the approval bubble
+  await view.get('.pet-head .companion-icon').trigger('click')
+  await flushPromises()
+  expect(view.find('.pet-content').exists()).toBe(false)
+
+  // Open menu and reopen muted approval from top entry
+  await view.get('.pet-avatar').trigger('click')
+  await flushPromises()
+  const reopenBtn = view.get('[data-testid="pet-reopen-alert"]')
+  expect(reopenBtn.text()).toContain('Deploy v2?')
+  await reopenBtn.trigger('click')
+  await flushPromises()
+  expect(view.find('[data-testid="pet-reopen-alert"]').exists()).toBe(false)
+  expect(view.text()).toContain('Deploy v2?')
+  expect(view.get('.companion-primary').text()).toBeTruthy()
+  localStorage.clear()
+  view.unmount()
+})
+
+it('opens the hover quick-action bar on keyboard focusin and keeps it visible while focus stays inside', async () => {
+  vi.useFakeTimers()
+  try {
+    const view = mount(Pet)
+    await flushPromises()
+    const stage = view.get('.pet-stage')
+    const bar = view.get('.pet-hover-bar')
+    expect(bar.classes()).not.toContain('visible')
+    expect(view.get('[data-testid="pill-commander"]').attributes('tabindex')).toBe('-1')
+
+    await view.get('.pet-avatar').trigger('focusin')
+    await flushPromises()
+    expect(bar.classes()).toContain('visible')
+    expect(view.get('[data-testid="pill-commander"]').attributes('tabindex')).toBe('0')
+
+    // Moving focus to a child button inside .pet-stage must not hide the bar
+    await view.get('.pet-avatar').trigger('focusout', { relatedTarget: view.get('[data-testid="pill-commander"]').element })
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    expect(bar.classes()).toContain('visible')
+
+    // Moving focus outside .pet-stage hides the bar after leave timer
+    await stage.trigger('focusout', { relatedTarget: null })
+    vi.advanceTimersByTime(250)
+    await flushPromises()
+    expect(bar.classes()).not.toContain('visible')
+    view.unmount()
+  } finally {
+    vi.useRealTimers()
+  }
+})

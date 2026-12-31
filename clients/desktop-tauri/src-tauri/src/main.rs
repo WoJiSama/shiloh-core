@@ -228,6 +228,15 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
                 companion::toggle_pet(tray.app_handle());
             }
         });
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png")) {
+            builder = builder.icon(icon).icon_as_template(true);
+        } else if let Some(icon) = app.default_window_icon() {
+            builder = builder.icon(icon.clone());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
@@ -259,10 +268,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     companion::configure_floating(&handle);
     companion::place_pet(&handle);
 
-    let has_paired_device = enrollment::load()
+    let loaded = enrollment::load();
+    let has_paired_device = loaded
+        .as_ref()
         .ok()
-        .flatten()
+        .and_then(|value| value.as_ref())
         .is_some_and(|identity| identity.device_id.is_some());
+    app.state::<Enrollment>().seed_startup_state(loaded.as_ref().map_err(String::as_str));
     if !has_paired_device {
         open_window(&handle);
     }
