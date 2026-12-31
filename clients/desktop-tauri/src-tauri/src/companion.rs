@@ -319,18 +319,19 @@ pub(crate) fn on_pet_moved(app: &AppHandle, pos: PhysicalPosition<i32>) {
     if mode != SurfaceMode::Compact {
         return;
     }
-    if let Ok(mut current) = state.prefs.lock() {
-        if current.x == Some(pos.x) && current.y == Some(pos.y) {
-            return;
-        }
-        current.x = Some(pos.x);
-        current.y = Some(pos.y);
-        if current.docked {
-            current.docked = false;
-            current.dock_side = None;
-        }
-        let _ = save_prefs_file(&state.prefs_path, &current);
+    let Ok(mut current) = state.prefs.lock() else {
+        return;
+    };
+    if current.x == Some(pos.x) && current.y == Some(pos.y) {
+        return;
     }
+    current.x = Some(pos.x);
+    current.y = Some(pos.y);
+    if current.docked {
+        current.docked = false;
+        current.dock_side = None;
+    }
+    let _ = save_prefs_file(&state.prefs_path, &current);
 }
 
 pub(crate) fn place_pet(app: &AppHandle) {

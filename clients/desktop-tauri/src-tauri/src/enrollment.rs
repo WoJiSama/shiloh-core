@@ -671,7 +671,7 @@ mod tests {
             "expiresAt": 1000,
         });
         assert!(parse_invite(&bundle.to_string(), 999, false).is_ok());
-        assert_eq!(parse_invite(&bundle.to_string(), 1000, false).unwrap_err(), "enroll-invite-expired");
+        assert_eq!(parse_invite(&bundle.to_string(), 1000, false).err().as_deref(), Some("enroll-invite-expired"));
     }
 
     #[test]
